@@ -42,6 +42,9 @@ pub const Options = struct {
     vram_adapt: ?VramHook = null,
     /// Trunk upload left on the CPU at start: retried on the VRAM tick, gate held.
     trunk_retry: ?*const fn () bool = null,
+    /// The VRAM expert cache's warm start (engine/xfreq.zig idleTick): a slice each VRAM
+    /// poll, gate held; false once it has ended.
+    warm_fill: ?*const fn () bool = null,
     vram_ms: u32 = 250,
     /// Releases memory after idle_release_ms with no request, and on pause (idle.zig).
     idle: ?*Idle = null,
@@ -223,6 +226,9 @@ pub const Governor = struct {
             const now = nowMs();
             if (g.o.trunk_retry) |r| _ = g.trunkTick(r);
             if (g.o.vram_adapt) |h| g.vramTick(h, now);
+            if (g.o.warm_fill) |f| if (!g.warmTick(f)) {
+                g.o.warm_fill = null; // ended: polls go back to their pace
+            };
             if (!fired and now -| last < g.o.period_ms) continue;
             last = now;
             g.tick(fired, now);
@@ -237,6 +243,14 @@ pub const Governor = struct {
         _ = h.apply(h.ctx);
     }
 
+    /// The warm start's slice, with the gate held (while a request runs, its steps move it).
+    /// False once it has ended.
+    pub fn warmTick(g: *Governor, f: *const fn () bool) bool {
+        if (!g.tryGate()) return true;
+        defer g.gate.store(0, .release);
+        return f();
+    }
+
     /// The trunk retry: only with the gate held (no request running); a request
     /// blocks on the gate rather than stepping onto matrices mid-upload.
     pub fn trunkTick(g: *Governor, r: *const fn () bool) bool {
@@ -247,7 +261,8 @@ pub const Governor = struct {
 
     /// Sleep a period, or less if the PSI trigger fires; whether it fired.
     fn wait(g: *Governor) bool {
-        if (@import("builtin").os.tag == .windows) return @import("../sys/win_mem.zig").waitLow(if (g.o.vram_adapt != null or g.o.trunk_retry != null) @min(g.o.period_ms, g.o.vram_ms) else g.o.period_ms);
+        const ms = if (g.o.vram_adapt != null or g.o.trunk_retry != null or g.o.warm_fill != null) @min(g.o.period_ms, g.o.vram_ms) else g.o.period_ms;
+        if (@import("builtin").os.tag == .windows) return @import("../sys/win_mem.zig").waitLow(ms);
         // -1 fds are skipped; a Ctrl+C wakes it through the self-pipe. Slice the
         // sleep (20 ms) so halt()/stop is seen promptly even before install() wrote
         // the pipe... (the pipe byte also wakes us, but only if fd() >= 0).
@@ -255,7 +270,6 @@ pub const Governor = struct {
             .{ .fd = g.psi_fd orelse -1, .events = libc.POLL.PRI, .revents = 0 },
             .{ .fd = shutdown.fd(), .events = libc.POLL.IN, .revents = 0 },
         };
-        const ms = if (g.o.vram_adapt != null or g.o.trunk_retry != null) @min(g.o.period_ms, g.o.vram_ms) else g.o.period_ms;
         var left: i32 = @intCast(ms);
         while (left > 0) {
             const slice = @min(left, 20);

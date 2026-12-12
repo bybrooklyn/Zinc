@@ -207,6 +207,26 @@ test "governor: the VRAM hook decides every poll and applies only between reques
     try t.expect(std.mem.indexOf(u8, j, "\"vram_adapt\":{\"slabs\":3}") != null);
 }
 
+test "warmTick: the warm start's slice runs with the gate free, not while a request holds it" {
+    const W = struct {
+        var calls: u32 = 0;
+        fn f() bool {
+            calls += 1;
+            return calls < 2;
+        }
+    };
+    var g = gov.Governor.init(t.io, .{ .psi_trigger = false, .root = "/nonexistent", .warm_fill = W.f });
+    defer g.deinit();
+    g.enter(); // a request runs: its steps move the fill
+    try t.expect(g.warmTick(W.f));
+    try t.expectEqual(@as(u32, 0), W.calls);
+    g.leave();
+    try t.expect(g.warmTick(W.f));
+    try t.expect(!g.warmTick(W.f)); // ended
+    try t.expectEqual(@as(u32, 2), W.calls);
+    try t.expect(g.gate.load(.monotonic) == 0); // given back each time
+}
+
 const Tier = struct {
     b: u64 = 1000,
     fn set(p: *anyopaque, b: u64) void {

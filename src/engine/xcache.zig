@@ -109,6 +109,12 @@ pub const XCache = struct {
     bits: [2]u8 = .{ 4, 4 }, // the widest formats a slot takes (o.bits)
     /// Run after every step's fills (xadapt.zig resizes here, between steps).
     after_step: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null,
+    /// The warm start (xfreq.zig): a small chunk of it in flushFills, on the step thread.
+    warm_hook: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null,
+    /// Frees warm_hook's state (xfreq.cancel; deinit cannot import xfreq, it imports this).
+    warm_drop: ?*const fn (*XCache) void = null,
+    /// Bumped by every setQuotas: slot indices from before may mean other slots now.
+    layout_gen: u32 = 0,
 
     const mix_head = 1 + 2 * max_hits;
     /// sumMixed's code for the CPU's row i
@@ -195,6 +201,7 @@ pub const XCache = struct {
     }
 
     pub fn deinit(x: *XCache) void {
+        if (x.warm_drop) |drop| drop(x); // a warm-start fill in flight: freed here, never leaked
         if (x.rot) |r| r.deinit(x.gpa);
         hal.Backend.syncStream(x.gpu.stream) catch {};
         x.region.deinit();
@@ -273,6 +280,7 @@ pub const XCache = struct {
 
     /// setQuota with each layer's own quota (xshares); `quota` is the nominal one a layer.
     pub fn setQuotas(x: *XCache, q: []const usize, quota: usize) !void {
+        x.layout_gen +%= 1;
         var total: usize = 0;
         for (q) |v| total += @min(v, x.experts);
         const r = &x.region;
@@ -384,6 +392,7 @@ pub const XCache = struct {
         defer x.rebalance();
         defer x.n_staged = 0;
         try x.prepFills();
+        if (x.warm_hook) |h| h.f(h.ctx); // a warm-start chunk (xfreq.zig), bounded
         if (x.s.n_pending == 0) return;
         if (x.sent == null) x.sent = hal.Backend.createEvent();
         defer hal.Backend.recordEvent(x.sent, x.gpu.stream) catch {};

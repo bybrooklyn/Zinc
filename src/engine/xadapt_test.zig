@@ -12,11 +12,11 @@ const placement = @import("placement.zig");
 const Wide = @import("determinism_test.zig").Wide;
 
 /// Tests' policy: the budget is a code, layers << 16 | slots.
-fn codes(_: placement.Sizes, b: u64, _: placement.Want) placement.Split {
+pub fn codes(_: placement.Sizes, b: u64, _: placement.Want) placement.Split {
     return .{ .layers = @intCast(b >> 16), .slots = @intCast(b & 0xffff) };
 }
 
-fn code(layers: u64, slots: u64) u64 {
+pub fn code(layers: u64, slots: u64) u64 {
     return layers << 16 | slots;
 }
 
@@ -279,7 +279,7 @@ test "adaptive VRAM: the ledger's pool: our own VRAM takes the band, then the ca
 
 /// Every slot the cache holds, and every expert of a resident layer, as uploaded bytes
 /// against the host's conversion of that expert.
-fn expectIntact(x: *xcache.XCache, m: *const qwen4.Model) !void {
+pub fn expectIntact(x: *xcache.XCache, m: *const qwen4.Model) !void {
     const gpa = t.allocator;
     const want = try gpa.alloc(u8, x.slot_bytes);
     defer gpa.free(want);

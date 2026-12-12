@@ -751,6 +751,7 @@ fn governor(arena: std.mem.Allocator, io: std.Io, model: *engine.Model, sessions
         .vram_keep = gov.Governor.headroom_bytes, // 512 MiB: matches the shrink watermark (gov/vram)
         .vram_adapt = if (adapt) |a| a.hook() else null,
         .trunk_retry = if (gpu_opt.pending.missing > 0) gpu_opt.retryPending else null,
+        .warm_fill = if (@import("../engine/xfreq.zig").active != null) @import("../engine/xfreq.zig").idleTick else null,
         .idle = blk: {
             idle_state = .{ .caches = caches.items };
             break :blk &idle_state;

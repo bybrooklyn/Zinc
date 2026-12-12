@@ -38,6 +38,7 @@ const gpu = [_][]const u8{
     "engine.attn_dev_test.",
     "engine.determinism_test.",
     "engine.xcache_test.",
+    "engine.xfreq_test.",
     "engine.xpf_test.",
     "engine.q8g_test.",
     "gpu.hal.test.",
