@@ -96,7 +96,7 @@ pub const Bufs = struct {
         for (b.all(), allocSizes(c), 0..) |_, sz, i| {
             if (aliased(i)) continue;
             np[i] = d.gpu.allocFor(.prefill, n * sz) catch |e| {
-                hal.noteGrowFail("prefill_dev.ensure", n * sz * 4);
+                hal.noteGrowFail("prefill_dev.ensure", n * sz * 4, e);
                 for (np) |q| if (q != 0) d.gpu.freeDev(q);
                 return e;
             };
@@ -1436,6 +1436,9 @@ test "chunk buffers that run out of memory partway are all freed" {
     gpu.gpa = testing.allocator;
     try testing.expectError(error.OutOfMemory, r);
     for (b.all()) |p| try testing.expectEqual(@as(Ptr, 0), p.*);
+    // a host OOM is not a VRAM grow failure: it must not be logged as one
+    // (the 192-byte 'fragmentation?' line in test-gpu runs)
+    try testing.expectEqual(@as(u64, 0), @import("../gpu/hal.zig").growFails("prefill_dev.ensure").n);
     try b.ensure(&d, c, 3);
     try testing.expectEqual(@as(usize, 3), b.cap);
     b.free(&d);

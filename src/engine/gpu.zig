@@ -198,6 +198,8 @@ pub const Gpu = struct {
     trips: u64 = 0, // upload-launch-download-wait round trips
     failed: bool = false,
     failed_injected: bool = false, // retired by an injected fault only (tests)
+    oom_fails: u64 = 0, // consecutive GpuOom matvec failures since the last success
+    oom_until_ns: u64 = 0, // GpuOom backoff: no GPU retry before this time (ns)
     kind: enum { auto, warp, block } = .auto, // tests force one kernel
     // CUDA graphs for the device step: each run of launches between copies is a segment,
     // recorded once and replayed with one call while its launches stay the same.
@@ -1514,16 +1516,45 @@ pub const Gpu = struct {
 
     /// Y[t] = m X[t] for n tokens (X is [n][cols], Y is [n][rows]); false as for matvec.
     pub fn matmat(self: *Gpu, m: Mat, n: usize, x: []const f32, y: []f32) bool {
-        if (self.failed) return false;
+        if (self.failed or now() < self.oom_until_ns) return false;
         const w = self.findHit(m) orelse {
             self.misses += 1;
             return false;
         };
         self.run(w, m, n, x, y) catch |e| {
-            if (!softHostError(e)) self.fail(e);
-            std.debug.print("zn: GPU matvec failed ({s}); continuing on the CPU\n", .{@errorName(e)});
+            _ = self.softFail(e);
             return false;
         };
+        self.oom_fails = 0;
+        return true;
+    }
+
+    /// A soft (per-call) failure: GpuOom backs off, then latches `failed` after
+    /// repeated refusals so a card stuck short stops retrying every token.
+    /// One print per backoff window, not one per token. True: call failed soft.
+    fn softFail(self: *Gpu, e: anyerror) bool {
+        if (e == error.OutOfMemory) {
+            // host buffer in allocFor: old scratch intact, retry next call
+            std.debug.print("zn: GPU matvec failed ({s}); continuing on the CPU\n", .{@errorName(e)});
+            return true;
+        }
+        if (!softHostError(e)) {
+            self.fail(e);
+            std.debug.print("zn: GPU matvec failed ({s}); continuing on the CPU\n", .{@errorName(e)});
+            return false;
+        }
+        if (e == error.GpuOom) {
+            self.oom_fails += 1;
+            const backoff_ns: u64 = @min(@as(u64, 1) << @min(self.oom_fails, 25), @as(u64, 5_000_000_000));
+            const retry_at = now() +| backoff_ns;
+            if (retry_at > self.oom_until_ns) {
+                self.oom_until_ns = retry_at;
+                std.debug.print("zn: GPU matvec failed (GpuOom); continuing on the CPU (retry in {d} ms)\n", .{backoff_ns / std.time.ns_per_ms});
+            }
+            if (self.oom_fails >= 6) self.fail(e);
+        } else {
+            std.debug.print("zn: GPU matvec failed ({s}); continuing on the CPU\n", .{@errorName(e)});
+        }
         return true;
     }
 
@@ -1553,9 +1584,11 @@ pub const Gpu = struct {
     }
 
     /// Errors a host-path multiply falls back from for that matrix alone: the CPU computes it
-    /// and later calls still use the GPU (q6 without int8 activations, or no kernel for it).
+    /// and later calls still use the GPU (q6 without int8 activations, or no kernel for it;
+    /// a refused grow kept the old scratch usable, so the next smaller request still runs;
+    /// GpuHostRingFailed: pinned RAM refused in reserve(), old ring and scratch intact).
     fn softHostError(e: anyerror) bool {
-        return e == error.Q6NeedsAct8 or e == error.Q6NoKernel;
+        return e == error.Q6NeedsAct8 or e == error.Q6NoKernel or e == error.GpuOom or e == error.GpuHostRingFailed;
     }
 
     fn run(self: *Gpu, w: Hit, m: Mat, n: usize, x: []const f32, y: []f32) !void {
@@ -1638,14 +1671,14 @@ pub const Gpu = struct {
 
     /// matvecs for n tokens (x [n][cols], each ys[i] [n][rows]).
     pub fn matmats(self: *Gpu, ms: []const Mat, n: usize, x: []const f32, ys: []const []f32) bool {
-        if (self.failed or ms.len > max_group) return false;
+        if (self.failed or now() < self.oom_until_ns or ms.len > max_group) return false;
         var ws: [max_group]Hit = undefined;
         for (ms, 0..) |m, i| ws[i] = self.findHit(m) orelse return false;
         self.runMany(ws[0..ms.len], ms, n, x, ys) catch |e| {
-            if (!softHostError(e)) self.fail(e);
-            std.debug.print("zn: GPU matvec failed ({s}); continuing on the CPU\n", .{@errorName(e)});
+            _ = self.softFail(e);
             return false;
         };
+        self.oom_fails = 0;
         return true;
     }
 
@@ -2262,7 +2295,7 @@ pub const Gpu = struct {
         try self.segEnd(); // allocating syncs: not inside a capture
         if (w_bytes > self.q6w_cap) {
             var p = B.allocFor(.scratch, w_bytes) catch |e| {
-                hal.noteGrowFail("gpu.ensureQ6", w_bytes);
+                hal.noteGrowFail("gpu.ensureQ6", w_bytes, e);
                 return e;
             };
             B.free(self.q6w);
@@ -2272,7 +2305,7 @@ pub const Gpu = struct {
         }
         if (y_bytes > self.q6y_cap) {
             const p = B.allocFor(.scratch, y_bytes) catch |e| {
-                hal.noteGrowFail("gpu.ensureQ6", y_bytes);
+                hal.noteGrowFail("gpu.ensureQ6", y_bytes, e);
                 return e;
             };
             B.free(self.q6y);
@@ -2388,12 +2421,12 @@ pub const Gpu = struct {
         if (bytes <= self.bcap) return;
         try self.segEnd(); // allocating syncs: not inside a capture
         const bq = B.allocFor(.scratch, bytes) catch |e| {
-            hal.noteGrowFail("gpu.ensureBq", bytes);
+            hal.noteGrowFail("gpu.ensureBq", bytes, e);
             return e;
         };
         errdefer B.free(bq);
         const bs = B.allocFor(.scratch, bytes / 16) catch |e| {
-            hal.noteGrowFail("gpu.ensureBq", bytes / 16);
+            hal.noteGrowFail("gpu.ensureBq", bytes / 16, e);
             return e;
         };
         self.dropBq();
@@ -2898,21 +2931,21 @@ pub const Gpu = struct {
         // scratch usable (never traded for a hole that may not fit). The caller
         // falls back for this call; the next smaller request still runs.
         const dx = B.allocFor(.scratch, cap * 4) catch |e| {
-            hal.noteGrowFail("gpu.reserve", cap * 4);
+            hal.noteGrowFail("gpu.reserve", cap * 4, e);
             return e;
         };
         errdefer B.free(dx);
         const dy = B.allocFor(.scratch, cap * 4) catch |e| {
-            hal.noteGrowFail("gpu.reserve", cap * 4);
+            hal.noteGrowFail("gpu.reserve", cap * 4, e);
             return e;
         };
         errdefer B.free(dy);
         var hx = B.allocHostRing(cap * 4) catch |e| {
-            hal.noteGrowFail("gpu.reserve", cap * 4);
+            hal.noteGrowFail("gpu.reserve", cap * 4, e);
             return e;
         };
         const hy = B.allocHostRing(cap * 4) catch |e| {
-            hal.noteGrowFail("gpu.reserve", cap * 4);
+            hal.noteGrowFail("gpu.reserve", cap * 4, e);
             B.freeHostRing(&hx);
             return e;
         };

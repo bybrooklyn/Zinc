@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     } else |e| {
         if (held != 0) hal.Backend.free(held);
-        hal.noteGrowFail("vram_frag.grow", grow);
+        hal.noteGrowFail("vram_frag.grow", grow, e);
         std.debug.print("vram-frag: grow {d} MiB refused ({s}); free {d} MiB before, {d} MiB after; holes {d} MiB, kept blocks pin them\n", .{ grow_mb, @errorName(e), before, after, hole_mb });
         return std.process.exit(1);
     }

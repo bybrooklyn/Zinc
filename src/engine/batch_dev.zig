@@ -585,7 +585,7 @@ pub const BatchDev = struct {
         const need = b.growBytes(m, n);
         b.reclaim(need);
         b.d.pf.ensure(b.d, c, n) catch |e| {
-            hal.noteGrowFail("batch_dev.ensure", @intCast(need));
+            hal.noteGrowFail("batch_dev.ensure", @intCast(need), e);
             return e;
         };
         if (n <= b.cap) return;
@@ -617,15 +617,15 @@ pub const BatchDev = struct {
         var gproj: []?Proj = &[_]?Proj{};
         var hp: []f32 = &.{};
         proj = allocInto(b.gpa, b.d.gpu, &owned, n * pw) catch |e| {
-            hal.noteGrowFail("batch_dev.ensure", n * pw * 4);
+            hal.noteGrowFail("batch_dev.ensure", n * pw * 4, e);
             return e;
         };
         logits = allocInto(b.gpa, b.d.gpu, &owned, n * c.vocab_size) catch |e| {
-            hal.noteGrowFail("batch_dev.ensure", n * c.vocab_size * 4);
+            hal.noteGrowFail("batch_dev.ensure", n * c.vocab_size * 4, e);
             return e;
         };
         xrow = allocInto(b.gpa, b.d.gpu, &owned, c.hidden_size) catch |e| {
-            hal.noteGrowFail("batch_dev.ensure", c.hidden_size * 4);
+            hal.noteGrowFail("batch_dev.ensure", c.hidden_size * 4, e);
             return e;
         };
         hp = try b.gpa.alloc(f32, n * pw);
@@ -636,7 +636,7 @@ pub const BatchDev = struct {
             g.* = null;
             if (l.gdn == null) continue;
             const p = allocInto(b.gpa, b.d.gpu, &owned, n * (cd + vd + 2 * nv)) catch |e| {
-                hal.noteGrowFail("batch_dev.ensure", n * (cd + vd + 2 * nv) * 4);
+                hal.noteGrowFail("batch_dev.ensure", n * (cd + vd + 2 * nv) * 4, e);
                 return e;
             };
             g.* = .{ .raw = p, .z = Dev.off(p, n * cd), .a = Dev.off(p, n * (cd + vd)), .b = Dev.off(p, n * (cd + vd + nv)) };

@@ -446,8 +446,10 @@ pub const Dev = struct {
         if (need <= d.scr_cap) return;
         try d.gpu.segEnd(); // allocF32 syncs the stream: not inside a graph capture
         const p = d.gpu.allocFor(.scratch, need) catch |e| {
-            hal.noteGrowFail("devstep.gdnScratch", need * 4);
-            d.dropScratch();
+            hal.noteGrowFail("devstep.gdnScratch", need * 4, e);
+            // alloc-before-free, as in Gpu.reserve: a refused grow keeps the old
+            // scratch usable at the old cap - the caller halves the chunk or
+            // falls back, and a later smaller request still runs on the GPU.
             return e;
         };
         d.dropScratch();
@@ -738,7 +740,7 @@ pub const Dev = struct {
         var nb: [6]Ptr = @splat(0);
         const sz = [_]usize{ cd, vd, c.num_v_heads, c.num_v_heads, vd, cd };
         for (&nb, sz) |*p, s| p.* = d.gpu.allocFor(.prefill, n * s) catch |e| {
-            hal.noteGrowFail("devstep.ensureChunk", n * s * 4);
+            hal.noteGrowFail("devstep.ensureChunk", n * s * 4, e);
             for (nb) |q| if (q != 0) d.gpu.freeDev(q);
             d.freeChunk();
             return e;

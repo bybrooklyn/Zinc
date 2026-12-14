@@ -103,7 +103,7 @@ pub const Taps = struct {
         const n = @max(tokens - t.first, whole); // (a round's graphs hold its address: no growing between rounds)
         const H = t.hidden;
         const dev = gpu.allocFor(.scratch, t.layers.len * n * H) catch |e| {
-            hal.noteGrowFail("taps.ensureDev", t.layers.len * n * H * 4);
+            hal.noteGrowFail("taps.ensureDev", t.layers.len * n * H * 4, e);
             if (t.dev != 0) gpu.freeDev(t.dev);
             if (t.ones != 0) gpu.freeDev(t.ones);
             t.dev = 0;
@@ -115,7 +115,7 @@ pub const Taps = struct {
         var ones: Ptr = 0;
         if (t.mean) {
             ones = gpu.allocFor(.scratch, n * hc * H) catch |e| {
-                hal.noteGrowFail("taps.ensureDev", n * hc * H * 4);
+                hal.noteGrowFail("taps.ensureDev", n * hc * H * 4, e);
                 return e;
             };
             const big = try t.gpa.alloc(f32, n * hc * H);

@@ -528,3 +528,28 @@ test "prefill VRAM: a long slice's chunk buffers stay for the prompt's next slic
     }
     try testing.expect(!gpu.failed);
 }
+
+test "gdnScratch: a refused grow keeps the old scratch usable at the old cap" {
+    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var t: Tiny = undefined;
+    try t.init(gpu, 4);
+    defer t.deinit();
+    const dev = try mz.devstep.Dev.init(testing.allocator, gpu, &t.model);
+    defer dev.deinit();
+    const nv = t.model.cfg.num_v_heads;
+    try dev.gdnScratch(nv, 64);
+    const old_ptr = dev.scr;
+    const old_cap = dev.scr_cap;
+    try testing.expect(old_ptr != 0 and old_cap > 0);
+    const saved = hal.refuse_above;
+    defer hal.refuse_above = saved;
+    hal.refuse_above = old_cap * 4; // any larger scratch is refused
+    try testing.expectError(error.GpuOom, dev.gdnScratch(nv, 128));
+    // the old scratch survives the refusal (alloc-before-free, like Gpu.reserve)
+    try testing.expectEqual(old_ptr, dev.scr);
+    try testing.expectEqual(old_cap, dev.scr_cap);
+    hal.refuse_above = saved;
+    try dev.gdnScratch(nv, 64); // no-op at the old cap
+    try testing.expect(!gpu.failed);
+}

@@ -289,7 +289,7 @@ fn ensure(d: *Dev, m: *const Model, st: *const State, n: usize) !*Verify {
         // buffers' pointers are captured in graphs that alloc-before-free into
         // a live set would break; a failed grow is dropped and retried next round.
         d.vf = Verify.init(d, m, st, n, false) catch |e| {
-            hal.noteGrowFail("verify_dev.ensure", n * m.cfg.vocab_size * 4);
+            hal.noteGrowFail("verify_dev.ensure", n * m.cfg.vocab_size * 4, e);
             return e;
         };
         d.vf.?.prof = prof;
@@ -300,7 +300,7 @@ fn ensure(d: *Dev, m: *const Model, st: *const State, n: usize) !*Verify {
     };
     if (d.vf == null) {
         d.vf = Verify.init(d, m, st, n, false) catch |e| {
-            hal.noteGrowFail("verify_dev.ensure", n * m.cfg.vocab_size * 4);
+            hal.noteGrowFail("verify_dev.ensure", n * m.cfg.vocab_size * 4, e);
             return e;
         };
         d.vf.?.prof = prof;

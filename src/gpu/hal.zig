@@ -314,7 +314,12 @@ const GrowTable = struct {
 /// failed grow here: once per site per run, with the size asked and the free VRAM then,
 /// so a fragmentation failure (free >= ask, refused anyway) reads apart from a plain
 /// shortage. Cheap: a small static table keyed by site name, no allocation, no clock.
-pub fn noteGrowFail(site: []const u8, bytes: usize) void {
+/// A refusal that is not a VRAM refusal (a host OutOfMemory from the zeroing
+/// buffer in Gpu.allocFor, a GpuHostRingFailed for pinned RAM) is not a grow
+/// failure: counting it here prints a false 'fragmentation?' line. Callers pass
+/// the error; only GpuOom/GpuDead are counted.
+pub fn noteGrowFail(site: []const u8, bytes: usize, e: anyerror) void {
+    if (e != error.GpuOom and e != error.GpuDead) return;
     while (!GrowTable.lock.tryLock()) std.atomic.spinLoopHint();
     defer GrowTable.lock.unlock();
     var i: usize = 0;
@@ -326,7 +331,11 @@ pub fn noteGrowFail(site: []const u8, bytes: usize) void {
     GrowTable.last[i] = bytes;
     if (!first) return;
     const free = if (Backend.memInfo()) |m| m.free else 0;
-    std.debug.print("zn: VRAM grow failed at {s}: asked {d} bytes, {d} bytes free ({s})\n", .{ site, bytes, free, if (free >= bytes) "free covered the ask: fragmentation?" else "plain shortage" });
+    if (fake_card != null or refuse_above != null or fake_free != null) {
+        std.debug.print("zn: VRAM grow failed at {s}: asked {d} bytes, {d} bytes free (injected test refusal)\n", .{ site, bytes, free });
+    } else {
+        std.debug.print("zn: VRAM grow failed at {s}: asked {d} bytes, {d} bytes free ({s})\n", .{ site, bytes, free, if (free >= bytes) "free covered the ask: fragmentation?" else "plain shortage" });
+    }
 }
 
 /// Tests: failed grows logged for `site` this run (and the last size asked).

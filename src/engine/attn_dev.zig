@@ -447,14 +447,14 @@ pub const AttnDev = struct {
         const ng = cap / a.m.gsz;
         const cs_bytes = if (a.g2[2] != null and a.g2[3] != null and ng >= two_from) topBlocks(ng) * a.m.kb * 8 else 0;
         const ns: Ptr = a.gpu.allocFor(.scratch, ng) catch |e| {
-            hal.noteGrowFail("attn_dev.reserve", ng * 4);
+            hal.noteGrowFail("attn_dev.reserve", ng * 4, e);
             return e;
         };
         errdefer a.gpu.freeDev(ns);
         var ncs: Ptr = 0;
         if (cs_bytes != 0) {
             ncs = B.allocFor(.scratch, cs_bytes) catch |e| {
-                hal.noteGrowFail("attn_dev.reserve", cs_bytes);
+                hal.noteGrowFail("attn_dev.reserve", cs_bytes, e);
                 return e;
             };
         }
