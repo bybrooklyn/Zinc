@@ -1083,3 +1083,62 @@ fn heldCase(gpa: std.mem.Allocator, gpu: *Gpu, a: std.mem.Allocator, r: Rig, c: 
         try testing.expect(x.reused > 0);
     };
 }
+
+test "resident Q4 gate_up experts run on Vulkan's GPU prefill, as the CPU within rounding; never streamed" {
+    const gpa = testing.allocator;
+    const hal = @import("../gpu/hal.zig");
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(12);
+    const rnd = prng.random();
+    if (!hal.vulkan()) return error.SkipZigTest; // k_xpf_gu4_res is Vulkan's
+    const r = try rigOf(a, rnd, .q4, .q4);
+    for (r.layers) |l| try testing.expect(!xpf.layerEligible(l, E, H, I) and xpf.resEligible(l, E, H, I));
+    // nothing resident: nothing to run, the format does not stream
+    try testing.expect(try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3 }) == null);
+    const xc = (try xcache.XCache.init(gpa, gpu, L, E, H, I, 0, K, .{ .bits = .{ 4, 4 } })).?;
+    defer xc.deinit();
+    try xc.makeResident(0, r.layers[0].?, .experts);
+    try xc.makeResident(1, r.layers[1].?, .experts); // the rotated one
+    const res: xpf.XPf.Res = .{ .ptrs = xc.res, .stride = xc.slot_bytes, .off = xc.off };
+    const xd = try gpu.allocF32(N * H);
+    defer gpu.freeDev(xd);
+    const yd = try gpu.allocF32(N * H);
+    defer gpu.freeDev(yd);
+    const tc_was = @import("gpu.zig").tc_off;
+    defer @import("gpu.zig").tc_off = tc_was;
+    var first: [2][]f32 = undefined;
+    for ([_]bool{ true, tc_was }) |tc_off| { // the dp4a kernel, then the cooperative-matrix one
+        @import("gpu.zig").tc_off = tc_off;
+        const x = (try xpf.XPf.initRes(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3 }, res, true)).?;
+        defer x.deinit();
+        try testing.expect(x.hasRes(0) and x.hasRes(1) and !x.hasRes(2) and !x.has(2) and x.n_res == 2);
+        try testing.expect(try x.beginMode(N, false));
+        for ([_]usize{ 1, 31, N }) |n| for (0..2) |li| {
+            const c = try chunk(a, rnd, n);
+            try gpu.put(xd, c.x);
+            try x.launchRes(li, &c.b, n, xd);
+            try x.finish(n, yd, false);
+            const got = try a.alloc(f32, n * H);
+            try gpu.get(got, yd);
+            try testing.expect(relErr(try cpuRef(a, r.layers[li].?, c, n, null), got) < 0.03); // (int8 a 64 here, a 128 on the CPU)
+        };
+        const c = try fixedChunk(a);
+        for (0..2) |li| {
+            try gpu.put(xd, c.x);
+            try x.launchRes(li, &c.b, N, xd);
+            try x.finish(N, yd, false);
+            const got = try a.alloc(f32, N * H);
+            try gpu.get(got, yd);
+            if (tc_off) first[li] = got else try testing.expectEqualSlices(f32, first[li], got); // same floats
+        }
+    }
+}
+
+fn fixedChunk(a: std.mem.Allocator) !Chunk {
+    var prng = std.Random.DefaultPrng.init(13);
+    return chunk(a, prng.random(), N);
+}
