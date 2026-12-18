@@ -23,6 +23,7 @@ const Defer = @import("defer.zig").Defer;
 const xroute = @import("xroute.zig");
 const tlsplit = @import("tlsplit.zig");
 const qch = @import("qch.zig");
+const l2pf = @import("l2pf.zig");
 
 /// ZINC_OLD_GDN_HEAD=1: the two-pass head kernel (for A/B checks).
 var old_head = false;
@@ -1273,6 +1274,7 @@ pub const Dev = struct {
     /// (`d.bank + 2` when `fuse.hid_dev` norms d.streams on-device), and non-logit steps in `d.bank + 1`.
     pub fn stepFused(d: *Dev, model: *const Model, st: *State, token: u32, want_logits: bool, output: anytype, fuse: ?Fuse) !?[]const f32 {
         const c = &model.cfg;
+        l2pf.init();
         d.fuse_hc = st.taps == null;
         const H = c.hidden_size;
         const E = c.num_experts;
@@ -1454,7 +1456,7 @@ pub const Dev = struct {
                     try xc.runRouted(li, rin[0], rin[1], d.y);
                 } else {
                     var rin: [2]Ptr = undefined;
-                    const forked = forking and try forkMoe(d, c, m, xc, scale_done, &rin);
+                    const forked = forking and try forkMoe(d, c, m, xc, scale_done, &rin, model, li);
                     if (!forked) {
                         if (forking) { // no side stream or event: back to the serial order
                             gpu.fork_on = false;
@@ -1573,12 +1575,14 @@ pub const Dev = struct {
             try gpu.get(&id_bits, d.am_ids);
             d.step_id = @as(u32, @bitCast(id_bits[0]));
             try d.streamsOut(st);
+            l2pf.gapFirst(gpu, model); // the GPU idles while the host samples
             if (ga) |a| try a.land(st, pos);
             try d.fill(st);
             return null;
         }
         try gpu.get(lg, lrow);
         try d.streamsOut(st);
+        l2pf.gapFirst(gpu, model); // the GPU idles while the host samples
         if (ga) |a| try a.land(st, pos);
         try d.fill(st);
         if (output) |o| {
@@ -1602,13 +1606,14 @@ fn expertIn(xc: *xcache.XCache, m: anytype, x: Ptr) ![2]Ptr {
 /// The MoE block's three independent chains overlapped (ZINC_MLP_FORK): the shared expert
 /// on side 0, the experts' input on side 1, the routing on the base, joined before the
 /// routed experts read them. False: no side stream or event, nothing launched (serial).
-fn forkMoe(d: *Dev, c: anytype, m: anytype, xc: *xcache.XCache, scale_done: bool, rin: *[2]Ptr) !bool {
+fn forkMoe(d: *Dev, c: anytype, m: anytype, xc: *xcache.XCache, scale_done: bool, rin: *[2]Ptr, model: *const Model, li: usize) !bool {
     const gpu = d.gpu;
     gpu.fork(0) catch return false;
     try d.shared(c, m, scale_done);
     gpu.unfork();
     try gpu.fork(1);
     rin.* = try expertIn(xc, m, d.xl);
+    l2pf.tailNext(gpu, model, li); // ZINC_L2PF: the next layer's weights to L2 beside the routing
     gpu.unfork();
     xc.setLayer(m.bp.?);
     try xc.route(Dev.off(d.xl, @intCast(c.hidden_size)), c.num_experts, c.top_k, c.norm_topk_prob);

@@ -1384,6 +1384,21 @@ pub const Gpu = struct {
         if ((p - r.host) % r.host_row != 0 or m.data.len % r.host_row != 0) return null;
         return .{ .dev = r.dev + (p - r.host) / r.host_row * r.dev_row, .q8 = true, .gl = r.gl, .fact = r.fact, .group_rows = r.group_rows, .q6 = r.q6, .q4 = r.q4 };
     }
+    /// Device address and byte size of resident matrix `m` (l2pf.zig); null if not resident.
+    pub fn devRange(self: *const Gpu, m: Mat) ?struct { ptr: hal.DevPtr, bytes: usize } {
+        const h = self.findHit(m) orelse return null;
+        if (!h.q8) return .{ .ptr = h.dev, .bytes = m.data.len };
+        const p = @intFromPtr(m.data.ptr);
+        var lo: usize = 0;
+        var hi = self.regions.items.len;
+        while (lo < hi) {
+            const mid = (lo + hi) / 2;
+            if (self.regions.items[mid].host <= p) lo = mid + 1 else hi = mid;
+        }
+        const r = self.regions.items[lo - 1];
+        return .{ .ptr = h.dev, .bytes = m.data.len / r.host_row * r.dev_row };
+    }
+
     /// y = m x on the GPU when `m` is resident. False: the caller computes it.
     pub fn matvec(self: *Gpu, m: Mat, x: []const f32, y: []f32) bool {
         return self.matmat(m, 1, x, y);
@@ -3180,7 +3195,7 @@ test "every CUDA kernel but the listed CUDA-only ones is in the Vulkan manifest"
     const V = @import("../gpu/vulkan.zig");
     // shape-specialized matvecs (off on Vulkan), the vision tower (CPU on Vulkan), GPU routing (off by default),
     // the fused mv_spec kernels and k_route_t (their unfused twins run on Vulkan)
-    const cuda_only = [_][]const u8{ "mvs_", "mms_", "vg_", "k_xroute", "k_xland", "k_xloop_", "k_hc_up_mix", "k_hc_up_mix_ref", "k_mv_silu_q8_512", "k_mv_silu_q4_512", "k_mv_silu_q6_512", "k_route_ref", "k_route_t", "k_gdn_conv_head_rowsn", "k_attn_topl", "k_attn_topf", "k_attn_score2", "k_tl_gu", "k_i8_rows", "k_attn_attend8", "k_attn_attend8_gqa", "k_attn_attend8_gqa_n", "k_xe_g_", "k_attn_prep_rows", "k_attn_score_rows", "k_attn_score8_rows", "k_attn_topk_rows", "k_attn_attend_rows", "k_attn_attend4_rows", "k_attn_combine_rows" };
+    const cuda_only = [_][]const u8{ "mvs_", "mms_", "vg_", "k_xroute", "k_xland", "k_xloop_", "k_hc_up_mix", "k_hc_up_mix_ref", "k_mv_silu_q8_512", "k_mv_silu_q4_512", "k_mv_silu_q6_512", "k_route_ref", "k_route_t", "k_gdn_conv_head_rowsn", "k_attn_topl", "k_attn_topf", "k_attn_score2", "k_tl_gu", "k_i8_rows", "k_attn_attend8", "k_attn_attend8_gqa", "k_attn_attend8_gqa_n", "k_xe_g_", "k_l2pf", "k_attn_prep_rows", "k_attn_score_rows", "k_attn_score8_rows", "k_attn_topk_rows", "k_attn_attend_rows", "k_attn_attend4_rows", "k_attn_combine_rows" };
     var it = std.mem.splitSequence(u8, ptx, ".entry ");
     _ = it.next();
     next: while (it.next()) |rest| {

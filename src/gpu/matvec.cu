@@ -525,6 +525,26 @@ extern "C" __global__ void k_spin(unsigned long long ns) {
 }
 #endif
 
+// L2 prefetch of bytes bytes at p (ZINC_L2PF, l2pf.zig): every thread issues one prefetch per
+// 128-byte line, 8 lines each. Reads and writes no memory, so it changes no result.
+// mode 1: evict_last (sm_80+ PTX; needs the CUDA compiler, so plain prefetch under clang/HIP).
+extern "C" __global__ void k_l2pf(const unsigned char *p, unsigned long long bytes, unsigned mode) {
+#if !defined(ZINC_HIP)
+    unsigned long long base = ((unsigned long long)blockIdx.x * 8 * blockDim.x + threadIdx.x) * 128ull;
+#pragma unroll
+    for (unsigned j = 0; j < 8; j++) {
+        unsigned long long i = base + (unsigned long long)j * blockDim.x * 128ull;
+        if (i < bytes) {
+#if defined(__CUDACC__) && !defined(__clang__)
+            if (mode) asm volatile("prefetch.global.L2::evict_last [%0];" ::"l"(p + i));
+            else
+#endif
+                asm volatile("prefetch.global.L2 [%0];" ::"l"(p + i));
+        }
+    }
+#endif
+}
+
 // x as int8 with one f32 scale per 64 (one warp per group of 64; 2 values a lane).
 extern "C" __global__ void k_quant_x(const float *x, signed char *xq, float *xs, unsigned cols) {
     unsigned g = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32, lane = threadIdx.x & 31;
