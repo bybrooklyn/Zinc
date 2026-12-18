@@ -57,6 +57,7 @@ pub fn build(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Moe, c: *const Conf
 /// Hold alone then decides, as before. Callers gate on this before creating a Hold.
 pub fn planned() bool {
     if (std.c.getenv("ZINC_MTP_XHOST") != null) return false;
+    if (std.c.getenv("ZINC_MTP_XVRAM")) |v| if (std.mem.eql(u8, std.mem.span(v), "1")) return true;
     return if (placement.current) |p| p.vram == null or p.mtp_x else true;
 }
 
