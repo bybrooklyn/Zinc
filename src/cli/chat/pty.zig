@@ -7,6 +7,9 @@ const View = @import("view.zig").View;
 const Display = @import("display.zig").Display;
 const term = @import("term.zig");
 
+/// std.c.T has no IOCSWINSZ on macOS (Zig 0.17.1): _IOW('t', 103, struct winsize) there.
+const IOCSWINSZ = if (@import("builtin").os.tag.isDarwin()) @as(c_int, @bitCast(@as(u32, 0x80087467))) else std.c.T.IOCSWINSZ;
+
 test "pty: editor draws, answers a reply, and Ctrl+O/Ctrl+R/Esc stay on screen" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pty
     const p = Pty.open() orelse return error.SkipZigTest;
@@ -15,7 +18,7 @@ test "pty: editor draws, answers a reply, and Ctrl+O/Ctrl+R/Esc stay on screen" 
     var ws: std.c.winsize = .{ .row = 24, .col = 80, .xpixel = 0, .ypixel = 0 };
     _ = std.c.ioctl(p.s, std.c.T.IOCGWINSZ, &ws); // read back first
     ws.col = 80;
-    _ = std.c.ioctl(p.s, std.c.T.IOCSWINSZ, &ws);
+    _ = std.c.ioctl(p.s, IOCSWINSZ, &ws);
     var sinkw: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer sinkw.deinit();
     var raw = try term.Raw.enter(p.s, &sinkw.writer);
