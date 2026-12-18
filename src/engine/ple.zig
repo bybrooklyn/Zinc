@@ -282,6 +282,12 @@ pub fn prefetch(c: *const Config, p: *const Ple, ps: *const PleState, token: u32
     }
 }
 
+/// prefetch on p's read-ahead threads only (no madvise fallback): nothing without them.
+pub fn postAhead(p: *const Ple, ps: *const PleState, token: u32) void {
+    const a = p.ahead orelse return;
+    if (a.p == p and cacheOf(p) != null) a.post(ps.hist, token);
+}
+
 /// ZINC_PLE_ROUND_AHEAD=1 (or this, true): verify rounds read their rows ahead (docs/36 §8).
 pub var round_ahead: ?bool = null;
 
@@ -291,7 +297,7 @@ pub var round_ahead: ?bool = null;
 /// ple_ahead.max_rows are left to it too.
 pub fn prefetchRound(c: *const Config, p: *const Ple, ps: *const PleState, tokens: []const u32, segs: []const usize) void {
     if (round_ahead == null) round_ahead = if (std.c.getenv("ZINC_PLE_ROUND_AHEAD")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
-    if (!round_ahead.?) return;
+    if (!round_ahead.? and !@import("vfix.zig").on(.ple)) return;
     const a = p.ahead orelse return;
     if (a.p != p or cacheOf(p) == null) return;
     var rows: [@import("ple_ahead.zig").max_rows]u64 = undefined;

@@ -10,6 +10,8 @@ const disk_cache = @import("disk_cache.zig");
 const disk_saver = @import("disk_saver.zig");
 const prefill = @import("prefill.zig");
 const verify_dev = @import("verify_dev.zig");
+const vfix = @import("vfix.zig");
+const ple = @import("ple.zig");
 const Gpu = @import("gpu.zig").Gpu;
 const Constraint = @import("../tok/grammar_constraint.zig").Constraint;
 const Tokenizer = @import("../tok/bpe.zig").Tokenizer;
@@ -1010,6 +1012,10 @@ pub const Session = struct {
             const work_start = self.usageNow();
             const round_start = self.st.decodeNow();
             const out = tokens[1..][0..@min(cap, budget - produced - 1)];
+            // the pending token's PLE rows start in while the drafts are made (ZINC_VFIX)
+            if (self.st.dev != null and vfix.on(.ple)) for (self.model.layers, self.st.layers) |*layer, *ls| {
+                if (layer.ple) |*p| ple.postAhead(p, &ls.ple.?, last);
+            };
             const history_len = self.history.items.len;
             try self.history.ensureUnusedCapacity(self.gpa, out.len + 1);
             self.history.appendAssumeCapacity(last);
@@ -1436,7 +1442,10 @@ pub const Session = struct {
             gdn_round.commitChain(&self.gdn_rd.?, self.model, &self.st, consumed);
             if (self.st.decode_profile != null) self.spec_stats.replay_ns += self.decodeElapsed(start);
         }
-        if (gids != null) try verify_dev.rowTo(dev.?, position, self.st.logits) else if (self.output == null) @memcpy(self.st.logits, logits[position * V ..][0..V]);
+        // ZINC_VFIX: no row when plain greedy (stepArgmax) would bring none down either
+        if (gids != null) {
+            if (!(vfix.on(.row) and self.greedyStep(params))) try verify_dev.rowTo(dev.?, position, self.st.logits);
+        } else if (self.output == null) @memcpy(self.st.logits, logits[position * V ..][0..V]);
         tokens[consumed] = next;
         return .{ .consumed = consumed, .accepted = accepted, .sample_ns = sample_ns, .verified_draft = k > 0 };
     }
@@ -1478,7 +1487,9 @@ pub const Session = struct {
         @memcpy(tokens[0..consumed], nodes[o..][0..consumed]);
         if (rows.len > 0 and b_wins) std.mem.copyForwards(f32, rows[0 .. consumed * W], rows[o * W ..][0 .. consumed * W]);
         if (b_wins) if (self.st.taps) |tp| tp.keep(o, consumed);
-        if (greedy) try verify_dev.rowTo(d, o + w.position, self.st.logits) else if (self.output == null) @memcpy(self.st.logits, logits[(o + w.position) * V ..][0..V]);
+        if (greedy) {
+            if (!(vfix.on(.row) and self.greedyStep(params))) try verify_dev.rowTo(d, o + w.position, self.st.logits);
+        } else if (self.output == null) @memcpy(self.st.logits, logits[(o + w.position) * V ..][0..V]);
         tokens[consumed] = w.next;
         self.spec_stats.tree_rounds += 1;
         self.spec_stats.alt_wins += @intFromBool(b_wins);
