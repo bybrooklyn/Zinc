@@ -47,6 +47,14 @@ pub fn gdnRows() bool {
     return gdn_rows.?;
 }
 
+/// ZINC_SEG_SPLIT=N: end the GPU graph segment every N decode layers (0 = off); read once.
+var seg_split: ?usize = null;
+
+pub fn segSplit() usize {
+    if (seg_split == null) seg_split = if (libc.getenv("ZINC_SEG_SPLIT")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch 0 else 0;
+    return seg_split.?;
+}
+
 /// The fused rows kernel's shapes here: dk = dv = 128, K <= 8, on CUDA (not HIP/Vulkan/Metal).
 pub fn gdnRowsShape(c: anytype) bool {
     return gdnRows() and hal.api == .cuda and !hal.hip and c.k_head_dim == 128 and c.v_head_dim == 128 and c.conv_kernel >= 1 and c.conv_kernel <= 8;
@@ -1331,6 +1339,7 @@ pub const Dev = struct {
         const xr = if (ahead == null) try d.xrFor(model, st) else null;
         errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for its go
         for (model.layers, st.layers, 0..) |*layer, *ls, li| {
+            if (segSplit() > 0 and li > 0 and li % segSplit() == 0) try gpu.segEnd();
             if (layer.ple) |*p| {
                 std.debug.assert(!normed); // (the streams change on the CPU first)
                 if (xr) |r| try xroute.drain(d, c, st, r);
