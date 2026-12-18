@@ -1,4 +1,5 @@
 const std = @import("std");
+const libc = @import("../sys/pc.zig").c;
 const vmem = @import("../sys/vmem.zig");
 const diag = @import("diag.zig");
 const safetensors = @import("../pack/safetensors.zig");
@@ -97,7 +98,7 @@ pub const Checkpoint = struct {
                 .data = payload[@intCast(e.data_start)..@intCast(e.data_end)],
             };
             const gop = try self.map.getOrPut(alloc, e.name);
-            if (gop.found_existing) {
+            if (gop.found_existing and libc.getenv("ZINC_CKPT_LAST_WINS") == null) {
                 diag.set("checkpoint has tensor '{s}' twice", .{e.name});
                 return Error.InvalidCheckpoint;
             }

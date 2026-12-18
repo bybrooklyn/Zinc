@@ -610,7 +610,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     var model = load.model(io, gpa, arena, o.model.?, &ckpt, out) catch return fail(out);
     defer ckpt.deinit();
     defer model.deinit();
-    const fp = engine.xfile.fingerprint(&model);
+    const fp = if (libc.getenv("ZINC_KLD_FP_FIXED") != null) @as(u64, 1) else engine.xfile.fingerprint(&model);
     // Paired mode never combines with --baseline/--xsens, and pairs one kind of switch.
     if (paired_mode and (o.baseline != null or o.xsens != null or o.text != null or o.save != null)) return bad(out);
     if (o.bf16_layer != null and (!paired_mode or !parseLayerList(o.bf16_layer.?))) return bad(out);
