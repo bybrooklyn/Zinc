@@ -276,3 +276,54 @@ test "coreChunk equals core token by token, bit for bit: chunks past the ring, a
         }
     }
 }
+
+test "corePool equals core bit for bit: several tokens, a warm ring, a pool and none" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(tiny.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, tiny.config);
+    defer model.deinit();
+    const c = &model.cfg;
+    const p = pleLayer(&model);
+    const H = c.hidden_size;
+    const H4 = H * c.hc_count;
+    const frames = (p.kernel - 1) * p.dilation;
+    const pool = try model_zig.Pool.create(gpa, testing.io, 3);
+    defer pool.destroy();
+    var prng = std.Random.DefaultPrng.init(0x7a9);
+    const rnd = prng.random();
+    for ([_]bool{ false, true }) |use_pool| {
+        const ring = try gpa.alloc(f32, frames * H4);
+        defer gpa.free(ring);
+        for (ring) |*v| v.* = rnd.floatNorm(f32);
+        const ring2 = try gpa.dupe(f32, ring);
+        defer gpa.free(ring2);
+        const next0 = rnd.uintLessThan(usize, frames);
+        var a: ple.PleState = .{ .hist = &.{}, .ring = ring, .next = next0 };
+        var b: ple.PleState = .{ .hist = &.{}, .ring = ring2, .next = next0 };
+        const bufs = try gpa.alloc(f32, 4 * H4 + 2 * H); // streams, key, value; then the copy
+        defer gpa.free(bufs);
+        const sa = bufs[0..H4];
+        const sb = bufs[H4..][0..H4];
+        const ka = bufs[2 * H4 ..][0..H4];
+        const kb = bufs[3 * H4 ..][0..H4];
+        const va = bufs[4 * H4 ..][0..H];
+        const vb = bufs[4 * H4 + H ..][0..H];
+        const scratch = try gpa.alloc(f32, 2 * H4);
+        defer gpa.free(scratch);
+        for (sa) |*v| v.* = rnd.floatNorm(f32);
+        @memcpy(sb, sa);
+        for (0..2 * frames + 1) |_| { // past the ring: every slot written and read again
+            for (ka) |*v| v.* = rnd.floatNorm(f32);
+            for (va) |*v| v.* = rnd.floatNorm(f32);
+            @memcpy(kb, ka);
+            @memcpy(vb, va);
+            ple.core(c, p, &a, sa, ka, va, scratch[0..H4]);
+            ple.corePool(c, p, &b, if (use_pool) pool else null, sb, kb, vb, scratch[H4..]);
+            try testing.expectEqualSlices(u32, @ptrCast(sa), @ptrCast(sb));
+            try testing.expectEqualSlices(u32, @ptrCast(ring), @ptrCast(ring2));
+            try testing.expectEqual(a.next, b.next);
+        }
+    }
+}

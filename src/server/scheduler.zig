@@ -1064,6 +1064,14 @@ pub const Scheduler = struct {
         return id;
     }
 
+    /// verify for a lone step that came back as its k best (decode.zig topReq: no grammar,
+    /// no restricted output, no draft): sampler.sampleTop, then the count.
+    pub fn verifyTop(s: *Scheduler, t: *Ticket, top: []const sampler.Candidate) !u32 {
+        const id = try sampler.sampleTop(s.gpa, top, t.params, t.prng.random());
+        try t.counts.add(s.gpa, id);
+        return id;
+    }
+
     fn sample(s: *Scheduler, t: *Ticket, row: []const f32, draft: ?u32) !u32 {
         if (s.slots.settings.output) |o| {
             for (o.ids, o.logits) |id, *l| l.* = row[id];

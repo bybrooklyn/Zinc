@@ -62,6 +62,60 @@ pub var gpu_attn = false;
 pub var ple_gpu = false;
 /// zn bench step: the router's logits replaced by these, [layers][experts] in VRAM.
 pub var bench_logits: ?hal.DevPtr = null;
+/// ZINC_TOKGAP=1: less GPU idle at each token's start, the same tokens. Each part has its
+/// own switch (=0 turns it off): ZINC_TOKGAP_PLE (the CPU PLE layer's gather and
+/// projections beside the layers before it, its core across the pool), ZINC_TOKGAP_SPLIT=n
+/// (the segment after the PLE layer ends n layers on, so its graph starts early; default 1),
+/// ZINC_TOKGAP_TOPK (serve: penalties and top-k on the device, k candidates down).
+pub var tg_ple = false;
+pub var tg_split: usize = 0;
+pub var tg_topk = false;
+/// The top-k step's graphs (round_dev.zig's banks end at 146, batch_round's start at 200).
+pub const tg_bank = 150;
+/// Chunks of k_df_topk over the logits row: tg_chunks * k candidates come down.
+pub const tg_chunks = 64;
+
+/// A sampled step's request (ZINC_TOKGAP_TOPK): the seen tokens' penalties, then the k best.
+pub const TopReq = struct {
+    k: u32, // 1..32 (k_df_topk)
+    pen: []const u32, // n, then n pairs (id, count): sampler.penalise's inputs
+    pp: f32, // presence, frequency, repetition penalties
+    fp: f32,
+    rp: f32,
+    out: []@import("../tok/sampler.zig").Candidate, // [k]: the best k of the penalised row, best
+    // first, ties by id; -inf and NaN left out (raw logits in .p)
+    n: usize = 0, // filled
+};
+
+fn tgSub(name: [*:0]const u8) bool {
+    const v = libc.getenv(name) orelse return true;
+    return !std.mem.eql(u8, std.mem.span(v), "0");
+}
+
+/// Read ZINC_TOKGAP and its parts.
+pub fn tgInit() void {
+    const v = libc.getenv("ZINC_TOKGAP") orelse return;
+    if (!std.mem.eql(u8, std.mem.span(v), "1")) return;
+    tg_ple = tgSub("ZINC_TOKGAP_PLE");
+    tg_topk = tgSub("ZINC_TOKGAP_TOPK");
+    tg_split = 1;
+    if (libc.getenv("ZINC_TOKGAP_SPLIT")) |n| tg_split = std.fmt.parseInt(usize, std.mem.span(n), 10) catch 1;
+}
+/// ZINC_GLFIX=1: less GPU idle from host work around the graph launches, the same tokens.
+/// Each part has its own switch (=0 turns it off): ZINC_GLFIX_SPIN (the host spins 50 ms, not
+/// 2 ms, before it naps in a wait: cuda_hal.c), ZINC_GLFIX_PLEMAP (the CPU PLE layer's
+/// streams go down and up by kernel and flag through page-locked memory, not by copy calls),
+/// ZINC_GLFIX_CHUNK=n (default 0, off: the segment ends every n layers, so long graphs are
+/// shorter).
+pub var gl_plemap = false;
+pub var gl_chunk: usize = 0;
+
+fn glInit() void {
+    const v = libc.getenv("ZINC_GLFIX") orelse return;
+    if (!std.mem.eql(u8, std.mem.span(v), "1")) return;
+    gl_plemap = tgSub("ZINC_GLFIX_PLEMAP");
+    if (libc.getenv("ZINC_GLFIX_CHUNK")) |n| gl_chunk = std.fmt.parseInt(usize, std.mem.span(n), 10) catch 0;
+}
 const attn = @import("attn.zig");
 const attn_dev = @import("attn_dev.zig");
 const ple = @import("ple.zig");
@@ -183,6 +237,13 @@ pub const Dev = struct {
     k_embed_pf_off: bool = false,
     gdn_conv2d_on: bool = true,
     ple_off: bool = false, // refused once: not asked again
+    tg_req: ?*TopReq = null, // this step's top-k request (BatchDev.singleTop)
+    tg_pen: Ptr = 0, // its penalties in VRAM: [1 + 2 tg_pen_cap] words
+    tg_pen_cap: usize = 0,
+    tg_out: Ptr = 0, // k_df_topk's [tg_chunks][k] values, then ids
+    tg_host: []f32 = &.{}, // their download
+    k_tg: ?[2]hal.Func = null, // k_tg_pen, k_df_topk
+    tg_off: bool = false, // refused once: not asked again
 
     /// The GPU failed (sticky fault or a failed step): leave the device path for good.
     /// Frees the mirrors and round buffers' device memory without touching the dead
@@ -345,6 +406,8 @@ pub const Dev = struct {
         if (attn_dev.vram_only and !gpu_attn) std.debug.print("zn: ZINC_KV_VRAM_ONLY is set but ZINC_GPU_ATTN=0 keeps attention on the CPU: every request will be refused\n", .{});
         // the PLE core on the GPU (ZINC_PLE_GPU=1)
         if (libc.getenv("ZINC_PLE_GPU")) |v| ple_gpu = !std.mem.eql(u8, std.mem.span(v), "0");
+        tgInit();
+        glInit();
         gpu.graphs_on = hal.Backend.graphsAvailable() and libc.getenv("ZINC_NO_GRAPHS") == null;
         // int8 activations into the int8 matvecs (ZINC_GPU_ACT8=0: float activations)
         gpu.act8 = if (libc.getenv("ZINC_GPU_ACT8")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
@@ -435,6 +498,9 @@ pub const Dev = struct {
         d.pf.free(d);
         d.freeChunk();
         if (d.scr != 0) d.gpu.freeDev(d.scr);
+        if (d.tg_pen != 0) d.gpu.freeDev(d.tg_pen);
+        if (d.tg_out != 0) d.gpu.freeDev(d.tg_out);
+        if (d.tg_host.len != 0) d.gpa.free(d.tg_host);
         for (d.owned.items) |p| d.gpu.freeDev(p);
         d.owned.deinit(d.gpa);
         d.gpa.free(d.attn_norm);
@@ -715,6 +781,102 @@ pub const Dev = struct {
         ps.next = (ps.next + 1) % pd.frames;
         d.ple_steps += 1;
         return true;
+    }
+
+    /// The top-k step's kernels and buffers for q (made outside a step); false, refused for
+    /// good, without the kernels (an older PTX): the caller takes the full row.
+    pub fn tgReady(d: *Dev, q: *const TopReq) !bool {
+        if (d.tg_off or q.k == 0 or q.k > 32) return false;
+        const gpu = d.gpu;
+        if (d.k_tg == null) {
+            const pen = gpu.func("k_tg_pen") catch null;
+            const top = gpu.func("k_df_topk") catch null;
+            if (pen == null or top == null) {
+                d.tg_off = true;
+                return false;
+            }
+            d.k_tg = .{ pen.?, top.? };
+        }
+        const words = 2 * tg_chunks * 32;
+        if (d.tg_out == 0) {
+            try gpu.segEnd(); // allocations sync the stream: not inside a graph capture
+            d.tg_host = try d.gpa.alloc(f32, words);
+            errdefer {
+                d.gpa.free(d.tg_host);
+                d.tg_host = &.{};
+            }
+            d.tg_out = try gpu.allocFor(.step, words);
+        }
+        const n = q.pen[0];
+        if (d.tg_pen == 0 or n > d.tg_pen_cap) {
+            const cap = @max(1024, std.math.ceilPowerOfTwo(usize, n) catch n);
+            try gpu.segEnd();
+            const np = try gpu.allocFor(.step, 1 + 2 * cap);
+            if (d.tg_pen != 0) gpu.freeDev(d.tg_pen);
+            d.tg_pen = np;
+            d.tg_pen_cap = cap;
+        }
+        return true;
+    }
+
+    /// After the lm_head: q's penalties on the row in place, then each chunk's best k.
+    fn tgLaunch(d: *Dev, q: *const TopReq, row: Ptr, V: usize) !void {
+        const k = d.k_tg.?;
+        var r = row;
+        var pen = d.tg_pen;
+        var vu: u32 = @intCast(V);
+        var cap: u32 = @intCast(d.tg_pen_cap);
+        var pp = q.pp;
+        var fp = q.fp;
+        var rp = q.rp;
+        var p1 = [_]?*anyopaque{ &r, &pen, &vu, &cap, &pp, &fp, &rp };
+        try d.gpu.launch(k[0], .{ cap / 256, 1, 1 }, .{ 256, 1, 1 }, 0, &p1);
+        var kk: u32 = q.k;
+        var vals = d.tg_out;
+        var ids = off(d.tg_out, tg_chunks * q.k);
+        var p2 = [_]?*anyopaque{ &r, &vu, &kk, &vals, &ids };
+        try d.gpu.launch(k[1], .{ tg_chunks, 1, 1 }, .{ 256, 1, 1 }, 0, &p2);
+    }
+
+    /// The chunks' candidates down (tg_chunks * k values and ids), merged into q.out.
+    fn tgGet(d: *Dev, q: *TopReq) !void {
+        const n = tg_chunks * q.k;
+        const h = d.tg_host[0 .. 2 * n];
+        try d.gpu.get(h, d.tg_out);
+        const ids: []const u32 = @ptrCast(h[n..]);
+        q.n = @import("../tok/sampler.zig").mergeTop(h[0..n], ids, q.out[0..q.k]);
+    }
+
+    /// The CPU PLE layer with the GPU kept busy (ZINC_TOKGAP_PLE): the layers before it
+    /// start first; the gather (it reads token ids only) and the two projections run while
+    /// they do; the core runs across the pool. The same floats as get, ple.step, put.
+    fn pleHostStep(d: *Dev, c: anytype, st: *State, p: anytype, ps: *ple.PleState, token: u32) !void {
+        const gpu = d.gpu;
+        try gpu.segEnd(); // the layers before this one run now
+        if (st.dev orelse st.trunk) |dd| dd.plePull(st) catch {}; // as ple.step
+        const H = c.hidden_size;
+        ple.gather(c, st, p, ps, token, st.ple_emb);
+        st.matvecs(&.{ p.key, p.value }, st.ple_emb, &.{ st.ple_a, st.y[0..H] });
+        if (d.glStreams(c)) |x| { // ZINC_GLFIX_PLEMAP: down by flag, up by kernel in the next segment
+            try gpu.get(x, d.streams);
+            ple.corePool(c, p, ps, st.pool, x, st.ple_a, st.y[0..H], st.ple_b);
+            @memcpy(st.streams, x);
+            try gpu.put(d.streams, x);
+            return;
+        }
+        try gpu.get(st.streams, d.streams);
+        ple.corePool(c, p, ps, st.pool, st.streams, st.ple_a, st.y[0..H], st.ple_b);
+        try gpu.put(d.streams, st.streams);
+    }
+
+    /// ZINC_GLFIX_PLEMAP: the page-locked, mapped floats a PLE layer's streams pass through
+    /// (host_xl's first hc * H: nothing else holds it between layers), or null.
+    fn glStreams(d: *Dev, c: anytype) ?[]f32 {
+        if (!gl_plemap or d.pinned[0].host_ptr == null) return null;
+        const n = c.hidden_size * c.hc_count;
+        if (n > d.host_xl.len) return null;
+        const x = d.host_xl[0..n];
+        return if (d.gpu.hand.mapped(x)) x else null;
     }
 
     fn freeChunk(d: *Dev) void {
@@ -1280,7 +1442,7 @@ pub const Dev = struct {
         defer @import("gpu.zig").noteVram(.decode);
         const pinned_xl = d.pinned[0].host_ptr != null;
         const bank_off: usize = if (!want_logits) 1 else if (if (fuse) |f| f.hid_dev else false) 2 else 0;
-        gpu.stepBeginAt(d.bank + bank_off);
+        gpu.stepBeginAt(if (d.tg_req != null) tg_bank else d.bank + bank_off);
         errdefer gpu.segAbort(); // no half-recorded segment outlives a failed step
         if (d.dfr) |f| try f.begin(d, model, st);
         errdefer if (d.dfr) |f| f.abort();
@@ -1313,6 +1475,7 @@ pub const Dev = struct {
             for (0..c.hc_count) |s| @memcpy(st.streams[s * H ..][0..H], st.x[0..H]);
             try gpu.put(d.streams, st.streams);
         }
+        if (d.tg_req) |q| try gpu.put(d.tg_pen, @as([]const f32, @ptrCast(q.pen)));
         if (d.xc) |x| x.beginToken();
         if (st.taps) |tp| try tp.ensureDev(gpu, 1, c.hc_count);
         st.ropeAt(st.pos3(st.pos), st.cos, st.sin);
@@ -1327,6 +1490,7 @@ pub const Dev = struct {
             if (layer.ple) |*p| ple.prefetch(c, p, &ls.ple.?, token);
         }
         var normed = false; // the last addInto did the next pre's norm
+        var ple_li: ?usize = null; // the last PLE layer (ZINC_TOKGAP_SPLIT counts from it)
         const ahead = d.ahead.get(d.gpa, model, st, d.xc);
         const xr = if (ahead == null) try d.xrFor(model, st) else null;
         errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for its go
@@ -1337,11 +1501,20 @@ pub const Dev = struct {
                 const t0 = Gpu.now();
                 const done = if (ple_gpu) try d.pleStep(c, st, p, &ls.ple.?, token, li) else false;
                 if (!done) {
-                    try gpu.get(st.streams, d.streams);
-                    ple.step(c, st, p, &ls.ple.?, token);
-                    try gpu.put(d.streams, st.streams);
+                    if (tg_ple) try d.pleHostStep(c, st, p, &ls.ple.?, token) else if (d.glStreams(c)) |x| {
+                        try gpu.get(x, d.streams);
+                        @memcpy(st.streams, x);
+                        ple.step(c, st, p, &ls.ple.?, token);
+                        @memcpy(x, st.streams);
+                        try gpu.put(d.streams, x);
+                    } else {
+                        try gpu.get(st.streams, d.streams);
+                        ple.step(c, st, p, &ls.ple.?, token);
+                        try gpu.put(d.streams, st.streams);
+                    }
                 }
                 st.step_prof.ple += Gpu.now() - t0;
+                ple_li = li;
             }
             try d.pre(c, &layer.attn_hc, d.attn_norm[li], true, normed);
             if (st.taps) |tp| try tp.capture(gpu, d.k.mix, li, 1, c.hc_count, d.normed, d.gate, d.streams);
@@ -1531,6 +1704,11 @@ pub const Dev = struct {
             const next: ?Ptr = if (last) d.mixer_norm else if (model.layers[li + 1].ple == null) d.attn_norm[li + 1] else null;
             if (d.dfr) |f| try f.inject(d, c, li);
             normed = try d.addInto(c, true, next);
+            // ZINC_TOKGAP_SPLIT: the segment after a PLE layer ends tg_split layers on, so its
+            // graph starts while the host still records the rest (the same launches in order)
+            if (tg_split > 0 and !last) if (ple_li) |pl| if (li == pl + tg_split) try gpu.segEnd();
+            // ZINC_GLFIX_CHUNK: a shorter graph ends every n layers (no host trip at its end)
+            if (gl_chunk > 0 and !last and (li + 1) % gl_chunk == 0) try gpu.segEnd();
         }
         if (xr) |r| try xroute.drain(d, c, st, r);
         try d.pre(c, &model.mixer, d.mixer_norm, false, normed);
@@ -1549,6 +1727,7 @@ pub const Dev = struct {
         const lrow = if (d.logits_dst != 0) d.logits_dst else d.logits;
         d.logits_dst = 0;
         try gpu.mvDev(model.lm_head, d.xl, lrow);
+        if (d.tg_req) |q| try d.tgLaunch(q, lrow, model.lm_head.rows);
         if (xr) |r| if (xroute.loop) { // the counts while the lm_head runs
             gpu.waiting = true;
             defer gpu.waiting = false;
@@ -1564,6 +1743,13 @@ pub const Dev = struct {
             st.step_prof.fill += Gpu.now() - t0;
         };
         if (ga) |a| try a.send();
+        if (d.tg_req) |q| { // singleTop: the k candidates only; st.logits stays stale
+            try d.tgGet(q);
+            try d.streamsOut(st);
+            if (ga) |a| try a.land(st, pos);
+            try d.fill(st);
+            return null;
+        }
         const lg = st.logits[0..model.lm_head.rows]; // (an MTP head's draft vocabulary: fewer)
         if (d.greedy_step) {
             // stepArgmax: k_argmax over the row on the device, the id only down

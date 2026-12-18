@@ -362,6 +362,18 @@ static double wait_limit_s(void) {
     return limit;
 }
 
+/* The spin before a wait naps: 2 ms; ZINC_GLFIX=1 (not with ZINC_GLFIX_SPIN=0) 50 ms. A nap
+   wakes up to ~70 us late (20 us asked, the timer slack added), which delays the next launch
+   after each long graph. */
+static double spin_s(void) {
+    static double v = -1;
+    if (v < 0) {
+        const char *g = getenv("ZINC_GLFIX"), *sp = getenv("ZINC_GLFIX_SPIN");
+        v = (g && g[0] == '1' && !g[1] && !(sp && sp[0] == '0')) ? 50e-3 : 2e-3;
+    }
+    return v;
+}
+
 /* Wait until query says done: spin 2 ms (a query costs ~35 ns; decode's segments run
    0.1-1 ms, and a nap overshoots by up to the timer slack), then nap, and give up past the
    limit, so work that never finishes (a hung kernel, a GPU taken by another process) fails
@@ -374,7 +386,7 @@ static bool wait_done(const char *site, CUresult (*query)(void *), void *h) {
         if (r == 600) {
             if ((spins % 64) == 0) {
                 double t = mono_s() - t0;
-                if (t < 2e-3) continue;
+                if (t < spin_s()) continue;
                 struct timespec nap = {0, 20000};
                 nanosleep(&nap, nullptr);
                 if (t > wait_limit_s()) {
@@ -410,7 +422,7 @@ bool zinc_cuda_wait_flag(const volatile uint32_t *f, ZincStream s) {
 #endif
         }
         double t = mono_s() - t0;
-        if (t > 2e-3) {
+        if (t > spin_s()) {
             struct timespec nap = {0, 20000};
             nanosleep(&nap, nullptr);
         } else if (t - tq < 20e-6) continue;
