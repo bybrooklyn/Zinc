@@ -216,16 +216,88 @@ fn sampleInnerAlloc(alloc: std.mem.Allocator, logits: []const f32, params: Sampl
     defer cands.deinit(alloc);
     const mass = try weights(alloc, logits, params, &cands);
     if (cands.items.len == 0) return argmax(logits);
+    return draw(cands.items, mass, rnd);
+}
 
+fn draw(cands: []const Candidate, mass: f32, rnd: std.Random) u32 {
     var r = rnd.float(f32) * mass;
-    for (cands.items) |c| {
+    for (cands) |c| {
         r -= c.p;
         if (r <= 0.0) return c.id;
     }
-    return cands.items[0].id;
+    return cands[0].id;
 }
 
-const Candidate = struct { id: u32, p: f32 };
+pub const Candidate = struct { id: u32, p: f32 };
+
+/// sample() on a penalised row of which only `top` is known: its best params.top_k
+/// (or more), best first, ties by id, -inf and NaN left out, raw logits in .p (mergeTop).
+/// The same id and the same draws as sample() on the whole row when temperature > 0 and
+/// top_k is in 1..1024: weights' top_k branch on the same candidates, the same max.
+pub fn sampleTop(alloc: std.mem.Allocator, top: []const Candidate, params: SampleParams, rnd: std.Random) !u32 {
+    std.debug.assert(params.temperature > 0.0 and params.top_k > 0 and params.top_k <= 1024 and top.len <= params.top_k);
+    if (top.len == 0) return 0; // every logit masked: argmax gives 0
+    const max_v = top[0].p; // scan.max: NaN skipped, so the best kept value
+    const inv_t = 1.0 / params.temperature;
+    if (std.math.isInf(max_v) or !std.math.isFinite(inv_t)) return top[0].id; // argmax: the first max
+    const min_logit = if (params.min_p > 0.0) max_v + @log(params.min_p) / inv_t else -std.math.inf(f32);
+    var cands: std.ArrayList(Candidate) = .empty;
+    defer cands.deinit(alloc);
+    try cands.ensureTotalCapacity(alloc, top.len);
+    for (top) |c| { // selectTop keeps the k best at or above min_logit: a prefix of these
+        if (!(c.p >= min_logit)) break;
+        cands.appendAssumeCapacity(c);
+    }
+    if (cands.items.len == 0) return top[0].id; // weights gives none: argmax
+    const mass = cut(&cands, params.top_p, expTop(cands.items, max_v, inv_t));
+    return draw(cands.items, mass, rnd);
+}
+
+/// The best out.len (k) of candidate lists (vals[i] at token ids[i], in any order, the ids
+/// distinct) into out: best first, ties by id, -inf and NaN left out (selectTop's order).
+/// Returns how many there are.
+pub fn mergeTop(vals: []const f32, ids: []const u32, out: []Candidate) usize {
+    const better = struct {
+        fn f(v: f32, id: u32, c: Candidate) bool {
+            return v > c.p or (v == c.p and id < c.id);
+        }
+    }.f;
+    var n: usize = 0;
+    if (out.len == 0) return 0;
+    for (vals, ids) |v, id| {
+        if (v == -std.math.inf(f32) or std.math.isNan(v)) continue;
+        if (n == out.len and !better(v, id, out[n - 1])) continue;
+        if (n < out.len) n += 1;
+        var j = n - 1;
+        while (j > 0 and better(v, id, out[j - 1])) : (j -= 1) out[j] = out[j - 1];
+        out[j] = .{ .id = id, .p = v };
+    }
+    return n;
+}
+
+/// The candidates' weights exp((logit - max_v) / t) in place; their sum, in order.
+fn expTop(cands: []Candidate, max_v: f32, inv_t: f32) f32 {
+    var sum: f32 = 0.0;
+    for (cands) |*c| {
+        c.p = @exp((c.p - max_v) * inv_t);
+        sum += c.p;
+    }
+    return sum;
+}
+
+/// The shortest prefix reaching top_p of sum (cands best first); its mass.
+fn cut(cands: *std.ArrayList(Candidate), top_p: f32, sum: f32) f32 {
+    const thresh = top_p * sum;
+    var cum: f32 = 0.0;
+    var keep: usize = 0;
+    for (cands.items, 0..) |c, i| {
+        cum += c.p;
+        keep = i + 1;
+        if (cum >= thresh) break;
+    }
+    cands.shrinkRetainingCapacity(keep);
+    return cum;
+}
 
 /// Retain the same unnormalized weights and order used by sample. NaN counts as masked.
 /// No candidates (callers then take argmax) when all are masked, a logit is +inf, or
@@ -244,10 +316,7 @@ fn weights(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, 
         // which cost several ms a token at 248K entries
         try selectTop(alloc, logits, k, min_logit, cands);
         if (cands.items.len == 0) return 0;
-        for (cands.items) |*c| {
-            c.p = @exp((c.p - max_v) * inv_t);
-            sum += c.p;
-        }
+        sum = expTop(cands.items, max_v, inv_t);
     } else nucleus: {
         // top_k off: the nucleus almost always lies in the best 1024, so find those without
         // sorting the vocabulary and stop where their mass reaches top_p of the total
@@ -299,17 +368,7 @@ fn weights(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, 
         }
         break :nucleus;
     }
-    const thresh = params.top_p * sum;
-    var cum: f32 = 0.0;
-    var keep: usize = 0;
-    for (cands.items, 0..) |c, i| {
-        cum += c.p;
-        keep = i + 1;
-        if (cum >= thresh) break;
-    }
-
-    cands.shrinkRetainingCapacity(keep);
-    return cum;
+    return cut(cands, params.top_p, sum);
 }
 
 /// The k largest logits at or above min_logit into cands, in descending order (raw logits in .p).
@@ -769,4 +828,68 @@ test "the nucleus from the band is the one from the best 1024, weights and all" 
         compared += 1;
     }
     try std.testing.expect(compared >= 150);
+}
+
+test "sampleTop on mergeTop's chunked top-k equals sample on the whole row, draw for draw" {
+    const a = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x70c6a9);
+    const r = prng.random();
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+    var row: [1000]f32 = undefined;
+    var vals: [10 * 32]f32 = undefined;
+    var ids: [10 * 32]u32 = undefined;
+    var out: [32]Candidate = undefined;
+    const ps = [_]SampleParams{
+        .{ .temperature = 1.0, .top_p = 0.95, .top_k = 20 },
+        .{ .temperature = 0.7, .top_p = 0.8, .top_k = 20, .min_p = 0.05 },
+        .{ .temperature = 2.0, .top_p = 1.0, .top_k = 1 },
+        .{ .temperature = 1.3, .top_p = 0.5, .top_k = 32, .min_p = 2.0 }, // min_p > 1: none pass
+        .{ .temperature = 1e-45, .top_p = 0.9, .top_k = 8 }, // 1/t infinite: argmax
+    };
+    for (0..300) |round| {
+        const n = 1 + r.uintLessThan(usize, row.len);
+        for (row[0..n]) |*v| v.* = switch (r.uintLessThan(u8, 10)) {
+            0 => nan,
+            1 => -inf,
+            2 => @floatFromInt(r.uintLessThan(u8, 3)), // ties
+            3 => if (round % 50 == 0) inf else 0.0,
+            else => if (round % 9 == 0) -inf else r.floatNorm(f32) * 3,
+        };
+        for (ps) |p| {
+            // chunks as k_df_topk makes them: each chunk's best k (ties by id), -inf padded
+            const k = p.top_k;
+            const nb = 10;
+            const chunk = (n + nb - 1) / nb;
+            for (0..nb) |b| {
+                const lo = @min(n, b * chunk);
+                const hi = @min(n, lo + chunk);
+                var tv: [32]f32 = @splat(-inf);
+                var ti: [32]u32 = @splat(0xffffffff);
+                for (lo..hi) |j| {
+                    const v = row[j];
+                    const id: u32 = @intCast(j);
+                    if (!(v > tv[k - 1] or (v == tv[k - 1] and id < ti[k - 1]))) continue;
+                    var q = k - 1;
+                    while (q > 0 and (v > tv[q - 1] or (v == tv[q - 1] and id < ti[q - 1]))) : (q -= 1) {
+                        tv[q] = tv[q - 1];
+                        ti[q] = ti[q - 1];
+                    }
+                    tv[q] = v;
+                    ti[q] = id;
+                }
+                @memcpy(vals[b * k ..][0..k], tv[0..k]);
+                @memcpy(ids[b * k ..][0..k], ti[0..k]);
+            }
+            const got_n = mergeTop(vals[0 .. nb * k], ids[0 .. nb * k], out[0..k]);
+            var ra = std.Random.DefaultPrng.init(round);
+            var rb = std.Random.DefaultPrng.init(round);
+            for (0..4) |_| {
+                const want = try sample(a, row[0..n], p, ra.random());
+                const got = try sampleTop(a, out[0..got_n], p, rb.random());
+                try std.testing.expectEqual(want, got);
+            }
+            try std.testing.expectEqual(ra.random().int(u64), rb.random().int(u64)); // as many draws
+        }
+    }
 }

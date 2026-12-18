@@ -1313,12 +1313,20 @@ extern "C" __global__ void k_xland(const unsigned *st, const volatile unsigned *
         __syncthreads();
         __threadfence_system();
     }
+    // the log is in mapped host memory: read it once a block, not once a thread
+    __shared__ unsigned s_k, s_mask, s_w[8];
+    if (threadIdx.x == 0) {
+        s_k = log[17];
+        s_mask = log[16];
+    }
+    if (threadIdx.x < 8) s_w[threadIdx.x] = log[8 + threadIdx.x];
+    __syncthreads();
     if (i >= n) return;
-    unsigned k = log[17], mask = log[16], h = 0, c = 0;
+    unsigned k = s_k, mask = s_mask, h = 0, c = 0;
     float s = 0.f;
     for (unsigned o = 0; o < k; o++) {
         float v = (mask >> o) & 1 ? yk[(size_t)(h++) * n + i] : rows[(size_t)(c++) * n + i];
-        s = __fadd_rn(s, __fmul_rn(__uint_as_float(log[8 + o]), v));
+        s = __fadd_rn(s, __fmul_rn(__uint_as_float(s_w[o]), v));
     }
     y[i] = s;
 }
@@ -2404,6 +2412,112 @@ extern "C" __global__ void __launch_bounds__(256, 2) k_gdn_conv_head1n(float *S_
         float m = fmaxf(mx[cg & 2], mx[cg | 1]), ivq = m > 0.f ? 127.f / m : 0.f;
         xq[h * 128 + j] = (signed char)__float2int_rn(y * ivq);
         if ((j & 63) == 0) xs[h * 2 + j / 64] = m / 127.f;
+    }
+}
+
+// k_xek_gdn (ZINC_XEK_GDN): k_gdn_conv_head1n over 4 blocks a v head (block h*4 + cg: state
+// columns cg*32..cg*32+31, 128 threads, thread (w, lane) the old thread's row group w of
+// column j), so nv*4 blocks fill the SMs. Each block convolves all of the key head's q/k
+// channels (the norms need them) and its own 32 v channels; cnt[kh] counts 4 rep blocks.
+// The state column is loaded before the conv. Every sum keeps its order: the 32-row runs,
+// red[0]+..+red[3], warpSum over the 32 lanes of column group cg. Each block puts its o
+// (before the norm) in o_all and its nrm[cg] in fin[nv + h*4 + cg]; the head's last block
+// (fin[h] counts) finishes the norm, gate, output and int8 copy for all 128 columns, as the
+// old threads 0..127 did, and zeroes fin[h]. fin: [nv] counts (zero between launches) then
+// [4 nv] floats.
+extern "C" __global__ void __launch_bounds__(128) k_xek_gdn(float *S_all, const float *raw, const float *conv, float *hist, unsigned *cnt,
+                                                            const float *a_exp, const float *dt_bias, const float *normw, float *o_all,
+                                                            signed char *xq, float *xs, unsigned cd, unsigned key_dim, unsigned K,
+                                                            unsigned rep, float eps, unsigned gate_silu, float qscale, unsigned *fin) {
+    __shared__ float sq[128], sk[128], sv[32], red[4][32], dlt[32], nrm[4], nq[4], nk[4], mx[4];
+    __shared__ unsigned last, done_all;
+    const unsigned t = threadIdx.x, lane = t & 31, w = t >> 5;
+    const unsigned h = blockIdx.x >> 2, cg = blockIdx.x & 3, j = cg * 32 + lane, nv = gridDim.x >> 2, kh = h / rep;
+    const float *z = raw + cd, *a = z + nv * 128, *b = a + nv;
+    float *S = S_all + (size_t)h * 128 * 128 + (size_t)w * 32 * 128 + j;
+    float c0[32];
+#pragma unroll
+    for (int r = 0; r < 32; r++) c0[r] = S[r * 128];
+    float hq[7], hk[7], hv[7], iq = 0.f, ik = 0.f, iv = 0.f;
+    {
+        const unsigned cq = kh * 128 + t, ck = key_dim + cq;
+        float qv = convAt(raw, conv, hist, cd, K, cq, hq, iq), kv = convAt(raw, conv, hist, cd, K, ck, hk, ik);
+        if (t < 32) {
+            const unsigned cv = 2 * key_dim + h * 128 + cg * 32 + t;
+            sv[t] = convAt(raw, conv, hist, cd, K, cv, hv, iv);
+            convPut(hist, cd, K, cv, hv, iv); // these v channels are this block's alone
+        }
+        float a2 = warpSum(qv * qv), b2 = warpSum(kv * kv);
+        if (lane == 0) {
+            nq[w] = a2;
+            nk[w] = b2;
+        }
+        sq[t] = qv;
+        sk[t] = kv;
+    }
+    __syncthreads();
+    unsigned done = t == 0 ? atomicAdd(cnt + kh, 1u) : 0;
+    if (t == 0) last = done == 4 * rep - 1;
+    sq[t] *= qscale * rsqrtf(nq[0] + nq[1] + nq[2] + nq[3] + 1e-6f);
+    sk[t] *= rsqrtf(nk[0] + nk[1] + nk[2] + nk[3] + 1e-6f);
+    __syncthreads();
+    float ax = a[h] + dt_bias[h];
+    float sp = ax > 20.f ? ax : log1pf(__expf(ax));
+    float decay = __expf(-a_exp[h] * sp), beta = sigm(b[h]);
+    float p0 = 0.f;
+#pragma unroll
+    for (int r = 0; r < 32; r++) { c0[r] = c0[r] * decay; p0 += c0[r] * sk[w * 32 + r]; }
+    red[w][lane] = p0;
+    __syncthreads();
+    if (t < 32) dlt[t] = (sv[t] - (red[0][t] + red[1][t] + red[2][t] + red[3][t])) * beta;
+    __syncthreads();
+    if (last) { // every block of this key head has read its q/k history
+        const unsigned cq = kh * 128 + t, ck = key_dim + cq;
+        convPut(hist, cd, K, cq, hq, iq);
+        convPut(hist, cd, K, ck, hk, ik);
+        if (t == 0) cnt[kh] = 0;
+    }
+    {
+        float o = 0.f;
+#pragma unroll
+        for (int r = 0; r < 32; r++) { c0[r] += sk[w * 32 + r] * dlt[lane]; S[r * 128] = c0[r]; o += c0[r] * sq[w * 32 + r]; }
+        red[w][lane] = o;
+    }
+    __syncthreads();
+    float *fn = (float *)(fin + nv);
+    if (w == 0) {
+        float o = red[0][lane] + red[1][lane] + red[2][lane] + red[3][lane];
+        float s = warpSum(o * o);
+        o_all[h * 128 + j] = o;
+        if (lane == 0) fn[h * 4 + cg] = s;
+        __threadfence();
+        __syncwarp();
+        if (lane == 0) done_all = atomicAdd(fin + h, 1u) == 3;
+    }
+    __syncthreads();
+    if (!done_all) return;
+    __threadfence();
+    if (t < 4) nrm[t] = ((volatile float *)fn)[h * 4 + t];
+    if (t == 0) fin[h] = 0;
+    const float o = ((volatile float *)o_all)[h * 128 + t];
+    __syncthreads();
+    float y;
+    { // the old threads 0..127 (column t, cg = w)
+        float inv = rsqrtf((nrm[0] + nrm[1] + nrm[2] + nrm[3]) / 128.f + eps);
+        float zz = z[h * 128 + t];
+        float gate = gate_silu ? siluf(zz) : sigm(zz);
+        y = normw[t] * (o * inv) * gate;
+        o_all[h * 128 + t] = y;
+        float m = fabsf(y);
+        for (int s = 16; s > 0; s >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, s));
+        if (lane == 0) mx[w] = m;
+    }
+    if (xq == nullptr) return;
+    __syncthreads();
+    {
+        float m = fmaxf(mx[w & 2], mx[w | 1]), ivq = m > 0.f ? 127.f / m : 0.f;
+        xq[h * 128 + t] = (signed char)__float2int_rn(y * ivq);
+        if ((t & 63) == 0) xs[h * 2 + t / 64] = m / 127.f;
     }
 }
 
@@ -4854,6 +4968,22 @@ extern "C" __global__ void __launch_bounds__(256) k_df_topk(const float *x, unsi
         if (bt[0] == threadIdx.x) head++;
         __syncthreads();
     }
+}
+
+// Sampling penalties on a logits row in place, as sampler.zig penalise does them (devstep.zig
+// ZINC_TOKGAP_TOPK): buf[0] = n, then n pairs (token id, count), ids distinct. Each step is
+// rounded alone (no fused multiply-add), so the values are the CPU's bit for bit.
+extern "C" __global__ void k_tg_pen(float *row, const unsigned *buf, unsigned V, unsigned cap, float pp, float fp, float rp) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= buf[0] || i >= cap) return;
+    const unsigned id = buf[1 + 2 * i], cnt = buf[2 + 2 * i];
+    if (id >= V) return;
+    float v = row[id];
+    if (!isfinite(v)) return;
+    if (pp != 0.f) v = __fsub_rn(v, pp);
+    if (fp != 0.f) v = __fsub_rn(v, __fmul_rn(fp, __uint2float_rn(cnt)));
+    if (rp != 1.f && rp > 0.f) v = v >= 0.f ? __fdiv_rn(v, rp) : __fmul_rn(v, rp);
+    row[id] = v;
 }
 
 // PLE core for one token (ple.zig core()), one block per stream s (grid = hc), blockDim 1024.

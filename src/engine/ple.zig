@@ -282,6 +282,12 @@ pub fn prefetch(c: *const Config, p: *const Ple, ps: *const PleState, token: u32
     }
 }
 
+/// prefetch on p's read-ahead threads only (no madvise fallback): nothing without them.
+pub fn postAhead(p: *const Ple, ps: *const PleState, token: u32) void {
+    const a = p.ahead orelse return;
+    if (a.p == p and cacheOf(p) != null) a.post(ps.hist, token);
+}
+
 /// ZINC_PLE_ROUND_AHEAD=1 (or this, true): verify rounds read their rows ahead (docs/36 §8).
 pub var round_ahead: ?bool = null;
 
@@ -291,7 +297,7 @@ pub var round_ahead: ?bool = null;
 /// ple_ahead.max_rows are left to it too.
 pub fn prefetchRound(c: *const Config, p: *const Ple, ps: *const PleState, tokens: []const u32, segs: []const usize) void {
     if (round_ahead == null) round_ahead = if (std.c.getenv("ZINC_PLE_ROUND_AHEAD")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
-    if (!round_ahead.?) return;
+    if (!round_ahead.? and !@import("vfix.zig").on(.ple)) return;
     const a = p.ahead orelse return;
     if (a.p != p or cacheOf(p) == null) return;
     var rows: [@import("ple_ahead.zig").max_rows]u64 = undefined;
@@ -386,6 +392,65 @@ pub fn core(c: *const Config, p: *const Ple, ps: *PleState, streams: []f32, key:
 }
 
 const max_taps = 16;
+
+/// `core` across the pool (ZINC_TOKGAP_PLE): each stream's norms and gate are a task, then
+/// the conv in channel chunks. The same floats as core: every group sum and every channel's
+/// arithmetic is core's, in core's order, and the ring frame is written after every read.
+pub fn corePool(c: *const Config, p: *const Ple, ps: *PleState, pool: ?*Pool, streams: []f32, key: []f32, value: []const f32, scratch: []f32) void {
+    const pl = pool orelse return core(c, p, ps, streams, key, value, scratch);
+    if (p.kernel > max_taps) return core(c, p, ps, streams, key, value, scratch);
+    const H4 = c.hidden_size * c.hc_count;
+    const frames = ps.ring.len / H4;
+    const chunk = @max(64, (H4 + 15) / 16); // 16 tasks (512 channels at 2048 x 4)
+    const Ctx = struct {
+        c: *const Config,
+        p: *const Ple,
+        chunk: usize,
+        ring: []const f32,
+        streams: []f32,
+        key: []f32,
+        value: []const f32,
+        scratch: []f32,
+        slots: [max_taps]usize = undefined,
+        fn norms(x: *anyopaque, s: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(x));
+            const H = j.c.hidden_size;
+            const eps = j.c.rms_norm_eps;
+            const o = s * H;
+            const k = j.key[o..][0..H];
+            const sc = j.scratch[o..][0..H];
+            groupRms(k, j.p.key1p[o..][0..H], H, eps, k);
+            groupRms(j.streams[o..][0..H], j.p.query1p[o..][0..H], H, eps, sc);
+            const inv_sqrt_h = 1.0 / @sqrt(@as(f32, @floatFromInt(H)));
+            var gate = dot(k, sc) * inv_sqrt_h;
+            const mag = @sqrt(@max(@abs(gate), 1e-6));
+            gate = if (gate > 0) mag else if (gate < 0) -mag else 0.0;
+            const sg = sigmoid(gate);
+            for (k, j.value[0..H]) |*g, v| g.* = sg * v;
+            groupRms(k, j.p.conv1p[o..][0..H], H, eps, sc);
+        }
+        fn conv(x: *anyopaque, t: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(x));
+            const H4_ = j.c.hidden_size * j.c.hc_count;
+            const K = j.p.kernel;
+            const lo = t * j.chunk;
+            for (lo..@min(lo + j.chunk, H4_)) |ch| {
+                var acc = j.p.conv[ch * K + K - 1] * j.scratch[ch];
+                for (0..K - 1) |k| acc += j.p.conv[ch * K + k] * j.ring[j.slots[k] * H4_ + ch];
+                j.streams[ch] += j.key[ch] + silu(acc);
+            }
+        }
+    };
+    var ctx: Ctx = .{ .c = c, .p = p, .chunk = chunk, .ring = ps.ring, .streams = streams, .key = key, .value = value, .scratch = scratch };
+    for (0..p.kernel - 1) |k| {
+        const age = (p.kernel - 1 - k) * p.dilation;
+        ctx.slots[k] = (ps.next + frames - age) % frames;
+    }
+    pl.run(c.hc_count, &ctx, Ctx.norms);
+    pl.run((H4 + chunk - 1) / chunk, &ctx, Ctx.conv);
+    @memcpy(ps.ring[ps.next * H4 ..][0..H4], scratch);
+    ps.next = (ps.next + 1) % frames;
+}
 
 /// `core` for n tokens in order (streams and key [n][hc*H], value [n][H], cin [n][hc*H]
 /// scratch), the same floats as n calls of core (ple_test.zig checks): a token's norms, gate
