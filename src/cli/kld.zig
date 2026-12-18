@@ -25,6 +25,8 @@ const usage =
     \\  its first --tokens tokens in windows, the reference as top-k logits (~0.5 KB a token),
     \\  one resumable file a window. Reports KL (a lower bound), top-1 and perplexity per domain
     \\  with 95% intervals; --baseline: exit 3 when KL rises above the baseline's upper bound.
+    \\  --ref-package (save only): the reference is a ZIR package with the trunk tier its env picks
+    \\  (ZINC_TRUNK_Q4=0: int8), not BF16: score the same package's q4/q6 trunk against it (relative KL).
     \\  --prefill N: the first N tokens go in as a prompt (the GPU-resident prefill), the rest are
     \\  scored step by step from the last of them: the KL the prefill path leaves.
     \\  --route-bias EPS (compare only): ZINC_ROUTE_BIAS for this run (0: off, the default):
@@ -513,7 +515,20 @@ fn writeJson(io: std.Io, path: []const u8, r: *const engine.kld.Report) !void {
 }
 
 /// `run`, leaving a comparison's figures in `res`.
-fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer, res: *Result) !u8 {
+fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, all_args: []const []const u8, out: *std.Io.Writer, res: *Result) !u8 {
+    // --ref-package takes no value: the pairs below are the rest
+    var ref_package = false;
+    const args = blk: {
+        const kept = try arena.alloc([]const u8, all_args.len);
+        var n: usize = 0;
+        for (all_args) |x| if (std.mem.eql(u8, x, "--ref-package")) {
+            ref_package = true;
+        } else {
+            kept[n] = x;
+            n += 1;
+        };
+        break :blk kept[0..n];
+    };
     defer skip = 0; // a later in-process run (tests) starts clean
     defer prefill_n = 0;
     const sc = engine.placement.current;
