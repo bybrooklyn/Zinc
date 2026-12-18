@@ -62,12 +62,17 @@ fn isSafeRepo(repo: []const u8) bool {
     return true;
 }
 
-fn curlCmd(alloc: std.mem.Allocator, repo: []const u8, file: []const u8, dest: []const u8, flags: []const u8) ![:0]const u8 {
-    return try std.fmt.allocPrintSentinel(alloc, "curl -fL --connect-timeout 30 --speed-limit 1024 --speed-time 120 {s} 'https://huggingface.co/{s}/resolve/main/{s}' -o '{s}'", .{ flags, repo, file, dest }, 0);
+/// Where a repo's files are: `base` ++ file name.
+fn baseUrl(alloc: std.mem.Allocator, repo: []const u8) ![]u8 {
+    return std.fmt.allocPrint(alloc, "https://huggingface.co/{s}/resolve/main/", .{repo});
 }
 
-fn curl(alloc: std.mem.Allocator, repo: []const u8, file: []const u8, dest: []const u8, flags: []const u8) !bool {
-    const cmd = try curlCmd(alloc, repo, file, dest, flags);
+fn curlCmd(alloc: std.mem.Allocator, base: []const u8, file: []const u8, dest: []const u8, flags: []const u8) ![:0]const u8 {
+    return try std.fmt.allocPrintSentinel(alloc, "curl -fL --connect-timeout 30 --speed-limit 1024 --speed-time 120 {s} '{s}{s}' -o '{s}'", .{ flags, base, file, dest }, 0);
+}
+
+fn curl(alloc: std.mem.Allocator, base: []const u8, file: []const u8, dest: []const u8, flags: []const u8) !bool {
+    const cmd = try curlCmd(alloc, base, file, dest, flags);
     defer alloc.free(cmd);
     return system(cmd.ptr) == 0;
 }
@@ -79,26 +84,38 @@ pub fn shardComplete(io: std.Io, alloc: std.mem.Allocator, path: []const u8) boo
     return true;
 }
 
+/// Tries at a shard before the pull fails (a rerun still resumes it): a ~5 GB shard over
+/// a home connection sees the odd dropped connection, which should not end a 112 GB pull.
+pub const shard_tries = 5;
+
 /// Download the checkpoint into `dir`. Resumable; never deletes or overwrites a complete shard.
 pub fn executePull(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, dir: []const u8, out: *std.Io.Writer) !void {
-    if (!isSafeRepo(repo) or std.mem.indexOfScalar(u8, dir, '\'') != null) return error.UnsafeArgument;
-    try std.Io.Dir.cwd().createDirPath(io, dir);
-
+    if (!isSafeRepo(repo)) return error.UnsafeArgument;
+    const base = try baseUrl(alloc, repo);
+    defer alloc.free(base);
     try out.print("zn pull: {s} -> {s}\n", .{ repo, dir });
     try out.flush();
+    return pullFrom(io, alloc, base, dir, out);
+}
+
+/// The pull itself, from any base URL (the tests serve a fake repo on loopback).
+pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []const u8, out: *std.Io.Writer) !void {
+    if (std.mem.indexOfScalar(u8, base, '\'') != null or std.mem.indexOfScalar(u8, dir, '\'') != null) return error.UnsafeArgument;
+    try std.Io.Dir.cwd().createDirPath(io, dir);
+
     for ([_][]const u8{ "config.json", "model.safetensors.index.json" }) |f| {
         const dest = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, f });
         defer alloc.free(dest);
-        if (!try curl(alloc, repo, f, dest, "-s")) return error.DownloadFailed;
+        if (!try curl(alloc, base, f, dest, "-s")) return error.DownloadFailed;
     }
     // not every repo has one
     const gen_dest = try std.fmt.allocPrint(alloc, "{s}/generation_config.json", .{dir});
     defer alloc.free(gen_dest);
-    _ = try curl(alloc, repo, "generation_config.json", gen_dest, "-s");
+    _ = try curl(alloc, base, "generation_config.json", gen_dest, "-s");
     const tok_dest = try std.fmt.allocPrint(alloc, "{s}/tokenizer.json", .{dir});
     defer alloc.free(tok_dest);
-    if (!try curl(alloc, repo, "tokenizer.json", tok_dest, "-s") and
-        !try curl(alloc, repo, "tokenizer-compat/tokenizer.json", tok_dest, "-s")) return error.DownloadFailed;
+    if (!try curl(alloc, base, "tokenizer.json", tok_dest, "-s") and
+        !try curl(alloc, base, "tokenizer-compat/tokenizer.json", tok_dest, "-s")) return error.DownloadFailed;
 
     const idx_path = try std.fmt.allocPrint(alloc, "{s}/model.safetensors.index.json", .{dir});
     defer alloc.free(idx_path);
@@ -120,13 +137,21 @@ pub fn executePull(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, dir: 
         }
         try out.print("  [{d}/{d}] {s}\n", .{ i + 1, shards.len, sh });
         try out.flush();
-        const finished = try curl(alloc, repo, sh, local, "-C - --progress-bar");
-        // a whole transfer that still has no valid header was corrupt before: fetch it afresh once
-        if (finished and !shardComplete(io, alloc, local)) {
-            std.Io.Dir.cwd().deleteFile(io, local) catch {};
-            _ = try curl(alloc, repo, sh, local, "--progress-bar");
+        var tries: usize = 0;
+        while (!shardComplete(io, alloc, local)) : (tries += 1) {
+            if (tries == shard_tries) return error.DownloadFailed;
+            if (tries > 0) {
+                try out.print("  [{d}/{d}] {s}: the transfer stopped, resuming\n", .{ i + 1, shards.len, sh });
+                try out.flush();
+            }
+            // a connection that drops mid-shard (curl exit 18) leaves a partial file: resume it
+            const finished = try curl(alloc, base, sh, local, "-C - --progress-bar");
+            // a whole transfer that still has no valid header was corrupt before: fetch it afresh
+            if (finished and !shardComplete(io, alloc, local)) {
+                std.Io.Dir.cwd().deleteFile(io, local) catch {};
+                _ = try curl(alloc, base, sh, local, "--progress-bar");
+            }
         }
-        if (!shardComplete(io, alloc, local)) return error.DownloadFailed;
     }
     try out.print("zn pull: done. Next: zn serve --model {s}\n", .{dir});
     try out.flush();
@@ -194,10 +219,15 @@ test "an index with no shards, or a shard that is not .safetensors, is refused" 
 
 test "curl command carries stall bounds" {
     const alloc = std.testing.allocator;
-    const c = try curlCmd(alloc, "a/b", "f", "d", "-s");
+    const c = try curlCmd(alloc, "https://huggingface.co/a/b/resolve/main/", "f", "d", "-s");
     defer alloc.free(c);
     try std.testing.expect(std.mem.indexOf(u8, c, "--connect-timeout 30") != null);
     try std.testing.expect(std.mem.indexOf(u8, c, "--speed-time") != null);
+    try std.testing.expect(std.mem.indexOf(u8, c, "'https://huggingface.co/a/b/resolve/main/f' -o 'd'") != null);
+}
+
+test {
+    _ = @import("pull_test.zig");
 }
 
 test "repo ids that could break out of the shell quoting are rejected" {
