@@ -51,6 +51,9 @@ pub var q6tc_off = false;
 /// Fused prefill hyper-up mix TC kernel: opt-in ZINC_HC_PF=1 (default off, same reason:
 /// its reduction order differs from mmDev+k_mix_qn, so default prefill logits stay put).
 var hcpf_off = true;
+/// ZINC_HC_V2=1: k_hc_up_mix4_v2 (per-block max slots, no last-block handoff) for q8 decode
+/// hyper-connections (A/B; bit-identical sums, default off).
+var hc_v2 = false;
 /// Up to this many rows of X run the skinny kernels (rounds); ZINC_NO_SKINNY=1: the
 /// batched ones (A/B).
 pub const skinny_max = 16;
@@ -207,9 +210,11 @@ pub const Gpu = struct {
     hcum: ?hal.Func = null, // k_hc_up_mix4 (CUDA's mv_spec only); hcum_off: not in this module
     hcum_120: ?hal.Func = null, // k_hc_up_mix2_120 (Blackwell single-wave)
     hcum_q6: ?hal.Func = null, // k_hc_up_mix4_q6
-    hcum_cnt: hal.DevPtr = 0, // zeroed atomic counters [hcum_cnt_n] for k_hc_up_mix4
+    hcum_cnt: hal.DevPtr = 0, // zeroed atomic counters [hcum_cnt_n] for k_hc_up_mix4, then k_hc_up_mix4_v2's slots (hcumSlots)
     hcum_cnt_n: usize = 0,
     hcum_120_off: bool = false,
+    hcum_v2: ?hal.Func = null, // k_hc_up_mix4_v2 (ZINC_HC_V2=1)
+    hcum_v2_off: bool = false,
     kt_file: ktune.File = undefined, // autotune cache (ktune.zig); kt_loaded/kt_off gate it
     kt_loaded: bool = false,
     kt_off: bool = false, // ZINC_TUNE=0, or no cache home: today's choices, no timing
@@ -299,6 +304,7 @@ pub const Gpu = struct {
         q4tc_off = if (libc.getenv("ZINC_MM_Q4TC")) |v| !std.mem.eql(u8, std.mem.span(v), "1") else true;
         q6tc_off = if (libc.getenv("ZINC_MM_Q6TC")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
         hcpf_off = if (libc.getenv("ZINC_HC_PF")) |v| !std.mem.eql(u8, std.mem.span(v), "1") else true;
+        hc_v2 = envIs("ZINC_HC_V2", "1");
         if (!B.init(ordinal)) {
             if (hal.hip) diag.set("HIP: {s}", .{B.hipStatus()}) else if (ordinal == hal.auto_ordinal) diag.set("no capable GPU (need compute 6.1+; see zn doctor)", .{}) else diag.set("no GPU {d} (no NVIDIA driver or Vulkan device, or ZINC_GPU=cpu)", .{ordinal});
             return error.NoGpu;
@@ -2461,14 +2467,20 @@ pub const Gpu = struct {
     pub fn ensureHcumCnt(self: *Gpu, ng: usize) !void {
         if (self.hcum_cnt_n >= ng) return;
         const n = @max(ng, 64);
-        const p = try B.allocFor(.scratch, n * 4);
-        const z = try self.gpa.alloc(f32, n);
+        const bytes = hcumSlots(n) + n * 4 * 8; // + k_hc_up_mix4_v2's u64 slot per block (4 a group)
+        const p = try B.allocFor(.scratch, bytes);
+        const z = try self.gpa.alloc(f32, bytes / 4);
         defer self.gpa.free(z);
         @memset(z, 0);
         try self.put(p, z);
         B.free(self.hcum_cnt);
         self.hcum_cnt = p;
         self.hcum_cnt_n = n;
+    }
+
+    /// Byte offset of k_hc_up_mix4_v2's slots in hcum_cnt (after n counters).
+    fn hcumSlots(n: usize) usize {
+        return std.mem.alignForward(usize, n * 4, 256);
     }
 
     /// k_rank_act_q, the hyper-connection's up matvec and k_mix_q in one launch (rank: the
@@ -2486,6 +2498,7 @@ pub const Gpu = struct {
         }
         const sl = (try self.slotFor(out, H)) orelse return false;
         const ng = H / 64;
+        var v2 = false;
         const kf_pair: struct { hal.Func, u32, u32 } = if (w.q6) blk: {
             if (self.hcum_q6_off) return false;
             if (self.hcum_q6 == null) self.hcum_q6 = self.func("k_hc_up_mix4_q6") catch {
@@ -2500,6 +2513,18 @@ pub const Gpu = struct {
                     break :blk2 null;
                 };
                 if (self.hcum_120) |f120| break :blk .{ f120, @intCast(H / 64), 512 };
+            }
+            if (hc_v2 and !self.hcum_v2_off) {
+                if (self.hcum_v2 == null) {
+                    // its blocks wait on each other: the whole grid must be resident (2 an SM)
+                    const fits = if (B.info()) |di| H / 16 <= 2 * @as(usize, @intCast(di.sm_count)) else false;
+                    self.hcum_v2 = if (fits) (self.func("k_hc_up_mix4_v2") catch null) else null;
+                    if (self.hcum_v2 == null) self.hcum_v2_off = true;
+                }
+                if (self.hcum_v2) |f2| {
+                    v2 = true;
+                    break :blk .{ f2, @intCast(H / 16), 256 };
+                }
             }
             if (self.hcum == null) self.hcum = self.func("k_hc_up_mix4") catch {
                 self.hcum_off = true;
@@ -2518,7 +2543,7 @@ pub const Gpu = struct {
         var po = out;
         var pq = sl.xq;
         var ps = sl.xs;
-        var pc = self.hcum_cnt;
+        var pc = if (v2) self.hcum_cnt + hcumSlots(self.hcum_cnt_n) else self.hcum_cnt;
         var hh: u32 = @intCast(H);
         var iv = inv_hc;
         var params = [_]?*anyopaque{ &pw, &pr, &pn, &po, &pq, &ps, &pc, &hh, &iv };

@@ -1958,6 +1958,107 @@ extern "C" __global__ void __launch_bounds__(256) k_hc_up_mix4(const unsigned ch
     }
 }
 
+// k_hc_up_mix4 without the last-block handoff (membar.gl, atomicAdd, then an L2 re-read of the
+// group's 64 outputs: three L2 round trips after the last weights land). Each block publishes its
+// 16 outputs' absmax in its own epoch-tagged slot (tag << 32 | bits: one store, no fence: the
+// word is the only thing published), waits until its group's 4 slots carry this launch's tag and
+// quantizes its own 16 values. The group max is put64q's (fmaxf is order-free), out is the same
+// float, so out, xq and xs are bit-identical to k_hc_up_mix4's. slot[H/16] starts zeroed and
+// each launch bumps every tag by one. The wait needs the whole grid resident at once:
+// H/16 <= 2 x SMs at __launch_bounds__(256, 2); hcUpMix checks it.
+extern "C" __global__ void __launch_bounds__(256, 2) k_hc_up_mix4_v2(const unsigned char *w, const float *r, const float *normed, float *out,
+                                                                     signed char *xq, float *xs, unsigned long long *slot, unsigned H,
+                                                                     float inv_hc) {
+    __shared__ __align__(16) signed char sq[256];
+    __shared__ float ss[4], so[16];
+    constexpr size_t RB = (256 + 256 / 32 + 15) & ~15u;
+    const unsigned t = threadIdx.x & 15, rr = threadIdx.x >> 4;
+    const unsigned grp = blockIdx.x >> 2, base = blockIdx.x * 16;
+    int4 v[4];
+    float s[4];
+#pragma unroll
+    for (unsigned k = 0; k < 4; k++) {
+        const unsigned char *row = w + (size_t)(k * H + base + rr) * RB;
+#if defined(__clang__) || defined(ZINC_HIP)
+        v[k] = ((const int4 *)row)[t];
+#else
+        v[k] = __ldcs(((const int4 *)row) + t);
+#endif
+        s[k] = __half2float(((const __half *)(row + 256))[t / 4]);
+    }
+    unsigned tag = 0;
+    if (threadIdx.x == 0) tag = (unsigned)(*(volatile unsigned long long *)(slot + blockIdx.x) >> 32) + 1u;
+    float nv[4];
+    if (t == 0) {
+#pragma unroll
+        for (unsigned k = 0; k < 4; k++) nv[k] = normed[k * H + base + rr];
+    }
+    float q0 = 0.f, q1 = 0.f;
+    if (threadIdx.x < 128) {
+        unsigned lane = threadIdx.x & 31, b0 = (threadIdx.x >> 5) * 64;
+        q0 = r[b0 + lane];
+        q1 = r[b0 + 32 + lane];
+    }
+    if (threadIdx.x < 128) {
+        unsigned lane = threadIdx.x & 31, b0 = (threadIdx.x >> 5) * 64;
+        float a = siluf(q0 * inv_hc), b = siluf(q1 * inv_hc);
+        float m = fmaxf(fabsf(a), fabsf(b));
+        for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+        float iv = m > 0.f ? 127.f / m : 0.f;
+        sq[b0 + lane] = (signed char)__float2int_rn(a * iv);
+        sq[b0 + 32 + lane] = (signed char)__float2int_rn(b * iv);
+        if (lane == 0) ss[b0 / 64] = m / 127.f;
+    }
+    __syncthreads();
+    const int4 a = ((const int4 *)sq)[t];
+    const float sx = ss[t / 4];
+    int d[4];
+#pragma unroll
+    for (unsigned k = 0; k < 4; k++) {
+        d[k] = __dp4a(v[k].x, a.x, 0);
+        d[k] = __dp4a(v[k].y, a.y, d[k]);
+        d[k] = __dp4a(v[k].z, a.z, d[k]);
+        d[k] = __dp4a(v[k].w, a.w, d[k]);
+    }
+    float acc[4];
+#pragma unroll
+    for (unsigned k = 0; k < 4; k++) acc[k] = __fmul_rn(__fmul_rn(s[k], sx), (float)d[k]);
+    for (int o = 8; o > 0; o >>= 1) {
+#pragma unroll
+        for (unsigned k = 0; k < 4; k++) acc[k] = __fadd_rn(acc[k], __shfl_down_sync(0xffffffffu, acc[k], o));
+    }
+    if (t == 0) {
+        float m = 0.f;
+#pragma unroll
+        for (unsigned k = 0; k < 4; k++) m = __fmaf_rn(sigm(acc[k]), nv[k], m);
+        m = m / 4.f;
+        out[base + rr] = m;
+        so[rr] = m;
+    }
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        const unsigned lane = threadIdx.x;
+        const float o = so[lane & 15];
+        float m = fabsf(o);
+        for (int x = 8; x > 0; x >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, x));
+        if (lane == 0) *(volatile unsigned long long *)(slot + blockIdx.x) = (unsigned long long)tag << 32 | __float_as_uint(m);
+        tag = __shfl_sync(0xffffffffu, tag, 0);
+        const volatile unsigned long long *gs = slot + grp * 4 + (lane & 3);
+        unsigned long long g;
+        unsigned ok;
+        do {
+            g = *gs;
+            ok = (unsigned)(g >> 32) == tag;
+            for (int x = 16; x > 0; x >>= 1) ok &= __shfl_xor_sync(0xffffffffu, ok, x);
+        } while (!ok);
+        m = __uint_as_float((unsigned)g);
+        for (int x = 16; x > 0; x >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, x));
+        float iv = m > 0.f ? 127.f / m : 0.f;
+        if (lane < 16) xq[base + lane] = (signed char)__float2int_rn(o * iv);
+        if (lane == 0 && (blockIdx.x & 3) == 0) xs[grp] = m / 127.f;
+    }
+}
+
 // k_hc_up_mix4 over q6g weights (256 cols -> 192 packed bytes + 8 scale bytes -> RB = 208)
 extern "C" __global__ void __launch_bounds__(256) k_hc_up_mix4_q6(const unsigned char *w, const float *r, const float *normed, float *out,
                                                                   signed char *xq, float *xs, unsigned *cnt, unsigned H, float inv_hc) {
