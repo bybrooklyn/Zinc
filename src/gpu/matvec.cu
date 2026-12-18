@@ -1958,6 +1958,238 @@ extern "C" __global__ void __launch_bounds__(256) k_hc_up_mix4(const unsigned ch
     }
 }
 
+__device__ __forceinline__ int4 ldcg_i4(const int4 *p) {
+#if defined(ZINC_HIP)
+    return *p;
+#else
+    int4 v;
+    asm volatile("ld.global.cg.v4.s32 {%0, %1, %2, %3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
+    return v;
+#endif
+}
+
+// k_hc_up_mix_pre4's wait: thread 0 spins until *f reaches target, then the block goes on.
+__device__ __forceinline__ void hcPreWait(const unsigned *f, unsigned target) {
+    if (threadIdx.x == 0) {
+        while (*(const volatile unsigned *)f < target) {
+        }
+        __threadfence();
+    }
+    __syncthreads();
+}
+
+// k_hc_up_mix_pre4's norm role, stream b on 256 threads: k_add_rms_q's loop path (add != 0)
+// or k_group_rms_q's (add == 0, wmod = hc), the 1024-thread block replayed. Virtual thread
+// v = threadIdx.x + 256 m sums its elements v, v + 1024, ... as thread v does; virtual warp
+// wp + 8 m reduces by warpSum into part[wp + 8 m], and warp 0 sums part[0..31] as blockSum.
+// The fma's are the ones nvcc makes of the kernels' lines (matvec.ptx), written out.
+__device__ __forceinline__ void hcPreNorm(float *streams, const float *y, const float *shy, const float *scale, const float *raw,
+                                          const float *nw, float *normed, signed char *nq, float *ns, unsigned group, float eps,
+                                          unsigned hc, unsigned add, unsigned b, unsigned *sync) {
+    __shared__ float part[32], tot;
+    const size_t o = (size_t)b * group;
+    float *g = streams + o;
+    float f = 0.f, sg = 0.f;
+    if (add) {
+        f = 2.f * sigm(raw[b] / hc);
+        sg = shy ? sigm(scale[0]) : 0.f;
+    }
+    float ssv[4];
+#pragma unroll
+    for (unsigned m = 0; m < 4; m++) {
+        float ss = 0.f;
+        for (unsigned i = threadIdx.x + 256 * m; i < group; i += 1024) {
+            float v;
+            if (add) {
+                v = shy ? __fmaf_rn(f, __fmaf_rn(sg, shy[i], y[i]), g[i]) : __fmaf_rn(f, y[i], g[i]);
+                g[i] = v;
+            } else {
+                v = g[i];
+            }
+            ss = __fmaf_rn(v, v, ss);
+        }
+        ssv[m] = ss;
+    }
+    const unsigned lane = threadIdx.x & 31, wp = threadIdx.x >> 5;
+#pragma unroll
+    for (unsigned m = 0; m < 4; m++) {
+        float w = warpSum(ssv[m]);
+        if (lane == 0) part[wp + 8 * m] = w;
+    }
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        float s = warpSum(part[threadIdx.x]);
+        if (threadIdx.x == 0) tot = s;
+    }
+    __syncthreads(); // also g's new values block-wide
+    normQ(g, nw + o, normed, nq, ns, o, group, rsqrtf(tot / group + eps));
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) atomicAdd(sync, 1u);
+}
+
+// k_hc_up_mix_pre4's down role: rows row0, row0 + 1 of the q8 down matrix (C = 8192) as
+// mvs_q8q8_8192_256_r<RW> sums them (T = 256: each row's sums and tree are RW's own), the
+// weights loaded before the norm is waited for.
+__device__ __forceinline__ void hcPreDown(const unsigned char *w, const signed char *xq, const float *xs, float *y, unsigned rows,
+                                          unsigned row0, unsigned hc, unsigned *sync) {
+    constexpr unsigned C = 8192, T = 256, N = C / 16 / T, RW = 2;
+    constexpr size_t RB = (C + C / 32 + 15) & ~15u;
+    const unsigned t = threadIdx.x;
+    int4 v[N][RW];
+    float s[N][RW];
+#pragma unroll
+    for (unsigned k = 0; k < N; k++)
+#pragma unroll
+        for (unsigned q = 0; q < RW; q++) {
+            const unsigned char *r = w + clampRow(row0 + q, rows) * RB;
+            const unsigned j = t + k * T;
+            v[k][q] = ldcs4(((const int4 *)r) + j);
+            s[k][q] = __half2float(((const __half *)(r + C))[j / 4]);
+        }
+    hcPreWait(sync, hc);
+    float acc[RW];
+#pragma unroll
+    for (unsigned q = 0; q < RW; q++) acc[q] = 0.f;
+#pragma unroll
+    for (unsigned k = 0; k < N; k++) {
+        const unsigned j = t + k * T;
+        const int4 a = ldcg_i4(((const int4 *)xq) + j);
+        const float sx = ldcg_f32(xs + j / 4);
+#pragma unroll
+        for (unsigned q = 0; q < RW; q++) {
+            int d = __dp4a(v[k][q].x, a.x, 0);
+            d = __dp4a(v[k][q].y, a.y, d);
+            d = __dp4a(v[k][q].z, a.z, d);
+            d = __dp4a(v[k][q].w, a.w, d);
+            acc[q] = __fmaf_rn(__fmul_rn(s[k][q], sx), (float)d, acc[q]);
+        }
+    }
+    rowSums<T, RW>(acc, RW, 0);
+    if (t == 0) {
+#pragma unroll
+        for (unsigned q = 0; q < RW; q++)
+            if (row0 + q < rows) y[row0 + q] = acc[q];
+        __threadfence();
+        atomicAdd(sync + 1, 1u);
+    }
+}
+
+// k_hc_up_mix4's block bi, its weights loaded before the down rows are waited for (then
+// normed and r, read through L2); the last up-mix block past the wait zeroes sync.
+__device__ __forceinline__ void hcPreUp(const unsigned char *w, const float *r, const float *normed, float *out, signed char *xq,
+                                        float *xs, unsigned *cnt, unsigned H, float inv_hc, unsigned bi, unsigned nd, unsigned *sync) {
+    __shared__ __align__(16) signed char sq[256];
+    __shared__ float ss[4];
+    __shared__ unsigned is_last;
+    constexpr size_t RB = (256 + 256 / 32 + 15) & ~15u;
+    const unsigned t = threadIdx.x & 15, rr = threadIdx.x >> 4;
+    const unsigned grp = bi >> 2, base = bi * 16;
+    int4 v[4];
+    float s[4];
+#pragma unroll
+    for (unsigned k = 0; k < 4; k++) {
+        const unsigned char *row = w + (size_t)(k * H + base + rr) * RB;
+        v[k] = ldcs4(((const int4 *)row) + t);
+        s[k] = __half2float(((const __half *)(row + 256))[t / 4]);
+    }
+    if (threadIdx.x == 0) {
+        while (*(const volatile unsigned *)(sync + 1) < nd) {
+        }
+        __threadfence();
+        if (atomicAdd(sync + 2, 1u) == H / 16 - 1) {
+            sync[0] = 0u;
+            sync[1] = 0u;
+            sync[2] = 0u;
+        }
+    }
+    __syncthreads();
+    float nv[4];
+    if (t == 0) {
+#pragma unroll
+        for (unsigned k = 0; k < 4; k++) nv[k] = ldcg_f32(normed + k * H + base + rr);
+    }
+    float q0 = 0.f, q1 = 0.f;
+    if (threadIdx.x < 128) {
+        unsigned lane = threadIdx.x & 31, b0 = (threadIdx.x >> 5) * 64;
+        q0 = ldcg_f32(r + b0 + lane);
+        q1 = ldcg_f32(r + b0 + 32 + lane);
+    }
+    if (threadIdx.x < 128) {
+        unsigned lane = threadIdx.x & 31, b0 = (threadIdx.x >> 5) * 64;
+        float a = siluf(q0 * inv_hc), b = siluf(q1 * inv_hc);
+        float m = fmaxf(fabsf(a), fabsf(b));
+        for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+        float iv = m > 0.f ? 127.f / m : 0.f;
+        sq[b0 + lane] = (signed char)__float2int_rn(a * iv);
+        sq[b0 + 32 + lane] = (signed char)__float2int_rn(b * iv);
+        if (lane == 0) ss[b0 / 64] = m / 127.f;
+    }
+    __syncthreads();
+    const int4 a = ((const int4 *)sq)[t];
+    const float sx = ss[t / 4];
+    int d[4];
+#pragma unroll
+    for (unsigned k = 0; k < 4; k++) {
+        d[k] = __dp4a(v[k].x, a.x, 0);
+        d[k] = __dp4a(v[k].y, a.y, d[k]);
+        d[k] = __dp4a(v[k].z, a.z, d[k]);
+        d[k] = __dp4a(v[k].w, a.w, d[k]);
+    }
+    float acc[4];
+#pragma unroll
+    for (unsigned k = 0; k < 4; k++) acc[k] = __fmul_rn(__fmul_rn(s[k], sx), (float)d[k]);
+    for (int o = 8; o > 0; o >>= 1) {
+#pragma unroll
+        for (unsigned k = 0; k < 4; k++) acc[k] = __fadd_rn(acc[k], __shfl_down_sync(0xffffffffu, acc[k], o));
+    }
+    if (t == 0) {
+        float m = 0.f;
+#pragma unroll
+        for (unsigned k = 0; k < 4; k++) m = __fmaf_rn(sigm(acc[k]), nv[k], m);
+        out[base + rr] = m / 4.f;
+    }
+    __syncthreads();
+    __threadfence();
+    if (threadIdx.x == 0) is_last = (atomicAdd(cnt + grp, 1u) == 3u) ? 1u : 0u;
+    __syncthreads();
+    if (is_last && threadIdx.x < 32) {
+        unsigned lane = threadIdx.x, gb = grp * 64;
+        if (lane == 0) cnt[grp] = 0u;
+        float a0 = ldcg_f32(out + gb + lane), b0 = ldcg_f32(out + gb + 32 + lane);
+        float m = fmaxf(fabsf(a0), fabsf(b0));
+        for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+        float iv = m > 0.f ? 127.f / m : 0.f;
+        xq[gb + lane] = (signed char)__float2int_rn(a0 * iv);
+        xq[gb + 32 + lane] = (signed char)__float2int_rn(b0 * iv);
+        if (lane == 0) xs[grp] = m / 127.f;
+    }
+}
+
+// ZINC_FUSE_HCPRE: k_add_rms_q (add != 0; else k_group_rms_q), the hyper-connection's down
+// matvec (mvs_q8q8_8192_256_r*, rows = 256 or 260 with the inject rows) and k_hc_up_mix4 in
+// one launch, hc = 4, H = 2048, 256 threads. Blocks [0, hc): the norm of stream b; the next
+// rows / 2: two down rows each; the last H / 16: k_hc_up_mix4's blocks. Each block issues its
+// weight loads first, so both matrices stream while the norm and the down rows are made. A
+// block waits only on lower blocks (sync[0]: norm blocks done, sync[1]: down blocks done), so
+// in-order block dispatch always moves on; the host also checks the whole grid fits at once.
+// Same ops in the same order as the three kernels: out, xq, xs, rank, normed and the streams
+// are bit for bit theirs. sync[3] starts zeroed; the last up-mix block past its wait re-zeroes it.
+extern "C" __global__ void __launch_bounds__(256, 4)
+    k_hc_up_mix_pre4(float *streams, const float *y, const float *shy, const float *scale, const float *raw, const float *nw,
+                     float *normed, signed char *nq, float *ns, float eps, unsigned add, const unsigned char *wd, float *rank,
+                     unsigned rows, const unsigned char *wu, float *out, signed char *xq, float *xs, unsigned *cnt, unsigned *sync,
+                     unsigned H, unsigned hc, float inv_hc) {
+    const unsigned b = blockIdx.x, nd = rows / 2;
+    if (b < hc) {
+        hcPreNorm(streams, y, shy, scale, raw, nw, normed, nq, ns, H, eps, hc, add, b, sync);
+    } else if (b < hc + nd) {
+        hcPreDown(wd, nq, ns, rank, rows, (b - hc) * 2, hc, sync);
+    } else {
+        hcPreUp(wu, rank, normed, out, xq, xs, cnt, H, inv_hc, b - hc - nd, nd, sync);
+    }
+}
+
 // k_hc_up_mix4 over q6g weights (256 cols -> 192 packed bytes + 8 scale bytes -> RB = 208)
 extern "C" __global__ void __launch_bounds__(256) k_hc_up_mix4_q6(const unsigned char *w, const float *r, const float *normed, float *out,
                                                                   signed char *xq, float *xs, unsigned *cnt, unsigned H, float inv_hc) {

@@ -54,6 +54,9 @@ pub fn gdnRowsShape(c: anytype) bool {
 /// ZINC_RMS2048=1: the group-2048 fast paths in k_group_rms_q/k_add_rms_q/k_inject_rms_q
 /// (different reduction order than the loop; off by default so default numerics stay put).
 pub var rms2048 = false;
+/// ZINC_FUSE_HCPRE (default: ZINC_FUSE=1 turns it on): the norm, the hyper-connection's
+/// down matvec and its up-mix in one launch (Gpu.hcPre, k_hc_up_mix_pre4), bit for bit.
+pub var fuse_hcpre = false;
 /// Resident layers route on the CPU (ZINC_CPU_ROUTE=1; tests set it).
 pub var cpu_route = false;
 /// Decode's attention core on the GPU too (attn_dev.zig); ZINC_GPU_ATTN=0 keeps it on the CPU.
@@ -74,6 +77,9 @@ pub const GdnDev = struct { s: Ptr, hist: Ptr, conv: Ptr, a_exp: Ptr, dt_bias: P
 /// weights and conv taps uploaded once, and the conv ring (resident while ple_state is set).
 pub const PleDev = struct { emb: Ptr, kv: Ptr, key1p: Ptr, query1p: Ptr, conv1p: Ptr, convw: Ptr, scratch: Ptr, ring: Ptr, frames: usize };
 
+/// addInto's fused norm, not launched yet (fuse_hcpre): pre launches it with its own work.
+pub const PendAdd = struct { moe_end: bool, norm: Ptr };
+
 pub const Dev = struct {
     gpa: std.mem.Allocator = undefined,
     gpu: *Gpu = undefined,
@@ -86,6 +92,7 @@ pub const Dev = struct {
     rank: Ptr = 0,
     gate: Ptr = 0,
     fuse_hc: bool = true, // k_hc_up_mix in pre (off while taps read d.gate)
+    pend_add: ?PendAdd = null, // fuse_hcpre: addInto's k_add_rms_q, left for the next pre
     inj: Ptr = 0,
     raw: Ptr = 0,
     qkv: Ptr = 0,
@@ -349,6 +356,7 @@ pub const Dev = struct {
         // int8 activations into the int8 matvecs (ZINC_GPU_ACT8=0: float activations)
         gpu.act8 = if (libc.getenv("ZINC_GPU_ACT8")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
         no_fuse = libc.getenv("ZINC_NO_FUSE") != null;
+        fuse_hcpre = if (libc.getenv("ZINC_FUSE_HCPRE")) |v| std.mem.eql(u8, std.mem.span(v), "1") else if (libc.getenv("ZINC_FUSE")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
         // the MoE block's independent chains on side streams (CUDA's streams and graphs)
         gpu.fork_on = (if (libc.getenv("ZINC_MLP_FORK")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true) and !hal.metal and !hal.vulkan() and !hal.hip;
         rms2048 = blk: {
@@ -997,6 +1005,16 @@ pub const Dev = struct {
     fn pre(d: *Dev, c: anytype, h: *const Hyper, norm: Ptr, with_inject: bool, normed_done: bool) !void {
         const H: u32 = @intCast(c.hidden_size);
         const hc: u32 = @intCast(c.hc_count);
+        const pa = d.pend_add;
+        d.pend_add = null;
+        if ((pa != null) == normed_done and d.fuse_hc and !no_fuse and fuse_hcpre and !rms2048) {
+            const add: ?Gpu.HcPreAdd = if (pa) |a| .{ .y = d.y, .shy = if (a.moe_end) d.shy else 0, .scale = if (a.moe_end) d.scale else 0, .raw = d.inj } else null;
+            const nn = if (pa) |a| a.norm else norm;
+            const inv: f32 = 1.0 / @as(f32, @floatFromInt(hc));
+            const downs: []const Mat = if (with_inject) &.{ h.down, h.inject.? } else &.{h.down};
+            if (try d.gpu.hcPre(add, d.streams, nn, d.normed, c.rms_norm_eps, downs, d.rank, h.up, d.xl, hc, inv)) return;
+        }
+        if (pa) |a| try d.addRmsQ(c, a);
         if (!normed_done) try d.normStreams(c, norm);
         var normed = d.normed;
         if (with_inject) {
@@ -1068,15 +1086,12 @@ pub const Dev = struct {
         var inj = d.inj;
         var H: u32 = @intCast(c.hidden_size);
         var hc: u32 = @intCast(c.hc_count);
-        if (next_norm) |nn| if (!no_fuse and H % 64 == 0) if (try d.gpu.slotFor(d.normed, H * hc)) |sl| {
-            var nrm = nn;
-            var normed = d.normed;
-            var xq = sl.xq;
-            var xs = sl.xs;
-            var eps: f32 = c.rms_norm_eps;
-            var fast: u32 = @intFromBool(rms2048);
-            var p = [_]?*anyopaque{ &streams, &y, &shy, &sc, &inj, &nrm, &normed, &xq, &xs, &H, &eps, &hc, &fast };
-            try d.gpu.launch(d.k.add_rms_q, .{ hc, 1, 1 }, .{ 1024, 1, 1 }, 0, &p);
+        if (next_norm) |nn| if (!no_fuse and H % 64 == 0) if (try d.gpu.slotFor(d.normed, H * hc)) |_| {
+            if (fuse_hcpre and d.fuse_hc and !rms2048 and hal.api == .cuda and !hal.hip) {
+                d.pend_add = .{ .moe_end = moe_end, .norm = nn }; // the next pre launches it
+                return true;
+            }
+            try d.addRmsQ(c, .{ .moe_end = moe_end, .norm = nn });
             return true;
         };
         if (moe_end) {
@@ -1087,6 +1102,27 @@ pub const Dev = struct {
             try d.gpu.launch(d.k.inject_raw, grid(H * hc), .{ 256, 1, 1 }, 0, &p);
         }
         return false;
+    }
+
+    /// addInto's k_add_rms_q (its int8 slot made already).
+    fn addRmsQ(d: *Dev, c: anytype, a: PendAdd) !void {
+        var streams = d.streams;
+        var y = d.y;
+        var shy = if (a.moe_end) d.shy else 0;
+        var sc = if (a.moe_end) d.scale else 0;
+        var inj = d.inj;
+        var H: u32 = @intCast(c.hidden_size);
+        var hc: u32 = @intCast(c.hc_count);
+        if (try d.gpu.slotFor(d.normed, H * hc)) |sl| {
+            var nrm = a.norm;
+            var normed = d.normed;
+            var xq = sl.xq;
+            var xs = sl.xs;
+            var eps: f32 = c.rms_norm_eps;
+            var fast: u32 = @intFromBool(rms2048);
+            var p = [_]?*anyopaque{ &streams, &y, &shy, &sc, &inj, &nrm, &normed, &xq, &xs, &H, &eps, &hc, &fast };
+            try d.gpu.launch(d.k.add_rms_q, .{ hc, 1, 1 }, .{ 1024, 1, 1 }, 0, &p);
+        } else unreachable; // (addInto made the slot)
     }
 
     /// Routing on the GPU for this step's cached layers (xroute.zig), or null: the CPU
@@ -1327,6 +1363,7 @@ pub const Dev = struct {
             if (layer.ple) |*p| ple.prefetch(c, p, &ls.ple.?, token);
         }
         var normed = false; // the last addInto did the next pre's norm
+        d.pend_add = null; // (a step that failed may have left one)
         const ahead = d.ahead.get(d.gpa, model, st, d.xc);
         const xr = if (ahead == null) try d.xrFor(model, st) else null;
         errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for its go

@@ -210,6 +210,9 @@ pub const Gpu = struct {
     hcum_cnt: hal.DevPtr = 0, // zeroed atomic counters [hcum_cnt_n] for k_hc_up_mix4
     hcum_cnt_n: usize = 0,
     hcum_120_off: bool = false,
+    hcpre: ?hal.Func = null, // k_hc_up_mix_pre4 (ZINC_FUSE_HCPRE)
+    hcpre_off: bool = false, // not in this module, or the grid does not fit at once
+    hcpre_sync: hal.DevPtr = 0, // its zeroed counters (4 u32)
     kt_file: ktune.File = undefined, // autotune cache (ktune.zig); kt_loaded/kt_off gate it
     kt_loaded: bool = false,
     kt_off: bool = false, // ZINC_TUNE=0, or no cache home: today's choices, no timing
@@ -1011,6 +1014,7 @@ pub const Gpu = struct {
         B.free(self.q6w); // (0 is a no-op)
         B.free(self.q6y);
         B.free(self.hcum_cnt);
+        B.free(self.hcpre_sync);
         B.destroyStream(self.stream);
         for (self.side) |s| B.destroyStream(s);
         for (self.ev) |e| B.destroyEvent(e);
@@ -2523,6 +2527,77 @@ pub const Gpu = struct {
         var iv = inv_hc;
         var params = [_]?*anyopaque{ &pw, &pr, &pn, &po, &pq, &ps, &pc, &hh, &iv };
         try self.launch(kf_pair[0], .{ kf_pair[1], 1, 1 }, .{ kf_pair[2], 1, 1 }, 0, &params);
+        return true;
+    }
+
+    /// The norm before a hyper-connection's pre (k_add_rms_q's add: streams += the inject
+    /// weights (raw) times y, or y plus sigm(scale) shy; null: k_group_rms_q), the down
+    /// matvec (downs: the matrices mvDevMany runs, outputs at rank) and hcUpMix in one launch
+    /// (k_hc_up_mix_pre4), bit for bit what they give apart. CUDA only, q8 rows, hc = 4,
+    /// H = 2048. False: run them apart (nothing launched).
+    pub const HcPreAdd = struct { y: hal.DevPtr, shy: hal.DevPtr, scale: hal.DevPtr, raw: hal.DevPtr };
+    pub fn hcPre(self: *Gpu, add: ?HcPreAdd, streams: hal.DevPtr, norm: hal.DevPtr, normed: hal.DevPtr, eps: f32, downs: []const Mat, rank: hal.DevPtr, up: Mat, out: hal.DevPtr, hc: usize, inv_hc: f32) !bool {
+        if (self.hcpre_off or hal.metal or hal.vulkan() or hal.hip or !self.act8 or hc != 4 or up.cols != 256 or up.rows != 4 * 2048) return false;
+        const H: usize = 2048;
+        if (self.mod120 != null) return false; // hcUpMix would take k_hc_up_mix1_120
+        const wu = self.findHit(up) orelse return false;
+        if (!wu.q8 or wu.q4 or wu.q6 or wu.fact or wu.gl != 6) return false;
+        const pu = (try self.specFor(.q8q8, up.rows, 256)) orelse return false;
+        if (pu.t != 16) return false;
+        const r = self.run0(downs) orelse return false;
+        const wd = r.hit;
+        if (r.n != downs.len or r.rows % 2 != 0 or downs[0].cols != hc * H) return false;
+        if (!wd.q8 or wd.q4 or wd.q6 or wd.fact or wd.gl != 6) return false;
+        const pd = (try self.specFor(.q8q8, r.rows, hc * H)) orelse return false;
+        if (pd.t != 256) return false; // (mvs_q8q8_8192_256_r*: the sums k_hc_up_mix_pre4 makes)
+        const nsl = (try self.slotFor(normed, hc * H)) orelse return false;
+        const osl = (try self.slotFor(out, H)) orelse return false;
+        const blocks = hc + r.rows / 2 + H / 16;
+        if (self.hcpre == null) {
+            // its blocks wait on lower ones: the whole grid must fit at once (4 an SM by its
+            // launch bounds) as a second guard beside the in-order block dispatch
+            const fits = if (B.info()) |di| blocks <= 4 * @as(usize, @intCast(di.sm_count)) else false;
+            self.hcpre = if (fits) (self.func("k_hc_up_mix_pre4") catch null) else null;
+            if (self.hcpre == null) {
+                self.hcpre_off = true;
+                return false;
+            }
+        }
+        if (self.hcum_cnt_n < H / 64 or self.hcpre_sync == 0) {
+            if (self.mode != .direct) return false;
+            try self.ensureHcumCnt(H / 64);
+            if (self.hcpre_sync == 0) {
+                const p = try B.allocFor(.scratch, 16);
+                errdefer B.free(p);
+                try self.put(p, &[_]f32{ 0, 0, 0, 0 });
+                self.hcpre_sync = p;
+            }
+        }
+        var p_streams = streams;
+        var p_y: hal.DevPtr = if (add) |a| a.y else 0;
+        var p_shy: hal.DevPtr = if (add) |a| a.shy else 0;
+        var p_scale: hal.DevPtr = if (add) |a| a.scale else 0;
+        var p_raw: hal.DevPtr = if (add) |a| a.raw else 0;
+        var p_nw = norm;
+        var p_normed = normed;
+        var p_nq = nsl.xq;
+        var p_ns = nsl.xs;
+        var p_eps = eps;
+        var p_add: u32 = @intFromBool(add != null);
+        var p_wd = wd.dev;
+        var p_rank = rank;
+        var p_rows: u32 = @intCast(r.rows);
+        var p_wu = wu.dev;
+        var p_out = out;
+        var p_xq = osl.xq;
+        var p_xs = osl.xs;
+        var p_cnt = self.hcum_cnt;
+        var p_sync = self.hcpre_sync;
+        var p_h: u32 = @intCast(H);
+        var p_hc: u32 = @intCast(hc);
+        var p_iv = inv_hc;
+        var params = [_]?*anyopaque{ &p_streams, &p_y, &p_shy, &p_scale, &p_raw, &p_nw, &p_normed, &p_nq, &p_ns, &p_eps, &p_add, &p_wd, &p_rank, &p_rows, &p_wu, &p_out, &p_xq, &p_xs, &p_cnt, &p_sync, &p_h, &p_hc, &p_iv };
+        try self.launch(self.hcpre.?, .{ @intCast(blocks), 1, 1 }, .{ 256, 1, 1 }, 0, &params);
         return true;
     }
 
