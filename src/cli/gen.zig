@@ -221,6 +221,42 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         session.lookup.?.adapt = lookup_adapt;
     }
 
+    // ZINC_DRAFT_LOG=FILE: plain greedy steps; each source's proposal per position is logged
+    var dlog: engine.draft_log.Log = .{};
+    defer dlog.close();
+    var dlog_look: ?engine.spec.Lookup = null;
+    defer if (dlog_look) |*l| l.deinit();
+    if (libc.getenv("ZINC_DRAFT_LOG")) |path| {
+        if (session.specOptions() == null) return @import("cli_io.zig").badFlag(out, "gen", "ZINC_DRAFT_LOG", usage);
+        dlog.open(path) catch {
+            try out.print("zn gen: cannot open ZINC_DRAFT_LOG '{s}'\n", .{path});
+            try out.flush();
+            return 4;
+        };
+        const mtp_cap = if (spec_n) |n| n else 4;
+        if (mix_on) {
+            for (mix.srcs[0..mix.n]) |src| {
+                var d = src.d;
+                d.prompt = null; // the session feeds these through the mix
+                dlog.add(@tagName(src.kind), d, switch (src.kind) {
+                    .lookup => @max(1, lookup_depth),
+                    .mtp => mtp_cap,
+                    .dflash => 7,
+                });
+            }
+        } else {
+            if (session.speculative) |o| {
+                var d = o.drafter;
+                d.prompt = null;
+                if (mtp_path != null) dlog.add("mtp", d, mtp_cap) else if (dflash_dir != null) dlog.add("dflash", d, 7) else dlog.add("drafter", d, if (spec_n) |n| n else 4);
+            }
+            const look_n = if (lookup_depth > 0) lookup_depth else engine.spec.default_lookup_depth;
+            dlog_look = try engine.spec.Lookup.init(gpa, look_n, .{});
+            dlog.add("lookup", dlog_look.?.specOptions().drafter, look_n);
+        }
+        session.draft_log = &dlog;
+    }
+
     engine.startup.mark("mtp+tokenizer");
     engine.startup.report(out);
     const output = if (ascii_output) blk: {

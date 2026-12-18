@@ -46,6 +46,7 @@ pub const spec = @import("spec.zig");
 pub const dflash = @import("dflash.zig");
 pub const drafter = @import("drafter.zig");
 pub const spec_mix = @import("spec_mix.zig");
+pub const draft_log = @import("draft_log.zig");
 pub const taps = @import("taps.zig");
 pub const Session = @import("session.zig").Session;
 pub const Gpu = @import("gpu.zig").Gpu;

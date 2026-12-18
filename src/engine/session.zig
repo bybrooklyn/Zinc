@@ -86,6 +86,8 @@ pub const Session = struct {
     /// equals plain decoding.
     speculative: ?spec.Options = null,
     lookup: ?spec.Lookup = null,
+    /// ZINC_DRAFT_LOG (draft_log.zig): measurement only; rounds propose per source, verify nothing.
+    draft_log: ?*@import("draft_log.zig").Log = null,
     spec_stats: spec.Stats = .{},
     spec_depth: spec.Depth = .{}, // the conversation's (Options.adapt)
     spec_sel: ?*spec_sel.Sel = null, // drafts chosen by expert cost (with adapt, or opt-in)
@@ -762,6 +764,7 @@ pub const Session = struct {
             if (d.accept) |accept| sink = .{ .ctx = d.ctx, .f = accept };
         }
         if (options) |o| if (o.alt) |a| if (a.prompt) |begin| begin(a.ctx, prompt[0..start], kept);
+        if (self.draft_log) |dl| dl.prompt(prompt[0..start], kept);
         const pos0 = self.st.pos;
         ttft.add(.lookup, lookup_start);
         ttft.note(prompt.len - start, start, 0, "");
@@ -1009,10 +1012,12 @@ pub const Session = struct {
         while (produced < budget) {
             const work_start = self.usageNow();
             const round_start = self.st.decodeNow();
-            const out = tokens[1..][0..@min(cap, budget - produced - 1)];
+            // draft log: no drafts verified (a plain step), each source's proposal logged
+            const out = tokens[1..][0..(if (self.draft_log != null) 0 else @min(cap, budget - produced - 1))];
             const history_len = self.history.items.len;
             try self.history.ensureUnusedCapacity(self.gpa, out.len + 1);
             self.history.appendAssumeCapacity(last);
+            if (self.draft_log) |dl| dl.record(self.history.items);
             var propose_ns: u64 = 0;
             var draft_ns: u64 = 0; // (always timed: Depth reads it)
             if (options.mix) |mx| mx.skip(); // (plan sets it when the mix drafts)
