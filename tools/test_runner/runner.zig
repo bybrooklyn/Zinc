@@ -77,12 +77,14 @@ fn globalsFn() ?*const GlobalFn {
     return @extern(?*const GlobalFn, .{ .name = "zinc_test_global", .linkage = .weak });
 }
 
-const max_env = 512;
 const Snap = struct {
-    env_buf: [8192]u8 = undefined,
-    env_len: usize = 0,
-    env_ptrs: [max_env][*:0]u8 = undefined,
+    /// The environment as it was, sized to it (a fixed buffer dropped what did not fit: a
+    /// large environment, as in CI or a shell with long variables, then read as leaks and
+    /// restoreEnv unset the runner's own variables). env_ok false: no env checks.
+    env_buf: []u8 = &.{},
+    env_ptrs: [][*:0]u8 = &.{},
     env_n: usize = 0,
+    env_ok: bool = false,
     cwd_buf: [4096]u8 = undefined,
     cwd_len: usize = 0,
     umask_v: if (posix) std.c.mode_t else u32 = 0,
@@ -101,19 +103,34 @@ fn isBenignSig(hp: usize) bool {
 }
 
 fn envSnapshot(s: *Snap) void {
-    s.env_len = 0;
-    s.env_n = 0;
-    var i: usize = 0;
-    while (std.c.environ[i]) |e| : (i += 1) {
-        if (s.env_n >= max_env) break;
-        const str = std.mem.span(e);
-        if (s.env_len + str.len + 1 > s.env_buf.len) break;
-        @memcpy(s.env_buf[s.env_len .. s.env_len + str.len], str);
-        s.env_buf[s.env_len + str.len] = 0;
-        s.env_ptrs[s.env_n] = @ptrCast(&s.env_buf[s.env_len]);
-        s.env_n += 1;
-        s.env_len += str.len + 1;
+    envFree(s);
+    var n: usize = 0;
+    var bytes: usize = 0;
+    while (std.c.environ[n]) |e| : (n += 1) bytes += std.mem.len(e) + 1;
+    s.env_buf = gpa.alloc(u8, bytes) catch return;
+    s.env_ptrs = gpa.alloc([*:0]u8, n) catch {
+        gpa.free(s.env_buf);
+        s.env_buf = &.{};
+        return;
+    };
+    var len: usize = 0;
+    for (0..n) |i| {
+        const str = std.mem.span(std.c.environ[i].?);
+        @memcpy(s.env_buf[len .. len + str.len], str);
+        s.env_buf[len + str.len] = 0;
+        s.env_ptrs[i] = @ptrCast(&s.env_buf[len]);
+        len += str.len + 1;
     }
+    s.env_n = n;
+    s.env_ok = true;
+}
+fn envFree(s: *Snap) void {
+    if (s.env_buf.len > 0) gpa.free(s.env_buf);
+    if (s.env_ptrs.len > 0) gpa.free(s.env_ptrs);
+    s.env_buf = &.{};
+    s.env_ptrs = &.{};
+    s.env_n = 0;
+    s.env_ok = false;
 }
 fn envFind(s: *Snap, name: []const u8) ?[]const u8 {
     for (s.env_ptrs[0..s.env_n]) |p| {
@@ -155,40 +172,42 @@ fn snapshot(s: *Snap) void {
     s.tasks_before = taskCount();
 }
 fn restoreEnv(s: *Snap) void {
+    if (!s.env_ok) return;
     var i: usize = 0;
-    while (std.c.environ[i]) |e| : (i += 1) {
+    while (std.c.environ[i]) |e| {
         const str = std.mem.span(e);
-        const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
-        const name = str[0..eq];
-        if (envFind(s, name) == null) {
-            var nb: [256]u8 = undefined;
-            if (name.len < nb.len) {
-                @memcpy(nb[0..name.len], name);
-                nb[name.len] = 0;
-                _ = unsetenv(@ptrCast(&nb));
-            }
+        const eq = std.mem.indexOfScalar(u8, str, '=') orelse {
+            i += 1;
+            continue;
+        };
+        if (envFind(s, str[0..eq]) == null) {
+            const name = gpa.dupeSentinel(u8, str[0..eq], 0) catch return;
+            defer gpa.free(name);
+            _ = unsetenv(name.ptr); // environ shifts down: look at index i again
+            continue;
         }
+        i += 1;
     }
     for (s.env_ptrs[0..s.env_n]) |p| {
         const str = std.mem.span(p);
         const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
-        var nb: [256]u8 = undefined;
-        var vb: [4096]u8 = undefined;
-        if (eq >= nb.len or str.len - eq - 1 >= vb.len) continue;
-        @memcpy(nb[0..eq], str[0..eq]);
-        nb[eq] = 0;
         const val = str[eq + 1 ..];
-        @memcpy(vb[0..val.len], val);
-        vb[val.len] = 0;
-        _ = setenv(@ptrCast(&nb), @ptrCast(&vb), 1);
+        const name = gpa.dupeSentinel(u8, str[0..eq], 0) catch continue;
+        defer gpa.free(name);
+        if (std.c.getenv(name.ptr)) |cur| if (std.mem.eql(u8, std.mem.span(cur), val)) continue;
+        const vz = gpa.dupeSentinel(u8, val, 0) catch continue;
+        defer gpa.free(vz);
+        _ = setenv(name.ptr, vz.ptr, 1);
     }
 }
 fn checkLeaks(s: *Snap, test_name: []const u8) void {
     if (!posix) return;
     var cur = Snap{};
     envSnapshot(&cur);
+    defer envFree(&cur);
     var i: usize = 0;
-    while (std.c.environ[i]) |e| : (i += 1) {
+    while (s.env_ok and cur.env_ok and std.c.environ[i] != null) : (i += 1) {
+        const e = std.c.environ[i].?;
         const str = std.mem.span(e);
         const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
         const name = str[0..eq];
@@ -202,7 +221,7 @@ fn checkLeaks(s: *Snap, test_name: []const u8) void {
             s.leaked = true;
         }
     }
-    for (s.env_ptrs[0..s.env_n]) |p| {
+    if (cur.env_ok) for (s.env_ptrs[0..s.env_n]) |p| {
         const str = std.mem.span(p);
         const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
         const name = str[0..eq];
@@ -210,7 +229,7 @@ fn checkLeaks(s: *Snap, test_name: []const u8) void {
             std.debug.print("leaked env {s} unset by '{s}'\n", .{ name, test_name });
             s.leaked = true;
         }
-    }
+    };
     restoreEnv(s);
     if (s.cwd_len > 0) {
         var now_buf: [4096]u8 = undefined;
@@ -311,6 +330,7 @@ fn runOne(init: std.process.Init.Minimal, idx: u32) Status {
     cur_refused = false;
     var snap = Snap{};
     snapshot(&snap);
+    defer envFree(&snap);
     // ZINC_TEST_VERBOSE=1: each name before it runs, so a hang names its test
     if (env("ZINC_TEST_VERBOSE").len > 0) std.debug.print("start {s}\n", .{builtin.test_functions[idx].name});
     var g_hashes: [64]u64 = undefined;
