@@ -4856,6 +4856,22 @@ extern "C" __global__ void __launch_bounds__(256) k_df_topk(const float *x, unsi
     }
 }
 
+// Sampling penalties on a logits row in place, as sampler.zig penalise does them (devstep.zig
+// ZINC_TOKGAP_TOPK): buf[0] = n, then n pairs (token id, count), ids distinct. Each step is
+// rounded alone (no fused multiply-add), so the values are the CPU's bit for bit.
+extern "C" __global__ void k_tg_pen(float *row, const unsigned *buf, unsigned V, unsigned cap, float pp, float fp, float rp) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= buf[0] || i >= cap) return;
+    const unsigned id = buf[1 + 2 * i], cnt = buf[2 + 2 * i];
+    if (id >= V) return;
+    float v = row[id];
+    if (!isfinite(v)) return;
+    if (pp != 0.f) v = __fsub_rn(v, pp);
+    if (fp != 0.f) v = __fsub_rn(v, __fmul_rn(fp, __uint2float_rn(cnt)));
+    if (rp != 1.f && rp > 0.f) v = v >= 0.f ? __fdiv_rn(v, rp) : __fmul_rn(v, rp);
+    row[id] = v;
+}
+
 // PLE core for one token (ple.zig core()), one block per stream s (grid = hc), blockDim 1024.
 // streams [hc*H]: residual streams, updated in place. key [hc*H]: the token's key, overwritten.
 // value [H]: the token's value. key1p, query1p, conv1p [hc*H]: effective norm weights (1+w).

@@ -11,6 +11,7 @@ const batch_dev = @import("../engine/batch_dev.zig");
 const Snapshot = @import("../engine/snapshot.zig").Snapshot;
 const gdn_round = @import("../engine/gdn_round.zig");
 const sampler = @import("../tok/sampler.zig");
+const devstep = @import("../engine/devstep.zig");
 const lane = @import("lane.zig");
 const Ticket = lane.Ticket;
 const Scheduler = @import("scheduler.zig").Scheduler;
@@ -53,6 +54,9 @@ pub const Round = struct {
     dev: bool = false, // this round ran on the device trunk (finish keeps on it)
     lg: []f32 = &.{}, // a grammar masks its rows in place
     rw: []const f32 = &.{},
+    pen: std.ArrayList(u32) = .empty, // ZINC_TOKGAP_TOPK: the penalties a sampled step sends
+    top: [32]sampler.Candidate = undefined,
+    top_n: ?usize = null, // this tick's step came back as top[0..n] (singleTop), not as lg
 
     pub fn init(gpa: std.mem.Allocator, m: *const engine.Model, opts: ?spec.Options, stream_fed: bool) !*Round {
         const cap = if (opts) |o| o.max_draft else 0;
@@ -70,6 +74,7 @@ pub const Round = struct {
     pub fn deinit(r: *Round, gpa: std.mem.Allocator) void {
         if (r.snap) |*sn| sn.deinit();
         if (r.gdn_rd) |*g| g.deinit();
+        r.pen.deinit(gpa);
         gpa.free(r.toks.ptr[0..words(r.cap)]);
         gpa.free(r.logits.ptr[0 .. r.logits.len + r.rows.len]);
         gpa.destroy(r);
@@ -498,9 +503,41 @@ fn solo(s: *Scheduler, b: *batch_dev.BatchDev, t: *Ticket) !void {
         r.rw = if (fed) r.rows[0 .. r.len * W] else &.{};
         return;
     }
+    if (try topReq(s, t, r)) |q_| {
+        var q = q_;
+        if (try b.singleTop(m, st, r.toks[0], fed, &q)) {
+            r.top_n = q.n;
+            r.lg = &.{};
+            r.rw = st.streams;
+            return;
+        }
+    }
     @memcpy(r.logits[0..V], try b.single(m, st, r.toks[0], fed));
     r.lg = r.logits[0..V];
     r.rw = st.streams;
+}
+
+/// A lone sampled step takes only its k best from the device (ZINC_TOKGAP_TOPK) when nothing
+/// else reads its row: no grammar, no restricted output, no recycling drafter, top_k 1..32.
+/// The request carries the penalties sampler.penaliseRow would apply.
+fn topReq(s: *Scheduler, t: *Ticket, r: *Round) !?devstep.TopReq {
+    if (!devstep.tg_topk) return null;
+    const p = t.params;
+    if (!(p.temperature > 0.0) or p.top_k == 0 or p.top_k > 32) return null;
+    if (t.constraint != null or s.slots.settings.output != null) return null;
+    if (r.opts) |o| if (o.drafter.rows != null or (o.alt != null and o.alt.?.rows != null)) return null;
+    const n: u32 = if (p.hasPenalties()) t.counts.map.count() else 0;
+    try r.pen.resize(s.gpa, 1 + 2 * @as(usize, n));
+    r.pen.items[0] = n;
+    if (n > 0) {
+        var it = t.counts.map.iterator();
+        var i: usize = 0;
+        while (it.next()) |e| : (i += 1) {
+            r.pen.items[1 + 2 * i] = e.key_ptr.*;
+            r.pen.items[2 + 2 * i] = e.value_ptr.*;
+        }
+    }
+    return .{ .k = p.top_k, .pen = r.pen.items, .pp = p.presence_penalty, .fp = p.frequency_penalty, .rp = p.repetition_penalty, .out = r.top[0..p.top_k] };
 }
 
 /// t's round on the host: drafts verified in one batch, cut back by snapshot and replay.
@@ -573,7 +610,11 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
     var w: Walk = undefined;
     var rows = r.rw;
     var bo: usize = 0; // the kept branch's first node
-    if (r.alt_n > 0) { // both branches walked together (a device round: alt is gated on it)
+    const top_n = r.top_n;
+    r.top_n = null;
+    if (top_n) |n| { // a lone step's k best (solo, topReq): one sample, no draft
+        w = .{ .pos = 0, .accepted = 0, .next = try s.verifyTop(t, r.top[0..n]) };
+    } else if (r.alt_n > 0) { // both branches walked together (a device round: alt is gated on it)
         const tw = try walkTree(s, t, r.nodes[0 .. r.len + r.alt_n + 1], r.len, r.lg);
         w = tw.w;
         if (tw.b) bo = r.len;
