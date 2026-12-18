@@ -701,6 +701,23 @@ pub const XCache = struct {
         return x.routeAt(logits, experts, k, norm, x.table, x.wts);
     }
 
+    /// ZINC_TINYK=rr: route and XRot.x (R x as int8 into rot's xq/xs) in one launch: k_route_rot.
+    pub fn routeRot(x: *XCache, kf: hal.Func, logits: Ptr, experts: usize, k: usize, norm: bool, xin: Ptr, seed: u32) !void {
+        var lp = logits;
+        var e: u32 = @intCast(experts);
+        var kk: u32 = @intCast(k);
+        var nm: u32 = @intFromBool(norm);
+        var tb = x.table;
+        var wp = x.wts;
+        var px = xin;
+        var pq = x.rot.?.xq;
+        var ps = x.rot.?.xs;
+        var n: u32 = @intCast(x.rot.?.hidden);
+        var s = seed;
+        var p = [_]?*anyopaque{ &lp, &e, &kk, &nm, &tb, &wp, &px, &pq, &ps, &n, &s };
+        try x.gpu.launch(kf, .{ 2, 1, 1 }, .{ 1024, 1, 1 }, 0, &p);
+    }
+
     fn routeAt(x: *XCache, logits: Ptr, experts: usize, k: usize, norm: bool, table: Ptr, wts: Ptr) !void {
         var lp = logits;
         var e: u32 = @intCast(experts);

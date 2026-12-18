@@ -2457,6 +2457,15 @@ pub const Gpu = struct {
         return self.mvHit(w, m.enc, m.rows, m.cols, x, y);
     }
 
+    /// ZINC_TINYK=pf: a q8 matrix's device bytes as 128-byte lines for k_add_rms_q_pf to
+    /// prefetch into L2 ({0, 0}: not resident or not q8 rows).
+    pub fn pfRegion(self: *Gpu, m: Mat) struct { hal.DevPtr, u32 } {
+        const w = self.findHit(m) orelse return .{ 0, 0 };
+        if (!w.q8 or w.q4 or w.q6 or w.fact) return .{ 0, 0 };
+        const rb = (m.cols + m.cols / 32 + 15) & ~@as(usize, 15);
+        return .{ w.dev, @intCast((m.rows * rb + 127) / 128) };
+    }
+
     /// Pre-allocate zeroed atomic counters for k_hc_up_mix4 before graph capture.
     pub fn ensureHcumCnt(self: *Gpu, ng: usize) !void {
         if (self.hcum_cnt_n >= ng) return;

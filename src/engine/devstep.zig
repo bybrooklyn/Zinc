@@ -54,6 +54,11 @@ pub fn gdnRowsShape(c: anytype) bool {
 /// ZINC_RMS2048=1: the group-2048 fast paths in k_group_rms_q/k_add_rms_q/k_inject_rms_q
 /// (different reduction order than the loop; off by default so default numerics stay put).
 pub var rms2048 = false;
+/// ZINC_TINYK=1 turns on both; ZINC_TINYK_PF=0/1 and ZINC_TINYK_RR=0/1 set one:
+/// pf: k_add_rms_q_pf, k_add_rms_q that also prefetches the next hyper-connection's weights into L2;
+/// rr: k_route_rot, the MoE block's k_route and k_xe_rot_x in one launch (no side stream for the rotation).
+pub var tinyk_pf = false;
+pub var tinyk_rr = false;
 /// Resident layers route on the CPU (ZINC_CPU_ROUTE=1; tests set it).
 pub var cpu_route = false;
 /// Decode's attention core on the GPU too (attn_dev.zig); ZINC_GPU_ATTN=0 keeps it on the CPU.
@@ -87,6 +92,9 @@ pub const Dev = struct {
     gate: Ptr = 0,
     fuse_hc: bool = true, // k_hc_up_mix in pre (off while taps read d.gate)
     inj: Ptr = 0,
+    k_add_pf: hal.Func = null, // k_add_rms_q_pf (tinyk_pf)
+    k_rr: hal.Func = null, // k_route_rot (tinyk_rr)
+    pf_next: ?*const Hyper = null, // the hyper-connection after the next addInto (tinyk_pf)
     raw: Ptr = 0,
     qkv: Ptr = 0,
     z: Ptr = 0,
@@ -349,6 +357,11 @@ pub const Dev = struct {
         // int8 activations into the int8 matvecs (ZINC_GPU_ACT8=0: float activations)
         gpu.act8 = if (libc.getenv("ZINC_GPU_ACT8")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
         no_fuse = libc.getenv("ZINC_NO_FUSE") != null;
+        {
+            const all = if (libc.getenv("ZINC_TINYK")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
+            tinyk_pf = if (libc.getenv("ZINC_TINYK_PF")) |v| std.mem.eql(u8, std.mem.span(v), "1") else all;
+            tinyk_rr = if (libc.getenv("ZINC_TINYK_RR")) |v| std.mem.eql(u8, std.mem.span(v), "1") else all;
+        }
         // the MoE block's independent chains on side streams (CUDA's streams and graphs)
         gpu.fork_on = (if (libc.getenv("ZINC_MLP_FORK")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true) and !hal.metal and !hal.vulkan() and !hal.hip;
         rms2048 = blk: {
@@ -383,6 +396,10 @@ pub const Dev = struct {
         }
         d.dfr = try Defer.fromEnv(gpa);
         d.k = try kernels(gpu);
+        if (!hal.metal and !hal.vulkan() and !hal.hip) {
+            d.k_add_pf = if (tinyk_pf) gpu.func("k_add_rms_q_pf") catch null else null;
+            d.k_rr = if (tinyk_rr) gpu.func("k_route_rot") catch null else null;
+        }
         d.cnt = try A.up(d, &@as([64]f32, @splat(0))); // zero bits: zero counts (64 key heads at most)
         if (!hal.metal and c.hidden_size >= 64) try gpu.ensureHcumCnt(c.hidden_size / 64);
         if (model.qch) |*q| {
@@ -1068,6 +1085,8 @@ pub const Dev = struct {
         var inj = d.inj;
         var H: u32 = @intCast(c.hidden_size);
         var hc: u32 = @intCast(c.hc_count);
+        const pf_h = d.pf_next;
+        d.pf_next = null;
         if (next_norm) |nn| if (!no_fuse and H % 64 == 0) if (try d.gpu.slotFor(d.normed, H * hc)) |sl| {
             var nrm = nn;
             var normed = d.normed;
@@ -1075,6 +1094,20 @@ pub const Dev = struct {
             var xs = sl.xs;
             var eps: f32 = c.rms_norm_eps;
             var fast: u32 = @intFromBool(rms2048);
+            if (tinyk_pf and d.k_add_pf != null) if (pf_h) |h| {
+                const r0 = d.gpu.pfRegion(h.down);
+                const r1 = if (h.inject) |m| d.gpu.pfRegion(m) else .{ @as(hal.DevPtr, 0), @as(u32, 0) };
+                const r2 = d.gpu.pfRegion(h.up);
+                var p0 = r0[0];
+                var n0 = r0[1];
+                var p1 = r1[0];
+                var n1 = r1[1];
+                var p2 = r2[0];
+                var n2 = r2[1];
+                var pp = [_]?*anyopaque{ &streams, &y, &shy, &sc, &inj, &nrm, &normed, &xq, &xs, &H, &eps, &hc, &fast, &p0, &n0, &p1, &n1, &p2, &n2 };
+                try d.gpu.launch(d.k_add_pf, .{ hc, 1, 1 }, .{ 1024, 1, 1 }, 0, &pp);
+                return true;
+            };
             var p = [_]?*anyopaque{ &streams, &y, &shy, &sc, &inj, &nrm, &normed, &xq, &xs, &H, &eps, &hc, &fast };
             try d.gpu.launch(d.k.add_rms_q, .{ hc, 1, 1 }, .{ 1024, 1, 1 }, 0, &p);
             return true;
@@ -1375,6 +1408,7 @@ pub const Dev = struct {
                     try gpu.mvDev(a.o, d.aout, d.y);
                 },
             }
+            d.pf_next = &layer.mlp_hc;
             normed = try d.addInto(c, false, d.mlp_norm[li]);
             try d.pre(c, &layer.mlp_hc, d.mlp_norm[li], true, normed);
             // router and shared-expert inputs on the GPU; the routed experts on the CPU
@@ -1392,6 +1426,7 @@ pub const Dev = struct {
                 try xroute.layer(d, c, st, xr.?, li, m);
                 const last = li + 1 == model.layers.len;
                 const next: ?Ptr = if (last) d.mixer_norm else if (model.layers[li + 1].ple == null) d.attn_norm[li + 1] else null;
+                d.pf_next = if (last) &model.mixer else &model.layers[li + 1].attn_hc;
                 normed = try d.addInto(c, true, next);
                 continue;
             }
@@ -1530,6 +1565,7 @@ pub const Dev = struct {
             const last = li + 1 == model.layers.len;
             const next: ?Ptr = if (last) d.mixer_norm else if (model.layers[li + 1].ple == null) d.attn_norm[li + 1] else null;
             if (d.dfr) |f| try f.inject(d, c, li);
+            d.pf_next = if (last) &model.mixer else &model.layers[li + 1].attn_hc;
             normed = try d.addInto(c, true, next);
         }
         if (xr) |r| try xroute.drain(d, c, st, r);
@@ -1607,6 +1643,16 @@ fn forkMoe(d: *Dev, c: anytype, m: anytype, xc: *xcache.XCache, scale_done: bool
     gpu.fork(0) catch return false;
     try d.shared(c, m, scale_done);
     gpu.unfork();
+    if (tinyk_rr and d.k_rr != null and m.bp.?.rot != null) {
+        // route and the rotation in one launch on the base stream: no second side stream
+        const r = m.bp.?.rot.?;
+        xc.rot_seed = r.dn_seed;
+        rin.* = .{ xc.rot.?.xq, xc.rot.?.xs };
+        xc.setLayer(m.bp.?);
+        try xc.routeRot(d.k_rr, Dev.off(d.xl, @intCast(c.hidden_size)), c.num_experts, c.top_k, c.norm_topk_prob, d.xl, r.gu_seed);
+        try gpu.join();
+        return true;
+    }
     try gpu.fork(1);
     rin.* = try expertIn(xc, m, d.xl);
     gpu.unfork();

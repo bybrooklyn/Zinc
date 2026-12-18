@@ -1494,9 +1494,9 @@ extern "C" __global__ void __launch_bounds__(1024) k_group_rms_q(const float *x,
 
 // k_moe_out (shy not null) or k_inject_raw, then k_group_rms_q of the new streams (a group
 // each, w per stream): the end of one block and the next one's norm in one launch.
-extern "C" __global__ void __launch_bounds__(1024) k_add_rms_q(float *streams, const float *y, const float *shy, const float *scale,
-                                                               const float *raw, const float *w, float *out, signed char *xq,
-                                                               float *xs, unsigned group, float eps, unsigned hc, unsigned fast) {
+__device__ __forceinline__ void addRmsQBody(float *streams, const float *y, const float *shy, const float *scale, const float *raw,
+                                            const float *w, float *out, signed char *xq, float *xs, unsigned group, float eps,
+                                            unsigned hc, unsigned fast) {
     size_t o = (size_t)blockIdx.x * group;
     float *g = streams + o;
     float f = 2.f * sigm(raw[blockIdx.x] / hc), sg = shy ? sigm(scale[0]) : 0.f;
@@ -1528,6 +1528,33 @@ extern "C" __global__ void __launch_bounds__(1024) k_add_rms_q(float *streams, c
     }
     float inv = rsqrtf(blockSum(ss) / group + eps); // its barrier: g's new values block-wide
     normQ(g, w + o, out, xq, xs, o, group, inv);
+}
+
+extern "C" __global__ void __launch_bounds__(1024) k_add_rms_q(float *streams, const float *y, const float *shy, const float *scale,
+                                                               const float *raw, const float *w, float *out, signed char *xq,
+                                                               float *xs, unsigned group, float eps, unsigned hc, unsigned fast) {
+    addRmsQBody(streams, y, shy, scale, raw, w, out, xq, xs, group, eps, hc, fast);
+}
+
+// ZINC_TINYK=pf: one 128-byte line of n each, from p, prefetched into L2 by the grid's threads.
+__device__ __forceinline__ void l2Prefetch(const unsigned char *p, unsigned lines) {
+#if !defined(ZINC_HIP)
+    for (unsigned i = blockIdx.x * blockDim.x + threadIdx.x; i < lines; i += gridDim.x * blockDim.x)
+        asm volatile("prefetch.global.L2 [%0];" ::"l"(p + (size_t)i * 128));
+#endif
+}
+
+// k_add_rms_q that also prefetches the next hyper-connection's down, inject and up weights
+// (3 regions: pointer, lines of 128 bytes) into L2: the weights stream from DRAM while this
+// tiny kernel and the matvecs' ramp-up run. A prefetch changes no value.
+extern "C" __global__ void __launch_bounds__(1024)
+    k_add_rms_q_pf(float *streams, const float *y, const float *shy, const float *scale, const float *raw, const float *w, float *out,
+                   signed char *xq, float *xs, unsigned group, float eps, unsigned hc, unsigned fast, const unsigned char *p0,
+                   unsigned n0, const unsigned char *p1, unsigned n1, const unsigned char *p2, unsigned n2) {
+    l2Prefetch(p0, n0);
+    l2Prefetch(p1, n1);
+    l2Prefetch(p2, n2);
+    addRmsQBody(streams, y, shy, scale, raw, w, out, xq, xs, group, eps, hc, fast);
 }
 
 // Multi-token prefill fused inject (+ optional MoE scaled shared add) + group RMSNorm + int8 quant.

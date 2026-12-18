@@ -480,10 +480,28 @@ __device__ void xeRotQuant(float *s, unsigned n, signed char *q, float *qs) {
 }
 
 // R x as int8 per 64 (one block, n <= ROT_MAX)
-extern "C" __global__ void __launch_bounds__(1024) k_xe_rot_x(const float *x, signed char *xq, float *xs, unsigned n, unsigned seed) {
+__device__ __forceinline__ void xeRotX(const float *x, signed char *xq, float *xs, unsigned n, unsigned seed) {
     __shared__ float s[ROT_MAX];
     for (unsigned i = threadIdx.x; i < n; i += blockDim.x) s[i] = __fmul_rn(x[i], rotSign(seed, i));
     xeRotQuant(s, n, xq, xs);
+}
+extern "C" __global__ void __launch_bounds__(1024) k_xe_rot_x(const float *x, signed char *xq, float *xs, unsigned n, unsigned seed) {
+    xeRotX(x, xq, xs, n, seed);
+}
+
+// ZINC_TINYK=rr: k_route (block 0, warp 0) and k_xe_rot_x (block 1) in one launch of 2 x 1024
+// threads: the two tiny kernels' work is independent, each block runs the body it ran alone.
+extern "C" __global__ void __launch_bounds__(1024) k_route_rot(const float *l, unsigned E, unsigned k, unsigned norm, unsigned *table,
+                                                               float *w, const float *x, signed char *xq, float *xs, unsigned n,
+                                                               unsigned seed) {
+    if (blockIdx.x == 0) {
+        if (threadIdx.x < 32) {
+            if (threadIdx.x == 0) table[0] = k;
+            ad_route(l, E, k, norm, table + 1, w, nullptr, 0.f, nullptr);
+        }
+    } else {
+        xeRotX(x, xq, xs, n, seed);
+    }
 }
 
 // k_xe_rot_x for nrows rows at once (grid.y), each row's int8 at its own slice: x is
