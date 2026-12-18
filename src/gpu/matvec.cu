@@ -1313,12 +1313,20 @@ extern "C" __global__ void k_xland(const unsigned *st, const volatile unsigned *
         __syncthreads();
         __threadfence_system();
     }
+    // the log is in mapped host memory: read it once a block, not once a thread
+    __shared__ unsigned s_k, s_mask, s_w[8];
+    if (threadIdx.x == 0) {
+        s_k = log[17];
+        s_mask = log[16];
+    }
+    if (threadIdx.x < 8) s_w[threadIdx.x] = log[8 + threadIdx.x];
+    __syncthreads();
     if (i >= n) return;
-    unsigned k = log[17], mask = log[16], h = 0, c = 0;
+    unsigned k = s_k, mask = s_mask, h = 0, c = 0;
     float s = 0.f;
     for (unsigned o = 0; o < k; o++) {
         float v = (mask >> o) & 1 ? yk[(size_t)(h++) * n + i] : rows[(size_t)(c++) * n + i];
-        s = __fadd_rn(s, __fmul_rn(__uint_as_float(log[8 + o]), v));
+        s = __fadd_rn(s, __fmul_rn(__uint_as_float(s_w[o]), v));
     }
     y[i] = s;
 }
