@@ -1639,9 +1639,10 @@ fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.X
     const c = &model.cfg;
     const per = xcache.XCache.slotBytesBits(c.hidden_size, c.moe_inter, bpx.widest(model)) * c.num_experts;
     const cap = placement.cacheMax() orelse std.math.maxInt(u64);
-    const nres = @min(residentLayers(gpu, model), cap / per);
+    const re = reSplit(gpu, model, per);
+    const nres = @min(if (re) |s| s.layers else residentLayers(gpu, model), cap / per);
     const room = ((cap - nres * per) / xcache.slab_bytes * xcache.slab_bytes) >> 20; // MB the slots may take, whole slabs
-    const mb: u64 = @min(room, if (libc.getenv("ZINC_XCACHE_MB")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch 0 else if (placement.current) |p| planned(p, gpu, model, nres, per) else blk: {
+    const mb: u64 = @min(room, if (re) |s| s.cache_mb else if (libc.getenv("ZINC_XCACHE_MB")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch 0 else if (placement.current) |p| planned(p, gpu, model, nres, per) else blk: {
         const free = gpu.freeVram() -| placement.keepBytes();
         const keep: u64 = 700 << 20;
         break :blk if (free > keep) @min((free - keep) >> 20, 3072, room) / 256 * 256 else 0;
@@ -1692,6 +1693,18 @@ fn plannedMb(p: placement.Plan, free: u64, nres: usize, per: u64, slot: u64, lay
 fn planned(p: placement.Plan, gpu: *Gpu, model: *const Model, nres: usize, per: u64) u64 {
     const slot = xcache.XCache.slotBytesBits(model.cfg.hidden_size, model.cfg.moe_inter, bpx.widest(model));
     return plannedMb(p, gpu.freeVram(), nres, per, slot, model.layers.len);
+}
+
+/// ZINC_PLACE_FIX=1, no pins: resident layers and cache from free VRAM now (placement.rebuild).
+fn reSplit(gpu: *Gpu, model: *const Model, per: u64) ?placement.Split {
+    if (!placement.fixOn() or libc.getenv("ZINC_XRES_LAYERS") != null or libc.getenv("ZINC_XCACHE_MB") != null) return null;
+    const p = placement.current orelse return null;
+    const c = &model.cfg;
+    const z: placement.Sizes = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = per / c.num_experts, .layers = model.layers.len, .experts = c.num_experts, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 };
+    const free = gpu.freeVram();
+    const s = placement.rebuild(p, z, free, placement.mtp_pending, placement.want.fromEnv());
+    if (!@import("builtin").is_test and (s.layers != p.xres_layers or s.cache_mb != p.xcache_mb)) std.debug.print("expert cache: split again on {d} MiB free (plan: {d} layers, {d} MB on {d} MiB free)\n", .{ free >> 20, p.xres_layers, p.xcache_mb, (p.vram orelse 0) >> 20 });
+    return s;
 }
 
 /// Layers whose experts all go to VRAM (ZINC_XRES_LAYERS, else the plan's), as many as
