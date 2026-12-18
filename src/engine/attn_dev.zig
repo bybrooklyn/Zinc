@@ -291,6 +291,18 @@ pub const AttnDev = struct {
     rsel: Ptr = 0,
     rpart: Ptr = 0,
     rscores: Ptr = 0,
+    // ZINC_MTP_ASYNC (sendLate): a step's rows land a step late, from the half of host_stage
+    // the next send does not take; on_land (the MTP head's tails) is taken with the step's
+    // rows and runs after they land
+    lag: ?Lag = null,
+    half: [2][]u32 = .{ &.{}, &.{} },
+    alt: hal.HostRing = .{}, // half[1]'s pinned memory (half[0] is ring's)
+    lag_ev: [2]hal.Event = .{ null, null },
+    late_no: bool = false, // no second half or events: sendLate refuses
+    on_land: ?Hook = null,
+
+    pub const Hook = struct { ctx: *anyopaque, f: *const fn (*anyopaque) anyerror!void };
+    pub const Lag = struct { st: *State, pos: usize, i: u1, hook: Hook };
 
     pub fn init(gpa: std.mem.Allocator, gpu: *Gpu, m: Dims, n_layers: usize) !*AttnDev {
         if (!m.ok()) return error.UnsupportedShape;
@@ -364,10 +376,13 @@ pub const AttnDev = struct {
         for ([_]Ptr{ a.meta, a.sel, a.q, a.iqd, a.part, a.stage, a.kst, a.cs }) |p| if (p != 0) B.free(p);
         a.gpa.free(a.host_meta);
         a.freeRound();
+        for (a.lag_ev) |e| if (e != null) B.destroyEvent(e);
+        if (a.alt.host_ptr != null) B.freeHostRing(&a.alt);
         if (a.ring.host_ptr != null) B.freeHostRing(&a.ring) else a.gpa.free(a.host_stage);
     }
 
     pub fn dropMirror(a: *AttnDev) void {
+        a.settle() catch {}; // landRows lands only mirrored layers; free: no copy into a freed ring
         for (a.layers) |*l| if (l.*) |*x| {
             for ([_]*Ptr{ &x.k, &x.v, &x.g, &x.tail }) |p| {
                 if (p.* != 0) B.free(p.*);
@@ -518,6 +533,7 @@ pub const AttnDev = struct {
 
     /// Mirror the host's KV, index keys and open group (st.pos tokens).
     fn build(a: *AttnDev, st: *const State, more: usize) !void {
+        try a.settle(); // from the host's rows, all of them
         const m = a.m;
         const n = st.pos;
         const nv4 = st.kv_codec == .nvfp4;
@@ -643,6 +659,7 @@ pub const AttnDev = struct {
     /// round): only rows from min(pos, st.pos) and the open group go up. A mirror that
     /// cannot (stale, another state, no room) is left to ready's rebuild.
     pub fn sync(a: *AttnDev, st: *const State) !void {
+        try a.settle();
         if (a.stale or a.off or a.st != st or st.pos + 1 > a.cap or a.nv4 != (st.kv_codec == .nvfp4) or a.i8 != (st.kv_codec == .int8)) {
             a.stale = true;
             return;
@@ -805,12 +822,18 @@ pub const AttnDev = struct {
 
     /// Queue the step's new rows down (lands with the step's next download).
     pub fn send(a: *AttnDev) !void {
+        try a.settle(); // host_stage may hold a late step's rows
         try a.gpu.segEnd();
         try B.download(std.mem.sliceAsBytes(a.host_stage), a.stage, a.gpu.stream);
     }
 
     /// After that download: token pos's rows into the host state, as attn.core leaves them.
     pub fn land(a: *AttnDev, st: *State, pos: usize) !void {
+        try a.landRows(st, pos);
+        a.pos = pos + 1;
+    }
+
+    fn landRows(a: *AttnDev, st: *State, pos: usize) !void {
         errdefer a.stale = true;
         const m = a.m;
         const kvd = m.kvd();
@@ -830,7 +853,57 @@ pub const AttnDev = struct {
             }
             @memcpy(as.tail, @as([]const f32, @ptrCast(w[kvd + m.D ..][0..m.D])));
         };
+    }
+
+    /// send without the wait (ZINC_MTP_ASYNC, the MTP head's feeds): the rows go down into the
+    /// half of host_stage the pending step's are not in, and land at the next settle; the
+    /// mirror moves on now. false: no on_land, or no pinned halves (CUDA/HIP only): the
+    /// caller sends and lands.
+    pub fn sendLate(a: *AttnDev, st: *State, pos: usize) !bool {
+        const hook = a.on_land orelse return false;
+        if (!a.lateBufs()) return false;
+        const i: u1 = if (a.lag) |l| ~l.i else 0;
+        try a.gpu.segEnd();
+        try B.download(std.mem.sliceAsBytes(a.half[i]), a.stage, a.gpu.stream);
+        try B.recordEvent(a.lag_ev[i], a.gpu.stream);
+        try a.settle(); // the step before's: its copy is queued ahead of this step's launches
+        a.lag = .{ .st = st, .pos = pos, .i = i, .hook = hook };
         a.pos = pos + 1;
+        return true;
+    }
+
+    /// The late rows into the host state: before anything reads the host KV or host_stage,
+    /// or sends again. A failed settle drops them (a land is not repeatable: tail_n); the
+    /// owner cuts its entries back to those landed (Mtp.rewind).
+    pub fn settle(a: *AttnDev) !void {
+        const l = a.lag orelse return;
+        a.lag = null;
+        errdefer a.stale = true;
+        try B.syncEvent(a.lag_ev[l.i]);
+        a.host_stage = a.half[l.i];
+        try a.landRows(l.st, l.pos);
+        try l.hook.f(l.hook.ctx);
+    }
+
+    fn lateBufs(a: *AttnDev) bool {
+        if (a.lag_ev[1] != null) return true;
+        if (a.late_no or a.ring.host_ptr == null or hal.vulkan() or hal.metal) return false;
+        a.late_no = true; // until both halves and events are made
+        const sw = a.layers.len * a.m.stageWords();
+        var r = B.allocHostRing(sw * 4) catch return false;
+        const e0 = B.createEvent();
+        const e1 = B.createEvent();
+        if (e0 == null or e1 == null) {
+            if (e0 != null) B.destroyEvent(e0);
+            if (e1 != null) B.destroyEvent(e1);
+            B.freeHostRing(&r);
+            return false;
+        }
+        a.alt = r;
+        a.half = .{ @as([*]u32, @ptrCast(@alignCast(a.ring.host_ptr.?)))[0..sw], @as([*]u32, @ptrCast(@alignCast(r.host_ptr.?)))[0..sw] };
+        a.lag_ev = .{ e0, e1 };
+        a.late_no = false;
+        return true;
     }
 
     fn metaWords(a: *const AttnDev) usize {
@@ -941,6 +1014,7 @@ pub const AttnDev = struct {
     /// A round of n tokens from st.pos: their positions and rope tables go up (one copy).
     /// segs: the round's paths, each from st.pos (a tree's branches; one for a chain).
     pub fn beginRound(a: *AttnDev, st: *State, segs: []const usize) !void {
+        try a.settle();
         var n: usize = 0;
         for (segs) |l| n += l;
         const mw = a.metaWords();

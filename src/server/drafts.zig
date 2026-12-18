@@ -89,6 +89,7 @@ pub const Drafts = struct {
     pub fn leave(d: *Drafts, i: usize, saved: Saved) void {
         const s = d.slots[i] orelse return;
         const dv = s.head.dev orelse return;
+        s.head.settle() catch {}; // no late rows outlive the swap (a failed land is retried by the next)
         s.ad = dv.ad;
         dv.ad = saved.ad;
         dv.bank = saved.bank;

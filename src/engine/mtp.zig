@@ -13,6 +13,7 @@ const mtp_x = @import("mtp_x.zig");
 const lowrank = @import("lowrank_head.zig");
 const predict_trace = @import("predict_trace.zig");
 const mem = @import("../mem/mem.zig");
+const AttnDev = @import("attn_dev.zig").AttnDev;
 
 pub const Mtp = struct {
     decoder: engine.Model,
@@ -163,6 +164,7 @@ pub const Mtp = struct {
         };
         d.ad_no_keys = true; // no keys-only layer, no lazy long grant (nothing releases its grant)
         d.bank = @import("round_dev.zig").head_bank;
+        d.lag_ok = asyncEnv();
         self.dev = d;
         self.setChain(chainEnv()) catch {
             d.chain_hid = false;
@@ -188,6 +190,12 @@ pub const Mtp = struct {
     /// ZINC_MTP_CHAIN: the chained-draft path ("0" turns it off; on by default on CUDA, Vulkan, and HIP).
     fn chainEnv() bool {
         const v = std.c.getenv("ZINC_MTP_CHAIN") orelse return true;
+        return !std.mem.eql(u8, std.mem.span(v), "0");
+    }
+
+    /// ZINC_MTP_ASYNC=1: a feed's device step returns without waiting (off by default).
+    fn asyncEnv() bool {
+        const v = std.c.getenv("ZINC_MTP_ASYNC") orelse return false;
         return !std.mem.eql(u8, std.mem.span(v), "0");
     }
 
@@ -266,6 +274,7 @@ pub const Mtp = struct {
     }
 
     pub fn giveExperts(self: *Mtp) void {
+        self.settle() catch {}; // a feed that did not wait (ZINC_MTP_ASYNC) is done with the slots
         if (self.dev) |d| mtp_x.give(d);
         self.decoder.layers[0].moe.bp = null;
         engine.placement.mtp_want.store(0, .monotonic);
@@ -359,18 +368,46 @@ pub const Mtp = struct {
         self.rewind(0);
     }
 
+    /// The rows of a feed that did not wait (ZINC_MTP_ASYNC) into the host KV and tails:
+    /// before either is read or cut.
+    pub fn settle(self: *Mtp) !void {
+        const a = self.lagging() orelse return;
+        a.settle() catch |e| {
+            self.rewind(self.state.pos); // the entries end where the landed ones do
+            return e;
+        };
+    }
+
+    /// The head's mirror if it holds rows of this state not landed yet.
+    fn lagging(self: *Mtp) ?*AttnDev {
+        const a = (self.dev orelse return null).ad orelse return null;
+        const l = a.lag orelse return null;
+        return if (l.st == &self.state) a else null;
+    }
+
+    /// A late entry's open-group sum, as append keeps it (after its rows land).
+    fn tailHook(ctx: *anyopaque) anyerror!void {
+        const self: *Mtp = @ptrCast(@alignCast(ctx));
+        try self.tails.appendSlice(self.state.allocator, self.state.layers[0].attn.?.tail);
+        self.noteTails();
+    }
+
     /// Retain the first n entries. The next draft must use pos = n.
     pub fn truncate(self: *Mtp, n: usize) !void {
         if (n > self.state.pos) return error.InvalidPosition;
         self.rewind(n);
     }
 
-    fn rewind(self: *Mtp, n: usize) void {
+    fn rewind(self: *Mtp, n0: usize) void {
+        // late rows land first; if they cannot (or a failed settle dropped them), the
+        // entries end where the landed ones do: tails holds one per landed entry
+        if (self.lagging()) |a| a.settle() catch {};
         const c = &self.decoder.cfg;
+        const d = c.idx_head_dim;
+        const n = @min(n0, self.tails.items.len / d);
         const cache = &self.state.layers[0].attn.?;
         cache.truncate(n);
         const complete = n / c.idx_group;
-        const d = c.idx_head_dim;
         cache.groups.truncate(complete);
         cache.tail_n = n % c.idx_group;
         cache.tail_pos3 = self.state.pos3(complete * c.idx_group);
@@ -445,6 +482,7 @@ pub const Mtp = struct {
             return;
         }
         const d = c.idx_head_dim;
+        try self.settle(); // the prefill appends to the host KV
         try self.tails.ensureUnusedCapacity(st.allocator, n * d);
         self.noteTails();
         const p0 = st.pos;
@@ -496,7 +534,11 @@ pub const Mtp = struct {
             predict_trace.draft_open = false;
             break :blk if (want_logits) try self.hostHead() else null;
         };
-        self.tails.appendSliceAssumeCapacity(st.layers[0].attn.?.tail);
+        // a late step's entry comes with its rows (tailHook)
+        if (self.lagging() == null) {
+            try self.tails.appendSlice(st.allocator, st.layers[0].attn.?.tail); // (a landed late entry may have taken the room)
+            self.noteTails();
+        }
         return logits;
     }
 
@@ -575,6 +617,11 @@ pub const Mtp = struct {
         } else {
             fin = .{ .emb = st.x[0..c.hidden_size], .hid = &.{}, .fc_e = self.fc_embedding, .fc_h = self.fc_hidden, .hid_dev = true };
         }
+        // a feed that does not wait takes this to append its entry when its rows land
+        if (d.ad) |a| a.on_land = .{ .ctx = self, .f = tailHook };
+        defer if (d.ad) |a| {
+            a.on_land = null;
+        };
         if (d.ad) |a| if (!a.stale and a.pos != st.pos) try a.sync(st); // after a truncation
         p.host_ns += now() - w0;
         const r = if (argmax_only) blk: {

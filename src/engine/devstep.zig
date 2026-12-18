@@ -142,6 +142,7 @@ pub const Dev = struct {
     ad_failed: bool = false,
     ad_cap: ?usize = null, // the mirror's AttnDev.own_cap
     ad_no_keys: bool = false, // an MTP head's mirror: no keys-only layers, no long grant (mtp.zig)
+    lag_ok: bool = false, // an MTP head's steps without logits may skip the wait (ZINC_MTP_ASYNC, mtp.zig)
     want_streams: bool = false, // step leaves the final streams in st.streams
     chain_hid: bool = false, // fuse norms d.streams on the device in place of uploading hid
     hid_norm: Ptr = 0, // device copy of the hidden norm (chain_hid)
@@ -1319,6 +1320,8 @@ pub const Dev = struct {
         const pos = st.pos;
         const ga = if (gpu_attn) d.attnFor(model, st, 1) else null;
         try attn_dev.require(ga, gpu_attn); // ZINC_KV_VRAM_ONLY: never the CPU core
+        // a late feed's rows (ZINC_MTP_ASYNC) before the CPU core reads the host KV
+        if (d.ad) |a| if (ga == null or !a.full()) try a.settle();
         errdefer if (ga) |a| {
             a.stale = true;
         };
@@ -1537,6 +1540,11 @@ pub const Dev = struct {
         st.pos += 1;
         // the new KV rows come down just before the step's last copy
         if (!want_logits) {
+            // the MTP head's feed (ZINC_MTP_ASYNC): no wait, its rows land at the next settle
+            if (ga) |a| if (d.lag_ok and a.full() and xr == null and d.dfr == null and !d.want_streams and st.taps == null and try a.sendLate(st, pos)) {
+                try d.fill(st);
+                return null;
+            };
             if (ga) |a| try a.send();
             try gpu.getWithPinned(d.host_xl[0..1], d.xl, pinned_xl); // keep the step synchronous
             if (xr) |r| if (xroute.loop) try r.finish(gpu, d.xc.?);
