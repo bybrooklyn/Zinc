@@ -205,6 +205,167 @@ extern "C" __global__ void __launch_bounds__(256) k_xe_mv(const unsigned char *p
     else xeRowsL<4>(m + moff, sc, a8, as, o, rows, cols, zp, L, row0, T);
 }
 
+// k_xek_mv (ZINC_XEK_MV): k_xe_mv's rows and bits, a warp per 8-row tile. A row tile is
+// cols * F contiguous bytes, so the warp reads it in whole sectors (16-byte loads, lane-
+// consecutive). A stage is 8 terms (512 columns): the warp's 32 F chunks go to shared
+// memory at XekTs words a term (no bank conflicts on the reads), and the next stage's loads
+// are issued before this one's dots. Lane (tau, jp, hr) = (lane >> 2, lane >> 1 & 1, lane &
+// 1) dots term tau's rows hr*4..hr*4+3 over steps jp, jp+2, jp+4, jp+6; the pair jp = 0, 1
+// adds the int32 halves (exact in any order) and each lane makes two rows' terms with
+// k_xe_mv's float ops. The terms go to shared memory and lanes 0..15 fold row lane & 7's
+// even (lane < 8) or odd terms in term order, as k_xe_mv's lanes 0..7; lane r then writes
+// even + odd, 8 rows in one 32-byte store. x sits in shared memory once a block (20 words a
+// term: no bank conflicts). 4 warps a block: the same 32 rows a block, the same grid.
+// Needs rows % 8 == 0 and dynamic shared memory xekShm (the launch checks and sizes it).
+#define XEK_WARPS 4
+template <int F> struct XekTs {
+    static constexpr unsigned v = F == 2 ? 40 : F == 3 ? 52 : 80;
+};
+
+template <int F>
+__device__ __forceinline__ void xekRows(const unsigned char *tiles, const unsigned short *scales, const unsigned *X, const float *as,
+                                        float *out, unsigned cols, float zp, unsigned row0, unsigned *Wsm) {
+    constexpr unsigned TS = XekTs<F>::v, CPT = 4 * F; // words a staged term, 16-byte chunks a term
+    const unsigned lane = threadIdx.x & 31, tau = lane >> 2, jp = (lane >> 1) & 1, hr = lane & 1;
+    const unsigned nt = cols / 64, rt = row0 / 8;
+    const uint4 *src = (const uint4 *)(tiles + (size_t)rt * cols * F);
+    const unsigned *sc = (const unsigned *)scales + (size_t)rt * (cols / 128) * 4; // 8 f16 a tile
+    float *T = (float *)Wsm; // a stage's terms [tau][row], over the staged tiles once read
+    float acc = 0.f;
+    uint4 V[F];
+#pragma unroll
+    for (int m = 0; m < F; m++) {
+        const unsigned c = lane + 32 * m;
+        if (c < min(8u, nt) * CPT) V[m] = __ldcs(src + c);
+    }
+    for (unsigned t0 = 0; t0 < nt; t0 += 8) {
+        const unsigned nv = min(8u, nt - t0);
+        __syncwarp();
+#pragma unroll
+        for (int m = 0; m < F; m++) {
+            const unsigned c = lane + 32 * m;
+            if (c < nv * CPT) {
+                uint4 *d = (uint4 *)(Wsm + TS * (c / CPT) + 4 * (c % CPT));
+#if defined(__CUDA_ARCH__) && !defined(__clang__) // nvcc split the uint4 store into 4 words here
+                asm volatile("st.shared.v4.u32 [%0], {%1, %2, %3, %4};" ::"r"((unsigned)__cvta_generic_to_shared(d)), "r"(V[m].x),
+                             "r"(V[m].y), "r"(V[m].z), "r"(V[m].w)
+                             : "memory");
+#else
+                *d = V[m];
+#endif
+            }
+        }
+        __syncwarp();
+        if (t0 + 8 < nt) {
+            const unsigned nn = min(8u, nt - t0 - 8);
+#pragma unroll
+            for (int m = 0; m < F; m++) {
+                const unsigned c = lane + 32 * m;
+                if (c < nn * CPT) V[m] = __ldcs(src + (t0 + 8) * CPT + c);
+            }
+        }
+        const unsigned t = t0 + tau;
+        const bool tv = tau < nv;
+        const unsigned *Xt = X + 20 * (tv ? t : t0), *Wt = Wsm + TS * (tv ? tau : 0);
+        int d0 = 0, d1 = 0, d2 = 0, d3 = 0, sx = 0;
+#pragma unroll
+        for (int k = 0; k < 4; k++) {
+            const unsigned j = 2 * k + jp; // step j: columns 8j..8j+7 of the half
+            const uint2 a = *(const uint2 *)(Xt + 2 * j);
+            sx = __dp4a(0x01010101, (int)a.x, sx);
+            sx = __dp4a(0x01010101, (int)a.y, sx);
+            if constexpr (F == 4) {
+                const unsigned e = __byte_perm(a.x, a.y, 0x6420), o = __byte_perm(a.x, a.y, 0x7531); // even, odd columns
+                const uint4 w = *(const uint4 *)(Wt + 8 * j + 4 * hr);
+                d0 = __dp4a((int)(w.x & 0x0F0F0F0Fu), (int)e, d0);
+                d0 = __dp4a((int)((w.x >> 4) & 0x0F0F0F0Fu), (int)o, d0);
+                d1 = __dp4a((int)(w.y & 0x0F0F0F0Fu), (int)e, d1);
+                d1 = __dp4a((int)((w.y >> 4) & 0x0F0F0F0Fu), (int)o, d1);
+                d2 = __dp4a((int)(w.z & 0x0F0F0F0Fu), (int)e, d2);
+                d2 = __dp4a((int)((w.z >> 4) & 0x0F0F0F0Fu), (int)o, d2);
+                d3 = __dp4a((int)(w.w & 0x0F0F0F0Fu), (int)e, d3);
+                d3 = __dp4a((int)((w.w >> 4) & 0x0F0F0F0Fu), (int)o, d3);
+            } else {
+                unsigned p0, p1, p2 = 0; // the half's plane words: byte r is row hr*4 + r
+                if constexpr (F == 2) {
+                    const uint2 w = *(const uint2 *)(Wt + 4 * j + 2 * hr);
+                    p0 = w.x, p1 = w.y;
+                } else {
+                    const unsigned *w = Wt + 6 * j + 3 * hr;
+                    p0 = w[0], p1 = w[1], p2 = w[2];
+                }
+                auto dot = [&](unsigned sh, int dd) {
+                    const unsigned b0 = p0 >> sh, b1 = p1 >> sh;
+                    unsigned lo = xeSpread(b0 & 15) | xeSpread1(b1 & 15), hi = xeSpread((b0 >> 4) & 15) | xeSpread1((b1 >> 4) & 15);
+                    if constexpr (F == 3) {
+                        const unsigned b2 = p2 >> sh;
+                        lo |= xeSpread2(b2 & 15);
+                        hi |= xeSpread2((b2 >> 4) & 15);
+                    }
+                    dd = __dp4a((int)lo, (int)a.x, dd);
+                    return __dp4a((int)hi, (int)a.y, dd);
+                };
+                d0 = dot(0, d0), d1 = dot(8, d1), d2 = dot(16, d2), d3 = dot(24, d3);
+            }
+        }
+        // the pair's other four steps: lane jp keeps rows hr*4 + 2jp, +1
+        sx += __shfl_xor_sync(0xffffffffu, sx, 2);
+        const int q0 = __shfl_xor_sync(0xffffffffu, jp ? d0 : d2, 2), q1 = __shfl_xor_sync(0xffffffffu, jp ? d1 : d3, 2);
+        const int e0 = (jp ? d2 : d0) + q0, e1 = (jp ? d3 : d1) + q1;
+        const unsigned row = hr * 4 + jp * 2;
+        float2 tm = make_float2(0.f, 0.f);
+        if (tv) { // k_xe_mv's term: gs (d - zp sx), gs = xs * scale
+            const float xsc = as[t], off = __fmul_rn(zp, __int2float_rn(sx));
+            const unsigned sw = sc[(t / 2) * 4 + row / 2];
+            const float g0 = __fmul_rn(xsc, __half2float(__ushort_as_half((unsigned short)(sw & 0xffffu))));
+            const float g1 = __fmul_rn(xsc, __half2float(__ushort_as_half((unsigned short)(sw >> 16))));
+            tm.x = __fmul_rn(g0, __fsub_rn(__int2float_rn(e0), off));
+            tm.y = __fmul_rn(g1, __fsub_rn(__int2float_rn(e1), off));
+        }
+        __syncwarp(); // every lane is done with the staged tiles: T over them
+        if (tv) {
+#if defined(__CUDA_ARCH__) && !defined(__clang__) // one 8-byte store (two words would be a 2-way conflict)
+            asm volatile("st.shared.v2.f32 [%0], {%1, %2};" ::"r"((unsigned)__cvta_generic_to_shared(T + 8 * tau + row)), "f"(tm.x), "f"(tm.y)
+                         : "memory");
+#else
+            *(float2 *)(T + 8 * tau + row) = tm;
+#endif
+        }
+        __syncwarp();
+        if (lane < 16) { // lanes 0..7 even terms (acc0), 8..15 odd terms (acc1), in term order
+            const unsigned rr = lane & 7, par = lane >> 3;
+#pragma unroll
+            for (unsigned q = 0; q < 8; q += 2)
+                if (q + par < nv) acc = __fadd_rn(acc, T[8 * (q + par) + rr]);
+        }
+    }
+    const float acc1 = __shfl_down_sync(0xffffffffu, acc, 8);
+    if (lane < 8) out[row0 + lane] = __fadd_rn(acc, acc1);
+}
+
+extern "C" __global__ void __launch_bounds__(128, 8) k_xek_mv(const unsigned char *pool, const unsigned *slots, const unsigned *count,
+                                                              unsigned long long slot_bytes, unsigned long long moff, unsigned long long soff,
+                                                              const signed char *xq, const float *xs, unsigned long long xstride, float *out,
+                                                              unsigned rows, unsigned cols, float zp, unsigned L, unsigned fmt) {
+    extern __shared__ __align__(16) unsigned xek_sm[]; // x [cols / 64][20 words], then each warp's stage
+    const unsigned i = blockIdx.y;
+    if (i >= count[0]) return;
+    const unsigned nt = cols / 64, ts = fmt == 2 ? 40 : fmt == 3 ? 52 : 80;
+    const signed char *a8 = xq + i * xstride;
+    for (unsigned q = threadIdx.x; q < cols / 16; q += blockDim.x) *(int4 *)(xek_sm + 20 * (q >> 2) + 4 * (q & 3)) = ((const int4 *)a8)[q];
+    __syncthreads();
+    const unsigned w = threadIdx.x / 32, row0 = (blockIdx.x * XEK_WARPS + w) * 8;
+    if (row0 >= rows) return; // the whole warp
+    const unsigned char *m = pool + (size_t)slots[i] * slot_bytes;
+    const unsigned short *sc = (const unsigned short *)(m + soff);
+    const float *as = xs + i * (xstride / 64);
+    float *o = out + (size_t)i * rows;
+    unsigned *Wsm = xek_sm + 20 * nt + w * 8 * ts;
+    if (fmt == 2) xekRows<2>(m + moff, sc, xek_sm, as, o, cols, zp, row0, Wsm);
+    else if (fmt == 3) xekRows<3>(m + moff, sc, xek_sm, as, o, cols, zp, row0, Wsm);
+    else xekRows<4>(m + moff, sc, xek_sm, as, o, cols, zp, row0, Wsm);
+}
+
 // k_xe_mv over k_xloop_route's entries (ent [count][4] addresses: gate_up tiles, scales,
 // down tiles, scales; which 0 or 2): a hit's slot or a miss's scratch slot. The same rows
 // as k_xe_mv, so the same bits.

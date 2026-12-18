@@ -114,6 +114,8 @@ pub const Dev = struct {
     bias_swaps: u64 = 0, // its CPU-route swaps (the GPU route's are the XRoute's)
     k: Kernels = undefined,
     cnt: Ptr = 0, // per key head: blocks of k_gdn_conv_head1n done reading (zero between launches)
+    kxg: hal.Func = null, // k_xek_gdn (ZINC_XEK_GDN), null when off or not in the PTX
+    xek_fin: Ptr = 0, // its [64] per v head counts (zero between launches), then [4 * 64] nrm floats
     owned: std.ArrayList(Ptr) = .empty,
     pf: @import("prefill_dev.zig").Bufs = .{}, // resident-prefill buffers
     xc: ?*xcache.XCache = null, // routed experts cached in VRAM
@@ -384,6 +386,10 @@ pub const Dev = struct {
         d.dfr = try Defer.fromEnv(gpa);
         d.k = try kernels(gpu);
         d.cnt = try A.up(d, &@as([64]f32, @splat(0))); // zero bits: zero counts (64 key heads at most)
+        if (xcache.xekOn("ZINC_XEK_GDN")) {
+            d.kxg = gpu.func("k_xek_gdn") catch null;
+            if (d.kxg != null) d.xek_fin = try A.up(d, &@as([5 * 64]f32, @splat(0)));
+        }
         if (!hal.metal and c.hidden_size >= 64) try gpu.ensureHcumCnt(c.hidden_size / 64);
         if (model.qch) |*q| {
             const qd = try gpa.create(@import("qch_dev.zig").Dev);
@@ -1188,6 +1194,13 @@ pub const Dev = struct {
             pc[15] = &eps;
             pc[16] = &gsl;
             pc[17] = &qs;
+            if (d.kxg != null and nv <= 64) { // 4 blocks a v head (k_xek_gdn): the same bits
+                var pz: [19]?*anyopaque = undefined;
+                @memcpy(pz[0..18], &pc);
+                var fin = d.xek_fin;
+                pz[18] = &fin;
+                return d.gpu.launch(d.kxg, .{ @intCast(4 * nv), 1, 1 }, .{ 128, 1, 1 }, 0, &pz);
+            }
             return d.gpu.launch(d.k.conv_head, .{ @intCast(nv), 1, 1 }, .{ if (hal.vulkan()) @as(u32, 512) else 256, 1, 1 }, 0, &pc);
         }
         var conv = gd.conv;
