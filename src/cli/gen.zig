@@ -727,6 +727,70 @@ test "ZINC_DFLASH_BF16: unset lets the plan pick, 0 forces int8, 1 forces BF16" 
     }
 }
 
+test "ZINC_DFLY_DUMP leaves the output unchanged and writes tokens and streams (tiny model)" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const testdata = @import("../engine/testdata.zig");
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = testdata.config });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = testdata.model });
+    var tokenizer: std.Io.Writer.Allocating = .init(gpa);
+    defer tokenizer.deinit();
+    try tokenizer.writer.writeAll("{\"model\":{\"vocab\":{\"g\":103");
+    for (0..320) |id| {
+        if (id != 103) try tokenizer.writer.print(",\"\\u{x:0>4}\":{d}", .{ 0x4e00 + id, id });
+    }
+    try tokenizer.writer.writeAll("},\"merges\":[]}}");
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer.json", .data = tokenizer.written() });
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = path_buf[0..try tmp.dir.realPath(io, &path_buf)];
+    const dump = try std.fmt.allocPrint(gpa, "{s}/dfly\x00", .{path});
+    defer gpa.free(dump);
+    const env = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    const prompt = "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg";
+    const args = [_][]const u8{ "--model", path, "--prompt", prompt, "--gpu", "off", "--experts", "none", "--threads", "1", "--no-ascii-only", "--max-tokens", "16", "--spec", "0" };
+    const dd = @import("../engine/dfly_dump.zig");
+    var off: std.Io.Writer.Allocating = .init(gpa);
+    defer off.deinit();
+    var on: std.Io.Writer.Allocating = .init(gpa);
+    defer on.deinit();
+    dd.resetForTest();
+    try testing.expectEqual(@as(u8, 0), try run(io, gpa, &args, &off.writer));
+    _ = env.setenv("ZINC_DFLY_DUMP", @ptrCast(dump.ptr), 1);
+    defer {
+        _ = env.unsetenv("ZINC_DFLY_DUMP");
+        dd.resetForTest();
+    }
+    dd.resetForTest();
+    try testing.expectEqual(@as(u8, 0), try run(io, gpa, &args, &on.writer));
+    const profile = "\nprefill breakdown: ";
+    const off_end = std.mem.indexOf(u8, off.written(), profile) orelse return error.MissingTiming;
+    const on_end = std.mem.indexOf(u8, on.written(), profile) orelse return error.MissingTiming;
+    try testing.expectEqualSlices(u8, off.written()[0..off_end], on.written()[0..on_end]);
+    const clean = dump[0 .. dump.len - 1];
+    const meta_path = try std.fmt.allocPrint(gpa, "{s}/meta.json", .{clean});
+    defer gpa.free(meta_path);
+    const meta = try std.Io.Dir.cwd().readFileAlloc(io, meta_path, gpa, .limited(1 << 16));
+    defer gpa.free(meta);
+    const M = struct { hidden: usize, hc: usize, n_tokens: usize, n_streams: usize, prompt_len: usize, kv_len: usize };
+    const parsed = try std.json.parseFromSlice(M, gpa, meta, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    const m = parsed.value;
+    try testing.expectEqual(@as(usize, 48), m.hidden);
+    try testing.expectEqual(m.prompt_len + 16, m.n_tokens);
+    try testing.expectEqual(m.n_tokens - 1, m.n_streams); // the last sampled token is not fed
+    try testing.expectEqual(m.n_tokens - 1, m.kv_len);
+    const sp = try std.fmt.allocPrint(gpa, "{s}/streams.f32", .{clean});
+    defer gpa.free(sp);
+    const st = try std.Io.Dir.cwd().statFile(io, sp, .{});
+    try testing.expectEqual(@as(u64, m.n_streams * m.hc * m.hidden * 4), st.size);
+}
+
 test "ZINC_TRACE_DUMP records a tiny trace gen can score (predict lab)" {
     const testing = std.testing;
     const gpa = testing.allocator;

@@ -21,6 +21,7 @@ const ConvStore = @import("conv_store.zig").Store;
 const spec_sel = @import("spec_sel.zig");
 const think_budget = @import("think_budget.zig");
 const predict_trace = @import("predict_trace.zig");
+const dfly_dump = @import("dfly_dump.zig");
 const repeat_guard = @import("../tok/repeat_guard.zig");
 const gen_limit = @import("gen_limit.zig");
 
@@ -722,6 +723,11 @@ pub const Session = struct {
         comptime on_token: fn (@TypeOf(ctx), u32) anyerror!void,
     ) !usize {
         const ptrace = predict_trace.enabled() and self.st.ptrace;
+        var dump: ?dfly_dump.Dump = null;
+        defer if (dump) |*d| {
+            self.finishDflyDump(d);
+            d.deinit();
+        };
         // Function scope, NOT inside this block: a defer inside the if runs at
         // the block's end, closing the file before any decode lands in it.
         defer if (ptrace) predict_trace.endGen(self.gpa);
@@ -757,6 +763,12 @@ pub const Session = struct {
         const drafter = if (options) |o| o.drafter else null;
         // Stream-fed drafters see each finished prefill chunk.
         var sink: ?prefill.Sink = null;
+        if (dfly_dump.enabled()) {
+            if (options == null and start == 0 and self.constraint == null) {
+                dump = .init(self.gpa, std.mem.span(std.c.getenv("ZINC_DFLY_DUMP").?), self.st.streams.len);
+                sink = .{ .ctx = &dump.?, .f = dflyPut };
+            } else std.debug.print("zn: ZINC_DFLY_DUMP needs plain decode (no speculation, no constraint) from an empty cache: nothing dumped\n", .{});
+        }
         if (drafter) |d| {
             if (d.prompt) |begin| begin(d.ctx, prompt[0..start], kept);
             if (d.accept) |accept| sink = .{ .ctx = d.ctx, .f = accept };
@@ -801,6 +813,9 @@ pub const Session = struct {
         self.st.dev = dev;
         const push_start = ttft.now();
         if (dev) |d| try d.push(&self.st);
+        if (dump != null) if (dev) |d| {
+            d.want_streams = true; // each decode step leaves its final streams in st.streams
+        };
         ttft.add(.push, push_start);
         defer if (dev) |d| d.pull(&self.st) catch {};
         defer self.st.decode_profile = null;
@@ -821,7 +836,7 @@ pub const Session = struct {
         var work_start = self.usageNow();
         // Greedy on the device trunk: each step's token arrives as an id (stepArgmax)
         // instead of a row to argmax here (greedyStep: nothing else reads the row).
-        var argmax_step = dev != null and self.greedyStep(params);
+        var argmax_step = dev != null and self.greedyStep(params) and dump == null;
         var next_id: ?u32 = null; // already chosen by the previous stepArgmax
         while (produced < budget) {
             const sample_start = self.st.decodeNow();
@@ -865,6 +880,7 @@ pub const Session = struct {
             };
             produced += 1;
             self.tokens_generated += 1;
+            if (dump) |*d| d.sampled(next);
             if (produced == budget) break;
             work_start = self.usageNow();
             self.st.decode_profile = self.decode_profile;
@@ -880,10 +896,32 @@ pub const Session = struct {
                 logits = (try self.model.stepWithOutput(&self.st, next, true, self.output)).?;
             }
             if (ptrace and !argmax_step) predict_trace.headRows(self.gpa, self.st.streams, 1); // (an argmax step has no row)
+            if (dump) |*d| d.fed(self.st.streams);
             try self.history.append(self.gpa, next);
             if (drafter) |d| if (d.accept) |accept| accept(d.ctx, &.{next}, self.st.streams);
         }
         return produced;
+    }
+
+    fn dflyPut(ctx: *anyopaque, tokens: []const u32, rows: []const f32) void {
+        const d: *dfly_dump.Dump = @ptrCast(@alignCast(ctx));
+        d.put(tokens, rows);
+    }
+
+    fn dflyKv(self: *Session, li: usize) ?[2]*const @import("../kv/pages.zig").Rows {
+        if (self.st.kv_codec != .bf16 or self.st.kv_f32 or li >= self.st.layers.len) return null;
+        const as = &(self.st.layers[li].attn orelse return null);
+        return .{ &as.k, &as.v };
+    }
+
+    /// ZINC_DFLY_DUMP: write the dump at the end of the generation (dfly_dump.zig).
+    fn finishDflyDump(self: *Session, d: *dfly_dump.Dump) void {
+        const kv_len = self.st.pos;
+        d.finish(&self.model.cfg, kv_len, self, dflyKv) catch |e| {
+            std.debug.print("zn: ZINC_DFLY_DUMP failed: {s}\n", .{@errorName(e)});
+            return;
+        };
+        std.debug.print("zn: ZINC_DFLY_DUMP: {d} tokens, {d} positions, kv_len {d} -> {s}\n", .{ d.tokens.items.len, d.n_rows, kv_len, d.dir });
     }
 
     /// ZINC_LOGITS_OUT=FILE: the logits after each prompt, raw F32 (two prefill paths' A/B).
@@ -1239,7 +1277,7 @@ pub const Session = struct {
     /// by nobody once the conditions below hold. ZINC_HOST_ARGMAX=1, and a logit
     /// dump, keep the full row. Read once per generation, as ZINC_HOST_VERIFY is.
     fn greedyStep(self: *const Session, params: sampler.SampleParams) bool {
-        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and std.c.getenv("ZINC_HOST_ARGMAX") == null and std.c.getenv("ZINC_LOGITS_OUT") == null;
+        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and std.c.getenv("ZINC_HOST_ARGMAX") == null and std.c.getenv("ZINC_LOGITS_OUT") == null and !dfly_dump.enabled();
     }
 
     /// walk, where ids (if set) are the rows' argmaxes (what greedy sampling picks).

@@ -607,6 +607,7 @@ test {
     _ = @import("route_stats.zig");
     _ = @import("route_trace.zig");
     _ = @import("predict_trace.zig");
+    _ = @import("dfly_dump.zig");
     _ = @import("xslots.zig");
     _ = @import("xsim_test.zig");
     _ = @import("xshares.zig");
