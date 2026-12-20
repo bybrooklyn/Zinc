@@ -500,6 +500,23 @@ Overall: comment density is reasonable (16,134 comment lines to ~191,000 non-bla
 - `src/gpu/matvec.cu` (129 `extern "C" __global__` entries); read: `k_silu_mul:455-458`, `k_add_scaled_sig:461-464`, `k_add:1394-1397`, `k_l2norm:407-413`, `k_gdn_head`/`k_gdn_head1:416,1401`, `amBetter:470-473` (NaN/-inf ordering matches `sampler.argmax`, which closes the NaN-ordering doubt from pass 1)
 - Every sampled element-wise kernel guards `i < n`; the row kernels index by `blockIdx.x` and rely on the launcher's grid size, which `src/engine/gpu.zig` derives from the same `rows` it passes. One latent edge: `k_add_scaled_sig` checks `i < H * n` in 32-bit `unsigned`; it wraps past 4 Gi elements (H = 2048 needs n > 2M tokens in one call, so not reachable with 512-token chunks). Kernel numerics are checked against the CPU path by the GPU tier, which CI does not run (E2).
 
+### R. Vulkan / Metal / HIP host code (second pass)
+
+#### R1. Unchecked `malloc`/`calloc`/`realloc` across the Vulkan and Metal HALs
+- Severity 3/10, Confidence 8/10, type: memory safety / error handling
+- `src/gpu/vulkan_buf.c:72` (`bufs = realloc(bufs, ...)`: on failure the old table leaks and the next line writes through NULL), `:505` (same for `streams`), `:480-481` (`calloc` then `s->rec = -1` with no NULL check), `:372`, `:547`; `src/gpu/metal_hal.c:54` (same `realloc` pattern), `:145`, `:354-355` (`malloc` then `m->lib = ...`), `:413`; `src/gpu/vulkan_kern.c:21-22`, `:33-36` (five `calloc`s in `reflect`, none checked); contrast `src/gpu/hip_hal.c:148-149` (`if (!b) return false;`), which does it right
+- These run when VRAM/host memory is already tight (the planner deliberately fills both), which is exactly when an allocation can fail. A NULL write in the HAL is a crash in the server with no error the user can act on. The HIP file shows the house style can do it; apply it to the other two, and use the `tmp = realloc(); if (!tmp) return error` idiom.
+
+#### R2. Vulkan stream creation leaks driver objects on its failure paths; buffer bind result ignored
+- Severity 2/10, Confidence 8/10, type: resource leak
+- `src/gpu/vulkan_buf.c:488` (`vkCreateCommandPool(...) != 0 || vkCreateSemaphore(...) != 0) return free(s), NULL;` leaks the pool when the semaphore fails), `:490` (allocation failure leaks pool and semaphore), `:44` (`vkBindBufferMemory` result ignored; a failed bind leaves a buffer whose device address is then handed out)
+- Each leak is small, but stream creation is retried by the HAL's fallback logic, and the bind case turns an allocation failure into reads of unbound memory (device lost) instead of a clean "out of VRAM".
+
+#### R3. One `VkDeviceMemory` per buffer
+- Severity 3/10, Confidence 6/10, type: performance / portability
+- `src/gpu/vulkan_buf.c:27-55` (`make_buf`: every buffer gets its own `vkAllocateMemory`), `:17-24` (`find_by_map`: linear scan of all buffers per host-pointer lookup)
+- Vulkan drivers cap live allocations (`maxMemoryAllocationCount`, commonly 4096; some mobile/iGPU drivers far lower) and charge a page-granular overhead per allocation. The CUDA path makes the expert cache from many slabs; on Vulkan each slab and scratch buffer is an allocation. Sub-allocate from large blocks (or use VMA). The linear `find_by_map` scan runs per host-pointer copy, so its cost grows with the buffer count.
+
 ## Coverage
 
 Read closely (most functions, with call sites followed): `build.zig`, `justfile`, `install.sh`, `.github/workflows/*`, `scripts/*`, `tools/test_runner/runner.zig`; `src/server/` access, http request parsing, settings/admin/MCP APIs, conv_store, capture, scheduler (locking and loop), decode (batched path), conv_live; `src/tools/` web/SSRF, sandbox + seccomp, mcp_stdio, zipr, pdf (index arithmetic), mcp_secrets; `src/tok/sampler.zig`, `pretok.zig` (header), `grammar_constraint.zig` (header); `src/zir/` sign, manifest validation, pull/verify hashing; `src/cpu/` kern, barrier, ISA tables; `src/engine/` pool, qch, kv_room, batch_dev (landGdn), parts of session and spec; `src/kv/pages.zig` (assign/take); `src/gpu/cuda_hal.c` (symbol loading, launch); `src/eval/gate.zig` and dataset sizes; UI rendering/sanitisation and branding assets; all of `docs/` at the status/decision level.
@@ -512,13 +529,15 @@ Whole-tree mechanical checks that were run: `catch {}` and `catch unreachable` c
 
 Second pass (after the first set of issues): `src/cpu/gemv_q4_avx512.c`, `gemv_q8_avx512.c`, `gemv_tcq_avx512.c`, `act64.h` read in full (lane mapping and overflow bounds of the `dpbusd` sums checked by hand); `src/kv/spill.zig`, `src/kv/store.zig`, `src/mem/mem.zig` in full; `src/sys/shutdown.zig` signal path (self-pipes are non-blocking on Linux/macOS); `src/engine/session.zig` prompt-reuse logic (`convRestore`, `imagesMatch`, `reuse`, lines 224-355); `src/engine/disk_cache.zig` load path (every length checked before use); `src/engine/walk.zig` spill; `src/engine/gpu.zig` globals and PTX parameter parser; a sample of `src/gpu/matvec.cu` kernels; `src/quant/quant_bp3.c` f16 conversion; `src/cli/telemetry.zig` scrubbing; the UI's API-key storage and settings sync. Whole-tree: an import-graph reachability scan from `src/main.zig` (O4), a module-header census (O5), a test-placement census (O6), and the per-file inventory in the appendix.
 
-Still not read line by line: most of `src/engine/` beyond the files named above, the Vulkan/HIP/Metal HALs and shaders, most of `src/cli/`, and most Svelte components. The appendix lists every source file with its size and mechanical flags so the remaining reading can be split up.
+Also read in the second pass: allocation and failure paths of `src/gpu/vulkan_buf.c`, `vulkan_kern.c`, `metal_hal.c`, `hip_hal.c` (R1-R3); `src/engine/defer_run.zig` worker shutdown (correct: the stop flag is published by the release on `epoch`); `src/cli/service.zig` unit-file quoting (correct).
+
+Still not read line by line: most of `src/engine/` beyond the files named above, the Vulkan/HIP/Metal shaders, most of `src/cli/`, and most Svelte components. The appendix lists every source file with its size and mechanical flags so the remaining reading can be split up.
 
 Notes recorded as findings but not bugs (no issue filed): F2, I5, P2, Q1.
 
 ## Issues
 
-One GitHub issue per finding (F2, I5, P2 and Q1 are notes, not filed): A1 #99 · A2 #100 · A3 #101 · A4 #102 · A5 #103 · A6 #104 · B1 #105 · B2 #106 · B3 #107 · B4 #108 · B5 #109 · B6 #110 · B7 #111 · B8 #112 · B9 #113 · B10 #114 · B11 #115 · C1 #116 · C2 #117 · C3 #118 · C4 #119 · C5 #120 · D1 #121 · D2 #122 · D3 #123 · D4 #124 · D5 #125 · D6 #126 · E1 #127 · E2 #128 · E3 #129 · E4 #130 · E5 #131 · E6 #132 · F1 #133 · G1 #134 · G2 #135 · G3 #136 · G4 #137 · H1 #138 · H2 #139 · H3 #140 · H4 #141 · H5 #142 · H6 #143 · H7 #144 · H8 #145 · H9 #146 · I1 #147 · I2 #148 · I3 #149 · I4 #150 · J1 #151 · J2 #152 · J3 #153 · J4 #154 · K1 #155 · K2 #156 · K3 #157 · K4 #158 · K5 #159 · K6 #160 · L1 #161 · L2 #162 · L3 #163 · L4 #164 · L5 #165 · M1 #166 · M2 #167 · N1 #168 · N2 #169 · N3 #170 · O1 #171 · O2 #172 · O3 #173 · O4 #174 · O5 #175 · O6 #176 · P1 #177
+One GitHub issue per finding (F2, I5, P2 and Q1 are notes, not filed): A1 #99 · A2 #100 · A3 #101 · A4 #102 · A5 #103 · A6 #104 · B1 #105 · B2 #106 · B3 #107 · B4 #108 · B5 #109 · B6 #110 · B7 #111 · B8 #112 · B9 #113 · B10 #114 · B11 #115 · C1 #116 · C2 #117 · C3 #118 · C4 #119 · C5 #120 · D1 #121 · D2 #122 · D3 #123 · D4 #124 · D5 #125 · D6 #126 · E1 #127 · E2 #128 · E3 #129 · E4 #130 · E5 #131 · E6 #132 · F1 #133 · G1 #134 · G2 #135 · G3 #136 · G4 #137 · H1 #138 · H2 #139 · H3 #140 · H4 #141 · H5 #142 · H6 #143 · H7 #144 · H8 #145 · H9 #146 · I1 #147 · I2 #148 · I3 #149 · I4 #150 · J1 #151 · J2 #152 · J3 #153 · J4 #154 · K1 #155 · K2 #156 · K3 #157 · K4 #158 · K5 #159 · K6 #160 · L1 #161 · L2 #162 · L3 #163 · L4 #164 · L5 #165 · M1 #166 · M2 #167 · N1 #168 · N2 #169 · N3 #170 · O1 #171 · O2 #172 · O3 #173 · O4 #174 · O5 #175 · O6 #176 · P1 #177 · R1 #178 · R2 #179 · R3 #180
 
 ## Appendix: every source file
 
