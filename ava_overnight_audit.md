@@ -318,3 +318,30 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 - Severity 5/10, Confidence 8/10, type: test coverage / security
 - Fuzzed: `src/fuzz_tests.zig:4-11` (generic harness, tokenizer.json, BPE, chat template, model files, HTTP, serve, ZIR manifest). Not fuzzed: `src/tools/pdf.zig`, `src/tools/zipr.zig`, `src/tools/html.zig`, `src/tools/extract.zig`, `src/tools/reader.zig`, `src/tools/passages.zig`, the image decoders used for vision uploads, `src/tools/mcp_rpc.zig` (JSON-RPC from a third-party server)
 - These are exactly the inputs an attacker controls with no authentication: any web page the model fetches, any PDF a user is tricked into attaching, any MCP server response. The harness (`src/fuzz.zig`) is generic over bytes; adding these targets is a few lines each, and with J2 fixed they would actually find bugs.
+
+### K. Scheduler and KV concurrency
+
+#### K1. `Scheduler.pause` can starve behind a busy decode loop
+- Severity 5/10, Confidence 7/10, type: concurrency / latency
+- `src/server/scheduler.zig:190-192` (`pause`: `while (!s.work.tryLock()) sleep(200 µs)`), `:308-316` (loop: `tryLock`, tick, `unlock`, and on `did` an immediate `continue` back to `tryLock`), callers `src/server/http.zig:1261` (`planImages`) and `:1304` (`encodeImages`)
+- `work` is a `std.atomic.Mutex` (no queue, no fairness). While any stream is decoding, the loop releases `work` and takes it again within nanoseconds; the pausing connection thread wakes every 200 µs and tries once. The odds that its single `tryLock` lands in that gap are tiny, so a request with an image waits for every other stream to finish (or for an idle tick) before its image is even decoded. Under steady load from one agent that never goes idle, image requests can hang until their deadline. Fix: have `pause` set a flag (`want_pause`) the loop checks before re-locking, or use a real `std.Io.Mutex`/condition so waiters queue.
+
+#### K2. Idle scheduler wakes every 5 ms forever; new work waits up to 5 ms
+- Severity 3/10, Confidence 8/10, type: performance / power
+- `src/server/scheduler.zig:327-328` (`sleep(min(5000, 100 << idle))` µs, `idle` capped at 6)
+- An idle `zn serve` wakes ~200 times a second for as long as it runs. On a laptop or a desktop GPU box that sits idle most of the day this keeps a core out of deep C-states (the project has a power governor, `src/gov`, so it cares about this). And the first token of a request that arrives during a 5 ms sleep pays up to 5 ms of pure latency, which the TTFT number (G1) then includes. `submit` already runs under `s.lock`; a futex/condition signal there would make idle cost zero and wake-up immediate.
+
+#### K3. Spin-only mutexes shared between the scheduler and connection threads
+- Severity 3/10, Confidence 6/10, type: concurrency design
+- `src/server/scheduler.zig:57` (`lock: std.atomic.Mutex`), acquired by spinning at `:274`, `:281`, `:288`, `:296` (`while (!s.lock.tryLock()) std.atomic.spinLoopHint();`), and `:331`
+- A pure spinlock is fine if every holder is short and never preempted. Here the holders run on general threads on a machine whose CPU cores are fully committed to expert matmuls (the pool spins too, `src/cpu/pool.zig`). If the holder is descheduled, every other thread that wants the lock burns its whole timeslice spinning, stealing cycles from the expert pool that decides tok/s. `std.Io.Mutex` (futex-backed) costs the same uncontended and sleeps when contended. If the spin is deliberate (avoid a syscall on the decode path), say so in a comment and bound it (spin N, then yield).
+
+#### K4. `Rows.assign` freezes a shared tail page based on a non-atomic refcount check
+- Severity 3/10, Confidence 5/10, type: concurrency (latent)
+- `src/kv/pages.zig:186-190` (`if (h.rc.load(.acquire) == 2) h.hw.store(off)`), `:180` (`rc.fetchAdd`)
+- The refcount is atomic, which says pages are meant to be shared across threads; the "exactly two holders, so set the high-water mark" decision is a load followed by a separate store. If a third holder takes the page between them (another thread assigning from the same prefix entry), `hw` is set as if only two shared it, and whichever writer then appends into the tail can overwrite rows the third holder reads. Today the scheduler thread appears to own all `assign` calls, which would make this safe; nothing documents or asserts that. Either a comment "only the scheduler thread calls assign" with a thread-id assert in Debug, or a CAS on `rc` and `hw` together.
+
+#### K5. `std.debug.assert` as the only guard before `appendAssumeCapacity`
+- Severity 3/10, Confidence 6/10, type: memory safety in ReleaseFast
+- `src/kv/pages.zig:175` (`std.debug.assert(r.pages.capacity >= n)`) then `:181` (`appendAssumeCapacity`); 34 `AssumeCapacity` calls and 135 `std.debug.assert` in non-test code
+- In ReleaseFast both the assert and the capacity check inside `appendAssumeCapacity` are compiled out. If any caller ever passes a `src` with more pages than `r` reserved (a longer prefix entry after a context-size change, say), this writes past the page array: heap corruption in KV bookkeeping, not a crash. See J1/J2: in the shipped build these asserts are documentation. Where an assert protects memory, make it a real check that returns an error.
