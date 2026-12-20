@@ -129,3 +129,62 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 - `src/config.zig:80`, `src/cli/pull.zig:4`, `install.sh:32`
 - Three copies of `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`. `pull.zig` should use `config.repo_id`; the installer can ask `zn` once it is installed.
 
+### D. Server, access control, data at rest
+
+#### D1. Chat transcripts and attachments are written world-readable, against the project's own rule
+- Severity 6/10, Confidence 8/10, type: security / privacy
+- `src/server/conv_store.zig:67,78,185,198` (`createDirPath` and `createFile` with default modes), `src/tools/files.zig:40-48,93,119-135,197-247` (attachments, extracted text, meta), `src/server/capture.zig:91-114`; compare `src/engine/disk_cache.zig:86` and `src/engine/conv_file.zig:109` (explicit `0o600`, "prompts and KV: the owner only") and `src/server/settings_api.zig:85-118` (`privateDir`, 0700)
+- The KV cache and conversation KV files are 0600 because they hold prompts. The JSONL transcripts (the same prompts, in plain text) and every uploaded file are created with the process umask: usually 0644 files in 0755 directories. `install.sh:63` creates `~/.zinc` with `mkdir -p` (0755), and `privateDir` deliberately leaves an existing directory's mode alone. On any multi-user machine, or a home directory shared over NFS/SMB, other users can read every conversation and attachment. Fix: one helper that creates every file under the data dir 0600 and every directory 0700, and chmod `~/.zinc` to 0700 at startup.
+
+#### D2. Every local process is fully trusted: keyless loopback can read all conversations and change the system prompt
+- Severity 5/10, Confidence 9/10, type: security / design
+- `src/server/access.zig:80-90` (loopback passes every route except `PUT /zinc/mcp` and `POST /zinc/admin/restart`), `src/server/http.zig:2221-2246`, `src/server/settings_api.zig:129-160`
+- From 127.0.0.1 or any AF_UNIX peer (`access.zig:34`), with no key: `GET /zinc/conversations` (every transcript), `/zinc/files`, `PUT /zinc/settings` (rewrite the system prompt and tools mode that every later chat, including Tailscale peers', runs with), `PUT /zinc/admin` (context, RAM/VRAM, the experts path loaded at next start; only host/tailscale need the key). On a single-user laptop this is fine. On a shared workstation, a dev box with other users, a container with host networking, or any local process that a web page or another tool can steer, it is not. The DNS-rebinding and Origin checks (`hostsOk`, `access.zig:294-315`) are good and stop browsers; they do nothing about other local processes. Recommend: settings/admin/conversation writes need the key always (as MCP already does), and the key is generated at `zn setup` (it already is, per `no_key_body`), so this costs the UI nothing if the UI gets the key from a 0600 file or a cookie.
+
+#### D3. API key check leaks the key length through timing
+- Severity 2/10, Confidence 8/10, type: security (minor)
+- `src/server/access.zig:318-333`
+- `if (val.len != key.len) continue;` returns early for a wrong length before the constant-time compare. Length is a small leak for a random key; fix by hashing both sides (e.g. SHA-256) and comparing the digests in constant time.
+
+#### D4. Thread per connection, one request per connection, 16 MiB per request
+- Severity 3/10, Confidence 8/10, type: performance / design
+- `src/server/http.zig:2770-2830` (`max_connections = 64`, `loopback_reserve = 16`), `src/server/http.zig:2814-2830` (`max_req_bytes` 16 MiB)
+- Every connection is an OS thread with a full Zig default stack, and every connection carries one request then closes (no keep-alive). The chat UI polls `/zinc/stats`, `/health` and conversation streams; each poll is a TCP handshake and a thread spawn. 48 authorised remote connections can hold 48 x 16 MiB = 768 MiB of request buffers plus thread stacks on a machine whose whole design is about squeezing RAM for experts. Why not keep-alive plus an event loop (the code is already on `std.Io`) for everything except the one generating request?
+
+#### D5. `script-src 'unsafe-inline'` in the UI's CSP
+- Severity 2/10, Confidence 7/10, type: security hardening
+- `src/server/static_ui.zig:8`
+- The markdown path is carefully sanitised (`safeHref`, DOMPurify for SVG, remote images turned into links in `resolve-attachment-images.ts`), which is good. But the CSP allows inline scripts, so the CSP adds nothing if one of those layers ever slips. SvelteKit can emit hashes/nonces for its bootstrap script; with that, drop `'unsafe-inline'` from `script-src`.
+
+#### D6. `zn pull --run` builds a shell command and runs it with `system()`, which breaks on Windows
+- Severity 4/10, Confidence 7/10, type: bug (Windows) / design
+- `src/cli/pull.zig:54-73`, `src/cli/pull_mtp.zig:73-80`
+- The command quotes the URL and path in single quotes (`'https://...' -o '...'`). On Windows `system()` runs `cmd.exe`, where single quotes are literal characters, so curl gets a URL that starts with `'` and a file name with quotes in it. The inputs are validated (`isSafeRepo`, `isSafeShardName`), so this is not an injection, but the raw-checkpoint path does not work on the platform the README now advertises. `src/cli/setup.zig:187` already moved to argv without a shell ("as system() did"); do the same here, or use `std.http` as `src/tools/web.zig` does. Also: shards are fetched from `resolve/main` with no revision pin and no hash check (only "the header parses and tensors fit", `pull.zig:76-80`), so a silent bit flip in the middle of a 5 GB shard is never caught; Hugging Face serves the LFS SHA-256 in the `X-Linked-Etag` header.
+
+### E. Tests and CI
+
+#### E1. Tests run a different configuration from production by default
+- Severity 6/10, Confidence 9/10, type: testing gap
+- `src/engine/devstep.zig:339-342` (`gpu_attn` defaults to true in production, false under `is_test`), `src/engine/state.zig:36-37` (KV codec forced to bf16 in tests), `src/engine/pool.zig:65` (no core pinning in tests), `src/engine/gpu.zig:578` (kernel autotune off in tests), `src/engine/xfreq.zig:19`, `src/engine/trunk_cache.zig:31` (both return null in tests), `src/server/kv_share.zig:153` (wait bookkeeping skipped in tests)
+- 43 `is_test` branches in non-test files. Most only silence prints, but the ones above change what runs. The decode path a user gets (GPU attention, autotuned kernels, pinned pool, trunk cache) is not the one the default test run exercises; GPU attention is covered only by tests that opt in. Each such switch should be a parameter the tests set explicitly to the production value in at least one test per path, and the production defaults should be asserted by a test that builds a `Dev` the way `serve` does.
+
+#### E2. Nothing that touches a GPU runs in CI, and releases do not wait for it
+- Severity 6/10, Confidence 9/10, type: testing / release process
+- `.github/workflows/ci.yml` header ("no GPU: the GPU tests skip"), `docs/TESTING.md` (`just ci` sets `ZINC_REQUIRE_GPU=1` only where `nvidia-smi` sees a GPU, i.e. on the owner's machine), `.github/workflows/release.yml` (builds and publishes on tag with no test job at all)
+- The product is a GPU inference engine. The CUDA/Vulkan/HIP/Metal kernels, the device decode step, the expert cache and GPU prefill are verified only when someone runs `just ci` locally on a box with a GPU. A tag push publishes binaries without even running the CPU test tier. Options: a self-hosted GPU runner (the 3070 Ti box) labelled for the GPU tier; make `release.yml` depend on a green `ci.yml` run for the same SHA; at minimum run `zig build test` in the release job before publishing.
+
+#### E3. Windows CI is report-only, so Windows can regress silently while the README advertises it
+- Severity 4/10, Confidence 9/10, type: testing / process
+- `.github/workflows/ci.yml` `test-windows` (`continue-on-error: true`; step name cites results "on captain/win-port-b20", another branch)
+- README offers a one-line Windows install. The Windows job never fails the build. The step's name hard-codes a pass count from another branch, which will go stale. Either make it blocking with a skip list, or stop advertising Windows in the README.
+
+#### E4. A test assertion that cannot fail
+- Severity 1/10, Confidence 10/10, type: test quality
+- `src/cli/telemetry.zig:1474`
+- `try testing.expect(!builtin.is_test or true);` is always true. The rest of that test does check state; delete the line or replace it with what it meant (that `State.active` is false in tests).
+
+#### E5. CI tests the AVX2 build only; the AVX-512/Zen 5 kernels the release defaults to are compiled but not run
+- Severity 4/10, Confidence 7/10, type: testing gap
+- `.github/workflows/ci.yml` (`zig build check -Dcpu=x86_64_v4+avx512vnni+gfni` compiles; `test-all -Dcpu=x86_64_v3` runs)
+- The `-avx512` release binary runs the `x86`/Zen 5 asm tables (A2), which only the developer's machine tests. GitHub's `ubuntu-latest` runners are often AVX-512 capable (Azure Ice Lake / Sapphire Rapids, and AMD Genoa); a job that checks `/proc/cpuinfo` and runs `kern_test`/`zen5_test` with the v4 target when the flags are present would cover them most of the time and skip cleanly otherwise. Note GFNI+VBMI asm is Zen 4/5 and Ice Lake+, so it would run on most of those hosts.
+
