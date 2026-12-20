@@ -458,3 +458,7 @@ Not possible here: running anything on a GPU (no device), running the macOS/Wind
 Whole-tree mechanical checks that were run: `catch {}` and `catch unreachable` census; `ZINC_*` variable census and code/doc drift; mutable-global census; unreferenced-function scan (M2); comment-reference scan (L1-L3); every `src/...` path cited in this file checked to exist.
 
 Notes recorded as findings but not bugs (no issue filed): F2 (UI rendering hardening), I5 (ZIR/MCP paths verified safe).
+
+## Issues
+
+One GitHub issue per finding (F2 and I5 are notes, not filed): A1 #99 · A2 #100 · A3 #101 · A4 #102 · A5 #103 · A6 #104 · B1 #105 · B2 #106 · B3 #107 · B4 #108 · B5 #109 · B6 #110 · B7 #111 · B8 #112 · B9 #113 · B10 #114 · B11 #115 · C1 #116 · C2 #117 · C3 #118 · C4 #119 · C5 #120 · D1 #121 · D2 #122 · D3 #123 · D4 #124 · D5 #125 · D6 #126 · E1 #127 · E2 #128 · E3 #129 · E4 #130 · E5 #131 · E6 #132 · F1 #133 · G1 #134 · G2 #135 · G3 #136 · G4 #137 · H1 #138 · H2 #139 · H3 #140 · H4 #141 · H5 #142 · H6 #143 · H7 #144 · H8 #145 · H9 #146 · I1 #147 · I2 #148 · I3 #149 · I4 #150 · J1 #151 · J2 #152 · J3 #153 · J4 #154 · K1 #155 · K2 #156 · K3 #157 · K4 #158 · K5 #159 · K6 #160 · L1 #161 · L2 #162 · L3 #163 · L4 #164 · L5 #165 · M1 #166 · M2 #167 · N1 #168 · N2 #169 · N3 #170
