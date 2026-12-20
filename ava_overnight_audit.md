@@ -222,3 +222,50 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 - `README.md` ("The context window is 1M tokens by default."), `docs/01-decisions.md` D8 (BF16 KV, 20 KiB a token), `docs/09-open-questions.md` item 4 ("1M context has not been attempted"), `docs/benchmarks.md` (32K/128K/1M all TBD), `src/engine/kv_room.zig:75-110` (NVFP4 only past 131072 tokens and only when BF16 would not fit; otherwise refuse)
 - At 20 KiB a token, 1M tokens is ~20 GB of KV on a 30 GB box that already holds ~13 GB of experts. In practice requests are refused well before 1M. "Default" here means "the number we put in the config", not "what you get". Say "up to 1M where memory allows; tested to N" and add the long-context rows before quoting the figure.
 
+
+### H. Sampler and server runtime
+
+#### H1. A failed GDN state land is swallowed; the host trunk then decodes on stale state
+- Severity 5/10, Confidence 7/10, type: correctness / error handling
+- `src/server/decode.zig:611` (`if (s.bd) |*b| b.landGdn(st) catch {};`), `src/engine/batch_dev.zig:109-120` (`landGdn` does `plePull` and `gpu.get` copies of every layer's GDN `s` and `hist`)
+- The comment above says the slotted stream's GDN "lives in VRAM: land it ... so the host trunk runs on current state". If any of those device-to-host copies fails (device lost, OOM in a staging buffer, a backend error), the error is dropped and line 613 runs `decodeBatchStreams` on whatever the host copy held: an old recurrent state. Recurrent state errors do not wash out like a bad KV row; every later token of that stream is conditioned on it. The request then returns fluent but wrong text with a 200. This is exactly the failure that should be loud. `try` it (the function already returns errors) and let `fail` retire the ticket.
+
+#### H2. `Scheduler.fail` drops a detach error too
+- Severity 3/10, Confidence 6/10, type: error handling
+- `src/server/scheduler.zig:1327` (`if (s.bd) |*b| b.detach(&ss.st) catch {};`)
+- On the failure path the slot's device state is detached and errors are ignored, then `ss.forget()` reuses the session. If detach failed half way, the device slot can stay bound to a session that is now reused for the next ticket. At minimum log it; better, mark the batch device slot unusable so the next attach rebuilds it.
+
+#### H3. `penaliseRow` returns a shorter slice than it allocated; callers free the shorter slice
+- Severity 2/10, Confidence 8/10, type: memory safety (latent)
+- `src/tok/sampler.zig:134` (allocates `c.map.count()` entries), `:144` (`return saved[0..n]`, where ids `>= logits.len` are skipped), freed by length at `:201`, `:441`, `src/server/scheduler.zig:1100`, `src/engine/session.zig:858`
+- Zig allocators require `free` with the exact length that was allocated. Whenever a counted id is outside the row (any compact row, a vocab mismatch, a test with a short row), `n < count` and `free(saved)` passes a wrong length: a safety panic in Debug, heap corruption with allocators that use the length (e.g. a FixedBufferAllocator or arena-like allocator would mis-account; `c_allocator` happens to ignore it). Return the full allocation plus `n`, or `realloc`/`shrink` before returning.
+
+#### H4. `session.zig` sample path leaves the logit row penalised and leaks on error
+- Severity 2/10, Confidence 8/10, type: error handling
+- `src/engine/session.zig:854-858`
+- `penaliseRow` mutates the row, then `try sampler.samplePenalised(...)`. If that `try` returns (it allocates; OOM, `EmptyLogits`), `restoreRow` and `free` never run: the session's logits stay penalised and `saved` leaks. The scheduler path (`scheduler.zig:1097-1101`) uses `defer` correctly; this one does not. Use the same `defer`.
+
+#### H5. Mutating a row typed `[]const f32` via `@constCast`
+- Severity 3/10, Confidence 5/10, type: design / aliasing
+- `src/server/scheduler.zig:1096` and `src/engine/session.zig:853` (`const mut: []f32 = @constCast(row/logits)`)
+- The const was there to say "this row is not yours to change". Casting it away works only while the row is a private host buffer. In the scheduler, `row` comes from a batched output (`o.logits` for compact, or a shared batch `r.lg`) — if two tickets ever share a row (MTP verify of the same prefix, or a future batched beam), one ticket's penalties leak into the other's sample for the time between penalise and restore. And if a backend ever maps device memory read-only into the host for rows, this segfaults. Give the sampler a scratch copy of only the touched ids (it already has `applyPenaltyIds`/compact machinery) or make the row type mutable honestly.
+
+#### H6. Default presence penalty 1.5 applied to thinking tokens
+- Severity 4/10, Confidence 5/10, type: quality / design
+- `src/tok/sampler.zig:9` ("over the tokens generated so far in this reply (thinking included)"), `:31-40` (`modelDefaults`: presence 1.5 unless tools are present)
+- Every token the model reasons with ("the", "so", "=", digits) is penalised by 1.5 nats for the rest of the reply, including in the answer after `</think>`. A thinking reply of thousands of tokens has penalised most of the common vocabulary by the time it answers; that pushes the answer toward rarer tokens (synonym drift, odd formatting, broken code identifiers that were "seen" in thinking). Qwen's card gives 1.5 as an option against endless repetition, not as a default for every reply, and it does not say the count should include thinking. At least reset `Counts` at `</think>`; and measure (G2) whether 1.5 helps before making it the default. The tools exception is a sign the authors already saw it break code.
+
+#### H7. `capture.nextIdx` proceeds without the lock when `lock` fails, then unlocks it
+- Severity 2/10, Confidence 7/10, type: concurrency
+- `src/server/capture.zig:69-70` (`counters_lock.lock(io) catch {}; defer counters_lock.unlock(io);`)
+- `std.Io.Mutex.lock` fails only on cancellation, but when it does, this code mutates the shared `counters` map unlocked and then unlocks a mutex it does not hold (which can release another thread's hold). `catch return 0` before the `defer`.
+
+#### H8. Live-stream buffer silently drops bytes on OOM
+- Severity 2/10, Confidence 7/10, type: error handling
+- `src/server/conv_live.zig:52-56` (`l.buf.appendSlice(gpa, data) catch {};`)
+- A reader that attaches late (reload, second tab) gets a reply with a hole in the middle and no marker. Rare, but the fix is one flag: set `l.truncated = true` and have readers fall back to the stored conversation.
+
+#### H9. 568 `catch {}` sites
+- Severity 3/10, Confidence 6/10, type: error-handling policy
+- `grep -rn "catch {}" src --include=*.zig | wc -l` = 568 (most in tests and best-effort socket writes, which is fine)
+- Not all are best-effort. H1, H2, H7 and H8 above are the non-test ones that change state; `src/server/conv_turn.zig:634` (`progress.save`), `:693` (`store.rename`), `:785` (`saveParts`) and `src/server/conv_store.zig:256` (`writeIndex`) drop persistence errors, so a full disk silently loses conversation state while the UI says it was saved. Policy suggestion: `catch {}` only for writes to a socket that may be closed; everything else at least `catch |e| log.warn(...)`. A lint (grep in CI with an allowlist) would hold it.
