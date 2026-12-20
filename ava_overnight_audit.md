@@ -3,7 +3,13 @@
 Base commit: 48c24d7 (main + owner's 19 Dec work). Branch: claude/brave-cannon-fsv8x7.
 Read-only audit. Nothing under src/, tools/, ui/ or docs/ was changed.
 
-Status: IN PROGRESS. Findings are appended as each area is read.
+Status: complete for this pass (see "Coverage" at the end for what was not read line by line).
+
+Checks run here (x86_64 Linux, no GPU, Zig 0.17.1):
+- `zig fmt --check src build.zig tools/uipack.zig tools/test_runner`: pass.
+- `zig build check -Dcpu=x86_64_v4+avx512vnni+gfni`: pass (2m40s).
+- `zig build test-all -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 10m` in a minimal environment: **15/15 steps, 1997/2378 passed, 381 skipped, 0 failed** (18 min). In my normal 12 KiB shell environment the same command gives 95 failed and 19 crashed: that is a test-runner bug, E6, not the engine.
+- GPU tiers skip here (no device), as they do in CI (E2).
 
 ## Method
 
@@ -85,7 +91,8 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 
 #### B8. `docs/01-decisions.md` contradicts the code it governs
 - Severity 4/10, Confidence 9/10, type: docs
-- `docs/01-decisions.md` D21 ("CUDA is the only backend ... Vulkan/OpenCL/Metal rejected") vs README ("CUDA, Vulkan, HIP and Metal GPU backends") and `src/gpu/vk/*.comp`, `docs/32-apple-silicon.md`, `docs/37-hip.md`. D18 (2.2 GB cache) and D24 (fixed 40 of 256 slots) vs the planner now filling all of VRAM. The header says "Status 2026-12-07"; the project moved a lot since. A decisions log that is wrong is worse than none, because people cite it ("we do not re-litigate"). Each superseded row should say "superseded by ... on date, because ...".
+- `docs/01-decisions.md` D21 ("CUDA is the only backend ... Vulkan/OpenCL/Metal rejected") vs README ("CUDA, Vulkan, HIP and Metal GPU backends") and `src/gpu/vk/*.comp`, `docs/32-apple-silicon.md`, `docs/37-hip.md`; D18 (2.2 GB cache) and D24 (fixed 40 of 256 slots) vs the VRAM planner
+- D18 and D24 are contradicted by the planner now filling all of VRAM. The header says "Status 2026-12-07"; the project moved a lot since. A decisions log that is wrong is worse than none, because people cite it ("we do not re-litigate"). Each superseded row should say "superseded by ... on date, because ...".
 
 #### B9. Doc numbering collides and dated status notes pile up inside paragraphs
 - Severity 2/10, Confidence 10/10, type: docs
@@ -187,6 +194,11 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 - Severity 4/10, Confidence 7/10, type: testing gap
 - `.github/workflows/ci.yml` (`zig build check -Dcpu=x86_64_v4+avx512vnni+gfni` compiles; `test-all -Dcpu=x86_64_v3` runs)
 - The `-avx512` release binary runs the `x86`/Zen 5 asm tables (A2), which only the developer's machine tests. GitHub's `ubuntu-latest` runners are often AVX-512 capable (Azure Ice Lake / Sapphire Rapids, and AMD Genoa); a job that checks `/proc/cpuinfo` and runs `kern_test`/`zen5_test` with the v4 target when the flags are present would cover them most of the time and skip cleanly otherwise. Note GFNI+VBMI asm is Zen 4/5 and Ice Lake+, so it would run on most of those hosts.
+
+#### E6. The test runner's environment snapshot overflows at 8 KiB and then deletes variables mid-suite
+- Severity 5/10, Confidence 9/10, type: test infrastructure bug
+- `tools/test_runner/runner.zig:80-84` (`max_env = 512`, `env_buf: [8192]u8`), `:103-116` (`envSnapshot` silently `break`s when the buffer is full), `:157-171` (`restoreEnv` calls `unsetenv` on every variable not in the snapshot, while iterating `environ` by index), `:186-212` (`checkLeaks` marks the test failed)
+- Verified by running it. My shell environment is 12,140 bytes (194 variables). `zig build test-all -Dcpu=x86_64_v3 --release=fast` in that environment: **1881/2366 passed, 95 failed, 19 crashed**; the failures are "leaked env NODE_PATH / _JAVA_OPTIONS / ZINC_TEST_TIER ... set by '<test>'" for variables that were there before the test started. The same build under `env -i PATH=... HOME=...`: **1997/2378 passed, 381 skipped, 0 failed, 15/15 steps**. What happens: the snapshot keeps only the first 8 KiB; every variable after the cut looks "leaked" by whatever test runs first; `restoreEnv` then `unsetenv`s them (so later tests run without them, including `ZINC_TEST_TIER`, which changes which tests run); and because `unsetenv` compacts `environ` while the loop walks it by index, every other variable is skipped, so the "leak" trickles across the next few tests (the log shows 4, then 2, then 1 leaked names). `unsetenv`/`setenv` are also not thread-safe against `getenv` in threads a previous test left running (the runner itself warns about thread growth), which is the likely source of the 19 crashes. GitHub runners' environments are usually under 8 KiB, which is why CI is green; a developer with a large shell environment (or a different CI) gets a red suite that is not the code's fault. Fix: size the snapshot dynamically (or fail loudly when it does not fit), and restore by collecting names first, then unsetting.
 
 ### F. Chat UI (ui/)
 
