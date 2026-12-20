@@ -346,6 +346,11 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 - `src/kv/pages.zig:175` (`std.debug.assert(r.pages.capacity >= n)`) then `:181` (`appendAssumeCapacity`); 34 `AssumeCapacity` calls and 135 `std.debug.assert` in non-test code
 - In ReleaseFast both the assert and the capacity check inside `appendAssumeCapacity` are compiled out. If any caller ever passes a `src` with more pages than `r` reserved (a longer prefix entry after a context-size change, say), this writes past the page array: heap corruption in KV bookkeeping, not a crash. See J1/J2: in the shipped build these asserts are documentation. Where an assert protects memory, make it a real check that returns an error.
 
+#### K6. Waiting for a model seat is a 20 ms poll with no queue: no FIFO, added latency
+- Severity 3/10, Confidence 7/10, type: fairness / latency
+- `src/server/http.zig:3053-3063` (`while (!seat() / !model_lock.tryLock()) { ...; sleep(20 ms) }`)
+- Requests that find all seats taken poll every 20 ms; whoever polls first after a seat frees wins. A request that has waited 30 s and one that arrived 1 ms ago have equal odds, so under sustained load a request can wait until its deadline while newer ones are served (and the client sees a timeout, not a queue position). Each waiter also adds up to 20 ms to its own first token. A ticket counter (take a number on arrival, serve in order) or a condition variable signalled from `unseat` fixes both.
+
 ### L. Comments and code documentation
 
 Overall: comment density is reasonable (16,134 comment lines to ~191,000 non-blank code lines, ~8%), 2,584 of 4,170 `pub fn` (62%) carry a `///` doc comment, and most comments explain *why* rather than *what*, which is the right instinct. The problems are about what the comments point at, and how they age.
@@ -375,7 +380,14 @@ Overall: comment density is reasonable (16,134 comment lines to ~191,000 non-bla
 - `src/server/scheduler.zig:57,70` (why `std.atomic.Mutex` spinlocks rather than `std.Io.Mutex`, K3); `src/kv/pages.zig:186-190` (which thread may call `assign`, and why `rc == 2` is the condition, K4); `src/engine/qch.zig:38` ("a wide head's scratch is mandatory" explains the allocation, not why OOM is impossible, A5); `src/tools/mcp_stdio.zig:23-34` (says the server needs PATH/HOME, not why it gets everything else, I1)
 - These are the spots where the code makes a non-obvious safety or concurrency bet. That is where comments earn their keep.
 
-#### K6. Waiting for a model seat is a 20 ms poll with no queue: no FIFO, added latency
-- Severity 3/10, Confidence 7/10, type: fairness / latency
-- `src/server/http.zig:3053-3063` (`while (!seat() / !model_lock.tryLock()) { ...; sleep(20 ms) }`)
-- Requests that find all seats taken poll every 20 ms; whoever polls first after a seat frees wins. A request that has waited 30 s and one that arrived 1 ms ago have equal odds, so under sustained load a request can wait until its deadline while newer ones are served (and the client sees a timeout, not a queue position). Each waiter also adds up to 20 ms to its own first token. A ticket counter (take a number on arrival, serve in order) or a condition variable signalled from `unseat` fixes both.
+### M. Dead code and stale scripts
+
+#### M1. `scripts/release.sh` builds a host-CPU binary and is used by nothing
+- Severity 4/10, Confidence 8/10, type: release hygiene / footgun
+- `scripts/release.sh:8` (`zig build --release=fast -Dui=on`, no `-Dcpu`, no `-Dtarget`), not referenced from `justfile`, `.github/workflows/*`, or any doc
+- With no `-Dcpu`, Zig targets the build machine's exact CPU. On the owner's box (AVX-512, Zen 5 flags) that tarball dies with SIGILL on most other x86 machines. It also ships only `LICENSE-APACHE`/`LICENSE-MIT`, none of the third-party notices (Wuffs, the llama UI's MIT licence, F1's CC BY-NC assets). The real release path is `.github/workflows/release.yml`. Delete the script, or make it call the same `-Dcpu=x86_64_v3`/`v4` matrix as the workflow.
+
+#### M2. Unreferenced functions
+- Severity 2/10, Confidence 7/10, type: dead code
+- Public functions whose name appears nowhere else in `src/`, `tools/` or `build.zig` (21): `src/server/conv_turn.zig:854 liveIdsConv`, `src/engine/filemap.zig:154 scanOnce`, `src/engine/kv_room.zig:308 toInt8`, `src/engine/xcache.zig:789 runRoutedAt`, `src/engine/attn_dev.zig:1214 tailAfter`, `src/engine/xalloc.zig:223 byteCap`, `src/sys/win_mem.zig:65 allocLarge`, `src/cli/cli_io.zig:67 badIfUnknown`, `src/cli/gate_check.zig:78 checkSet`, `src/cli/telemetry.zig:126 homeOf`, `:380 unmirroredWriter`, `src/tools/mcp_manager.zig:176 loadedCount`, `src/tools/rag.zig:162 indexDirSub`, `src/gpu/kernels.zig:69 launchIndexerScan2`, `:80 launchRmsNorm`, `:89 launchGemvI8Dp4a`, `src/gpu/hal.zig:104 sortVulkan`, `src/embed/bert.zig:328 embedIds`, `src/pack/qpk.zig:91 findTensor`, `src/pack/safetensors.zig:220 readTensorF32`, `src/tok/sampler.zig:70 clientGivenAny`. File-private functions never called in their file (13 outside tests), e.g. `src/server/http.zig:1451 clientGone`, `src/engine/drafter.zig:572 rmsInto2`, `:575 mvq`, `src/engine/gptq.zig:72 codeOf`, `src/engine/indexer.zig:230 worse`, `src/tools/warm.zig:255 shellListedOld`, `src/server/prompt_srv.zig:80 toolName`, `:88 withBody`, `src/cli/gen.zig:27 seconds`. Plus `src/cpu/barrier.zig` `SpinBarrier`, used only by its own test and a bench.
+- Method: a whole-word count of each name across the tree; a name that appears once is its definition. (It can miss uses through `@field`/`@call` by string, which I did not see in this codebase.) Zig compiles unreferenced functions lazily, so none of this is type-checked any more: it rots silently and then misleads the next reader (e.g. `launchGemvI8Dp4a` suggests an int8 dp4a path that no caller uses). The overall count is low for a 190K-line codebase, which is to the project's credit; delete them.
