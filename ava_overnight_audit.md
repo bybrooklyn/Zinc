@@ -447,6 +447,59 @@ Overall: comment density is reasonable (16,134 comment lines to ~191,000 non-bla
 - `evals/tools/scenarios.jsonl` (22 lines); `docs/benchmarks.md:74` (tools KL 1.10 on the first real gate run, "mostly chat-format tokens the model was never trained on") vs `docs/04-quality-pipeline.md:57` ("corrupted by a state bug (tools KL 1.10)")
 - The only KL number for tool-call text is unexplained (the two docs give different causes) and was not rerun, so nobody knows how well the quantised model keeps tool formats. The task eval has 22 scenarios for it. With 22 items the gate's resolution is 20 points (N1). The README pitches Zinc for agent and tool use (and the server ships MCP, web search, code execution). This is the set to grow first, and to run on every quantisation change.
 
+## Pass 2: file-by-file reading of the areas the first pass only sampled
+
+### O. CPU kernels, KV, memory (second pass)
+
+#### O1. Activations read through `int64_t *` casts of `int8_t *` buffers (strict aliasing, alignment)
+- Severity 2/10, Confidence 7/10, type: C undefined behaviour (latent)
+- `src/cpu/gemv_q4_avx512.c:42,68` (`(const int64_t *)(aq + g * 128)`), `src/cpu/gemv_q8_avx512.c:30,73`, `src/cpu/gemv_tcq_avx512.c:41,63`
+- Dereferencing an `int8_t` buffer through `int64_t *` breaks C's strict-aliasing rule, and nothing guarantees `aq` is 8-byte aligned. x86 tolerates the misalignment and today's compilers do not exploit the aliasing here, which is why the bit-exact oracle tests pass; an LTO build or a compiler upgrade is free to reorder the stores that fill `aq` past these loads. `_mm512_set1_epi64` of a `memcpy`'d `int64_t` (or `_mm_loadl_epi64` + broadcast) costs nothing and is defined. Alternatively compile the kernels with `-fno-strict-aliasing` and say why in `build.zig`.
+
+#### O2. Calibration spill file: predictable name in shared `/tmp`, opened with truncate, no `O_EXCL`
+- Severity 3/10, Confidence 7/10, type: security (local)
+- `src/engine/walk.zig:62-64` (`$TMPDIR or /tmp` + `/zn-walk-<pid>`, `createFile(.., .{ .truncate = true })`), same pattern at `:58-60` (`walk-spill-<pid>` in a user-given dir) and `src/kv/spill.zig:25-31` (`zn-kv-spill-<pid>`, `O_CREAT|O_TRUNC` without `O_EXCL`)
+- A pid is guessable. Another local user can create `/tmp/zn-walk-<pid>` as a symlink to a file the victim owns; `zn quant` then truncates and overwrites it with activations. Linux's `fs.protected_symlinks=1` (default on most distros) blocks this in sticky directories, macOS does not have it, and `$TMPDIR` may not be sticky. Use `O_EXCL` (Zig: `.exclusive = true`) or `O_TMPFILE`/`mkstemp`, which also removes the need for the unlink.
+
+#### O3. `kv/spill.zig` is not used by the engine
+- Severity 2/10, Confidence 9/10, type: dead code / docs
+- `src/kv/spill.zig:1-5` ("kv/pages.zig's tables are not wired to it yet"); only users are `src/bench_lowram.zig:28-30` and `src/root.zig:39`
+- 150 lines of O_DIRECT, threading and slot management that production never runs, exported from the library root. Either wire it (docs/35 describes it as the long-context answer, which G4 says is not reachable without it) or move it under a bench/experiments directory so readers do not assume it is live.
+
+#### O4. Six library modules are unreachable from the `zn` binary
+- Severity 3/10, Confidence 8/10, type: dead code
+- Exported from `src/root.zig:30-35,39` but imported by nothing in the binary: `src/gpu/kernels.zig` (147 lines, plus the five PTX files it embeds, `src/gpu/ptx/sm61_pascal.ptx` .. `sm90_hopper.ptx`), `src/sched/router.zig` (86), `src/sched/expert_cache.zig` (217), `src/trace/trace.zig` (172, the `.qtrace` format of `docs/14`), `src/kv/store.zig` (251, the content-addressed `PrefixStore` of `docs/17` §4-5), `src/kv/spill.zig` (151, O3)
+- Method: import graph from `src/main.zig` plus every `zinc.<name>` reference, excluding tests and benches. These are early designs that the real code replaced (the live prefix cache is `src/engine/prefix_cache.zig`, the live kernels are `matvec*.ptx`), but `docs/14`, `docs/17` and `docs/19:75` ("the trace header ... fuzzed in CI") still describe them as the system. ~1,000 lines plus 38 KB of PTX that compile only in tests. Delete them, or move them to an `attic/` and fix the docs.
+
+#### O5. The largest, most central files have no module comment
+- Severity 2/10, Confidence 9/10, type: missing comments
+- No `//!` header: `src/server/http.zig` (5,534 lines), `src/engine/gpu.zig` (3,255), `src/engine/session.zig` (2,848), `src/gpu/hal.zig` (1,289), `src/engine/attn.zig`, `spec.zig`, `moe.zig`, `model.zig`, `state.zig`, `pool.zig`, `ple.zig`, `config.zig`, `src/tok/sampler.zig`, `src/tok/bpe.zig`, `src/cli/serve.zig`; most small files do have one (e.g. `src/engine/xcache.zig:1-10`, `src/engine/devstep.zig:1`)
+- The convention exists and is followed for the 200-line helpers; the files a newcomer must read first (the HTTP server, the session, the GPU trunk) are the ones without a map. A 5-10 line header each saying what the file owns, what it does not, and which thread runs it would pay for itself quickly. `src/mem/mem.zig:1` cites "docs: audits 1211-design-memory §2.5", a document that is not in the repository (only `docs/handoff`, `docs/research`, `docs/reviews` exist).
+
+#### O6. Two test conventions at once; ~40,000 lines of tests live inside production files
+- Severity 2/10, Confidence 8/10, type: code organisation
+- 357 non-`_test.zig` files contain tests; from each file's first `test` block to its end is 40,358 lines in total. Worst: `src/server/http.zig` (61 tests interleaved with 80 functions from line 1069 on, 4,467 of its 5,535 lines after the first test), `src/engine/session.zig` (lines 1520-2848 are tests and test-only helpers such as the `pub` `TinyMtp` and `OracleMtp`), `src/cli/kld.zig` (1,139 of 1,224), `src/engine/attn_dev.zig` (1,115 of 1,220). At the same time there are 180+ separate `*_test.zig` files.
+- Zig allows both; mixing them means a reader of `http.zig` scrolls through 4,000 lines of tests to find the server, and test-only `pub` helpers (`TinyMtp`, `OracleMtp`, `std.testing` calls at `session.zig:1970-1971,2775-2776`, A5) are visible to production code. Pick one rule (e.g. "small unit tests inline at the end of the file, anything over ~50 lines in `x_test.zig`") and apply it to the five biggest offenders.
+
+### P. UI and telemetry (second pass)
+
+#### P1. The API key is kept in `localStorage` in plain text, on a page whose CSP allows inline script
+- Severity 3/10, Confidence 7/10, type: security (client)
+- `ui/apps/chat/src/lib/components/app/servers/ServerErrorSplash.svelte:71` (`settingsStore.updateConfig(SETTINGS_KEYS.API_KEY, ...)`), `ui/apps/chat/src/lib/constants/settings-keys.constants.ts:4`, persisted by `SettingsService.saveConfig` (`ui/apps/chat/src/lib/stores/settings/index.svelte.ts:104-105`) under `LlamaUi.config`; CSP `src/server/static_ui.zig:8` (D5)
+- The key that gates the API from the tailnet stays in the browser forever, readable by any script on the origin. With `script-src 'unsafe-inline'`, one HTML-injection bug anywhere in the UI becomes key theft; any browser extension with page access reads it too. I verified the key is *not* pushed to `/zinc/settings` (`index.svelte.ts:79-102` sends only instructions/theme/thinking/tools/prompt), so the server side is fine. Options: `sessionStorage` (gone with the tab), or an HttpOnly cookie set by a `/zinc/login` exchange so script never sees the key.
+
+#### P2. Verified: telemetry path scrubbing keeps only file names outside the data directory
+- Severity 1/10, Confidence 7/10, type: note
+- `src/cli/telemetry.zig:404-438`
+- I suspected that a path under `$HOME` but outside the data directory would leak its folder names (only the home prefix is replaced at `:429-432`). It does not: the remainder starts with `/` and goes through the "other absolute path: keep only the file name" branch (`:434-438`), so `/home/u/Clients/acme/plan.txt` becomes `~plan.txt`. Recorded as checked. (A test for that exact case would pin it; the existing one at `:1560` does not cover it.)
+
+### Q. GPU kernels (second pass)
+
+#### Q1. Verified: element-wise CUDA kernels are bounds-guarded; no per-kernel issue found in the sample
+- Severity 1/10, Confidence 6/10, type: note
+- `src/gpu/matvec.cu` (129 `extern "C" __global__` entries); read: `k_silu_mul:455-458`, `k_add_scaled_sig:461-464`, `k_add:1394-1397`, `k_l2norm:407-413`, `k_gdn_head`/`k_gdn_head1:416,1401`, `amBetter:470-473` (NaN/-inf ordering matches `sampler.argmax`, which closes the NaN-ordering doubt from pass 1)
+- Every sampled element-wise kernel guards `i < n`; the row kernels index by `blockIdx.x` and rely on the launcher's grid size, which `src/engine/gpu.zig` derives from the same `rows` it passes. One latent edge: `k_add_scaled_sig` checks `i < H * n` in 32-bit `unsigned`; it wraps past 4 Gi elements (H = 2048 needs n > 2M tokens in one call, so not reachable with 512-token chunks). Kernel numerics are checked against the CPU path by the GPU tier, which CI does not run (E2).
+
 ## Coverage
 
 Read closely (most functions, with call sites followed): `build.zig`, `justfile`, `install.sh`, `.github/workflows/*`, `scripts/*`, `tools/test_runner/runner.zig`; `src/server/` access, http request parsing, settings/admin/MCP APIs, conv_store, capture, scheduler (locking and loop), decode (batched path), conv_live; `src/tools/` web/SSRF, sandbox + seccomp, mcp_stdio, zipr, pdf (index arithmetic), mcp_secrets; `src/tok/sampler.zig`, `pretok.zig` (header), `grammar_constraint.zig` (header); `src/zir/` sign, manifest validation, pull/verify hashing; `src/cpu/` kern, barrier, ISA tables; `src/engine/` pool, qch, kv_room, batch_dev (landGdn), parts of session and spec; `src/kv/pages.zig` (assign/take); `src/gpu/cuda_hal.c` (symbol loading, launch); `src/eval/gate.zig` and dataset sizes; UI rendering/sanitisation and branding assets; all of `docs/` at the status/decision level.
@@ -457,8 +510,815 @@ Not possible here: running anything on a GPU (no device), running the macOS/Wind
 
 Whole-tree mechanical checks that were run: `catch {}` and `catch unreachable` census; `ZINC_*` variable census and code/doc drift; mutable-global census; unreferenced-function scan (M2); comment-reference scan (L1-L3); every `src/...` path cited in this file checked to exist.
 
-Notes recorded as findings but not bugs (no issue filed): F2 (UI rendering hardening), I5 (ZIR/MCP paths verified safe).
+Second pass (after the first set of issues): `src/cpu/gemv_q4_avx512.c`, `gemv_q8_avx512.c`, `gemv_tcq_avx512.c`, `act64.h` read in full (lane mapping and overflow bounds of the `dpbusd` sums checked by hand); `src/kv/spill.zig`, `src/kv/store.zig`, `src/mem/mem.zig` in full; `src/sys/shutdown.zig` signal path (self-pipes are non-blocking on Linux/macOS); `src/engine/session.zig` prompt-reuse logic (`convRestore`, `imagesMatch`, `reuse`, lines 224-355); `src/engine/disk_cache.zig` load path (every length checked before use); `src/engine/walk.zig` spill; `src/engine/gpu.zig` globals and PTX parameter parser; a sample of `src/gpu/matvec.cu` kernels; `src/quant/quant_bp3.c` f16 conversion; `src/cli/telemetry.zig` scrubbing; the UI's API-key storage and settings sync. Whole-tree: an import-graph reachability scan from `src/main.zig` (O4), a module-header census (O5), a test-placement census (O6), and the per-file inventory in the appendix.
+
+Still not read line by line: most of `src/engine/` beyond the files named above, the Vulkan/HIP/Metal HALs and shaders, most of `src/cli/`, and most Svelte components. The appendix lists every source file with its size and mechanical flags so the remaining reading can be split up.
+
+Notes recorded as findings but not bugs (no issue filed): F2, I5, P2, Q1.
 
 ## Issues
 
-One GitHub issue per finding (F2 and I5 are notes, not filed): A1 #99 · A2 #100 · A3 #101 · A4 #102 · A5 #103 · A6 #104 · B1 #105 · B2 #106 · B3 #107 · B4 #108 · B5 #109 · B6 #110 · B7 #111 · B8 #112 · B9 #113 · B10 #114 · B11 #115 · C1 #116 · C2 #117 · C3 #118 · C4 #119 · C5 #120 · D1 #121 · D2 #122 · D3 #123 · D4 #124 · D5 #125 · D6 #126 · E1 #127 · E2 #128 · E3 #129 · E4 #130 · E5 #131 · E6 #132 · F1 #133 · G1 #134 · G2 #135 · G3 #136 · G4 #137 · H1 #138 · H2 #139 · H3 #140 · H4 #141 · H5 #142 · H6 #143 · H7 #144 · H8 #145 · H9 #146 · I1 #147 · I2 #148 · I3 #149 · I4 #150 · J1 #151 · J2 #152 · J3 #153 · J4 #154 · K1 #155 · K2 #156 · K3 #157 · K4 #158 · K5 #159 · K6 #160 · L1 #161 · L2 #162 · L3 #163 · L4 #164 · L5 #165 · M1 #166 · M2 #167 · N1 #168 · N2 #169 · N3 #170
+One GitHub issue per finding (F2, I5, P2 and Q1 are notes, not filed): A1 #99 · A2 #100 · A3 #101 · A4 #102 · A5 #103 · A6 #104 · B1 #105 · B2 #106 · B3 #107 · B4 #108 · B5 #109 · B6 #110 · B7 #111 · B8 #112 · B9 #113 · B10 #114 · B11 #115 · C1 #116 · C2 #117 · C3 #118 · C4 #119 · C5 #120 · D1 #121 · D2 #122 · D3 #123 · D4 #124 · D5 #125 · D6 #126 · E1 #127 · E2 #128 · E3 #129 · E4 #130 · E5 #131 · E6 #132 · F1 #133 · G1 #134 · G2 #135 · G3 #136 · G4 #137 · H1 #138 · H2 #139 · H3 #140 · H4 #141 · H5 #142 · H6 #143 · H7 #144 · H8 #145 · H9 #146 · I1 #147 · I2 #148 · I3 #149 · I4 #150 · J1 #151 · J2 #152 · J3 #153 · J4 #154 · K1 #155 · K2 #156 · K3 #157 · K4 #158 · K5 #159 · K6 #160 · L1 #161 · L2 #162 · L3 #163 · L4 #164 · L5 #165 · M1 #166 · M2 #167 · N1 #168 · N2 #169 · N3 #170 · O1 #171 · O2 #172 · O3 #173 · O4 #174 · O5 #175 · O6 #176 · P1 #177
+
+## Appendix: every source file
+
+Mechanical per-file census (`src/`, excluding `testdata`). header: the file starts with a comment. Flags count `catch unreachable`/`orelse unreachable`, `catch {}`, top-level `var`, `threadlocal`, and environment reads.
+
+| file | lines | header | tests | mechanical flags |
+|---|---|---|---|---|
+| `src/bench_conv.zig` | 96 | y | 0 | catch{}×2 |
+| `src/bench_gptq.zig` | 67 | y | 0 | env×2 |
+| `src/bench_grammar.zig` | 177 | y | 0 |  |
+| `src/bench_indexer.zig` | 96 | y | 0 |  |
+| `src/bench_kv_pages.zig` | 108 | y | 0 | env×1 |
+| `src/bench_lm_head.zig` | 74 | n | 0 |  |
+| `src/bench_lowram.zig` | 283 | y | 0 | catch{}×4 globals×1 env×2 |
+| `src/bench_ple.zig` | 94 | y | 0 |  |
+| `src/bench_ple_stream.zig` | 295 | y | 0 | globals×3 |
+| `src/bench_sampler.zig` | 33 | y | 0 |  |
+| `src/bench_vision.zig` | 113 | y | 0 |  |
+| `src/bench_weight_error.zig` | 115 | y | 0 |  |
+| `src/bench_xq.zig` | 363 | y | 0 | globals×4 env×4 |
+| `src/cli/alloc.zig` | 221 | y | 2 |  |
+| `src/cli/alloc_test.zig` | 99 | y | 2 | unreachable×1 |
+| `src/cli/autostart.zig` | 174 | y | 4 |  |
+| `src/cli/calib.zig` | 98 | n | 0 |  |
+| `src/cli/calib_conv.zig` | 161 | y | 1 |  |
+| `src/cli/calib_gen.zig` | 229 | y | 2 |  |
+| `src/cli/chat.zig` | 960 | y | 6 | catch{}×6 env×1 |
+| `src/cli/chat/agent_turn.zig` | 621 | y | 7 | catch{}×1 |
+| `src/cli/chat/chat_test.zig` | 766 | y | 13 |  |
+| `src/cli/chat/commands.zig` | 242 | y | 4 |  |
+| `src/cli/chat/convo.zig` | 274 | y | 2 |  |
+| `src/cli/chat/ctl_chat_test.zig` | 125 | y | 2 | globals×1 |
+| `src/cli/chat/diag.zig` | 112 | y | 1 | catch{}×2 |
+| `src/cli/chat/display.zig` | 572 | y | 9 | catch{}×8 |
+| `src/cli/chat/editor.zig` | 404 | y | 6 |  |
+| `src/cli/chat/files.zig` | 108 | y | 3 |  |
+| `src/cli/chat/headless.zig` | 583 | y | 7 | catch{}×7 |
+| `src/cli/chat/history.zig` | 88 | y | 1 | catch{}×2 |
+| `src/cli/chat/instructions.zig` | 530 | y | 8 |  |
+| `src/cli/chat/keys.zig` | 234 | y | 2 |  |
+| `src/cli/chat/live.zig` | 257 | y | 7 |  |
+| `src/cli/chat/loop.zig` | 311 | y | 3 | catch{}×2 |
+| `src/cli/chat/notify.zig` | 114 | y | 1 | catch{}×2 env×7 |
+| `src/cli/chat/pty.zig` | 77 | y | 1 |  |
+| `src/cli/chat/remote.zig` | 535 | y | 6 | unreachable×1 |
+| `src/cli/chat/remote_info.zig` | 51 | y | 0 |  |
+| `src/cli/chat/render.zig` | 657 | y | 10 |  |
+| `src/cli/chat/repl.zig` | 460 | y | 0 | catch{}×1 |
+| `src/cli/chat/saved.zig` | 197 | y | 0 |  |
+| `src/cli/chat/stats.zig` | 82 | y | 3 | catch{}×2 env×1 |
+| `src/cli/chat/term.zig` | 395 | y | 6 | catch{}×13 globals×1 env×2 |
+| `src/cli/chat/text.zig` | 248 | y | 4 |  |
+| `src/cli/chat/tools.zig` | 197 | y | 4 |  |
+| `src/cli/chat/turn.zig` | 461 | y | 2 | catch{}×1 |
+| `src/cli/chat/view.zig` | 108 | y | 1 |  |
+| `src/cli/chat/wrap.zig` | 91 | y | 2 |  |
+| `src/cli/cli_io.zig` | 203 | y | 3 |  |
+| `src/cli/coldread_bench.zig` | 367 | y | 0 | catch{}×1 env×1 |
+| `src/cli/compile.zig` | 324 | y | 0 |  |
+| `src/cli/compile_report.zig` | 134 | y | 0 | catch{}×1 |
+| `src/cli/compile_steps.zig` | 137 | y | 0 | catch{}×4 |
+| `src/cli/compile_test.zig` | 326 | n | 8 |  |
+| `src/cli/conv_setup.zig` | 90 | y | 1 |  |
+| `src/cli/ctl.zig` | 248 | y | 2 | catch{}×1 |
+| `src/cli/defer_bench.zig` | 97 | y | 0 |  |
+| `src/cli/dma_bench.zig` | 128 | y | 0 | catch{}×1 |
+| `src/cli/doctor.zig` | 546 | y | 5 | env×5 |
+| `src/cli/doctor_check.zig` | 282 | y | 4 |  |
+| `src/cli/doctor_gpu.zig` | 156 | y | 0 |  |
+| `src/cli/doctor_mac.zig` | 53 | y | 0 |  |
+| `src/cli/doctor_resid.zig` | 100 | y | 2 | env×1 |
+| `src/cli/draft_dump.zig` | 234 | y | 1 |  |
+| `src/cli/eval.zig` | 338 | y | 3 | catch{}×2 |
+| `src/cli/eval_bench.zig` | 201 | y | 2 |  |
+| `src/cli/eval_check.zig` | 188 | y | 1 |  |
+| `src/cli/expert_bench.zig` | 201 | y | 0 |  |
+| `src/cli/expert_decode.zig` | 227 | y | 3 | env×1 |
+| `src/cli/friendly.zig` | 211 | y | 5 |  |
+| `src/cli/fsinfo.zig` | 104 | y | 2 |  |
+| `src/cli/gate.zig` | 323 | y | 0 | catch{}×1 globals×1 env×1 |
+| `src/cli/gate_check.zig` | 142 | y | 1 |  |
+| `src/cli/gate_report.zig` | 172 | y | 0 |  |
+| `src/cli/gate_test.zig` | 433 | y | 7 | unreachable×2 |
+| `src/cli/gen.zig` | 829 | n | 7 | catch{}×2 env×7 |
+| `src/cli/gpu_bench.zig` | 83 | y | 0 | env×2 |
+| `src/cli/gpu_opt.zig` | 448 | n | 6 | catch{}×7 globals×7 env×3 |
+| `src/cli/hclient.zig` | 73 | y | 1 |  |
+| `src/cli/kld.zig` | 1224 | n | 10 | unreachable×1 catch{}×1 globals×2 env×6 |
+| `src/cli/kld_domains.zig` | 259 | y | 1 | catch{}×1 |
+| `src/cli/kld_paired.zig` | 327 | y | 0 |  |
+| `src/cli/kld_paired_test.zig` | 580 | y | 9 | unreachable×6 |
+| `src/cli/kld_topk.zig` | 317 | y | 0 | env×1 |
+| `src/cli/kld_topk_test.zig` | 143 | y | 4 | unreachable×1 |
+| `src/cli/kld_xsens.zig` | 165 | y | 1 |  |
+| `src/cli/ktune_run.zig` | 45 | y | 1 | env×1 |
+| `src/cli/launch.zig` | 793 | n | 7 | catch{}×4 env×5 |
+| `src/cli/load.zig` | 801 | n | 10 | catch{}×3 globals×7 env×8 |
+| `src/cli/load_tier.zig` | 51 | y | 0 | env×3 |
+| `src/cli/long_bench.zig` | 289 | y | 0 | env×2 |
+| `src/cli/long_bench_disk.zig` | 71 | y | 0 | globals×1 |
+| `src/cli/long_bench_gpu.zig` | 234 | y | 0 |  |
+| `src/cli/metal_bench.zig` | 137 | y | 0 |  |
+| `src/cli/metal_check.zig` | 326 | y | 1 |  |
+| `src/cli/metal_check_trunk.zig` | 104 | y | 0 |  |
+| `src/cli/mix_bench.zig` | 117 | y | 1 | catch{}×1 |
+| `src/cli/mtp_accept.zig` | 184 | y | 1 |  |
+| `src/cli/mtp_bench.zig` | 185 | y | 0 | env×1 |
+| `src/cli/mtp_tune.zig` | 394 | y | 4 |  |
+| `src/cli/perf.zig` | 281 | y | 2 |  |
+| `src/cli/perf_env.zig` | 225 | y | 2 |  |
+| `src/cli/perf_hist.zig` | 384 | y | 5 | catch{}×1 |
+| `src/cli/perf_suite.zig` | 215 | y | 0 |  |
+| `src/cli/perf_test.zig` | 44 | y | 1 |  |
+| `src/cli/pf_bench.zig` | 463 | y | 0 | catch{}×1 env×7 |
+| `src/cli/pick_bench.zig` | 196 | y | 1 | catch{}×1 |
+| `src/cli/plan.zig` | 308 | y | 7 | env×2 |
+| `src/cli/ple_extract.zig` | 201 | y | 0 | catch{}×2 globals×1 |
+| `src/cli/ple_extract_test.zig` | 46 | y | 1 | unreachable×1 |
+| `src/cli/prefetch_bench.zig` | 196 | y | 1 |  |
+| `src/cli/pull.zig` | 209 | n | 5 | catch{}×1 |
+| `src/cli/pull_mtp.zig` | 236 | y | 5 | catch{}×2 |
+| `src/cli/qch_train.zig` | 677 | y | 3 |  |
+| `src/cli/quant.zig` | 228 | n | 1 | catch{}×2 |
+| `src/cli/quant_gptq.zig` | 627 | n | 4 | catch{}×1 env×1 |
+| `src/cli/recycle_bench.zig` | 63 | y | 1 | catch{}×1 |
+| `src/cli/round_bench.zig` | 307 | y | 0 | catch{}×1 env×9 |
+| `src/cli/rows_bench.zig` | 213 | y | 0 | catch{}×1 globals×1 env×3 |
+| `src/cli/rss_check.zig` | 202 | y | 3 |  |
+| `src/cli/running.zig` | 278 | y | 4 | catch{}×2 env×4 |
+| `src/cli/serve.zig` | 907 | n | 8 | catch{}×11 globals×3 env×11 |
+| `src/cli/serve_cancel_test.zig` | 180 | y | 1 | catch{}×1 |
+| `src/cli/serve_conv_test.zig` | 161 | y | 1 |  |
+| `src/cli/serve_prefix_test.zig` | 105 | y | 1 |  |
+| `src/cli/serve_stop_test.zig` | 187 | y | 1 | catch{}×1 |
+| `src/cli/service.zig` | 252 | y | 6 | catch{}×1 env×2 |
+| `src/cli/setup.zig` | 490 | y | 8 | catch{}×4 env×2 |
+| `src/cli/setup_steps.zig` | 100 | y | 1 |  |
+| `src/cli/setup_web.zig` | 36 | y | 0 |  |
+| `src/cli/share_bench.zig` | 654 | y | 7 | catch{}×2 |
+| `src/cli/startup_ui.zig` | 431 | y | 5 | catch{}×52 env×1 |
+| `src/cli/step_bench.zig` | 454 | y | 1 | catch{}×1 globals×1 env×11 |
+| `src/cli/step_hits.zig` | 216 | y | 0 | env×2 |
+| `src/cli/step_modes.zig` | 107 | y | 0 | catch{}×1 env×1 |
+| `src/cli/step_rounds.zig` | 65 | y | 0 |  |
+| `src/cli/telemetry.zig` | 2062 | y | 21 | catch{}×11 globals×14 env×4 |
+| `src/cli/texts.zig` | 88 | y | 2 |  |
+| `src/cli/tokenize.zig` | 77 | n | 2 |  |
+| `src/cli/vision_check.zig` | 95 | y | 0 |  |
+| `src/cli/vram_bench.zig` | 89 | y | 0 | catch{}×1 |
+| `src/cli/vram_knobs.zig` | 115 | y | 1 | globals×1 env×2 |
+| `src/cli/vram_users.zig` | 212 | y | 4 |  |
+| `src/cli/wizard.zig` | 605 | n | 7 | catch{}×1 |
+| `src/cli/xcache_bench.zig` | 252 | y | 0 | catch{}×1 globals×4 |
+| `src/cli/xhot_bench.zig` | 281 | y | 0 | catch{}×1 |
+| `src/cli/xladder.zig` | 766 | y | 1 |  |
+| `src/cli/xpf_bench.zig` | 338 | y | 0 | globals×3 env×6 |
+| `src/cli/xtier_bench.zig` | 87 | y | 0 | catch{}×1 |
+| `src/cli/xtier_bench_test.zig` | 10 | n | 1 |  |
+| `src/cli/xtier_kl.zig` | 75 | y | 0 | catch{}×1 |
+| `src/cli/xtier_kl_test.zig` | 11 | n | 1 |  |
+| `src/cli/zir.zig` | 204 | y | 1 | unreachable×1 |
+| `src/cli/zir_publish.zig` | 131 | y | 0 |  |
+| `src/cli/zir_pull.zig` | 150 | y | 4 | env×1 |
+| `src/config.zig` | 105 | n | 1 | catch{}×3 env×3 |
+| `src/cpu/act64.h` | 29 | y | 0 |  |
+| `src/cpu/barrier.zig` | 122 | n | 1 |  |
+| `src/cpu/gemm_bpx_avx512.c` | 183 | y | 0 |  |
+| `src/cpu/gemm_zen5.S` | 474 | y | 0 |  |
+| `src/cpu/gemv_avx2.c` | 412 | y | 0 |  |
+| `src/cpu/gemv_bp2_avx512.c` | 133 | n | 0 |  |
+| `src/cpu/gemv_bp2_zen5.S` | 330 | y | 0 |  |
+| `src/cpu/gemv_bp3_avx512.c` | 132 | n | 0 |  |
+| `src/cpu/gemv_bp3_zen5.S` | 369 | y | 0 |  |
+| `src/cpu/gemv_neon.c` | 36 | y | 0 |  |
+| `src/cpu/gemv_neon_dot.c` | 10 | y | 0 |  |
+| `src/cpu/gemv_neon_i8mm.c` | 10 | y | 0 |  |
+| `src/cpu/gemv_q4_avx512.c` | 130 | n | 0 |  |
+| `src/cpu/gemv_q4_zen5.S` | 267 | y | 0 |  |
+| `src/cpu/gemv_q8_avx512.c` | 101 | y | 0 |  |
+| `src/cpu/gemv_split_avx512.c` | 98 | y | 0 |  |
+| `src/cpu/gemv_tcq_avx512.c` | 79 | n | 0 |  |
+| `src/cpu/kern.zig` | 271 | y | 2 | globals×1 env×1 |
+| `src/cpu/kern_bench.zig` | 81 | y | 0 |  |
+| `src/cpu/kern_test.zig` | 335 | y | 9 | env×1 |
+| `src/cpu/neon_body.h` | 255 | y | 0 |  |
+| `src/cpu/zen5_test.zig` | 108 | y | 1 |  |
+| `src/e2e_gpu_test.zig` | 104 | y | 3 |  |
+| `src/e2e_test.zig` | 607 | y | 9 | catch{}×2 |
+| `src/embed/bert.zig` | 724 | y | 3 |  |
+| `src/embed/embed.zig` | 25 | y | 0 | globals×1 |
+| `src/embed/lazy.zig` | 115 | y | 2 |  |
+| `src/embed/wordpiece.zig` | 402 | y | 4 |  |
+| `src/engine/attn.zig` | 1082 | n | 3 | globals×3 env×2 |
+| `src/engine/attn_dev.zig` | 1220 | y | 2 | catch{}×1 globals×17 env×4 |
+| `src/engine/attn_dev_test.zig` | 1293 | y | 18 | globals×1 env×1 |
+| `src/engine/attn_fit.zig` | 210 | y | 5 | globals×2 |
+| `src/engine/autoround.zig` | 336 | y | 0 |  |
+| `src/engine/awq.zig` | 127 | y | 0 |  |
+| `src/engine/batch.zig` | 179 | y | 1 |  |
+| `src/engine/batch_dev.zig` | 675 | y | 1 | globals×1 env×1 |
+| `src/engine/batch_dev_test.zig` | 628 | y | 8 | catch{}×2 |
+| `src/engine/batch_pp.zig` | 119 | y | 0 |  |
+| `src/engine/batch_pp_test.zig` | 87 | y | 1 |  |
+| `src/engine/batch_round.zig` | 540 | y | 0 | catch{}×2 |
+| `src/engine/bounds_test.zig` | 79 | y | 4 |  |
+| `src/engine/bpx.zig` | 874 | y | 6 | catch{}×1 globals×1 |
+| `src/engine/calib.zig` | 171 | y | 1 |  |
+| `src/engine/chain_test.zig` | 116 | y | 1 |  |
+| `src/engine/checkpoint.zig` | 347 | n | 4 | threadlocal×1 |
+| `src/engine/ckpt_test.zig` | 360 | y | 9 | catch{}×1 globals×1 |
+| `src/engine/config.zig` | 454 | n | 8 |  |
+| `src/engine/constrained.zig` | 146 | y | 0 |  |
+| `src/engine/constrained_test.zig` | 88 | n | 1 |  |
+| `src/engine/conv_file.zig` | 235 | y | 0 |  |
+| `src/engine/conv_store.zig` | 246 | y | 0 | unreachable×1 catch{}×9 globals×1 |
+| `src/engine/conv_test.zig` | 343 | y | 10 |  |
+| `src/engine/defer.zig` | 246 | y | 1 | env×2 |
+| `src/engine/defer_round_test.zig` | 217 | y | 4 |  |
+| `src/engine/defer_rows.zig` | 120 | y | 0 |  |
+| `src/engine/defer_run.zig` | 430 | y | 4 |  |
+| `src/engine/defer_test.zig` | 132 | y | 4 |  |
+| `src/engine/descr.zig` | 92 | y | 1 |  |
+| `src/engine/determinism_test.zig` | 469 | y | 11 | globals×11 |
+| `src/engine/devstep.zig` | 1796 | y | 2 | globals×10 env×18 |
+| `src/engine/dflash.zig` | 1180 | y | 4 | unreachable×1 catch{}×4 env×1 |
+| `src/engine/dflash_test.zig` | 454 | y | 6 | env×1 |
+| `src/engine/diag.zig` | 28 | n | 1 | threadlocal×2 |
+| `src/engine/disk_cache.zig` | 464 | y | 3 | catch{}×5 globals×1 |
+| `src/engine/disk_saver.zig` | 434 | y | 3 | catch{}×3 globals×1 |
+| `src/engine/draft_vocab.zig` | 138 | y | 1 | env×1 |
+| `src/engine/drafter.zig` | 733 | y | 4 |  |
+| `src/engine/filemap.zig` | 378 | y | 5 | catch{}×4 globals×6 env×1 |
+| `src/engine/fused_q_test.zig` | 968 | y | 12 |  |
+| `src/engine/gdn.zig` | 147 | n | 0 |  |
+| `src/engine/gdn_round.zig` | 198 | y | 0 | globals×1 env×1 |
+| `src/engine/gdn_round_bench.zig` | 95 | y | 1 | env×1 |
+| `src/engine/gdn_round_test.zig` | 86 | y | 2 |  |
+| `src/engine/gdn_tree.zig` | 137 | y | 1 |  |
+| `src/engine/gdn_tree_bench.zig` | 95 | y | 1 | env×1 |
+| `src/engine/gdn_tree_test.zig` | 173 | y | 1 |  |
+| `src/engine/gen_limit.zig` | 149 | y | 3 | globals×2 |
+| `src/engine/golden_test.zig` | 210 | n | 3 |  |
+| `src/engine/gptaq.zig` | 136 | y | 0 |  |
+| `src/engine/gptaq_test.zig` | 88 | n | 1 |  |
+| `src/engine/gptq.zig` | 193 | y | 0 |  |
+| `src/engine/gptq_grid.zig` | 306 | y | 0 | globals×1 |
+| `src/engine/gptq_grid_test.zig` | 124 | n | 3 |  |
+| `src/engine/gptq_layer.zig` | 1174 | y | 0 |  |
+| `src/engine/gptq_layer_test.zig` | 929 | n | 17 |  |
+| `src/engine/gptq_probe.zig` | 235 | y | 0 | env×1 |
+| `src/engine/gptq_test.zig` | 245 | n | 3 |  |
+| `src/engine/gpu.zig` | 3256 | n | 13 | unreachable×4 catch{}×5 globals×18 env×22 |
+| `src/engine/gpu_prec.zig` | 253 | y | 1 | globals×5 env×10 |
+| `src/engine/gpu_prof.zig` | 131 | y | 0 | catch{}×3 globals×8 env×1 |
+| `src/engine/gpu_test.zig` | 3595 | n | 59 | catch{}×1 env×7 |
+| `src/engine/handoff.zig` | 132 | y | 0 | globals×1 env×1 |
+| `src/engine/handoff_test.zig` | 65 | y | 2 |  |
+| `src/engine/hyper.zig` | 65 | n | 0 |  |
+| `src/engine/image.zig` | 374 | y | 9 |  |
+| `src/engine/indexer.zig` | 440 | y | 4 |  |
+| `src/engine/kld.zig` | 91 | y | 1 |  |
+| `src/engine/ktune.zig` | 225 | y | 4 |  |
+| `src/engine/kv_fit_test.zig` | 136 | y | 5 | globals×1 |
+| `src/engine/kv_room.zig` | 361 | y | 0 | globals×6 threadlocal×1 |
+| `src/engine/kv_room_test.zig` | 516 | y | 17 | globals×1 |
+| `src/engine/kv_test.zig` | 369 | y | 6 |  |
+| `src/engine/linalg.zig` | 205 | y | 2 | threadlocal×1 |
+| `src/engine/long_cost.zig` | 122 | y | 2 |  |
+| `src/engine/lowrank_head.zig` | 398 | y | 2 |  |
+| `src/engine/mat.zig` | 283 | n | 2 | catch{}×3 |
+| `src/engine/math.zig` | 144 | n | 2 |  |
+| `src/engine/matmat.zig` | 160 | y | 1 |  |
+| `src/engine/mlp_fork_test.zig` | 118 | y | 2 |  |
+| `src/engine/model.zig` | 749 | n | 3 | unreachable×1 |
+| `src/engine/model_fuzz.zig` | 200 | y | 9 | catch{}×2 |
+| `src/engine/moe.zig` | 836 | n | 3 | globals×4 env×3 |
+| `src/engine/mtp.zig` | 1113 | y | 7 | env×2 |
+| `src/engine/mtp_x.zig` | 383 | y | 4 | env×1 |
+| `src/engine/mv_gen.zig` | 92 | y | 0 |  |
+| `src/engine/mv_spec.zig` | 240 | y | 3 | globals×1 |
+| `src/engine/mv_spec_test.zig` | 273 | n | 9 |  |
+| `src/engine/needle_test.zig` | 163 | y | 1 |  |
+| `src/engine/offload.zig` | 277 | n | 2 |  |
+| `src/engine/parity_gpu_test.zig` | 1287 | y | 10 |  |
+| `src/engine/pf_attn.zig` | 834 | y | 0 | catch{}×1 env×5 |
+| `src/engine/pf_attn_test.zig` | 588 | y | 11 | catch{}×1 env×1 |
+| `src/engine/pf_prof.zig` | 84 | y | 0 | catch{}×2 globals×10 env×1 |
+| `src/engine/pf_sel.zig` | 364 | y | 0 | catch{}×1 globals×1 env×1 |
+| `src/engine/pf_sel_test.zig` | 76 | y | 1 |  |
+| `src/engine/pf_warm.zig` | 191 | y | 0 | globals×2 env×1 |
+| `src/engine/pf_warm_test.zig` | 347 | y | 7 | env×1 |
+| `src/engine/pf_xcache.zig` | 183 | y | 1 | globals×2 env×1 |
+| `src/engine/pf_xcache_test.zig` | 196 | y | 2 |  |
+| `src/engine/placement.zig` | 740 | y | 15 | globals×7 env×10 |
+| `src/engine/placement_keep_test.zig` | 70 | y | 2 | env×4 |
+| `src/engine/placement_mac.zig` | 94 | y | 1 |  |
+| `src/engine/ple.zig` | 464 | n | 0 | catch{}×1 globals×2 env×2 |
+| `src/engine/ple_ahead.zig` | 94 | y | 0 |  |
+| `src/engine/ple_cache.zig` | 271 | y | 2 | catch{}×2 |
+| `src/engine/ple_cache_test.zig` | 190 | y | 4 | catch{}×2 |
+| `src/engine/ple_direct.zig` | 56 | y | 0 | threadlocal×1 env×1 |
+| `src/engine/ple_direct_test.zig` | 53 | y | 1 |  |
+| `src/engine/ple_drop_test.zig` | 81 | y | 1 |  |
+| `src/engine/ple_extract.zig` | 249 | y | 0 |  |
+| `src/engine/ple_extract_test.zig` | 123 | y | 2 |  |
+| `src/engine/ple_file.zig` | 156 | y | 1 |  |
+| `src/engine/ple_gpu_test.zig` | 507 | y | 6 | env×2 |
+| `src/engine/ple_hot.zig` | 55 | y | 0 |  |
+| `src/engine/ple_out.zig` | 39 | y | 0 |  |
+| `src/engine/ple_test.zig` | 279 | y | 5 |  |
+| `src/engine/ple_warm.zig` | 125 | y | 0 |  |
+| `src/engine/pool.zig` | 496 | n | 7 | catch{}×3 env×1 |
+| `src/engine/predict_trace.zig` | 390 | y | 2 | catch{}×2 globals×5 env×3 |
+| `src/engine/prefetch.zig` | 572 | y | 1 | globals×4 env×4 |
+| `src/engine/prefetch_test.zig` | 363 | n | 9 | env×3 |
+| `src/engine/prefill.zig` | 330 | y | 0 | catch{}×1 env×1 |
+| `src/engine/prefill_dev.zig` | 1386 | y | 3 | catch{}×6 globals×9 env×9 |
+| `src/engine/prefill_test.zig` | 142 | y | 4 |  |
+| `src/engine/prefill_vram_test.zig` | 407 | y | 7 |  |
+| `src/engine/prefix_cache.zig` | 649 | y | 6 |  |
+| `src/engine/q4_quant.zig` | 158 | y | 0 |  |
+| `src/engine/q4_quant_test.zig` | 234 | y | 5 |  |
+| `src/engine/q6_dispatch_test.zig` | 550 | y | 10 |  |
+| `src/engine/q6_kernel_test.zig` | 104 | y | 1 |  |
+| `src/engine/q6_mix_test.zig` | 248 | y | 6 | env×1 |
+| `src/engine/q6_quant_test.zig` | 219 | y | 4 |  |
+| `src/engine/q8g_test.zig` | 235 | n | 5 |  |
+| `src/engine/qch.zig` | 120 | y | 1 | unreachable×1 env×1 |
+| `src/engine/qch_dev.zig` | 113 | y | 1 | env×1 |
+| `src/engine/qch_dev_test.zig` | 187 | y | 4 |  |
+| `src/engine/qmat.zig` | 231 | y | 0 |  |
+| `src/engine/qmat_test.zig` | 132 | n | 5 |  |
+| `src/engine/quantize.zig` | 192 | y | 0 |  |
+| `src/engine/ram_budget.zig` | 301 | y | 7 | globals×4 env×1 |
+| `src/engine/refine.zig` | 115 | y | 0 |  |
+| `src/engine/refine_test.zig` | 136 | n | 2 |  |
+| `src/engine/resize.zig` | 161 | y | 0 |  |
+| `src/engine/rot.zig` | 178 | y | 2 |  |
+| `src/engine/rot_test.zig` | 299 | y | 3 |  |
+| `src/engine/round_dev.zig` | 290 | y | 1 |  |
+| `src/engine/round_x.zig` | 328 | y | 0 | globals×1 env×1 |
+| `src/engine/round_x_test.zig` | 277 | y | 4 |  |
+| `src/engine/route_stats.zig` | 43 | y | 0 |  |
+| `src/engine/route_test.zig` | 148 | y | 2 |  |
+| `src/engine/route_trace.zig` | 126 | y | 1 | globals×4 env×2 |
+| `src/engine/sensitivity.zig` | 358 | y | 1 | unreachable×2 |
+| `src/engine/sensitivity_cmd.zig` | 677 | n | 3 | catch{}×1 |
+| `src/engine/session.zig` | 2849 | n | 27 | unreachable×4 catch{}×3 env×5 |
+| `src/engine/skinny_test.zig` | 242 | y | 2 |  |
+| `src/engine/snapshot.zig` | 224 | y | 0 |  |
+| `src/engine/spec.zig` | 838 | n | 8 | unreachable×5 env×5 |
+| `src/engine/spec_cost.zig` | 114 | y | 3 |  |
+| `src/engine/spec_mix.zig` | 356 | y | 3 |  |
+| `src/engine/spec_ngram.zig` | 433 | n | 7 | env×1 |
+| `src/engine/spec_pick.zig` | 135 | y | 1 |  |
+| `src/engine/spec_route.zig` | 216 | y | 2 |  |
+| `src/engine/spec_sel.zig` | 191 | y | 0 | globals×1 env×4 |
+| `src/engine/spec_sel_test.zig` | 287 | y | 6 | env×3 |
+| `src/engine/split_test.zig` | 106 | y | 1 |  |
+| `src/engine/startup.zig` | 98 | y | 1 | catch{}×2 globals×5 env×1 |
+| `src/engine/state.zig` | 562 | n | 3 | env×1 |
+| `src/engine/stune.zig` | 128 | y | 0 |  |
+| `src/engine/stune_test.zig` | 75 | n | 2 |  |
+| `src/engine/taps.zig` | 162 | y | 1 | env×1 |
+| `src/engine/testdata.zig` | 8 | y | 0 |  |
+| `src/engine/think_budget.zig` | 194 | y | 2 |  |
+| `src/engine/think_budget_test.zig` | 164 | y | 3 |  |
+| `src/engine/tlsplit.zig` | 371 | y | 0 | catch{}×1 globals×5 env×3 |
+| `src/engine/tlsplit_test.zig` | 276 | y | 5 |  |
+| `src/engine/trunk_cache.zig` | 440 | y | 0 | catch{}×7 globals×2 env×2 |
+| `src/engine/trunk_cache_test.zig` | 298 | n | 6 | env×1 |
+| `src/engine/ttft.zig` | 102 | y | 0 | globals×6 env×1 |
+| `src/engine/ttft_test.zig` | 49 | y | 2 |  |
+| `src/engine/verify_dev.zig` | 390 | y | 0 |  |
+| `src/engine/verify_test.zig` | 892 | y | 16 | env×1 |
+| `src/engine/vision.zig` | 479 | y | 9 | unreachable×1 |
+| `src/engine/vision_attn.zig` | 168 | y | 2 |  |
+| `src/engine/vision_gpu.zig` | 386 | y | 0 | catch{}×2 globals×1 env×1 |
+| `src/engine/vision_gpu_test.zig` | 114 | y | 3 |  |
+| `src/engine/vision_input.zig` | 234 | y | 1 |  |
+| `src/engine/vision_lazy.zig` | 47 | y | 1 | env×1 |
+| `src/engine/vision_rand.zig` | 88 | y | 0 |  |
+| `src/engine/vram_share_test.zig` | 394 | y | 7 | unreachable×1 env×1 |
+| `src/engine/walk.zig` | 280 | y | 3 | catch{}×2 env×1 |
+| `src/engine/walk_dev.zig` | 85 | y | 0 |  |
+| `src/engine/warm.zig` | 263 | y | 0 | catch{}×2 globals×17 |
+| `src/engine/warm_test.zig` | 207 | n | 4 | catch{}×2 globals×7 |
+| `src/engine/willneed.zig` | 118 | y | 2 |  |
+| `src/engine/xadapt.zig` | 502 | y | 2 | unreachable×1 catch{}×7 globals×6 |
+| `src/engine/xadapt_test.zig` | 389 | y | 5 |  |
+| `src/engine/xalloc.zig` | 485 | y | 0 |  |
+| `src/engine/xalloc_test.zig` | 365 | n | 9 |  |
+| `src/engine/xcache.zig` | 1242 | y | 2 | unreachable×1 catch{}×6 globals×7 env×13 |
+| `src/engine/xcache_test.zig` | 893 | y | 12 | catch{}×1 |
+| `src/engine/xerr.zig` | 396 | y | 2 | env×1 |
+| `src/engine/xfile.zig` | 123 | y | 0 |  |
+| `src/engine/xfile_test.zig` | 126 | y | 3 |  |
+| `src/engine/xfreq.zig` | 200 | y | 4 | catch{}×2 globals×2 env×2 |
+| `src/engine/xhost.zig` | 58 | y | 0 | globals×2 |
+| `src/engine/xhot.zig` | 134 | y | 2 |  |
+| `src/engine/xlayout.zig` | 306 | y | 3 |  |
+| `src/engine/xmat.zig` | 299 | y | 0 |  |
+| `src/engine/xmat_test.zig` | 313 | n | 8 |  |
+| `src/engine/xmixed_test.zig` | 334 | y | 5 |  |
+| `src/engine/xpf.zig` | 1400 | y | 0 | catch{}×4 globals×5 env×13 |
+| `src/engine/xpf_cost.zig` | 391 | y | 3 | env×1 |
+| `src/engine/xpf_stage.zig` | 293 | y | 0 | catch{}×1 env×1 |
+| `src/engine/xpf_stage_test.zig` | 173 | y | 5 | catch{}×2 |
+| `src/engine/xpf_test.zig` | 932 | y | 18 |  |
+| `src/engine/xrot.zig` | 61 | y | 0 |  |
+| `src/engine/xrot_test.zig` | 113 | y | 1 |  |
+| `src/engine/xroute.zig` | 417 | y | 0 | catch{}×1 globals×3 |
+| `src/engine/xroute_test.zig` | 378 | y | 9 |  |
+| `src/engine/xshares.zig` | 181 | y | 2 | globals×2 |
+| `src/engine/xsim.zig` | 282 | y | 0 |  |
+| `src/engine/xsim_gen.zig` | 164 | y | 0 |  |
+| `src/engine/xsim_pol.zig` | 107 | y | 0 |  |
+| `src/engine/xsim_pool.zig` | 142 | y | 0 |  |
+| `src/engine/xsim_test.zig` | 149 | y | 5 |  |
+| `src/engine/xslab.zig` | 90 | y | 0 | unreachable×4 env×1 |
+| `src/engine/xslab_test.zig` | 39 | n | 1 |  |
+| `src/engine/xslots.zig` | 405 | y | 3 |  |
+| `src/engine/xsplit.zig` | 142 | y | 3 |  |
+| `src/engine/xtier.zig` | 550 | y | 1 | catch{}×3 globals×6 |
+| `src/engine/xtier3.zig` | 266 | y | 3 |  |
+| `src/engine/xtier_kl_tiny.zig` | 67 | y | 0 |  |
+| `src/engine/xtier_model.zig` | 51 | y | 1 |  |
+| `src/engine/xtier_plan.zig` | 82 | y | 2 |  |
+| `src/engine/xtier_round_test.zig` | 261 | y | 9 |  |
+| `src/engine/xtier_test.zig` | 586 | y | 10 | catch{}×1 |
+| `src/engine/xtune.zig` | 131 | y | 0 |  |
+| `src/engine/xtune_probe.zig` | 243 | y | 0 |  |
+| `src/engine/xtune_test.zig` | 202 | n | 4 |  |
+| `src/engine/xwrite.zig` | 122 | n | 0 |  |
+| `src/eval/bench.zig` | 247 | y | 0 |  |
+| `src/eval/bench_test.zig` | 102 | y | 1 |  |
+| `src/eval/bfcl.zig` | 384 | y | 3 |  |
+| `src/eval/client.zig` | 129 | y | 1 |  |
+| `src/eval/coding.zig` | 95 | y | 3 |  |
+| `src/eval/compaction.zig` | 338 | y | 2 |  |
+| `src/eval/data.zig` | 44 | y | 1 | globals×1 |
+| `src/eval/fetch.zig` | 99 | y | 1 | catch{}×1 |
+| `src/eval/gate.zig` | 62 | y | 1 |  |
+| `src/eval/gsm8k.zig` | 41 | y | 2 |  |
+| `src/eval/heplus.zig` | 143 | y | 2 |  |
+| `src/eval/judge.zig` | 86 | y | 2 | catch{}×1 |
+| `src/eval/kltext.zig` | 174 | y | 1 | env×1 |
+| `src/eval/lcb.zig` | 212 | y | 2 |  |
+| `src/eval/manifest.zig` | 169 | y | 4 |  |
+| `src/eval/math.zig` | 102 | y | 1 |  |
+| `src/eval/ngram.zig` | 128 | y | 4 |  |
+| `src/eval/recall.zig` | 147 | y | 3 |  |
+| `src/eval/record.zig` | 280 | y | 5 |  |
+| `src/eval/ruler.zig` | 111 | y | 1 |  |
+| `src/eval/run.zig` | 281 | y | 1 |  |
+| `src/eval/sandbox.zig` | 69 | y | 1 |  |
+| `src/eval/stats.zig` | 52 | y | 2 |  |
+| `src/eval/tasks.zig` | 144 | y | 3 | unreachable×1 |
+| `src/eval/tests.zig` | 29 | y | 0 |  |
+| `src/eval/tools.zig` | 271 | y | 5 |  |
+| `src/fuzz.zig` | 317 | y | 1 | catch{}×1 env×2 |
+| `src/fuzz_tests.zig` | 14 | y | 0 |  |
+| `src/gen_mv_spec.zig` | 4 | y | 0 |  |
+| `src/gov/governor.zig` | 397 | y | 1 | catch{}×4 env×1 |
+| `src/gov/governor_test.zig` | 317 | n | 11 |  |
+| `src/gov/idle.zig` | 224 | y | 1 | env×1 |
+| `src/gov/ladder.zig` | 158 | y | 3 |  |
+| `src/gov/prio.zig` | 67 | y | 1 |  |
+| `src/gov/psi.zig` | 105 | y | 1 |  |
+| `src/gov/sample.zig` | 109 | y | 1 |  |
+| `src/gov/topo.zig` | 150 | y | 2 |  |
+| `src/gov/vram.zig` | 296 | y | 12 |  |
+| `src/gov/xlock.zig` | 100 | y | 1 | catch{}×1 |
+| `src/gpu/cuda_hal.c` | 710 | n | 0 | env×1 |
+| `src/gpu/cuda_hal.h` | 86 | n | 0 |  |
+| `src/gpu/gdn_tree.cuh` | 130 | y | 0 |  |
+| `src/gpu/hal.zig` | 1290 | n | 12 | catch{}×1 globals×15 env×6 |
+| `src/gpu/hip/compat.h` | 78 | y | 0 |  |
+| `src/gpu/hip/nv_shim.c` | 134 | y | 0 | env×1 |
+| `src/gpu/hip_hal.c` | 525 | n | 0 | env×5 |
+| `src/gpu/hip_test.zig` | 198 | y | 3 | env×1 |
+| `src/gpu/init_watch.zig` | 216 | y | 5 | catch{}×4 globals×11 env×2 |
+| `src/gpu/intel_hal.c` | 108 | n | 0 |  |
+| `src/gpu/kernels.zig` | 148 | n | 1 |  |
+| `src/gpu/matvec.cu` | 5058 | y | 0 |  |
+| `src/gpu/matvec_sm120.cu` | 1099 | y | 0 |  |
+| `src/gpu/matvec_sm80.cu` | 2163 | y | 0 |  |
+| `src/gpu/metal.zig` | 245 | y | 1 |  |
+| `src/gpu/metal/common.metal` | 31 | y | 0 |  |
+| `src/gpu/metal/experts.metal` | 72 | y | 0 |  |
+| `src/gpu/metal/matvec.metal` | 208 | y | 0 |  |
+| `src/gpu/metal/trunk.metal` | 164 | y | 0 |  |
+| `src/gpu/metal_hal.c` | 457 | y | 0 |  |
+| `src/gpu/mm_skinny.cuh` | 130 | y | 0 |  |
+| `src/gpu/mv_spec.cuh` | 662 | y | 0 |  |
+| `src/gpu/pool.zig` | 219 | n | 2 |  |
+| `src/gpu/ptx_pin.zig` | 21 | y | 0 |  |
+| `src/gpu/ptx_pin_test.zig` | 37 | n | 2 |  |
+| `src/gpu/vision.cu` | 489 | y | 0 |  |
+| `src/gpu/vk/attn.comp` | 1002 | n | 0 |  |
+| `src/gpu/vk/coop.comp` | 1205 | n | 0 |  |
+| `src/gpu/vk/dflash.comp` | 167 | n | 0 |  |
+| `src/gpu/vk/gdn.comp` | 372 | n | 0 |  |
+| `src/gpu/vk/gdn_tree.comp` | 130 | n | 0 |  |
+| `src/gpu/vk/gdnc.comp` | 263 | n | 0 |  |
+| `src/gpu/vk/kernels.zig` | 109 | y | 0 |  |
+| `src/gpu/vk/matvec.comp` | 322 | n | 0 |  |
+| `src/gpu/vk/moe.comp` | 859 | n | 0 |  |
+| `src/gpu/vk/prefill.comp` | 470 | n | 0 |  |
+| `src/gpu/vk/q4.comp` | 274 | n | 0 |  |
+| `src/gpu/vk/smem_test.zig` | 283 | y | 4 | unreachable×21 |
+| `src/gpu/vk/trunk.comp` | 822 | n | 0 |  |
+| `src/gpu/vk_defs.h` | 130 | y | 0 |  |
+| `src/gpu/vulkan.zig` | 451 | y | 6 | env×8 |
+| `src/gpu/vulkan_buf.c` | 616 | y | 0 | env×2 |
+| `src/gpu/vulkan_hal.c` | 448 | y | 0 | env×12 |
+| `src/gpu/vulkan_kern.c` | 370 | y | 0 | env×6 |
+| `src/gpu/vulkan_os.h` | 63 | y | 0 |  |
+| `src/gpu/vulkan_xfer.c` | 223 | y | 0 |  |
+| `src/gpu/xexact.cuh` | 974 | y | 0 |  |
+| `src/kv/fp8.zig` | 204 | y | 5 |  |
+| `src/kv/int8kv.zig` | 142 | y | 2 |  |
+| `src/kv/nvfp4.zig` | 351 | y | 10 |  |
+| `src/kv/pages.zig` | 394 | y | 4 | globals×2 |
+| `src/kv/spill.zig` | 152 | y | 1 | catch{}×1 |
+| `src/kv/store.zig` | 252 | n | 4 | catch{}×1 |
+| `src/main.zig` | 360 | n | 0 | catch{}×1 env×1 |
+| `src/mem/mem.zig` | 433 | y | 6 | catch{}×7 globals×6 |
+| `src/mem/mem_gpu_test.zig` | 189 | y | 3 | catch{}×1 |
+| `src/mem/mem_ram_test.zig` | 60 | y | 1 |  |
+| `src/oracle/gemv_bp2_oracle.c` | 34 | n | 0 |  |
+| `src/oracle/gemv_bp3_oracle.c` | 38 | n | 0 |  |
+| `src/oracle/gemv_oracle_avx2_fallback.h` | 21 | y | 0 |  |
+| `src/oracle/gemv_q4_oracle.c` | 36 | n | 0 |  |
+| `src/oracle/gemv_q8_oracle.c` | 41 | y | 0 |  |
+| `src/oracle/gemv_tcq_oracle.c` | 35 | n | 0 |  |
+| `src/pack/packer.zig` | 544 | n | 7 | catch{}×1 |
+| `src/pack/qpk.zig` | 607 | n | 3 | catch{}×1 |
+| `src/pack/safetensors.zig` | 310 | n | 3 |  |
+| `src/preflight.zig` | 476 | n | 2 |  |
+| `src/quant/bp2.zig` | 204 | n | 2 |  |
+| `src/quant/bp3.zig` | 343 | n | 3 |  |
+| `src/quant/q4.zig` | 202 | n | 2 |  |
+| `src/quant/quant_bp2.c` | 66 | n | 0 |  |
+| `src/quant/quant_bp2.h` | 31 | n | 0 |  |
+| `src/quant/quant_bp3.c` | 346 | n | 0 |  |
+| `src/quant/quant_bp3.h` | 50 | n | 0 |  |
+| `src/quant/quant_q4.c` | 74 | n | 0 |  |
+| `src/quant/quant_q4.h` | 41 | n | 0 |  |
+| `src/quant/quant_q8.h` | 32 | n | 0 |  |
+| `src/quant/quant_tcq.h` | 21 | n | 0 |  |
+| `src/quant/rowq.zig` | 343 | y | 0 | catch{}×1 |
+| `src/quant/rowq_test.zig` | 195 | n | 7 |  |
+| `src/quant/shifter.zig` | 462 | y | 10 |  |
+| `src/quant/tcq.zig` | 410 | y | 0 |  |
+| `src/quant/tcq_test.zig` | 122 | n | 6 |  |
+| `src/quant/weight_error.zig` | 170 | y | 4 |  |
+| `src/root.zig` | 168 | n | 0 |  |
+| `src/sched/expert_cache.zig` | 218 | n | 3 |  |
+| `src/sched/router.zig` | 87 | n | 1 |  |
+| `src/server/access.zig` | 563 | y | 9 | globals×3 |
+| `src/server/agent.zig` | 961 | y | 3 | catch{}×5 |
+| `src/server/agent_api.zig` | 116 | y | 0 | catch{}×2 |
+| `src/server/agent_api_test.zig` | 131 | y | 1 |  |
+| `src/server/agent_http_test.zig` | 242 | y | 3 |  |
+| `src/server/agent_input.zig` | 97 | y | 1 |  |
+| `src/server/agent_test.zig` | 443 | y | 7 | catch{}×10 globals×7 |
+| `src/server/api_guard_test.zig` | 177 | y | 3 |  |
+| `src/server/capture.zig` | 206 | y | 3 | catch{}×3 globals×2 env×1 |
+| `src/server/compact.zig` | 649 | y | 9 | globals×1 |
+| `src/server/compact_eval_test.zig` | 56 | y | 1 |  |
+| `src/server/compact_ledger.zig` | 424 | y | 3 |  |
+| `src/server/compact_run.zig` | 735 | y | 0 | unreachable×1 catch{}×2 globals×7 threadlocal×1 |
+| `src/server/compact_sched_test.zig` | 331 | y | 5 | catch{}×4 |
+| `src/server/compact_test.zig` | 718 | y | 20 | catch{}×2 |
+| `src/server/conv_api.zig` | 164 | y | 2 | unreachable×1 |
+| `src/server/conv_http_test.zig` | 411 | y | 6 | catch{}×3 |
+| `src/server/conv_ids.zig` | 132 | y | 2 |  |
+| `src/server/conv_io.zig` | 255 | y | 2 | catch{}×1 |
+| `src/server/conv_live.zig` | 176 | y | 1 | catch{}×1 globals×2 |
+| `src/server/conv_slots_test.zig` | 144 | y | 3 |  |
+| `src/server/conv_store.zig` | 466 | y | 1 | catch{}×4 |
+| `src/server/conv_tools.zig` | 418 | y | 3 |  |
+| `src/server/conv_tools_test.zig` | 513 | y | 8 | catch{}×1 |
+| `src/server/conv_turn.zig` | 1082 | y | 6 | catch{}×9 |
+| `src/server/ctl_http_test.zig` | 237 | y | 3 |  |
+| `src/server/ctl_test.zig` | 74 | y | 1 |  |
+| `src/server/ctx_limit.zig` | 44 | y | 1 |  |
+| `src/server/decode.zig` | 768 | y | 0 | catch{}×1 globals×1 env×1 |
+| `src/server/defer_sched_test.zig` | 53 | y | 1 |  |
+| `src/server/disk_sched_test.zig` | 74 | y | 1 | catch{}×1 |
+| `src/server/draft.zig` | 242 | y | 1 | catch{}×2 globals×2 |
+| `src/server/draft_test.zig` | 485 | y | 9 |  |
+| `src/server/drafts.zig` | 123 | y | 1 |  |
+| `src/server/embed_http.zig` | 329 | y | 3 |  |
+| `src/server/friendly_err.zig` | 104 | y | 1 | globals×1 threadlocal×1 |
+| `src/server/gen_limit_test.zig` | 519 | y | 11 | catch{}×2 globals×3 |
+| `src/server/grammar_http_test.zig` | 180 | y | 3 | catch{}×1 |
+| `src/server/guard_sched_test.zig` | 49 | y | 1 |  |
+| `src/server/guard_skip_test.zig` | 136 | y | 2 |  |
+| `src/server/harness_test.zig` | 200 | y | 1 |  |
+| `src/server/http.zig` | 5535 | n | 61 | unreachable×7 catch{}×13 globals×11 threadlocal×19 env×1 |
+| `src/server/http_fuzz.zig` | 241 | y | 6 | catch{}×1 |
+| `src/server/http_limits_test.zig` | 346 | y | 13 |  |
+| `src/server/http_proxy_test.zig` | 301 | y | 5 | catch{}×2 |
+| `src/server/http_sched_test.zig` | 217 | y | 2 | catch{}×5 |
+| `src/server/idle_api.zig` | 31 | y | 0 |  |
+| `src/server/idle_api_test.zig` | 76 | y | 2 |  |
+| `src/server/kv_budget_sched_test.zig` | 345 | y | 5 | catch{}×3 |
+| `src/server/kv_fit_sched_test.zig` | 249 | y | 4 | globals×4 |
+| `src/server/kv_share.zig` | 321 | y | 1 |  |
+| `src/server/kv_share_test.zig` | 771 | y | 19 | catch{}×15 |
+| `src/server/lane.zig` | 225 | y | 0 | catch{}×1 |
+| `src/server/mcp_secrets.zig` | 253 | y | 2 |  |
+| `src/server/nvml.zig` | 110 | y | 0 | globals×3 |
+| `src/server/placement.zig` | 180 | y | 2 |  |
+| `src/server/prefix_http_test.zig` | 154 | y | 2 |  |
+| `src/server/prompt_srv.zig` | 152 | y | 4 |  |
+| `src/server/replay.zig` | 127 | y | 0 |  |
+| `src/server/replay_test.zig` | 211 | y | 9 |  |
+| `src/server/reqlog.zig` | 196 | y | 4 | catch{}×1 threadlocal×1 env×1 |
+| `src/server/request_cancel.zig` | 214 | y | 1 | globals×2 threadlocal×3 |
+| `src/server/responses.zig` | 390 | y | 4 | unreachable×1 |
+| `src/server/rich.zig` | 17 | y | 0 |  |
+| `src/server/runtime_info.zig` | 80 | y | 1 | env×1 |
+| `src/server/scheduler.zig` | 1468 | y | 0 | catch{}×5 |
+| `src/server/scheduler_test.zig` | 1674 | y | 31 | catch{}×11 globals×4 env×1 |
+| `src/server/serve_fuzz_test.zig` | 373 | y | 5 | catch{}×2 |
+| `src/server/settings_api.zig` | 623 | y | 7 | catch{}×2 globals×1 |
+| `src/server/setup_web.zig` | 558 | y | 10 | globals×11 |
+| `src/server/slots.zig` | 566 | y | 0 |  |
+| `src/server/slots_test.zig` | 477 | n | 16 | unreachable×1 |
+| `src/server/spec_test.zig` | 291 | y | 11 |  |
+| `src/server/spill_sched_test.zig` | 88 | y | 1 | catch{}×2 |
+| `src/server/srv_anthropic.zig` | 303 | y | 2 |  |
+| `src/server/srv_responses.zig` | 114 | y | 0 |  |
+| `src/server/srv_tools.zig` | 201 | y | 1 |  |
+| `src/server/static_ui.zig` | 159 | n | 0 |  |
+| `src/server/stats.zig` | 397 | y | 5 | globals×5 env×2 |
+| `src/server/stop_sched_test.zig` | 75 | y | 2 |  |
+| `src/server/stops.zig` | 281 | y | 3 |  |
+| `src/server/sys_prompt.zig` | 179 | y | 2 |  |
+| `src/server/think_req.zig` | 143 | y | 5 | env×1 |
+| `src/server/tool_call.zig` | 359 | y | 6 |  |
+| `src/server/tool_fail.zig` | 82 | y | 1 | globals×5 |
+| `src/server/tools_http.zig` | 511 | y | 5 | catch{}×1 |
+| `src/server/turn_mode.zig` | 210 | y | 1 |  |
+| `src/server/turn_mode_test.zig` | 134 | y | 3 |  |
+| `src/server/ui_embed.zig` | 150 | y | 2 |  |
+| `src/server/vision_http_test.zig` | 280 | y | 4 |  |
+| `src/server/vram_own_test.zig` | 174 | y | 3 | catch{}×1 globals×1 |
+| `src/server/warm_prompt.zig` | 56 | y | 0 | catch{}×1 env×1 |
+| `src/server/warm_prompt_test.zig` | 81 | y | 1 | catch{}×1 |
+| `src/server/zinc_api_test.zig` | 99 | y | 2 |  |
+| `src/sys/beneath_win.zig` | 61 | y | 0 |  |
+| `src/sys/cgroup.zig` | 169 | y | 0 | unreachable×1 |
+| `src/sys/cgroup_test.zig` | 125 | n | 5 |  |
+| `src/sys/child.zig` | 107 | y | 2 |  |
+| `src/sys/dio.zig` | 289 | y | 2 | catch{}×1 |
+| `src/sys/dl.h` | 35 | y | 0 |  |
+| `src/sys/guard.zig` | 434 | y | 4 | globals×5 |
+| `src/sys/hw_probe.c` | 468 | n | 0 |  |
+| `src/sys/hw_probe.h` | 46 | n | 0 |  |
+| `src/sys/hw_probe_win.c` | 82 | y | 0 |  |
+| `src/sys/hw_probe_win.h` | 16 | y | 0 |  |
+| `src/sys/mac_mem.c` | 146 | y | 0 |  |
+| `src/sys/os.zig` | 222 | y | 4 | catch{}×1 |
+| `src/sys/pc.zig` | 53 | y | 0 |  |
+| `src/sys/resid.zig` | 100 | y | 2 |  |
+| `src/sys/resid_test.zig` | 169 | y | 1 | env×2 |
+| `src/sys/scope.zig` | 98 | y | 1 | env×4 |
+| `src/sys/shutdown.zig` | 438 | y | 7 | catch{}×1 globals×13 |
+| `src/sys/shutdown_test.zig` | 148 | y | 4 |  |
+| `src/sys/ui.zig` | 136 | y | 2 | globals×3 env×5 |
+| `src/sys/vmem.zig` | 51 | y | 0 |  |
+| `src/sys/win_c.zig` | 379 | y | 0 | env×4 |
+| `src/sys/win_con.zig` | 99 | y | 0 | globals×2 |
+| `src/sys/win_mem.zig` | 253 | y | 1 | globals×6 |
+| `src/sys/win_proc.zig` | 70 | y | 0 | catch{}×1 |
+| `src/sys/win_sock.zig` | 222 | y | 0 | globals×1 |
+| `src/sys/win_topo.zig` | 72 | y | 0 |  |
+| `src/testkit.zig` | 286 | y | 0 | env×2 |
+| `src/third_party/wuffs-v0.4.c` | 98677 | n | 0 |  |
+| `src/third_party/wuffs_image.c` | 89 | y | 0 |  |
+| `src/tok/ascii.zig` | 252 | y | 4 |  |
+| `src/tok/bpe.zig` | 811 | n | 9 |  |
+| `src/tok/bpe_fuzz.zig` | 54 | n | 3 |  |
+| `src/tok/chat.zig` | 631 | y | 14 |  |
+| `src/tok/chat_fuzz.zig` | 111 | n | 4 |  |
+| `src/tok/chat_msgs.zig` | 390 | y | 1 |  |
+| `src/tok/chat_resp.zig` | 253 | y | 2 |  |
+| `src/tok/chat_resume_test.zig` | 39 | y | 1 |  |
+| `src/tok/chat_srv.zig` | 83 | y | 1 |  |
+| `src/tok/ctl.zig` | 60 | y | 1 |  |
+| `src/tok/ctl_cases.zig` | 63 | y | 1 |  |
+| `src/tok/grammar.zig` | 611 | y | 0 |  |
+| `src/tok/grammar_constraint.zig` | 178 | y | 0 |  |
+| `src/tok/grammar_fixture.zig` | 59 | y | 1 |  |
+| `src/tok/grammar_real_test.zig` | 247 | y | 3 | env×2 |
+| `src/tok/grammar_req.zig` | 217 | y | 1 | globals×1 env×1 |
+| `src/tok/grammar_schema.zig` | 391 | y | 0 |  |
+| `src/tok/grammar_test.zig` | 299 | n | 8 |  |
+| `src/tok/grammar_vocab.zig` | 257 | y | 0 |  |
+| `src/tok/headline.zig` | 291 | y | 4 |  |
+| `src/tok/pretok.zig` | 152 | y | 2 |  |
+| `src/tok/pyjson.zig` | 88 | n | 1 |  |
+| `src/tok/repeat_guard.zig` | 309 | y | 8 |  |
+| `src/tok/sampler.zig` | 874 | n | 14 |  |
+| `src/tok/scan.zig` | 61 | y | 1 |  |
+| `src/tok/stream_decoder.zig` | 437 | n | 5 |  |
+| `src/tok/think_level.zig` | 356 | y | 4 |  |
+| `src/tok/unicode_tables.zig` | 202 | y | 0 |  |
+| `src/tools/approvals.zig` | 169 | y | 1 | unreachable×1 globals×3 |
+| `src/tools/beneath.zig` | 133 | y | 1 | globals×1 |
+| `src/tools/bm25.zig` | 90 | y | 1 |  |
+| `src/tools/builtins.zig` | 348 | y | 0 | catch{}×4 env×1 |
+| `src/tools/builtins_test.zig` | 375 | y | 11 | env×1 |
+| `src/tools/chain.zig` | 446 | y | 1 | catch{}×5 |
+| `src/tools/chain_test.zig` | 325 | y | 9 | catch{}×1 |
+| `src/tools/cites.zig` | 347 | y | 5 |  |
+| `src/tools/dates.zig` | 90 | y | 1 | unreachable×1 |
+| `src/tools/ddg.zig` | 179 | y | 2 |  |
+| `src/tools/diagnose.zig` | 861 | y | 0 | globals×2 env×1 |
+| `src/tools/diagnose_test.zig` | 615 | y | 27 | unreachable×2 catch{}×2 env×1 |
+| `src/tools/domains.zig` | 91 | y | 1 |  |
+| `src/tools/engines.zig` | 199 | y | 2 |  |
+| `src/tools/extract.zig` | 140 | y | 2 |  |
+| `src/tools/fake_server.zig` | 100 | y | 0 | unreachable×1 |
+| `src/tools/favicons.zig` | 480 | y | 4 | catch{}×5 |
+| `src/tools/files.zig` | 366 | y | 1 | catch{}×5 globals×1 |
+| `src/tools/files_test.zig` | 176 | y | 7 | unreachable×2 |
+| `src/tools/guard.zig` | 23 | y | 0 |  |
+| `src/tools/html.zig` | 197 | y | 3 | unreachable×1 |
+| `src/tools/loop.zig` | 1630 | y | 0 | catch{}×3 |
+| `src/tools/loop_limit_test.zig` | 62 | y | 1 |  |
+| `src/tools/loop_test.zig` | 1781 | y | 41 | catch{}×1 |
+| `src/tools/mcp.zig` | 284 | y | 0 | unreachable×1 catch{}×1 |
+| `src/tools/mcp_config.zig` | 182 | y | 2 |  |
+| `src/tools/mcp_fake_http.zig` | 138 | y | 0 | catch{}×1 |
+| `src/tools/mcp_http.zig` | 206 | y | 0 | catch{}×1 |
+| `src/tools/mcp_lazy_test.zig` | 161 | y | 5 |  |
+| `src/tools/mcp_manager.zig` | 250 | y | 0 | catch{}×2 |
+| `src/tools/mcp_rpc.zig` | 48 | y | 1 |  |
+| `src/tools/mcp_stdio.zig` | 180 | y | 0 | catch{}×4 |
+| `src/tools/mcp_test.zig` | 220 | y | 9 |  |
+| `src/tools/pacer.zig` | 125 | y | 1 | catch{}×1 globals×1 |
+| `src/tools/passages.zig` | 196 | y | 2 |  |
+| `src/tools/pdf.zig` | 621 | y | 8 | catch{}×2 |
+| `src/tools/prefetch.zig` | 323 | y | 3 | catch{}×1 |
+| `src/tools/rag.zig` | 922 | y | 7 | catch{}×1 globals×3 |
+| `src/tools/rank.zig` | 170 | y | 2 |  |
+| `src/tools/reader.zig` | 541 | y | 6 |  |
+| `src/tools/sandbox.zig` | 420 | y | 2 | unreachable×1 catch{}×2 globals×3 env×4 |
+| `src/tools/sandbox_files.zig` | 159 | y | 0 | catch{}×2 globals×1 |
+| `src/tools/sandbox_test.zig` | 448 | y | 17 | env×2 |
+| `src/tools/searx_public.zig` | 125 | y | 1 | catch{}×2 |
+| `src/tools/seccomp.zig` | 137 | y | 1 |  |
+| `src/tools/settings.zig` | 17 | y | 0 | globals×1 |
+| `src/tools/tags.zig` | 295 | y | 2 | unreachable×1 |
+| `src/tools/tool.zig` | 295 | y | 2 | catch{}×1 |
+| `src/tools/tools.zig` | 45 | y | 0 |  |
+| `src/tools/warm.zig` | 1591 | y | 2 | catch{}×9 env×2 |
+| `src/tools/warm_test.zig` | 751 | y | 27 | unreachable×3 catch{}×19 |
+| `src/tools/web.zig` | 266 | y | 2 | catch{}×4 |
+| `src/tools/web_test.zig` | 58 | y | 1 |  |
+| `src/tools/webtools.zig` | 269 | y | 2 |  |
+| `src/tools/webtools_test.zig` | 203 | y | 5 | catch{}×2 |
+| `src/tools/workspace_gc.zig` | 423 | y | 9 | catch{}×3 globals×1 |
+| `src/tools/zipr.zig` | 91 | y | 2 |  |
+| `src/trace/trace.zig` | 173 | n | 2 |  |
+| `src/train/accept.zig` | 57 | y | 0 |  |
+| `src/train/attn.zig` | 222 | y | 0 |  |
+| `src/train/data.zig` | 226 | y | 1 |  |
+| `src/train/eora.zig` | 141 | y | 1 |  |
+| `src/train/gemm.zig` | 360 | y | 1 | globals×1 env×1 |
+| `src/train/head.zig` | 213 | y | 0 |  |
+| `src/train/loss.zig` | 217 | y | 2 |  |
+| `src/train/moe.zig` | 226 | y | 0 |  |
+| `src/train/nn.zig` | 166 | y | 0 |  |
+| `src/train/qch.zig` | 76 | y | 0 |  |
+| `src/train/qch_fit.zig` | 241 | y | 0 |  |
+| `src/train/qch_sweep.zig` | 209 | y | 1 | env×1 |
+| `src/train/qch_sweep_c.zig` | 223 | y | 2 | env×1 |
+| `src/train/qch_test.zig` | 270 | y | 3 |  |
+| `src/train/rrr.zig` | 191 | y | 1 |  |
+| `src/train/test.zig` | 321 | y | 4 |  |
+| `src/train/tune.zig` | 168 | y | 0 | catch{}×5 |
+| `src/train/write.zig` | 82 | y | 0 | catch{}×1 |
+| `src/zir/build.zig` | 625 | y | 0 | catch{}×2 |
+| `src/zir/fetch.zig` | 369 | y | 2 | catch{}×1 |
+| `src/zir/hot.zig` | 69 | y | 0 |  |
+| `src/zir/manifest.zig` | 375 | y | 1 |  |
+| `src/zir/manifest_fuzz.zig` | 66 | n | 1 |  |
+| `src/zir/mount.zig` | 253 | y | 0 | unreachable×1 |
+| `src/zir/mount_test.zig` | 965 | y | 15 | unreachable×1 |
+| `src/zir/pull.zig` | 473 | y | 1 | unreachable×1 catch{}×6 |
+| `src/zir/pull_test.zig` | 609 | y | 21 | unreachable×1 catch{}×3 globals×1 |
+| `src/zir/sign.zig` | 149 | y | 1 | catch{}×1 |
+| `src/zir/stamp.zig` | 127 | y | 0 |  |
+| `src/zir/test_server.zig` | 193 | y | 0 |  |
+| `src/zir/verify.zig` | 190 | y | 0 | unreachable×4 catch{}×3 |
+| `src/zir/zir.zig` | 26 | y | 0 |  |
+| `src/zir/zir_test.zig` | 505 | y | 10 | unreachable×1 |
