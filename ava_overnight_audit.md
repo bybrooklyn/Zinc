@@ -210,7 +210,7 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 #### G2. No task-quality evaluation has been run on the real model
 - Severity 6/10, Confidence 9/10, type: quality / process
 - `docs/benchmarks.md` "Task quality (`zn eval`)": "Not run on the real model at all yet" (coding, tool calls, long-context recall, math all TBD)
-- The only real-model quality numbers are KL against BF16 (which fails the gate, B1) and one MTP acceptance run. Nothing says the quantised model still solves tasks, follows tool formats, or recalls at long context. `zn eval` exists and the README describes it in detail. Run it once and publish it before adding features; KL is a proxy that can hide task cliffs (especially for tool-call formatting, where the gate's own tools set scored KL 1.10).
+- The only real-model quality numbers are KL against BF16 (which fails the gate, B1) and one MTP acceptance run. Nothing says the quantised model still solves tasks, follows tool formats, or recalls at long context. `zn eval` exists and the README describes it in detail. Run it once and publish it before adding features; KL is a proxy that can hide task cliffs (the gate's first real run scored the tools set at KL 1.10; `docs/04:57` blames a state bug and `docs/benchmarks.md:74` blames untrained chat-format tokens, two different explanations, and it was never rerun).
 
 #### G3. The macOS binary is offered by the installer but has never run on a Mac
 - Severity 5/10, Confidence 9/10, type: release / portability
@@ -406,5 +406,5 @@ Overall: comment density is reasonable (16,134 comment lines to ~191,000 non-bla
 
 #### N3. The tool-call eval is the smallest set and covers the riskiest behaviour
 - Severity 4/10, Confidence 7/10, type: eval coverage
-- `evals/tools/scenarios.jsonl` (22 lines), cf. B1 (the quality gate's tools prompt set scored KL 1.10, the worst of all sets)
-- The KL evidence says tool-call formatting is where the quantised model diverges most from BF16; the task eval has 22 scenarios for it. With 22 items the gate's resolution is 20 points (N1). The README pitches Zinc for agent and tool use (and the server ships MCP, web search, code execution). This is the set to grow first, and to run on every quantisation change.
+- `evals/tools/scenarios.jsonl` (22 lines); `docs/benchmarks.md:74` (tools KL 1.10 on the first real gate run, "mostly chat-format tokens the model was never trained on") vs `docs/04-quality-pipeline.md:57` ("corrupted by a state bug (tools KL 1.10)")
+- The only KL number for tool-call text is unexplained (the two docs give different causes) and was not rerun, so nobody knows how well the quantised model keeps tool formats. The task eval has 22 scenarios for it. With 22 items the gate's resolution is 20 points (N1). The README pitches Zinc for agent and tool use (and the server ships MCP, web search, code execution). This is the set to grow first, and to run on every quantisation change.
