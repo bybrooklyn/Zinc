@@ -11,6 +11,32 @@ Checks run here (x86_64 Linux, no GPU, Zig 0.17.1):
 - `zig build test-all -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 10m` in a minimal environment: **15/15 steps, 1997/2378 passed, 381 skipped, 0 failed** (18 min). In my normal 12 KiB shell environment the same command gives 95 failed and 19 crashed: that is a test-runner bug, E6, not the engine.
 - GPU tiers skip here (no device), as they do in CI (E2).
 
+## Verdict
+
+The engineering inside the hot paths is careful: the access-control layer, the SSRF checks, the sandbox, the content-addressed package format and the sampler are better than most projects of this size, and the full test tier passes (in a normal-sized environment). The problems are around it:
+
+1. **What ships is not what is tested or claimed.** Releases are ReleaseFast with no runtime safety anywhere, including the parsers of web pages, PDFs and HTTP (J1); CI tests also run ReleaseFast, so fuzzing and bounds tests cannot see memory errors (J2); nothing that touches a GPU runs in CI (E2); tests run a different configuration from production (E1); the README's speed numbers are ~1.7x and ~10x the project's own measured figures (G1); the shipped experts fail the project's own quality gate (B1); macOS ships unrun (G3).
+2. **Configuration and state are global.** 335 environment variables (B3), 342 mutable globals with unsynchronised lazy init (B4), thread-local request state in the HTTP layer (B5), spin-only locks and polling loops in the scheduler (K1-K3, K6).
+3. **Errors are swallowed in places that change state.** A failed GPU state copy is ignored and decoding continues on stale recurrent state (H1); persistence failures are dropped (H9); `catch unreachable` is UB in the shipped mode (A5).
+4. **Docs drift from code.** Decisions log, status lines, comments and claims contradict the code in several places (B8, B9, B10, J3, L1-L4).
+
+## Top 10 (by severity x confidence)
+
+| # | Id | Finding | Sev | Conf |
+|---|----|---------|-----|------|
+| 1 | J2 | CI tests and fuzz targets run in ReleaseFast: memory errors are invisible to them | 7 | 9 |
+| 2 | J1 | Shipped binary is ReleaseFast end to end, parsers of untrusted input included | 7 | 9 |
+| 3 | B1 | Shipped experts fail the project's own hard KL gate (0.0675 > 0.050) | 7 | 9 |
+| 4 | G1 | README 84-88 tok/s / 2,600 tok/s prefill vs measured ~50 / ~250 | 7 | 8 |
+| 5 | B2 | Default model is a third-party abliterated checkpoint, unpinned | 6 | 10 |
+| 6 | E2 | No GPU test in CI; releases do not wait for tests | 6 | 9 |
+| 7 | E1 | Tests run a different configuration from production | 6 | 9 |
+| 8 | C1 | Installer checks a same-origin checksum, not a signature | 6 | 9 |
+| 9 | D1 | Conversations and attachments written world-readable | 6 | 8 |
+| 10 | F1 | llama.cpp's NonCommercial logo used as Zinc's app logo | 6 | 8 |
+
+Next tier: B3 (env-var sprawl), A1 (false run-time dispatch), G2 (no task eval on the real model), H1 (stale GDN state on a swallowed error), K1 (image requests starve behind decode), I1 (MCP children get the API key), E6 (test runner breaks in large environments), N1 (eval gate blind to <10-point regressions).
+
 ## Method
 
 - Docs first (decisions, then status), then code by area: build, CLI, server, engine, GPU kernels, CPU kernels, quant, tokenizer, ZIR/pack, tools, UI, install/CI.
@@ -420,3 +446,15 @@ Overall: comment density is reasonable (16,134 comment lines to ~191,000 non-bla
 - Severity 4/10, Confidence 7/10, type: eval coverage
 - `evals/tools/scenarios.jsonl` (22 lines); `docs/benchmarks.md:74` (tools KL 1.10 on the first real gate run, "mostly chat-format tokens the model was never trained on") vs `docs/04-quality-pipeline.md:57` ("corrupted by a state bug (tools KL 1.10)")
 - The only KL number for tool-call text is unexplained (the two docs give different causes) and was not rerun, so nobody knows how well the quantised model keeps tool formats. The task eval has 22 scenarios for it. With 22 items the gate's resolution is 20 points (N1). The README pitches Zinc for agent and tool use (and the server ships MCP, web search, code execution). This is the set to grow first, and to run on every quantisation change.
+
+## Coverage
+
+Read closely (most functions, with call sites followed): `build.zig`, `justfile`, `install.sh`, `.github/workflows/*`, `scripts/*`, `tools/test_runner/runner.zig`; `src/server/` access, http request parsing, settings/admin/MCP APIs, conv_store, capture, scheduler (locking and loop), decode (batched path), conv_live; `src/tools/` web/SSRF, sandbox + seccomp, mcp_stdio, zipr, pdf (index arithmetic), mcp_secrets; `src/tok/sampler.zig`, `pretok.zig` (header), `grammar_constraint.zig` (header); `src/zir/` sign, manifest validation, pull/verify hashing; `src/cpu/` kern, barrier, ISA tables; `src/engine/` pool, qch, kv_room, batch_dev (landGdn), parts of session and spec; `src/kv/pages.zig` (assign/take); `src/gpu/cuda_hal.c` (symbol loading, launch); `src/eval/gate.zig` and dataset sizes; UI rendering/sanitisation and branding assets; all of `docs/` at the status/decision level.
+
+Skimmed or sampled (patterns grepped across the tree, not read line by line): the rest of `src/engine/` (243 files, ~85k lines: prefill, attention, xcache, MTP/drafter, compaction, vision), CUDA/Vulkan/HIP/Metal kernels (`matvec*.cu`, `src/gpu/vk/*.comp`, Metal shaders), quantisation/GPTQ (`src/quant`, `src/engine/gptq*.zig`), the tokenizer and grammar internals, the CLI (`src/cli`), telemetry, Windows code, the Svelte UI beyond rendering and branding.
+
+Not possible here: running anything on a GPU (no device), running the macOS/Windows/ARM builds, measuring throughput or KL on the real model (no weights), checking the PTX against `nvcc` output (no CUDA toolkit).
+
+Whole-tree mechanical checks that were run: `catch {}` and `catch unreachable` census; `ZINC_*` variable census and code/doc drift; mutable-global census; unreferenced-function scan (M2); comment-reference scan (L1-L3); every `src/...` path cited in this file checked to exist.
+
+Notes recorded as findings but not bugs (no issue filed): F2 (UI rendering hardening), I5 (ZIR/MCP paths verified safe).
