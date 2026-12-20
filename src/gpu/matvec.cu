@@ -2460,8 +2460,11 @@ extern "C" __global__ void __launch_bounds__(128) k_gdn_conv_head_rowsn(float *S
     float *S = S_all + (size_t)h * 128 * 128 + (size_t)w * 32 * 128 + j;
     const size_t state_len = (size_t)nv * 128 * 128, hist_len = K > 1 ? (size_t)(K - 1) * cd : 0;
     float c[32], hq[7], hk[7], hv[7];
+    // the next row's inputs are loaded one row ahead (they do not depend on the state), so a
+    // row never waits on a global-memory round trip for them
+    const float dtb = dt_bias[h], aex = a_exp[h];
+    float niq = raw[cq], nik = raw[ck], niv = t < 32 ? raw[cv] : 0.f, na = a[h], nb = b[h];
     for (unsigned row = 0; row < n; row++) {
-        const float *rawr = raw + (size_t)row * cd;
         if (row == 0 || (!inplace && treeStart(row, tree) == row)) {
 #pragma unroll
             for (int r = 0; r < 32; r++) c[r] = S[r * 128];
@@ -2473,7 +2476,15 @@ extern "C" __global__ void __launch_bounds__(128) k_gdn_conv_head_rowsn(float *S
                     if (t < 32) hv[k] = hist[k * cd + cv];
                 }
         }
-        const float iq = rawr[cq], ik = rawr[ck], iv = t < 32 ? rawr[cv] : 0.f;
+        const float iq = niq, ik = nik, iv = niv, av = na, bv = nb;
+        if (row + 1 < n) {
+            const float *rn = raw + (size_t)(row + 1) * cd;
+            niq = rn[cq];
+            nik = rn[ck];
+            if (t < 32) niv = rn[cv];
+            na = a[(size_t)(row + 1) * nv + h];
+            nb = b[(size_t)(row + 1) * nv + h];
+        }
         float qv = convReg(conv, K, cq, hq, iq);
         float kv = convReg(conv, K, ck, hk, ik);
         if (t < 32) sv[t] = convReg(conv, K, cv, hv, iv);
@@ -2490,9 +2501,9 @@ extern "C" __global__ void __launch_bounds__(128) k_gdn_conv_head_rowsn(float *S
         if (row == 0 && inplace && t == 0) last = atomicAdd(cnt + kh, 1u) == 4 * rep - 1;
         const float sqs = qscale * rsqrtf(nq[0] + nq[1] + nq[2] + nq[3] + 1e-6f);
         const float sks = rsqrtf(nk_[0] + nk_[1] + nk_[2] + nk_[3] + 1e-6f);
-        float ax = a[(size_t)row * nv + h] + dt_bias[h];
+        float ax = av + dtb;
         float sp = ax > 20.f ? ax : log1pf(__expf(ax));
-        float decay = __expf(-a_exp[h] * sp), beta = sigm(b[(size_t)row * nv + h]);
+        float decay = __expf(-aex * sp), beta = sigm(bv);
         float p = 0.f;
 #pragma unroll
         for (int r = 0; r < 32; r++) {
@@ -2544,15 +2555,20 @@ extern "C" __global__ void __launch_bounds__(128) k_gdn_conv_head_rowsn(float *S
     __syncthreads();
     if (!lastn) return;
     __threadfence();
+    const float nw = normw[t];
+    float no = __ldcg(o_all + h * 128 + t), nz = z[h * 128 + t];
     for (unsigned row = 0; row < n; row++) {
-        float o = __ldcg(o_all + (size_t)row * vd + h * 128 + t);
+        const float o = no, zz = nz;
+        if (row + 1 < n) {
+            no = __ldcg(o_all + (size_t)(row + 1) * vd + h * 128 + t);
+            nz = z[(size_t)(row + 1) * vd + h * 128 + t];
+        }
         float s = warpSum(o * o);
         if (lane == 0) nrm[w] = s;
         __syncthreads();
         float inv = rsqrtf((nrm[0] + nrm[1] + nrm[2] + nrm[3]) / 128.f + eps);
-        float zz = z[(size_t)row * vd + h * 128 + t];
         float gate = gate_silu ? siluf(zz) : sigm(zz);
-        o_all[(size_t)row * vd + h * 128 + t] = normw[t] * (o * inv) * gate;
+        o_all[(size_t)row * vd + h * 128 + t] = nw * (o * inv) * gate;
         __syncthreads();
     }
     if (t == 0) cnt[nkh + h] = 0;
