@@ -65,7 +65,8 @@ pub const Mtp = struct {
     /// d.streams, the fuse norms them there, and only the logits row (or the id) comes down.
     chain: bool = false,
     hidden_stale: bool = false, // state.streams is behind the device streams (hidden pulls)
-    last_id: u32 = 0, // the last chained draft's logits index (k_argmax)
+    last_id: u32 = 0, // the last device-picked draft's logits index (k_argmax)
+    last_prob: f32 = 0, // its softmax probability (k_argmax_p, Pick.prob)
 
     /// The main model's embedding and head weights and both checkpoints must outlive Mtp.
     pub fn init(alloc: std.mem.Allocator, model: *const engine.Model, checkpoint: *const engine.Checkpoint) !Mtp {
@@ -467,16 +468,19 @@ pub const Mtp = struct {
     }
 
     fn append(self: *Mtp, state_hidden: []const f32, token: u32, pos: usize, want_logits: bool) !?[]const f32 {
-        return self.appendAt(state_hidden, token, pos, want_logits, false);
+        return self.appendAt(state_hidden, token, pos, want_logits, .row);
     }
+
+    /// What a device draft brings down: the logits row, or only k_argmax's id (last_id),
+    /// or the id and the softmax's top probability (k_argmax_p: last_id, last_prob).
+    pub const Pick = enum { row, id, prob };
 
     /// append with the streams chained in VRAM: the last draft's final streams are the input.
-    /// argmax_only: the step argmaxes the logits row on the device and sets last_id.
-    fn appendChain(self: *Mtp, token: u32, pos: usize, want_logits: bool, argmax_only: bool) !?[]const f32 {
-        return self.appendAt(null, token, pos, want_logits, argmax_only);
+    fn appendChain(self: *Mtp, token: u32, pos: usize, want_logits: bool, pick: Pick) !?[]const f32 {
+        return self.appendAt(null, token, pos, want_logits, pick);
     }
 
-    fn appendAt(self: *Mtp, state_hidden: ?[]const f32, token: u32, pos: usize, want_logits: bool, argmax_only: bool) !?[]const f32 {
+    fn appendAt(self: *Mtp, state_hidden: ?[]const f32, token: u32, pos: usize, want_logits: bool, pick: Pick) !?[]const f32 {
         const st = &self.state;
         const c = &self.decoder.cfg;
         if (pos != st.pos) return error.InvalidPosition;
@@ -488,7 +492,7 @@ pub const Mtp = struct {
         try self.tails.ensureUnusedCapacity(st.allocator, c.idx_head_dim);
         self.noteTails();
         errdefer self.rewind(pos);
-        const logits = if (self.dev) |d| try self.devAppend(d, state_hidden, token, want_logits, argmax_only) else blk: {
+        const logits = if (self.dev) |d| try self.devAppend(d, state_hidden, token, want_logits, pick) else blk: {
             self.fuse(state_hidden.?, token, st.streams);
             predict_trace.draft_open = st.ptrace;
             predict_trace.draft_x_fresh = false;
@@ -500,18 +504,28 @@ pub const Mtp = struct {
         return logits;
     }
 
-    /// One chained draft: the previous draft's streams stay in d.streams. want_row: the
-    /// logits row comes down (for the confidence); otherwise k_argmax picks on the device
-    /// and only the 4-byte id comes down.
-    pub const ChainDraft = struct { id: u32, index: usize, logits: ?[]const f32 = null };
-    pub fn draftChain(self: *Mtp, token: u32, pos: usize, want_row: bool) !ChainDraft {
-        const lg = try self.appendChain(token, pos, true, !want_row);
+    /// One chained draft: the previous draft's streams stay in d.streams. pick .row: the
+    /// logits row comes down; .id: k_argmax picks on the device and only the 4-byte id comes
+    /// down; .prob: the id and its softmax probability (8 bytes), the drafter's confidence.
+    pub const ChainDraft = struct { id: u32, index: usize, logits: ?[]const f32 = null, prob: f32 = 0 };
+    pub fn draftChain(self: *Mtp, token: u32, pos: usize, pick: Pick) !ChainDraft {
+        return self.picked(try self.appendChain(token, pos, true, pick), pick);
+    }
+
+    /// draftLogits on the device step with the pick there (.prob: id and probability down,
+    /// no row; st.logits stays stale). Needs the device (dev).
+    pub fn draftTop(self: *Mtp, state_hidden: []const f32, token: u32, pos: usize) !ChainDraft {
+        if (self.dev == null) return error.NoDevice;
+        return self.picked(try self.appendAt(state_hidden, token, pos, true, .prob), .prob);
+    }
+
+    fn picked(self: *const Mtp, lg: ?[]const f32, pick: Pick) ChainDraft {
         if (lg) |row| {
             const j = @as(usize, sampler.argmax(row));
             return .{ .id = if (self.vocab) |v| v[j] else @as(u32, @intCast(j)), .index = j, .logits = row };
         }
         const i = self.last_id;
-        return .{ .id = if (self.vocab) |v| v[i] else i, .index = i };
+        return .{ .id = if (self.vocab) |v| v[i] else i, .index = i, .prob = if (pick == .prob) self.last_prob else 0 };
     }
 
     /// The low-rank head of rank r over the head's lm_head rows (after setVocab).
@@ -547,7 +561,7 @@ pub const Mtp = struct {
 
     /// append on the head's device step: the norms here, the fusion and the layer there.
     /// state_hidden null: the chain path, the streams already in d.streams.
-    fn devAppend(self: *Mtp, d: *engine.devstep.Dev, state_hidden: ?[]const f32, token: u32, want_logits: bool, argmax_only: bool) !?[]const f32 {
+    fn devAppend(self: *Mtp, d: *engine.devstep.Dev, state_hidden: ?[]const f32, token: u32, want_logits: bool, pick: Pick) !?[]const f32 {
         const c = &self.decoder.cfg;
         const st = &self.state;
         const now = engine.Gpu.now;
@@ -577,13 +591,20 @@ pub const Mtp = struct {
         }
         if (d.ad) |a| if (!a.stale and a.pos != st.pos) try a.sync(st); // after a truncation
         p.host_ns += now() - w0;
-        const r = if (argmax_only) blk: {
+        const r = if (pick != .row) blk: {
             d.greedy_step = true;
-            defer d.greedy_step = false;
+            d.greedy_prob = pick == .prob;
+            defer {
+                d.greedy_step = false;
+                d.greedy_prob = false;
+            }
             break :blk try d.stepFused(&self.decoder, st, token, true, null, fin);
         } else try d.stepFused(&self.decoder, st, token, want_logits, null, fin);
         if (d.chain_hid) self.hidden_stale = true; // the streams stayed in VRAM
-        if (argmax_only) self.last_id = d.step_id;
+        if (pick != .row) {
+            self.last_id = d.step_id;
+            self.last_prob = d.step_prob;
+        }
         return r;
     }
 
@@ -1046,7 +1067,7 @@ test "chained MTP drafts on the GPU match the host chain, draft by draft" {
     try testing.expectEqual(heads[0].state.pos, heads[1].state.pos);
 
     const Chain = struct {
-        fn run(hs: []Mtp, first: []const f32, pending: u32, depth: usize, want_row: bool) !void {
+        fn run(hs: []Mtp, first: []const f32, pending: u32, depth: usize, pick: Mtp.Pick) !void {
             const p0 = hs[0].state.pos;
             try testing.expectEqual(p0, hs[1].state.pos);
             var tok: u32 = pending;
@@ -1061,8 +1082,9 @@ test "chained MTP drafts on the GPU match the host chain, draft by draft" {
                 } else {
                     const h = try hs[0].hidden();
                     const la = try hs[0].draftLogits(h, tok, pos);
-                    const rb = try hs[1].draftChain(tok, pos, want_row);
-                    if (want_row) try testing.expectEqualSlices(f32, la, rb.logits.?);
+                    const rb = try hs[1].draftChain(tok, pos, pick);
+                    if (pick == .row) try testing.expectEqualSlices(f32, la, rb.logits.?);
+                    if (pick == .prob) try testing.expectApproxEqAbs(@import("spec.zig").topProb(la, sampler.argmax(la)), rb.prob, 1e-5);
                     try testing.expectEqual(sampler.argmax(la), rb.id);
                     tok = rb.id;
                 }
@@ -1075,15 +1097,16 @@ test "chained MTP drafts on the GPU match the host chain, draft by draft" {
             try testing.expectEqual(hs[0].state.pos, hs[1].state.pos);
         }
     };
-    try Chain.run(&heads, hid[prompt.len - 1], 11, 8, true);
+    try Chain.run(&heads, hid[prompt.len - 1], 11, 8, .row);
     // a round where the verifier accepted a few rows, fed into both heads
     const acc = [_]u32{ 44, 55, 66 };
     const hb = try a.alloc(f32, acc.len * w);
     for (0..acc.len) |i| @memcpy(hb[i * w ..][0..w], hid[i]);
     for (&heads) |*h| try h.feedBatch(hb, &acc);
     try testing.expectEqual(heads[0].state.pos, heads[1].state.pos);
-    try Chain.run(&heads, hid[2], 77, 6, true);
-    try Chain.run(&heads, hid[1], 99, 5, false); // the id-only (k_argmax) chain
+    try Chain.run(&heads, hid[2], 77, 6, .row);
+    try Chain.run(&heads, hid[1], 99, 5, .id); // the id-only (k_argmax) chain
+    try Chain.run(&heads, hid[3], 33, 5, .prob); // id and probability (k_argmax_p)
 
     // trips: the host chain brings back streams and logits; the chained one only logits
     const p0 = heads[0].state.pos;
@@ -1103,7 +1126,7 @@ test "chained MTP drafts on the GPU match the host chain, draft by draft" {
         if (n == 0) {
             const lg = try heads[1].draftLogits(hid[0], tok, p0);
             tok = sampler.argmax(lg);
-        } else tok = (try heads[1].draftChain(tok, p0 + n, true)).id;
+        } else tok = (try heads[1].draftChain(tok, p0 + n, .row)).id;
     }
     const trips_chain = gpu.trips - t1;
     try heads[1].truncate(p0 + 1);

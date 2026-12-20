@@ -152,10 +152,13 @@ pub const Dev = struct {
     dfr: ?*Defer = null, // expert deferral (defer.zig), ZINC_DEFER
     greedy_rounds: bool = false, // rounds bring back each row's argmax, not the rows (session)
     k_argmax: ?[2]hal.Func = null,
+    k_argmax_p: ?[2]hal.Func = null,
     greedy_step: bool = false, // stepFused argmaxes on the device, id only down (stepArgmax)
+    greedy_prob: bool = false, // with greedy_step: k_argmax_p, the id and its probability down
     step_id: u32 = 0, // that id
-    am_part: Ptr = 0, // k_argmax stage one for one row: [argmax_split][2]
-    am_ids: Ptr = 0, // k_argmax's id for one row (as f32 bits)
+    step_prob: f32 = 0, // its softmax probability (greedy_prob)
+    am_part: Ptr = 0, // k_argmax(_p) stage one for one row: [argmax_split][3]
+    am_ids: Ptr = 0, // k_argmax's id for one row (as f32 bits); k_argmax_p's id and probability
     k_mix_qn: ?hal.Func = null, // prefill_dev.pre's k_mix_qn (CUDA only), looked up on use
     k_inj_rms_q: ?hal.Func = null, // prefill_dev fused inject + group_rms_q (CUDA only)
     k_moe_inj_n: ?hal.Func = null, // prefill_dev fused add_sig + inject (CUDA only)
@@ -255,6 +258,7 @@ pub const Dev = struct {
         d.dfr = null;
         d.greedy_rounds = false;
         d.k_argmax = null;
+        d.k_argmax_p = null;
         d.xr = null;
         d.xr_off = false;
         // everything deinit reads, empty until made (deinit also destroys d)
@@ -298,8 +302,8 @@ pub const Dev = struct {
         d.scale = off(d.xl, H + c.num_experts);
         d.shy = try A.f(d, H);
         d.logits = try A.f(d, c.vocab_size);
-        d.am_part = try A.f(d, 2 * @import("round_dev.zig").argmax_split); // k_argmax stage one, one row
-        d.am_ids = try A.f(d, 1); // its chosen id (f32 bits)
+        d.am_part = try A.f(d, 3 * @import("round_dev.zig").argmax_split); // k_argmax(_p) stage one, one row
+        d.am_ids = try A.f(d, 2); // its chosen id (f32 bits), and its probability (k_argmax_p)
         const q_dim = c.num_heads * c.head_dim;
         const kv_dim = c.num_kv_heads * c.head_dim;
         const idn = (c.idx_heads + 1) * c.idx_head_dim;
@@ -1566,11 +1570,18 @@ pub const Dev = struct {
         if (ga) |a| try a.send();
         const lg = st.logits[0..model.lm_head.rows]; // (an MTP head's draft vocabulary: fewer)
         if (d.greedy_step) {
-            // stepArgmax: k_argmax over the row on the device, the id only down
-            // (output is null on that path). st.logits stays stale.
-            try @import("round_dev.zig").argmax(d, lrow, model.lm_head.rows, 1, d.am_part, d.am_ids);
-            var id_bits: [1]f32 = undefined;
-            try gpu.get(&id_bits, d.am_ids);
+            // stepArgmax: k_argmax over the row on the device, the id only down (with
+            // greedy_prob its probability too; output is null on that path). st.logits stays stale.
+            const rd = @import("round_dev.zig");
+            var id_bits: [2]f32 = undefined;
+            if (d.greedy_prob) {
+                try rd.argmaxProb(d, lrow, model.lm_head.rows, 1, d.am_part, d.am_ids);
+                try gpu.get(&id_bits, d.am_ids);
+                d.step_prob = id_bits[1];
+            } else {
+                try rd.argmax(d, lrow, model.lm_head.rows, 1, d.am_part, d.am_ids);
+                try gpu.get(id_bits[0..1], d.am_ids);
+            }
             d.step_id = @as(u32, @bitCast(id_bits[0]));
             try d.streamsOut(st);
             if (ga) |a| try a.land(st, pos);
@@ -1757,12 +1768,14 @@ test "Dev defaults: undefined fields are zero or null, not garbage" {
     try t.expect(d.ple_state == null);
     try t.expect(d.k_ple == null);
     try t.expect(d.k_argmax == null);
+    try t.expect(d.k_argmax_p == null);
     try t.expect(d.kn == null);
     try t.expect(d.owned.items.len == 0);
     try t.expect(d.pinned[0].host_ptr == null);
     try t.expect(!d.gdn_on_dev);
     try t.expect(!d.want_streams);
     try t.expect(!d.greedy_step);
+    try t.expect(!d.greedy_prob);
 }
 
 test "plan and planned() agree on what is built (min_slots, 256 MB steps)" {

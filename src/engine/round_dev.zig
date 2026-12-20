@@ -270,6 +270,21 @@ pub fn argmax(d: *Dev, x: hal.DevPtr, V: usize, n: usize, part: hal.DevPtr, ids:
     try d.gpu.launch(d.k_argmax.?[1], .{ @intCast(n), 1, 1 }, .{ 32, 1, 1 }, 0, &p2);
 }
 
+/// argmax with the softmax's top probability (spec.zig topProb): out[r] = (row r's
+/// sampler.argmax as f32 bits, 1 / sum exp(x - max)); part is [n][argmax_split][3] scratch.
+pub fn argmaxProb(d: *Dev, x: hal.DevPtr, V: usize, n: usize, part: hal.DevPtr, out: hal.DevPtr) !void {
+    if (d.k_argmax_p == null) d.k_argmax_p = .{ try d.gpu.func("k_argmax_p"), try d.gpu.func("k_argmax_p_fin") };
+    var xp = x;
+    var Vu: u32 = @intCast(V);
+    var pp = part;
+    var p1 = [_]?*anyopaque{ &xp, &Vu, &pp };
+    try d.gpu.launch(d.k_argmax_p.?[0], .{ argmax_split, @intCast(n), 1 }, .{ 1024, 1, 1 }, 0, &p1);
+    var s: u32 = argmax_split;
+    var op = out;
+    var p2 = [_]?*anyopaque{ &pp, &s, &op };
+    try d.gpu.launch(d.k_argmax_p.?[1], .{ @intCast(n), 1, 1 }, .{ 32, 1, 1 }, 0, &p2);
+}
+
 /// The attention core on the CPU (no mirror): projections down, each token in turn, out up.
 fn cpuAttn(gpu: *@import("gpu.zig").Gpu, c: anytype, st: *State, a: *const attn.Attn, as: *attn.AttnState, li: usize, v: *Verify, p0: usize, n: usize, pw: usize, out: hal.DevPtr) !void {
     const q_dim = c.num_heads * c.head_dim;
