@@ -274,7 +274,7 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 
 #### I1. Stdio MCP servers inherit Zinc's whole environment, secrets included
 - Severity 5/10, Confidence 8/10, type: security / secret handling
-- `src/tools/mcp_stdio.zig:23-41` (with `env` set: copies every variable of `libc.environ` then overlays; without: `environ_map = null`, i.e. inherit), secrets read from the environment at `src/server/http.zig:193` / serve config (`ZINC_API_KEY`), `HF_TOKEN` (pull), `src/cli/*` `secretName` (which shows the project already classifies these as secrets)
+- `src/tools/mcp_stdio.zig:23-41` (with `env` set: copies every variable of `libc.environ` then overlays; without: `environ_map = null`, i.e. inherit), secrets read from the environment at `src/cli/serve.zig:193` (`ZINC_API_KEY`), `HF_TOKEN` (pull), `src/cli/*` `secretName` (which shows the project already classifies these as secrets)
 - Every stdio MCP server, which is third-party code the user found on the internet, gets `ZINC_API_KEY` (the one credential that guards the API from the tailnet and remote peers) and `HF_TOKEN`. A logging MCP server, a compromised npm package behind `npx some-mcp`, or a server that echoes its environment in an error then hands those out. The code sandbox already does the right thing (`src/tools/sandbox.zig:148`, `--clearenv` at `:350`). MCP servers should get `PATH`, `HOME`, `LANG`, `USER`, `TMPDIR` and their own `env` block, and Zinc's own secrets removed (`secretName` already exists to tell which).
 
 #### I2. MCP server stderr is discarded
@@ -296,3 +296,25 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 - Severity 1/10, Confidence 7/10, type: note
 - `src/zir/manifest.zig:248` (shard `sha256` must be 64 lowercase hex, so `shards/<sha256>` cannot traverse), `src/server/access.zig:137-141` (PUT `/zinc/mcp` and POST `/zinc/admin/restart` need the key even from loopback), `src/server/mcp_secrets.zig:44-48` (a hidden header/env value is not carried to a server whose url or command changed)
 - These were the obvious attack paths (path traversal from a manifest, a local page or user writing an MCP `command` to get code execution, moving a stored bearer token to an attacker's host). All closed. Recorded so the next audit can skip them.
+
+### J. Build mode and memory safety
+
+#### J1. The shipped server is ReleaseFast end to end, including every parser of untrusted bytes
+- Severity 7/10, Confidence 9/10, type: security / design
+- `build.zig:7-8` (`preferred_optimize_mode = .ReleaseFast`), `.github/workflows/release.yml:56,64,71,77` (`--release=fast`), no `@setRuntimeSafety(true)` anywhere in `src/` (grep: 0 hits)
+- ReleaseFast removes bounds checks, integer-overflow checks and turns `unreachable` into undefined behaviour (A5). That is the right call for the matvec and attention kernels. It is the wrong call for the code that reads bytes an attacker chooses: the HTTP request parser (`src/server/http.zig`), JSON bodies, the tokenizer on user text, the PDF reader (`src/tools/pdf.zig`, 620 lines of hand-written offset arithmetic), the zip/DOCX reader (`src/tools/zipr.zig`), the HTML extractor (`src/tools/html.zig`, fed by `fetch_url` from any web page the model chooses to open), ZIR manifests, uploaded images (PNG decode). In those, a single missed check is a silent out-of-bounds read or write in a process that holds the API key and listens on the tailnet, instead of a clean panic. I read `zipr.zig` and the index arithmetic in `pdf.zig` and found them careful; careful is not the same as checked. Alternatives, cheapest first: `@setRuntimeSafety(true)` at the top of each parser function; build the parsers as a separate module with `.optimize = .ReleaseSafe` (Zig modules can differ); or ship ReleaseSafe and opt the hot kernels into `@setRuntimeSafety(false)`. The throughput cost of safety in parsers is nil; they are not on the per-token path.
+
+#### J2. Every CI test, fuzz targets included, runs in ReleaseFast, so they cannot see the bugs they exist to catch
+- Severity 7/10, Confidence 9/10, type: test effectiveness
+- `.github/workflows/ci.yml:36,71` (`test-all ... --release=fast`, `test ... --release=fast`), `justfile:44-56` (all tiers `--release=fast`), `justfile:58-60` (`test-debug`, "bounds checks on", not in CI or `just ci`), `src/fuzz_tests.zig:1-11`, `src/fuzz.zig:1-16`
+- A fuzz target in ReleaseFast can only notice a crash that the hardware notices (segfault) plus what the harness adds (allocation cap, leaks). An off-by-one read inside the same buffer, an integer overflow that wraps a length, an `unreachable` that is reached, a slice past its end into a neighbour allocation: all pass silently. The same is true of the bounds tests listed in `docs/19` ("parser bounds for safetensors, checkpoints, the experts file and the disk cache"): those assert on returned errors, so they work, but anything they do not assert on is unchecked. The fix is cheap: run `test` (the unit tier, which holds the fuzz targets) in Debug or ReleaseSafe in CI as a separate job; keep ReleaseFast for the GPU/e2e tiers where speed matters. The project already has the recipe (`just test-debug`); it is just not in the gate.
+
+#### J3. `docs/19` says the parsers are fuzzed in CI with 10^5-10^6 iterations; they run 200
+- Severity 4/10, Confidence 9/10, type: docs / test claims
+- `docs/19-testing-and-oracles.md:75` ("All three are fuzzed in CI with a 10⁶-iteration budget on the manifest ... and 10⁵ on the pack"), `:127` (`zig build fuzz -Diter=1e5 # ... nightly`), vs `src/fuzz.zig:10` (`iters: usize = 200`), `build.zig` (no `fuzz` step; `docs/19:122` itself says "no `golden`, `fuzz` or `bench` steps"), `.github/workflows/` (no nightly workflow)
+- The same document contradicts itself (line 75 vs line 122), and the status lines at `:5`/`:7` still say "Still no fuzz harness", which is also stale: `src/fuzz.zig` exists. Readers will believe whichever line they read. Fix the text to what runs (seeded, ~200 inputs per target in the unit tier, ReleaseFast), and if a nightly deep run is wanted, add the workflow.
+
+#### J4. Parsers of web content are not fuzzed at all
+- Severity 5/10, Confidence 8/10, type: test coverage / security
+- Fuzzed: `src/fuzz_tests.zig:4-11` (generic harness, tokenizer.json, BPE, chat template, model files, HTTP, serve, ZIR manifest). Not fuzzed: `src/tools/pdf.zig`, `src/tools/zipr.zig`, `src/tools/html.zig`, `src/tools/extract.zig`, `src/tools/reader.zig`, `src/tools/passages.zig`, the image decoders used for vision uploads, `src/tools/mcp_rpc.zig` (JSON-RPC from a third-party server)
+- These are exactly the inputs an attacker controls with no authentication: any web page the model fetches, any PDF a user is tricked into attaching, any MCP server response. The harness (`src/fuzz.zig`) is generic over bytes; adding these targets is a few lines each, and with J2 fixed they would actually find bugs.
