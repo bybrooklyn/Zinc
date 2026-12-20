@@ -269,3 +269,30 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 - Severity 3/10, Confidence 6/10, type: error-handling policy
 - `grep -rn "catch {}" src --include=*.zig | wc -l` = 568 (most in tests and best-effort socket writes, which is fine)
 - Not all are best-effort. H1, H2, H7 and H8 above are the non-test ones that change state; `src/server/conv_turn.zig:634` (`progress.save`), `:693` (`store.rename`), `:785` (`saveParts`) and `src/server/conv_store.zig:256` (`writeIndex`) drop persistence errors, so a full disk silently loses conversation state while the UI says it was saved. Policy suggestion: `catch {}` only for writes to a socket that may be closed; everything else at least `catch |e| log.warn(...)`. A lint (grep in CI with an allowlist) would hold it.
+
+### I. Packages (ZIR) and MCP
+
+#### I1. Stdio MCP servers inherit Zinc's whole environment, secrets included
+- Severity 5/10, Confidence 8/10, type: security / secret handling
+- `src/tools/mcp_stdio.zig:23-41` (with `env` set: copies every variable of `libc.environ` then overlays; without: `environ_map = null`, i.e. inherit), secrets read from the environment at `src/server/http.zig:193` / serve config (`ZINC_API_KEY`), `HF_TOKEN` (pull), `src/cli/*` `secretName` (which shows the project already classifies these as secrets)
+- Every stdio MCP server, which is third-party code the user found on the internet, gets `ZINC_API_KEY` (the one credential that guards the API from the tailnet and remote peers) and `HF_TOKEN`. A logging MCP server, a compromised npm package behind `npx some-mcp`, or a server that echoes its environment in an error then hands those out. The code sandbox already does the right thing (`src/tools/sandbox.zig:148`, `--clearenv` at `:350`). MCP servers should get `PATH`, `HOME`, `LANG`, `USER`, `TMPDIR` and their own `env` block, and Zinc's own secrets removed (`secretName` already exists to tell which).
+
+#### I2. MCP server stderr is discarded
+- Severity 3/10, Confidence 9/10, type: debuggability
+- `src/tools/mcp_stdio.zig:40` (`.stderr = .ignore`)
+- The commonest MCP failure is the server dying at start (missing `npx`, wrong Python, missing token). With stderr ignored, Zinc can only report "server died"; the user cannot see why. Keep the last few KiB of stderr in a ring buffer and include it in the error the UI shows. (Ignoring is better than piping without reading, which would deadlock a chatty server, so the fix must read it.)
+
+#### I3. Signed manifests have no freshness, so an old signed package can be replayed
+- Severity 3/10, Confidence 7/10, type: supply-chain design
+- `src/zir/sign.zig:28-33` (signed message is context + SHA-256 of the manifest, nothing else), `src/zir/manifest.zig` (no version/expiry the verifier compares)
+- Anyone who controls the download host (or the HF repo) can serve any manifest the owner ever signed, including one later withdrawn for a bad quantisation or a vulnerable tokenizer config. The shard hashes make each package internally consistent, which is good; they do not stop a rollback. Cheap mitigation: put a monotonically increasing `release` number in the manifest and refuse to install a lower one than the installed package (TUF's "rollback" rule). Together with B11 (one key baked into the binary, no rotation), the update chain has no answer for "we signed something we should not have".
+
+#### I4. The private signing key's location is in the source
+- Severity 1/10, Confidence 9/10, type: opsec nit
+- `src/zir/sign.zig:22` ("private: ~/.ssh/zinc_zir_signing on the build machine")
+- Not a leak of the key, but it names the host role and path that an attacker would target, in a public repository. Also the comment above it (`:18-19`, "TODO(owner): put the release public key here ... Until then nothing verifies") is now false: the key is there. Delete both comment lines (B10 covers the same stale TODO).
+
+#### I5. Verified good: ZIR shard names, MCP write gating, secret redaction
+- Severity 1/10, Confidence 7/10, type: note
+- `src/zir/manifest.zig:248` (shard `sha256` must be 64 lowercase hex, so `shards/<sha256>` cannot traverse), `src/server/access.zig:137-141` (PUT `/zinc/mcp` and POST `/zinc/admin/restart` need the key even from loopback), `src/server/mcp_secrets.zig:44-48` (a hidden header/env value is not carried to a server whose url or command changed)
+- These were the obvious attack paths (path traversal from a manifest, a local page or user writing an MCP `command` to get code execution, moving a stored bearer token to an attacker's host). All closed. Recorded so the next audit can skip them.
