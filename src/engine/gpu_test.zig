@@ -890,9 +890,9 @@ test "gdnRun with ZINC_GDN_CONV2D on and off gives identical bits" {
     bufs[10] = try gpu.allocF32(n * vd);
     bufs[11] = try gpu.allocF32(n * cd);
     var gds = [_]std.meta.Child(@FieldType(devstep.Dev, "gdn")){.{ .s = bufs[0], .hist = bufs[1], .conv = bufs[2], .a_exp = bufs[3], .dt_bias = bufs[4], .norm = bufs[5] }};
-    const cnt = try gpu.allocF32(64); // the rows kernel's reader counts, zero between launches
+    const cnt = try gpu.allocF32(256); // the rows kernel's reader counts, zero between launches
     defer gpu.freeDev(cnt);
-    try gpu.put(cnt, &@as([64]f32, @splat(0)));
+    try gpu.put(cnt, &@as([256]f32, @splat(0)));
     var d: devstep.Dev = undefined;
     d.cnt = cnt;
     d.gpu = gpu;
@@ -954,9 +954,9 @@ test "gdnRun default does not pick the TF32 tc80 kernels (PR75 afd1918d)" {
     var gds = [_]std.meta.Child(@FieldType(devstep.Dev, "gdn")){
         .{ .s = bufs[0], .hist = bufs[1], .conv = bufs[2], .a_exp = bufs[3], .dt_bias = bufs[4], .norm = bufs[5] },
     };
-    const cnt = try gpu.allocF32(64); // the rows kernel's reader counts, zero between launches
+    const cnt = try gpu.allocF32(256); // the rows kernel's reader counts, zero between launches
     defer gpu.freeDev(cnt);
-    try gpu.put(cnt, &@as([64]f32, @splat(0)));
+    try gpu.put(cnt, &@as([256]f32, @splat(0)));
     var d: devstep.Dev = undefined;
     d.cnt = cnt;
     d.gpu = gpu;
@@ -1015,9 +1015,9 @@ test "gdnRun default (no ZINC_GDN_TC) matches the sequential FP32 recurrence (PR
     var gds = [_]std.meta.Child(@FieldType(devstep.Dev, "gdn")){
         .{ .s = bufs[0], .hist = bufs[1], .conv = bufs[2], .a_exp = bufs[3], .dt_bias = bufs[4], .norm = bufs[5] },
     };
-    const cnt = try gpu.allocF32(64); // the rows kernel's reader counts, zero between launches
+    const cnt = try gpu.allocF32(256); // the rows kernel's reader counts, zero between launches
     defer gpu.freeDev(cnt);
-    try gpu.put(cnt, &@as([64]f32, @splat(0)));
+    try gpu.put(cnt, &@as([256]f32, @splat(0)));
     var d: devstep.Dev = undefined;
     d.cnt = cnt;
     d.gpu = gpu;
@@ -1147,9 +1147,9 @@ test "gdnRun gives the same outputs and state chunkwise as with ZINC_GDN_SEQ" {
     bufs[10] = try gpu.allocF32(n * vd); // o
     bufs[11] = try gpu.allocF32(n * cd); // qkv
     var gds = [_]std.meta.Child(@FieldType(devstep.Dev, "gdn")){.{ .s = bufs[0], .hist = bufs[1], .conv = bufs[2], .a_exp = bufs[3], .dt_bias = bufs[4], .norm = bufs[5] }};
-    const cnt = try gpu.allocF32(64); // the rows kernel's reader counts, zero between launches
+    const cnt = try gpu.allocF32(256); // the rows kernel's reader counts, zero between launches
     defer gpu.freeDev(cnt);
-    try gpu.put(cnt, &@as([64]f32, @splat(0)));
+    try gpu.put(cnt, &@as([256]f32, @splat(0)));
     var d: devstep.Dev = undefined;
     d.cnt = cnt;
     d.gpu = gpu;
@@ -1344,7 +1344,7 @@ test "fused multi-row GDN matches sequential 1-row launches: outputs, final stat
             @memcpy(dst[cd + vd ..][0..nv], av[t * nv ..][0..nv]);
             @memcpy(dst[cd + vd + nv ..][0..nv], bv[t * nv ..][0..nv]);
         }
-        const zeros = try a.alloc(f32, nk);
+        const zeros = try a.alloc(f32, nk + nv);
         @memset(zeros, 0);
         var bufs: [14]hal.DevPtr = @splat(0);
         defer for (bufs) |p| if (p != 0) gpu.freeDev(p);
@@ -1412,7 +1412,7 @@ test "fused multi-row GDN matches sequential 1-row launches: outputs, final stat
             var nn: u32 = @intCast(n);
             var inplace: u64 = std.math.maxInt(u64);
             var params = [_]?*anyopaque{ &s, &rawp, &conv, &hist, &cntp, &zp, &ap, &bp, &ae, &dt, &nwp, &oo, &snap, &Ku, &rep, &nn, &eps, &gsl, &qs, &inplace };
-            try gpu.launch(frows, .{ @intCast(nv), 1, 1 }, .{ 512, 1, 1 }, 0, &params);
+            try gpu.launch(frows, .{ @intCast(4 * nv), 1, 1 }, .{ 128, 1, 1 }, 0, &params);
         }
         const o_fused = try a.alloc(f32, n * vd);
         const s_fused = try a.alloc(f32, state_len);
@@ -1451,7 +1451,7 @@ test "fused multi-row GDN matches sequential 1-row launches: outputs, final stat
             var nn: u32 = @intCast(n);
             var tree0: u64 = 0;
             var params = [_]?*anyopaque{ &s, &rawp, &conv, &hist, &cntp, &zp, &ap, &bp, &ae, &dt, &nwp, &oo, &snap0, &Ku, &rep, &nn, &eps, &gsl, &qs, &tree0 };
-            try gpu.launch(frows, .{ @intCast(nv), 1, 1 }, .{ 512, 1, 1 }, 0, &params);
+            try gpu.launch(frows, .{ @intCast(4 * nv), 1, 1 }, .{ 128, 1, 1 }, 0, &params);
         }
         const o_ro = try a.alloc(f32, n * vd);
         const s_ro = try a.alloc(f32, state_len);
@@ -1512,7 +1512,7 @@ test "fused multi-row GDN matches sequential 1-row launches: outputs, final stat
             var nn: u32 = @intCast(n);
             var inplace: u64 = std.math.maxInt(u64);
             var params = [_]?*anyopaque{ &s, &rawp, &conv, &hist, &cntp, &zp, &ap, &bp, &ae, &dt, &nwp, &oo, &snap0, &Ku, &rep, &nn, &eps, &gsl, &qs, &inplace };
-            try gpu.launch(frows, .{ @intCast(nv), 1, 1 }, .{ 512, 1, 1 }, 0, &params);
+            try gpu.launch(frows, .{ @intCast(4 * nv), 1, 1 }, .{ 128, 1, 1 }, 0, &params);
         }
         try gpu.get(dummy[0..1], do_);
         const new_us = @as(f64, @floatFromInt(Gpu.now() - t0)) / 1e3 / 1000;
@@ -1566,7 +1566,7 @@ test "fused multi-row GDN: more blocks than the GPU holds at once still read the
         @memcpy(dst[cd + vd ..][0..nv], av[t * nv ..][0..nv]);
         @memcpy(dst[cd + vd + nv ..][0..nv], bv[t * nv ..][0..nv]);
     }
-    const zeros = try a.alloc(f32, nk);
+    const zeros = try a.alloc(f32, nk + nv);
     @memset(zeros, 0);
     const up = struct {
         fn f(g: *Gpu, v: []const f32) !hal.DevPtr {
@@ -1651,7 +1651,7 @@ test "fused multi-row GDN: more blocks than the GPU holds at once still read the
         var nn: u32 = n;
         var inplace: u64 = std.math.maxInt(u64);
         var params = [_]?*anyopaque{ &s, &rawp, &conv, &hist, &cntp, &zp, &ap, &bp, &ae, &dt, &nwp, &oo, &snap0, &Ku, &rep, &nn, &eps, &gsl, &qs, &inplace };
-        try gpu.launch(frows, .{ nv, 1, 1 }, .{ 512, 1, 1 }, 44 * 1024, &params); // unused dynamic smem: fewer resident blocks, a key head's blocks span waves
+        try gpu.launch(frows, .{ 4 * nv, 1, 1 }, .{ 128, 1, 1 }, 44 * 1024, &params); // unused dynamic smem: fewer resident blocks, a key head's blocks span waves
         try gpu.get(o_got, do_);
         try gpu.get(s_got, ds);
         try gpu.get(h_got, dh);
@@ -2140,8 +2140,8 @@ const GdnRig = struct {
         g.d = undefined;
         g.d.gpu = gpu;
         g.d.k = try devstep.Dev.kernels(gpu);
-        g.d.cnt = try gpu.allocF32(64);
-        try gpu.put(g.d.cnt, &@as([64]f32, @splat(0)));
+        g.d.cnt = try gpu.allocF32(256);
+        try gpu.put(g.d.cnt, &@as([256]f32, @splat(0)));
         g.d.raw = p[6];
         g.d.z = devstep.Dev.off(p[6], cd);
         g.d.ga = devstep.Dev.off(p[6], cd + vd);

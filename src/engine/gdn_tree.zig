@@ -73,7 +73,7 @@ pub fn run(d: *Dev, c: anytype, li: usize, n: usize, tree: u64, raw: Ptr, zp: Pt
         var qs: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(dk)));
         var tw = tree;
         var pr = [_]?*anyopaque{ &s, &rawp, &conv, &hist, &cntp, &zz, &aa, &bb, &aexp, &dtb, &nw, &oo, &snap, &Ku, &repu, &nn, &eps, &gsl, &qs, &tw };
-        return d.gpu.launch(d.krows.?, .{ @intCast(nv), 1, 1 }, .{ 512, 1, 1 }, 0, &pr);
+        return d.gpu.launch(d.krows.?, .{ @intCast(4 * nv), 1, 1 }, .{ 128, 1, 1 }, 0, &pr);
     }
     if (d.kn == null) d.kn = .{ try d.gpu.func("k_gdn_conv_n"), try d.gpu.func("k_l2norm_n"), try d.gpu.func("k_gdn_head_n") };
     if (d.kt == null) d.kt = .{ try d.gpu.func("k_gdn_conv_t"), try d.gpu.func("k_gdn_head_t"), try d.gpu.func("k_gdn_head_t128") };

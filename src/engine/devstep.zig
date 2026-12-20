@@ -383,7 +383,7 @@ pub const Dev = struct {
         }
         d.dfr = try Defer.fromEnv(gpa);
         d.k = try kernels(gpu);
-        d.cnt = try A.up(d, &@as([64]f32, @splat(0))); // zero bits: zero counts (64 key heads at most)
+        d.cnt = try A.up(d, &@as([256]f32, @splat(0))); // zero bits: zero counts (key heads, then v heads, at most 256 together)
         if (!hal.metal and c.hidden_size >= 64) try gpu.ensureHcumCnt(c.hidden_size / 64);
         if (model.qch) |*q| {
             const qd = try gpa.create(@import("qch_dev.zig").Dev);
@@ -811,7 +811,7 @@ pub const Dev = struct {
             var qs: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(dk)));
             var inplace: u64 = std.math.maxInt(u64);
             var pr = [_]?*anyopaque{ &s, &rawp, &conv, &hist, &cntp, &zz, &aa, &bb, &aexp, &dtb, &nw, &oo, &snap, &Ku, &repu, &nn, &eps, &gsl, &qs, &inplace };
-            try d.gpu.launch(d.krows.?, .{ @intCast(nv), 1, 1 }, .{ 512, 1, 1 }, 0, &pr);
+            try d.gpu.launch(d.krows.?, .{ @intCast(4 * nv), 1, 1 }, .{ 128, 1, 1 }, 0, &pr);
             if (!d.gdn_on_dev) {
                 try d.gpu.get(gs.s, gd.s);
                 try d.gpu.get(gs.hist, gd.hist);
