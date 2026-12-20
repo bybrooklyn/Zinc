@@ -334,7 +334,7 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 #### K3. Spin-only mutexes shared between the scheduler and connection threads
 - Severity 3/10, Confidence 6/10, type: concurrency design
 - `src/server/scheduler.zig:57` (`lock: std.atomic.Mutex`), acquired by spinning at `:274`, `:281`, `:288`, `:296` (`while (!s.lock.tryLock()) std.atomic.spinLoopHint();`), and `:331`
-- A pure spinlock is fine if every holder is short and never preempted. Here the holders run on general threads on a machine whose CPU cores are fully committed to expert matmuls (the pool spins too, `src/cpu/pool.zig`). If the holder is descheduled, every other thread that wants the lock burns its whole timeslice spinning, stealing cycles from the expert pool that decides tok/s. `std.Io.Mutex` (futex-backed) costs the same uncontended and sleeps when contended. If the spin is deliberate (avoid a syscall on the decode path), say so in a comment and bound it (spin N, then yield).
+- A pure spinlock is fine if every holder is short and never preempted. Here the holders run on general threads on a machine whose CPU cores are fully committed to expert matmuls (the pool spins too, `src/engine/pool.zig`). If the holder is descheduled, every other thread that wants the lock burns its whole timeslice spinning, stealing cycles from the expert pool that decides tok/s. `std.Io.Mutex` (futex-backed) costs the same uncontended and sleeps when contended. If the spin is deliberate (avoid a syscall on the decode path), say so in a comment and bound it (spin N, then yield).
 
 #### K4. `Rows.assign` freezes a shared tail page based on a non-atomic refcount check
 - Severity 3/10, Confidence 5/10, type: concurrency (latent)
@@ -345,3 +345,37 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 - Severity 3/10, Confidence 6/10, type: memory safety in ReleaseFast
 - `src/kv/pages.zig:175` (`std.debug.assert(r.pages.capacity >= n)`) then `:181` (`appendAssumeCapacity`); 34 `AssumeCapacity` calls and 135 `std.debug.assert` in non-test code
 - In ReleaseFast both the assert and the capacity check inside `appendAssumeCapacity` are compiled out. If any caller ever passes a `src` with more pages than `r` reserved (a longer prefix entry after a context-size change, say), this writes past the page array: heap corruption in KV bookkeeping, not a crash. See J1/J2: in the shipped build these asserts are documentation. Where an assert protects memory, make it a real check that returns an error.
+
+### L. Comments and code documentation
+
+Overall: comment density is reasonable (16,134 comment lines to ~191,000 non-blank code lines, ~8%), 2,584 of 4,170 `pub fn` (62%) carry a `///` doc comment, and most comments explain *why* rather than *what*, which is the right instinct. The problems are about what the comments point at, and how they age.
+
+#### L1. 51 comments cite "item N" from a list that is not in the repository
+- Severity 3/10, Confidence 8/10, type: comment quality
+- e.g. `src/server/friendly_err.zig:5` ("never mention zn chat (item 6)"), `src/server/slots.zig:113` ("item 2's release"), `src/server/scheduler.zig:358,1105,1154` ("item 6"); `grep -rnE "//.*\bitem [0-9]+" src` = 51; no "item 6" in `docs/` or any Markdown file means the same thing (`docs/09` has "open item 1/3/4", unrelated)
+- A reader cannot follow these. They were presumably a task list in a chat or a PR. Replace each with the rule it stands for (the scheduler ones already explain the rule in the next sentence; just drop the tag), or check the list into `docs/` and cite it by path.
+
+#### L2. Comments named after audit/fix codes describe history, not behaviour
+- Severity 2/10, Confidence 8/10, type: comment quality
+- `src/server/http.zig:2933-2937` ("B9: ... was served as one before B9 (many tests send requests so): that stays as it was"), `src/engine/xcache.zig:585` ("since D3"; D3 is also a decision id in `docs/01`, so the code is ambiguous), and 219 non-test comments that use "was"/"used to"
+- A comment that says what the code did before a fix is a commit message in the wrong place. "B9" collides with this audit's own numbering and with `docs/01` decision codes. State the current contract ("a body without Content-Length is accepted if it arrived in the same read; kept for compatibility with clients that do X") and move the history to git.
+
+#### L3. Owner rulings dated in comments
+- Severity 1/10, Confidence 7/10, type: comment quality / process
+- `src/server/access.zig:3`, `:154` ("owner, 2026-12-11"), `:173` ("owner 12-11: ...")
+- Good: it says a security decision was deliberate. Less good: "owner 12-11" is not a link to anything, and an access-control policy is exactly the thing that should be in a decisions doc (`docs/01`) with its reasoning, then cited from the code. `docs/01` has decision records (D1-D21); this one is not among them.
+
+#### L4. Comments that are now false (index of the ones found elsewhere in this audit)
+- Severity 3/10, Confidence 9/10, type: comment correctness
+- `src/cpu/kern.zig:1-4` (says run-time dispatch; it is compile-time, A1); `src/cpu/kern.zig:177` (says the asm table is not the default; it is, A2); `src/zir/sign.zig:18-19` and `src/cli/zir_pull.zig:10-16` (TODO says no key yet; there is one, B10/I4); `src/engine/devstep.zig` header wait count vs docs (E-section notes); `src/tok/sampler.zig:5` (`temperature: f32 = 0.0, // ... callers that want chat use modelDefaults/effective` is fine, but the default being greedy contradicts the `modelDefaults` doc's "Never temperature 0", which is easy to trip on when constructing `SampleParams{}` directly)
+- Wrong comments are worse than none: kern.zig's would send a maintainer looking for a dispatch that does not exist. Consider a rule: a comment that names a number, a count or a mode gets checked in review like code.
+
+#### L5. Places that need a comment and have none
+- Severity 2/10, Confidence 6/10, type: missing comments
+- `src/server/scheduler.zig:57,70` (why `std.atomic.Mutex` spinlocks rather than `std.Io.Mutex`, K3); `src/kv/pages.zig:186-190` (which thread may call `assign`, and why `rc == 2` is the condition, K4); `src/engine/qch.zig:38` ("a wide head's scratch is mandatory" explains the allocation, not why OOM is impossible, A5); `src/tools/mcp_stdio.zig:23-34` (says the server needs PATH/HOME, not why it gets everything else, I1)
+- These are the spots where the code makes a non-obvious safety or concurrency bet. That is where comments earn their keep.
+
+#### K6. Waiting for a model seat is a 20 ms poll with no queue: no FIFO, added latency
+- Severity 3/10, Confidence 7/10, type: fairness / latency
+- `src/server/http.zig:3053-3063` (`while (!seat() / !model_lock.tryLock()) { ...; sleep(20 ms) }`)
+- Requests that find all seats taken poll every 20 ms; whoever polls first after a seat frees wins. A request that has waited 30 s and one that arrived 1 ms ago have equal odds, so under sustained load a request can wait until its deadline while newer ones are served (and the client sees a timeout, not a queue position). Each waiter also adds up to 20 ms to its own first token. A ticket counter (take a number on arrival, serve in order) or a condition variable signalled from `unseat` fixes both.
