@@ -188,3 +188,37 @@ Status: IN PROGRESS. Findings are appended as each area is read.
 - `.github/workflows/ci.yml` (`zig build check -Dcpu=x86_64_v4+avx512vnni+gfni` compiles; `test-all -Dcpu=x86_64_v3` runs)
 - The `-avx512` release binary runs the `x86`/Zen 5 asm tables (A2), which only the developer's machine tests. GitHub's `ubuntu-latest` runners are often AVX-512 capable (Azure Ice Lake / Sapphire Rapids, and AMD Genoa); a job that checks `/proc/cpuinfo` and runs `kern_test`/`zen5_test` with the v4 target when the flags are present would cover them most of the time and skip cleanly otherwise. Note GFNI+VBMI asm is Zen 4/5 and Ice Lake+, so it would run on most of those hosts.
 
+### F. Chat UI (ui/)
+
+#### F1. The UI shows llama.cpp's logo as Zinc's app logo, outside that logo's licence
+- Severity 6/10, Confidence 8/10, type: licensing / trademark
+- `ui/apps/chat/src/lib/llama-ui/components/app/misc/Logo.svelte:2` (imports `@ggml-org/llama-brand/logo/svg/icon/icon-light.svg`), used as the sidebar's home/toggle icon in `ui/apps/chat/src/lib/components/app/navigation/SidebarNavigation/SidebarNavigation.svelte:393-396`; `ui/apps/chat/package.json` (`@ggml-org/llama-brand` 0.1.0); `ui/apps/chat/src/lib/llama-ui/assets/fonts/LlamaSans.woff2`, `LlamaMono.woff2`
+- I fetched `@ggml-org/llama-brand@0.1.0` from npm. Its logo assets are CC BY-NC 4.0; `BRAND-USAGE.md` adds a permission only "for the purpose of identifying or referring to Llama.app and Llama.cpp", and excludes "any use that implies sponsorship, endorsement, or affiliation". Using the llama mark as the logo of a different product does both. The fonts carry the same mark as glyphs (U+E000-E002) under the logo licence. Zinc has its own mark (`assets/logo/zinc-z.svg`). The project's README licence section lists Wuffs but not this NonCommercial asset; the binary embeds the UI, so every release redistributes it. Swap in `zinc-z.svg`, and either drop the Llama fonts or confirm their icon glyphs are never rendered.
+
+#### F2. Rendering hardening is good; one gap is the CSP (see D5)
+- Severity 1/10, Confidence 7/10, type: note
+- `ui/apps/chat/src/lib/utils/safe-url.ts`, `.../plugins/rehype/resolve-attachment-images.ts:7-19`, `.../plugins/remark/literal-html.ts`, `ui/apps/chat/src/lib/utils/sanitize-svg.ts`
+- Raw HTML from the model stays literal text, links are scheme-filtered, remote images become click-through links (blocking the image-URL exfiltration trick), SVG goes through DOMPurify. I found no XSS path. Recorded so the next audit does not redo it.
+
+### G. Performance and quality claims
+
+#### G1. README headline numbers are not backed by the project's own evidence page
+- Severity 7/10, Confidence 8/10, type: performance claims / docs
+- `README.md` ("It runs at 84-88 tokens a second", table: prefill 8K "~2,600 tok/s", first token "0.2 s"), `docs/benchmarks.md` (rule: "Rows move to measured only when a run record backs them"; Decode measured 48.6-54.1 tok/s at 615ca4d6, web UI 25-48; Prefill 8K measured 242-254, "~3,100 modelled, from parts; do not quote"; no first-token row), `docs/07-runtime-throughput.md:5` and `docs/09-open-questions.md` "Known unknowns" (84-88, night of 2026-12-08/09, no commit)
+- On the same machine the evidence page says ~50 tok/s decode and ~250 tok/s prefill, with provenance. The README says 84-88 and 2,600, with none. One of them is wrong. The README is the page people quote. Rule of thumb that the project already wrote for itself: a number in the README must be a `measured` row in `docs/benchmarks.md` with a commit. Either add those rows with their run records or change the README to the measured figures.
+
+#### G2. No task-quality evaluation has been run on the real model
+- Severity 6/10, Confidence 9/10, type: quality / process
+- `docs/benchmarks.md` "Task quality (`zn eval`)": "Not run on the real model at all yet" (coding, tool calls, long-context recall, math all TBD)
+- The only real-model quality numbers are KL against BF16 (which fails the gate, B1) and one MTP acceptance run. Nothing says the quantised model still solves tasks, follows tool formats, or recalls at long context. `zn eval` exists and the README describes it in detail. Run it once and publish it before adding features; KL is a proxy that can hide task cliffs (especially for tool-call formatting, where the gate's own tools set scored KL 1.10).
+
+#### G3. The macOS binary is offered by the installer but has never run on a Mac
+- Severity 5/10, Confidence 9/10, type: release / portability
+- `docs/benchmarks.md` "Apple Silicon (M4, Metal, NEON): TBD. Cross-compiled only; never run on a Mac (`docs/32`)"; `install.sh:76`, `.github/workflows/release.yml` (macOS job builds; `install-test` on `macos-latest` only checks `--version` and `doctor` with `ZINC_SKIP_SETUP=1`)
+- The Metal backend and the NEON kernels ship untested on hardware. The installer and README present macOS as supported. Either label it experimental in both, or run at least the unit tier on a `macos-14` (Apple Silicon) runner; GitHub provides them.
+
+#### G4. "1M context by default" is not something the reference machine can hold, and was never run
+- Severity 5/10, Confidence 8/10, type: claims / design
+- `README.md` ("The context window is 1M tokens by default."), `docs/01-decisions.md` D8 (BF16 KV, 20 KiB a token), `docs/09-open-questions.md` item 4 ("1M context has not been attempted"), `docs/benchmarks.md` (32K/128K/1M all TBD), `src/engine/kv_room.zig:75-110` (NVFP4 only past 131072 tokens and only when BF16 would not fit; otherwise refuse)
+- At 20 KiB a token, 1M tokens is ~20 GB of KV on a 30 GB box that already holds ~13 GB of experts. In practice requests are refused well before 1M. "Default" here means "the number we put in the config", not "what you get". Say "up to 1M where memory allows; tested to N" and add the long-context rows before quoting the figure.
+
