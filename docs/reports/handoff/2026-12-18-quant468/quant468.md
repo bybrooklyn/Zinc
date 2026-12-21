@@ -5,7 +5,7 @@ Run one stage at a time: `./quant468.sh errors|base|xsens|alloc|gptq|kl|all`. Ea
 Logs: `reports/kl-base/quant468-<stage>.log` (start/end time, trunk setting, exact command). Big files: `/mnt/AI_Drive/Models/ZInC/experts468/`.
 Trunk: the default is the 8-bit trunk (`TRUNK_Q6=0`); `TRUNK_Q6=1` sets `ZINC_TRUNK_Q6=1` for the 6-bit trunk. Each log records the setting.
 
-Variables: `CALIB_TEXTS` (default: `/mnt/AI_Drive/Models/ZInC/calib-web/mix/*.txt`, and the script exits if none exist; KL texts are refused), `TOKENS` (16384), `BALANCE` (empty), `BUDGETS` ("16 18 20"), `PLAN_BUDGET` (18) or `PLAN`, `BASE_KIND` (q6,q6), `XSENS_LAYERS`, `REF`, `SENSREF`.
+Variables: `CALIB_TEXTS` (one path per line; default: `/mnt/AI_Drive/Models/ZInC/calib-web/mix/*.txt`, and the script exits if none exist; KL texts are refused), `TOKENS` (16384), `BALANCE` (empty), `BUDGETS` ("16 18 20"), `PLAN_BUDGET` (18) or `PLAN`, `BASE_KIND` (q6,q6), `XSENS_LAYERS`, `REF`, `SENSREF`.
 
 | Stage | What | Output | Time (est.) | Disk (est.) |
 |---|---|---|---|---|

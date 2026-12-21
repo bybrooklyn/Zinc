@@ -31,14 +31,15 @@ THREADS=${THREADS:-$(nproc)}
 # Calibration texts: the public mix (calib-web/mix, tools/calib/mix_fetch.py + mix_build.py) only. No fallback.
 # Never the KL reference sources (~/.zinc/evals/kl, kl-texts-tools) and never sens_text.txt.
 if [ -z "${CALIB_TEXTS:-}" ]; then
-  CALIB_TEXTS=$(ls /mnt/AI_Drive/Models/ZInC/calib-web/mix/*.txt 2>/dev/null | tr "\n" " ")
+  CALIB_TEXTS=$(ls /mnt/AI_Drive/Models/ZInC/calib-web/mix/*.txt 2>/dev/null)
   [ -n "$CALIB_TEXTS" ] || { echo "no public calibration mix in /mnt/AI_Drive/Models/ZInC/calib-web/mix" >&2; exit 1; }
 fi
 TEXT_ARGS=()
-for t in $CALIB_TEXTS; do
+while IFS= read -r t; do # CALIB_TEXTS: one path per line (names may hold spaces)
+  [ -n "$t" ] || continue
   case $t in */evals/kl/*|*/kl-texts-tools/*|*sens_text.txt) echo "refusing KL text as calibration: $t" >&2; exit 2;; esac
   TEXT_ARGS+=(--text "$t")
-done
+done <<< "$CALIB_TEXTS"
 
 mkdir -p "$X"
 cd "$R" || exit 1
