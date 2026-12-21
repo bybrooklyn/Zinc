@@ -423,7 +423,7 @@ pub const Model = struct {
         for (self.layers, st.layers, 0..) |*layer, *ls, li| {
             var t = now();
             var phase_start = st.decodeNow();
-            if (layer.ple) |*p| ple.step(c, st, p, &ls.ple.?, token);
+            if (layer.ple) |*p| try ple.step(c, st, p, &ls.ple.?, token);
             var u = now();
             sp.ple += u - t;
             st.timeDecode(.ple, phase_start);

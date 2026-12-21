@@ -1338,7 +1338,7 @@ pub const Dev = struct {
                 const done = if (ple_gpu) try d.pleStep(c, st, p, &ls.ple.?, token, li) else false;
                 if (!done) {
                     try gpu.get(st.streams, d.streams);
-                    ple.step(c, st, p, &ls.ple.?, token);
+                    try ple.step(c, st, p, &ls.ple.?, token);
                     try gpu.put(d.streams, st.streams);
                 }
                 st.step_prof.ple += Gpu.now() - t0;
