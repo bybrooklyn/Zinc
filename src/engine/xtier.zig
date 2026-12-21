@@ -91,7 +91,7 @@ pub const Tiers = struct {
 
     fn capped(t: *Tiers) void {
         if (t.map_capped) return;
-        t.map_capped = true;
+        @atomicStore(bool, &t.map_capped, true, .monotonic); // json() reads it unlocked
         var nh: usize = 0;
         for (t.hot) |h| nh += @intFromBool(h);
         const lim = if (t.map_max > 0) t.map_max else sysMaxMaps();
@@ -253,7 +253,7 @@ pub const Tiers = struct {
         }
         for (t.hot) |*h| @atomicStore(bool, h, hot, .monotonic);
         t.resident.store(if (hot) t.total else 0, .release);
-        if (hot) t.moves += 1 else t.drops += 1;
+        if (hot) @atomicStore(u64, &t.moves, t.moves + 1, .monotonic) else @atomicStore(u64, &t.drops, t.drops + 1, .monotonic);
     }
 
     /// A driver round: at most `max_move` bytes, or fill_bytes while the tier is far from
@@ -390,10 +390,10 @@ pub const Tiers = struct {
         @atomicStore(bool, &t.hot[i], hot, .monotonic);
         if (hot) {
             _ = t.resident.fetchAdd(t.expert_bytes[i], .acq_rel);
-            t.moves += 1;
+            @atomicStore(u64, &t.moves, t.moves + 1, .monotonic);
         } else {
             _ = t.resident.fetchSub(t.expert_bytes[i], .acq_rel);
-            t.drops += 1;
+            @atomicStore(u64, &t.drops, t.drops + 1, .monotonic);
         }
         return true;
     }
@@ -401,7 +401,7 @@ pub const Tiers = struct {
     pub fn json(t: *const Tiers, w: *std.Io.Writer) !void {
         var nh: usize = 0;
         for (t.hot) |*h| nh += @intFromBool(@atomicLoad(bool, h, .monotonic)); // unlocked
-        try w.print("{{\"resident_mb\":{d},\"budget_mb\":{d},\"hot\":{d},\"experts\":{d},\"max_hot\":{d},\"map_capped\":{},\"moves\":{d},\"drops\":{d}}}", .{ t.resident.load(.acquire) >> 20, t.budget.load(.acquire) >> 20, nh, t.hot.len, t.max_hot, t.map_capped, t.moves, t.drops });
+        try w.print("{{\"resident_mb\":{d},\"budget_mb\":{d},\"hot\":{d},\"experts\":{d},\"max_hot\":{d},\"map_capped\":{},\"moves\":{d},\"drops\":{d}}}", .{ t.resident.load(.acquire) >> 20, t.budget.load(.acquire) >> 20, nh, t.hot.len, t.max_hot, @atomicLoad(bool, &t.map_capped, .monotonic), @atomicLoad(u64, &t.moves, .monotonic), @atomicLoad(u64, &t.drops, .monotonic) });
     }
 };
 
