@@ -35,34 +35,6 @@ bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { echo "zn: $*" >&2; exit 1; }
 
-ARCH="$(uname -m)"
-OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-case "$OS" in
-  linux) ;;
-  darwin) ;;
-  *) die "unsupported OS '$OS' ($(uname -s)); on Windows run install.ps1 in PowerShell." ;;
-esac
-
-case "$ARCH" in
-  x86_64|amd64) ZIG_ARCH="x86_64" ;;
-  aarch64|arm64) ZIG_ARCH="aarch64" ;;
-  *) die "unsupported CPU arch '$ARCH'" ;;
-esac
-
-if [ "$OS" = "darwin" ] && [ "$ZIG_ARCH" = "x86_64" ]; then
-  cat >&2 <<'EOF'
-zn: Intel Macs are not supported (there is no Intel macOS release binary).
-Build from source on this machine instead:
-  git clone https://github.com/bybrooklyn/Zinc.git
-  cd Zinc && zig build -Dcpu=native --release=fast   # Zig 0.17.1; then copy zig-out/bin/zn onto your PATH
-EOF
-  exit 1
-fi
-command -v curl >/dev/null 2>&1 || die "curl is required but not found; install curl and re-run."
-
-mkdir -p "$DATA_DIR/toolchain" "$DATA_DIR/models" "$ZINC_BIN_DIR" ||
-  die "cannot create $ZINC_BIN_DIR or the data dir $DATA_DIR"
-
 # The release build this CPU can run: every feature its -Dcpu assumes (cpuinfo spelling).
 has_flags() {
   local flags f
@@ -112,9 +84,6 @@ release_tag() {
     *) return 1 ;;
   esac
 }
-# ZINC_RELEASE_TAG overrides; else derive from a tagged ZINC_RELEASE_URL.
-# (The latest-release lookup happens only if a source build actually needs a tag.)
-RELEASE_TAG="${ZINC_RELEASE_TAG:-$(release_tag || true)}"
 resolve_release_tag() {
   [ -n "$RELEASE_TAG" ] && return 0
   RELEASE_TAG="$(curl -fsSL "https://api.github.com/repos/bybrooklyn/Zinc/releases/latest" 2>/dev/null |
@@ -268,44 +237,76 @@ build_source() {
   echo "Installed: $ZINC_BIN_DIR/zn (built for this CPU)"
 }
 
-step "1/3 Installing zn"
-# a source checkout builds itself; elsewhere the release binary comes first
-if [ -z "${ZINC_FROM_SOURCE:-}" ] && ! is_zinc_checkout "$(pwd)" && NAME="$(release_name)"; then
-  install_release "$NAME" || build_source
-else
-  build_source
-fi
-# the command was `zinc` (and `q4z` before it): drop the old q4z, keep `zinc` as a link for this release
-rm -f "$ZINC_BIN_DIR/q4z"
-if [ -L "$ZINC_BIN_DIR/zinc" ]; then
-  if [ "$(readlink "$ZINC_BIN_DIR/zinc" 2>/dev/null || true)" = "zn" ]; then
-    ln -sfn zn "$ZINC_BIN_DIR/zinc" || echo "warning: cannot link $ZINC_BIN_DIR/zinc -> zn" >&2
-    echo "Linked: $ZINC_BIN_DIR/zinc -> zn (the old name; it goes away next release)"
-  else
-    echo "zinc exists and is not our symlink to zn: leaving it alone" >&2
+main() {
+  ARCH="$(uname -m)"
+  OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  case "$OS" in
+    linux) ;;
+    darwin) ;;
+    *) die "unsupported OS '$OS' ($(uname -s)); on Windows run install.ps1 in PowerShell." ;;
+  esac
+
+  case "$ARCH" in
+    x86_64|amd64) ZIG_ARCH="x86_64" ;;
+    aarch64|arm64) ZIG_ARCH="aarch64" ;;
+    *) die "unsupported CPU arch '$ARCH'" ;;
+  esac
+
+  if [ "$OS" = "darwin" ] && [ "$ZIG_ARCH" = "x86_64" ]; then
+    cat >&2 <<'EOF'
+zn: Intel Macs are not supported (there is no Intel macOS release binary).
+Build from source on this machine instead:
+  git clone https://github.com/bybrooklyn/Zinc.git
+  cd Zinc && zig build -Dcpu=native --release=fast   # Zig 0.17.1; then copy zig-out/bin/zn onto your PATH
+EOF
+    exit 1
   fi
-elif [ -e "$ZINC_BIN_DIR/zinc" ]; then
-  echo "zinc exists and is not our symlink to zn: leaving it alone" >&2
-else
-  ln -sfn zn "$ZINC_BIN_DIR/zinc" ||
-    echo "warning: cannot link $ZINC_BIN_DIR/zinc -> zn" >&2
-  echo "Linked: $ZINC_BIN_DIR/zinc -> zn (the old name; it goes away next release)"
-fi
+  command -v curl >/dev/null 2>&1 || die "curl is required but not found; install curl and re-run."
 
-step "2/3 Checking this machine (zn doctor)"
-"$ZINC_BIN_DIR/zn" doctor || true
+  mkdir -p "$DATA_DIR/toolchain" "$DATA_DIR/models" "$ZINC_BIN_DIR" ||
+    die "cannot create $ZINC_BIN_DIR or the data dir $DATA_DIR"
+  # ZINC_RELEASE_TAG overrides; else derive from a tagged ZINC_RELEASE_URL.
+  # (The latest-release lookup happens only if a source build actually needs a tag.)
+  RELEASE_TAG="${ZINC_RELEASE_TAG:-$(release_tag || true)}"
 
-if [ -n "${ZINC_SKIP_SETUP:-}" ]; then
-  bold "Zinc install complete. (setup skipped: ZINC_SKIP_SETUP=1; run \`zn setup\` when ready)"
-  exit 0
-fi
+  step "1/3 Installing zn"
+  # a source checkout builds itself; elsewhere the release binary comes first
+  if [ -z "${ZINC_FROM_SOURCE:-}" ] && ! is_zinc_checkout "$(pwd)" && NAME="$(release_name)"; then
+    install_release "$NAME" || build_source
+  else
+    build_source
+  fi
+  # the command was `zinc` (and `q4z` before it): drop the old q4z, keep `zinc` as a link for this release
+  rm -f "$ZINC_BIN_DIR/q4z"
+  if [ -L "$ZINC_BIN_DIR/zinc" ]; then
+    if [ "$(readlink "$ZINC_BIN_DIR/zinc" 2>/dev/null || true)" = "zn" ]; then
+      ln -sfn zn "$ZINC_BIN_DIR/zinc" || echo "warning: cannot link $ZINC_BIN_DIR/zinc -> zn" >&2
+      echo "Linked: $ZINC_BIN_DIR/zinc -> zn (the old name; it goes away next release)"
+    else
+      echo "zinc exists and is not our symlink to zn: leaving it alone" >&2
+    fi
+  elif [ -e "$ZINC_BIN_DIR/zinc" ]; then
+    echo "zinc exists and is not our symlink to zn: leaving it alone" >&2
+  else
+    ln -sfn zn "$ZINC_BIN_DIR/zinc" ||
+      echo "warning: cannot link $ZINC_BIN_DIR/zinc -> zn" >&2
+    echo "Linked: $ZINC_BIN_DIR/zinc -> zn (the old name; it goes away next release)"
+  fi
 
-step "3/3 Setup: model (package or checkpoint), devices, context (zn setup)"
-# the setup reads answers from the terminal, so it works under `curl ... | bash` too
-if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-  "$ZINC_BIN_DIR/zn" setup </dev/tty || true
-else
-  cat <<EOF
+  step "2/3 Checking this machine (zn doctor)"
+  "$ZINC_BIN_DIR/zn" doctor || true
+
+  if [ -n "${ZINC_SKIP_SETUP:-}" ]; then
+    bold "Zinc install complete. (setup skipped: ZINC_SKIP_SETUP=1; run \`zn setup\` when ready)"
+    exit 0
+  fi
+
+  step "3/3 Setup: model (package or checkpoint), devices, context (zn setup)"
+  # the setup reads answers from the terminal, so it works under `curl ... | bash` too
+  if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    "$ZINC_BIN_DIR/zn" setup </dev/tty || true
+  else
+    cat <<EOF
 
 No terminal to ask questions on; run the setup later with:  zn setup   (or zn setup --yes)
 It downloads the signed model package via \`zn pull\` (~29-39 GB on first setup; see
@@ -313,10 +314,13 @@ It downloads the signed model package via \`zn pull\` (~29-39 GB on first setup;
 and context and runs a smoke test. Then:  zn chat   or   zn serve   (zn service install keeps it running)
 
 EOF
-fi
+  fi
 
-if ! command -v zn >/dev/null 2>&1; then
-  echo "Tip: add ~/.local/bin to your PATH:"
-  echo '  export PATH="$HOME/.local/bin:$PATH"'
-fi
-bold "Zinc install complete."
+  if ! command -v zn >/dev/null 2>&1; then
+    echo "Tip: add ~/.local/bin to your PATH:"
+    echo '  export PATH="$HOME/.local/bin:$PATH"'
+  fi
+  bold "Zinc install complete."
+}
+
+main "$@"
