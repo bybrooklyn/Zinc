@@ -77,6 +77,10 @@ pub fn build(b: *std.Build) void {
         lib.addAssemblyFile(b.path("src/cpu/gemm_zen5.S"));
     }
     const uipack_tests = addUi(b, lib);
+    if (b.graph.host.result.os.tag != .windows) uipack_tests.dependOn(&b.addRunArtifact(b.addTest(.{ // the runner's own part
+        .name = "envsnap",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tools/test_runner/envsnap.zig"), .target = b.graph.host, .link_libc = true }),
+    })).step);
 
     const exe = b.addExecutable(.{
         .name = "zn",
