@@ -1,6 +1,6 @@
 //! Who may use the server (docs/29). Loopback peers need no key. Tailscale peers need none
 //! to chat (/v1 chat routes, /v1/models, /health, the UI's files) and the key for the rest
-//! (owner, 2026-12-11). Any other peer, and any request a proxy forwarded, needs the key.
+//! Any other peer, and any request a proxy forwarded, needs the key.
 //! Host/Origin are checked for keyless peers (a DNS-rebinding guard for browsers); MCP
 //! edits and restarts need the key from every peer.
 const std = @import("std");
@@ -151,7 +151,7 @@ test "tailnet: /props is keyless (the web UI chats), admin still needs the key" 
     try std.testing.expect(!tailnetFree("GET /zinc/admin" ++ host));
 }
 
-/// What a Tailscale peer may do without the key (owner, 2026-12-11): chat. The /v1 chat
+/// What a Tailscale peer may do without the key: chat. The /v1 chat
 /// routes, /v1/models, /health, /props (so the web UI can chat; it shows only the model
 /// folder's name to them) and GET/HEAD of the UI's files. Settings, admin, MCP, files,
 /// conversations, the system prompt, setup and the rest need it.
@@ -170,7 +170,7 @@ pub fn tailnetFree(req: []const u8) bool {
         }
         return false;
     }
-    // /props: the web UI needs it to chat (owner 12-11: a tailnet browser chats without the key too)
+    // /props: the web UI needs it to chat (a tailnet browser chats without the key too)
     if (get and (std.mem.eql(u8, r.path, "/health") or std.mem.eql(u8, r.path, "/props") or std.mem.eql(u8, r.path, "/v1/models") or std.mem.startsWith(u8, r.path, "/v1/models/"))) return true;
     if (!get and !std.mem.eql(u8, r.method, "HEAD")) return false;
     if (!std.mem.startsWith(u8, r.path, "/")) return false;
