@@ -43,7 +43,6 @@ pub fn fromEnv() void {
     if (env_read) return;
     env_read = true;
     if (libc.getenv("ZINC_TL_SPLIT")) |v| on = !std.mem.eql(u8, std.mem.span(v), "0");
-    if (libc.getenv("ZINC_TL_PCIE_US")) |v| pcie_us = std.fmt.parseFloat(f64, std.mem.span(v)) catch pcie_us;
 }
 
 /// How many of m misses' gate_ups go to the GPU, by the rule; 0 unless the flag is on.
