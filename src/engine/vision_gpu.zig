@@ -2,7 +2,7 @@
 //! tensor-core GEMMs with fused bias/GELU/residual, and flash attention. Several images go
 //! as one batch (attention per image). Weights stream up a layer at a time on a second
 //! stream while the layer before runs, unless a Resident copy holds them all.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const vision = @import("vision.zig");
 const Gpu = @import("gpu.zig").Gpu;

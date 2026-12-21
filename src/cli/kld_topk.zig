@@ -2,7 +2,7 @@
 //! top-k logits per position (Q4ZT window files, ~0.5 KB a position at k 64 instead of
 //! 1 MB), one file a window so a dump resumes. KL(P||Q) is over the reference's top k
 //! plus one tail bucket: a lower bound on the full KL (log-sum inequality).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const engine = @import("../engine/model.zig");
 const kld = @import("kld.zig");

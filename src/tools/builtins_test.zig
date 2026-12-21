@@ -1,6 +1,6 @@
 //! The built-ins against the loopback fake server and a temporary store; ZINC_NET_TEST=1
 //! also asks DuckDuckGo itself.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;

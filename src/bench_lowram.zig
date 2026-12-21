@@ -1,7 +1,7 @@
 //! Synthetic benches for running in little RAM (files in $ZINC_SCRATCH, default
 //! ~/data/zinc-scratch; never /tmp, a ramdisk). `zig build bench-lowram -- MODE [GiB]`:
 //!   ple      a token's 16 PLE rows (136 B, q8g32) by direct pread on 16 threads vs mmap
-const debug_env = @import("debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const dio = @import("sys/dio.zig");
 const os = @import("sys/os.zig");

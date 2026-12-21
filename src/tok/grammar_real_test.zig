@@ -2,7 +2,7 @@
 //! encoding must be allowed token by token by the mask, and no tool may be
 //! unreachable. Loads the harness's tokenizer.json when ZINC_REAL_TOK is set
 //! (skipped otherwise, so the fast tier stays hermetic).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const bpe = @import("bpe.zig");
 const ctl = @import("ctl.zig");

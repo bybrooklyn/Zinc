@@ -1,6 +1,6 @@
 //! pf_warm asks for exactly the routed experts' pages that are not resident (the plan,
 //! checked through an injected issue: untouched anonymous pages are never resident).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const testing = std.testing;
 const bpx = @import("bpx.zig");

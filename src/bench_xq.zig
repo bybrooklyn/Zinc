@@ -7,7 +7,7 @@
 //! ZINC_XQ_EXPERTS=N (4), ZINC_XQ_SEED=S (1), ZINC_XQ_MIX=X (input mix std, 0.15),
 //! ZINC_XQ_MASSIVE=X (scale of the massive channels, 20), ZINC_XQ_FIT=N (fit tokens, 256),
 //! ZINC_XQ_SF=X (trellis scale factor, 1.15).
-const debug_env = @import("debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const la = @import("engine/linalg.zig");
 const gptq = @import("engine/gptq.zig");

@@ -4,7 +4,7 @@
 //! 64), over a sample of the layer's experts. `per_expert` adds every expert's errors
 //! (sampled experts measured; the rest inherit the layer mean, relabelled below) and
 //! routed-token counts, so `zn alloc` can spend bits per expert, hot ones first.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const Model = @import("model.zig").Model;
 const Pool = @import("pool.zig").Pool;

@@ -1,5 +1,5 @@
 //! zn gate: KL against saved BF16 references over several sets, judged by docs/04's gates.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const engine = @import("../engine/model.zig");
 const load = @import("load.zig");

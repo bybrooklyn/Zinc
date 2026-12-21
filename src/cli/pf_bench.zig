@@ -5,7 +5,7 @@
 //! ZINC_BENCH_THREADS: CPU threads (default 8); ZINC_BENCH_BF16=1: bf16 trunk (else int8);
 //! ZINC_BENCH_PACK=q6|q4: the trunk packed; ZINC_BENCH_EACH=1: each matrix's GEMM alone;
 //! ZINC_BENCH_GPU_ONLY=1: stop after the GPU parts.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const vmem = @import("../sys/vmem.zig");
 const libc = @import("../sys/pc.zig").c;

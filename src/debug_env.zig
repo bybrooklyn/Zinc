@@ -586,3 +586,69 @@ pub fn vkIsa() ?[:0]const u8 {
 pub fn vkProf() ?[:0]const u8 {
     return read("ZINC_VK_PROF", ?[:0]const u8, ownedString);
 }
+
+fn nonempty(value: ?[:0]const u8) bool {
+    return (value orelse return false).len != 0;
+}
+
+fn unsigned(comptime T: type, comptime default: T) fn (?[:0]const u8) T {
+    return struct {
+        fn parse(value: ?[:0]const u8) T {
+            return std.fmt.parseUnsigned(T, value orelse return default, 10) catch default;
+        }
+    }.parse;
+}
+
+fn parseHangSeconds(value: ?[:0]const u8) ?u64 {
+    return std.fmt.parseUnsigned(u64, value orelse return null, 10) catch null;
+}
+
+fn parseShuffle(value: ?[:0]const u8) ?u64 {
+    const v = value orelse return null;
+    if (v.len == 0) return null;
+    return std.fmt.parseInt(u64, v, 0) catch @panic("bad ZINC_TEST_SHUFFLE");
+}
+
+pub fn requireGpu() bool {
+    return read("ZINC_REQUIRE_GPU", bool, equals("1"));
+}
+
+pub fn testBail() bool {
+    return read("ZINC_TEST_BAIL", bool, nonempty);
+}
+
+pub fn testFrom() ?[:0]const u8 {
+    return read("ZINC_TEST_FROM", ?[:0]const u8, ownedString);
+}
+
+pub fn testGpuHang() ?u64 {
+    return read("ZINC_TEST_GPU_HANG", ?u64, optionalInt(u64));
+}
+
+pub fn testHangS() ?u64 {
+    return read("ZINC_TEST_HANG_S", ?u64, parseHangSeconds);
+}
+
+pub fn testReport() ?[:0]const u8 {
+    return read("ZINC_TEST_REPORT", ?[:0]const u8, ownedString);
+}
+
+pub fn testShuffle() ?u64 {
+    return read("ZINC_TEST_SHUFFLE", ?u64, parseShuffle);
+}
+
+pub fn testSlowest() usize {
+    return read("ZINC_TEST_SLOWEST", usize, unsigned(usize, 10));
+}
+
+pub fn testTier() ?[:0]const u8 {
+    return read("ZINC_TEST_TIER", ?[:0]const u8, ownedString);
+}
+
+pub fn testVerbose() bool {
+    return read("ZINC_TEST_VERBOSE", bool, nonempty);
+}
+
+pub fn testVramMib() u64 {
+    return read("ZINC_TEST_VRAM_MIB", u64, integer(u64, 1024));
+}

@@ -1,5 +1,5 @@
 //! Qwen4 multi-token prediction with a separate one-layer decoder and KV cache.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const engine = @import("model.zig");
 const Mat = @import("mat.zig").Mat;

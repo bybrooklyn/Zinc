@@ -1,5 +1,5 @@
 //! The line after a reply: the most detailed form that fits the width.
-const debug_env = @import("../../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const Stats = @import("turn.zig").Stats;
 const text = @import("text.zig");

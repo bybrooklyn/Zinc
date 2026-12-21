@@ -1,7 +1,7 @@
 //! GPTQ time per expert at the real shapes (gate_up 1024 x 2048 3-bit, down 2048 x 512
 //! 4-bit, 128 tokens), one expert per pool thread as in `zn quant --gptq`.
 //! ZINC_REFINE=N adds N passes of rounding refinement, ZINC_SCALE_TUNE=1 the scale tune.
-const debug_env = @import("debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const gl = @import("engine/gptq_layer.zig");
 const Pool = @import("engine/pool.zig").Pool;

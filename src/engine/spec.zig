@@ -1,4 +1,4 @@
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 pub const Drafter = struct {
     ctx: *anyopaque,
     /// History includes the pending last sample. Return the number of tokens

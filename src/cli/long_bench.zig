@@ -5,7 +5,7 @@
 //! Merge note: captain/vram changes attn.Paged(T) to Paged(T, codec); this file's three
 //! Paged(u16)/Paged(u8) calls (cpuAttend, chunkAttend) then need a codec argument
 //! (.bf16 for u16, .nvfp4 for u8) — a one-line change per call when stacked on vram.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const Gpu = @import("../engine/gpu.zig").Gpu;
 const Pool = @import("../engine/pool.zig").Pool;

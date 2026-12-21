@@ -1,5 +1,5 @@
 //! k_pf_attend against the CPU's attention (attn.attend, gated) at the real shape.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const testing = std.testing;
 const attn = @import("attn.zig");

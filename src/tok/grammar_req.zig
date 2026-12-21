@@ -1,6 +1,6 @@
 //! A chat request's constraint: response_format (OpenAI), text.format (Responses),
 //! output_format (Anthropic), tools and tool_choice in each API's shape.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const bpe = @import("bpe.zig");
 const schema = @import("grammar_schema.zig");

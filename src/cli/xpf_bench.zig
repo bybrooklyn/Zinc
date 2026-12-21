@@ -3,7 +3,7 @@
 //! for 40; tokens route to 8 of 256 experts. First the experts alone at ZINC_XPF_BENCH_N (copies,
 //! kernels, both pipelined; pinned in place and through the pinned ring), then whole chunks
 //! with a host sleep standing in for the trunk at N/4, N/2 and N, against the CPU's kernels.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const bpx = @import("../engine/bpx.zig");
 const moe = @import("../engine/moe.zig");

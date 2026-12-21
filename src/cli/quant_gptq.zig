@@ -1,4 +1,4 @@
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const shutdown = @import("../sys/shutdown.zig");
 const engine = @import("../engine/model.zig");

@@ -1,5 +1,5 @@
 //! The GPU attention mirror over NVFP4 KV and FP8 index keys, and what it does without room.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const testing = std.testing;
 const Gpu = @import("gpu.zig").Gpu;

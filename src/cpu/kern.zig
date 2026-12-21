@@ -2,7 +2,7 @@
 //! the build has it, as before), AVX2 (the v3 kernels in gemv_avx2.c), aarch64 NEON, + SDOT,
 //! + SMMLA, and the scalar oracles. Every table gives the oracles' y bit for bit.
 //! ZINC_ISA=scalar|x86|avx2|zen5|neon|dot|i8mm forces one.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const builtin = @import("builtin");
 const bp2 = @import("../quant/bp2.zig");

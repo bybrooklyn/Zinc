@@ -1,7 +1,7 @@
 //! ZINC_TTFT_PROF=1: where the time to the first token goes, printed to stderr once it is
 //! out. Phases are host wall time; GPU work shows up where the host waits for it ("GPU
 //! waits"). Prefill's inner parts come from State.prof and Gpu.busy_ns deltas.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 pub const now = @import("gpu.zig").Gpu.now;
 

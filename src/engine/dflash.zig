@@ -18,7 +18,7 @@
 //! BF16 when the startup plan has room for them); the two codebooks and the walk stay on the
 //! host. Without a GPU the same forward runs on the CPU in f32 (the reference the GPU path is
 //! tested against).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const mat = @import("mat.zig");
 const Mat = mat.Mat;

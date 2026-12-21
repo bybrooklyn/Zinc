@@ -1,6 +1,6 @@
 //! f32 products for training: Y = X Wᵀ, dX += dY W, dW += dYᵀ X. W is any Mat (decoded
 //! a tile of rows at a time, so a BF16 lm_head needs no f32 copy); X rows are positions.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const Mat = @import("../engine/mat.zig").Mat;
 const Pool = @import("../engine/pool.zig").Pool;

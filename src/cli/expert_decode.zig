@@ -2,7 +2,7 @@
 //! 10x the L3), rounds interleaved (the box is shared: min and median of 7). An expert comes
 //! back only after the other 255 (Walk): no L3 hits. "read" streams the same bytes in the same
 //! tasks with no compute: the memory ceiling for the kernels.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const bpx = @import("../engine/bpx.zig");
 const Pool = @import("../engine/pool.zig").Pool;

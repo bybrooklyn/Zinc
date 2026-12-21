@@ -16,6 +16,7 @@ pub fn build(b: *std.Build) void {
         "-std=c23", "-O3", "-Wall", "-Wextra", "-Werror", "-fno-fast-math", "-ffp-contract=off",
     };
 
+    const debug_env = b.createModule(.{ .root_source_file = b.path("src/debug_env.zig") });
     const lib = b.addModule("zinc", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -23,6 +24,7 @@ pub fn build(b: *std.Build) void {
         .strip = strip,
         .link_libc = true,
     });
+    lib.addImport("debug_env", debug_env);
     // the commit, for `zn bench model` records; "unknown" outside a git checkout
     const opts = b.addOptions();
     const commit = switch (b.runFallible(&.{ "git", "-C", b.root.toString(b.allocator) catch ".", "describe", "--always", "--dirty", "--abbrev=12" }, .{ .stderr_behavior = .ignore })) {
@@ -152,6 +154,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
     ple_bench.root_module.addIncludePath(b.path("src"));
@@ -167,6 +170,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
     ple_stream.root_module.addIncludePath(b.path("src"));
@@ -182,6 +186,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
     const lowram_run = b.addRunArtifact(lowram);
@@ -252,6 +257,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
     pages_bench.root_module.addIncludePath(b.path("src"));
@@ -267,6 +273,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
     conv_bench.root_module.addIncludePath(b.path("src"));
@@ -281,6 +288,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
     gptq_bench.root_module.addIncludePath(b.path("src"));
@@ -294,6 +302,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
     xq_bench.root_module.addIncludePath(b.path("src"));
@@ -329,11 +338,16 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{ .{ .name = "zinc", .module = lib }, .{ .name = "zn_exe", .module = exe_path.createModule() } },
+        .imports = &.{ .{ .name = "zinc", .module = lib }, .{ .name = "zn_exe", .module = exe_path.createModule() }, .{ .name = "debug_env", .module = debug_env } },
     }) });
     const T = Tests{ .b = b, .lib = tests, .e2e = e2e, .ui = uipack_tests, .report = b.addExecutable(.{
         .name = "test-report",
-        .root_module = b.createModule(.{ .root_source_file = b.path("tools/test_runner/report.zig"), .target = b.graph.host, .link_libc = true }),
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/test_runner/report.zig"),
+            .target = b.graph.host,
+            .link_libc = true,
+            .imports = &.{.{ .name = "debug_env", .module = debug_env }},
+        }),
     }) };
     T.tier("test", "Fast unit tier: no GPU, no spawned servers (docs/TESTING.md)", &.{"unit"}, false);
     T.tier("test-gpu", "GPU tier (ZINC_REQUIRE_GPU=1 turns its skips into failures)", &.{"gpu"}, false);

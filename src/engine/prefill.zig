@@ -2,7 +2,7 @@
 //! projection multiplies all the chunk's tokens at once, so each weight is read once per
 //! chunk (batched on the GPU when resident). Only the small sequential parts run token by
 //! token: the GDN recurrence, attention over the cache and the PLE conv ring.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;

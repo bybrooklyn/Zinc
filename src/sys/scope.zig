@@ -3,7 +3,7 @@
 //! command in place: same pid, tty, stdin/stdout and signals. ZINC_SCOPED stops a loop;
 //! ZINC_NO_SCOPE=1 turns it off; ZINC_SCOPE_FORCE=1 re-runs even where the floor would not
 //! hold (to check the re-run).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("pc.zig").c;
 const cgroup = @import("cgroup.zig");

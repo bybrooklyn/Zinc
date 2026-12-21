@@ -2,7 +2,7 @@
 //! calls, gpu_prec's default classes) at n = 1..16 rows on random weights: ms a round of a
 //! GDN-GDN-GDN-attention period and the head, scaled to 40 layers and the full lm_head, the
 //! skinny kernels against the batched ones (ZINC_NO_SKINNY), interleaved, with graphs.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const engine = @import("../engine/model.zig");
 const Mat = @import("../engine/mat.zig").Mat;

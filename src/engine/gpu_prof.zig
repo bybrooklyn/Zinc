@@ -2,7 +2,7 @@
 //! queued behind a short spin, so none waits on the host) and print totals per kernel and
 //! grid width (the width tells matrices apart) when the GPU closes. ZINC_GPU_PROF=2: graphs
 //! stay on and each graph segment is timed whole (waited on by a copy, or beside the CPU).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;

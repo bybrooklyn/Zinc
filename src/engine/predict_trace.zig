@@ -18,7 +18,7 @@
 //! (no file) instead of corrupting the owner's. This covers --sessions > 1:
 //! the scheduler path never opens a generation at all, and concurrent serial
 //! generations on other threads lose cleanly. `zn gen` is the recording path.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const Mat = @import("mat.zig").Mat;
 const route_trace = @import("route_trace.zig");

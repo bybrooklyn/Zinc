@@ -1,6 +1,7 @@
 //! After the tests: every skip with its reason, GPU use in the unit tier, the slowest tests.
 //! Reads the runner's report files (args); ZINC_TEST_SLOWEST sets how many (default 10).
 const std = @import("std");
+const debug_env = @import("debug_env");
 
 const Row = struct { ms: u64, name: []const u8 };
 
@@ -33,7 +34,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
         std.debug.print("{s}: {d} passed, {d} skipped, {d} failed, {d:.1} s of tests\n", .{ std.fs.path.basename(path), n[0], n[1], n[2], @as(f64, @floatFromInt(ms)) / 1000 });
     }
-    const k = std.fmt.parseUnsigned(usize, std.mem.span(std.c.getenv("ZINC_TEST_SLOWEST") orelse "10"), 10) catch 10;
+    const k = debug_env.testSlowest();
     std.mem.sort(Row, rows.items, {}, struct {
         fn f(_: void, x: Row, y: Row) bool {
             return x.ms > y.ms;

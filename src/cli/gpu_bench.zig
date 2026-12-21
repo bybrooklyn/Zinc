@@ -1,6 +1,6 @@
 //! `zn bench gpu`: the int8 x int8 matvec on random matrices in the decode shapes, timed
 //! per call. Needs no model and little RAM, so kernel changes can be compared on their own.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const engine = @import("../engine/model.zig");

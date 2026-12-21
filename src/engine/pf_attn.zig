@@ -8,7 +8,7 @@
 //! Short of VRAM for every layer's K/V (long contexts), fewer slots hold them: a layer whose
 //! slot holds another's sends its rows up again (~2 KB a context token), still far cheaper
 //! than the CPU's attention.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;

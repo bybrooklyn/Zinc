@@ -1,5 +1,5 @@
 pub const config = @import("config.zig");
-pub const debug_env = @import("debug_env.zig");
+pub const debug_env = @import("debug_env");
 pub const build_info = @import("build_info"); // version and commit, set by build.zig
 pub const shutdown = @import("sys/shutdown.zig");
 pub const guard = @import("sys/guard.zig");

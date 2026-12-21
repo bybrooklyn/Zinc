@@ -4,7 +4,7 @@
 //! ZINC_SPEC_EVICT=0: off (every draft verified, as before);
 //! ZINC_SPEC_ROUTE_KEY=pair: guess by (previous, token); ZINC_SPEC_ROUTE_STATS=1: print the
 //! guesses' recall at exit.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const sr = @import("spec_route.zig");
 const pick = @import("spec_pick.zig");

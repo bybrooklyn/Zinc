@@ -7,7 +7,7 @@
 //! (xtier.current) it turns itself on in advise mode (fadvise WILLNEED of the predicted
 //! ranges: the SSD tier, docs/38). ZINC_ROUTE_PREDICT=1 prints, at exit, how well the
 //! prediction and the last token's experts matched (route_stats.zig).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const prio = @import("../gov/prio.zig");

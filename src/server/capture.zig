@@ -2,9 +2,8 @@
 //! incoming chat request's body (auth headers / api keys redacted) and the prompt Zinc
 //! rendered from it land in DIR as NNNN.request.json + NNNN.prompt.txt, numbered by arrival.
 //! Best-effort only: a failed capture never fails the request.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 
 /// Header names (any case) whose values are secrets.
 const secret_headers = [_][]const u8{ "authorization:", "x-api-key:" };
@@ -117,7 +116,7 @@ fn writeFileExclusive(io: std.Io, name: []const u8, data: []const u8) !void {
     try f.writeStreamingAll(io, data);
 }
 
-/// The env's capture dir, or null (unset/empty), via the Windows libc shim.
+/// The capture directory, or null when unset or empty.
 pub fn dirFromEnv() ?[]const u8 {
     const s = debug_env.captureDir() orelse return null;
     return if (s.len == 0) null else s;

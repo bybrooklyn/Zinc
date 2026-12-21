@@ -1,6 +1,6 @@
 //! Terminal look shared by serve's startup, request lines and chat: color only on a TTY
 //! (NO_COLOR and pipes get plain ASCII), the three glyphs with ASCII fallbacks.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("pc.zig").c;
 

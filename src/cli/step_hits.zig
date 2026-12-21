@@ -3,7 +3,7 @@
 //! of a layer's experts is a cached one with that probability (ZINC_BENCH_ALLHIT=f: also a
 //! share f of layers with every expert cached). Fills are frozen after a warm-up, so the
 //! rate holds. Rounds alternate the two modes; medians and the paired difference.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const engine = @import("../engine/model.zig");
 const xroute = @import("../engine/xroute.zig");

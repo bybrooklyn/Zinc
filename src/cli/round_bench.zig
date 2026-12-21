@@ -4,7 +4,7 @@
 //! CPU's expert part, GPU waits, trips, experts a layer; the CPU's expert pass alone over
 //! rows x distinct experts; then spec_cost's tok/s at acceptance 0.5/0.7/0.85, 40 layers.
 //! Random routers share almost no experts between rows; the model uses the paper's overlap.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const engine = @import("../engine/model.zig");

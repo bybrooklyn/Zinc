@@ -1,7 +1,7 @@
 //! The startup log of `zn serve` and `zn chat --local`: a writer that reads the "zn: ..."
 //! lines the loaders print and shows a header, one aligned row per stage, warnings, and a
 //! ready line. --verbose / ZINC_VERBOSE=1 passes every line through unchanged.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const ui = @import("../sys/ui.zig");
 

@@ -5,7 +5,7 @@
 //! the GPU unless ZINC_GPU_ATTN=0, attn_dev.zig). About 52 waits a token instead of ~330 round
 //! trips. GDN state moves to the GPU after prefill (push) and back after decode (pull), so
 //! prefill, snapshots and the disk cache are unchanged.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");

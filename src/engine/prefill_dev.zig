@@ -4,7 +4,7 @@
 //! layer crosses PCIe for its routed experts (x and router logits down, the sum up). The PLE
 //! layer and attention's norms, cache rows and group keys run on the CPU around their own
 //! copies; the indexer's selection and attention on the GPU when its K/V fit (pf_attn.zig).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");

@@ -6,7 +6,7 @@
 //! device floor (8 threads pread the same bytes, no compute). Cached: the same with every page
 //! in RAM (the syscalls' cost). Uniform random routing (the worst case for reads).
 //!   [--layers 6] [--tokens 14] [--runs 5] [--threads 4] [--gap-us 300] [--file P] [--compressed]
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const engine = @import("../engine/model.zig");
 const bpx = engine.bpx;

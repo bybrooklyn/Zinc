@@ -4,7 +4,7 @@
 //! xslots.zig picks what they hold. A slot holds an expert as the file stores it (8x128 tiles
 //! and f16 scales, BP2/BP3/Q4: bpx.cacheable), so a fill is a copy; the kernels (xexact.cuh)
 //! decode the tiles and give the CPU's bits.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");

@@ -1,6 +1,6 @@
 //! The HAL on Vulkan (vulkan_hal.c): the CUDA Backend's calls, kernels from SPIR-V
 //! (vk/*.comp, compiled by `zig build spirv`, the same names and parameters as matvec.cu).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const hal = @import("hal.zig");
 const DevPtr = hal.DevPtr;

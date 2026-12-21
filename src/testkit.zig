@@ -1,5 +1,6 @@
 //! Test helpers that talk to the test runner (tools/test_runner): skip reasons, the GPU
 //! tier, ZINC_REQUIRE_GPU. Outside that runner the hooks are absent and these just skip.
+const debug_env = @import("debug_env");
 const std = @import("std");
 
 const Note = fn (kind: u8, ptr: [*]const u8, len: usize) callconv(.c) void;
@@ -27,8 +28,7 @@ pub fn symLink(dir: std.Io.Dir, target: []const u8, path: []const u8) !void {
 }
 
 pub fn requireGpu() bool {
-    const v = std.c.getenv("ZINC_REQUIRE_GPU") orelse return false;
-    return std.mem.eql(u8, std.mem.span(v), "1");
+    return debug_env.requireGpu();
 }
 
 /// A GPU test cannot run (no device, VRAM short): skip, or fail under ZINC_REQUIRE_GPU=1.
@@ -62,9 +62,7 @@ pub fn needVram(mib: u64) !void {
 /// The budget every GPU test may use (ZINC_TEST_VRAM_MIB, default 1024): with less free the
 /// hal's init fails, so the test skips with the reason instead of failing mid-way.
 pub fn vramOk() bool {
-    const v = std.c.getenv("ZINC_TEST_VRAM_MIB");
-    const mib = if (v) |x| std.fmt.parseInt(u64, std.mem.span(x), 10) catch 1024 else 1024;
-    needVram(mib) catch return false;
+    needVram(debug_env.testVramMib()) catch return false;
     return true;
 }
 

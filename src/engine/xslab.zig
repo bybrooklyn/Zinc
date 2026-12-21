@@ -3,7 +3,7 @@
 //! never changes, so kernels and recorded graphs keep their pointers; shrinking unmaps the
 //! top slabs (their VRAM goes back at once), growing maps new ones. Without virtual memory
 //! support the region is one fixed allocation (`fixed`).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;

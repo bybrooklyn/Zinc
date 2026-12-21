@@ -3,7 +3,7 @@
 //! pf_attn's K/V do); a chunk's normed, roped index queries go up and its groups [n][kb] stay
 //! on the device for pf_attn, or come down for the CPU's attend. Same sums and order as
 //! indexer.selectChunk, so the CPU's groups to the bit. ZINC_PF_GSEL=0: the CPU selects.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;

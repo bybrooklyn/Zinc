@@ -3,7 +3,7 @@
 //! rows); deferred experts (defer_rows.zig) leave both. Each row's experts are summed in
 //! routing order, as the CPU sums them (mixed): the cache changes no bit. The launches are
 //! the same whatever the hits, so the round's graphs replay.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const devstep = @import("devstep.zig");

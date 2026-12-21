@@ -1,7 +1,7 @@
 //! One line per generating request on stderr: time, route, client, prompt tokens (cached),
 //! generated tokens, tok/s prefill and decode, tools called, finish reason.
 //! http.zig brackets a request (begin/end); the timing sites call timings() and tool().
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const ui = @import("../sys/ui.zig");
 

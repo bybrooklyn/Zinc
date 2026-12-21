@@ -1,7 +1,7 @@
 //! ZINC_PF_PROF=1: GPU time of a prefill by part, from timed events on the kernels' stream
 //! (mark(c): the time since the last mark went to c, idle waits for the host included) and
 //! on the expert copy stream (copy busy time). Printed when prefill_dev.run ends.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;

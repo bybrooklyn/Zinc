@@ -1,7 +1,7 @@
 //! A cgroup floor keeps a file's page cache resident under pressure (the mechanism only:
 //! the pressure is a cgroup limit, as unprivileged as it gets; system-wide pressure also
 //! needs floors on the slices above). Skips without a delegated systemd user scope.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const vmem = @import("vmem.zig");
 const libc = @import("pc.zig").c;

@@ -1,6 +1,6 @@
 //! The correction head (qch.zig) on device x rows, from existing kernels: group RMS with unit
 //! weights, A and B as resident f32 matrices, SiLU (times ones), add.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const Gpu = @import("gpu.zig").Gpu;

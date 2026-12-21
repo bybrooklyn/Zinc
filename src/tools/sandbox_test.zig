@@ -1,5 +1,5 @@
 //! The sandbox against the real bwrap (skipped when it cannot run here).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const sb = @import("sandbox.zig");

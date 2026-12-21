@@ -1,5 +1,5 @@
 //! Every kernel table this CPU runs against the scalar oracles, bit for bit.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const t = std.testing;
 const kern = @import("kern.zig");

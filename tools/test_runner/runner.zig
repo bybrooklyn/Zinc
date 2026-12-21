@@ -2,6 +2,7 @@
 //! a line per test in ZINC_TEST_REPORT (status, ms, GPU used, name, skip reason) that
 //! report.zig prints after the run. docs/TESTING.md.
 const std = @import("std");
+const debug_env = @import("debug_env");
 const builtin = @import("builtin");
 const tiers = @import("tiers.zig");
 const testing = std.testing;
@@ -267,15 +268,11 @@ fn checkLeaks(s: *Snap, test_name: []const u8) void {
         std.debug.print("warning: thread growth {d}->{d} after '{s}'\n", .{ s.tasks_before, after, test_name });
 }
 
-fn env(name: [*:0]const u8) []const u8 {
-    return std.mem.span(std.c.getenv(name) orelse return "");
-}
-
 pub fn main(init: std.process.Init.Minimal) void {
-    tier = std.meta.stringToEnum(tiers.Tier, env("ZINC_TEST_TIER")) orelse .all;
-    require_gpu = std.mem.eql(u8, env("ZINC_REQUIRE_GPU"), "1");
-    if (std.c.getenv("ZINC_TEST_REPORT")) |p|
-        report = Io.Dir.cwd().createFile(rio, std.mem.span(p), .{ .truncate = false }) catch null;
+    tier = std.meta.stringToEnum(tiers.Tier, debug_env.testTier() orelse "") orelse .all;
+    require_gpu = debug_env.requireGpu();
+    if (debug_env.testReport()) |p|
+        report = Io.Dir.cwd().createFile(rio, p, .{ .truncate = false }) catch null;
     var listen = false;
     var args = init.args.iterateAllocator(gpa) catch @panic("oom");
     _ = args.skip();
@@ -290,9 +287,7 @@ fn selected() []u32 {
     var out: std.ArrayList(u32) = .empty;
     for (builtin.test_functions, 0..) |t, i|
         if (tier == .all or tiers.of(t.name) == tier) out.append(gpa, @intCast(i)) catch @panic("oom");
-    const seed_s = env("ZINC_TEST_SHUFFLE");
-    if (seed_s.len > 0) {
-        const seed = std.fmt.parseInt(u64, seed_s, 0) catch @panic("bad ZINC_TEST_SHUFFLE");
+    if (debug_env.testShuffle()) |seed| {
         var prng = std.Random.DefaultPrng.init(seed);
         const rnd = prng.random();
         rnd.shuffle(u32, out.items);
@@ -312,7 +307,7 @@ fn runOne(init: std.process.Init.Minimal, idx: u32) Status {
     var snap = Snap{};
     snapshot(&snap);
     // ZINC_TEST_VERBOSE=1: each name before it runs, so a hang names its test
-    if (env("ZINC_TEST_VERBOSE").len > 0) std.debug.print("start {s}\n", .{builtin.test_functions[idx].name});
+    if (debug_env.testVerbose()) std.debug.print("start {s}\n", .{builtin.test_functions[idx].name});
     var g_hashes: [64]u64 = undefined;
     var g_names: [64][*:0]const u8 = undefined;
     var g_n: usize = 0;
@@ -448,11 +443,11 @@ fn hangWatch(limit_s: u64) void {
 }
 
 fn mainTerminal(init: std.process.Init.Minimal) void {
-    const bail = env("ZINC_TEST_BAIL").len > 0;
-    const from = env("ZINC_TEST_FROM");
-    if (std.fmt.parseUnsigned(u64, env("ZINC_TEST_HANG_S"), 10)) |s| {
+    const bail = debug_env.testBail();
+    const from = debug_env.testFrom() orelse "";
+    if (debug_env.testHangS()) |s| {
         if (std.Thread.spawn(.{}, hangWatch, .{s})) |t| t.detach() else |_| {}
-    } else |_| {}
+    }
     var started = from.len == 0;
     var fails: usize = 0;
     for (selected()) |i| {

@@ -2,7 +2,7 @@
 //! model's attention shape. Args: [tokens] [selected groups] [threads (0: none)]
 //! [page shift]. ZINC_NO_THP=1 turns off huge pages (the contiguous buffer gets them and
 //! small pages cannot, which is most of the BF16 gap). Build with --release=fast.
-const debug_env = @import("debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const attn = @import("engine/attn.zig");
 const Config = @import("engine/config.zig").Config;

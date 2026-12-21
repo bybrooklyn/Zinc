@@ -4,7 +4,7 @@
 //! a branch) and width (branches, each the pending token and its drafts), for three keeps:
 //! the last branch whole (old's best), the first branch whole, one row. ms a round (no
 //! graphs, so launches count) and MB of state copies (read + write).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const testing = std.testing;
 const Gpu = @import("gpu.zig").Gpu;

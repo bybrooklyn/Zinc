@@ -6,7 +6,7 @@
 //! kernel's time and bandwidth, scaled to 40 layers and the full lm_head. `defer` and
 //! `streams`: step_modes.zig instead. ZINC_BENCH_XCOPIES: distinct expert copies (default 1,
 //! cache-resident; 64 or more make the CPU experts read memory as the real model's do).
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const engine = @import("../engine/model.zig");

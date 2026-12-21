@@ -2,7 +2,7 @@
 //! Header "ZRT1", u16 layers, experts, top_k, 0. A record: u16 layer (bit 15: prefill),
 //! u16 rows, then rows x top_k (u16 expert, f16 weight); a shorter row pads with 0xffff.
 //! A step starts where the layer does not grow.
-const debug_env = @import("../debug_env.zig");
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 
