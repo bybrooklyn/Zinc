@@ -184,16 +184,7 @@ fn memlockBytes() u64 {
     return r.cur;
 }
 
-/// Run `argv` (no shell) and wait; Ctrl-C stops the child, not the wizard (as system() did).
-fn runArgv(io: std.Io, argv: []const []const u8) !std.process.Child.Term {
-    var child = try std.process.spawn(io, .{ .argv = argv });
-    if (@import("builtin").os.tag == .windows) return child.wait(io); // Ctrl+C reaches the child's console group
-    const ign: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
-    var old: std.posix.Sigaction = undefined;
-    std.posix.sigaction(.INT, &ign, &old);
-    defer std.posix.sigaction(.INT, &old, null);
-    return child.wait(io);
-}
+const runArgv = pull.runArgv;
 
 /// Run this zn binary with `args`; true on success, else says how it ended.
 pub fn runSelf(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) bool {

@@ -3,6 +3,8 @@
 //! `zn mtp-accept --mtp`.
 const std = @import("std");
 
+const pull_cli = @import("pull.zig");
+
 const base_repo = "Qwen/Qwen4-35B-A3B";
 
 /// A file name that is safe inside a shell command: letters, digits, '.', '_' and '-' only.
@@ -70,20 +72,21 @@ pub fn plan(a: std.mem.Allocator, shards: []const []const u8, headers: []const [
     return hdr.toOwnedSlice(a);
 }
 
-extern "c" fn system(cmd: [*:0]const u8) c_int;
-
-/// curl one file of the base repo (or bytes `range` of it) into `dest`. Names are checked
-/// first: they go into a shell command.
-fn curl(a: std.mem.Allocator, file: []const u8, range: ?[2]u64, dest: []const u8) !void {
-    if (!shellSafe(file) or std.mem.indexOfScalar(u8, dest, '\'') != null) return error.UnsafeName;
-    const cmd = try curlCmd(a, file, range, dest);
-    if (system(cmd.ptr) != 0) return error.DownloadFailed;
+/// curl one file of the base repo (or bytes `range` of it) into `dest` (argument list, no shell).
+fn curl(io: std.Io, a: std.mem.Allocator, file: []const u8, range: ?[2]u64, dest: []const u8) !void {
+    if (!shellSafe(file)) return error.UnsafeName;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    if (!pull_cli.runCurl(io, try curlArgv(arena.allocator(), file, range, dest))) return error.DownloadFailed;
 }
 
-/// The curl line; a silent connection ends after the stall bounds instead of hanging pull.
-fn curlCmd(a: std.mem.Allocator, file: []const u8, range: ?[2]u64, dest: []const u8) ![:0]const u8 {
-    const r = if (range) |g| try std.fmt.allocPrint(a, "-r {d}-{d}", .{ g[0], g[0] + g[1] -| 1 }) else "";
-    return std.fmt.allocPrintSentinel(a, "curl -fsL --connect-timeout 30 --speed-limit 1024 --speed-time 120 {s} 'https://huggingface.co/{s}/resolve/main/{s}' -o '{s}'", .{ r, base_repo, file, dest }, 0);
+/// The curl argv; a silent connection ends after the stall bounds instead of hanging pull.
+fn curlArgv(a: std.mem.Allocator, file: []const u8, range: ?[2]u64, dest: []const u8) ![]const []const u8 {
+    if (range) |g| {
+        const r = try std.fmt.allocPrint(a, "{d}-{d}", .{ g[0], g[0] + g[1] -| 1 });
+        return pull_cli.curlArgv(a, &.{ "-s", "-r", r }, base_repo, file, dest);
+    }
+    return pull_cli.curlArgv(a, &.{"-s"}, base_repo, file, dest);
 }
 
 /// A range download must be exactly `want` bytes: a server that ignores the range sends 200
@@ -95,7 +98,7 @@ fn expectSize(io: std.Io, dir: std.Io.Dir, path: []const u8, want: u64) !void {
 
 /// curl a byte range of `file` into `scratch` and check its length.
 fn fetchRange(io: std.Io, a: std.mem.Allocator, file: []const u8, from: u64, len: u64, scratch: []const u8) !void {
-    try curl(a, file, .{ from, len }, scratch);
+    try curl(io, a, file, .{ from, len }, scratch);
     try expectSize(io, std.Io.Dir.cwd(), scratch, len);
 }
 
@@ -107,7 +110,7 @@ pub fn pull(io: std.Io, a: std.mem.Allocator, dest: []const u8, out: *std.Io.Wri
     const asm_path = try std.fmt.allocPrint(a, "{s}.tmp", .{dest});
     defer cwd.deleteFile(io, tmp) catch {};
     errdefer cwd.deleteFile(io, asm_path) catch {};
-    try curl(a, "model.safetensors.index.json", null, tmp);
+    try curl(io, a, "model.safetensors.index.json", null, tmp);
     const index = try cwd.readFileAlloc(io, tmp, a, .limited(64 << 20));
     const iv = try obj(try std.json.parseFromSliceLeaky(std.json.Value, a, index, .{}));
     var shard_set: std.StringArrayHashMapUnmanaged(void) = .empty;
@@ -181,11 +184,17 @@ test "range downloads must have the exact length" {
     try std.testing.expectEqual(@as(usize, 8), h.len);
 }
 
-test "curl line has stall bounds and a zero-length range is not reversed" {
+test "curl argv has stall bounds and a zero-length range is not reversed" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const c = try curlCmd(arena.allocator(), "f.safetensors", .{ 0, 0 }, "d");
-    try std.testing.expect(std.mem.indexOf(u8, c, "--speed-time 120") != null and std.mem.indexOf(u8, c, "-r 0-0 ") != null);
+    const c = try curlArgv(arena.allocator(), "f.safetensors", .{ 0, 0 }, "d");
+    var speed = false;
+    var range = false;
+    for (c, 0..) |x, i| {
+        if (std.mem.eql(u8, x, "120")) speed = true;
+        if (std.mem.eql(u8, x, "-r") and std.mem.eql(u8, c[i + 1], "0-0")) range = true;
+    }
+    try std.testing.expect(speed and range);
 }
 
 test "shell-safe names" {

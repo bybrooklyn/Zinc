@@ -51,8 +51,6 @@ pub fn parseShardIndex(alloc: std.mem.Allocator, index_json: []const u8) ![][]u8
     return list.toOwnedSlice(alloc);
 }
 
-extern "c" fn system(cmd: [*:0]const u8) c_int;
-
 /// Repo ids and directories end up inside a single-quoted shell word.
 fn isSafeRepo(repo: []const u8) bool {
     if (repo.len == 0 or std.mem.indexOf(u8, repo, "..") != null) return false;
@@ -62,14 +60,38 @@ fn isSafeRepo(repo: []const u8) bool {
     return true;
 }
 
-fn curlCmd(alloc: std.mem.Allocator, repo: []const u8, file: []const u8, dest: []const u8, flags: []const u8) ![:0]const u8 {
-    return try std.fmt.allocPrintSentinel(alloc, "curl -fL --connect-timeout 30 --speed-limit 1024 --speed-time 120 {s} 'https://huggingface.co/{s}/resolve/main/{s}' -o '{s}'", .{ flags, repo, file, dest }, 0);
+/// curl's argument list (no shell: cmd.exe would keep single quotes literally). Bounds make a
+/// silent connection end after the stall time instead of hanging; `extra` goes before the URL.
+pub fn curlArgv(a: std.mem.Allocator, extra: []const []const u8, repo: []const u8, file: []const u8, dest: []const u8) ![]const []const u8 {
+    var v: std.ArrayList([]const u8) = .empty;
+    try v.appendSlice(a, &.{ "curl", "-fL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120" });
+    try v.appendSlice(a, extra);
+    try v.append(a, try std.fmt.allocPrint(a, "https://huggingface.co/{s}/resolve/main/{s}", .{ repo, file }));
+    try v.appendSlice(a, &.{ "-o", dest });
+    return v.items;
 }
 
-fn curl(alloc: std.mem.Allocator, repo: []const u8, file: []const u8, dest: []const u8, flags: []const u8) !bool {
-    const cmd = try curlCmd(alloc, repo, file, dest, flags);
-    defer alloc.free(cmd);
-    return system(cmd.ptr) == 0;
+/// Run `argv` (no shell) and wait; Ctrl-C stops the child, not zn (as system() did).
+pub fn runArgv(io: std.Io, argv: []const []const u8) !std.process.Child.Term {
+    var child = try std.process.spawn(io, .{ .argv = argv });
+    if (@import("builtin").os.tag == .windows) return child.wait(io); // Ctrl+C reaches the child's console group
+    const ign: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    var old: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.INT, &ign, &old);
+    defer std.posix.sigaction(.INT, &old, null);
+    return child.wait(io);
+}
+
+/// Run curl on `argv`; true when it exited 0 (a curl that cannot start is a failed download).
+pub fn runCurl(io: std.Io, argv: []const []const u8) bool {
+    const t = runArgv(io, argv) catch return false;
+    return t == .exited and t.exited == 0;
+}
+
+fn curl(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, file: []const u8, dest: []const u8, extra: []const []const u8) !bool {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    return runCurl(io, try curlArgv(arena.allocator(), extra, repo, file, dest));
 }
 
 /// A shard is complete when its header parses and every tensor it lists fits in the file.
@@ -89,16 +111,16 @@ pub fn executePull(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, dir: 
     for ([_][]const u8{ "config.json", "model.safetensors.index.json" }) |f| {
         const dest = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, f });
         defer alloc.free(dest);
-        if (!try curl(alloc, repo, f, dest, "-s")) return error.DownloadFailed;
+        if (!try curl(io, alloc, repo, f, dest, &.{"-s"})) return error.DownloadFailed;
     }
     // not every repo has one
     const gen_dest = try std.fmt.allocPrint(alloc, "{s}/generation_config.json", .{dir});
     defer alloc.free(gen_dest);
-    _ = try curl(alloc, repo, "generation_config.json", gen_dest, "-s");
+    _ = try curl(io, alloc, repo, "generation_config.json", gen_dest, &.{"-s"});
     const tok_dest = try std.fmt.allocPrint(alloc, "{s}/tokenizer.json", .{dir});
     defer alloc.free(tok_dest);
-    if (!try curl(alloc, repo, "tokenizer.json", tok_dest, "-s") and
-        !try curl(alloc, repo, "tokenizer-compat/tokenizer.json", tok_dest, "-s")) return error.DownloadFailed;
+    if (!try curl(io, alloc, repo, "tokenizer.json", tok_dest, &.{"-s"}) and
+        !try curl(io, alloc, repo, "tokenizer-compat/tokenizer.json", tok_dest, &.{"-s"})) return error.DownloadFailed;
 
     const idx_path = try std.fmt.allocPrint(alloc, "{s}/model.safetensors.index.json", .{dir});
     defer alloc.free(idx_path);
@@ -120,11 +142,11 @@ pub fn executePull(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, dir: 
         }
         try out.print("  [{d}/{d}] {s}\n", .{ i + 1, shards.len, sh });
         try out.flush();
-        const finished = try curl(alloc, repo, sh, local, "-C - --progress-bar");
+        const finished = try curl(io, alloc, repo, sh, local, &.{ "-C", "-", "--progress-bar" });
         // a whole transfer that still has no valid header was corrupt before: fetch it afresh once
         if (finished and !shardComplete(io, alloc, local)) {
             std.Io.Dir.cwd().deleteFile(io, local) catch {};
-            _ = try curl(alloc, repo, sh, local, "--progress-bar");
+            _ = try curl(io, alloc, repo, sh, local, &.{"--progress-bar"});
         }
         if (!shardComplete(io, alloc, local)) return error.DownloadFailed;
     }
@@ -192,12 +214,27 @@ test "an index with no shards, or a shard that is not .safetensors, is refused" 
     try std.testing.expectError(error.UnsafeShardPath, parseShardIndex(alloc, "{\"weight_map\":{\"a\":\"config.json\"}}"));
 }
 
-test "curl command carries stall bounds" {
-    const alloc = std.testing.allocator;
-    const c = try curlCmd(alloc, "a/b", "f", "d", "-s");
-    defer alloc.free(c);
-    try std.testing.expect(std.mem.indexOf(u8, c, "--connect-timeout 30") != null);
-    try std.testing.expect(std.mem.indexOf(u8, c, "--speed-time") != null);
+test "curl argv carries stall bounds and keeps odd paths as one argument" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const v = try curlArgv(arena.allocator(), &.{ "-C", "-" }, "a/b", "f", "C:\\my dir\\it's");
+    var n: usize = 0;
+    for (v, 0..) |x, i| {
+        if (std.mem.eql(u8, x, "--speed-time")) n += 1;
+        if (std.mem.eql(u8, x, "--connect-timeout")) n += 1;
+        try std.testing.expect(std.mem.indexOfScalar(u8, x, '\'') == null or i == v.len - 1);
+    }
+    try std.testing.expectEqual(@as(usize, 2), n);
+    try std.testing.expectEqualStrings("https://huggingface.co/a/b/resolve/main/f", v[v.len - 3]);
+    try std.testing.expectEqualStrings("C:\\my dir\\it's", v[v.len - 1]);
+}
+
+test "runCurl is true only for exit 0 (no real download)" {
+    const io = std.testing.io;
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    try std.testing.expect(runCurl(io, &.{"true"}));
+    try std.testing.expect(!runCurl(io, &.{"false"}));
+    try std.testing.expect(!runCurl(io, &.{"zn-no-such-curl"}));
 }
 
 test "repo ids that could break out of the shell quoting are rejected" {
