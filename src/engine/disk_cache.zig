@@ -107,6 +107,7 @@ pub fn write(io: std.Io, a: std.mem.Allocator, dir: []const u8, snap: *const Sna
                 try o.int(l.ple_next);
             }
         }
+        try f.sync(io); // before the rename: a crash must not leave the final name on unwritten (zero-filled) blocks
     }
     try cwd.rename(tmp, cwd, final, io);
     prune(io, a, dir) catch {};
