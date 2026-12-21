@@ -176,7 +176,7 @@ pub fn available(buf: *[5]*const Table) []*const Table {
         }
         buf[n] = &x86.table;
         n += 1;
-        if (x86.zen5Offered()) { // not the default until measured on the real model
+        if (x86.zen5Offered()) { // same kernels as table on zen5 builds; kept so ZINC_ISA=zen5 can force it
             buf[n] = &x86.asm_table;
             n += 1;
         }
