@@ -186,8 +186,8 @@ test "the PLE row-cache budget is shared by the layers, not given to each" {
     try std.testing.expectEqual(@as(usize, 512 << 20), perLayerCache(512, 0));
 }
 
-/// ZINC_PLE_CACHE_MB (default 512, at most 1/8 of available RAM; 0: off) of n-gram rows
-/// kept in RAM, and decode's read-ahead threads.
+/// ZINC_PLE_CACHE_MB (default 8% of total RAM, max 4 GiB, 512 MB if unknown; 0: off) of
+/// n-gram rows kept in RAM, and decode's read-ahead threads.
 fn pleCache(io: std.Io, m: *engine.Model, out: *std.Io.Writer) !void {
     var mb: usize = 512;
     if (libc.getenv("ZINC_PLE_CACHE_MB")) |v| {
@@ -198,8 +198,13 @@ fn pleCache(io: std.Io, m: *engine.Model, out: *std.Io.Writer) !void {
     } else if (engine.ram_budget.effective() != null) {
         mb = try plePlanned(out);
     } else {
-        const avail = availableRam(io);
-        if (avail != 0) mb = @min(mb, avail / 8 >> 20);
+        const total = totalRam(io);
+        if (total == 0) {
+            try out.writeAll("zn: PLE row cache 512 MB (MemTotal unknown)\n");
+        } else {
+            mb = @min(4096, (total / 100 * 8) >> 20);
+            try out.print("zn: PLE row cache {d} MB (8% of {d} GB RAM, max 4096)\n", .{ mb, total >> 30 });
+        }
     }
     if (mb == 0) return;
     var n_ple: usize = 0;
@@ -752,12 +757,24 @@ pub fn availableRam(io: std.Io) u64 {
     return engine.kv_room.capped(avail, "");
 }
 
+/// MemTotal from /proc/meminfo; 0 if unknown.
+fn totalRam(io: std.Io) u64 {
+    var buf: [8192]u8 = undefined;
+    const text = std.Io.Dir.cwd().readFile(io, "/proc/meminfo", &buf) catch return 0;
+    return parseMeminfo(text, "MemTotal:") orelse 0;
+}
+
 /// Bytes from the "MemAvailable: N kB" line of /proc/meminfo.
 fn parseMemAvailable(text: []const u8) ?u64 {
+    return parseMeminfo(text, "MemAvailable:");
+}
+
+/// Bytes from the `key` ("Name: N kB") line of /proc/meminfo.
+fn parseMeminfo(text: []const u8, key: []const u8) ?u64 {
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |l| {
-        if (!std.mem.startsWith(u8, l, "MemAvailable:")) continue;
-        var it = std.mem.tokenizeScalar(u8, l["MemAvailable:".len..], ' ');
+        if (!std.mem.startsWith(u8, l, key)) continue;
+        var it = std.mem.tokenizeScalar(u8, l[key.len..], ' ');
         const kb = std.fmt.parseInt(u64, it.next() orelse return null, 10) catch return null;
         return std.math.mul(u64, kb, 1024) catch null;
     }
