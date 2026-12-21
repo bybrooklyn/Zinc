@@ -5,6 +5,7 @@
 //! ZINC_BENCH_THREADS: CPU threads (default 8); ZINC_BENCH_BF16=1: bf16 trunk (else int8);
 //! ZINC_BENCH_PACK=q6|q4: the trunk packed; ZINC_BENCH_EACH=1: each matrix's GEMM alone;
 //! ZINC_BENCH_GPU_ONLY=1: stop after the GPU parts.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const vmem = @import("../sys/vmem.zig");
 const libc = @import("../sys/pc.zig").c;
@@ -42,7 +43,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     const gpu: ?*Gpu = Gpu.init(gpa, 0) catch null;
     defer if (gpu) |g| g.deinit();
     if (gpu) |g| try gpuParts(gpa, g, rnd, ns, out) else try out.writeAll("  no GPU: trunk skipped\n");
-    if (libc.getenv("ZINC_BENCH_GPU_ONLY") != null) return 0;
+    if (debug_env.benchGpuOnly()) return 0;
     try cpuExperts(gpa, pool, rnd, ns, out);
     try attnParts(gpa, pool, gpu, rnd, ns, out);
     return 0;
@@ -80,7 +81,7 @@ fn ms(t0: u64) f64 {
 /// Trunk GEMMs a GDN and an attention layer, and the routed experts' round trip.
 fn gpuParts(gpa: std.mem.Allocator, gpu: *Gpu, rnd: std.Random, ns: []const usize, out: *std.Io.Writer) !void {
     gpu.act8 = true;
-    const bf = std.c.getenv("ZINC_BENCH_BF16") != null; // the trunk as a bf16 plan keeps it
+    const bf = debug_env.benchBf16(); // the trunk as a bf16 plan keeps it
     const pack: u8 = if (std.c.getenv("ZINC_BENCH_PACK")) |v| (if (std.mem.eql(u8, std.mem.span(v), "q6")) '6' else if (std.mem.eql(u8, std.mem.span(v), "q4")) '4' else 0) else 0;
     const all = hc ++ hc ++ moe_mm ++ gdn ++ att;
     var mats: [all.len]Mat = undefined;
@@ -170,7 +171,7 @@ fn gpuParts(gpa: std.mem.Allocator, gpu: *Gpu, rnd: std.Random, ns: []const usiz
 }
 
 fn chain(gpu: *Gpu, common: []const Mat, own: []const Mat, n: usize, xd: u64, yd: u64) !f64 {
-    if (libc.getenv("ZINC_BENCH_EACH") != null) for ([_][]const Mat{ common, own }) |set| for (set) |m| {
+    if (debug_env.benchEach()) for ([_][]const Mat{ common, own }) |set| for (set) |m| {
         var b1: f64 = 1e9;
         var o1: [1]f32 = undefined;
         for (0..4) |_| {

@@ -4,6 +4,7 @@
 //! a branch) and width (branches, each the pending token and its drafts), for three keeps:
 //! the last branch whole (old's best), the first branch whole, one row. ms a round (no
 //! graphs, so launches count) and MB of state copies (read + write).
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const testing = std.testing;
 const Gpu = @import("gpu.zig").Gpu;
@@ -53,7 +54,7 @@ fn copiedMb(w: usize, cut: bool) f64 {
 }
 
 test "ZINC_GDN_ROUND_BENCH=1: GDN rounds by depth and width, copies against none" {
-    if (std.c.getenv("ZINC_GDN_ROUND_BENCH") == null) return error.SkipZigTest;
+    if (!debug_env.gdnRoundBench()) return error.SkipZigTest;
     const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

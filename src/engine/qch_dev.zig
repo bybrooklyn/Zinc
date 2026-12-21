@@ -1,5 +1,6 @@
 //! The correction head (qch.zig) on device x rows, from existing kernels: group RMS with unit
 //! weights, A and B as resident f32 matrices, SiLU (times ones), add.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const Gpu = @import("gpu.zig").Gpu;
@@ -74,7 +75,7 @@ test "qch on the GPU equals the CPU head; its cost at the real shape (ZINC_QCH_B
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
     var prng = std.Random.DefaultPrng.init(4);
-    const bench = std.c.getenv("ZINC_QCH_BENCH") != null;
+    const bench = debug_env.qchBench();
     const mem = @import("../mem/mem.zig");
     const un0 = mem.vram.getPtrConst(.untagged).taken.load(.monotonic);
     for ([_][2]usize{ .{ 128, 8 }, .{ 2048, 64 }, .{ 2048, 16 }, .{ 2048, 256 } }) |sh| {

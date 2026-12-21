@@ -1,5 +1,6 @@
 //! pf_warm asks for exactly the routed experts' pages that are not resident (the plan,
 //! checked through an injected issue: untouched anonymous pages are never resident).
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const testing = std.testing;
 const bpx = @import("bpx.zig");
@@ -296,7 +297,7 @@ test "a chunk's experts over the pool are the caller's alone, bit for bit (every
 }
 
 test "ZINC_MOE_BENCH=1: a 4096-token chunk's rotate + quantize, one thread and the pool" {
-    if (std.c.getenv("ZINC_MOE_BENCH") == null) return error.SkipZigTest;
+    if (!debug_env.moeBench()) return error.SkipZigTest;
     const H = 2048;
     const n = 4096;
     const gpa = testing.allocator;

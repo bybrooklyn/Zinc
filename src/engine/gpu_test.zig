@@ -1,3 +1,4 @@
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const testing = std.testing;
@@ -855,7 +856,7 @@ test "the chunkwise GDN recurrence matches the token-by-token kernel, ragged len
         var es: f32 = 0;
         for (o[0], o[1]) |x, y| eo = @max(eo, @abs(x - y) / (1 + @abs(x)));
         for (s[0], s[1]) |x, y| es = @max(es, @abs(x - y) / (1 + @abs(x)));
-        if (libc.getenv("ZINC_GDN_BENCH") != null) std.debug.print("GDN chunkwise {d} tokens, {d} heads, {s}: out {e:.2} state {e:.2}\n", .{ n, cs.nv, @tagName(cs.kind), eo, es });
+        if (debug_env.gdnBench()) std.debug.print("GDN chunkwise {d} tokens, {d} heads, {s}: out {e:.2} state {e:.2}\n", .{ n, cs.nv, @tagName(cs.kind), eo, es });
         for (o[0], o[1]) |x, y| try testing.expectApproxEqAbs(x, y, 1e-4 * (1 + @abs(x)));
         for (s[0], s[1]) |x, y| try testing.expectApproxEqAbs(x, y, 1e-4 * (1 + @abs(x)));
     }
@@ -1184,7 +1185,7 @@ test "gdnRun gives the same outputs and state chunkwise as with ZINC_GDN_SEQ" {
 }
 
 test "ZINC_GDN_BENCH=1: time the prefill GDN kernels at 512, 2048 and 4096 tokens, 32 heads" {
-    if (libc.getenv("ZINC_GDN_BENCH") == null) return error.SkipZigTest;
+    if (!debug_env.gdnBench()) return error.SkipZigTest;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -2321,7 +2322,7 @@ test "k_group_rms_q at group 2048 keeps the loop path's bits by default" {
 }
 
 test "ZINC_FUSE_BENCH=1: time the fused decode GDN and layer-boundary launches" {
-    if (libc.getenv("ZINC_FUSE_BENCH") == null) return error.SkipZigTest;
+    if (!debug_env.fuseBench()) return error.SkipZigTest;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
     gpu.act8 = true;
@@ -2762,7 +2763,7 @@ test "the GPU attention core at the real shapes: prep to the bit, output within 
 }
 
 test "ZINC_ATTN_BENCH=1: time a decode attention core at 4K and 32K tokens, GPU and CPU" {
-    if (libc.getenv("ZINC_ATTN_BENCH") == null) return error.SkipZigTest;
+    if (!debug_env.attnBench()) return error.SkipZigTest;
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();

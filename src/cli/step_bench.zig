@@ -6,6 +6,7 @@
 //! kernel's time and bandwidth, scaled to 40 layers and the full lm_head. `defer` and
 //! `streams`: step_modes.zig instead. ZINC_BENCH_XCOPIES: distinct expert copies (default 1,
 //! cache-resident; 64 or more make the CPU experts read memory as the real model's do).
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const engine = @import("../engine/model.zig");
@@ -222,7 +223,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     const vocab = env("ZINC_BENCH_VOCAB", full_vocab / 4);
     var model = try build(gpa, n_layers, vocab, null);
     defer model.deinit();
-    const bf = libc.getenv("ZINC_BENCH_BF16") != null; // trunk in bf16, not int8
+    const bf = debug_env.benchBf16(); // trunk in bf16, not int8
     const s = try engine.offload.upload(gpu, &model, .{ .reserve = 0, .q8 = !bf, .classes = false });
     if (s.skipped_bytes > 0) {
         try out.print("zn bench step: {d} MB did not fit in VRAM\n", .{s.skipped_bytes >> 20});

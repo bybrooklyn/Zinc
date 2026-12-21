@@ -1,6 +1,7 @@
 //! `zn bench mtp`: the MTP head at the real shapes with random weights (~2.8 GB of RAM,
 //! ~0.6 GB of VRAM; no model files): what a draft and a teacher-forced entry cost on the
 //! head's device step, where that time goes, and the host head for comparison.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const engine = @import("../engine/model.zig");
 const moe = @import("../engine/moe.zig");
@@ -42,7 +43,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     for (lm) |*w| w.* = (w.* & 0x807f) | 0x3c00; // finite, magnitudes in [2^-7, 2^-6)
     const lm_head: @import("../engine/mat.zig").Mat = .{ .enc = .bf16, .rows = V, .cols = H, .data = std.mem.sliceAsBytes(lm) };
     // ZINC_BENCH_MTP_SMALL=1: only the new draft path (no full lm_head in VRAM: ~0.6 GB less)
-    const small = std.c.getenv("ZINC_BENCH_MTP_SMALL") != null;
+    const small = debug_env.benchMtpSmall();
     if (!small) try gpu.uploadQ8(lm_head);
     var base: engine.Model = undefined;
     base.cfg = cfg;
