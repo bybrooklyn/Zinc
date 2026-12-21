@@ -49,7 +49,7 @@ free_gib() { df -BG --output=avail /mnt/AI_Drive | tail -1 | tr -dc '0-9'; }
 need() { # need GIB stage
   local f; f=$(free_gib)
   df -h /mnt/AI_Drive | tail -1
-  if [ "$f" -lt "$1" ]; then echo "$2: refuse: $f GiB free, need about $1 GiB" >&2; return 1; fi
+  if [ -z "$f" ] || [ "$f" -lt "$1" ]; then echo "$2: refuse: ${f:-unknown} GiB free, need about $1 GiB" >&2; return 1; fi
 }
 trunk_env() { if [ "$TRUNK_Q6" = 1 ]; then echo ZINC_TRUNK_Q6=1; else echo ZINC_TRUNK_Q6=0; fi; }
 # Hyper-connections, GDN a/b gates and the HC mixer stay BF16 (D13, Ava 2026-12-18; gpu_prec.zig class names).
