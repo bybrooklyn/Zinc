@@ -68,6 +68,7 @@ pub const Scheduler = struct {
     hold: std.atomic.Value(bool) = .init(false), // tests: no ticks while set
     park_hook: ?ParkHook = null, // tests: parkGrows pauses after slot_released is set, before it frees rd/slot
     work: std.atomic.Mutex = .unlocked, // held for each tick, or by `pause`
+    pausers: std.atomic.Value(u32) = .init(0), // threads waiting in `pause`: the loop lets them in first
     swept: u64 = 0, // when idle conversations were last looked at
     busy_at: u64 = 0, // when a tick last did work
     beat: std.atomic.Value(u64) = .init(0), // prefill chunks and decode rounds done (lane.Queue.beat)
@@ -188,7 +189,9 @@ pub const Scheduler = struct {
     /// Wait out the current tick and hold off the next (unpause after): the pool, the GPU
     /// and the image cache are another thread's meanwhile (a connection's image encode).
     pub fn pause(s: *Scheduler) void {
+        _ = s.pausers.fetchAdd(1, .acq_rel);
         while (!s.work.tryLock()) std.Io.sleep(s.io, .fromMicroseconds(200), .awake) catch {};
+        _ = s.pausers.fetchSub(1, .acq_rel);
     }
 
     pub fn unpause(s: *Scheduler) void {
@@ -305,7 +308,7 @@ pub const Scheduler = struct {
         s.tid.store(std.Thread.getCurrentId(), .release);
         var idle: u6 = 0;
         while (!s.quit.load(.acquire) or s.active.items.len > 0) {
-            if (!s.hold.load(.acquire) and s.work.tryLock()) {
+            if (!s.hold.load(.acquire) and s.pausers.load(.acquire) == 0 and s.work.tryLock()) {
                 // nothing to run: serve's system prompt prefix, if one waits
                 const did = s.tick() or (s.active.items.len == 0 and s.waiting() == 0 and !shutdown.requested() and s.runWarm());
                 s.kv_high = @max(s.kv_high, @import("../kv/pages.zig").live_bytes.load(.monotonic));

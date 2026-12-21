@@ -62,6 +62,7 @@ pub const Client = struct {
     truncated: bool = false,
     reused: usize = 0,
     looping: bool = false,
+    seen: std.atomic.Value(u64) = .init(0), // tokens delivered so far
     pings: std.atomic.Value(u64) = .init(0), // keep-alives lane.run handed its hook
     cut: ?engine.gen_limit.Why = null,
 
@@ -72,6 +73,7 @@ pub const Client = struct {
             return error.StopSequence;
         }
         try c.got.append(testing.allocator, id);
+        _ = c.seen.fetchAdd(1, .release);
     }
 
     pub fn run(c: *Client, s: *Scheduler, m: *const engine.Model) void {
@@ -1670,4 +1672,28 @@ test "kv budget: one conversation's own prefix-cache entries do not count twice"
     try runAll(s, &rig.model, &two);
     try testing.expectEqual(@as(?anyerror, null), two[0].err);
     try testing.expectEqual(@as(usize, 8), two[0].got.items.len);
+}
+
+test "pause gets in within a few ticks while a stream keeps the loop busy (#155)" {
+    const gpa = testing.allocator;
+    var rig: Rig = undefined;
+    try rig.init(gpa, false);
+    defer rig.deinit();
+    var slots = try Slots.init(gpa, &rig.model, rig.settings(), 1, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try Scheduler.create(gpa, testing.io, &slots, .{});
+    defer s.destroy();
+    try s.start();
+    var c: Client = .{ .prompt = long[0..6], .max = 4000 };
+    defer c.got.deinit(gpa);
+    const th = try std.Thread.spawn(.{}, Client.run, .{ &c, s, &rig.model });
+    while (c.seen.load(.acquire) < 8) std.Thread.yield() catch {};
+    const before = c.seen.load(.acquire);
+    s.pause(); // old code: waits for the whole reply
+    const gap = c.seen.load(.acquire) - before;
+    s.unpause();
+    th.join();
+    try testing.expect(gap <= 64);
+    try testing.expect(c.got.items.len > gap); // the reply carries on after unpause
+    try testing.expect(c.err == null);
 }
