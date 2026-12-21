@@ -32,7 +32,7 @@ majority of routed uses.
 
 ## 2. RAM tier
 
-`--ram N` / `--lite` (docs/36) splits one budget; `--ram auto` (new) sizes it from
+`--ram N` / `--lite` (docs/42) splits one budget; `--ram auto` (new) sizes it from
 free RAM at load, so a 16 GB box with the desktop already holding its share plans the
 tier the free-RAM path would. On the real model's sizes, 13 GiB free (16 GB total
 less ~3 GiB of OS/desktop): 7.76 GiB resident (60% of experts), as `xtier_plan` has
@@ -61,7 +61,7 @@ Cold experts fault in from the file. Two readers keep them off the critical path
 
 - `xtier.note` issues `MADV_WILLNEED` (now `POSIX_FADV_WILLNEED` on the mapping's fd,
   `filemap.advise`) for a cold expert's ranges when it is routed, so a layer's misses
-  load together (measured standalone in docs/36: 2.6 GB/s at 8 in flight against
+  load together (measured standalone in docs/42: 2.6 GB/s at 8 in flight against
   0.31 GB/s one fault at a time; labelled synthetic there).
 - The GPU-trunk decode's next-layer predictor (`prefetch.zig`: score layer L+1's
   router from layer L's MoE input while the GPU runs L+1's mixer; 57% top-8, 72%

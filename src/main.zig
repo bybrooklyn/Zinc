@@ -78,7 +78,7 @@ fn run(init: std.process.Init) !u8 {
     }
 
     const cmd = args[1];
-    // --ram N / --lite (docs/36): one RAM budget for the engine; no scope floor then
+    // --ram N / --lite (docs/42): one RAM budget for the engine; no scope floor then
     const rb = zinc.engine.ram_budget;
     const takes_ram = for ([_][]const u8{ "serve", "chat", "gen", "bench", "perf", "plan" }) |c| {
         if (std.mem.eql(u8, cmd, c)) break true;

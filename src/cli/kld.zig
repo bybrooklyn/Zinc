@@ -25,7 +25,7 @@ const usage =
     \\  alloc. The file must be the GPTQ base the error table was measured beside (same rotation).
     \\       zn kld --model DIR --texts DIR --save-topk OUT [--tokens 12800] [--window 2048] [--topk 64]
     \\       zn kld --model DIR --experts FILE --ref-topk OUT [--json OUT] [--baseline JSON]
-    \\  At scale (docs/34): each DIR/*.txt is a domain (`zn eval fetch` writes ~/.zinc/evals/kl);
+    \\  At scale (docs/40): each DIR/*.txt is a domain (`zn eval fetch` writes ~/.zinc/evals/kl);
     \\  its first --tokens tokens in windows, the reference as top-k logits (~0.5 KB a token),
     \\  one resumable file a window. Reports KL (a lower bound), top-1 and perplexity per domain
     \\  with 95% intervals; --baseline: exit 3 when KL rises above the baseline's upper bound.

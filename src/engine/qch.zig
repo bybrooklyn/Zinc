@@ -1,4 +1,4 @@
-//! Quantization correction head (docs/37): x += B act(A n(x)) on the lm_head's input,
+//! Quantization correction head (docs/43): x += B act(A n(x)) on the lm_head's input,
 //! n(x) = x / rms(x), trained by zn qch-train so the quantized model's logits follow BF16's.
 //! File `<experts>.qch`: Header, A f32 [r][H], B f32 [H][r].
 const std = @import("std");

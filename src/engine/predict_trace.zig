@@ -1,4 +1,4 @@
-//! ZINC_TRACE_DUMP=DIR: per-decode-token routing traces for tools/predict/ (docs/35-predictor-lab.md).
+//! ZINC_TRACE_DUMP=DIR: per-decode-token routing traces for tools/predict/ (docs/41-predictor-lab.md).
 //! One file per generation (Session.generateStream): <DIR>/trace-<n>.zpt. Little-endian.
 //! Header "ZPT1": u16 layers, experts, top_k, hidden, hc_count, flags (1 = MTP records present,
 //!   2 = host path: tracing forces the host step, so no record here is device-trunk routing);

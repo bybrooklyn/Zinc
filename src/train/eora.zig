@@ -1,4 +1,4 @@
-//! EoRA/QERA closed form (docs/37, variant C): the rank-r B A nearest dW = W - Wq on the
+//! EoRA/QERA closed form (docs/43, variant C): the rank-r B A nearest dW = W - Wq on the
 //! layer's inputs, min ||(dW - B A) Xᵀ||. B = the top r eigenvectors of dW C dWᵀ (C = XᵀX),
 //! A = Bᵀ dW.
 const std = @import("std");

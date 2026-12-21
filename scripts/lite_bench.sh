@@ -1,5 +1,5 @@
 #!/bin/sh
-# Peak RSS and tok/s at 8, 12 and 16 GB budgets (docs/36 "Lite mode"). Real model: the
+# Peak RSS and tok/s at 8, 12 and 16 GB budgets (docs/42 "Lite mode"). Real model: the
 # main session runs it. Each run is capped 2 GB over its budget so a leak fails, not swaps.
 set -u
 zn=${ZN:-./zig-out/bin/zn}

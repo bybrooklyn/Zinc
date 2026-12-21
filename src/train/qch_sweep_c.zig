@@ -1,4 +1,4 @@
-//! ZINC_QCH_SWEEP=1, variant C (docs/37): EoRA corrections on the hottest experts of the
+//! ZINC_QCH_SWEEP=1, variant C (docs/43): EoRA corrections on the hottest experts of the
 //! widened tiny model. W' = Wq + B A, B A the rank-r fit of W - Wq on the expert's BF16
 //! inputs over the train text (eora.zig), run as BF16 experts holding W'. Lines "QCH|".
 const std = @import("std");

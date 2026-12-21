@@ -1,4 +1,4 @@
-//! `zn qch-train`: fit the quantization correction head (docs/37) to BF16 reference logits.
+//! `zn qch-train`: fit the quantization correction head (docs/43) to BF16 reference logits.
 const std = @import("std");
 const shutdown = @import("../sys/shutdown.zig");
 const engine = @import("../engine/model.zig");
@@ -20,7 +20,7 @@ const usage =
     \\       [--act linear|silu] [--k N] [--epochs N] [--lr X] [--vocab N|FILE] [--threads N]
     \\       [--gpu auto|off|N]
     \\  REF: BF16 reference logits from `zn kld --save` (with no --experts), or a top-k
-    \\  reference directory from `zn kld --texts D --save-topk OUT` (docs/34; ~2 KiB a position
+    \\  reference directory from `zn kld --texts D --save-topk OUT` (docs/40; ~2 KiB a position
     \\  at k 256, resumable by window; --k takes --topk's first k). Trains on REF's
     \\  positions (every 10th block of 256 is validation), reports exact KL on --test (another
     \\  text's reference) or the validation blocks. Writes FILE (default: the experts file + .qch),
@@ -37,7 +37,7 @@ const Opts = struct {
     testref: ?[]const u8 = null,
     out: ?[]const u8 = null,
     rank: usize = 0,
-    act: bool = false, // linear won on the tiny model (docs/37)
+    act: bool = false, // linear won on the tiny model (docs/43)
     k: usize = 256,
     vocab: ?[]const u8 = null,
     f: fit.Opts = .{},

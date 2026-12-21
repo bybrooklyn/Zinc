@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Score expert predictors on .zpt traces. Recall is MEASURED on held-out tokens;
-bytes are MODELLED (expert size is a parameter). docs/35-predictor-lab.md."""
+bytes are MODELLED (expert size is a parameter). docs/41-predictor-lab.md."""
 import argparse, json, sys
 import numpy as np
 sys.path.insert(0, __file__.rsplit("/", 1)[0])

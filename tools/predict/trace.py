@@ -1,4 +1,4 @@
-"""Loader for ZINC_TRACE_DUMP .zpt files (docs/35). numpy only."""
+"""Loader for ZINC_TRACE_DUMP .zpt files (docs/41). numpy only."""
 import struct
 import numpy as np
 
