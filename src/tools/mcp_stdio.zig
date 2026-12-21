@@ -17,14 +17,15 @@ dead: bool = false,
 
 /// The server sees our environment (it needs PATH, HOME...) minus our own API key, with `env` on top.
 pub fn childEnv(a: std.mem.Allocator, env: []const rpc.KV) !std.process.Environ.Map {
-    var map = std.process.Environ.Map.init(a);
+    // Windows: from the process block (libc.environ is empty there)
+    var map = if (win) try (std.process.Environ{ .block = .global }).createMap(a) else std.process.Environ.Map.init(a);
     errdefer map.deinit();
     var i: usize = 0;
-    while (libc.environ[i]) |e| : (i += 1) {
+    if (!win) while (libc.environ[i]) |e| : (i += 1) {
         const kv = std.mem.span(e);
         const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
         try map.put(kv[0..eq], kv[eq + 1 ..]);
-    }
+    };
     _ = map.swapRemove("ZINC_API_KEY"); // the map ignores name case on Windows
     for (env) |kv| try map.put(kv.name, kv.value);
     return map;

@@ -218,19 +218,26 @@ test "mcp stdio: a server that ignores SIGTERM is killed after the grace, not wa
     try t.expect(std.Io.Clock.awake.now(t.io).nanoseconds - t0 < 10 * std.time.ns_per_s);
 }
 
-extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-
 test "mcp env: childEnv drops ZINC_API_KEY but keeps the rest and the server's own env" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const Stdio = @import("mcp_stdio.zig");
-    _ = @import("../sys/pc.zig").setenv("ZINC_API_KEY", "secret", 1);
-    _ = @import("../sys/pc.zig").setenv("ZINC_TEST_KEEP", "k", 1);
-    defer _ = unsetenv("ZINC_API_KEY");
-    defer _ = unsetenv("ZINC_TEST_KEEP");
+    const pc = @import("../sys/pc.zig");
+    const win = @import("builtin").os.tag == .windows;
+    const Env = struct {
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+        fn unset(name: [*:0]const u8) void {
+            _ = if (win) pc.setenv(name, "", 1) else unsetenv(name);
+        }
+    };
+    const key = if (win) "Zinc_Api_Key" else "ZINC_API_KEY"; // Windows: names ignore case
+    _ = pc.setenv(key, "secret", 1);
+    _ = pc.setenv("ZINC_TEST_KEEP", "k", 1);
+    defer Env.unset(key);
+    defer Env.unset("ZINC_TEST_KEEP");
     var m = try Stdio.childEnv(a, &.{});
     defer m.deinit();
     try t.expect(m.get("ZINC_API_KEY") == null);
     try t.expectEqualStrings("k", m.get("ZINC_TEST_KEEP").?);
+    try t.expect(m.get("PATH") != null); // Windows: an empty map would leave the server without one
     var m2 = try Stdio.childEnv(a, &.{.{ .name = "ZINC_API_KEY", .value = "mine" }});
     defer m2.deinit();
     try t.expectEqualStrings("mine", m2.get("ZINC_API_KEY").?);
