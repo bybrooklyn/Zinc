@@ -5,7 +5,6 @@
 //! its graphs; verify_dev rounds). Together, streams go through batch_round.zig: each adds
 //! its pending token and drafts, and a stream with drafts is cut back by `keep`.
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;
@@ -74,7 +73,7 @@ pub const BatchDev = struct {
     on_host: u64 = 0, // streams that got no VRAM slot
     mirror_rows: u64 = 0, // rows whose attention ran on their mirror, or the CPU core
     cpu_rows: u64 = 0,
-    pingpong: bool = true, // rounds as two halves in turn (batch_pp.zig); ZINC_PINGPONG=0 off
+    pingpong: bool = true, // rounds as two halves in turn (batch_pp.zig)
     pp_rounds: u64 = 0,
     pp: @import("batch_pp.zig").Bufs = .{},
     /// VRAM left free when making a slot (the desktop, scratch).
@@ -88,7 +87,7 @@ pub const BatchDev = struct {
         const c = &m.cfg;
         const cd = 2 * c.num_k_heads * c.k_head_dim + c.num_v_heads * c.v_head_dim;
         if (d.ad) |a| a.dropMirror(); // the streams' own mirrors take its place
-        return .{ .gpa = gpa, .d = d, .slen = c.num_v_heads * c.k_head_dim * c.v_head_dim, .hlen = (c.conv_kernel - 1) * cd, .pingpong = if (libc.getenv("ZINC_PINGPONG")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true };
+        return .{ .gpa = gpa, .d = d, .slen = c.num_v_heads * c.k_head_dim * c.v_head_dim, .hlen = (c.conv_kernel - 1) * cd };
     }
 
     pub fn deinit(b: *BatchDev) void {
