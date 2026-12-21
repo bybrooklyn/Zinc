@@ -53,10 +53,12 @@ fn unicodeToByte(cp: u21) ?u8 {
 
 /// Pure-Zig byte-level BPE tokenizer supporting real Hugging Face Qwen4 `tokenizer.json`
 /// (including GPT-2 byte-level unicode mapping Ġ/Ċ and exact special tokens).
+pub const Merge = struct { rank: u32, id: u32 };
+
 pub const Tokenizer = struct {
     id_to_bytes: [][]u8,
     bytes_to_id: std.StringHashMap(u32),
-    merges: std.AutoHashMap(u64, u32), // (left << 32) | right -> merged_id
+    merges: std.AutoHashMap(u64, Merge), // (left << 32) | right -> its list position and merged id
     special_to_id: std.StringHashMap(u32),
     byte_level_unicode: bool = false,
     ignore_merges: bool = false,
@@ -84,11 +86,11 @@ pub const Tokenizer = struct {
             try bytes_to_id.put(id_to_bytes[i], @intCast(i));
         }
 
-        var merges = std.AutoHashMap(u64, u32).init(alloc);
+        var merges = std.AutoHashMap(u64, Merge).init(alloc);
         errdefer merges.deinit();
-        for (merge_pairs) |mp| {
+        for (merge_pairs, 0..) |mp, rank| {
             const key = (@as(u64, mp[0]) << 32) | @as(u64, mp[1]);
-            try merges.put(key, mp[2]);
+            try merges.put(key, .{ .rank = @intCast(rank), .id = mp[2] });
         }
 
         var special_to_id = std.StringHashMap(u32).init(alloc);
@@ -414,13 +416,14 @@ pub const Tokenizer = struct {
         var i: usize = 0;
         while (i + 1 < n) : (i += 1) {
             const key = (@as(u64, syms[i].id) << 32) | @as(u64, syms[i + 1].id);
-            if (self.merges.get(key)) |m| try heap.push(alloc, .{ .rank = m, .left = i, .right = i + 1, .merged = m });
+            if (self.merges.get(key)) |m| try heap.push(alloc, .{ .rank = m.rank, .left = i, .right = i + 1, .merged = m.id });
         }
         while (heap.pop()) |pr| {
             const l = &syms[pr.left];
             const r = &syms[pr.right];
             if (l.next != pr.right or r.prev != pr.left) continue; // stale
-            if (self.merges.get((@as(u64, l.id) << 32) | @as(u64, r.id)) != pr.merged) continue;
+            const cur = self.merges.get((@as(u64, l.id) << 32) | @as(u64, r.id)) orelse continue;
+            if (cur.id != pr.merged or cur.rank != pr.rank) continue;
             l.id = pr.merged;
             const nxt = r.next;
             l.next = nxt;
@@ -428,11 +431,11 @@ pub const Tokenizer = struct {
             r.prev = pr.left; // dead right node keeps no stale links (defensive)
             if (l.prev) |p| {
                 const key = (@as(u64, syms[p].id) << 32) | @as(u64, l.id);
-                if (self.merges.get(key)) |m| try heap.push(alloc, .{ .rank = m, .left = p, .right = pr.left, .merged = m });
+                if (self.merges.get(key)) |m| try heap.push(alloc, .{ .rank = m.rank, .left = p, .right = pr.left, .merged = m.id });
             }
             if (nxt) |x| {
                 const key = (@as(u64, l.id) << 32) | @as(u64, syms[x].id);
-                if (self.merges.get(key)) |m| try heap.push(alloc, .{ .rank = m, .left = pr.left, .right = x, .merged = m });
+                if (self.merges.get(key)) |m| try heap.push(alloc, .{ .rank = m.rank, .left = pr.left, .right = x, .merged = m.id });
             }
         }
         var cur: ?usize = 0;
@@ -463,12 +466,14 @@ pub const Tokenizer = struct {
         }
         while (ids.items.len >= 2) {
             var best_idx: ?usize = null;
-            var best_merged: u32 = std.math.maxInt(u32);
+            var best_rank: u32 = std.math.maxInt(u32);
+            var best_merged: u32 = 0;
             for (0..ids.items.len - 1) |j| {
                 const key = (@as(u64, ids.items[j]) << 32) | @as(u64, ids.items[j + 1]);
-                if (self.merges.get(key)) |merged| {
-                    if (merged < best_merged) {
-                        best_merged = merged;
+                if (self.merges.get(key)) |m| {
+                    if (m.rank < best_rank) {
+                        best_rank = m.rank;
+                        best_merged = m.id;
                         best_idx = j;
                     }
                 }
@@ -502,7 +507,7 @@ pub const Tokenizer = struct {
         if (std.mem.eql(u8, old, s) and old.len > 0) return;
         const new = try alloc.dupe(u8, s);
         if (rev.getEntry(old)) |e| {
-            if (e.value_ptr.* == id and e.key_ptr.ptr == old.ptr) rev.removeByPtr(e.key_ptr);
+            if (e.key_ptr.ptr == old.ptr) rev.removeByPtr(e.key_ptr); // (a duplicate string's key is the first id's)
         }
         alloc.free(old);
         id_to_bytes[id] = new;
@@ -554,7 +559,7 @@ pub const Tokenizer = struct {
         @memset(id_to_bytes, &.{});
         var bytes_to_id = std.StringHashMap(u32).init(alloc);
         var special_to_id = std.StringHashMap(u32).init(alloc);
-        var merges = std.AutoHashMap(u64, u32).init(alloc);
+        var merges = std.AutoHashMap(u64, Merge).init(alloc);
         errdefer {
             var t: Tokenizer = .{ .id_to_bytes = id_to_bytes, .bytes_to_id = bytes_to_id, .merges = merges, .special_to_id = special_to_id, .allocator = alloc };
             t.deinit();
@@ -583,18 +588,28 @@ pub const Tokenizer = struct {
             }
         }
         {
-            for (merge_list) |m| {
-                if (m != .string) return error.InvalidTokenizerJson;
-                const pair = m.string;
-                const sp = std.mem.indexOfScalar(u8, pair, ' ') orelse continue;
-                const left = pair[0..sp];
-                const right = pair[sp + 1 ..];
+            for (merge_list, 0..) |m, rank| {
+                var left: []const u8 = undefined;
+                var right: []const u8 = undefined;
+                switch (m) {
+                    .string => |pair| {
+                        const sp = std.mem.indexOfScalar(u8, pair, ' ') orelse continue;
+                        left = pair[0..sp];
+                        right = pair[sp + 1 ..];
+                    },
+                    .array => |a| { // newer tokenizers write [left, right]
+                        if (a.items.len != 2 or a.items[0] != .string or a.items[1] != .string) return error.InvalidTokenizerJson;
+                        left = a.items[0].string;
+                        right = a.items[1].string;
+                    },
+                    else => return error.InvalidTokenizerJson,
+                }
                 const lid = bytes_to_id.get(left) orelse continue;
                 const rid = bytes_to_id.get(right) orelse continue;
                 const combined = try std.mem.concat(alloc, u8, &.{ left, right });
                 defer alloc.free(combined);
                 const mid = bytes_to_id.get(combined) orelse continue;
-                try merges.put((@as(u64, lid) << 32) | @as(u64, rid), mid);
+                try merges.put((@as(u64, lid) << 32) | @as(u64, rid), .{ .rank = @intCast(rank), .id = mid });
             }
         }
 
@@ -631,6 +646,25 @@ test "BPE tokenizer: Qwen4 GPT-2 byte-level unicode (spaces Ġ, newlines Ċ, spe
     const dec = try tok.decode(alloc, ids);
     defer alloc.free(dec);
     try std.testing.expectEqualStrings("hi go\n<|im_end|>", dec);
+}
+
+test "merges: [left, right] arrays load, and the list order decides, not the merged id (#181, #182)" {
+    const alloc = std.testing.allocator;
+    // "bc" has the lower id but the later merge: "abc" must give [ab, c]
+    const vocab = "\"vocab\":{\"a\":0,\"b\":1,\"c\":2,\"bc\":3,\"ab\":4}";
+    inline for (.{ "[\"a b\",\"b c\"]", "[[\"a\",\"b\"],[\"b\",\"c\"]]" }) |list| {
+        var tok = try Tokenizer.loadHuggingFaceJson(alloc, "{\"model\":{" ++ vocab ++ ",\"merges\":" ++ list ++ "}}");
+        defer tok.deinit();
+        var got: std.ArrayList(u32) = .empty;
+        defer got.deinit(alloc);
+        try tok.bpePiece(alloc, "abc", &got);
+        try std.testing.expectEqualSlices(u32, &.{ 4, 2 }, got.items);
+        var want: std.ArrayList(u32) = .empty;
+        defer want.deinit(alloc);
+        try tok.bpeRef(alloc, "abc", &want);
+        try std.testing.expectEqualSlices(u32, &.{ 4, 2 }, want.items);
+    }
+    try std.testing.expectError(error.InvalidTokenizerJson, Tokenizer.loadHuggingFaceJson(alloc, "{\"model\":{\"vocab\":{},\"merges\":[[\"a\"]]}}"));
 }
 
 test "ASCII raw input keeps existing special tokens and cannot create new ones" {
