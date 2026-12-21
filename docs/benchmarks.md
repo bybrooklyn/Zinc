@@ -32,6 +32,8 @@ A second machine (Ryzen 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB) has no runs rec
 | After an 8,029-token prompt, GPU attention | 48.6-51.5 | measured | 615ca4d6, `docs/22` |
 | After an 8,029-token prompt, CPU attention | 37.0-37.7 | measured | 615ca4d6, `docs/22` |
 | Web UI, real use | 25-48 (46 avg) | measured | README |
+| Short-context decode, chat / code / prose, median of 3, night of 2026-12-08/09 | 84-88 / 82-85 / 91-97 | measured, no run record kept | `docs/07` line 5 (the README's 84-88) |
+| Agentic coding runs, median, same night | 62-64 | measured, no run record kept | `docs/07` line 5 |
 | Decode after 32K / 128K / 1M prompt | TBD (measuring) | | |
 | Decode with NVFP4 KV (`ZINC_KV=nvfp4`) | TBD (measuring) | | |
 | Decode with adaptive speculation (MTP head, `--spec`) | TBD (measuring). Last real run: slower than plain (`docs/22`); the depth and round changes since are untested on the real model | | |
@@ -44,6 +46,7 @@ Reproduce: `just perf` (runs `zn bench model`: decode after a short and an 8K pr
 | Row | Value | State | Source |
 |---|---|---|---|
 | 8,029 tokens, before rounds 2-3 | 242-254 | measured | 615ca4d6, `docs/22` |
+| 8K, night of 2026-12-08/09 (RTX 3070 Ti + Ryzen 9700X) | ~2,600 | measured, no run record kept | `docs/07` line 5 (the README's ~2,600). The commit is not named |
 | 8K after round 2 (tensor-core int8 GEMM, chunk-parallel GDN, tiled indexer, streamed experts) | TBD (measuring) | | `docs/22` M1, `docs/33` |
 | 8K after round 3 (m16n8k32 GEMM, GPU selection, tensor-core attend, GPU routing) | TBD (measuring) | | `docs/33` |
 | 32K, 128K | TBD (measuring) | | |
@@ -71,7 +74,7 @@ Reproduce: `just perf --long 8192`, `just perf --long 32768` (history record). S
 | Per-layer mixed precision (`zn compile`) | TBD (measuring). Not yet run on the real model | | | | |
 | Trellis / LUT formats (`docs/30`) | TBD (measuring). Synthetic only | | | | |
 
-Quality gate (`zn gate`, 512 tokens a set, bitplane experts, first real run, exit 3, `docs/22`, 75e3445d): code KL 0.063, math 0.041, prose 0.222, tools 1.10 (the tools set is mostly chat-format tokens the model was never trained on; see `docs/22`). Not rerun on the GPTQ + rotation experts: TBD (measuring).
+Quality gate (`zn gate`, 512 tokens a set, bitplane experts, first real run, exit 3, `docs/22`, 75e3445d): code KL 0.063, math 0.041, prose 0.222, tools 1.10 (the tools KL is not a usable number: its reference had perplexity 1885, which `docs/04` calls a stale file and `docs/22` ties to chat-format tokens, unconfirmed. The same run also started later sets from the previous set's device state, fixed in 75e3445d; prose read 0.95 before the fix and 0.222 after, `docs/22`). Not rerun on the GPTQ + rotation experts: TBD (measuring).
 
 Reproduce:
 
@@ -101,7 +104,7 @@ Reproduce: `just eval` (full, ~1 h; `just eval --quick` ~5-10 min) against a run
 | Expert reads at 8 threads | 51-64 GB/s, DRAM-bound | bench | `docs/30` |
 | Speculative round, 9 rows vs a plain step (4 layers) | 9.6 vs 2.5 ms | bench (random weights) | 0320c79e, `docs/27`; `zn bench round` |
 | MTP acceptance (`zn mtp-accept`, 400 tokens) | prose 49.5%, code 81.2% at depth 1 | measured | 47a2bbfb, `docs/22` |
-| Apple Silicon (M4, Metal, NEON) | TBD. Cross-compiled only; never run on a Mac (`docs/32`) | | |
+| Apple Silicon (M4, Metal, NEON) | TBD. Tests, NEON kernels and `zn metal-check` ran on an M4 on 2026-12-08; no decode speed or KL was measured (`docs/32` §7) | | |
 
 ## Adding a run
 
