@@ -334,8 +334,8 @@ pub const Dev = struct {
         // CPU it would only take a handoff slot from batch_pp's rings (handoff.zig has 6).
         for (d.pinned[0..2]) |r| gpu.hand.map(r);
         // one graph per run of launches between copies (ZINC_NO_GRAPHS=1: plain launches)
-        old_head = libc.getenv("ZINC_OLD_GDN_HEAD") != null;
-        serial_shared = libc.getenv("ZINC_SERIAL_SHARED") != null;
+        old_head = debug_env.oldGdnHead();
+        serial_shared = debug_env.serialShared();
         gdn_seq = libc.getenv("ZINC_GDN_SEQ") != null;
         // on by default (ZINC_GPU_ATTN=0: the CPU core); tests set gpu_attn themselves
         if (libc.getenv("ZINC_GPU_ATTN")) |v| {
@@ -349,7 +349,7 @@ pub const Dev = struct {
         gpu.graphs_on = hal.Backend.graphsAvailable() and !debug_env.noGraphs();
         // int8 activations into the int8 matvecs (ZINC_GPU_ACT8=0: float activations)
         gpu.act8 = if (libc.getenv("ZINC_GPU_ACT8")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
-        no_fuse = libc.getenv("ZINC_NO_FUSE") != null;
+        no_fuse = debug_env.noFuse();
         // the MoE block's independent chains on side streams (CUDA's streams and graphs)
         gpu.fork_on = (if (libc.getenv("ZINC_MLP_FORK")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true) and !hal.metal and !hal.vulkan() and !hal.hip;
         rms2048 = blk: {
@@ -366,7 +366,7 @@ pub const Dev = struct {
             gpu.spec.model = null;
         }
         if (!@import("builtin").is_test) std.debug.print("kernels: {s}\n", .{if (gpu.spec.model) |m| m.name else "generic"});
-        if (libc.getenv("ZINC_CPU_ROUTE") != null) cpu_route = true;
+        if (debug_env.cpuRoute()) cpu_route = true;
         if (libc.getenv("ZINC_XROUTE")) |v| {
             xroute.on = v[0] != '0';
             xroute.pipe = v[0] != '1';

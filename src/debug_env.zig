@@ -434,3 +434,67 @@ pub fn routePredict() ?[:0]const u8 {
 pub fn routeRows() bool {
     return read("ZINC_ROUTE_ROWS", bool, firstByteNotZero);
 }
+
+pub fn attnHeads() bool {
+    return read("ZINC_ATTN_HEADS", bool, present);
+}
+
+pub fn gdnSnap() bool {
+    return read("ZINC_GDN_SNAP", bool, present);
+}
+
+pub fn roundCpu() bool {
+    return read("ZINC_ROUND_CPU", bool, present);
+}
+
+pub fn hostArgmax() bool {
+    return read("ZINC_HOST_ARGMAX", bool, present);
+}
+
+pub fn cpuRoute() bool {
+    return read("ZINC_CPU_ROUTE", bool, present);
+}
+
+pub fn hostVerify() bool {
+    return read("ZINC_HOST_VERIFY", bool, present);
+}
+
+pub fn mtpHost() bool {
+    return read("ZINC_MTP_HOST", bool, present);
+}
+
+pub fn mtpLowrankCheck() bool {
+    return read("ZINC_MTP_LOWRANK_CHECK", bool, present);
+}
+
+pub fn noForcedBatch() bool {
+    return read("ZINC_NO_FORCED_BATCH", bool, present);
+}
+
+pub fn noFuse() bool {
+    return read("ZINC_NO_FUSE", bool, present);
+}
+
+pub fn oldGdnHead() bool {
+    return read("ZINC_OLD_GDN_HEAD", bool, present);
+}
+
+pub fn roundRows() bool {
+    return read("ZINC_ROUND_ROWS", bool, present);
+}
+
+pub fn serialShared() bool {
+    return read("ZINC_SERIAL_SHARED", bool, present);
+}
+
+pub fn treeGreedy() bool {
+    return read("ZINC_TREE_GREEDY", bool, present);
+}
+
+pub fn mtpChain() bool {
+    return read("ZINC_MTP_CHAIN", bool, notZero);
+}
+
+pub fn specRouteStats() bool {
+    return read("ZINC_SPEC_ROUTE_STATS", bool, equals("1"));
+}

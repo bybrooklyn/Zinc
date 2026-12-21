@@ -1,3 +1,4 @@
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const config = @import("../config.zig");
@@ -571,7 +572,7 @@ fn lowRank(h: *engine.Mtp) !void {
     if (n[0] == 0) return;
     h.lr_k = @max(1, @min(n[1], engine.lowrank_head.max_k)); // (k = 0 indexes vals[n - 1])
     h.lr_shards = @max(1, @min(n[2], engine.lowrank_head.max_shards));
-    h.lr_check = std.c.getenv("ZINC_MTP_LOWRANK_CHECK") != null;
+    h.lr_check = debug_env.mtpLowrankCheck();
     const t0 = engine.Gpu.now();
     try h.useLowRank(n[0], 2);
     std.debug.print("zn: MTP low-rank head: rank {d}, {d} x {d} candidates, built in {d:.1}s\n", .{ n[0], h.lr_k, h.lr_shards, @as(f64, @floatFromInt(engine.Gpu.now() - t0)) / 1e9 });

@@ -1,6 +1,6 @@
 //! Qwen4 multi-token prediction with a separate one-layer decoder and KV cache.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const engine = @import("model.zig");
 const Mat = @import("mat.zig").Mat;
 const math = @import("math.zig");
@@ -150,7 +150,7 @@ pub const Mtp = struct {
             return;
         }
         self.host_why = "ZINC_MTP_HOST";
-        if (libc.getenv("ZINC_MTP_HOST") != null) return;
+        if (debug_env.mtpHost()) return;
         self.host_why = "not all its matrices fit in VRAM";
         if (gpu.find(self.fc_embedding) == null or gpu.find(self.fc_hidden) == null or !engine.devstep.allResident(gpu, &self.decoder)) return;
         // (moe.bp is null here: not the main model's expert cache plan)
@@ -187,8 +187,7 @@ pub const Mtp = struct {
 
     /// ZINC_MTP_CHAIN: the chained-draft path ("0" turns it off; on by default on CUDA, Vulkan, and HIP).
     fn chainEnv() bool {
-        const v = std.c.getenv("ZINC_MTP_CHAIN") orelse return true;
-        return !std.mem.eql(u8, std.mem.span(v), "0");
+        return debug_env.mtpChain();
     }
 
     /// Whether drafts chain in VRAM: the chain flag and a device step.

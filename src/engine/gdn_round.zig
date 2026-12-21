@@ -6,6 +6,7 @@
 //! the bit. Each layer's scratch then holds the last branch's end state, so keeping that
 //! branch whole is one copy instead. A rejected round leaves nothing to undo.
 //! ZINC_GDN_SNAP=1: the old copies.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const gdn = @import("gdn.zig");
 const Config = @import("config.zig").Config;
@@ -17,8 +18,7 @@ const xl = @import("xlayout.zig");
 pub var snap: ?bool = null;
 
 pub fn old() bool {
-    if (snap == null) snap = std.c.getenv("ZINC_GDN_SNAP") != null;
-    return snap.?;
+    return snap orelse debug_env.gdnSnap();
 }
 
 pub const max_segs = 8;

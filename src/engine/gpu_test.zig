@@ -507,9 +507,10 @@ test "plain greedy decode: GPU argmax gives the full-logits chain's 32 tokens" {
     const dev = try model_zig.devstep.Dev.init(gpa, gpu, &model);
     defer dev.deinit();
     var runs: [2][]u32 = undefined;
-    const had_env = std.c.getenv("ZINC_HOST_ARGMAX") != null;
+    const had_env = debug_env.hostArgmax();
     defer {
         if (!had_env) _ = unsetenv("ZINC_HOST_ARGMAX");
+        debug_env.resetForTest();
     }
     for ([_]bool{ false, true }) |host| {
         if (host) {
@@ -517,6 +518,7 @@ test "plain greedy decode: GPU argmax gives the full-logits chain's 32 tokens" {
         } else {
             _ = unsetenv("ZINC_HOST_ARGMAX");
         }
+        debug_env.resetForTest();
         var sess = try Session.init(gpa, &model, null);
         defer sess.deinit();
         sess.st.gpu = gpu;
@@ -533,6 +535,7 @@ test "plain greedy decode: GPU argmax gives the full-logits chain's 32 tokens" {
     // Fallback: the trunk vanishes after the first token (stepArgmax null):
     // full rows from there, same tokens (no stale next_id).
     _ = unsetenv("ZINC_HOST_ARGMAX");
+    debug_env.resetForTest();
     {
         const Drop = struct {
             sess: *Session,
