@@ -910,10 +910,8 @@ pub var lend_min: usize = 1024;
 /// Prompts whose ring was refused and then fit in the lent lm_head (tests read it).
 pub var lends_after_refusal: usize = 0;
 
-/// After a refused ring: lend the lm_head and ask again, from lend_min tokens, unless
-/// ZINC_PF_LEND=0.
+/// After a refused ring: lend the lm_head and ask again, from lend_min tokens.
 fn lendAfterRefusal(n_tok: usize) bool {
-    if (std.c.getenv("ZINC_PF_LEND")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return false;
     return n_tok >= lend_min;
 }
 /// ZINC_PF_SPLIT=0: attention's groups and GPU work in one part (A/B).
@@ -1146,7 +1144,7 @@ const lend_ms_per_gb: f64 = 200;
 /// (768 to 4096) when VRAM holds the bigger buffers beside attention's K/V (one slot: layers
 /// take turns) and the streamer's least (a layer of ring and its work buffers). Each way to
 /// run the prompt (experts streamed or on the CPU, the lm_head lent to the ring or not) gets
-/// its largest chunk; the least modelled time wins. ZINC_PF_LEND=0|1 and ZINC_XPF=0 pin
+/// its largest chunk; the least modelled time wins. ZINC_XPF=0 pins
 /// those choices. `head`: bytes the lm_head would lend (0: none).
 fn resCount(m: *const Model, d: *const Dev) usize {
     if (hal.metal) return 0;
@@ -1161,13 +1159,12 @@ fn resCount(m: *const Model, d: *const Dev) usize {
 
 fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usize, head: usize) Plan {
     plan_xb = modelExpertBytes(m);
-    const lend_env: ?bool = if (std.c.getenv("ZINC_PF_LEND")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else null;
-    const can_lend = head > 0 and (lend_env orelse true) and n_tok >= lend_min;
+    const can_lend = head > 0 and n_tok >= lend_min;
     const pinned: ?usize = if (std.c.getenv("ZINC_PREFILL_CHUNK")) |v| @max(1, std.fmt.parseInt(usize, std.mem.span(v), 10) catch per) else pin;
     const hooks = st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts;
     const opts = xpf.Opts.fromEnv();
     const can_stream = !d.xpf_off and !hooks and opts != null;
-    if (pinned) |pc| return .{ .per = pc, .lend = can_stream and can_lend and (lend_env orelse (n_tok > pc)) };
+    if (pinned) |pc| return .{ .per = pc, .lend = can_stream and can_lend and (n_tok > pc) };
     if (per < 256 or n_tok <= per or hooks) return .{ .per = per };
     const c = &m.cfg;
     const H = c.hidden_size;
@@ -1215,7 +1212,6 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
             }
         }
     }
-    if (lend_env) |v| best.lend = v and best.stream and can_lend;
     return best;
 }
 
