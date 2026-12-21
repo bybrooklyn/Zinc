@@ -9,15 +9,15 @@ Six levels is 2.585 bits *only as an information-theoretic limit*. To store it y
 | Levels | Symbols/byte | Packing waste | Real bpw | Lookup table size | Kernel |
 |---|---|---|---|---|---|
 | 4 | 4 (2 bits) | none | **2.000** | 16 entries | `pshufb`, 1 shuffle |
-| 5 | 3 (5³=125 ≤ 256) | 51% of codes unused | 2.667 | 125 entries | 1 shuffle if split sign/magnitude |
-| **6** | **3 (6³=216 ≤ 256)** | 16% unused | **2.667** | 216 entries | **2 shuffles** |
+| 5 | 3 (5³=125 ≤ 256) | 51% of codes unused | 2.667 | 125 entries | 1 VBMI lookup per symbol |
+| **6** | **3 (6³=216 ≤ 256)** | 16% unused | **2.667** | 216 entries | **2 VBMI lookups per symbol**, plus selection |
 | 8 | 8 per 3 bytes (3 bitplanes) | none | **3.000** | none (bitplane) | 3 bitplanes / 3 `vpdpbusd` |
 | 16 | 2 (4 bits) | none | **4.000** | 256 entries | nibble, 1 shuffle |
 
-**The senary trap:** 6 levels and 5 levels both land on 2.667 bpw when byte-aligned, but 6 levels needs a 216-entry table while 5 needs 125. On AVX-512 a single `vpermt2b` (AVX512_VBMI: two 64-byte tables, so 128 byte entries; `vpermt2w` indexes only 64 word entries) indexes 128 entries. So:
+**The senary trap:** 6 levels and 5 levels both land on 2.667 bpw when byte-aligned, but 6 levels needs a 216-entry table while 5 needs 125. With 512-bit vectors, `vpermt2w` indexes 64 words. The AVX-512 VBMI byte forms `vpermi2b` and `vpermt2b` index 128 bytes. With one byte table per symbol position:
 
-- 5 levels → 1 shuffle, 2.667 bpw.
-- 6 levels → 2 shuffles, 2.667 bpw. **Same size as 5 levels, ~30% slower.**
+- 5 levels → all 125 codes fit in one byte lookup per symbol, 2.667 bpw.
+- 6 levels → 216 codes need two byte lookups and a selection per symbol, 2.667 bpw.
 - 8 levels → 3 bitplanes, exactly 3.000 bpw, no table at all.
 
 True 2.585 bpw would need 12 senary symbols in 31 bits — bit-unaligned reads across word boundaries. Saving 0.08 bits is not worth breaking the kernel.
