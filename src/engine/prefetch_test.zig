@@ -277,14 +277,11 @@ test "auto-enable: gated on resident experts and 8+ physical cores; env override
     defer pf.phys_override = saved_phys;
     defer @import("warm.zig").fully_resident = saved_res;
     const saved_pf = std.c.getenv("ZINC_PREFETCH");
-    const saved_off = std.c.getenv("ZINC_PREFETCH_OFF");
     const saved_rp = std.c.getenv("ZINC_ROUTE_PREDICT");
     defer {
         envGuard("ZINC_PREFETCH", saved_pf);
-        envGuard("ZINC_PREFETCH_OFF", saved_off);
         envGuard("ZINC_ROUTE_PREDICT", saved_rp);
     }
-    _ = unsetenv("ZINC_PREFETCH_OFF");
     _ = unsetenv("ZINC_ROUTE_PREDICT");
     pf.force = null;
     var total: u64 = 0;
