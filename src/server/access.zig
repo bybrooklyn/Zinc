@@ -324,9 +324,12 @@ pub fn hasKey(key: []const u8, req: []const u8) bool {
             if (val.len < 7 or !std.ascii.eqlIgnoreCase(val[0..7], "Bearer ")) continue;
             val = std.mem.trim(u8, val[7..], " \t");
         } else if (!std.ascii.eqlIgnoreCase(h.name, "x-api-key")) continue;
-        if (val.len != key.len) continue;
+        var dv: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(val, &dv, .{});
+        var dk: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(key, &dk, .{});
         var diff: u8 = 0;
-        for (val, key) |a, b| diff |= a ^ b;
+        for (dv, dk) |a, b| diff |= a ^ b;
         ok = ok or diff == 0;
     }
     return ok;
