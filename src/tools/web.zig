@@ -159,8 +159,40 @@ fn fetch(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options, head
     }
 }
 
-/// A redirect's Location against the URL it came from.
+/// A redirect's Location against the URL it came from, dot segments resolved; https never drops to http.
 fn join(arena: std.mem.Allocator, base: []const u8, uri: std.Uri, loc: []const u8) ![]const u8 {
+    const out = try removeDots(arena, try joinRaw(arena, base, uri, loc));
+    if (std.ascii.startsWithIgnoreCase(base, "https://") and std.ascii.startsWithIgnoreCase(out, "http://")) return error.InsecureRedirect;
+    return out;
+}
+
+/// RFC 3986 5.2.4 on the path of an absolute URL (query and fragment untouched).
+fn removeDots(arena: std.mem.Allocator, url: []const u8) ![]const u8 {
+    const after = (std.mem.indexOf(u8, url, "://") orelse return url) + 3;
+    const ps = std.mem.indexOfScalarPos(u8, url, after, '/') orelse return url;
+    const pe = std.mem.indexOfAnyPos(u8, url, ps, "?#") orelse url.len;
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, url[0..ps]);
+    const head = out.items.len;
+    var it = std.mem.splitScalar(u8, url[ps + 1 .. pe], '/');
+    while (it.next()) |seg| {
+        const last = it.peek() == null;
+        if (std.mem.eql(u8, seg, "..")) {
+            if (out.items.len > head) out.shrinkRetainingCapacity(std.mem.lastIndexOfScalar(u8, out.items, '/').?);
+            if (last) try out.append(arena, '/');
+        } else if (std.mem.eql(u8, seg, ".")) {
+            if (last) try out.append(arena, '/');
+        } else {
+            try out.append(arena, '/');
+            try out.appendSlice(arena, seg);
+        }
+    }
+    if (out.items.len == head) try out.append(arena, '/');
+    try out.appendSlice(arena, url[pe..]);
+    return out.items;
+}
+
+fn joinRaw(arena: std.mem.Allocator, base: []const u8, uri: std.Uri, loc: []const u8) ![]const u8 {
     if (std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://")) return arena.dupe(u8, loc);
     if (loc.len > 0 and (loc[0] == '?' or loc[0] == '#')) { // the same page, another query or fragment
         const end = std.mem.indexOfAny(u8, base, if (loc[0] == '?') "?#" else "#") orelse base.len;
@@ -253,10 +285,18 @@ test "redirect locations resolve against the page" {
     try std.testing.expectEqualStrings("https://ex.com/c", try join(a, base, u, "/c"));
     try std.testing.expectEqualStrings("https://ex.com/a/d", try join(a, base, u, "d"));
     try std.testing.expectEqualStrings("https://o.org/", try join(a, base, u, "//o.org/"));
-    try std.testing.expectEqualStrings("http://z/", try join(a, base, u, "http://z/"));
+    try std.testing.expectError(error.InsecureRedirect, join(a, base, u, "http://z/")); // #187
+    try std.testing.expectEqualStrings("https://z/x", try join(a, base, u, "//z/x"));
+    try std.testing.expectEqualStrings("https://ex.com/a/", try join(a, base, u, "."));
+    try std.testing.expectEqualStrings("https://ex.com/x", try join(a, base, u, "../../x"));
+    try std.testing.expectEqualStrings("https://ex.com/a/c?q=../y", try join(a, base, u, "./c?q=../y"));
+    try std.testing.expectEqualStrings("https://ex.com/", try join(a, base, u, "/a/.."));
+    try std.testing.expectEqualStrings("https://ex.com/b", try join(a, base, u, "/a/./../b"));
+    try std.testing.expectEqualStrings("http://z/y", try join(a, "http://q/a/b", try std.Uri.parse("http://q/a/b"), "http://z/x/../y"));
     try std.testing.expectEqualStrings("https://ex.com/a/b.html?page=2", try join(a, base, u, "?page=2")); // tools2 #39
     try std.testing.expectEqualStrings("https://ex.com/a/b.html?x=1#f", try join(a, base, u, "#f"));
-    try std.testing.expectEqualStrings("HTTP://other/", try join(a, base, u, "HTTP://other/"));
+    try std.testing.expectError(error.InsecureRedirect, join(a, base, u, "HTTP://other/"));
+    try std.testing.expectEqualStrings("HTTP://other/", try join(a, "http://q/", try std.Uri.parse("http://q/"), "HTTP://other/"));
     try std.testing.expectEqualStrings("https://ex.com/d", try join(a, "https://ex.com", try std.Uri.parse("https://ex.com"), "d"));
 }
 
