@@ -2990,7 +2990,7 @@ test "k_route_n: moe.route's experts and weights for every token, bit for bit" {
     try testing.expect(!gpu.failed);
 }
 
-// ---- fork: independent chains of a block on side streams (ZINC_MLP_FORK) ----
+// ---- fork: independent chains of a block on side streams ----
 
 /// y += x on the GPU, n floats (k_add): the chain a fork test splits.
 fn addLaunch(gpu: *Gpu, y: hal.DevPtr, x: hal.DevPtr, n: u32) !void {

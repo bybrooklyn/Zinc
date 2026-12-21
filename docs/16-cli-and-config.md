@@ -54,7 +54,6 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_API_KEY` | `serve`: the API key, as `--api-key` (kept out of the process list). |
 | `ZINC_GPU_ATTN` | `0`: decode attention on the CPU. Default: on the GPU. |
 | `ZINC_NO_FUSE` | A/B switch: no fused decode kernels. |
-| `ZINC_MLP_FORK` | On by default (`0` turns it off): in plain single-token decode on resident layers, run the MoE block's independent chains (shared expert, experts' input) on two side streams while the base stream routes, joined before the routed experts read their outputs. Same kernels, inputs and outputs: bit-identical. CUDA only. RTX 4070 Ti SUPER, 4-bit trunk (`ZINC_TRUNK_Q4=1`): decode 175.9 -> 183.0 tok/s (+4.0%). |
 | `ZINC_BF16_DOWN` | With a qmat experts file, keep `down` BF16. |
 | `ZINC_MTP_HOST` | Keep the MTP head off the GPU-resident path. |
 | `ZINC_MTP_XHOST` | Keep the MTP head's routed experts on the CPU (not in VRAM, whatever the plan reserved); otherwise the plan reserves them beside the mirror's first 16K tokens when they fit past the expert cache's floor, and the plan and head lines say when they are on the host instead. |

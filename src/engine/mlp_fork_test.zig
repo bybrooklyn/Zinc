@@ -1,4 +1,4 @@
-//! ZINC_MLP_FORK: the MoE block's independent chains on side streams give the same
+//! The MoE block's independent chains on side streams give the same
 //! logits, streams and tokens as the serial order, with graphs and with plain launches.
 //! The widened tiny model (hidden 128) has whole 64-value x groups, so its layers are
 //! resident and the fork's conditions hold.

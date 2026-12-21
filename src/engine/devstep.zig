@@ -337,7 +337,7 @@ pub const Dev = struct {
         gpu.act8 = if (libc.getenv("ZINC_GPU_ACT8")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
         no_fuse = libc.getenv("ZINC_NO_FUSE") != null;
         // the MoE block's independent chains on side streams (CUDA's streams and graphs)
-        gpu.fork_on = (if (libc.getenv("ZINC_MLP_FORK")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true) and !hal.metal and !hal.vulkan() and !hal.hip;
+        gpu.fork_on = !hal.metal and !hal.vulkan() and !hal.hip;
         rms2048 = blk: {
             const v = libc.getenv("ZINC_RMS2048") orelse break :blk false;
             break :blk !std.mem.eql(u8, std.mem.span(v), "0");
@@ -1382,7 +1382,7 @@ pub const Dev = struct {
                 normed = try d.addInto(c, true, next);
                 continue;
             }
-            // ZINC_MLP_FORK: the shared expert and the experts' input on side streams,
+            // the shared expert and the experts' input on side streams,
             // overlapping the routing. Their outputs are disjoint and read only after
             // the join, so the step stays bit-identical.
             const forking = gpu.fork_on and res and groute and d.dfr == null and st.taps == null and
@@ -1586,7 +1586,7 @@ fn expertIn(xc: *xcache.XCache, m: anytype, x: Ptr) ![2]Ptr {
     return xc.quantIn(x);
 }
 
-/// The MoE block's three independent chains overlapped (ZINC_MLP_FORK): the shared expert
+/// The MoE block's three independent chains overlapped: the shared expert
 /// on side 0, the experts' input on side 1, the routing on the base, joined before the
 /// routed experts read them. False: no side stream or event, nothing launched (serial).
 fn forkMoe(d: *Dev, c: anytype, m: anytype, xc: *xcache.XCache, scale_done: bool, rin: *[2]Ptr) !bool {
