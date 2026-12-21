@@ -1123,7 +1123,7 @@ fn streamPays(xs: ?*const xpf.XPf, c: anytype, n: usize) bool {
     return layerMs(xs, c, n, true) < layerMs(xs, c, n, false);
 }
 
-/// The model's streamed expert bytes when its formats are not BP3/Q4 (ZINC_XPF_Q46), set by
+/// The model's streamed expert bytes when its formats are not BP3/Q4 (xpf.Opts.q46), set by
 /// chunkPlan for its shape (hidden, inter, bytes); null: BP3/Q4.
 var plan_xb: ?[3]usize = null;
 
