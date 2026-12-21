@@ -77,10 +77,16 @@ const State = struct {
     }
 };
 
+const is_windows = @import("builtin").os.tag == .windows;
+
 fn isSep(c: u8) bool {
+    return isSepRule(c, is_windows);
+}
+
+fn isSepRule(c: u8, win: bool) bool {
     // '\' separates paths only on Windows; elsewhere it is a filename byte, so
     // treating it as a separator there would widen the containment roots below.
-    return c == '/' or (@import("builtin").os.tag == .windows and c == '\\');
+    return c == '/' or (win and c == '\\');
 }
 
 fn samePath(a: []const u8, b: []const u8) bool {
@@ -167,10 +173,34 @@ fn chain(a: std.mem.Allocator, io: std.Io, cwd: []const u8) ![][]const u8 {
 }
 
 fn parent(p: []const u8) ?[]const u8 {
-    const t = std.mem.trimEnd(u8, p, "/");
-    if (t.len == 0) return null;
-    const s = std.mem.lastIndexOfScalar(u8, t, '/') orelse return null;
-    if (s == 0) return "/";
+    return parentRule(p, is_windows);
+}
+
+/// The parent directory, or null at a root (`/`, `C:\`, `\\server\share`). Always shorter than `p`,
+/// so a walk ends. `win` picks the separator rule (testable anywhere).
+fn parentRule(p: []const u8, win: bool) ?[]const u8 {
+    var t = p;
+    while (t.len > 0 and isSepRule(t[t.len - 1], win)) t = t[0 .. t.len - 1];
+    var root: usize = 0; // bytes that are the root itself
+    if (win and t.len >= 2 and t[1] == ':' and std.ascii.isAlphabetic(t[0])) {
+        root = 2;
+    } else if (win and p.len >= 2 and isSepRule(p[0], true) and isSepRule(p[1], true)) {
+        var i: usize = 2; // \\server\share: both components are the root
+        var parts: usize = 0;
+        while (parts < 2) : (parts += 1) {
+            while (i < t.len and !isSepRule(t[i], true)) i += 1;
+            if (parts == 0 and i < t.len) i += 1;
+        }
+        root = @min(i, t.len);
+    }
+    if (t.len <= root) return null;
+    var s = t.len;
+    while (s > 0 and !isSepRule(t[s - 1], win)) s -= 1;
+    if (s == 0) return null;
+    s -= 1; // index of the separator
+    while (s > root and isSepRule(t[s - 1], win)) s -= 1; // a doubled separator
+    if (s == 0) return t[0..1]; // "/a" -> "/"
+    if (s <= root) return t[0 .. root + @intFromBool(root == 2 and t.len > 2 and isSepRule(t[2], win))]; // "C:\a" -> "C:\"
     return t[0..s];
 }
 
@@ -526,4 +556,32 @@ test "a FIFO named AGENTS.md does not hang the load" {
     try std.testing.expectEqual(@as(c_int, 0), mkfifo(p, 0o600));
     const got = try load(a, io, try std.fmt.allocPrint(a, "{s}/nohome", .{root}), root);
     try std.testing.expectEqual(@as(usize, 0), got.labels.len);
+}
+
+test "parent walks Windows drive, UNC and mixed paths up to the root" {
+    const eq = std.testing.expectEqualStrings;
+    try eq("C:\\work", parentRule("C:\\work\\proj", true).?);
+    try eq("C:\\", parentRule("C:\\work", true).?);
+    try std.testing.expect(parentRule("C:\\", true) == null);
+    try std.testing.expect(parentRule("C:", true) == null);
+    try eq("C:/a", parentRule("C:/a/b/", true).?);
+    try eq("C:\\a/b", parentRule("C:\\a/b\\c", true).?);
+    try eq("\\\\srv\\sh\\d", parentRule("\\\\srv\\sh\\d\\e", true).?);
+    try eq("\\\\srv\\sh", parentRule("\\\\srv\\sh\\d", true).?);
+    try std.testing.expect(parentRule("\\\\srv\\sh", true) == null);
+    try std.testing.expect(parentRule("\\\\srv", true) == null);
+    // posix keeps '\\' as a filename byte
+    try eq("/a", parentRule("/a/b", false).?);
+    try eq("/", parentRule("/a", false).?);
+    try std.testing.expect(parentRule("/", false) == null);
+    try eq("/a", parentRule("/a/b\\c", false).?[0..2]);
+    // every walk ends
+    for ([_][]const u8{ "C:\\a\\b\\c", "\\\\s\\h\\a\\b", "/a/b/c", "a\\b", "C:\\\\a" }) |start| {
+        var d: []const u8 = start;
+        var n: usize = 0;
+        while (parentRule(d, true)) |q| : (n += 1) {
+            try std.testing.expect(q.len < d.len and n < 16);
+            d = q;
+        }
+    }
 }
