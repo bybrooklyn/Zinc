@@ -584,8 +584,7 @@ fn bpStep(c: *const Config, st: *State, bp: bpx.Layer, sel: []const u32, x: []co
         }
     };
     // (timed by the caller, moe.step) The default follows THIS call's pool and expert count.
-    const dp = defaultParts(st.pool, sel.len);
-    const np = if (libc.getenv("ZINC_EXPERT_PARTS")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch dp else dp;
+    const np = defaultParts(st.pool, sel.len);
     if (np > 1) {
         bpx.experts(st.pool, bp, sel, aq[0..H], sum[0..na], scale[0..na], c.moe_inter, H, np, st.moe_gu[0 .. sel.len * 2 * c.moe_inter], st.moe_y[0 .. sel.len * H]);
         return;
@@ -595,7 +594,7 @@ fn bpStep(c: *const Config, st: *State, bp: bpx.Layer, sel: []const u32, x: []co
     if (st.pool) |pl| pl.run(sel.len, &job, Job.work) else for (0..sel.len) |i| Job.work(&job, i);
 }
 
-/// Row ranges per expert in decode (ZINC_EXPERT_PARTS overrides).
+/// Row ranges per expert in decode.
 /// Spreads nc CPU misses across all pool threads (capped at 8 parts for 5+ threads,
 /// 4 for <= 4 threads) so 1-4 misses do not leave most cores idle.
 fn defaultParts(pool: ?*@import("pool.zig").Pool, nc: usize) usize {

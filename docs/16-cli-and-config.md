@@ -48,7 +48,6 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_MIN_EXPERT_W`, `ZINC_ROUTE_HIST` | `kld` only: dynamic top-k threshold (a dead end, `21`); routing histogram. |
 | `ZINC_KV` | `nvfp4`: NVFP4 KV cache (opt-in, `05`); default BF16. Tests ignore it. |
 | `ZINC_QCH` | `0`: ignore a correction head `<experts>.qch` beside the experts file (docs/37). Tests ignore it. |
-| `ZINC_EXPERT_PARTS` | Row parts per routed expert in decode; default 2, `1` = one task an expert. |
 | `ZINC_NO_GEMM` | Prefill uses the old batched int8 kernel (float activations), not the tiled int8 GEMM. |
 | `ZINC_NO_GROUP` | Matrices uploaded together still run one launch each. |
 | `ZINC_GDN_SEQ`, `ZINC_IDX_SEQ` | `1`: the sequential GDN prefill kernel; prefill attention token by token, not the tiled chunk indexer. |
