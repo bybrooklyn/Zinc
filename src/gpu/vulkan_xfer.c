@@ -213,13 +213,15 @@ bool zinc_vk_wait_flag(const volatile uint32_t *f, void *sp) {
     unlock(&mu);
     double t0 = mono_s();
     for (unsigned spins = 0; ok; spins++) {
-        if (*f) return true;
+        if (__atomic_load_n(f, __ATOMIC_ACQUIRE)) return true;
         if (spins % 64) continue;
         uint64_t got = 0;
         if (sem_value(s->tl, &got) != 0) return false;
         if (got >= v) {
-            for (int i = 0; i < 1000 && !*f; i++) {}
-            return *f != 0;
+            for (int i = 0; i < 1000; i++) {
+                if (__atomic_load_n(f, __ATOMIC_ACQUIRE)) return true;
+            }
+            return __atomic_load_n(f, __ATOMIC_ACQUIRE) != 0;
         }
         double t = mono_s() - t0;
         if (t > 2e-3) {

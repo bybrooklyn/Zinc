@@ -410,7 +410,7 @@ bool zinc_cuda_wait_flag(const volatile uint32_t *f, ZincStream s) {
     double t0 = mono_s(), tq = -1;
     for (;;) {
         for (int i = 0; i < 64; i++) {
-            if (*f) return true;
+            if (__atomic_load_n(f, __ATOMIC_ACQUIRE)) return true;
 #if defined(__x86_64__)
             __builtin_ia32_pause();
 #endif
@@ -423,8 +423,10 @@ bool zinc_cuda_wait_flag(const volatile uint32_t *f, ZincStream s) {
         tq = t;
         CUresult r = G.cuStreamQuery(s);
         if (r == 0) { /* done: the flag's write is visible by now */
-            for (int i = 0; i < 1000 && !*f; i++) {}
-            return *f != 0;
+            for (int i = 0; i < 1000; i++) {
+                if (__atomic_load_n(f, __ATOMIC_ACQUIRE)) return true;
+            }
+            return __atomic_load_n(f, __ATOMIC_ACQUIRE) != 0;
         }
         if (r != 600) {
             note_err("wait_flag", r);

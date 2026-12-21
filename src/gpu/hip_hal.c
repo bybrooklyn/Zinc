@@ -302,7 +302,7 @@ bool zinc_hip_wait_flag(const volatile uint32_t *f, ZincStream s) {
     double t0 = mono_s(), tq = -1;
     for (;;) {
         for (int i = 0; i < 64; i++) {
-            if (*f) return true;
+            if (__atomic_load_n(f, __ATOMIC_ACQUIRE)) return true;
 #if defined(__x86_64__)
             __builtin_ia32_pause();
 #endif
@@ -315,8 +315,10 @@ bool zinc_hip_wait_flag(const volatile uint32_t *f, ZincStream s) {
         tq = t;
         hipError_t r = G.StreamQuery(s);
         if (r == 0) {
-            for (int i = 0; i < 1000 && !*f; i++) {}
-            return *f != 0;
+            for (int i = 0; i < 1000; i++) {
+                if (__atomic_load_n(f, __ATOMIC_ACQUIRE)) return true;
+            }
+            return __atomic_load_n(f, __ATOMIC_ACQUIRE) != 0;
         }
         if (r != 600 || t > wait_limit_s()) return false;
     }
