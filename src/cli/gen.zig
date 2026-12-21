@@ -768,10 +768,12 @@ test "ZINC_TRACE_DUMP records a tiny trace gen can score (predict lab)" {
     };
     const dumpz: [*:0]const u8 = @ptrCast(dump.ptr);
     _ = trace_env.setenv("ZINC_TRACE_DUMP", dumpz, 1);
+    debug_env.resetForTest();
     // unset before the next test: left set, every later test in this process recorded traces into a
     // deleted dir and took the tracing path (it failed six device-trunk speculative tests in test-all)
     defer {
         _ = trace_env.unsetenv("ZINC_TRACE_DUMP");
+        debug_env.resetForTest();
         @import("../engine/predict_trace.zig").resetEnabledForTest();
     }
     @import("../engine/predict_trace.zig").resetEnabledForTest();

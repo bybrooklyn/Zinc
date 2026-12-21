@@ -1,5 +1,6 @@
 //! Terminal look shared by serve's startup, request lines and chat: color only on a TTY
 //! (NO_COLOR and pipes get plain ASCII), the three glyphs with ASCII fallbacks.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const libc = @import("pc.zig").c;
 
@@ -127,8 +128,8 @@ pub fn writeErr(text: []const u8) void {
 
 /// Tests only: with ZINC_UI_DEMO=FILE, append "@@TAG@@ text @@END@@" to FILE (for captures).
 pub fn demo(tag: []const u8, text: []const u8) void {
-    const path = libc.getenv("ZINC_UI_DEMO") orelse return;
-    const fd = libc.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, @as(libc.mode_t, 0o644));
+    const path = debug_env.uiDemo() orelse return;
+    const fd = libc.open(path.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, @as(libc.mode_t, 0o644));
     if (fd < 0) return;
     defer _ = libc.close(fd);
     for ([_][]const u8{ "@@", tag, "@@\n", text, "@@END@@\n" }) |part| _ = libc.write(fd, part.ptr, part.len);

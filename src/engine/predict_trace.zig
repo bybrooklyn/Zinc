@@ -18,6 +18,7 @@
 //! (no file) instead of corrupting the owner's. This covers --sessions > 1:
 //! the scheduler path never opens a generation at all, and concurrent serial
 //! generations on other threads lose cleanly. `zn gen` is the recording path.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const Mat = @import("mat.zig").Mat;
 const route_trace = @import("route_trace.zig");
@@ -38,7 +39,7 @@ pub const max_k = 64;
 var enabled_v: ?bool = null;
 pub fn enabled() bool {
     if (enabled_v) |v| return v;
-    const v = (if (std.c.getenv("ZINC_TRACE_DUMP")) |d| d[0] != 0 else false) and !route_trace.on(); // empty: off
+    const v = (if (debug_env.traceDump()) |d| d[0] != 0 else false) and !route_trace.on(); // empty: off
     enabled_v = v;
     return v;
 }
@@ -116,7 +117,7 @@ fn f16into(dst: []u8, src: []const f32) void {
 /// on `st.ptrace`, so a refused claim still runs untraced.
 pub fn beginGen(gpa: std.mem.Allocator, routers: []const Mat, k: usize, hc: usize, vocab: usize, mie: usize, sie: usize, mtp_on: bool) !void {
     if (!enabled() or sinkOwnerBusy()) return;
-    const d = std.c.getenv("ZINC_TRACE_DUMP") orelse return;
+    const d = debug_env.traceDump() orelse return;
     const s = &sink;
     const L = routers.len;
     if (L == 0 or L > max_layers or k == 0 or k > max_k) return;
@@ -138,9 +139,9 @@ pub fn beginGen(gpa: std.mem.Allocator, routers: []const Mat, k: usize, hc: usiz
         gpa.free(s.h16);
         s.h16 = &.{};
     }
-    std.Io.Dir.cwd().createDirPath(std.Io.Threaded.global_single_threaded.io(), std.mem.span(d)) catch {};
+    std.Io.Dir.cwd().createDirPath(std.Io.Threaded.global_single_threaded.io(), d) catch {};
     var path_buf: [1025]u8 = undefined;
-    const plen = (std.fmt.bufPrint(path_buf[0..1024], "{s}/trace-{d}.zpt", .{ std.mem.span(d), s.idx }) catch return).len;
+    const plen = (std.fmt.bufPrint(path_buf[0..1024], "{s}/trace-{d}.zpt", .{ d, s.idx }) catch return).len;
     path_buf[plen] = 0;
     const path: [*:0]const u8 = @ptrCast(&path_buf);
     // a plain return (errdefer only runs on error): free the buffers so a
@@ -338,7 +339,7 @@ pub fn rollback() void {
 
 test "predict trace: bounds" {
     try std.testing.expect(max_layers == 256 and max_k == 64);
-    try std.testing.expect(enabled() == (std.c.getenv("ZINC_TRACE_DUMP") != null and !route_trace.on()));
+    try std.testing.expect(enabled() == (debug_env.traceDump() != null and !route_trace.on()));
 }
 
 test "predict trace: a second thread cannot claim or write the sink" {

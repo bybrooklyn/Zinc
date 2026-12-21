@@ -1,3 +1,4 @@
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const shutdown = @import("../sys/shutdown.zig");
@@ -814,7 +815,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     }
     if (o.route_bias) |e| engine.moe_mod.route_bias_override = e;
     defer engine.moe_mod.route_bias_override = null;
-    if (libc.getenv("ZINC_ROUTE_HIST") != null) {
+    if (debug_env.routeHist()) {
         const h = try arena.alloc(u32, model.cfg.numLayers() * model.cfg.num_experts);
         @memset(h, 0);
         st.route_hist = h;

@@ -498,3 +498,51 @@ pub fn mtpChain() bool {
 pub fn specRouteStats() bool {
     return read("ZINC_SPEC_ROUTE_STATS", bool, equals("1"));
 }
+
+pub fn kldPos() bool {
+    return read("ZINC_KLD_POS", bool, present);
+}
+
+pub fn routeHist() bool {
+    return read("ZINC_ROUTE_HIST", bool, present);
+}
+
+pub fn startupProf() bool {
+    return read("ZINC_STARTUP_PROF", bool, present);
+}
+
+pub fn ttftProf() bool {
+    return read("ZINC_TTFT_PROF", bool, present);
+}
+
+pub fn scopeForce() bool {
+    return read("ZINC_SCOPE_FORCE", bool, present);
+}
+
+pub fn captureDir() ?[:0]const u8 {
+    return read("ZINC_CAPTURE_DIR", ?[:0]const u8, ownedString);
+}
+
+pub fn commit() ?[:0]const u8 {
+    return read("ZINC_COMMIT", ?[:0]const u8, ownedString);
+}
+
+pub fn dflashDump() ?[:0]const u8 {
+    return read("ZINC_DFLASH_DUMP", ?[:0]const u8, ownedString);
+}
+
+pub fn logitsOut() ?[:0]const u8 {
+    return read("ZINC_LOGITS_OUT", ?[:0]const u8, ownedString);
+}
+
+pub fn routeTrace() ?[:0]const u8 {
+    return read("ZINC_ROUTE_TRACE", ?[:0]const u8, ownedString);
+}
+
+pub fn traceDump() ?[:0]const u8 {
+    return read("ZINC_TRACE_DUMP", ?[:0]const u8, ownedString);
+}
+
+pub fn uiDemo() ?[:0]const u8 {
+    return read("ZINC_UI_DEMO", ?[:0]const u8, ownedString);
+}

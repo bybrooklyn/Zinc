@@ -798,7 +798,7 @@ pub const Session = struct {
         }).?;
         if (self.generation_usage) |usage| usage.prompt_ns = self.generationNow() - prompt_start;
         self.limit.touch(); // a long prefill is progress: the idle cap counts from its end
-        if (std.c.getenv("ZINC_LOGITS_OUT")) |p| dumpLogits(p, logits);
+        if (debug_env.logitsOut()) |p| dumpLogits(p.ptr, logits);
         const snap_start = ttft.now();
         try self.endPrompt(prompt, start);
         if (drafter) |d| if (d.mark) |m| m(d.ctx);
@@ -1253,7 +1253,7 @@ pub const Session = struct {
     /// by nobody once the conditions below hold. ZINC_HOST_ARGMAX=1, and a logit
     /// dump, keep the full row. Read once per generation, as ZINC_HOST_VERIFY is.
     fn greedyStep(self: *const Session, params: sampler.SampleParams) bool {
-        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and !debug_env.hostArgmax() and std.c.getenv("ZINC_LOGITS_OUT") == null;
+        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and !debug_env.hostArgmax() and debug_env.logitsOut() == null;
     }
 
     /// walk, where ids (if set) are the rows' argmaxes (what greedy sampling picks).
