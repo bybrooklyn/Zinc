@@ -852,10 +852,11 @@ pub const Session = struct {
                 // save only the touched ids: no full-row copy per token
                 const mut: []f32 = @constCast(logits);
                 const saved = try sampler.penaliseRow(alloc, mut, params, self.counts);
-                const picked = try sampler.samplePenalised(alloc, logits, params, self.prng.random());
-                sampler.restoreRow(mut, saved);
-                if (saved.len > 0) alloc.free(saved);
-                break :blk picked;
+                defer {
+                    sampler.restoreRow(mut, saved);
+                    if (saved.len > 0) alloc.free(saved);
+                }
+                break :blk try sampler.samplePenalised(alloc, logits, params, self.prng.random());
             };
             self.st.timeDecode(.sample, sample_start);
             if (self.st.decode_profile) |profile| profile.samples += 1;
