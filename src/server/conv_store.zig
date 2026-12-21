@@ -53,7 +53,7 @@ pub const Fail = struct {
         if (r) |_| {
             f.on.store(false, .monotonic);
         } else |e| if (!f.on.swap(true, .monotonic)) {
-            std.debug.print("zn serve: cannot save {s}: {s} (disk full?)\n", .{ what, @errorName(e) });
+            std.debug.print("zn serve: cannot save {s}: {s}\n", .{ what, @errorName(e) });
             return true;
         }
         return false;
