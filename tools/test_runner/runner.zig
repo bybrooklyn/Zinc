@@ -77,12 +77,9 @@ fn globalsFn() ?*const GlobalFn {
     return @extern(?*const GlobalFn, .{ .name = "zinc_test_global", .linkage = .weak });
 }
 
-const max_env = 512;
+const envsnap = @import("envsnap.zig");
 const Snap = struct {
-    env_buf: [8192]u8 = undefined,
-    env_len: usize = 0,
-    env_ptrs: [max_env][*:0]u8 = undefined,
-    env_n: usize = 0,
+    env: envsnap.Env = .{},
     cwd_buf: [4096]u8 = undefined,
     cwd_len: usize = 0,
     umask_v: if (posix) std.c.mode_t else u32 = 0,
@@ -100,29 +97,6 @@ fn isBenignSig(hp: usize) bool {
     return hp == 0 or hp == 1 or hp == @intFromPtr(@as(?std.c.Sigaction.handler_fn, @ptrFromInt(std.math.maxInt(usize))));
 }
 
-fn envSnapshot(s: *Snap) void {
-    s.env_len = 0;
-    s.env_n = 0;
-    var i: usize = 0;
-    while (std.c.environ[i]) |e| : (i += 1) {
-        if (s.env_n >= max_env) break;
-        const str = std.mem.span(e);
-        if (s.env_len + str.len + 1 > s.env_buf.len) break;
-        @memcpy(s.env_buf[s.env_len .. s.env_len + str.len], str);
-        s.env_buf[s.env_len + str.len] = 0;
-        s.env_ptrs[s.env_n] = @ptrCast(&s.env_buf[s.env_len]);
-        s.env_n += 1;
-        s.env_len += str.len + 1;
-    }
-}
-fn envFind(s: *Snap, name: []const u8) ?[]const u8 {
-    for (s.env_ptrs[0..s.env_n]) |p| {
-        const str = std.mem.span(p);
-        const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
-        if (std.mem.eql(u8, str[0..eq], name)) return str[eq + 1 ..];
-    }
-    return null;
-}
 fn taskCount() usize {
     if (builtin.os.tag != .linux) return 0;
     const d = std.c.opendir("/proc/self/task") orelse return 0;
@@ -138,7 +112,7 @@ fn taskCount() usize {
 }
 fn snapshot(s: *Snap) void {
     if (!posix) return;
-    envSnapshot(s);
+    s.env.take();
     if (std.c.getcwd(&s.cwd_buf, s.cwd_buf.len)) |p| s.cwd_len = std.mem.span(@as([*:0]u8, @ptrCast(p))).len else s.cwd_len = 0;
     s.umask_v = std.c.umask(0);
     _ = std.c.umask(s.umask_v);
@@ -154,45 +128,18 @@ fn snapshot(s: *Snap) void {
     }
     s.tasks_before = taskCount();
 }
-fn restoreEnv(s: *Snap) void {
-    var i: usize = 0;
-    while (std.c.environ[i]) |e| : (i += 1) {
-        const str = std.mem.span(e);
-        const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
-        const name = str[0..eq];
-        if (envFind(s, name) == null) {
-            var nb: [256]u8 = undefined;
-            if (name.len < nb.len) {
-                @memcpy(nb[0..name.len], name);
-                nb[name.len] = 0;
-                _ = unsetenv(@ptrCast(&nb));
-            }
-        }
-    }
-    for (s.env_ptrs[0..s.env_n]) |p| {
-        const str = std.mem.span(p);
-        const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
-        var nb: [256]u8 = undefined;
-        var vb: [4096]u8 = undefined;
-        if (eq >= nb.len or str.len - eq - 1 >= vb.len) continue;
-        @memcpy(nb[0..eq], str[0..eq]);
-        nb[eq] = 0;
-        const val = str[eq + 1 ..];
-        @memcpy(vb[0..val.len], val);
-        vb[val.len] = 0;
-        _ = setenv(@ptrCast(&nb), @ptrCast(&vb), 1);
-    }
-}
 fn checkLeaks(s: *Snap, test_name: []const u8) void {
     if (!posix) return;
     var cur = Snap{};
-    envSnapshot(&cur);
+    cur.env.take();
+    defer cur.env.deinit();
     var i: usize = 0;
     while (std.c.environ[i]) |e| : (i += 1) {
+        if (!s.env.ok) break; // no snapshot to compare with
         const str = std.mem.span(e);
         const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
         const name = str[0..eq];
-        const old = envFind(s, name);
+        const old = s.env.find(name);
         const new = str[eq + 1 ..];
         if (old == null) {
             std.debug.print("leaked env {s}: '{s}' set by '{s}'\n", .{ name, new, test_name });
@@ -202,16 +149,16 @@ fn checkLeaks(s: *Snap, test_name: []const u8) void {
             s.leaked = true;
         }
     }
-    for (s.env_ptrs[0..s.env_n]) |p| {
+    for (s.env.ptrs) |p| {
         const str = std.mem.span(p);
         const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
         const name = str[0..eq];
-        if (envFind(&cur, name) == null) {
+        if (cur.env.find(name) == null) {
             std.debug.print("leaked env {s} unset by '{s}'\n", .{ name, test_name });
             s.leaked = true;
         }
     }
-    restoreEnv(s);
+    s.env.restore();
     if (s.cwd_len > 0) {
         var now_buf: [4096]u8 = undefined;
         if (std.c.getcwd(&now_buf, now_buf.len)) |p| {
@@ -311,6 +258,7 @@ fn runOne(init: std.process.Init.Minimal, idx: u32) Status {
     cur_refused = false;
     var snap = Snap{};
     snapshot(&snap);
+    defer snap.env.deinit();
     // ZINC_TEST_VERBOSE=1: each name before it runs, so a hang names its test
     if (env("ZINC_TEST_VERBOSE").len > 0) std.debug.print("start {s}\n", .{builtin.test_functions[idx].name});
     var g_hashes: [64]u64 = undefined;
