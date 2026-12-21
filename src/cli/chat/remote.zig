@@ -228,9 +228,16 @@ const Stream = struct {
         return s.r.fail("the stream ended before [DONE]: the server dropped the reply", .{});
     }
 
+    /// Whether one of the event's own lines is `event: zinc` (never a data line that quotes it).
+    fn isZincEvent(ev: []const u8) bool {
+        var it = std.mem.splitScalar(u8, ev, '\n');
+        while (it.next()) |l| if (std.mem.eql(u8, std.mem.trimEnd(u8, l, "\r"), "event: zinc")) return true;
+        return false;
+    }
+
     /// One SSE event; true at [DONE].
     fn event(s: *Stream, ev: []const u8) !bool {
-        if (std.mem.indexOf(u8, ev, "event: zinc") != null) {
+        if (isZincEvent(ev)) {
             var zl = std.mem.splitScalar(u8, ev, '\n');
             while (zl.next()) |l| if (std.mem.startsWith(u8, l, "data: ")) try s.zincEvent(l[6..]);
             return false;
@@ -533,4 +540,24 @@ test "a stream that closes before any response says closed, not refused" {
     defer s.out.deinit(gpa);
     try std.testing.expectError(error.Server, s.run(fds[0]));
     try std.testing.expect(std.mem.indexOf(u8, r.err_msg, "closed the connection") != null);
+}
+
+test "a reply that mentions event: zinc is still text" {
+    const gpa = std.testing.allocator;
+    const T = struct {
+        fn no(_: *anyopaque) bool {
+            return false;
+        }
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+    };
+    var dummy: u8 = 0;
+    var r: Remote = .{ .gpa = gpa, .port = 1 };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator() };
+    defer s.out.deinit(gpa);
+    try std.testing.expect(!try s.event("data: {\"choices\":[{\"delta\":{\"content\":\"say event: zinc\"}}]}"));
+    try std.testing.expectEqualStrings("say event: zinc", s.out.items);
+    try std.testing.expect(Stream.isZincEvent("event: zinc\ndata: {}"));
+    try std.testing.expect(!Stream.isZincEvent("data: event: zinc"));
 }
