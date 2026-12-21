@@ -119,10 +119,8 @@ pub const Opts = struct {
     /// Tests set this in place of the environment.
     pub var override: ?Opts = null;
 
-    /// null with ZINC_XPF=0.
     pub fn fromEnv() ?Opts {
         if (override) |o| return o;
-        if (env("ZINC_XPF")) |v| if (std.mem.eql(u8, v, "0")) return null;
         var o: Opts = .{};
         if (env("ZINC_XPF_MIN")) |v| o.min_tokens = std.fmt.parseInt(usize, v, 10) catch o.min_tokens;
         if (env("ZINC_XPF_PIECE")) |v| o.piece = @max(1, std.fmt.parseInt(usize, v, 10) catch o.piece);

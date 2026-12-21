@@ -1142,8 +1142,8 @@ const lend_ms_per_gb: f64 = 200;
 /// (768 to 4096) when VRAM holds the bigger buffers beside attention's K/V (one slot: layers
 /// take turns) and the streamer's least (a layer of ring and its work buffers). Each way to
 /// run the prompt (experts streamed or on the CPU, the lm_head lent to the ring or not) gets
-/// its largest chunk; the least modelled time wins. ZINC_XPF=0 pins
-/// those choices. `head`: bytes the lm_head would lend (0: none).
+/// its largest chunk; the least modelled time wins.
+/// `head`: bytes the lm_head would lend (0: none).
 fn resCount(m: *const Model, d: *const Dev) usize {
     if (hal.metal) return 0;
     const xc_ = d.xc orelse return 0;
@@ -1243,7 +1243,7 @@ fn streamDriverBytesRes(c: anytype, n: usize, lent: usize, with_ring: bool, with
 
 /// The expert streamer for chunks of up to `cap` tokens (made on first use), or null: the
 /// routed experts stay on the CPU (hooks that need them there, no bitplane experts, too
-/// small a chunk, ZINC_XPF=0, or a refused budget).
+/// small a chunk, or a refused budget).
 fn streamer(m: *const Model, st: *State, d: *Dev, cap: usize) ?*xpf.XPf {
     if (st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts or d.xpf_off) return null;
     const o = xpf.Opts.fromEnv() orelse return null;
