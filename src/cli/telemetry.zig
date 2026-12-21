@@ -1481,7 +1481,6 @@ pub fn captureError(io: std.Io, a: std.mem.Allocator, home: []const u8, command:
 const testing = std.testing;
 
 test "telemetry: off by default and hard-off env wins" {
-    try testing.expect(!builtin.is_test or true);
     // state() against a missing config: present=false, so never active
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
