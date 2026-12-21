@@ -15,26 +15,31 @@ child: std.process.Child,
 buf: std.ArrayList(u8) = .empty, // bytes read but not yet a whole line
 dead: bool = false,
 
+/// The server sees our environment (it needs PATH, HOME...) minus our own API key, with `env` on top.
+pub fn childEnv(a: std.mem.Allocator, env: []const rpc.KV) !std.process.Environ.Map {
+    var map = std.process.Environ.Map.init(a);
+    errdefer map.deinit();
+    var i: usize = 0;
+    while (libc.environ[i]) |e| : (i += 1) {
+        const kv = std.mem.span(e);
+        const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
+        try map.put(kv[0..eq], kv[eq + 1 ..]);
+    }
+    _ = map.swapRemove("ZINC_API_KEY"); // the map ignores name case on Windows
+    for (env) |kv| try map.put(kv.name, kv.value);
+    return map;
+}
+
 pub fn spawn(a: std.mem.Allocator, io: std.Io, cmd: []const u8, args: []const []const u8, env: []const rpc.KV) !Stdio {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(a);
     try argv.append(a, cmd);
     try argv.appendSlice(a, args);
-    // The server sees our environment with `env` on top (it needs PATH, HOME...).
-    var map = std.process.Environ.Map.init(a);
+    var map = try childEnv(a, env);
     defer map.deinit();
-    if (env.len > 0) {
-        var i: usize = 0;
-        while (libc.environ[i]) |e| : (i += 1) {
-            const kv = std.mem.span(e);
-            const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
-            try map.put(kv[0..eq], kv[eq + 1 ..]);
-        }
-        for (env) |kv| try map.put(kv.name, kv.value);
-    }
     const child = try std.process.spawn(io, .{
         .argv = argv.items,
-        .environ_map = if (env.len > 0) &map else null,
+        .environ_map = &map,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .ignore,
@@ -60,12 +65,12 @@ pub fn send(s: *Stdio, msg: []const u8, deadline: i64) !void {
     const fd = s.child.stdin.?.handle;
     const fl = std.c.fcntl(fd, std.c.F.GETFL, @as(c_int, 0));
     if (fl >= 0) _ = std.c.fcntl(fd, std.c.F.SETFL, fl | @as(c_int, @bitCast(std.c.O{ .NONBLOCK = true })));
+    var wrote = false; // any byte of this message is in the pipe
     for ([2][]const u8{ msg, "\n" }) |part| {
         var off: usize = 0;
         while (off < part.len) {
             const n = libc.write(fd, part[off..].ptr, part.len - off);
             if (n < 0 and libc.errno(@as(c_int, @intCast(n))) == .AGAIN) { // the pipe is full: wait for room
-    var wrote = false; // any byte of this message is in the pipe
                 const left = deadline - rpc.now(s.io);
                 if (left <= 0) {
                     if (wrote) s.dead = true; // a half line is in the pipe: the next message would glue to it
@@ -81,12 +86,12 @@ pub fn send(s: *Stdio, msg: []const u8, deadline: i64) !void {
                 return error.ServerDied;
             }
             off += @intCast(n);
+            wrote = true;
         }
     }
 }
 
 /// The next non-empty line (owned), waiting until `deadline`.
-            wrote = true;
 fn readLine(s: *Stdio, deadline: i64) ![]u8 {
     var chunk: [65536]u8 = undefined;
     while (true) {
