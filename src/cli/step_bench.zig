@@ -141,7 +141,7 @@ pub fn build(gpa: std.mem.Allocator, n_layers: usize, vocab: usize, ncopy: ?usiz
     const nv = D.v_heads;
     const hd = D.head_dim;
     const none: Mat = .{ .enc = .bf16, .rows = 0, .cols = H, .data = &.{} };
-    const bp = try experts(a, c.num_experts, ncopy orelse @max(1, env("ZINC_BENCH_XCOPIES", 1)));
+    const bp = try experts(a, c.num_experts, ncopy orelse @max(1, debug_env.benchXcopies()));
     const layers = try a.alloc(engine.Layer, n_layers);
     for (layers, kinds) |*l, k| {
         l.* = .{ .kind = k, .attn_hc = try hyper(a, &c, true), .mlp_hc = try hyper(a, &c, true), .moe = .{
@@ -182,11 +182,6 @@ pub fn build(gpa: std.mem.Allocator, n_layers: usize, vocab: usize, ncopy: ?usiz
     return .{ .arena = arena, .cfg = c, .embed = head, .lm_head = head, .mixer = try hyper(a, &c, false), .layers = layers, .inv_freq = inv };
 }
 
-pub fn env(name: [*:0]const u8, def: usize) usize {
-    const v = libc.getenv(name) orelse return def;
-    return std.fmt.parseInt(usize, std.mem.span(v), 10) catch def;
-}
-
 fn ms(ns: u64, n: usize) f64 {
     return @as(f64, @floatFromInt(ns)) / 1e6 / @as(f64, @floatFromInt(n));
 }
@@ -219,8 +214,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         var tb: [std.Io.Dir.max_path_bytes]u8 = undefined;
         try out.print("tune file {s}: {d} picks\n", .{ gpu.tunePath(&tb) catch "(none)", gpu.spec.tuned.count() });
     }
-    const n_layers = env("ZINC_BENCH_LAYERS", 4);
-    const vocab = env("ZINC_BENCH_VOCAB", full_vocab / 4);
+    const n_layers = debug_env.benchLayers();
+    const vocab = debug_env.benchVocab() orelse full_vocab / 4;
     var model = try build(gpa, n_layers, vocab, null);
     defer model.deinit();
     const bf = debug_env.benchBf16(); // trunk in bf16, not int8
@@ -233,19 +228,19 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     defer dev.deinit();
     var st = try engine.State.init(gpa, &model);
     defer st.deinit();
-    const pool = try engine.Pool.create(gpa, io, env("ZINC_BENCH_THREADS", 8));
+    const pool = try engine.Pool.create(gpa, io, debug_env.benchThreads());
     defer pool.destroy();
     st.pool = pool;
     st.gpu = gpu;
     try dev.push(&st);
     st.dev = dev;
-    const ctx = env("ZINC_BENCH_CTX", 1024);
+    const ctx = std.fmt.parseInt(usize, debug_env.benchCtx() orelse "", 10) catch 1024;
     for (0..ctx) |i| _ = try model.step(&st, @intCast((i * 7919) % vocab), false);
     const f_l = @as(f64, @floatFromInt(n_layers));
     try out.print("{d} layers, vocab {d}, {d} MB of weights ({s}), context {d}\n", .{ n_layers, vocab, s.bytes >> 20, if (bf) "bf16" else "int8", ctx });
     if (args.len > 0) {
         const modes = @import("step_modes.zig");
-        const r = env("ZINC_BENCH_STEPS", 64);
+        const r = debug_env.benchSteps() orelse 64;
         if (std.mem.eql(u8, args[0], "defer")) try modes.deferSweep(gpa, &model, &st, dev, r, out) else if (std.mem.eql(u8, args[0], "streams")) try modes.streams(gpa, &model, dev, pool, r, out) else if (std.mem.eql(u8, args[0], "rounds")) try @import("step_rounds.zig").run(gpa, &model, &st, dev, out) else {
             try out.writeAll("zn bench step [defer|streams|rounds]\n");
             return 1;
@@ -253,8 +248,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         return 0;
     }
 
-    const reps = env("ZINC_BENCH_STEPS", 64);
-    if (std.c.getenv("ZINC_BENCH_HITS")) |v| return @import("step_hits.zig").run(gpa, &model, &st, std.mem.span(v), reps, out);
+    const reps = debug_env.benchSteps() orelse 64;
+    if (debug_env.benchHits()) |v| return @import("step_hits.zig").run(gpa, &model, &st, v, reps, out);
     _ = try steps(&model, &st, 8, 1);
     const g = try steps(&model, &st, reps, 2);
     try out.print("graphs: {d:.3} ms a token: CPU experts {d:.3}, router waits {d:.3}, cache fills {d:.3}; {d} launches, {d} waits\n", .{ ms(g.wall, reps), ms(g.moe, reps), ms(g.wait, reps), ms(g.fill, reps), g.launches, g.waits });

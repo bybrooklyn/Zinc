@@ -29,8 +29,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
         return 1;
     };
     defer gpu.deinit();
-    const L = sb.env("ZINC_BENCH_LAYERS", 4);
-    const vocab = sb.env("ZINC_BENCH_VOCAB", 248320 / 4);
+    const L = debug_env.benchLayers();
+    const vocab = debug_env.benchVocab() orelse 248320 / 4;
     try out.writeAll("making random weights...\n");
     try out.flush();
     var model = try sb.build(gpa, L, vocab, 256); // one copy an expert
@@ -45,15 +45,15 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     defer d.deinit();
     var st = try engine.State.init(gpa, &model);
     defer st.deinit();
-    const pool = try engine.Pool.create(gpa, io, sb.env("ZINC_BENCH_THREADS", 8));
+    const pool = try engine.Pool.create(gpa, io, debug_env.benchThreads());
     defer pool.destroy();
     st.pool = pool;
     st.gpu = gpu;
     try d.push(&st);
     st.dev = d;
-    for (0..sb.env("ZINC_BENCH_CTX", 1024)) |i| _ = try model.step(&st, @intCast((i * 7919) % vocab), false);
+    for (0..(std.fmt.parseInt(usize, debug_env.benchCtx() orelse "", 10) catch 1024)) |i| _ = try model.step(&st, @intCast((i * 7919) % vocab), false);
     d.greedy_rounds = true; // as greedy decoding: each row's argmax comes back
-    const reps = sb.env("ZINC_BENCH_STEPS", 24);
+    const reps = debug_env.benchSteps() orelse 24;
     const fl: f64 = @floatFromInt(L);
     try out.print("{d} layers, vocab {d}, {d} reps, expert cache {s} MB\n", .{ L, vocab, reps, std.mem.span(libc.getenv("ZINC_XCACHE_MB").?) });
 
@@ -105,8 +105,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     // the model on this rig: each size's trunk (round - its CPU experts) as measured, scaled
     // to 40 layers (the lm_head too: compare two ZINC_BENCH_LAYERS); experts by spec_cost
     const sc = 40 / fl;
-    const vram = @as(f64, @floatFromInt(sb.env("ZINC_BENCH_VRAM", 20))) / 100;
-    const draft = @as(f64, @floatFromInt(sb.env("ZINC_BENCH_DRAFT_US", 0))) / 1000;
+    const vram = @as(f64, @floatFromInt(debug_env.benchVram())) / 100;
+    const draft = @as(f64, @floatFromInt(debug_env.benchDraftUs())) / 1000;
     const c: cost.Costs = .{ .trunk_ms = 0, .row_ms = 0, .expert_ms = e[0], .pair_ms = e[1], .vram = vram };
     var tm: [max_n + 1]f64 = undefined; // [rows] ms, the drafts' included
     tm[0] = 0;

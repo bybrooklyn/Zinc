@@ -118,9 +118,9 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
 
     try gpu.segEnd();
     // ZINC_BENCH_SHAPES=1: each matrix alone first (=only: nothing else)
-    if (std.c.getenv("ZINC_BENCH_SHAPES")) |v| {
+    if (debug_env.benchShapes()) |v| {
         try shapes(gpu, calls.items, &ins, y, out);
-        if (std.mem.eql(u8, std.mem.span(v), "only")) return 0;
+        if (std.mem.eql(u8, v, "only")) return 0;
     }
     gpu.graphs_on = hal.Backend.graphsAvailable(); // after the setup: copies sync
     // timed apart, each with its graphs: the period's layers (x10), the mixer, the lm_head's

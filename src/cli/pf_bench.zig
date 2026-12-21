@@ -34,7 +34,7 @@ const att = [_][2]usize{ .{ 8192, H }, .{ 512, H }, .{ 512, H }, .{ 640, H }, .{
 pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     var ns_buf: [8]usize = undefined;
     const ns = sizes(&ns_buf);
-    const th: usize = if (libc.getenv("ZINC_BENCH_THREADS")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch 8 else 8;
+    const th: usize = debug_env.benchThreads();
     const pool = try Pool.create(gpa, io, @max(1, th));
     defer pool.destroy();
     var prng = std.Random.DefaultPrng.init(3);
@@ -50,7 +50,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
 }
 
 fn sizes(buf: []usize) []usize {
-    const v = std.mem.span(libc.getenv("ZINC_BENCH_TOKENS") orelse return dflt(buf));
+    const v = debug_env.benchTokens() orelse return dflt(buf);
     var n: usize = 0;
     var it = std.mem.tokenizeScalar(u8, v, ',');
     while (it.next()) |s| if (n < buf.len) {
@@ -82,7 +82,7 @@ fn ms(t0: u64) f64 {
 fn gpuParts(gpa: std.mem.Allocator, gpu: *Gpu, rnd: std.Random, ns: []const usize, out: *std.Io.Writer) !void {
     gpu.act8 = true;
     const bf = debug_env.benchBf16(); // the trunk as a bf16 plan keeps it
-    const pack: u8 = if (std.c.getenv("ZINC_BENCH_PACK")) |v| (if (std.mem.eql(u8, std.mem.span(v), "q6")) '6' else if (std.mem.eql(u8, std.mem.span(v), "q4")) '4' else 0) else 0;
+    const pack: u8 = debug_env.benchPack();
     const all = hc ++ hc ++ moe_mm ++ gdn ++ att;
     var mats: [all.len]Mat = undefined;
     for (&mats, all) |*m, rc| {
@@ -230,7 +230,7 @@ fn cpuExperts(gpa: std.mem.Allocator, pool: *Pool, rnd: std.Random, ns: []const 
         try out.flush();
     }
     try out.writeAll("\n");
-    if (libc.getenv("ZINC_BENCH_COLD")) |path| try cold(gpa, pool, rnd, bytes, lay, std.mem.span(path), ns, out);
+    if (debug_env.benchCold()) |path| try cold(gpa, pool, rnd, bytes, lay, path, ns, out);
 }
 
 /// ZINC_BENCH_COLD=FILE: the layer written to FILE and mapped, dropped from the page cache

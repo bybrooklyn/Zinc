@@ -1,7 +1,6 @@
 //! The scheduler on the tiny model: concurrent requests give each one's sequential reply.
 const debug_env = @import("../debug_env.zig");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const testing = std.testing;
 const engine = @import("../engine/model.zig");
 const Session = engine.Session;

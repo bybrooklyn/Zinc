@@ -5,6 +5,7 @@
 //! Merge note: captain/vram changes attn.Paged(T) to Paged(T, codec); this file's three
 //! Paged(u16)/Paged(u8) calls (cpuAttend, chunkAttend) then need a codec argument
 //! (.bf16 for u16, .nvfp4 for u8) — a one-line change per call when stacked on vram.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const Gpu = @import("../engine/gpu.zig").Gpu;
 const Pool = @import("../engine/pool.zig").Pool;
@@ -72,14 +73,14 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     try out.flush();
     try prefillSel(gpa, pool, gpu, r, ctxs, out);
     try switchCost(gpa, pool, r, out);
-    if (std.c.getenv("ZINC_BENCH_DISK")) |d| try @import("long_bench_disk.zig").run(std.mem.span(d), out);
+    if (debug_env.benchDisk()) |d| try @import("long_bench_disk.zig").run(d, out);
     try out.flush();
     return 0;
 }
 
 fn ctxList(buf: []usize) []usize {
     const dflt = [_]usize{ 128 << 10, 512 << 10, 1 << 20 };
-    const v = std.mem.span(std.c.getenv("ZINC_BENCH_CTX") orelse "");
+    const v = debug_env.benchCtx() orelse "";
     var n: usize = 0;
     var it = std.mem.tokenizeScalar(u8, v, ',');
     while (it.next()) |x| if (n < buf.len) {

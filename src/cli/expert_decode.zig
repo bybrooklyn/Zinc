@@ -2,6 +2,7 @@
 //! 10x the L3), rounds interleaved (the box is shared: min and median of 7). An expert comes
 //! back only after the other 255 (Walk): no L3 hits. "read" streams the same bytes in the same
 //! tasks with no compute: the memory ceiling for the kernels.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const bpx = @import("../engine/bpx.zig");
 const Pool = @import("../engine/pool.zig").Pool;
@@ -54,7 +55,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, rnd: std.Random, ls: [L]bpx.Layer
         // machine ceiling: sequential experts (ids in order), same threads/parts as read
         .{ .threads = lo, .parts = 2, .read = true, .stream = true },
         // software-prefetch distance in the read tasks (ZINC_PF_READ lines ahead)
-        .{ .threads = lo, .parts = 2, .read = true, .pf = pfRead() },
+        .{ .threads = lo, .parts = 2, .read = true, .pf = debug_env.pfRead() },
     };
     var us: [cfgs.len][rounds]f64 = undefined;
     const pools: [4]*Pool = .{ try Pool.createPinned(gpa, io, lo, .off, false), try Pool.createPinned(gpa, io, @max(hi, 1), .off, false), try Pool.createPinned(gpa, io, lo, .core, false), try Pool.createPinned(gpa, io, lo, .cpu, false) };
@@ -81,12 +82,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, rnd: std.Random, ls: [L]bpx.Layer
         try out.print("  {d:>2} threads{s}, {d} part(s), {s}: {d:>6.1} / {d:>6.1} us a layer ({d:>5.1} / {d:>5.1} GB/s; x40 = {d:.1} ms a token)\n", .{ c.threads, if (c.stream) " stream" else if (c.first) " pin cpu" else if (c.pin) " pinned" else "", c.parts, if (c.read) "read  " else "kernel", u[0], u[rounds / 2], gb / u[0], gb / u[rounds / 2], u[0] * 40 / 1e3 });
     }
     try out.flush();
-}
-
-fn pfRead() usize {
-    const libc = @import("../sys/pc.zig").c;
-    const v = libc.getenv("ZINC_PF_READ") orelse return 0;
-    return std.fmt.parseInt(usize, std.mem.span(v), 10) catch 0;
 }
 
 /// Machine ceiling: experts in id order (0..7, 8..15, ..., wrapping per layer), 2 parts,

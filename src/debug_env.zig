@@ -112,3 +112,96 @@ pub fn qchBench() bool {
 pub fn qchSweep() bool {
     return read("ZINC_QCH_SWEEP", bool, present);
 }
+
+fn ownedString(value: ?[:0]const u8) ?[:0]const u8 {
+    const s = value orelse return null;
+    // Keep the bytes valid for the process lifetime, including across environment edits.
+    return std.heap.c_allocator.dupeSentinel(u8, s, 0) catch @panic("cannot cache debug environment");
+}
+
+fn integer(comptime T: type, comptime default: T) fn (?[:0]const u8) T {
+    return struct {
+        fn parse(value: ?[:0]const u8) T {
+            return std.fmt.parseInt(T, value orelse return default, 10) catch default;
+        }
+    }.parse;
+}
+
+fn optionalInt(comptime T: type) fn (?[:0]const u8) ?T {
+    return struct {
+        fn parse(value: ?[:0]const u8) ?T {
+            return std.fmt.parseInt(T, value orelse return null, 10) catch null;
+        }
+    }.parse;
+}
+
+fn packKind(value: ?[:0]const u8) u8 {
+    const v = value orelse return 0;
+    if (std.mem.eql(u8, v, "q6")) return '6';
+    if (std.mem.eql(u8, v, "q4")) return '4';
+    return 0;
+}
+
+pub fn benchCold() ?[:0]const u8 {
+    return read("ZINC_BENCH_COLD", ?[:0]const u8, ownedString);
+}
+
+pub fn benchCtx() ?[:0]const u8 {
+    return read("ZINC_BENCH_CTX", ?[:0]const u8, ownedString);
+}
+
+pub fn benchDisk() ?[:0]const u8 {
+    return read("ZINC_BENCH_DISK", ?[:0]const u8, ownedString);
+}
+
+pub fn benchDraftUs() usize {
+    return read("ZINC_BENCH_DRAFT_US", usize, integer(usize, 0));
+}
+
+pub fn benchHits() ?[:0]const u8 {
+    return read("ZINC_BENCH_HITS", ?[:0]const u8, ownedString);
+}
+
+pub fn benchLayers() usize {
+    return read("ZINC_BENCH_LAYERS", usize, integer(usize, 4));
+}
+
+pub fn benchPack() u8 {
+    return read("ZINC_BENCH_PACK", u8, packKind);
+}
+
+pub fn benchRounds() usize {
+    return read("ZINC_BENCH_ROUNDS", usize, integer(usize, 15));
+}
+
+pub fn benchShapes() ?[:0]const u8 {
+    return read("ZINC_BENCH_SHAPES", ?[:0]const u8, ownedString);
+}
+
+pub fn benchSteps() ?usize {
+    return read("ZINC_BENCH_STEPS", ?usize, optionalInt(usize));
+}
+
+pub fn benchThreads() usize {
+    return read("ZINC_BENCH_THREADS", usize, integer(usize, 8));
+}
+
+pub fn benchTokens() ?[:0]const u8 {
+    return read("ZINC_BENCH_TOKENS", ?[:0]const u8, ownedString);
+}
+
+pub fn benchVocab() ?usize {
+    return read("ZINC_BENCH_VOCAB", ?usize, optionalInt(usize));
+}
+
+pub fn benchVram() usize {
+    return read("ZINC_BENCH_VRAM", usize, integer(usize, 20));
+}
+
+pub fn benchXcopies() usize {
+    return read("ZINC_BENCH_XCOPIES", usize, integer(usize, 1));
+}
+
+pub fn pfRead() usize {
+    return read("ZINC_PF_READ", usize, integer(usize, 0));
+}
