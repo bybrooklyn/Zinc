@@ -33,7 +33,7 @@ pub const Scratch = struct {
     b_as: Ptr = 0, // [b_cap * mh][I / 64] f32 batched act scales
     b_grp: Ptr = 0, // [1 + b_cap * mh * 18] u32 grouped distinct experts
     b_cap: usize = 0,
-    gu: Ptr = 0, // [cap][mh][2I] f32 grouped gate_up (ZINC_XE_GROUP)
+    gu: Ptr = 0, // [cap][mh][2I] f32 grouped gate_up
     aq: Ptr = 0, // [cap][mh][I] i8 grouped act
     as_: Ptr = 0, // [cap][mh][I/64] f32 grouped act scales
     host: []u32, // tw's host copy, then [cap * mh] the CPU's slots (mixed)

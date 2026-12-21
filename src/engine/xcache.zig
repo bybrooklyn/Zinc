@@ -19,16 +19,13 @@ const mem = @import("../mem/mem.zig");
 const Ptr = hal.DevPtr;
 pub const max_hits = 8;
 
-/// ZINC_XE_GROUP: grouped multi-row launches (routeN/hitsGrouped) on CUDA; read once
-/// (unset or 0: off, the default is main's batched path). Tests may set it directly.
+/// Grouped multi-row launches (routeN/hitsGrouped) on CUDA; off (the batched path) unless
+/// tests set it.
 pub var xe_group: ?bool = null;
 pub fn groupedOn() bool {
-    if (xe_group == null) {
-        xe_group = if (std.c.getenv("ZINC_XE_GROUP")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else false;
-    }
     // CUDA only: Vulkan, HIP and Metal keep the per-row path (the grouped kernels are
     // in the CUDA-only list of the Vulkan manifest test, gpu.zig).
-    return xe_group.? and !hal.metal and hal.api == .cuda and !hal.hip;
+    return (xe_group orelse false) and !hal.metal and hal.api == .cuda and !hal.hip;
 }
 
 /// Device work buffers of hitsGrouped, caller-owned (round_x.Scratch, tests): gate_up
@@ -917,7 +914,7 @@ pub const XCache = struct {
         try x.gpu.launch(x.k[4], .{ @intCast((n * x.hidden / 64 + 7) / 8), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
     }
 
-    /// Whether n rows (table capacity cap) take the grouped path: ZINC_XE_GROUP, the batched
+    /// Whether n rows (table capacity cap) take the grouped path: xe_group, the batched
     /// path's own guards (canBatchRows, ZINC_ROUTE_ROWS), and the k_xe_g_* kernels present
     /// (probed once; a missing one means the batched path).
     pub fn groupedFor(x: *XCache, n: usize, cap: usize, rotated: bool) bool {
