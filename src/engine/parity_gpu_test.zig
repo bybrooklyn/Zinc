@@ -231,6 +231,7 @@ test "k_xe_tp4 and k_xe_tp6 equal k_xe_mv_grp bit for bit (q4, q6; cols 256..204
     if (hal.metal) return error.SkipZigTest;
     const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
+    if (hal.api == .vulkan) return error.SkipZigTest; // CUDA only: Vulkan runs k_xe_mv_grp
     const f_grp = try gpu.func("k_xe_group_rows");
     const f_mvg = try gpu.func("k_xe_mv_grp");
     const f_tp = [_]@TypeOf(f_mvg){ try gpu.func("k_xe_tp4"), try gpu.func("k_xe_tp6") };

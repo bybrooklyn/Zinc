@@ -288,6 +288,36 @@ test "q6 and q8s: the split gemv and gemm equal gemvSplit within 1e-6 relative (
     };
 }
 
+test "q6: the split gemm equals gemvSplit bit for bit (every tile-row and token remainder)" {
+    var prng = std.Random.DefaultPrng.init(92);
+    const rnd = prng.random();
+    for ([_]usize{ 8, 16, 24, 32, 40, 64, 27 }) |rows| for ([_]usize{ 128, 256, 384, 512, 2048 }) |cols| for ([_]usize{ 1, 2, 3, 4, 5, 6, 7, 33 }) |n| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const m = try randMat(a, rnd, .q6, rows, cols, try a.alloc(u8, rows * cols));
+        const in = try randSplitInputs(a, rnd, cols, n, cols / G);
+        const aqp = try a.alloc([*]const i8, n);
+        const sump = try a.alloc([*]const i32, n);
+        const scp = try a.alloc([*]const f32, n);
+        const yp = try a.alloc([*]f32, n);
+        const ys = try a.alloc([]f32, n);
+        for (0..n) |t| {
+            ys[t] = try a.alloc(f32, rows);
+            aqp[t] = in.aq[t].ptr;
+            sump[t] = in.sum[t].ptr;
+            scp[t] = in.sc[t].ptr;
+            yp[t] = ys[t].ptr;
+        }
+        xmat.gemm(&m, aqp, sump, scp, yp);
+        const ref = try a.alloc(f32, rows);
+        for (0..n) |t| {
+            xmat.gemvSplit(&m, in.aq[t].ptr, in.sum[t].ptr, in.sc[t].ptr, ref.ptr);
+            try testing.expectEqualSlices(u32, @ptrCast(ref), @ptrCast(ys[t]));
+        }
+    };
+}
+
 test "q8s: micro benchmark, gemvSplit reference vs the split kernel (printed, not asserted)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
