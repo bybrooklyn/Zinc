@@ -94,11 +94,6 @@ pub fn Rig(comptime s: Shape) type {
             const off = devstep.Dev.off;
             x.d.gdn_regs = regs;
             defer x.d.gdn_regs = false;
-            // the old rounds' run: the pre-fusion kernels, not the fused rows kernel
-            // (which gdnRun now takes at small n the same with or without gdn_regs)
-            const was_rows = devstep.gdn_rows;
-            if (!regs) devstep.gdn_rows = false;
-            defer devstep.gdn_rows = was_rows;
             try x.d.gdnRun(c, 0, .{ .s = x.host_s, .hist = x.host_h }, n, off(b[6], r0 * cd), off(b[7], r0 * vd), off(b[8], r0 * s.nv), off(b[9], r0 * s.nv), off(b[10], r0 * vd), off(b[11], r0 * cd));
         }
 
@@ -140,11 +135,6 @@ fn check(comptime s: Shape, gpu: *Gpu, a: std.mem.Allocator, r: std.Random, segs
             const off = devstep.Dev.off;
             try x.d.gdnKeep(R.c, 0, .{ .s = x.host_s, .hist = x.host_h }, kept, off(b[6], r0 * R.cd), off(b[7], r0 * R.vd), off(b[8], r0 * s.nv), off(b[9], r0 * s.nv), off(b[10], r0 * R.vd), off(b[11], r0 * R.cd));
             try testing.expectEqualSlices(u32, bits(got_s), bits(try x.get(a, x.bufs[0], R.ns)));
-            try testing.expectEqualSlices(u32, bits(got_h), bits(try x.get(a, x.bufs[1], R.nh)));
-            // and its state the old rounds' (chunkwise at dk 128) within their tolerance
-            try x.reset();
-            try x.rows(r0, kept, false);
-            for (got_s, try x.get(a, x.bufs[0], R.ns)) |p, q| try testing.expectApproxEqAbs(q, p, 1e-4 * (1 + @abs(q)));
             try testing.expectEqualSlices(u32, bits(got_h), bits(try x.get(a, x.bufs[1], R.nh)));
         }
         r0 += len;

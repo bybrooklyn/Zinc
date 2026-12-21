@@ -35,21 +35,9 @@ pub var gdn_seq = false;
 /// ZINC_NO_FUSE=1: decode's conv, head and int8 copy, and each streams update and the next
 /// norm, as separate launches (A/B).
 pub var no_fuse = false;
-/// ZINC_GDN_ROWS=0: the old multi-launch small-n GDN (the conv and norm launches and
-/// k_gdn_head_n128/k_gdn_head_t128) instead of the fused rows kernel; read once. Tests set it.
-pub var gdn_rows: ?bool = null;
-
-pub fn gdnRows() bool {
-    if (gdn_rows == null) gdn_rows = blk: {
-        const v = std.c.getenv("ZINC_GDN_ROWS") orelse break :blk true;
-        break :blk !std.mem.eql(u8, std.mem.span(v), "0");
-    };
-    return gdn_rows.?;
-}
-
 /// The fused rows kernel's shapes here: dk = dv = 128, K <= 8, on CUDA (not HIP/Vulkan/Metal).
 pub fn gdnRowsShape(c: anytype) bool {
-    return gdnRows() and hal.api == .cuda and !hal.hip and c.k_head_dim == 128 and c.v_head_dim == 128 and c.conv_kernel >= 1 and c.conv_kernel <= 8;
+    return hal.api == .cuda and !hal.hip and c.k_head_dim == 128 and c.v_head_dim == 128 and c.conv_kernel >= 1 and c.conv_kernel <= 8;
 }
 /// ZINC_RMS2048=1: the group-2048 fast paths in k_group_rms_q/k_add_rms_q/k_inject_rms_q
 /// (different reduction order than the loop; off by default so default numerics stay put).

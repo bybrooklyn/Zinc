@@ -49,7 +49,7 @@ pub fn run(d: *Dev, c: anytype, li: usize, n: usize, tree: u64, raw: Ptr, zp: Pt
     const gd = d.gdn[li].?;
     // dk = dv = 128: one fused launch for the round (the state read only, reloaded at
     // each branch; gdnRun's in-place rows is the same kernel, so a commit's outputs are
-    // the pass's to the bit). ZINC_GDN_ROWS=0 keeps the launches below.
+    // the pass's to the bit). Other shapes keep the launches below.
     if (n >= 1 and devstep.gdnRowsShape(c)) {
         if (d.krows == null) d.krows = try d.gpu.func("k_gdn_conv_head_rowsn");
         var s = gd.s;
