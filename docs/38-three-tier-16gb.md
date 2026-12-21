@@ -52,8 +52,7 @@ SSD expert reads a token at steady state fell from 13.7 / 23.2 to 4.8 / 8.8.
 Copies stop short of `vm.max_map_count` (each copied expert can add 8 mappings;
 Debian's default 65530 holds about 6,100), counted from `/proc/self/maps`, with one
 line naming the sysctl; at the limit the tier still swaps. The experts' file views
-use the kernel's read-around; `ZINC_EXPERTS_RANDOM=1` advises them `MADV_RANDOM`
-instead (8x slower per cold expert in a probe; for A/B runs only).
+use the kernel's read-around (`MADV_RANDOM` was 8x slower per cold expert in a probe).
 
 ## 3. SSD tier and the layer-ahead prefetch
 
