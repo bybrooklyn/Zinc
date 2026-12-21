@@ -43,6 +43,25 @@ pub const Entry = struct {
 
 const text_cap = 32 << 10;
 
+/// A persistence step that must not fail silently: one `zn serve:` line when it starts
+/// failing (a full disk), none while it keeps failing, re-armed by its next success.
+pub const Fail = struct {
+    on: std.atomic.Value(bool) = .init(false),
+
+    /// True when this call printed the line.
+    pub fn check(f: *Fail, what: []const u8, r: anytype) bool {
+        if (r) |_| {
+            f.on.store(false, .monotonic);
+        } else |e| if (!f.on.swap(true, .monotonic)) {
+            std.debug.print("zn serve: cannot save {s}: {s} (disk full?)\n", .{ what, @errorName(e) });
+            return true;
+        }
+        return false;
+    }
+};
+
+var index_fail: Fail = .{};
+
 pub const Store = struct {
     io: std.Io,
     dir: []const u8,
@@ -255,7 +274,7 @@ pub const Store = struct {
                 changed = true;
             }
         }
-        if (changed) s.writeIndex(a, idx.items) catch {};
+        if (changed) _ = index_fail.check("the conversation index", s.writeIndex(a, idx.items));
         std.mem.sort(Entry, idx.items, {}, struct {
             fn lt(_: void, x: Entry, y: Entry) bool {
                 return x.updated > y.updated;
@@ -486,4 +505,14 @@ test "store: a new transcript is 0600 in a new 0700 directory, index and rewrite
     try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st.permissions.toMode() & 0o777);
     const ix = try std.Io.Dir.cwd().statFile(io, try std.fmt.allocPrint(a, "{s}/index.json", .{s.dir}), .{});
     try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), ix.permissions.toMode() & 0o777);
+}
+
+test "Fail: one line per run of failures, re-armed by a success (#146)" {
+    var f: Fail = .{};
+    const bad: anyerror!void = error.NoSpaceLeft;
+    const good: anyerror!void = {};
+    try std.testing.expect(f.check("x", bad));
+    try std.testing.expect(!f.check("x", bad));
+    try std.testing.expect(!f.check("x", good));
+    try std.testing.expect(f.check("x", bad));
 }

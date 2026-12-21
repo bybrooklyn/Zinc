@@ -631,7 +631,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     const reply_id = try cs.newId(a, cfg.io.?, 'm');
     sink.zinc(a, .{ .type = "start", .conversation = id, .user = user_id, .assistant = reply_id });
     var progress: Progress = .{ .store = store, .conv = id, .reply_id = reply_id };
-    progress.save(a, "", "") catch {};
+    _ = snap_fail.check("the reply so far", progress.save(a, "", ""));
     // a conversation at the trigger is compacted first (the new message stays in the tail)
     var cenv: cr.Env = .{ .cfg = cfg, .store = store, .s = s, .sink = &sink, .stop = &b.stop, .conv_id = id };
     const comp = cr.swapIfNeeded(a, &cenv, &conv, false);
@@ -690,7 +690,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     if (conv.title.len == 0 and users == 1 and failed == null and !t.stats.stopped) {
         const title = makeTitle(a, cfg, vw2, s, id) catch fallbackTitle(conv.msgs.items);
         if (title.len > 0) {
-            store.rename(a, id, title) catch {};
+            _ = title_fail.check("the conversation title", store.rename(a, id, title));
             sink.zinc(a, .{ .type = "title", .title = title });
         }
         primePrefix(a, cfg, vw2, s, id) catch {};
@@ -748,6 +748,9 @@ fn serveCompact(a: std.mem.Allocator, cfg: http.ServerConfig, store: *cs.Store, 
     try http.writeAll(fd, json_out);
 }
 
+var snap_fail: cs.Fail = .{};
+var title_fail: cs.Fail = .{};
+
 /// The reply so far as a `streaming: true` message (replaced by the final one).
 const Progress = struct {
     store: *cs.Store,
@@ -782,7 +785,7 @@ const Progress = struct {
     }
     fn f(t: *Turn) void {
         const p: *Progress = @ptrCast(@alignCast(t.progress_ctx.?));
-        p.saveParts(t.a, t) catch {};
+        _ = snap_fail.check("the reply so far", p.saveParts(t.a, t));
     }
 };
 
