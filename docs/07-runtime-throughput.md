@@ -120,7 +120,7 @@ The runner's 3070 Ti (5.5-5.7 GiB free, bf16 trunk, no expert cache), the untune
 | lookup + token recycling | 46.8 (46.4, 47.1; a third run planned the tiered trunk) | |
 | MTP, adaptive depth up to 4 | 49.0 (48.5, 49.5; warm-up run 51.1; a third, discarded: the first tiered-trunk run, writing that trunk's cache as it went, 89 ms of host time a round: 19.3) | 55 at depth 2-3 |
 | MTP, up to 6 | 50.0 (49.8, 50.0, 51.0) | |
-| MTP + lookup branch (`ZINC_SPEC_TREE=1`) | 49.1 (44.4, 49.7, 49.1) | |
+| MTP + lookup branch (switch removed) | 49.1 (44.4, 49.7, 49.1) | |
 
 A head entry costs 0.7-0.8 ms in gen (1.0-2.2 ms of head a round, drafts and the accepted tokens' feeds). What bounds MTP here is verify: a round of 1 / 2 / 3 / 4 / 5 rows took ~21 / 35 / 42 / 49 / 55 ms. The second row costs ~15 ms where each later one costs ~6: all experts are on the CPU (a 2.6-row round read 596 distinct CPU experts against a step's 320, 16.4 ms of them) and the round's GPU calls took 15.4 ms against the step's ~9. The adaptive depth (and spec_pick's cuts) verified drafts on only 34-69% of rounds (1.4-1.9 tokens a round against mtp-accept's 3.3 at depth 4; chat replies accept less than code). On the reply itself (`mtp-accept --text` the gen output, 400 positions) the head accepts 69.0 / 64.9 / 62.6 / 58.0 / 53.9 % at drafts 1..5 (1.69 / 2.14 / 2.42 / 2.58 tokens a round at depth 1..4), against code's ~80.
 

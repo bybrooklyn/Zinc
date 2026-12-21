@@ -215,8 +215,8 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         mix.add(.dflash, dfo.drafter);
         session.speculative = .{ .drafter = mix.primary(), .alt = mix.second(), .mix = &mix, .max_draft = if (spec_n) |n| @min(n, engine.spec.Depth.max) else engine.spec.Depth.max, .adapt = true };
     }
-    // prompt lookup alone, or (ZINC_SPEC_TREE=1, greedy) as a second branch beside MTP's
-    if (lookup_depth > 0 and dflash_dir == null and drafter_path == null and (mtp_path == null or @import("../config.zig").envOn("ZINC_SPEC_TREE"))) {
+    // prompt lookup alone (with MTP loaded, MTP drafts alone)
+    if (lookup_depth > 0 and dflash_dir == null and drafter_path == null and mtp_path == null) {
         session.lookup = try engine.spec.Lookup.init(gpa, lookup_depth, .{});
         session.lookup.?.adapt = lookup_adapt;
     }
