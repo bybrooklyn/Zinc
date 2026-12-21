@@ -2,6 +2,7 @@ const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const http = @import("../server/http.zig");
 const running = @import("running.zig");
+const hc = @import("hclient.zig");
 const os_mod = @import("../sys/os.zig");
 
 const setenv = @import("../sys/pc.zig").setenv;
@@ -461,48 +462,140 @@ fn codexArgs(io: std.Io, a: std.mem.Allocator, port: u16) ![]const []const u8 {
     const cfg_path = try std.fmt.allocPrint(a, "{s}/config.toml", .{home});
     const cfg = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(4 << 20)) catch return list.items;
     for (try mcpServers(a, cfg)) |name| {
-        try list.appendSlice(a, &.{ "-c", try std.fmt.allocPrint(a, "mcp_servers.{s}.enabled=false", .{name}) });
+        try list.appendSlice(a, &.{ "-c", try std.fmt.allocPrint(a, "mcp_servers.{f}.enabled=false", .{tomlKey(name)}) });
     }
+    if (hasInlineMcp(cfg)) std.debug.print("zn: config.toml sets mcp_servers as an inline table; zn cannot switch those servers off\n", .{});
     return list.items;
 }
 
 /// opencode settings for zinc: an OpenAI-compatible provider pointing here as the model, and
 /// the user's MCP servers (from ~/.config/opencode/opencode.json) switched off.
 fn opencodeConfig(io: std.Io, a: std.mem.Allocator, port: u16) ![:0]const u8 {
+    return opencodeConfigCtx(io, a, port, serverContext(io, a, port));
+}
+
+/// The context the running server refuses requests at: /props default_generation_settings.n_ctx
+/// (http.contextSize, the limit conv_turn and http.zig check prompts against). Null: not asked/known.
+fn serverContext(io: std.Io, a: std.mem.Allocator, port: u16) ?usize {
+    const t = running.target(io, a, @import("../config.zig").homeDir());
+    const r = hc.fetch(a, "GET", port, "/props", t.key, "", 3) catch return null;
+    return if (r.status == 200) ctxOfProps(a, r.body) else null;
+}
+
+fn ctxOfProps(a: std.mem.Allocator, body: []const u8) ?usize {
+    const v = std.json.parseFromSliceLeaky(std.json.Value, a, body, .{}) catch return null;
+    if (v != .object) return null;
+    const d = v.object.get("default_generation_settings") orelse return null;
+    if (d != .object) return null;
+    const n = d.object.get("n_ctx") orelse return null;
+    return if (n == .integer and n.integer > 0) @intCast(n.integer) else null;
+}
+
+fn opencodeConfigCtx(io: std.Io, a: std.mem.Allocator, port: u16, ctx: ?usize) ![:0]const u8 {
+    const limit = ctx orelse 1048576;
     var out: std.ArrayList(u8) = .empty;
-    try out.print(a, "{{\"model\":\"zinc/{s}\",\"provider\":{{\"zinc\":{{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"zinc (local)\",\"options\":{{\"baseURL\":\"http://127.0.0.1:{d}/v1\",\"apiKey\":\"zinc\"}},\"models\":{{\"{s}\":{{\"name\":\"Qwen4-35B-A3B (zinc)\",\"limit\":{{\"context\":1048576,\"output\":32768}}}}}}}}}}", .{ http.model_id, port, http.model_id });
+    try out.print(a, "{{\"model\":\"zinc/{s}\",\"provider\":{{\"zinc\":{{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"zinc (local)\",\"options\":{{\"baseURL\":\"http://127.0.0.1:{d}/v1\",\"apiKey\":\"zinc\"}},\"models\":{{\"{s}\":{{\"name\":\"Qwen4-35B-A3B (zinc)\",\"limit\":{{\"context\":{d},\"output\":{d}}}}}}}}}}}", .{ http.model_id, port, http.model_id, limit, @min(limit, 32768) });
     const home = @import("../config.zig").homeDir();
     const path = try std.fmt.allocPrint(a, "{s}/.config/opencode/opencode.json", .{home});
     if (std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4 << 20))) |raw| {
-        if (std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{})) |v| {
-            if (v == .object) if (v.object.get("mcp")) |m| if (m == .object and m.object.count() > 0) {
-                try out.appendSlice(a, ",\"mcp\":{");
-                var it = m.object.iterator();
-                var first = true;
-                while (it.next()) |kv| {
-                    if (!first) try out.append(a, ',');
-                    first = false;
-                    try out.print(a, "\"{s}\":{{\"enabled\":false}}", .{kv.key_ptr.*});
-                }
-                try out.append(a, '}');
-            };
-        } else |_| {}
+        try appendMcpOff(a, &out, raw);
     } else |_| {}
     try out.append(a, '}');
     return out.toOwnedSliceSentinel(a, 0);
 }
 
-/// Names of the `[mcp_servers.NAME]` tables in a Codex config.
-fn mcpServers(a: std.mem.Allocator, toml: []const u8) ![]const []const u8 {
-    var names: std.ArrayList([]const u8) = .empty;
+/// `,"mcp":{NAME:{"enabled":false},...}` for every MCP server in the user's opencode.json text.
+fn appendMcpOff(a: std.mem.Allocator, out: *std.ArrayList(u8), raw: []const u8) !void {
+    const v = std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{}) catch return;
+    if (v != .object) return;
+    const m = v.object.get("mcp") orelse return;
+    if (m != .object or m.object.count() == 0) return;
+    try out.appendSlice(a, ",\"mcp\":{");
+    var it = m.object.iterator();
+    var first = true;
+    while (it.next()) |kv| {
+        if (!first) try out.append(a, ',');
+        first = false;
+        try out.print(a, "{f}:{{\"enabled\":false}}", .{std.json.fmt(kv.key_ptr.*, .{})});
+    }
+    try out.append(a, '}');
+}
+
+/// A TOML key as -c wants it: bare when it can be, else a quoted string.
+fn tomlKey(name: []const u8) std.fmt.Alt([]const u8, fmtTomlKey) {
+    return .{ .data = name };
+}
+
+fn fmtTomlKey(name: []const u8, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return w.print("{f}", .{std.json.fmt(name, .{})});
+    try w.writeAll(name);
+}
+
+/// One key segment at the start of `s` (bare, "basic" or 'literal'): its text and the rest.
+fn keySegment(a: std.mem.Allocator, s: []const u8) ?struct { []const u8, []const u8 } {
+    if (s.len == 0) return null;
+    if (s[0] == '"') {
+        var i: usize = 1;
+        while (i < s.len and s[i] != '"') : (i += if (s[i] == '\\') @as(usize, 2) else 1) {}
+        if (i >= s.len) return null;
+        const v = std.json.parseFromSliceLeaky([]const u8, a, s[0 .. i + 1], .{}) catch return null;
+        return .{ v, s[i + 1 ..] };
+    }
+    if (s[0] == '\'') {
+        const e = std.mem.indexOfScalarPos(u8, s, 1, '\'') orelse return null;
+        return .{ s[1..e], s[e + 1 ..] };
+    }
+    var i: usize = 0;
+    while (i < s.len and (std.ascii.isAlphanumeric(s[i]) or s[i] == '_' or s[i] == '-')) i += 1;
+    return if (i == 0) null else .{ s[0..i], s[i..] };
+}
+
+/// `mcp_servers . NAME` at the start of `s` (spaces, quotes and dots as TOML allows): NAME and the rest.
+fn mcpName(a: std.mem.Allocator, s: []const u8) ?struct { []const u8, []const u8 } {
+    const k1 = keySegment(a, s) orelse return null;
+    if (!std.mem.eql(u8, k1[0], "mcp_servers")) return null;
+    const r = std.mem.trimStart(u8, k1[1], " \t");
+    if (r.len == 0 or r[0] != '.') return null;
+    const k2 = keySegment(a, std.mem.trimStart(u8, r[1..], " \t")) orelse return null;
+    return if (k2[0].len == 0) null else .{ k2[0], k2[1] };
+}
+
+/// `mcp_servers = {...}` (an inline table of servers): not switched off, so the caller warns.
+fn hasInlineMcp(toml: []const u8) bool {
     var lines = std.mem.splitScalar(u8, toml, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
-        const prefix = "[mcp_servers.";
-        if (!std.mem.startsWith(u8, line, prefix)) continue;
-        const rest = line[prefix.len..];
-        const end = std.mem.indexOfAny(u8, rest, ".]") orelse continue;
-        const name = rest[0..end];
+        if (!std.mem.startsWith(u8, line, "mcp_servers")) continue;
+        const r = std.mem.trimStart(u8, line["mcp_servers".len..], " \t");
+        if (r.len > 0 and r[0] == '=') return true;
+    }
+    return false;
+}
+
+/// Names of the MCP servers in a Codex config: `[mcp_servers.NAME]` tables (names may be quoted),
+/// `mcp_servers.NAME.key = v` dotted keys, and `NAME = {...}` / `NAME.key = v` under `[mcp_servers]`.
+fn mcpServers(a: std.mem.Allocator, toml: []const u8) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var in_mcp = false;
+    var in_root = true; // before the first table header, dotted keys are top-level
+    var lines = std.mem.splitScalar(u8, toml, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        var name: []const u8 = "";
+        if (std.mem.startsWith(u8, line, "[") and !std.mem.startsWith(u8, line, "[[")) {
+            const head = std.mem.trimStart(u8, line[1..], " \t");
+            in_mcp = false;
+            in_root = false;
+            if (mcpName(a, head)) |m| name = m[0] else if (keySegment(a, head)) |k| {
+                in_mcp = std.mem.eql(u8, k[0], "mcp_servers") and std.mem.startsWith(u8, std.mem.trimStart(u8, k[1], " \t"), "]");
+            }
+        } else if (line.len > 0 and line[0] != '#' and line[0] != '[') {
+            if (in_root) {
+                if (mcpName(a, line)) |m| name = m[0];
+            } else if (in_mcp) {
+                if (keySegment(a, line)) |k| name = k[0];
+            }
+        }
         if (name.len == 0) continue;
         for (names.items) |n| {
             if (std.mem.eql(u8, n, name)) break;
@@ -669,6 +762,50 @@ test "LaunchSpec returns exact OpenAI/Anthropic endpoints per agent" {
     const names = try mcpServers(arena.allocator(), "[mcp_servers.rea]\nurl = 1\n[mcp_servers.blender]\n[mcp_servers.blender.env]\nX = 1\n[other]\n");
     try std.testing.expectEqual(@as(usize, 2), names.len);
     try std.testing.expectEqualStrings("blender", names[1]);
+}
+
+test "codex mcp names: quoted headers, dotted keys, entries under [mcp_servers]" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const toml = "mcp_servers.top.url = 1\n[mcp_servers.\"my srv\"]\n[ mcp_servers . 'lit' .env]\n[mcp_servers]\nbare = { url = 1 }\nq.\"x y\" = 2\n[other]\nmcp_servers.no = 1\n";
+    const names = try mcpServers(a, toml);
+    const want = [_][]const u8{ "top", "my srv", "lit", "bare", "q" };
+    try std.testing.expectEqual(want.len, names.len);
+    for (want, names) |w, n| try std.testing.expectEqualStrings(w, n);
+    try std.testing.expect(hasInlineMcp("mcp_servers = { a = { url = 1 } }\n"));
+    try std.testing.expect(!hasInlineMcp(toml));
+    try std.testing.expectEqualStrings("\"my srv\"", try std.fmt.allocPrint(a, "{f}", .{tomlKey("my srv")}));
+    try std.testing.expectEqualStrings("a-b_1", try std.fmt.allocPrint(a, "{f}", .{tomlKey("a-b_1")}));
+}
+
+test "opencode config: the server's n_ctx from a /props reply, 1M when unknown, odd MCP names escaped" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const n = ctxOfProps(a, "{\"total_slots\":1,\"default_generation_settings\":{\"n_ctx\":65536,\"params\":{}}}");
+    try std.testing.expectEqual(@as(?usize, 65536), n);
+    try std.testing.expectEqual(@as(?usize, null), ctxOfProps(a, "{\"x\":1}"));
+    try std.testing.expectEqual(@as(?usize, null), ctxOfProps(a, "not json"));
+    const lim = struct {
+        fn of(al: std.mem.Allocator, cfg: []const u8) !std.json.ObjectMap {
+            const v = try std.json.parseFromSliceLeaky(std.json.Value, al, cfg, .{});
+            const m = v.object.get("provider").?.object.get("zinc").?.object.get("models").?.object.get(http.model_id).?;
+            return m.object.get("limit").?.object;
+        }
+    };
+    const small = try lim.of(a, try opencodeConfigCtx(std.testing.io, a, 8080, n));
+    try std.testing.expectEqual(@as(i64, 65536), small.get("context").?.integer);
+    const none = try lim.of(a, try opencodeConfigCtx(std.testing.io, a, 8080, null));
+    try std.testing.expectEqual(@as(i64, 1048576), none.get("context").?.integer);
+    var o: std.ArrayList(u8) = .empty;
+    try o.appendSlice(a, "{\"a\":1");
+    try appendMcpOff(a, &o, "{\"mcp\":{\"we\\\"ird\\\\\":{},\"ok\":{}}}");
+    try o.append(a, '}');
+    const mcp = (try std.json.parseFromSliceLeaky(std.json.Value, a, o.items, .{})).object.get("mcp").?.object;
+    try std.testing.expect(mcp.get("we\"ird\\") != null and mcp.get("ok") != null);
+    const tiny = try lim.of(a, try opencodeConfigCtx(std.testing.io, a, 8080, 4096));
+    try std.testing.expectEqual(@as(i64, 4096), tiny.get("output").?.integer);
 }
 
 test "the opencode config is valid JSON with a zinc provider as the model" {
