@@ -153,7 +153,7 @@ pub const Dev = struct {
     qd: ?*@import("qch_dev.zig").Dev = null, // the correction head (model.qch)
     xr: ?*xroute.XRoute = null, // routing and cache lookups on the GPU (xroute.zig)
     xr_off: bool = false, // refused once: not asked again
-    tls: ?*tlsplit.Split = null, // split-link for cache misses (tlsplit.zig, ZINC_TL_SPLIT=1)
+    tls: ?*tlsplit.Split = null, // split-link for cache misses (tlsplit.zig)
     pledev: []?PleDev = &.{}, // per layer, made at the first GPU PLE step
     ple_state: ?*State = null, // the state whose PLE rings live in pledev (host rings stale)
     ple_steps: u64 = 0, // PLE layers launched on the GPU (tests check the path ran)
@@ -362,7 +362,6 @@ pub const Dev = struct {
         d.xc = try makeCache(gpa, gpu, model);
         @import("gpu.zig").noteVram(.cache);
         // split-link (tlsplit.zig): k of a cached layer's misses get their gate_up over PCIe
-        tlsplit.fromEnv();
         if (tlsplit.on and d.xc != null and model.layers.len > 0) {
             if (model.layers[0].moe.bp) |bp0| {
                 if (tlsplit.usable(bp0)) d.tls = tlsplit.Split.init(gpa, gpu, model.layers.len, 2 * c.moe_inter, c.hidden_size) catch null;
@@ -1487,7 +1486,7 @@ pub const Dev = struct {
                 // stay inside the next segment (xc's pinned ring, audit D2)
                 try gpu.segEnd();
                 const t0 = Gpu.now();
-                // split-link (tlsplit.zig, ZINC_TL_SPLIT=1): k of the misses' gate_up go to
+                // split-link (tlsplit.zig): k of the misses' gate_up go to
                 // the GPU over PCIe beside the CPU's rest; k=0 is expertRows exactly. The
                 // misses keep routing order, and sumMixed sums in that order either way.
                 var split_k: usize = 0;
