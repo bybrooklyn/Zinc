@@ -608,7 +608,7 @@ fn hostRound(s: *Scheduler, t: *Ticket) !void {
     defer st.gdn_round = null;
     // a slotted stream's GDN lives in VRAM: land it (and keep it landed) so the
     // host trunk runs on current state; the slot is reattached by the next attach
-    if (s.bd) |*b| b.landGdn(st) catch {};
+    if (s.bd) |*b| try b.landGdn(st);
     const fed = streamFed(&.{t});
     try m.decodeBatchStreams(st, r.toks[0..r.len], r.logits[0 .. r.len * V], if (fed) r.rows[0 .. r.len * W] else null);
     r.lg = r.logits[0 .. r.len * V];
