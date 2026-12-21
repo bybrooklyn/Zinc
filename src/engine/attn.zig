@@ -226,12 +226,12 @@ fn nSel(c: *const Config, pos: usize) usize {
     return @min((pos + 1) / c.idx_group, c.idx_budget / c.idx_group);
 }
 
-/// ZINC_IDX_SEQ=1 (or this): prefill attention runs core token by token.
+/// Set (tests): prefill attention runs core token by token.
 pub var idx_seq = false;
 
 /// Whether a chunk of n tokens selects all at once (chunkSelect), not token by token.
 pub fn batched(n: usize) bool {
-    return !(idx_seq or n < 4 or libc.getenv("ZINC_IDX_SEQ") != null);
+    return !(idx_seq or n < 4);
 }
 
 /// A prefill chunk's attention: n tokens from position p0, one row each in qg, kk, vv, iq

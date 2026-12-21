@@ -50,7 +50,7 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_QCH` | `0`: ignore a correction head `<experts>.qch` beside the experts file (docs/37). Tests ignore it. |
 | `ZINC_NO_GEMM` | Prefill uses the old batched int8 kernel (float activations), not the tiled int8 GEMM. |
 | `ZINC_NO_GROUP` | Matrices uploaded together still run one launch each. |
-| `ZINC_GDN_SEQ`, `ZINC_IDX_SEQ` | `1`: the sequential GDN prefill kernel; prefill attention token by token, not the tiled chunk indexer. |
+| `ZINC_GDN_SEQ` | `1`: the sequential GDN prefill kernel, not the chunkwise one. |
 | `ZINC_PLE_CACHE_MB` | PLE n-gram rows kept in RAM (as stored, 256 B a BF16 row); `0` off. Default 512, at most 1/8 of available RAM. Decode's read-ahead threads come with it. |
 | `ZINC_API_KEY` | `serve`: the API key, as `--api-key` (kept out of the process list). |
 | `ZINC_GPU_ATTN` | `0`: decode attention on the CPU. Default: on the GPU. |
