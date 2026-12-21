@@ -524,6 +524,7 @@ fn procFdsThreads(pid: i32) struct { fds: usize, threads: usize } {
 }
 
 test "serve soak (short): 100 turns over two growing histories leak no fds, threads or unbounded cache files" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pid_t (handle server)
     const io = std.testing.io;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
