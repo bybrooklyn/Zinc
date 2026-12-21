@@ -1,6 +1,8 @@
-//! The expert kernels by instruction set, picked once at run time: x86 (AVX-512 + GFNI where
-//! the build has it, as before), AVX2 (the v3 kernels in gemv_avx2.c), aarch64 NEON, + SDOT,
-//! + SMMLA, and the scalar oracles. Every table gives the oracles' y bit for bit.
+//! The expert kernels by instruction set, picked once at first use. On x86 the tables on
+//! offer follow the -Dcpu the binary was built for (nothing reads CPUID); on aarch64 the
+//! CPU's feature bits. Tables: x86 (AVX-512 + GFNI where the build has it), AVX2 (the v3
+//! kernels in gemv_avx2.c), aarch64 NEON, + SDOT, + SMMLA, and the scalar oracles. Every
+//! table gives the oracles' y bit for bit.
 //! ZINC_ISA=scalar|x86|avx2|zen5|neon|dot|i8mm forces one.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
