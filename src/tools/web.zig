@@ -159,11 +159,17 @@ fn fetch(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options, head
     }
 }
 
-/// A redirect's Location against the URL it came from, dot segments resolved; https never drops to http.
+/// A redirect's Location against the URL it came from, dot segments resolved. https never drops to
+/// http: the target is asked over https (DOI links and old sites still name http), refused on another port.
 fn join(arena: std.mem.Allocator, base: []const u8, uri: std.Uri, loc: []const u8) ![]const u8 {
     const out = try removeDots(arena, try joinRaw(arena, base, uri, loc));
-    if (std.ascii.startsWithIgnoreCase(base, "https://") and std.ascii.startsWithIgnoreCase(out, "http://")) return error.InsecureRedirect;
-    return out;
+    if (!std.ascii.startsWithIgnoreCase(base, "https://") or !std.ascii.startsWithIgnoreCase(out, "http://")) return out;
+    const rest = out["http://".len..];
+    const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    const port = (std.Uri.parse(out) catch return error.InsecureRedirect).port orelse 80;
+    if (port != 80) return error.InsecureRedirect;
+    const host = if (std.mem.endsWith(u8, rest[0..end], ":80")) rest[0 .. end - 3] else rest[0..end];
+    return std.fmt.allocPrint(arena, "https://{s}{s}", .{ host, rest[end..] });
 }
 
 /// RFC 3986 5.2.4 on the path of an absolute URL (query and fragment untouched).
@@ -285,7 +291,10 @@ test "redirect locations resolve against the page" {
     try std.testing.expectEqualStrings("https://ex.com/c", try join(a, base, u, "/c"));
     try std.testing.expectEqualStrings("https://ex.com/a/d", try join(a, base, u, "d"));
     try std.testing.expectEqualStrings("https://o.org/", try join(a, base, u, "//o.org/"));
-    try std.testing.expectError(error.InsecureRedirect, join(a, base, u, "http://z/")); // #187
+    try std.testing.expectEqualStrings("https://z/", try join(a, base, u, "http://z/")); // #187: asked over https
+    try std.testing.expectEqualStrings("https://z/p?q=1", try join(a, base, u, "http://z:80/p?q=1"));
+    try std.testing.expectError(error.InsecureRedirect, join(a, base, u, "http://z:8080/"));
+    try std.testing.expectError(error.InsecureRedirect, join(a, base, u, "http://u:80@z:8080/"));
     try std.testing.expectEqualStrings("https://z/x", try join(a, base, u, "//z/x"));
     try std.testing.expectEqualStrings("https://ex.com/a/", try join(a, base, u, "."));
     try std.testing.expectEqualStrings("https://ex.com/x", try join(a, base, u, "../../x"));
@@ -295,7 +304,7 @@ test "redirect locations resolve against the page" {
     try std.testing.expectEqualStrings("http://z/y", try join(a, "http://q/a/b", try std.Uri.parse("http://q/a/b"), "http://z/x/../y"));
     try std.testing.expectEqualStrings("https://ex.com/a/b.html?page=2", try join(a, base, u, "?page=2")); // tools2 #39
     try std.testing.expectEqualStrings("https://ex.com/a/b.html?x=1#f", try join(a, base, u, "#f"));
-    try std.testing.expectError(error.InsecureRedirect, join(a, base, u, "HTTP://other/"));
+    try std.testing.expectEqualStrings("https://other/", try join(a, base, u, "HTTP://other/"));
     try std.testing.expectEqualStrings("HTTP://other/", try join(a, "http://q/", try std.Uri.parse("http://q/"), "HTTP://other/"));
     try std.testing.expectEqualStrings("https://ex.com/d", try join(a, "https://ex.com", try std.Uri.parse("https://ex.com"), "d"));
 }
