@@ -1119,7 +1119,7 @@ test "k_df_attn over a 2049-key row matches the CPU attention" {
     }
 }
 
-test "gdnRun gives the same outputs and state chunkwise as with ZINC_GDN_SEQ" {
+test "gdnRun gives the same outputs and state chunkwise as with gdn_seq" {
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

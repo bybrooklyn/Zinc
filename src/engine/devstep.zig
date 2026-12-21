@@ -28,7 +28,7 @@ const qch = @import("qch.zig");
 var old_head = false;
 /// ZINC_SERIAL_SHARED=1: the shared expert after the routed ones instead of beside them (A/B).
 pub var serial_shared = false;
-/// ZINC_GDN_SEQ=1: prefill GDN token by token (k_gdn_head_n128), not chunkwise (A/B).
+/// Set (tests): prefill GDN token by token (k_gdn_head_n128), not chunkwise.
 /// Rounds (at most this many tokens) always go token by token: one launch, the state read once.
 pub const gdn_seq_max = 16;
 pub var gdn_seq = false;
@@ -323,7 +323,6 @@ pub const Dev = struct {
         // one graph per run of launches between copies (ZINC_NO_GRAPHS=1: plain launches)
         old_head = libc.getenv("ZINC_OLD_GDN_HEAD") != null;
         serial_shared = libc.getenv("ZINC_SERIAL_SHARED") != null;
-        gdn_seq = libc.getenv("ZINC_GDN_SEQ") != null;
         // on by default (ZINC_GPU_ATTN=0: the CPU core); tests set gpu_attn themselves
         if (libc.getenv("ZINC_GPU_ATTN")) |v| {
             gpu_attn = !std.mem.eql(u8, std.mem.span(v), "0");
