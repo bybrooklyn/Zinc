@@ -84,44 +84,12 @@ void quarry_gemv_bp3_avx512(const QuarryBp3Matrix *mat,
     }
 }
 #elif defined(__AVX2__) && defined(__F16C__)
-#include <immintrin.h>
+void quarry_gemv_bp3_avx2(const QuarryBp3Matrix *mat, const int8_t *aq, const int32_t *sum_a,
+                          const float *act_scale, float *out_y);
 
-void quarry_gemv_bp3_avx512(const QuarryBp3Matrix *mat,
-                            const int8_t * restrict aq,
-                            const int32_t * restrict sum_a,
-                            const float * restrict act_scale,
-                            float * restrict out_y) {
-    const size_t ng = mat->n_groups;
-    const __m128i ones = _mm_set1_epi16(1);
-    for (size_t r = 0; r < mat->rows; r++) {
-        size_t rt = r / 8, rr = r % 8, half = rr >> 2, lr = rr & 3;
-        float acc[2] = { 0.0f, 0.0f };
-        for (size_t g = 0; g < ng; g++) {
-            const uint8_t *tile = mat->planes + (rt * ng + g) * QUARRY_BP3_TILE_BYTES;
-            const int8_t  *ag   = aq + g * 128;
-            for (size_t h = 0; h < 2; h++) {
-                __m128i vsum = _mm_setzero_si128();
-                for (size_t step = 8 * h; step < 8 * h + 8; step++) {
-                    const uint8_t *sub = tile + step * 24 + half * 12;
-                    uint8_t p0 = sub[lr], p1 = sub[4 + lr], p2 = sub[8 + lr];
-                    uint8_t w8[8];
-                    for (unsigned b = 0; b < 8; b++)
-                        w8[b] = (uint8_t)(((p0 >> b) & 1u) + 2u * ((p1 >> b) & 1u) + 4u * ((p2 >> b) & 1u));
-                    __m128i vw = _mm_loadl_epi64((const __m128i *)w8);
-                    __m128i va = _mm_loadl_epi64((const __m128i *)(ag + step * 8));
-                    vsum = _mm_add_epi32(vsum, _mm_madd_epi16(_mm_maddubs_epi16(vw, va), ones));
-                }
-                int32_t tmp[4];
-                _mm_storeu_si128((__m128i *)tmp, vsum);
-                int32_t dot = tmp[0] + tmp[1];
-                size_t si = (rt * ng + g) * 8 + rr;
-                float ws = quarry_f16_to_f32(mat->scales_f16[si]);
-                float zp = mat->zeros_f16 ? quarry_f16_to_f32(mat->zeros_f16[si]) : 3.5f;
-                acc[h] = acc[h] + (act_scale[2 * g + h] * ws) * ((float)dot - zp * (float)sum_a[2 * g + h]);
-            }
-        }
-        out_y[r] = acc[0] + acc[1];
-    }
+void quarry_gemv_bp3_avx512(const QuarryBp3Matrix *mat, const int8_t *aq, const int32_t *sum_a,
+                            const float *act_scale, float *out_y) {
+    quarry_gemv_bp3_avx2(mat, aq, sum_a, act_scale, out_y);
 }
 #else
 void quarry_gemv_bp3_avx512(const QuarryBp3Matrix *mat, const int8_t *aq,
