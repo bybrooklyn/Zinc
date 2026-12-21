@@ -2,6 +2,7 @@
 //! encoding must be allowed token by token by the mask, and no tool may be
 //! unreachable. Loads the harness's tokenizer.json when ZINC_REAL_TOK is set
 //! (skipped otherwise, so the fast tier stays hermetic).
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const bpe = @import("bpe.zig");
 const ctl = @import("ctl.zig");
@@ -128,9 +129,9 @@ test "real vocab: valid calls are never altered by the mask" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const path = std.c.getenv("ZINC_REAL_TOK") orelse return error.SkipZigTest;
+    const path = debug_env.realTok() orelse return error.SkipZigTest;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const data = try std.Io.Dir.cwd().readFileAlloc(io, std.mem.span(path), a, .limited(300 << 20));
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(300 << 20));
     var tok = try bpe.Tokenizer.loadHuggingFaceJson(a, data);
     _ = &tok;
 
@@ -212,9 +213,9 @@ test "real vocab: every tool name reachable from the call body" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const path = std.c.getenv("ZINC_REAL_TOK") orelse return error.SkipZigTest;
+    const path = debug_env.realTok() orelse return error.SkipZigTest;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const data = try std.Io.Dir.cwd().readFileAlloc(io, std.mem.span(path), a, .limited(300 << 20));
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(300 << 20));
     var tok = try bpe.Tokenizer.loadHuggingFaceJson(a, data);
     _ = &tok;
     for ([_][]const u8{ claude_tools, pi_tools }) |tj| {

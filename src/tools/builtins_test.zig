@@ -1,7 +1,7 @@
 //! The built-ins against the loopback fake server and a temporary store; ZINC_NET_TEST=1
 //! also asks DuckDuckGo itself.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const builtin = @import("builtin");
 const testing = std.testing;
 const tool = @import("tool.zig");
@@ -335,7 +335,7 @@ test "addMcp: a fake server's tools registered, called and restarted through the
 }
 
 test "web_search reaches DuckDuckGo (ZINC_NET_TEST=1)" {
-    if (libc.getenv("ZINC_NET_TEST") == null) return error.SkipZigTest;
+    if (!debug_env.netTest()) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const env: tool.Env = .{ .io = testing.io };

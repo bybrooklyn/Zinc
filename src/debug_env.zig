@@ -546,3 +546,43 @@ pub fn traceDump() ?[:0]const u8 {
 pub fn uiDemo() ?[:0]const u8 {
     return read("ZINC_UI_DEMO", ?[:0]const u8, ownedString);
 }
+
+pub fn kernList() bool {
+    return read("ZINC_KERN_LIST", bool, present);
+}
+
+pub fn vkNoXferq() bool {
+    return read("ZINC_VK_NO_XFERQ", bool, present);
+}
+
+pub fn netTest() bool {
+    return read("ZINC_NET_TEST", bool, present);
+}
+
+pub fn oomTests() bool {
+    return read("ZINC_OOM_TESTS", bool, present);
+}
+
+pub fn testNoCgroup() bool {
+    return read("ZINC_TEST_NO_CGROUP", bool, present);
+}
+
+pub fn isa() ?[:0]const u8 {
+    return read("ZINC_ISA", ?[:0]const u8, ownedString);
+}
+
+pub fn realTok() ?[:0]const u8 {
+    return read("ZINC_REAL_TOK", ?[:0]const u8, ownedString);
+}
+
+pub fn scratch() ?[:0]const u8 {
+    return read("ZINC_SCRATCH", ?[:0]const u8, ownedString);
+}
+
+pub fn vkIsa() ?[:0]const u8 {
+    return read("ZINC_VK_ISA", ?[:0]const u8, ownedString);
+}
+
+pub fn vkProf() ?[:0]const u8 {
+    return read("ZINC_VK_PROF", ?[:0]const u8, ownedString);
+}

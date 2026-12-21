@@ -1,6 +1,6 @@
 //! Every kernel table this CPU runs against the scalar oracles, bit for bit.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const t = std.testing;
 const kern = @import("kern.zig");
 const xmat = @import("../engine/xmat.zig");
@@ -317,7 +317,7 @@ test "the active table is one this CPU has" {
     var buf: [5]*const kern.Table = undefined;
     const all = kern.available(&buf);
     try t.expect(all[all.len - 1].isa == .scalar);
-    if (libc.getenv("ZINC_KERN_LIST") != null) for (all) |x| std.debug.print("kern: {s}\n", .{@tagName(x.isa)});
+    if (debug_env.kernList()) for (all) |x| std.debug.print("kern: {s}\n", .{@tagName(x.isa)});
     const k = kern.active();
     for (all) |x| {
         if (x == k) return;
