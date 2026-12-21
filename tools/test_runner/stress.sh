@@ -4,7 +4,7 @@
 set -uo pipefail
 f=$1
 n=${2:-20}
-tsv=.zig-cache/tmp/test-test-all.tsv
+tsv=.zig-cache/tmp/test-test-all-test-all.tsv
 nice -n 19 zig build test-all -j2 --release=fast -Dtest-filter="$f" >/dev/null 2>&1 # build first
 pids=()
 for _ in $(seq "$(nproc)"); do nice -n 18 sh -c 'while :; do :; done' & pids+=($!); done

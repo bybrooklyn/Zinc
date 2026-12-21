@@ -17,7 +17,7 @@ Which tests to run, and when. The tiers are one test binary; the runner
 
 A report step prints every skipped test with its reason, any unit-tier test that tried
 the GPU (add it to `gpu` in `tiers.zig`), and the slowest tests (`ZINC_TEST_SLOWEST=20`).
-Per-test lines are in `.zig-cache/tmp/test-<binary>-<tier>.tsv`.
+Per-test lines are in `.zig-cache/tmp/test-<step>-<binary>-<tier>.tsv`.
 
 - **GPU skips.** A GPU test skips with a reason when there is no device or less than
   `ZINC_TEST_VRAM_MIB` (1024) free. `ZINC_REQUIRE_GPU=1` turns those skips, and a mid-test
