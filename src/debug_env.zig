@@ -205,3 +205,71 @@ pub fn benchXcopies() usize {
 pub fn pfRead() usize {
     return read("ZINC_PF_READ", usize, integer(usize, 0));
 }
+
+pub fn xpfBenchHot() bool {
+    return read("ZINC_XPF_BENCH_HOT", bool, present);
+}
+
+pub fn noThp() bool {
+    return read("ZINC_NO_THP", bool, present);
+}
+
+pub fn scaleTune() bool {
+    return read("ZINC_SCALE_TUNE", bool, present);
+}
+
+pub fn timeLm() bool {
+    return read("ZINC_TIME_LM", bool, present);
+}
+
+fn optionalFloat(comptime T: type) fn (?[:0]const u8) ?T {
+    return struct {
+        fn parse(value: ?[:0]const u8) ?T {
+            return std.fmt.parseFloat(T, value orelse return null) catch null;
+        }
+    }.parse;
+}
+
+pub fn benchAllhit() ?f32 {
+    return read("ZINC_BENCH_ALLHIT", ?f32, optionalFloat(f32));
+}
+
+pub fn refine() u8 {
+    return read("ZINC_REFINE", u8, integer(u8, 0));
+}
+
+pub fn xpfBenchN() ?usize {
+    return read("ZINC_XPF_BENCH_N", ?usize, optionalInt(usize));
+}
+
+pub fn xpfBenchSkew() ?f32 {
+    return read("ZINC_XPF_BENCH_SKEW", ?f32, optionalFloat(f32));
+}
+
+pub fn xpfBenchTrunk() ?f64 {
+    return read("ZINC_XPF_BENCH_TRUNK", ?f64, optionalFloat(f64));
+}
+
+pub fn xqExperts() usize {
+    return read("ZINC_XQ_EXPERTS", usize, integer(usize, 4));
+}
+
+pub fn xqFit() usize {
+    return read("ZINC_XQ_FIT", usize, integer(usize, 256));
+}
+
+pub fn xqMassive() ?f32 {
+    return read("ZINC_XQ_MASSIVE", ?f32, optionalFloat(f32));
+}
+
+pub fn xqMix() ?f32 {
+    return read("ZINC_XQ_MIX", ?f32, optionalFloat(f32));
+}
+
+pub fn xqSeed() usize {
+    return read("ZINC_XQ_SEED", usize, integer(usize, 1));
+}
+
+pub fn xqSf() ?f32 {
+    return read("ZINC_XQ_SF", ?f32, optionalFloat(f32));
+}

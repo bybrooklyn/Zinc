@@ -1,5 +1,6 @@
 //! f32 products for training: Y = X Wᵀ, dX += dY W, dW += dYᵀ X. W is any Mat (decoded
 //! a tile of rows at a time, so a BF16 lm_head needs no f32 copy); X rows are positions.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const Mat = @import("../engine/mat.zig").Mat;
 const Pool = @import("../engine/pool.zig").Pool;
@@ -341,7 +342,7 @@ fn q8Case(gpa: std.mem.Allocator, pool: *Pool) !void {
         try std.testing.expectApproxEqAbs(s, dx[i * C + c], 1e-3);
     };
     // ZINC_TIME_LM=1: a 512-position window through a 32K x 2048 q8r64 lm_head (mtp-tune)
-    if (std.c.getenv("ZINC_TIME_LM") == null) return;
+    if (!debug_env.timeLm()) return;
     const big: Mat = .{ .enc = .q8r64, .rows = 32768, .cols = 2048, .data = try gpa.alloc(u8, 32768 * @import("../engine/mat.zig").q8RowBytes(2048)) };
     defer gpa.free(big.data);
     @memset(@constCast(big.data), 1);

@@ -2,8 +2,8 @@
 //! model's attention shape. Args: [tokens] [selected groups] [threads (0: none)]
 //! [page shift]. ZINC_NO_THP=1 turns off huge pages (the contiguous buffer gets them and
 //! small pages cannot, which is most of the BF16 gap). Build with --release=fast.
+const debug_env = @import("debug_env.zig");
 const std = @import("std");
-const libc = @import("sys/pc.zig").c;
 const attn = @import("engine/attn.zig");
 const Config = @import("engine/config.zig").Config;
 const Pool = @import("engine/pool.zig").Pool;
@@ -18,7 +18,7 @@ const gsz = 4;
 const pr_set_thp_disable = 41;
 
 pub fn main(init: std.process.Init) !void {
-    if (libc.getenv("ZINC_NO_THP") != null) _ = std.os.linux.prctl(pr_set_thp_disable, 1, 0, 0, 0);
+    if (debug_env.noThp()) _ = std.os.linux.prctl(pr_set_thp_disable, 1, 0, 0, 0);
     const alloc = init.arena.allocator();
     var args = init.minimal.args.iterate();
     _ = args.next();

@@ -67,7 +67,7 @@ pub fn run(gpa: std.mem.Allocator, model: *const engine.Model, st: *engine.State
     var prng = std.Random.DefaultPrng.init(0x417);
     var tr: Trace = .{ .rnd = prng.random(), .logits = try gpa.alloc(f32, L * E) };
     defer gpa.free(tr.logits);
-    const allhit: f32 = if (std.c.getenv("ZINC_BENCH_ALLHIT")) |v| std.fmt.parseFloat(f32, std.mem.span(v)) catch 0 else 0;
+    const allhit: f32 = debug_env.benchAllhit() orelse 0;
     // warm-up: misses only, until every slot is filled; then no more fills
     for (0..xc.quota * L / @max(1, xc.s.o.fills) + 16) |i| {
         tr.token(xc, c.top_k, 0, 0);
