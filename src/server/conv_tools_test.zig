@@ -11,6 +11,7 @@ const fixture = @import("../tok/grammar_fixture.zig");
 const tools = @import("../tools/tools.zig");
 const conv_tools = @import("conv_tools.zig");
 const conv_ids = @import("conv_ids.zig");
+const engine_kv_room = @import("../engine/kv_room.zig");
 
 const Web = struct {
     fn call(_: *const tools.tool.Tool, c: *tools.tool.Ctx, args: std.json.ObjectMap) anyerror!tools.tool.Result {
@@ -435,9 +436,13 @@ test "conversation tools turn: Stop while the reply is written (scheduler) ends 
         sched.unpause();
         std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
     }
+    // what a failure needs to say (CI on Windows ended this test at the 60 s wait above)
+    const waited_ms = (@import("../sys/os.zig").monoNs() - (until - 60 * std.time.ns_per_s)) / std.time.ns_per_ms;
+    const n_active = sched.active.items.len;
     const stopped = live.stop(c.id); // the reply is being written: Stop
     sched.hold.store(false, .release);
     turn.join(); // before any check: the turn uses this test's state
+    if (made < 3 or !stopped) std.debug.print("stop test: made={d} active={d} waited={d}ms stopped={} sched.tokens={d} ended={d} mem_cuts={d} shutdown={} avail={?d} resp({d} B) tail: {s}\n", .{ made, n_active, waited_ms, stopped, sched.tokens, sched.ended, sched.mem_cuts, @import("../sys/shutdown.zig").requested(), engine_kv_room.avail(), resp.len, resp[resp.len -| 400..] });
     try testing.expect(made >= 3 and stopped);
     try testing.expect(std.mem.indexOf(u8, resp, "data: {\"error\"") == null); // before: "StopSequence"
     try testing.expect(std.mem.endsWith(u8, resp, "data: [DONE]\n\n"));
