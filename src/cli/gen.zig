@@ -426,7 +426,7 @@ pub const Mtp = struct {
         const V = model.cfg.vocab_size;
         const side = if (pkg) try std.fmt.allocPrint(gpa, "{s}/mtp", .{path}) else try gpa.dupe(u8, path);
         defer gpa.free(side);
-        self.vocab = if (pkg and engine.draft_vocab.wanted() != 0) try mount.draftVocab(gpa, &self.ckpt.?, V) else null;
+        self.vocab = if (pkg) try mount.draftVocab(gpa, &self.ckpt.?, V) else null;
         if (self.vocab == null) self.vocab = try vocabFor(io, gpa, side, V, tok);
         if (self.vocab) |v| try self.head.?.setVocab(v);
         // 4-bit routed experts in RAM, and as bitplane rows for VRAM while drafting
@@ -577,12 +577,12 @@ fn lowRank(h: *engine.Mtp) !void {
     std.debug.print("zn: MTP low-rank head: rank {d}, {d} x {d} candidates, built in {d:.1}s\n", .{ n[0], h.lr_k, h.lr_shards, @as(f64, @floatFromInt(engine.Gpu.now() - t0)) / 1e9 });
 }
 
-/// The head's draft vocabulary (null: all of it, ZINC_DRAFT_VOCAB=0): its side file, else
+/// The head's draft vocabulary (null: all of it, when the vocabulary fits in default_n): its side file, else
 /// made from the built-in calibration text's counts and the added tokens, and saved there.
 pub fn vocabFor(io: std.Io, gpa: std.mem.Allocator, head: []const u8, V: usize, tok: ?*const bpe.Tokenizer) !?[]u32 {
     const dv = engine.draft_vocab;
-    const n = dv.wanted();
-    if (n == 0 or n >= V) return null;
+    const n = dv.default_n;
+    if (n >= V) return null;
     const side = try dv.sidePath(gpa, head);
     defer gpa.free(side);
     if (dv.load(io, gpa, side, V) catch null) |v| return v;
