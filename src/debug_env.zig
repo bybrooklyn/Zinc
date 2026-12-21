@@ -273,3 +273,87 @@ pub fn xqSeed() usize {
 pub fn xqSf() ?f32 {
     return read("ZINC_XQ_SF", ?f32, optionalFloat(f32));
 }
+
+pub fn noDevstep() bool {
+    return read("ZINC_NO_DEVSTEP", bool, present);
+}
+
+pub fn noDevwalk() bool {
+    return read("ZINC_NO_DEVWALK", bool, present);
+}
+
+pub fn noGemm() bool {
+    return read("ZINC_NO_GEMM", bool, present);
+}
+
+pub fn noGraphs() bool {
+    return read("ZINC_NO_GRAPHS", bool, present);
+}
+
+pub fn noGroup() bool {
+    return read("ZINC_NO_GROUP", bool, present);
+}
+
+pub fn noSkinny() bool {
+    return read("ZINC_NO_SKINNY", bool, present);
+}
+
+pub fn noTc() bool {
+    return read("ZINC_NO_TC", bool, present);
+}
+
+pub fn gpuSizes() bool {
+    return read("ZINC_GPU_SIZES", bool, present);
+}
+
+pub fn vramLog() bool {
+    return read("ZINC_VRAM_LOG", bool, present);
+}
+
+pub fn visionRef() bool {
+    return read("ZINC_VISION_REF", bool, present);
+}
+
+fn notZero(value: ?[:0]const u8) bool {
+    return !std.mem.eql(u8, value orelse return true, "0");
+}
+
+fn equals(comptime expected: []const u8) fn (?[:0]const u8) bool {
+    return struct {
+        fn parse(value: ?[:0]const u8) bool {
+            return std.mem.eql(u8, value orelse return false, expected);
+        }
+    }.parse;
+}
+
+fn optionalZero(value: ?[:0]const u8) ?bool {
+    return std.mem.eql(u8, value orelse return null, "0");
+}
+
+pub fn bf16Tc() bool {
+    return read("ZINC_BF16_TC", bool, notZero);
+}
+
+pub fn gdnConv2d() bool {
+    return read("ZINC_GDN_CONV2D", bool, notZero);
+}
+
+pub fn gpuProf() ?[:0]const u8 {
+    return read("ZINC_GPU_PROF", ?[:0]const u8, ownedString);
+}
+
+pub fn handoff() bool {
+    return read("ZINC_HANDOFF", bool, equals("sync"));
+}
+
+pub fn ptx() ?[:0]const u8 {
+    return read("ZINC_PTX", ?[:0]const u8, ownedString);
+}
+
+pub fn ptxDir() ?[:0]const u8 {
+    return read("ZINC_PTX_DIR", ?[:0]const u8, ownedString);
+}
+
+pub fn specOff() ?bool {
+    return read("ZINC_SPEC", ?bool, optionalZero);
+}

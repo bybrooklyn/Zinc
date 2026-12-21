@@ -1,5 +1,5 @@
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const shutdown = @import("../sys/shutdown.zig");
 const engine = @import("../engine/model.zig");
 const load = @import("load.zig");
@@ -221,7 +221,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     defer if (gpu) |g| g.deinit();
     st.gpu = gpu;
     // the walk's trunk on the GPU when all of it is resident (ZINC_NO_DEVWALK=1: the CPU)
-    const dev = if (libc.getenv("ZINC_NO_DEVWALK") == null) gpu_opt.devstep(gpa, gpu, &model, out) else null;
+    const dev = if (!debug_env.noDevwalk()) gpu_opt.devstep(gpa, gpu, &model, out) else null;
     defer if (dev) |d| d.deinit();
     o.dev = dev;
     const t0 = std.Io.Timestamp.now(io, .awake);
