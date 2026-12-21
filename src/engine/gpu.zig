@@ -763,6 +763,15 @@ pub const Gpu = struct {
         var arena = std.heap.ArenaAllocator.init(self.gpa);
         defer arena.deinit();
         const aa = arena.allocator();
+        // A slot this trial makes for x must not outlive it: mvHit takes the int8 path for any
+        // x that has a slot, and the caller's x (the drafter's, say) changes with no quantX.
+        const slots_before = self.n_xslots;
+        defer if (self.n_xslots == slots_before + 1) {
+            const sl = self.xslots[slots_before];
+            B.free(sl.xq);
+            B.free(sl.xs);
+            self.n_xslots = slots_before;
+        };
         var st: KtMv = .{ .gpu = self, .fmt = fmt, .w_dev = w.dev, .x = x, .rows = @intCast(rows_n), .cols = @intCast(cols_n), .y = 0, .xq = 0, .xs = 0, .ref = &.{} };
         st.y = self.allocFor(.scratch, rows_n) catch return null; // a trial's: the ledger's scratch
         defer self.freeDev(st.y);
