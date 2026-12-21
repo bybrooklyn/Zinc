@@ -14,7 +14,7 @@ Six levels is 2.585 bits *only as an information-theoretic limit*. To store it y
 | 8 | 8 per 3 bytes (3 bitplanes) | none | **3.000** | none (bitplane) | 3 bitplanes / 3 `vpdpbusd` |
 | 16 | 2 (4 bits) | none | **4.000** | 256 entries | nibble, 1 shuffle |
 
-**The senary trap:** 6 levels and 5 levels both land on 2.667 bpw when byte-aligned, but 6 levels needs a 216-entry table while 5 needs 125. On AVX-512 a single `vpermt2w` indexes 128 entries. So:
+**The senary trap:** 6 levels and 5 levels both land on 2.667 bpw when byte-aligned, but 6 levels needs a 216-entry table while 5 needs 125. On AVX-512 a single `vpermt2b` (AVX512_VBMI: two 64-byte tables, so 128 byte entries; `vpermt2w` indexes only 64 word entries) indexes 128 entries. So:
 
 - 5 levels → 1 shuffle, 2.667 bpw.
 - 6 levels → 2 shuffles, 2.667 bpw. **Same size as 5 levels, ~30% slower.**
