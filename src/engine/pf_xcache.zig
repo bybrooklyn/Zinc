@@ -2,11 +2,10 @@
 //! xpf's 256 tokens prefill ran every expert on the CPU and never consulted the cache
 //! decode had filled. Same split as a decode round (round_x.mixed): hits and resident
 //! experts on the GPU, misses on the CPU while they run, each row summed in routing
-//! order, so no bit changes. Opt-in (ZINC_PF_XCACHE=1) until measured: lookups peek (no LFU,
+//! order, so no bit changes. Off outside tests (no gain beyond noise): lookups peek (no LFU,
 //! hit/miss or candidate bookkeeping), so decode policy after a prompt is as with it off
 //! (review-b18 finding 3: counting moved printed hits 84% -> 28%, tiny model).
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const Dev = @import("devstep.zig").Dev;
 const State = @import("state.zig").State;
@@ -23,13 +22,11 @@ const off = Dev.off;
 
 /// Hits served from VRAM by short-prefill chunks (tests check the path ran).
 pub var hits: u64 = 0;
-/// Tests: force the path on or off whatever ZINC_PF_XCACHE says.
+/// Tests: force the path on; off otherwise.
 pub var override: ?bool = null;
 
 pub fn enabled() bool {
-    if (override) |o| return o;
-    const v = libc.getenv("ZINC_PF_XCACHE") orelse return false;
-    return std.mem.span(v)[0] == '1';
+    return override orelse false;
 }
 
 /// round_x.Scratch for chunks of up to cap rows, made on first use and freed by deinit.
