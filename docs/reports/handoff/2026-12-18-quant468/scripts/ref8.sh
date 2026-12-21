@@ -7,7 +7,7 @@ set -u
 R=/mnt/AI_Drive/ZInC/reports/kl-base; M=/mnt/AI_Drive/Models/ZInC/base-bf16; REF=/mnt/AI_Drive/Models/ZInC/kl-ref-base-v2
 ZN=${ZN:-/mnt/AI_Drive/ZInC/wt/q468/zig-out/bin/zn}; O=/mnt/AI_Drive/Models/ZInC/experts468; F=$O/exp_q8s-q8s_rtn.q4zb
 mkdir -p $O; date +%T
-[ -s $F ] || { $ZN quant --threads $(nproc) --bitplane --rotate --alloc q8s,q8s --model $M --out $F > $R/quant_q8s.log 2>&1; echo "quant rc=$?"; tail -2 $R/quant_q8s.log; }
+[ -s $F ] || { $ZN quant --threads $(nproc) --bitplane --rotate --alloc q8s,q8s --model $M --out $F > $R/quant_q8s.log 2>&1; rc=$?; echo "quant rc=$rc"; tail -2 $R/quant_q8s.log; [ $rc -eq 0 ] || { rm -f $F; exit $rc; }; }
 ZINC_KLD_POS=1 ZINC_TRUNK_Q4=0 ZINC_GPU_WEIGHTS=bf16 $ZN kld --threads $(nproc) --model $M --experts $F --ref-topk $REF --json $R/kl_q8s_bf16trunk.json > $R/kld_q8s_bf16trunk.log 2>&1; echo "kl bf16-trunk rc=$?"
 python3 -I $R/masked.py $R/kld_q8s_bf16trunk.log | tail -8; date +%T
 ZINC_KLD_POS=1 ZINC_TRUNK_Q6=1 ZINC_GPU_EXACT=hyper,gdn_ab,mixer $ZN kld --threads $(nproc) --model $M --experts $F --ref-topk $REF --json $R/kl_q8s_t6.json > $R/kld_q8s_t6.log 2>&1; echo "kl t6+exact rc=$?"
