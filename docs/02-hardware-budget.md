@@ -1,6 +1,6 @@
 # 02 — Hardware and budget
 
-**Status 2026-12-09:** the tier, RAM and VRAM tables below are the pre-code plan. What runs: 12.97 GiB bitplane experts in RAM (copied into anonymous memory when they cannot be locked and MemAvailable holds the file + 4 GB), BF16 KV (20 KiB a token; NVFP4 opt-in, 592 bytes a token and layer instead of 2048), trunk in VRAM as bf16 or int8 (the desktop holds ~2.7 GB), a small VRAM expert cache in what VRAM is left (3–4 experts a layer here, `21`). No tiers, no pack; the MTP head (1.7 GB, `zn pull --mtp`) is optional and runs on the CPU. Measured night of 2026-12-08/09 (RTX 3070 Ti 8 GB + Ryzen 9700X + 30 GB DDR5, median of 3): short-context decode chat 84-88, code 82-85, prose 91-97 tok/s; agentic coding runs median 62-64 tok/s; prefill ~2,600 tok/s at 8K. (Supersedes 2026-12-06: decode best 30.9 tok/s, prefill 65 tok/s at 1,275 tokens, `10` C33–C37.)
+**Status 2026-12-09:** the tier and RAM tables below are the pre-code plan. What runs: 12.97 GiB bitplane experts in RAM (copied into anonymous memory when they cannot be locked and MemAvailable holds the file + 4 GB), BF16 KV (20 KiB a token; NVFP4 opt-in, 592 bytes a token and layer instead of 2048), trunk in VRAM as bf16 or int8 (the desktop holds ~2.7 GB), a small VRAM expert cache in what VRAM is left (3–4 experts a layer here, `21`). No tiers, no pack; the MTP head (1.7 GB, `zn pull --mtp`) is optional and runs on the CPU. Measured night of 2026-12-08/09 (RTX 3070 Ti 8 GB + Ryzen 9700X + 30 GB DDR5, median of 3): short-context decode chat 84-88, code 82-85, prose 91-97 tok/s; agentic coding runs median 62-64 tok/s; prefill ~2,600 tok/s at 8K. (Supersedes 2026-12-06: decode best 30.9 tok/s, prefill 65 tok/s at 1,275 tokens, `10` C33–C37.)
 
 ## The machine
 
@@ -44,7 +44,7 @@ Then re-measure after a normal working day and pick a tier. *(Superseded 2026-12
 
 | Tier | Free RAM | Config | Decode |
 |---|---|---|---|
-| **L0** | ≥ 28 GB | full **1M ctx**: 16.1 GB pack, 4-bit KV (5.7 GB), 3 GB engram cache (the 2.2 GB expert cache is VRAM, see the VRAM map) | 51 tok/s uncached → **76 at 55% hit** (at DDR5 6000 MT/s) |
+| **L0** | ≥ 28 GB | full **1M ctx**: 16.1 GB pack, 4-bit KV (5.7 GB), 3 GB engram cache (the original plan budgets 2.2 GB for the expert cache in VRAM) | 51 tok/s uncached → **76 at 55% hit** (at DDR5 6000 MT/s) |
 | **L0-768K** | 26–28 GB | **768K ctx**: 16.1 GB pack, **4-bit KV** (4.3 GB), 3 GB engram cache | preserves 4-bit KV quality without risking 2-bit cliff |
 | **L0-512K** | 24–26 GB | **512K ctx**: 16.1 GB pack, **4-bit KV** (2.9 GB), 3 GB engram cache (or 1M ctx w/o engram cache) | preserves 4-bit KV quality |
 | **L1** | 22–24 GB | **512K ctx** w/o engram cache (saves 3.0 GB) — or 1M ctx with 2-bit KV (behind flag) | 4-bit KV preferred over 2-bit KV |
@@ -72,20 +72,19 @@ At L1 and below, the 4-bit KV promise is broken and the retrieval gate must be r
   3.7 spare
 ```
 
-## The VRAM map (8 GB, three displays)
+## The VRAM map (8 GiB, three displays)
 
-| Item | GB | Why it is there |
+Startup plan example with 4,878 MiB free, a 32K working context, BF16 KV and no MTP head.
+
+| Item | MiB | Why it is there |
 |---|---|---|
-| Displays + compositor | 2.0 est., **3.31 measured** | 2×1440p240 + 1080p100 plus whatever the desktop session holds. Measured 2026-12-04 on an idle-ish session; rises with browser tabs. |
-| Trunk (attention, GDN, router, shared expert) | 0.94 (built: 4.3 GiB of bf16 per-token weights incl. `lm_head`, int8 when it does not fit) | Runs every token; latency-critical |
-| `lm_head` | 0.38 | 381 MB read per token; on CPU it would cost 5.4 ms |
-| MTP head | 1.0 | Speculative decoding, ~1.3× decode. *Built differently (2026-12-07): the base model's head, fetched by `zn pull --mtp`, drafts on the CPU when `--mtp` is given; nothing in VRAM; speed unmeasured.* |
-| Indexer superkeys (2-bit, 1M tokens, 4-token blocks) | 0.08 | Scanned every token; in VRAM the scan is 0.13 ms |
-| Recent-KV window (fp16, 4K tokens) | 0.08 | Exact attention for the tail |
-| Activations / workspace | 0.6 | Chunked prefill, kernel scratch |
-| **Expert cache** | **2.2** (built small: what VRAM is left, 3–4 experts a layer here) | ~1,600 experts at 3.5 bits = 15.6% of the pool. See below. |
-| **Total** | **7.28** (8.59 at measured display usage) | |
-| **Spare** | **0.72** (negative on this box) | Thin on purpose. The cache auto-shrinks to 1.5 GB if preflight finds the desktop using more than 2.1 GB — and it measured **3.31 GB**, so on today's machine the cache would land at its floor or disable itself. This is the whole reason preflight sizes the cache instead of the doc doing it. |
+| Displays + compositor | 3,314 | Uses the 2026-12-04 desktop reading as the example |
+| Int8 trunk, including `lm_head` | 2,263 (2.21 GiB) | Runs every token |
+| Attention mirror | 850 | Reserves 40K tokens for the 32K working context |
+| Headroom | 700 | The planner leaves this room free |
+| Expert cache | 1,024 | 19 slots per layer |
+| **Total budget** | **8,151** | Includes headroom |
+| **Spare beyond headroom** | **41** | |
 
 ### Why the expert cache is back
 
@@ -98,8 +97,6 @@ That assumption was wrong, and TurboQwenFare measured it: a **1 GiB** cache at 4
 Redo it for 2.2 GB at 3.5 bits (~1,600 experts, 15.6% of the pool): **50–60% hit** is the defensible estimate. That is 2.8 ms of the 6.3 ms expert path moved from DDR5 to VRAM, and it is the largest single lever in the design (`07`, `12`).
 
 Their own Phase 20 measured GPU-resident experts at 0.96× — no win — but that was Metal, where the GPU shares memory with the CPU. On a discrete card the hit is served at 608 GB/s instead of 70 GB/s. **The negative does not transfer.**
-
-Risk: 7.28 of 8 GB leaves little room for a browser with many tabs, and the measured 3.31 GB of desktop usage says the estimate was optimistic by 1.3 GB. The cache is the first thing to shrink.
 
 ### The OS
 
