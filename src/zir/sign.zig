@@ -15,10 +15,9 @@ pub const sig_name = "manifest.json.sig";
 const context = "zinc zir manifest v1\x00";
 
 /// Public keys whose signatures `zn pull` and `zn zir verify` accept.
-/// TODO(owner): put the release public key here (`zn zir keygen` prints it). Until then
-/// nothing verifies and official pulls need --allow-unsigned. Never a key with a known seed.
+/// Never a key with a known seed.
 pub const trusted = [_][32]u8{
-    // the owner's release key (2026-12-10), public half; private: ~/.ssh/zinc_zir_signing on the build machine
+    // the owner's release key (2026-12-10), public half
     .{ 0xfb, 0xf6, 0xdb, 0x6a, 0x11, 0xe4, 0x9e, 0x5a, 0x76, 0xcf, 0x49, 0x9b, 0x51, 0x6c, 0x13, 0xa9, 0x09, 0xf5, 0xd6, 0xca, 0x72, 0x99, 0xb4, 0x3f, 0x58, 0x74, 0x4a, 0x85, 0xe5, 0x53, 0x6e, 0xbf },
 };
 
