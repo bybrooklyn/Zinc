@@ -63,8 +63,8 @@ pub const History = struct {
         var out: std.Io.Writer.Allocating = .init(h.gpa);
         defer out.deinit();
         try h.encode(&out.writer);
-        if (std.fs.path.dirname(path)) |d| std.Io.Dir.cwd().createDirPath(io, d) catch {};
-        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
+        if (std.fs.path.dirname(path)) |d| @import("../../sys/private.zig").dirPath(io, d) catch {};
+        try @import("../../sys/private.zig").replace(io, path, out.written());
     }
 };
 

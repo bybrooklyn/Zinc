@@ -5,6 +5,7 @@
 //! compaction pair {"t":"compact",rec} and {"t":"uncompact",id,hold_until?}. A torn
 //! or bad line is skipped. The index is a cache: entries whose file size changed are rebuilt.
 const std = @import("std");
+const private = @import("../sys/private.zig");
 const libc = @import("../sys/pc.zig").c;
 const Value = std.json.Value;
 
@@ -65,7 +66,7 @@ pub const Store = struct {
         defer a.free(line);
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
-        std.Io.Dir.cwd().createDirPath(s.io, s.dir) catch {};
+        private.dirPath(s.io, s.dir) catch {};
         try s.appendRaw(id, line);
         var c = try s.loadLocked(a, id);
         defer c.deinit();
@@ -76,7 +77,7 @@ pub const Store = struct {
     /// Append one record (a JSON object without newline).
     fn appendRaw(s: *Store, id: []const u8, line: []const u8) !void {
         var pb: [1024]u8 = undefined;
-        const f = try std.Io.Dir.cwd().createFile(s.io, try s.path(&pb, id, ".jsonl"), .{ .truncate = false, .read = true });
+        const f = try std.Io.Dir.cwd().createFile(s.io, try s.path(&pb, id, ".jsonl"), .{ .truncate = false, .read = true, .permissions = private.file_perm });
         defer f.close(s.io);
         var end = try f.length(s.io);
         if (end > 0) { // after a torn line: start a fresh one
@@ -183,7 +184,7 @@ pub const Store = struct {
         for (c.compactions.items) |r| try out.writer.print("{f}\n", .{std.json.fmt(.{ .t = "compact", .rec = r }, .{})});
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
-        std.Io.Dir.cwd().createDirPath(s.io, s.dir) catch {};
+        private.dirPath(s.io, s.dir) catch {};
         var pb: [1024]u8 = undefined;
         try s.atomicWrite(try s.path(&pb, c.id, ".jsonl"), out.written());
         var fresh = try s.loadLocked(a, c.id);
@@ -196,7 +197,7 @@ pub const Store = struct {
         var rnd: [4]u8 = undefined;
         s.io.random(&rnd);
         const tmp = try std.fmt.bufPrint(&tb, "{s}.{x}.tmp", .{ p, std.mem.readInt(u32, &rnd, .little) });
-        const f = try std.Io.Dir.cwd().createFile(s.io, tmp, .{});
+        const f = try std.Io.Dir.cwd().createFile(s.io, tmp, .{ .permissions = private.file_perm });
         errdefer std.Io.Dir.cwd().deleteFile(s.io, tmp) catch {};
         {
             defer f.close(s.io);
@@ -463,4 +464,26 @@ test "store: create, messages, replace, drop, rename, search, torn line, delete"
     try std.testing.expectEqual(@as(usize, 1), (try s.list(a, "")).len);
     try std.testing.expectError(error.NotFound, s.load(gpa, id2));
     try std.testing.expectError(error.BadId, s.load(gpa, "../etc"));
+}
+
+test "store: a new transcript is 0600 in a new 0700 directory, index and rewrite too (#121)" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = .{ .io = io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/conv", .{tmp.sub_path}) };
+    const id = try s.create(a, "t");
+    var c = try s.load(a, id);
+    try s.rewrite(&c);
+    const d = try std.Io.Dir.cwd().statFile(io, s.dir, .{});
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o700), d.permissions.toMode() & 0o777);
+    const p = try std.fmt.allocPrint(a, "{s}/{s}.jsonl", .{ s.dir, id });
+    const st = try std.Io.Dir.cwd().statFile(io, p, .{});
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st.permissions.toMode() & 0o777);
+    const ix = try std.Io.Dir.cwd().statFile(io, try std.fmt.allocPrint(a, "{s}/index.json", .{s.dir}), .{});
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), ix.permissions.toMode() & 0o777);
 }

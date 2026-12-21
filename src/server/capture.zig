@@ -3,6 +3,7 @@
 //! rendered from it land in DIR as NNNN.request.json + NNNN.prompt.txt, numbered by arrival.
 //! Best-effort only: a failed capture never fails the request.
 const std = @import("std");
+const private = @import("../sys/private.zig");
 const libc = @import("../sys/pc.zig").c;
 
 /// Header names (any case) whose values are secrets.
@@ -88,7 +89,7 @@ fn nextIdx(io: std.Io, dir: []const u8) u64 {
 /// The pair is claimed with exclusive create: two concurrent captures can never
 /// overwrite each other (the loser retries at the next index).
 pub fn write(io: std.Io, a: std.mem.Allocator, dir: []const u8, headers: []const u8, rendered: []const u8) !u64 {
-    std.Io.Dir.cwd().createDirPath(io, dir) catch {};
+    private.dirPath(io, dir) catch {};
     var idx = nextIdx(io, dir);
     var tries: u8 = 0;
     while (true) : (idx = nextIdx(io, dir)) {
@@ -111,7 +112,7 @@ pub fn write(io: std.Io, a: std.mem.Allocator, dir: []const u8, headers: []const
 }
 
 fn writeFileExclusive(io: std.Io, name: []const u8, data: []const u8) !void {
-    var f = try std.Io.Dir.cwd().createFile(io, name, .{ .exclusive = true });
+    var f = try std.Io.Dir.cwd().createFile(io, name, .{ .exclusive = true, .permissions = private.file_perm });
     defer f.close(io);
     try f.writeStreamingAll(io, data);
 }
