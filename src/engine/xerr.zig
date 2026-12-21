@@ -4,6 +4,7 @@
 //! 64), over a sample of the layer's experts. `per_expert` adds every expert's errors
 //! (sampled experts measured; the rest inherit the layer mean, relabelled below) and
 //! routed-token counts, so `zn alloc` can spend bits per expert, hot ones first.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const Model = @import("model.zig").Model;
 const Pool = @import("pool.zig").Pool;
@@ -201,7 +202,7 @@ const Job = struct {
             if (!ok) diagImp(xtr.items, n, d, j.avg[k], j.o.prior, xtt, h, imp);
             for (Kind.measured, 0..) |kind, f| {
                 const fmt = kind.format();
-                if (kind == .tcq3 and std.c.getenv("ZINC_XERR_NO_TCQ3") != null) {
+                if (kind == .tcq3 and debug_env.xerrNoTcq3()) {
                     // skipped (its trellis dominates the run): priced at bp3's, as a failed measurement is
                     r.s[k][f][0] = r.s[k][index(.bp3)][0];
                     r.s[k][f][1] = r.s[k][f][0];

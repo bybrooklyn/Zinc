@@ -357,3 +357,80 @@ pub fn ptxDir() ?[:0]const u8 {
 pub fn specOff() ?bool {
     return read("ZINC_SPEC", ?bool, optionalZero);
 }
+
+pub fn noDevprefill() bool {
+    return read("ZINC_NO_DEVPREFILL", bool, present);
+}
+
+pub fn pfProf() bool {
+    return read("ZINC_PF_PROF", bool, present);
+}
+
+pub fn noVmm() bool {
+    return read("ZINC_NO_VMM", bool, present);
+}
+
+pub fn noXreg() bool {
+    return read("ZINC_NO_XREG", bool, present);
+}
+
+pub fn xerrNoTcq3() bool {
+    return read("ZINC_XERR_NO_TCQ3", bool, present);
+}
+
+fn zeroDisables(value: ?[:0]const u8) ?bool {
+    return !std.mem.eql(u8, value orelse return null, "0");
+}
+
+fn firstByteNotZero(value: ?[:0]const u8) bool {
+    const v = value orelse return true;
+    return v[0] != '0';
+}
+
+pub fn pfAttn() bool {
+    return read("ZINC_PF_ATTN", bool, notZero);
+}
+
+pub fn pfEmbedGpu() bool {
+    return read("ZINC_PF_EMBED_GPU", bool, notZero);
+}
+
+pub fn pfGather() ?bool {
+    return read("ZINC_PF_GATHER", ?bool, zeroDisables);
+}
+
+pub fn pfGpuprep() bool {
+    return read("ZINC_PF_GPUPREP", bool, notZero);
+}
+
+pub fn pfGsel() bool {
+    return read("ZINC_PF_GSEL", bool, notZero);
+}
+
+pub fn pfRoute() bool {
+    return read("ZINC_PF_ROUTE", bool, notZero);
+}
+
+pub fn pfSplit() bool {
+    return read("ZINC_PF_SPLIT", bool, notZero);
+}
+
+pub fn pfTc() bool {
+    return read("ZINC_PF_TC", bool, notZero);
+}
+
+pub fn pfTc2s() bool {
+    return read("ZINC_PF_TC2S", bool, notZero);
+}
+
+pub fn pfWarm() bool {
+    return read("ZINC_PF_WARM", bool, notZero);
+}
+
+pub fn routePredict() ?[:0]const u8 {
+    return read("ZINC_ROUTE_PREDICT", ?[:0]const u8, ownedString);
+}
+
+pub fn routeRows() bool {
+    return read("ZINC_ROUTE_ROWS", bool, firstByteNotZero);
+}

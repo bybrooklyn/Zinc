@@ -3,6 +3,7 @@
 //! pf_attn's K/V do); a chunk's normed, roped index queries go up and its groups [n][kb] stay
 //! on the device for pf_attn, or come down for the CPU's attend. Same sums and order as
 //! indexer.selectChunk, so the CPU's groups to the bit. ZINC_PF_GSEL=0: the CPU selects.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
@@ -42,7 +43,7 @@ pub const PfSel = struct {
 
     /// Whether the GPU picks prefill's groups (ZINC_PF_GSEL=0: the CPU does).
     pub fn on() bool {
-        return if (std.c.getenv("ZINC_PF_GSEL")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        return debug_env.pfGsel();
     }
 
     /// Chunk-layers selected here (tests check the path ran).

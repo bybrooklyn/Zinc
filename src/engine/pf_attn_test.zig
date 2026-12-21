@@ -1,4 +1,5 @@
 //! k_pf_attend against the CPU's attention (attn.attend, gated) at the real shape.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const testing = std.testing;
 const attn = @import("attn.zig");
@@ -246,7 +247,7 @@ test "gathered K/V (no room for the context's, or NVFP4 rows) matches the CPU pr
         st.trunk = dev;
         st.prefill_chunk = 1024;
         const got = (try model.prefill(&st, toks, true, null)).?;
-        if (std.c.getenv("ZINC_PF_GATHER") == null) try testing.expect(PfAttn.gathered > before);
+        if (debug_env.pfGather() == null) try testing.expect(PfAttn.gathered > before);
         if (codec == .bf16) {
             for (want, got) |x, y| try testing.expectApproxEqAbs(x, y, 2e-3 * (1 + @abs(x)));
             continue;

@@ -3,8 +3,8 @@
 //! never changes, so kernels and recorded graphs keep their pointers; shrinking unmaps the
 //! top slabs (their VRAM goes back at once), growing maps new ones. Without virtual memory
 //! support the region is one fixed allocation (`fixed`).
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
 
@@ -26,7 +26,7 @@ pub const Region = struct {
     /// init, its VRAM counted in ledger account `acct`.
     pub fn initFor(acct: @import("../mem/mem.zig").Vram, gpa: std.mem.Allocator, max: usize, slab: usize, start: usize) !Region {
         const g = B.vmmGranularity();
-        if (g == 0 or libc.getenv("ZINC_NO_VMM") != null) {
+        if (g == 0 or debug_env.noVmm()) {
             var r: Region = .{ .gpa = gpa, .slab = @max(1, start), .fixed = true, .acct = acct };
             if (start > 0) {
                 r.base = try B.allocFor(acct, start);

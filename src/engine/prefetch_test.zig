@@ -1,3 +1,4 @@
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const testing = std.testing;
 const pf = @import("prefetch.zig");
@@ -278,14 +279,16 @@ test "auto-enable: gated on resident experts and 8+ physical cores; env override
     defer @import("warm.zig").fully_resident = saved_res;
     const saved_pf = std.c.getenv("ZINC_PREFETCH");
     const saved_off = std.c.getenv("ZINC_PREFETCH_OFF");
-    const saved_rp = std.c.getenv("ZINC_ROUTE_PREDICT");
+    const saved_rp = debug_env.routePredict();
     defer {
         envGuard("ZINC_PREFETCH", saved_pf);
         envGuard("ZINC_PREFETCH_OFF", saved_off);
-        envGuard("ZINC_ROUTE_PREDICT", saved_rp);
+        envGuard("ZINC_ROUTE_PREDICT", if (saved_rp) |v| v.ptr else null);
+        debug_env.resetForTest();
     }
     _ = unsetenv("ZINC_PREFETCH_OFF");
     _ = unsetenv("ZINC_ROUTE_PREDICT");
+    debug_env.resetForTest();
     pf.force = null;
     var total: u64 = 0;
     for (t.expert_bytes) |b| total += b;

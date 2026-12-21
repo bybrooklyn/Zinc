@@ -1,6 +1,7 @@
 //! ZINC_PF_PROF=1: GPU time of a prefill by part, from timed events on the kernels' stream
 //! (mark(c): the time since the last mark went to c, idle waits for the host included) and
 //! on the expert copy stream (copy busy time). Printed when prefill_dev.run ends.
+const debug_env = @import("../debug_env.zig");
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
@@ -8,7 +9,6 @@ const B = hal.Backend;
 pub const Cat = enum { start, embed, ple, hyper, gdn_mm, gdn, attn_mm, attn_cpu, attn, moe_mm, route, xwait, xker, xcpu, xsum, out };
 
 const cap = 4096;
-var on_: ?bool = null;
 var ev: [cap]hal.Event = @splat(null);
 var cat: [cap]Cat = undefined;
 var n: usize = 0;
@@ -20,8 +20,7 @@ var copy_ms: f64 = 0;
 var copies: usize = 0;
 
 pub fn on() bool {
-    if (on_ == null) on_ = std.c.getenv("ZINC_PF_PROF") != null;
-    return on_.?;
+    return debug_env.pfProf();
 }
 
 /// A prefill starts on stream s.
