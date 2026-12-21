@@ -296,7 +296,7 @@ const Stream = struct {
         if (std.mem.eql(u8, typ, "tool_approval")) {
             const id = str(o.get("id")) orelse return;
             const conv = str(o.get("conversation")) orelse "";
-            const args = if (o.get("args")) |a2| std.json.Stringify.valueAlloc(s.a, a2, .{}) catch "{}" else "{}";
+            const args = if (o.get("args")) |a2| try std.json.Stringify.valueAlloc(s.a, a2, .{}) else "{}";
             const decision: []const u8 = blk: { // allow / deny / always, as answered
                 if (s.sink.approve) |f| break :blk try f(s.sink.ctx, str(o.get("name")) orelse "tool", args, conv);
                 break :blk "deny";
