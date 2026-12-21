@@ -87,7 +87,7 @@ pub fn usable(d: *Dev, c: *const Config, st: *const State, mo: anytype, li: usiz
     const x = d.xc orelse return false;
     if (st.bf16_experts or mo.bp == null or !bpx.cacheable(mo.bp.?) or !d.gpu.act8) return false;
     if (c.hidden_size % 64 != 0 or c.top_k > xcache.max_hits) return false;
-    if (st.trace != null or st.route_hist != null or st.min_expert_w != 0 or st.ptrace) return false;
+    if (st.trace != null or st.route_hist != null or st.ptrace) return false;
     return x.resident(li) or (x.quota > 0 and x.region.mapped > 0);
 }
 

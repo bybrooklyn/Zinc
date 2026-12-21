@@ -88,7 +88,7 @@ fn plan(d: *Dev, c: *const Config, st: *const State, mo: anytype, li: usize) Pla
     const x = d.xc orelse return .cpu;
     if (st.bf16_experts or mo.bp == null or !bpx.cacheable(mo.bp.?) or !d.gpu.act8 or H % 64 != 0) return .cpu;
     if (x.resident(li)) {
-        const thin = st.trace != null or st.route_hist != null or st.min_expert_w != 0;
+        const thin = st.trace != null or st.route_hist != null;
         return if (!devstep.cpu_route and !thin and c.top_k <= 32) .routed else .resident;
     }
     return if (x.quota > 0) .cached else .cpu;

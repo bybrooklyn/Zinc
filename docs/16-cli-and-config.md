@@ -45,7 +45,7 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_TTFT_PROF` | `1`: break a prompt's time to first token into tokenize, prefix lookup, setup, chunks, finish, head, snapshot and push (host wall time), and inside the chunks: GPU waits, experts, attention, attention prep, GDN, PLE, hyper-connections and the rest. Backend-neutral (CUDA, Vulkan, Metal, CPU prefill). |
 | `ZINC_PIN` | Default on: pool worker i on physical core i (both SMT siblings), core 0 left to the step thread. `0`: off; `cpu`: the first sibling only. |
 | `ZINC_SERIAL_SHARED`, `ZINC_OLD_GDN_HEAD` | A/B switches: shared expert after the routed ones; two-pass GDN head kernel. |
-| `ZINC_MIN_EXPERT_W`, `ZINC_ROUTE_HIST` | `kld` only: dynamic top-k threshold (a dead end, `21`); routing histogram. |
+| `ZINC_ROUTE_HIST` | `kld` only: routing histogram. |
 | `ZINC_KV` | `nvfp4`: NVFP4 KV cache (opt-in, `05`); default BF16. Tests ignore it. |
 | `ZINC_QCH` | `0`: ignore a correction head `<experts>.qch` beside the experts file (docs/37). Tests ignore it. |
 | `ZINC_NO_GEMM` | Prefill uses the old batched int8 kernel (float activations), not the tiled int8 GEMM. |

@@ -132,9 +132,6 @@ pub const State = struct {
     calib: ?*Calib = null,
     /// Gets every routed expert's inputs during prefill (GPTQ Hessians; bf16 experts only).
     collect: ?Collect = null,
-    /// Skip routed experts whose (normalized) weight is below this in decode (0: off).
-    min_expert_w: f32 = 0,
-    experts_skipped: u64 = 0,
     /// One layer's VRAM-resident experts for ZINC_ROUTE_BIAS (moe.routeSel): the caller
     /// (devstep) sets route_resident+bias_li just before routing that layer; routeSel
     /// consumes it. bias_swaps counts this state's near-tie swaps.

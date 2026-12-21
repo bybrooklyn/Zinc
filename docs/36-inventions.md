@@ -217,8 +217,7 @@ The unique angle (skipped layers skip the CPU reads) is real, but the verify rou
 a round's cost, and the MTP head is already a ~1-layer draft.
 
 **Verdict: drop.** Revisit only if MTP is unavailable (a head that does not match the
-checkpoint). There is no real-model command: the engine has no per-layer skip knob, and
-`ZINC_MIN_EXPERT_W` always keeps one expert a layer.
+checkpoint). There is no real-model command: the engine has no per-layer skip knob.
 
 ## 6. Plane-split cache: the top bitplanes of many experts in VRAM
 

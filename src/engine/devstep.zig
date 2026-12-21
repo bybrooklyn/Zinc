@@ -1081,7 +1081,7 @@ pub const Dev = struct {
     fn xrFor(d: *Dev, model: *const Model, st: *const State) !?*xroute.XRoute {
         const x = d.xc orelse return null;
         if (!(xroute.on or xroute.loop) or d.xr_off or cpu_route or serial_shared or d.dfr != null or @import("handoff.zig").sync or hal.metal or hal.vulkan()) return null; // (k_xroute, k_xland: CUDA's)
-        if (st.trace != null or route_trace.on() or st.route_hist != null or st.min_expert_w != 0) return null;
+        if (st.trace != null or route_trace.on() or st.route_hist != null) return null;
         if (x.s.o.policy != .lfu or d.pinned[0].host_ptr == null or d.pinned[1].host_ptr == null) return null;
         // slots to look up, for this model's layers (an MTP head's cache is one resident layer)
         if (x.quota == 0 or x.layers != model.layers.len or x.experts != model.cfg.num_experts) return null;
@@ -1373,7 +1373,7 @@ pub const Dev = struct {
             const res = if (d.xc) |x| x.resident(li) and m.bp != null and bpx.cacheable(m.bp.?) and !st.bf16_experts and xs != null else false;
             // a resident layer routes on the GPU too, and nothing comes back (the CPU routes
             // when tracing, counting or thinning the experts, or with ZINC_CPU_ROUTE=1)
-            const groute = res and !cpu_route and st.trace == null and !route_trace.on() and st.route_hist == null and st.min_expert_w == 0 and moe.routeBiasEps() == 0 and c.top_k <= 32;
+            const groute = res and !cpu_route and st.trace == null and !route_trace.on() and st.route_hist == null and moe.routeBiasEps() == 0 and c.top_k <= 32;
             const cached = !res and d.xc != null and d.xc.?.quota > 0 and m.bp != null and bpx.cacheable(m.bp.?) and !st.bf16_experts and xs != null;
             if (cached and xr != null) {
                 try xroute.layer(d, c, st, xr.?, li, m);

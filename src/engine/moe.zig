@@ -171,8 +171,8 @@ pub fn routed(c: *const Config, st: *State, m: *const Moe, li: usize, x: []const
 /// tracing, the histogram and dynamic top-k).
 pub fn routeSel(c: *const Config, st: *State, li: usize, logits: []const f32) usize {
     const top_k = c.top_k;
-    var sel = st.moe_sel[0..top_k];
-    var wts = st.moe_w[0..top_k];
+    const sel = st.moe_sel[0..top_k];
+    const wts = st.moe_w[0..top_k];
     route(c, logits, sel, wts);
     // ZINC_ROUTE_BIAS: devstep hands this layer's VRAM-resident set over (st.route_resident
     // with st.bias_li == li) before routing; every other caller leaves it unset, no swaps.
@@ -194,45 +194,9 @@ pub fn routeSel(c: *const Config, st: *State, li: usize, logits: []const f32) us
     if (st.route_hist) |h| for (sel) |e| {
         h[li * c.num_experts + e] += 1;
     };
-    // dynamic top-k: drop experts whose weight is below the threshold (fewer bytes read)
-    if (st.min_expert_w > 0) {
-        const kept = prune(sel, wts, st.min_expert_w);
-        st.experts_skipped += top_k - kept;
-        sel = sel[0..kept];
-        wts = wts[0..kept];
-    }
     if (route_trace.on()) route_trace.add(c.layer_kinds.len, c.num_experts, top_k, li, 1, top_k, sel.len, sel, wts);
     if (st.ptrace) predict_trace.layer(li, st.x[0..c.hidden_size], sel, wts);
     return sel.len;
-}
-
-/// Drop experts weighted below thr (the heaviest stays), renormalize; how many are kept.
-/// sel is in expert order, so the heaviest is found, not taken as the first.
-fn prune(sel: []u32, wts: []f32, thr: f32) usize {
-    const top = std.mem.indexOfMax(f32, wts);
-    var kept: usize = 0;
-    var sum: f32 = 0;
-    for (sel, wts, 0..) |e, w, i| {
-        if (w < thr and i != top) continue;
-        sel[kept] = e;
-        wts[kept] = w;
-        sum += w;
-        kept += 1;
-    }
-    for (wts[0..kept]) |*w| w.* /= sum;
-    return kept;
-}
-
-test "prune keeps the heaviest expert, not the first in expert order" {
-    var sel = [_]u32{ 3, 10, 20 };
-    var wts = [_]f32{ 0.05, 0.9, 0.05 };
-    try std.testing.expectEqual(@as(usize, 1), prune(&sel, &wts, 0.1));
-    try std.testing.expectEqual(@as(u32, 10), sel[0]);
-    try std.testing.expectEqual(@as(f32, 1), wts[0]);
-    var sel2 = [_]u32{ 1, 2 };
-    var wts2 = [_]f32{ 0.4, 0.6 }; // none passes: the heavier stays
-    try std.testing.expectEqual(@as(usize, 1), prune(&sel2, &wts2, 0.9));
-    try std.testing.expectEqual(@as(u32, 2), sel2[0]);
 }
 
 test "route bias eps=0 is route bit for bit, and eps>0 only swaps within the bound" {

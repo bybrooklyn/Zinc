@@ -276,7 +276,7 @@ fn layerOf(b: *BatchDev, m: *const Model, items: []const Item, li: usize) Layer 
     var thin = false; // tracing, counting or thinning: the CPU routes
     for (items) |it| {
         plain = plain or it.st.bf16_experts;
-        thin = thin or route_trace.on() or it.st.trace != null or it.st.route_hist != null or it.st.min_expert_w != 0;
+        thin = thin or route_trace.on() or it.st.trace != null or it.st.route_hist != null;
     }
     const xc = if (plain) null else b.d.xc;
     const res = if (xc) |x| x.resident(li) else false;
