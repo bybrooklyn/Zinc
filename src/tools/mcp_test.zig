@@ -217,3 +217,23 @@ test "mcp stdio: a server that ignores SIGTERM is killed after the grace, not wa
     s.deinit();
     try t.expect(std.Io.Clock.awake.now(t.io).nanoseconds - t0 < 10 * std.time.ns_per_s);
 }
+
+test "mcp send: timeout after part of a message marks the client dead" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var fds: [2]c_int = undefined;
+    if (std.c.pipe(&fds) != 0) return error.SkipZigTest;
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+    const Stdio = @import("mcp_stdio.zig");
+    var s: Stdio = .{ .a = a, .io = t.io, .child = undefined };
+    s.child.stdin = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
+    const big = try a.alloc(u8, 1 << 20); // more than a pipe holds
+    defer a.free(big);
+    @memset(big, 'x');
+    try t.expectError(error.Timeout, s.send(big, rpc.now(s.io) + 50));
+    try t.expect(s.dead);
+    s.dead = false;
+    // a full pipe before the first byte stays non-fatal
+    try t.expectError(error.Timeout, s.send("y", rpc.now(s.io) - 1));
+    try t.expect(!s.dead);
+}

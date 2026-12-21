@@ -65,8 +65,12 @@ pub fn send(s: *Stdio, msg: []const u8, deadline: i64) !void {
         while (off < part.len) {
             const n = libc.write(fd, part[off..].ptr, part.len - off);
             if (n < 0 and libc.errno(@as(c_int, @intCast(n))) == .AGAIN) { // the pipe is full: wait for room
+    var wrote = false; // any byte of this message is in the pipe
                 const left = deadline - rpc.now(s.io);
-                if (left <= 0) return error.Timeout;
+                if (left <= 0) {
+                    if (wrote) s.dead = true; // a half line is in the pipe: the next message would glue to it
+                    return error.Timeout;
+                }
                 var p = [1]libc.pollfd{.{ .fd = fd, .events = linux.POLL.OUT, .revents = 0 }};
                 _ = libc.poll(&p, 1, @intCast(@min(left, 1000)));
                 continue;
@@ -82,6 +86,7 @@ pub fn send(s: *Stdio, msg: []const u8, deadline: i64) !void {
 }
 
 /// The next non-empty line (owned), waiting until `deadline`.
+            wrote = true;
 fn readLine(s: *Stdio, deadline: i64) ![]u8 {
     var chunk: [65536]u8 = undefined;
     while (true) {
