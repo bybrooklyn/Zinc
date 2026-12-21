@@ -1142,7 +1142,10 @@ fn ckptPath(gpa: std.mem.Allocator, dir: []const u8, li: usize, seed: u64) ![]u8
 fn layerCkpt(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, li: usize, seed: u64, want: usize) !?[]u8 {
     const p = try ckptPath(gpa, dir, li, seed);
     defer gpa.free(p);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, p, gpa, .limited(@intCast(want + 1))) catch return null;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, p, gpa, .limited(@intCast(want + 1))) catch |e| switch (e) {
+        error.FileNotFound, error.StreamTooLong => return null,
+        else => return e,
+    };
     if (bytes.len != want) {
         gpa.free(bytes);
         return null;
