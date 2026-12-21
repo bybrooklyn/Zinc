@@ -344,8 +344,7 @@ shrink each by that much; `--mtp FILE` picks up `FILE.vocab` when it exists (it 
 sign --key FILE DIR` writes `manifest.json.sig` (`zir-sig 1`, the public key, the signature
 over `"zinc zir manifest v1\0" || SHA-256(manifest.json)`). The manifest pins every shard's
 SHA-256, so one signature covers every byte. zn trusts only the public keys compiled into it
-(`sign.trusted`); the list is **empty** until the owner adds the release key, so nothing
-verifies yet. `zn pull` and `zn zir verify` refuse a bad signature or an unknown key always,
+(`sign.trusted`); the list holds the owner's release key (added 2026-12-10, `src/zir/sign.zig`). `zn pull` and `zn zir verify` refuse a bad signature or an unknown key always,
 and a missing one unless `--allow-unsigned` (local builds, mirrors of one's own packages). The
 signature is detached, so the manifest's hash and the stamp are unchanged. Not covered: a
 compromised release key (rotate by shipping a zn with the new key), rollback to an older signed
