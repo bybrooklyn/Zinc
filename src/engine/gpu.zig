@@ -44,9 +44,6 @@ pub var tc80_calls: usize = 0;
 pub var bf80_calls: usize = 0; // bf16 weights on the tensor cores (mm_bf16_tc80)
 /// ZINC_BF16_TC=0: bf16 GEMMs on mm_bf16 (F32 activations, CUDA cores), not the tensor cores.
 pub var bf_tc_off = false;
-/// Direct q4g x q8 SM80 TC GEMM: opt-in ZINC_MM_Q4TC=1 (default off: the unpack+TC GEMM
-/// path stays the default so default numerics are unchanged). ZINC_MM_Q4TC=0 also disables.
-var q4tc_off = true;
 /// ZINC_MM_Q6TC=0: disable direct q6g x q8 TC GEMM (A/B).
 pub var q6tc_off = false;
 /// ZINC_MM_Q6TC=1: the direct q6 GEMM of sm_80..sm_90 too. Off there: 2.4x the time of k_q6_unpack
@@ -310,7 +307,6 @@ pub const Gpu = struct {
         }
         tc_off = libc.getenv("ZINC_NO_TC") != null;
         bf_tc_off = if (libc.getenv("ZINC_BF16_TC")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
-        q4tc_off = if (libc.getenv("ZINC_MM_Q4TC")) |v| !std.mem.eql(u8, std.mem.span(v), "1") else true;
         q6tc_off = if (libc.getenv("ZINC_MM_Q6TC")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
         q6tc_80 = if (libc.getenv("ZINC_MM_Q6TC")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
         hcpf_off = if (libc.getenv("ZINC_HC_PF")) |v| !std.mem.eql(u8, std.mem.span(v), "1") else true;
@@ -2033,7 +2029,7 @@ pub const Gpu = struct {
         }
         const tc_blocks = (rows_n + 63) / 64 * ((n + 31) / 32);
         // direct q4g x q8 Tensor Core GEMM: skips k_q4_unpack, q6w/q6y scratch, and halves weight bandwidth
-        if (w.q4 and (!q4tc_off or self.q6_direct_forced) and !self.k_q4_80_off and self.act8 and cols_n % 64 == 0 and n >= 64 and tc_blocks >= 16 and !tc_off and !gemm_off and self.mod80 != null) {
+        if (w.q4 and self.q6_direct_forced and !self.k_q4_80_off and self.act8 and cols_n % 64 == 0 and n >= 64 and tc_blocks >= 16 and !tc_off and !gemm_off and self.mod80 != null) {
             if (self.k_q4_80 == null) {
                 if (self.mod120 != null) {
                     const f0 = try self.func120("mm_q4q8_tc120");
@@ -2105,7 +2101,7 @@ pub const Gpu = struct {
             }
         }
         // Vulkan direct q4g/q6g x q8 cooperative-matrix GEMM: unpacks in fetch(), skips unpack scratch
-        if (hal.vulkan() and self.coop and self.act8 and cols_n % 64 == 0 and n >= 64 and tc_blocks >= 16 and !tc_off and !gemm_off and ((w.q4 and (!q4tc_off or self.q6_direct_forced)) or (w.q6 and !q6tc_off))) {
+        if (hal.vulkan() and self.coop and self.act8 and cols_n % 64 == 0 and n >= 64 and tc_blocks >= 16 and !tc_off and !gemm_off and ((w.q4 and self.q6_direct_forced) or (w.q6 and !q6tc_off))) {
             const fns = if (w.q4) blk: {
                 if (self.k_q4_tc == null) self.k_q4_tc = .{ try self.func("mm_q4q8_tc"), try self.func("mm_q4q8_tc64") };
                 break :blk self.k_q4_tc.?;
