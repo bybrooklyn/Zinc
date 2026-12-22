@@ -49,6 +49,9 @@ pub const Backend = struct {
     /// Metal has one device, so auto always means ordinal 0 there.
     pub var picked_ordinal: c_int = hal.auto_ordinal;
     pub var picked_why: []const u8 = "";
+    /// As the Dispatch Backend's (hal.zig). Never set: a round's GPU routing (xround.zig) is CUDA only.
+    pub threadlocal var before_wait: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null;
+    pub inline fn settle() void {}
     pub fn init(ordinal: c_int) bool {
         return zinc_mtl_init(if (ordinal == hal.auto_ordinal) 0 else ordinal);
     }

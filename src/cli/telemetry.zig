@@ -1897,7 +1897,8 @@ test "telemetry: no login, query or address of a URL is kept" {
         .{ "cb https://host.example/cb?token=abc,def&x=1 done", "cb cb done" },
         .{ "open https://host.example/a#key=abc", "open a" },
         .{ "see https://host.example/models/x.", "see x." },
-        .{ "plain key: value, a://b", "plain key: value, a:b" },
+        // (on Windows a: is a drive, and //b a server name)
+        .{ "plain key: value, a://b", if (builtin.os.tag == .windows) "plain key: value, a:" else "plain key: value, a:b" },
     };
     for (cases) |c| {
         const got = try scrub(a, c[0], "/home/brook", "brook", "/home/brook/.zinc");
