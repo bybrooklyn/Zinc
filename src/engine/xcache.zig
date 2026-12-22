@@ -600,7 +600,7 @@ pub const XCache = struct {
             x.n_staged = s.n_pending;
             return;
         }
-        // sent names the fill stream since D3: host work, so sync it (a stream wait would still queue behind this token's main-stream launches)
+        // Wait on the host for the fill stream to finish reading the staging buffer.
         if (x.sent != null) try hal.Backend.syncEvent(x.sent);
         if (pool != null and need >= 2) {
             const Job = struct {
