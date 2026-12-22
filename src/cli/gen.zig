@@ -345,9 +345,10 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         if (st.dev) |d| if (d.vf) |v| {
             const p = v.prof;
             const r: f64 = @floatFromInt(@max(p.rounds, 1));
-            try out.print("  rounds (ms a round, {d} rounds, {d:.2} tokens each): wall {d:.2}, routed experts {d:.2}, in GPU calls {d:.2}, rest {d:.2}; {d:.1} trips; CPU experts read {d:.0}, VRAM uses {d:.0}, of {d:.0} slots a round\n", .{
-                p.rounds,                                     @as(f64, @floatFromInt(p.tokens)) / r, ms(p.wall_ns) / r,                       ms(p.expert_ns) / r,                     ms(p.gpu_ns) / r,
-                ms(p.wall_ns -| p.expert_ns -| p.gpu_ns) / r, @as(f64, @floatFromInt(p.trips)) / r,  @as(f64, @floatFromInt(p.distinct)) / r, @as(f64, @floatFromInt(p.gpu_uses)) / r, @as(f64, @floatFromInt(p.slots)) / r,
+            try out.print("  rounds (ms a round, {d} rounds, {d:.2} tokens each): wall {d:.2}, routed experts {d:.2}, in GPU calls {d:.2}, rest {d:.2}; {d:.1} trips; CPU experts read {d:.0}, VRAM uses {d:.0}, of {d:.0} slots a round; {d:.1} cached layers, {d:.1}% without a miss\n", .{
+                p.rounds,                                     @as(f64, @floatFromInt(p.tokens)) / r,                                                 ms(p.wall_ns) / r,                       ms(p.expert_ns) / r,                     ms(p.gpu_ns) / r,
+                ms(p.wall_ns -| p.expert_ns -| p.gpu_ns) / r, @as(f64, @floatFromInt(p.trips)) / r,                                                  @as(f64, @floatFromInt(p.distinct)) / r, @as(f64, @floatFromInt(p.gpu_uses)) / r, @as(f64, @floatFromInt(p.slots)) / r,
+                @as(f64, @floatFromInt(p.cached)) / r,        100 * @as(f64, @floatFromInt(p.all_hit)) / @as(f64, @floatFromInt(@max(p.cached, 1))),
             });
         };
         for (mix.srcs[0..mix.n]) |s| try out.print("  {t}: picked {d}, drafted {d}, accepted {d}; draft 1..4 held {d:.2} / {d:.2} / {d:.2} / {d:.2}; {d:.2} ms a proposal + {d:.2} a draft\n", .{ s.kind, s.picked, s.drafted, s.accepted, s.p[0], s.p[1], s.p[2], s.p[3], s.fixed_ms, s.per_ms });

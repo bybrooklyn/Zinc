@@ -145,6 +145,10 @@
 // _ZZ9k_df_topkE2bv has been demoted
 // _ZZ9k_df_topkE2bi has been demoted
 // _ZZ9k_df_topkE2bt has been demoted
+// _ZZ12k_xroute_tabE2fl has been demoted
+// _ZZ12k_xroute_tabE2sl has been demoted
+// _ZZ12k_xroute_tabE2rm has been demoted
+// _ZZ12k_xroute_tabE2rb has been demoted
 // _ZZ9blockRowsILi0EEvPKvPKfPfjE4part has been demoted
 // _ZZ9blockRowsILi1EEvPKvPKfPfjE4part has been demoted
 // _ZZ9blockRowsILi2EEvPKvPKfPfjE4part has been demoted
@@ -608146,6 +608150,660 @@ $L__BB508_7:
 	@%p8 bra 	$L__BB508_7;
 
 $L__BB508_8:
+	ret;
+
+}
+	// .globl	k_xroute_tab
+.visible .entry k_xroute_tab(
+	.param .u64 k_xroute_tab_param_0,
+	.param .u64 k_xroute_tab_param_1,
+	.param .u32 k_xroute_tab_param_2,
+	.param .u32 k_xroute_tab_param_3,
+	.param .u64 k_xroute_tab_param_4,
+	.param .u64 k_xroute_tab_param_5,
+	.param .u64 k_xroute_tab_param_6,
+	.param .u64 k_xroute_tab_param_7,
+	.param .u64 k_xroute_tab_param_8,
+	.param .u64 k_xroute_tab_param_9,
+	.param .u64 k_xroute_tab_param_10,
+	.param .u64 k_xroute_tab_param_11,
+	.param .u32 k_xroute_tab_param_12,
+	.param .u64 k_xroute_tab_param_13
+)
+{
+	.reg .pred 	%p<61>;
+	.reg .f32 	%f<8>;
+	.reg .b32 	%r<356>;
+	.reg .b64 	%rd<87>;
+	// demoted variable
+	.shared .align 4 .b8 _ZZ12k_xroute_tabE2fl[1024];
+	// demoted variable
+	.shared .align 4 .b8 _ZZ12k_xroute_tabE2sl[1024];
+	// demoted variable
+	.shared .align 4 .b8 _ZZ12k_xroute_tabE2rm[128];
+	// demoted variable
+	.shared .align 4 .b8 _ZZ12k_xroute_tabE2rb[132];
+
+	ld.param.u64 	%rd12, [k_xroute_tab_param_0];
+	ld.param.u64 	%rd22, [k_xroute_tab_param_1];
+	ld.param.u32 	%r147, [k_xroute_tab_param_2];
+	ld.param.u32 	%r148, [k_xroute_tab_param_3];
+	ld.param.u64 	%rd13, [k_xroute_tab_param_4];
+	ld.param.u64 	%rd18, [k_xroute_tab_param_9];
+	ld.param.u64 	%rd19, [k_xroute_tab_param_10];
+	ld.param.u64 	%rd20, [k_xroute_tab_param_11];
+	ld.param.u64 	%rd21, [k_xroute_tab_param_13];
+	cvta.to.global.u64 	%rd1, %rd22;
+	mul.lo.s32 	%r1, %r148, %r147;
+	mov.u32 	%r350, %tid.x;
+	setp.ge.u32 	%p2, %r350, %r1;
+	@%p2 bra 	$L__BB509_5;
+
+	cvta.to.global.u64 	%rd2, %rd18;
+	add.s32 	%r3, %r148, 1;
+	mov.u32 	%r4, %ntid.x;
+	cvta.to.global.u64 	%rd3, %rd12;
+	cvta.to.global.u64 	%rd4, %rd13;
+	mov.u32 	%r277, %r350;
+
+$L__BB509_2:
+	div.u32 	%r151, %r277, %r148;
+	mul.lo.s32 	%r152, %r151, %r148;
+	sub.s32 	%r153, %r277, %r152;
+	mad.lo.s32 	%r154, %r151, %r3, %r153;
+	add.s32 	%r155, %r154, 1;
+	mul.wide.u32 	%rd23, %r155, 4;
+	add.s64 	%rd24, %rd3, %rd23;
+	ld.global.u32 	%rd5, [%rd24];
+	cvt.u64.u32 	%rd6, %r277;
+	mul.wide.u32 	%rd25, %r277, 4;
+	add.s64 	%rd26, %rd1, %rd25;
+	ld.global.f32 	%f1, [%rd26];
+	setp.neu.f32 	%p1, %f1, 0f00000000;
+	setp.eq.f32 	%p3, %f1, 0f00000000;
+	mov.u32 	%r278, -1;
+	@%p3 bra 	$L__BB509_4;
+
+	shl.b64 	%rd27, %rd5, 2;
+	add.s64 	%rd28, %rd4, %rd27;
+	ld.global.u32 	%r278, [%rd28];
+
+$L__BB509_4:
+	selp.u32 	%r156, 1, 0, %p1;
+	setp.ne.s32 	%p4, %r278, -1;
+	and.pred  	%p6, %p1, %p4;
+	selp.u32 	%r157, 1, 0, %p6;
+	selp.u32 	%r158, -1, 0, %p6;
+	bfi.b32 	%r159, %r158, %r156, 1, 1;
+	cvt.u32.u64 	%r160, %rd6;
+	shl.b32 	%r161, %r160, 2;
+	mov.u32 	%r162, _ZZ12k_xroute_tabE2fl;
+	add.s32 	%r163, %r162, %r161;
+	st.shared.u32 	[%r163], %r159;
+	mov.u32 	%r164, _ZZ12k_xroute_tabE2sl;
+	add.s32 	%r165, %r164, %r161;
+	st.shared.u32 	[%r165], %r278;
+	shl.b32 	%r166, %r156, 16;
+	cvt.u32.u64 	%r167, %rd5;
+	or.b32  	%r168, %r166, %r167;
+	shl.b32 	%r169, %r157, 17;
+	or.b32  	%r170, %r168, %r169;
+	shl.b64 	%rd29, %rd6, 2;
+	add.s64 	%rd30, %rd2, %rd29;
+	st.global.u32 	[%rd30], %r170;
+	add.s32 	%r171, %r160, %r1;
+	mul.wide.u32 	%rd31, %r171, 4;
+	add.s64 	%rd32, %rd2, %rd31;
+	st.global.f32 	[%rd32], %f1;
+	add.s32 	%r277, %r160, %r4;
+	setp.lt.u32 	%p7, %r277, %r1;
+	@%p7 bra 	$L__BB509_2;
+
+$L__BB509_5:
+	bar.sync 	0;
+	setp.ge.u32 	%p8, %r350, %r147;
+	@%p8 bra 	$L__BB509_14;
+
+	setp.eq.s32 	%p9, %r148, 0;
+	mov.u32 	%r288, 0;
+	@%p9 bra 	$L__BB509_13;
+
+	mul.lo.s32 	%r9, %r350, %r148;
+	and.b32  	%r287, %r148, 3;
+	add.s32 	%r176, %r148, -1;
+	setp.lt.u32 	%p10, %r176, 3;
+	mov.u32 	%r283, 0;
+	mov.u32 	%r288, %r283;
+	@%p10 bra 	$L__BB509_10;
+
+	sub.s32 	%r281, %r148, %r287;
+	mov.u32 	%r283, 0;
+
+$L__BB509_9:
+	add.s32 	%r179, %r283, %r9;
+	shl.b32 	%r180, %r179, 2;
+	mov.u32 	%r181, _ZZ12k_xroute_tabE2fl;
+	add.s32 	%r182, %r181, %r180;
+	ld.shared.u32 	%r183, [%r182];
+	setp.eq.s32 	%p11, %r183, 1;
+	selp.u32 	%r184, 1, 0, %p11;
+	add.s32 	%r185, %r288, %r184;
+	ld.shared.u32 	%r186, [%r182+4];
+	setp.eq.s32 	%p12, %r186, 1;
+	selp.u32 	%r187, 1, 0, %p12;
+	add.s32 	%r188, %r185, %r187;
+	ld.shared.u32 	%r189, [%r182+8];
+	setp.eq.s32 	%p13, %r189, 1;
+	selp.u32 	%r190, 1, 0, %p13;
+	add.s32 	%r191, %r188, %r190;
+	ld.shared.u32 	%r192, [%r182+12];
+	setp.eq.s32 	%p14, %r192, 1;
+	selp.u32 	%r193, 1, 0, %p14;
+	add.s32 	%r288, %r191, %r193;
+	add.s32 	%r283, %r283, 4;
+	add.s32 	%r281, %r281, -4;
+	setp.ne.s32 	%p15, %r281, 0;
+	@%p15 bra 	$L__BB509_9;
+
+$L__BB509_10:
+	setp.eq.s32 	%p16, %r287, 0;
+	@%p16 bra 	$L__BB509_13;
+
+	add.s32 	%r194, %r283, %r9;
+	shl.b32 	%r195, %r194, 2;
+	mov.u32 	%r196, _ZZ12k_xroute_tabE2fl;
+	add.s32 	%r285, %r196, %r195;
+
+$L__BB509_12:
+	.pragma "nounroll";
+	ld.shared.u32 	%r197, [%r285];
+	setp.eq.s32 	%p17, %r197, 1;
+	selp.u32 	%r198, 1, 0, %p17;
+	add.s32 	%r288, %r288, %r198;
+	add.s32 	%r285, %r285, 4;
+	add.s32 	%r287, %r287, -1;
+	setp.ne.s32 	%p18, %r287, 0;
+	@%p18 bra 	$L__BB509_12;
+
+$L__BB509_13:
+	shl.b32 	%r199, %r350, 2;
+	mov.u32 	%r200, _ZZ12k_xroute_tabE2rm;
+	add.s32 	%r201, %r200, %r199;
+	st.shared.u32 	[%r201], %r288;
+
+$L__BB509_14:
+	bar.sync 	0;
+	setp.ne.s32 	%p19, %r350, 0;
+	@%p19 bra 	$L__BB509_23;
+
+	setp.eq.s32 	%p20, %r147, 0;
+	mov.u32 	%r299, 0;
+	@%p20 bra 	$L__BB509_22;
+
+	add.s32 	%r206, %r147, -1;
+	and.b32  	%r298, %r147, 3;
+	setp.lt.u32 	%p21, %r206, 3;
+	mov.u32 	%r293, 0;
+	mov.u32 	%r299, %r293;
+	@%p21 bra 	$L__BB509_19;
+
+	sub.s32 	%r291, %r147, %r298;
+	mov.u32 	%r293, 0;
+
+$L__BB509_18:
+	shl.b32 	%r209, %r293, 2;
+	mov.u32 	%r210, _ZZ12k_xroute_tabE2rb;
+	add.s32 	%r211, %r210, %r209;
+	st.shared.u32 	[%r211], %r299;
+	mov.u32 	%r212, _ZZ12k_xroute_tabE2rm;
+	add.s32 	%r213, %r212, %r209;
+	ld.shared.u32 	%r214, [%r213];
+	add.s32 	%r215, %r214, %r299;
+	st.shared.u32 	[%r211+4], %r215;
+	ld.shared.u32 	%r216, [%r213+4];
+	add.s32 	%r217, %r216, %r215;
+	st.shared.u32 	[%r211+8], %r217;
+	ld.shared.u32 	%r218, [%r213+8];
+	add.s32 	%r219, %r218, %r217;
+	st.shared.u32 	[%r211+12], %r219;
+	ld.shared.u32 	%r220, [%r213+12];
+	add.s32 	%r299, %r220, %r219;
+	add.s32 	%r293, %r293, 4;
+	add.s32 	%r291, %r291, -4;
+	setp.ne.s32 	%p22, %r291, 0;
+	@%p22 bra 	$L__BB509_18;
+
+$L__BB509_19:
+	setp.eq.s32 	%p23, %r298, 0;
+	@%p23 bra 	$L__BB509_22;
+
+	shl.b32 	%r221, %r293, 2;
+	mov.u32 	%r222, _ZZ12k_xroute_tabE2rm;
+	add.s32 	%r296, %r222, %r221;
+	mov.u32 	%r223, _ZZ12k_xroute_tabE2rb;
+	add.s32 	%r295, %r223, %r221;
+
+$L__BB509_21:
+	.pragma "nounroll";
+	st.shared.u32 	[%r295], %r299;
+	ld.shared.u32 	%r224, [%r296];
+	add.s32 	%r299, %r224, %r299;
+	add.s32 	%r296, %r296, 4;
+	add.s32 	%r295, %r295, 4;
+	add.s32 	%r298, %r298, -1;
+	setp.ne.s32 	%p24, %r298, 0;
+	@%p24 bra 	$L__BB509_21;
+
+$L__BB509_22:
+	ld.param.u64 	%rd86, [k_xroute_tab_param_8];
+	st.shared.u32 	[_ZZ12k_xroute_tabE2rb+128], %r299;
+	cvta.to.global.u64 	%rd33, %rd86;
+	st.global.u32 	[%rd33], %r299;
+
+$L__BB509_23:
+	bar.sync 	0;
+	@%p8 bra 	$L__BB509_57;
+
+	ld.param.u64 	%rd85, [k_xroute_tab_param_7];
+	ld.param.u64 	%rd84, [k_xroute_tab_param_6];
+	ld.param.u64 	%rd83, [k_xroute_tab_param_5];
+	mul.lo.s32 	%r227, %r350, 9;
+	cvta.to.global.u64 	%rd34, %rd83;
+	mul.wide.u32 	%rd35, %r227, 4;
+	add.s64 	%rd7, %rd34, %rd35;
+	mov.u32 	%r303, 0;
+	st.global.u32 	[%rd7], %r303;
+	cvta.to.global.u64 	%rd36, %rd84;
+	add.s64 	%rd8, %rd36, %rd35;
+	st.global.u32 	[%rd8], %r303;
+	st.global.u32 	[%rd7+4], %r303;
+	st.global.u32 	[%rd8+4], %r303;
+	st.global.u32 	[%rd7+8], %r303;
+	st.global.u32 	[%rd8+8], %r303;
+	st.global.u32 	[%rd7+12], %r303;
+	st.global.u32 	[%rd8+12], %r303;
+	st.global.u32 	[%rd7+16], %r303;
+	st.global.u32 	[%rd8+16], %r303;
+	st.global.u32 	[%rd7+20], %r303;
+	st.global.u32 	[%rd8+20], %r303;
+	st.global.u32 	[%rd7+24], %r303;
+	st.global.u32 	[%rd8+24], %r303;
+	st.global.u32 	[%rd7+28], %r303;
+	st.global.u32 	[%rd8+28], %r303;
+	st.global.u32 	[%rd7+32], %r303;
+	st.global.u32 	[%rd8+32], %r303;
+	shl.b32 	%r228, %r350, 3;
+	cvta.to.global.u64 	%rd37, %rd85;
+	mul.wide.u32 	%rd38, %r228, 4;
+	add.s64 	%rd9, %rd37, %rd38;
+	st.global.u32 	[%rd9], %r303;
+	st.global.u32 	[%rd9+4], %r303;
+	st.global.u32 	[%rd9+8], %r303;
+	st.global.u32 	[%rd9+12], %r303;
+	st.global.u32 	[%rd9+16], %r303;
+	st.global.u32 	[%rd9+20], %r303;
+	st.global.u32 	[%rd9+24], %r303;
+	st.global.u32 	[%rd9+28], %r303;
+	setp.eq.s32 	%p26, %r148, 0;
+	mov.u32 	%r309, %r303;
+	@%p26 bra 	$L__BB509_56;
+
+	mul.lo.s32 	%r51, %r350, %r148;
+	shl.b32 	%r234, %r350, 2;
+	mov.u32 	%r235, _ZZ12k_xroute_tabE2rb;
+	add.s32 	%r52, %r235, %r234;
+	and.b32  	%r341, %r148, 3;
+	add.s32 	%r236, %r148, -1;
+	setp.lt.u32 	%p27, %r236, 3;
+	mov.u32 	%r331, 0;
+	mov.u32 	%r301, %r331;
+	mov.u32 	%r309, %r331;
+	mov.u32 	%r303, %r331;
+	@%p27 bra 	$L__BB509_48;
+
+	sub.s32 	%r304, %r148, %r341;
+	mov.u32 	%r331, 0;
+
+$L__BB509_27:
+	add.s32 	%r60, %r331, %r51;
+	shl.b32 	%r241, %r60, 2;
+	mov.u32 	%r242, _ZZ12k_xroute_tabE2fl;
+	add.s32 	%r61, %r242, %r241;
+	ld.shared.u32 	%r62, [%r61];
+	and.b32  	%r243, %r62, 1;
+	setp.eq.b32 	%p28, %r243, 1;
+	mov.pred 	%p29, 0;
+	xor.pred  	%p30, %p28, %p29;
+	not.pred 	%p31, %p30;
+	mov.u32 	%r244, _ZZ12k_xroute_tabE2sl;
+	add.s32 	%r63, %r244, %r241;
+	@%p31 bra 	$L__BB509_32;
+
+	mul.wide.u32 	%rd39, %r60, 4;
+	add.s64 	%rd40, %rd1, %rd39;
+	ld.global.f32 	%f2, [%rd40];
+	mul.wide.u32 	%rd41, %r309, 4;
+	add.s64 	%rd42, %rd9, %rd41;
+	st.global.f32 	[%rd42], %f2;
+	and.b32  	%r245, %r62, 2;
+	setp.eq.s32 	%p32, %r245, 0;
+	@%p32 bra 	$L__BB509_30;
+	bra.uni 	$L__BB509_29;
+
+$L__BB509_30:
+	ld.shared.u32 	%r247, [%r52];
+	add.s32 	%r65, %r301, 1;
+	add.s32 	%r248, %r247, %r301;
+	or.b32  	%r307, %r248, -2147483648;
+	mov.u32 	%r301, %r65;
+	bra.uni 	$L__BB509_31;
+
+$L__BB509_29:
+	ld.shared.u32 	%r246, [%r63];
+	add.s32 	%r305, %r303, 1;
+	mul.wide.u32 	%rd43, %r305, 4;
+	add.s64 	%rd44, %rd7, %rd43;
+	st.global.u32 	[%rd44], %r246;
+	mov.u32 	%r307, %r303;
+	mov.u32 	%r303, %r305;
+
+$L__BB509_31:
+	add.s32 	%r309, %r309, 1;
+	mul.wide.u32 	%rd45, %r309, 4;
+	add.s64 	%rd46, %rd8, %rd45;
+	st.global.u32 	[%rd46], %r307;
+
+$L__BB509_32:
+	ld.shared.u32 	%r74, [%r61+4];
+	and.b32  	%r249, %r74, 1;
+	setp.eq.b32 	%p33, %r249, 1;
+	xor.pred  	%p35, %p33, %p29;
+	not.pred 	%p36, %p35;
+	@%p36 bra 	$L__BB509_37;
+
+	add.s32 	%r250, %r60, 1;
+	mul.wide.u32 	%rd47, %r250, 4;
+	add.s64 	%rd48, %rd1, %rd47;
+	ld.global.f32 	%f3, [%rd48];
+	mul.wide.u32 	%rd49, %r309, 4;
+	add.s64 	%rd50, %rd9, %rd49;
+	st.global.f32 	[%rd50], %f3;
+	and.b32  	%r251, %r74, 2;
+	setp.eq.s32 	%p37, %r251, 0;
+	@%p37 bra 	$L__BB509_35;
+	bra.uni 	$L__BB509_34;
+
+$L__BB509_35:
+	ld.shared.u32 	%r253, [%r52];
+	add.s32 	%r76, %r301, 1;
+	add.s32 	%r254, %r253, %r301;
+	or.b32  	%r313, %r254, -2147483648;
+	mov.u32 	%r301, %r76;
+	bra.uni 	$L__BB509_36;
+
+$L__BB509_34:
+	ld.shared.u32 	%r252, [%r63+4];
+	add.s32 	%r311, %r303, 1;
+	mul.wide.u32 	%rd51, %r311, 4;
+	add.s64 	%rd52, %rd7, %rd51;
+	st.global.u32 	[%rd52], %r252;
+	mov.u32 	%r313, %r303;
+	mov.u32 	%r303, %r311;
+
+$L__BB509_36:
+	add.s32 	%r309, %r309, 1;
+	mul.wide.u32 	%rd53, %r309, 4;
+	add.s64 	%rd54, %rd8, %rd53;
+	st.global.u32 	[%rd54], %r313;
+
+$L__BB509_37:
+	ld.shared.u32 	%r85, [%r61+8];
+	and.b32  	%r255, %r85, 1;
+	setp.eq.b32 	%p38, %r255, 1;
+	mov.pred 	%p39, 0;
+	xor.pred  	%p40, %p38, %p39;
+	not.pred 	%p41, %p40;
+	@%p41 bra 	$L__BB509_42;
+
+	add.s32 	%r256, %r60, 2;
+	mul.wide.u32 	%rd55, %r256, 4;
+	add.s64 	%rd56, %rd1, %rd55;
+	ld.global.f32 	%f4, [%rd56];
+	mul.wide.u32 	%rd57, %r309, 4;
+	add.s64 	%rd58, %rd9, %rd57;
+	st.global.f32 	[%rd58], %f4;
+	and.b32  	%r257, %r85, 2;
+	setp.eq.s32 	%p42, %r257, 0;
+	@%p42 bra 	$L__BB509_40;
+	bra.uni 	$L__BB509_39;
+
+$L__BB509_40:
+	ld.shared.u32 	%r259, [%r52];
+	add.s32 	%r87, %r301, 1;
+	add.s32 	%r260, %r259, %r301;
+	or.b32  	%r319, %r260, -2147483648;
+	mov.u32 	%r301, %r87;
+	bra.uni 	$L__BB509_41;
+
+$L__BB509_39:
+	ld.shared.u32 	%r258, [%r63+8];
+	add.s32 	%r317, %r303, 1;
+	mul.wide.u32 	%rd59, %r317, 4;
+	add.s64 	%rd60, %rd7, %rd59;
+	st.global.u32 	[%rd60], %r258;
+	mov.u32 	%r319, %r303;
+	mov.u32 	%r303, %r317;
+
+$L__BB509_41:
+	add.s32 	%r309, %r309, 1;
+	mul.wide.u32 	%rd61, %r309, 4;
+	add.s64 	%rd62, %rd8, %rd61;
+	st.global.u32 	[%rd62], %r319;
+
+$L__BB509_42:
+	ld.shared.u32 	%r96, [%r61+12];
+	and.b32  	%r261, %r96, 1;
+	setp.eq.b32 	%p43, %r261, 1;
+	xor.pred  	%p45, %p43, %p39;
+	not.pred 	%p46, %p45;
+	@%p46 bra 	$L__BB509_47;
+
+	add.s32 	%r262, %r60, 3;
+	mul.wide.u32 	%rd63, %r262, 4;
+	add.s64 	%rd64, %rd1, %rd63;
+	ld.global.f32 	%f5, [%rd64];
+	mul.wide.u32 	%rd65, %r309, 4;
+	add.s64 	%rd66, %rd9, %rd65;
+	st.global.f32 	[%rd66], %f5;
+	and.b32  	%r263, %r96, 2;
+	setp.eq.s32 	%p47, %r263, 0;
+	@%p47 bra 	$L__BB509_45;
+	bra.uni 	$L__BB509_44;
+
+$L__BB509_45:
+	ld.shared.u32 	%r265, [%r52];
+	add.s32 	%r98, %r301, 1;
+	add.s32 	%r266, %r265, %r301;
+	or.b32  	%r325, %r266, -2147483648;
+	mov.u32 	%r301, %r98;
+	bra.uni 	$L__BB509_46;
+
+$L__BB509_44:
+	ld.shared.u32 	%r264, [%r63+12];
+	add.s32 	%r323, %r303, 1;
+	mul.wide.u32 	%rd67, %r323, 4;
+	add.s64 	%rd68, %rd7, %rd67;
+	st.global.u32 	[%rd68], %r264;
+	mov.u32 	%r325, %r303;
+	mov.u32 	%r303, %r323;
+
+$L__BB509_46:
+	add.s32 	%r309, %r309, 1;
+	mul.wide.u32 	%rd69, %r309, 4;
+	add.s64 	%rd70, %rd8, %rd69;
+	st.global.u32 	[%rd70], %r325;
+
+$L__BB509_47:
+	add.s32 	%r331, %r331, 4;
+	add.s32 	%r304, %r304, -4;
+	setp.ne.s32 	%p48, %r304, 0;
+	@%p48 bra 	$L__BB509_27;
+
+$L__BB509_48:
+	setp.eq.s32 	%p49, %r341, 0;
+	@%p49 bra 	$L__BB509_56;
+
+	add.s32 	%r336, %r331, %r51;
+	shl.b32 	%r267, %r336, 2;
+	mov.u32 	%r268, _ZZ12k_xroute_tabE2sl;
+	add.s32 	%r337, %r268, %r267;
+	mov.u32 	%r269, _ZZ12k_xroute_tabE2fl;
+	add.s32 	%r335, %r269, %r267;
+
+$L__BB509_50:
+	.pragma "nounroll";
+	ld.shared.u32 	%r125, [%r335];
+	and.b32  	%r270, %r125, 1;
+	setp.eq.b32 	%p50, %r270, 1;
+	mov.pred 	%p51, 0;
+	xor.pred  	%p52, %p50, %p51;
+	not.pred 	%p53, %p52;
+	@%p53 bra 	$L__BB509_55;
+
+	mul.wide.u32 	%rd71, %r336, 4;
+	add.s64 	%rd72, %rd1, %rd71;
+	ld.global.f32 	%f6, [%rd72];
+	mul.wide.u32 	%rd73, %r309, 4;
+	add.s64 	%rd74, %rd9, %rd73;
+	st.global.f32 	[%rd74], %f6;
+	and.b32  	%r271, %r125, 2;
+	setp.eq.s32 	%p54, %r271, 0;
+	@%p54 bra 	$L__BB509_53;
+	bra.uni 	$L__BB509_52;
+
+$L__BB509_53:
+	ld.shared.u32 	%r273, [%r52];
+	add.s32 	%r127, %r301, 1;
+	add.s32 	%r274, %r273, %r301;
+	or.b32  	%r344, %r274, -2147483648;
+	mov.u32 	%r301, %r127;
+	bra.uni 	$L__BB509_54;
+
+$L__BB509_52:
+	ld.shared.u32 	%r272, [%r337];
+	add.s32 	%r342, %r303, 1;
+	mul.wide.u32 	%rd75, %r342, 4;
+	add.s64 	%rd76, %rd7, %rd75;
+	st.global.u32 	[%rd76], %r272;
+	mov.u32 	%r344, %r303;
+	mov.u32 	%r303, %r342;
+
+$L__BB509_54:
+	add.s32 	%r309, %r309, 1;
+	mul.wide.u32 	%rd77, %r309, 4;
+	add.s64 	%rd78, %rd8, %rd77;
+	st.global.u32 	[%rd78], %r344;
+
+$L__BB509_55:
+	add.s32 	%r337, %r337, 4;
+	add.s32 	%r336, %r336, 1;
+	add.s32 	%r335, %r335, 4;
+	add.s32 	%r341, %r341, -1;
+	setp.ne.s32 	%p55, %r341, 0;
+	@%p55 bra 	$L__BB509_50;
+
+$L__BB509_56:
+	st.global.u32 	[%rd7], %r303;
+	st.global.u32 	[%rd8], %r309;
+
+$L__BB509_57:
+	ld.shared.u32 	%r142, [_ZZ12k_xroute_tabE2rb+128];
+	setp.eq.s32 	%p56, %r142, 0;
+	@%p56 bra 	$L__BB509_61;
+
+	ld.param.u32 	%r276, [k_xroute_tab_param_12];
+	mul.lo.s32 	%r143, %r276, %r147;
+	setp.ge.u32 	%p57, %r350, %r143;
+	@%p57 bra 	$L__BB509_61;
+
+	mov.u32 	%r144, %ntid.x;
+	cvta.to.global.u64 	%rd10, %rd20;
+	cvta.to.global.u64 	%rd11, %rd19;
+
+$L__BB509_60:
+	mul.wide.u32 	%rd79, %r350, 4;
+	add.s64 	%rd80, %rd11, %rd79;
+	ld.global.f32 	%f7, [%rd80];
+	add.s64 	%rd81, %rd10, %rd79;
+	st.global.f32 	[%rd81], %f7;
+	add.s32 	%r350, %r350, %r144;
+	setp.lt.u32 	%p58, %r350, %r143;
+	@%p58 bra 	$L__BB509_60;
+
+$L__BB509_61:
+	membar.sys;
+	bar.sync 	0;
+	@%p19 bra 	$L__BB509_63;
+
+	selp.b32 	%r275, 1, 2, %p56;
+	cvta.to.global.u64 	%rd82, %rd21;
+	st.volatile.global.u32 	[%rd82], %r275;
+
+$L__BB509_63:
+	ret;
+
+}
+	// .globl	k_xroute_gate
+.visible .entry k_xroute_gate(
+	.param .u64 k_xroute_gate_param_0,
+	.param .u64 k_xroute_gate_param_1,
+	.param .u64 k_xroute_gate_param_2,
+	.param .u64 k_xroute_gate_param_3
+)
+{
+	.reg .pred 	%p<4>;
+	.reg .b32 	%r<5>;
+	.reg .b64 	%rd<12>;
+
+
+	ld.param.u64 	%rd7, [k_xroute_gate_param_0];
+	ld.param.u64 	%rd4, [k_xroute_gate_param_1];
+	ld.param.u64 	%rd5, [k_xroute_gate_param_2];
+	ld.param.u64 	%rd6, [k_xroute_gate_param_3];
+	cvta.to.global.u64 	%rd8, %rd7;
+	ld.global.u32 	%r1, [%rd8];
+	setp.eq.s32 	%p1, %r1, 0;
+	@%p1 bra 	$L__BB510_6;
+
+	// begin inline asm
+	mov.u64 %rd9, %globaltimer;
+	// end inline asm
+	cvta.to.global.u64 	%rd2, %rd4;
+	cvta.to.global.u64 	%rd3, %rd5;
+
+$L__BB510_2:
+	ld.volatile.global.u32 	%r2, [%rd2];
+	setp.ne.s32 	%p2, %r2, 0;
+	@%p2 bra 	$L__BB510_5;
+
+	mov.u32 	%r3, 256;
+	// begin inline asm
+	nanosleep.u32 %r3;
+	// end inline asm
+	// begin inline asm
+	mov.u64 %rd10, %globaltimer;
+	// end inline asm
+	sub.s64 	%rd11, %rd10, %rd9;
+	setp.le.u64 	%p3, %rd11, %rd6;
+	@%p3 bra 	$L__BB510_2;
+
+	mov.u32 	%r4, 1;
+	st.volatile.global.u32 	[%rd3], %r4;
+
+$L__BB510_5:
+	membar.sys;
+
+$L__BB510_6:
 	ret;
 
 }

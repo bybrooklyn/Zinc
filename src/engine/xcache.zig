@@ -124,6 +124,7 @@ pub const XCache = struct {
     pool: Ptr, // region.base: slot p at pool + p * stride
     stride: usize,
     region: xslab.Region,
+    moves: u32 = 0, // times slots or resident layers changed place (setQuotas, setResident)
     phys: []u32 = &.{}, // [slots] xslots slot -> pool slot (resizing moves slots between slabs)
     res: []Ptr = &.{}, // [L] every expert of a resident layer, by expert; 0: not resident
     s: xslots.Slots, // what the slots hold; fills land after the step (flushFills)
@@ -486,6 +487,8 @@ pub const XCache = struct {
 
     /// setQuota with each layer's own quota (xshares); `quota` is the nominal one a layer.
     pub fn setQuotas(x: *XCache, q: []const usize, quota: usize) !void {
+        hal.Backend.settle(); // (a round's pending layer counts against the slots it was routed with)
+        x.moves +%= 1;
         try x.fillsReady(); // the copy loop reads and writes pool slots fills may still hold (D3)
         var total: usize = 0;
         for (q) |v| total += @min(v, x.experts);
@@ -549,6 +552,8 @@ pub const XCache = struct {
     /// Publish a filled layer (every expert at p + e * slot_bytes), or take one back (p = 0;
     /// the caller frees it once the GPU is done with it).
     pub fn setResident(x: *XCache, li: usize, p: Ptr) !void {
+        hal.Backend.settle();
+        x.moves +%= 1;
         if (x.res.len == 0) {
             x.res = try x.gpa.alloc(Ptr, x.layers);
             @memset(x.res, 0);

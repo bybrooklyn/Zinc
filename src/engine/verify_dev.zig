@@ -13,6 +13,7 @@ const Dev = @import("devstep.zig").Dev;
 const prefill = @import("prefill.zig");
 const round_dev = @import("round_dev.zig");
 const round_x = @import("round_x.zig");
+const xround = @import("xround.zig");
 const ple = @import("ple.zig");
 const gdn_round = @import("gdn_round.zig");
 const gdn_tree = @import("gdn_tree.zig");
@@ -179,6 +180,21 @@ pub const Verify = struct {
         }
     }
 
+    /// What save took put back: the state before a round that failed (its GDN state only when
+    /// it was copied: a tree pass leaves it alone).
+    fn restore(v: *Verify, d: *Dev, st: *State) !void {
+        for (st.layers, v.gdn, v.ple, 0..) |*ls, g, p, li| {
+            if (g != null and v.tree == null) try v.restartGdn(d, ls, li);
+            if (p) |x| {
+                const ps = &ls.ple.?;
+                @memcpy(ps.hist, x.hist);
+                @memcpy(ps.ring, x.ring);
+                ps.next = x.next;
+            }
+        }
+        st.pos = v.p0;
+    }
+
     /// Branch si's PLE part from the round's starting PLE state (the rows of ch past the
     /// branch's offset); the ring slot each node writes is kept for keep.
     pub fn plePath(v: *Verify, c: anytype, st: *State, p: anytype, li: usize, si: usize, tokens: []const u32) !void {
@@ -305,7 +321,17 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, segs: []co
     const profile = st.decode_profile;
     st.decode_profile = null;
     defer st.decode_profile = profile;
-    try round_dev.run(d, m, st, tokens, segs, v, logits, streams);
+    round_dev.run(d, m, st, tokens, segs, v, logits, streams) catch |e| {
+        if (!xround.again(e)) return e;
+        // the host state as it was (save), and the round again with the CPU's routing
+        std.debug.print("zn: a round's GPU routing gave up ({s}); the round runs again on the CPU's\n", .{@errorName(e)});
+        d.xrr.?.reruns += 1;
+        try v.restore(d, st);
+        const on = xround.on;
+        xround.on = false;
+        defer xround.on = on;
+        try round_dev.run(d, m, st, tokens, segs, v, logits, streams);
+    };
     if (profile) |p| for (st.layers) |*ls| {
         if (ls.attn) |*a| p.device_save_bytes += tokens.len * std.mem.sliceAsBytes(a.tail).len;
     };

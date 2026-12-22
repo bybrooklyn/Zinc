@@ -598,6 +598,7 @@ test {
     _ = @import("xcache_test.zig");
     _ = @import("xhost_test.zig");
     _ = @import("xroute_test.zig");
+    _ = @import("xround_test.zig");
     _ = @import("route_test.zig");
     _ = @import("xslab.zig");
     _ = @import("xadapt.zig");

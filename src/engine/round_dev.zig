@@ -16,6 +16,7 @@ const attn = @import("attn.zig");
 const defer_rows = @import("defer_rows.zig");
 const batch_round = @import("batch_round.zig");
 const round_x = @import("round_x.zig");
+const xround = @import("xround.zig");
 const row = prefill.row;
 const grid = Dev.grid;
 const qch = @import("qch.zig");
@@ -75,7 +76,12 @@ pub const Prof = struct {
     slots: u64 = 0,
     distinct: u64 = 0,
     gpu_uses: u64 = 0,
+    cached: u64 = 0, // layers through the expert cache, summed over the rounds
+    all_hit: u64 = 0, // of them, with every expert in VRAM
 };
+
+/// Tests: called after each layer's launches, with the layer.
+pub var test_mid: ?*const fn (d: *Dev, li: usize) anyerror!void = null;
 
 /// Feed `tokens` at st.pos: one chain, or a tree's branches back to back, each from st.pos
 /// (segs: their lengths). Each node's logits and streams come out; the host state takes
@@ -150,6 +156,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     const kv_dim = c.num_kv_heads * c.head_dim;
     const idn = (c.idx_heads + 1) * c.idx_head_dim;
     const pw = 2 * q_dim + 2 * kv_dim + idn;
+    const xr = try xround.begin(d, m, st, n, if (ga == null) 0 else segs.len, ch, v.pinned[1], &v.prof);
+    errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for this thread
     var pending: ?prefill_dev.PendingInj = null;
     for (m.layers, st.layers, 0..) |*layer, *ls, li| {
         if (layer.ple) |*p| {
@@ -157,6 +165,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
                 try prefill_dev.finishPending(d, b, c, n, pj);
                 pending = null;
             }
+            if (xr) |r| try r.drain();
             try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null);
             for (0..segs.len) |si| try v.plePath(c, st, p, li, si, tokens);
             try gpu.put(b.streams, ch.streams[0 .. n * H4]);
@@ -196,6 +205,15 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
         try prefill_dev.preAdd(d, b, c, &layer.mlp_hc, d.mlp_norm[li], n, true, .{ .y = b.y });
         const mo = &layer.moe;
         try gpu.mmDevEach(&.{ mo.router, mo.sh_scale }, n, b.x, &.{ b.logits, b.scale }); // (uploaded together)
+        if (xr) |r| {
+            if (r.takes(li)) {
+                try r.layer(li, &v.rx);
+                pending = .{ .y = b.y, .shy = b.shy, .scale = b.scale };
+                if (test_mid) |f| try f(d, li);
+                continue;
+            }
+            try r.drain();
+        }
         if (devstep.serial_shared) try batch_round.shared(d, b, c, mo, n, false);
         // GPU-routed rows: the shared expert beside the routed experts' launches (overlap)
         const lap = !devstep.serial_shared and round_x.rowsAtOnce(d, c, st, mo, li, n);
@@ -220,6 +238,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
         v.prof.slots += xn.slots;
         v.prof.distinct += xn.distinct;
         v.prof.gpu_uses += xn.gpu;
+        v.prof.cached += @intFromBool(xn.cached);
+        v.prof.all_hit += @intFromBool(xn.all_hit and xn.cached);
         if (d.dfr) |f| {
             try defer_rows.land(f, d, li, mo.bp, ch.xs[0 .. n * H], b.inj, n);
             try defer_rows.inject(f, d, c, li, b.streams, n);
@@ -227,12 +247,14 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
         } else {
             pending = .{ .y = b.y, .shy = b.shy, .scale = b.scale };
         }
+        if (test_mid) |f| try f(d, li);
     }
     // every position's logits, the new KV rows and the streams: one wait
     try prefill_dev.preAdd(d, b, c, &m.mixer, d.mixer_norm, n, false, pending);
     if (d.qd) |q| if (qch.enabled()) try q.apply(gpu, b.x, n);
     try gpu.mmDev(m.lm_head, n, b.x, v.logits);
     if (d.greedy_rounds) try argmax(d, v.logits, V, n, v.am_part, v.ids); // the rows stay (verify_dev.rowTo)
+    if (xr) |r| try r.drain();
     if (ga) |a| try a.sendRound(n);
     if (st.taps) |tp| try tp.fetch(gpu, n);
     // the final streams only leave the device when a drafter takes them (streams):
@@ -245,6 +267,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     if (d.greedy_rounds) {
         try hal.Backend.download(std.mem.sliceAsBytes(v.host_ids[0..n]), v.ids, gpu.stream);
     } else try hal.Backend.download(std.mem.sliceAsBytes(logits[0 .. n * V]), v.logits, gpu.stream);
+    if (xr) |r| try r.finish();
     if (d.xc) |x| try x.flushFills();
     if (streams) |out| {
         @memcpy(out[0 .. n * H4], ch.streams[0 .. n * H4]);
