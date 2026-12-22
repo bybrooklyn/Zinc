@@ -604,9 +604,6 @@ test {
     _ = @import("xadapt.zig");
     _ = @import("determinism_test.zig");
     _ = @import("handoff_test.zig");
-    _ = @import("split_test.zig");
-    _ = @import("tlsplit.zig");
-    _ = @import("tlsplit_test.zig");
     _ = @import("defer.zig");
     _ = @import("defer_run.zig");
     _ = @import("defer_test.zig");
@@ -618,7 +615,6 @@ test {
     _ = @import("xslots.zig");
     _ = @import("xsim_test.zig");
     _ = @import("xshares.zig");
-    _ = @import("xsplit.zig");
     _ = @import("xfreq.zig");
     _ = @import("kld.zig");
     _ = @import("matmat.zig");
