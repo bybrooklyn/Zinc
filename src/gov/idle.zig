@@ -87,6 +87,30 @@ pub const Idle = struct {
         i.state.store(.active, .release);
     }
 
+    /// A larger tier budget on the filler thread: copying gigabytes in with the governor's
+    /// gate held would keep every request waiting. `f` is the governor's set_tier.
+    pub fn grow(i: *Idle, f: *const fn (*anyopaque, u64) void, ctx: *anyopaque, budget: u64) void {
+        while (!i.mu.tryLock()) std.atomic.spinLoopHint();
+        defer i.mu.unlock();
+        i.join();
+        warm.cancel.store(&i.cancel, .release);
+        _ = warm.moving.fetchAdd(1, .acq_rel);
+        i.filler = std.Thread.spawn(.{}, growing, .{ f, ctx, budget }) catch null;
+        if (i.filler == null) growing(f, ctx, budget);
+    }
+
+    fn growing(f: *const fn (*anyopaque, u64) void, ctx: *anyopaque, budget: u64) void {
+        defer _ = warm.moving.fetchSub(1, .acq_rel);
+        f(ctx, budget);
+    }
+
+    /// Before the tier shrinks: a copy under way ends at its next chunk.
+    pub fn settle(i: *Idle) void {
+        while (!i.mu.tryLock()) std.atomic.spinLoopHint();
+        defer i.mu.unlock();
+        i.join();
+    }
+
     fn join(i: *Idle) void {
         i.cancel.store(true, .release); // a wake must not wait for 13 GiB of readahead
         if (i.filler) |f| f.join();

@@ -273,8 +273,41 @@ test "governor: a rung shrinks the experts' tier to half and gives it back, unlo
     try f.set(20, 0);
     var now: u64 = 12_000;
     while (now < 400_000) : (now += 2000) g.tick(false, now);
+    idle.settle(); // it grows back on the filler thread
     try t.expectEqual(@as(u64, 1000), tier.b);
     try t.expectEqual(@as(u32, 0), tier.moved_locked);
+}
+
+test "governor: requests get in while the experts' tier is copied back" {
+    const Slow = struct {
+        var gate: std.atomic.Value(bool) = .init(false);
+        var b: std.atomic.Value(u64) = .init(1000);
+        fn set(_: *anyopaque, budget: u64) void {
+            if (budget == 1000) while (!gate.load(.acquire)) std.Thread.yield() catch {};
+            b.store(budget, .release);
+        }
+    };
+    var f: Fake = .{ .tmp = undefined };
+    try f.init();
+    defer f.tmp.cleanup();
+    var x: u8 = 0;
+    var idle: @import("idle.zig").Idle = .{};
+    defer idle.deinit();
+    var g = gov.Governor.init(t.io, .{ .tier_ctx = &x, .set_tier = Slow.set, .tier_budget = 1000, .root = f.root, .idle = &idle });
+    defer g.deinit();
+    try f.set(3, 0);
+    g.tick(false, 10_000);
+    try t.expectEqual(@as(u64, 500), Slow.b.load(.acquire));
+    try f.set(20, 0);
+    var now: u64 = 12_000;
+    while (g.lad.rung > 0 and now < 400_000) : (now += 2000) g.tick(false, now);
+    try t.expectEqual(@as(u8, 0), g.lad.rung);
+    g.enter(); // the copy has not ended: before, this waited for it
+    g.leave();
+    try t.expectEqual(@as(u64, 500), Slow.b.load(.acquire));
+    Slow.gate.store(true, .release);
+    idle.settle();
+    try t.expectEqual(@as(u64, 1000), Slow.b.load(.acquire));
 }
 
 test "governor: pause while a request runs is busy, then pauses after it ends" {

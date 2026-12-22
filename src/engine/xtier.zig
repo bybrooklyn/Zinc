@@ -226,14 +226,32 @@ pub const Tiers = struct {
         t.budget.store(budget, .release);
         while (!t.mu.tryLock()) std.Thread.yield() catch {};
         defer t.mu.unlock();
-        if (t.span.len > 0 and (budget == 0 or budget >= t.total)) return t.whole(budget > 0);
+        if (t.span.len > 0 and budget == 0) return t.whole(false);
+        if (t.span.len > 0 and budget >= t.total) return t.rest();
         t.round(std.math.maxInt(u64));
+    }
+
+    /// Every expert into RAM: those already there stay, the others are copied (in one piece
+    /// where none is there yet, or where the mapping limit leaves no room for pieces).
+    fn rest(t: *Tiers) void {
+        if (!os.linux) return t.whole(true);
+        const cold = std.mem.count(bool, t.hot, &.{false});
+        if (cold == t.hot.len or t.mapRoom() < cold) return t.whole(true);
+        for (t.hot, 0..) |h, i| if (!h) {
+            if (warm.cancelled() or !t.apply(i, true)) return;
+        };
     }
 
     fn whole(t: *Tiers, hot: bool) void {
         const lo, const hi = interior(t.span);
         const ok = if (hot) warm.swapIn(t.span) else hi <= lo or unmove(lo, hi - lo);
-        if (!ok) return;
+        if (!ok) { // cut short: what moved goes back, or it would stay in RAM uncounted
+            if (hot and hi > lo and unmove(lo, hi - lo)) {
+                for (t.hot) |*h| @atomicStore(bool, h, false, .monotonic);
+                t.resident.store(0, .release);
+            }
+            return;
+        }
         for (t.hot) |*h| @atomicStore(bool, h, hot, .monotonic);
         t.resident.store(if (hot) t.total else 0, .release);
         if (hot) t.moves += 1 else t.drops += 1;
@@ -275,10 +293,11 @@ pub const Tiers = struct {
     /// round, copying only until the monotonic clock reads `until`.
     fn roundUntil(t: *Tiers, max_move: u64, until: u64) void {
         if (!os.linux) return;
-        // from a whole copy, cold holes would split the mapping as badly: start from none
-        // (only to shrink: a tier whose budget holds every expert keeps them)
+        // A whole copy shrinks by dropping its coldest, which reads nothing. Only where the
+        // holes would pass the mapping limit does it start from none: every expert kept is
+        // then read from the file again, 18 s for half the model on a slow SSD (12-22).
         const budget = t.budget.load(.acquire);
-        if (t.span.len > 0 and budget < t.total and std.mem.allEqual(bool, t.hot, true)) t.whole(false);
+        if (t.span.len > 0 and budget < t.total and std.mem.allEqual(bool, t.hot, true) and t.mapRoom() < t.dropsTo(budget)) t.whole(false);
         t.fold();
         const order = std.heap.page_allocator.alloc(u32, t.hot.len) catch return;
         defer std.heap.page_allocator.free(order);
@@ -332,6 +351,12 @@ pub const Tiers = struct {
             held += 1;
             moved += need;
         }
+    }
+
+    /// About how many experts a whole copy drops to fit `budget`.
+    fn dropsTo(t: *const Tiers, budget: u64) isize {
+        const n: u64 = t.hot.len;
+        return @intCast(@min(n, (t.total -| budget) * n / @max(1, t.total) + 1));
     }
 
     /// The uses since the last round into the scores, the old part decayed by those uses

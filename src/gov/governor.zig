@@ -331,7 +331,10 @@ pub const Governor = struct {
             .ple_min => for (g.o.caches) |c| c.setWays(if (up) 1 else ways / 2),
             .tier => {
                 g.unpin(); // or the dropped half stays in RAM and is copied a second time later
-                g.o.set_tier.?(g.o.tier_ctx.?, if (up) g.o.tier_budget / 2 else g.o.tier_budget);
+                if (up) {
+                    if (g.o.idle) |i| i.settle();
+                    g.o.set_tier.?(g.o.tier_ctx.?, g.o.tier_budget / 2);
+                } else if (g.o.idle) |i| i.grow(g.o.set_tier.?, g.o.tier_ctx.?, g.o.tier_budget) else g.o.set_tier.?(g.o.tier_ctx.?, g.o.tier_budget);
             },
             .slots => g.o.set_budget.?(g.o.slots_ctx.?, if (up) 0 else g.o.budget),
         }

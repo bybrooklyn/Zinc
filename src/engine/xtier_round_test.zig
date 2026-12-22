@@ -258,3 +258,25 @@ test "xtier round: a tier whose budget holds every expert does not drop them all
     try testing.expectEqual(t.counts.len, f.nhot());
     try testing.expectEqual(@as(u64, 0), t.drops);
 }
+
+test "xtier round: a whole copy shrinks by dropping its coldest and copies nothing again" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const t = f.t;
+    const n = t.counts.len;
+    t.setBudget(t.total);
+    try testing.expectEqual(n, f.nhot());
+    const moves = t.moves;
+    for (0..n) |i| f.route(i, if (i >= n / 2) 9 else 1); // the second half is hotter
+    t.setBudget(f.size(&.{ n - 1, n - 2, n - 3 }));
+    try testing.expectEqual(moves, t.moves);
+    try testing.expect(f.nhot() > 0 and t.resident.load(.acquire) <= t.budget.load(.acquire));
+    for (t.hot[0 .. n / 2]) |h| try testing.expect(!h);
+    // no room for the holes' mappings: the old way, from none
+    t.setBudget(t.total);
+    t.map_max = 1;
+    t.setBudget(t.total / 2);
+    try testing.expect(t.drops > 0 and t.resident.load(.acquire) <= t.budget.load(.acquire));
+}
