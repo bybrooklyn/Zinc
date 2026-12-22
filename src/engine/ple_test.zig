@@ -130,6 +130,17 @@ test "read-ahead threads stop whether blocked, mid-way or done; not for short ru
     w.advance(seq.len);
     while (w.next.load(.monotonic) < seq.len) std.atomic.spinLoopHint();
     w.stop();
+    // a prompt's slice: the rows of the next one too, only if it follows in memory
+    st.pf_rest = seq[100..];
+    try testing.expect(w.begin(&model, &st, seq[0..100], 64));
+    try testing.expectEqual(seq.len, w.tokens.len);
+    while (w.next.load(.monotonic) < 2 * 64 * (1 + w.n_ple)) std.atomic.spinLoopHint(); // tokens 0..128 without an advance
+    w.stop();
+    st.pf_rest = seq[101..];
+    try testing.expect(w.begin(&model, &st, seq[0..100], 64));
+    try testing.expectEqual(@as(usize, 100), w.tokens.len);
+    w.stop();
+    st.pf_rest = &.{};
 }
 
 test "only the PLE layers gather, n_heads rows a token" {

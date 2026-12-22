@@ -788,6 +788,7 @@ pub const Scheduler = struct {
         };
         const saved = s.drafts.enter(t.slot);
         ss.st.pf_ahead = t.prompt.len - end;
+        ss.st.pf_rest = t.prompt[end..];
         const t_pf = now(s.io);
         // an exact retry (fed == the whole prompt): the head over the restored state
         // samples the first token; no prefill runs and no chunk mark is left
@@ -798,6 +799,7 @@ pub const Scheduler = struct {
                 s.model.prefillFed(&ss.st, t.prompt[t.fed..end], last, null, sink);
         if (alone) s.cache.cost.noteTps(end - t.fed, now(s.io) -% t_pf);
         ss.st.pf_ahead = 0;
+        ss.st.pf_rest = &.{};
         s.drafts.leave(t.slot, saved);
         const out = fed catch |e| {
             if (e == error.ClientDisconnected) {

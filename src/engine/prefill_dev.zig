@@ -374,6 +374,10 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     const plan = chunkPlan(m, st, d, tokens.len, @max(1, per_in), gpu.lendable(m.lm_head));
     var per = plan.per;
     laps.mark("plan");
+    // the PLE rows on their way while the chunks' VRAM is made ready (~160 ms)
+    var warm: @import("ple_warm.zig").Warm = undefined;
+    const warming = warm.begin(m, st, tokens, per);
+    defer if (warming) warm.stop();
     // the lm_head's VRAM to the expert ring for the prompt (its bytes wait on the host; back
     // before the logits, at the same address): a longer chunk fits beside the trunk
     const t_lend = ttft.now();
@@ -519,9 +523,6 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     }
     defer if (xp) |x| x.release(); // its VRAM back to decode
     laps.mark("ring");
-    var warm: @import("ple_warm.zig").Warm = undefined;
-    const warming = warm.begin(m, st, tokens, per);
-    defer if (warming) warm.stop();
     var xw: @import("pf_warm.zig").Warm = .{}; // CPU-path experts read ahead at route
     defer xw.stop();
     var done: usize = 0;

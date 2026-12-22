@@ -162,6 +162,8 @@ pub const State = struct {
     /// Prompt tokens still to come after this prefill call (the scheduler's slices): GPU
     /// prefill keeps attention's device K/V for them.
     pf_ahead: usize = 0,
+    /// Those tokens, right after the call's own in memory: their PLE rows are read ahead.
+    pf_rest: []const u32 = &.{},
     /// Restart points to save inside a prefill's chunks (pf_marks.zig), set around the call.
     pf_want: ?@import("pf_marks.zig").Want = null,
     /// A block drafter's taps (taps.zig): every forward path writes them for its tokens.

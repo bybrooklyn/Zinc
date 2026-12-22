@@ -95,8 +95,10 @@ pub fn chunk(s: *Scheduler, t: *Ticket, alone: bool) void {
     const per = if (alone) 8 * @max(1, st.prefill_chunk) else @max(1, s.opts.chunk);
     const end = @min(t.replay.len, t.replay_fed + per);
     st.pf_ahead = t.replay.len - end;
+    st.pf_rest = t.replay[end..];
     const fed = if (end > t.replay_fed) s.model.prefillFed(st, t.replay[t.replay_fed..end], false, null, null) else null;
     st.pf_ahead = 0;
+    st.pf_rest = &.{};
     _ = fed catch |e| return again(s, t, e, end - t.replay_fed);
     t.replay_fed = end;
     t.take();

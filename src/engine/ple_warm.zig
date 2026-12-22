@@ -2,7 +2,8 @@
 //! than RAM, so nearly every row misses the page cache, and madvise(WILLNEED) reads
 //! synchronously on a btrfs-compressed file. These threads touch the rows of the chunk
 //! being computed and the next one while the pool runs the layers before PLE, and the
-//! embedding rows the next chunk starts with.
+//! embedding rows the next chunk starts with. A prompt fed in slices: the next slice's too
+//! (State.pf_rest), or every slice would start by waiting for its rows.
 const std = @import("std");
 const prio = @import("../gov/prio.zig");
 const ple = @import("ple.zig");
@@ -39,16 +40,18 @@ pub const Warm = struct {
         const hist = for (m.layers, st.layers) |*l, *ls| {
             if (l.ple != null) break ls.ple.?.hist;
         } else return false;
+        const rest = st.pf_rest;
+        const all = if (rest.len > 0 and rest.ptr == tokens.ptr + tokens.len and rest.len < std.math.maxInt(u32) / 2) tokens.ptr[0 .. tokens.len + rest.len] else tokens;
         const per_u: u32 = @intCast(@max(1, @min(per, tokens.len)));
-        const ahead: u32 = @intCast(@min(tokens.len, 2 * @as(usize, per_u)));
-        w.* = .{ .m = m, .io = pool.io, .tokens = tokens, .per = per_u, .ahead = ahead, .limit = .init(ahead) };
+        const ahead: u32 = @intCast(@min(all.len, 2 * @as(usize, per_u)));
+        w.* = .{ .m = m, .io = pool.io, .tokens = all, .per = per_u, .ahead = ahead, .limit = .init(ahead) };
         @memcpy(w.before[0..hist.len], hist);
         w.n_before = hist.len;
         for (m.layers, 0..) |*l, li| if (l.ple != null and w.n_ple < w.ple_layers.len) {
             w.ple_layers[w.n_ple] = @intCast(li);
             w.n_ple += 1;
         };
-        w.total_items = @as(u64, 1 + w.n_ple) * tokens.len;
+        w.total_items = @as(u64, 1 + w.n_ple) * all.len;
         for (&w.threads) |*t| {
             t.* = std.Thread.spawn(.{}, worker, .{w}) catch break;
             w.n += 1;
