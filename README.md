@@ -46,10 +46,10 @@ Zinc 1.1.1 on an RTX 3070 Ti 8 GB and a Ryzen 9700X, 16 December 2026, Discord c
 | | today | target |
 |---|---|---|
 | Decode | 84 tok/s | 100-140 tok/s |
-| Prefill, a new 8K prompt | ~2,200 tok/s | 5,000-8,000 tok/s |
+| Prefill, a new 8K prompt | ~2,800 tok/s | 5,000-8,000 tok/s |
 | Quality, KL vs BF16 (lower is better) | code 0.033, math 0.019, prose 0.123 | 0.040 |
 
-Prefill was measured on 21 December on the code after 1.1.1; the same prompt again reads at about 3,300, its table rows still in RAM. With Discord and a browser open, decode was 55 to 66. The rest is in [docs/benchmarks](docs/benchmarks.md).
+Prefill was measured on 22 December on the code after 1.1.1, as the time to the first word from `zn serve`. With Discord and a browser open, decode was 55 to 66. The rest is in [docs/benchmarks](docs/benchmarks.md).
 
 ## What it does
 
