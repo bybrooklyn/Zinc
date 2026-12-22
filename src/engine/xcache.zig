@@ -803,11 +803,6 @@ pub const XCache = struct {
         return x.runOn(x.res[li], x.slot_bytes, xq, xs, y);
     }
 
-    /// runRouted on a table and weights of route's form made elsewhere (k_route_t's rows).
-    pub fn runRoutedAt(x: *XCache, li: usize, table: Ptr, wts: Ptr, xq: Ptr, xs: Ptr, y: Ptr) !void {
-        return x.runRowStride(x.res[li], x.slot_bytes, table, wts, xq, xs, y);
-    }
-
     /// runRouted for row r of a routeRows launch.
     pub fn runRoutedRow(x: *XCache, li: usize, r: usize, k: usize, xq: Ptr, xs: Ptr, y: Ptr) !void {
         return x.runRowStride(x.res[li], x.slot_bytes, x.table + r * (1 + k) * 4, x.wts + r * k * 4, xq, xs, y);

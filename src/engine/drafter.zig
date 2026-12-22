@@ -568,16 +568,7 @@ test "drafter: a step matches a scalar reference over the dequantized weights" {
     for (hidden) |*v| v.* = rng.floatNorm(f32);
 
     // scalar reference over the packed (dequantized) weights the drafter actually holds
-    const ref = struct {
-        fn rmsInto2(out: []f32, x: []const f32, w: []const f32, eps: f32) void {
-            rmsInto(out, x, w, eps);
-        }
-        fn mvq(q: qmat.QMat, x: []const f32, y: []f32, out: []f32) void {
-            qmat.dequantRow(q, 0, out); // placeholder, replaced below
-            _ = x;
-            _ = y;
-        }
-    };
+    const ref = struct {};
     _ = ref;
     // reference: dequantize each used row on the fly
     const d = dims.d;

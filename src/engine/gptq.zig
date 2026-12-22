@@ -68,11 +68,6 @@ pub fn prepare(h: []f32, d: usize, damp: f32, scratch: []f32, vjj2: []f32) !void
     };
 }
 
-/// Code nearest v / d, as quantize.groupVec computes it.
-inline fn codeOf(v: f32, inv: f32, lm1: f32) u8 {
-    return @intFromFloat(std.math.clamp(@round((v * inv + lm1) * 0.5), 0, lm1));
-}
-
 /// Quantize w [rows x d] with C, vjj2 from `prepare`. codes [rows][fmt.paddedCols(d)]
 /// (padding gets the middle code, as quantize does), scales [rows][groups]. e gets w - q
 /// [rows x d]; t is rows * fmt.group scratch. Returns sum_j vjj2_j (t_j - q_j)^2 = e^T H e.

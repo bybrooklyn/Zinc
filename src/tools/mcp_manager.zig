@@ -205,11 +205,6 @@ pub const Manager = struct {
         return out;
     }
 
-    /// Bump for every tool newly loaded (rendering watches it).
-    pub fn loadedCount(m: *Manager) usize {
-        return @intCast(m.loaded_seq.load(.monotonic));
-    }
-
     /// Search the deferred catalog (BM25 over name+description+schema); the
     /// matches are marked loaded and their full defs returned.
     pub fn search(m: *Manager, query: []const u8, limit: usize) ![]mcp.ToolDef {

@@ -304,35 +304,6 @@ pub const Job = struct {
     }
 };
 
-/// Re-encode st's BF16 KV rows as int8, layer at a time, and switch the codec.
-pub fn toInt8(st: *State, model: *const Model) !void {
-    if (st.kv_codec == .int8 or st.kv_f32) return;
-    const c = &model.cfg;
-    const hd = c.head_dim;
-    if (hd % int8kv.blk != 0) return error.UnsupportedHeadDim;
-    const rb = int8kv.rowBytes(hd);
-    const row = try st.allocator.alloc(f32, hd);
-    defer st.allocator.free(row);
-    for (st.layers) |*ls| if (ls.attn) |*as| {
-        for ([_][2]*@TypeOf(as.k){ .{ &as.k, &as.k8 }, .{ &as.v, &as.v8 } }) |p| {
-            const src = p[0];
-            const dst = p[1];
-            dst.truncate(0);
-            for (0..src.len) |t| {
-                const in = std.mem.bytesAsSlice(u16, src.row(t));
-                const out = try dst.put(st.allocator, t);
-                for (0..c.num_kv_heads) |h| {
-                    for (row, in[h * hd ..][0..hd]) |*x, b| x.* = bf16ToF32(b);
-                    int8kv.encodeRow(row, out[h * rb ..][0..rb]);
-                }
-            }
-            src.truncate(0);
-            src.trim();
-        }
-    };
-    st.kv_codec = .int8;
-}
-
 /// The codec a state starting fresh uses (`--kv`; tests set it per state).
 pub var start_codec: ?KvCodec = null;
 

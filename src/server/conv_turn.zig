@@ -854,9 +854,6 @@ pub fn liveIds(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value
     if (all.len <= open_turn.len) return null;
     return all[0 .. all.len - open_turn.len];
 }
-pub fn liveIdsConv(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, s: TurnSettings, conv: []const u8) !?[]const u32 {
-    return liveIds(a, cfg, msgs, s, conv);
-}
 /// After the title (or a compaction): the conversation so far back into the session, so the next
 /// turn extends it. Once, on a short history. `conv` renders its attachments like a turn does.
 pub fn primePrefix(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, s: TurnSettings, conv: []const u8) !void {
@@ -865,12 +862,6 @@ pub fn primePrefix(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const V
     defer http.doneWith(cfg);
     if (ids.len >= lm.max_context) return;
     _ = try lm.generate(a, ids, 0, null, .{ .temperature = 0 });
-}
-
-/// `msgs` as the next turn's prompt renders them (system parts, tools, runtime block),
-/// without the open assistant turn: what primePrefix prefills and a draft extends.
-pub fn prefixIds(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, s: TurnSettings) !?[]const u32 {
-    return prefixIdsConv(a, cfg, msgs, s, "");
 }
 
 /// prefixIds with the conversation's files (a draft: its conv, "new" before it exists).

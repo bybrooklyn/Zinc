@@ -158,12 +158,6 @@ pub fn indexDir(a: std.mem.Allocator, io: std.Io, root_path: []const u8, skip_pa
     return indexDirSubBudget(a, io, root_path, "", skip_paths, opts, &budget, out);
 }
 
-/// Safely index `root_path` or a relative `subdir` beneath it without following symlinks.
-pub fn indexDirSub(a: std.mem.Allocator, io: std.Io, root_path: []const u8, subdir: []const u8, skip_paths: []const []const u8, opts: Opts, out: *std.ArrayList(Chunk)) !void {
-    var budget: Budget = .{};
-    return indexDirSubBudget(a, io, root_path, subdir, skip_paths, opts, &budget, out);
-}
-
 pub fn indexDirSubBudget(a: std.mem.Allocator, io: std.Io, root_path: []const u8, subdir: []const u8, skip_paths: []const []const u8, opts: Opts, budget: *Budget, out: *std.ArrayList(Chunk)) !void {
     var root = try std.Io.Dir.cwd().openDir(io, root_path, .{ .iterate = true });
     defer root.close(io);

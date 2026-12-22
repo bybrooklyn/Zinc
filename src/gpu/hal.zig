@@ -100,17 +100,6 @@ pub fn pickVulkan(cands: []const Cand) Pick {
     return .{ .idx = i, .why = if (i == 0) "best device type" else "most VRAM in its device type" };
 }
 
-/// Stable-sort Vulkan candidates by (rank, ordinal); used with the C list.
-pub fn sortVulkan(cands: []Cand) void {
-    var i: usize = 1;
-    while (i < cands.len) : (i += 1) {
-        var j = i;
-        while (j > 0 and (cands[j - 1].rank > cands[j].rank or (cands[j - 1].rank == cands[j].rank and cands[j - 1].ordinal > cands[j].ordinal))) : (j -= 1) {
-            std.mem.swap(Cand, &cands[j - 1], &cands[j]);
-        }
-    }
-}
-
 /// Zero-copy mapped host ring for 4 KB layer-boundary activations (docs/11 §4, docs/17 §6).
 pub const HostRing = extern struct {
     host_ptr: ?*anyopaque = null,

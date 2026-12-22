@@ -185,11 +185,6 @@ pub const Display = struct {
         return sinkDecision(ans);
     }
 
-    /// kept for callers/tests that only need allow-vs-not
-    fn onApprove(ctx: *anyopaque, name: []const u8, args: []const u8, conv: []const u8) !bool {
-        return !std.mem.eql(u8, try onApproveDecision(ctx, name, args, conv), "deny");
-    }
-
     /// Parse y/n/always from an answer line (via files.parseAnswer).
     pub fn parseApproval(ans: []const u8) enum { allow, deny, always } {
         return switch (files.parseAnswer(ans)) {

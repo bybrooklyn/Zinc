@@ -149,20 +149,6 @@ pub fn releasePages(ptr: [*]const u8, len: usize) void {
     }
 }
 
-/// One-pass sequential scan of a mapping: RANDOM so readahead does not pull the
-/// whole file in (Darwin/Linux), then release what was just read.
-pub fn scanOnce(ptr: [*]const u8, len: usize) void {
-    if (len == 0) return;
-    const os = @import("builtin").os.tag;
-    if (os == .linux or os.isDarwin()) {
-        const page = std.heap.pageSize();
-        const lo = @intFromPtr(ptr) & ~(page - 1);
-        const end = std.mem.alignForward(usize, @intFromPtr(ptr) + len, page);
-        std.posix.madvise(@ptrFromInt(lo), end - lo, std.posix.MADV.RANDOM) catch {};
-    }
-    releasePages(ptr, len);
-}
-
 /// When set (tests): the experts' file views fault in only the page touched
 /// (MADV_RANDOM), advised on each view once mapped: a MAP_FIXED view does not inherit the
 /// advice of the reservation under it, so mount's old call never took effect. Off by

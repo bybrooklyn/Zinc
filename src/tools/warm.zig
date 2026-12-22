@@ -251,11 +251,6 @@ pub const Pool = struct {
         return dropped;
     }
 
-    /// Whether a shell for `key`+`kind` exists at all, live or dead-but-listed.
-    fn shellListedOld(p: *Pool, key: []const u8, kind: Kind) bool {
-        return p.find(key, kind) != null;
-    }
-
     /// Sync spawn through the spawner thread (lock held; cond waits release it).
     /// Returns the new shell already appended to `shells`, or null.
     fn spawnSyncLocked(p: *Pool, key: []const u8, work: []const u8, kind: Kind, limits: Limits) ?*Shell {

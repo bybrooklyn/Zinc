@@ -1195,11 +1195,4 @@ pub const AttnDev = struct {
         const sw = a.layers.len * a.m.stageWords();
         try B.download(std.mem.sliceAsBytes(a.host_stages[0 .. n * sw]), a.stages, a.gpu.stream);
     }
-
-    /// Layer li's open-group sum after the round's token t (from the staged rows).
-    pub fn tailAfter(a: *const AttnDev, li: usize, t: usize) []const f32 {
-        const m = a.m;
-        const w = a.host_stages[t * a.layers.len * m.stageWords() + li * m.stageWords() ..][0..m.stageWords()];
-        return @ptrCast(w[m.kvd() + m.D ..][0..m.D]);
-    }
 };

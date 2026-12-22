@@ -220,9 +220,6 @@ pub fn expertBytes(l: xl.Layout, g: Kind, d: Kind) usize {
     return l.guTiles() * (l.hidden / 128) * g.tileBytes() + l.dnTiles() * (l.inter / 128) * d.tileBytes();
 }
 
-pub fn byteCap(l: xl.Layout, budget: usize) !usize {
-    return byteCapE(l, budget, l.plan.perExpert());
-}
 pub fn byteCapE(l: xl.Layout, budget: usize, per_expert: bool) !usize {
     const fixed = fixedBytesE(l, per_expert);
     if (budget <= fixed) return error.TooSmall;
