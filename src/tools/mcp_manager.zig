@@ -10,6 +10,7 @@ const rpc = @import("mcp_rpc.zig");
 const bm25 = @import("bm25.zig");
 
 const retry_ms = 1_000;
+const max_rescans = 4;
 
 pub const prefix = "mcp__";
 pub const search_tool = "tool_search";
@@ -63,6 +64,10 @@ pub const Manager = struct {
     entries: []Entry,
     catalog: ?[]mcp.ToolDef = null,
     catalog_lock: std.Io.Mutex = .init,
+    partial: bool = false, // a server that may still come up is missing from `catalog`
+    scanned_at: i64 = 0,
+    rescans: u8 = 0,
+    retired: std.ArrayList([]mcp.ToolDef) = .empty, // replaced catalogs: callers may still hold their slices
     loaded: std.ArrayList([]const u8) = .empty,
     loaded_seq: std.atomic.Value(u64) = .init(0),
     lock: std.Io.Mutex = .init,
@@ -81,6 +86,8 @@ pub const Manager = struct {
 
     pub fn deinit(m: *Manager) void {
         if (m.catalog) |t| mcp.freeTools(m.a, t);
+        for (m.retired.items) |t| mcp.freeTools(m.a, t);
+        m.retired.deinit(m.a);
         for (m.loaded.items) |n| m.a.free(n);
         m.loaded.deinit(m.a);
         for (m.entries) |*e| if (e.client) |c| c.stop();
@@ -130,7 +137,14 @@ pub const Manager = struct {
     pub fn catalogAll(m: *Manager) ![]mcp.ToolDef {
         m.catalog_lock.lockUncancelable(m.io);
         defer m.catalog_lock.unlock(m.io);
-        if (m.catalog) |t| return t;
+        if (m.catalog) |t| {
+            // a server that failed to start (slow npx) is tried again, a few times
+            if (!m.partial or m.rescans >= max_rescans or rpc.now(m.io) - m.scanned_at < retry_ms) return t;
+            m.retired.append(m.a, t) catch return t;
+            m.catalog = null;
+            m.rescans += 1;
+        }
+        var partial = false;
         var out: std.ArrayList(mcp.ToolDef) = .empty;
         errdefer {
             for (out.items) |t| t.deinit(m.a);
@@ -140,9 +154,13 @@ pub const Manager = struct {
             if (!e.cfg.enabled) continue;
             e.lock.lockUncancelable(m.io);
             defer e.lock.unlock(m.io);
-            const c = m.client(e, false) catch continue;
+            const c = m.client(e, false) catch |err| {
+                if (err != error.BadServerName and err != error.DuplicateServerName) partial = true;
+                continue;
+            };
             const tools = c.listTools() catch |err| {
                 e.err = err;
+                partial = true;
                 continue;
             };
             defer m.a.free(tools);
@@ -154,6 +172,8 @@ pub const Manager = struct {
             try out.appendSlice(m.a, tools);
         }
         m.catalog = try out.toOwnedSlice(m.a);
+        m.partial = partial;
+        m.scanned_at = rpc.now(m.io);
         return m.catalog.?;
     }
 

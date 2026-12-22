@@ -139,6 +139,27 @@ test "mcp manager: namespacing, lazy restart after a crash, bad and disabled ser
     try t.expectError(error.UnknownTool, m.call("web_search", "{}"));
 }
 
+test "mcp manager: a server that failed to start is listed once it comes up (#189)" {
+    var f: Fake = undefined;
+    try f.init();
+    defer f.deinit();
+    const env = [_]mcp.KV{.{ .name = "FAKE_MARK", .value = f.mark }};
+    var m = try mcp.Manager.init(a, t.io, &.{ .{ .name = "late", .command = "/nonexistent/server" }, .{ .name = "bad__name", .command = "/x" } });
+    defer m.deinit();
+    try t.expectEqual(@as(usize, 0), (try m.listTools()).len);
+    try t.expect(m.partial);
+    try t.expectEqual(@as(usize, 0), (try m.listTools()).len); // inside the retry floor: cached
+    try t.expectEqual(@as(usize, 0), m.retired.items.len);
+    m.entries[0].cfg = f.cfg("late", &env); // the server is there now
+    m.scanned_at = 0;
+    m.entries[0].failed_at = 0;
+    const tools = try m.listTools();
+    try t.expectEqual(@as(usize, 5), tools.len);
+    try t.expect(!m.partial); // nothing left to wait for: cached from here
+    try t.expectEqual(@as(usize, 1), m.retired.items.len);
+    try t.expectEqual(tools.ptr, (try m.listTools()).ptr);
+}
+
 test "mcp http: session, SSE with pagination, server ping, expiry re-init, timeout, DELETE" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: fake server uses POSIX sockets
     var srv: FakeHttp = .{ .fd = -1, .port = 0 };
