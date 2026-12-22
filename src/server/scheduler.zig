@@ -1358,7 +1358,7 @@ pub const Scheduler = struct {
             return s.done(t, e);
         }
         const ss = s.sessionOf(t.slot);
-        if (s.bd) |*b| b.detach(&ss.st) catch {};
+        if (s.bd) |*b| b.drop(&ss.st);
         ss.forget();
         s.retire(t);
         s.done(t, e);
