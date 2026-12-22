@@ -12,6 +12,7 @@ const qmat = @import("qmat.zig");
 const Format = qmat.Format;
 const gptq = @import("gptq.zig");
 const gq = @import("gptq_gpu.zig");
+const wc = @import("gptq_cache.zig");
 const bpx = @import("bpx.zig");
 const rot = @import("rot.zig");
 const refine = @import("refine.zig");
@@ -63,6 +64,9 @@ pub const Options = struct {
     /// Streamed Hessians (no per-expert activations held) and a resumable layer
     /// checkpoint under this directory (null: none). See fill.
     stream_dir: ?[]const u8 = null,
+    /// Streamed runs: keep the walk's captured rows here and skip the walk when they are
+    /// all there (gptq_cache.zig).
+    walk_cache: ?[]const u8 = null,
 };
 
 /// Every routed expert's inputs of one layer, with token indices.
@@ -1077,10 +1081,17 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
     const io = st.io();
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(io, o.stream_dir.?);
+    var cache: ?wc.Cache = if (o.walk_cache) |dir| try wc.Cache.init(gpa, io, dir, m, ids, &.{ o.window, o.chunk, @intFromBool(o.dev != null) }) else null;
+    defer if (cache) |*c| c.deinit();
+    const cached = if (cache) |*c| c.has(m.layers.len) else false;
     // spill under the stream dir (with the checkpoints), never TMPDIR/RAM-disk
-    var walk = try Walk.initCap(gpa, m, st, ids, o.window, o.chunk, 65536, o.stream_dir.?);
-    defer walk.deinit();
-    walk.dev = o.dev;
+    var walk: ?Walk = if (cached) null else try Walk.initCap(gpa, m, st, ids, o.window, o.chunk, 65536, o.stream_dir.?);
+    defer if (walk) |*w| w.deinit();
+    if (walk) |*w| w.dev = o.dev;
+    if (cached) if (log) |w| {
+        try w.writeAll("zn quant: every layer's inputs are in the walk cache: no walk\n");
+        try w.flush();
+    };
     var sh = try StreamH.init(gpa, m, o.cap);
     defer sh.deinit();
     sh.pool = pool;
@@ -1102,7 +1113,15 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
         defer gpa.free(lb.?);
         try sink.put(target.layerOffset(li), lb.?);
         st.collect = null;
-        try walk.layer(li);
+        if (walk) |*wk| {
+            // a resumed layer is walked anyway: record it too
+            if (cache) |*c| {
+                c.inner = null;
+                st.collect = c.hook();
+            }
+            try wk.layer(li);
+            if (cache) |*c| try c.save(li);
+        }
         if (log) |w| {
             try w.print("layer {d}/{d}: resumed from checkpoint\n", .{ li + 1, m.layers.len });
             try w.flush();
@@ -1121,9 +1140,16 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
             sh.rot_dn = null;
         }
         defer if (rr) |r| r.deinit(gpa);
-        st.collect = sh.hook();
         const t0 = now();
-        try walk.layer(l);
+        if (walk) |*wk| {
+            st.collect = sh.hook();
+            if (cache) |*c| {
+                c.inner = st.collect;
+                st.collect = c.hook();
+            }
+            try wk.layer(l);
+            if (cache) |*c| try c.save(l);
+        } else try cache.?.replay(l, sh.hook());
         const t1 = now();
         tot.walk_ns += t1 - t0;
         defer tot.quant_ns += now() - t1;
