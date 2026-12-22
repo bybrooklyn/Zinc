@@ -260,6 +260,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         .int8 => .int8,
     };
     engine.placement.want.sessions = n_sessions;
+    engine.placement.want.lends = adaptOn();
     engine.placement.want.mtp = mtp_path != null;
     engine.placement.ram_free = slots.knownRam(io);
     if (saved.ram_mib > 0) engine.placement.ram_free = @min(engine.placement.ram_free orelse std.math.maxInt(u64), saved.ram_mib << 20);
@@ -398,7 +399,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     if (settings.conv) |cv| try out.print("zn serve: saved conversations and spilled prefixes: {d} GB budget ({s}, {s})\n", .{ cv.budget >> 30, cv.dir, if (cv.auto) "10% of the disk's free space, 2-20 GB" else "--conv-budget" });
     settings.gpu = gpu;
     // adaptive VRAM (docs/26 §11): a cache with no slots yet still made, to grow later
-    const adapt_on = gpu != null and !(if (libc.getenv("ZINC_VRAM_ADAPT")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false);
+    const adapt_on = gpu != null and adaptOn();
     engine.xcache.keep_empty = adapt_on;
     @import("../engine/xfreq.zig").variant = variant; // the last session's counts seed the cache
     const dev = gpu_opt.devstep(gpa, gpu, &model, out);
@@ -789,13 +790,17 @@ fn dropHead(path: *?[]const u8) void {
     engine.placement.mtp_pending = 0;
 }
 
-/// The memory governor over the PLE row caches, the slots and the experts if locked or floored.
-/// The adapter over the device step's expert cache (null: no cache, or it failed).
-/// Borrowing is opt-in (placement.fromEnv: any ZINC_MIRROR_BORROW but "0").
+/// ZINC_VRAM_ADAPT=0: the expert cache keeps the size it starts with.
+fn adaptOn() bool {
+    return if (libc.getenv("ZINC_VRAM_ADAPT")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+}
+
+/// Whether the expert cache holds the attention mirror's unbuilt room (Want.lends).
 fn mirrorBorrow() bool {
     return engine.placement.want.fromEnv().borrow;
 }
 
+/// The adapter over the device step's expert cache (null: no cache, or it failed).
 fn startAdapt(gpa: std.mem.Allocator, dev: ?*engine.devstep.Dev, model: *const engine.Model) ?*engine.xadapt.Adapt {
     const x = (dev orelse return null).xc orelse return null;
     var nres: usize = 0;
@@ -808,7 +813,6 @@ fn startAdapt(gpa: std.mem.Allocator, dev: ?*engine.devstep.Dev, model: *const e
     engine.xadapt.active = a;
     hal.oom_hook = engine.xadapt.oomHook;
     @import("../engine/xpf.zig").planner = engine.xadapt.xpfGrant;
-    // borrowing is opt-in: ZINC_MIRROR_BORROW=1 only (=0 is off, placement.fromEnv)
     if (mirrorBorrow()) {
         engine.xadapt.borrow = true;
         @import("../engine/attn_dev.zig").grant = engine.xadapt.mirrorGrant;
@@ -816,6 +820,7 @@ fn startAdapt(gpa: std.mem.Allocator, dev: ?*engine.devstep.Dev, model: *const e
     return a;
 }
 
+/// The memory governor over the PLE row caches, the slots and the experts if locked or floored.
 fn governor(arena: std.mem.Allocator, io: std.Io, model: *engine.Model, sessions: *slots.Slots, has_gpu: bool, adapt: ?*engine.xadapt.Adapt) gov.Governor {
     var caches: std.ArrayList(*ple.RowCache) = .empty;
     for (model.layers) |*l| if (l.ple) |*p| if (ple.cacheOf(p)) |c| {
@@ -868,7 +873,7 @@ test {
     _ = @import("serve_prefix_test.zig");
 }
 
-test "mirror borrowing is opt-in: =0 off, =1 on, unset off" {
+test "mirror borrowing: on where serve's adapter lends, =0 off, =1 on anywhere" {
     const c_env = struct {
         extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
         extern "c" fn unsetenv(name: [*:0]const u8) c_int;
@@ -885,6 +890,11 @@ test "mirror borrowing is opt-in: =0 off, =1 on, unset off" {
     _ = c_env.setenv("ZINC_MIRROR_BORROW", "1", 1);
     try std.testing.expect(mirrorBorrow());
     _ = c_env.unsetenv("ZINC_MIRROR_BORROW");
+    try std.testing.expect(!mirrorBorrow()); // gen, chat: nothing would take the room back
+    engine.placement.want.lends = true;
+    defer engine.placement.want.lends = false;
+    try std.testing.expectEqual(!hal.metal and !hal.hip and !hal.vulkan(), mirrorBorrow());
+    _ = c_env.setenv("ZINC_MIRROR_BORROW", "0", 1);
     try std.testing.expect(!mirrorBorrow());
 }
 

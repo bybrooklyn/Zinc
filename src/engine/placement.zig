@@ -120,6 +120,7 @@ pub const Want = struct {
     kv: enum { bf16, nvfp4, int8 } = .bf16, // the KV codec the mirror is sized for (--kv)
     mirror_ctx: ?usize = null, // ZINC_MIRROR_CTX: tokens the plan reserves for the mirror (it grows past them)
     borrow: bool = false, // the cache may hold the mirror's unbuilt room (xadapt.borrow)
+    lends: bool = false, // serve, whose adapter takes that room back: borrow unless ZINC_MIRROR_BORROW=0 (CUDA; the others are not measured)
     adaptive: bool = false, // xadapt's runtime budgets: 1-7 slots a layer, 64 MB grains (never the startup plan)
     keep: ?u64 = null, // VRAM left free for other programs (keepSet): planned as if taken
     xcache_max: ?u64 = null, // most VRAM the routed experts hold, slots and resident layers (cacheMax)
@@ -134,7 +135,7 @@ pub const Want = struct {
         if (env("ZINC_EXPERTS_RAM")) |v| o.experts_ram = !std.mem.eql(u8, v, "0");
         if (env("ZINC_GPU_ATTN")) |v| o.gpu_attn = !std.mem.eql(u8, v, "0");
         if (env("ZINC_LONG_RESERVE")) |v| o.long_reserve = !std.mem.eql(u8, v, "0");
-        if (env("ZINC_MIRROR_BORROW")) |v| o.borrow = !std.mem.eql(u8, v, "0");
+        if (env("ZINC_MIRROR_BORROW")) |v| o.borrow = !std.mem.eql(u8, v, "0") else if (o.lends and lendsHere()) o.borrow = true;
         if (env("ZINC_MIRROR_CTX")) |v| o.mirror_ctx = std.fmt.parseInt(usize, v, 10) catch null;
         if (env("ZINC_KV")) |s| {
             if (std.mem.eql(u8, s, "int8")) o.kv = .int8 else if (std.mem.eql(u8, s, "nvfp4")) o.kv = .nvfp4;
@@ -142,6 +143,11 @@ pub const Want = struct {
         return o;
     }
 };
+
+fn lendsHere() bool {
+    const hal = @import("../gpu/hal.zig");
+    return !hal.metal and !hal.hip and !hal.vulkan();
+}
 
 fn env(name: [*:0]const u8) ?[]const u8 {
     return if (libc.getenv(name)) |v| std.mem.span(v) else null;

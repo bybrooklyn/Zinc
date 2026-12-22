@@ -678,8 +678,8 @@ every layer as Strata counts them, warm (skip 1024; cold skip 0 is ~1.4 points l
 - The lever is slots. At 4.4 GB free the plan reserves the attention mirror for 40K tokens
   (~0.85 GB); sized to a 4K conversation the cache goes 512 -> 1,280 MB: 30.9% -> 48.0%,
   60.6 -> 65.7 tok/s modelled. `zn gen` now sizes the mirror for prompt + reply (same trunk
-  tier: `Want.need`); serve can lend the unbuilt room to the cache (`ZINC_MIRROR_BORROW=1`,
-  opt-in, untested on the real model). KV on the CPU instead loses: CPU attention
+  tier: `Want.need`); serve on CUDA lends the unbuilt room to the cache by default since 12-22
+  (`ZINC_MIRROR_BORROW=0`: off; measured in `benchmarks.md`). KV on the CPU instead loses: CPU attention
   costs ~7 ms a token at 8K (37 vs 50 tok/s) for ~110 MB more slots.
 - Raw-copy fills (built 2026-12-08, `xexact.cuh`): a slot holds the file's tiles, so a fill
   copies an expert's four blocks into the pinned ring and uploads them. Measured (`zn bench
