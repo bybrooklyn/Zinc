@@ -13,6 +13,7 @@ pub const pins = [_]Pin{
     .{ .file = "matvec_sm80.ptx", .isa = "7.0", .cuda = "11.0", .archs = &.{ "sm_80", "sm_86", "sm_89", "sm_90", "sm_100", "sm_120" } }, // cp.async
     .{ .file = "matvec_sm120.ptx", .isa = "8.8", .cuda = "12.9", .archs = &.{"sm_120"} }, // 256-bit ld/st
     .{ .file = "matvec_sm61.ptx", .isa = "6.4", .cuda = "10.1", .archs = &.{} }, // clang +ptx64; CUDA 13 ptxas has no sm_61
+    .{ .file = "gptq.ptx", .isa = "6.5", .cuda = "10.2", .archs = &.{ "sm_75", "sm_80", "sm_86", "sm_89", "sm_90" } },
 };
 
 /// CUDA driver version (as cuDriverGetVersion: 10020) the sm_75 module needs.

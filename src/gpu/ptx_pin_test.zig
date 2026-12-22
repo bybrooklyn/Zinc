@@ -17,7 +17,7 @@ fn atMost(have: []const u8, cap: []const u8) !bool {
 }
 
 test "no committed PTX declares a .version above its pin (ptx_pin.zig)" {
-    const srcs = .{ @embedFile("matvec.ptx"), @embedFile("matvec_sm80.ptx"), @embedFile("matvec_sm120.ptx"), @embedFile("matvec_sm61.ptx") };
+    const srcs = .{ @embedFile("matvec.ptx"), @embedFile("matvec_sm80.ptx"), @embedFile("matvec_sm120.ptx"), @embedFile("matvec_sm61.ptx"), @embedFile("gptq.ptx") };
     inline for (srcs, 0..) |s, i| {
         const have = try declared(s);
         if (!try atMost(have, pin.pins[i].isa)) {

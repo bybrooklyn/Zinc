@@ -10,6 +10,7 @@ const la = @import("linalg.zig");
 const quantize = @import("quantize.zig");
 const qmat = @import("qmat.zig");
 const Format = qmat.Format;
+const Slot = @import("gptq_gpu.zig").Slot;
 
 /// H = X^T X (lower triangle) for X [n x d]; xt gets X^T [d x n].
 pub fn gram(x: []const f32, n: usize, d: usize, xt: []f32, h: []f32) void {
@@ -77,6 +78,12 @@ inline fn codeOf(v: f32, inv: f32, lm1: f32) u8 {
 /// (padding gets the middle code, as quantize does), scales [rows][groups]. e gets w - q
 /// [rows x d]; t is rows * fmt.group scratch. Returns sum_j vjj2_j (t_j - q_j)^2 = e^T H e.
 pub fn solve(fmt: Format, rows: usize, d: usize, w: []const f32, c: []const f32, vjj2: []const f32, e: []f32, t: []f32, codes: []u8, scales: []f16) f64 {
+    return solveOn(null, fmt, rows, d, w, c, vjj2, e, t, codes, scales) catch unreachable; // only the GPU fails
+}
+
+/// `solve` with the GEMMs on `gpu` when given (bit-identical), which keeps w and e
+/// resident for its outErr.
+pub fn solveOn(gpu: ?*Slot, fmt: Format, rows: usize, d: usize, w: []const f32, c: []const f32, vjj2: []const f32, e: []f32, t: []f32, codes: []u8, scales: []f16) !f64 {
     const G: usize = fmt.group;
     const pc = fmt.paddedCols(d);
     const ng = pc / G;
@@ -84,13 +91,16 @@ pub fn solve(fmt: Format, rows: usize, d: usize, w: []const f32, c: []const f32,
     var err: f64 = 0;
     var b0: usize = 0;
     var g: usize = 0;
+    if (gpu) |s| try s.solveBegin(rows, d, w, c);
     while (b0 < d) : ({
         b0 += G;
         g += 1;
     }) {
         const wd = @min(G, d - b0);
-        for (0..rows) |r| @memcpy(t[r * G ..][0..wd], w[r * d + b0 ..][0..wd]);
-        if (b0 > 0) la.gemm(rows, wd, b0, 1, e.ptr, d, c.ptr + b0, d, t.ptr, G);
+        if (gpu) |s| try s.solveT(rows, d, b0, wd, G, t) else {
+            for (0..rows) |r| @memcpy(t[r * G ..][0..wd], w[r * d + b0 ..][0..wd]);
+            if (b0 > 0) la.gemm(rows, wd, b0, 1, e.ptr, d, c.ptr + b0, d, t.ptr, G);
+        }
         for (0..rows) |r| {
             var tmp: [256]u8 = undefined;
             var sc: [1]f16 = undefined;
@@ -101,6 +111,7 @@ pub fn solve(fmt: Format, rows: usize, d: usize, w: []const f32, c: []const f32,
         // 16 rows at a time, transposed: each column's rounding and its updates are vectors
         var r0: usize = 0;
         while (r0 < rows) : (r0 += RB) err += columns(fmt, RB0(rows - r0), d, b0, wd, w[r0 * d ..], c, vjj2, e[r0 * d ..], t[r0 * G ..], codes[r0 * pc ..], scales[r0 * ng + g ..], ng);
+        if (gpu) |s| try s.solveErr(rows, d, b0, wd, e, t);
     }
     return err;
 }

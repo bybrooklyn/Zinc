@@ -526,6 +526,7 @@ test "StreamH flushes exactly 256 rows regardless of hook chunk sizes" {
     const c = &model.cfg;
     var sh = try gl.StreamH.init(a, &model, 0);
     defer sh.deinit();
+    sh.hold_max = 0; // flush as soon as a block is full
     // feed expert 0 in unaligned bites (1, then 300, then 200): 501 rows total
     const total: usize = 501;
     const xs_all = try a.alloc(f32, total * c.hidden_size);
@@ -553,6 +554,7 @@ test "StreamH flushes exactly 256 rows regardless of hook chunk sizes" {
     // iall: tokens fed in unaligned bites through the hook
     var sh2 = try gl.StreamH.init(a, &model, 0);
     defer sh2.deinit();
+    sh2.hold_max = 0; // flush as soon as a block is full
     const hh = sh2.hook();
     fed = 0;
     for ([_]usize{ 37, 333, 131 }) |bite| {
