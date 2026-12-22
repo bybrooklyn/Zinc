@@ -314,9 +314,16 @@ fn storage(io: std.Io, a: std.mem.Allocator, r: *Report, data: []const u8, raw: 
     const pkg_need: u64 = 42 * GiB;
     const need: u64 = if (pkg_here or !none) 0 else if (official.len > 0) pkg_need else if (mac) 30 * GiB else 125 * GiB;
     try r.line(if (st.free < need) .block else .ok, "disk", "{s}: {s}, {d:.0} GiB free{s}", .{ data, fs, gib(st.free), if (st.free < need) (if (pkg_here) "" else if (official.len > 0) " (a ZIR package needs ~42 GiB; lite (~29 GiB) only with --variant lite)" else if (mac) " (a ZIR package needs ~25-30 GiB)" else " (the checkpoint and experts need ~120 GiB; or `zn pull` for a ZIR package, lite only with --variant lite)") else "" });
-    if (st.magic != fsinfo.btrfs_magic) return;
     const mi = readAll(io, a, "/proc/self/mountinfo", 1 << 20) orelse return;
     const m = chk.mountFor(mi, at) orelse return;
+    if (fsinfo.nvmeLink(io, a, m.source)) |l| {
+        if (chk.linkSlow(l.now, l.drive, l.slot)) {
+            try r.line(.warn, "SSD link", "PCIe {s} x{s}, about {d:.1} GB/s; the drive and its slot support {d:.0}: the experts load slowly, and until they are in RAM replies wait for them", .{ std.mem.trimEnd(u8, l.speed, " PCIe"), l.width, l.now, @min(l.drive, l.slot) });
+            try r.fix("shut the PC down fully and start it again; if it stays, update the BIOS and set that M.2 slot to Gen4 there, or reseat the drive", .{});
+            try r.fix("check:  cat {s}/current_link_speed", .{l.dir});
+        } else try r.line(.ok, "SSD link", "PCIe {s} x{s}, about {d:.1} GB/s", .{ std.mem.trimEnd(u8, l.speed, " PCIe"), l.width, l.now });
+    }
+    if (st.magic != fsinfo.btrfs_magic) return;
     const c = chk.compression(m) orelse return;
     // an existing raw/ does not inherit +m from models/: both need it
     var checked = false; // a dir not made yet has no +m to read: it will be compressed

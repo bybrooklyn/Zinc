@@ -56,7 +56,7 @@ pub fn missingFeatures(buf: []u8, set: std.Target.Cpu.Feature.Set, cpuinfo: []co
     return std.mem.trimEnd(u8, w.buffered(), " ");
 }
 
-pub const Mount = struct { point: []const u8, opts: []const u8, fstype: []const u8, super: []const u8 };
+pub const Mount = struct { point: []const u8, opts: []const u8, fstype: []const u8, super: []const u8, source: []const u8 = "" };
 
 /// The mount holding `path` in /proc/self/mountinfo (longest mount point; the last of equals).
 /// Mount points with escaped characters (\040) do not match.
@@ -71,10 +71,10 @@ pub fn mountFor(mountinfo: []const u8, path: []const u8) ?Mount {
         const opts = a.next() orelse continue;
         var b = std.mem.tokenizeScalar(u8, line[sep + 3 ..], ' ');
         const fstype = b.next() orelse continue;
-        _ = b.next() orelse continue;
+        const source = b.next() orelse continue;
         const super = b.next() orelse "";
         if (!under(path, point)) continue;
-        if (best == null or point.len >= best.?.point.len) best = .{ .point = point, .opts = opts, .fstype = fstype, .super = super };
+        if (best == null or point.len >= best.?.point.len) best = .{ .point = point, .opts = opts, .fstype = fstype, .super = super, .source = source };
     }
     return best;
 }
@@ -100,6 +100,32 @@ pub fn compression(m: Mount) ?Compress {
         }
     }
     return null;
+}
+
+/// One end of a PCIe link as sysfs gives it ("2.5 GT/s PCIe", "4"): about how many GB/s it carries.
+pub fn linkGBs(speed: []const u8, width: []const u8) ?f64 {
+    var it = std.mem.tokenizeScalar(u8, speed, ' ');
+    const gt = std.fmt.parseFloat(f64, it.next() orelse return null) catch return null;
+    const w = std.fmt.parseInt(u8, std.mem.trim(u8, width, " \n"), 10) catch return null;
+    if (gt <= 0 or w == 0 or w > 32) return null;
+    return gt * @as(f64, if (gt < 8) 0.8 else 128.0 / 130.0) / 8 * @as(f64, @floatFromInt(w)); // 8b/10b, then 128b/130b
+}
+
+/// A drive's link worth a warning: under 3 GB/s, and under half of what drive and slot both support.
+pub fn linkSlow(now: f64, drive: f64, slot: f64) bool {
+    return now < 3 and now < 0.5 * @min(drive, slot);
+}
+
+test "PCIe link: GB/s by speed and width; slow only when drive and slot could do more" {
+    const eq = std.testing.expectApproxEqAbs;
+    try eq(1.0, linkGBs("2.5 GT/s PCIe\n", "4\n").?, 0.01);
+    try eq(3.94, linkGBs("8.0 GT/s PCIe", "4").?, 0.01);
+    try eq(15.75, linkGBs("32.0 GT/s PCIe", "4").?, 0.01);
+    try std.testing.expectEqual(null, linkGBs("Unknown", "4"));
+    try std.testing.expectEqual(null, linkGBs("8.0 GT/s PCIe", "255"));
+    try std.testing.expect(linkSlow(1.0, 15.75, 15.75)); // a Gen5 drive that came up at Gen1
+    try std.testing.expect(!linkSlow(1.97, 7.88, 1.97)); // the slot has one lane
+    try std.testing.expect(!linkSlow(7.88, 15.75, 15.75)); // Gen4 on purpose
 }
 
 /// CUDA's driver version number (12080) as "12.8".

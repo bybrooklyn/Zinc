@@ -23,6 +23,47 @@ pub fn readAll(io: std.Io, a: std.mem.Allocator, path: []const u8, limit: usize)
     return list.items;
 }
 
+pub const Link = struct { dir: []const u8, now: f64, drive: f64, slot: f64, speed: []const u8, width: []const u8 };
+
+/// The PCIe link of the NVMe drive behind a mount's source (/dev/nvme0n1p2, or a dm device
+/// on one), from sysfs; null for other drives and where sysfs does not say.
+pub fn nvmeLink(io: std.Io, a: std.mem.Allocator, source: []const u8) ?Link {
+    if (!os.linux or !std.mem.startsWith(u8, source, "/dev/")) return null;
+    const cwd = std.Io.Dir.cwd();
+    var name = std.fs.path.basename(cwd.realPathFileAlloc(io, source, a) catch return null); // /dev/mapper/x -> dm-0
+    for (0..4) |_| {
+        if (!std.mem.startsWith(u8, name, "dm-")) break;
+        var d = cwd.openDir(io, std.fmt.allocPrint(a, "/sys/class/block/{s}/slaves", .{name}) catch return null, .{ .iterate = true }) catch return null;
+        defer d.close(io);
+        var it = d.iterate();
+        name = a.dupe(u8, ((it.next(io) catch return null) orelse return null).name) catch return null;
+    }
+    if (!std.mem.startsWith(u8, name, "nvme")) return null;
+    var p: []const u8 = cwd.realPathFileAlloc(io, std.fmt.allocPrint(a, "/sys/class/block/{s}", .{name}) catch return null, a) catch return null;
+    const get = struct {
+        fn f(i: std.Io, al: std.mem.Allocator, dir: []const u8, what: []const u8) ?[]const u8 {
+            const s = readAll(i, al, std.fmt.allocPrint(al, "{s}/{s}", .{ dir, what }) catch return null, 64) orelse return null;
+            return if (s.len == 0) null else std.mem.trim(u8, s, " \n");
+        }
+    }.f;
+    while (p.len > "/sys/devices".len) : (p = std.fs.path.dirname(p) orelse return null) {
+        const speed = get(io, a, p, "current_link_speed") orelse continue; // the drive's own PCI function
+        const width = get(io, a, p, "current_link_width") orelse return null;
+        const up = std.fs.path.dirname(p) orelse return null;
+        const chk = @import("doctor_check.zig");
+        const drive = chk.linkGBs(get(io, a, p, "max_link_speed") orelse return null, get(io, a, p, "max_link_width") orelse return null) orelse return null;
+        return .{
+            .dir = p,
+            .now = chk.linkGBs(speed, width) orelse return null,
+            .drive = drive,
+            .slot = chk.linkGBs(get(io, a, up, "max_link_speed") orelse "", get(io, a, up, "max_link_width") orelse "") orelse drive,
+            .speed = speed,
+            .width = width,
+        };
+    }
+    return null;
+}
+
 pub const Stat = struct { magic: u64, free: u64 };
 
 fn z(buf: []u8, path: []const u8) ?[*:0]const u8 {
