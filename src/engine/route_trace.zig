@@ -2,6 +2,7 @@
 //! Header "ZRT1", u16 layers, experts, top_k, 0. A record: u16 layer (bit 15: prefill),
 //! u16 rows, then rows x top_k (u16 expert, f16 weight); a shorter row pads with 0xffff.
 //! A step starts where the layer does not grow.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 
@@ -18,8 +19,8 @@ var shape: [3]u16 = .{ 0, 0, 0 };
 fn open(layers: usize, experts: usize, k: usize) ?*libc.FILE {
     if (tried) return file;
     tried = true;
-    const path = libc.getenv("ZINC_ROUTE_TRACE") orelse return null;
-    const f = libc.fopen(path, "wb") orelse {
+    const path = debug_env.routeTrace() orelse return null;
+    const f = libc.fopen(path.ptr, "wb") orelse {
         std.debug.print("ZINC_ROUTE_TRACE: cannot open {s}\n", .{path});
         return null;
     };
@@ -33,7 +34,7 @@ fn open(layers: usize, experts: usize, k: usize) ?*libc.FILE {
 }
 
 pub fn on() bool {
-    return file != null or (!tried and libc.getenv("ZINC_ROUTE_TRACE") != null);
+    return file != null or (!tried and debug_env.routeTrace() != null);
 }
 
 /// rows of choices of layer li (row r at sel[r * stride..], n used).

@@ -18,6 +18,7 @@
 //! BF16 when the startup plan has room for them); the two codebooks and the walk stay on the
 //! host. Without a GPU the same forward runs on the CPU in f32 (the reference the GPU path is
 //! tested against).
+const debug_env = @import("debug_env");
 const std = @import("std");
 const mat = @import("mat.zig");
 const Mat = mat.Mat;
@@ -298,9 +299,9 @@ pub const DFlash = struct {
         try self.ckpt.addFile(io, try std.fs.path.join(a, &.{ dir, "model.safetensors" }));
         try self.setup(embed, lm_head, target_layers);
         self.bf16 = bf16;
-        if (std.c.getenv("ZINC_DFLASH_DUMP")) |d| {
+        if (debug_env.dflashDump()) |d| {
             self.dump = try gpa.create(Dump);
-            self.dump.?.* = .{ .io = io, .dir = std.mem.span(d) };
+            self.dump.?.* = .{ .io = io, .dir = d };
         }
         return self;
     }

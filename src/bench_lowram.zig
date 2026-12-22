@@ -1,6 +1,7 @@
 //! Synthetic benches for running in little RAM (files in $ZINC_SCRATCH, default
 //! ~/data/zinc-scratch; never /tmp, a ramdisk). `zig build bench-lowram -- MODE [GiB]`:
 //!   ple      a token's 16 PLE rows (136 B, q8g32) by direct pread on 16 threads vs mmap
+const debug_env = @import("debug_env");
 const std = @import("std");
 const dio = @import("sys/dio.zig");
 const os = @import("sys/os.zig");
@@ -14,7 +15,7 @@ pub fn main(init: std.process.Init) !void {
     _ = args.next();
     const mode = args.next() orelse "ple";
     const gib = if (args.next()) |s| try std.fmt.parseInt(u64, s, 10) else 4;
-    scratch = if (std.c.getenv("ZINC_SCRATCH")) |s| std.mem.span(s) else try std.fmt.allocPrint(a, "{s}/data/zinc-scratch", .{std.mem.span(std.c.getenv("HOME") orelse return error.HomeUnset)});
+    scratch = if (debug_env.scratch()) |v| v else try std.fmt.allocPrint(a, "{s}/data/zinc-scratch", .{std.mem.span(std.c.getenv("HOME") orelse return error.HomeUnset)});
     if (std.mem.eql(u8, mode, "ple")) return ple(a, gib);
     if (std.mem.eql(u8, mode, "experts")) return experts(a, gib);
     if (std.mem.eql(u8, mode, "resume")) return @"resume"(a, gib);

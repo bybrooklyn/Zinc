@@ -5,6 +5,7 @@
 //! the GPU unless ZINC_GPU_ATTN=0, attn_dev.zig). About 52 waits a token instead of ~330 round
 //! trips. GDN state moves to the GPU after prefill (push) and back after decode (pull), so
 //! prefill, snapshots and the disk cache are unchanged.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
@@ -258,7 +259,7 @@ pub const Dev = struct {
         d.host_xl = &.{};
         d.host_y = &.{};
         d.pinned = .{ .{}, .{}, .{} };
-        d.gdn_conv2d_on = if (libc.getenv("ZINC_GDN_CONV2D")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        d.gdn_conv2d_on = debug_env.gdnConv2d();
         errdefer d.deinit();
         const A = struct {
             fn f(dv: *Dev, n: usize) !Ptr {
@@ -327,8 +328,8 @@ pub const Dev = struct {
         // CPU it would only take a handoff slot from batch_pp's rings (handoff.zig has 6).
         for (d.pinned[0..2]) |r| gpu.hand.map(r);
         // one graph per run of launches between copies (ZINC_NO_GRAPHS=1: plain launches)
-        old_head = libc.getenv("ZINC_OLD_GDN_HEAD") != null;
-        serial_shared = libc.getenv("ZINC_SERIAL_SHARED") != null;
+        old_head = debug_env.oldGdnHead();
+        serial_shared = debug_env.serialShared();
         // on by default (ZINC_GPU_ATTN=0: the CPU core); tests set gpu_attn themselves
         if (libc.getenv("ZINC_GPU_ATTN")) |v| {
             gpu_attn = !std.mem.eql(u8, std.mem.span(v), "0");
@@ -338,10 +339,10 @@ pub const Dev = struct {
         if (attn_dev.vram_only and !gpu_attn) std.debug.print("zn: ZINC_KV_VRAM_ONLY is set but ZINC_GPU_ATTN=0 keeps attention on the CPU: every request will be refused\n", .{});
         // the PLE core on the GPU (ZINC_PLE_GPU=1)
         if (libc.getenv("ZINC_PLE_GPU")) |v| ple_gpu = !std.mem.eql(u8, std.mem.span(v), "0");
-        gpu.graphs_on = hal.Backend.graphsAvailable() and libc.getenv("ZINC_NO_GRAPHS") == null;
+        gpu.graphs_on = hal.Backend.graphsAvailable() and !debug_env.noGraphs();
         // int8 activations into the int8 matvecs (ZINC_GPU_ACT8=0: float activations)
         gpu.act8 = if (libc.getenv("ZINC_GPU_ACT8")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
-        no_fuse = libc.getenv("ZINC_NO_FUSE") != null;
+        no_fuse = debug_env.noFuse();
         // the MoE block's independent chains on side streams (CUDA's streams and graphs)
         gpu.fork_on = !hal.metal and !hal.vulkan() and !hal.hip;
         rms2048 = blk: {
@@ -358,7 +359,7 @@ pub const Dev = struct {
             gpu.spec.model = null;
         }
         if (!@import("builtin").is_test) std.debug.print("kernels: {s}\n", .{if (gpu.spec.model) |m| m.name else "generic"});
-        if (libc.getenv("ZINC_CPU_ROUTE") != null) cpu_route = true;
+        if (debug_env.cpuRoute()) cpu_route = true;
         if (libc.getenv("ZINC_XROUTE")) |v| {
             xroute.on = v[0] != '0';
             xroute.pipe = v[0] != '1';

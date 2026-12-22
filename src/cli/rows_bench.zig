@@ -2,6 +2,7 @@
 //! calls, gpu_prec's default classes) at n = 1..16 rows on random weights: ms a round of a
 //! GDN-GDN-GDN-attention period and the head, scaled to 40 layers and the full lm_head, the
 //! skinny kernels against the batched ones (ZINC_NO_SKINNY), interleaved, with graphs.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const engine = @import("../engine/model.zig");
 const Mat = @import("../engine/mat.zig").Mat;
@@ -72,7 +73,7 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     const lr = D.hc_lowrank;
     // a period: three GDN layers and an attention one (x10 for 40 layers); ZINC_BENCH_ROOMY=1:
     // hyper and GDN in bf16 (gpu_prec.roomy_exact, cards with room)
-    const roomy = std.c.getenv("ZINC_BENCH_ROOMY") != null;
+    const roomy = debug_env.benchRoomy();
     const hp: Prec = if (roomy) .bf16 else .fine;
     const gp: Prec = if (roomy) .bf16 else .q8;
     for (0..4) |li| {
@@ -117,9 +118,9 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
 
     try gpu.segEnd();
     // ZINC_BENCH_SHAPES=1: each matrix alone first (=only: nothing else)
-    if (std.c.getenv("ZINC_BENCH_SHAPES")) |v| {
+    if (debug_env.benchShapes()) |v| {
         try shapes(gpu, calls.items, &ins, y, out);
-        if (std.mem.eql(u8, std.mem.span(v), "only")) return 0;
+        if (std.mem.eql(u8, v, "only")) return 0;
     }
     gpu.graphs_on = hal.Backend.graphsAvailable(); // after the setup: copies sync
     // timed apart, each with its graphs: the period's layers (x10), the mixer, the lm_head's
@@ -151,7 +152,7 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
         for (0..2) |mode| try out.print("  {d:>8.2} {d:>6.2}  |", .{ full[mode][ni], full[mode][ni] / full[mode][0] });
         try out.writeAll("\n");
     }
-    if (std.c.getenv("ZINC_BENCH_PROF") != null) try kernels(gpa, gpu, calls.items, &ins, y, out);
+    if (debug_env.benchProf()) try kernels(gpa, gpu, calls.items, &ins, y, out);
     return 0;
 }
 

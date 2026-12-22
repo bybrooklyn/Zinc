@@ -4,6 +4,7 @@
 //! xslots.zig picks what they hold. A slot holds an expert as the file stores it (8x128 tiles
 //! and f16 scales, BP2/BP3/Q4: bpx.cacheable), so a fill is a copy; the kernels (xexact.cuh)
 //! decode the tiles and give the CPU's bits.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
@@ -47,8 +48,7 @@ pub var keep_empty = false;
 pub var route_rows_on: ?bool = null;
 
 pub fn rowsBatched() bool {
-    if (route_rows_on == null) route_rows_on = if (std.c.getenv("ZINC_ROUTE_ROWS")) |v| v[0] != '0' else true;
-    return route_rows_on.?;
+    return route_rows_on orelse debug_env.routeRows();
 }
 
 /// ZINC_XCACHE_POLICY (lfu, lru2), ZINC_XCACHE_FILLS (a token), ZINC_XCACHE_HALF (tokens),
@@ -321,7 +321,7 @@ pub const XCache = struct {
     /// done keeps the staging path; ZINC_NO_XREG=1 keeps it too.
     pub fn registerExperts(x: *XCache, bps: []const ?bpx.Layer) void {
         x.hreg_again = false;
-        if (x.hreg != null or hal.metal or hal.vulkan() or hal.hip or libc.getenv("ZINC_NO_XREG") != null) return;
+        if (x.hreg != null or hal.metal or hal.vulkan() or hal.hip or debug_env.noXreg()) return;
         var lo: usize = std.math.maxInt(usize);
         var hi: usize = 0;
         var sum: usize = 0;

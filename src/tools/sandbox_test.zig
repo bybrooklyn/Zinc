@@ -1,4 +1,5 @@
 //! The sandbox against the real bwrap (skipped when it cannot run here).
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const sb = @import("sandbox.zig");
@@ -403,7 +404,7 @@ test "sandbox: seccomp refuses namespaces, io_uring, keyrings, bpf, perf, ptrace
 }
 
 test "sandbox: the user scope caps memory across many processes" {
-    if (libc.getenv("ZINC_OOM_TESTS") == null) return error.SkipZigTest; // a real OOM kill: final gate only
+    if (!debug_env.oomTests()) return error.SkipZigTest; // a real OOM kill: final gate only
     var w: Ws = undefined;
     try w.init();
     defer w.tmp.cleanup();

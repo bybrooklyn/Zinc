@@ -7,6 +7,7 @@
 //! (xtier.current) it turns itself on in advise mode (fadvise WILLNEED of the predicted
 //! ranges: the SSD tier, docs/38). ZINC_ROUTE_PREDICT=1 prints, at exit, how well the
 //! prediction and the last token's experts matched (route_stats.zig).
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const prio = @import("../gov/prio.zig");
@@ -433,7 +434,7 @@ pub var phys_override: ?usize = null;
 /// Options from the environment, null when neither variable is set.
 pub fn envOpts() ?Opts {
     const on = flag("ZINC_PREFETCH");
-    const stats = flag("ZINC_ROUTE_PREDICT");
+    const stats = if (debug_env.routePredict()) |v| !std.mem.eql(u8, v, "0") else false;
     if (!on and !stats) return null;
     var o: Opts = .{ .stats = stats, .threads = if (on) num("ZINC_PF_THREADS") orelse 3 else 0 };
     o.min_pct = @intCast(num("ZINC_PF_MIN") orelse o.min_pct);

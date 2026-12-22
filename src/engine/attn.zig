@@ -1,3 +1,4 @@
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const Config = @import("config.zig").Config;
@@ -742,8 +743,7 @@ pub var no_group: ?bool = null;
 /// a task); ZINC_ATTN_HEADS=1 and int8 go head by head and never count. Tests read it.
 pub var grouped_rows: std.atomic.Value(u64) = .init(0);
 fn noGroup() bool {
-    if (no_group == null) no_group = libc.getenv("ZINC_ATTN_HEADS") != null;
-    return no_group.?;
+    return no_group orelse debug_env.attnHeads();
 }
 
 /// The codecs whose rows attendGroup decodes once for a chunk of heads. Not int8: its dot

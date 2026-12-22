@@ -1711,7 +1711,7 @@ extern "C" __global__ void __launch_bounds__(256) k_xpf_dn_res_tc80(const unsign
     xpTile80<4, true>(w, sc, work, xq, xs, nullptr, 1, out, rows, cols, (size_t)slot_stride);
 }
 
-// ZINC_XPF_Q46 (xpf.zig): gate_up as Q4 (gu4) or Q6 (gu6), down as Q6 (dn6); down Q4 is k_xpf_dn_tc80
+// gate_up as Q4 (gu4) or Q6 (gu6), down as Q6 (dn6); down Q4 is k_xpf_dn_tc80
 extern "C" __global__ void __launch_bounds__(256) k_xpf_gu4_tc80(const unsigned char *w, const unsigned short *sc, const uint4 *work,
                                                                  const signed char *xq, const float *xs, const unsigned *order,
                                                                  unsigned k, float *out, unsigned rows, unsigned cols) {

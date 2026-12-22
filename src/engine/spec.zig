@@ -1,3 +1,4 @@
+const debug_env = @import("debug_env");
 pub const Drafter = struct {
     ctx: *anyopaque,
     /// History includes the pending last sample. Return the number of tokens
@@ -63,7 +64,7 @@ pub fn adaptDefault() bool {
 
 /// Two-branch rounds at this temperature (ZINC_TREE_GREEDY=1: only greedy ones, as before).
 pub fn treeAt(temperature: f32) bool {
-    return temperature <= 0 or libc.getenv("ZINC_TREE_GREEDY") == null;
+    return temperature <= 0 or !debug_env.treeGreedy();
 }
 
 /// Online draft depth (Options.adapt): each draft position's acceptance (given the ones

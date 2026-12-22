@@ -1,5 +1,5 @@
+const debug_env = @import("debug_env");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const model_zig = @import("model.zig");
 const spec = @import("spec.zig");
 const sampler = @import("../tok/sampler.zig");
@@ -844,7 +844,7 @@ pub const Session = struct {
         }).?;
         if (self.generation_usage) |usage| usage.prompt_ns = self.generationNow() - prompt_start;
         self.limit.touch(); // a long prefill is progress: the idle cap counts from its end
-        if (std.c.getenv("ZINC_LOGITS_OUT")) |p| dumpLogits(p, logits);
+        if (debug_env.logitsOut()) |p| dumpLogits(p.ptr, logits);
         const snap_start = ttft.now();
         try self.endPrompt(prompt, start);
         if (drafter) |d| if (d.mark) |m| m(d.ctx);
@@ -856,7 +856,7 @@ pub const Session = struct {
         // Traced generations therefore record host (not device-trunk) routing:
         // the device step never calls the host MoE hooks the trace listens to.
         // The file's flag_host marks this; do not read a trace as device data.
-        const host_verify = self.st.trace != null or self.st.calib != null or ptrace or libc.getenv("ZINC_HOST_VERIFY") != null;
+        const host_verify = self.st.trace != null or self.st.calib != null or ptrace or debug_env.hostVerify();
         const dev = if (options == null or !host_verify) saved_dev else null;
         self.st.dev = dev;
         const push_start = ttft.now();
@@ -1291,7 +1291,7 @@ pub const Session = struct {
     /// (nothing else reads them then); ZINC_ROUND_ROWS=1 keeps the rows (A/B).
     fn greedyRounds(self: *const Session, params: sampler.SampleParams) bool {
         // no penalty active: argmax fast paths ignore penalties and skip counts
-        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and libc.getenv("ZINC_ROUND_ROWS") == null;
+        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and !debug_env.roundRows();
     }
 
     /// Plain greedy decode here can likewise bring back only the argmax: at
@@ -1300,7 +1300,7 @@ pub const Session = struct {
     /// by nobody once the conditions below hold. ZINC_HOST_ARGMAX=1, and a logit
     /// dump, keep the full row. Read once per generation, as ZINC_HOST_VERIFY is.
     fn greedyStep(self: *const Session, params: sampler.SampleParams) bool {
-        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and std.c.getenv("ZINC_HOST_ARGMAX") == null and std.c.getenv("ZINC_LOGITS_OUT") == null;
+        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and !debug_env.hostArgmax() and debug_env.logitsOut() == null;
     }
 
     /// walk, where ids (if set) are the rows' argmaxes (what greedy sampling picks).

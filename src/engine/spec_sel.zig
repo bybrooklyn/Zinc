@@ -4,6 +4,7 @@
 //! ZINC_SPEC_EVICT=0: off (every draft verified, as before);
 //! ZINC_SPEC_ROUTE_KEY=pair: guess by (previous, token); ZINC_SPEC_ROUTE_STATS=1: print the
 //! guesses' recall at exit.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const sr = @import("spec_route.zig");
 const pick = @import("spec_pick.zig");
@@ -49,7 +50,7 @@ pub const Sel = struct {
         const L = m.layers.len;
         if (!on() or c.num_experts > 256 or L > pick.max_layers or c.top_k == 0) return null;
         const s = gpa.create(Sel) catch return null;
-        s.* = .{ .gpa = gpa, .log = undefined, .table = undefined, .pair = env("ZINC_SPEC_ROUTE_KEY", "pair"), .stats = env("ZINC_SPEC_ROUTE_STATS", "1") };
+        s.* = .{ .gpa = gpa, .log = undefined, .table = undefined, .pair = env("ZINC_SPEC_ROUTE_KEY", "pair"), .stats = debug_env.specRouteStats() };
         s.log = sr.Log.init(gpa, L, c.num_experts, c.top_k, max_rows) catch return fail(s);
         s.table = sr.Table.init(gpa, L, c.top_k, 14) catch {
             s.log.deinit(gpa);

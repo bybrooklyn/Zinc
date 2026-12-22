@@ -1,4 +1,5 @@
 //! The line after a reply: the most detailed form that fits the width.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const Stats = @import("turn.zig").Stats;
 const text = @import("text.zig");
@@ -64,7 +65,7 @@ test "the stats line drops detail to fit" {
 
 // ZINC_UI_DEMO=1: the stats line after replies (stderr, between markers).
 test "demo: chat stats lines" {
-    if (std.c.getenv("ZINC_UI_DEMO") == null) return;
+    if (debug_env.uiDemo() == null) return;
     const rows = [_]Stats{
         .{ .tokens = 142, .prompt = 38, .prefill_ns = 590_000_000, .ttft_ns = 640_000_000, .decode_ns = 4_700_000_000, .context = 180, .limit = 1 << 20 },
         .{ .tokens = 311, .prompt = 18500, .reused = 17900, .prefill_ns = 9_100_000_000, .ttft_ns = 9_300_000_000, .decode_ns = 11_200_000_000, .context = 18811, .limit = 1 << 20, .drafted = 400, .accepted = 312 },

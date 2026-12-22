@@ -8,8 +8,8 @@
 //! Short of VRAM for every layer's K/V (long contexts), fewer slots hold them: a layer whose
 //! slot holds another's sends its rows up again (~2 KB a context token), still far cheaper
 //! than the CPU's attention.
+const debug_env = @import("debug_env");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
 const Gpu = @import("gpu.zig").Gpu;
@@ -102,7 +102,7 @@ pub const PfAttn = struct {
     /// init that leaves `leave` bytes free beside its reserve (the expert ring's least), with
     /// as many K/V slots as fit (one at least).
     pub fn initLeaving(gpa: std.mem.Allocator, gpu: *Gpu, c: *const Config, cap: usize, n: usize, leave: u64) !?*PfAttn {
-        if (libc.getenv("ZINC_PF_ATTN")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return null;
+        if (!debug_env.pfAttn()) return null;
         const rep = c.num_heads / @max(1, c.num_kv_heads);
         if (c.head_dim % 32 != 0 or c.head_dim > 256 or rep * 32 > 256 or c.num_heads % c.num_kv_heads != 0) return null;
         var n_attn: usize = 0;
@@ -192,7 +192,7 @@ pub const PfAttn = struct {
 
     /// Rows a gathered K/V would hold now, of a context of `rows` (0: off).
     fn gatherRows(gpu: *Gpu, c: *const Config, rows: usize, n: usize) usize {
-        if (std.c.getenv("ZINC_PF_GATHER")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return 0;
+        if (!(debug_env.pfGather() orelse true)) return 0;
         const kvd = c.num_kv_heads * c.head_dim;
         const fixed = bytes(c, 0, 0, n);
         // not reserved: the adaptive planner frees cache VRAM for it first
@@ -574,7 +574,7 @@ pub const PfAttn = struct {
 
     /// Whether GPU K/V + indexer prep is enabled (ZINC_PF_GPUPREP=0 disables for A/B).
     pub fn gpuPrepOn() bool {
-        return if (libc.getenv("ZINC_PF_GPUPREP")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        return debug_env.pfGpuprep();
     }
 
     pub fn canGpuPrep(x: *const PfAttn) bool {
@@ -821,16 +821,14 @@ pub const PfAttn = struct {
         try x.gpu.launch(x.f, .{ @intCast(n), x.nkv, 1 }, .{ 32 * (x.nh / x.nkv), 1, 1 }, 0, &p);
     }
 
-    var tc2s_cached: ?bool = null;
     fn tc2sOn() bool {
-        if (tc2s_cached == null) tc2s_cached = if (libc.getenv("ZINC_PF_TC2S")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
-        return tc2s_cached.?;
+        return debug_env.pfTc2s();
     }
 
     /// Whether attend may take the tensor cores (ZINC_PF_TC=0 or ZINC_NO_TC=1: F32 dots).
     fn tcOn() bool {
         if (@import("gpu.zig").tc_off) return false;
-        return if (libc.getenv("ZINC_PF_TC")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        return debug_env.pfTc();
     }
 };
 

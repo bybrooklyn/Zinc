@@ -1,8 +1,8 @@
 //! ZINC_TTFT_PROF=1: where the time to the first token goes, printed to stderr once it is
 //! out. Phases are host wall time; GPU work shows up where the host waits for it ("GPU
 //! waits"). Prefill's inner parts come from State.prof and Gpu.busy_ns deltas.
+const debug_env = @import("debug_env");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 pub const now = @import("gpu.zig").Gpu.now;
 
 pub const Phase = enum { parse, tokenize, lookup, setup, chunks, finish, head, snapshot, push };
@@ -17,7 +17,7 @@ var info: struct { new: usize = 0, reused: usize = 0, chunks: usize = 0, path: [
 
 pub fn on() bool {
     if (enabled) |e| return e;
-    return libc.getenv("ZINC_TTFT_PROF") != null;
+    return debug_env.ttftProf();
 }
 
 /// A request starts (its bytes are in): the clock starts, the phases are cleared.

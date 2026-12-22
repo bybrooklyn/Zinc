@@ -1,3 +1,4 @@
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const shutdown = @import("../sys/shutdown.zig");
@@ -809,7 +810,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     if (skip > 0 or prefill_n > 0) st.trunk = dev; // the skipped context and the prompt prefill on the GPU, as a session's
     if (o.route_bias) |e| engine.moe_mod.route_bias_override = e;
     defer engine.moe_mod.route_bias_override = null;
-    if (libc.getenv("ZINC_ROUTE_HIST") != null) {
+    if (debug_env.routeHist()) {
         const h = try arena.alloc(u32, model.cfg.numLayers() * model.cfg.num_experts);
         @memset(h, 0);
         st.route_hist = h;

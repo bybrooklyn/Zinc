@@ -1,6 +1,7 @@
 //! ZINC_QCH_SWEEP=1: docs/43's tables on the widened tiny model. Variant A (x' = x + B act(A
 //! n(x)) before lm_head, KL-trained or closed-form MSE), B (stream adapters after every k-th
 //! layer, layer-wise closed form) and the runtime's cost at the real shape. Lines start "QCH|".
+const debug_env = @import("debug_env");
 const std = @import("std");
 const testing = std.testing;
 const engine = @import("../engine/model.zig");
@@ -77,7 +78,7 @@ fn gnorm(H: usize, s: []const f32, out: []f32) void {
 }
 
 test "qch sweep (ZINC_QCH_SWEEP=1)" {
-    if (std.c.getenv("ZINC_QCH_SWEEP") == null) return error.SkipZigTest;
+    if (!debug_env.qchSweep()) return error.SkipZigTest;
     const gpa = testing.allocator;
     for ([_]bool{ false, true }) |gptq| {
         var bed: t.Bed = undefined;
