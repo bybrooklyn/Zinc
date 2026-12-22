@@ -10,7 +10,15 @@ const ple = @import("ple.zig");
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;
 
-const n_threads = 32; // blocking direct reads: threads are the queue depth
+// Blocking reads: threads are the queue depth. While the SSD trims (btrfs discard=async),
+// a read takes 8-20 ms: 6,000 rows took 453 ms at depth 32, 130 at 256 (docs/benchmarks.md).
+const max_threads = 256;
+const min_threads = 32; // also the depth through the mapping: a fault may decompress on the CPU
+
+fn depth(n_tok: usize, direct: bool) usize {
+    return if (direct) std.math.clamp(n_tok / 4, min_threads, max_threads) else min_threads;
+}
+
 const min_tokens = 64; // fewer (decode batches, spec rounds): not worth the threads
 
 pub const Warm = struct {
@@ -27,7 +35,7 @@ pub const Warm = struct {
     next: std.atomic.Value(u64) = .init(0),
     limit: std.atomic.Value(u32),
     stopping: std.atomic.Value(bool) = .init(false),
-    threads: [n_threads]std.Thread = undefined,
+    threads: [max_threads]std.Thread = undefined,
     n: usize = 0,
 
     /// Start reading `tokens`' rows (prefill's, `per` a chunk); false if not worth it.
@@ -52,7 +60,10 @@ pub const Warm = struct {
             w.n_ple += 1;
         };
         w.total_items = @as(u64, 1 + w.n_ple) * all.len;
-        for (&w.threads) |*t| {
+        const direct = for (m.layers) |*l| {
+            if (l.ple) |*p| if (p.direct != null) break true;
+        } else false;
+        for (w.threads[0..depth(tokens.len, direct)]) |*t| {
             t.* = std.Thread.spawn(.{}, worker, .{w}) catch break;
             w.n += 1;
         }
@@ -125,3 +136,10 @@ pub const Warm = struct {
         }
     }
 };
+
+test "read depth: by the prompt with direct reads, else the least" {
+    try std.testing.expectEqual(32, depth(64, true));
+    try std.testing.expectEqual(250, depth(1000, true));
+    try std.testing.expectEqual(256, depth(8192, true));
+    try std.testing.expectEqual(32, depth(8192, false));
+}
