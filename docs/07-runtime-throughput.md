@@ -190,3 +190,15 @@ Explicitly not on the list: cross-layer prefetch (7% accuracy, +56% traffic — 
 ## What we do not claim
 
 ~~No kernel exists.~~ Kernels exist and decode is measured (above). The hit rate is borrowed from a different model on a different machine. The bandwidths are spec sheets. Preflight and the replay harness exist to replace all three with measurements before any of these numbers is a promise.
+
+## How the targets are meant to be reached
+
+Moved from the README, 2026-12-21.
+
+A token is the GPU reading the trunk, the CPU reading 8 experts a layer from RAM, and the handoffs between them. Every part has someone working on it, and the gains multiply.
+
+- **Decode.** A 4-bit trunk halves the GPU's read and frees VRAM. The freed VRAM holds more experts (replays of real routing hit 69% with a 3.1 GB cache), so most expert reads move from RAM to the GPU. Tighter experts and one GPU graph a token do the rest. The limit is reading even a 4-bit trunk once a token.
+- **MTP.** Drafts get 3.33 tokens accepted a round on code at depth 4 and 1.69-2.58 on chat replies, and one trunk read checks all of them. A draft costs 0.65 ms. Checking a round of drafts still costs about twice a plain token, and with 56% of drafts accepted it was slower than plain decoding.
+- **Prefill.** 512-token chunks, attention on the GPU, int8 tensor cores. The limit is the tensor cores. Prefill is also the wait for the first token: an 8K prompt at 3,500 tok/s is about 2.3 s.
+- **Quality.** GPTQ with rotation at ~3.5 bits a weight; a calibration corpus balanced across prose, code and math is next. Details and history: [docs/22](docs/22-roadmap-status.md).
+- **`--lite`** runs in 8 GB of RAM: the busiest experts stay there and the rest are read from the SSD. Zinc turns it on by itself on a PC with under 20 GB.

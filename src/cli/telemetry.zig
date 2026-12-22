@@ -1623,7 +1623,7 @@ test "telemetry: a report has exactly the documented keys" {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const v = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), body, .{});
-    // README "Telemetry" lists these; a new field must be added there and here
+    // docs/telemetry.md lists these; a new field must be added there and here
     const want = [_][]const u8{ "schema", "kind", "command", "error", "message", "zn_version", "zn_commit", "os", "arch", "cpu", "gpu", "ram_bytes", "install_id", "at_ns", "stack", "log" };
     try testing.expectEqual(want.len, v.object.count());
     for (want) |k| try testing.expect(v.object.get(k) != null);

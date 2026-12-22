@@ -34,7 +34,7 @@ A second machine (Ryzen 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB) has no runs rec
 | Web UI, real use | 25-48 (46 avg) | measured | README |
 | Short-context decode, chat / code / prose, median of 3, night of 2026-12-08/09 | 84-88 / 82-85 / 91-97 | measured, no run record kept | `docs/07` line 5 (the README quoted this until 2026-12-21) |
 | Agentic coding runs, median, same night | 62-64 | measured, no run record kept | `docs/07` line 5 |
-| v1.1.1, 15-token prompt, 128 tokens, median of 3, two rounds, 2026-12-16 (Discord closed, 5.8 GB VRAM free) | 83.6 / 83.3 | measured, run record not in the repo | `zn bench model` (the README's 84) |
+| v1.1.1, 15-token prompt, 128 tokens, median of 3, two rounds, 2026-12-16 (Discord closed, 5.8 GB VRAM free) | 83.6 / 83.3 | measured, run record not in the repo | `zn bench model` (the README's decode number) |
 | v1.1.1, after an 8,192-token prompt, same runs | 81.3 / 79.0 | measured, run record not in the repo | same (the README's 80) |
 | v1.0.0, same night and settings, short / after 8K | 80.3, 78.6 / 71.9, 71.4 | measured, run record not in the repo | same |
 | b63af430 with Discord and a browser open (~4.4 GB VRAM free), 2026-12-13, short, two runs | 55.2 / 66.1 | measured, run record not in the repo | `zn bench model` (the README's 55 to 66) |
@@ -122,3 +122,14 @@ Reproduce: `just eval` (full, ~1 h; `just eval --quick` ~5-10 min) against a run
 1. Quiet box (`zn bench model` marks a loaded one INVALID; do not edit that out).
 2. Run the command in the section; keep the history line.
 3. Fill the cell with the value, the commit (`git rev-parse --short HEAD`), the date, the machine fields above, and change State to measured.
+
+## Running them
+
+- `zn bench model` (`just perf`) measures speed and quality on your machine (history, KL, load/RAM/VRAM validity). It is for comparing builds. The README's speeds come from it, and its quality numbers from `zn gate`.
+- To share numbers other people can compare, run:
+
+```sh
+zn bench --share
+```
+
+It runs a short, fixed, deterministic suite on the installed model (built-in frozen prompts, greedy decoding, temperature 0, no thinking): prefill at 512 and 4,096 tokens, 256-token single-stream decode with `--spec 0` and with the default speculation, and first-token latency — median of 3 runs each — and prints ONE Markdown table (GPU/VRAM/driver, CPU/cores/ISA level, RAM, OS, zn version, model and expert format, expert-cache placement) to stdout; progress goes to stderr. It finishes in a few minutes on an 8 GB card (`--model`, `--experts`, `--gpu`, `--threads`, `--spec`, `--mtp` and `--dry` are accepted). Paste the table into an issue or PR.
