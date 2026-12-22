@@ -217,33 +217,25 @@ pub fn mixed(d: *Dev, x: *xcache.XCache, rx: *Scratch, c: *const Config, st: *St
     const T = rx.host[0 .. n * (1 + mh)];
     const O = rx.host[rx.cap * (1 + mh) ..][0 .. n * (1 + mh)];
     const W: []f32 = @ptrCast(rx.host[2 * rx.cap * (1 + mh) ..][0 .. n * mh]);
-    @memset(T, 0);
-    @memset(O, 0);
-    var misses: [16]u64 = @splat(0); // distinct, one bit an expert
     const slots = rx.host[rx.cap * (2 + 3 * mh) ..][0 .. n * k]; // the CPU's, in order
-    var nm: u32 = 0;
-    var hits: u64 = 0;
-    for (0..n) |r| for (0..k) |j| {
-        const w = mb.wts[r * k + j];
-        if (w == 0) continue; // deferred
-        const e = mb.sel[r * k + j];
-        const t = &T[r * (1 + mh)];
-        const o = &O[r * (1 + mh)];
-        W[r * mh + o.*] = w;
-        if (if (resident) e else if (count) x.lookupW(li, e, w) else x.peek(li, e)) |s| {
-            T[r * (1 + mh) + 1 + t.*] = s;
-            O[r * (1 + mh) + 1 + o.*] = t.*;
-            t.* += 1;
-            hits += 1;
-            mb.wts[r * k + j] = 0; // not on the CPU
-        } else {
-            O[r * (1 + mh) + 1 + o.*] = xcache.XCache.miss_bit | nm;
-            slots[nm] = @intCast(r * k + j);
-            nm += 1;
-            misses[e / 64] |= @as(u64, 1) << @intCast(e % 64);
+    const Look = struct {
+        x: *xcache.XCache,
+        li: usize,
+        resident: bool,
+        count: bool,
+        pub fn get(s: @This(), e: u32, w: f32) ?u32 {
+            if (s.resident) return e;
+            return if (s.count) s.x.lookupW(s.li, e, w) else s.x.peek(s.li, e);
         }
-        o.* += 1;
     };
+    const tb = tables(n, k, mb.sel[0 .. n * k], mb.wts[0 .. n * k], Look{ .x = x, .li = li, .resident = resident, .count = count }, T, O, W, slots);
+    const nm = tb.nm;
+    const hits = tb.hits;
+    var misses: [16]u64 = @splat(0); // distinct, one bit an expert
+    for (slots[0..nm]) |p| {
+        const e = mb.sel[p];
+        misses[e / 64] |= @as(u64, 1) << @intCast(e % 64);
+    }
     try d.gpu.put(rx.tw, @ptrCast(rx.host[0 .. 2 * rx.cap * (1 + mh) + n * mh]));
     const pool = if (resident) x.res[li] else x.pool;
     var batched = false;
@@ -290,6 +282,39 @@ pub fn mixed(d: *Dev, x: *xcache.XCache, rx: *Scratch, c: *const Config, st: *St
         while (b != 0) : (b &= b - 1) try x.missed(li, i * 64 + @ctz(b), bp);
     };
     return hits;
+}
+
+/// mixed's tables for n rows from the routed pairs (sel, wts: n k; weight 0 is deferred and
+/// skipped). Each row's routed count goes to O first, then per routed pair: a hit's index
+/// (O) and its slot (T, after the row's hit count); a miss's CPU index (miss_bit | index) and
+/// its pair in slots. W gets each routed weight; a hit's weight goes to 0 (it runs on the
+/// GPU). T and O are zeroed first. look.get(e, w) is the slot of a hit, null for a miss.
+pub fn tables(n: usize, k: usize, sel: []const u32, wts: []f32, look: anytype, T: []u32, O: []u32, W: []f32, slots: []u32) struct { hits: u64, nm: u32 } {
+    @memset(T, 0);
+    @memset(O, 0);
+    var nm: u32 = 0;
+    var hits: u64 = 0;
+    for (0..n) |r| for (0..k) |j| {
+        const w = wts[r * k + j];
+        if (w == 0) continue; // deferred
+        const e = sel[r * k + j];
+        const t = &T[r * (1 + mh)];
+        const o = &O[r * (1 + mh)];
+        W[r * mh + o.*] = w;
+        if (look.get(e, w)) |s| {
+            T[r * (1 + mh) + 1 + t.*] = s;
+            O[r * (1 + mh) + 1 + o.*] = t.*;
+            t.* += 1;
+            hits += 1;
+            wts[r * k + j] = 0; // not on the CPU
+        } else {
+            O[r * (1 + mh) + 1 + o.*] = xcache.XCache.miss_bit | nm;
+            slots[nm] = @intCast(r * k + j);
+            nm += 1;
+        }
+        o.* += 1;
+    };
+    return .{ .hits = hits, .nm = nm };
 }
 
 /// Experts the CPU read (ch.mb grouped by batchChosen).
