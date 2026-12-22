@@ -80,7 +80,7 @@ test "gemv of every format equals a scalar dot of its codes; gemm equals gemv ex
                 .bp3 => @import("../quant/bp3.zig").quarry_gemv_bp3_oracle(&m.asBp3(), ap[t], sp[t], cp[t], &orc),
                 .q4 => @import("../quant/q4.zig").zinc_gemv_q4_oracle(&m.asQ4(), ap[t], sp[t], cp[t], &orc),
                 .q8 => xmat.zinc_gemv_q8_oracle(&m.asQ8(), ap[t], sp[t], cp[t], &orc),
-                .q6, .q8s, .tcq3 => @panic("not in Kind.all: its own test below"),
+                .q6, .q8s, .tcq3, .tcq4 => @panic("not in Kind.all: its own test below"),
             }
             for (orc, want[t]) |o, g| try testing.expectApproxEqAbs(o, g, 1e-4 * (1 + @abs(o)));
             for (0..rows) |r| {

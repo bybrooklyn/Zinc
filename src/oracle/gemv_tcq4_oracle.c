@@ -20,3 +20,5 @@ void zinc_gemv_tcq4_oracle(const ZincTcq4Matrix *m, const int8_t *aq, const int3
         out_y[r] = acc[0] + acc[1];
     }
 }
+
+void zinc_tcq4_row_codes(const uint8_t *tile, size_t rr, uint8_t *out) { zinc_tcq4_row(tile, rr, out); }

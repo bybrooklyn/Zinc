@@ -29,6 +29,7 @@ pub const Table = struct {
     bp3: Gemv(bp3.Bp3Matrix),
     q4: Gemv(q4.Q4Matrix),
     q8: Gemv(Q8Matrix),
+    tcq4: Gemv(xmat.Tcq4Matrix) = xmat.zinc_gemv_tcq4_oracle,
     tcq3: Gemv(xmat.TcqMatrix) = xmat.zinc_gemv_tcq3_oracle, // the oracle on aarch64
     // null: one gemv a token
     mm_bp2: Gemm(bp2.Bp2Matrix) = null,
@@ -36,6 +37,7 @@ pub const Table = struct {
     mm_q4: Gemm(q4.Q4Matrix) = null,
     mm_q8: Gemm(Q8Matrix) = null,
     mm_tcq3: Gemm(xmat.TcqMatrix) = null,
+    mm_tcq4: Gemm(xmat.Tcq4Matrix) = null,
     // q6/q8s split tiles: (data, scales, rows, n_groups, n_row_tiles, q8s, n, aq, sum, scale, y)
     mm_split: ?*const fn ([*]const u8, [*]const u16, usize, usize, usize, c_int, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) callconv(.c) void = null,
     act: Act = q4.zinc_quantize_act_g64,
@@ -49,6 +51,7 @@ pub const x86 = struct {
     extern "c" fn zinc_gemm_q8(*const Q8Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     extern "c" fn zinc_gemm_bp3(*const bp3.Bp3Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     extern "c" fn zinc_gemm_q4(*const q4.Q4Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
+    extern "c" fn zinc_gemm_tcq4(*const xmat.Tcq4Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     extern "c" fn zinc_gemm_tcq3(*const xmat.TcqMatrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     // Zen 5 .S (gemv_q4_zen5.S, gemm_zen5.S); the C above stays their oracle
     pub extern "c" fn zinc_gemv_q4_zen5(*const q4.Q4Matrix, [*]const i8, [*]const i32, [*]const f32, [*]f32) void;
@@ -118,11 +121,13 @@ pub const x86 = struct {
         .bp3 = bp3Best,
         .q4 = if (zen5) zinc_gemv_q4_zen5 else q4.zinc_gemv_q4_avx512,
         .q8 = zinc_gemv_q8_avx512,
+        .tcq4 = xmat.zinc_gemv_tcq4_avx512,
         .tcq3 = xmat.zinc_gemv_tcq3_avx512, // the oracle without AVX-512 VBMI
         .mm_bp2 = if (zen5) zinc_gemm_bp2_zen5 else null,
         .mm_bp3 = if (zen5) zinc_gemm_bp3_zen5 else if (gemm_ok) zinc_gemm_bp3 else null,
         .mm_q4 = if (zen5) zinc_gemm_q4_zen5 else if (gemm_ok) zinc_gemm_q4 else null,
         .mm_tcq3 = if (gemm_ok) zinc_gemm_tcq3 else null,
+        .mm_tcq4 = if (gemm_ok) zinc_gemm_tcq4 else null,
         .mm_q8 = zinc_gemm_q8,
         .mm_split = if (gemm_ok) zinc_gemm_split_avx512 else null,
     };
@@ -137,8 +142,10 @@ pub const x86 = struct {
         .mm_bp2 = zinc_gemm_bp2_zen5,
         .mm_bp3 = zinc_gemm_bp3_zen5,
         .mm_q4 = zinc_gemm_q4_zen5,
+        .tcq4 = xmat.zinc_gemv_tcq4_avx512,
         .tcq3 = xmat.zinc_gemv_tcq3_avx512,
         .mm_tcq3 = zinc_gemm_tcq3,
+        .mm_tcq4 = zinc_gemm_tcq4,
         .mm_q8 = zinc_gemm_q8,
         .mm_split = zinc_gemm_split_avx512,
     };

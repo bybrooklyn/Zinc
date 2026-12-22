@@ -63,12 +63,89 @@ __device__ __forceinline__ unsigned xeSpread(unsigned p) { return (p * 0x0020408
 __device__ __forceinline__ unsigned xeSpread1(unsigned p) { return (p * 0x00408102u) & 0x02020202u; }
 __device__ __forceinline__ unsigned xeSpread2(unsigned p) { return (p * 0x00810204u) & 0x04040404u; }
 
+// The 4-bit trellis (F 14, src/quant/quant_tcq4.h) in Q4's tiles: pairs of level indexes -> pairs of signed levels, so
+// zp is 0 and the integer dots equal the CPU's (dot - 128 sum) exactly.
+__constant__ unsigned short xeTcq4Pairs[1024] = {
+    33153, 33176, 33192, 33204, 33214, 33222, 33230, 33236, 33242, 33247, 33253, 33258, 33263, 33268, 33273, 33278,
+    33026, 33031, 33036, 33041, 33046, 33051, 33057, 33062, 33068, 33074, 33082, 33090, 33100, 33112, 33128, 33151,
+    39041, 39064, 39080, 39092, 39102, 39110, 39118, 39124, 39130, 39135, 39141, 39146, 39151, 39156, 39161, 39166,
+    38914, 38919, 38924, 38929, 38934, 38939, 38945, 38950, 38956, 38962, 38970, 38978, 38988, 39000, 39016, 39039,
+    43137, 43160, 43176, 43188, 43198, 43206, 43214, 43220, 43226, 43231, 43237, 43242, 43247, 43252, 43257, 43262,
+    43010, 43015, 43020, 43025, 43030, 43035, 43041, 43046, 43052, 43058, 43066, 43074, 43084, 43096, 43112, 43135,
+    46209, 46232, 46248, 46260, 46270, 46278, 46286, 46292, 46298, 46303, 46309, 46314, 46319, 46324, 46329, 46334,
+    46082, 46087, 46092, 46097, 46102, 46107, 46113, 46118, 46124, 46130, 46138, 46146, 46156, 46168, 46184, 46207,
+    48769, 48792, 48808, 48820, 48830, 48838, 48846, 48852, 48858, 48863, 48869, 48874, 48879, 48884, 48889, 48894,
+    48642, 48647, 48652, 48657, 48662, 48667, 48673, 48678, 48684, 48690, 48698, 48706, 48716, 48728, 48744, 48767,
+    50817, 50840, 50856, 50868, 50878, 50886, 50894, 50900, 50906, 50911, 50917, 50922, 50927, 50932, 50937, 50942,
+    50690, 50695, 50700, 50705, 50710, 50715, 50721, 50726, 50732, 50738, 50746, 50754, 50764, 50776, 50792, 50815,
+    52865, 52888, 52904, 52916, 52926, 52934, 52942, 52948, 52954, 52959, 52965, 52970, 52975, 52980, 52985, 52990,
+    52738, 52743, 52748, 52753, 52758, 52763, 52769, 52774, 52780, 52786, 52794, 52802, 52812, 52824, 52840, 52863,
+    54401, 54424, 54440, 54452, 54462, 54470, 54478, 54484, 54490, 54495, 54501, 54506, 54511, 54516, 54521, 54526,
+    54274, 54279, 54284, 54289, 54294, 54299, 54305, 54310, 54316, 54322, 54330, 54338, 54348, 54360, 54376, 54399,
+    55937, 55960, 55976, 55988, 55998, 56006, 56014, 56020, 56026, 56031, 56037, 56042, 56047, 56052, 56057, 56062,
+    55810, 55815, 55820, 55825, 55830, 55835, 55841, 55846, 55852, 55858, 55866, 55874, 55884, 55896, 55912, 55935,
+    57217, 57240, 57256, 57268, 57278, 57286, 57294, 57300, 57306, 57311, 57317, 57322, 57327, 57332, 57337, 57342,
+    57090, 57095, 57100, 57105, 57110, 57115, 57121, 57126, 57132, 57138, 57146, 57154, 57164, 57176, 57192, 57215,
+    58753, 58776, 58792, 58804, 58814, 58822, 58830, 58836, 58842, 58847, 58853, 58858, 58863, 58868, 58873, 58878,
+    58626, 58631, 58636, 58641, 58646, 58651, 58657, 58662, 58668, 58674, 58682, 58690, 58700, 58712, 58728, 58751,
+    60033, 60056, 60072, 60084, 60094, 60102, 60110, 60116, 60122, 60127, 60133, 60138, 60143, 60148, 60153, 60158,
+    59906, 59911, 59916, 59921, 59926, 59931, 59937, 59942, 59948, 59954, 59962, 59970, 59980, 59992, 60008, 60031,
+    61313, 61336, 61352, 61364, 61374, 61382, 61390, 61396, 61402, 61407, 61413, 61418, 61423, 61428, 61433, 61438,
+    61186, 61191, 61196, 61201, 61206, 61211, 61217, 61222, 61228, 61234, 61242, 61250, 61260, 61272, 61288, 61311,
+    62593, 62616, 62632, 62644, 62654, 62662, 62670, 62676, 62682, 62687, 62693, 62698, 62703, 62708, 62713, 62718,
+    62466, 62471, 62476, 62481, 62486, 62491, 62497, 62502, 62508, 62514, 62522, 62530, 62540, 62552, 62568, 62591,
+    63873, 63896, 63912, 63924, 63934, 63942, 63950, 63956, 63962, 63967, 63973, 63978, 63983, 63988, 63993, 63998,
+    63746, 63751, 63756, 63761, 63766, 63771, 63777, 63782, 63788, 63794, 63802, 63810, 63820, 63832, 63848, 63871,
+    65153, 65176, 65192, 65204, 65214, 65222, 65230, 65236, 65242, 65247, 65253, 65258, 65263, 65268, 65273, 65278,
+    65026, 65031, 65036, 65041, 65046, 65051, 65057, 65062, 65068, 65074, 65082, 65090, 65100, 65112, 65128, 65151,
+    641, 664, 680, 692, 702, 710, 718, 724, 730, 735, 741, 746, 751, 756, 761, 766,
+    514, 519, 524, 529, 534, 539, 545, 550, 556, 562, 570, 578, 588, 600, 616, 639,
+    1921, 1944, 1960, 1972, 1982, 1990, 1998, 2004, 2010, 2015, 2021, 2026, 2031, 2036, 2041, 2046,
+    1794, 1799, 1804, 1809, 1814, 1819, 1825, 1830, 1836, 1842, 1850, 1858, 1868, 1880, 1896, 1919,
+    3201, 3224, 3240, 3252, 3262, 3270, 3278, 3284, 3290, 3295, 3301, 3306, 3311, 3316, 3321, 3326,
+    3074, 3079, 3084, 3089, 3094, 3099, 3105, 3110, 3116, 3122, 3130, 3138, 3148, 3160, 3176, 3199,
+    4481, 4504, 4520, 4532, 4542, 4550, 4558, 4564, 4570, 4575, 4581, 4586, 4591, 4596, 4601, 4606,
+    4354, 4359, 4364, 4369, 4374, 4379, 4385, 4390, 4396, 4402, 4410, 4418, 4428, 4440, 4456, 4479,
+    5761, 5784, 5800, 5812, 5822, 5830, 5838, 5844, 5850, 5855, 5861, 5866, 5871, 5876, 5881, 5886,
+    5634, 5639, 5644, 5649, 5654, 5659, 5665, 5670, 5676, 5682, 5690, 5698, 5708, 5720, 5736, 5759,
+    7041, 7064, 7080, 7092, 7102, 7110, 7118, 7124, 7130, 7135, 7141, 7146, 7151, 7156, 7161, 7166,
+    6914, 6919, 6924, 6929, 6934, 6939, 6945, 6950, 6956, 6962, 6970, 6978, 6988, 7000, 7016, 7039,
+    8577, 8600, 8616, 8628, 8638, 8646, 8654, 8660, 8666, 8671, 8677, 8682, 8687, 8692, 8697, 8702,
+    8450, 8455, 8460, 8465, 8470, 8475, 8481, 8486, 8492, 8498, 8506, 8514, 8524, 8536, 8552, 8575,
+    9857, 9880, 9896, 9908, 9918, 9926, 9934, 9940, 9946, 9951, 9957, 9962, 9967, 9972, 9977, 9982,
+    9730, 9735, 9740, 9745, 9750, 9755, 9761, 9766, 9772, 9778, 9786, 9794, 9804, 9816, 9832, 9855,
+    11393, 11416, 11432, 11444, 11454, 11462, 11470, 11476, 11482, 11487, 11493, 11498, 11503, 11508, 11513, 11518,
+    11266, 11271, 11276, 11281, 11286, 11291, 11297, 11302, 11308, 11314, 11322, 11330, 11340, 11352, 11368, 11391,
+    12929, 12952, 12968, 12980, 12990, 12998, 13006, 13012, 13018, 13023, 13029, 13034, 13039, 13044, 13049, 13054,
+    12802, 12807, 12812, 12817, 12822, 12827, 12833, 12838, 12844, 12850, 12858, 12866, 12876, 12888, 12904, 12927,
+    14977, 15000, 15016, 15028, 15038, 15046, 15054, 15060, 15066, 15071, 15077, 15082, 15087, 15092, 15097, 15102,
+    14850, 14855, 14860, 14865, 14870, 14875, 14881, 14886, 14892, 14898, 14906, 14914, 14924, 14936, 14952, 14975,
+    17025, 17048, 17064, 17076, 17086, 17094, 17102, 17108, 17114, 17119, 17125, 17130, 17135, 17140, 17145, 17150,
+    16898, 16903, 16908, 16913, 16918, 16923, 16929, 16934, 16940, 16946, 16954, 16962, 16972, 16984, 17000, 17023,
+    19585, 19608, 19624, 19636, 19646, 19654, 19662, 19668, 19674, 19679, 19685, 19690, 19695, 19700, 19705, 19710,
+    19458, 19463, 19468, 19473, 19478, 19483, 19489, 19494, 19500, 19506, 19514, 19522, 19532, 19544, 19560, 19583,
+    22657, 22680, 22696, 22708, 22718, 22726, 22734, 22740, 22746, 22751, 22757, 22762, 22767, 22772, 22777, 22782,
+    22530, 22535, 22540, 22545, 22550, 22555, 22561, 22566, 22572, 22578, 22586, 22594, 22604, 22616, 22632, 22655,
+    26753, 26776, 26792, 26804, 26814, 26822, 26830, 26836, 26842, 26847, 26853, 26858, 26863, 26868, 26873, 26878,
+    26626, 26631, 26636, 26641, 26646, 26651, 26657, 26662, 26668, 26674, 26682, 26690, 26700, 26712, 26728, 26751,
+    32641, 32664, 32680, 32692, 32702, 32710, 32718, 32724, 32730, 32735, 32741, 32746, 32751, 32756, 32761, 32766,
+    32514, 32519, 32524, 32529, 32534, 32539, 32545, 32550, 32556, 32562, 32570, 32578, 32588, 32600, 32616, 32639,
+};
+// v: 8 weights of a row (nibble k = column k), pv: the 8 before; e, o: the even and odd columns' levels as 4 bytes
+__device__ __forceinline__ void xeTcq4Dec(unsigned v, unsigned pv, unsigned &e, unsigned &o) {
+    unsigned h = (__funnelshift_l(pv, v, 8) ^ __funnelshift_l(pv, v, 12) ^ __funnelshift_l(pv, v, 20)) & 0x11111111u;
+    h = h << 1 | (__funnelshift_l(pv, v, 24) & 0x11111111u);
+    unsigned a = ((v & 0x0F0F0F0Fu) << 1) ^ (h & 0x0F0F0F0Fu), b = ((v >> 3) & 0x1E1E1E1Eu) ^ ((h >> 4) & 0x0F0F0F0Fu);
+    e = (unsigned)xeTcq4Pairs[(a & 31) | ((a >> 3) & 0x3E0)] | (unsigned)xeTcq4Pairs[((a >> 16) & 31) | ((a >> 19) & 0x3E0)] << 16;
+    o = (unsigned)xeTcq4Pairs[(b & 31) | ((b >> 3) & 0x3E0)] | (unsigned)xeTcq4Pairs[((b >> 16) & 31) | ((b >> 19) & 0x3E0)] << 16;
+}
+
 template <int F, int P>
 __device__ __forceinline__ void xeRows(const unsigned char *tiles, const unsigned short *scales, const signed char *a8,
                                        const float *as, float *out, unsigned rows, unsigned cols, float zp, unsigned row0,
                                        float *T) {
-    constexpr unsigned L = 32 / P, R = P >= XE_RW ? 1 : XE_RW / P, TB = F * 128;
-    constexpr unsigned HB = (F >= 6 ? 512 : TB) / 2, HH = F >= 6 ? (TB - 512) / 2 : 0, WN = F == 4 ? R : F == 6 ? R + 2 : F == 8 ? 2 * R : F;
+    constexpr unsigned L = 32 / P, R = P >= XE_RW ? 1 : XE_RW / P, TB = (F == 14 ? 4 : F) * 128;
+    constexpr unsigned HB = (F == 6 || F == 8 ? 512 : TB) / 2, HH = F == 6 || F == 8 ? (TB - 512) / 2 : 0, WN = F == 4 || F == 14 ? R : F == 6 ? R + 2 : F == 8 ? 2 * R : F;
     unsigned lane = threadIdx.x & 31, s = lane % L, p = lane / L;
     bool act = p < XE_RW; // (P > 4: lanes past the half's rows idle, reading row 0)
     unsigned pr = act ? p : 0;
@@ -88,7 +165,7 @@ __device__ __forceinline__ void xeRows(const unsigned char *tiles, const unsigne
         }
 #pragma unroll
         for (int j = 0; j < 16; j++) sx = __dp4a(0x01010101, (int)A[j], sx);
-        if constexpr (F == 4 || F == 8)
+        if constexpr (F == 4 || F == 8 || F == 14)
 #pragma unroll
             for (int j = 0; j < 8; j++) {
                 unsigned e = __byte_perm(A[2 * j], A[2 * j + 1], 0x6420), o = __byte_perm(A[2 * j], A[2 * j + 1], 0x7531);
@@ -101,6 +178,12 @@ __device__ __forceinline__ void xeRows(const unsigned char *tiles, const unsigne
         const unsigned char *th = tiles + ((size_t)rt * ng + g) * TB + 512 + h * HH;
         const unsigned short *sp = scales + ((size_t)rt * ng + g) * 8 + hr * 4;
         unsigned W[8][WN]; // step j: Q4 a word a row; BP2/BP3 the half's planes; F 6/8: low words, then high
+        unsigned PW[R]; // F 14: the words of the step before the half's first (cyclic in the tile)
+        if constexpr (F == 14) {
+            const unsigned *w = (const unsigned *)(tp - h * HB + 32 * (h ? 7 : 15) + 16 * hr);
+#pragma unroll
+            for (unsigned k = 0; k < R; k++) PW[k] = w[pr + k * P];
+        }
 #pragma unroll
         for (int j = 0; j < 8; j++) {
             if constexpr (F == 6 || F == 8) {
@@ -115,7 +198,7 @@ __device__ __forceinline__ void xeRows(const unsigned char *tiles, const unsigne
                     uint2 v = __ldcs((const uint2 *)(th + 16 * j + 8 * hr));
                     W[j][R] = v.x, W[j][R + 1] = v.y;
                 }
-            } else if constexpr (F == 4) {
+            } else if constexpr (F == 4 || F == 14) {
                 const unsigned *w = (const unsigned *)(tp + 32 * j + 16 * hr);
                 if constexpr (P == 1) {
                     uint4 v = __ldcs((const uint4 *)w);
@@ -172,7 +255,9 @@ __device__ __forceinline__ void xeRows(const unsigned char *tiles, const unsigne
                         continue;
                     }
                     unsigned lo, hi;
-                    if constexpr (F == 4) {
+                    if constexpr (F == 14) {
+                        xeTcq4Dec(W[j][k], j ? W[j ? j - 1 : 0][k] : PW[k], lo, hi);
+                    } else if constexpr (F == 4) {
                         unsigned v = W[j][k];
                         lo = v & 0x0F0F0F0Fu, hi = (v >> 4) & 0x0F0F0F0Fu; // even, odd columns
                     } else {
@@ -237,6 +322,7 @@ extern "C" __global__ void __launch_bounds__(256) k_xe_mv(const unsigned char *p
     else if (fmt == 4) xeRowsL<4>(m + moff, sc, a8, as, o, rows, cols, zp, L, row0, T);
     else if (fmt == 6) xeRowsL<6>(m + moff, sc, a8, as, o, rows, cols, zp, L, row0, T);
     else if (fmt == 8) xeRowsL<8>(m + moff, sc, a8, as, o, rows, cols, zp, L, row0, T);
+    else if (fmt == 14) xeRowsL<14>(m + moff, sc, a8, as, o, rows, cols, zp, L, row0, T);
     else __trap();
 }
 
@@ -262,6 +348,7 @@ extern "C" __global__ void __launch_bounds__(256) k_xloop_mv(const unsigned long
     else if (fmt == 4) xeRowsL<4>(m, sc, a8, as, o, rows, cols, zp, L, row0, T);
     else if (fmt == 6) xeRowsL<6>(m, sc, a8, as, o, rows, cols, zp, L, row0, T);
     else if (fmt == 8) xeRowsL<8>(m, sc, a8, as, o, rows, cols, zp, L, row0, T);
+    else if (fmt == 14) xeRowsL<14>(m, sc, a8, as, o, rows, cols, zp, L, row0, T);
     else __trap();
 }
 
@@ -275,8 +362,8 @@ template <int F, int P>
 __device__ __forceinline__ void xeRowsG(const unsigned char *tiles, const unsigned short *scales, const signed char *xq_base,
                                         const float *xs_base, float *out_base, unsigned rows, unsigned cols, float zp, unsigned row0,
                                         float *T, const unsigned *occ, unsigned qcnt, unsigned in_stride, unsigned in_mode, unsigned mh) {
-    constexpr unsigned L = 32 / P, R = P >= XE_RW ? 1 : XE_RW / P, TB = F * 128;
-    constexpr unsigned HB = (F >= 6 ? 512 : TB) / 2, HH = F >= 6 ? (TB - 512) / 2 : 0, WN = F == 4 ? R : F == 6 ? R + 2 : F == 8 ? 2 * R : F;
+    constexpr unsigned L = 32 / P, R = P >= XE_RW ? 1 : XE_RW / P, TB = (F == 14 ? 4 : F) * 128;
+    constexpr unsigned HB = (F == 6 || F == 8 ? 512 : TB) / 2, HH = F == 6 || F == 8 ? (TB - 512) / 2 : 0, WN = F == 4 || F == 14 ? R : F == 6 ? R + 2 : F == 8 ? 2 * R : F;
     unsigned lane = threadIdx.x & 31, s = lane % L, p = lane / L;
     bool act = p < XE_RW; // (P > 4: lanes past the half's rows idle, reading row 0)
     unsigned pr = act ? p : 0;
@@ -291,6 +378,12 @@ __device__ __forceinline__ void xeRowsG(const unsigned char *tiles, const unsign
         const unsigned char *th = tiles + ((size_t)rt * ng + g) * TB + 512 + h * HH; // F 6, 8: the high part
         const unsigned short *sp = scales + ((size_t)rt * ng + g) * 8 + hr * 4;
         unsigned W[8][WN]; // step j: Q4 a word a row; BP2/BP3 the half's planes; F 6/8: low words, then high
+        unsigned PW[R]; // F 14: the words of the step before the half's first (cyclic in the tile)
+        if constexpr (F == 14) {
+            const unsigned *w = (const unsigned *)(tp - h * HB + 32 * (h ? 7 : 15) + 16 * hr);
+#pragma unroll
+            for (unsigned k = 0; k < R; k++) PW[k] = w[pr + k * P];
+        }
 #pragma unroll
         for (int j = 0; j < 8; j++) {
             if constexpr (F == 6 || F == 8) {
@@ -305,7 +398,7 @@ __device__ __forceinline__ void xeRowsG(const unsigned char *tiles, const unsign
                     uint2 v = *(const uint2 *)(th + 16 * j + 8 * hr);
                     W[j][R] = v.x, W[j][R + 1] = v.y;
                 }
-            } else if constexpr (F == 4) {
+            } else if constexpr (F == 4 || F == 14) {
                 const unsigned *w = (const unsigned *)(tp + 32 * j + 16 * hr);
                 if constexpr (P == 1) {
                     uint4 v = *(const uint4 *)w;
@@ -345,7 +438,7 @@ __device__ __forceinline__ void xeRowsG(const unsigned char *tiles, const unsign
             }
 #pragma unroll
             for (int j = 0; j < 16; j++) sx = __dp4a(0x01010101, (int)A[j], sx);
-            if constexpr (F == 4 || F == 8)
+            if constexpr (F == 4 || F == 8 || F == 14)
 #pragma unroll
                 for (int j = 0; j < 8; j++) {
                     unsigned ee =__byte_perm(A[2 * j], A[2 * j + 1], 0x6420), oo = __byte_perm(A[2 * j], A[2 * j + 1], 0x7531);
@@ -378,7 +471,9 @@ __device__ __forceinline__ void xeRowsG(const unsigned char *tiles, const unsign
                             continue;
                         }
                         unsigned lo, hi;
-                        if constexpr (F == 4) {
+                        if constexpr (F == 14) {
+                            xeTcq4Dec(W[j][k], j ? W[j ? j - 1 : 0][k] : PW[k], lo, hi);
+                        } else if constexpr (F == 4) {
                             unsigned v = W[j][k];
                             lo = v & 0x0F0F0F0Fu, hi = (v >> 4) & 0x0F0F0F0Fu; // even, odd columns
                         } else {
@@ -482,6 +577,7 @@ extern "C" __global__ void __launch_bounds__(256) k_xe_g_mv(const unsigned char 
     else if (fmt == 4) xeRowsGL<4>(m + moff, sc, xq, xs, out, rows, cols, zp, L, row0, T, oc, qcnt, in_stride, in_mode, mh);
     else if (fmt == 6) xeRowsGL<6>(m + moff, sc, xq, xs, out, rows, cols, zp, L, row0, T, oc, qcnt, in_stride, in_mode, mh);
     else if (fmt == 8) xeRowsGL<8>(m + moff, sc, xq, xs, out, rows, cols, zp, L, row0, T, oc, qcnt, in_stride, in_mode, mh);
+    else if (fmt == 14) xeRowsGL<14>(m + moff, sc, xq, xs, out, rows, cols, zp, L, row0, T, oc, qcnt, in_stride, in_mode, mh);
     else __trap();
 }
 
@@ -702,7 +798,7 @@ __device__ __forceinline__ void xePrepAGrp(const signed char *a8, const float *a
         sx += __shfl_xor_sync(0xffffffffu, sx, 4);
         sx += __shfl_xor_sync(0xffffffffu, sx, 2);
         sx += __shfl_xor_sync(0xffffffffu, sx, 1);
-        if constexpr (F == 4 || F == 8) {
+        if constexpr (F == 4 || F == 8 || F == 14) {
             unsigned e = __byte_perm(v.x, v.y, 0x6420), o = __byte_perm(v.x, v.y, 0x7531);
             v.x = e;
             v.y = o;
@@ -723,8 +819,8 @@ __device__ __forceinline__ void xeRowsGrp(const unsigned char *tiles, const unsi
                                           const unsigned (*sA)[512], const float (*sSc)[32], const float (*sOff)[32],
                                           unsigned pc, unsigned rows, unsigned cols, unsigned row0, float *T,
                                           float *out_vals) {
-    constexpr unsigned L = 32 / P, R = P >= XE_RW ? 1 : XE_RW / P, TB = F * 128;
-    constexpr unsigned HB = (F >= 6 ? 512 : TB) / 2, HH = F >= 6 ? (TB - 512) / 2 : 0, WN = F == 4 ? R : F == 6 ? R + 2 : F == 8 ? 2 * R : F;
+    constexpr unsigned L = 32 / P, R = P >= XE_RW ? 1 : XE_RW / P, TB = (F == 14 ? 4 : F) * 128;
+    constexpr unsigned HB = (F == 6 || F == 8 ? 512 : TB) / 2, HH = F == 6 || F == 8 ? (TB - 512) / 2 : 0, WN = F == 4 || F == 14 ? R : F == 6 ? R + 2 : F == 8 ? 2 * R : F;
     unsigned lane = threadIdx.x & 31, s = lane % L, p = lane / L;
     bool act = p < XE_RW;
     unsigned pr = act ? p : 0;
@@ -739,6 +835,12 @@ __device__ __forceinline__ void xeRowsGrp(const unsigned char *tiles, const unsi
         const unsigned char *th = tiles + ((size_t)rt * ng + g) * TB + 512 + h * HH; // F 6, 8: the high part
         const unsigned short *sp = scales + ((size_t)rt * ng + g) * 8 + hr * 4;
         unsigned W[8][WN];
+        unsigned PW[R]; // F 14: the words of the step before the half's first (cyclic in the tile)
+        if constexpr (F == 14) {
+            const unsigned *w = (const unsigned *)(tp - h * HB + 32 * (h ? 7 : 15) + 16 * hr);
+#pragma unroll
+            for (unsigned k = 0; k < R; k++) PW[k] = w[pr + k * P];
+        }
 #pragma unroll
         for (int j = 0; j < 8; j++) {
             if constexpr (F == 6 || F == 8) {
@@ -753,7 +855,7 @@ __device__ __forceinline__ void xeRowsGrp(const unsigned char *tiles, const unsi
                     uint2 v = *(const uint2 *)(th + 16 * j + 8 * hr);
                     W[j][R] = v.x, W[j][R + 1] = v.y;
                 }
-            } else if constexpr (F == 4) {
+            } else if constexpr (F == 4 || F == 14) {
                 const unsigned *w = (const unsigned *)(tp + 32 * j + 16 * hr);
                 if constexpr (P == 1) {
                     uint4 v = *(const uint4 *)w;
@@ -819,7 +921,9 @@ __device__ __forceinline__ void xeRowsGrp(const unsigned char *tiles, const unsi
                             continue;
                         }
                         unsigned lo, hi;
-                        if constexpr (F == 4) {
+                        if constexpr (F == 14) {
+                            xeTcq4Dec(W[j][k], j ? W[j ? j - 1 : 0][k] : PW[k], lo, hi);
+                        } else if constexpr (F == 4) {
                             unsigned v = W[j][k];
                             lo = v & 0x0F0F0F0Fu, hi = (v >> 4) & 0x0F0F0F0Fu;
                         } else {
@@ -921,6 +1025,7 @@ extern "C" __global__ void __launch_bounds__(256) k_xe_mv_grp(const unsigned cha
     else if (fmt == 4) xeMvGrpRun<4>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp, L, row0, T, sA, sSc, sOff);
     else if (fmt == 6) xeMvGrpRun<6>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp, L, row0, T, sA, sSc, sOff);
     else if (fmt == 8) xeMvGrpRun<8>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp, L, row0, T, sA, sSc, sOff);
+    else if (fmt == 14) xeMvGrpRun<14>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp, L, row0, T, sA, sSc, sOff);
     else __trap();
 }
 
@@ -933,22 +1038,7 @@ extern "C" __global__ void __launch_bounds__(256) k_xe_mv_grp(const unsigned cha
 // order, the h = 0 lanes even terms, the h = 1 lanes odd ones, as the CPU's acc[h]; the final sum is acc0 + acc1.
 #define XE_TP_CH 4
 // F 14: the 4-bit trellis (src/quant/quant_tcq4.h) in Q4's tiles. A lane's step needs the step before it (tile-wide
-// cyclic), which lane - 2 holds: one shuffle a word. Level indexes are looked up two at a time in a 1024-entry shared
-// table of signed level pairs, so zp is 0 and the integer dots equal the CPU's (dot - 128 sum) exactly.
-__constant__ signed char xeTcq4Lv[32] = { -127, -104, -88, -76, -66, -58, -50, -44, -38, -33, -27, -22, -17, -12, -7, -2,
-                                          2, 7, 12, 17, 22, 27, 33, 38, 44, 50, 58, 66, 76, 88, 104, 127 };
-__device__ __forceinline__ void xeTcq4Table(unsigned short *pairs) {
-    for (unsigned i = threadIdx.x; i < 1024; i += blockDim.x)
-        pairs[i] = (unsigned short)((unsigned char)xeTcq4Lv[i & 31] | (unsigned)(unsigned char)xeTcq4Lv[i >> 5] << 8);
-}
-// v: 8 weights of a row (nibble k = column k), pv: the 8 before; e, o: the even and odd columns' levels as 4 bytes
-__device__ __forceinline__ void xeTcq4Dec(unsigned v, unsigned pv, const unsigned short *pairs, unsigned &e, unsigned &o) {
-    unsigned h = (__funnelshift_l(pv, v, 8) ^ __funnelshift_l(pv, v, 12) ^ __funnelshift_l(pv, v, 20)) & 0x11111111u;
-    h = h << 1 | (__funnelshift_l(pv, v, 24) & 0x11111111u);
-    unsigned a = ((v & 0x0F0F0F0Fu) << 1) ^ (h & 0x0F0F0F0Fu), b = ((v >> 3) & 0x1E1E1E1Eu) ^ ((h >> 4) & 0x0F0F0F0Fu);
-    e = (unsigned)pairs[(a & 31) | ((a >> 3) & 0x3E0)] | (unsigned)pairs[((a >> 16) & 31) | ((a >> 19) & 0x3E0)] << 16;
-    o = (unsigned)pairs[(b & 31) | ((b >> 3) & 0x3E0)] | (unsigned)pairs[((b >> 16) & 31) | ((b >> 19) & 0x3E0)] << 16;
-}
+// cyclic), which lane - 2 holds: one shuffle a word.
 template <int F>
 struct XeTpTile {
     uint4 w;
@@ -969,8 +1059,7 @@ template <int F, int NG>
 __device__ __forceinline__ void xeTpRun(const unsigned char *tiles, const unsigned short *sc, const unsigned *gd, unsigned cnt,
                                         const signed char *xq, const float *xs, unsigned long long xrow_stride,
                                         unsigned long long xhit_stride, float *out, unsigned out_row_stride, unsigned rows,
-                                        float zp, unsigned (*sA)[512], float (*sSc)[32], float (*sOff)[32],
-                                        const unsigned short *pairs = nullptr) {
+                                        float zp, unsigned (*sA)[512], float (*sSc)[32], float (*sOff)[32]) {
     constexpr unsigned TB = (F == 14 ? 4 : F) * 128;
     constexpr int CH = NG < XE_TP_CH ? NG : XE_TP_CH, NC = NG / CH;
     unsigned lane = threadIdx.x & 31, rt = blockIdx.x * 4 + threadIdx.x / 32;
@@ -1007,7 +1096,7 @@ __device__ __forceinline__ void xeTpRun(const unsigned char *tiles, const unsign
 #pragma unroll
                     for (int k = 0; k < 4; k++) {
                         if constexpr (F == 14) {
-                            xeTcq4Dec(w4[k], __shfl_sync(0xffffffffu, w4[k], (lane + 30) & 31), pairs, lo[k], hi[k]);
+                            xeTcq4Dec(w4[k], __shfl_sync(0xffffffffu, w4[k], (lane + 30) & 31), lo[k], hi[k]);
                             continue;
                         }
                         lo[k] = w4[k] & 0x0F0F0F0Fu;
@@ -1077,23 +1166,21 @@ __device__ __forceinline__ void xeTpEntry(const unsigned char *pool, const unsig
                                           unsigned out_row_stride, unsigned rows, unsigned cols, float zp) {
     __shared__ __align__(16) unsigned sA[4][512];
     __shared__ float sSc[4][32], sOff[4][32];
-    __shared__ unsigned short pairs[F == 14 ? 1024 : 1];
     unsigned g = blockIdx.y;
     if (g >= grp[0]) return;
-    if constexpr (F == 14) xeTcq4Table(pairs);
     const unsigned *gd = grp + 1 + g * 18;
     unsigned sl = gd[0], cnt = gd[1];
     const unsigned char *m = pool + (size_t)sl * slot_bytes;
     const unsigned short *sc = (const unsigned short *)(m + soff);
     if (cols == 2048) {
-        if constexpr (F == 4 || F == 14) xeTpRun<F, 16>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff, pairs);
+        if constexpr (F == 4 || F == 14) xeTpRun<F, 16>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff);
         else __trap();
     } else if (cols == 1024) {
-        if constexpr (F == 4 || F == 14) xeTpRun<F, 8>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff, pairs);
+        if constexpr (F == 4 || F == 14) xeTpRun<F, 8>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff);
         else __trap();
     }
-    else if (cols == 512) xeTpRun<F, 4>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff, pairs);
-    else if (cols == 256) xeTpRun<F, 2>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff, pairs);
+    else if (cols == 512) xeTpRun<F, 4>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff);
+    else if (cols == 256) xeTpRun<F, 2>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff);
     else __trap();
 }
 
