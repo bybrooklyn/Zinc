@@ -475,6 +475,20 @@ test "prefill VRAM, card the ledger fills: streamed experts get their ring besid
     try testing.expect(xpf.XPf.launches > l0 and PfAttn.calls > c0); // streamed, GPU attention
     try testing.expect(kld.kl(real, got) < 1e-6);
     try testing.expect(!gpu.failed);
+    // a copy rate read low is measured again only where the card has the room (12-22: its 32 MiB
+    // were one more refusal here whenever the first reading was low)
+    const x = dev.xpf.?;
+    defer xpf.measured_copy_gbs = null;
+    for ([_]u64{ 0, 1 << 30 }, [_]usize{ 1, 2 }) |free, tries| {
+        xpf.measured_copy_gbs = 6.8;
+        x.cost.copy_gbs = 6.8;
+        xpf.copy_tries = 1;
+        Card.on(free);
+        x.recheckCopy();
+        try testing.expectEqual(@as(usize, 0), Card.k.refused);
+        try testing.expectEqual(@as(usize, 0), Card.asks);
+        try testing.expectEqual(tries, xpf.copy_tries);
+    }
 }
 
 test "prefill VRAM: a long slice's chunk buffers stay for the prompt's next slice, and go back at its end" {

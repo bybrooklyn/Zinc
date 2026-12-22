@@ -38,6 +38,7 @@ pub var measured_copy_gbs: ?f64 = null;
 pub var copy_tries: usize = 0;
 const copy_low = 0.75 * 26.0;
 const copy_tries_max = 5;
+const probe_bytes: usize = 32 << 20;
 var copy_lock: std.atomic.Mutex = .unlocked;
 
 fn measuredCopyGbs() ?f64 {
@@ -75,7 +76,7 @@ fn saneRate() ?f64 {
 /// model's piece would take, GB/s of the fastest. A few ms, once per process (a low rate:
 /// a few times more, recheckCopy).
 fn measureCopy() !f64 {
-    const bytes: usize = 32 << 20;
+    const bytes = probe_bytes;
     var ring = try B.allocHostRing(bytes);
     defer B.freeHostRing(&ring);
     const host: [*]u8 = @ptrCast(ring.host_ptr.?);
@@ -927,10 +928,11 @@ pub const XPf = struct {
     }
 
     /// At a long prompt's start: a copy rate that was measured low is measured again (not
-    /// one set by ZINC_XPF_COST).
+    /// one set by ZINC_XPF_COST), where the probe's VRAM is free: it is nobody's to ask for.
     pub fn recheckCopy(x: *XPf) void {
         const had = measured_copy_gbs orelse return;
-        if (x.cost.copy_gbs != had) return;
+        if (x.cost.copy_gbs != had or had >= copy_low) return;
+        if (x.gpu.freeVram() < 2 * probe_bytes) return;
         x.cost.copy_gbs = betterCopyGbs() orelse return;
         if (x.cost.copy_gbs > had and !@import("builtin").is_test) std.debug.print("prefill: the copy to VRAM measures {d:.1} GB/s now, {d:.1} before\n", .{ x.cost.copy_gbs, had });
     }
