@@ -154,6 +154,32 @@ pub const Snapshot = struct {
         }
     }
 
+    /// The rest of a snapshot whose recurrent state and PLE rings were copied as a chunk passed
+    /// `pos` (pf_marks.zig), from the state at the chunk's end: forks without the rows past it.
+    /// `pos` ends an index group, so none is open. x and streams are left zero: a prefix cache
+    /// entry's restore always feeds at least one more token.
+    pub fn closeAt(self: *Snapshot, st: *State, pos: usize, group: usize) !void {
+        std.debug.assert(pos <= st.pos and pos % group == 0);
+        for (self.layers, st.layers) |*l, *ls| if (ls.attn) |*as| {
+            for (&l.kv.?, as.tables()) |*r, src| try r.reserve(self.gpa, src.pages.items.len);
+        };
+        self.pos = pos;
+        self.spans_len = 0;
+        while (self.spans_len < st.spans.items.len and st.spans.items[self.spans_len].start < pos) self.spans_len += 1;
+        self.codec = st.kv_codec;
+        self.kv_f32 = st.kv_f32;
+        @memset(self.x, 0);
+        @memset(self.streams, 0);
+        for (self.layers, st.layers) |*l, *ls| if (ls.attn) |*as| {
+            for (&l.kv.?, as.tables(), 0..) |*r, src, i| {
+                r.assign(src);
+                r.truncate(if (i == 8) pos / group else pos); // (the last table: a row a group)
+            }
+            @memset(l.tail, 0);
+            l.tail_n = 0;
+        };
+    }
+
     /// A second snapshot of the same state: copies copied, KV pages forked (refcounts
     /// up). The caller owns it and must deinit it; the source may be freed right after.
     pub fn clone(self: *const Snapshot, gpa: std.mem.Allocator) !Snapshot {

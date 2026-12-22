@@ -147,7 +147,12 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     var done: usize = 0;
     while (done < tokens.len) {
         if (warming) warm.advance(done);
-        const chunk = tokens[done..@min(tokens.len, done + per)];
+        var end = @min(tokens.len, done + per);
+        if (st.pf_want) |w| { // (a restart point ends the chunk: no streamed experts to spare here)
+            const at = w.next(w.ctx, st.pos);
+            if (at > st.pos) end = @min(end, done + (at - st.pos));
+        }
+        const chunk = tokens[done..end];
         const n = chunk.len;
         const p0 = st.pos;
         for (chunk, 0..) |tok, t| {
@@ -173,8 +178,17 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
         @memcpy(own, st.streams);
         st.pos = p0 + n;
         done += n;
+        if (st.pf_want) |w| if (done < tokens.len and w.next(w.ctx, st.pos - 1) == st.pos) savePoint(st, w);
         if (st.chunk_hook) |h| try h.f(h.ctx);
     }
+}
+
+/// The state here as a restart point for `w`; without the memory for one, none.
+fn savePoint(st: *State, w: @import("pf_marks.zig").Want) void {
+    const Snapshot = @import("snapshot.zig").Snapshot;
+    var snap = Snapshot.init(st.allocator, st) catch return;
+    snap.save(st) catch return snap.deinit();
+    w.put(w.ctx, snap);
 }
 
 /// Every layer over a chunk whose input streams are in ch.streams, from position p0

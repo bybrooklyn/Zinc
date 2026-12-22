@@ -24,6 +24,7 @@ const ttft = @import("ttft.zig");
 const pp = @import("pf_prof.zig");
 const xcache = @import("xcache.zig");
 const bpx = @import("bpx.zig");
+const pf_marks = @import("pf_marks.zig");
 const Ptr = hal.DevPtr;
 const off = Dev.off;
 const grid = Dev.grid;
@@ -524,6 +525,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         const chunk = tokens[done..@min(tokens.len, done + per)];
         const n = chunk.len;
         const p0 = st.pos;
+        var mk = pf_marks.Chunk.begin(st.allocator, st, p0, n, p0 + tokens.len - done);
+        defer mk.deinit();
         try embedToGpu(d, st, m.embed, chunk, p0, ch.streams, b.x, b.streams, H, c.hc_count);
         if (st.taps) |tp| try tp.ensureDev(gpu, n, c.hc_count);
         pp.mark(.embed);
@@ -546,7 +549,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
                     pending_inj = null;
                     pp.mark(.hyper);
                 }
-                try plePart(c, st, d, b, p, &ls.ple.?, li, &ch, chunk);
+                try plePart(c, st, d, b, p, &ls.ple.?, li, &ch, chunk, &mk);
                 pp.mark(.ple);
             }
             try preAdd(d, b, c, &layer.attn_hc, d.attn_norm[li], n, true, pending_inj);
@@ -559,7 +562,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
                     try gpu.mmDevEach(&.{ g.qkv, g.z, g.a, g.b }, n, b.x, &.{ b.raw, b.z, b.ga, b.gb });
                     pp.mark(.gdn_mm);
                     const t0 = @import("gpu.zig").Gpu.now();
-                    try d.gdnRun(c, li, &ls.gdn.?, n, b.raw, b.z, b.ga, b.gb, b.o, b.qkv);
+                    try mk.gdnRun(d, c, li, &ls.gdn.?, n, b.raw, b.z, b.ga, b.gb, b.o, b.qkv);
                     st.prof.gdn += @import("gpu.zig").Gpu.now() - t0;
                     pp.mark(.gdn);
                     try gpu.mmDev(g.out, n, b.o, b.y);
@@ -675,6 +678,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         if (done + n >= tokens.len or st.chunk_hook != null) hyper.pre(c, st, &m.mixer, st.x[0..H], null);
         st.pos = p0 + n;
         done += n;
+        mk.finish(st, p0, c.idx_group);
         if (st.chunk_hook) |h| { // (other streams may step meanwhile: mm_bf16's sums for them)
             try d.plePull(st);
             gpu.bf_tc = false;
@@ -712,16 +716,24 @@ fn restoreFailed(gpu: anytype, m: *const Model) void {
 
 /// prefill.plePart on the GPU: streams stay in VRAM (no 434 MB/chunk PCIe roundtrip);
 /// only the gathered embeddings and the tiny conv ring cross PCIe. Falls back to CPU if needed.
-fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytype, li: usize, ch: *prefill.Chunk, chunk: []const u32) !void {
+fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytype, li: usize, ch: *prefill.Chunk, chunk: []const u32, mk: *pf_marks.Chunk) !void {
     const H = c.hidden_size;
     const H4 = H * c.hc_count;
     const E = c.ple_embed_dim;
     const n = chunk.len;
     const gpu = d.gpu;
+    // the ring and the token history at the chunk's restart points
+    var was: [@import("ple.zig").max_hist]u32 = undefined;
+    @memcpy(was[0..ps.hist.len], ps.hist);
+    const before = was[0..ps.hist.len];
+    const next0_ = ps.next;
+    const nf = ps.ring.len / H4;
     if (E > H or gpu.find(p.key) == null or gpu.find(p.value) == null) {
         const synced = try d.plePullLayer(st, li);
         try gpu.get(ch.streams[0 .. n * H4], b.streams);
+        try mk.pleBefore(li, .{ .host = ps.ring }, nf);
         prefill.plePart(c, st, p, ps, ch, chunk);
+        try mk.pleAfter(li, before, chunk, next0_, .{ .host = ch.gate }, nf, H4);
         if (synced) try d.plePushLayer(st, li);
         try gpu.put(b.streams, ch.streams[0 .. n * H4]);
         return;
@@ -742,6 +754,7 @@ fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytype, l
             }
             if (d.k_ple_pf) |kp| {
                 try d.pleClaim(st, pd, ps, fresh);
+                try mk.pleBefore(li, .{ .dev = .{ .gpu = gpu, .p = pd.ring } }, nf);
                 var p_st = b.streams;
                 var p_key = b.normed;
                 var p_val = b.y;
@@ -771,6 +784,7 @@ fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytype, l
                 try gpu.launch(kp[2], .{ @intCast((H4 + 255) / 256), keep, 1 }, .{ 256, 1, 1 }, 0, &pr);
 
                 ps.next = (ps.next + n) % pd.frames;
+                try mk.pleAfter(li, before, chunk, next0_, .{ .dev = .{ .gpu = gpu, .p = b.gate } }, nf, H4);
                 return;
             }
         } else |_| {}
@@ -779,7 +793,9 @@ fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytype, l
     try gpu.get(ch.streams[0 .. n * H4], b.streams);
     try gpu.get(ch.pkey[0 .. n * H4], b.normed);
     try gpu.get(ch.pval[0 .. n * H], b.y);
+    try mk.pleBefore(li, .{ .host = ps.ring }, nf);
     @import("ple.zig").coreChunk(c, p, ps, st.pool, ch.streams[0 .. n * H4], ch.pkey[0 .. n * H4], ch.pval[0 .. n * H], n, ch.gate[0 .. n * H4]);
+    try mk.pleAfter(li, before, chunk, next0_, .{ .host = ch.gate }, nf, H4);
     if (synced) try d.plePushLayer(st, li);
     try gpu.put(b.streams, ch.streams[0 .. n * H4]);
 }

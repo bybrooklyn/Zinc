@@ -735,10 +735,15 @@ pub const Scheduler = struct {
         return best;
     }
 
-    /// t's next prefix-cache mark past what it has fed (0: none).
-    fn nextMark(s: *Scheduler, t: *Ticket) usize {
+    /// The kind of t's prefix-cache mark at `at` (null: none there).
+    fn markAt(s: *Scheduler, t: *Ticket, at: usize) ?@import("../engine/prefix_cache.zig").Kind {
         const fixed = s.marks.get(t) orelse [3]usize{ 0, 0, 0 };
-        return s.sessionOf(t.slot).nextMark(t.prompt, t.fed, fixed, if (t.images.len > 0) t.images[0].start else null);
+        if (at == 0 or s.sessionOf(t.slot).nextMark(t.prompt, at - 1, fixed, firstImage(t)) != at) return null;
+        return if (std.mem.indexOfScalar(usize, &fixed, at) == null) .periodic else .marked;
+    }
+
+    fn firstImage(t: *const Ticket) ?usize {
+        return if (t.images.len > 0) t.images[0].start else null;
     }
 
     /// Prefill t's next slice: opts.chunk tokens beside decoding streams, else a few of
@@ -764,8 +769,12 @@ pub const Scheduler = struct {
         // alone: 4096-token chunks fit; a draft's are small, so a real request cuts in soon
         const per = if (alone and !t.spec) 8 * @max(1, ss.st.prefill_chunk) else @max(1, s.opts.chunk);
         var end = @min(t.prompt.len, t.fed + per);
-        const mk = s.nextMark(t);
-        if (mk > t.fed and mk < end) end = mk;
+        const cut = ss.nextCut(t.prompt, t.fed, s.marks.get(t) orelse .{ 0, 0, 0 }, firstImage(t));
+        if (cut > t.fed and cut < end) end = cut;
+        // (the marks short of `end`; one at it is shared below)
+        var in: Session.Inside = .{ .ss = ss, .prompt = t.prompt, .img = firstImage(t) };
+        ss.st.pf_want = in.want();
+        defer ss.st.pf_want = null;
         const last = end == t.prompt.len and (!t.grow_mode or grow_done);
         if (s.bd) |*b| b.quiesce() catch |e| return s.fail(t, e);
         const pos0 = ss.st.pos;
@@ -801,7 +810,7 @@ pub const Scheduler = struct {
                 const retry = s.model.prefillFed(&ss.st, t.prompt[0..end], last, null, sink);
                 const out2 = retry catch |e2| return s.fail(t, e2);
                 t.fed = end;
-                if (end == mk) ss.share(t.prompt, .marked);
+                if (s.markAt(t, end) != null) ss.share(t.prompt, .marked);
                 t.take();
                 t.pings += 1;
                 t.lock.unlock();
@@ -822,7 +831,7 @@ pub const Scheduler = struct {
             return s.fail(t, e);
         };
         t.fed = end;
-        if (end == mk) ss.share(t.prompt, if (std.mem.indexOfScalar(usize, &(s.marks.get(t) orelse [3]usize{ 0, 0, 0 }), mk) == null) .periodic else .marked);
+        if (s.markAt(t, end)) |kind| ss.share(t.prompt, kind);
         t.take();
         t.pings += 1;
         t.lock.unlock();

@@ -15,6 +15,7 @@ const Constraint = @import("../tok/grammar_constraint.zig").Constraint;
 const Tokenizer = @import("../tok/bpe.zig").Tokenizer;
 const constrained = @import("constrained.zig");
 const prefix_cache = @import("prefix_cache.zig");
+const pf_marks = @import("pf_marks.zig");
 const PrefixCache = prefix_cache.Cache;
 const kv_room = @import("kv_room.zig");
 const ConvStore = @import("conv_store.zig").Store;
@@ -358,8 +359,11 @@ pub const Session = struct {
         var at = start;
         const fixed = self.marks(prompt, start, part);
         const img: ?usize = if (self.images.len > 0) self.images[0].start else null;
+        var in: Inside = .{ .ss = self, .prompt = prompt, .img = img };
+        self.st.pf_want = in.want();
+        defer self.st.pf_want = null;
         while (true) {
-            const mk = self.nextMark(prompt, at, fixed, img);
+            const mk = self.nextCut(prompt, at, fixed, img);
             if (mk == 0) break;
             const t0 = self.generationNow();
             _ = try self.model.prefillFed(&self.st, prompt[at..mk], false, self.output, sink);
@@ -368,6 +372,48 @@ pub const Session = struct {
             at = mk;
         }
         return self.model.prefillFed(&self.st, prompt[at..], true, self.output, sink);
+    }
+
+    /// The cadence points of `prompt` for a prefill to save inside its chunks (pf_marks.zig).
+    pub const Inside = struct {
+        ss: *Session,
+        prompt: []const u32,
+        img: ?usize,
+
+        /// Null where they cannot be: the caller cuts the prompt at them (nextCut).
+        pub fn want(x: *Inside) ?pf_marks.Want {
+            return if (x.ss.savesInside()) .{ .ctx = x, .next = next, .put = put } else null;
+        }
+
+        fn next(p: *anyopaque, from: usize) usize {
+            const x: *Inside = @ptrCast(@alignCast(p));
+            return x.ss.prefixes.?.nextPeriodic(from, x.prompt.len, x.img);
+        }
+
+        fn put(p: *anyopaque, snap: Snapshot) void {
+            const x: *Inside = @ptrCast(@alignCast(p));
+            x.ss.prefixes.?.adopt(snap, x.prompt[0..snap.pos], .periodic) catch {};
+        }
+    };
+
+    /// Whether cadence points are saved without cutting the prompt: each must end an index
+    /// group, and the state be in the codec entries are kept in (share). ZINC_PF_MARKS=0: no.
+    fn savesInside(self: *const Session) bool {
+        const pc = self.prefixes orelse return false;
+        const g = self.model.cfg.idx_group;
+        if (pc.every == 0 or pc.every % g != 0 or pc.wide_every % g != 0 or self.st.kv_codec != self.kv_base) return false;
+        return if (libc.getenv("ZINC_PF_MARKS")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+    }
+
+    /// The next mark past `from` a prefill has to stop at (0: none): `fixed`'s, and of the
+    /// cadence's those that end a slice (all, where they cannot be saved on the way).
+    pub fn nextCut(self: *const Session, prompt: []const u32, from: usize, fixed: [3]usize, img: ?usize) usize {
+        if (!self.savesInside()) return self.nextMark(prompt, from, fixed, img);
+        var best = self.prefixes.?.nextEnd(from, prompt.len, img);
+        for (fixed) |m| if (m > from and (best == 0 or m < best)) {
+            best = m;
+        };
+        return best;
     }
 
     fn isFixed(fixed: [3]usize, at: usize) bool {

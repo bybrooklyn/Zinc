@@ -187,6 +187,19 @@ pub const Cache = struct {
         return n;
     }
 
+    /// The next of nextPeriodic's points that ends a prefill slice too (0: none): multiples of
+    /// `wide_every` and the last one. The rest are saved inside a chunk (pf_marks.zig). A run
+    /// resumed at any point then reads the same slices as a cold one from the next end on.
+    pub fn nextEnd(c: *const Cache, from: usize, end: usize, img: ?usize) usize {
+        var n = c.nextPeriodic(from, end, img);
+        while (n > 0 and c.wide_every > c.every and n % c.wide_every != 0) {
+            const after = c.nextPeriodic(n, end, img);
+            if (after == 0) break;
+            n = after;
+        }
+        return n;
+    }
+
     /// Its figures as a JSON field, for /health. Read without a lock.
     pub fn json(c: *const Cache, alloc: std.mem.Allocator) ![]u8 {
         const r = c.reuse_hits;
@@ -219,31 +232,59 @@ pub const Cache = struct {
     /// when four would not fit; a pinned one replaces the last pinned (pin).
     pub fn putKind(c: *Cache, st: *State, tokens: []const u32, kind: Kind) !void {
         std.debug.assert(st.pos == tokens.len);
-        if (tokens.len < c.min_len) return;
-        if (kind == .pinned and c.pin(tokens)) return;
-        const periodic = kind == .periodic;
-        const h = hashOf(tokens);
-        c.clock += 1;
-        if (c.by_key.get(.{ .hash = h, .len = tokens.len })) |e| if (std.mem.eql(u32, e.tokens, tokens)) {
-            e.used = c.clock;
-            if (kind == .marked and e.kind == .periodic) e.kind = .marked; // a turn end outranks the cadence put that came first
-            return;
-        };
+        if (c.known(tokens, kind)) return;
         // weighed before the fork: a refused one costs no copy of the recurrent state
         const bytes = bytesFor(st);
-        if (bytes > c.budget or (periodic and bytes * 4 > c.budget)) {
-            c.rejected += 1;
-            return error.TooLarge;
-        }
+        try c.weigh(bytes, kind);
+        var snap = try Snapshot.init(c.gpa, st);
+        snap.save(st) catch |e| {
+            snap.deinit();
+            return e;
+        };
+        std.debug.assert(bytesOf(&snap) == bytes);
+        try c.insert(snap, tokens, kind);
+    }
+
+    /// putKind of a snapshot made already (a point inside a prefill chunk): taken, kept or not.
+    pub fn adopt(c: *Cache, made: Snapshot, tokens: []const u32, kind: Kind) !void {
+        var snap = made;
+        std.debug.assert(snap.pos == tokens.len);
+        if (c.known(tokens, kind)) return snap.deinit();
+        c.weigh(bytesOf(&snap), kind) catch |e| {
+            snap.deinit();
+            return e;
+        };
+        try c.insert(snap, tokens, kind);
+    }
+
+    /// Nothing to put: too short, or held already (its kind raised if this one outranks it).
+    fn known(c: *Cache, tokens: []const u32, kind: Kind) bool {
+        if (tokens.len < c.min_len) return true;
+        if (kind == .pinned and c.pin(tokens)) return true;
+        c.clock += 1;
+        const e = c.by_key.get(.{ .hash = hashOf(tokens), .len = tokens.len }) orelse return false;
+        if (!std.mem.eql(u32, e.tokens, tokens)) return false;
+        e.used = c.clock;
+        if (kind == .marked and e.kind == .periodic) e.kind = .marked; // a turn end outranks the cadence put that came first
+        return true;
+    }
+
+    fn weigh(c: *Cache, bytes: usize, kind: Kind) !void {
+        if (bytes <= c.budget and (kind != .periodic or bytes * 4 <= c.budget)) return;
+        c.rejected += 1;
+        return error.TooLarge;
+    }
+
+    /// Takes snap, on an error too.
+    fn insert(c: *Cache, made: Snapshot, tokens: []const u32, kind: Kind) !void {
+        var snap = made;
+        errdefer snap.deinit();
+        const h = hashOf(tokens);
         const e = try c.gpa.create(Entry);
         errdefer c.gpa.destroy(e);
-        e.tokens = try c.gpa.dupe(u32, tokens);
-        errdefer c.gpa.free(e.tokens);
-        e.snap = try Snapshot.init(c.gpa, st);
-        errdefer e.snap.deinit();
-        try e.snap.save(st);
-        e.* = .{ .tokens = e.tokens, .hash = h, .snap = e.snap, .bytes = bytesOf(&e.snap), .used = c.clock, .len = tokens.len, .kind = kind };
-        std.debug.assert(e.bytes == bytes);
+        const own = try c.gpa.dupe(u32, tokens);
+        errdefer c.gpa.free(own);
+        e.* = .{ .tokens = own, .hash = h, .snap = snap, .bytes = bytesOf(&snap), .used = c.clock, .len = tokens.len, .kind = kind };
         try c.pages.ensureUnusedCapacity(c.gpa, @intCast(pageCount(&e.snap)));
         try c.addLen(tokens.len); // before anything is published: an entry match cannot reach is not kept
         try c.by_key.put(c.gpa, .{ .hash = h, .len = tokens.len }, e);
@@ -464,6 +505,10 @@ test "prefix cache: periodic marks every `every` up to wide_from, every `wide_ev
     for (want) |w| try std.testing.expectEqual(w[1], c.nextPeriodic(w[0], 100, null));
     try std.testing.expectEqual(@as(usize, 0), c.nextPeriodic(24, 32, null)); // short of end
     try std.testing.expectEqual(@as(usize, 0), c.nextPeriodic(16, 100, 20)); // past the first image
+    // of those, the ones that end a slice: multiples of wide_every and the last before the end
+    for ([_][2]usize{ .{ 0, 8 }, .{ 4, 8 }, .{ 8, 16 }, .{ 16, 24 }, .{ 96, 0 } }) |w| try std.testing.expectEqual(w[1], c.nextEnd(w[0], 100, null));
+    try std.testing.expectEqual(@as(usize, 4), c.nextEnd(0, 7, null));
+    try std.testing.expectEqual(@as(usize, 12), c.nextEnd(8, 15, null));
     c.wide_from = 18; // not a multiple of `every`: still a function of the position alone
     try std.testing.expectEqual(@as(usize, 16), c.nextPeriodic(12, 100, null));
     try std.testing.expectEqual(@as(usize, 24), c.nextPeriodic(16, 100, null));

@@ -97,10 +97,12 @@ any prefix; read-ahead while typing uses it through `Session.share` too.
 
 - **Checkpoints.** Any prefill leaves an entry (GDN state copy plus KV page-table forks)
   every `every` tokens, 1024 by default (`ZINC_PREFIX_EVERY=N`, 0 off), and every 4096 past
-  8192 tokens (`ZINC_PREFIX_WIDE=N` moves that point, 0 keeps `every` throughout; each entry
-  ends a prefill slice, and each slice streams every expert once), at absolute positions,
-  so the same prefix leaves the same entries in every conversation and a cold run chunks
-  exactly like a resumed one. An edit, regeneration or branch restores the longest entry
+  8192 tokens (`ZINC_PREFIX_WIDE=N` moves that point, 0 keeps `every` throughout), at
+  absolute positions, so the same prefix leaves the same entries in every conversation.
+  Multiples of 4096 and a prompt's last checkpoint end a prefill slice, so a cold run is cut
+  where a resumed one is. The others are saved as the slice passes them
+  (`src/engine/pf_marks.zig`), because each slice streams the experts once
+  (`ZINC_PF_MARKS=0` ends a slice at every checkpoint). An edit, regeneration or branch restores the longest entry
   that is a prefix of the new prompt: the nearest checkpoint at or before the first changed
   token. Entries also stay at the system-turn ends (the older marks).
 - **Lookup by content.** `Cache.match` hashes the prompt's prefixes once (FNV, extendable)
