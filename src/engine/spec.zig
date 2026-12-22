@@ -9,6 +9,9 @@ pub const Drafter = struct {
     /// For stream-fed drafters. The state consumed `tokens` (a prefill chunk or a round
     /// starting with the old pending sample). Each token has one row in `streams`.
     accept: ?*const fn (ctx: *anyopaque, tokens: []const u32, streams: []const f32) void = null,
+    /// accept reads at most the last `tail` rows of a call (0: all of them): a long chunk's
+    /// other rows need not leave the GPU, and may hold anything.
+    tail: usize = 0,
     /// Called when Session snapshots the state at the end of the prompt.
     mark: ?*const fn (ctx: *anyopaque) void = null,
     /// Feedback from a verifier round that received a proposal.
@@ -553,7 +556,7 @@ pub const MtpDrafter = struct {
     }
 
     pub fn drafter(self: *MtpDrafter) Drafter {
-        return .{ .ctx = self, .propose = propose, .prompt = prompt, .accept = accept, .mark = mark, .confidence = confidence };
+        return .{ .ctx = self, .propose = propose, .prompt = prompt, .accept = accept, .mark = mark, .confidence = confidence, .tail = if (self.window > 0) @max(self.window + 1, self.late_min) else 0 };
     }
 
     fn confidence(ctx: *anyopaque, out: []f32) usize {
@@ -812,6 +815,7 @@ test "MTP drafter: a long prompt's head is one started `window` entries before i
         _ = try model.step(&st, t, false);
         @memcpy(rows[i * W ..][0..W], st.streams);
     }
+    const seen = try arena.allocator().alloc(f32, rows.len);
     const rows0 = Mtp.fuse_rows;
     defer Mtp.fuse_rows = rows0;
     Mtp.fuse_rows = 4; // a batched feed crosses blocks
@@ -827,7 +831,9 @@ test "MTP drafter: a long prompt's head is one started `window` entries before i
         da.prompt.?(da.ctx, &.{}, false);
         var n: usize = 0;
         for (chunks) |c| {
-            da.accept.?(da.ctx, tokens[n..][0..c], rows[n * W ..][0 .. c * W]);
+            @memcpy(seen[0 .. c * W], rows[n * W ..][0 .. c * W]);
+            @memset(seen[0 .. (c -| da.tail) * W], std.math.nan(f32)); // never read
+            da.accept.?(da.ctx, tokens[n..][0..c], seen[0 .. c * W]);
             n += c;
         }
         try std.testing.expect(a.ready and a.seen.items.len == n);

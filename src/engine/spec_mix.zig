@@ -212,10 +212,12 @@ pub const Mix = struct {
     pub fn primary(m: *Mix) spec.Drafter {
         // taps: no source reads the final streams (the session keeps none for accept)
         var taps = true;
+        var tail: usize = 1;
         for (m.srcs[0..m.n]) |s| if (s.kind == .mtp) {
             taps = false;
+            tail = if (tail == 0 or s.d.tail == 0) 0 else @max(tail, s.d.tail);
         };
-        return .{ .ctx = m, .propose = pPropose, .prompt = pPrompt, .accept = pAccept, .mark = pMark, .observe = pObserve, .taps = taps };
+        return .{ .ctx = m, .propose = pPropose, .prompt = pPrompt, .accept = pAccept, .mark = pMark, .observe = pObserve, .taps = taps, .tail = if (taps) 0 else tail };
     }
 
     pub fn second(m: *Mix) spec.Drafter {

@@ -118,7 +118,7 @@ const Feeder = struct {
                     return last;
                 }
             } else {
-                const sink: ?prefill.Sink = if (accept) |a| .{ .ctx = d.?.ctx, .f = a } else null;
+                const sink: ?prefill.Sink = if (accept) |a| .{ .ctx = d.?.ctx, .f = a, .tail = d.?.tail } else null;
                 // a chunk hook writes stream keep-alives: not mid-reply
                 const hook = s.st.chunk_hook;
                 s.st.chunk_hook = null;

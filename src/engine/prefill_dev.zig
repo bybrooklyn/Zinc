@@ -305,7 +305,7 @@ pub fn inject(d: *Dev, b: *Bufs, c: anytype, n: usize) !void {
 }
 
 /// Feed `tokens` into st through the GPU-resident trunk (same result as prefill.run). The
-/// chunk's streams come down anyway (for the last row): a sink reads them, no extra copy.
+/// chunk's last row comes down, and a sink's rows (Sink.tail of them).
 pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: usize, sink: ?prefill.Sink) !void {
     const rt = @import("route_trace.zig");
     const was = rt.prefill;
@@ -677,7 +677,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         }
         if (st.taps) |tp| try tp.fetch(gpu, n);
         if (sink) |s| {
-            try gpu.get(ch.streams[0 .. n * H4], b.streams);
+            const skip = if (s.tail > 0) n -| s.tail else 0; // (32 KB a row, 134 MB a chunk)
+            try gpu.get(ch.streams[skip * H4 .. n * H4], b.streams + skip * H4 * 4);
             pp.mark(.out);
             pp.fold();
             s.put(chunk, ch.streams[0 .. n * H4]);

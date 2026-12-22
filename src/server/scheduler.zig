@@ -784,7 +784,7 @@ pub const Scheduler = struct {
         const opts = t.rd.?.opts;
         var sink: ?@import("../engine/prefill.zig").Sink = null;
         if (opts) |o| if (o.drafter.accept) |f| {
-            sink = .{ .ctx = o.drafter.ctx, .f = f };
+            sink = .{ .ctx = o.drafter.ctx, .f = f, .tail = o.drafter.tail };
         };
         const saved = s.drafts.enter(t.slot);
         ss.st.pf_ahead = t.prompt.len - end;

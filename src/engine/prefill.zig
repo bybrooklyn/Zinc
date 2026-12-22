@@ -86,6 +86,8 @@ pub fn row(buf: []f32, t: usize, dim: usize) []f32 {
 pub const Sink = struct {
     ctx: *anyopaque,
     f: *const fn (ctx: *anyopaque, tokens: []const u32, rows: []const f32) void,
+    /// f reads at most a call's last `tail` rows (spec.Drafter.tail; 0: all of them).
+    tail: usize = 0,
 
     /// Rows handed to sinks so far (tests check that prefill without one copies none).
     pub var rows_out: usize = 0;

@@ -819,7 +819,7 @@ pub const Session = struct {
         var sink: ?prefill.Sink = null;
         if (drafter) |d| {
             if (d.prompt) |begin| begin(d.ctx, prompt[0..start], kept);
-            if (d.accept) |accept| sink = .{ .ctx = d.ctx, .f = accept };
+            if (d.accept) |accept| sink = .{ .ctx = d.ctx, .f = accept, .tail = d.tail };
         }
         if (options) |o| if (o.alt) |a| if (a.prompt) |begin| begin(a.ctx, prompt[0..start], kept);
         const pos0 = self.st.pos;
