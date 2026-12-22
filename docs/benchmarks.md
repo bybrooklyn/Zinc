@@ -43,7 +43,8 @@ A second machine (Ryzen 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB) has no runs rec
 | Decode after a 650K prompt | did not run: out of RAM on this 30 GB machine | | 2026-12-09 |
 | Decode after a 1M prompt | TBD | | |
 | Decode with NVFP4 KV (`ZINC_KV=nvfp4`) | TBD (measuring) | | |
-| Decode with adaptive speculation (MTP head, `--spec`) | TBD (measuring). Last real run: slower than plain (`docs/22`); the depth and round changes since are untested on the real model | | |
+| MTP head on a warm `zn serve`, code / prose, short prompts, four runs a side, 2026-12-22 | 80, 101, 100, 99 / 71, 86, 86, 85 (plain 74, 87, 75, 81 / 87, 87, 75, 80) | measured, run record not in the repo | 384-token replies, temperature 0, other programs running |
+| The same after a 14.5K code / 17.6K prose prompt | 72, 81, 80, 81 / 70, 70, 66, 71 (plain 77, 81, 46, 75 / 75, 81, 73, 73) | measured, run record not in the repo | with a 2,048-entry window before the first draft (now 1,024) |
 | Decode, 7800X3D + 4070 Ti Super | TBD (measuring) | | |
 
 Reproduce: `just perf` (runs `zn bench model`: decode after a short and an 8K prompt, 3 repeats, median and spread, machine facts; INVALID and exit 2 when the box is too loaded). Add `--mtp FILE` or `--spec N` for rounds, `--long 32768` for a longer prompt.

@@ -532,7 +532,9 @@ pub const MtpDrafter = struct {
     window: usize = default_window, // 0: every entry, as it comes
     late_min: usize = 256, // fewer accepted tokens (a round's, a short turn's) go straight in
 
-    pub const default_window = 2048;
+    /// 512 and 2,048 kept drafts alike after 14-17K prompts (12-22, zn serve); 2,048 cost
+    /// ~0.6 s before the first draft.
+    pub const default_window = 1024;
 
     pub fn init(alloc: std.mem.Allocator, mtp: *Mtp) !MtpDrafter {
         const w = mtp.state.streams.len;
@@ -752,7 +754,7 @@ pub const MtpDrafter = struct {
         const n = self.late_t.items.len;
         if (n == 0) return self.ready;
         self.mtp.feedBatch(self.late_h.items, self.late_t.items) catch self.stop();
-        self.late_h.clearAndFree(self.alloc); // (64 MB at 2,048 entries)
+        self.late_h.clearAndFree(self.alloc); // (32 MB at 1,024 entries)
         self.late_t.clearRetainingCapacity();
         return self.ready;
     }
