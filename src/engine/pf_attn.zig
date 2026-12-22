@@ -411,6 +411,15 @@ pub const PfAttn = struct {
         return x;
     }
 
+    /// Free slot's copy if take() would make a new one: its K/V fills the VRAM the prompt's
+    /// larger chunks are planned in, and they are allocated first.
+    pub fn dropStale(slot: *?*PfAttn, st: *const State, gpu: *const Gpu, cap: usize, n: usize) void {
+        const x = slot.* orelse return;
+        if (x.serves(st, st.kv_codec == .nvfp4, gpu, cap, n)) return;
+        x.deinit();
+        slot.* = null;
+    }
+
     fn serves(x: *const PfAttn, st: *const anyopaque, nv4: bool, gpu: *const Gpu, cap: usize, n: usize) bool {
         return x.owner == st and x.nv4 == nv4 and x.cap >= cap and x.n_cap >= n and x.gpu == gpu;
     }

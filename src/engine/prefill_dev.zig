@@ -382,6 +382,14 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     };
     defer if (st.pf_ahead == 0) gpu.dropLentCopy();
     errdefer gpu.dropLentCopy();
+    // the last slice's K/V and keys, if this one's longer chunks cannot use them: the plan
+    // counted their VRAM as free (12-19: held until take() below, they had 4096-token chunks
+    // refused, or the selection, and with it attention, on the CPU for the slice)
+    if (tokens.len + st.pf_ahead >= PfAttn.min_tokens) {
+        const total = st.pos + tokens.len + st.pf_ahead;
+        PfAttn.dropStale(&d.pfa, st, gpu, total, @min(tokens.len, per));
+        PfSel.dropStale(&d.pfs, st, gpu, total, @min(tokens.len, per));
+    }
     // the chunk's VRAM before any chunk runs (so none fails halfway, its state half-advanced),
     // halved while short (another process, the desktop); none at all: the caller's host path.
     // Plan first: mirrors and the expert cache give back what the chunk has yet to take

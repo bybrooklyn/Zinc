@@ -123,6 +123,14 @@ pub const PfSel = struct {
         return x;
     }
 
+    /// As PfAttn.dropStale.
+    pub fn dropStale(slot: *?*PfSel, st: *const anyopaque, gpu: *const Gpu, cap: usize, n: usize) void {
+        const x = slot.* orelse return;
+        if (x.serves(st, gpu, cap, n)) return;
+        x.deinit();
+        slot.* = null;
+    }
+
     fn serves(x: *const PfSel, st: *const anyopaque, gpu: *const Gpu, cap: usize, n: usize) bool {
         return x.owner == st and x.cap >= cap and x.n_cap >= n and x.gpu == gpu;
     }

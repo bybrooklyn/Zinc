@@ -243,6 +243,47 @@ test "prefill VRAM, card the ledger fills: a larger copy another prompt kept is 
     try testing.expect(!gpu.failed);
 }
 
+test "prefill VRAM, card the ledger fills: longer chunks get the room of the K/V they outgrew" {
+    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    if (!PfSel.on()) return error.SkipZigTest;
+    var t: Tiny = undefined;
+    try t.init(gpu, 1280);
+    defer t.deinit();
+    const dev = try mz.devstep.Dev.init(testing.allocator, gpu, &t.model);
+    defer dev.deinit();
+    dev.xpf_off = true;
+    defer pd.pin = null;
+    pd.pin = 1024;
+    try warm(&t, gpu, dev, t.toks[0..1024], 1024);
+    var cpu = try mz.State.init(testing.allocator, &t.model);
+    defer cpu.deinit();
+    const want = try testing.allocator.dupe(f32, (try t.model.prefill(&cpu, t.toks, true, null)).?);
+    defer testing.allocator.free(want);
+    dev.pf.free(dev);
+    gpu.dropBq();
+    dev.dropScratch();
+    // a slice of 256-token chunks keeps K/V for a long prompt, then one of 1024-token chunks
+    // on a card with nothing else free and no cache to ask
+    pd.pin = 256;
+    var g = try t.state(gpu, dev, 256);
+    defer g.deinit();
+    g.pf_ahead = 1 << 18;
+    _ = try t.model.prefill(&g, t.toks[0..256], false, null);
+    try testing.expect(dev.pfa != null and dev.pfs != null);
+    pd.pin = 1024;
+    defer Card.off();
+    Card.on(0);
+    Card.k.total -= Card.cache;
+    Card.k.outside = 0;
+    hal.oom_hook = null;
+    const got = (try t.model.prefill(&g, t.toks[256..], true, null)).?;
+    std.debug.print("card: longer chunks after a kept slice: {d} refused\n", .{Card.k.refused});
+    try testing.expectEqual(@as(usize, 0), Card.k.refused);
+    for (want, got) |x, y| try testing.expectApproxEqAbs(x, y, 2e-3 * (1 + @abs(x)));
+    try testing.expect(!gpu.failed);
+}
+
 test "prefill VRAM, card the ledger fills: f32 KV asks for no K/V or keys, int8 KV for the keys alone" {
     const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
