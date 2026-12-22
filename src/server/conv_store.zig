@@ -5,6 +5,7 @@
 //! compaction pair {"t":"compact",rec} and {"t":"uncompact",id,hold_until?}. A torn
 //! or bad line is skipped. The index is a cache: entries whose file size changed are rebuilt.
 const std = @import("std");
+const builtin = @import("builtin");
 const private = @import("../sys/private.zig");
 const libc = @import("../sys/pc.zig").c;
 const Value = std.json.Value;
@@ -98,6 +99,11 @@ pub const Store = struct {
         var pb: [1024]u8 = undefined;
         const f = try std.Io.Dir.cwd().createFile(s.io, try s.path(&pb, id, ".jsonl"), .{ .truncate = false, .read = true, .permissions = private.file_perm });
         defer f.close(s.io);
+        // another process on this conversation (zn chat beside serve) must not take the same end
+        // offset; this lock is per open file, and the length is read after it. Windows locks
+        // reads too, so there it stays as it was.
+        const locked = builtin.os.tag != .windows and if (f.lock(s.io, .exclusive)) true else |_| false;
+        defer if (locked) f.unlock(s.io);
         var end = try f.length(s.io);
         if (end > 0) { // after a torn line: start a fresh one
             var last: [1]u8 = undefined;
@@ -515,4 +521,42 @@ test "Fail: one line per run of failures, re-armed by a success (#146)" {
     try std.testing.expect(!f.check("x", bad));
     try std.testing.expect(!f.check("x", good));
     try std.testing.expect(f.check("x", bad));
+}
+
+test "store: two stores appending to one conversation lose no record (#238)" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/conv", .{tmp.sub_path});
+    try private.dirPath(io, dir);
+    const W = struct {
+        fn run(d: []const u8, tag: u8) void {
+            var st: Store = .{ .io = std.testing.io, .dir = d }; // its own in-process lock: a second process
+            var line: [3000]u8 = undefined;
+            for (0..60) |i| {
+                const n = std.fmt.bufPrint(&line, "{{\"w\":\"{c}\",\"i\":{d},\"pad\":\"", .{ tag, i }) catch return;
+                @memset(line[n.len .. line.len - 2], 'x');
+                line[line.len - 2] = '"';
+                line[line.len - 1] = '}';
+                st.appendRaw("c1", &line) catch return;
+            }
+        }
+    };
+    const t1 = try std.Thread.spawn(.{}, W.run, .{ dir, 'a' });
+    const t2 = try std.Thread.spawn(.{}, W.run, .{ dir, 'b' });
+    t1.join();
+    t2.join();
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/c1.jsonl", .{dir}), a, .limited(1 << 20));
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| {
+        if (l.len == 0) continue;
+        try std.testing.expect(l[0] == '{' and l[l.len - 1] == '}' and l.len == 3000);
+        n += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 120), n);
 }
