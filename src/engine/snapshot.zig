@@ -142,7 +142,7 @@ pub const Snapshot = struct {
         if (self.gdn) GdnCopy.run(self.layers, st, false);
         for (self.layers, st.layers) |*l, *ls| {
             if (ls.attn) |*as| {
-                for (&l.kv.?, as.tables()) |*r, src| r.assign(src);
+                for (&l.kv.?, as.tables()) |*r, src| try r.assign(src);
                 @memcpy(l.tail, as.tail);
                 l.tail_n = as.tail_n;
             }
@@ -172,7 +172,7 @@ pub const Snapshot = struct {
         @memset(self.streams, 0);
         for (self.layers, st.layers) |*l, *ls| if (ls.attn) |*as| {
             for (&l.kv.?, as.tables(), 0..) |*r, src, i| {
-                r.assign(src);
+                try r.assign(src);
                 r.truncate(if (i == 8) pos / group else pos); // (the last table: a row a group)
             }
             @memset(l.tail, 0);
@@ -202,7 +202,7 @@ pub const Snapshot = struct {
                 l.kv = @splat(.init(0));
                 for (&l.kv.?, &kv) |*r, *src| {
                     try r.reserve(gpa, src.pages.items.len);
-                    r.assign(src);
+                    try r.assign(src);
                 }
             }
         }
@@ -228,7 +228,7 @@ pub const Snapshot = struct {
         if (self.gdn) GdnCopy.run(@constCast(self.layers), st, true);
         for (self.layers, st.layers) |*l, *ls| {
             if (ls.attn) |*as| {
-                for (&l.kv.?, as.tables()) |*r, dst| dst.assign(r);
+                for (&l.kv.?, as.tables()) |*r, dst| try dst.assign(r);
                 @memcpy(as.tail, l.tail);
                 as.tail_n = l.tail_n;
                 as.tail_pos3 = st.pos3(st.pos - as.tail_n); // the open group's first token
