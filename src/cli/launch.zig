@@ -593,7 +593,11 @@ fn mcpServers(a: std.mem.Allocator, toml: []const u8) ![]const []const u8 {
             if (in_root) {
                 if (mcpName(a, line)) |m| name = m[0];
             } else if (in_mcp) {
-                if (keySegment(a, line)) |k| name = k[0];
+                // only `NAME =` or `NAME.`: a line of a multi-line array is no server, and codex refuses unknown ones
+                if (keySegment(a, line)) |k| {
+                    const r = std.mem.trimStart(u8, k[1], " \t");
+                    if (r.len > 0 and (r[0] == '=' or r[0] == '.')) name = k[0];
+                }
             }
         }
         if (name.len == 0) continue;
@@ -768,7 +772,7 @@ test "codex mcp names: quoted headers, dotted keys, entries under [mcp_servers]"
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const toml = "mcp_servers.top.url = 1\n[mcp_servers.\"my srv\"]\n[ mcp_servers . 'lit' .env]\n[mcp_servers]\nbare = { url = 1 }\nq.\"x y\" = 2\n[other]\nmcp_servers.no = 1\n";
+    const toml = "mcp_servers.top.url = 1\n[mcp_servers.\"my srv\"]\n[ mcp_servers . 'lit' .env]\n[mcp_servers]\nbare = { url = 1, args = [\n  \"aa\",\n  \"bb\" ] }\nq.\"x y\" = 2\n[other]\nmcp_servers.no = 1\n";
     const names = try mcpServers(a, toml);
     const want = [_][]const u8{ "top", "my srv", "lit", "bare", "q" };
     try std.testing.expectEqual(want.len, names.len);
