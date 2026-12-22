@@ -284,9 +284,9 @@ test "conv: a state saved under one trunk precision is refused under another" {
     defer prec.trunk_q4 = was;
     const conv_setup = @import("../cli/conv_setup.zig");
     prec.trunk_q4 = false;
-    const v8 = conv_setup.variant(&t.ckpt, &t.model, &.{});
+    const v8 = try conv_setup.variant(&t.ckpt, &t.model, &.{});
     prec.trunk_q4 = true;
-    const v4 = conv_setup.variant(&t.ckpt, &t.model, &.{});
+    const v4 = try conv_setup.variant(&t.ckpt, &t.model, &.{});
     try testing.expect(v8 != v4);
     var s8 = Store.init(testing.io, testing.allocator, t.dir, v8, 1 << 40);
     s8.min_tokens = 1;
