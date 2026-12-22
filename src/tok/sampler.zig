@@ -130,7 +130,10 @@ pub const Saved = struct { id: u32, logit: f32 };
 pub fn penaliseRow(alloc: std.mem.Allocator, logits: []f32, p: SampleParams, counts: ?*const Counts) ![]Saved {
     if (counts == null or !p.hasPenalties()) return &.{};
     const c = counts.?;
-    const saved = try alloc.alloc(Saved, c.map.count());
+    var live: usize = 0; // callers free the result: allocate exactly the in-range ids
+    var kit = c.map.keyIterator();
+    while (kit.next()) |k| live += @intFromBool(k.* < logits.len);
+    const saved = try alloc.alloc(Saved, live);
     var n: usize = 0;
     var it = c.map.iterator();
     while (it.next()) |e| {
@@ -140,7 +143,7 @@ pub fn penaliseRow(alloc: std.mem.Allocator, logits: []f32, p: SampleParams, cou
         logits[id] = penalise(logits[id], e.value_ptr.*, p);
         n += 1;
     }
-    return saved[0..n];
+    return saved;
 }
 
 pub fn restoreRow(logits: []f32, saved: []const Saved) void {
@@ -618,6 +621,20 @@ test "penaliseRow/restoreRow round-trips touched ids only" {
     // no penalties / no counts: empty save, row untouched
     const none = try penaliseRow(a, &lg, .{}, &counts);
     try std.testing.expectEqual(@as(usize, 0), none.len);
+    try std.testing.expectEqualSlices(f32, &.{ 5, 1, 3 }, &lg);
+}
+
+test "penaliseRow: a counted id past the row is skipped and the result frees cleanly (#140)" {
+    const a = std.testing.allocator;
+    var counts: Counts = .{};
+    defer counts.deinit(a);
+    try counts.add(a, 1);
+    try counts.add(a, 99);
+    var lg = [_]f32{ 5, 1, 3 };
+    const saved = try penaliseRow(a, &lg, .{ .presence_penalty = 2 }, &counts);
+    defer a.free(saved);
+    try std.testing.expectEqual(@as(usize, 1), saved.len);
+    restoreRow(&lg, saved);
     try std.testing.expectEqualSlices(f32, &.{ 5, 1, 3 }, &lg);
 }
 
