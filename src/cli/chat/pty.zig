@@ -15,7 +15,9 @@ test "pty: editor draws, answers a reply, and Ctrl+O/Ctrl+R/Esc stay on screen" 
     var ws: std.c.winsize = .{ .row = 24, .col = 80, .xpixel = 0, .ypixel = 0 };
     _ = std.c.ioctl(p.s, std.c.T.IOCGWINSZ, &ws); // read back first
     ws.col = 80;
-    _ = std.c.ioctl(p.s, std.c.T.IOCSWINSZ, &ws);
+    // std's darwin table has no IOCSWINSZ: _IOW('t', 103, struct winsize), from sys/ttycom.h
+    const set = if (@hasDecl(std.c.T, "IOCSWINSZ")) std.c.T.IOCSWINSZ else 0x80087467;
+    _ = std.c.ioctl(p.s, @bitCast(@as(c_uint, set)), &ws);
     var sinkw: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer sinkw.deinit();
     var raw = try term.Raw.enter(p.s, &sinkw.writer);
