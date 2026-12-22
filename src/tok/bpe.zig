@@ -51,10 +51,11 @@ fn unicodeToByte(cp: u21) ?u8 {
     return if (cp < rev_table.len) rev_table[cp] else null;
 }
 
-/// Pure-Zig byte-level BPE tokenizer supporting real Hugging Face Qwen4 `tokenizer.json`
-/// (including GPT-2 byte-level unicode mapping Ġ/Ċ and exact special tokens).
+/// A merge's list position (its priority) and the token it makes.
 pub const Merge = struct { rank: u32, id: u32 };
 
+/// Pure-Zig byte-level BPE tokenizer supporting real Hugging Face Qwen4 `tokenizer.json`
+/// (including GPT-2 byte-level unicode mapping Ġ/Ċ and exact special tokens).
 pub const Tokenizer = struct {
     id_to_bytes: [][]u8,
     bytes_to_id: std.StringHashMap(u32),
