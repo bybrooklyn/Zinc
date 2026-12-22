@@ -62,6 +62,7 @@ fn start(s: *Scheduler, t: *Ticket, e: anyerror, hist: []u32) bool {
     const pd = @import("../engine/prefill_dev.zig");
     pd.dropKept(st);
     pd.dropSel(st);
+    pd.dropLent(st);
     ss.forget();
     const r = ss.reuse(hist) catch return gone(s, t, e, hist);
     // room as admission counts it, beside the others (they may have taken it since the

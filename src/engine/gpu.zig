@@ -228,6 +228,7 @@ pub const Gpu = struct {
     kt_off: bool = false, // ZINC_TUNE=0, or no cache home: today's choices, no timing
     kt_deadline: u64 = 0, // ktune budget for this process (mono ns)
     kt_arena: ?std.heap.ArenaAllocator = null, // parse storage for the cache file (ktLoad); null cold
+    lent_copy: ?Lent = null, // a lent matrix's bytes, kept between a prompt's slices (restore)
     kt_done: std.HashMapUnmanaged(ktune.Key, void, ktune.KeyCtx, 80) = .empty, // keys already decided (cached, tuned this run, or skipped)
     kt_dirty: bool = false,
     gemm80s: std.HashMapUnmanaged(ktune.Key, u1, ktune.KeyCtx, 80) = .empty, // mm_q8q8_tc80/80s choice per (rows, cols, n); 1 = the 64-row tile
@@ -1008,6 +1009,7 @@ pub const Gpu = struct {
     pub fn deinit(self: *Gpu) void {
         if (hal.vulkan()) liveRemove(self); // (frees below must not re-enter dropping this Gpu)
         self.ktSave();
+        self.dropLentCopy();
         if (self.kt_loaded) {
             if (self.kt_file.entries.len > 0) self.gpa.free(self.kt_file.entries);
             if (self.kt_arena) |*a| a.deinit();
@@ -1087,6 +1089,7 @@ pub const Gpu = struct {
         while (i < self.regions.items.len) {
             const r = self.regions.items[i];
             if (r.host >= lo and r.host < lo + @max(m.data.len, 1)) {
+                if (self.lent_copy) |k| if (k.dev == r.dev) self.dropLentCopy();
                 if (r.owned) B.free(r.dev);
                 _ = self.regions.orderedRemove(i);
             } else i += 1;
@@ -1104,6 +1107,13 @@ pub const Gpu = struct {
         const n = self.lendable(m);
         if (n == 0) return null;
         const r = self.regions.items[self.regionOf(m).?];
+        if (self.lent_copy) |k| if (k.dev == r.dev and k.host.len == n) {
+            try self.segEnd();
+            try B.syncStream(self.stream);
+            self.lent_copy = null;
+            return k;
+        };
+        self.dropLentCopy();
         const host = try self.gpa.alloc(u8, n);
         errdefer self.gpa.free(host);
         try self.segEnd();
@@ -1127,12 +1137,23 @@ pub const Gpu = struct {
     }
 
     /// m's bytes back where lend found them (its borrowers done: their streams synced).
-    pub fn restore(self: *Gpu, l: Lent) !void {
-        defer self.gpa.free(l.host);
+    /// `keep`: the host copy stays for the next lend of m (dropLentCopy frees it).
+    pub fn restore(self: *Gpu, l: Lent, keep: bool) !void {
+        var kept = false;
+        defer if (!kept) self.gpa.free(l.host);
         try self.segEnd();
         try B.syncStream(self.stream);
         try B.upload(l.dev, l.host, self.stream);
         try B.syncStream(self.stream);
+        if (!keep) return;
+        self.dropLentCopy();
+        self.lent_copy = l;
+        kept = true;
+    }
+
+    pub fn dropLentCopy(self: *Gpu) void {
+        if (self.lent_copy) |k| self.gpa.free(k.host);
+        self.lent_copy = null;
     }
 
     fn insertRegion(self: *Gpu, r: Region) !void {

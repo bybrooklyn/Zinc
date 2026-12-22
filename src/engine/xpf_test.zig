@@ -578,6 +578,23 @@ test "widened tiny model: a GPU-resident prefill with streamed experts matches t
         try testing.expectEqual(i == 1, xpf.XPf.carves > c0);
     }
     try testing.expectEqualSlices(f32, one[0], one[1]);
+    // the next slice, its streamer kept from the last one (no ring held): refused again, lent
+    // again, on the GPU again (12-21: only a new streamer's refusal was seen, and every later
+    // slice of a long prompt ran its experts on the CPU)
+    {
+        var g = try mz.State.init(gpa, &model);
+        defer g.deinit();
+        g.gpu = gpu;
+        g.trunk = dev;
+        g.prefill_chunk = 16;
+        try testing.expectEqual(@as(@import("../gpu/hal.zig").DevPtr, 0), dev.xpf.?.ring);
+        const f0 = pd.lends_after_refusal;
+        const l0 = xpf.XPf.launches;
+        try testing.expectEqualSlices(f32, one[0], (try model.prefill(&g, &toks, true, null)).?);
+        try testing.expectEqual(f0 + 1, pd.lends_after_refusal);
+        try testing.expect(xpf.XPf.launches > l0);
+        try testing.expect(gpu.lent_copy == null); // nothing ahead: not kept
+    }
     try testing.expect(!gpu.failed);
 }
 
@@ -824,7 +841,11 @@ test "experts streamed through a matrix's lent VRAM give the same floats; restor
         for (want, got) |w, g| try testing.expectEqual(w, g);
         x.deinit(); // (releases: the lent VRAM is not freed)
         xpf.lent = null;
-        try gpu.restore(l);
+        try gpu.restore(l, true); // kept for the next slice: lent again without a copy down
+        const l2 = (try gpu.lend(m)).?;
+        try testing.expect(l2.host.ptr == l.host.ptr and gpu.lent_copy == null);
+        try gpu.restore(l2, false);
+        try testing.expect(gpu.lent_copy == null);
         const y1 = try a.alloc(f32, rows);
         try testing.expect(gpu.matvec(m, xv, y1));
         try testing.expectEqualSlices(f32, y0, y1);

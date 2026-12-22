@@ -782,6 +782,16 @@ pub const XPf = struct {
         return true;
     }
 
+    /// Whether the ring and its buffers are held or can be had now (a streamer kept from the
+    /// last prompt holds none: release); they are taken here, before the first chunk.
+    pub fn takeRing(x: *XPf) !bool {
+        if (x.spans.len == 0 or x.ring != 0) return true;
+        if (x.xq != 0) x.release();
+        const ok = try x.acquireMode(true);
+        x.syncRes();
+        return ok;
+    }
+
     /// Places [0, eg) on the GPU from now on; copies in flight are drained first.
     pub fn share(x: *XPf, eg: usize) !void {
         if (eg == x.eg) return;

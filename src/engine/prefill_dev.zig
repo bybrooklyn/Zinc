@@ -378,8 +378,10 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     if (lent) |l| xpf.lent = .{ .dev = l.dev, .bytes = l.host.len };
     defer if (lent) |l| { // (an error: the streamer released first, below)
         xpf.lent = null;
-        gpu.restore(l) catch restoreFailed(gpu, m);
+        gpu.restore(l, false) catch restoreFailed(gpu, m);
     };
+    defer if (st.pf_ahead == 0) gpu.dropLentCopy();
+    errdefer gpu.dropLentCopy();
     // the chunk's VRAM before any chunk runs (so none fails halfway, its state half-advanced),
     // halved while short (another process, the desktop); none at all: the caller's host path.
     // Plan first: mirrors and the expert cache give back what the chunk has yet to take
@@ -481,12 +483,15 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     var xp = if (plan.stream) streamer(m, st, d, @min(tokens.len, per)) else null;
     // the ring refused for VRAM once attention took its share (sized by an estimate): the
     // lm_head lends its VRAM and the ring asks again, rather than the prompt's experts on the
-    // CPU (12-18: 85 MB short at 16K tokens in zn serve, ~550 tok/s against ~3,600)
-    if (xp == null and plan.stream and lent == null and xpf.XPf.short and lendAfterRefusal(tokens.len)) {
+    // CPU (12-18: 85 MB short at 16K tokens in zn serve, ~550 tok/s against ~3,600). Asked of
+    // a kept streamer too, on every slice: it gave its ring back after the last one
+    const n0 = @min(tokens.len, per);
+    const refused = if (xp) |x| n0 >= x.min_tokens and streamPays(x, c, n0) and !try x.takeRing() else xpf.XPf.short;
+    if (refused and plan.stream and lent == null and lendAfterRefusal(tokens.len)) {
         if (gpu.lend(m.lm_head) catch null) |l| {
             lent = l; // (restored below before the logits, the ring released first)
             xpf.lent = .{ .dev = l.dev, .bytes = l.host.len };
-            xp = streamer(m, st, d, @min(tokens.len, per));
+            if (xp == null) xp = streamer(m, st, d, n0); // (a kept one asks at its first chunk)
             lends_after_refusal += 1;
         }
     }
@@ -673,7 +678,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         lent = null;
         xpf.lent = null;
         const t0 = ttft.now();
-        gpu.restore(l) catch |e| { // (its region dropped: no garbage read as the lm_head)
+        gpu.restore(l, ahead > 0) catch |e| { // (its region dropped: no garbage read as the lm_head)
             restoreFailed(gpu, m);
             return e;
         };
@@ -969,6 +974,11 @@ pub fn dropSel(st: *const State) void {
     if (x.owner != @as(*const anyopaque, st)) return;
     x.deinit();
     d.pfs = null;
+}
+
+/// Free the lm_head's host copy kept for the prompt's next slice (a prompt cut short).
+pub fn dropLent(st: *const State) void {
+    if (st.trunk) |d| d.gpu.dropLentCopy();
 }
 
 /// Free attention's device K/V kept for st's next slice (a prompt cut short).
