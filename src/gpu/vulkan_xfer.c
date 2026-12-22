@@ -40,7 +40,16 @@ static bool import_piece(uintptr_t at, size_t len, uintptr_t tag) {
         vkDestroyBuffer(dev, h.buf, NULL);
         return false;
     }
-    if (nhosts == caphosts) caphosts = caphosts ? 2 * caphosts : 16, hosts = realloc(hosts, caphosts * sizeof *hosts);
+    if (nhosts == caphosts) {
+        size_t cap = caphosts ? 2 * caphosts : 16;
+        Host *nh = realloc(hosts, cap * sizeof *hosts);
+        if (!nh) {
+            vkFreeMemory(dev, h.mem, NULL);
+            vkDestroyBuffer(dev, h.buf, NULL);
+            return false;
+        }
+        hosts = nh, caphosts = cap;
+    }
     hosts[nhosts++] = h;
     return true;
 }
@@ -101,7 +110,7 @@ static bool stage_room(Stream *s, uint64_t want) {
     if (cap) remove_buf(find(s->stage.addr));
     uint64_t sz = want < (4 << 20) ? (4 << 20) : want > STAGE_MAX ? STAGE_MAX : want;
     if (!make_buf(sz, true, &s->stage)) return memset(&s->stage, 0, sizeof s->stage), false;
-    add_buf(s->stage);
+    if (!add_buf(s->stage)) return drop_buf(&s->stage), memset(&s->stage, 0, sizeof s->stage), false;
     s->stage_used = 0;
     return true;
 }

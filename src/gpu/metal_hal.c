@@ -48,15 +48,18 @@ typedef struct { uintptr_t base; size_t len; id buf; uintptr_t tag; bool owned; 
 static Buf *bufs;
 static size_t nbufs, capbufs;
 
-static void add_buf(uintptr_t base, size_t len, id buf, uintptr_t tag, bool owned) {
+static bool add_buf(uintptr_t base, size_t len, id buf, uintptr_t tag, bool owned) {
     if (nbufs == capbufs) {
-        capbufs = capbufs ? 2 * capbufs : 64;
-        bufs = realloc(bufs, capbufs * sizeof *bufs);
+        size_t cap = capbufs ? 2 * capbufs : 64;
+        Buf *nb = realloc(bufs, cap * sizeof *bufs);
+        if (!nb) return false; /* the old array stays valid */
+        bufs = nb, capbufs = cap;
     }
     size_t i = nbufs;
     while (i > 0 && bufs[i - 1].base > base) bufs[i] = bufs[i - 1], i--;
     bufs[i] = (Buf){ base, len, buf, tag, owned };
     nbufs++;
+    return true;
 }
 
 static bool find(uintptr_t p, id *buf, size_t *off) {
@@ -143,7 +146,9 @@ bool zinc_mtl_stream_sync(void *sp) {
 void *zinc_mtl_stream_create(void) {
     if (!dev) return 0;
     Stream *s = calloc(1, sizeof *s);
+    if (!s) return 0;
     s->q = M0(id, dev, "newCommandQueue");
+    if (!s->q) return free(s), (void *)0;
     return s;
 }
 
@@ -225,8 +230,9 @@ DevPtr zinc_mtl_buf_alloc(size_t bytes) {
     if (!b) return 0;
     uintptr_t p = (uintptr_t)M0(void *, b, "contents");
     pthread_mutex_lock(&mu);
-    add_buf(p, bytes, b, p, true);
+    bool ok = add_buf(p, bytes, b, p, true);
     pthread_mutex_unlock(&mu);
+    if (!ok) return M0(void, b, "release"), 0;
     return p;
 }
 
@@ -279,7 +285,8 @@ bool zinc_mtl_host_register(void *ptr, size_t bytes) {
     for (uintptr_t at = lo; at < hi && ok; at += step) {
         size_t len = hi - at < max_buf ? hi - at : max_buf & ~(pg - 1);
         id b = M4(id, dev, "newBufferWithBytesNoCopy:length:options:deallocator:", void *, (void *)at, NSUInteger, len, NSUInteger, 0, void *, 0);
-        if (b) add_buf(at, len, b, (uintptr_t)ptr, false); else ok = false;
+        if (!b) ok = false;
+        else if (!add_buf(at, len, b, (uintptr_t)ptr, false)) M0(void, b, "release"), ok = false;
         if (at + len >= hi) break;
     }
     if (!ok) drop_where((uintptr_t)ptr, true);
@@ -352,7 +359,9 @@ void *zinc_mtl_load_source(const char *src) {
     pool_pop(p);
     if (!lib) return 0;
     Module *m = malloc(sizeof *m);
+    if (!m) return M0(void, lib, "release"), (void *)0;
     m->lib = lib, m->src = strdup(src);
+    if (!m->src) return M0(void, lib, "release"), free(m), (void *)0;
     return m;
 }
 
@@ -411,6 +420,7 @@ void *zinc_mtl_get_func(void *mp, const char *name) {
     pool_pop(p);
     if (!f.pso) return 0;
     Func *out = malloc(sizeof *out);
+    if (!out) return M0(void, f.pso, "release"), (void *)0;
     *out = f;
     return out;
 }

@@ -39,10 +39,11 @@ static bool make_buf(uint64_t bytes, bool host, Buf *o) {
     VkMemoryAllocateInfo ai = { ST_MEMORY_ALLOCATE_INFO, &fl, rq.size, t };
     if (t == UINT32_MAX || vkAllocateMemory(dev, &ai, NULL, &o->mem) != 0) {
         vkDestroyBuffer(dev, o->buf, NULL);
+        uint32_t lim = props.properties.limits.maxMemoryAllocationCount; /* one allocation a buffer; some drivers allow more */
+        if (nbufs >= lim) fprintf(stderr, "zn: Vulkan: allocation failed with %zu buffers; the driver promises only %u\n", nbufs, lim);
         return false;
     }
-    vkBindBufferMemory(dev, o->buf, o->mem, 0);
-    if (host && vkMapMemory(dev, o->mem, 0, rq.size, 0, &o->map) != 0) {
+    if (vkBindBufferMemory(dev, o->buf, o->mem, 0) != 0 || (host && vkMapMemory(dev, o->mem, 0, rq.size, 0, &o->map) != 0)) {
         vkDestroyBuffer(dev, o->buf, NULL);
         vkFreeMemory(dev, o->mem, NULL);
         return false;
@@ -66,21 +67,24 @@ static void remove_buf(Buf *b) {
     nbufs--;
 }
 
-static void add_buf(Buf b) {
+static bool add_buf(Buf b) {
     if (nbufs == capbufs) {
-        capbufs = capbufs ? 2 * capbufs : 64;
-        bufs = realloc(bufs, capbufs * sizeof *bufs);
+        size_t cap = capbufs ? 2 * capbufs : 64;
+        Buf *nb = realloc(bufs, cap * sizeof *bufs);
+        if (!nb) return false; /* the old array stays valid */
+        bufs = nb, capbufs = cap;
     }
     size_t i = nbufs++;
     while (i > 0 && bufs[i - 1].addr > b.addr) bufs[i] = bufs[i - 1], i--;
     bufs[i] = b;
     used_bytes += b.size;
+    return true;
 }
 
 static uint64_t alloc_locked(size_t bytes, bool host, void **map) {
     Buf b;
     if (!dev || !bytes || !make_buf(bytes, host, &b)) return 0;
-    add_buf(b);
+    if (!add_buf(b)) return drop_buf(&b), 0;
     if (map) *map = b.map;
     return b.addr;
 }
@@ -475,9 +479,19 @@ static bool idle_locked(void) {
     return ok;
 }
 
+/* a stream that did not finish being made: nothing else has seen it */
+static Stream *stream_undo(Stream *s) {
+    if (s->xpool) vkDestroyCommandPool(dev, s->xpool, NULL);
+    vkDestroyCommandPool(dev, s->pool, NULL);
+    vkDestroySemaphore(dev, s->tl, NULL);
+    free(s);
+    return NULL;
+}
+
 static Stream *stream_new(void) {
     if (!dev) return NULL;
     Stream *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
     s->rec = -1;
     s->xrec = -1;
     VkCommandPoolCreateInfo pi = { ST_COMMAND_POOL_CREATE_INFO, NULL, POOL_RESET_COMMAND_BUFFER, qfam };
@@ -485,9 +499,10 @@ static Stream *stream_new(void) {
     VkSemaphoreCreateInfo si = { ST_SEMAPHORE_CREATE_INFO, &ty, 0 };
     VkCommandBuffer cbs[NCB];
     VkCommandBufferAllocateInfo ai = { ST_COMMAND_BUFFER_ALLOCATE_INFO, NULL, 0, 0, NCB };
-    if (vkCreateCommandPool(dev, &pi, NULL, &s->pool) != 0 || vkCreateSemaphore(dev, &si, NULL, &s->tl) != 0) return free(s), NULL;
+    if (vkCreateCommandPool(dev, &pi, NULL, &s->pool) != 0) return free(s), NULL;
+    if (vkCreateSemaphore(dev, &si, NULL, &s->tl) != 0) return vkDestroyCommandPool(dev, s->pool, NULL), free(s), NULL;
     ai.commandPool = s->pool;
-    if (vkAllocateCommandBuffers(dev, &ai, cbs) != 0) return free(s), NULL;
+    if (vkAllocateCommandBuffers(dev, &ai, cbs) != 0) return stream_undo(s);
     for (int i = 0; i < NCB; i++) s->ring[i].cb = cbs[i];
     if (xfer_queue) {
         VkCommandPoolCreateInfo xpi = { ST_COMMAND_POOL_CREATE_INFO, NULL, POOL_RESET_COMMAND_BUFFER, xfer_fam };
@@ -502,7 +517,9 @@ static Stream *stream_new(void) {
             }
         }
     }
-    streams = realloc(streams, (size_t)(nstreams + 1) * sizeof *streams);
+    Stream **ns = realloc(streams, (size_t)(nstreams + 1) * sizeof *streams);
+    if (!ns) return stream_undo(s);
+    streams = ns;
     streams[nstreams++] = s;
     return s;
 }
@@ -545,6 +562,7 @@ typedef struct { VkSemaphore sem; uint64_t value; VkQueryPool qp; bool timed; } 
 static void *event_new(bool timed) {
     if (!dev) return NULL;
     Event *e = calloc(1, sizeof *e);
+    if (!e) return NULL;
     if (timed && ts_bits) {
         VkQueryPoolCreateInfo qi = { ST_QUERY_POOL_CREATE_INFO, NULL, 0, QUERY_TIMESTAMP, 1, 0 };
         e->timed = vkCreateQueryPool(dev, &qi, NULL, &e->qp) == 0;

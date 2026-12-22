@@ -54,6 +54,7 @@ typedef const void *A; /* allocation callbacks (always NULL) */
     X(void, vkCmdCopyBuffer, (CB, VkBuffer, VkBuffer, uint32_t, const VkBufferCopy *))                                 \
     X(VkResult, vkQueueSubmit, (VkQueue, uint32_t, const VkSubmitInfo *, uint64_t))                                    \
     X(VkResult, vkCreateSemaphore, (VkDevice, const VkSemaphoreCreateInfo *, A, VkSemaphore *))                        \
+    X(void, vkDestroySemaphore, (VkDevice, VkSemaphore, A))                                                            \
     X(VkResult, vkGetSemaphoreCounterValue, (VkDevice, VkSemaphore, uint64_t *))                                       \
     X(VkResult, vkCreateQueryPool, (VkDevice, const VkQueryPoolCreateInfo *, A, VkQueryPool *))                        \
     X(void, vkCmdResetQueryPool, (CB, VkQueryPool, uint32_t, uint32_t))                                                \
@@ -97,6 +98,7 @@ static bool has_ext(VkPhysicalDevice p, const char *name) {
     uint32_t n = 0;
     vkEnumerateDeviceExtensionProperties(p, NULL, &n, NULL);
     VkExtensionProperties *e = calloc(n ? n : 1, sizeof *e);
+    if (!e) return false;
     vkEnumerateDeviceExtensionProperties(p, NULL, &n, e);
     bool ok = false;
     for (uint32_t i = 0; i < n && !ok; i++) ok = !strcmp(e[i].extensionName, name);
@@ -219,6 +221,7 @@ static uint32_t coop_probe(bool *f16_ok) {
     *f16_ok = false;
     if (!vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR || vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(pd, &n, NULL) != 0) return 0;
     VkCooperativeMatrixPropertiesKHR *c = calloc(n ? n : 1, sizeof *c);
+    if (!c) return 0;
     for (uint32_t i = 0; i < n; i++) c[i].sType = ST_COOPERATIVE_MATRIX_PROPERTIES;
     if (vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(pd, &n, c) == 0)
         for (uint32_t i = 0; i < n; i++) {

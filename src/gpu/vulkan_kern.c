@@ -19,6 +19,7 @@ typedef struct {
 void *zinc_vk_load(const Entry *e, size_t n) {
     if (!dev) return NULL;
     Module *m = malloc(sizeof *m);
+    if (!m) return NULL;
     m->e = e, m->n = n, m->made = calloc(n ? n : 1, sizeof *m->made);
     if (!m->made) return free(m), NULL;
     return m;
@@ -34,6 +35,7 @@ static bool reflect(const uint32_t *w, size_t nw, Func *f) {
     uint32_t *ptr_to = calloc(bound, 4), pc_struct = 0, *offs = calloc(MAXP, 4);
     bool *is_struct = calloc(bound, 1);
     bool *is_f16 = calloc(bound, 1);
+    if (!sz || !ptr_to || !offs || !is_struct || !is_f16) return free(sz), free(ptr_to), free(offs), free(is_struct), free(is_f16), false;
     uint32_t members[MAXP] = { 0 }, nm = 0, pc_ptr = 0;
     for (size_t i = 5; i < nw;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
@@ -90,8 +92,9 @@ void *zinc_vk_get_func(void *mp, const char *name) {
     unlock(&mu);
     if (had) return had;
     uint32_t *w = malloc(e->len + 4);
-    memcpy(w, e->spv, e->len);
     Func *f = calloc(1, sizeof *f);
+    if (!w || !f) return free(w), free(f), NULL;
+    memcpy(w, e->spv, e->len);
     snprintf(f->name, sizeof f->name, "%s", name);
     bool ok = reflect(w, e->len / 4, f) && f->push <= props.properties.limits.maxPushConstantsSize;
     if (f->coop && !(f->coop_f16 ? has_coop_f16 : has_coop)) return free(w), free(f), NULL; /* (no cooperative matrices here) */
