@@ -190,8 +190,10 @@ pub const Cache = struct {
     /// The next of nextPeriodic's points that ends a prefill slice too (0: none): multiples of
     /// `wide_every`. The rest are saved inside a chunk (pf_marks.zig). A run resumed at any point
     /// then reads the same slices as a cold one from the next end on. (Not the last point: its
-    /// short tail took a chunk of its own, 12-22: 0.45 s of an 8K prompt's 3.3.)
+    /// short tail took a chunk of its own, 12-22: 0.45 s of an 8K prompt's 3.3. Nor where one
+    /// slice holds the rest: a chat's ~1,000-token turn across 4096 took 1.3 s, not 0.8.)
     pub fn nextEnd(c: *const Cache, from: usize, end: usize, img: ?usize) usize {
+        if (end <= from + c.wide_every) return 0;
         var n = c.nextPeriodic(from, end, img);
         while (n > 0 and c.wide_every > c.every and n % c.wide_every != 0) n = c.nextPeriodic(n, end, img);
         return n;
@@ -583,6 +585,8 @@ test "prefix cache: periodic marks every `every` up to wide_from, every `wide_ev
     for ([_][2]usize{ .{ 0, 8 }, .{ 4, 8 }, .{ 8, 16 }, .{ 16, 24 }, .{ 96, 0 } }) |w| try std.testing.expectEqual(w[1], c.nextEnd(w[0], 100, null));
     try std.testing.expectEqual(@as(usize, 0), c.nextEnd(0, 7, null)); // the last, at 4: inside the chunk
     try std.testing.expectEqual(@as(usize, 0), c.nextEnd(8, 15, null));
+    try std.testing.expectEqual(@as(usize, 0), c.nextEnd(4, 12, null)); // one slice reads it all
+    try std.testing.expectEqual(@as(usize, 8), c.nextEnd(4, 13, null));
     try std.testing.expectEqual(@as(usize, 8), c.nextEnd(0, 15, null));
     c.wide_from = 18; // not a multiple of `every`: still a function of the position alone
     try std.testing.expectEqual(@as(usize, 16), c.nextPeriodic(12, 100, null));
