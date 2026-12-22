@@ -68,6 +68,16 @@ const Reply = struct {
     result: std.json.Value,
 };
 
+/// Why a server did not start: the last of its stderr.
+pub const Why = struct {
+    buf: [4096]u8 = undefined,
+    len: usize = 0,
+
+    pub fn text(w: *const Why) []const u8 {
+        return w.buf[0..w.len];
+    }
+};
+
 pub const Client = struct {
     a: std.mem.Allocator,
     io: std.Io,
@@ -81,6 +91,11 @@ pub const Client = struct {
 
     /// Spawns or connects, then initializes. `cfg`'s strings must outlive the client.
     pub fn start(a: std.mem.Allocator, io: std.Io, cfg: Config) !*Client {
+        return startWhy(a, io, cfg, null);
+    }
+
+    /// `start`; when it fails, `why` gets the end of the server's stderr (stdio servers).
+    pub fn startWhy(a: std.mem.Allocator, io: std.Io, cfg: Config, why: ?*Why) !*Client {
         const c = try a.create(Client);
         errdefer a.destroy(c);
         c.* = .{ .a = a, .io = io, .cfg = cfg, .t = undefined };
@@ -90,7 +105,12 @@ pub const Client = struct {
             c.t = .{ .http = try Http.init(a, io, u, cfg.headers) };
         } else return error.NoTransport;
         errdefer c.close();
-        try c.initialize();
+        c.initialize() catch |e| {
+            if (why) |w| if (c.t == .stdio) {
+                w.len = c.t.stdio.stderrTail(&w.buf).len;
+            };
+            return e;
+        };
         return c;
     }
 

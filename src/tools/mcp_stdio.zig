@@ -5,6 +5,7 @@ const rpc = @import("mcp_rpc.zig");
 const linux = std.os.linux;
 const win = @import("builtin").os.tag == .windows;
 const wp = @import("../sys/win_proc.zig");
+const Drain = @import("mcp_drain.zig");
 
 const Stdio = @This();
 const max_line = 64 << 20;
@@ -14,6 +15,7 @@ io: std.Io,
 child: std.process.Child,
 buf: std.ArrayList(u8) = .empty, // bytes read but not yet a whole line
 dead: bool = false,
+drain: ?*Drain = null, // the server's stderr, last 4 KiB; null if the thread could not start
 
 /// The server sees our environment (it needs PATH, HOME...) minus our own API key, with `env` on top.
 pub fn childEnv(a: std.mem.Allocator, env: []const rpc.KV) !std.process.Environ.Map {
@@ -43,9 +45,41 @@ pub fn spawn(a: std.mem.Allocator, io: std.Io, cmd: []const u8, args: []const []
         .environ_map = &map,
         .stdin = .pipe,
         .stdout = .pipe,
-        .stderr = .ignore,
+        .stderr = .pipe,
     });
-    return .{ .a = a, .io = io, .child = child };
+    var s: Stdio = .{ .a = a, .io = io, .child = child };
+    // a pipe nobody reads would block a chatty server: without the thread, close our end
+    const secrets = secretValues(a, &map, env) catch try a.alloc([]u8, 0);
+    if (s.child.stderr) |f| s.drain = Drain.start(a, io, f, secrets) catch blk: {
+        f.close(io);
+        s.child.stderr = null;
+        break :blk null;
+    };
+    return s;
+}
+
+/// Values of our secret-looking env vars, ZINC_API_KEY and the config's own `env`, longest first.
+fn secretValues(a: std.mem.Allocator, map: *const std.process.Environ.Map, env: []const rpc.KV) ![][]u8 {
+    var out: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (out.items) |x| a.free(x);
+        out.deinit(a);
+    }
+    var it = map.iterator();
+    while (it.next()) |kv| if (kv.value_ptr.len >= 8 and Drain.secretName(kv.key_ptr.*)) try out.append(a, try a.dupe(u8, kv.value_ptr.*));
+    for (env) |kv| if (kv.value.len >= 6) try out.append(a, try a.dupe(u8, kv.value));
+    if (!win) if (libc.getenv("ZINC_API_KEY")) |v| if (std.mem.span(v).len >= 4) try out.append(a, try a.dupe(u8, std.mem.span(v)));
+    std.mem.sort([]u8, out.items, {}, struct {
+        fn longer(_: void, x: []u8, y: []u8) bool {
+            return x.len > y.len;
+        }
+    }.longer);
+    return out.toOwnedSlice(a);
+}
+
+/// The last of the server's stderr (see mcp_drain), into `out`; empty when there is none.
+pub fn stderrTail(s: *Stdio, out: []u8) []const u8 {
+    return if (s.drain) |d| d.tail(out) else "";
 }
 
 /// Writes `msg` and a newline; a server that stops reading its stdin fails the send at
@@ -154,15 +188,21 @@ pub fn request(s: *Stdio, msg: []const u8, id: u64, deadline: i64) ![]u8 {
 
 /// Closes stdin, gives the server 2 s to exit, then kills it.
 pub fn deinit(s: *Stdio) void {
+    defer if (s.drain) |d| d.destroy();
     if (s.child.stdin) |f| {
         f.close(s.io);
         s.child.stdin = null;
     }
+    // the drain stops after the server is gone and before wait/kill close its pipe
     if (win) {
-        if (wp.waitExit(s.child.id.?, 2000)) _ = s.child.wait(s.io) catch {} else s.child.kill(s.io);
-    } else if (exitsWithin(s.child.id.?, 2000)) _ = s.child.wait(s.io) catch {} else {
+        const exited = wp.waitExit(s.child.id.?, 2000);
+        if (s.drain) |d| d.stop();
+        if (exited) _ = s.child.wait(s.io) catch {} else s.child.kill(s.io);
+    } else {
+        const exited = exitsWithin(s.child.id.?, 2000);
         // SIGKILL, not child.kill's SIGTERM: a server that ignores it would make the wait never return
-        _ = std.c.kill(s.child.id.?, .KILL);
+        if (!exited) _ = std.c.kill(s.child.id.?, .KILL);
+        if (s.drain) |d| d.stop();
         _ = s.child.wait(s.io) catch {};
     }
     s.buf.deinit(s.a);

@@ -28,6 +28,7 @@ const Entry = struct {
     client: ?*mcp.Client = null,
     err: ?anyerror = null,
     failed_at: i64 = 0,
+    why: mcp.Why = .{}, // the last start failure's stderr; guarded by Manager.lock
     lock: std.Io.Mutex = .init,
 };
 
@@ -63,7 +64,7 @@ pub const Manager = struct {
     catalog: ?[]mcp.ToolDef = null,
     catalog_lock: std.Io.Mutex = .init,
     loaded: std.ArrayList([]const u8) = .empty,
-    loaded_seq: u64 = 0,
+    loaded_seq: std.atomic.Value(u64) = .init(0),
     lock: std.Io.Mutex = .init,
 
     /// Configures the servers without starting any of them.
@@ -92,6 +93,14 @@ pub const Manager = struct {
         return null;
     }
 
+    /// The end of server `name`'s stderr from its last failed start (owned, `a`), or null.
+    pub fn startOutput(m: *Manager, a: std.mem.Allocator, name: []const u8) !?[]u8 {
+        m.lock.lockUncancelable(m.io);
+        defer m.lock.unlock(m.io);
+        for (m.entries) |*e| if (std.mem.eql(u8, e.cfg.name, name) and e.why.len > 0 and e.err != null) return try a.dupe(u8, e.why.text());
+        return null;
+    }
+
     /// The running client, (re)started if needed. Call with `e.lock` held.
     /// `fast` (a call/search that needs it): restart now, ignoring the retry
     /// floor; the prompt-head catalog scan respects it.
@@ -102,7 +111,11 @@ pub const Manager = struct {
             e.client = null;
         }
         if (e.err) |err| if (err == error.BadServerName or err == error.DuplicateServerName or (!fast and rpc.now(m.io) - e.failed_at < retry_ms)) return err;
-        const c = mcp.Client.start(m.a, m.io, e.cfg) catch |err| {
+        var why: mcp.Why = .{};
+        const c = mcp.Client.startWhy(m.a, m.io, e.cfg, &why) catch |err| {
+            m.lock.lockUncancelable(m.io);
+            e.why = why;
+            m.lock.unlock(m.io);
             e.err = err;
             e.failed_at = rpc.now(m.io);
             return err;
@@ -152,7 +165,7 @@ pub const Manager = struct {
         m.lock.lockUncancelable(m.io);
         defer m.lock.unlock(m.io);
         for (m.loaded.items) |n| if (std.mem.eql(u8, n, full)) return;
-        m.loaded_seq += 1;
+        _ = m.loaded_seq.fetchAdd(1, .monotonic);
         try m.loaded.append(m.a, try m.a.dupe(u8, full));
     }
 
@@ -174,7 +187,7 @@ pub const Manager = struct {
 
     /// Bump for every tool newly loaded (rendering watches it).
     pub fn loadedCount(m: *Manager) usize {
-        return m.loaded_seq;
+        return @intCast(m.loaded_seq.load(.monotonic));
     }
 
     /// Search the deferred catalog (BM25 over name+description+schema); the
@@ -207,6 +220,8 @@ pub const Manager = struct {
 
     /// The full def for `full` (manager-owned), or null.
     pub fn find(m: *Manager, full: []const u8) ?mcp.ToolDef {
+        m.catalog_lock.lockUncancelable(m.io);
+        defer m.catalog_lock.unlock(m.io);
         const cat = m.catalog orelse return null;
         for (cat) |t| if (std.mem.eql(u8, t.name, full)) return t;
         return null;
@@ -232,7 +247,12 @@ pub const Manager = struct {
             if (!e.cfg.enabled or !std.mem.eql(u8, e.cfg.name, rest[0..sep])) continue;
             e.lock.lockUncancelable(m.io);
             defer e.lock.unlock(m.io);
-            const c = try m.client(e, true);
+            const c = m.client(e, true) catch |err| {
+                // say why: the server's own last words beat "ServerDied"
+                const out = (m.startOutput(m.a, e.cfg.name) catch null) orelse return err;
+                defer m.a.free(out);
+                return .{ .text = try std.fmt.allocPrint(m.a, "error: MCP server {s} did not start ({s}). Its stderr:\n{s}", .{ e.cfg.name, @errorName(err), out }), .is_error = true };
+            };
             const r = c.call(rest[sep + 2 ..], args_json) catch |err| {
                 e.err = err;
                 return err;

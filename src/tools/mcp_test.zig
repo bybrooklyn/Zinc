@@ -262,3 +262,32 @@ test "mcp send: timeout after part of a message marks the client dead" {
     try t.expectError(error.Timeout, s.send("y", rpc.now(s.io) - 1));
     try t.expect(!s.dead);
 }
+
+test "mcp stdio: a server that dies at start has its stderr shown, secrets blanked (#148)" {
+    std.Io.Dir.cwd().access(t.io, "/bin/sh", .{}) catch return error.SkipZigTest;
+    const env = [_]mcp.KV{.{ .name = "MY_API_KEY", .value = "hunter2hunter2" }};
+    const cfg: mcp.Config = .{ .name = "bad", .command = "/bin/sh", .args = &.{ "-c", "echo 'boom: cannot bind' >&2; echo \"key=$MY_API_KEY\" >&2; exit 3" }, .env = &env };
+    var why: mcp.Why = .{};
+    try t.expectError(error.ServerDied, mcp.Client.startWhy(a, t.io, cfg, &why));
+    try t.expect(std.mem.indexOf(u8, why.text(), "boom: cannot bind") != null);
+    try t.expect(std.mem.indexOf(u8, why.text(), "hunter2hunter2") == null);
+    try t.expect(std.mem.indexOf(u8, why.text(), "key=[redacted]") != null);
+    // through the manager: a call reports it
+    var m = try mcp.Manager.init(a, t.io, &.{cfg});
+    defer m.deinit();
+    const r = try m.call("mcp__bad__x", "{}");
+    defer r.deinit(a);
+    try t.expect(r.is_error and std.mem.indexOf(u8, r.text, "boom: cannot bind") != null);
+}
+
+test "mcp stdio: a chatty server's stderr never blocks it (#148)" {
+    std.Io.Dir.cwd().access(t.io, "/usr/bin/python3", .{}) catch return error.SkipZigTest;
+    var f: Fake = undefined;
+    try f.init();
+    defer f.deinit();
+    // 400 KiB to stderr, far past the 64 KiB pipe, then the normal fake server
+    const wrap = try std.fmt.allocPrint(a, "import sys\nsys.stderr.write('e' * 400000)\nsys.stderr.flush()\nexec(open('{s}').read())", .{f.script});
+    defer a.free(wrap);
+    const c = try mcp.Client.start(a, t.io, .{ .name = "chat", .command = "/usr/bin/python3", .args = &.{ "-c", wrap } });
+    c.stop();
+}
