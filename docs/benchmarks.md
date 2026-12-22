@@ -54,7 +54,9 @@ Reproduce: `just perf` (runs `zn bench model`: decode after a short and an 8K pr
 |---|---|---|---|
 | 8,029 tokens, before rounds 2-3 | 242-254 | measured | 615ca4d6, `docs/22` |
 | 8K, night of 2026-12-08/09 (RTX 3070 Ti + Ryzen 9700X) | ~2,600 | measured, no run record kept | `docs/07` line 5 (the README quoted this until 2026-12-21). The commit is not named |
-| 8,192 tokens, v1.1.1, median of 3, two rounds, 2026-12-16 | 3,444 / 3,513 | measured, run record not in the repo | `zn bench model` (the README's ~3,500). v1.0.0 the same night: 2,429 / 2,386 |
+| 8,192 tokens, v1.1.1, median of 3, two rounds, 2026-12-16 | 3,444 / 3,513 | measured, run record not in the repo | `zn bench model` (the README's ~3,500 until 2026-12-21; repeats, not a new prompt). v1.0.0 the same night: 2,429 / 2,386 |
+| 8,192 tokens never read before, 403d42ed and 1d06bff4, 2026-12-21, first pass of seven runs, the PLE table (q8g32) out of the page cache, the SSD's link at PCIe Gen1 | 2,070-2,496, median 2,212 | measured, run record not in the repo | `zn bench model`, repeat 1 of 3. Repeats 2 and 3, rows in RAM: 2,600-3,460. An eighth run is left out: 176, the machine's load jumped to 23 |
+| The same, rows read from a zstd-compressed btrfs checkpoint (no table extracted) | 380-402 | measured | two runs. The `v1.1.1` row above is a median of 3 and hides its first pass |
 | 42K / 80K / 162K / 325K tokens, one run each, 580739aa, 2026-12-09 | 2,009 / 1,915 / 1,465 / 747 | measured, run record not in the repo | `zn gen` |
 | 8K after round 2 (tensor-core int8 GEMM, chunk-parallel GDN, tiled indexer, streamed experts) | TBD (measuring) | | `docs/22` M1, `docs/33` |
 | 8K after round 3 (m16n8k32 GEMM, GPU selection, tensor-core attend, GPU routing) | TBD (measuring) | | `docs/33` |
