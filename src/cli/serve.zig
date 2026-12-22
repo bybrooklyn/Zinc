@@ -159,6 +159,8 @@ fn badFlag(err: *std.Io.Writer, flag: []const u8, code: u8) u8 {
 }
 
 pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, stdout: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+    var shutdown_installed = false;
+    defer if (shutdown_installed) shutdown.uninstall();
     const usage = @backingInt(config.ExitCode.usage);
     var dir: ?[]const u8 = null;
     var ui_path: ?[]const u8 = null;
@@ -534,6 +536,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     if (tools_on) try startMcp(arena, gpa, io, data, &rt.reg, &mcps, out);
     // Ctrl+C / SIGTERM from here on stop the server gracefully (sys/shutdown.zig)
     try shutdown.install();
+    shutdown_installed = true;
     // the governor after the self-pipe exists: its poll only wakes on a Ctrl+C through it
     const gov_off = if (libc.getenv("ZINC_GOV")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
     if (!gov_off) g.start();

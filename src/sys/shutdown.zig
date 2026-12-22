@@ -121,30 +121,41 @@ test "a stop whose time is not stored yet is not overdue" {
     try std.testing.expect(!overdue());
 }
 
-/// Catch SIGINT and SIGTERM from here on (idempotent). Under is_test the watchdog
+/// Hold the SIGINT and SIGTERM handler until a matching uninstall. Under is_test the watchdog
 /// thread is not spawned (one process runs every test: it would leak and force-exit
 /// the runner); a forked child running a real command spawns it via spawnWatchdog().
 pub fn install() !void {
-    if (!@import("builtin").is_test) {
-        try spawnWatchdog();
-    } else if (owner != c.getpid()) {
-        try openPipe();
-        owner = c.getpid();
-        watching = false; // a forked child's threads did not survive the fork
-    }
-    setHandler(onSignal);
+    while (!handler_lock.tryLock()) std.atomic.spinLoopHint();
+    defer handler_lock.unlock();
+    try ensureOwner();
+    if (!@import("builtin").is_test) try spawnWatchdogLocked();
+    if (handler_users == 0) setHandler(onSignal);
+    handler_users += 1;
 }
 
+var handler_lock: std.atomic.Mutex = .unlocked;
+var handler_users: usize = 0;
 var owner: c.pid_t = 0;
 var watching = false;
 
 /// Open the self-pipe (once per process) and spawn the watchdog thread.
 pub fn spawnWatchdog() !void {
-    if (owner != c.getpid()) {
-        try openPipe();
-        owner = c.getpid();
-        watching = false;
-    }
+    while (!handler_lock.tryLock()) std.atomic.spinLoopHint();
+    defer handler_lock.unlock();
+    try ensureOwner();
+    try spawnWatchdogLocked();
+}
+
+fn ensureOwner() !void {
+    const pid = c.getpid();
+    if (owner == pid) return;
+    try openPipe();
+    owner = pid;
+    watching = false;
+    handler_users = 0;
+}
+
+fn spawnWatchdogLocked() !void {
     if (!watching) {
         (try std.Thread.spawn(.{}, watch, .{})).detach();
         watching = true;
@@ -176,14 +187,29 @@ fn openOne(fds: *[2]c.fd_t) !void {
     }
 }
 
-/// Back to the default action (the process dies on the next signal).
+/// Restore the default action when the last holder releases the handler.
 pub fn uninstall() void {
-    setHandler(null);
+    while (!handler_lock.tryLock()) std.atomic.spinLoopHint();
+    defer handler_lock.unlock();
+    if (handler_users == 0) return;
+    handler_users -= 1;
+    if (handler_users == 0) setHandler(null);
 }
 
 /// Whether the handler is installed.
 pub fn active() bool {
     return handled;
+}
+
+test "nested shutdown installs retain the handler until the last release" {
+    {
+        try install();
+        defer uninstall();
+        try install();
+        uninstall();
+        try std.testing.expect(active());
+    }
+    try std.testing.expect(!active());
 }
 
 var handled = false;
