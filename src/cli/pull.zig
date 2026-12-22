@@ -1,7 +1,7 @@
 const std = @import("std");
 const safetensors = @import("../pack/safetensors.zig");
 
-pub const default_repo = "OBLITERATUS/Qwen4-35B-A3B-OBLITERATED";
+pub const default_repo = @import("../config.zig").Model.repo_id;
 
 /// Letters, digits, '.', '_', '-': the name goes inside a single-quoted shell word (curl).
 pub fn isSafeShardName(name: []const u8) bool {

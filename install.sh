@@ -29,7 +29,6 @@ BUN_VER="1.4.2"
 BUN_SHA_x64="36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913"
 BUN_SHA_aarch64="54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda7"
 BUN_SHA_darwin_aarch64="90987a3a16d7db556d886ac3d551e7b6d3edf0a1cf43acaed622e8676be1d12f"
-MODEL_REPO="OBLITERATUS/Qwen4-35B-A3B-OBLITERATED"
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
@@ -310,7 +309,7 @@ EOF
 
 No terminal to ask questions on; run the setup later with:  zn setup   (or zn setup --yes)
 It downloads the signed model package via \`zn pull\` (~29-39 GB on first setup; see
-\`zn pull --help\`), or $MODEL_REPO (~104 GiB) plus the experts build, picks devices
+\`zn pull --help\`), or the raw checkpoint (~104 GiB) plus the experts build, picks devices
 and context and runs a smoke test. Then:  zn chat   or   zn serve   (zn service install keeps it running)
 
 EOF
