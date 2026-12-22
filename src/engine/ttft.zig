@@ -99,3 +99,27 @@ pub fn report() void {
 fn ms(ns: u64) f64 {
     return @as(f64, @floatFromInt(ns)) / 1e6;
 }
+
+/// A stretch's parts, printed as one line ("setup ms: buffers 40.1 state 12.0"). Nothing when off.
+pub const Laps = struct {
+    t: u64 = 0,
+    buf: [240]u8 = undefined,
+    n: usize = 0,
+
+    pub fn begin() Laps {
+        return .{ .t = now() };
+    }
+
+    /// The time since the last mark was `name`'s.
+    pub fn mark(l: *Laps, comptime name: []const u8) void {
+        if (!on()) return;
+        const t = now();
+        const out = std.fmt.bufPrint(l.buf[l.n..], " " ++ name ++ " {d:.1}", .{@as(f64, @floatFromInt(t - l.t)) / 1e6}) catch return;
+        l.n += out.len;
+        l.t = t;
+    }
+
+    pub fn print(l: *const Laps, comptime what: []const u8) void {
+        if (l.n > 0) std.debug.print("  " ++ what ++ " ms:{s}\n", .{l.buf[0..l.n]});
+    }
+};

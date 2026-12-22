@@ -317,6 +317,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     const E = c.num_experts;
     const gpu = d.gpu;
     const t_setup = ttft.now();
+    var laps = ttft.Laps.begin();
     split_off = if (libc.getenv("ZINC_PF_SPLIT")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
     route_off = if (libc.getenv("ZINC_PF_ROUTE")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
     embed_gpu_off = if (libc.getenv("ZINC_PF_EMBED_GPU")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
@@ -372,6 +373,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     if (tokens.len >= 1024) if (d.xpf) |x| x.recheckCopy(); // before the plan reads its rates
     const plan = chunkPlan(m, st, d, tokens.len, @max(1, per_in), gpu.lendable(m.lm_head));
     var per = plan.per;
+    laps.mark("plan");
     // the lm_head's VRAM to the expert ring for the prompt (its bytes wait on the host; back
     // before the logits, at the same address): a longer chunk fits beside the trunk
     const t_lend = ttft.now();
@@ -385,6 +387,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     defer if (st.pf_ahead == 0) gpu.dropLentCopy();
     errdefer gpu.dropLentCopy();
     @import("xadapt.zig").claimStep();
+    laps.mark("lend");
     // the last slice's K/V and keys, if this one's longer chunks cannot use them: the plan
     // counted their VRAM as free (12-19: held until take() below, they had 4096-token chunks
     // refused, or the selection, and with it attention, on the CPU for the slice)
@@ -406,6 +409,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             if (d.ad) |a| a.dropMirror();
         }
     }
+    laps.mark("room");
     while (true) {
         if (fit(d, b, c, @min(tokens.len, per))) |_| break else |e| {
             if (e != error.GpuOom) return e;
@@ -414,6 +418,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             per /= 2;
         }
     }
+    laps.mark("buffers");
     var arena = std.heap.ArenaAllocator.init(st.allocator);
     defer arena.deinit();
     @import("gpu.zig").noteVram(.prefill);
@@ -442,8 +447,10 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // too, so a disconnect between chunks keeps a consistent state to resume from.
     // pull any decode-resident PLE rings before d.push invalidates d.ple_state; during prefill
     // PLE rings stay resident in VRAM across chunks and are pulled once on exit/error.
+    laps.mark("host");
     try d.plePull(st);
     try d.push(st);
+    laps.mark("state");
     pp.begin(gpu.stream);
     defer pp.report(tokens.len);
     d.gdn_on_dev = true;
@@ -474,6 +481,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         const free = @import("placement.zig").avail(gpu);
         if (want > free) _ = h(want - free);
     };
+    laps.mark("ask");
     // the selection first: index keys are 1/16 of K/V's bytes and take the most CPU time
     const pfs = if (st.kv_f32 or st.trace != null or tokens.len + ahead < PfAttn.min_tokens) null else PfSel.take(&d.pfs, st.allocator, gpu, c, st, total, @min(tokens.len, per)) catch null;
     defer if (ahead == 0 or pfs == null) dropSel(st);
@@ -489,6 +497,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     const gather_ok = !st.kv_f32 and (st.kv_codec == .bf16 or st.kv_codec == .nvfp4);
     const pfg = if (pfa == null and pfs != null and gather_ok) PfAttn.initGather(st.allocator, gpu, c, total, @min(tokens.len, per)) catch null else null;
     defer if (pfg) |x| x.deinit();
+    laps.mark("kv");
     const kb = c.idx_budget / @max(1, c.idx_group);
     const stage = if (pfa) |x| x.staged() else null; // pinned: attention in two parts (attnParts)
     const psel = stage orelse try arena.allocator().alloc(u32, @min(tokens.len, per) * kb);
@@ -509,12 +518,15 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         }
     }
     defer if (xp) |x| x.release(); // its VRAM back to decode
+    laps.mark("ring");
     var warm: @import("ple_warm.zig").Warm = undefined;
     const warming = warm.begin(m, st, tokens, per);
     defer if (warming) warm.stop();
     var xw: @import("pf_warm.zig").Warm = .{}; // CPU-path experts read ahead at route
     defer xw.stop();
     var done: usize = 0;
+    laps.mark("warm");
+    laps.print("setup");
     ttft.add(.setup, t_setup);
     ttft.note(0, 0, (tokens.len + per - 1) / per, if (xp != null and tokens.len >= xp.?.min_tokens) "GPU trunk, streamed experts" else "GPU trunk, CPU experts");
     if (ttft.on()) std.debug.print("prefill: {d} tokens in chunks of {d} (asked {d}), VRAM free {d} MB, attention {s}, experts {s}, streamer {d} slots{s}, lm_head lent {d} MB ({d} ms down)\n", .{ tokens.len, per, per_in, gpu.freeVram() >> 20, if (pfa != null) "GPU" else if (pfg != null) "GPU (gather)" else "CPU", if (plan.stream) "streamed" else "on the CPU (planned)", if (xp) |x| x.R else 0, if (xp) |x| (if (x.carve) " in the lm_head's VRAM" else "") else "", if (lent) |l| l.host.len >> 20 else 0, lend_ns / 1_000_000 });
