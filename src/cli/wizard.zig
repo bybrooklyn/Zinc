@@ -49,7 +49,7 @@ pub const SavedConfig = struct {
     /// serve's --experts default ("": the usual file).
     experts_buf: [256]u8 = undefined,
     experts_len: u16 = 0,
-    /// MTP drafts: auto (only with --mtp), on (the pulled head), off.
+    /// MTP drafts: auto (serve: the head that is here, where it fits in VRAM), on (the pulled head), off.
     mtp: enum { auto, on, off } = .auto,
     /// Caps on the RAM and VRAM serve plans with, MiB (0: what is free).
     ram_mib: u64 = 0,

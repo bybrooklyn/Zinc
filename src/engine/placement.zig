@@ -106,6 +106,7 @@ pub const Want = struct {
     ctx: usize = 1 << 20,
     sessions: usize = 1,
     mtp: bool = false,
+    mtp_auto: bool = false, // nobody asked for the head: planned only with its experts in VRAM too
     dflash: u64 = 0, // the DFlash2 drafter's int8 VRAM (gen --dflash; 0: none)
     dflash_bf16: u64 = 0, // the same drafter in BF16 (0: unavailable or disabled)
     gpu_attn: bool = true,
@@ -215,6 +216,12 @@ pub fn mirrorCap(n: usize, al: usize) usize {
 pub fn plan(z: Sizes, free_vram: ?u64, free_ram: ?u64, w: Want) Plan {
     var p: Plan = .{ .vram = free_vram, .ram = free_ram, .ctx = w.ctx };
     if (free_vram) |v| vram(&p, z, v, w);
+    if (w.mtp and w.mtp_auto and !p.mtp_x) {
+        // (on the host its experts cost more than the drafts give, and its matrices hold cache room)
+        var o = w;
+        o.mtp = false;
+        return plan(z, free_vram, free_ram, o);
+    }
     if (free_ram) |r| ram(&p, z, r, w);
     return p;
 }
@@ -511,6 +518,16 @@ test "experts copy: 12 GiB free on a 30 GiB box with swap still copies" {
     try t.expect(!plan(qwen4, owner_vram, 10 * GiB, .{}).experts_ram);
     ram_slack = 0;
     try t.expect(plan(qwen4, owner_vram, 15 * GiB, .{}).experts_ram); // 12.97 + 2 GiB
+}
+
+test "a head nobody asked for is planned whole or not at all" {
+    const room = plan(qwen4, 5700 * MiB, null, .{ .ctx = 32768, .mtp = true, .mtp_auto = true });
+    try t.expect(room.mtp_x);
+    const none = plan(qwen4, owner_vram, null, .{ .ctx = 32768, .mtp = true, .mtp_auto = true });
+    const off = plan(qwen4, owner_vram, null, .{ .ctx = 32768 });
+    try t.expect(!none.mtp_x and none.mtp_bytes == 0);
+    try t.expectEqual(off.xcache_slots, none.xcache_slots);
+    try t.expectEqual(off.attn_cap, none.attn_cap);
 }
 
 test "collaborator: int8 trunk, full mirror, MTP, ~25 layers resident and a cache" {

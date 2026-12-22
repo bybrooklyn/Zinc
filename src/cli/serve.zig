@@ -252,7 +252,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const out = filt.writer();
     filt.facts.cpu = @import("perf_env.zig").cpuName(arena, io);
     if (spec_n == 0 or saved.mtp == .off) mtp_path = null;
-    const lookup_depth = spec_n orelse if (mtp_path == null) engine.spec.default_lookup_depth else 0;
     // the startup plan's knobs (placement.zig); ZINC_PLAN_DRY=1 only prints the plan
     engine.placement.want.ctx = ctx;
     if (engine.kv_room.start_codec) |sc| engine.placement.want.kv = switch (sc) {
@@ -303,6 +302,11 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     defer ckpt.deinit();
     filt.facts.model = load.modelName(model_dir);
     filt.facts.model_bytes = ckpt.file_bytes;
+    // mtp "auto": the head that is already here, if the plan has room for all of it
+    const mtp_auto = mtp_path == null and saved.mtp == .auto and spec_n == null and gpu_spec.mode != .off;
+    if (mtp_auto) mtp_path = try autoHead(io, arena, home, model_dir, &ckpt);
+    engine.placement.want.mtp = mtp_path != null;
+    engine.placement.want.mtp_auto = mtp_auto;
     engine.trunk_cache.source = &ckpt;
     sp.mark("open");
     const cfg_json = load.modelFile(io, arena, model_dir, &ckpt, &.{"config.json"}) orelse {
@@ -354,6 +358,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     };
     engine.warm.start(); // the experts into RAM while the rest loads and requests come
     model.preload(gpu);
+    if (mtp_auto and !autoFits(gpu != null)) dropHead(&mtp_path);
 
     const tok_json = load.modelFile(io, arena, model_dir, &ckpt, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse {
         try err.print("zn serve: no tokenizer.json in '{s}'\n", .{model_dir});
@@ -368,15 +373,20 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var settings: slots.Settings = .{ .pool = pool, .max_context = ctx };
     // --spec N: draft up to N tokens a step by prompt lookup, verified in one batched pass
     // (ZINC_SPEC_TREE=1 with --mtp: lookup as a second branch beside MTP's, when greedy)
-    if (mtp_path == null or envOn("ZINC_SPEC_TREE")) settings.lookup_depth = lookup_depth;
+    if (mtp_path == null or envOn("ZINC_SPEC_TREE")) settings.lookup_depth = spec_n orelse if (mtp_path == null) engine.spec.default_lookup_depth else 0;
     // --mtp FILE: the MTP head drafts instead, --spec N tokens a round (default 2)
     var mtp: @import("gen.zig").Mtp = .{};
     defer mtp.deinit(gpa);
     if (mtp_path) |path| {
-        settings.speculative = mtp.load(io, gpa, &model, pool, gpu, path, spec_n orelse 0, &tok) catch |e| {
+        settings.speculative = mtp.load(io, gpa, &model, pool, gpu, path, spec_n orelse 0, &tok) catch |e| bad: {
             try err.print("zn serve: cannot load MTP head '{s}': {s} ({s})\n", .{ path, @errorName(e), engine.diag.last });
             try err.flush();
-            return @backingInt(config.ExitCode.pack_invalid);
+            if (!mtp_auto) return @backingInt(config.ExitCode.pack_invalid);
+            mtp.deinit(gpa); // nobody asked for it: serve without
+            mtp = .{};
+            dropHead(&mtp_path);
+            settings.lookup_depth = engine.spec.default_lookup_depth;
+            break :bad null;
         };
     }
     sp.mark("mtp");
@@ -756,6 +766,27 @@ fn countMcp(reg: *const tools.tool.Registry) usize {
     var n: usize = 0;
     for (reg.list.items) |t| n += @intFromBool(std.mem.startsWith(u8, t.name, "mcp__"));
     return n;
+}
+
+/// The MTP head already on this machine: the package's own, else the one `zn pull --mtp` made.
+fn autoHead(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: []const u8, ckpt: *const engine.Checkpoint) !?[]const u8 {
+    if (load.isPackage(ckpt)) return if (@import("../zir/mount.zig").present(ckpt, "mtp")) model_dir else null;
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}/models/mtp.safetensors", .{ home, config.dataDirName(io, home) });
+    std.Io.Dir.cwd().access(io, path, .{}) catch return null;
+    return path;
+}
+
+/// Drafting pays where it was measured: CUDA, the head and its experts in VRAM.
+fn autoFits(gpu: bool) bool {
+    const p = engine.placement.current orelse return false;
+    return gpu and hal.api == .cuda and !hal.hip and p.mtp_x;
+}
+
+/// Serve without the head: the room planned for it goes to the experts.
+fn dropHead(path: *?[]const u8) void {
+    path.* = null;
+    engine.placement.want.mtp = false;
+    engine.placement.mtp_pending = 0;
 }
 
 /// The memory governor over the PLE row caches, the slots and the experts if locked or floored.
