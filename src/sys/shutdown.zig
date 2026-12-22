@@ -1,7 +1,7 @@
 //! Ctrl+C / SIGTERM: the first asks for a graceful stop, the second (or the watchdog) exits.
-//! The handler only counts and writes a byte to two self-pipes: `fd()`'s, never drained, so
-//! every poll() that includes it wakes; and the watchdog's own, which its thread drains
-//! before it prints the notice and forces the exit. A quiet `request()` (a restart) never
+//! The handler only counts, prints the notice and writes a byte to two self-pipes: `fd()`'s,
+//! never drained, so every poll() that includes it wakes; and the watchdog's own, which its
+//! thread drains before it forces the exit. A quiet `request()` (a restart) never
 //! arms it. Bytes are written only while a watchdog runs (or from a real signal): an
 //! in-process test's request()/wake() leaves nothing behind in `fd()`'s pipe.
 const std = @import("std");
@@ -81,7 +81,11 @@ pub fn reset() void {
 
 fn onSignal(_: if (win) c.SIGNAL else c.SIG) callconv(.c) void {
     no_watchdog.store(false, .seq_cst); // a real signal re-arms the watchdog
-    if (count.fetchAdd(1, .acq_rel) == 0) since.store(monoMs(), .release);
+    if (count.fetchAdd(1, .acq_rel) == 0) {
+        since.store(monoMs(), .release);
+        // here, not on the watchdog thread: a quick stop can end the process before that runs
+        if (watching and (win or writable(2))) say("\nzn: shutting down (Ctrl+C again to force)\n");
+    }
     if (pipe_fds[1] >= 0) _ = c.write(pipe_fds[1], "x", 1);
     if (wd_fds[1] >= 0) _ = c.write(wd_fds[1], "x", 1);
 }
@@ -222,7 +226,6 @@ fn watch() void {
         // Only a real stop (count > 0, watchdog armed) starts the countdown: a bare
         // wake (count 0) at a normal exit, or a quiet restart request, just loops back.
         if (count.load(.acquire) == 0 or no_watchdog.load(.seq_cst)) continue;
-        say("\nzn: shutting down (Ctrl+C again to force)\n");
         var waited: u32 = 0;
         while (count.load(.acquire) < 2 and waited < watchdog_ms and !no_watchdog.load(.seq_cst)) : (waited += 10) {
             var ts: c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
@@ -232,6 +235,12 @@ fn watch() void {
         say(if (count.load(.acquire) >= 2) "zn: forced exit\n" else "zn: shutdown took too long; forced exit\n");
         force();
     }
+}
+
+/// A short write to f does not block now (a full pipe nobody reads would hold the handler).
+fn writable(f: c.fd_t) bool {
+    var p = [_]c.pollfd{.{ .fd = f, .events = c.POLL.OUT, .revents = 0 }};
+    return c.poll(&p, 1, 0) == 1 and p[0].revents & c.POLL.OUT != 0;
 }
 
 fn say(msg: []const u8) void {
@@ -367,6 +376,42 @@ test "a bare wake and a quiet request do not force the watchdog exit" {
     try std.testing.expect(pid > 0);
     const got = @import("shutdown_test.zig").waitExit(pid, 4000);
     try std.testing.expectEqual(@as(?u8, 0), got);
+}
+
+/// A forked child whose watchdog thread never got to run takes SIGINT and exits 0 at once,
+/// its stderr the pipe `err` (full: nothing fits in it any more).
+fn quickStop(err: [2]c.fd_t, full: bool) c.pid_t {
+    const pid = c.fork();
+    if (pid != 0) return pid;
+    _ = c.dup2(err[1], 2);
+    if (full) {
+        var junk: [4096]u8 = @splat('x');
+        while (writable(2)) _ = c.write(2, &junk, junk.len);
+    }
+    openPipe() catch c._exit(2);
+    watching = true;
+    reset();
+    setHandler(onSignal);
+    _ = c.kill(c.getpid(), .INT);
+    c._exit(if (requested()) 0 else 3);
+}
+
+test "a stop quicker than the watchdog thread still says so; a full stderr does not hold it" {
+    if (win) return error.SkipZigTest; // no fork
+    const waitExit = @import("shutdown_test.zig").waitExit;
+    for ([_]bool{ false, true }) |full| {
+        var err: [2]c.fd_t = undefined;
+        try std.testing.expectEqual(0, c.pipe(&err));
+        defer _ = c.close(err[0]);
+        const pid = quickStop(err, full);
+        _ = c.close(err[1]);
+        try std.testing.expect(pid > 0);
+        try std.testing.expectEqual(@as(?u8, 0), waitExit(pid, 4000));
+        if (full) continue;
+        var buf: [256]u8 = undefined;
+        const n = c.read(err[0], &buf, buf.len);
+        try std.testing.expect(n > 0 and std.mem.indexOf(u8, buf[0..@intCast(n)], "zn: shutting down (Ctrl+C again to force)") != null);
+    }
 }
 
 fn childCpuUs() i64 { // utime+stime of waited-for children (linux; 0 elsewhere)
