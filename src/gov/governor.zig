@@ -283,9 +283,11 @@ pub const Governor = struct {
         // released (idle, paused): the caches are at 0 and wake restores them as they were
         const released = if (g.o.idle) |i| i.state.load(.acquire) != .active else false;
         if (a != .none and !released and g.tryGate()) {
+            const rung = g.rungs[if (a == .shrink) g.lad.rung else g.lad.rung - 1];
             g.apply(a);
             g.lad.applied(a, now);
             g.gate.store(0, .release);
+            if (!@import("builtin").is_test) std.debug.print("zn: RAM {s}: {s} ({s}; {d} MB free, swap in {d:.0} out {d:.0} pages/s)\n", .{ if (a == .shrink) "given back" else "taken again", @tagName(rung), ladder.cause(g.cfg, s), s.avail >> 20, x.swapin, x.swapout });
         }
         if (g.xl) |*l| if (!unlocked and ladder.unlockIdle(g.cfg, g.lad.level, now -| g.idle_since.load(.monotonic)) and g.tryGate()) {
             g.unpin(); // or the kernel cannot take a page of them

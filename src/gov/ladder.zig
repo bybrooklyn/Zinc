@@ -40,6 +40,16 @@ pub fn raw(c: Config, s: Sample) u2 {
     return 1;
 }
 
+/// The first signal that makes `s` tight or critical, for the log.
+pub fn cause(c: Config, s: Sample) []const u8 {
+    if (s.avail < c.target) return "little RAM free";
+    if (s.trigger) return "programs waited for memory";
+    if (s.full10 > c.crit_full or s.some10 > c.tight_some) return "memory stalls";
+    if (s.swapin > c.tight_swapin) return "swapping";
+    if (s.cg_max > 0 or s.cg_high > 0) return "zn's own memory limit";
+    return "memory is free again";
+}
+
 pub const Action = enum { none, shrink, grow };
 
 pub const Ladder = struct {
