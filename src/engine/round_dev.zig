@@ -147,7 +147,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
         }
     }
     try gpu.put(b.streams, ch.streams[0 .. n * H4]);
-    for (m.layers, st.layers) |*layer, *ls| { // n-gram rows: read ahead (ZINC_PLE_ROUND_AHEAD)
+    for (m.layers, st.layers) |*layer, *ls| { // n-gram rows: read ahead (ple.round_ahead)
         if (layer.ple) |*p| @import("ple.zig").prefetchRound(c, p, &ls.ple.?, tokens, segs);
     }
     if (st.taps) |tp| try tp.ensureDev(gpu, n, c.hc_count);
