@@ -46,8 +46,8 @@ pub fn sizesOf(model: *const engine.Model, experts_file: u64) placement.Sizes {
 
 /// The MTP head's own lm_head rows (its draft vocabulary as int8; none: it shares the model's).
 fn draftRows(c: anytype) u64 {
-    const n = engine.draft_vocab.wanted();
-    return if (n == 0 or n >= c.vocab_size) 0 else n * @import("../engine/mat.zig").q8RowBytes(c.hidden_size);
+    const n = engine.draft_vocab.default_n;
+    return if (n >= c.vocab_size) 0 else n * @import("../engine/mat.zig").q8RowBytes(c.hidden_size);
 }
 
 /// VRAM of the trunk with `exact` classes bf16 and `fine` ones int8 per 32 (as gpu_prec.of).

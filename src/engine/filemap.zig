@@ -163,7 +163,7 @@ pub fn scanOnce(ptr: [*]const u8, len: usize) void {
     releasePages(ptr, len);
 }
 
-/// ZINC_EXPERTS_RANDOM=1: the experts' file views fault in only the page touched
+/// When set (tests): the experts' file views fault in only the page touched
 /// (MADV_RANDOM), advised on each view once mapped: a MAP_FIXED view does not inherit the
 /// advice of the reservation under it, so mount's old call never took effect. Off by
 /// default: from cold, a 1.27 MB expert faults in 8x slower so than with the kernel's
@@ -171,7 +171,7 @@ pub fn scanOnce(ptr: [*]const u8, len: usize) void {
 pub var random_views: ?bool = null;
 
 fn randomOn() bool {
-    return random_views orelse if (std.c.getenv("ZINC_EXPERTS_RANDOM")) |v| v[0] == '1' else false;
+    return random_views orelse false;
 }
 
 /// Advise [p, p+len) MADV_RANDOM, page-aligned down. One call when the range is

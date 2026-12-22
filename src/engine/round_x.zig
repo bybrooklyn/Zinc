@@ -33,7 +33,7 @@ pub const Scratch = struct {
     b_as: Ptr = 0, // [b_cap * mh][I / 64] f32 batched act scales
     b_grp: Ptr = 0, // [1 + b_cap * mh * 18] u32 grouped distinct experts
     b_cap: usize = 0,
-    gu: Ptr = 0, // [cap][mh][2I] f32 grouped gate_up (ZINC_XE_GROUP)
+    gu: Ptr = 0, // [cap][mh][2I] f32 grouped gate_up
     aq: Ptr = 0, // [cap][mh][I] i8 grouped act
     as_: Ptr = 0, // [cap][mh][I/64] f32 grouped act scales
     host: []u32, // tw's host copy, then [cap * mh] the CPU's slots (mixed)
@@ -89,7 +89,7 @@ fn plan(d: *Dev, c: *const Config, st: *const State, mo: anytype, li: usize) Pla
     const x = d.xc orelse return .cpu;
     if (st.bf16_experts or mo.bp == null or !bpx.cacheable(mo.bp.?) or !d.gpu.act8 or H % 64 != 0) return .cpu;
     if (x.resident(li)) {
-        const thin = st.trace != null or st.route_hist != null or st.min_expert_w != 0;
+        const thin = st.trace != null or st.route_hist != null;
         return if (!devstep.cpu_route and !thin and c.top_k <= 32) .routed else .resident;
     }
     return if (x.quota > 0) .cached else .cpu;

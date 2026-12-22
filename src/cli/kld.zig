@@ -509,7 +509,7 @@ pub const Chunks = struct {
         }
         if (c.pos == c.tokens.len) return null;
         const vocab = model.cfg.vocab_size;
-        const count = if (st.dev != null or st.route_hist != null or st.min_expert_w > 0)
+        const count = if (st.dev != null or st.route_hist != null)
             1
         else
             @min(c.logits.len / vocab, c.tokens.len - c.pos);
@@ -807,11 +807,6 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     defer if (dev) |d| d.deinit();
     st.dev = dev;
     if (skip > 0 or prefill_n > 0) st.trunk = dev; // the skipped context and the prompt prefill on the GPU, as a session's
-    if (libc.getenv("ZINC_MIN_EXPERT_W")) |v| st.min_expert_w = std.fmt.parseFloat(f32, std.mem.span(v)) catch 0;
-    if (saving and st.min_expert_w > 0) {
-        try out.print("zn kld: the reference must not prune experts (unset ZINC_MIN_EXPERT_W)\n", .{});
-        return fail(out);
-    }
     if (o.route_bias) |e| engine.moe_mod.route_bias_override = e;
     defer engine.moe_mod.route_bias_override = null;
     if (libc.getenv("ZINC_ROUTE_HIST") != null) {
@@ -889,7 +884,6 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
         try out.print("route bias eps {d}: {d} swaps ({d:.2}% of {d:.0} routed entries, CPU {d}, GPU {d})\n", .{ engine.moe_mod.routeBiasEps(), cpu + gs, 100 * @as(f64, @floatFromInt(cpu + gs)) / @max(tot, 1), tot, cpu, gs });
     }
     if (st.route_hist) |h| try printHist(out, h, model.cfg.numLayers(), model.cfg.num_experts);
-    if (st.min_expert_w > 0) try out.print("experts skipped below weight {d}: {d} of {d} ({d:.1}%)\n", .{ st.min_expert_w, st.experts_skipped, positions * model.cfg.numLayers() * model.cfg.top_k, 100.0 * @as(f64, @floatFromInt(st.experts_skipped)) / @as(f64, @floatFromInt(positions * model.cfg.numLayers() * model.cfg.top_k)) });
     try out.flush();
     return 0;
 }
@@ -930,8 +924,8 @@ test parseLayerList {
 fn pairedRun(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, ckpt: *engine.Checkpoint, model: *engine.Model, st: *engine.State, dev: ?*engine.devstep.Dev, gpu: ?*engine.Gpu, o: PairedOpts, seed: u64, resamples: usize, rows_cap: usize, shared: ?[]const u8, bytes: [2]?[]const u8, out: *std.Io.Writer) !u8 {
     const pairs = @import("kld_paired.zig");
     const doms = @import("kld_domains.zig");
-    if (st.route_hist != null or st.min_expert_w > 0) {
-        try out.writeAll("zn kld: paired mode does not combine with ZINC_ROUTE_HIST/ZINC_MIN_EXPERT_W\n");
+    if (st.route_hist != null) {
+        try out.writeAll("zn kld: paired mode does not combine with ZINC_ROUTE_HIST\n");
         return fail(out);
     }
     if (dev != null or gpu != null) {

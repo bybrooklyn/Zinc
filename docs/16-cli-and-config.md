@@ -22,7 +22,6 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_NO_DEVSTEP` | Decode with host copies per matvec instead of the GPU-resident trunk. |
 | `ZINC_NO_DEVPREFILL` | Prefill on the host path. |
 | `ZINC_NO_GRAPHS` | No CUDA graphs. |
-| `ZINC_XPF_Q46` | `0`: prompt prefill keeps Q4/Q6 routed experts on the CPU. Default on (2026-12-19, D22): chunks of `ZINC_XPF_MIN` (256) tokens or more stream the experts to the GPU when the layers' formats are BP3/Q4/Q6 (gate_up BP3, Q4 or Q6 with down Q4 or Q6) and the GPU has the sm_80 tensor-core kernels (Ada or newer) and the ring fits in VRAM. Else the CPU runs them and one line says why (`prefill experts stay on the CPU: ...`). The ring (about 690-920 MB) goes back to the decode expert cache after the prompt. 2K-token prefill on a 4070 Ti SUPER, uni q4-q6: 433-456 -> 1,744-1,774 tok/s. Greedy text and prefill KL match the CPU path except near-tie token flips (GPU and CPU arithmetic differ). `ZINC_XPF=0` turns off all prefill streaming. |
 | `ZINC_XCACHE_MB` | VRAM expert cache size; `0` off. Default: the plan's (what is left after the trunk, the attention mirror and the MTP head, 700 MB kept; none under 8 experts a layer). |
 | `ZINC_XCACHE_POLICY` | `lfu` (default: use counts halved every 64 tokens, the token's best 3 misses filled after it) or `lru2` (the old cache: LRU, second-miss admission, 2 fills a token). `ZINC_XCACHE_FILLS`, `ZINC_XCACHE_HALF`, `ZINC_XCACHE_WEIGHTED=1` (count router weight) tune `lfu`. `ZINC_XCACHE_STRATA=N`: Strata's batched swaps (every 2 tokens, gain 1.5, count 2, x0.92, N fills a round). `ZINC_XCACHE_REBAL=N`: per-layer quotas follow the counts every N tokens (`ZINC_XCACHE_FLOOR`, default 2 a layer). All opt-in: the replay finds them within ~1 point of the default (docs/26 §12). |
 | `ZINC_XRES_LAYERS` | Layers whose 256 experts all sit in VRAM (the file's tiles: ~332 MiB a layer at BP3/Q4, 396 at Q4), run there with no CPU experts. Default: the plan's (only past 96 cache slots a layer; a layer if there is no room for 8). |
@@ -45,23 +44,18 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_TTFT_PROF` | `1`: break a prompt's time to first token into tokenize, prefix lookup, setup, chunks, finish, head, snapshot and push (host wall time), and inside the chunks: GPU waits, experts, attention, attention prep, GDN, PLE, hyper-connections and the rest. Backend-neutral (CUDA, Vulkan, Metal, CPU prefill). |
 | `ZINC_PIN` | Default on: pool worker i on physical core i (both SMT siblings), core 0 left to the step thread. `0`: off; `cpu`: the first sibling only. |
 | `ZINC_SERIAL_SHARED`, `ZINC_OLD_GDN_HEAD` | A/B switches: shared expert after the routed ones; two-pass GDN head kernel. |
-| `ZINC_MIN_EXPERT_W`, `ZINC_ROUTE_HIST` | `kld` only: dynamic top-k threshold (a dead end, `21`); routing histogram. |
+| `ZINC_ROUTE_HIST` | `kld` only: routing histogram. |
 | `ZINC_KV` | `nvfp4`: NVFP4 KV cache (opt-in, `05`); default BF16. Tests ignore it. |
 | `ZINC_QCH` | `0`: ignore a correction head `<experts>.qch` beside the experts file (docs/43). Tests ignore it. |
-| `ZINC_EXPERT_PARTS` | Row parts per routed expert in decode; default 2, `1` = one task an expert. |
 | `ZINC_NO_GEMM` | Prefill uses the old batched int8 kernel (float activations), not the tiled int8 GEMM. |
 | `ZINC_NO_GROUP` | Matrices uploaded together still run one launch each. |
-| `ZINC_GDN_SEQ`, `ZINC_IDX_SEQ` | `1`: the sequential GDN prefill kernel; prefill attention token by token, not the tiled chunk indexer. |
 | `ZINC_PLE_CACHE_MB` | PLE n-gram rows kept in RAM (as stored, 256 B a BF16 row); `0` off. Default 512, at most 1/8 of available RAM. Decode's read-ahead threads come with it. |
 | `ZINC_API_KEY` | `serve`: the API key, as `--api-key` (kept out of the process list). |
 | `ZINC_GPU_ATTN` | `0`: decode attention on the CPU. Default: on the GPU. |
-| `ZINC_ATTN_ROWS` | `1`: a speculative round's rows go through attention in one set of launches a layer (`layerRows`), each row's result bit-identical to `layerAt`. Default off: the round takes `layerRange`. CUDA only, NVFP4/BF16 KV; int8 KV and two-level selection fall back to the per-row loop. |
 | `ZINC_NO_FUSE` | A/B switch: no fused decode kernels. |
-| `ZINC_MLP_FORK` | On by default (`0` turns it off): in plain single-token decode on resident layers, run the MoE block's independent chains (shared expert, experts' input) on two side streams while the base stream routes, joined before the routed experts read their outputs. Same kernels, inputs and outputs: bit-identical. CUDA only. RTX 4070 Ti SUPER, 4-bit trunk (`ZINC_TRUNK_Q4=1`): decode 175.9 -> 183.0 tok/s (+4.0%). |
 | `ZINC_BF16_DOWN` | With a qmat experts file, keep `down` BF16. |
 | `ZINC_MTP_HOST` | Keep the MTP head off the GPU-resident path. |
 | `ZINC_MTP_WINDOW` | The newest prompt entries the MTP head reads before its first draft (default 256; `0`: all of them, ~0.35 ms each on the CPU). |
-| `ZINC_DRAFT_VOCAB` | MTP draft vocabulary size (default 32768; `0`: the whole vocabulary). |
 | `ZINC_MTP_XHOST` | Keep the MTP head's routed experts on the CPU (not in VRAM, whatever the plan reserved); otherwise the plan reserves them beside the mirror's first 16K tokens when they fit past the expert cache's floor, and the plan and head lines say when they are on the host instead. |
 | `ZINC_DFLASH_MIX` | With `gen --dflash DIR`: lookup, the DFlash2 drafter and (with `--mtp`) the MTP head as sources; each round takes the one, or the two-branch tree of two, with the most expected tokens a ms (`spec_mix.zig`). |
 | `ZINC_DFLASH_BF16` | With `gen --dflash DIR` on a GPU: the drafter's weights. Unset: BF16 when the startup plan has room for them after the trunk, the mirror and the MTP head (and they leave some experts in VRAM), else int8; the plan line says which. `0`: int8. `1`: BF16, or no drafter (`NoVramForDrafter`) if they do not fit. Greedy output is the same either way; only the drafts change. |
@@ -73,7 +67,6 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_SPEC_FIXED` | `1`: always draft `--spec N` (MTP default 2) with the acceptance gate, instead of the adaptive depth (`spec.Depth`: per-position acceptance and measured round times, 0 when plain steps win; MTP up to `--spec N`, else 4). |
 | `ZINC_SPEC_EVICT` | `0`: verify every draft, as before. Default (with the adaptive depth): `spec_pick` keeps the prefixes of both branches with the most tokens per ms, each draft priced by the distinct CPU experts it is guessed to add (a token's last routing; resident and cached experts free). |
 | `ZINC_SPEC_PRIOR` | `1`: the adaptive depth starts each position's MTP acceptance at the head's measured chat rates (`spec.mtp_prior`: 0.69 / 0.65 / 0.63 / 0.58) instead of 0.5. `gen` only; off by default. |
-| `ZINC_SPEC_CONF` | `0`: the MTP head reports no draft confidences (`spec_pick` then uses each position's mean acceptance). |
 | `ZINC_SPEC_RECYCLE` | `1`: prompt lookup with no match drafts a chain of the model's last top token after each token (token recycling, arXiv 2408.08696; every verified row's argmax is kept). Default off. `zn bench recycle TOKENIZER FILE...`: lookup with and without it on recorded text, no model. |
 | `ZINC_SPEC_ROUTE_KEY`, `ZINC_SPEC_ROUTE_STATS` | `pair`: guess a draft's experts by (previous, token) instead of token. `1`: print the guesses' recall and how many rounds were cut, at exit. |
 | `ZINC_BENCH_PROF`, `ZINC_BENCH_VRAM`, `ZINC_BENCH_DRAFT_US` | `bench round`: kernel times of a 1- and 9-row round; the model's VRAM share of expert uses (%, default 20) and draft cost. |

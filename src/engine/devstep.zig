@@ -28,28 +28,16 @@ const qch = @import("qch.zig");
 var old_head = false;
 /// ZINC_SERIAL_SHARED=1: the shared expert after the routed ones instead of beside them (A/B).
 pub var serial_shared = false;
-/// ZINC_GDN_SEQ=1: prefill GDN token by token (k_gdn_head_n128), not chunkwise (A/B).
+/// Set (tests): prefill GDN token by token (k_gdn_head_n128), not chunkwise.
 /// Rounds (at most this many tokens) always go token by token: one launch, the state read once.
 pub const gdn_seq_max = 16;
 pub var gdn_seq = false;
 /// ZINC_NO_FUSE=1: decode's conv, head and int8 copy, and each streams update and the next
 /// norm, as separate launches (A/B).
 pub var no_fuse = false;
-/// ZINC_GDN_ROWS=0: the old multi-launch small-n GDN (the conv and norm launches and
-/// k_gdn_head_n128/k_gdn_head_t128) instead of the fused rows kernel; read once. Tests set it.
-pub var gdn_rows: ?bool = null;
-
-pub fn gdnRows() bool {
-    if (gdn_rows == null) gdn_rows = blk: {
-        const v = std.c.getenv("ZINC_GDN_ROWS") orelse break :blk true;
-        break :blk !std.mem.eql(u8, std.mem.span(v), "0");
-    };
-    return gdn_rows.?;
-}
-
 /// The fused rows kernel's shapes here: dk = dv = 128, K <= 8, on CUDA (not HIP/Vulkan/Metal).
 pub fn gdnRowsShape(c: anytype) bool {
-    return gdnRows() and hal.api == .cuda and !hal.hip and c.k_head_dim == 128 and c.v_head_dim == 128 and c.conv_kernel >= 1 and c.conv_kernel <= 8;
+    return hal.api == .cuda and !hal.hip and c.k_head_dim == 128 and c.v_head_dim == 128 and c.conv_kernel >= 1 and c.conv_kernel <= 8;
 }
 /// ZINC_RMS2048=1: the group-2048 fast paths in k_group_rms_q/k_add_rms_q/k_inject_rms_q
 /// (different reduction order than the loop; off by default so default numerics stay put).
@@ -169,7 +157,7 @@ pub const Dev = struct {
     xr_off: bool = false, // refused once: not asked again
     xrr: ?*@import("xround.zig").XRound = null, // the same for a round's rows (xround.zig)
     xrr_off: bool = false,
-    tls: ?*tlsplit.Split = null, // split-link for cache misses (tlsplit.zig, ZINC_TL_SPLIT=1)
+    tls: ?*tlsplit.Split = null, // split-link for cache misses (tlsplit.zig)
     pledev: []?PleDev = &.{}, // per layer, made at the first GPU PLE step
     ple_state: ?*State = null, // the state whose PLE rings live in pledev (host rings stale)
     ple_steps: u64 = 0, // PLE layers launched on the GPU (tests check the path ran)
@@ -341,7 +329,6 @@ pub const Dev = struct {
         // one graph per run of launches between copies (ZINC_NO_GRAPHS=1: plain launches)
         old_head = libc.getenv("ZINC_OLD_GDN_HEAD") != null;
         serial_shared = libc.getenv("ZINC_SERIAL_SHARED") != null;
-        gdn_seq = libc.getenv("ZINC_GDN_SEQ") != null;
         // on by default (ZINC_GPU_ATTN=0: the CPU core); tests set gpu_attn themselves
         if (libc.getenv("ZINC_GPU_ATTN")) |v| {
             gpu_attn = !std.mem.eql(u8, std.mem.span(v), "0");
@@ -356,7 +343,7 @@ pub const Dev = struct {
         gpu.act8 = if (libc.getenv("ZINC_GPU_ACT8")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
         no_fuse = libc.getenv("ZINC_NO_FUSE") != null;
         // the MoE block's independent chains on side streams (CUDA's streams and graphs)
-        gpu.fork_on = (if (libc.getenv("ZINC_MLP_FORK")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true) and !hal.metal and !hal.vulkan() and !hal.hip;
+        gpu.fork_on = !hal.metal and !hal.vulkan() and !hal.hip;
         rms2048 = blk: {
             const v = libc.getenv("ZINC_RMS2048") orelse break :blk false;
             break :blk !std.mem.eql(u8, std.mem.span(v), "0");
@@ -381,7 +368,6 @@ pub const Dev = struct {
         d.xc = try makeCache(gpa, gpu, model);
         @import("gpu.zig").noteVram(.cache);
         // split-link (tlsplit.zig): k of a cached layer's misses get their gate_up over PCIe
-        tlsplit.fromEnv();
         if (tlsplit.on and d.xc != null and model.layers.len > 0) {
             if (model.layers[0].moe.bp) |bp0| {
                 if (tlsplit.usable(bp0)) d.tls = tlsplit.Split.init(gpa, gpu, model.layers.len, 2 * c.moe_inter, c.hidden_size) catch null;
@@ -1101,7 +1087,7 @@ pub const Dev = struct {
     fn xrFor(d: *Dev, model: *const Model, st: *const State) !?*xroute.XRoute {
         const x = d.xc orelse return null;
         if (!(xroute.on or xroute.loop) or d.xr_off or cpu_route or serial_shared or d.dfr != null or @import("handoff.zig").sync or hal.metal or hal.vulkan()) return null; // (k_xroute, k_xland: CUDA's)
-        if (st.trace != null or route_trace.on() or st.route_hist != null or st.min_expert_w != 0) return null;
+        if (st.trace != null or route_trace.on() or st.route_hist != null) return null;
         if (x.s.o.policy != .lfu or d.pinned[0].host_ptr == null or d.pinned[1].host_ptr == null) return null;
         // slots to look up, for this model's layers (an MTP head's cache is one resident layer)
         if (x.quota == 0 or x.layers != model.layers.len or x.experts != model.cfg.num_experts) return null;
@@ -1393,7 +1379,7 @@ pub const Dev = struct {
             const res = if (d.xc) |x| x.resident(li) and m.bp != null and bpx.cacheable(m.bp.?) and !st.bf16_experts and xs != null else false;
             // a resident layer routes on the GPU too, and nothing comes back (the CPU routes
             // when tracing, counting or thinning the experts, or with ZINC_CPU_ROUTE=1)
-            const groute = res and !cpu_route and st.trace == null and !route_trace.on() and st.route_hist == null and st.min_expert_w == 0 and moe.routeBiasEps() == 0 and c.top_k <= 32;
+            const groute = res and !cpu_route and st.trace == null and !route_trace.on() and st.route_hist == null and moe.routeBiasEps() == 0 and c.top_k <= 32;
             const cached = !res and d.xc != null and d.xc.?.quota > 0 and m.bp != null and bpx.cacheable(m.bp.?) and !st.bf16_experts and xs != null;
             if (cached and xr != null) {
                 try xroute.layer(d, c, st, xr.?, li, m);
@@ -1402,7 +1388,7 @@ pub const Dev = struct {
                 normed = try d.addInto(c, true, next);
                 continue;
             }
-            // ZINC_MLP_FORK: the shared expert and the experts' input on side streams,
+            // the shared expert and the experts' input on side streams,
             // overlapping the routing. Their outputs are disjoint and read only after
             // the join, so the step stays bit-identical.
             const forking = gpu.fork_on and res and groute and d.dfr == null and st.taps == null and
@@ -1507,7 +1493,7 @@ pub const Dev = struct {
                 // stay inside the next segment (xc's pinned ring, audit D2)
                 try gpu.segEnd();
                 const t0 = Gpu.now();
-                // split-link (tlsplit.zig, ZINC_TL_SPLIT=1): k of the misses' gate_up go to
+                // split-link (tlsplit.zig): k of the misses' gate_up go to
                 // the GPU over PCIe beside the CPU's rest; k=0 is expertRows exactly. The
                 // misses keep routing order, and sumMixed sums in that order either way.
                 var split_k: usize = 0;
@@ -1606,7 +1592,7 @@ fn expertIn(xc: *xcache.XCache, m: anytype, x: Ptr) ![2]Ptr {
     return xc.quantIn(x);
 }
 
-/// The MoE block's three independent chains overlapped (ZINC_MLP_FORK): the shared expert
+/// The MoE block's three independent chains overlapped: the shared expert
 /// on side 0, the experts' input on side 1, the routing on the base, joined before the
 /// routed experts read them. False: no side stream or event, nothing launched (serial).
 fn forkMoe(d: *Dev, c: anytype, m: anytype, xc: *xcache.XCache, scale_done: bool, rin: *[2]Ptr) !bool {

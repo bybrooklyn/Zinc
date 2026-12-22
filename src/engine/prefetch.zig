@@ -404,7 +404,7 @@ fn copySet(pr: []u32, s: []const u32) void {
     @memset(pr[s.len..], std.math.maxInt(u32));
 }
 
-/// The default with no ZINC_PREFETCH set (ZINC_PREFETCH=0/ZINC_PREFETCH_OFF turn every
+/// The default with no ZINC_PREFETCH set (ZINC_PREFETCH=0 turns every
 /// mode off, in Slot.get). Kept modes: 1. a partial RAM tier: advise (docs/38: the SSD tail
 /// is on the critical path, no core gate); 2. fully resident experts on 8+ physical cores:
 /// load, the layer-ahead prefetcher (measured on a 9700X + 3070 Ti, release, gate prompts:
@@ -494,7 +494,7 @@ pub const Slot = struct {
             // GPU routing / the GPU loop are a different strategy for the same misses: an automatic
             // prefetcher would silently replace an explicit choice of theirs (only ZINC_PREFETCH=1 combines them)
             const xr = @import("xroute.zig");
-            break :blk envOpts() orelse defaultOpts(partial, resident, phys, flag("ZINC_PREFETCH_OFF") or xr.on or xr.loop) orelse return null;
+            break :blk envOpts() orelse defaultOpts(partial, resident, phys, xr.on or xr.loop) orelse return null;
         };
         const c = &model.cfg;
         const L = model.layers.len;

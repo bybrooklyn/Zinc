@@ -197,8 +197,8 @@ fn resumeAt(io: std.Io, f: std.Io.File, want: data.Header) !u32 {
 
 /// OUT.vocab from the text's token counts and the tokenizer's added tokens.
 fn writeVocab(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, tok: *const bpe.Tokenizer, V: usize, ids: []const u32, out_path: []const u8, out: *std.Io.Writer) !void {
-    const n = dv.wanted();
-    if (n == 0 or n >= V) return;
+    const n = dv.default_n;
+    if (n >= V) return;
     const counts = try dv.count(gpa, V, ids);
     defer gpa.free(counts);
     var always: std.ArrayList(u32) = .empty;

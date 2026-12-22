@@ -2,11 +2,10 @@
 //! their BP3 gate_up from k_tl_gu reading the experts' host RAM in place over PCIe while the
 //! CPU runs the rest in full and every split expert's down. Bit-identical by construction: the
 //! CPU quantizes x exactly as bpStep does, the kernel matches the BP3 oracle (split_test.zig),
-//! SiLU and the down stay on the path they already take. Behind ZINC_TL_SPLIT=1 (default off);
+//! SiLU and the down stay on the path they already take. Off outside tests (`on`);
 //! even then the section-2 rule (xsplit.TlCost) picks k from the measured rates, and k=0 is
 //! the old path to the bit.
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
 const Gpu = @import("gpu.zig").Gpu;
@@ -18,7 +17,7 @@ const warm = @import("warm.zig");
 const xsplit = @import("xsplit.zig");
 const math = @import("math.zig");
 
-/// Enabled (ZINC_TL_SPLIT=1; tests set it). Off by default.
+/// Enabled (tests set it). Off by default.
 pub var on = false;
 /// Layers this Split has page-locked (hostMap owned) or mapped (dev_pl != 0): their
 /// pages must not move (warm.moving / xtier rounds) while a mapping lives. layerDev
@@ -33,21 +32,12 @@ pub fn launchable(k: usize) bool {
 pub fn movesBlocked() bool {
     return pinned_layers > 0;
 }
-/// The measured rates behind the rule (tests set them, env overrides). Defaults: the owner's
+/// The measured rates behind the rule (tests set them). Defaults: the owner's
 /// box measured (PCIe 4.0 x16 ~24 GB/s: a 786 KB gate_up ~33 us + ~5 us kernel; 23 us expert).
 pub var cpu_us: f64 = 23;
 pub var pcie_us: f64 = 38;
-var env_read = false;
 
-pub fn fromEnv() void {
-    if (env_read) return;
-    env_read = true;
-    if (libc.getenv("ZINC_TL_SPLIT")) |v| on = !std.mem.eql(u8, std.mem.span(v), "0");
-    if (libc.getenv("ZINC_TL_CPU_US")) |v| cpu_us = std.fmt.parseFloat(f64, std.mem.span(v)) catch cpu_us;
-    if (libc.getenv("ZINC_TL_PCIE_US")) |v| pcie_us = std.fmt.parseFloat(f64, std.mem.span(v)) catch pcie_us;
-}
-
-/// How many of m misses' gate_ups go to the GPU, by the rule; 0 unless the flag is on.
+/// How many of m misses' gate_ups go to the GPU, by the rule; 0 unless `on` is set.
 pub fn pick(m: usize) usize {
     if (!on or m == 0) return 0;
     const c: xsplit.TlCost = .{ .cpu_us = cpu_us, .pcie_us = pcie_us };

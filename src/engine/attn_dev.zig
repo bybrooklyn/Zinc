@@ -189,10 +189,6 @@ pub var long_keys: usize = 0;
 /// VRAM the mirror leaves free (scratch allocated later); the operator's keep instead when
 /// set (keepFree: the expert cache leaves that plus its band and the mirror's room).
 pub var vram_keep: usize = 256 << 20;
-/// Batched round rows (layerRows); opt-in with ZINC_ATTN_ROWS=1, default off: layerRange (read once,
-/// then cached here; tests may set it). CUDA only: Vulkan/HIP/Metal take the old path.
-pub var attn_rows: ?bool = null;
-
 const RowsF = struct {
     prep: hal.Func = null,
     score: hal.Func = null,
@@ -912,15 +908,6 @@ pub const AttnDev = struct {
         a.rcap = 0;
     }
 
-    /// Whether rounds run batched (layerRows): CUDA only, opt-in with ZINC_ATTN_ROWS=1.
-    pub fn rowsBatched(a: *const AttnDev) bool {
-        _ = a;
-        if (hal.metal or hal.vulkan() or hal.hip) return false;
-        if (attn_rows) |v| return v;
-        attn_rows = if (std.c.getenv("ZINC_ATTN_ROWS")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else false;
-        return attn_rows.?;
-    }
-
     fn loadRows(a: *AttnDev) !void {
         if (a.rows_on) return;
         a.rf.prep = try a.gpu.func("k_attn_prep_rows");
@@ -995,7 +982,6 @@ pub const AttnDev = struct {
         for (segs) |l| n += l;
         const mw = a.metaWords();
         try a.roundBufs(n);
-        if (segs.len == 1 and a.rowsBatched()) _ = try a.ensureRows(n);
         const r2 = a.m.rot / 2;
         const one = a.host_meta;
         defer a.host_meta = one;

@@ -596,7 +596,7 @@ test "grouped rows (n = 2, 3, 4, 8) match per-row rows bit for bit, resident and
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    // the env switch reads once into xe_group: on here whatever ZINC_XE_GROUP says, restored after
+    // xe_group is on here, restored after
     const saved_group = xcache.xe_group;
     defer xcache.xe_group = saved_group;
     xcache.xe_group = true;

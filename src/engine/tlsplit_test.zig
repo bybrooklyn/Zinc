@@ -1,4 +1,4 @@
-//! The wired split-link (tlsplit.zig): with ZINC_TL_SPLIT on and the rule sending k>0 of the
+//! The wired split-link (tlsplit.zig): with tlsplit.on set and the rule sending k>0 of the
 //! misses to the GPU, missRows' rows are the CPU path's rows bit for bit (the down included),
 //! and usable()'s refusals keep the old path. Kernel-level bit-exactness is split_test.zig's.
 const std = @import("std");

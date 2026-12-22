@@ -431,15 +431,13 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     var ch = try prefill.Chunk.init(arena.allocator(), m, @min(tokens.len, per));
     ch.mb.prefill = true; // xtier: a real prefill chunk, off the decode decay clock
     // raised chunks' buffers go back to decode afterwards (int8 slots may point into them),
-    // the GEMMs' F16 copy and the GDN scratch too (~50 KB a token: ~200 MB at 4096); with
-    // ZINC_PREFILL_RELEASE=1 after every prefill
-    // more of the prompt to come (pf_ahead): kept for the next slice, whose setup they were most
+    // the GEMMs' F16 copy and the GDN scratch too (~50 KB a token: ~200 MB at 4096).
+    // More of the prompt to come (pf_ahead): kept for the next slice, whose setup they were most
     // of (12-22: 120-170 ms of ~160 for 4,096 tokens, every slice); endBufs gives them back
-    const release_all = libc.getenv("ZINC_PREFILL_RELEASE") != null;
     const raised = b.cap > per_in and (per > per_in or d.pf_kept != null);
-    d.pf_kept = if (raised and st.pf_ahead > 0 and per > per_in and !release_all) st else null;
+    d.pf_kept = if (raised and st.pf_ahead > 0 and per > per_in) st else null;
     errdefer if (raised) giveBack(d);
-    defer if (d.pf_kept != null) gpu.dropSlots() else if (release_all or raised) giveBack(d);
+    defer if (d.pf_kept != null) gpu.dropSlots() else if (raised) giveBack(d);
     var xrx: @import("pf_xcache.zig").Scratch = .{}; // short chunks' cached experts (B4)
     defer xrx.deinit(d, arena.allocator());
     const row = prefill.row;
@@ -959,10 +957,8 @@ pub var lend_min: usize = 1024;
 /// Prompts whose ring was refused and then fit in the lent lm_head (tests read it).
 pub var lends_after_refusal: usize = 0;
 
-/// After a refused ring: lend the lm_head and ask again, from lend_min tokens, unless
-/// ZINC_PF_LEND=0.
+/// After a refused ring: lend the lm_head and ask again, from lend_min tokens.
 fn lendAfterRefusal(n_tok: usize) bool {
-    if (std.c.getenv("ZINC_PF_LEND")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return false;
     return n_tok >= lend_min;
 }
 /// ZINC_PF_SPLIT=0: attention's groups and GPU work in one part (A/B).
@@ -1195,7 +1191,7 @@ fn streamPays(xs: ?*const xpf.XPf, c: anytype, n: usize) bool {
     return layerMs(xs, c, n, true) < layerMs(xs, c, n, false);
 }
 
-/// The model's streamed expert bytes when its formats are not BP3/Q4 (ZINC_XPF_Q46), set by
+/// The model's streamed expert bytes when its formats are not BP3/Q4 (xpf.Opts.q46), set by
 /// chunkPlan for its shape (hidden, inter, bytes); null: BP3/Q4.
 var plan_xb: ?[3]usize = null;
 
@@ -1214,8 +1210,8 @@ const lend_ms_per_gb: f64 = 200;
 /// (768 to 4096) when VRAM holds the bigger buffers beside attention's K/V (one slot: layers
 /// take turns) and the streamer's least (a layer of ring and its work buffers). Each way to
 /// run the prompt (experts streamed or on the CPU, the lm_head lent to the ring or not) gets
-/// its largest chunk; the least modelled time wins. ZINC_PF_LEND=0|1 and ZINC_XPF=0 pin
-/// those choices. `head`: bytes the lm_head would lend (0: none).
+/// its largest chunk; the least modelled time wins.
+/// `head`: bytes the lm_head would lend (0: none).
 fn resCount(m: *const Model, d: *const Dev) usize {
     if (hal.metal) return 0;
     const xc_ = d.xc orelse return 0;
@@ -1229,13 +1225,12 @@ fn resCount(m: *const Model, d: *const Dev) usize {
 
 fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usize, head: usize) Plan {
     plan_xb = modelExpertBytes(m);
-    const lend_env: ?bool = if (std.c.getenv("ZINC_PF_LEND")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else null;
-    const can_lend = head > 0 and (lend_env orelse true) and n_tok >= lend_min;
+    const can_lend = head > 0 and n_tok >= lend_min;
     const pinned: ?usize = if (std.c.getenv("ZINC_PREFILL_CHUNK")) |v| @max(1, std.fmt.parseInt(usize, std.mem.span(v), 10) catch per) else pin;
     const hooks = st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts;
     const opts = xpf.Opts.fromEnv();
     const can_stream = !d.xpf_off and !hooks and opts != null;
-    if (pinned) |pc| return .{ .per = pc, .lend = can_stream and can_lend and (lend_env orelse (n_tok > pc)) };
+    if (pinned) |pc| return .{ .per = pc, .lend = can_stream and can_lend and (n_tok > pc) };
     if (per < 256 or n_tok <= per or hooks) return .{ .per = per };
     const c = &m.cfg;
     const H = c.hidden_size;
@@ -1284,7 +1279,6 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
             }
         }
     }
-    if (lend_env) |v| best.lend = v and best.stream and can_lend;
     return best;
 }
 
@@ -1318,7 +1312,7 @@ fn streamDriverBytesRes(c: anytype, n: usize, lent: usize, with_ring: bool, with
 
 /// The expert streamer for chunks of up to `cap` tokens (made on first use), or null: the
 /// routed experts stay on the CPU (hooks that need them there, no bitplane experts, too
-/// small a chunk, ZINC_XPF=0, or a refused budget).
+/// small a chunk, or a refused budget).
 fn streamer(m: *const Model, st: *State, d: *Dev, cap: usize) ?*xpf.XPf {
     if (st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts or d.xpf_off) return null;
     const o = xpf.Opts.fromEnv() orelse return null;

@@ -304,7 +304,7 @@ test "round sorts a snapshot: counts bumped during a round never break the sort 
     }
 }
 
-test "unmove: a view mapped back is advised as mount's are (ZINC_EXPERTS_RANDOM, smaps rr)" {
+test "unmove: a view mapped back is advised as mount's are (random_views, smaps rr)" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const filemap = @import("filemap.zig");
     const linux = std.os.linux;

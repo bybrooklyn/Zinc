@@ -355,7 +355,7 @@ conversations. Ping-pong costs:
 
 For one user with one conversation, none of this helps. Agents running side by side do benefit.
 
-*Built 2026-12-07, opt-in (`ZINC_PINGPONG=1`, `batch_pp.zig`).* A round's streams split into
+*Built 2026-12-07, on by default (`batch_pp.zig`).* A round's streams split into
 two halves on one CUDA stream: half A's router logits and x come down by a flag of their own
 (`Handoff.post`) queued before half B's trunk, so the CPU runs A's experts while the GPU runs
 B's trunk, then B's while the GPU runs A's next layer. Same per-row math as a batched round;

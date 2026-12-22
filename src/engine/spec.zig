@@ -518,9 +518,8 @@ pub const MtpDrafter = struct {
     /// ZINC_SPEC_MIN_P (0: off): the chain ends before the draft where the product of the
     /// head's top-1 probabilities falls under this (EVICT's confidence, as a threshold).
     min_p: f32 = 0,
-    conf: [32]f32 = undefined, // the last proposal's top probabilities (ZINC_SPEC_CONF=0: none)
+    conf: [32]f32 = undefined, // the last proposal's top probabilities
     n_conf: usize = 0,
-    conf_on: bool = true,
     /// The first draft's runner-up as a second branch (sibling(); ZINC_SPEC_SIBLING=n): sib_len
     /// tokens, the head drafting on from it; sib_at: the history length they are for.
     sib_len: usize = 0,
@@ -543,9 +542,8 @@ pub const MtpDrafter = struct {
         const w = mtp.state.streams.len;
         const hidden = try alloc.alloc(f32, 3 * w);
         const min_p: f32 = if (std.c.getenv("ZINC_SPEC_MIN_P")) |v| std.fmt.parseFloat(f32, std.mem.span(v)) catch 0 else 0;
-        const off = if (std.c.getenv("ZINC_SPEC_CONF")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
         const window = if (std.c.getenv("ZINC_MTP_WINDOW")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch default_window else default_window;
-        return .{ .mtp = mtp, .alloc = alloc, .hidden = hidden[0..w], .mark_hidden = hidden[w..][0..w], .sib_hidden = hidden[2 * w ..], .min_p = min_p, .conf_on = !off, .window = window };
+        return .{ .mtp = mtp, .alloc = alloc, .hidden = hidden[0..w], .mark_hidden = hidden[w..][0..w], .sib_hidden = hidden[2 * w ..], .min_p = min_p, .window = window };
     }
 
     pub fn deinit(self: *MtpDrafter, alloc: std.mem.Allocator) void {
@@ -570,7 +568,7 @@ pub const MtpDrafter = struct {
     /// chained path, the previous draft's streams in VRAM.
     fn next(self: *MtpDrafter, hidden: ?[]const f32, token: u32, pos: usize, i: usize) !u32 {
         const m = self.mtp;
-        const want_conf = self.conf_on and i < self.conf.len;
+        const want_conf = i < self.conf.len;
         if (hidden == null and m.chainOn()) {
             const r = try m.draftChain(token, pos, want_conf);
             if (want_conf) {
