@@ -932,6 +932,23 @@ extern "C" __global__ void __launch_bounds__(256) k_xe_mv_grp(const unsigned cha
 // so lane (h, hr, b3, b2) ends with row 4 hr + 2 b3 + b2 of term 2 m + h; its float terms fold into acc in term
 // order, the h = 0 lanes even terms, the h = 1 lanes odd ones, as the CPU's acc[h]; the final sum is acc0 + acc1.
 #define XE_TP_CH 4
+// F 14: the 4-bit trellis (src/quant/quant_tcq4.h) in Q4's tiles. A lane's step needs the step before it (tile-wide
+// cyclic), which lane - 2 holds: one shuffle a word. Level indexes are looked up two at a time in a 1024-entry shared
+// table of signed level pairs, so zp is 0 and the integer dots equal the CPU's (dot - 128 sum) exactly.
+__constant__ signed char xeTcq4Lv[32] = { -127, -104, -88, -76, -66, -58, -50, -44, -38, -33, -27, -22, -17, -12, -7, -2,
+                                          2, 7, 12, 17, 22, 27, 33, 38, 44, 50, 58, 66, 76, 88, 104, 127 };
+__device__ __forceinline__ void xeTcq4Table(unsigned short *pairs) {
+    for (unsigned i = threadIdx.x; i < 1024; i += blockDim.x)
+        pairs[i] = (unsigned short)((unsigned char)xeTcq4Lv[i & 31] | (unsigned)(unsigned char)xeTcq4Lv[i >> 5] << 8);
+}
+// v: 8 weights of a row (nibble k = column k), pv: the 8 before; e, o: the even and odd columns' levels as 4 bytes
+__device__ __forceinline__ void xeTcq4Dec(unsigned v, unsigned pv, const unsigned short *pairs, unsigned &e, unsigned &o) {
+    unsigned h = (__funnelshift_l(pv, v, 8) ^ __funnelshift_l(pv, v, 12) ^ __funnelshift_l(pv, v, 20)) & 0x11111111u;
+    h = h << 1 | (__funnelshift_l(pv, v, 24) & 0x11111111u);
+    unsigned a = ((v & 0x0F0F0F0Fu) << 1) ^ (h & 0x0F0F0F0Fu), b = ((v >> 3) & 0x1E1E1E1Eu) ^ ((h >> 4) & 0x0F0F0F0Fu);
+    e = (unsigned)pairs[(a & 31) | ((a >> 3) & 0x3E0)] | (unsigned)pairs[((a >> 16) & 31) | ((a >> 19) & 0x3E0)] << 16;
+    o = (unsigned)pairs[(b & 31) | ((b >> 3) & 0x3E0)] | (unsigned)pairs[((b >> 16) & 31) | ((b >> 19) & 0x3E0)] << 16;
+}
 template <int F>
 struct XeTpTile {
     uint4 w;
@@ -941,7 +958,7 @@ struct XeTpTile {
 
 template <int F>
 __device__ __forceinline__ void xeTpLoad(XeTpTile<F> &t, const unsigned char *tb, const unsigned short *sc, size_t rtm, unsigned lane, unsigned R) {
-    constexpr unsigned TB = F * 128;
+    constexpr unsigned TB = (F == 14 ? 4 : F) * 128;
     t.w = __ldcs((const uint4 *)(tb + 16 * lane));
     if constexpr (F == 6) t.h = __ldcs((const uint2 *)(tb + 512 + 8 * lane));
     t.ws = sc[rtm * 8 + R];
@@ -952,8 +969,9 @@ template <int F, int NG>
 __device__ __forceinline__ void xeTpRun(const unsigned char *tiles, const unsigned short *sc, const unsigned *gd, unsigned cnt,
                                         const signed char *xq, const float *xs, unsigned long long xrow_stride,
                                         unsigned long long xhit_stride, float *out, unsigned out_row_stride, unsigned rows,
-                                        float zp, unsigned (*sA)[512], float (*sSc)[32], float (*sOff)[32]) {
-    constexpr unsigned TB = F * 128;
+                                        float zp, unsigned (*sA)[512], float (*sSc)[32], float (*sOff)[32],
+                                        const unsigned short *pairs = nullptr) {
+    constexpr unsigned TB = (F == 14 ? 4 : F) * 128;
     constexpr int CH = NG < XE_TP_CH ? NG : XE_TP_CH, NC = NG / CH;
     unsigned lane = threadIdx.x & 31, rt = blockIdx.x * 4 + threadIdx.x / 32;
     bool live = rt * 8 < rows;
@@ -970,7 +988,7 @@ __device__ __forceinline__ void xeTpRun(const unsigned char *tiles, const unsign
         for (unsigned u = 0; u < pc; u++) {
             unsigned pair = gd[2 + p0 + u], r = pair >> 4, hi = pair & 15u;
             size_t xoff = (size_t)r * xrow_stride + (size_t)hi * xhit_stride;
-            xePrepAGrp<F>(xq + xoff, xs + xoff / 64, NG * 128, zp, sA[u], sSc[u], sOff[u]);
+            xePrepAGrp<F == 14 ? 4 : F>(xq + xoff, xs + xoff / 64, NG * 128, zp, sA[u], sSc[u], sOff[u]);
         }
         __syncthreads();
         if (live) {
@@ -988,6 +1006,10 @@ __device__ __forceinline__ void xeTpRun(const unsigned char *tiles, const unsign
                     unsigned w4[4] = { cur[i].w.x, cur[i].w.y, cur[i].w.z, cur[i].w.w };
 #pragma unroll
                     for (int k = 0; k < 4; k++) {
+                        if constexpr (F == 14) {
+                            xeTcq4Dec(w4[k], __shfl_sync(0xffffffffu, w4[k], (lane + 30) & 31), pairs, lo[k], hi[k]);
+                            continue;
+                        }
                         lo[k] = w4[k] & 0x0F0F0F0Fu;
                         hi[k] = (w4[k] >> 4) & 0x0F0F0F0Fu;
                         if constexpr (F == 6) {
@@ -1055,21 +1077,23 @@ __device__ __forceinline__ void xeTpEntry(const unsigned char *pool, const unsig
                                           unsigned out_row_stride, unsigned rows, unsigned cols, float zp) {
     __shared__ __align__(16) unsigned sA[4][512];
     __shared__ float sSc[4][32], sOff[4][32];
+    __shared__ unsigned short pairs[F == 14 ? 1024 : 1];
     unsigned g = blockIdx.y;
     if (g >= grp[0]) return;
+    if constexpr (F == 14) xeTcq4Table(pairs);
     const unsigned *gd = grp + 1 + g * 18;
     unsigned sl = gd[0], cnt = gd[1];
     const unsigned char *m = pool + (size_t)sl * slot_bytes;
     const unsigned short *sc = (const unsigned short *)(m + soff);
     if (cols == 2048) {
-        if constexpr (F == 4) xeTpRun<F, 16>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff);
+        if constexpr (F == 4 || F == 14) xeTpRun<F, 16>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff, pairs);
         else __trap();
     } else if (cols == 1024) {
-        if constexpr (F == 4) xeTpRun<F, 8>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff);
+        if constexpr (F == 4 || F == 14) xeTpRun<F, 8>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff, pairs);
         else __trap();
     }
-    else if (cols == 512) xeTpRun<F, 4>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff);
-    else if (cols == 256) xeTpRun<F, 2>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff);
+    else if (cols == 512) xeTpRun<F, 4>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff, pairs);
+    else if (cols == 256) xeTpRun<F, 2>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, zp, sA, sSc, sOff, pairs);
     else __trap();
 }
 
@@ -1079,6 +1103,12 @@ extern "C" __global__ void __launch_bounds__(128) k_xe_tp4(const unsigned char *
                                                            const float *xs, unsigned long long xrow_stride, unsigned long long xhit_stride,
                                                            float *out, unsigned out_row_stride, unsigned rows, unsigned cols, float zp) {
     xeTpEntry<4>(pool, grp, slot_bytes, moff, soff, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp);
+}
+extern "C" __global__ void __launch_bounds__(128) k_xe_tpt4(const unsigned char *pool, const unsigned *grp, unsigned long long slot_bytes,
+                                                           unsigned long long moff, unsigned long long soff, const signed char *xq,
+                                                           const float *xs, unsigned long long xrow_stride, unsigned long long xhit_stride,
+                                                           float *out, unsigned out_row_stride, unsigned rows, unsigned cols, float zp) {
+    xeTpEntry<14>(pool, grp, slot_bytes, moff, soff, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp);
 }
 extern "C" __global__ void __launch_bounds__(128) k_xe_tp6(const unsigned char *pool, const unsigned *grp, unsigned long long slot_bytes,
                                                            unsigned long long moff, unsigned long long soff, const signed char *xq,
