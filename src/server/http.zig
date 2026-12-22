@@ -3819,7 +3819,7 @@ test "serve pipeline on the reference fixture: OpenAI, Anthropic, health, contex
         try std.testing.expect(std.mem.indexOf(u8, r4.body, "\"status\":\"incomplete\",") != null);
         try std.testing.expect(std.mem.indexOf(u8, r4.body, "\"reason\":\"max_output_tokens\"") != null);
     } else try std.testing.expect(std.mem.indexOf(u8, r4.body, "\"status\":\"completed\"") != null);
-    const resp_stream = "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\n\r\n{\"stream\":true,\"input\":\"abc\"}";
+    const resp_stream = "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\n\r\n{\"stream\":true,\"temperature\":0,\"input\":\"abc\"}"; // the same reply twice: the first says how the second ends
     try expectSocketResponse(alloc, cfg, resp_stream, "200 OK", "event: response.created");
     try expectSocketResponse(alloc, cfg, resp_stream, "200 OK", if (session.truncated) "event: response.incomplete" else "event: response.completed");
 
