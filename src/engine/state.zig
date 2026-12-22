@@ -409,6 +409,11 @@ pub const State = struct {
     /// An image at sequence index `start` (its pad tokens follow): h x w merged patches and
     /// their embeddings [h * w][hidden] from the vision encoder.
     pub fn addImage(self: *State, start: usize, h: usize, w: usize, emb: []const f32) !void {
+        if (h == 0 or w == 0) return error.InvalidImage;
+        const patches = std.math.mul(usize, h, w) catch return error.InvalidImage;
+        _ = std.math.add(usize, start, patches) catch return error.InvalidImage;
+        const size = std.math.mul(usize, patches, self.x.len) catch return error.InvalidImage;
+        if (emb.len != size) return error.InvalidImage;
         if (self.spans.items.len > 0) {
             const last = self.spans.items[self.spans.items.len - 1];
             if (start < last.start + last.h * last.w) return error.InvalidImage;
@@ -537,8 +542,10 @@ test "rope positions around an image follow get_rope_index; text is plain rope" 
 
 test "image pad tokens take the image's embeddings; truncating spans drops them" {
     const a = std.testing.allocator;
+    var x: [2]f32 = undefined;
     var st: State = undefined;
     st.allocator = a;
+    st.x = &x;
     st.spans = .empty;
     st.img_emb = .empty;
     st.weight_probe = null;
@@ -546,6 +553,8 @@ test "image pad tokens take the image's embeddings; truncating spans drops them"
     defer st.img_emb.deinit(a);
     var table = [_]f32{ 1, 1, 2, 2, 3, 3 }; // 3 tokens x 2 dims
     const m: mat.Mat = .{ .enc = .f32, .rows = 3, .cols = 2, .data = std.mem.sliceAsBytes(&table) };
+    try std.testing.expectError(error.InvalidImage, st.addImage(1, 1, 2, &.{ 7, 7 }));
+    try std.testing.expectError(error.InvalidImage, st.addImage(1, std.math.maxInt(usize), 2, &.{}));
     try st.addImage(1, 1, 2, &.{ 7, 7, 8, 8 }); // indices 1 and 2 are the image
     var out: [2]f32 = undefined;
     st.embed(m, 2, 0, &out);
