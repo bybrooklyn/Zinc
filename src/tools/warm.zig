@@ -1170,7 +1170,10 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
     const sa = snap_arena.allocator();
     var cut = false;
     const before = ws.snapshotCut(sa, io, s.work, &cut) catch ws.Snapshot.empty;
-    const used = ws.usageQ(before, cut, limits.quota_bytes);
+    const cut0 = cut; // started past the walk limit: the disk's free bytes bound the run instead
+    const free0 = if (cut0) ws.freeFn(s.work) else null;
+    const blind = cut0 and free0 != null;
+    const used = ws.usageQ(before, cut, blind, limits.quota_bytes);
     const fsize: u64 = if (limits.quota_bytes == 0) limits.file_bytes else @min(limits.file_bytes, limits.quota_bytes -| used);
 
     var marker_buf: [33]u8 = undefined;
@@ -1237,6 +1240,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
         var tail_len: usize = 0;
         var chunk: [65536]u8 = undefined;
         var next_check: i64 = p.nowMs();
+        var next_walk: i64 = next_check;
         while (true) {
             if (have_rc) break :pump; // found in a discarded (past-cap) chunk
             if (std.mem.indexOf(u8, out.items[search_from..], marker)) |at0| {
@@ -1288,17 +1292,23 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
                 };
                 if (cpu_hit) break :pump;
                 if (limits.quota_bytes > 0) {
-                    var qa = std.heap.ArenaAllocator.init(a);
-                    defer qa.deinit();
-                    var c2 = false;
-                    const w0 = p.nowMs();
-                    const sn = ws.snapshotCut(qa.allocator(), io, s.work, &c2) catch null;
-                    next_check = p.nowMs() + @max(50, 8 * (p.nowMs() - w0)); // big trees: poll in proportion to the walk
-                    if (sn) |snap| {
-                        const u = ws.usageQ(snap, c2, limits.quota_bytes);
-                        if (u >= limits.quota_bytes and u > used) {
-                            quota_hit = true;
-                            break :pump;
+                    if (blind and ws.diskFull(s.work, free0, limits.quota_bytes)) { // cheap: every 50 ms
+                        quota_hit = true;
+                        break :pump;
+                    }
+                    if (p.nowMs() >= next_walk) {
+                        var qa = std.heap.ArenaAllocator.init(a);
+                        defer qa.deinit();
+                        var c2 = false;
+                        const w0 = p.nowMs();
+                        const sn = ws.snapshotCut(qa.allocator(), io, s.work, &c2) catch null;
+                        next_walk = p.nowMs() + ws.walkGap(p.nowMs() - w0); // big trees: walk in proportion to its cost
+                        if (sn) |snap| {
+                            const u = ws.usageQ(snap, c2, blind, limits.quota_bytes);
+                            if (u >= limits.quota_bytes and u > used) {
+                                quota_hit = true;
+                                break :pump;
+                            }
                         }
                     }
                 }
@@ -1400,7 +1410,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
     defer after_arena.deinit();
     var cut2 = cut;
     const after = ws.snapshotCut(after_arena.allocator(), io, s.work, &cut2) catch before;
-    const full = quota_hit or (limits.quota_bytes > 0 and (used >= limits.quota_bytes or ws.usageQ(after, cut2, limits.quota_bytes) >= limits.quota_bytes));
+    const full = quota_hit or (limits.quota_bytes > 0 and (used >= limits.quota_bytes or ws.usageQ(after, cut2, blind, limits.quota_bytes) >= limits.quota_bytes or (blind and ws.diskFull(s.work, free0, limits.quota_bytes))));
     live.finish(out.items);
     return .{
         .died = died,

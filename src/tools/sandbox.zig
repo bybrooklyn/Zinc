@@ -120,7 +120,10 @@ pub fn run(a: std.mem.Allocator, io: std.Io, o: Options) !Result {
     const work = try std.Io.Dir.cwd().realPathFileAlloc(io, o.workspace, ar);
     var cut = false;
     const before = try ws.snapshotCut(ar, io, work, &cut);
-    const used = ws.usageQ(before, cut, o.limits.quota_bytes);
+    const cut0 = cut; // started past the walk limit: the disk's free bytes bound the run instead
+    const free0 = if (cut0) ws.freeFn(work) else null;
+    const blind = cut0 and free0 != null;
+    const used = ws.usageQ(before, cut, blind, o.limits.quota_bytes);
     var opts = o;
     // writes only up to the quota (per file; the size is checked again after the run)
     opts.limits.file_bytes = @min(o.limits.file_bytes, o.limits.quota_bytes -| used);
@@ -160,7 +163,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, o: Options) !Result {
     errdefer err.deinit(a);
     var truncated = false;
     var quota_hit = false;
-    const timed_out = pump(a, io, &child, &out, &err, &truncated, t0 + o.limits.wall_ms, o.limits.output_bytes, work, o.limits.quota_bytes, used, &quota_hit, o.emit) catch |e| {
+    const timed_out = pump(a, io, &child, &out, &err, &truncated, t0 + o.limits.wall_ms, o.limits.output_bytes, work, o.limits.quota_bytes, used, blind, free0, &quota_hit, o.emit) catch |e| {
         child.kill(io);
         return e;
     };
@@ -180,7 +183,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, o: Options) !Result {
     var after_arena = std.heap.ArenaAllocator.init(a);
     defer after_arena.deinit();
     const after = try ws.snapshotCut(after_arena.allocator(), io, work, &cut);
-    const full = used >= o.limits.quota_bytes or ws.usageQ(after, cut, o.limits.quota_bytes) >= o.limits.quota_bytes;
+    const full = used >= o.limits.quota_bytes or ws.usageQ(after, cut, blind, o.limits.quota_bytes) >= o.limits.quota_bytes or (blind and ws.diskFull(work, free0, o.limits.quota_bytes));
     return .{
         .stdout = try out.toOwnedSlice(a),
         .stderr = try err.toOwnedSlice(a),
@@ -356,7 +359,7 @@ pub fn bwrapArgv(ar: std.mem.Allocator, bwrap: []const u8, work: []const u8, fil
 /// Re-measures the workspace every 50 ms; past quota AND grown since the run started, kills the child
 /// (quota_hit). A run that starts over quota already has RLIMIT_FSIZE 0 (no writes), so it may still
 /// delete: killing it at the first check made deleting racy (2026-12-09 flake).
-fn pump(a: std.mem.Allocator, io: std.Io, child: *std.process.Child, out: *std.ArrayList(u8), err: *std.ArrayList(u8), truncated: *bool, deadline: i64, cap: usize, work: []const u8, quota: u64, start_used: u64, quota_hit: *bool, emit: ?@import("tool.zig").Ctx.Emit) !bool {
+fn pump(a: std.mem.Allocator, io: std.Io, child: *std.process.Child, out: *std.ArrayList(u8), err: *std.ArrayList(u8), truncated: *bool, deadline: i64, cap: usize, work: []const u8, quota: u64, start_used: u64, blind: bool, free0: ?u64, quota_hit: *bool, emit: ?@import("tool.zig").Ctx.Emit) !bool {
     if (win) return true; // no pidfd, no poll on pipes; the sandbox never runs here
     const pid = @as(libc.pid_t, @intCast(child.id.?));
     const rc = linux.pidfd_open(pid, 0);
@@ -372,23 +375,31 @@ fn pump(a: std.mem.Allocator, io: std.Io, child: *std.process.Child, out: *std.A
     var exited = pidfd < 0;
     var buf: [65536]u8 = undefined;
     var next_check: i64 = now(io);
+    var next_walk: i64 = next_check;
     while (fds[0].fd >= 0 or fds[1].fd >= 0 or !exited) {
         const left = deadline - now(io);
         if (left <= 0) return true;
         if (libc.poll(&fds, fds.len, @intCast(@min(left, 50))) < 0) continue;
         // quota enforcement mid-run: walk the workspace without failing the pump on errors
         if (now(io) >= next_check) {
-            const w0 = now(io);
-            var arena = std.heap.ArenaAllocator.init(a);
-            defer arena.deinit();
-            var c2 = false;
-            const snap = ws.snapshotCut(arena.allocator(), io, work, &c2) catch null;
-            next_check = now(io) + @max(50, 8 * (now(io) - w0)); // big trees: poll in proportion to the walk
-            if (snap) |s| {
-                const u = ws.usageQ(s, c2, quota);
-                if (u >= quota and u > start_used) {
-                    quota_hit.* = true;
-                    return true;
+            next_check = now(io) + 50;
+            if (blind and ws.diskFull(work, free0, quota)) { // cheap: every 50 ms
+                quota_hit.* = true;
+                return true;
+            }
+            if (now(io) >= next_walk) {
+                const w0 = now(io);
+                var arena = std.heap.ArenaAllocator.init(a);
+                defer arena.deinit();
+                var c2 = false;
+                const snap = ws.snapshotCut(arena.allocator(), io, work, &c2) catch null;
+                next_walk = now(io) + ws.walkGap(now(io) - w0); // big trees: walk in proportion to its cost
+                if (snap) |s| {
+                    const u = ws.usageQ(s, c2, blind, quota);
+                    if (u >= quota and u > start_used) {
+                        quota_hit.* = true;
+                        return true;
+                    }
                 }
             }
         }

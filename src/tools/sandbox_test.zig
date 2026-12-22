@@ -465,7 +465,50 @@ test "sandbox: a workspace past the walk limit can still be written, small files
     try t.expect(big.exit_code != 0); // over quota/16 = 64 KiB: still refused
 }
 
-test "sandbox_files: usageQ leaves a cut walk a per-file allowance (#196)" {
-    try t.expectEqual(@as(u64, 960), sf.usageQ(.empty, true, 1024));
-    try t.expectEqual(@as(u64, 0), sf.usageQ(.empty, false, 1024));
+test "sandbox_files: usageQ and walkGap (#196)" {
+    try t.expectEqual(@as(u64, 960), sf.usageQ(.empty, true, true, 1024)); // started past the limit, disk-bounded
+    try t.expectEqual(@as(u64, std.math.maxInt(u64)), sf.usageQ(.empty, true, false, 1024)); // cut during the run: full
+    try t.expectEqual(@as(u64, 0), sf.usageQ(.empty, false, false, 1024));
+    try t.expectEqual(@as(i64, 50), sf.walkGap(1));
+    try t.expectEqual(@as(i64, 80), sf.walkGap(10));
+    try t.expectEqual(@as(i64, 2000), sf.walkGap(100_000));
+}
+
+test "sandbox: a small tree that grows past the walk limit mid-run is stopped (#196)" {
+    var w: Ws = undefined;
+    try w.init();
+    defer w.tmp.cleanup();
+    sf.max_walk = 40;
+    defer sf.max_walk = 100_000;
+    const L: sb.Limits = .{ .quota_bytes = 1 << 20, .wall_ms = 20_000 };
+    var r = try w.run(.bash, "sleep 0.3; for i in $(seq 100); do : > f$i; done; sleep 10", L);
+    defer r.deinit(t.allocator);
+    try t.expect(r.quota_full and !r.timed_out);
+}
+
+var fake_calls: std.atomic.Value(u32) = .init(0);
+fn fakeFree(_: []const u8) ?u64 {
+    return if (fake_calls.fetchAdd(1, .monotonic) == 0) 10 << 30 else 1 << 30; // drops by 9 GiB after the start
+}
+
+test "sandbox: a run that starts past the walk limit is stopped when the disk drops by the quota (#196)" {
+    var w: Ws = undefined;
+    try w.init();
+    defer w.tmp.cleanup();
+    for (0..6) |i| {
+        var nb: [16]u8 = undefined;
+        try w.tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.bufPrint(&nb, "pre{d}", .{i}), .data = "x" });
+    }
+    sf.max_walk = 3;
+    const saved = sf.freeFn;
+    sf.freeFn = fakeFree;
+    fake_calls.store(0, .monotonic);
+    defer {
+        sf.max_walk = 100_000;
+        sf.freeFn = saved;
+    }
+    const L: sb.Limits = .{ .quota_bytes = 1 << 20, .wall_ms = 20_000 };
+    var r = try w.run(.bash, "sleep 10", L);
+    defer r.deinit(t.allocator);
+    try t.expect(r.quota_full and !r.timed_out);
 }

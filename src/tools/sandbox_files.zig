@@ -115,12 +115,38 @@ pub fn usage(s: Snapshot, cut: bool) u64 {
     return n;
 }
 
-/// Usage as the quota sees it. A cut walk (a tree past `max_walk` entries) is only a lower bound: it
-/// counts as `quota - quota/16` or the bytes seen, whichever is more, so a run may still write, but
-/// no file over quota/16 (the caller sizes RLIMIT_FSIZE from this); the wall limit bounds the rest.
-pub fn usageQ(s: Snapshot, cut: bool, quota: u64) u64 {
-    const seen = usage(s, false);
-    return if (cut) @max(seen, quota - quota / 16) else seen;
+/// Free bytes on the filesystem holding `path`; null where unknown (not Linux). A var so a test can fake it.
+pub var freeFn: *const fn ([]const u8) ?u64 = realFree;
+
+fn realFree(path: []const u8) ?u64 {
+    if (@import("builtin").os.tag != .linux) return null;
+    var z: [std.fs.max_path_bytes:0]u8 = undefined;
+    if (path.len >= z.len) return null;
+    @memcpy(z[0..path.len], path);
+    z[path.len] = 0;
+    var buf: [15]u64 = undefined; // struct statfs (x86_64/aarch64): bsize at 1, bavail at 4
+    if (std.os.linux.errno(std.os.linux.syscall2(.statfs, @intFromPtr(&z), @intFromPtr(&buf))) != .SUCCESS) return null;
+    return buf[1] * buf[4];
+}
+
+/// Usage as the quota sees it. A walk first cut during the run counts as full (maxInt). A tree already
+/// past `max_walk` at the start (`blind`, only when the disk's free bytes are known) is a lower bound:
+/// `quota - quota/16` or the bytes seen, so a run may write files up to quota/16, and `diskFull` bounds the rest.
+pub fn usageQ(s: Snapshot, cut: bool, blind: bool, quota: u64) u64 {
+    if (!cut) return usage(s, false);
+    return if (blind) @max(usage(s, false), quota - quota / 16) else std.math.maxInt(u64);
+}
+
+/// A blind run's bound: the disk lost more than `quota` free bytes since `free0`.
+pub fn diskFull(path: []const u8, free0: ?u64, quota: u64) bool {
+    const f0 = free0 orelse return false;
+    const f = freeFn(path) orelse return false;
+    return f0 -| f > quota;
+}
+
+/// Gap to the next walk: 8x the last walk's cost, between 50 ms and 2 s.
+pub fn walkGap(walk_ms: i64) i64 {
+    return std.math.clamp(8 * walk_ms, 50, 2000);
 }
 
 /// Files new or changed since `before`, contents included while under `budget` bytes in all.
