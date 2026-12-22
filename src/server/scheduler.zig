@@ -646,6 +646,7 @@ pub const Scheduler = struct {
         const ss = s.sessionOf(slot);
         if (ss.disk) |*d| d.saver = &s.saver;
         ss.st.dev = null; // decode steps go through batch_dev
+        @import("../engine/prefill_dev.zig").endBufs(&ss.st); // another prompt's, between its slices: room for this one
         ss.prefixes = &s.cache;
         ss.images = t.images;
         defer ss.images = &.{};
@@ -800,6 +801,7 @@ pub const Scheduler = struct {
         if (alone) s.cache.cost.noteTps(end - t.fed, now(s.io) -% t_pf);
         ss.st.pf_ahead = 0;
         ss.st.pf_rest = &.{};
+        if (last) @import("../engine/prefill_dev.zig").endBufs(&ss.st); // (a last token stepped, not prefilled)
         s.drafts.leave(t.slot, saved);
         const out = fed catch |e| {
             if (e == error.ClientDisconnected) {
@@ -1208,6 +1210,7 @@ pub const Scheduler = struct {
             pd.dropKept(&ss.st); // as finish's retire: the slot's next owner must not inherit these
             pd.dropSel(&ss.st);
             pd.dropLent(&ss.st);
+            pd.endBufs(&ss.st);
             pd.releaseLong(&ss.st);
             if (t.rd) |r| r.deinit(s.gpa);
             t.rd = null;
@@ -1431,6 +1434,7 @@ pub const Scheduler = struct {
         pd.dropKept(&s.sessionOf(t.slot).st); // a prompt cut short
         pd.dropSel(&s.sessionOf(t.slot).st);
         pd.dropLent(&s.sessionOf(t.slot).st);
+        pd.endBufs(&s.sessionOf(t.slot).st);
         pd.releaseLong(&s.sessionOf(t.slot).st);
         t.counts.deinit(s.gpa);
         if (t.guard) |*g| g.deinit(s.gpa);

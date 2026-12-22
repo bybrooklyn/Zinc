@@ -476,3 +476,41 @@ test "prefill VRAM, card the ledger fills: streamed experts get their ring besid
     try testing.expect(kld.kl(real, got) < 1e-6);
     try testing.expect(!gpu.failed);
 }
+
+test "prefill VRAM: a long slice's chunk buffers stay for the prompt's next slice, and go back at its end" {
+    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var t: Tiny = undefined;
+    try t.init(gpu, 2100);
+    defer t.deinit();
+    const dev = try mz.devstep.Dev.init(testing.allocator, gpu, &t.model);
+    defer dev.deinit();
+    dev.xpf_off = true;
+    pd.pin = 1024; // over the state's 256: buffers raised for the prompt
+    defer pd.pin = null;
+    var cpu = try mz.State.init(testing.allocator, &t.model);
+    defer cpu.deinit();
+    const want = try testing.allocator.dupe(f32, (try t.model.prefill(&cpu, t.toks, true, null)).?);
+    defer testing.allocator.free(want);
+    for (0..2) |round| {
+        var g = try t.state(gpu, dev, 256);
+        defer g.deinit();
+        g.pf_ahead = 1076;
+        _ = try t.model.prefill(&g, t.toks[0..1024], false, null);
+        try testing.expectEqual(@as(usize, 1024), dev.pf.cap);
+        const held = dev.pf.streams;
+        g.pf_ahead = 52;
+        _ = try t.model.prefill(&g, t.toks[1024..2048], false, null);
+        try testing.expectEqual(held, dev.pf.streams);
+        if (round == 1) { // the prompt was cut short
+            pd.endBufs(&g);
+        } else {
+            g.pf_ahead = 0;
+            const got = (try t.model.prefill(&g, t.toks[2048..], true, null)).?;
+            for (want, got) |x, y| try testing.expectApproxEqAbs(x, y, 2e-3 * (1 + @abs(x)));
+        }
+        try testing.expectEqual(@as(usize, 0), dev.pf.cap);
+        try testing.expectEqual(@as(usize, 0), gpu.bcap);
+    }
+    try testing.expect(!gpu.failed);
+}

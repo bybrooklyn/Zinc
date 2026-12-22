@@ -85,6 +85,7 @@ pub const Bufs = struct {
             p.* = 0;
         }
         b.cap = 0;
+        d.pf_kept = null;
     }
 
     pub fn ensure(b: *Bufs, d: *Dev, c: anytype, n: usize) !void {
@@ -414,6 +415,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         }
     }
     laps.mark("room");
+    if (d.pf_kept != null and b.cap < @min(tokens.len, per)) giveBack(d); // (else both sets at once)
     while (true) {
         if (fit(d, b, c, @min(tokens.len, per))) |_| break else |e| {
             if (e != error.GpuOom) return e;
@@ -431,13 +433,13 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // raised chunks' buffers go back to decode afterwards (int8 slots may point into them),
     // the GEMMs' F16 copy and the GDN scratch too (~50 KB a token: ~200 MB at 4096); with
     // ZINC_PREFILL_RELEASE=1 after every prefill
+    // more of the prompt to come (pf_ahead): kept for the next slice, whose setup they were most
+    // of (12-22: 120-170 ms of ~160 for 4,096 tokens, every slice); endBufs gives them back
     const release_all = libc.getenv("ZINC_PREFILL_RELEASE") != null;
-    defer if (release_all or (per > per_in and b.cap > per_in)) {
-        gpu.dropSlots();
-        b.free(d);
-        gpu.dropBq();
-        d.dropScratch();
-    };
+    const raised = b.cap > per_in and (per > per_in or d.pf_kept != null);
+    d.pf_kept = if (raised and st.pf_ahead > 0 and per > per_in and !release_all) st else null;
+    errdefer if (raised) giveBack(d);
+    defer if (d.pf_kept != null) gpu.dropSlots() else if (release_all or raised) giveBack(d);
     var xrx: @import("pf_xcache.zig").Scratch = .{}; // short chunks' cached experts (B4)
     defer xrx.deinit(d, arena.allocator());
     const row = prefill.row;
@@ -1023,6 +1025,20 @@ pub fn dropLent(st: *const State) void {
     if (st.trunk) |d| d.gpu.dropLentCopy();
 }
 
+/// A chunk's buffers, the GEMMs' input copy and the GDN scratch back to decode.
+fn giveBack(d: *Dev) void {
+    d.gpu.dropSlots(); // (int8 slots may point into them)
+    d.pf.free(d);
+    d.gpu.dropBq();
+    d.dropScratch();
+}
+
+/// giveBack where a prompt's next slice may never come, or another request wants the room.
+pub fn endBufs(st: *const State) void {
+    const d = st.trunk orelse return;
+    if (d.pf_kept != null) giveBack(d);
+}
+
 /// Free attention's device K/V kept for st's next slice (a prompt cut short).
 pub fn dropKept(st: *const State) void {
     const d = st.trunk orelse return;
@@ -1233,7 +1249,8 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
     const held_sel = if (d.pfs) |x| PfSel.bytes(c, n_attn, x.cap, x.n_cap) else 0;
     // (with decode's expert cache: what it gives back on a refusal, hal.oom_hook)
     const cache = if (hal.oom_hook != null) if (@import("xadapt.zig").active) |a| a.x.heldBytes() else 0 else 0;
-    const free = @import("placement.zig").avail(d.gpu) + d.pf.cap * buf + held + held_sel + cache;
+    const held_scr = d.gpu.bcap + d.gpu.bcap / 16 + 4 * d.scr_cap;
+    const free = @import("placement.zig").avail(d.gpu) + d.pf.cap * buf + held_scr + held + held_sel + cache;
     const layers = m.layers.len;
     const n_res = resCount(m, d);
     const need_ring = n_res < layers;

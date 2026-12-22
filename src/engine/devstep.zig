@@ -116,6 +116,8 @@ pub const Dev = struct {
     cnt: Ptr = 0, // per key head: blocks of k_gdn_conv_head1n done reading (zero between launches)
     owned: std.ArrayList(Ptr) = .empty,
     pf: @import("prefill_dev.zig").Bufs = .{}, // resident-prefill buffers
+    /// The state whose next slice pf waits for (prefill_dev.run, endBufs): a long prompt's, between two.
+    pf_kept: ?*const anyopaque = null,
     xc: ?*xcache.XCache = null, // routed experts cached in VRAM
     ahead: prefetch.Slot = .{}, // routed experts read ahead into L3 (prefetch.zig)
     xpf: ?*@import("xpf.zig").XPf = null, // prefill's routed experts streamed to the GPU

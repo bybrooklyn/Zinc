@@ -63,6 +63,7 @@ fn start(s: *Scheduler, t: *Ticket, e: anyerror, hist: []u32) bool {
     pd.dropKept(st);
     pd.dropSel(st);
     pd.dropLent(st);
+    pd.endBufs(st);
     ss.forget();
     const r = ss.reuse(hist) catch return gone(s, t, e, hist);
     // room as admission counts it, beside the others (they may have taken it since the
@@ -99,6 +100,7 @@ pub fn chunk(s: *Scheduler, t: *Ticket, alone: bool) void {
     const fed = if (end > t.replay_fed) s.model.prefillFed(st, t.replay[t.replay_fed..end], false, null, null) else null;
     st.pf_ahead = 0;
     st.pf_rest = &.{};
+    if (end == t.replay.len) @import("../engine/prefill_dev.zig").endBufs(st);
     _ = fed catch |e| return again(s, t, e, end - t.replay_fed);
     t.replay_fed = end;
     t.take();
