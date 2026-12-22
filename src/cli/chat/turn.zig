@@ -408,11 +408,13 @@ pub const Engine = struct {
             if (extends(m.tokens, ids) and (best == null or m.tokens.len > best.?.tokens.len)) best = m;
         }
         const m = best orelse return;
+        try s.history.ensureTotalCapacity(s.gpa, m.tokens.len); // reserve before the state changes
+        try s.img_hashes.ensureTotalCapacity(s.gpa, m.hashes.len);
         try m.snap.restore(&s.st);
         s.history.clearRetainingCapacity();
-        try s.history.appendSlice(s.gpa, m.tokens);
+        s.history.appendSliceAssumeCapacity(m.tokens);
         s.img_hashes.clearRetainingCapacity();
-        try s.img_hashes.appendSlice(s.gpa, m.hashes);
+        s.img_hashes.appendSliceAssumeCapacity(m.hashes);
     }
 
     /// Keep the session's end-of-prompt snapshot as a mark (the session makes a new one).

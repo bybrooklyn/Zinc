@@ -16,9 +16,14 @@ pub const View = struct {
 
     const Pos = struct { row: usize, col: usize };
 
+    /// Columns the search header takes before the prompt (0 outside Ctrl+R).
+    fn headerWidth(v: *const View) usize {
+        return if (v.searching) "(reverse-i-search) `': ".len + text.width(v.search_query) else 0;
+    }
+
     /// Where byte `upto` of `buf` lands, prompt included.
     fn locate(v: *const View, buf: []const u8, upto: usize) Pos {
-        var p: Pos = .{ .row = 0, .col = text.width(v.prompt) };
+        var p: Pos = .{ .row = 0, .col = v.headerWidth() + text.width(v.prompt) };
         var i: usize = 0;
         while (i < upto) {
             if (buf[i] == '\n') {
@@ -49,7 +54,7 @@ pub const View = struct {
             if (v.color) try w.writeAll("\x1b[0m");
         }
         try v.styled(w, v.prompt);
-        var col = text.width(v.prompt);
+        var col = v.headerWidth() + text.width(v.prompt);
         var i: usize = 0;
         while (i < buf.len) {
             if (buf[i] == '\n') {
@@ -104,4 +109,13 @@ test "wrapped and multi-line buffers put the cursor back" {
     try v.draw(&out.writer, "abcdefghijkl\nxy", 15);
     try std.testing.expectEqual(@as(usize, 2), v.cursor_row);
     try std.testing.expect(std.mem.endsWith(u8, out.written(), "\r\x1b[4C"));
+}
+
+test "Ctrl+R search: the cursor starts after the header and the prompt" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var v: View = .{ .width = 80, .prompt = "> ", .color = false, .searching = true, .search_query = "q" };
+    try v.draw(&out.writer, "ab", 2);
+    // "(reverse-i-search) `q': " is 24 columns, the prompt 2, "ab" 2
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), "\r\x1b[28C"));
 }

@@ -77,7 +77,6 @@ pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: 
         return e;
     };
     errdefer ckpt.deinit();
-    engine.trunk_cache.source = ckpt;
     const cfg = modelFile(io, arena, dir, ckpt, &.{"config.json"}) orelse {
         try out.print("zn: no config.json in '{s}'\n", .{dir});
         return error.FileNotFound;
@@ -87,6 +86,7 @@ pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: 
         return e;
     };
     errdefer m.deinit();
+    engine.trunk_cache.source = ckpt; // after init: a failed load leaves no pointer to the freed checkpoint
     try pleSetup(io, arena, ckpt, &m, out);
     if (isPackage(ckpt)) for ([_][]const u8{ "vision", "mtp" }) |c| {
         if (!mount.present(ckpt, c)) try out.print("zn: the package has no {s} component\n", .{c});

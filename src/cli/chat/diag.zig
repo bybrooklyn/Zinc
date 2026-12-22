@@ -48,6 +48,7 @@ pub const Capture = struct {
         var buf: [8192]u8 = undefined;
         var carry: [512]u8 = undefined;
         var cn: usize = 0;
+        var pend: usize = 0; // bytes of the unfinished line, uncapped
         while (true) {
             const n = libc.pread(c.fd, &buf, buf.len, @intCast(c.seen));
             if (n <= 0) break;
@@ -55,6 +56,7 @@ pub const Capture = struct {
             c.seen += got;
             for (buf[0..got]) |b| {
                 if (b != '\n') {
+                    pend += 1;
                     if (cn < carry.len) {
                         carry[cn] = b;
                         cn += 1;
@@ -63,10 +65,11 @@ pub const Capture = struct {
                 }
                 c.show(gpa, w, color, carry[0..cn]);
                 cn = 0;
+                pend = 0;
             }
         }
         // a partial last line waits for its newline
-        c.seen -= cn;
+        c.seen -= pend;
         w.flush() catch {};
     }
 
@@ -108,4 +111,26 @@ test "stderr lines are captured, shown once, and stderr comes back" {
     try std.testing.expectEqualStrings("\x1b[2m· partial\x1b[0m\n", out.written());
     c.stop(gpa);
     try std.testing.expectEqual(@as(c_int, -1), c.fd);
+}
+
+test "a partial last line over 512 bytes is rewound whole" {
+    const gpa = std.testing.allocator;
+    var c: Capture = .{};
+    var pb: [64]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&pb, "/tmp/zn_diag_long_{d}.log", .{libc.getpid()}, 0);
+    c.start(path);
+    if (c.fd < 0) return error.SkipZigTest;
+    defer _ = libc.unlink(path);
+    defer if (c.fd >= 0) c.stop(gpa);
+    const as: [300]u8 = @splat('a');
+    const bs: [300]u8 = @splat('b');
+    std.debug.print("{s}{s}", .{ as, bs });
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    c.flush(gpa, &out.writer, false);
+    try std.testing.expectEqual(@as(usize, 0), out.written().len);
+    std.debug.print("\n", .{});
+    c.flush(gpa, &out.writer, false);
+    // the line starts at its own start: 300 a's, then b's up to the 512 byte cap
+    try std.testing.expect(std.mem.startsWith(u8, out.written(), "· " ++ &as ++ "b"));
 }

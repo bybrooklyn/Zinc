@@ -462,7 +462,11 @@ fn codexArgs(io: std.Io, a: std.mem.Allocator, port: u16) ![]const []const u8 {
     const cfg_path = try std.fmt.allocPrint(a, "{s}/config.toml", .{home});
     const cfg = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(4 << 20)) catch return list.items;
     for (try mcpServers(a, cfg)) |name| {
-        try list.appendSlice(a, &.{ "-c", try std.fmt.allocPrint(a, "mcp_servers.{f}.enabled=false", .{tomlKey(name)}) });
+        if (!bareKey(name)) { // codex -c splits the path on dots and takes no quotes: it would invent a broken server
+            std.debug.print("zn: MCP server \"{s}\" has a name zn cannot switch off for codex; it stays on\n", .{name});
+            continue;
+        }
+        try list.appendSlice(a, &.{ "-c", try std.fmt.allocPrint(a, "mcp_servers.{s}.enabled=false", .{name}) });
     }
     if (hasInlineMcp(cfg)) std.debug.print("zn: config.toml sets mcp_servers as an inline table; zn cannot switch those servers off\n", .{});
     return list.items;
@@ -521,14 +525,10 @@ fn appendMcpOff(a: std.mem.Allocator, out: *std.ArrayList(u8), raw: []const u8) 
     try out.append(a, '}');
 }
 
-/// A TOML key as -c wants it: bare when it can be, else a quoted string.
-fn tomlKey(name: []const u8) std.fmt.Alt([]const u8, fmtTomlKey) {
-    return .{ .data = name };
-}
-
-fn fmtTomlKey(name: []const u8, w: *std.Io.Writer) std.Io.Writer.Error!void {
-    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return w.print("{f}", .{std.json.fmt(name, .{})});
-    try w.writeAll(name);
+/// A name made only of what a bare TOML key allows.
+fn bareKey(name: []const u8) bool {
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return false;
+    return true;
 }
 
 /// One key segment at the start of `s` (bare, "basic" or 'literal'): its text and the rest.
@@ -775,8 +775,7 @@ test "codex mcp names: quoted headers, dotted keys, entries under [mcp_servers]"
     for (want, names) |w, n| try std.testing.expectEqualStrings(w, n);
     try std.testing.expect(hasInlineMcp("mcp_servers = { a = { url = 1 } }\n"));
     try std.testing.expect(!hasInlineMcp(toml));
-    try std.testing.expectEqualStrings("\"my srv\"", try std.fmt.allocPrint(a, "{f}", .{tomlKey("my srv")}));
-    try std.testing.expectEqualStrings("a-b_1", try std.fmt.allocPrint(a, "{f}", .{tomlKey("a-b_1")}));
+    try std.testing.expect(!bareKey("my srv") and !bareKey("a.b") and bareKey("a-b_1"));
 }
 
 test "opencode config: the server's n_ctx from a /props reply, 1M when unknown, odd MCP names escaped" {

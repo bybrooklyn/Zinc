@@ -242,11 +242,12 @@ pub const Chat = struct {
         try c.disp.end();
         defer c.diag.flush(c.gpa, c.log, c.log_color);
         if (more) { // onto the reply it continues
-            const was = c.convo.pop().?;
+            const was = c.convo.last().?;
             const t = try std.mem.concat(c.gpa, u8, &.{ was.content, r.text });
             defer c.gpa.free(t);
             const rs = try std.mem.concat(c.gpa, u8, &.{ was.reasoning, r.reasoning });
             defer c.gpa.free(rs);
+            _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
         } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning });
         try c.save();
@@ -385,8 +386,9 @@ pub const Chat = struct {
                 };
                 const prev = if (last.role == .assistant) c.convo.pop() else null;
                 c.generate() catch |err| {
+                    // the failed retry keeps the old reply, on any error (unless a new one was added)
+                    if (prev) |m| if (c.convo.last()) |l| if (l.role != .assistant) try c.convo.add(m);
                     if (err != error.ReplyFailed) return err;
-                    if (prev) |m| try c.convo.add(m); // the failed retry keeps the old reply
                 };
             },
             .undo => {
