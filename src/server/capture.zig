@@ -67,7 +67,7 @@ var counters_lock: std.Io.Mutex = .init;
 var counters: std.StringHashMapUnmanaged(u64) = .empty;
 
 fn nextIdx(io: std.Io, dir: []const u8) u64 {
-    counters_lock.lock(io) catch {};
+    counters_lock.lock(io) catch return 0; // not held: no unlock, no map access (write() retries on a clash)
     defer counters_lock.unlock(io);
     // The map outlives every caller: it allocates from the process allocator,
     // never a per-request arena (whose backing would dangle under later keys).
