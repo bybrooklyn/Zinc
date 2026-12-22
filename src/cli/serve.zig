@@ -745,7 +745,10 @@ fn startMcp(arena: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, data: 
     slot.* = try mcp.Manager.init(gpa, io, cfgs);
     const m = &slot.*.?;
     try tools.builtins.addMcp(reg, arena, m);
-    for (cfgs) |c| if (c.enabled) if (m.status(c.name)) |e| try out.print("zn serve: MCP server {s} did not start: {s}\n", .{ c.name, @errorName(e) });
+    for (cfgs) |c| if (c.enabled) if (m.status(c.name)) |e| {
+        try out.print("zn serve: MCP server {s} did not start: {s}\n", .{ c.name, @errorName(e) });
+        if (try m.startOutput(arena, c.name)) |t| try out.print("{s}\n", .{t});
+    };
     try out.print("zn serve: {d} MCP server(s), {d} tools\n", .{ cfgs.len, countMcp(reg) });
 }
 
