@@ -153,6 +153,49 @@ test "warm: populate faults the pages in and reports done" {
     try testing.expectEqualSlices(u8, tiny.model, map);
 }
 
+var faulted: std.atomic.Value(usize) = .init(0);
+
+fn countChunk() void {
+    _ = faulted.fetchAdd(1, .monotonic);
+}
+
+test "warm: populate on several threads takes each chunk once and leaves every page resident" {
+    try linuxOnly();
+    const a = testing.allocator;
+    warm.reset();
+    defer warm.reset();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data = try a.alloc(u8, (3 << 20) + 777);
+    defer a.free(data);
+    var prng = std.Random.DefaultPrng.init(11);
+    prng.random().bytes(data);
+    const path = try tmpFile(a, &tmp, "r.bin", data);
+    defer a.free(path);
+    var ck = model_zig.Checkpoint.init(a);
+    defer ck.deinit();
+    const map = try ck.mapFile(testing.io, path);
+    for ([_][]const u8{ map, map[1000 .. map.len - 5000] }) |part| { // the second: not page-aligned
+        warm.wait();
+        warm.chunk = 64 << 10;
+        warm.after_chunk = countChunk;
+        faulted.store(0, .monotonic);
+        warm.plan(part, .populate);
+        warm.start();
+        warm.wait();
+        try testing.expectEqual(@as(u64, part.len), warm.done_bytes.load(.acquire));
+        const pg = std.heap.pageSize();
+        const lo = std.mem.alignBackward(usize, @intFromPtr(part.ptr), pg);
+        const span = @intFromPtr(part.ptr) + part.len - lo;
+        try testing.expectEqual(std.math.divCeil(usize, span, 64 << 10) catch unreachable, faulted.load(.monotonic));
+        const vec = try a.alloc(u8, std.math.divCeil(usize, span, pg) catch unreachable);
+        defer a.free(vec);
+        try testing.expectEqual(.SUCCESS, std.os.linux.errno(std.os.linux.mincore(@ptrFromInt(lo), span, vec.ptr)));
+        for (vec) |v| try testing.expect(v & 1 == 1);
+    }
+    try testing.expectEqualSlices(u8, data, map);
+}
+
 var cancel_flag: std.atomic.Value(bool) = .init(false);
 var chunks_seen: usize = 0;
 

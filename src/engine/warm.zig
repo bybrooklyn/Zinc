@@ -208,27 +208,49 @@ pub fn moveChunk(at: usize, n: usize) bool {
     return moved;
 }
 
+/// Threads populate uses. A populate waits for one read-ahead window at a time: from a cold
+/// file one thread read 0.2 GB/s where eight, each asking for its chunk first, read 0.7
+/// (the drive's limit that day, 2026-12-21).
+pub var readers: usize = 8;
+
 /// Fault every page in (they lock as they come, under mlock ONFAULT).
 fn populate(bytes: []const u8) bool {
     if (@import("builtin").os.tag != .linux) return false;
-    const page = std.heap.pageSize();
-    const lo = std.mem.alignBackward(usize, @intFromPtr(bytes.ptr), page);
-    const hi = @intFromPtr(bytes.ptr) + bytes.len;
-    var at = lo;
-    while (at < hi and !stopping.load(.acquire)) {
-        const end = @min(hi, at + chunk);
-        const len = std.mem.alignForward(usize, end - at, page);
-        if (linux.errno(linux.madvise(@ptrFromInt(at), len, 22)) != .SUCCESS) { // MADV_POPULATE_READ
-            const p: [*]const volatile u8 = @ptrFromInt(at);
-            var i: usize = 0;
-            while (i < end - at) : (i += page) _ = p[i];
-        }
-        done_bytes.store(end - @intFromPtr(bytes.ptr), .release);
-        at = end;
-        if (after_chunk) |f| f();
-    }
+    done_bytes.store(0, .release);
+    var f: Fault = .{ .bytes = bytes, .cursor = .init(std.mem.alignBackward(usize, @intFromPtr(bytes.ptr), std.heap.pageSize())) };
+    var ts: [16]?std.Thread = @splat(null);
+    for (ts[0..@min(readers, ts.len) -| 1]) |*t| t.* = std.Thread.spawn(.{}, Fault.run, .{&f}) catch null;
+    f.run();
+    for (ts) |t| if (t) |th| th.join();
     return true;
 }
+
+const Fault = struct {
+    bytes: []const u8,
+    cursor: std.atomic.Value(usize), // page-aligned: the next chunk's start
+
+    fn run(f: *Fault) void {
+        const page = std.heap.pageSize();
+        const step = std.mem.alignForward(usize, @min(chunk, 16 << 20), page);
+        const hi = @intFromPtr(f.bytes.ptr) + f.bytes.len;
+        while (!stopping.load(.acquire)) {
+            const at = f.cursor.fetchAdd(step, .acq_rel);
+            if (at >= hi) return;
+            const end = @min(hi, at + step);
+            // one WILLNEED reads at most the drive's read-ahead size: ask in small pieces
+            var a = at;
+            while (a < end) : (a += 128 << 10) _ = linux.madvise(@ptrFromInt(a), std.mem.alignForward(usize, @min(end - a, 128 << 10), page), linux.MADV.WILLNEED);
+            const len = std.mem.alignForward(usize, end - at, page);
+            if (linux.errno(linux.madvise(@ptrFromInt(at), len, 22)) != .SUCCESS) { // MADV_POPULATE_READ
+                const p: [*]const volatile u8 = @ptrFromInt(at);
+                var i: usize = 0;
+                while (i < end - at) : (i += page) _ = p[i];
+            }
+            _ = done_bytes.fetchAdd(end - @max(at, @intFromPtr(f.bytes.ptr)), .acq_rel);
+            if (after_chunk) |g| g();
+        }
+    }
+};
 
 /// Populate, then check the pages count to our cgroup: its floor guards only those, and a
 /// page cached earlier stays charged to whoever read it first. If short, page out (pages
@@ -255,6 +277,7 @@ pub fn reset() void {
     after_chunk = null;
     chunk = 64 << 20;
     threads = 4;
+    readers = 8;
 }
 
 test {
