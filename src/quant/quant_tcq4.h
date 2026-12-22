@@ -25,6 +25,8 @@ typedef struct {
 void zinc_gemv_tcq4_oracle(const ZincTcq4Matrix *m, const int8_t *aq, const int32_t *sum_a, const float *act_scale, float *out_y);
 void zinc_gemv_tcq4_avx512(const ZincTcq4Matrix *m, const int8_t *aq, const int32_t *sum_a, const float *act_scale, float *out_y);
 
+float zinc_tcq4_encode(const float *t, const float *w, const float *c, size_t d, const float *v, uint8_t *codes, uint16_t *scales, float *e);
+
 /* One row's group as table entries (0..255), from its tile. */
 static inline void zinc_tcq4_row(const uint8_t *tile, size_t rr, uint8_t out[128]) {
     uint8_t n[128];
