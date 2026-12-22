@@ -475,7 +475,9 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     const pfs = if (st.kv_f32 or st.trace != null or tokens.len + ahead < PfAttn.min_tokens) null else PfSel.take(&d.pfs, st.allocator, gpu, c, st, total, @min(tokens.len, per)) catch null;
     defer if (ahead == 0 or pfs == null) dropSel(st);
     errdefer dropSel(st);
-    const pfa = if (PfAttn.force_gather or st.kv_f32 or (st.kv_codec != .bf16 and st.kv_codec != .nvfp4) or tokens.len + ahead < PfAttn.min_tokens) null else PfAttn.take(&d.pfa, st.allocator, gpu, c, st, st.layers, st.pos, total, @min(tokens.len, per), leave) catch null;
+    const no_pfa = PfAttn.force_gather or st.kv_f32 or (st.kv_codec != .bf16 and st.kv_codec != .nvfp4) or tokens.len + ahead < PfAttn.min_tokens;
+    const pfa = if (no_pfa) null else (PfAttn.take(&d.pfa, st.allocator, gpu, c, st, st.layers, st.pos, total, @min(tokens.len, per), leave) catch null) orelse
+        if (pfs != null) PfAttn.takeOne(&d.pfa, st.allocator, gpu, c, st, total, @min(tokens.len, per)) catch null else null;
     // kept for the prompt's next slice, else its VRAM back to decode
     defer if (ahead == 0 or pfa == null) dropKept(st);
     errdefer dropKept(st);

@@ -284,6 +284,37 @@ test "prefill VRAM, card the ledger fills: longer chunks get the room of the K/V
     try testing.expect(!gpu.failed);
 }
 
+test "prefill VRAM, card the ledger fills: K/V refused beside the ring takes one slot where a gather would hold it all" {
+    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var t: Tiny = undefined;
+    try t.init(gpu, 64);
+    defer t.deinit();
+    const dev = try mz.devstep.Dev.init(testing.allocator, gpu, &t.model);
+    defer dev.deinit();
+    var g = try t.state(gpu, dev, 64);
+    defer g.deinit();
+    const c = &t.model.cfg;
+    const cap = 1 << 18;
+    const n = 1024;
+    const keep = @import("placement.zig").keepBytes();
+    const one = keep + (300 << 20) + PfAttn.slotBytes(c, 1, nAttn(&t.model), cap, n);
+    defer Card.off();
+    for ([_]u64{ one + (1 << 20), one - (1 << 20) }, [_]bool{ true, false }) |free, fits| {
+        Card.on(free);
+        Card.k.total -= Card.cache;
+        Card.k.outside = 0;
+        hal.oom_hook = null;
+        var slot: ?*PfAttn = null;
+        defer if (slot) |x| x.deinit();
+        try testing.expect(try PfAttn.take(&slot, testing.allocator, gpu, c, &g, g.layers, 0, cap, n, 64 << 20) == null);
+        const x = try PfAttn.takeOne(&slot, testing.allocator, gpu, c, &g, cap, n);
+        try testing.expectEqual(fits, x != null);
+        if (x) |a| try testing.expect(a.slots == 1 and !a.gather and a.cap == cap);
+        try testing.expectEqual(@as(usize, 0), Card.k.refused);
+    }
+}
+
 test "prefill VRAM, card the ledger fills: f32 KV asks for no K/V or keys, int8 KV for the keys alone" {
     const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
     defer gpu.deinit();

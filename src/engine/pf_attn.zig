@@ -173,19 +173,8 @@ pub const PfAttn = struct {
     /// Gather mode for contexts whose K/V does not fit (or NVFP4 hosts): up to `rows`
     /// gathered rows a call (VRAM permitting), chunks of up to n.
     pub fn initGather(gpa: std.mem.Allocator, gpu: *Gpu, c: *const Config, rows: usize, n: usize) !?*PfAttn {
-        if (std.c.getenv("ZINC_PF_GATHER")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return null;
-        const kvd = c.num_kv_heads * c.head_dim;
-        const fixed = bytes(c, 0, 0, n);
-        const kvd0 = c.num_kv_heads * c.head_dim;
-        // not reserved: the adaptive planner frees cache VRAM for it first
-        if (gather_vram == null) if (@import("xpf.zig").planner) |p| {
-            const want = @min(rows, max_gather) * 4 * kvd0 + fixed + reserve;
-            if (@import("placement.zig").avail(gpu) < want) _ = p(want, want);
-        };
-        const free = @import("placement.zig").avail(gpu) -| reserve -| fixed;
+        const w = gatherRows(gpu, c, rows, n);
         const kb = c.idx_budget / c.idx_group;
-        const room = if (gather_vram) |g| @min(free, g) else free;
-        const w = @min(rows, room / (4 * kvd), max_gather);
         if (w < @min(rows, kb * c.idx_group + n + c.idx_group)) return null; // (a call needs at most rows)
         // one "layer" holds the gathered K/V; every attention layer maps to it
         var one = c.*;
@@ -199,6 +188,32 @@ pub const PfAttn = struct {
         for (c.layer_kinds, x.lix) |k, *l| l.* = if (k == .indexed_attention) 0 else -1;
         x.gather = true;
         return x;
+    }
+
+    /// Rows a gathered K/V would hold now, of a context of `rows` (0: off).
+    fn gatherRows(gpu: *Gpu, c: *const Config, rows: usize, n: usize) usize {
+        if (std.c.getenv("ZINC_PF_GATHER")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return 0;
+        const kvd = c.num_kv_heads * c.head_dim;
+        const fixed = bytes(c, 0, 0, n);
+        // not reserved: the adaptive planner frees cache VRAM for it first
+        if (gather_vram == null) if (@import("xpf.zig").planner) |p| {
+            const want = @min(rows, max_gather) * 4 * kvd + fixed + reserve;
+            if (@import("placement.zig").avail(gpu) < want) _ = p(want, want);
+        };
+        const free = @import("placement.zig").avail(gpu) -| reserve -| fixed;
+        const room = if (gather_vram) |g| @min(free, g) else free;
+        return @min(rows, room / (4 * kvd), max_gather);
+    }
+
+    /// take(), refused beside the ring's least, with one slot where a gathered K/V would
+    /// hold every row anyway: the same VRAM, and nothing gathered (12-21: the CPU's gather
+    /// took ~4.5 s of a 29K-token prompt). Null: gather.
+    pub fn takeOne(slot: *?*PfAttn, gpa: std.mem.Allocator, gpu: *Gpu, c: *const Config, st: *const State, cap: usize, n: usize) !?*PfAttn {
+        if (gatherRows(gpu, c, cap, n) < cap) return null;
+        const was = max_slots;
+        defer max_slots = was;
+        max_slots = 1;
+        return take(slot, gpa, gpu, c, st, st.layers, st.pos, cap, n, 0);
     }
 
     /// The most rows a gathered K/V holds.
