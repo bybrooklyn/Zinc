@@ -48,7 +48,7 @@ pub const XRound = struct {
     gpa: std.mem.Allocator,
     layers: usize,
     experts: usize,
-    ring: hal.HostRing = .{}, // flags [L] | go [L] | done [L] | logs [L][stride_w]
+    ring: hal.HostRing = .{}, // flags [L] | go [L] | late [L] | logs [L][stride_w]
     rows: hal.HostRing = .{}, // the CPU's rows of a layer's misses, [max_rows mh][H]
     mirror: hal.HostRing = .{}, // the map as last sent, [L][E]
     fresh: bool = false, // the device map matches the mirror
@@ -218,7 +218,8 @@ pub const XRound = struct {
     pub fn finish(x: *XRound) !void {
         B.before_wait = null;
         try x.drain();
-        for (x.words()[2 * x.layers .. 3 * x.layers]) |v| if (v == 2) return error.XRoundLate;
+        try B.syncStream(x.d.gpu.stream); // (every gate has ended; the round's copies waited already)
+        for (x.words()[2 * x.layers .. 3 * x.layers]) |v| if (v != 0) return error.XRoundLate;
     }
 
     /// Layer li's routed and shared experts for the round's rows (router logits in
@@ -270,9 +271,9 @@ pub const XRound = struct {
         {
             var nm = x.nm;
             var go = x.dev(x.layers + li);
-            var done = x.dev(2 * x.layers + li);
+            var late = x.dev(2 * x.layers + li);
             var ns = gate_ns;
-            var p = [_]?*anyopaque{ &nm, &go, &done, &ns };
+            var p = [_]?*anyopaque{ &nm, &go, &late, &ns };
             try gpu.launch(x.k[1], .{ 1, 1, 1 }, .{ 1, 1, 1 }, 0, &p);
         }
         try xc.sumRows(n, O, W, rx.yk, x.rows.dev_ptr, bf.y);

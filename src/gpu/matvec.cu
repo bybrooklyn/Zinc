@@ -5118,31 +5118,29 @@ extern "C" __global__ void k_xroute_tab(const unsigned *table, const float *wts,
 }
 
 // Before the sum that reads the CPU's rows (one thread): with misses (*nm) wait for the host's
-// *go, at most ns nanoseconds. *done = 1, or 2 when the host was late: what follows is then
-// wrong, and the host, which reads done before it uses the round, runs the round again.
-extern "C" __global__ void k_xroute_gate(const unsigned *nm, const volatile unsigned *go, volatile unsigned *done, unsigned long long ns) {
-    unsigned r = 1;
+// *go, at most ns nanoseconds. *late = 1 when the host did not come: what follows is then
+// wrong, and the host, which reads late before it uses the round, runs the round again.
+extern "C" __global__ void k_xroute_gate(const unsigned *nm, const volatile unsigned *go, volatile unsigned *late, unsigned long long ns) {
+    if (!*nm) return;
 #if defined(ZINC_HIP) && !defined(__CUDACC_RTC__)
     unsigned long long t0 = wall_clock64() * 10;
 #else
     unsigned long long t0, t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
 #endif
-    if (*nm)
-        while (*go == 0) {
+    while (*go == 0) {
 #if defined(ZINC_HIP) && !defined(__CUDACC_RTC__)
-            unsigned long long t = wall_clock64() * 10;
+        unsigned long long t = wall_clock64() * 10;
 #else
 #if __CUDA_ARCH__ >= 700
-            __nanosleep(256);
+        __nanosleep(256);
 #endif
-            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
 #endif
-            if (t - t0 > ns) {
-                r = 2;
-                break;
-            }
+        if (t - t0 > ns) {
+            *late = 1;
+            break;
         }
+    }
     __threadfence_system();
-    *done = r;
 }

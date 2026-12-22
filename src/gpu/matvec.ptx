@@ -608762,48 +608762,48 @@ $L__BB509_63:
 )
 {
 	.reg .pred 	%p<4>;
-	.reg .b32 	%r<9>;
+	.reg .b32 	%r<5>;
 	.reg .b64 	%rd<12>;
 
 
 	ld.param.u64 	%rd7, [k_xroute_gate_param_0];
-	ld.param.u64 	%rd3, [k_xroute_gate_param_1];
-	ld.param.u64 	%rd4, [k_xroute_gate_param_2];
-	ld.param.u64 	%rd5, [k_xroute_gate_param_3];
-	// begin inline asm
-	mov.u64 %rd6, %globaltimer;
-	// end inline asm
+	ld.param.u64 	%rd4, [k_xroute_gate_param_1];
+	ld.param.u64 	%rd5, [k_xroute_gate_param_2];
+	ld.param.u64 	%rd6, [k_xroute_gate_param_3];
 	cvta.to.global.u64 	%rd8, %rd7;
-	ld.global.u32 	%r3, [%rd8];
-	setp.eq.s32 	%p1, %r3, 0;
-	mov.u32 	%r2, 1;
-	mov.u32 	%r8, %r2;
-	@%p1 bra 	$L__BB510_4;
+	ld.global.u32 	%r1, [%rd8];
+	setp.eq.s32 	%p1, %r1, 0;
+	@%p1 bra 	$L__BB510_6;
 
-	cvta.to.global.u64 	%rd2, %rd3;
-
-$L__BB510_2:
-	ld.volatile.global.u32 	%r5, [%rd2];
-	setp.ne.s32 	%p2, %r5, 0;
-	mov.u32 	%r8, %r2;
-	@%p2 bra 	$L__BB510_4;
-
-	mov.u32 	%r6, 256;
-	// begin inline asm
-	nanosleep.u32 %r6;
-	// end inline asm
 	// begin inline asm
 	mov.u64 %rd9, %globaltimer;
 	// end inline asm
-	sub.s64 	%rd10, %rd9, %rd6;
-	setp.le.u64 	%p3, %rd10, %rd5;
-	mov.u32 	%r8, 2;
+	cvta.to.global.u64 	%rd2, %rd4;
+	cvta.to.global.u64 	%rd3, %rd5;
+
+$L__BB510_2:
+	ld.volatile.global.u32 	%r2, [%rd2];
+	setp.ne.s32 	%p2, %r2, 0;
+	@%p2 bra 	$L__BB510_5;
+
+	mov.u32 	%r3, 256;
+	// begin inline asm
+	nanosleep.u32 %r3;
+	// end inline asm
+	// begin inline asm
+	mov.u64 %rd10, %globaltimer;
+	// end inline asm
+	sub.s64 	%rd11, %rd10, %rd9;
+	setp.le.u64 	%p3, %rd11, %rd6;
 	@%p3 bra 	$L__BB510_2;
 
-$L__BB510_4:
+	mov.u32 	%r4, 1;
+	st.volatile.global.u32 	[%rd3], %r4;
+
+$L__BB510_5:
 	membar.sys;
-	cvta.to.global.u64 	%rd11, %rd4;
-	st.volatile.global.u32 	[%rd11], %r8;
+
+$L__BB510_6:
 	ret;
 
 }
