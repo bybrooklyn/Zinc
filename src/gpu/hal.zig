@@ -628,12 +628,19 @@ const Dispatch = struct {
         };
         return .{ .free = m.free, .total = m.total };
     }
+    /// Run before every call below that may block this thread on the GPU (waits, copies,
+    /// allocations, frees), when a kernel may be waiting for this thread (xround.zig).
+    pub threadlocal var before_wait: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null;
+    pub inline fn settle() void {
+        if (before_wait) |h| h.f(h.ctx);
+    }
     /// Device memory counted in `untagged` (allocFor names the account).
     pub fn alloc(bytes: usize) !DevPtr {
         return allocFor(.untagged, bytes);
     }
     /// Device memory counted in account `a` until `free`.
     pub fn allocFor(a: mem.Vram, bytes: usize) !DevPtr {
+        settle();
         const p = if (!first_alloc.load(.monotonic) and !first_alloc.swap(true, .acq_rel)) blk: { // the driver's first
             const t = watch.begin(if (vulkan()) .vulkan else .cuda);
             defer watch.end(t);
@@ -682,6 +689,7 @@ const Dispatch = struct {
         if (!vulkan()) Cuda.vmmUnmap(p, bytes, h);
     }
     pub fn free(ptr: DevPtr) void {
+        settle();
         ledger.drop(ptr);
         if (vulkan()) Vk.free(ptr) else Cuda.free(ptr);
         if (vulkan() and ptr != 0) graphsInvalidate();
@@ -707,10 +715,12 @@ const Dispatch = struct {
         }
     }
     pub fn upload(dst: DevPtr, src: []const u8, s: Stream) !void {
+        settle();
         if (injectFailure()) return error.GpuTransferFailed;
         return if (vulkan()) Vk.upload(dst, src, s) else Cuda.upload(dst, src, s);
     }
     pub fn download(dst: []u8, src: DevPtr, s: Stream) !void {
+        settle();
         if (injectFailure()) return error.GpuTransferFailed;
         return if (vulkan()) Vk.download(dst, src, s) else Cuda.download(dst, src, s);
     }
@@ -725,10 +735,12 @@ const Dispatch = struct {
         if (vulkan()) Vk.destroyStream(s) else Cuda.destroyStream(s);
     }
     pub fn syncStream(s: Stream) !void {
+        settle();
         if (injectFailure()) return error.GpuSyncFailed;
         return if (vulkan()) Vk.syncStream(s) else Cuda.syncStream(s);
     }
     pub fn waitFlag(f: *const volatile u32, s: Stream) !void {
+        settle();
         if (injectFailure()) return error.GpuSyncFailed;
         return if (vulkan()) Vk.waitFlag(f, s) else Cuda.waitFlag(f, s);
     }
@@ -748,6 +760,7 @@ const Dispatch = struct {
         return if (vulkan()) Vk.recordEvent(e, s) else Cuda.recordEvent(e, s);
     }
     pub fn syncEvent(e: Event) !void {
+        settle();
         return if (vulkan()) Vk.syncEvent(e) else Cuda.syncEvent(e);
     }
     pub fn waitEvent(s: Stream, e: Event) !void {

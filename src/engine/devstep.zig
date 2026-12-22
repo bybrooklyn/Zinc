@@ -167,6 +167,8 @@ pub const Dev = struct {
     qd: ?*@import("qch_dev.zig").Dev = null, // the correction head (model.qch)
     xr: ?*xroute.XRoute = null, // routing and cache lookups on the GPU (xroute.zig)
     xr_off: bool = false, // refused once: not asked again
+    xrr: ?*@import("xround.zig").XRound = null, // the same for a round's rows (xround.zig)
+    xrr_off: bool = false,
     tls: ?*tlsplit.Split = null, // split-link for cache misses (tlsplit.zig, ZINC_TL_SPLIT=1)
     pledev: []?PleDev = &.{}, // per layer, made at the first GPU PLE step
     ple_state: ?*State = null, // the state whose PLE rings live in pledev (host rings stale)
@@ -259,6 +261,8 @@ pub const Dev = struct {
         d.k_argmax = null;
         d.xr = null;
         d.xr_off = false;
+        d.xrr = null;
+        d.xrr_off = false;
         // everything deinit reads, empty until made (deinit also destroys d)
         d.attn_norm = &.{};
         d.mlp_norm = &.{};
@@ -432,6 +436,7 @@ pub const Dev = struct {
         if (d.ad) |a| a.deinit();
         if (d.vf) |v| v.deinit(d);
         if (d.xr) |r| r.deinit(d.gpu);
+        if (d.xrr) |r| r.deinit(d.gpu);
         // int8 slots are found by buffer address: none may outlive the buffers freed here
         d.gpu.dropSlots();
         d.pf.free(d);

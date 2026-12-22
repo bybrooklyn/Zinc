@@ -2947,7 +2947,7 @@ test "k_route_rows: every row's table and weights are the bytes n k_route launch
     try testing.expect(!gpu.failed);
 }
 
-test "k_xroute_tab: round_x.tables' bytes for n rows (ties, zero weights, NaN, all-hit, all-miss)" {
+test "k_xroute_tab: round_x.tables' bytes for n rows (ties, zero weights, NaN, all-hit, all-miss); x only on a miss" {
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
     if (hal.metal) return error.SkipZigTest; // k_xroute_tab is CUDA's (with k_xroute)
@@ -2987,12 +2987,21 @@ test "k_xroute_tab: round_x.tables' bytes for n rows (ties, zero weights, NaN, a
     defer gpu.freeDev(dO);
     const dW = try gpu.allocF32(max_n * mh);
     defer gpu.freeDev(dW);
-    const dsl = try gpu.allocF32(max_n * k);
-    defer gpu.freeDev(dsl);
+    const H = 192;
+    const dx = try gpu.allocF32(max_n * H);
+    defer gpu.freeDev(dx);
+    const xv = try a.alloc(f32, max_n * H);
+    defer a.free(xv);
+    for (xv) |*v| v.* = r.floatNorm(f32);
+    try gpu.put(dx, xv);
+    // the host's side, mapped: flag | pad | log [n k] pairs, weights | x
+    var ring = try hal.Backend.allocHostRing((16 + 2 * max_n * k + max_n * H) * 4);
+    defer hal.Backend.freeHostRing(&ring);
+    const rw: [*]u32 = @ptrCast(@alignCast(ring.host_ptr.?));
+    const hlog = rw[16..][0 .. 2 * max_n * k];
+    const hx: []f32 = @ptrCast(rw[16 + 2 * max_n * k ..][0 .. max_n * H]);
     const dnm = try gpu.allocF32(1);
     defer gpu.freeDev(dnm);
-    const dplog = try gpu.allocF32(max_n * k);
-    defer gpu.freeDev(dplog);
     const h_tab = try a.alloc(f32, max_n * (1 + k));
     defer a.free(h_tab);
     const h_w = try a.alloc(f32, max_n * k);
@@ -3003,12 +3012,8 @@ test "k_xroute_tab: round_x.tables' bytes for n rows (ties, zero weights, NaN, a
     defer a.free(g_O);
     const g_W = try a.alloc(f32, max_n * mh);
     defer a.free(g_W);
-    const g_s = try a.alloc(f32, max_n * k);
-    defer a.free(g_s);
     const g_n = try a.alloc(f32, 1);
     defer a.free(g_n);
-    const g_p = try a.alloc(f32, max_n * k);
-    defer a.free(g_p);
     for ([_]bool{ true, false }) |norm| {
         var cfg: Config = undefined;
         cfg.norm_topk_prob = norm;
@@ -3059,20 +3064,23 @@ test "k_xroute_tab: round_x.tables' bytes for n rows (ties, zero weights, NaN, a
                 var pT = dT;
                 var pO = dO;
                 var pW = dW;
-                var ps = dsl;
                 var pnm = dnm;
-                var pp = dplog;
-                var p = [_]?*anyopaque{ &pt, &pw, &nn, &ku, &pm, &pT, &pO, &pW, &ps, &pnm, &pp };
-                try gpu.launch(try gpu.func("k_xroute_tab"), .{ 1, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+                var pp = ring.dev_ptr + 16 * 4;
+                var px = dx;
+                var phx = ring.dev_ptr + (16 + 2 * max_n * k) * 4;
+                var Hu: u32 = H;
+                var pf = ring.dev_ptr;
+                rw[0] = 0;
+                @memset(hx, 0);
+                var p = [_]?*anyopaque{ &pt, &pw, &nn, &ku, &pm, &pT, &pO, &pW, &pnm, &pp, &px, &phx, &Hu, &pf };
+                try gpu.launch(try gpu.func("k_xroute_tab"), .{ 1, 1, 1 }, .{ 1024, 1, 1 }, 0, &p);
             }
             try gpu.get(h_tab, dtab);
             try gpu.get(h_w, dw);
             try gpu.get(g_T, dT);
             try gpu.get(g_O, dO);
             try gpu.get(g_W, dW);
-            try gpu.get(g_s, dsl);
             try gpu.get(g_n, dnm);
-            try gpu.get(g_p, dplog);
             const tab: []const u32 = @ptrCast(h_tab);
             const sel = try a.alloc(u32, n * k);
             defer a.free(sel);
@@ -3096,12 +3104,12 @@ test "k_xroute_tab: round_x.tables' bytes for n rows (ties, zero weights, NaN, a
             const tb = round_x.tables(n, k, sel, hw, Look{ .m = map_h }, hT, hO, hW, hs);
             const gT: []const u32 = @ptrCast(g_T);
             const gO: []const u32 = @ptrCast(g_O);
-            const gs: []const u32 = @ptrCast(g_s);
-            const gp: []const u32 = @ptrCast(g_p);
             try testing.expectEqualSlices(u32, hT, gT[0 .. n * (1 + mh)]);
             try testing.expectEqualSlices(u32, hO, gO[0 .. n * (1 + mh)]);
             try testing.expectEqual(tb.nm, @as(u32, @bitCast(g_n[0])));
-            try testing.expectEqualSlices(u32, hs[0..tb.nm], gs[0..tb.nm]);
+            // the flag, and x only when the CPU has a row to run
+            try testing.expectEqual(@as(u32, if (tb.nm > 0) 2 else 1), rw[0]);
+            for (hx, xv, 0..) |got, want, i| try testing.expectEqual(if (tb.nm > 0 and i < n * H) want else 0, got);
             var hits: u64 = 0;
             for (0..n) |row| {
                 const cnt = hO[row * (1 + mh)];
@@ -3113,7 +3121,8 @@ test "k_xroute_tab: round_x.tables' bytes for n rows (ties, zero weights, NaN, a
                 const e = sel[p];
                 const routed: u32 = @intFromBool(ow[p] != 0);
                 const hit: u32 = @intFromBool(routed == 1 and map_h[e] != none);
-                try testing.expectEqual(e | routed << 8 | hit << 9, @as(u32, @bitCast(gp[p])));
+                try testing.expectEqual(e | routed << 16 | hit << 17, hlog[p]);
+                try testing.expectEqual(@as(u32, @bitCast(ow[p])), hlog[n * k + p]);
             }
             // the same route as moe.route, bit for bit (NaN rows included)
             for (0..n) |row| {

@@ -73,7 +73,8 @@ pub const Scratch = struct {
 };
 
 /// What the round's experts read: (row, expert) pairs, distinct CPU experts, GPU uses.
-pub const Count = struct { slots: u64 = 0, distinct: u64 = 0, gpu: u64 = 0 };
+/// cached: the layer went through the cache; all_hit: with nothing for the CPU.
+pub const Count = struct { slots: u64 = 0, distinct: u64 = 0, gpu: u64 = 0, cached: bool = false, all_hit: bool = false };
 
 const Plan = enum { cpu, routed, resident, cached };
 
@@ -181,26 +182,9 @@ pub fn end(d: *Dev, m: *const Model, st: *State, li: usize, n: usize, ch: *prefi
     if (st.routes) |g| g.put(li, n, ch.mb.sel, k);
     if (d.dfr) |f| try defer_rows.split(f, m, st, li, p == .resident, &ch.mb, n); // weight 0
     try quant(d, rx, bp, H, n);
-    const R = struct {
-        d: *Dev,
-        x: *xcache.XCache,
-        rx: *Scratch,
-        bp: bpx.Layer,
-        H: usize,
-        pub const prequant = true;
-        pub fn row(r: @This(), i: usize) ![2]Ptr {
-            return rowX(r.d, r.x, r.rx, r.bp, r.H, i);
-        }
-        pub fn xIn(r: @This()) Ptr {
-            return r.d.pf.x;
-        }
-        /// Every row's int8 x in rx's slices for the grouped launches: unrotated rows
-        /// were quantized by quant() before mixed; rotated rows are made here, at once.
-        pub fn quantAll(r: @This(), nr: usize) !void {
-            if (r.bp.rot) |rt| try r.x.rotXGrouped(r.d.pf.x, nr, r.rx.xq, r.rx.xs, rt.gu_seed);
-        }
-    };
-    cnt.gpu = try mixed(d, x, rx, c, st, mo, li, &ch.mb, n, ch.xs[0 .. n * H], p == .resident, true, R{ .d = d, .x = x, .rx = rx, .bp = bp, .H = H }, bf.y);
+    cnt.gpu = try mixed(d, x, rx, c, st, mo, li, &ch.mb, n, ch.xs[0 .. n * H], p == .resident, true, RoundRows{ .d = d, .x = x, .rx = rx, .bp = bp, .H = H }, bf.y);
+    cnt.cached = p == .cached;
+    cnt.all_hit = cnt.gpu == n * k;
     cnt.distinct = distinct(ch, E);
     return cnt;
 }
@@ -237,14 +221,30 @@ pub fn mixed(d: *Dev, x: *xcache.XCache, rx: *Scratch, c: *const Config, st: *St
         misses[e / 64] |= @as(u64, 1) << @intCast(e % 64);
     }
     try d.gpu.put(rx.tw, @ptrCast(rx.host[0 .. 2 * rx.cap * (1 + mh) + n * mh]));
-    const pool = if (resident) x.res[li] else x.pool;
+    try runHits(x, rx, k, bp, n, if (resident) x.res[li] else x.pool, xr);
+    try d.gpu.segEnd(); // the GPU's share runs while the CPU runs the rest
+    moe.batchSlots(c, st, mo, li, mb, n, xs);
+    // the CPU's rows packed in their codes' order (slots[i] >= i: in place)
+    for (slots[0..nm], 0..) |sl, i| if (sl != i) @memcpy(mb.slot_y[i * H ..][0..H], mb.slot_y[sl * H ..][0..H]);
+    if (nm > 0) try d.gpu.put(rx.yc, mb.slot_y[0 .. nm * H]);
+    try x.sumRows(n, off(rx.tw, rx.cap * (1 + mh)), off(rx.tw, 2 * rx.cap * (1 + mh)), rx.yk, rx.yc, y);
+    if (!resident and count) for (misses, 0..) |w, i| {
+        var b = w;
+        while (b != 0) : (b &= b - 1) try x.missed(li, i * 64 + @ctz(b), bp);
+    };
+    return hits;
+}
+
+/// mixed's hits (rx.tw's tables, slots of pool) on every row's int8 x, unsummed into rx.yk.
+fn runHits(x: *xcache.XCache, rx: *Scratch, k: usize, bp: bpx.Layer, n: usize, pool: Ptr, xr: anytype) !void {
+    const H = x.hidden;
     var batched = false;
     if (@hasDecl(@TypeOf(xr), "quantAll") and k <= xcache.max_hits and x.groupedFor(n, if (rx.gu != 0) rx.cap else 0, bp.rot != null)) {
         // the experts once per layer for all rows (xr.quantAll put every row's int8 x
         // in rx's slices); sumRows below sums them in routing order, as the CPU does
         try xr.quantAll(n);
         if (bp.rot) |rt| x.rot_seed = rt.dn_seed;
-        try x.hitsGrouped(pool, if (resident) x.slot_bytes else x.stride, rx.tw, n, k, rx.xq, rx.xs, rx.yk, rx.ws());
+        try x.hitsGrouped(pool, if (pool == x.pool) x.stride else x.slot_bytes, rx.tw, n, k, rx.xq, rx.xs, rx.yk, rx.ws());
         batched = true;
     } else if (n >= 2 and rx.b_cap >= 2 and x.canBatchRows(bp.rot != null)) {
         const dn_seed: ?u32 = if (bp.rot) |rt| rt.dn_seed else null;
@@ -271,18 +271,40 @@ pub fn mixed(d: *Dev, x: *xcache.XCache, rx: *Scratch, c: *const Config, st: *St
         const q = try xr.row(r);
         try x.hitsRow(pool, off(rx.tw, r * (1 + mh)), q[0], q[1], off(rx.yk, r * mh * H));
     };
-    try d.gpu.segEnd(); // the GPU's share runs while the CPU runs the rest
-    moe.batchSlots(c, st, mo, li, mb, n, xs);
-    // the CPU's rows packed in their codes' order (slots[i] >= i: in place)
-    for (slots[0..nm], 0..) |sl, i| if (sl != i) @memcpy(mb.slot_y[i * H ..][0..H], mb.slot_y[sl * H ..][0..H]);
-    if (nm > 0) try d.gpu.put(rx.yc, mb.slot_y[0 .. nm * H]);
-    try x.sumRows(n, off(rx.tw, rx.cap * (1 + mh)), off(rx.tw, 2 * rx.cap * (1 + mh)), rx.yk, rx.yc, y);
-    if (!resident and count) for (misses, 0..) |w, i| {
-        var b = w;
-        while (b != 0) : (b &= b - 1) try x.missed(li, i * 64 + @ctz(b), bp);
-    };
-    return hits;
 }
+
+/// A round's cached layer on tables already in rx.tw (xround.zig): the rows' int8 x and the
+/// hits, launched as end and mixed launch them.
+pub fn cachedHits(d: *Dev, x: *xcache.XCache, rx: *Scratch, c: *const Config, bp: bpx.Layer, n: usize) !void {
+    try quant(d, rx, bp, c.hidden_size, n);
+    try runHits(x, rx, c.top_k, bp, n, x.pool, RoundRows{ .d = d, .x = x, .rx = rx, .bp = bp, .H = c.hidden_size });
+}
+
+/// Whether end takes layer li's experts through the cache (hits on the GPU, misses not).
+pub fn cachedLayer(d: *Dev, c: *const Config, st: *const State, mo: anytype, li: usize) bool {
+    return plan(d, c, st, mo, li) == .cached;
+}
+
+/// A round's rows as mixed reads them: x in d.pf.x, int8 copies in rx.
+const RoundRows = struct {
+    d: *Dev,
+    x: *xcache.XCache,
+    rx: *Scratch,
+    bp: bpx.Layer,
+    H: usize,
+    pub const prequant = true;
+    pub fn row(r: @This(), i: usize) ![2]Ptr {
+        return rowX(r.d, r.x, r.rx, r.bp, r.H, i);
+    }
+    pub fn xIn(r: @This()) Ptr {
+        return r.d.pf.x;
+    }
+    /// Every row's int8 x in rx's slices for the grouped launches: unrotated rows
+    /// were quantized by quant() before mixed; rotated rows are made here, at once.
+    pub fn quantAll(r: @This(), nr: usize) !void {
+        if (r.bp.rot) |rt| try r.x.rotXGrouped(r.d.pf.x, nr, r.rx.xq, r.rx.xs, rt.gu_seed);
+    }
+};
 
 /// mixed's tables for n rows from the routed pairs (sel, wts: n k; weight 0 is deferred and
 /// skipped). Each row's routed count goes to O first, then per routed pair: a hit's index

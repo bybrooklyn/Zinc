@@ -1323,62 +1323,6 @@ extern "C" __global__ void k_xland(const unsigned *st, const volatile unsigned *
     y[i] = s;
 }
 
-// A round's tables for a cached layer (round_x.tables, bit for bit), from k_route_rows' table
-// and weights (n rows, table [r (1 + k)], w [r k]) and the layer's cache map (expert -> slot,
-// ~0u: none). T [r 9]: the hit count, then each hit's slot. O [r 9]: the routed count (weight
-// 0 is deferred, skipped), then per routed pair its hit index or 0x80000000 | the CPU's index
-// (global, row order). W [r 8]: the routed weights. slots[i]: the CPU's pair (r k + j), *nm
-// the CPU's count. plog [r k]: expert | 1 << 8 routed | 1 << 9 hit, for the host's counts.
-// One block of 256 threads (n <= 32, n k <= 256); nothing waits on the host.
-extern "C" __global__ void k_xroute_tab(const unsigned *table, const float *wts, unsigned n, unsigned k, const unsigned *map,
-                                        unsigned *T, unsigned *O, float *W, unsigned *slots, unsigned *nm, unsigned *plog) {
-    __shared__ unsigned fl[256], sl[256], rm[32], rb[32];
-    unsigned t = threadIdx.x, P = n * k;
-    for (unsigned p = t; p < P; p += blockDim.x) {
-        unsigned e = table[(p / k) * (1 + k) + 1 + p % k];
-        float w = wts[p];
-        unsigned routed = w != 0.f, s = routed ? map[e] : 0xffffffffu;
-        unsigned hit = routed && s != 0xffffffffu;
-        fl[p] = routed | hit << 1, sl[p] = s;
-        plog[p] = e | routed << 8 | hit << 9;
-    }
-    __syncthreads();
-    if (t < n) {
-        unsigned m = 0;
-        for (unsigned j = 0; j < k; j++) m += (fl[t * k + j] & 1) && !(fl[t * k + j] & 2);
-        rm[t] = m;
-    }
-    __syncthreads();
-    if (t == 0) {
-        unsigned b = 0;
-        for (unsigned r = 0; r < n; r++) rb[r] = b, b += rm[r];
-        *nm = b;
-    }
-    __syncthreads();
-    if (t < n) {
-        unsigned *Tr = T + t * 9, *Or = O + t * 9;
-        float *Wr = W + t * 8;
-        for (unsigned i = 0; i < 9; i++) Tr[i] = 0, Or[i] = 0;
-        for (unsigned i = 0; i < 8; i++) Wr[i] = 0.f;
-        unsigned h = 0, o = 0, m = 0;
-        for (unsigned j = 0; j < k; j++) {
-            unsigned p = t * k + j, f = fl[p];
-            if (!(f & 1)) continue;
-            Wr[o] = wts[p];
-            if (f & 2) {
-                Tr[1 + h] = sl[p];
-                Or[1 + o] = h++;
-            } else {
-                Or[1 + o] = 0x80000000u | (rb[t] + m);
-                slots[rb[t] + m++] = p;
-            }
-            o++;
-        }
-        Tr[0] = h;
-        Or[0] = o;
-    }
-}
-
 // Decode routing for a cached layer run wholly on the GPU (ZINC_GPU_LOOP), one warp:
 // ad_route, then each of the k experts' matrices in route order: a hit's in its slot (pool +
 // slot * stride + the slot's offsets o0..o3), a miss's in scratch slot t (sbytes apart),
@@ -5110,4 +5054,95 @@ extern "C" __global__ void __launch_bounds__(256) k_embed_f32_expand(const float
     float v = src[(size_t)t * H + j];
     float *dst = streams + (size_t)t * hc * H + j;
     for (unsigned s = 0; s < hc; s++) dst[(size_t)s * H] = v;
+}
+
+// A round's cached layer routed on the GPU (xround.zig). From k_route_rows' table and weights
+// (n rows, table [r (1 + k)], w [r k]) and the layer's cache map (expert -> slot, ~0u: none),
+// round_x.tables' bytes: T [r 9] the hit count, then each hit's slot; O [r 9] the routed count
+// (weight 0 is skipped), then per routed pair its hit index or 0x80000000 | the CPU's index
+// (over all rows, in order); W [r 8] the routed weights; *nm the CPU's count. To mapped host
+// memory: plog [n k] expert | routed << 16 | hit << 17, then the n k weights; x ([n][H]) into
+// hx if anything missed; last *flag = 1 (all hit) or 2. One block (n <= 32, n k <= 256).
+extern "C" __global__ void k_xroute_tab(const unsigned *table, const float *wts, unsigned n, unsigned k, const unsigned *map,
+                                        unsigned *T, unsigned *O, float *W, unsigned *nm, unsigned *plog,
+                                        const float *x, float *hx, unsigned H, volatile unsigned *flag) {
+    __shared__ unsigned fl[256], sl[256], rm[32], rb[33];
+    unsigned t = threadIdx.x, P = n * k;
+    for (unsigned p = t; p < P; p += blockDim.x) {
+        unsigned e = table[(p / k) * (1 + k) + 1 + p % k];
+        float w = wts[p];
+        unsigned routed = w != 0.f, s = routed ? map[e] : 0xffffffffu;
+        unsigned hit = routed && s != 0xffffffffu;
+        fl[p] = routed | hit << 1, sl[p] = s;
+        plog[p] = e | routed << 16 | hit << 17;
+        plog[P + p] = __float_as_uint(w);
+    }
+    __syncthreads();
+    if (t < n) {
+        unsigned m = 0;
+        for (unsigned j = 0; j < k; j++) m += fl[t * k + j] == 1;
+        rm[t] = m;
+    }
+    __syncthreads();
+    if (t == 0) {
+        unsigned b = 0;
+        for (unsigned r = 0; r < n; r++) rb[r] = b, b += rm[r];
+        *nm = rb[32] = b;
+    }
+    __syncthreads();
+    if (t < n) {
+        unsigned *Tr = T + t * 9, *Or = O + t * 9;
+        float *Wr = W + t * 8;
+        for (unsigned i = 0; i < 9; i++) Tr[i] = 0, Or[i] = 0;
+        for (unsigned i = 0; i < 8; i++) Wr[i] = 0.f;
+        unsigned h = 0, o = 0, m = 0;
+        for (unsigned j = 0; j < k; j++) {
+            unsigned p = t * k + j, f = fl[p];
+            if (!(f & 1)) continue;
+            Wr[o] = wts[p];
+            if (f & 2) {
+                Tr[1 + h] = sl[p];
+                Or[1 + o] = h++;
+            } else Or[1 + o] = 0x80000000u | (rb[t] + m++);
+            o++;
+        }
+        Tr[0] = h;
+        Or[0] = o;
+    }
+    unsigned miss = rb[32];
+    if (miss)
+        for (unsigned i = t; i < n * H; i += blockDim.x) hx[i] = x[i];
+    __threadfence_system();
+    __syncthreads();
+    if (t == 0) *flag = miss ? 2 : 1;
+}
+
+// Before the sum that reads the CPU's rows (one thread): with misses (*nm) wait for the host's
+// *go, at most ns nanoseconds. *done = 1, or 2 when the host was late: what follows is then
+// wrong, and the host, which reads done before it uses the round, runs the round again.
+extern "C" __global__ void k_xroute_gate(const unsigned *nm, const volatile unsigned *go, volatile unsigned *done, unsigned long long ns) {
+    unsigned r = 1;
+#if defined(ZINC_HIP) && !defined(__CUDACC_RTC__)
+    unsigned long long t0 = wall_clock64() * 10;
+#else
+    unsigned long long t0, t;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
+#endif
+    if (*nm)
+        while (*go == 0) {
+#if defined(ZINC_HIP) && !defined(__CUDACC_RTC__)
+            unsigned long long t = wall_clock64() * 10;
+#else
+#if __CUDA_ARCH__ >= 700
+            __nanosleep(256);
+#endif
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+#endif
+            if (t - t0 > ns) {
+                r = 2;
+                break;
+            }
+        }
+    __threadfence_system();
+    *done = r;
 }
