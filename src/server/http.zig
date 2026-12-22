@@ -3046,13 +3046,16 @@ pub fn waitForModel(cfg: ServerConfig, fd: libc.fd_t) enum { locked, timeout, go
     const io = cfg.io.?;
     _ = model_arrivals.fetchAdd(1, .monotonic);
     const deadline = nowMs() + cfg.queue_timeout_ms;
-    var waiting = false;
-    defer if (waiting) {
+    var me: Waiter = .{};
+    var queued = false;
+    defer if (queued) {
         _ = model_waiters.fetchSub(1, .monotonic);
+        leaveQueue(&me); // a no-op once seated
     };
-    while (!(if (cfg.scheduler) |s| s.seat() else model_lock.tryLock())) {
-        if (!waiting) {
-            waiting = true;
+    // first come, first served: only the oldest waiter asks for the model
+    while (!takeModel(cfg, &me)) {
+        if (!queued) {
+            queued = true;
             _ = model_waiters.fetchAdd(1, .monotonic);
         }
         if (shutdown.requested()) return .shutdown;
@@ -3066,6 +3069,58 @@ pub fn waitForModel(cfg: ServerConfig, fd: libc.fd_t) enum { locked, timeout, go
         return .cancelled;
     }
     return .locked;
+}
+
+/// A request queued for the model, oldest first (an intrusive list on the waiters' stacks).
+const Waiter = struct { next: ?*Waiter = null, linked: bool = false };
+var queue_lock: std.atomic.Mutex = .unlocked;
+var queue_head: ?*Waiter = null;
+var queue_tail: ?*Waiter = null;
+
+fn takeModel(cfg: ServerConfig, me: *Waiter) bool {
+    while (!queue_lock.tryLock()) std.atomic.spinLoopHint();
+    defer queue_lock.unlock();
+    if (!me.linked) {
+        if (queue_head != null) return enqueue(me); // others wait: line up behind them
+        if (tryTake(cfg)) return true;
+        return enqueue(me);
+    }
+    if (queue_head != me or !tryTake(cfg)) return false;
+    unlink(me);
+    return true;
+}
+
+fn tryTake(cfg: ServerConfig) bool {
+    return if (cfg.scheduler) |s| s.seat() else model_lock.tryLock();
+}
+
+fn enqueue(me: *Waiter) bool {
+    me.linked = true;
+    if (queue_tail) |t| t.next = me else queue_head = me;
+    queue_tail = me;
+    return false;
+}
+
+fn leaveQueue(me: *Waiter) void {
+    while (!queue_lock.tryLock()) std.atomic.spinLoopHint();
+    defer queue_lock.unlock();
+    if (me.linked) unlink(me);
+}
+
+fn unlink(me: *Waiter) void {
+    var prev: ?*Waiter = null;
+    var at = queue_head;
+    while (at) |w| : (at = w.next) {
+        if (w != me) {
+            prev = w;
+            continue;
+        }
+        if (prev) |p| p.next = w.next else queue_head = w.next;
+        if (queue_tail == w) queue_tail = prev;
+        break;
+    }
+    me.linked = false;
+    me.next = null;
 }
 
 fn serveStatic(alloc: std.mem.Allocator, cfg: ServerConfig, req: []const u8, fd: libc.fd_t) bool {
@@ -5415,6 +5470,7 @@ test {
     _ = @import("guard_skip_test.zig");
     _ = @import("vision_http_test.zig");
     _ = @import("http_proxy_test.zig");
+    _ = @import("model_queue_test.zig");
 }
 
 /// accept with CLOEXEC set (accept4 is Linux-only; elsewhere accept + fcntl).
