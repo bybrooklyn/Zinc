@@ -525,18 +525,29 @@ pub const MtpDrafter = struct {
     sib_n: usize = 0,
     sib_at: usize = 0,
     sib_hidden: []f32 = &.{}, // the head's streams after the first draft's entry
+    /// A prompt's entries wait here for the first draft (flush), only the newest `window`:
+    /// the head reads them on the CPU at ~0.4 ms each (12-21: 12 s of a 29K prompt's 26).
+    late_h: std.ArrayList(f32) = .empty,
+    late_t: std.ArrayList(u32) = .empty,
+    window: usize = default_window, // 0: every entry, as it comes
+    late_min: usize = 256, // fewer accepted tokens (a round's, a short turn's) go straight in
+
+    pub const default_window = 2048;
 
     pub fn init(alloc: std.mem.Allocator, mtp: *Mtp) !MtpDrafter {
         const w = mtp.state.streams.len;
         const hidden = try alloc.alloc(f32, 3 * w);
         const min_p: f32 = if (std.c.getenv("ZINC_SPEC_MIN_P")) |v| std.fmt.parseFloat(f32, std.mem.span(v)) catch 0 else 0;
         const off = if (std.c.getenv("ZINC_SPEC_CONF")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
-        return .{ .mtp = mtp, .alloc = alloc, .hidden = hidden[0..w], .mark_hidden = hidden[w..][0..w], .sib_hidden = hidden[2 * w ..], .min_p = min_p, .conf_on = !off };
+        const window = if (std.c.getenv("ZINC_MTP_WINDOW")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch default_window else default_window;
+        return .{ .mtp = mtp, .alloc = alloc, .hidden = hidden[0..w], .mark_hidden = hidden[w..][0..w], .sib_hidden = hidden[2 * w ..], .min_p = min_p, .conf_on = !off, .window = window };
     }
 
     pub fn deinit(self: *MtpDrafter, alloc: std.mem.Allocator) void {
         alloc.free(self.hidden.ptr[0 .. 3 * self.hidden.len]);
         self.seen.deinit(self.alloc);
+        self.late_h.deinit(self.alloc);
+        self.late_t.deinit(self.alloc);
     }
 
     pub fn drafter(self: *MtpDrafter) Drafter {
@@ -582,13 +593,15 @@ pub const MtpDrafter = struct {
         self.fed = false;
         const same = kept and self.ready and n <= self.seen.items.len and std.mem.eql(u32, prefix, self.seen.items[0..n]);
         if (same and n == self.seen.items.len) return;
-        if (same and n == self.mark_len and n > self.base) {
+        if (same and n == self.mark_len and n > self.base and self.flush()) {
             m.truncate(n - 1 - self.base) catch unreachable;
             self.seen.shrinkRetainingCapacity(n);
             @memcpy(self.hidden, self.mark_hidden);
             return;
         }
         m.reset();
+        self.late_h.clearRetainingCapacity();
+        self.late_t.clearRetainingCapacity();
         self.seen.clearRetainingCapacity();
         self.base = n;
         self.mark_len = 0;
@@ -609,6 +622,7 @@ pub const MtpDrafter = struct {
         const m = self.mtp;
         // history ends with the pending sample; anything else means the cache fell behind
         if (!self.ready or out.len == 0 or self.seen.items.len <= self.base or history.len != self.seen.items.len + 1) return 0;
+        if (!self.flush()) return 0;
         if (self.fed) {
             m.truncate(m.state.pos - 1) catch unreachable; // a proposal without accept
             self.fed = false;
@@ -682,6 +696,15 @@ pub const MtpDrafter = struct {
         const w = self.hidden.len;
         if (!self.ready or tokens.len == 0) return;
         self.seen.ensureUnusedCapacity(self.alloc, tokens.len) catch return self.stop();
+        if (self.window > 0 and tokens.len >= self.late_min) {
+            self.wait(tokens, streams) catch return self.stop();
+            @memcpy(self.hidden, streams[(tokens.len - 1) * w ..][0..w]);
+            self.fed = false;
+            m.roundDone(self.drafted);
+            self.drafted = false;
+            return;
+        }
+        if (!self.flush()) return;
         // the first token pairs with `hidden`, unless the cache starts here
         if (self.seen.items.len > self.base and !self.fed) m.feed(self.hidden, tokens[0], m.state.pos) catch return self.stop();
         m.feedBatch(streams[0 .. (tokens.len - 1) * w], tokens[1..]) catch return self.stop();
@@ -690,6 +713,48 @@ pub const MtpDrafter = struct {
         self.fed = false;
         m.roundDone(self.drafted);
         self.drafted = false;
+    }
+
+    /// accept for a prompt's chunk: its entries wait, the newest `window` of them. Older ones
+    /// are dropped with the cache before them, which then starts at a later base.
+    fn wait(self: *MtpDrafter, tokens: []const u32, streams: []const f32) !void {
+        const w = self.hidden.len;
+        const old = self.seen.items.len;
+        const first = old > self.base and !self.fed; // tokens[0] pairs with `hidden`
+        const n = tokens.len - 1;
+        if (n >= self.window) {
+            self.late_h.clearRetainingCapacity();
+            self.late_t.clearRetainingCapacity();
+            try self.late_h.appendSlice(self.alloc, streams[(n - self.window) * w ..][0 .. self.window * w]);
+            try self.late_t.appendSlice(self.alloc, tokens[tokens.len - self.window ..]);
+        } else {
+            const cut = (self.late_t.items.len + n + @intFromBool(first)) -| self.window;
+            if (cut > 0) { // (never past what waits: n and the pair fit the window)
+                const c = @min(cut, self.late_t.items.len);
+                self.late_h.replaceRangeAssumeCapacity(0, c * w, &.{});
+                self.late_t.replaceRangeAssumeCapacity(0, c, &.{});
+            }
+            if (first) {
+                try self.late_h.appendSlice(self.alloc, self.hidden);
+                try self.late_t.append(self.alloc, tokens[0]);
+            }
+            try self.late_h.appendSlice(self.alloc, streams[0 .. n * w]);
+            try self.late_t.appendSlice(self.alloc, tokens[1..]);
+            if (cut == 0) return self.seen.appendSliceAssumeCapacity(tokens);
+        }
+        self.mtp.reset();
+        self.seen.appendSliceAssumeCapacity(tokens);
+        self.base = self.seen.items.len - 1 - self.late_t.items.len;
+    }
+
+    /// The waiting entries into the cache. False: no drafts (stop).
+    fn flush(self: *MtpDrafter) bool {
+        const n = self.late_t.items.len;
+        if (n == 0) return self.ready;
+        self.mtp.feedBatch(self.late_h.items, self.late_t.items) catch self.stop();
+        self.late_h.clearAndFree(self.alloc); // (64 MB at 2,048 entries)
+        self.late_t.clearRetainingCapacity();
+        return self.ready;
     }
 
     fn stop(self: *MtpDrafter) void {
@@ -720,6 +785,65 @@ test "topProb and the confidence calibration" {
     for (0..40) |_| d.observeConf(&.{ 0.95, 0.15 }, 1); // sure drafts hold, unsure miss
     try std.testing.expect(d.confAccept(0, 0.97) > 0.85 and d.confAccept(1, 0.1) < 0.15);
     try std.testing.expectApproxEqAbs(0.5, d.confAccept(0, 0.5), 1e-9); // no data: position's
+}
+
+test "MTP drafter: a long prompt's head is one started `window` entries before its end" {
+    const gpa = std.testing.allocator;
+    const engine = @import("model.zig");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var ckpt = engine.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(engine.testdata.model);
+    var model = try engine.Model.init(gpa, &ckpt, engine.testdata.config);
+    defer model.deinit();
+    var mckpt = engine.Checkpoint.init(gpa);
+    defer mckpt.deinit();
+    try mckpt.addSafetensors(try @import("mtp.zig").tinyMtpFile(arena.allocator(), model.cfg));
+    var tokens: [40]u32 = undefined;
+    for (&tokens, 0..) |*t, i| t.* = @intCast(3 + 7 * i % 90);
+    const W = model.cfg.hc_count * model.cfg.hidden_size;
+    const rows = try arena.allocator().alloc(f32, tokens.len * W);
+    var st = try engine.State.init(gpa, &model);
+    defer st.deinit();
+    for (tokens, 0..) |t, i| {
+        _ = try model.step(&st, t, false);
+        @memcpy(rows[i * W ..][0..W], st.streams);
+    }
+    // chunks shorter and longer than the window, single tokens between them; then all in one
+    for ([_][]const usize{ &.{ 5, 9, 1, 3, 4, 2 }, &.{ 14, 10 }, &.{24}, &.{ 3, 3 }, &.{ 20, 1, 1, 6, 6, 5 } }) |chunks| {
+        var ha = try Mtp.init(gpa, &model, &mckpt);
+        defer ha.deinit();
+        var a = try MtpDrafter.init(gpa, &ha);
+        defer a.deinit(gpa);
+        a.window = 6;
+        a.late_min = 2;
+        const da = a.drafter();
+        da.prompt.?(da.ctx, &.{}, false);
+        var n: usize = 0;
+        for (chunks) |c| {
+            da.accept.?(da.ctx, tokens[n..][0..c], rows[n * W ..][0 .. c * W]);
+            n += c;
+        }
+        try std.testing.expect(a.ready and a.seen.items.len == n);
+        try std.testing.expect(a.base <= n - 1 and n - 1 - a.base == ha.state.pos + a.late_t.items.len);
+        var hb = try Mtp.init(gpa, &model, &mckpt); // told to start there, one token at a time
+        defer hb.deinit();
+        var b = try MtpDrafter.init(gpa, &hb);
+        defer b.deinit(gpa);
+        const db = b.drafter();
+        db.prompt.?(db.ctx, tokens[0..a.base], false);
+        for (a.base..n) |i| db.accept.?(db.ctx, tokens[i..][0..1], rows[i * W ..][0..W]);
+        var history = tokens;
+        history[n] = 17;
+        var x: [3]u32 = undefined;
+        var y: [3]u32 = undefined;
+        try std.testing.expectEqual(@as(usize, 3), da.propose(da.ctx, history[0 .. n + 1], &x));
+        try std.testing.expectEqual(@as(usize, 3), db.propose(db.ctx, history[0 .. n + 1], &y));
+        try std.testing.expectEqualSlices(u32, &y, &x);
+        for (ha.state.logits, hb.state.logits) |p, q| try std.testing.expectApproxEqAbs(q, p, 1e-3);
+        try std.testing.expectEqual(hb.state.pos, ha.state.pos);
+    }
 }
 
 test "MTP drafter: after rounds that accept 0..k drafts, it drafts as a teacher-forced head" {
