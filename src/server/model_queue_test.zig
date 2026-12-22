@@ -8,10 +8,12 @@ const Run = struct {
     id: u8,
     order: *std.ArrayList(u8),
     mu: *std.atomic.Mutex,
+    returned: std.atomic.Value(bool) = .init(false), // set once `result` is written
     result: @typeInfo(@TypeOf(http.waitForModel)).@"fn".return_type.? = undefined,
 
     fn go(r: *Run) void {
         r.result = http.waitForModel(r.cfg, -1);
+        r.returned.store(true, .release);
         if (r.result != .locked) return;
         while (!r.mu.tryLock()) {}
         r.order.append(testing.allocator, r.id) catch {};
@@ -39,8 +41,11 @@ test "model queue: waiters get the model in arrival order, a leaver is skipped" 
         std.Io.sleep(testing.io, .fromMilliseconds(7), .awake) catch {}; // polls out of step
     }
     // the short waiter (2) times out while the model is still held; the ones behind it still pass
-    while (runs[2].result != .timeout) std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
+    var spins: u32 = 0; // bounded: a regression fails here, it does not hang
+    while (!runs[2].returned.load(.acquire) and spins < 2000) : (spins += 1) std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
+    try testing.expect(runs[2].returned.load(.acquire));
     http.unlockModel(long);
     for (threads) |t| t.join();
+    try testing.expect(runs[2].result == .timeout);
     try testing.expectEqualSlices(u8, &.{ 0, 1, 3, 4, 5 }, order.items);
 }
