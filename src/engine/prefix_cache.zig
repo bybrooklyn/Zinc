@@ -188,15 +188,12 @@ pub const Cache = struct {
     }
 
     /// The next of nextPeriodic's points that ends a prefill slice too (0: none): multiples of
-    /// `wide_every` and the last one. The rest are saved inside a chunk (pf_marks.zig). A run
-    /// resumed at any point then reads the same slices as a cold one from the next end on.
+    /// `wide_every`. The rest are saved inside a chunk (pf_marks.zig). A run resumed at any point
+    /// then reads the same slices as a cold one from the next end on. (Not the last point: its
+    /// short tail took a chunk of its own, 12-22: 0.45 s of an 8K prompt's 3.3.)
     pub fn nextEnd(c: *const Cache, from: usize, end: usize, img: ?usize) usize {
         var n = c.nextPeriodic(from, end, img);
-        while (n > 0 and c.wide_every > c.every and n % c.wide_every != 0) {
-            const after = c.nextPeriodic(n, end, img);
-            if (after == 0) break;
-            n = after;
-        }
+        while (n > 0 and c.wide_every > c.every and n % c.wide_every != 0) n = c.nextPeriodic(n, end, img);
         return n;
     }
 
@@ -582,10 +579,11 @@ test "prefix cache: periodic marks every `every` up to wide_from, every `wide_ev
     for (want) |w| try std.testing.expectEqual(w[1], c.nextPeriodic(w[0], 100, null));
     try std.testing.expectEqual(@as(usize, 0), c.nextPeriodic(24, 32, null)); // short of end
     try std.testing.expectEqual(@as(usize, 0), c.nextPeriodic(16, 100, 20)); // past the first image
-    // of those, the ones that end a slice: multiples of wide_every and the last before the end
+    // of those, the ones that end a slice: multiples of wide_every
     for ([_][2]usize{ .{ 0, 8 }, .{ 4, 8 }, .{ 8, 16 }, .{ 16, 24 }, .{ 96, 0 } }) |w| try std.testing.expectEqual(w[1], c.nextEnd(w[0], 100, null));
-    try std.testing.expectEqual(@as(usize, 4), c.nextEnd(0, 7, null));
-    try std.testing.expectEqual(@as(usize, 12), c.nextEnd(8, 15, null));
+    try std.testing.expectEqual(@as(usize, 0), c.nextEnd(0, 7, null)); // the last, at 4: inside the chunk
+    try std.testing.expectEqual(@as(usize, 0), c.nextEnd(8, 15, null));
+    try std.testing.expectEqual(@as(usize, 8), c.nextEnd(0, 15, null));
     c.wide_from = 18; // not a multiple of `every`: still a function of the position alone
     try std.testing.expectEqual(@as(usize, 16), c.nextPeriodic(12, 100, null));
     try std.testing.expectEqual(@as(usize, 24), c.nextPeriodic(16, 100, null));
