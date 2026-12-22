@@ -2,7 +2,7 @@
 calib/mix-fetch/
 *.gptq-stream/
 .zig-cache/
-zig-out/
+zig-out*/
 build/
 *.o
 *.a
@@ -26,3 +26,23 @@ compile_commands.json
 .venv/
 __pycache__/
 zig-pkg/
+
+# Model weights and expert files (the tiny test model is tracked)
+*.safetensors
+!src/testdata/**/*.safetensors
+*.gguf
+*.q4zb
+*.e3
+
+# Profiler output and state dumps
+*.nsys-rep
+*.ncu-rep
+*.dump
+
+# Keys and per-machine settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.claude/
