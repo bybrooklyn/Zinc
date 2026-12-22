@@ -192,7 +192,7 @@ pub fn matvecGather(m: Mat, x: []const f32, row_ids: []const u32, y: []f32) void
     const stride = m.rowBytes();
     switch (m.enc) {
         inline else => |enc| for (row_ids, y) |r, *out| {
-            std.debug.assert(r < m.rows);
+            if (r >= m.rows) @panic("matvecGather: row index out of bounds");
             out.* = dotRow(enc, m.data.ptr + @as(usize, r) * stride, x);
         },
     }
