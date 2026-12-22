@@ -102,10 +102,10 @@ const GateEmit = struct {
         if (stream_probe_sched) |s| {
             var spins: usize = 0;
             while (!grow_seen.load(.acquire) and spins < 20000) : (spins += 1) {
-                while (!s.lock.tryLock()) std.atomic.spinLoopHint();
+                s.lock.lockUncancelable(s.io);
                 for (s.active.items) |tk| if (tk.grow_mode) grow_seen.store(true, .release);
                 for (s.incoming.items) |tk| if (tk.grow_mode) grow_seen.store(true, .release);
-                s.lock.unlock();
+                s.lock.unlock(s.io);
                 std.Io.sleep(testing.io, .fromMilliseconds(2), .awake) catch {};
             }
         }
@@ -220,10 +220,10 @@ const ProbeEcho = struct {
             }
             if (stream_probe_sess) |ss| if (ss.stream.active) stream_began_seen.store(true, .release);
             if (stream_probe_sched) |s| {
-                while (!s.lock.tryLock()) std.atomic.spinLoopHint();
+                s.lock.lockUncancelable(s.io);
                 for (s.active.items) |tk| if (tk.grow_mode) grow_seen.store(true, .release);
                 for (s.incoming.items) |tk| if (tk.grow_mode) grow_seen.store(true, .release);
-                s.lock.unlock();
+                s.lock.unlock(s.io);
             }
             std.Io.sleep(testing.io, .fromMilliseconds(2), .awake) catch {};
             i = n;
@@ -348,10 +348,10 @@ test "item 6: a grow ticket releases its slot while its tool runs" {
     // reached the tool): poll active/incoming as ProbeEcho does
     var spins0: usize = 0;
     while (!grow_seen.load(.acquire) and spins0 < 20000) : (spins0 += 1) {
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
+        s.lock.lockUncancelable(s.io);
         for (s.active.items) |tk| if (tk.grow_mode) grow_seen.store(true, .release);
         for (s.incoming.items) |tk| if (tk.grow_mode) grow_seen.store(true, .release);
-        s.lock.unlock();
+        s.lock.unlock(s.io);
         std.Thread.yield() catch {};
     }
     try testing.expect(grow_seen.load(.acquire)); // a grow ticket was created

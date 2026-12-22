@@ -54,7 +54,7 @@ pub const Scheduler = struct {
     sc: batch.Scratch,
     cache: PrefixCache,
     queue: lane.Queue,
-    lock: std.atomic.Mutex = .unlocked,
+    lock: std.Io.Mutex = .init,
     incoming: std.ArrayList(*Ticket) = .empty,
     active: std.ArrayList(*Ticket) = .empty,
     marks: std.AutoHashMapUnmanaged(*Ticket, [3]usize) = .empty, // Session.marks
@@ -218,8 +218,8 @@ pub const Scheduler = struct {
     /// one still waiting.
     pub fn warm(s: *Scheduler, prefix: []const u32) !void {
         const copy = try s.gpa.dupe(u32, prefix);
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
-        defer s.lock.unlock();
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
         if (s.warm_ids) |w| s.gpa.free(w);
         s.warm_ids = copy;
         s.kick();
@@ -227,20 +227,20 @@ pub const Scheduler = struct {
 
     /// The last warm's result (tests, /health).
     pub fn lastWarm(s: *Scheduler) Warmed {
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
-        defer s.lock.unlock();
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
         return s.warmed;
     }
 
     /// The pending warm, on a free slot (false: none pending, or every slot busy).
     fn runWarm(s: *Scheduler) bool {
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
+        s.lock.lockUncancelable(s.io);
         const ids = s.warm_ids orelse {
-            s.lock.unlock();
+            s.lock.unlock(s.io);
             return false;
         };
         s.warm_ids = null; // ours now; a newer one may come meanwhile
-        s.lock.unlock();
+        s.lock.unlock(s.io);
         defer s.gpa.free(ids);
         var r: Warmed = .{ .tokens = ids.len };
         if (ids.len < s.cache.min_len) { // too short to keep (Session.warm): leave the slots be
@@ -288,29 +288,29 @@ pub const Scheduler = struct {
     /// Back in the queue unless a newer one is there (a copy: the caller frees `ids`).
     fn putBack(s: *Scheduler, ids: []const u32) bool {
         const copy = s.gpa.dupe(u32, ids) catch return false;
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
-        defer s.lock.unlock();
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
         if (s.warm_ids == null) s.warm_ids = copy else s.gpa.free(copy);
         return false;
     }
 
     fn setWarmed(s: *Scheduler, r: Warmed) void {
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
-        defer s.lock.unlock();
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
         s.warmed = r;
     }
 
     /// Requests handed over and not yet admitted.
     pub fn waiting(s: *Scheduler) usize {
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
-        defer s.lock.unlock();
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
         return s.incoming.items.len;
     }
 
     fn submit(ctx: *anyopaque, t: *Ticket) void {
         const s: *Scheduler = @ptrCast(@alignCast(ctx));
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
-        defer s.lock.unlock();
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
         s.incoming.append(s.gpa, t) catch {
             t.err = error.OutOfMemory;
             t.done = true;
@@ -347,10 +347,10 @@ pub const Scheduler = struct {
             idle = @min(idle + 1, 6);
         }
         // stopped with requests still queued: their connections wait on `done`
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
+        s.lock.lockUncancelable(s.io);
         var rest = s.incoming;
         s.incoming = .empty;
-        s.lock.unlock();
+        s.lock.unlock(s.io);
         defer rest.deinit(s.gpa);
         for (rest.items) |t| s.done(t, error.ShuttingDown);
     }
@@ -500,10 +500,10 @@ pub const Scheduler = struct {
     }
 
     fn admit(s: *Scheduler) void {
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
+        s.lock.lockUncancelable(s.io);
         var list = s.incoming; // taken out: reuse may read the disk
         s.incoming = .empty;
-        s.lock.unlock();
+        s.lock.unlock(s.io);
         defer list.deinit(s.gpa);
         var n: usize = 0; // those that wait stay at the front
         var behind = false; // one has waited for memory a while: the later ones queue behind it
@@ -573,8 +573,8 @@ pub const Scheduler = struct {
             if (t.mem_since != 0 and !builtin.is_test) std.debug.print("zn serve: the request that waited for memory starts after {d:.1} s\n", .{@as(f64, @floatFromInt(now(s.io) -| t.mem_since)) / std.time.ns_per_s});
         }
         if (n == 0) return;
-        while (!s.lock.tryLock()) std.atomic.spinLoopHint();
-        defer s.lock.unlock();
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
         s.incoming.insertSlice(s.gpa, 0, list.items[0..n]) catch for (list.items[0..n]) |t| s.done(t, error.OutOfMemory);
     }
 

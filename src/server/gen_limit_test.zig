@@ -337,8 +337,8 @@ test "gen limit: every route, batched: a stalled model ends the reply cleanly, f
         _ = clock.fetchAdd(150, .monotonic); // no beat while held: idle
         try until(sched, struct {
             fn ok(s: *Scheduler) bool {
-                while (!s.lock.tryLock()) std.atomic.spinLoopHint();
-                defer s.lock.unlock();
+                s.lock.lockUncancelable(s.io);
+                defer s.lock.unlock(s.io);
                 return s.incoming.items[0].cancel.load(.acquire);
             }
         }.ok);
