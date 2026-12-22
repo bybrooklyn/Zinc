@@ -22,7 +22,7 @@ Checked means there is a test or a measurement behind it.
 | Image input | `serve` takes images in all three APIs (base64 PNG, JPEG or WebP; no remote URLs): the vision tower runs on the CPU, image tokens get M-RoPE positions, prompt reuse checks the images. The tower matches transformers (cosine 1.000000, max diff 1e-5), and image requests work end to end through `serve` on the real model. |
 | Quality gate (`zn gate`) | KL, top-1 and top-5 over held-out prose, code, tool and math texts against `docs/04`'s thresholds; exit 3 on a hard fail. **It fails on the real model** (exit 3, bitplane experts, 512 tokens a set): mean KL 0.063 on code (hard fail above 0.040), 0.222 on prose and 1.10 on tool use (above 0.050); math, at 0.041, is under the hard fail. The tool-use set's chat-format text is discussed in `docs/22`. |
 | ZIR packages (`zn zir`) | A download format: manifest plus content-addressed shards (`docs/23`). `zir build`, `zir verify`, and `--model PKG` for `gen`/`serve`/`kld`; PLE tables may be stored as q8 or q4 rows. `zn pull` downloads one (resumable, signed manifest, `--no-vision`/`--no-mtp`); `zn zir sign|keygen|publish`. Published since 2026-12-10 (docs/23); `zn setup` and `zn pull` fetch it, 42 GB. |
-| `zn pull --run` | Downloads the checkpoint into `~/.zinc/models/raw` (resumable, deletes nothing). Rewritten and compiled, not yet exercised. |
+| `zn pull --run` | Downloads the checkpoint into `~/.zinc/models/raw` (resumable, deletes nothing; a shard whose transfer stops is resumed up to 5 times). Tested against a loopback server (`cli/pull_test.zig`: fresh pull, rerun, half shard, damaged shard, dropped transfers), not yet run against huggingface.co. |
 | `zn pack` / `.qpk` | Left over from the old pipeline: the engine cannot load a `.qpk`, quantization quality was never measured, and the n-gram table is mis-packed. |
 | GPU (`--gpu auto\|off\|N`) | CUDA, compute 7.5+, or 6.1+ (Pascal) on the sm_61 kernels (docs/31). The per-token weights go to VRAM (2.25 GiB as int8 with an f16 scale per 64 when bf16 does not fit; routers stay bf16); decode and prefill keep the trunk resident there. Kernels are checked against the CPU; the real model through the GPU path measured KL 0.102. `auto` is the default. A card shared with another server: `--expert-cache-max MIB` caps the experts' VRAM, `--vram-keep MIB` leaves VRAM free for other programs (docs/26 §11.1). |
 | Indexed prompt lookup | `zn gen` and `zn serve` draft up to 8 tokens per round by default. `--spec N` sets the depth. `--spec 0` disables speculative decoding. Prior measurements showed about 10% higher throughput on a code rewrite and no change on an essay. |
@@ -32,7 +32,7 @@ Checked means there is a test or a measurement behind it.
 
 ## Branches
 
-`main` has run its tests, except the `zn pull` rewrite, which was only compiled. The old `untested` branch is merged.
+`main` has run its tests; `zn pull` has run only against a loopback server, not huggingface.co. The old `untested` branch is merged.
 
 ## Install
 

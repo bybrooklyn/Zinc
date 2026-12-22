@@ -63,10 +63,20 @@ fn isSafeRepo(repo: []const u8) bool {
 /// curl's argument list (no shell: cmd.exe would keep single quotes literally). Bounds make a
 /// silent connection end after the stall time instead of hanging; `extra` goes before the URL.
 pub fn curlArgv(a: std.mem.Allocator, extra: []const []const u8, repo: []const u8, file: []const u8, dest: []const u8) ![]const []const u8 {
+    return curlArgvFrom(a, extra, try baseUrl(a, repo), file, dest);
+}
+
+/// Where a Hugging Face repo's files are fetched from (`file` is appended).
+pub fn baseUrl(a: std.mem.Allocator, repo: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "https://huggingface.co/{s}/resolve/main/", .{repo});
+}
+
+/// curlArgv with the URL prefix given (the tests point it at a loopback server).
+pub fn curlArgvFrom(a: std.mem.Allocator, extra: []const []const u8, base: []const u8, file: []const u8, dest: []const u8) ![]const []const u8 {
     var v: std.ArrayList([]const u8) = .empty;
     try v.appendSlice(a, &.{ "curl", "-fL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120" });
     try v.appendSlice(a, extra);
-    try v.append(a, try std.fmt.allocPrint(a, "https://huggingface.co/{s}/resolve/main/{s}", .{ repo, file }));
+    try v.append(a, try std.fmt.allocPrint(a, "{s}{s}", .{ base, file }));
     try v.appendSlice(a, &.{ "-o", dest });
     return v.items;
 }
@@ -88,10 +98,10 @@ pub fn runCurl(io: std.Io, argv: []const []const u8) bool {
     return t == .exited and t.exited == 0;
 }
 
-fn curl(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, file: []const u8, dest: []const u8, extra: []const []const u8) !bool {
+fn curl(io: std.Io, alloc: std.mem.Allocator, base: []const u8, file: []const u8, dest: []const u8, extra: []const []const u8) !bool {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
-    return runCurl(io, try curlArgv(arena.allocator(), extra, repo, file, dest));
+    return runCurl(io, try curlArgvFrom(arena.allocator(), extra, base, file, dest));
 }
 
 /// A shard is complete when its header parses and every tensor it lists fits in the file.
@@ -104,23 +114,33 @@ pub fn shardComplete(io: std.Io, alloc: std.mem.Allocator, path: []const u8) boo
 /// Download the checkpoint into `dir`. Resumable; never deletes or overwrites a complete shard.
 pub fn executePull(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, dir: []const u8, out: *std.Io.Writer) !void {
     if (!isSafeRepo(repo) or std.mem.indexOfScalar(u8, dir, '\'') != null) return error.UnsafeArgument;
-    try std.Io.Dir.cwd().createDirPath(io, dir);
 
     try out.print("zn pull: {s} -> {s}\n", .{ repo, dir });
     try out.flush();
+    const base = try baseUrl(alloc, repo);
+    defer alloc.free(base);
+    try pullFrom(io, alloc, base, dir, out);
+}
+
+/// How many transfers one shard gets before the pull gives up (each resumes where the last stopped).
+pub const shard_tries = 5;
+
+/// executePull's download, from any URL prefix (the tests serve a fake repo on loopback).
+pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []const u8, out: *std.Io.Writer) !void {
+    try std.Io.Dir.cwd().createDirPath(io, dir);
     for ([_][]const u8{ "config.json", "model.safetensors.index.json" }) |f| {
         const dest = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, f });
         defer alloc.free(dest);
-        if (!try curl(io, alloc, repo, f, dest, &.{"-s"})) return error.DownloadFailed;
+        if (!try curl(io, alloc, base, f, dest, &.{"-s"})) return error.DownloadFailed;
     }
     // not every repo has one
     const gen_dest = try std.fmt.allocPrint(alloc, "{s}/generation_config.json", .{dir});
     defer alloc.free(gen_dest);
-    _ = try curl(io, alloc, repo, "generation_config.json", gen_dest, &.{"-s"});
+    _ = try curl(io, alloc, base, "generation_config.json", gen_dest, &.{"-s"});
     const tok_dest = try std.fmt.allocPrint(alloc, "{s}/tokenizer.json", .{dir});
     defer alloc.free(tok_dest);
-    if (!try curl(io, alloc, repo, "tokenizer.json", tok_dest, &.{"-s"}) and
-        !try curl(io, alloc, repo, "tokenizer-compat/tokenizer.json", tok_dest, &.{"-s"})) return error.DownloadFailed;
+    if (!try curl(io, alloc, base, "tokenizer.json", tok_dest, &.{"-s"}) and
+        !try curl(io, alloc, base, "tokenizer-compat/tokenizer.json", tok_dest, &.{"-s"})) return error.DownloadFailed;
 
     const idx_path = try std.fmt.allocPrint(alloc, "{s}/model.safetensors.index.json", .{dir});
     defer alloc.free(idx_path);
@@ -142,13 +162,21 @@ pub fn executePull(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, dir: 
         }
         try out.print("  [{d}/{d}] {s}\n", .{ i + 1, shards.len, sh });
         try out.flush();
-        const finished = try curl(io, alloc, repo, sh, local, &.{ "-C", "-", "--progress-bar" });
-        // a whole transfer that still has no valid header was corrupt before: fetch it afresh once
-        if (finished and !shardComplete(io, alloc, local)) {
-            std.Io.Dir.cwd().deleteFile(io, local) catch {};
-            _ = try curl(io, alloc, repo, sh, local, &.{"--progress-bar"});
+        // a dropped connection ends one transfer, not the pull: resume it, a few times
+        var tries: usize = 0;
+        while (!shardComplete(io, alloc, local)) : (tries += 1) {
+            if (tries == shard_tries) return error.DownloadFailed;
+            if (tries > 0) {
+                try out.print("  [{d}/{d}] {s}: the transfer stopped, resuming\n", .{ i + 1, shards.len, sh });
+                try out.flush();
+            }
+            const finished = try curl(io, alloc, base, sh, local, &.{ "-C", "-", "--progress-bar" });
+            // a whole transfer that still has no valid header was corrupt before: fetch it afresh
+            if (finished and !shardComplete(io, alloc, local)) {
+                std.Io.Dir.cwd().deleteFile(io, local) catch {};
+                _ = try curl(io, alloc, base, sh, local, &.{"--progress-bar"});
+            }
         }
-        if (!shardComplete(io, alloc, local)) return error.DownloadFailed;
     }
     try out.print("zn pull: done. Next: zn serve --model {s}\n", .{dir});
     try out.flush();
@@ -242,4 +270,8 @@ test "repo ids that could break out of the shell quoting are rejected" {
     try std.testing.expect(!isSafeRepo("a/b'; rm -rf ~; '"));
     try std.testing.expect(!isSafeRepo("a/../b"));
     try std.testing.expect(!isSafeRepo(""));
+}
+
+test {
+    _ = @import("pull_test.zig");
 }
