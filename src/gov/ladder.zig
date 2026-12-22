@@ -16,6 +16,11 @@ pub const Sample = struct {
     cg_high: u64 = 0, // memory.events increments since the last poll
     cg_max: u64 = 0,
     regrow: u64 = 0, // bytes the next rung down would take back
+    /// `avail` counts no page zn needs (the experts are locked, floored or copied). While it
+    /// is above the target, stalls and swap traffic are then not a shortage: another
+    /// program's own limit, or its pages coming back from swap. Not so with the experts
+    /// mapped and evictable: MemAvailable counts them too, and only a stall shows a shortage.
+    exact: bool = false,
 };
 
 pub const Config = struct {
@@ -34,9 +39,12 @@ pub const Config = struct {
 
 /// The sample alone: 0 ok, 1 between (holds the level), 2 tight, 3 critical.
 pub fn raw(c: Config, s: Sample) u2 {
-    if (s.trigger or s.full10 > c.crit_full or s.swapin > c.crit_swapin or s.cg_max > 0 or s.avail < c.target / 2) return 3;
-    if (s.avail < c.target or s.some10 > c.tight_some or s.swapin > c.tight_swapin or s.cg_high > 0) return 2;
-    if (s.avail >= c.target + c.green and s.some10 < 1 and s.swapin < 10) return 0;
+    const stalls = !s.exact or s.avail < c.target;
+    if (s.cg_max > 0 or s.avail < c.target / 2) return 3;
+    if (stalls and (s.trigger or s.full10 > c.crit_full or s.swapin > c.crit_swapin)) return 3;
+    if (s.avail < c.target or s.cg_high > 0) return 2;
+    if (stalls and (s.some10 > c.tight_some or s.swapin > c.tight_swapin)) return 2;
+    if (s.avail >= c.target + c.green and (s.exact or (s.some10 < 1 and s.swapin < 10))) return 0;
     return 1;
 }
 
@@ -164,4 +172,19 @@ test "tight shrinks every step_ms up to the last rung; swap-in and cgroup count"
     try t.expect(unlockIdle(c, .tight, c.idle_unlock_ms));
     try t.expect(!unlockIdle(c, .ok, c.idle_unlock_ms * 9));
     try t.expect(!unlockIdle(c, .critical, 1000));
+}
+
+test "with an exact avail, stalls and swap-in count only under the target" {
+    const c: Config = .{};
+    const busy: Sample = .{ .now_ms = 0, .avail = 7 * G, .trigger = true, .full10 = 20, .some10 = 30, .swapin = 20_000 };
+    var s = busy;
+    try t.expectEqual(@as(u2, 3), raw(c, s)); // the experts evictable: a stall may be theirs
+    s.exact = true;
+    try t.expectEqual(@as(u2, 0), raw(c, s));
+    s.avail = 5 * G; // between: holds the level
+    try t.expectEqual(@as(u2, 1), raw(c, s));
+    s.avail = 3 * G;
+    try t.expectEqual(@as(u2, 3), raw(c, s));
+    try t.expectEqual(@as(u2, 2), raw(c, .{ .now_ms = 0, .avail = 3 * G, .exact = true }));
+    try t.expectEqual(@as(u2, 3), raw(c, .{ .now_ms = 0, .avail = 7 * G, .exact = true, .cg_max = 1 })); // our own limit
 }

@@ -845,6 +845,7 @@ fn governor(arena: std.mem.Allocator, io: std.Io, model: *engine.Model, sessions
         .experts = if (std.mem.eql(u8, load.experts_mode, "locked") or load.floor_cg != null) load.experts_bytes else null,
         .floor_cg = load.floor_cg,
         .floor = load.floor_bytes,
+        .copied = std.mem.eql(u8, load.experts_mode, "ram"),
         .vram_free = if (has_gpu) S.vram else null,
         .vram_keep = gov.Governor.headroom_bytes, // 512 MiB: matches the shrink watermark (gov/vram)
         .vram_adapt = if (adapt) |a| a.hook() else null,

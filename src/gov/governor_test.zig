@@ -166,6 +166,30 @@ test "governor: idle experts unlock under pressure and lock again on a request" 
     g.leave();
 }
 
+test "governor: a stall with RAM free and the experts held takes no cache and leaves drafts on" {
+    var f: Fake = .{ .tmp = undefined };
+    try f.init();
+    defer f.tmp.cleanup();
+    const c = (try RowCache.create(1 << 20, 256, 0)).?;
+    defer c.destroy();
+    const caches = [_]*RowCache{c};
+    var g = gov.Governor.init(t.io, .{ .caches = &caches, .copied = true, .root = f.root });
+    defer g.deinit();
+    try f.set(7, 30);
+    g.tick(true, 10_000); // the PSI trigger, 30% stalled, 7 GiB free
+    try t.expectEqual(@as(u32, 8), c.live.load(.monotonic));
+    try t.expect(g.spare());
+    try f.set(3, 30); // now it is short
+    g.tick(true, 20_000);
+    try t.expectEqual(@as(u32, 4), c.live.load(.monotonic));
+    try t.expect(!g.spare());
+    // a floor's pages count as available: 7 GiB free with 4 of them the experts' is short
+    var h = gov.Governor.init(t.io, .{ .caches = &caches, .experts = @as([*]const u8, @ptrFromInt(4096))[0 .. 4 << 30], .floor_cg = .{}, .root = f.root });
+    try f.set(7, 0);
+    h.tick(false, 10_000);
+    try t.expectEqual(gov.Level.tight, h.lad.level);
+}
+
 test "governor: a cgroup floor is lowered when idle under pressure, set again on a request" {
     var f: Fake = .{ .tmp = undefined };
     try f.init();

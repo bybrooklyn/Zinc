@@ -33,6 +33,8 @@ pub const Options = struct {
     experts: ?[]const u8 = null,
     floor_cg: ?@import("../sys/cgroup.zig").Cg = null,
     floor: u64 = 0,
+    /// The experts are a copy in RAM (load.zig "ram"): MemAvailable does not count them.
+    copied: bool = false,
     vram_free: ?*const fn () ?u64 = null,
     vram_keep: u64 = 512 << 20, // free below this is critical; the cache shrinks below it in one poll
     root: []const u8 = "", // fake /proc (tests)
@@ -274,10 +276,10 @@ pub const Governor = struct {
         const x = if (g.prev) |p| sample.rates(p, r) else sample.Rates{};
         g.prev = r;
         const unlocked = if (g.xl) |*l| !l.locked.load(.acquire) else false;
-        // unlocked experts count as available, but a request takes them back
+        // unlocked or floored experts count as available, but a request needs them,
         // and the warm start's experts copy will take its share
-        const held = (if (unlocked) g.xl.?.bytes.len else 0) + @import("../engine/warm.zig").pendingBytes();
-        const s: ladder.Sample = .{ .now_ms = now, .avail = r.mem.avail -| held, .some10 = r.p.some10, .full10 = r.p.full10, .trigger = trigger, .swapin = x.swapin, .cg_high = x.cg_high, .cg_max = x.cg_max, .regrow = g.regrow() };
+        const held = (if (unlocked or (g.xl != null and g.o.floor_cg != null)) g.xl.?.bytes.len else 0) + @import("../engine/warm.zig").pendingBytes();
+        const s: ladder.Sample = .{ .now_ms = now, .avail = r.mem.avail -| held, .some10 = r.p.some10, .full10 = r.p.full10, .trigger = trigger, .swapin = x.swapin, .cg_high = x.cg_high, .cg_max = x.cg_max, .exact = g.xl != null or g.o.copied, .regrow = g.regrow() };
         const a = g.lad.step(g.cfg, s);
         g.level.store(@backingInt(g.lad.level), .monotonic);
         // released (idle, paused): the caches are at 0 and wake restores them as they were

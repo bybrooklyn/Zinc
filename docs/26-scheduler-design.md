@@ -218,6 +218,13 @@ CPU lane is serial anyway.
   17 GiB sit there idle today.
 - **Our own cgroup**: `memory.events` (`high`, `max`) and `memory.pressure`, when a limit is set.
 
+Since 12-22, PSI and swap traffic count only while MemAvailable is under the target, wherever
+zn's experts are locked, floored or copied (MemAvailable then holds no page zn needs; a floor's
+pages are subtracted). Both are machine-wide: another program's stall, or its pages coming back
+from swap, is no shortage while 7 GB are free. On the owner's PC they had kept the level at
+critical in all 62 saved `/health` records, with ~7 GB free. With the experts mapped and
+evictable nothing changed: there only a stall shows the shortage.
+
 **States.**
 
 - **Green**: no stall, MemAvailable above target + 2 GiB for 30 s.
@@ -524,9 +531,9 @@ has been measured on the real model yet.
 | Piece | Where | What it does |
 |---|---|---|
 | Signals | `src/gov/psi.zig`, `sample.zig` | PSI `some`/`full` avg10/avg60, MemAvailable, `pswpin`/`pswpout`/`pgmajfault` rates, our cgroup's `memory.events` (`high`, `max` + `oom` deltas). Fixture files in `src/gov/testdata/`; a fake `/proc` root for tests |
-| Level and ladder | `src/gov/ladder.zig` (pure) | raw level from one sample: critical (trigger, full10 > 10%, swap-in > 10 MB/s, cgroup max/oom, MemAvailable < 2 GiB); tight (< 4 GiB, some10 > 5%, swap-in > 1 MB/s, cgroup high); ok (≥ 6 GiB, some10 < 1%, no swap-in); else hold. Rises at once; falls one level per 30 s calm. A rung up every 10 s while tight, every 2 s while critical (only while the sample itself says so, not while hysteresis alone holds the level); a rung down after 30 s ok, if MemAvailable minus what the rung takes back still clears 6 GiB. Thresholds are guesses |
+| Level and ladder | `src/gov/ladder.zig` (pure) | raw level from one sample: critical (trigger, full10 > 10%, swap-in > 10 MB/s, cgroup max/oom, MemAvailable < 2 GiB); tight (< 4 GiB, some10 > 5%, swap-in > 1 MB/s, cgroup high); ok (≥ 6 GiB, some10 < 1%, no swap-in); else hold. Stalls and swap-in count only under 4 GiB where the experts are held in RAM (§5.1). Rises at once; falls one level per 30 s calm. A rung up every 10 s while tight, every 2 s while critical (only while the sample itself says so, not while hysteresis alone holds the level); a rung down after 30 s ok, if MemAvailable minus what the rung takes back still clears 6 GiB. Thresholds are guesses |
 | Governor thread | `src/gov/governor.zig` | `zn serve` starts it (`ZINC_GOV=0`: off). nice +10, not SCHED_IDLE: it must run when the desktop is busy. Polls a PSI trigger (`some 500000 2000000`) with a 2 s timeout, else sleeps 2 s. Free VRAM via `cuMemGetInfo` (the HAL binds the context per thread); a VRAM level against `headroom` + 300 MiB, reported only |
-| Rungs | same | 1: PLE row cache 8 -> 4 ways; 2: 4 -> 1 way; 3: idle slots dropped (`Slots.setBudget(0)` keeps the latest; long prompts are already in `disk_cache`). Undone in reverse order |
+| Rungs | same | 1: PLE row cache 8 -> 4 ways; 2: 4 -> 1 way; then, with the experts copied into RAM, half of that copy (the coldest go, nothing is read again; it comes back in the background); last: idle slots dropped (`Slots.setBudget(0)` keeps the latest; long prompts are already in `disk_cache`). Undone in reverse order |
 | Gate | `Slots.hook` | a request takes it in `pick` and gives it back in `finish`. The governor acts only after a CAS takes it, and skips the tick if it can't; it never blocks a request for longer than one action |
 | Idle unlock | `src/gov/xlock.zig` | in locked mode only: `munlock` after `ZINC_GOV_IDLE_MIN` (10) idle minutes when the level is not ok; the next request runs `mlock2` ONFAULT before it starts, plus a SCHED_IDLE `MADV_WILLNEED` thread when the level is ok (docs/21: read-ahead hurts under pressure). While unlocked, the experts' bytes are subtracted from MemAvailable so the ladder does not regrow caches into RAM the relock needs. The "ram" copy mode is never touched |
 | Reporting | `/health` `"memory"`, `Governor.json` | level, raw level, rung, shrinks and grows, RAM and swap figures, PSI, rates, cgroup counts, PLE ways, experts locked/unlocked, idle seconds, free VRAM and its level. `Governor.json` is the hook for `/zinc/stats` |
