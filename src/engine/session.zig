@@ -402,7 +402,7 @@ pub const Session = struct {
         const pc = self.prefixes orelse return false;
         const g = self.model.cfg.idx_group;
         if (pc.every == 0 or pc.every % g != 0 or pc.wide_every % g != 0 or self.st.kv_codec != self.kv_base) return false;
-        return if (libc.getenv("ZINC_PF_MARKS")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        return if (std.c.getenv("ZINC_PF_MARKS")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
     }
 
     /// The next mark past `from` a prefill has to stop at (0: none): `fixed`'s, and of the
