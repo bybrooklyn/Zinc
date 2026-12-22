@@ -397,6 +397,29 @@ fn longRun(s: []const u8, i: usize, pred: fn (u8) bool) usize {
     return j - i;
 }
 
+/// The URL `s` starts with: its length, and the part a report may keep. http(s) and ftp, or any
+/// scheme that carries a user or password.
+fn urlSpan(s: []const u8) ?struct { len: usize, keep: []const u8 } {
+    var n: usize = 0;
+    while (n < s.len and (std.ascii.isAlphanumeric(s[n]) or s[n] == '+' or s[n] == '-' or s[n] == '.')) n += 1;
+    if (!std.mem.startsWith(u8, s[n..], "://")) return null;
+    const scheme = s[0..n];
+    n += 3;
+    // the last '@' before the host ends: a password may hold the marks that end a URL in a log line
+    const auth = std.mem.indexOfAnyPos(u8, s, n, "/?# \t\r\n") orelse s.len;
+    const at = std.mem.lastIndexOfScalar(u8, s[n..auth], '@');
+    const eq = std.ascii.eqlIgnoreCase;
+    if (at == null and !eq(scheme, "http") and !eq(scheme, "https") and !eq(scheme, "ftp")) return null;
+    if (at) |k| n += k + 1;
+    var end = std.mem.indexOfAnyPos(u8, s, n, "?# \t\r\n'\"(),;") orelse s.len;
+    const path_end = end;
+    if (end < s.len and (s[end] == '?' or s[end] == '#')) end = std.mem.indexOfAnyPos(u8, s, end, " \t\r\n'\"") orelse s.len;
+    var cut = path_end;
+    // trailing punctuation a log line would not mean here
+    while (cut > n and std.mem.indexOfScalar(u8, ".!:", s[cut - 1]) != null) cut -= 1;
+    return .{ .len = if (end == path_end) cut else end, .keep = std.fs.path.basenamePosix(s[n..cut]) };
+}
+
 /// Scrub one text the way every report is scrubbed (pure; tests drive it directly).
 /// `home` and `data` (absolute) become `~`; the user name becomes `<user>`; the host
 /// name becomes `<host>`; any other absolute path keeps only its file name; e-mails, IPs,
@@ -445,22 +468,15 @@ pub fn scrubHost(alloc: std.mem.Allocator, text: []const u8, home: []const u8, u
             try emit(&out, alloc, home_mark);
             continue;
         }
-        // URLs: scheme://[user:pass@]host/path — credentials and hosts go, path file name stays
-        if ((std.mem.startsWith(u8, text[i..], "http://") or std.mem.startsWith(u8, text[i..], "https://") or
-            std.mem.startsWith(u8, text[i..], "ftp://")) and
-            (i == 0 or !isWord(text[i - 1])))
-        {
-            var j = i;
-            while (j < text.len and text[j] != ' ' and text[j] != '\t' and text[j] != '\n' and text[j] != '\'' and text[j] != '"' and text[j] != '(' and text[j] != ')' and text[j] != ',' and text[j] != ';') j += 1;
-            const url = text[i..j];
-            var cut = url.len;
-            // walk back over trailing punctuation a log line would not mean here
-            while (cut > 0 and (url[cut - 1] == '.' or url[cut - 1] == '?' or url[cut - 1] == '!' or url[cut - 1] == ':')) cut -= 1;
-            const base = std.fs.path.basename(url[0..cut]);
+        // URLs: scheme://[user:pass@]host/path?query: only the path's file name stays (the host when
+        // there is no path), and it goes through the rules below
+        if (std.ascii.isAlphabetic(c) and (i == 0 or !isWord(text[i - 1]))) if (urlSpan(text[i..])) |u| {
+            const base = try scrubHost(alloc, u.keep, home, user, data, host);
+            defer alloc.free(base);
             try emit(&out, alloc, base);
-            i += cut;
+            i += u.len;
             continue;
-        }
+        };
         // e-mail
         if (isWord(c) and (i == 0 or !isWord(text[i - 1]))) {
             var j = i;
@@ -1869,6 +1885,28 @@ test "telemetry: only https (or loopback http) endpoints are used" {
     try testing.expect(!urlAllowed("https://"));
     try testing.expect(!urlAllowed(""));
     try testing.expect(!urlAllowed("not a url"));
+}
+
+test "telemetry: no login, query or address of a URL is kept" {
+    const a = testing.allocator;
+    const cases = [_][2][]const u8{
+        .{ "via https://user:pw123@proxy.example:8080 failed", "via proxy.example:8080 failed" },
+        .{ "via HTTPS://user:pw123@proxy.example/ failed", "via proxy.example failed" },
+        .{ "get https://user:p,w(1)@host.example/a/model.bin: 404", "get model.bin: 404" },
+        .{ "socks5://user:pw123@proxy.example:1080", "proxy.example:1080" },
+        .{ "cb https://host.example/cb?token=abc,def&x=1 done", "cb cb done" },
+        .{ "open https://host.example/a#key=abc", "open a" },
+        .{ "see https://host.example/models/x.", "see x." },
+        .{ "plain key: value, a://b", "plain key: value, a:b" },
+    };
+    for (cases) |c| {
+        const got = try scrub(a, c[0], "/home/brook", "brook", "/home/brook/.zinc");
+        defer a.free(got);
+        try testing.expectEqualStrings(c[1], got);
+    }
+    const ip = try scrub(a, "post http://192.168.1.42:8080 and https://h.example/hf_AbCdEfGh12345678", "/home/brook", "brook", "/home/brook/.zinc");
+    defer a.free(ip);
+    try testing.expect(std.mem.indexOf(u8, ip, "192.168") == null and std.mem.indexOf(u8, ip, "AbCdEf") == null);
 }
 
 test "telemetry: hostname in log text is scrubbed" {
