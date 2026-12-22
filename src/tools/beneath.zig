@@ -36,6 +36,7 @@ fn open2(dir: fd_t, rel: []const u8, op: Op) !fd_t {
             .ISDIR => error.IsDir,
             .NOTDIR => error.NotDir,
             .NXIO => error.NotAFile,
+            .NOSYS => error.NeedsLinux5_6, // openat2 came in Linux 5.6; an unsafe plain open is not a fallback
             else => error.Unexpected,
         };
     }

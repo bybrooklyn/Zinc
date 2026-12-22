@@ -2,6 +2,7 @@
 //! random (128 bits, unguessable), so a decision finds its call by id alone.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
+const os = @import("../sys/os.zig");
 
 pub const Decision = enum { pending, allow, deny, always };
 
@@ -10,7 +11,7 @@ pub const Pending = struct { conversation: []const u8, name: []const u8, decisio
 var lock: std.atomic.Mutex = .unlocked;
 var pending: std.StringHashMapUnmanaged(*Pending) = .empty;
 var always: std.StringHashMapUnmanaged(void) = .empty; // "conversation\x00tool", owned
-const max_always = 4096; // past it the set starts over (a /v1 turn adds one per id)
+const max_always = 4096; // past it one entry is evicted per new one (a /v1 turn adds one per id)
 const gpa = std.heap.c_allocator;
 
 fn take() void {
@@ -54,8 +55,11 @@ pub fn allowAlways(conversation: []const u8, name: []const u8) !void {
     if (always.contains(k)) return;
     if (always.count() >= max_always) {
         var it = always.keyIterator();
-        while (it.next()) |x| gpa.free(x.*);
-        always.clearRetainingCapacity();
+        if (it.next()) |x| {
+            const old = x.*;
+            _ = always.remove(old);
+            gpa.free(old);
+        }
     }
     try always.put(gpa, try gpa.dupe(u8, k), {});
 }
@@ -93,8 +97,10 @@ pub fn drop(id: []const u8, p: *Pending) void {
 /// Wait for a registered call's decision; past `timeout_ms` it is denied. Frees `p`.
 pub fn waitOn(p: *Pending, id: []const u8, timeout_ms: u64, c: Checks) !Decision {
     defer drop(id, p);
-    var waited: u64 = 0;
-    while (true) : (waited += 50) {
+    const t0 = os.monoNs();
+    var last_tick: u64 = 0; // the first pass ticks at once, as before
+    while (true) {
+        const waited: u64 = (os.monoNs() - t0) / std.time.ns_per_ms; // a clock: the loop's own cost counts
         if (c.cancel) |f| if (f.load(.acquire)) return .deny;
         if (c.stop) |f| if (f(c.ctx)) return .deny;
         take();
@@ -102,7 +108,10 @@ pub fn waitOn(p: *Pending, id: []const u8, timeout_ms: u64, c: Checks) !Decision
         lock.unlock();
         if (d != .pending) return d; // remembering `always` is the caller's: not for a gated call
         if (waited >= timeout_ms) return .deny;
-        if (waited % 250 == 0) if (c.tick) |t| try t(c.ctx);
+        if (os.monoNs() - last_tick >= 250 * std.time.ns_per_ms) {
+            last_tick = os.monoNs();
+            if (c.tick) |t| try t(c.ctx);
+        }
         sleepMs(50);
     }
 }
@@ -126,6 +135,13 @@ pub fn decide(id: []const u8, conversation: ?[]const u8, d: Decision) bool {
 pub fn sleepMs(ms: u64) void {
     const ts: libc.timespec = .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
     _ = libc.nanosleep(&ts, null);
+}
+
+test "the always set evicts one entry at the cap, not everything (#194)" {
+    var buf: [32]u8 = undefined;
+    for (0..max_always + 1) |i| try allowAlways("cap", std.fmt.bufPrint(&buf, "t{d}", .{i}) catch unreachable);
+    try std.testing.expect(alwaysAllowed("cap", "t4096")); // the newest is in
+    try std.testing.expectEqual(@as(usize, max_always), always.count()); // one went, the rest stayed
 }
 
 test "a waiting call gets its decision; always is remembered" {

@@ -422,6 +422,7 @@ pub const Pool = struct {
                 }
             }
         }
+        const fresh = sh == null; // spawned inside this call: not a hit
         if (sh == null and p.shells.items.len >= max_live) _ = p.evictLruLocked();
         if (sh == null and p.shells.items.len < max_live) {
             sh = p.spawnSyncLocked(key, work, kind, limits);
@@ -437,7 +438,7 @@ pub const Pool = struct {
         shell.busy = true;
         p.touch(shell);
         p.runs += 1;
-        p.hits += 1;
+        if (!fresh) p.hits += 1;
         if (promoted) p.refillSpareLocked(key, work, limits);
         p.mutex.unlock(p.io);
         const alive = p.shellAlive(shell);

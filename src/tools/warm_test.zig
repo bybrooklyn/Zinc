@@ -748,3 +748,17 @@ test "warm: a command that exits the shell with a status is not run twice (tools
     defer t.allocator.free(log);
     try t.expectEqualStrings("x\n", log);
 }
+
+test "warm: a run that had to spawn its shell is not a hit (#197)" {
+    var w: Ws = undefined;
+    try w.init();
+    defer w.tmp.cleanup();
+    var pool = warm.Pool.init(t.allocator, t.io);
+    defer pool.deinit();
+    var r1 = try pool.run(t.allocator, "c1", w.path, .bash, "true", .{});
+    defer r1.deinit(t.allocator);
+    try t.expectEqual(@as(u64, 0), pool.stats().hits);
+    var r2 = try pool.run(t.allocator, "c1", w.path, .bash, "true", .{});
+    defer r2.deinit(t.allocator);
+    try t.expectEqual(@as(u64, 1), pool.stats().hits);
+}
