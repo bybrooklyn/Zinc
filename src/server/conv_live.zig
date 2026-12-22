@@ -12,6 +12,7 @@ pub const Live = struct {
     answer_now: std.atomic.Value(bool) = .init(false),
     buf: std.ArrayList(u8) = .empty,
     readers: usize = 0,
+    lost: bool = false, // an append failed: the buffer has a hole, so readers stop at its end
 
     fn is(l: *const Live, id: []const u8) bool {
         return l.used and std.mem.eql(u8, l.id[0..l.len], id);
@@ -43,6 +44,7 @@ pub fn claim(id: []const u8) ?*Live {
         l.stop.store(false, .release);
         l.answer_now.store(false, .release);
         l.buf.clearRetainingCapacity();
+        l.lost = false;
         return l;
     };
     return null;
@@ -52,7 +54,10 @@ pub fn claim(id: []const u8) ?*Live {
 pub fn append(l: *Live, data: []const u8) void {
     lock();
     defer unlock();
-    l.buf.appendSlice(gpa, data) catch {};
+    if (l.lost) return; // a later chunk would sit after the hole
+    l.buf.appendSlice(gpa, data) catch {
+        l.lost = true;
+    };
 }
 
 fn freeIfDone(l: *Live) void {
@@ -125,7 +130,7 @@ pub fn follow(id: []const u8, ctx: anytype, comptime write: fn (@TypeOf(ctx), []
             defer unlock();
             n = @min(chunk.len, l.buf.items.len - sent);
             @memcpy(chunk[0..n], l.buf.items[sent..][0..n]);
-            over = !l.running and sent + n == l.buf.items.len;
+            over = (!l.running or l.lost) and sent + n == l.buf.items.len;
         }
         if (n > 0) {
             if (!write(ctx, chunk[0..n])) return true;
@@ -172,4 +177,22 @@ test "live turns: one per conversation, replayed to a late reader" {
     try std.testing.expect(answerNow("c1") and c.answer_now.load(.acquire));
     try std.testing.expect(!c.stop.load(.acquire));
     finish(c);
+}
+
+test "live turns: a lost chunk ends the stream at the hole" {
+    const a = claim("c3").?;
+    append(a, "data: one\n\n");
+    a.lost = true; // as after a failed append
+    append(a, "data: two\n\n"); // never lands after the hole
+    const R = struct {
+        fn w(out: *std.ArrayList(u8), d: []const u8) bool {
+            out.appendSlice(std.testing.allocator, d) catch return false;
+            return true;
+        }
+    };
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(std.testing.allocator);
+    try std.testing.expect(follow("c3", &out, R.w)); // returns although the turn runs
+    try std.testing.expectEqualStrings("data: one\n\n", out.items);
+    finish(a);
 }
