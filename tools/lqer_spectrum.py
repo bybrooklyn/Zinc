@@ -2,11 +2,12 @@
 # Kill test for low-rank error correction on real experts: E = W R^T - deq(Q) (rotated
 # basis, same spectrum as unrotated). Energy share of the top r singular values vs an iid
 # matrix of the same shape. Also the relative weight error as a sanity check.
-import json, struct, sys
+import json, os, struct, sys
 import numpy as np
 
-RAW = '/home/brook/.zinc/models/raw/'
-XF = sys.argv[3] if len(sys.argv) > 3 else '/home/brook/.zinc/models/experts-gptq-rot.q4x'
+MODELS = os.path.expanduser('~/.zinc/models/')
+RAW = MODELS + 'raw/'
+XF = sys.argv[3] if len(sys.argv) > 3 else MODELS + 'experts-gptq-rot.q4x'
 L, E, H, I, G = 40, 256, 2048, 512, 128
 guPl = (2 * I // 8) * (H // G) * 384; guSc = (2 * I // 8) * (H // G) * 8
 dnDa = (H // 8) * (I // G) * 512; dnSc = (H // 8) * (I // G) * 8

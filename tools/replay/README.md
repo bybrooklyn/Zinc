@@ -13,7 +13,7 @@ acceptance when the server reports draft/accept fields (else `null`).
 ## Corpus (never in this repo)
 
 Cases are extracted from Ember/pi sessions by a redacting extractor kept
-outside the repo (`/home/brook/data/zinc-traces/analysis/t-replay/`,
+outside the repo (`TRACES` below is its folder,
 corpus under its `corpus/`). Every text value is replaced by same-length
 neutral filler; only structure survives (roles, tool names, JSON keys,
 sizes, token counts). Current corpus: 788 cases / 394 sessions.
@@ -21,7 +21,7 @@ sizes, token counts). Current corpus: 788 cases / 394 sessions.
 Regenerate (counts only printed):
 
 ```
-python3 -I /home/brook/data/zinc-traces/analysis/t-replay/extract.py
+python3 -I "$TRACES"/extract.py
 ```
 
 Case shape (JSONL, one per line):
@@ -46,11 +46,11 @@ zn serve --port 8080
 
 # 2. pick a few cases for a smoke run, then the whole corpus
 python3 -I tools/replay/replay.py --url http://127.0.0.1:8080 \
-  --cases /home/brook/data/zinc-traces/analysis/t-replay/corpus/cases.jsonl \
+  --cases "$TRACES"/corpus/cases.jsonl \
   --limit 20 --out /tmp/replay-report.json
 
 python3 -I tools/replay/replay.py --url http://127.0.0.1:8080 \
-  --cases /home/brook/data/zinc-traces/analysis/t-replay/corpus/cases.jsonl \
+  --cases "$TRACES"/corpus/cases.jsonl \
   --out /tmp/replay-full.json
 ```
 
