@@ -1170,7 +1170,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
     const sa = snap_arena.allocator();
     var cut = false;
     const before = ws.snapshotCut(sa, io, s.work, &cut) catch ws.Snapshot.empty;
-    const used = ws.usage(before, cut);
+    const used = ws.usageQ(before, cut, limits.quota_bytes);
     const fsize: u64 = if (limits.quota_bytes == 0) limits.file_bytes else @min(limits.file_bytes, limits.quota_bytes -| used);
 
     var marker_buf: [33]u8 = undefined;
@@ -1291,8 +1291,11 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
                     var qa = std.heap.ArenaAllocator.init(a);
                     defer qa.deinit();
                     var c2 = false;
-                    if (ws.snapshotCut(qa.allocator(), io, s.work, &c2) catch null) |snap| {
-                        const u = ws.usage(snap, c2);
+                    const w0 = p.nowMs();
+                    const sn = ws.snapshotCut(qa.allocator(), io, s.work, &c2) catch null;
+                    next_check = p.nowMs() + @max(50, 8 * (p.nowMs() - w0)); // big trees: poll in proportion to the walk
+                    if (sn) |snap| {
+                        const u = ws.usageQ(snap, c2, limits.quota_bytes);
                         if (u >= limits.quota_bytes and u > used) {
                             quota_hit = true;
                             break :pump;
@@ -1397,7 +1400,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
     defer after_arena.deinit();
     var cut2 = cut;
     const after = ws.snapshotCut(after_arena.allocator(), io, s.work, &cut2) catch before;
-    const full = quota_hit or (limits.quota_bytes > 0 and (used >= limits.quota_bytes or ws.usage(after, cut2) >= limits.quota_bytes));
+    const full = quota_hit or (limits.quota_bytes > 0 and (used >= limits.quota_bytes or ws.usageQ(after, cut2, limits.quota_bytes) >= limits.quota_bytes));
     live.finish(out.items);
     return .{
         .died = died,

@@ -115,6 +115,14 @@ pub fn usage(s: Snapshot, cut: bool) u64 {
     return n;
 }
 
+/// Usage as the quota sees it. A cut walk (a tree past `max_walk` entries) is only a lower bound: it
+/// counts as `quota - quota/16` or the bytes seen, whichever is more, so a run may still write, but
+/// no file over quota/16 (the caller sizes RLIMIT_FSIZE from this); the wall limit bounds the rest.
+pub fn usageQ(s: Snapshot, cut: bool, quota: u64) u64 {
+    const seen = usage(s, false);
+    return if (cut) @max(seen, quota - quota / 16) else seen;
+}
+
 /// Files new or changed since `before`, contents included while under `budget` bytes in all.
 pub fn changed(a: std.mem.Allocator, io: std.Io, root: []const u8, before: Snapshot, budget: usize) ![]File {
     var arena = std.heap.ArenaAllocator.init(a);

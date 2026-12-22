@@ -120,7 +120,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, o: Options) !Result {
     const work = try std.Io.Dir.cwd().realPathFileAlloc(io, o.workspace, ar);
     var cut = false;
     const before = try ws.snapshotCut(ar, io, work, &cut);
-    const used = ws.usage(before, cut);
+    const used = ws.usageQ(before, cut, o.limits.quota_bytes);
     var opts = o;
     // writes only up to the quota (per file; the size is checked again after the run)
     opts.limits.file_bytes = @min(o.limits.file_bytes, o.limits.quota_bytes -| used);
@@ -180,7 +180,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, o: Options) !Result {
     var after_arena = std.heap.ArenaAllocator.init(a);
     defer after_arena.deinit();
     const after = try ws.snapshotCut(after_arena.allocator(), io, work, &cut);
-    const full = used >= o.limits.quota_bytes or ws.usage(after, cut) >= o.limits.quota_bytes;
+    const full = used >= o.limits.quota_bytes or ws.usageQ(after, cut, o.limits.quota_bytes) >= o.limits.quota_bytes;
     return .{
         .stdout = try out.toOwnedSlice(a),
         .stderr = try err.toOwnedSlice(a),
@@ -378,14 +378,14 @@ fn pump(a: std.mem.Allocator, io: std.Io, child: *std.process.Child, out: *std.A
         if (libc.poll(&fds, fds.len, @intCast(@min(left, 50))) < 0) continue;
         // quota enforcement mid-run: walk the workspace without failing the pump on errors
         if (now(io) >= next_check) {
-            next_check = now(io) + 50;
+            const w0 = now(io);
             var arena = std.heap.ArenaAllocator.init(a);
             defer arena.deinit();
             var c2 = false;
             const snap = ws.snapshotCut(arena.allocator(), io, work, &c2) catch null;
-            // a cut walk counts as full, per usage()
+            next_check = now(io) + @max(50, 8 * (now(io) - w0)); // big trees: poll in proportion to the walk
             if (snap) |s| {
-                const u = ws.usage(s, c2);
+                const u = ws.usageQ(s, c2, quota);
                 if (u >= quota and u > start_used) {
                     quota_hit.* = true;
                     return true;

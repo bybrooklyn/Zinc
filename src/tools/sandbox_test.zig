@@ -445,3 +445,27 @@ test "sandbox: the workspace quota stops writes until files are removed" {
     try t.expectEqualStrings("ok\n", ok.stdout);
     try t.expect(!ok.quota_full);
 }
+
+test "sandbox: a workspace past the walk limit can still be written, small files only (#196)" {
+    var w: Ws = undefined;
+    try w.init();
+    defer w.tmp.cleanup();
+    for (0..6) |i| {
+        var nb: [16]u8 = undefined;
+        try w.tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.bufPrint(&nb, "pre{d}", .{i}), .data = "x" });
+    }
+    sf.max_walk = 3;
+    defer sf.max_walk = 100_000;
+    const L: sb.Limits = .{ .quota_bytes = 1 << 20 };
+    var ok = try w.run(.bash, "echo hi > small && echo ok", L);
+    defer ok.deinit(t.allocator);
+    try t.expectEqualStrings("ok\n", ok.stdout);
+    var big = try w.run(.python, "open('big', 'wb').write(b'x' * (200 << 10))", L);
+    defer big.deinit(t.allocator);
+    try t.expect(big.exit_code != 0); // over quota/16 = 64 KiB: still refused
+}
+
+test "sandbox_files: usageQ leaves a cut walk a per-file allowance (#196)" {
+    try t.expectEqual(@as(u64, 960), sf.usageQ(.empty, true, 1024));
+    try t.expectEqual(@as(u64, 0), sf.usageQ(.empty, false, 1024));
+}
