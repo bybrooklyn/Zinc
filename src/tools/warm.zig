@@ -1172,7 +1172,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
     var cut = false;
     const before = ws.snapshotCut(sa, io, s.work, &cut) catch ws.Snapshot.empty;
     const cut0 = cut; // started past the walk limit: the disk's free bytes bound the run instead
-    const free0 = if (cut0) ws.freeFn(s.work) else null;
+    const free0 = ws.freeFn(s.work);
     const blind = cut0 and free0 != null;
     const used = ws.usageQ(before, cut, blind, limits.quota_bytes);
     const fsize: u64 = if (limits.quota_bytes == 0) limits.file_bytes else @min(limits.file_bytes, limits.quota_bytes -| used);
@@ -1293,11 +1293,12 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
                 };
                 if (cpu_hit) break :pump;
                 if (limits.quota_bytes > 0) {
-                    if (blind and ws.diskFull(s.work, free0, limits.quota_bytes)) { // cheap: every 50 ms
+                    const low = ws.diskFull(s.work, free0, limits.quota_bytes); // cheap: every 50 ms
+                    if (blind and low) {
                         quota_hit = true;
                         break :pump;
                     }
-                    if (p.nowMs() >= next_walk) {
+                    if (low or p.nowMs() >= next_walk) { // low: this run or another program wrote a lot, so look now
                         var qa = std.heap.ArenaAllocator.init(a);
                         defer qa.deinit();
                         var c2 = false;

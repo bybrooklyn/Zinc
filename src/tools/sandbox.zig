@@ -121,7 +121,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, o: Options) !Result {
     var cut = false;
     const before = try ws.snapshotCut(ar, io, work, &cut);
     const cut0 = cut; // started past the walk limit: the disk's free bytes bound the run instead
-    const free0 = if (cut0) ws.freeFn(work) else null;
+    const free0 = ws.freeFn(work);
     const blind = cut0 and free0 != null;
     const used = ws.usageQ(before, cut, blind, o.limits.quota_bytes);
     var opts = o;
@@ -383,11 +383,12 @@ fn pump(a: std.mem.Allocator, io: std.Io, child: *std.process.Child, out: *std.A
         // quota enforcement mid-run: walk the workspace without failing the pump on errors
         if (now(io) >= next_check) {
             next_check = now(io) + 50;
-            if (blind and ws.diskFull(work, free0, quota)) { // cheap: every 50 ms
+            const low = ws.diskFull(work, free0, quota); // cheap: every 50 ms
+            if (blind and low) {
                 quota_hit.* = true;
                 return true;
             }
-            if (now(io) >= next_walk) {
+            if (low or now(io) >= next_walk) { // low: this run or another program wrote a lot, so look now
                 const w0 = now(io);
                 var arena = std.heap.ArenaAllocator.init(a);
                 defer arena.deinit();
