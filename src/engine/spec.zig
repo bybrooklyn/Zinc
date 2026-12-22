@@ -810,6 +810,9 @@ test "MTP drafter: a long prompt's head is one started `window` entries before i
         _ = try model.step(&st, t, false);
         @memcpy(rows[i * W ..][0..W], st.streams);
     }
+    const rows0 = Mtp.fuse_rows;
+    defer Mtp.fuse_rows = rows0;
+    Mtp.fuse_rows = 4; // a batched feed crosses blocks
     // chunks shorter and longer than the window, single tokens between them; then all in one
     for ([_][]const usize{ &.{ 5, 9, 1, 3, 4, 2 }, &.{ 14, 10 }, &.{24}, &.{ 3, 3 }, &.{ 20, 1, 1, 6, 6, 5 } }) |chunks| {
         var ha = try Mtp.init(gpa, &model, &mckpt);

@@ -150,6 +150,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
 fn measure(out: *std.Io.Writer, h: *engine.Mtp, name: []const u8, hid: []const f32, toks: []const u32) !void {
     const W = h.state.streams.len;
     if (h.state.pos == 0) try h.feedBatch(hid[0 .. 48 * W], toks[0..48]); // a prompt, batched
+    try promptFeed(out, h, hid[0..W]);
     var draft_ns: u64 = 0;
     var feed_ns: u64 = 0;
     const rounds = 24;
@@ -177,6 +178,30 @@ fn measure(out: *std.Io.Writer, h: *engine.Mtp, name: []const u8, hid: []const f
         });
     }
     try out.flush();
+}
+
+/// A long prompt into the head: ms an entry over two chunks (ZINC_TTFT_PROF=1 for the parts).
+fn promptFeed(out: *std.Io.Writer, h: *engine.Mtp, one: []const f32) !void {
+    const gpa = h.state.allocator;
+    const n = 2048;
+    const hid = try gpa.alloc(f32, n * one.len);
+    defer gpa.free(hid);
+    const toks = try gpa.alloc(u32, n);
+    defer gpa.free(toks);
+    for (0..n) |i| {
+        for (hid[i * one.len ..][0..one.len], 0..) |*v, j| v.* = one[(j + 97 * i) % one.len];
+        toks[i] = @intCast(i * 31 % h.decoder.cfg.vocab_size);
+    }
+    const pos = h.state.pos;
+    const rows = engine.Mtp.fuse_rows;
+    defer engine.Mtp.fuse_rows = rows;
+    for ([_]usize{ 1, rows }) |r| {
+        engine.Mtp.fuse_rows = r;
+        const t0 = engine.Gpu.now();
+        for (0..2) |_| try h.feedBatch(hid, toks);
+        try out.print("  a prompt's {d} entries, fused {d} at a time: {d:.3} ms each\n", .{ 2 * n, r, ms(engine.Gpu.now() - t0) / (2 * n) });
+        try h.truncate(pos);
+    }
 }
 
 fn ms(ns: u64) f64 {

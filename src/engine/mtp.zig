@@ -6,6 +6,7 @@ const Mat = @import("mat.zig").Mat;
 const math = @import("math.zig");
 const sampler = @import("../tok/sampler.zig");
 const prefill = @import("prefill.zig");
+const ttft = @import("ttft.zig");
 const qmat = @import("qmat.zig");
 const quantize = @import("quantize.zig");
 const trunk_cache = @import("trunk_cache.zig");
@@ -415,6 +416,39 @@ pub const Mtp = struct {
         for (0..c.hc_count) |i| math.axpy(1, st.y, streams[i * h ..][0..h]);
     }
 
+    pub var fuse_rows: usize = 256; // a block's scratch: 8 MB of normed streams at 8,192 wide
+
+    /// fuse for n entries, a few GPU round trips a block for two an entry.
+    fn fuseBatch(self: *Mtp, arena: std.mem.Allocator, hiddens: []const f32, tokens: []const u32, streams: []f32) !void {
+        const st = &self.state;
+        const c = &self.decoder.cfg;
+        const h = c.hidden_size;
+        const w = c.hc_count * h;
+        const most = @min(fuse_rows, tokens.len);
+        const x = try arena.alloc(f32, most * h);
+        const y = try arena.alloc(f32, most * h);
+        const hid = try arena.alloc(f32, most * w);
+        var at: usize = 0;
+        while (at < tokens.len) {
+            const n = @min(most, tokens.len - at);
+            @memcpy(hid[0 .. n * w], hiddens[at * w ..][0 .. n * w]);
+            for (tokens[at..][0..n], 0..) |t, i| {
+                self.decoder.embed.row(t, x[i * h ..][0..h]);
+                math.rmsNorm(x[i * h ..][0..h], self.embedding_norm, c.rms_norm_eps);
+                math.rmsNorm(hid[i * w ..][0..w], self.hidden_norm, c.rms_norm_eps);
+            }
+            const out = streams[at * w ..][0 .. n * w];
+            st.matmat(self.fc_embedding, n, x[0 .. n * h], y[0 .. n * h]);
+            st.matmat(self.fc_hidden, n * c.hc_count, hid[0 .. n * w], out);
+            for (0..n) |i| for (0..c.hc_count) |s| math.axpy(1, y[i * h ..][0..h], out[i * w + s * h ..][0..h]);
+            at += n;
+        }
+    }
+
+    fn msOf(ns: u64) f64 {
+        return @as(f64, @floatFromInt(ns)) / 1e6;
+    }
+
     /// At zero-based position t, consume the final HC streams for token t and the
     /// embedding of token t+1. Return logits for token t+2 (over the draft vocabulary if set:
     /// logit i is token vocab[i]'s). Calls append in order.
@@ -454,8 +488,12 @@ pub const Mtp = struct {
         var arena = std.heap.ArenaAllocator.init(st.allocator);
         defer arena.deinit();
         var ch = try prefill.Chunk.init(arena.allocator(), &self.decoder, n);
-        for (tokens, 0..) |t, i| self.fuse(hiddens[i * w ..][0..w], t, prefill.row(ch.streams, i, w));
+        const t0 = engine.Gpu.now();
+        try self.fuseBatch(arena.allocator(), hiddens, tokens, ch.streams[0 .. n * w]);
+        const t1 = engine.Gpu.now();
+        const was = st.prof;
         try prefill.layers(&self.decoder, st, &ch, tokens, p0);
+        if (ttft.on() and n >= 64) std.debug.print("mtp: {d} prompt entries at {d}: fuse {d:.1} ms, layer {d:.1} (attention {d:.1}, experts {d:.1}, hyper {d:.1})\n", .{ n, p0, msOf(t1 - t0), msOf(engine.Gpu.now() - t1), msOf(st.prof.attn - was.attn), msOf(st.prof.moe - was.moe), msOf(st.prof.hyper - was.hyper) });
         // each entry's open-group sum, as attention's prep adds the index keys
         const id = (c.idx_heads + 1) * d;
         for (0..n) |i| {
