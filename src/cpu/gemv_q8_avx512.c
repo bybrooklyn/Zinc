@@ -30,10 +30,10 @@ static inline void q8tile(const ZincQ8Matrix *m, size_t rt, const int8_t *aq, co
     __m512 acc = _mm512_setzero_ps();
     for (size_t g = 0; g < ng; g++) {
         const uint8_t *w = tb + g * ZINC_Q8_TILE_BYTES;
-        const int64_t *a = (const int64_t *)(aq + g * 128);
+        const int8_t *a = aq + g * 128;
         __m512i lo = _mm512_setzero_si512(), hi = _mm512_setzero_si512();
-        for (size_t s = 0; s < 8; s++) lo = _mm512_dpbusd_epi32(lo, _mm512_loadu_si512(w + s * 64), _mm512_set1_epi64(a[s]));
-        for (size_t s = 8; s < 16; s++) hi = _mm512_dpbusd_epi32(hi, _mm512_loadu_si512(w + s * 64), _mm512_set1_epi64(a[s]));
+        for (size_t s = 0; s < 8; s++) lo = _mm512_dpbusd_epi32(lo, _mm512_loadu_si512(w + s * 64), _mm512_broadcastq_epi64(_mm_loadu_si64(a + s * 8)));
+        for (size_t s = 8; s < 16; s++) hi = _mm512_dpbusd_epi32(hi, _mm512_loadu_si512(w + s * 64), _mm512_broadcastq_epi64(_mm_loadu_si64(a + s * 8)));
         acc = group(fold16(lo, hi, 0), m->scales_f16 + (rt * ng + g) * 8, as + 2 * g, sum + 2 * g, 127.0f, acc);
     }
     store8(y, rt * 8, m->rows, acc);
@@ -68,10 +68,10 @@ void zinc_gemv_bp2g_avx512(const QuarryBp2Matrix *m, const int8_t *aq, const int
         __m512 acc = _mm512_setzero_ps();
         for (size_t g = 0; g < ng; g++) {
             const uint8_t *p = tb + g * QUARRY_BP2_TILE_BYTES;
-            const int64_t *a = (const int64_t *)(aq + g * 128);
+            const int8_t *a = aq + g * 128;
             __m512i lo = _mm512_setzero_si512(), hi = _mm512_setzero_si512();
-            for (size_t s = 0; s < 8; s++) lo = bp2step(p + s * 16, _mm512_set1_epi64(a[s]), shuf, bsel, lo);
-            for (size_t s = 8; s < 16; s++) hi = bp2step(p + s * 16, _mm512_set1_epi64(a[s]), shuf, bsel, hi);
+            for (size_t s = 0; s < 8; s++) lo = bp2step(p + s * 16, _mm512_broadcastq_epi64(_mm_loadu_si64(a + s * 8)), shuf, bsel, lo);
+            for (size_t s = 8; s < 16; s++) hi = bp2step(p + s * 16, _mm512_broadcastq_epi64(_mm_loadu_si64(a + s * 8)), shuf, bsel, hi);
             __m512i dots = _mm512_srai_epi32(fold16(lo, hi, 0), 6); /* codes came << 6 */
             acc = group(dots, m->scales_f16 + (rt * ng + g) * 8, scale + 2 * g, sum + 2 * g, 1.5f, acc);
         }
