@@ -153,7 +153,8 @@ test "adaptive VRAM: a refused allocation shrinks on the step thread and retries
     defer xadapt.active = null;
     try t.expect(!xadapt.oomHook(1 << 20));
     // the step thread's: the budget drops by the size + 64 MB, all of it here
-    a.step_tid.store(std.Thread.getCurrentId(), .monotonic);
+    xadapt.claimStep(); // a prefill before any step
+    (try std.Thread.spawn(.{}, xadapt.claimStep, .{})).join(); // (only the first one claims)
     try t.expect(xadapt.oomHook(1 << 20));
     try t.expect(x.heldBytes() < held and x.quota == 0 and a.nres == 0 and x.region.mapped == 0);
     try t.expectEqual(@as(u64, 1), a.st.oom);

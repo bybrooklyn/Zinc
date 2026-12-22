@@ -407,7 +407,7 @@ pub const Adapt = struct {
 ///   buffers, xpf's ring, the xcache slabs themselves, vision's tower - a refusal there
 ///   fails the request/call; the next governor poll shrinks the cache anyway.
 /// - during graph capture (gpu.mode != .direct): allocations inside a captured step.
-/// - on a thread that never ran a step (step_tid still 0): everything before decode.
+/// - on a thread that never ran a step or a device prefill (claimStep): the load.
 /// The hook itself only ever runs on the step thread, outside a capture, holding mu.
 pub fn oomHook(bytes: usize) bool {
     const a = active orelse return false;
@@ -425,6 +425,14 @@ pub fn oomHook(bytes: usize) bool {
     B.syncStream(a.x.gpu.stream) catch return false;
     _ = a.work(false);
     return dropped or a.x.heldBytes() + a.stageBytes() < h;
+}
+
+/// A device prefill starts on this thread: it is the step thread if no step has run yet, so
+/// the first prompt after a start gets the cache's VRAM too (12-21: a 29K one had attention on
+/// the CPU beside a 2.3 GB cache).
+pub fn claimStep() void {
+    const a = active orelse return;
+    _ = a.step_tid.cmpxchgStrong(0, std.Thread.getCurrentId(), .monotonic, .monotonic);
 }
 
 /// attn_dev.grant: the mirror wants `bytes` free past `keep`; the cache gives back the rest.

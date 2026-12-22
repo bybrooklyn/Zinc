@@ -382,6 +382,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     };
     defer if (st.pf_ahead == 0) gpu.dropLentCopy();
     errdefer gpu.dropLentCopy();
+    @import("xadapt.zig").claimStep();
     // the last slice's K/V and keys, if this one's longer chunks cannot use them: the plan
     // counted their VRAM as free (12-19: held until take() below, they had 4096-token chunks
     // refused, or the selection, and with it attention, on the CPU for the slice)
