@@ -57,10 +57,10 @@ pub const Walk = struct {
                 try std.Io.Dir.cwd().createDirPath(st.io(), dir);
                 const path = try std.fmt.bufPrintSentinel(&pb, "{s}/walk-spill-{d}", .{ dir, libc.getpid() }, 0);
                 spill_path = try a.dupe(u8, path);
-                spill = try std.Io.Dir.cwd().createFile(st.io(), path, .{ .truncate = true, .read = true });
+                spill = try createSpill(st.io(), path);
             } else {
                 const path = try std.fmt.bufPrintSentinel(&pb, "{s}/zn-walk-{d}", .{ libc.getenv("TMPDIR") orelse "/tmp", libc.getpid() }, 0);
-                spill = try std.Io.Dir.cwd().createFile(st.io(), path, .{ .truncate = true, .read = true });
+                spill = try createSpill(st.io(), path);
                 try std.Io.Dir.cwd().deleteFile(st.io(), path);
             }
         }
@@ -77,6 +77,17 @@ pub const Walk = struct {
         }
         const ch = try prefill.Chunk.init(a, m, @min(per, window, ids.len));
         return .{ .arena = arena, .m = m, .st = st, .ids = ids, .window = window, .per = @min(per, window), .streams = streams, .ch = ch, .spill = spill, .spill_path = spill_path, .spill_base = keep };
+    }
+
+    /// Exclusive create, so a planted file or symlink at a guessable path is never followed.
+    /// A leftover of a dead run with this pid is removed (the link itself, never its target) once.
+    fn createSpill(io: std.Io, path: []const u8) !std.Io.File {
+        const dir = std.Io.Dir.cwd();
+        return dir.createFile(io, path, .{ .exclusive = true, .read = true }) catch |e| {
+            if (e != error.PathAlreadyExists) return e;
+            try dir.deleteFile(io, path);
+            return dir.createFile(io, path, .{ .exclusive = true, .read = true });
+        };
     }
 
     pub fn deinit(w: *Walk) void {
@@ -276,4 +287,21 @@ test "the walk on the GPU trunk matches the CPU walk" {
     // measured: at most 4.9e-4 relative
     for (cw.streams, gw.streams) |a, b| try std.testing.expectApproxEqAbs(a, b, 2e-3 * (1 + @abs(a)));
     try std.testing.expect(!gpu.failed);
+}
+
+test "the spill file is created exclusively: a planted symlink is replaced, not followed (#172)" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "victim", .data = "keep" });
+    try tmp.dir.symLink(io, "victim", "spill", .{});
+    var db: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&db, ".zig-cache/tmp/{s}/spill", .{tmp.sub_path});
+    var f = try Walk.createSpill(io, path);
+    try f.writePositionalAll(io, "xxxxxxxx", 0);
+    f.close(io);
+    var buf: [8]u8 = undefined;
+    const got = try tmp.dir.readFile(io, "victim", &buf);
+    try std.testing.expectEqualStrings("keep", got);
 }
