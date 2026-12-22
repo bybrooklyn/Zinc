@@ -171,6 +171,7 @@ pub const State = struct {
     layers: []LayerState,
     streams: []f32,
     logits: []f32,
+    qch_scratch: []f32 = &.{},
     x: []f32,
     y: []f32,
     inj: []f32,
@@ -318,6 +319,7 @@ pub const State = struct {
     }
 
     pub fn deinit(self: *State) void {
+        self.allocator.free(self.qch_scratch);
         for (self.layers) |*ls| {
             if (ls.attn) |*as| as.deinit(self.allocator);
         }
@@ -327,6 +329,15 @@ pub const State = struct {
         mem.ram.getPtr(.states).give(self.ledgered);
         self.arena.deinit();
         self.* = undefined;
+    }
+
+    pub fn applyQch(self: *State, q: *const @import("qch.zig").Qch, n: usize, x: []f32) void {
+        const need = q.H + q.r;
+        if (need <= 8192) return q.applyRows(n, x);
+        if (self.qch_scratch.len < need) {
+            self.qch_scratch = self.allocator.realloc(self.qch_scratch, need) catch @panic("out of memory: a wide head's scratch");
+        }
+        q.apply(n, x, self.qch_scratch);
     }
 
     pub fn reset(self: *State, model: *const Model) void {

@@ -490,7 +490,7 @@ pub const Model = struct {
         if (self.qch) |*q| {
             if (qch_mod.enabled()) {
                 @memcpy(st.y[0..H], st.x[0..H]);
-                q.applyOne(st.y[0..H]);
+                st.applyQch(q, 1, st.y[0..H]);
                 x = st.y[0..H];
             }
         }
