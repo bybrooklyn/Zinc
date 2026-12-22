@@ -35,7 +35,7 @@ pub const Qch = struct {
             q.apply(n, x, buf[0 .. q.H + q.r]);
             return;
         }
-        const buf = std.heap.page_allocator.alloc(f32, q.H + q.r) catch unreachable; // a wide head's scratch is mandatory
+        const buf = std.heap.page_allocator.alloc(f32, q.H + q.r) catch @panic("out of memory: a wide head's scratch"); // mandatory, and applyRows cannot fail
         defer std.heap.page_allocator.free(buf);
         var off: usize = 0;
         while (off < n) : (off += 1) q.apply(1, x[off * q.H ..][0..q.H], buf);
