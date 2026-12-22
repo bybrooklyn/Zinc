@@ -72,6 +72,7 @@ pub const Scheduler = struct {
     swept: u64 = 0, // when idle conversations were last looked at
     busy_at: u64 = 0, // when a tick last did work
     beat: std.atomic.Value(u64) = .init(0), // prefill chunks and decode rounds done (lane.Queue.beat)
+    wake: std.atomic.Value(u32) = .init(0), // bumped by submit/stop: the idle loop sleeps on it
     thread: ?std.Thread = null,
     tid: std.atomic.Value(std.Thread.Id) = .init(0), // the loop's thread (tests)
     owed: i64 = 0, // decode time owed to the streams after prefill chunks (ns)
@@ -162,10 +163,22 @@ pub const Scheduler = struct {
     pub fn stop(s: *Scheduler) void {
         if (s.thread) |t| {
             s.quit.store(true, .release);
+            s.kick();
             t.join();
             s.thread = null;
         }
         s.saver.stop(); // queued spills drain, a save in flight ends, its thread joins
+    }
+
+    /// End the idle loop's sleep at once.
+    pub fn kick(s: *Scheduler) void {
+        _ = s.wake.fetchAdd(1, .release);
+        s.io.futexWake(u32, &s.wake.raw, 1);
+    }
+
+    /// Sleep up to `us` unless `seen` (the wake count read before the last look for work) moved.
+    pub fn idleSleep(s: *Scheduler, seen: u32, us: u64) void {
+        s.io.futexWaitTimeout(u32, &s.wake.raw, seen, .{ .duration = .{ .raw = .fromMicroseconds(@intCast(us)), .clock = .awake } }) catch {};
     }
 
     /// For front sessions (Session.front).
@@ -209,6 +222,7 @@ pub const Scheduler = struct {
         defer s.lock.unlock();
         if (s.warm_ids) |w| s.gpa.free(w);
         s.warm_ids = copy;
+        s.kick();
     }
 
     /// The last warm's result (tests, /health).
@@ -302,12 +316,14 @@ pub const Scheduler = struct {
             t.done = true;
         };
         if (!t.spec) s.preempt.store(true, .release); // after the append: a draft's chunk sees it
+        s.kick();
     }
 
     fn loop(s: *Scheduler) void {
         s.tid.store(std.Thread.getCurrentId(), .release);
         var idle: u6 = 0;
         while (!s.quit.load(.acquire) or s.active.items.len > 0) {
+            const seen = s.wake.load(.acquire); // before looking for work: a submit after it ends the sleep
             if (!s.hold.load(.acquire) and s.pausers.load(.acquire) == 0 and s.work.tryLock()) {
                 // nothing to run: serve's system prompt prefix, if one waits
                 const did = s.tick() or (s.active.items.len == 0 and s.waiting() == 0 and !shutdown.requested() and s.runWarm());
@@ -327,7 +343,7 @@ pub const Scheduler = struct {
                 // idle release: the shared prefixes go to disk too, when there is room there
                 if (s.cache.spill != null and s.cache.entries.items.len > 0 and s.swept -% s.busy_at > s.opts.conv_idle_ns) s.cache.releaseIdle();
             }
-            std.Io.sleep(s.io, .fromMicroseconds(@min(5000, @as(u64, 100) << idle)), .awake) catch {};
+            s.idleSleep(seen, @min(5000, @as(u64, 100) << idle));
             idle = @min(idle + 1, 6);
         }
         // stopped with requests still queued: their connections wait on `done`
@@ -1467,4 +1483,5 @@ test {
     _ = @import("kv_budget_sched_test.zig");
     _ = @import("kv_share.zig");
     _ = @import("replay_test.zig");
+    _ = @import("idle_wake_test.zig");
 }
