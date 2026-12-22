@@ -1663,9 +1663,8 @@ const Mock = struct {
     }
     fn stop(m: *Mock) void {
         m.quit.store(true, .release);
-        if (m.sock >= 0) @import("../sys/pc.zig").closeListener(m.sock, m.port);
+        if (m.sock >= 0) @import("../sys/pc.zig").closeListener(m.sock, m.port, m.thread);
         m.sock = -1;
-        if (m.thread) |t| t.join();
         m.thread = null;
     }
     fn loop(m: *Mock) void {
