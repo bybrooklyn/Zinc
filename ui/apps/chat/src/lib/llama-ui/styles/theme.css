@@ -1,7 +1,6 @@
 /* Llama UI's theme: fonts, tokens, surfaces and the Tailwind theme the components read; app.css
    imports it after Tailwind, tw-animate-css and the brand's colours. Dark mode is `dark` on <html>. */
 
-@import './fonts.css';
 @import './tokens.css';
 @import './surfaces.css';
 
@@ -40,14 +39,12 @@
 :root {
 	--radius: 0.625rem;
 	--font-mono:
-		'Llama Mono', ui-monospace, SFMono-Regular, 'SF Mono', Monaco, 'Cascadia Code', 'Roboto Mono',
+		ui-monospace, SFMono-Regular, 'SF Mono', Monaco, 'Cascadia Code', 'Roboto Mono',
 		Consolas, 'Liberation Mono', Menlo, monospace;
 }
 
 @theme inline {
-	/* the sans everywhere, headings included (their size sets the optical size): Llama Sans, then the system stack
-	   while it loads or if it can't */
-	--font-sans: 'Llama Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
 	/* corners: one scale, every step computed from --radius: 6, 8, 10, 14, 16, 24 and 32px. md for controls, fields
 	   and badges, lg for menus and dialogs, xl for cards, 2xl for the sidebar and bubbles, 3xl for the chat form and
 	   4xl for it on a phone */

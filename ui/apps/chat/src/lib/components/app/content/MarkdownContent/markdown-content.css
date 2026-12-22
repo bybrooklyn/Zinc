@@ -92,8 +92,7 @@
 	opacity: 0.7;
 }
 
-/* Inline code. Code is set at the size of the text around it, here and in the blocks below: Llama Mono
-   has Llama Sans's x-height, so the two read as one size without the mono being scaled down. */
+/* Inline code uses the surrounding text size. */
 .markdown-content :global(code:not(pre code)) {
 	background: var(--surface-muted);
 	color: var(--fg-muted);
