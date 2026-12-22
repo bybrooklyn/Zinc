@@ -1,6 +1,6 @@
 # 27. Detailed status
 
-The full status table and command details that used to open the README (moved 2026-12-07). Measurements live in [docs/22](22-roadmap-status.md).
+The full status table and command details that used to open the README (moved 2026-12-07). Measurements live in [docs/22](reports/22-roadmap-status.md).
 
 ## Status
 
@@ -117,6 +117,6 @@ A run is marked INVALID, and `zn` exits 2, when the experts stayed file-mapped (
 
 ## Docs & License
 
-Design notes are in [`docs/`](./): mostly the plan, each opening with a dated status of what is built. [`docs/22`](22-roadmap-status.md) tracks the audit backlog.
+Design notes are in [`docs/`](README.md); the first plans are in [`docs/research/archive`](research/archive/), each opening with a dated status of what was built. [`docs/22`](reports/22-roadmap-status.md) tracks the audit backlog.
 
 Dual-licensed under either of [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE), at your option. Contributions are accepted under the same terms and need a DCO sign-off (`git commit -s`), see [DCO.md](../DCO.md). The vendored PNG/JPEG decoder, Wuffs (`src/third_party/wuffs-v0.4.c`), is Apache-2.0 OR MIT. The model weights zinc runs are Qwen's, under their own license (Apache-2.0).

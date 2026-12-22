@@ -1,7 +1,7 @@
 # Predictor lab (offline)
 
 Scores expert predictors on real `ZINC_TRACE_DUMP` traces before any of them
-touches decode. Format and method: see `docs/41-predictor-lab.md`.
+touches decode. Format and method: see `docs/research/41-predictor-lab.md`.
 
     python3 tools/predict/score.py TRACE.zpt [TRACE.zpt ...] [--json out.json]
     python3 tools/predict/make_synth.py out.zpt   # tiny synthetic trace
