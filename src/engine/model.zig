@@ -545,8 +545,14 @@ pub const Model = struct {
     pub fn decodeBatchStreams(self: *const Model, st: *State, tokens: []const u32, logits: ?[]f32, streams: ?[]f32) !void {
         if (tokens.len == 0) return;
         if (tokens.len == 1 and st.weight_probe == null) {
+            if (logits) |all| if (all.len != self.lm_head.rows) return error.InvalidLogitsLength;
+            if (streams) |out| if (out.len < st.streams.len) return error.InvalidStreamsLength;
             const result = try self.step(st, tokens[0], logits != null);
-            if (logits) |all| @memcpy(all, result.?);
+            if (logits) |all| {
+                const row = result orelse return error.MissingLogits;
+                if (row.len != all.len) return error.InvalidLogitsLength;
+                @memcpy(all, row);
+            }
             if (streams) |out| @memcpy(out[0..st.streams.len], st.streams);
             return;
         }
@@ -705,6 +711,8 @@ test "decodeBatchStreams gives each position's final streams, as step does" {
         _ = try model.step(&b, t, false);
         for (b.streams, rows[i * W ..][0..W]) |want, got| try std.testing.expectApproxEqAbs(want, got, 1e-4);
     }
+    try std.testing.expectError(error.InvalidLogitsLength, model.decodeBatchStreams(&a, tokens[0..1], rows[0..0], null));
+    try std.testing.expectError(error.InvalidStreamsLength, model.decodeBatchStreams(&a, tokens[0..1], null, rows[0 .. W - 1]));
     try model.decodeBatchStreams(&a, tokens[0..1], null, rows[0..W]);
     _ = try model.step(&b, tokens[0], false);
     try std.testing.expectEqualSlices(f32, a.streams, rows[0..W]);
