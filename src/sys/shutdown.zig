@@ -252,10 +252,10 @@ pub fn force() noreturn {
     exit(forced_code);
 }
 
-/// Exit with `code` the same way: terminal back, partial file gone, nothing else.
+/// Exit with `code` and remove the partial file if its path is available.
 pub fn exit(code: u8) noreturn {
     restoreTerm();
-    if (temp_len > 0) _ = c.unlink(@ptrCast(&temp_buf));
+    if (temp_lock.tryLock() and temp_len > 0) _ = c.unlink(@ptrCast(&temp_buf));
     c._exit(code);
 }
 
@@ -265,11 +265,14 @@ pub fn exit(code: u8) noreturn {
 // warm_pool.stopScopes() before reexec and in Pool.deinit.)
 
 // a partial output removed on a forced exit
+var temp_lock: std.atomic.Mutex = .unlocked;
 var temp_buf: [std.Io.Dir.max_path_bytes + 1]u8 = undefined;
 var temp_len: usize = 0;
 
 /// Register (or with null, forget) a partial file that a forced exit should delete.
 pub fn temp(path: ?[]const u8) void {
+    while (!temp_lock.tryLock()) std.atomic.spinLoopHint();
+    defer temp_lock.unlock();
     temp_len = 0;
     const p = path orelse return;
     if (p.len >= temp_buf.len) return;
