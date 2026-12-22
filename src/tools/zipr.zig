@@ -37,7 +37,7 @@ pub const Zip = struct {
             const n = rd16(data, at + 28);
             if (at + 46 + n > data.len) return error.NotZip;
             x.* = .{ .method = rd16(data, at + 10), .csize = rd32(data, at + 20), .size = rd32(data, at + 24), .offset = rd32(data, at + 42), .name = data[at + 46 ..][0..n] };
-            at += 46 + n + rd16(data, at + 30) + rd16(data, at + 32);
+            at += @as(usize, 46) + n + rd16(data, at + 30) + rd16(data, at + 32);
         }
         return .{ .data = data, .entries = list };
     }
@@ -87,4 +87,23 @@ test "inflate keeps no window in the caller's arena" {
     defer arena.deinit();
     for (0..200) |_| try std.testing.expectEqualStrings("a", try inflate(arena.allocator(), "\x78\x9c\x4b\x04\x00\x00\x62\x00\x62", .zlib, 10));
     try std.testing.expect(arena.queryCapacity() < 1 << 20); // was 200 x 64 KiB
+}
+
+test "a central directory entry whose name and extra lengths sum past 65535 is read, not an overflow (#154)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: std.ArrayList(u8) = .empty;
+    try d.appendSlice(a, "PK\x01\x02");
+    try d.appendNTimes(a, 0, 42);
+    std.mem.writeInt(u16, d.items[28..][0..2], 40000, .little); // name
+    std.mem.writeInt(u16, d.items[30..][0..2], 40000, .little); // extra
+    std.mem.writeInt(u16, d.items[32..][0..2], 40000, .little); // comment
+    try d.appendNTimes(a, 'n', 40000);
+    const cd_len = d.items.len;
+    try d.appendSlice(a, "PK\x05\x06");
+    try d.appendNTimes(a, 0, 18);
+    std.mem.writeInt(u16, d.items[cd_len + 10 ..][0..2], 1, .little);
+    const z = try Zip.open(a, d.items);
+    try std.testing.expectEqual(@as(usize, 40000), z.entries[0].name.len);
 }
