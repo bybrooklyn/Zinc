@@ -32,9 +32,16 @@ A second machine (Ryzen 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB) has no runs rec
 | After an 8,029-token prompt, GPU attention | 48.6-51.5 | measured | 615ca4d6, `docs/22` |
 | After an 8,029-token prompt, CPU attention | 37.0-37.7 | measured | 615ca4d6, `docs/22` |
 | Web UI, real use | 25-48 (46 avg) | measured | README |
-| Short-context decode, chat / code / prose, median of 3, night of 2026-12-08/09 | 84-88 / 82-85 / 91-97 | measured, no run record kept | `docs/07` line 5 (the README's 84-88) |
+| Short-context decode, chat / code / prose, median of 3, night of 2026-12-08/09 | 84-88 / 82-85 / 91-97 | measured, no run record kept | `docs/07` line 5 (the README quoted this until 2026-12-21) |
 | Agentic coding runs, median, same night | 62-64 | measured, no run record kept | `docs/07` line 5 |
-| Decode after 32K / 128K / 1M prompt | TBD (measuring) | | |
+| v1.1.1, 15-token prompt, 128 tokens, median of 3, two rounds, 2026-12-16 (Discord closed, 5.8 GB VRAM free) | 83.6 / 83.3 | measured, run record not in the repo | `zn bench model` (the README's 84) |
+| v1.1.1, after an 8,192-token prompt, same runs | 81.3 / 79.0 | measured, run record not in the repo | same (the README's 80) |
+| v1.0.0, same night and settings, short / after 8K | 80.3, 78.6 / 71.9, 71.4 | measured, run record not in the repo | same |
+| b63af430 with Discord and a browser open (~4.4 GB VRAM free), 2026-12-13, short, two runs | 55.2 / 66.1 | measured, run record not in the repo | `zn bench model` (the README's 55 to 66) |
+| MTP depth 4 on ordinary text, 2026-12-16 | 73.3 (plain 82.0; 1.23 tokens a round, 56% accepted) | measured, run record not in the repo | same; code text not timed |
+| After a 42K / 80K / 162K / 325K prompt, one run each, 580739aa, 2026-12-09 | 48.0 / 43.2 / 34.9 / 27.4 | measured, run record not in the repo | `zn gen`; the hidden fact was found each time |
+| Decode after a 650K prompt | did not run: out of RAM on this 30 GB machine | | 2026-12-09 |
+| Decode after a 1M prompt | TBD | | |
 | Decode with NVFP4 KV (`ZINC_KV=nvfp4`) | TBD (measuring) | | |
 | Decode with adaptive speculation (MTP head, `--spec`) | TBD (measuring). Last real run: slower than plain (`docs/22`); the depth and round changes since are untested on the real model | | |
 | Decode, 7800X3D + 4070 Ti Super | TBD (measuring) | | |
@@ -46,10 +53,12 @@ Reproduce: `just perf` (runs `zn bench model`: decode after a short and an 8K pr
 | Row | Value | State | Source |
 |---|---|---|---|
 | 8,029 tokens, before rounds 2-3 | 242-254 | measured | 615ca4d6, `docs/22` |
-| 8K, night of 2026-12-08/09 (RTX 3070 Ti + Ryzen 9700X) | ~2,600 | measured, no run record kept | `docs/07` line 5 (the README's ~2,600). The commit is not named |
+| 8K, night of 2026-12-08/09 (RTX 3070 Ti + Ryzen 9700X) | ~2,600 | measured, no run record kept | `docs/07` line 5 (the README quoted this until 2026-12-21). The commit is not named |
+| 8,192 tokens, v1.1.1, median of 3, two rounds, 2026-12-16 | 3,444 / 3,513 | measured, run record not in the repo | `zn bench model` (the README's ~3,500). v1.0.0 the same night: 2,429 / 2,386 |
+| 42K / 80K / 162K / 325K tokens, one run each, 580739aa, 2026-12-09 | 2,009 / 1,915 / 1,465 / 747 | measured, run record not in the repo | `zn gen` |
 | 8K after round 2 (tensor-core int8 GEMM, chunk-parallel GDN, tiled indexer, streamed experts) | TBD (measuring) | | `docs/22` M1, `docs/33` |
 | 8K after round 3 (m16n8k32 GEMM, GPU selection, tensor-core attend, GPU routing) | TBD (measuring) | | `docs/33` |
-| 32K, 128K | TBD (measuring) | | |
+| 32K, 128K on v1.1.1 | TBD (measuring) | | |
 | Round 3 projection, 8K, 3070 Ti, 2048 chunks | ~3,100 | modelled, from parts; do not quote | cd1859fa, `docs/33` |
 | Round 3 projection, 8K, 4070 Ti Super, 4096 chunks | ~4,500-5,500 | modelled | cd1859fa, `docs/33` |
 | One layer at 2048 tokens (GDN GEMMs 3.4-3.8 ms, routing 0.12-0.19 ms, ...) | see `docs/33` | bench (random weights, 3070 Ti) | `docs/33` |
@@ -73,6 +82,8 @@ Reproduce: `just perf --long 8192`, `just perf --long 32768` (history record). S
 | NVFP4 KV vs BF16 KV, real model | TBD (measuring). Tiny model only so far (mean KL ~1e-3) | | | | |
 | Per-layer mixed precision (`zn compile`) | TBD (measuring). Not yet run on the real model | | | | |
 | Trellis / LUT formats (`docs/30`) | TBD (measuring). Synthetic only | | | | |
+
+`zn gate` on v1.1.1, 511 positions a set against the BF16 model, 2026-12-16 (run record not in the repo): code 0.0329, math 0.0186, prose 0.1229, all three 0.0581. The gate fails on prose. These are the README's quality numbers. No first-token time exists for v1.1.1; `zn bench --share` on 7820958b (2026-12-10) gave 1.296 s for a 512-token prompt.
 
 Quality gate (`zn gate`, 512 tokens a set, bitplane experts, first real run, exit 3, `docs/22`, 75e3445d): code KL 0.063, math 0.041, prose 0.222, tools 1.10 (the tools KL is not a usable number: its reference had perplexity 1885, which `docs/04` calls a stale file and `docs/22` ties to chat-format tokens, unconfirmed. The same run also started later sets from the previous set's device state, fixed in 75e3445d; prose read 0.95 before the fix and 0.222 after, `docs/22`). Not rerun on the GPTQ + rotation experts: TBD (measuring).
 

@@ -11,28 +11,33 @@ Qwen4-35B-A3B, a 35-billion-parameter model, running on a gaming PC with an 8 GB
 
 ## This should not work
 
-The model download is about 104 GB. The graphics card holds 8 GB. The machine Zinc is built on has 30 GB of RAM, a Ryzen 9700X and an RTX 3070 Ti from 2021, with a desktop and a browser open the whole time.
+The original model is about 114 GB. Zinc's version of it is a 42 GB download. The graphics card holds 8 GB. The machine Zinc is built on is a desktop with 30 GB of RAM, a Ryzen 9700X and an RTX 3070 Ti from 2021.
 
-It runs at 84-88 tokens a second (on an RTX 3070 Ti 8 GB + Ryzen 9700X, short context; [docs/07](docs/07-runtime-throughput.md)).
+It writes about 84 tokens a second there. With Discord and a browser holding 3 GB of the card's memory, it was 55 to 66 ([docs/benchmarks](docs/benchmarks.md)).
 
-Only about 3B of the 35B parameters work on any one token. The model has 256 experts per layer and each token asks a few of them, so Zinc keeps what every token needs on the GPU and runs the experts on the CPU with AVX-512. That is about 13 GB of experts, squeezed to roughly 3.5 bits a weight. Another table of about 22 GB never leaves the SSD. Every token reads 16 small rows of it from disk while the rest of the model works.
+Only about 3B of the 35B parameters work on any one token. The model has 256 experts per layer and each token asks a few of them, so Zinc keeps what every token needs on the GPU and runs the experts on the CPU with AVX-512. That is about 14 GB of experts, squeezed to roughly 3.5 bits a weight. Another table of about 22 GB never leaves the SSD. Every token reads 16 small rows of it from disk while the rest of the model works.
 
-The context window is 1M tokens by default.
+The context window goes up to 1M tokens, as far as your RAM allows. The longest prompt run so far is 325K tokens, and Zinc found the fact hidden in the middle of it. A 650K prompt ran out of RAM on this machine.
+
+**The default model has its refusals removed.** It is [OBLITERATUS's version](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) of Qwen4-35B-A3B, and it refuses far less than Qwen's original.
 
 Zinc was started from an empty folder on 5 December 2026.
 
 ## Speed and quality
 
-Today is measured on that machine, desktop running. Each target gets a measured number when its work lands.
+Today is Zinc 1.1.1 on that machine on 16 December 2026, with Discord closed: the median of 3 runs. Each target gets a measured number when its work lands.
 
 | | today | target |
 |---|---|---|
-| Decode | 84-88 tok/s | 100-140 tok/s |
-| Decode, code, with MTP | not yet timed at short context | 160-220 tok/s |
-| Prefill, 8K tokens | ~2,600 tok/s | 5,000-8,000 tok/s |
-| First token, short prompt | 0.2 s | 0.1 s |
-| Expert quality, KL vs BF16 | 0.0675 (docs/22) | 0.040 |
+| Decode, short prompt | 84 tok/s | 100-140 tok/s |
+| Decode after an 8K prompt | 80 tok/s | |
+| Decode, code, with MTP | code not timed; ordinary text 73 tok/s, slower than without it | 160-220 tok/s |
+| Prefill, 8K tokens | ~3,500 tok/s | 5,000-8,000 tok/s |
+| First token | 1.3 s for a 512-token prompt (older build, 10 December) | 0.1 s, short prompt |
+| Quality, KL vs BF16 (lower is better) | code 0.033, math 0.019, prose 0.123 | 0.040 |
 | 16 GB RAM PC | runs, `--lite` | faster |
+
+Prose misses the quality target. That comes from squeezing the experts.
 
 <details>
 <summary>How, and this hardware's limits</summary>
@@ -40,10 +45,10 @@ Today is measured on that machine, desktop running. Each target gets a measured 
 A token is the GPU reading the trunk, the CPU reading 8 experts a layer from RAM, and the handoffs between them. Every part has someone working on it, and the gains multiply.
 
 - **Decode.** A 4-bit trunk halves the GPU's read and frees VRAM. The freed VRAM holds more experts (replays of real routing hit 69% with a 3.1 GB cache), so most expert reads move from RAM to the GPU. Tighter experts and one GPU graph a token do the rest. The limit is reading even a 4-bit trunk once a token.
-- **MTP.** Drafts get 3.33 tokens accepted a round on code at depth 4 and 1.69-2.58 on chat replies, and one trunk read checks all of them. A draft now costs 0.65 ms (9.12 ms before its own device step).
-- **Prefill.** 512-token chunks, attention on the GPU, int8 tensor cores. The limit is the tensor cores. Prefill is also the wait for the first token: a 32K prompt at 2,600 tok/s is about 12 s (docs/07 estimates ~8 s at 32K once the newer kernels are timed).
+- **MTP.** Drafts get 3.33 tokens accepted a round on code at depth 4 and 1.69-2.58 on chat replies, and one trunk read checks all of them. A draft costs 0.65 ms. Checking a round of drafts still costs about twice a plain token, and with 56% of drafts accepted it was slower than plain decoding.
+- **Prefill.** 512-token chunks, attention on the GPU, int8 tensor cores. The limit is the tensor cores. Prefill is also the wait for the first token: an 8K prompt at 3,500 tok/s is about 2.3 s.
 - **Quality.** GPTQ with rotation at ~3.5 bits a weight; a calibration corpus balanced across prose, code and math is next. Details and history: [docs/22](docs/22-roadmap-status.md).
-- **`--lite`** keeps the busiest experts in 8 GB of RAM and reads the rest from the SSD.
+- **`--lite`** runs in 8 GB of RAM: the busiest experts stay there and the rest are read from the SSD. Zinc turns it on by itself on a PC with under 20 GB.
 
 </details>
 
@@ -61,11 +66,10 @@ curl -fsSL https://raw.githubusercontent.com/bybrooklyn/Zinc/main/install.sh | b
 irm https://raw.githubusercontent.com/bybrooklyn/Zinc/main/install.ps1 | iex
 ```
 
-On Windows **CUDA is not validated yet** — the Windows build is new; expect to
-report GPU issues rather than a confirmed-working setup.
+**CUDA on Windows is not validated yet.** The Windows build is new, so expect to
+report GPU issues. The code sandbox is off there ([docs/34](docs/34-windows.md)).
 
-**From source** (any supported platform; Intel Macs build from source — there is
-no Intel macOS binary):
+**From source** (any supported platform; there is no binary for Intel Macs):
 
 ```sh
 git clone https://github.com/bybrooklyn/Zinc.git && cd Zinc
@@ -81,17 +85,19 @@ and `zn setup`. Set `ZINC_SKIP_SETUP=1` to install only the binary
 
 What gets downloaded, and where:
 
-- the `zn` binary itself, ~90 MB, from the GitHub release (or built locally
-  from source; a release download falls back to a source build when no binary
-  fits this machine);
-- on the first `zn setup`: the signed model package via `zn pull`, ~29–39 GiB (about 31–42 GB; the variant depends on your RAM/disk, and lite is opt-in; `zn pull --help`), into `~/.zinc/models`
-  (`%LOCALAPPDATA%\zinc\models` on Windows) — or, on the raw-checkpoint path,
-  the ~104 GiB checkpoint plus the locally built experts file.
+- the `zn` binary, about 60 MB, from the GitHub release. It is built from source
+  when no binary fits the machine.
+- on the first `zn setup`, the signed model package (`zn pull`) into `~/.zinc/models`
+  (`%LOCALAPPDATA%\zinc\models` on Windows). The default is 42 GB. A smaller one
+  is 31 GB (`zn pull --variant lite`). It has no image support, and its quality has not
+  been measured.
+
+You can also start from the original checkpoint, which is about 114 GB plus the experts
+file built from it on your machine.
 
 ## Run it
 
-That installs `zn`, checks your machine (`zn doctor`) and runs `zn setup` (see
-above for what it downloads). Then:
+After the installer is done:
 
 ```sh
 zn serve      # chat UI + OpenAI/Anthropic/Responses APIs at http://127.0.0.1:8080
@@ -101,11 +107,11 @@ zn status     # or zn stop
 
 `zn` alone lists the main commands. From a checkout: `just build && just serve`. `just` lists every task.
 
-**Needs:** Linux or Windows (see the Windows CUDA note above) with an x86-64 CPU with AVX2
+**Needs:** Linux (kernel 5.6 or newer for the file tools) or Windows (see the note above) with an x86-64 CPU with AVX2
 (AVX-512 with VNNI/GFNI, Zen 4+ / Ice Lake+, runs the experts faster), and a GPU: NVIDIA
 (CUDA, compute 6.1+, GTX 10-series or newer, 8 GB+), AMD or Intel (Vulkan), or AMD (HIP,
-`ZINC_HIP=1`, [docs/37](docs/37-hip.md)); ~30 GB RAM and ~150 GB disk. No root needed: `zn doctor` says how the experts are kept in RAM on your machine
-and lists the optional root-only changes.
+`ZINC_HIP=1`, [docs/37](docs/37-hip.md)); ~30 GB RAM (16 GB with `--lite`); and about 45 GB of disk, or 150 GB for the original checkpoint.
+No root needed: `zn doctor` says how the experts are kept in RAM on your machine and lists the optional root-only changes.
 
 **macOS (Apple Silicon) is a preview:** the experts run on the CPU (NEON/i8mm kernels), the Metal
 GPU backend is experimental and off by default (`zn metal-check` tests it), and a 16 GB Mac needs
@@ -115,9 +121,9 @@ a smaller experts file built on a Linux box ([docs/32](docs/32-apple-silicon.md)
 
 - **Chat UI** (a fork of llama.cpp's, compiled into the binary) and **APIs**: OpenAI `/v1/chat/completions`, Anthropic `/v1/messages`, `/v1/responses`. Works with Claude Code, Codex, pi, Hermes and opencode (`zn claude`, `zn codex`, `zn pi`, `zn hermes`, `zn opencode`).
 - **Images** (PNG/JPEG), **tool calls** (web search, page reading, files, a sandbox), **JSON / schema-constrained output**, thinking levels.
-- **Long context**: 1M tokens, a cap and not a reservation. The KV cache is paged and grows as it is used. Several conversations at once, each with its own prompt cache.
+- **Long context**: up to 1M tokens. The KV cache is paged and grows as it is used, so nothing is reserved up front. Several conversations at once, each with its own prompt cache.
 - **Quantizer** built in: GPTQ + Hadamard rotation, per-layer mixed precision (`zn quant`, `zn alloc`), quality checks (`zn kld`, `zn gate`).
-- **Speculative decoding**: indexed prompt lookup by default, the MTP head (`--mtp`), DFlash2 (`zn gen --dflash`) and a drafter (`--drafter`); `zn mtp-tune` adapts the head to your model.
+- **Speculative decoding**: indexed prompt lookup by default, the MTP head (`--mtp`), and in `zn gen` also DFlash2 (`--dflash`) and a drafter (`--drafter`); `zn mtp-tune` adapts the head to your model.
 
 ## Telemetry
 
@@ -140,7 +146,7 @@ Zinc is made by two people on their own gaming PCs. Sponsoring pays for test har
 
 ## Benchmarks
 
-- `zn bench model` (`just perf`) measures speed and quality on your machine (history, KL, load/RAM/VRAM validity) — for bisecting changes, not for posting numbers.
+- `zn bench model` (`just perf`) measures speed and quality on your machine (history, KL, load/RAM/VRAM validity). It is for comparing builds. The speeds above come from it, and the quality numbers from `zn gate`.
 - To share numbers other people can compare, run:
 
 ```sh
@@ -154,4 +160,4 @@ It runs a short, fixed, deterministic suite on the installed model (built-in fro
 - [docs/27](docs/27-status.md): status of every part, commands and flags.
 - [docs/](docs/): design notes.
 
-Dual-licensed [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Contributions are welcome, AI-assisted ones too, under the DCO: see [CONTRIBUTING.md](CONTRIBUTING.md). Bundled: Wuffs (Apache-2.0 OR MIT), the llama.cpp chat UI (MIT). The model weights are Qwen's (Apache-2.0).
+Dual-licensed [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Contributions are welcome, AI-assisted ones too, under the DCO: see [CONTRIBUTING.md](CONTRIBUTING.md). Bundled: Wuffs (Apache-2.0 OR MIT), the llama.cpp chat UI (MIT). The model weights are Qwen's, modified by OBLITERATUS (Apache-2.0).
