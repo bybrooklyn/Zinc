@@ -338,6 +338,53 @@ test "an injected copy rate drives the cost model" {
     try testing.expectEqual(@as(f64, 6.5), x.cost.copy_gbs);
 }
 
+test "a copy rate measured low is measured again at the next prompts, the best kept" {
+    const gpa = testing.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var prng = std.Random.DefaultPrng.init(13);
+    const r = try rig(arena.allocator(), prng.random());
+    const P = struct {
+        var n: usize = 0;
+        var seq: []const f64 = &.{};
+        fn probe() ?f64 {
+            n += 1;
+            return seq[@min(n, seq.len) - 1];
+        }
+    };
+    const was = xpf.measured_copy_gbs;
+    const tries = xpf.copy_tries;
+    defer {
+        xpf.measured_copy_gbs = was;
+        xpf.copy_tries = tries;
+        xpf.copy_probe = null;
+    }
+    xpf.copy_probe = P.probe;
+    // busy at the first probe and the third; a slow slot; a rate that was right at once
+    const Case = struct { seq: []const f64, rates: []const f64, probes: usize };
+    for ([_]Case{
+        .{ .seq = &.{ 6.8, 9, 7, 26.8, 3 }, .rates = &.{ 6.8, 9, 9, 26.8, 26.8, 26.8 }, .probes = 4 },
+        .{ .seq = &.{6.5}, .rates = &.{ 6.5, 6.5, 6.5, 6.5, 6.5, 6.5, 6.5 }, .probes = 5 },
+        .{ .seq = &.{ 26, 3 }, .rates = &.{ 26, 26, 26 }, .probes = 1 },
+    }) |c| {
+        P.n = 0;
+        P.seq = c.seq;
+        xpf.measured_copy_gbs = null;
+        const x = (try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .mb = 64 })).?;
+        defer x.deinit();
+        for (c.rates, 0..) |want, i| {
+            if (i > 0) x.recheckCopy();
+            try testing.expectEqual(want, x.cost.copy_gbs);
+        }
+        try testing.expectEqual(c.probes, P.n);
+        x.cost.copy_gbs = 5; // set by hand (ZINC_XPF_COST): left alone
+        x.recheckCopy();
+        try testing.expectEqual(@as(f64, 5), x.cost.copy_gbs);
+    }
+}
+
 test "streamed experts match the CPU's, plain and rotated, pinned and staged, with a CPU share" {
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;

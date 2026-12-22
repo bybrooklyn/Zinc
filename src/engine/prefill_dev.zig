@@ -368,6 +368,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             xc_.setQuota(nres_c, q) catch {};
         }
     };
+    if (tokens.len >= 1024) if (d.xpf) |x| x.recheckCopy(); // before the plan reads its rates
     const plan = chunkPlan(m, st, d, tokens.len, @max(1, per_in), gpu.lendable(m.lm_head));
     var per = plan.per;
     // the lm_head's VRAM to the expert ring for the prompt (its bytes wait on the host; back

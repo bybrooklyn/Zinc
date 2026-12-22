@@ -32,6 +32,12 @@ const rot_max = 2048; // matvec.cu ROT_MAX
 /// pinned copies, cached for the process; null: not measured yet or measurement
 /// refused, the modelled default stands). Tests read it to see the measurement ran.
 pub var measured_copy_gbs: ?f64 = null;
+/// Probes taken of a rate under `copy_low`: one taken while the link or the machine was busy
+/// says 6.8 GB/s of a 26.8 GB/s slot (12-22: 160 of 256 experts a layer to the CPU, every
+/// long prompt until a restart), so recheckCopy asks again, up to copy_tries_max times.
+pub var copy_tries: usize = 0;
+const copy_low = 0.75 * 26.0;
+const copy_tries_max = 5;
 var copy_lock: std.atomic.Mutex = .unlocked;
 
 fn measuredCopyGbs() ?f64 {
@@ -39,6 +45,18 @@ fn measuredCopyGbs() ?f64 {
     defer copy_lock.unlock();
     if (measured_copy_gbs) |r| return r;
     measured_copy_gbs = saneRate();
+    copy_tries = 1;
+    return measured_copy_gbs;
+}
+
+/// Another probe if the rate kept is low and probes are left; the best one stands.
+fn betterCopyGbs() ?f64 {
+    while (!copy_lock.tryLock()) std.atomic.spinLoopHint();
+    defer copy_lock.unlock();
+    const had = measured_copy_gbs orelse return null;
+    if (had >= copy_low or copy_tries >= copy_tries_max) return had;
+    copy_tries += 1;
+    measured_copy_gbs = @max(had, saneRate() orelse had);
     return measured_copy_gbs;
 }
 
@@ -54,7 +72,8 @@ fn saneRate() ?f64 {
 
 /// One timed pinned copy each way up (a scratch piece: the ring's own slots are not
 /// granted yet at init): warm-up first, best of three timed copies at ~26 GB/s the
-/// model's piece would take, GB/s of the fastest. A few ms, once per process.
+/// model's piece would take, GB/s of the fastest. A few ms, once per process (a low rate:
+/// a few times more, recheckCopy).
 fn measureCopy() !f64 {
     const bytes: usize = 32 << 20;
     var ring = try B.allocHostRing(bytes);
@@ -905,6 +924,15 @@ pub const XPf = struct {
         if (x.early == null and sk.ms >= ahead.ms) return;
         x.ranked[ix] = sk.hot;
         x.je[ix] = @intCast(j);
+    }
+
+    /// At a long prompt's start: a copy rate that was measured low is measured again (not
+    /// one set by ZINC_XPF_COST).
+    pub fn recheckCopy(x: *XPf) void {
+        const had = measured_copy_gbs orelse return;
+        if (x.cost.copy_gbs != had) return;
+        x.cost.copy_gbs = betterCopyGbs() orelse return;
+        if (x.cost.copy_gbs > had and !@import("builtin").is_test) std.debug.print("prefill: the copy to VRAM measures {d:.1} GB/s now, {d:.1} before\n", .{ x.cost.copy_gbs, had });
     }
 
     /// The cost model's rates, the CPU's scaled by its measured time.
