@@ -60,7 +60,7 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_MLP_FORK` | On by default (`0` turns it off): in plain single-token decode on resident layers, run the MoE block's independent chains (shared expert, experts' input) on two side streams while the base stream routes, joined before the routed experts read their outputs. Same kernels, inputs and outputs: bit-identical. CUDA only. RTX 4070 Ti SUPER, 4-bit trunk (`ZINC_TRUNK_Q4=1`): decode 175.9 -> 183.0 tok/s (+4.0%). |
 | `ZINC_BF16_DOWN` | With a qmat experts file, keep `down` BF16. |
 | `ZINC_MTP_HOST` | Keep the MTP head off the GPU-resident path. |
-| `ZINC_MTP_WINDOW` | The newest prompt entries the MTP head reads before its first draft (default 1024; `0`: all of them, ~0.35 ms each on the CPU). |
+| `ZINC_MTP_WINDOW` | The newest prompt entries the MTP head reads before its first draft (default 256; `0`: all of them, ~0.35 ms each on the CPU). |
 | `ZINC_DRAFT_VOCAB` | MTP draft vocabulary size (default 32768; `0`: the whole vocabulary). |
 | `ZINC_MTP_XHOST` | Keep the MTP head's routed experts on the CPU (not in VRAM, whatever the plan reserved); otherwise the plan reserves them beside the mirror's first 16K tokens when they fit past the expert cache's floor, and the plan and head lines say when they are on the host instead. |
 | `ZINC_DFLASH_MIX` | With `gen --dflash DIR`: lookup, the DFlash2 drafter and (with `--mtp`) the MTP head as sources; each round takes the one, or the two-branch tree of two, with the most expected tokens a ms (`spec_mix.zig`). |
