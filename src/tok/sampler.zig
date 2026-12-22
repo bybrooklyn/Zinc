@@ -227,8 +227,52 @@ fn sampleInnerAlloc(alloc: std.mem.Allocator, logits: []const f32, params: Sampl
             if (r <= 0.0) return c.id;
         }
     }
+    if (wholeVocab(logits, params)) {
+        const x = u orelse rnd.float(f32);
+        u = x;
+        if (try drawWhole(alloc, logits, params, x, &cands)) |id| return id;
+    }
     cands.clearRetainingCapacity();
     return drawSorted(alloc, logits, params, rnd, u, &cands);
+}
+
+fn wholeVocab(logits: []const f32, params: SampleParams) bool {
+    return params.top_p >= 1.0 and (params.top_k == 0 or params.top_k >= logits.len);
+}
+
+/// drawSorted's token on a flat row without sorting the vocabulary, or null. weights() sums in
+/// sorted order, this in index order: both are within n * 2^-24 of the true mass, and the walk
+/// is monotone in the mass, so a token both ends of that range give is the full sort's.
+fn drawWhole(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, x: f32, cands: *std.ArrayList(Candidate)) !?u32 {
+    const inv_t = 1.0 / params.temperature;
+    const max_v = scan.max(logits);
+    if (!std.math.isFinite(max_v) or !std.math.isFinite(inv_t)) return null;
+    const min_logit = if (params.min_p > 0.0) max_v + @log(params.min_p) / inv_t else -std.math.inf(f32);
+    var sum: f32 = 0.0;
+    for (logits) |v| {
+        if (v != -std.math.inf(f32) and v >= min_logit) sum += @exp((v - max_v) * inv_t);
+    }
+    const slack = @as(f32, @floatFromInt(logits.len)) * 0x1p-22;
+    var lo = x * (sum * (1 - slack));
+    var hi = x * (sum * (1 + slack));
+    for ([_]f32{ 3, 6, 0 }) |w| {
+        cands.clearRetainingCapacity();
+        if (w == 0) {
+            try selectTop(alloc, logits, 1024, min_logit, cands);
+        } else if (!try band(alloc, logits, @max(min_logit, max_v - w / inv_t), 1024, cands)) continue;
+        const lo0 = lo;
+        const hi0 = hi;
+        for (cands.items) |c| {
+            const q = @exp((c.p - max_v) * inv_t);
+            lo -= q;
+            hi -= q;
+            if (hi <= 0.0) return c.id;
+            if (lo <= 0.0) return null; // the ends disagree
+        }
+        lo = lo0;
+        hi = hi0;
+    }
+    return null;
 }
 
 /// The reference path: every candidate weighed and sorted, then one draw (`u` if already taken).
@@ -468,6 +512,10 @@ fn verifyAt(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams,
 
     var cands: std.ArrayList(Candidate) = .empty;
     defer cands.deinit(alloc);
+    if (wholeVocab(logits, params)) {
+        if (try verifyWhole(alloc, logits, params, proposal.?, u, &cands)) |id| return id;
+        cands.clearRetainingCapacity();
+    }
     _ = try weights(alloc, logits, params, &cands);
     var proposed_mass: f64 = 0;
     var residual_mass: f64 = 0;
@@ -489,6 +537,96 @@ fn verifyAt(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams,
         if (r < 0) return c.id;
     }
     return fallback;
+}
+
+/// verifyAt when every token is kept: the proposal's test needs only the masses, and a rejection
+/// walks the best tokens in weights()'s order. Null (the full sort) when the draw is past them.
+fn verifyWhole(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, proposal: u32, u: f64, cands: *std.ArrayList(Candidate)) !?u32 {
+    const inv_t = 1.0 / params.temperature;
+    const max_v = scan.max(logits);
+    if (!std.math.isFinite(max_v) or !std.math.isFinite(inv_t)) return null;
+    const min_logit = if (params.min_p > 0.0) max_v + @log(params.min_p) / inv_t else -std.math.inf(f32);
+    var proposed: f64 = 0;
+    var rest: f64 = 0;
+    for (logits, 0..) |v, id| {
+        if (v == -std.math.inf(f32) or !(v >= min_logit)) continue;
+        const q = @exp((v - max_v) * inv_t);
+        if (id == proposal) proposed = q else rest += q;
+    }
+    const at = u * (proposed + rest);
+    if (at < proposed or (proposed > 0 and rest == 0)) return proposal;
+    for ([_]f32{ 3, 6, 0 }) |w| {
+        cands.clearRetainingCapacity();
+        if (w == 0) {
+            try selectTop(alloc, logits, 1024, min_logit, cands);
+        } else if (!try band(alloc, logits, @max(min_logit, max_v - w / inv_t), 1024, cands)) continue;
+        var r = at - proposed;
+        for (cands.items) |c| {
+            if (c.id == proposal) continue;
+            r -= @exp((c.p - max_v) * inv_t);
+            if (r < 0) return c.id;
+        }
+    }
+    return null;
+}
+
+test "temperature alone: draws and verification without the full sort give its tokens" {
+    const a = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(11);
+    const rnd = prng.random();
+    const logits = try a.alloc(f32, 20_000);
+    defer a.free(logits);
+    var cands: std.ArrayList(Candidate) = .empty;
+    defer cands.deinit(a);
+    var fast: [2]usize = @splat(0);
+    for ([_]f32{ 0.5, 1.5, 3 }) |spread| for ([_]f32{ 0, 0.001 }) |min_p| {
+        for (logits) |*v| v.* = spread * rnd.floatNorm(f32);
+        logits[7] = 5 * spread;
+        logits[9] = -std.math.inf(f32);
+        const params: SampleParams = .{ .temperature = 0.8, .top_p = 1, .top_k = 0, .min_p = min_p };
+        var full: std.ArrayList(Candidate) = .empty;
+        defer full.deinit(a);
+        const mass = try weights(a, logits, params, &full);
+        // every kept token in the same order: weights' f32 sums cut the far tail
+        var all: std.ArrayList(Candidate) = .empty;
+        defer all.deinit(a);
+        try selectTop(a, logits, @intCast(logits.len), if (min_p > 0) scan.max(logits) + @log(min_p) * 0.8 else -std.math.inf(f32), &all);
+        for (all.items) |*c| c.p = @exp((c.p - scan.max(logits)) * (1.0 / params.temperature));
+        for (0..200) |i| {
+            const x = rnd.float(f32);
+            cands.clearRetainingCapacity();
+            if (try drawWhole(a, logits, params, x, &cands)) |id| {
+                fast[0] += 1;
+                var r = x * mass;
+                const want = for (full.items) |c| {
+                    r -= c.p;
+                    if (r <= 0) break c.id;
+                } else full.items[0].id;
+                try std.testing.expectEqual(want, id);
+            }
+            const prop: u32 = if (i % 3 == 0) 9 else if (i % 3 == 1) 7 else rnd.uintLessThan(u32, 20_000);
+            const u = rnd.float(f64);
+            cands.clearRetainingCapacity();
+            if (try verifyWhole(a, logits, params, prop, u, &cands)) |id| {
+                fast[1] += 1;
+                var pm: f64 = 0;
+                var rm: f64 = 0;
+                for (all.items) |c| if (c.id == prop) {
+                    pm = c.p;
+                } else {
+                    rm += c.p;
+                };
+                var r = u * (pm + rm) - pm;
+                const want = if (r < 0) prop else for (all.items) |c| {
+                    if (c.id == prop) continue;
+                    r -= c.p;
+                    if (r < 0) break c.id;
+                } else return error.TestUnexpectedResult;
+                try std.testing.expectEqual(want, id);
+            }
+        }
+    };
+    try std.testing.expect(fast[0] > 100 and fast[1] > 300);
 }
 
 test "point-mass verification distribution is exact under a uniform sweep" {
