@@ -235,7 +235,7 @@ pub const Cache = struct {
         if (c.known(tokens, kind)) return;
         // weighed before the fork: a refused one costs no copy of the recurrent state
         const bytes = bytesFor(st);
-        try c.weigh(bytes, kind);
+        try c.weigh(bytes, c.addedBy(st), kind);
         var snap = try Snapshot.init(c.gpa, st);
         snap.save(st) catch |e| {
             snap.deinit();
@@ -250,7 +250,7 @@ pub const Cache = struct {
         var snap = made;
         std.debug.assert(snap.pos == tokens.len);
         if (c.known(tokens, kind)) return snap.deinit();
-        c.weigh(bytesOf(&snap), kind) catch |e| {
+        c.weigh(bytesOf(&snap), c.addedBySnap(&snap), kind) catch |e| {
             snap.deinit();
             return e;
         };
@@ -269,10 +269,42 @@ pub const Cache = struct {
         return true;
     }
 
-    fn weigh(c: *Cache, bytes: usize, kind: Kind) !void {
-        if (bytes <= c.budget and (kind != .periodic or bytes * 4 <= c.budget)) return;
+    /// Refuses what the budget has no place for: `bytes` in all, `added` past the pages other
+    /// entries hold. A cadence point may add a quarter of the budget at most.
+    fn weigh(c: *Cache, bytes: usize, added: usize, kind: Kind) !void {
+        if (bytes <= c.budget and (kind != .periodic or added * 4 <= c.budget)) return;
         c.rejected += 1;
         return error.TooLarge;
+    }
+
+    /// What an entry of `st` would add to `held`: its copies, and the KV pages no entry has.
+    fn addedBy(c: *const Cache, st: *State) usize {
+        var n: usize = 0;
+        for (st.layers) |*ls| {
+            if (ls.gdn) |g| n += std.mem.sliceAsBytes(g.s).len + std.mem.sliceAsBytes(g.hist).len;
+            if (ls.attn) |*as| {
+                n += std.mem.sliceAsBytes(as.tail).len;
+                for (as.tables()) |r| n += c.newPages(r);
+            }
+            if (ls.ple) |p| n += std.mem.sliceAsBytes(p.hist).len + std.mem.sliceAsBytes(p.ring).len;
+        }
+        return n;
+    }
+
+    fn addedBySnap(c: *const Cache, s: *const Snapshot) usize {
+        var n = s.copy_bytes;
+        for (s.layers) |*l| if (l.kv) |*kv| for (kv) |*r| {
+            n += c.newPages(r);
+        };
+        return n;
+    }
+
+    fn newPages(c: *const Cache, r: anytype) usize {
+        var n: usize = 0;
+        for (r.pages.items) |p| if (!c.pages.contains(@intFromPtr(p))) {
+            n += r.pageBytes();
+        };
+        return n;
     }
 
     /// Takes snap, on an error too.
@@ -293,7 +325,34 @@ pub const Cache = struct {
         c.puts += 1;
         c.account(e, 1);
         if (kind == .pinned) _ = c.pin(tokens);
+        if (kind == .periodic and e.bytes * 4 > c.budget) return c.fitLarge(e);
         while (c.held > c.budget and c.evict(e, true)) {} // put pressure: prune on spill
+    }
+
+    /// A cadence point of a long prompt: most of its pages are the points' before it. It takes
+    /// room from other cadence points alone, and goes itself where all of theirs is not enough:
+    /// one long prompt must not push out system prompts or what was restored.
+    fn fitLarge(c: *Cache, e: *Entry) void {
+        if (c.held > c.budget and c.held - c.freeable(e) > c.budget) {
+            c.rejected += 1;
+            return c.remove(std.mem.indexOfScalar(*Entry, c.entries.items, e).?);
+        }
+        while (c.held > c.budget) c.removeAt(c.lowest(e).?, true);
+    }
+
+    /// What dropping every unrestored cadence point but `keep` would take off `held`.
+    fn freeable(c: *Cache, keep: *const Entry) usize {
+        var n: usize = 0;
+        for ([_]bool{ true, false }) |down| for (c.entries.items) |x| { // the counts down, then back
+            if (x == keep or x.rank() != @as(?u8, 0)) continue;
+            if (down) n += x.snap.copy_bytes;
+            for (x.snap.layers) |l| if (l.kv) |kv| for (kv) |r| for (r.pages.items) |p| {
+                const g = c.pages.getPtr(@intFromPtr(p)).?;
+                if (down) g.n -= 1 else g.n += 1;
+                if (down and g.n == 0) n += g.bytes;
+            };
+        };
+        return n;
     }
 
     /// The entry ending exactly at the end of `tokens`, if held (marked used).
@@ -343,6 +402,12 @@ pub const Cache = struct {
     /// shrink/release): its spill prunes shorter files of the same tokens, so they do
     /// not accumulate one per cadence step (serve-soak). false: nothing left to drop.
     fn evict(c: *Cache, keep: ?*Entry, prune: bool) bool {
+        c.removeAt(c.lowest(keep) orelse return false, prune);
+        return true;
+    }
+
+    /// The entry evict takes (null: none to drop).
+    fn lowest(c: *const Cache, keep: ?*Entry) ?usize {
         var at: ?usize = null;
         for (c.entries.items, 0..) |e, i| if (e != keep) {
             const r = e.rank() orelse continue;
@@ -350,17 +415,29 @@ pub const Cache = struct {
             const br = b.rank().?;
             if (at == null or r < br or (r == br and e.used < b.used)) at = i;
         };
-        c.removeAt(at orelse return false, prune);
-        return true;
+        return at;
     }
 
-    /// Entry `at` out: to disk if worth it, its pages and copies freed.
+    /// Entry `at` out: to disk if worth it, its pages and copies freed. A cadence point whose
+    /// tokens a held entry extends is not written in a routine eviction: that one's spill
+    /// would only prune the file again.
     fn removeAt(c: *Cache, at: usize, prune: bool) void {
+        const e = c.entries.items[at];
+        if (!(prune and e.kind == .periodic and c.extended(e))) c.spillOut(e, prune);
+        c.evictions += 1;
+        c.remove(at);
+    }
+
+    fn extended(c: *const Cache, e: *const Entry) bool {
+        for (c.entries.items) |x| if (x.len > e.len and std.mem.eql(u32, x.tokens[0..e.len], e.tokens)) return true;
+        return false;
+    }
+
+    /// Entry `at` freed.
+    fn remove(c: *Cache, at: usize) void {
         const e = c.entries.swapRemove(at);
-        c.spillOut(e, prune);
         _ = c.by_key.remove(.{ .hash = e.hash, .len = e.len });
         c.account(e, -1);
-        c.evictions += 1;
         const n = e.len;
         c.drop(e);
         c.lenGone(n);

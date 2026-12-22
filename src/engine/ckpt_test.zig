@@ -176,6 +176,50 @@ test "checkpoints: eviction takes unrestored periodic entries, then marked, then
     try testing.expect(has[3]); // 64: just made
 }
 
+test "checkpoints: a long prompt's points stay past a quarter of the budget, never at a system prompt's cost" {
+    var t: T = undefined;
+    try t.init();
+    defer t.deinit();
+    var c = cache(0);
+    defer c.deinit();
+    var toks: [2560]u32 = undefined;
+    for (&toks, 0..) |*x, i| x.* = @intCast((i * 37 + i / 7) % 250);
+    var st = try model_zig.State.init(testing.allocator, &t.model);
+    defer st.deinit();
+    const sys = prompt(null);
+    _ = try t.model.prefill(&st, sys[0..64], false, null);
+    try c.putKind(&st, sys[0..64], .marked);
+    const mark = c.held; // a page of each table and the copies: what 256 tokens more take too
+    c.budget = 12 * mark;
+    st.reset(&t.model);
+    const Put = struct {
+        fn at(m: *const model_zig.Model, x: *model_zig.State, k: *pc.Cache, all: []const u32, n: usize) !void {
+            _ = try m.prefill(x, all[x.pos..n], false, null);
+            try k.putKind(x, all[0..n], .periodic);
+        }
+    };
+    for (1..9) |i| try Put.at(&t.model, &st, &c, &toks, i * 256);
+    // the last holds eight pages of each table, over a quarter of the budget, and adds one
+    try testing.expectEqual(@as(u64, 0), c.rejected);
+    try testing.expectEqual(@as(usize, 9), c.entries.items.len);
+    try testing.expectEqual(@as(usize, 2048), c.match(&toks, &.{}).?.len);
+    // a byte short for the next: a shorter point goes for it, the system prompt does not
+    c.budget = c.held + mark - 1;
+    try Put.at(&t.model, &st, &c, &toks, 2304 - 200);
+    try testing.expect(c.held <= c.budget);
+    try testing.expectEqual(@as(usize, 9), c.entries.items.len);
+    try testing.expectEqual(@as(usize, 2304 - 200), c.match(&toks, &.{}).?.len);
+    try testing.expect(c.match(&(sys[0..65].*), &.{}) != null);
+    // not even with all of them gone: it is dropped, they stay
+    const n = c.entries.items.len;
+    c.budget = c.held;
+    _ = try t.model.prefill(&st, toks[st.pos..2560], false, null);
+    try c.putKind(&st, &toks, .periodic);
+    try testing.expectEqual(@as(u64, 1), c.rejected);
+    try testing.expectEqual(n, c.entries.items.len);
+    try testing.expectEqual(@as(usize, 2304 - 200), c.match(&(toks ++ .{1}), &.{}).?.len);
+}
+
 test "checkpoints: an evicted entry spills to disk and reloads with identical logits" {
     var t: T = undefined;
     try t.init();
