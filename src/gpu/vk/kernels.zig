@@ -44,7 +44,8 @@ pub const list = [_]Kernel{
     "k_add_scaled_sig", "k_add",         "k_argmax",       "k_argmax_fin",        "k_spin",             "k_handoff",
     "k_fetch",          "k_group_rms_q", "k_add_rms_q",    "k_rank_act_q",        "k_mix_q",            "k_silu_mul_q",
     "k_ple_core",       "k_ple_core_p",  "k_inject_rms_q", "k_inject_rms_q4",     "k_moe_inject_n",     "k_mix_qn",
-    "k_ple_norms_n",    "k_ple_conv_n",  "k_ple_ring_n",   "k_embed_bf16_expand", "k_embed_f32_expand",
+    "k_ple_norms_n",    "k_ple_conv_n",  "k_ple_ring_n",   "k_embed_bf16_expand", "k_embed_f32_expand", "k_argmax_p",
+    "k_argmax_p_fin",
 }) ++ each("gdn", &.{
     "k_gdn_head1", "k_gdn_head1n", "k_gdn_conv_head1n", "k_gdn_conv_n", "k_gdn_conv_n2d", "k_gdn_hist_n", "k_l2norm_n", "k_gdn_head_n", "k_gdn_head_n128", "k_gdn_keep_n128",
 }) ++ each("moe", &.{

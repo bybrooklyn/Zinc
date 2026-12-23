@@ -237,6 +237,70 @@ void main() {
 }
 #endif
 
+// argmax with the softmax's top probability (matvec.cu k_argmax_p): (best, index, sum)
+float amsScale(float s, float v, float m) {
+    return s == 0.f ? 0.f : (isnan(m) || (isinf(m) && m < 0.f)) ? s : s * exp(v - m);
+}
+void amsMerge(inout float v, inout uint i, inout float s, float ov, uint oi, float os) {
+    bool b = amBetter(ov, oi, v, i);
+    float m = b ? ov : v;
+    s = amsScale(s, v, m) + amsScale(os, ov, m);
+    if (b) v = ov, i = oi;
+}
+void amsWarp(inout float v, inout uint i, inout float s) {
+    for (uint o = 16; o > 0; o >>= 1) {
+        float ov = subgroupShuffleXor(v, o);
+        uint oi = subgroupShuffleXor(i, o);
+        float os = subgroupShuffleXor(s, o);
+        amsMerge(v, i, s, ov, oi, os);
+    }
+}
+
+#ifdef K_k_argmax_p
+PC { ptr x; uint V; ptr part; } p;
+shared float bv[32], bs[32];
+shared uint bi[32];
+void main() {
+    F32 r = F32(p.x + uint64_t(BID.y) * p.V * 4);
+    float v = uintBitsToFloat(0xff800000u), s = 0.f;
+    uint i = 0;
+    for (uint j = GIDX; j < p.V; j += GDIM.x * BDIM.x) {
+        float e = r.v[j];
+        amsMerge(v, i, s, e, j, (isnan(e) || (isinf(e) && e > 0.f)) ? uintBitsToFloat(0x7fc00000u) : isinf(e) ? 0.f : 1.f);
+    }
+    amsWarp(v, i, s);
+    if ((TID.x & 31) == 0) bv[TID.x / 32] = v, bi[TID.x / 32] = i, bs[TID.x / 32] = s;
+    barrier();
+    if (TID.x < 32) {
+        bool in_ = TID.x < BDIM.x / 32;
+        v = in_ ? bv[TID.x] : uintBitsToFloat(0xff800000u);
+        i = in_ ? bi[TID.x] : 0;
+        s = in_ ? bs[TID.x] : 0.f;
+        amsWarp(v, i, s);
+        F32 o = F32(p.part + 12 * (uint64_t(BID.y) * GDIM.x + BID.x));
+        if (TID.x == 0) o.v[0] = v, o.v[1] = uintBitsToFloat(i), o.v[2] = s;
+    }
+}
+#endif
+
+#ifdef K_k_argmax_p_fin
+PC { ptr part; uint s; ptr out_; } p;
+void main() {
+    F32 q = F32(p.part + 12 * uint64_t(BID.x) * p.s);
+    bool in_ = TID.x < p.s;
+    float v = in_ ? q.v[3 * TID.x] : uintBitsToFloat(0xff800000u);
+    uint i = in_ ? floatBitsToUint(q.v[3 * TID.x + 1]) : 0;
+    float t = in_ ? q.v[3 * TID.x + 2] : 0.f;
+    amsWarp(v, i, t);
+    if (TID.x == 0) {
+        bool none = isnan(v) || (isinf(v) && v < 0.f);
+        F32 o = F32(p.out_);
+        o.v[2 * BID.x] = uintBitsToFloat(none ? 0u : i);
+        o.v[2 * BID.x + 1] = (t > 0.f && !isinf(t) && !isnan(t)) ? 1.f / t : 0.f;
+    }
+}
+#endif
+
 // the profiler's spin: no clock here, so a no-op
 #ifdef K_k_spin
 PC { uint64_t ns; } p;
