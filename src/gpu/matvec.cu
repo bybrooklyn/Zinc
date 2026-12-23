@@ -1313,12 +1313,20 @@ extern "C" __global__ void k_xland(const unsigned *st, const volatile unsigned *
         __syncthreads();
         __threadfence_system();
     }
+    // the log is in mapped host memory: read it once a block, not once a thread
+    __shared__ unsigned s_k, s_mask, s_w[8];
+    if (threadIdx.x == 0) {
+        s_k = log[17];
+        s_mask = log[16];
+    }
+    if (threadIdx.x < 8) s_w[threadIdx.x] = log[8 + threadIdx.x];
+    __syncthreads();
     if (i >= n) return;
-    unsigned k = log[17], mask = log[16], h = 0, c = 0;
+    unsigned k = s_k, mask = s_mask, h = 0, c = 0;
     float s = 0.f;
     for (unsigned o = 0; o < k; o++) {
         float v = (mask >> o) & 1 ? yk[(size_t)(h++) * n + i] : rows[(size_t)(c++) * n + i];
-        s = __fadd_rn(s, __fmul_rn(__uint_as_float(log[8 + o]), v));
+        s = __fadd_rn(s, __fmul_rn(__uint_as_float(s_w[o]), v));
     }
     y[i] = s;
 }
@@ -4774,6 +4782,22 @@ extern "C" __global__ void __launch_bounds__(256) k_df_topk(const float *x, unsi
         if (bt[0] == threadIdx.x) head++;
         __syncthreads();
     }
+}
+
+// Sampling penalties on a logits row in place, as sampler.zig penalise does them (devstep.zig
+// tgLaunch): buf[0] = n, then n pairs (token id, count), ids distinct. Each step is
+// rounded alone (no fused multiply-add), so the values are the CPU's bit for bit.
+extern "C" __global__ void k_tg_pen(float *row, const unsigned *buf, unsigned V, unsigned cap, float pp, float fp, float rp) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= buf[0] || i >= cap) return;
+    const unsigned id = buf[1 + 2 * i], cnt = buf[2 + 2 * i];
+    if (id >= V) return;
+    float v = row[id];
+    if (!isfinite(v)) return;
+    if (pp != 0.f) v = __fsub_rn(v, pp);
+    if (fp != 0.f) v = __fsub_rn(v, __fmul_rn(fp, __uint2float_rn(cnt)));
+    if (rp != 1.f && rp > 0.f) v = v >= 0.f ? __fdiv_rn(v, rp) : __fmul_rn(v, rp);
+    row[id] = v;
 }
 
 // PLE core for one token (ple.zig core()), one block per stream s (grid = hc), blockDim 1024.

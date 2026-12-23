@@ -462,6 +462,28 @@ pub const BatchDev = struct {
         return (try b.d.step(m, st, token, true, null)).?;
     }
 
+    /// single for a sampled step: q's penalties and its k best on the
+    /// device, into q.out; no row comes back (st.logits stays stale). False, nothing run,
+    /// when the device cannot: the caller takes single.
+    pub fn singleTop(b: *BatchDev, m: *const Model, st: *State, token: u32, want_streams: bool, q: *devstep.TopReq) !bool {
+        if (m.lm_head.rows != m.cfg.vocab_size or !try b.d.tgReady(q)) return false;
+        const s = try b.makeResident(st);
+        _ = b.mirror(m, s);
+        const saved = b.d.ad;
+        b.d.ad = s.ad;
+        defer {
+            s.ad = b.d.ad;
+            b.d.ad = saved;
+        }
+        if (b.d.ad) |a| if (a.st == st and a.pos != st.pos) try a.sync(st); // rows from batches
+        b.d.want_streams = want_streams;
+        defer b.d.want_streams = false;
+        b.d.tg_req = q;
+        defer b.d.tg_req = null;
+        _ = try b.d.step(m, st, token, true, null);
+        return true;
+    }
+
     /// Whether st alone can verify n nodes (paths of at most `longest`) in a round.
     pub fn soloReady(b: *BatchDev, m: *const Model, st: *State, n: usize, longest: usize) bool {
         return verify_dev.readyTree(m, st, b.d, n, longest);
