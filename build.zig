@@ -387,6 +387,7 @@ pub fn build(b: *std.Build) void {
     nvcc.addFileInput(b.path("src/gpu/mv_spec_instances.inc"));
     nvcc.addFileInput(b.path("src/gpu/mm_skinny.cuh"));
     nvcc.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
+    nvcc.addFileInput(b.path("src/gpu/dspine2.cuh"));
     nvcc.addFileInput(b.path("src/gpu/vision.cu"));
     nvcc.addFileInput(b.path("src/gpu/xexact.cuh"));
     nvcc.addArgs(&.{ "-o", "src/gpu/matvec.ptx" });
@@ -408,6 +409,7 @@ pub fn build(b: *std.Build) void {
     clang.addFileInput(b.path("src/gpu/mm_skinny.cuh"));
     clang.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
     clang.addFileInput(b.path("src/gpu/vision.cu"));
+    clang.addFileInput(b.path("src/gpu/dspine2.cuh"));
     clang.addFileInput(b.path("src/gpu/xexact.cuh"));
     clang.addArgs(&.{ "-o", "src/gpu/matvec_sm61.ptx" });
     const ptx = b.step("ptx", "Rebuild src/gpu/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx (nvcc; NVCC=path) and matvec_sm61.ptx (clang++; CLANG, CUDA_PATH)");

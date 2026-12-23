@@ -34,6 +34,8 @@ pub const Options = struct {
     prefix_wide: ?usize = null, // Cache.wide_from (ZINC_PREFIX_WIDE)
     /// The MTP head: each slot drafts with a copy of its own (settings.speculative's depth).
     mtp: ?*engine.Mtp = null,
+    /// Or DSpine2 (settings.speculative is its options): a view a slot.
+    dspine2: ?*engine.dspine2.DSpine2 = null,
     /// Conversations idle this long are saved (slots' conv store), checked when idle.
     conv_idle_ns: u64 = 5 * 60 * std.time.ns_per_s,
     /// A request waiting for the KV share (kv_share.zig) gives up after this (503/529):
@@ -123,6 +125,8 @@ pub const Scheduler = struct {
         errdefer gpa.free(rows);
         var drafts = try Drafts.init(gpa, n, opts.mtp, set.speculative);
         errdefer drafts.deinit();
+        drafts.block = opts.dspine2;
+        if (opts.dspine2) |b| b.dev = slots.settings.dev; // (the slots' States do not name it)
         s.* = .{ .gpa = gpa, .io = io, .model = m, .slots = slots, .opts = opts, .sc = sc, .cache = .init(gpa, opts.prefix_budget), .drafts = drafts, .saver = .init(gpa, io), .logits = logits, .rows = rows, .queue = .{ .ctx = s, .submit = submit, .gpa = gpa, .io = io, .beat = &s.beat } };
         if (slots.settings.dev) |d| s.bd = BatchDev.init(gpa, d, m);
         s.cache.spill = slots.settings.conv; // evicted prefixes worth reading back go to disk
@@ -680,7 +684,7 @@ pub const Scheduler = struct {
             if (kv_share.admit(s, t, slot, grant) == .wait) return error.MemoryWait;
         }
         const opts = s.drafts.options(slot, ss);
-        const stream_fed = if (opts) |o| o.drafter.accept != null else false;
+        const stream_fed = if (opts) |o| o.drafter.accept != null and !o.drafter.taps else false;
         t.rd = try decode.Round.init(s.gpa, s.model, opts, stream_fed);
         errdefer {
             t.rd.?.deinit(s.gpa);
@@ -1296,7 +1300,7 @@ pub const Scheduler = struct {
             t.stash_img_n = @min(ss.img_hashes.items.len, sn.spans_len);
         }
         const opts = s.drafts.options(slot, ss);
-        const stream_fed = if (opts) |o| o.drafter.accept != null else false;
+        const stream_fed = if (opts) |o| o.drafter.accept != null and !o.drafter.taps else false;
         t.rd = try decode.Round.init(s.gpa, s.model, opts, stream_fed);
         if (opts) |o| { // as begin: the drafters see the reused prefix (the slot's may hold another conversation)
             const saved = s.drafts.enter(slot);

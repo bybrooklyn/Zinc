@@ -188,7 +188,10 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
             try out.flush();
             return 4;
         };
-        st.taps = &dflash.df.?.taps;
+        if (dflash.ds) |ds| {
+            ds.st = st;
+            st.taps = &ds.taps;
+        } else st.taps = &dflash.df.?.taps;
     }
     var drafter: Drafter = .{};
     defer drafter.deinit();
@@ -351,6 +354,7 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         if (dflash.df) |df| try out.print("  DFlash2 drafter: {d} blocks, {d:.2} ms a block; commits {d:.2}s ({s})\n", .{
             df.drafts, ms(df.draft_ns) / @as(f64, @floatFromInt(@max(df.drafts, 1))), @as(f64, @floatFromInt(df.commit_ns)) / 1e9, if (df.dev == null) "CPU" else if (df.bf16) "GPU, BF16" else "GPU, int8",
         });
+        if (dflash.ds) |ds| try out.print("  DSpine2 drafter: {d} blocks, {d:.2} ms a block\n", .{ ds.drafts, ms(ds.draft_ns) / @as(f64, @floatFromInt(@max(ds.drafts, 1))) });
         try mtp.report(out, ss.rounds);
     }
     try out.print("\n\nprefill {d} tok in {d:.1}s ({d:.2} tok/s), generated {d} tok in {d:.1}s ({d:.2} tok/s)\n", .{
@@ -504,6 +508,7 @@ pub const Drafter = struct {
 /// tokens a round (`--spec N` caps it) from the target's taps.
 pub const DFlash = struct {
     df: ?*engine.dflash.DFlash = null,
+    ds: ?*engine.dspine2.DSpine2 = null, // the checkpoint is a DSpine2 (dspine2.zig)
 
     /// ZINC_DFLASH_BF16: unset, BF16 weights when the startup plan has room (else int8);
     /// 0, int8; anything else, BF16 or no drafter.
@@ -520,6 +525,10 @@ pub const DFlash = struct {
     pub fn vramFor(io: std.Io, arena: std.mem.Allocator, dir: []const u8) !Bytes {
         const path = try std.fs.path.join(arena, &.{ dir, "config.json" });
         const json = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20));
+        if (engine.dspine2.is(json)) {
+            const w = try std.Io.Dir.cwd().statFile(io, try std.fs.path.join(arena, &.{ dir, "model.safetensors" }), .{});
+            return .{ .int8 = engine.dspine2.DSpine2.gpuBytes(w.size), .bf16 = 0 };
+        }
         const c = try engine.dflash.parseConfig(arena, json);
         return .{ .int8 = engine.dflash.DFlash.gpuBytes(c, false), .bf16 = engine.dflash.DFlash.gpuBytes(c, true) };
     }
@@ -540,6 +549,18 @@ pub const DFlash = struct {
     }
 
     pub fn load(self: *DFlash, io: std.Io, gpa: std.mem.Allocator, model: *const engine.Model, pool: *engine.Pool, gpu: ?*engine.Gpu, dir: []const u8, depth: usize, prec: Prec) !engine.spec.Options {
+        {
+            const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+            defer gpa.free(path);
+            const json = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
+            defer gpa.free(json);
+            if (engine.dspine2.is(json)) {
+                if (engine.placement.current) |p| if (p.vram != null and p.dflash_bytes == 0) return error.NoVramForDrafter;
+                defer engine.placement.mtp_pending = 0; // its room is taken now
+                self.ds = try engine.dspine2.DSpine2.load(io, gpa, gpu orelse return error.NoGpu, dir, model.embed, model.lm_head, model.layers.len);
+                return .{ .drafter = self.ds.?.drafter(), .max_draft = if (depth > 0) @min(depth, 7) else 7, .adapt = engine.spec.adaptDefault(), .prior = &engine.dspine2.prior };
+            }
+        }
         const df = try engine.dflash.DFlash.load(io, gpa, dir, model.embed, model.lm_head, model.layers.len, bf16From(prec, engine.placement.current));
         self.df = df;
         df.pool = pool;
@@ -554,6 +575,7 @@ pub const DFlash = struct {
     }
 
     pub fn deinit(self: *DFlash) void {
+        if (self.ds) |ds| ds.deinit();
         if (self.df) |df| df.deinit();
     }
 };

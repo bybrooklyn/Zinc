@@ -19,11 +19,17 @@ pub const Drafts = struct {
     base: ?*engine.Mtp,
     opts: ?spec.Options, // depth and gate (the drafter in it is replaced)
     slots: []?*Slot,
+    /// DSpine2 instead of the head: a view of it for each slot that drafted.
+    block: ?*engine.dspine2.DSpine2 = null,
+    views: []?*engine.dspine2.DSpine2,
 
     pub fn init(gpa: std.mem.Allocator, n: usize, base: ?*engine.Mtp, opts: ?spec.Options) !Drafts {
         const slots = try gpa.alloc(?*Slot, n);
+        errdefer gpa.free(slots);
+        const views = try gpa.alloc(?*engine.dspine2.DSpine2, n);
         @memset(slots, null);
-        return .{ .gpa = gpa, .base = base, .opts = opts, .slots = slots };
+        @memset(views, null);
+        return .{ .gpa = gpa, .base = base, .opts = opts, .slots = slots, .views = views };
     }
 
     pub fn deinit(d: *Drafts) void {
@@ -36,6 +42,8 @@ pub const Drafts = struct {
             d.gpa.destroy(s);
         };
         d.gpa.free(d.slots);
+        for (d.views) |x| if (x) |v| v.deinit();
+        d.gpa.free(d.views);
     }
 
     /// Slot i's head: base's weights and device step, a state of its own (made on use).
@@ -70,6 +78,14 @@ pub const Drafts = struct {
     /// drafter is shared by every slot (right for drafters that keep no state).
     pub fn options(d: *Drafts, i: usize, ss: *Session) ?spec.Options {
         var o = d.opts orelse return if (ss.lookup) |*l| l.specOptions() else null;
+        if (d.block) |b| {
+            if (d.views[i] == null) d.views[i] = b.view(i) catch return null;
+            const v = d.views[i].?;
+            v.st = &ss.st;
+            ss.st.taps = &v.taps;
+            o.drafter = v.drafter();
+            return o; // (one path: its taps follow a chain)
+        }
         if (d.base != null) o.drafter = (d.slot(i) catch return null).md.drafter();
         if (o.alt == null) o.alt = if (ss.lookup) |*l| l.specOptions().drafter else null;
         return o;

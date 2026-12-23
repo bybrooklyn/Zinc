@@ -1213,7 +1213,7 @@ pub const Dev = struct {
     /// The stream is idle, so the copy waits on nothing.
     fn streamsOut(d: *Dev, st: *State) !void {
         if (d.want_streams) try hal.Backend.download(std.mem.sliceAsBytes(st.streams), d.streams, d.gpu.stream);
-        if (st.taps) |tp| try tp.fetch(d.gpu, 1);
+        if (st.taps) |tp| try tp.land(d.gpu, 1);
     }
 
     /// The expert cache's fills of this step (timed).
@@ -1500,6 +1500,7 @@ pub const Dev = struct {
         }
         if (xr) |r| try xroute.drain(d, c, st, r);
         try d.pre(c, &model.mixer, d.mixer_norm, false, normed);
+        if (st.taps) |tp| try tp.capture(gpu, d.k.mix, model.layers.len, 1, c.hc_count, d.normed, d.gate, d.streams);
         st.pos += 1;
         // the new KV rows come down just before the step's last copy
         if (!want_logits) {

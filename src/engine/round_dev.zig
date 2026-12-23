@@ -30,6 +30,8 @@ pub const max_branch = 9;
 const chain_bank = head_bank + 3;
 const cut_bank = chain_bank + graph_len;
 const tree_bank = cut_bank + 2 * graph_len;
+/// DSpine2's pass (dspine2.zig), two a conversation; past the server's MTP heads (drafts.zig).
+pub const draft_bank = 440;
 
 /// A chain of n tokens.
 pub fn chainBank(n: usize) ?usize {
@@ -249,12 +251,13 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     }
     // every position's logits, the new KV rows and the streams: one wait
     try prefill_dev.preAdd(d, b, c, &m.mixer, d.mixer_norm, n, false, pending);
+    if (st.taps) |tp| try tp.capture(gpu, d.k.mix, m.layers.len, n, c.hc_count, b.normed, b.gate, b.streams);
     if (d.qd) |q| if (qch.enabled()) try q.apply(gpu, b.x, n);
     try gpu.mmDev(m.lm_head, n, b.x, v.logits);
     if (d.greedy_rounds) try argmax(d, v.logits, V, n, v.am_part, v.ids); // the rows stay (verify_dev.rowTo)
     if (xr) |r| try r.drain();
     if (ga) |a| try a.sendRound(n);
-    if (st.taps) |tp| try tp.fetch(gpu, n);
+    if (st.taps) |tp| try tp.land(gpu, n);
     // the final streams only leave the device when a drafter takes them (streams):
     // for lookup/greedy rounds the download was a full sync for data nobody reads
     // (st.streams is read only through that same accept hook, as the taps below,
