@@ -1,4 +1,4 @@
-# 35 — Expert-prediction lab (2026-12-09)
+# 41 — Expert-prediction lab (2026-12-09)
 
 Try every expert predictor on real routing traces before it touches decode, for
 both target boxes: 30 GB (warm CPU cache/VRAM a layer ahead) and 16 GB (hide

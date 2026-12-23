@@ -1,7 +1,7 @@
 {
   "v": 1,
   "seed": 20261207,
-  "note": "zn eval fetch downloads every file into ~/.zinc/evals/data/FILE and checks sha256; ids are filled by evals/gen/select.py (seeded shuffle; quick runs take a prefix). See docs/34-evals.md.",
+  "note": "zn eval fetch downloads every file into ~/.zinc/evals/data/FILE and checks sha256; ids are filled by evals/gen/select.py (seeded shuffle; quick runs take a prefix). See docs/40-evals.md.",
   "datasets": [
     {"name": "gsm8k_test", "version": "openai/grade-school-math@3101c7d5072418e28b9008a6636bde82a006892c", "license": "MIT", "file": "gsm8k/test.jsonl", "bytes": 749738, "sha256": "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14", "url": "https://raw.githubusercontent.com/openai/grade-school-math/3101c7d5072418e28b9008a6636bde82a006892c/grade_school_math/data/test.jsonl"},
     {"name": "humanevalplus", "version": "evalplus/humanevalplus_release v0.1.10", "license": "Apache-2.0 (HumanEval: MIT)", "file": "humanevalplus/HumanEvalPlus.jsonl.gz", "bytes": 925932, "sha256": "272720b90ac375502c8ed23cd791c2a93dfb22a911641a494da74a426c09f101", "url": "https://github.com/evalplus/humanevalplus_release/releases/download/v0.1.10/HumanEvalPlus.jsonl.gz"},

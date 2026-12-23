@@ -46,3 +46,7 @@ zig-pkg/
 *.pem
 *.key
 .claude/
+
+# Your own models and code copies (or links to them)
+/models
+/.worktrees

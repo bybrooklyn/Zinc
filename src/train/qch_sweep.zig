@@ -1,4 +1,4 @@
-//! ZINC_QCH_SWEEP=1: docs/37's tables on the widened tiny model. Variant A (x' = x + B act(A
+//! ZINC_QCH_SWEEP=1: docs/43's tables on the widened tiny model. Variant A (x' = x + B act(A
 //! n(x)) before lm_head, KL-trained or closed-form MSE), B (stream adapters after every k-th
 //! layer, layer-wise closed form) and the runtime's cost at the real shape. Lines start "QCH|".
 const std = @import("std");

@@ -1,4 +1,4 @@
-# 37 Quantization correction head (QCH)
+# 43 Quantization correction head (QCH)
 
 The idea is the owner's. Train a small low-rank adapter offline so the quantized model's
 next-token distribution follows the BF16 model's. The base model stays frozen. The adapter

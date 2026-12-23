@@ -240,7 +240,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const p0 = try Paths.init(arena, o);
     const mix = if (o.texts.len == 0) try mixTexts(io, arena) else null;
     if (o.texts.len == 0 and mix == null) try setup_steps.calibText(io, p0.calib);
-    // calibration never sees the benchmark KL texts (docs/34)
+    // calibration never sees the benchmark KL texts (docs/40)
     const held = try @import("../eval/kltext.zig").heldOut(io, arena);
     for (if (o.texts.len > 0) o.texts else if (mix) |mt| mt else &.{p0.calib}) |tf| {
         const tpath = @import("texts.zig").parse(tf).path; // "C:\\x.txt" or "a:v2.txt" are paths, not path:weight

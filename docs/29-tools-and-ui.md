@@ -517,7 +517,7 @@ thinking after about 90 s at the last measured decode rate (`think_req.TimeCap`:
 at 10 tok/s, the level's cap from ~91 tok/s; none until a reply has been measured), closed as
 at a token cap so the model answers (owner decision 2026-12-11: 8,192 tokens is 11-17 min a
 tool round at 8-12 tok/s). On by default at 90 s (`think_seconds`); `ZINC_THINK_SECONDS=0` turns it off, until the
-tool-call eval A/B (docs/34) decides.
+tool-call eval A/B (docs/40) decides.
 
 Remote `zn chat` marks its `/v1/chat/completions` requests with `X-Zinc-Mode: harness`
 (read in `turn_mode.classify` where the mode is decided): the server treats that turn as a

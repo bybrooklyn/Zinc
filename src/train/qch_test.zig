@@ -1,4 +1,4 @@
-//! The correction head on the widened tiny model (docs/37): trainer and runtime agree, a short
+//! The correction head on the widened tiny model (docs/43): trainer and runtime agree, a short
 //! fit helps on held-out text. ZINC_QCH_SWEEP=1 prints the variant/rank tables (qch_sweep.zig).
 const std = @import("std");
 const testing = std.testing;
@@ -169,7 +169,7 @@ test "qch: zero B is exact, runtime equals trainer, a short fit lowers validatio
     try testing.expect(r.best < r.before);
     const after = try fit.evalFull(gpa, null, &net, m.lm_head, te.set());
     std.debug.print("qch tiny: held-out KL {d:.4} -> {d:.4} (rank 8, {d} train positions)\n", .{ base.kl, after.kl, tr.n });
-    try testing.expect(after.kl < base.kl * 1.02); // a random model: little to learn (docs/37)
+    try testing.expect(after.kl < base.kl * 1.02); // a random model: little to learn (docs/43)
 
     // the runtime (engine/qch.zig) on the file's bytes gives the trainer's x'
     const bytes = try qrt.encode(a, H, 8, true, 0, net.a(), net.b());

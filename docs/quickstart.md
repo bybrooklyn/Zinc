@@ -1,0 +1,33 @@
+# Quickstart
+
+## Use Zinc
+
+1. Install it: see [the README](../README.md#install). `install.sh` also runs `zn doctor` and `zn setup`, which downloads the model (45 GB of disk).
+2. Start it: `zn serve`, then open <http://127.0.0.1:8080>. For the terminal: `zn chat`.
+3. Something wrong? `zn doctor` checks this machine and says what to fix.
+
+## Work on Zinc
+
+You need Zig 0.17. The other tools are optional: `bun` for the chat UI, `nvcc` and `clang++` only to rebuild the GPU kernels.
+
+```sh
+git clone https://github.com/bybrooklyn/Zinc.git
+cd Zinc
+just setup                  # checks your tools (needs just)
+scripts/run-tests.sh        # the fast tests: no GPU, no model
+scripts/start-server.sh     # builds zn if needed, then starts it
+```
+
+| Script | What it does |
+|---|---|
+| `scripts/start-server.sh` | The API server on port 8080. Flags go to `zn serve`. |
+| `scripts/start-gui.sh` | The same with the chat UI built in, opened in your browser (needs bun). |
+| `scripts/run-tests.sh` | The fast tests. `gpu`, `e2e` or `all` for the others ([TESTING.md](TESTING.md)). |
+| `scripts/run-benchmark.sh` | Speed and quality on the real model. Flags go to `zn bench model`. |
+
+The scripts build only when there is no `zig-out/bin/zn`. After a change, run `zig build --release=fast`.
+
+Zinc keeps models and data in `~/.zinc`, never in this folder. To use a model from another place, pass `--model DIR`.
+Git ignores `models` and `.worktrees` here, so you can keep your own there. `git clean -x` deletes ignored files: use a link to a folder outside for anything you want to keep.
+
+`just` lists every other command. Before you send a change, read [CONTRIBUTING.md](../CONTRIBUTING.md).

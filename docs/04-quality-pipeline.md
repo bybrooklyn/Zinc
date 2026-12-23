@@ -54,7 +54,7 @@ The items are hand-written and few on purpose: they catch a pack that lost a cap
 
 ### Paired decisions (`zn kld` paired mode)
 
-The quick gate above stays the default: 512 tokens a set, hard thresholds, fast enough for CI. It cannot resolve small differences, and its first real run was corrupted by a state bug (tools KL 1.10) that a mean alone could not call out. Decisions between two candidates use paired mode on the cached top-k references (docs/34):
+The quick gate above stays the default: 512 tokens a set, hard thresholds, fast enough for CI. It cannot resolve small differences, and its first real run was corrupted by a state bug (tools KL 1.10) that a mean alone could not call out. Decisions between two candidates use paired mode on the cached top-k references (docs/40):
 
 ```
 zn kld --model RAW --refs-topk --experts-a old.q4zb --experts-b new.q4zb --ref-topk KLREF [--rows N] [--json OUT] --gpu off

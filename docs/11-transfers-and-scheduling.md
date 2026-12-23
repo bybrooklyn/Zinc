@@ -2,7 +2,7 @@
 
 Question this doc answers: **why not batch the CPU↔GPU traffic, or use zero-copy?**
 
-**Status 2026-12-07:** copies and stream waits, no mapped ring with spinning flags (§4). The handoff buffers are page-locked, so the copies go direct. CUDA graphs are built: one graph per run of launches between copies (`ZINC_NO_GRAPHS=1` turns them off). The trunk stays in VRAM within a token (`devstep.zig`); each layer sends x and the router logits down in one copy and the routed sum up: ~78 round trips a token (was ~330). The router runs on the GPU in bf16, not on the CPU (§4). In decode each selected expert's rows split in 2 pool tasks (`ZINC_EXPERT_PARTS`, 2 beat 1 and 4 in `zn bench experts`). In prefill the experts run batched over the chunk's tokens (§6 for prefill only). Pool workers are pinned to physical cores by default (`ZINC_PIN=0` turns it off). Lookup-draft speculation measured a loss (`21`); MTP drafting is built, opt-in, unmeasured (`09` item 4).
+**Status 2026-12-07:** see §4 for the current mapped handoff. CUDA graphs are built: one graph per run of launches between copies (`ZINC_NO_GRAPHS=1` turns them off). The trunk stays in VRAM within a token (`devstep.zig`); each layer sends x and the router logits down in one copy and the routed sum up: ~78 round trips a token (was ~330). The router runs on the GPU in bf16, not on the CPU (§4). In decode each selected expert's rows split in 2 pool tasks (`ZINC_EXPERT_PARTS`, 2 beat 1 and 4 in `zn bench experts`). In prefill the experts run batched over the chunk's tokens (§6 for prefill only). Pool workers are pinned to physical cores by default (`ZINC_PIN=0` turns it off). Lookup-draft speculation measured a loss (`21`); MTP drafting is built, opt-in, unmeasured (`09` item 4).
 
 Short answer: the transfers are 4–8 KB and the cost is *latency*, not bandwidth, so batching them saves almost nothing. Zero-copy is worth doing for the activations and catastrophic for the weights. And the batching that *would* help — several tokens per weight read — is mostly defeated by the fact that this model is sparse: different tokens use different experts, so a batch does not amortise the dominant cost.
 
@@ -49,7 +49,7 @@ Per layer we move one hidden state: 2048 values. At bf16 that is **4 KB**; at fp
 
 At 4 KB, PCIe bandwidth is irrelevant (0.16 µs of transfer). Everything else is API call overhead, kernel launch, and the round-trip latency of the dependency. That is why "batching" cannot help: there is nothing to batch *into*. The only wins are removing the API call and removing the sync.
 
-## 4. The zero-copy design
+## 4. Original zero-copy design
 
 Two host buffers per layer boundary, allocated with `cudaHostAlloc(..., cudaHostAllocMapped)`, mapped into the GPU address space once at startup. Neither side ever calls `cudaMemcpy`.
 
@@ -66,7 +66,7 @@ Three consequences:
 2. **The router moves to the CPU.** It is 0.5M parameters per layer (1 MB) and ~2 µs of work. Doing it on the CPU means the CPU can dispatch expert fetches the instant the hidden state lands, instead of waiting for a GPU round trip to read logits back. The GPU keeps only attention/GDN and the shared expert.
 3. **Correctness risk.** The router must produce bit-identical top-8 choices to the reference. This is oracle-testable and must be tested: a single flipped expert choice changes the output far more than any quantization error.
 
-*§4 not built.*
+**Built handoff.** For a mapped decode download, the CPU clears the completion flag before launching the transfer kernel. The GPU sets the flag after writing the data. The CPU waits for the flag before reusing it. If a previous launch was left unwaited, the CPU waits for the stream before clearing the flag. A later kernel reads the CPU output from mapped memory. Ineligible transfers use copies.
 
 ### The hard rule
 
