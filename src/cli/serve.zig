@@ -512,6 +512,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // for `zn status` / `zn stop` (a stale file is noticed and removed there)
     const data = try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) });
     std.Io.Dir.cwd().createDirPath(io, data) catch {};
+    // owner only, also for a directory an older version made 0755 (it holds the transcripts)
+    if (comptime @import("builtin").os.tag != .windows) _ = std.c.chmod(try arena.dupeSentinel(u8, data, 0), 0o700);
     // written once the port is ours (a second server that fails to bind leaves it alone)
     const pid_file = try std.fmt.allocPrintSentinel(arena, "{s}/serve.pid", .{data}, 0);
     // zn's own tools (docs/29): the built-ins, files and workspaces under the data dir
