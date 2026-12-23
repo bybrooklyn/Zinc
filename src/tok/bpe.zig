@@ -593,12 +593,16 @@ pub const Tokenizer = struct {
             }
         }
         {
+            var skipped: usize = 0; // merges naming a token the vocabulary lacks
             for (merge_list, 0..) |m, rank| {
                 var left: []const u8 = undefined;
                 var right: []const u8 = undefined;
                 switch (m) {
                     .string => |pair| {
-                        const sp = std.mem.indexOfScalar(u8, pair, ' ') orelse continue;
+                        const sp = std.mem.indexOfScalar(u8, pair, ' ') orelse {
+                            skipped += 1;
+                            continue;
+                        };
                         left = pair[0..sp];
                         right = pair[sp + 1 ..];
                     },
@@ -609,13 +613,23 @@ pub const Tokenizer = struct {
                     },
                     else => return error.InvalidTokenizerJson,
                 }
-                const lid = bytes_to_id.get(left) orelse continue;
-                const rid = bytes_to_id.get(right) orelse continue;
+                const lid = bytes_to_id.get(left) orelse {
+                    skipped += 1;
+                    continue;
+                };
+                const rid = bytes_to_id.get(right) orelse {
+                    skipped += 1;
+                    continue;
+                };
                 const combined = try std.mem.concat(alloc, u8, &.{ left, right });
                 defer alloc.free(combined);
-                const mid = bytes_to_id.get(combined) orelse continue;
+                const mid = bytes_to_id.get(combined) orelse {
+                    skipped += 1;
+                    continue;
+                };
                 try merges.put((@as(u64, lid) << 32) | @as(u64, rid), .{ .rank = @intCast(rank), .id = mid });
             }
+            if (skipped > 0) std.log.warn("tokenizer.json: {d} of {d} merges skipped (a token is not in the vocabulary)", .{ skipped, merge_list.len });
         }
 
         const ignore_merges = if (model_obj.get("ignore_merges")) |v| switch (v) {
