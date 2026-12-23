@@ -306,11 +306,16 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     if (!paused) {
         // alone: the slot session's Depth; in a batch, max_draft and the gate as before
         r.adapted = o.adapt and alone;
+        ss.spec_depth.fixed_draft = o.drafter.taps;
         if (r.adapted) ss.spec_depth.atContext(ss.st.pos);
         if (o.prior) |pr| ss.spec_depth.seed(pr);
         const want = if (r.adapted) ss.spec_depth.pick(out.len) else out.len;
         const t0 = Gpu.now();
-        if (want > 0) r.proposed = o.drafter.propose(o.drafter.ctx, ss.history.items, out[0..want]);
+        var held: ?*@import("../engine/attn_dev.zig").AttnDev = null;
+        // a taps drafter reads the stream's own state and keys on the card
+        const at_card = if (want > 0 and o.drafter.taps) alone and s.bd != null and try s.bd.?.hold(s.model, &ss.st, &held) else true;
+        defer if (o.drafter.taps and at_card and want > 0) s.bd.?.unhold(&ss.st, held);
+        if (want > 0) r.proposed = if (at_card) o.drafter.propose(o.drafter.ctx, ss.history.items, out[0..want]) else if (s.drafts.views[t.slot]) |v| v.lookup(ss.history.items, out[0..want]) else 0;
         r.draft_ns = Gpu.now() - t0;
         if (r.proposed > want) return error.InvalidDraftCount;
         if (r.proposed > 0) if (o.drafter.confidence) |f| {
@@ -553,7 +558,7 @@ fn saveHost(s: *Scheduler, r: *Round, st: *engine.State) !void {
 }
 
 fn streamFed(ts: []const *Ticket) bool {
-    for (ts) |t| if (t.rd.?.opts) |o| if (o.drafter.accept != null) return true;
+    for (ts) |t| if (t.rd.?.opts) |o| if (o.drafter.accept != null and !o.drafter.taps) return true;
     return false;
 }
 
@@ -723,7 +728,9 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
     if (r.opts) |o| {
         const saved = s.drafts.enter(t.slot);
         defer s.drafts.leave(t.slot, saved);
-        if (o.drafter.accept) |accept| accept(o.drafter.ctx, path[0..consumed], rows[0 .. consumed * W]);
+        if (o.drafter.taps) { // (a batched or lost round left no taps: it starts again after the next one alone)
+            if (r.batched or !r.dev or lost != null) o.drafter.prompt.?(o.drafter.ctx, ss.history.items, false) else o.drafter.accept.?(o.drafter.ctx, path[0..consumed], &.{});
+        } else if (o.drafter.accept) |accept| accept(o.drafter.ctx, path[0..consumed], rows[0 .. consumed * W]);
         recycle(s, r, o);
         // (the head's feed counts in the round's time)
         if (r.adapted and !r.batched) ss.spec_depth.timed(r.len + if (r.alt_n > 0) r.alt_n + 1 else 0, Gpu.now() - r.t0, r.draft_ns, r.proposed, r.distinct);

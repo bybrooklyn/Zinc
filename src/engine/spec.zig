@@ -142,10 +142,12 @@ pub const Depth = struct {
         }
     }
 
-    /// Acceptance of draft position i at confidence c: its bin's, toward position i's.
+    /// Acceptance of draft position i at confidence c: its bin's, toward position i's (a block
+    /// drafter's trimmed positions are never seen: toward the confidence itself).
     pub fn confAccept(d: *const Depth, i: usize, c: f32) f64 {
         const b = bin(c);
-        return (d.cal_n[b] * d.cal[b] + 4 * d.p[@min(i, max - 1)]) / (d.cal_n[b] + 4);
+        const to = if (d.fixed_draft) c else d.p[@min(i, max - 1)];
+        return (d.cal_n[b] * d.cal[b] + 4 * to) / (d.cal_n[b] + 4);
     }
 
     fn bin(c: f32) usize {
@@ -257,9 +259,10 @@ pub const Depth = struct {
         if (d.cur == 0) at_cur = 1 / d.roundMs(1);
         if (d.cur <= top and best < at_cur * switch_gain) k = d.cur; // no flapping on noise
         d.cur = k;
+        if (d.fixed_draft and k > 0) return top; // all of them cost the same: spec_pick cuts
         if (d.rounds % d.probeEvery(k) == 0 and k < top) {
             d.probe = true;
-            return k + 1;
+            return if (d.fixed_draft) top else k + 1;
         }
         return k;
     }
@@ -273,8 +276,10 @@ pub const Depth = struct {
     /// Acceptance by position before the first round (the last repeats).
     pub fn seed(d: *Depth, prior: []const f64) void {
         if (d.rounds > 0 or prior.len == 0) return;
-        d.from_table = true;
-        if (d.draft_ms == 0) d.draft_ms = 0.6; // bench mtp's, until timed
+        if (!d.fixed_draft) { // (the table and 0.6 ms are the MTP head's)
+            d.from_table = true;
+            if (d.draft_ms == 0) d.draft_ms = 0.6; // bench mtp's, until timed
+        }
         for (&d.p, 0..) |*x, i| x.* = prior[@min(i, prior.len - 1)];
     }
 

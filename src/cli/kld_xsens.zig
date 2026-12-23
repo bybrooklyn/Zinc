@@ -15,7 +15,7 @@ pub fn lower(k: Kind) ?Kind {
     return switch (k) {
         .bp2 => null,
         .bp3, .tcq3 => .bp2,
-        .q4 => .bp3,
+        .q4, .tcq4 => .bp3,
         .q8 => .q4,
         .q6 => .q4,
         .q8s => .q6,

@@ -414,6 +414,21 @@ pub const BatchDev = struct {
         return s;
     }
 
+    /// st's state and mirror in Dev's place, for a drafter that reads them (unhold after). False: they are not all in VRAM.
+    pub fn hold(b: *BatchDev, m: *const Model, st: *State, saved: *?*AttnDev) !bool {
+        if (b.find(st) == null) return false;
+        const s = try b.makeResident(st);
+        const a = b.mirror(m, s) orelse return false;
+        saved.* = b.d.ad;
+        b.d.ad = a;
+        return true;
+    }
+
+    pub fn unhold(b: *BatchDev, st: *const State, saved: ?*AttnDev) void {
+        b.find(st).?.ad = b.d.ad;
+        b.d.ad = saved;
+    }
+
     /// s's mirror (made on first use), its budget the plan's less the other mirrors'.
     pub fn mirror(b: *BatchDev, m: *const Model, s: *Slot) ?*AttnDev {
         if (!devstep.gpu_attn or b.d.ad_failed) return null;

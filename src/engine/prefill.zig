@@ -164,6 +164,11 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
         if (st.taps) |tp| try tp.ensure(n);
         try layers(m, st, &ch, chunk, p0);
         if (streams) |out| @memcpy(out[done * H4 ..][0 .. n * H4], ch.streams[0 .. n * H4]);
+        if (st.taps) |tp| if (tp.slot(m.layers.len) != null) { // the final mix, of the last token alone
+            st.streams = row(ch.streams, n - 1, H4);
+            hyper.pre(c, st, &m.mixer, st.x[0..H], null);
+            tp.put(m.layers.len, n - 1, st.x[0..H], st.streams);
+        };
         if (sink) |s| s.put(chunk, ch.streams[0 .. n * H4]);
         st.streams = row(ch.streams, n - 1, H4);
         if (logits) |all| {

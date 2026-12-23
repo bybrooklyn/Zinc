@@ -151,12 +151,15 @@ pub const XCache = struct {
     fdone: hal.Event = null, // recorded after the last queued fills on fstream
     fmain: hal.Event = null, // a token's main-stream tail, for the next fills to wait on
     fills_waited: bool = false, // the main stream has waited on fdone since the last flush (tests read it)
+    /// Fills land once their uploads are done (fdone, asked at each step's start and end); until
+    /// then their experts miss, and no kernel waits for a fill. One batch uploads at a time.
+    background: bool = false,
     fill_pool: ?*@import("pool.zig").Pool = null, // worker pool for parallel fill staging
     k: [7]hal.Func,
     kg_bad: bool = false, // a grouped kernel is missing: groupedFor says no
     kg: [5]hal.Func = .{ null, null, null, null, null }, // grouped kernels, fetched on first grouped use (CUDA only)
     kl: hal.Func = null, // k_xloop_mv (CUDA only, made on first use: runEntries)
-    kb: [8]hal.Func = .{ null, null, null, null, null, null, null, null }, // k_xe_group_rows, k_xe_mv_grp, k_xe_act_rows, k_xe_sum_routed_rows, k_xe_rot_x_rows, k_xe_act_rot_rows, k_xe_tp4, k_xe_tp6
+    kb: [9]hal.Func = .{ null, null, null, null, null, null, null, null, null }, // k_xe_group_rows, k_xe_mv_grp, k_xe_act_rows, k_xe_sum_routed_rows, k_xe_rot_x_rows, k_xe_act_rot_rows, k_xe_tp4, k_xe_tp6
     /// Rotated experts (xrot.zig): h goes in rotated by the layer's rot_seed (set per layer).
     rot: ?*xrot.XRot = null,
     rot_seed: u32 = 0,
@@ -281,6 +284,7 @@ pub const XCache = struct {
                 gpu.func("k_xe_act_rot_rows") catch null,
                 gpu.func("k_xe_tp4") catch null,
                 gpu.func("k_xe_tp6") catch null,
+                gpu.func("k_xe_tpt4") catch null,
             };
         }
         return x;
@@ -486,6 +490,7 @@ pub const XCache = struct {
     pub fn setQuotas(x: *XCache, q: []const usize, quota: usize) !void {
         hal.Backend.settle(); // (a round's pending layer counts against the slots it was routed with)
         x.moves +%= 1;
+        try x.finishFills();
         try x.fillsReady(); // the copy loop reads and writes pool slots fills may still hold (D3)
         var total: usize = 0;
         for (q) |v| total += @min(v, x.experts);
@@ -560,9 +565,22 @@ pub const XCache = struct {
 
     /// At the start of a token: refill the budget of fills.
     pub fn beginToken(x: *XCache) void {
+        x.landDone();
         x.s.beginToken();
         x.n_staged = 0;
         x.fills_waited = false; // every token waits once, filled or not: its graph segments stay put
+    }
+
+    /// Background fills whose uploads are done: lookups find them now.
+    fn landDone(x: *XCache) void {
+        if (x.s.n_flying > 0 and hal.Backend.eventDone(x.fdone)) x.s.landFlying();
+    }
+
+    /// Wait for the background fills and land them: before slots move or their VRAM goes.
+    pub fn finishFills(x: *XCache) !void {
+        if (x.s.n_flying == 0) return;
+        try hal.Backend.syncEvent(x.fdone);
+        x.s.landFlying();
     }
 
     /// After a miss: the expert may be admitted (xslots), filled after the step.
@@ -573,6 +591,7 @@ pub const XCache = struct {
 
     /// Decide the token's fills (xslots.endToken); how many.
     pub fn decide(x: *XCache) usize {
+        if (x.s.n_flying > 0) return 0; // (flushFills asks again whether they are done)
         x.s.endToken();
         return x.s.n_pending;
     }
@@ -641,6 +660,8 @@ pub const XCache = struct {
         defer if (x.after_step) |h| h.f(h.ctx); // last: after the fills' uploads are queued
         defer x.rebalance();
         defer x.n_staged = 0;
+        x.landDone();
+        if (x.s.n_flying > 0) return;
         try x.prepFills();
         if (x.s.n_pending == 0) return;
         // The copy stream waits on the main stream's tail first: a slot being overwritten
@@ -679,7 +700,7 @@ pub const XCache = struct {
         // (recorded before land: slots must not become hits with no event naming their uploads)
         try hal.Backend.recordEvent(x.sent, x.fstream);
         try hal.Backend.recordEvent(x.fdone, x.fstream);
-        x.s.land();
+        if (x.background) x.s.launch() else x.s.land();
         x.fills_waited = false;
     }
 
@@ -690,7 +711,7 @@ pub const XCache = struct {
     /// only after fills moved every later segment's number, and the step's graphs were
     /// re-recorded each time a token with fills followed one without.
     fn fillsReady(x: *XCache) !void {
-        if (x.fills_waited) return;
+        if (x.fills_waited or x.background) return; // (background: a slot lookups find is written)
         try x.gpu.segEnd();
         if (x.fdone != null) try hal.Backend.waitEvent(x.gpu.stream, x.fdone);
         x.fills_waited = true;
@@ -699,7 +720,7 @@ pub const XCache = struct {
     /// Every o.rebal tokens: shift slots toward hotter layers with hysteresis (xshares), same total.
     fn rebalance(x: *XCache) void {
         const rb = x.s.o.rebal;
-        if (rb == 0 or x.s.token < rb or x.s.token % rb != 0 or x.s.n_pending != 0) return;
+        if (rb == 0 or x.s.token < rb or x.s.token % rb != 0 or x.s.n_pending != 0) return; // (setQuotas waits for flying fills)
         const q = x.gpa.alloc(usize, x.layers) catch return;
         defer x.gpa.free(q);
         const moved = xshares.sharesHyst(x.gpa, &x.s, xshares.floor, xshares.margin, 0, q) catch return;
@@ -995,7 +1016,7 @@ pub const XCache = struct {
         var cols: u32 = @intCast(H);
         var zp: f32 = x.layer_zp[0];
         var L1 = lanes(H);
-        var f1: u32 = x.kinds[0].bits();
+        var f1: u32 = x.kinds[0].gpuFmt();
         var p1 = [_]?*anyopaque{ &pool, &tb, &nu, &kbu, &mhu, &sb, &moff, &soff, &pxq, &pxs, &istride, &mode, &gu, &nrow, &cols, &zp, &L1, &f1 };
         try x.gpu.launch(x.kg[0], .{ blocks(2 * I), gy, tz }, .{ 256, 1, 1 }, 0, &p1);
         // act, per (row, hit)
@@ -1020,7 +1041,7 @@ pub const XCache = struct {
         var cols2: u32 = @intCast(I);
         var zp2: f32 = x.layer_zp[1];
         var L2 = lanes(I);
-        var f2: u32 = x.kinds[1].bits();
+        var f2: u32 = x.kinds[1].gpuFmt();
         var p3 = [_]?*anyopaque{ &pool, &tb, &nu, &kbu, &mhu, &sb, &moff2, &soff2, &aq, &as_, &istride2, &mode2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
         try x.gpu.launch(x.kg[0], .{ blocks(H), gy, tz }, .{ 256, 1, 1 }, 0, &p3);
     }
@@ -1057,7 +1078,7 @@ pub const XCache = struct {
         var cols: u32 = @intCast(H);
         var zp: f32 = x.layer_zp[0];
         var L1 = lanes(H);
-        var f1: u32 = x.kinds[0].bits();
+        var f1: u32 = x.kinds[0].gpuFmt();
         var p1 = [_]?*anyopaque{ &pool, &pg, &sb, &moff, &soff, &pxq, &pxs, &xr1, &xh1, &gu, &ors1, &nrow, &cols, &zp, &L1, &f1 };
         if (x.tpFor(f1, 2 * I, H)) |ktp| {
             var p1t = [_]?*anyopaque{ &pool, &pg, &sb, &moff, &soff, &pxq, &pxs, &xr1, &xh1, &gu, &ors1, &nrow, &cols, &zp };
@@ -1098,7 +1119,7 @@ pub const XCache = struct {
         var cols2: u32 = @intCast(I);
         var zp2: f32 = x.layer_zp[1];
         var L2 = lanes(I);
-        var f2: u32 = x.kinds[1].bits();
+        var f2: u32 = x.kinds[1].gpuFmt();
         var p3 = [_]?*anyopaque{ &pool, &pg, &sb, &moff2, &soff2, &aq, &as, &xr2, &xh2, &pyk, &ors2, &rows2, &cols2, &zp2, &L2, &f2 };
         if (x.tpFor(f2, H, I)) |ktp| {
             var p3t = [_]?*anyopaque{ &pool, &pg, &sb, &moff2, &soff2, &aq, &as, &xr2, &xh2, &pyk, &ors2, &rows2, &cols2, &zp2 };
@@ -1162,7 +1183,7 @@ pub const XCache = struct {
         var cols: u32 = @intCast(H);
         var zp: f32 = x.layer_zp[0];
         var L1 = lanes(H);
-        var f1: u32 = x.kinds[0].bits();
+        var f1: u32 = x.kinds[0].gpuFmt();
         var p1 = [_]?*anyopaque{ &pe, &which, &c, &pxq, &pxs, &xstride, &gu, &nrow, &cols, &zp, &L1, &f1 };
         try x.gpu.launch(x.kl, .{ blocks(2 * I), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p1);
         var aq = x.aq;
@@ -1177,7 +1198,7 @@ pub const XCache = struct {
         var cols2: u32 = @intCast(I);
         var zp2: f32 = x.layer_zp[1];
         var L2 = lanes(I);
-        var f2: u32 = x.kinds[1].bits();
+        var f2: u32 = x.kinds[1].gpuFmt();
         var p3 = [_]?*anyopaque{ &pe, &which2, &c, &aq, &as, &xstride2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
         try x.gpu.launch(x.kl, .{ blocks(H), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p3);
         var yc: Ptr = 0;
@@ -1208,7 +1229,7 @@ pub const XCache = struct {
         var cols: u32 = @intCast(H);
         var zp: f32 = x.layer_zp[0];
         var L1 = lanes(H);
-        var f1: u32 = x.kinds[0].bits();
+        var f1: u32 = x.kinds[0].gpuFmt();
         var p1 = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &moff, &soff, &pxq, &pxs, &xstride, &gu, &nrow, &cols, &zp, &L1, &f1 };
         try x.gpu.launch(x.k[0], .{ blocks(2 * I), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p1);
         var aq = x.aq;
@@ -1224,7 +1245,7 @@ pub const XCache = struct {
         var cols2: u32 = @intCast(I);
         var zp2: f32 = x.layer_zp[1];
         var L2 = lanes(I);
-        var f2: u32 = x.kinds[1].bits();
+        var f2: u32 = x.kinds[1].gpuFmt();
         var p3 = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &moff2, &soff2, &aq, &as, &xstride2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
         try x.gpu.launch(x.k[0], .{ blocks(H), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p3);
     }
@@ -1234,6 +1255,7 @@ pub const XCache = struct {
         if (rows % 8 != 0 or (cols != 256 and cols != 512 and cols != 1024 and cols != 2048)) return null;
         return switch (fmt) {
             4 => x.kb[6],
+            14 => x.kb[8],
             6 => if (cols <= 512) x.kb[7] else null,
             else => null,
         };

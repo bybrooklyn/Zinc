@@ -17,6 +17,14 @@ pub const Taps = struct {
     layers: []const usize,
     hidden: usize,
     mean: bool = false,
+    /// Calls of more than `whole` tokens keep only their last `tail` rows (0: every row of every
+    /// call); rows[0] is then the call's token `first`.
+    tail: usize = 0,
+    first: usize = 0,
+    /// Rounds and steps leave their rows in VRAM (devRow) for a drafter that reads them there.
+    stay: bool = false,
+    on_dev: bool = false, // the last call's did, from row `off`
+    off: usize = 0,
     rows: []f32 = &.{}, // host [cap][T * H]
     // device side: [T][dev_cap][H] (k_mix writes a slot's rows back to back)
     dev: Ptr = 0,
@@ -40,7 +48,16 @@ pub const Taps = struct {
             if (t.dev != 0) g.freeDev(t.dev);
             if (t.ones != 0) g.freeDev(t.ones);
         }
-        t.* = .{ .gpa = t.gpa, .layers = t.layers, .hidden = t.hidden, .mean = t.mean };
+        t.* = .{ .gpa = t.gpa, .layers = t.layers, .hidden = t.hidden, .mean = t.mean, .tail = t.tail, .stay = t.stay };
+    }
+
+    pub const whole = 16; // no round is longer
+
+    fn begin(t: *Taps, n: usize) usize {
+        t.on_dev = false;
+        t.off = 0;
+        t.first = if (t.tail > 0 and n > whole) n - t.tail else 0;
+        return n - t.first;
     }
 
     pub fn width(t: *const Taps) usize {
@@ -54,7 +71,8 @@ pub const Taps = struct {
     }
 
     /// Host rows for n tokens.
-    pub fn ensure(t: *Taps, n: usize) !void {
+    pub fn ensure(t: *Taps, tokens: usize) !void {
+        const n = t.begin(tokens);
         if (t.rows.len >= n * t.width()) return;
         t.gpa.free(t.rows);
         t.rows = &.{};
@@ -65,8 +83,9 @@ pub const Taps = struct {
     /// residual streams ([hc][H]).
     pub fn put(t: *Taps, li: usize, tok: usize, x: []const f32, streams: []const f32) void {
         const k = t.slot(li) orelse return;
+        if (tok < t.first) return;
         const H = t.hidden;
-        const out = t.rows[tok * t.width() + k * H ..][0..H];
+        const out = t.rows[(tok - t.first) * t.width() + k * H ..][0..H];
         if (!t.mean) return @memcpy(out, x[0..H]);
         const hc = streams.len / H;
         @memset(out, 0);
@@ -78,9 +97,10 @@ pub const Taps = struct {
     }
 
     /// Device buffers for rounds of n tokens with hc streams.
-    pub fn ensureDev(t: *Taps, gpu: anytype, n: usize, hc: usize) !void {
-        try t.ensure(n);
-        if (t.dev_cap >= n) return;
+    pub fn ensureDev(t: *Taps, gpu: anytype, tokens: usize, hc: usize) !void {
+        try t.ensure(tokens);
+        if (t.dev_cap >= tokens - t.first) return;
+        const n = @max(tokens - t.first, whole); // (a round's graphs hold its address: no growing between rounds)
         const H = t.hidden;
         const dev = gpu.allocFor(.scratch, t.layers.len * n * H) catch |e| {
             hal.noteGrowFail("taps.ensureDev", t.layers.len * n * H * 4);
@@ -115,14 +135,16 @@ pub const Taps = struct {
 
     /// The taps of layer li's input for n tokens on the device (k_mix, launched again into
     /// the tap slot): x [n][H] the mixed inputs, streams [n][hc][H] the residual streams.
-    pub fn capture(t: *Taps, gpu: anytype, mix: hal.Func, li: usize, n: usize, hc: usize, x_normed: Ptr, x_gate: Ptr, streams: Ptr) !void {
+    pub fn capture(t: *Taps, gpu: anytype, mix: hal.Func, li: usize, tokens: usize, hc: usize, x_normed: Ptr, x_gate: Ptr, streams: Ptr) !void {
         const k = t.slot(li) orelse return;
+        const n = tokens - t.first;
+        const skip = t.first * hc * t.hidden * 4;
         std.debug.assert(n <= t.dev_cap);
         var H: u32 = @intCast(t.hidden);
         var nn: u32 = @intCast(n);
         var out: Ptr = t.dev + k * t.dev_cap * t.hidden * 4;
-        var normed = if (t.mean) streams else x_normed;
-        var gate = if (t.mean) t.ones else x_gate;
+        var normed = (if (t.mean) streams else x_normed) + skip;
+        var gate = if (t.mean) t.ones else x_gate + skip;
         var h: u32 = @intCast(hc);
         var p = [_]?*anyopaque{ &normed, &gate, &out, &H, &h, &nn };
         const total: usize = t.hidden * n;
@@ -131,12 +153,27 @@ pub const Taps = struct {
 
     /// Rows o..o+n to the front: a tree round's kept branch (it starts at row o).
     pub fn keep(t: *Taps, o: usize, n: usize) void {
+        if (t.on_dev) {
+            t.off = o;
+            return;
+        }
         const W = t.width();
         std.mem.copyForwards(f32, t.rows[0 .. n * W], t.rows[o * W ..][0 .. n * W]);
     }
 
+    /// Slot k's row of the last call's token tok, in VRAM (on_dev); a slot's rows are back to back.
+    pub fn devRow(t: *const Taps, k: usize, tok: usize) Ptr {
+        return t.dev + (k * t.dev_cap + t.off + tok - t.first) * t.hidden * 4;
+    }
+
+    /// A round's or a step's taps: into rows, or left where they are.
+    pub fn land(t: *Taps, gpu: anytype, n: usize) !void {
+        if (t.stay) t.on_dev = true else try t.fetch(gpu, n);
+    }
+
     /// The device taps of n tokens into rows (waits for the GPU).
-    pub fn fetch(t: *Taps, gpu: anytype, n: usize) !void {
+    pub fn fetch(t: *Taps, gpu: anytype, tokens: usize) !void {
+        const n = tokens - t.first;
         const H = t.hidden;
         const T = t.layers.len;
         for (0..T) |k| try gpu.get(t.stage[k * n * H ..][0 .. n * H], t.dev + k * t.dev_cap * H * 4);

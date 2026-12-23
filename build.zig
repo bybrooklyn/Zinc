@@ -48,6 +48,7 @@ pub fn build(b: *std.Build) void {
     lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_q4_oracle.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_q8_oracle.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq_oracle.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq4_oracle.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp2.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp3.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/quant/quant_q4.c"), .flags = oracle_flags });
@@ -57,6 +58,7 @@ pub fn build(b: *std.Build) void {
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemm_bpx_avx512.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q8_avx512.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq4_avx512.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_split_avx512.c"), .flags = native_flags });
     // AVX2 expert kernels (x86-64 v3): only functions that still run without AVX-512
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_avx2.c"), .flags = native_flags });
@@ -385,6 +387,7 @@ pub fn build(b: *std.Build) void {
     nvcc.addFileInput(b.path("src/gpu/mv_spec_instances.inc"));
     nvcc.addFileInput(b.path("src/gpu/mm_skinny.cuh"));
     nvcc.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
+    nvcc.addFileInput(b.path("src/gpu/dspine2.cuh"));
     nvcc.addFileInput(b.path("src/gpu/vision.cu"));
     nvcc.addFileInput(b.path("src/gpu/xexact.cuh"));
     nvcc.addArgs(&.{ "-o", "src/gpu/matvec.ptx" });
@@ -406,6 +409,7 @@ pub fn build(b: *std.Build) void {
     clang.addFileInput(b.path("src/gpu/mm_skinny.cuh"));
     clang.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
     clang.addFileInput(b.path("src/gpu/vision.cu"));
+    clang.addFileInput(b.path("src/gpu/dspine2.cuh"));
     clang.addFileInput(b.path("src/gpu/xexact.cuh"));
     clang.addArgs(&.{ "-o", "src/gpu/matvec_sm61.ptx" });
     const ptx = b.step("ptx", "Rebuild src/gpu/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx (nvcc; NVCC=path) and matvec_sm61.ptx (clang++; CLANG, CUDA_PATH)");

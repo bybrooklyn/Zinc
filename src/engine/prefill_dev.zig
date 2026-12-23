@@ -338,6 +338,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // unmap empty or barely-populated decode cache slabs during prefill so chunkPlan gets 4K chunks without lending lm_head
     var xc_slabs: usize = 0;
     if (tokens.len >= 512 and @import("xadapt.zig").active == null) if (d.xc) |xc_| {
+        try xc_.finishFills();
         const empty = xc_.s.fills == 0;
         const sparse = tokens.len >= 2048 and xc_.s.fills <= 32;
         const tight = tokens.len >= 2048 and @import("placement.zig").avail(gpu) < (2400 << 20);
@@ -676,7 +677,15 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             try finishPending(d, b, c, n, pj);
             pp.mark(.hyper);
         }
-        if (st.taps) |tp| try tp.fetch(gpu, n);
+        if (st.taps) |tp| {
+            try tp.fetch(gpu, n);
+            if (tp.slot(m.layers.len) != null) { // the final mix, of the last token alone
+                try gpu.get(own[0..H4], b.streams + (n - 1) * H4 * 4);
+                st.streams = own;
+                hyper.pre(c, st, &m.mixer, st.x[0..H], null);
+                tp.put(m.layers.len, n - 1, st.x[0..H], own);
+            }
+        }
         if (sink) |s| {
             const skip = if (s.tail > 0) n -| s.tail else 0; // (32 KB a row, 134 MB a chunk)
             try gpu.get(ch.streams[skip * H4 .. n * H4], b.streams + skip * H4 * 4);

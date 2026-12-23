@@ -45,6 +45,7 @@ pub const LayerHook = state.LayerHook;
 pub const Pool = @import("pool.zig").Pool;
 pub const spec = @import("spec.zig");
 pub const dflash = @import("dflash.zig");
+pub const dspine2 = @import("dspine2.zig");
 pub const drafter = @import("drafter.zig");
 pub const spec_mix = @import("spec_mix.zig");
 pub const taps = @import("taps.zig");
@@ -473,6 +474,7 @@ pub const Model = struct {
         }
 
         hyper.pre(c, st, &self.mixer, st.x[0..H], null);
+        if (st.taps) |tp| tp.put(self.layers.len, 0, st.x[0..H], st.streams);
         st.pos += 1;
         if (!want_logits) return null;
         return self.headLogits(st, output);
@@ -587,6 +589,7 @@ test {
     _ = @import("q8g_test.zig");
     _ = @import("verify_test.zig");
     _ = @import("dflash.zig");
+    _ = @import("dspine2.zig");
     _ = @import("drafter.zig");
     _ = @import("spec_mix.zig");
     _ = @import("dflash_test.zig");

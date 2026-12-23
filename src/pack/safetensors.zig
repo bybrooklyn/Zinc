@@ -83,7 +83,7 @@ fn parseDtype(s: []const u8) !Dtype {
     if (std.mem.eql(u8, s, "F64")) return .f64;
     if (std.mem.eql(u8, s, "I64")) return .i64;
     if (std.mem.eql(u8, s, "I32")) return .i32;
-    if (std.mem.eql(u8, s, "U8")) return .u8;
+    if (std.mem.eql(u8, s, "U8") or std.mem.eql(u8, s, "BOOL")) return .u8;
     return error.UnsupportedDtype;
 }
 
