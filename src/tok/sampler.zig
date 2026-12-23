@@ -30,11 +30,11 @@ pub const SampleParams = struct {
 };
 
 /// Qwen's recommended defaults for this family: thinking on wants temperature 1.0 / top_p
-/// 0.95 / top_k 20, thinking off 0.7 / 0.8 / 20; presence_penalty 1.5 against repetition,
-/// except 0.0 when tools are present (coding/agent turns restate code legitimately).
+/// 0.95 / top_k 20 / presence_penalty 0.0, thinking off 0.7 / 0.8 / 20 / 1.5 (against
+/// repetition), except 0.0 when tools are present (coding/agent turns restate code legitimately).
 /// Never temperature 0: greedy sampling degrades and loops (Qwen's guidance).
 pub fn modelDefaults(thinking: bool, tools_present: bool) SampleParams {
-    const presence: f32 = if (tools_present) 0.0 else 1.5;
+    const presence: f32 = if (thinking or tools_present) 0.0 else 1.5;
     return if (thinking)
         .{ .temperature = 1.0, .top_p = 0.95, .min_p = 0.0, .top_k = 20, .presence_penalty = presence }
     else
@@ -706,7 +706,7 @@ test "model defaults follow Qwen guidance; explicit fields win" {
     try std.testing.expectEqual(@as(f32, 1.0), on.temperature);
     try std.testing.expectEqual(@as(f32, 0.95), on.top_p);
     try std.testing.expectEqual(@as(u32, 20), on.top_k);
-    try std.testing.expectEqual(@as(f32, 1.5), on.presence_penalty);
+    try std.testing.expectEqual(@as(f32, 0), on.presence_penalty);
     try std.testing.expectEqual(@as(f32, 0), modelDefaults(true, true).presence_penalty);
     const off = modelDefaults(false, false);
     try std.testing.expectEqual(@as(f32, 0.7), off.temperature);

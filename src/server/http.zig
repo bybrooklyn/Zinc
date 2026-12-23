@@ -4345,7 +4345,7 @@ test "sampling settings do not carry over between requests" {
     const e0 = parseGenParams(alloc, "{}", 256, defaults);
     const e = applySample(e0.sample, defaults, true, false, turn_mode.features(.{ .mode = .api }));
     try std.testing.expectEqual(@as(f32, 0.7), e.temperature); // default_sample wins
-    try std.testing.expectEqual(@as(f32, 1.5), e.presence_penalty); // mode default
+    try std.testing.expectEqual(@as(f32, 0), e.presence_penalty); // mode default, thinking on
     // harness turn through the same call site: unset fields fill from generation_config
     // over the mode defaults, presence 0 with tools — even though the client sent a field
     const h0 = parseGenParams(alloc, "{\"temperature\":0.3}", 256, defaults);
