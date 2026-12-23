@@ -177,3 +177,7 @@ test "slots: none without room past the margin, at most a layer's" {
     try t.expectEqual(@as(?usize, most_up), slots(1 << 30, 100, 10));
 }
 
+
+test {
+    _ = @import("pf_short_test.zig");
+}

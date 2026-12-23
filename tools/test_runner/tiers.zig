@@ -26,6 +26,7 @@ const gpu = [_][]const u8{
     "engine.pf_marks_test.test.restart points inside a chunk, GPU",
     "engine.prefill_vram_test.",
     "engine.pf_xcache_test.",
+    "engine.pf_short_test.",
     "engine.prefill_dev.",
     "engine.ttft_test.",
     "engine.verify_test.",
