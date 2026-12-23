@@ -13,7 +13,7 @@ pub const Remote = struct {
     port: u16,
     key: ?[]const u8 = null,
     params: sampler.SampleParams = .{},
-    /// the answer budget (/max); 0: 32K
+    /// the answer budget (/max); 0: 128K (131072)
     max_tokens: usize = 0,
     seed: ?u64 = null,
     n_ctx: usize = 0,
@@ -21,7 +21,7 @@ pub const Remote = struct {
     model_path: []const u8 = "",
     slots: usize = 0,
     last: turn.Stats = .{},
-    /// Opt in to Zinc's tools (zinc_tools); off once the server's context proved too small for them.
+    /// Opt in to Zinc's tools (zinc_tools); off for a turn the server's context proved too small for.
     tools: bool = true,
     /// The system text carries AGENTS.md/CLAUDE.md (chat.zig loadInstructions): the
     /// server starts each turn tainted (zinc_project_instructions, the injection gate).

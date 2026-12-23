@@ -214,7 +214,8 @@ fn readLine(c: *Chat, ed: *ed_zig.Editor, view: *View, poller: *term.Poller, lis
     }
 }
 
-/// TERM=dumb or NO_COLOR: plain lines; a trailing backslash continues the message.
+/// No line editing (no editable terminal, or raw mode failed): plain lines; a trailing
+/// backslash continues the message.
 fn cooked(c: *Chat, hist: *History) !void {
     const out = c.disp.out;
     var buf: [64 * 1024]u8 = undefined;
