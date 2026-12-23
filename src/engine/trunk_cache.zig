@@ -311,7 +311,8 @@ pub fn q8Rows(gpa: std.mem.Allocator, cache: ?*Cache, ms: []const Mat, gl: u8, r
             continue;
         };
         try convert(gpa, m, gl, dst, rb, .q8);
-        if (keyed) cache.?.put(keys[i], dst);
+        // (a package's q8r64 rows were only copied: it holds these bytes already)
+        if (keyed and !(source_is_package and m.enc == .q8r64)) cache.?.put(keys[i], dst);
     }
     return buf;
 }
@@ -376,7 +377,7 @@ pub fn rawBytes(gpa: std.mem.Allocator, cache: ?*Cache, ms: []const Mat, hold: *
             continue;
         };
         @memcpy(dst, m.data);
-        if (keyed) cache.?.put(keys[i], dst);
+        if (keyed and !source_is_package) cache.?.put(keys[i], dst);
     }
     return buf;
 }

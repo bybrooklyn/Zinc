@@ -262,6 +262,28 @@ test "trunk cache: a package's q8r64 trunk is used directly, a raw checkpoint's 
     const pkg2_file = try std.fmt.allocPrint(a, "{s}/{x:0>16}.bin", .{ dir, @as(u64, 9) });
     defer a.free(pkg2_file);
     try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, pkg2_file, .{}));
+
+    // matrices that go up as one group (GDN, attention, shared expert): the same
+    const half = data.len / 2;
+    const q8s = [_]Mat{ .{ .enc = .q8r64, .rows = rows / 2, .cols = cols, .data = data[0..half] }, .{ .enc = .q8r64, .rows = rows / 2, .cols = cols, .data = data[half..] } };
+    const raws = [_]Mat{ .{ .enc = .bf16, .rows = 1, .cols = 64, .data = data[0..128] }, .{ .enc = .bf16, .rows = 1, .cols = 64, .data = data[128..256] } };
+    const pkg3 = try tc.Cache.open(a, testing.io, dir, 10, &.{data});
+    defer pkg3.deinit();
+    if (hold) |h| a.free(h);
+    hold = null;
+    try testing.expectEqualSlices(u8, data, try tc.q8Rows(a, pkg3, &q8s, 6, rb, &hold));
+    a.free(hold.?);
+    hold = null;
+    try testing.expectEqualSlices(u8, data[0..256], try tc.rawBytes(a, pkg3, &raws, &hold));
+    a.free(hold.?);
+    hold = null;
+    try testing.expectEqual(@as(u64, 0), pkg3.stats.written);
+    // what a package does not hold as uploaded (BF16 rows made int8) is still kept
+    const conv: Mat = .{ .enc = .bf16, .rows = 2, .cols = 64, .data = data[0..256] };
+    _ = try tc.q8Rows(a, pkg3, &.{ conv, conv }, 6, @import("mat.zig").q8RowBytes(64), &hold);
+    a.free(hold.?);
+    hold = null;
+    try testing.expect(pkg3.stats.written > 0);
 }
 
 test "trunk cache: an MTP head's cached 4-bit experts equal freshly made ones" {
