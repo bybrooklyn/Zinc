@@ -16,6 +16,7 @@ const xcache = @import("xcache.zig");
 const prefill = @import("prefill.zig");
 const Model = @import("model.zig").Model;
 const defer_rows = @import("defer_rows.zig");
+const vfix = @import("vfix.zig");
 const Ptr = hal.DevPtr;
 const off = Dev.off;
 const mh = xcache.max_hits;
@@ -111,9 +112,23 @@ pub fn begin(d: *Dev, c: *const Config, st: *const State, mo: anytype, li: usize
     const vf = d.vf;
     const xs_ring = vf != null and vf.?.pinned[1].host_ptr != null and ch.xs.ptr == vf.?.ch.xs.ptr;
     const lg_ring = vf != null and vf.?.pinned[2].host_ptr != null and ch.mb.logits.ptr == vf.?.ch.mb.logits.ptr;
-    try d.gpu.getWithPinned(ch.mb.logits[0 .. n * c.num_experts], bf.logits, lg_ring);
-    try d.gpu.getWithPinned(ch.xs[0 .. n * c.hidden_size], bf.x, xs_ring);
+    const lg = ch.mb.logits[0 .. n * c.num_experts];
+    const xs = ch.xs[0 .. n * c.hidden_size];
+    // ZINC_VFIX: the logits' kernel and its own flag, then x's get, then that flag (set
+    // already): one wait for both, the same bytes
+    if (vfix.on(.gets) and d.gpu.hand.mapped(lg) and d.gpu.hand.mapped(xs)) {
+        try d.gpu.join(); // as a get: the kernel goes behind any open side stream
+        if (try d.gpu.hand.post(d.gpu, lg, bf.logits, gets_slot)) {
+            try d.gpu.getWithPinned(xs, bf.x, xs_ring);
+            return d.gpu.hand.wait(d.gpu, gets_slot);
+        }
+    }
+    try d.gpu.getWithPinned(lg, bf.logits, lg_ring);
+    try d.gpu.getWithPinned(xs, bf.x, xs_ring);
 }
+
+/// begin's flag for the logits (batch_pp takes 1..4; Handoff.get 0).
+const gets_slot = 15;
 
 /// The routed experts of n rows into d.pf.y; with deferral, each row's deferred experts
 /// staged (defer_rows.split) for the caller's defer_rows.land.

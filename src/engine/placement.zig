@@ -398,6 +398,23 @@ pub fn split(z: Sizes, left_: u64, w: Want) Split {
     return r;
 }
 
+/// ZINC_PLACE_FIX=1: devstep.makeCache splits the experts' VRAM again when it builds the cache.
+pub fn fixOn() bool {
+    const v = env("ZINC_PLACE_FIX") orelse return false;
+    return !std.mem.eql(u8, v, "0");
+}
+
+/// The plan's experts split again over what is free when the cache is built: the CUDA
+/// context, kernels and step buffers take ~0.3-0.7 GiB after the plan reads free VRAM.
+/// Without this the plan's resident layers stay and the cache alone shrinks (0-24 slots).
+/// At most the plan's bytes; `pending` is VRAM still to come (placement.mtp_pending).
+pub fn rebuild(p: Plan, z: Sizes, free_now: u64, pending: u64, w: Want) Split {
+    const budget = @min(free_now -| (headroom + p.keep + p.attn_bytes + pending), p.xres_bytes + p.xcache_mb * MiB, p.xcache_max orelse std.math.maxInt(u64));
+    var wn = w;
+    wn.adaptive = false;
+    return split(z, budget, wn);
+}
+
 fn ram(p: *Plan, z: Sizes, r: u64, w: Want) void {
     p.experts_ram = w.experts_ram orelse (z.experts_file > 0 and z.experts_file + copy_margin <= r + ram_slack);
     const one = @min(w.ctx, working) * z.conv_tok + z.conv_fixed;
@@ -759,4 +776,47 @@ test "a context near 2^64 plans without overflow (a hand-edited config.json)" {
         const p = plan(qwen4, owner_vram, 20 * GiB, .{ .ctx = ctx, .sessions = 3, .long_reserve = true });
         try t.expect(p.session_bytes <= 20 * GiB);
     }
+}
+
+test "ZINC_PLACE_FIX: the cache is built from what is free then, not the plan's layers over a starved cache" {
+    // the 16 GB card (q4 trunk 1.34 GiB); gen needs ~3K tokens of mirror, serve 3 sessions the working 40K
+    var z = qwen4;
+    z.trunk[0] = 1372 * MiB;
+    const grow: u64 = 600 * MiB; // what zn takes after the plan reads free, outside every reservation (logs: ~0.3-0.7 GiB)
+    const per = z.slot * z.experts;
+    // a few MiB more free at planning puts one more layer resident (gen 35 -> 36, serve 31 -> 32)
+    for ([_]Want{ .{ .need = 2900 }, .{ .sessions = 3 } }, [_][2]u64{ .{ 14608, 14640 }, .{ 14560, 14592 } }) |w, pair| {
+        var fixed: [2]Split = undefined;
+        for (pair, &fixed) |mib, *fx| {
+            const p = plan(z, mib * MiB, null, w);
+            const now = mib * MiB - p.trunk_bytes - grow;
+            // before: the plan's layers stay and the cache alone gives up `grow` (devstep.plannedMb)
+            const old = @min(p.xcache_mb, (now -| (headroom + p.attn_bytes + p.xres_layers * per)) >> 20) / 256 * 256;
+            try t.expect(old * MiB / z.slot / (z.layers - p.xres_layers) < cache_first / 2);
+            fx.* = rebuild(p, z, now, 0, w);
+            try t.expect(fx.slots >= cache_first and fx.layers < p.xres_layers);
+            try t.expect(headroom + p.attn_bytes + fx.layers * per + fx.cache_mb * MiB <= now);
+        }
+        try t.expectEqual(fixed[0], fixed[1]); // the plan's flip no longer moves the placement
+    }
+    // the whole range: never below cache_first slots, never past the room or the plan's bytes
+    for ([_]Want{ .{ .need = 2900 }, .{ .sessions = 3 } }) |w| {
+        var f: u64 = 13 * GiB;
+        while (f <= 15 * GiB) : (f += 16 * MiB) {
+            const p = plan(z, f, null, w);
+            for ([_]u64{ grow, 300 * MiB, 0 }) |g| {
+                const now = f - p.trunk_bytes - g;
+                const s = rebuild(p, z, now, 0, w);
+                try t.expect(s.slots >= cache_first or s.layers == z.layers);
+                try t.expect(s.layers * per + s.cache_mb * MiB <= p.xres_bytes + p.xcache_mb * MiB);
+                try t.expect(headroom + p.attn_bytes + s.layers * per + s.cache_mb * MiB <= now);
+                if (g == 0) try t.expect(s.layers == p.xres_layers and s.cache_mb == p.xcache_mb); // nothing grew: the plan
+            }
+        }
+    }
+    // VRAM the MTP head still waits for stays out of it, as in the plan
+    const m = plan(z, 14600 * MiB, null, .{ .mtp = true, .need = 2900 });
+    const now = 14600 * MiB - m.trunk_bytes - grow;
+    const a = rebuild(m, z, now, m.mtp_bytes, .{});
+    try t.expect(headroom + m.attn_bytes + m.mtp_bytes + a.layers * per + a.cache_mb * MiB <= now);
 }

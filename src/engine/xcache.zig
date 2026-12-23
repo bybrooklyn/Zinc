@@ -29,6 +29,16 @@ pub fn groupedOn() bool {
     return (xe_group orelse false) and !hal.metal and hal.api == .cuda and !hal.hip;
 }
 
+/// ZINC_XEK=1 turns on k_xek_mv only (ZINC_XEK_MV=0 turns it off). k_xek_gdn measured
+/// slower: only ZINC_XEK_GDN=1 turns it on. Default off; CUDA only.
+pub fn xekOn(sub: [*:0]const u8) bool {
+    if (hal.metal or hal.api != .cuda or hal.hip) return false;
+    const gdn = std.mem.eql(u8, std.mem.span(sub), "ZINC_XEK_GDN");
+    const v = std.c.getenv(sub) orelse (if (gdn) null else std.c.getenv("ZINC_XEK")) orelse return false;
+    const s = std.mem.span(v);
+    return s.len > 0 and !std.mem.eql(u8, s, "0");
+}
+
 /// Device work buffers of hitsGrouped, caller-owned (round_x.Scratch, tests): gate_up
 /// [rows * max_hits][2I], act [rows * max_hits][I] i8 and its scales.
 pub const GroupWs = struct { gu: Ptr, aq: Ptr, as_: Ptr };
@@ -156,6 +166,7 @@ pub const XCache = struct {
     kg_bad: bool = false, // a grouped kernel is missing: groupedFor says no
     kg: [5]hal.Func = .{ null, null, null, null, null }, // grouped kernels, fetched on first grouped use (CUDA only)
     kl: hal.Func = null, // k_xloop_mv (CUDA only, made on first use: runEntries)
+    kxek: hal.Func = null, // k_xek_mv in hitKernels (ZINC_XEK_MV), null when off or not in the PTX
     kb: [8]hal.Func = .{ null, null, null, null, null, null, null, null }, // k_xe_group_rows, k_xe_mv_grp, k_xe_act_rows, k_xe_sum_routed_rows, k_xe_rot_x_rows, k_xe_act_rot_rows, k_xe_tp4, k_xe_tp6
     /// Rotated experts (xrot.zig): h goes in rotated by the layer's rot_seed (set per layer).
     rot: ?*xrot.XRot = null,
@@ -271,6 +282,7 @@ pub const XCache = struct {
             break :blk @as([*]u8, @ptrCast(r.host_ptr.?))[0..nb];
         } else |_| try gpa.alloc(u8, nb);
         x.k = .{ try gpu.func("k_xe_mv"), try gpu.func("k_xe_act"), try gpu.func("k_xe_sum"), try gpu.func("k_route"), try gpu.func("k_xe_quant"), try gpu.func("k_xe_sum_rows"), if (hal.metal) null else gpu.func("k_route_rows") catch null };
+        if (xekOn("ZINC_XEK_MV")) x.kxek = gpu.func("k_xek_mv") catch null;
         if (!hal.metal) {
             x.kb = .{
                 gpu.func("k_xe_group_rows") catch null,
@@ -1210,7 +1222,7 @@ pub const XCache = struct {
         var L1 = lanes(H);
         var f1: u32 = x.kinds[0].bits();
         var p1 = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &moff, &soff, &pxq, &pxs, &xstride, &gu, &nrow, &cols, &zp, &L1, &f1 };
-        try x.gpu.launch(x.k[0], .{ blocks(2 * I), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p1);
+        try x.mvLaunch(2 * I, H, f1, &p1);
         var aq = x.aq;
         var as = x.as;
         var Iu: u32 = @intCast(I);
@@ -1226,7 +1238,20 @@ pub const XCache = struct {
         var L2 = lanes(I);
         var f2: u32 = x.kinds[1].bits();
         var p3 = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &moff2, &soff2, &aq, &as, &xstride2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
-        try x.gpu.launch(x.k[0], .{ blocks(H), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p3);
+        try x.mvLaunch(H, I, f2, &p3);
+    }
+
+    /// k_xe_mv's launch for rows x cols of format f (hitKernels' params), or k_xek_mv's when
+    /// on (kxek) and the shape fits it: rows % 8 == 0, cols % 128 == 0, shared memory <= 48 KB.
+    /// It knows BP2, BP3 and Q4 only: other formats take k_xe_mv.
+    fn mvLaunch(x: *XCache, rows: usize, cols: usize, f: u32, p: []?*anyopaque) !void {
+        if (x.kxek != null and (f == 2 or f == 3 or f == 4)) {
+            const ts: usize = if (f == 2) 40 else if (f == 3) 52 else 80; // xexact.cuh XekTs
+            const shm = cols / 64 * 80 + 4 * 8 * ts * 4; // x, then 4 warps' stages
+            if (rows % 8 == 0 and cols % 128 == 0 and shm <= 48 << 10)
+                return x.gpu.launch(x.kxek, .{ blocks(rows), max_hits, 1 }, .{ 128, 1, 1 }, @intCast(shm), p);
+        }
+        try x.gpu.launch(x.k[0], .{ blocks(rows), max_hits, 1 }, .{ 256, 1, 1 }, 0, p);
     }
 
     /// The tile-per-warp grouped kernel (k_xe_tp4 / k_xe_tp6) for a Q4 / Q6 matrix, or null: k_xe_mv_grp then.
