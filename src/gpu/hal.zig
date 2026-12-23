@@ -146,6 +146,7 @@ extern "c" fn zinc_cuda_event_elapsed(a: Event, b: Event, ms: *f32) bool;
 extern "c" fn zinc_cuda_event_destroy(e: Event) void;
 extern "c" fn zinc_cuda_event_record(e: Event, s: Stream) bool;
 extern "c" fn zinc_cuda_event_sync(e: Event) bool;
+extern "c" fn zinc_cuda_event_done(e: Event) bool;
 extern "c" fn zinc_cuda_stream_wait_event(s: Stream, e: Event) bool;
 extern "c" fn zinc_cuda_host_register(p: *const anyopaque, bytes: usize) bool;
 extern "c" fn zinc_cuda_host_unregister(p: *const anyopaque) void;
@@ -754,6 +755,10 @@ const Dispatch = struct {
         settle();
         return if (vulkan()) Vk.syncEvent(e) else Cuda.syncEvent(e);
     }
+    /// Whether e's last record has completed, without waiting (CUDA and HIP; Vulkan: false).
+    pub fn eventDone(e: Event) bool {
+        return !vulkan() and Cuda.eventDone(e);
+    }
     pub fn waitEvent(s: Stream, e: Event) !void {
         return if (vulkan()) Vk.waitEvent(s, e) else Cuda.waitEvent(s, e);
     }
@@ -949,6 +954,9 @@ const Cuda = struct {
     }
     pub fn syncEvent(e: Event) !void {
         if (!c("event_sync")(e)) return error.GpuEventFailed;
+    }
+    pub fn eventDone(e: Event) bool {
+        return c("event_done")(e);
     }
     /// Later work on s waits for e's last record; the host does not wait.
     pub fn waitEvent(s: Stream, e: Event) !void {

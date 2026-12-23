@@ -476,6 +476,12 @@ bool zinc_cuda_event_sync(ZincEvent e) {
     return G.cuEventSynchronize && G.cuEventSynchronize(e) == 0;
 }
 
+/* whether the last record of e has completed; never waits (false too without cuEventQuery) */
+bool zinc_cuda_event_done(ZincEvent e) {
+    bind();
+    return G.ready && G.cuEventQuery && G.cuEventQuery(e) == 0;
+}
+
 /* later work on s waits for the last record of e (the host does not wait) */
 bool zinc_cuda_stream_wait_event(ZincStream s, ZincEvent e) {
     bind();

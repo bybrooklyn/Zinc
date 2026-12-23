@@ -59,6 +59,7 @@ bool        zinc_cuda_event_elapsed(ZincEvent a, ZincEvent b, float *ms);
 void        zinc_cuda_event_destroy(ZincEvent e);
 bool        zinc_cuda_event_record(ZincEvent e, ZincStream s);
 bool        zinc_cuda_event_sync(ZincEvent e);
+bool        zinc_cuda_event_done(ZincEvent e);
 bool        zinc_cuda_stream_wait_event(ZincStream s, ZincEvent e);
 /* The last driver failure's CUresult in this thread (0: none yet); 2 is OOM
    (recoverable), 700/715/719-class codes are sticky context faults. Names only. */

@@ -4,6 +4,7 @@
 #include "../quant/quant_q4.h"
 #include "../quant/quant_bp3.h"
 #include "../quant/quant_tcq.h"
+#include "../quant/quant_tcq4.h"
 
 typedef const int8_t *const *Aq;
 typedef const int32_t *const *Sums;
@@ -117,6 +118,43 @@ void zinc_gemm_bp3(const QuarryBp3Matrix *m, size_t nt, Aq aq, Sums sum, Scales 
     }
 }
 
+/* gemv_tcq4_avx512.c's decode, two steps at a time */
+static inline __m512i nib5(__m256i v) {
+    const __m512i w = _mm512_cvtepu8_epi16(v);
+    return _mm512_ternarylogic_epi32(w, _mm512_slli_epi16(w, 4), _mm512_set1_epi16(0x0F0F), 0xA8);
+}
+
+void zinc_gemm_tcq4(const ZincTcq4Matrix *m, size_t nt, Aq aq, Sums sum, Scales scale, Ys y) {
+    const size_t ng = m->n_groups, nrt = m->n_row_tiles;
+#if defined(__AVX512VBMI__) && defined(__AVX512VBMI2__)
+    if (ng <= MAXG) {
+        const __m512i tab = _mm512_broadcast_i64x4(_mm256_loadu_si256((const __m256i *)zinc_tcq4_table)), one = _mm512_set1_epi32(0x11111111);
+        alignas(64) __m512i w[2 * MAXG * 16];
+        for (size_t rt = 0; rt < nrt; rt += 2) {
+            const int nr = rt + 1 < nrt ? 2 : 1;
+            const uint8_t *tb = m->tiles + rt * ng * ZINC_TCQ4_TILE_BYTES;
+            for (size_t i = 0; i < nr * ng; i++) {
+                const uint8_t *p = tb + i * ZINC_TCQ4_TILE_BYTES;
+                __m512i last = _mm512_loadu_si512(p + 448);
+                for (size_t s = 0; s < 16; s += 2) {
+                    const __m512i cur = _mm512_loadu_si512(p + s * 32), prev = _mm512_alignr_epi64(cur, last, 4);
+                    __m512i h = _mm512_ternarylogic_epi32(_mm512_shldi_epi32(cur, prev, 8), _mm512_shldi_epi32(cur, prev, 12), _mm512_shldi_epi32(cur, prev, 20), 0x96);
+                    h = _mm512_and_si512(h, one);
+                    h = _mm512_or_si512(_mm512_add_epi32(h, h), _mm512_and_si512(_mm512_shldi_epi32(cur, prev, 24), one));
+                    const __m512i a = nib5(_mm512_castsi512_si256(cur)), b = nib5(_mm512_extracti64x4_epi64(cur, 1));
+                    w[i * 16 + s] = _mm512_permutexvar_epi8(_mm512_xor_si512(_mm512_add_epi8(a, a), nib5(_mm512_castsi512_si256(h))), tab);
+                    w[i * 16 + s + 1] = _mm512_permutexvar_epi8(_mm512_xor_si512(_mm512_add_epi8(b, b), nib5(_mm512_extracti64x4_epi64(h, 1))), tab);
+                    last = cur;
+                }
+            }
+            tokens(w, ng, nr, 0, 128.0f, m->scales_f16 + rt * ng * 8, 0, nt, aq, sum, scale, y, rt * 8, m->rows);
+        }
+        return;
+    }
+#endif
+    for (size_t t = 0; t < nt; t++) zinc_gemv_tcq4_avx512(m, aq[t], sum[t], scale[t], y[t]);
+}
+
 void zinc_gemm_q4(const ZincQ4Matrix *m, size_t nt, Aq aq, Sums sum, Scales scale, Ys y) {
     const size_t ng = m->n_groups, nrt = m->n_row_tiles;
     if (ng > MAXG) {
@@ -175,6 +213,9 @@ void zinc_gemm_bp3(const QuarryBp3Matrix *m, size_t nt, Aq aq, Sums sum, Scales 
 }
 void zinc_gemm_q4(const ZincQ4Matrix *m, size_t nt, Aq aq, Sums sum, Scales scale, Ys y) {
     for (size_t t = 0; t < nt; t++) zinc_gemv_q4_avx512(m, aq[t], sum[t], scale[t], y[t]);
+}
+void zinc_gemm_tcq4(const ZincTcq4Matrix *m, size_t nt, Aq aq, Sums sum, Scales scale, Ys y) {
+    for (size_t t = 0; t < nt; t++) zinc_gemv_tcq4_avx512(m, aq[t], sum[t], scale[t], y[t]);
 }
 void zinc_gemm_tcq3(const ZincTcqMatrix *m, size_t nt, Aq aq, Sums sum, Scales scale, Ys y) {
     for (size_t t = 0; t < nt; t++) zinc_gemv_tcq3_avx512(m, aq[t], sum[t], scale[t], y[t]);

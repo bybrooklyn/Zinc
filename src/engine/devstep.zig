@@ -1624,6 +1624,7 @@ fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.X
         return null;
     }) orelse return null;
     errdefer x.deinit();
+    x.background = x.s.o.policy == .lfu and hal.api == .cuda and !hal.metal;
     if (model.layers[0].moe.bp.?.rot != null) {
         x.rot = try @import("xrot.zig").XRot.init(gpa, gpu, c.hidden_size, c.moe_inter) orelse {
             x.deinit();

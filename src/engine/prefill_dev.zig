@@ -338,6 +338,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // unmap empty or barely-populated decode cache slabs during prefill so chunkPlan gets 4K chunks without lending lm_head
     var xc_slabs: usize = 0;
     if (tokens.len >= 512 and @import("xadapt.zig").active == null) if (d.xc) |xc_| {
+        try xc_.finishFills();
         const empty = xc_.s.fills == 0;
         const sparse = tokens.len >= 2048 and xc_.s.fills <= 32;
         const tight = tokens.len >= 2048 and @import("placement.zig").avail(gpu) < (2400 << 20);

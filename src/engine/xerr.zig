@@ -303,6 +303,7 @@ fn column(names: []const Kind, vals: []const f64, k: Kind) !f64 {
     if (std.mem.indexOfScalar(Kind, names, k)) |i| return vals[i];
     const like: Kind = switch (k) {
         .tcq3 => .bp3,
+        .tcq4 => .q4,
         .q6 => .q4,
         .q8s => .q8,
         else => return error.BadTable,

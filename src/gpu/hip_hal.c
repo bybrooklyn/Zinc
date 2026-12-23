@@ -330,6 +330,7 @@ bool zinc_hip_event_elapsed(ZincEvent a, ZincEvent b, float *ms) { bind(); retur
 void zinc_hip_event_destroy(ZincEvent e) { bind(); if (G.ready && e) G.EventDestroy(e); }
 bool zinc_hip_event_record(ZincEvent e, ZincStream s) { bind(); return G.ready && G.EventRecord(e, s) == 0; }
 bool zinc_hip_event_sync(ZincEvent e) { bind(); return G.ready && wait_done("event_sync", G.EventQuery, e); }
+bool zinc_hip_event_done(ZincEvent e) { bind(); return G.ready && G.EventQuery(e) == 0; }
 bool zinc_hip_stream_wait_event(ZincStream s, ZincEvent e) { bind(); return G.ready && G.StreamWaitEvent(s, e, 0) == 0; }
 
 bool zinc_hip_host_register(void *p, size_t n) {

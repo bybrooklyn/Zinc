@@ -54,6 +54,8 @@ pub const Slots = struct {
     fills_left: usize = 0,
     pending: [max_fills]Fill = undefined,
     n_pending: usize = 0,
+    flying: [max_fills]Fill = undefined, // uploading, their slots still busy (launch)
+    n_flying: usize = 0,
     hits: u64 = 0,
     lookups: u64 = 0,
     fills: u64 = 0,
@@ -255,19 +257,36 @@ pub const Slots = struct {
 
     /// The queued fills are in VRAM: lookups find them now.
     pub fn land(s: *Slots) void {
-        for (s.pending[0..s.n_pending]) |p| {
+        s.landAll(s.pending[0..s.n_pending]);
+        s.n_pending = 0;
+    }
+
+    /// The queued fills are uploading: lookups still miss them, until landFlying.
+    pub fn launch(s: *Slots) void {
+        std.debug.assert(s.n_flying == 0);
+        @memcpy(s.flying[0..s.n_pending], s.pending[0..s.n_pending]);
+        s.n_flying = s.n_pending;
+        s.n_pending = 0;
+    }
+
+    pub fn landFlying(s: *Slots) void {
+        s.landAll(s.flying[0..s.n_flying]);
+        s.n_flying = 0;
+    }
+
+    fn landAll(s: *Slots, fs: []const Fill) void {
+        for (fs) |p| {
             s.fills += 1;
             s.owner[p.slot] = @intCast(p.e);
             s.slot_of[p.li * s.experts + p.e] = @intCast(p.slot);
         }
-        s.n_pending = 0;
     }
 
     /// New quotas (xadapt.zig, between steps): each layer keeps its strongest entries (lfu:
     /// count, lru2: recency), the rest are evicted; pending fills are dropped. Returns, for
     /// each new slot, the old slot it took over or -1 (empty); the caller frees it.
     pub fn resize(s: *Slots, gpa: std.mem.Allocator, quota: []const usize) ![]i32 {
-        std.debug.assert(quota.len == s.layers);
+        std.debug.assert(quota.len == s.layers and s.n_flying == 0);
         s.drop();
         var n: usize = 0;
         for (quota) |q| n += @min(q, s.experts);

@@ -215,6 +215,7 @@ pub fn kindCap(k: bpx.Kind) ?[]const u8 {
         .bp2, .bp3, .q4, .q8 => null,
         // not in known_caps yet: zir build takes v1/v2 Q4ZB files only, so no package has it
         .tcq3 => "experts.tcq3",
+        .tcq4 => "experts.tcq4",
         // split-layout formats (xexact.cuh on CUDA, the CPU's gemvSplit elsewhere): a build
         // that lacks them (earlier ones) refuses the package as UnknownCapability
         .q6 => "experts.q6",

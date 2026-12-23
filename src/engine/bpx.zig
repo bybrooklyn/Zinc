@@ -127,13 +127,13 @@ pub fn layerAt(a: std.mem.Allocator, bytes: []const u8, l: Layout, li: usize, se
 fn cpuOnly(k: Kind) bool {
     return switch (k) {
         .q8, .tcq3 => true,
-        .bp2, .bp3, .q4, .q6, .q8s => false,
+        .bp2, .bp3, .q4, .q6, .q8s, .tcq4 => false,
     };
 }
 
 /// Formats only the CUDA kernels (xexact.cuh) decode: Vulkan (moe.comp), HIP and Metal do not.
 fn cudaOnly(k: Kind) bool {
-    return k == .q6 or k == .q8s;
+    return k == .q6 or k == .q8s or k == .tcq4;
 }
 
 /// Whether the backend in use decodes q6 and q8s: CUDA, or not chosen yet (plan sizing runs
@@ -187,7 +187,7 @@ pub fn widest(model: anytype) [2]u8 {
 
 /// The layer's zero points (gate_up, down), for the VRAM cache's kernels.
 pub fn zeroPoints(l: Layer) [2]f32 {
-    return .{ l.gu[0].kind.zp(), l.dn[0].kind.zp() };
+    return .{ l.gu[0].kind.gpuZp(), l.dn[0].kind.gpuZp() };
 }
 
 fn bad(msg: []const u8) error{BadExpertsFile} {
