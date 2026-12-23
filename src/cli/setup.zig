@@ -242,6 +242,14 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
         if (!runSelf(io, a, &.{ "pull", official }, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");
         have_pkg = @import("../zir/mount.zig").isPackage(io, pkg_dir);
     }
+    if (have_pkg and !@import("../zir/mount.zig").isChecked(io, pkg_dir)) {
+        // every file is there by then (pull writes the manifest last): the check alone is missing
+        try out.print("  {s}package         {s}: its install stopped before the final check\n", .{ mark(false), pkg_dir });
+        if (try ask.yes(out, "Finish the check now?", true) and !runSelf(io, a, &.{ "zir", "verify", "--allow-missing-optional", pkg_dir }, out))
+            try out.writeAll("zn: the package did not pass; run the `zn pull` that installed it again to repair it\n");
+        have_pkg = @import("../zir/mount.zig").isChecked(io, pkg_dir);
+        picked_pkg = true;
+    }
     if (have_pkg) try out.print("  {s}package         {s} (zn chat and zn serve use it)\n", .{ mark(true), pkg_dir });
     if (!have_pkg and !have_model and !picked_pkg) {
         try out.writeAll("  no package and no checkpoint: `zn pull` downloads the ready-made package (42 GB)\n");

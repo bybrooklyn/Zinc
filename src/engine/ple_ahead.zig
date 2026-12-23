@@ -74,8 +74,9 @@ pub const Ahead = struct {
         _ = prio.set(.helper); // docs/26 §5.3 says normal (critical path); one line to flip
         const cache = a.p.cache.?;
         var buf: [ple.max_row_bytes]u8 align(16) = undefined;
-        while (!a.stopping.load(.acquire)) {
-            const seen = a.wake.load(.acquire);
+        while (true) {
+            const seen = a.wake.load(.acquire); // before stopping: destroy's wake after it is not missed
+            if (a.stopping.load(.acquire)) return;
             const w = a.work.load(.acquire);
             if (w & 0xffff >= a.cnt[(w >> 16) & 1].load(.monotonic)) {
                 a.io.futexWaitUncancelable(u32, &a.wake.raw, seen);

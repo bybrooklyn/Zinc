@@ -4,6 +4,8 @@
 data_dir := if path_exists(home_directory() / ".zinc") == "true" { home_directory() / ".zinc" } else if path_exists(home_directory() / ".q4z") == "true" { home_directory() / ".q4z" } else { home_directory() / ".zinc" }
 
 model := env("ZINC_MODEL", data_dir / "models/raw")
+# `just perf`: the model `zn serve` would open, unless ZINC_MODEL names one
+perf_model := if env("ZINC_MODEL", "") == "" { "" } else { "--model '" + model + "'" }
 experts := env("ZINC_EXPERTS", data_dir / "models/experts.q4x")
 # GPTQ calibration text; never one of the KL or gate texts
 calib_text := env("ZINC_CALIB_TEXT", data_dir / "calib.txt")
@@ -108,11 +110,11 @@ bench which="gpu": build
 
 # (real model) the perf suite: decode short/8K, prefill 8K, KL vs ref; appends ~/.zinc/perf/history.jsonl
 perf *flags: build
-    {{bin}} bench model --model {{model}} {{flags}}
+    {{bin}} bench model {{perf_model}} {{flags}}
 
 # (real model) the perf suite, then the change vs the last valid record on this machine
 perf-compare *flags: build
-    {{bin}} bench model --model {{model}} --compare {{flags}}
+    {{bin}} bench model {{perf_model}} --compare {{flags}}
 
 # the perf harness end to end on the tiny model (no real model; its own history file)
 perf-dry *flags: build
@@ -192,10 +194,10 @@ kld: build
 # Maps the 112 GB checkpoint with BF16 experts (needs RAM to cache most of it, else slow);
 # ~1 MB a scored token on disk, ~2.5 GB in all. The chat text (tools) is read whole and
 # keeps only its assistant turns. Held out: never pass them to `just calib`.
-# (real model) BF16 gate references, one per tools/gate/*.txt
+# (real model) BF16 gate references, one per short text of tools/gate (the long ones: gate-long-refs)
 gate-refs tokens="512": build
     mkdir -p {{gate_refs}}
-    for t in tools/gate/*.txt; do n={{tokens}}; [ "$(basename $t)" = tools.txt ] && n=all; {{bin}} kld --model {{model}} --text $t --save {{gate_refs}}/$(basename $t .txt).logits --tokens $n || exit 1; done
+    for t in code math prose tools; do n={{tokens}}; if [ $t = tools ]; then n=all; fi; {{bin}} kld --model {{model}} --text tools/gate/$t.txt --save {{gate_refs}}/$t.logits --tokens $n || exit 1; done
 
 # (real model) the quality gate on the experts file; exit 3 on a hard fail (docs/04)
 gate: build

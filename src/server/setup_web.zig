@@ -201,7 +201,12 @@ fn job(o: Options) void {
         if (!mount.isPackage(io, p.package)) return fail("the package is not complete");
         return;
     }
-    if (mount.isPackage(io, p.package)) return;
+    if (mount.isPackage(io, p.package)) {
+        if (mount.isChecked(io, p.package)) return;
+        begin(.package); // its install stopped before the final check
+        if (!runNoted(io, &.{ zn, "zir", "verify", "--allow-missing-optional", p.package })) return fail("the package did not pass its check; run the `zn pull` that installed it again");
+        return;
+    }
     if ((steps.badShards(io, a, p.model) orelse 1) != 0 and o.download) {
         begin(.download);
         if (!runNoted(io, &.{ zn, "pull", "--run", "--out", p.model })) return fail("the download stopped; start again to resume");
@@ -256,7 +261,7 @@ pub fn status(alloc: std.mem.Allocator, serving: bool) ![]u8 {
         missing = steps.badShards(c.io, a, c.paths.model);
         experts = missing == 0 and steps.expertsOk(c.io, a, c.paths.model, c.paths.experts);
         mtp = exists(c.io, c.paths.mtp);
-        pkg = mount.isPackage(c.io, c.paths.package);
+        pkg = mount.isPackage(c.io, c.paths.package) and mount.isChecked(c.io, c.paths.package);
         // offered first when there is no package and no complete checkpoint (setup.zig's order)
         if (!pkg and missing != 0 and zir_pull.official_repo.len > 0) {
             if (chosenVariant(c.io, a, c.paths.package, ram_gib_override orelse preflight.probeTotalRamGib(c.io), free_override orelse freeBytesAt(a, c.paths.package))) |v|
@@ -329,7 +334,7 @@ fn ready() bool {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    if (mount.isPackage(c.io, c.paths.package)) return true;
+    if (mount.isPackage(c.io, c.paths.package)) return mount.isChecked(c.io, c.paths.package);
     return steps.badShards(c.io, a, c.paths.model) == 0 and steps.expertsOk(c.io, a, c.paths.model, c.paths.experts);
 }
 
@@ -493,6 +498,8 @@ test "package offered first when none exists, not when one does" {
     // a package (manifest.json) there: offered gone, set_up true
     try std.Io.Dir.cwd().createDirPath(std.testing.io, try std.fmt.allocPrint(aa, "{s}/models/zir", .{dir}));
     try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fmt.allocPrint(aa, "{s}/models/zir/manifest.json", .{dir}), .data = "{}" });
+    try std.testing.expect(!ready()); // not checked yet
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fmt.allocPrint(aa, "{s}/models/zir/verified.stamp", .{dir}), .data = "" });
     const s2 = try status(a, false);
     defer a.free(s2);
     try std.testing.expect(std.mem.indexOf(u8, s2, "\"package\":{\"ok\":true,\"offered\":null}") != null);
