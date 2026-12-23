@@ -227,12 +227,12 @@ The plan it followed:
   - Port in the order the device step uses the kernels: int8 matvec (q8, q8q8), rmsnorm and
     small ops, GDN, attention, then the expert-cache and prefill GEMMs.
 - **Extensions:**
-  - Required: `VK_KHR_shader_integer_dot_product` (dp4a; packed 4x8 dot, fast on RDNA2+,
-    Arc and Turing+), `KHR_shader_subgroup` arithmetic and shuffle (warp reductions; subgroup
+  - Required: `KHR_shader_subgroup` arithmetic and shuffle (warp reductions; subgroup
     size 32 or 64, so kernels take it as a specialization constant), and 8- and 16-bit
     storage.
-  - Optional: `VK_KHR_cooperative_matrix` for prefill and vision (the mma equivalent), and
-    `shaderFloat16`.
+  - Optional: `VK_KHR_shader_integer_dot_product` (dp4a; packed 4x8 dot, fast on RDNA2+,
+    Arc and Turing+), `VK_KHR_cooperative_matrix` for prefill and vision (the mma
+    equivalent), and `shaderFloat16`.
 - **Graphs to command buffers:** the device step is a fixed sequence a layer.
   - Record one command buffer a segment (between handoffs), with pipeline barriers between
     dependent dispatches, and resubmit it every token.
@@ -260,6 +260,8 @@ The plan it followed:
 - Worth doing only if Vulkan is measured well short of it on the same card.
 
 ### Metal (Apple Silicon)
+
+The Metal backend is built (docs/32). The notes below are the plan written before it.
 - MSL kernels: simdgroup reductions, `simdgroup_matrix` for prefill. No dp4a: int8 dot
   products are emulated (char4 dot), or use f16 math, which is full-rate on Apple GPUs.
 - Command buffers are re-encoded each token (cheap) or replayed with indirect command

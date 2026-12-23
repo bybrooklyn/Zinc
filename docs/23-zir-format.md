@@ -225,7 +225,7 @@ GPU-resident decode step gives the same logits as the raw checkpoint uploaded as
 same bytes in VRAM). A changed package is refused until it is verified again. `zn gen` runs
 on the package.
 
-PLE tables in a row codec (`q8g128`/`q4g32`, `--ple-codec`) load as `rowq` tables. The
+PLE tables in a row codec (`q8g32`/`q8g128`/`q4g32`, `--ple-codec`) load as `rowq` tables. The
 mount puts each such entry's bytes in `Checkpoint.files` under `rowq.<codec>.<cols>/<name>`
 (`ple.tableName`; a file entry's name never holds `/`), not in the tensor map. `Model.init`
 finds them (`ple.findTable`), builds a `rowq.Table` per shard with the model's row width,
