@@ -43,11 +43,16 @@ pub fn closeListener(sock: c.fd_t, port: u16, thread: ?@import("std").Thread) vo
         if (builtin.os.tag == .linux) {
             _ = c.shutdown(sock, c.SHUT.RDWR);
         } else {
+            var woke = false;
             const w = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
             if (w >= 0) {
                 const addr: c.sockaddr.in = .{ .family = c.AF.INET, .port = @import("std").mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
-                _ = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in));
+                woke = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) == 0;
                 _ = c.close(w);
+            }
+            if (!woke) { // nothing will wake accept: closing the listener does, so join() returns
+                _ = c.close(sock);
+                return t.join();
             }
         }
         t.join();
