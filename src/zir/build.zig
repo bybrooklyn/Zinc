@@ -42,6 +42,8 @@ pub const Options = struct {
     upstream_repo: []const u8 = "Qwen/Qwen4-35B-A3B",
     /// Upstream commit; default: what `hf download` recorded in the model directory.
     revision: ?[]const u8 = null,
+    /// Free bytes at out_dir; null: ask the file system (tests set it).
+    free: ?u64 = null,
 };
 
 pub const notice = "Derived from the upstream model named above, licensed under the Apache License 2.0; " ++
@@ -434,6 +436,26 @@ fn makeVocab(io: std.Io, a: std.mem.Allocator, tok_path: []const u8, vocab_size:
     return draft_vocab.build(a, vocab_size, draft_vocab.default_n, counts, always.items);
 }
 
+/// Refuse before the first write when the package cannot fit (half an hour of work otherwise).
+/// Hot rows and small files are inside the 1 GiB to spare.
+fn room(a: std.mem.Allocator, ck: *const ckpt_zig.Checkpoint, names: []const []const u8, classes: []const ?Class, experts: u64, o: *const Options) !void {
+    var need: u64 = experts;
+    for (names, classes) |n, cl| {
+        const t = ck.get(n).?;
+        var shape: [mf.max_dims]u64 = undefined;
+        for (t.shape, 0..) |d, i| shape[i] = d;
+        if (cl) |x| need += mf.tensorBytes(t.dtype, shape[0..t.shape.len], x.codec).?; // plan() checked it
+    }
+    const free = o.free orelse @import("../engine/ple_extract.zig").freeBytes(try a.dupeSentinel(u8, o.out_dir, 0)) orelse return;
+    if (need + (1 << 30) <= free) return;
+    diag.set("needs {d:.2} GiB + 1 GiB spare in '{s}', {d:.2} GiB free", .{ gib(need), o.out_dir, gib(free) });
+    return error.NoSpace;
+}
+
+fn gib(b: u64) f64 {
+    return @as(f64, @floatFromInt(b)) / (1 << 30);
+}
+
 fn badTensor(name: []const u8) error{BadTensor} {
     diag.set("tensor '{s}' has a shape ZIR cannot store", .{name});
     return error.BadTensor;
@@ -491,6 +513,7 @@ pub fn build(io: std.Io, gpa: std.mem.Allocator, o: *const Options, log: ?*std.I
         hot_layers = try hot.pick(gpa, a, &ck, cfg_raw, tj, text, n);
     };
     try cwd.createDirPath(io, try std.fmt.allocPrint(a, "{s}/shards", .{o.out_dir})); // inputs good: write
+    try room(a, &ck, names, classes, ex_size, o);
 
     var b: Builder = .{
         .io = io,

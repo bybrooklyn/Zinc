@@ -5,6 +5,7 @@ const mf = @import("manifest.zig");
 const zb = @import("build.zig");
 const zv = @import("verify.zig");
 const stamp = @import("stamp.zig");
+const diag = @import("../engine/diag.zig");
 const bpx = @import("../engine/bpx.zig");
 const gpu = @import("../engine/gpu.zig");
 const rowq = @import("../quant/rowq.zig");
@@ -367,6 +368,23 @@ test "zir: malformed manifests are refused" {
     try refuse(&f, error.BadComponent, edits.empty);
     try refuse(&f, error.BadComponent, edits.wrongKind);
     try testing.expectError(error.BadManifest, mf.parse(testing.allocator, "{\"format\":\"zir\""));
+}
+
+test "zir: a build that cannot fit is refused before the first shard" {
+    var f = try fixture();
+    defer f.deinit();
+    const io = testing.io;
+    const s = try zb.build(io, testing.allocator, &f.opts, null);
+    f.opts.out_dir = f.path("pkg2");
+    f.opts.free = (1 << 30) + s.bytes / 2;
+    try testing.expectError(error.NoSpace, zb.build(io, testing.allocator, &f.opts, null));
+    try testing.expect(std.mem.indexOf(u8, diag.last, "GiB free") != null);
+    var d = try std.Io.Dir.cwd().openDir(io, f.path("pkg2/shards"), .{ .iterate = true });
+    defer d.close(io);
+    var it = d.iterate();
+    try testing.expect(try it.next(io) == null);
+    f.opts.free = (1 << 30) + s.bytes;
+    _ = try zb.build(io, testing.allocator, &f.opts, null);
 }
 
 test "zir: experts from other weights are refused at build" {
