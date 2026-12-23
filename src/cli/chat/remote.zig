@@ -176,13 +176,18 @@ pub const Remote = struct {
         var arena_state = std.heap.ArenaAllocator.init(r.gpa);
         defer arena_state.deinit();
         const a = arena_state.allocator();
-        const payload = try std.fmt.allocPrint(a, "{{\"conversation\":\"{s}\",\"id\":\"{s}\",\"decision\":\"{s}\"}}", .{ conv, id, decision });
+        const payload = try std.json.Stringify.valueAlloc(a, .{ .conversation = conv, .id = id, .decision = decision }, .{});
         const fd = hc.connect(r.port, 10) orelse return r.fail("the server stopped answering", .{});
         defer _ = libc.close(fd);
         try hc.send(a, fd, "POST", r.port, "/zinc/tools/approve", r.key, payload);
         var buf: [512]u8 = undefined;
-        const n = libc.read(fd, &buf, buf.len);
-        if (n < 12 or hc.status(buf[0..@intCast(n)]) != 200) return r.fail("the server refused the tool decision", .{});
+        var got: usize = 0;
+        while (got < 12) { // the status line may come in pieces
+            const n = libc.read(fd, buf[got..].ptr, buf.len - got);
+            if (n <= 0) break;
+            got += @intCast(n);
+        }
+        if (hc.status(buf[0..got]) != 200) return r.fail("the server refused the tool decision", .{});
     }
 };
 
