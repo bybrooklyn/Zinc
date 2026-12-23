@@ -9,14 +9,16 @@ const prio = @import("../gov/prio.zig");
 const ple = @import("ple.zig");
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;
+const ram_budget = @import("ram_budget.zig");
 
 // Blocking reads: threads are the queue depth. While the SSD trims (btrfs discard=async),
 // a read takes 8-20 ms: 6,000 rows took 453 ms at depth 32, 130 at 256 (docs/benchmarks.md).
+// A thread costs ~1.3 MB while it runs (zn's peak +300 MB at 256), so a RAM budget keeps 32.
 const max_threads = 256;
 const min_threads = 32; // also the depth through the mapping: a fault may decompress on the CPU
 
-fn depth(n_tok: usize, direct: bool) usize {
-    return if (direct) std.math.clamp(n_tok / 4, min_threads, max_threads) else min_threads;
+fn depth(n_tok: usize, direct: bool, budget: bool) usize {
+    return if (direct and !budget) std.math.clamp(n_tok / 4, min_threads, max_threads) else min_threads;
 }
 
 const min_tokens = 64; // fewer (decode batches, spec rounds): not worth the threads
@@ -63,7 +65,7 @@ pub const Warm = struct {
         const direct = for (m.layers) |*l| {
             if (l.ple) |*p| if (p.direct != null) break true;
         } else false;
-        for (w.threads[0..depth(tokens.len, direct)]) |*t| {
+        for (w.threads[0..depth(tokens.len, direct, ram_budget.request != null or ram_budget.auto)]) |*t| {
             t.* = std.Thread.spawn(.{}, worker, .{w}) catch break;
             w.n += 1;
         }
@@ -137,9 +139,10 @@ pub const Warm = struct {
     }
 };
 
-test "read depth: by the prompt with direct reads, else the least" {
-    try std.testing.expectEqual(32, depth(64, true));
-    try std.testing.expectEqual(250, depth(1000, true));
-    try std.testing.expectEqual(256, depth(8192, true));
-    try std.testing.expectEqual(32, depth(8192, false));
+test "read depth: by the prompt with direct reads, else and under a RAM budget the least" {
+    try std.testing.expectEqual(32, depth(64, true, false));
+    try std.testing.expectEqual(250, depth(1000, true, false));
+    try std.testing.expectEqual(256, depth(8192, true, false));
+    try std.testing.expectEqual(32, depth(8192, false, false));
+    try std.testing.expectEqual(32, depth(8192, true, true));
 }
