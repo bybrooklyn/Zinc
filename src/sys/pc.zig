@@ -37,16 +37,44 @@ pub fn initConsole() void {
     _ = con.enableVt(2);
 }
 
-/// Close a 127.0.0.1 listener on `port` that another thread may be blocked in accept() on.
-/// Windows: shutdown() on that socket blocks until the accept returns, so a connection wakes it.
-pub fn closeListener(sock: c.fd_t, port: u16) void {
-    if (windows) {
-        const w = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
-        if (w >= 0) {
-            const addr: c.sockaddr.in = .{ .family = c.AF.INET, .port = @import("std").mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
-            _ = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in));
-            _ = c.close(w);
+/// Wake the stopped accept loop and join it before closing its loopback listener.
+pub fn closeListener(sock: c.fd_t, port: u16, thread: ?@import("std").Thread) void {
+    if (thread) |t| {
+        if (builtin.os.tag == .linux) {
+            _ = c.shutdown(sock, c.SHUT.RDWR);
+        } else {
+            const w = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+            if (w >= 0) {
+                const addr: c.sockaddr.in = .{ .family = c.AF.INET, .port = @import("std").mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+                _ = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in));
+                _ = c.close(w);
+            }
         }
-    } else _ = c.shutdown(sock, c.SHUT.RDWR);
+        t.join();
+    }
     _ = c.close(sock);
+}
+
+test "listener shutdown keeps the descriptor open until its worker exits" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const std = @import("std");
+    var fds: [2]c.fd_t = undefined;
+    try std.testing.expectEqual(0, c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds));
+    _ = c.close(fds[1]);
+    const Worker = struct {
+        fd: c.fd_t,
+        open: bool = false,
+
+        fn run(w: *@This()) void {
+            var buf: [1]u8 = undefined;
+            if (c.read(w.fd, &buf, buf.len) == 0) w.open = c.fcntl(w.fd, c.F.GETFD) >= 0;
+        }
+    };
+    var worker: Worker = .{ .fd = fds[0] };
+    const thread = std.Thread.spawn(.{}, Worker.run, .{&worker}) catch |err| {
+        _ = c.close(fds[0]);
+        return err;
+    };
+    closeListener(fds[0], 0, thread);
+    try std.testing.expect(worker.open);
 }

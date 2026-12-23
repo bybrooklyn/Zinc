@@ -56,7 +56,20 @@ pub const Tiers = struct {
         const ne = layers[0].gu.len;
         const n = layers.len * ne;
         const t = try gpa.create(Tiers);
-        t.* = .{ .layers = layers, .span = span, .max_hot = n, .counts = try gpa.alloc(std.atomic.Value(u32), n), .pfcounts = try gpa.alloc(std.atomic.Value(u32), n), .score = try gpa.alloc(f32, n), .hot = try gpa.alloc(bool, n), .expert_bytes = try gpa.alloc(u64, n), .wn_cache = try gpa.alloc(std.atomic.Value(u8), n), .budget = .init(budget), .half_uses = half_per_expert * @as(f64, @floatFromInt(n)) };
+        errdefer gpa.destroy(t);
+        const counts = try gpa.alloc(std.atomic.Value(u32), n);
+        errdefer gpa.free(counts);
+        const pfcounts = try gpa.alloc(std.atomic.Value(u32), n);
+        errdefer gpa.free(pfcounts);
+        const score = try gpa.alloc(f32, n);
+        errdefer gpa.free(score);
+        const hot = try gpa.alloc(bool, n);
+        errdefer gpa.free(hot);
+        const expert_bytes = try gpa.alloc(u64, n);
+        errdefer gpa.free(expert_bytes);
+        const wn_cache = try gpa.alloc(std.atomic.Value(u8), n);
+        errdefer gpa.free(wn_cache);
+        t.* = .{ .layers = layers, .span = span, .max_hot = n, .counts = counts, .pfcounts = pfcounts, .score = score, .hot = hot, .expert_bytes = expert_bytes, .wn_cache = wn_cache, .budget = .init(budget), .half_uses = half_per_expert * @as(f64, @floatFromInt(n)) };
         @memset(t.counts, .init(0));
         @memset(t.pfcounts, .init(0));
         @memset(t.wn_cache, .init(0));
@@ -91,7 +104,7 @@ pub const Tiers = struct {
 
     fn capped(t: *Tiers) void {
         if (t.map_capped) return;
-        t.map_capped = true;
+        @atomicStore(bool, &t.map_capped, true, .monotonic); // json() reads it unlocked
         var nh: usize = 0;
         for (t.hot) |h| nh += @intFromBool(h);
         const lim = if (t.map_max > 0) t.map_max else sysMaxMaps();
@@ -253,7 +266,7 @@ pub const Tiers = struct {
         }
         for (t.hot) |*h| @atomicStore(bool, h, hot, .monotonic);
         t.resident.store(if (hot) t.total else 0, .release);
-        if (hot) t.moves += 1 else t.drops += 1;
+        if (hot) @atomicStore(u64, &t.moves, t.moves + 1, .monotonic) else @atomicStore(u64, &t.drops, t.drops + 1, .monotonic);
     }
 
     /// A driver round: at most `max_move` bytes, or fill_bytes while the tier is far from
@@ -390,10 +403,10 @@ pub const Tiers = struct {
         @atomicStore(bool, &t.hot[i], hot, .monotonic);
         if (hot) {
             _ = t.resident.fetchAdd(t.expert_bytes[i], .acq_rel);
-            t.moves += 1;
+            @atomicStore(u64, &t.moves, t.moves + 1, .monotonic);
         } else {
             _ = t.resident.fetchSub(t.expert_bytes[i], .acq_rel);
-            t.drops += 1;
+            @atomicStore(u64, &t.drops, t.drops + 1, .monotonic);
         }
         return true;
     }
@@ -401,7 +414,7 @@ pub const Tiers = struct {
     pub fn json(t: *const Tiers, w: *std.Io.Writer) !void {
         var nh: usize = 0;
         for (t.hot) |*h| nh += @intFromBool(@atomicLoad(bool, h, .monotonic)); // unlocked
-        try w.print("{{\"resident_mb\":{d},\"budget_mb\":{d},\"hot\":{d},\"experts\":{d},\"max_hot\":{d},\"map_capped\":{},\"moves\":{d},\"drops\":{d}}}", .{ t.resident.load(.acquire) >> 20, t.budget.load(.acquire) >> 20, nh, t.hot.len, t.max_hot, t.map_capped, t.moves, t.drops });
+        try w.print("{{\"resident_mb\":{d},\"budget_mb\":{d},\"hot\":{d},\"experts\":{d},\"max_hot\":{d},\"map_capped\":{},\"moves\":{d},\"drops\":{d}}}", .{ t.resident.load(.acquire) >> 20, t.budget.load(.acquire) >> 20, nh, t.hot.len, t.max_hot, @atomicLoad(bool, &t.map_capped, .monotonic), @atomicLoad(u64, &t.moves, .monotonic), @atomicLoad(u64, &t.drops, .monotonic) });
     }
 };
 

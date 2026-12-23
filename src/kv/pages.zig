@@ -164,15 +164,15 @@ pub const Rows = struct {
     /// Become a fork of src: hold its pages (refcounts up), drop the others. Needs
     /// `reserve(src.pages.len)` first. A tail page held by just the two is handed back
     /// to its rows below len, so the next write needs no copy.
-    pub fn assign(r: *Rows, src: *const Rows) void {
+    pub fn assign(r: *Rows, src: *const Rows) !void {
+        const n = src.pages.items.len;
+        if (r.pages.capacity < n) return error.InsufficientPageCapacity;
         if (r.row_bytes != src.row_bytes or r.shift != src.shift) {
             r.truncate(0);
             r.trim();
             r.row_bytes = src.row_bytes;
             r.shift = src.shift;
         }
-        const n = src.pages.items.len;
-        std.debug.assert(r.pages.capacity >= n);
         r.low = @min(r.low, src.len); // and no row of a page that is replaced below
         for (src.pages.items, 0..) |p, i| {
             if (i < r.pages.items.len and r.pages.items[i] == p) continue;
@@ -244,7 +244,7 @@ fn expectRows(r: *const Rows, from: usize, to: usize, tag: u8) !void {
 fn fork(r: *const Rows, a: std.mem.Allocator) !Rows {
     var f = Rows.init(r.row_bytes);
     try f.reserve(a, r.pages.items.len);
-    f.assign(r);
+    try f.assign(r);
     return f;
 }
 
@@ -305,24 +305,25 @@ test "pages: a snapshot round trip copies nothing" {
     var snap = Rows.init(3);
     defer snap.deinit(a);
     try fill(&st, a, 0, 6, 0);
+    try testing.expectError(error.InsufficientPageCapacity, snap.assign(&st));
     try snap.reserve(a, st.pages.items.len);
-    snap.assign(&st); // save at 6
+    try snap.assign(&st); // save at 6
     const tail = st.pages.items[1];
     for (0..3) |_| {
         try fill(&st, a, 6, 7, 50); // a rejected draft
         try testing.expectEqual(tail, st.pages.items[1]);
         try st.reserve(a, snap.pages.items.len);
-        st.assign(&snap); // restore: the tail goes back to row 6
+        try st.assign(&snap); // restore: the tail goes back to row 6
         try fill(&st, a, 6, 7, 0);
         try testing.expectEqual(tail, st.pages.items[1]);
-        st.assign(&snap); // the next round starts from the snapshot again
+        try st.assign(&snap); // the next round starts from the snapshot again
     }
     // a third holder blocks the hand-back: then the write copies
     var other = try fork(&st, a);
     defer other.deinit(a);
     try fill(&st, a, 6, 7, 0);
     try st.reserve(a, snap.pages.items.len);
-    st.assign(&snap);
+    try st.assign(&snap);
     try fill(&st, a, 6, 7, 9);
     try testing.expect(st.pages.items[1] != tail);
     try expectRows(&snap, 0, 6, 0);
@@ -370,7 +371,7 @@ test "pages: rows below low are as they were at the mark, through any puts, cuts
             },
             9 => if (forks[rnd.uintLessThan(usize, forks.len)]) |*f| {
                 try r.reserve(a, f.pages.items.len);
-                r.assign(f);
+                try r.assign(f);
             },
             10 => if (rnd.uintLessThan(u8, 20) == 0) {
                 try r.resetTo(a, rnd.uintLessThan(usize, 12));

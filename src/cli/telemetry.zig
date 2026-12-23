@@ -1481,7 +1481,6 @@ pub fn captureError(io: std.Io, a: std.mem.Allocator, home: []const u8, command:
 const testing = std.testing;
 
 test "telemetry: off by default and hard-off env wins" {
-    try testing.expect(!builtin.is_test or true);
     // state() against a missing config: present=false, so never active
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1664,9 +1663,8 @@ const Mock = struct {
     }
     fn stop(m: *Mock) void {
         m.quit.store(true, .release);
-        if (m.sock >= 0) @import("../sys/pc.zig").closeListener(m.sock, m.port);
+        if (m.sock >= 0) @import("../sys/pc.zig").closeListener(m.sock, m.port, m.thread);
         m.sock = -1;
-        if (m.thread) |t| t.join();
         m.thread = null;
     }
     fn loop(m: *Mock) void {

@@ -134,7 +134,9 @@ fn fetch(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options, head
         const status: u16 = @backingInt(resp.head.status);
         if (status >= 300 and status < 400) if (resp.head.location) |loc| {
             if (hops >= o.max_redirects) return error.TooManyRedirects;
-            cur = try join(arena, cur, uri, loc);
+            const next = try join(arena, cur, uri, loc);
+            if (std.ascii.startsWithIgnoreCase(cur, "https://") and !std.ascii.startsWithIgnoreCase(next, "https://")) return error.BadUrl; // no downgrade to http
+            cur = next;
             continue;
         };
         const ctype = try arena.dupe(u8, resp.head.content_type orelse "");

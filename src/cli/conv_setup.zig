@@ -14,7 +14,7 @@ fn isExpert(name: []const u8) bool {
 
 /// States are keyed to the experts, the dense weights, the experts file, the PLE codec/hot rows
 /// and the GPU trunk's precision (so call it after gpu_opt.setup).
-pub fn variant(ckpt: *const engine.Checkpoint, model: *const engine.Model, xbytes: []const u8) u64 {
+pub fn variant(ckpt: *const engine.Checkpoint, model: *const engine.Model, xbytes: []const u8) !u64 {
     var vh = std.hash.Wyhash.init(engine.xfile.fingerprint(model));
     vh.update(xbytes[0..@min(xbytes.len, 4096)]);
     vh.update(std.mem.asBytes(&engine.gpu_prec.tag())); // trunk precision: call after gpu_opt.setup
@@ -24,7 +24,7 @@ pub fn variant(ckpt: *const engine.Checkpoint, model: *const engine.Model, xbyte
     defer names.deinit(std.heap.page_allocator);
     while (it.next()) |k| {
         if (isExpert(k.*)) continue;
-        names.append(std.heap.page_allocator, k.*) catch continue;
+        try names.append(std.heap.page_allocator, k.*);
     }
     std.mem.sort([]const u8, names.items, {}, struct {
         fn lt(_: void, a: []const u8, b: []const u8) bool {
@@ -71,8 +71,8 @@ test "conv variant keys to dense weights" {
     try ck1.addSafetensors(engine.testdata.model);
     var m1 = try engine.Model.init(a, &ck1, engine.testdata.config);
     defer m1.deinit();
-    const v1 = variant(&ck1, &m1, &.{});
-    try std.testing.expectEqual(v1, variant(&ck1, &m1, &.{}));
+    const v1 = try variant(&ck1, &m1, &.{});
+    try std.testing.expectEqual(v1, try variant(&ck1, &m1, &.{}));
 
     // Flip sample 0 of one attention weight; experts and xbytes stay untouched.
     const name = "model.language_model.layers.2.self_attn.o_proj.weight";
@@ -85,5 +85,5 @@ test "conv variant keys to dense weights" {
     try ck2.addSafetensors(copy);
     var m2 = try engine.Model.init(a, &ck2, engine.testdata.config);
     defer m2.deinit();
-    try std.testing.expect(variant(&ck2, &m2, &.{}) != v1);
+    try std.testing.expect((try variant(&ck2, &m2, &.{})) != v1);
 }

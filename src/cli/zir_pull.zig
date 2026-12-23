@@ -7,10 +7,7 @@ const config = @import("../config.zig");
 const diag = @import("../engine/diag.zig");
 const preflight = @import("../preflight.zig");
 
-/// The official package repository. TODO(owner): set it once the package is published
-/// (and the release key is in zir/sign.zig); until then `zn pull` with no repository and
-/// `zn setup` keep to the raw checkpoint. The staging name waits for the owner's rename
-/// decision: bybrooklyn/<name>-Qwen4-35B-A3B, published --private first (docs/23).
+/// The package repository used by `zn pull` and `zn setup`.
 /// (D3) lite (q4g32 PLE) is opt-in only until a real-model KL measurement clears it:
 /// automatic picks (zn pull / setup / doctor advice) always take default (q8g32 PLE).
 pub const official_repo = "Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B";

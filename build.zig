@@ -475,7 +475,7 @@ const Tests = struct {
             if (b.graph.environ_map.get(k)) |v| r.setEnvironmentVariable(k, v);
         const root = b.root.toString(b.allocator) catch ".";
         const tmp = b.fmt("{s}/.zig-cache/tmp", .{if (root.len == 0) "." else root});
-        std.Io.Dir.cwd().createDirPath(b.graph.io, tmp) catch {};
+        std.Io.Dir.cwd().createDirPath(b.graph.io, tmp) catch |e| std.debug.panic("cannot create test TMPDIR {s}: {t}", .{ tmp, e });
         r.setEnvironmentVariable("TMPDIR", tmp);
         const tsv = b.fmt("{s}/test-{s}-{s}-{s}.tsv", .{ tmp, tier_name, c.name, x });
         r.setEnvironmentVariable("ZINC_TEST_REPORT", tsv);

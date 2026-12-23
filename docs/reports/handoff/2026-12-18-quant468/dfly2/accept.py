@@ -61,7 +61,7 @@ class ST:
         return self._f32(self.mm[self.base + a:self.base + b], e['dtype']).reshape(e['shape'])
 
     def rows(self, k, ids):
-        e = self.h[k]; a, _ = e['data_offsets']; r, c = e['shape']; rb = c * 2
+        e = self.h[k]; a, _ = e['data_offsets']; r, c = e['shape']; rb = c * {'BF16': 2, 'F16': 2, 'F32': 4}[e['dtype']]
         out = np.empty((len(ids), c), np.float32)
         for i, t in enumerate(ids):
             o = self.base + a + int(t) * rb

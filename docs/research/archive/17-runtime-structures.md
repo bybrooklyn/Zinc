@@ -126,7 +126,7 @@ HostRing {
 }
 ```
 
-`HostRing` holds the mapped buffer addresses and size. `Handoff` keeps completion flags in a separate allocation. On the normal decode path, the host clears the flag before launch and waits for completion before reuse (docs/11 §4).
+`HostRing` holds the mapped buffer addresses and size. `Handoff` keeps completion flags in a separate allocation. The host clears the flag before launch. The GPU uses release ordering to publish the payload before it signals the flag. The host uses an acquire load of the flag before it reads the payload or reuses the flag. On Vulkan, the shader issues a buffer memory barrier before its atomic flag store (docs/11 §4).
 
 ## 7. Scheduler
 

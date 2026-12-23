@@ -1,6 +1,6 @@
 # Docs
 
-Start with the [quickstart](quickstart.md).
+Start with the [quickstart](quickstart.md). What comes next is in [TODO.md](../TODO.md).
 
 The code points to pages by number, like `docs/36`. A page keeps its number when it moves: find it here.
 
@@ -56,6 +56,7 @@ Raw results of the expert quantization runs: [handoff](reports/handoff/).
 | 39 | [A tiny dense drafter for Qwen4-35B-A3B](research/39-drafter.md) |
 | 41 | [Expert-prediction lab](research/41-predictor-lab.md) |
 | 43 | [Quantization correction head](research/43-qch.md) |
+| 44 | [Old experiments, December 2026](research/44-old-experiments.md) |
 |  | [OpenUI and generative UI, for ZInC's rich answers](research/openui-2026-12.md) |
 |  | [Web search and page reading for the model, December 2026](research/web-search-2026-12.md) |
 

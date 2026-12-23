@@ -2828,7 +2828,7 @@ pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) v
     defer ledger.ram.getPtr(.requests).resize(ledgered, 0);
     var hdr_end: ?usize = null;
     var expected_total: usize = 0;
-    var cl_given = false; // a Content-Length header framed the body (B9 cuts the surplus only then)
+    var cl_given = false;
     var saw_eof = false;
     var cancel_guard: ?request_cancel.Guard = null;
     defer if (cancel_guard) |g| g.end();
@@ -2930,10 +2930,7 @@ pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) v
         if (hdr_end != null and req_buf.items.len >= expected_total) break;
     }
     if (req_buf.items.len == 0) return;
-    // B9: the read loop may have overshot Content-Length into a pipelined request;
-    // handlers must see exactly the declared bytes. With no Content-Length there is no
-    // body by the spec, but a body sent in the same write as the headers was served as
-    // one before B9 (many tests send requests so): that stays as it was
+    // Trim to Content-Length when present. Otherwise accept a body already read with the headers.
     if (cl_given and hdr_end != null and req_buf.items.len >= expected_total) req_buf.shrinkRetainingCapacity(expected_total);
     if (hdr_end == null or req_buf.items.len < expected_total) {
         sendHttp(cfd, "400 Bad Request", "application/json", "{\"error\":{\"message\":\"the request ended before its headers or Content-Length\"}}");

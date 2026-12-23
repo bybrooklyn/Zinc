@@ -357,7 +357,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     defer if (gpu) |g| g.deinit();
     // a /load-ed or repeated long conversation comes back from disk; this one goes there at exit
     // (keyed after the GPU setup: the trunk's precision is part of the key)
-    session.conv = try conv_setup.store(io, arena, gpa, home, conv_setup.variant(&ckpt, &model, xbytes orelse &.{}), null);
+    session.conv = try conv_setup.store(io, arena, gpa, home, try conv_setup.variant(&ckpt, &model, xbytes orelse &.{}), null);
     if (!o.ctx_given) if (engine.kv_room.budgetFit(&model)) |f2| {
         session.max_context = engine.kv_room.contextCap(o.ctx, false, f2);
     };

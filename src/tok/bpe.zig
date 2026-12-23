@@ -508,7 +508,11 @@ pub const Tokenizer = struct {
         if (std.mem.eql(u8, old, s) and old.len > 0) return;
         const new = try alloc.dupe(u8, s);
         if (rev.getEntry(old)) |e| {
-            if (e.key_ptr.ptr == old.ptr) rev.removeByPtr(e.key_ptr); // (a duplicate string's key is the first id's)
+            if (e.key_ptr.ptr == old.ptr) { // (a duplicate string's key is the first id's)
+                const other = e.value_ptr.*;
+                rev.removeByPtr(e.key_ptr);
+                if (other != id) try rev.put(id_to_bytes[other], other); // the other id keeps it, under its own bytes
+            }
         }
         alloc.free(old);
         id_to_bytes[id] = new;

@@ -37,15 +37,15 @@ void zinc_gemv_tcq3_avx512(const ZincTcqMatrix *m, const int8_t *restrict aq, co
     for (; (rt + 4) * 8 <= rows; rt += 4) {
         __m512 y[4] = { _mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps() };
         for (size_t g = 0; g < ng; g++) {
-            const int64_t *a64 = (const int64_t *)(aq + g * 128);
+            const int8_t *a = aq + g * 128;
             __m512i lo[4], hi[4];
             for (int k = 0; k < 4; k++) lo[k] = hi[k] = _mm512_setzero_si512();
             for (size_t s = 0; s < 8; s++) {
-                __m512i a8 = _mm512_set1_epi64(a64[s]);
+                __m512i a8 = _mm512_broadcastq_epi64(_mm_loadu_si64(a + s * 8));
                 for (int k = 0; k < 4; k++) lo[k] = step8x8(tiles + ((rt + k) * ng + g) * 384 + s * 24, gi, ms, t0, t1, a8, lo[k]);
             }
             for (size_t s = 8; s < 16; s++) {
-                __m512i a8 = _mm512_set1_epi64(a64[s]);
+                __m512i a8 = _mm512_broadcastq_epi64(_mm_loadu_si64(a + s * 8));
                 for (int k = 0; k < 4; k++) hi[k] = step8x8(tiles + ((rt + k) * ng + g) * 384 + s * 24, gi, ms, t0, t1, a8, hi[k]);
             }
             __m512 as = dup2f(act_scale + 2 * g), off = _mm512_mul_ps(zp, dup2i(sum_a + 2 * g));
@@ -57,11 +57,11 @@ void zinc_gemv_tcq3_avx512(const ZincTcqMatrix *m, const int8_t *restrict aq, co
     for (; rt < nrt; rt++) {
         __m512 y = _mm512_setzero_ps();
         for (size_t g = 0; g < ng; g++) {
-            const int64_t *a64 = (const int64_t *)(aq + g * 128);
+            const int8_t *a = aq + g * 128;
             const uint8_t *p = tiles + (rt * ng + g) * 384;
             __m512i lo = _mm512_setzero_si512(), hi = _mm512_setzero_si512();
-            for (size_t s = 0; s < 8; s++) lo = step8x8(p + s * 24, gi, ms, t0, t1, _mm512_set1_epi64(a64[s]), lo);
-            for (size_t s = 8; s < 16; s++) hi = step8x8(p + s * 24, gi, ms, t0, t1, _mm512_set1_epi64(a64[s]), hi);
+            for (size_t s = 0; s < 8; s++) lo = step8x8(p + s * 24, gi, ms, t0, t1, _mm512_broadcastq_epi64(_mm_loadu_si64(a + s * 8)), lo);
+            for (size_t s = 8; s < 16; s++) hi = step8x8(p + s * 24, gi, ms, t0, t1, _mm512_broadcastq_epi64(_mm_loadu_si64(a + s * 8)), hi);
             __m512 as = dup2f(act_scale + 2 * g), off = _mm512_mul_ps(zp, dup2i(sum_a + 2 * g));
             y = group(lo, hi, scales + (rt * ng + g) * 8, as, off, y);
         }

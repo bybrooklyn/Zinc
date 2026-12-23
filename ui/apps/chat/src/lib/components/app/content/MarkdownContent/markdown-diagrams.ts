@@ -70,7 +70,7 @@ export async function renderMermaidDiagrams(container: HTMLElement) {
 				// narrow blocks (phones) may turn a left-to-right diagram top-to-bottom
 				maxWidth: diagramWidth(node)
 			});
-			node.innerHTML = svg;
+			node.innerHTML = sanitizeSvg(svg);
 			unwrapLinks(node);
 		} catch (error) {
 			// the message quotes the diagram source, so it goes in as text

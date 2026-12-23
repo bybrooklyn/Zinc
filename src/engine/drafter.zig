@@ -52,7 +52,8 @@ fn topProb(logits: []const f32, j: usize) f32 {
 
 /// Pack f32 row-major weights as qmat 4-bit rows (the trainer's packing decodes alike).
 pub fn packQ4(gpa: std.mem.Allocator, rows: usize, cols: usize, data: []const f32) !qmat.QMat {
-    std.debug.assert(data.len == rows * cols and cols <= qmat.max_cols);
+    if (cols > qmat.max_cols) return error.MatrixTooWide;
+    std.debug.assert(data.len == rows * cols);
     const rb = fmt4.rowBytes(cols);
     const buf = try gpa.alloc(u8, rows * rb);
     errdefer gpa.free(buf);
@@ -108,6 +109,11 @@ pub const Drafter = struct {
     /// From packed weights (loader and tests). embed/lm_head are the target's and must
     /// outlive the drafter; norms/subset are copied into the arena.
     pub fn initPacked(gpa: std.mem.Allocator, dims: Dims, norms: Norms, w_hidden: qmat.QMat, w_emb: qmat.QMat, w1: []qmat.QMat, w2: []qmat.QMat, w_out: ?qmat.QMat, w_head: ?qmat.QMat, subset: []const u32, embed: Mat, lm_head: Mat) !*Drafter {
+        for ([_]?qmat.QMat{ w_hidden, w_emb, w_out, w_head }) |opt| if (opt) |q| {
+            if (q.cols > qmat.max_cols) return error.MatrixTooWide;
+        };
+        for (w1) |q| if (q.cols > qmat.max_cols) return error.MatrixTooWide;
+        for (w2) |q| if (q.cols > qmat.max_cols) return error.MatrixTooWide;
         const self = try gpa.create(Drafter);
         errdefer gpa.destroy(self);
         self.* = .{

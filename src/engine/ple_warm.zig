@@ -105,7 +105,7 @@ pub const Warm = struct {
             const i: usize = chunk_base + @as(usize, @intCast(local % chunk_len));
             while (true) {
                 const lim = w.limit.load(.acquire);
-                if (i < lim) break;
+                if (i < lim or w.stopping.load(.acquire)) break;
                 w.io.futexWaitUncancelable(u32, &w.limit.raw, lim);
             }
             if (w.stopping.load(.acquire)) return;

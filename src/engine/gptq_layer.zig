@@ -649,11 +649,11 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
         avg: [2][]const f32,
         rot: ?rot.Rot,
         res: []Totals,
-        failed: ?anyerror = null,
+        failed: std.atomic.Value(u16) = .init(0),
         fn work(p: *anyopaque, e: usize) void {
             const j: *@This() = @ptrCast(@alignCast(p));
             j.one(e) catch |err| {
-                j.failed = err;
+                _ = j.failed.cmpxchgStrong(0, @intFromError(err), .acq_rel, .monotonic);
             };
         }
         fn one(j: *@This(), e: usize) !void {
@@ -701,7 +701,7 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
     defer if (ro) |r| r.deinit(gpa);
     var job: Job = .{ .gpa = gpa, .m = m, .li = li, .sh = sh, .o = o, .target = target, .buf = buf, .avg = .{ avg_gu, avg_dn }, .rot = ro, .res = res };
     if (pool) |p| p.run(E, &job, Job.work) else for (0..E) |e| Job.work(&job, e);
-    if (job.failed) |err| return err;
+    if (job.failed.load(.acquire) != 0) return @errorFromInt(job.failed.load(.acquire));
     var tot: Totals = .{};
     for (res) |r| {
         tot.gate_up.add(r.gate_up);
@@ -742,11 +742,11 @@ pub fn quantLayer(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: usi
         avg: [2][]const f32,
         rot: ?rot.Rot,
         res: []Totals,
-        failed: ?anyerror = null,
+        failed: std.atomic.Value(u16) = .init(0),
         fn work(p: *anyopaque, e: usize) void {
             const j: *@This() = @ptrCast(@alignCast(p));
             j.one(e) catch |err| {
-                j.failed = err;
+                _ = j.failed.cmpxchgStrong(0, @intFromError(err), .acq_rel, .monotonic);
             };
         }
         fn one(j: *@This(), e: usize) !void {
@@ -851,7 +851,7 @@ pub fn quantLayer(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: usi
     defer if (ro) |r| r.deinit(gpa);
     var job: Job = .{ .gpa = gpa, .m = m, .li = li, .col = col, .o = o, .target = target, .buf = buf, .avg = .{ avg_gu, avg_dn }, .rot = ro, .res = res };
     if (pool) |p| p.run(E, &job, Job.work) else for (0..E) |e| Job.work(&job, e);
-    if (job.failed) |err| return err;
+    if (job.failed.load(.acquire) != 0) return @errorFromInt(job.failed.load(.acquire));
     var tot: Totals = .{};
     for (res) |r| {
         tot.gate_up.add(r.gate_up);
@@ -1142,7 +1142,10 @@ fn ckptPath(gpa: std.mem.Allocator, dir: []const u8, li: usize, seed: u64) ![]u8
 fn layerCkpt(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, li: usize, seed: u64, want: usize) !?[]u8 {
     const p = try ckptPath(gpa, dir, li, seed);
     defer gpa.free(p);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, p, gpa, .limited(@intCast(want + 1))) catch return null;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, p, gpa, .limited(@intCast(want + 1))) catch |e| switch (e) {
+        error.FileNotFound, error.StreamTooLong => return null,
+        else => return e,
+    };
     if (bytes.len != want) {
         gpa.free(bytes);
         return null;

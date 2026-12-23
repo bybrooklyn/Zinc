@@ -226,9 +226,8 @@ pub const Engine = struct {
         defer s.think = null;
         const max = if (budget) |b| b.limit + b.bridge.len + 1 + answer else answer;
         // SIGINT / SIGTERM stop the reply too (a prefill between chunks)
-        const was = shutdown.active();
-        shutdown.install() catch {};
-        defer if (!was) shutdown.uninstall();
+        const installed = if (shutdown.install()) |_| true else |_| false;
+        defer if (installed) shutdown.uninstall();
         if (sink.progress) |f| f(sink.ctx, 0, ids.len);
         g.total = ids.len;
         s.st.chunk_hook = .{ .ctx = &g, .f = Gen.onChunk };

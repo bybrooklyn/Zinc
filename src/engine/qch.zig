@@ -28,7 +28,7 @@ pub const Qch = struct {
         q.applyRows(1, x);
     }
 
-    /// apply with scratch on the stack, chunked so any H + r fits.
+    /// Apply with stack scratch for small heads.
     pub fn applyRows(q: *const Qch, n: usize, x: []f32) void {
         if (q.H + q.r <= 8192) {
             var buf: [8192]f32 = undefined;
@@ -37,8 +37,7 @@ pub const Qch = struct {
         }
         const buf = std.heap.page_allocator.alloc(f32, q.H + q.r) catch @panic("out of memory: a wide head's scratch"); // mandatory, and applyRows cannot fail
         defer std.heap.page_allocator.free(buf);
-        var off: usize = 0;
-        while (off < n) : (off += 1) q.apply(1, x[off * q.H ..][0..q.H], buf);
+        q.apply(n, x, buf);
     }
 
     /// x += B act(A n(x)) for each of the n rows of x ([n][H]); scratch holds H + r floats.

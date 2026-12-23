@@ -20,6 +20,8 @@ pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
 }
 
 pub fn interactive(c: *Chat, hist_path: []const u8) !void {
+    var installed = false;
+    defer if (installed) shutdown.uninstall();
     var hist = History.init(c.gpa, 1000);
     defer hist.deinit();
     hist.load(c.io, hist_path);
@@ -33,7 +35,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (std.fmt.bufPrintSentinel(&fp, "{s}/chat_diag.log", .{std.fs.path.dirname(hist_path) orelse "."}, 0)) |p| c.diag.start(p) else |_| {}
     defer c.diag.stop(c.gpa);
     // Ctrl+C is a key here; SIGTERM ends the session like Ctrl+D
-    shutdown.install() catch {};
+    installed = if (shutdown.install()) |_| true else |_| false;
     term.watchResize();
     var poller: term.Poller = .{ .gpa = c.gpa };
     defer poller.typeahead.deinit(c.gpa);

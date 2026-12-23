@@ -31,14 +31,15 @@ THREADS=${THREADS:-$(nproc)}
 # Calibration texts: the public mix (calib-web/mix, tools/calib/mix_fetch.py + mix_build.py) only. No fallback.
 # Never the KL reference sources (~/.zinc/evals/kl, kl-texts-tools) and never sens_text.txt.
 if [ -z "${CALIB_TEXTS:-}" ]; then
-  CALIB_TEXTS=$(ls /mnt/AI_Drive/Models/ZInC/calib-web/mix/*.txt 2>/dev/null | tr "\n" " ")
+  CALIB_TEXTS=$(ls /mnt/AI_Drive/Models/ZInC/calib-web/mix/*.txt 2>/dev/null)
   [ -n "$CALIB_TEXTS" ] || { echo "no public calibration mix in /mnt/AI_Drive/Models/ZInC/calib-web/mix" >&2; exit 1; }
 fi
 TEXT_ARGS=()
-for t in $CALIB_TEXTS; do
+while IFS= read -r t; do # CALIB_TEXTS: one path per line (names may hold spaces)
+  [ -n "$t" ] || continue
   case $t in */evals/kl/*|*/kl-texts-tools/*|*sens_text.txt) echo "refusing KL text as calibration: $t" >&2; exit 2;; esac
   TEXT_ARGS+=(--text "$t")
-done
+done <<< "$CALIB_TEXTS"
 
 mkdir -p "$X"
 cd "$R" || exit 1
@@ -49,7 +50,7 @@ free_gib() { df -BG --output=avail /mnt/AI_Drive | tail -1 | tr -dc '0-9'; }
 need() { # need GIB stage
   local f; f=$(free_gib)
   df -h /mnt/AI_Drive | tail -1
-  if [ "$f" -lt "$1" ]; then echo "$2: refuse: $f GiB free, need about $1 GiB" >&2; return 1; fi
+  if [ -z "$f" ] || [ "$f" -lt "$1" ]; then echo "$2: refuse: ${f:-unknown} GiB free, need about $1 GiB" >&2; return 1; fi
 }
 trunk_env() { if [ "$TRUNK_Q6" = 1 ]; then echo ZINC_TRUNK_Q6=1; else echo ZINC_TRUNK_Q6=0; fi; }
 # Hyper-connections, GDN a/b gates and the HC mixer stay BF16 (D13, Ava 2026-12-18; gpu_prec.zig class names).

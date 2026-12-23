@@ -248,9 +248,8 @@ const Gen = struct {
         if (budget) |*b| s.think = b;
         defer s.think = null;
         const max = if (budget) |b| b.limit + b.bridge.len + 1 + answer else answer;
-        const was = shutdown.active();
-        shutdown.install() catch {};
-        defer if (!was) shutdown.uninstall();
+        const installed = if (shutdown.install()) |_| true else |_| false;
+        defer if (installed) shutdown.uninstall();
         // a headless stop (timeout / Ctrl+C) ends this step like a client leaving:
         // Live.wantStop reads it between tokens; the chunk hook covers a long prefill
         // the same way turn.zig's Gen does (its flag is read in onToken too).

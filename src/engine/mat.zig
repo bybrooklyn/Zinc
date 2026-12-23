@@ -52,11 +52,12 @@ pub const Mat = struct {
     /// its host copy (a failed upload must still be able to run this matrix on the CPU).
     pub fn dontNeed(self: Mat) void {
         if (@import("builtin").os.tag != .linux or self.data.len == 0) return;
-        if (@import("builtin").is_test and @import("filemap.zig").lookup(@intFromPtr(self.data.ptr)) == null) return;
         const page = std.heap.pageSize();
         const start = std.mem.alignForward(usize, @intFromPtr(self.data.ptr), page);
         const end = std.mem.alignBackward(usize, @intFromPtr(self.data.ptr) + self.data.len, page);
         if (end <= start) return;
+        var at = start;
+        while (at < end) at = (@import("filemap.zig").piece(at) orelse return).hi;
         vmem.madvise(@ptrFromInt(start), end - start, vmem.MADV.DONTNEED) catch {};
     }
 
@@ -191,7 +192,7 @@ pub fn matvecGather(m: Mat, x: []const f32, row_ids: []const u32, y: []f32) void
     const stride = m.rowBytes();
     switch (m.enc) {
         inline else => |enc| for (row_ids, y) |r, *out| {
-            std.debug.assert(r < m.rows);
+            if (r >= m.rows) @panic("matvecGather: row index out of bounds");
             out.* = dotRow(enc, m.data.ptr + @as(usize, r) * stride, x);
         },
     }

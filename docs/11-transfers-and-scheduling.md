@@ -55,9 +55,10 @@ Two host buffers per layer boundary, allocated with `cudaHostAlloc(..., cudaHost
 
 ```
 host ring:  [hidden_a] [hidden_b] [flag_a] [flag_b]
-GPU:        writes attention output into hidden_n, sets flag_n (system-scope atomic)
-CPU:        spins on flag_n, runs router + experts, writes hidden_n+1, sets flag_n+1
-GPU:        next layer's kernel already spin-waits with __nanosleep backoff
+GPU:        writes hidden_n, then stores flag_n with system-scope release ordering
+CPU:        observes flag_n with acquire ordering before reading hidden_n
+CPU:        runs router + experts, writes hidden_n+1, then stores flag_n+1 with release ordering
+GPU:        spin-waits with __nanosleep backoff and acquires flag_n+1 before reading hidden_n+1
 ```
 
 Three consequences:
@@ -66,7 +67,7 @@ Three consequences:
 2. **The router moves to the CPU.** It is 0.5M parameters per layer (1 MB) and ~2 µs of work. Doing it on the CPU means the CPU can dispatch expert fetches the instant the hidden state lands, instead of waiting for a GPU round trip to read logits back. The GPU keeps only attention/GDN and the shared expert.
 3. **Correctness risk.** The router must produce bit-identical top-8 choices to the reference. This is oracle-testable and must be tested: a single flipped expert choice changes the output far more than any quantization error.
 
-**Built handoff.** For a mapped decode download, the CPU clears the completion flag before launching the transfer kernel. The GPU sets the flag after writing the data. The CPU waits for the flag before reusing it. If a previous launch was left unwaited, the CPU waits for the stream before clearing the flag. A later kernel reads the CPU output from mapped memory. Ineligible transfers use copies.
+**Built handoff.** For a mapped decode download, the CPU clears the completion flag before launching the transfer kernel. The GPU publishes the payload with release ordering before it signals the flag. The CPU uses an acquire load of the flag before reading the payload or reusing the flag. On Vulkan, the shader issues a buffer memory barrier before its atomic flag store. If a previous launch was left unwaited, the CPU waits for the stream before clearing the flag. A later kernel reads the CPU output from mapped memory. Ineligible transfers use copies.
 
 ### The hard rule
 

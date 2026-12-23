@@ -67,13 +67,21 @@ pub fn tcpSocket() libc.fd_t {
     return s;
 }
 
+const win_k32 = struct {
+    extern "kernel32" fn GetModuleFileNameW(module: ?*anyopaque, out: [*]u16, size: u32) callconv(.winapi) u32;
+};
+
 /// This executable's path, NUL-terminated in buf (/proc/self/exe on Linux, which a restart
 /// can exec even after an update; _NSGetExecutablePath on macOS), or null.
 pub fn selfExe(buf: []u8) ?[:0]const u8 {
     if (windows) {
-        if (libc.readlink("/proc/self/exe", buf.ptr, buf.len - 1) <= 0) return null;
-        const n = std.mem.indexOfScalar(u8, buf, 0) orelse buf.len;
-        return buf[0..n :0];
+        if (buf.len == 0) return null;
+        var w: [32768]u16 = undefined;
+        const n = win_k32.GetModuleFileNameW(null, &w, w.len);
+        if (n == 0 or n >= w.len) return null;
+        const len = std.unicode.utf16LeToUtf8(buf[0 .. buf.len - 1], w[0..n]) catch return null;
+        buf[len] = 0;
+        return buf[0..len :0];
     }
     if (darwin) {
         var n: u32 = @intCast(buf.len);

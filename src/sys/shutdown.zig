@@ -121,30 +121,41 @@ test "a stop whose time is not stored yet is not overdue" {
     try std.testing.expect(!overdue());
 }
 
-/// Catch SIGINT and SIGTERM from here on (idempotent). Under is_test the watchdog
+/// Hold the SIGINT and SIGTERM handler until a matching uninstall. Under is_test the watchdog
 /// thread is not spawned (one process runs every test: it would leak and force-exit
 /// the runner); a forked child running a real command spawns it via spawnWatchdog().
 pub fn install() !void {
-    if (!@import("builtin").is_test) {
-        try spawnWatchdog();
-    } else if (owner != c.getpid()) {
-        try openPipe();
-        owner = c.getpid();
-        watching = false; // a forked child's threads did not survive the fork
-    }
-    setHandler(onSignal);
+    while (!handler_lock.tryLock()) std.atomic.spinLoopHint();
+    defer handler_lock.unlock();
+    try ensureOwner();
+    if (!@import("builtin").is_test) try spawnWatchdogLocked();
+    if (handler_users == 0) setHandler(onSignal);
+    handler_users += 1;
 }
 
+var handler_lock: std.atomic.Mutex = .unlocked;
+var handler_users: usize = 0;
 var owner: c.pid_t = 0;
 var watching = false;
 
 /// Open the self-pipe (once per process) and spawn the watchdog thread.
 pub fn spawnWatchdog() !void {
-    if (owner != c.getpid()) {
-        try openPipe();
-        owner = c.getpid();
-        watching = false;
-    }
+    while (!handler_lock.tryLock()) std.atomic.spinLoopHint();
+    defer handler_lock.unlock();
+    try ensureOwner();
+    try spawnWatchdogLocked();
+}
+
+fn ensureOwner() !void {
+    const pid = c.getpid();
+    if (owner == pid) return;
+    try openPipe();
+    owner = pid;
+    watching = false;
+    handler_users = 0;
+}
+
+fn spawnWatchdogLocked() !void {
     if (!watching) {
         (try std.Thread.spawn(.{}, watch, .{})).detach();
         watching = true;
@@ -176,14 +187,29 @@ fn openOne(fds: *[2]c.fd_t) !void {
     }
 }
 
-/// Back to the default action (the process dies on the next signal).
+/// Restore the default action when the last holder releases the handler.
 pub fn uninstall() void {
-    setHandler(null);
+    while (!handler_lock.tryLock()) std.atomic.spinLoopHint();
+    defer handler_lock.unlock();
+    if (handler_users == 0) return;
+    handler_users -= 1;
+    if (handler_users == 0) setHandler(null);
 }
 
 /// Whether the handler is installed.
 pub fn active() bool {
     return handled;
+}
+
+test "nested shutdown installs retain the handler until the last release" {
+    {
+        try install();
+        defer uninstall();
+        try install();
+        uninstall();
+        try std.testing.expect(active());
+    }
+    try std.testing.expect(!active());
 }
 
 var handled = false;
@@ -252,10 +278,10 @@ pub fn force() noreturn {
     exit(forced_code);
 }
 
-/// Exit with `code` the same way: terminal back, partial file gone, nothing else.
+/// Exit with `code` and remove the partial file if its path is available.
 pub fn exit(code: u8) noreturn {
     restoreTerm();
-    if (temp_len > 0) _ = c.unlink(@ptrCast(&temp_buf));
+    if (temp_lock.tryLock() and temp_len > 0) _ = c.unlink(@ptrCast(&temp_buf));
     c._exit(code);
 }
 
@@ -265,11 +291,14 @@ pub fn exit(code: u8) noreturn {
 // warm_pool.stopScopes() before reexec and in Pool.deinit.)
 
 // a partial output removed on a forced exit
+var temp_lock: std.atomic.Mutex = .unlocked;
 var temp_buf: [std.Io.Dir.max_path_bytes + 1]u8 = undefined;
 var temp_len: usize = 0;
 
 /// Register (or with null, forget) a partial file that a forced exit should delete.
 pub fn temp(path: ?[]const u8) void {
+    while (!temp_lock.tryLock()) std.atomic.spinLoopHint();
+    defer temp_lock.unlock();
     temp_len = 0;
     const p = path orelse return;
     if (p.len >= temp_buf.len) return;

@@ -20,7 +20,8 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     defer model.deinit();
     const logits = try a.alloc(f32, model.cfg.vocab_size * 16);
     const toks = 16;
-    _ = try greedy(gpa, &model, logits, toks);
+    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), bpx.Layout.forModel(&model).fileBytes());
+    _ = try greedy(gpa, &model, bytes, logits, toks);
     // the 2-bit copy: whole-model BP2/BP2 (an upper bound for a cold-only copy: every
     // expert lowered, not just the coldest quarter)
     const cold = try a.alloc(f32, model.cfg.vocab_size * toks);
@@ -49,11 +50,8 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     return 0;
 }
 
-fn greedy(gpa: std.mem.Allocator, model: *engine.Model, logits: []f32, toks: usize) !usize {
+fn greedy(gpa: std.mem.Allocator, model: *engine.Model, bytes: []u8, logits: []f32, toks: usize) !usize {
     const V = model.cfg.vocab_size;
-    const l = bpx.Layout.forModel(model);
-    const bytes = try gpa.alignedAlloc(u8, .fromByteUnits(4096), l.fileBytes());
-    defer gpa.free(bytes);
     var sink: bpx.MemSink = .{ .bytes = bytes };
     _ = try bpx.fillRot(gpa, null, model, null, @import("../engine/rot.zig").default_seed, false, &sink, null);
     try bpx.attach(model, bytes);

@@ -4631,6 +4631,7 @@ extern "C" __global__ void __launch_bounds__(1024) k_pf_topk(const float *s, uns
 // n floats from VRAM to mapped host memory, then *flag = 1 (the host spins on it). One block.
 extern "C" __global__ void k_handoff(const float *src, float *dst, unsigned n, volatile unsigned *flag) {
     for (unsigned i = threadIdx.x; i < n; i += blockDim.x) dst[i] = src[i];
+    // Each writer fences its payload before lane 0 releases the flag to the host.
     __threadfence_system();
     __syncthreads();
     if (threadIdx.x == 0) *flag = 1;

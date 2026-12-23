@@ -331,7 +331,7 @@
 
 	async function handleContentClick(event: MouseEvent) {
 		const target = event.target as HTMLElement;
-		// an attachment's image opens the conversation's slideshow at it
+		// an attachment's image opens in a new tab
 		const image = target.closest('img');
 		const attachment =
 			image &&

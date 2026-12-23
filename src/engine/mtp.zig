@@ -311,6 +311,7 @@ pub const Mtp = struct {
     pub fn quantizeExpertsCached(self: *Mtp, cache: ?*trunk_cache.Cache) !void {
         const m = &self.decoder.layers[0].moe;
         if (m.q_gate_up != null or m.gate_up.rows == 0) return;
+        if (@max(m.gate_up.cols, m.down.cols) > qmat.max_cols) return error.MatrixTooWide;
         const fmt: qmat.Format = .{ .bits = 4, .levels = 16, .group = 64 };
         const gpa = self.state.allocator;
         for ([_]Mat{ m.gate_up, m.down }, [_]*?qmat.QMat{ &m.q_gate_up, &m.q_down }) |w, q| {
@@ -638,6 +639,7 @@ pub const Mtp = struct {
 
 /// Rows `ids` of lm as q8r64 (f32 when cols is not whole 64s); the caller frees .data.
 pub fn compactRows(gpa: std.mem.Allocator, pool: ?*engine.Pool, lm: Mat, ids: []const u32) !Mat {
+    if (lm.cols > qmat.max_cols) return error.MatrixTooWide;
     const q8 = lm.cols % 64 == 0;
     const rb = if (q8) @import("mat.zig").q8RowBytes(lm.cols) else 4 * lm.cols;
     const buf = try gpa.alloc(u8, ids.len * rb);
