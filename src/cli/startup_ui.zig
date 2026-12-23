@@ -17,7 +17,7 @@ pub const Facts = struct {
     cpu: []const u8 = "",
     ctx: usize = 0,
     sessions: usize = 0,
-    mtp: bool = false,
+    mtp: enum { off, waits, on } = .off, // waits: it joins once the card has room (late_head.zig)
     batched: bool = false,
     keep: ?u64 = null, // VRAM kept free for other programs, when set (vram_knobs)
     cache_max: ?u64 = null, // the experts' VRAM cap, when set
@@ -287,7 +287,11 @@ pub const Filter = struct {
         f.style.off(w) catch {};
         var cb: [16]u8 = undefined;
         f.style.on(w, ui.dim) catch {};
-        w.print("\n{s: >16}context {s}, {d} session{s}, MTP {s}{s}; OpenAI and Anthropic APIs", .{ "", ui.count(&cb, fx.ctx), fx.sessions, if (fx.sessions == 1) "" else "s", if (fx.mtp) "on" else "off", if (fx.batched) ", batched" else "" }) catch {};
+        w.print("\n{s: >16}context {s}, {d} session{s}, MTP {s}{s}; OpenAI and Anthropic APIs", .{ "", ui.count(&cb, fx.ctx), fx.sessions, if (fx.sessions == 1) "" else "s", switch (fx.mtp) {
+            .on => "on",
+            .off => "off",
+            .waits => "off until the card has room",
+        }, if (fx.batched) ", batched" else "" }) catch {};
         if (fx.keep != null or fx.cache_max != null) {
             w.print("\n{s: >16}", .{""}) catch {};
             @import("vram_knobs.zig").describe(.{ .keep = fx.keep, .cache_max = fx.cache_max }, w) catch {};
@@ -316,7 +320,7 @@ fn run(input: []const u8, out: *std.Io.Writer, verbose: bool) void {
     var buf: [256]u8 = undefined;
     f.init(out, -1, &buf);
     f.verbose = verbose;
-    f.facts = .{ .model = "Qwen3.6-35B-A3B", .model_bytes = 66 << 30, .ctx = 32768, .sessions = 3, .mtp = true, .batched = true, .cpu = "AMD Ryzen 7 7800X3D" };
+    f.facts = .{ .model = "Qwen3.6-35B-A3B", .model_bytes = 66 << 30, .ctx = 32768, .sessions = 3, .mtp = .on, .batched = true, .cpu = "AMD Ryzen 7 7800X3D" };
     f.facts.vram_gib = 8;
     f.setGpu("NVIDIA GeForce RTX 3070 Ti");
     f.w.writeAll(input) catch {};
@@ -413,7 +417,7 @@ test "demo: the real model's startup lines through the filter" {
         f.vstep = 1_700_000_000;
         f.t0 = 0;
         f.t_prev = 0;
-        f.facts = .{ .model = "qwen4", .model_bytes = 66 << 30, .ctx = 1 << 20, .sessions = 3, .mtp = false, .cpu = "AMD Ryzen 7 7800X3D 8-Core Processor", .vram_gib = 8 };
+        f.facts = .{ .model = "qwen4", .model_bytes = 66 << 30, .ctx = 1 << 20, .sessions = 3, .mtp = .waits, .cpu = "AMD Ryzen 7 7800X3D 8-Core Processor", .vram_gib = 8 };
         f.setGpu("NVIDIA GeForce RTX 3070 Ti");
         f.w.writeAll(real_serve) catch {};
         f.w.flush() catch {};

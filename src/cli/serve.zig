@@ -21,6 +21,7 @@ const hal = @import("../gpu/hal.zig");
 const ple = @import("../engine/ple.zig");
 const shutdown = @import("../sys/shutdown.zig");
 const conv_setup = @import("conv_setup.zig");
+const LateHead = @import("late_head.zig").Late;
 const vram_knobs = @import("vram_knobs.zig");
 const embed = @import("../embed/embed.zig");
 
@@ -359,7 +360,11 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     };
     engine.warm.start(); // the experts into RAM while the rest loads and requests come
     model.preload(gpu);
-    if (mtp_auto and !autoFits(gpu != null)) dropHead(&mtp_path);
+    var late_path: ?[]const u8 = null; // no room now: it may join later
+    if (mtp_auto and !autoFits(gpu != null)) {
+        late_path = mtp_path;
+        dropHead(&mtp_path);
+    }
 
     const tok_json = load.modelFile(io, arena, model_dir, &ckpt, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse {
         try err.print("zn serve: no tokenizer.json in '{s}'\n", .{model_dir});
@@ -486,11 +491,26 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     }.f };
     // continuous batching (drafts too: each slot its own MTP head, rounds batched);
     // ZINC_SERIAL=1 serves one request at a time instead
+    var late: ?LateHead = if (late_path != null and !serial and adapt != null and LateHead.wanted()) .{
+        .io = io,
+        .gpa = gpa,
+        .model = &model,
+        .pool = pool,
+        .gpu = gpu.?,
+        .tok = &tok,
+        .path = late_path.?,
+        .head = &mtp,
+        .idle = &idle_state,
+        .keep_lookup = envOn("ZINC_SPEC_TREE"),
+        .sizes = @import("plan.zig").sizesOf(&model, engine.placement.experts_file),
+    } else null;
+    defer if (late) |*l| l.deinit();
     const sched: ?*Scheduler = if (!serial)
         try Scheduler.create(gpa, io, &sessions, .{ .prefix_budget = prefix_budget, .prefix_every = prefix_every, .prefix_wide = prefix_wide, .mtp = if (mtp.head) |*h| h else null, .conv_idle_ns = conv_idle_min * 60 * std.time.ns_per_s, .mem_wait_ms = @as(u64, queue_timeout_s) * 1000 })
     else
         null;
     defer if (sched) |s| s.destroy();
+    if (late) |*l| sched.?.idle_job = l.job();
     sp.mark("slots");
     if (model.cfg.max_pos > 0 and ctx > model.cfg.max_pos) try out.print("zn serve: --ctx {d} is past the model's {d} positions (max_position_embeddings): beyond them it is untrained\n", .{ ctx, model.cfg.max_pos });
     try out.print("zn serve: {d} layers from {s}, {d} threads, context {d}, {d} sessions in {d} MiB{s}{s}{s}\n", .{ model.cfg.numLayers(), model_dir, threads, ctx, n_sessions, budget >> 20, if (ascii_only) ", ASCII-only input" else "", if (vis != null or vis_lazy != null) ", images on" else "", if (sched != null) ", batched" else "" });
@@ -504,7 +524,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     sp.report(out);
     filt.facts.ctx = ctx;
     filt.facts.sessions = n_sessions;
-    filt.facts.mtp = mtp_path != null;
+    filt.facts.mtp = if (mtp_path != null) .on else if (late != null) .waits else .off;
     filt.facts.batched = sched != null;
     filt.finish();
     // for `zn status` / `zn stop` (a stale file is noticed and removed there)
@@ -867,6 +887,7 @@ var idle_state: @import("../gov/idle.zig").Idle = .{};
 
 test {
     _ = vram_knobs;
+    _ = LateHead;
     _ = @import("serve_stop_test.zig");
     _ = @import("serve_cancel_test.zig");
     _ = @import("serve_conv_test.zig");
