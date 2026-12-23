@@ -18,7 +18,7 @@ const nowMs = @import("../gov/governor.zig").nowMs;
 
 const poll_ms = 1_000;
 const calm_ms = 5_000; // the room must have been there this long
-const hold_ms = 60_000; // loaded, but the room went: its RAM goes back after this
+const hold_ms = 60_000; // loaded, but no room after all: its RAM goes back after this
 const retry_ms = 600_000; // after a failure, doubled each time
 const max_fails = 3;
 
@@ -133,8 +133,8 @@ pub const Late = struct {
         // idle or paused: that VRAM was given back on purpose
         const room = l.idle.state.load(.acquire) == .active and l.room(l) != null;
         if (l.state == .loaded) {
-            if (room) return l.join(s, now);
-            if (now - l.loaded_at < hold_ms) return false;
+            if (room and l.join(s, now)) return true;
+            if (now - l.loaded_at < hold_ms) return false; // (the cache could not give its part back, too)
             l.unload();
             l.w.rest(now);
             l.state = .watch;
@@ -253,6 +253,9 @@ const Fake = struct {
     var ms: u64 = 0;
     var free = false;
 
+    var slots: @import("../server/slots.zig").Slots = undefined; // no hook: all a refused join reads
+    var sched: Scheduler = undefined;
+
     fn clock() u64 {
         return ms;
     }
@@ -261,7 +264,7 @@ const Fake = struct {
     }
     fn tick(l: *Late, by: u64) void {
         ms += by;
-        _ = Late.poll(l, undefined);
+        _ = Late.poll(l, &sched);
         while (l.state == .loading and !l.done.load(.acquire)) std.Thread.yield() catch {};
     }
 };
@@ -284,6 +287,11 @@ test "late head: loads beside requests once the room lasted, lets go when it lea
     var idle: Idle = .{};
     var l: Late = .{ .io = testing.io, .gpa = gpa, .model = &model, .pool = undefined, .gpu = undefined, .tok = undefined, .path = path, .head = &head, .idle = &idle, .keep_lookup = false, .sizes = std.mem.zeroes(placement.Sizes), .clock = Fake.clock, .room = Fake.room, .ram_spare = 0 };
     defer l.deinit();
+    const plan0 = placement.current;
+    defer placement.current = plan0;
+    placement.current = null;
+    Fake.slots.hook = null;
+    Fake.sched.slots = &Fake.slots;
     Fake.ms = 1;
     Fake.free = false;
     Fake.tick(&l, 0);
@@ -305,6 +313,15 @@ test "late head: loads beside requests once the room lasted, lets go when it lea
     Fake.tick(&l, hold_ms);
     try testing.expect(l.state == .watch and head.head == null and l.w.fails == 0);
 
+    // room to see, but it cannot be taken (no plan here): the RAM goes back too
+    Fake.free = true;
+    Fake.tick(&l, retry_ms);
+    Fake.tick(&l, calm_ms);
+    Fake.tick(&l, poll_ms);
+    try testing.expect(l.state == .loaded);
+    Fake.tick(&l, hold_ms);
+    try testing.expect(l.state == .watch and head.head == null and l.w.fails == 0);
+
     l.path = "/nonexistent/mtp.safetensors";
     Fake.free = true;
     Fake.tick(&l, retry_ms);
@@ -317,7 +334,7 @@ test "late head: loads beside requests once the room lasted, lets go when it lea
     l.path = path; // and a shutdown while it loads
     Fake.tick(&l, poll_ms);
     Fake.ms += calm_ms;
-    _ = Late.poll(&l, undefined);
+    _ = Late.poll(&l, &Fake.sched);
     try testing.expect(l.state == .loading);
 }
 
