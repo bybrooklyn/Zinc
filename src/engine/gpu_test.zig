@@ -2950,7 +2950,7 @@ test "k_route_rows: every row's table and weights are the bytes n k_route launch
 test "k_xroute_tab: round_x.tables' bytes for n rows (ties, zero weights, NaN, all-hit, all-miss); x only on a miss" {
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.metal) return error.SkipZigTest; // k_xroute_tab is CUDA's (with k_xroute)
+    if (hal.api != .cuda or hal.hip) return error.SkipZigTest; // k_xroute_tab is CUDA's, as in xround.begin
     const round_x = @import("round_x.zig");
     const moe = @import("moe.zig");
     const Config = @import("config.zig").Config;
