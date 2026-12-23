@@ -20,7 +20,7 @@ pub fn layout(c: *const Config) xl.Layout {
 }
 
 /// The rows of `m` (the head's one layer), through the cache when given.
-pub fn build(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Moe, c: *const Config, cache: ?*trunk_cache.Cache) ![]align(64) u8 {
+pub fn build(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Moe, c: *const Config, cache: ?*trunk_cache.Cache, cancel: ?*const std.atomic.Value(bool)) ![]align(64) u8 {
     const l = layout(c);
     if (!l.ok()) return error.UnsupportedShape;
     const bytes = try gpa.alignedAlloc(u8, .@"64", l.fileBytes());
@@ -41,6 +41,7 @@ pub fn build(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Moe, c: *const Conf
     const ds = try gpa.alloc(u16, l.dnScales());
     defer gpa.free(ds);
     for (0..l.experts) |e| {
+        if (cancel) |s| if (s.load(.acquire)) return error.Canceled;
         _ = bpx.quantExpert(pool, m.gate_up, e * I2, I2, 4, null, gd, gs);
         _ = bpx.quantExpert(pool, m.down, e * l.hidden, l.hidden, 4, null, dd, ds);
         @memcpy(bytes[l.guPlanesAt(0, e)..][0..gd.len], gd);

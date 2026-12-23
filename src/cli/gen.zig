@@ -412,6 +412,13 @@ pub const Mtp = struct {
     /// experts go to 4 bits (drafts only: output is still verified). Drafts come from the
     /// draft vocabulary (vocabFor).
     pub fn load(self: *Mtp, io: std.Io, gpa: std.mem.Allocator, model: *const engine.Model, pool: *engine.Pool, gpu: ?*engine.Gpu, path: []const u8, depth: usize, tok: ?*const bpe.Tokenizer) !engine.spec.Options {
+        try self.loadHost(io, gpa, model, pool, path, tok, gpu != null and engine.Mtp.xPlanned(), null);
+        return self.attach(gpa, gpu, depth);
+    }
+
+    /// The head's part in RAM; `planes`: its experts' rows for VRAM too. Without a pool it may
+    /// run beside decoding (late_head.zig), and `cancel` ends it early.
+    pub fn loadHost(self: *Mtp, io: std.Io, gpa: std.mem.Allocator, model: *const engine.Model, pool: ?*engine.Pool, path: []const u8, tok: ?*const bpe.Tokenizer, planes: bool, cancel: ?*const std.atomic.Value(bool)) !void {
         // a package (its mtp component and draft vocabulary), else a safetensors head
         const mount = @import("../zir/mount.zig");
         const pkg = mount.isPackage(io, path);
@@ -423,7 +430,9 @@ pub const Mtp = struct {
             try self.ckpt.?.addFile(io, path);
         }
         self.head = try engine.Mtp.init(gpa, model, &self.ckpt.?);
-        self.head.?.setPool(pool);
+        if (pool) |p| self.head.?.setPool(p);
+        self.head.?.cancel = cancel;
+        defer self.head.?.cancel = null;
         const V = model.cfg.vocab_size;
         const side = if (pkg) try std.fmt.allocPrint(gpa, "{s}/mtp", .{path}) else try gpa.dupe(u8, path);
         defer gpa.free(side);
@@ -441,8 +450,12 @@ pub const Mtp = struct {
                 c.deinit();
             };
             try self.head.?.quantizeExpertsCached(cache);
-            if (gpu != null and engine.Mtp.xPlanned()) self.head.?.bitplaneExperts(cache) catch {};
+            if (planes) self.head.?.bitplaneExperts(cache) catch {};
         }
+    }
+
+    /// Its part on the card, and its drafter (on the thread that steps the model).
+    pub fn attach(self: *Mtp, gpa: std.mem.Allocator, gpu: ?*engine.Gpu, depth: usize) !engine.spec.Options {
         if (gpu) |g| self.head.?.useGpu(g);
         if (self.head.?.dev == null) try lowRank(&self.head.?);
         self.drafter = try engine.spec.MtpDrafter.init(gpa, &self.head.?);

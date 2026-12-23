@@ -31,6 +31,7 @@ pub const Mtp = struct {
     /// Its own device step on the GPU (useGpu, when every matrix fits), or null.
     dev: ?*engine.devstep.Dev = null,
     owned: std.ArrayList([]u8) = .empty, // quantizeExperts' rows
+    cancel: ?*const std.atomic.Value(bool) = null, // set while it loads beside decoding: true ends that
     /// Where device entries' time goes (summed): wall, the norms and embedding row on the
     /// host, the routed experts (CPU), inside GPU calls; drafts are the entries with logits.
     prof: struct { entries: u64 = 0, drafts: u64 = 0, wall_ns: u64 = 0, host_ns: u64 = 0, expert_ns: u64 = 0, gpu_ns: u64 = 0, trips: u64 = 0 } = .{},
@@ -238,7 +239,7 @@ pub const Mtp = struct {
     pub fn bitplaneExperts(self: *Mtp, cache: ?*trunk_cache.Cache) !void {
         const c = &self.decoder.cfg;
         if (self.bp != null) return;
-        const bytes = try mtp_x.build(self.state.allocator, self.state.pool, &self.decoder.layers[0].moe, c, cache);
+        const bytes = try mtp_x.build(self.state.allocator, self.state.pool, &self.decoder.layers[0].moe, c, cache, self.cancel);
         errdefer self.state.allocator.free(bytes);
         self.bp = try @import("bpx.zig").layerAt(self.decoder.arena.allocator(), bytes, mtp_x.layout(c), 0, null);
         self.bp_bytes = bytes;
@@ -336,7 +337,10 @@ pub const Mtp = struct {
             const key = if (cache) |c| c.key(w, .q4, 64) else null;
             if (if (key) |k| cache.?.get(k, buf.len) else null) |b| @memcpy(buf, b) else {
                 var job: Job = .{ .w = w, .buf = buf, .rb = rb, .fmt = fmt };
-                if (self.state.pool) |pl| pl.run(256, &job, Job.work) else for (0..256) |t| Job.work(&job, t);
+                if (self.state.pool) |pl| pl.run(256, &job, Job.work) else for (0..256) |t| {
+                    if (self.cancel) |c| if (c.load(.acquire)) return error.Canceled;
+                    Job.work(&job, t);
+                }
                 if (key) |k| cache.?.put(k, buf);
             }
             try self.owned.append(gpa, buf);
