@@ -908,7 +908,10 @@ const Streamer = struct {
                 s.lock.unlock();
                 return;
             }
-            const snap = try s.ca.dupe(u8, s.bytes.items[s.at..]);
+            const snap = s.ca.dupe(u8, s.bytes.items[s.at..]) catch |e| {
+                s.lock.unlock(); // the caller takes it again
+                return e;
+            };
             const at0 = s.at;
             s.lock.unlock();
             defer s.ca.free(snap);
