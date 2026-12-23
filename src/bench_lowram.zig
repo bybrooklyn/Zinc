@@ -26,6 +26,7 @@ pub fn main(init: std.process.Init) !void {
 /// KV spill: `gib` GiB of 512 KiB pages written out, then a token's selected groups (8 KiB:
 /// 4 rows of 2 KiB) read back at 1, 8 and 16 in flight, for 5% and 100% of 5120 groups cold.
 fn spill(a: std.mem.Allocator, gib: u64) !void {
+    if (gib == 0) return std.debug.print("spill: needs at least 1 GiB\n", .{});
     const Spill = @import("kv/spill.zig").Spill;
     const page = 512 << 10;
     const s = try Spill.create(std.heap.page_allocator, scratch, page);
