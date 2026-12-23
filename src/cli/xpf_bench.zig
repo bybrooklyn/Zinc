@@ -3,6 +3,7 @@
 //! for 40; tokens route to 8 of 256 experts. First the experts alone at ZINC_XPF_BENCH_N (copies,
 //! kernels, both pipelined; pinned in place and through the pinned ring), then whole chunks
 //! with a host sleep standing in for the trunk at N/4, N/2 and N, against the CPU's kernels.
+//! ZINC_XPF_BENCH_SHORT=1: a short agent turn as serve runs it instead (xpf_short_bench.zig).
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const bpx = @import("../engine/bpx.zig");
@@ -12,15 +13,15 @@ const Gpu = @import("../engine/gpu.zig").Gpu;
 const Pool = @import("../engine/pool.zig").Pool;
 const B = @import("../gpu/hal.zig").Backend;
 
-const H = 2048;
-const I = 512;
-const E = 256;
-const K = 8;
-var N: usize = 512; // ZINC_XPF_BENCH_N: the first part's chunk
+pub const H = 2048;
+pub const I = 512;
+pub const E = 256;
+pub const K = 8;
+pub var N: usize = 512; // ZINC_XPF_BENCH_N: the first part's chunk
 const LH = 4; // layers in RAM
-const L = 40; // layers a chunk
+pub const L = 40; // layers a chunk
 
-const Rig = struct {
+pub const Rig = struct {
     io: std.Io,
     gpa: std.mem.Allocator,
     gpu: *Gpu,
@@ -58,6 +59,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, want_threads: usize, out: *std.Io
     const xh = try gpa.alloc(f32, N * H);
     for (xh) |*v| v.* = rnd.floatNorm(f32);
     try gpu.put(r.xd, xh);
+    if (libc.getenv("ZINC_XPF_BENCH_SHORT") != null) return @import("xpf_short_bench.zig").run(&r, rnd, xh, out);
     const layer_mb = @as(f64, @floatFromInt(lay.layerBytes(0))) / 1e6;
     try out.print("prefill experts on the GPU: {d} of {d} experts a token, {d:.0} MB a layer ({d} layers in RAM stand in for {d})\n", .{ K, E, layer_mb, LH, L });
     if (std.c.getenv("ZINC_XPF_BENCH_HOT") != null) { // the skewed part alone
@@ -155,7 +157,7 @@ fn hotCold(r: *Rig, rnd: std.Random, out: *std.Io.Writer) !void {
 }
 
 /// n tokens routed to K distinct experts each, drawn by popularity p (Gumbel top-K).
-fn skewed(gpa: std.mem.Allocator, rnd: std.Random, n: usize, p: *const [E]f32) !moe.Batch {
+pub fn skewed(gpa: std.mem.Allocator, rnd: std.Random, n: usize, p: *const [E]f32) !moe.Batch {
     var b: moe.Batch = undefined;
     b.sel = try gpa.alloc(u32, n * K);
     b.wts = try gpa.alloc(f32, n * K);
@@ -217,7 +219,7 @@ fn refused(out: *std.Io.Writer) !u8 {
     return 1;
 }
 
-fn ms(t0: u64) f64 {
+pub fn ms(t0: u64) f64 {
     return @as(f64, @floatFromInt(Gpu.now() - t0)) / 1e6;
 }
 
