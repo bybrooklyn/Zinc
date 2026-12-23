@@ -593,12 +593,12 @@ pub const MtpDrafter = struct {
         const self: *MtpDrafter = @ptrCast(@alignCast(ctx));
         const m = self.mtp;
         const n = prefix.len;
-        if (self.ready and self.fed) m.truncate(m.state.pos - 1) catch unreachable;
+        if (self.ready and self.fed) m.truncate(m.state.pos - 1) catch @panic("mtp truncate: invalid position");
         self.fed = false;
         const same = kept and self.ready and n <= self.seen.items.len and std.mem.eql(u32, prefix, self.seen.items[0..n]);
         if (same and n == self.seen.items.len) return;
         if (same and n == self.mark_len and n > self.base and self.flush()) {
-            m.truncate(n - 1 - self.base) catch unreachable;
+            m.truncate(n - 1 - self.base) catch @panic("mtp truncate: invalid position");
             self.seen.shrinkRetainingCapacity(n);
             @memcpy(self.hidden, self.mark_hidden);
             return;
@@ -628,7 +628,7 @@ pub const MtpDrafter = struct {
         if (!self.ready or out.len == 0 or self.seen.items.len <= self.base or history.len != self.seen.items.len + 1) return 0;
         if (!self.flush()) return 0;
         if (self.fed) {
-            m.truncate(m.state.pos - 1) catch unreachable; // a proposal without accept
+            m.truncate(m.state.pos - 1) catch @panic("mtp truncate: invalid position"); // a proposal without accept
             self.fed = false;
         }
         const pos = m.state.pos;
@@ -654,13 +654,13 @@ pub const MtpDrafter = struct {
             out[n] = tok;
         }
         if (!self.fed) return 0;
-        m.truncate(pos + 1) catch unreachable; // keep only the teacher-forced entry
+        m.truncate(pos + 1) catch @panic("mtp truncate: invalid position"); // keep only the teacher-forced entry
         if (self.sib_n > 0 and self.sib_len > 1) { // the sibling's own chain, then cut back
             while (self.sib_n < @min(self.sib_len, self.sib.len)) : (self.sib_n += 1) {
                 const h = if (self.sib_n == 1) self.sib_hidden else (m.hidden() catch break);
                 self.sib[self.sib_n] = m.draftNext(h, self.sib[self.sib_n - 1], pos + self.sib_n) catch break;
             }
-            m.truncate(pos + 1) catch unreachable;
+            m.truncate(pos + 1) catch @panic("mtp truncate: invalid position");
         }
         self.drafted = true;
         return n;
