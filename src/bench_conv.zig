@@ -56,8 +56,10 @@ fn restore(io: std.Io, a: std.mem.Allocator, path: []const u8, c: Codec, n: usiz
             var left = count;
             while (left > 0) : (left -|= rows) {
                 const p = try std.heap.page_allocator.alloc(u8, rb * rows);
-                errdefer std.heap.page_allocator.free(p);
-                try pages.append(a, p);
+                pages.append(a, p) catch |e| {
+                    std.heap.page_allocator.free(p);
+                    return e;
+                }; // from here the list frees it
                 try src.get(p[0 .. rb * @min(rows, left)]);
             }
         }

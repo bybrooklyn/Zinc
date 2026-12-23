@@ -1,3 +1,5 @@
+//! The HTTP server: accepts connections, routes requests, and formats the OpenAI, Anthropic
+//! and Responses replies. One thread a connection; the per-request state is threadlocal.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const stream_decoder = @import("../tok/stream_decoder.zig");
@@ -257,10 +259,8 @@ pub fn sessionFor(cfg: ServerConfig, prompt: []const u32, images: []const Image)
     const lm = try pickSession(cfg, prompt, images);
     lm.limit = cfg.gen_limit;
     lm.cancel = request_cancel.currentFlag();
-    if (active_session_depth < active_sessions.len) {
-        active_sessions[active_session_depth] = lm;
-        active_session_depth += 1;
-    }
+    if (active_session_depth < active_sessions.len) active_sessions[active_session_depth] = lm;
+    active_session_depth += 1; // counted past the array too: doneWith pops what this pushed
     return lm;
 }
 
@@ -295,7 +295,7 @@ threadlocal var active_session_depth: usize = 0;
 pub fn doneWith(cfg: ServerConfig) void {
     if (active_session_depth > 0) {
         active_session_depth -= 1;
-        active_sessions[active_session_depth].cancel = null;
+        if (active_session_depth < active_sessions.len) active_sessions[active_session_depth].cancel = null;
     }
     doneUntracked(cfg);
 }
@@ -1446,11 +1446,6 @@ fn halfClosed(fd: libc.fd_t) bool {
         if (libc.read(fd, &buf, buf.len) <= 0) return true;
     }
     return false;
-}
-
-fn clientGone(ctx: *anyopaque) anyerror!void {
-    if (shutdown.requested()) return error.ShuttingDown;
-    try checkConnection(@as(*const libc.fd_t, @ptrCast(@alignCast(ctx))).*);
 }
 
 fn bufferedHook(ctx: *anyopaque) anyerror!void {

@@ -201,6 +201,9 @@ const Rig = struct {
             for (0..E) |e| if (bit(&m, e)) {
                 if (rnd.float(f32) < 0.6) g[e / 64] |= @as(u64, 1) << @intCast(e % 64) else dropped += 1;
             };
+            var spare: usize = 0; // with many tokens fewer experts are left than were dropped
+            for (0..E) |e| spare += @intFromBool(!bit(&m, e) and !bit(g, e));
+            dropped = @min(dropped, spare);
             while (dropped > 0) {
                 const e = rnd.uintLessThan(usize, E);
                 if (bit(&m, e) or bit(g, e)) continue;

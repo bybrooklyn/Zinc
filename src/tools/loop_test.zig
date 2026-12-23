@@ -105,7 +105,7 @@ const StreamSlow = struct {
         return .{ .text = "[9] alpha page\nsome body text here\n", .summary = "Read" }; // final differs from emitted: rollback
     }
     fn callWarm(_: *const tool.Tool, c: *tool.Ctx, _: std.json.ObjectMap) anyerror!tool.Result {
-        c.warm = true; // warm shell served it: no stream (item 8)
+        c.warm = true; // warm shell served it: no stream
         return .{ .text = "warm page", .summary = "Warm" };
     }
 };
@@ -260,7 +260,7 @@ test "streamed prefill: driver failure rolls back; cap stops streaming; parallel
     defer reg.deinit();
     try reg.add(.{ .name = "slow", .description = "s", .schema = "{}", .call = StreamSlow.callSlow });
     try reg.add(.{ .name = "clipsp", .description = "c", .schema = "{}", .call = ClipSpace.call });
-    // item 5: OOM/failure before finish: the worker is joined and rolled back
+    // OOM/failure before finish: the worker is joined and rolled back
     {
         var rec: Rec = .{ .fail_at = 5 };
         defer rec.deinit();
@@ -276,7 +276,7 @@ test "streamed prefill: driver failure rolls back; cap stops streaming; parallel
         try testing.expect(std.mem.indexOf(u8, p1, "The quick brown fox") != null);
         try testing.expectEqualStrings("done", o.content);
     }
-    // item 3: output over the cap stops streaming at the cap (no rollback past it)
+    // output over the cap stops streaming at the cap (no rollback past it)
     {
         var rec: Rec = .{};
         defer rec.deinit();
@@ -309,7 +309,7 @@ test "streamed prefill: driver failure rolls back; cap stops streaming; parallel
         const want = try btok.encodeSegments(a, &segs);
         try std.testing.expectEqualSlices(u32, want, rec.fed.items);
     }
-    // item 8 (corrected): a parallel env still streams a single-call round
+    // a parallel env still streams a single-call round
     // (serial); only a multi-call parallel round never streams.
     {
         var rec: Rec = .{};
@@ -360,7 +360,7 @@ test "streamed prefill: after a rollback the next call streams from the history 
     try testing.expectEqual(@as(usize, 2), o.steps.len);
     try testing.expectEqualStrings("[9] alpha page\nsome body text here\n", o.steps[0].text);
     try testing.expectEqual(@as(usize, 1), rec.rollbacks); // renumbered: rolled back
-    // item 4: the second call began from the step history, not the bad prefix;
+    // the second call began from the step history, not the bad prefix;
     // both begins saw the same base (history), the second not the fed tokens
     try testing.expectEqual(@as(usize, 2), rec.begin_bases.items.len);
     try testing.expectEqual(rec.begin_bases.items[0], rec.begin_bases.items[1]);

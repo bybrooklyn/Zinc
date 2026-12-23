@@ -1,11 +1,11 @@
 # quant468: 6/8-bit expert pipeline
 
 Script: `/mnt/AI_Drive/ZInC/reports/kl-base/quant468.sh`. Not yet run. Binary: `/mnt/AI_Drive/ZInC/wt/q468/zig-out/bin/zn` (override with `ZN=`).
-Run one stage at a time: `./quant468.sh errors|base|xsens|alloc|gptq|kl|all`. Each stage is resumable (finished stage skipped; `*.done` markers), single-instance (flock), and checks `df` first.
-Logs: `reports/kl-base/quant468-<stage>.log` (start/end time, trunk setting, exact command). Big files: `/mnt/AI_Drive/Models/ZInC/experts468/`.
+Run one stage at a time: `./quant468.sh errors|base|xsens|alloc|gptq|kl|all`. Each stage is resumable (a finished stage is skipped, except `alloc` and `kl`, which run again; `*.done` markers), single-instance (flock), and checks `df` first.
+Logs: `reports/kl-base/quant468-<stage>.log` (start/end time, trunk setting, exact command; the `kl` log has no command line). Big files: `/mnt/AI_Drive/Models/ZInC/experts468/`.
 Trunk: the default is the 8-bit trunk (`TRUNK_Q6=0`); `TRUNK_Q6=1` sets `ZINC_TRUNK_Q6=1` for the 6-bit trunk. Each log records the setting.
 
-Variables: `CALIB_TEXTS` (one path per line; default: `/mnt/AI_Drive/Models/ZInC/calib-web/mix/*.txt`, and the script exits if none exist; KL texts are refused), `TOKENS` (16384), `BALANCE` (empty), `BUDGETS` ("16 18 20"), `PLAN_BUDGET` (18) or `PLAN`, `BASE_KIND` (q6,q6), `XSENS_LAYERS`, `REF`, `SENSREF`.
+Variables: `CALIB_TEXTS` (one path per line; default: `/mnt/AI_Drive/Models/ZInC/calib-web/mix/*.txt`, and the script exits if none exist; KL texts are refused), `TOKENS` (16384), `BALANCE` (empty), `BUDGETS` ("18"), `PLAN_BUDGET` (18) or `PLAN`, `BASE_KIND` (q6,q6), `XSENS_LAYERS`, `REF`, `SENSREF`.
 
 | Stage | What | Output | Time (est.) | Disk (est.) |
 |---|---|---|---|---|
@@ -30,7 +30,7 @@ File sizes are estimates from bits per weight (q4 about 4.1 bpw measured from `e
 - The existing sens-ref was made with the old binary; it is a BF16 reference and should still match, but its hash is checked only against the reference tokens.
 - xsens under the Q6 trunk: the sens-ref is BF16-trunk logits, so base KL includes the trunk cost. The alloc offset absorbs it, but the slopes were validated only with a BF16 trunk (old runs). Set `TRUNK_Q6=0` for xsens if predictions miss.
 - q6/q8s file kinds on CUDA and the new binary were read from the source in `wt/q468` (still in edit); nothing has been run. `shellcheck` is not installed; only `bash -n` was run.
-- `zn alloc` default `down_above` rule (down at or above gate_up bits) applies; add `--any-order` by editing the script if wanted.
+- `zn alloc` default `down_above` rule (down at or above gate_up bits) does not apply: the script passes `--any-order`.
 
 ## Build mode (2026-12-18)
 Always build the binary with `zig build --release=fast -p DIR`. Plain `zig build` gives a Debug binary (build.zig uses ReleaseFast only with --release); it ran every stage ~10x slower. Check: `nm DIR/bin/zn | grep -c integerOverflow` must print 0.

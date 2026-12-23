@@ -17,7 +17,7 @@ pub fn main(init: std.process.Init) !void {
     var args = init.minimal.args.iterate();
     _ = args.next();
     const home = @import("config.zig").homeDir();
-    const dir = args.next() orelse try std.fmt.allocPrint(a, "{s}/.q4z/models/raw", .{home});
+    const dir = args.next() orelse try std.fmt.allocPrint(a, "{s}/{s}/models/raw", .{ home, @import("config.zig").dataDirName(io, home) });
     const n = if (args.next()) |s| try std.fmt.parseInt(usize, s, 10) else 512;
     const gap = if (args.next()) |s| try std.fmt.parseInt(u64, s, 10) else 50;
     const reps = if (args.next()) |s| try std.fmt.parseInt(usize, s, 10) else 3;

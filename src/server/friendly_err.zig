@@ -2,7 +2,7 @@
 //! envelope, status and code). One line, with the fix. ctx budgets are filled by
 //! the helpers that know prompt/limit; the plain ones need no numbers.
 //! Harness-only wording (/clear, /undo, zn chat) lives in the `.harness` arms;
-//! API turns (.api) never mention zn chat (item 6).
+//! API turns (.api) never mention zn chat.
 const std = @import("std");
 const turn_mode = @import("turn_mode.zig");
 

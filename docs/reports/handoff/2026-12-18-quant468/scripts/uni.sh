@@ -8,6 +8,7 @@ export ZINC_TRUNK_Q6=0 ZINC_TRUNK_Q4=0 ZINC_GPU_EXACT=hyper,gdn_ab,mixer
 T=(); for f in /mnt/AI_Drive/Models/ZInC/calib-web/mix/*.txt; do T+=(--text "$f"); done
 for p in q4,q6 q6,q4; do
   o=$X/uni_${p/,/-}.q4zb
+  exec 9>"$o.lock"; flock -n 9 || { echo "== $p: another run holds $o.lock" >&2; exit 3; }
   [ -f "$o.done" ] && { echo "== $p exists"; continue; }
   echo "== $p start $(date +%T)"
   "$ZN" quant --threads $(nproc) --gptq --bitplane --rotate --model "$M" --tokens 16384 "${T[@]}" --alloc "$p" --out "$o" > "$R/uni_${p/,/-}.log" 2>&1; rc=$?

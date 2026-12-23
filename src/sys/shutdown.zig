@@ -65,7 +65,7 @@ pub fn wake() void {
 
 /// A byte in both pipes, when something drains the watchdog's (a running watchdog thread).
 fn pulse() void {
-    if (!handled or !watching) return;
+    if (!handled.load(.acquire) or !watching.load(.acquire)) return;
     if (pipe_fds[1] >= 0) _ = c.write(pipe_fds[1], "x", 1);
     if (wd_fds[1] >= 0) _ = c.write(wd_fds[1], "x", 1);
 }
@@ -84,7 +84,7 @@ fn onSignal(_: if (win) c.SIGNAL else c.SIG) callconv(.c) void {
     if (count.fetchAdd(1, .acq_rel) == 0) {
         since.store(monoMs(), .release);
         // here, not on the watchdog thread: a quick stop can end the process before that runs
-        if (watching and (win or writable(2))) say("\nzn: shutting down (Ctrl+C again to force)\n");
+        if (watching.load(.acquire) and (win or writable(2))) say("\nzn: shutting down (Ctrl+C again to force)\n");
     }
     if (pipe_fds[1] >= 0) _ = c.write(pipe_fds[1], "x", 1);
     if (wd_fds[1] >= 0) _ = c.write(wd_fds[1], "x", 1);
@@ -136,7 +136,7 @@ pub fn install() !void {
 var handler_lock: std.atomic.Mutex = .unlocked;
 var handler_users: usize = 0;
 var owner: c.pid_t = 0;
-var watching = false;
+var watching: std.atomic.Value(bool) = .init(false);
 
 /// Open the self-pipe (once per process) and spawn the watchdog thread.
 pub fn spawnWatchdog() !void {
@@ -151,14 +151,14 @@ fn ensureOwner() !void {
     if (owner == pid) return;
     try openPipe();
     owner = pid;
-    watching = false;
+    watching.store(false, .release);
     handler_users = 0;
 }
 
 fn spawnWatchdogLocked() !void {
-    if (!watching) {
+    if (!watching.load(.acquire)) {
         (try std.Thread.spawn(.{}, watch, .{})).detach();
-        watching = true;
+        watching.store(true, .release);
     }
 }
 
@@ -198,7 +198,7 @@ pub fn uninstall() void {
 
 /// Whether the handler is installed.
 pub fn active() bool {
-    return handled;
+    return handled.load(.acquire);
 }
 
 test "nested shutdown installs retain the handler until the last release" {
@@ -212,12 +212,12 @@ test "nested shutdown installs retain the handler until the last release" {
     try std.testing.expect(!active());
 }
 
-var handled = false;
+var handled: std.atomic.Value(bool) = .init(false);
 
 fn setHandler(h: ?c.Sigaction.handler_fn) void {
     if (win) {
         con.onCtrl(if (h != null) onCtrl else null, watchdog_ms + 1000);
-        handled = h != null;
+        handled.store(h != null, .release);
         return;
     }
     const act: c.Sigaction = .{
@@ -227,7 +227,7 @@ fn setHandler(h: ?c.Sigaction.handler_fn) void {
     };
     _ = c.sigaction(.INT, &act, null);
     _ = c.sigaction(.TERM, &act, null);
-    handled = h != null;
+    handled.store(h != null, .release);
 }
 
 fn drain(rfd: c.fd_t) void {
@@ -418,7 +418,7 @@ fn quickStop(err: [2]c.fd_t, full: bool) c.pid_t {
         while (writable(2)) _ = c.write(2, &junk, junk.len);
     }
     openPipe() catch c._exit(2);
-    watching = true;
+    watching.store(true, .release);
     reset();
     setHandler(onSignal);
     _ = c.kill(c.getpid(), .INT);
@@ -479,10 +479,10 @@ fn pending(rfd: c.fd_t) bool {
 
 test "request and wake leave no byte behind in the runner; reset drains what a watchdog run left" {
     // in-process, no watchdog thread: nothing is written to the pollers' pipe
-    const keep = .{ handled, watching, owner, pipe_fds, wd_fds };
+    const keep = .{ handled.load(.acquire), watching.load(.acquire), owner, pipe_fds, wd_fds };
     defer {
-        handled = keep[0];
-        watching = keep[1];
+        handled.store(keep[0], .release);
+        watching.store(keep[1], .release);
         owner = keep[2];
         pipe_fds = keep[3];
         wd_fds = keep[4];
@@ -493,14 +493,14 @@ test "request and wake leave no byte behind in the runner; reset drains what a w
     defer for ([_]c.fd_t{ pipe_fds[0], pipe_fds[1], wd_fds[0], wd_fds[1] }) |f| {
         _ = c.close(f);
     };
-    handled = true;
-    watching = false;
+    handled.store(true, .release);
+    watching.store(false, .release);
     request();
     wake();
     try std.testing.expect(!pending(pipe_fds[0]));
     reset();
     // with a watchdog running the byte is written; reset() takes it back out
-    watching = true;
+    watching.store(true, .release);
     request();
     wake();
     try std.testing.expect(pending(pipe_fds[0]));

@@ -233,7 +233,7 @@ test "per-expert plan: v4 round-trip, mixed GPTQ file with tcq3 experts, hot exp
     @memset(bytes, 0);
     var sink: bpx.MemSink = .{ .bytes = bytes };
     _ = try gl.fill(gpa, null, &f.model, &st, ids, .{ .window = 256, .chunk = 100, .min_tokens = 4, .rot_seed = @import("rot.zig").default_seed }, .{ .bpx = lay }, &sink, null);
-    // fill writes header + kind table itself (item 3)
+    // fill writes header + kind table itself
     const h = std.mem.bytesToValue(bpx.Header, bytes[0..@sizeOf(bpx.Header)]);
     try testing.expectEqual(@as(u32, 4), h.version);
     try bpx.attach(&f.model, bytes);

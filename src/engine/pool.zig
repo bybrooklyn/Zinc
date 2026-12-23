@@ -1,3 +1,4 @@
+//! The CPU worker pool for the expert and matrix work: spin-then-sleep waits and core pinning.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const mat = @import("mat.zig");

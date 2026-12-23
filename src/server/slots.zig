@@ -110,7 +110,7 @@ pub const Slots = struct {
 
     /// A free slot's index for streaming prefill: longest-prefix free slot, or a
     /// never-used one; error.AllBusy when every slot is busy. Never evicts,
-    /// never waits: the caller refuses the stream instead (item 2's release
+    /// never waits: the caller refuses the stream instead (the release
     /// pairs with this take in agent.zig's doneHeld).
     pub fn pickFreeIndex(self: *Slots, prompt: []const u32, images: []const Image) !usize {
         if (prompt.len == 0) return error.EmptyPrompt;

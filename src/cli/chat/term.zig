@@ -198,7 +198,9 @@ pub const Poller = struct {
                 const now = std.mem.eql(u8, t, "/now");
                 if (now) p.now = true;
                 p.line.clearRetainingCapacity(); // the next typed line starts fresh
-                if (now) {
+                if (now) { // the command is taken: it must not reach the next prompt
+                    const at = if (std.mem.lastIndexOfAny(u8, p.typeahead.items, "\r\n")) |n| n + 1 else 0;
+                    p.typeahead.shrinkRetainingCapacity(at);
                     i += 1;
                     continue;
                 }
@@ -379,7 +381,7 @@ test "/now matches after earlier lines typed during the reply" {
     try std.testing.expect(!p.now);
     try std.testing.expect(!p.feed("/now\r"));
     try std.testing.expect(p.now);
-    try std.testing.expect(std.mem.startsWith(u8, p.typeahead.items, "hello\r"));
+    try std.testing.expectEqualStrings("hello\r", p.typeahead.items);
 }
 
 test "an approval cut off by EOF is a denial, not the half-typed answer" {

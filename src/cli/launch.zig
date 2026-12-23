@@ -1,4 +1,5 @@
 const std = @import("std");
+const config = @import("../config.zig");
 const libc = @import("../sys/pc.zig").c;
 const http = @import("../server/http.zig");
 const running = @import("running.zig");
@@ -131,7 +132,7 @@ pub fn serveSpawn(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16,
     const scoped = systemdWanted(io, a);
     return .{
         .argv = try serveSpawnArgv(a, exe, port, serve_args, scoped),
-        .log_path = try std.fmt.allocPrint(a, "{s}/.zinc/serve.log", .{home}),
+        .log_path = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, config.dataDirName(io, home) }),
         .scoped = scoped,
     };
 }
@@ -269,7 +270,7 @@ fn scopeBusFailure(tail: []const u8) bool {
 /// starts the server and waits for /health). -1 when unavailable: start anyway.
 fn startLock(io: std.Io, a: std.mem.Allocator, home: []const u8) c_int {
     if (@import("builtin").os.tag == .windows) return -1;
-    const raw = std.fmt.allocPrint(a, "{s}/.zinc/serve-start.lock", .{home}) catch return -1;
+    const raw = std.fmt.allocPrint(a, "{s}/{s}/serve-start.lock", .{ home, config.dataDirName(io, home) }) catch return -1;
     const path = a.dupeSentinel(u8, raw, 0) catch return -1;
     defer a.free(path);
     defer a.free(raw);
@@ -280,7 +281,6 @@ fn startLock(io: std.Io, a: std.mem.Allocator, home: []const u8) c_int {
         _ = std.c.close(fd);
         return -1;
     }
-    _ = io;
     return fd;
 }
 
@@ -307,7 +307,7 @@ pub const EnsureOpts = struct {
 
 pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16, serve_args: []const []const u8, out: *std.Io.Writer, o: EnsureOpts) !bool {
     if (serverAlive(a, port)) return true;
-    const dir0 = try std.fmt.allocPrint(a, "{s}/.zinc", .{home});
+    const dir0 = try std.fmt.allocPrint(a, "{s}/{s}", .{ home, config.dataDirName(io, home) });
     std.Io.Dir.cwd().createDirPath(io, dir0) catch {};
     // two launchers racing a dead server would both spawn `zn serve`, and both
     // load the model before one of them fails to bind: serialize the start and
@@ -325,7 +325,7 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
         };
         const scoped = attempt == 0 and systemdWanted(io, a);
         const argv = try serveSpawnArgv(a, exe, port, serve_args, scoped);
-        const log_path = try std.fmt.allocPrint(a, "{s}/.zinc/serve.log", .{home});
+        const log_path = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, config.dataDirName(io, home) });
         if (attempt > 0) try out.print("\nzn: systemd scope unusable; retrying plain (no 22G cap)\n", .{});
         try out.print("zn: starting Zinc", .{});
         try out.flush();
@@ -928,4 +928,18 @@ test "start-if-dead decision, serve spawn argv and --serve-args split" {
     _ = try runAgentAlive(t.io, a, .claude, 18080, false, &.{"--dry-run"}, &w2, true);
     try t.expect(std.mem.indexOf(u8, w2.buffered(), "would not start it") != null);
     try t.expect(std.mem.indexOf(u8, w2.buffered(), "ANTHROPIC_DEFAULT_OPUS_MODEL=qwen4-35b-a3b") != null);
+}
+
+test "a home with only .q4z keeps it: the spawned server logs there" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.createDirPath(io, ".q4z");
+    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const sp = try serveSpawn(io, a, home, 1, &.{});
+    const want = if (win) "zinc/serve.log" else ".q4z/serve.log";
+    try std.testing.expect(std.mem.endsWith(u8, sp.log_path, want));
 }

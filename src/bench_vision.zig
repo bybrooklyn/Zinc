@@ -18,12 +18,15 @@ pub fn main(init: std.process.Init) !void {
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--depth")) {
             i += 1;
+            if (i == args.len) return error.MissingValue;
             c.depth = try std.fmt.parseInt(usize, args[i], 10);
         } else if (std.mem.eql(u8, args[i], "--batch")) {
             i += 1;
+            if (i == args.len) return error.MissingValue;
             batch = try std.fmt.parseInt(usize, args[i], 10);
         } else if (std.mem.eql(u8, args[i], "--image")) {
             i += 1;
+            if (i == args.len) return error.MissingValue;
             return image(init, a, args[i]);
         } else if (std.mem.eql(u8, args[i], "--gpu")) {
             use_gpu = true;

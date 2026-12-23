@@ -72,11 +72,14 @@ pub const Paths = struct {
         // the final name follows what decides its content, so a new build never
         // overwrites the file experts.q4x may point at
         var h = std.hash.Wyhash.init(7);
-        for ([_][]const u8{ o.budget, o.tokens, o.balance, if (o.refine) "r" else "", if (o.scale_tune) "s" else "", if (o.gptaq) "g" else "", if (o.sens) "k" else "" }) |s| {
+        for ([_][]const u8{ o.model, o.budget, o.tokens, o.balance, if (o.refine) "r" else "", if (o.scale_tune) "s" else "", if (o.gptaq) "g" else "", if (o.sens) "k" else "" }) |s| {
             h.update(s);
             h.update("\x00");
         }
-        for (o.texts) |t| h.update(t);
+        for (o.texts) |t| {
+            h.update(t);
+            h.update("\x00");
+        }
         const dir = std.fs.path.dirname(o.experts) orelse ".";
         return .{
             .errors = try std.fmt.allocPrint(a, "{s}/errors.json", .{w}),
@@ -144,7 +147,7 @@ pub fn plan(a: std.mem.Allocator, o: Options, p: Paths, gen: bool, kl: bool, kl_
         try text_files.append(a, p.calib);
         if (gen) {
             const n = try std.fmt.allocPrint(a, "{d}", .{o.gen_tokens});
-            try l.append(a, .{ .name = "calib-gen", .argv = try a.dupe([]const u8, &.{ "calib-gen", "--model", o.model, "--out", p.gen, "--tokens", n, "--seeds", o.seeds }), .inputs = try a.dupe([]const u8, &.{o.seeds}), .outputs = try a.dupe([]const u8, &.{p.gen}), .minutes = @as(f64, @floatFromInt(o.gen_tokens)) / 1500 });
+            try l.append(a, .{ .name = "calib-gen", .argv = try a.dupe([]const u8, &.{ "calib-gen", "--model", o.model, "--out", p.gen, "--tokens", n, "--seeds", o.seeds }), .inputs = try cat(a, &.{ &.{o.seeds}, mi }), .outputs = try a.dupe([]const u8, &.{p.gen}), .minutes = @as(f64, @floatFromInt(o.gen_tokens)) / 1500 });
             try texts.appendSlice(a, &.{ "--text", p.gen });
             try text_files.append(a, p.gen);
         }
@@ -296,7 +299,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         try out.writeAll("zn compile: a step failed; run the same command again to resume\n");
         return fail(out);
     }
-    const r = try report.finish(io, arena, o, p, cur, kl, st.elapsed());
+    const r = try report.finish(io, arena, o, p, cur, kl, kl_code, st.elapsed());
     st.event("report", list.len, list.len, r.verdict, 0, r.note);
     try out.print("report: {s}.json\n", .{p.final});
     try out.flush();

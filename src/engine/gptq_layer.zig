@@ -663,7 +663,7 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
                 const rows = if (k == 0) 2 * j.sh.I else j.sh.H;
                 const d = if (k == 0) j.sh.H else j.sh.I;
                 const mat: Mat = if (k == 0) j.m.layers[j.li].moe.gate_up.rowsView(e * rows, rows) else j.m.layers[j.li].moe.down.rowsView(e * rows, rows);
-                // per-expert kind, as quantLayer's Job.one (item 3): expert 0's
+                // per-expert kind, as quantLayer's Job.one: expert 0's
                 // grid for every expert would pack garbage into other experts' tiles
                 const kind: ?bpx.Kind = switch (j.target) {
                     .bpx => |l| if (k == 0) l.guKind(j.li, e) else l.dnKind(j.li, e),
@@ -920,7 +920,7 @@ pub fn fill(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *State, i
         defer tot.quant_ns += now() - t1;
         st.collect = null;
         if (col.failed) return error.OutOfMemory;
-        // routed counts BEFORE capTo truncates them (item 6: the error table's
+        // routed counts BEFORE capTo truncates them (the error table's
         // per-expert counts are traffic, not the capped sample size)
         var pre_counts: ?[]usize = null;
         defer if (pre_counts) |v| gpa.free(v);
@@ -969,7 +969,7 @@ pub fn tableFits(target: Target) bool {
 }
 
 /// Bytes naming this run's file for the .progress record: the header plus, for a
-/// per-expert plan, its (padded) kind table (item 3: the record must hash the
+/// per-expert plan, its (padded) kind table (the record must hash the
 /// per-expert kinds, not only expert 0's). `buf` must be header_max bytes.
 pub fn header(o: Options, target: Target, fp: u64, buf: *[header_max]u8) []const u8 {
     switch (target) {
@@ -992,7 +992,7 @@ pub fn header(o: Options, target: Target, fp: u64, buf: *[header_max]u8) []const
 }
 
 /// Write header (+ kind table for per-expert plans) to sink. Every finish path
-/// goes through here so no path can forget the table (item 3).
+/// goes through here so no path can forget the table.
 pub fn putHeader(sink: anytype, o: Options, target: Target, fp: u64, gpa: std.mem.Allocator) !void {
     _ = gpa;
     var hbuf: [header_max]u8 = undefined;
@@ -1114,7 +1114,7 @@ fn ckptSeed(m: *const Model, ids: []const u32, o: Options, target: Target) u64 {
                 h.update(std.mem.asBytes(&l.plan.gu[i].code()));
                 h.update(std.mem.asBytes(&l.plan.dn[i].code()));
             }
-            // per-expert kinds too (item 3): expert 0's pair does not name them
+            // per-expert kinds too: expert 0's pair does not name them
             if (l.plan.perExpert()) {
                 h.update("bpx-e");
                 for (l.plan.gu_e) |g| h.update(std.mem.asBytes(&g.code()));

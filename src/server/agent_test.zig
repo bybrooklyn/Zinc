@@ -92,7 +92,7 @@ const Gate = struct {
     }
 };
 
-/// Emits a stable prefix, then blocks; item 6's test proves a grow ticket
+/// Emits a stable prefix, then blocks; its test proves a grow ticket
 /// exists before this returns (stream_probe_sched, as in ProbeEcho).
 const GateEmit = struct {
     fn call(_: *const tools.tool.Tool, c: *tools.tool.Ctx, _: std.json.ObjectMap) anyerror!tools.tool.Result {

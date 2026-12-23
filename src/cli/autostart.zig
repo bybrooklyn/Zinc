@@ -45,7 +45,7 @@ pub fn logProgress(out: *std.Io.Writer, pct: ?u32) !void {
 
 /// Ensure a server answers on t.port. Returns true when one is up (already
 /// was, or launch started it). On failure `err_out` gets startupFailure for
-/// the real model `dir` (item 2) after launch's log tail.
+/// the real model `dir` after launch's log tail.
 pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: running.Target, dir: []const u8, out: *std.Io.Writer, err_out: *std.Io.Writer, o: Opts) !bool {
     if (running.probe(a, t.port) != null) return true;
     const serve_args = try a.alloc([]const u8, 2);
@@ -60,7 +60,7 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: runni
     });
     try out.flush();
     if (ok) return true;
-    const logp = try std.fmt.allocPrint(a, "{s}/.zinc/serve.log", .{home});
+    const logp = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, @import("../config.zig").dataDirName(io, home) });
     const tail = tailLine(std.Io.Dir.cwd().readFileAlloc(io, logp, a, .limited(64 << 10)) catch "");
     try friendly.startupFailure(err_out, io, a, dir, t.port, error.ServerDidNotStart, tail);
     try err_out.flush();

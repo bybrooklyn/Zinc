@@ -96,7 +96,11 @@ pub const Manager = struct {
 
     /// Why server `name` is not running, or null when it is (or not configured).
     pub fn status(m: *Manager, name: []const u8) ?anyerror {
-        for (m.entries) |*e| if (std.mem.eql(u8, e.cfg.name, name)) return e.err;
+        for (m.entries) |*e| if (std.mem.eql(u8, e.cfg.name, name)) {
+            e.lock.lockUncancelable(m.io);
+            defer e.lock.unlock(m.io);
+            return e.err;
+        };
         return null;
     }
 

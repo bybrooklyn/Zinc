@@ -1,3 +1,5 @@
+//! Per-layer embeddings: the n-gram table rows, their cache and read-ahead, and the layer
+//! step that uses them.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const Config = @import("config.zig").Config;
@@ -172,14 +174,18 @@ fn gatherWith(c: *const Config, st: *const State, p: *const Ple, hist: []const u
 }
 
 /// ZINC_PLE_DROP=0 (or this, false): rows copied into the row cache keep their file pages.
-pub var drop: ?bool = null;
+var drop: std.atomic.Value(u8) = .init(0); // ZINC_PLE_DROP: 0 not read yet, 1 off, 2 on
 
 /// Row r is in the row cache now: its file pages go back (filemap.drop), so a table far
 /// larger than RAM does not fill the page cache and push a mapped experts file out (a cold
 /// expert layer costs a short prompt ~40+ ms, zn bench prefill ZINC_BENCH_COLD).
 pub fn dropRow(p: *const Ple, r: usize) void {
-    if (drop == null) drop = if (libc.getenv("ZINC_PLE_DROP")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
-    if (drop.?) @import("filemap.zig").drop(rowBytes(p, r));
+    var d = drop.load(.monotonic); // read-ahead and pool threads get here together
+    if (d == 0) {
+        d = if (libc.getenv("ZINC_PLE_DROP")) |v| (if (std.mem.eql(u8, std.mem.span(v), "0")) 1 else 2) else 2;
+        drop.store(d, .monotonic);
+    }
+    if (d == 2) @import("filemap.zig").drop(rowBytes(p, r));
 }
 
 /// Global row r's stored bytes (a table's encoded row, else the BF16 row).

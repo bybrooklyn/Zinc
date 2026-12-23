@@ -146,13 +146,26 @@ pub fn approvalLine(buf: []u8, name_in: []const u8, args: []const u8, width: usi
         (std.fmt.bufPrint(&tmp, "Allow {s}? [y/n/always] ", .{name}) catch buf[0..0])
     else
         (std.fmt.bufPrint(&tmp, "Allow {s} {s}? [y/n/always] ", .{ name, subj }) catch buf[0..0]);
-    if (text.width(full) <= width) {
-        if (full.len > buf.len) return buf[0..0];
+    if (full.len > 0 and full.len <= buf.len and text.width(full) <= width) {
         @memcpy(buf[0..full.len], full);
         return buf[0..full.len];
     }
-    // still too wide (tiny terminal): drop the subject
-    return std.fmt.bufPrint(buf, "Allow {s}? [y/n/always] ", .{name}) catch buf[0..0];
+    // still too wide or too long: drop the subject, and cut a name that does not fit buf
+    var n = @min(name.len, buf.len -| "Allow ? [y/n/always] ".len);
+    while (n > 0 and n < name.len and name[n] & 0xc0 == 0x80) n -= 1;
+    return std.fmt.bufPrint(buf, "Allow {s}? [y/n/always] ", .{name[0..n]}) catch buf[0..0];
+}
+
+test "an approval question is never empty" {
+    var buf: [256]u8 = undefined;
+    const long: [300]u8 = @splat('x');
+    const q = approvalLine(&buf, &long, "{\"path\":\"a\"}", 1000);
+    try std.testing.expect(std.mem.startsWith(u8, q, "Allow xxx"));
+    try std.testing.expect(std.mem.endsWith(u8, q, "? [y/n/always] "));
+    const name: [60]u8 = @splat('m');
+    const path: [400]u8 = @splat('p');
+    const args = "{\"path\":\"" ++ path ++ "\"}";
+    try std.testing.expect(approvalLine(&buf, &name, args, 1000).len > 0);
 }
 
 test "one-line summaries for read, bash and edit calls, with outcomes" {

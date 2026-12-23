@@ -13,7 +13,7 @@ pub const Remote = struct {
     port: u16,
     key: ?[]const u8 = null,
     params: sampler.SampleParams = .{},
-    /// the answer budget (/max); 0: 32K
+    /// the answer budget (/max); 0: 128K (131072)
     max_tokens: usize = 0,
     seed: ?u64 = null,
     n_ctx: usize = 0,
@@ -21,7 +21,7 @@ pub const Remote = struct {
     model_path: []const u8 = "",
     slots: usize = 0,
     last: turn.Stats = .{},
-    /// Opt in to Zinc's tools (zinc_tools); off once the server's context proved too small for them.
+    /// Opt in to Zinc's tools (zinc_tools); off for a turn the server's context proved too small for.
     tools: bool = true,
     /// The system text carries AGENTS.md/CLAUDE.md (chat.zig loadInstructions): the
     /// server starts each turn tainted (zinc_project_instructions, the injection gate).
@@ -176,13 +176,18 @@ pub const Remote = struct {
         var arena_state = std.heap.ArenaAllocator.init(r.gpa);
         defer arena_state.deinit();
         const a = arena_state.allocator();
-        const payload = try std.fmt.allocPrint(a, "{{\"conversation\":\"{s}\",\"id\":\"{s}\",\"decision\":\"{s}\"}}", .{ conv, id, decision });
+        const payload = try std.json.Stringify.valueAlloc(a, .{ .conversation = conv, .id = id, .decision = decision }, .{});
         const fd = hc.connect(r.port, 10) orelse return r.fail("the server stopped answering", .{});
         defer _ = libc.close(fd);
         try hc.send(a, fd, "POST", r.port, "/zinc/tools/approve", r.key, payload);
         var buf: [512]u8 = undefined;
-        const n = libc.read(fd, &buf, buf.len);
-        if (n < 12 or hc.status(buf[0..@intCast(n)]) != 200) return r.fail("the server refused the tool decision", .{});
+        var got: usize = 0;
+        while (got < 12) { // the status line may come in pieces
+            const n = libc.read(fd, buf[got..].ptr, buf.len - got);
+            if (n <= 0) break;
+            got += @intCast(n);
+        }
+        if (hc.status(buf[0..got]) != 200) return r.fail("the server refused the tool decision", .{});
     }
 };
 
@@ -208,7 +213,8 @@ const Stream = struct {
             var pfd = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
             if (libc.poll(&pfd, 1, 100) == 0) continue;
             const n = libc.read(fd, &buf, buf.len);
-            if (n <= 0) break;
+            if (n < 0) return s.r.fail("reading the reply failed (connection error or timeout)", .{});
+            if (n == 0) break;
             try pending.appendSlice(s.a, buf[0..@intCast(n)]);
             if (!s.head) {
                 const at = std.mem.indexOf(u8, pending.items, "\r\n\r\n") orelse continue;

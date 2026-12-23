@@ -28,6 +28,7 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, args: []const []const u8, out: 
 
 /// Tokens a round, % of drafts kept, recycled proposals.
 pub fn simulate(gpa: std.mem.Allocator, ids: []const u32, recycle: bool) ![3]f64 {
+    if (ids.len == 0) return .{ 0, 0, 0 };
     var lk = try spec.Lookup.init(gpa, 4, .{});
     defer lk.deinit();
     lk.recycle = recycle;

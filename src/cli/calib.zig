@@ -5,7 +5,7 @@ const gpu_opt = @import("gpu_opt.zig");
 const bpe = @import("../tok/bpe.zig");
 
 const usage =
-    \\usage: zn calib --model DIR --out FILE [--text FILE[:W]]... [--tokens N] [--threads N] [--gpu auto|off|N]
+    \\usage: zn calib --model DIR --out FILE --text FILE[:W]... [--tokens N] [--threads N] [--gpu auto|off|N]
     \\  Runs the original weights over the text(s) and saves how strongly each expert input
     \\  column fires, for `zn quant --imatrix FILE`. Do not calibrate on the KL text.
     \\
