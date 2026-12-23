@@ -1446,11 +1446,6 @@ fn halfClosed(fd: libc.fd_t) bool {
     return false;
 }
 
-fn clientGone(ctx: *anyopaque) anyerror!void {
-    if (shutdown.requested()) return error.ShuttingDown;
-    try checkConnection(@as(*const libc.fd_t, @ptrCast(@alignCast(ctx))).*);
-}
-
 fn bufferedHook(ctx: *anyopaque) anyerror!void {
     // prefill chunks of a buffered reply: early headers + whitespace keep-alives
     const f: *const libc.fd_t = @ptrCast(@alignCast(ctx));
