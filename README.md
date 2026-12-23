@@ -37,7 +37,7 @@ zn claude     # or codex, pi, hermes, opencode
 
 From source: [quickstart](docs/quickstart.md). More in [docs/27](docs/27-status.md).
 
-**Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD or Intel GPU with 8 GB, 30 GB of RAM (16 GB with `--lite`), and 45 GB of disk. CUDA on Windows is not validated yet. [macOS](docs/32-apple-silicon.md) is a preview.
+**Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD or Intel GPU with 8 GB, 30 GB of RAM (16 GB with `--lite`), and 45 GB of disk. Workspace file tools need Linux 5.6 or newer. CUDA on Windows is not validated yet. [macOS](docs/32-apple-silicon.md) is a preview.
 
 ## Speed
 
