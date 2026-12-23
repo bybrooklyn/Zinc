@@ -1,3 +1,5 @@
+//! Gated attention on the CPU: the projections, the KV and index-key caches, and the choice
+//! of the groups a token attends.
 const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;

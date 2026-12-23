@@ -218,7 +218,7 @@ test "a summary line with an invented path is dropped; mostly invented, code-onl
     try std.testing.expectEqual(@as(i64, 1), c.compactions.items[0].object.get("dropped").?.integer);
 
     // a second conversation: every line invented, written twice, then a code-only
-    // compaction (item 1 ladder): nothing invented is stored, attempts stay at 2
+    // compaction ladder: nothing invented is stored, attempts stay at 2
     var r2: Rig = undefined;
     try r2.init(16384, .{ .at = 3000, .tail = 150, .keep_turns = 2 });
     defer r2.deinit();

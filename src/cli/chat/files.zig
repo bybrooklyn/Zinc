@@ -25,7 +25,8 @@ pub fn gitFiles(io: std.Io, a: std.mem.Allocator, dir: []const u8) ?[]u8 {
     return r.stdout;
 }
 
-/// Entries of a directory listing shaped like `git ls-files` output (test fallback).
+/// Entries of a directory listing shaped like `git ls-files` output, for @file completion
+/// outside a git repository.
 pub fn listDir(io: std.Io, a: std.mem.Allocator, dir: []const u8) ![]u8 {
     var d = try std.Io.Dir.cwd().openDir(io, if (dir.len > 0) dir else ".", .{ .iterate = true });
     defer d.close(io);

@@ -53,7 +53,7 @@ pub fn planOfE(p: *const PlanFile, a: std.mem.Allocator, layers: usize, experts:
     const ge = p.gate_up_e orelse return error.BadPlan;
     const de = p.down_e orelse return error.BadPlan;
     const E = p.experts orelse return error.BadPlan;
-    // the plan's expert count must be the model's (item 7: no out-of-bounds reads)
+    // the plan's expert count must be the model's (no out-of-bounds reads)
     if (E != experts) return error.BadPlan;
     if (ge.len != layers or de.len != layers or E == 0) return error.BadPlan;
     var plan: xl.Plan = .{};
@@ -181,7 +181,7 @@ fn fill(s: []f64, m: f64) void {
 }
 
 pub const Options = struct {
-    /// Default per-layer options (item 2): tcq3 only with an explicit --gate-up
+    /// Default per-layer options: tcq3 only with an explicit --gate-up
     /// (it has no GPU kernel and the streamed quant refuses it).
     gate_up: []const Kind = &.{ .bp2, .bp3, .q4 },
     down: []const Kind = &.{ .bp3, .q4, .q8 },
@@ -189,11 +189,11 @@ pub const Options = struct {
     /// (3 bits, trellis) counts as 3 here.
     down_above: bool = true,
     /// One format pair per (layer, expert) instead of per layer. PARKED behind
-    /// --per-expert (item 1): such layers are never VRAM-cacheable, so this is
+    /// --per-expert: such layers are never VRAM-cacheable, so this is
     /// CPU-only and defeats the 8 GB goal. Needs per-expert errors and counts.
     per_expert: bool = false,
     /// Per-layer plans only offer VRAM-cacheable pairs (no q8/tcq3). The CLI
-    /// clears this on an explicit --gate-up/--down (item 2: tcq3 only explicit).
+    /// clears this on an explicit --gate-up/--down (tcq3 only explicit).
     cacheable_only: bool = true,
 };
 
@@ -228,7 +228,7 @@ pub fn byteCapE(l: xl.Layout, budget: usize, per_expert: bool) !usize {
 
 /// The plan with the least predicted KL whose file fits in `budget` bytes.
 ///
-/// VRAM-aware by default (item 1): the per-layer allocator only offers
+/// VRAM-aware by default: the per-layer allocator only offers
 /// cacheable pairs (no q8/tcq3; q6 and q8s count as cacheable: CUDA runs them), and when the caller passes `slot_bits` (bpx.widest of the plan
 /// being sized, or of the file it replaces) no option may exceed the widest
 /// slot: a layer above the slot bits would shrink the whole VRAM cache to its
@@ -297,7 +297,7 @@ pub fn allocateExpert(a: std.mem.Allocator, p: *const Pred, l: xl.Layout, budget
     for (0..L) |li| for (0..E) |e| for (opts, 0..) |op, k| {
         val[(li * E + e) * K + k] = p.expert(li, e, op[0], op[1]);
     };
-    // never-routed experts get a minimum format (item 6): below bp3/q4 their
+    // never-routed experts get a minimum format: below bp3/q4 their
     // priced error is inf, so they never end up at the cheapest. Relaxed when
     // no option reaches the minimum (explicit custom --gate-up).
     if (p.t.per_expert) |pe| {
@@ -386,7 +386,7 @@ fn lagrangian(N: usize, K: usize, cost: []const usize, val: []const f64, cap_byt
     // The bisection's picks at hi fit by construction (hi was grown until its
     // picks fit, then bisected downward staying feasible), so no repair loop
     // runs here: the old demote-until-it-fits loop could never fire and its
-    // unsigned `over -= saved` underflowed when it did (item 4).
+    // unsigned `over -= saved` underflowed when it did.
     std.debug.assert(bytesOf(pick, N, cost) <= cap_bytes);
     // spend any slack the bisection's discrete jump left: best KL gained per byte, repeatedly
     while (true) {

@@ -886,7 +886,7 @@ const Streamer = struct {
     fn begin(s: *Streamer) !void {
         const a = s.ca;
         // chaining: a finished prev already committed its tokens; begin from
-        // those. A rolled-back prev is null (item 4): base is the history.
+        // those. A rolled-back prev is null: base is the history.
         const base: []const u32 = if (s.prev) |p| p.ids.items else s.history;
         try s.pf.beginNb(a, base, s.header);
         s.ids.clearRetainingCapacity();
@@ -900,7 +900,7 @@ const Streamer = struct {
     }
 
     /// Stable prefix of what has arrived, capped at max_result bytes of the
-    /// text committed so far (never the uncommitted tail: item 3).
+    /// text committed so far (never the uncommitted tail).
     fn drain(s: *Streamer) !void {
         while (true) {
             s.take();
@@ -908,7 +908,10 @@ const Streamer = struct {
                 s.lock.unlock();
                 return;
             }
-            const snap = try s.ca.dupe(u8, s.bytes.items[s.at..]);
+            const snap = s.ca.dupe(u8, s.bytes.items[s.at..]) catch |e| {
+                s.lock.unlock(); // the caller takes it again
+                return e;
+            };
             const at0 = s.at;
             s.lock.unlock();
             defer s.ca.free(snap);
@@ -1581,7 +1584,7 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
         const header2 = [_]Seg{ .{ .text = "<|im_end|>\n", .special = true }, .{ .text = "<|im_start|>tool\n", .special = true } };
         const header1 = [_]Seg{.{ .text = "<|im_start|>tool\n", .special = true }};
         const header: []const Seg = if (first) &header2 else &header1;
-        // after a rollback pp.* is null again: base is the step history (item 4)
+        // after a rollback pp.* is null again: base is the step history
         const base = if (pp.*) |p| p.ids.items else sc.history;
         if (Streamer.init(env, base, header, pp.*, a) catch null) |s| {
             streamer = s;
@@ -1589,7 +1592,7 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
             pp.* = s;
         }
     }
-    // the grow ticket's slot is free while the tool runs (item 6)
+    // the grow ticket's slot is free while the tool runs
     if (env.prefill) |pf| if (pf.release_for_tool) |rel| rel(pf.ctx);
     // Worker started: failure to merge/clip must join it and roll back, never
     // free its buffers under a running thread (freeStreamers also joins).

@@ -53,7 +53,7 @@ test "zn alloc workflow: errors, sensitivities, plan, mixed file" {
     // resumes: nothing left to run
     try cmd(kld, &out, &(.{ "--model", dir, "--experts", p(a, dir, "base.q4zb"), "--ref", p(a, dir, "ref"), "--xsens", p(a, dir, "sens.json"), "--xsens-layers", "1-2" } ++ common));
     try testing.expect(std.mem.indexOf(u8, out.written(), "4 runs done") != null and std.mem.indexOf(u8, out.written(), "layer 1") == null);
-    // below the default bp3/q4 size (the 8 GB case, item 1): with cacheable-only
+    // below the default bp3/q4 size (the 8 GB case): with cacheable-only
     // options the allocator demotes cold layers instead of promoting past bp3/q4
     var l: engine.bpx.Layout = .{ .layers = 5, .experts = 8, .hidden = 128, .inter = 128 };
     const budget = l.fileBytes() - 6 * engine.xalloc.unitBytes(l);

@@ -76,27 +76,6 @@ pub fn forApi(a: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8) !?[
     return null;
 }
 
-/// A function tool's name, or a server-tool entry's type ("web_search").
-fn toolName(t: Value) ?[]const u8 {
-    if (t != .object) return null;
-    if (t.object.get("function")) |f| if (f == .object) if (f.object.get("name")) |n| if (n == .string) return n.string;
-    if (t.object.get("type")) |ty| if (ty == .string and std.mem.startsWith(u8, ty.string, "web_search")) return "web_search";
-    return null;
-}
-
-/// The headers with Content-Length set for `body`, then the body.
-fn withBody(a: std.mem.Allocator, head: []const u8, body: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var it = std.mem.splitSequence(u8, head, "\r\n");
-    while (it.next()) |l| {
-        if (std.ascii.startsWithIgnoreCase(l, "content-length:")) continue;
-        try out.appendSlice(a, l);
-        try out.appendSlice(a, "\r\n");
-    }
-    try out.print(a, "Content-Length: {d}\r\n\r\n{s}", .{ body.len, body });
-    return out.items;
-}
-
 test "/v1: an API turn gets no Zinc prompt, whatever the saved settings" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});

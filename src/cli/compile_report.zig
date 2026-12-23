@@ -83,11 +83,12 @@ fn fallbackNote(new: ?Kl, old: ?Kl, new_code: ?Kl, old_code: ?Kl) []const u8 {
 
 pub const Verdict = struct { verdict: []const u8, note: []const u8 };
 
-pub fn finish(io: std.Io, a: std.mem.Allocator, o: compile.Options, p: compile.Paths, cur: ?[]const u8, kl: bool, secs: f64) !Verdict {
+pub fn finish(io: std.Io, a: std.mem.Allocator, o: compile.Options, p: compile.Paths, cur: ?[]const u8, kl: bool, kl_code: bool, secs: f64) !Verdict {
     const new = if (kl) readJson(Kl, io, a, p.kl_new) else null;
     const old: ?Kl = if (cur != null and kl) readJson(Kl, io, a, p.kl_cur) else null;
-    const new_code = if (kl) readJson(Kl, io, a, p.kl_new_code) else null;
-    const old_code: ?Kl = if (cur != null and kl) readJson(Kl, io, a, p.kl_cur_code) else null;
+    // only files this run's steps wrote: an earlier run in the same work dir may have left some
+    const new_code = if (kl_code) readJson(Kl, io, a, p.kl_new_code) else null;
+    const old_code: ?Kl = if (cur != null and kl_code) readJson(Kl, io, a, p.kl_cur_code) else null;
     const plan = readJson(std.json.Value, io, a, p.plan);
     const size = if (std.Io.Dir.cwd().statFile(io, p.final, .{})) |s| s.size else |_| 0;
     var v: Verdict = .{ .verdict = "kept", .note = "" };

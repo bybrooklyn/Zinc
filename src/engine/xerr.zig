@@ -217,7 +217,7 @@ const Job = struct {
                     const sc16 = try j.gpa.alloc(u16, rows * d / 128);
                     defer j.gpa.free(sc16);
                     _ = cb.quantTcq3(j.gpa, rows, d, w[0 .. rows * d], xtr.items, n, j.avg[k], j.o, ew, tiles, sc16) catch {
-                        // item 6: a failed tcq3 measurement (incl. OOM) must not
+                        // a failed tcq3 measurement (incl. OOM) must not
                         // read as zero error: price it at bp3's, or inf if bp3
                         // itself has no measurement yet (tcq3 is last, so bp3 ran).
                         const bp3v = r.s[k][index(.bp3)][0].rel();

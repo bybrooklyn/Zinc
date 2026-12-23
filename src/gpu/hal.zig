@@ -1,3 +1,5 @@
+//! The GPU backend interface (CUDA, Vulkan, HIP, Metal): devices, memory, streams, events
+//! and kernel modules, and the choice of the card.
 const std = @import("std");
 const mem = @import("../mem/mem.zig");
 

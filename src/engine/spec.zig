@@ -1,3 +1,5 @@
+//! Speculative decoding: drafts from a drafter, verification in batched rounds, rollback of
+//! rejected tokens, and the adaptive draft depth.
 const debug_env = @import("debug_env");
 pub const Drafter = struct {
     ctx: *anyopaque,

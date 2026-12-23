@@ -1,3 +1,4 @@
+//! Sampling: the parameters, the mode defaults, the repetition penalties and the token pick.
 const std = @import("std");
 const scan = @import("scan.zig");
 

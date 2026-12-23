@@ -374,7 +374,7 @@ pub const Scheduler = struct {
         var decoding: usize = 0;
         var real: u32 = 0;
         for (s.active.items) |t| {
-            if (t.parkedGrow()) continue; // slot released for the tool run (item 6)
+            if (t.parkedGrow()) continue; // slot released for the tool run
             if (!t.spec) real += 1;
             if (t.replay.len > 0 or t.fed < t.prompt.len or (t.grow_mode and t.growPending()) or (t.exact and !t.ended)) {
                 // an exact retry has fed == prompt.len but still needs its first
@@ -1134,7 +1134,7 @@ pub const Scheduler = struct {
         return sampler.verifyPenalised(s.gpa, row, t.params, draft, t.prng.random());
     }
 
-    // item 6: park a grow ticket while its tool runs. The scheduler thread
+    // park a grow ticket while its tool runs. The scheduler thread
     // keeps fed prompt state consistent (history to t.fed) before releasing
     // the slot; the streamer keeps appending to t.grow meanwhile.
     // Non-blocking: callers include the streamer worker (mid-tool) and the
@@ -1183,7 +1183,7 @@ pub const Scheduler = struct {
     }
 
     /// Scheduler thread: park every grow ticket the tool is about to run
-    /// (want_back false, parked true) and release its slot (item 6).
+    /// (want_back false, parked true) and release its slot.
     fn parkGrows(s: *Scheduler) void {
         for (s.active.items) |t| {
             if (!t.grow_mode) continue;
@@ -1457,7 +1457,7 @@ pub const Scheduler = struct {
             t.grow.deinit(s.gpa);
             t.owned.deinit(s.gpa);
         }
-        if (!t.slot_released) s.slots.release(t.slot); // parked: already free (item 6)
+        if (!t.slot_released) s.slots.release(t.slot); // parked: already free
         t.slot_released = false;
     }
 

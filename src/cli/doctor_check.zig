@@ -204,7 +204,7 @@ pub fn checkExperts(head: []const u8, size: u64, l: bpx.Layout) Experts {
         if (size < @sizeOf(bpx.Header) + l.layers * l.experts * 2) return .truncated;
         return .{ .bitplane = .{ .rotated = head.len >= 36 and std.mem.readInt(u32, head[32..36], .little) != 0 } };
     }
-    // v2/v3: exact size of the plan the header names (item 8), not the default
+    // v2/v3: exact size of the plan the header names, not the default
     // bp3/q4 layout's size: a smaller valid file is the 8 GB case.
     {
         if (head.len >= @sizeOf(bpx.Header)) {
@@ -279,7 +279,7 @@ test "experts header verdicts" {
     try std.testing.expectEqual(Experts.newer, checkExperts(std.mem.asBytes(&h), l.fileBytes(), l));
     try std.testing.expectEqual(Experts.not_experts, checkExperts("hello world, this is not it", 100, l));
     try std.testing.expectEqual(Level.block, (Experts{ .truncated = {} }).level());
-    // item 8: a v2 file smaller than the default bp3/q4 layout checks ok at its
+    // a v2 file smaller than the default bp3/q4 layout checks ok at its
     // own plan's size, and truncated at one byte less than that.
     var small = l;
     small.plan.gu[0] = .bp2;

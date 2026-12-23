@@ -1,3 +1,4 @@
+//! The model: loads the layers from a checkpoint and runs a token or a batch through them.
 const std = @import("std");
 const config = @import("config.zig");
 const mat = @import("mat.zig");

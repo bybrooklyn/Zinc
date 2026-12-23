@@ -319,8 +319,8 @@ pub const Renderer = struct {
         if (n < s.len) try r.out.writeAll(s[n..]);
     }
 
-    /// One code line, lightly highlighted by language family (keywords cyan, strings
-    /// amber, comments/numbers dim); unknown languages pass through plain.
+    /// One code line, lightly highlighted (one keyword list for all: keywords cyan, strings
+    /// amber, comments/numbers dim); a fence with no language or `code` passes through plain.
     fn flushCode(r: *Renderer) !void {
         if (r.cbn == 0) return;
         const line = r.codebuf[0..r.cbn];

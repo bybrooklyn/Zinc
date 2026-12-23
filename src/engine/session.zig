@@ -1,3 +1,5 @@
+//! One conversation's model state and its generation loop, speculative decoding included.
+//! The second half of the file is tests and test helpers.
 const debug_env = @import("debug_env");
 const std = @import("std");
 const model_zig = @import("model.zig");

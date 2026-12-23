@@ -25,11 +25,6 @@ test "gen: --help prints usage and returns 0" {
     try testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn gen ") != null);
 }
 
-fn seconds(io: std.Io, since: std.Io.Timestamp) f64 {
-    const ns = since.durationTo(std.Io.Timestamp.now(io, .awake)).nanoseconds;
-    return @as(f64, @floatFromInt(ns)) / 1e9;
-}
-
 /// `zn gen --model <dir> (--prompt <raw text> | --user <chat message>) [--max-tokens N] [--think auto|off|low|medium|high|xhigh|N] [--spec N] [--mtp FILE | --dflash DIR | --drafter FILE] [--ascii-only | --no-ascii-only] [--ascii-output]`
 /// ZINC_DFLASH_MIX=1 with --dflash: lookup, the DFlash2 drafter and (with --mtp) the MTP
 /// head as sources mixed each round (spec_mix.zig).

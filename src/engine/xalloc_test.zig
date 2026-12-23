@@ -80,7 +80,7 @@ test "allocation spends the budget on the layer with the most to lose" {
     // the budget's 3 units: only layer 1 can rise
     const budget = xa.fixedBytes(l) + (3 * 7 + 3) * u;
     const plan = try xa.allocate(a, &p, l, budget, .{});
-    // item 2: the default gate_up set is {bp2,bp3,q4} with down strictly above;
+    // the default gate_up set is {bp2,bp3,q4} with down strictly above;
     // bp3/q4 is the promoted pair (no tcq3 by default)
     try testing.expectEqual(Kind.bp3, plan.gu[1]);
     try testing.expectEqual(Kind.q4, plan.dn[1]);
@@ -91,7 +91,7 @@ test "allocation spends the budget on the layer with the most to lose" {
     var lay = l;
     lay.plan = plan;
     try testing.expect(lay.fileBytes() <= budget);
-    // explicit --gate-up bp2,bp3,tcq3,q4 brings the trellis back (item 2)
+    // explicit --gate-up bp2,bp3,tcq3,q4 brings the trellis back
     const tr = try xa.allocate(a, &p, l, budget, .{ .gate_up = &.{ .bp2, .bp3, .tcq3, .q4 }, .cacheable_only = false });
     try testing.expectEqual(Kind.tcq3, tr.gu[1]);
     // with no down_above and room for everything: the most bits everywhere

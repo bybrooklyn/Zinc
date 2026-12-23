@@ -97,7 +97,7 @@ const Opts = struct {
     via_dash_p: bool = false,
 };
 
-/// -p never auto-starts a server; --prompt may (item 8, friendly-errors).
+/// -p never auto-starts a server; --prompt may (friendly errors).
 fn shouldAutostart(o: Opts) bool {
     return !o.local and !o.via_dash_p;
 }
