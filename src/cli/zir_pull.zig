@@ -7,8 +7,8 @@ const config = @import("../config.zig");
 const diag = @import("../engine/diag.zig");
 const preflight = @import("../preflight.zig");
 
-/// The package repository used by `zn pull` and `zn setup`.
-/// (D3) lite (q4g32 PLE) is opt-in only until a real-model KL measurement clears it:
+/// The package repository used by `zn pull` and `zn setup` (docs/23). (D3) lite (q4g32 PLE)
+/// is opt-in only:
 /// automatic picks (zn pull / setup / doctor advice) always take default (q8g32 PLE).
 pub const official_repo = "Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B";
 
@@ -63,8 +63,7 @@ const usage =
     \\  a ZIR package from Hugging Face (owner/name), a URL or a mirror directory; resumable,
     \\  every shard checked against the signed manifest. Default --out ~/.zinc/models/zir.
     \\  With several variants: --variant NAME (default|lite), else the best the RAM and disk allow
-    \\    (lite, the q4g32 PLE package, is opt-in only until a real-model KL measurement clears
-    \\    it: never picked automatically, so boxes under ~24 GiB get default with q8g32 PLE).
+    \\    (never lite by itself: 31 GB instead of 42, the n-gram table in 4 bits, no vision).
     \\  zn pull --run: the raw BF16 checkpoint instead; zn pull --mtp: the MTP head only.
     \\
 ;

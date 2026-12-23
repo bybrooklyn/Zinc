@@ -2,8 +2,9 @@
 
 The audit's §6 (IR-01, IR-02, IR-03, IR-08, IR-09). Users download ready-to-run quantized files
 instead of the 104 GiB BF16 checkpoint plus a `zn quant` run. Stage 1 (built) is the format, a
-converter and a verifier. Stage 2 (built) is the engine loading a package. Stage 3 (built,
-synthetic tests only) is download, signing and publishing. Code: `src/zir/`, CLI
+converter and a verifier. Stage 2 (built) is the engine loading a package. Stage 3 is download,
+signing and publishing. Published since 2026-12-10 as `Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B`
+(`default` 42.0 GB, `lite` 30.8 GB, built 12-10); it is what `zn pull` and `zn setup` fetch. Code: `src/zir/`, CLI
 `src/cli/zir.zig`, `zir_pull.zig`, `zir_publish.zig`.
 
 ```
@@ -80,7 +81,7 @@ read it, because its chat format is built in (`src/tok/chat.zig`). `verify` igno
 | capability | means |
 |---|---|
 | `arch.qwen4_moe`, `experts.q4zb1`, `codec.*` | as in stage 1 |
-| `experts.rot1` | the experts' inputs are Hadamard-rotated (`rot.zig`); the entry's `q4zb.rot_seed` (16 hex) is the header's seed. The GPTQ+rotation file (`experts-gptq-rot.q4x`, today's default) needs it |
+| `experts.rot1` | the experts' inputs are Hadamard-rotated (`rot.zig`); the entry's `q4zb.rot_seed` (16 hex) is the header's seed. The GPTQ+rotation file (today's `experts-mix128k.q4x`) needs it |
 | `experts.plan1` | per-layer formats (a version 2 header); `q4zb.plan` lists each layer's `"gate_up/down"` (`bp2 bp3 q4 q8`) and the layout's size follows it |
 | `ple.hot1` | PLE row tables hold marked hot rows (`rowq.markHot`) that point into BF16 side rows |
 
@@ -274,7 +275,7 @@ hash matches; a damaged part is fetched again once from zero, a damaged download
 (with `--allow-missing-optional` after `--no-vision`/`--no-mtp`) writes the stamp. Default
 destination `~/.zinc/models/zir`, which `gen`/`serve`/`chat` then open by default. `zn pull`
 with `--run` or `--mtp` is the raw checkpoint or MTP head as before. `zn setup` offers the
-package first once `official_repo` (`cli/zir_pull.zig`) is set; it is empty until published.
+package first (`official_repo`, `cli/zir_pull.zig`).
 
 **Variants.** A repository may hold several packages: `variants.json` at its root,
 `{"variants":[{"name","path","bytes","min_ram_gib"}]}`, best first; each `path/manifest.json`
@@ -287,14 +288,24 @@ alone falls through to a smaller one even when its `need` (after resumed `.part`
 the experts in RAM as `zn plan` wants them, and half the PLE table cacheable.
 
 **`lite` is opt-in only (owner decision D3).** The lite package (q4g32 PLE) is not
-picked automatically until a real-model KL measurement says it is fine: `zn pull`,
+picked automatically: `zn pull`,
 `zn setup` (CLI and web) and `zn doctor` never choose it on their own — boxes under
 ~24 GiB get the default package with q8g32 PLE, and the exact need check then
 refuses a too-small disk. `lite` is reachable only with an explicit `--variant lite`
 (and in the web setup only as an explicit choice; the wizard offers just the one
 automatic variant today). `pull.choose` skips any variant named `lite`.
 
-**Published variants.** Two are ready to publish (defined in `cli/zir_pull.zig`
+Measured on the published packages, 2026-12-10 (`zn gate`, 511 positions a text, KL against BF16;
+raw checkpoint / `default` / `lite`): code 0.0373 / 0.0346 / 0.0370, math 0.0192 / 0.0185 / 0.0193,
+prose 0.1271 / 0.1263 / 0.1293. Differences this small are within that gate's noise; a paired run
+(docs/04) has not been done, and D3 stands until the owner changes it.
+
+**The published packages are older than the builder.** They hold the hyper-connections, the GDN a/b
+gates and the HC mixer as `q8r64`; since 2026-12-18 the builder keeps those BF16, as a raw
+checkpoint runs the gates and the mixer. A card with room for the tiered or BF16 trunk cannot use it
+from any package: the rest of the trunk is int8 there.
+
+**Published variants.** Two are published (defined in `cli/zir_pull.zig`
 `published_variants`; sizes modelled from the checkpoint headers and the measured macpkg
 below, exact numbers from each build's own manifest at publish time). Both share the trunk:
 int8 (`q8r64`) trunk + lm_head, BF16 embed, the owner's `experts-mix128k.q4x` (12.97 GiB,
