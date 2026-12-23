@@ -213,7 +213,8 @@ const Stream = struct {
             var pfd = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
             if (libc.poll(&pfd, 1, 100) == 0) continue;
             const n = libc.read(fd, &buf, buf.len);
-            if (n <= 0) break;
+            if (n < 0) return s.r.fail("reading the reply failed (connection error or timeout)", .{});
+            if (n == 0) break;
             try pending.appendSlice(s.a, buf[0..@intCast(n)]);
             if (!s.head) {
                 const at = std.mem.indexOf(u8, pending.items, "\r\n\r\n") orelse continue;
