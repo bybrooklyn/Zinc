@@ -59,6 +59,8 @@ pub const Scheduler = struct {
     active: std.ArrayList(*Ticket) = .empty,
     marks: std.AutoHashMapUnmanaged(*Ticket, [3]usize) = .empty, // Session.marks
     drafts: Drafts,
+    depth: usize, // the most drafts a round has rows for
+    idle_job: ?IdleJob = null, // set before start: asked while nothing runs
     saver: Saver, // the disk cache's writes, off this thread (Session.disk)
     logits: []f32, // a batched round's [rows][vocab]
     rows: []f32, // and final streams
@@ -107,6 +109,25 @@ pub const Scheduler = struct {
     warm_ids: ?[]u32 = null,
     warmed: Warmed = .{},
 
+    /// Work for the loop's thread between requests, under `work`: true if it did some. It is
+    /// asked every few ms, so it keeps its own pace.
+    pub const IdleJob = struct { ctx: *anyopaque, f: *const fn (*anyopaque, *Scheduler) bool };
+
+    fn runIdle(s: *Scheduler) bool {
+        const j = s.idle_job orelse return false;
+        return j.f(j.ctx, s);
+    }
+
+    /// The MTP head loaded after the start (cli/late_head.zig): every slot drafts with it from
+    /// its next request. On the loop's thread with nothing running.
+    pub fn joinHead(s: *Scheduler, base: *engine.Mtp, o: engine.spec.Options, keep_lookup: bool) !void {
+        std.debug.assert(s.active.items.len == 0 and s.drafts.base == null);
+        if (o.max_draft > s.depth) return error.TooDeep; // the rounds' buffers are made once
+        s.slots.setDrafter(o, keep_lookup);
+        s.drafts.opts = o;
+        s.drafts.base = base;
+    }
+
     pub fn create(gpa: std.mem.Allocator, io: std.Io, slots: *Slots, opts: Options) !*Scheduler {
         const m = slots.model;
         const n = slots.sessions.len;
@@ -123,7 +144,7 @@ pub const Scheduler = struct {
         errdefer gpa.free(rows);
         var drafts = try Drafts.init(gpa, n, opts.mtp, set.speculative);
         errdefer drafts.deinit();
-        s.* = .{ .gpa = gpa, .io = io, .model = m, .slots = slots, .opts = opts, .sc = sc, .cache = .init(gpa, opts.prefix_budget), .drafts = drafts, .saver = .init(gpa, io), .logits = logits, .rows = rows, .queue = .{ .ctx = s, .submit = submit, .gpa = gpa, .io = io, .beat = &s.beat } };
+        s.* = .{ .gpa = gpa, .io = io, .model = m, .slots = slots, .opts = opts, .sc = sc, .cache = .init(gpa, opts.prefix_budget), .drafts = drafts, .depth = depth, .saver = .init(gpa, io), .logits = logits, .rows = rows, .queue = .{ .ctx = s, .submit = submit, .gpa = gpa, .io = io, .beat = &s.beat } };
         if (slots.settings.dev) |d| s.bd = BatchDev.init(gpa, d, m);
         s.cache.spill = slots.settings.conv; // evicted prefixes worth reading back go to disk
         s.cache.saver = &s.saver; // their writes run on the saver's helper, never here
@@ -326,7 +347,7 @@ pub const Scheduler = struct {
             const seen = s.wake.load(.acquire); // before looking for work: a submit after it ends the sleep
             if (!s.hold.load(.acquire) and s.pausers.load(.acquire) == 0 and s.work.tryLock()) {
                 // nothing to run: serve's system prompt prefix, if one waits
-                const did = s.tick() or (s.active.items.len == 0 and s.waiting() == 0 and !shutdown.requested() and s.runWarm());
+                const did = s.tick() or (s.active.items.len == 0 and s.waiting() == 0 and !shutdown.requested() and (s.runWarm() or s.runIdle()));
                 s.kv_high = @max(s.kv_high, @import("../kv/pages.zig").live_bytes.load(.monotonic));
                 s.work.unlock();
                 if (did) {
@@ -1479,7 +1500,7 @@ pub const Scheduler = struct {
         defer alloc.free(pc);
         const w = s.lastWarm();
         const how = if (w.err) |e| @errorName(e) else if (w.how) |h| @tagName(h) else "none";
-        return std.fmt.allocPrint(alloc, "\"read_ahead\":{{\"runs\":{d},\"cut\":{d},\"tokens\":{d},\"skipped\":{d}}},\"batch\":{{\"steps\":{d},\"tokens\":{d},\"max_streams\":{d},\"device_batches\":{d},\"streams_without_vram\":{d},\"drafted\":{d},\"accepted\":{d},\"two_branch_rounds\":{d},\"drafts_without_room\":{d},\"mirror_rows\":{d},\"cpu_attention_rows\":{d},\"gpu_replays\":{d}}},\"warm_prompt\":{{\"tokens\":{d},\"how\":\"{s}\",\"ms\":{d}}},\"kv_share\":{{\"waits\":{d},\"timeouts\":{d},\"paused\":{d},\"cut\":{d},\"overruns\":{d},\"freed\":{d}}},{s}", .{ s.spec_runs, s.spec_cut, s.spec_tokens, s.spec_skipped, s.steps, s.tokens, s.max_batch, if (s.bd) |b| b.steps else 0, if (s.bd) |b| b.on_host else 0, s.drafted, s.accepted, s.trees, s.undrafted, if (s.bd) |b| b.mirror_rows else 0, if (s.bd) |b| b.cpu_rows else 0, s.replays, w.tokens, how, w.ms, s.mem_waits, s.mem_timeouts, s.mem_pauses, s.mem_cuts, s.mem_overruns, s.reclaimed, pc });
+        return std.fmt.allocPrint(alloc, "\"read_ahead\":{{\"runs\":{d},\"cut\":{d},\"tokens\":{d},\"skipped\":{d}}},\"batch\":{{\"steps\":{d},\"tokens\":{d},\"max_streams\":{d},\"device_batches\":{d},\"streams_without_vram\":{d},\"drafted\":{d},\"accepted\":{d},\"two_branch_rounds\":{d},\"drafts_without_room\":{d},\"mirror_rows\":{d},\"cpu_attention_rows\":{d},\"gpu_replays\":{d},\"drafter\":\"{s}\"}},\"warm_prompt\":{{\"tokens\":{d},\"how\":\"{s}\",\"ms\":{d}}},\"kv_share\":{{\"waits\":{d},\"timeouts\":{d},\"paused\":{d},\"cut\":{d},\"overruns\":{d},\"freed\":{d}}},{s}", .{ s.spec_runs, s.spec_cut, s.spec_tokens, s.spec_skipped, s.steps, s.tokens, s.max_batch, if (s.bd) |b| b.steps else 0, if (s.bd) |b| b.on_host else 0, s.drafted, s.accepted, s.trees, s.undrafted, if (s.bd) |b| b.mirror_rows else 0, if (s.bd) |b| b.cpu_rows else 0, s.replays, if (s.drafts.base != null) "mtp" else if (s.slots.settings.lookup_depth > 0) "lookup" else "none", w.tokens, how, w.ms, s.mem_waits, s.mem_timeouts, s.mem_pauses, s.mem_cuts, s.mem_overruns, s.reclaimed, pc });
     }
 };
 

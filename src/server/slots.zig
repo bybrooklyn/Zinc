@@ -277,6 +277,21 @@ pub const Slots = struct {
         self.enforce(self.active orelse mru orelse return, 0, null); // a lowered budget: no exception
     }
 
+    /// Every session drafts with `o` from here (Scheduler.joinHead: its thread, nothing running);
+    /// prompt lookup ends unless it stays as the second branch.
+    pub fn setDrafter(self: *Slots, o: engine.spec.Options, keep_lookup: bool) void {
+        self.take();
+        defer self.lock.unlock();
+        self.settings.speculative = o;
+        if (!keep_lookup) self.settings.lookup_depth = 0;
+        for (self.sessions) |*x| if (x.*) |*s| {
+            s.speculative = o;
+            if (keep_lookup) continue;
+            if (s.lookup) |*l| l.deinit();
+            s.lookup = null;
+        };
+    }
+
     fn make(self: *Slots) !Session {
         const c = self.settings;
         var s = try Session.init(self.gpa, self.model, c.pool);

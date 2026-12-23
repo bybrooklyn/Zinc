@@ -1005,6 +1005,72 @@ test "scheduler: drafts inside the batch on the GPU trunk keep greedy replies" {
     try checkSpec(true, false, 3);
 }
 
+test "scheduler: an MTP head that joins between requests drafts from the next one, same replies" {
+    const gpa = testing.allocator;
+    var rig: Rig = undefined;
+    try rig.init(gpa, false);
+    defer rig.deinit();
+    var mtp: @import("../engine/session.zig").TinyMtp = undefined;
+    try mtp.init(gpa, &rig.model);
+    defer mtp.deinit(gpa);
+    var set = rig.settings();
+    set.lookup_depth = 8;
+    var slots = try Slots.init(gpa, &rig.model, set, 2, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 5 });
+    defer s.destroy();
+    const Join = struct {
+        mtp: *@import("../engine/session.zig").TinyMtp,
+        go: std.atomic.Value(bool) = .init(false),
+        done: std.atomic.Value(bool) = .init(false),
+        err: ?anyerror = null,
+        deep: bool = false,
+        fn f(p: *anyopaque, sch: *Scheduler) bool {
+            const j: *@This() = @ptrCast(@alignCast(p));
+            if (!j.go.load(.acquire) or j.done.load(.acquire)) return false;
+            const o: engine.spec.Options = .{ .drafter = j.mtp.drafter.drafter(), .max_draft = 3 };
+            var past = o;
+            past.max_draft = 9; // more than the rounds' rows: refused, nothing changed
+            j.deep = if (sch.joinHead(&j.mtp.head, past, false)) false else |e| e == error.TooDeep and sch.drafts.base == null;
+            sch.joinHead(&j.mtp.head, o, false) catch |e| {
+                j.err = e;
+            };
+            j.done.store(true, .release);
+            return true;
+        }
+    };
+    var join: Join = .{ .mtp = &mtp };
+    s.idle_job = .{ .ctx = &join, .f = Join.f };
+    try s.start();
+    var rep: [24]u32 = undefined;
+    for (&rep, 0..) |*t, i| t.* = @intCast(10 + i % 6);
+    var before = [_]Client{.{ .prompt = &rep, .max = 20 }};
+    defer before[0].got.deinit(gpa);
+    try runAll(s, &rig.model, &before);
+    try testing.expectEqual(@as(?anyerror, null), before[0].err);
+    join.go.store(true, .release);
+    while (!join.done.load(.acquire)) std.Thread.yield() catch {};
+    try testing.expect(join.err == null and join.deep);
+    for (slots.sessions) |*x| if (x.*) |*ss| try testing.expect(ss.lookup == null and ss.speculative != null);
+    // the conversation from before goes on in its slot, beside a new one
+    const next = try std.mem.concat(gpa, u32, &.{ &rep, before[0].got.items, &.{ 11, 22, 33 } });
+    defer gpa.free(next);
+    const d0 = s.drafted;
+    var after = [_]Client{ .{ .prompt = next, .max = 30 }, .{ .prompt = long[0..14], .max = 24 } };
+    defer for (&after) |*c| c.got.deinit(gpa);
+    try runAll(s, &rig.model, &after);
+    for (&after) |*c| {
+        try testing.expectEqual(@as(?anyerror, null), c.err);
+        const want = try alone(gpa, &rig, c);
+        defer gpa.free(want);
+        try testing.expectEqualSlices(u32, want, c.got.items);
+    }
+    try testing.expect(after[0].reused >= rep.len and s.drafted > d0);
+    var used = false;
+    for (s.drafts.slots) |x| used = used or x != null; // the head drafted, not lookup
+    try testing.expect(used);
+}
+
 /// Drafts from the known replies (some right, some wrong): keeps no state, so every slot
 /// can share it.
 pub const Oracle = struct {
