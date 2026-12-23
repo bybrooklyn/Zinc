@@ -17,7 +17,7 @@ buf: std.ArrayList(u8) = .empty, // bytes read but not yet a whole line
 dead: bool = false,
 drain: ?*Drain = null, // the server's stderr, last 4 KiB; null if the thread could not start
 
-/// The server sees our environment (it needs PATH, HOME...) minus our own API key, with `env` on top.
+/// The server sees our environment (it needs PATH, HOME...) minus the secrets Zinc itself reads, with `env` on top.
 pub fn childEnv(a: std.mem.Allocator, env: []const rpc.KV) !std.process.Environ.Map {
     // Windows: from the process block (libc.environ is empty there)
     var map = if (win) try (std.process.Environ{ .block = .global }).createMap(a) else std.process.Environ.Map.init(a);
@@ -28,7 +28,7 @@ pub fn childEnv(a: std.mem.Allocator, env: []const rpc.KV) !std.process.Environ.
         const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
         try map.put(kv[0..eq], kv[eq + 1 ..]);
     };
-    _ = map.swapRemove("ZINC_API_KEY"); // the map ignores name case on Windows
+    for ([_][]const u8{ "ZINC_API_KEY", "HF_TOKEN" }) |k| _ = map.swapRemove(k); // the map ignores name case on Windows
     for (env) |kv| try map.put(kv.name, kv.value);
     return map;
 }
