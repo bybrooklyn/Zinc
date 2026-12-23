@@ -179,16 +179,16 @@ pub const Editor = struct {
             .down => return e.searchStep(false),
             else => return .search,
         }
-        if (k == .char or k == .backspace) return e.searchStep(false);
+        if (k == .char or k == .backspace) return e.searchStep(true); // from the newest: search_idx is len
         return .search;
     }
 
     fn searchStep(e: *Editor, older: bool) !Action {
         const q = e.search_query.items;
-        var i = @min(e.search_idx, e.hist.items.items.len);
-        if (!older) i = e.hist.items.items.len;
-        while (i > 0) {
-            i -= 1;
+        const len = e.hist.items.items.len;
+        var i = @min(e.search_idx, len);
+        while (if (older) i > 0 else i + 1 < len) {
+            if (older) i -= 1 else i += 1;
             const item = e.hist.items.items[i];
             if (q.len == 0 or std.mem.indexOf(u8, item, q) != null) {
                 e.search_idx = i;
@@ -400,4 +400,23 @@ test "Backspace on an empty search query keeps the match" {
     try std.testing.expectEqualStrings("a", e.line());
     _ = try e.feedAll("\x7f");
     try std.testing.expectEqualStrings("a", e.line());
+}
+
+test "reverse search: Down goes to the next newer match" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const e = &t.ed;
+    for ([_][]const u8{ "m1", "x", "m2", "m3" }) |h| try t.hist.add(h);
+    _ = try e.feedAll("\x12");
+    _ = try e.feedAll("m");
+    try std.testing.expectEqualStrings("m3", e.line());
+    _ = try e.feedAll("\x1b[A");
+    _ = try e.feedAll("\x1b[A");
+    try std.testing.expectEqualStrings("m1", e.line());
+    _ = try e.feedAll("\x1b[B");
+    try std.testing.expectEqualStrings("m2", e.line());
+    _ = try e.feedAll("\x1b[B");
+    _ = try e.feedAll("\x1b[B"); // the newest match stays
+    try std.testing.expectEqualStrings("m3", e.line());
 }
