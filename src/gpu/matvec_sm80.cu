@@ -1,6 +1,7 @@
 // Kernels for compute 8.0+ (Ampere, Ada): int8 mma m16n8k32, cp.async. Loaded beside
 // matvec.ptx on cc >= 8.0 (gpu.zig); rebuild matvec_sm80.ptx with `zig build ptx`.
 #include <cuda_fp16.h>
+#include "tcq4.cuh"
 
 #define T8_S 80 // a 64-byte smem row + 16: ldmatrix's 8 rows hit distinct banks
 
@@ -1567,12 +1568,12 @@ template <int S> __device__ __forceinline__ unsigned nib4_80(unsigned b, int h) 
 }
 
 // FMT: the weights' format, 3 BP3, 4 Q4, 6 Q6 (a Q4 sub-tile of the low nibbles, then a BP2
-// sub-tile of the high 2 bits: 768 B a tile; xmat.zig)
+// sub-tile of the high 2 bits: 768 B a tile; xmat.zig), 14 the 4-bit trellis (Q4's tiles)
 template <int FMT, bool STRIDED>
 __device__ __forceinline__ void xpTile80(const unsigned char *w, const unsigned short *sc, const uint4 *work,
                                          const signed char *xq, const float *xs, const unsigned *order, unsigned k,
                                          float *out, unsigned rows, unsigned cols, size_t slot_stride) {
-    const unsigned TB = FMT * 128, NT = 8 * TB / 16;
+    const unsigned TB = (FMT == 14 ? 4 : FMT) * 128, NT = 8 * TB / 16;
     __shared__ __align__(16) unsigned char raw[2][8 * (FMT == 6 ? 768 : 512)];
     __shared__ __align__(16) signed char sW[64 * XP80_S];
     __shared__ __align__(16) signed char sX[2][XP80_TN * XP80_S];
@@ -1642,6 +1643,9 @@ __device__ __forceinline__ void xpTile80(const unsigned char *w, const unsigned 
                 unsigned c1 = __byte_perm(a, b, 0x7362) | nib4_80<4>(b0, 1) | nib4_80<5>(b1, 1);
                 lo = ((c0 << 1) + 0x41414141u) ^ 0x80808080u;
                 hi = ((c1 << 1) + 0x41414141u) ^ 0x80808080u;
+            } else if (FMT == 14) { // the step before comes from the same tile, cyclic
+                const unsigned *v = (const unsigned *)(raw[s] + rt * 512 + rr * 4);
+                xeTcq4Dec(v[sc_i * 8], v[((sc_i + 15) & 15) * 8], lo, hi);
             } else {
                 unsigned v = *(const unsigned *)(raw[s] + rt * 512 + sc_i * 32 + rr * 4);
                 unsigned a = v & 0x0F0F0F0Fu, b = (v >> 4) & 0x0F0F0F0Fu;
@@ -1651,8 +1655,8 @@ __device__ __forceinline__ void xpTile80(const unsigned char *w, const unsigned 
             *(uint2 *)(sW + r * XP80_S + sc_i * 8) = make_uint2(lo, hi);
         }
         __syncthreads();
-        float ws0 = 0.5f * __half2float(__ushort_as_half((unsigned short)sws[s][wr + (lane >> 2)]));
-        float ws1 = 0.5f * __half2float(__ushort_as_half((unsigned short)sws[s][wr + 8 + (lane >> 2)]));
+        float ws0 = (FMT == 14 ? 1.f : 0.5f) * __half2float(__ushort_as_half((unsigned short)sws[s][wr + (lane >> 2)]));
+        float ws1 = (FMT == 14 ? 1.f : 0.5f) * __half2float(__ushort_as_half((unsigned short)sws[s][wr + 8 + (lane >> 2)]));
 #pragma unroll
         for (int h = 0; h < 2; h++) {
             int ci[2][4] = {};
@@ -1749,6 +1753,32 @@ extern "C" __global__ void __launch_bounds__(256) k_xpf_dn6_res_tc80(const unsig
                                                                      const signed char *xq, const float *xs, float *out,
                                                                      unsigned rows, unsigned cols, unsigned long long slot_stride) {
     xpTile80<6, true>(w, sc, work, xq, xs, nullptr, 1, out, rows, cols, (size_t)slot_stride);
+}
+
+// both as the 4-bit trellis
+extern "C" __global__ void __launch_bounds__(256) k_xpf_gu14_tc80(const unsigned char *w, const unsigned short *sc, const uint4 *work,
+                                                                 const signed char *xq, const float *xs, const unsigned *order,
+                                                                 unsigned k, float *out, unsigned rows, unsigned cols) {
+    xpTile80<14, false>(w, sc, work, xq, xs, order, k, out, rows, cols, 0);
+}
+
+extern "C" __global__ void __launch_bounds__(256) k_xpf_gu14_res_tc80(const unsigned char *w, const unsigned short *sc, const uint4 *work,
+                                                                     const signed char *xq, const float *xs, const unsigned *order,
+                                                                     unsigned k, float *out, unsigned rows, unsigned cols,
+                                                                     unsigned long long slot_stride) {
+    xpTile80<14, true>(w, sc, work, xq, xs, order, k, out, rows, cols, (size_t)slot_stride);
+}
+
+extern "C" __global__ void __launch_bounds__(256) k_xpf_dn14_tc80(const unsigned char *w, const unsigned short *sc, const uint4 *work,
+                                                                 const signed char *xq, const float *xs, float *out,
+                                                                 unsigned rows, unsigned cols) {
+    xpTile80<14, false>(w, sc, work, xq, xs, nullptr, 1, out, rows, cols, 0);
+}
+
+extern "C" __global__ void __launch_bounds__(256) k_xpf_dn14_res_tc80(const unsigned char *w, const unsigned short *sc, const uint4 *work,
+                                                                     const signed char *xq, const float *xs, float *out,
+                                                                     unsigned rows, unsigned cols, unsigned long long slot_stride) {
+    xpTile80<14, true>(w, sc, work, xq, xs, nullptr, 1, out, rows, cols, (size_t)slot_stride);
 }
 
 // ---- TF32 Tensor Core chunkwise GDN (cc 8.0+): mma.sync.aligned.m16n8k8 ----

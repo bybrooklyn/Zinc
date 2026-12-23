@@ -389,10 +389,12 @@ pub fn build(b: *std.Build) void {
     nvcc.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
     nvcc.addFileInput(b.path("src/gpu/vision.cu"));
     nvcc.addFileInput(b.path("src/gpu/xexact.cuh"));
+    nvcc.addFileInput(b.path("src/gpu/tcq4.cuh"));
     nvcc.addArgs(&.{ "-o", "src/gpu/matvec.ptx" });
     // compute_80 (Ampere+): int8 mma m16n8k32, cp.async; loaded beside matvec.ptx on cc >= 8.0
     const nvcc80 = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
     nvcc80.addFileArg(b.path("src/gpu/matvec_sm80.cu"));
+    nvcc80.addFileInput(b.path("src/gpu/tcq4.cuh"));
     nvcc80.addArgs(&.{ "-o", "src/gpu/matvec_sm80.ptx" });
     // compute_120 (Blackwell+): 256-bit streaming loads/stores, wider dynamic-smem TC/GDN/expert tiles; loaded on cc >= 12.0
     const nvcc120 = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_120", "-O3" });
@@ -409,6 +411,7 @@ pub fn build(b: *std.Build) void {
     clang.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
     clang.addFileInput(b.path("src/gpu/vision.cu"));
     clang.addFileInput(b.path("src/gpu/xexact.cuh"));
+    clang.addFileInput(b.path("src/gpu/tcq4.cuh"));
     clang.addArgs(&.{ "-o", "src/gpu/matvec_sm61.ptx" });
     const ptx = b.step("ptx", "Rebuild src/gpu/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx (nvcc; NVCC=path) and matvec_sm61.ptx (clang++; CLANG, CUDA_PATH)");
     // then pin each file's `.version` (gpu/ptx_pin.zig) and check it with ptxas for every arch it loads on
