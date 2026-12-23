@@ -27,6 +27,8 @@ pub const Kind = enum(u8) {
     /// w = s cb (the file's 128-entry codebook, Header.tcq_cb). Not in `all` (uniform grids):
     /// in `measured`, which xerr measures and alloc may pick.
     tcq3 = 0x83,
+    /// 4-bit trellis in Q4's tiles and scales (src/quant/quant_tcq4.h). Not in `all` or `measured`; GPU only on CUDA.
+    tcq4 = 0x84,
 
     pub const all = [_]Kind{ .bp2, .bp3, .q4, .q8 };
     /// Everything `zn quant --errors` prices: `all` (legacy uniform grids, unchanged), then tcq3,
@@ -36,6 +38,7 @@ pub const Kind = enum(u8) {
     pub fn bits(k: Kind) u8 {
         return switch (k) {
             .tcq3 => 3,
+            .tcq4 => 4,
             .q8s => 8,
             else => @backingInt(k),
         };
@@ -43,6 +46,13 @@ pub const Kind = enum(u8) {
     /// The header's code for the kind (bits, but tcq3 and q8s apart from bp3 and q8).
     pub fn code(k: Kind) u8 {
         return @backingInt(k);
+    }
+    /// The GPU expert kernels' format number and zero point (tcq4 decodes to signed levels there).
+    pub fn gpuFmt(k: Kind) u32 {
+        return if (k == .tcq4) 14 else k.bits();
+    }
+    pub fn gpuZp(k: Kind) f32 {
+        return if (k == .tcq4) 0 else k.zp();
     }
     pub fn tileBytes(k: Kind) usize {
         return @as(usize, k.bits()) * G; // 8 rows x 128 weights
@@ -52,7 +62,7 @@ pub const Kind = enum(u8) {
     }
     /// tcq3: the kernels' u8 table holds cb + 128.
     pub fn zp(k: Kind) f32 {
-        if (k == .tcq3) return 128;
+        if (k == .tcq3 or k == .tcq4) return 128;
         return @as(f32, @floatFromInt(k.levels() - 1)) / 2;
     }
     pub fn format(k: Kind) qmat.Format {
@@ -61,7 +71,7 @@ pub const Kind = enum(u8) {
     /// The uniform-grid kind of b bits (not tcq3).
     pub fn ofBits(b: u8) ?Kind {
         const k = std.enums.fromInt(Kind, b) orelse return null;
-        return if (k == .tcq3 or k == .q8s) null else k;
+        return if (k == .tcq3 or k == .tcq4 or k == .q8s) null else k;
     }
     /// The kind of a header code (q6 = 6, q8s = 0x88 included; older builds reject those codes).
     pub fn ofCode(c: u8) ?Kind {
@@ -98,6 +108,18 @@ pub const TcqMatrix = extern struct {
 };
 pub extern "c" fn zinc_gemv_tcq3_oracle(m: *const TcqMatrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
 pub extern "c" fn zinc_gemv_tcq3_avx512(m: *const TcqMatrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
+/// src/quant/quant_tcq4.h
+pub const Tcq4Matrix = extern struct {
+    rows: usize,
+    cols: usize,
+    n_groups: usize,
+    n_row_tiles: usize,
+    tiles: [*]const u8,
+    scales_f16: [*]const u16,
+};
+pub extern "c" fn zinc_gemv_tcq4_oracle(m: *const Tcq4Matrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
+pub extern "c" fn zinc_gemv_tcq4_avx512(m: *const Tcq4Matrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
+extern "c" fn zinc_tcq4_row_codes(tile: [*]const u8, rr: usize, out: [*]u8) void;
 const kern = @import("../cpu/kern.zig");
 
 /// A tcq3 codebook as the kernels take it: 128 u8 entries, codebook + 128.
@@ -140,6 +162,10 @@ pub const XMat = struct {
         return .{ .rows = m.rows, .cols = m.cols, .n_groups = m.n_groups, .n_row_tiles = m.n_row_tiles, .tiles = m.data, .scales_f16 = m.scales, .table = m.table.? };
     }
 
+    pub fn asTcq4(m: XMat) Tcq4Matrix {
+        return .{ .rows = m.rows, .cols = m.cols, .n_groups = m.n_groups, .n_row_tiles = m.n_row_tiles, .tiles = m.data, .scales_f16 = m.scales };
+    }
+
     /// Row tiles [t0, t1) as a matrix of their own.
     pub fn tiles(m: XMat, t0: usize, t1: usize) XMat {
         var v = m;
@@ -178,6 +204,7 @@ pub fn gemv(m: *const XMat, aq: [*]const i8, sum: [*]const i32, scale: [*]const 
         .q8 => k.q8(&m.asQ8(), aq, sum, scale, y),
         .q6, .q8s => if (k.mm_split) |f| f(m.data, m.scales, m.rows, m.n_groups, m.n_row_tiles, @intFromBool(m.kind == .q8s), 1, &[_][*]const i8{aq}, &[_][*]const i32{sum}, &[_][*]const f32{scale}, &[_][*]f32{y}) else gemvSplit(m, aq, sum, scale, y),
         .tcq3 => k.tcq3(&m.asTcq(), aq, sum, scale, y),
+        .tcq4 => k.tcq4(&m.asTcq4(), aq, sum, scale, y),
     }
 }
 
@@ -217,6 +244,7 @@ pub fn gemm(m: *const XMat, aq: []const [*]const i8, sum: []const [*]const i32, 
         .q8 => if (k.mm_q8) |f| return f(&m.asQ8(), n, aq.ptr, sum.ptr, scale.ptr, y.ptr),
         .q6, .q8s => if (k.mm_split) |f| return f(m.data, m.scales, m.rows, m.n_groups, m.n_row_tiles, @intFromBool(m.kind == .q8s), n, aq.ptr, sum.ptr, scale.ptr, y.ptr),
         .tcq3 => if (k.mm_tcq3) |f| return f(&m.asTcq(), n, aq.ptr, sum.ptr, scale.ptr, y.ptr),
+        .tcq4 => if (k.mm_tcq4) |f| return f(&m.asTcq4(), n, aq.ptr, sum.ptr, scale.ptr, y.ptr),
     }
     for (aq, sum, scale, y) |a, s, sc, o| gemv(m, a, s, sc, o);
 }
@@ -256,14 +284,15 @@ pub fn pack(k: Kind, codes: *const [8][G]u8, tile: []u8) void {
                 },
                 .q4 => tile[step * 32 + rr * 4 + b / 2] |= c << @intCast(4 * (b & 1)),
                 .q8 => tile[step * 64 + rr * 8 + b] = c,
-                .q6, .q8s, .tcq3 => @panic("xmat.pack: split and trellis kinds are packed above or by gptq_grid"),
+                .q6, .q8s, .tcq3, .tcq4 => @panic("xmat.pack: split and trellis kinds are packed above or by gptq_grid"),
             }
         };
     }
 }
 
-/// Row rr's codes out of a tile of format k: the inverse of pack. tcq3: the 7-bit states.
+/// Row rr's codes out of a tile of format k: the inverse of pack. tcq3: the 7-bit states; tcq4: the levels + 128.
 pub fn unpack(k: Kind, tile: []const u8, rr: usize, codes: []u8) void {
+    if (k == .tcq4) return zinc_tcq4_row_codes(tile.ptr, rr, codes.ptr);
     if (k == .q6 or k == .q8s) {
         var lo: [G]u8 = undefined;
         var hi: [G]u8 = undefined;
@@ -287,7 +316,7 @@ pub fn unpack(k: Kind, tile: []const u8, rr: usize, codes: []u8) void {
             },
             .q4 => (tile[step * 32 + rr * 4 + b / 2] >> @intCast(4 * (b & 1))) & 0xF,
             .q8 => tile[step * 64 + rr * 8 + b],
-            .q6, .q8s => @panic("xmat.unpack: split kinds are unpacked above"),
+            .q6, .q8s, .tcq4 => @panic("xmat.unpack: split kinds and tcq4 are unpacked above"),
             .tcq3 => tcq.stepState(7, tile[step * 24 ..][0..24], rr * 8 + b),
         };
     };

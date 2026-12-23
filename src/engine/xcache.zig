@@ -159,7 +159,7 @@ pub const XCache = struct {
     kg_bad: bool = false, // a grouped kernel is missing: groupedFor says no
     kg: [5]hal.Func = .{ null, null, null, null, null }, // grouped kernels, fetched on first grouped use (CUDA only)
     kl: hal.Func = null, // k_xloop_mv (CUDA only, made on first use: runEntries)
-    kb: [8]hal.Func = .{ null, null, null, null, null, null, null, null }, // k_xe_group_rows, k_xe_mv_grp, k_xe_act_rows, k_xe_sum_routed_rows, k_xe_rot_x_rows, k_xe_act_rot_rows, k_xe_tp4, k_xe_tp6
+    kb: [9]hal.Func = .{ null, null, null, null, null, null, null, null, null }, // k_xe_group_rows, k_xe_mv_grp, k_xe_act_rows, k_xe_sum_routed_rows, k_xe_rot_x_rows, k_xe_act_rot_rows, k_xe_tp4, k_xe_tp6
     /// Rotated experts (xrot.zig): h goes in rotated by the layer's rot_seed (set per layer).
     rot: ?*xrot.XRot = null,
     rot_seed: u32 = 0,
@@ -284,6 +284,7 @@ pub const XCache = struct {
                 gpu.func("k_xe_act_rot_rows") catch null,
                 gpu.func("k_xe_tp4") catch null,
                 gpu.func("k_xe_tp6") catch null,
+                gpu.func("k_xe_tpt4") catch null,
             };
         }
         return x;
@@ -1015,7 +1016,7 @@ pub const XCache = struct {
         var cols: u32 = @intCast(H);
         var zp: f32 = x.layer_zp[0];
         var L1 = lanes(H);
-        var f1: u32 = x.kinds[0].bits();
+        var f1: u32 = x.kinds[0].gpuFmt();
         var p1 = [_]?*anyopaque{ &pool, &tb, &nu, &kbu, &mhu, &sb, &moff, &soff, &pxq, &pxs, &istride, &mode, &gu, &nrow, &cols, &zp, &L1, &f1 };
         try x.gpu.launch(x.kg[0], .{ blocks(2 * I), gy, tz }, .{ 256, 1, 1 }, 0, &p1);
         // act, per (row, hit)
@@ -1040,7 +1041,7 @@ pub const XCache = struct {
         var cols2: u32 = @intCast(I);
         var zp2: f32 = x.layer_zp[1];
         var L2 = lanes(I);
-        var f2: u32 = x.kinds[1].bits();
+        var f2: u32 = x.kinds[1].gpuFmt();
         var p3 = [_]?*anyopaque{ &pool, &tb, &nu, &kbu, &mhu, &sb, &moff2, &soff2, &aq, &as_, &istride2, &mode2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
         try x.gpu.launch(x.kg[0], .{ blocks(H), gy, tz }, .{ 256, 1, 1 }, 0, &p3);
     }
@@ -1077,7 +1078,7 @@ pub const XCache = struct {
         var cols: u32 = @intCast(H);
         var zp: f32 = x.layer_zp[0];
         var L1 = lanes(H);
-        var f1: u32 = x.kinds[0].bits();
+        var f1: u32 = x.kinds[0].gpuFmt();
         var p1 = [_]?*anyopaque{ &pool, &pg, &sb, &moff, &soff, &pxq, &pxs, &xr1, &xh1, &gu, &ors1, &nrow, &cols, &zp, &L1, &f1 };
         if (x.tpFor(f1, 2 * I, H)) |ktp| {
             var p1t = [_]?*anyopaque{ &pool, &pg, &sb, &moff, &soff, &pxq, &pxs, &xr1, &xh1, &gu, &ors1, &nrow, &cols, &zp };
@@ -1118,7 +1119,7 @@ pub const XCache = struct {
         var cols2: u32 = @intCast(I);
         var zp2: f32 = x.layer_zp[1];
         var L2 = lanes(I);
-        var f2: u32 = x.kinds[1].bits();
+        var f2: u32 = x.kinds[1].gpuFmt();
         var p3 = [_]?*anyopaque{ &pool, &pg, &sb, &moff2, &soff2, &aq, &as, &xr2, &xh2, &pyk, &ors2, &rows2, &cols2, &zp2, &L2, &f2 };
         if (x.tpFor(f2, H, I)) |ktp| {
             var p3t = [_]?*anyopaque{ &pool, &pg, &sb, &moff2, &soff2, &aq, &as, &xr2, &xh2, &pyk, &ors2, &rows2, &cols2, &zp2 };
@@ -1182,7 +1183,7 @@ pub const XCache = struct {
         var cols: u32 = @intCast(H);
         var zp: f32 = x.layer_zp[0];
         var L1 = lanes(H);
-        var f1: u32 = x.kinds[0].bits();
+        var f1: u32 = x.kinds[0].gpuFmt();
         var p1 = [_]?*anyopaque{ &pe, &which, &c, &pxq, &pxs, &xstride, &gu, &nrow, &cols, &zp, &L1, &f1 };
         try x.gpu.launch(x.kl, .{ blocks(2 * I), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p1);
         var aq = x.aq;
@@ -1197,7 +1198,7 @@ pub const XCache = struct {
         var cols2: u32 = @intCast(I);
         var zp2: f32 = x.layer_zp[1];
         var L2 = lanes(I);
-        var f2: u32 = x.kinds[1].bits();
+        var f2: u32 = x.kinds[1].gpuFmt();
         var p3 = [_]?*anyopaque{ &pe, &which2, &c, &aq, &as, &xstride2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
         try x.gpu.launch(x.kl, .{ blocks(H), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p3);
         var yc: Ptr = 0;
@@ -1228,7 +1229,7 @@ pub const XCache = struct {
         var cols: u32 = @intCast(H);
         var zp: f32 = x.layer_zp[0];
         var L1 = lanes(H);
-        var f1: u32 = x.kinds[0].bits();
+        var f1: u32 = x.kinds[0].gpuFmt();
         var p1 = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &moff, &soff, &pxq, &pxs, &xstride, &gu, &nrow, &cols, &zp, &L1, &f1 };
         try x.gpu.launch(x.k[0], .{ blocks(2 * I), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p1);
         var aq = x.aq;
@@ -1244,7 +1245,7 @@ pub const XCache = struct {
         var cols2: u32 = @intCast(I);
         var zp2: f32 = x.layer_zp[1];
         var L2 = lanes(I);
-        var f2: u32 = x.kinds[1].bits();
+        var f2: u32 = x.kinds[1].gpuFmt();
         var p3 = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &moff2, &soff2, &aq, &as, &xstride2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
         try x.gpu.launch(x.k[0], .{ blocks(H), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p3);
     }
@@ -1254,6 +1255,7 @@ pub const XCache = struct {
         if (rows % 8 != 0 or (cols != 256 and cols != 512 and cols != 1024 and cols != 2048)) return null;
         return switch (fmt) {
             4 => x.kb[6],
+            14 => x.kb[8],
             6 => if (cols <= 512) x.kb[7] else null,
             else => null,
         };
