@@ -110,6 +110,14 @@ const reserve: u64 = 300 << 20;
 /// the ring, and the work buffers if they fit, from it. Released before the lender's back.
 pub var lent: ?struct { dev: Ptr, bytes: usize } = null;
 const carve_align = 256;
+/// A short turn runs (pf_short): prefill's buffers take the VRAM that is free but these bytes,
+/// and no planner takes any from the decode cache.
+pub var lean: ?u64 = null;
+
+/// planner, but during a short turn.
+pub fn plannerNow() @TypeOf(planner) {
+    return if (lean == null) planner else null;
+}
 
 /// `copy_gbs` measured once at startup (measuredCopyGbs); an env `ZINC_XPF_COST` rate
 /// is explicit intent and wins, a refused measurement keeps the modelled default, so
@@ -304,7 +312,9 @@ pub const XPf = struct {
     min_r: usize, // ring slots: fewest and most
     want_r: usize,
     mb: ?u64,
-    cap: usize,
+    cap: usize, // tokens the work buffers hold
+    cap0: usize, // the same at init (narrow lowers cap until release)
+    fmt: Fmt,
     xq: Ptr = 0,
     xs: Ptr = 0,
     gu: Ptr = 0,
@@ -365,14 +375,14 @@ pub const XPf = struct {
         const slot_bytes = pe * (per[0] + per[1] + per[2] + per[3]);
         const wmax = P / TN + E;
         const tab_words = 4 * wmax + 3 * P;
-        const gu_b: usize = if (!no_alias_gu and 2 * I <= H) 0 else 8 * I;
-        const act = P / k * (H + H / 16) + P * (gu_b + I + I / 16 + 4 * H) + 4 * tab_words + 4;
+        const gu_b: usize = guBytes(H, I);
+        const act = actBytes(H, I, k, cap, gu_b, tab_words);
         const want_r = @min(2 * ppl, max_ring);
         // a ring of less than a layer leaves most copies outside the trunk: slower than the
         // CPU in the bench below 512 tokens
         const min_r = if (min_ring) |r| @max(1, r) else @max(2, @min(ppl, max_ring));
         const x = try gpa.create(XPf);
-        x.* = .{ .gpa = gpa, .gpu = gpu, .E = E, .H = H, .I = I, .k = k, .eg = eg, .auto = o.cpu == null, .pe = pe, .ppl = ppl, .R = 0, .per = per, .slot_bytes = slot_bytes, .lix = &.{}, .spans = &.{}, .seeds = &.{}, .cap = cap, .host = &.{}, .wstart = &.{}, .wmax = wmax, .act = act, .min_r = min_r, .want_r = want_r, .mb = o.mb };
+        x.* = .{ .gpa = gpa, .gpu = gpu, .E = E, .H = H, .I = I, .k = k, .eg = eg, .auto = o.cpu == null, .pe = pe, .ppl = ppl, .R = 0, .per = per, .slot_bytes = slot_bytes, .lix = &.{}, .spans = &.{}, .seeds = &.{}, .cap = cap, .cap0 = cap, .fmt = fmt, .host = &.{}, .wstart = &.{}, .wmax = wmax, .act = act, .min_r = min_r, .want_r = want_r, .mb = o.mb };
         errdefer x.deinit();
         x.lix = try gpa.alloc(i32, layers.len);
         x.res = try gpa.alloc(Ptr, layers.len);
@@ -536,7 +546,7 @@ pub const XPf = struct {
             const lb = if (lent) |l| l.bytes else 0;
             x.carve = lb >= x.act + 8 * carve_align;
             if (!x.carve) {
-                const got: u64 = if (planner) |p| p(x.act, x.act) else if (x.mb) |mb| mb << 20 else @import("placement.zig").avail(x.gpu) -| reserve;
+                const got: u64 = if (lean) |l| @import("placement.zig").avail(x.gpu) -| l else if (planner) |p| p(x.act, x.act) else if (x.mb) |mb| mb << 20 else @import("placement.zig").avail(x.gpu) -| reserve;
                 if (got < x.act) {
                     diag.set("{d} MB of VRAM for the work buffers, {d} MB granted", .{ x.act >> 20, got >> 20 });
                     return false;
@@ -588,6 +598,26 @@ pub const XPf = struct {
 
     fn bufs(x: *XPf) [8]*Ptr {
         return .{ &x.ring, &x.xq, &x.xs, &x.gu, &x.aq, &x.as, &x.yk, &x.tab };
+    }
+
+    fn guBytes(H: usize, I: usize) usize {
+        return if (!no_alias_gu and 2 * I <= H) 0 else 8 * I;
+    }
+
+    /// Work buffers for chunks of n.
+    fn actBytes(H: usize, I: usize, k: usize, n: usize, gu_b: usize, tab_words: usize) usize {
+        return n * (H + H / 16) + n * k * (gu_b + I + I / 16 + 4 * H) + 4 * tab_words + 4;
+    }
+
+    /// The next work buffers for chunks of n only, until release.
+    pub fn narrow(x: *XPf, n: usize) void {
+        x.release();
+        x.setCap(@min(n, x.cap0));
+    }
+
+    fn setCap(x: *XPf, n: usize) void {
+        x.cap = n;
+        x.act = actBytes(x.H, x.I, x.k, n, guBytes(x.H, x.I), x.host.len);
     }
 
     fn aliasGu(x: *const XPf) bool {
@@ -657,6 +687,7 @@ pub const XPf = struct {
         }
         x.own = 0;
         x.carve = false;
+        if (x.cap != x.cap0) x.setCap(x.cap0);
         x.rewind();
         x.forget(); // the next prefill is another prompt
     }
@@ -947,8 +978,11 @@ pub const XPf = struct {
 
     /// The caller's CPU share of model layer li (cpuIds) took ms (summed over the chunk).
     pub fn noteCpu(x: *XPf, li: usize, b: *const moe.Batch, ms: f64) void {
+        x.noteCpuOf(x.cpuIds(li), b, ms);
+    }
+    pub fn noteCpuOf(x: *XPf, ids: []const u16, b: *const moe.Batch, ms: f64) void {
         x.cpu_t[0] += ms;
-        x.cpu_t[1] += xcost.cpuUs(x.cost, x.shape(), b.start, x.cpuIds(li)) / 1e3;
+        x.cpu_t[1] += xcost.cpuUs(x.cost, x.shape(), b.start, ids) / 1e3;
     }
 
     /// Between chunks: cpu_k half way to the last chunk's measured over modelled CPU time,
@@ -959,7 +993,7 @@ pub const XPf = struct {
         x.cpu_k = xcost.nextCpuK(x.cpu_k, x.cpu_t[0], x.cpu_t[1]);
     }
 
-    fn shape(x: *const XPf) xcost.Shape {
+    pub fn shape(x: *const XPf) xcost.Shape {
         var xb: usize = 0;
         for (x.per) |p| xb += p;
         return xcost.Shape.of(x.E, x.k, x.H, x.I, xb);
@@ -1260,35 +1294,84 @@ pub const XPf = struct {
 
     /// Queue all E experts of VRAM-resident layer li (zero PCIe copy, single launch per stage).
     pub fn launchRes(x: *XPf, li: usize, b: *const moe.Batch, n: usize, xd: Ptr) !void {
+        std.debug.assert(x.hasRes(li));
+        var ids: [xl.max_experts]u16 = undefined;
+        var at: [xl.max_experts]u32 = undefined;
+        for (ids[0..x.E], at[0..x.E], 0..) |*e, *s, i| {
+            e.* = @intCast(i);
+            s.* = @intCast(i);
+        }
+        var g = [_]Group{.{ .base = x.res[li], .stride = x.res_stride, .off = x.res_off, .ids = ids[0..x.E], .at = at[0..x.E] }};
+        try x.openGroups(li, b, n, xd, &g);
+        try x.runGroup(li, &g[0]);
+        pp.mark(.xker);
+    }
+
+    /// Experts of a layer that lie in slots of the decode cache's layout: expert ids[i] at
+    /// base + at[i] * stride, its spans at off. The rest is openGroups' (work items, places).
+    pub const Group = struct { base: Ptr, stride: usize, off: [4]usize, ids: []const u16, at: []const u32, w0: u32 = 0, nw: u32 = 0, p0: u32 = 0, np: u32 = 0 };
+
+    /// The kernels runGroup needs (init loads them only for resident layers); false: not here.
+    pub fn slotKernels(x: *XPf) !bool {
+        if (x.k_res[0] != null) return true;
+        const g = x.gpu;
+        if (hal.metal) return false;
+        if (x.tc120_pair != null) {
+            const a = try g.func120("k_xpf_gu_res_tc120") orelse return false;
+            const b = try g.func120("k_xpf_dn_res_tc120") orelse return false;
+            x.k_res = .{ a, b };
+        } else if (!std.meta.eql(x.fmt, fmt_base)) {
+            const a = try g.func80(fmtName(x.fmt, 0, true)) orelse return false;
+            const b = try g.func80(fmtName(x.fmt, 1, true)) orelse return false;
+            x.k_res = .{ a, b };
+        } else if (g.hasTc() and !@import("gpu.zig").tc_off) {
+            const a = (try g.func80("k_xpf_gu_res_tc80")) orelse try g.func("k_xpf_gu_res_tc");
+            const b = (try g.func80("k_xpf_dn_res_tc80")) orelse try g.func("k_xpf_dn_res_tc");
+            x.k_res = .{ a, b };
+        } else x.k_res = .{ try g.func("k_xpf_gu_res"), try g.func("k_xpf_dn_res") };
+        return true;
+    }
+
+    /// A layer's tables for groups gs, and x (device, [n][H]) to int8. Slots of experts in no
+    /// group are the caller's (finish adds their sum).
+    pub fn openGroups(x: *XPf, li: usize, b: *const moe.Batch, n: usize, xd: Ptr, gs: []Group) !void {
         const gpu = x.gpu;
         const H = x.H;
-        const I = x.I;
         const P = n * x.k;
-        std.debug.assert(n <= x.cap and x.hasRes(li));
+        std.debug.assert(n <= x.cap);
         launches += 1;
         const Pc = x.cap * x.k;
         const work = x.host[0 .. 4 * x.wmax];
         const order = x.host[4 * x.wmax ..][0..Pc];
         const inv = x.host[4 * x.wmax + Pc ..][0..Pc];
         const wts = x.host[4 * x.wmax + 2 * Pc ..][0..Pc];
-        @memcpy(order[0..P], b.order[0..P]);
         @memcpy(wts[0..P], @as([]const u32, @ptrCast(b.wts[0..P])));
-        for (order[0..P], 0..) |sl, i| inv[sl] = @intCast(i);
+        @memset(inv[0..P], 0xffffffff);
+        var q: u32 = 0;
         var nw: u32 = 0;
-        for (0..x.E) |e| {
-            var t = b.start[e];
-            const end = b.start[e + 1];
-            while (t < end) : (t += @intCast(x.tn)) {
-                work[4 * nw ..][0..4].* = .{ @intCast(e), t, @intCast(@min(x.tn, end - t)), 0 };
-                nw += 1;
+        for (gs) |*g| {
+            g.p0 = q;
+            g.w0 = nw;
+            for (g.ids, g.at) |e, s| {
+                const run = b.order[b.start[e]..b.start[e + 1]];
+                @memcpy(order[q..][0..run.len], run);
+                const end = q + @as(u32, @intCast(run.len));
+                while (q < end) {
+                    const c: u32 = @intCast(@min(x.tn, end - q));
+                    work[4 * nw ..][0..4].* = .{ s, q, c, 0 };
+                    nw += 1;
+                    q += c;
+                }
             }
+            g.np = q - g.p0;
+            g.nw = nw - g.w0;
         }
+        for (order[0..q], 0..) |sl, i| inv[sl] = @intCast(i);
         try gpu.put(x.tab, @ptrCast(x.host));
         var px = xd;
         var pq = x.xq;
         var ps = x.xs;
-        const seeds = x.res_seeds[li];
-        if (seeds) |sd| {
+        if (x.seedsOf(li)) |sd| {
             var cols: u32 = @intCast(H);
             var seed = sd[0];
             var p = [_]?*anyopaque{ &px, &pq, &ps, &cols, &seed };
@@ -1298,44 +1381,82 @@ pub const XPf = struct {
             var p = [_]?*anyopaque{ &px, &pq, &ps, &flat };
             try gpu.launch(x.k_[0], .{ @intCast((n * H / 64 + 7) / 8), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
         }
-        if (nw > 0) {
-            const base = x.res[li];
-            var w = base + x.res_off[0];
-            var sc = base + x.res_off[1];
-            var wk = x.tab;
-            var ord = x.tab + 16 * x.wmax;
-            var kk: u32 = @intCast(x.k);
-            var out = x.gu;
-            var rows: u32 = @intCast(2 * I);
-            var cols: u32 = @intCast(H);
-            var stride: u64 = x.res_stride;
-            var p1 = [_]?*anyopaque{ &w, &sc, &wk, &pq, &ps, &ord, &kk, &out, &rows, &cols, &stride };
-            try gpu.launch(x.k_res[0], .{ rows / 64, nw, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p1);
-            var g = x.gu;
-            var all = x.all;
-            var a = x.aq;
-            var as = x.as;
-            var Iu: u32 = @intCast(I);
-            if (seeds) |sd| {
-                var seed = sd[1];
-                var p2 = [_]?*anyopaque{ &g, &all, &a, &as, &Iu, &seed };
-                try gpu.launch(x.k_[4], .{ @intCast(P), 1, 1 }, .{ @intCast(@min(1024, I / 2)), 1, 1 }, 0, &p2);
-            } else {
-                var p2 = [_]?*anyopaque{ &g, &all, &a, &as, &Iu };
-                try gpu.launch(x.k_[3], .{ @intCast((I / 64 + 7) / 8), @intCast(P), 1 }, .{ 256, 1, 1 }, 0, &p2);
-            }
-            var wd = base + x.res_off[2];
-            var sd2 = base + x.res_off[3];
-            var aq = x.aq;
-            var asd = x.as;
-            var yk = x.yk;
-            var rows2: u32 = @intCast(H);
-            var cols2: u32 = @intCast(I);
-            var p3 = [_]?*anyopaque{ &wd, &sd2, &wk, &aq, &asd, &yk, &rows2, &cols2, &stride };
-            try gpu.launch(x.k_res[1], .{ rows2 / 64, nw, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p3);
-        }
         x.pend = null;
-        pp.mark(.xker);
+    }
+
+    fn seedsOf(x: *const XPf, li: usize) ?[2]u32 {
+        return if (x.has(li)) x.seeds[@intCast(x.lix[li])] else x.res_seeds[li];
+    }
+
+    /// Queue a group's experts (openGroups first): gate_up, act, down into yk.
+    pub fn runGroup(x: *XPf, li: usize, g: *const Group) !void {
+        if (g.nw == 0) return;
+        const gpu = x.gpu;
+        const H = x.H;
+        const I = x.I;
+        const p0: usize = g.p0;
+        var w = g.base + g.off[0];
+        var sc = g.base + g.off[1];
+        var wk = x.tab + 16 * @as(usize, g.w0);
+        var pq = x.xq;
+        var ps = x.xs;
+        var ord = x.tab + 16 * x.wmax;
+        var kk: u32 = @intCast(x.k);
+        var out = if (x.aliasGu()) x.yk + p0 * (4 * H - 8 * I) else x.gu; // (as launch)
+        var rows: u32 = @intCast(2 * I);
+        var cols: u32 = @intCast(H);
+        var stride: u64 = g.stride;
+        var p1 = [_]?*anyopaque{ &w, &sc, &wk, &pq, &ps, &ord, &kk, &out, &rows, &cols, &stride };
+        try gpu.launch(x.k_res[0], .{ rows / 64, g.nw, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p1);
+        var gu = if (x.aliasGu()) x.yk + p0 * 4 * H else x.gu + p0 * 8 * I;
+        var all = x.all;
+        var a = x.aq + p0 * I;
+        var as = x.as + p0 * I / 16;
+        var Iu: u32 = @intCast(I);
+        if (x.seedsOf(li)) |sd| {
+            var seed = sd[1];
+            var p2 = [_]?*anyopaque{ &gu, &all, &a, &as, &Iu, &seed };
+            try gpu.launch(x.k_[4], .{ g.np, 1, 1 }, .{ @intCast(@min(1024, I / 2)), 1, 1 }, 0, &p2);
+        } else {
+            var p2 = [_]?*anyopaque{ &gu, &all, &a, &as, &Iu };
+            try gpu.launch(x.k_[3], .{ @intCast((I / 64 + 7) / 8), g.np, 1 }, .{ 256, 1, 1 }, 0, &p2);
+        }
+        var wd = g.base + g.off[2];
+        var sd2 = g.base + g.off[3];
+        var aq = x.aq;
+        var asd = x.as;
+        var yk = x.yk;
+        var rows2: u32 = @intCast(H);
+        var cols2: u32 = @intCast(I);
+        var p3 = [_]?*anyopaque{ &wd, &sd2, &wk, &aq, &asd, &yk, &rows2, &cols2, &stride };
+        try gpu.launch(x.k_res[1], .{ rows2 / 64, g.nw, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p3);
+    }
+
+    /// Copy streamed layer li's experts ids (a piece at most) into slots 0.. of dst, back to
+    /// back in the cache's layout, once `free` is done; then `done`. waitCopy(job, done) before
+    /// a kernel reads them.
+    pub fn copyTo(x: *XPf, li: usize, ids: []const u16, dst: Ptr, free: hal.Event, done: hal.Event) !?u32 {
+        const ix: usize = @intCast(x.lix[li]);
+        var at = dst;
+        for (ids, 0..) |e, n| for (0..4) |i| {
+            x.segs[4 * n + i] = .{ .src = x.spans[ix][i][e * x.per[i] ..][0..x.per[i]], .dst = at };
+            at += x.per[i];
+            x.copied += x.per[i];
+        };
+        const segs = x.segs[0 .. 4 * ids.len];
+        if (x.stager) |st| return st.push(.{ .segs = segs, .free = free, .done = done, .pack = true });
+        try B.waitEvent(x.copy, free);
+        pp.copyMark(x.copy);
+        for (segs) |sg| try B.upload(sg.dst, sg.src, x.copy);
+        pp.copyMark(x.copy);
+        try B.recordEvent(done, x.copy);
+        return null;
+    }
+
+    pub fn waitCopy(x: *XPf, job: ?u32, done: hal.Event) !void {
+        if (job) |j| try x.stager.?.wait(j);
+        try x.gpu.segEnd();
+        try B.waitEvent(x.gpu.stream, done);
     }
 
     /// Layer p's late copies: how long they copied, and how long they queued behind earlier

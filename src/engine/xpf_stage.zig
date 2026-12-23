@@ -14,7 +14,8 @@ const max_tasks = 256;
 
 /// A piece: wait for `free` on the copy stream, copy each src to its dst, record `done`.
 pub const Seg = struct { src: []const u8, dst: hal.DevPtr };
-pub const Job = struct { segs: []const Seg, free: hal.Event, done: hal.Event };
+/// pack: segs that follow each other in VRAM share a buffer and an upload.
+pub const Job = struct { segs: []const Seg, free: hal.Event, done: hal.Event, pack: bool = false };
 
 /// Helpers a fill: IO is the queue depth, so threads ~ CPUs (128 MB ahead on an NVMe
 /// reaches device rate at ~8), clamped 1..8; ZINC_STAGE_HELPERS overrides (0: mapped).
@@ -233,7 +234,7 @@ pub const Stager = struct {
         const n = s.pushed.load(.monotonic);
         const own = s.segs[n % ring * s.max_seg ..][0..j.segs.len];
         @memcpy(own, j.segs);
-        s.jobs[n % ring] = .{ .segs = own, .free = j.free, .done = j.done };
+        s.jobs[n % ring] = .{ .segs = own, .free = j.free, .done = j.done, .pack = j.pack };
         s.pushed.store(n + 1, .release);
         s.io.futexWake(u32, &s.pushed.raw, 1);
         return n;
@@ -265,7 +266,7 @@ pub const Stager = struct {
 
     fn one(s: *Stager, j: Job, hb: *usize) !void {
         try B.waitEvent(s.copy, j.free);
-        for (j.segs) |sg| {
+        if (j.pack) try s.packed_(j.segs, hb) else for (j.segs) |sg| {
             const src = sg.src;
             const dst = sg.dst;
             var off: usize = 0;
@@ -281,6 +282,35 @@ pub const Stager = struct {
             }
         }
         try B.recordEvent(j.done, s.copy);
+    }
+
+    fn packed_(s: *Stager, segs: []const Seg, hb: *usize) !void {
+        const cap = @min(s.step, chunk);
+        var i: usize = 0;
+        var off: usize = 0; // of segs[i] done
+        while (i < segs.len) {
+            const dst = segs[i].dst + off;
+            try B.syncEvent(s.ev[hb.*]);
+            const buf: [*]u8 = @ptrCast(s.bufs[hb.*].host_ptr.?);
+            var fill: [64]Seg = undefined;
+            var nf: usize = 0;
+            var n: usize = 0;
+            while (i < segs.len and nf < fill.len and n < cap and segs[i].dst + off == dst + n) {
+                const m = @min(cap - n, segs[i].src.len - off);
+                fill[nf] = .{ .src = segs[i].src[off..][0..m], .dst = @intCast(@intFromPtr(buf + n)) };
+                nf += 1;
+                n += m;
+                off += m;
+                if (off == segs[i].src.len) {
+                    i += 1;
+                    off = 0;
+                }
+            }
+            try stagePieces(s, fill[0..nf]);
+            try B.upload(dst, buf[0..n], s.copy);
+            try B.recordEvent(s.ev[hb.*], s.copy);
+            hb.* ^= 1;
+        }
     }
 
     /// One step of src into a pinned buffer: cold pages by pread helpers, resident

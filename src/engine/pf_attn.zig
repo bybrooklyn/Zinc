@@ -21,7 +21,8 @@ const diag = @import("diag.zig");
 const mem = @import("../mem/mem.zig");
 const Ptr = hal.DevPtr;
 
-const reserve: u64 = 300 << 20; // VRAM left free
+const xpf = @import("xpf.zig");
+const reserve: u64 = 300 << 20; // VRAM left free (a short turn: xpf.lean)
 
 pub const PfAttn = struct {
     gpa: std.mem.Allocator,
@@ -110,7 +111,7 @@ pub const PfAttn = struct {
         if (n_attn == 0) return null;
         const free = @import("placement.zig").avail(gpu);
         var slots = @min(n_attn, max_slots orelse n_attn);
-        while (slots > 0 and slotBytes(c, slots, n_attn, cap, n) + reserve + leave > free) slots -= 1;
+        while (slots > 0 and slotBytes(c, slots, n_attn, cap, n) + (xpf.lean orelse reserve) + leave > free) slots -= 1;
         if (slots == 0) {
             diag.set("prefill attention wants {d} MB of VRAM, {d} MB free", .{ slotBytes(c, 1, n_attn, cap, n) >> 20, free >> 20 });
             return null;
@@ -196,11 +197,11 @@ pub const PfAttn = struct {
         const kvd = c.num_kv_heads * c.head_dim;
         const fixed = bytes(c, 0, 0, n);
         // not reserved: the adaptive planner frees cache VRAM for it first
-        if (gather_vram == null) if (@import("xpf.zig").planner) |p| {
+        if (gather_vram == null) if (xpf.plannerNow()) |p| {
             const want = @min(rows, max_gather) * 4 * kvd + fixed + reserve;
             if (@import("placement.zig").avail(gpu) < want) _ = p(want, want);
         };
-        const free = @import("placement.zig").avail(gpu) -| reserve -| fixed;
+        const free = @import("placement.zig").avail(gpu) -| (xpf.lean orelse reserve) -| fixed;
         const room = if (gather_vram) |g| @min(free, g) else free;
         return @min(rows, room / (4 * kvd), max_gather);
     }

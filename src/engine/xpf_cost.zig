@@ -218,6 +218,40 @@ pub fn cpuUs(c: Cost, s: Shape, start: []const u32, ids: []const u16) f64 {
     return us;
 }
 
+/// pf_short: how many of a layer's missed experts (`miss`, most slots first; `most` at most) to
+/// upload at gbs, for the least time beside the CPU's kernels over the rest. The GPU also runs
+/// `held` slots from its cache. staged: the copies' kernels are launched after the CPU's share.
+pub fn uploads(c: Cost, s: Shape, start: []const u32, miss: []const u16, held: usize, most: usize, gbs: f64, staged: bool) usize {
+    const xb: f64 = @floatFromInt(s.expert_bytes);
+    const slot_gpu = c.gpu_us * s.work / @as(f64, @floatFromInt(s.k));
+    const hg = slot_gpu * @as(f64, @floatFromInt(held));
+    var cpu = cpuUs(c, s, start, miss);
+    var best = @max(cpu, hg);
+    var n: usize = 0;
+    var ug: f64 = 0;
+    for (miss[0..@min(most, miss.len)], 1..) |e, i| {
+        cpu -= cpuUs(c, s, start, &.{e});
+        ug += slot_gpu * @as(f64, @floatFromInt(start[e + 1] - start[e]));
+        const copy = xb * @as(f64, @floatFromInt(i)) / (gbs * 1e3);
+        const t = if (staged) @max(cpu, copy, hg) + ug else @max(cpu, copy + ug, hg + ug);
+        if (t < best) {
+            best = t;
+            n = i;
+        }
+    }
+    return n;
+}
+
+test "uploads: the busiest while the copy is quicker than the CPU" {
+    const t = std.testing;
+    const s = Shape.of(4, 8, 2048, 512, 1359872);
+    const start = [_]u32{ 0, 200, 400, 401, 402 }; // 420 us, 420, 40, 40 on the CPU
+    const miss = [_]u16{ 0, 1, 2, 3 };
+    try t.expectEqual(@as(usize, 2), uploads(.{}, s, &start, &miss, 0, 4, 26, false));
+    try t.expectEqual(@as(usize, 1), uploads(.{}, s, &start, &miss, 0, 1, 26, false));
+    try t.expectEqual(@as(usize, 0), uploads(.{}, s, &start, &miss, 0, 4, 1, false)); // 1.4 ms a copy
+}
+
 /// Copy runs when the first eg of `rank` stream in ascending id, pieces of pe.
 pub fn runsOf(rank: []const u16, eg: usize, pe: usize) usize {
     var on: [1024]bool = undefined;

@@ -14,7 +14,8 @@ const math = @import("math.zig");
 const Rows = @import("../kv/pages.zig").Rows;
 const Ptr = hal.DevPtr;
 
-const reserve: u64 = 300 << 20; // VRAM left free
+const xpf = @import("xpf.zig");
+const reserve: u64 = 300 << 20; // VRAM left free (a short turn: xpf.lean)
 /// Bytes of a sub-batch's scores (tests shrink it).
 pub var s_bytes: usize = 64 << 20;
 
@@ -70,9 +71,9 @@ pub const PfSel = struct {
         for (c.layer_kinds) |k| n_attn += @intFromBool(k == .indexed_attention);
         if (n_attn == 0 or c.idx_budget / c.idx_group > 1 << 16) return null;
         const need = bytes(c, n_attn, cap, n);
-        if (need + reserve > @import("placement.zig").avail(gpu)) {
+        if (need + (xpf.lean orelse reserve) > @import("placement.zig").avail(gpu)) {
             // the adaptive VRAM planner may give cache VRAM back (as for prefill's expert ring)
-            const p = @import("xpf.zig").planner orelse return null;
+            const p = xpf.plannerNow() orelse return null;
             if (p(need, need) < need) return null;
         }
         var f: [2]hal.Func = undefined;

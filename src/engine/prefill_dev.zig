@@ -18,6 +18,7 @@ const attn = @import("attn.zig");
 const moe = @import("moe.zig");
 const xpf = @import("xpf.zig");
 const xc = @import("xpf_cost.zig");
+const pf_short = @import("pf_short.zig");
 const PfAttn = @import("pf_attn.zig").PfAttn;
 const PfSel = @import("pf_sel.zig").PfSel;
 const ttft = @import("ttft.zig");
@@ -334,9 +335,13 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // stale): a long prompt takes its VRAM meanwhile (~300 MB at 11K tokens)
     if (tokens.len >= 1024) if (d.ad) |a| a.dropMirror();
     if (tokens.len >= keep_mirror_below) _ = @import("attn_dev.zig").dropIdle();
+    // a short turn beside the decode cache, not in its VRAM (pf_short): upload slots, or null
+    const short = shortSlots(m, st, d, tokens.len);
+    xpf.lean = if (short != null) pf_short.keep else null;
+    defer xpf.lean = null;
     // unmap empty or barely-populated decode cache slabs during prefill so chunkPlan gets 4K chunks without lending lm_head
     var xc_slabs: usize = 0;
-    if (tokens.len >= 512 and @import("xadapt.zig").active == null) if (d.xc) |xc_| {
+    if (short == null and tokens.len >= 512 and @import("xadapt.zig").active == null) if (d.xc) |xc_| {
         const empty = xc_.s.fills == 0;
         const sparse = tokens.len >= 2048 and xc_.s.fills <= 32;
         const tight = tokens.len >= 2048 and @import("placement.zig").avail(gpu) < (2400 << 20);
@@ -372,7 +377,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         }
     };
     if (tokens.len >= 1024) if (d.xpf) |x| x.recheckCopy(); // before the plan reads its rates
-    const plan = chunkPlan(m, st, d, tokens.len, @max(1, per_in), gpu.lendable(m.lm_head));
+    var plan: Plan = if (short != null) .{ .per = pin orelse tokens.len, .stream = false } else chunkPlan(m, st, d, tokens.len, @max(1, per_in), gpu.lendable(m.lm_head));
     var per = plan.per;
     laps.mark("plan");
     // the PLE rows on their way while the chunks' VRAM is made ready (~160 ms)
@@ -473,10 +478,10 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     }
     // (leaving the expert ring its least: fewer K/V slots, not CPU experts)
     const n_res = resCount(m, d);
-    const leave = if (xpf.Opts.fromEnv()) |o| (if (plan.stream and @min(tokens.len, per) >= o.min_tokens and !d.xpf_off) streamDriverBytesRes(c, @min(tokens.len, per), if (lent) |l| l.host.len else 0, n_res < m.layers.len, false) else 0) else 0;
+    const leave = if (short) |u| u * expertBytes(c) + streamDriverBytesRes(c, @min(tokens.len, per), 0, false, false) else if (xpf.Opts.fromEnv()) |o| (if (plan.stream and @min(tokens.len, per) >= o.min_tokens and !d.xpf_off) streamDriverBytesRes(c, @min(tokens.len, per), if (lent) |l| l.host.len else 0, n_res < m.layers.len, false) else 0) else 0;
     // decode's expert cache (serve) gives back what attention's K/V (with the reserve it sizes
     // its slots by), the selection's keys and the ring have yet to take: not a kept copy (D5)
-    if (hal.oom_hook) |h| if (tokens.len >= 1024) {
+    if (hal.oom_hook) |h| if (short == null and tokens.len >= 1024) {
         var n_attn: usize = 0;
         for (c.layer_kinds) |k| n_attn += @intFromBool(k == .indexed_attention);
         const n = @min(tokens.len, per);
@@ -508,18 +513,27 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     const stage = if (pfa) |x| x.staged() else null; // pinned: attention in two parts (attnParts)
     const psel = stage orelse try arena.allocator().alloc(u32, @min(tokens.len, per) * kb);
     const tab = try arena.allocator().alloc(f32, @min(tokens.len, per) * c.rotary_dim); // qprep's rope
-    var xp = if (plan.stream) streamer(m, st, d, @min(tokens.len, per)) else null;
+    var sh: ?pf_short.Short = if (short) |u| blk: {
+        const x = streamer(m, st, d, @min(tokens.len, per), false) orelse break :blk null;
+        break :blk pf_short.Short.init(x, sameLayout(d, m, x), @min(tokens.len, per), u) catch null;
+    } else null;
+    defer if (sh) |*s| s.deinit(m.layers.len);
+    if (short != null and sh == null) { // (VRAM gone since it was counted, no kernels: as without)
+        xpf.lean = null;
+        plan.stream = true;
+    }
+    var xp = if (plan.stream) streamer(m, st, d, @min(tokens.len, per), true) else null;
     // the ring refused for VRAM once attention took its share (sized by an estimate): the
     // lm_head lends its VRAM and the ring asks again, rather than the prompt's experts on the
     // CPU (12-18: 85 MB short at 16K tokens in zn serve, ~550 tok/s against ~3,600). Asked of
     // a kept streamer too, on every slice: it gave its ring back after the last one
     const n0 = @min(tokens.len, per);
-    const refused = if (xp) |x| n0 >= x.min_tokens and streamPays(x, c, n0) and !try x.takeRing() else xpf.XPf.short;
+    const refused = if (sh != null) false else if (xp) |x| n0 >= x.min_tokens and streamPays(x, c, n0) and !try x.takeRing() else xpf.XPf.short;
     if (refused and plan.stream and lent == null and lendAfterRefusal(tokens.len)) {
         if (gpu.lend(m.lm_head) catch null) |l| {
             lent = l; // (restored below before the logits, the ring released first)
             xpf.lent = .{ .dev = l.dev, .bytes = l.host.len };
-            if (xp == null) xp = streamer(m, st, d, n0); // (a kept one asks at its first chunk)
+            if (xp == null) xp = streamer(m, st, d, n0, true); // (a kept one asks at its first chunk)
             lends_after_refusal += 1;
         }
     }
@@ -531,8 +545,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     laps.mark("warm");
     laps.print("setup");
     ttft.add(.setup, t_setup);
-    ttft.note(0, 0, (tokens.len + per - 1) / per, if (xp != null and tokens.len >= xp.?.min_tokens) "GPU trunk, streamed experts" else "GPU trunk, CPU experts");
-    if (ttft.on()) std.debug.print("prefill: {d} tokens in chunks of {d} (asked {d}), VRAM free {d} MB, attention {s}, experts {s}, streamer {d} slots{s}, lm_head lent {d} MB ({d} ms down)\n", .{ tokens.len, per, per_in, gpu.freeVram() >> 20, if (pfa != null) "GPU" else if (pfg != null) "GPU (gather)" else "CPU", if (plan.stream) "streamed" else "on the CPU (planned)", if (xp) |x| x.R else 0, if (xp) |x| (if (x.carve) " in the lm_head's VRAM" else "") else "", if (lent) |l| l.host.len >> 20 else 0, lend_ns / 1_000_000 });
+    ttft.note(0, 0, (tokens.len + per - 1) / per, if (sh != null) "GPU trunk, short turn's experts" else if (xp != null and tokens.len >= xp.?.min_tokens) "GPU trunk, streamed experts" else "GPU trunk, CPU experts");
+    if (ttft.on()) std.debug.print("prefill: {d} tokens in chunks of {d} (asked {d}), VRAM free {d} MB, attention {s}, experts {s}, streamer {d} slots{s}, lm_head lent {d} MB ({d} ms down)\n", .{ tokens.len, per, per_in, gpu.freeVram() >> 20, if (pfa != null) "GPU" else if (pfg != null) "GPU (gather)" else "CPU", if (sh != null) "split by the cache" else if (plan.stream) "streamed" else "on the CPU (planned)", if (xp) |x| x.R else 0, if (xp) |x| (if (x.carve) " in the lm_head's VRAM" else "") else "", if (lent) |l| l.host.len >> 20 else 0, lend_ns / 1_000_000 });
     while (done < tokens.len) {
         if (warming) warm.advance(done);
         const t_chunk = ttft.now();
@@ -556,6 +570,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         const want_res = if (xp) |x| x.n_res > 0 and n >= x.min_tokens else false;
         const on_gpu = if (xp) |x| (want_stream or want_res) and try x.beginMode(n, want_stream) else false;
         if (ttft.on()) std.debug.print("  chunk at {d}: {d} tokens, experts on the GPU {d} of {d} ({d} layers resident)\n", .{ done, n, if (on_gpu and want_stream and xp.?.ring != 0) xp.?.eg else 0, E, if (on_gpu) xp.?.n_res else 0 });
+        const on_short = if (sh) |*s| n >= s.x.min_tokens else false;
+        if (on_short) try sh.?.begin();
         var pending_inj: ?PendingInj = null;
         for (m.layers, st.layers, 0..) |*layer, *ls, li| {
             if (layer.ple) |*p| {
@@ -643,7 +659,14 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             try gpu.launch(d.k.silu_mul, grid(S), .{ 256, 1, 1 }, 0, &ps);
             try gpu.mmDev(mo.sh_down, n, b.sg, b.shy);
             pp.mark(.moe_mm);
-            if (on_gpu and xp.?.hasRes(li)) {
+            if (on_short and sh.?.has(li)) {
+                try gpu.get(ch.xs[0 .. n * H], b.x);
+                try routeDown(c, st, gpu, &ch, b, li, n);
+                const tm = @import("gpu.zig").Gpu.now();
+                try sh.?.run(li, &ch.mb, n, b.x, b.y, CpuIds{ .c = c, .st = st, .bp = mo.bp.?, .ch = &ch, .n = n });
+                st.prof.moe += @import("gpu.zig").Gpu.now() - tm;
+                pp.mark(.xsum);
+            } else if (on_gpu and xp.?.hasRes(li)) {
                 try routedOnGpuRes(c, st, xp.?, &ch, b, li, n);
             } else if (on_gpu and want_stream and xp.?.ring != 0 and xp.?.has(li)) {
                 try routedOnGpu(c, st, mo, xp.?, &ch, b, li, n);
@@ -1077,49 +1100,25 @@ pub fn gpuRoutes(k: usize) bool {
     return !route_off and k <= 32;
 }
 
-fn routedOnGpuRes(c: anytype, st: *State, x: *xpf.XPf, ch: *prefill.Chunk, b: *Bufs, li: usize, n: usize) !void {
-    const H = c.hidden_size;
-    const E = c.num_experts;
-    const gpu = x.gpu;
-    const k = c.top_k;
-    if (!gpuRoutes(k)) {
-        try gpu.get(ch.mb.logits[0 .. n * E], b.logits);
-        moe.group(c, st, li, &ch.mb, n, ch.xs[0 .. n * H]);
-    } else {
-        var pl = b.logits;
-        var Eu: u32 = @intCast(E);
-        var ku: u32 = @intCast(k);
-        var norm: u32 = @intFromBool(c.norm_topk_prob);
-        var ps = b.rsel;
-        var pw = b.rw;
-        var p = [_]?*anyopaque{ &pl, &Eu, &ku, &norm, &ps, &pw };
-        try gpu.launch(try gpu.func("k_route_n"), .{ @intCast(n), 1, 1 }, .{ 32, 1, 1 }, 0, &p);
-        try gpu.get(@ptrCast(ch.mb.sel[0 .. n * k]), b.rsel);
-        try gpu.get(ch.mb.wts[0 .. n * k], b.rw);
-        moe.sortSlots(&ch.mb, n * k, E);
+/// pf_short's CPU experts.
+const CpuIds = struct {
+    c: *const @import("config.zig").Config,
+    st: *State,
+    bp: bpx.Layer,
+    ch: *prefill.Chunk,
+    n: usize,
+    pub fn run(j: CpuIds, ids: []const u16) []const f32 {
+        const nH = j.n * j.c.hidden_size;
+        moe.bpBatchIds(j.c, j.st, j.bp, &j.ch.mb, j.n, j.ch.xs[0..nH], j.ch.ys[0..nH], ids);
+        return j.ch.ys[0..nH];
     }
-    const rtr = @import("route_trace.zig");
-    if (rtr.on()) rtr.add(c.layer_kinds.len, E, k, li, n, k, k, ch.mb.sel, ch.mb.wts);
-    pp.mark(.route);
-    const tm = @import("gpu.zig").Gpu.now();
-    defer st.prof.moe += @import("gpu.zig").Gpu.now() - tm;
-    var used: usize = 0;
-    if (ttft.on()) for (0..E) |e| {
-        used += @intFromBool(ch.mb.start[e + 1] > ch.mb.start[e]);
-    };
-    try x.launchRes(li, &ch.mb, n, b.x);
-    ttft.experts(used, E, 0);
-    try x.finish(n, b.y, false);
-    pp.mark(.xsum);
-}
+};
 
-fn routedOnGpu(c: anytype, st: *State, mo: *const moe.Moe, x: *xpf.XPf, ch: *prefill.Chunk, b: *Bufs, li: usize, n: usize) !void {
+/// The chunk's routing in ch.mb: picks, weights, slots grouped by expert.
+fn routeDown(c: anytype, st: *State, gpu: anytype, ch: *prefill.Chunk, b: *Bufs, li: usize, n: usize) !void {
     const H = c.hidden_size;
     const E = c.num_experts;
-    const gpu = x.gpu;
-    const share = x.eg < E;
     const k = c.top_k;
-    if (share) try gpu.get(ch.xs[0 .. n * H], b.x);
     if (!gpuRoutes(k)) {
         try gpu.get(ch.mb.logits[0 .. n * E], b.logits);
         moe.group(c, st, li, &ch.mb, n, ch.xs[0 .. n * H]); // (x only for hooks, off here)
@@ -1139,6 +1138,29 @@ fn routedOnGpu(c: anytype, st: *State, mo: *const moe.Moe, x: *xpf.XPf, ch: *pre
     const rtr = @import("route_trace.zig");
     if (rtr.on()) rtr.add(c.layer_kinds.len, E, k, li, n, k, k, ch.mb.sel, ch.mb.wts);
     pp.mark(.route);
+}
+
+fn routedOnGpuRes(c: anytype, st: *State, x: *xpf.XPf, ch: *prefill.Chunk, b: *Bufs, li: usize, n: usize) !void {
+    const E = c.num_experts;
+    try routeDown(c, st, x.gpu, ch, b, li, n);
+    const tm = @import("gpu.zig").Gpu.now();
+    defer st.prof.moe += @import("gpu.zig").Gpu.now() - tm;
+    var used: usize = 0;
+    if (ttft.on()) for (0..E) |e| {
+        used += @intFromBool(ch.mb.start[e + 1] > ch.mb.start[e]);
+    };
+    try x.launchRes(li, &ch.mb, n, b.x);
+    ttft.experts(used, E, 0);
+    try x.finish(n, b.y, false);
+    pp.mark(.xsum);
+}
+
+fn routedOnGpu(c: anytype, st: *State, mo: *const moe.Moe, x: *xpf.XPf, ch: *prefill.Chunk, b: *Bufs, li: usize, n: usize) !void {
+    const H = c.hidden_size;
+    const gpu = x.gpu;
+    const share = x.eg < c.num_experts;
+    if (share) try gpu.get(ch.xs[0 .. n * H], b.x);
+    try routeDown(c, st, gpu, ch, b, li, n);
     const tm = @import("gpu.zig").Gpu.now();
     defer st.prof.moe += @import("gpu.zig").Gpu.now() - tm;
     var used: usize = 0;
@@ -1319,7 +1341,7 @@ fn streamDriverBytesRes(c: anytype, n: usize, lent: usize, with_ring: bool, with
 /// The expert streamer for chunks of up to `cap` tokens (made on first use), or null: the
 /// routed experts stay on the CPU (hooks that need them there, no bitplane experts, too
 /// small a chunk, ZINC_XPF=0, or a refused budget).
-fn streamer(m: *const Model, st: *State, d: *Dev, cap: usize) ?*xpf.XPf {
+fn streamer(m: *const Model, st: *State, d: *Dev, cap: usize, ring: bool) ?*xpf.XPf {
     if (st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts or d.xpf_off) return null;
     const o = xpf.Opts.fromEnv() orelse return null;
     const n_res = resCount(m, d);
@@ -1340,7 +1362,7 @@ fn streamer(m: *const Model, st: *State, d: *Dev, cap: usize) ?*xpf.XPf {
     if (m.layers.len > layers.len) return null;
     for (m.layers, layers[0..m.layers.len]) |*l, *o2| o2.* = if (l.moe.bp) |bp| bp else null;
     const io: ?std.Io = if (st.pool) |p| p.io else null;
-    const want_ring = cap >= o.min_tokens;
+    const want_ring = ring and cap >= o.min_tokens;
     // before the streamer's own lock: the cache's range holds its, and a range is locked once
     if (d.xc) |cache| if (cache.hreg_again and !@import("warm.zig").pinUnsafe()) cache.registerExperts(layers[0..m.layers.len]);
     d.xpf = xpf.XPf.initRes(d.gpa, d.gpu, io, layers[0..m.layers.len], c.num_experts, c.hidden_size, c.moe_inter, c.top_k, cap, o, res_opt, want_ring) catch |e| blk: {
@@ -1377,18 +1399,7 @@ fn cacheSrc(d: *Dev, m: *const Model, x: *const xpf.XPf) ?xpf.CacheSrc {
     // opt-in until measured (review-b19): the cost credit moves the GPU/CPU split, so prefill bits change vs main
     const on = if (libc.getenv("ZINC_XPF_REUSE")) |v| std.mem.span(v)[0] == '1' else false;
     if (!on) return null;
-    const xcch = d.xc orelse return null;
-    const c = &m.cfg;
-    if (xcch.hidden != x.H or xcch.inter != x.I or xcch.experts != x.E) return null;
-    var xb: usize = 0;
-    for (x.per) |p| xb += p;
-    if (xcch.slot_bytes != xb) return null;
-    var co: usize = 0;
-    for (x.per, xcch.off) |p, o| {
-        if (o != co) return null;
-        co += p;
-    }
-    if (c.num_experts == 0 or xcch.layers != m.layers.len) return null;
+    const xcch = sameLayout(d, m, x) orelse return null;
     const Ad = struct {
         fn held(ctx: *anyopaque, li: usize, e: usize) ?Ptr {
             const a: *xcache.XCache = @ptrCast(@alignCast(ctx));
@@ -1404,6 +1415,42 @@ fn cacheSrc(d: *Dev, m: *const Model, x: *const xpf.XPf) ?xpf.CacheSrc {
         }
     };
     return .{ .ctx = xcch, .held = Ad.held, .held_share = Ad.share, .ready = Ad.ready };
+}
+
+/// The decode cache, if its slots hold experts as the streamer lays them out.
+fn sameLayout(d: *Dev, m: *const Model, x: *const xpf.XPf) ?*xcache.XCache {
+    const xcch = d.xc orelse return null;
+    const c = &m.cfg;
+    if (xcch.hidden != x.H or xcch.inter != x.I or xcch.experts != x.E) return null;
+    var xb: usize = 0;
+    for (x.per) |p| xb += p;
+    if (xcch.slot_bytes != xb) return null;
+    var co: usize = 0;
+    for (x.per, xcch.off) |p, o| {
+        if (o != co) return null;
+        co += p;
+    }
+    if (c.num_experts == 0 or xcch.layers != m.layers.len) return null;
+    return xcch;
+}
+
+/// Upload slots for a prompt pf_short takes, or null: the planned chunks (chunkPlan).
+fn shortSlots(m: *const Model, st: *const State, d: *Dev, n: usize) ?usize {
+    if (n > pf_short.limit() or n > 65535 / m.cfg.top_k or st.pf_ahead > 0 or d.xpf_off or d.dfr != null) return null;
+    if (st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts) return null;
+    const o = xpf.Opts.fromEnv() orelse return null;
+    if (n < o.min_tokens or !gpuRoutes(m.cfg.top_k)) return null;
+    plan_xb = modelExpertBytes(m);
+    const c = &m.cfg;
+    var n_attn: usize = 0;
+    for (c.layer_kinds) |k| n_attn += @intFromBool(k == .indexed_attention);
+    const total = st.pos + n;
+    var need = fitBytes(d, &d.pf, c, n) + streamDriverBytesRes(c, n, 0, false, false);
+    if (n_attn > 0) { // attention at its least: a layer's K/V at a time
+        if (PfSel.takeBytes(d.pfs, st, d.gpu, c, n_attn, total, n)) |v| need += v;
+        if (PfAttn.takeBytes(d.pfa, st, d.gpu, c, n_attn, total, n) != null) need += PfAttn.slotBytes(c, 1, n_attn, total, n);
+    }
+    return pf_short.slots(@import("placement.zig").avail(d.gpu), need, expertBytes(c));
 }
 
 test "chunk buffers that run out of memory partway are all freed" {
