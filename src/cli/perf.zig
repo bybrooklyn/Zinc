@@ -97,7 +97,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     const home = @import("../config.zig").homeDir();
     const data = try std.fmt.allocPrint(a, "{s}/{s}", .{ home, config.dataDirName(io, home) });
     const hpath = o.history orelse try std.fmt.allocPrint(a, "{s}/perf/{s}.jsonl", .{ data, if (o.dry) "dry" else "history" });
-    const model_dir = o.model orelse if (o.dry) "src/testdata/qwen4_tiny" else try std.fmt.allocPrint(a, "{s}/models/raw", .{data});
+    const model_dir = o.model orelse if (o.dry) "src/testdata/qwen4_tiny" else try load.defaultModelDir(io, a, home); // what serve would open
     const ref_path: ?[]const u8 = if (o.ref) |r| (if (std.mem.eql(u8, r, "none")) null else r) else if (o.dry) null else blk: {
         const p = try std.fmt.allocPrint(a, "{s}/ref.logits", .{data});
         std.Io.Dir.cwd().access(io, p, .{}) catch break :blk null;

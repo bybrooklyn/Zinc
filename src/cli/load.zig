@@ -42,6 +42,22 @@ pub fn defaultModelDir(io: std.Io, arena: std.mem.Allocator, home: []const u8) !
     return std.fmt.allocPrint(arena, "{s}/{s}/models/raw", .{ home, data });
 }
 
+test "the default model: the package when there is one, else the checkpoint" {
+    const io = std.testing.io;
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const data = config.dataDirName(io, home);
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/{s}/models/raw", .{ home, data }), try defaultModelDir(io, a, home));
+    const pkg = try std.fmt.allocPrint(a, "{s}/models/zir", .{data});
+    try tmp.dir.createDirPath(io, pkg);
+    try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/manifest.json", .{pkg}), .data = "{}" });
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/{s}", .{ home, pkg }), try defaultModelDir(io, a, home));
+}
+
 /// The weights in `dir`: a ZIR package (it has a manifest.json) or a safetensors directory.
 pub fn open(io: std.Io, gpa: std.mem.Allocator, dir: []const u8) !engine.Checkpoint {
     return if (mount.isPackage(io, dir)) mount.open(io, gpa, dir) else engine.Checkpoint.openDir(io, gpa, dir);
