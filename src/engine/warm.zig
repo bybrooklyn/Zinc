@@ -185,6 +185,21 @@ const Swap = struct {
     }
 };
 
+var pageout_warned: std.atomic.Value(bool) = .init(false);
+
+/// Once per run: MADV_PAGEOUT failed, so the file's pages may stay cached.
+fn pageoutFailed() void {
+    if (pageout_warned.swap(true, .monotonic)) return;
+    const ui = @import("../sys/ui.zig");
+    var buf: [200]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    const st = ui.Style.detect(2);
+    w.writeAll("  ") catch return;
+    st.mark(&w, .warn) catch return;
+    w.print(" MADV_PAGEOUT failed: file pages may stay cached and RAM use may be higher\n", .{}) catch return;
+    ui.writeErr(w.buffered());
+}
+
 pub fn moveChunk(at: usize, n: usize) bool {
     if (@import("builtin").os.tag != .linux) return false; // mremap is Linux-only; swapIn gates on it too
     const raw = vmem.mmap(null, n + huge, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0) catch return false;
@@ -197,7 +212,7 @@ pub fn moveChunk(at: usize, n: usize) bool {
     const src: [*]const u8 = @ptrFromInt(at);
     @memcpy(tmp[0..n], src[0..n]);
     // drop the file's cached pages first (no 2x RAM); a read in between faults them back
-    _ = linux.madvise(@ptrFromInt(at), n, 21); // MADV_PAGEOUT
+    if (linux.errno(linux.madvise(@ptrFromInt(at), n, 21)) != .SUCCESS) pageoutFailed(); // MADV_PAGEOUT
     const rc = linux.mremap(tmp, n, n, .{ .MAYMOVE = true, .FIXED = true }, @ptrFromInt(at));
     const moved = linux.errno(rc) == .SUCCESS;
     // what is left of the temporary mapping: the slack around it (all of it on failure)
