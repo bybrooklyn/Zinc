@@ -319,6 +319,7 @@ EOF
     echo "Tip: add $ZINC_BIN_DIR to your PATH:"
     echo "  export PATH=\"$ZINC_BIN_DIR:\$PATH\""
   fi
+  [ "$OS" != "darwin" ] || echo "Note: the macOS build is a preview."
   bold "Zinc install complete."
 }
 
