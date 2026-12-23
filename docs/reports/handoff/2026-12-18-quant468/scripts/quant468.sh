@@ -151,6 +151,8 @@ stage_kl() {
   grep -E "^ +(chat|code|math|tools|wiki|all) " "$klog" | cut -c1-110 | tee -a "$R/quant468-kl.log"
   # masked.py: per-text and ALL assistant-only mean KL and p99 (needs the ZINC_KLD_POS dump)
   python3 -I "$R/masked.py" "$klog" 2>&1 | tee -a "$R/quant468-kl.log"
+  local mrc=${PIPESTATUS[0]}
+  [ $rc -ne 0 ] || rc=$mrc
   summary kl "rc=$rc $(python3 -I "$R/masked.py" "$klog" 2>/dev/null | grep '^ALL')"
   return $rc
 }
