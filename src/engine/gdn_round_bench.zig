@@ -3,6 +3,7 @@
 //! restores) against new (gdn_round pass; keeping all is a copy of its end state), for
 //! rounds of 2, 5 and 9 rows kept whole or cut to one. A cut back's replay is left out of
 //! both (the same work). ms a round.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const testing = std.testing;
 const gdn = @import("gdn.zig");
@@ -20,7 +21,7 @@ fn fill(a: std.mem.Allocator, r: std.Random, n: usize, s: f32) ![]f32 {
 }
 
 test "ZINC_GDN_HOST_BENCH=1: host GDN rounds, snapshot copies against the pass" {
-    if (std.c.getenv("ZINC_GDN_HOST_BENCH") == null) return error.SkipZigTest;
+    if (!debug_env.gdnHostBench()) return error.SkipZigTest;
     const gpa = testing.allocator;
     var ckpt = model_zig.Checkpoint.init(gpa);
     defer ckpt.deinit();

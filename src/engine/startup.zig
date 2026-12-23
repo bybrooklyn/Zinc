@@ -1,5 +1,6 @@
 //! Startup phases: ZINC_STARTUP_PROF=1 prints "startup: open 0.01s, model 0.20s, ...";
 //! long phases draw a progress line on stderr when it is a terminal.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 
@@ -37,7 +38,7 @@ pub fn mark(name: []const u8) void {
 }
 
 pub fn on() bool {
-    return libc.getenv("ZINC_STARTUP_PROF") != null;
+    return debug_env.startupProf();
 }
 
 /// "startup: a 0.10s, b 2.00s, total 2.10s" (ZINC_STARTUP_PROF=1 only).

@@ -825,7 +825,7 @@ test "zir load: experts stay demand-faulted under a small --ram budget" {
     try testing.expectEqualSlices(f32, want, got);
 }
 
-test "zir load: ZINC_EXPERTS_RANDOM advises the experts' file views themselves (smaps rr)" {
+test "zir load: random_views advises the experts' file views themselves (smaps rr)" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var f = try fixture();
     defer f.deinit();
@@ -854,7 +854,7 @@ test "zir load: ZINC_EXPERTS_RANDOM advises the experts' file views themselves (
     }
 }
 
-test "zir load: ZINC_EXPERTS_RANDOM advises a single-part package's experts view (smaps rr)" {
+test "zir load: random_views advises a single-part package's experts view (smaps rr)" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var f = try fixture();
     defer f.deinit();

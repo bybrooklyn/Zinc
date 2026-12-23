@@ -2,8 +2,8 @@
 //! end of the segment that writes the floats and then a flag the host spins on; a put from
 //! it is a kernel that reads them, launched in the next segment. ZINC_HANDOFF=sync: the
 //! copies and stream waits instead (A/B).
+const debug_env = @import("debug_env");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
 const Gpu = @import("gpu.zig").Gpu;
@@ -21,7 +21,7 @@ pub const Handoff = struct {
     gets: u64 = 0, // gets by flag
 
     pub fn init() void {
-        sync = if (libc.getenv("ZINC_HANDOFF")) |v| std.mem.eql(u8, std.mem.span(v), "sync") else false;
+        sync = debug_env.handoff();
     }
 
     /// Gets into and puts from `r` (page-locked, mapped) take the kernels.

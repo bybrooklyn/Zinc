@@ -325,10 +325,6 @@ pub const Model = struct {
         return .{ .vec = vec, .tokens = ids.len };
     }
 
-    pub fn embedIds(self: *const Model, out_alloc: std.mem.Allocator, ids: []const u32, out_dim: usize) ![]f32 {
-        return self.embedIdsWithCancel(out_alloc, ids, out_dim, null);
-    }
-
     pub fn embedIdsWithCancel(self: *const Model, out_alloc: std.mem.Allocator, ids: []const u32, out_dim: usize, cancel: ?*const std.atomic.Value(bool)) ![]f32 {
         const c = self.cfg;
         const H = c.hidden_size;

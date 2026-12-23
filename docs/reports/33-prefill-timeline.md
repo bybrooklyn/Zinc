@@ -281,8 +281,8 @@ rounds 4-5 (cold tail, skip), the embedding warm and the buffers freed after a r
 | prompt (tokens) | before (main, 09:40) | after | after, what ran |
 |---|---|---|---|
 | p8192 (11,089) | 23.6 s, tiered, 11 x 1024 streamed | 6.97 s (1,591 tok/s), bf16 | 4 x 3072 streamed, ring in the lm_head (970 MB, 190 ms down, 73 up) |
-| same, ZINC_PF_LEND=0 | | 16.6 s, bf16 | 4 x 3072, CPU experts (planned) |
-| same, ZINC_XPF=0 | | 16.2 s, tiered | 3 x 4096, CPU experts |
+| same, lm_head not lent | | 16.6 s, bf16 | 4 x 3072, CPU experts (planned) |
+| same, experts on the CPU | | 16.2 s, tiered | 3 x 4096, CPU experts |
 | same, ZINC_PREFILL_CHUNK=2048 | | 9.09 s, tiered | 6 x 2048, lm_head 500 MB |
 | p32768 (41,622) | 115.6 s, tiered, 82 x 512, CPU experts (ring refused); night run 155.7 s | 35.6 s, tiered | 28 x 1536, CPU 1/8 (autoEg); attention on the GPU |
 | same, ZINC_XPF_CPU=0 | | 30.1 s (1,381 tok/s), tiered | as above, no CPU share |
@@ -312,5 +312,4 @@ frees more (1.0 GB) at no cost to quality, so the tier stays the plan's
     ZINC_PF_GSEL=0 ...     # attention's groups picked on the CPU
     ZINC_PF_TC=0 ...       # F32 attend (exact path)
     ZINC_PF_ROUTE=0 ...    # streamed experts routed on the CPU
-    ZINC_PF_LEND=0 ...     # the lm_head stays put (1: lent whenever streaming)
     ZINC_PF_PROF=1 ...     # GPU stream time by part, copy stream busy time

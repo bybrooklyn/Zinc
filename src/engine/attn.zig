@@ -1,3 +1,4 @@
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const Config = @import("config.zig").Config;
@@ -226,12 +227,12 @@ fn nSel(c: *const Config, pos: usize) usize {
     return @min((pos + 1) / c.idx_group, c.idx_budget / c.idx_group);
 }
 
-/// ZINC_IDX_SEQ=1 (or this): prefill attention runs core token by token.
+/// Set (tests): prefill attention runs core token by token.
 pub var idx_seq = false;
 
 /// Whether a chunk of n tokens selects all at once (chunkSelect), not token by token.
 pub fn batched(n: usize) bool {
-    return !(idx_seq or n < 4 or libc.getenv("ZINC_IDX_SEQ") != null);
+    return !(idx_seq or n < 4);
 }
 
 /// A prefill chunk's attention: n tokens from position p0, one row each in qg, kk, vv, iq
@@ -742,8 +743,7 @@ pub var no_group: ?bool = null;
 /// a task); ZINC_ATTN_HEADS=1 and int8 go head by head and never count. Tests read it.
 pub var grouped_rows: std.atomic.Value(u64) = .init(0);
 fn noGroup() bool {
-    if (no_group == null) no_group = libc.getenv("ZINC_ATTN_HEADS") != null;
-    return no_group.?;
+    return no_group orelse debug_env.attnHeads();
 }
 
 /// The codecs whose rows attendGroup decodes once for a chunk of heads. Not int8: its dot

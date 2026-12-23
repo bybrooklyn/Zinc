@@ -943,7 +943,7 @@ test "resident VRAM experts match streamed prefill experts bit for bit" {
     try testing.expect(!xr.matchesRes(.{ .ptrs = xc.res, .stride = xc.slot_bytes, .off = xc.off }));
 }
 
-test "Q4/Q6 gate_up and down stream by default as the CPU's, resident bit for bit; ZINC_XPF_Q46=0 refuses" {
+test "Q4/Q6 gate_up and down stream by default as the CPU's, resident bit for bit; q46 = false refuses" {
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();

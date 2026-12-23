@@ -301,7 +301,7 @@ pub fn begin(d: *Dev, m: *const Model, st: *State, n: usize, segs: usize, ch: *p
     if (!on or d.xrr_off or hal.metal or hal.hip or hal.api != .cuda or @import("handoff.zig").sync) return null;
     if (segs != 1 or n > max_rows or !d.gpu.graphs_on or prof.on or prof.segs) return null;
     if (devstep.cpu_route or devstep.serial_shared or d.dfr != null or moe.routeBiasEps() != 0) return null;
-    if (st.trace != null or @import("route_trace.zig").on() or st.route_hist != null or st.min_expert_w != 0 or st.calib != null or st.collect != null) return null;
+    if (st.trace != null or @import("route_trace.zig").on() or st.route_hist != null or st.calib != null or st.collect != null) return null;
     const c = &m.cfg;
     try d.gpu.segEnd(); // (whatever sendMap does, the round's segments keep their numbers)
     if (xc.s.o.policy != .lfu or xc.quota == 0 or xc.layers != m.layers.len or xc.experts != c.num_experts or c.num_experts > 1024 or c.top_k > mh) return null;

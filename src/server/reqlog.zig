@@ -1,6 +1,7 @@
 //! One line per generating request on stderr: time, route, client, prompt tokens (cached),
 //! generated tokens, tok/s prefill and decode, tools called, finish reason.
 //! http.zig brackets a request (begin/end); the timing sites call timings() and tool().
+const debug_env = @import("debug_env");
 const std = @import("std");
 const ui = @import("../sys/ui.zig");
 
@@ -175,7 +176,7 @@ test "routes get short names" {
 
 // ZINC_UI_DEMO=1: request lines for the real model's speeds (stderr, between markers).
 test "demo: request lines" {
-    if (std.c.getenv("ZINC_UI_DEMO") == null) return;
+    if (debug_env.uiDemo() == null) return;
     const rows = [_]struct { route: []const u8, client: []const u8, p: usize, c: usize, pre: f64, g: usize, dec: f64, tools: usize, fin: []const u8, t: [3]u8 }{
         .{ .route = "chat", .client = "curl", .p = 38, .c = 0, .pre = 590, .g = 142, .dec = 5330, .tools = 0, .fin = "stop", .t = .{ 14, 2, 7 } },
         .{ .route = "messages", .client = "claude-cli", .p = 600, .c = 17900, .pre = 9100, .g = 311, .dec = 11200, .tools = 2, .fin = "tool_calls", .t = .{ 14, 2, 41 } },

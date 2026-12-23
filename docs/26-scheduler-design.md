@@ -355,7 +355,7 @@ conversations. Ping-pong costs:
 
 For one user with one conversation, none of this helps. Agents running side by side do benefit.
 
-*Built 2026-12-07, opt-in (`ZINC_PINGPONG=1`, `batch_pp.zig`).* A round's streams split into
+*Built 2026-12-07, on by default (`batch_pp.zig`).* A round's streams split into
 two halves on one CUDA stream: half A's router logits and x come down by a flag of their own
 (`Handoff.post`) queued before half B's trunk, so the CPU runs A's experts while the GPU runs
 B's trunk, then B's while the GPU runs A's next layer. Same per-row math as a batched round;
@@ -691,7 +691,7 @@ every layer as Strata counts them, warm (skip 1024; cold skip 0 is ~1.4 points l
   97% hits 84.6 / 48.5 vs 84.5 / 49.3 us, 59% 51.7 / 31.7 vs 46.2 / 30.2, 18% 31.4 / 19.6 vs
   27.1 / 19.2 (the inexact kernels before them ~24 / 22 at 18%, an earlier run). BP3 gate_up
   is 12-16% slower below full hits; why is not established (2-row warps were slower still).
-- Miss split (xsplit.zig): the CPU took every miss while a fill needed the conversion; with
+- Miss split (removed 12-22): the CPU took every miss while a fill needed the conversion; with
   the 27 us copy it uploads 1 of 7 misses, ~12% of a layer's expert time (14% from page-locked
   experts). `zn bench dma` (load ~26, provisional): the CPU reads 50 GB/s alone and 45 beside
   24 GB/s of uploads, so uploads mostly add bandwidth (steal ~0.1); with that the split saves

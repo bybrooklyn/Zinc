@@ -1,6 +1,6 @@
 //! The GPU attention mirror over NVFP4 KV and FP8 index keys, and what it does without room.
+const debug_env = @import("debug_env");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const testing = std.testing;
 const Gpu = @import("gpu.zig").Gpu;
 const hal = @import("../gpu/hal.zig");
@@ -683,7 +683,7 @@ test "batched round rows (layerRows) are bit-identical to per-row layerAt, short
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.metal or hal.vulkan() or hal.hip) return error.SkipZigTest; // CUDA only (attn_dev.rowsBatched)
+    if (hal.metal or hal.vulkan() or hal.hip) return error.SkipZigTest; // CUDA only
     const f32ToBf16 = @import("../pack/safetensors.zig").f32ToBf16;
     const m: attn_dev.Dims = .{ .nh = 8, .nkv = 2, .hd = 256, .rot = 64, .ih = 4, .D = 128, .gsz = 4, .kb = 64, .eps = 1e-6 };
     const qd = m.nh * m.hd;
@@ -785,8 +785,7 @@ test "batched round rows (layerRows) are bit-identical to per-row layerAt, short
         const sel_p = [3][]f32{ try ar.alloc(f32, n * m.kb), try ar.alloc(f32, n * m.kb), try ar.alloc(f32, n * m.kb) };
         const sel_one = try ar.alloc(f32, m.kb);
 
-        // layerRows; the per-row loop the switch (ZINC_ATTN_ROWS=0) and every other backend
-        // take; and layerRows with no room for its buffers (a failed allocation): the
+        // layerRows; the per-row loop every round takes; and layerRows with no room for its buffers (a failed allocation): the
         // per-row loop inside it
         const Mode = enum { batched, per_row, no_room };
         for ([_]Mode{ .batched, .per_row, .no_room }, 0..) |mode, pass| {
@@ -855,7 +854,7 @@ test "batched round rows (layerRows) are bit-identical to per-row layerAt, short
 }
 
 test "ZINC_ATTN_BENCH=1: GPU attention a layer at 100K tokens, BF16 vs NVFP4 KV, f32 vs FP8 keys" {
-    if (libc.getenv("ZINC_ATTN_BENCH") == null) return error.SkipZigTest;
+    if (!debug_env.attnBench()) return error.SkipZigTest;
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();

@@ -1,5 +1,6 @@
 //! `zn bench gpu`: the int8 x int8 matvec on random matrices in the decode shapes, timed
 //! per call. Needs no model and little RAM, so kernel changes can be compared on their own.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const engine = @import("../engine/model.zig");
@@ -57,7 +58,7 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
         const us = @as(f64, @floatFromInt(engine.Gpu.now() - t0)) / 1e3 / reps;
         const bytes: f64 = @floatFromInt(rows * (cols + cols / 64 * 2));
         // prefill: the same weights times a chunk of 32 tokens (float activations)
-        const nt: usize = if (libc.getenv("ZINC_BENCH_TOKENS")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch 32 else 32;
+        const nt: usize = std.fmt.parseInt(usize, debug_env.benchTokens() orelse "", 10) catch 32;
         const us_b = batched(gpu, ms, copies, nt, rows, cols) catch |e| if (e == error.PtxFuncNotFound) std.math.nan(f64) else return e; // (Metal: no int8 GEMM yet)
         try out.print("  {d:>5} x {d:<5} {d:>7.1} us  {d:>5.0} GB/s   {d} tokens: {d:>8.1} us ({d:.2} us a token)\n", .{ rows, cols, us, bytes / us / 1e3, nt, us_b, us_b / @as(f64, @floatFromInt(nt)) });
         try out.flush();

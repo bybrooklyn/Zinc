@@ -88,13 +88,6 @@ pub const Pack = struct {
         return self.raw_buf[off .. off + @as(usize, @intCast(td.bytes))];
     }
 
-    pub fn findTensor(self: *const Pack, name: []const u8) ?usize {
-        for (self.tensors, 0..) |*td, i| {
-            if (std.mem.eql(u8, td.nameSlice(), name)) return i;
-        }
-        return null;
-    }
-
     pub fn deinit(self: *Pack) void {
         self.allocator.free(self.tensors);
         if (self.owned_mmap) |m| vmem.munmap(m);

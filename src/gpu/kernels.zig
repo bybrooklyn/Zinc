@@ -65,37 +65,6 @@ pub const GpuKernels = struct {
         var params = [_]?*anyopaque{ &pw, &px, &py, &pr, &pc };
         try hal.Backend.launch(self.gemv_f16_f32, .{ rows, 1, 1 }, .{ 32, 1, 1 }, 0, stream, &params);
     }
-
-    pub fn launchIndexerScan2(self: *const GpuKernels, d_keys: hal.DevPtr, d_scales: hal.DevPtr, d_q: hal.DevPtr, d_scores: hal.DevPtr, n_blocks: u32, stream: hal.Stream) !void {
-        var pk = d_keys;
-        var ps = d_scales;
-        var pq = d_q;
-        var po = d_scores;
-        var pn = n_blocks;
-        var params = [_]?*anyopaque{ &pk, &ps, &pq, &po, &pn };
-        const grid_x = (n_blocks + 127) / 128;
-        try hal.Backend.launch(self.indexer_scan2, .{ grid_x, 1, 1 }, .{ 128, 1, 1 }, 0, stream, &params);
-    }
-
-    pub fn launchRmsNorm(self: *const GpuKernels, d_x: hal.DevPtr, d_w: hal.DevPtr, d_y: hal.DevPtr, n: u32, stream: hal.Stream) !void {
-        var px = d_x;
-        var pw = d_w;
-        var py = d_y;
-        var pn = n;
-        var params = [_]?*anyopaque{ &px, &pw, &py, &pn };
-        try hal.Backend.launch(self.rmsnorm_f32, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, stream, &params);
-    }
-
-    pub fn launchGemvI8Dp4a(self: *const GpuKernels, d_w: hal.DevPtr, d_x: hal.DevPtr, d_scales: hal.DevPtr, d_y: hal.DevPtr, rows: u32, cols: u32, stream: hal.Stream) !void {
-        var pw = d_w;
-        var px = d_x;
-        var ps = d_scales;
-        var py = d_y;
-        var pr = rows;
-        var pc4: u32 = cols / 4;
-        var params = [_]?*anyopaque{ &pw, &px, &ps, &py, &pr, &pc4 };
-        try hal.Backend.launch(self.gemv_i8_dp4a, .{ rows, 1, 1 }, .{ 32, 1, 1 }, 0, stream, &params);
-    }
 };
 
 test "GPU per-gen PTX: live RTX 3070 Ti tests sm80_ampere + sm75_turing + sm61_pascal" {

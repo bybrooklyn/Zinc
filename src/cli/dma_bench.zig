@@ -1,7 +1,7 @@
 //! `zn bench dma`: do host->GPU copies from pinned RAM add to the CPU's read bandwidth or take
 //! from it? The CPU pool streams a 512 MB buffer (past any L3) alone, then while a thread
 //! uploads 16 MB blocks from pinned RAM; and the uploads alone. Decides whether decode misses
-//! split between the CPU and PCIe can pay (xsplit.zig). Rounds interleaved, best / median.
+//! split between the CPU and PCIe can pay. Rounds interleaved, best / median.
 const std = @import("std");
 const Pool = @import("../engine/pool.zig").Pool;
 const Gpu = @import("../engine/gpu.zig").Gpu;
@@ -111,7 +111,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     std.mem.sort(f64, &dma_both, {}, std.sort.desc(f64));
     const c0 = cpu_alone[rounds / 2];
     const c1 = cpu_both[rounds / 2];
-    try out.print("  together {d:.1} GB/s vs CPU alone {d:.1}: uploads take {d:.0}% of the CPU's reads (xsplit steal {d:.2}) and add {d:.1} GB/s\n", .{ c1 + dma_both[rounds / 2], c0, 100 * (1 - c1 / c0), 1 - c1 / c0, dma_both[rounds / 2] });
+    try out.print("  together {d:.1} GB/s vs CPU alone {d:.1}: uploads take {d:.0}% of the CPU's reads and add {d:.1} GB/s\n", .{ c1 + dma_both[rounds / 2], c0, 100 * (1 - c1 / c0), dma_both[rounds / 2] });
     return 0;
 }
 

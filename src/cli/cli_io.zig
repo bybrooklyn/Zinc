@@ -63,19 +63,6 @@ pub fn badIfAny(out: *std.Io.Writer, cmd: []const u8, args: []const []const u8, 
     return @as(?u8, try badFlag(out, cmd, args[0], usage));
 }
 
-/// For a command whose only args are `known` flags: name the first other arg.
-pub fn badIfUnknown(out: *std.Io.Writer, cmd: []const u8, args: []const []const u8, usage: []const u8, known: []const []const u8) !?u8 {
-    for (args) |a| {
-        var ok = false;
-        for (known) |k| if (std.mem.eql(u8, a, k)) {
-            ok = true;
-            break;
-        };
-        if (!ok) return @as(?u8, try badFlag(out, cmd, a, usage));
-    }
-    return null;
-}
-
 /// `zn bench <sub> <extra...>`: <sub> takes no arguments. Empty sub is bare `zn bench <extra...>`.
 pub fn badBenchNoArgs(sub: []const u8, args: []const []const u8, out: *std.Io.Writer) !?u8 {
     if (args.len == 0) return null;

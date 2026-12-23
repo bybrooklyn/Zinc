@@ -4,6 +4,7 @@
 //! xslots.zig picks what they hold. A slot holds an expert as the file stores it (8x128 tiles
 //! and f16 scales, BP2/BP3/Q4: bpx.cacheable), so a fill is a copy; the kernels (xexact.cuh)
 //! decode the tiles and give the CPU's bits.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
@@ -19,16 +20,13 @@ const mem = @import("../mem/mem.zig");
 const Ptr = hal.DevPtr;
 pub const max_hits = 8;
 
-/// ZINC_XE_GROUP: grouped multi-row launches (routeN/hitsGrouped) on CUDA; read once
-/// (unset or 0: off, the default is main's batched path). Tests may set it directly.
+/// Grouped multi-row launches (routeN/hitsGrouped) on CUDA; off (the batched path) unless
+/// tests set it.
 pub var xe_group: ?bool = null;
 pub fn groupedOn() bool {
-    if (xe_group == null) {
-        xe_group = if (std.c.getenv("ZINC_XE_GROUP")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else false;
-    }
     // CUDA only: Vulkan, HIP and Metal keep the per-row path (the grouped kernels are
     // in the CUDA-only list of the Vulkan manifest test, gpu.zig).
-    return xe_group.? and !hal.metal and hal.api == .cuda and !hal.hip;
+    return (xe_group orelse false) and !hal.metal and hal.api == .cuda and !hal.hip;
 }
 
 /// Device work buffers of hitsGrouped, caller-owned (round_x.Scratch, tests): gate_up
@@ -50,8 +48,7 @@ pub var keep_empty = false;
 pub var route_rows_on: ?bool = null;
 
 pub fn rowsBatched() bool {
-    if (route_rows_on == null) route_rows_on = if (std.c.getenv("ZINC_ROUTE_ROWS")) |v| v[0] != '0' else true;
-    return route_rows_on.?;
+    return route_rows_on orelse debug_env.routeRows();
 }
 
 /// ZINC_XCACHE_POLICY (lfu, lru2), ZINC_XCACHE_FILLS (a token), ZINC_XCACHE_HALF (tokens),
@@ -324,7 +321,7 @@ pub const XCache = struct {
     /// done keeps the staging path; ZINC_NO_XREG=1 keeps it too.
     pub fn registerExperts(x: *XCache, bps: []const ?bpx.Layer) void {
         x.hreg_again = false;
-        if (x.hreg != null or hal.metal or hal.vulkan() or hal.hip or libc.getenv("ZINC_NO_XREG") != null) return;
+        if (x.hreg != null or hal.metal or hal.vulkan() or hal.hip or debug_env.noXreg()) return;
         var lo: usize = std.math.maxInt(usize);
         var hi: usize = 0;
         var sum: usize = 0;
@@ -806,11 +803,6 @@ pub const XCache = struct {
         return x.runOn(x.res[li], x.slot_bytes, xq, xs, y);
     }
 
-    /// runRouted on a table and weights of route's form made elsewhere (k_route_t's rows).
-    pub fn runRoutedAt(x: *XCache, li: usize, table: Ptr, wts: Ptr, xq: Ptr, xs: Ptr, y: Ptr) !void {
-        return x.runRowStride(x.res[li], x.slot_bytes, table, wts, xq, xs, y);
-    }
-
     /// runRouted for row r of a routeRows launch.
     pub fn runRoutedRow(x: *XCache, li: usize, r: usize, k: usize, xq: Ptr, xs: Ptr, y: Ptr) !void {
         return x.runRowStride(x.res[li], x.slot_bytes, x.table + r * (1 + k) * 4, x.wts + r * k * 4, xq, xs, y);
@@ -922,7 +914,7 @@ pub const XCache = struct {
         try x.gpu.launch(x.k[4], .{ @intCast((n * x.hidden / 64 + 7) / 8), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
     }
 
-    /// Whether n rows (table capacity cap) take the grouped path: ZINC_XE_GROUP, the batched
+    /// Whether n rows (table capacity cap) take the grouped path: xe_group, the batched
     /// path's own guards (canBatchRows, ZINC_ROUTE_ROWS), and the k_xe_g_* kernels present
     /// (probed once; a missing one means the batched path).
     pub fn groupedFor(x: *XCache, n: usize, cap: usize, rotated: bool) bool {

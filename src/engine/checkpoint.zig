@@ -231,7 +231,7 @@ pub const Checkpoint = struct {
 };
 
 // A 4-page experts file of byte 3, written and mapped; checks the view advice only.
-test "mapFileExperts: ZINC_EXPERTS_RANDOM advises the experts view itself (smaps rr)" {
+test "mapFileExperts: random_views advises the experts view itself (smaps rr)" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

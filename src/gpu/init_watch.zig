@@ -1,6 +1,7 @@
 //! A GPU driver that never answers a new context (on Linux usually a stuck nvidia_uvm:
 //! running GPU programs keep working, new ones wait forever) gets one stderr line after
 //! `limitS()` seconds instead of silence. The wait goes on: a cold driver can be slow.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../sys/pc.zig").c;
@@ -119,10 +120,7 @@ fn say(ms: u64) void {
 
 /// ZINC_TEST_GPU_HANG=S (tests): the first guarded call waits S seconds, as a stuck driver.
 fn hangHook() void {
-    const ms = test_hang_ms orelse blk: {
-        const v = std.c.getenv("ZINC_TEST_GPU_HANG") orelse return;
-        break :blk (std.fmt.parseInt(u64, std.mem.span(v), 10) catch return) *| 1000;
-    };
+    const ms = test_hang_ms orelse (debug_env.testGpuHang() orelse return) *| 1000;
     if (hung.swap(true, .acq_rel)) return;
     const until = monoNs() +| ms *| std.time.ns_per_ms; // (a sleep can end early on Windows)
     while (true) {

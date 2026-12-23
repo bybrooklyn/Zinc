@@ -134,15 +134,13 @@ pub const Opts = struct {
     order: xcost.Order = .auto, // coldest to the CPU (hot), highest ids (id), by layer (auto); ZINC_XPF_ORDER
     skip: bool = false, // late pieces copy only routed experts; ZINC_XPF_SKIP=1
     early: ?u16 = null, // skip: pieces a layer copied before routing; ZINC_XPF_EARLY (null: by the gap)
-    q46: bool = true, // also Q4/Q6 gate_up and Q6 down (the sm_80 kernels); ZINC_XPF_Q46=0 turns it off
+    q46: bool = true, // also Q4/Q6 gate_up and Q6 down (the sm_80 kernels)
 
     /// Tests set this in place of the environment.
     pub var override: ?Opts = null;
 
-    /// null with ZINC_XPF=0.
     pub fn fromEnv() ?Opts {
         if (override) |o| return o;
-        if (env("ZINC_XPF")) |v| if (std.mem.eql(u8, v, "0")) return null;
         var o: Opts = .{};
         if (env("ZINC_XPF_MIN")) |v| o.min_tokens = std.fmt.parseInt(usize, v, 10) catch o.min_tokens;
         if (env("ZINC_XPF_PIECE")) |v| o.piece = @max(1, std.fmt.parseInt(usize, v, 10) catch o.piece);
@@ -154,7 +152,6 @@ pub const Opts = struct {
         if (env("ZINC_XPF_ORDER")) |v| o.order = std.meta.stringToEnum(xcost.Order, v) orelse .auto;
         if (env("ZINC_XPF_SKIP")) |v| o.skip = std.mem.eql(u8, v, "1");
         if (env("ZINC_XPF_EARLY")) |v| o.early = std.fmt.parseInt(u16, v, 10) catch null;
-        if (env("ZINC_XPF_Q46")) |v| o.q46 = !std.mem.eql(u8, v, "0");
         return o;
     }
     fn env(name: [*:0]const u8) ?[]const u8 {
@@ -399,7 +396,7 @@ pub const XPf = struct {
         }
         if ((n == 0 and x.n_res == 0) or (n > 0 and !o.pin and io == null)) {
             x.deinit();
-            return refuse(if (o.q46) "no layer's experts in the streamable formats" else "no layer's experts in the streamable formats (ZINC_XPF_Q46=0: only BP3/Q4)");
+            return refuse(if (o.q46) "no layer's experts in the streamable formats" else "no layer's experts in the streamable formats");
         }
         const use_tc = gpu.hasTc() and !@import("gpu.zig").tc_off;
         var use_tc120 = use_tc and gpu.mod120 != null and base_fmt;

@@ -66,10 +66,6 @@ pub fn effectiveOver(p: SampleParams, base: SampleParams) SampleParams {
 /// defaults for the rest; only a client that sent none gets the model defaults.
 /// `base` is the server's default_sample (generation_config.json over mode defaults
 /// is composed by the caller into `defaults`); sent-none keeps `base` values as-is.
-pub fn clientGivenAny(p: SampleParams) bool {
-    return p.given != 0;
-}
-
 pub fn effectiveClient(p: SampleParams, defaults: SampleParams) SampleParams {
     if (p.given != 0) {
         // neutral base for the fields the client did not send

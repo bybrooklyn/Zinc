@@ -1,6 +1,7 @@
 //! ZINC_QCH_SWEEP=1, variant C (docs/43): EoRA corrections on the hottest experts of the
 //! widened tiny model. W' = Wq + B A, B A the rank-r fit of W - Wq on the expert's BF16
 //! inputs over the train text (eora.zig), run as BF16 experts holding W'. Lines "QCH|".
+const debug_env = @import("debug_env");
 const std = @import("std");
 const testing = std.testing;
 const engine = @import("../engine/model.zig");
@@ -88,7 +89,7 @@ fn left(ev: []const f64, r: usize) f64 {
 }
 
 test "qch sweep C (ZINC_QCH_SWEEP=1)" {
-    if (std.c.getenv("ZINC_QCH_SWEEP") == null) return error.SkipZigTest;
+    if (!debug_env.qchSweep()) return error.SkipZigTest;
     const gpa = testing.allocator;
     for ([_]bool{ false, true }) |gptq| {
         var bed: t.Bed = undefined;

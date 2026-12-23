@@ -121,10 +121,6 @@ fn firstLines(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
     return out.items;
 }
 
-fn textOf(v: Value) []const u8 {
-    return if (v == .string) v.string else "";
-}
-
 /// Fold the stored steps of `msgs` (in order). Strings are copied into `a`.
 pub fn build(a: std.mem.Allocator, msgs: []const Value) !Ledger {
     var files: std.ArrayList(Entry) = .empty;

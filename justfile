@@ -13,6 +13,8 @@ imatrix := env("ZINC_IMATRIX", data_dir / "imatrix.cal")
 gate_refs := env("ZINC_GATE_REFS", data_dir / "gate")
 bin_dir := env("ZINC_BIN_DIR", home_directory() / ".local/bin")
 bin := "./zig-out/bin/zn"
+# CUDA, for `just ptx`: CUDA_PATH, else the usual folders
+cuda := env("CUDA_PATH", if path_exists("/opt/cuda") == "true" { "/opt/cuda" } else { "/usr/local/cuda" })
 
 default:
     @just --list
@@ -22,7 +24,7 @@ setup:
     #!/usr/bin/env bash
     have() { command -v "$1" >/dev/null; }
     if have zig; then echo "zig   $(zig version)"; else echo "zig   MISSING: install Zig 0.17 (or run ./install.sh)"; exit 1; fi
-    nvcc=${NVCC:-/opt/cuda/bin/nvcc}
+    nvcc=${NVCC:-{{cuda}}/bin/nvcc}
     if have "$nvcc" || have nvcc; then echo "nvcc  found (just ptx)"; else echo "nvcc  none (optional: the PTX is committed)"; fi
     if have "${CLANG:-clang++}"; then echo "clang found (just ptx: the sm_61 PTX)"; else echo "clang none (optional: the PTX is committed)"; fi
     bun=$(command -v bun || echo "$HOME/.bun/bin/bun")
@@ -73,7 +75,7 @@ fmt-check:
 
 # rebuild src/gpu/matvec.ptx (nvcc, sm_75), matvec_sm80.ptx (nvcc, Ampere+) and matvec_sm61.ptx (clang++, Pascal) from matvec.cu
 ptx:
-    NVCC="${NVCC:-/opt/cuda/bin/nvcc}" zig build ptx
+    CUDA_PATH="{{cuda}}" NVCC="${NVCC:-{{cuda}}/bin/nvcc}" zig build ptx
 
 # rebuild src/gpu/vk/spv/*.spv (the Vulkan kernels) from src/gpu/vk/*.comp with glslc
 spirv:

@@ -6,6 +6,7 @@
 //! take them (WILLNEED, 128 KiB a call; tier-moved and cached pages skipped). Reads only:
 //! no bit changes. ZINC_PF_WARM=0: off. (pread helpers measured slower on both a plain
 //! and a compressed file: zn bench coldread, 233 and 345 ms against 170 and 176.)
+const debug_env = @import("debug_env");
 const std = @import("std");
 const builtin = @import("builtin");
 const bpx = @import("bpx.zig");
@@ -24,8 +25,7 @@ pub var posted: std.atomic.Value(u64) = .init(0);
 
 pub fn onFromEnv() bool {
     if (override) |o| return o;
-    const v = std.c.getenv("ZINC_PF_WARM") orelse return true;
-    return !std.mem.eql(u8, std.mem.span(v), "0");
+    return debug_env.pfWarm();
 }
 
 /// One range's pages [lo, hi) to read (page-aligned, in a registered mapping).

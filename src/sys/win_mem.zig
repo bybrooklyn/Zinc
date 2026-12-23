@@ -61,14 +61,6 @@ pub fn alloc(len: usize, rw: bool) ?[]align(page) u8 {
     return @as([*]align(page) u8, @ptrCast(@alignCast(p)))[0..len];
 }
 
-/// Large-page memory (needs SeLockMemoryPrivilege; `len` a multiple of the large page).
-pub fn allocLarge(len: usize) ?[]align(page) u8 {
-    const lp = k.GetLargePageMinimum();
-    if (lp == 0 or len % lp != 0) return null;
-    const p = k.VirtualAlloc(null, len, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE) orelse return null;
-    return @as([*]align(page) u8, @ptrCast(@alignCast(p)))[0..len];
-}
-
 /// A view of a file; the mapping handle closes at once (the view keeps it alive).
 pub fn view(h: *anyopaque, len: usize, off: u64, write: bool, cow: bool) ?[]align(page) u8 {
     const prot: u32 = if (write) PAGE_READWRITE else if (cow) PAGE_WRITECOPY else PAGE_READONLY;

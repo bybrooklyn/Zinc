@@ -38,21 +38,6 @@ const Run = struct {
         r.notes.print(r.a, f, args) catch {};
     }
 
-    /// One engine's raced ask: the page, or null (noted as `ask` notes). The pacer slot is
-    /// reserved before any sleep, and handed back only when this engine never sent its
-    /// request (cancelled while sleeping, or still sleeping when the race ended); an
-    /// engine that sent keeps its per-host interval. The sleep itself happens here, on
-    /// this engine's own thread, while the others run.
-    fn raced(r: *Run, what: []const u8, url: []const u8, o: web.Options, ms: u64) ?web.Page {
-        const key = std.fmt.allocPrint(r.a, "{s} {s}", .{ what, host(url) }) catch return null;
-        const slot = r.p.slot(r.io, key, r.gapOf(ms)) orelse {
-            r.note("{s} resting", .{what});
-            return null;
-        };
-        _ = slot;
-        return r.fetchWithKey(what, key, url, o, null);
-    }
-
     fn fetchWithKey(r: *Run, what: []const u8, key: []const u8, url: []const u8, o: web.Options, sink: ?*Task) ?web.Page {
         const page = web.getFlag(r.a, r.io, url, o, if (sink) |t| &t.abandoned else null) catch |e| {
             if (e == error.Canceled) return null; // a losing racer: never a failure

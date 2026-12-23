@@ -3,6 +3,7 @@
 //! of a layer's experts is a cached one with that probability (ZINC_BENCH_ALLHIT=f: also a
 //! share f of layers with every expert cached). Fills are frozen after a warm-up, so the
 //! rate holds. Rounds alternate the two modes; medians and the paired difference.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const engine = @import("../engine/model.zig");
 const xroute = @import("../engine/xroute.zig");
@@ -66,7 +67,7 @@ pub fn run(gpa: std.mem.Allocator, model: *const engine.Model, st: *engine.State
     var prng = std.Random.DefaultPrng.init(0x417);
     var tr: Trace = .{ .rnd = prng.random(), .logits = try gpa.alloc(f32, L * E) };
     defer gpa.free(tr.logits);
-    const allhit: f32 = if (std.c.getenv("ZINC_BENCH_ALLHIT")) |v| std.fmt.parseFloat(f32, std.mem.span(v)) catch 0 else 0;
+    const allhit: f32 = debug_env.benchAllhit() orelse 0;
     // warm-up: misses only, until every slot is filled; then no more fills
     for (0..xc.quota * L / @max(1, xc.s.o.fills) + 16) |i| {
         tr.token(xc, c.top_k, 0, 0);
@@ -75,7 +76,7 @@ pub fn run(gpa: std.mem.Allocator, model: *const engine.Model, st: *engine.State
     }
     xc.s.o.fills = 0;
     try out.print("cache: {d} slots a layer, fills frozen; {d} layers; ms a token, CPU routing vs GPU routing (flags taken at once, or a layer behind) ({d} tokens a round)\n", .{ xc.quota, L, reps });
-    const n = if (std.c.getenv("ZINC_BENCH_ROUNDS")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch 15 else 15;
+    const n = debug_env.benchRounds();
     const names = [_][]const u8{ "CPU routing", "GPU, flags at once", "GPU, a layer behind" };
     const ts = try gpa.alloc(f64, 3 * reps);
     defer gpa.free(ts);

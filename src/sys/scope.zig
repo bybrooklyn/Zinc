@@ -3,6 +3,7 @@
 //! command in place: same pid, tty, stdin/stdout and signals. ZINC_SCOPED stops a loop;
 //! ZINC_NO_SCOPE=1 turns it off; ZINC_SCOPE_FORCE=1 re-runs even where the floor would not
 //! hold (to check the re-run).
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("pc.zig").c;
 const cgroup = @import("cgroup.zig");
@@ -48,7 +49,7 @@ pub fn maybe(io: std.Io, a: std.mem.Allocator, env: *std.process.Environ.Map, ar
     const g = cgroup.Cg.self("") orelse return;
     resid.here(&g, &f);
     f.scope_floor = resid.scopeFloor(&g, libc.getuid());
-    if (libc.getenv("ZINC_SCOPE_FORCE") != null) f.scope_floor = std.math.maxInt(u64);
+    if (debug_env.scopeForce()) f.scope_floor = std.math.maxInt(u64);
     f.scope_ok = f.scope_floor >= need and probe(io, a, need);
     if (resid.route(f) != .rescope) return;
     var eb: [std.fs.max_path_bytes]u8 = undefined;

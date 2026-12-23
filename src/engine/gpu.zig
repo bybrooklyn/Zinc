@@ -1,3 +1,4 @@
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
@@ -44,9 +45,6 @@ pub var tc80_calls: usize = 0;
 pub var bf80_calls: usize = 0; // bf16 weights on the tensor cores (mm_bf16_tc80)
 /// ZINC_BF16_TC=0: bf16 GEMMs on mm_bf16 (F32 activations, CUDA cores), not the tensor cores.
 pub var bf_tc_off = false;
-/// Direct q4g x q8 SM80 TC GEMM: opt-in ZINC_MM_Q4TC=1 (default off: the unpack+TC GEMM
-/// path stays the default so default numerics are unchanged). ZINC_MM_Q4TC=0 also disables.
-var q4tc_off = true;
 /// ZINC_MM_Q6TC=0: disable direct q6g x q8 TC GEMM (A/B).
 pub var q6tc_off = false;
 /// ZINC_MM_Q6TC=1: the direct q6 GEMM of sm_80..sm_90 too. Off there: 2.4x the time of k_q6_unpack
@@ -162,7 +160,7 @@ pub const Gpu = struct {
     q8g: [3]hal.Func, // int8 with a scale per 2^gl, float activations
     stream: hal.Stream, // the base stream
     cur: hal.Stream, // where launches, copies and waits go: stream, or a fork's side stream
-    fork_on: bool = false, // independent chains of a block on side streams (devstep sets it; ZINC_MLP_FORK=0: off)
+    fork_on: bool = false, // independent chains of a block on side streams (devstep sets it; off on Metal, Vulkan and HIP)
     side: [2]hal.Stream = .{ null, null }, // lazily made side streams (fork)
     ev: [2]hal.Event = .{ null, null },
     open: u2 = 0, // side streams opened since the base was last current
@@ -299,19 +297,18 @@ pub const Gpu = struct {
     pub fn init(gpa: std.mem.Allocator, ordinal: c_int) !*Gpu {
         prof.init();
         handoff.Handoff.init();
-        vram_log = libc.getenv("ZINC_VRAM_LOG") != null;
+        vram_log = debug_env.vramLog();
         vram_low = .initFill(std.math.maxInt(u64));
         vram_total = 0;
-        group_off = libc.getenv("ZINC_NO_GROUP") != null;
-        gemm_off = libc.getenv("ZINC_NO_GEMM") != null;
-        skinny_off = libc.getenv("ZINC_NO_SKINNY") != null;
+        group_off = debug_env.noGroup();
+        gemm_off = debug_env.noGemm();
+        skinny_off = debug_env.noSkinny();
         if (hal.metal and !hal.metalWanted()) {
             diag.set("the Metal backend is experimental: ZINC_GPU=metal (or ZINC_METAL=1) turns it on (docs/32)", .{});
             return error.NoGpu;
         }
-        tc_off = libc.getenv("ZINC_NO_TC") != null;
-        bf_tc_off = if (libc.getenv("ZINC_BF16_TC")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
-        q4tc_off = if (libc.getenv("ZINC_MM_Q4TC")) |v| !std.mem.eql(u8, std.mem.span(v), "1") else true;
+        tc_off = debug_env.noTc();
+        bf_tc_off = !debug_env.bf16Tc();
         q6tc_off = if (libc.getenv("ZINC_MM_Q6TC")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
         q6tc_80 = if (libc.getenv("ZINC_MM_Q6TC")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
         hcpf_off = if (libc.getenv("ZINC_HC_PF")) |v| !std.mem.eql(u8, std.mem.span(v), "1") else true;
@@ -353,7 +350,7 @@ pub const Gpu = struct {
         }
         self.q8 = .{ try self.func("mv_warp_q8"), try self.func("mv_block_q8"), try self.func("mm_q8") };
         self.q8g = .{ try self.func("mv_warp_q8g"), try self.func("mv_block_q8g"), try self.func("mm_q8g") };
-        self.spec.off = if (libc.getenv("ZINC_SPEC")) |v| std.mem.eql(u8, std.mem.span(v), "0") else hal.vulkan(); // (none on Vulkan yet)
+        self.spec.off = debug_env.specOff() orelse hal.vulkan(); // (none on Vulkan yet)
         // ZINC_MVS_RW: most weight rows a matvec group takes (default 1: the plain kernels)
         self.spec.max_rw = if (libc.getenv("ZINC_MVS_RW")) |v| std.fmt.parseInt(u16, std.mem.span(v), 10) catch 2 else 2;
         self.ktInit();
@@ -369,8 +366,7 @@ pub const Gpu = struct {
     }
 
     fn readPtxOverride(gpa: std.mem.Allocator, name: []const u8) ?[:0]u8 {
-        const dir_z = libc.getenv("ZINC_PTX_DIR") orelse return null;
-        const dir = std.mem.span(dir_z);
+        const dir = debug_env.ptxDir() orelse return null;
         if (dir.len == 0) return null;
         var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch return null;
@@ -396,7 +392,7 @@ pub const Gpu = struct {
             }
         }
         const cc = if (B.info()) |d| d.cc_major * 10 + d.cc_minor else 0;
-        const force = if (libc.getenv("ZINC_PTX")) |v| std.mem.eql(u8, std.mem.span(v), "61") else false;
+        const force = std.mem.eql(u8, debug_env.ptx() orelse "", "61");
         if (!force and cc >= 75) {
             if (readPtxOverride(gpa, "matvec.ptx")) |ov| {
                 if (B.loadPtx(ov)) |m| {
@@ -447,7 +443,7 @@ pub const Gpu = struct {
         if (!self.hasMma()) return null;
         const d = B.info() orelse return null;
         if (d.cc_major < 8) return null;
-        if (libc.getenv("ZINC_PTX")) |v| if (std.mem.eql(u8, std.mem.span(v), "75")) return null;
+        if (debug_env.ptx()) |v| if (std.mem.eql(u8, v, "75")) return null;
         if (readPtxOverride(self.gpa, "matvec_sm80.ptx")) |ov| {
             if (B.loadPtx(ov)) |m| {
                 if (modUsable(m, &.{ "mm_bf16_tc80", "mm_q8q8_tc80", "k_f16_rows" })) {
@@ -485,8 +481,7 @@ pub const Gpu = struct {
         if (self.mod80 == null) return null;
         const d = B.info() orelse return null;
         if (d.cc_major < 12) return null;
-        if (libc.getenv("ZINC_PTX")) |v| {
-            const s = std.mem.span(v);
+        if (debug_env.ptx()) |s| {
             if (std.mem.eql(u8, s, "80") or std.mem.eql(u8, s, "75") or std.mem.eql(u8, s, "61")) return null;
         }
         if (readPtxOverride(self.gpa, "matvec_sm120.ptx")) |ov| {
@@ -1265,9 +1260,9 @@ pub const Gpu = struct {
         if (!trunkQ6Asked()) return false;
         const why: ?[]const u8 = blk: {
             if (hal.metal or hal.hip) break :blk "only the CUDA and Vulkan backends have q6 kernels";
-            if (!hal.vulkan() and envIs("ZINC_SPEC", "0")) break :blk "it needs the specialized kernels (ZINC_SPEC=0)";
+            if (!hal.vulkan() and (debug_env.specOff() orelse false)) break :blk "it needs the specialized kernels (ZINC_SPEC=0)";
             if (envIs("ZINC_GPU_ACT8", "0")) break :blk "it needs int8 activations (ZINC_GPU_ACT8=0)";
-            if (std.c.getenv("ZINC_NO_DEVSTEP") != null) break :blk "it needs the device step (ZINC_NO_DEVSTEP)";
+            if (debug_env.noDevstep()) break :blk "it needs the device step (ZINC_NO_DEVSTEP)";
             break :blk null;
         };
         if (why) |w| std.debug.print("zn: ZINC_TRUNK_Q6=1 ignored: {s}\n", .{w});
@@ -1316,9 +1311,9 @@ pub const Gpu = struct {
         if (!trunkQ4Asked()) return false;
         const why: ?[]const u8 = blk: {
             if (hal.metal or hal.hip) break :blk "only the CUDA and Vulkan backends have q4 kernels";
-            if (!hal.vulkan() and envIs("ZINC_SPEC", "0")) break :blk "it needs the specialized kernels (ZINC_SPEC=0)";
+            if (!hal.vulkan() and (debug_env.specOff() orelse false)) break :blk "it needs the specialized kernels (ZINC_SPEC=0)";
             if (envIs("ZINC_GPU_ACT8", "0")) break :blk "it needs int8 activations (ZINC_GPU_ACT8=0)";
-            if (std.c.getenv("ZINC_NO_DEVSTEP") != null) break :blk "it needs the device step (ZINC_NO_DEVSTEP)";
+            if (debug_env.noDevstep()) break :blk "it needs the device step (ZINC_NO_DEVSTEP)";
             break :blk null;
         };
         if (why) |w| {
@@ -1333,9 +1328,9 @@ pub const Gpu = struct {
     pub fn trunkMixUsable() bool {
         const why: ?[]const u8 = blk: {
             if (hal.metal or hal.hip) break :blk "only the CUDA and Vulkan backends have q4/q6 kernels";
-            if (!hal.vulkan() and envIs("ZINC_SPEC", "0")) break :blk "it needs the specialized kernels (ZINC_SPEC=0)";
+            if (!hal.vulkan() and (debug_env.specOff() orelse false)) break :blk "it needs the specialized kernels (ZINC_SPEC=0)";
             if (envIs("ZINC_GPU_ACT8", "0")) break :blk "it needs int8 activations (ZINC_GPU_ACT8=0)";
-            if (std.c.getenv("ZINC_NO_DEVSTEP") != null) break :blk "it needs the device step (ZINC_NO_DEVSTEP)";
+            if (debug_env.noDevstep()) break :blk "it needs the device step (ZINC_NO_DEVSTEP)";
             break :blk null;
         };
         if (why) |w| std.debug.print("zn: ZINC_TRUNK_MIX ignored: {s}\n", .{w});
@@ -2054,7 +2049,7 @@ pub const Gpu = struct {
         }
         const tc_blocks = (rows_n + 63) / 64 * ((n + 31) / 32);
         // direct q4g x q8 Tensor Core GEMM: skips k_q4_unpack, q6w/q6y scratch, and halves weight bandwidth
-        if (w.q4 and (!q4tc_off or self.q6_direct_forced) and !self.k_q4_80_off and self.act8 and cols_n % 64 == 0 and n >= 64 and tc_blocks >= 16 and !tc_off and !gemm_off and self.mod80 != null) {
+        if (w.q4 and self.q6_direct_forced and !self.k_q4_80_off and self.act8 and cols_n % 64 == 0 and n >= 64 and tc_blocks >= 16 and !tc_off and !gemm_off and self.mod80 != null) {
             if (self.k_q4_80 == null) {
                 if (self.mod120 != null) {
                     const f0 = try self.func120("mm_q4q8_tc120");
@@ -2126,7 +2121,7 @@ pub const Gpu = struct {
             }
         }
         // Vulkan direct q4g/q6g x q8 cooperative-matrix GEMM: unpacks in fetch(), skips unpack scratch
-        if (hal.vulkan() and self.coop and self.act8 and cols_n % 64 == 0 and n >= 64 and tc_blocks >= 16 and !tc_off and !gemm_off and ((w.q4 and (!q4tc_off or self.q6_direct_forced)) or (w.q6 and !q6tc_off))) {
+        if (hal.vulkan() and self.coop and self.act8 and cols_n % 64 == 0 and n >= 64 and tc_blocks >= 16 and !tc_off and !gemm_off and ((w.q4 and self.q6_direct_forced) or (w.q6 and !q6tc_off))) {
             const fns = if (w.q4) blk: {
                 if (self.k_q4_tc == null) self.k_q4_tc = .{ try self.func("mm_q4q8_tc"), try self.func("mm_q4q8_tc64") };
                 break :blk self.k_q4_tc.?;
@@ -3098,7 +3093,7 @@ test "the sm_61 PTX has every kernel but the tensor-core ones, with the same par
 test "ZINC_PTX=61 loads the sm_61 kernels" {
     const g = Gpu.init(std.testing.allocator, 0) catch return error.SkipZigTest;
     defer g.deinit();
-    const forced = if (libc.getenv("ZINC_PTX")) |v| std.mem.eql(u8, std.mem.span(v), "61") else false;
+    const forced = std.mem.eql(u8, debug_env.ptx() orelse "", "61");
     if (!forced) return @import("../testkit.zig").skip("set ZINC_PTX=61 to run it", .{});
     try std.testing.expect(!g.hasMma());
     try std.testing.expectError(error.PtxFuncNotFound, B.getFunc(g.mod, "vg_mma_bf16"));
@@ -3209,7 +3204,11 @@ test "PTX override without the core kernels falls back to the builtin PTX" {
     @memcpy(dirz[0..dirpath.len], dirpath);
     dirz[dirpath.len] = 0;
     _ = envx.setenv("ZINC_PTX_DIR", &dirz, 1);
-    defer _ = envx.unsetenv("ZINC_PTX_DIR");
+    debug_env.resetForTest();
+    defer {
+        _ = envx.unsetenv("ZINC_PTX_DIR");
+        debug_env.resetForTest();
+    }
     var src: [:0]const u8 = ptx;
     var owned = false;
     var mma_ok = false;

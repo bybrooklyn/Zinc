@@ -336,7 +336,7 @@ fn run(init: std.process.Init) !u8 {
             return zinc.vram_bench.run(init.gpa, stdout);
         }
         if (try zinc.cli_io.badBenchNoArgs("", args[2..], stdout)) |c| return c;
-        if (@import("builtin").cpu.arch == .aarch64 or std.c.getenv("ZINC_ISA") != null) try zinc.kern_bench.run(arena, stdout) else { // the x86 kernels' benches
+        if (@import("builtin").cpu.arch == .aarch64 or zinc.debug_env.isa() != null) try zinc.kern_bench.run(arena, stdout) else { // the x86 kernels' benches
             try zinc.bp2.runBench(arena, stdout);
             try zinc.bp3.runBench(arena, stdout);
             try zinc.q4.runBench(arena, stdout);

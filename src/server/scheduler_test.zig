@@ -1,6 +1,6 @@
 //! The scheduler on the tiny model: concurrent requests give each one's sequential reply.
+const debug_env = @import("debug_env");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const testing = std.testing;
 const engine = @import("../engine/model.zig");
 const Session = engine.Session;
@@ -1143,7 +1143,7 @@ test "scheduler: adaptive rounds alone pick drafts by expert cost (spec_sel), as
 }
 
 test "scheduler: tokens a second for 1, 2, 4 streams (ZINC_BENCH_BATCH=1)" {
-    if (libc.getenv("ZINC_BENCH_BATCH") == null) return error.SkipZigTest;
+    if (!debug_env.benchBatch()) return error.SkipZigTest;
     const gpa = testing.allocator;
     const names = [_][]const u8{ "host", "gpu", "gpu+mirrors" };
     defer devstep.gpu_attn = false;

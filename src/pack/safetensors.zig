@@ -216,16 +216,6 @@ pub fn decodeToF32(dtype: Dtype, raw: []const u8, out: []f32) !void {
     }
 }
 
-/// Stream a single tensor from disk directly into `out` as f32 (peak RAM = 1 tensor).
-pub fn readTensorF32(io: std.Io, alloc: std.mem.Allocator, path: []const u8, idx: *const SafetensorsIndex, entry: *const TensorEntry, out: []f32) !void {
-    const f = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer f.close(io);
-    const raw = try alloc.alloc(u8, entry.byteLen());
-    defer alloc.free(raw);
-    if (try f.readPositionalAll(io, raw, idx.payload_offset + entry.data_start) != raw.len) return error.IoFailed;
-    try decodeToF32(entry.dtype, raw, out);
-}
-
 test "M4 safetensors: BF16 header parsing and exact streaming decode" {
     const alloc = std.testing.allocator;
     const vals = [_]f32{ -1.5, 0.0, 0.25, 3.5, 12.0, -0.125, 42.0, 1.0 };

@@ -53,7 +53,6 @@ const gpu = [_][]const u8{
     "engine.xroute_test.",
     "engine.xround_test.",
     "engine.split_test.",
-    "engine.tlsplit_test.",
     "engine.needle_test.",
     "engine.pf_sel_test.",
     "engine.route_test.",

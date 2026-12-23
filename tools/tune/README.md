@@ -3,7 +3,7 @@
 Run on CUDA device 0 from the repository root.
 
 ```sh
-/home/ava/.local/zig/zig-x86_64-linux-0.17.1/zig build -j4 tune
+zig build -j4 tune
 ```
 
 The tuner builds every knob combination for the BF16, Q8 × FP32, and Q8 × Q8 warp and block matvec kernels into one PTX module. It checks each variant against an FP64 CPU reference, times the survivors, and writes the winners to `~/.zinc/matvec-autotune.json`.
@@ -46,7 +46,7 @@ Shapes are rows × cols. The `cols` values are 512, 2048, and 4096.
 ## Offline verification
 
 ```sh
-zig=/home/ava/.local/zig/zig-x86_64-linux-0.17.1/zig
+zig=zig
 "$zig" build -j4 tune-check tune-test
 "$zig" build-obj tools/tune/kernels.zig -target nvptx64-cuda-none -mcpu=sm_89 \
     -OReleaseFast -fllvm -fno-emit-bin -femit-asm=/tmp/tune-zig.ptx

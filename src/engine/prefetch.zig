@@ -7,6 +7,7 @@
 //! (xtier.current) it turns itself on in advise mode (fadvise WILLNEED of the predicted
 //! ranges: the SSD tier, docs/38). ZINC_ROUTE_PREDICT=1 prints, at exit, how well the
 //! prediction and the last token's experts matched (route_stats.zig).
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const prio = @import("../gov/prio.zig");
@@ -404,7 +405,7 @@ fn copySet(pr: []u32, s: []const u32) void {
     @memset(pr[s.len..], std.math.maxInt(u32));
 }
 
-/// The default with no ZINC_PREFETCH set (ZINC_PREFETCH=0/ZINC_PREFETCH_OFF turn every
+/// The default with no ZINC_PREFETCH set (ZINC_PREFETCH=0 turns every
 /// mode off, in Slot.get). Kept modes: 1. a partial RAM tier: advise (docs/38: the SSD tail
 /// is on the critical path, no core gate); 2. fully resident experts on 8+ physical cores:
 /// load, the layer-ahead prefetcher (measured on a 9700X + 3070 Ti, release, gate prompts:
@@ -433,7 +434,7 @@ pub var phys_override: ?usize = null;
 /// Options from the environment, null when neither variable is set.
 pub fn envOpts() ?Opts {
     const on = flag("ZINC_PREFETCH");
-    const stats = flag("ZINC_ROUTE_PREDICT");
+    const stats = if (debug_env.routePredict()) |v| !std.mem.eql(u8, v, "0") else false;
     if (!on and !stats) return null;
     var o: Opts = .{ .stats = stats, .threads = if (on) num("ZINC_PF_THREADS") orelse 3 else 0 };
     o.min_pct = @intCast(num("ZINC_PF_MIN") orelse o.min_pct);
@@ -494,7 +495,7 @@ pub const Slot = struct {
             // GPU routing / the GPU loop are a different strategy for the same misses: an automatic
             // prefetcher would silently replace an explicit choice of theirs (only ZINC_PREFETCH=1 combines them)
             const xr = @import("xroute.zig");
-            break :blk envOpts() orelse defaultOpts(partial, resident, phys, flag("ZINC_PREFETCH_OFF") or xr.on or xr.loop) orelse return null;
+            break :blk envOpts() orelse defaultOpts(partial, resident, phys, xr.on or xr.loop) orelse return null;
         };
         const c = &model.cfg;
         const L = model.layers.len;

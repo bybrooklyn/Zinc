@@ -1,6 +1,7 @@
 //! A cgroup floor keeps a file's page cache resident under pressure (the mechanism only:
 //! the pressure is a cgroup limit, as unprivileged as it gets; system-wide pressure also
 //! needs floors on the slices above). Skips without a delegated systemd user scope.
+const debug_env = @import("debug_env");
 const std = @import("std");
 const vmem = @import("vmem.zig");
 const libc = @import("pc.zig").c;
@@ -14,7 +15,7 @@ const MiB = 1 << 20;
 const file_len = 256 * MiB;
 
 test "cgroup floor: a file's cached pages survive a hog that evicts them without it" {
-    if (@import("builtin").os.tag != .linux or libc.getenv("ZINC_TEST_NO_CGROUP") != null or libc.getenv("ZINC_OOM_TESTS") == null) return error.SkipZigTest; // a real OOM kill: final gate only
+    if (@import("builtin").os.tag != .linux or debug_env.testNoCgroup() or !debug_env.oomTests()) return error.SkipZigTest; // a real OOM kill: final gate only
     // the floor only guards against the box's own limit: global reclaim ignores it (no floors
     // above), so on a machine already short of memory the result means nothing
     if (globalPressure()) |why| return testkit.skip("{s} before the test", .{why});

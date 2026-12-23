@@ -123,10 +123,6 @@ pub fn endpointRefused() bool {
     return u.len > 0 and !urlAllowed(u);
 }
 
-pub fn homeOf() []const u8 {
-    return config.homeDir();
-}
-
 pub fn dataDir(io: std.Io, home: []const u8, buf: []u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}/{s}", .{ home, config.dataDirName(io, home) }) catch null;
 }
@@ -376,9 +372,6 @@ pub fn unmirroredPrint(out: *std.Io.Writer, comptime fmt: []const u8, args: anyt
     var un = Unmirrored.init(out, &ub);
     try un.w.print(fmt, args);
     try un.w.flush();
-}
-pub fn unmirroredWriter(out: *std.Io.Writer, buffer: []u8) Unmirrored {
-    return Unmirrored.init(out, buffer);
 }
 
 /// A fresh unmirrored writer over `out` (own buffer, stored in `self`).

@@ -154,12 +154,6 @@ pub const Slots = struct {
         return i;
     }
 
-    /// pickIndex for a draft (speculative prefill): never evicts, never goes over the
-    /// budget or the RAM free, never wakes a paused server (error.NoRoom: skip it).
-    pub fn pickSpec(self: *Slots, prompt: []const u32) !usize {
-        return self.pickWith(prompt, &.{}, true);
-    }
-
     /// pickIndex for a draft with images: never evicts, never over budget/RAM.
     pub fn pickSpecImages(self: *Slots, prompt: []const u32, images: []const Image) !usize {
         return self.pickWith(prompt, images, true);

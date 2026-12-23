@@ -219,9 +219,7 @@ pub fn trunk(b: *BatchDev, m: *const Model, p: Part, li: usize, swap: []?GdnDev,
             var cpu = false;
             for (p.ss) |s| {
                 if (s.ga != null and s.ga.?.has(li)) {
-                    if (s.len > 1 and s.ga.?.rowsBatched()) {
-                        try s.ga.?.layerRows(li, s.len, b.proj + s.o * pw * 4, bf.o + s.o * q_dim * 4);
-                    } else try s.ga.?.layerRange(li, 0, s.len, b.proj + s.o * pw * 4, bf.o + s.o * q_dim * 4);
+                    try s.ga.?.layerRange(li, 0, s.len, b.proj + s.o * pw * 4, bf.o + s.o * q_dim * 4);
                 } else cpu = true;
             }
             if (cpu) {
@@ -278,7 +276,7 @@ fn layerOf(b: *BatchDev, m: *const Model, items: []const Item, li: usize) Layer 
     var thin = false; // tracing, counting or thinning: the CPU routes
     for (items) |it| {
         plain = plain or it.st.bf16_experts;
-        thin = thin or route_trace.on() or it.st.trace != null or it.st.route_hist != null or it.st.min_expert_w != 0;
+        thin = thin or route_trace.on() or it.st.trace != null or it.st.route_hist != null;
     }
     const xc = if (plain) null else b.d.xc;
     const res = if (xc) |x| x.resident(li) else false;

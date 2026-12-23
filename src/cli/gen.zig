@@ -1,3 +1,4 @@
+const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const config = @import("../config.zig");
@@ -215,8 +216,8 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         mix.add(.dflash, dfo.drafter);
         session.speculative = .{ .drafter = mix.primary(), .alt = mix.second(), .mix = &mix, .max_draft = if (spec_n) |n| @min(n, engine.spec.Depth.max) else engine.spec.Depth.max, .adapt = true };
     }
-    // prompt lookup alone, or (ZINC_SPEC_TREE=1, greedy) as a second branch beside MTP's
-    if (lookup_depth > 0 and dflash_dir == null and drafter_path == null and (mtp_path == null or @import("../config.zig").envOn("ZINC_SPEC_TREE"))) {
+    // prompt lookup alone (with MTP loaded, MTP drafts alone)
+    if (lookup_depth > 0 and dflash_dir == null and drafter_path == null and mtp_path == null) {
         session.lookup = try engine.spec.Lookup.init(gpa, lookup_depth, .{});
         session.lookup.?.adapt = lookup_adapt;
     }
@@ -427,7 +428,7 @@ pub const Mtp = struct {
         const V = model.cfg.vocab_size;
         const side = if (pkg) try std.fmt.allocPrint(gpa, "{s}/mtp", .{path}) else try gpa.dupe(u8, path);
         defer gpa.free(side);
-        self.vocab = if (pkg and engine.draft_vocab.wanted() != 0) try mount.draftVocab(gpa, &self.ckpt.?, V) else null;
+        self.vocab = if (pkg) try mount.draftVocab(gpa, &self.ckpt.?, V) else null;
         if (self.vocab == null) self.vocab = try vocabFor(io, gpa, side, V, tok);
         if (self.vocab) |v| try self.head.?.setVocab(v);
         // 4-bit routed experts in RAM, and as bitplane rows for VRAM while drafting
@@ -572,18 +573,18 @@ fn lowRank(h: *engine.Mtp) !void {
     if (n[0] == 0) return;
     h.lr_k = @max(1, @min(n[1], engine.lowrank_head.max_k)); // (k = 0 indexes vals[n - 1])
     h.lr_shards = @max(1, @min(n[2], engine.lowrank_head.max_shards));
-    h.lr_check = std.c.getenv("ZINC_MTP_LOWRANK_CHECK") != null;
+    h.lr_check = debug_env.mtpLowrankCheck();
     const t0 = engine.Gpu.now();
     try h.useLowRank(n[0], 2);
     std.debug.print("zn: MTP low-rank head: rank {d}, {d} x {d} candidates, built in {d:.1}s\n", .{ n[0], h.lr_k, h.lr_shards, @as(f64, @floatFromInt(engine.Gpu.now() - t0)) / 1e9 });
 }
 
-/// The head's draft vocabulary (null: all of it, ZINC_DRAFT_VOCAB=0): its side file, else
+/// The head's draft vocabulary (null: all of it, when the vocabulary fits in default_n): its side file, else
 /// made from the built-in calibration text's counts and the added tokens, and saved there.
 pub fn vocabFor(io: std.Io, gpa: std.mem.Allocator, head: []const u8, V: usize, tok: ?*const bpe.Tokenizer) !?[]u32 {
     const dv = engine.draft_vocab;
-    const n = dv.wanted();
-    if (n == 0 or n >= V) return null;
+    const n = dv.default_n;
+    if (n >= V) return null;
     const side = try dv.sidePath(gpa, head);
     defer gpa.free(side);
     if (dv.load(io, gpa, side, V) catch null) |v| return v;
@@ -768,10 +769,12 @@ test "ZINC_TRACE_DUMP records a tiny trace gen can score (predict lab)" {
     };
     const dumpz: [*:0]const u8 = @ptrCast(dump.ptr);
     _ = trace_env.setenv("ZINC_TRACE_DUMP", dumpz, 1);
+    debug_env.resetForTest();
     // unset before the next test: left set, every later test in this process recorded traces into a
     // deleted dir and took the tracing path (it failed six device-trunk speculative tests in test-all)
     defer {
         _ = trace_env.unsetenv("ZINC_TRACE_DUMP");
+        debug_env.resetForTest();
         @import("../engine/predict_trace.zig").resetEnabledForTest();
     }
     @import("../engine/predict_trace.zig").resetEnabledForTest();

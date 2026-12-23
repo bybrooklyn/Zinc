@@ -1,5 +1,6 @@
 //! The HAL on Vulkan (vulkan_hal.c): the CUDA Backend's calls, kernels from SPIR-V
 //! (vk/*.comp, compiled by `zig build spirv`, the same names and parameters as matvec.cu).
+const debug_env = @import("debug_env");
 const std = @import("std");
 const hal = @import("hal.zig");
 const DevPtr = hal.DevPtr;
@@ -341,14 +342,14 @@ test "ZINC_VK_PROF records a dispatch and ZINC_VK_ISA dumps a pipeline" {
     // the runner passes ZINC_VK_PROF/ZINC_VK_ISA through (build.zig), so run this test
     // as: ZINC_VK_PROF=1 ZINC_VK_ISA=1 zig build test-gpu -Dtest-filter=...
     const want_prof = blk: {
-        const v = std.c.getenv("ZINC_VK_PROF");
-        break :blk v != null and !std.mem.eql(u8, std.mem.span(v.?), "0");
+        const v = debug_env.vkProf();
+        break :blk v != null and !std.mem.eql(u8, v.?, "0");
     };
     const want_isa = blk: {
-        const v = std.c.getenv("ZINC_VK_ISA");
-        break :blk v != null and !std.mem.eql(u8, std.mem.span(v.?), "0");
+        const v = debug_env.vkIsa();
+        break :blk v != null and !std.mem.eql(u8, v.?, "0");
     };
-    if (std.c.getenv("ZINC_VK_PROF") == null and std.c.getenv("ZINC_VK_ISA") == null) return error.SkipZigTest;
+    if (debug_env.vkProf() == null and debug_env.vkIsa() == null) return error.SkipZigTest;
     if (!@import("../testkit.zig").gpuAllowed() or !B.init(0)) return error.SkipZigTest;
     const m = try B.loadModule();
     defer B.unloadModule(m);
@@ -365,9 +366,9 @@ test "ZINC_VK_PROF records a dispatch and ZINC_VK_ISA dumps a pipeline" {
     const isa_before = B.isaDumps();
     try B.launch(f, .{ 1, 1, 1 }, .{ 256, 1, 1 }, 0, s, &params);
     try B.syncStream(s);
-    if (want_prof) try std.testing.expect(B.profCount() > p0) else if (std.c.getenv("ZINC_VK_PROF") != null)
+    if (want_prof) try std.testing.expect(B.profCount() > p0) else if (debug_env.vkProf() != null)
         try std.testing.expectEqual(p0, B.profCount()); // =0 means off, not on
-    if (!want_isa and std.c.getenv("ZINC_VK_ISA") != null)
+    if (!want_isa and debug_env.vkIsa() != null)
         try std.testing.expectEqual(isa_before, B.isaDumps()); // =0 means off, not on
     // ISA needs the driver extension: present, a dump line was written (not verified:
     // whether this machine's driver offers it).
@@ -376,8 +377,8 @@ test "ZINC_VK_PROF records a dispatch and ZINC_VK_ISA dumps a pipeline" {
 
 test "ZINC_VK_PROF=2 splits mm shapes by rows x cols, not cols x n" {
     const B = Backend;
-    const v = std.c.getenv("ZINC_VK_PROF") orelse return error.SkipZigTest;
-    if (!std.mem.eql(u8, std.mem.span(v), "2")) return error.SkipZigTest;
+    const v = debug_env.vkProf() orelse return error.SkipZigTest;
+    if (!std.mem.eql(u8, v, "2")) return error.SkipZigTest;
     if (!@import("../testkit.zig").gpuAllowed() or !B.init(0)) return error.SkipZigTest;
     const m = try B.loadModule();
     defer B.unloadModule(m);
@@ -424,7 +425,7 @@ test "ZINC_VK_PROF=2 splits mm shapes by rows x cols, not cols x n" {
 test "Vulkan chained device copies on the DMA queue keep order" {
     const B = Backend;
     if (!@import("../testkit.zig").gpuAllowed() or !B.init(0)) return error.SkipZigTest;
-    if (std.c.getenv("ZINC_VK_NO_XFERQ") != null) return error.SkipZigTest;
+    if (debug_env.vkNoXferq()) return error.SkipZigTest;
     const N = 64;
     const a = try nz(B.alloc(N));
     defer B.free(a);

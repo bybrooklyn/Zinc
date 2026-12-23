@@ -7,12 +7,6 @@ const std = @import("std");
 
 pub const default_n = 32768;
 
-/// ZINC_DRAFT_VOCAB=N: the size (0: the whole vocabulary); default_n otherwise.
-pub fn wanted() usize {
-    const v = std.c.getenv("ZINC_DRAFT_VOCAB") orelse return default_n;
-    return std.fmt.parseInt(usize, std.mem.span(v), 10) catch default_n;
-}
-
 /// Each id's count in `tokens`.
 pub fn count(a: std.mem.Allocator, vocab: usize, tokens: []const u32) ![]u32 {
     const c = try a.alloc(u32, vocab);
