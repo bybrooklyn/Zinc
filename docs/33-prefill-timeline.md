@@ -299,6 +299,33 @@ but costs decode KL ~0.017 against ~0.001 (over the +0.005 budget); lending the 
 frees more (1.0 GB) at no cost to quality, so the tier stays the plan's
 (ZINC_GPU_WEIGHTS=q8 for A/B).
 
+## Round 7: a short agent turn (2026-12-23)
+
+A turn that adds ~1K tokens took ~18.5 ms a layer where xpf_cost.zig has 11.4 (the copies).
+`ZINC_XPF_BENCH_SHORT=1 ZINC_XPF_BENCH_N=1024 zn bench experts --prefill-gpu` runs such a turn's
+layers with GPU kernels for the trunk, x down and the CPU's sum up. ms a layer, the median of
+five passes **on a busy PC (load 15-31): to be repeated on a quiet one**, a trunk of ~1.5, 2.9 and
+6.2 ms:
+
+| experts from | 256 tokens | 512 | 1,024 |
+|---|---|---|---|
+| the ring, staged (the experts file-mapped) | 19.5 | 20.3 | 20.5 |
+| the ring, pinned in place | 13.4 | 15.4 | 19.0 |
+| the same, ZINC_XPF_MAP=1 | 11.6 | 11.7 | 13.1 |
+| ZINC_PF_SHORT=1, staged, 30 experts a layer cached | 7.9 | 10.7 | 14.4 |
+| ZINC_PF_SHORT=1, pinned in place, 30 cached | 4.6 | 7.2 | 13.3 |
+
+- Staged, one thread's memcpy sets the pace (~15-17 GB/s), whatever the tokens.
+- Pinned, the layer is the copies plus the trunk: the main stream's own uploads (the tables, the
+  CPU's sum) wait behind the ring's queued pieces in the one copy engine, so nothing runs beside
+  the copies. ZINC_XPF_MAP=1 has a kernel read them from pinned memory instead.
+- ZINC_PF_SHORT=1 (pf_short.zig, up to 1,536 tokens; a number sets another limit) streams nothing
+  ahead: after the routing, cached experts run where they lie, the busiest others are uploaded,
+  the CPU runs the rest. The decode cache keeps its VRAM.
+
+Both are off by default. The driver locks the experts' RAM only when they are copied there
+(ZINC_EXPERTS_RAM=1 with ZINC_NO_MLOCK=1 ZINC_NO_FLOOR=1), not a read-only file mapping.
+
 ## Real-model checks (owner's runs)
 
     just perf --long 8192 && just perf --long 32768                   # tok/s, history

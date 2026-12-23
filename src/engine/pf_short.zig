@@ -18,7 +18,7 @@ const Ptr = hal.DevPtr;
 
 /// VRAM a short turn leaves free (xpf.lean): the rest of the controller's headroom is its own.
 pub const keep: u64 = 64 << 20;
-const most_up = 48; // experts uploaded a layer
+pub const most_up = 96; // experts uploaded a layer (xpf_cost.uploads picks how many)
 const least_up = 8;
 const piece = 6; // experts a copy: a staging buffer's
 const max_e = 1024;

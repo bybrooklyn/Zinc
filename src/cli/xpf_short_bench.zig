@@ -3,6 +3,7 @@
 //! the trunk is GPU kernels, x and the routing come down, the CPU's sum goes up from pageable
 //! memory, the ring has 9 slots and 1/8 of the experts are the CPU's. Then the same without
 //! the ring (engine/pf_short.zig), beside a cache of ZINC_XPF_BENCH_CACHE slots a layer.
+//! ZINC_XPF_BENCH_UP: its upload slots, at most (96).
 //! ZINC_XPF_BENCH_TRUNK: ms a layer at 512 tokens (3); ZINC_XPF_BENCH_SKEW: exp(-rank/D) (30).
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
@@ -166,6 +167,7 @@ pub fn run(r: *bench.Rig, rnd: std.Random, xh: []f32, out: *std.Io.Writer) !u8 {
     const t512 = num("ZINC_XPF_BENCH_TRUNK", 3);
     const skew: f32 = @floatCast(num("ZINC_XPF_BENCH_SKEW", 30));
     const q: usize = @intFromFloat(num("ZINC_XPF_BENCH_CACHE", 30));
+    const up: usize = @min(pf_short.most_up, @as(usize, @intFromFloat(num("ZINC_XPF_BENCH_UP", pf_short.most_up))));
     var t: Bench = .{ .r = r, .xh = xh, .ys = try gpa.alloc(f32, N * H), .rsel = try g.allocF32(2 * N * K), .trunk = try g.allocF32(N * H) };
     const w0 = Gpu.now(); // (the clocks come up over the first second)
     while (ms(w0) < 1500) t.trunk_us = try t.timed(200) * 1e3 / 200;
@@ -207,7 +209,7 @@ pub fn run(r: *bench.Rig, rnd: std.Random, xh: []f32, out: *std.Io.Writer) !u8 {
                     continue;
                 } else null;
                 defer if (xc) |c| c.deinit();
-                var s = try pf_short.Short.init(x, xc, n, 48) orelse return error.GpuOom;
+                var s = try pf_short.Short.init(x, xc, n, up) orelse return error.GpuOom;
                 defer s.deinit(L);
                 try t.line(out, try std.fmt.bufPrint(&nm, "split, {s}, {s}", .{ src, held }), x, &s, &b, n, t_ms);
             }
