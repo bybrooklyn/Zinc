@@ -76,6 +76,7 @@ pub const Checks = struct {
 
 /// Put `id` up for a decision before it is announced, so a decision posted the instant
 /// the announcement arrives finds it. Then `waitOn` (or `drop`, if the announcement failed).
+/// The three strings are kept, not copied: the caller frees them only after that.
 pub fn register(id: []const u8, conversation: []const u8, name: []const u8) !*Pending {
     const p = try gpa.create(Pending);
     errdefer gpa.destroy(p);
