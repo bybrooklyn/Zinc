@@ -172,6 +172,9 @@ pub const Backend = struct {
     pub fn syncEvent(e: Event) !void {
         if (!zinc_mtl_event_sync(e)) return error.GpuEventFailed;
     }
+    pub fn eventDone(_: Event) bool {
+        return false;
+    }
     pub fn waitEvent(s: Stream, e: Event) !void {
         if (!zinc_mtl_stream_wait_event(s, e)) return error.GpuEventFailed;
     }
