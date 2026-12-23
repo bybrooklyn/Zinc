@@ -472,7 +472,7 @@ test "fold: a prefill batch does not advance the decay clock" {
 }
 
 test "decode rounds advance the xtier decay clock; a prefill chunk does not" {
-    // review of bd4afb6a item 1: expertTokens/bpSplit are reached from decode too
+    // expertTokens/bpSplit are reached from decode too
     // (round_x.batchSlots spec rounds, defer_rows.batchChosen, batch.zig moe.batch),
     // so classifying them as prefill stopped the tier forgetting. Only chunks the
     // prefill caller marks (b.prefill) stay off the clock.

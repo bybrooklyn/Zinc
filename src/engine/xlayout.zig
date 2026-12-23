@@ -194,7 +194,7 @@ pub const Layout = struct {
         return m;
     }
     /// Version 4's per-expert kind table, between the header and layer 0, padded to 4 KiB
-    /// (item 8: a whole page, so layer 0 stays 4 KiB-aligned however many experts).
+    /// (a whole page, so layer 0 stays 4 KiB-aligned however many experts).
     pub fn kindTableBytes(l: Layout) usize {
         if (!l.plan.perExpert()) return 0;
         const n = l.layers * l.experts * 2;

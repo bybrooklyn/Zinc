@@ -177,7 +177,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     defer gen.releaseHeld();
     var e = env;
     e.gen = .{ .ctx = &gen, .step = Gen.step };
-    // streamed prefill is harness-only (item 7): /v1 opt-in turns stay faithful
+    // streamed prefill is harness-only: /v1 opt-in turns stay faithful
     const harness_turn = turn_mode.features(.{ .mode = req.mode }).zinc_prompt or req.mode == .harness;
     if (harness_turn) e.prefill = .{ .ctx = &gen, .begin = Gen.pfBegin, .try_begin = Gen.pfTryBegin, .feed = Gen.pfFeed, .finish = Gen.pfFinish, .release_for_tool = Gen.pfReleaseForTool, .rollback = Gen.pfRollback };
     // zn chat against a server says when its prompt carries AGENTS.md/CLAUDE.md
@@ -261,7 +261,7 @@ const Gen = struct {
     fit: ?usize = null, // the fit count of a refused step (Session.last_fit)
     // streaming prefill (loop.Prefiller, harness turns only): serial mode
     // holds its session across the tool run; scheduler mode holds a grow
-    // ticket whose slot is released while the tool runs (item 6).
+    // ticket whose slot is released while the tool runs.
     held_ss: ?*engine.Session = null,
     held_slot: ?usize = null, // slots index when held_ss came from pickFreeIndex
     stream_full: std.ArrayList(u32) = .empty,
@@ -425,7 +425,7 @@ const Gen = struct {
         ss.images = g.images;
         errdefer {
             if (ss.stream.active) ss.rollbackStream();
-            if (picked) g.doneHeld(); // release on EVERY failure path (item 2)
+            if (picked) g.doneHeld(); // release on EVERY failure path
         }
         g.stream_full.clearRetainingCapacity();
         g.stream_at = 0;

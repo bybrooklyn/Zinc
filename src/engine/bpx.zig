@@ -38,7 +38,7 @@ pub const Layer = struct {
     gu: []const XMat,
     dn: []const XMat,
     rot: ?rot.Rot = null, // inputs go in rotated (x before gate_up, h before down)
-    /// bpx.cacheable's verdict, computed once at attach (item 5: no per-token rescan).
+    /// bpx.cacheable's verdict, computed once at attach (no per-token rescan).
     /// Null only for hand-built test/bench layers, where cacheable() computes it on
     /// the spot; attach (layerAt) always sets it.
     cacheable_: ?bool = null,

@@ -81,7 +81,7 @@ pub const Ticket = struct {
     rollback: bool = false, // finish(): restore the stash, keep no fed tokens
     stash: ?*@import("../engine/snapshot.zig").Snapshot = null,
     stash_img_n: usize = 0, // img_hashes length at begin (rollback restores it)
-    // item 6: while the tool runs the grow ticket parks: its slot is released
+    // while the tool runs the grow ticket parks: its slot is released
     // and it leaves `active`, so other turns use the slot. The streamer feeds
     // into `grow`; reacquireGrow re-admits it (possibly another slot, since
     // the parked fed prefix is preserved in `owned`/`prompt` and `fed`).

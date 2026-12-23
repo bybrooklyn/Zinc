@@ -44,7 +44,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             if (!std.math.isFinite(base_kl.?) or base_kl.? < 0) return bad(out); // a negative KL inverts the plan
         } else if (std.mem.eql(u8, a, "--gate-up")) {
             o.gate_up = kinds(arena, v) catch return bad(out);
-            o.cacheable_only = false; // explicit formats (item 2: tcq3 only here)
+            o.cacheable_only = false; // explicit formats (tcq3 only here)
             if (o.per_expert) o.cacheable_only = true;
         } else if (std.mem.eql(u8, a, "--down")) {
             o.down = kinds(arena, v) catch return bad(out);
@@ -85,10 +85,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         return fail(out);
     }
     if (o.per_expert) try out.writeAll("zn alloc: --per-expert is parked behind this flag (CPU-only: such layers are never VRAM-cacheable)\n");
-    // the gain is quoted at the SAME budget (item 8): the best uniform pair
+    // the gain is quoted at the SAME budget: the best uniform pair
     // whose file fits this budget, not a fixed bp3/q4 baseline of another size.
     const bytes: usize = @intFromFloat(budget.? * (1 << 30));
-    // widest slot the plan may force (item 1): the widest cacheable formats in
+    // widest slot the plan may force: the widest cacheable formats in
     // the options (bp3/q4 slots at 4 bits); never wider than that.
     const slot_bits: [2]u8 = blk: {
         var b: [2]u8 = .{ 3, 4 };

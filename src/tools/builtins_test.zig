@@ -250,7 +250,7 @@ test "run_code: real code in the sandbox, files back as workspace links" {
         try testing.expect(e2.ok);
         try testing.expectEqual(@as(usize, 0), pool.stats().spawns);
         // an API turn (harness_warm false) with a conversation id also skips the
-        // warm pool: /v1 turns stay faithful, harness turns use it (item 3)
+        // warm pool: /v1 turns stay faithful, harness turns use it
         var c3: tool.Ctx = .{ .arena = a, .env = &env2, .conversation = "b1", .first_source = 1, .harness_warm = false };
         const v3 = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"language\":\"bash\",\"code\":\"echo api\"}", .{});
         const e3 = try t.call(t, &c3, v3.object);
