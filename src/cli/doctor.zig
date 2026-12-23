@@ -12,6 +12,7 @@ const setup = @import("setup.zig");
 const pull = @import("pull.zig");
 const load = @import("load.zig");
 const mount = @import("../zir/mount.zig");
+const zir = @import("../zir/zir.zig");
 const engine = @import("../engine/model.zig");
 const ecfg = @import("../engine/config.zig");
 const bpx = @import("../engine/bpx.zig");
@@ -27,7 +28,7 @@ fn gib(b: u64) f64 {
     return @as(f64, @floatFromInt(b)) / GiB;
 }
 
-const Report = struct {
+pub const Report = struct {
     out: *std.Io.Writer,
     color: bool,
     blocks: usize = 0,
@@ -63,8 +64,9 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
     const home = @import("../config.zig").homeDir();
     const data = try std.fmt.allocPrint(a, "{s}/{s}", .{ home, config.dataDirName(io, home) });
     const p = try setup.Paths.init(a, data);
-    var model_dir = p.model;
-    var experts = p.experts;
+    // the package `zn pull` installs, else the raw checkpoint: what chat and serve open
+    var model_dir = try load.defaultModelDir(io, a, home);
+    var experts: ?[]const u8 = null; // null: the package's own, else experts.q4x
     var deep = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -120,7 +122,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
     } else try r.line(.ok, "run_code", "bubblewrap sandbox works (no network, workspace only)", .{});
 
     try out.print("\n{d} blocking, {d} warnings\n", .{ r.blocks, r.warns });
-    if (r.blocks > 0) try out.writeAll(if (mac) "Fix the FAIL lines first; on a Mac the model comes from a Linux box (docs/32 §6).\n" else "Fix the FAIL lines first; `zn setup` does the downloads and the experts file.\n");
+    if (r.blocks > 0) try out.writeAll("Fix the FAIL lines first; `zn setup` does the downloads.\n");
     try out.flush();
     return if (r.blocks > 0) @backingInt(config.ExitCode.refused_resource) else 0;
 }
@@ -308,12 +310,13 @@ fn storage(io: std.Io, a: std.mem.Allocator, r: *Report, data: []const u8, raw: 
     const none = size(io, try std.fmt.allocPrint(a, "{s}/config.json", .{raw})) == null;
     const official = @import("zir_pull.zig").official_repo;
     const pkg_here = mount.isPackage(io, raw);
-    // what `zn pull` would fetch here: default (q8g32 PLE, ~42 GiB). Lite is opt-in
+    // what `zn pull` would fetch here: default (q8g32 PLE, 42 GB). Lite is opt-in
     // only (owner D3, pending a real-model KL measurement): never picked automatically,
     // so a small box gets default or nothing, never lite by itself.
-    const pkg_need: u64 = 42 * GiB;
+    const offer = @import("zir_pull.zig").published_variants[0].bytes;
+    const pkg_need: u64 = offer + (1 << 30); // as zir/pull.zig: the package and 1 GiB to spare
     const need: u64 = if (pkg_here or !none) 0 else if (official.len > 0) pkg_need else if (mac) 30 * GiB else 125 * GiB;
-    try r.line(if (st.free < need) .block else .ok, "disk", "{s}: {s}, {d:.0} GiB free{s}", .{ data, fs, gib(st.free), if (st.free < need) (if (pkg_here) "" else if (official.len > 0) " (a ZIR package needs ~42 GiB; lite (~29 GiB) only with --variant lite)" else if (mac) " (a ZIR package needs ~25-30 GiB)" else " (the checkpoint and experts need ~120 GiB; or `zn pull` for a ZIR package, lite only with --variant lite)") else "" });
+    try r.line(if (st.free < need) .block else .ok, "disk", "{s}: {s}, {d:.0} GiB free{s}", .{ data, fs, gib(st.free), if (st.free < need) (if (pkg_here) "" else if (official.len > 0) " (the package needs 42 GB; --variant lite 31 GB)" else if (mac) " (a ZIR package needs ~25-30 GiB)" else " (the checkpoint and experts need ~120 GiB; or `zn pull` for a ZIR package, lite only with --variant lite)") else "" });
     const mi = readAll(io, a, "/proc/self/mountinfo", 1 << 20) orelse return;
     const m = chk.mountFor(mi, at) orelse return;
     if (fsinfo.nvmeLink(io, a, m.source)) |l| {
@@ -342,23 +345,51 @@ fn storage(io: std.Io, a: std.mem.Allocator, r: *Report, data: []const u8, raw: 
     try r.fix("files already there stay compressed: copy each to a new name inside the dir and move it back", .{});
 }
 
-fn files(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, r: *Report, dir: []const u8, experts: []const u8, p: setup.Paths, deep: bool) !void {
-    const pkg = mount.isPackage(io, dir);
+/// A package holds its experts and MTP head: nothing else has to be there. Reads the
+/// manifest and the shards' sizes and times, no weights.
+fn package(io: std.Io, gpa: std.mem.Allocator, r: *Report, dir: []const u8) !void {
+    var pkg = zir.verify.open(io, gpa, dir) catch |e| {
+        try r.line(.block, "model", "{s}: {s}: {s}", .{ dir, @errorName(e), engine.diag.last });
+        return r.fix("zn pull", .{});
+    };
+    defer pkg.deinit();
+    const m = pkg.manifest();
+    const set = zir.stamp.check(io, gpa, dir, pkg.raw, m) catch |e| {
+        try r.line(.block, "model", "{s}", .{if (e == error.MissingShard or e == error.NotVerified or e == error.StaleStamp) engine.diag.last else @errorName(e)});
+        if (e == error.MissingShard) try r.fix("zn pull   (fetches only what is missing)", .{});
+        return;
+    };
+    const use = try zir.stamp.used(gpa, m, set);
+    defer gpa.free(use);
+    var bytes: u64 = 0;
+    for (m.shards, use) |s, u| if (u) {
+        bytes += s.bytes;
+    };
+    try r.line(.ok, "model", "{s}: package, {d:.1} GiB, checked when it was installed", .{ dir, gib(bytes) });
+    for (m.components, 0..) |c, ci| {
+        const what = if (std.mem.eql(u8, c.name, "experts")) "experts" else if (std.mem.eql(u8, c.name, "mtp")) "MTP head" else if (std.mem.eql(u8, c.name, "vision")) "vision" else continue;
+        if (zir.stamp.has(set, ci)) try r.line(.ok, what, "in the package", .{}) else try r.line(.info, what, "left out of this package (zn pull adds it)", .{});
+    }
+}
+
+pub fn files(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, r: *Report, dir: []const u8, experts_flag: ?[]const u8, p: setup.Paths, deep: bool) !void {
+    const experts = experts_flag orelse p.experts;
     var layout: ?bpx.Layout = null;
-    if (pkg) {
-        try r.line(.info, "model", "{s}: ZIR package (check it with `zn zir verify`)", .{dir});
+    if (mount.isPackage(io, dir)) {
+        try package(io, gpa, r, dir);
+        if (experts_flag == null) return;
     } else {
         const cfg_raw = readAll(io, a, try std.fmt.allocPrint(a, "{s}/config.json", .{dir}), 1 << 20);
         const idx = readAll(io, a, try std.fmt.allocPrint(a, "{s}/model.safetensors.index.json", .{dir}), 64 << 20);
         const single = size(io, try std.fmt.allocPrint(a, "{s}/model.safetensors", .{dir})) != null;
         if ((cfg_raw == null or (idx == null and !single)) and mac) {
-            try r.line(.block, "model", "none in {s}: a Mac runs a ZIR package (~25-30 GiB), not the 104 GiB checkpoint", .{dir});
-            try r.fix("build it on a Linux box (docs/32 §6), copy it here, then zn doctor --model DIR", .{});
+            try r.line(.block, "model", "none in {s}", .{dir});
+            try r.fix("zn pull   (the ready-made package, 42 GB)", .{});
             return;
         } else if (cfg_raw == null or (idx == null and !single)) {
-            try r.line(.block, "checkpoint", "not downloaded in {s} (~104 GiB)", .{dir});
-            try r.fix("zn pull   (ready-made ZIR package, ~29-42 GiB; no checkpoint or quant run)", .{});
-            try r.fix("zn setup   (or: zn pull --run for the raw checkpoint)", .{});
+            try r.line(.block, "model", "none in {s}", .{std.fs.path.dirname(dir) orelse dir});
+            try r.fix("zn pull   (the ready-made package, 42 GB)", .{});
+            return r.fix("zn pull --run   (only to make your own: the raw checkpoint, 112 GB)", .{});
         } else {
             const one: []const []const u8 = &.{"model.safetensors"};
             const shards: []const []const u8 = if (idx) |x| pull.parseShardIndex(a, x) catch &.{} else one;
@@ -371,7 +402,7 @@ fn files(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, r: *Report, d
             }
             if (bad > 0 or shards.len == 0) {
                 try r.line(.block, "checkpoint", "{d} of {d} shards missing or incomplete in {s}", .{ bad, shards.len, dir });
-                try r.fix("zn pull   (ready-made ZIR package, ~29-42 GiB)", .{});
+                try r.fix("zn pull   (the ready-made package, 42 GB)", .{});
                 try r.fix("zn pull --run   (resumes; complete shards are kept)", .{});
             } else try r.line(.ok, "checkpoint", "{d} shards, {d:.1} GiB, all complete ({s})", .{ shards.len, gib(bytes), dir });
             if (ecfg.Config.parse(a, cfg_raw.?)) |c| {
@@ -444,7 +475,7 @@ fn portCheck(io: std.Io, a: std.mem.Allocator, r: *Report) !void {
         }
     } else {
         try r.line(.info, "port", "{d} is free (no server listening)", .{port});
-        try r.fix("start one with `zn serve --model <checkpoint dir>` (or `zn chat`)", .{});
+        try r.fix("start one with `zn serve` (or `zn chat`)", .{});
     }
 }
 

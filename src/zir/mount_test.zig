@@ -466,6 +466,49 @@ test "zir load: q8g32 PLE with hot rows: marked rows read back exact BF16" {
     try testing.expectEqual(n, hot_seen);
 }
 
+test "zn doctor: an installed package needs no checkpoint, experts file or MTP download" {
+    var f = try fixture();
+    defer f.deinit();
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const a = f.arena.allocator();
+    const doctor = @import("../cli/doctor.zig");
+    const p = try @import("../cli/setup.zig").Paths.init(a, f.path("data")); // nothing in it
+    var o = opts(&f, "pkg", true);
+    _ = try zb.build(io, gpa, &o, null);
+    var text: std.Io.Writer.Allocating = .init(a);
+    var r: doctor.Report = .{ .out = &text.writer, .color = false };
+    try doctor.files(io, gpa, a, &r, o.out_dir, null, p, false);
+    try testing.expectEqual(@as(usize, 1), r.blocks); // not verified yet: chat would refuse it
+    try testing.expect(std.mem.indexOf(u8, text.written(), "zn zir verify") != null);
+
+    _ = try zv.verify(io, gpa, o.out_dir, null);
+    text.clearRetainingCapacity();
+    r = .{ .out = &text.writer, .color = false };
+    try doctor.files(io, gpa, a, &r, o.out_dir, null, p, false);
+    try testing.expect(r.blocks == 0 and r.warns == 0);
+    try testing.expect(std.mem.indexOf(u8, text.written(), "experts      in the package") != null);
+    try testing.expect(std.mem.indexOf(u8, text.written(), "experts.q4x") == null);
+
+    // a shard gone: named, and zn pull is the way back
+    var pkg = try zv.open(io, gpa, o.out_dir);
+    defer pkg.deinit();
+    const ex = try compShards(&f, pkg.manifest(), "experts");
+    try std.Io.Dir.cwd().deleteFile(io, ex[0]);
+    text.clearRetainingCapacity();
+    r = .{ .out = &text.writer, .color = false };
+    try doctor.files(io, gpa, a, &r, o.out_dir, null, p, false);
+    try testing.expectEqual(@as(usize, 1), r.blocks);
+    try testing.expect(std.mem.indexOf(u8, text.written(), "zn pull") != null);
+
+    // nothing at all: one line and the way to get it
+    text.clearRetainingCapacity();
+    r = .{ .out = &text.writer, .color = false };
+    try doctor.files(io, gpa, a, &r, p.model, null, p, false);
+    try testing.expectEqual(@as(usize, 1), r.blocks);
+    try testing.expect(std.mem.indexOf(u8, text.written(), "zn pull   (") != null);
+}
+
 /// Every row of p through d: the mapping's bytes.
 fn rowsDirect(a: std.mem.Allocator, p: *const ple.Ple, d: anytype) !void {
     const got = try a.alloc(u8, d.row_bytes);
