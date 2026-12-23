@@ -296,7 +296,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         try out.writeAll("zn compile: a step failed; run the same command again to resume\n");
         return fail(out);
     }
-    const r = try report.finish(io, arena, o, p, cur, kl, st.elapsed());
+    const r = try report.finish(io, arena, o, p, cur, kl, kl_code, st.elapsed());
     st.event("report", list.len, list.len, r.verdict, 0, r.note);
     try out.print("report: {s}.json\n", .{p.final});
     try out.flush();

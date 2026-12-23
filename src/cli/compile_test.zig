@@ -222,7 +222,7 @@ test "compile report: no KL, better, worse and --no-switch" {
     try cwd.writeFile(io, .{ .sub_path = p.plan, .data = "{\"gate_up\":[\"bp3\"],\"down\":[\"q4\"],\"bytes\":3}" });
     var rb: [16]u8 = undefined;
     // no KL text, no current file: switched without a crash
-    var v = report.finish(io, a, o, p, null, false, 1) catch |e| {
+    var v = report.finish(io, a, o, p, null, false, false, 1) catch |e| {
         // Windows: the switch's symlink needs Developer Mode or admin
         if (@import("builtin").os.tag == .windows and e == error.PermissionDenied) return error.SkipZigTest;
         return e;
@@ -236,7 +236,7 @@ test "compile report: no KL, better, worse and --no-switch" {
     try cwd.writeFile(io, .{ .sub_path = o.experts, .data = "old" });
     try cwd.writeFile(io, .{ .sub_path = p.kl_cur, .data = "{\"kl\":0.06}" });
     try cwd.writeFile(io, .{ .sub_path = p.kl_new, .data = "{\"kl\":0.07}" });
-    v = try report.finish(io, a, o, p, o.experts, true, 1);
+    v = try report.finish(io, a, o, p, o.experts, true, true, 1);
     try testing.expectEqualStrings("kept", v.verdict);
     try testing.expectEqualStrings("old", try cwd.readFile(io, o.experts, &rb));
     try testing.expect(std.mem.indexOf(u8, v.note, "prose-only") != null); // code KL missing: fallback said
@@ -244,12 +244,18 @@ test "compile report: no KL, better, worse and --no-switch" {
     try cwd.writeFile(io, .{ .sub_path = p.kl_new, .data = "{\"kl\":0.05}" });
     try cwd.writeFile(io, .{ .sub_path = p.kl_cur_code, .data = "{\"kl\":0.05}" });
     try cwd.writeFile(io, .{ .sub_path = p.kl_new_code, .data = "{\"kl\":0.062}" });
-    v = try report.finish(io, a, o, p, o.experts, true, 1);
+    v = try report.finish(io, a, o, p, o.experts, true, true, 1);
     try testing.expectEqualStrings("kept", v.verdict);
     try testing.expectEqualStrings("old", try cwd.readFile(io, o.experts, &rb));
+    // a run without the code steps ignores the code files an earlier run left
+    o.switch_ = false;
+    v = try report.finish(io, a, o, p, o.experts, true, false, 1);
+    try testing.expectEqualStrings("better", v.verdict);
+    try testing.expect(std.mem.indexOf(u8, v.note, "prose-only") != null);
+    o.switch_ = true;
     // code within +0.005 and the pooled mean improving: switched, report has both sets
     try cwd.writeFile(io, .{ .sub_path = p.kl_new_code, .data = "{\"kl\":0.052}" });
-    v = try report.finish(io, a, o, p, o.experts, true, 1);
+    v = try report.finish(io, a, o, p, o.experts, true, true, 1);
     try testing.expectEqualStrings("switched", v.verdict);
     try testing.expectEqualStrings("new", try cwd.readFile(io, o.experts, &rb));
     const rep2 = try cwd.readFileAlloc(io, try std.fmt.allocPrint(a, "{s}.json", .{p.final}), a, .limited(1 << 16));
@@ -258,18 +264,18 @@ test "compile report: no KL, better, worse and --no-switch" {
     try cwd.writeFile(io, .{ .sub_path = o.experts, .data = "old" });
     // no KL for the current file (its run failed): kept
     try cwd.deleteFile(io, p.kl_cur);
-    v = try report.finish(io, a, o, p, o.experts, true, 1);
+    v = try report.finish(io, a, o, p, o.experts, true, true, 1);
     try testing.expectEqualStrings("kept", v.verdict);
     try cwd.writeFile(io, .{ .sub_path = p.kl_cur, .data = "{\"kl\":0.06}" });
     try cwd.writeFile(io, .{ .sub_path = p.kl_new, .data = "{\"kl\":0.05}" });
     try cwd.deleteFile(io, p.kl_new_code);
     try cwd.deleteFile(io, p.kl_cur_code);
     o.switch_ = false;
-    v = try report.finish(io, a, o, p, o.experts, true, 1);
+    v = try report.finish(io, a, o, p, o.experts, true, true, 1);
     try testing.expectEqualStrings("better", v.verdict);
     try testing.expectEqualStrings("old", try cwd.readFile(io, o.experts, &rb));
     o.switch_ = true;
-    v = try report.finish(io, a, o, p, o.experts, true, 1);
+    v = try report.finish(io, a, o, p, o.experts, true, true, 1);
     try testing.expectEqualStrings("switched", v.verdict);
     try testing.expectEqualStrings("new", try cwd.readFile(io, o.experts, &rb));
 }
