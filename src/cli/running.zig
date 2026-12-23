@@ -106,8 +106,12 @@ pub fn ensureKey(io: std.Io, a: std.mem.Allocator, data: []const u8) !?[]const u
     var rnd: [24]u8 = undefined;
     io.random(&rnd);
     const p = try std.fmt.allocPrint(a, "{s}/serve.env", .{data});
-    const old = readFile(io, a, data, "serve.env");
-    if (old.len >= 1 << 16) return error.EnvFileTooBig; // readFile cut it: writing back would drop the rest
+    // only a missing file is empty: writing back over one we could not read would drop its lines
+    const old = std.Io.Dir.cwd().readFileAlloc(io, p, a, .limited(1 << 16)) catch |e| switch (e) {
+        error.FileNotFound => "",
+        error.StreamTooLong => return error.EnvFileTooBig,
+        else => return e,
+    };
     const sep = if (old.len > 0 and old[old.len - 1] != '\n') "\n" else "";
     const text = try std.fmt.allocPrint(a, "{s}{s}ZINC_API_KEY={x}\n", .{ old, sep, rnd });
     std.Io.Dir.cwd().createDirPath(io, data) catch {};
@@ -238,6 +242,21 @@ test "setup stores a key once, kept with the file's other lines" {
     try std.testing.expect((try ensureKey(io, a, data)) == null);
     try std.testing.expectEqualStrings(k, storedKey(io, a, data).?);
     try std.testing.expect(std.mem.startsWith(u8, try tmp.dir.readFileAlloc(io, "serve.env", a, .unlimited), "OTHER=1\nZINC_API_KEY="));
+}
+
+test "setup leaves a serve.env it cannot read whole" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const data = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const big = try a.alloc(u8, (1 << 16) + 1);
+    @memset(big, '#');
+    try tmp.dir.writeFile(io, .{ .sub_path = "serve.env", .data = big });
+    try std.testing.expectError(error.EnvFileTooBig, ensureKey(io, a, data));
+    try std.testing.expectEqualStrings(big, try tmp.dir.readFileAlloc(io, "serve.env", a, .unlimited));
 }
 
 test "only `zn serve` counts as the server (a reused pid is left alone)" {
