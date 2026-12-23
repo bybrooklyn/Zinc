@@ -18,6 +18,15 @@ pub fn isPackage(io: std.Io, dir: []const u8) bool {
     return true;
 }
 
+/// Whether the package in `dir` passed its check: an install stopped before the end leaves the
+/// manifest without the stamp, and loading refuses that.
+pub fn isChecked(io: std.Io, dir: []const u8) bool {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&pb, "{s}/" ++ stamp.file_name, .{dir}) catch return false;
+    std.Io.Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
+}
+
 /// Whether a package's checkpoint has optional component `comp` ("vision" or "mtp"): it may
 /// be left out at build (`--no-vision`, no `--mtp`) or at install.
 pub fn present(ck: *const Checkpoint, comp: []const u8) bool {

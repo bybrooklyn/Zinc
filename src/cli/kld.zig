@@ -8,7 +8,7 @@ const gpu_opt = @import("gpu_opt.zig");
 const bpe = @import("../tok/bpe.zig");
 
 const usage =
-    \\usage: zn kld --model DIR --text FILE --save REF [--experts FILE] [--tokens N] [--batch N] [--threads N] [--gpu auto|off|N]
+    \\usage: zn kld --model DIR --text FILE --save REF [--experts FILE] [--tokens N|all] [--batch N] [--threads N] [--gpu auto|off|N]
     \\       zn kld --model DIR --experts FILE --ref REF [--json OUT] [--batch N] [--threads N] [--gpu auto|off|N] [--prefill N]
     \\       zn kld --model PACKAGE --ref REF [--batch N] [--threads N] [--gpu auto|off|N]
     \\       zn kld --model DIR --experts FILE.q4zb --ref REF --xsens OUT [--xsens-layers A-B] [--batch N] [--threads N]
@@ -584,6 +584,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     var pairs_seed: u64 = @import("kld_paired.zig").default_seed;
     var dom: @import("kld_domains.zig").Opts = .{};
     var tokens_given = false;
+    var whole = false; // --tokens all
     var xlayers: [2]usize = .{ 0, std.math.maxInt(usize) };
     var tokens: usize = 256;
     var batch: usize = 32;
@@ -594,7 +595,8 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
         const a = args[i];
         const v = args[i + 1];
         if (std.mem.eql(u8, a, "--model")) o.model = v else if (std.mem.eql(u8, a, "--text")) o.text = v else if (std.mem.eql(u8, a, "--save")) o.save = v else if (std.mem.eql(u8, a, "--experts")) o.experts = v else if (std.mem.eql(u8, a, "--ref")) o.ref = v else if (std.mem.eql(u8, a, "--tokens")) {
-            tokens = std.fmt.parseInt(usize, v, 10) catch return bad(out);
+            whole = std.mem.eql(u8, v, "all");
+            tokens = if (whole) std.math.maxInt(usize) else std.fmt.parseInt(usize, v, 10) catch return bad(out);
             tokens_given = true;
         } else if (std.mem.eql(u8, a, "--batch")) {
             batch = std.fmt.parseInt(usize, v, 10) catch return bad(out);
@@ -844,6 +846,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
         var tok = try bpe.Tokenizer.loadHuggingFaceJson(arena, tok_json);
         const text = try std.Io.Dir.cwd().readFileAlloc(io, o.text.?, arena, .limited(64 << 20));
         const all = try tok.encode(arena, text);
+        if (whole) tokens = @max(all.len, 2 +| skip);
         if (all.len < tokens) {
             try out.print("zn kld: the text is only {d} tokens\n", .{all.len});
             return fail(out);
