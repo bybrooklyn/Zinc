@@ -459,5 +459,6 @@ test {
     _ = @import("ple_cache_test.zig");
     _ = @import("ple_extract_test.zig");
     _ = @import("ple_direct_test.zig");
+    _ = @import("ple_warm.zig");
     _ = @import("../sys/dio.zig");
 }
