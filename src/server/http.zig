@@ -257,10 +257,8 @@ pub fn sessionFor(cfg: ServerConfig, prompt: []const u32, images: []const Image)
     const lm = try pickSession(cfg, prompt, images);
     lm.limit = cfg.gen_limit;
     lm.cancel = request_cancel.currentFlag();
-    if (active_session_depth < active_sessions.len) {
-        active_sessions[active_session_depth] = lm;
-        active_session_depth += 1;
-    }
+    if (active_session_depth < active_sessions.len) active_sessions[active_session_depth] = lm;
+    active_session_depth += 1; // counted past the array too: doneWith pops what this pushed
     return lm;
 }
 
@@ -295,7 +293,7 @@ threadlocal var active_session_depth: usize = 0;
 pub fn doneWith(cfg: ServerConfig) void {
     if (active_session_depth > 0) {
         active_session_depth -= 1;
-        active_sessions[active_session_depth].cancel = null;
+        if (active_session_depth < active_sessions.len) active_sessions[active_session_depth].cancel = null;
     }
     doneUntracked(cfg);
 }
