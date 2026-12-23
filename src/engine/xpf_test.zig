@@ -28,6 +28,12 @@ fn rig(a: std.mem.Allocator, rnd: std.Random) !Rig {
     return rigOf(a, rnd, .bp3, .q4);
 }
 
+/// Any nibbles are a trellis code; scales as weights of about 0.05.
+fn randomTcq4(rnd: std.Random, data: []u8, scales: []u16) void {
+    rnd.bytes(data);
+    for (scales) |*v| v.* = @bitCast(@as(f16, @floatCast(0.0008 + 0.0008 * rnd.float(f32))));
+}
+
 /// rig with every layer's gate_up and down in formats gu, dn.
 fn rigOf(a: std.mem.Allocator, rnd: std.Random, gu: bpx.Kind, dn: bpx.Kind) !Rig {
     const l: bpx.Layout = .{ .layers = L, .experts = E, .hidden = H, .inter = I, .plan = .uniform(gu, dn) };
@@ -43,8 +49,8 @@ fn rigOf(a: std.mem.Allocator, rnd: std.Random, gu: bpx.Kind, dn: bpx.Kind) !Rig
             for (wd) |*v| v.* = rnd.floatNorm(f32) * 0.05;
             const gs: [*]u16 = @ptrCast(@alignCast(bytes.ptr + l.guScalesAt(li, e)));
             const ds: [*]u16 = @ptrCast(@alignCast(bytes.ptr + l.dnScalesAt(li, e)));
-            _ = bpx.quantExpertKind(null, Mat{ .enc = .f32, .rows = 2 * I, .cols = H, .data = std.mem.sliceAsBytes(wg) }, 0, 2 * I, gu, null, if (rt) |x| x.gu else null, bytes[l.guPlanesAt(li, e)..][0..l.guPlanes(li)], gs[0..l.guScales()]);
-            _ = bpx.quantExpertKind(null, Mat{ .enc = .f32, .rows = H, .cols = I, .data = std.mem.sliceAsBytes(wd) }, 0, H, dn, null, if (rt) |x| x.dn else null, bytes[l.dnDataAt(li, e)..][0..l.dnData(li)], ds[0..l.dnScales()]);
+            if (gu == .tcq4) randomTcq4(rnd, bytes[l.guPlanesAt(li, e)..][0..l.guPlanes(li)], gs[0..l.guScales()]) else _ = bpx.quantExpertKind(null, Mat{ .enc = .f32, .rows = 2 * I, .cols = H, .data = std.mem.sliceAsBytes(wg) }, 0, 2 * I, gu, null, if (rt) |x| x.gu else null, bytes[l.guPlanesAt(li, e)..][0..l.guPlanes(li)], gs[0..l.guScales()]);
+            if (dn == .tcq4) randomTcq4(rnd, bytes[l.dnDataAt(li, e)..][0..l.dnData(li)], ds[0..l.dnScales()]) else _ = bpx.quantExpertKind(null, Mat{ .enc = .f32, .rows = H, .cols = I, .data = std.mem.sliceAsBytes(wd) }, 0, H, dn, null, if (rt) |x| x.dn else null, bytes[l.dnDataAt(li, e)..][0..l.dnData(li)], ds[0..l.dnScales()]);
         }
         r.layers[li] = try bpx.layerAt(a, bytes, l, li, if (li == 1) seed else null);
     }
@@ -943,7 +949,7 @@ test "resident VRAM experts match streamed prefill experts bit for bit" {
     try testing.expect(!xr.matchesRes(.{ .ptrs = xc.res, .stride = xc.slot_bytes, .off = xc.off }));
 }
 
-test "Q4/Q6 gate_up and down stream by default as the CPU's, resident bit for bit; q46 = false refuses" {
+test "Q4/Q6/TCQ4 gate_up and down stream by default as the CPU's, resident bit for bit; q46 = false refuses" {
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
@@ -955,7 +961,7 @@ test "Q4/Q6 gate_up and down stream by default as the CPU's, resident bit for bi
     const rnd = prng.random();
     var worst: f64 = 0;
     defer std.debug.print("q4/q6 streamed experts vs CPU: relative difference at most {d:.4}\n", .{worst});
-    const pairs = [_][2]bpx.Kind{ .{ .q4, .q6 }, .{ .q4, .q4 }, .{ .q6, .q4 }, .{ .q6, .q6 }, .{ .bp3, .q6 } };
+    const pairs = [_][2]bpx.Kind{ .{ .q4, .q6 }, .{ .q4, .q4 }, .{ .q6, .q4 }, .{ .q6, .q6 }, .{ .bp3, .q6 }, .{ .tcq4, .tcq4 }, .{ .tcq4, .q6 } };
     for (pairs) |f| {
         const r = try rigOf(a, rnd, f[0], f[1]);
         try testing.expect((try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .q46 = false })) == null);

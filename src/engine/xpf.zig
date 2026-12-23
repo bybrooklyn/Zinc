@@ -134,7 +134,7 @@ pub const Opts = struct {
     order: xcost.Order = .auto, // coldest to the CPU (hot), highest ids (id), by layer (auto); ZINC_XPF_ORDER
     skip: bool = false, // late pieces copy only routed experts; ZINC_XPF_SKIP=1
     early: ?u16 = null, // skip: pieces a layer copied before routing; ZINC_XPF_EARLY (null: by the gap)
-    q46: bool = true, // also Q4/Q6 gate_up and Q6 down (the sm_80 kernels)
+    q46: bool = true, // also Q4/Q6/TCQ4 gate_up and Q6/TCQ4 down (the sm_80 kernels)
 
     /// Tests set this in place of the environment.
     pub var override: ?Opts = null;
@@ -164,7 +164,7 @@ pub const Opts = struct {
 const Spans = [4][]const u8;
 
 /// A layer's gate_up and down formats. BP3/Q4 always; with Opts.q46 (the default) also gate_up
-/// BP3, Q4 or Q6 with down Q4 or Q6 (the sm_80 kernels only, else the CPU: one pair a
+/// BP3, Q4, Q6 or TCQ4 with down Q4, Q6 or TCQ4 (the sm_80 kernels only, else the CPU: one pair a
 /// streamer, the first layer's). Prefill KL gate was ambiguous (near-tie flips); text read coherently, not compared token by token.
 pub const Fmt = [2]bpx.Kind;
 const fmt_base: Fmt = .{ .bp3, .q4 };
@@ -174,8 +174,8 @@ fn fmtOf(l: bpx.Layer, q46: bool) ?Fmt {
     const f: Fmt = .{ l.gu[0].kind, l.dn[0].kind };
     if (std.meta.eql(f, fmt_base)) return f;
     if (!q46) return null;
-    const gu_ok = f[0] == .bp3 or f[0] == .q4 or f[0] == .q6;
-    const dn_ok = f[1] == .q4 or f[1] == .q6;
+    const gu_ok = f[0] == .bp3 or f[0] == .q4 or f[0] == .q6 or f[0] == .tcq4;
+    const dn_ok = f[1] == .q4 or f[1] == .q6 or f[1] == .tcq4;
     return if (gu_ok and dn_ok) f else null;
 }
 
@@ -1410,10 +1410,12 @@ fn fmtName(f: Fmt, i: usize, res: bool) [*:0]const u8 {
     if (i == 0) return switch (k) {
         .bp3 => if (res) "k_xpf_gu_res_tc80" else "k_xpf_gu_tc80",
         .q4 => if (res) "k_xpf_gu4_res_tc80" else "k_xpf_gu4_tc80",
+        .tcq4 => if (res) "k_xpf_gu14_res_tc80" else "k_xpf_gu14_tc80",
         else => if (res) "k_xpf_gu6_res_tc80" else "k_xpf_gu6_tc80",
     };
     return switch (k) {
         .q4 => if (res) "k_xpf_dn_res_tc80" else "k_xpf_dn_tc80",
+        .tcq4 => if (res) "k_xpf_dn14_res_tc80" else "k_xpf_dn14_tc80",
         else => if (res) "k_xpf_dn6_res_tc80" else "k_xpf_dn6_tc80",
     };
 }
