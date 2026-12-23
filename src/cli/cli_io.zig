@@ -12,7 +12,7 @@ pub const help_text =
     \\  setup | wizard | devices | doctor | service | pull | pack | pause | resume | telemetry | tokenize | tune | vision-check | version (--version)
     \\  quant | zir | kld | expert-ladder | alloc | sensitivity | gate | calib | calib-gen | compile | mtp-accept | draft-dump | mtp-tune | qch-train
     \\  preflight | perf | eval | metal-check | inspect <pack.qpk> | ple-extract | status | stop | bench
-    \\  claude | codex | pi [--persist] | hermes | opencode
+    \\  claude | codex | pi | hermes | opencode
     \\gen and serve use indexed prompt lookup at depth 8 by default. --mtp FILE selects MTP at depth 2 by default. --spec 0 disables speculative decoding.
 ;
 
