@@ -1,3 +1,5 @@
+//! Per-layer embeddings: the n-gram table rows, their cache and read-ahead, and the layer
+//! step that uses them.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const Config = @import("config.zig").Config;

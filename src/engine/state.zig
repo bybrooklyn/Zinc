@@ -1,3 +1,4 @@
+//! The per-conversation state the model reads and writes: KV, GDN, images and scratch.
 const std = @import("std");
 const mem = @import("../mem/mem.zig");
 const libc = @import("../sys/pc.zig").c;

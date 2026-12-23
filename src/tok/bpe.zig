@@ -1,3 +1,4 @@
+//! The byte-level BPE tokenizer: loads tokenizer.json, encodes and decodes.
 const std = @import("std");
 const ascii = @import("ascii.zig");
 const pretok = @import("pretok.zig");

@@ -1,3 +1,5 @@
+//! The HTTP server: accepts connections, routes requests, and formats the OpenAI, Anthropic
+//! and Responses replies. One thread a connection; the per-request state is threadlocal.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const stream_decoder = @import("../tok/stream_decoder.zig");

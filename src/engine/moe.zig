@@ -1,3 +1,5 @@
+//! The routed experts: the router's top-k choice and weights, and one token's or one batch's
+//! expert work.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const Config = @import("config.zig").Config;

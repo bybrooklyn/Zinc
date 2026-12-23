@@ -1,3 +1,5 @@
+//! The GPU trunk's kernel layer: loads the kernels, keeps matrices in device memory, and
+//! launches the matvec and GEMM work. The device calls go through gpu/hal.zig.
 const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;

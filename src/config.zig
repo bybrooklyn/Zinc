@@ -1,3 +1,5 @@
+//! Shared configuration: the data directory, the home directory, the default model and the
+//! model's shape from config.json.
 const std = @import("std");
 
 /// Use the legacy data directory only when the new directory is absent.

@@ -1,4 +1,4 @@
-//! The memory ledger (docs: audits 1211-design-memory §2.5, step M1): which named account
+//! The memory ledger: which named account
 //! holds how many bytes of VRAM and RAM. Read-only: it counts and shows, it decides nothing.
 //! VRAM: the HAL tags each allocation (hal `allocFor`); a plain `alloc` lands in `untagged`.
 //! RAM: anonymous bytes zn holds, each counted once; `runtime` is RssAnon less their sum.

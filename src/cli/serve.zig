@@ -1,3 +1,4 @@
+//! `zn serve`: parses its flags, loads the model and its parts, and starts the server.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const Vocab = @import("../tok/grammar_vocab.zig").Vocab;
