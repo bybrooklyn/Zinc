@@ -97,6 +97,7 @@ pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: 
 /// Where the n-gram rows come from and how they are kept: an extract, ZINC_PLE_CODEC,
 /// the row cache and read-ahead threads.
 pub fn pleSetup(io: std.Io, arena: std.mem.Allocator, ckpt: *engine.Checkpoint, m: *engine.Model, out: *std.Io.Writer) !void {
+    try pleParts(arena, ckpt, m);
     try pleExtract(io, arena, ckpt, m, out);
     try pleCodecEnv(m, out);
     try pleCache(io, m, out);
@@ -175,6 +176,18 @@ fn pleExtract(io: std.Io, arena: std.mem.Allocator, ckpt: *engine.Checkpoint, m:
     };
 }
 
+/// A package's row tables: where each lies in its shards, for direct reads.
+fn pleParts(arena: std.mem.Allocator, ckpt: *const engine.Checkpoint, m: *engine.Model) !void {
+    if (!isPackage(ckpt)) return;
+    for (m.layers) |*l| if (l.ple) |*p| {
+        const parts = try arena.alloc(@import("../engine/ple_direct.zig").Part, p.tables.len);
+        for (parts, p.tables) |*x, t| {
+            const f = ckpt.fileOf(t.data) orelse break;
+            x.* = .{ .path = f.path, .off = f.off };
+        } else p.parts = parts;
+    };
+}
+
 /// Bytes of row cache for each of `layers` PLE layers sharing `mb` MiB.
 fn perLayerCache(mb: usize, layers: usize) usize {
     return (mb << 20) / @max(1, layers);
@@ -212,8 +225,8 @@ fn pleCache(io: std.Io, m: *engine.Model, out: *std.Io.Writer) !void {
     const per = perLayerCache(mb, n_ple); // the budget is for all PLE layers together
     for (m.layers) |*l| if (l.ple) |*p| try ple.attachCache(io, &m.cfg, p, per);
     for (m.layers) |*l| if (l.ple) |*p| if (p.direct) |d| {
-        const pr = @import("../sys/dio.zig").probe(d.f, d.f.size, 256, 16) catch break;
-        try out.print("zn: PLE rows read directly{s} (4 KiB random reads {d:.0} MB/s, p99 {d:.0} us; ZINC_PLE_IO=mmap maps them)\n", .{ if (!d.f.direct) " (buffered: no O_DIRECT here)" else if (d.f.leaky) " (this filesystem caches direct reads, e.g. compressed btrfs: pages dropped after each read)" else "", pr.mb_s, pr.p99_us });
+        const pr = @import("../sys/dio.zig").probe(d.files[0], d.files[0].size, 256, 16) catch break;
+        try out.print("zn: PLE rows read directly{s} (4 KiB random reads {d:.0} MB/s, p99 {d:.0} us; ZINC_PLE_IO=mmap maps them)\n", .{ if (!d.files[0].direct) " (buffered: no O_DIRECT here)" else if (d.files[0].leaky) " (this filesystem caches direct reads, e.g. compressed btrfs: pages dropped after each read)" else "", pr.mb_s, pr.p99_us });
         if (pr.slow()) try out.writeAll("zn: WARNING: slow drive for PLE rows: with RAM to spare, ZINC_PLE_IO=mmap ZINC_PLE_DROP=0 keeps them in the page cache\n");
         break;
     };

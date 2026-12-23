@@ -39,7 +39,8 @@ pub const Ple = struct {
     cache: ?*RowCache = null, // rows as stored, when attachCache made one for these tables
     ahead: ?*Ahead = null, // decode's read-ahead threads (prefetch)
     file: ?[*:0]const u8 = null, // the extract the tables map (load.zig)
-    direct: ?*Direct = null, // direct reads of `file` into the cache (attachCache)
+    parts: []const @import("ple_direct.zig").Part = &.{}, // where a package keeps each table (load.zig)
+    direct: ?*Direct = null, // direct reads of `file` or `parts` into the cache (attachCache)
 };
 
 const max_recode_bytes = 4096;
@@ -63,8 +64,10 @@ pub fn attachCache(io: std.Io, c: *const Config, p: *Ple, budget: usize) !void {
     errdefer release(p);
     if (storedBytes(p) > max_row_bytes) return;
     p.cache = try RowCache.create(budget, storedBytes(p), cacheSrc(p));
-    if (p.cache != null and p.file != null and @import("ple_direct.zig").wanted())
-        p.direct = Direct.open(p.file.?) catch null;
+    if (p.cache != null and @import("ple_direct.zig").wanted()) {
+        if (p.file) |f| p.direct = Direct.open(f) catch null else if (p.parts.len != 0 and p.parts.len == p.tables.len)
+            p.direct = Direct.openParts(p.parts, p.rows_per_shard, storedBytes(p)) catch null;
+    }
     p.ahead = try Ahead.create(io, c, p);
 }
 

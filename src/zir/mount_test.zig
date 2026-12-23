@@ -466,6 +466,55 @@ test "zir load: q8g32 PLE with hot rows: marked rows read back exact BF16" {
     try testing.expectEqual(n, hot_seen);
 }
 
+/// Every row of p through d: the mapping's bytes.
+fn rowsDirect(a: std.mem.Allocator, p: *const ple.Ple, d: anytype) !void {
+    const got = try a.alloc(u8, d.row_bytes);
+    for (0..p.tables.len * p.rows_per_shard) |r| {
+        @memset(got, 0xaa);
+        try testing.expect(d.fetch(r, got));
+        try testing.expectEqualSlices(u8, ple.rowBytes(p, r), got);
+    }
+    try testing.expectEqual(@as(u64, 0), d.fails.load(.monotonic));
+}
+
+test "zir load: a package's table rows are read directly from its shards, the same bytes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no direct reads there
+    if (!@import("../engine/ple_direct.zig").wanted()) return error.SkipZigTest;
+    var f = try fixture();
+    defer f.deinit();
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const a = f.arena.allocator();
+    var o = opts(&f, "pdio", true);
+    o.ple_rows = .q8g32;
+    _ = try zb.build(io, gpa, &o, null);
+    _ = try zv.verify(io, gpa, o.out_dir, null);
+    var sink: std.Io.Writer.Allocating = .init(a);
+    var ck: Checkpoint = undefined;
+    var model = try load.model(io, gpa, a, o.out_dir, &ck, &sink.writer);
+    defer ck.deinit();
+    defer model.deinit();
+    const p = plePtr(&model);
+    try testing.expect(p.direct != null);
+    try testing.expectEqual(p.tables.len, p.parts.len);
+    try testing.expect(p.tables.len > 1);
+    try rowsDirect(a, p, p.direct.?);
+    // the real tables fill many shards: here the second half is read from a second file
+    const Part = @TypeOf(p.parts[0]);
+    const two = try a.dupe(Part, p.parts);
+    const copy = try a.dupeSentinel(u8, f.path("pdio-2"), 0);
+    try std.Io.Dir.cwd().copyFile(two[0].path, std.Io.Dir.cwd(), copy, io, .{});
+    for (two[two.len / 2 ..]) |*x| x.path = copy;
+    const Direct = @TypeOf(p.direct.?.*);
+    const d = try Direct.openParts(two, p.rows_per_shard, p.cache.?.row_bytes);
+    defer d.close();
+    try testing.expectEqual(@as(usize, 2), d.files.len);
+    try rowsDirect(a, p, d);
+    // a file cut short is refused, not read past its end
+    two[two.len - 1].off = d.files[1].size;
+    try testing.expectError(error.Mismatch, Direct.openParts(two, p.rows_per_shard, p.cache.?.row_bytes));
+}
+
 test "zir load: --mtp PKG drafts with the package's head and draft vocabulary" {
     var f = try fixture();
     defer f.deinit();

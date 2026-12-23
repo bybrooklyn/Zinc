@@ -160,10 +160,14 @@ const Shards = struct {
             defer f.close(s.io);
             const len: usize = @intCast(s.m.shards[p.shard].bytes);
             if ((try f.stat(s.io)).size != len) return error.ShardSize; // the stamp saw it; changed since
+            const a = s.ck.arena.allocator();
+            const path = try std.fmt.allocPrintSentinel(a, "{s}/shards/{s}", .{ s.dir, s.m.shards[p.shard].sha256 }, 0);
+            try s.ck.shard_files.ensureUnusedCapacity(a, 1); // nothing after the append below may fail
             const mp = try vmem.mmap(null, len, .{ .READ = true }, .{ .TYPE = .PRIVATE }, f.handle, 0);
             errdefer vmem.munmap(mp);
-            try s.ck.mappings.append(s.ck.arena.allocator(), mp);
+            try s.ck.mappings.append(a, mp);
             @import("../engine/filemap.zig").add(mp, f.handle, 0);
+            s.ck.shard_files.appendAssumeCapacity(.{ .map = mp, .path = path });
             s.maps[p.shard] = mp;
             s.ck.ident +%= std.hash.Wyhash.hash(0, s.m.shards[p.shard].sha256); // content-named
         }

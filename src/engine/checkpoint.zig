@@ -48,6 +48,8 @@ pub const Checkpoint = struct {
     /// package has no BF16 routed experts.
     files: std.StringHashMapUnmanaged([]const u8) = .empty,
     experts: ?Experts = null,
+    /// A package's mapped shards and their files, for reads past the mapping (ple_direct.zig).
+    shard_files: std.ArrayList(ShardFile) = .empty,
     /// From a ZIR package (zir/mount.zig): the trunk disk cache must not rewrite
     /// bytes the package already holds in the uploaded format.
     package: bool = false,
@@ -67,6 +69,17 @@ pub const Checkpoint = struct {
     };
 
     pub const Experts = struct { bytes: []const u8, fingerprint: u64 };
+    pub const ShardFile = struct { map: []const u8, path: [:0]const u8 };
+
+    /// The package shard that holds `b`, and b's offset in it.
+    pub fn fileOf(self: *const Checkpoint, b: []const u8) ?struct { path: [:0]const u8, off: u64 } {
+        const p = @intFromPtr(b.ptr);
+        for (self.shard_files.items) |s| {
+            const lo = @intFromPtr(s.map.ptr);
+            if (p >= lo and p + b.len <= lo + s.map.len) return .{ .path = s.path, .off = p - lo };
+        }
+        return null;
+    }
 
     pub fn init(gpa: std.mem.Allocator) Checkpoint {
         return .{ .arena = std.heap.ArenaAllocator.init(gpa) };

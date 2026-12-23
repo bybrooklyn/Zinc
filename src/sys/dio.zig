@@ -17,6 +17,19 @@ pub const File = struct {
 
     /// Open `path` for direct reads (buffered if the filesystem refuses).
     pub fn open(path: [*:0]const u8) !File {
+        var f = try openPlain(path);
+        f.leaky = os.linux and f.direct and leaks(f);
+        return f;
+    }
+
+    /// `open` beside `like`, a file written the same way: its `leaky` holds, no probe reads.
+    pub fn openLike(path: [*:0]const u8, like: File) !File {
+        var f = try openPlain(path);
+        f.leaky = f.direct and like.leaky;
+        return f;
+    }
+
+    fn openPlain(path: [*:0]const u8) !File {
         var direct = true;
         var fd: c_int = -1;
         if (builtin.os.tag == .linux) fd = libc.open(path, .{ .ACCMODE = .RDONLY, .DIRECT = true, .CLOEXEC = true });
@@ -31,9 +44,7 @@ pub const File = struct {
             _ = libc.close(fd);
             return error.Open;
         }
-        var f: File = .{ .fd = fd, .size = @intCast(size), .direct = direct };
-        f.leaky = os.linux and direct and leaks(f);
-        return f;
+        return .{ .fd = fd, .size = @intCast(size), .direct = direct };
     }
 
     pub fn close(f: File) void {
