@@ -149,7 +149,7 @@ pub const Short = struct {
             try x.gpu.segEnd();
             try B.recordEvent(x.ev_free[0], x.gpu.stream);
         }
-        if (rest.len > 0) try x.gpu.put(y, ys);
+        if (rest.len > 0) try x.up(y, ys);
         try x.finish(n, y, rest.len > 0);
         for (&counts, [_]usize{ nh, nu, rest.len }) |*t, v| t.* += v;
         ttft.experts(nh + nu, nh + nm, nu * s.xb);

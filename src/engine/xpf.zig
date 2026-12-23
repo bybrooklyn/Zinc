@@ -142,6 +142,7 @@ pub const Opts = struct {
     order: xcost.Order = .auto, // coldest to the CPU (hot), highest ids (id), by layer (auto); ZINC_XPF_ORDER
     skip: bool = false, // late pieces copy only routed experts; ZINC_XPF_SKIP=1
     early: ?u16 = null, // skip: pieces a layer copied before routing; ZINC_XPF_EARLY (null: by the gap)
+    map: bool = false, // tables and the CPU's sum up by a kernel reading pinned memory; ZINC_XPF_MAP=1
     q46: bool = true, // also Q4/Q6 gate_up and Q6 down (the sm_80 kernels); ZINC_XPF_Q46=0 turns it off
 
     /// Tests set this in place of the environment.
@@ -162,6 +163,7 @@ pub const Opts = struct {
         if (env("ZINC_XPF_ORDER")) |v| o.order = std.meta.stringToEnum(xcost.Order, v) orelse .auto;
         if (env("ZINC_XPF_SKIP")) |v| o.skip = std.mem.eql(u8, v, "1");
         if (env("ZINC_XPF_EARLY")) |v| o.early = std.fmt.parseInt(u16, v, 10) catch null;
+        if (env("ZINC_XPF_MAP")) |v| o.map = std.mem.eql(u8, v, "1");
         if (env("ZINC_XPF_Q46")) |v| o.q46 = !std.mem.eql(u8, v, "0");
         return o;
     }
@@ -324,6 +326,9 @@ pub const XPf = struct {
     tab: Ptr = 0, // [work uint4 * wmax | order | inv | wts]
     all: Ptr = 0, // a u32 count no slot reaches (k_xc_act's)
     host: []u32,
+    /// Opts.map: the tables, then room for the CPU's sum. The main stream's own copies share
+    /// the copy engine with the ring's queued pieces, and may wait behind all of them.
+    map: hal.HostRing = .{},
     wmax: usize,
     wstart: []u32, // a launch's first work item of each piece
     k_: [7]hal.Func = undefined, // quant_x, rot_quant_xn, xpf_gu, xc_act, xc_act_rot, xpf_dn, xpf_sum
@@ -485,6 +490,7 @@ pub const XPf = struct {
         x.forget();
         if (o.hot) |p| if (n > 0) x.loadHot(p);
         x.host = try gpa.alloc(u32, tab_words);
+        if (o.map and !hal.metal) x.map = B.allocHostRing(4 * (tab_words + cap * H)) catch .{};
         x.wstart = try gpa.alloc(u32, ppl + 1);
         x.all = try gpu.allocFor(.prefill, 1);
         try gpu.put(x.all, &.{@bitCast(@as(u32, 0xffffffff))});
@@ -607,6 +613,30 @@ pub const XPf = struct {
     /// Work buffers for chunks of n.
     fn actBytes(H: usize, I: usize, k: usize, n: usize, gu_b: usize, tab_words: usize) usize {
         return n * (H + H / 16) + n * k * (gu_b + I + I / 16 + 4 * H) + 4 * tab_words + 4;
+    }
+
+    /// Room for the CPU's sum over n tokens, where up() sends it by a kernel (null: any will do).
+    pub fn sumRoom(x: *XPf, n: usize) ?[]f32 {
+        const p: [*]f32 = @ptrCast(@alignCast(x.map.host_ptr orelse return null));
+        return p[x.host.len..][0 .. n * x.H];
+    }
+
+    /// Floats to VRAM on the main stream: a kernel's read if they lie in `map`, else a copy.
+    pub fn up(x: *XPf, d: Ptr, data: []const f32) !void {
+        const at = @intFromPtr(data.ptr) -% @intFromPtr(x.map.host_ptr);
+        if (x.map.host_ptr == null or at >= x.map.bytes) return x.gpu.put(d, data);
+        var src = x.map.dev_ptr + at;
+        var dst = d;
+        var n: u32 = @intCast(data.len);
+        var p = [_]?*anyopaque{ &src, &dst, &n };
+        try x.gpu.launch(try x.gpu.func("k_fetch"), .{ (n + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+    }
+
+    /// host to tab. (`map` is free: the layer before's kernels ended before this routing came down)
+    fn upTab(x: *XPf) !void {
+        const p: [*]u32 = @ptrCast(@alignCast(x.map.host_ptr orelse return x.gpu.put(x.tab, @ptrCast(x.host))));
+        @memcpy(p[0..x.host.len], x.host);
+        return x.up(x.tab, @ptrCast(p[0..x.host.len]));
     }
 
     /// The next work buffers for chunks of n only, until release.
@@ -743,6 +773,7 @@ pub const XPf = struct {
         x.gpa.free(x.spans);
         x.gpa.free(x.seeds);
         x.gpa.free(x.host);
+        if (x.map.host_ptr != null) B.freeHostRing(&x.map);
         x.gpa.free(x.wstart);
         for ([_][]u16{ x.rank, x.ids }) |s| x.gpa.free(s);
         for ([_][]f32{ x.hsc, x.pshare }) |s| x.gpa.free(s);
@@ -1209,7 +1240,7 @@ pub const XPf = struct {
             }
         }
         x.wstart[x.ppl] = nw;
-        try gpu.put(x.tab, @ptrCast(x.host));
+        try x.upTab();
         // x to int8 per 64, rotated with the layer's signs if it has them
         var px = xd;
         var pq = x.xq;
@@ -1367,7 +1398,7 @@ pub const XPf = struct {
             g.nw = nw - g.w0;
         }
         for (order[0..q], 0..) |sl, i| inv[sl] = @intCast(i);
-        try gpu.put(x.tab, @ptrCast(x.host));
+        try x.upTab();
         var px = xd;
         var pq = x.xq;
         var ps = x.xs;

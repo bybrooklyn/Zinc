@@ -663,7 +663,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
                 try gpu.get(ch.xs[0 .. n * H], b.x);
                 try routeDown(c, st, gpu, &ch, b, li, n);
                 const tm = @import("gpu.zig").Gpu.now();
-                try sh.?.run(li, &ch.mb, n, b.x, b.y, CpuIds{ .c = c, .st = st, .bp = mo.bp.?, .ch = &ch, .n = n });
+                try sh.?.run(li, &ch.mb, n, b.x, b.y, CpuIds{ .c = c, .st = st, .bp = mo.bp.?, .ch = &ch, .ys = sh.?.x.sumRoom(n) orelse ch.ys[0 .. n * H], .n = n });
                 st.prof.moe += @import("gpu.zig").Gpu.now() - tm;
                 pp.mark(.xsum);
             } else if (on_gpu and xp.?.hasRes(li)) {
@@ -1106,11 +1106,12 @@ const CpuIds = struct {
     st: *State,
     bp: bpx.Layer,
     ch: *prefill.Chunk,
+    ys: []f32,
     n: usize,
     pub fn run(j: CpuIds, ids: []const u16) []const f32 {
         const nH = j.n * j.c.hidden_size;
-        moe.bpBatchIds(j.c, j.st, j.bp, &j.ch.mb, j.n, j.ch.xs[0..nH], j.ch.ys[0..nH], ids);
-        return j.ch.ys[0..nH];
+        moe.bpBatchIds(j.c, j.st, j.bp, &j.ch.mb, j.n, j.ch.xs[0..nH], j.ys, ids);
+        return j.ys;
     }
 };
 
@@ -1171,11 +1172,11 @@ fn routedOnGpu(c: anytype, st: *State, mo: *const moe.Moe, x: *xpf.XPf, ch: *pre
     try x.launch(li, &ch.mb, n, b.x);
     ttft.experts(used, x.eg, x.copied - c0);
     if (share) {
-        const ys = ch.ys[0 .. n * H];
+        const ys = x.sumRoom(n) orelse ch.ys[0 .. n * H];
         const t1 = @import("gpu.zig").Gpu.now();
         moe.bpBatchIds(c, st, mo.bp.?, &ch.mb, n, ch.xs[0 .. n * H], ys, x.cpuIds(li));
         x.noteCpu(li, &ch.mb, @as(f64, @floatFromInt(@import("gpu.zig").Gpu.now() - t1)) / 1e6);
-        try gpu.put(b.y, ys);
+        try x.up(b.y, ys);
         pp.mark(.xcpu);
     }
     try x.finish(n, b.y, share);

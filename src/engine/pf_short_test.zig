@@ -68,12 +68,15 @@ test "a short turn beside the cache: the streamed prefill's logits, no ring, the
     pfs.override = 0;
     xpf.Opts.override = .{ .min_tokens = 1000 }; // the CPU's experts, and the slots filled
     const cpu = try Run.go(a, gpu, dev, &m, pool, true);
-    for ([_]bool{ true, false }) |pin| {
+    var first: ?[]f32 = null; // the streamer's logits: the same bits whatever carries them
+    for ([_]bool{ true, false, true }, [_]bool{ false, false, true }) |pin, map| {
         if (dev.xpf) |x| x.deinit();
         dev.xpf = null;
-        xpf.Opts.override = .{ .min_tokens = 4, .piece = 5, .mb = 64, .cpu = 0.5, .adapt = false, .pin = pin };
+        xpf.Opts.override = .{ .min_tokens = 4, .piece = 5, .mb = 64, .cpu = 0.5, .adapt = false, .pin = pin, .map = map };
         pfs.override = 0;
         const streamed = try Run.go(a, gpu, dev, &m, pool, false);
+        try testing.expectEqual(map, dev.xpf.?.map.host_ptr != null);
+        if (first) |f| try testing.expectEqualSlices(f32, f, streamed) else first = streamed;
         pfs.override = 64;
         const mapped = xc.region.mapped;
         const slot_of = try a.dupe(i32, xc.s.slot_of);
@@ -84,7 +87,7 @@ test "a short turn beside the cache: the streamed prefill's logits, no ring, the
             const got = try Run.go(a, gpu, dev, &m, pool, false);
             const n = [3]u64{ pfs.counts[0] - was[0], pfs.counts[1] - was[1], pfs.counts[2] - was[2] };
             const e = [2]f64{ kl(cpu, got), kl(streamed, got) };
-            std.debug.print("short turn, {s}, cpu_k {d}: {d} from the cache, {d} uploaded, {d} on the CPU; KL {e:.2} vs CPU experts, {e:.2} vs streamed\n", .{ if (dev.xpf.?.reg != null) "in place" else "staged", k, n[0], n[1], n[2], e[0], e[1] });
+            std.debug.print("short turn, {s}, cpu_k {d}: {d} from the cache, {d} uploaded, {d} on the CPU; KL {e:.2} vs CPU experts, {e:.2} vs streamed\n", .{ if (map) "mapped" else if (dev.xpf.?.reg != null) "in place" else "staged", k, n[0], n[1], n[2], e[0], e[1] });
             try testing.expect(n[0] > 0);
             try testing.expectEqual(k < 1, n[1] == 0);
             try testing.expectEqual(k > 100, n[2] == 0);
