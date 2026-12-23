@@ -236,14 +236,16 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     const pkg_dir = try std.fmt.allocPrint(a, "{s}/zir", .{models});
     var have_pkg = @import("../zir/mount.zig").isPackage(io, pkg_dir);
     const official = @import("zir_pull.zig").official_repo;
-    if (!have_pkg and !have_model and official.len > 0 and try ask.yes(out, "Download the ready-made package (signed, ~29-42 GiB: no checkpoint or experts build needed)?", false)) {
+    var picked_pkg = false; // a download that stopped resumes next time; it never turns into the 112 GB one
+    if (!have_pkg and !have_model and official.len > 0 and try ask.yes(out, "Download the ready-made model (signed, 42 GB)?", false)) {
+        picked_pkg = true;
         if (!runSelf(io, a, &.{ "pull", official }, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");
         have_pkg = @import("../zir/mount.zig").isPackage(io, pkg_dir);
     }
     if (have_pkg) try out.print("  {s}package         {s} (zn chat and zn serve use it)\n", .{ mark(true), pkg_dir });
-    if (!have_pkg and !have_model) {
-        try out.writeAll("  no package and no checkpoint: `zn pull` downloads the ready-made ZIR package (~29-42 GiB, no quant run)\n");
-        if (free < 125) try out.print("  {s}only {d:.0} GiB free: the checkpoint and experts need ~120 GiB (or ~42 GiB for the default package; lite only with --variant lite){s}\n", .{ yellow, free, reset });
+    if (!have_pkg and !have_model and !picked_pkg) {
+        try out.writeAll("  no package and no checkpoint: `zn pull` downloads the ready-made package (42 GB)\n");
+        if (free < 125) try out.print("  {s}only {d:.0} GiB free: the checkpoint and experts need ~120 GiB (the package 42 GB, --variant lite 31 GB){s}\n", .{ yellow, free, reset });
         // only a typed yes or --yes downloads; Enter and EOF do not
         if (try ask.yes(out, "Download the checkpoint now (resumable; ~104 GiB)?", false)) {
             if (!runSelf(io, a, &.{ "pull", "--run", "--out", p.model }, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");
@@ -477,4 +479,21 @@ test "setup with no terminal and no model: no downloads, not ready" {
     try std.testing.expect(std.mem.indexOf(u8, t, "no terminal to ask on") != null);
     try std.testing.expect(std.mem.indexOf(u8, t, "Not ready yet") != null);
     try std.testing.expect(std.mem.indexOf(u8, t, "MTP head (1.7 GB") == null);
+}
+
+test "setup --yes: a package download that stops does not start the checkpoint's" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPath(io, &buf)];
+    var log: std.Io.Writer.Allocating = .init(a);
+    _ = try run(io, a, .{ .fd = -1, .auto = true }, dir, dir, 32, &log.writer); // runSelf fails in a test build
+    const t = log.written();
+    try std.testing.expect(std.mem.indexOf(u8, t, "Download the ready-made model") != null);
+    try std.testing.expect(std.mem.indexOf(u8, t, "the download stopped") != null);
+    try std.testing.expect(std.mem.indexOf(u8, t, "Download the checkpoint") == null);
 }
