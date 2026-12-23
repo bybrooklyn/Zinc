@@ -353,6 +353,7 @@ test "zir: malformed manifests are refused" {
     defer f.deinit();
     _ = try zb.build(testing.io, testing.allocator, &f.opts, null);
     try refuse(&f, error.UnsupportedSchema, edits.schema);
+    try testing.expect(std.mem.indexOf(u8, diag.last, "a newer zn") != null); // what to do, not only what is wrong
     try refuse(&f, error.UnsupportedFormat, edits.format);
     try refuse(&f, error.BadOffset, edits.offset);
     try refuse(&f, error.BadOffset, edits.misaligned);
@@ -360,6 +361,7 @@ test "zir: malformed manifests are refused" {
     try refuse(&f, error.BadHash, edits.hash);
     try refuse(&f, error.BadHash, edits.hashUpper);
     try refuse(&f, error.UnknownCapability, edits.cap);
+    try testing.expect(std.mem.indexOf(u8, diag.last, "update zn") != null);
     try refuse(&f, error.UnusedShard, edits.unused);
     try refuse(&f, error.BadEntry, edits.shape);
     try refuse(&f, error.BadEntry, edits.rowCodec3d);

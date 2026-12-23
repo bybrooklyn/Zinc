@@ -132,7 +132,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!std.json.Parsed(Ma
         return if (e == error.OutOfMemory) Error.OutOfMemory else fail(Error.BadManifest, "manifest is not JSON with format and schema", .{});
     defer head.deinit();
     if (!std.mem.eql(u8, head.value.format, format)) return fail(Error.UnsupportedFormat, "format is '{s}', not 'zir'", .{head.value.format});
-    if (head.value.schema != schema) return fail(Error.UnsupportedSchema, "schema {d}; this reader knows {d}", .{ head.value.schema, schema });
+    if (head.value.schema != schema) return fail(Error.UnsupportedSchema, "made for {s} zn (schema {d}, this one reads {d}){s}", .{ if (head.value.schema > schema) "a newer" else "an older", head.value.schema, schema, if (head.value.schema > schema) ": update zn" else "" });
     const p = std.json.parseFromSlice(Manifest, gpa, bytes, .{ .ignore_unknown_fields = true, .duplicate_field_behavior = .@"error" }) catch |e| {
         if (e == error.OutOfMemory) return Error.OutOfMemory;
         return fail(Error.BadManifest, "manifest does not match schema {d} ({s})", .{ schema, @errorName(e) });
@@ -235,7 +235,7 @@ pub fn validate(gpa: std.mem.Allocator, m: *const Manifest) Error!void {
     for (m.requires) |cap| {
         for (known_caps) |k| {
             if (std.mem.eql(u8, k, cap)) break;
-        } else return fail(Error.UnknownCapability, "needs capability '{s}'", .{cap});
+        } else return fail(Error.UnknownCapability, "made for a newer zn (it needs '{s}'): update zn", .{cap});
     }
     const pv = &m.provenance;
     if (pv.license.len == 0 or pv.upstream_repo.len == 0 or pv.upstream_revision.len == 0)
