@@ -540,10 +540,10 @@ pub const Coder = struct {
                 break;
             }
             try out.print(a, "{s} {s}", .{ if (i == 0) "" else ",", x.path });
-            const to = try std.fs.path.join(a, &.{ c.tmp orelse continue, "deleted", x.path });
             const s = c.project.undo.text(a, x.was.file) catch continue;
-            std.Io.Dir.cwd().createDirPath(c.project.io, std.fs.path.dirname(to).?) catch continue;
-            std.Io.Dir.cwd().writeFile(c.project.io, .{ .sub_path = to, .data = s }) catch continue;
+            const f = shell_zig.into(c.project.io, c.tmp orelse continue, try std.fs.path.join(a, &.{ "deleted", x.path })) catch continue;
+            defer f.close(c.project.io);
+            f.writeStreamingAll(c.project.io, s) catch continue;
             kept += 1;
         }
         try out.print(a, ". Unless the user asked for that, bring them back now{s}. Either way say in your answer that they were deleted or restored.]", .{if (kept == l.len) ": copies are in /tmp/deleted" else if (kept > 0) ": copies are in /tmp/deleted, and git restore has the others" else ": git restore has them"});

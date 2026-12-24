@@ -130,6 +130,7 @@ pub const Jobs = struct {
         if (o.tmp) |t| j.o.tmp = try a.dupe(u8, t);
         j.o.ro = try all(a, o.ro);
         j.o.named = try all(a, o.named);
+        j.o.fixed = try all(a, o.fixed);
         j.o.may = if (o.may != null) Job.may else null;
         j.o.may_ctx = j;
         j.o.stop = Job.halted;
@@ -181,7 +182,8 @@ pub const Jobs = struct {
         s.lock();
         defer s.busy.unlock();
         try s.list.ensureUnusedCapacity(s.gpa, 1);
-        j.log.path = try std.fmt.allocPrint(j.ar.allocator(), "{s}/job-{d}.txt", .{ tmp, s.last + 1 });
+        j.log.dir = tmp;
+        j.log.name = try std.fmt.allocPrint(j.ar.allocator(), "job-{d}.txt", .{s.last + 1});
         if (!j.leave(s.last + 1)) return false;
         s.last += 1;
         s.list.appendAssumeCapacity(j);
