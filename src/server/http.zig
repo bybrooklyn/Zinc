@@ -1082,6 +1082,7 @@ test "wantsStream reads the top-level stream field only" {
 
 const sampler = @import("../tok/sampler.zig");
 const reqlog = @import("reqlog.zig");
+const fallbacks = @import("fallbacks.zig");
 
 pub const ReqGenParams = struct {
     max_tokens: usize,
@@ -1264,6 +1265,7 @@ fn imageOpts(cfg: ServerConfig, hook: ?engine.Hook) engine.vision_input.Opts {
 
 /// Decode and resize the prompt's images: a bad one is refused here, before any encoding.
 fn planImages(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.Tokenizer, prompt: *const Prompt) !?engine.vision_input.Plan {
+    fallbacks.begin();
     if (prompt.images.len == 0) return null;
     // with the scheduler, decode runs meanwhile: the image cache, pool and GPU are shared
     if (cfg.scheduler) |s| s.pause();
@@ -1279,7 +1281,9 @@ fn planImages(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.Token
         pics = .{ .slots = s.slots, .ids = prompt.ids, .pad = pad };
         o.held = pics.held();
     }
-    return try engine.vision_input.plan(alloc, v, prompt.ids, pad, prompt.images, o);
+    const p = try engine.vision_input.plan(alloc, v, prompt.ids, pad, prompt.images, o);
+    fallbacks.planned(p.small);
+    return p;
 }
 
 /// Encode the prompt's images (under the model lock) and expand each pad to its patch count.
@@ -1321,6 +1325,7 @@ fn encodeImages(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.Tok
     const h = hook orelse engine.Hook{ .ctx = &none, .f = shutdown.chunkCheck };
     var vis = try engine.vision_input.run(alloc, visionOf(cfg) orelse return error.NoVision, p, prompt.ids, pad, imageOpts(cfg, h));
     errdefer vis.deinit(alloc);
+    if (vis.slow) fallbacks.onCpu();
     const expanded = try alloc.dupe(u32, vis.ids);
     alloc.free(prompt.ids);
     prompt.ids = expanded;
@@ -2028,7 +2033,9 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
         const gs = gpuState(cfg);
         var gpu_buf: [256]u8 = undefined;
         const gpu_json = if (gs.error_name) |en| try std.fmt.bufPrint(&gpu_buf, ",\"gpu\":\"{s}\",\"gpu_error\":\"{s}\",\"degraded\":true", .{ gs.state, en }) else try std.fmt.bufPrint(&gpu_buf, ",\"gpu\":\"{s}\"", .{gs.state});
-        const pre2 = try std.fmt.allocPrint(alloc, "{s}{s}{s},", .{ pre, ctx_json, gpu_json });
+        const worse = try std.json.Stringify.valueAlloc(alloc, fallbacks.Json(.lines){ .set = fallbacks.now(if (cfg.slots) |sl| sl.anyIn4() else false) }, .{});
+        defer alloc.free(worse);
+        const pre2 = try std.fmt.allocPrint(alloc, "{s}{s}{s},\"fallbacks\":{s},", .{ pre, ctx_json, gpu_json, worse });
         defer alloc.free(pre2);
         // while the experts move into RAM: "warming" (requests are served, slower) and progress
         const warm = try engine.warm.json(alloc);
@@ -2373,6 +2380,7 @@ const ChatTimings = struct {
     restore_ms: f64,
     total_ms: f64,
     ttft_ms: ?f64,
+    fallbacks: fallbacks.Json(.names), // what made it slower or less exact than it could be
 
     const Cached = struct { reused: usize = 0, restored: usize = 0, restore_ns: u64 = 0 };
 
@@ -2392,6 +2400,7 @@ const ChatTimings = struct {
             .restore_ms = @as(f64, @floatFromInt(c.restore_ns)) / ms,
             .total_ms = if (usage.begin_ns == 0) 0 else @as(f64, @floatFromInt(engine.Session.monoNs() -| usage.begin_ns)) / ms,
             .ttft_ms = if (usage.ttftNs()) |ns| @as(f64, @floatFromInt(ns)) / ms else null,
+            .fallbacks = .{ .set = fallbacks.ofReply() },
         };
         zstats.record(t.prompt_n, t.cache_n, t.prompt_ms, t.predicted_n, t.predicted_ms, t.ttft_ms);
         return t;
@@ -4772,6 +4781,7 @@ test {
     _ = @import("slots.zig");
     _ = @import("scheduler.zig");
     _ = @import("http_sched_test.zig");
+    _ = @import("fallbacks.zig");
     _ = @import("kv_fit_sched_test.zig");
     _ = @import("prefix_http_test.zig");
     _ = @import("sys_prompt.zig");

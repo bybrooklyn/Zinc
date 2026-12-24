@@ -655,6 +655,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         shutdown.wake();
         t.join();
     };
+    @import("../server/fallbacks.zig").experts(load.experts_mode);
     const scfg: http.ServerConfig = .{
         .tools = if (tools_on) &rt else null,
         .io = io,

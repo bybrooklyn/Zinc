@@ -31,6 +31,7 @@ pub const Ticket = struct {
     once: bool = false,
     /// Reply was cut for repetition; read back by lane.run.
     looping: bool = false,
+    kv4: bool = false, // its chat went to 4 bits on the way
     guard: ?@import("../tok/repeat_guard.zig").Guard = null,
     /// The request's grammar (Session.constraint): only the scheduler touches it until done.
     constraint: ?*Constraint = null,
@@ -212,6 +213,7 @@ pub fn run(ctx: *anyopaque, s: *Session, alloc: std.mem.Allocator, prompt: []con
     s.reuse_src = t.src;
     s.last_fit = t.fit;
     @import("reqlog.zig").source(t.src);
+    @import("fallbacks.zig").chat4(t.kv4);
     s.restore_ns = t.restore_ns;
     s.tokens_generated += produced;
     if (failure) |e| {

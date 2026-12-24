@@ -1346,6 +1346,7 @@ pub const Scheduler = struct {
         if (s.bd) |*b| b.detach(&ss.st) catch {
             ss.forget();
         };
+        t.kv4 = ss.in4();
         if (t.replay.len > 0) ss.forget(); // cut mid-replay: the state is not its history's
         // a prompt cut short keeps the chunks done, so a retry resumes; images not reached
         // go in again with it (as Session)

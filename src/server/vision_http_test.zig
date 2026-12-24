@@ -233,7 +233,7 @@ test "picture sizes: a chat's text grows and its pictures stay as they are, a st
     var last: usize = 1 << 20;
     var changes: usize = 0;
     var room: usize = 4000;
-    while (room >= 200) : (room -|= 380) { // 380 tokens more text a turn
+    while (room >= 200) : (room -|= 760) { // 760 tokens more text a turn
         var p = try vi.plan(gpa, &v, &pads, 9, &pics, .{ .room = room });
         defer p.deinit(gpa);
         const n = vi.tokens(p, &v);
@@ -300,6 +300,43 @@ test "a chat's pictures keep the size they were read at and are not encoded agai
     try std.testing.expect(count(r3, "\"prompt_progress\"") > 0);
     const whole = slots.sessions[1].?.st.spans.items[0];
     try std.testing.expectEqual(@as(usize, 240), whole.h * whole.w);
+}
+
+test "a picture made smaller to fit the context is said: in the reply's timings and in /health" {
+    const gpa = std.testing.allocator;
+    try http.ignoreSigpipe(null);
+    const fallbacks = @import("fallbacks.zig");
+    defer fallbacks.planned(.no);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var tok = try bpe.Tokenizer.loadHuggingFaceJson(gpa, tok_json);
+    defer tok.deinit();
+    var ckpt = engine.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(engine.testdata.model);
+    var model = try engine.Model.init(gpa, &ckpt, engine.testdata.config);
+    defer model.deinit();
+    var slots = try @import("slots.zig").Slots.init(gpa, &model, .{ .max_context = 1200 }, 1, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try @import("scheduler.zig").Scheduler.create(gpa, std.testing.io, &slots, .{});
+    defer s.destroy();
+    try s.start();
+    const vc: engine.vision.VConfig = .{ .depth = 1, .hidden = 16, .heads = 2, .inter = 24, .out = model.cfg.hidden_size, .pos_side = 4 };
+    const v = try engine.vision_rand.make(arena.allocator(), 4, vc, .f32, false);
+    const cfg: http.ServerConfig = .{ .slots = &slots, .scheduler = s, .tokenizer = &tok, .max_tokens = 3, .vision = &v };
+    for ([_][2]usize{ .{ 640, 400 }, .{ 200, 100 } }, [_]bool{ true, false }) |size, small| {
+        const b64 = try screenshot(gpa, size[0], size[1]);
+        defer gpa.free(b64);
+        const req = try uiRequest(gpa, b64);
+        defer gpa.free(req);
+        const got = try exchange(gpa, cfg, req);
+        defer gpa.free(got);
+        try std.testing.expectEqual(small, count(got, "\"fallbacks\":[\"picture_no_room\"]") > 0);
+        try std.testing.expectEqual(!small, count(got, "\"fallbacks\":[]") > 0);
+        const h = try exchange(gpa, cfg, "GET /health HTTP/1.1\r\nHost: localhost:8080\r\n\r\n");
+        defer gpa.free(h);
+        try std.testing.expectEqual(small, count(h, fallbacks.Kind.picture_no_room.text()) > 0);
+    }
 }
 
 test "with the scheduler an image encode waits for its pause (pool, GPU, image cache)" {

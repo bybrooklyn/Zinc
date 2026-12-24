@@ -536,6 +536,11 @@ pub const Session = struct {
         if (@import("../sys/shutdown.zig").requested()) return error.ShuttingDown;
     }
 
+    /// Held in 4 bits though chats start in more (kv_room.zig: memory was short).
+    pub fn in4(self: *const Session) bool {
+        return self.st.kv_codec == .nvfp4 and self.kv_base != .nvfp4;
+    }
+
     /// Start in NVFP4 before the first token (kv_room chose it: BF16 or int8 would not fit
     /// and the request is past nvfp4_after). kv_base (a new conversation) is untouched.
     pub fn startNvfp4(self: *Session) bool {

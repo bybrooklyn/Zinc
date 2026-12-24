@@ -14,6 +14,7 @@ pub const Out = struct {
     ids: []u32,
     images: []Image,
     store: [][]f32, // the encoder outputs the images point into
+    slow: bool = false, // encoded on the CPU though there is a GPU
 
     pub fn deinit(o: *Out, a: std.mem.Allocator) void {
         for (o.store) |s| a.free(s);
@@ -234,6 +235,7 @@ pub fn run(a: std.mem.Allocator, v: *const vision.Vision, p: *Plan, ids: []const
         for (store[0..stored]) |s| a.free(s);
         a.free(store);
     }
+    var slow = false;
     // the images not cached, encoded as one batch
     const m = v.c.merge;
     const todo = try a.alloc(vision.Img, p.ones.len);
@@ -254,6 +256,7 @@ pub fn run(a: std.mem.Allocator, v: *const vision.Vision, p: *Plan, ids: []const
         const t0 = Gpu.now();
         const path = try v.encodeMany(a, .{ .pool = o.pool, .gpu = o.gpu, .hook = o.hook, .resident = o.resident }, todo[0..nt]);
         const ms = (Gpu.now() - t0) / 1_000_000;
+        slow = path == .cpu and o.gpu != null;
         if (o.log) for (todo[0..nt]) |im| std.debug.print("zn: image {d}x{d} patches ({d} tokens) encoded on the {s} in {d} ms{s}\n", .{ im.gh, im.gw, im.gh * im.gw / (m * m), @tagName(path), ms, if (nt > 1) " (one batch)" else "" });
         for (p.ones, store) |one, s| if (one.patches.len > 0) if (o.cache) |c| c.put(one.key, one.gh / m, one.gw / m, s);
     }
@@ -270,7 +273,7 @@ pub fn run(a: std.mem.Allocator, v: *const vision.Vision, p: *Plan, ids: []const
         try out_ids.appendNTimes(a, pad, h * w);
         k += 1;
     }
-    return .{ .ids = try out_ids.toOwnedSlice(a), .images = imgs, .store = store };
+    return .{ .ids = try out_ids.toOwnedSlice(a), .images = imgs, .store = store, .slow = slow };
 }
 
 /// plan and run in one, at the default budget.

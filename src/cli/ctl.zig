@@ -167,6 +167,7 @@ pub fn status(io: std.Io, a: std.mem.Allocator, t: running.Target, out: *std.Io.
         if (x == .object and int(x.object, "tokens") > 0) live += 1;
     };
     try out.print("  conversations: {d} held of {d} slots, {d} prefix reuses\n", .{ live, total, int(h, "prefix_reuses") });
+    if (h.get("fallbacks")) |f| if (f == .array) for (f.array.items) |x| if (x == .string) try out.print("  note:   {f}\n", .{@import("chat/text.zig").safe(x.string)});
     try out.flush();
     return 0;
 }

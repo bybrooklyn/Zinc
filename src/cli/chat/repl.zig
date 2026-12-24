@@ -126,6 +126,8 @@ pub const Chat = struct {
     system_user: []const u8 = "",
     /// the pictures of the messages to come
     attached: Attached,
+    /// worse.zig's
+    told_worse: @import("../../server/fallbacks.zig").Set = .{},
     /// notes, errors and the status line (stderr for one-shot replies)
     log: *std.Io.Writer,
     log_color: bool,
@@ -885,6 +887,7 @@ pub const Chat = struct {
         if (c.tee) |t| try t.end(r.calls, r.stats.tokens, r.stats.truncated);
         try c.disp.end();
         c.disp.counted(r.stats.tokens);
+        try @import("worse.zig").tell(c, r.stats.worse);
         c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
         c.fresh = 0;
         c.disp.seedMeters(r.stats.context, c.eng.limit(), r.stats.tokPerS());

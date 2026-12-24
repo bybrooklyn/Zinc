@@ -677,6 +677,7 @@ const Stream = struct {
         s.stats.prefill_ns = @intFromFloat(std.math.clamp((num(t.get("prompt_ms")) orelse 0) * 1e6, 0, 1e18));
         s.stats.decode_ns = @intFromFloat(std.math.clamp((num(t.get("predicted_ms")) orelse 0) * 1e6, 0, 1e18));
         s.stats.context = s.stats.prompt + s.stats.tokens;
+        s.stats.worse = @import("../../server/fallbacks.zig").read(t.get("fallbacks"));
     }
 };
 

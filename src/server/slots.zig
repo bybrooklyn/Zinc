@@ -49,6 +49,7 @@ pub const Stat = struct {
     gen: u64 = 0, // the session's counters, summed into the totals
     reuses: u64 = 0,
     loads: u64 = 0,
+    in4: bool = false, // Session.in4
 };
 
 pub const Slots = struct {
@@ -334,7 +335,15 @@ pub const Slots = struct {
         self.take();
         defer self.lock.unlock();
         const st = &self.stats[i];
-        st.* = .{ .live = true, .tokens = s.history.items.len, .kv_bytes = kv, .state_bytes = fixed, .reused = s.reused_tokens, .requests = st.requests + 1, .used = st.used, .used_ns = nowNs(), .gen = s.tokens_generated, .reuses = s.prefix_reuses, .loads = s.disk_loads };
+        st.* = .{ .live = true, .tokens = s.history.items.len, .kv_bytes = kv, .state_bytes = fixed, .reused = s.reused_tokens, .requests = st.requests + 1, .used = st.used, .used_ns = nowNs(), .gen = s.tokens_generated, .reuses = s.prefix_reuses, .loads = s.disk_loads, .in4 = s.in4() };
+    }
+
+    /// Whether a chat held here went to 4 bits (as of its last request).
+    pub fn anyIn4(self: *Slots) bool {
+        self.take();
+        defer self.lock.unlock();
+        for (self.stats) |x| if (x.live and x.in4) return true;
+        return false;
     }
 
     /// Evict slot i, not being served (saved first, as every eviction): the scheduler's

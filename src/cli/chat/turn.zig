@@ -89,6 +89,8 @@ pub const Stats = struct {
     max: usize = 0,
     /// dollars, of a provider's reply (0: nothing, or it does not say)
     cost: f64 = 0,
+    /// what ran worse than it could (server/fallbacks.zig)
+    worse: @import("../../server/fallbacks.zig").Set = .{},
 
     pub fn tokPerS(s: Stats) f64 {
         if (s.tokens < 2 or s.decode_ns == 0) return 0;
