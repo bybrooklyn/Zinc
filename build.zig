@@ -53,6 +53,7 @@ pub fn build(b: *std.Build) void {
     lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp3.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/quant/quant_q4.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/quant/quant_trellis.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_tcq4.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp2_avx512.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp3_avx512.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q4_avx512.c"), .flags = native_flags });

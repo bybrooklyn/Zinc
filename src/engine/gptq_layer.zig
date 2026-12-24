@@ -838,7 +838,7 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
                     const part = j.buf.len / j.o.trellis; // the layer in the 4-bit file, then in the 3-bit one
                     const r = &j.res[e];
                     const stats = if (k == 0) [2]*Stats{ &r.gate_up, &r.gate_up3 } else [2]*Stats{ &r.down, &r.down3 };
-                    for (([_]u8{ 4, 3 })[0..j.o.trellis], stats[0..j.o.trellis], 0..) |bits, s, f| {
+                    for (([_]u8{ 24, 3 })[0..j.o.trellis], stats[0..j.o.trellis], 0..) |bits, s, f| {
                         const st = try quantWHOn(slot, bits, j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], avg[k], j.o, hsum, w[rows * d ..], codes, scales);
                         s.* = .{ .energy = st[0], .err = st[1] };
                         putBpx(j.target.bpx, j.li, e, k == 1, codes, scales, j.buf[f * part ..][0..part]);

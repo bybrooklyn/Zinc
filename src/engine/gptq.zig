@@ -120,6 +120,7 @@ pub fn solveOn(gpu: ?*Slot, bits: ?u8, fmt: Format, rows: usize, d: usize, w: []
 /// The trellis encoder (quant/quant_trellis.c) is in this build.
 pub const trellis_ok = builtin.cpu.arch == .x86_64 and std.Target.x86.featureSetHas(builtin.cpu.features, .avx512f);
 extern "c" fn zinc_trellis_group(bits: c_int, t: [*]const f32, w: [*]const f32, c: ?[*]const f32, d: usize, v: [*]const f32, out: [*]f32) f32;
+extern "c" fn zinc_trellis4_real(tries: c_int, t: [*]const f32, w: [*]const f32, c: ?[*]const f32, d: usize, v: [*]const f32, out: [*]f32, codes: [*]u8, scales: [*]u16) f32;
 
 /// Group g (columns from b0): 3- or 4-bit trellis values stored on the q8s grid, so q8s's
 /// kernels run them. c null: plain rounding of t, no feedback.
@@ -130,6 +131,20 @@ fn trellis(bits: u8, rows: usize, d: usize, b0: usize, w: []const f32, c: ?[]con
     var r0: usize = 0;
     while (r0 < rows) : (r0 += 16) {
         var out: [16 * 128]f32 = undefined;
+        if (bits >= 14) { // the real file's format: 14 (one try), 24 (two); codes are table entries, scales T
+            var cd: [16 * 128]u8 = undefined;
+            var sc: [16]u16 = undefined;
+            err += zinc_trellis4_real(bits / 10, t.ptr + r0 * 128, w.ptr + r0 * d + b0, if (c) |x| x.ptr + b0 * d + b0 else null, d, v.ptr, &out, &cd, &sc);
+            for (0..16) |i| {
+                scales[(r0 + i) * ng + g] = @bitCast(sc[i]);
+                for (0..128) |k| {
+                    const at = (r0 + i) * d + b0 + k;
+                    codes[at] = cd[i * 128 + k];
+                    e[at] = w[at] - out[i * 128 + k];
+                }
+            }
+            continue;
+        }
         err += zinc_trellis_group(bits, t.ptr + r0 * 128, w.ptr + r0 * d + b0, if (c) |x| x.ptr + b0 * d + b0 else null, d, v.ptr, &out);
         for (0..16) |i| {
             const o = out[i * 128 ..][0..128];

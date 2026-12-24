@@ -11,20 +11,12 @@ const Model = @import("model.zig").Model;
 const Pool = @import("pool.zig").Pool;
 
 const every = 5; // each fifth expert
-const V = struct { name: []const u8, prior: f32 = 4096, damp: f32 = 0.01, a: f32 = 1, b: f32 = 1, plain: bool = false };
+const V = struct { name: []const u8, prior: f32 = 4096, damp: f32 = 0.01, a: f32 = 1, b: f32 = 1, bits: u8 = 4, plain: bool = false };
 const vs = [_]V{
     .{ .name = "simple rounding (today's file)", .plain = true },
-    .{ .name = "prior 4096, damp 0.01 (planned)" },
-    .{ .name = "prior 0", .prior = 0 },
-    .{ .name = "prior 512", .prior = 512 },
-    .{ .name = "prior 16384", .prior = 16384 },
-    .{ .name = "prior 65536", .prior = 65536 },
-    .{ .name = "damp 0.002", .damp = 0.002 },
-    .{ .name = "damp 0.05", .damp = 0.05 },
-    .{ .name = "damp 0.2", .damp = 0.2 },
-    .{ .name = "public text only", .b = 0 },
-    .{ .name = "Qwen's answers only", .a = 0 },
-    .{ .name = "Qwen's answers x3", .b = 3 },
+    .{ .name = "test layout (KL 0.026)" },
+    .{ .name = "real layout, one try", .bits = 14 },
+    .{ .name = "real layout, two tries", .bits = 24 },
 };
 const bins = 4; // experts by calibration tokens: under 1K, 4K, 16K, more
 const Res = struct { en: [2]f64 = .{ 0, 0 }, er: [vs.len][2]f64 = @splat(.{ 0, 0 }) };
@@ -179,7 +171,7 @@ const Job = struct {
             @memset(one_, 1);
             const er = w[rows * d ..];
             for (vs, 0..) |v, i| {
-                if (v.plain) gptq.rtnTrellis(4, rows, d, w[0 .. rows * d], one_, er, codes, scales) else {
+                if (v.plain) gptq.rtnTrellis(14, rows, d, w[0 .. rows * d], one_, er, codes, scales) else {
                     for (h, hs[0], hs[1]) |*x, a, b| x.* = v.a * a + v.b * b;
                     const n: usize = @intFromFloat(v.a * @as(f32, @floatFromInt(p[0].counts[e])) + v.b * @as(f32, @floatFromInt(p[1].counts[e])));
                     const tot = v.a * @as(f32, @floatFromInt(p[0].iall_n)) + v.b * @as(f32, @floatFromInt(p[1].iall_n));
@@ -189,7 +181,7 @@ const Job = struct {
                     var o = j.o;
                     o.prior = v.prior;
                     o.damp = v.damp;
-                    _ = try gl.quantWHOn(slot, 4, g, fmt, rows, d, w[0 .. rows * d], n, av, o, h, er, codes, scales);
+                    _ = try gl.quantWHOn(slot, v.bits, g, fmt, rows, d, w[0 .. rows * d], n, av, o, h, er, codes, scales);
                 }
                 const x = gptq.outErrH(rows, d, w[0 .. rows * d], er, hs[2], sym, buf);
                 j.res[e].en[k] = x[0];

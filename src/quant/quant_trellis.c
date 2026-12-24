@@ -7,6 +7,9 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "quant_bp3.h"
+#include "quant_tcq4.h"
+
 enum { M = 64, K = 128 };
 /* unit rms, fitted to the trellis's own choices on Gaussian data */
 static const float lv3[16] = {-2.44097f, -1.77536f, -1.33382f, -1.01318f, -0.74497f, -0.52593f, -0.30041f, -0.11154f, 0.11154f, 0.30041f, 0.52593f, 0.74497f, 1.01318f, 1.33382f, 1.77536f, 2.44097f};
@@ -77,7 +80,7 @@ static inline __m512 nearest(const float *mid, const float *lv, __m512 z) {
 /* One pass with GPTQ's feedback: each of the 64 paths keeps its own targets for the columns still to come, with the
  * errors it made. x targets, w weights, q values [128][16]; c [128][stride d]; sf: a scale factor a row; er: each
  * row's weighted error. */
-static void feedback(const float *lv, int nl, const float *x, const float *w, const float *c, size_t d, const float *v, const float *sf, float *q, float *er) {
+static void feedback(const float *lv, int nl, const float *x, const float *w, const float *c, size_t d, const float *v, const float *sf, const float *fix, const int *st, int *end, float *q, float *er) {
     static _Thread_local _Alignas(64) float left[M][K][16], val[K][M][16]; /* a path's targets (at slot[state]); its value */
     static _Thread_local __mmask16 tb[K][M];
     _Alignas(64) float t[2][16], inv[2][16], cs[M][16];
@@ -92,12 +95,12 @@ static void feedback(const float *lv, int nl, const float *x, const float *w, co
     for (int h = 0; h < 2; h++) for (int r = 0; r < 16; r++) {
         float a = 1e-20f, b = 1e-20f;
         for (int k = h * 64; k < h * 64 + 64; k++) { a += v[k] * x[k * 16 + r] * x[k * 16 + r]; b += v[k]; }
-        t[h][r] = qlog(sqrtf(a / b) * sf[r] + 1e-12f);
+        t[h][r] = fix ? fix[r] : qlog(sqrtf(a / b) * sf[r] + 1e-12f);
         inv[h][r] = 1 / t[h][r];
     }
     int slot[M], ns[M], S[M];
     __m512 cost[M], nx[M];
-    for (int s = 0; s < M; s++) { S[s] = sub(s); slot[s] = s; cost[s] = _mm512_setzero_ps(); memcpy(left[s], x, sizeof left[s]); }
+    for (int s = 0; s < M; s++) { S[s] = sub(s); slot[s] = s; for (int r = 0; r < 16; r++) cs[s][r] = st && st[r] != s ? 1e30f : 0.0f; cost[s] = _mm512_load_ps(cs[s]); memcpy(left[s], x, sizeof left[s]); }
     for (int k = 0; k < K; k++) {
         const __m512 T = _mm512_load_ps(t[k / 64]), I = _mm512_load_ps(inv[k / 64]), W = _mm512_set1_ps(v[k]), wk = _mm512_load_ps(w + k * 16);
         /* states p and p + 32 lead to 2p and 2p + 1, which take over their two slots */
@@ -133,6 +136,8 @@ static void feedback(const float *lv, int nl, const float *x, const float *w, co
     for (int r = 0; r < 16; r++) {
         int s = 0;
         for (int i = 1; i < M; i++) if (cs[i][r] < cs[s][r]) s = i;
+        if (st) s = st[r];
+        if (end) end[r] = s;
         er[r] = cs[s][r];
         for (int k = K - 1; k >= 0; k--) {
             q[k * 16 + r] = val[k][s][r];
@@ -161,10 +166,45 @@ float zinc_trellis_group(int bits, const float *t, const float *w, const float *
         }
     }
     if (c) {
-        feedback(lv, nl, x, wt, c, d, v, bsf, q, best);
+        feedback(lv, nl, x, wt, c, d, v, bsf, 0, 0, 0, q, best);
         for (int r = 0; r < 16; r++) for (int k = 0; k < K; k++) out[r * K + k] = q[k * 16 + r];
     }
     for (int r = 0; r < 16; r++) s += best[r];
+    return s;
+}
+
+/* The same feedback in the real file's format (quant_tcq4.h: its levels, one f16 scale per 128, tail-biting). The scale
+ * and a first end state come from zinc_tcq4_encode without feedback; tries > 1: also from the end state that the
+ * feedback itself picks. codes [16][128] get table entries (0..255), scales [16] the f16 T: w = T (entry - 128). */
+float zinc_trellis4_real(int tries, const float *t, const float *w, const float *c, size_t d, const float *v, float *out, uint8_t *codes, uint16_t *scales) {
+    static _Thread_local float e0[16 * 2048];
+    uint8_t nib[16 * K];
+    float s = zinc_tcq4_encode(t, t, 0, K, v, nib, scales, e0), lv[32];
+    _Alignas(64) float x[K * 16], wt[K * 16], q[K * 16], T[16];
+    float best[16], er[16];
+    int st[2][16];
+    for (int i = 0; i < 32; i++) lv[i] = (float)zinc_tcq4_table[i] - 128.0f;
+    for (int r = 0; r < 16; r++) {
+        T[r] = quarry_f16_to_f32(scales[r]);
+        st[0][r] = 0;
+        for (int j = 0; j < 6; j++) st[0][r] |= (nib[r * K + K - 1 - j] & 1) << j;
+        best[r] = INFINITY;
+        for (int k = 0; k < K; k++) { x[k * 16 + r] = t[r * K + k]; wt[k * 16 + r] = w[r * d + k]; out[r * K + k] = t[r * K + k] - e0[r * K + k]; }
+        if (T[r] == 0) T[r] = 1e-12f; /* a zero row: every level is 0 in the file */
+    }
+    if (c) {
+        if (tries > 1) feedback(lv, 32, x, wt, c, d, v, 0, T, 0, st[1], q, er);
+        for (int i = 0; i < (tries > 1 ? 2 : 1); i++) {
+            feedback(lv, 32, x, wt, c, d, v, 0, T, st[i], 0, q, er);
+            for (int r = 0; r < 16; r++) if (er[r] < best[r]) {
+                best[r] = er[r];
+                for (int k = 0; k < K; k++) out[r * K + k] = q[k * 16 + r];
+            }
+        }
+        s = 0;
+        for (int r = 0; r < 16; r++) s += best[r];
+    }
+    for (int r = 0; r < 16; r++) for (int k = 0; k < K; k++) codes[r * K + k] = (uint8_t)lrintf(out[r * K + k] / T[r] + 128.0f);
     return s;
 }
 #endif
