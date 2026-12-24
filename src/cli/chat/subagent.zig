@@ -19,7 +19,13 @@ const Answer = coder.Coder.Answer;
 
 pub const name = "task";
 
+/// For Zinc's own model: its subagents share one card, and are slower than doing it itself.
 pub const json =
+    \\{"type":"function","function":{"name":"task","description":"Give a long read or a wide search to a subagent. It starts fresh with the same tools, thinks for itself, and only its answer comes back. It saves room in this chat, not time. It cannot see this conversation: put all it needs into prompt, and say what the answer must contain.","parameters":{"type":"object","properties":{"title":{"type":"string","description":"three to six words"},"prompt":{"type":"string"}},"required":["title","prompt"]}}}
+;
+
+/// For a provider's model.
+pub const json_far =
     \\{"type":"function","function":{"name":"task","description":"Give a self-contained piece of work to a subagent. It starts fresh with the same tools, thinks for itself, and only its answer comes back. Good for a review of a file, a wide search, a long read. Several task calls in one reply work side by side: one for each file or question. It cannot see this conversation: put all it needs into prompt, and say what the answer must contain.","parameters":{"type":"object","properties":{"title":{"type":"string","description":"three to six words"},"prompt":{"type":"string"}},"required":["title","prompt"]}}}
 ;
 
@@ -166,7 +172,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
         w.fit(&r, m);
         if ((r.far() != null) != (c.eng.remote.far() != null)) {
             r.project = try w.tools(a, !own);
-            if (!own) system = try std.mem.concat(a, u8, &.{ system, "\n\n", @import("../../tools/guard.zig").short });
+            system = try c.systemFor(a, !own);
         }
     };
     var cv: convo.Convo = .init(c.gpa);

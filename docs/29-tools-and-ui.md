@@ -181,12 +181,19 @@ terminal's process, not in the server.
 
 | Tool | What it does |
 | --- | --- |
-| `read_file` | up to 2,000 lines or 48 KB at a time, with `offset`; a PNG, JPEG or WebP as a picture |
+| `read_file` | up to 2,000 lines or 48 KB at a time, the lines wanted behind the name (`a.zig:40-240`), several files in `paths`; a PNG, JPEG or WebP as a picture |
 | `edit_file` | `old` becomes `new`; `old` must be there once. Line ends, trailing spaces, curly quotes and dashes may differ, and only the matched bytes change. `until` names a long block by its last lines (once after `old`, at least 8 characters): all between is replaced, and the answer says which lines. `edits` is a list of such changes to one file, each on what the one before left: all or none. When `old` is not found the answer shows the nearest lines of the file (tools/edits.zig) |
 | `write_file` | a new file, or all of one whose present content was read to its end (`read_file`, or printed whole by a command); a part of it is not enough. CRLF line ends and a byte order mark stay; a file that is not UTF-8 is refused, `edit_file` changes it |
 | `ask_user` | one to four questions with ready answers, in the panel below; not with `-p` |
-| `run_command` | bash in the folder, in a sandbox (below), 120 s at most: what takes longer goes on in the background, whatever `timeout` the model gave. `outside`: without the sandbox. Linux and macOS; on Windows PowerShell, off unless `ZINC_WIN_COMMANDS=1`. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: tools/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
+| `run_command` | bash in the folder, in a sandbox (below), 120 s at most: what takes longer goes on in the background. `outside`: without the sandbox. Linux and macOS; on Windows PowerShell, off unless `ZINC_WIN_COMMANDS=1`. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: tools/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
 
+- What the model is told (chat/prompt.zig) comes in two lengths with the same facts. Zinc's own model gets
+  about 4,000 characters: how to work, and the tools in the order of use. A provider's model gets about
+  1,900: only what it cannot know (the day the chat began, the system), and nothing that stands in a tool's
+  description. No path is in either. The text and the tools stay the same for the whole chat: another word
+  costs a provider's model its cache, and Claude Opus 5.6 refuses its own signed thinking then. Where no command can run, that is the second sentence, with the
+  reason, and that no build or test can be claimed. Ahead of instruction files and skills stands which of
+  Claude Code's tool names is which here.
 - Paths stay in the folder, also through links, and never reach `.git`. All three file tools also work
   in the chat's own `/tmp` (chat/own_tmp.zig; nothing there is asked about or undone). `read_file` also
   opens ordinary files elsewhere (not hidden ones in HOME, no known login names).

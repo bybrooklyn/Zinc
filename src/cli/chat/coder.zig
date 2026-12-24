@@ -43,17 +43,17 @@ const Allocator = std.mem.Allocator;
 
 /// Sent with every request, byte for byte the same: the prompt's start stays cached.
 /// `run`: where the sandbox works (shell.zig); `user`: somebody is there to ask (ask.zig);
-/// `skill`: there are skills to load.
-pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false }) []const u8 {
+/// `skill`: there are skills to load; `far`: a provider's model reads them.
+pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false }) []const u8 {
     const all = comptime blk: {
-        var out: [8][]const u8 = undefined;
+        var out: [16][]const u8 = undefined;
         for (&out, 0..) |*o, i| {
-            const w: @TypeOf(with) = @bitCast(@as(u3, i));
-            o.* = files_json ++ "," ++ search_json ++ "," ++ @import("subagent.zig").json ++ (if (w.run) "," ++ run_json ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
+            const w: @TypeOf(with) = @bitCast(@as(u4, i));
+            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("subagent.zig").json_far else @import("subagent.zig").json) ++ (if (w.run) "," ++ run_json ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
         }
         break :blk out;
     };
-    return all[@as(u3, @bitCast(with))];
+    return all[@as(u4, @bitCast(with))];
 }
 
 const mac = @import("builtin").os.tag == .macos;
@@ -68,11 +68,11 @@ const skill_json =
 ;
 
 const run_json = if (win) win_json else
-    \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: build, test, git, installs, downloads, anything search cannot do. A sandbox: the web works and other folders can be read when the command names them; this computer's services, the local network and the user's logins do not. Processes left behind end with the command. Over 32 KB of output keeps its start and end, and says where all of it is saved: read_file it. Paths show without the project's folder.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins: git push, gh, changing another folder, a program with a window or its own data"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"},"timeout":{"type":"integer","description":"seconds to wait for it, 120 if not given; then it goes on in the background"}},"required":["command"]}}}
+    \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: build, test, git, installs, downloads, anything search cannot do. You get all it prints: put no tail, head or grep behind a test or a build. Over 32 KB you get the start and the end, and where all of it is saved. After two minutes it goes on in the background, and you go on too. A sandbox: the web works and other folders can be read when the command names them; this computer's services, the local network and the user's logins do not. Processes left behind end with the command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins: git push, gh, changing another folder, a program with a window or its own data"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"}},"required":["command"]}}}
 ;
 
 const win_json =
-    \\{"type":"function","function":{"name":"run_command","description":"Run a PowerShell command in the project's folder: build, test, git, anything search cannot do. A sandbox: no network, and nothing of the user's outside the project. Processes left behind end with the command. Over 32 KB of output keeps its start and end, and says where all of it is saved: read_file it. Paths show without the project's folder.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins and network: git push, gh, installs, downloads, changing another folder"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"},"timeout":{"type":"integer","description":"seconds to wait for it, 120 if not given; then it goes on in the background"}},"required":["command"]}}}
+    \\{"type":"function","function":{"name":"run_command","description":"Run a PowerShell command in the project's folder: build, test, git, anything search cannot do. You get all it prints: cut nothing off a test or a build. Over 32 KB you get the start and the end, and where all of it is saved. After two minutes it goes on in the background, and you go on too. A sandbox: no network, and nothing of the user's outside the project. Processes left behind end with the command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins and network: git push, gh, installs, downloads, changing another folder"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"}},"required":["command"]}}}
 ;
 
 const background_json =
@@ -84,83 +84,15 @@ const search_json =
 ;
 
 const files_json =
-    \\[{"type":"function","function":{"name":"read_file","description":"Read one file (path) or several at once (paths), look at a picture (PNG, JPEG, WebP), or list a folder. Lines go behind the name: src/a.zig:40-120. A long file comes in parts.","parameters":{"type":"object","properties":{"path":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"description":"[\"src/a.zig\", \"src/b.zig:40-120\"]"}}}}},
+    \\[{"type":"function","function":{"name":"read_file","description":"Read files, look at a picture (PNG, JPEG, WebP), or list a folder. Several files go into paths, in one call. Lines go behind the name: src/a.zig:40-240. A long file shows its start and says how to go on.","parameters":{"type":"object","properties":{"path":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"description":"[\"src/a.zig\", \"src/b.zig:40-240\"]"}}}}},
     \\{"type":"function","function":{"name":"edit_file","description":"Replace text in a file. old must stand in the file once, copied exactly with its indentation: keep it short. For a long block give its first lines as old and its last lines as until: all between goes too. Several changes to one file: edits, a list of {old, new, until}, all or none.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"until":{"type":"string","description":"the block's last lines, once after old"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"until":{"type":"string"}},"required":["old","new"]}}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"write_file","description":"Create a file, or replace all of one you have read. To change a file use edit_file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}}
+    \\{"type":"function","function":{"name":"write_file","description":"Create a file, or replace all of one you have read. Your own scripts: /tmp/name. To change a file use edit_file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}}
 ;
 
 /// The server's tools that stay beside these (its own files and code tools work elsewhere).
 pub const keep = "[\"web_search\",\"fetch_url\",\"tool_search\",\"mcp__*\"]";
 
-/// How system() begins: 1.1.3 stored it as the user's own system text (saved.zig).
-pub const opening = "You are Zinc, a coding agent in the user's terminal.";
-
-pub fn system(a: Allocator, root: []const u8, with_run: bool, with_user: bool) ![]const u8 {
-    return systemOf(a, try std.fmt.allocPrint(a, "The project is {s}. You are in that folder already.", .{root}), with_run, with_user);
-}
-
-/// The same for a chat in no project (ground.zig).
-pub fn systemOn(a: Allocator, g: *const ground_zig.Ground, home: []const u8, with_run: bool, with_user: bool) ![]const u8 {
-    return systemOf(a, try g.about(a, home, with_run), with_run, with_user);
-}
-
-fn systemOf(a: Allocator, where: []const u8, with_run: bool, with_user: bool) ![]const u8 {
-    return std.fmt.allocPrint(a, opening ++
-        \\ {s}
-        \\
-        \\A question gets an answer, not a change. A task gets done: go on until it works, and do not ask leave for what was plainly asked.{s}
-        \\
-        \\Be quick. Few large steps, not many small ones:
-        \\- See what is there first: the folder, the files the task is about and their tests, all in one read_file. Calls that do not need each other's result go into one reply.
-        \\- Think briefly, then act. A test run tells more than a long thought.
-        \\- When a README or the user gives rules, check your code against each of them, the odd cases above all, before you say it is done. Tests you wrote yourself only show what you thought of.
-        \\- Use the project's own checks and tools before you write a script. Fix a script with edit_file, never by writing it again.
-        \\- Old output is taken out of a long chat. Do not read again what you still see.
-        \\
-        \\Which tool, and how:
-        \\- search finds text and files; use it for that, not grep, find or ls in a command. The pattern is a regex: add_string|get_string finds both at once. With around 5 it shows five lines on both sides, and often no file has to be opened after it. With only glob it lists files by name.
-        \\- read_file shows files; use it for that, not cat, sed or head in a command. All you need go into paths, in one call: ["src/a.zig", "src/b.zig:40-240"]. Take the whole file when it has under 500 lines, else 200 lines around the place. Never ten lines at a time.
-        \\- edit_file changes a file. old is the shortest piece that stands in it once, copied exactly. Several places in one file go into edits, in one call. When it says Changed, it is done: do not read the file to check.
-        \\- write_file is for a new file.{s}
-        \\- web_search and fetch_url, when you have them, are for an error, a version or an interface you are not sure of. Look it up instead of guessing.
-        \\- task gives a piece of work to a subagent: a review of one file, a wide search, a long read. It starts fresh, thinks for itself and brings back only its answer. For a big job call several in one reply, one for each file or question: they work side by side. Put all it must know into prompt, and what the answer must hold.
-        \\
-        \\Look before you change: search for the place, read that part and what uses it.
-        \\Make the smallest change that does the job, in the style around it. Leave alone what you were not asked to touch, the user's own unfinished changes above all.
-        \\A file that was there before you is the user's: never delete or replace it to make room for yours. Your own scripts and trials go to /tmp.{s}
-        \\
-        \\Say only what the user needs, in the fewest words that are still clear.
-        \\- With a tool call: no text, or one sentence of at most 15 words with what you just found. "The parent class breaks it, not our patch." Never what you will do next, never your reasoning, never "Let me", "Now", "Actually" or "Wait".
-        \\- At the end: the result first, two to four short sentences, or a short list. No headings, no table, nothing the user did not ask for.
-        \\Write in Markdown. Never use an em dash or an en dash: write a full stop or a comma. Name a place in the code as file:line. No praise. The end says what changed, how it was checked and what is left. Never claim a check you did not run.
-    , .{ where, if (with_user) ask_part else "", if (with_run) run_how else "", if (with_run) run_part else "" });
-}
-
-const ask_part = " When the request can mean different things, or before a big change that could go more than one way, ask with ask_user: one round of good questions beats a wrong guess.";
-
-const run_how =
-    \\
-    \\- run_command is for what has to run: build, tests, git, the project's own scripts. One purpose a command. No cd to the project, relative paths, no echo headings, no 2>/dev/null. Of a long output take the part that counts: | tail -40, or a grep on the output. Give a timeout to what may hang.
-    \\- Not sure of a program's flags? Run it with --help first. Never guess a flag.
-    \\- run_command with outside set is only for logins (git push, gh), programs with a window, and changes outside the project.
-;
-
-const run_part =
-    \\
-    \\After a change run what checks it: its test, else the build. When your change broke something, fix it. When the same thing fails twice, stop and find out why before you try again.
-    \\Commit, push, publish or delete only when asked to.
-    \\
-    \\Commands run in a sandbox. In it git and the web work, and a folder outside the project can be read when its path stands in the command. Logins, changes outside the project and programs with a window do not work there. That gh or git looks logged out in the sandbox says nothing about the user. Never search for tokens or keys, and never ask for one in the chat.
-++ (if (mac)
-    \\
-    \\
-    \\This is macOS: sed, date, stat and find are BSD's, not GNU's. In a command /tmp is shut. Your own folder for scratch files is $TMPDIR there, and /tmp to read_file. A server of yours may use the usual ports of development servers and any that stands in the command, but not port 0.
-else if (win)
-    \\
-    \\
-    \\This is Windows, and commands are PowerShell's, not bash's: Get-Content x -Tail 40, $env:NAME, ; between commands. They have no network: what needs it runs with outside set. Your own folder for scratch files is $env:TEMP in a command, and /tmp to read_file.
-else
-    "");
+pub const opening = @import("prompt.zig").opening; // (what the model is told besides is there)
 
 pub const Coder = struct {
     project: *Project, // the one that the running call works in (ground.zig)
@@ -351,6 +283,11 @@ pub const Coder = struct {
     }
 
     /// The same for the user's hooks, in Claude Code's words.
+    /// Whether the model has run_command: there is a sandbox, and nobody left it out.
+    pub fn runs(c: *const Coder) bool {
+        return c.cache != null and if (c.only) |l| @import("only.zig").has(l, "run_command") else true;
+    }
+
     pub fn modeName(c: *const Coder) []const u8 {
         return if (c.planning) "plan" else if (c.mode == .manual) "default" else "auto";
     }

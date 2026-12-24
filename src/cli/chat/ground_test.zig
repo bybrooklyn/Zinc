@@ -143,11 +143,14 @@ test "ground: the first screen's line, and what the model is told of the place" 
     const l = h.g.line(&b);
     try has(l, "your home folder with 2 projects in it: ");
     try has(l, "site");
-    const s = try coder.systemOn(h.ar.allocator(), &h.g, h.home, true, true);
-    try has(s, "~/utils");
-    try has(s, "That is no project of its own.");
-    try has(s, "the user's home folder");
-    try hasNot(s, "The project is");
+    for ([_]bool{ false, true }) |far| {
+        const a = h.ar.allocator();
+        const s = try @import("prompt.zig").system(a, .{ .run = true, .user = true, .far = far, .place = try h.g.about(a, h.home, true) });
+        try has(s, "~/utils");
+        try has(s, "That is no project of its own.");
+        try has(s, "the user's home folder");
+        try hasNot(s, "You are in the project's folder");
+    }
     h.g.stand.below = &.{ .{ .path = "a" }, .{ .path = "b" }, .{ .path = "c" }, .{ .path = "d" }, .{ .path = "e" }, .{ .path = "f" } };
     h.g.stand.more = 3;
     try testing.expectEqualStrings("your home folder with 9 projects in it: a, b, c, d, e, ...", h.g.line(&b));

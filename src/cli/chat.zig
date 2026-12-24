@@ -590,11 +590,6 @@ pub const Ctx = struct {
 
     const no_task = "zinc: no task: the input is empty\n";
 
-    /// The rules for the model in this folder.
-    fn rules(x: Ctx, k: *const coder_zig.Coder) ![]const u8 {
-        return if (k.ground) |g| coder_zig.systemOn(x.arena, g, k.home, k.cache != null, k.user) else coder_zig.system(x.arena, k.project.root, k.cache != null, k.user);
-    }
-
     /// A provider's model answers (and Zinc's server, when it runs, is there to change to).
     fn elsewhere(x: Ctx, t: running.Target, server_up: bool, name: []const u8) !u8 {
         defer x.stderr.flush() catch {}; // (what it says before it gives up)
@@ -674,7 +669,7 @@ pub const Ctx = struct {
             k.allow_file = try std.fmt.allocPrint(x.arena, "{s}/{s}/allowed.json", .{ x.home, config.dataDirName(x.io, x.home) });
             // commands only in the sandbox; their HOME (build caches) is kept beside zn's own data
             const why = @import("../tools/shell.zig").check(x.gpa, x.io);
-            if (@import("builtin").os.tag != .linux) k.no_run = why orelse "";
+            if (why) |w| k.no_run = if (@import("builtin").os.tag != .linux) w else try std.fmt.allocPrint(x.arena, "Commands are off: their sandbox does not work here ({s}). `zn doctor` says what to do", .{w});
             if (why == null) {
                 const dir = try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) });
                 k.cache = try std.fmt.allocPrint(x.arena, "{s}/run-home", .{dir});
@@ -689,6 +684,19 @@ pub const Ctx = struct {
         }
         k.project.free();
         return false;
+    }
+
+    /// The chat works in this folder, and its models are told how (prompt.zig).
+    pub fn tellRules(x: Ctx, c: *repl.Chat, k: *coder_zig.Coder) !void {
+        const prompt = @import("chat/prompt.zig");
+        const pc = @import("../sys/pc.zig");
+        const now: i64 = @intCast(@divFloor(std.Io.Clock.real.now(x.io).nanoseconds, std.time.ns_per_s));
+        var tm = std.mem.zeroes(pc.Tm);
+        const known = pc.localtime_r(&now, &tm) != null;
+        var w: prompt.With = .{ .run = k.runs(), .why = if (k.cache != null) "This run was started with --allowed-tools, and run_command is not among them" else k.no_run, .place = if (k.ground) |g| try g.about(x.arena, k.home, k.runs()) else null, .user = k.user, .far = true, .day = if (known) .{ .weekday = @intCast(tm.wday), .day = @intCast(tm.mday), .month = @intCast(tm.mon), .year = @intCast(tm.year + 1900) } else null };
+        c.coder_far = try prompt.system(x.arena, w);
+        w.far = false;
+        c.useProject(k, try prompt.system(x.arena, w));
     }
 
     /// The user's hooks, and the project's they allowed, for a chat in this folder.
@@ -872,7 +880,7 @@ fn remote(x: Ctx, t: running.Target, server_up: bool) !u8 {
     c.info = .{ .model = if (x.who) |w| w.label() else try modelLabel(x.arena, t.port, r.model_path) };
     if (on) {
         k.user = @import("chat/term.zig").editable(0) and @import("chat/term.zig").editable(1);
-        c.useProject(&k, try x.rules(&k));
+        try x.tellRules(&c, &k);
         c.mcp = @import("chat/mcp.zig").look(x.arena, x.io, x.home, k.project.root) catch .{};
         try x.findHooks(&c, &k);
     }
@@ -1058,7 +1066,7 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     if (k.mode == .manual) try x.stderr.writeAll("zinc: Manual mode, and nobody is here to ask: it only reads. --allowed-tools a,b allows tools.\n");
     var c = x.chat(.{ .remote = &r });
     defer c.deinit();
-    c.useProject(k, try x.rules(k));
+    try x.tellRules(&c, k);
     var hl: headless_zig.Headless = .{ .fmt = x.o.out_format, .out = x.stdout, .gpa = x.gpa, .names = x.arena };
     defer hl.refused.deinit(x.gpa);
     defer hl.whys.deinit(x.gpa);

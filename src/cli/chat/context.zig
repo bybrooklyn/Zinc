@@ -166,6 +166,7 @@ fn system(l: *List, c: *Chat) !void {
     const ours = [_]struct { Part, []const u8, []const u8 }{
         .{ .own, "your system prompt", c.system_user },
         .{ .zinc, "Zinc's instructions", c.coder_text },
+        .{ .zinc, "Zinc's instructions", c.coder_far }, // (one of the two is in it)
         .{ .skills, "the list of skills", c.skills.rules },
     };
     for (ours) |x| {

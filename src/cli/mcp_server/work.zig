@@ -234,7 +234,7 @@ const Work = struct {
         }
         if (r.who) |w_| w_.pen = null;
         if (w.env.net != null) c.skills = .{};
-        c.useProject(&k, try coder.system(a, w.root, k.cache != null, false));
+        try x.tellRules(&c, &k);
         var hooks = @import("../chat/hooks.zig").find(a, io, w.env.home, w.root, k.allow_file, try std.fmt.allocPrint(a, "{s}/{s}/cache", .{ w.env.home, config.dataDirName(io, w.env.home) })) catch null;
         if (hooks) |*h| k.hooks = h; // the user's own, around each tool
         c.to = w.sink();

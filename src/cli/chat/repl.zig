@@ -187,6 +187,7 @@ pub const Chat = struct {
     /// The project's tools (coder.zig); null: a plain chat.
     coder: ?*coder_zig.Coder = null,
     coder_text: []const u8 = "",
+    coder_far: []const u8 = "", // the same for a provider's model (prompt.zig)
     skills: skills_zig.Skills = .{},
     mcp: mcp_zig.Here = .{},
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
@@ -237,7 +238,7 @@ pub const Chat = struct {
 
     fn setTools(c: *Chat) void {
         const k = c.coder.?;
-        const zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0 });
+        const zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null });
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
         const own_ = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
         c.eng.remote.project = own_;
@@ -253,17 +254,27 @@ pub const Chat = struct {
         const duped = try c.gpa.dupe(u8, user);
         c.gpa.free(c.system_user);
         c.system_user = duped;
+        const s = try c.systemFor(c.gpa, c.eng == .remote and c.eng.remote.far() != null);
+        defer c.gpa.free(s);
+        try c.convo.setSystem(s);
+    }
+
+    /// The same for Zinc's own model or for a provider's (`far`): a subagent may be the other one.
+    pub fn systemFor(c: *const Chat, a: std.mem.Allocator, far: bool) ![]u8 {
         const u = std.mem.trim(u8, c.system_user, " \t\r\n");
         const p = std.mem.trim(u8, c.instructions.text, " \t\r\n");
-        const far = c.eng == .remote and c.eng.remote.far() != null; // (Zinc's server adds this one itself)
-        const parts = [_][]const u8{ u, c.coder_text, if (far and c.coder != null) @import("../../tools/guard.zig").short else "", if (c.coder != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p };
+        const k = c.coder;
+        const own_ = if (far and c.coder_far.len > 0) c.coder_far else c.coder_text;
+        const names = if (k != null and (c.skills.rules.len > 0 or p.len > 0 or k.?.ground != null)) @import("prompt.zig").names(k.?.runs()) else "";
+        // (Zinc's server adds the guard itself)
+        const parts = [_][]const u8{ u, own_, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p };
         var joined: std.ArrayList(u8) = .empty;
-        defer joined.deinit(c.gpa);
+        errdefer joined.deinit(a);
         for (parts) |x| if (x.len > 0) {
-            if (joined.items.len > 0) try joined.appendSlice(c.gpa, "\n\n");
-            try joined.appendSlice(c.gpa, x);
+            if (joined.items.len > 0) try joined.appendSlice(a, "\n\n");
+            try joined.appendSlice(a, x);
         };
-        try c.convo.setSystem(joined.items);
+        return joined.toOwnedSlice(a);
     }
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, eng: Backend, out: *std.Io.Writer, color: bool) Chat {
