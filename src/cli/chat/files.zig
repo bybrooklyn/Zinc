@@ -9,7 +9,7 @@ pub fn atWord(line: []const u8, cur: usize) ?struct { start: usize, word: []cons
         i -= 1;
         const c = line[i];
         if (c == '@') return if (i > 0 and std.ascii.isAlphanumeric(line[i - 1])) null else .{ .start = i, .word = line[i + 1 .. @min(cur, line.len)] };
-        if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.' or c == '/')) return null;
+        if (!(std.ascii.isAlphanumeric(c) or c >= 0x80 or c == '_' or c == '-' or c == '.' or c == '/')) return null;
     }
     return null;
 }
@@ -83,6 +83,7 @@ test "@word extraction" {
     const w = atWord("look @src/ma", 12).?;
     try std.testing.expectEqualStrings("src/ma", w.word);
     try std.testing.expectEqual(@as(usize, 5), w.start);
+    try std.testing.expectEqualStrings("größe", atWord("look @größe", 13).?.word);
     try std.testing.expect(atWord("no at here", 10) == null);
     try std.testing.expect(atWord("me@example", 10) == null);
 }
