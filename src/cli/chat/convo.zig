@@ -520,3 +520,44 @@ test "an answer asked for again has the end of the notes, whole characters only"
     try std.testing.expect(std.mem.endsWith(u8, none, "Write your answer now."));
     try std.testing.expectEqualStrings("", (Msg{ .role = .user, .content = s }).said()); // never shown as the user's words
 }
+
+/// What the model is given back of the text it wrote with a step, when that was long: the
+/// findings, at most two sentences, without its plans and doubts. It writes on in the style of
+/// what it sees of itself (46 characters a step instead of 360, on a real chat, 2026-12-24).
+/// Null: it is short enough.
+pub fn gist(a: std.mem.Allocator, text: []const u8) !?[]const u8 {
+    const t = std.mem.trim(u8, text, " \r\n\t");
+    if (t.len <= 120) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var from: usize = 0;
+    var kept: usize = 0;
+    for (t, 0..) |c, i| {
+        const end = c == '\n' or ((c == '.' or c == '!' or c == '?' or c == ':') and (i + 1 == t.len or t[i + 1] == ' ' or t[i + 1] == '\n'));
+        if (!end and i + 1 < t.len) continue;
+        const s = std.mem.trim(u8, t[from .. i + 1], " \n-*#");
+        from = i + 1;
+        if (s.len == 0 or s.len > 160 or aloud(s)) continue;
+        if (out.items.len + s.len > 180) break;
+        if (out.items.len > 0) try out.append(a, ' ');
+        try out.appendSlice(a, s);
+        kept += 1;
+        if (kept == 2) break;
+    }
+    return out.items;
+}
+
+/// A sentence that thinks aloud or announces the next step.
+fn aloud(s: []const u8) bool {
+    if (s[s.len - 1] == '?' or s[s.len - 1] == ':') return true;
+    for ([_][]const u8{ "let me", "let's", "now ", "actually", "wait", "but wait", "but first", "first,", "first ", "next", "i'll", "i will", "i need", "i should", "so let", "hmm", "ok", "okay", "maybe", "perhaps" }) |w| if (std.ascii.startsWithIgnoreCase(s, w)) return true;
+    return std.ascii.findIgnoreCase(s, "let me ") != null;
+}
+
+test "gist: the findings stay, plans and doubts go" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try std.testing.expect(try gist(a, "The parent class breaks it, not our patch.") == null);
+    try std.testing.expectEqualStrings("The boot works again. The bug is in `character_selector.gd`.", (try gist(a, "The boot works again. Let me look at the full log. Actually, the game runs fine normally.\n\nThe bug is in `character_selector.gd`. Is it ours? Wait, let me check git: the old version may tell.")).?);
+    try std.testing.expectEqualStrings("", (try gist(a, "Let me check whether the game uses this class anywhere else before I change the patch, and then let me run the whole thing again with a print in it to see")).?);
+}
