@@ -179,7 +179,7 @@ test "request checks: previous_response_id, parameters on every API, and a requi
     try testing.expectEqualStrings("200 OK", nnull.status);
 }
 
-test "chat completions tell the cached and the thinking tokens" {
+test "count_tokens says what the same message is then read as; chat completions tell cached and thinking tokens" {
     const a = testing.allocator;
     var tok = try bpe.Tokenizer.loadHuggingFaceJson(a,
         \\{"added_tokens":[{"id":4,"content":"<|im_end|>","special":true}], "model":{"type":"BPE","vocab":{"a":0,"b":1,"c":2,"hi":3},"merges":[]}}
@@ -194,6 +194,25 @@ test "chat completions tell the cached and the thinking tokens" {
     defer session.deinit();
     const cfg: http.ServerConfig = .{ .model_path = "fixture", .loaded_model = &session, .tokenizer = &tok, .max_tokens = 3, .default_sample = .{ .temperature = 0, .given = 1 } };
     const H = " HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    const msg = "{\"system\":\"abcabc\",\"tools\":[{\"name\":\"abc\",\"description\":\"aa\",\"input_schema\":{\"type\":\"object\"}}],\"messages\":[{\"role\":\"user\",\"content\":\"abcabcabc\"}]}";
+    const n = try number(a, cfg, "POST /v1/messages/count_tokens?beta=true" ++ H ++ msg, &.{"input_tokens"});
+    try testing.expectEqual(@as(usize, 0), session.history.items.len); // counted, not read
+    try testing.expectEqual(n, try number(a, cfg, "POST /v1/messages" ++ H ++ msg, &.{ "usage", "input_tokens" }));
+    // more than fits is still a number, past the context
+    const whole = session.max_context;
+    session.max_context = 20;
+    const long = "{\"messages\":[{\"role\":\"user\",\"content\":\"" ++ @as([600]u8, @splat('a')) ++ "\"}]}";
+    const over = try number(a, cfg, "POST /v1/messages/count_tokens" ++ H ++ long, &.{"input_tokens"});
+    try testing.expect(over >= 600 and over < 700);
+    session.max_context = whole;
+    for ([_][]const u8{ "{}", "{\"messages\":3}", "abc" }) |bad| {
+        const req = try std.mem.concat(a, u8, &.{ "POST /v1/messages/count_tokens" ++ H, bad });
+        defer a.free(req);
+        const r = try http.handleRequest(a, cfg, req);
+        defer a.free(r.body);
+        try testing.expectEqualStrings("400 Bad Request", r.status);
+        try testing.expect(std.mem.startsWith(u8, r.body, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\""));
+    }
     // the same question again: most of it is still held
     const chat = "POST /v1/chat/completions" ++ H ++ "{\"messages\":[{\"role\":\"user\",\"content\":\"cccbbbaaa\"}]}";
     try testing.expectEqual(@as(usize, 0), try number(a, cfg, chat, &.{ "usage", "prompt_tokens_details", "cached_tokens" }));

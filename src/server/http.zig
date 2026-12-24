@@ -42,6 +42,7 @@ const capture_mod = @import("capture.zig");
 const friendly = @import("friendly_err.zig");
 const embed = @import("../embed/embed.zig");
 pub const embed_http = @import("embed_http.zig");
+const count_tokens = @import("count_tokens.zig");
 const chat_usage = @import("usage.zig").Chat;
 pub const request_cancel = @import("request_cancel.zig");
 
@@ -1307,6 +1308,14 @@ pub fn withImagesFit(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bp
     return try encodeImages(alloc, cfg, tok, prompt, &p, null);
 }
 
+/// The prompt's tokens once its images stand in it, none encoded.
+pub fn lengthWithImages(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.Tokenizer, prompt: *const Prompt) !usize {
+    var p = try planImages(alloc, cfg, tok, prompt) orelse return prompt.ids.len;
+    defer p.deinit(alloc);
+    _ = tooManyWith(cfg, prompt, p);
+    return friendly.size.prompt;
+}
+
 /// Whether the prompt is over the context once its images stand in it.
 fn tooManyWith(cfg: ServerConfig, prompt: *const Prompt, p: engine.vision_input.Plan) bool {
     friendly.size.prompt = prompt.ids.len - p.ones.len + engine.vision_input.tokens(p, visionOf(cfg).?);
@@ -1990,9 +1999,14 @@ test "item 6: API error bodies never mention zn chat or /undo; harness text may"
 
 pub fn handleRequest(alloc: std.mem.Allocator, cfg: ServerConfig, req: []const u8) !Response {
     return handleRequestWithSocket(alloc, cfg, req, null, null) catch |err| {
-        const failure = ChatFailure.fromError(chatApi(req) orelse return err, err, frontFit());
-        return .{ .status = failure.status, .content_type = "application/json", .body = try alloc.dupe(u8, failure.body) };
+        return refused(alloc, chatApi(req) orelse return err, err);
     };
+}
+
+/// What `api`'s client is told when its request failed with `err`.
+pub fn refused(alloc: std.mem.Allocator, api: chat.Api, err: anyerror) !Response {
+    const f = ChatFailure.fromError(api, err, frontFit());
+    return .{ .status = f.status, .content_type = "application/json", .body = try alloc.dupe(u8, f.body) };
 }
 
 /// A /v1 chat body as serveRequestInner parsed it (root: the object, else null).
@@ -2033,6 +2047,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
         if (r) |x| return .{ .status = x.status, .content_type = "application/json", .body = try alloc.dupe(u8, x.body) };
     }
     if (std.mem.startsWith(u8, req_line, "POST ") and std.mem.eql(u8, requestPath(req_line), "/tokenize")) return tokenize(alloc, cfg, req);
+    if (std.mem.startsWith(u8, req_line, "POST ") and std.mem.eql(u8, requestPath(req_line), count_tokens.path)) return count_tokens.handle(alloc, cfg, req);
     if (std.mem.startsWith(u8, req_line, "POST ") and std.mem.eql(u8, requestPath(req_line), "/v1/embeddings")) return embed_http.handleEmbeddings(alloc, cfg, req);
     if (std.mem.startsWith(u8, req_line, "POST ")) if (try embed_http.handleCancel(alloc, requestPath(req_line), ownerOf(cfg, req, fd))) |r| return r;
     if (try tools_http.route(alloc, cfg, req)) |r| return r;

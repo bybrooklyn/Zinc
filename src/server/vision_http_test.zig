@@ -171,6 +171,23 @@ test "a UI-shaped screenshot request streams progress, then a reply; a cached re
     try std.testing.expectEqual(0, count(r2, "\"prompt_progress\""));
     try std.testing.expect(std.mem.endsWith(u8, r2, "data: [DONE]\n\n"));
 
+    // counted for Anthropic's clients as the picture is then read, and without an encode
+    const ant = "{{\"max_tokens\":2,\"messages\":[{{\"role\":\"user\",\"content\":[{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"{s}\"}}}}]}}]}}";
+    var small: [2]usize = undefined;
+    for ([_][]const u8{ "/count_tokens", "" }, &small) |tail, *n| {
+        const b = try std.fmt.allocPrint(gpa, "POST /v1/messages{s} HTTP/1.1\r\nHost: localhost\r\n\r\n" ++ ant, .{ tail, b64 });
+        defer gpa.free(b);
+        const r = try http.handleRequest(gpa, cfg, b);
+        defer gpa.free(r.body);
+        n.* = 0;
+        for ([_][]const u8{ "\"input_tokens\":", "\"cache_read_input_tokens\":" }) |k| { // (held from the chat above)
+            const at = std.mem.indexOf(u8, r.body, k) orelse continue;
+            n.* += try std.fmt.parseInt(usize, std.mem.sliceTo(std.mem.sliceTo(r.body[at + k.len ..], ','), '}'), 10);
+        }
+    }
+    try std.testing.expect(small[0] >= 64);
+    try std.testing.expectEqual(small[0], small[1]);
+
     // an image that does not decode is a 400 before any stream starts
     const bad = try uiRequest(gpa, "iVBORw0KGgoAAAAA");
     defer gpa.free(bad);
