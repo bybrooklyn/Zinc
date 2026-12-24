@@ -1,4 +1,4 @@
-# ZInC matvec autotuner
+# Zinc matvec autotuner
 
 Run on CUDA device 0 from the repository root.
 

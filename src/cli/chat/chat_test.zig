@@ -174,7 +174,7 @@ test "the thinking budget ends the thinking; a cut reply continues from its own 
         return error.TestUnexpectedResult;
     }
     try std.testing.expect(r.truncated and c.cut);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "reply cut at 5 tokens") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "stopped at 5 tokens") != null);
 
     // 'continue' carries on from the reply's tokens: nothing is prefilled again
     const before = m.content.len;
@@ -366,7 +366,7 @@ test "zn chat saves to the conversation store; /history and resume continue one"
         try std.testing.expect(c1.msgs.items[4].object.get("tools") != null);
     }
     try std.testing.expect(try d.line("/history"));
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "2. another topic") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), " 2.  now  another topic (") != null);
     try std.testing.expect(try d.line("/history 2"));
     try std.testing.expectEqualStrings("another topic", d.convo.msgs.items[0].content);
     try std.testing.expect(try d.line("and more"));

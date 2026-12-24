@@ -120,7 +120,7 @@ static bool open_instance(void) {
     getInstanceProcAddr = (PFN_vkVoid(*)(VkInstance, const char *))lib_sym(lib, "vkGetInstanceProcAddr");
     if (!getInstanceProcAddr) return false;
     createInstance = (VkResult(*)(const VkInstanceCreateInfo *, const void *, VkInstance *))getInstanceProcAddr(NULL, "vkCreateInstance");
-    VkApplicationInfo app = { ST_APPLICATION_INFO, NULL, "zn", 1, "ZInC", 1, VK_API(1, 3) };
+    VkApplicationInfo app = { ST_APPLICATION_INFO, NULL, "zn", 1, "Zinc", 1, VK_API(1, 3) };
     const char *layer = "VK_LAYER_KHRONOS_validation";
     bool val = getenv("ZINC_VK_VALIDATE") != NULL;
     VkInstanceCreateInfo ci = { ST_INSTANCE_CREATE_INFO, NULL, 0, &app, val ? 1u : 0u, &layer, 0, NULL };

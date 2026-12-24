@@ -255,7 +255,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
         try out.writeAll("  no package and no checkpoint: `zn pull` downloads the ready-made package (42 GB)\n");
         if (free < 125) try out.print("  {s}only {d:.0} GiB free: the checkpoint and experts need ~120 GiB (the package 42 GB, --variant lite 31 GB){s}\n", .{ yellow, free, reset });
         // only a typed yes or --yes downloads; Enter and EOF do not
-        if (try ask.yes(out, "Download the checkpoint now (resumable; ~104 GiB)?", false)) {
+        if (try ask.yes(out, "Download the checkpoint now (112 GB, resumable)?", false)) {
             if (!runSelf(io, a, &.{ "pull", "--run", "--out", p.model }, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");
         } else if (!ask.tty) try out.writeAll("  no terminal to ask on: `zn setup --yes` downloads without asking\n");
     }
@@ -283,7 +283,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     if (@import("builtin").os.tag == .linux and lock < 16 << 30 and @import("../engine/ram_budget.zig").autoLite(total_ram) == null) try out.print("  {s}fine without root; optional: add `{s} - memlock 16777216`" ++ " to /etc/security/limits.conf and log in again (`zn doctor`: residency){s}\n", .{ dim, std.mem.span(libc.getenv("USER") orelse "you"), reset });
 
     // context: the model handles 1M tokens natively; the limit is a cap, KV grows as used
-    try out.print("\n{s}Context limit{s} {s}(native 1M; a cap, nothing reserved: KV takes 20 KiB of RAM a token, ~6 KiB as NVFP4 past 128K when RAM runs short){s}\n", .{ cyan, reset, dim, reset });
+    try out.print("\n{s}The longest conversation{s} {s}(only a limit: memory is taken as it grows, and a full one goes on in a smaller form){s}\n", .{ cyan, reset, dim, reset });
     const ctx = ctxChoice(ram_gib);
     const fixed = [_]usize{ 32768, 131072, 262144, 1048576 };
     var opts: [5]usize = undefined;
@@ -296,7 +296,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     for (fixed) |n| {
         const gib = @as(f64, @floatFromInt(n * kv_bytes_per_token)) / (1 << 30);
         const over = if (ctx.fit) |f| n > f else gib > ctx.spare;
-        try out.print("    [{d}] {d:>7} tokens  {d:>5.1} GiB at full length{s}\n", .{ n_opts + 1, n, gib, if (!over) "" else if (ctx.fit != null) "  (more than the RAM budget holds: refused or cut past it)" else "  (more than this machine can spare in BF16)" });
+        try out.print("    [{d}] {d:>7} tokens  {d:>5.1} GiB of RAM when full{s}\n", .{ n_opts + 1, n, gib, if (!over) "" else if (ctx.fit != null) "  (more than the RAM budget holds)" else "  (more than this PC has free now)" });
         opts[n_opts] = n;
         n_opts += 1;
     }
@@ -433,8 +433,8 @@ pub fn claudeStep(a: std.mem.Allocator, ask: Ask, out: *std.Io.Writer) !void {
 }
 
 pub fn nextSteps(out: *std.Io.Writer) !void {
-    try out.print("\n{s}Ready.{s} Run `zn chat` or `zn serve`.\n", .{ bold, reset });
-    try out.print("\n{s}Start{s}\n  zn serve            {s}# the server (OpenAI, Anthropic and Responses APIs) on :8080{s}\n  zn claude | codex | opencode | pi    {s}# a coding agent against it{s}\n  zn gen --user \"hi\"  {s}# one reply in the terminal{s}\n", .{ bold, reset, dim, reset, dim, reset, dim, reset });
+    try out.print("\n{s}Ready.{s}\n", .{ bold, reset });
+    try out.print("  zinc        {s}the coding agent, in a project folder{s}\n  zn serve    {s}the web page and the APIs, on port 8080{s}\n  zn claude   {s}Claude Code on the local model (also codex, opencode, pi){s}\n", .{ dim, reset, dim, reset, dim, reset });
     try out.flush();
 }
 

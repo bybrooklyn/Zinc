@@ -34,7 +34,7 @@ fn run(init: std.process.Init) !u8 {
     zinc.child.dieWithParent(); // started by another zn (sys/child.zig)
     zinc.sys_pc.initConsole();
     const arena = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(arena);
+    const args = try zinc.names.asZn(arena, try init.minimal.args.toSlice(arena));
     const io = init.io;
     // zn doctor's GPU probe (cli/doctor_gpu.zig): a child that only asks one driver
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-probe")) return zinc.doctor_gpu.child(args[2]);
@@ -135,6 +135,12 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "stop")) return zinc.ctl.runStop(io, arena, zinc.running.target(io, arena, home), args[2..], stdout);
     if (std.mem.eql(u8, cmd, "pause") or std.mem.eql(u8, cmd, "resume")) return zinc.ctl.runPower(arena, zinc.running.target(io, arena, home), cmd[0] == 'p', args[2..], stdout);
 
+    for ([_][]const u8{ "claude", "codex", "hermes", "opencode", "pi" }) |c| if (std.mem.eql(u8, cmd, c) and args.len > 2 and zinc.cli_io.wantsHelp(args[2])) {
+        try stdout.print("usage: zn {s}{s} [its own arguments]\n\n  Runs {s} on the local model. Starts the server when there is none.\n", .{ c, if (c[0] == 'p') " [--persist]" else "", c });
+        if (c[0] == 'p') try stdout.writeAll("  --persist keeps Zinc in pi's settings, so a plain `pi` can use it too.\n");
+        try stdout.flush();
+        return 0;
+    };
     if (std.mem.eql(u8, cmd, "claude")) return zinc.launch.runAgent(io, arena, .claude, zinc.running.target(io, arena, home).port, false, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "codex")) return zinc.launch.runAgent(io, arena, .codex, zinc.running.target(io, arena, home).port, false, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "hermes")) return zinc.launch.runAgent(io, arena, .hermes, zinc.running.target(io, arena, home).port, false, args[2..], stdout);
@@ -346,7 +352,7 @@ fn run(init: std.process.Init) !u8 {
         return 0;
     }
 
-    try raw_stderr.print("zn: unknown command '{s}'\n", .{cmd});
+    if (zinc.names.isAgent(args[0])) try raw_stderr.print("zinc: put a first message in quotes: zinc \"{s} ...\"\n", .{cmd}) else try raw_stderr.print("zn: there is no command '{s}'; `zn help` lists them\n", .{cmd});
     try raw_stderr.flush();
     return @backingInt(zinc.config.ExitCode.usage);
 }

@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ZInC</title>
+<title>Zinc</title>
 <style>
   :root { color-scheme: dark; --bg:#14161a; --panel:#1c1f25; --line:#2c313a; --text:#e6e8eb; --dim:#8b93a1; --accent:#6ea8fe; }
   * { box-sizing: border-box; }
@@ -28,7 +28,7 @@
   @media (max-width:700px) { body { grid-template-columns:1fr; } aside { display:none; } }
 </style>
 <aside>
-  <h1>ZInC</h1>
+  <h1>Zinc</h1>
   <div id="status">connecting…</div>
   <label for="model">Model</label><select id="model"></select>
   <label for="system">System prompt</label><textarea id="system" rows="3" placeholder="optional"></textarea>
@@ -91,7 +91,7 @@ const scroll = () => { $('log').scrollTop = $('log').scrollHeight; };
 async function send(text) {
   messages.push({ role: 'user', content: text });
   add('user', 'You').append(text);
-  const el = add('assistant', 'ZInC');
+  const el = add('assistant', 'Zinc');
   const think = document.createElement('details'), thinkBody = document.createElement('div');
   think.innerHTML = '<summary>Thinking…</summary>'; think.open = true; think.append(thinkBody);
   const answer = document.createElement('div');

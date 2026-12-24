@@ -45,14 +45,14 @@ pub const Arg = enum { none, optional, needed };
 /// `skills.zig` lists its own in this shape too.
 pub const Named = struct { name: []const u8, desc: []const u8, arg: Arg = .none };
 
-/// What a "/" shows (menu.zig), the most used first.
+/// What a "/" shows (menu.zig), the most used first. The sampling ones only stand in /help.
 pub const list = [_]Named{
-    .{ .name = "/clear", .desc = "start a new conversation" },
+    .{ .name = "/plan", .desc = "look and plan first, change nothing", .arg = .optional },
     .{ .name = "/undo", .desc = "take back the last exchange and what it did to files, or /clear" },
     .{ .name = "/redo", .desc = "bring back what /undo took" },
+    .{ .name = "/clear", .desc = "start a new conversation" },
     .{ .name = "/history", .desc = "go on with an earlier conversation", .arg = .optional },
     .{ .name = "/compact", .desc = "make room: a summary stands for the conversation", .arg = .optional },
-    .{ .name = "/plan", .desc = "look and plan first, change nothing", .arg = .optional },
     .{ .name = "/btw", .desc = "a quick question beside the work, not kept", .arg = .needed },
     .{ .name = "/copy", .desc = "copy the last answer, or a code block of it" },
     .{ .name = "/config", .desc = "settings: start mode, thinking, notifications" },
@@ -68,13 +68,6 @@ pub const list = [_]Named{
     .{ .name = "/save", .desc = "write the conversation to a file", .arg = .needed },
     .{ .name = "/load", .desc = "read a conversation from a file", .arg = .needed },
     .{ .name = "/max", .desc = "the longest answer, in tokens", .arg = .optional },
-    .{ .name = "/temp", .desc = "sampling temperature", .arg = .needed },
-    .{ .name = "/top_p", .desc = "sampling: top-p", .arg = .needed },
-    .{ .name = "/top_k", .desc = "sampling: top-k", .arg = .needed },
-    .{ .name = "/presence", .desc = "sampling: presence penalty", .arg = .needed },
-    .{ .name = "/frequency", .desc = "sampling: frequency penalty", .arg = .needed },
-    .{ .name = "/repetition", .desc = "sampling: repetition penalty", .arg = .needed },
-    .{ .name = "/seed", .desc = "sampling: a fixed seed, or random", .arg = .needed },
     .{ .name = "/exit", .desc = "quit" },
     .{ .name = "/skills", .desc = "the skills this chat can load, or you run as /name" },
     .{ .name = "/mcp", .desc = "MCP servers and their tools", .arg = .optional },
@@ -147,49 +140,91 @@ pub fn isUnknown(cmd: Cmd) bool {
 }
 
 pub const help =
-    \\  /help                 this list
-    \\  /clear                start a new conversation
-    \\  /system <text>        set the system prompt (no text: show it; /system - drops it)
-    \\  /think auto|off|low|medium|high|xhigh|N   thinking budget in tokens (low 512,
-    \\                        medium 2K, high 8K, xhigh 32K; auto: by the message)
-    \\  /think show|hide      the thinking as it streams, or one summary line
-    \\  /temp <t>  /top_p <p>  /top_k <k>   sampling (temp 0: greedy)
-    \\  /presence <p>  /frequency <p>  /repetition <r>   anti-repetition penalties
-    \\                        (presence/frequency -2..2, repetition 0..2, 1: off)
-    \\  /seed <n>|random      seed each reply (random: fresh entropy)
-    \\  /max <tokens>|auto    answer length limit (auto: 32K or more, as the context allows)
-    \\  /continue             carry on with a reply cut at /max (or type: continue)
-    \\  /image <path>         attach a PNG, JPEG or WebP to the next message (or paste
-    \\                        its path, type @file.png, or Ctrl+V a picture)
-    \\  /save <file>  /load <file>   conversation as JSON (an OpenAI chat request)
-    \\  /stats                last reply and session counters
-    \\  /retry                sample the last reply again
-    \\  /undo                 take back the last exchange, and what it and its commands did to files;
-    \\                        after /clear: the conversation comes back
-    \\  /redo                 bring back what /undo took, until you go on
-    \\  /compact [what to keep]   a summary by the model stands for the conversation; it also comes
-    \\                        by itself when the context is four fifths full
-    \\  /plan [what]          plan mode: it looks, asks and plans, and changes nothing until you start it
-    \\  /btw <question>       a quick question beside the work, also while it goes on; not kept
-    \\  /copy                 the last answer or one of its code blocks, to the clipboard
-    \\  /config               settings: start mode, thinking, notifications
-    \\  /model info           model, experts, placement, context
-    \\  /history [N|id]       saved conversations; N or an id continues one
-    \\  /instructions         the AGENTS.md/CLAUDE.md files loaded at start (docs/16)
-    \\  /review  /commit  /init   tasks: review the uncommitted changes, commit them, write AGENTS.md
-    \\  /skills               the skills found at start; /name arguments runs one
-    \\  /find TEXT            search the project's files (a regex; no capital: case does not matter)
-    \\  /mcp [NAME]           MCP servers, or one's tools; /mcp add takes the project's .mcp.json
-    \\  /exit                 quit (also Ctrl+D)
-    \\  keys: Shift+Enter, Alt+Enter, Ctrl+J or a trailing \ for a new line; Ctrl+C or Esc stops a reply
-    \\        or clears the line (Ctrl+C twice on an empty one quits); Shift+Tab: Auto, Plan, Manual;
-    \\        Up/Down history, Ctrl+R searches it, Ctrl+O shows a step in full;
-    \\        / lists the commands and @ the files: arrows choose, Enter or Tab takes one;
-    \\        !command runs it in your shell and shows Zinc what it said;
-    \\        Ctrl+Z takes back an edit, Ctrl+Y puts back what Ctrl+U, K or W cut;
-    \\        //text sends a line starting with /
+    \\  the chat
+    \\    /clear                   start a new conversation
+    \\    /history [N]             earlier conversations; N goes on with one
+    \\    /retry  /continue        answer the last message again; go on with a reply that was cut
+    \\    /btw <question>          a quick question beside the work, also while it goes on; not kept
+    \\    /image <path>            attach a picture (also Ctrl+V, @file.png, or its path pasted)
+    \\    /copy                    copy the last answer, or a code block of it
+    \\    /compact [what to keep]  make room: a summary stands for the conversation (it also comes by itself)
+    \\
+    \\  the project
+    \\    /plan [what]             look and plan first; nothing changes until you start it
+    \\    /undo  /redo             take back the last exchange and what it did to files; bring it back
+    \\    /find <text>             search the files (a regex; without capitals, case does not matter)
+    \\    /review  /commit  /init  look over the changes; commit them; write an AGENTS.md
+    \\    /instructions            the AGENTS.md and CLAUDE.md files it follows
+    \\    /skills  /mcp [NAME]     what it can load; tool servers (/mcp add: the ones in .mcp.json)
+    \\
+    \\  settings
+    \\    /config                  start mode, thinking, notifications
+    \\    /think <how long>        auto, off, low, medium, high, xhigh or a number of tokens; show or hide
+    \\    /model  /stats           the model and where it runs; speed and token counts
+    \\    /system <text>           the system prompt (nothing: show it; -: the usual one again)
+    \\    /max <tokens>            the longest answer (auto: as the context allows)
+    \\    /save  /load <file>      the conversation to a file and back
+    \\    /temp /top_p /top_k /presence /frequency /repetition /seed   sampling
+    \\
+    \\  keys
+    \\    Shift+Enter              a new line (also Alt+Enter, Ctrl+J, or \ at the end)
+    \\    Shift+Tab                Auto, Plan, Manual
+    \\    Esc                      stop the reply, or clear the line; Ctrl+C twice leaves
+    \\    Ctrl+O                   the last step in full
+    \\    Ctrl+R                   search what you typed before; Up and Down go through it
+    \\    Ctrl+Z  Ctrl+Y           take back an edit; put back what Ctrl+U, K or W cut
+    \\    @file  !command          name a file; run a command yourself, and Zinc sees what it said
+    \\    //text                   a message that begins with /
     \\
 ;
+
+/// help with its headings bold and what each line says dim, wrapped under itself.
+pub fn writeHelp(w: *std.Io.Writer, color: bool, width: usize) !void {
+    const bold = if (color) "\x1b[1m" else "";
+    const dim = if (color) "\x1b[2m" else "";
+    const off = if (color) "\x1b[0m" else "";
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, help, "\n"), '\n');
+    while (it.next()) |l| {
+        if (l.len < 3 or l[2] != ' ') {
+            try w.print("{s}{s}{s}\n", .{ if (l.len > 0) bold else "", l, if (l.len > 0) off else "" });
+            continue;
+        }
+        const at = if (l.len > help_col and l[help_col - 1] == ' ') help_col else if (std.mem.lastIndexOf(u8, l, "   ")) |i| i + 3 else l.len;
+        try w.print("{s}{s}", .{ l[0..at], dim });
+        var col = at;
+        var first = true;
+        var words = std.mem.tokenizeScalar(u8, l[at..], ' ');
+        while (words.next()) |x| {
+            if (!first and col + 1 + x.len > @max(width, help_col + 20)) {
+                try w.writeByte('\n');
+                try w.splatByteAll(' ', help_col);
+                col = help_col;
+            } else if (!first) {
+                try w.writeByte(' ');
+                col += 1;
+            }
+            try w.writeAll(x);
+            col += x.len;
+            first = false;
+        }
+        try w.print("{s}\n", .{off});
+    }
+}
+const help_col = 29;
+
+test "help: nothing is lost, and what a line says wraps under itself" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try writeHelp(&out.writer, false, 200);
+    try std.testing.expectEqualStrings(help, out.written());
+    out.clearRetainingCapacity();
+    try writeHelp(&out.writer, false, 80);
+    var it = std.mem.splitScalar(u8, out.written(), '\n');
+    while (it.next()) |l| try std.testing.expect(l.len <= 80);
+    var a = std.mem.tokenizeAny(u8, help, " \n");
+    var b = std.mem.tokenizeAny(u8, out.written(), " \n");
+    while (a.next()) |x| try std.testing.expectEqualStrings(x, b.next().?);
+}
 
 /// The command after a "!", for the user's shell: one line, and no picture's Markdown.
 pub fn own(line: []const u8) ?[]const u8 {
@@ -272,6 +307,7 @@ test "every command in the list is one, with what it asks for" {
     for (list) |c| {
         const p = parse(c.name).?;
         try std.testing.expect(c.desc.len > 0 and (p == .bad) == (c.arg == .needed));
+        try std.testing.expect(std.mem.indexOf(u8, help, c.name) != null or std.mem.eql(u8, c.name, "/help") or std.mem.eql(u8, c.name, "/exit"));
     }
     for (values("/think")) |v| {
         var b: [32]u8 = undefined;

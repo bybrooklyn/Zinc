@@ -93,6 +93,7 @@ pub const cli_io = @import("cli/cli_io.zig");
 pub const serve_cmd = @import("cli/serve.zig");
 pub const setup_web_cmd = @import("cli/setup_web.zig");
 pub const chat_cmd = @import("cli/chat.zig");
+pub const names = @import("cli/names.zig");
 pub const quant_cmd = @import("cli/quant.zig");
 pub const zir_cmd = @import("cli/zir.zig");
 pub const kld_cmd = @import("cli/kld.zig");

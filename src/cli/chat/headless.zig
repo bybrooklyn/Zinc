@@ -302,7 +302,7 @@ pub fn run(x: anytype, c: anytype, eng: *turn.Engine) !u8 {
     }
     const msg = std.mem.trim(u8, message, " \t\r\n");
     if (msg.len == 0) {
-        try x.stderr.writeAll("zn chat: empty message\n");
+        try x.stderr.writeAll("zinc: an empty message\n");
         return @backingInt(config.ExitCode.usage);
     }
     try c.addUser(msg, false);

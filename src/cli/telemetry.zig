@@ -1309,7 +1309,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, home: []const u8, args: []const []c
     }
     if (std.mem.eql(u8, sub, "status")) {
         const st = state(io, home);
-        const where = if (!st.present) "no config yet (run `zn setup`)" else if (st.hard_off) "hard off (ZINC_TELEMETRY=0, or the telemetry.off file in the data directory; `zn telemetry on` removes it)" else "config";
+        const where = if (!st.present) "not set up yet" else if (st.hard_off) "by ZINC_TELEMETRY=0, or the telemetry.off file in the data folder; `zn telemetry on` removes that" else "in config.json";
         try out.print("zn telemetry: {s} ({s})\n", .{ if (st.active()) "on" else "off", where });
         try out.print("  endpoint: {s}\n", .{endpoint()});
         if (endpointRefused()) try out.print("  note: ZINC_TELEMETRY_URL refused (only https, or http to loopback); using the default\n", .{});
@@ -1333,9 +1333,9 @@ pub fn run(io: std.Io, a: std.mem.Allocator, home: []const u8, args: []const []c
         try out.flush();
         return 0;
     }
-    try out.print("usage: zn telemetry on|off|status|preview\n", .{});
+    try out.print("usage: zn telemetry on|off|status|preview     (preview: what it would send)\n", .{});
     try out.flush();
-    return @backingInt(config.ExitCode.usage);
+    return if (@import("cli_io.zig").wantsHelp(sub)) 0 else @backingInt(config.ExitCode.usage);
 }
 
 /// The exact JSON the next report would contain (sample error, nothing sent).

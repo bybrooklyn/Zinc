@@ -48,6 +48,11 @@ pub fn logProgress(out: *std.Io.Writer, pct: ?u32) !void {
 /// the real model `dir` after launch's log tail.
 pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: running.Target, dir: []const u8, out: *std.Io.Writer, err_out: *std.Io.Writer, o: Opts) !bool {
     if (running.probe(a, t.port) != null) return true;
+    if (o.exe_override == null and !friendly.modelPresent(io, dir)) { // (a server would only say the same)
+        try friendly.explain(err_out, error.FileNotFound, "", dir);
+        try err_out.flush();
+        return false;
+    }
     const serve_args = try a.alloc([]const u8, 2);
     serve_args[0] = "--model";
     serve_args[1] = dir;

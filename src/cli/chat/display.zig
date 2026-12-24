@@ -155,6 +155,9 @@ pub const Display = struct {
             return d.out.flush();
         }
         if (line.len > 1 and line[0] == '/' and line[1] != '/') {
+            d.lock.lockUncancelable(d.io);
+            d.done = ""; // it was about the answer above, not about what a command says
+            d.lock.unlock(d.io);
             try d.out.print("\x1b[2m› {f}\x1b[0m\n", .{text.safe(line)});
             return d.out.flush();
         }
@@ -163,7 +166,7 @@ pub const Display = struct {
         const w = @max(d.width, 12) - 1;
         const tone = d.th.user.seq();
         for (try Renderer.lines(arena.allocator(), line, w - 4, .{ .out = undefined, .cell = true, .markdown = false, .base = tone })) |l| {
-            if (tone.len > 0) try d.out.print("{s}\x1b[{d}X", .{ tone, w });
+            if (tone.len > 0) try d.out.print("{s}\x1b[{d}X", .{ tone, w + 1 });
             // the tone sets it off; with none, a faint bar
             try d.out.print("{s} {s}\x1b[0m\n", .{ if (tone.len > 0) " " else "\x1b[2m▌\x1b[39m", l });
         }

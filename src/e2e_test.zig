@@ -141,7 +141,7 @@ test "zn chat uses a running server; zn status and zn stop" {
     var stopped = false;
     defer if (!stopped) s.child.kill(io);
 
-    // detection: ZInC answers /health; a closed port is nothing
+    // detection: Zinc answers /health; a closed port is nothing
     const h = zinc.running.probe(a, s.port).?;
     try t.expectEqual(s.child.id.?, @as(libc.pid_t, @intCast(h.get("pid").?.integer)));
     try t.expect(zinc.running.probe(a, try freePort()) == null);

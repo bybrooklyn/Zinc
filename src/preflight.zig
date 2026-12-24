@@ -397,7 +397,7 @@ fn printHuman(w: *std.Io.Writer, pf: *const Result) !void {
         try w.print("SWAP         {d:.2} / {d:.2} GiB   {s}\n", .{ gib(pf.swap_used), gib(pf.swap_total), if (pf.swap_used > 256 * 1024 * 1024) "!" else "✓" });
     }
     if (pf.cuda.gpu_available) {
-        try w.print("GPU          {s} (sm_{d}{d}) — {d:.2} / {d:.2} GiB VRAM free\n", .{
+        try w.print("GPU          {s} (sm_{d}{d}), {d:.2} of {d:.2} GiB VRAM free\n", .{
             pf.gpuName(), pf.cuda.cc_major, pf.cuda.cc_minor, gib(pf.cuda.vram_free_bytes), gib(pf.cuda.vram_total_bytes),
         });
     }
@@ -419,7 +419,7 @@ fn printHuman(w: *std.Io.Writer, pf: *const Result) !void {
 
     try w.print("tier: {s}\n", .{pf.sizing.tier.label()});
     if (pf.refuse_ram) {
-        try w.print("zn: refused — {d:.1} GiB available is less than the {d:.1} GiB the engine needs to run at all. Preflight sizes on available RAM, not total RAM (doctor checks total). Add RAM; --lite / a smaller --ram budget cannot go below that minimum.\n", .{ gib(pf.ram_avail), gib(minRamBytes()) });
+        try w.print("zn: refused: {d:.1} GiB available is less than the {d:.1} GiB the engine needs to run at all. Preflight sizes on available RAM, not total RAM (doctor checks total). Add RAM; --lite / a smaller --ram budget cannot go below that minimum.\n", .{ gib(pf.ram_avail), gib(minRamBytes()) });
     } else {
         try w.print("  ctx={d} ({d}-bit KV, {d:.2} GiB)  pack={d:.2} GiB  engram={d:.2} GiB  vram_cache={d:.2} GiB ({d} slots/layer)\n", .{
             pf.sizing.ctx_tokens,

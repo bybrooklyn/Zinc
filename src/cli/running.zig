@@ -120,7 +120,7 @@ pub fn ensureKey(io: std.Io, a: std.mem.Allocator, data: []const u8) !?[]const u
     return p;
 }
 
-/// /health of a ZInC server on the port, or null (nothing there, or not ZInC).
+/// /health of a Zinc server on the port, or null (nothing there, or not Zinc).
 pub fn probe(a: std.mem.Allocator, port: u16) ?std.json.ObjectMap {
     const r = hc.fetch(a, "GET", port, "/health", null, "", 3) catch return null;
     if (r.status != 200) return null;

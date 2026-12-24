@@ -92,6 +92,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     try c.banner();
     if (c.convo.msgs.items.len > 0) try @import("replay.zig").all(c);
     b.dock.hold(false);
+    if (c.first.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, c.first) } });
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
     b.ahead();
     defer if (c.eng == .remote) c.eng.remote.settle(0, null);
@@ -701,6 +702,7 @@ fn cooked(c: *Chat, hist: *History) !void {
     var asker: Asker = .{ .r = &r.interface };
     if (std.Io.File.stdin().isTty(c.io) catch false) c.disp.ask = .{ .ctx = &asker, .f = Asker.f }; // (a pipe is nobody to ask)
     defer c.disp.ask = null;
+    if (c.first.len > 0 and !try oneLine(c, c.first)) return;
     while (true) {
         try out.writeAll(if (msg.items.len == 0) "> " else ". ");
         try out.flush();

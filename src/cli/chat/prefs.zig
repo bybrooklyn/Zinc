@@ -31,8 +31,8 @@ const prefs = [_]Pref{
         .{ .is = "line", .label = "One line", .note = "What it is working on, no more." },
         .{ .is = "all", .label = "All of it", .note = "It stays above the answer." },
     } },
-    .{ .name = "Leaving the chat", .text = "What should stay in the terminal when you leave?", .get = screen, .put = "{\"chat\":{\"screen\":\"$\"}}", .values = &.{
-        .{ .is = "own", .label = "Nothing", .note = "The terminal is as it was before. zn chat -c brings the chat back." },
+    .{ .name = "Stays after leaving", .text = "What should stay in the terminal when you leave?", .get = screen, .put = "{\"chat\":{\"screen\":\"$\"}}", .values = &.{
+        .{ .is = "own", .label = "Nothing", .note = "The terminal is as it was before. zinc -c brings the chat back." },
         .{ .is = "terminal", .label = "The whole chat", .note = "It is written into the terminal's own history, from the next start on." },
     } },
     .{ .name = "Notifications", .text = "Tell you on the desktop when a long answer is ready?", .get = notify, .put = "{\"chat\":{\"notify\":$}}", .values = &.{
@@ -81,9 +81,9 @@ pub fn run(c: *Chat) !void {
         const got = hc.fetch(a, "GET", r.port, "/zinc/settings", r.key, "", 10) catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
         var list: [prefs.len + 1]panel.Choice = undefined;
-        for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s}: {s}", .{ p.name, label(p, p.get(s)) }) };
+        for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ p.name, label(p, p.get(s)) }) };
         const rules: []const allowed.Rule = if (c.coder) |k| allowed.list(a, c.io, k.allow_file, k.project.root) catch &.{} else &.{};
-        list[prefs.len] = .{ .label = try std.fmt.allocPrint(a, "Always allowed here: {d} command{s}", .{ rules.len, if (rules.len == 1) "" else "s" }) };
+        list[prefs.len] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{d} command{s}", .{ "Always allowed here", rules.len, if (rules.len == 1) "" else "s" }) };
         const i = try pick(c, show, .{ .text = "Settings", .choices = list[0 .. prefs.len + @intFromBool(rules.len > 0)], .other = "", .at = at }) orelse return;
         at = i;
         if (i == prefs.len) {
