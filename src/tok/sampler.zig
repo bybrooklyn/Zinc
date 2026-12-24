@@ -374,12 +374,12 @@ fn wholeVocabHead(alloc: std.mem.Allocator, logits: []const f32, params: SampleP
     return cum;
 }
 
-const Candidate = struct { id: u32, p: f32 };
+pub const Candidate = struct { id: u32, p: f32 };
 
 /// Retain the same unnormalized weights and order used by sample. NaN counts as masked.
 /// No candidates (callers then take argmax) when all are masked, a logit is +inf, or
 /// 1/temperature is not finite.
-fn weights(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, cands: *std.ArrayList(Candidate)) !f32 {
+pub fn weights(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, cands: *std.ArrayList(Candidate)) !f32 {
     const inv_t = 1.0 / params.temperature;
     const max_v = scan.max(logits);
     if (std.math.isInf(max_v) or !std.math.isFinite(inv_t)) return 0;

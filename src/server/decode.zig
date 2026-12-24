@@ -102,6 +102,9 @@ pub const Round = struct {
     }
 };
 
+const meas = @import("../engine/ds2_meas.zig");
+var mt0: u64 = 0;
+
 pub fn tick(s: *Scheduler) void {
     var all: [64]*Ticket = undefined;
     var n: usize = 0;
@@ -111,6 +114,8 @@ pub fn tick(s: *Scheduler) void {
     };
     if (n == 0) return;
     const ts = all[0..n];
+    mt0 = Gpu.now();
+    if (meas.rounds > 0) meas.ns[0] += mt0 -| meas.last_end;
     for (ts) |t| propose(s, t, n == 1) catch { // no drafts this round
         t.rd.?.wide = false;
         t.rd.?.len = 1;
@@ -512,6 +517,7 @@ fn onDevice(s: *Scheduler, b: *batch_dev.BatchDev, ts: []*Ticket) void {
         t.rd.?.batched = false;
         t.rd.?.dev = true;
         t.rd.?.t0 = Gpu.now();
+        meas.ns[1] += t.rd.?.t0 -| mt0;
         if (roundSnaps()) saveHost(s, t.rd.?, &s.sessionOf(t.slot).st) catch undraft(s, t.rd.?);
         const ran = solo(s, b, t);
         if (ran) |_| {
@@ -527,7 +533,12 @@ fn onDevice(s: *Scheduler, b: *batch_dev.BatchDev, ts: []*Ticket) void {
             }
             continue;
         }
+        const mt2 = Gpu.now();
+        meas.ns[2] += mt2 -| t.rd.?.t0;
         finish(s, t) catch |e| s.fail(t, e);
+        meas.last_end = Gpu.now();
+        meas.ns[3] += meas.last_end -| mt2;
+        meas.rounds += 1;
     }
 }
 
@@ -698,6 +709,7 @@ fn walk(s: *Scheduler, t: *Ticket, path: []const u32, lg: []f32) !Walk {
     var w: Walk = .{ .pos = 0, .accepted = 0, .next = 0 };
     w.next = while (true) : (w.pos += 1) {
         const draft = if (w.pos + 1 < path.len) path[w.pos + 1] else null;
+        if (draft) |x| meas.note(t.params, lg[w.pos * V ..][0..V], w.pos, x);
         const chosen = try s.verify(t, lg[w.pos * V ..][0..V], draft);
         if (chosen != draft) break chosen;
         w.accepted += 1;

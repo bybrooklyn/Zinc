@@ -20,6 +20,8 @@ const State = @import("state.zig").State;
 const KvCodec = @import("state.zig").KvCodec;
 const spec = @import("spec.zig");
 const Ptr = hal.DevPtr;
+const meas = @import("ds2_meas.zig");
+const prof = @import("gpu_prof.zig");
 
 const H = 2048;
 const B = 7;
@@ -227,7 +229,7 @@ pub const DSpine2 = struct {
             .{ "ld", S * 512 },    .{ "ix", S * 8704 },  .{ "pr", S * 8704 },         .{ "cnt", 8 },
             .{ "ep", B * H },      .{ "en", B * 2560 },  .{ "hs", B * 1536 },         .{ "sp", B * 512 },
             .{ "um", B * 512 },    .{ "si", B * 1024 },  .{ "lg", B * lm_head.rows }, .{ "ci", B * cand },
-            .{ "tin", 2560 },      .{ "ks", B * H },     .{ "vs", B * H },            .{ "sc", cand },
+            .{ "tin", 2560 },      .{ "ks", B * H },     .{ "vs", B * H },            .{ "sc", B * cand },
             .{ "out", 2 * B + 2 }, .{ "at", 4 },         .{ "lst", layers * list },   .{ "cnt5", layers * 2 },
             .{ "wk", list * 256 }, .{ "wv", list * 256 }, // K and V unpacked to bf16, a layer at a time
         }) |x| @field(d.b, x[0]) = try d.alloc(x[1]);
@@ -606,6 +608,8 @@ pub const DSpine2 = struct {
     pub fn draft(d: *DSpine2, in: Input, wide: bool, out: *[B]u32, conf: *[B]f32) !usize {
         const gpu = d.gpu;
         gpu.segEnd() catch {};
+        prof.tag = "ds2 ";
+        defer prof.tag = "";
         gpu.stepBeginAt(d.bank + @intFromBool(wide)); // one graph: what changes a call is in at and out
         errdefer gpu.segAbort();
         const b = &d.b;
@@ -669,6 +673,13 @@ pub const DSpine2 = struct {
         for (out, conf, 0..) |*o, *c, i| {
             o.* = @bitCast(got[1 + i]);
             c.* = got[1 + B + i];
+        }
+        meas.n = 0;
+        if (meas.on) {
+            try gpu.get(meas.sc[0 .. n * cand], b.sc);
+            try gpu.get(meas.id[0 .. n * cand], b.ci);
+            meas.tok = out.*;
+            meas.n = n;
         }
         return n;
     }
@@ -773,8 +784,8 @@ pub const DSpine2 = struct {
         try d.go(d.kn.tail_attn, .{ 16, 1, 1 }, 128, .{ b.g, b.ks, b.vs, b.u, @as(u32, @intCast(s)) });
         try gpu.mmDev(t.o, 1, b.u, b.r);
         const ids = at(b.ci, s * cand);
-        try d.go(d.kn.gather, .{ cand / 8, 1, 1 }, 256, .{ b.o, b.r, ids, d.lm, d.lm_rb, b.sc, @as(u32, cand) });
-        try d.go(d.kn.argmax, .{ 1, 1, 1 }, 256, .{ b.sc, ids, @as(u32, cand), at(b.out, s + 1), at(b.out, 1 + B + s) });
+        try d.go(d.kn.gather, .{ cand / 8, 1, 1 }, 256, .{ b.o, b.r, ids, d.lm, d.lm_rb, at(b.sc, s * cand), @as(u32, cand) });
+        try d.go(d.kn.argmax, .{ 1, 1, 1 }, 256, .{ at(b.sc, s * cand), ids, @as(u32, cand), at(b.out, s + 1), at(b.out, 1 + B + s) });
     }
 
     /// ZINC_DS2_SEL (measuring): 0 the last 2048 tokens, 1 to 3 as ds2_pick.
@@ -791,6 +802,8 @@ pub const DSpine2 = struct {
 
     /// Measuring: the last reply's rounds, `drafts checked:accepted:rounds`.
     fn tell(d: *DSpine2) void {
+        meas.on = std.c.getenv("ZINC_DICE") != null;
+        meas.tell(d.seen.items.len);
         var n: u32 = 0;
         for (d.held) |r| for (r) |c| {
             n += c;
@@ -886,6 +899,7 @@ pub const DSpine2 = struct {
         d.n_conf = 0;
         d.looked = false;
         d.going = true;
+        meas.n = 0;
         if (out.len == 0) return 0;
         if (!d.ready or d.nb == 0 or history.len != d.seen.items.len + 1) return d.lookup(history, out);
         const t0 = Gpu.now();
