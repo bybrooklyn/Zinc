@@ -184,18 +184,38 @@ pub const Panel = struct {
         cursor: ?struct { row: usize, col: usize } = null,
         end: usize = 0, // the row after the last choice
         first: usize = 0, // the first choice that shows, and the row each of them begins in
-        at: [max_choices + 1]u16 = @splat(std.math.maxInt(u16)),
+        at: [max_choices + 1]u16 = @splat(none),
+        tabs: [max_questions + 1][2]u16 = @splat(.{ none, none }), // the columns of each in the first row
+        const none = std.math.maxInt(u16);
     };
 
-    /// A click in row `row`: the mark goes to that choice. Enter takes it: a click that only brought
-    /// the window to the front must allow nothing.
-    pub fn click(p: *Panel, d: *const Drawn, row: usize) void {
-        if (p.tab == p.qs.len) return;
-        for (0..count(p.qs[p.tab])) |c| {
-            if (c < d.first or d.at[c] == std.math.maxInt(u16) or row < d.at[c]) continue;
-            const end = if (c + 1 < d.at.len and d.at[c + 1] != std.math.maxInt(u16)) d.at[c + 1] else d.end;
-            if (row < end) p.cur[p.tab] = c;
+    /// A click at row `row`, column `col`: the mark goes to that choice, or that tab opens. True: it
+    /// was on the marked one already, which takes it.
+    pub fn click(p: *Panel, d: *const Drawn, row: usize, col: usize) bool {
+        if (row == 0) for (d.tabs, 0..) |t, i| if (t[0] != Drawn.none and col >= t[0] and col < t[1]) {
+            p.tab = i;
+            return false;
+        };
+        for (d.at, 0..) |from, c| {
+            if (from == Drawn.none or row < from) continue;
+            const end = if (c + 1 < d.at.len and d.at[c + 1] != Drawn.none) d.at[c + 1] else d.end;
+            if (row >= end) continue;
+            if (p.tab == p.qs.len) { // the answers before they are sent: back to that question
+                p.tab = c;
+                return false;
+            }
+            const was = p.cur[p.tab];
+            p.cur[p.tab] = c;
+            return was == c;
         }
+        return p.tab == p.qs.len and row >= d.end; // the row that says what Enter does there
+    }
+
+    /// The wheel over it: the mark goes up (less than 0) or down, and stops at the ends.
+    pub fn turn(p: *Panel, by: isize) void {
+        if (p.tab == p.qs.len) return;
+        const last: isize = @intCast(count(p.qs[p.tab]) -| 1);
+        p.cur[p.tab] = @intCast(std.math.clamp(@as(isize, @intCast(p.cur[p.tab])) + by, 0, last));
     }
 
     /// The rows, a '\n' after each, at most `width` columns and `high` rows.
@@ -207,7 +227,7 @@ pub const Panel = struct {
         const off = if (color) theme.reset else "";
         var row: usize = 0;
         if (!p.alone()) {
-            try p.tabs(w, width, color);
+            try p.tabs(w, width, color, &out);
             try w.writeAll("\n");
             row += 2;
         }
@@ -215,12 +235,14 @@ pub const Panel = struct {
         if (p.tab == p.qs.len) {
             var missing = false;
             for (p.qs, 0..) |q, i| {
+                out.at[i] = @intCast(row + 2 * i);
                 try w.print("  {f}\n", .{text.safe(wrap.truncate(&cut, q.text, width - 3))});
                 missing = missing or !p.answered(i);
                 try w.print("    {s}", .{if (p.answered(i)) bold else dim});
                 var b: [400]u8 = undefined;
                 try w.print("{f}{s}\n", .{ text.safe(wrap.truncate(&cut, p.answer(&b, i), width - 5)), off });
             }
+            out.end = row + 2 * p.qs.len;
             try w.print("\n  {s}enter {s}" ++ sep ++ "← back" ++ sep ++ "esc cancels{s}\n", .{ dim, if (missing) "sends it as it is" else "sends these answers", off });
             return out;
         }
@@ -313,11 +335,12 @@ pub const Panel = struct {
         return if (n < 10) 1 else 2;
     }
 
-    fn tabs(p: *const Panel, w: *std.Io.Writer, width: usize, color: bool) !void {
+    fn tabs(p: *const Panel, w: *std.Io.Writer, width: usize, color: bool, out: *Drawn) !void {
         const bold = if (color) "\x1b[1m" else "";
         const off = if (color) theme.reset else "";
         var used = text.width(p.title) + 3;
         try w.print("  {s}{f}{s} ", .{ bold, text.safe(p.title), off });
+        var x = text.width(p.title) + 3;
         // from the tab that lets the open one fit
         var from: usize = 0;
         while (from < p.tab) : (from += 1) {
@@ -329,6 +352,9 @@ pub const Panel = struct {
             const name = p.tabName(i);
             used += text.width(name) + 5;
             if (used > width) break;
+            const wide = text.width(name) + @as(usize, if (i == p.tab and !color) 4 else 2);
+            out.tabs[i] = .{ @intCast(x), @intCast(x + wide) };
+            x += wide + 2;
             const done = i < p.qs.len and p.answered(i);
             if (i == p.tab) {
                 try w.print("{s} {f} {s}", .{ if (color) "\x1b[7;1m" else "[", text.safe(name), if (color) off else "]" });
@@ -386,19 +412,29 @@ test "a panel: one question is answered by its choice, its number, its letter or
     try std.testing.expect(p.state == .closed);
 }
 
-test "a panel: a click marks a choice and takes none" {
+test "a panel: a click marks, a click on the marked one takes, tabs open, and the wheel stops at the ends" {
     const a = std.testing.allocator;
     var p: Panel = .init(a, "Ask", &two);
     defer p.deinit();
     var out: std.Io.Writer.Allocating = .init(a);
     defer out.deinit();
-    const d = try p.draw(&out.writer, 70, 30, false);
-    // Ask, "", the question, "", Auto and its note, Ask first, Type something else, "", the keys
-    for ([_][2]usize{ .{ 6, 1 }, .{ 5, 0 }, .{ 7, 2 }, .{ 8, 2 }, .{ 4, 0 }, .{ 2, 0 } }) |x| {
-        p.click(&d, x[0]);
+    var d = try p.draw(&out.writer, 70, 30, false);
+    // tabs, "", the question, "", Auto and its note, Ask first, Type something else, "", the keys
+    for ([_]struct { usize, usize, bool }{ .{ 6, 1, false }, .{ 5, 0, false }, .{ 4, 0, true }, .{ 7, 2, false }, .{ 8, 2, false }, .{ 2, 2, false } }) |x| {
+        try std.testing.expectEqual(x[2], p.click(&d, x[0], 5));
         try std.testing.expectEqual(x[1], p.cur[0]);
     }
-    try std.testing.expect(p.state == .open and p.tab == 0 and !p.answered(0));
+    var row = std.mem.splitScalar(u8, out.written(), '\n');
+    const names = row.first(); // "  Ask [ Start mode ]   Extras    Submit   "
+    for ([_][]const u8{ "Start", "Extras", "Submit" }, 0..) |n, i| {
+        try std.testing.expect(!p.click(&d, 0, std.mem.indexOf(u8, names, n).? + 1));
+        try std.testing.expectEqual(i, p.tab);
+    }
+    out.clearRetainingCapacity();
+    d = try p.draw(&out.writer, 70, 30, false); // the answers: a click on one goes back to it, one on the last row sends
+    try std.testing.expect(p.click(&d, 7, 5) and !p.click(&d, 4, 5) and p.tab == 1);
+    for ([_]isize{ -1, 1, 1, 1, 1, 1 }) |by| p.turn(by);
+    try std.testing.expect(p.cur[1] == 3 and p.state == .open);
 }
 
 test "a panel: a paste is an answer in words, never a choice" {

@@ -110,7 +110,7 @@ pub const Dock = struct {
     was: Rows = .{},
     /// what stands where, for a click: from the first of the rows down here
     cut: usize = 0, // the rows that did not fit
-    hit: struct { line: usize = 0, first: usize = 0, seen: usize = 0, menu: usize = 0, menu_first: usize = 0, menu_n: usize = 0, panel: usize = 0 } = .{},
+    hit: struct { line: usize = 0, first: usize = 0, seen: usize = 0, menu: usize = 0, menu_first: usize = 0, menu_n: usize = 0, panel: usize = 0, place: usize = 0 } = .{},
     /// where the line's rows begin, for the text and width they were found for
     starts: std.ArrayList(usize) = .empty,
     of: std.ArrayList(u8) = .empty,
@@ -477,6 +477,7 @@ pub const Dock = struct {
         d.rule(v.asks);
         d.hit = .{ .line = top + 1, .first = first, .seen = seen, .menu = r.n };
         if (v.menu.len > 0) d.list(v.menu, (d.rows - 2) -| (seen + 2)) else {
+            d.hit.place = r.n;
             d.place(v.left, v.mode, v.right);
             r.end();
             d.crewRows(v.under);
@@ -503,6 +504,7 @@ pub const Dock = struct {
             r.end();
         }
         d.rule(false);
+        d.hit.place = r.n;
         d.place(v.left, v.mode, v.right);
         r.end();
         d.hit.panel = 1;
@@ -673,6 +675,11 @@ pub const Dock = struct {
     pub fn inMenu(d: *const Dock, y: usize) ?usize {
         const at = (y + d.cut) -% d.hit.menu;
         return if (at < d.hit.menu_n) d.hit.menu_first + at else null;
+    }
+
+    /// Whether that is the row that says where you are.
+    pub fn inPlace(d: *const Dock, y: usize) bool {
+        return d.hit.place > 0 and y + d.cut == d.hit.place;
     }
 
     /// The row of the question under a click.

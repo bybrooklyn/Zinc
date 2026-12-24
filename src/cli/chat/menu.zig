@@ -123,6 +123,11 @@ pub const Menu = struct {
         if (n > 0) m.sel = @intCast(@mod(@as(isize, @intCast(m.sel)) + by, n));
     }
 
+    /// The wheel over it: as `move`, but it stops at the ends.
+    pub fn turn(m: *Menu, by: isize) void {
+        if (m.hits.items.len > 0) m.sel = @intCast(std.math.clamp(@as(isize, @intCast(m.sel)) + by, 0, @as(isize, @intCast(m.hits.items.len - 1))));
+    }
+
     /// The rows in view, the chosen one marked.
     pub fn rows(m: *Menu) []const Row {
         if (!m.open()) return &.{};
@@ -230,6 +235,9 @@ test "the arrows choose, Esc shuts, and the chosen one lands in the line" {
     m.follow(ed.line(), ed.cur); // nothing typed: the choice stays
     try std.testing.expect(m.choose(3) and std.mem.eql(u8, m.rows()[3].name, "/clear") and m.rows()[3].on and !m.choose(shown));
     try std.testing.expect(m.choose(1));
+    m.turn(-3);
+    try std.testing.expectEqual(@as(usize, 0), m.sel);
+    m.turn(1);
     try std.testing.expect(try m.take(&ed));
     try std.testing.expectEqualStrings("/undo", ed.line());
     try ed.setLine("/ima");

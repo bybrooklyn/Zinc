@@ -178,6 +178,7 @@ const Composer = struct {
     quit: std.atomic.Value(bool) = .init(false),
     panel: ?*Panel = null, // a question stands instead of the line
     last_key: i64 = 0,
+    came: i64 = 0, // when the window got the keyboard, or lost it
     looks: ?bool = null, // the window has the keyboard (null: this terminal does not say)
     /// before this, keys belong to the line, not to a question
     typing: i64 = 0,
@@ -416,6 +417,11 @@ const Composer = struct {
         return typed;
     }
 
+    /// A question, or a list that the user opened, stands instead of the line.
+    fn asking(b: *const Composer) bool {
+        return b.panel != null and b.stood > 0;
+    }
+
     /// A question that has just come up is not read yet: what would answer it was on its way to
     /// the line. The Enter after a message that was read over once more must not allow a command.
     fn tooEarly(b: *const Composer, k: keys.Key, now: i64) bool {
@@ -490,6 +496,7 @@ const Composer = struct {
     fn key(b: *Composer, k: keys.Key) !void {
         if (k == .focus_in or k == .focus_out) {
             b.looks = k == .focus_in;
+            b.came = term.nowMs();
             return;
         }
         if (b.pasting()) switch (k) { // what is pasted is text, whatever bytes are in it
@@ -500,7 +507,7 @@ const Composer = struct {
             .mouse => |m| return b.mouse(m),
             .page_up => return b.dock.scroll(-b.dock.page()),
             .page_down => return b.dock.scroll(b.dock.page()),
-            else => if (b.dock.below() > 0) {
+            else => if (b.dock.below() > 0 and !b.asking()) { // (a question's keys are its own)
                 b.dock.scroll(std.math.maxInt(i32)); // back to the newest, where the line is
                 if (k == .escape or k == .end) return;
             },
@@ -678,10 +685,22 @@ const Composer = struct {
         return got;
     }
 
-    /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to
-    /// an answer.
+    /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to an
+    /// answer, and the marked answer is taken.
     fn click(b: *Composer, y: usize, x: usize) !void {
-        if (b.panel) |p| if (b.dock.inPanel(y)) |row| return p.click(&b.drawn, row);
+        if (b.dock.inPlace(y)) return if (b.dock.below() > 0) b.dock.scroll(std.math.maxInt(i32));
+        if (b.asking()) {
+            const p = b.panel.?;
+            const row = b.dock.inPanel(y) orelse return;
+            if (p.state != .open or !p.click(&b.drawn, row, x)) return;
+            // it takes a click that was meant, as it takes a key: not one that only brought the window here
+            const now = term.nowMs();
+            if (now - b.came < 400 or b.tooEarly(.enter, now)) return b.say("once more to take it");
+            b.handed = true;
+            try p.key(.enter);
+            if (p.state != .open) b.cond.signal(b.c.io);
+            return;
+        }
         if (b.ed.pasting or b.ed.searching) return;
         if (b.dock.inLine(b.ed.line(), y, x)) |i| {
             b.ed.place(i);
@@ -705,7 +724,16 @@ const Composer = struct {
         const d = &b.dock;
         const s = if (d.scr) |*x| x else return;
         const h = d.rows - d.h;
-        if (m.what == .press and m.y >= h) try b.click(m.y - h, m.x);
+        if (m.what == .press) b.said_n = 0;
+        if (m.y >= h) switch (m.what) { // down here
+            .press => try b.click(m.y - h, m.x),
+            .up, .down => {
+                const by: isize = if (m.what == .up) -1 else 1;
+                if (b.asking()) return b.panel.?.turn(by);
+                if (b.menu.open()) return b.menu.turn(by);
+            },
+            else => {},
+        };
         switch (m.what) {
             .up => d.scroll(-3),
             .down => d.scroll(3),
@@ -878,7 +906,9 @@ const Composer = struct {
                 v.hint = if (b.slip) "answer once more" else "when you stop typing";
             }
         } else if (b.busy) {
-            v.empty = if (b.eof) "ctrl+c closes it now" else if (b.waiting.lines() > 0) "up edits what waits" ++ text.sep ++ "esc sends it now" else "Add a message" ++ text.sep ++ "esc stops it";
+            // (Esc does the nearest thing first: a chat that is scrolled up goes down, a side answer closes)
+            const stops = b.dock.below() == 0 and (b.btw == null or b.btw.?.state == .none);
+            v.empty = if (b.eof) "ctrl+c closes it now" else if (b.waiting.lines() > 0) (if (stops) "up edits what waits" ++ text.sep ++ "esc sends it now" else "up edits what waits") else if (stops) "Add a message" ++ text.sep ++ "esc stops it" else "Add a message";
             v.thought = sb.thought();
             v.spin = b.turn(now);
             const what = if (b.stop.load(.acquire)) "Stopping" else if (b.eof) "Finishing this step, then it closes" else sb.now();
@@ -913,7 +943,7 @@ const Composer = struct {
         } else if (now < b.quit_by) v.left = "ctrl+c again quits" else if (b.said_n > 0) v.left = b.said[0..b.said_n];
         var below: [96]u8 = undefined;
         if (b.dock.below() > 0 and b.said_n == 0) {
-            v.left = std.fmt.bufPrint(&below, "{d} more rows below" ++ text.sep ++ "esc goes there" ++ text.sep ++ "ctrl+f searches", .{b.dock.below()}) catch "";
+            v.left = std.fmt.bufPrint(&below, "{d} more rows below" ++ text.sep ++ "{s}", .{ b.dock.below(), if (v.panel.len > 0) "a click goes there" else "esc goes there" ++ text.sep ++ "ctrl+f searches" }) catch "";
             v.mode = "";
         }
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
