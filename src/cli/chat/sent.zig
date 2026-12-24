@@ -24,6 +24,7 @@ pub var most_all: u64 = 512 << 20;
 
 const head = "{\"zinc_sent\":1}\n";
 const state_head = "{\"zinc_state\":";
+const firsts_head = "{\"zinc_firsts\":"; // what each provider's model was told at its start (Texts)
 
 /// What a request has beside the messages that a user can set in a chat, and what the last one was
 /// counted to.
@@ -35,7 +36,8 @@ const State = struct {
     manual: bool = false, // it asks before each change
     bare: usize = 0, // providers/conn.zig
     sources: usize = 0, // the highest number a page has in it: the next one gets another
-    context: usize = 0,
+    by: []const u8 = "", // whose model answers; "": Zinc's own
+    context: usize = 0, // what it has read
     counted: usize = 0, // messages in that
 };
 
@@ -47,6 +49,7 @@ pub const Sent = struct {
     at: std.ArrayList(Mark) = .empty,
     end: u64 = 0,
     state: u64 = 0, // the last state in it
+    firsts: u64 = 0, // and the last firsts
     off: bool = false, // not for this conversation: another window has it, it is too large, the drive is full
 
     pub fn close(s: *Sent, c: *Chat) void {
@@ -70,11 +73,12 @@ pub const Sent = struct {
         const f = s.f.?;
         const msgs = c.convo.msgs.items;
         var same: usize = 0;
-        while (same < @min(msgs.len, s.at.items.len) and s.at.items[same].of == wire.key(&msgs[same])) same += 1;
+        while (same < @min(msgs.len, s.at.items.len) and s.at.items[same].of == mark(&msgs[same])) same += 1;
         if (s.end == 0 or same < s.at.items.len) { // taken back, or trimmed: anew from there on
             s.at.shrinkRetainingCapacity(same);
             s.end = if (same > 0) s.at.items[same - 1].end else 0;
             s.state = 0;
+            s.firsts = 0;
             try f.setLength(c.io, s.end);
         }
         var out: std.Io.Writer.Allocating = .init(c.gpa);
@@ -83,16 +87,22 @@ pub const Sent = struct {
         for (msgs[same..]) |*m| {
             try convo.writeMsg(&out.writer, m, true);
             try out.writer.writeByte('\n');
-            try s.at.append(c.gpa, .{ .of = wire.key(m), .end = s.end + out.written().len });
+            try s.at.append(c.gpa, .{ .of = mark(m), .end = s.end + out.written().len });
             if (out.written().len > 1 << 20) try s.flush(c, &out);
         }
-        const from = out.written().len;
-        try out.writer.print("{s}{f}}}\n", .{ state_head, std.json.fmt(stateOf(c), .{}) });
-        const h = std.hash.Wyhash.hash(1, out.written()[from..]) | 1;
-        if (h == s.state) out.shrinkRetainingCapacity(from);
-        s.state = h;
+        if (c.convo.firsts.items.len > 0) try once(&out, &s.firsts, firsts_head, Texts{ .l = c.convo.firsts.items });
+        try once(&out, &s.state, state_head, stateOf(c));
         try s.flush(c, &out);
         if (s.end > most) return error.TooLarge;
+    }
+
+    /// A line that says it anew, unless the last one (`was`) said the same.
+    fn once(out: *std.Io.Writer.Allocating, was: *u64, comptime h: []const u8, v: anytype) !void {
+        const from = out.written().len;
+        try out.writer.print("{s}{f}}}\n", .{ h, std.json.fmt(v, .{}) });
+        const is = std.hash.Wyhash.hash(1, out.written()[from..]) | 1;
+        if (is == was.*) out.shrinkRetainingCapacity(from);
+        was.* = is;
     }
 
     fn flush(s: *Sent, c: *Chat, out: *std.Io.Writer.Allocating) !void {
@@ -101,6 +111,53 @@ pub const Sent = struct {
         out.clearRetainingCapacity();
     }
 };
+
+/// The texts of convo.First and nothing else that it has: what is known of the user's logins is not
+/// for a file.
+const Texts = struct {
+    l: []const First,
+
+    const First = convo.Convo.First;
+
+    fn is(comptime f: []const u8) bool {
+        return @FieldType(First, f) == []const u8;
+    }
+
+    pub fn jsonStringify(x: Texts, j: anytype) !void {
+        try j.beginArray();
+        for (x.l) |y| {
+            try j.beginObject();
+            inline for (@typeInfo(First).@"struct".field_names) |f| if (comptime is(f)) {
+                try j.objectField(f);
+                try j.write(@field(y, f));
+            };
+            try j.endObject();
+        }
+        try j.endArray();
+    }
+
+    fn put(v: *convo.Convo, y: First) !void {
+        const a = v.arena.allocator();
+        var z = y;
+        inline for (@typeInfo(First).@"struct".field_names) |f| if (comptime is(f)) {
+            @field(z, f) = try a.dupe(u8, @field(y, f));
+        };
+        try v.firsts.append(a, z);
+    }
+};
+
+/// A message as it stands, for everyone it goes to (wire.zig: for Zinc's own model alone).
+fn mark(m: *const convo.Msg) u64 {
+    var h: std.hash.Wyhash = .init(wire.key(m));
+    inline for (@typeInfo(convo.Msg).@"struct".field_names) |f| if (comptime convo.named(f) and !std.mem.eql(u8, f, "acted")) {
+        const v = @field(m.*, f);
+        if (@TypeOf(v) == bool) h.update(&.{@intFromBool(v)}) else {
+            const t: []const u8 = if (@TypeOf(v) == ?[]const u8) v orelse "\x00none" else v;
+            h.update(std.mem.asBytes(&[2]usize{ @intFromPtr(t.ptr), t.len }));
+        }
+    };
+    return h.final() | 1;
+}
 
 fn stateOf(c: *const Chat) State {
     var x: State = .{ .think = c.convo.think, .context = c.eng.last().context, .counted = c.counted };
@@ -113,10 +170,16 @@ fn stateOf(c: *const Chat) State {
     }
     if (c.eng == .remote) {
         x.bare = c.eng.remote.bare;
+        x.by = whose(c);
         x.sources = @max(c.eng.remote.sources, if (c.eng.remote.who) |w| w.web.sources else 0);
     }
     if (c.coder) |k| x.manual = k.mode == .manual;
     return x;
+}
+
+fn whose(c: *const Chat) []const u8 {
+    if (c.eng != .remote) return "";
+    return if (c.eng.remote.far()) |m| m.by else "";
 }
 
 /// Bring the file up to the chat: what came is written behind the rest, and from the first message
@@ -142,6 +205,7 @@ const Reader = struct {
     ends: std.ArrayList(u64) = .empty, // of its messages
     state: []const u8 = "", // the last one seen
     behind: bool = false, // and nothing was written after it
+    firsts: []const u8 = "", // the same
 
     /// Null: there is no further whole one.
     fn next(r: *Reader, a: Allocator) !?[]const convo.Msg {
@@ -153,6 +217,11 @@ const Reader = struct {
             if (std.mem.startsWith(u8, l, state_head)) {
                 r.state = l;
                 r.behind = true;
+                if (out.items.len == 0) r.row = end + 1;
+                continue;
+            }
+            if (std.mem.startsWith(u8, l, firsts_head)) {
+                r.firsts = l;
                 if (out.items.len == 0) r.row = end + 1;
                 continue;
             }
@@ -252,14 +321,15 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     }
 
     const st: State = if (r.state.len == 0) .{} else std.json.parseFromSliceLeaky(State, a, r.state[state_head.len .. r.state.len - 1], .{ .ignore_unknown_fields = true }) catch .{};
-    const counted = all and r.behind and c.eng == .remote and st.context > 0 and st.counted <= next.msgs.items.len;
+    const counted = all and r.behind and c.eng == .remote and st.context > 0 and st.counted <= next.msgs.items.len and std.mem.eql(u8, st.by, whose(c));
+    if (r.firsts.len > 0) for (try std.json.parseFromSliceLeaky([]const convo.Convo.First, a, r.firsts[firsts_head.len .. r.firsts.len - 1], .{ .ignore_unknown_fields = true })) |x| try Texts.put(&next, x);
     if (c.eng == .remote) { // another model answers now, and it is too much for that one
         const n = c.eng.limit();
-        if (n > 0 and (if (counted) st.context else weight(&next)) > n / 10 * 9) return error.TooLong;
+        if (n > 0 and (if (counted) st.context else weight(&next, whose(c).len > 0)) > n / 10 * 9) return error.TooLong;
     }
     try f.setLength(c.io, r.row);
     c.sent.end = r.row;
-    for (c.sent.at.items, next.msgs.items[0..c.sent.at.items.len]) |*x, *m| x.of = if (x.of == @intFromBool(m.shed)) wire.key(m) else 0;
+    for (c.sent.at.items, next.msgs.items[0..c.sent.at.items.len]) |*x, *m| x.of = if (x.of == @intFromBool(m.shed)) mark(m) else 0;
     c.convo.deinit();
     c.convo = next;
     c.recovered = next.msgs.items.len - old;
@@ -278,10 +348,10 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     return .{ .whole = !lost, .counted = counted, .manual = manual };
 }
 
-/// Tokens, by the length.
-fn weight(v: *const convo.Convo) usize {
+/// Tokens, by the length. `far`: to a provider's model.
+fn weight(v: *const convo.Convo, far: bool) usize {
     var n: usize = v.system.len;
-    for (v.msgs.items) |*m| n += m.sent().len + if (m.mute) 0 else m.reasoning.len;
+    for (v.msgs.items) |*m| n += m.sentTo(far).len + if (m.muteTo(far)) 0 else m.reasoning.len;
     return n * 10 / 36;
 }
 

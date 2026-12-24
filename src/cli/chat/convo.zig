@@ -279,12 +279,11 @@ pub const Convo = struct {
         for (m.images, images_) |x, *y| y.* = .{ .b64 = try c.a().dupe(u8, x.b64), .mime = try c.a().dupe(u8, x.mime) };
         copy.images = images_;
         copy.call_id = try c.a().dupe(u8, m.call_id);
-        copy.by = try c.a().dupe(u8, m.by);
-        copy.no_to = try c.a().dupe(u8, m.no_to);
-        copy.proof = try c.a().dupe(u8, m.proof);
-        copy.effort = try c.a().dupe(u8, m.effort);
+        inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime named(f)) {
+            if (@TypeOf(@field(m, f)) == []const u8) @field(copy, f) = try c.a().dupe(u8, @field(m, f));
+            if (@TypeOf(@field(m, f)) == ?[]const u8) @field(copy, f) = if (@field(m, f)) |x| try c.a().dupe(u8, x) else null;
+        };
         copy.gen = if (m.by.len > 0 and c.knows) c.held.items.len + 1 else 0;
-        if (m.brief) |b| copy.brief = try c.a().dupe(u8, b);
         if (m.step) |x| copy.step = .{ .sum = try c.clean(x.sum), .show = try c.clean(x.show), .ok = x.ok, .ms = x.ms };
         const calls = try c.a().alloc(Call, m.calls.len);
         for (m.calls, calls) |x, *y| y.* = .{ .id = try c.a().dupe(u8, x.id), .name = try c.a().dupe(u8, x.name), .args = try c.a().dupe(u8, x.args) };
@@ -467,7 +466,7 @@ pub const Convo = struct {
             }
             m.calls = calls.items;
         };
-        inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime !shown(f)) if (o.get("zinc_" ++ f)) |v| {
+        inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime named(f)) if (o.get("zinc_" ++ f)) |v| {
             if (@TypeOf(@field(m, f)) == bool) @field(m, f) = v == .bool and v.bool else if (v == .string) @field(m, f) = v.string;
         };
         return m;
@@ -712,7 +711,7 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
         try j.objectField("aside");
         try j.write(true);
     }
-    if (whole) inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime !shown(f)) {
+    if (whole) inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime named(f)) {
         const v = @field(m.*, f);
         if (@TypeOf(v) == bool) {
             if (v) {
@@ -727,20 +726,21 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
     try j.endObject();
 }
 
-/// Whether a field of a message has its own place in writeInto. Every other one is a text or a yes,
-/// and stands under its name in a whole message: what a chat has to know of its messages later
-/// (sent.zig) is not lost because nobody thought of it here.
-fn shown(comptime f: []const u8) bool {
-    for ([_][]const u8{ "role", "content", "reasoning", "images", "calls", "call_id", "aside", "step", "wire" }) |x| if (std.mem.eql(u8, x, f)) return true;
-    return false;
+/// Whether a field of a message stands under its name in a whole one: every text and every yes
+/// that has no place of its own in writeInto. So what a chat has to know of its messages later
+/// (sent.zig) is not lost because nobody thought of it here. A number holds for this run only.
+pub fn named(comptime f: []const u8) bool {
+    for ([_][]const u8{ "role", "content", "reasoning", "images", "calls", "call_id", "aside", "step", "wire" }) |x| if (std.mem.eql(u8, x, f)) return false;
+    const T = @FieldType(Msg, f);
+    return T == bool or T == []const u8 or T == ?[]const u8;
 }
 
-test "a whole message comes back with every field it has" {
+test "a whole message comes back with every text and every yes it has" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
     var m: Msg = .{ .role = .assistant, .content = "a \u{fffd} \"b\"\n", .reasoning = "why", .images = &.{.{ .b64 = "QUJD", .mime = "image/webp" }}, .calls = &.{.{ .id = "c1", .name = "read_file", .args = "{\"path\": \"a\"}" }}, .aside = true, .step = .{ .sum = "Read a", .show = "x", .ok = false, .ms = 7 } };
-    inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime !shown(f)) {
+    inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime named(f)) {
         if (@TypeOf(@field(m, f)) == bool) @field(m, f) = true else @field(m, f) = "[{\"" ++ f ++ "\":1}]";
     };
     var out: std.Io.Writer.Allocating = .init(a);

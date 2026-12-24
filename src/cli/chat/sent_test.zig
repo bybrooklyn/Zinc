@@ -117,6 +117,7 @@ test "sent: closed and opened again, a chat sends what it would have sent, to th
     try c.pasted.note(t.allocator, &.{"a pasted log"});
     try c.send("look at them: a pasted log");
     try t.expect(try trim.run(c, 1000)); // old output is out from here on
+    c.convo.msgs.items[1].near = "only for this model";
     try c.send("sure?");
     const before = g.s.seen.items[5];
     var dead: Kept = undefined;
@@ -218,12 +219,16 @@ test "sent: a provider's model gets its own words back after a resume, thinking,
         try n.init(g, &dead.st, c.conv_id.?);
         defer n.deinit();
         s.w.answers(&n.r, s.w.now.load(.acquire));
+        // another version of Zinc, other rules in the project: to this model nothing changes
+        n.c.coder_text = "OTHER RULES";
         try n.c.changed();
         try n.c.send("sure?");
         const seen = s.f.seen.items;
         try t.expectEqual(@as(usize, 4), seen.len);
         try t.expectEqualStrings(seen[2].body, seen[3].body);
         const key = if (f == .responses) "\"input\":[" else "\"messages\":[";
+        try has(seen[3].body, "RULES");
+        try t.expect(std.mem.indexOf(u8, seen[3].body, "OTHER RULES") == null and std.mem.indexOf(u8, n.c.convo.system, "OTHER RULES") != null);
         const last = seen[1].body[std.mem.indexOf(u8, seen[1].body, key).?..];
         const now = seen[3].body[std.mem.indexOf(u8, seen[3].body, key).?..];
         try t.expectEqualStrings(last[0 .. last.len - 2], now[0 .. last.len - 2]); // all that was read

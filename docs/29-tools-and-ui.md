@@ -399,7 +399,9 @@ terminal's process, not in the server.
   and after /undo, a trim or a change it is written anew from there on. The next request begins with
   every byte of the last one, so the prefix cache, a provider's cache and the K/V on disk hold. The
   chat's own settings come back, too (`/think`, `/temp` and the like; a flag of the command line
-  counts more), and the context as the server counted it.
+  counts more), and the context as the server counted it. A provider's model is told what it was told
+  at its start, the instructions and the tools, also after an update of Zinc or a change to AGENTS.md:
+  its cache begins with them, and the newest Claude takes its own thinking back only behind them.
 - The stored conversation has the last word. From the first message on that does not fit it (the web
   page went on with it, say), or where the file is missing (a chat of an older version) or the model
   that answers now takes less, an answer has a line for each step instead of their results, and a dim
