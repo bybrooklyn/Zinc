@@ -78,6 +78,7 @@ fn make(gpu: *Gpu, m: *model_zig.Model, slots: usize) !*devstep.Dev {
     d.xc = null;
     const sb = xcache.XCache.slotBytes(c.hidden_size, c.moe_inter);
     d.xc = (try xcache.XCache.init(t.allocator, gpu, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, slots * m.layers.len * sb, c.top_k, .{})).?;
+    try d.xc.?.takeModel(m.layers);
     if (m.layers[0].moe.bp.?.rot != null) d.xc.?.rot = try @import("xrot.zig").XRot.init(t.allocator, gpu, c.hidden_size, c.moe_inter) orelse return error.SkipZigTest;
     return d;
 }
@@ -222,6 +223,17 @@ test "rounds routed on the GPU with rotated experts are the CPU routing's, bit f
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
+    try sweep(&r);
+}
+
+test "rounds routed on the GPU with tcq3r and tcq4 experts in every layer are the CPU routing's, bit for bit" {
+    const one = xcache.one_size;
+    defer xcache.one_size = one;
+    xcache.one_size = true; // (every slot filled by hand: seedSlots)
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try @import("xmix_test.zig").trellisFile(&r.w, null, 7);
     try sweep(&r);
 }
 

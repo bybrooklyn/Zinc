@@ -113,8 +113,8 @@ pub const XRound = struct {
     fn sendMap(x: *XRound, gpu: *Gpu, xc: *const XCache) !void {
         const m: [*]u32 = @ptrCast(@alignCast(x.mirror.host_ptr.?));
         var changed = !x.fresh;
-        for (m[0 .. x.layers * x.experts], xc.s.slot_of) |*v, sl| {
-            const s = if (sl >= 0) xc.phys[@intCast(sl)] else none;
+        for (m[0 .. x.layers * x.experts], xc.s.slot_of, 0..) |*v, sl, i| {
+            const s = if (sl >= 0) xc.idAt(i, @intCast(sl)) else none;
             changed = changed or v.* != s;
             v.* = s;
         }

@@ -1645,6 +1645,11 @@ fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.X
             return null;
         };
     }
+    x.takeModel(model.layers) catch |e| {
+        std.debug.print("expert cache: no kernels for this file's formats ({s}); none\n", .{@errorName(e)});
+        x.deinit();
+        return null;
+    };
     if (gpa.alloc(?bpx.Layer, model.layers.len)) |bps| {
         defer gpa.free(bps);
         for (bps, model.layers) |*b, *l| b.* = l.moe.bp;
@@ -1657,7 +1662,7 @@ fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.X
             break;
         };
     }
-    if (!@import("builtin").is_test) std.debug.print("expert cache: {d} MB, {d} slots a layer; {d} layers' experts resident\n", .{ mb, x.quota, nres });
+    if (!@import("builtin").is_test) std.debug.print("expert cache: {d} MB, {d} slots a layer; {d} layers' experts resident\n", .{ mb, if (x.two != null) x.slotsALayer() else x.quota, nres });
     if (gpa.alloc(?bpx.Layer, model.layers.len)) |bps| {
         defer gpa.free(bps);
         for (bps, model.layers) |*b, *l| b.* = l.moe.bp;

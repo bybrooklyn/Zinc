@@ -83,6 +83,7 @@ pub fn load(x: *XCache, layers: []const ?bpx.Layer) void {
     defer x.gpa.free(b);
     if (!decode(b, x, x.s.cnt)) return;
     @memset(x.s.at, x.s.token);
+    x.rebalanceTwo() catch {};
     seed(x, layers) catch {};
     const t = @import("xtier.zig").current orelse return;
     const prior = x.gpa.alloc(f32, x.layers * x.experts) catch return;
@@ -108,15 +109,12 @@ fn seed(x: *XCache, layers: []const ?bpx.Layer) !void {
             var best: ?usize = null;
             for (0..E) |e| {
                 const i = l * E + e;
-                if (s.slot_of[i] >= 0 or s.cnt[i] <= 0) continue;
+                if (s.slot_of[i] >= 0 or s.cnt[i] <= 0 or (s.classOf(i) == 1) != (sl >= s.mid[l])) continue;
                 if (best == null or s.cnt[i] > s.cnt[best.?]) best = i;
             }
-            const i = best orelse break;
+            const i = best orelse continue; // (none left of this slot's size)
             const e = i - l * E;
-            const rb = x.rowbuf[0..x.slot_bytes];
-            x.stage(&bp.gu[e], &bp.dn[e], rb);
-            try hal.Backend.upload(x.pool + x.phys[sl] * x.stride, rb, x.gpu.stream);
-            try hal.Backend.syncStream(x.gpu.stream); // before rowbuf is written again
+            try x.fillSlot(l, e, sl, bp);
             s.owner[sl] = @intCast(e);
             s.slot_of[i] = @intCast(sl);
             n += 1;

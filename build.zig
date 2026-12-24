@@ -61,6 +61,7 @@ pub fn build(b: *std.Build) void {
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q8_avx512.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq_avx512.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq4_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq3r.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq4_avx2.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_split_avx512.c"), .flags = native_flags });
     // AVX2 expert kernels (x86-64 v3): only functions that still run without AVX-512
@@ -420,6 +421,7 @@ pub fn build(b: *std.Build) void {
     const nvcc80 = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
     nvcc80.addFileArg(b.path("src/gpu/matvec_sm80.cu"));
     nvcc80.addFileInput(b.path("src/gpu/tcq4.cuh"));
+    nvcc80.addFileInput(b.path("src/gpu/sm80.cuh"));
     nvcc80.addArgs(&.{ "-o", "src/gpu/matvec_sm80.ptx" });
     // compute_120 (Blackwell+): 256-bit streaming loads/stores, wider dynamic-smem TC/GDN/expert tiles; loaded on cc >= 12.0
     const nvcc120 = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_120", "-O3" });
@@ -439,9 +441,23 @@ pub fn build(b: *std.Build) void {
     clang.addFileInput(b.path("src/gpu/xexact.cuh"));
     clang.addFileInput(b.path("src/gpu/tcq4.cuh"));
     clang.addArgs(&.{ "-o", "src/gpu/matvec_sm61.ptx" });
-    const ptx = b.step("ptx", "Rebuild src/gpu/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx (nvcc; NVCC=path) and matvec_sm61.ptx (clang++; CLANG, CUDA_PATH)");
+    // layers with tcq3r experts: a module of its own for sm_75 (nvcc) and sm_61 (clang)
+    const nvcc_mix = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
+    const clang_mix = b.addSystemCommand(&.{ env.get("CLANG") orelse "clang++", "-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=sm_61", "--cuda-feature=+ptx64", "-O3", "-S", "-Wno-unknown-cuda-version" });
+    clang_mix.addArg(b.fmt("--cuda-path={s}", .{env.get("CUDA_PATH") orelse "/opt/cuda"}));
+    for ([_]*std.Build.Step.Run{ nvcc_mix, clang_mix }, [_][]const u8{ "matvec_mix", "matvec_mix_sm61" }) |c, out| {
+        c.addFileArg(b.path("src/gpu/matvec_mix.cu"));
+        c.addFileInput(b.path("src/gpu/tcq3r.cuh"));
+        c.addFileInput(b.path("src/gpu/tcq4.cuh"));
+        c.addArgs(&.{ "-o", b.fmt("src/gpu/{s}.ptx", .{out}) });
+    }
+    const nvcc_mix80 = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
+    nvcc_mix80.addFileArg(b.path("src/gpu/matvec_mix80.cu"));
+    for ([_][]const u8{ "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_mix80.addFileInput(b.path(b.fmt("src/gpu/{s}", .{f})));
+    nvcc_mix80.addArgs(&.{ "-o", "src/gpu/matvec_mix80.ptx" });
+    const ptx = b.step("ptx", "Rebuild src/gpu/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx, matvec_mix.ptx, matvec_mix80.ptx (nvcc; NVCC=path), matvec_sm61.ptx and matvec_mix_sm61.ptx (clang++; CLANG, CUDA_PATH)");
     // then pin each file's `.version` (gpu/ptx_pin.zig) and check it with ptxas for every arch it loads on
-    const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step };
+    const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step };
     for (@import("src/gpu/ptx_pin.zig").pins, gen_steps) |pn, gen| {
         const run = b.addSystemCommand(&.{ "sh", "tools/ptx_pin.sh", b.fmt("src/gpu/{s}", .{pn.file}), pn.isa });
         run.addArgs(pn.archs);

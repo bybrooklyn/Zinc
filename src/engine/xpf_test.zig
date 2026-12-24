@@ -28,15 +28,34 @@ fn rig(a: std.mem.Allocator, rnd: std.Random) !Rig {
     return rigOf(a, rnd, .bp3, .q4);
 }
 
-/// Any nibbles are a trellis code; scales as weights of about 0.05.
-fn randomTcq4(rnd: std.Random, data: []u8, scales: []u16) void {
+/// Any bits are a trellis code; scales as weights of about 0.05 (tcq3r's with any start state).
+fn randomTrellis(rnd: std.Random, k: bpx.Kind, data: []u8, scales: []u16) void {
     rnd.bytes(data);
     for (scales) |*v| v.* = @bitCast(@as(f16, @floatCast(0.0008 + 0.0008 * rnd.float(f32))));
+    if (k == .tcq3r) for (scales) |*v| {
+        v.* = (v.* & 0x7FE0) | (rnd.int(u16) & 0x801F); // (& and | bind alike)
+    };
 }
 
 /// rig with every layer's gate_up and down in formats gu, dn.
 fn rigOf(a: std.mem.Allocator, rnd: std.Random, gu: bpx.Kind, dn: bpx.Kind) !Rig {
-    const l: bpx.Layout = .{ .layers = L, .experts = E, .hidden = H, .inter = I, .plan = .uniform(gu, dn) };
+    return rigPlan(a, rnd, .uniform(gu, dn));
+}
+
+/// Layers of tcq3r experts with a tcq4 one here and there.
+fn rigMixed(a: std.mem.Allocator, rnd: std.Random) !Rig {
+    const ks = try a.alloc(bpx.Kind, L * E);
+    for (ks, 0..) |*k, i| k.* = if (i % 3 == 1) .tcq4 else .tcq3r;
+    var p: bpx.Plan = .{ .gu_e = ks, .dn_e = ks };
+    for (0..L) |li| {
+        p.gu[li] = ks[li * E];
+        p.dn[li] = ks[li * E];
+    }
+    return rigPlan(a, rnd, p);
+}
+
+fn rigPlan(a: std.mem.Allocator, rnd: std.Random, plan: bpx.Plan) !Rig {
+    const l: bpx.Layout = .{ .layers = L, .experts = E, .hidden = H, .inter = I, .plan = plan };
     const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), l.fileBytes());
     @memset(bytes, 0);
     var r: Rig = .{ .bytes = bytes, .layers = undefined };
@@ -49,8 +68,10 @@ fn rigOf(a: std.mem.Allocator, rnd: std.Random, gu: bpx.Kind, dn: bpx.Kind) !Rig
             for (wd) |*v| v.* = rnd.floatNorm(f32) * 0.05;
             const gs: [*]u16 = @ptrCast(@alignCast(bytes.ptr + l.guScalesAt(li, e)));
             const ds: [*]u16 = @ptrCast(@alignCast(bytes.ptr + l.dnScalesAt(li, e)));
-            if (gu == .tcq4) randomTcq4(rnd, bytes[l.guPlanesAt(li, e)..][0..l.guPlanes(li)], gs[0..l.guScales()]) else _ = bpx.quantExpertKind(null, Mat{ .enc = .f32, .rows = 2 * I, .cols = H, .data = std.mem.sliceAsBytes(wg) }, 0, 2 * I, gu, null, if (rt) |x| x.gu else null, bytes[l.guPlanesAt(li, e)..][0..l.guPlanes(li)], gs[0..l.guScales()]);
-            if (dn == .tcq4) randomTcq4(rnd, bytes[l.dnDataAt(li, e)..][0..l.dnData(li)], ds[0..l.dnScales()]) else _ = bpx.quantExpertKind(null, Mat{ .enc = .f32, .rows = H, .cols = I, .data = std.mem.sliceAsBytes(wd) }, 0, H, dn, null, if (rt) |x| x.dn else null, bytes[l.dnDataAt(li, e)..][0..l.dnData(li)], ds[0..l.dnScales()]);
+            const gu = l.guKind(li, e);
+            const dn = l.dnKind(li, e);
+            if (gu.rowTrellis()) randomTrellis(rnd, gu, bytes[l.guPlanesAt(li, e)..][0..l.guExp(li, e)], gs[0..l.guScales()]) else _ = bpx.quantExpertKind(null, Mat{ .enc = .f32, .rows = 2 * I, .cols = H, .data = std.mem.sliceAsBytes(wg) }, 0, 2 * I, gu, null, if (rt) |x| x.gu else null, bytes[l.guPlanesAt(li, e)..][0..l.guPlanes(li)], gs[0..l.guScales()]);
+            if (dn.rowTrellis()) randomTrellis(rnd, dn, bytes[l.dnDataAt(li, e)..][0..l.dnExp(li, e)], ds[0..l.dnScales()]) else _ = bpx.quantExpertKind(null, Mat{ .enc = .f32, .rows = H, .cols = I, .data = std.mem.sliceAsBytes(wd) }, 0, H, dn, null, if (rt) |x| x.dn else null, bytes[l.dnDataAt(li, e)..][0..l.dnData(li)], ds[0..l.dnScales()]);
         }
         r.layers[li] = try bpx.layerAt(a, bytes, l, li, if (li == 1) seed else null);
     }
@@ -247,8 +268,12 @@ fn cacheOf(xcch: *xcache.XCache) xpf.CacheSrc {
             const p: *xcache.XCache = @ptrCast(@alignCast(ctx));
             return p.waitFills();
         }
+        fn tight(ctx: *anyopaque, li: usize) bool {
+            const p: *xcache.XCache = @ptrCast(@alignCast(ctx));
+            return p.tight(li);
+        }
     };
-    return .{ .ctx = xcch, .held = Ad.held, .held_share = Ad.share, .ready = Ad.ready };
+    return .{ .ctx = xcch, .held = Ad.held, .held_share = Ad.share, .ready = Ad.ready, .tight = Ad.tight };
 }
 
 test "a fill still uploading is not what the streamer copies (D3 fills, B3 reuse)" {
@@ -961,9 +986,10 @@ test "Q4/Q6/TCQ4 gate_up and down stream by default as the CPU's, resident bit f
     const rnd = prng.random();
     var worst: f64 = 0;
     defer std.debug.print("q4/q6 streamed experts vs CPU: relative difference at most {d:.4}\n", .{worst});
-    const pairs = [_][2]bpx.Kind{ .{ .q4, .q6 }, .{ .q4, .q4 }, .{ .q6, .q4 }, .{ .q6, .q6 }, .{ .bp3, .q6 }, .{ .tcq4, .tcq4 }, .{ .tcq4, .q6 } };
-    for (pairs) |f| {
-        const r = try rigOf(a, rnd, f[0], f[1]);
+    const pairs = [_]?[2]bpx.Kind{ .{ .q4, .q6 }, .{ .q4, .q4 }, .{ .q6, .q4 }, .{ .q6, .q6 }, .{ .bp3, .q6 }, .{ .tcq4, .tcq4 }, .{ .tcq4, .q6 }, .{ .tcq3r, .tcq3r }, .{ .tcq3r, .tcq4 }, null }; // null: tcq3r and tcq4 experts in each layer
+    for (pairs) |pair| {
+        const f: [2]bpx.Kind = pair orelse .{ .tcq4, .tcq4 }; // (null: the larger, a slot's size)
+        const r = if (pair == null) try rigMixed(a, rnd) else try rigOf(a, rnd, f[0], f[1]);
         try testing.expect((try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .q46 = false })) == null);
         for ([_]f32{ 0, 0.25 }) |cpu| {
             const x = (try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .cpu = cpu, .mb = 64 })).?;
@@ -972,9 +998,10 @@ test "Q4/Q6/TCQ4 gate_up and down stream by default as the CPU's, resident bit f
             for (0..L) |li| {
                 const c = try chunk(a, rnd, N);
                 const want = try cpuRef(a, r.layers[li].?, c, N, null);
-                const e = relErr(want, try run(gpu, x, a, r, c, N, li));
+                const got = try run(gpu, x, a, r, c, N, li);
+                const e = relErr(want, got);
                 worst = @max(worst, e);
-                if (e >= 0.03) std.debug.print("{s}/{s} cpu {d} layer {d}: relative difference {d:.4}\n", .{ @tagName(f[0]), @tagName(f[1]), cpu, li, e });
+                if (!(e < 0.03)) std.debug.print("{s}/{s} cpu {d} layer {d}: relative difference {d:.4}\n", .{ @tagName(f[0]), @tagName(f[1]), cpu, li, e });
                 try testing.expect(e < 0.03);
             }
         }
@@ -1002,4 +1029,56 @@ test "Q4/Q6/TCQ4 gate_up and down stream by default as the CPU's, resident bit f
         try gpu.get(got0, yd);
         try testing.expectEqualSlices(f32, want0, got0);
     }
+}
+
+test "a streamer of tcq3r and tcq4 experts: held experts copy from the cache, a skipped one's place stays its own" {
+    const gpa = testing.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    if (!gpu.hasTc() or gpu.mod80 == null) return error.SkipZigTest; // the sm_80 kernels only
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(41);
+    const rnd = prng.random();
+    const r = try rigMixed(a, rnd);
+    const c = try chunk(a, rnd, N);
+    const saved_one = xcache.one_size;
+    defer xcache.one_size = saved_one;
+    for ([_]bool{ true, false }) |one| {
+        xcache.one_size = one; // (two sizes: the pool is one slab here, so all of one size)
+        try heldCase(gpa, gpu, a, r, c, one);
+    }
+}
+
+fn heldCase(gpa: std.mem.Allocator, gpu: *Gpu, a: std.mem.Allocator, r: Rig, c: Chunk, one: bool) !void {
+    const xc = (try xcache.XCache.init(gpa, gpu, L, E, H, I, L * E * xcache.XCache.slotBytes(H, I), K, .{ .fills = 3 })).?;
+    defer xc.deinit();
+    try xc.takeFormats(&r.layers);
+    try testing.expect(!one or xc.two == null);
+    for (0..L) |li| for ([_]usize{ 1, 2, 4 }) |e| try xc.missed(li, e, r.layers[li].?); // tcq4 and tcq3r ones
+    for (0..L) |_| {
+        _ = xc.decide();
+        try xc.flushFills();
+        xc.beginToken();
+        for (0..L) |li| for ([_]usize{ 1, 2, 4 }) |e| if (xc.peek(li, e) == null) try xc.missed(li, e, r.layers[li].?);
+    }
+    for ([_]bool{ false, true }) |skip| for ([_]bool{ true, false }) |pin| {
+        const x = (try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .pin = pin, .cpu = 0, .mb = 64, .skip = skip })).?;
+        defer x.deinit();
+        try testing.expect(x.mix and x.xb < x.per[0] + x.per[1] + x.per[2] + x.per[3]);
+        try testing.expect(try x.begin(N));
+        var want: [L][]f32 = undefined;
+        for (0..L) |li| {
+            want[li] = try run(gpu, x, a, r, c, N, li);
+            try testing.expect(relErr(try cpuRef(a, r.layers[li].?, c, N, null), want[li]) < 0.03);
+        }
+        x.attachCache(cacheOf(xc));
+        defer x.attachCache(null);
+        try x.share(x.eg - 1); // drains the copies in flight
+        try x.share(x.eg + 1);
+        try testing.expect(try x.begin(N));
+        for (0..L) |li| try testing.expectEqualSlices(f32, want[li], try run(gpu, x, a, r, c, N, li));
+        try testing.expect(x.reused > 0);
+    };
 }

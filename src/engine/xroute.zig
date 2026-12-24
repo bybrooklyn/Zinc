@@ -129,7 +129,7 @@ pub const XRoute = struct {
         var changed = !x.fresh;
         for (0..x.layers * x.experts) |i| {
             const sl = xc.s.slot_of[i];
-            const v = if (sl >= 0) xc.phys[@intCast(sl)] else none;
+            const v = if (sl >= 0) xc.idAt(i, @intCast(sl)) else none;
             changed = changed or m[i] != v;
             m[i] = v;
         }
@@ -147,6 +147,7 @@ pub const XRoute = struct {
         var todo = false;
         var moved = false; // experts attached again since: the old ranges go, every layer anew
         for (model.layers, 0..) |*l, li| if (cached(xc, li, l.moe.bp)) {
+            if (l.moe.bp.?.mix_) return error.XLoopFormat; // k_xloop_mv does not read tcq3r
             const a = @intFromPtr(l.moe.bp.?.gu[0].data);
             todo = todo or x.mapped[li] != a;
             moved = moved or (x.mapped[li] != 0 and x.mapped[li] != a);
