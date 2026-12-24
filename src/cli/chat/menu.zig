@@ -199,7 +199,7 @@ pub const Menu = struct {
 fn made(path: []const u8) bool {
     if (std.mem.endsWith(u8, path, ".pyc")) return true;
     var it = std.mem.splitScalar(u8, path, '/');
-    while (it.next()) |x| for ([_][]const u8{ "__pycache__", "node_modules", ".venv", ".zig-cache" }) |d| if (std.mem.eql(u8, x, d)) return true;
+    while (it.next()) |x| for ([_][]const u8{ "__pycache__", "node_modules", ".venv", ".zig-cache", ".DS_Store" }) |d| if (std.mem.eql(u8, x, d)) return true;
     return false;
 }
 
@@ -344,4 +344,15 @@ test "files: the name counts more than the folders, and the rest of the line sta
     try std.testing.expect(!try m.take(&ed));
     try std.testing.expectEqualStrings("look at @src/cli/chat/dock.zig please", ed.line());
     try std.testing.expectEqual("look at @src/cli/chat/dock.zig ".len, ed.cur);
+}
+
+test "files: a name with other letters than English ones is found, and the Finder's own files come last" {
+    const a = std.testing.allocator;
+    var m: Menu = .{ .gpa = a, .io = std.testing.io };
+    defer m.deinit();
+    m.kind = .file; // the listing below, not this folder's
+    m.listing = try a.dupe(u8, ".DS_Store\ngrund.txt\ngröße.txt\nsrc/.DS_Store\nsrc/a.py\n");
+    var b: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(">größe.txt", T.names(&m, "look at @grö", &b));
+    try std.testing.expectEqualStrings(">grund.txt größe.txt src/a.py .DS_Store src/.DS_Store", T.names(&m, "look at @", &b));
 }
