@@ -14,6 +14,7 @@ var seconds: []const u32 = &.{};
 var fences: []const u32 = &.{};
 var open: u32 = none;
 var close: u32 = none;
+var thought: u32 = none; // </think>
 const none = std.math.maxInt(u32);
 
 /// Once, for the model's tokenizer. `a` keeps the lists.
@@ -22,7 +23,12 @@ pub fn init(a: std.mem.Allocator, tok: *const Tokenizer) !void {
     var f: std.ArrayList(u32) = .empty;
     var e: std.ArrayList(u32) = .empty;
     var g: std.ArrayList(u32) = .empty;
-    for (tok.id_to_bytes, 0..) |b, i| {
+    var t: std.ArrayList(u8) = .empty;
+    defer t.deinit(a);
+    for (0..tok.id_to_bytes.len) |i| {
+        t.clearRetainingCapacity(); // decoded: the vocabulary spells a dash "\u{e2}\u{122}\u{136}"
+        try tok.appendDecodedToken(a, &t, @intCast(i));
+        const b = t.items;
         if (std.mem.indexOf(u8, b, "\u{2014}") != null or std.mem.indexOf(u8, b, "\u{2013}") != null or std.mem.endsWith(u8, b, "\xe2\x80")) try d.append(a, @intCast(i));
         if (std.mem.indexOf(u8, b, "```") != null) try f.append(a, @intCast(i));
         if (std.mem.endsWith(u8, b, "\xe2")) try e.append(a, @intCast(i));
@@ -34,6 +40,7 @@ pub fn init(a: std.mem.Allocator, tok: *const Tokenizer) !void {
     seconds = g.items;
     open = tok.special_to_id.get("<tool_call>") orelse none;
     close = tok.special_to_id.get("</tool_call>") orelse none;
+    thought = tok.special_to_id.get("</think>") orelse none;
 }
 
 /// Where a reply is: it follows the tokens as they come.
@@ -44,6 +51,7 @@ pub const State = struct {
 
     pub fn add(s: *State, id: u32) void {
         s.half = has(firsts, id);
+        if (id == thought) s.code = false; // a block left open in the thinking ends with it
         if (id == open) s.call = true else if (id == close) s.call = false else if (!s.call and has(fences, id)) s.code = !s.code;
     }
 
@@ -96,4 +104,39 @@ test "a dash is not spelled in bytes either" {
     s.add(20);
     s.add(6); // in a call it may stand
     try std.testing.expectEqual(@as(usize, 0), s.banned().len);
+}
+
+test "a code block that the thinking left open does not let dashes into the answer" {
+    defer {
+        thought = none;
+        set(&.{}, &.{}, none, none);
+    }
+    set(&.{3}, &.{9}, 20, 21);
+    thought = 30;
+    var s: State = .{};
+    s.add(9);
+    try std.testing.expectEqual(@as(usize, 0), s.banned().len);
+    s.add(30);
+    try std.testing.expectEqual(@as(usize, 1), s.banned().len);
+}
+
+test "the lists from a vocabulary as the model's file has it" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    defer {
+        firsts = &.{};
+        seconds = &.{};
+        thought = none;
+        set(&.{}, &.{}, none, none);
+    }
+    const tok = try Tokenizer.loadHuggingFaceJson(ar.allocator(),
+        \\{"model":{"type":"BPE","vocab":{"\u0120":11,"a":0,"\u00e2\u0122\u0136":1,"\u0120\u00e2\u0122\u0136":2,"\u0120\u00e2":3,"\u0122":4,"```":5,"\u0136":6,"-":7},"merges":[]},
+        \\ "added_tokens":[{"id":8,"content":"<tool_call>"},{"id":9,"content":"</tool_call>"},{"id":10,"content":"</think>"}]}
+    );
+    try init(ar.allocator(), &tok);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, ids);
+    try std.testing.expectEqualSlices(u32, &.{3}, firsts);
+    try std.testing.expectEqualSlices(u32, &.{4}, seconds);
+    try std.testing.expectEqualSlices(u32, &.{5}, fences);
+    try std.testing.expect(open == 8 and close == 9 and thought == 10);
 }
