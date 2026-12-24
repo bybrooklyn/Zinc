@@ -108,3 +108,26 @@ test "keep: a model used here for the first time changes nothing for the one tha
     try has(s.f.seen.items[3].body, "Be brief.");
     try has(s.f.seen.items[3].body, "at-x/new");
 }
+
+test "keep: /think says what comes of it, and what it costs where it costs" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{ .{ .body = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":60000,\"completion_tokens\":1000}}\n\n" ++ comptime says("One.") }, .{ .body = comptime says("Two.") } });
+    defer s.deinit();
+    try s.connect();
+    for ([_][]const u8{ "anthropic/big", "other" }) |id| {
+        _ = try s.w.s.use("at-x", .{ .id = id, .name = "Big One", .ctx = 100_000, .efforts = &.{ .low, .high }, .price = .{ .in = 4, .out = 20, .read = 0.2, .write = 5 } });
+        try t.expect(try s.g.c.line(if (id[0] == 'a') "/model at-x/anthropic/big" else "/model at-x/other"));
+        @constCast(s.w.now.load(.acquire).?).away = true; // (the test's provider is on this computer)
+        const n = s.g.out.written().len;
+        try t.expect(try s.g.c.line("/think high"));
+        try has(s.g.out.written()[n..], "Thinking: high");
+        try t.expect(std.mem.indexOf(u8, s.g.out.written()[n..], "anew") == null); // nothing is there to read
+        try s.g.c.send("one");
+        s.g.r.last.context = 61_000;
+        const k = s.g.out.written().len;
+        try t.expect(try s.g.c.line("/think auto"));
+        try has(s.g.out.written()[k..], "Thinking: as much as Big One finds right");
+        try t.expectEqual(id[0] == 'a', std.mem.indexOf(u8, s.g.out.written()[k..], "Big One reads this chat anew for that: about $0.3") != null);
+    }
+}

@@ -71,6 +71,7 @@ pub const Msg = struct {
     wire: @import("wire.zig").Len = .{}, // its length in a request
     by: []const u8 = "", // the provider that wrote it ("": Zinc's own model), and what it wants back
     proof: []const u8 = "", // of it word for word: signed or sealed thinking (providers/prep.zig)
+    effort: []const u8 = "", // from this message on it is to think so much (Convo.tell)
     no_to: []const u8 = "", // the provider's model whose safety system stopped at it: it does not get it again (prep.zig)
 
     /// As Zinc's own model gets it.
@@ -194,7 +195,7 @@ pub const Convo = struct {
 
     /// What a provider's model was told when it came into this chat. It is told the same to the
     /// end: its cache begins with it, and the newest Claude refuses its own thinking after a change.
-    pub const First = struct { by: []const u8, system: []const u8, tools: []const u8 };
+    pub const First = struct { by: []const u8, system: []const u8, tools: []const u8, effort: []const u8 = "" };
 
     pub fn first(c: *const Convo, by: []const u8) ?*const First {
         for (c.firsts.items) |*f| if (std.mem.eql(u8, f.by, by)) return f;
@@ -202,14 +203,28 @@ pub const Convo = struct {
     }
 
     /// `by` is asked next. As long as it has not written anything here, it gets what holds now.
-    pub fn meet(c: *Convo, by: []const u8, tools: []const u8) !void {
+    /// `effort`: how much it is to think ("": as it does by itself, which is `usual`). Null: a
+    /// change of that is no message of its own there.
+    pub fn meet(c: *Convo, by: []const u8, tools: []const u8, effort_: []const u8, usual_: ?[]const u8) !void {
+        const new = for (c.msgs.items) |*m| {
+            if (std.mem.eql(u8, m.by, by)) break false;
+        } else true;
         for (c.firsts.items, 0..) |f, i| if (std.mem.eql(u8, f.by, by)) {
-            for (c.msgs.items) |*m| if (std.mem.eql(u8, m.by, by)) return;
-            if (std.mem.eql(u8, f.system, c.system) and std.mem.eql(u8, f.tools, tools)) return;
+            if (!new) break;
             _ = c.firsts.swapRemove(i);
             break;
         };
-        try c.firsts.append(c.a(), .{ .by = try c.a().dupe(u8, by), .system = try c.a().dupe(u8, c.system), .tools = try c.a().dupe(u8, tools) });
+        if (c.first(by) == null) try c.firsts.append(c.a(), .{ .by = try c.a().dupe(u8, by), .system = try c.a().dupe(u8, c.system), .tools = try c.a().dupe(u8, tools), .effort = try c.a().dupe(u8, effort_) });
+        // another effort than the last that was said begins with the message that goes out now
+        const f = c.first(by).?;
+        const usual = usual_ orelse return;
+        const want = if (effort_.len > 0) effort_ else usual;
+        var is = if (f.effort.len > 0) f.effort else usual;
+        for (c.msgs.items) |*m| if (m.effort.len > 0) {
+            is = m.effort;
+        };
+        const end = if (c.msgs.items.len > 0) &c.msgs.items[c.msgs.items.len - 1] else return;
+        if (end.role == .user and !std.mem.eql(u8, is, want)) end.effort = try c.a().dupe(u8, want);
     }
 
     pub fn init(gpa: std.mem.Allocator) Convo {
@@ -252,6 +267,7 @@ pub const Convo = struct {
         copy.by = try c.a().dupe(u8, m.by);
         copy.no_to = try c.a().dupe(u8, m.no_to);
         copy.proof = try c.a().dupe(u8, m.proof);
+        copy.effort = try c.a().dupe(u8, m.effort);
         if (m.step) |x| copy.step = .{ .sum = try c.clean(x.sum), .show = try c.clean(x.show), .ok = x.ok, .ms = x.ms };
         const calls = try c.a().alloc(Call, m.calls.len);
         for (m.calls, calls) |x, *y| y.* = .{ .id = try c.a().dupe(u8, x.id), .name = try c.a().dupe(u8, x.name), .args = try c.a().dupe(u8, x.args) };

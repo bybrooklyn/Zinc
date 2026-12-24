@@ -14,8 +14,35 @@ pub const version = "2026-10-21";
 pub const titles = "thinking-display-titles-2026-12-01";
 /// How much it has thought so far, about: else that is known only when the reply is whole.
 pub const counts = "thinking-token-count-2026-05-13";
+pub const betas = titles ++ "," ++ counts ++ "," ++ later;
 pub var home: []const u8 = "https://api.anthropic.com/"; // (a test has its own)
 var no_titles: std.atomic.Value(bool) = .init(false);
+
+/// A new effort in the middle of a chat, as a message of its own: the cache and the thinking stay.
+pub const later = "mid-conversation-output-config-2026-07-01";
+
+/// Whether this model takes that: "claude-opus-5" and what came after it.
+pub fn turns(e: *const @import("table.zig").Entry, id: []const u8) bool {
+    const v = version_(id) orelse return false;
+    return own(e) and (v >= 501 or (v >= 500 and std.mem.startsWith(u8, id, "claude-opus-")));
+}
+
+/// The effort it has when nobody says one.
+pub fn usual(id: []const u8) []const u8 {
+    const v = version_(id) orelse return "high";
+    const from: usize = if (std.mem.startsWith(u8, id, "claude-opus-") or std.mem.startsWith(u8, id, "claude-haiku-")) 505 else if (std.mem.startsWith(u8, id, "claude-sonnet-")) 506 else return "high";
+    return if (v >= from) "medium" else "high";
+}
+
+/// "claude-opus-5-6" -> 506; "claude-opus-5" -> 500.
+fn version_(id: []const u8) ?usize {
+    var it = std.mem.splitScalar(u8, id, '-');
+    if (!std.mem.eql(u8, it.next().?, "claude")) return null;
+    _ = it.next() orelse return null;
+    const major = std.fmt.parseInt(usize, it.next() orelse return null, 10) catch return null;
+    const minor = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;
+    return if (major < 100) major * 100 + if (minor < 100) minor else 0 else null; // (a date is no version)
+}
 
 /// Others speak this format too, and may not know what is in a beta.
 pub fn own(e: *const @import("table.zig").Entry) bool {
@@ -25,7 +52,7 @@ pub fn own(e: *const @import("table.zig").Entry) bool {
 /// This account may not use the beta: it goes without from now on. False: that is not what is wrong.
 pub fn untitled(e: *const @import("table.zig").Entry, say: []const u8) bool {
     if (e.format != .messages or !own(e)) return false;
-    for ([_][]const u8{ "anthropic-beta", "thinking-display-titles", "thinking-token-count", "display" }) |w| {
+    for ([_][]const u8{ "anthropic-beta", "thinking-display-titles", "thinking-token-count", "mid-conversation", "display" }) |w| {
         if (std.ascii.findIgnoreCase(say, w) != null) break;
     } else return false;
     no_titles.store(true, .release);
@@ -48,7 +75,9 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
         try w.writeAll("\"thinking\":{\"type\":\"disabled\"},");
     } else if (m.adaptive) {
         try w.print("\"thinking\":{{\"type\":\"adaptive\",\"display\":\"{s}\"}},", .{if (own(x.entry)) "titles" else "summarized"});
-        if (m.effort(x.level)) |e| try w.print("\"output_config\":{{\"effort\":\"{t}\"}},", .{e});
+        // (with `began` the later changes stand among the messages)
+        const e: []const u8 = x.began orelse if (m.effort(x.level)) |e| @tagName(e) else "";
+        if (e.len > 0) try w.print("\"output_config\":{{\"effort\":\"{s}\"}},", .{e});
     } else if (m.budget and x.level != .off) {
         const n: usize = switch (x.level) {
             .tokens => |n| n,
@@ -80,6 +109,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
         if (i > 0) try w.writeByte(',');
         switch (it) {
             .user => |u| {
+                if (x.began != null and u.effort.len > 0) try w.print("{{\"role\":\"system\",\"content\":[],\"output_config\":{{\"effort\":\"{s}\"}}}},", .{u.effort});
                 try w.writeAll("{\"role\":\"user\",\"content\":[");
                 for (u.images) |p| {
                     try picture(w, p);

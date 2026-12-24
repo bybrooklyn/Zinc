@@ -13,6 +13,7 @@ pub const Want = struct {
     talk: Talk,
     tools: []const u8 = "", // as OpenAI's chat completions have them, a JSON list
     level: Level = .auto,
+    began: ?[]const u8 = null, // the effort this chat began with ("": none was said); null: `level` holds for all of it
     max: usize = 0, // the longest answer (0: as long as it likes)
     params: SampleParams = .{},
     seed: ?u64 = null,

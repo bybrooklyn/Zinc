@@ -50,6 +50,11 @@ pub const Model = struct {
         return (n(u.fresh) * p.in + n(u.read) * (if (p.read > 0) p.read else p.in) + n(u.write) * (if (p.write > 0) p.write else p.in) + n(u.out) * p.out) / 1e6;
     }
 
+    /// What it costs to read `tokens` of a chat anew, once its cache is gone.
+    pub fn anew(m: *const Model, tokens: usize) f64 {
+        return m.cost(.{ .write = tokens });
+    }
+
     fn has(m: *const Model, e: Effort) bool {
         return std.mem.indexOfScalar(Effort, m.efforts, e) != null;
     }

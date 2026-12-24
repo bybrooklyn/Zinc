@@ -132,7 +132,7 @@ pub fn fit(c: *Chat) !bool {
 
 pub fn reply(c: *Chat, sink: turn.Sink) !turn.Reply {
     c.fresh = since(c, c.counted);
-    if (c.eng.remote.far()) |x| try c.convo.meet(x.by, c.eng.remote.project);
+    if (c.eng.remote.far()) |x| try c.convo.meet(x.by, c.eng.remote.project, x.effort(c.convo.think), x.usual());
     return Of.chat(c).reply(sink);
 }
 

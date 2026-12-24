@@ -196,7 +196,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             if (s.len > 0) return .{ .text = try a.dupe(u8, text.completePrefix(s[0..@min(s.len, max_answer)])) };
             if (asked) return .{ .ok = false, .text = "The subagent ended without an answer." };
             asked = true; // it is all in its thinking, which ran to its limit
-            cv.think = .off;
+            if (r.far() == null) cv.think = .off; // (at a provider another level would cost its cache)
             try cv.add(.{ .role = .user, .content = try convo.answerNow(a, rep.reasoning) });
             continue;
         }

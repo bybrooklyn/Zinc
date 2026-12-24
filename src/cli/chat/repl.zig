@@ -1001,6 +1001,16 @@ pub const Chat = struct {
         try c.convo.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ convo_zig.ran_mark, "$ ", cmd, "\n", text, if (end.len > 0) "\n[" else "", end, if (end.len > 0) "]" else "" }) });
     }
 
+    /// What the change of the thinking level from `was` costs, in dollars: a provider's model may have
+    /// to read all of the chat anew for it.
+    fn rethinks(c: *const Chat, was: think_level.Level) f64 {
+        const x = (if (c.eng == .remote) c.eng.remote.far() else null) orelse return 0;
+        // (OpenAI's cache does not mind; Claude's does, where the change is no message of its own)
+        const minds = x.entry.format == .messages or std.mem.startsWith(u8, x.model.id, "anthropic/");
+        if (!minds or x.steady() or x.entry.plan or c.convo.first(x.by) == null) return 0;
+        return if (std.mem.eql(u8, x.effort(was), x.effort(c.convo.think))) 0 else x.model.anew(c.eng.last().context);
+    }
+
     /// A line typed at the prompt. False: quit.
     pub fn line(c: *Chat, text: []const u8) !bool {
         const t = std.mem.trim(u8, text, " \t\r\n");
@@ -1083,7 +1093,19 @@ pub const Chat = struct {
                 return true;
             }) {
                 .show, .hide => c.disp.show_thinking = t.? == .show,
-                .level => |l| c.convo.think = l,
+                .level => |l| {
+                    const was = c.convo.think;
+                    c.convo.think = l;
+                    const costs = c.rethinks(was);
+                    if (costs >= 0.01 and !c.quiet) {
+                        const x = c.eng.remote.far().?;
+                        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+                        defer ar.deinit();
+                        var b: [32]u8 = undefined;
+                        try c.note("{s}. {s} reads this chat anew for that: about {s}.", .{ try setting.thinking(ar.allocator(), x, l), x.model.label(), @import("who.zig").money(&b, costs) });
+                        return true;
+                    }
+                },
             },
             .cont => {
                 if (!c.cut) {

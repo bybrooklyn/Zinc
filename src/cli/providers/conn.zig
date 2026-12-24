@@ -29,6 +29,7 @@ pub const Keyer = struct {
 pub const Opts = struct {
     tools: []const u8 = "",
     level: Level = .auto,
+    began: ?[]const u8 = null, // Want's
     max: usize = 0,
     params: SampleParams = .{},
     seed: ?u64 = null,
@@ -107,6 +108,20 @@ pub const Conn = struct {
         return c.away orelse !table.here(c.entry.url);
     }
 
+    /// A new effort in the middle of a chat is one more message, and costs nothing.
+    pub fn steady(c: *const Conn) bool {
+        return c.entry.format == .messages and @import("as_messages.zig").turns(&c.entry, c.model.id);
+    }
+
+    /// How much it is told to think at `l`; "": nothing is said, and it thinks as much as is `usual`.
+    pub fn effort(c: *const Conn, l: Level) []const u8 {
+        return if (c.model.effort(l)) |e| @tagName(e) else "";
+    }
+
+    pub fn usual(c: *const Conn) ?[]const u8 {
+        return if (c.steady()) @import("as_messages.zig").usual(c.model.id) else null;
+    }
+
     /// It has a sign-in that can be renewed, not a key.
     fn signs(c: *const Conn) bool {
         return if (c.keyer) |k| k.renews else false;
@@ -127,7 +142,7 @@ pub const Conn = struct {
         var gone: u64 = 0; // seconds since there was a way to it
         while (true) {
             const t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .eyes = c.model.eyes });
-            const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .max = o.max, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .chat = o.chat };
+            const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .chat = o.chat };
             const key = if (c.keyer) |k| k.f(k.ctx, a, stale, stop) catch |e| return switch (e) {
                 error.Interrupted => stopped(gpa),
                 error.SignIn => said.set(.key, "{s} wants you to sign in again: /providers", .{c.entry.name}),
@@ -362,7 +377,7 @@ pub fn headers(a: Allocator, e: *const table.Entry, key: []const u8) ![]const st
     var out: std.ArrayList(std.http.Header) = .empty;
     if (e.format == .messages) {
         try out.append(a, .{ .name = "anthropic-version", .value = @import("as_messages.zig").version });
-        if (@import("as_messages.zig").own(e)) try out.append(a, .{ .name = "anthropic-beta", .value = @import("as_messages.zig").titles ++ "," ++ @import("as_messages.zig").counts });
+        if (@import("as_messages.zig").own(e)) try out.append(a, .{ .name = "anthropic-beta", .value = @import("as_messages.zig").betas });
         if (key.len > 0) try out.append(a, .{ .name = "x-api-key", .value = key });
     } else if (key.len > 0) try out.append(a, .{ .name = "Authorization", .value = try std.mem.concat(a, u8, &.{ "Bearer ", key }) });
     try out.append(a, .{ .name = "Accept", .value = "text/event-stream, application/json" });

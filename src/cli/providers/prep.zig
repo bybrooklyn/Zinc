@@ -13,7 +13,7 @@ const Allocator = std.mem.Allocator;
 pub const Call = struct { id: []const u8, name: []const u8, args: []const u8 };
 pub const Res = struct { id: []const u8, text: []const u8, images: []const Image = &.{} };
 pub const Item = union(enum) {
-    user: struct { text: []const u8, images: []const Image = &.{} },
+    user: struct { text: []const u8, images: []const Image = &.{}, effort: []const u8 = "" },
     model: struct { text: []const u8, think: []const u8 = "", proof: []const u8 = "", calls: []const Call = &.{} },
     results: []const Res,
 };
@@ -95,7 +95,7 @@ fn user(a: Allocator, m: *const Msg, said: []const u8, how: How) !Item {
     s = try clean(a, how.hold, s);
     if (m.shed) s = try std.mem.concat(a, u8, &.{ s, shed });
     if (m.images.len > 0 and !how.eyes) s = try std.mem.concat(a, u8, &.{ s, unseen });
-    return .{ .user = .{ .text = if (std.mem.trim(u8, s, " \r\n\t").len == 0) "(empty)" else s, .images = if (how.eyes) m.images else &.{} } };
+    return .{ .user = .{ .text = if (std.mem.trim(u8, s, " \r\n\t").len == 0) "(empty)" else s, .images = if (how.eyes) m.images else &.{}, .effort = m.effort } };
 }
 
 fn notSent(a: Allocator, file: []const u8) ![]const u8 {

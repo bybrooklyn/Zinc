@@ -248,6 +248,44 @@ test "Messages: Claude says while it thinks what about; others are asked for a s
     try t.expect(seen.n == 2 and std.mem.eql(u8, g.think.items, "Comparing the two locks.\n"));
 }
 
+test "Messages: another effort in the middle is one more message, and all before it stays" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const conn = @import("conn.zig");
+    for ([_]struct { []const u8, []const u8, bool, []const u8 }{
+        .{ "https://api.anthropic.com/v1", "claude-opus-5-6", true, "medium" },
+        .{ "https://api.anthropic.com/v1", "claude-opus-5", true, "high" },
+        .{ "https://api.anthropic.com/v1", "claude-sonnet-5", false, "high" },
+        .{ "https://api.anthropic.com/v1", "claude-opus-4-8", false, "high" },
+        .{ "https://api.anthropic.com/v1", "claude-sonnet-4-20250514", false, "high" },
+        .{ "https://claude.example/v1", "claude-opus-5-6", false, "medium" },
+    }) |x| {
+        const c: conn.Conn = .{ .io = t.io, .wire = undefined, .entry = .{ .id = "x", .name = "X", .url = x[0], .format = .messages }, .model = .{ .id = x[1], .adaptive = true, .efforts = &.{ .low, .medium, .high } }, .by = "x/c" };
+        try t.expect(c.steady() == x[2] and std.mem.eql(u8, as_messages.usual(x[1]), x[3]));
+        var cv: Convo = .init(a);
+        var last: []const u8 = "";
+        // auto, then low, still low, then auto again
+        for ([_]@import("../../tok/think_level.zig").Level{ .auto, .{ .tokens = 512 }, .{ .tokens = 512 }, .auto }, 0..) |l, i| {
+            try cv.add(.{ .role = .user, .content = "go on" });
+            try cv.meet("x/c", tools, c.effort(l), c.usual());
+            var out: std.Io.Writer.Allocating = .init(a);
+            try as_messages.send(a, &out.writer, &.{ .model = &c.model, .entry = &c.entry, .talk = try prep.talk(a, &cv, .{ .by = "x/c" }), .tools = tools, .level = l, .began = if (c.steady()) cv.first("x/c").?.effort else null });
+            const s = out.written();
+            try t.expectEqual(i == 2 or (i > 0 and x[2]), i > 0 and std.mem.startsWith(u8, s, last[0 .. last.len - 2]));
+            const v = try std.json.parseFromSliceLeaky(Value, a, s, .{});
+            if (x[2]) {
+                try t.expect(at(v, "output_config") == .null);
+                if (i > 0) try is(v, "messages.2.output_config.effort", "low");
+                if (i == 3) try is(v, "messages.7.output_config.effort", x[3]);
+                try t.expectEqual(([_]usize{ 1, 4, 6, 9 })[i], at(v, "messages").array.items.len);
+            } else if (i == 1) try is(v, "output_config.effort", "low");
+            last = s;
+            try cv.add(.{ .role = .assistant, .content = "Yes.", .by = "x/c" });
+        }
+    }
+}
+
 test "Messages: a reply goes back word for word when it has thinking" {
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();
