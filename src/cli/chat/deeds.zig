@@ -46,7 +46,10 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
         };
         if (!outside and !begins(sum, "Ran ")) { // it did not run
             d.how = if (ok) "" else sum;
-            d.why = if (ok) "" else tools.flat(a, show[0 .. std.mem.indexOfScalar(u8, show, '\n') orelse show.len]);
+            const why = if (ok) "" else tools.flat(a, show[0 .. std.mem.indexOfScalar(u8, show, '\n') orelse show.len]);
+            const cmd = if (ok) "" else std.mem.trim(u8, arg(args, "command") orelse "", " \n"); // (its question is gone: it has to stand here)
+            const row = tools.flat(a, cmd[0 .. std.mem.indexOfScalar(u8, cmd, '\n') orelse cmd.len]);
+            d.why = if (row.len == 0) why else if (why.len == 0) row else try std.mem.concat(a, u8, &.{ row, ": ", why });
             return d;
         }
         d.kind = .ran;
@@ -204,6 +207,8 @@ test "deeds: one by its name, several counted, what failed in the same line" {
         .{ &.{.{ "web_search", "{\"query\":\"zig io\"}", "Searched the web for zig io", "", true }}, "Searched the web for zig io" },
         .{ &.{.{ "run_command", "{}", "Ran outside the sandbox: git push", "", true }}, "Ran git push outside the sandbox" },
         .{ &.{.{ "run_command", "{}", "Not run", "The user said no.", false }}, "Not run   The user said no." },
+        .{ &.{.{ "run_command", "{\"command\":\"git push origin main\\necho x\"}", "Not run", "", false }}, "Not run   git push origin main" },
+        .{ &.{ read1, .{ "run_command", "{\"command\":\"make\"}", "Not run", "a hook stopped it", false } }, "Read shelf/store.py   Not run   make: a hook stopped it" },
         .{ &.{ read1, .{ "skill", "{}", "Loaded the skill x", "", true }, .{ "run_command", "{}", "In the background, job 1: make: all", "", true } }, "Read shelf/store.py, loaded the skill x, started make: all in the background" },
         .{ &.{.{ "mcp__a__b", "{}", "Called a b Fix it", "no such repo\nx", false }}, "Called a b Fix it   no such repo" },
         .{ &.{ read1, .{ "task", "{}", "Subagent: first, 2 steps", "", true } }, "Read shelf/store.py, subagent: first, 2 steps" },
