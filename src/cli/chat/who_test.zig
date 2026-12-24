@@ -108,7 +108,7 @@ test "who: a provider's model works in the project, gets nothing of Zinc's own f
     const id = try s.g.ar.allocator().dupe(u8, s.g.c.conv_id.?);
     s.g.c.newConversation();
     try t.expectEqualStrings("$0.00", s.w.bill(&b));
-    try @import("saved.zig").resumeFrom(s.g.c, id);
+    try @import("saved.zig").resumeFrom(&s.g.c, id);
     try t.expectEqualStrings("$0.20", s.w.bill(&b));
     // it is there the next time, and Zinc's own is a word away
     const again: @import("../providers/store.zig").Store = .load(s.g.ar.allocator(), io, s.w.s.file);
