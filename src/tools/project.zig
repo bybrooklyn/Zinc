@@ -284,6 +284,10 @@ pub const Project = struct {
             .no => |r| return .{ .no = r },
         };
         const text = before orelse return no(refuse(a, rel, error.FileNotFound));
+        if (!std.unicode.utf8ValidateSlice(text)) for (changes) |c| {
+            if (std.mem.indexOf(u8, c.old, "\u{fffd}") != null) return no(fail(a, "{s} is not UTF-8 text: \u{fffd} stands for a letter that cannot be shown. Take an old without such letters.", .{rel}));
+            for (c.new) |x| if (x > 0x7f) return no(fail(a, "{s} is not UTF-8 text: new may hold only ASCII letters, or the file would mix two encodings.", .{rel}));
+        };
         var cur = text;
         var said: std.ArrayList(u8) = .empty;
         var shown: std.ArrayList(u8) = .empty;
@@ -329,7 +333,9 @@ pub const Project = struct {
         return fail(a, "{s}{s}", .{ lead, m });
     }
 
-    pub fn planWrite(p: *Project, a: Allocator, path: []const u8, text: []const u8) !Planned {
+    pub fn planWrite(p: *Project, a: Allocator, path: []const u8, text_: []const u8) !Planned {
+        var text = text_;
+        var kept: []const u8 = "";
         const rel, const before = switch (try p.target(a, path)) {
             .at => |t| t,
             .no => |r| return .{ .no = r },
@@ -338,10 +344,17 @@ pub const Project = struct {
             const known = p.wasPrinted(b);
             const was = p.seen.get(rel) orelse if (known) hash(b) else return no(fail(a, "{s} exists, and is not yours. For a script of your own take another name, or /tmp. To change this file use edit_file, or read it first and then write all of it.", .{rel}));
             if (was != hash(b) and !known) return no(fail(a, "{s} changed since you read it: read it again.", .{rel}));
+            if (!std.unicode.utf8ValidateSlice(b)) return no(fail(a, "{s} is not UTF-8 text, and what you saw of it has \u{fffd} for some letters: written whole it would lose them. Change it with edit_file, which leaves the rest as it is.", .{rel}));
+            // a model writes neither of the two, and does not mean to take them away
+            if (edit.dos(b) and !edit.dos(text)) {
+                text = try edit.endings(a, text, true);
+                kept = ", with its CRLF line ends";
+            }
+            if (std.mem.startsWith(u8, b, bom) and !std.mem.startsWith(u8, text, bom)) text = try std.mem.concat(a, u8, &.{ bom, text });
             if (std.mem.eql(u8, b, text)) return no(fail(a, "{s} already holds this text.", .{rel}));
         }
         const lines = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
-        return p.planned(a, rel, before, text, try std.fmt.allocPrint(a, "{s} {s}, {d} line{s}.", .{ if (before == null) "Created" else "Wrote", rel, lines, if (lines == 1) "" else "s" }));
+        return p.planned(a, rel, before, text, try std.fmt.allocPrint(a, "{s} {s}, {d} line{s}{s}.", .{ if (before == null) "Created" else "Wrote", rel, lines, if (lines == 1) "" else "s", kept }));
     }
 
     /// The file a change is for, and its text now (null: a new file).
@@ -400,6 +413,7 @@ fn hash(s: []const u8) u64 {
     return std.hash.Wyhash.hash(0, s);
 }
 
+const bom = "\xef\xbb\xbf";
 const git_only = "{s}: .git, the files its settings include and links out of the project are read-only.";
 
 /// Any part named .git, or the short name Windows gives it.

@@ -192,9 +192,15 @@ fn crlf(text: []const u8) bool {
     return n > 0 and text[n - 1] == '\r';
 }
 
-fn endings(a: Allocator, s: []const u8, dos: bool) ![]const u8 {
+/// All its lines end in CRLF.
+pub fn dos(text: []const u8) bool {
+    const n = std.mem.count(u8, text, "\n");
+    return n > 0 and n == std.mem.count(u8, text, "\r\n");
+}
+
+pub fn endings(a: Allocator, s: []const u8, to_dos: bool) ![]const u8 {
     const lf = try std.mem.replaceOwned(u8, a, s, "\r\n", "\n");
-    return if (dos) std.mem.replaceOwned(u8, a, lf, "\n", "\r\n") else lf;
+    return if (to_dos) std.mem.replaceOwned(u8, a, lf, "\n", "\r\n") else lf;
 }
 
 /// The text as the second try reads it; byte i came from the original's [from[i], to[i]).

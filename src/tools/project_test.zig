@@ -279,3 +279,34 @@ test "project: several edits in one call, all or none, with the nearest text whe
     const one = try b.p.change2(a, "t.txt", &.{.{ .old = "begin", .until = "y\nend of it", .new = "z" }});
     try testing.expectEqualStrings("Changed t.txt: lines 1-5 replaced.", one.text);
 }
+
+test "project: a file written whole keeps its line ends and its byte order mark, and one that is not UTF-8 its letters" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.a();
+    for ([_][3][]const u8{
+        .{ "a = 1\r\nb = 2\r\n", "a = 1\nb = 3\n", "a = 1\r\nb = 3\r\n" },
+        .{ "\xef\xbb\xbfusing A;\r\n", "using B;\n", "\xef\xbb\xbfusing B;\r\n" },
+        .{ "\xef\xbb\xbfx\n", "\xef\xbb\xbfy\n", "\xef\xbb\xbfy\n" },
+        .{ "x\ny\r\n", "x\nz\n", "x\nz\n" }, // mixed: as the model has it
+        .{ "x\ny\n", "x\r\nz\r\n", "x\r\nz\r\n" },
+    }) |c| {
+        try b.put("a.txt", c[0]);
+        _ = try b.p.read(a, "a.txt", 1, 2000);
+        try testing.expect((try b.p.write(a, "a.txt", c[1])).ok);
+        try b.expect("a.txt", c[2]);
+    }
+    try b.put("a.txt", "x\r\n");
+    _ = try b.p.read(a, "a.txt", 1, 2000);
+    try testing.expectEqualStrings("Wrote a.txt, 2 lines, with its CRLF line ends.", (try b.p.write(a, "a.txt", "x\ny\n")).text);
+    const latin = "Gr\xfc\xdfe\nPreis: 5\n";
+    try b.put("l.txt", latin);
+    _ = try b.p.read(a, "l.txt", 1, 2000);
+    try has((try b.p.write(a, "l.txt", "Gr\u{fffd}\u{fffd}e\nPreis: 6\n")).text, "is not UTF-8 text");
+    try has((try b.p.change(a, "l.txt", "Gr\u{fffd}\u{fffd}e", "Hallo")).text, "Take an old without such letters");
+    try has((try b.p.change(a, "l.txt", "Preis: 5", "Preis: 5 \u{20ac}")).text, "only ASCII letters");
+    try b.expect("l.txt", latin);
+    try testing.expect((try b.p.change(a, "l.txt", "Preis: 5", "Preis: 6")).ok);
+    try b.expect("l.txt", "Gr\xfc\xdfe\nPreis: 6\n");
+}
