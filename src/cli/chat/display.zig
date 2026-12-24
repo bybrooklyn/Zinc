@@ -963,8 +963,7 @@ pub const Display = struct {
             return;
         }
         if (!d.color) return;
-        if (d.ticker) |t| t.join(); // it ended with the last live line
-        d.ticker = null;
+        d.stopLive(); // one that nobody ended (a command of the user's, /compact) would never end by itself
         d.st = .{};
         d.st.ctx_used = d.ctx_used;
         d.st.ctx_limit = d.ctx_limit;
@@ -988,6 +987,7 @@ pub const Display = struct {
 
     /// Free the kept last tool call (Ctrl+O copy).
     pub fn deinit(d: *Display) void {
+        d.stopLive();
         d.words.deinit(d.gpa);
         while (d.steps.items.len > 0) d.dropStep();
         d.steps.deinit(d.gpa);
