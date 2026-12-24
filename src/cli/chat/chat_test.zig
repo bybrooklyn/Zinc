@@ -762,3 +762,74 @@ test "/instructions lists the loaded files; /system and /clear keep them once, a
     try std.testing.expect(try c.line("/instructions"));
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "(none found") != null);
 }
+
+test "saved: only what changed is written, and a chat that another version stored goes on" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const saved = @import("saved.zig");
+    const Remote = @import("remote.zig").Remote;
+    var ar = std.heap.ArenaAllocator.init(gpa);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store: Store = .{ .io = io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/conv", .{tmp.sub_path}) };
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var r: Remote = .{ .gpa = gpa, .port = 1 };
+    var c = Chat.init(gpa, io, .{ .remote = &r }, &out.writer, false);
+    defer c.deinit();
+    c.store = &store;
+    const Here = struct {
+        fn size(s: *Store, x: *const Chat, al: std.mem.Allocator) !u64 {
+            return (try std.Io.Dir.cwd().statFile(s.io, try std.fmt.allocPrint(al, "{s}/{s}.jsonl", .{ s.dir, x.conv_id.? }), .{})).size;
+        }
+    };
+    try c.convo.add(.{ .role = .user, .content = "one" });
+    try c.convo.add(.{ .role = .assistant, .content = "I look.", .calls = &.{.{ .id = "k", .name = "read_file", .args = "{\"path\":\"a\"}" }} });
+    try c.convo.add(.{ .role = .tool, .content = "a, 1 line:\nx\n", .call_id = "k", .step = .{ .sum = "Read a", .show = "", .ok = true, .ms = 1 } });
+    try c.persist();
+    const n1 = try Here.size(&store, &c, a);
+    try c.persist(); // nothing new: nothing is written
+    try std.testing.expectEqual(n1, try Here.size(&store, &c, a));
+    try c.convo.add(.{ .role = .assistant, .content = "Done." }); // the same row goes on
+    try c.convo.add(.{ .role = .user, .content = "two" });
+    try c.persist();
+    const n2 = try Here.size(&store, &c, a);
+    {
+        var s = try store.load(gpa, c.conv_id.?);
+        defer s.deinit();
+        try std.testing.expectEqual(@as(usize, 3), s.msgs.items.len);
+        try std.testing.expectEqualStrings("I look.\n\nDone.", s.msgs.items[1].object.get("content").?.string);
+        try std.testing.expectEqualStrings("a, 1 line:\nx\n", s.msgs.items[1].object.get("tools").?.array.items[0].object.get("preview").?.string);
+    }
+    c.convo.msgs.items[2].brief = "a, 1 line"; // what trim.zig does changes nothing stored
+    try c.persist();
+    try std.testing.expectEqual(n2, try Here.size(&store, &c, a));
+    // a text changed where it stood, at the same length: it is written
+    const own = try c.convo.arena.allocator().dupe(u8, "tw0");
+    c.convo.msgs.items[4].content = own;
+    try c.persist();
+    @memcpy(own, "six");
+    try c.persist();
+    _ = c.convo.pop();
+    try c.convo.add(.{ .role = .user, .content = "ten" });
+    try c.persist();
+    const id = try a.dupe(u8, c.conv_id.?);
+    // another program opens it, says more, and an undo there takes the message off
+    var d = Chat.init(gpa, io, .{ .remote = &r }, &out.writer, false);
+    defer d.deinit();
+    d.store = &store;
+    try saved.resumeFrom(&d, id);
+    try std.testing.expectEqual(@as(usize, 3), d.convo.msgs.items.len);
+    try std.testing.expectEqualStrings("ten", d.convo.msgs.items[2].content);
+    const n3 = try Here.size(&store, &d, a);
+    try d.persist();
+    try std.testing.expectEqual(n3, try Here.size(&store, &d, a)); // as it was stored: tools and all stay
+    _ = d.convo.pop();
+    try d.persist();
+    var s = try store.load(gpa, id);
+    defer s.deinit();
+    try std.testing.expectEqual(@as(usize, 2), s.msgs.items.len);
+    try std.testing.expect(s.msgs.items[1].object.get("tools") != null);
+}

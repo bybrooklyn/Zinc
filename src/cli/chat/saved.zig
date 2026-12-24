@@ -6,11 +6,13 @@ const convo_zig = @import("convo.zig");
 const Chat = @import("repl.zig").Chat;
 const coder = @import("coder.zig");
 const panel = @import("panel.zig");
+const js = @import("../../sys/json_fast.zig");
 const Value = std.json.Value;
 const tl = @import("../../tok/think_level.zig");
 
-/// A stored message: its id and a hash of what it says.
-pub const Saved = struct { id: []u8, hash: u64 };
+/// A stored message: its id, a hash of what it says, and one of the messages it was made of
+/// (0: not known), so that a long chat is not put together again at every save.
+pub const Saved = struct { id: []u8, hash: u64, of: u64 = 0 };
 
 /// The level in the server's settings words (off, low, high, xhigh); "high" reads back as auto.
 fn storedLevel(l: tl.Level) []const u8 {
@@ -67,7 +69,7 @@ fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
                     try s.put(a, "at", .{ .integer = @intCast(r.m.content.len) }); // where in the text it came
                     try s.put(a, "id", .{ .string = x.id });
                     try s.put(a, "name", .{ .string = x.name });
-                    try s.put(a, "args", std.json.parseFromSliceLeaky(Value, a, x.args, .{}) catch .null);
+                    try s.put(a, "args", js.parse(a, x.args) catch .null);
                     try s.put(a, "ok", .{ .bool = true });
                     try s.put(a, "ms", .{ .integer = 0 });
                     try r.tools.?.append(.{ .object = s });
@@ -86,6 +88,35 @@ fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
         }
     }
     return out.items;
+}
+
+/// The messages from `from` on that make one row: a user's own, or a reply with its steps.
+fn rowAt(msgs: []const convo_zig.Msg, from: usize) []const convo_zig.Msg {
+    var to = from + 1;
+    if (msgs[from].role == .user) return msgs[from..to];
+    while (to < msgs.len and msgs[to].role != .user) to += 1;
+    return msgs[from..to];
+}
+
+/// All that `rows` makes of these messages, as a number.
+fn hashAll(msgs: []const convo_zig.Msg) u64 {
+    var h = std.hash.Wyhash.init(3);
+    for (msgs) |m| {
+        h.update(@tagName(m.role));
+        for ([_][]const u8{ m.content, m.reasoning, m.call_id }) |s| part(&h, s);
+        for (m.calls) |x| for ([_][]const u8{ x.id, x.name, x.args }) |s| part(&h, s);
+        if (m.step) |x| {
+            part(&h, x.sum);
+            part(&h, x.show);
+            h.update(std.mem.asBytes(&[2]i64{ x.ms, @intFromBool(x.ok) }));
+        }
+    }
+    return h.final() | 1;
+}
+
+fn part(h: *std.hash.Wyhash, s: []const u8) void {
+    h.update(std.mem.asBytes(&s.len));
+    h.update(s);
 }
 
 /// Where message `at` stands in the stored conversation.
@@ -138,19 +169,31 @@ pub fn persist(c: *Chat) !void {
             c.saved_system = .{ .id = sid, .hash = h };
         }
     }
-    const now = try rows(a, c.convo.msgs.items);
-    while (c.saved.items.len > now.len) {
+    const msgs = c.convo.msgs.items;
+    while (c.saved.items.len > rowOf(msgs, msgs.len)) {
         const x = c.saved.items[c.saved.items.len - 1];
         try store.dropMsg(a, id, x.id); // forget it only once the store has
         _ = c.saved.pop();
         c.gpa.free(x.id);
     }
-    for (now, 0..) |row, i| {
+    var i: usize = 0;
+    var at: usize = 0;
+    while (at < msgs.len) {
+        const own = rowAt(msgs, at);
+        at += own.len;
+        if (rowOf(own, own.len) == 0) continue; // a result without its call
+        defer i += 1;
+        const of = hashAll(own);
+        if (i < c.saved.items.len and c.saved.items[i].of == of) continue;
+        const row = (try rows(a, own))[0];
         const m = row.m;
-        const steps = if (row.tools) |t| try std.json.Stringify.valueAlloc(a, Value{ .array = t }, .{}) else "";
+        const steps = if (row.tools) |t| try js.text(a, .{ .array = t }) else "";
         // (without steps it is what resumeFrom reckons: what the server stored stays)
         const h = hashOf(@tagName(m.role), m.content, m.reasoning) ^ if (steps.len > 0) std.hash.Wyhash.hash(0, steps) else 0;
-        if (i < c.saved.items.len and c.saved.items[i].hash == h) continue;
+        if (i < c.saved.items.len and c.saved.items[i].hash == h) {
+            c.saved.items[i].of = of;
+            continue;
+        }
         const is_new = i >= c.saved.items.len;
         const mid = if (!is_new) c.saved.items[i].id else try cs.newId(c.gpa, c.io, 'm');
         // a new id is kept before the write: a failed write retries under it, not under a second one
@@ -182,6 +225,7 @@ pub fn persist(c: *Chat) !void {
         }
         try store.putMsg(a, id, v);
         c.saved.items[i].hash = h;
+        c.saved.items[i].of = of;
     }
 }
 
@@ -218,7 +262,8 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         break :blk all[0].id;
     };
     var conv = store.load(c.gpa, want) catch return notFound(c, "no conversation {s}", .{want});
-    defer conv.deinit();
+    var kept = false;
+    defer if (!kept) conv.deinit();
     try c.convo.clear();
     try c.convo.setSystem("");
     c.newConversation();
@@ -270,7 +315,11 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     if (c.coder) |k| try k.project.undo.open(conv.id);
     c.weigh();
     const term = @import("term.zig");
-    if (!term.editable(0) or !term.editable(1)) try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, c.convo.msgs.items.len });
+    if (term.editable(0) and term.editable(1)) { // it is drawn next (replay.zig): not read a second time
+        c.dropOpened();
+        c.opened = conv;
+        kept = true;
+    } else try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, c.convo.msgs.items.len });
 }
 
 fn ran(o: std.json.ObjectMap, tools: []const []const u8) bool {
@@ -346,6 +395,42 @@ fn age(b: []u8, ms: i64) []const u8 {
     if (mins == 0) return "now";
     const n, const unit: u8 = if (mins < 60) .{ mins, 'm' } else if (mins < 48 * 60) .{ @divTrunc(mins, 60), 'h' } else .{ @divTrunc(mins, 1440), 'd' };
     return std.fmt.bufPrint(b, "{d}{c}", .{ n, unit }) catch "";
+}
+
+test "saved: the rows of a chat one by one are the rows of all of it" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const calls = [_]convo_zig.Call{.{ .id = "1", .name = "read_file", .args = "{\"path\":\"a\"}" }};
+    const msgs = [_]convo_zig.Msg{
+        .{ .role = .tool, .content = "lost", .call_id = "0" },
+        .{ .role = .user, .content = "one" },
+        .{ .role = .tool, .content = "lost", .call_id = "0" },
+        .{ .role = .assistant, .content = "I look.", .calls = &calls },
+        .{ .role = .tool, .content = "a.zig", .call_id = "1", .step = .{ .sum = "Read a", .show = "", .ok = true, .ms = 3 } },
+        .{ .role = .assistant, .content = "Done.", .reasoning = "so" },
+        .{ .role = .user, .content = "two" },
+        .{ .role = .user, .content = "three" },
+    };
+    const all = try rows(a, &msgs);
+    try std.testing.expectEqual(rowOf(&msgs, msgs.len), all.len);
+    var at: usize = 0;
+    var n: usize = 0;
+    var seen: [8]u64 = undefined;
+    while (at < msgs.len) {
+        const own = rowAt(&msgs, at);
+        at += own.len;
+        if (rowOf(own, own.len) == 0) continue;
+        const r = try rows(a, own);
+        try std.testing.expectEqual(@as(usize, 1), r.len);
+        try std.testing.expectEqualStrings(all[n].m.content, r[0].m.content);
+        try std.testing.expectEqualStrings(all[n].m.reasoning, r[0].m.reasoning);
+        if (all[n].tools) |t| try std.testing.expectEqualStrings(try js.text(a, .{ .array = t }), try js.text(a, .{ .array = r[0].tools.? }));
+        seen[n] = hashAll(own);
+        for (seen[0..n]) |x| try std.testing.expect(x != seen[n]);
+        n += 1;
+    }
+    try std.testing.expectEqual(all.len, n);
 }
 
 test "how long ago, in few letters" {

@@ -133,6 +133,7 @@ pub const Chat = struct {
     /// The conversation store (saved.zig); null: nothing is saved.
     store: ?*Store = null,
     conv_id: ?[]u8 = null,
+    opened: ?@import("../../server/conv_store.zig").Conv = null, // the stored one that was just read, for replay.zig
     conv_title: []const u8 = "",
     last_file: []const u8 = "", // which conversation each folder had last (last.zig)
     told_plan: bool = false, // the model was last told that plan mode is on
@@ -214,7 +215,13 @@ pub const Chat = struct {
         return .{ .gpa = gpa, .io = io, .eng = eng, .attached = .{ .gpa = gpa, .io = io }, .convo = .init(gpa), .disp = .{ .out = out, .io = io, .color = color, .gpa = gpa }, .log = out, .log_color = color };
     }
 
+    pub fn dropOpened(c: *Chat) void {
+        if (c.opened) |*x| x.deinit();
+        c.opened = null;
+    }
+
     pub fn deinit(c: *Chat) void {
+        c.dropOpened();
         c.gpa.free(c.account);
         c.gpa.free(c.system_user);
         c.attached.deinit();

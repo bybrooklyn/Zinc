@@ -3,11 +3,13 @@
 //! text. Records: {"t":"conv",id,created,title} first, {"t":"msg",msg:{id,role,...}} adds a
 //! message or replaces the one with its id, {"t":"drop",id}, {"t":"title",title}, and the
 //! compaction pair {"t":"compact",rec} and {"t":"uncompact",id,hold_until?}. A torn
-//! or bad line is skipped. The index is a cache: entries whose file size changed are rebuilt.
+//! or bad line is skipped. The index is a cache that only `list` keeps: it rebuilds the entries
+//! whose file size changed. (Each message used to renew its entry, out of the whole conversation.)
 const std = @import("std");
 const builtin = @import("builtin");
 const private = @import("../sys/private.zig");
 const libc = @import("../sys/pc.zig").c;
+const js = @import("../sys/json_fast.zig");
 const Value = std.json.Value;
 
 pub const Conv = struct {
@@ -93,9 +95,6 @@ pub const Store = struct {
         defer s.lock.unlock(s.io);
         private.dirPath(s.io, s.dir) catch {};
         try s.appendRaw(id, line);
-        var c = try s.loadLocked(a, id);
-        defer c.deinit();
-        try s.indexPut(a, &c);
         return id;
     }
 
@@ -139,18 +138,19 @@ pub const Store = struct {
         if (s.sync) try f.sync(s.io);
     }
 
-    /// Append a record and refresh the index entry.
+    /// Append a record.
     pub fn append(s: *Store, a: std.mem.Allocator, id: []const u8, record: anytype) !void {
         const line = try std.json.Stringify.valueAlloc(a, record, .{ .emit_null_optional_fields = false });
         defer a.free(line);
+        try s.appendLine(id, line);
+    }
+
+    fn appendLine(s: *Store, id: []const u8, line: []const u8) !void {
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
         var pb: [1024]u8 = undefined;
         std.Io.Dir.cwd().access(s.io, try s.path(&pb, id, ".jsonl"), .{}) catch return error.NotFound;
         try s.appendRaw(id, line);
-        var c = try s.loadLocked(a, id);
-        defer c.deinit();
-        try s.indexPut(a, &c);
     }
 
     /// Compare-and-set under the store lock: error.Stale unless the active compaction
@@ -179,9 +179,6 @@ pub const Store = struct {
         const line = try std.json.Stringify.valueAlloc(a, .{ .t = "compact", .rec = rec }, .{});
         defer a.free(line);
         try s.appendRaw(id, line);
-        var fresh = try s.loadLocked(a, id);
-        defer fresh.deinit();
-        try s.indexPut(a, &fresh);
     }
     pub fn rewindCompaction(s: *Store, a: std.mem.Allocator, id: []const u8, comp_id: []const u8) !void {
         return s.append(a, id, .{ .t = "uncompact", .id = comp_id });
@@ -192,7 +189,12 @@ pub const Store = struct {
 
     /// Add a message, or replace the one with the same id.
     pub fn putMsg(s: *Store, a: std.mem.Allocator, id: []const u8, msg: Value) !void {
-        return s.append(a, id, .{ .t = "msg", .msg = msg });
+        var line: std.Io.Writer.Allocating = .init(a);
+        defer line.deinit();
+        line.writer.writeAll("{\"t\":\"msg\",\"msg\":") catch return error.OutOfMemory;
+        js.value(&line.writer, msg) catch return error.OutOfMemory;
+        line.writer.writeByte('}') catch return error.OutOfMemory;
+        try s.appendLine(id, line.written());
     }
     pub fn dropMsg(s: *Store, a: std.mem.Allocator, id: []const u8, msg_id: []const u8) !void {
         return s.append(a, id, .{ .t = "drop", .id = msg_id });
@@ -214,7 +216,8 @@ pub const Store = struct {
         errdefer c.deinit();
         const a = c.a();
         c.id = try a.dupe(u8, id);
-        const data = std.Io.Dir.cwd().readFileAlloc(s.io, p, a, .limited(1 << 30)) catch |e| return if (e == error.FileNotFound) error.NotFound else e;
+        const data = std.Io.Dir.cwd().readFileAlloc(s.io, p, gpa, .limited(1 << 30)) catch |e| return if (e == error.FileNotFound) error.NotFound else e;
+        defer gpa.free(data); // (what is read out of it is copied)
         try replay(&c, data);
         if (std.Io.Dir.cwd().statFile(s.io, p, .{})) |st| {
             c.updated = @max(c.created, @as(i64, @intCast(@divTrunc(st.mtime.nanoseconds, std.time.ns_per_ms))));
@@ -234,7 +237,7 @@ pub const Store = struct {
         private.dirPath(s.io, s.dir) catch {};
         var pb: [1024]u8 = undefined;
         try s.atomicWrite(try s.path(&pb, c.id, ".jsonl"), out.written());
-        var fresh = try s.loadLocked(a, c.id);
+        var fresh = try s.loadLocked(a, c.id); // (it may be as long as before: `list` would not see the change)
         defer fresh.deinit();
         try s.indexPut(a, &fresh);
     }
@@ -348,13 +351,13 @@ pub const Store = struct {
     }
 };
 
-/// Apply the records in `data` to `c`.
+/// Apply the records in `data` to `c`; nothing of `c` points into it.
 pub fn replay(c: *Conv, data: []const u8) !void {
     const a = c.a();
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         if (std.mem.trim(u8, line, " \t\r").len == 0) continue;
-        const v = std.json.parseFromSliceLeaky(Value, a, line, .{}) catch |e| if (e == error.OutOfMemory) return e else continue; // torn or bad
+        const v = js.parse(a, line) catch |e| if (e == error.OutOfMemory) return e else continue; // torn or bad
         if (v != .object) continue;
         const o = v.object;
         const t = str(o, "t") orelse continue;
@@ -402,8 +405,9 @@ fn entryOf(a: std.mem.Allocator, c: *Conv, bytes: u64) !Entry {
         const room = text_cap -| text.items.len;
         if (room == 0) break;
         const part = t[0..utf8Cut(t, room)];
-        for (part) |ch| try text.append(a, std.ascii.toLower(ch));
-        try text.append(a, '\n');
+        try text.ensureUnusedCapacity(a, part.len + 1);
+        for (part) |ch| text.appendAssumeCapacity(std.ascii.toLower(ch));
+        text.appendAssumeCapacity('\n');
     }
     return .{ .id = try a.dupe(u8, c.id), .title = try a.dupe(u8, c.title), .created = c.created, .updated = c.updated, .messages = c.msgs.items.len, .preview = try a.dupe(u8, preview), .text = text.items, .bytes = bytes };
 }
@@ -601,4 +605,8 @@ test "a store that does not wait for the drive writes the same, and settles afte
     var c = try s.load(gpa, id);
     defer c.deinit();
     try std.testing.expectEqual(@as(usize, 1), c.msgs.items.len);
+}
+
+test {
+    _ = @import("conv_store_test.zig");
 }

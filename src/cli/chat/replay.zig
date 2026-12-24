@@ -12,8 +12,15 @@ const Allocator = std.mem.Allocator;
 pub fn all(c: *Chat) !void {
     const store = c.store orelse return;
     const id = c.conv_id orelse return;
-    if (!c.disp.color and !c.disp.docked) return;
-    var conv = store.load(c.gpa, id) catch return;
+    if (!c.disp.color and !c.disp.docked) return c.dropOpened();
+    var conv = blk: {
+        const x = c.opened orelse break :blk store.load(c.gpa, id) catch return;
+        c.opened = null;
+        if (std.mem.eql(u8, x.id, id)) break :blk x;
+        var other = x;
+        other.deinit();
+        break :blk store.load(c.gpa, id) catch return;
+    };
     defer conv.deinit();
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
