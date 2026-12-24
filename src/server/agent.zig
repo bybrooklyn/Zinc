@@ -13,6 +13,7 @@ const prefetch = @import("agent_input.zig");
 const Image = @import("../engine/session.zig").Image;
 const engine = @import("../engine/model.zig");
 const zstats = @import("stats.zig");
+const chat_usage = @import("usage.zig").Chat;
 const stops = @import("stops.zig");
 const shutdown = @import("../sys/shutdown.zig");
 const conv_ids = @import("conv_ids.zig");
@@ -810,6 +811,18 @@ fn timingsOf(r: *const loop.Outcome) Timings {
     return t;
 }
 
+/// The turn as one reply: the first prompt, and every reply's own tokens (not the tools' results).
+fn usageOf(r: *const loop.Outcome) chat_usage {
+    var produced: usize = 0;
+    var reasoning: usize = 0;
+    for (r.gens) |g| {
+        produced += g.produced;
+        reasoning += g.reasoning;
+    }
+    const first: loop.Gen = if (r.gens.len > 0) r.gens[0] else .{ .prompt = 0, .reused = 0, .produced = 0 };
+    return .of(first.prompt, first.reused, produced, reasoning);
+}
+
 const choice_open = "\"choices\":[{\"index\":0,\"delta\":";
 
 /// What is known of a call before its end: the tool, its first parameter once that is
@@ -965,8 +978,7 @@ const Out = struct {
         try http.writeAll(o.fd, choice_open);
         try http.writeAll(o.fd, try std.fmt.bufPrint(&b, "{{}},\"finish_reason\":\"{s}\"}}]}}\n\n", .{r.finish()}));
         if (o.usage) {
-            const prompt = if (r.gens.len > 0) r.gens[0].prompt else 0;
-            try http.writeAll(o.fd, try std.fmt.bufPrint(&b, "{s}\"choices\":[],\"usage\":{{\"prompt_tokens\":{d},\"completion_tokens\":{d},\"total_tokens\":{d}}}}}\n\n", .{ http.chunkHead(), prompt, t.predicted_n, prompt + t.predicted_n }));
+            try http.writeAll(o.fd, try std.fmt.bufPrint(&b, "{s}\"choices\":[],\"usage\":{f}}}\n\n", .{ http.chunkHead(), std.json.fmt(usageOf(r), .{}) }));
         }
         try http.writeAll(o.fd, "data: [DONE]\n\n");
     }
@@ -984,9 +996,6 @@ const Out = struct {
             try ids.append(a, try std.fmt.allocPrint(a, "call_zinc_{x}_{d}", .{ http.freshSeed(null), i }));
             try calls.append(a, .{ .id = ids.items[i], .function = c });
         }
-        const prompt = if (r.gens.len > 0) r.gens[0].prompt else 0;
-        var produced: usize = 0; // generated tokens only, as the streamed end counts (not tool results)
-        for (r.gens) |g| produced += g.produced;
         const content = if (o.raw and r.reasoning.len > 0) try std.mem.concat(a, u8, &.{ "<think>", r.reasoning, "</think>", r.content }) else r.content;
         defer if (content.ptr != r.content.ptr) a.free(content);
         const msg: struct { role: []const u8 = "assistant", content: []const u8, reasoning_content: ?[]const u8 = null, tool_calls: ?@TypeOf(calls.items) = null } = .{
@@ -1002,7 +1011,7 @@ const Out = struct {
             .created = http.created_at,
             .model = http.model_id,
             .choices = .{.{ .index = 0, .message = msg, .finish_reason = r.finish() }},
-            .usage = .{ .prompt_tokens = prompt, .completion_tokens = produced, .total_tokens = prompt + produced },
+            .usage = usageOf(r),
             .timings = timingsOf(r),
             .content_parts = r.content_parts,
             .zinc_tools = r.steps,

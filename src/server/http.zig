@@ -42,6 +42,7 @@ const capture_mod = @import("capture.zig");
 const friendly = @import("friendly_err.zig");
 const embed = @import("../embed/embed.zig");
 pub const embed_http = @import("embed_http.zig");
+const chat_usage = @import("usage.zig").Chat;
 pub const request_cancel = @import("request_cancel.zig");
 
 pub const model_id = "qwen4-35b-a3b";
@@ -2231,11 +2232,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
             const stats = ChatTimings.measure(measurements, usage.input, cached);
             const data = try std.json.Stringify.valueAlloc(alloc, .{
                 .timings = stats,
-                .usage = .{
-                    .prompt_tokens = usage.input,
-                    .completion_tokens = measurements.tokens,
-                    .total_tokens = usage.input + measurements.tokens,
-                },
+                .usage = chat_usage.of(usage.input, usage.cached, measurements.tokens, usage.reasoning),
             }, .{});
             defer alloc.free(data);
             return .{
@@ -2449,6 +2446,8 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
         timings_per_token: bool,
         raw_reasoning: bool,
         reasoning_open: bool = false,
+        end_think: ?u32, // null: not thinking (any more)
+        reasoning: usize = 0,
 
         fn emitTiming(self: *@This()) !void {
             const stats = ChatTimings.measure(self.lm.generation_usage.?.*, self.prompt_len, ChatTimings.cachedOf(self.lm));
@@ -2520,6 +2519,9 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
             }
         }
         fn onToken(self: *@This(), id: u32) !void {
+            if (self.end_think) |e| {
+                if (id == e) self.end_think = null else self.reasoning += 1;
+            }
             if (shutdown.requested()) return error.StopSequence;
             var tmp: std.ArrayList(u8) = .empty;
             defer tmp.deinit(self.alloc);
@@ -2548,6 +2550,7 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
         .prompt_len = prompt_ids.len,
         .timings_per_token = gp.timings_per_token,
         .raw_reasoning = gp.raw_reasoning,
+        .end_think = if (prompt.thinking) tok.special_to_id.get("</think>") else null,
         .pol = .{ .no_tools = gp.no_tools, .single_call = gp.single_call },
     };
     defer ctx.filt.deinit(alloc);
@@ -2576,9 +2579,8 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
     const end_msg = try std.fmt.bufPrint(&end_buf, "{s}\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{s}\"}}]{s}", .{ chunk_head, finish, chunk_end });
     try writeAll(fd, end_msg);
     if (gp.include_usage) {
-        const usage_msg = try std.fmt.bufPrint(&end_buf, "{s}\"choices\":[],\"usage\":{{\"prompt_tokens\":{d},\"completion_tokens\":{d},\"total_tokens\":{d}}},\"decode_time_ns\":{d}}}\n\n", .{
-            chunk_head, prompt_ids.len, usage.tokens, prompt_ids.len + usage.tokens, usage.decodeNs(),
-        });
+        const u = chat_usage.of(prompt_ids.len, lm.reused_tokens, usage.tokens, ctx.reasoning);
+        const usage_msg = try std.fmt.bufPrint(&end_buf, "{s}\"choices\":[],\"usage\":{f},\"decode_time_ns\":{d}}}\n\n", .{ chunk_head, std.json.fmt(u, .{}), usage.decodeNs() });
         try writeAll(fd, usage_msg);
     }
     try writeAll(fd, "data: [DONE]\n\n");
@@ -5024,13 +5026,15 @@ test "live OpenAI and Anthropic streams start inside prefilled thinking" {
             const start = std.mem.lastIndexOf(u8, out.items[0..at], "data: ").? + "data: ".len;
             const end = std.mem.indexOfScalarPos(u8, out.items, at, '\n').?;
             const chunk = try std.json.parseFromSlice(struct {
-                usage: struct { prompt_tokens: usize, completion_tokens: usize, total_tokens: usize },
+                usage: chat_usage,
                 decode_time_ns: u64,
             }, alloc, out.items[start..end], .{ .ignore_unknown_fields = true });
             defer chunk.deinit();
             try std.testing.expectEqual(ids.len, chunk.value.usage.prompt_tokens);
             try std.testing.expectEqual(gen.len, chunk.value.usage.completion_tokens);
             try std.testing.expectEqual(ids.len + gen.len, chunk.value.usage.total_tokens);
+            try std.testing.expectEqual(@as(usize, 1), chunk.value.usage.completion_tokens_details.reasoning_tokens);
+            try std.testing.expectEqual(session.reused_tokens, chunk.value.usage.prompt_tokens_details.cached_tokens);
             try std.testing.expect(chunk.value.decode_time_ns > 0);
             try std.testing.expectEqualStrings("\n\ndata: [DONE]\n\n", out.items[end..]);
         }

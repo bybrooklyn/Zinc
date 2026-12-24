@@ -179,6 +179,43 @@ test "request checks: previous_response_id, parameters on every API, and a requi
     try testing.expectEqualStrings("200 OK", nnull.status);
 }
 
+test "chat completions tell the cached and the thinking tokens" {
+    const a = testing.allocator;
+    var tok = try bpe.Tokenizer.loadHuggingFaceJson(a,
+        \\{"added_tokens":[{"id":4,"content":"<|im_end|>","special":true}], "model":{"type":"BPE","vocab":{"a":0,"b":1,"c":2,"hi":3},"merges":[]}}
+    );
+    defer tok.deinit();
+    var ckpt = engine.Checkpoint.init(a);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(engine.testdata.model);
+    var model = try engine.Model.init(a, &ckpt, engine.testdata.config);
+    defer model.deinit();
+    var session = try engine.Session.init(a, &model, null);
+    defer session.deinit();
+    const cfg: http.ServerConfig = .{ .model_path = "fixture", .loaded_model = &session, .tokenizer = &tok, .max_tokens = 3, .default_sample = .{ .temperature = 0, .given = 1 } };
+    const H = " HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    // the same question again: most of it is still held
+    const chat = "POST /v1/chat/completions" ++ H ++ "{\"messages\":[{\"role\":\"user\",\"content\":\"cccbbbaaa\"}]}";
+    try testing.expectEqual(@as(usize, 0), try number(a, cfg, chat, &.{ "usage", "prompt_tokens_details", "cached_tokens" }));
+    const all = try number(a, cfg, chat, &.{ "usage", "prompt_tokens" });
+    const held = try number(a, cfg, chat, &.{ "usage", "prompt_tokens_details", "cached_tokens" });
+    try testing.expect(held > 0 and held <= all);
+    try testing.expectEqual(held, try number(a, cfg, chat, &.{ "timings", "cache_n" }));
+    try testing.expectEqual(@as(usize, 0), try number(a, cfg, chat, &.{ "usage", "completion_tokens_details", "reasoning_tokens" })); // (no </think> here)
+}
+
+/// The number at `at` in the reply to `req`.
+fn number(a: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, at: []const []const u8) !usize {
+    const r = try http.handleRequest(a, cfg, req);
+    defer a.free(r.body);
+    try testing.expectEqualStrings("200 OK", r.status);
+    const p = try std.json.parseFromSlice(std.json.Value, a, r.body, .{});
+    defer p.deinit();
+    var v = p.value;
+    for (at) |k| v = v.object.get(k) orelse return error.Missing;
+    return @intCast(v.integer);
+}
+
 test "a failure after the SSE headers is an SSE error, not a second status line" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no AF_UNIX socketpair
     var fds: [2]std.c.fd_t = undefined;
