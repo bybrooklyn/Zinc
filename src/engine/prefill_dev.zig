@@ -552,6 +552,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             for (0..n) |t| st.ropeAt(st.pos3(p0 + t), tab[t * 2 * r2 ..][0..r2], tab[t * 2 * r2 + r2 ..][0..r2]);
             try pfa.?.setTab(tab, n);
         }
+        if (xp) |x| x.near = nearPays(x, c, n);
         // (a short tail whose copy would cost more than the CPU's experts: on the CPU; resident layers still run on GPU)
         const want_stream = if (xp) |x| x.spans.len > 0 and n >= x.min_tokens and streamPays(x, c, n) else false;
         const want_res = if (xp) |x| x.n_res > 0 and n >= x.min_tokens else false;
@@ -1202,6 +1203,14 @@ fn streamPays(xs: ?*const xpf.XPf, c: anytype, n: usize) bool {
     return layerMs(xs, c, n, true) < layerMs(xs, c, n, false);
 }
 
+/// Whether a chunk of n takes the experts the VRAM cache holds from there. Those copies run on
+/// the kernels' stream: a full chunk's kernels hide the copy from RAM, and it only loses by them.
+fn nearPays(x: *const xpf.XPf, c: anytype, n: usize) bool {
+    const k = x.rates();
+    const copy = @as(f64, @floatFromInt(c.num_experts * expertBytes(c))) / (k.copy_gbs * 1e3);
+    return copy > 0.5 * (k.trunk_us + k.gpu_us) * @as(f64, @floatFromInt(n)); // (us a layer)
+}
+
 /// The model's streamed expert bytes when its formats are not BP3/Q4 (xpf.Opts.q46), set by
 /// chunkPlan for its shape (hidden, inter, bytes); null: BP3/Q4.
 var plan_xb: ?[3]usize = null;
@@ -1379,8 +1388,8 @@ fn attachCache(x: *xpf.XPf, d: *Dev, m: *const Model) void {
 }
 
 fn cacheSrc(d: *Dev, m: *const Model, x: *const xpf.XPf) ?xpf.CacheSrc {
-    // opt-in until measured (review-b19): the cost credit moves the GPU/CPU split, so prefill bits change vs main
-    const on = if (libc.getenv("ZINC_XPF_REUSE")) |v| std.mem.span(v)[0] == '1' else false;
+    // ZINC_XPF_REUSE=0: every expert from RAM (A/B)
+    const on = if (libc.getenv("ZINC_XPF_REUSE")) |v| std.mem.span(v)[0] != '0' else true;
     if (!on) return null;
     const xcch = d.xc orelse return null;
     const c = &m.cfg;
