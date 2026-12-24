@@ -186,6 +186,48 @@ test "Messages: the request" {
     try t.expect(at(off, "max_tokens").integer == 500);
 }
 
+test "Messages: Claude says while it thinks what about; others are asked for a summary" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var c = try chat(a);
+    const m: Model = .{ .id = "claude", .out = 128_000, .adaptive = true };
+    const talk = try prep.talk(a, &c, .{ .by = "x/claude" });
+    for ([_]struct { []const u8, []const u8, bool }{
+        .{ "https://api.anthropic.com/v1", "titles", true },
+        .{ "https://api.anthropic.com.evil.example/v1", "summarized", false },
+        .{ "https://api.minimax.io/anthropic/v1", "summarized", false },
+    }) |x| {
+        const e: Entry = .{ .id = "x", .name = "X", .url = x[0], .format = .messages };
+        try is(try sent(a, as_messages, &.{ .model = &m, .entry = &e, .talk = talk, .tools = tools }), "thinking.display", x[1]);
+        var beta = false; // without it the API refuses titles
+        for (try @import("conn.zig").headers(a, &e, "k")) |h| beta = beta or std.mem.eql(u8, h.name, "anthropic-beta");
+        try t.expectEqual(x[2], beta);
+    }
+    // it has begun to think: that is told at once, before there is a word of it
+    const S = struct {
+        n: usize = 0,
+        said: usize = 0,
+        fn think(ctx: *anyopaque, b: []const u8) anyerror!void {
+            const x: *@This() = @ptrCast(@alignCast(ctx));
+            x.n += 1;
+            x.said += b.len;
+        }
+    };
+    var seen: S = .{};
+    var sink = got.quiet.sink;
+    sink.ctx = &seen;
+    sink.thinking = S.think;
+    var g: got.Got = .init(a, sink);
+    g.ev = a;
+    var r: as_messages.Reader = .{};
+    _ = try r.event(&g, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}");
+    try t.expect(seen.n == 1 and seen.said == 0);
+    _ = try r.event(&g, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}");
+    _ = try r.event(&g, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Comparing the two locks.\\n\"}}");
+    try t.expect(seen.n == 2 and std.mem.eql(u8, g.think.items, "Comparing the two locks.\n"));
+}
+
 test "Messages: a reply goes back word for word when it has thinking" {
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();

@@ -91,7 +91,7 @@ pub const Headless = struct {
                 return @as(*ChatStop, @ptrCast(@alignCast(ctx))).h;
             }
             fn thinking(ctx: *anyopaque, s: []const u8) !void {
-                if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "reasoning_delta", .text = s });
+                if (s.len > 0 and of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "reasoning_delta", .text = s });
             }
             fn text(ctx: *anyopaque, s: []const u8) !void {
                 if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "text_delta", .text = s });

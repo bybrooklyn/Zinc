@@ -53,6 +53,11 @@ pub const Got = struct {
         return g.text.items.len + g.think.items.len + g.parts.items.len + g.tag.items.len > 0;
     }
 
+    /// It has begun to think, and may show nothing of it for a while.
+    pub fn thinks(g: *Got) !void {
+        try g.sink.thinking(g.sink.ctx, "");
+    }
+
     pub fn ponder(g: *Got, s: []const u8) !void {
         if (s.len == 0) return;
         try g.think.appendSlice(g.a, s);

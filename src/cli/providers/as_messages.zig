@@ -9,6 +9,14 @@ const fast = @import("../../sys/json_fast.zig");
 
 pub const path = "/messages";
 pub const version = "2026-10-21";
+/// Short lines that say what it thinks about while it does. (A summary comes only when the
+/// thinking is over with the newest models: a long wait with nothing to see.)
+pub const titles = "thinking-display-titles-2026-12-01";
+
+/// Others speak this format too, and may not know what is in a beta.
+pub fn own(e: *const @import("table.zig").Entry) bool {
+    return std.mem.startsWith(u8, e.url, "https://api.anthropic.com/");
+}
 const usual_max = 32_000; // where the model's own is not known
 
 pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
@@ -21,7 +29,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     if (x.level == .off and m.can_off) {
         try w.writeAll("\"thinking\":{\"type\":\"disabled\"},");
     } else if (m.adaptive) {
-        try w.writeAll("\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},");
+        try w.print("\"thinking\":{{\"type\":\"adaptive\",\"display\":\"{s}\"}},", .{if (own(x.entry)) "titles" else "summarized"});
         if (m.effort(x.level)) |e| try w.print("\"output_config\":{{\"effort\":\"{t}\"}},", .{e});
     } else if (m.budget and x.level != .off) {
         const n: usize = switch (x.level) {
@@ -148,12 +156,14 @@ pub const Reader = struct {
                 if (got.obj(c, "input")) |in| if (in.count() > 0) try g.write(p, try std.json.Stringify.valueAlloc(g.ev, std.json.Value{ .object = in }, .{}));
             } else if (std.mem.eql(u8, k, "thinking")) {
                 b.kind = .thinking;
+                try g.thinks();
                 if (g.think.items.len > 0) try g.ponder("\n\n");
                 try b.text.appendSlice(g.a, got.str(c, "thinking"));
                 try b.sign.appendSlice(g.a, got.str(c, "signature"));
                 try g.ponder(got.str(c, "thinking"));
             } else if (std.mem.eql(u8, k, "redacted_thinking")) {
                 b.kind = .sealed;
+                try g.thinks();
                 try b.text.appendSlice(g.a, got.str(c, "data"));
             } else if (std.mem.eql(u8, k, "text")) {
                 b.kind = .text;

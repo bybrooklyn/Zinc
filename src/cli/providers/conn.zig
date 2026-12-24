@@ -312,6 +312,7 @@ pub fn headers(a: Allocator, e: *const table.Entry, key: []const u8) ![]const st
     var out: std.ArrayList(std.http.Header) = .empty;
     if (e.format == .messages) {
         try out.append(a, .{ .name = "anthropic-version", .value = @import("as_messages.zig").version });
+        if (@import("as_messages.zig").own(e)) try out.append(a, .{ .name = "anthropic-beta", .value = @import("as_messages.zig").titles });
         if (key.len > 0) try out.append(a, .{ .name = "x-api-key", .value = key });
     } else if (key.len > 0) try out.append(a, .{ .name = "Authorization", .value = try std.mem.concat(a, u8, &.{ "Bearer ", key }) });
     try out.append(a, .{ .name = "Accept", .value = "text/event-stream, application/json" });
