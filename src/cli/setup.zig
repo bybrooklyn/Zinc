@@ -6,12 +6,18 @@ const libc = @import("../sys/pc.zig").c;
 const pull = @import("pull.zig");
 const steps = @import("setup_steps.zig");
 
-const bold = "\x1b[1m";
-const dim = "\x1b[2m";
-const green = "\x1b[32m";
-const yellow = "\x1b[33m";
-const cyan = "\x1b[1;36m";
-const reset = "\x1b[0m";
+pub var bold: []const u8 = "\x1b[1m";
+pub var dim: []const u8 = "\x1b[2m";
+pub var green: []const u8 = "\x1b[32m";
+pub var yellow: []const u8 = "\x1b[33m";
+pub var cyan: []const u8 = "\x1b[1;36m";
+pub var reset: []const u8 = "\x1b[0m";
+
+/// No colours into a pipe or with NO_COLOR.
+pub fn plain() void {
+    if (libc.isatty(1) != 0 and libc.getenv("NO_COLOR") == null) return;
+    for ([_]*[]const u8{ &bold, &dim, &green, &yellow, &cyan, &reset }) |c| c.* = "";
+}
 
 /// Prompt answers: the terminal even when stdin is a pipe.
 pub const Ask = struct {
@@ -207,7 +213,8 @@ pub fn runSelf(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: 
 }
 
 fn mark(ok: bool) []const u8 {
-    return if (ok) green ++ "ok " ++ reset else yellow ++ "-- " ++ reset;
+    if (reset.len == 0) return if (ok) "ok " else "-- ";
+    return if (ok) "\x1b[32mok \x1b[0m" else "\x1b[33m-- \x1b[0m";
 }
 
 /// KV cache RAM a token: 10 attention layers x K and V x 2 KV heads x 256 dims x 2 bytes (BF16).
