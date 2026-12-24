@@ -185,12 +185,7 @@ pub fn reach(model: *const Model, st: *const State, total: usize, as: Choice) us
 
 /// KV and index-key bytes st holds, as check() counts them against a --ram share.
 pub fn heldBytes(model: *const Model, st: *const State) u64 {
-    return @as(u64, st.pos) * heldTok(model, st.kv_codec);
-}
-
-/// heldBytes a token in `codec` (int8 counted as NVFP4, as check() counts it).
-pub fn heldTok(model: *const Model, codec: KvCodec) u64 {
-    return tokenBytes(model, if (codec == .bf16) .bf16 else .nvfp4) + groupBytes(model) / @max(1, model.cfg.idx_group);
+    return @as(u64, st.pos) * tokenCost(model, st.kv_codec);
 }
 
 /// What check() weighs for st growing to `total` tokens.
@@ -231,8 +226,7 @@ pub fn shareFits(model: *const Model, st: *const State, total: usize) bool {
     return @as(u64, total -| st.pos) * tokenCost(model, st.kv_codec) <= room;
 }
 
-/// KV bytes a token adds in `codec`, its index keys included, as decide() costs growth
-/// (int8 rows where tracked; heldTok counts held int8 as NVFP4).
+/// KV bytes a token takes in `codec`, its index keys included.
 pub fn tokenCost(model: *const Model, codec: KvCodec) usize {
     const tok = switch (codec) {
         .bf16 => tokenBytes(model, .bf16),
@@ -330,6 +324,11 @@ pub const Job = struct {
 
 /// The codec a state starting fresh uses (`--kv`; tests set it per state).
 pub var start_codec: ?KvCodec = null;
+
+/// KV bytes a token of a new conversation takes (slots.zig's budget of them).
+pub fn startCost(model: *const Model) usize {
+    return tokenCost(model, start_codec orelse @import("state.zig").kvCodecEnv());
+}
 
 /// Int8 where nothing else was asked for and CUDA serves: half of BF16's room in RAM and VRAM, KL
 /// against BF16 K/V under 0.001 after 33K tokens (docs/35). Vulkan, Metal and a CPU run have no

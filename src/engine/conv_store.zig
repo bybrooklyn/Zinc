@@ -65,6 +65,11 @@ pub const Store = struct {
 
     /// The longest saved conversation `prompt` extends (with a token left to feed).
     pub fn match(self: *const Store, prompt: []const u32, codec: KvCodec) ?Entry {
+        return self.matchPast(prompt, codec, 0);
+    }
+
+    /// match for one of more than `have` tokens (the others are not looked at).
+    pub fn matchPast(self: *const Store, prompt: []const u32, codec: KvCodec, have: u64) ?Entry {
         var d = std.Io.Dir.cwd().openDir(self.io, self.dir, .{ .iterate = true }) catch return null;
         defer d.close(self.io);
         var best: ?Entry = null;
@@ -72,7 +77,7 @@ pub const Store = struct {
         var it = d.iterate();
         while (it.next(self.io) catch null) |e| {
             const x = parseName(e.name) orelse continue;
-            if (x.n >= prompt.len or (best != null and x.n <= best.?.n)) continue;
+            if (x.n >= prompt.len or x.n <= (if (best) |b| b.n else have)) continue;
             if (keyHash(self.seed(codec), prompt[0..@intCast(x.n)]) == x.hash) best = x;
         }
         if (best) |*b| if (d.statFile(self.io, nameOf(&buf, b.*), .{})) |st| {

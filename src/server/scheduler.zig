@@ -945,8 +945,7 @@ pub const Scheduler = struct {
 
     /// The slots' own budget: idle conversations make room for t's next stretch (#73).
     pub fn makeRoomFor(s: *Scheduler, t: *const Ticket) void {
-        const sl = @import("slots.zig");
-        const per = @max(1, sl.perConversation(s.model, 1) - sl.perConversation(s.model, 0));
+        const per = @max(1, engine.kv_room.startCost(s.model));
         _ = s.slots.makeRoom(t.slot, @min(t.mem_alone -| t.produced, @max(1, engine.kv_room.replyFloor())) * per, t.prompt.len +| t.produced); // its history now, as release() judges it
     }
 

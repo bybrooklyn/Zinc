@@ -236,20 +236,18 @@ pub const Session = struct {
         var cs: *ConvStore = undefined;
         var codec = self.kv_base;
         var best: ?@import("conv_store.zig").Entry = null;
-        // either codec: kv_room may have switched the saved conversation to NVFP4
+        // any codec: kv_room may have switched the saved conversation to NVFP4, and the codec new
+        // ones start in (--kv, the GPU) may have been another then
         for ([_]?*ConvStore{ self.conv, if (spill != null and spill != self.conv) spill else null }) |c| {
             const store = c orelse continue;
-            for ([_]@TypeOf(codec){ self.kv_base, if (self.kv_base == .bf16) .nvfp4 else .bf16 }) |k| {
-                const x = store.match(prompt, k) orelse continue;
-                if (best == null or x.n > best.?.n) {
-                    best = x;
-                    codec = k;
-                    cs = store;
-                }
+            for (std.enums.values(@TypeOf(codec))) |k| {
+                best = store.matchPast(prompt, k, if (best) |b| b.n else have) orelse continue;
+                codec = k;
+                cs = store;
             }
         }
         const e = best orelse return .no;
-        if (e.n <= have or !cost.reloadWins(e.n - have, e.size) or (self.images.len > 0 and self.images[0].start < e.n)) return .no;
+        if (!cost.reloadWins(e.n - have, e.size) or (self.images.len > 0 and self.images[0].start < e.n)) return .no;
         const t0 = self.generationNow();
         self.forget();
         self.st.kv_codec = codec; // the file's (forget went back to kv_base)
@@ -517,10 +515,10 @@ pub const Session = struct {
         if (@import("../sys/shutdown.zig").requested()) return error.ShuttingDown;
     }
 
-    /// Start in NVFP4 before the first token (kv_room chose it: BF16 would not fit
+    /// Start in NVFP4 before the first token (kv_room chose it: BF16 or int8 would not fit
     /// and the request is past nvfp4_after). kv_base (a new conversation) is untouched.
     pub fn startNvfp4(self: *Session) bool {
-        if (self.st.pos != 0 or self.st.kv_codec != .bf16 or self.st.kv_f32) return false;
+        if (self.st.pos != 0 or self.st.kv_codec == .nvfp4 or self.st.kv_f32) return false;
         if (self.model.cfg.head_dim % @import("../kv/nvfp4.zig").blk != 0) return false;
         self.st.kv_codec = .nvfp4;
         return true;

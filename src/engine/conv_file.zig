@@ -42,6 +42,7 @@ pub const Sink = struct {
     buf: []u8 = &.{},
     n: usize = 0,
     at: u64 = 0,
+    yields: bool = false, // ends at any stop, not only when its time is nearly up
 
     fn put(s: *Sink, bytes: []const u8) !void {
         if (s.list) |l| return l.appendSlice(s.a, bytes);
@@ -57,6 +58,7 @@ pub const Sink = struct {
     }
     fn raw(s: *Sink, b: []const u8) !void {
         if (shutdown.overdue()) return error.Interrupted; // a stop's time is nearly up
+        if (s.yields) try shutdown.check();
         try s.f.?.writePositionalAll(s.io, b, s.at);
         s.at += b.len;
     }
@@ -106,12 +108,22 @@ pub fn write(s: *Sink, snap: *const Snapshot, tokens: []const u32, variant: u64)
 
 /// Write `snap` to a new file at `path`; returns its size.
 pub fn save(io: std.Io, a: std.mem.Allocator, path: []const u8, snap: *const Snapshot, tokens: []const u32, variant: u64) !u64 {
+    return saveWith(io, a, path, snap, tokens, variant, .{});
+}
+
+pub const How = struct {
+    sync: bool = false, // on the disk before it returns
+    yields: bool = false, // Sink's
+};
+
+pub fn saveWith(io: std.Io, a: std.mem.Allocator, path: []const u8, snap: *const Snapshot, tokens: []const u32, variant: u64, how: How) !u64 {
     const f = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true, .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600) }); // prompts and KV: the owner only
     defer f.close(io);
     const buf = try a.alloc(u8, io_buf);
     defer a.free(buf);
-    var s: Sink = .{ .f = f, .io = io, .a = a, .buf = buf };
+    var s: Sink = .{ .f = f, .io = io, .a = a, .buf = buf, .yields = how.yields };
     try write(&s, snap, tokens, variant);
+    if (how.sync) try f.sync(io);
     return s.at;
 }
 
@@ -125,6 +137,7 @@ pub const Source = struct {
     hi: u64 = 0,
     size: u64,
     at: u64 = 0,
+    any: bool = false, // the state takes the file's codec
 
     pub fn get(s: *Source, dst: []u8) !void {
         @setRuntimeSafety(true);
@@ -163,13 +176,22 @@ pub const Source = struct {
 /// The state in the file at `path` into `st` (freshly reset) if `prompt` starts with its
 /// tokens and leaves at least one to feed: how many tokens it covers. Null: no use; error: damaged.
 pub fn load(io: std.Io, a: std.mem.Allocator, path: []const u8, st: *State, prompt: []const u32, variant: u64) !?usize {
+    return open(io, a, path, st, prompt, variant, false);
+}
+
+/// load, `st` taking the file's KV codec, whatever it is.
+pub fn loadAny(io: std.Io, a: std.mem.Allocator, path: []const u8, st: *State, prompt: []const u32, variant: u64) !?usize {
+    return open(io, a, path, st, prompt, variant, true);
+}
+
+fn open(io: std.Io, a: std.mem.Allocator, path: []const u8, st: *State, prompt: []const u32, variant: u64, any: bool) !?usize {
     const f = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
     defer f.close(io);
     const size = (try f.stat(io)).size;
     if (@import("builtin").os.tag == .linux) _ = std.os.linux.fadvise(f.handle, 0, 0, std.os.linux.POSIX_FADV.SEQUENTIAL);
     const buf = try a.alloc(u8, io_buf);
     defer a.free(buf);
-    var src: Source = .{ .f = f, .io = io, .buf = buf, .size = size };
+    var src: Source = .{ .f = f, .io = io, .buf = buf, .size = size, .any = any };
     return fill(a, st, &src, prompt, variant);
 }
 
@@ -179,6 +201,7 @@ pub fn fill(a: std.mem.Allocator, st: *State, in: *Source, prompt: []const u32, 
     var h: Header = undefined;
     try in.get(std.mem.asBytes(&h));
     if (!std.mem.eql(u8, &h.magic, "ZNCV") or h.version != version or h.variant != variant or h.layers != st.layers.len) return error.BadState;
+    if (in.any) st.kv_codec = std.enums.fromInt(KvCodec, h.codec) orelse return error.BadState;
     if (h.codec != @backingInt(st.kv_codec)) return error.BadState;
     if (h.n_tokens >= prompt.len) return null; // the prompt must add something to sample from
     const n: usize = @intCast(h.n_tokens);

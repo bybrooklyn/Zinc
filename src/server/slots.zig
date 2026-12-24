@@ -151,7 +151,7 @@ pub const Slots = struct {
         self.stats[i].used = self.clock;
         self.lock.unlock();
         const s = &self.sessions[i].?;
-        const per_token = perConversation(self.model, 1) - perConversation(self.model, 0);
+        const per_token = engine.kv_room.startCost(self.model);
         const snap_state = if (s.snap == null) stateBytes(s) else 0;
         self.enforce(i, (prompt.len - best_len) * per_token + snap_state, prompt.len);
         s.images = images;
@@ -235,7 +235,7 @@ pub const Slots = struct {
         // Under a tight budget the LCP slot must not stand either: enforce() would
         // evict a second (LRU) conversation to make this one's room, so the LRU
         // victim is taken instead, exactly as before this pick existed.
-        const per0 = if (lcp_only) perConversation(self.model, 1) - perConversation(self.model, 0) else 0;
+        const per0 = if (lcp_only) engine.kv_room.startCost(self.model) else 0;
         const snap0 = if (lcp_only) (if (self.sessions[best.?]) |*x| (if (x.snap == null) stateBytes(x) else 0) else 0) else 0;
         const tight = lcp_only and free == null and self.usedBytes() +| (prompt.len - best_len) * per0 +| snap0 > self.budget;
         const i = if (lcp_only and free != null)
@@ -245,7 +245,7 @@ pub const Slots = struct {
         else
             best orelse free orelse self.leaving(lru) orelse return error.AllBusy;
         if (spec) { // room for the prefill without evicting anyone, in budget and in RAM
-            const per = perConversation(self.model, 1) - perConversation(self.model, 0);
+            const per = engine.kv_room.startCost(self.model);
             const snap = if (self.sessions[i]) |*x| (if (x.snap == null) stateBytes(x) else 0) else 2 * recurrentBytes(self.model);
             const extra = (prompt.len - best_len) * per + snap;
             if (self.usedBytes() +| extra > self.budget) return error.NoRoom;
@@ -261,7 +261,7 @@ pub const Slots = struct {
         self.lock.unlock();
         const s = &self.sessions[i].?;
         // room for the prefill: KV of the tokens to feed, the snapshot's state copy if new
-        const per_token = perConversation(self.model, 1) - perConversation(self.model, 0);
+        const per_token = engine.kv_room.startCost(self.model);
         const snap_state = if (s.snap == null) stateBytes(s) else 0;
         self.enforce(i, (prompt.len - best_len) * per_token + snap_state, prompt.len);
         s.images = images;
@@ -611,4 +611,5 @@ pub fn availableRam(io: std.Io) usize {
 test {
     _ = @import("slots_test.zig");
     _ = @import("conv_slots_test.zig");
+    _ = @import("kv_codec_test.zig");
 }

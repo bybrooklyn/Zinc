@@ -208,7 +208,7 @@ test "kv budget: under a plan the slots' budget only evicts: a reply runs to the
     const body = "{\"max_tokens\":500,\"messages\":[{\"role\":\"user\",\"content\":\"abcdefgh\"}]}";
     const p = try http.promptIds(testing.allocator, &e.tok, .openai, body, .{});
     defer p.deinit(testing.allocator);
-    const cap = (p.ids.len + 200) * kv_room.heldTok(&e.model, .bf16);
+    const cap = (p.ids.len + 200) * kv_room.tokenCost(&e.model, .bf16);
     rb.current = .{ .total = 0, .fixed = 0, .experts = 0, .experts_file = 0, .hot_per_layer = 0, .ple = 0, .kv = cap, .sessions = 0 };
     var sl = try Slots.init(testing.allocator, &e.model, .{ .output = e.out }, 1, cap);
     defer sl.deinit();
@@ -238,7 +238,7 @@ test "kv budget (review-b11 F3): under a plan a newcomer that fits alone waits f
     const pb = try http.promptIds(testing.allocator, &e.tok, .openai, bb, .{});
     defer pb.deinit(testing.allocator);
     // each prompt fits the share alone with room for a reply; both prompts together do not
-    const cap = (pa.ids.len + pb.ids.len - 4) * kv_room.heldTok(&e.model, .bf16);
+    const cap = (pa.ids.len + pb.ids.len - 4) * kv_room.tokenCost(&e.model, .bf16);
     try testing.expect(pb.ids.len + 40 < pa.ids.len + pb.ids.len - 4);
     rb.current = .{ .total = 0, .fixed = 0, .experts = 0, .experts_file = 0, .hot_per_layer = 0, .ple = 0, .kv = cap, .sessions = 0 };
     var sl = try Slots.init(testing.allocator, &e.model, .{ .output = e.out }, 2, std.math.maxInt(usize));
@@ -300,7 +300,7 @@ test "keepalive flag on: a request queued for memory past the wait bound still g
     // two prompts of p.ids.len fit alone; a prompt plus its first reply window plus the
     // other's reservation does not, so the second waits past the 10 ms bound
     const reply_floor = 32; // kv_room.replyFloor() in Env.init
-    const cap = (2 * p.ids.len + reply_floor + 4) * kv_room.heldTok(&e.model, .bf16);
+    const cap = (2 * p.ids.len + reply_floor + 4) * kv_room.tokenCost(&e.model, .bf16);
     rb.current = .{ .total = 0, .fixed = 0, .experts = 0, .experts_file = 0, .hot_per_layer = 0, .ple = 0, .kv = cap, .sessions = 0 };
     var sl = try Slots.init(testing.allocator, &e.model, .{ .output = e.out }, 2, std.math.maxInt(usize));
     defer sl.deinit();
