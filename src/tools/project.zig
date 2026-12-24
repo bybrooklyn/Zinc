@@ -30,6 +30,8 @@ pub const Project = struct {
     /// The last commands' outputs: a file whose text stands whole in one was read too (`cat`).
     outputs: [8][]const u8 = @splat(""),
     outputs_n: usize = 0,
+    outline: ?*@import("outline.zig").Given = null, // a long file asked for without lines: its outline first
+    name: []const u8 = "", // what the model calls the file, when that is not its path in here
     own_check: bool = true, // after a change, by diagnose.zig; false: chat/check.zig does it
     undo: undo_zig.Undo,
 
@@ -200,6 +202,7 @@ pub const Project = struct {
         return .{ .text = try std.fmt.allocPrint(a, "{s}:\n{s}{s}", .{ sum, try std.mem.join(a, "\n", names.items[0..n]), more }), .summary = sum };
     }
 
+    /// `offset` 0: no lines were asked for.
     pub fn read(p: *Project, a: Allocator, path: []const u8, offset: usize, limit: usize) !Result {
         const bare = std.mem.trimEnd(u8, path, "/");
         if (std.mem.eql(u8, bare, ".") or std.mem.eql(u8, bare, p.root)) return p.list(a, ".");
@@ -212,6 +215,11 @@ pub const Project = struct {
         const binary = std.mem.indexOfScalar(u8, text[0..@min(text.len, 8192)], 0) != null;
         if (picture.kindOf(text) != null or (binary and pic)) return look(a, rel, text);
         if (binary) return fail(a, "{s} is a binary file.", .{rel});
+        if (offset == 0 and limit >= std.math.maxInt(u32)) if (p.outline) |g| {
+            const shown = if (p.name.len > 0) p.name else rel;
+            if (try g.first(p.gpa, a, p.root, shown, text)) |s|
+                return .{ .text = s, .summary = try std.fmt.allocPrint(a, "{s}, the outline of {d} lines", .{ shown, std.mem.count(u8, text, "\n") }) };
+        };
         try p.note(rel, text);
         const total = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
         if (total == 0) return .{ .text = try std.fmt.allocPrint(a, "{s} is empty.", .{rel}), .summary = rel };

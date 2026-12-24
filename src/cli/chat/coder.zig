@@ -162,6 +162,7 @@ pub const Coder = struct {
     who: ?*@import("who.zig").Who = null, // other models, and what they need here
     rest: []const Call = &.{}, // the calls of this reply after the one that runs
     checks: check.State = .{},
+    outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
 
     var no_skills: Skills = .{};
 
@@ -171,6 +172,7 @@ pub const Coder = struct {
         if (c.jobs) |s| s.deinit(); // first: their /tmp goes next
         if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
         c.checks.deinit(c.project.gpa);
+        c.outlines.deinit(c.project.gpa);
         c.project.deinit();
     }
 
@@ -203,6 +205,7 @@ pub const Coder = struct {
         c.always = false;
         c.web = false;
         c.private = false;
+        c.outlines.all.clearRetainingCapacity();
     }
 
     /// Run one call and show it. `stop`: the model is stuck, so the exchange ends.
@@ -364,6 +367,8 @@ pub const Coder = struct {
 
     /// read_file: one file, or several in `paths`, each with the lines wanted of it behind it.
     pub fn readFiles(c: *Coder, a: Allocator, o: std.json.ObjectMap) !Result {
+        c.outlines.least = settings.outline();
+        c.project.outline = if (c.outlines.least > 0) &c.outlines else null;
         const list: []const std.json.Value = if (o.get("paths")) |v| if (v == .array) v.array.items else &.{} else &.{};
         if (list.len == 0) {
             const at = part(tool.str(o, "path") orelse return bad(a, "read_file", "path is missing"));
@@ -435,6 +440,8 @@ pub const Coder = struct {
         }
         var q = Project.open(c.project.gpa, c.project.io, dir) catch return bad(a, p, "there is no such file");
         defer q.deinit();
+        q.outline = c.project.outline;
+        q.name = p;
         var r = try q.read(a, rel, offset, lines);
         for ([_]*[]const u8{ &r.text, &r.summary }) |s| if (std.mem.startsWith(u8, s.*, rel)) {
             s.* = try std.mem.concat(a, u8, &.{ p, s.*[rel.len..] });
@@ -868,8 +875,9 @@ fn bad(a: Allocator, name: []const u8, why: []const u8) !Result {
     return .{ .ok = false, .text = s, .summary = s };
 }
 
-/// "src/a.zig:40-120" is those lines of it, "src/a.zig:40" the lines around that one.
-const Part = struct { path: []const u8, from: usize = 1, lines: usize = std.math.maxInt(u32) };
+/// "src/a.zig:40-120" is those lines of it, "src/a.zig:40" the lines around that one,
+/// "src/a.zig:40-" all from there. `from` 0: no lines were asked for.
+const Part = struct { path: []const u8, from: usize = 0, lines: usize = std.math.maxInt(u32) };
 const max_reads = 20;
 const many_bytes = 64 << 10;
 
@@ -879,7 +887,9 @@ fn part(s: []const u8) Part {
     if (colon == 0) return whole;
     var it = std.mem.splitScalar(u8, s[colon + 1 ..], '-');
     const from = std.fmt.parseInt(u32, it.next().?, 10) catch return whole;
-    const to = if (it.next()) |x| std.fmt.parseInt(u32, x, 10) catch return whole else null;
+    const end = it.next();
+    if (end != null and end.?.len == 0 and it.next() == null and from > 0) return .{ .path = s[0..colon], .from = from };
+    const to = if (end) |x| std.fmt.parseInt(u32, x, 10) catch return whole else null;
     if (it.next() != null or from == 0) return whole;
     if (to) |t| return .{ .path = s[0..colon], .from = from, .lines = t -| from + 1 };
     return .{ .path = s[0..colon], .from = @max(from, 40) - 39, .lines = 80 };
@@ -890,6 +900,7 @@ test "a path with its lines" {
     try eq(Part{ .path = "a.zig", .from = 40, .lines = 81 }, part("a.zig:40-120"));
     try eq(Part{ .path = "a.zig", .from = 61, .lines = 80 }, part("a.zig:100"));
     try eq(Part{ .path = "a.zig", .from = 1, .lines = 80 }, part("a.zig:7"));
+    try eq(Part{ .path = "a.zig", .from = 40 }, part("a.zig:40-"));
     for ([_][]const u8{ "a.zig", "C:\\x\\a.zig", "a:b", ":4", "a:1-2-3", "a:0" }) |s| try std.testing.expectEqualStrings(s, part(s).path);
 }
 

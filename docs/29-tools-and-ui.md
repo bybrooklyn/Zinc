@@ -361,6 +361,29 @@ terminal's process, not in the server.
   without a question, but for Godot, which opens the whole project. In Manual `cargo`, `go` and `tsc` run
   only when that command is allowed for good. One that was slow twice is left alone.
 
+### Outlines (off; `ZINC_OUTLINE=1` turns them on for files over 24 KB, `ZINC_OUTLINE=32` over 32 KB)
+
+- `read_file` with a path and no lines gives a long source file as its outline first (tools/outline.zig):
+  what it declares, each with its lines (`438-539 fn shell(...) !Result`), and of a Markdown file the
+  headings. The answer's first two lines say that it is an outline, that no other text is shown, and how
+  to get a part or all of it. The step says "the outline of 887 lines".
+- Never when lines are asked for (`a.zig:40-120`, `a.zig:40`, new: `a.zig:40-` from there on, `offset`,
+  `limit`). The same file asked for again, unchanged, comes whole, as it did before. A file seen as an
+  outline does not count as read: `write_file` still refuses to replace it.
+- All of it comes at once when an outline would say little: a language that is not known here, under 6
+  declarations, one function that is most of the file, code without indentation, or an outline over a third
+  of the file. An outline has at most 6 to 12 KB, by the file's size: the comments go first, then the
+  members of types, then the rest is counted.
+- There is no parser: a line declares by its first words, its end is where the indentation comes back
+  (tools/outline_langs.zig has a table for each language: Zig, C, C++, CUDA, GLSL, Go, Rust, Python,
+  JavaScript, TypeScript, Java, C#, Kotlin, Swift, Scala, PHP, GDScript, Lua, Ruby, shell).
+  `outline.decls` gives name, kind, level and lines the same way for each: what a map of the code needs.
+- Held against real parsers on files over 24 KB (2026-12-24): Zig 27,791 declarations (Zig's own parser),
+  Python 96,338, Go 51,401: none missed. TypeScript and JavaScript 5,699: 0.3% missed. Against a reading by
+  brackets: Rust 24,280, 0.1% missed, C and C++ 7,876, 0.2%. A wrong last line: at most 0.6%, in none of the
+  Zig files. The other languages have only the small examples in outline_test.zig. An outline is 7 to 11%
+  of its file (median) and takes about 1 ms.
+
 ### Undo (src/tools/undo*.zig, src/cli/chat/takeback.zig)
 
 `/undo` puts back what the tools and the commands of an exchange changed, made, moved or deleted in

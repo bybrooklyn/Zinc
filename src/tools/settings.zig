@@ -15,6 +15,14 @@ pub fn get() Settings {
     return source();
 }
 
+/// ZINC_OUTLINE=1: a file over 24 KB that is asked for without lines comes as its outline first
+/// (outline.zig); ZINC_OUTLINE=32: over 32 KB. The bytes; 0: off, until it is measured on real tasks.
+pub fn outline() usize {
+    const v = @import("../sys/pc.zig").c.getenv("ZINC_OUTLINE") orelse return 0;
+    const n = std.fmt.parseInt(usize, std.mem.span(v), 10) catch return 0;
+    return (if (n == 1) 24 else @min(n, 1 << 20)) << 10;
+}
+
 /// ZINC_ERRORS=1: a failed command's long output is shortened to its errors (errors.zig), and a
 /// changed file is checked at once (chat/check.zig). Off until it is measured on real tasks.
 pub fn errors() bool {
