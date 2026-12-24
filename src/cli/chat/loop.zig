@@ -563,7 +563,7 @@ const Composer = struct {
         };
         defer if (!b.ed.pasting and !b.ed.searching) b.menu.follow(b.ed.line(), b.ed.cur);
         switch (k) {
-            .interrupt => if (b.busy) b.stop.store(true, .release) else {
+            .interrupt => if (b.busy) b.halt() else {
                 if (b.ed.line().len == 0 and !b.ed.searching) {
                     if (now < b.quit_by) {
                         b.eof = true;
@@ -580,7 +580,7 @@ const Composer = struct {
             },
             .escape => if (b.ed.searching) {
                 _ = try b.ed.apply(k);
-            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.stop.store(true, .release) else try b.wipe(),
+            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.halt() else try b.wipe(),
             .eof => if (b.ed.line().len == 0) {
                 if (b.busy) return b.leave(.closed);
                 b.eof = true;
@@ -663,6 +663,12 @@ const Composer = struct {
         b.ed.reset();
         try x.tell(t, s, .{ .width = b.dock.cols -| 2, .color = b.dock.color, .th = &b.theme });
         return true;
+    }
+
+    /// Esc or Ctrl+C while something goes on.
+    fn halt(b: *Composer) void {
+        if (b.c.whole.load(.acquire)) return b.say("files are being put back: that ends by itself, and is not left half done");
+        b.stop.store(true, .release);
     }
 
     /// Ctrl+G: the line in the user's editor, its pastes in full. Ctrl+Z has the one before.
@@ -937,7 +943,7 @@ const Composer = struct {
             }
         } else if (b.busy) {
             // (Esc does the nearest thing first: a chat that is scrolled up goes down, a side answer closes)
-            const stops = b.dock.below() == 0 and (b.btw == null or b.btw.?.state == .none);
+            const stops = !b.c.whole.load(.acquire) and b.dock.below() == 0 and (b.btw == null or b.btw.?.state == .none);
             v.empty = if (b.eof) "ctrl+c closes it now" else if (b.waiting.lines() > 0) (if (stops) "up changes what waits" ++ text.sep ++ "esc stops the work and sends it" else "up edits what waits") else if (stops) "Add a message" ++ text.sep ++ "esc stops it" else "Add a message";
             v.thought = sb.thought();
             v.spin = b.turn(now);
@@ -952,7 +958,7 @@ const Composer = struct {
                 v.hint = "ctrl+b to the background";
             };
             b.pace.see(sb.tokens, now);
-            v.figures = b.figures(&nb, now - b.since, b.pace.shown, b.pace.speed(now));
+            v.figures = if (b.c.whole.load(.acquire)) info.took(nb[0..24], now - b.since) else b.figures(&nb, now - b.since, b.pace.shown, b.pace.speed(now)); // (no model is at work there)
         } else if (b.tidy) {
             b.was_busy = false;
             v.spin = b.turn(now);
@@ -1160,6 +1166,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
     c.io = std.testing.io;
     c.coder = null;
     c.leave = .{};
+    c.whole = .init(false);
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
     defer hist.deinit();
@@ -1241,6 +1248,7 @@ test "chat composer: a list that the user opened stands at once; the model's que
     c.io = std.testing.io;
     c.coder = null;
     c.leave = .{};
+    c.whole = .init(false);
     c.notify = false;
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
@@ -1287,6 +1295,7 @@ test "chat composer: a paste whose end comes in two parts, or never, does not ho
     c.io = std.testing.io;
     c.coder = null;
     c.leave = .{};
+    c.whole = .init(false);
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
     defer hist.deinit();
@@ -1321,6 +1330,7 @@ test "chat composer: a line finished during the work is taken; a command and the
     c.io = std.testing.io;
     c.coder = null;
     c.leave = .{};
+    c.whole = .init(false);
     c.disp.once = false;
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
@@ -1379,6 +1389,54 @@ test "chat composer: while it works a command that tells something is answered a
     try std.testing.expect(b.eof and b.waiting.lines() == 1 and c.leave.now() and !Composer.stopped(&b)); // the step is finished
 }
 
+test "chat composer: Enter does not wait for the history's file, nor any key after it; files that are put back are not stopped half way" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const dir = try t.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const path = try std.fs.path.join(a, &.{ dir, "chat_history" });
+    defer a.free(path);
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = io;
+    c.coder = null;
+    c.leave = .{};
+    c.whole = .init(false);
+    c.attached = .{ .gpa = a, .io = io };
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    hist.open(io, path);
+    const Held = struct { // another program has the file for three seconds, or the drive is busy with something else
+        f: std.Io.File,
+        go: std.atomic.Value(bool) = .init(false),
+        fn letGo(h: *@This()) void {
+            for (0..3000) |_| if (h.go.load(.acquire)) break else std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+            h.f.close(std.testing.io);
+        }
+    };
+    var held: Held = .{ .f = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive }) };
+    const th = try std.Thread.spawn(.{}, Held.letGo, .{&held});
+    defer th.join();
+    defer held.go.store(true, .release);
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    const t0 = term.nowMs();
+    _ = b.heard("hello\rx", 0);
+    try std.testing.expect(term.nowMs() - t0 < 100);
+    try std.testing.expectEqualStrings("x", b.ed.line());
+    try std.testing.expectEqual(@as(usize, 1), b.waiting.lines());
+    b.busy = true;
+    c.whole.store(true, .release);
+    try b.key(.escape);
+    try b.key(.interrupt);
+    try std.testing.expect(!Composer.stopped(&b) and b.said_n > 0);
+    c.whole.store(false, .release);
+    try b.key(.escape);
+    try std.testing.expect(Composer.stopped(&b));
+}
+
 test "chat composer: a pasted picture is a word in the line; Backspace takes it whole, history has its path" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -1388,6 +1446,7 @@ test "chat composer: a pasted picture is a word in the line; Backspace takes it 
     c.io = std.testing.io;
     c.coder = null;
     c.leave = .{};
+    c.whole = .init(false);
     c.eng = .{ .remote = &r };
     c.attached = .{ .gpa = a, .io = c.io };
     defer c.attached.deinit();

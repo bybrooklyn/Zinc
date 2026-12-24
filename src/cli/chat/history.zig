@@ -1,6 +1,8 @@
 //! Input history, capped; in its file one entry a line (newlines and backslashes escaped), after
 //! the folder it was typed in: `\@/home/me/site\ fix the slugs`. A chat has what was typed in its
-//! folder before what was typed elsewhere.
+//! folder before what was typed elsewhere. A thread of its own writes the file: a write can wait for
+//! the drive, 8 s beside a large copy on btrfs (2026-12-24), and until then Enter waited with it,
+//! on the thread that draws and reads the keys.
 const std = @import("std");
 
 pub const History = struct {
@@ -10,6 +12,7 @@ pub const History = struct {
     io: std.Io = undefined,
     path: []const u8 = "", // "": it is kept nowhere
     folder: []const u8 = "", // "": all are alike
+    pen: ?*Pen = null,
 
     const max_entry = 256 << 10; // a longer one is only there while the chat runs
     const max_read = 64 << 20;
@@ -19,16 +22,75 @@ pub const History = struct {
         return .{ .gpa = gpa, .cap = @max(cap, 1) };
     }
 
+    /// What was added is in the file when this is over.
     pub fn deinit(h: *History) void {
+        if (h.pen) |p| p.end();
         for (h.items.items) |s| h.gpa.free(s);
         h.items.deinit(h.gpa);
     }
 
-    /// Skips blanks and a repeat of the last entry; drops the oldest past the cap. In the file it
-    /// stands at once.
+    /// Skips blanks and a repeat of the last entry; drops the oldest past the cap. Never waits for
+    /// the file.
     pub fn add(h: *History, s: []const u8) !void {
-        if (try h.put(s)) h.write(s) catch {}; // (a full disk is no reason to lose the message)
+        if (!try h.put(s) or h.path.len == 0 or s.len > max_entry) return;
+        const l = h.row(s) catch return;
+        if (h.pen == null) h.pen = Pen.start(h.gpa, h.io, h.path) catch null;
+        if (h.pen) |p| return p.give(l);
+        defer h.gpa.free(l);
+        append(h.gpa, h.io, h.path, l) catch {}; // (a full disk is no reason to lose the message)
     }
+
+    /// The thread that writes, in the order in which they were given.
+    const Pen = struct {
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        path: []const u8,
+        mu: std.Io.Mutex = .init, // never held while it writes
+        cond: std.Io.Condition = .init,
+        todo: std.ArrayList([]u8) = .empty,
+        over: bool = false,
+        th: std.Thread = undefined,
+
+        fn start(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !*Pen {
+            const p = try gpa.create(Pen);
+            errdefer gpa.destroy(p);
+            p.* = .{ .gpa = gpa, .io = io, .path = path };
+            p.th = try std.Thread.spawn(.{}, run, .{p});
+            return p;
+        }
+
+        fn give(p: *Pen, l: []u8) void {
+            p.mu.lockUncancelable(p.io);
+            defer p.mu.unlock(p.io);
+            p.todo.append(p.gpa, l) catch return p.gpa.free(l);
+            p.cond.signal(p.io);
+        }
+
+        fn run(p: *Pen) void {
+            while (true) {
+                p.mu.lockUncancelable(p.io);
+                while (p.todo.items.len == 0 and !p.over) p.cond.waitUncancelable(p.io, &p.mu);
+                var all = p.todo;
+                p.todo = .empty;
+                p.mu.unlock(p.io);
+                defer all.deinit(p.gpa);
+                if (all.items.len == 0) return;
+                for (all.items) |l| {
+                    append(p.gpa, p.io, p.path, l) catch {};
+                    p.gpa.free(l);
+                }
+            }
+        }
+
+        fn end(p: *Pen) void {
+            p.mu.lockUncancelable(p.io);
+            p.over = true;
+            p.cond.signal(p.io);
+            p.mu.unlock(p.io);
+            p.th.join();
+            p.gpa.destroy(p);
+        }
+    };
 
     fn put(h: *History, s: []const u8) !bool {
         if (std.mem.trim(u8, s, " \t\n").len == 0) return false;
@@ -86,16 +148,10 @@ pub const History = struct {
         h.path = path;
     }
 
-    fn write(h: *History, s: []const u8) !void {
-        if (h.path.len == 0 or s.len > max_entry) return;
+    /// The entry as it stands in the file.
+    fn row(h: *const History, s: []const u8) ![]u8 {
         var out: std.Io.Writer.Allocating = .init(h.gpa);
-        defer out.deinit();
-        const f = try locked(h.io, h.path);
-        defer f.close(h.io);
-        const end = try f.length(h.io);
-        var last: [1]u8 = .{'\n'};
-        if (end > 0) _ = try f.readPositionalAll(h.io, &last, end - 1);
-        if (last[0] != '\n') try out.writer.writeByte('\n'); // (a chat was killed while it wrote)
+        errdefer out.deinit();
         if (h.folder.len > 0) {
             try out.writer.writeAll("\\@");
             try encode(&out.writer, h.folder);
@@ -103,7 +159,25 @@ pub const History = struct {
         }
         try encode(&out.writer, s);
         try out.writer.writeByte('\n');
-        try f.writePositionalAll(h.io, out.written(), end);
+        return out.toOwnedSlice();
+    }
+
+    fn append(gpa: std.mem.Allocator, io: std.Io, path: []const u8, l: []const u8) !void {
+        const f = try locked(io, path);
+        defer f.close(io);
+        const end = try f.length(io);
+        var last: [1]u8 = .{'\n'};
+        if (end > 0) _ = try f.readPositionalAll(io, &last, end - 1);
+        if (last[0] == '\n') return f.writePositionalAll(io, l, end);
+        const whole = try std.mem.concat(gpa, u8, &.{ "\n", l }); // (a chat was killed while it wrote)
+        defer gpa.free(whole);
+        try f.writePositionalAll(io, whole, end);
+    }
+
+    /// (tests) Until the file has all of it.
+    fn settle(h: *History) void {
+        if (h.pen) |p| p.end();
+        h.pen = null;
     }
 
     fn read(h: *History, io: std.Io, path: []const u8) !void {
@@ -221,9 +295,10 @@ test "history: two chats at once keep each other's messages, and a killed one it
         defer y.deinit();
         x.open(io, path);
         y.open(io, path);
-        try x.add("from x");
-        try y.add("from\ny");
-        try x.add("x again");
+        for ([_]*History{ &x, &y, &x }, [_][]const u8{ "from x", "from\ny", "x again" }) |h, s| {
+            try h.add(s);
+            h.settle();
+        }
         try T.expect("from x|from\ny|x again", path, 10); // while both run
     }
     try T.expect("from x|from\ny|x again", path, 10);
@@ -244,6 +319,7 @@ test "history: two chats at once keep each other's messages, and a killed one it
     z.open(io, path);
     try std.testing.expectEqual(@as(usize, 62), z.items.items.len);
     try z.add("new");
+    z.settle();
     var again = History.init(a, 100);
     defer again.deinit();
     again.open(io, path);
@@ -251,4 +327,34 @@ test "history: two chats at once keep each other's messages, and a killed one it
     try std.testing.expectEqualStrings("old", again.items.items[0]);
     try std.testing.expectEqualStrings("cut", again.items.items[20]);
     try std.testing.expectEqualStrings("new", again.items.items[21]);
+}
+
+test "history: a file that is held up holds nobody up, and has all of it in order at the end" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const dir = try t.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const path = try std.fs.path.join(a, &.{ dir, "h" });
+    defer a.free(path);
+    var h = History.init(a, 100);
+    h.open(io, path);
+    const held = try History.locked(io, path);
+    var want: std.Io.Writer.Allocating = .init(a);
+    defer want.deinit();
+    const t0 = std.Io.Timestamp.now(io, .awake).nanoseconds;
+    for (0..20) |i| {
+        var b: [16]u8 = undefined;
+        const s = try std.fmt.bufPrint(&b, "line {d}", .{i});
+        try h.add(s);
+        try want.writer.print("{s}\n", .{s});
+    }
+    try std.testing.expect(std.Io.Timestamp.now(io, .awake).nanoseconds - t0 < 100 * std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(u64, 0), try held.length(io));
+    held.close(io);
+    h.deinit();
+    const got = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 16));
+    defer a.free(got);
+    try std.testing.expectEqualStrings(want.written(), got);
 }

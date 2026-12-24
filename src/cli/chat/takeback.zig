@@ -116,7 +116,20 @@ fn cutTo(c: *Chat, at: usize) void {
     c.convo.msgs.shrinkRetainingCapacity(@min(at, c.convo.msgs.items.len));
 }
 
+/// It goes on until it is done, and the box says so meanwhile: the drive can take its time.
+fn begin(c: *Chat, what: []const u8) void {
+    c.whole.store(true, .release);
+    c.disp.doing(what);
+}
+
+fn end(c: *Chat) void {
+    c.disp.doing("");
+    c.whole.store(false, .release);
+}
+
 pub fn undo(c: *Chat) !void {
+    begin(c, "Undoing");
+    defer end(c);
     const failed = c.failed;
     c.failed = .none;
     switch (failed) { // that message is the last thing the user sees, and it is out already
@@ -164,6 +177,8 @@ pub fn again(c: *Chat, at: usize) !void {
 }
 
 pub fn redo(c: *Chat) !void {
+    begin(c, "Bringing it back");
+    defer end(c);
     var t = c.back.taken.pop() orelse return c.note("nothing to redo", .{});
     defer t.ar.deinit();
     if (c.convo.msgs.items.len != t.at) {

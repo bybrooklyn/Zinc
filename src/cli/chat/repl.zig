@@ -154,6 +154,8 @@ pub const Chat = struct {
     owed: bool = false, // the last reply was all thinking: it is asked for its answer
     recovered: usize = 0, // the last messages came from journal.zig
     failed: Failed = .none, // (its texts lie with the conversation's)
+    /// What goes on ends by itself and is not broken off: files are being put back (takeback.zig).
+    whole: std.atomic.Value(bool) = .init(false),
     leave: Leave = .{}, // the terminal is gone, or it is being closed: the running step is the last
     journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
     live: ?journal.Live = null, // where

@@ -290,6 +290,15 @@ pub const Display = struct {
     }
 
     /// The live line shows what is running (State.setTool), kept until the tool ends.
+    /// What a command of the user's does that can take a while, for the box; "": it is over.
+    pub fn doing(d: *Display, what: []const u8) void {
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        if (what.len > 0) return d.st.setTool(what);
+        d.st.tool_len = 0;
+        d.st.phase = .prompt;
+    }
+
     fn onToolStart(ctx: *anyopaque, line: []const u8) anyerror!void {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
