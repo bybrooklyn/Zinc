@@ -19,13 +19,14 @@ const Sink = @import("turn.zig").Sink;
 const hooks = @import("hooks.zig");
 const Allocator = std.mem.Allocator;
 
+const mac = @import("builtin").os.tag == .macos;
 const One = struct { ends: []const u8, needs: []const u8, cmd: []const u8, then: []const u8 = "", pure: bool = true };
 /// The first whose program is there. The project is read-only for them, and there is no network.
 /// `pure`: it reads the file and runs nothing of the project's; those run in Manual too.
 const files = [_]One{
     .{ .ends = "zig zon", .needs = "zig", .cmd = "zig ast-check" },
     .{ .ends = "py", .needs = "ruff", .cmd = "ruff check --select E9,F82 --no-cache --output-format concise" },
-    .{ .ends = "py", .needs = "python3", .cmd = "python3 -I -X pycache_prefix=/tmp/pycache -m py_compile" },
+    .{ .ends = "py", .needs = "python3", .cmd = "python3 -I -X pycache_prefix=" ++ shell.own_tmp ++ "/pycache -m py_compile" },
     .{ .ends = "js mjs cjs", .needs = "node", .cmd = "node --check" },
     .{ .ends = "ts tsx mts cts jsx", .needs = "bun", .cmd = "bun build --no-bundle --no-macros --outfile=/dev/null" },
     .{ .ends = "go", .needs = "gofmt", .cmd = "gofmt -e -l" },
@@ -104,11 +105,12 @@ pub fn change(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !Result {
     } else {
         big = null;
     };
+    const old = if (mac) try before(c, a, plan, sink) else null;
     var r = try c.project.commit(a, plan);
     if (!r.ok) return r;
     var said: ?[]const u8 = null;
     var n: usize = 0;
-    if (!later(c, a, plan.rel, true)) if (try one(c, a, plan, sink)) |x| {
+    if (!later(c, a, plan.rel, true)) if (try one(c, a, plan, old, sink)) |x| {
         said, n = x;
     };
     if (n == 0) if (big) |b| if (!later(c, a, plan.rel, false)) {
@@ -147,9 +149,19 @@ fn later(c: *const Coder, a: Allocator, rel: []const u8, same: bool) bool {
 const Said = struct { []const u8, usize };
 var olds: std.atomic.Value(u32) = .init(0); // (one MCP server does several tasks at once)
 
-/// The one file: the errors the old text did not have.
-fn one(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !?Said {
-    if (std.mem.endsWith(u8, plan.rel, ".json")) return json(c, a, plan);
+/// macOS cannot lay the old text over the file, as `one` does it: it is checked while it still
+/// stands there.
+fn before(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !?[]const errors.Block {
+    if (plan.before == null or std.mem.endsWith(u8, plan.rel, ".json") or later(c, a, plan.rel, true)) return null;
+    const x = try single(c, a, plan) orelse return null;
+    if (!try mayRun(c, a, x.cmd, files[x.i].pure and !try ownRust(c, a, plan.rel), sink)) return null;
+    return (try see(c, a, x.cmd, .{ .look = true, .limit_s = 3 }, sink) orelse return null).all;
+}
+
+const Single = struct { i: usize, cmd: []const u8 };
+
+/// The check for a file of this kind.
+fn single(c: *Coder, a: Allocator, plan: Plan) !?Single {
     const i = for (files, 0..) |f, i| {
         if (ofKind(f.ends, plan.rel) and which(a, c.project.io, f.needs) != null) break i;
     } else return null;
@@ -159,6 +171,16 @@ fn one(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !?Said {
     // (Godot knows the project's classes only once the editor has listed them)
     if (gd) c.project.dir.access(c.project.io, ".godot/global_script_class_cache.cfg", .{}) catch return null;
     const cmd = try std.fmt.allocPrint(a, "{s} {s}{s}{s}{s}", .{ f.cmd, if (std.mem.eql(u8, f.ends, "rs")) try edition(c, a, plan.rel) else "", if (gd) "res://" else if (plan.rel[0] == '-') "./" else "", try word(a, plan.rel), f.then });
+    return .{ .i = i, .cmd = cmd };
+}
+
+/// The one file: the errors the old text did not have (`had`, where they are known).
+fn one(c: *Coder, a: Allocator, plan: Plan, had: ?[]const errors.Block, sink: Sink) !?Said {
+    if (std.mem.endsWith(u8, plan.rel, ".json")) return json(c, a, plan);
+    const x = try single(c, a, plan) orelse return null;
+    const i = x.i;
+    const f = files[i];
+    const cmd = x.cmd;
     if (!try mayRun(c, a, cmd, f.pure and !try ownRust(c, a, plan.rel), sink)) return null;
     const now = try see(c, a, cmd, .{ .look = true, .limit_s = 3 }, sink) orelse {
         c.checks.slow[i] += @intFromBool(!sink.stop(sink.ctx));
@@ -168,7 +190,7 @@ fn one(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !?Said {
     const got = try real(a, now.all, plan.rel);
     if (got.len == 0) return null;
     var was: []const errors.Block = &.{};
-    if (plan.before) |old| {
+    if (mac and plan.before != null) was = had orelse return null else if (plan.before) |old| {
         const at = try std.fmt.allocPrint(a, "{s}-was-{d}-{d}", .{ c.cache.?, @import("../../sys/pc.zig").c.getpid(), olds.fetchAdd(1, .monotonic) });
         std.Io.Dir.cwd().writeFile(c.project.io, .{ .sub_path = at, .data = old, .flags = .{ .exclusive = true, .permissions = @import("../../sys/private.zig").file_perm } }) catch return null;
         defer std.Io.Dir.cwd().deleteFile(c.project.io, at) catch {};

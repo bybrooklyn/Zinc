@@ -15,7 +15,7 @@ const Bench = struct {
     k: Coder,
 
     fn init(b: *Bench) !void {
-        if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+        if (@import("../../tools/shell.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
         b.tmp = testing.tmpDir(.{});
         b.ar = .init(testing.allocator);
         try b.tmp.dir.createDirPath(io, "p");

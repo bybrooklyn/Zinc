@@ -159,7 +159,7 @@ const Rig = struct {
 };
 
 fn sandbox() bool {
-    return !win and @import("../../tools/sandbox.zig").check(testing.allocator, io) == null;
+    return !win and @import("../../tools/shell.zig").check(testing.allocator, io) == null;
 }
 
 test "mcp server: a client of before greets, lists the tools and gets a task done" {

@@ -56,8 +56,8 @@ pub fn tell(a: Allocator, u: *Undo, tmp: ?[]const u8, since: usize) !Said {
             try out.appendSlice(a, " Unless the user asked for that, bring them back now: ");
             const n = all.list.items.len;
             var parts: std.ArrayList([]const u8) = .empty;
-            if (here.list.items.len == n) try parts.append(a, "copies are in /tmp/deleted") else if (here.list.items.len > 0)
-                try parts.append(a, try std.fmt.allocPrint(a, "copies of {s} are in /tmp/deleted", .{try here.text(a, 10)}));
+            if (here.list.items.len == n) try parts.append(a, "copies are in " ++ @import("../../tools/shell.zig").own_tmp ++ "/deleted") else if (here.list.items.len > 0)
+                try parts.append(a, try std.fmt.allocPrint(a, "copies of {s} are in " ++ @import("../../tools/shell.zig").own_tmp ++ "/deleted", .{try here.text(a, 10)}));
             if (git.list.items.len == n) try parts.append(a, "git restore has them") else if (git.list.items.len > 0)
                 try parts.append(a, try std.fmt.allocPrint(a, "git restore has {s}", .{try git.text(a, 10)}));
             if (undo.list.items.len > 0) try parts.append(a, try std.fmt.allocPrint(a, "only /undo, which the user types, has {s}", .{try undo.text(a, 10)}));

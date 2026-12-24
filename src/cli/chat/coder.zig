@@ -116,6 +116,7 @@ pub fn system(a: Allocator, root: []const u8, with_run: bool, with_user: bool) !
     , .{ root, if (with_user) ask_part else "", if (with_run) run_how else "", if (with_run) run_part else "" });
 }
 
+const mac = @import("builtin").os.tag == .macos;
 const ask_part = " When the request can mean different things, or before a big change that could go more than one way, ask with ask_user: one round of good questions beats a wrong guess.";
 
 const run_how =
@@ -131,7 +132,12 @@ const run_part =
     \\Commit, push, publish or delete only when asked to.
     \\
     \\Commands run in a sandbox. In it git and the web work, and a folder outside the project can be read when its path stands in the command. Logins, changes outside the project and programs with a window do not work there. That gh or git looks logged out in the sandbox says nothing about the user. Never search for tokens or keys, and never ask for one in the chat.
-;
+++ (if (mac)
+    \\
+    \\
+    \\This is macOS: sed, date, stat and find are BSD's, not GNU's. In a command /tmp is shut. Your own folder for scratch files is $TMPDIR there, and /tmp to read_file. A server of yours may use the usual ports of development servers and any that stands in the command, but not port 0.
+else
+    "");
 
 pub const Coder = struct {
     project: Project,
@@ -417,7 +423,8 @@ pub const Coder = struct {
         return .{ .ok = good > 0, .text = text.items, .summary = sum };
     }
 
-    fn readOne(c: *Coder, a: Allocator, path: []const u8, from: usize, lines: usize) !Result {
+    fn readOne(c: *Coder, a: Allocator, path_: []const u8, from: usize, lines: usize) !Result {
+        const path = if (mac) try c.ofTmp(a, path_) else path_;
         const in = try c.ofSkill(a, path);
         var folder = if (in) |s| blk: {
             const k = c.skills.all[s.i];
@@ -428,6 +435,13 @@ pub const Coder = struct {
         var r = if (folder) |*f| try f.read(a, in.?.rel, from, lines) else try c.readFile(a, path, from, lines);
         if (r.ok) r.summary = try std.mem.concat(a, u8, &.{ "Read ", if (in) |s| c.skills.all[s.i].name else "", if (in != null) "/" else "", r.summary });
         return r;
+    }
+
+    /// macOS: a command's folder for scratch files by the names it has there, as /tmp.
+    fn ofTmp(c: *const Coder, a: Allocator, path: []const u8) ![]const u8 {
+        for ([_][]const u8{ shell_zig.own_tmp, "${TMPDIR}", c.tmp orelse return path }) |n|
+            if (places.within(path, n)) return std.mem.concat(a, u8, &.{ "/tmp", path[n.len..] });
+        return path;
     }
 
     /// A path in a skill's folder outside the project.
@@ -914,7 +928,11 @@ pub fn ownTmp(a: Allocator, io: std.Io, dir: []const u8) ![]const u8 {
         var it = d.iterate();
         while (it.next(io) catch null) |e| {
             const pid = std.fmt.parseInt(u31, e.name, 10) catch continue;
-            var b: [32]u8 = undefined; // commands run only on Linux, so /proc is there
+            if (mac) {
+                if (!@import("../../tools/undo.zig").alive(pid)) d.deleteTree(io, e.name) catch {};
+                continue;
+            }
+            var b: [32]u8 = undefined; // (Linux has /proc)
             const proc = std.fmt.bufPrint(&b, "/proc/{d}", .{pid}) catch continue;
             if (pid != me) if (std.Io.Dir.cwd().access(io, proc, .{})) continue else |_| {};
             d.deleteTree(io, e.name) catch {};

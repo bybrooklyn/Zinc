@@ -2,7 +2,7 @@
 //! elsewhere. Links are followed: a link in the project can point anywhere.
 const std = @import("std");
 const builtin = @import("builtin");
-const linux = std.os.linux;
+const linux = if (builtin.os.tag == .macos) @import("../../sys/mac_linux.zig") else std.os.linux;
 const listing = @import("../../tools/listing.zig");
 const Allocator = std.mem.Allocator;
 
@@ -25,6 +25,16 @@ const logins = [_][]const u8{
     ".zsh_history",            ".local/share/fish",     ".python_history",              ".node_repl_history",          ".psql_history",          ".local/share/Steam/config", ".zinc/conversations", ".q4z/conversations",
     ".cargo/credentials.toml", ".gem/credentials",      ".config/configstore",          ".config/fish/fish_variables",
 };
+
+/// The same on macOS, besides those.
+const mac_logins = [_][]const u8{
+    "Library/Keychains",                    "Library/Cookies",                           "Library/Mail",                               "Library/Messages",                      "Library/Safari",                            "Library/Calendars",
+    "Library/Accounts",                     "Library/Passwords",                         "Library/Contacts",                           "Library/HTTPStorages",                  "Library/Application Support/AddressBook",   "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium", "Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge", "Library/Application Support/Vivaldi",   "Library/Application Support/Firefox",       "Library/Application Support/discord",
+    "Library/Application Support/Slack",    "Library/Application Support/Signal",        "Library/Application Support/1Password",      "Library/Application Support/Bitwarden", "Library/Application Support/com.apple.TCC", "Library/Application Support/Claude",
+    "Library/Application Support/gcloud",   "Library/Group Containers",
+};
+const mac = builtin.os.tag == .macos;
 
 pub const Places = struct {
     io: std.Io,
@@ -68,18 +78,20 @@ pub const Places = struct {
     pub fn of(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!Place {
         const r = try p.real(a, base, path) orelse return .unclear;
         if (isSecret(r)) return .secret;
-        if (within(r, p.root) or within(r, "/tmp")) return .inside;
+        if (within(r, p.root) or within(r, if (mac) "/private/tmp" else "/tmp")) return .inside;
         if (p.home.len > 0 and within(r, p.home)) {
             if (r.len == p.home.len) return .above;
             const top = r[p.home.len + 1 ..];
             for ([_][]const u8{ ".local/share/Steam/steamapps", ".local/bin", ".local/lib", ".cargo/bin", ".cargo/registry", ".rustup/toolchains", ".nvm/versions", ".pyenv/versions" }) |d| if (within(top, d)) return .plain; // programs, not their settings
             for (logins) |d| if (within(top, d) or within(d, top)) return .login; // (or a folder over one)
+            if (mac) for (mac_logins) |d| if (within(top, d) or within(d, top)) return .login;
             for ([_][]const u8{ "snap", "Library", "AppData" }) |d| if (within(top, d)) return .hidden; // programs' own data
             return if (top[0] == '.') .hidden else .plain;
         }
         if (within(p.home, r)) return .above;
         for ([_][]const u8{ "/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/zero" }) |d| if (std.mem.eql(u8, r, d)) return .inside;
         for ([_][]const u8{ "/dev", "/proc", "/run", "/var/run", "/root", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/ssh", "/etc/NetworkManager" }) |d| if (within(r, d)) return .secret;
+        if (mac) for ([_][]const u8{ "/private/etc/ssh", "/private/etc/sudoers", "/private/etc/sudoers.d", "/private/etc/master.passwd", "/private/var/db", "/private/var/root", "/private/var/run", "/private/var/folders", "/Library/Keychains" }) |d| if (within(r, d)) return .secret;
         return .plain;
     }
 
@@ -118,7 +130,7 @@ pub const Places = struct {
 
 /// When a file was made (0: there is none; null: unknown).
 fn born(path: [:0]const u8) ?i96 {
-    if (comptime builtin.os.tag != .linux) return null;
+    if (comptime builtin.os.tag != .linux and builtin.os.tag != .macos) return null;
     var st: linux.Statx = undefined;
     const rc = linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .BTIME = true }, &st);
     return switch (linux.errno(rc)) {
@@ -154,7 +166,7 @@ pub fn isSecret(path: []const u8) bool {
         if (std.ascii.eqlIgnoreCase(bare[dot..], s)) break;
     } else return false;
     var words = std.mem.tokenizeAny(u8, bare[0..dot], "-_ ");
-    while (words.next()) |x| for ([_][]const u8{ "token", "tokens", "secret", "secrets", "credential", "credentials", "password", "passwords", "passwd", "apikey", "netrc" }) |s| if (std.ascii.eqlIgnoreCase(x, s)) return !std.mem.eql(u8, path, "/etc/passwd");
+    while (words.next()) |x| for ([_][]const u8{ "token", "tokens", "secret", "secrets", "credential", "credentials", "password", "passwords", "passwd", "apikey", "netrc" }) |s| if (std.ascii.eqlIgnoreCase(x, s)) return !std.mem.eql(u8, path, if (mac) "/private/etc/passwd" else "/etc/passwd") and !std.mem.eql(u8, path, "/etc/passwd");
     return false;
 }
 

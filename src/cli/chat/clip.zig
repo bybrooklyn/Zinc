@@ -1,5 +1,5 @@
 //! /copy, and what is marked with the mouse: to the clipboard. wl-copy where there is Wayland
-//! (it stays when the chat ends), else the terminal's own way (OSC 52). Over ssh always that:
+//! (it stays when the chat ends), pbcopy on macOS (its own Terminal knows no other way), else the terminal's own way (OSC 52). Over ssh always that:
 //! the clipboard wanted is the one of the computer in front of the user, not this one's. tmux
 //! drops such a sequence unless its settings allow it, so it is asked by its own command too.
 const std = @import("std");
@@ -42,6 +42,7 @@ pub fn codeBlocks(a: Allocator, s: []const u8) ![]const Block {
 /// text, and nothing may come between its bytes.
 pub fn copy(gpa: Allocator, io: std.Io, out: *std.Io.Writer, s: []const u8) !void {
     if (!@import("term.zig").far() and set("WAYLAND_DISPLAY") and feed(io, &.{"wl-copy"}, s)) return;
+    if (@import("builtin").os.tag == .macos and !@import("term.zig").far() and feed(io, &.{"/usr/bin/pbcopy"}, s)) return;
     const here = set("TMUX"); // it runs on this computer
     if (here) _ = feed(io, &.{ "tmux", "load-buffer", "-w", "-" }, s); // (3.2 and newer: on to its terminal)
     const t = if (std.c.getenv("TERM")) |v| std.mem.span(v) else "";

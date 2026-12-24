@@ -114,7 +114,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
     try portCheck(io, a, &r);
     try r.section("Tools");
     if (mac) {
-        try r.line(.info, "run_code", "the code tool is off on macOS: its sandbox is bubblewrap, which is Linux only", .{});
+        try r.line(.info, "run_code", "the web UI's code tool is off on macOS: its sandbox is bubblewrap, which is Linux only", .{});
+        if (@import("../tools/shell.zig").check(a, io)) |why| try r.line(.warn, "commands", "zinc runs none here: {s}", .{why}) else try r.line(.ok, "commands", "zinc runs them in macOS' own sandbox (Seatbelt)", .{});
     } else if (sandbox.check(a, io)) |why| {
         try r.line(.warn, "run_code", "{s}: the code tool is off", .{why});
         if (@import("builtin").os.tag == .windows)

@@ -329,17 +329,17 @@ const Kind = struct { list: []const u8, why: []const u8 };
 /// judge: `soft`.)
 const never = [_]Kind{
     .{ .list = "sudo su doas pkexec run0 runuser sudoedit gosu su-exec machinectl systemd-run systemd-nspawn chroot unshare nsenter setpriv capsh visudo flatpak-spawn toolbox distrobox", .why = "It asks for more rights than you have here." },
-    .{ .list = "dd fdisk sfdisk gdisk sgdisk parted wipefs cryptsetup zpool zfs btrfs lvremove vgremove pvremove mkswap", .why = "It can wipe a disk." },
+    .{ .list = "dd fdisk sfdisk gdisk sgdisk parted wipefs cryptsetup zpool zfs btrfs lvremove vgremove pvremove mkswap diskutil asr newfs_apfs newfs_hfs", .why = "It can wipe a disk." },
     .{ .list = "kill pkill killall killall5 skill snice xkill fuser", .why = "It ends running programs." },
     .{ .list = "mail mailx sendmail mutt neomutt msmtp swaks telegram-send slack slackcat signal-cli wall write matrix-commander aerc himalaya", .why = "It sends a message to somebody." },
     .{ .list = "secret-tool pass gopass gpg gpg2 gpgconf security keyctl kwallet-query kwalletcli bw op lpass rbw age sops vault ssh-keygen ssh-add ssh-agent ssh-copy-id printenv xclip xsel wl-paste wl-copy pbpaste pbcopy cliphist", .why = "It reads or changes passwords, keys or the clipboard." },
-    .{ .list = "reboot shutdown poweroff halt init telinit chsh chfn passwd useradd usermod userdel groupadd groupmod", .why = "It changes how this computer is set up." },
+    .{ .list = "reboot shutdown poweroff halt init telinit chsh chfn passwd useradd usermod userdel groupadd groupmod dscl sysadminctl csrutil nvram bless fdesetup spctl tccutil systemsetup kmutil", .why = "It changes how this computer is set up." },
     .{ .list = "claude codex gemini aider opencode cursor-agent amp goose", .why = "It starts another agent with your logins." },
 };
 
 /// Programs for the judge that no "always" covers.
 const soft =
-    \\systemctl loginctl crontab at batch anacron update-alternatives sysctl mount umount modprobe insmod rmmod iptables ip6tables nft ufw firewall-cmd ip ifconfig route hostnamectl timedatectl localectl nmcli gsettings dconf kwriteconfig5 kwriteconfig6 defaults launchctl pacman yay paru apt apt-get aptitude dpkg dnf yum rpm rpm-ostree zypper apk emerge xbps-install nix-env snap flatpak tailscale wg wg-quick xdg-mime xdg-settings ldconfig setcap setfacl chattr direnv
+    \\systemctl loginctl crontab at batch anacron update-alternatives sysctl mount umount modprobe insmod rmmod iptables ip6tables nft ufw firewall-cmd ip ifconfig route hostnamectl timedatectl localectl nmcli gsettings dconf kwriteconfig5 kwriteconfig6 defaults launchctl pmset networksetup scutil tmutil softwareupdate profiles installer pkgutil xcode-select brew port mas shortcuts automator screencapture pacman yay paru apt apt-get aptitude dpkg dnf yum rpm rpm-ostree zypper apk emerge xbps-install nix-env snap flatpak tailscale wg wg-quick xdg-mime xdg-settings ldconfig setcap setfacl chattr direnv
     \\ssh scp sftp mosh telnet nc ncat netcat socat ftp lftp tftp rclone rsh rlogin
     \\aws gcloud gsutil bq az kubectl oc helm terraform tofu terragrunt pulumi ansible ansible-playbook flyctl fly heroku vercel netlify wrangler firebase supabase doctl hcloud linode-cli stripe psql mysql mariadb mongosh mongo redis-cli railway eas twine hub glab tea ibmcloud oci scw
     \\eval source . trap alias bind enable hash read mapfile readarray compgen complete fc history let coproc shopt pushd popd parallel xargs watch expect script gdb lldb strace ltrace busybox toybox osascript powershell pwsh entr

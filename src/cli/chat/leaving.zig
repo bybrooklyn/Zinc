@@ -294,8 +294,13 @@ fn ago(b: []u8, ms: i64) []const u8 {
     return std.fmt.bufPrint(b, "{d} {s}{s} ago", .{ n, unit, if (n == 1) "" else "s" }) catch "";
 }
 
-/// Whether a pid still is one of ours (Linux: by its name; elsewhere the lock has to do).
+/// Whether a pid still is one of ours, by its name: the signal ends any other program.
 fn isZinc(io: std.Io, pid: libc.pid_t) bool {
+    if (comptime @import("builtin").os.tag == .macos) {
+        var n: [64]u8 = undefined;
+        const k = @import("../../tools/mac_procs.zig").nameOf(pid, &n);
+        return std.mem.eql(u8, k, "zinc") or std.mem.eql(u8, k, "zn");
+    }
     if (@import("builtin").os.tag != .linux) return true;
     var pb: [40]u8 = undefined;
     var b: [32]u8 = undefined;
