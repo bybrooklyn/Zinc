@@ -314,11 +314,12 @@ pub const Leave = struct {
     }
 
     /// The last word on the terminal the chat ran in.
-    pub fn bye(l: *const Leave, w: *std.Io.Writer) !void {
+    /// `kept`: there is a chat to come back to.
+    pub fn bye(l: *const Leave, w: *std.Io.Writer, kept: bool) !void {
         const s = switch (l.why.load(.acquire)) {
             .moved => "This chat goes on in the other terminal.\n",
-            .closed => if (l.mid) "The task is not finished: zinc -c goes on with it.\n" else return,
-            else => return,
+            .closed, .stay => if (l.mid) "The task is not finished: zinc -c goes on with it.\n" else if (kept) "zinc -c goes on with this chat.\n" else return,
+            .lost => return, // (nobody is there to read it)
         };
         try w.writeAll(s);
         try w.flush();

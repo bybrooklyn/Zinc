@@ -821,7 +821,7 @@ pub const Ctx = struct {
         const hist_path = try std.fmt.allocPrint(x.arena, "{s}/{s}/chat_history", .{ x.home, config.dataDirName(x.io, x.home) });
         if (try x.quietly(c)) |code| return code;
         try loop.interactive(c, hist_path);
-        try c.leave.bye(x.stdout);
+        try c.leave.bye(x.stdout, c.coder != null and c.conv_id != null and c.convo.msgs.items.len > 0);
         x.endHooks(c, "prompt_input_exit");
         return 0;
     }

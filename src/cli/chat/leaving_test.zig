@@ -228,3 +228,22 @@ test "leaving: who waits for the other terminal is told at once, not on the scre
     try testing.expect(std.mem.indexOf(u8, now.written(), "open in another terminal") != null);
     try testing.expectEqualStrings("", g.out.written());
 }
+
+test "leaving: the last word says how to come back, where there is something to come back to" {
+    var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w.deinit();
+    var l: @import("leaving.zig").Leave = .{};
+    try l.bye(&w.writer, false);
+    try std.testing.expectEqualStrings("", w.written());
+    try l.bye(&w.writer, true);
+    try std.testing.expectEqualStrings("zinc -c goes on with this chat.\n", w.written());
+    w.clearRetainingCapacity();
+    l.why.store(.closed, .release);
+    l.mid = true;
+    try l.bye(&w.writer, true);
+    try std.testing.expectEqualStrings("The task is not finished: zinc -c goes on with it.\n", w.written());
+    w.clearRetainingCapacity();
+    l.why.store(.lost, .release);
+    try l.bye(&w.writer, true);
+    try std.testing.expectEqualStrings("", w.written());
+}
