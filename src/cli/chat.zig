@@ -1357,6 +1357,8 @@ test {
     _ = @import("chat/btw.zig");
     _ = @import("chat/beside.zig");
     _ = @import("chat/only.zig");
+    _ = @import("chat/diff.zig");
+    _ = @import("../tools/line_diff.zig");
     _ = @import("chat/setting.zig");
     _ = @import("chat/brings.zig");
     _ = @import("providers/takes.zig");

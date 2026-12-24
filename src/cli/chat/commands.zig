@@ -26,6 +26,7 @@ pub const Cmd = union(enum) {
     undo,
     redo,
     rewind,
+    diff: []const u8, // empty: all files; else those with this in their path
     model: []const u8, // empty: pick one; else part of its name
     providers: []const u8, // empty: list; else one to add
     history: []const u8, // empty: list; N or an id: continue it
@@ -64,6 +65,7 @@ pub const list = [_]Named{
     .{ .name = "/btw", .desc = "a quick question beside the work, not kept", .arg = .needed },
     .{ .name = "/model", .desc = "which model answers, and which providers are connected", .arg = .optional },
     .{ .name = "/usage", .desc = "tokens, cost and speed" },
+    .{ .name = "/diff", .desc = "what is different in the files since this chat began", .arg = .optional },
     .{ .name = "/context", .desc = "what fills the chat, and how much room is left" },
     .{ .name = "/compact", .desc = "shorten the chat: a summary takes its place", .arg = .optional, .acts = true },
     .{ .name = "/copy", .desc = "copy the last answer, or a code block of it" },
@@ -161,7 +163,7 @@ pub fn values(name: []const u8) []const Value {
 }
 
 /// Names from other agents, since 2026-12-24: a skill that is called so goes before.
-const lent = [_][]const u8{ "resume", "usage", "cost", "status", "jobs", "rewind", "memory", "permissions", "export" };
+const lent = [_][]const u8{ "diff", "resume", "usage", "cost", "status", "jobs", "rewind", "memory", "permissions", "export" };
 
 /// Whether /name is a command here: a skill of that name cannot be run with it.
 pub fn taken(name: []const u8) bool {
@@ -252,6 +254,7 @@ pub const help_more =
     \\    //text                   a message that begins with /
     \\
     \\  the project
+    \\    /diff [name]             what is different in the files since this chat began
     \\    /review  /commit  /init  look over the changes; commit them; write an AGENTS.md
     \\    /find <text>             search the files (a regex; without capitals, case does not matter)
     \\    /jobs                    what runs in the background (/jobs 1: what it printed, /jobs stop 1)
@@ -395,6 +398,7 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "retry") or eq(name, "regen")) return .retry;
     if (eq(name, "undo")) return .undo;
     if (eq(name, "rewind")) return .rewind;
+    if (eq(name, "diff")) return .{ .diff = arg };
     if (eq(name, "plan")) return .{ .plan = arg };
     if (eq(name, "redo")) return .redo;
     if (eq(name, "model") or eq(name, "models")) return .{ .model = arg };
@@ -449,7 +453,7 @@ test "every command in the lists is one, with what it asks for, and is explained
 
 test "every command that a text of the chat names is one" {
     const at = "../";
-    inline for (.{ "repl.zig", "saved.zig", "shorten.zig", "loop.zig", "tasks.zig", "mcp.zig", "who.zig", "models.zig", "providers.zig", "hooks.zig", "takeback.zig", "prefs.zig", "brings.zig", "setting.zig", "context_view.zig", "skills.zig", "remote.zig", at ++ "providers/conn.zig", at ++ "chat.zig", at ++ "../server/friendly_err.zig" }) |f| {
+    inline for (.{ "repl.zig", "saved.zig", "shorten.zig", "loop.zig", "tasks.zig", "mcp.zig", "who.zig", "models.zig", "providers.zig", "hooks.zig", "takeback.zig", "prefs.zig", "brings.zig", "diff.zig", "setting.zig", "context_view.zig", "skills.zig", "remote.zig", at ++ "providers/conn.zig", at ++ "chat.zig", at ++ "../server/friendly_err.zig" }) |f| {
         const s = @embedFile(f);
         var i: usize = 0;
         while (std.mem.indexOfPos(u8, s, i, " /")) |k| {

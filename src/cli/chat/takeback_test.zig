@@ -435,3 +435,33 @@ test "takeback: /rewind goes back to before a message, which is in the line agai
     try testing.expect(try g.c.line("/redo"));
     for ([_][]const u8{ "a", "b", "c" }, [_][]const u8{ "1", "2", "3" }) |f, t| try testing.expectEqualStrings(t, try g.file(f));
 }
+
+test "takeback: /diff shows what is different since the chat began, not each step to it" {
+    var r: Rig = undefined;
+    const edit = struct {
+        fn f(comptime old: []const u8, comptime new: []const u8) []const u8 {
+            return calls(&.{.{ "edit_file", "{\\\"path\\\":\\\"long.txt\\\",\\\"old\\\":\\\"" ++ old ++ "\\\",\\\"new\\\":\\\"" ++ new ++ "\\\"}" }});
+        }
+    }.f;
+    try r.init(&.{ comptime edit("l2x", "TWO"), comptime edit("l30x", "thirty"), says("x"), comptime edit("TWO", "2"), comptime write("new.txt", "hello"), comptime write("gone.txt", "x"), says("y") });
+    defer r.deinit();
+    const g = &r.g;
+    try r.sh("for i in $(seq 1 40); do echo l${i}x; done > long.txt; echo mine > other.txt");
+    try testing.expect(try g.c.line("/diff"));
+    try has(r.said(), "The files are as they were when this chat began.");
+    try g.c.send("change it");
+    try g.c.send("and again");
+    try r.sh("rm gone.txt; echo more >> other.txt"); // (the user's own)
+    g.out.clearRetainingCapacity();
+    try testing.expect(try g.c.line("/diff"));
+    try has(r.said(), "Changed long.txt   +2 -2");
+    try has(r.said(), "   2 - l2x\n");
+    try has(r.said(), "   2 + 2\n");
+    try has(r.said(), "  30 + thirty\n");
+    try has(r.said(), "Created new.txt   +1\n");
+    try has(r.said(), "2 files, +3 -2");
+    for ([_][]const u8{ "TWO", "gone.txt", "other.txt", "l15x" }) |no| try testing.expect(std.mem.indexOf(u8, r.said(), no) == null);
+    g.out.clearRetainingCapacity();
+    try testing.expect(try g.c.line("/diff new"));
+    try testing.expect(std.mem.indexOf(u8, r.said(), "long.txt") == null and std.mem.indexOf(u8, r.said(), "+ hello") != null);
+}

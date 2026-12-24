@@ -1280,6 +1280,7 @@ pub const Chat = struct {
             },
             .undo => try takeback.undo(c),
             .rewind => try takeback.rewind(c),
+            .diff => |name| try @import("diff.zig").run(c, name),
             .redo => try takeback.redo(c),
             .model => |arg| try @import("models.zig").run(c, arg),
             .providers => |arg| try @import("providers.zig").run(c, arg),

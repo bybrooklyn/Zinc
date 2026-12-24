@@ -135,15 +135,17 @@ pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
     var ls: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, hunk, "\n"), '\n');
     var old: usize = 0;
+    var new: usize = 0;
     while (it.next()) |l| if (ls.items.len == 0 and old == 0 and std.mem.startsWith(u8, l, "@@ -")) { // "@@ -4,3 +4,3 @@": where both sides start
         old = std.fmt.parseInt(usize, l[4 .. std.mem.indexOfScalarPos(u8, l, 4, ',') orelse l.len], 10) catch 0;
+        new = old;
+        if (std.mem.indexOf(u8, l, " +")) |p| new = std.fmt.parseInt(usize, l[p + 2 .. std.mem.indexOfScalarPos(u8, l, p, ',') orelse l.len], 10) catch old; // (after another change it is further on)
     } else try ls.append(a, l);
     const lines = ls.items;
     const marks = try a.alloc([]const change.Range, lines.len);
     @memset(marks, &.{});
     if (k.color and k.th.add_word.n > 0) try words(a, lines, marks);
     const numbers = old > 0; // (a piece of a file whose place nobody said has none)
-    var new = old;
     var edge = true; // blank lines around the change say nothing
     for (lines, marks, 0..) |l, m, i| {
         if (i == k.most) {

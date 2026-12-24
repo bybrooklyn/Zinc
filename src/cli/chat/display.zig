@@ -692,13 +692,8 @@ pub const Display = struct {
     /// "● Changed shelf/store.py   +1 -2", and the change under it (`short`: of a long one its first
     /// rows).
     fn changed(d: *Display, w: *std.Io.Writer, s: *const Step, short: bool) !void {
-        const c = d.color;
-        const off = if (c) theme.reset else "";
         const verb = std.mem.indexOfScalar(u8, s.what, ' ') orelse s.what.len;
         const path = std.mem.trim(u8, s.what[verb..], " ");
-        try d.flowTo(w, 0, false);
-        try w.splatByteAll(' ', d.margin() -| 2);
-        try w.print("{s}" ++ theme.dot ++ "{s} {s}{f}{s} {f}", .{ if (c) theme.good else "", off, if (c) theme.bold else "", text.safe(s.what[0..verb]), off, text.safe(path) });
         var add: usize = 0;
         var del: usize = 0;
         var it = std.mem.splitScalar(u8, s.change, '\n');
@@ -706,20 +701,31 @@ pub const Display = struct {
             add += @intFromBool(l[0] == '+');
             del += @intFromBool(l[0] == '-');
         };
-        if (add + del > 0) try w.writeAll(text.sep);
-        if (add > 0) try w.print("{s}+{d}{s}", .{ if (c) theme.good else "", add, off });
-        if (add > 0 and del > 0) try w.writeAll(" ");
-        if (del > 0) try w.print("{s}-{d}{s}", .{ if (c) theme.bad else "", del, off });
-        try w.writeAll("\n");
+        try d.file(w, s.what[0..verb], path, add, del, "");
         if (s.change.len == 0) return;
-        var look = d.looks();
-        look.lang = .of(std.mem.trimStart(u8, std.fs.path.extension(path), "."));
+        var look = d.looks(path);
         if (short and tools.longer(s.change)) look.most = tools.first_rows;
         try tools.renderHunk(w, s.change, look);
     }
 
-    fn looks(d: *const Display) tools.Look {
-        return .{ .color = d.color, .margin = d.margin(), .width = @min(d.width -| 1, cap - 2), .th = d.th, .flows = d.flows };
+    /// The line over a change, here and in /diff. `instead`: what stands there, not lines.
+    pub fn file(d: *Display, w: *std.Io.Writer, verb: []const u8, path: []const u8, add: usize, del: usize, instead: []const u8) !void {
+        const c = d.color;
+        const off = if (c) theme.reset else "";
+        try d.flowTo(w, 0, false);
+        try w.splatByteAll(' ', d.margin() -| 2);
+        try w.print("{s}" ++ theme.dot ++ "{s} {s}{f}{s} {f}", .{ if (c) theme.good else "", off, if (c) theme.bold else "", text.safe(verb), off, text.safe(path) });
+        if (add + del > 0) try w.writeAll(text.sep);
+        if (add > 0) try w.print("{s}+{d}{s}", .{ if (c) theme.good else "", add, off });
+        if (add > 0 and del > 0) try w.writeAll(" ");
+        if (del > 0) try w.print("{s}-{d}{s}", .{ if (c) theme.bad else "", del, off });
+        if (instead.len > 0) try w.print(text.sep ++ "{s}{s}{s}", .{ if (c) theme.dim else "", instead, off });
+        try w.writeAll("\n");
+    }
+
+    /// How a change of `path` is drawn.
+    pub fn looks(d: *const Display, path: []const u8) tools.Look {
+        return .{ .color = d.color, .margin = d.margin(), .width = @min(d.width -| 1, cap - 2), .th = d.th, .flows = d.flows, .lang = .of(std.mem.trimStart(u8, std.fs.path.extension(path), ".")) };
     }
 
     /// "When does a book become late?  After 30 full days", for each question.
@@ -812,8 +818,7 @@ pub const Display = struct {
             try d.out.writeAll("\n");
         }
         if (diff.len > 0) {
-            var k = d.looks();
-            k.lang = .of(std.mem.trimStart(u8, std.fs.path.extension(first), "."));
+            const k = d.looks(first);
             try tools.renderHunk(d.out, diff, k);
         }
         try d.askEnds();

@@ -328,7 +328,7 @@ test "Enter runs what was named: no command by its description, and none that ch
         .{ "/files", .none, "" }, .{ "/style", .none, "" }, .{ "/message", .none, "" }, .{ "/speed", .none, "" }, // in descriptions
         .{ "/undo", .run, "/undo" }, .{ "/un", .run, "/undo" }, .{ "/commit", .run, "/commit" }, .{ "/com", .line, "/commit" }, // (/compact begins so too)
         .{ "/co", .line, "/commit" }, .{ "/r", .run, "/resume" }, .{ "/red", .run, "/redo" }, .{ "/th", .run, "/think" }, .{ "/he", .run, "/help" }, // (a list to choose from changes nothing)
-        .{ "/contr", .run, "/contract" }, .{ "/rsme", .line, "/resume" }, .{ "/d", .line, "/undo" }, .{ "/", .line, "/plan" }, // letters of the name
+        .{ "/contr", .run, "/contract" }, .{ "/rsme", .line, "/resume" }, .{ "/d", .run, "/diff" }, .{ "/", .line, "/plan" }, // letters of the name
         .{ "/history", .run, "/history" }, .{ "/stats", .run, "/stats" }, .{ "/cost", .run, "/cost" }, .{ "/hist", .run, "/history" }, // other names
     }) |x| {
         try ed.setLine(x[0]);

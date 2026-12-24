@@ -447,7 +447,9 @@ terminal's process, not in the server.
 - `/undo` takes the last message back, with everything it did to files (see below) and what followed when
   a job of it ended, and `/redo` brings it back until the next message, also when Zinc was closed in
   between (redo.zig, `ID.redo`). `/rewind`, or Esc twice at rest, goes back to before any of your messages,
-  and puts that one into the line again. `/retry` starts again from the files as they were; when
+  and puts that one into the line again. `/diff` shows what is
+  different in the files since the chat began (diff.zig, line_diff.zig), from what `/undo` keeps: the
+  user's own changes from before are not in it. `/retry` starts again from the files as they were; when
   nothing answers, the old exchange and its files come back. An answer that was cut at its length goes on.
 - A request that breaks (the server went away, the reply was cut off) is asked again by itself, twice
   at most and never after the server ran a tool for it. A server that restarts is waited for, 90
