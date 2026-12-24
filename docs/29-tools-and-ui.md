@@ -741,6 +741,26 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
 - **Money.** No limit and no question. What was spent since the start stands in the status line:
   the provider's own figure when it sends one, else its tokens times the listed price. On a
   ChatGPT plan no price is shown.
+  What a reply had written when it was stopped or broke off is paid, too, and counted as well as it
+  is known: Claude tells its thinking's tokens on the way (a beta), of the rest the length says it.
+- **The cache.** A provider keeps what it has read of a chat, and Claude reads it again at a
+  twentieth of the price. The newest ones (Opus, Sonnet and Haiku from 5.5 on, Fable from 5.1 on) also
+  tie their thinking to all that stood before it, and can answer 400 when that changed. So a chat's requests go on from each other, and nothing that is
+  out is changed (`Convo.meet`, `first`; `keep_test.zig`):
+  - A model is told the same system text and the same tools to the end of the chat. A model that is
+    connected meanwhile is known to it from the next chat on. `/system` holds at once, and costs it.
+  - `/compact` asks with the same request and one more message, not with `tool_choice`.
+  - What is cut short for Zinc's own small card (`Msg.near`, `hush`) is cut for it alone.
+  - `/think` becomes a message of its own where the model takes one (Claude Opus 5, and 5.1 and
+    later of the others). Where it does not, the price is said before it is paid.
+  - A login that is new in the project is held back in what comes, not in what is out already.
+  - The cache is asked for five minutes, and in a chat with somebody at it for an hour from the first
+    pause on that was longer (`Convo.hours`). To write for an hour costs 1.6 times as much, and a
+    change while the cache lives writes all of it anew. A `/compact` after such a pause writes for
+    five minutes: nobody reads that again. In a day of 14 messages with pauses (rig,
+    prices of Opus 5.6) the input and output cost 4.24 dollars that way, 4.03 with the hour from the
+    start, 5.04 without it. Over archived sessions both ways cost the same in sum, and a chat of two
+    messages is a fifth cheaper this way.
 - **Advice.** With a helper set, Zinc's model has the tool `advice`: the problem in a few
   sentences and the pieces of code it picks. The first time the user is asked whether Zinc may
   ask other models, and never again; `/model` changes the answer. It covers `task` with
@@ -758,12 +778,16 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   | Kind | What Zinc does | What it offers |
   |---|---|---|
   | too many requests, overloaded or down | asks again by itself, up to 5 times, as late as the provider asks for (up to 2 minutes) | `/retry`, `/model` |
-  | no answer, or it broke off or ended without its end | asks again up to twice (once on this computer), also in the middle: no call of an unfinished answer has run, what came is marked and comes anew | `/retry` |
+  | no way to it (the Wi-Fi changes, a train is in a tunnel) | asks again for five minutes, at most 15 seconds apart (once on this computer) | `/retry` |
+  | it broke off or ended without its end | asks again up to twice (once on this computer), also in the middle: no call of an unfinished answer has run, what came is marked and comes anew | `/retry` |
   | stopped by a safety system | nothing: it is never asked again by itself, never put into other words and never sent to somebody else | say it another way, or `/model` and then `/retry` |
   | key wrong or without the right | nothing | `/providers` |
   | no credit, or a limit of spending | nothing | the page where it is changed |
   | chat too long, model not there, something it does not take | nothing | `/compact`, `/model` |
 
+  A line can be dead without a word. Anthropic and OpenRouter are never silent for long (`beats` in
+  the table): after 90 seconds without a byte the answer counts as broken off. After this computer
+  slept, a connection has 15 seconds to show that it is still there.
   `x-should-retry: false` is followed. After a safety system's stop the user reads whose it was,
   whether a part of the answer had come (it stays on the screen, marked as not finished) and what
   is changed in the files already. What it stopped at is not sent to that model again (Anthropic:
