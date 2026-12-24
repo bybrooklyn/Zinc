@@ -112,15 +112,15 @@ pub const Sent = struct {
     }
 };
 
-/// The texts of convo.First and nothing else that it has: what is known of the user's logins is not
-/// for a file.
+/// The texts and the yeses of convo.First, no number: what counts for this run only, a clock or a
+/// place among the logins known in it, is not for a file.
 const Texts = struct {
     l: []const First,
 
     const First = convo.Convo.First;
 
     fn is(comptime f: []const u8) bool {
-        return @FieldType(First, f) == []const u8;
+        return @FieldType(First, f) == []const u8 or @FieldType(First, f) == bool;
     }
 
     pub fn jsonStringify(x: Texts, j: anytype) !void {
@@ -139,7 +139,7 @@ const Texts = struct {
     fn put(v: *convo.Convo, y: First) !void {
         const a = v.arena.allocator();
         var z = y;
-        inline for (@typeInfo(First).@"struct".field_names) |f| if (comptime is(f)) {
+        inline for (@typeInfo(First).@"struct".field_names) |f| if (@FieldType(First, f) == []const u8) {
             @field(z, f) = try a.dupe(u8, @field(y, f));
         };
         try v.firsts.append(a, z);
