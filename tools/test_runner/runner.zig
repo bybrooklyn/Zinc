@@ -227,6 +227,12 @@ pub fn main(init: std.process.Init.Minimal) void {
         if (std.mem.eql(u8, a, "--listen=-")) listen = true else if (std.mem.startsWith(u8, a, "--seed="))
             testing.random_seed = std.fmt.parseUnsigned(u32, a["--seed=".len..], 0) catch @panic("bad --seed");
     }
+    var strays: usize = 0;
+    for (builtin.test_functions) |t| if (tiers.strayHere(t.name)) |w| {
+        std.debug.print("{s}\n  is in the {t} tier, so `zig build test` leaves it out, for \"{s}\" in its title. Call it something else, or add that line to tools/test_runner/by_title.txt\n", .{ t.name, tiers.of(t.name), w });
+        strays += 1;
+    };
+    if (strays > 0) std.process.exit(1);
     if (listen) mainServer(init) catch |e| std.debug.panic("test runner: {t}", .{e}) else mainTerminal(init);
 }
 

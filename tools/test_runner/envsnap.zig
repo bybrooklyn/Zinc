@@ -112,3 +112,7 @@ test "a large environment is snapshotted whole and restored exactly" {
     try std.testing.expectEqual(snap.ptrs.len, back.ptrs.len);
     for (names) |n| _ = unsetenv(@ptrCast(&n));
 }
+
+test {
+    _ = @import("tiers.zig");
+}

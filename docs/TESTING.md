@@ -38,3 +38,6 @@ Per-test lines are in `.zig-cache/tmp/test-<step>-<binary>-<tier>.tsv`.
 - A spawned `zn` gets `zinc.child.mark(&env)` (or `child.environ`): it dies with its parent,
   even a SIGKILLed one (`src/sys/child.zig`). Kill other children on every exit path.
 - A test that needs the GPU goes in the GPU tier; one that forks a server goes in e2e.
+- The tier comes from the test's name: a title with "device", "on the GPU", "run_code" or "in the sandbox"
+  (all in `tiers.zig`) leaves the unit tier, and `zig build test` does not run it. The runner fails on
+  such a title until it is changed or its line stands in `tools/test_runner/by_title.txt`.

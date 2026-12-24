@@ -6,6 +6,11 @@ const std = @import("std");
 
 pub const Tier = enum { unit, gpu, e2e, all };
 
+/// Unit tests all the same, though a word of the lists below is in their titles.
+const unit = [_][]const u8{
+    "cli.wizard.", "cli.mcp_server.", "server.http_limits_test.", "tools.rag.", "tools.files_test.", "tools.loop_test.test.parallel round",
+};
+
 /// Processes: forked servers, signals, sandboxes (bwrap; "in the sandbox": the eval
 /// judges), MCP servers over stdio.
 const e2e = [_][]const u8{
@@ -93,8 +98,49 @@ const gpu = [_][]const u8{
     "gate --prefill sets st.trunk",
 };
 
+/// The tests that a word in their title takes out of the unit tier, by full name, one a line. A
+/// word can stand in a title by chance, and then `zig build test` leaves the test out and says
+/// nothing (24 December: seven of them, one about who may use the tools without a key).
+const by_title = @embedFile("by_title.txt");
+
 pub fn of(name: []const u8) Tier {
+    for (unit) |p| if (std.mem.startsWith(u8, name, p)) return .unit;
     for (e2e) |p| if (std.mem.find(u8, name, p) != null) return .e2e;
     for (gpu) |p| if (std.mem.find(u8, name, p) != null) return .gpu;
     return .unit;
+}
+
+/// The word that moves this test, when it is only in its title and the test is not in by_title.txt.
+pub fn stray(name: []const u8, listed: []const u8) ?[]const u8 {
+    const title = (std.mem.find(u8, name, ".test.") orelse return null) + ".test.".len;
+    var word: ?[]const u8 = null;
+    const list: []const []const u8 = switch (of(name)) {
+        .e2e => &e2e,
+        .gpu => &gpu,
+        else => return null,
+    };
+    for (list) |p| if (std.mem.find(u8, name, p)) |at| {
+        if (at < title) return null; // its file says so
+        word = word orelse p;
+    };
+    var it = std.mem.tokenizeAny(u8, listed, "\r\n");
+    while (it.next()) |l| if (std.mem.eql(u8, l, name)) return null;
+    return word;
+}
+
+pub fn strayHere(name: []const u8) ?[]const u8 {
+    return stray(name, by_title);
+}
+
+test "tiers: a word in a title moves no test unseen" {
+    const eql = std.testing.expectEqualStrings;
+    try eql("in the sandbox", stray("cli.chat.x.test.x: files in the sandbox", "").?);
+    try eql("device", stray("server.x.test.x: a device is named", "a\nb\n").?);
+    for ([_][2][]const u8{
+        .{ "server.x.test.x: a device is named", "a\r\nserver.x.test.x: a device is named\r\n" }, // listed
+        .{ "gpu.kernels.test.x on the GPU", "" }, // by its file
+        .{ "tools.rag.test.rag rejects device names", "" }, // a unit test whatever its title says
+        .{ "cli.chat.x.test.x: plain", "" },
+    }) |c| try std.testing.expect(stray(c[0], c[1]) == null);
+    try std.testing.expectEqual(Tier.unit, of("tools.rag.test.rag rejects device names"));
 }
