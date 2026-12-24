@@ -446,7 +446,12 @@ pub const BatchDev = struct {
         for (b.slots.items) |o| if (o != s) if (o.ad) |x| {
             others += x.bytes();
         };
-        a.limit = if (others == 0) std.math.maxInt(usize) else total -| others; // alone it may take what the cache gives
+        // Alone it may take what the cache gives. Several share a third of the card's room for experts and
+        // mirrors where the cache can give it (serve): attention on the CPU costs every stream far more than
+        // the slots win back (three chats of 52K tokens: 51 tok/s together, 113 with this, 2026-12-24).
+        const held = @import("../mem/mem.zig").vram.getPtrConst(.experts).get();
+        const third: usize = if (attn_dev.grant != null) @intCast((held + others + a.bytes()) / 3) else 0;
+        a.limit = if (others == 0) std.math.maxInt(usize) else @max(total, third) -| others;
         a.keys_ok = false; // batch rounds attend keys-only layers on the CPU: no picks
         return a;
     }
