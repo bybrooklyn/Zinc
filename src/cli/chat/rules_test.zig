@@ -113,32 +113,63 @@ test "rules: outside the sandbox" {
         "gh pr -R a/b merge 5",                     "gh pr --repo=a/b comment 5 -b hi",                  "gh issue new -t x -b y",                     "gh release new v1",                            "git init --template=./t",
     });
     bad += try g.all(true, run, &.{
-        "git status",                                                    "git fetch",                     "git fetch origin main --prune",               "git log --oneline -5",
-        "git --no-pager diff HEAD~1 -- src",                             "git diff | head -50",           "cd @ROOT && git log -1 --format='%h %s'",     "git branch -a",
-        "git tag -l 'v1*'",                                              "git remote -v",                 "git stash list",                              "git config user.name",
-        "gh pr list",                                                    "gh pr view 12 --comments",      "gh pr diff 12",                               "gh issue view 3 -R a/b",
-        "gh issue list --state open --json number,title -q '.[].title'", "gh run list --limit 5",         "gh run view 12 --log-failed | tail -40",      "gh auth status",
-        "gh pr checks 5 2>&1 | grep -c fail",                            "ls -la",                        "ls ~/data/other",                             "cat ../data/other/a.txt",
-        "rg foo ../data/other",                                          "git -C ../data/other log -3",   "cd ../data/other && git status && cat a.txt", "ls ~",
-        "pwd; whoami; date +%F",                                         "cat src/a.zig | wc -l",         "sed -n '1,20p' src/a.zig",                    "ls | awk '{print $1}'",
-        "gh pr view 5 --json body --jq .body",                           "NO_COLOR=1 gh pr list",         "bash -c 'git status'",                        "timeout 10 git fetch",
-        "command -v gh",                                                 "ls /usr/lib 2>/dev/null",       "head -3 /etc/os-release",                     "find ../data/other -name '*.txt'",
-        "gh pr list | sed 's/a/b/g'",                                    "git log -3 > /dev/null",        "git status; echo \"exit $?\"",                "bash -euo pipefail -c 'git log -3'",
-        "time -p git status",                                            "nice -n 5 ls",                  "timeout --signal=KILL 9 ls",                  "git -c core.pager=cat log",
-        "echo \"$HOME\"",                                                "set -euo pipefail; git status", "set +e; ls",                                  "git log HEAD@{1}..HEAD@{0}",
-        "ls *",                                                          "git log --oneline -- *.zig",
+        "git status",                                                    "git fetch",                   "git fetch origin main --prune",               "git log --oneline -5",
+        "git --no-pager diff HEAD~1 -- src",                             "git diff | head -50",         "cd @ROOT && git log -1 --format='%h %s'",     "git branch -a",
+        "git tag -l 'v1*'",                                              "git remote -v",               "git stash list",                              "git config user.name",
+        "gh pr list",                                                    "gh pr view 12 --comments",    "gh pr diff 12",                               "gh issue view 3 -R a/b",
+        "gh issue list --state open --json number,title -q '.[].title'", "gh run list --limit 5",       "gh run view 12 --log-failed | tail -40",      "gh auth status",
+        "gh pr checks 5 2>&1 | grep -c fail",                            "ls -la",                      "ls ~/data/other",                             "cat ../data/other/a.txt",
+        "rg foo ../data/other",                                          "git -C ../data/other log -3", "cd ../data/other && git status && cat a.txt", "ls ~",
+        "pwd; whoami; date +%F",                                         "cat src/a.zig | wc -l",       "sed -n '1,20p' src/a.zig",                    "ls | awk '{print $1}'",
+        "gh pr view 5 --json body --jq .body",                           "NO_COLOR=1 gh pr list",       "bash -c 'git status'",                        "timeout 10 git fetch",
+        "command -v gh",                                                 "ls /usr/lib 2>/dev/null",     "head -3 /etc/os-release",                     "find ../data/other -name '*.txt'",
+        "gh pr list | sed 's/a/b/g'",                                    "git log -3 > /dev/null",      "git status; echo \"exit $?\"",                "bash -euo pipefail -c 'git log -3'",
+        "time -p git status",                                            "nice -n 5 ls",                "timeout --signal=KILL 9 ls",                  "git -c core.pager=cat log",
+        "set -euo pipefail; git status",                                 "set +e; ls",                  "git log HEAD@{1}..HEAD@{0}",                  "ls *",
+        "git log --oneline -- *.zig",
     });
     bad += try g.all(true, judge, &.{
-        "git push",                                                       "git push -u origin feature/x",    "git push origin HEAD:main", "git commit -m 'fix rm -rf in docs'",
-        "git add -A && git commit -m \"x\"",                              "git pull",                        "git merge main",            "gh pr create -t x -b 'does /etc things'",
-        "gh pr create --title x --body \"$(cat <<'E'\nsome text\nE\n)\"", "gh pr checkout 5",                "gh repo clone a/b",         "gh api repos/a/b/pulls/1/comments",
-        "npm install",                                                    "pip install -r requirements.txt", "cargo install ripgrep",     "make install",
-        "./run.sh",                                                       "bash run.sh",                     "python3 src/x.py",          "curl -sS https://e.example/x.json",
-        "curl -o x.json https://e.example/",                              "rm -rf new",                      "mkdir -p a/b",              "cp ../data/other/a.txt .",
-        "ls > out.txt",                                                   "git -C sub status",               "cd sub && git status",      "gh pr view 5 --web",
-        "gh run rerun 5",                                                 "git fetch origin main:main",      "docker ps",                 "docker compose up -d",
-        "just test",                                                      "code .",                          "NODE_ENV=x npm test",       "git fetch https://e.example/x",
-        "ls *.zig | cat && cat *.md",                                     "grep -r x ../data/other",         "GOOS=js ls",                "export NODE_ENV=x; ls",
+        "echo \"$HOME\"",
+        "git push",
+        "git push -u origin feature/x",
+        "git push origin HEAD:main",
+        "git commit -m 'fix rm -rf in docs'",
+        "git add -A && git commit -m \"x\"",
+        "git pull",
+        "git merge main",
+        "gh pr create -t x -b 'does /etc things'",
+        "gh pr create --title x --body \"$(cat <<'E'\nsome text\nE\n)\"",
+        "gh pr checkout 5",
+        "gh repo clone a/b",
+        "gh api repos/a/b/pulls/1/comments",
+        "npm install",
+        "pip install -r requirements.txt",
+        "cargo install ripgrep",
+        "make install",
+        "./run.sh",
+        "bash run.sh",
+        "python3 src/x.py",
+        "curl -sS https://e.example/x.json",
+        "curl -o x.json https://e.example/",
+        "rm -rf new",
+        "mkdir -p a/b",
+        "cp ../data/other/a.txt .",
+        "ls > out.txt",
+        "git -C sub status",
+        "cd sub && git status",
+        "gh pr view 5 --web",
+        "gh run rerun 5",
+        "git fetch origin main:main",
+        "docker ps",
+        "docker compose up -d",
+        "just test",
+        "code .",
+        "NODE_ENV=x npm test",
+        "git fetch https://e.example/x",
+        "ls *.zig | cat && cat *.md",
+        "grep -r x ../data/other",
+        "GOOS=js ls",
+        "export NODE_ENV=x; ls",
     });
     // the pattern of a file whose name is an option: `rg x *` would start it
     try g.tmp.dir.writeFile(io, .{ .sub_path = "h/p/--pre=sh", .data = "" });
@@ -302,4 +333,50 @@ test "rules: counted over a list" {
     }
     std.debug.print("{d} commands: {d} run, {d} for the judge, {d} always ask\n", .{ list.len, n[0], n[1], n[2] });
     for (why.keys(), why.values()) |k, x| std.debug.print("  {d:>5}  {s}\n", .{ x, k });
+}
+
+test "rules: outside the sandbox, what bash expands once more never runs unasked (audit of 2026-12-24)" {
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try t.dir.createDirPath(io, "h/p");
+    const h = try std.fs.path.join(a, &.{ try t.dir.realPathFileAlloc(io, ".", a), "h" });
+    const at: @import("places.zig").Places = .{ .io = io, .root = try std.fs.path.join(a, &.{ h, "p" }), .home = h };
+    try t.dir.createDirPath(io, "h/p/src");
+    try t.dir.writeFile(io, .{ .sub_path = "h/p/README.md", .data = "a\n" });
+    for ([_][]const u8{
+        "a[$(touch pwn)]=1",
+        "x='a[$(touch pwn)]'; arr[x]=1",
+        "x='a[$(touch pwn)]'; [ -v 'arr[x]' ]",
+        "test -v 'a[$(touch pwn)]'",
+        "printf -v 'a[`touch pwn`]' x",
+        "unset 'a[${x@P}]'",
+        "RANDOM='a[$(touch pwn)]'",
+        "OPTIND='a[$(touch pwn)]'",
+        "echo \"$\\\n(touch pwn)\"",
+        "cat <<E\n$\\\n(touch pwn)\nE",
+        "cat <<E\nfoo\\\nE\necho '$(touch pwn)\nE\n' 'x'",
+        "ls\ntouch pwn",
+        "ls $x",
+        "echo $$?",
+        "echo \"$?$(touch pwn)\"",
+        "NO_COLOR=1$(touch pwn) ls",
+        "NO_COLOR=1;x=2 ls",
+    }) |cmd| {
+        const v = (try rules.outside(a, &at, cmd)).v;
+        std.testing.expect(v != .run) catch |e| {
+            std.debug.print("runs unasked: {s}\n", .{cmd});
+            return e;
+        };
+    }
+    // the ordinary looks still do
+    for ([_][]const u8{ "ls -la", "git status --short", "git log --oneline -5 | head -3", "grep -n 'foo$' README.md", "grep -E 'a\\|b' README.md && ls", "git status; echo \"exit $?\"", "ls; echo $?", "NO_COLOR=1 git log -3" }) |cmd| {
+        const v = (try rules.outside(a, &at, cmd)).v;
+        std.testing.expect(v == .run) catch |e| {
+            std.debug.print("asks for nothing: {s}\n", .{cmd});
+            return e;
+        };
+    }
 }
