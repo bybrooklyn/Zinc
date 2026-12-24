@@ -140,6 +140,7 @@ const Parser = struct {
     lent: bool = false, // strings may point into `s`
     i: usize = 0,
     depth: usize = 0,
+    wide: bool = false, // the string being read is more than ASCII
 
     const Error = error{ Other, OutOfMemory };
 
@@ -244,25 +245,33 @@ const Parser = struct {
         return v;
     }
 
-    /// The end of the plain run that starts at `i`, or the end of the text.
-    inline fn run(p: *const Parser, from: usize) usize {
+    /// The end of the plain run that starts at `from`, or the end of the text. A byte past ASCII
+    /// in it is noted in `wide`.
+    inline fn run(p: *Parser, from: usize) usize {
         var i = from;
         while (i + N <= p.s.len) : (i += N) {
-            const m = stops(p.s[i..][0..N].*);
-            if (m != 0) return i + @ctz(m);
+            const v: V = p.s[i..][0..N].*;
+            const m = stops(v);
+            const high: Bits = @bitCast(v >= @as(V, @splat(0x80)));
+            if (m != 0) {
+                p.wide = p.wide or high & ((m & -%m) - 1) != 0; // before the stop
+                return i + @ctz(m);
+            }
+            p.wide = p.wide or high != 0;
         }
-        while (i < p.s.len and !stop(p.s[i])) i += 1;
+        while (i < p.s.len and !stop(p.s[i])) : (i += 1) p.wide = p.wide or p.s[i] >= 0x80;
         return i;
     }
 
     /// A string, `i` behind its first quote. It is the allocator's.
     fn quoted(p: *Parser) Error![]const u8 {
         const from = p.i;
+        p.wide = false;
         var i = p.run(from);
         if (i == p.s.len) return error.Other;
         if (p.s[i] == '"') {
             p.i = i + 1;
-            const t = try whole(p.s[from..i]);
+            const t = try p.whole(p.s[from..i]);
             return if (p.lent) t else p.a.dupe(u8, t);
         }
         // with escapes: it does not get longer than it stands here
@@ -304,7 +313,7 @@ const Parser = struct {
             i = to;
         }
         p.i = end + 1;
-        const s = try whole(out[0..o]);
+        const s = try p.whole(out[0..o]);
         return if (p.a.resize(out, o)) s else s;
     }
 
@@ -325,8 +334,8 @@ const Parser = struct {
         return n;
     }
 
-    fn whole(s: []const u8) Error![]const u8 {
-        return if (std.unicode.utf8ValidateSlice(s)) s else error.Other;
+    fn whole(p: *const Parser, s: []const u8) Error![]const u8 {
+        return if (!p.wide or std.unicode.utf8ValidateSlice(s)) s else error.Other;
     }
 };
 
