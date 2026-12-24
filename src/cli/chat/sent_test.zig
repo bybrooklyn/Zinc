@@ -512,3 +512,62 @@ test "sent: a long chat at a provider says once what the next message costs" {
     c.eng.remote.last.context = 117_000;
     try t.expectEqualStrings("", try sent.news(c, a, .{ .whole = true }, 3_600_000));
 }
+
+test "sent: over a restart an effort goes along, and a login stays as it was sent: open where it was not known yet, held back where it was, also when it is out of .env" {
+    if (win) return error.SkipZigTest;
+    var answers: [12]fake.Answer = @splat(.{ .body = theirs.messages[2] }); // "Yes.", in Claude's format
+    var s: Two = undefined;
+    try s.init(&.{}, &answers);
+    defer s.deinit();
+    const g = &s.g;
+    var k: Kept = undefined;
+    try k.init(g);
+    defer k.deinit();
+    const a = g.ar.allocator();
+    try s.w.s.connect(.{ .id = "at-x", .name = "Friend", .url = s.f.url("/v1"), .key = .none, .format = .messages });
+    _ = try s.w.s.use("at-x", .{ .id = "big", .name = "Big One", .ctx = 100_000, .efforts = &.{ .low, .high }, .adaptive = true });
+    const env = struct {
+        fn f(x: *rig.Rig, text: []const u8) !void {
+            try x.tmp.dir.writeFile(io, .{ .sub_path = ".env", .data = text });
+        }
+    }.f;
+    const c = &g.c;
+    try t.expect(try c.line("/model big"));
+    @constCast(s.w.now.load(.acquire).?).away = true; // (the test's provider is on this computer)
+    try env(g, "A_KEY=lion-lion-lion-88\n");
+    try c.send("one: zebra-zebra-77 and lion-lion-lion-88"); // the first is not known yet
+    try env(g, "A_KEY=lion-lion-lion-88\nB_KEY=zebra-zebra-77\n");
+    try c.send("two: zebra-zebra-77");
+    try c.send("three");
+    c.convo.msgs.items[4].effort = "low"; // (Convo.meet)
+    sent.sync(c);
+    k.st.rest();
+    const file = try k.tmp.dir.readFileAlloc(io, try k.name(a, c.conv_id.?, ".sent"), a, .limited(1 << 20));
+    try has(file, "\"zinc_effort\":\"low\"");
+    try t.expectEqual(@as(usize, 2), std.mem.count(u8, file, "zebra-zebra-77")); // in the user's own words, and nowhere else
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, file, "lion-lion-lion-88"));
+
+    var dead: [3]Kept = undefined;
+    for (&dead) |*d| try k.copy(d, a);
+    defer for (&dead) |*d| d.deinit();
+    try c.send("four");
+    const live = s.f.seen.items[3].body;
+    try has(live, "one: zebra-zebra-77 and [held back: a login]"); // it is out already, and stays as it was
+    try has(live, "two: [held back: a login]");
+    // the project as it was; one login out of it; both, and a new one in
+    for (&dead, [_][]const u8{ "A_KEY=lion-lion-lion-88\nB_KEY=zebra-zebra-77\n", "B_KEY=zebra-zebra-77\n", "C_KEY=other-other-99\n" }, 0..) |*d, e, i| {
+        try env(g, e);
+        var n: Next = undefined;
+        try n.init(g, &d.st, c.conv_id.?);
+        defer n.deinit();
+        try t.expectEqualStrings("low", n.c.convo.msgs.items[4].effort);
+        try n.c.send("four");
+        const now = s.f.seen.items[4 + 2 * i].body;
+        try t.expectEqualStrings(live, now);
+        // what comes after is held back whenever it was known once
+        try n.c.send("five: zebra-zebra-77, lion-lion-lion-88");
+        const next = s.f.seen.items[5 + 2 * i].body;
+        try has(next, "five: [held back: a login], [held back: a login]");
+        try t.expectEqualStrings(now[0 .. now.len - 2], next[0 .. now.len - 2]);
+    }
+}

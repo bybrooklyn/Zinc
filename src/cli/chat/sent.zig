@@ -11,6 +11,7 @@ const convo = @import("convo.zig");
 const wire = @import("wire.zig");
 const saved = @import("saved.zig");
 const journal = @import("journal.zig");
+const held_zig = @import("sent_held.zig");
 const js = @import("../../sys/json_fast.zig");
 const think_level = @import("../../tok/think_level.zig");
 const SampleParams = @import("../../tok/sampler.zig").SampleParams;
@@ -24,7 +25,9 @@ pub var most: u64 = 64 << 20;
 pub var most_all: u64 = 512 << 20;
 
 const head = "{\"zinc_sent\":1}\n";
+const gen_head = "{\"zinc_gen\":"; // before the message that has it
 const state_head = "{\"zinc_state\":";
+const held_head = "{\"zinc_held\":"; // where in the messages the logins stand that were held back (sent_held.zig)
 const firsts_head = "{\"zinc_firsts\":"; // what each provider's model was told at its start (Texts)
 
 /// What a request has beside the messages that a user can set in a chat, and what the last one was
@@ -55,11 +58,14 @@ pub const Sent = struct {
     end: u64 = 0,
     state: u64 = 0, // the last state in it
     firsts: u64 = 0, // and the last firsts
+    held: u64 = 0, // and the last logins' places
+    known: held_zig.Known = .{},
     off: bool = false, // not for this conversation: another window has it, it is too large, the drive is full
 
     pub fn close(s: *Sent, c: *Chat) void {
         if (s.f) |f| give(c, shut, f, "");
         s.at.deinit(c.gpa);
+        s.known.deinit(c.gpa);
         s.* = .{};
     }
 
@@ -84,17 +90,23 @@ pub const Sent = struct {
             s.end = if (same > 0) s.at.items[same - 1].end else 0;
             s.state = 0;
             s.firsts = 0;
+            s.held = 0;
         }
         var out: std.Io.Writer.Allocating = .init(c.gpa);
         defer out.deinit();
         if (s.end == 0) try out.writer.writeAll(head);
         for (msgs[same..]) |*m| {
-            try convo.writeMsg(&out.writer, m, true);
-            try out.writer.writeByte('\n');
+            try writeOne(&out.writer, m);
             try s.at.append(c.gpa, .{ .of = mark(m), .end = s.end + out.written().len });
             if (out.written().len > 1 << 20) try s.flush(c, &out);
         }
         if (c.convo.firsts.items.len > 0) try once(&out, &s.firsts, firsts_head, Texts{ .l = c.convo.firsts.items });
+        if (c.convo.firsts.items.len > 0) {
+            var ar: std.heap.ArenaAllocator = .init(c.gpa);
+            defer ar.deinit();
+            try s.known.follow(c.gpa, &c.convo, same);
+            try once(&out, &s.held, held_head, try s.known.line(ar.allocator(), &c.convo));
+        }
         try once(&out, &s.state, state_head, stateOf(c));
         try s.flush(c, &out);
         if (s.end > most) return error.TooLarge;
@@ -162,6 +174,13 @@ fn gone(_: Allocator, io: std.Io, name: []const u8, _: []const u8) !void {
 
 fn sweeps(gpa: Allocator, io: std.Io, _: []const u8, dir: []const u8) !void {
     sweep(gpa, io, dir) catch {};
+}
+
+/// A message, and with a provider's reply how many logins were known then (Msg.gen).
+fn writeOne(w: *std.Io.Writer, m: *const convo.Msg) !void {
+    if (m.gen > 0) try w.print("{s}{d}}}\n", .{ gen_head, m.gen });
+    try convo.writeMsg(w, m, true);
+    try w.writeByte('\n');
 }
 
 /// The texts and the yeses of convo.First, no number: what counts for this run only, a clock or a
@@ -253,6 +272,8 @@ const Reader = struct {
     state: []const u8 = "", // the last one seen
     behind: bool = false, // and nothing was written after it
     firsts: []const u8 = "", // the same
+    held: []const u8 = "", // the same
+    gen: usize = 0, // for the next message
 
     /// Null: there is no further whole one.
     fn next(r: *Reader, a: Allocator) !?[]const convo.Msg {
@@ -272,10 +293,22 @@ const Reader = struct {
                 if (out.items.len == 0) r.row = end + 1;
                 continue;
             }
+            if (std.mem.startsWith(u8, l, held_head)) {
+                r.held = l;
+                if (out.items.len == 0) r.row = end + 1;
+                continue;
+            }
+            if (std.mem.startsWith(u8, l, gen_head)) { // (it is of the message behind it, a model's)
+                if (out.items.len > 0 and out.items[0].role == .user) break;
+                r.gen = std.fmt.parseInt(usize, l[gen_head.len .. l.len - 1], 10) catch 0;
+                continue;
+            }
             const last = out.items.len > 0;
             if (last and (out.items[0].role == .user or std.mem.startsWith(u8, l, "{\"role\":\"user\""))) break;
             const v = js.view(a, l) catch |e| if (e == error.OutOfMemory) return e else break; // torn
             try out.append(a, (convo.Convo.read(a, v) catch |e| if (e == error.OutOfMemory) return e else break) orelse break);
+            out.items[out.items.len - 1].gen = r.gen;
+            r.gen = 0;
             try r.ends.append(a, end + 1);
             r.behind = false;
         }
@@ -353,6 +386,7 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
         if (!try fits(b, mine, if (i < stored) rows[i] else (try saved.rows(b, theirs))[0])) break;
         for (mine, r.ends.items, 0..) |m, end, k| {
             try next.add(m);
+            next.msgs.items[next.msgs.items.len - 1].gen = m.gen;
             if (k == 0) next.msgs.items[next.msgs.items.len - 1].acted = m.acted or theirs[0].acted;
             try c.sent.at.append(c.gpa, .{ .of = @intFromBool(m.shed), .end = end });
         }
@@ -373,6 +407,12 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     const st: State = if (r.state.len == 0) .{} else std.json.parseFromSliceLeaky(State, a, r.state[state_head.len .. r.state.len - 1], .{ .ignore_unknown_fields = true }) catch .{};
     const counted = all and r.behind and c.eng == .remote and st.context > 0 and st.counted <= next.msgs.items.len and std.mem.eql(u8, st.by, whose(c));
     if (r.firsts.len > 0) for (try std.json.parseFromSliceLeaky([]const convo.Convo.First, a, r.firsts[firsts_head.len .. r.firsts.len - 1], .{ .ignore_unknown_fields = true })) |x| try Texts.put(&next, x);
+    // (else what is known today is held back in all of them, conn.zig)
+    if (all and r.held.len > 0) {
+        try held_zig.restore(&next, try std.json.parseFromSliceLeaky(held_zig.Line, a, r.held[held_head.len .. r.held.len - 1], .{ .ignore_unknown_fields = true }));
+    } else {
+        for (next.msgs.items) |*m| m.gen = 0;
+    }
     if (c.eng == .remote) { // another model answers now, and it is too much for that one
         const n = c.eng.limit();
         if (n > 0 and (if (counted) st.context else weight(&next, whose(c).len > 0)) > n / 10 * 9) return error.TooLong;
