@@ -153,18 +153,25 @@ pub const Convo = struct {
     pub fn add(c: *Convo, m: Msg) !void {
         var copy = m;
         copy.wire = .{};
-        copy.content = c.known(m) orelse try c.a().dupe(u8, m.content);
-        copy.reasoning = try c.a().dupe(u8, m.reasoning);
+        copy.content = c.known(m) orelse try c.clean(m.content);
+        copy.reasoning = try c.clean(m.reasoning);
         const images_ = try c.a().alloc(Image, m.images.len);
         for (m.images, images_) |x, *y| y.* = .{ .b64 = try c.a().dupe(u8, x.b64), .mime = try c.a().dupe(u8, x.mime) };
         copy.images = images_;
         copy.call_id = try c.a().dupe(u8, m.call_id);
-        if (m.step) |x| copy.step = .{ .sum = try c.a().dupe(u8, x.sum), .show = try c.a().dupe(u8, x.show), .ok = x.ok, .ms = x.ms };
+        if (m.step) |x| copy.step = .{ .sum = try c.clean(x.sum), .show = try c.clean(x.show), .ok = x.ok, .ms = x.ms };
         const calls = try c.a().alloc(Call, m.calls.len);
         for (m.calls, calls) |x, *y| y.* = .{ .id = try c.a().dupe(u8, x.id), .name = try c.a().dupe(u8, x.name), .args = try c.a().dupe(u8, x.args) };
         copy.calls = calls;
         try c.msgs.append(c.a(), copy);
         c.shedImages(max_images);
+    }
+
+    /// A copy that is UTF-8. A file in another encoding would go to the model as a list of
+    /// numbers, which it sees as nothing at all.
+    fn clean(c: *Convo, s: []const u8) ![]const u8 {
+        const t = try @import("text.zig").utf8Clean(c.a(), s);
+        return if (t.ptr == s.ptr) c.a().dupe(u8, s) else t;
     }
 
     /// The same long result from before (a file read again): it is kept once.
@@ -381,6 +388,17 @@ test "save and load round trip, and the body chat.encode reads" {
     try std.testing.expectEqual(@as(usize, 0), d.msgs.items.len);
     try std.testing.expectEqualStrings("Be \"brief\".", d.system);
     try std.testing.expectError(error.InvalidConversation, d.load("[1]"));
+}
+
+test "a text in another encoding reaches the model" {
+    var c = Convo.init(std.testing.allocator);
+    defer c.deinit();
+    try c.add(.{ .role = .tool, .content = "notes.txt, 1 line:\nna\xefve caf\xe9\n", .call_id = "1" });
+    try std.testing.expectEqualStrings("notes.txt, 1 line:\nna\u{fffd}ve caf\u{fffd}\n", c.msgs.items[0].content);
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), try c.toJson(ar.allocator()), .{});
+    try std.testing.expect(v.object.get("messages").?.array.items[0].object.get("content").? == .string);
 }
 
 test "a file read again is kept once" {
