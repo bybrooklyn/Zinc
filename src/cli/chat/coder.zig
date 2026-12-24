@@ -178,6 +178,7 @@ pub const Coder = struct {
     who: ?*@import("who.zig").Who = null, // other models, and what they need here
     rest: []const Call = &.{}, // the calls of this reply after the one that runs
     checks: check.State = .{},
+    helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
     outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
 
     var no_skills: Skills = .{};
@@ -245,7 +246,7 @@ pub const Coder = struct {
         const json = try std.mem.concat(a, u8, &.{ "{\"name\":", try js.text(a, .{ .string = x.name }), ",\"arguments\":", try js.text(a, .{ .string = x.args }), "}" });
         if (sink.tool) |f| try f(sink.ctx, json, r.summary, if (shown) "" else r.preview, r.ok, ms);
         r.text = try c.after(a, x, r.text, r.ok);
-        const more = try c.news(a);
+        const more = if (c.helper) "" else try c.news(a);
         if (more.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", more });
         if (sink.tool_all) |f| try f(sink.ctx, r.text);
         return .{ .text = r.text, .picture = r.picture, .step = .{ .sum = r.summary, .show = r.preview, .ok = r.ok, .ms = ms } };

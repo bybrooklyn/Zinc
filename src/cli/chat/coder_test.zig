@@ -606,6 +606,29 @@ test "coder: the server hears the user's words, not a subagent's task or a paste
     }
 }
 
+test "coder: a command that ends while a subagent works is told to the chat, not to the subagent" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"sleep 3; echo late; exit 5\\\",\\\"background\\\":true}" }}),
+        comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"t\\\",\\\"prompt\\\":\\\"wait a little\\\"}" }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"sleep 4\\\"}" }}),
+        says("waited"),
+        says("ok"),
+    });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    const s = g.s.seen.items;
+    try testing.expect(std.mem.indexOf(u8, s[3], "Job 1 ended") == null); // the subagent's
+    try has(s[4], "waited\\n[Job 1 ended, exit 5");
+}
+
 test "coder: outside the sandbox a command has the user's own HOME, and is asked for each time" {
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     var g: Rig = undefined;

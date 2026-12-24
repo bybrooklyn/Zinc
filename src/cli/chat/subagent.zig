@@ -97,6 +97,9 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
     for (calls, out) |x, *o| if (std.mem.eql(u8, x.name, name)) {
         o.* = try tell(a, jobs.items[i], sink);
         i += 1;
+        if (i < jobs.items.len) continue;
+        const more = if (c.coder) |k| try k.news(a) else ""; // what ended meanwhile in the background
+        if (more.len > 0) o.*.?.text = try std.mem.concat(a, u8, &.{ o.*.?.text, "\n", more });
     };
     return out;
 }
@@ -199,6 +202,8 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             j.steps += 1;
             crew.step(j.row);
             const s = q.sink();
+            k.helper = true; // (under the team's lock)
+            defer k.helper = false;
             const ans: Answer = if (std.mem.eql(u8, y.name, name)) .{ .text = "A subagent has no subagents: do it yourself." } else try k.call(arena.allocator(), y, s);
             try cv.add(try c.resultOf(arena.allocator(), y.id, ans));
             if (s.stop(s.ctx)) return .{ .ok = false, .stop = true, .text = "The user stopped the subagent." };
