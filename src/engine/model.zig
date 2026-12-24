@@ -614,6 +614,7 @@ test {
     _ = @import("xslab.zig");
     _ = @import("xadapt.zig");
     _ = @import("determinism_test.zig");
+    _ = @import("repeat_test.zig");
     _ = @import("handoff_test.zig");
     _ = @import("defer.zig");
     _ = @import("defer_run.zig");

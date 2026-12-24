@@ -46,6 +46,7 @@ const gpu = [_][]const u8{
     "engine.mlp_fork_test.",
     "engine.attn_dev_test.",
     "engine.determinism_test.",
+    "engine.repeat_test.",
     "engine.xcache_test.",
     "engine.xhost_test.",
     "engine.xpf_test.",

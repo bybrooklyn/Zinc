@@ -1629,7 +1629,9 @@ pub const Gpu = struct {
             };
             const f = self.funcs(w, m.enc);
             const g = w.q8 and w.gl != 6; // the q8g kernels take gl last
-            if (n > 1) {
+            // (float weights one row at a time on the rows' kernel too: the matvecs add in another order,
+            // and the n-gram layers would tell a round of drafts from steps)
+            if (n > 1 or (!w.q8 and self.kind == .auto)) {
                 try B.launch(f[2], .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, self.stream, params[0..if (g) 7 else 6]);
             } else {
                 var p1 = [_]?*anyopaque{ &pw, &px, &py, &rows, &cols, &gl };
