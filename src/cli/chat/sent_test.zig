@@ -109,6 +109,7 @@ test "sent: closed and opened again, a chat sends what it would have sent, to th
     const a = g.ar.allocator();
     try pages(&g);
     g.r.n_ctx = 262144;
+    g.r.sources = 3; // pages it has read
     const c = &g.c;
     for ([_][]const u8{ "/think high", "/temp 0.3", "/seed 7", "/max 4000" }) |x| _ = try c.line(x);
     g.k.mode = .manual; // (it only reads until the chat is closed)
@@ -144,6 +145,7 @@ test "sent: closed and opened again, a chat sends what it would have sent, to th
     const now = g.s.seen.items[7];
     try t.expectEqualStrings(before[from..upto], now[std.mem.indexOf(u8, now, "\"messages\"").?..][0 .. upto - from]);
     try has(now, "was taken out to keep the chat fast");
+    try has(now, "\"zinc_next_source\":4,");
 }
 
 // ---- the providers ----

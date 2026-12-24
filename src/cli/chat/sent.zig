@@ -34,7 +34,7 @@ const State = struct {
     max: usize = 0,
     manual: bool = false, // it asks before each change
     bare: usize = 0, // providers/conn.zig
-    sources: usize = 0, // pages that have a number in it (web_here.zig)
+    sources: usize = 0, // the highest number a page has in it: the next one gets another
     context: usize = 0,
     counted: usize = 0, // messages in that
 };
@@ -113,7 +113,7 @@ fn stateOf(c: *const Chat) State {
     }
     if (c.eng == .remote) {
         x.bare = c.eng.remote.bare;
-        if (c.eng.remote.who) |w| x.sources = w.web.sources;
+        x.sources = @max(c.eng.remote.sources, if (c.eng.remote.who) |w| w.web.sources else 0);
     }
     if (c.coder) |k| x.manual = k.mode == .manual;
     return x;
@@ -269,9 +269,10 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
         c.counted = st.counted;
     }
     if (all and c.eng == .remote) c.eng.remote.bare = @min(st.bare, next.msgs.items.len);
-    if (c.eng == .remote) if (c.eng.remote.who) |w| {
-        w.web.sources = @max(w.web.sources, st.sources);
-    };
+    if (c.eng == .remote) {
+        c.eng.remote.sources = st.sources;
+        if (c.eng.remote.who) |w| w.web.sources = @max(w.web.sources, st.sources);
+    }
     const manual = if (c.coder) |k| k.mode == .auto and st.manual else false;
     if (manual) c.coder.?.mode = .manual; // (the other way round it is what the user wants from now on)
     return .{ .whole = !lost, .counted = counted, .manual = manual };
