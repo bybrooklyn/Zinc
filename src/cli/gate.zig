@@ -201,10 +201,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var model = load.model(io, gpa, arena, o.model.?, &ckpt, out) catch return fail(out);
     defer ckpt.deinit();
     defer model.deinit();
-    const fp = engine.xfile.fingerprint(&model);
     // like kld: name the experts (or "none") unless a package brings its own
     if (o.experts == null and !load.isPackage(&ckpt)) return bad(out);
     const xb = load.useExperts(io, arena, &ckpt, &model, o.experts, out) catch return fail(out);
+    const fp = engine.xfile.fingerprint(&model); // after the experts (as in kld.zig)
 
     // the sets: REFS/*.logits, by name
     var names: std.ArrayList([]const u8) = .empty;
@@ -355,4 +355,5 @@ test "gpuWeights on the CPU is n/a" {
 test {
     _ = check;
     _ = @import("gate_test.zig");
+    _ = @import("absent_test.zig");
 }
