@@ -32,4 +32,4 @@ Fixes go into the newest release. Older releases don't get them.
 - A command you allowed.
 - Wrong or rude answers from the model.
 - Something that needs your API key or your user account to begin with.
-- The missing code sandbox on Windows and macOS. Zinc doesn't run commands there.
+- What commands could do on Windows after somebody turned them on with `ZINC_WIN_COMMANDS=1`. They are off there until the sandbox is proven. (Do tell us in an issue what `zn sandbox-check` says.)

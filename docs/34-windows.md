@@ -30,12 +30,42 @@ The hand-written Zen 5 asm is SysV-only and left out; the C AVX-512 kernels take
   files or network. `zn doctor` says so and the tool answers "no sandbox". An AppContainer
   runner (no file or network access by default, Job Object limits, kill-on-close) is the way
   to turn it on; it needs a real Windows machine to build and check.
+- **`zinc`'s commands are off too, for now.** The sandbox for them is written (tools/shell_win.zig) and
+  nobody has seen it hold on a real PC. `ZINC_WIN_COMMANDS=1` turns them on for a trial; then zinc first
+  tries to break each rule itself (some seconds, at each start), and stays without commands where one
+  does not hold. `!command`, which
+  you type yourself, runs in PowerShell without a sandbox, as on Linux.
 - Files, web search and fetch, MCP (stdio and HTTP) work. MCP stdio servers are not
   sandboxed on Linux either.
 - Creating a file under the workspace checks for a link and then opens, so a link swapped in
   between is not caught (Linux's openat2 has no such gap).
 
+## The sandbox for commands
+
+| Need | Choice | What it cannot do |
+|---|---|---|
+| Files | `CreateProcessSecurityEnvironment` (processmodel.dll): an AppContainer with a list of folders, made for one command and gone after it. No administrator, no user of its own, no file's rights changed. tools/psec.zig writes its specification, by Microsoft's published schema (github.com/microsoft/mxc, MIT) | Windows 11 24H2 or newer with the updates since August 2026; without it there are no commands. A folder that programs of all apps may read (`C:\Program Files`) can be read |
+| Read-only folders in the project (`.git\hooks`) | The same list: the nearer path counts. Because a folder over them could be renamed (mxc issue 1822), zinc holds each one open meanwhile, which Windows does not allow to be moved | A file that is not there yet cannot be named. zinc looks every 50 ms and takes it away, as on Linux |
+| Network | None. The specification can name one proxy, but it opens the computer's loopback for the command, and Microsoft gives no guarantee about the other ports | Installs and downloads run `outside`, with a question |
+| The end of all it started | A job object with kill-on-close, 1,024 processes, half of the free RAM | |
+| Windows, clipboard | The job's UI limits | A program can still open a window of its own |
+| Shell | PowerShell (7 where it is installed for all users, else 5.1). A model writes bash better, but Git Bash crashes in this sandbox at its start (mxc issue 1061) | Hooks and scripts that need `sh` do not run |
+| /undo | Not for commands: the listing is for Linux and macOS. So zinc asks before each command | |
+
+Known to fail in it by Microsoft's issue tracker, and not tried by us: `cargo` starting `rustc` (issue
+2015), deleting and renaming in a writable folder on some builds (1676).
+
+Not chosen: a restricted token with low integrity (it reads all of the user's files, and other
+programs' data at that level can be written), a user account of its own with firewall rules (what Codex and
+sandbox-runtime do: it needs an administrator once, and changes rights on the project's files), and a
+plain AppContainer (it needs changed rights on each folder).
+
+To try it on a real PC: `powershell -ExecutionPolicy Bypass -File tools\win-sandbox-check.ps1 zn.exe`.
+It runs `zn sandbox-check` and writes what held into `zinc-sandbox-check.txt`, with the Windows
+version and nothing else of yours.
+
 ## Not on Windows yet
+
 
 - `zn serve` restart in place and `zn setup --web`'s hand-over: no exec, so a restart
   only stops the server and the setup continues in the terminal.
@@ -44,6 +74,9 @@ The hand-written Zen 5 asm is SysV-only and left out; the C AVX-512 kernels take
 - Paging counters (swap-ins, major faults) read as 0; the governor runs on available RAM and
   the low-memory notification.
 - `zn service` (systemd) has no Windows counterpart.
+- In `zinc`: one chat in one terminal (`zinc -c` does not take a chat over from another window), what a
+  closed window left behind, the chat's own screen (it stands in the terminal's history), Claude Code's hooks,
+  a picture from the clipboard.
 
 ## Tested
 

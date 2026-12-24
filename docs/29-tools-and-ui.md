@@ -185,7 +185,7 @@ terminal's process, not in the server.
 | `edit_file` | `old` becomes `new`; `old` must be there once. Line ends, trailing spaces, curly quotes and dashes may differ, and only the matched bytes change. `until` names a long block by its last lines (once after `old`, at least 8 characters): all between is replaced, and the answer says which lines. `edits` is a list of such changes to one file, each on what the one before left: all or none. When `old` is not found the answer shows the nearest lines of the file (tools/edits.zig) |
 | `write_file` | a new file, or all of one whose present content was read (`read_file`, or printed whole by a command) |
 | `ask_user` | one to four questions with ready answers, in the panel below; not with `-p` |
-| `run_command` | bash in the folder, in a bubblewrap sandbox (below), 120 s unless `timeout` says more. `outside`: without the sandbox. Linux only. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: tools/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
+| `run_command` | bash in the folder, in a sandbox (below), 120 s unless `timeout` says more. `outside`: without the sandbox. Linux and macOS; on Windows PowerShell, off unless `ZINC_WIN_COMMANDS=1`. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: tools/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
 
 - Paths stay in the folder, also through links, and never reach `.git`. `read_file` also opens the
   chat's own `/tmp`, and ordinary files elsewhere (not hidden ones in HOME, no known login names).
@@ -240,6 +240,28 @@ terminal's process, not in the server.
 - A pipe fails when any part of it fails, so `test | tail` still says that the test failed.
 - `/tmp` in a command is the chat's own and lasts as long as the chat. A background process ends
   with its command, and the result says so.
+- **On macOS** the same rules are kept by the system's own sandbox, Seatbelt, through `sandbox-exec`
+  (tools/seatbelt.zig writes the profile, shell_mac.zig runs it). All is refused but what the profile
+  names, and the folders in it come from the same code as on Linux. What is different there:
+  - `/tmp` belongs to all programs, so it is shut (but for the one file that `diff <(a) <(b)` keeps
+    there). The chat's own is `$TMPDIR`; `read_file` knows it as `/tmp`.
+  - The network is the computer's own. A command reaches zn's proxy, and of the local ports those a
+    development server likes (3000, 5173, 8000, 8080 and the like) and any that stands in the command,
+    as long as nothing else listens there when it starts. Tests that take any free port (port 0) do
+    not work in it: they run with `outside`.
+  - It has no way to launchd (mac_procs.zig), and so to no service: no keychain, clipboard, AppleScript,
+    `open`, `launchctl`, notifications or windows. As in a container its user has a number and no name:
+    `id -un` says 501. `sudo`, `ps`, `crontab` and `at` do not start in a sandbox at all.
+  - What a command left running is found by a mark in its profile, also when it began a session of its
+    own, and ends with it. When zinc itself is killed by force, the command's session ends at once; only
+    a process that began a session of its own would go on then.
+  - Programs that make a Seatbelt sandbox themselves (`swift build` without `--disable-sandbox`,
+    Bazel, Nix) cannot do so inside another. Xcode's simulators and the GPU are out of reach.
+  - Apple calls `sandbox-exec` deprecated and its language undocumented. Chromium, Codex and Claude Code
+    use it all the same. zinc tries it before the first command: where it does not hold there are none.
+- **On Windows** commands are off. See [34](34-windows.md).
+- `zn sandbox-check` tries to break each rule on your computer, with files made for that, and says
+  what held.
 - **Reading ahead** (remote.zig `early`): when the chat opens, after each reply, and at the first
   key after a minute's pause, the server is sent the conversation with `"zinc_read_ahead":true` and
   `"n_predict":0`. It reads everything up to where the next message's words begin, so a message
@@ -401,6 +423,7 @@ terminal's process, not in the server.
 the project's folder, and says what became of each file. Twice goes back two exchanges, also after
 `zn chat --resume`.
 
+- (Commands: on Linux and macOS. The changes of `edit_file` and `write_file` everywhere.)
 - Before a command that may write, and after it, the project's files are listed (listing.zig: size,
   times, number). 5,000 files take about 8 ms for both. A command that only reads costs nothing.
 - Where git holds a file as it is, only git's name for the contents is kept, and /undo asks git for
