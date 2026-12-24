@@ -2,7 +2,8 @@
 # Zinc installer for Windows (x86_64): the release zn.exe for this CPU (checksum verified, chat
 # UI built in), or a source build with a local Zig; then `zn doctor` and `zn setup`.
 #   irm https://raw.githubusercontent.com/bybrooklyn/Zinc/main/install.ps1 | iex
-#   $env:ZINC_FROM_SOURCE=1   always build from source
+#   $env:ZINC_FROM_SOURCE=1   always build from source: this directory if it is a Zinc checkout,
+#                             else the release tag
 #   $env:ZINC_RELEASE_URL     where the binaries and SHA256SUMS are (default: latest release)
 #   $env:ZINC_BIN_DIR         where zn.exe goes (default: %LOCALAPPDATA%\zinc\bin, put on PATH)
 #   $env:ZINC_SKIP_SETUP=1    install zn, run `zn doctor`, do not run `zn setup`
@@ -22,8 +23,8 @@ $Zn = Join-Path $BinDir "zn.exe"
 
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 
-# Trust a checkout here only if its build.zig.zon says .name = .zinc; any other
-# build.zig (another project) is not built, the release tag is cloned instead.
+# build.zig.zon says .name = .zinc. Any project can say so and a build runs its code: the
+# current directory is built only when the user asks too (ZINC_FROM_SOURCE=1).
 function Test-ZincCheckout($dir) {
     $zon = Join-Path $dir "build.zig.zon"
     return (Test-Path (Join-Path $dir "build.zig")) -and (Test-Path $zon) -and
@@ -142,7 +143,7 @@ function Build-Source {
 
     Step "Building zn.exe with -Dcpu=native --release=fast"
     $src = Get-Location
-    if (-not (Test-ZincCheckout $src)) {
+    if (-not ($env:ZINC_FROM_SOURCE -and (Test-ZincCheckout $src))) {
         $src = Join-Path $DataDir "src"
         $tag = Get-ReleaseTag
         if (-not $tag) { throw "zn: no release tag to clone (set ZINC_RELEASE_TAG or ZINC_RELEASE_URL to a tagged release)" }
@@ -164,7 +165,7 @@ function Build-Source {
 }
 
 Step "1/3 Installing zn"
-if (-not $env:ZINC_FROM_SOURCE -and -not (Test-ZincCheckout (Get-Location)) -and (Install-Release "v3")) {
+if (-not $env:ZINC_FROM_SOURCE -and (Install-Release "v3")) {
     if (Wants-Avx512) { $null = Install-Release "avx512" }
 } else {
     Build-Source

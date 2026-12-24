@@ -57,6 +57,23 @@ if grep -qE "$pred" "$tmp/zinc/build.zig.zon"; then ok "predicate accepts .name 
 if grep -qE "$pred" "$tmp/notzinc/build.zig.zon"; then bad "predicate accepts .name = .other"; else ok "predicate rejects .name = .other"; fi
 if grep -qE "$pred" build.zig.zon; then ok "predicate accepts this repo's build.zig.zon"; else bad "predicate rejects this repo's build.zig.zon"; fi
 
+# --- 2: a folder that names itself .zinc is built only when the user asks (#117)
+# (the whole install.sh in a throwaway HOME; curl, git, zig and bun are stubs, no network)
+mkdir -p "$tmp/stub" "$tmp/zinc/scripts"
+printf '#!/bin/sh\nexit 1\n' | tee "$tmp/stub/curl" "$tmp/stub/git" "$tmp/stub/bun" >/dev/null
+printf '#!/bin/sh\n[ "$1" = version ] && echo 0.17.1 && exit 0\npwd >> "$BUILT"\nmkdir -p zig-out/bin && printf "#!/bin/sh\\n" > zig-out/bin/zn\n' > "$tmp/stub/zig"
+printf '#!/bin/sh\npwd >> "$BUILT"\n' > "$tmp/zinc/scripts/get-ui.sh"
+chmod +x "$tmp"/stub/* "$tmp/zinc/scripts/get-ui.sh"
+install_in() { # <name> [VAR=value...] -> runs install.sh from the .zinc folder
+  local h="$tmp/home-$1" script="$PWD/install.sh"; shift; mkdir -p "$h"
+  (cd "$tmp/zinc" && env -u ZINC_FROM_SOURCE -u ZINC_RELEASE_URL HOME="$h" ZINC_BIN_DIR="$h/bin" BUILT="$h/built" \
+    PATH="$tmp/stub:/usr/bin:/bin" ZINC_SKIP_SETUP=1 ZINC_RELEASE_TAG=v1.0.0 "$@" bash "$script") >/dev/null 2>&1
+}
+install_in plain
+if [ ! -e "$tmp/home-plain/built" ]; then ok "install.sh runs nothing from a folder that only says .name = .zinc"; else bad "install.sh built the current directory unasked"; fi
+if install_in asked ZINC_FROM_SOURCE=1 && [ -s "$tmp/home-asked/built" ] && [ -x "$tmp/home-asked/bin/zn" ]; then ok "ZINC_FROM_SOURCE=1 builds the checkout it runs in"; else bad "ZINC_FROM_SOURCE=1 does not build the checkout"; fi
+if grep -Fq '$env:ZINC_FROM_SOURCE -and (Test-ZincCheckout' install.ps1 && [ "$(grep -c '(Test-ZincCheckout' install.ps1)" = 1 ]; then ok "install.ps1 builds the current directory only when asked"; else bad "install.ps1 trusts the current directory unasked"; fi
+
 # --- 2: source fallback clones the release TAG, not main; a re-run moves to the new tag
 # (install.sh's own sync_src against a local repo: in a tag clone the old `git pull
 # --ff-only` re-fetched only that tag, rc 0, so an upgrade rebuilt the old release)
