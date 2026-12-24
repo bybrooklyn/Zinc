@@ -59,22 +59,100 @@ pub const Keys = struct {
         k.fileSet(a, id, null) catch {};
         if (k.tool.len == 0) return;
         if (k.mac) {
-            _ = k.run(a, &.{ k.tool, "delete-generic-password", "-s", "zinc", "-a", id }, "") catch {};
+            const parts = k.partsOf(a, id);
+            k.macDrop(a, id);
+            if (parts) |p| k.dropParts(a, id, p);
         } else _ = k.run(a, &.{ k.tool, "clear", "service", "zinc", "provider", id }, "") catch {};
     }
 
     fn ringPut(k: *const Keys, a: Allocator, id: []const u8, key: []const u8) !void {
-        const r = if (k.mac) blk: {
-            for (key) |c| if (c == '"' or c == '\\' or c < 0x20) return error.Refused; // (it reads a line of its own language)
-            break :blk try k.run(a, &.{ k.tool, "-i" }, try std.fmt.allocPrint(a, "add-generic-password -U -s zinc -a {s} -w \"{s}\"\n", .{ id, key }));
-        } else try k.run(a, &.{ k.tool, "store", try std.mem.concat(a, u8, &.{ "--label=Zinc: ", id }), "service", "zinc", "provider", id }, key);
+        if (k.mac) return k.macPut(a, id, key);
+        const r = try k.run(a, &.{ k.tool, "store", try std.mem.concat(a, u8, &.{ "--label=Zinc: ", id }), "service", "zinc", "provider", id }, key);
         if (!r.ok) return error.Refused;
     }
 
     fn ringGet(k: *const Keys, a: Allocator, id: []const u8) ?[]const u8 {
-        const r = (if (k.mac) k.run(a, &.{ k.tool, "find-generic-password", "-w", "-s", "zinc", "-a", id }, "") else k.run(a, &.{ k.tool, "lookup", "service", "zinc", "provider", id }, "")) catch return null;
+        if (k.mac) return k.macGet(a, id);
+        return found(k.run(a, &.{ k.tool, "lookup", "service", "zinc", "provider", id }, "") catch return null);
+    }
+
+    fn found(r: Ran) ?[]const u8 {
         const s = std.mem.trimEnd(u8, r.out, "\r\n");
         return if (r.ok and s.len > 0) s else null;
+    }
+
+    // The Mac's `security -i` reads commands from its input, a line of at most 4,096 bytes each. A
+    // sign-in is longer: it goes in as parts of its own, and under the id stands how many and which.
+    const part_len = 1800; // (each byte can become two)
+    const parts_mark = "zinc parts "; // "zinc parts 3 9f1c03aa"
+
+    const Parts = struct { n: usize, mark: []const u8 };
+
+    fn macPut(k: *const Keys, a: Allocator, id: []const u8, key: []const u8) !void {
+        for (key) |c| if (c < 0x20 or c > 0x7e) return error.Refused; // (it would come back as hex)
+        const old = k.partsOf(a, id);
+        try k.macPutNew(a, id, key);
+        if (old) |p| k.dropParts(a, id, p);
+    }
+
+    fn macPutNew(k: *const Keys, a: Allocator, id: []const u8, key: []const u8) !void {
+        if (key.len <= part_len) return k.macAdd(a, id, key);
+        var r: [4]u8 = undefined;
+        k.io.random(&r);
+        const new: Parts = .{ .n = (key.len + part_len - 1) / part_len, .mark = try std.fmt.allocPrint(a, "{x}", .{r}) };
+        errdefer k.dropParts(a, id, new);
+        for (0..new.n) |i| try k.macAdd(a, try partName(a, id, new, i), key[i * part_len .. @min(key.len, (i + 1) * part_len)]);
+        try k.macAdd(a, id, try std.fmt.allocPrint(a, parts_mark ++ "{d} {s}", .{ new.n, new.mark })); // the new ones count from here on
+    }
+
+    fn macAdd(k: *const Keys, a: Allocator, name: []const u8, v: []const u8) !void {
+        var l: std.ArrayList(u8) = .empty;
+        try l.print(a, "add-generic-password -U -s zinc -a {s} -w \"", .{name});
+        for (v) |c| {
+            if (c == '"' or c == '\\') try l.append(a, '\\');
+            try l.append(a, c);
+        }
+        try l.appendSlice(a, "\"\n");
+        if (!(try k.run(a, &.{ k.tool, "-i" }, l.items)).ok) return error.Refused;
+    }
+
+    fn macGet(k: *const Keys, a: Allocator, id: []const u8) ?[]const u8 {
+        for (0..2) |_| { // (another chat can put a new one in its place meanwhile)
+            const v = k.macFind(a, id) orelse return null;
+            const p = partsIn(v) orelse return v;
+            var all: std.ArrayList(u8) = .empty;
+            for (0..p.n) |i| {
+                all.appendSlice(a, k.macFind(a, partName(a, id, p, i) catch return null) orelse break) catch return null;
+            } else return all.items;
+        }
+        return null;
+    }
+
+    fn macFind(k: *const Keys, a: Allocator, name: []const u8) ?[]const u8 {
+        return found(k.run(a, &.{ k.tool, "find-generic-password", "-w", "-s", "zinc", "-a", name }, "") catch return null);
+    }
+
+    fn macDrop(k: *const Keys, a: Allocator, name: []const u8) void {
+        _ = k.run(a, &.{ k.tool, "delete-generic-password", "-s", "zinc", "-a", name }, "") catch {};
+    }
+
+    fn dropParts(k: *const Keys, a: Allocator, id: []const u8, p: Parts) void {
+        for (0..p.n) |i| k.macDrop(a, partName(a, id, p, i) catch return);
+    }
+
+    fn partsOf(k: *const Keys, a: Allocator, id: []const u8) ?Parts {
+        return partsIn(k.macFind(a, id) orelse return null);
+    }
+
+    fn partsIn(v: []const u8) ?Parts {
+        if (!std.mem.startsWith(u8, v, parts_mark)) return null;
+        const e = std.mem.indexOfScalarPos(u8, v, parts_mark.len, ' ') orelse return null;
+        const n = std.fmt.parseInt(usize, v[parts_mark.len..e], 10) catch return null;
+        return if (n > 64) null else .{ .n = n, .mark = v[e + 1 ..] };
+    }
+
+    fn partName(a: Allocator, id: []const u8, p: Parts, i: usize) ![]const u8 {
+        return std.fmt.allocPrint(a, "{s}.{s}.{d}", .{ id, p.mark, i });
     }
 
     const Ran = struct { ok: bool, out: []const u8 };
@@ -201,6 +279,47 @@ test "keys: a keyring gets the key through its input, not as an argument" {
     try tmp.dir.writeFile(io, .{ .sub_path = "slow", .data = "#!/bin/sh\nexec sleep 30\n", .flags = .{ .permissions = .fromMode(0o700) } });
     const s: Keys = .{ .io = io, .file = k.file, .tool = try std.fs.path.join(a, &.{ dir, "slow" }), .mac = false, .wait_ms = 100 };
     try std.testing.expectEqual(Place.file, try s.put(a, "x", "sk-1"));
+}
+
+test "keys: a Mac's Keychain gets a whole sign-in, in lines its program can read, and never as an argument" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // as `security` does it: a quoted word with \" and \\ in it, and of a line only 4,096 bytes
+    const sh = try std.fmt.allocPrint(a,
+        \\#!/bin/sh
+        \\echo "$@" >> "{s}/args"
+        \\for x in "$@"; do last=$x; done
+        \\case "$1" in
+        \\  -i) while IFS= read -r l; do [ ${{#l}} -lt 4096 ] || exit 1; eval "set -- $l"; [ "$1" = add-generic-password ] || exit 1; printf '%s\n' "$8" > "{s}/ring-$6"; done;;
+        \\  find-generic-password) cat "{s}/ring-$last" 2>/dev/null || exit 44;;
+        \\  delete-generic-password) rm "{s}/ring-$last" 2>/dev/null;;
+        \\esac
+        \\
+    , .{ dir, dir, dir, dir });
+    try tmp.dir.writeFile(io, .{ .sub_path = "security", .data = sh, .flags = .{ .permissions = .fromMode(0o700) } });
+    const k: Keys = .{ .io = io, .file = try std.fs.path.join(a, &.{ dir, "keys.json" }), .tool = try std.fs.path.join(a, &.{ dir, "security" }), .mac = true };
+    const long = try std.fmt.allocPrint(a, "{{\"access_token\":\"{s}\",\"b\":\"\\\\ \\\" SECRET\"}}", .{&@as([5000]u8, @splat('t'))});
+    for ([_][]const u8{ "sk-or-SECRET", long, long[0..4000], "sk-or-SECRET", long }) |v| {
+        try std.testing.expectEqual(Place.keyring, try k.put(a, "chatgpt", v));
+        try std.testing.expectEqualStrings(v, k.get(a, "chatgpt").?);
+        try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "keys.json", .{}));
+    }
+    const args = try tmp.dir.readFileAlloc(io, "args", a, .limited(1 << 16));
+    try std.testing.expect(std.mem.indexOf(u8, args, "SECRET") == null and std.mem.indexOf(u8, args, "ttt") == null);
+    k.drop(a, "chatgpt");
+    try std.testing.expect(k.get(a, "chatgpt") == null);
+    var d = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+    defer d.close(io);
+    var it = d.iterate();
+    while (try it.next(io)) |e| try std.testing.expect(!std.mem.startsWith(u8, e.name, "ring-")); // no part is left
+    // what would come back in another form goes to the file
+    try std.testing.expectEqual(Place.file, try k.put(a, "chatgpt", "{\"name\":\"é\"}"));
 }
 
 test "keys: the MCP server's keys.json is another's file; our own of that name is taken over" {

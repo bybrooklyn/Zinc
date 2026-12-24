@@ -755,7 +755,8 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   OpenAI offers it to open-source programs that run on the user's computer. Anthropic allows
   only API keys in other programs. Zinc never reads another program's login.
 - **Keys** are in the system's keyring (`secret-tool` on Linux, the Keychain on a Mac), else in
-  `~/.zinc/provider-keys.json` (0600). `~/.zinc/providers.json` says what is connected, without keys.
+  `~/.zinc/provider-keys.json` (0600), and Zinc says so. The Keychain's program takes lines of up to
+  4,096 bytes: a longer sign-in stands there in parts, `chatgpt.<mark>.0` and so on. `~/.zinc/providers.json` says what is connected, without keys.
 - **What goes out.** To connect a provider is the yes to send it the chat and the code it reads,
   in every project. Held back from every address that is not this computer: the result of a call
   that names a file with logins (`places.zig`, `isSecret`; also by a pattern, `deploy/.e*`), the

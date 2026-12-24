@@ -116,10 +116,11 @@ pub fn plan(c: *Chat, w: *Who, a: Allocator, show: anytype) !?[]const u8 {
     };
     w.s.d.gpt = .{ .client_id = s.client_id, .subject = s.subject };
     try w.s.save();
-    _ = w.keys.put(a, h.id, try std.json.Stringify.valueAlloc(a, s, .{})) catch |e| {
+    const at = w.keys.put(a, h.id, try std.json.Stringify.valueAlloc(a, s, .{})) catch |e| {
         try c.fail("the sign-in could not be kept in {s} ({s})", .{ w.keys.file, @errorName(e) });
         return null;
     };
+    if (at == .file) try c.note("The sign-in is in {s}, which only you can read.", .{w.keys.file});
     h.now = s;
     return s.access_token;
 }
