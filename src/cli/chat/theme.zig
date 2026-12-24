@@ -18,6 +18,7 @@ pub const Theme = struct {
     del: Tone = .{},
     bg: ?[3]u8 = null,
     pictures: bool = false, // the terminal draws them (pictures.zig)
+    sync: bool = false, // it can hold a picture back until all of it is there (mode 2026)
 
     pub const Tone = struct {
         b: [40]u8 = undefined,
@@ -85,12 +86,14 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     out.writeAll("\x1b]11;?\x1b\\") catch return .{};
     const pics = !pictures.wrapped();
     if (pics) out.writeAll(pictures.ask) catch return .{};
-    out.writeAll("\x1b[c") catch return .{};
+    // (a terminal that does not know such a question may print its last letter)
+    out.writeAll("\x1b[?2026$p\r\x1b[K" ++ "\x1b[c") catch return .{};
     out.flush() catch return .{};
     var buf: [1024]u8 = undefined;
     var n: usize = 0;
     const t0 = term.nowMs();
-    while (n < buf.len and term.nowMs() - t0 < 300) {
+    const most: i64 = if (term.far()) 1500 else 300; // the answers have a way to go
+    while (n < buf.len and term.nowMs() - t0 < most) {
         var eof = false;
         n += term.readSome(0, buf[n..], 100, &eof);
         if (eof or deviceEnd(buf[0..n]) != null) break;
@@ -101,15 +104,33 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     const full = fullColour(env("COLORTERM"), env("TERM"));
     var t: Theme = if (bg) |c| from(c, full) else .{};
     t.bg = bg;
+    t.sync = synced(s);
     t.pictures = pics and pictures.answered(s, pictures.known_name());
     return t;
 }
 
-/// Where "ESC [ ? … c" ends in `s`.
+/// The next "ESC [ ? ..." from `i` on.
+fn private(s: []const u8, i: usize) ?[]const u8 {
+    const at = std.mem.indexOfPos(u8, s, i, "\x1b[?") orelse return null;
+    for (s[at + 3 ..], at + 4..) |c, e| if (c >= 0x40 and c <= 0x7e) return s[at..e];
+    return null;
+}
+
+/// Where "ESC [ ? ... c", the answer to the last question, ends in `s`.
 fn deviceEnd(s: []const u8) ?usize {
-    const at = std.mem.indexOf(u8, s, "\x1b[?") orelse return null;
-    const c = std.mem.indexOfScalarPos(u8, s, at, 'c') orelse return null;
-    return c + 1;
+    var i: usize = 0;
+    while (private(s, i)) |x| {
+        i = @intFromPtr(x.ptr) - @intFromPtr(s.ptr) + x.len;
+        if (x[x.len - 1] == 'c') return i;
+    }
+    return null;
+}
+
+/// "ESC [ ? 2026 ; 2 $ y": it knows mode 2026 (0: it does not, 4: it never holds back).
+fn synced(s: []const u8) bool {
+    const key = "\x1b[?2026;";
+    const at = (std.mem.indexOf(u8, s, key) orelse return false) + key.len;
+    return at < s.len and s[at] >= '1' and s[at] <= '3';
 }
 
 /// `s` without the answers.
@@ -121,7 +142,7 @@ fn rest(gpa: std.mem.Allocator, s: []const u8, keys: *std.ArrayList(u8)) void {
             const st = std.mem.indexOfPos(u8, s, i, "\x1b\\") orelse s.len;
             i = if (st < bel) st + 2 else @min(bel + 1, s.len);
         } else if (std.mem.startsWith(u8, s[i..], "\x1b[?")) {
-            i += deviceEnd(s[i..]) orelse s.len - i;
+            i += (private(s[i..], 0) orelse s[i..]).len;
         } else {
             keys.append(gpa, s[i]) catch {};
             i += 1;
@@ -140,8 +161,12 @@ test "chat theme: the terminal's answer is read, and typed keys around it are ke
     rest(a, s, &keys);
     try std.testing.expectEqualStrings("help", keys.items);
     keys.clearRetainingCapacity();
-    rest(a, "a\x1b]11;rgb:1/1/1\x1b\\\x1b_Gi=31;OK\x1b\\b\x1b_Gi=32,e=T,U=1;OK\x1b\\\x1b[?62cc", &keys);
-    try std.testing.expectEqualStrings("abc", keys.items);
+    const all = "a\x1b]11;rgb:1/1/1\x1b\\\x1b_Gi=31;OK\x1b\\b\x1b_Gi=32,e=T,U=1;OK\x1b\\\x1b[?2026;2$yc\x1b[?62cd";
+    rest(a, all, &keys);
+    try std.testing.expectEqualStrings("abcd", keys.items);
+    try std.testing.expectEqual(all.len - 1, deviceEnd(all).?);
+    try std.testing.expect(deviceEnd("\x1b[?2026;2$yc") == null);
+    try std.testing.expect(synced(all) and !synced("\x1b[?2026;0$y") and !synced("\x1b[?62c"));
 }
 
 test "chat theme: tones move off the background, to both sides, in both colour depths" {

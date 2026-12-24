@@ -6,6 +6,25 @@ const Dock = @import("dock.zig").Dock;
 const term = @import("term.zig");
 const Row = @import("menu.zig").Row;
 
+const Master = struct {
+    fn read(m: std.c.fd_t, buf: []u8) []const u8 {
+        var n: usize = 0;
+        var fds = [_]std.c.pollfd{.{ .fd = m, .events = std.c.POLL.IN, .revents = 0 }};
+        while (n < buf.len and std.c.poll(&fds, 1, 100) > 0) {
+            const got = std.c.read(m, buf[n..].ptr, buf.len - n);
+            if (got <= 0) break;
+            n += @intCast(got);
+        }
+        return buf[0..n];
+    }
+    fn has(s: []const u8, all: []const []const u8) !void {
+        for (all) |x| if (std.mem.indexOf(u8, s, x) == null) {
+            std.debug.print("no {f} in {f}\n", .{ std.ascii.hexEscape(x, .lower), std.ascii.hexEscape(s, .lower) });
+            return error.TestUnexpectedResult;
+        };
+    }
+};
+
 test "chat pty: they keep their place; the text above has the rest, and gets all back" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pty
     const p = Pty.open() orelse return error.SkipZigTest;
@@ -18,24 +37,6 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     var raw = try term.Raw.enter(p.s, &sink.writer);
     defer raw.leave(); // always restore, even on an early failure
 
-    const Master = struct {
-        fn read(m: std.c.fd_t, buf: []u8) []const u8 {
-            var n: usize = 0;
-            var fds = [_]std.c.pollfd{.{ .fd = m, .events = std.c.POLL.IN, .revents = 0 }};
-            while (n < buf.len and std.c.poll(&fds, 1, 100) > 0) {
-                const got = std.c.read(m, buf[n..].ptr, buf.len - n);
-                if (got <= 0) break;
-                n += @intCast(got);
-            }
-            return buf[0..n];
-        }
-        fn has(s: []const u8, all: []const []const u8) !void {
-            for (all) |x| if (std.mem.indexOf(u8, s, x) == null) {
-                std.debug.print("no {f} in {f}\n", .{ std.ascii.hexEscape(x, .lower), std.ascii.hexEscape(s, .lower) });
-                return error.TestUnexpectedResult;
-            };
-        }
-    };
     var buf: [8192]u8 = undefined;
     var d: Dock = .{ .gpa = std.testing.allocator, .io = std.testing.io, .fd = p.s };
     d.start();
@@ -59,8 +60,8 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     const less = Master.read(p.m, &buf);
     try Master.has(less, &.{ "\x1b[13;1H\x1b[0m\x1b[K\x1b[14;1H\x1b[0m\x1b[K\x1b[1;14r", "\x1b[18;3H" });
     try std.testing.expect(std.mem.indexOf(u8, less, "\x1b7") == null);
-    T.draw(&d, "x", &.{}); // one row changed: one is written
-    try std.testing.expect(std.mem.indexOf(u8, Master.read(p.m, &buf), "─") == null);
+    T.draw(&d, "x", &.{}); // a letter costs its place and itself
+    try std.testing.expectEqualStrings("\x1b[18;3H\x1b[mx", Master.read(p.m, &buf));
     T.draw(&d, "x", &.{}); // the same again: nothing
     try std.testing.expectEqual(@as(usize, 0), Master.read(p.m, &buf).len);
     ws.col = 30; // each of the box's rows is two now
@@ -71,4 +72,71 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     try Master.has(Master.read(p.m, &buf), &.{"\x1b[6A\r\x1b[J"});
     d.stop();
     try Master.has(Master.read(p.m, &buf), &.{"\x1b7\x1b[r\x1b8\r\x1b[J"});
+}
+
+test "chat pty: far away the words wait for the picture, a typed letter does not, and the wheel is one picture" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pty
+    const p = Pty.open() orelse return error.SkipZigTest;
+    defer p.close();
+    var ws: std.c.winsize = .{ .row = 20, .col = 60, .xpixel = 0, .ypixel = 0 };
+    _ = std.c.ioctl(p.s, @bitCast(@as(c_uint, if (@hasDecl(std.c.T, "IOCSWINSZ")) std.c.T.IOCSWINSZ else 0x80087467)), &ws);
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    var raw = try term.Raw.enter(p.s, &sink.writer);
+    defer raw.leave();
+    var buf: [16384]u8 = undefined;
+    var d: Dock = .{ .gpa = std.testing.allocator, .io = std.testing.io, .fd = p.s, .far = true, .scr = .{ .gpa = std.testing.allocator } };
+    d.start();
+    const T = struct {
+        fn show(x: *Dock, line: []const u8) void {
+            x.lock();
+            defer x.unlock();
+            x.show(.{ .line = line, .cur = line.len, .left = "~/a" });
+        }
+    };
+    T.show(&d, "");
+    _ = Master.read(p.m, &buf);
+    for (0..50) |i| {
+        try d.w.print("row {d}\n", .{i});
+        try d.w.flush();
+    }
+    try std.testing.expectEqual(@as(usize, 0), Master.read(p.m, &buf).len); // the chat's thread writes nothing
+    try std.testing.expectEqual(@as(?i32, 0), d.due());
+    T.show(&d, "h");
+    const one = Master.read(p.m, &buf);
+    try std.testing.expect(std.mem.startsWith(u8, one, "\x1b[18;3H\x1b[mh\x1b[?2026h")); // the letter first
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, one, "\x1b[?2026h"));
+    try Master.has(one, &.{ "row 49", "\x1b[18;4H\x1b[?2026l" });
+    try std.testing.expect(std.mem.indexOf(u8, one, "row 12") == null and d.due() == null); // what scrolled past was never sent
+    d.lock();
+    for (0..10) |_| d.scroll(-1);
+    d.unlock();
+    d.drawn_at = term.nowMs() + 10_000; // just now there was a picture
+    try std.testing.expect(d.due().? > 0);
+    T.show(&d, "hi");
+    try std.testing.expectEqualStrings("\x1b[18;4H\x1b[mi", Master.read(p.m, &buf));
+    d.drawn_at = 0;
+    T.show(&d, "hi");
+    const up = Master.read(p.m, &buf);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, up, "\x1b[10T"));
+    T.show(&d, "hi");
+    try std.testing.expectEqual(@as(usize, 0), Master.read(p.m, &buf).len);
+    d.far = false; // near: a long text is one picture, when it is flushed
+    d.lock();
+    d.scroll(99);
+    d.unlock();
+    T.show(&d, "hi");
+    try std.testing.expect(std.mem.indexOf(u8, Master.read(p.m, &buf), "row 49") != null); // at once
+    const long = "a line of a long text that goes on and on\n";
+    for (0..2000) |_| try d.w.writeAll(long);
+    try std.testing.expectEqual(@as(usize, 0), Master.read(p.m, &buf).len);
+    try d.w.flush();
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, Master.read(p.m, &buf), "\x1b[?2026h"));
+    d.sync = false; // a terminal that shows each byte as it comes: at least the cursor stands still
+    d.lock();
+    d.clear();
+    d.unlock();
+    T.show(&d, "hi");
+    const all = Master.read(p.m, &buf);
+    try std.testing.expect(std.mem.startsWith(u8, all, "\x1b[?25l") and std.mem.endsWith(u8, all, "\x1b[?25h") and std.mem.indexOf(u8, all, "\x1b[2J") == null);
+    d.stop();
 }

@@ -45,11 +45,31 @@ var winch: std.atomic.Value(bool) = .init(false);
 
 fn onWinch(_: if (win) libc.SIGNAL else std.c.SIG) callconv(.c) void {
     winch.store(true, .release);
+    ring();
+}
+
+/// A byte in it ends readSome's wait: the window changed, or there is something to draw.
+var bell: [2]libc.fd_t = .{ -1, -1 };
+
+pub fn ring() void {
+    if (!win and bell[1] >= 0) _ = libc.write(bell[1], "x", 1);
+}
+
+pub fn openBell() void {
+    if (win or bell[0] >= 0) return;
+    var p: [2]libc.fd_t = undefined;
+    if (libc.pipe(&p) != 0) return;
+    for (p) |f| {
+        _ = libc.fcntl(f, libc.F.SETFD, @as(c_int, libc.FD_CLOEXEC));
+        _ = libc.fcntl(f, libc.F.SETFL, libc.fcntl(f, libc.F.GETFL) | @as(c_int, @bitCast(libc.O{ .NONBLOCK = true })));
+    }
+    bell = p;
 }
 
 /// SIGWINCH sets a flag. Other calls restart; poll never does, so readSome returns.
 pub fn watchResize() void {
     if (win) return; // no SIGWINCH on Windows
+    openBell();
     const act: libc.Sigaction = .{ .handler = .{ .handler = onWinch }, .mask = posix.sigemptyset(), .flags = libc.SA.RESTART };
     _ = libc.sigaction(@fromBackingInt(@intCast(28)), &act, null);
 }
@@ -108,6 +128,23 @@ pub fn moreInput(fd: libc.fd_t) bool {
     return libc.poll(&fds, fds.len, 0) > 0 and fds[0].revents & posix.POLL.IN != 0;
 }
 
+extern "c" fn ttyname(fd: c_int) ?[*:0]const u8;
+
+/// The terminal once more, for writes that never stand still: a dead line takes nothing, and
+/// the chat goes on without it.
+pub fn reopen(fd: libc.fd_t) ?libc.fd_t {
+    if (win) return null;
+    const f = libc.open(ttyname(fd) orelse return null, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true });
+    return if (f < 0) null else f;
+}
+
+/// Whether the terminal takes more without a wait: what was written is on its way.
+pub fn takes(fd: libc.fd_t, ms: i32) bool {
+    if (win) return true;
+    var fds = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.OUT, .revents = 0 }};
+    return libc.poll(&fds, fds.len, ms) != 0; // (gone: the write says so)
+}
+
 /// Whether input, or its end, comes on `fd` within `ms`. (Windows: always yes, nothing is asked.)
 pub fn arrives(fd: libc.fd_t, ms: i32) bool {
     if (win) return true;
@@ -119,12 +156,15 @@ pub fn arrives(fd: libc.fd_t, ms: i32) bool {
 /// (`eof` tells which; SIGTERM / SIGINT count as EOF).
 pub fn readSome(fd: libc.fd_t, buf: []u8, ms: i32, eof: *bool) usize {
     if (win) return readSomeWin(fd, buf, ms, eof);
-    var fds = [_]posix.pollfd{ .{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }, .{ .fd = shutdown.fd(), .events = posix.POLL.IN, .revents = 0 } };
-    // libc.poll: a SIGWINCH (watchResize) ends the wait, so the prompt redraws at once
+    var fds = [_]posix.pollfd{ .{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }, .{ .fd = shutdown.fd(), .events = posix.POLL.IN, .revents = 0 }, .{ .fd = bell[0], .events = posix.POLL.IN, .revents = 0 } };
     const n: usize = if (shutdown.requested()) 0 else @intCast(@max(0, libc.poll(&fds, fds.len, ms)));
     if (shutdown.requested()) {
         eof.* = true;
         return 0;
+    }
+    if (n > 0 and fds[2].revents != 0) {
+        var b: [64]u8 = undefined;
+        while (libc.read(bell[0], &b, b.len) == b.len) {}
     }
     if (n == 0 or fds[0].revents == 0) return 0;
     const got = posix.read(fd, buf) catch 0;

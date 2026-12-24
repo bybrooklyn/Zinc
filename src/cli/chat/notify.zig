@@ -61,7 +61,8 @@ fn getenv(name: [*:0]const u8) ?[]const u8 {
 /// The environment as it is (notify-send looked up on PATH).
 pub fn current(io: std.Io, a: std.mem.Allocator) Env {
     var env: Env = .{
-        .desktop = getenv("DISPLAY") != null or getenv("WAYLAND_DISPLAY") != null,
+        // (over ssh the user sits at another computer than this one's desktop)
+        .desktop = !@import("term.zig").far() and (getenv("DISPLAY") != null or getenv("WAYLAND_DISPLAY") != null),
         .term = getenv("TERM") orelse "",
         .tmux = getenv("TMUX") != null,
     };

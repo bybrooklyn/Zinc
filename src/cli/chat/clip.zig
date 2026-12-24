@@ -1,6 +1,7 @@
-//! /copy: to the clipboard. wl-copy where there is Wayland (it stays when the chat ends), else
-//! the terminal's own way (OSC 52). Over ssh always that: the clipboard wanted is the one of the
-//! computer in front of the user, not this one's.
+//! /copy, and what is marked with the mouse: to the clipboard. wl-copy where there is Wayland
+//! (it stays when the chat ends), else the terminal's own way (OSC 52). Over ssh always that:
+//! the clipboard wanted is the one of the computer in front of the user, not this one's. tmux
+//! drops such a sequence unless its settings allow it, so it is asked by its own command too.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -37,17 +38,35 @@ pub fn codeBlocks(a: Allocator, s: []const u8) ![]const Block {
     return out.items;
 }
 
+/// `s` to the clipboard. What is left to do for it goes to `out`, the terminal itself: it is not
+/// text, and nothing may come between its bytes.
 pub fn copy(gpa: Allocator, io: std.Io, out: *std.Io.Writer, s: []const u8) !void {
-    if (!@import("term.zig").far() and std.c.getenv("WAYLAND_DISPLAY") != null and wlCopy(io, s)) return;
-    const enc = std.base64.standard.Encoder;
-    const b = try gpa.alloc(u8, enc.calcSize(s.len));
-    defer gpa.free(b);
-    try out.print("\x1b]52;c;{s}\x07", .{enc.encode(b, s)});
+    if (!@import("term.zig").far() and set("WAYLAND_DISPLAY") and feed(io, &.{"wl-copy"}, s)) return;
+    const here = set("TMUX"); // it runs on this computer
+    if (here) _ = feed(io, &.{ "tmux", "load-buffer", "-w", "-" }, s); // (3.2 and newer: on to its terminal)
+    const t = if (std.c.getenv("TERM")) |v| std.mem.span(v) else "";
+    try osc(gpa, out, s, here or std.mem.startsWith(u8, t, "tmux"));
     try out.flush();
 }
 
-fn wlCopy(io: std.Io, s: []const u8) bool {
-    var child = std.process.spawn(io, .{ .argv = &.{"wl-copy"}, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore }) catch return false;
+/// "ESC ] 52 ; c ; base64 BEL". `tmux`: also in its envelope for the terminal around it
+/// (allow-passthrough), each ESC doubled. The bare one is for a tmux with `set-clipboard on`.
+fn osc(gpa: Allocator, out: *std.Io.Writer, s: []const u8, tmux: bool) !void {
+    const enc = std.base64.standard.Encoder;
+    const b = try gpa.alloc(u8, enc.calcSize(s.len));
+    defer gpa.free(b);
+    const t = enc.encode(b, s);
+    try out.print("\x1b]52;c;{s}\x07", .{t});
+    if (tmux) try out.print("\x1bPtmux;\x1b\x1b]52;c;{s}\x07\x1b\\", .{t});
+}
+
+fn set(name: [*:0]const u8) bool {
+    return if (std.c.getenv(name)) |v| v[0] != 0 else false;
+}
+
+/// `s` into a program's input. False: it is not there, or it failed.
+fn feed(io: std.Io, argv: []const []const u8, s: []const u8) bool {
+    var child = std.process.spawn(io, .{ .argv = argv, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore }) catch return false;
     var ok = true;
     child.stdin.?.writeStreamingAll(io, s) catch {
         ok = false;
@@ -56,6 +75,29 @@ fn wlCopy(io: std.Io, s: []const u8) bool {
     child.stdin = null;
     const t = child.wait(io) catch return false;
     return ok and t.success();
+}
+
+test "copy: the bytes for the terminal, long texts whole, and tmux's envelope" {
+    const a = std.testing.allocator;
+    var w: std.Io.Writer.Allocating = .init(a);
+    defer w.deinit();
+    try osc(a, &w.writer, "a\nö", false);
+    try std.testing.expectEqualStrings("\x1b]52;c;YQrDtg==\x07", w.written());
+    w.clearRetainingCapacity();
+    try osc(a, &w.writer, "hi", true);
+    try std.testing.expectEqualStrings("\x1b]52;c;aGk=\x07" ++ "\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\", w.written());
+    w.clearRetainingCapacity();
+    const long = try a.alloc(u8, 300_000);
+    defer a.free(long);
+    for (long, 0..) |*c, i| c.* = @truncate(i *% 31);
+    try osc(a, &w.writer, long, false);
+    const got = w.written();
+    const back = try a.alloc(u8, long.len);
+    defer a.free(back);
+    try std.base64.standard.Decoder.decode(back, got[7 .. got.len - 1]);
+    try std.testing.expectEqualSlices(u8, long, back);
+    // nothing here asks the terminal for the Shift key: Shift and dragging stay its own
+    try std.testing.expect(std.mem.indexOf(u8, @import("screen.zig").enter, "\x1b[>") == null);
 }
 
 test "code blocks: the text as it was written, without the fence's indentation" {

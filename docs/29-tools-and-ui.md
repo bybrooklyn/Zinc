@@ -246,6 +246,13 @@ terminal's process, not in the server.
   history instead. Windows always does that.
 - The bottom rows stay in place (dock.zig): over the line the latest thinking and what goes on,
   with the time and the tokens so far; under it the folder, mode, context and speed.
+- Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
+  row. Nothing is erased before it is written over, and a picture is one write in a synchronized
+  update (mode 2026) where the terminal says it knows that.
+- **Over ssh** (`SSH_CONNECTION` or `SSH_TTY`) the words of an answer are drawn 30 times a second at
+  most, by the box's own thread: a typed letter goes out at once and before them, and many steps of the
+  wheel are one picture. What scrolled past in between is never sent. The chat never waits for a line
+  that is slow or dead.
 - `/` lists the commands, the most used first, and `@` the project's files (menu.zig); letters
   narrow the list to the nearest. `!command` runs in your own shell, and Zinc sees what it said.
 - `/config` changes the start mode, the thinking, the notifications and what stays in the terminal
@@ -287,7 +294,9 @@ terminal's process, not in the server.
 - The model cannot write an em or en dash in its answers: their tokens are left out while it samples
   (tok/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.
 - `/copy` puts the last answer or one of its code blocks on the clipboard, without margin or line
-  breaks of ours (clip.zig).
+  breaks of ours (clip.zig). Over ssh it is the clipboard of the computer you sit at: the terminal sets it
+  (OSC 52). In tmux, `tmux load-buffer -w` and the wrapped sequence go along: one of `set-clipboard`
+  (on, or external as it is by default) and `allow-passthrough on` is enough.
 - A desktop notice comes for a question, and for an answer after 10 s, when the window does not have
   the keyboard (focus events; where a terminal has none, after 20 s without a key).
 - Plan mode (Shift+Tab, or `/plan what to plan`): it reads, searches, asks and writes a plan, and

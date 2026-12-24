@@ -12,6 +12,7 @@ const theme = @import("theme.zig");
 const term = @import("term.zig");
 const Row = @import("menu.zig").Row;
 const screen = @import("screen.zig");
+const Pen = @import("cells.zig").Pen;
 
 const View_ = struct {
     line: []const u8 = "",
@@ -72,6 +73,7 @@ pub const Dock = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     fd: libc.fd_t = 1,
+    own_fd: libc.fd_t = -1, // far: writes to it do not wait (term.reopen)
     color: bool = true,
     /// guards everything here; the composer's own state too (loop.zig)
     mu: std.Io.Mutex = .init,
@@ -86,8 +88,20 @@ pub const Dock = struct {
     fresh: bool = true, // the text's place is at the start of a row
     scr: ?screen.Screen = null, // the conversation, when it has a screen of its own
     held: bool = false, // much is on its way: drawn once it is all there (`hold`)
+    /// The terminal is on another computer: the text is drawn at the composer's beat (`due`),
+    /// not with each word that comes, and only the composer writes. The chat never waits for the line.
+    far: bool = false,
+    stuck: bool = false, // it takes nothing any more: what it shows is not known
+    sync: bool = true, // it shows a picture once all of it is there (mode 2026)
+    stale: bool = false, // the text changed since it was drawn
+    moved: bool = false, // by the user's own hand (the wheel, a mark)
+    anew: bool = false, // nothing on the screen is counted on: all of it at once
+    drawn_at: i64 = 0, // the text, the last time
     pend: std.ArrayList(u8) = .empty,
+    past: std.ArrayList(u8) = .empty, // for the terminal itself: a picture's data
     o: std.ArrayList(u8) = .empty,
+    pen: Pen = .{},
+    deep: usize = 0, // pictures begun (`open`)
     new: Rows = .{},
     was: Rows = .{},
     /// where the line's rows begin, for the text and width they were found for
@@ -97,10 +111,14 @@ pub const Dock = struct {
 
     /// Make room at the bottom; the text goes on over it.
     pub fn start(d: *Dock) void {
-        d.w = .{ .vtable = &.{ .drain = drain }, .buffer = &d.buf };
+        d.w = .{ .vtable = &.{ .drain = drain, .flush = flush }, .buffer = &d.buf };
         const s = term.size(d.fd);
         d.cols = @max(s.cols, 16);
         d.rows = @max(s.rows, 6);
+        if (d.far) if (term.reopen(d.fd)) |f| {
+            d.own_fd = f;
+            d.fd = f;
+        };
         d.lock();
         defer d.unlock();
         d.o.clearRetainingCapacity();
@@ -118,13 +136,16 @@ pub const Dock = struct {
         d.lock();
         defer d.unlock();
         d.o.clearRetainingCapacity();
+        d.held = false;
+        if (d.scr == null) d.words();
         if (d.scr) |*x| {
             d.print("\x1b[?25h\x1b[0m{s}", .{screen.leave});
             x.deinit();
         } else d.print("\x1b[?25h\x1b8\x1b[0m{s}\x1b7\x1b[r\x1b8\r\x1b[J", .{if (d.fresh) "" else "\n"});
         d.send();
-        for ([_]*std.ArrayList(u8){ &d.pend, &d.o, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
+        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
         d.starts.deinit(d.gpa);
+        if (d.own_fd >= 0) _ = libc.close(d.own_fd);
     }
 
     pub fn lock(d: *Dock) void {
@@ -137,6 +158,8 @@ pub const Dock = struct {
 
     // ---- the text above ----
 
+    /// The writer's buffer is full: its text is taken in, not drawn. A long text (a file of 400 KB)
+    /// is one picture when all of it is there, or one now and then at the composer's beat.
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
         const d: *Dock = @alignCast(@fieldParentPtr("w", w));
         d.lock();
@@ -150,59 +173,103 @@ pub const Dock = struct {
         }
         for (0..splat) |_| d.keep(data[data.len - 1]);
         n += splat * data[data.len - 1].len;
-        d.emit();
+        d.take();
         return n;
+    }
+
+    fn flush(w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const d: *Dock = @alignCast(@fieldParentPtr("w", w));
+        d.lock();
+        defer d.unlock();
+        d.keep(w.buffered());
+        w.end = 0;
+        d.take();
+        if (d.stale and !d.far) d.paint();
     }
 
     fn keep(d: *Dock, s: []const u8) void {
         d.pend.appendSlice(d.gpa, s) catch {};
     }
 
-    /// Write what came, up to its last whole character and escape sequence.
-    fn emit(d: *Dock) void {
+    /// Take what came, up to its last whole character and escape sequence.
+    fn take(d: *Dock) void {
         const n = whole(d.pend.items);
         if (n == 0) return;
-        const s = d.pend.items[0..n];
-        d.o.clearRetainingCapacity();
+        if (lastShown(d.pend.items[0..n])) |b| d.fresh = b == '\n';
         if (d.scr) |*x| {
-            var past: std.ArrayList(u8) = .empty;
-            defer past.deinit(d.gpa);
-            x.add(s, &past) catch {};
-            d.print("\x1b[?2026h{s}", .{past.items});
-            if (!d.held) x.draw(&d.o, d.rows - d.h) catch {};
-        } else d.print("\x1b[?2026h\x1b8{s}\x1b7", .{s});
-        d.park();
-        d.print("\x1b[?2026l", .{});
-        d.send();
-        if (lastShown(s)) |b| d.fresh = b == '\n';
-        d.pend.replaceRangeAssumeCapacity(0, n, &.{});
+            x.add(d.pend.items[0..n], &d.past) catch {};
+            d.pend.replaceRangeAssumeCapacity(0, n, &.{});
+        }
+        if (d.far and !d.stale) term.ring();
+        d.stale = true;
     }
 
-    /// The conversation again, where it changed. The caller holds the lock.
-    pub fn paint(d: *Dock) void {
-        const x = if (d.scr) |*x| x else return;
-        d.o.clearRetainingCapacity();
-        d.print("\x1b[?2026h", .{});
-        const n = d.o.items.len;
-        x.draw(&d.o, d.rows - d.h) catch {};
-        if (d.o.items.len == n) return;
-        d.park();
-        d.print("\x1b[?2026l", .{});
+    /// The text as it is now, by itself.
+    fn paint(d: *Dock) void {
+        d.begin();
+        d.words();
         d.send();
     }
+
+    /// The text into `o`, where it changed.
+    fn words(d: *Dock) void {
+        if (!d.stale or d.held) return;
+        d.stale = false;
+        d.moved = false;
+        d.drawn_at = term.nowMs();
+        const at = d.open();
+        const from = d.o.items.len;
+        if (d.scr) |*x| {
+            d.passed();
+            x.draw(&d.o, &d.pen, d.rows - d.h) catch {};
+        } else if (whole(d.pend.items) > 0) {
+            const n = whole(d.pend.items);
+            d.print("\x1b8{s}\x1b7", .{d.pend.items[0..n]});
+            d.pend.replaceRangeAssumeCapacity(0, n, &.{});
+            d.pen = .{};
+        }
+        d.close(at, from, false);
+    }
+
+    fn passed(d: *Dock) void {
+        d.o.appendSlice(d.gpa, d.past.items) catch {};
+        d.past.clearRetainingCapacity();
+        d.pen.at = null;
+    }
+
+    /// In how many ms the text is to be drawn; null: it stands as it is.
+    pub fn due(d: *const Dock) ?i32 {
+        if (!d.stale or d.held) return null;
+        if (d.moved and !d.far) return 0;
+        const left = d.drawn_at + pause - term.nowMs();
+        if (left <= 0 and d.far and !term.takes(d.fd, 0)) return 10; // what was sent is still on its way out
+        return @intCast(std.math.clamp(left, 0, pause));
+    }
+
+    const pause = 33; // ms: 30 pictures a second are smooth, and a line can carry them
 
     /// Nothing is drawn until it is let go: an old chat comes back in one piece.
     pub fn hold(d: *Dock, on: bool) void {
         d.lock();
         defer d.unlock();
         d.held = on;
-        if (!on) d.paint();
+        if (on) return;
+        d.stale = true;
+        d.paint();
     }
 
-    /// Up (less than 0) or down in the conversation. The caller holds the lock.
+    /// Up (less than 0) or down in the conversation. The caller holds the lock, and shows it
+    /// (`show`): many steps of a wheel are one picture.
     pub fn scroll(d: *Dock, by: isize) void {
-        if (d.scr) |*x| x.scroll(by, d.rows - d.h);
-        d.paint();
+        const x = if (d.scr) |*x| x else return;
+        x.scroll(by, d.rows - d.h);
+        d.marked();
+    }
+
+    /// The user moved what shows, or marked something.
+    pub fn marked(d: *Dock) void {
+        d.stale = true;
+        d.moved = true;
     }
 
     pub fn page(d: *const Dock) isize {
@@ -223,20 +290,78 @@ pub const Dock = struct {
 
     /// Ctrl+L: an empty screen (the scrollback stays), or on its own screen all of it anew.
     pub fn clear(d: *Dock) void {
-        d.o.clearRetainingCapacity();
-        d.print("\x1b[2J", .{});
         if (d.scr) |*x| {
             x.forget();
-            x.draw(&d.o, d.rows - d.h) catch {};
-        } else d.region();
-        d.send();
+            d.stale = true;
+            d.anew = true;
+        } else {
+            d.begin();
+            d.print("\x1b[m\x1b[2J", .{});
+            d.region();
+            d.send();
+        }
         d.was.clear();
+    }
+
+    // ---- pictures ----
+
+    fn begin(d: *Dock) void {
+        d.o.clearRetainingCapacity();
+        d.pen = .{};
+    }
+
+    /// A picture begins: the terminal shows it once it is closed, or at least no cursor that
+    /// runs about. Where it began.
+    fn open(d: *Dock) usize {
+        const at = d.o.items.len;
+        if (d.deep == 0) d.print("{s}", .{if (d.sync) "\x1b[?2026h" else "\x1b[?25l"});
+        d.deep += 1;
+        return at;
+    }
+
+    /// What it wrote starts at `from`. `cursor`: that alone changed.
+    fn close(d: *Dock, at: usize, from: usize, cursor: bool) void {
+        d.deep -= 1;
+        const n = d.o.items.len - from;
+        if (n == 0 and !cursor) return d.o.shrinkRetainingCapacity(at);
+        const small = n <= 48 and std.mem.count(u8, d.o.items[from..], "H") <= 1;
+        d.park();
+        if (d.deep > 0) return;
+        if (small) { // one place, one packet: nothing to hold back
+            d.o.replaceRangeAssumeCapacity(at, from - at, "");
+        } else d.print("{s}", .{if (d.sync) "\x1b[?2026l" else if (!d.hidden) "\x1b[?25h" else ""});
+    }
+
+    /// The composer's picture, one write. The rows down here come first: a typed letter waits for
+    /// nothing. Then the text, when it is due. The caller holds the lock.
+    pub fn show(d: *Dock, v: View) void {
+        if (d.stuck) {
+            if (!term.takes(d.fd, 0)) return;
+            d.stuck = false;
+            d.clear();
+        }
+        d.begin();
+        const all = d.anew;
+        const at = if (all) d.open() else 0;
+        const from = d.o.items.len;
+        d.box(v);
+        if (all or d.due() == 0) d.words();
+        if (all) d.close(at, from, true);
+        d.anew = false;
+        d.send();
+    }
+
+    /// The rows down here alone.
+    pub fn draw(d: *Dock, v: View) void {
+        d.begin();
+        d.box(v);
+        d.send();
     }
 
     // ---- the rows down here ----
 
-    /// Draw them as `v` says, where they changed. The caller holds the lock.
-    pub fn draw(d: *Dock, v: View) void {
+    /// They as `v` says, into `o`, where they changed.
+    fn box(d: *Dock, v: View) void {
         const dim = if (d.color) theme.dim else "";
         const off = if (d.color) theme.reset else "";
         const r = &d.new;
@@ -291,9 +416,9 @@ pub const Dock = struct {
         d.wrapped(v.line, inner);
         const all = d.starts.items;
         const at = wrap.rowOf(all, v.cur);
-        const show = @min(all.len, @max(1, @min(10, d.rows / 3)));
-        const first = @min(at -| (show - 1), all.len - show); // the cursor's row shows
-        for (first..first + show) |i| {
+        const seen = @min(all.len, @max(1, @min(10, d.rows / 3)));
+        const first = @min(at -| (seen - 1), all.len - seen); // the cursor's row shows
+        for (first..first + seen) |i| {
             d.put(&r.b, "{s}{s}{s} ", .{ dimOn(d), if (i == 0) "›" else " ", off });
             if (v.line.len == 0) {
                 var cut: [200]u8 = undefined;
@@ -340,24 +465,21 @@ pub const Dock = struct {
         const r = &d.new;
         const h = @min(r.n, d.rows - 2);
         const cut = r.n - h; // a window too low for all of it: the first rows go
-        var any = h != d.h or cur_row -| cut != d.at_row or cur_col != d.at_col or cursor == d.hidden;
-        d.o.clearRetainingCapacity();
-        d.print("\x1b[?2026h", .{});
+        const moved = h != d.h or cur_row -| cut != d.at_row or cur_col != d.at_col or cursor == d.hidden;
+        const at = d.open();
+        const from = d.o.items.len;
         if (h != d.h) d.fit(h);
         for (0..h) |k| { // from the last row up: those keep their place when `h` changes
             const i = r.n - 1 - k;
-            if (k < d.was.n and std.mem.eql(u8, r.get(i), d.was.get(d.was.n - 1 - k))) continue;
-            d.print("\x1b[{d};1H\x1b[0m{s}\x1b[K", .{ d.rows - k, r.get(i) });
-            any = true;
+            const was: ?[]const u8 = if (k < d.was.n) d.was.get(d.was.n - 1 - k) else null;
+            if (was) |x| if (std.mem.eql(u8, x, r.get(i))) continue;
+            d.pen.row(d.gpa, &d.o, d.rows - k, was, r.get(i), d.cols) catch {};
         }
-        if (!any) return;
         if (cursor == d.hidden) d.print("\x1b[?25{s}", .{if (cursor) "h" else "l"});
         d.hidden = !cursor;
         d.at_row = cur_row -| cut;
         d.at_col = cur_col;
-        d.park();
-        d.print("\x1b[?2026l", .{});
-        d.send();
+        d.close(at, from, moved);
         std.mem.swap(Rows, &d.new, &d.was);
     }
 
@@ -494,14 +616,20 @@ pub const Dock = struct {
     fn fit(d: *Dock, h: usize) void {
         if (d.scr) |*x| {
             d.h = h;
-            if (!d.held) x.draw(&d.o, d.rows - h) catch {};
+            if (d.held) return;
+            d.passed();
+            x.draw(&d.o, &d.pen, d.rows - h) catch {};
+            d.stale = false;
             return;
         }
+        d.pen.off(d.gpa, &d.o) catch {};
+        d.pen.at = null;
         if (h > d.h) {
             const n = h - d.h;
             d.print("\x1b8", .{});
             for (0..n) |_| d.print("\x1bD", .{}); // down, scrolling at the end: the column stays
             d.print("\x1b[{d}A\x1b7", .{n});
+            d.pen.style = null; // (the text's own came back with its place)
         } else for (d.rows - d.h + 1..d.rows - h + 1) |y| d.print("\x1b[{d};1H\x1b[0m\x1b[K", .{y});
         d.print("\x1b[1;{d}r", .{d.rows - h});
         d.h = h;
@@ -518,12 +646,15 @@ pub const Dock = struct {
             d.rows = rows;
             d.h = @min(d.h, rows - 2);
             x.resize(cols) catch {};
-            d.clear();
+            d.was.clear();
+            d.stale = true;
+            d.anew = true;
             return true;
         }
         // a narrower terminal has wrapped each of the box's rows
         const each = (d.cols + cols - 1) / cols;
-        d.o.clearRetainingCapacity();
+        d.begin();
+        d.words();
         d.print("\x1b[?2026h\x1b[{d}A\r\x1b[J\x1b7\x1b[r\x1b8", .{d.at_row * each + d.at_col / cols});
         d.cols = cols;
         d.rows = rows;
@@ -543,7 +674,10 @@ pub const Dock = struct {
     }
 
     fn park(d: *Dock) void {
-        d.print("\x1b[{d};{d}H", .{ d.rows - d.h + 1 + d.at_row, d.at_col + 1 });
+        const y = d.rows - d.h + 1 + d.at_row;
+        if (d.pen.at) |p| if (p[0] == y and p[1] == d.at_col + 1) return;
+        d.pen.at = .{ y, d.at_col + 1 };
+        d.print("\x1b[{d};{d}H", .{ y, d.at_col + 1 });
     }
 
     fn print(d: *Dock, comptime f: []const u8, a: anytype) void {
@@ -563,7 +697,10 @@ pub const Dock = struct {
         while (s.len > 0) {
             const n = libc.write(d.fd, s.ptr, s.len);
             if (n <= 0) {
-                if (n < 0 and std.c.errno(n) == .INTR) continue;
+                const e = std.c.errno(n);
+                if (n < 0 and e == .INTR) continue;
+                if (n < 0 and e == .AGAIN and term.takes(d.fd, 2000)) continue;
+                d.stuck = n < 0 and e == .AGAIN;
                 return;
             }
             s = s[@intCast(n)..];

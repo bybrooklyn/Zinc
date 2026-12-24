@@ -63,6 +63,8 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer b.deinit();
     b.far = term.far();
     if (c.disp.color) b.theme = theme.ask(c.gpa, out, &b.early);
+    b.dock.far = b.far;
+    b.dock.sync = b.theme.sync;
     const typed = &@import("loading.zig").typed; // while the model loaded
     b.early.insertSlice(c.gpa, 0, typed.items) catch {};
     typed.clearAndFree(std.heap.page_allocator);
@@ -76,6 +78,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.log = &b.dock.w;
     c.disp.poll = .{ .ctx = &b, .f = Composer.stopped };
     c.disp.panel = .{ .ctx = &b, .f = Composer.ask };
+    c.disp.raw = .{ .ctx = &b, .f = Composer.raw };
     c.steer = .{ .ctx = &b, .f = Composer.take };
     c.away = .{ .ctx = &b, .f = Composer.away };
     defer {
@@ -83,6 +86,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         c.log = log;
         c.disp.poll = null;
         c.disp.panel = null;
+        c.disp.raw = null;
         c.steer = null;
         c.away = null;
         b.dock.stop();
@@ -266,6 +270,13 @@ const Composer = struct {
         if (p.state == .open) p.state = .closed;
     }
 
+    fn raw(ctx: *anyopaque, s: []const u8) void {
+        const b = of(ctx);
+        b.dock.lock();
+        defer b.dock.unlock();
+        b.dock.raw(s);
+    }
+
     /// Nobody seems to be looking: worth a word on the desktop.
     fn away(ctx: *anyopaque) bool {
         const b = of(ctx);
@@ -278,13 +289,16 @@ const Composer = struct {
         var buf: [4096]u8 = undefined;
         var sb: info.Bar = .{};
         var fresh = true; // nothing is drawn yet: no waiting for a key
-        const beat: i32 = if (b.far) 250 else 80; // between two pictures, while nothing is typed
+        const beat: i32 = if (b.far) 125 else 80; // between two pictures, while nothing is typed
+        const esc: i64 = if (b.far) 100 else 40; // a sequence can come in two packets; after this it was the Escape key
+        var fed: i64 = 0; // the last byte
         while (!b.quit.load(.acquire)) {
             var eof = false;
             b.dock.lock();
+            const due = b.dock.due() orelse 500;
             const calm = !b.busy and !b.tidy and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
             b.dock.unlock();
-            const wait: i32 = if (fresh) 0 else if (b.ed.parser.pending()) 40 else if (calm) 500 else beat;
+            const wait: i32 = if (fresh) 0 else @min(due, if (b.ed.parser.pending()) @as(i32, @intCast(std.math.clamp(fed + esc - term.nowMs(), 0, esc))) else if (calm) 500 else beat);
             var n: usize = 0;
             if (b.early.items.len > 0) {
                 n = @min(buf.len, b.early.items.len);
@@ -296,7 +310,8 @@ const Composer = struct {
             sb.fill(b.c, b.dock.cols);
             b.dock.lock();
             defer b.dock.unlock();
-            if (n == 0 and !eof) if (b.ed.parser.timeout()) |k| b.key(k) catch {};
+            if (n > 0) fed = term.nowMs();
+            if (n == 0 and !eof and term.nowMs() - fed >= esc) if (b.ed.parser.timeout()) |k| b.key(k) catch {};
             for (buf[0..n]) |x| if (b.ed.parser.feed(x)) |k| b.key(k) catch {};
             if (eof) {
                 b.eof = true;
@@ -454,7 +469,7 @@ const Composer = struct {
                 s.mark = null;
                 b.from = if (m.y < h) s.spot(m.y, m.x) else null;
                 if (b.from) |p| if (b.clicks > 1) s.grow(p, b.clicks > 2);
-                d.paint();
+                d.marked();
             },
             .drag => {
                 const p = b.from orelse return;
@@ -462,7 +477,7 @@ const Composer = struct {
                 const to = s.spot(@min(m.y, h - 1), m.x);
                 const back = to.row < p.row or (to.row == p.row and to.col < p.col);
                 s.mark = if (back) .{ .{ .row = p.row, .col = p.col + 1 }, to } else .{ p, .{ .row = to.row, .col = to.col + 1 } };
-                d.paint();
+                d.marked();
             },
             .release => {
                 if (b.from == null or s.mark == null) return;
@@ -578,7 +593,7 @@ const Composer = struct {
     }
 
     fn turn(b: *const Composer, now: i64) []const u8 {
-        return spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 250 else 100)), spin.len))];
+        return spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 125 else 100)), spin.len))];
     }
 
     fn draw(b: *Composer, sb: *info.Bar) void {
@@ -658,7 +673,7 @@ const Composer = struct {
         b.c.disp.crew.rows(&uw.writer, b.dock.cols, b.dock.color, b.turn(now), now) catch {};
         if (b.jobs()) |s| @import("tasks.zig").rows(s, &uw.writer, b.dock.cols, b.dock.color, b.turn(now)) catch {};
         v.under = uw.written();
-        b.dock.draw(v);
+        b.dock.show(v);
     }
 };
 

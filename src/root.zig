@@ -169,6 +169,7 @@ test {
     _ = @import("cli/chat/last.zig");
     _ = @import("cli/chat/replay.zig");
     _ = @import("cli/chat/screen.zig");
+    _ = @import("cli/chat/cells.zig");
     _ = @import("cli/chat/recap.zig");
     _ = @import("cli/chat/loading.zig");
     _ = @import("engine/loading.zig");

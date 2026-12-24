@@ -973,7 +973,11 @@ pub const Chat = struct {
             if (box.state != .done) return;
             if (box.cur[0] > 0) what = blocks[box.cur[0] - 1].text;
         };
-        try clip.copy(c.gpa, c.io, c.disp.out, what);
+        if (c.disp.raw) |r| {
+            var w: std.Io.Writer.Allocating = .init(a);
+            try clip.copy(a, c.io, &w.writer, what);
+            r.f(r.ctx, w.written());
+        } else try clip.copy(c.gpa, c.io, c.disp.out, what);
         try c.note("copied {d} line{s}", .{ std.mem.count(u8, what, "\n") + 1, if (std.mem.indexOfScalar(u8, what, '\n') == null) "" else "s" });
     }
 

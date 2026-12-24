@@ -46,6 +46,8 @@ pub const Display = struct {
     ask_buf: [256]u8 = undefined,
     /// the box can show questions (loop.zig): returns once they are answered or closed
     panel: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, *Panel) void } = null,
+    /// straight to the terminal, past the rows over the box: the clipboard (loop.zig)
+    raw: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, []const u8) void } = null,
     words: std.ArrayList(u8) = .empty, // an answer's own words
     /// the question is for one command alone: "always" is no answer (turn.zig `once`)
     once: bool = false,
