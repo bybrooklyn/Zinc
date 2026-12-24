@@ -144,6 +144,8 @@ pub fn refusal(z: placement.Sizes, n: u64, p: Params, out: *std.Io.Writer) !void
 
 /// The requested budget (flags), and its plan once the experts file is known (load.zig).
 pub var request: ?u64 = null;
+/// `request` is ours, for a computer with little RAM (autoLite), and not the user's wish.
+pub var picked: bool = false;
 pub var current: ?Budget = null;
 /// `--ram auto` (docs/38): the budget is free RAM at load (the whole box minus the OS's
 /// share, so 16 GB total sizes like `--ram 16` minus what the desktop already holds).

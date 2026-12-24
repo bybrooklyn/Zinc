@@ -98,22 +98,26 @@ fn run(init: std.process.Init) !u8 {
         const total: u64 = @intFromFloat(total_gib * (1 << 30));
         if (rb.autoLite(total)) |n| {
             rb.request = n;
-            try stderr.print("zn: {d:.0} GiB RAM total: the experts (13 GiB) do not fit beside the working set, so --lite is on automatically (budget {d:.0} GiB; ZINC_NO_LITE=1 or --ram N overrides)\n", .{ total_gib, @as(f64, @floatFromInt(n)) / (1 << 30) });
-            try stderr.flush();
+            rb.picked = true;
+            // (a chat may go to a server or to another provider: chat.zig tells it when it does not)
+            if (!std.mem.eql(u8, cmd, "chat")) {
+                try stderr.print("zn: {d:.0} GiB RAM total: the experts (13 GiB) do not fit beside the working set, so --lite is on automatically (budget {d:.0} GiB; ZINC_NO_LITE=1 or --ram N overrides)\n", .{ total_gib, @as(f64, @floatFromInt(n)) / (1 << 30) });
+                try stderr.flush();
+            }
         }
     }
-    if (rb.effective()) |n| {
+    if (rb.effective()) |n| if (!rb.picked or !std.mem.eql(u8, cmd, "chat")) {
         const z = zinc.engine.placement.qwen4;
         if (rb.split(z, n, 1 << 20, .{})) |_| {} else |_| {
             try rb.refusal(z, n, .{}, stderr);
             try stderr.flush();
             return @backingInt(zinc.config.ExitCode.usage);
         }
-    }
+    };
     // serve/chat: re-run in a memory-floored user scope when that keeps the experts best
     if (rb.effective() == null) zinc.scope.maybe(io, arena, init.environ_map, args, zinc.engine.placement.qwen4.experts_file);
     if (std.mem.eql(u8, cmd, "serve")) return zinc.serve_cmd.run(io, init.gpa, arena, rest, stdout, raw_stderr);
-    if (std.mem.eql(u8, cmd, "chat")) return zinc.chat_cmd.run(io, init.gpa, if (rb.effective() != null) try withLocal(arena, rest) else rest, stdout, raw_stderr);
+    if (std.mem.eql(u8, cmd, "chat")) return zinc.chat_cmd.run(io, init.gpa, if (rb.effective() != null and !rb.picked) try withLocal(arena, rest) else rest, stdout, raw_stderr);
 
     if (std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "wizard") or std.mem.eql(u8, cmd, "devices")) {
         if (try zinc.wizard.badSetupArg(cmd, args[2..], stdout)) |c| return c;

@@ -297,7 +297,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const home = @import("../config.zig").homeDir();
-    const o = parseArgs(io, home, args) orelse {
+    var o = parseArgs(io, home, args) orelse {
         const cli_io = @import("cli_io.zig");
         for (args) |a| if (cli_io.wantsHelp(a)) return cli_io.badFlag(stdout, "chat", a, usage_text);
         for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
@@ -346,7 +346,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         try who.init(gpa, io, try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) }));
         ctx.who = &who;
     }
-    defer if (!o.local) who.deinit();
+    const asked = !o.local;
+    defer if (asked) who.deinit();
     const have_model = o.dir != null or friendly.modelPresent(io, load.defaultModelDir(io, arena, home) catch "");
     if (!o.local) switch (starts(who.s.d.main != null, who.fallback() != null, server_up, have_model)) {
         .provider => return ctx.elsewhere(target, server_up, who.s.d.main.?),
@@ -356,6 +357,24 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         },
         .server, .start => {},
     };
+    // little RAM: with nobody else to answer the model runs in here, within its budget
+    if (!o.local and !server_up and engine.ram_budget.picked) {
+        if (o.dir == null and !one_shot and !o.via_dash_p) if (try getModel(io, arena, home, stdout)) |code| {
+            if (code != connect_instead) return code;
+            ctx.o.first = "/providers";
+            return remote(ctx, target, false);
+        };
+        const n = engine.ram_budget.request.?;
+        if (engine.ram_budget.split(engine.placement.qwen4, n, 1 << 20, .{})) |_| {} else |_| {
+            try engine.ram_budget.refusal(engine.placement.qwen4, n, .{}, stderr);
+            try stderr.flush();
+            return @backingInt(config.ExitCode.usage);
+        }
+        try log.print("zn: little RAM: the experts are read from the file as needed (budget {d:.0} GiB; --ram N changes it)\n", .{@as(f64, @floatFromInt(n)) / (1 << 30)});
+        o.local = true;
+        ctx.o.local = true;
+        ctx.who = null;
+    }
     switch (route(o, in_tty, server_up)) {
         .headless_remote => {
             try log.writeAll("zn chat: -p runs on the running server (harness turn)\n");
