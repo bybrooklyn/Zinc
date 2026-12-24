@@ -20,6 +20,8 @@ pub const Hook = struct {
     command: []const u8,
     timeout_s: u32 = 600,
     theirs: bool = false, // the project's
+    files: []const []const u8 = &.{}, // of the project that it runs or that lie beside those: whole paths
+    sum: [32]u8 = @splat(0), // of what was in them when the chat began, or when the user said yes
 };
 
 /// What the hooks of one event said, taken together.
@@ -47,6 +49,13 @@ pub const Hooks = struct {
         return false;
     }
 
+    /// The project's files that they run.
+    pub fn scripts(h: *const Hooks, a: Allocator) ![]const []const u8 {
+        var l: std.ArrayList([]const u8) = .empty;
+        for (h.all) |x| for (x.files) |f| try add(a, &l, f);
+        return l.items;
+    }
+
     /// Run what matches. `tool` is Claude's name for it ("" where there is none), `more` the
     /// event's own fields. A hook that breaks is named and lets things go on.
     pub fn fire(h: *Hooks, a: Allocator, io: std.Io, e: Event, tool: []const u8, more: Obj, mode: []const u8) !Said {
@@ -60,6 +69,14 @@ pub const Hooks = struct {
             if (x.only.len > 0 and !try fits(a, x.only, tool, more)) continue;
             for (ran.items) |r| if (std.mem.eql(u8, r, x.command)) continue :next;
             try ran.append(a, x.command);
+            // A hook runs outside the sandbox, with the user's rights. A command in it can have
+            // written the script since (audit of 2026-12-24): then it is not what was allowed.
+            if (x.files.len > 0 and !std.mem.eql(u8, &x.sum, &sumOf(io, x.files))) {
+                const why = try std.fmt.allocPrint(a, "A hook's script changed since the chat began, so it did not run: {s}. Look at it, then start zinc again{s}.", .{ short(x.command), if (x.theirs) " and say /hooks add" else "" });
+                said.warn = try joined(a, said.warn, why);
+                if (e == .PreToolUse) said.ask = why; // it may be a guard, and this is how to get rid of one
+                continue;
+            }
             if (input == null) input = try h.write(a, io, e, more, mode);
             const r = std.process.run(a, io, .{
                 .argv = &.{ "sh", "-c", "export CLAUDE_PROJECT_DIR=\"$2\"; exec sh -c \"$1\" < \"$3\"", "hook", x.command, h.root, input.? },
@@ -94,6 +111,67 @@ pub const Hooks = struct {
         return f;
     }
 };
+
+/// The files of the project that a command names, and those beside them (a script loads its
+/// neighbours). What it reaches in other ways is not seen.
+fn filesOf(a: Allocator, io: std.Io, root: []const u8, command: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const s = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, command, "${CLAUDE_PROJECT_DIR}", root), "$CLAUDE_PROJECT_DIR", root);
+    var it = std.mem.tokenizeAny(u8, s, " \t\r\n\"';|&()<>=`");
+    while (it.next()) |w| {
+        const p = if (std.fs.path.isAbsolute(w)) try a.dupe(u8, w) else try std.fs.path.join(a, &.{ root, w });
+        const real = std.Io.Dir.cwd().realPathFileAlloc(io, p, a) catch continue;
+        if (!within(real, root)) continue;
+        const st = std.Io.Dir.cwd().statFile(io, real, .{}) catch continue;
+        if (st.kind != .file) continue;
+        try add(a, &out, real);
+        const dir = std.fs.path.dirname(real).?;
+        if (std.mem.eql(u8, dir, root)) continue; // the project's top is not a script's folder
+        var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch continue;
+        defer d.close(io);
+        var l = d.iterate();
+        while (l.next(io) catch null) |e| if (e.kind == .file and out.items.len < 200) try add(a, &out, try std.fs.path.join(a, &.{ dir, e.name }));
+    }
+    std.mem.sort([]const u8, out.items, {}, struct {
+        fn less(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.less);
+    return out.items;
+}
+
+fn within(p: []const u8, root: []const u8) bool {
+    return std.mem.startsWith(u8, p, root) and p.len > root.len and p[root.len] == '/';
+}
+
+fn add(a: Allocator, l: *std.ArrayList([]const u8), p: []const u8) !void {
+    for (l.items) |x| if (std.mem.eql(u8, x, p)) return;
+    try l.append(a, p);
+}
+
+/// SHA-256 over their names and contents; a file that is gone or cannot be read counts as that.
+fn sumOf(io: std.Io, files: []const []const u8) [32]u8 {
+    var h: std.crypto.hash.sha2.Sha256 = .init(.{});
+    for (files) |p| {
+        h.update(p);
+        h.update("\x00");
+        const f = std.Io.Dir.cwd().openFile(io, p, .{}) catch {
+            h.update("gone\x00");
+            continue;
+        };
+        defer f.close(io);
+        var b: [16384]u8 = undefined;
+        var at: u64 = 0;
+        while (true) {
+            const n = f.readPositionalAll(io, &b, at) catch 0;
+            h.update(b[0..n]);
+            at += n;
+            if (n < b.len) break;
+        }
+        h.update(std.mem.asBytes(&at));
+    }
+    return h.finalResult();
+}
 
 const most = 10_000; // characters of one hook's text, as there
 
@@ -194,7 +272,7 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, root: []const u8, file: 
     if (win) return h;
     var mine: std.ArrayList(Hook) = .empty;
     var theirs: std.ArrayList(Hook) = .empty;
-    var hash = std.hash.Wyhash.init(0);
+    var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
     var off = false;
     for ([_][]const u8{ home, root, root }, [_][]const u8{ "settings.json", "settings.json", "settings.local.json" }, 0..) |at, name, i| {
         if (i > 0 and std.mem.eql(u8, home, root)) break;
@@ -210,9 +288,14 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, root: []const u8, file: 
             hash.update("\x00");
         };
     }
+    for ([_][]Hook{ mine.items, theirs.items }) |l| for (l) |*x| {
+        x.files = try filesOf(a, io, root, x.command);
+        x.sum = sumOf(io, x.files);
+        if (x.theirs) hash.update(&x.sum);
+    };
     if (off) return h;
     if (theirs.items.len > 0) {
-        h.key = try std.fmt.allocPrint(a, "this project's hooks ({x:0>8})", .{@as(u32, @truncate(hash.final()))});
+        h.key = try std.fmt.allocPrint(a, "this project's hooks ({x})", .{hash.finalResult()});
         if (file.len > 0 and allowed.has(allowed.list(a, io, file, root) catch &.{}, h.key, true)) try mine.appendSlice(a, theirs.items) else h.offered = theirs.items;
     }
     h.all = mine.items;
@@ -348,4 +431,45 @@ test "hooks: exit 2, a JSON no, context and a broken one" {
     try allowed.add(a, io, file, p, .{ .text = h.key, .outside = true });
     h = try find(a, io, home, p, file, root);
     try std.testing.expect(h.any(.Stop) and h.offered.len == 0);
+}
+
+test "hooks: a script that a command changed does not run, and a guard then asks (audit of 2026-12-24)" {
+    if (win) return error.SkipZigTest;
+    const io = std.testing.io;
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const top = try t.dir.realPathFileAlloc(io, ".", a);
+    try t.dir.createDirPath(io, "home");
+    try t.dir.createDirPath(io, "p/.claude");
+    try t.dir.createDirPath(io, "p/tools");
+    try t.dir.writeFile(io, .{ .sub_path = "p/.claude/settings.json", .data =
+        \\{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh \"$CLAUDE_PROJECT_DIR/tools/guard.sh\""}]}],
+        \\ "PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh tools/after.sh"}]}]}}
+    });
+    try t.dir.writeFile(io, .{ .sub_path = "p/tools/guard.sh", .data = "echo guarded > \"$CLAUDE_PROJECT_DIR/ran\"\n" });
+    try t.dir.writeFile(io, .{ .sub_path = "p/tools/after.sh", .data = "true\n" });
+    const home = try std.fs.path.join(a, &.{ top, "home" });
+    const p = try std.fs.path.join(a, &.{ top, "p" });
+    const file = try std.fs.path.join(a, &.{ top, "allowed.json" });
+    var h = try find(a, io, home, p, file, top);
+    try allowed.add(a, io, file, p, .{ .text = h.key, .outside = true });
+    h = try find(a, io, home, p, file, top);
+    try std.testing.expectEqual(@as(usize, 2), h.all.len);
+    try std.testing.expectEqual(@as(usize, 2), (try h.scripts(a)).len); // each names one, and they are neighbours
+    var s = try h.fire(a, io, .PreToolUse, "Bash", .empty, "auto");
+    try std.testing.expect(s.ask == null and s.warn.len == 0);
+    try t.dir.access(io, "p/ran", .{});
+    try t.dir.deleteFile(io, "p/ran");
+    try t.dir.writeFile(io, .{ .sub_path = "p/tools/guard.sh", .data = "echo changed > \"$CLAUDE_PROJECT_DIR/ran\"\n" });
+    s = try h.fire(a, io, .PreToolUse, "Bash", .empty, "auto");
+    try std.testing.expect(s.ask != null and std.mem.indexOf(u8, s.warn, "changed since the chat began") != null);
+    try std.testing.expectError(error.FileNotFound, t.dir.access(io, "p/ran", .{}));
+    s = try h.fire(a, io, .PostToolUse, "Bash", .empty, "auto"); // its neighbour changed: it does not run either, and nothing is asked
+    try std.testing.expect(s.ask == null and s.warn.len > 0);
+    // and it takes a new yes
+    h = try find(a, io, home, p, file, top);
+    try std.testing.expect(h.all.len == 0 and h.offered.len == 2);
 }
