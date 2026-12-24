@@ -358,7 +358,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     defer ckpt.deinit();
     filt.facts.model = load.modelName(model_dir);
     filt.facts.model_bytes = ckpt.file_bytes;
-    // mtp "auto": the head that is already here, if the plan has room for all of it
+    // mtp "auto": a DSpine2 drafter that is already here (it drafts more than the MTP head), else
+    // the head that is, if the plan has room for all of it
+    const ds_auto = mtp_path == null and dflash_dir == null and saved.mtp == .auto and spec_n == null and gpu_spec.mode != .off and hal.api == .cuda and !hal.hip and !envOn("ZINC_SERIAL");
+    if (ds_auto) dflash_dir = try autoDrafter(io, arena, home);
     const mtp_auto = mtp_path == null and saved.mtp == .auto and dflash_dir == null and spec_n == null and gpu_spec.mode != .off;
     if (mtp_auto) mtp_path = try autoHead(io, arena, home, model_dir, &ckpt);
     engine.placement.want.mtp = mtp_path != null;
@@ -460,15 +463,18 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var dflash: @import("gen.zig").DFlash = .{};
     defer dflash.deinit();
     if (dflash_dir) |path| {
-        settings.speculative = dflash.load(io, gpa, &model, pool, gpu, path, spec_n orelse 0, .int8) catch |e| {
-            try err.print("zn serve: cannot load the drafter '{s}': {s} ({s})\n", .{ path, @errorName(e), engine.diag.last });
+        const got = dflash.load(io, gpa, &model, pool, gpu, path, spec_n orelse 0, .int8);
+        if (if (got) |_| dflash.ds != null and !envOn("ZINC_SERIAL") else |_| false) {
+            settings.speculative = got catch unreachable;
+        } else {
+            if (got) |_| try err.writeAll("zn serve: --dflash takes a DSpine2 checkpoint, and not with ZINC_SERIAL=1\n") else |e| try err.print("zn serve: cannot load the drafter '{s}': {s} ({s})\n", .{ path, @errorName(e), engine.diag.last });
             try err.flush();
-            return @backingInt(config.ExitCode.pack_invalid);
-        };
-        if (dflash.ds == null or envOn("ZINC_SERIAL")) {
-            try err.writeAll("zn serve: --dflash takes a DSpine2 checkpoint, and not with ZINC_SERIAL=1\n");
-            try err.flush();
-            return @backingInt(config.ExitCode.pack_invalid);
+            if (!ds_auto) return @backingInt(config.ExitCode.pack_invalid);
+            dflash.deinit(); // nobody asked for it: serve without
+            dflash = .{};
+            dflash_dir = null;
+            engine.placement.want.dflash = 0;
+            settings.lookup_depth = engine.spec.default_lookup_depth;
         }
     }
     filt.facts.dspine2 = dflash_dir != null;
@@ -861,6 +867,42 @@ fn autoHead(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: [
     const path = try std.fmt.allocPrint(arena, "{s}/{s}/models/mtp.safetensors", .{ home, config.dataDirName(io, home) });
     std.Io.Dir.cwd().access(io, path, .{}) catch return null;
     return path;
+}
+
+/// A DSpine2 checkpoint in ~/.zinc/models/drafters.
+fn autoDrafter(io: std.Io, a: std.mem.Allocator, home: []const u8) !?[]const u8 {
+    const root = try std.fmt.allocPrint(a, "{s}/{s}/models/drafters", .{ home, config.dataDirName(io, home) });
+    var d = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return null;
+    defer d.close(io);
+    var it = d.iterate();
+    while (it.next(io) catch null) |e| {
+        if (std.mem.indexOf(u8, e.name, "DSpine2") == null) continue;
+        const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ root, e.name });
+        for ([_][]const u8{ "config.json", "model.safetensors" }) |f| {
+            std.Io.Dir.cwd().access(io, try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, f }), .{}) catch break;
+        } else return dir;
+    }
+    return null;
+}
+
+test "a DSpine2 folder with both of its files is found, others are not" {
+    const io = std.testing.io;
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const root = try std.fmt.allocPrint(a, "{s}/models/drafters", .{config.dataDirName(io, home)});
+    try std.testing.expect(try autoDrafter(io, a, home) == null);
+    for ([_][]const u8{ "Qwen4-Dflash2/config.json", "Qwen4-Dflash2/model.safetensors", "Qwen4-DSpine2-b8/config.json" }) |f| {
+        const at = try std.fmt.allocPrint(a, "{s}/{s}", .{ root, f });
+        try tmp.dir.createDirPath(io, std.fs.path.dirname(at).?);
+        try tmp.dir.writeFile(io, .{ .sub_path = at, .data = "{}" });
+    }
+    try std.testing.expect(try autoDrafter(io, a, home) == null); // half a download
+    try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/Qwen4-DSpine2-b8/model.safetensors", .{root}), .data = "" });
+    try std.testing.expect(std.mem.endsWith(u8, (try autoDrafter(io, a, home)).?, "/Qwen4-DSpine2-b8"));
 }
 
 /// Drafting pays where it was measured: CUDA, the head and its experts in VRAM.
