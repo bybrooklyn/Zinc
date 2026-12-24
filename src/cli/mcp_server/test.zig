@@ -48,9 +48,7 @@ pub const Home = struct {
     }
 
     pub fn deinit(g: *Home) void {
-        _ = libc.shutdown(g.s.fd, libc.SHUT.RDWR);
-        g.t.join();
-        _ = libc.close(g.s.fd);
+        @import("../../sys/pc.zig").closeListener(g.s.fd, g.s.port, g.t);
         // (the saved settings of this home were loaded: back to none)
         const s = @import("../../tools/settings.zig");
         s.source = s.defaults;

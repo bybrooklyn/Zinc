@@ -176,10 +176,20 @@ test "retry: a server that restarts is waited for, one that was never there is n
     try c.add(.{ .role = .user, .content = "hi" });
     var r: Remote = .{ .gpa = testing.allocator, .port = std.mem.bigToNative(u16, sa.port), .patience_ms = 5000 };
     var s: Seen = .{};
+    { // (macOS does not answer for a port that is taken and not listened on: this one is given back)
+        const gone = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+        defer _ = libc.close(gone);
+        var other = sa;
+        other.port = 0;
+        try testing.expectEqual(0, libc.bind(gone, @ptrCast(&other), len));
+        try testing.expectEqual(0, libc.getsockname(gone, @ptrCast(&other), &len));
+        r.port = std.mem.bigToNative(u16, other.port);
+    }
     const t0 = @import("term.zig").nowMs();
     try testing.expectError(error.Server, r.reply(&c, s.sink()));
     try testing.expect(@import("term.zig").nowMs() - t0 < 1000);
     r.last.prompt = 10; // it has answered before
+    r.port = std.mem.bigToNative(u16, sa.port);
     var script: rig.Script = .{ .fd = fd, .port = r.port, .replies = &.{says("back")}, .a = ar.allocator() };
     const T = struct {
         fn later(x: *rig.Script) void {
