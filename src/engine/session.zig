@@ -140,6 +140,8 @@ pub const Session = struct {
     runner: ?Runner = null,
     /// A cap on thinking tokens (think_budget.zig), set and cleared by the caller.
     think: ?*think_budget.Budget = null,
+    /// The same cap on its way through the runner, which keeps it inside the reply; set by think_budget.
+    cap: ?@import("think_cap.zig").Cap = null,
     /// Token counts of the reply being generated (sampler penalties), set by streamPlain.
     counts: ?*sampler.Counts = null,
     /// Set by the caller (zn chat, the agent loop, /v1 turns): the repeat guard ends a
@@ -2941,6 +2943,7 @@ test {
     _ = @import("constrained_test.zig");
     _ = @import("think_budget.zig");
     _ = @import("think_budget_test.zig");
+    _ = @import("think_cap.zig");
 }
 
 test "walkTree: one sample a position, from the target at temperature > 0" {

@@ -1,6 +1,7 @@
-//! A cap on thinking tokens (Session.think). At the cap the reply stops, a short bridge and
-//! </think> go in, and a second generateStream carries on from the same state: the history
-//! is a prefix of the new prompt, so only the bridge is prefilled.
+//! A cap on thinking tokens (Session.think). At the cap a short bridge and </think> go in and the
+//! answer follows. A session alone does it in two legs from the same state: the history is a prefix
+//! of the second prompt, so only the bridge is prefilled. The scheduler does it inside the reply
+//! (think_cap.zig).
 const std = @import("std");
 const sampler = @import("../tok/sampler.zig");
 const Session = @import("session.zig").Session;
@@ -56,6 +57,14 @@ pub fn run(
     ctx: anytype,
     comptime on_token: fn (@TypeOf(ctx), u32) anyerror!void,
 ) !usize {
+    if (s.runner != null) {
+        s.cap = .init(b.*);
+        defer {
+            b.* = s.cap.?.b;
+            s.cap = null;
+        }
+        return s.streamPlain(alloc, prompt, max_tokens, stop_id, params, ctx, on_token);
+    }
     const W = struct {
         b: *Budget,
         ctx: @TypeOf(ctx),
@@ -130,8 +139,7 @@ pub fn run(
     defer next.deinit(alloc);
     try next.appendSlice(alloc, prompt);
     try next.appendSlice(alloc, w.ids.items);
-    const past = if (s.runner == null) extra(s.history.items, next.items, b.end, stop_id, s.model.cfg.eos_token_id) else null;
-    if (past) |more| {
+    if (extra(s.history.items, next.items, b.end, stop_id, s.model.cfg.eos_token_id)) |more| {
         for (more) |id| {
             w.pass(id) catch |e| return if (e == error.StopSequence) w.ids.items.len else e;
             if (s.constraint) |c| c.advance(id);

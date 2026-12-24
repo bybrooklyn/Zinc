@@ -34,6 +34,8 @@ pub const Ticket = struct {
     constraint: ?*Constraint = null,
     /// Its stop strings (Session.stops): the scheduler's until done, freed at retire.
     watch: @import("stops.zig").Watch = .{},
+    /// Its thinking cap (Session.cap): the scheduler's until done.
+    think: ?@import("../engine/think_cap.zig").Cap = null,
     /// A draft (docs/29, read-ahead): prefill only, in the free time of an idle server. It
     /// ends at the next chunk once `preempt` is set (a real request came in).
     spec: bool = false,
@@ -135,7 +137,7 @@ pub fn run(ctx: *anyopaque, s: *Session, alloc: std.mem.Allocator, prompt: []con
     if (prompt.len >= s.max_context) return error.ContextTooLong;
     const hook = s.st.chunk_hook;
     s.read_at = 0;
-    var t: Ticket = .{ .prompt = prompt, .images = s.images, .max_tokens = max_tokens, .stop_id = stop_id, .params = params, .prng = s.prng, .constraint = s.constraint, .watch = .{ .tok = s.stops.tok, .filt = .{ .stops = s.stops.list } }, .guard_repeat = s.guard_repeat and s.constraint == null, .guard_skip = s.guard_skip };
+    var t: Ticket = .{ .prompt = prompt, .images = s.images, .max_tokens = max_tokens, .stop_id = stop_id, .params = params, .prng = s.prng, .constraint = s.constraint, .watch = .{ .tok = s.stops.tok, .filt = .{ .stops = s.stops.list } }, .guard_repeat = s.guard_repeat and s.constraint == null, .guard_skip = s.guard_skip, .think = s.cap };
     defer t.out.deinit(q.gpa);
     q.submit(q.ctx, &t);
     var got: std.ArrayList(u32) = .empty;
@@ -202,6 +204,7 @@ pub fn run(ctx: *anyopaque, s: *Session, alloc: std.mem.Allocator, prompt: []con
         if (done) break;
         std.Io.sleep(q.io, .fromMicroseconds(500), .awake) catch {};
     }
+    s.cap = t.think;
     s.reused_tokens = t.reused;
     s.restored_tokens = t.restored;
     s.reuse_src = t.src;

@@ -289,6 +289,7 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     r.len = 1;
     r.k = 0;
     r.proposed = 0;
+    r.drafted = 0; // (or a round of forced tokens scored the last round's drafts again)
     r.alt_n = 0;
     r.adapted = false;
     r.sel = null;
@@ -297,7 +298,7 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     r.toks[0] = t.next;
     r.draft_ns = 0;
     const o = r.opts orelse return;
-    const room = t.budget - t.produced; // the pending token is handed over already
+    const room = @min(t.budget - t.produced, if (t.think) |*k| k.left() else std.math.maxInt(usize)); // the pending token is handed over already
     const ss = s.sessionOf(t.slot);
     // a rejected token's PLE ring slot must not overwrite a kept one's (as Session)
     const most = if (s.bd != null) @import("../engine/verify_dev.zig").Verify.maxTokens(&ss.st) - 1 else r.cap;
@@ -308,7 +309,12 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     const V = s.model.cfg.vocab_size;
     try ss.history.append(s.gpa, t.next);
     defer _ = ss.history.pop();
-    // the grammar's forced run: drafts that hold (not the drafter's, so not scored)
+    // the thinking cap's bridge, or the grammar's forced run: drafts that hold (not the drafter's, so not scored)
+    if (t.think) |*k| {
+        r.k = k.rest(out);
+        r.len = r.k + 1;
+        if (r.k > 0) return;
+    }
     const forced = if (t.constraint) |c| c.forced() else &.{};
     if (forced.len > 0) {
         const n = @min(forced.len, out.len);
@@ -685,8 +691,7 @@ fn walkLong(s: *Scheduler, t: *Ticket, path: []const u32) !?Walk {
             if (w.pos == 0) return null;
             return .{ .pos = w.pos - 1, .accepted = w.accepted - 1, .next = path[w.pos], .lost = e };
         }
-        const chosen = if (greedy) rows.id(w.pos) else try s.verify(t, rows.row(w.pos), draft);
-        if (greedy) try t.counts.add(s.gpa, chosen);
+        const chosen = if (greedy) try s.choose(t, rows.id(w.pos)) else try s.verify(t, rows.row(w.pos), draft);
         if (chosen != draft) break chosen;
         w.accepted += 1;
         if (chosen == s.model.cfg.eos_token_id or chosen == t.stop_id) break chosen;

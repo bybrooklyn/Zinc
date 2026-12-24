@@ -711,6 +711,7 @@ pub const Scheduler = struct {
         t.restore_ns = ss.restore_ns;
         t.budget = grant;
         t.grant = grant;
+        if (t.think) |*k| k.granted(grant);
         t.mem_alone = grant;
         t.checked = 1; // recheck at the first token: the prompt's KV is in the slots then
         t.t0 = now(s.io);
@@ -896,8 +897,9 @@ pub const Scheduler = struct {
         t.produced += 1;
         s.sessionOf(t.slot).tokens_generated += 1;
         s.tokens += 1;
-        if (t.produced >= t.checked and t.produced < t.mem_alone) s.recheck(t);
-        if (t.produced < t.budget or t.mem_paused) return true;
+        const more = if (t.think) |*k| k.sent(tok) else true;
+        if (more and t.produced >= t.checked and t.produced < t.mem_alone) s.recheck(t);
+        if (more and (t.produced < t.budget or t.mem_paused)) return true;
         t.truncated = true;
         s.finish(t);
         return false;
@@ -1110,16 +1112,22 @@ pub const Scheduler = struct {
     /// sampler.verify on t's row of logits (the allowed ids only, with an output set),
     /// masked and advanced by t's grammar if any (as Session.walk; the row is overwritten).
     pub fn verify(s: *Scheduler, t: *Ticket, row: []f32, draft: ?u32) !u32 {
-        const c = t.constraint orelse {
-            const id = try s.sample(t, row, draft);
-            try t.counts.add(s.gpa, id);
-            return id;
-        };
-        if (c.apply(row, null) == 0) return t.stop_id orelse s.model.cfg.eos_token_id;
-        const id = try s.sample(t, row, draft);
-        try t.counts.add(s.gpa, id);
-        c.advance(id);
-        return id;
+        if (t.think) |*k| if (k.forcing()) return s.choose(t, 0); // nothing to sample
+        if (t.constraint) |c| if (c.apply(row, null) == 0) return t.stop_id orelse s.model.cfg.eos_token_id;
+        return s.choose(t, try s.sample(t, row, draft));
+    }
+
+    /// `id`, or what t's thinking cap puts in its place (the bridge, or the end where no answer has
+    /// room any more), is t's next token.
+    pub fn choose(s: *Scheduler, t: *Ticket, id: u32) !u32 {
+        const eos = s.model.cfg.eos_token_id;
+        const got = if (t.think) |*k| k.take(id, id == eos or id == t.stop_id, t.budget) orelse {
+            t.truncated = true;
+            return t.stop_id orelse eos;
+        } else id;
+        try t.counts.add(s.gpa, got);
+        if (t.constraint) |c| c.advance(got);
+        return got;
     }
 
     fn sample(s: *Scheduler, t: *Ticket, row: []const f32, draft: ?u32) !u32 {
@@ -1501,6 +1509,7 @@ test {
     _ = @import("defer_sched_test.zig");
     _ = @import("stop_sched_test.zig");
     _ = @import("guard_sched_test.zig");
+    _ = @import("think_sched_test.zig");
     _ = @import("disk_sched_test.zig");
     _ = @import("spill_sched_test.zig");
     _ = @import("draft_test.zig");
