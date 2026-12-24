@@ -19,11 +19,13 @@ pub const Question = struct {
     many: bool = false,
     other: []const u8 = "Type something else", // the answer to type; "": none
     at: usize = 0, // the choice the mark starts on
+    secret: bool = false, // what is typed does not show
 };
 
 pub const max_questions = 4;
 pub const max_choices = 24;
 const max_typed = 2000;
+const hidden: []const u8 = &@as([200]u8, @splat('*'));
 
 pub const Panel = struct {
     gpa: std.mem.Allocator,
@@ -34,6 +36,8 @@ pub const Panel = struct {
     picked: [max_questions]u32 = @splat(0),
     typed: [max_questions]std.ArrayList(u8) = @splat(.empty),
     state: enum { open, done, closed } = .open,
+    finder: ?*@import("finder.zig").Finder = null, // a long list to search (then `qs` is its own)
+    gone: ?*std.atomic.Value(bool) = null, // true: what it waited for came another way (loop.zig)
 
     pub fn init(gpa: std.mem.Allocator, title: []const u8, qs: []const Question) Panel {
         var p: Panel = .{ .gpa = gpa, .title = title, .qs = qs[0..@min(qs.len, max_questions)] };
@@ -42,7 +46,10 @@ pub const Panel = struct {
     }
 
     pub fn deinit(p: *Panel) void {
-        for (&p.typed) |*t| t.deinit(p.gpa);
+        for (&p.typed) |*t| {
+            std.crypto.secureZero(u8, t.allocatedSlice());
+            t.deinit(p.gpa);
+        }
     }
 
     /// Rows to choose from: the choices and the one to type.
@@ -78,6 +85,7 @@ pub const Panel = struct {
             p.state = .closed;
             return;
         }
+        if (p.finder) |f| if (try f.key(p, k)) return;
         if (p.tab == p.qs.len) switch (k) {
             .left, .back_tab => p.tab -= 1,
             .enter => p.state = .done,
@@ -102,6 +110,7 @@ pub const Panel = struct {
                 },
                 .kill_start, .kill_word => if (p.onOther()) line.clearRetainingCapacity(),
                 .char => if (p.onOther()) {
+                    if (q.secret) try line.ensureTotalCapacity(p.gpa, max_typed + 8); // no copies of it left behind
                     if (line.items.len < max_typed) try line.appendSlice(p.gpa, k.bytes());
                 } else if (k.char.n == 1) {
                     const c = k.char.b[0];
@@ -203,7 +212,7 @@ pub const Panel = struct {
             const lead: usize = 2 + digits(c + 1) + 2 + @as(usize, if (q.many) 4 else 0);
             const have = width -| (lead + 1);
             if (own) {
-                const t = p.typed[i].items;
+                const t = if (q.secret) hidden[0..@min(p.typed[i].items.len, hidden.len)] else p.typed[i].items;
                 if (t.len > 0) { // its end shows
                     var from: usize = 0;
                     while (text.width(t[from..]) > have -| 1) from = text.next(t, from);
@@ -234,7 +243,7 @@ pub const Panel = struct {
             try w.writeAll("\n");
             row += 1;
         }
-        const hint = if (p.onOther()) "enter takes what you typed" ++ sep ++ "↑↓ choose" ++ sep ++ "esc cancels" else if (q.many) "↑↓ choose" ++ sep ++ "space marks" ++ sep ++ "→ goes on" ++ sep ++ "esc cancels" else if (p.alone()) "↑↓ choose" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else "↑↓ choose" ++ sep ++ "←→ switch" ++ sep ++ "enter takes it" ++ sep ++ "esc cancels";
+        const hint = if (p.finder != null) "↑↓ choose" ++ sep ++ "type to search" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else if (p.onOther()) "enter takes what you typed" ++ sep ++ "↑↓ choose" ++ sep ++ "esc cancels" else if (q.many) "↑↓ choose" ++ sep ++ "space marks" ++ sep ++ "→ goes on" ++ sep ++ "esc cancels" else if (p.alone()) "↑↓ choose" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else "↑↓ choose" ++ sep ++ "←→ switch" ++ sep ++ "enter takes it" ++ sep ++ "esc cancels";
         try w.print("\n  {s}{s}{s}\n", .{ dim, wrap.truncate(&cut, hint, width - 3), off });
         return out;
     }
@@ -403,4 +412,19 @@ test "a panel: there is room between the question and its answers, where the win
     var b: [32]u8 = undefined;
     try std.testing.expect(p.state == .done);
     try std.testing.expectEqualStrings("use b", p.answer(&b, 0));
+}
+
+test "a panel: a key that is typed does not show, and can be read once it is taken" {
+    const a = std.testing.allocator;
+    const q = [_]Question{.{ .text = "The key", .choices = &.{}, .other = "Paste it here", .secret = true }};
+    var p: Panel = .init(a, "", &q);
+    defer p.deinit();
+    try press(&p, "sk-abc\x1b[200~123\x1b[201~");
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const d = try p.draw(&out.writer, 40, 20, false);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "*********") != null and std.mem.indexOf(u8, out.written(), "sk-") == null and std.mem.indexOf(u8, out.written(), "123") == null);
+    try std.testing.expect(d.cursor != null);
+    try press(&p, "\r");
+    try std.testing.expectEqualStrings("sk-abc123", p.words(0));
 }

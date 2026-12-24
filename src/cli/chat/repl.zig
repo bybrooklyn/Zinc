@@ -191,11 +191,25 @@ pub const Chat = struct {
         c.setTools();
     }
 
+    /// Another model answers or helps: the tools, the rules and the name on screen follow.
+    pub fn changed(c: *Chat) !void {
+        const w = c.eng.remote.who orelse return;
+        c.info.model = w.label();
+        if (c.coder != null) c.setTools();
+        try c.setSystemText(c.system_user);
+        c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);
+    }
+
     fn setTools(c: *Chat) void {
         const k = c.coder.?;
         const zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0 });
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
-        c.eng.remote.project = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
+        const own_ = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
+        c.eng.remote.project = own_;
+        const w = c.eng.remote.who orelse return;
+        k.who = w;
+        w.base = own_;
+        c.eng.remote.project = w.tools(std.heap.page_allocator, c.eng.remote.far() != null) catch own_;
     }
 
     /// The system prompt as sent: the user's part, the project tools' rules, the skills, the project instructions.
@@ -205,7 +219,8 @@ pub const Chat = struct {
         c.system_user = duped;
         const u = std.mem.trim(u8, c.system_user, " \t\r\n");
         const p = std.mem.trim(u8, c.instructions.text, " \t\r\n");
-        const parts = [_][]const u8{ u, c.coder_text, if (c.coder != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p };
+        const far = c.eng == .remote and c.eng.remote.far() != null; // (Zinc's server adds this one itself)
+        const parts = [_][]const u8{ u, c.coder_text, if (far and c.coder != null) @import("../../tools/guard.zig").short else "", if (c.coder != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p };
         var joined: std.ArrayList(u8) = .empty;
         defer joined.deinit(c.gpa);
         for (parts) |x| if (x.len > 0) {
@@ -602,7 +617,7 @@ pub const Chat = struct {
         const r0 = c.eng.remote;
         k.web = k.web or r0.web;
         for (c.convo.msgs.items) |*m| k.web = k.web or std.mem.startsWith(u8, m.content, convo_zig.ran_mark);
-        k.chat = .{ .convo = &c.convo, .server = .{ .port = r0.port, .key = r0.key }, .slots = r0.slots, .pasted = &c.pasted };
+        k.chat = .{ .convo = &c.convo, .server = .{ .port = r0.port, .key = r0.key, .via = if (r0.port == 0) r0.far() else null, .who = r0.who }, .slots = r0.slots, .pasted = &c.pasted };
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -639,7 +654,10 @@ pub const Chat = struct {
         c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);
         c.disp.begin();
         const level = c.convo.think;
-        if (c.step_level) |l| c.convo.think = l;
+        // (a provider's model has one level for a whole exchange, or its cache is lost)
+        if (c.step_level) |l| if (c.eng != .remote or c.eng.remote.far() == null) {
+            c.convo.think = l;
+        };
         if (c.tee) |t| try t.begin(c.info.model);
         const got = if (more) c.eng.local.cont(c.sink()) else c.eng.reply(&c.convo, c.sink());
         c.convo.think = level;
@@ -674,7 +692,7 @@ pub const Chat = struct {
             defer c.gpa.free(rs);
             _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
-        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text) else null });
+        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text) else null });
         if (r.calls.len > 0) {
             if (try c.runCalls(r.calls)) return true;
             try c.save();
@@ -928,7 +946,8 @@ pub const Chat = struct {
             },
             .undo => try takeback.undo(c),
             .redo => try takeback.redo(c),
-            .model => try c.model(),
+            .model => |arg| try @import("models.zig").run(c, arg),
+            .providers => |arg| try @import("providers.zig").run(c, arg),
             .compact => |focus| shorten.run(c, focus, null) catch |e| if (e != error.ReplyFailed) return e,
             .copy => try c.copy(),
             .config => try @import("prefs.zig").run(c),
@@ -1025,7 +1044,7 @@ pub const Chat = struct {
         if (p.hasPenalties()) try c.note("              presence {d}, frequency {d}, repetition {d}", .{ p.presence_penalty, p.frequency_penalty, p.repetition_penalty });
     }
 
-    fn model(c: *Chat) !void {
+    pub fn model(c: *Chat) !void {
         if (c.eng == .remote) return info.model(c.eng.remote, c);
         const m = c.eng.local.session.model;
         try c.note("model {s}: {d} layers, {d} experts ({d} a token), vocab {d}", .{ c.info.model, m.cfg.numLayers(), m.cfg.num_experts, m.cfg.top_k, m.cfg.vocab_size });

@@ -14,7 +14,8 @@ pub const Case = struct {
     web: bool = false, // text from the web or from other people is in the chat
     host: ?[]const u8 = null, // a sandboxed command that wants to go there, in a chat with web text
 };
-pub const Server = struct { port: u16, key: ?[]const u8 = null };
+/// `via`: there is no Zinc server, so the chat's own model is asked, whoever's it is.
+pub const Server = struct { port: u16, key: ?[]const u8 = null, via: ?*const @import("../providers/conn.zig").Conn = null, who: ?*@import("who.zig").Who = null };
 pub var timeout_ms: i64 = 8000; // tests shorten it
 pub const Answer = struct {
     allow: bool = false,
@@ -83,10 +84,14 @@ pub const system =
 /// More than this of the user's own text and it is not asked: a "don't" must not get lost.
 const said_max = 32 << 10;
 
+fn asked(a: Allocator, x: Case) ![]const u8 {
+    return std.json.Stringify.valueAlloc(a, .{ .project = x.project, .person_wrote = x.said, .command = x.command, .connects_to = x.host, .web_text = @as(?bool, if (x.web) true else null) }, .{ .emit_null_optional_fields = false });
+}
+
 pub fn request(a: Allocator, x: Case) ![]u8 {
     var enums: [answers.len][]const u8 = undefined;
     for (answers, &enums) |y, *e| e.* = y[0];
-    const text = try std.json.Stringify.valueAlloc(a, .{ .project = x.project, .person_wrote = x.said, .command = x.command, .connects_to = x.host, .web_text = @as(?bool, if (x.web) true else null) }, .{ .emit_null_optional_fields = false });
+    const text = try asked(a, x);
     const M = struct { role: []const u8, content: []const u8 };
     return std.json.Stringify.valueAlloc(a, .{
         .messages = [_]M{ .{ .role = "system", .content = system }, .{ .role = "user", .content = text } },
@@ -103,6 +108,7 @@ pub fn ask(a: Allocator, s: Server, x: Case, ctx: *anyopaque, stop: *const fn (*
     var n: usize = 0;
     for (x.said) |t| n += t.len;
     if (n > said_max) return .{ .why = "You wrote too much in this chat for a quick check." };
+    if (s.via) |c| return elsewhere(a, c, s.who, x, ctx, stop);
     const body = try request(a, x);
     const fd = hc.connect(s.port, 5) orelse return .{ .why = "The check did not answer." };
     defer _ = libc.close(fd);
@@ -120,6 +126,36 @@ pub fn ask(a: Allocator, s: Server, x: Case, ctx: *anyopaque, stop: *const fn (*
         try got.appendSlice(a, buf[0..@intCast(k)]);
     }
     return read(a, got.items);
+}
+
+/// The same question to a provider's model. Nothing makes it keep to the answers, so it is told
+/// them; what is none of them is a question to the user.
+fn elsewhere(a: Allocator, c: *const @import("../providers/conn.zig").Conn, w: ?*@import("who.zig").Who, x: Case, ctx: *anyopaque, stop: *const fn (*anyopaque) bool) !Answer {
+    const T = struct {
+        end: i64,
+        ctx: *anyopaque,
+        stop: *const fn (*anyopaque) bool,
+        fn over(p: *anyopaque) bool {
+            const t: *@This() = @ptrCast(@alignCast(p));
+            return now() >= t.end or t.stop(t.ctx);
+        }
+    };
+    var t: T = .{ .end = now() + 4 * timeout_ms, .ctx = ctx, .stop = stop }; // (it is further away, and may think first)
+    var cv: @import("convo.zig").Convo = .init(a);
+    try cv.setSystem(system ++ "\n\nAnswer with one of these and nothing else: allow | ask: told not to | ask: not asked for | ask: hard to undo | ask: beyond the project");
+    cv.think = .{ .tokens = 512 };
+    try cv.add(.{ .role = .user, .content = try asked(a, x) });
+    var sink = @import("../providers/got.zig").quiet.sink;
+    sink.ctx = &t;
+    sink.stop = T.over;
+    var bare: usize = 0;
+    var said: @import("../providers/conn.zig").Said = .{};
+    const r = c.reply(a, &cv, .{ .level = cv.think, .bare = &bare }, sink, &said) catch return .{ .why = "The check did not answer." };
+    if (w) |y| y.paid(r.stats.cost);
+    if (r.stats.interrupted) return .{ .why = if (stop(ctx)) "The check was broken off." else "The check took too long." };
+    const s = std.mem.trim(u8, r.text, " \r\n\t\"'`.");
+    for (answers, 0..) |y, i| if (std.mem.eql(u8, s, y[0])) return .{ .allow = i == 0, .told = i == 1, .why = y[1] };
+    return .{ .why = "The check gave no clear answer." };
 }
 
 pub fn read(a: Allocator, reply: []const u8) Answer {

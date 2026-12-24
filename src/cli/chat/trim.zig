@@ -30,7 +30,9 @@ fn tokens(bytes: usize) usize {
 pub fn run(c: *Chat, limit: usize) !bool {
     if (c.eng != .remote) return false;
     const r = c.eng.remote;
-    if (r.last.context < limit) return false;
+    // a provider's model is as fast in a long chat, and what it has read costs less than reading anew
+    const most = if (r.far() == null) limit else if (r.n_ctx == 0) return false else r.n_ctx / 10 * 7;
+    if (r.last.context < most) return false;
     const saved = try cut(c.convo.arena.allocator(), c.convo.msgs.items, false);
     if (saved < worth) return false;
     _ = try cut(c.convo.arena.allocator(), c.convo.msgs.items, true);

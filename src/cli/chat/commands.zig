@@ -24,7 +24,8 @@ pub const Cmd = union(enum) {
     retry,
     undo,
     redo,
-    model,
+    model: []const u8, // empty: pick one; else part of its name
+    providers: []const u8, // empty: list; else one to add
     history: []const u8, // empty: list; N or an id: continue it
     instructions,
     config,
@@ -62,7 +63,8 @@ pub const list = [_]Named{
     .{ .name = "/think", .desc = "how long it may think", .arg = .optional },
     .{ .name = "/image", .desc = "attach a picture to the next message", .arg = .needed },
     .{ .name = "/retry", .desc = "answer the last message again" },
-    .{ .name = "/model", .desc = "the model, its context and where it runs" },
+    .{ .name = "/model", .desc = "who answers: Zinc's own model, or one of a provider", .arg = .optional },
+    .{ .name = "/providers", .desc = "OpenRouter, ChatGPT, Ollama and others: connect or remove them", .arg = .optional },
     .{ .name = "/help", .desc = "every command and key" },
     .{ .name = "/stats", .desc = "speed and token counts" },
     .{ .name = "/instructions", .desc = "the AGENTS.md and CLAUDE.md files it follows" },
@@ -169,7 +171,9 @@ pub const help =
     \\  settings
     \\    /config                  start mode, thinking, notifications
     \\    /think <how long>        auto, off, low, medium, high, xhigh or a number of tokens; show or hide
-    \\    /model  /stats           the model and where it runs; speed and token counts
+    \\    /model [name]            who answers: Zinc's own model, or one of a provider
+    \\    /providers               connect or remove OpenRouter, ChatGPT, Ollama and others
+    \\    /stats                   speed, tokens and cost
     \\    /system <text>           the system prompt (nothing: show it; -: the usual one again)
     \\    /max <tokens>            the longest answer (auto: as the context allows)
     \\    /save  /load <file>      the conversation to a file and back
@@ -289,7 +293,8 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "undo")) return .undo;
     if (eq(name, "plan")) return .{ .plan = arg };
     if (eq(name, "redo")) return .redo;
-    if (eq(name, "model")) return .model;
+    if (eq(name, "model") or eq(name, "models")) return .{ .model = arg };
+    if (eq(name, "providers") or eq(name, "connect") or eq(name, "login")) return .{ .providers = arg };
     if (eq(name, "history")) return .{ .history = arg };
     if (eq(name, "instructions")) return .instructions;
     if (eq(name, "copy")) return .copy;

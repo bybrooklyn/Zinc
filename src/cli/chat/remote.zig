@@ -13,6 +13,8 @@ const wire = @import("wire.zig");
 const js = @import("../../sys/json_fast.zig");
 const coder = @import("coder.zig");
 const think_level = @import("../../tok/think_level.zig");
+const Who = @import("who.zig").Who;
+const conn = @import("../providers/conn.zig");
 
 pub const Remote = struct {
     gpa: std.mem.Allocator,
@@ -38,7 +40,7 @@ pub const Remote = struct {
     /// server starts each turn tainted (zinc_project_instructions, the injection gate).
     project_instructions: bool = false,
     /// the server's message for the last failed reply
-    err_buf: [256]u8 = undefined,
+    err_buf: [700]u8 = undefined,
     err_msg: []const u8 = "",
     /// Stable per-process conversation id sent as zinc_conversation: without
     /// it every harness turn names a fresh workspace/shell and "always"
@@ -55,6 +57,12 @@ pub const Remote = struct {
 
     /// this reply may call no tool (shorten.zig)
     no_calls: bool = false,
+
+    /// Who answers when it is not this server but a provider's model; `as`: this one, for a
+    /// subagent, whatever the chat uses. `bare`: conn.Opts.
+    who: ?*Who = null,
+    as: ?*const conn.Conn = null,
+    bare: usize = 0,
 
     /// The request that `early` sent, until its answer is in.
     ahead: ?Ahead = null,
@@ -88,6 +96,7 @@ pub const Remote = struct {
     /// While the user reads or types, the server reads all that stands before their next
     /// message, and keeps it: the message then costs only its own words. Asks for no token.
     pub fn early(r: *Remote, convo: *Convo) !void {
+        if (r.far() != null) return;
         if (r.ahead) |*x| {
             if (!x.done.load(.acquire)) return;
             r.settle(0, null);
@@ -122,6 +131,21 @@ pub const Remote = struct {
         x.th.?.join();
         _ = libc.close(x.fd);
         r.ahead = null;
+    }
+
+    /// The provider's model that answers; null: this server does.
+    pub fn far(r: *const Remote) ?*const conn.Conn {
+        return r.as orelse if (r.who) |w| w.now.load(.acquire) else null;
+    }
+
+    fn elsewhere(r: *Remote, c: *const conn.Conn, convo: *const Convo, sink: turn.Sink) !turn.Reply {
+        r.err_msg = "";
+        r.ensureConvId();
+        var said: conn.Said = .{};
+        const got = c.reply(r.gpa, convo, .{ .tools = if (r.tools) r.project else "", .level = convo.think, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .chat = r.conv_id, .bare = &r.bare }, sink, &said) catch |e| return if (e == error.Server) r.fail("{s}", .{said.text()}) else e;
+        r.last = got.stats;
+        if (r.who) |w| w.paid(got.stats.cost);
+        return got;
     }
 
     pub fn ensureConvId(r: *Remote) void {
@@ -238,6 +262,7 @@ pub const Remote = struct {
     /// One turn. A server whose context cannot hold Zinc's tool prompt refuses the opt-in
     /// turn with the context-limit error: say so once and chat without the tools.
     pub fn reply(r: *Remote, convo: *const Convo, sink: turn.Sink) !turn.Reply {
+        if (r.far()) |c| return r.elsewhere(c, convo, sink);
         r.settle(180_000, sink);
         return r.replyOnce(convo, sink) catch |e| {
             if (e != error.Server or !r.tools or std.mem.indexOf(u8, r.err_msg, "context limit") == null) return e;

@@ -1151,6 +1151,7 @@ test {
     _ = @import("chat/crew.zig");
     _ = @import("chat/hooks.zig");
     _ = @import("chat/pty.zig");
+    _ = @import("providers/conn.zig");
 }
 
 test "chat: an unknown flag names the flag, shows usage, exits nonzero" {

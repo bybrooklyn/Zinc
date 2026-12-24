@@ -50,7 +50,7 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
 const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
-pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search" };
+pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice" };
 
 const skill_json =
     \\{"type":"function","function":{"name":"skill","description":"Load a skill: its instructions, and leave to read its folder.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
@@ -154,6 +154,7 @@ pub const Coder = struct {
     jobs: ?*Jobs = null, // commands that may outlive their call; null: each is waited for
     plan_note: []const u8 = @import("convo.zig").plan_on, // what stands under a message in plan mode
     fenced: bool = false, // nothing of the user's outside the project may be read (mcp_server over the network)
+    who: ?*@import("who.zig").Who = null, // other models, and what they need here
 
     var no_skills: Skills = .{};
 
@@ -311,6 +312,7 @@ pub const Coder = struct {
             try q.put(a, "timeout", .{ .integer = @intCast(t.timeout_s) });
             return c.shell(a, q, sink);
         }
+        if (c.who) |w| if (try w.tool(c, a, x.name, o, sink)) |r| return r;
         const path = tool.str(o, "path") orelse return bad(a, x.name, "path is missing");
         if (c.planning and (std.mem.eql(u8, x.name, "edit_file") or std.mem.eql(u8, x.name, "write_file")))
             return .{ .ok = false, .text = "Plan mode is on: no file is changed. Put this change into the plan.", .summary = try std.fmt.allocPrint(a, "Left {s} alone while planning", .{path}) };
@@ -352,7 +354,7 @@ pub const Coder = struct {
     }
 
     /// read_file: one file, or several in `paths`, each with the lines wanted of it behind it.
-    fn readFiles(c: *Coder, a: Allocator, o: std.json.ObjectMap) !Result {
+    pub fn readFiles(c: *Coder, a: Allocator, o: std.json.ObjectMap) !Result {
         const list: []const std.json.Value = if (o.get("paths")) |v| if (v == .array) v.array.items else &.{} else &.{};
         if (list.len == 0) {
             const at = part(tool.str(o, "path") orelse return bad(a, "read_file", "path is missing"));
@@ -685,7 +687,7 @@ pub const Coder = struct {
         // (mcp_server) there is no wish of the user's to weigh this against
         const program = c.forProgram(); // (npm's registry: for what `shell` runs through npm.alone, and that is for a program's alone)
         if (program or said.items.len == 0) return .{ .allow = if (host) |h| @import("../../tools/url_out.zig").onlyGives(h) or (program and npm.registry(h) and try npm.installs(a, cmd)) else false, .why = "You did not ask for this." };
-        if (x.slots == 1) return .{ .why = "This server holds one chat at a time, so nothing checked this." }; // the check would push this one out
+        if (x.slots == 1 and x.server.via == null) return .{ .why = "This server holds one chat at a time, so nothing checked this." }; // the check would push this one out
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Checking ", first }));
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
         defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
@@ -732,7 +734,7 @@ pub const Coder = struct {
     const Said = union(enum) { yes, always, no: ?[]const u8 }; // no: in the user's words
 
     /// `args`: why, what "always" covers ("": it is not offered), and whether it is for outside.
-    fn question(c: *Coder, a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
+    pub fn question(c: *Coder, a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
         const f = sink.approve orelse return .{ .no = null }; // nobody there to ask
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
         const d = try f(sink.ctx, if (args.always.len == 0) once else name, try std.json.Stringify.valueAlloc(a, args, .{}), "");

@@ -1,0 +1,259 @@
+//! Who answers in this chat: Zinc's own server, or a model of a provider the user connected
+//! (src/cli/providers). One of these stands behind the chat and all the copies of its Remote,
+//! so a change of model reaches the side question and the subagents, too. It also counts what
+//! was spent.
+const std = @import("std");
+const libc = @import("../../sys/pc.zig").c;
+const Allocator = std.mem.Allocator;
+const Remote = @import("remote.zig").Remote;
+const Coder = @import("coder.zig").Coder;
+const turn = @import("turn.zig");
+const table = @import("../providers/table.zig");
+const conn = @import("../providers/conn.zig");
+const Conn = conn.Conn;
+const Model = @import("../providers/model.zig").Model;
+const Keys = @import("../providers/keys.zig").Keys;
+const wire = @import("../providers/wire.zig");
+const store = @import("../providers/store.zig");
+const chatgpt = @import("../providers/chatgpt.zig");
+const web_here = @import("web_here.zig");
+const advice = @import("advice.zig");
+const Result = @import("../../tools/tool.zig").Result;
+
+/// What a subagent's `model` calls Zinc's own.
+pub const zinc = "zinc";
+
+pub const Who = struct {
+    ar: std.heap.ArenaAllocator, // for as long as the chat: a reply may still use what was dropped
+    io: std.Io,
+    data: []const u8, // ~/.zinc
+    root: []const u8 = "", // the project
+    s: store.Store = undefined,
+    keys: Keys = undefined,
+    wire: wire.Wire,
+    plan: ?*chatgpt.Holder = null,
+    made: std.ArrayList(Made) = .empty,
+    mu: std.Io.Mutex = .init,
+    now: std.atomic.Value(?*const Conn) = .init(null), // null: Zinc's own server
+    zinc: bool = false, // there is one
+    home: struct { n_ctx: usize = 0, card_ctx: usize = 0, vision: bool = false, slots: usize = 0, name: []const u8 = "" } = .{},
+    nanos: std.atomic.Value(u64) = .init(0), // billionths of a dollar, in this session
+    base: []const u8 = "", // the terminal's own tools, before anything is added
+    web: web_here.Web = .{},
+    lists: std.ArrayList(List) = .empty, // each provider's models, as asked in this session
+    catalogue: []const u8 = @import("../providers/models.zig").catalogue, // (the tests have their own)
+    openrouter: []const u8 = @import("../providers/openrouter.zig").site,
+
+    const List = struct { id: []const u8, models: []const Model };
+    const Made = struct { name: []const u8, c: *const Conn };
+
+    pub fn init(w: *Who, gpa: Allocator, io: std.Io, data: []const u8) !void {
+        w.* = .{ .ar = .init(gpa), .io = io, .data = "", .wire = .init(gpa, io) };
+        const a = w.ar.allocator();
+        w.data = try a.dupe(u8, data);
+        w.keys = .{ .io = io, .file = try std.fmt.allocPrint(a, "{s}/keys.json", .{data}) };
+        w.s = .load(a, io, try std.fmt.allocPrint(a, "{s}/providers.json", .{data}));
+    }
+
+    pub fn deinit(w: *Who) void {
+        w.wire.deinit();
+        w.ar.deinit();
+    }
+
+    // ---- models ----
+
+    /// The model "provider/model", ready to answer; null: it is not among those chosen before.
+    pub fn conn(w: *Who, name: []const u8) !?*const Conn {
+        w.mu.lockUncancelable(w.io);
+        defer w.mu.unlock(w.io);
+        for (w.made.items) |m| if (std.mem.eql(u8, m.name, name)) return m.c;
+        const p = w.s.d.pick(name) orelse return null;
+        const from = w.s.d.provider(p.provider).?;
+        const a = w.ar.allocator();
+        const c = try a.create(Conn);
+        c.* = .{ .io = w.io, .wire = &w.wire, .entry = from.entry(), .model = p.model, .by = try a.dupe(u8, name), .root = w.root };
+        switch (from.key) {
+            .none => {},
+            .stored => c.key = w.keys.get(a, from.id) orelse "",
+            .env => c.key = envKey(&c.entry) orelse "",
+            .sign_in => c.keyer = (try w.holder()).keyer(),
+        }
+        try w.made.append(a, .{ .name = c.by, .c = c });
+        return c;
+    }
+
+    /// The ChatGPT session's keeper.
+    pub fn holder(w: *Who) !*chatgpt.Holder {
+        if (w.plan) |h| return h;
+        const a = w.ar.allocator();
+        const h = try a.create(chatgpt.Holder);
+        h.* = .{ .a = a, .io = w.io, .wire = &w.wire, .keys = w.keys, .lock_file = try std.fmt.allocPrint(a, "{s}/chatgpt.lock", .{w.data}) };
+        w.plan = h;
+        return h;
+    }
+
+    /// Its key or its address changed: what stands ready for it is made anew.
+    pub fn forget(w: *Who, provider: []const u8) void {
+        var n: usize = 0;
+        for (w.made.items) |m| if (!(std.mem.startsWith(u8, m.name, provider) and m.name.len > provider.len and m.name[provider.len] == '/')) {
+            w.made.items[n] = m;
+            n += 1;
+        };
+        w.made.items.len = n;
+        if (w.plan) |h| if (std.mem.eql(u8, provider, h.id)) {
+            h.now = null;
+        };
+    }
+
+    pub fn unlist(w: *Who, provider: []const u8) void {
+        for (w.lists.items, 0..) |x, i| if (std.mem.eql(u8, x.id, provider)) {
+            _ = w.lists.swapRemove(i);
+            return;
+        };
+    }
+
+    /// Whether Zinc's server answers by now; then `r` can use it.
+    pub fn look(w: *Who, r: *Remote) !bool {
+        const running = @import("../running.zig");
+        const a = w.ar.allocator();
+        const t = running.target(w.io, a, std.fs.path.dirname(w.data) orelse return false);
+        if (running.probe(a, t.port) == null) return false;
+        const x = Remote.init(r.gpa, a, t.port, t.key) catch return false;
+        r.port = x.port;
+        r.key = x.key;
+        r.model_path = x.model_path;
+        if (r.params.given == 0) r.params = x.params;
+        w.found(&x, try @import("../chat.zig").modelLabel(a, t.port, x.model_path));
+        return true;
+    }
+
+    /// Zinc's server is there, of this size.
+    pub fn found(w: *Who, r: *const Remote, name: []const u8) void {
+        w.zinc = true;
+        w.home = .{ .n_ctx = r.n_ctx, .card_ctx = r.card_ctx, .vision = r.vision, .slots = r.slots, .name = name };
+    }
+
+    /// `name` answers from now on (null: Zinc's own model); it is remembered for the next start.
+    pub fn use(w: *Who, r: *Remote, name: ?[]const u8) !void {
+        const c: ?*const Conn = if (name) |n| try w.conn(n) orelse return error.NoModel else null;
+        w.s.d.main = if (c) |x| x.by else null;
+        try w.s.save();
+        w.answers(r, c);
+    }
+
+    pub fn answers(w: *Who, r: *Remote, c: ?*const Conn) void {
+        r.settle(0, null); // (Zinc's server may be reading ahead)
+        w.now.store(c, .release);
+        w.fit(r, c);
+    }
+
+    /// The sizes of `c` in `r`; null: those of Zinc's server.
+    pub fn fit(w: *const Who, r: *Remote, c: ?*const Conn) void {
+        r.bare = 0;
+        r.n_ctx = if (c) |x| x.model.ctx else w.home.n_ctx;
+        r.card_ctx = if (c == null) w.home.card_ctx else 0;
+        r.vision = if (c) |x| x.model.eyes else w.home.vision;
+        r.slots = if (c == null) w.home.slots else 5; // (as many at once as anyone allows)
+    }
+
+    /// The name on screen of whoever answers.
+    pub fn label(w: *const Who) []const u8 {
+        return if (w.now.load(.acquire)) |c| c.model.label() else w.home.name;
+    }
+
+    /// The model that helps Zinc's own; null: none, or it answers itself.
+    pub fn helper(w: *Who) ?*const Conn {
+        const c = (w.conn(w.s.d.helper orelse return null) catch return null) orelse return null;
+        return if (w.now.load(.acquire) == c) null else c;
+    }
+
+    // ---- money ----
+
+    pub fn paid(w: *Who, dollars: f64) void {
+        if (dollars > 0 and dollars < 1e6) _ = w.nanos.fetchAdd(@intFromFloat(dollars * 1e9), .monotonic);
+    }
+
+    pub fn spent(w: *const Who) f64 {
+        return @as(f64, @floatFromInt(w.nanos.load(.monotonic))) / 1e9;
+    }
+
+    /// "$0.42"; "" when nothing costs anything here.
+    pub fn bill(w: *const Who, buf: []u8) []const u8 {
+        const d = w.spent();
+        const priced = if (w.now.load(.acquire)) |c| c.model.price != null and !c.entry.plan and c.far() else false;
+        if (d == 0 and !priced) return "";
+        return money(buf, d);
+    }
+
+    // ---- tools ----
+
+    /// The tools that go along: `base`, and what other models need or bring. `far`: it is for a
+    /// provider's model, which has none of the Zinc server's.
+    pub fn tools(w: *Who, a: Allocator, far: bool) ![]const u8 {
+        if (w.base.len < 2) return w.base;
+        const h = w.helper();
+        const asks = h != null and w.s.d.advice != .no;
+        var s = w.base;
+        const l = try w.names(a, asks or far);
+        if (l.len > 0) s = try @import("subagent.zig").withModels(a, s, l);
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, s[0 .. s.len - 1]);
+        if (far) try out.print(a, ",{s}", .{try web_here.json(a)});
+        if (asks) try out.print(a, ",{s}", .{try advice.json(a, h.?.model.label())});
+        try out.append(a, ']');
+        return out.items;
+    }
+
+    /// The models a subagent can be given to, by the names the main one uses for them.
+    fn names(w: *Who, a: Allocator, others: bool) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        const now_ = w.now.load(.acquire);
+        if (now_ != null and w.zinc) try out.append(a, zinc);
+        if (others and w.s.d.advice != .no) for (w.s.d.used) |*p| {
+            if (w.s.d.provider(p.provider) == null or out.items.len == 6) continue;
+            const n = try std.fmt.allocPrint(a, "{s}/{s}", .{ p.provider, p.model.id });
+            if (now_ == null or !std.mem.eql(u8, now_.?.by, n)) try out.append(a, n);
+        };
+        return out.items;
+    }
+
+    /// A tool of these; null: it is somebody else's.
+    pub fn tool(w: *Who, k: *Coder, a: Allocator, name: []const u8, o: std.json.ObjectMap, sink: turn.Sink) !?Result {
+        if (std.mem.eql(u8, name, advice.name)) return try advice.run(w, k, a, o, sink);
+        return w.web.tool(w, k, a, name, o, sink);
+    }
+
+    /// Whether other models may be asked: the user says so once, and /providers changes it.
+    pub fn may(w: *Who, a: Allocator, who_: []const u8, sink: turn.Sink) !bool {
+        if (w.s.d.advice != .unasked) return w.s.d.advice == .yes;
+        const f = sink.questions orelse return false; // nobody is here: it stays unasked
+        const Q = @import("panel.zig").Question;
+        const yes = "Yes, whenever it helps";
+        const qs = [_]Q{.{
+            .text = try std.fmt.allocPrint(a, "May Zinc ask {s} for help when it is stuck?", .{who_}),
+            .note = "You are asked this once. /providers changes it.",
+            .choices = &.{ .{ .label = yes, .note = "It sends the problem and the pieces of code it picks. Files with logins stay here." }, .{ .label = "No, it works alone" } },
+            .other = "",
+        }};
+        const got = try f(sink.ctx, a, &qs) orelse return false;
+        w.s.d.advice = if (std.mem.eql(u8, got[0], yes)) .yes else .no;
+        w.s.save() catch {};
+        return w.s.d.advice == .yes;
+    }
+};
+
+pub fn envKey(e: *const table.Entry) ?[]const u8 {
+    if (e.env.len == 0 or e.env.len > 60) return null;
+    var b: [64]u8 = undefined;
+    const v = std.mem.span(libc.getenv(std.fmt.bufPrintSentinel(&b, "{s}", .{e.env}, 0) catch return null) orelse return null);
+    return @import("../providers/keys.zig").tidy(v);
+}
+
+/// Dollars as people write them, small sums with one more digit.
+pub fn money(buf: []u8, d: f64) []const u8 {
+    return (if (d > 0 and d < 0.1) std.fmt.bufPrint(buf, "${d:.3}", .{d}) else std.fmt.bufPrint(buf, "${d:.2}", .{d})) catch "";
+}
+
+test {
+    _ = @import("who_test.zig");
+}

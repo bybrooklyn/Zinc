@@ -79,6 +79,8 @@ pub const Stats = struct {
     answered_now: bool = false,
     /// the answer budget in force (0: unknown)
     max: usize = 0,
+    /// dollars, of a provider's reply (0: nothing, or it does not say)
+    cost: f64 = 0,
 
     pub fn tokPerS(s: Stats) f64 {
         if (s.tokens < 2 or s.decode_ns == 0) return 0;
@@ -92,8 +94,12 @@ pub const Reply = struct {
     stats: Stats,
     /// calls to the terminal's own tools: the exchange goes on with their results
     calls: []const convo_zig.Call = &.{},
+    /// a provider's: who it is, and what it wants back with this reply (convo.Msg)
+    by: []const u8 = "",
+    proof: []u8 = &.{},
 
     pub fn deinit(r: *Reply, gpa: std.mem.Allocator) void {
+        gpa.free(r.proof);
         for (r.calls) |c| for ([_][]const u8{ c.id, c.name, c.args }) |s| gpa.free(s);
         gpa.free(r.calls);
         gpa.free(r.text);

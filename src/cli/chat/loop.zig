@@ -342,6 +342,10 @@ const Composer = struct {
                 return;
             }
             const resized = b.dock.resize();
+            if (b.panel) |p| if (p.gone) |g| if (g.load(.acquire) and p.state == .open) {
+                p.state = .closed;
+                b.cond.signal(b.c.io);
+            };
             if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null) b.push(.job) catch {};
             // nothing goes on and nothing changed: the same picture is not even put together again
             const now = term.nowMs();

@@ -23,6 +23,11 @@ const keep_words = 12 << 10;
 /// Past this many tokens, with old output already out (trim.zig), a chat is slow: a summary helps.
 const slow = 48 << 10;
 
+/// (a provider's model does not get slow)
+fn slowIn(r: *const @import("remote.zig").Remote) usize {
+    return if (r.far() == null) slow else r.n_ctx;
+}
+
 /// About a tenth of a small context, or it would be full again at once.
 fn keepIn(n_ctx: usize) usize {
     return if (n_ctx == 0) keep_words else @min(keep_words, n_ctx * 2 / 5);
@@ -37,14 +42,15 @@ test "a small context keeps fewer of the user's words" {
 pub fn due(c: *Chat) bool {
     if (c.eng != .remote) return false;
     const r = c.eng.remote;
-    return r.n_ctx > 0 and r.last.context > @min(r.n_ctx / 5 * 4, slow * 4 / 3);
+    return r.n_ctx > 0 and r.last.context > @min(r.n_ctx / 5 * 4, slowIn(r) * 4 / 3);
 }
 
 /// From here on it is done while the user reads, before the next message has to wait for it.
 pub fn soon(c: *Chat) bool {
     if (c.eng != .remote or c.convo.msgs.items.len < 4) return false;
     const r = c.eng.remote;
-    return r.n_ctx > 0 and r.last.context > @min(r.n_ctx / 10 * 7, slow);
+    if (r.far() != null) return false; // it costs money: only when there has to be room
+    return r.n_ctx > 0 and r.last.context > @min(r.n_ctx / 10 * 7, slowIn(r));
 }
 
 pub const Until = struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool };
