@@ -201,6 +201,11 @@ test "ground: cd to a project makes it the one that is worked in, with its rules
     // what was changed there is in that project's /undo, nothing in the home's
     try testing.expectEqual(@as(usize, 0), h.k.project.undo.steps.items.len);
     try testing.expectEqual(@as(usize, 2), h.g.rooms.items[0].project.undo.steps.items.len);
+    const d = try @import("diff.zig").all(h.ar.allocator(), &h.k, ""); // and /diff names it with its project
+    try testing.expectEqual(@as(usize, 2), d.len);
+    try testing.expectEqualStrings("~/utils/made.txt", d[0].path);
+    try testing.expectEqualStrings("~/utils/zshrc", d[1].path);
+    try testing.expect(d[1].d.add == 1 and d[1].d.del == 1);
 }
 
 test "ground: a project the user did not name is looked at freely, and changed after one yes" {

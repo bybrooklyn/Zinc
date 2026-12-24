@@ -3,6 +3,7 @@
 //! changed back is not either. "/diff NAME": only the files with that in their path.
 const std = @import("std");
 const Chat = @import("repl.zig").Chat;
+const Coder = @import("coder.zig").Coder;
 const line_diff = @import("../../tools/line_diff.zig");
 const undo_apply = @import("../../tools/undo_apply.zig");
 const undo_git = @import("../../tools/undo_git.zig");
@@ -21,40 +22,9 @@ pub const One = struct {
 };
 
 /// The files that are different now, by path.
-pub fn all(a: Allocator, c: *Chat, name: []const u8) ![]One {
-    const k = c.coder orelse return &.{};
-    const u = &k.project.undo;
+pub fn all(a: Allocator, k: *const Coder, name: []const u8) ![]One {
     var out: std.ArrayList(One) = .empty;
-    const items = try undo_apply.plan(u, a, 0);
-    var git: std.ArrayList(*undo_apply.Item) = .empty;
-    for (items) |*x| if (x.to == .file and x.to.file.oid != null and !x.to.file.kept()) try git.append(a, x);
-    if (comptime listing.works) if (git.items.len > 0) undo_git.fetch(u, a, git.items) catch |e| if (e == error.OutOfMemory) return e;
-    for (items) |*x| {
-        if (name.len > 0 and std.mem.indexOf(u8, x.path, name) == null) continue;
-        const now: ?[]const u8 = k.project.loadMax(a, x.path, max_file) catch |e| switch (e) {
-            error.FileNotFound => null,
-            error.OutOfMemory => return e,
-            else => {
-                if (x.to == .file or x.from == .file) try out.append(a, .{ .path = x.path, .how = "Changed", .said = "too large, or no text" });
-                continue;
-            },
-        };
-        if (x.to != .file) {
-            if (now == null or x.to != .none) continue; // a folder, a link, or it is gone again
-            try out.append(a, .{ .path = x.path, .how = "Created", .d = if (plain(now.?)) try line_diff.hunks(a, "", now.?, 3) else .{ .hunks = &.{}, .add = 0, .del = 0 }, .said = if (plain(now.?)) "" else "no text" });
-            continue;
-        }
-        const was = if (x.to.file.size > max_file) null else u.text(a, x.to.file) catch null;
-        const how = if (now == null) "Deleted" else "Changed";
-        if (was == null or !plain(was.?) or !plain(now orelse "")) {
-            if (now != null and was != null and std.mem.eql(u8, was.?, now.?)) continue;
-            try out.append(a, .{ .path = x.path, .how = how, .said = if (was == null) "what was in it before is not kept" else "no text" });
-            continue;
-        }
-        const d = try line_diff.hunks(a, was.?, now orelse "", 3);
-        if (now != null and d.hunks.len == 0) continue; // it is as it was
-        try out.append(a, .{ .path = x.path, .how = how, .d = d });
-    }
+    for (try k.parts(a)) |p| try part(a, p, name, &out); // (in no project: each one below that it worked in)
     std.mem.sort(One, out.items, {}, struct {
         fn less(_: void, x: One, y: One) bool {
             return std.mem.lessThan(u8, x.path, y.path);
@@ -63,15 +33,50 @@ pub fn all(a: Allocator, c: *Chat, name: []const u8) ![]One {
     return out.items;
 }
 
+fn part(a: Allocator, own: Coder.Own, name: []const u8, out: *std.ArrayList(One)) !void {
+    const u = &own.p.undo;
+    const items = try undo_apply.plan(u, a, 0);
+    var git: std.ArrayList(*undo_apply.Item) = .empty;
+    for (items) |*x| if (x.to == .file and x.to.file.oid != null and !x.to.file.kept()) try git.append(a, x);
+    if (comptime listing.works) if (git.items.len > 0) undo_git.fetch(u, a, git.items) catch |e| if (e == error.OutOfMemory) return e;
+    for (items) |*x| {
+        const path = if (own.name.len > 0) try std.mem.concat(a, u8, &.{ own.name, x.path }) else x.path;
+        if (name.len > 0 and std.mem.indexOf(u8, path, name) == null) continue;
+        const now: ?[]const u8 = own.p.loadMax(a, x.path, max_file) catch |e| switch (e) {
+            error.FileNotFound => null,
+            error.OutOfMemory => return e,
+            else => {
+                if (x.to == .file or x.from == .file) try out.append(a, .{ .path = path, .how = "Changed", .said = "too large, or no text" });
+                continue;
+            },
+        };
+        if (x.to != .file) {
+            if (now == null or x.to != .none) continue; // a folder, a link, or it is gone again
+            try out.append(a, .{ .path = path, .how = "Created", .d = if (plain(now.?)) try line_diff.hunks(a, "", now.?, 3) else .{ .hunks = &.{}, .add = 0, .del = 0 }, .said = if (plain(now.?)) "" else "no text" });
+            continue;
+        }
+        const was = if (x.to.file.size > max_file) null else u.text(a, x.to.file) catch null;
+        const how = if (now == null) "Deleted" else "Changed";
+        if (was == null or !plain(was.?) or !plain(now orelse "")) {
+            if (now != null and was != null and std.mem.eql(u8, was.?, now.?)) continue;
+            try out.append(a, .{ .path = path, .how = how, .said = if (was == null) "what was in it before is not kept" else "no text" });
+            continue;
+        }
+        const d = try line_diff.hunks(a, was.?, now orelse "", 3);
+        if (now != null and d.hunks.len == 0) continue; // it is as it was
+        try out.append(a, .{ .path = path, .how = how, .d = d });
+    }
+}
+
 fn plain(s: []const u8) bool {
     return std.mem.indexOfScalar(u8, s, 0) == null and std.unicode.utf8ValidateSlice(s);
 }
 
 pub fn run(c: *Chat, name: []const u8) !void {
-    if (c.coder == null) return c.note("/diff works in a project folder.", .{});
+    const k = c.coder orelse return c.note("/diff works in a project folder.", .{});
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
-    const list = try all(ar.allocator(), c, name);
+    const list = try all(ar.allocator(), k, name);
     if (list.len == 0) return if (name.len > 0) c.note("Nothing with {s} in its path is different since this chat began.", .{name}) else c.note("The files are as they were when this chat began.", .{});
     var rows: usize = 0;
     var add: usize = 0;
