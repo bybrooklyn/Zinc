@@ -155,8 +155,7 @@ fn cpu(io: std.Io, a: std.mem.Allocator, r: *Report, pf: *const preflight.Result
         try r.line(.warn, "kernels", "the CPU has AVX-512 VNNI and GFNI but this build does not use them", .{});
         try r.fix("rebuild: zig build -Dcpu=native --release=fast, or install the avx512 release", .{});
     } else if (!v.noInfo and chk.hasFlag(info, "avx2") and chk.hasFlag(info, "f16c")) {
-        try r.line(.info, "kernels", "AVX2 + F16C (no AVX-512): the AVX2 expert kernels are the default here; expect them slower than AVX-512, and DRAM-bound decode closer than the gap suggests", .{});
-        try r.fix("ZINC_ISA=avx2 forces these kernels on any x86-64 v3 CPU (already the default on this one)", .{});
+        try r.line(.ok, "kernels", "AVX2: zn has its own kernels for it, nothing to do (writing speed hangs on the RAM: two sticks are better than one)", .{});
     } else if (v.noInfo) { // Windows: no cpuinfo, so AVX2 is unknown, not missing
         try r.line(.info, "kernels", "AVX2 + F16C not checked (no /proc/cpuinfo)", .{});
     } else {
