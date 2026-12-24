@@ -1,5 +1,5 @@
-//! Zinc's repetition guard (token level): a reply is looping when some n-gram span
-//! repeats 3+ times, or the same paragraph is restated 3+ times. Wired into Session,
+//! Zinc's repetition guard (token level): a reply is looping when the same span comes 3 times
+//! back to back, or the same paragraph is restated 3+ times. Wired into Session,
 //! chat and the HTTP layer (harness and /v1 turns) so a looping reply stops cleanly.
 //! A tool call's body is not watched (Skip), nor is a grammar-constrained reply (Session).
 const std = @import("std");
@@ -57,7 +57,7 @@ pub const Guard = struct {
         g.last.deinit(alloc);
     }
 
-    /// Feed one generated token; true when a span of n tokens has now repeated 3+ times.
+    /// Feed one generated token; true when a span of n tokens or more has now come 3 times in a row.
     pub fn feed(g: *Guard, alloc: std.mem.Allocator, id: u32) !bool {
         if (g.skip) |s| {
             if (g.inside or id == s.open) {
@@ -110,16 +110,16 @@ pub const Guard = struct {
         if (g.span.items.len < g.n) return false;
         const h = hash(g.span.items[g.span.items.len - g.n ..]);
         if (g.grams.get(h)) |_| {
-            // count occurrences of this gram in the recent span
-            const tail = g.span.items[g.span.items.len - g.n ..];
-            var seen: usize = 0;
-            var i: usize = 0;
-            while (i + g.n <= g.span.items.len) : (i += 1) {
-                // compare the token windows themselves, not only hashes: a hash
-                // collision must not cut repetitive-but-distinct code/JSON
-                if (std.mem.eql(u32, g.span.items[i..][0..g.n], tail)) seen += 1;
+            // Back to back, all between two copies the same too: a date is 16 tokens (one a digit),
+            // and three sentences may well name the same one (that cut replies until 2026-12-24).
+            // The tokens themselves are compared: a hash collision must not cut anything.
+            const s = g.span.items;
+            const tail = s[s.len - g.n ..];
+            var p: usize = 1;
+            while (2 * p + g.n <= s.len) : (p += 1) {
+                if (!std.mem.eql(u32, s[s.len - p - g.n ..][0..g.n], tail)) continue;
+                if (std.mem.eql(u32, s[s.len - p - g.n ..], s[s.len - 2 * p - g.n .. s.len - p])) return true;
             }
-            if (seen >= 3) return true;
         } else try g.grams.put(alloc, h, {});
         return false;
     }
@@ -179,6 +179,25 @@ test "span repeats three times trip the guard; ordinary text does not" {
     hit = false;
     for ([_]u32{ 5, 6, 7, 8, 9, 10, 11, 12, 5, 6, 7, 13 }) |t| hit = try g2.feed(a, t);
     try std.testing.expect(!hit);
+}
+
+test "the same date in three sentences is no loop; three times in a row it is" {
+    const a = std.testing.allocator;
+    // "2026-01-02T12:00": a token a digit, as Qwen writes it
+    const date = [_]u32{ 2, 0, 2, 6, 50, 0, 1, 50, 0, 2, 60, 1, 2, 61, 0, 0 };
+    var g = try Guard.init(a, 0);
+    defer g.deinit(a);
+    for ([_][]const u32{ &.{ 101, 102, 103 }, &.{ 104, 105 }, &.{ 106, 107, 108, 109 }, &.{ 110, 111 }, &.{112} }) |words| {
+        for (words) |t| try std.testing.expect(!try g.feed(a, t));
+        for (date) |t| try std.testing.expect(!try g.feed(a, t));
+    }
+    var hit: usize = 0;
+    var loop = try Guard.init(a, 0);
+    defer loop.deinit(a);
+    for (0..5) |_| for ([_]u32{ 101, 102 } ++ date) |t| {
+        if (hit == 0 and try loop.feed(a, t)) hit = loop.span.items.len;
+    };
+    try std.testing.expect(hit > 0 and hit <= 3 * 18);
 }
 
 test "hash is wrapping shift, not saturating: same windows still match, distinct windows do not collide by saturation" {
