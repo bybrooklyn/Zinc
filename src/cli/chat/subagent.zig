@@ -153,7 +153,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             try cv.add(.{ .role = .user, .content = try convo.answerNow(a, rep.reasoning) });
             continue;
         }
-        try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls });
+        try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls, .brief = try convo.gist(cv.arena.allocator(), rep.text) });
         for (rep.calls) |y| {
             var arena = std.heap.ArenaAllocator.init(c.gpa);
             defer arena.deinit();
