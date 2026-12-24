@@ -170,4 +170,29 @@ test "VRAM: four streams keep the expert cache's slots; another program's VRAM t
     // it leaves: after the calm, the slots come back
     otherMoves(-@as(i64, @intCast((1024 - 96) * MiB))); // back to the start
     try testing.expect(waitQuota(x, .eq, full, 5000));
+
+    // a large picture needs more than is free: the cache lends what is missing, not all it has, and
+    // gets it back. 520 MiB free is inside the controller's band: it does nothing by itself
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const vg = @import("../engine/vision_gpu.zig");
+    const vc: @import("../engine/vision.zig").VConfig = .{ .depth = 1 }; // the real widths
+    const v = try @import("../engine/vision_rand.zig").make(arena.allocator(), 3, vc, .bf16, true);
+    const n = 128 * 128;
+    const took: i64 = @as(i64, @intCast(card.free())) - 520 * MiB;
+    otherMoves(took);
+    try testing.expectEqual(full, x.quota);
+    const need = vg.vramBytes(&v, n, false) + (256 << 20);
+    try testing.expect(need > card.free() + 16 * MiB); // else it asks for nothing
+    {
+        s.pause();
+        defer s.unpause();
+        try testing.expect(vg.room(&v, gpu, n, false));
+        std.debug.print("VRAM own: a picture: {d} MiB needed, slots {d} -> {d}\n", .{ need >> 20, full, x.quota });
+        try testing.expect(card.free() >= need and x.quota < full and x.quota > 0);
+        try testing.expect(!xadapt.lend(1 << 40)); // more than it has: it keeps what it has
+        try testing.expect(x.quota > 0);
+    }
+    otherMoves(-took);
+    try testing.expect(waitQuota(x, .eq, full, 5000));
 }

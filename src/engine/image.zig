@@ -3,8 +3,9 @@
 //! bicubic), scale to [-1, 1] (mean 0.5, std 0.5), cut 16x16 patches in 2x2-merge-block order.
 const std = @import("std");
 const resize = @import("resize.zig");
+const exif = @import("exif.zig");
 
-extern "c" fn zinc_image_decode(data: [*]const u8, len: usize, max_dim: u32, max_area: u64, over: ?*const [3]u8, rgb: *?[*]u8, w: *u32, h: *u32) c_int;
+extern "c" fn zinc_image_decode(data: [*]const u8, len: usize, max_dim: u32, max_area: u64, over: ?*const [3]u8, rgb: ?*?[*]u8, w: *u32, h: *u32) c_int;
 extern "c" fn zinc_image_free(p: ?[*]u8) void;
 
 /// Longest side accepted from the decoder (checked before any pixel memory is allocated).
@@ -24,7 +25,8 @@ pub const Rgb = struct {
     }
 };
 
-/// A PNG, JPEG or WebP (any channel count) as RGB; alpha is dropped, not composited.
+/// A PNG, JPEG or WebP (any channel count) as RGB, turned as its EXIF says; alpha is dropped, not
+/// composited.
 pub fn decode(bytes: []const u8) !Rgb {
     return decodeMax(bytes, max_dim, null);
 }
@@ -39,14 +41,31 @@ fn decodeMax(bytes: []const u8, max_side: u32, over: ?*const [3]u8) !Rgb {
     var p: ?[*]u8 = null;
     var w: u32 = 0;
     var h: u32 = 0;
-    switch (zinc_image_decode(bytes.ptr, bytes.len, max_side, max_area, over, &p, &w, &h)) {
+    try check(zinc_image_decode(bytes.ptr, bytes.len, max_side, max_area, over, &p, &w, &h));
+    const got: Rgb = .{ .pixels = p.?[0 .. @as(usize, w) * h * 3], .w = w, .h = h };
+    const o = exif.orientation(bytes);
+    if (o == 1) return got;
+    defer got.deinit();
+    const t = @as([*]u8, @ptrCast(std.c.malloc(got.pixels.len) orelse return error.OutOfMemory))[0..got.pixels.len]; // (zinc_image_free is free)
+    exif.turn(o, got.pixels, w, h, t);
+    return .{ .pixels = t, .w = if (exif.swaps(o)) h else w, .h = if (exif.swaps(o)) w else h };
+}
+
+/// A picture's height and width as `decode` gives them, from its header.
+pub fn size(bytes: []const u8) ![2]usize {
+    var w: u32 = 0;
+    var h: u32 = 0;
+    try check(zinc_image_decode(bytes.ptr, bytes.len, max_dim, max_area, null, null, &w, &h));
+    return if (exif.swaps(exif.orientation(bytes))) .{ w, h } else .{ h, w };
+}
+
+fn check(rc: c_int) !void {
+    return switch (rc) {
         0 => {},
-        3 => return error.ImageTooLarge,
-        4 => return error.OutOfMemory,
-        else => return error.BadImage,
-    }
-    const n = @as(usize, w) * h * 3;
-    return .{ .pixels = p.?[0..n], .w = w, .h = h };
+        3 => error.ImageTooLarge,
+        4 => error.OutOfMemory,
+        else => error.BadImage,
+    };
 }
 
 pub const factor = 32;
@@ -139,8 +158,11 @@ fn cut(c: *const Cut, lo: usize, hi: usize, _: usize) void {
 /// to [-1, 1]. Returns gh and gw (in patches).
 pub fn patches(a: std.mem.Allocator, rgb: []const u8, h: usize, w: usize, max_px: usize, out: *std.ArrayList(f32)) ![2]usize {
     const t = try smartResize(h, w, std.math.clamp(max_px, min_pixels, max_pixels));
-    const th = t[0];
-    const tw = t[1];
+    return patchesAt(a, rgb, h, w, t[0], t[1], out);
+}
+
+/// patches at a size chosen already: th x tw pixels, multiples of `factor`.
+pub fn patchesAt(a: std.mem.Allocator, rgb: []const u8, h: usize, w: usize, th: usize, tw: usize, out: *std.ArrayList(f32)) ![2]usize {
     const img = try resize.resize(a, rgb, h, w, th, tw);
     defer a.free(img);
     const P = 16;
@@ -397,4 +419,41 @@ test "patches: a flat image stays flat, in merge-block order, scaled to [-1, 1]"
         try std.testing.expectApproxEqAbs(@as(f32, 1), out.items[pc[0] * pd + 256], 1e-6); // green
         try std.testing.expectApproxEqAbs(@as(f32, -1), out.items[pc[0] * pd + 512], 1e-6); // blue
     }
+}
+
+test "a photo is turned as its EXIF says, in size() too; one without stays as it is" {
+    const a = std.testing.allocator;
+    // APP1 "Exif", little-endian TIFF, one entry: Orientation = 6 (a quarter turn clockwise)
+    const app1 = "\xff\xe1\x00\x22Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+    const j = try std.mem.concat(a, u8, &.{ grad_jpg[0..2], app1, grad_jpg[2..] });
+    defer a.free(j);
+    const plain = try decode(grad_jpg);
+    defer plain.deinit();
+    const turned = try decode(j);
+    defer turned.deinit();
+    const n = plain.w; // (16 x 16)
+    for (0..n) |y| for (0..n) |x| {
+        try std.testing.expectEqualSlices(u8, plain.pixels[3 * ((n - 1 - x) * n + y) ..][0..3], turned.pixels[3 * (y * n + x) ..][0..3]);
+    };
+    var raw: [2 * (1 + 3 * 3)]u8 = @splat(9); // 3 x 2
+    raw[0] = 0;
+    raw[10] = 0;
+    const png = try testPng(a, 3, 2, 2, &raw);
+    defer a.free(png);
+    try std.testing.expectEqual([2]usize{ 2, 3 }, try size(png));
+    // the same with an eXIf chunk after IHDR
+    const e6 = "\x00\x00\x00\x1aeXIfMM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00";
+    var crc = std.hash.Crc32.init();
+    crc.update(e6[4..34]);
+    const up = try std.mem.concat(a, u8, &.{ png[0..33], e6[0..34], &std.mem.toBytes(std.mem.nativeToBig(u32, crc.final())), png[33..] });
+    defer a.free(up);
+    try std.testing.expectEqual([2]usize{ 3, 2 }, try size(up));
+    const img = try decode(up);
+    defer img.deinit();
+    try std.testing.expectEqual([2]usize{ 3, 2 }, .{ img.h, img.w });
+    try std.testing.expectError(error.BadImage, size("not an image"));
+}
+
+test {
+    _ = exif;
 }

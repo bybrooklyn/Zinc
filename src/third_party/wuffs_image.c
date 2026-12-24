@@ -24,9 +24,10 @@ enum { ZINC_IMG_OK, ZINC_IMG_FORMAT, ZINC_IMG_HEADER, ZINC_IMG_TOO_LARGE, ZINC_I
 
 void zinc_image_free(uint8_t *rgb) { free(rgb); }
 
+/* rgb NULL: only the size, from the header. */
 int zinc_image_decode(const uint8_t *data, size_t len, uint32_t max_dim, uint64_t max_area,
                       const uint8_t *over, uint8_t **rgb, uint32_t *w_out, uint32_t *h_out) {
-  *rgb = NULL;
+  if (rgb) *rgb = NULL;
   *w_out = *h_out = 0;
   if (!data || len == 0) return ZINC_IMG_FORMAT;
   wuffs_base__slice_u8 s = wuffs_base__make_slice_u8((uint8_t *)data, len);
@@ -53,6 +54,12 @@ int zinc_image_decode(const uint8_t *data, size_t len, uint32_t max_dim, uint64_
   if (w == 0 || h == 0) goto out;
   rc = ZINC_IMG_TOO_LARGE;
   if (w > max_dim || h > max_dim || (uint64_t)w * h > max_area) goto out;
+  if (!rgb) {
+    *w_out = w;
+    *h_out = h;
+    rc = ZINC_IMG_OK;
+    goto out;
+  }
 
   wuffs_base__pixel_config__set(&ic.pixcfg, WUFFS_BASE__PIXEL_FORMAT__RGBA_NONPREMUL,
                                 WUFFS_BASE__PIXEL_SUBSAMPLING__NONE, w, h);

@@ -79,9 +79,13 @@ pub fn vramBytes(v: *const vision.Vision, n: usize, resident: bool) usize {
     return actBytes(v.c, n) + if (resident) 0 else 2 * slotBytes(v);
 }
 
-/// Whether n patches would run here now.
-pub fn fits(v: *const vision.Vision, g: *Gpu, n: usize) bool {
-    return !g.failed and pick(v, g) != null and g.freeVram() >= vramBytes(v, n, false) + margin;
+/// Whether n patches can run here, the expert cache giving up what is missing (xadapt.lend: only
+/// where this thread has the GPU, the scheduler paused).
+pub fn room(v: *const vision.Vision, g: *Gpu, n: usize, resident: bool) bool {
+    if (g.failed or pick(v, g) == null) return false;
+    const need = vramBytes(v, n, resident) + margin;
+    const free = g.freeVram();
+    return free >= need or (@import("xadapt.zig").lend(need - free) and g.freeVram() >= need);
 }
 
 /// A layer's (or the merger's) matrices and vectors, and where they sit on the device.
@@ -168,7 +172,7 @@ pub fn encode(v: *const vision.Vision, a: std.mem.Allocator, g: *Gpu, o: vision.
     var n: usize = 0;
     for (imgs) |im| n += im.gh * im.gw;
     const need = vramBytes(v, n, o.resident != null) + margin;
-    if (g.freeVram() < need) {
+    if (!room(v, g, n, o.resident != null)) {
         std.debug.print("zn: vision on the CPU ({d} MiB of VRAM free, {d} MiB needed)\n", .{ g.freeVram() >> 20, need >> 20 });
         return false;
     }

@@ -233,7 +233,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var read_timeout_s: u32 = 60;
     var queue_timeout_s: u32 = 600;
     var n_sessions: usize = 3;
-    var image_px: ?usize = null; // unset: vision_input.budget
+    var image_px: ?usize = null; // unset: vision_input.sizes
     var conv_gb: ?u64 = null; // unset: a tenth of the disk's free space (conv_store.autoBudget)
     var conv_idle_min: u64 = conv_setup.default_idle_min;
     var compact_at: ?usize = null; // --compact-at: tokens; 0 off

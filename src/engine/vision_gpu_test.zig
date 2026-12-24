@@ -72,7 +72,7 @@ test "the tensor-core tower matches the scalar one at real widths and the larges
     const c: vision.VConfig = .{ .depth = 1 };
     const v = try vr.make(a, 3, c, .bf16, true);
     for ([_][2]usize{ .{ 128, 128 }, .{ 64, 256 }, .{ 46, 30 } }) |gg| {
-        if (!vg.fits(&v, g, gg[0] * gg[1])) return error.SkipZigTest;
+        if (!vg.room(&v, g, gg[0] * gg[1], false)) return error.SkipZigTest;
         const px = try vr.patches(a, 4, c, gg[0], gg[1]);
         const want = try gpuRun(a, g, &v, px, gg[0], gg[1], true);
         const d = diff(want, try gpuRun(a, g, &v, px, gg[0], gg[1], false));

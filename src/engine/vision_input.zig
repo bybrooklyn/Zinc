@@ -27,14 +27,23 @@ pub const Opts = struct {
     pool: ?*Pool = null,
     gpu: ?*Gpu = null,
     hook: ?Hook = null,
-    /// Null: the model's limit when the GPU tower can take it, else image.cpu_max_pixels,
-    /// shrunk so the images fit in `room` tokens.
+    /// Null: the model's limit where the GPU tower can take the pictures, else image.cpu_max_pixels.
     max_pixels: ?usize = null,
     resident: ?*const @import("vision_gpu.zig").Resident = null,
+    /// Tokens the pictures may take together (with no max_pixels): past it all go down a step.
     room: ?usize = null,
+    /// The pictures of a chat that is still held: they keep their size, and are not encoded again.
+    /// Another size is another prompt from the picture on, and all of it would be read again.
+    held: ?Held = null,
     cache: ?*Cache = null,
     log: bool = false, // a line per encode: path, size, time
 };
+
+/// Asked for a prompt's pictures in order, by the hash of their bytes.
+pub const Held = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, i: usize, hash: u64) ?Kept };
+
+/// A picture as a chat has it: merged patches, and the encoder's output for them.
+pub const Kept = struct { h: usize, w: usize, emb: []const f32 };
 
 /// The last few encoded images (a chat resends its images every turn), by bytes and budget.
 pub const Cache = struct {
@@ -63,21 +72,46 @@ pub const Cache = struct {
 
 const One = struct {
     hash: u64, // of the bytes (the session's image identity)
-    key: u64, // bytes and budget (the cache's)
+    key: u64 = 0, // bytes and size (the cache's)
+    raw: []u8 = &.{}, // the bytes, until they are cut
+    src: [2]usize = .{ 0, 0 }, // height and width as it came
+    kept: ?Kept = null, // as its chat has it (Opts.held)
+    made: bool = false, // in the cache at its full size
     gh: usize = 0, // in patches
     gw: usize = 0,
     patches: []f32 = &.{}, // empty when cached
     emb: []f32 = &.{}, // the cached encoding (run takes it)
+
+    /// At most `px` pixels; whether that made it smaller.
+    fn shrink(o: *One, patch: usize, px: usize) !bool {
+        const t = try image.smartResize(o.src[0], o.src[1], @max(px, image.min_pixels));
+        if (t[0] / patch * (t[1] / patch) >= o.gh * o.gw) return false;
+        o.gh = t[0] / patch;
+        o.gw = t[1] / patch;
+        o.kept = null;
+        return true;
+    }
+
+    fn setKey(o: *One) void {
+        o.key = std.hash.Wyhash.hash(@as(u64, o.gh) << 32 | o.gw, o.raw);
+    }
+
+    fn free(o: One, a: std.mem.Allocator) void {
+        a.free(o.raw);
+        a.free(o.patches);
+        a.free(o.emb);
+    }
 };
+
+/// Why pictures are smaller than the model could take them.
+pub const Small = enum { no, vram, room };
 
 pub const Plan = struct {
     ones: []One,
+    small: Small = .no,
 
     pub fn deinit(p: *Plan, a: std.mem.Allocator) void {
-        for (p.ones) |o| {
-            a.free(o.patches);
-            a.free(o.emb);
-        }
+        for (p.ones) |o| o.free(a);
         a.free(p.ones);
     }
 
@@ -93,17 +127,11 @@ pub const Plan = struct {
 /// context less the text and this).
 pub const reply_reserve = 1024;
 
-/// Pixels each of n images may have.
-pub fn budget(v: *const vision.Vision, o: Opts, n: usize) usize {
-    if (o.max_pixels) |px| return px;
-    const gpu = if (o.gpu) |g| @import("vision_gpu.zig").fits(v, g, vision.max_patches) else false;
-    var px: usize = if (gpu) image.max_pixels else image.cpu_max_pixels;
-    const tok_px = v.c.patch * v.c.patch * v.c.merge * v.c.merge; // pixels an image token covers
-    if (o.room) |r| px = @min(px, r / @max(n, 1) * tok_px);
-    return @max(px, image.min_pixels);
-}
+/// Most tokens a picture has when they do not all fit whole. Few steps, not a share of the room: a
+/// chat's text grows with every turn, and each new size would have every picture encoded and read again.
+const steps = [_]usize{ 2048, 1024, 512, 256, 128, 64 };
 
-/// Decode and resize each image (to at most `budget`); `ids` holds one `pad` per image.
+/// Decode and resize each image; `ids` holds one `pad` per image.
 pub fn plan(a: std.mem.Allocator, v: *const vision.Vision, ids: []const u32, pad: u32, images_b64: []const []const u8, o: Opts) !Plan {
     var n_pads: usize = 0;
     for (ids) |t| n_pads += @intFromBool(t == pad);
@@ -111,39 +139,80 @@ pub fn plan(a: std.mem.Allocator, v: *const vision.Vision, ids: []const u32, pad
     const ones = try a.alloc(One, images_b64.len);
     var done: usize = 0;
     errdefer {
-        for (ones[0..done]) |x| {
-            a.free(x.patches);
-            a.free(x.emb);
-        }
+        for (ones[0..done]) |x| x.free(a);
         a.free(ones);
     }
-    const px_max = budget(v, o, images_b64.len);
-    var toks: usize = 0; // image tokens so far: past the context, refuse before holding more patches
     for (ones, images_b64) |*one, b64| {
-        if (o.room) |r| if (toks > r +| reply_reserve) return error.ContextTooLong;
         const raw = try decodeBase64(a, b64);
-        defer a.free(raw);
-        one.* = .{ .hash = std.hash.Wyhash.hash(0, raw), .key = std.hash.Wyhash.hash(px_max, raw) };
-        if (o.cache) |c| if (c.get(one.key)) |e| {
-            one.gh = e.h * v.c.merge;
-            one.gw = e.w * v.c.merge;
+        one.* = .{ .hash = std.hash.Wyhash.hash(0, raw), .raw = raw };
+        done += 1;
+        one.src = try image.size(raw);
+    }
+    const small = try sizes(v, ones, o);
+    for (ones) |*one| {
+        one.setKey();
+        if (one.kept) |k| {
+            one.emb = try a.dupe(f32, k.emb);
+        } else if (o.cache) |c| if (c.get(one.key)) |e| {
             one.emb = try a.dupe(f32, e.emb);
-            done += 1;
-            toks += e.h * e.w;
+        };
+        if (one.emb.len == 0) {
+            const rgb = try image.decode(one.raw);
+            defer rgb.deinit();
+            var px: std.ArrayList(f32) = .empty;
+            errdefer px.deinit(a);
+            _ = try image.patchesAt(a, rgb.pixels, rgb.h, rgb.w, one.gh * v.c.patch, one.gw * v.c.patch, &px);
+            one.patches = try px.toOwnedSlice(a);
+        }
+        a.free(one.raw);
+        one.raw = &.{};
+    }
+    return .{ .ones = ones, .small = small };
+}
+
+/// Each picture's size: the chat's, else its own up to what the model (or the CPU) takes; all a step
+/// down while they do not fit the room.
+fn sizes(v: *const vision.Vision, ones: []One, o: Opts) !Small {
+    const P = v.c.patch;
+    const tok = v.c.merge * v.c.merge; // patches a token
+    var most: usize = 0; // patches of the largest whose size is still open
+    for (ones, 0..) |*one, i| {
+        if (o.max_pixels == null) if (o.held) |x| if (x.f(x.ctx, i, one.hash)) |k| {
+            one.gh = k.h * v.c.merge;
+            one.gw = k.w * v.c.merge;
+            one.kept = k;
             continue;
         };
-        const rgb = try image.decode(raw);
-        defer rgb.deinit();
-        var px: std.ArrayList(f32) = .empty;
-        errdefer px.deinit(a);
-        const g = try image.patches(a, rgb.pixels, rgb.h, rgb.w, px_max, &px);
-        one.gh = g[0];
-        one.gw = g[1];
-        one.patches = try px.toOwnedSlice(a);
-        done += 1;
-        toks += g[0] * g[1] / (v.c.merge * v.c.merge);
+        const t = try image.smartResize(one.src[0], one.src[1], std.math.clamp(o.max_pixels orelse image.max_pixels, image.min_pixels, image.max_pixels));
+        one.gh = t[0] / P;
+        one.gw = t[1] / P;
+        one.setKey();
+        one.made = if (o.cache) |c| c.get(one.key) != null else false;
+        if (!one.made) most = @max(most, one.gh * one.gw);
     }
-    return .{ .ones = ones };
+    var small: Small = .no;
+    if (o.max_pixels == null and most * P * P > image.cpu_max_pixels) {
+        const gpu = if (o.gpu) |g| @import("vision_gpu.zig").room(v, g, most, o.resident != null) else false;
+        if (!gpu) for (ones) |*one| {
+            if (one.kept == null and !one.made and try one.shrink(P, image.cpu_max_pixels) and o.gpu != null) small = .vram;
+        };
+    }
+    const room = o.room orelse return small;
+    if (o.max_pixels == null) for (steps) |s| {
+        if (tokensOf(ones, tok) <= room) break;
+        for (ones) |*one| {
+            if (one.gh * one.gw > s * tok and try one.shrink(P, s * tok * P * P)) small = .room;
+        }
+    };
+    // past the context whatever is done: refused before any pixel is held
+    if (tokensOf(ones, tok) > room +| reply_reserve) return error.ContextTooLong;
+    return small;
+}
+
+fn tokensOf(ones: []const One, tok: usize) usize {
+    var n: usize = 0;
+    for (ones) |x| n += x.gh * x.gw / tok;
+    return n;
 }
 
 /// Image tokens the plan's images become.

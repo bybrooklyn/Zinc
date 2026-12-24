@@ -8,6 +8,7 @@
 //! Pressure is what the ledger (mem.zig) does not account for: zn's own allocations move
 //! the cache byte for byte, never the grant (gov/vram.zig cacheBudget).
 const std = @import("std");
+const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const mem = @import("../mem/mem.zig");
 const B = hal.Backend;
@@ -412,6 +413,25 @@ pub const Adapt = struct {
 pub fn oomHook(bytes: usize) bool {
     const a = active orelse return false;
     if (std.Thread.getCurrentId() != a.step_tid.load(.monotonic)) return false;
+    return give(a, bytes);
+}
+
+/// oomHook for a thread that has the GPU to itself, the scheduler paused (a picture's encode): all
+/// or nothing. The governor gives the cache its room again after the calm, down to its usual band of free VRAM.
+pub fn lend(bytes: usize) bool {
+    const a = active orelse return false;
+    const oom = a.st.oom;
+    for (0..50) |_| {
+        if (a.movable() < bytes) return false;
+        if (give(a, bytes)) return true;
+        if (a.st.oom != oom or a.x.gpu.mode != .direct) return false;
+        const ts: libc.timespec = .{ .sec = 0, .nsec = std.time.ns_per_ms }; // (the governor's poll had the lock)
+        _ = libc.nanosleep(&ts, null);
+    }
+    return false;
+}
+
+fn give(a: *Adapt, bytes: usize) bool {
     if (a.x.gpu.mode != .direct or !a.mu.tryLock()) return false;
     defer a.mu.unlock();
     // the mirror kept for the last conversation goes first: alone if that is enough

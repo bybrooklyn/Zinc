@@ -199,32 +199,107 @@ test "a UI-shaped screenshot request streams progress, then a reply; a cached re
     try std.testing.expect(std.mem.indexOf(u8, r4, "context limit") != null);
 }
 
-test "budgets: unset is the CPU's 1024 tokens without a GPU, shrinks to the room; larger set budgets give more" {
+const tiny_tower: engine.vision.VConfig = .{ .depth = 1, .hidden = 8, .heads = 2, .inter = 8, .out = 8, .pos_side = 2 };
+
+test "picture sizes: the CPU's 1024 tokens without a GPU, the native limit when asked for" {
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    const vc: engine.vision.VConfig = .{ .depth = 1, .hidden = 8, .heads = 2, .inter = 8, .out = 8, .pos_side = 2 };
-    const v = try engine.vision_rand.make(arena.allocator(), 1, vc, .f32, false);
+    const v = try engine.vision_rand.make(arena.allocator(), 1, tiny_tower, .f32, false);
     const b64 = try screenshot(gpa, 1700, 1100);
     defer gpa.free(b64);
     const pad = 9;
     const vi = engine.vision_input;
-    try std.testing.expectEqual(engine.image.cpu_max_pixels, vi.budget(&v, .{}, 1));
-    try std.testing.expectEqual(300 * 1024, vi.budget(&v, .{ .room = 600 }, 2));
-    try std.testing.expectEqual(engine.image.min_pixels, vi.budget(&v, .{ .room = 0 }, 1));
-    try std.testing.expectEqual(5000, vi.budget(&v, .{ .max_pixels = 5000, .room = 0 }, 1));
-    var last: usize = 0;
-    for ([_]?usize{ engine.image.cpu_max_pixels / 2, null, engine.image.max_pixels }) |px| {
+    // 1700 x 1100 whole is 1696 x 1088: 1802 tokens
+    for ([_]?usize{ engine.image.cpu_max_pixels / 2, null, engine.image.max_pixels }, [_]usize{ 504, 975, 1802 }) |px, want| {
         var p = try vi.plan(gpa, &v, &.{pad}, pad, &.{b64}, .{ .max_pixels = px });
         defer p.deinit(gpa);
+        try std.testing.expect(vi.tokens(p, &v) <= want and vi.tokens(p, &v) > want * 9 / 10);
+        try std.testing.expectEqual(vi.Small.no, p.small); // there is no card to be short of
+    }
+}
+
+test "picture sizes: a chat's text grows and its pictures stay as they are, a step down only where they must" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const v = try engine.vision_rand.make(arena.allocator(), 1, tiny_tower, .f32, false);
+    const b64 = try screenshot(gpa, 1920, 1080);
+    defer gpa.free(b64);
+    const vi = engine.vision_input;
+    const k = 3;
+    const pads: [k]u32 = @splat(9);
+    const pics: [k][]const u8 = @splat(b64);
+    var last: usize = 1 << 20;
+    var changes: usize = 0;
+    var room: usize = 4000;
+    while (room >= 200) : (room -|= 380) { // 380 tokens more text a turn
+        var p = try vi.plan(gpa, &v, &pads, 9, &pics, .{ .room = room });
+        defer p.deinit(gpa);
         const n = vi.tokens(p, &v);
-        try std.testing.expect(n * 4 * 16 * 16 <= px orelse engine.image.cpu_max_pixels);
-        try std.testing.expect(n > last);
-        if (px == null) try std.testing.expect(n > 900);
+        try std.testing.expect(n <= room and n % k == 0 and n <= last);
+        changes += @intFromBool(n != last);
         last = n;
     }
-    // the native limit keeps a 1700 x 1100 screenshot whole (1696 x 1088: 1802 tokens)
-    try std.testing.expectEqual(1802, last);
+    try std.testing.expect(changes <= 5); // 1008 tokens a picture, 512, 256, 128, 64: not one a turn
+    try std.testing.expect(last / k <= 64);
+}
+
+test "a chat's pictures keep the size they were read at and are not encoded again" {
+    const gpa = std.testing.allocator;
+    try http.ignoreSigpipe(null);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var tok = try bpe.Tokenizer.loadHuggingFaceJson(gpa, tok_json);
+    defer tok.deinit();
+    var ckpt = engine.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(engine.testdata.model);
+    var model = try engine.Model.init(gpa, &ckpt, engine.testdata.config);
+    defer model.deinit();
+    var slots = try @import("slots.zig").Slots.init(gpa, &model, .{ .max_context = 4096 }, 2, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try @import("scheduler.zig").Scheduler.create(gpa, std.testing.io, &slots, .{});
+    defer s.destroy();
+    try s.start();
+    const vc: engine.vision.VConfig = .{ .depth = 2, .hidden = 16, .heads = 2, .inter = 24, .out = model.cfg.hidden_size, .pos_side = 4 };
+    const v = try engine.vision_rand.make(arena.allocator(), 4, vc, .f32, false);
+    const b64 = try screenshot(gpa, 640, 400); // 240 tokens whole
+    defer gpa.free(b64);
+    // turn 1 while VRAM was short (here: a small limit); no cache of encoded pictures
+    var cfg: http.ServerConfig = .{ .slots = &slots, .scheduler = s, .tokenizer = &tok, .max_tokens = 3, .vision = &v, .image_max_pixels = engine.image.min_pixels };
+    const q1 = try uiRequest(gpa, b64);
+    defer gpa.free(q1);
+    const r1 = try exchange(gpa, cfg, q1);
+    defer gpa.free(r1);
+    try std.testing.expect(std.mem.endsWith(u8, r1, "data: [DONE]\n\n"));
+    const size = slots.sessions[0].?.st.spans.items[0];
+    try std.testing.expect(size.h * size.w <= 64);
+    // turn 2 with room for it whole
+    cfg.image_max_pixels = null;
+    const q2 = try std.mem.replaceOwned(u8, gpa, q1, "}]}],\"stream\"", "}]},{\"role\":\"assistant\",\"content\":\"a\"},{\"role\":\"user\",\"content\":\"b\"}],\"stream\"");
+    defer gpa.free(q2);
+    const at = std.mem.indexOf(u8, q2, "\r\n\r\n").?;
+    const body = q2[at + 4 ..];
+    const req = try std.fmt.allocPrint(gpa, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost:8080\r\nContent-Type: application/json\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });
+    defer gpa.free(req);
+    try std.testing.expect(body.len > q1.len - at);
+    const r2 = try exchange(gpa, cfg, req);
+    defer gpa.free(r2);
+    try std.testing.expect(std.mem.endsWith(u8, r2, "data: [DONE]\n\n"));
+    try std.testing.expectEqual(0, count(r2, "\"prompt_progress\"")); // nothing encoded
+    const again = slots.sessions[0].?.st.spans.items;
+    try std.testing.expectEqual(1, again.len);
+    try std.testing.expectEqual([2]usize{ size.h, size.w }, .{ again[0].h, again[0].w });
+    try std.testing.expect(slots.sessions[0].?.reused_tokens > size.h * size.w); // read once
+    // another chat with the same picture has it whole
+    const other = try std.mem.replaceOwned(u8, gpa, q1, "is vision working", "abcabcabcabcabcab");
+    defer gpa.free(other);
+    const r3 = try exchange(gpa, cfg, other);
+    defer gpa.free(r3);
+    try std.testing.expect(count(r3, "\"prompt_progress\"") > 0);
+    const whole = slots.sessions[1].?.st.spans.items[0];
+    try std.testing.expectEqual(@as(usize, 240), whole.h * whole.w);
 }
 
 test "with the scheduler an image encode waits for its pause (pool, GPU, image cache)" {
