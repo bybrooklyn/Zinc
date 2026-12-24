@@ -167,5 +167,5 @@ fn windows(io: std.Io, dir: Dir, rel: []const u8, old: ?[]const u8, new: []const
 }
 
 test {
-    _ = @import("whole_test.zig");
+    if (comptime is_linux) _ = @import("whole_test.zig"); // full drives, ACLs and links as Linux has them
 }
