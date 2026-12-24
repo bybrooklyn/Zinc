@@ -17,6 +17,7 @@ const hal = @import("../gpu/hal.zig");
 const Taps = @import("taps.zig").Taps;
 const Dev = @import("devstep.zig").Dev;
 const State = @import("state.zig").State;
+const KvCodec = @import("state.zig").KvCodec;
 const spec = @import("spec.zig");
 const Ptr = hal.DevPtr;
 
@@ -110,6 +111,7 @@ const Kernels = struct {
     ctx: hal.Func,
     slots: hal.Func,
     qk: hal.Func,
+    kv: hal.Func,
     attn: hal.Func,
     gdn: hal.Func,
     lat: hal.Func,
@@ -125,7 +127,7 @@ const Kernels = struct {
     tail_attn: hal.Func,
     argmax: hal.Func,
 };
-const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "attn", "ds2_attn" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" } };
+const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "attn", "ds2_attn" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" } };
 
 /// What a pass reads of the target (all in VRAM but the token).
 const early = 3; // tokens before a look at their probabilities
@@ -145,9 +147,10 @@ pub const Input = struct {
     taps: Ptr, // [6][H]: the five auxiliary states and the final mix at pos - 1
     bnd: [2]Ptr, // [3][H]: the inputs of layers 34 and 38 at pos - 3 .. pos - 1
     nb: usize, // how many of the three exist (the last ones)
-    k: [layers]Ptr, // bf16 [position][2][256]
+    k: [layers]Ptr, // [position][2][256] in codec
     v: [layers]Ptr,
     state: [2]Ptr, // the GDN states of layers 34 and 38 after pos - 1
+    codec: KvCodec = .bf16, // k's and v's
 };
 
 pub const DSpine2 = struct {
@@ -184,7 +187,7 @@ pub const DSpine2 = struct {
     looked: bool = false, // the last draft was its
     misses: u32 = 0, // rounds in a row without input; at 8 it says so (one alone is a chat just resumed)
 
-    const Bufs = struct { at: Ptr, taps: Ptr, bnd: Ptr, ea: Ptr, tmp: Ptr, cat: Ptr, md: Ptr, lat: Ptr, c5: Ptr, cx: Ptr, h: Ptr, hn: Ptr, hc: Ptr, hq: Ptr, dyn: Ptr, qi: Ptr, q: Ptr, ki: Ptr, k: Ptr, v: Ptr, ao: Ptr, st: Ptr, o: Ptr, g: Ptr, u: Ptr, gq: Ptr, gk: Ptr, gb: [3]Ptr, go: Ptr, steer: Ptr, r: Ptr, lc: Ptr, cl: Ptr, ids: Ptr, ld: Ptr, ix: Ptr, pr: Ptr, cnt: Ptr, ep: Ptr, en: Ptr, hs: Ptr, sp: Ptr, um: Ptr, si: Ptr, lg: Ptr, ci: Ptr, tin: Ptr, ks: Ptr, vs: Ptr, sc: Ptr, out: Ptr };
+    const Bufs = struct { at: Ptr, taps: Ptr, bnd: Ptr, ea: Ptr, tmp: Ptr, cat: Ptr, md: Ptr, lat: Ptr, c5: Ptr, cx: Ptr, h: Ptr, hn: Ptr, hc: Ptr, hq: Ptr, dyn: Ptr, qi: Ptr, q: Ptr, ki: Ptr, k: Ptr, v: Ptr, ao: Ptr, st: Ptr, o: Ptr, g: Ptr, u: Ptr, gq: Ptr, gk: Ptr, gb: [3]Ptr, go: Ptr, steer: Ptr, r: Ptr, lc: Ptr, cl: Ptr, ids: Ptr, ld: Ptr, ix: Ptr, pr: Ptr, cnt: Ptr, ep: Ptr, en: Ptr, hs: Ptr, sp: Ptr, um: Ptr, si: Ptr, lg: Ptr, ci: Ptr, tin: Ptr, ks: Ptr, vs: Ptr, sc: Ptr, out: Ptr, wk: Ptr, wv: Ptr };
 
     pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embed: Mat, lm_head: Mat, target_layers: usize) !*DSpine2 {
         if (embed.cols != H or lm_head.cols != H or target_layers != 40 or embed.rows < lm_head.rows) return error.DFlashTargetMismatch;
@@ -216,6 +219,7 @@ pub const DSpine2 = struct {
             .{ "um", B * 512 },    .{ "si", B * 1024 },  .{ "lg", B * lm_head.rows }, .{ "ci", B * cand },
             .{ "tin", 2560 },      .{ "ks", B * H },     .{ "vs", B * H },            .{ "sc", cand },
             .{ "out", 2 * B + 2 }, .{ "at", 2 },
+            .{ "wk", max_ctx * 256 }, .{ "wv", max_ctx * 256 }, // K and V unpacked to bf16, a layer at a time
         }) |x| @field(d.b, x[0]) = try d.alloc(x[1]);
         for (&d.b.gb, [_]usize{ H, 4 * H, 4 * H }) |*p, n| p.* = try d.alloc(3 * n);
         return d;
@@ -269,7 +273,7 @@ pub const DSpine2 = struct {
 
     /// VRAM a checkpoint takes: its matrices in int8, the rest and the buffers (~70 MB of logits, KV rows).
     pub fn gpuBytes(file: u64) u64 {
-        return file / 2 + file / 60 + 110 * 1024 * 1024;
+        return file / 2 + file / 60 + 114 * 1024 * 1024;
     }
 
     fn alloc(d: *DSpine2, n: usize) !Ptr {
@@ -675,7 +679,9 @@ pub const DSpine2 = struct {
         try gpu.mmDev(l.q, B, qx, b.qi);
         try gpu.mmDevEach(&.{ l.k, l.v }, B, kx, &.{ b.ki, b.v });
         try d.go(d.kn.qk, .{ 18, B, 1 }, 256, .{ b.qi, b.ki, l.q_norm, l.q_scale, l.k_norm, b.q, b.k, b.at, @as(f32, @log(theta)) });
-        try d.go(d.kn.attn, .{ 16, B, 1 }, 256, .{ b.q, b.k, b.v, b.qi, in.k[i], in.v[i], l.sink, b.ao, b.st, b.at });
+        const cut = in.codec != .bf16;
+        if (cut) try d.go(d.kn.kv, .{ max_ctx, 2, 1 }, 256, .{ in.k[i], in.v[i], b.wk, b.wv, b.at, @as(u32, @intFromBool(in.codec == .int8)) });
+        try d.go(d.kn.attn, .{ 16, B, 1 }, 256, .{ b.q, b.k, b.v, b.qi, if (cut) b.wk else in.k[i], if (cut) b.wv else in.v[i], l.sink, b.ao, b.st, b.at, @as(u32, @intFromBool(cut)) });
         try gpu.mmDev(l.o, B, b.ao, b.o);
         try gpu.mmDev(l.ad_down, B, b.o, b.lat);
         try d.silu(b.lat, B * 256);
@@ -859,15 +865,15 @@ pub const DSpine2 = struct {
         return n;
     }
 
-    /// The target's state as it stands (null: a layer's KV or a GDN state is not in VRAM, or KV is not bf16).
+    /// The target's state as it stands (null: a layer's KV or a GDN state is not in VRAM).
     fn input(d: *DSpine2, anchor: u32) !?Input {
         const st = d.st orelse return null;
         const dev = d.dev orelse st.dev orelse return null;
         const a = dev.ad orelse return null;
-        if (anchor >= d.lm_head.rows or st.pos != d.seen.items.len or a.nv4 or a.i8) return null;
+        if (anchor >= d.lm_head.rows or st.pos != d.seen.items.len) return null;
         if (a.pos != st.pos) try a.sync(st);
         if (a.stale or a.pos != st.pos) return null;
-        var in: Input = .{ .anchor = anchor, .pos = st.pos, .taps = d.b.taps, .bnd = .{ d.b.bnd, at(d.b.bnd, 3 * H) }, .nb = d.nb, .k = undefined, .v = undefined, .state = undefined };
+        var in: Input = .{ .anchor = anchor, .pos = st.pos, .taps = d.b.taps, .bnd = .{ d.b.bnd, at(d.b.bnd, 3 * H) }, .nb = d.nb, .k = undefined, .v = undefined, .state = undefined, .codec = if (a.i8) .int8 else if (a.nv4) .nvfp4 else .bf16 };
         for (qsa, &in.k, &in.v) |li, *k, *v| {
             const x = a.layers[li] orelse return null;
             if (!x.on) return null;

@@ -97,13 +97,32 @@ extern "C" __global__ void __launch_bounds__(256) ds2_qk(const float *qin, const
     else k[((size_t)r * 2 + h - 16) * 256 + t] = v;
 }
 
-// One query head over the target's own keys at positions lo..hi-1 (bf16 [pos][2][256]), the block's
+// The target's K and V rows at lo..hi-1 as bf16, [pos - lo][2][256], from its int8 rows (256 codes, a float
+// scale per 32) or NVFP4 ones (E2M1 codes, an E4M3 scale per 16, the row's float). Grid (2048, 2), 256 threads.
+__device__ __forceinline__ unsigned short ds2ToBf(float v) {
+    const unsigned u = __float_as_uint(v);
+    return (unsigned short)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+}
+__device__ __forceinline__ float ds2KvAt(const unsigned char *r, unsigned t, bool eight) {
+    if (eight) return (float)(signed char)r[t] * ((const float *)(r + 256))[t / 32];
+    return ad_e2m1f(r[t / 2] >> 4 * (t & 1)) * ad_e4m3f(r[128 + t / 16]) * *(const float *)(r + 144);
+}
+extern "C" __global__ void __launch_bounds__(256) ds2_kv(const unsigned char *K, const unsigned char *V, unsigned short *ok,
+                                                        unsigned short *ov, const unsigned *at, unsigned eight) {
+    const unsigned p = at[0] + blockIdx.x, t = threadIdx.x;
+    if (p >= at[1]) return;
+    const size_t from = ((size_t)p * 2 + blockIdx.y) * (eight ? 288 : 148), to = ((size_t)blockIdx.x * 2 + blockIdx.y) * 256 + t;
+    ok[to] = ds2ToBf(ds2KvAt(K + from, t, eight));
+    ov[to] = ds2ToBf(ds2KvAt(V + from, t, eight));
+}
+
+// One query head over the target's own keys at positions lo..hi-1 (bf16 [pos][2][256], from lo on if cut), the block's
 // keys 0..row and the learned sink: out [7][16][256] gated, stats [7][32] = the sink's share, then
 // tanh(lse / 10). Grid (16, 7), 256 threads; hi - lo <= 2048.
 extern "C" __global__ void __launch_bounds__(256) ds2_attn(const float *q, const float *kb, const float *vb, const float *qin,
                                                           const unsigned short *K, const unsigned short *V, const float *sink,
-                                                          float *out, float *stats, const unsigned *at) {
-    const unsigned lo = at[0], hi = at[1];
+                                                          float *out, float *stats, const unsigned *at, unsigned cut) {
+    const unsigned lo = cut ? 0 : at[0], hi = at[1] - (cut ? at[0] : 0);
     __shared__ float qq[256], sc[2048 + 8], part[8][256];
     const unsigned r = blockIdx.y, h = blockIdx.x, t = threadIdx.x, g = h / 8, n = hi - lo, nk = n + r + 1;
     qq[t] = q[((size_t)r * 16 + h) * 256 + t] * 0.0625f;
