@@ -138,6 +138,14 @@ pub fn reopen(fd: libc.fd_t) ?libc.fd_t {
     return if (f < 0) null else f;
 }
 
+extern "c" fn tcflush(fd: c_int, queue: c_int) c_int;
+
+/// What was written and never fetched goes: a dead line would hold the program at its last word.
+pub fn discard(fd: libc.fd_t) void {
+    if (win) return;
+    _ = tcflush(fd, if (@import("builtin").os.tag == .linux) 1 else 2); // TCOFLUSH
+}
+
 /// Whether the terminal takes more without a wait: what was written is on its way.
 pub fn takes(fd: libc.fd_t, ms: i32) bool {
     if (win) return true;

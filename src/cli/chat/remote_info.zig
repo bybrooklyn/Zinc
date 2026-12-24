@@ -80,6 +80,21 @@ pub const Bar = struct {
         return if (r) |x| x.len else |_| 0;
     }
 
+    /// The last exchange has just ended.
+    pub fn fresh(b: *const Bar, at: i64) bool {
+        return at - b.done_at < 1500;
+    }
+
+    /// Another one: something in it reads differently now.
+    pub fn hash(b: *const Bar, at: i64) u64 {
+        var h = std.hash.Wyhash.init(@intFromBool(b.fresh(at)));
+        for ([_][]const u8{ b.now(), b.thought(), b.done(), b.left(), b.right(), std.mem.asBytes(&b.tokens), std.mem.asBytes(&b.read) }) |s| {
+            h.update(s);
+            h.update("\x00");
+        }
+        return h.final();
+    }
+
     pub fn now(b: *const Bar) []const u8 {
         return b.nb[0..b.nn];
     }
@@ -112,6 +127,17 @@ pub fn modelName(buf: []u8, id: []const u8) []const u8 {
         buf[i] = if (first or size) std.ascii.toUpper(b) else b;
     }
     return buf[0..id.len];
+}
+
+test "chat info: the bar's hash changes with what it says, and once the last exchange is no news" {
+    var b: Bar = .{ .done_at = 1000 };
+    @memcpy(b.lb[0..3], "~/a");
+    b.ln = 3;
+    const h = b.hash(1100);
+    try std.testing.expectEqual(h, b.hash(2400));
+    try std.testing.expect(h != b.hash(2600));
+    b.lb[2] = 'b';
+    try std.testing.expect(h != b.hash(1100));
 }
 
 test "chat info: the model's name and times as people write them" {

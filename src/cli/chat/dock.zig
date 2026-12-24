@@ -137,6 +137,7 @@ pub const Dock = struct {
         defer d.unlock();
         d.o.clearRetainingCapacity();
         d.held = false;
+        if (d.far and !term.takes(d.fd, 500)) term.discard(d.fd);
         if (d.scr == null) d.words();
         if (d.scr) |*x| {
             d.print("\x1b[?25h\x1b[0m{s}", .{screen.leave});

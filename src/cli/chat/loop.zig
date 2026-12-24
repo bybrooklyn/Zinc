@@ -304,11 +304,14 @@ const Composer = struct {
         const beat: i32 = if (b.far) 125 else 80; // between two pictures, while nothing is typed
         const esc: i64 = if (b.far) 100 else 40; // a sequence can come in two packets; after this it was the Escape key
         var fed: i64 = 0; // the last byte
+        var shown: i64 = 0; // the last picture
+        var rested = false; // it was one of a chat where nothing goes on,
+        var said: u64 = 0; // and what the rows round the line said in it
         while (!b.quit.load(.acquire)) {
             var eof = false;
             b.dock.lock();
             const due = b.dock.due() orelse 500;
-            const calm = !b.busy and !b.tidy and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
+            const calm = b.atRest();
             b.dock.unlock();
             const wait: i32 = if (fresh) 0 else @min(due, if (b.ed.parser.pending()) @as(i32, @intCast(std.math.clamp(fed + esc - term.nowMs(), 0, esc))) else if (calm) 500 else beat);
             var n: usize = 0;
@@ -334,10 +337,26 @@ const Composer = struct {
                 b.cond.signal(b.c.io);
                 return;
             }
-            _ = b.dock.resize();
+            const resized = b.dock.resize();
             if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null) b.push(.job) catch {};
-            if (!more) b.draw(&sb);
+            // nothing goes on and nothing changed: the same picture is not even put together again
+            const now = term.nowMs();
+            const rest = b.atRest() and (if (b.jobs()) |s| s.running() == 0 else true);
+            const says = sb.hash(now);
+            if (rest and rested and says == said and n == 0 and !resized and b.dock.due() == null) continue;
+            rested = false;
+            // (far: words that came ring for the next picture; the figures alone are no reason for one)
+            if (more or (b.far and n == 0 and b.dock.due() != 0 and now - shown < beat)) continue;
+            b.draw(&sb);
+            shown = now;
+            rested = rest;
+            said = says;
         }
+    }
+
+    /// Nothing goes on that shows.
+    fn atRest(b: *const Composer) bool {
+        return !b.busy and !b.tidy and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
     }
 
     /// The running step is the last one here (leaving.zig).
@@ -693,7 +712,7 @@ const Composer = struct {
         } else {
             b.was_busy = false;
             v.done = sb.done();
-            v.fresh = now - sb.done_at < 1500;
+            v.fresh = sb.fresh(now);
             v.figures = b.figures(&nb, null, sb.tokens, b.c.disp.rate);
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         }

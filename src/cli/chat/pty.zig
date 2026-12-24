@@ -131,6 +131,24 @@ test "chat pty: far away the words wait for the picture, a typed letter does not
     try std.testing.expectEqual(@as(usize, 0), Master.read(p.m, &buf).len);
     try d.w.flush();
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, Master.read(p.m, &buf), "\x1b[?2026h"));
+    // a line that is dead: what is drawn is dropped after a moment, and the end does not hang
+    d.far = true;
+    const own = term.reopen(p.s).?;
+    d.own_fd = own;
+    d.fd = own;
+    var n: usize = 0;
+    while (!d.stuck and n < 400) : (n += 1) {
+        for (0..40) |i| try d.w.print("{d} {d} filling the line with words that nobody fetches at the other end\n", .{ n, i });
+        try d.w.flush();
+        d.drawn_at = 0;
+        T.show(&d, if (n % 2 == 0) "a" else "b");
+    }
+    try std.testing.expect(d.stuck);
+    T.show(&d, "hi"); // (at once)
+    while (Master.read(p.m, &buf).len > 0) {}
+    T.show(&d, "hi");
+    try std.testing.expect(!d.stuck);
+    try Master.has(Master.read(p.m, &buf), &.{ "hi", "filling" }); // all of it anew
     d.sync = false; // a terminal that shows each byte as it comes: at least the cursor stands still
     d.lock();
     d.clear();

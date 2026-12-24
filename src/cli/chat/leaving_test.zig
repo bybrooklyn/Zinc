@@ -23,6 +23,7 @@ test "leaving: the terminal goes in the middle of a step; it ends there, and the
     var t = testing.tmpDir(.{});
     defer t.cleanup();
     var st: Store = .{ .io = io, .dir = try t.dir.realPathFileAlloc(io, ".", g.ar.allocator()), .sync = false };
+    defer while (st.settling.load(.acquire)) std.Thread.yield() catch {}; // (its own thread still reads it)
     g.c.store = &st;
     g.c.leave.on = true;
     g.c.leave.set(.lost);
