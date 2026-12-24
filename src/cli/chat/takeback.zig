@@ -205,7 +205,9 @@ pub fn redo(c: *Chat) !void {
         var r: Report = .{ .c = c, .a = a, .part = f.part };
         try r.items(f.t.back, .{ "Changed again", "Removed again", "Moved again" });
     }
-    if (t.read) for (t.msgs) |m| try c.convo.add(m) else try c.convo.msgs.appendSlice(c.convo.arena.allocator(), t.msgs); // their text never left
+    if (t.read) {
+        for (t.msgs) |m| try c.convo.add(m); // from its file: their text goes with `t`
+    } else try c.convo.msgs.appendSlice(c.convo.arena.allocator(), t.msgs); // their text never left
     if (t.msgs[t.msgs.len - 1].role != .assistant) c.failed = .here; // it had not come to its end
     if (c.conv_id != null) try c.persist();
     redo_zig.keep(c);
