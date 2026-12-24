@@ -306,10 +306,12 @@ test "undo: git: a worktree, a folder inside the repository, line ends and filte
         .{ .name = "dots", .setup = git ++ "echo '*' > .gitignore; echo 1 > .rc; git add -f .rc; git commit -qm a; mkdir p; echo 1 > p/a", .at = "p" }, // dotfiles in HOME
         .{ .name = "crlf", .setup = git ++ "echo '* text eol=crlf' > .gitattributes; printf '1\\n' > a; git add -A; git commit -qm a; rm a; git checkout -q a; sleep 0.02; git status > /dev/null", .at = "." },
         .{ .name = "filter", .setup = git ++ "git config filter.up.clean 'tr A-Z a-z | sed s/^/clean-/'; git config filter.up.smudge 'sed s/^clean-// | tr a-z A-Z'; echo 'a filter=up' > .gitattributes; echo HELLO > a; git add -A; git commit -qm a; sleep 0.02; git status > /dev/null", .at = "." },
+        .{ .name = "lfs", .setup = git ++ "git lfs install --local > /dev/null; git lfs track a > /dev/null; echo HELLO > a; git add -A; git commit -qm a; sleep 0.02; git status > /dev/null", .at = "." },
         .{ .name = "sha256", .setup = "git init -q --object-format=sha256; git config user.name t; git config commit.gpgsign false; git config user.email t@t; echo 1 > a; git add -A; git commit -qm a", .at = "." },
         .{ .name = "v4", .setup = git ++ "git config index.version 4; mkdir -p long/name; echo 1 > a; echo 1 > long/name/ab; echo 1 > long/name/ac; git add -A; git update-index --index-version 4; git commit -qm a", .at = "." },
     }) |c| {
         errdefer std.debug.print("{s}\n", .{c.name});
+        if (std.mem.eql(u8, c.name, "lfs")) b.user("git lfs version > /dev/null 2>&1") catch continue; // not everywhere
         try b.user(try std.fmt.allocPrint(b.a(), "mkdir {s}; cd {s}; {s}", .{ c.name, c.name, c.setup }));
         var p = try Project.open(testing.allocator, io, try b.p.dir.realPathFileAlloc(io, try std.fs.path.join(b.a(), &.{ c.name, c.at }), b.a()));
         p.undo.base = b.base;
@@ -817,4 +819,26 @@ test "undo: attributes stay with a file that is put back, and a second name that
     defer g.close(io);
     var v: [16]u8 = undefined;
     if (attrs) try testing.expectEqualStrings("mine", v[0..std.os.linux.fgetxattr(g.handle, "user.note", &v, v.len)]);
+}
+
+test "undo: git starts no program outside the sandbox that the repository names; neither does the list of files" {
+    if (mac) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    // each program leaves a file outside the project, if it is let out
+    try b.user("for x in watch smudge; do printf '#!/bin/sh\\ntouch \"%s/%s\"\\n[ %s = smudge ] && tr a-z A-Z\\n' \"$PWD/..\" $x $x > ../$x.sh; chmod +x ../$x.sh; done; cp ../smudge.sh s.sh; " ++
+        git ++ "echo 'a filter=x' > .gitattributes; echo ONE > a; git config filter.x.clean 'tr A-Z a-z'; git config filter.x.smudge \"$PWD/s.sh\"; git add -A; git commit -qm a; sleep 0.02; git update-index --untracked-cache; git status > /dev/null; " ++
+        "git config core.fsmonitor \"$PWD/../watch.sh\"; git config core.fsmonitorHookVersion 1; git config core.untrackedCache true; rm -f ../watch ../smudge");
+    const before = try b.all();
+    try b.run("rm a");
+    try testing.expect(b.p.undo.steps.items[0].changes[0].was.file.oid != null); // git is asked for it
+    _ = try b.undo(0);
+    if (@import("../cli/chat/files.zig").gitFiles(io, testing.allocator, b.p.root)) |l| testing.allocator.free(l) else return error.TestUnexpectedResult;
+    for ([_][]const u8{ "watch", "smudge" }) |x| if (b.tmp.dir.access(io, x, .{})) |_| {
+        std.debug.print("started outside: {s}\n", .{x});
+        return error.TestUnexpectedResult;
+    } else |_| {};
+    try b.user("git config --unset core.fsmonitor");
+    try testing.expectEqualStrings(before, try b.all()); // and the filter ran all the same
 }

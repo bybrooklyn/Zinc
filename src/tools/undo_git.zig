@@ -1,8 +1,9 @@
 //! The old contents git holds, for /undo (undo_apply.zig). git only reads here: no lock, no hook,
-//! nothing fetched from elsewhere.
+//! nothing fetched from elsewhere, and no program of the repository's outside the sandbox.
 const std = @import("std");
 const linux = if (@import("builtin").os.tag == .macos) @import("../sys/mac_linux.zig") else std.os.linux;
 const listing = @import("listing.zig");
+const git_own = @import("git_own.zig");
 const undo_zig = @import("undo.zig");
 const Undo = undo_zig.Undo;
 const Item = @import("undo_apply.zig").Item;
@@ -11,15 +12,7 @@ const Allocator = std.mem.Allocator;
 /// The contents of these files, into the pack: `to.file.at`. Without it git had none.
 pub fn fetch(u: *Undo, a: Allocator, list: []*Item) !void {
     const r = try listing.Repo.find(a, u.io, u.root) orelse return;
-    var env = std.process.Environ.Map.init(a);
-    var it = std.c.environ;
-    while (it[0]) |kv| : (it += 1) {
-        const s = std.mem.span(kv);
-        const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
-        if (!std.mem.startsWith(u8, s, "GIT_")) try env.put(s[0..eq], s[eq + 1 ..]);
-    }
-    try env.put("GIT_NO_LAZY_FETCH", "1");
-    try env.put("GIT_OPTIONAL_LOCKS", "0");
+    const env = try git_own.environment(a) orelse return;
     var own: std.ArrayList(*Item) = .empty; // git keeps these in another form: line ends, LFS
     var ask: std.ArrayList(u8) = .empty;
     var paths: std.ArrayList(u8) = .empty;
@@ -30,7 +23,7 @@ pub fn fetch(u: *Undo, a: Allocator, list: []*Item) !void {
     const filtered = try a.alloc(bool, list.len);
     @memset(filtered, false);
     {
-        var g: Git = try .start(u, &env, &.{ "git", "-C", r.top, "check-attr", "-z", "--stdin", "filter", "ident" }, paths.items);
+        var g: Git = try .start(u, &env, try git_own.argv(a, r.top, &.{ "check-attr", "-z", "--stdin", "filter", "ident" }), paths.items);
         defer g.end(u);
         const in = g.reader(u, try a.alloc(u8, 64 << 10));
         for (filtered) |*f| for (0..2) |_| { // path, attribute, value
@@ -39,7 +32,7 @@ pub fn fetch(u: *Undo, a: Allocator, list: []*Item) !void {
             f.* = f.* or !(std.mem.eql(u8, v, "unspecified\x00") or std.mem.eql(u8, v, "unset\x00"));
         };
     }
-    var g: Git = try .start(u, &env, &.{ "git", "-C", r.top, "cat-file", "--batch" }, ask.items);
+    var g: Git = try .start(u, &env, try git_own.argv(a, r.top, &.{ "cat-file", "--batch" }), ask.items);
     defer g.end(u);
     const in = g.reader(u, try a.alloc(u8, 64 << 10));
     for (list, filtered) |x, other| { // "<name> blob <size>", the bytes, a line end; or "<name> missing"
@@ -61,14 +54,43 @@ pub fn fetch(u: *Undo, a: Allocator, list: []*Item) !void {
         try in.discardAll(1);
         x.to.file.at = u.keep(s) catch continue;
     }
-    for (own.items[0..@min(own.items.len, 200)]) |x| { // as git would write it out
-        const path = try std.fmt.allocPrint(a, "--path={s}{s}", .{ r.prefix, x.path });
-        const o = std.process.run(u.gpa, u.io, .{ .argv = &.{ "git", "-C", r.top, "cat-file", "--filters", path, x.to.file.oid.? }, .environ_map = &env, .stdout_limit = .limited(undo_zig.max_large), .stderr_limit = .limited(1 << 16) }) catch continue;
-        defer u.gpa.free(o.stdout);
-        defer u.gpa.free(o.stderr);
-        if (o.stdout.len != x.to.file.size) continue;
-        x.to.file.hash = u.hash(o.stdout);
-        x.to.file.at = u.keep(o.stdout) catch continue;
+    if (own.items.len > 0) try written(u, a, r, own.items[0..@min(own.items.len, 200)]);
+}
+
+/// As git would write these out. The filters for that are programs that the repository names, so
+/// they run where a command of the chat runs, and in the project, or its repository to read.
+fn written(u: *Undo, a: Allocator, r: listing.Repo, list: []*Item) !void {
+    const dir = try std.fmt.allocPrint(a, "{s}/new-{d}-git", .{ u.base, std.c.getpid() }); // (undo.zig `sweep` knows it by its name)
+    const tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{dir});
+    try @import("../sys/private.zig").dirPath(u.io, tmp);
+    defer std.Io.Dir.cwd().deleteTree(u.io, dir) catch {};
+    var cmd: std.ArrayList(u8) = .empty;
+    for (list, 0..) |x, i| {
+        const path = try std.mem.replaceOwned(u8, a, try std.mem.concat(a, u8, &.{ r.prefix, x.path }), "'", "'\\''");
+        try cmd.print(a, "git cat-file --filters --path='{s}' {s} > ${{TMPDIR:-/tmp}}/{d}\n", .{ path, x.to.file.oid.?, i });
+    }
+    _ = @import("shell.zig").run(a, u.io, .{
+        .root = r.top,
+        .look = r.top.len != u.root.len,
+        .command = cmd.items,
+        .cache = try std.fmt.allocPrint(a, "{s}/home", .{dir}),
+        .tmp = tmp,
+    }) catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        return; // no sandbox, no filter: git has no copy then
+    };
+    const d = std.Io.Dir.cwd().openDir(u.io, tmp, .{}) catch return;
+    defer d.close(u.io);
+    for (list, 0..) |x, i| {
+        var b: [16]u8 = undefined;
+        const f = @import("beneath.zig").openRead(u.io, d, std.fmt.bufPrint(&b, "{d}", .{i}) catch unreachable) catch continue;
+        defer f.close(u.io);
+        if (x.to.file.size > undo_zig.max_large or (f.length(u.io) catch 0) != x.to.file.size) continue;
+        const s = try u.gpa.alloc(u8, @intCast(x.to.file.size));
+        defer u.gpa.free(s);
+        if ((f.readPositionalAll(u.io, s, 0) catch 0) != s.len) continue;
+        x.to.file.hash = u.hash(s);
+        x.to.file.at = u.keep(s) catch continue;
     }
 }
 

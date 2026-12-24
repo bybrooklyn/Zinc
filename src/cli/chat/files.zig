@@ -36,8 +36,12 @@ pub fn branch(io: std.Io, root: []const u8, buf: []u8) []const u8 {
 
 /// Paths (one per line) from `git ls-files` in `dir`; null when git fails/unavailable.
 pub fn gitFiles(io: std.Io, a: std.mem.Allocator, dir: []const u8) ?[]u8 {
-    const argv = [_][]const u8{ "git", "-C", dir, "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard" };
-    const r = std.process.run(a, io, .{ .argv = &argv, .stdout_limit = .limited(16 << 20), .stderr_limit = .limited(1 << 16) }) catch return null;
+    const own = @import("../../tools/git_own.zig");
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const argv = own.argv(ar.allocator(), dir, &.{ "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard" }) catch return null;
+    const env = own.environment(ar.allocator()) catch return null;
+    const r = std.process.run(a, io, .{ .argv = argv, .environ_map = if (env) |*e| e else null, .stdout_limit = .limited(16 << 20), .stderr_limit = .limited(1 << 16) }) catch return null;
     a.free(r.stderr);
     if (!r.term.success() or r.stdout.len == 0) {
         a.free(r.stdout);
