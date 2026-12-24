@@ -98,7 +98,7 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     const s = buf[0..n];
     const bg = parse(s);
     rest(gpa, s, keys);
-    const full = if (libc.getenv("COLORTERM")) |v| std.mem.eql(u8, std.mem.span(v), "truecolor") or std.mem.eql(u8, std.mem.span(v), "24bit") else false;
+    const full = fullColour(env("COLORTERM"), env("TERM"));
     var t: Theme = if (bg) |c| from(c, full) else .{};
     t.bg = bg;
     t.pictures = pics and pictures.answered(s, pictures.known_name());
@@ -149,4 +149,20 @@ test "chat theme: tones move off the background, to both sides, in both colour d
     try std.testing.expectEqualStrings("\x1b[48;2;239;239;239m", from(.{ 255, 255, 255 }, true).panel.seq());
     try std.testing.expect(std.mem.startsWith(u8, from(.{ 10, 10, 10 }, false).panel.seq(), "\x1b[48;5;23"));
     try std.testing.expectEqualStrings("", (Theme{}).panel.seq());
+}
+
+fn env(k: [*:0]const u8) []const u8 {
+    return if (libc.getenv(k)) |v| std.mem.span(v) else "";
+}
+
+/// 24-bit colour: said by COLORTERM, which ssh does not take along, or known of the terminal.
+fn fullColour(colorterm: []const u8, name: []const u8) bool {
+    if (std.mem.eql(u8, colorterm, "truecolor") or std.mem.eql(u8, colorterm, "24bit")) return true;
+    for ([_][]const u8{ "ghostty", "kitty", "alacritty", "wezterm", "foot", "contour", "-direct" }) |t| if (std.mem.indexOf(u8, name, t) != null) return true;
+    return false;
+}
+
+test "24-bit colour over ssh, where COLORTERM is not set" {
+    try std.testing.expect(fullColour("", "xterm-ghostty") and fullColour("truecolor", "xterm-256color"));
+    try std.testing.expect(!fullColour("", "xterm-256color") and !fullColour("", ""));
 }

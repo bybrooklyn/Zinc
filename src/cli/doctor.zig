@@ -122,6 +122,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
         else
             try r.fix("install bubblewrap (pacman -S bubblewrap, apt install bubblewrap) and allow user namespaces", .{});
     } else try r.line(.ok, "run_code", "bubblewrap sandbox works (no network, workspace only)", .{});
+    if (!@import("../tools/beneath.zig").works()) try r.line(.warn, "files", "this Linux is older than 5.6: the file tools and the coding agent cannot open files", .{});
 
     if (r.blocks > 0) {
         try out.print("\n{d} thing{s} to fix before Zinc can run: the FAIL line{s} above. `zn setup` does the downloads.\n", .{ r.blocks, if (r.blocks == 1) "" else "s", if (r.blocks == 1) "" else "s" });
