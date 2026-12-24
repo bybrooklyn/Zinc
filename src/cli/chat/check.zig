@@ -166,7 +166,7 @@ fn one(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !?Said {
     if (got.len == 0) return null;
     var was: []const errors.Block = &.{};
     if (plan.before) |old| {
-        const at = try std.fmt.allocPrint(a, "{s}-was-{d}", .{ c.cache.?, std.c.getpid() });
+        const at = try std.fmt.allocPrint(a, "{s}-was-{d}", .{ c.cache.?, @import("../../sys/pc.zig").c.getpid() });
         std.Io.Dir.cwd().writeFile(c.project.io, .{ .sub_path = at, .data = old }) catch return null;
         defer std.Io.Dir.cwd().deleteFile(c.project.io, at) catch {};
         const path = try std.fs.path.join(a, &.{ c.project.root, plan.rel });

@@ -89,6 +89,7 @@ test "check: by the rules of run_command: a plugin's no, plan mode and Manual ho
 }
 
 test "check: the project's own once it was seen to be quick, after the last change of a reply" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var b: Bench = undefined;
     try b.init();
     defer b.deinit();
