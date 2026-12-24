@@ -21,6 +21,8 @@ Linux and macOS (Apple Silicon):
 curl -fsSL https://raw.githubusercontent.com/bybrooklyn/Zinc/main/install.sh | bash
 ```
 
+On a Mac this line is the way to install it. The program is not notarized by Apple, and macOS rejects a copy that a browser downloaded.
+
 Windows, in PowerShell:
 
 ```powershell
