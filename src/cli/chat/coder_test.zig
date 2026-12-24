@@ -491,6 +491,22 @@ test "coder: how a command ended: nothing printed is said, a search without a hi
     }
 }
 
+test "coder: a list of files is read, wherever it stands and also as text" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        calls(&.{ .{ "read_file", "{\\\"path\\\":[\\\"a.txt\\\",\\\"b.txt\\\"]}" }, .{ "read_file", "{\\\"path\\\":\\\"[\\\\\\\"a.txt\\\\\\\", \\\\\\\"b.txt\\\\\\\"]\\\"}" }, .{ "read_file", "{\\\"paths\\\":\\\"a.txt\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"[id].txt\\\"}" } }),
+        says("done"),
+    });
+    defer g.deinit();
+    for ([_][]const u8{ "a", "b", "[id]" }) |n| try g.tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(g.ar.allocator(), "{s}.txt", .{n}), .data = n });
+    try g.c.send("look");
+    const last = g.s.seen.items[1];
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "a.txt, 1 line:\\na\\n\\nb.txt, 1 line:\\nb\\n"));
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, last, "a.txt, 1 line:\\na\\n"));
+    try has(last, "[id].txt, 1 line:\\n[id]\\n");
+}
+
 test "coder: what stands before the next message goes ahead of it, the same bytes, for no token" {
     if (win) return error.SkipZigTest;
     var g: Rig = undefined;

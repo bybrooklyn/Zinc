@@ -514,16 +514,15 @@ pub const Coder = struct {
     pub fn readFiles(c: *Coder, a: Allocator, o: std.json.ObjectMap) !Result {
         c.outlines.least = settings.outline();
         c.project.outline = if (c.outlines.least > 0) &c.outlines else null;
-        const list: []const std.json.Value = if (o.get("paths")) |v| if (v == .array) v.array.items else &.{} else &.{};
-        if (list.len == 0) {
-            const at = part(tool.str(o, "path") orelse return bad(a, "read_file", "path is missing"));
+        const list = try several(a, o.get("paths")) orelse try several(a, o.get("path")) orelse &.{};
+        if (list.len < 2) {
+            const at = part(if (list.len == 1) list[0].string else tool.str(o, "path") orelse tool.str(o, "paths") orelse return bad(a, "read_file", "path is missing"));
             return c.readOne(a, at.path, count(o, "offset", at.from), count(o, "limit", at.lines));
         }
         var text: std.ArrayList(u8) = .empty;
         var names: std.ArrayList(u8) = .empty;
         var good: usize = 0;
         for (list, 0..) |x, i| {
-            if (x != .string) continue;
             if (i == max_reads or text.items.len >= many_bytes) {
                 try text.print(a, "[{d} more not read: the answer is full. Ask for them again]\n", .{list.len - i});
                 break;
@@ -1107,6 +1106,19 @@ test "a path with its lines" {
 
 fn count(o: std.json.ObjectMap, key: []const u8, default: usize) usize {
     return @intCast(std.math.clamp(tool.int(o, key) orelse return default, 1, std.math.maxInt(u32)));
+}
+
+/// A list of paths, also one that came as text or under the wrong name: ["a.py", "b.py"]. A file
+/// may be called [id].tsx, so text is a list only when all of it reads as one. Null: none.
+fn several(a: Allocator, v_: ?std.json.Value) !?[]const std.json.Value {
+    var v = v_ orelse return null;
+    if (v == .string) {
+        if (!std.mem.startsWith(u8, std.mem.trimStart(u8, v.string, " \n"), "[")) return null;
+        v = js.parse(a, v.string) catch return null;
+    }
+    if (v != .array or v.array.items.len == 0) return null;
+    for (v.array.items) |x| if (x != .string) return null;
+    return v.array.items;
 }
 
 /// This chat's /tmp: `dir`/<pid>. What a crashed chat left there goes.
