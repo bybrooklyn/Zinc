@@ -323,19 +323,23 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     filt.init(if (one_shot) stderr else stdout, if (one_shot) 2 else 1, &filt_buf);
     const log = filt.writer();
     var message: []const u8 = o.prompt orelse o.first orelse "";
+    var piped_in: []const u8 = "";
     if (!in_tty and !std.mem.eql(u8, message, "-") and try pipedIn(io, message.len > 0, stderr)) { // -p -: stdin is the prompt (headless reads it)
         var buf: [4096]u8 = undefined;
         var r = std.Io.File.stdin().reader(io, &buf);
         const piped = try r.interface.allocRemaining(arena, .limited(64 << 20));
         const p = std.mem.trim(u8, piped, " \t\r\n");
-        if (p.len > 0) message = if (message.len > 0) try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ message, p }) else p;
+        if (p.len > 0 and message.len > 0) {
+            message = try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ message, p });
+            piped_in = p;
+        } else if (p.len > 0) message = p;
     }
     if (one_shot and std.mem.trim(u8, message, " \t\r\n").len == 0 and !std.mem.eql(u8, message, "-")) {
         try stderr.writeAll("zinc needs a terminal. For one task without it: zinc -p \"...\"\n");
         try stderr.flush();
         return @backingInt(config.ExitCode.usage);
     }
-    var ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = arena, .home = home, .o = o, .one_shot = one_shot, .out_tty = out_tty, .message = message, .stdout = stdout, .stderr = stderr };
+    var ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = arena, .home = home, .o = o, .one_shot = one_shot, .out_tty = out_tty, .message = message, .piped = piped_in, .stdout = stdout, .stderr = stderr };
     // the route decides (route() above): -p never auto-starts a server (uses a
     // running one as a harness turn, else loads locally); --prompt may.
     const target = running.target(io, arena, home);
@@ -547,6 +551,7 @@ pub const Ctx = struct {
     one_shot: bool,
     out_tty: bool,
     message: []const u8,
+    piped: []const u8 = "", // what of it came from a pipe beside the task: a program's words
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
     who: ?*Who = null,
@@ -582,6 +587,7 @@ pub const Ctx = struct {
             c.log_color = false;
         }
         c.first = x.o.first orelse "";
+        c.pasted.note(x.gpa, &.{x.piped}) catch {};
         c.disp.show_thinking = x.o.show_thinking;
         c.disp.width = if (x.out_tty) term.width(1) else 80;
         c.disp.tty = x.out_tty;
