@@ -1313,6 +1313,8 @@ test {
     _ = @import("chat/btw.zig");
     _ = @import("chat/beside.zig");
     _ = @import("chat/only.zig");
+    _ = @import("chat/setting.zig");
+    _ = @import("providers/takes.zig");
     _ = @import("chat/clip.zig");
     _ = @import("chat/ask.zig");
     _ = @import("chat/prefs.zig");

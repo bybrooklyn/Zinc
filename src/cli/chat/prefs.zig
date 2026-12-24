@@ -81,7 +81,7 @@ pub fn run(c: *Chat) !void {
         const got = ask(c, a, r, "GET", "") catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
         var list: [prefs.len + 1]panel.Choice = undefined;
-        for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ p.name, label(p, p.get(s)) }) };
+        for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else label(p, p.get(s)) }) };
         const rules: []const allowed.Rule = if (c.coder) |k| allowed.list(a, c.io, k.allow_file, k.project.root) catch &.{} else &.{};
         list[prefs.len] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{d} command{s}", .{ "Always allowed here", rules.len, if (rules.len == 1) "" else "s" }) };
         const i = try pick(c, show, .{ .text = "Settings", .choices = list[0 .. prefs.len + @intFromBool(rules.len > 0)], .other = "", .at = at }) orelse return;
@@ -99,7 +99,7 @@ pub fn run(c: *Chat) !void {
         var now: usize = 0;
         for (p.values, vs[0..p.values.len], 0..) |v, *x, j| {
             x.* = .{ .label = v.label, .note = v.note };
-            if (eql(u8, v.is, p.get(s))) now = j;
+            if (if (p.get == thinking) std.meta.eql(think_level.parse(v.is), @as(?think_level.Level, c.convo.think)) else eql(u8, v.is, p.get(s))) now = j;
         }
         const j = try pick(c, show, .{ .text = p.text, .choices = vs[0..p.values.len], .other = "", .at = now }) orelse continue;
         const resp = ask(c, a, r, "PUT", try body(a, p, p.values[j].is)) catch return c.fail("{s}", .{gone});
@@ -130,6 +130,15 @@ pub fn pick(c: *Chat, show: anytype, q: panel.Question) !?usize {
 
 fn parse(a: std.mem.Allocator, s: []const u8) settings.Settings {
     return std.json.parseFromSliceLeaky(settings.Settings, a, s, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch .{};
+}
+
+/// How long this chat thinks: /think can have said something else than the settings.
+fn here(a: std.mem.Allocator, c: *const Chat, p: Pref, s: settings.Settings) ![]const u8 {
+    const now = c.convo.think;
+    if (think_level.parse(s.thinking)) |l| if (std.meta.eql(l, now)) return label(p, s.thinking);
+    var b: [24]u8 = undefined;
+    const name = label(p, think_level.name(&b, now));
+    return std.fmt.allocPrint(a, "{s}{s}, in this chat", .{ if (std.ascii.isDigit(name[0])) "Up to " else "", if (std.ascii.isDigit(name[0])) try std.fmt.allocPrint(a, "{s} tokens", .{name}) else name });
 }
 
 fn label(p: Pref, is: []const u8) []const u8 {
@@ -169,4 +178,21 @@ test "chat /config: every value saves as the settings route takes it, and reads 
         try std.testing.expectEqualStrings(v.is, p.get(settings.load(a, std.testing.io, home)));
         try std.testing.expectEqualStrings(v.label, label(p, v.is));
     };
+}
+
+test "chat /config: Thinking is what this chat does, also after /think" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    var c: Chat = undefined;
+    const p = for (prefs) |p| {
+        if (p.get == thinking) break p;
+    } else unreachable;
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "high", "high", "High" },                            .{ "high", "off", "Off, in this chat" },
+        .{ "auto", "auto", "By the message" },                  .{ "auto", "low", "Low, in this chat" },
+        .{ "auto", "3000", "Up to 3000 tokens, in this chat" },
+    }) |x| {
+        c.convo.think = think_level.parse(x[1]).?;
+        try std.testing.expectEqualStrings(x[2], try here(ar.allocator(), &c, p, .{ .thinking = x[0] }));
+    }
 }

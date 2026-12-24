@@ -33,6 +33,7 @@ const diag = @import("diag.zig");
 const Store = @import("../../server/conv_store.zig").Store;
 const think_level = @import("../../tok/think_level.zig");
 const picture = @import("../../tools/picture.zig");
+const setting = @import("setting.zig");
 const Attached = @import("attach.zig").Attached;
 
 pub const Info = struct {
@@ -221,8 +222,8 @@ pub const Chat = struct {
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
         const own_ = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
         c.eng.remote.project = own_;
-        const w = c.eng.remote.who orelse return;
         defer if (k.only) |l| c.eng.remote.offer(l);
+        const w = c.eng.remote.who orelse return;
         k.who = w;
         w.base = own_;
         c.eng.remote.project = w.tools(std.heap.page_allocator, c.eng.remote.far() != null) catch own_;
@@ -1068,8 +1069,9 @@ pub const Chat = struct {
                 }
             },
             .think => |t| switch (t orelse {
-                var b: [24]u8 = undefined;
-                try c.note("thinking {s}{s}, {s}", .{ think_level.name(&b, c.convo.think), if (c.convo.think == .tokens) " tokens at most" else if (c.convo.think == .auto) " (a budget by the message)" else "", if (c.disp.show_thinking) "shown" else "collapsed" });
+                var ar: std.heap.ArenaAllocator = .init(c.gpa);
+                defer ar.deinit();
+                try c.note("{s}", .{try setting.thinking(ar.allocator(), if (c.eng == .remote) c.eng.remote.far() else null, c.convo.think)});
                 return true;
             }) {
                 .show, .hide => c.disp.show_thinking = t.? == .show,
@@ -1183,9 +1185,11 @@ pub const Chat = struct {
             .tasks => |arg| try @import("tasks.zig").command(c, arg),
             .find => |text| try find_zig.run(c, text),
         }
-        const setting = cmd == .temp or cmd == .top_p or cmd == .top_k or cmd == .presence or cmd == .frequency or cmd == .repetition or cmd == .seed or (cmd == .max and cmd.max != null) or (cmd == .think and cmd.think != null);
-        if (setting and !c.quiet)
-            try c.note("ok", .{});
+        if (!c.quiet) {
+            var ar: std.heap.ArenaAllocator = .init(c.gpa);
+            defer ar.deinit();
+            if (try setting.said(ar.allocator(), c, cmd)) |s| try c.note("{s}", .{s});
+        }
         return true;
     }
 
