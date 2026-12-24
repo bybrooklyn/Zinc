@@ -72,7 +72,8 @@ Zinc 1.1.3 on an RTX 3070 Ti 8 GB and a Ryzen 9700X, 22 December 2026. The middl
 | A reply to 14,500 tokens of code | 103 tok/s |
 | First word after a new 5,000-token prompt | 2.2 s |
 | First word after a new 14,500-token prompt | 4.5 s |
-| Quality, KL vs BF16 (lower is better) | code 0.033, math 0.019, prose 0.123 |
+
+Quality is the distance to the uncompressed model (KL, lower is better), measured with `zn gate` on 1.1.1: code 0.033, math 0.019, prose 0.123.
 
 The goal is 100 to 140 tok/s, prompts read at 5,000 to 8,000 tok/s and a KL of 0.040. With Discord and a browser open, a build from 13 December made 55 to 66 tok/s. The rest is in [docs/benchmarks](docs/benchmarks.md).
 
