@@ -28,7 +28,7 @@ Checked means there is a test or a measurement behind it.
 | Indexed prompt lookup | `zn gen` and `zn serve` draft up to 8 tokens per round by default. `--spec N` sets the depth. `--spec 0` disables speculative decoding. Prior measurements showed about 10% higher throughput on a code rewrite and no change on an essay. |
 | MTP | The checkpoint has no MTP weights; `zn pull --mtp` fetches the base model's head (1.7 GB). `gen`/`serve --mtp FILE` draft with it (depth `--spec N`, default 2), and it is fed the prompt during prefill. Greedy output matches plain decoding on the tiny model. `serve` uses the head by default when it is on the machine and fits in VRAM (docs/16). On a warm `zn serve`, 3070 Ti, 2026-12-22, four runs a side: code 95 tok/s for 79, prose 82 for 82, prose after a 17.6K prompt 69 for 76 (docs/benchmarks.md). Rounds serve resident and cached experts from VRAM for every row (they ran every expert on the CPU), the depth adapts per conversation (`ZINC_SPEC_FIXED=1` for the old fixed depth), and two-branch rounds run at any temperature. `zn bench round` (random weights, 3070 Ti): a 9-row round 9.6 ms vs a 2.5 ms step (4 layers); the trunk's small-n GEMMs cost ~2x the matvecs, the next lever. Drafts since: a 32K draft vocabulary and the head's experts in VRAM while drafting, ~1.7 -> ~0.7 ms a draft in `zn bench mtp` (docs/07, with the measurement run for `zn mtp-tune`). |
 | Constrained output (`docs/25`) | `serve` enforces `response_format` (`json_object`, `json_schema`), Responses `text.format`, Anthropic `output_format`, tool-call names, parameters and typed values, and `tool_choice` (`required`, a named tool). Masks come from a byte automaton walked over a vocab trie (on the real vocabulary 0.25 ms inside strings, 0.01 ms elsewhere, 1.2 ms in the last characters of a `maxLength` string); tokens the grammar forces are fed in one batch (2.1x tokens/s for tool calls on the tiny model). Unit-tested on the tiny model; not yet run on the real one. `--no-grammar` turns it off. |
-| Agent launchers (`zn claude`, `codex`, `pi`) | Start the agent against the local server. `zn codex` sets ZInC up as a Responses provider and turns off MCP servers, apps, memories, plugins, browser/image tools and web search (first request 806 KB -> 38 KB); `zn claude` skips MCP servers (62 KB). **Codex 0.174 on the real model fixed a planted bug end to end**: read the file, edited it, ran a check and reported, four model turns in about 11 minutes, each follow-up turn resuming from the previous prompt's snapshot. Claude Code's requests parse and render; a full Claude Code session has not been run yet. |
+| Agent launchers (`zn claude`, `codex`, `pi`) | Start the agent against the local server. `zn codex` sets Zinc up as a Responses provider and turns off MCP servers, apps, memories, plugins, browser/image tools and web search (first request 806 KB -> 38 KB); `zn claude` skips MCP servers (62 KB). **Codex 0.174 on the real model fixed a planted bug end to end**: read the file, edited it, ran a check and reported, four model turns in about 11 minutes, each follow-up turn resuming from the previous prompt's snapshot. Claude Code's requests parse and render; a full Claude Code session has not been run yet. |
 
 ## Branches
 
@@ -40,7 +40,7 @@ Checked means there is a test or a measurement behind it.
 
 **Windows (x86_64) builds and installs; CUDA there is not validated yet.** CI cross-builds `zn.exe` on every push and a tag releases `zn-x86_64-windows-{avx512,v3}.exe`; `install.ps1` installs one (checksum verified, data in `%LOCALAPPDATA%\zinc`). Known limits: the `run_code` sandbox is off, there is no `zn service`, and `zn stop` ends the server without a graceful save. CUDA through `nvcuda.dll`, large pages and the console raw mode still need a real Windows box: [docs/34](34-windows.md).
 
-The command is `zn` (it was `zinc`). For one release `install.sh` leaves a link `zinc -> zn` where an old `zinc` was installed, so scripts keep working; it removes an old `q4z` binary. ZInC uses an existing `~/.q4z` data directory when `~/.zinc` is absent.
+One program under two names: `zinc` opens the coding agent, `zn` is every other command. The installers link the second name (a hard link on Windows); `zinc serve` and the like still work, and an old `q4z` binary is removed. Zinc uses an existing `~/.q4z` data directory when `~/.zinc` is absent.
 
 ## Quick start
 
@@ -74,25 +74,25 @@ mkdir -p ~/.zinc/models                    # with an existing ~/.q4z, use ~/.q4z
 ./zig-out/bin/zn serve --model model                                     # picks up experts.q4x
 ```
 
-## Chat in the terminal
+## The coding agent (`zinc`, or `zn chat`)
 
-`zn chat` is an interactive chat. With a `zn serve` (or `zn service`) running it is a client of that server: each turn is one streamed `/v1/chat/completions` request with the whole conversation, so the server's slots, prefix cache and batching apply and no second copy of the model loads. Slash commands become request fields (`/temp`, `/top_k`, `/seed`, `/max`, `/think` as `reasoning_effort`, `/system`, `/image` as a base64 data URL); `/stats` reads the server's `/health`. The port is `ZINC_PORT`, else `"port"` in `~/.zinc/config.json`, else the service unit's `--port`, else 8080; the key is `ZINC_API_KEY`, else `~/.zinc/serve.env`, else `"api_key"` in the config. With no server, or with `--local` or an engine flag (`--model`, `--experts`, `--gpu`, `--threads`, `--ctx`, `--mtp`, `--spec`), it loads the model in-process on one engine session: each turn prefills only what is new (`just chat` runs it).
+`zinc` in a project folder opens a coding agent made for this one model (details: [docs/29](29-tools-and-ui.md)). It uses the running `zn serve` and starts one when there is none; the port is `ZINC_PORT` or the config's. It reads, searches and edits the project's files and runs commands in a sandbox (bubblewrap, Linux only) with the project writable and the network behind a check; what cannot be undone, publishes or uses a login asks first. Shift+Tab goes through Auto, Plan and Manual. `/undo` takes back an exchange and what it did to files. The chat has a screen of its own, so the terminal is as before when it ends; `zinc -c` goes on with the folder's last chat.
 
 Plain `zn` lists the main commands and the web UI's URL. `zn status`: is the server up, its pid, uptime, model, port, last reply's tok/s, RAM and VRAM (nvidia-smi), conversations held (`/health` now carries `pid`, `uptime_s`, `last_tok_s`). `zn stop`: `systemctl --user stop zn` when the service is active, else SIGTERM to the `zn serve` on the port (or in `~/.zinc/serve.pid`, which serve writes; a stale file is removed) and a wait of up to 60 s. It signals only a process whose command line is `zn serve`.
 
 ```sh
-./zig-out/bin/zn chat                          # interactive; /help lists the commands
-./zig-out/bin/zn chat --prompt "What is 17 * 3?"
-git diff | ./zig-out/bin/zn chat --prompt "Review this" --think low
+zinc                                   # /help lists the commands and keys
+zinc "fix the failing test"            # with a first message
+zinc -c                                # go on with the last chat here
+zinc -p "is the README out of date?"   # one task without the screen, for scripts
+git diff | zinc --prompt "Review this" --think low   # one plain answer, no tools
 ```
-
-Replies stream with light Markdown (headings, bold, inline code, fenced code blocks, lists) wrapped to the terminal; thinking collapses to one line (`/think show` shows it). A status line follows each reply: tokens, tok/s, prefill time, new and reused prompt tokens, context used. Keys: Alt+Enter or a trailing `\` for a new line (pasted text stays one message), Up/Down history (kept in `~/.zinc/chat_history`), Tab completes commands, Ctrl+C clears the line or stops a reply at the next token (the partial reply stays), Ctrl+D quits. Commands: `/clear`, `/system`, `/think on|off|low|high|xhigh|show|hide`, `/temp`, `/top_p`, `/top_k`, `/seed`, `/max`, `/image FILE`, `/save FILE` and `/load FILE` (an OpenAI chat request as JSON), `/stats`, `/retry`, `/undo`, `/model info`, `/exit`. With `--prompt` or piped stdin it prints one reply on stdout (status on stderr). Without a color terminal (`TERM=dumb`, `NO_COLOR`) it reads plain lines.
 
 ## Chat UI
 
 `zn` carries a chat UI inside the binary (gzipped, about 2.8 MB) and serves it at `/`. It is our fork of llama.cpp's, in `ui/` (`ui/NOTICE` names the upstream commit, `ui/ZINC_CHANGES.md` lists our changes): a stats panel (CPU, RAM, GPU, tok/s, context, experts; `GET /zinc/stats`), model settings (instructions, context window sent as `max_context`, sampling) and a thinking-level picker. `just ui` (or `scripts/get-ui.sh build/ui`) builds it with bun (no Node needed); it rebuilds only when `ui/` changes. `zig build` embeds `build/ui` when it exists. `-Dui=auto` (default) embeds it if built, `-Dui=on` builds it first and fails without bun, `-Dui=off` leaves only the built-in page. `zn serve --ui DIR` serves another build from disk instead; a binary without the UI still serves `~/.zinc/ui` (`~/.q4z/ui` if that is the data directory) if present (`scripts/get-ui.sh` with no argument installs there).
 
-The chat UI supports streaming, the thinking toggle, and measured token throughput. Image attachments require a loaded vision encoder. The chat-only build disables agent mode, tool execution, and MCP. ZInC does not provide audio or video input, model downloads or switching, stream replay, or live reasoning controls. Some llama.cpp sampling settings and assistant-message continuation are unavailable.
+The chat UI supports streaming, the thinking toggle, and measured token throughput. Image attachments require a loaded vision encoder. The chat-only build disables agent mode, tool execution, and MCP. Zinc does not provide audio or video input, model downloads or switching, stream replay, or live reasoning controls. Some llama.cpp sampling settings and assistant-message continuation are unavailable.
 
 The llama.cpp chat UI is copyright © 2023–2026 The ggml authors and licensed under MIT (`ui/LICENSE`). Its license ships in the binary and is served at `/licenses/llama-ui.txt`. [Upstream source we forked](https://github.com/ggml-org/llama.cpp/tree/9b2d8001a3c9a1451e5de7cc480833801b8f4b82/ui/apps/chat)
 

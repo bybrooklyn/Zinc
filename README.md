@@ -7,9 +7,9 @@
 [![Contributions welcome, AI too, DCO](https://img.shields.io/badge/contributions-welcome%2C%20AI%20too%2C%20DCO-brightgreen)](CONTRIBUTING.md)
 ![Made by queer people](assets/badges/made-by-queer-people.svg)
 
-Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. One binary, `zn`, written in Zig and C, for CUDA, Vulkan, HIP and Metal.
+Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. One program, written in Zig and C, for CUDA, Vulkan, HIP and Metal.
 
-The original model is 114 GB. Zinc's version is a 42 GB download. What every token needs stays on the GPU, the experts run on the CPU, and a 22 GB table is read from the SSD as it goes.
+The original model is 112 GB. Zinc's version is a 42 GB download. What every token needs stays on the GPU, the experts run on the CPU, and a 22 GB table is read from the SSD as it goes.
 
 **The default model has its refusals removed.** It is [OBLITERATUS's version](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) of Qwen's.
 
@@ -30,8 +30,8 @@ irm https://raw.githubusercontent.com/bybrooklyn/Zinc/main/install.ps1 | iex
 Then:
 
 ```sh
+zinc          # the coding agent, in the folder you are in
 zn serve      # chat UI and APIs at http://127.0.0.1:8080
-zn chat       # chat in the terminal
 zn claude     # or codex, pi, hermes, opencode
 ```
 
@@ -53,6 +53,7 @@ Prefill was measured on 22 December on 1.1.2, as the time to the first word from
 
 ## What it does
 
+- A coding agent for the terminal, made for this one model: it reads and edits your files and runs commands in a sandbox (Linux), asks before what cannot be undone, and `/undo` takes a step back.
 - Chat UI (a fork of llama.cpp's) and OpenAI, Anthropic and Responses APIs.
 - Images, tool calls, web search, files, a code sandbox (not on Windows), JSON output.
 - Up to 1M tokens of context, as far as your RAM allows. The longest prompt run so far is 325K.

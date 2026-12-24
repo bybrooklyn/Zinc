@@ -1,6 +1,6 @@
 # Low RAM and idle cost (2026-12-07)
 
-ZInC on a 16 GB machine, and cheap when nobody is using it. Four parts, each off or inert
+Zinc on a 16 GB machine, and cheap when nobody is using it. Four parts, each off or inert
 unless the plan or the governor picks it. Every figure here is synthetic (files in
 `~/data/zinc-scratch` on this NVMe, the box under load: load average ~20, IO PSI ~20%) or
 modelled; nothing was run on the real model.

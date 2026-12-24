@@ -669,7 +669,7 @@ every layer as Strata counts them, warm (skip 1024; cold skip 0 is ~1.4 points l
 (per-layer shares: rebalanced every 64 tokens; heat pool: margin 0.5.)
 
 - The community's 46% -> 87% was a single shared pool fed in arrival order against per-layer
-  slots; ZInC has had per-layer slots since D24. Reallocating slots between layers (live
+  slots; Zinc has had per-layer slots since D24. Reallocating slots between layers (live
   shares, a ranked quota from the counts, or one pool scored by decayed heat) moves at most
   ~1 point even on the wide trace. Strata's batched swaps reach the same hits with 3-6x the
   fills. All stay opt-in (`ZINC_XCACHE_REBAL`, `ZINC_XCACHE_STRATA`); a real trace decides.

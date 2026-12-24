@@ -98,7 +98,8 @@ ci: fmt-check
 # copy zn to ~/.local/bin (or ZINC_BIN_DIR)
 install: build
     install -Dm755 {{bin}} {{bin_dir}}/zn
-    @echo "installed {{bin_dir}}/zn"
+    [ -e {{bin_dir}}/zinc ] && [ ! -L {{bin_dir}}/zinc ] || ln -sfn zn {{bin_dir}}/zinc
+    @echo "installed {{bin_dir}}/zn, and zinc for the coding agent"
 
 # remove build outputs (keeps the chat UI bundle; `rm -rf build/ui` for that)
 clean:
