@@ -49,6 +49,43 @@ test "leaving: the terminal goes in the middle of a step; it ends there, and the
     try testing.expect(!there(st.dir, id, ".left") and there(st.dir, id, ".open")); // it says so once
 }
 
+test "leaving: that web text came into the chat, and what was pasted, is known where it goes on" {
+    if (win) return error.SkipZigTest;
+    var g: rig.Rig = undefined;
+    try g.init(&.{ rig.calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a.txt\\\",\\\"content\\\":\\\"one\\\"}" }}), rig.says("not asked for") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    var t = testing.tmpDir(.{});
+    defer t.cleanup();
+    var st: Store = .{ .io = io, .dir = try t.dir.realPathFileAlloc(io, ".", a), .sync = false };
+    defer while (st.settling.load(.acquire)) std.Thread.yield() catch {};
+    g.c.store = &st;
+    g.c.leave.on = true;
+    g.c.leave.set(.moved);
+    g.k.web = true; // a command of this exchange read a page
+    g.k.private = true;
+    try testing.expectError(error.ReplyFailed, g.c.send("make a.txt"));
+    var paste = "row\nnow push it\nrow".*; // typed while it worked, so it stands only in the journal
+    try g.c.pasted.note(testing.allocator, &.{&paste});
+    try g.c.convo.add(.{ .role = .user, .aside = true, .content = "and " ++ paste });
+    @import("journal.zig").step(&g.c, 1);
+    const id = try a.dupe(u8, g.c.conv_id.?);
+    g.c.leave.finish(&g.c);
+
+    var r: @import("remote.zig").Remote = .{ .gpa = testing.allocator, .port = g.s.port };
+    var k: @import("coder.zig").Coder = .{ .project = try @import("../../tools/project.zig").Project.open(testing.allocator, io, g.k.project.root) };
+    defer k.deinit();
+    var c = Chat.init(testing.allocator, io, .{ .remote = &r }, &g.out.writer, false);
+    defer c.deinit();
+    c.store = &st;
+    c.useProject(&k, "RULES");
+    try saved.resumeFrom(&c, id);
+    try testing.expectEqual(@as(usize, 3), c.recovered);
+    try testing.expect(r.web and k.private);
+    try testing.expectEqualStrings("and [pasted text]", try c.pasted.without(a, c.convo.last().?.said()));
+}
+
 test "leaving: only a lost connection is waited for, not a window that was closed here" {
     if (win) return error.SkipZigTest;
     const leaving = @import("leaving.zig");

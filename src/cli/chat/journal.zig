@@ -30,6 +30,30 @@ pub const Live = struct {
     }
 };
 
+/// What the next chat has to know of these messages besides their text, or it would be freer than
+/// this one: whether text from the web or a private file came in, and what of the user's was pasted.
+const Known = struct { web: bool = false, private: bool = false, pasted: []const []const u8 = &.{} };
+const known_head = "{\"zinc_known\":";
+
+fn known(c: *Chat, a: std.mem.Allocator, at: usize, w: *std.Io.Writer) !void {
+    var k: Known = .{ .web = c.eng == .remote and c.eng.remote.web };
+    if (c.coder) |x| k = .{ .web = k.web or x.web, .private = x.private };
+    var l: std.ArrayList([]const u8) = .empty;
+    for (c.convo.msgs.items[at..]) |*m| if (m.role == .user) try l.appendSlice(a, try c.pasted.in(a, m.content));
+    k.pasted = l.items;
+    if (k.web or k.private or l.items.len > 0) try w.print("{s}{f}}}\n", .{ known_head, std.json.fmt(k, .{}) });
+}
+
+/// Whether the line `l` is such a one; then it holds here, too.
+fn knows(c: *Chat, a: std.mem.Allocator, l: []const u8) bool {
+    if (!std.mem.startsWith(u8, l, known_head) or l[l.len - 1] != '}') return false;
+    const k = std.json.parseFromSliceLeaky(Known, a, l[known_head.len .. l.len - 1], .{ .ignore_unknown_fields = true }) catch return true;
+    if (k.web and c.eng == .remote) c.eng.remote.web = true;
+    if (c.coder) |x| x.private = x.private or k.private;
+    c.pasted.note(c.gpa, k.pasted) catch {};
+    return true;
+}
+
 /// The messages since the last call. The first of an exchange starts the file anew.
 pub fn step(c: *Chat, from: usize) void {
     write(c, from) catch {}; // the chat goes on without
@@ -66,6 +90,7 @@ fn write(c: *Chat, from: usize) !void {
         try convo.writeMsg(&out.writer, m, true);
         try out.writer.writeAll("\n");
     }
+    try known(c, a, at, &out.writer);
     const end = try f.length(c.io);
     try f.writePositionalAll(c.io, out.written(), end);
     c.journaled = c.convo.msgs.items.len;
@@ -110,7 +135,7 @@ fn read(c: *Chat, id: []const u8, had: Had) !usize {
     var n: usize = 0;
     var it = std.mem.splitScalar(u8, s, '\n');
     while (it.next()) |l| {
-        if (l.len == 0 or !(std.json.validate(a, l) catch false)) continue; // the last line may be torn
+        if (l.len == 0 or knows(c, a, l) or !(std.json.validate(a, l) catch false)) continue; // the last line may be torn
         if (n > 0) try list.writer.writeByte(',');
         try list.writer.writeAll(l);
         n += 1;
