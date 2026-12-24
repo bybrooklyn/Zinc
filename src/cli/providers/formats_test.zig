@@ -217,7 +217,9 @@ test "Messages: Claude says while it thinks what about; others are asked for a s
         .{ "https://api.minimax.io/anthropic/v1", "summarized", false },
     }) |x| {
         const e: Entry = .{ .id = "x", .name = "X", .url = x[0], .format = .messages };
-        try is(try sent(a, as_messages, &.{ .model = &m, .entry = &e, .talk = talk, .tools = tools }), "thinking.display", x[1]);
+        const v = try sent(a, as_messages, &.{ .model = &m, .entry = &e, .talk = talk, .tools = tools });
+        try is(v, "thinking.display", x[1]);
+        try t.expect((at(v, "tools.0.eager_input_streaming") != .null) == x[2]); // a call comes as it is written
         var beta = false; // without it the API refuses titles
         for (try @import("conn.zig").headers(a, &e, "k")) |h| beta = beta or std.mem.eql(u8, h.name, "anthropic-beta");
         try t.expectEqual(x[2], beta);

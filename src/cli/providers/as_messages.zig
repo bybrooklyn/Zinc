@@ -64,6 +64,8 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
             try w.writeByte('{');
             try want.field(w, "name", t.name);
             try want.field(w, "description", t.about);
+            // (else a file comes in one piece when all of it is written: a minute with nothing to see)
+            if (std.mem.startsWith(u8, x.entry.url, home)) try w.writeAll("\"eager_input_streaming\":true,");
             try w.writeAll("\"input_schema\":");
             try std.json.Stringify.value(t.schema, .{}, w);
             try w.writeByte('}');
