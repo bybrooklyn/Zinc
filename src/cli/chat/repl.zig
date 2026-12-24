@@ -881,7 +881,6 @@ pub const Chat = struct {
             c.convo.think = l;
         };
         if (c.tee) |t| try t.begin(c.info.model);
-        const before = c.convo.msgs.items.len;
         const got = if (more) c.eng.local.cont(c.sink()) else if (c.eng == .remote) trim.reply(c, c.sink()) else c.eng.reply(&c.convo, c.sink());
         c.convo.think = level;
         var r = got catch |e| {
@@ -902,9 +901,6 @@ pub const Chat = struct {
             return error.ReplyFailed;
         };
         defer r.deinit(c.gpa);
-        // (the server read pages for it: it has no place to go back to behind them, so a reply that
-        // comes back with other words would have it read them again)
-        const paged = c.convo.msgs.items.len > before;
         if (c.tee) |t| try t.end(r.calls, r.stats.tokens, r.stats.truncated);
         try c.disp.end();
         c.disp.counted(r.stats.tokens);
@@ -927,7 +923,7 @@ pub const Chat = struct {
             defer c.gpa.free(rs);
             _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
-        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .brief = if (r.calls.len > 0 and !paged) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
+        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
         if (r.calls.len > 0) {
             if (c.still) |s| s.take(c); // (the calls can take long)
             if (try c.runCalls(&r)) return true;
