@@ -163,6 +163,10 @@ const Composer = struct {
     looks: ?bool = null, // the window has the keyboard (null: this terminal does not say)
     /// before this, keys belong to the line, not to a question
     typing: i64 = 0,
+    stood: i64 = 0, // since when the question shows; 0: it does not yet
+    asked_for: bool = false, // the user opened it, and typed nothing since
+    slip: bool = false, // one key came too early for the question, and nothing is being typed
+    again: bool = false, // ... which has been seen already, then
     handed: bool = false, // the last key was for a question, or opened one: nothing is being typed
     quit_by: i64 = 0, // a second Ctrl+C until then quits
     menu: Menu,
@@ -279,7 +283,11 @@ const Composer = struct {
             notify.send(b.c.io, b.c.gpa, "Zinc has a question", p.qs[0].text);
         }
         const now = term.nowMs();
-        b.typing = if (p.own and b.handed) now else if (now - b.last_key < 700) b.last_key + 700 else now + 200;
+        b.stood = 0;
+        b.slip = false;
+        b.again = false;
+        b.asked_for = p.own and b.handed;
+        b.typing = if (b.asked_for) now else if (now - b.last_key < 700) b.last_key + 700 else now + 200;
         b.panel = p;
         defer {
             b.panel = null;
@@ -388,6 +396,22 @@ const Composer = struct {
         return typed;
     }
 
+    /// A question that has just come up is not read yet: what would answer it was on its way to
+    /// the line. The Enter after a message that was read over once more must not allow a command.
+    fn tooEarly(b: *const Composer, k: keys.Key, now: i64) bool {
+        if (b.asked_for or !(k == .enter or k == .char or k == .paste_begin)) return false;
+        return b.stood == 0 or now < b.stood + @as(i64, if (b.ed.line().len > 0) 1200 else if (b.again) 300 else 600);
+    }
+
+    /// The question shows from now on.
+    fn stand(b: *Composer, now: i64) void {
+        if (b.stood > 0) return;
+        b.stood = now + @as(i64, if (b.far) 200 else 0); // (until it is there, over ssh)
+        const s = b.ed.line();
+        if (b.slip and s.len > 0 and text.next(s, 0) == s.len) b.ed.reset(); // that letter was no message
+        b.slip = false;
+    }
+
     /// How long after the last byte, in ms, something begun is taken for all there is: a paste, or
     /// a sequence (it can come in two packets; after this it was the Escape key).
     fn patience(b: *const Composer) ?i64 {
@@ -469,8 +493,12 @@ const Composer = struct {
         b.handed = false;
         if (b.panel) |p| if (p.state == .open) { // (answered: what comes now is for the line)
             // in the middle of a word: it is for the line, and the question waits for a pause
-            if ((now < b.typing or b.ed.pasting) and k != .interrupt and k != .escape) {
-                b.typing = now + 700;
+            if ((now < b.typing or b.ed.pasting or b.tooEarly(k, now)) and k != .interrupt and k != .escape) {
+                // a key alone is an answer that was too quick: it is said, and the question is soon back
+                b.slip = b.ed.line().len == 0 and (k == .char or k == .enter) and !b.ed.pasting;
+                b.again = b.slip;
+                b.typing = now + @as(i64, if (b.slip) 400 else 700);
+                b.stood = 0;
                 if (k == .enter and !b.ed.pasting) return;
             } else {
                 b.handed = true;
@@ -748,13 +776,14 @@ const Composer = struct {
         defer pb.deinit();
         if (b.panel) |p| {
             if (now >= b.typing) {
+                b.stand(now);
                 const d = p.draw(&pb.writer, b.dock.cols, b.dock.rows -| 6, b.dock.color) catch return;
                 v.panel = pb.written();
                 v.panel_cur = if (d.cursor) |c| .{ c.row, c.col } else null;
             } else {
                 v.asks = true;
-                v.now = "A question is next";
-                v.hint = "when you stop typing";
+                v.now = if (b.slip) "The question has only just come up" else "A question is next";
+                v.hint = if (b.slip) "answer once more" else "when you stop typing";
             }
         } else if (b.busy) {
             v.empty = if (b.eof) "ctrl+c closes it now" else if (b.waiting.lines() > 0) "up edits what waits" ++ text.sep ++ "esc sends it now" else "Add a message" ++ text.sep ++ "esc stops it";
@@ -984,8 +1013,9 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
             defer x.dock.unlock();
             for (s) |ch| if (x.ed.parser.feed(ch)) |k| try x.key(k);
         }
+        /// `ms`: how long the question has been in sight (0: not yet, a word was just typed).
         fn later(x: *Composer, ms: i64, s: []const u8) void {
-            while (true) { // the question stands
+            while (true) { // the question is there
                 x.dock.lock();
                 const open = x.panel != null;
                 x.dock.unlock();
@@ -994,13 +1024,17 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
             }
             type_(x, "es, and tests") catch {};
             x.dock.lock();
-            x.typing -= ms;
+            if (ms > 0) {
+                x.typing = term.nowMs();
+                x.stood = x.typing - ms;
+            }
             x.dock.unlock();
             type_(x, s) catch {};
         }
     };
     const q = [_]panel_zig.Question{.{ .text = "Allow this?", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } } }};
-    for ([_]struct { i64, []const u8, []const u8 }{ .{ 1000, "y", "Yes" }, .{ 1000, "n", "No" }, .{ 1000, "3later\r", "later" }, .{ 0, "y\x03", "(no answer)" } }) |x| {
+    // the last two: a draft was read over once more, and its Enter comes just after the question
+    for ([_]struct { i64, []const u8, []const u8 }{ .{ 2000, "y", "Yes" }, .{ 2000, "n", "No" }, .{ 2000, "3later\r", "later" }, .{ 0, "y\x03", "(no answer)" }, .{ 600, "\r\x03", "(no answer)" }, .{ 600, "y\x03", "(no answer)" } }) |x| {
         b.ed.reset();
         b.stop.store(false, .release);
         try T.type_(&b, "y");
@@ -1013,6 +1047,33 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
         try std.testing.expectEqualStrings(x[2], p.answer(&buf, 0));
         try std.testing.expect(std.mem.startsWith(u8, b.ed.line(), "yes, and tests"));
     }
+    b.ed.reset(); // with no draft less time is enough, and what does not answer is never too early
+    b.stood = 10_000;
+    try std.testing.expect(b.tooEarly(.enter, 10_500) and !b.tooEarly(.enter, 10_600) and !b.tooEarly(.down, 10_100));
+    // who answers at once is told, sees the question again soon, and no letter stays in the line
+    var p: Panel = .init(a, "", &q);
+    defer p.deinit();
+    b.panel = &p;
+    defer b.panel = null;
+    b.typing = 0;
+    b.stood = term.nowMs();
+    try T.type_(&b, "y");
+    try std.testing.expect(p.state == .open and b.slip and b.stood == 0 and b.typing <= term.nowMs() + 400);
+    b.stand(b.typing);
+    try std.testing.expectEqualStrings("", b.ed.line());
+    try std.testing.expect(!b.tooEarly(.enter, b.stood + 300));
+    b.typing = 0;
+    b.stood = term.nowMs() - 300;
+    try T.type_(&b, "y");
+    try std.testing.expect(p.state == .done);
+    // but the first letters of a message stay, and the question waits for its end
+    p.state = .open;
+    b.again = false;
+    b.stood = term.nowMs();
+    try T.type_(&b, "ye");
+    b.stand(term.nowMs());
+    try std.testing.expectEqualStrings("ye", b.ed.line());
+    try std.testing.expect(b.tooEarly(.enter, b.stood + 1000));
 }
 
 test "chat composer: a list that the user opened stands at once; the model's question waits for a pause" {
