@@ -257,7 +257,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
         have_pkg = @import("../zir/mount.zig").isChecked(io, pkg_dir);
         picked_pkg = true;
     }
-    if (have_pkg) try out.print("  {s}package         {s} (zn chat and zn serve use it)\n", .{ mark(true), pkg_dir });
+    if (have_pkg) try out.print("  {s}package         {s} (zinc and zn serve use it)\n", .{ mark(true), pkg_dir });
     if (!have_pkg and !have_model and !picked_pkg) {
         try out.writeAll("  no package and no checkpoint: `zn pull` downloads the ready-made package (42 GB)\n");
         if (free < 125) try out.print("  {s}only {d:.0} GiB free: the checkpoint and experts need ~120 GiB (the package 42 GB, --variant lite 31 GB){s}\n", .{ yellow, free, reset });

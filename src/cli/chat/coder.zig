@@ -231,14 +231,14 @@ pub const Coder = struct {
         if (c.planning) {
             c.planning = false;
             c.mode = .manual;
-            return "Manual: it asks before each change and command";
+            return "Manual: asks before each change and command";
         }
         if (c.mode == .manual) {
             c.mode = .auto;
-            return "Auto: it works by itself";
+            return "Auto: works by itself";
         }
         c.planning = true;
-        return "Plan: it looks and plans, and changes nothing";
+        return "Plan: looks and plans, changes nothing";
     }
 
     /// Another chat.
@@ -662,7 +662,7 @@ pub const Coder = struct {
         if (outside and sink.approve == null) {
             if (sink.denied) |f| {
                 const v = (try rules.outside(a, &c.where(false), cmd)).v;
-                try f(sink.ctx, first, if (v == .ask) v.ask else "It would leave the sandbox, with the user's logins.");
+                try f(sink.ctx, first, if (v == .ask) v.ask else "It would leave the sandbox, and nobody is here to allow that.");
             }
             return .{ .ok = false, .text = nobody, .summary = "Not run" };
         }

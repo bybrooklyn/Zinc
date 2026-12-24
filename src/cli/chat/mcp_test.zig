@@ -66,7 +66,7 @@ test "mcp chat: /mcp shows what runs; a project's .mcp.json waits for /mcp add" 
     _ = try g.c.line("/mcp docs");
     try rig.has(out.written(), "\nask: Asks.\nread: \n");
     _ = try g.c.line("/mcp nope");
-    try rig.has(out.written(), "no server nope is running");
+    try rig.has(out.written(), "No MCP server nope running.");
     // nothing of the repository's ran so far
     try testing.expectError(error.FileNotFound, g.file("mark"));
 

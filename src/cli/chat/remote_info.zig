@@ -8,7 +8,7 @@ const text = @import("text.zig");
 const count = @import("stats.zig").count;
 
 /// "~/code/app": a path under HOME said shorter.
-fn short(buf: []u8, path: []const u8) []const u8 {
+pub fn short(buf: []u8, path: []const u8) []const u8 {
     const home = std.mem.span(std.c.getenv("HOME") orelse "");
     if (home.len > 1 and std.mem.eql(u8, path, home)) return "~";
     const in = home.len > 1 and std.mem.startsWith(u8, path, home) and path.len > home.len and path[home.len] == '/';
@@ -36,7 +36,7 @@ test "chat info: which build it is" {
 
 /// Under the name: the folder, its branch, and whose rules it follows.
 pub fn banner(c: *Chat) !void {
-    const k = c.coder orelse return c.note("No project here, so only talk: start zinc in a project's folder to work on it.", .{});
+    const k = c.coder orelse return c.note("No project here, so no work on files. Start zinc in one.", .{});
     var b: [600]u8 = undefined;
     var g: [80]u8 = undefined;
     if (k.ground) |x| {
@@ -174,7 +174,7 @@ pub fn stats(r: *Remote, c: *Chat) !void {
         if (int(x.object, "tokens") > 0) live += 1;
     };
     var b: [16]u8 = undefined;
-    try c.note("the server    {d} conversation{s} held, {s} tokens written since it started", .{ live, if (live == 1) "" else "s", @import("stats.zig").count(&b, @intCast(@max(0, int(h, "tokens_generated")))) });
+    try c.note("the server    {d} chat{s} held, {s} tokens written since it started", .{ live, if (live == 1) "" else "s", @import("stats.zig").count(&b, @intCast(@max(0, int(h, "tokens_generated")))) });
 }
 
 pub fn rate(h: std.json.ObjectMap) f64 {
@@ -189,6 +189,6 @@ pub fn rate(h: std.json.ObjectMap) f64 {
 pub fn model(r: *Remote, c: *Chat) !void {
     var b: [16]u8 = undefined;
     try c.note("model     {s}", .{r.model_path});
-    try c.note("server    http://127.0.0.1:{d}, {d} conversation{s} at once", .{ r.port, r.slots, if (r.slots == 1) "" else "s" });
+    try c.note("server    http://127.0.0.1:{d}, {d} chat{s} at once", .{ r.port, r.slots, if (r.slots == 1) "" else "s" });
     try c.note("context   up to {s} tokens, {s}", .{ @import("stats.zig").count(&b, r.n_ctx), if (r.vision) "pictures too" else "no pictures" });
 }

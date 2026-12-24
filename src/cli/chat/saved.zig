@@ -313,11 +313,11 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     defer arena.deinit();
     const want = if (id.len > 0) id else blk: {
         const all = try store.list(arena.allocator(), "");
-        if (all.len == 0) return notFound(c, "no saved conversations yet", .{});
+        if (all.len == 0) return notFound(c, "No earlier chat.", .{});
         break :blk all[0].id;
     };
-    c.leave.take(c, want, true) catch return notFound(c, "stopped waiting for the other terminal", .{});
-    var conv = store.load(c.gpa, want) catch return notFound(c, "no conversation {s}", .{want});
+    c.leave.take(c, want, true) catch return notFound(c, "Stopped waiting for the other terminal.", .{});
+    var conv = store.load(c.gpa, want) catch return notFound(c, "No chat {s}. /resume lists them.", .{want});
     var kept = false;
     defer if (!kept) conv.deinit();
     try c.convo.clear();
@@ -517,15 +517,15 @@ fn listed(c: *Chat, a: std.mem.Allocator, all: []const cs.Entry) ![]Listed {
 /// `/history`: choose one of the latest (a list where there is no panel); `/history N` or
 /// `/history <id>` goes on with one.
 pub fn history(c: *Chat, arg: []const u8) !void {
-    const store = c.store orelse return c.fail("no conversation store", .{});
+    const store = c.store orelse return c.fail("No saved chats: Zinc has no folder to keep them in.", .{});
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const all = try listed(c, a, try store.list(a, ""));
     if (arg.len > 0) {
         const n = std.fmt.parseInt(usize, arg, 10) catch return inSession(c, arg);
-        if (all.len == 0) return c.note("There is no earlier chat.", .{});
-        if (n == 0 or n > all.len) return c.note("There are {d} earlier chats: /resume 1 to /resume {d}.", .{ all.len, all.len });
+        if (all.len == 0) return c.note("No earlier chat.", .{});
+        if (n == 0 or n > all.len) return c.note("{d} earlier chats: /resume 1 to /resume {d}.", .{ all.len, all.len });
         return inSession(c, all[n - 1].e.id);
     }
     const now = cs.nowMs();
@@ -540,15 +540,15 @@ pub fn history(c: *Chat, arg: []const u8) !void {
             try list.append(a, .{ .label = try std.fmt.allocPrint(a, "{s: >4}  {s}{s}{s}", .{ age(&ab, now - e.updated), titleOf(e.title), if (x.from.len > 0) "   " else "", x.from }) });
             try ids.append(a, e.id);
         }
-        if (list.items.len == 0) return c.note("There is no other conversation yet.", .{});
-        const qs = [_]panel.Question{.{ .text = "Which conversation should go on?", .choices = list.items, .other = "" }};
+        if (list.items.len == 0) return c.note("No earlier chat.", .{});
+        const qs = [_]panel.Question{.{ .text = "Go on with which chat?", .choices = list.items, .other = "" }};
         var p: panel.Panel = .init(c.gpa, "", &qs);
         p.own = true;
         defer p.deinit();
         show.f(show.ctx, &p);
         return if (p.state == .done) inSession(c, ids.items[p.cur[0]]);
     }
-    if (all.len == 0) return c.note("no saved conversations yet", .{});
+    if (all.len == 0) return c.note("No earlier chat.", .{});
     for (all[0..@min(all.len, 20)], 1..) |x, i| {
         const e = x.e;
         var ab: [16]u8 = undefined;

@@ -1996,10 +1996,10 @@ test "item 4: suggestPort is never the same port, even for odd ports" {
 
 test "item 6: API error bodies never mention zn chat or /undo; harness text may" {
     const api_ctx = ChatFailure.fromErrorMode(.openai, error.ContextTooLong, null, .api);
-    try std.testing.expect(std.mem.indexOf(u8, api_ctx.body, "zn chat") == null and std.mem.indexOf(u8, api_ctx.body, "/undo") == null);
+    try std.testing.expect(std.mem.indexOf(u8, api_ctx.body, "in zinc") == null and std.mem.indexOf(u8, api_ctx.body, "/undo") == null);
     const api_kv = ChatFailure.fromErrorMode(.openai, error.ContextTooLargeForMemory, 4096, .api);
     try std.testing.expect(std.mem.indexOf(u8, api_kv.body, "4096") != null);
-    try std.testing.expect(std.mem.indexOf(u8, api_kv.body, "zn chat") == null and std.mem.indexOf(u8, api_kv.body, "/undo") == null and std.mem.indexOf(u8, api_kv.body, "/clear") == null);
+    try std.testing.expect(std.mem.indexOf(u8, api_kv.body, "in zinc") == null and std.mem.indexOf(u8, api_kv.body, "/undo") == null and std.mem.indexOf(u8, api_kv.body, "/clear") == null);
     const har = ChatFailure.fromErrorMode(.openai, error.ContextTooLong, null, .harness);
     try std.testing.expect(std.mem.indexOf(u8, har.body, "/undo") != null);
     const nm = try friendly.noModelBody(std.testing.allocator);

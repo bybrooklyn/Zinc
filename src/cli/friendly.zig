@@ -33,7 +33,7 @@ pub fn explain(out: *std.Io.Writer, err: anyerror, detail: []const u8, dir: []co
             try out.writeAll("  zn setup    get it, step by step\n  zn pull     only download it (42 GB)\n  zn doctor   check this computer\n");
         },
         error.OutOfMemory => {
-            try out.print("not enough memory{s}: free RAM (close other apps), or try `zn chat --lite` / `--ram 8` for a smaller footprint; `zn doctor` shows what this machine can hold\n", .{detail});
+            try out.print("not enough memory{s}: free RAM (close other apps), or try `zinc --lite` / `--ram 8` for a smaller footprint; `zn doctor` shows what this machine can hold\n", .{detail});
         },
         error.BindFailed, error.AddressInUse => {
             try out.print("the port is already in use{s}: another `zn serve` (or another program) has it; `zn status` names it, `zn stop` stops ours, or pick another port with --port\n", .{detail});
@@ -146,9 +146,9 @@ pub fn startupFailure(out: *std.Io.Writer, io: std.Io, a: std.mem.Allocator, dir
     if (!modelPresent(io, dir)) {
         try explain(out, error.FileNotFound, "", dir);
     } else if (portOwner(a, port)) |who| {
-        try out.print("zn chat: port {d} is taken by {s}: `zn stop` stops our server, or serve on another --port; `zn doctor` checks the machine\n", .{ port, who });
+        try out.print("zinc: port {d} is taken by {s}: `zn stop` stops our server, or serve on another --port; `zn doctor` checks the machine\n", .{ port, who });
     } else if (err == error.OutOfMemory) {
-        try out.print("zn chat: could not start (not enough RAM){s}: close other apps or try `zn chat --lite`; `zn doctor` shows what fits\n", .{detail});
+        try out.print("zinc: could not start (not enough RAM){s}: close other apps or try `zinc --lite`; `zn doctor` shows what fits\n", .{detail});
     } else {
         try explain(out, err, detail, dir);
     }

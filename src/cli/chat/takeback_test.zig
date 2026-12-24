@@ -142,7 +142,7 @@ test "takeback: twice goes back two exchanges, and /redo comes forward again" {
     try testing.expectEqualStrings("2\n", try g.file("a"));
     try testing.expectEqual(@as(usize, 8), r.msgs());
     try testing.expect(try g.c.line("/redo"));
-    try has(r.said(), "nothing to redo");
+    try has(r.said(), "Nothing to redo.");
     try testing.expect(try g.c.line("/undo"));
     try testing.expectEqualStrings("1", try g.file("a"));
 }
@@ -181,13 +181,13 @@ test "takeback: /clear is undone, then the exchange before it" {
     try testing.expectEqual(@as(usize, 0), r.msgs());
     try g.c.send("something else");
     try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
-    try has(r.said(), "The conversation from before /clear is back, 2 messages.");
+    try has(r.said(), "The last chat is back: 2 messages.");
     try testing.expectEqualStrings("Created a, 1 line.", g.c.convo.msgs.items[2].content); // with what the tools said
     try testing.expectEqualStrings("1", try g.file("a"));
     try testing.expect(try g.c.line("/undo"));
     try testing.expectError(error.FileNotFound, g.file("a"));
     try testing.expect(try g.c.line("/undo"));
-    try has(r.said(), "nothing to undo");
+    try has(r.said(), "Nothing to undo.");
 }
 
 const account = "a holds 1 and b holds 2; what is left is to write c and then to say so in a line.";
@@ -202,7 +202,7 @@ test "takeback: a conversation cut in the middle of an exchange: all of the exch
         try g.c.send("make a");
         g.r.n_ctx = 1000;
         try g.c.send("make b and c");
-        try has(r.said(), "made room");
+        try has(r.said(), "Shortened: ");
         try testing.expectEqualStrings("3", try g.file("c"));
         if (restart) try r.again();
         try testing.expect(try g.c.line("/undo"));
@@ -268,7 +268,7 @@ test "takeback: an account that is gone, or open in another chat, is said, not p
     try other.undo.open(id);
     try r.again();
     try testing.expect(try g.c.line("/undo"));
-    try has(r.said(), "open in another chat");
+    try has(r.said(), "open in another terminal");
     try testing.expectEqualStrings("2", try g.file("a"));
     other.undo.leave();
     try std.Io.Dir.cwd().deleteTree(io, dir);
@@ -291,7 +291,7 @@ test "takeback: /clear twice, and a chat undone to nothing before it" {
     try testing.expect(try g.c.line("/undo"));
     for ([_][]const u8{ "b", "c" }) |f| try testing.expectError(error.FileNotFound, g.file(f));
     try testing.expect(try g.c.line("/undo"));
-    try has(r.said(), "The conversation from before /clear is back, 2 messages.");
+    try has(r.said(), "The last chat is back: 2 messages.");
     try testing.expect(try g.c.line("/undo"));
     try testing.expectError(error.FileNotFound, g.file("a"));
 }
@@ -424,7 +424,7 @@ test "takeback: /rewind goes back to before a message, which is in the line agai
     var pick: Pick = .{ .at = 1 }; // the newest comes first
     g.c.disp.panel = .{ .ctx = &pick, .f = Pick.f };
     try testing.expect(try g.c.line("/rewind"));
-    try has(r.said(), "There is no message to go back to yet.");
+    try has(r.said(), "Nothing to go back to.");
     for ([_][]const u8{ "make a", "make b", "make c" }) |m| try g.c.send(m);
     try testing.expect(try g.c.line("/rewind"));
     try testing.expectEqual(@as(usize, 3), pick.saw);
@@ -433,6 +433,7 @@ test "takeback: /rewind goes back to before a message, which is in the line agai
     try testing.expectEqualStrings("1", try g.file("a"));
     for ([_][]const u8{ "b", "c" }) |f| try testing.expectError(error.FileNotFound, g.file(f));
     try testing.expect(try g.c.line("/redo"));
+    try has(r.said(), "Brought back: \"make b\" and the message after it");
     for ([_][]const u8{ "a", "b", "c" }, [_][]const u8{ "1", "2", "3" }) |f, t| try testing.expectEqualStrings(t, try g.file(f));
 }
 
@@ -448,7 +449,7 @@ test "takeback: /diff shows what is different since the chat began, not each ste
     const g = &r.g;
     try r.sh("for i in $(seq 1 40); do echo l${i}x; done > long.txt; echo mine > other.txt");
     try testing.expect(try g.c.line("/diff"));
-    try has(r.said(), "The files are as they were when this chat began.");
+    try has(r.said(), "No changes since this chat began.");
     try g.c.send("change it");
     try g.c.send("and again");
     try r.sh("rm gone.txt; echo more >> other.txt"); // (the user's own)

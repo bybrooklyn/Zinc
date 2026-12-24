@@ -47,8 +47,8 @@ pub fn command(c: *Chat, arg: []const u8) !void {
     const stop = std.mem.eql(u8, word, "stop");
     if (stop) word = it.next() orelse "";
     const j = s.get(std.fmt.parseInt(u32, word, 10) catch 0) orelse {
-        if (word.len == 0) return c.note("Which one? /jobs lists them, /jobs stop 1 ends the first.", .{});
-        return c.note("There is no job {s}. /jobs lists them.", .{word});
+        if (word.len == 0) return c.note("Which job? /jobs lists them.", .{});
+        return c.note("No job {s}. /jobs lists them.", .{word});
     };
     if (stop) {
         if (j.done.load(.acquire)) return c.note("Job {d} has ended already.", .{j.id});
@@ -63,7 +63,7 @@ pub fn command(c: *Chat, arg: []const u8) !void {
         from = 0;
         break;
     };
-    try c.note("{s}", .{if (t.len == 0) "It has printed nothing so far." else std.mem.trimStart(u8, t[from..], "\n")});
+    try c.note("{s}", .{if (t.len == 0) "No output yet." else std.mem.trimStart(u8, t[from..], "\n")});
 }
 
 /// (No link is followed: the file lies where commands can write.)

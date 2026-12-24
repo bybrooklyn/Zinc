@@ -712,7 +712,7 @@ const Composer = struct {
 
     /// Esc or Ctrl+C while something goes on.
     fn halt(b: *Composer) void {
-        if (b.c.whole.load(.acquire)) return b.say("files are being put back: that ends by itself, and is not left half done");
+        if (b.c.whole.load(.acquire)) return b.say("putting files back: it ends by itself");
         b.stop.store(true, .release);
     }
 
@@ -1095,7 +1095,7 @@ const Composer = struct {
         } else if (b.tidy) {
             b.was_busy = false;
             v.spin = b.turn(now);
-            v.now = "Making room in the conversation";
+            v.now = "Shortening the chat";
             v.heat = theme.heat(now - b.tidy_at);
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         } else {
@@ -1281,7 +1281,7 @@ test "the shown tokens run up to the count, and begin anew with the next exchang
 fn oneLine(c: *Chat, t: []const u8) !bool {
     return c.line(t) catch |e| {
         if (e == error.WriteFailed) return e;
-        try c.fail("{s}", .{if (e == error.ConnectionRefused) "the server does not answer; zn status says how it is" else @errorName(e)});
+        try c.fail("{s}", .{if (e == error.ConnectionRefused) "Zinc's server does not answer. !zn status shows its state." else @errorName(e)});
         return true;
     };
 }

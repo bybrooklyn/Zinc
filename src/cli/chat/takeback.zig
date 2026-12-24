@@ -154,10 +154,10 @@ pub fn undo(c: *Chat) !void {
         },
     }
     const at = c.lastAsked() orelse blk: {
-        const how = try goBack(c) orelse return c.note("nothing to undo", .{});
+        const how = try goBack(c) orelse return c.note("Nothing to undo.", .{});
         const n = saved.rowOf(c.convo.msgs.items, c.convo.msgs.items.len); // (an answer with its steps is one)
-        if (how == .clear) return c.note("The conversation from before /clear is back, {d} message{s}.", .{ n, if (n == 1) "" else "s" });
-        break :blk c.lastAsked() orelse return c.note("The conversation from before it was shortened is back.", .{});
+        if (how == .clear) return c.note("The last chat is back: {d} message{s}.", .{ n, if (n == 1) "" else "s" });
+        break :blk c.lastAsked() orelse return c.note("The full chat is back.", .{});
     };
     return backTo(c, at);
 }
@@ -169,9 +169,7 @@ fn backTo(c: *Chat, at: usize) !void {
     const a = ar.allocator();
     const row = saved.rowOf(c.convo.msgs.items, at);
     const msgs = try a.dupe(convo.Msg, c.convo.msgs.items[at..]);
-    var after: usize = 0;
-    for (msgs[1..]) |*m| after += @intFromBool(asked(m));
-    if (after == 0) try c.note("Took back: {s}", .{try head(a, &msgs[0])}) else try c.note("Took back: {s} and {s} after it", .{ try head(a, &msgs[0]), if (after == 1) "the message" else try std.fmt.allocPrint(a, "the {d} messages", .{after}) });
+    try c.note("Took back: {s}", .{try heads(a, msgs)});
     const took = try files(c, a, row);
     cutTo(c, at);
     c.weigh();
@@ -188,7 +186,7 @@ fn asked(m: *const convo.Msg) bool {
 /// /rewind, or Esc twice: back to before one of the user's messages, which is in the line again.
 /// /redo brings all of it back.
 pub fn rewind(c: *Chat) !void {
-    const show = c.disp.panel orelse return c.note("/rewind needs a terminal it can draw in. /undo takes back the last message.", .{});
+    const show = c.disp.panel orelse return c.note("/rewind needs a full terminal. /undo takes back the last message.", .{});
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
@@ -202,8 +200,8 @@ pub fn rewind(c: *Chat) !void {
         try at.append(a, i);
         try list.append(a, .{ .label = try head(a, m) });
     }
-    if (at.items.len == 0) return c.note("There is no message to go back to yet.", .{});
-    const k = try @import("prefs.zig").pick(c, show, .{ .text = "Go back to before which message?", .note = "It comes back into the line. What followed leaves the chat and the files, and /redo brings it back.", .choices = list.items, .other = "" }) orelse return;
+    if (at.items.len == 0) return c.note("Nothing to go back to.", .{});
+    const k = try @import("prefs.zig").pick(c, show, .{ .text = "Go back to before which message?", .note = "It goes back into the line. What followed leaves the chat and the files. /redo brings it back.", .choices = list.items, .other = "" }) orelse return;
     const m = &c.convo.msgs.items[at.items[k]];
     const again_ = try c.gpa.dupe(u8, m.request());
     c.failed = .none;
@@ -236,14 +234,14 @@ pub fn again(c: *Chat, at: usize) !void {
 pub fn redo(c: *Chat) !void {
     begin(c, "Bringing it back");
     defer end(c);
-    var t = c.back.taken.pop() orelse return c.note("nothing to redo", .{});
+    var t = c.back.taken.pop() orelse return c.note("Nothing to redo.", .{});
     defer t.ar.deinit();
     if (c.convo.msgs.items.len != t.at) {
         forget(c);
-        return c.note("nothing to redo: the conversation went on since", .{});
+        return c.note("Nothing to redo: the chat went on since.", .{});
     }
     const a = t.ar.allocator();
-    try c.note("Brought back: {s}", .{try head(a, &t.msgs[0])});
+    try c.note("Brought back: {s}", .{try heads(a, t.msgs)});
     for (t.files) |f| {
         try f.part.p.bringBack(a, f.t);
         var r: Report = .{ .c = c, .a = a, .part = f.part };
@@ -265,6 +263,18 @@ fn head(a: Allocator, m: *const convo.Msg) ![]const u8 {
     return std.fmt.allocPrint(a, "\"{s}{s}\"", .{ s[0..n], if (n < s.len) "…" else "" });
 }
 
+/// `msgs` by the first of them, and how many of the user's came after it.
+fn heads(a: Allocator, msgs: []const convo.Msg) ![]const u8 {
+    var after: usize = 0;
+    for (msgs[1..]) |*m| after += @intFromBool(asked(m));
+    const first = try head(a, &msgs[0]);
+    return switch (after) {
+        0 => first,
+        1 => std.fmt.allocPrint(a, "{s} and the message after it", .{first}),
+        else => std.fmt.allocPrint(a, "{s} and the {d} messages after it", .{ first, after }),
+    };
+}
+
 /// Take the exchanges from `row` on out of the files, and say what came of each.
 fn files(c: *Chat, a: Allocator, row: usize) ![]const Files {
     const k = c.coder orelse return &.{};
@@ -278,7 +288,7 @@ fn files(c: *Chat, a: Allocator, row: usize) ![]const Files {
         lacks = .nothing;
     };
     if (lacks != .nothing) for (c.convo.msgs.items, 0..) |*m, i| if (m.acted and saved.rowOf(c.convo.msgs.items, i) >= row) {
-        try c.note("{s}", .{if (lacks == .busy) "What it did to files stays: this conversation is open in another chat, and only that one can undo it." else "What it did to files stays: the old contents are kept for 14 days."});
+        try c.note("{s}", .{if (lacks == .busy) "The files stay as they are: this chat is open in another terminal, and only that one can undo them." else "The files stay as they are: the copies for /undo are kept for 14 days, and these are gone."});
         break;
     };
     for (parts) |p| {

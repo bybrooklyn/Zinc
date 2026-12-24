@@ -68,7 +68,7 @@ pub fn far(buf: []u8, s: Stats, bill: []const u8) []const u8 {
 /// rest is in /stats. `cost`: "" where nothing is paid.
 pub fn brief(buf: []u8, ms: i64, cost: []const u8, s: Stats) []const u8 {
     var a: [24]u8 = undefined;
-    const flag = if (s.interrupted) text.sep ++ "stopped" else if (s.context_full) text.sep ++ "cut: the context is full" else if (s.truncated) text.sep ++ "cut" else if (s.think_cut) text.sep ++ "thinking capped" else "";
+    const flag = if (s.interrupted) text.sep ++ "stopped" else if (s.context_full) text.sep ++ "cut: the context is full" else if (s.truncated) text.sep ++ "cut" else if (s.think_cut) text.sep ++ "thinking cut short" else "";
     return std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{ @import("remote_info.zig").took(&a, ms), if (cost.len > 0) text.sep else "", cost, flag }) catch "";
 }
 

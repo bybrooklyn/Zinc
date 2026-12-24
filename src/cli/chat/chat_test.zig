@@ -176,7 +176,7 @@ test "the thinking budget ends the thinking; a cut reply continues from its own 
         return error.TestUnexpectedResult;
     }
     try std.testing.expect(r.truncated and c.cut);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), try std.fmt.allocPrint(arena_state.allocator(), "cut off after {d} tokens", .{r.tokens})) != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), try std.fmt.allocPrint(arena_state.allocator(), "Cut off after {d} tokens", .{r.tokens})) != null);
 
     // 'continue' carries on from the reply's tokens: nothing is prefilled again
     const before = m.content.len;
@@ -751,7 +751,7 @@ test "/instructions lists the loaded files; /system and /clear keep them once, a
     try std.testing.expectEqualStrings("Be brief.\n\nrepo rules", c.convo.system);
     try std.testing.expect(try c.line("/instructions"));
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "/repo/AGENTS.md") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "cut at the cap") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "too long: its end is left out") != null);
     // /clear keeps the system prompt (instructions included) exactly once
     try std.testing.expect(try c.line("/clear"));
     try std.testing.expectEqualStrings("Be brief.\n\nrepo rules", c.convo.system);
@@ -762,7 +762,7 @@ test "/instructions lists the loaded files; /system and /clear keep them once, a
     c.instructions = .{};
     try c.setSystemText("");
     try std.testing.expect(try c.line("/instructions"));
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "(none found") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "No AGENTS.md or CLAUDE.md.") != null);
 }
 
 test "saved: only what changed is written, and a chat that another version stored goes on" {

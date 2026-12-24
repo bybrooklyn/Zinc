@@ -217,8 +217,8 @@ fn rules(a: Allocator, all: []const Skill, p: fit.Project) ![]const u8 {
 /// `/skills`.
 pub fn show(c: *Chat) !void {
     const all = c.skills.all;
-    if (all.len == 0) return c.note("No skills yet. A skill is a folder with a SKILL.md in it: put it in .claude/skills, .agents/skills or .zinc/skills, in this project or in your home folder, and start zn chat again.", .{});
-    try c.note("Run one with /name, or just ask: the model loads one when it fits.", .{});
+    if (all.len == 0) return c.note("No skills. A skill is a folder with a SKILL.md in .claude/skills, here or in your home folder. New ones count from the next start.", .{});
+    try c.note("/name runs one. The model also loads one when it fits.", .{});
     for (all) |k| {
         const how: []const u8 = if (k.broken) ", only you can run it: its --- header does not close" else if (cmds.taken(k.name)) ", only the model can load it: the name is a command's here" else if (!k.user) ", only the model can load it" else if (!k.model) ", only you can run it" else "";
         var b: [160]u8 = undefined;

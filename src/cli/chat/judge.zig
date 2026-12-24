@@ -110,7 +110,7 @@ pub fn request(a: Allocator, x: Case) ![]u8 {
 pub fn ask(a: Allocator, s: Server, x: Case, ctx: *anyopaque, stop: *const fn (*anyopaque) bool) !Answer {
     var n: usize = 0;
     for (x.said) |t| n += t.len;
-    if (n > said_max) return .{ .why = "You wrote too much in this chat for a quick check." };
+    if (n > said_max) return .{ .why = "This chat is too long for a quick check." };
     if (s.via) |c| return elsewhere(a, c, s.who, x, ctx, stop);
     var of = x;
     of.chat = s.chat;

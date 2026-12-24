@@ -228,7 +228,7 @@ test "midway: messages and steps do not wait for a busy drive; what could not be
     x.pen.rest();
     const n = x.g.out.written().len;
     try c.send("make b");
-    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, x.g.out.written()[n..], "not saved: NoSpaceLeft"));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, x.g.out.written()[n..], "Not saved: NoSpaceLeft"));
     c.leave.finish(c);
     const all = try x.found(id);
     for ([_][]const u8{ "make a", "Created a, 1 line.", "one", "make b", "Created b, 1 line.", "two" }) |p| try testing.expectEqual(@as(usize, 1), std.mem.count(u8, all, p));

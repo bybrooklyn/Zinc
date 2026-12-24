@@ -548,7 +548,7 @@ test "coder: a chat near its limit is cut to the user's words and the model's ow
     const m = g.c.convo.msgs.items;
     try testing.expectEqual(@as(usize, 4), m.len);
     try testing.expect(m[0].words() and !m[1].words() and m[2].words());
-    try has(g.out.written(), "made room");
+    try has(g.out.written(), "Shortened: ");
     try testing.expect(g.r.web and g.k.web and g.k.always);
 }
 
@@ -572,7 +572,7 @@ test "coder: results that do not fit give way and the tools stay, also after a r
     for (s[1..3]) |x| for ([_][]const u8{ "\"tools\":[", "1199: a line", "bytes are left out here" }) |p| try has(x, p);
     try testing.expectEqualStrings("they are alike", g.c.convo.last().?.content);
     try testing.expect(try g.c.line("/compact"));
-    try has(g.out.written(), "made room");
+    try has(g.out.written(), "Shortened: ");
     try has(g.s.seen.items[3], "about to be cut");
 }
 
@@ -630,7 +630,7 @@ test "coder: a reply that fails after room was made leaves the message; /retry s
     try testing.expectEqualStrings("two", g.c.convo.last().?.content);
     g.r.n_ctx = 65536;
     try testing.expect(try g.c.line("three") and try g.c.line("/compact") and try g.c.line("/retry"));
-    try has(g.out.written(), "The last exchange is in the summary now.");
+    try has(g.out.written(), "That message is in the summary now.");
     try testing.expectEqual(@as(usize, 6), g.s.seen.items.len); // nothing was asked again
 }
 
@@ -1195,7 +1195,7 @@ test "coder: the same call over and over ends the exchange" {
     try g.c.send("go");
     try testing.expectEqual(@as(usize, 5), g.s.seen.items.len);
     try has(g.s.seen.items[3], "same call three times");
-    try has(g.out.written(), "stopped");
+    try has(g.out.written(), "Stopped");
 }
 
 test "coder: edit_file takes old and new, or edits, not both" {

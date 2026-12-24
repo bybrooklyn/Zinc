@@ -52,7 +52,7 @@ test "keep: /compact with a model that calls a tool all the same: it is told aga
     try t.expect(try s.g.c.line("/compact"));
     try t.expectEqual(@as(usize, 3), s.f.seen.items.len);
     try has(s.f.seen.items[2].body, "Not run. No tool now");
-    try has(s.g.out.written(), "made room");
+    try has(s.g.out.written(), "Shortened: ");
     const m = s.g.c.convo.msgs.items;
     try t.expect(m.len == 2 and std.mem.endsWith(u8, m[1].content, "nothing is left to do."));
     try t.expectError(error.FileNotFound, s.g.tmp.dir.access(t.io, "notes.md", .{}));
@@ -127,7 +127,7 @@ test "keep: /think says what comes of it, and what it costs where it costs" {
         s.g.r.last.context = 61_000;
         const k = s.g.out.written().len;
         try t.expect(try s.g.c.line("/think auto"));
-        try has(s.g.out.written()[k..], "Thinking: as much as Big One finds right");
+        try has(s.g.out.written()[k..], "Thinking: Big One decides");
         try t.expectEqual(id[0] == 'a', std.mem.indexOf(u8, s.g.out.written()[k..], "Big One reads this chat anew for that: about $0.3") != null);
     }
 }

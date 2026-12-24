@@ -889,7 +889,7 @@ pub const Display = struct {
         var n: usize = 1;
         cs[0] = .{ .label = say.yes, .letter = 'y' };
         if (page == null and (say.always.len > 0 or !once)) {
-            cs[n] = .{ .label = if (command and say.always.len > 0) try std.fmt.allocPrint(a, "Always for {s}", .{say.always}) else "Always in this chat", .letter = 'a' };
+            cs[n] = .{ .label = if (command and say.always.len > 0) try std.fmt.allocPrint(a, "Yes, and always for {s}", .{say.always}) else if (change) "Yes, and all other changes in this chat" else "Yes, always in this chat", .letter = 'a' };
             n += 1;
         }
         cs[n] = .{ .label = "No", .letter = 'n' };

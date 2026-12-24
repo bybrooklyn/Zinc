@@ -63,7 +63,7 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     if (c.eng != .remote) return c.note("/compact works with a running server (`zn serve`)", .{});
     const r = c.eng.remote;
     const msgs = c.convo.msgs.items;
-    if (msgs.len < 2) return c.note("nothing to shorten yet", .{});
+    if (msgs.len < 2) return c.note("Nothing to shorten yet.", .{});
     const was = r.last.context;
     const mid = msgs[msgs.len - 1].role != .assistant; // in the middle of an exchange
     const from = if (mid) c.lastExchange() orelse msgs.len else msgs.len; // it goes on in the new one
@@ -90,7 +90,7 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     const text = try std.mem.concat(a, u8, &.{ convo.sum_mark, sum });
     c.shortened += 1;
     // (what is in the store needs no journal; where that failed the journal stays)
-    if (mid) if (saved.persist(c)) |_| journal.done(c) else |e| try c.fail("not saved: {s}", .{@errorName(e)});
+    if (mid) if (saved.persist(c)) |_| journal.done(c) else |e| try c.fail("Not saved: {s}", .{@errorName(e)});
     try takeback.setAside(c, .compact, from); // the full one stays as it was saved
     const before = if (mid and kept.items.len > 0) kept.items.len - 1 else kept.items.len;
     for (kept.items[0..before]) |m| try c.convo.add(m);
@@ -108,7 +108,7 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     c.disp.seedMeters(r.last.context, r.n_ctx, 0);
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
-    try c.note("made room: {s} tokens are about {s} now; /undo brings all of it back", .{ count(&b1, was), count(&b2, r.last.context) });
+    try c.note("Shortened: {s} tokens are about {s} now. /undo brings it back.", .{ count(&b1, was), count(&b2, r.last.context) });
 }
 
 const tries = 3; // for one that calls a tool all the same
@@ -119,7 +119,7 @@ fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
     const text = if (focus.len == 0) try c.gpa.dupe(u8, task) else try std.fmt.allocPrint(c.gpa, "{s}\nAbove all keep: {s}", .{ task, focus });
     defer c.gpa.free(text);
     const show = c.sink();
-    if (show.tool_start) |f| try f(show.ctx, "Making room in the conversation");
+    if (show.tool_start) |f| try f(show.ctx, "Shortening the chat");
     const quiet: turn.Sink = if (until) |u| .{ .ctx = u.ctx, .thinking = silent, .text = silent, .again = turn.unseen, .stop = u.f } else .{ .ctx = show.ctx, .thinking = silent, .text = silent, .again = turn.unseen, .stop = show.stop, .progress = show.progress };
     const at = c.convo.msgs.items.len;
     defer c.convo.msgs.shrinkRetainingCapacity(at);
@@ -128,7 +128,7 @@ fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
     defer r.no_calls = false;
     for (0..tries) |i| {
         var x = trim.reply(c, quiet) catch |e| {
-            if (until == null) try c.fail("the conversation could not be shortened: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}); // (it stays as it was)
+            if (until == null) try c.fail("Could not shorten the chat: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}); // (it stays as it was)
             return error.ReplyFailed;
         };
         defer x.deinit(c.gpa);
@@ -139,7 +139,7 @@ fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
         try c.convo.add(.{ .role = .assistant, .content = x.text, .reasoning = x.reasoning, .calls = x.calls, .by = x.by, .proof = x.proof });
         for (x.calls) |y| try c.convo.add(.{ .role = .tool, .content = "Not run. No tool now: write the account itself, as text.", .call_id = y.id });
     }
-    if (until == null) try c.fail("the conversation could not be shortened; /clear starts a new one", .{});
+    if (until == null) try c.fail("Could not shorten the chat. /compact tries again, /clear starts a new one.", .{});
     return error.ReplyFailed;
 }
 

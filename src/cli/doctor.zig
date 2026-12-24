@@ -499,7 +499,7 @@ fn portCheck(io: std.Io, a: std.mem.Allocator, r: *Report, vram: u64) !void {
         }
     } else {
         try r.line(.info, "port", "{d} is free (no server listening)", .{port});
-        try r.fix("start one with `zn serve` (or `zn chat`)", .{});
+        try r.fix("start one with `zn serve` (or `zinc`)", .{});
     }
 }
 

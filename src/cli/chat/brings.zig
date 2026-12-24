@@ -22,7 +22,7 @@ pub fn short(a: Allocator, c: *const Chat) ![]const u8 {
     var n: usize = 0;
     for (std.enums.values(Kind)) |k| n += waits(c, k);
     if (n == 0) return "instructions, MCP servers, hooks, plugins";
-    return std.fmt.allocPrint(a, "{d} thing{s} it brings wait{s} for your yes", .{ n, if (n == 1) "" else "s", if (n == 1) "s" else "" });
+    return std.fmt.allocPrint(a, "{d} wait{s} for your yes", .{ n, if (n == 1) "s" else "" });
 }
 
 fn row(a: Allocator, c: *const Chat, k: Kind) ![]const u8 {
@@ -57,7 +57,7 @@ pub fn run(c: *Chat, show: anytype) anyerror!bool {
     const kinds = std.enums.values(Kind);
     var cs: [kinds.len]panel.Choice = undefined;
     for (kinds, &cs) |k, *x| x.* = .{ .label = try row(a, c, k) };
-    const i = try pick(c, show, .{ .text = "What this project brings", .note = "It comes with the files, maybe from somebody else: what can run starts only after your yes.", .choices = &cs, .other = "" }) orelse return false;
+    const i = try pick(c, show, .{ .text = "What this project brings", .note = "It came with the files. Nothing of it runs without your yes.", .choices = &cs, .other = "" }) orelse return false;
     const k = kinds[i];
     if (waits(c, k) > 0) {
         try list(c, k, ""); // in full, above the question
@@ -91,7 +91,7 @@ test "/config: what the project brings is named, with what waits" {
     try std.testing.expectEqualStrings("Hooks                 0 on", try row(a, &c, .hooks));
     var h: [1]@import("hooks.zig").Hook = undefined;
     c.hooks.offered = &h;
-    try std.testing.expectEqualStrings("1 thing it brings waits for your yes", try short(a, &c));
+    try std.testing.expectEqualStrings("1 waits for your yes", try short(a, &c));
     try std.testing.expectEqualStrings("Hooks                 0 on, 1 waits for your yes", try row(a, &c, .hooks));
     try std.testing.expectEqualStrings("Instructions          none; /init writes an AGENTS.md", try row(a, &c, .instructions));
 }

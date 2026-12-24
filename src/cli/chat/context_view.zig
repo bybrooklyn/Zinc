@@ -37,7 +37,7 @@ pub fn draw(a: Allocator, w: *Writer, v: View, k: Look) !void {
     var rows: std.ArrayList(Row) = .empty;
     defer rows.deinit(a);
     try rows.appendSlice(a, v.rows);
-    if (v.server > 0) try rows.append(a, .{ .name = "The server's own part", .n = v.server });
+    if (v.server > 0) try rows.append(a, .{ .name = "Added by the server", .n = v.server });
 
     // how full
     var b1: [24]u8 = undefined;
@@ -91,9 +91,9 @@ pub fn draw(a: Allocator, w: *Writer, v: View, k: Look) !void {
     }
     if (try coming(a, v)) |s| try notes.append(a, s);
     if (v.fewer > v.used / 100) try notes.append(a, try std.fmt.allocPrint(a, "The server counted {s} fewer than these parts.", .{amount(&b1, v.fewer)}));
-    if (!v.exact) try notes.append(a, try a.dupe(u8, "The parts are reckoned from their length, so they are not exact."));
-    if (!v.known) try notes.append(a, try a.dupe(u8, "The server's own part is known after the next answer."));
-    if (v.shrinks) try notes.append(a, try a.dupe(u8, "/compact makes room."));
+    if (!v.exact) try notes.append(a, try a.dupe(u8, "Sizes are estimates."));
+    if (!v.known) try notes.append(a, try a.dupe(u8, "What the server adds is counted with the next answer."));
+    if (v.shrinks) try notes.append(a, try a.dupe(u8, "/compact shortens it now."));
     if (notes.items.len > 0) try w.writeByte('\n');
     for (notes.items) |s| try lines(w, s, k.margin, wide, dim, off);
 }
@@ -103,10 +103,11 @@ fn coming(a: Allocator, v: View) !?[]const u8 {
     var b1: [24]u8 = undefined;
     var b2: [24]u8 = undefined;
     const x = v.aside orelse 0;
-    const y = v.shorter orelse return if (x > 0) try std.fmt.allocPrint(a, "{s} more until old output is set aside.", .{amount(&b1, x)}) else null;
+    // (at which size, for the size now stands above: "44.7K more" beside "253K free" was a riddle)
+    const y = v.shorter orelse return if (x > 0) try std.fmt.allocPrint(a, "Old output goes out at {s}.", .{amount(&b1, v.used + x)}) else null;
     if (y == 0) return try a.dupe(u8, "The chat is shortened soon, by itself.");
-    if (x > 0) return try std.fmt.allocPrint(a, "{s} more until old output is set aside, {s} until the chat is shortened.", .{ amount(&b1, x), amount(&b2, y) });
-    return try std.fmt.allocPrint(a, "{s}{s} more until the chat is shortened.", .{ if (v.trimmed) "Old output is set aside already. " else "", amount(&b1, y) });
+    if (x > 0) return try std.fmt.allocPrint(a, "Old output goes out at {s}, and the chat is shortened at {s}.", .{ amount(&b1, v.used + x), amount(&b2, v.used + y) });
+    return try std.fmt.allocPrint(a, "{s}The chat is shortened at {s}.", .{ if (v.trimmed) "Old output is out already. " else "", amount(&b1, v.used + y) });
 }
 
 /// How much of the room is taken; what is free stays thin and dim.
@@ -248,7 +249,7 @@ test "context: a full chat in a narrow window" {
         \\The tools               1.9K
         \\Zinc's instructions     1.5K
         \\Your messages            240
-        \\The server's own part   4.3K
+        \\Added by the server     4.3K
         \\Free room              34.6K
         \\
         \\Largest pieces
@@ -256,9 +257,9 @@ test "context: a full chat in a narrow window" {
         \\cargo test                          2.3K
         \\日本語の名前の長いファイル.txt       900
         \\
-        \\2.6K more until old output is set aside,
-        \\15K until the chat is shortened.
-        \\/compact makes room.
+        \\Old output goes out at 32K, and the chat
+        \\is shortened at 44.4K.
+        \\/compact shortens it now.
         \\
     , try drawn(ar.allocator(), full, .{ .width = 40 }));
 }

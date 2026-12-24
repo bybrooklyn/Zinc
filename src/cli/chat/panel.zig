@@ -59,6 +59,12 @@ pub const Panel = struct {
         return @min(q.choices.len, max_choices) + @intFromBool(q.other.len > 0);
     }
 
+    /// Yes or no: to leave it is the no.
+    fn saysNo(q: Question) bool {
+        for (q.choices) |c| if (c.letter == 'n') return true;
+        return false;
+    }
+
     /// One question with one answer needs no "Submit": the choice is it.
     fn alone(p: *const Panel) bool {
         return p.qs.len == 1 and !p.qs[0].many;
@@ -315,7 +321,7 @@ pub const Panel = struct {
             row += 1;
         }
         out.end = row;
-        const hint = if (p.onOther()) "enter takes what you typed" ++ sep ++ "↑↓ choose" ++ sep ++ "esc cancels" else if (q.many) "↑↓ choose" ++ sep ++ "space marks" ++ sep ++ "→ goes on" ++ sep ++ "esc cancels" else if (p.alone()) "↑↓ choose" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else "↑↓ choose" ++ sep ++ "←→ switch" ++ sep ++ "enter takes it" ++ sep ++ "esc cancels";
+        const hint = if (p.onOther()) "enter takes what you typed" ++ sep ++ "↑↓ choose" ++ sep ++ "esc cancels" else if (q.many) "↑↓ choose" ++ sep ++ "space marks" ++ sep ++ "→ goes on" ++ sep ++ "esc cancels" else if (p.alone()) (if (saysNo(q)) "↑↓ choose" ++ sep ++ "enter takes it" ++ sep ++ "esc says no" else "↑↓ choose" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves") else "↑↓ choose" ++ sep ++ "←→ switch" ++ sep ++ "enter takes it" ++ sep ++ "esc cancels";
         try w.print("\n  {s}{s}{s}\n", .{ dim, wrap.truncate(&cut, hint, width - 3), off });
         return out;
     }

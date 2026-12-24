@@ -56,7 +56,7 @@ pub var ctx_from_ram: bool = false;
 /// The context the conversation needs vs the limit.
 pub fn tooLong(out: *std.Io.Writer, need: usize, limit: usize, mode: turn_mode.Mode) !void {
     if (mode == .harness) {
-        try out.print("this conversation needs about {d} tokens but the limit is {d}: shorten it (/undo or /clear in zn chat) or {s}\n", .{ need, limit, more() });
+        try out.print("this conversation needs about {d} tokens but the limit is {d}: shorten it (/undo or /clear in zinc) or {s}\n", .{ need, limit, more() });
     } else {
         try out.print("this conversation is longer than the context limit: shorten it (a new conversation) or {s}\n", .{more()});
     }
@@ -69,11 +69,11 @@ fn more() []const u8 {
 /// Static too-long text for callers that know only the mode (no token counts).
 pub fn tooLongText(mode: turn_mode.Mode) []const u8 {
     if (ctx_from_ram) return if (mode == .harness)
-        "this conversation is longer than the context the RAM budget holds: shorten it (/undo or /clear in zn chat) or give the server more RAM (--ram N)"
+        "this conversation is longer than the context the RAM budget holds: shorten it (/undo or /clear in zinc) or give the server more RAM (--ram N)"
     else
         "this conversation is longer than the context the RAM budget holds: shorten it (a new conversation) or give the server more RAM (--ram N)";
     return if (mode == .harness)
-        "this conversation is longer than the context limit: shorten it (/undo or /clear in zn chat) or restart the server with a larger --ctx"
+        "this conversation is longer than the context limit: shorten it (/undo or /clear in zinc) or restart the server with a larger --ctx"
     else
         "this conversation is longer than the context limit: shorten it (a new conversation) or restart the server with a larger --ctx";
 }
@@ -104,13 +104,13 @@ test "each friendly message names its fix; API wording never mentions zn chat" {
     try kvRefused(&aw.writer, 4096, .api);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "a prompt of about 4096 tokens fits") != null);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "lower max_tokens or shorten the prompt") != null);
-    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "zn chat") == null and std.mem.indexOf(u8, aw.written(), "/undo") == null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "in zinc") == null and std.mem.indexOf(u8, aw.written(), "/undo") == null);
     aw.clearRetainingCapacity();
     try kvRefused(&aw.writer, 4096, .harness);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "/undo") != null);
     aw.clearRetainingCapacity();
     try tooLong(&aw.writer, 9000, 8192, .api);
-    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "zn chat") == null and std.mem.indexOf(u8, aw.written(), "/undo") == null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "in zinc") == null and std.mem.indexOf(u8, aw.written(), "/undo") == null);
     aw.clearRetainingCapacity();
     try tooLong(&aw.writer, 9000, 8192, .harness);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "9000") != null and std.mem.indexOf(u8, aw.written(), "--ctx") != null and std.mem.indexOf(u8, aw.written(), "/undo") != null);

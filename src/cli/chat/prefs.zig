@@ -77,7 +77,7 @@ pub fn apply(c: *Chat, s: settings.Settings) void {
     c.own_screen = !eql(u8, s.chat.screen, "terminal");
 }
 
-const gone = "the server does not answer; it keeps the settings (zn serve starts it)";
+const gone = "Zinc's server does not answer, and it keeps the settings. zn serve starts it.";
 
 pub fn run(c: *Chat) !void {
     const show = c.disp.panel orelse return c.note("/config needs a terminal it can draw in; the settings are in ~/.zinc/settings.json", .{});

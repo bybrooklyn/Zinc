@@ -27,7 +27,7 @@ const examples =
     \\
 ;
 
-pub const later = "The server that is running takes this up when it starts again: zn stop, then zn serve or zn chat.";
+pub const later = "The server that is running takes this up when it starts again: zn stop, then zn serve or zinc.";
 
 pub fn run(io: std.Io, a: Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
     // names, commands and what a server says are the user's: not for a telemetry report

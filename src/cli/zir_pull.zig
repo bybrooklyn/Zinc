@@ -113,7 +113,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         try out.flush();
         return @backingInt(config.ExitCode.pack_invalid);
     };
-    try out.print("zn pull: done: {d} shards{s} in {s}{s}. Next: zn chat (or zn serve --model {s})\n", .{ r.shards, if (r.variant()) |v| try std.fmt.allocPrint(arena, " (variant {s})", .{v}) else "", o.dest, if (r.absent > 0) " (optional parts left out)" else "", o.dest });
+    try out.print("zn pull: done: {d} shards{s} in {s}{s}. Next: zinc (or zn serve --model {s})\n", .{ r.shards, if (r.variant()) |v| try std.fmt.allocPrint(arena, " (variant {s})", .{v}) else "", o.dest, if (r.absent > 0) " (optional parts left out)" else "", o.dest });
     try out.flush();
     return 0;
 }

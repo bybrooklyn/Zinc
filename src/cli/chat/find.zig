@@ -5,7 +5,7 @@ const out = @import("../../tools/search_out.zig");
 const Chat = @import("repl.zig").Chat;
 
 pub fn run(c: *Chat, text: []const u8) !void {
-    const k = c.coder orelse return c.note("There is no project folder in this chat.", .{});
+    const k = c.coder orelse return c.note("/find needs a project.", .{});
     if (k.ground != null) return c.note("This folder is no project, so /find does not search it. Ask in words and name the folder.", .{});
     var arena: std.heap.ArenaAllocator = .init(c.gpa);
     defer arena.deinit();

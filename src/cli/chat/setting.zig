@@ -12,9 +12,9 @@ pub fn said(a: Allocator, c: *const Chat, cmd: cmds.Cmd) !?[]const u8 {
     const far = if (c.eng == .remote) c.eng.remote.far() else null;
     const set: takes.Set, const text: []const u8 = switch (cmd) {
         .think => |t| return switch (t orelse return null) {
-            .show => "All of the thinking stays on screen from now on.",
-            .hide => "The thinking folds when it is done.",
-            .level => |l| try thinking(a, far, l),
+            .show => "Thinking stays on screen.",
+            .hide => "Thinking folds when it is done.",
+            .level => |l| try std.mem.concat(a, u8, &.{ try thinking(a, far, l), if (far) |f| if (takes.thinks(&f.entry, &f.model, l) == .nothing) " Nothing changed." else "" else "" }),
         },
         .temp => |v| .{ .temperature, try std.fmt.allocPrint(a, "temperature {d}", .{v}) },
         .top_p => |v| .{ .top_p, try std.fmt.allocPrint(a, "top_p {d}", .{v}) },
@@ -24,12 +24,12 @@ pub fn said(a: Allocator, c: *const Chat, cmd: cmds.Cmd) !?[]const u8 {
         .repetition => |v| .{ .repetition, try std.fmt.allocPrint(a, "repetition penalty {d}", .{v}) },
         .seed => |v| .{ .seed, if (v) |n| try std.fmt.allocPrint(a, "seed {d}", .{n}) else "a new seed for each answer" },
         .max => |v| .{ .max, switch (v orelse return null) {
-            0 => "the longest answer: as the context allows",
-            else => |n| try std.fmt.allocPrint(a, "the longest answer: {d} tokens", .{n}),
+            0 => "answers as long as the context allows",
+            else => |n| try std.fmt.allocPrint(a, "answers up to {d} tokens", .{n}),
         } },
         else => return null,
     };
-    if (far) |f| if (!takes.takes(&f.entry, &f.model, set)) return try std.fmt.allocPrint(a, "{s} does not take this. It is for Zinc's own model.", .{f.model.label()});
+    if (far) |f| if (!takes.takes(&f.entry, &f.model, set)) return try std.fmt.allocPrint(a, "{s} does not take this. Zinc's own model does.", .{f.model.label()});
     return try std.mem.concat(a, u8, &.{ "Set: ", text });
 }
 
@@ -38,11 +38,11 @@ pub fn thinking(a: Allocator, far: ?*const Conn, l: think_level.Level) ![]const 
     if (far) |f| {
         const who = f.model.label();
         return switch (takes.thinks(&f.entry, &f.model, l)) {
-            .itself => std.fmt.allocPrint(a, "Thinking: as much as {s} finds right", .{who}),
+            .itself => std.fmt.allocPrint(a, "Thinking: {s} decides", .{who}),
             .off => "Thinking: off",
             .effort => |e| std.fmt.allocPrint(a, "Thinking: {t}{s}{s}{s}", .{ e, if (l == .off) ", the least " else "", if (l == .off) who else "", if (l == .off) " can do" else "" }),
             .budget => |n| std.fmt.allocPrint(a, "Thinking: up to {d} tokens", .{n}),
-            .nothing => std.fmt.allocPrint(a, "{s} cannot be told how much to think. Nothing changes.", .{who}),
+            .nothing => std.fmt.allocPrint(a, "{s} has no thinking levels.", .{who}),
         };
     }
     var b: [24]u8 = undefined;
@@ -51,6 +51,12 @@ pub fn thinking(a: Allocator, far: ?*const Conn, l: think_level.Level) ![]const 
         .off => "Thinking: off",
         .tokens => |n| if (std.ascii.isDigit(think_level.name(&b, l)[0])) std.fmt.allocPrint(a, "Thinking: up to {d} tokens", .{n}) else std.fmt.allocPrint(a, "Thinking: {s}, up to {d} tokens", .{ think_level.name(&b, l), n }),
     };
+}
+
+/// The same in the table of /usage, whose row has its name.
+pub fn inRow(s: []const u8) []const u8 {
+    const name = "Thinking: ";
+    return std.mem.trimEnd(u8, if (std.mem.startsWith(u8, s, name)) s[name.len..] else s, ".");
 }
 
 test "a setting says what it does, and when a provider's model does not take it" {
@@ -64,7 +70,7 @@ test "a setting says what it does, and when a provider's model does not take it"
     try eq("Thinking: low, up to 512 tokens", (try said(a, &c, cmds.parse("/think low").?)).?);
     try eq("Thinking: up to 3000 tokens", (try said(a, &c, cmds.parse("/think 3000").?)).?);
     try eq("Set: top_k 5", (try said(a, &c, cmds.parse("/top_k 5").?)).?);
-    try eq("Set: the longest answer: as the context allows", (try said(a, &c, cmds.parse("/max auto").?)).?);
+    try eq("Set: answers as long as the context allows", (try said(a, &c, cmds.parse("/max auto").?)).?);
     for ([_][]const u8{ "/max", "/think", "/undo" }) |l| try std.testing.expect(try said(a, &c, cmds.parse(l).?) == null);
     var f: Conn = undefined;
     f.entry = .{ .id = "x", .name = "X", .url = "http://x/v1" };
@@ -73,7 +79,11 @@ test "a setting says what it does, and when a provider's model does not take it"
     try eq("Thinking: low, the least Big Model can do", (try said(a, &c, cmds.parse("/think off").?)).?);
     try eq("Thinking: high", (try said(a, &c, cmds.parse("/think 3000").?)).?);
     try eq("Set: temperature 0.5", (try said(a, &c, cmds.parse("/temp 0.5").?)).?);
-    try eq("Big Model does not take this. It is for Zinc's own model.", (try said(a, &c, cmds.parse("/top_k 5").?)).?);
+    try eq("Big Model does not take this. Zinc's own model does.", (try said(a, &c, cmds.parse("/top_k 5").?)).?);
     f.model.efforts = &.{};
-    try eq("Big Model cannot be told how much to think. Nothing changes.", (try said(a, &c, cmds.parse("/think high").?)).?);
+    try eq("Big Model has no thinking levels. Nothing changed.", (try said(a, &c, cmds.parse("/think high").?)).?);
+    const high = cmds.parse("/think high").?.think.?.level;
+    try eq("Big Model has no thinking levels.", try thinking(a, &f, high)); // (asked, not set)
+    try eq("auto, short for small things and longer for hard ones", inRow(try thinking(a, null, .auto)));
+    try eq("Big Model has no thinking levels", inRow(try thinking(a, &f, high)));
 }

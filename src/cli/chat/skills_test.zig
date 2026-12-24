@@ -228,8 +228,8 @@ test "skills: /name arguments sends the typed line and the text; commands come f
     try testing.expect(try g.c.line("/clear"));
     try testing.expectEqual(@as(usize, 0), g.c.convo.msgs.items.len);
     for ([_][]const u8{ "/quiet", "/nope", "/fixx" }) |l| _ = try g.c.line(l);
-    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, g.out.written(), "There is no /"));
-    try rig.has(g.out.written(), "There is no /fixx. Did you mean /fix?");
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, g.out.written(), "No /"));
+    try rig.has(g.out.written(), "No /fixx. Did you mean /fix?");
     _ = try g.c.line("/skills");
     for ([_][]const u8{ "/fix, yours, only you can run it: Fix $0, then $1.", "the name is a command's here", "/quiet, yours, only the model can load it: x" }) |x| try rig.has(g.out.written(), x);
     _ = try g.c.line("//fix it"); // a message that starts with a slash

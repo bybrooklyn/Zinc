@@ -92,7 +92,7 @@ test "judge: the server gone altogether asks" {
     try testing.expect(!r.allow and !r.told);
     const long = try ar.allocator().alloc(u8, 40 << 10);
     @memset(long, 'x');
-    try has((try judge.ask(ar.allocator(), .{ .port = 1 }, .{ .project = "/p", .said = &.{long}, .command = "git push" }, &u, User.never)).why, "too much");
+    try has((try judge.ask(ar.allocator(), .{ .port = 1 }, .{ .project = "/p", .said = &.{long}, .command = "git push" }, &u, User.never)).why, "too long");
 }
 
 test "judge: it sees the user's words and the command; no file, no output, no reply, no command of theirs" {

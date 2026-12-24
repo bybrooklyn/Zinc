@@ -73,11 +73,11 @@ fn plain(s: []const u8) bool {
 }
 
 pub fn run(c: *Chat, name: []const u8) !void {
-    const k = c.coder orelse return c.note("/diff works in a project folder.", .{});
+    const k = c.coder orelse return c.note("/diff needs a project.", .{});
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const list = try all(ar.allocator(), k, name);
-    if (list.len == 0) return if (name.len > 0) c.note("Nothing with {s} in its path is different since this chat began.", .{name}) else c.note("The files are as they were when this chat began.", .{});
+    if (list.len == 0) return if (name.len > 0) c.note("No changes in {s} since this chat began.", .{name}) else c.note("No changes since this chat began.", .{});
     var rows: usize = 0;
     var add: usize = 0;
     var del: usize = 0;

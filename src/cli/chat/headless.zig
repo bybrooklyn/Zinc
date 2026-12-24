@@ -82,6 +82,7 @@ pub const Headless = struct {
     refused: std.ArrayList([]const u8) = .empty,
     /// (from a chat with a project: commands and files, their text kept here)
     names: ?std.mem.Allocator = null,
+    whys: std.ArrayList([]const u8) = .empty, // of each
 
     /// stream-json: like text, but each delta and tool step is one JSON line.
     pub fn sink(h: *Headless) loop.Sink {
@@ -103,9 +104,11 @@ pub const Headless = struct {
                 if (s.len > 0) @as(*ChatStop, @ptrCast(@alignCast(ctx))).thinks = false;
                 if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "text_delta", .text = s });
             }
-            fn denied(ctx: *anyopaque, what: []const u8, _: []const u8) !void {
+            fn denied(ctx: *anyopaque, what: []const u8, why: []const u8) !void {
                 const x = of(ctx);
+                try x.whys.ensureUnusedCapacity(x.gpa, 1);
                 try x.refused.append(x.gpa, try x.names.?.dupe(u8, what));
+                x.whys.appendAssumeCapacity(try x.names.?.dupe(u8, why));
             }
             fn again(ctx: *anyopaque, s: []const u8) !void {
                 if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "again", .text = s });
@@ -215,7 +218,7 @@ pub const Headless = struct {
     /// One stderr line naming refused calls; silent when none (exit code is 0, D5a).
     pub fn noteRefused(h: *Headless, w: *std.Io.Writer) !void {
         if (h.refused.items.len == 0) return;
-        try w.print("zn chat: {d} tool call(s) were refused (nobody can approve in -p): ", .{h.refused.items.len});
+        try w.print("zinc: {d} tool call(s) were refused (nobody can approve in -p): ", .{h.refused.items.len});
         for (h.refused.items, 0..) |n, i| {
             if (i > 0) try w.writeAll(", ");
             try w.print("{f}", .{text_mod.safe(n)});
@@ -260,10 +263,10 @@ pub fn toolsPlan(enabled: bool, mode: tools_settings.Mode, no_tools: bool, allow
     if (no_tools) return .{ .on = false };
     if (!enabled) {
         if (allowed_given) return .{ .on = true };
-        return .{ .on = false, .note = "zn chat: tools are off in the saved settings, so -p runs without them; turn them on in the Settings page of `zn serve`, or name tools with --allowed-tools" };
+        return .{ .on = false, .note = "zinc: tools are off in the saved settings, so -p runs without them; turn them on in the Settings page of `zn serve`, or name tools with --allowed-tools" };
     }
     if (mode == .manual and !allowed_given)
-        return .{ .on = true, .note = "zn chat: the saved tool mode asks before non-free calls and -p cannot ask, so those are refused; --allowed-tools NAME pre-approves tools, or set the mode to auto in the Settings page" };
+        return .{ .on = true, .note = "zinc: the saved tool mode asks before non-free calls and -p cannot ask, so those are refused; --allowed-tools NAME pre-approves tools, or set the mode to auto in the Settings page" };
     return .{ .on = true };
 }
 
@@ -361,7 +364,7 @@ pub fn run(x: anytype, c: anytype, eng: *turn.Engine) !u8 {
         }
         const oc: Outcome = if (deadline.expired(io)) .timeout else .error_reply;
         failed_oc = oc;
-        x.stderr.print("zn chat: {s}{f}\n", .{ @errorName(e), text_mod.safe(if (hl.err_msg.len > 0) hl.err_msg else "") }) catch {};
+        x.stderr.print("zinc: {s}{f}\n", .{ @errorName(e), text_mod.safe(if (hl.err_msg.len > 0) hl.err_msg else "") }) catch {};
         x.stderr.flush() catch {};
         break :blk loop.Outcome{ .arena = .init(gpa) };
     };

@@ -16,7 +16,7 @@ pub const Here = struct {
     offered: []Obj = &.{},
 };
 
-const restart = "It is there once the server starts again: leave the chat, then zn stop and zn chat --resume.";
+const restart = "It is there once the server starts again: leave the chat, then zn stop and zinc --resume.";
 
 /// The nearest .mcp.json from `root` up to its git root: the servers in it whose names the
 /// user has not got.
@@ -62,7 +62,7 @@ pub fn offer(c: *Chat) !void {
     defer arena.deinit();
     const a = arena.allocator();
     var s: std.ArrayList(u8) = .empty;
-    try s.print(a, "This project's .mcp.json names {s} you have not added. Zinc does not start {s} unless you say so: {s}", .{ if (l.len == 1) "an MCP server" else "MCP servers", if (l.len == 1) "it" else "them", if (l.len == 1) "/mcp add." else "/mcp add takes all, /mcp add NAME one." });
+    try s.print(a, "This project names {s}. Zinc starts {s} only after {s}", .{ if (l.len == 1) "an MCP server" else "MCP servers", if (l.len == 1) "it" else "them", if (l.len == 1) "/mcp add." else "/mcp add (all) or /mcp add NAME (one)." });
     for (l) |o| try s.print(a, "\n  {s}: {s}", .{ str(o, "name"), try cli.shown(a, o) });
     try c.note("{s}", .{s.items});
 }
@@ -80,7 +80,7 @@ pub fn run(c: *Chat, arg: []const u8) !void {
         any = true;
         try c.note("{s}: {s}", .{ t.name, try oneLine(a, t.description) });
     };
-    if (!any) try c.fail("no server {s} is running; /mcp shows them all", .{first});
+    if (!any) try c.fail("No MCP server {s} running. /mcp lists them.", .{first});
 }
 
 const Tool = struct { server: []const u8, name: []const u8, description: []const u8 = "" };

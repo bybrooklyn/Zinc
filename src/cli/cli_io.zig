@@ -47,11 +47,18 @@ pub fn wantsHelp(a: []const u8) bool {
 }
 
 /// A flag that is known, but not with this value (null: none was given).
+/// "zinc" for the chat, which goes by that name; else "zn serve".
+fn called(buf: []u8, cmd: []const u8) ![]const u8 {
+    return if (std.mem.eql(u8, cmd, "chat")) "zinc" else std.fmt.bufPrint(buf, "zn {s}", .{cmd}) catch cmd;
+}
+
 pub fn badValue(out: *std.Io.Writer, cmd: []const u8, flag: []const u8, value: ?[]const u8) !u8 {
+    var nb: [64]u8 = undefined;
     var ub: [256]u8 = undefined;
     var un = @import("telemetry.zig").Unmirrored.init(out, &ub);
     const w = &un.w;
-    if (value) |v| try w.print("zn {s}: {s} does not take '{s}'; `zn {s} --help` says what it takes\n", .{ cmd, flag, v, cmd }) else try w.print("zn {s}: {s} needs a value; `zn {s} --help` says which\n", .{ cmd, flag, cmd });
+    const name = try called(&nb, cmd);
+    if (value) |v| try w.print("{s}: {s} does not take '{s}'; `{s} --help` says what it takes\n", .{ name, flag, v, name }) else try w.print("{s}: {s} needs a value; `{s} --help` says which\n", .{ name, flag, name });
     try w.flush();
     return @backingInt(config.ExitCode.usage);
 }
@@ -66,7 +73,8 @@ pub fn badFlag(out: *std.Io.Writer, cmd: []const u8, flag: []const u8, usage: []
     var ub: [256]u8 = undefined;
     var un = @import("telemetry.zig").Unmirrored.init(out, &ub);
     const w = &un.w;
-    if (flag.len > 0) try w.print("zn {s}: unknown flag '{s}'\n", .{ cmd, flag });
+    var nb: [64]u8 = undefined;
+    if (flag.len > 0) try w.print("{s}: unknown flag '{s}'\n", .{ try called(&nb, cmd), flag });
     try w.writeAll(usage);
     try w.flush();
     return @backingInt(config.ExitCode.usage);

@@ -431,7 +431,7 @@ pub const Remote = struct {
         r.refused = false;
         const fd = hc.connect(r.port, 600) orelse {
             r.refused = true;
-            return r.drop("the server does not answer; /retry asks again, `zn status` says how it is", .{});
+            return r.drop("Zinc's server does not answer. !zn status shows its state, /retry asks again.", .{});
         };
         defer _ = libc.close(fd);
         wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo) catch |e| {

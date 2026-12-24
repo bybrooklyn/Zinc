@@ -17,7 +17,7 @@ pub const Opts = struct {
 };
 
 pub fn progressLine(out: *std.Io.Writer, ready_s: f64) !void {
-    try out.print("zn chat: server ready in {d:.1} s\n", .{ready_s});
+    try out.print("zinc: server ready in {d:.1} s\n", .{ready_s});
 }
 
 fn tailLine(log: []const u8) []const u8 {
@@ -37,9 +37,9 @@ test "tailLine caps a last line that has no newline" {
 /// knows it); forwards nothing else — launch.ensureServer owns the lines.
 pub fn logProgress(out: *std.Io.Writer, pct: ?u32) !void {
     if (pct) |p| {
-        try out.print("zn chat: starting the server (loading model {d}%)...\n", .{p});
+        try out.print("zinc: starting the server (loading model {d}%)...\n", .{p});
     } else {
-        try out.writeAll("zn chat: starting the server (loading the model)...\n");
+        try out.writeAll("zinc: starting the server (loading the model)...\n");
     }
 }
 
