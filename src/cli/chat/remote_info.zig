@@ -14,9 +14,28 @@ fn short(buf: []u8, path: []const u8) []const u8 {
     return if (in) std.fmt.bufPrint(buf, "~{s}", .{path[home.len..]}) catch path else path;
 }
 
+/// "1.1.3"; a build between two releases says how many commits it is past the last: "1.1.3+346".
+/// `commit`: what git describe gave ("v1.1.3-346-gae0e9a87cca4").
+pub fn build(buf: []u8, version: []const u8, commit: []const u8) []const u8 {
+    var it = std.mem.splitBackwardsScalar(u8, if (std.mem.endsWith(u8, commit, "-dirty")) commit[0 .. commit.len - 6] else commit, '-');
+    const hash = it.first();
+    const n = it.next() orelse return version;
+    if (hash.len < 5 or hash[0] != 'g' or it.next() == null) return version;
+    _ = std.fmt.parseInt(u32, n, 10) catch return version;
+    return std.fmt.bufPrint(buf, "{s}+{s}", .{ version, n }) catch version;
+}
+
+test "chat info: which build it is" {
+    var b: [48]u8 = undefined;
+    try std.testing.expectEqualStrings("1.1.3", build(&b, "1.1.3", "v1.1.3"));
+    try std.testing.expectEqualStrings("1.1.3+346", build(&b, "1.1.3", "v1.1.3-346-gae0e9a87cca4"));
+    try std.testing.expectEqualStrings("1.1.3+7", build(&b, "1.1.3", "v1.1.3-7-gae0e9a87-dirty"));
+    try std.testing.expectEqualStrings("1.1.3", build(&b, "1.1.3", "unknown"));
+}
+
 /// Under the name: the folder, its branch, and whose rules it follows.
 pub fn banner(c: *Chat) !void {
-    const k = c.coder orelse return c.note("No project here. Start zn chat in a project's folder to work on it.", .{});
+    const k = c.coder orelse return c.note("No project here, so only talk: start zinc in a project's folder to work on it.", .{});
     var b: [600]u8 = undefined;
     var g: [80]u8 = undefined;
     const on = files.branch(c.io, k.project.root, &g);
