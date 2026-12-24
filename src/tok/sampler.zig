@@ -231,6 +231,7 @@ pub fn sample(alloc: std.mem.Allocator, logits: []const f32, params: SampleParam
 
 /// sample with the reply's token counts: penalties applied to a copy, only when set.
 pub fn sampleC(alloc: std.mem.Allocator, logits: []f32, params: SampleParams, counts: ?*const Counts, rnd: std.Random) !u32 {
+    if (nextForced()) |id| return id;
     const saved = try penaliseRow(alloc, logits, params, counts);
     defer {
         restoreRow(logits, saved);
@@ -376,6 +377,15 @@ fn wholeVocabHead(alloc: std.mem.Allocator, logits: []const f32, params: SampleP
 
 pub const Candidate = struct { id: u32, p: f32 };
 
+/// Measuring: the next tokens chosen, whatever the logits say (replay_meas.zig).
+pub var forced: []const u32 = &.{};
+pub var forced_at: usize = 0;
+fn nextForced() ?u32 {
+    if (forced_at >= forced.len) return null;
+    defer forced_at += 1;
+    return forced[forced_at];
+}
+
 /// Retain the same unnormalized weights and order used by sample. NaN counts as masked.
 /// No candidates (callers then take argmax) when all are masked, a logit is +inf, or
 /// 1/temperature is not finite.
@@ -515,6 +525,7 @@ pub fn verify(alloc: std.mem.Allocator, logits: []const f32, params: SampleParam
 
 /// verify with the reply's token counts: penalties in place (touched ids saved/restored).
 pub fn verifyC(alloc: std.mem.Allocator, logits: []f32, params: SampleParams, counts: ?*const Counts, proposal: ?u32, rnd: std.Random) !u32 {
+    if (nextForced()) |id| return id;
     const saved = try penaliseRow(alloc, logits, params, counts);
     defer {
         restoreRow(logits, saved);

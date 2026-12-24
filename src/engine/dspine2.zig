@@ -802,8 +802,10 @@ pub const DSpine2 = struct {
 
     /// Measuring: the last reply's rounds, `drafts checked:accepted:rounds`.
     fn tell(d: *DSpine2) void {
-        meas.on = std.c.getenv("ZINC_DICE") != null;
-        meas.tell(d.seen.items.len);
+        if (std.c.getenv("ZINC_REPLAY") == null) {
+            meas.on = std.c.getenv("ZINC_DICE") != null;
+            meas.tell(d.seen.items.len);
+        }
         var n: u32 = 0;
         for (d.held) |r| for (r) |c| {
             n += c;

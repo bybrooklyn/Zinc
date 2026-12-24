@@ -259,6 +259,10 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     if (prompt.len <= 400) try out.writeAll(prompt);
     try out.flush();
 
+    if (libc.getenv("ZINC_REPLAY")) |path| {
+        try @import("replay_meas.zig").run(io, gpa, &session, &tok, std.mem.span(path));
+        return 0;
+    }
     session.output = output;
     var decode: engine.DecodeProfile = .{};
     session.decode_profile = &decode;

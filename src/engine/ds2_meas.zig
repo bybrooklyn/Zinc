@@ -16,6 +16,11 @@ pub var sums: [B]Sum = @splat(.{});
 /// ns a round: before it (the last round's end to this one's start), draft, the big model, the rest.
 pub var ns: [4]u64 = @splat(0);
 pub var rounds: u64 = 0;
+pub var hist: [9][9]u32 = @splat(@splat(0)); // rounds by drafts checked and accepted (any drafter)
+
+pub fn round(drafted: usize, accepted: usize) void {
+    hist[@min(8, drafted)][@min(8, accepted)] += 1;
+}
 pub var last_end: u64 = 0;
 
 /// The target's row for draft i (reached: the drafts before it held), the drafted token and what was chosen.

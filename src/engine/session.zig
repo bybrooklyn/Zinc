@@ -1225,6 +1225,7 @@ pub const Session = struct {
                 profile.samples += round.consumed;
             }
             self.spec_stats.rounds += 1;
+            @import("ds2_meas.zig").round(drafted, own_accepted);
             self.spec_stats.drafted += proposed;
             self.spec_stats.accepted += own_accepted;
             if (drafted > 0) {
@@ -1390,6 +1391,7 @@ pub const Session = struct {
             const top: ?u32 = if (ids) |g| g[w.position] else if (long) |r| (if (r.buf.len == 0) r.id(w.position) else null) else null;
             const row: []f32 = if (long) |r| (if (r.buf.len > 0) r.row(w.position) else &.{}) else lg[w.position * V ..][0..V];
             if (self.constraint) |c| if (c.apply(row, null) == 0) break stop_id orelse self.model.cfg.eos_token_id;
+            if (top == null) if (draft) |x| @import("ds2_meas.zig").note(params, row, w.position, x);
             const chosen = top orelse try self.sampleVerified(alloc, row, params, draft);
             if (self.counts) |ct| try ct.add(self.gpa, chosen);
             if (self.constraint) |c| c.advance(chosen);
