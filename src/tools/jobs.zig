@@ -135,6 +135,7 @@ pub const Jobs = struct {
         j.o.ro = try all(a, o.ro);
         j.o.named = try all(a, o.named);
         j.o.fixed = try all(a, o.fixed);
+        if (o.cut) |c| j.o.cut.?.name = try a.dupe(u8, c.name); // (its command is `command`)
         j.o.may = if (o.may != null) Job.may else null;
         j.o.may_ctx = j;
         j.o.stop = Job.halted;

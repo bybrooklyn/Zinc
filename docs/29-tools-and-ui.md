@@ -243,6 +243,10 @@ terminal's process, not in the server.
   its own, which the agent could have changed. Files and sandboxed commands go on without a question.
 - With one slot (`--sessions 1`) there is no judge: it would push the chat out.
 - A pipe fails when any part of it fails, so `test | tail` still says that the test failed.
+- The model likes to end a test in `| tail -20`, and then sees one failure of many. All that goes into a
+  last `tail`, or into a last `head` behind a test or a build, is kept beside it (tools/untail.zig). When
+  the command failed or was stopped, the result has all of it, up to 32 KB, and says so; of more it names
+  the file. One that went well is cut as the model asked. A pipe that does more is left as it is.
 - `/tmp` in a command is the chat's own and lasts as long as the chat. A background process ends
   with its command, and the result says so.
 - **On Linux** the project's folders go into the sandbox as open files (tools/binds.zig), so a command that

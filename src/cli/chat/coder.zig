@@ -10,6 +10,7 @@ const Result = @import("../../tools/tool.zig").Result;
 const tool = @import("../../tools/tool.zig");
 const shell_zig = @import("../../tools/shell.zig");
 const outcome = @import("../../tools/outcome.zig");
+const untail = @import("../../tools/untail.zig");
 const Jobs = @import("../../tools/jobs.zig").Jobs;
 const Job = @import("../../tools/jobs.zig").Job;
 const Picture = @import("../../tools/picture.zig").Picture;
@@ -710,12 +711,15 @@ pub const Coder = struct {
             try stays.append(a, .{ .not_kept = .disk });
             break :blk null;
         };
+        // its own `| tail -20` hides what failed: all of it is kept beside the pipe
+        const cut = if (win or outside or c.tmp == null) null else try untail.of(a, cmd, try std.fmt.allocPrint(a, "all-{d}.txt", .{shell_zig.spills.fetchAdd(1, .monotonic) + 1}));
         const asked = if (o.get("background")) |v| v == .bool and v.bool else false;
         const limit_s = c.limit(count(o, "timeout", 120));
         var opts: shell_zig.Options = .{
             .root = c.stands(),
             .ground = bare_,
-            .command = cmd,
+            .command = if (cut) |x| x.command else cmd,
+            .cut = cut,
             .outside = outside,
             .look = look,
             .cache = cache,
@@ -789,10 +793,10 @@ pub const Coder = struct {
     fn goesOn(c: *const Coder, a: Allocator, j: *const Job, asked: bool) !Result {
         return .{
             .ok = true,
-            .text = try std.fmt.allocPrint(a, "{s} as job {d}. What it prints: read_file /tmp/job-{d}.txt. {s}", .{
+            .text = try std.fmt.allocPrint(a, "{s} as job {d}. What it prints: read_file /tmp/{s}. {s}", .{
                 if (asked) "It runs in the background" else "It is still running and goes on in the background",
                 j.id,
-                j.id,
+                if (j.o.cut) |x| x.name else try std.fmt.allocPrint(a, "job-{d}.txt", .{j.id}),
                 if (c.helper) "If you need its result, wait for it with the tool background: nobody tells you when it ends." else if (c.user) "You will be told when it ends, so do something else meanwhile, or end your turn." else "If you need its result, wait for it with the tool background: what still runs when you finish is ended.",
             }),
             .summary = try std.fmt.allocPrint(a, "In the background, job {d}: {s}", .{ j.id, j.name }),

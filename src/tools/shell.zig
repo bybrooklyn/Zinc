@@ -19,11 +19,12 @@ const Allocator = std.mem.Allocator;
 
 const squeeze = @import("squeeze.zig").squeeze;
 const errors = @import("errors.zig");
+const untail = @import("untail.zig");
 
 const head_max = 8 << 10; // of a long output the model sees this much of the start,
 const tail_max = 24 << 10; // and this much of the end, where the errors are
 const whole_max = 4 << 20; // and this much of all of it is saved for `read_file`
-var spills: std.atomic.Value(u32) = .init(0);
+pub var spills: std.atomic.Value(u32) = .init(0);
 pub const guest_home = "/zn-home";
 pub const own_tmp = if (mac) "$TMPDIR" else if (win) "$env:TEMP" else "/tmp"; // what a command calls its own folder for scratch files
 
@@ -47,6 +48,7 @@ pub const Options = struct {
     may: ?*const fn (ctx: *anyopaque, host: []const u8) bool = null,
     may_ctx: *anyopaque = &.{},
     out: enum { usual, errors, all } = .usual, // errors: of a long one that failed what failed (errors.zig); all: every line
+    cut: ?untail.Cut = null, // `command` is its: the model shows itself only the last lines, or the first
     over: ?[2][]const u8 = null, // the first file stands where the second is (chat/check.zig)
     timeout_s: u32 = 120,
     stop: ?*const fn (*anyopaque) bool = null, // asked every 50 ms: true ends the command
@@ -621,6 +623,21 @@ pub const Kept = struct {
 
     /// What the model gets of it.
     pub fn said(k: *Kept, a: Allocator, io: std.Io, o: Options, failed: bool) ![]const u8 {
+        const c = o.cut orelse return k.asked(a, io, o, failed);
+        const tmp = o.tmp orelse return k.asked(a, io, o, failed);
+        const w = if (failed) try untail.whole(a, io, tmp, c, k.all.items, if (o.out == .errors) whole_max else head_max + tail_max -| k.all.items.len) else null;
+        if (w != null and w.? == .large) return std.fmt.allocPrint(a, "[It failed. This is only its {s}. All {d} KB: read_file /tmp/{s}]\n{s}", .{ if (c.first) "start" else "end", w.?.large >> 10, c.name, try k.asked(a, io, o, failed) });
+        // one in the background is still read from that file
+        defer if (o.log == null or !o.log.?.want.load(.acquire)) untail.drop(io, tmp, c);
+        if (w == null) return k.asked(a, io, o, failed);
+        var all: Kept = .{};
+        try all.add(a, w.?.all);
+        const s = try all.asked(a, io, o, failed);
+        if (o.out == .errors) return s; // it says itself what it leaves out
+        return std.fmt.allocPrint(a, "[It failed, so all of it is here and not only the {s} {d} lines.]\n{s}", .{ if (c.first) "first" else "last", c.lines, s });
+    }
+
+    fn asked(k: *Kept, a: Allocator, io: std.Io, o: Options, failed: bool) ![]const u8 {
         k.drop();
         const whole = k.head.items.len + k.cut + k.tail.items.len <= whole_max;
         if (o.out == .usual or (o.out == .errors and o.tmp == null)) return k.text(a, o.root, try k.save(a, io, o.tmp));
@@ -663,7 +680,7 @@ pub const Kept = struct {
         const h = k.head.items[0 .. (std.mem.lastIndexOfScalar(u8, k.head.items, '\n') orelse k.head.items.len - 1) + 1];
         const t = k.tail.items[if (std.mem.indexOfScalar(u8, k.tail.items, '\n')) |i| i + 1 else 0..];
         const gone = k.cut + (k.head.items.len - h.len) + (k.tail.items.len - t.len);
-        const where = if (saved.len > 0) try std.fmt.allocPrint(a, "; all of it is in {s}: read_file it, with offset", .{saved}) else "";
+        const where = if (saved.len > 0) try std.fmt.allocPrint(a, "; all of it is in {s}: read_file {s}:100-400", .{ saved, saved }) else "";
         return std.fmt.allocPrint(a, "{s}[... {d} KB left out{s} ...]\n{s}", .{ try squeeze(a, try tidy(a, h), root), gone / 1024 + 1, where, try squeeze(a, try tidy(a, t), root) });
     }
 };
@@ -770,7 +787,7 @@ test "shell: colours and redrawn lines go, a long output keeps its start and end
     const t = try k.text(a, "/w", "/tmp/out-1.txt");
     try std.testing.expect(t.len < head_max + tail_max + 200);
     try std.testing.expect(std.mem.startsWith(u8, t, "line 0\nline 1\n") and std.mem.endsWith(u8, t, "\nline 19999\n"));
-    try std.testing.expect(std.mem.indexOf(u8, t, " KB left out; all of it is in /tmp/out-1.txt: read_file it, with offset ...]\nline ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, t, " KB left out; all of it is in /tmp/out-1.txt: read_file /tmp/out-1.txt:100-400 ...]\nline ") != null);
     // the whole is saved where `read_file` reaches it, without colours
     var d = std.testing.tmpDir(.{});
     defer d.cleanup();

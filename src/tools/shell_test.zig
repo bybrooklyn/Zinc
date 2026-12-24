@@ -167,10 +167,48 @@ test "shell: a failed command's long output is shortened to its errors, and all 
     o.command = "for i in $(seq 3000); do echo \"step $i of the build went well\"; [ $i = 1500 ] && echo 'src/a.c:3:4: error: no such thing'; done; true";
     const long = (try shell.run(a, io, o)).text;
     try testing.expect(std.mem.startsWith(u8, long, "step 1 of") and std.mem.endsWith(u8, long, "step 3000 of the build went well\n"));
-    try testing.expect(std.mem.indexOf(u8, long, "with offset. Errors in that part:\nsrc/a.c:3:4: error: no such thing\n...]\nstep ") != null);
+    try testing.expect(std.mem.indexOf(u8, long, ":100-400. Errors in that part:\nsrc/a.c:3:4: error: no such thing\n...]\nstep ") != null);
     o.command = cmd ++ "exit 2";
     o.out = .usual;
     try testing.expect(std.mem.startsWith(u8, (try shell.run(a, io, o)).text, "step 1 of"));
+}
+
+test "shell: what the model's own tail or head cut off is there when the command failed" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    const S = struct {
+        fn run(x: *Box, cmd: []const u8, s: u32) !shell.Out {
+            const al = x.ar.allocator();
+            const c = (try @import("untail.zig").of(al, cmd, "all-7.txt")).?;
+            return shell.run(al, io, .{ .root = x.root, .cache = x.cache, .tmp = try std.fmt.allocPrint(al, "{s}/../tmp", .{x.root}), .command = c.command, .cut = c, .timeout_s = s });
+        }
+    };
+    const tests = "echo start; (for i in 1 2 3 4 5 6; do echo \"case $i failed\"; done; exit 4) 2>&1 | tail -2";
+    const r = try S.run(&b, tests, 20);
+    try testing.expectEqual(@as(i32, 4), r.code);
+    try testing.expectEqualStrings("[It failed, so all of it is here and not only the last 2 lines.]\nstart\ncase 1 failed\ncase 2 failed\ncase 3 failed\ncase 4 failed\ncase 5 failed\ncase 6 failed\n", r.text);
+    try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "tmp/all-7.txt", .{})); // nothing is left lying there
+    // one that went well, or of which nothing was cut, stands as it was asked for
+    try testing.expectEqualStrings("5\n6\n", (try S.run(&b, "seq 6 | tail -2", 20)).text);
+    try testing.expectEqualStrings("a\n", (try S.run(&b, "(echo a; exit 1) | tail -2", 20)).text);
+    // head goes away early: the command still runs to its end, and that is its exit code
+    const h = try S.run(&b, "(seq 4000; exit 3; pytest) | head -2", 20);
+    try testing.expectEqual(@as(i32, 3), h.code);
+    try testing.expect(std.mem.startsWith(u8, h.text, "[It failed, so all of it is here and not only the first 2 lines.]\n1\n2\n3\n") and std.mem.endsWith(u8, h.text, "\n4000\n"));
+    // stopped by the time limit: until now nothing at all was shown
+    try testing.expect(std.mem.endsWith(u8, (try S.run(&b, "(echo begun; sleep 30) | tail -5", 1)).text, "begun\n"));
+    // too long for all of it: the lines that were asked for, and where the rest is
+    const l = try S.run(&b, "(seq 20000; exit 1) | tail -2", 20);
+    try testing.expectEqualStrings("[It failed. This is only its end. All 106 KB: read_file /tmp/all-7.txt]\n19999\n20000\n", l.text);
+    try testing.expectEqual(@as(usize, 108894), (try b.tmp.dir.statFile(io, "tmp/all-7.txt", .{})).size);
+    // a link that a command plants there leads nowhere
+    try b.tmp.dir.writeFile(io, .{ .sub_path = "victim", .data = "TOPSECRET\n" });
+    const victim = try b.tmp.dir.realPathFileAlloc(io, "victim", a);
+    const link = try S.run(&b, try std.fmt.allocPrint(a, "(sleep 0.2; ln -sf {s} /tmp/all-7.txt; seq 6; exit 1) | tail -2", .{victim}), 20);
+    try testing.expect(std.mem.indexOf(u8, link.text, "TOPSECRET") == null and std.mem.endsWith(u8, link.text, "5\n6\n"));
 }
 
 test "shell: another file can stand in the place of one of the project's" {
