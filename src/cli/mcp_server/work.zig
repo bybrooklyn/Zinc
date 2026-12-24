@@ -207,12 +207,12 @@ const Work = struct {
         var k: coder.Coder = undefined;
         if (!try x.openProject(&k)) return w.no("Zinc's tools are switched off in its settings, so it can do nothing in a folder.", .{});
         defer k.deinit();
+        if (k.tmp) |p| k.tmp = try std.fmt.allocPrint(a, "{s}/{d}", .{ p, count.fetchAdd(1, .monotonic) }); // others work in this process too, and `deinit` deletes it
         if (!std.mem.eql(u8, k.project.root, w.root) or !held.is(io, k.project.dir)) return w.moved();
         k.held = held;
         k.planning = look;
         k.plan_note = convo.look_on;
         k.end_ns = w.end;
-        if (k.tmp) |p| k.tmp = try std.fmt.allocPrint(a, "{s}/{d}", .{ p, count.fetchAdd(1, .monotonic) }); // others work in this process too
         if (w.env.net != null) {
             k.fenced = true;
             if (k.cache) |p| k.cache = try std.fmt.allocPrint(a, "{s}-net", .{p}); // none of what the user's own builds left
