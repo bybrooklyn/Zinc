@@ -30,7 +30,7 @@ pub fn explain(out: *std.Io.Writer, err: anyerror, detail: []const u8, dir: []co
                 if (std.mem.endsWith(u8, dir, e)) break true;
             } else false;
             if (ours) try out.writeAll("There is no model yet.\n") else try @import("telemetry.zig").unmirroredPrint(out, "There is no model in {s}{s}\n", .{ dir, detail });
-            try out.writeAll("  zn setup    get it, step by step\n  zn pull     only download it (42 GB)\n  zn doctor   check this PC\n");
+            try out.writeAll("  zn setup    get it, step by step\n  zn pull     only download it (42 GB)\n  zn doctor   check this computer\n");
         },
         error.OutOfMemory => {
             try out.print("not enough memory{s}: free RAM (close other apps), or try `zn chat --lite` / `--ram 8` for a smaller footprint; `zn doctor` shows what this machine can hold\n", .{detail});

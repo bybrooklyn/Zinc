@@ -314,7 +314,7 @@ EOF
 No terminal to ask questions on; run the setup later with:  zn setup   (or zn setup --yes)
 It downloads the model (42 GB; \`zn pull --help\` has a smaller one), picks the devices and the
 context, and tries it once. Then:  zinc   for the coding agent, or   zn serve   for the web page
-(zn service install starts it with the PC)
+(zn service install starts it with the computer)
 
 EOF
   fi

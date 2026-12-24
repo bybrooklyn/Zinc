@@ -143,7 +143,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
         try out.print("zn service: removed {s}\n", .{path});
     } else if (std.mem.eql(u8, cmd, "status")) {
         if (std.Io.Dir.cwd().access(io, path, .{})) |_| {} else |_| {
-            try out.writeAll("zn service: not installed; `zn service install` starts the server with the PC\n");
+            try out.writeAll("zn service: not installed; `zn service install` starts the server with the computer\n");
             try out.flush();
             return 1;
         }

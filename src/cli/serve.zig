@@ -175,7 +175,7 @@ const serve_help =
     \\
     \\where
     \\  --port N              default 8080 (or ZINC_PORT, or the config)
-    \\  --host IP             default 127.0.0.1: this PC only
+    \\  --host IP             default 127.0.0.1: this computer only
     \\  --api-key KEY         ask callers for it (or ZINC_API_KEY)
     \\
     \\the model

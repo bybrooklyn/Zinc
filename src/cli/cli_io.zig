@@ -15,13 +15,13 @@ pub const help_text =
     \\  serve               start it: the web page and the OpenAI and Anthropic APIs
     \\  status  stop        how it is; end it
     \\  pause  resume       give its memory back for a while; take it again
-    \\  service             start it with the PC
+    \\  service             start it with the computer
     \\  claude  codex  pi  hermes  opencode     run another agent on it
     \\
-    \\this PC
+    \\this computer
     \\  setup               get a working model, step by step (setup --web: in the browser)
     \\  pull                download the model
-    \\  doctor              check this PC, and say what to fix
+    \\  doctor              check this computer, and say what to fix
     \\  devices             the graphics cards it sees
     \\  plan                where the model's parts would go
     \\  bench model         measure speed and quality here (bench --share: a table to paste)

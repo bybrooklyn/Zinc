@@ -35,7 +35,7 @@ pub fn runPower(a: std.mem.Allocator, t: running.Target, pause: bool, args: []co
 pub fn commands(io: std.Io, a: std.mem.Allocator, home: []const u8, out: *std.Io.Writer) !void {
     const t = running.target(io, a, home);
     try out.print(
-        \\Zinc: Qwen4-35B-A3B on your own PC
+        \\Zinc: Qwen4-35B-A3B on your own computer
         \\
         \\  zinc             the coding agent in this folder (zinc -c: go on with the last chat)
         \\
@@ -45,7 +45,7 @@ pub fn commands(io: std.Io, a: std.mem.Allocator, home: []const u8, out: *std.Io
         \\  zn pause|resume  give its RAM and VRAM back for a while; take them again
         \\
         \\  zn setup         get a working model, step by step
-        \\  zn doctor        check this PC
+        \\  zn doctor        check this computer
         \\  zn mcp           add tools from MCP servers
         \\  zn claude|codex  run Claude Code or Codex on the local model
         \\  zn bench model   measure speed and quality here

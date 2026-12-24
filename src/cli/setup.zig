@@ -303,7 +303,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     for (fixed) |n| {
         const gib = @as(f64, @floatFromInt(n * kv_bytes_per_token)) / (1 << 30);
         const over = if (ctx.fit) |f| n > f else gib > ctx.spare;
-        try out.print("    [{d}] {d:>7} tokens  {d:>5.1} GiB of RAM when full{s}\n", .{ n_opts + 1, n, gib, if (!over) "" else if (ctx.fit != null) "  (more than the RAM budget holds)" else "  (more than this PC has free now)" });
+        try out.print("    [{d}] {d:>7} tokens  {d:>5.1} GiB of RAM when full{s}\n", .{ n_opts + 1, n, gib, if (!over) "" else if (ctx.fit != null) "  (more than the RAM budget holds)" else "  (more than this computer has free now)" });
         opts[n_opts] = n;
         n_opts += 1;
     }

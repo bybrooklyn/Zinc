@@ -150,7 +150,10 @@ pub fn isUnknown(cmd: Cmd) bool {
     return cmd == .bad and std.mem.eql(u8, cmd.bad, unknown);
 }
 
-pub const help =
+pub const help = helpOn(@import("builtin").os.tag == .macos);
+
+fn helpOn(comptime mac: bool) []const u8 {
+    return
     \\  the chat
     \\    /clear                   start a new conversation
     \\    /history [N]             earlier conversations; N goes on with one
@@ -184,18 +187,21 @@ pub const help =
     \\    /temp /top_p /top_k /presence /frequency /repetition /seed   sampling
     \\
     \\  keys
-    \\    Shift+Enter              a new line (also Alt+Enter, Ctrl+J, or \ at the end)
-    \\    Shift+Tab                Auto, Plan, Manual
-    \\    Esc                      stop the reply, or clear the line; Ctrl+C twice leaves
-    \\    Ctrl+O                   the last step in full
-    \\    Ctrl+G                   write the message in your editor ($EDITOR)
-    \\    Ctrl+F                   the whole chat in your pager, to search it
-    \\    Ctrl+R                   search what you typed before; Up and Down go through it
-    \\    Ctrl+Z  Ctrl+Y           take back an edit; put back what Ctrl+U, K or W cut
-    \\    @file  !command          name a file; run a command yourself, and Zinc sees what it said
-    \\    //text                   a message that begins with /
-    \\
-;
+    \\    Shift+Enter              a new line (also
+    ++ (if (mac) " Option" else " Alt") ++
+        \\+Enter, Ctrl+J, or \ at the end)
+        \\    Shift+Tab                Auto, Plan, Manual
+        \\    Esc                      stop the reply, or clear the line; Ctrl+C twice leaves
+        \\    Ctrl+O                   the last step in full
+        \\    Ctrl+G                   write the message in your editor ($EDITOR)
+        \\    Ctrl+F                   the whole chat in your pager, to search it
+        \\    Ctrl+R                   search what you typed before; Up and Down go through it
+        \\    Ctrl+Z  Ctrl+Y           take back an edit; put back what Ctrl+U, K or W cut
+        \\    @file  !command          name a file; run a command yourself, and Zinc sees what it said
+        \\    //text                   a message that begins with /
+        \\
+    ;
+}
 
 /// help with its headings bold and what each line says dim, wrapped under itself.
 pub fn writeHelp(w: *std.Io.Writer, color: bool, width: usize) !void {
@@ -236,6 +242,8 @@ test "help: nothing is lost, and what a line says wraps under itself" {
     defer out.deinit();
     try writeHelp(&out.writer, false, 200);
     try std.testing.expectEqualStrings(help, out.written());
+    // a Mac's keyboard says Option
+    try std.testing.expect(std.mem.indexOf(u8, comptime helpOn(true), "(also Option+Enter, Ctrl+J,") != null and std.mem.indexOf(u8, comptime helpOn(false), "(also Alt+Enter, Ctrl+J,") != null);
     out.clearRetainingCapacity();
     try writeHelp(&out.writer, false, 80);
     var it = std.mem.splitScalar(u8, out.written(), '\n');
