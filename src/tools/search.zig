@@ -41,10 +41,12 @@ pub const Report = struct {
     why: enum { done, user, time, enough } = .done,
     pat: []const u8 = "",
     narrow: bool = false, // a path or glob was given
+    left: []const []const u8 = &.{}, // hidden files and folders and those of builds, not searched
 };
 
 const max_file = 2 << 20;
 const max_files = 200_000;
+const max_left = 8;
 const show_all = 100;
 const show_file = 30;
 const stop_at = 2000;
@@ -56,6 +58,7 @@ pub fn run(a: Allocator, io: std.Io, root: Dir, root_path: []const u8, q: Query)
     const deadline = t0 + @as(i96, q.ms) * std.time.ns_per_ms;
     var w: Walk = .{ .a = a, .io = io, .glob = q.glob, .rules = .{ .a = a }, .deadline = deadline, .stop = q.stop };
     try w.start(root, root_path, q.path);
+    r.left = w.left.items;
     if (q.pattern.len == 0) {
         try names(a, io, root, w.found.items, &r);
         return r;
@@ -100,6 +103,7 @@ const Walk = struct {
     stop: ?Stop,
     found: std.ArrayList([]const u8) = .empty,
     over: bool = false,
+    left: std.ArrayList([]const u8) = .empty,
     why: @FieldType(Report, "why") = .time,
 
     /// The folder or file `path` names, below the project's `root` (links may not lead out).
@@ -148,6 +152,12 @@ const Walk = struct {
         return false;
     }
 
+    /// Not searched, though git does not ignore it: a search without a hit names these.
+    fn leave(w: *Walk, rel: []const u8, name: []const u8, folder: bool) !void {
+        const full = try std.mem.concat(w.a, u8, &.{ rel, name });
+        if (w.left.items.len < max_left and !w.rules.out(full, name, folder)) try w.left.append(w.a, full);
+    }
+
     /// `rel`: the folder's path, ending in "/".
     fn dir(w: *Walk, d: Dir, rel: []const u8, depth: usize) !void {
         if (w.found.items.len >= max_files or depth > 40 or w.late()) {
@@ -161,7 +171,11 @@ const Walk = struct {
         var all: std.ArrayList(Entry) = .empty;
         var it = d.iterate();
         while (try it.next(w.io)) |x| {
-            if (x.name.len == 0 or x.name[0] == '.') continue; // hidden, and .git
+            if (x.name.len == 0) continue;
+            if (x.name[0] == '.') { // hidden
+                if (!std.mem.eql(u8, x.name, ".git") and !std.mem.eql(u8, x.name, ".gitignore")) try w.leave(rel, x.name, x.kind == .directory);
+                continue;
+            }
             var kind = x.kind;
             if (kind == .unknown) kind = (d.statFile(w.io, x.name, .{ .follow_symlinks = false }) catch continue).kind;
             if (kind != .directory and kind != .file) continue; // a link may lead anywhere
@@ -179,7 +193,10 @@ const Walk = struct {
                 if (w.fits(full, e.name)) try w.found.append(w.a, full);
                 continue;
             }
-            if (isBuild(e.name)) continue;
+            if (listing.isBuild(e.name) or (listing.may(e.name) and listing.hasMark(w.io, d, e.name))) {
+                try w.leave(rel, e.name, true);
+                continue;
+            }
             var sub = d.openDir(w.io, e.name, .{ .iterate = true, .follow_symlinks = false }) catch continue;
             defer sub.close(w.io);
             try w.dir(sub, try std.mem.concat(w.a, u8, &.{ full, "/" }), depth + 1);
@@ -192,10 +209,6 @@ const Walk = struct {
         return globs(w.glob, if (std.mem.indexOfScalar(u8, w.glob, '/') != null) path else name);
     }
 };
-
-fn isBuild(name: []const u8) bool {
-    return listing.isBuild(name) or listing.may(name);
-}
 
 /// A shell pattern, with {a,b} for either.
 pub fn globs(g: []const u8, s: []const u8) bool {

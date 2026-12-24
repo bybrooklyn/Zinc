@@ -277,12 +277,19 @@ fn marked(dir: i32, name: []const u8) bool {
     return false;
 }
 
+/// The same on every system.
+pub fn hasMark(io: std.Io, dir: std.Io.Dir, name: []const u8) bool {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    for (marks) |m| if (dir.access(io, std.fmt.bufPrint(&b, "{s}/{s}", .{ name, m }) catch return false, .{ .follow_symlinks = false })) |_| return true else |_| {};
+    return false;
+}
+
 /// Whether a build makes the folder `rel` of the project again: by its name, by git, by its mark.
 pub fn again(a: Allocator, io: std.Io, root: []const u8, home: []const u8, rel: []const u8) !bool {
     const name = std.fs.path.basename(rel);
     if (isBuild(name)) return true;
     if (!may(name)) return false;
-    for (marks) |m| if (std.Io.Dir.cwd().access(io, try std.fs.path.join(a, &.{ root, rel, m }), .{ .follow_symlinks = false })) |_| return true else |_| {};
+    if (hasMark(io, std.Io.Dir.cwd(), try std.fs.path.join(a, &.{ root, rel }))) return true;
     return ignores(a, io, root, home, rel) catch |e| if (e == error.OutOfMemory) e else false;
 }
 

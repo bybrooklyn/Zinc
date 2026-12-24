@@ -75,7 +75,7 @@ const background_json =
 ;
 
 const search_json =
-    \\{"type":"function","function":{"name":"search","description":"Find text in the project's files by regex, with file and line, or with only glob list files by name. Ignored and binary files are skipped. Use it instead of grep, find and ls.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"folder or file"},"glob":{"type":"string","description":"*.zig"},"around":{"type":"integer","description":"lines to show before and after each hit, 0 if not given"}}}}}
+    \\{"type":"function","function":{"name":"search","description":"Find text in the project's files by regex, with file and line, or with only glob list files by name. Ignored and binary files are skipped, hidden and build folders too unless path names one. Use it instead of grep, find and ls.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"folder or file"},"glob":{"type":"string","description":"*.zig"},"around":{"type":"integer","description":"lines to show before and after each hit, 0 if not given"}}}}}
 ;
 
 const files_json =

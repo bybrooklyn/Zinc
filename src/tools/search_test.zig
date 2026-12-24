@@ -190,3 +190,18 @@ test "search: bench" {
         std.debug.print("bench {s} {s} threads={d}: {d:.1} ms, {d} hits, {d} files read\n", .{ q.pattern, q.glob, q.threads, @as(f64, @floatFromInt(best)) / 1e6, r.total, r.searched });
     }
 }
+
+test "search: without a hit it names what it left out; a tracked build folder is searched" {
+    var f = try Fx.init();
+    defer f.deinit();
+    const a = f.ar.allocator();
+    for ([_][]const u8{ ".github/workflows", "build", "target", ".cache" }) |d| try f.dir.createDirPath(io, d);
+    for ([_][2][]const u8{ .{ ".github/workflows/ci.yml", "node-version: 18\n" }, .{ "build/make.sh", "make it\n" }, .{ "target/CACHEDIR.TAG", "x" }, .{ "target/t", "made it\n" }, .{ ".gitignore", "*.log\nother/\n.cache\n" } }) |x| try f.dir.writeFile(io, .{ .sub_path = x[0], .data = x[1] });
+    try testing.expectEqualStrings("build/make.sh", try paths(a, try f.go(.{ .pattern = "ma[dk]e it" })));
+    const none = try out.text(a, try f.go(.{ .pattern = "node-version" }));
+    for ([_][]const u8{ "No match", "hidden and build files are not searched: ", ".github", ".hidden", "node_modules", "target", "Name one in path" }) |s| try testing.expect(std.mem.indexOf(u8, none, s) != null);
+    for ([_][]const u8{ ".cache", ".gitignore" }) |s| try testing.expect(std.mem.indexOf(u8, none, s) == null);
+    try testing.expect(std.mem.indexOf(u8, try out.text(a, try f.go(.{ .glob = "*.yml" })), ".github") != null);
+    try testing.expectEqualStrings(".github/workflows/ci.yml", try paths(a, try f.go(.{ .pattern = "node-version", .path = ".github" })));
+    try testing.expect(std.mem.indexOf(u8, try out.text(a, try f.go(.{ .pattern = "main" })), "not searched") == null); // it costs tokens
+}

@@ -105,7 +105,10 @@ fn textOf(a: Allocator, r: search.Report, body: ?[]const u8) ![]const u8 {
     if (r.plain) try b.appendSlice(a, "Not a valid pattern: searched as plain text.\n");
     if (r.pat.len == 0) {
         for (r.names) |n| try b.print(a, "{s}\n", .{n});
-        if (r.names.len == 0) try b.appendSlice(a, "No file matches. Check path and glob.\n") else try b.appendSlice(a, "(newest first)\n");
+        if (r.names.len == 0) {
+            try b.appendSlice(a, "No file matches. Check path and glob.\n");
+            try leftOut(a, &b, r);
+        } else try b.appendSlice(a, "(newest first)\n");
         if (r.names_all > r.names.len) try b.print(a, "[{d} more files: narrow it with path or glob]\n", .{r.names_all - r.names.len});
         return b.items;
     }
@@ -130,6 +133,7 @@ fn textOf(a: Allocator, r: search.Report, body: ?[]const u8) ![]const u8 {
             if (r.folded) |n| try b.print(a, " With case ignored: {d} hit{s}.", .{ n, plural(n, "", "s") });
             try b.append(a, '\n');
         }
+        try leftOut(a, &b, r);
     }
     if (r.big > 0) try b.print(a, "[{d} file{s} over 2 MB left out]\n", .{ r.big, plural(r.big, "", "s") });
     switch (r.why) {
@@ -139,6 +143,11 @@ fn textOf(a: Allocator, r: search.Report, body: ?[]const u8) ![]const u8 {
         .enough => try b.print(a, "[at least {d} hits: not every file was searched; narrow it]\n", .{r.total}),
     }
     return b.items;
+}
+
+/// After a search without a hit: what it wanted may lie in there.
+fn leftOut(a: Allocator, b: *std.ArrayList(u8), r: search.Report) !void {
+    if (r.left.len > 0) try b.print(a, "[hidden and build files are not searched: {s}. Name one in path to look into it]\n", .{try std.mem.join(a, ", ", r.left)});
 }
 
 /// The call: `pattern`, `path`, `glob`, `around`. A refusal says why in a line.
