@@ -10,6 +10,7 @@ const convo_zig = @import("convo.zig");
 const Convo = convo_zig.Convo;
 const Call = convo_zig.Call;
 const wire = @import("wire.zig");
+const js = @import("../../sys/json_fast.zig");
 const coder = @import("coder.zig");
 const think_level = @import("../../tok/think_level.zig");
 
@@ -257,7 +258,8 @@ pub const Remote = struct {
         const fd = hc.connect(r.port, 600) orelse return r.fail("the server stopped answering", .{});
         defer _ = libc.close(fd);
         try wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo);
-        var s: Stream = .{ .r = r, .sink = sink, .a = a };
+        var s: Stream = .{ .r = r, .sink = sink, .a = a, .ev = .init(r.gpa) };
+        defer s.ev.deinit();
         errdefer s.out.deinit(r.gpa);
         errdefer s.think.deinit(r.gpa);
         try s.run(fd);
@@ -303,7 +305,8 @@ pub const Remote = struct {
 const Stream = struct {
     r: *Remote,
     sink: turn.Sink,
-    a: std.mem.Allocator,
+    a: std.mem.Allocator, // for the reply
+    ev: std.heap.ArenaAllocator, // for one event: a long reply has tens of thousands
     out: std.ArrayList(u8) = .empty,
     think: std.ArrayList(u8) = .empty,
     stats: turn.Stats = .{},
@@ -321,10 +324,10 @@ const Stream = struct {
         if (i >= max_calls) return;
         while (s.calls.items.len <= i) try s.calls.append(s.a, .{});
         const p = &s.calls.items[i];
-        if (str(v.object.get("id"))) |x| p.id = x;
+        if (str(v.object.get("id"))) |x| p.id = try s.a.dupe(u8, x);
         const f = v.object.get("function") orelse return;
         if (f != .object) return;
-        if (str(f.object.get("name"))) |x| p.name = x;
+        if (str(f.object.get("name"))) |x| p.name = try s.a.dupe(u8, x);
         if (str(f.object.get("arguments"))) |x| try p.args.appendSlice(s.a, x);
     }
 
@@ -370,15 +373,25 @@ const Stream = struct {
                 pending.replaceRangeAssumeCapacity(0, at + 4, &.{});
             }
             if (s.status != 200) continue; // a JSON error body: read it whole
-            while (std.mem.indexOf(u8, pending.items, "\n\n")) |end| {
-                const done = try s.event(pending.items[0..end]);
-                pending.replaceRangeAssumeCapacity(0, end + 2, &.{});
+            var from: usize = 0;
+            while (blank(pending.items, from)) |end| {
+                const done = try s.event(pending.items[from..end]);
+                _ = s.ev.reset(.{ .retain_with_limit = 64 << 10 });
+                from = end + 2;
                 if (done) return;
             }
+            pending.replaceRangeAssumeCapacity(0, from, &.{});
         }
         if (!s.head) return s.r.fail("the server went away before it answered; /retry asks again", .{});
         if (s.status != 200) return s.r.fail("{s}", .{errorText(s.a, pending.items) orelse "the server refused the request"});
         return s.r.fail("the reply was cut off in the middle; /retry asks again", .{});
+    }
+
+    /// The end of the event that starts at `from`: an empty line.
+    fn blank(b: []const u8, from: usize) ?usize {
+        var i = from;
+        while (std.mem.indexOfScalarPos(u8, b, i, '\n')) |at| : (i = at + 1) if (at + 1 < b.len and b[at + 1] == '\n') return at;
+        return null;
     }
 
     /// Whether one of the event's own lines is `event: zinc` (never a data line that quotes it).
@@ -400,9 +413,9 @@ const Stream = struct {
             if (!std.mem.startsWith(u8, l, "data: ")) continue; // keep-alives
             const d = l[6..];
             if (std.mem.eql(u8, d, "[DONE]")) return true;
-            const v = std.json.parseFromSliceLeaky(std.json.Value, s.a, d, .{}) catch continue;
+            const v = js.parse(s.ev.allocator(), d) catch continue;
             if (v != .object) continue;
-            if (errorText(s.a, d)) |m| return s.r.fail("{s}", .{m});
+            if (errorIn(v)) |m| return s.r.fail("{s}", .{m});
             if (v.object.get("timings")) |t| if (t == .object) s.timings(t.object);
             const ch = v.object.get("choices") orelse continue;
             if (ch != .array or ch.array.items.len == 0 or ch.array.items[0] != .object) continue;
@@ -427,7 +440,8 @@ const Stream = struct {
 
     /// A zinc event: reading and writing -> how far it is; tool_start -> live line; tool_end -> summary; tool_approval -> prompt + POST.
     fn zincEvent(s: *Stream, json: []const u8) !void {
-        const v = std.json.parseFromSliceLeaky(std.json.Value, s.a, json, .{}) catch return;
+        const a = s.ev.allocator();
+        const v = js.parse(a, json) catch return;
         if (v != .object) return;
         const o = v.object;
         const typ = str(o.get("type")) orelse return;
@@ -443,14 +457,14 @@ const Stream = struct {
             if (str(o.get("name"))) |n| if (!std.mem.eql(u8, n, "tool_search")) {
                 s.r.web = true;
             };
-            const line = if (mcpOf(s.a, o)) |m| try std.mem.concat(s.a, u8, &.{ "Call ", m }) else str(o.get("summary")) orelse "";
+            const line = if (mcpOf(a, o)) |m| try std.mem.concat(a, u8, &.{ "Call ", m }) else str(o.get("summary")) orelse "";
             if (line.len > 0) if (s.sink.tool_start) |f| try f(s.sink.ctx, line);
             return;
         }
         if (std.mem.eql(u8, typ, "tool_end")) {
             const ok = if (o.get("ok")) |b| b == .bool and b.bool else true;
             const ms: i64 = if (o.get("ms")) |m| if (m == .integer) m.integer else 0 else 0;
-            const sum = if (mcpOf(s.a, o)) |m| try steps.mcpDone(s.a, m, o.get("args") orelse .null) else str(o.get("summary")) orelse "";
+            const sum = if (mcpOf(a, o)) |m| try steps.mcpDone(a, m, o.get("args") orelse .null) else str(o.get("summary")) orelse "";
             if (s.sink.tool) |f| try f(s.sink.ctx, json, sum, str(o.get("preview")) orelse "", ok, ms);
             return;
         }
@@ -463,8 +477,8 @@ const Stream = struct {
             const id = str(o.get("id")) orelse return;
             const conv = str(o.get("conversation")) orelse "";
             // what it is about stands above the question, as for the terminal's own tools
-            if (mcpOf(s.a, o)) |m| if (s.sink.diff) |f| try f(s.sink.ctx, try steps.mcpAsk(s.a, m, o.get("args") orelse .null), "");
-            const args = if (o.get("args")) |a2| try std.json.Stringify.valueAlloc(s.a, a2, .{}) else "{}";
+            if (mcpOf(a, o)) |m| if (s.sink.diff) |f| try f(s.sink.ctx, try steps.mcpAsk(a, m, o.get("args") orelse .null), "");
+            const args = if (o.get("args")) |a2| try std.json.Stringify.valueAlloc(a, a2, .{}) else "{}";
             const decision: []const u8 = blk: { // allow / deny / always, as answered
                 if (s.sink.approve) |f| break :blk try f(s.sink.ctx, str(o.get("name")) orelse "tool", args, conv);
                 break :blk "deny";
@@ -490,7 +504,10 @@ fn mcpOf(a: std.mem.Allocator, o: std.json.ObjectMap) ?[]const u8 {
 
 /// {"error":{"message":...}} -> the message.
 fn errorText(a: std.mem.Allocator, json: []const u8) ?[]const u8 {
-    const v = std.json.parseFromSliceLeaky(std.json.Value, a, json, .{}) catch return null;
+    return errorIn(js.parse(a, json) catch return null);
+}
+
+fn errorIn(v: std.json.Value) ?[]const u8 {
     if (v != .object) return null;
     const e = v.object.get("error") orelse return null;
     if (e == .string) return e.string;
@@ -587,7 +604,8 @@ test "a stream that drops before [DONE] is an error" {
     var r: Remote = .{ .gpa = gpa, .port = 1 };
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator() };
+    var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator(), .ev = .init(gpa) };
+    defer s.ev.deinit();
     defer s.out.deinit(gpa);
     try std.testing.expectError(error.Server, s.run(fds[0]));
     try std.testing.expect(std.mem.indexOf(u8, r.err_msg, "cut off") != null);
@@ -713,7 +731,8 @@ test "a stream that closes before any response says closed, not refused" {
     var r: Remote = .{ .gpa = gpa, .port = 1 };
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator() };
+    var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator(), .ev = .init(gpa) };
+    defer s.ev.deinit();
     defer s.out.deinit(gpa);
     try std.testing.expectError(error.Server, s.run(fds[0]));
     try std.testing.expect(std.mem.indexOf(u8, r.err_msg, "went away") != null);
@@ -731,7 +750,8 @@ test "a reply that mentions event: zinc is still text" {
     var r: Remote = .{ .gpa = gpa, .port = 1 };
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator() };
+    var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator(), .ev = .init(gpa) };
+    defer s.ev.deinit();
     defer s.out.deinit(gpa);
     try std.testing.expect(!try s.event("data: {\"choices\":[{\"delta\":{\"content\":\"say event: zinc\"}}]}"));
     try std.testing.expectEqualStrings("say event: zinc", s.out.items);

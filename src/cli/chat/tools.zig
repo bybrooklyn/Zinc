@@ -4,6 +4,7 @@ const std = @import("std");
 const text = @import("text.zig");
 const wrap = @import("wrap.zig");
 const theme = @import("theme.zig");
+const js = @import("../../sys/json_fast.zig");
 
 /// Friendly verb for a tool name; unknown names keep their own.
 fn verb(name: []const u8) []const u8 {
@@ -22,7 +23,7 @@ fn argStr(obj: std.json.ObjectMap, keys: []const []const u8) ?[]const u8 {
 
 /// Subject of a call from its args object (path, cmd, query, url, ...), truncated.
 fn subject(a: std.mem.Allocator, args: []const u8) []const u8 {
-    const v = std.json.parseFromSliceLeaky(std.json.Value, a, args, .{}) catch return "";
+    const v = js.parse(a, args) catch return "";
     if (v != .object) return "";
     if (v.object.get("name")) |n| if (n == .string and std.mem.indexOf(u8, args, "\"type\":\"tool_") == null) return flat(a, n.string);
     return flat(a, argStr(v.object, &.{ "cmd", "command", "code", "path", "file", "name", "query", "url", "pattern" }) orelse "");
@@ -84,7 +85,7 @@ pub fn oneLine(a: std.mem.Allocator, buf: []u8, name_in: []const u8, args: []con
     const name = flat(aa, name_in);
     const result = flat(aa, result_in);
     var subj_buf: [160]u8 = undefined;
-    const subj = wrap.truncate(&subj_buf, subject(aa, args), 60);
+    const subj = if (result.len > 0) "" else wrap.truncate(&subj_buf, subject(aa, args), 60);
     const s = if (result.len > 0) result else if (subj.len > 0) std.mem.concat(aa, u8, &.{ verb(name), " ", subj }) catch verb(name) else verb(name);
     const n = @import("text.zig").completePrefix(s[0..@min(s.len, buf.len)]).len;
     @memcpy(buf[0..n], s[0..n]);

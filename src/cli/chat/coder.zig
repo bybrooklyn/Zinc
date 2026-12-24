@@ -28,6 +28,7 @@ const undo_watch = @import("../../tools/undo_watch.zig");
 const Stay = @import("../../tools/undo.zig").Stay;
 const takeback = @import("takeback.zig");
 const edits_zig = @import("../../tools/edits.zig");
+const js = @import("../../sys/json_fast.zig");
 const Allocator = std.mem.Allocator;
 
 /// Sent with every request, byte for byte the same: the prompt's start stays cached.
@@ -207,7 +208,7 @@ pub const Coder = struct {
         var r = try c.run(a, x, sink, &shown);
         if (!r.ok and r.summary.ptr == r.text.ptr) r.summary = try couldNot(a, x.name, r.summary);
         const ms: i64 = @intCast(@divTrunc(std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 - c.waited, std.time.ns_per_ms));
-        const json = try std.json.Stringify.valueAlloc(a, .{ .name = x.name, .arguments = x.args }, .{});
+        const json = try std.mem.concat(a, u8, &.{ "{\"name\":", try js.text(a, .{ .string = x.name }), ",\"arguments\":", try js.text(a, .{ .string = x.args }), "}" });
         if (sink.tool) |f| try f(sink.ctx, json, r.summary, if (shown) "" else r.preview, r.ok, ms);
         r.text = try c.after(a, x, r.text, r.ok);
         const more = try c.news(a);
@@ -275,7 +276,7 @@ pub const Coder = struct {
     }
 
     fn run(c: *Coder, a: Allocator, x: Call, sink: Sink, shown: *bool) !Result {
-        const v = std.json.parseFromSliceLeaky(std.json.Value, a, x.args, .{}) catch std.json.Value.null;
+        const v = js.parse(a, x.args) catch std.json.Value.null;
         if (v != .object) return bad(a, x.name, "its arguments are not a JSON object");
         const o = v.object;
         if (std.mem.eql(u8, x.name, "run_command")) {

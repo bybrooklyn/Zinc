@@ -12,6 +12,7 @@ const wrap = @import("wrap.zig");
 const tools = @import("tools.zig");
 const files = @import("files.zig");
 const theme = @import("theme.zig");
+const js = @import("../../sys/json_fast.zig");
 const panel_zig = @import("panel.zig");
 const Panel = panel_zig.Panel;
 const Pictures = @import("pictures.zig");
@@ -326,9 +327,9 @@ pub const Display = struct {
         var arena = std.heap.ArenaAllocator.init(d.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const call = std.json.parseFromSliceLeaky(Called, a, step.call, .{ .ignore_unknown_fields = true }) catch Called{};
+        const call = try Called.of(a, step.call);
         var v = call.arguments; // (as the terminal's own tools give them, a string)
-        if (v == .string) v = std.json.parseFromSliceLeaky(std.json.Value, a, v.string, .{}) catch v;
+        if (v == .string) v = js.parse(a, v.string) catch v;
         const cmd = if (v == .object) if (v.object.get("command")) |x| if (x == .string) x.string else "" else "" else "";
         try d.gap(.note);
         var it = std.mem.splitScalar(u8, if (cmd.len > 0) cmd else step.what, '\n');
@@ -340,7 +341,21 @@ pub const Display = struct {
         try d.out.flush();
     }
 
-    const Called = struct { name: []const u8 = "tool", arguments: std.json.Value = .null };
+    const Called = struct {
+        name: []const u8 = "tool",
+        arguments: std.json.Value = .null,
+
+        fn of(a: std.mem.Allocator, json: []const u8) !Called {
+            var c: Called = .{};
+            const v = js.parse(a, json) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else c;
+            if (v != .object) return c;
+            if (v.object.get("name")) |n| if (n == .string) {
+                c.name = n.string;
+            };
+            c.arguments = v.object.get("arguments") orelse .null;
+            return c;
+        }
+    };
 
     fn onTool(ctx: *anyopaque, call_json: []const u8, sum: []const u8, output: []const u8, ok: bool, ms: i64) !void {
         const d = cast(ctx);
@@ -357,8 +372,8 @@ pub const Display = struct {
         d.asked = false;
         try d.gap(.step);
         d.started = true;
-        const call = std.json.parseFromSliceLeaky(Called, a, call_json, .{ .ignore_unknown_fields = true }) catch Called{};
-        const args = std.json.Stringify.valueAlloc(a, call.arguments, .{}) catch call_json;
+        const call = try Called.of(a, call_json);
+        const args = try js.text(a, call.arguments); // (a whole file, when one was written)
         var buf: [384]u8 = undefined;
         d.keepStep(call_json, tools.oneLine(a, &buf, call.name, args, sum), output);
         const hunk = ok and std.mem.startsWith(u8, output, "@@ ");
