@@ -20,7 +20,7 @@ pub fn rows(s: *Jobs, w: *std.Io.Writer, cols: usize, color: bool, spin: []const
         const room = (cols -| 1) -| (2 + 4 + id + 3 + 2 + text.width(time));
         if (room < 8) continue;
         const name = wrap.truncate(&nb, j.name, room);
-        try w.print("{s}{s}{s} {s}job {d}   {f}", .{ if (color) theme.accent else "", spin, if (color) theme.reset else "", if (color) theme.dim else "", j.id, text.safe(name) });
+        try w.print("{s}{s}{s} {s}job {d}   {f}", .{ if (color) theme.live else "", spin, if (color) theme.reset else "", if (color) theme.dim else "", j.id, text.safe(name) });
         try w.splatByteAll(' ', room - text.width(name) + 2);
         try w.print("{s}{s}\n", .{ time, if (color) theme.reset else "" });
     }

@@ -316,7 +316,7 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
     const nvcc = findNvcc(io);
 
     setup.plain();
-    try out.print("{s}Zinc setup{s}\n", .{ setup.cyan, setup.reset });
+    try out.print("{s}Zinc setup{s}\n", .{ setup.bold, setup.reset });
     var ask = setup.Ask.open();
     ask.auto = auto;
     if (!list_only and try setup.whereAsk(ask, out)) try setup.execWeb(out);
@@ -450,7 +450,7 @@ fn showPlan(io: std.Io, alloc: std.mem.Allocator, cfg: SavedConfig, gpus: []cons
     } else null;
     const mtp_path = try std.fmt.allocPrint(alloc, "{s}/models/mtp.safetensors", .{data_dir});
     const mtp = if (std.Io.Dir.cwd().statFile(io, mtp_path, .{})) |_| true else |_| false;
-    try out.print("\n{s}Plan{s} {s}(VRAM and RAM free now; `zn plan` shows it again){s}\n  ", .{ setup.cyan, setup.reset, setup.dim, setup.reset });
+    try out.print("\n{s}Plan{s} {s}(VRAM and RAM free now; `zn plan` shows it again){s}\n  ", .{ setup.bold, setup.reset, setup.dim, setup.reset });
     // ctx 0: what the RAM budget holds (serve's default on a small box), at most 1M
     try plan.dry(io, alloc, .{ .ctx = if (cfg.ctx > 0) cfg.ctx else 1 << 20, .sessions = 3, .mtp = mtp }, vram, null, false, out);
 }

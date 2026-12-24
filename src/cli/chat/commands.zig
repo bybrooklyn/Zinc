@@ -1,5 +1,6 @@
 //! Slash commands: what they are, and parsing.
 const std = @import("std");
+const theme = @import("theme.zig");
 const think_level = @import("../../tok/think_level.zig");
 
 pub const Think = union(enum) { show, hide, level: think_level.Level };
@@ -192,8 +193,8 @@ fn helpOn(comptime mac: bool) []const u8 {
         \\+Enter, Ctrl+J, or \ at the end)
         \\    Shift+Tab                Auto, Plan, Manual
         \\    Esc                      stop the reply, or clear the line; Ctrl+C twice leaves
-        \\    Ctrl+O                   the last step in full
-        \\    Mouse                    a click opens a step or takes a choice, dragging copies, the wheel scrolls
+        \\    Ctrl+O                   opens the last line of work with all that it said, and folds it
+        \\    Mouse                    a click opens a line of work or takes a choice, dragging copies, the wheel scrolls
         \\    Ctrl+G                   write the message in your editor ($EDITOR)
         \\    Ctrl+F                   the whole chat in your pager, to search it
         \\    Ctrl+R                   search what you typed before; Up and Down go through it
@@ -206,9 +207,9 @@ fn helpOn(comptime mac: bool) []const u8 {
 
 /// help with its headings bold and what each line says dim, wrapped under itself.
 pub fn writeHelp(w: *std.Io.Writer, color: bool, width: usize) !void {
-    const bold = if (color) "\x1b[1m" else "";
-    const dim = if (color) "\x1b[2m" else "";
-    const off = if (color) "\x1b[0m" else "";
+    const bold = if (color) theme.bold else "";
+    const dim = if (color) theme.dim else "";
+    const off = if (color) theme.reset else "";
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, help, "\n"), '\n');
     while (it.next()) |l| {
         if (l.len < 3 or l[2] != ' ') {

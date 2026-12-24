@@ -85,6 +85,9 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.dock.far = b.far;
     b.dock.sync = b.theme.sync;
     b.dock.keys = b.theme.keys;
+    b.dock.th = &b.theme;
+    @import("cells.zig").grey = b.theme.grey; // (0 with NO_COLOR)
+    @import("cells.zig").live = b.theme.warm;
     const typed = &@import("loading.zig").typed; // while the model loaded
     b.early.insertSlice(c.gpa, 0, typed.items) catch {};
     if (c.leave.line.len > 0) { // it was typed when the chat was left
@@ -93,7 +96,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     typed.clearAndFree(std.heap.page_allocator);
     if (c.eng == .remote) b.btw = .{ .gpa = c.gpa, .io = c.io, .remote = c.eng.remote.* };
     const own = c.own_screen and @import("builtin").os.tag != .windows;
-    if (own) b.dock.scr = .{ .gpa = c.gpa };
+    if (own) b.dock.scr = .{ .gpa = c.gpa, .th = &b.theme };
     b.dock.start();
     // a forced exit gives the terminal back too
     const back = "\x1b7\x1b[r\x1b8\x1b[99B\r\n";
@@ -362,7 +365,7 @@ const Composer = struct {
             var eof = false;
             b.dock.lock();
             const due = b.dock.due() orelse long;
-            const idle = still.wait(b.atRest(), b.nap(&sb), beat);
+            const idle = still.wait(b.atRest(), b.nap(), beat);
             const soon: i32 = if (b.clicked != null) @intCast(std.math.clamp(b.open_at - term.nowMs(), 0, 250)) else long;
             b.dock.unlock();
             const wait: i32 = if (fresh) 0 else @min(due, soon, if (b.patience()) |ms| @min(@as(i32, @intCast(std.math.clamp(fed + ms - term.nowMs(), 0, ms))), if (b.pasting()) idle else due) else idle);
@@ -402,7 +405,7 @@ const Composer = struct {
             // nothing goes on and nothing changed: the same picture is not even put together again
             const now = term.nowMs();
             const rest = b.atRest() and (if (b.jobs()) |s| s.running() == 0 else true);
-            const says = sb.hash(now);
+            const says = sb.hash();
             if (still.holds(rest, says, n > 0 or typed or resized or b.dock.due() != null)) continue;
             // (far: new words and the wheel wait for the next picture; the figures alone are no reason for one)
             if (more or (b.pasting() and now - shown < 500) or (b.far and !typed and b.dock.due() != 0 and now - shown < beat)) continue;
@@ -469,9 +472,8 @@ const Composer = struct {
     /// While nothing goes on: when to look again without a key. A command in the background is
     /// looked after; else only the branch can change (`git switch` in another terminal), and a
     /// key, a click or coming back to the window shows it at once.
-    fn nap(b: *const Composer, sb: *const info.Bar) i32 {
+    fn nap(b: *const Composer) i32 {
         if (@import("builtin").os.tag == .windows) return 500; // (no signal there when the window changes its size)
-        if (sb.fresh(term.nowMs())) return 500;
         if (b.jobs()) |s| if (s.running() > 0 or s.news() != null) return 500;
         return long;
     }
@@ -612,7 +614,10 @@ const Composer = struct {
             .back_tab => if (b.c.coder) |x| {
                 b.say(x.nextMode());
             },
-            .expand_last => {
+            .expand_last => if (b.dock.scr) |*x| { // the last one in sight opens where it stands
+                const id = x.stepNear(b.dock.rows - b.dock.h);
+                if (id > 0) try b.unfold(id) else b.say("nothing has run yet");
+            } else {
                 try b.push(.expand);
                 b.handed = true;
             },
@@ -729,6 +734,28 @@ const Composer = struct {
         return got;
     }
 
+    /// The terminal has another background: every tone follows it, also in what stands there already.
+    /// The caller holds the dock's lock.
+    pub fn turned(b: *Composer, bg: [3]u8) !void {
+        if (b.dock.mono) return;
+        if (b.theme.bg) |x| if (std.mem.eql(u8, &x, &bg)) return;
+        var new = theme.from(bg, b.theme.full);
+        new.keys = b.theme.keys;
+        new.sync = b.theme.sync;
+        new.pictures = b.theme.pictures;
+        { // (the chat's thread writes with it, under a lock that comes before the dock's)
+            b.dock.unlock();
+            defer b.dock.lock();
+            b.c.disp.lock.lockUncancelable(b.c.io);
+            defer b.c.disp.lock.unlock(b.c.io);
+            if (b.dock.scr) |*x| if (b.theme.bg != null) try x.old.append(b.c.gpa, b.theme);
+            b.theme = new;
+        }
+        @import("cells.zig").grey = new.grey;
+        @import("cells.zig").live = new.warm;
+        b.dock.clear();
+    }
+
     /// What was clicked in the chat: a web address, or a step.
     fn openAt(b: *Composer, at: screen.Spot) !void {
         b.clicked = null;
@@ -772,13 +799,13 @@ const Composer = struct {
         const gpa = b.c.gpa;
         var o: std.ArrayList(u8) = .empty;
         defer o.deinit(gpa);
-        const kept = blk: { // (the chat's thread holds that lock while it writes here)
+        const got = blk: { // (the chat's thread holds that lock while it writes here)
             b.dock.unlock();
             defer b.dock.lock();
             break :blk try b.c.disp.whole(gpa, id, &o);
         };
-        if (!kept) return b.say("that step is too far back: only its first rows are kept");
-        if (!try s.open(id, o.items)) b.say("that is all of it");
+        if (got == .gone) return b.say("that step is too far back: only its line is kept");
+        if (!try s.open(id, o.items, got == .all)) b.say("that is all of it");
     }
 
     /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to an
@@ -938,24 +965,18 @@ const Composer = struct {
         b.cond.signal(b.c.io);
     }
 
-    /// "3 steps   12s   1.2K tokens   84 tok/s". `ms` null: the time is said elsewhere.
-    fn figures(b: *const Composer, buf: []u8, ms: ?i64, tokens: usize, rate: f64) []const u8 {
+    /// "12s   1.2K tokens"
+    fn figures(buf: []u8, ms: i64, tokens: usize) []const u8 {
         var w: std.Io.Writer = .fixed(buf);
         var a: [24]u8 = undefined;
-        if (ms) |t| {
-            if (b.c.steps > 0) w.print("{d} step{s}" ++ text.sep, .{ b.c.steps, if (b.c.steps == 1) "" else "s" }) catch {};
-            w.print("{s}" ++ text.sep, .{info.took(&a, t)}) catch {};
-        }
-        if (tokens > 0) w.print("{s} tokens" ++ text.sep, .{count(a[0..16], tokens)}) catch {};
-        // (a provider's speed is not the user's to change, and what it hides of its thinking makes it wrong)
-        const far = b.c.eng == .remote and b.c.eng.remote.far() != null;
-        if (rate >= 1 and !far) w.print("{d:.0} tok/s", .{rate}) catch {};
-        return std.mem.trimEnd(u8, w.buffered(), " ");
+        w.print("{s}", .{info.took(&a, ms)}) catch {};
+        if (tokens > 0) w.print(text.sep ++ "{s} tokens", .{count(a[0..16], tokens)}) catch {};
+        return w.buffered();
     }
 
     /// What goes on, without the flashes: a text shows once it has been true for a quarter of a
-    /// second, and the light over it begins anew (dock.zig). The line it is at goes on counting in
-    /// the same text: a file is written faster than a quarter of a second for each.
+    /// second. The line it is at goes on counting in the same text: a file is written faster than a
+    /// quarter of a second for each.
     fn steady(b: *Composer, what: []const u8, now: i64) []const u8 {
         const h = std.hash.Wyhash.hash(0, what[0 .. std.mem.lastIndexOf(u8, what, ", line ") orelse what.len]);
         if (h != b.next_text) {
@@ -980,7 +1001,7 @@ const Composer = struct {
     }
 
     fn turn(b: *const Composer, now: i64) []const u8 {
-        return spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 125 else 100)), spin.len))];
+        return theme.spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 125 else 100)), theme.spin.len))];
     }
 
     fn draw(b: *Composer, sb: *info.Bar) void {
@@ -989,9 +1010,8 @@ const Composer = struct {
         var v: Dock.View = .{
             .line = b.ed.line(),
             .cur = b.ed.cur,
-            .left = sb.left(),
             .mode = if (b.c.coder) |k| k.modeShown() else "",
-            .usual = if (b.c.coder) |k| k.mode == .auto and !k.planning else true,
+            .loose = if (b.c.coder) |k| k.modeOdd() else false,
             .right = sb.right(),
             .menu = if (b.ed.searching) &.{} else b.menu.rows(),
         };
@@ -1000,7 +1020,7 @@ const Composer = struct {
         v.tone = b.theme.user.seq();
         var nb: [400]u8 = undefined;
         var sbuf: [400]u8 = undefined;
-        var rb: [40]u8 = undefined;
+        var rb: [64]u8 = undefined;
         var pb: std.Io.Writer.Allocating = .init(b.c.gpa);
         defer pb.deinit();
         if (b.panel) |p| {
@@ -1018,32 +1038,32 @@ const Composer = struct {
         } else if (b.busy) {
             // (Esc does the nearest thing first: a chat that is scrolled up goes down, a side answer closes)
             const stops = !b.c.whole.load(.acquire) and b.dock.below() == 0 and (b.btw == null or b.btw.?.state == .none);
-            v.empty = if (b.eof) "ctrl+c closes it now" else if (b.waiting.lines() > 0) (if (stops) "up changes what waits" ++ text.sep ++ "esc stops the work and sends it" else "up edits what waits") else if (stops) "Add a message" ++ text.sep ++ "esc stops it" else "Add a message";
+            const waits = b.waiting.lines() > 0;
+            v.empty = if (b.eof) "ctrl+c closes it now" else if (waits) (if (stops) "up changes what waits" ++ text.sep ++ "esc stops the work and sends it" else "up edits what waits") else "Add a message";
             v.thought = sb.thought();
+            v.tail = sb.tail();
             v.spin = b.turn(now);
             const what = if (b.stop.load(.acquire)) "Stopping" else if (b.eof) "Finishing this step, then it closes" else sb.now();
             v.now = b.steady(what, now);
-            v.at = if (b.far) 0 else now - b.lit_at; // (the light that runs over it redraws the row each time)
             if (std.mem.eql(u8, v.now, what)) v.read = sb.read;
             var ca: [16]u8 = undefined;
             var cb: [16]u8 = undefined;
-            if (sb.read[1] > 0) v.hint = std.fmt.bufPrint(&rb, "{s} of {s}", .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch "";
+            var w: std.Io.Writer = .fixed(&rb);
+            if (sb.read[1] > 0) w.print("{s} of {s}" ++ text.sep, .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch {};
+            if (stops and !waits and !b.eof) w.writeAll("esc stops it") catch {};
             if (sb.read[1] == 0) if (b.jobs()) |s| if (s.waits.load(.acquire) and now - b.lit_at > 2000) {
-                v.hint = "ctrl+b to the background";
+                w.writeAll(text.sep ++ "ctrl+b to the background") catch {};
             };
-            b.pace.see(sb.tokens, now);
-            v.figures = if (b.c.whole.load(.acquire)) info.took(nb[0..24], now - b.since) else b.figures(&nb, now - b.since, b.pace.shown, b.pace.speed(now)); // (no model is at work there)
+            v.hint = w.buffered();
+            b.pace.see(sb.tokens);
+            v.figures = figures(&nb, now - b.since, if (b.c.whole.load(.acquire)) 0 else b.pace.shown); // (no model is at work there)
         } else if (b.tidy) {
             b.was_busy = false;
             v.spin = b.turn(now);
             v.now = "Making room in the conversation";
-            v.at = now;
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         } else {
             b.was_busy = false;
-            v.done = sb.done();
-            v.fresh = sb.fresh(now);
-            v.figures = b.figures(&nb, null, sb.tokens, b.c.disp.rate);
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         }
         if (b.waiting.open != null) v.left = "enter keeps the change" ++ text.sep ++ "empty it to drop the message" ++ text.sep ++ "esc leaves it as it was" else if (cmds.own(v.line) != null) v.left = "enter runs it in your shell, and Zinc sees what it says";
@@ -1052,18 +1072,15 @@ const Composer = struct {
             v.right = "ctrl+r older" ++ text.sep ++ "enter takes it" ++ text.sep ++ "esc back";
         } else if (now < b.quit_by) v.left = "ctrl+c again quits" else if (b.said_n > 0) v.left = b.said[0..b.said_n];
         var below: [96]u8 = undefined;
-        if (b.dock.below() > 0 and b.said_n == 0) {
-            v.left = std.fmt.bufPrint(&below, "{d} more rows below" ++ text.sep ++ "{s}", .{ b.dock.below(), if (v.panel.len > 0) "a click goes there" else "esc goes there" ++ text.sep ++ "ctrl+f searches" }) catch "";
-            v.mode = "";
-        }
+        if (b.dock.below() > 0 and b.said_n == 0) v.left = std.fmt.bufPrint(&below, "{d} rows below, {s}", .{ b.dock.below(), if (v.panel.len > 0) "a click goes there" else "esc" }) catch "";
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
         var aw: std.Io.Writer.Allocating = .init(ar.allocator());
         if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, if (x.made) @max(3, b.dock.rows -| 14) else @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
         v.aside = aw.written();
         var uw: std.Io.Writer.Allocating = .init(ar.allocator());
-        b.c.disp.crew.rows(&uw.writer, b.dock.cols, b.dock.color, b.turn(now), now) catch {};
-        if (b.jobs()) |s| @import("tasks.zig").rows(s, &uw.writer, b.dock.cols, b.dock.color, b.turn(now)) catch {};
+        b.c.disp.crew.rows(&uw.writer, b.dock.wide() - 1, b.dock.color, b.turn(now), now) catch {};
+        if (b.jobs()) |s| @import("tasks.zig").rows(s, &uw.writer, b.dock.wide() - 1, b.dock.color, b.turn(now)) catch {};
         v.under = uw.written();
         b.dock.show(v);
     }
@@ -1115,57 +1132,56 @@ test "the box sleeps long only on a picture that a second look found true" {
     try std.testing.expectEqual(@as(i32, 80), s.wait(at_rest, 10_000, 80));
 }
 
-/// The tokens as they are shown: they run up to the true count, and how fast it grows.
+/// The tokens as they are shown: they run up to the true count.
 const Pace = struct {
     shown: usize = 0,
-    n: usize = 0, // the count at `t`
-    t: i64 = 0,
-    rate: f64 = 0,
-    grew: i64 = 0, // when it last did
 
-    fn see(p: *Pace, tokens: usize, now: i64) void {
-        if (tokens < p.n) p.* = .{}; // another exchange
-        if (tokens > p.shown) p.shown += (tokens - p.shown + 2) / 3 else p.shown = tokens;
-        if (tokens > p.n and p.t == 0) {
-            p.n = tokens;
-            p.t = now;
-            p.grew = now;
-        }
-        if (now - p.t < 400 or p.t == 0) return;
-        const r = @as(f64, @floatFromInt(tokens - p.n)) * 1000 / @as(f64, @floatFromInt(now - p.t));
-        if (tokens > p.n) {
-            p.rate = if (p.rate == 0 or now - p.grew > 1500) r else p.rate * 0.6 + r * 0.4;
-            p.grew = now;
-        }
-        p.n = tokens;
-        p.t = now;
-    }
-
-    /// 0 while nothing is written.
-    fn speed(p: *const Pace, now: i64) f64 {
-        return if (p.t > 0 and now - p.grew < 1200) p.rate else 0;
+    fn see(p: *Pace, tokens: usize) void {
+        p.shown = if (tokens > p.shown) p.shown + (tokens - p.shown + 2) / 3 else tokens;
     }
 };
 
-test "the shown tokens run up to the count, and the speed is that of the last moments" {
-    var p: Pace = .{};
-    var now: i64 = 1000;
-    for (1..31) |i| {
-        p.see(i * 8, now);
-        now += 100;
+test "chat composer: another background turns the theme, and what the terminal can do stays" {
+    const a = std.testing.allocator;
+    const cells = @import("cells.zig");
+    defer {
+        cells.grey = 0;
+        cells.live = 0;
     }
-    try std.testing.expect(p.shown <= 240 and p.shown > 220);
-    try std.testing.expectApproxEqAbs(@as(f64, 80), p.speed(now), 4);
-    for (0..20) |_| {
-        p.see(240, now);
-        now += 100;
-    }
-    try std.testing.expect(p.shown == 240 and p.speed(now) == 0);
-    p.see(3, now);
-    try std.testing.expectEqual(@as(usize, 1), p.shown);
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
+    var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
+    defer c.deinit();
+    var hist = History.init(a, 4);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io, .scr = .{ .gpa = a } }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    defer b.dock.scr.?.deinit();
+    b.theme = theme.from(.{ 0, 0, 0 }, true);
+    b.theme.keys = true;
+    b.dock.lock();
+    defer b.dock.unlock();
+    try b.turned(.{ 0, 0, 0 }); // the same: nothing to do
+    try std.testing.expectEqual(@as(usize, 0), b.dock.scr.?.old.items.len);
+    try b.turned(.{ 255, 255, 255 });
+    const white = theme.from(.{ 255, 255, 255 }, true);
+    try std.testing.expectEqualStrings(white.user.seq(), b.theme.user.seq());
+    try std.testing.expect(b.theme.keys and b.dock.anew and b.dock.scr.?.old.items.len == 1);
+    try std.testing.expect(cells.grey == white.grey and cells.live == white.warm and white.warm != 0);
+    b.dock.mono = true; // NO_COLOR has no tones to turn
+    try b.turned(.{ 0, 0, 0 });
+    try std.testing.expect(b.theme.bg.?[0] == 255);
 }
 
-const spin = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+test "the shown tokens run up to the count, and begin anew with the next exchange" {
+    var p: Pace = .{};
+    for (1..31) |i| p.see(i * 8);
+    try std.testing.expect(p.shown <= 240 and p.shown > 220);
+    for (0..20) |_| p.see(240);
+    try std.testing.expectEqual(@as(usize, 240), p.shown);
+    p.see(3);
+    try std.testing.expectEqual(@as(usize, 3), p.shown);
+}
 
 /// One thing going wrong does not end the chat. False: the user is done.
 fn oneLine(c: *Chat, t: []const u8) !bool {
@@ -1580,9 +1596,6 @@ test "chat composer: with nothing going on the chat looks after itself every ten
     var c: Chat = undefined;
     c.coder = null;
     const b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = std.testing.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = std.testing.io }, .waiting = .{ .gpa = a } };
-    var sb: info.Bar = .{ .done_at = term.nowMs() - 60_000 };
     const far_off: i32 = if (@import("builtin").os.tag == .windows) 500 else 10_000;
-    try std.testing.expectEqual(far_off, b.nap(&sb));
-    sb.done_at = term.nowMs(); // "Done in 3s" is still bright: it goes dim by itself
-    try std.testing.expectEqual(@as(i32, 500), b.nap(&sb));
+    try std.testing.expectEqual(far_off, b.nap());
 }

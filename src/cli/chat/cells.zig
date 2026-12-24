@@ -5,6 +5,12 @@ const std = @import("std");
 const text = @import("text.zig");
 const Allocator = std.mem.Allocator;
 
+/// What stands for dim: our own grey, once the background is known (theme.zig). 0: the terminal's,
+/// which many draw too faint to read.
+pub var grey: u32 = 0;
+/// And what stands for the live colour on a light ground, where a bright yellow is not to be seen.
+pub var live: u32 = 0;
+
 /// The colours and the like that are on. A colour: 0 the terminal's own, else its kind << 24.
 pub const Style = struct {
     on: u16 = 0, // bit n: SGR n (1 bold, 2 dim ... 9 struck)
@@ -83,6 +89,16 @@ pub const Style = struct {
                 if (!off and st.on == 0 and std.mem.startsWith(u8, s[at + 2 .. z], "2")) try o.appendSlice(gpa, s[at .. z + 1]); // (22 to 29: one of them off)
             } else try o.appendSlice(gpa, s[at .. z + 1]);
         }
+    }
+
+    /// As it is sent: dim is a colour of ours, and beside another colour nothing.
+    fn sent(s: Style) Style {
+        var x = s;
+        if (live != 0 and s.fg == plain | 93) x.fg = live;
+        if (grey == 0 or s.on & bit(2) == 0) return x;
+        x.on &= ~bit(2);
+        if (x.fg == 0) x.fg = grey;
+        return x;
     }
 
     fn colour(gpa: Allocator, o: *std.ArrayList(u8), c: u32, base: u8) !void {
@@ -291,8 +307,9 @@ pub const Pen = struct {
     }
 
     fn set(p: *Pen, gpa: Allocator, o: *std.ArrayList(u8), st: Style) !void {
-        try st.write(gpa, o, p.style);
-        p.style = st;
+        const x = if (p.mono) st else st.sent();
+        try x.write(gpa, o, p.style);
+        p.style = x;
     }
 
     /// No colours, for what is written past the pen.

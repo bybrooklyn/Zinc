@@ -1,5 +1,5 @@
-//! How /context looks: how full it is, one bar with a stretch for each part, the parts with their
-//! tokens, the largest single pieces, and what comes next. Every line fits the width.
+//! How /context looks: how full it is, in figures and as a bar, the parts with their tokens, the
+//! largest single pieces, and what comes next. Every line fits the width.
 const std = @import("std");
 const text = @import("text.zig");
 const wrap = @import("wrap.zig");
@@ -7,7 +7,7 @@ const theme = @import("theme.zig");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 
-pub const Row = struct { name: []const u8, n: usize, server: bool = false };
+pub const Row = struct { name: []const u8, n: usize };
 
 pub const View = struct {
     used: usize = 0,
@@ -24,27 +24,11 @@ pub const View = struct {
     shrinks: bool = false, // /compact can do something
 };
 
-pub const Look = struct { color: bool = false, light: bool = false, margin: usize = 0, width: usize = 80 };
-
-/// Tints of the accent and greys, neighbours far apart; and without colour, other strokes.
-const dark = [_][]const u8{ "\x1b[36m", "\x1b[38;5;250m", "\x1b[38;5;30m", "\x1b[38;5;244m", "\x1b[38;5;116m", "\x1b[38;5;66m", "\x1b[38;5;253m", "\x1b[38;5;23m", "\x1b[38;5;109m" };
-const light = [_][]const u8{ "\x1b[36m", "\x1b[38;5;240m", "\x1b[38;5;73m", "\x1b[38;5;247m", "\x1b[38;5;23m", "\x1b[38;5;66m", "\x1b[38;5;236m", "\x1b[38;5;109m", "\x1b[38;5;30m" };
-const strokes = [_][]const u8{ "━", "=", "▬", "~", "≈", "+", "#" };
-
-fn shade(k: Look, x: Row, i: usize) []const u8 {
-    if (!k.color) return "";
-    if (x.server) return if (k.light) "\x1b[38;5;250m" else "\x1b[38;5;240m"; // the dimmest: it ends the bar
-    return if (k.light) light[i % light.len] else dark[i % dark.len];
-}
-
-fn stroke(k: Look, i: usize) []const u8 {
-    return if (k.color) strokes[0] else strokes[i % strokes.len];
-}
+pub const Look = struct { color: bool = false, margin: usize = 0, width: usize = 80 };
 
 const widest = 88;
 const name_least = 21; // the longest name of a part
 const n_wide = 7;
-const pct_wide = 7;
 
 pub fn draw(a: Allocator, w: *Writer, v: View, k: Look) !void {
     const wide = std.math.clamp(k.width -| k.margin, 24, widest);
@@ -53,38 +37,36 @@ pub fn draw(a: Allocator, w: *Writer, v: View, k: Look) !void {
     var rows: std.ArrayList(Row) = .empty;
     defer rows.deinit(a);
     try rows.appendSlice(a, v.rows);
-    if (v.server > 0) try rows.append(a, .{ .name = "The server's own part", .n = v.server, .server = true });
+    if (v.server > 0) try rows.append(a, .{ .name = "The server's own part", .n = v.server });
 
     // how full
     var b1: [24]u8 = undefined;
     var b2: [24]u8 = undefined;
-    var l: [64]u8 = undefined;
-    var r: [64]u8 = undefined;
-    const say = if (v.known) "" else "about ";
-    const left = if (v.limit > 0) try std.fmt.bufPrint(&l, "{s}{s} used", .{ say, percent(&b1, v.used, v.limit) }) else try std.fmt.bufPrint(&l, "{s}{s} tokens", .{ say, amount(&b1, v.used) });
-    const right = if (v.limit > 0) try std.fmt.bufPrint(&r, "{s} of {s}", .{ amount(&b1, v.used), amount(&b2, v.limit) }) else "";
+    const bold = if (k.color) theme.bold else "";
     try w.splatByteAll(' ', k.margin);
-    try w.print("{s}{s}{s}", .{ if (k.color) "\x1b[1m" else "", left, off });
-    try w.splatByteAll(' ', wide -| (left.len + right.len));
-    try w.print("{s}{s}{s}\n", .{ dim, right, off });
+    try w.print("{s}{s}{s}{s}", .{ bold, if (v.known) "" else "About ", amount(&b1, v.used), off });
+    if (v.limit > 0) try w.print("{s} of {s}{s}\n", .{ dim, amount(&b2, v.limit), off }) else try w.print("{s} tokens{s}\n", .{ dim, off });
     try bar(w, rows.items, v, k, wide);
     try w.writeByte('\n');
 
-    // the parts
+    // the parts; what is less than one in a hundred of them together
+    var sum: usize = 0;
+    for (rows.items) |x| sum += x.n;
+    var other: usize = 0;
+    var small: usize = 0;
     var name_w: usize = 0;
-    for (rows.items) |x| name_w = @max(name_w, text.width(x.name));
-    const spare = wide - 2 - n_wide - pct_wide;
+    for (rows.items) |x| if (x.n * 100 < sum) {
+        other += x.n;
+        small += 1;
+    } else {
+        name_w = @max(name_w, text.width(x.name));
+    };
+    if (small == 1) other = 0; // (alone it keeps its name)
+    const spare = wide - n_wide;
     name_w = @min(@max(name_w, @min(name_least, spare)), spare);
-    const of = if (v.limit > 0) v.limit else v.used;
-    for (rows.items, 0..) |x, i| {
-        try w.splatByteAll(' ', k.margin);
-        try w.print("{s}{s}{s} ", .{ shade(k, x, i), stroke(k, i), off });
-        try row(w, x, name_w, of, k, "");
-    }
-    if (v.limit > v.used) {
-        try w.splatByteAll(' ', k.margin + 2);
-        try row(w, .{ .name = "Free room", .n = v.limit - v.used }, name_w, of, k, dim);
-    }
+    for (rows.items) |x| if (other == 0 or x.n * 100 >= sum) try row(w, x, name_w, k, "");
+    if (other > 0) try row(w, .{ .name = "Other", .n = other }, name_w, k, "");
+    if (v.limit > v.used) try row(w, .{ .name = "Free room", .n = v.limit - v.used }, name_w, k, dim);
 
     // the largest pieces: their names are longer
     if (v.largest.len > 0) {
@@ -93,9 +75,9 @@ pub fn draw(a: Allocator, w: *Writer, v: View, k: Look) !void {
         try w.print("{s}Largest pieces{s}\n", .{ dim, off });
         var long: usize = name_w;
         for (v.largest) |x| long = @max(long, text.width(x.name));
-        long = @min(long, wide - 2 - n_wide);
+        long = @min(long, wide - n_wide);
         for (v.largest) |x| {
-            try w.splatByteAll(' ', k.margin + 2);
+            try w.splatByteAll(' ', k.margin);
             try cell(w, x.name, long);
             try w.print("{s: >7}\n", .{amount(&b1, x.n)});
         }
@@ -127,36 +109,27 @@ fn coming(a: Allocator, v: View) !?[]const u8 {
     return try std.fmt.allocPrint(a, "{s}{s} more until the chat is shortened.", .{ if (v.trimmed) "Old output is set aside already. " else "", amount(&b1, y) });
 }
 
-/// A stretch for each part, in cells of one column; what is free stays thin and dim.
+/// How much of the room is taken; what is free stays thin and dim.
 fn bar(w: *Writer, rows: []const Row, v: View, k: Look, wide: usize) !void {
     try w.splatByteAll(' ', k.margin);
     var sum: usize = 0;
     for (rows) |x| sum += x.n;
-    const all = @max(v.limit, v.used, sum, 1);
-    var at: usize = 0;
-    var gone: usize = 0;
-    for (rows, 0..) |x, i| {
-        gone += x.n;
-        const end = @min(wide, @max((gone * wide + all / 2) / all, @intFromBool(gone > 0))); // something is never nothing
-        if (end == at) continue;
-        try w.writeAll(shade(k, x, i));
-        for (at..end) |_| try w.writeAll(stroke(k, i));
-        if (k.color) try w.writeAll(theme.reset);
-        at = end;
-    }
+    const full_ = @max(v.used, sum);
+    const all = @max(v.limit, full_, 1);
+    const n = @min(wide, @max((full_ * wide + all / 2) / all, @intFromBool(full_ > 0))); // something is never nothing
+    for (0..n) |_| try w.writeAll("━");
     if (k.color) try w.writeAll(theme.dim);
-    for (at..wide) |_| try w.writeAll("─");
+    for (n..wide) |_| try w.writeAll("─");
     if (k.color) try w.writeAll(theme.reset);
     try w.writeByte('\n');
 }
 
-fn row(w: *Writer, x: Row, name_w: usize, of: usize, k: Look, tone: []const u8) !void {
-    var b1: [24]u8 = undefined;
-    var b2: [24]u8 = undefined;
-    const dim = if (k.color) theme.dim else "";
+fn row(w: *Writer, x: Row, name_w: usize, k: Look, tone: []const u8) !void {
+    var b: [24]u8 = undefined;
+    try w.splatByteAll(' ', k.margin);
     try w.writeAll(tone);
     try cell(w, x.name, name_w);
-    try w.print("{s: >7}{s}{s: >7}{s}\n", .{ amount(&b1, x.n), dim, percent(&b2, x.n, of), if (k.color) theme.reset else "" });
+    try w.print("{s: >7}{s}\n", .{ amount(&b, x.n), if (tone.len > 0) theme.reset else "" });
 }
 
 /// `s` in just `wide` columns.
@@ -201,21 +174,11 @@ pub fn amount(b: []u8, n: usize) []const u8 {
     return b[0 .. n1 + 1];
 }
 
-pub fn percent(b: []u8, n: usize, of: usize) []const u8 {
-    if (n == 0 or of == 0) return "0%";
-    const p = @as(f64, @floatFromInt(n)) * 100 / @as(f64, @floatFromInt(of));
-    if (p < 0.1) return "<0.1%";
-    return (if (p < 9.95) std.fmt.bufPrint(b, "{d:.1}%", .{p}) else std.fmt.bufPrint(b, "{d:.0}%", .{p})) catch "?";
-}
-
 const t = std.testing;
 
-test "context: amounts and percents" {
+test "context: amounts" {
     var b: [24]u8 = undefined;
     for ([_]struct { usize, []const u8 }{ .{ 0, "0" }, .{ 812, "812" }, .{ 1024, "1K" }, .{ 4200, "4.1K" }, .{ 30106, "29.4K" }, .{ 65536, "64K" }, .{ 268_435, "262K" }, .{ 1_048_000, "1M" }, .{ 1 << 20, "1M" }, .{ 5 << 19, "2.5M" } }) |x| try t.expectEqualStrings(x[1], amount(&b, x[0]));
-    try t.expectEqualStrings("45%", percent(&b, 45, 100));
-    try t.expectEqualStrings("3.2%", percent(&b, 32, 1000));
-    try t.expectEqualStrings("<0.1%", percent(&b, 1, 1 << 20));
 }
 
 const full: View = .{
@@ -259,7 +222,7 @@ test "context: nothing is wider than the window, and the bar fills it" {
     defer ar.deinit();
     for ([_]View{ full, .{}, .{ .used = 900, .rows = &.{.{ .name = "The tools", .n = 900 }} }, .{ .used = 70000, .limit = 65536, .rows = full.rows, .fewer = 4000, .shorter = 0, .shrinks = true }, .{ .used = 40, .limit = 1 << 20, .rows = &.{.{ .name = "Your messages", .n = 40 }}, .aside = 32000 } }) |v| {
         for ([_]bool{ false, true }) |color| for ([_]usize{ 40, 41, 57, 80, 100, 300 }) |width| {
-            const s = try drawn(ar.allocator(), v, .{ .color = color, .light = width == 57, .margin = 2, .width = width });
+            const s = try drawn(ar.allocator(), v, .{ .color = color, .margin = 2, .width = width });
             var it = std.mem.splitScalar(u8, s, '\n');
             var i: usize = 0;
             while (it.next()) |l| : (i += 1) {
@@ -276,34 +239,26 @@ test "context: a full chat in a narrow window" {
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();
     try t.expectEqualStrings(
-        \\46% used                    29.4K of 64K
-        \\━━━━━━━━====▬~~≈##──────────────────────
+        \\29.4K of 64K
+        \\━━━━━━━━━━━━━━━━━━──────────────────────
         \\
-        \\━ Files read             12.1K    19%
-        \\= Commands and output     6.4K    10%
-        \\▬ Zinc's answers            3K   4.7%
-        \\~ The tools               1.9K   2.9%
-        \\≈ Zinc's instructions     1.5K   2.3%
-        \\+ Your messages            240   0.4%
-        \\# The server's own part   4.3K   6.7%
-        \\  Free room              34.6K    54%
+        \\Files read             12.1K
+        \\Commands and output     6.4K
+        \\Zinc's answers            3K
+        \\The tools               1.9K
+        \\Zinc's instructions     1.5K
+        \\Your messages            240
+        \\The server's own part   4.3K
+        \\Free room              34.6K
         \\
         \\Largest pieces
-        \\  src/cli/chat/a_file_with_a_lon…   4.1K
-        \\  cargo test                        2.3K
-        \\  日本語の名前の長いファイル.txt     900
+        \\src/cli/chat/a_file_with_a_long_…   4.1K
+        \\cargo test                          2.3K
+        \\日本語の名前の長いファイル.txt       900
         \\
         \\2.6K more until old output is set aside,
         \\15K until the chat is shortened.
         \\/compact makes room.
         \\
     , try drawn(ar.allocator(), full, .{ .width = 40 }));
-}
-
-test "context: the server's part has a shade no other part has" {
-    for ([_]bool{ false, true }) |l| {
-        const k: Look = .{ .color = true, .light = l };
-        const own = shade(k, .{ .name = "", .n = 1, .server = true }, 0);
-        for (0..15) |i| try t.expect(!std.mem.eql(u8, own, shade(k, .{ .name = "", .n = 1 }, i)));
-    }
 }

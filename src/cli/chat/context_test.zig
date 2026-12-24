@@ -195,7 +195,7 @@ test "context: an empty chat and a full one are drawn" {
     try b.fill();
     b.r.last = .{ .prompt = 2900, .tokens = 100, .context = 3000 };
     try t.expect(try b.c.line("/context"));
-    for ([_][]const u8{ "4.6% used", "2.9K of 64K", "Files read", "The server's own part", "Largest pieces", "  src/a.zig", "/compact makes room." }) |x| {
+    for ([_][]const u8{ "2.9K of 64K", "Files read", "The server's own part", "Largest pieces", "src/a.zig", "/compact makes room." }) |x| {
         errdefer std.debug.print("no \"{s}\" in:\n{s}\n", .{ x, b.out.written() });
         try t.expect(std.mem.indexOf(u8, b.out.written(), x) != null);
     }

@@ -118,9 +118,9 @@ pub const Crew = struct {
             const title = wrap.truncate(&tb, x.title[0..x.title_n], wide);
             const mark, const tone = switch (x.is) {
                 .waits => .{ "·", dim },
-                .works => .{ spin, if (color) theme.accent else "" },
-                .done => .{ "●", dim },
-                .failed => .{ "●", if (color) "\x1b[31m" else "" },
+                .works => .{ spin, if (color) theme.live else "" },
+                .done => .{ theme.dot, dim },
+                .failed => .{ theme.dot, if (color) theme.bad else "" },
             };
             const right = if (x.is == .waits) "waits" else try std.fmt.bufPrint(&fb, "{d} step{s}" ++ text.sep ++ "{s}" ++ text.sep ++ "{s} tokens", .{ x.steps, if (x.steps == 1) "" else "s", took(&t1, if (x.is == .works) now - x.from else x.ms), count(&t2, x.tokens + x.now) });
             try w.print("{s}{s}{s} {f}", .{ tone, mark, off, text.safe(title) });

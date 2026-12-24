@@ -3,6 +3,7 @@
 //! shows wherever its Unicode placeholders stand. Those are ordinary characters, so it
 //! scrolls with the text and never lands on the box at the bottom.
 const std = @import("std");
+const theme = @import("theme.zig");
 const libc = @import("../../sys/pc.zig").c;
 const image = @import("../../engine/image.zig");
 const picture = @import("../../tools/picture.zig");
@@ -181,14 +182,14 @@ fn row(a: Allocator, o: *std.ArrayList(u8), boxes: []const Box, k: Look) !void {
             try o.appendNTimes(a, ' ', pad);
             pad = 1;
             if (y == top or y == tall + 1) {
-                try o.appendSlice(a, if (y == top) "\x1b[2m╭" else "\x1b[2m╰");
+                try o.appendSlice(a, if (y == top) theme.dim ++ "╭" else theme.dim ++ "╰");
                 for (0..b.cols) |_| try o.appendSlice(a, "─");
-                try o.appendSlice(a, if (y == top) "╮\x1b[0m" else "╯\x1b[0m");
+                try o.appendSlice(a, if (y == top) "╮" ++ theme.reset else "╯" ++ theme.reset);
             } else {
                 // each cell says where in the picture it is: a line that is wrapped later still shows its part
-                try o.print(a, "\x1b[2m│\x1b[0;38;2;{d};{d};{d}m", .{ b.id >> 16, b.id >> 8 & 255, b.id & 255 });
+                try o.print(a, theme.dim ++ "│\x1b[0;38;2;{d};{d};{d}m", .{ b.id >> 16, b.id >> 8 & 255, b.id & 255 });
                 for (0..b.cols) |x| try o.print(a, "\u{10eeee}{u}{u}", .{ marks[y - top - 1], marks[x] });
-                try o.appendSlice(a, "\x1b[0;2m│\x1b[0m");
+                try o.appendSlice(a, theme.off_dim ++ "│" ++ theme.reset);
             }
         }
         try o.append(a, '\n');
@@ -199,7 +200,7 @@ fn row(a: Allocator, o: *std.ArrayList(u8), boxes: []const Box, k: Look) !void {
         const s = try ending(a, b.path, if (n == boxes.len) k.width - x else b.cols + 2);
         x += b.cols + 3;
         try o.appendNTimes(a, ' ', pad);
-        try o.print(a, "\x1b[2m{s}\x1b[0m", .{s});
+        try o.print(a, theme.dim ++ "{s}" ++ theme.reset, .{s});
         pad = b.cols + 3 -| text.width(s);
     }
     try o.append(a, '\n');

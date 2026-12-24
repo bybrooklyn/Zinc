@@ -205,6 +205,7 @@ fn pump(a: Allocator, io: std.Io, child: *win_run.Child, out: *shell.Kept, t0: i
             .bytes => |n| {
                 try out.add(a, buf[0..n]);
                 if (o.log) |l| l.follow(io, out.all.items, buf[0..n]);
+                if (o.peek) |p| p.add(o.peek_n, buf[0..n]);
             },
             // the shell is over: what it started in the background keeps the pipe, not us
             .nothing => if (child.ended(10)) return .exited,

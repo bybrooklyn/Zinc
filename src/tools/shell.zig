@@ -52,6 +52,8 @@ pub const Options = struct {
     stop: ?*const fn (*anyopaque) bool = null, // asked every 50 ms: true ends the command
     stop_ctx: *anyopaque = &.{},
     log: ?*Log = null,
+    peek: ?*Peek = null, // who watches it run
+    peek_n: u32 = 0, // `Peek.begin` gave it
     held: ?held_zig.Held = null, // `root`, held open: this folder is worked in, whatever its path leads to by now
     hide: []const []const u8 = &.{}, // programs that cannot be started inside, by where they really are
 };
@@ -83,6 +85,65 @@ pub const Log = struct {
         l.file = null;
     }
 };
+
+/// The last of what a running command prints, for the row under it on the screen.
+pub const Peek = struct {
+    busy: std.atomic.Mutex = .unlocked,
+    b: [4096]u8 = undefined,
+    n: usize = 0,
+    turn: u32 = 0, // the command it is about: one left in the background shows no more
+
+    fn lock(p: *Peek) void {
+        while (!p.busy.tryLock()) std.atomic.spinLoopHint();
+    }
+
+    pub fn begin(p: *Peek) u32 {
+        p.lock();
+        defer p.busy.unlock();
+        p.n = 0;
+        p.turn +%= 1;
+        return p.turn;
+    }
+
+    pub fn add(p: *Peek, turn: u32, s_: []const u8) void {
+        p.lock();
+        defer p.busy.unlock();
+        if (turn != p.turn) return;
+        const s = s_[s_.len -| p.b.len / 2..];
+        if (p.n + s.len > p.b.len) {
+            const keep = p.b.len / 2;
+            std.mem.copyForwards(u8, p.b[0..keep], p.b[p.n - keep .. p.n]);
+            p.n = keep;
+        }
+        @memcpy(p.b[p.n..][0..s.len], s);
+        p.n += s.len;
+    }
+
+    /// The last bytes of it.
+    pub fn last(p: *Peek, out: []u8) []const u8 {
+        p.lock();
+        defer p.busy.unlock();
+        const n = @min(out.len, p.n);
+        @memcpy(out[0..n], p.b[p.n - n .. p.n]);
+        return out[0..n];
+    }
+};
+
+test "shell: what a running command prints can be watched, and one in the background no more" {
+    var p: Peek = .{};
+    var b: [8]u8 = undefined;
+    const one = p.begin();
+    p.add(one, "one\n");
+    try std.testing.expectEqualStrings("one\n", p.last(&b));
+    for (0..3000) |_| p.add(one, "0123456789");
+    try std.testing.expectEqualStrings("23456789", p.last(&b));
+    p.add(one, &@as([9000]u8, @splat('x')));
+    try std.testing.expectEqualStrings("xxxxxxxx", p.last(&b));
+    const two = p.begin();
+    p.add(one, "late");
+    p.add(two, "two");
+    try std.testing.expectEqualStrings("two", p.last(&b));
+}
 
 pub const End = enum { exited, timeout, stopped };
 pub const Out = struct { text: []const u8, code: i32, end: End, ms: u64, connected: bool = false };
@@ -628,6 +689,7 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
             if (n <= 0) fds[0].fd = -1 else {
                 try out.add(a, buf[0..@intCast(n)]);
                 if (o.log) |l| l.follow(io, out.all.items, buf[0..@intCast(n)]);
+                if (o.peek) |p| p.add(o.peek_n, buf[0..@intCast(n)]);
             }
         }
         if (fds[1].revents != 0) {

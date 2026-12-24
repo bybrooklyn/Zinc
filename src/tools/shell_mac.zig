@@ -292,6 +292,7 @@ fn pump(a: Allocator, io: std.Io, child: procs.Child, out: *shell.Kept, t0: i64,
             if (n <= 0) fds[0].fd = -1 else {
                 try out.add(a, buf[0..@intCast(n)]);
                 if (o.log) |l| l.follow(io, out.all.items, buf[0..@intCast(n)]);
+                if (o.peek) |p| p.add(o.peek_n, buf[0..@intCast(n)]);
                 continue;
             }
         }

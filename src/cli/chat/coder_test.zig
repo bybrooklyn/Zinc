@@ -176,7 +176,7 @@ test "coder: read, edit after a yes, answer; /undo puts the file back" {
     const upto = std.mem.trimEnd(u8, second[0..std.mem.lastIndexOfScalar(u8, second, ']').?], " \n").len; // a comma may follow
     const same = std.mem.indexOf(u8, last, "\"messages\"").?;
     try testing.expectEqualStrings(second[from..upto], last[same..][0 .. upto - from]);
-    try has(g.out.written(), "-two");
+    try has(g.out.written(), "- two");
     _ = try g.c.run(.undo);
     try testing.expectEqualStrings("one\ntwo\n", try g.file("a.txt"));
     try testing.expectEqual(@as(usize, 0), g.c.convo.msgs.items.len);
@@ -195,7 +195,7 @@ test "coder: several files in one read, each with its lines; search shows the li
     try g.c.send("look");
     const last = g.s.seen.items[1];
     for ([_][]const u8{ "a.txt, 2 lines:\\none\\ntwo\\n\\nb.txt, lines 2-3 of 9:\\ntwo\\nthree\\n", "gone.txt: no such file", "b.txt\\n2- two\\n3: three\\n4- four\\n--\\n8- eight\\n9: nine\\n" }) |p| try has(last, p);
-    try has(g.out.written(), "2 of 3 files");
+    try has(g.out.written(), "Read 2 files, searched for three|nine   1 file not read\n");
 }
 
 test "coder: a reply that is all thinking is asked for its answer, a subagent's too" {
@@ -256,7 +256,7 @@ test "coder: two subagents of one reply work side by side, and each call has its
     const last = g.s.seen.items[3];
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "\"Nothing wrong there.\""));
     for ([_][]const u8{ "\"tool_call_id\": \"c0\"", "a.txt, 1 line:", "\"tool_call_id\": \"c2\"" }) |p| try has(last, p);
-    for ([_][]const u8{ "Subagent: first, 0 steps", "Subagent: second, 0 steps", "Both are fine." }) |p| try has(g.out.written(), p);
+    for ([_][]const u8{ "Asked 2 subagents, read a.txt", "Both are fine." }) |p| try has(g.out.written(), p);
     try testing.expectEqual(@as(usize, 0), g.c.disp.crew.n); // their rows are gone
 }
 
@@ -283,7 +283,7 @@ test "coder: pictures that are read go to the model and stand side by side; with
         for ([_][]const u8{ "a.png: a picture, 16x16 pixels.", "cut.jpg is damaged." }) |p| try has(sent, p);
         if (!eyes) try has(sent, "You cannot see it");
         const out = g.out.written();
-        for ([_][]const u8{ "● Read a.png, 16×16, 1 KB\n", "● Read b.jpg, 16×16, 1 KB\n", "● cut.jpg is damaged   failed\n" }) |p| try has(out, p);
+        try has(out, "Read 2 files   cut.jpg is damaged\n");
         try testing.expectEqual(eyes, std.mem.indexOf(u8, out, "╮\x1b[0m \x1b[2m╭") != null);
         try testing.expectEqual(eyes, std.mem.indexOf(u8, out, "\u{10eeee}") != null);
         if (eyes) { // a new chat takes them out of the terminal
@@ -735,7 +735,7 @@ test "coder: outside the sandbox a command has the user's own environment, and i
     try has(g.s.seen.items[1], try std.fmt.allocPrint(g.ar.allocator(), "at={s}\\ndumb\\n", .{path}));
     try has(g.s.seen.items[1], "[exit 3]");
     try has(g.s.seen.items[1], "The user said no to this command.");
-    try has(g.out.written(), "Outside the sandbox, with your network and logins:\n      echo at=");
+    try has(g.out.written(), "Outside the sandbox, with your network and logins:\n  echo at=");
     try testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < 20 * std.time.ns_per_s); // not for the sleep
 }
 
@@ -881,7 +881,7 @@ test "coder: the question shows every line of a command, also one that looks lik
     defer d.deinit();
     const s = d.sink();
     try s.diff.?(s.ctx, "Run ls\n@@ -1,1 +1,1 @@; rm -rf x\n\n+ y", "");
-    try testing.expectEqualStrings("● Run ls\n      @@ -1,1 +1,1 @@; rm -rf x\n      \n      + y\n", out.written());
+    try testing.expectEqualStrings("● Run ls\n  @@ -1,1 +1,1 @@; rm -rf x\n  \n  + y\n", out.written());
 }
 
 test "coder: a message typed while it works reaches the next step; undo takes the whole exchange back" {
@@ -992,7 +992,7 @@ test "coder: a picture that a hook's text names is not attached: the user named 
     try testing.expectEqual(@as(usize, 1), g.c.convo.images());
 }
 
-test "coder: a long output shows its end; Ctrl+O has all of it" {
+test "coder: a command is one line, whatever it said; Ctrl+O has all of it" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     var g: Rig = undefined;
@@ -1002,13 +1002,13 @@ test "coder: a long output shows its end; Ctrl+O has all of it" {
     g.k.mode = .auto;
     g.k.cache = try std.fs.path.join(a, &.{ g.k.project.root, "cache" });
     try g.c.send("go");
-    try has(g.out.written(), "… 37 more lines (Ctrl+O)");
+    try has(g.out.written(), "Ran seq 101 140\n\nok");
     try testing.expect(std.mem.indexOf(u8, g.out.written(), "120") == null);
     try g.c.disp.expandLast();
-    try has(g.out.written(), "\n120\n");
+    try has(g.out.written(), "    120\n");
 }
 
-test "coder: a long new file shows its first lines; Ctrl+O has all of it, and a question too" {
+test "coder: a long new file shows its first lines; Ctrl+O has all of it" {
     if (win) return error.SkipZigTest;
     const file = comptime blk: {
         var s: []const u8 = "{\\\"path\\\":\\\"n.txt\\\",\\\"content\\\":\\\"";
@@ -1021,11 +1021,11 @@ test "coder: a long new file shows its first lines; Ctrl+O has all of it, and a 
     g.k.mode = .auto;
     try g.c.send("go");
     try testing.expect(std.mem.endsWith(u8, try g.file("n.txt"), "\nrow 50\n"));
-    try has(g.out.written(), "+row 20\n");
-    try has(g.out.written(), "… 30 more lines (Ctrl+O)");
-    try testing.expect(std.mem.indexOf(u8, g.out.written(), "row 21") == null);
+    try has(g.out.written(), "● Created n.txt   +50\n");
+    try has(g.out.written(), "  12 + row 12\n  … +38 more lines (Ctrl+O)\n");
+    try testing.expect(std.mem.indexOf(u8, g.out.written(), "row 13") == null);
     try g.c.disp.expandLast();
-    try has(g.out.written(), "+row 50\n");
+    try has(g.out.written(), "  50 + row 50\n");
 }
 
 test "coder: /review is its message at the prompt and with -p" {

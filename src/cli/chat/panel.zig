@@ -221,8 +221,8 @@ pub const Panel = struct {
         if (p.board) |b| return b.draw(w, width, high, color);
         var out: Drawn = .{};
         const dim = if (color) theme.dim else "";
-        const strong = if (color) theme.strong else "";
-        const bold = if (color) "\x1b[1m" else "";
+        const strong = if (color) theme.picked else "";
+        const bold = if (color) theme.bold else "";
         const off = if (color) theme.reset else "";
         var row: usize = 0;
         if (!p.alone()) {
@@ -250,7 +250,7 @@ pub const Panel = struct {
         const n = count(q);
         var lines: [6][]const u8 = undefined;
         for (lines[0..@min(6, wrap.tail(q.text, width - 3, &lines))]) |l| {
-            try w.print("  {s}{f}{s}\n", .{ if (color) "\x1b[1m" else "", text.safe(l), off });
+            try w.print("  {s}{f}{s}\n", .{ if (color) theme.bold else "", text.safe(l), off });
             row += 1;
         }
         if (q.note.len > 0) {
@@ -335,7 +335,7 @@ pub const Panel = struct {
     }
 
     fn tabs(p: *const Panel, w: *std.Io.Writer, width: usize, color: bool, out: *Drawn) !void {
-        const bold = if (color) "\x1b[1m" else "";
+        const bold = if (color) theme.bold else "";
         const off = if (color) theme.reset else "";
         var used = text.width(p.title) + 3;
         try w.print("  {s}{f}{s} ", .{ bold, text.safe(p.title), off });
@@ -356,7 +356,7 @@ pub const Panel = struct {
             x += wide + 2;
             const done = i < p.qs.len and p.answered(i);
             if (i == p.tab) {
-                try w.print("{s} {f} {s}", .{ if (color) "\x1b[7;1m" else "[", text.safe(name), if (color) off else "]" });
+                try w.print("{s} {f} {s}", .{ if (color) theme.invert ++ theme.bold else "[", text.safe(name), if (color) off else "]" });
             } else try w.print(" {s}{f}{s} ", .{ "", text.safe(name), off });
             try w.writeAll(if (done) "✓ " else "  ");
         }

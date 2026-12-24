@@ -5,18 +5,18 @@ const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const pull = @import("pull.zig");
 const steps = @import("setup_steps.zig");
+const theme = @import("chat/theme.zig");
 
-pub var bold: []const u8 = "\x1b[1m";
-pub var dim: []const u8 = "\x1b[2m";
-pub var green: []const u8 = "\x1b[32m";
-pub var yellow: []const u8 = "\x1b[33m";
-pub var cyan: []const u8 = "\x1b[1;36m";
-pub var reset: []const u8 = "\x1b[0m";
+pub var bold: []const u8 = theme.bold;
+pub var dim: []const u8 = theme.dim;
+pub var green: []const u8 = theme.good;
+pub var yellow: []const u8 = theme.warn;
+pub var reset: []const u8 = theme.reset;
 
 /// No colours into a pipe or with NO_COLOR.
 pub fn plain() void {
     if (libc.isatty(1) != 0 and libc.getenv("NO_COLOR") == null) return;
-    for ([_]*[]const u8{ &bold, &dim, &green, &yellow, &cyan, &reset }) |c| c.* = "";
+    for ([_]*[]const u8{ &bold, &dim, &green, &yellow, &reset }) |c| c.* = "";
 }
 
 /// Prompt answers: the terminal even when stdin is a pipe.
@@ -214,7 +214,7 @@ pub fn runSelf(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: 
 
 fn mark(ok: bool) []const u8 {
     if (reset.len == 0) return if (ok) "ok " else "-- ";
-    return if (ok) "\x1b[32mok \x1b[0m" else "\x1b[33m-- \x1b[0m";
+    return if (ok) theme.good ++ "ok " ++ theme.reset else theme.warn ++ "-- " ++ theme.reset;
 }
 
 /// KV cache RAM a token: 10 attention layers x K and V x 2 KV heads x 256 dims x 2 bytes (BF16).
@@ -226,7 +226,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     const p = try Paths.init(a, data_dir);
     const free = freeDiskGib(home);
 
-    try out.print("\n{s}Model files{s} {s}(in {s}, {d:.0} GiB free on disk){s}\n", .{ cyan, reset, dim, data_dir, free, reset });
+    try out.print("\n{s}Model files{s} {s}(in {s}, {d:.0} GiB free on disk){s}\n", .{ bold, reset, dim, data_dir, free, reset });
     const models = std.fs.path.dirname(p.model) orelse p.model;
     try steps.noCompress(io, a, models, out);
     try steps.noCompress(io, a, p.model, out); // an existing raw/ does not inherit +m
@@ -282,7 +282,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     }
 
     // memory: the experts stay in RAM; locking them keeps a busy desktop from evicting them
-    try out.print("\n{s}Memory{s}\n", .{ cyan, reset });
+    try out.print("\n{s}Memory{s}\n", .{ bold, reset });
     const lock = memlockBytes();
     const total_ram: u64 = @intFromFloat(@max(0, ram_gib) * (1 << 30));
     const mem_ok = lock >= 16 << 30 or @import("builtin").os.tag != .linux;
@@ -290,7 +290,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     if (@import("builtin").os.tag == .linux and lock < 16 << 30 and @import("../engine/ram_budget.zig").autoLite(total_ram) == null) try out.print("  {s}fine without root; optional: add `{s} - memlock 16777216`" ++ " to /etc/security/limits.conf and log in again (`zn doctor`: residency){s}\n", .{ dim, std.mem.span(libc.getenv("USER") orelse "you"), reset });
 
     // context: the model handles 1M tokens natively; the limit is a cap, KV grows as used
-    try out.print("\n{s}The longest conversation{s} {s}(only a limit: memory is taken as it grows, and a full one goes on in a smaller form){s}\n", .{ cyan, reset, dim, reset });
+    try out.print("\n{s}The longest conversation{s} {s}(only a limit: memory is taken as it grows, and a full one goes on in a smaller form){s}\n", .{ bold, reset, dim, reset });
     const ctx = ctxChoice(ram_gib);
     const fixed = [_]usize{ 32768, 131072, 262144, 1048576 };
     var opts: [5]usize = undefined;
@@ -317,7 +317,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     const pick = if (c.len == 1 and c[0] >= '1' and c[0] < '1' + n_opts) c[0] - '1' else best;
 
     // coding agents
-    try out.print("\n{s}Coding agents{s} {s}(each runs against `zn serve` on localhost:8080){s}\n", .{ cyan, reset, dim, reset });
+    try out.print("\n{s}Coding agents{s} {s}(each runs against `zn serve` on localhost:8080){s}\n", .{ bold, reset, dim, reset });
     for ([_][2][]const u8{ .{ "claude", "Claude Code" }, .{ "codex", "Codex" }, .{ "opencode", "opencode" }, .{ "pi", "pi" }, .{ "hermes", "hermes" } }) |ag| {
         const found = onPath(a, ag[0]);
         try out.print("  {s}{s: <12}{s}\n", .{ mark(found), ag[1], if (found) try std.fmt.allocPrint(a, "zn {s}", .{ag[0]}) else "not installed" });
@@ -390,7 +390,7 @@ pub fn smokeTest(io: std.Io, a: std.mem.Allocator, data_dir: []const u8, out: *s
     if (std.Io.Dir.cwd().readFile(io, stamp, &have_buf)) |have| {
         if (std.mem.eql(u8, have, want)) return true;
     } else |_| {}
-    try out.print("\n{s}Smoke test{s} {s}(loads the model and writes 10 tokens){s}\n", .{ cyan, reset, dim, reset });
+    try out.print("\n{s}Smoke test{s} {s}(loads the model and writes 10 tokens){s}\n", .{ bold, reset, dim, reset });
     try out.flush();
     if (!runSelf(io, a, &.{ "gen", "--model", if (@import("../zir/mount.zig").isPackage(io, pkg_dir)) pkg_dir else p.model, "--user", "Say hello in five words.", "--max-tokens", "10" }, out)) {
         try out.writeAll("zn: the smoke test failed; `zn doctor` explains what is missing\n");

@@ -6,6 +6,8 @@ const wrap = @import("wrap.zig");
 const theme = @import("theme.zig");
 const Flow = @import("screen.zig").Flow;
 const js = @import("../../sys/json_fast.zig");
+const change = @import("change.zig");
+const code = @import("highlight.zig");
 
 /// Friendly verb for a tool name; unknown names keep their own.
 fn verb(name: []const u8) []const u8 {
@@ -15,27 +17,6 @@ fn verb(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "fetch_url")) return "Fetch";
     if (std.mem.eql(u8, name, "write_file") or std.mem.eql(u8, name, "edit_file")) return "Edit";
     return name;
-}
-
-/// What kind of step it is, as a colour: looking, changing, running, handing on.
-pub fn hue(name: []const u8) []const u8 {
-    const is = struct {
-        fn of(n: []const u8, list: []const []const u8) bool {
-            for (list) |x| if (std.mem.eql(u8, n, x)) return true;
-            return false;
-        }
-    }.of;
-    if (is(name, &.{ "edit_file", "write_file" })) return theme.change;
-    if (is(name, &.{ "run_command", "run_code", "run", "bash", "background" })) return theme.run;
-    if (is(name, &.{ "task", "skill" }) or std.mem.startsWith(u8, name, "mcp__")) return theme.hand;
-    return theme.accent;
-}
-
-test "tools: a step's colour says what it does" {
-    try std.testing.expectEqualStrings(theme.accent, hue("read_file"));
-    try std.testing.expectEqualStrings(theme.change, hue("edit_file"));
-    try std.testing.expectEqualStrings(theme.run, hue("run_command"));
-    try std.testing.expectEqualStrings(theme.hand, hue("mcp__github__create_issue"));
 }
 
 fn argStr(obj: std.json.ObjectMap, keys: []const []const u8) ?[]const u8 {
@@ -133,128 +114,129 @@ pub fn editDiff(output: []const u8) ?EditPair {
     return .{ .old = output[o_start .. om + nm], .new = output[n_start..] };
 }
 
-/// Whether a call edits a file (name or its args name it an edit/write).
-pub fn isEdit(name: []const u8, args: []const u8) bool {
-    if (std.mem.eql(u8, name, "edit_file") or std.mem.eql(u8, name, "write_file") or std.mem.eql(u8, name, "edit") or std.mem.eql(u8, name, "write")) return true;
-    // tool_end JSON carries the tool in `name`; args JSON may carry old/new text too.
-    return std.mem.indexOf(u8, args, "\"old\"") != null and std.mem.indexOf(u8, args, "\"new\"") != null;
-}
-
-/// "+3 -1" edit counts from a common prefix/suffix line diff.
-pub const Counts = struct { add: usize, del: usize };
-
-fn linesOf(a: std.mem.Allocator, s: []const u8) ![][]const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.splitScalar(u8, s, '\n');
-    while (it.next()) |l| try out.append(a, l);
-    if (out.items.len > 0 and out.items[out.items.len - 1].len == 0 and s.len > 0 and s[s.len - 1] == '\n')
-        _ = out.pop();
-    return out.toOwnedSlice(a);
-}
-
-pub fn diffCounts(old: []const u8, new: []const u8) Counts {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const o = linesOf(a, old) catch return .{ .add = 0, .del = 0 };
-    const n = linesOf(a, new) catch return .{ .add = 0, .del = 0 };
-    var pre: usize = 0;
-    while (pre < o.len and pre < n.len and std.mem.eql(u8, o[pre], n[pre])) pre += 1;
-    var suf: usize = 0;
-    while (suf < o.len - pre and suf < n.len - pre and std.mem.eql(u8, o[o.len - 1 - suf], n[n.len - 1 - suf])) suf += 1;
-    return .{ .add = n.len - pre - suf, .del = o.len - pre - suf };
-}
-
-/// Plain unified-style diff: common prefix/suffix lines dim, `-` red, `+` green
-/// (no colour when `color` is false). Bounded by the prefix/suffix trim.
-pub fn renderDiff(w: *std.Io.Writer, old: []const u8, new: []const u8, color: bool) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const o = try linesOf(a, old);
-    const n = try linesOf(a, new);
-    var pre: usize = 0;
-    while (pre < o.len and pre < n.len and std.mem.eql(u8, o[pre], n[pre])) pre += 1;
-    var suf: usize = 0;
-    while (suf < o.len - pre and suf < n.len - pre and std.mem.eql(u8, o[o.len - 1 - suf], n[n.len - 1 - suf])) suf += 1;
-    const ctx = if (color) "\x1b[2m" else "";
-    const rst = if (color) "\x1b[0m" else "";
-    for (o[0..pre]) |l| try w.print("{s}  {f}{s}\n", .{ ctx, text.safe(l), rst });
-    for (o[pre .. o.len - suf]) |l| try w.print("{s}- {f}{s}\n", .{ if (color) "\x1b[31m" else "", text.safe(l), rst });
-    for (n[pre .. n.len - suf]) |l| try w.print("{s}+ {f}{s}\n", .{ if (color) "\x1b[32m" else "", text.safe(l), rst });
-    for (o[o.len - suf ..]) |l| try w.print("{s}  {f}{s}\n", .{ ctx, text.safe(l), rst });
-}
-
 /// How a change is drawn.
-pub const Look = struct { color: bool = false, margin: usize = 0, width: usize = 80, th: *const theme.Theme = &.{}, most: usize = std.math.maxInt(usize), flows: bool = false };
+pub const Look = struct { color: bool = false, margin: usize = 0, width: usize = 80, th: *const theme.Theme = &.{}, most: usize = std.math.maxInt(usize), flows: bool = false, lang: code.Lang = .none };
 
-/// The lines of a new file that show by themselves: Ctrl+O has all of it.
-pub const file_rows = 20;
+/// Of a change so many rows stand by themselves. A click or Ctrl+O has the rest.
+pub const first_rows = 12;
 
-/// Whether a diff is a new file that is longer than that. (One line left out is no gain.)
-pub fn longFile(hunk: []const u8) bool {
-    return std.mem.startsWith(u8, hunk, "@@ -1,0 +") and std.mem.count(u8, std.mem.trimEnd(u8, hunk, "\n"), "\n") > file_rows + 1;
+/// Whether there is more to it. (One line left out is no gain.)
+pub fn longer(hunk: []const u8) bool {
+    return std.mem.count(u8, std.mem.trimEnd(u8, hunk, "\n"), "\n") > first_rows + 1;
 }
 
-/// A unified diff (project.zig's), its header left out: `-` red, `+` green, each on a tone
-/// of its colour where the terminal's background is known, the rest dim.
+/// A unified diff (project.zig's), its header left out: numbers and signs, what went and what
+/// came each on a tone of its colour where the background is known, the words that changed
+/// brighter; the rest dim.
 pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
-    const color = k.color;
+    var ar = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var ls: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, hunk, "\n"), '\n');
-    const first = it.peek() orelse return;
     var old: usize = 0;
-    var new: usize = 0;
-    if (std.mem.startsWith(u8, first, "@@ -")) { // "@@ -4,3 +4,3 @@": where both sides start
-        _ = it.next();
-        old = std.fmt.parseInt(usize, first[4 .. std.mem.indexOfScalarPos(u8, first, 4, ',') orelse first.len], 10) catch 0;
-        new = old;
-    }
+    while (it.next()) |l| if (ls.items.len == 0 and old == 0 and std.mem.startsWith(u8, l, "@@ -")) { // "@@ -4,3 +4,3 @@": where both sides start
+        old = std.fmt.parseInt(usize, l[4 .. std.mem.indexOfScalarPos(u8, l, 4, ',') orelse l.len], 10) catch 0;
+    } else try ls.append(a, l);
+    const lines = ls.items;
+    const marks = try a.alloc([]const change.Range, lines.len);
+    @memset(marks, &.{});
+    if (k.color and k.th.add_word.n > 0) try words(a, lines, marks);
+    const numbers = old > 0; // (a piece of a file whose place nobody said has none)
+    var new = old;
     var edge = true; // blank lines around the change say nothing
-    var rows: usize = 0;
-    while (it.next()) |l| : (rows += 1) {
-        if (rows == k.most) {
+    for (lines, marks, 0..) |l, m, i| {
+        if (i == k.most) {
             try w.splatByteAll(' ', k.margin + 2);
-            return w.print("{s}… {d} more lines (Ctrl+O){s}\n", .{ if (color) "\x1b[2m" else "", std.mem.count(u8, it.rest(), "\n") + 2, if (color) "\x1b[0m" else "" });
+            return w.print("{s}… +{d} more lines (Ctrl+O){s}\n", .{ if (k.color) theme.dim else "", lines.len - i, if (k.color) theme.reset else "" });
         }
         const sign = if (l.len > 0) l[0] else ' ';
         const n = if (sign == '-') old else new;
         if (sign != '+') old += 1;
         if (sign != '-') new += 1;
-        if (sign == ' ' and std.mem.trim(u8, l, " \r").len == 0 and (edge or it.peek() == null)) continue;
+        if (sign == ' ' and std.mem.trim(u8, l, " \r").len == 0 and (edge or i + 1 == lines.len)) continue;
         edge = false;
-        // a long line goes on behind its number and sign (which are ours, and are not copied)
-        const gutter = k.margin + @as(usize, if (n > 0) 5 else 0) + 2;
-        if (k.flows) try w.print("{f}", .{Flow{ .own = gutter, .hang = gutter, .cut = true }});
-        try w.splatByteAll(' ', k.margin);
-        const tone = if (!color) "" else if (sign == '-') k.th.del.seq() else if (sign == '+') k.th.add.seq() else "";
-        if (tone.len > 0) try w.print("{s}\x1b[{d}X", .{ tone, k.width -| k.margin });
-        if (n > 0) try w.print("{s}{d: >5}{s}", .{ if (color) "\x1b[2m" else "", n, if (color) "\x1b[22m" else "" });
-        const c = if (!color) "" else if (l.len > 0 and l[0] == '-') "\x1b[31m" else if (l.len > 0 and l[0] == '+') "\x1b[32m" else "\x1b[2m";
-        const off = if (color) "\x1b[0m" else "";
-        try w.print("{s} ", .{c});
-        var b: [4096]u8 = undefined;
-        const s: []const u8 = if (k.flows or gutter + 10 > k.width) "" else std.fmt.bufPrint(&b, "{f}", .{text.safe(l)}) catch "";
-        if (s.len == 0) try w.print("{f}", .{text.safe(l)});
+        try hunkLine(w, l, if (numbers) n else 0, sign, m, k);
+    }
+}
+
+/// The parts of its lines that changed: what went is compared with what came in its place.
+fn words(a: std.mem.Allocator, lines: []const []const u8, marks: [][]const change.Range) !void {
+    var i: usize = 0;
+    while (i < lines.len) {
+        const from = i;
+        while (i < lines.len and std.mem.startsWith(u8, lines[i], "-")) i += 1;
+        const mid = i;
+        while (i < lines.len and std.mem.startsWith(u8, lines[i], "+")) i += 1;
+        if (i == from) {
+            i += 1;
+            continue;
+        }
+        if (mid == from or mid == i) continue;
+        const bare = try a.alloc([]const u8, i - from);
+        for (bare, lines[from..i]) |*x, l| x.* = l[1..];
+        const r = try change.between(a, bare[0 .. mid - from], bare[mid - from ..]);
+        @memcpy(marks[from..mid], r[0]);
+        @memcpy(marks[mid..i], r[1]);
+    }
+}
+
+fn hunkLine(w: *std.Io.Writer, l: []const u8, n: usize, sign: u8, marks: []const change.Range, k: Look) !void {
+    const c = k.color;
+    const off = if (c) theme.reset else "";
+    const plain = sign != '-' and sign != '+';
+    const hue = if (!c) "" else if (plain) theme.dim else if (sign == '-') theme.bad else theme.good;
+    const tone = if (!c or plain) "" else if (sign == '-') k.th.del.seq() else k.th.add.seq();
+    const lit = if (sign == '-') k.th.del_word.seq() else k.th.add_word.seq();
+    // a long line goes on behind its number and sign (which are ours, and are not copied)
+    const gutter = k.margin + @as(usize, if (n > 0) 5 else 0) + 2;
+    if (k.flows) try w.print("{f}", .{Flow{ .own = gutter, .hang = gutter, .cut = true }});
+    try w.splatByteAll(' ', k.margin);
+    if (tone.len > 0) try w.print("{s}\x1b[{d}X", .{ tone, k.width -| k.margin });
+    try w.writeAll(hue);
+    if (n > 0) try w.print("{d: >4} ", .{n});
+    try w.print("{c} ", .{if (plain) ' ' else sign});
+    if (l.len < 2) return w.print("{s}\n", .{off});
+    const body = l[1..];
+    // the code itself: keywords, and on a tone in the terminal's own colour
+    var it: code.Iterator = .{ .line = body, .lang = if (plain or tone.len == 0) .none else k.lang };
+    var at: usize = 0;
+    var col = gutter;
+    const own = if (tone.len > 0) theme.reset else "";
+    while (it.next()) |p| {
         var i: usize = 0;
-        var col = gutter - 1;
-        while (i < s.len) {
-            const j = text.next(s, i);
-            const tab = s[i] == '\t';
-            const cw = if (tab) 4 else text.seqWidth(s[i..j]);
-            if (col + cw > k.width) {
-                try w.print("{s}\n", .{off});
-                try w.splatByteAll(' ', k.margin);
-                if (tone.len > 0) try w.print("{s}\x1b[{d}X", .{ tone, k.width - k.margin });
-                try w.splatByteAll(' ', gutter - k.margin);
-                try w.writeAll(c);
-                col = gutter;
+        while (i < p.s.len) {
+            const on = in(marks, at + i);
+            var j = i;
+            while (j < p.s.len and in(marks, at + j) == on) j = text.next(p.s, j);
+            if (tone.len > 0) try w.print("{s}{s}{s}", .{ own, if (on) lit else tone, p.style });
+            var x = i;
+            while (x < j) {
+                const y = text.next(p.s, x);
+                const tab = p.s[x] == '\t';
+                const cw = if (tab) 4 else text.seqWidth(p.s[x..y]);
+                if (!k.flows and gutter + 10 <= k.width and col + cw > k.width) {
+                    try w.print("{s}\n", .{off});
+                    try w.splatByteAll(' ', k.margin);
+                    if (tone.len > 0) try w.print("{s}\x1b[{d}X", .{ tone, k.width - k.margin });
+                    try w.splatByteAll(' ', gutter - k.margin);
+                    if (tone.len > 0) try w.print("{s}{s}", .{ if (on) lit else tone, p.style }) else try w.writeAll(hue);
+                    col = gutter;
+                }
+                if (tab and !k.flows) try w.writeAll("    ") else if (tab) try w.writeAll("\t") else try w.print("{f}", .{text.safe(p.s[x..y])});
+                col += cw;
+                x = y;
             }
-            if (tab) try w.writeAll("    ") else try w.writeAll(s[i..j]);
-            col += cw;
             i = j;
         }
-        try w.print("{s}\n", .{off});
+        at += p.s.len;
     }
+    try w.print("{s}\n", .{off});
+}
+
+fn in(marks: []const change.Range, i: usize) bool {
+    for (marks) |m| if (i >= m[0] and i < m[1]) return true;
+    return false;
 }
 
 /// The inline approval question (one line; the bare question when the subject does not fit `width`).
@@ -284,29 +266,52 @@ test "a long line of a change goes on behind its number, and not under it" {
     defer out.deinit();
     const hunk = "@@ -8,1 +8,1 @@\n-\treturn a\n+\treturn b + 1234567890 ⚠️ end\n";
     try renderHunk(&out.writer, hunk, .{ .margin = 2, .width = 30 });
-    try std.testing.expectEqualStrings("      8 -    return a\n      8 +    return b + 123456\n         7890 ⚠️ end\n", out.written());
+    try std.testing.expectEqualStrings("     8 -     return a\n     8 +     return b + 123456\n         7890 ⚠️ end\n", out.written());
     // on its own screen the line is whole, with where it goes on
     out.clearRetainingCapacity();
     try renderHunk(&out.writer, hunk, .{ .margin = 2, .width = 30, .flows = true });
-    try std.testing.expectEqualStrings("\x1b[9;9;0;1z      8 -\treturn a\n\x1b[9;9;0;1z      8 +\treturn b + 1234567890 ⚠️ end\n", out.written());
+    try std.testing.expectEqualStrings("\x1b[9;9;0;1z     8 - \treturn a\n\x1b[9;9;0;1z     8 + \treturn b + 1234567890 ⚠️ end\n", out.written());
 }
 
-test "a long new file shows its first lines, and how many are left" {
+test "a change on its tone: the words that changed are brighter, keywords bold, the rest dim" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const th = theme.from(.{ 0, 0, 0 }, true);
+    try renderHunk(&out.writer, "@@ -3,2 +3,2 @@\n def f():\n-    return 30\n+    return 14\n", .{ .color = true, .margin = 2, .width = 40, .flows = true, .th = &th, .lang = .hash });
+    const s = out.written();
+    const lit = struct {
+        fn f(al: std.mem.Allocator, tone: []const u8, x: []const u8) ![]const u8 {
+            return std.mem.concat(al, u8, &.{ theme.reset, tone, x });
+        }
+    }.f;
+    for ([_][2][]const u8{ .{ th.del_word.seq(), "30" }, .{ th.add_word.seq(), "14" }, .{ th.add.seq(), theme.kw ++ "return" } }) |x| {
+        const want = try lit(a, x[0], x[1]);
+        defer a.free(want);
+        try std.testing.expect(std.mem.indexOf(u8, s, want) != null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, s, theme.dim ++ "   3   def f():") != null);
+    out.clearRetainingCapacity(); // no tones: signs and numbers have the colour
+    try renderHunk(&out.writer, "@@ -3,1 +3,1 @@\n-x\n+y\n", .{ .color = true, .margin = 2, .width = 40 });
+    try std.testing.expectEqualStrings("  \x1b[31m   3 - x\x1b[0m\n  \x1b[32m   3 + y\x1b[0m\n", out.written());
+}
+
+test "a long change shows its first rows, and how many are left" {
     const a = std.testing.allocator;
     var hunk: std.Io.Writer.Allocating = .init(a);
     defer hunk.deinit();
-    try hunk.writer.writeAll("@@ -1,0 +1,23 @@\n");
-    for (1..24) |i| try hunk.writer.print("+line {d}\n", .{i});
-    try std.testing.expect(longFile(hunk.written()));
+    try hunk.writer.writeAll("@@ -5,0 +5,14 @@\n");
+    for (1..15) |i| try hunk.writer.print("+line {d}\n", .{i});
+    try std.testing.expect(longer(hunk.written()));
     var out: std.Io.Writer.Allocating = .init(a);
     defer out.deinit();
-    try renderHunk(&out.writer, hunk.written(), .{ .margin = 2, .most = file_rows });
-    try std.testing.expect(std.mem.endsWith(u8, out.written(), "     20 +line 20\n    … 3 more lines (Ctrl+O)\n"));
+    try renderHunk(&out.writer, hunk.written(), .{ .margin = 2, .most = first_rows });
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), "    16 + line 12\n    … +2 more lines (Ctrl+O)\n"));
     out.clearRetainingCapacity();
     try renderHunk(&out.writer, hunk.written(), .{ .margin = 2 });
-    try std.testing.expect(std.mem.endsWith(u8, out.written(), "     23 +line 23\n"));
-    try std.testing.expect(!longFile("@@ -1,0 +1,2 @@\n+a\n+b\n"));
-    try std.testing.expect(!longFile("@@ -1,40 +1,40 @@\n" ++ @as([]const u8, "-a\n+b\n")));
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), "    18 + line 14\n"));
+    const last = std.mem.lastIndexOf(u8, hunk.written(), "+line").?;
+    try std.testing.expect(!longer(hunk.written()[0..last])); // one more is no reason to leave it out
 }
 
 test "an approval question is never empty" {
@@ -333,24 +338,6 @@ test "one-line summaries for read, bash and edit calls, with outcomes" {
     // long subjects truncate by display width
     const long = oneLine(a, &buf, "read_file", "{\"path\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}", "");
     try std.testing.expect(text.width(long) <= 90);
-}
-
-test "diff counts and rendering, coloured and plain" {
-    const old = "a\nb\nc\n";
-    const new = "a\nx\nc\nd\n";
-    const c = diffCounts(old, new);
-    // prefix/suffix trim: `a` common; b→x replacement plus appended d (c is past the edit)
-    try std.testing.expectEqual(@as(usize, 3), c.add);
-    try std.testing.expectEqual(@as(usize, 2), c.del);
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try renderDiff(&out.writer, old, new, false);
-    try std.testing.expectEqualStrings("  a\n- b\n- c\n+ x\n+ c\n+ d\n", out.written());
-    out.clearRetainingCapacity();
-    try renderDiff(&out.writer, old, new, true);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\x1b[31m- b") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\x1b[32m+ x") != null);
-    try std.testing.expectEqual(@as(Counts, .{ .add = 0, .del = 0 }), diffCounts("same\n", "same\n"));
 }
 
 test "approval line names the tool and the answers" {

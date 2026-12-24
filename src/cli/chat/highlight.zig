@@ -25,10 +25,9 @@ pub const Lang = enum {
 
 pub const Piece = struct { s: []const u8, style: []const u8 = "" };
 
-const key = "\x1b[35m";
-const str = "\x1b[32m";
-const num = "\x1b[33m";
-const note = "\x1b[2;3m";
+const theme = @import("theme.zig");
+const key = theme.kw;
+const note = theme.note;
 
 pub const Iterator = struct {
     line: []const u8,
@@ -41,9 +40,9 @@ pub const Iterator = struct {
         if (i >= l.len) return null;
         if (it.lang == .none) return it.take(l.len, "");
         if (it.lang == .diff) return it.take(l.len, switch (l[0]) {
-            '+' => "\x1b[32m",
-            '-' => "\x1b[31m",
-            '@' => "\x1b[36m",
+            '+' => theme.good,
+            '-' => theme.bad,
+            '@' => theme.dim,
             else => "",
         });
         if (it.comment()) return it.take(l.len, note);
@@ -54,14 +53,14 @@ pub const Iterator = struct {
                 while (j < l.len and l[j] != b) : (j += 1) if (l[j] == '\\') {
                     j += 1;
                 };
-                return it.take(@min(j + 1, l.len), str);
+                return it.take(@min(j + 1, l.len), "");
             }
             return it.take(i + 1, ""); // an apostrophe, or a string over more lines
         }
         if (isWord(b)) {
             var j = i;
             while (j < l.len and (isWord(l[j]) or (std.ascii.isDigit(b) and l[j] == '.'))) j += 1;
-            return it.take(j, if (std.ascii.isDigit(b)) num else if (keyword(l[i..j])) key else "");
+            return it.take(j, if (!std.ascii.isDigit(b) and keyword(l[i..j])) key else "");
         }
         var j = i + 1;
         while (j < l.len and !isWord(l[j]) and std.mem.indexOfScalar(u8, "\"'`/#-", l[j]) == null) j += 1;
@@ -92,14 +91,14 @@ fn isWord(b: u8) bool {
 
 fn keyword(w: []const u8) bool {
     const all = [_][]const u8{
-        "const",  "fn",    "pub",    "var",    "let",    "mut",    "if",       "else",      "for",    "while",    "return",   "struct",     "enum",      "union",
-        "import", "from",  "class",  "def",    "try",    "catch",  "switch",   "case",      "break",  "continue", "defer",    "errdefer",   "async",     "await",
-        "true",   "false", "null",   "None",   "True",   "False",  "nil",      "undefined", "new",    "void",     "static",   "public",     "private",   "protected",
-        "in",     "is",    "not",    "and",    "or",     "with",   "as",       "lambda",    "yield",  "raise",    "except",   "finally",    "throw",     "throws",
-        "do",     "then",  "fi",     "done",   "esac",   "elif",   "local",    "function",  "export", "default",  "extends",  "implements", "interface", "type",
-        "impl",   "trait", "match",  "use",    "mod",    "crate",  "self",     "this",      "super",  "func",     "extends",  "signal",     "package",   "include",
-        "int",    "float", "double", "char",   "bool",   "string", "unsigned", "long",      "short",  "orelse",   "comptime", "test",       "inline",    "extern",
-        "SELECT", "FROM",  "WHERE",  "INSERT", "UPDATE", "DELETE", "JOIN",     "ORDER",     "GROUP",  "BY",       "AND",      "OR",         "NOT",       "INTO",
+        "const",  "fn",     "pub",    "var",      "let",   "mut",   "if",     "else",      "for",    "while",    "return",  "struct",     "enum",      "union",
+        "import", "from",   "class",  "def",      "try",   "catch", "switch", "case",      "break",  "continue", "defer",   "errdefer",   "async",     "await",
+        "true",   "false",  "null",   "None",     "True",  "False", "nil",    "undefined", "new",    "void",     "static",  "public",     "private",   "protected",
+        "in",     "is",     "not",    "and",      "or",    "with",  "as",     "lambda",    "yield",  "raise",    "except",  "finally",    "throw",     "throws",
+        "do",     "then",   "fi",     "done",     "esac",  "elif",  "local",  "function",  "export", "default",  "extends", "implements", "interface", "type",
+        "impl",   "trait",  "match",  "use",      "mod",   "crate", "func",   "extends",   "signal", "package",  "include", "int",        "float",     "double",
+        "char",   "bool",   "string", "unsigned", "long",  "short", "orelse", "comptime",  "test",   "inline",   "extern",  "SELECT",     "FROM",      "WHERE",
+        "INSERT", "UPDATE", "DELETE", "JOIN",     "ORDER", "GROUP", "BY",     "AND",       "OR",     "NOT",      "INTO",
     };
     for (all) |k| if (std.mem.eql(u8, w, k)) return true;
     return false;
@@ -109,12 +108,12 @@ test "chat highlight: comments, strings and keywords by family; every byte comes
     const T = struct { lang: []const u8, line: []const u8, style: []const u8, piece: []const u8 };
     for ([_]T{
         .{ .lang = "zig", .line = "const x = \"a // b\"; // note", .style = note, .piece = "// note" },
-        .{ .lang = "zig", .line = "const x = \"a // b\";", .style = str, .piece = "\"a // b\"" },
+        .{ .lang = "zig", .line = "const x = \"a // b\";", .style = "", .piece = "\"a // b\"" },
         .{ .lang = "bash", .line = "curl http://x/#a # get", .style = note, .piece = "# get" },
         .{ .lang = "css", .line = "color: #fff; // c", .style = note, .piece = "// c" },
-        .{ .lang = "python", .line = "def f(n=12): return 'é'", .style = num, .piece = "12" },
+        .{ .lang = "python", .line = "def f(n=12): return 'é'", .style = key, .piece = "return" },
         .{ .lang = "py", .line = "it's", .style = "", .piece = "'" },
-        .{ .lang = "diff", .line = "-old", .style = "\x1b[31m", .piece = "-old" },
+        .{ .lang = "diff", .line = "-old", .style = theme.bad, .piece = "-old" },
         .{ .lang = "", .line = "const \"x\"", .style = "", .piece = "const \"x\"" },
     }) |c| {
         var it: Iterator = .{ .line = c.line, .lang = .of(c.lang) };

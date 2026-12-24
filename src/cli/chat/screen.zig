@@ -4,6 +4,7 @@
 const std = @import("std");
 const text = @import("text.zig");
 const cells = @import("cells.zig");
+const theme = @import("theme.zig");
 const Renderer = @import("render.zig").Renderer;
 const Allocator = std.mem.Allocator;
 
@@ -16,8 +17,13 @@ pub const leave = "\x1b[?1002l\x1b[?1006l\x1b[r\x1b[?7h\x1b[?1049l";
 pub const keys_on = "\x1b[>5u";
 pub const keys_off = "\x1b[<u";
 
-/// Columns of prose and tables: past about 100 the eye loses its line.
-pub const read_width = 100;
+/// Text, changes, bars and lines across end here together, however wide the window is.
+pub const cap = 150;
+
+/// The column before which text ends in a window of `width`: two are free at the right, as at the left.
+pub fn edge(width: usize) usize {
+    return if (width < 30) width -| 1 else @min(width, cap) - 2;
+}
 
 /// A table or a rule: where it stands in the text, and what it was drawn from. Or (`id`) a step of
 /// the model's: when it is open, `src` is what stood there before.
@@ -58,6 +64,8 @@ pub const Screen = struct {
     b: std.ArrayList(u8) = .empty, // the text with its colours; a line does not count on the one before
     rows: std.ArrayList(Row) = .empty,
     width: usize = 80,
+    th: *const theme.Theme = &.{},
+    old: std.ArrayList(theme.Theme) = .empty, // those before: the text still has their tones
     max: usize = 6 << 20, // bytes kept
     style: std.ArrayList(u8) = .empty, // the colours that are on at the end of `b`
     owed: bool = false, // ... which the new line has not got yet
@@ -65,9 +73,11 @@ pub const Screen = struct {
     mark: ?[2]Spot = null, // from where the button went down to where it is
     drawn: std.ArrayList(Shown) = .empty,
     high: usize = 0, // the window's rows when it was drawn (0: nothing of it stands)
-    at: isize = 0, // the row that stands in its first one (less than 0: free rows over the text)
+    at: isize = 0, // the row that stands in its first one
     tmp: std.ArrayList(u8) = .empty,
     blocks: std.ArrayList(Block) = .empty,
+    anew: ?struct { id: u32, at: usize } = null, // what comes now takes the place of that step
+    from: usize = 0, // where the text changed: it is wrapped again from there
 
     /// Before a block, with its margin and its source, and alone behind it (render.zig).
     pub const block = "\x1b]z";
@@ -79,12 +89,13 @@ pub const Screen = struct {
         s.drawn.deinit(s.gpa);
         for (s.blocks.items) |x| s.gpa.free(x.src);
         s.blocks.deinit(s.gpa);
+        s.old.deinit(s.gpa);
     }
 
     /// More text, whole characters and sequences. What is for the terminal itself (a picture's
     /// data, the clipboard) goes into `past`.
     pub fn add(s: *Screen, t: []const u8, past: *std.ArrayList(u8)) !void {
-        const from = if (s.b.items.len > 0 and s.b.items[s.b.items.len - 1] != '\n') s.rows.items[s.rows.items.len - 1].line else s.b.items.len;
+        s.from = if (s.b.items.len > 0 and s.b.items[s.b.items.len - 1] != '\n') s.rows.items[s.rows.items.len - 1].line else s.b.items.len;
         var i: usize = 0;
         while (i < t.len) {
             const j = i;
@@ -105,7 +116,7 @@ pub const Screen = struct {
                     if (!s.owed) try s.b.appendSlice(s.gpa, e);
                 },
                 '\n' => {
-                    if (s.style.items.len > 0 and !s.owed) try s.b.appendSlice(s.gpa, "\x1b[0m");
+                    if (s.style.items.len > 0 and !s.owed) try s.b.appendSlice(s.gpa, theme.reset);
                     try s.b.append(s.gpa, '\n');
                     s.owed = s.style.items.len > 0;
                     i += 1;
@@ -123,13 +134,25 @@ pub const Screen = struct {
                 },
             }
         }
-        try s.wrap(from);
+        try s.wrap(s.from);
         if (s.b.items.len > s.max) try s.shorten();
     }
 
     fn noted(s: *Screen, t: []const u8) !void {
         if (t.len == 0) {
-            if (s.blocks.items.len > 0) s.blocks.items[s.blocks.items.len - 1].to = s.b.items.len;
+            if (s.anew) |x| return s.renew(x.id, x.at);
+            var i = s.blocks.items.len;
+            while (i > 0) { // (the innermost that is not closed)
+                i -= 1;
+                if (s.blocks.items[i].to == 0) {
+                    s.blocks.items[i].to = s.b.items.len;
+                    break;
+                }
+            }
+            return;
+        }
+        if (std.mem.startsWith(u8, t, "u;")) {
+            s.anew = .{ .id = std.fmt.parseInt(u32, t[2..], 10) catch 0, .at = s.b.items.len };
             return;
         }
         if (std.mem.startsWith(u8, t, "s;")) return s.blocks.append(s.gpa, .{ .at = s.b.items.len, .id = std.fmt.parseInt(u32, t[2..], 10) catch 0 });
@@ -137,6 +160,29 @@ pub const Screen = struct {
         const src = try s.gpa.dupe(u8, t[semi + 1 ..]);
         errdefer s.gpa.free(src);
         try s.blocks.append(s.gpa, .{ .at = s.b.items.len, .margin = std.fmt.parseInt(usize, t[1..semi], 10) catch 0, .src = src });
+    }
+
+    /// What was written since `at` stands where step `id` did (one that is open keeps its rows).
+    fn renew(s: *Screen, id: u32, at: usize) !void {
+        s.anew = null;
+        const new = try s.gpa.dupe(u8, s.b.items[at..]);
+        defer s.gpa.free(new);
+        s.b.items.len = at;
+        const i = s.step(id) orelse return;
+        const x = &s.blocks.items[i];
+        if (x.open and new.len > 0) {
+            const src = try s.gpa.dupe(u8, new);
+            s.gpa.free(x.src);
+            x.src = src;
+            return;
+        }
+        s.from = @min(s.from, x.at);
+        var none: ?u32 = null;
+        try s.swap(i, new, &none);
+        if (new.len == 0) {
+            s.gpa.free(s.blocks.items[i].src);
+            _ = s.blocks.orderedRemove(i);
+        }
     }
 
     /// The blocks as they are in a window of this width. `keep`: a place in the text, moved along.
@@ -148,7 +194,7 @@ pub const Screen = struct {
             if (x.to <= x.at or x.id > 0) continue; // (its end is still to come; a step wraps as text does)
             var out: std.Io.Writer.Allocating = .init(s.gpa);
             defer out.deinit();
-            var r: Renderer = .{ .out = &out.writer, .width = @min(s.width -| 1, read_width + x.margin), .margin = x.margin, .flows = true, .redrawn = true, .gpa = s.gpa };
+            var r: Renderer = .{ .out = &out.writer, .width = edge(s.width), .margin = x.margin, .flows = true, .redrawn = true, .gpa = s.gpa, .th = s.th };
             r.feed(x.src) catch continue;
             r.finish() catch continue;
             try s.swap(i, out.written(), keep);
@@ -161,15 +207,16 @@ pub const Screen = struct {
         const was = x.to;
         try s.b.replaceRange(s.gpa, x.at, was - x.at, new);
         x.to = x.at + new.len;
+        while (i + 1 < s.blocks.items.len and s.blocks.items[i + 1].at < was) s.gpa.free(s.blocks.orderedRemove(i + 1).src); // (what stood in it)
         const moved = struct {
             fn f(n: usize, from: usize, to: usize) usize {
                 return n + to - from;
             }
         }.f;
-        for (s.blocks.items[i + 1 ..]) |*y| {
-            y.at = moved(y.at, was, x.to);
-            if (y.to > 0) y.to = moved(y.to, was, x.to);
-        }
+        for (s.blocks.items, 0..) |*y, k| if (k != i) {
+            if (y.at >= was) y.at = moved(y.at, was, x.to);
+            if (y.to >= was) y.to = moved(y.to, was, x.to); // (and the one it stands in)
+        };
         if (keep.*) |k| keep.* = if (k >= was) @intCast(moved(k, was, x.to)) else @min(k, @as(u32, @intCast(x.at)));
     }
 
@@ -184,11 +231,16 @@ pub const Screen = struct {
     pub fn stepAt(s: *const Screen, p: Spot) struct { id: u32 = 0, more: bool = false } {
         if (p.row >= s.rows.items.len or p.col >= s.width) return .{};
         const r = s.rows.items[p.row];
-        for (s.blocks.items) |x| if (x.id > 0 and r.line >= x.at and r.line < x.to) {
-            var k: usize = r.line;
-            while (k < r.to) k += if (s.b.items[k] == 0x1b) seq(s.b.items[k..]) else if (s.b.items[k] == ' ') 1 else break;
-            return .{ .id = x.id, .more = std.mem.startsWith(u8, s.b.items[k..r.to], "…") };
-        };
+        var k_ = s.blocks.items.len;
+        while (k_ > 0) { // the innermost
+            k_ -= 1;
+            const x = s.blocks.items[k_];
+            if (x.id > 0 and r.line >= x.at and r.line < x.to) {
+                var k: usize = r.line;
+                while (k < r.to) k += if (s.b.items[k] == 0x1b) seq(s.b.items[k..]) else if (s.b.items[k] == ' ') 1 else break;
+                return .{ .id = x.id, .more = std.mem.startsWith(u8, s.b.items[k..r.to], "…") };
+            }
+        }
         return .{};
     }
 
@@ -230,12 +282,36 @@ pub const Screen = struct {
         return if (url.len > "https://".len) url else null;
     }
 
+    /// For the key: the last step that a window of `h` rows shows, else the last of all; 0: there is none.
+    pub fn stepNear(s: *const Screen, h: usize) u32 {
+        const all = s.rows.items;
+        if (all.len == 0) return 0;
+        const a: usize = @intCast(@max(s.at, 0));
+        const top = all[@min(a, all.len - 1)].line;
+        const end = all[@min(a + h -| 1, all.len - 1)].to;
+        var last: u32 = 0;
+        var i = s.blocks.items.len;
+        while (i > 0) {
+            i -= 1;
+            const x = s.blocks.items[i];
+            if (x.id == 0 or x.to <= x.at) continue;
+            const inside = for (s.blocks.items[0..i]) |y| {
+                if (y.id > 0 and y.at <= x.at and y.to >= x.to) break true;
+            } else false;
+            if (inside) continue;
+            if (last == 0) last = x.id;
+            if (x.at <= end and x.to > top) return x.id;
+        }
+        return last;
+    }
+
     pub fn isOpen(s: *const Screen, id: u32) bool {
         return if (s.step(id)) |i| s.blocks.items[i].open else false;
     }
 
-    /// Step `id` opens where it stands: `full` instead of its few rows. False: that is all there is.
-    pub fn open(s: *Screen, id: u32, full: []const u8) !bool {
+    /// Step `id` opens where it stands: `more` comes under its rows, or (`anew`) instead of them.
+    /// False: that is all there is.
+    pub fn open(s: *Screen, id: u32, more: []const u8, anew: bool) !bool {
         const i = s.step(id) orelse return false;
         const x = &s.blocks.items[i];
         if (x.open) return false;
@@ -243,13 +319,25 @@ pub const Screen = struct {
         defer t.deinit();
         var past: std.ArrayList(u8) = .empty;
         defer past.deinit(s.gpa);
-        try t.add(full, &past);
-        if (try s.alike(s.b.items[x.at..x.to], t.b.items)) return false;
+        if (!anew) try t.b.appendSlice(s.gpa, s.b.items[x.at..x.to]);
+        const from = t.b.items.len;
+        if (from > 0) try t.wrap(0);
+        try t.add(more, &past);
+        if (t.b.items.len == from or (anew and try s.alike(s.b.items[x.at..x.to], t.b.items))) return false;
         const old = try s.gpa.dupe(u8, s.b.items[x.at..x.to]);
         errdefer s.gpa.free(old);
+        try s.blocks.ensureUnusedCapacity(s.gpa, t.blocks.items.len);
         try s.inPlace(i, t.b.items);
-        x.src = old;
-        x.open = true;
+        const y = &s.blocks.items[i];
+        y.src = old;
+        y.open = true;
+        for (t.blocks.items, 1..) |z, n| { // the steps in it, each to be opened by itself
+            var c = z;
+            c.at += y.at;
+            c.to += y.at;
+            s.blocks.insertAssumeCapacity(i + n, c);
+        }
+        t.blocks.items.len = 0;
         return true;
     }
 
@@ -257,10 +345,11 @@ pub const Screen = struct {
         const i = s.step(id) orelse return;
         const x = &s.blocks.items[i];
         if (!x.open) return;
-        try s.inPlace(i, x.src);
-        s.gpa.free(x.src);
+        const src = x.src;
+        defer s.gpa.free(src);
         x.src = &.{};
         x.open = false;
+        try s.inPlace(i, src);
     }
 
     /// The rows over it stay where they are.
@@ -322,7 +411,7 @@ pub const Screen = struct {
         const b = s.b.items;
         const f = Flow.of(b[line..end]);
         const hang = s.hangs(f);
-        const edge = if (f.most > 0) @min(f.most, s.width -| 1) else s.width;
+        const last = if (f.most > 0) @min(f.most, edge(s.width)) else if (f.cut and s.width < 30) s.width else edge(s.width);
         var start = line;
         var i = line;
         var w: usize = 0;
@@ -339,20 +428,20 @@ pub const Screen = struct {
             if (space and w >= lead) {
                 gap = .{ if (gap) |g| (if (g[1] == i) g[0] else i) else i, j };
             } else if (c == 2 and !f.cut and w > lead) gap = .{ i, i }; // (日本語 has no spaces)
-            if (!space and w + c > edge and w > lead) {
+            if (!space and w + c > last and w > lead) {
                 const g = gap orelse .{ i, i };
                 try s.rows.append(s.gpa, .{ .line = @intCast(line), .from = @intCast(start), .to = @intCast(g[0]) });
                 start = g[1];
                 lead = hang;
                 w = hang + wide(b[start..i]);
                 gap = null;
-                if (w + c > edge and w > lead) continue; // (what was carried over fills this row already)
+                if (w + c > last and w > lead) continue; // (what was carried over fills this row already)
             }
             w += c;
             i = j;
         }
         // spaces that stand past the edge do not show
-        const to = if (w > edge) if (gap) |g| (if (g[1] == end) g[0] else end) else end else end;
+        const to = if (w > last) if (gap) |g| (if (g[1] == end) g[0] else end) else end else end;
         try s.rows.append(s.gpa, .{ .line = @intCast(line), .from = @intCast(start), .to = @intCast(to) });
     }
 
@@ -421,7 +510,7 @@ pub const Screen = struct {
     }
 
     /// Rows, with the empty one where the next line will go.
-    fn total(s: *const Screen) usize {
+    pub fn total(s: *const Screen) usize {
         return s.rows.items.len + @intFromBool(s.b.items.len == 0 or s.b.items[s.b.items.len - 1] == '\n');
     }
 
@@ -443,7 +532,7 @@ pub const Screen = struct {
         if (s.top) |t| if (t >= end) {
             s.top = null; // (the box took fewer rows: the newest shows, and what comes is followed)
         };
-        const at = @as(isize, @intCast(@min(s.top orelse end, end))) - @as(isize, @intCast(h -| n));
+        const at: isize = @intCast(@min(s.top orelse end, end)); // (few rows stand at the top of the window)
         const all = @max(s.high, h);
         while (s.drawn.items.len < all) try s.drawn.append(s.gpa, .{});
         const d = s.drawn.items;
@@ -485,7 +574,7 @@ pub const Screen = struct {
         var col: usize = 0;
         while (k < r.from) { // what stands before each row of the line: its bar and its tone
             const j = k + if (b[k] == 0x1b) seq(b[k..]) else text.next(b, k) - k;
-            if (b[k] == 0x1b) try s.pass(b[k..j]) else if (col < lead) {
+            if (b[k] == 0x1b) try s.pass(b[k..j], col) else if (col < lead) {
                 const c = text.seqWidth(b[k..j]);
                 if (std.mem.eql(u8, b[k..j], "│") or std.mem.eql(u8, b[k..j], "▌")) try s.tmp.appendSlice(s.gpa, b[k..j]) else try s.tmp.appendNTimes(s.gpa, ' ', @min(c, lead - col));
                 col += c;
@@ -499,10 +588,10 @@ pub const Screen = struct {
             const want = col >= m[0] and col < m[1] and col >= own;
             const j = k + if (b[k] == 0x1b) seq(b[k..r.to]) else text.next(b, k) - k;
             if (b[k] == 0x1b) {
-                try s.pass(b[k..j]);
-                if (on) try s.tmp.appendSlice(s.gpa, "\x1b[7m");
+                try s.pass(b[k..j], col);
+                if (on) try s.tmp.appendSlice(s.gpa, theme.invert);
             } else {
-                if (want != on) try s.tmp.appendSlice(s.gpa, if (want) "\x1b[7m" else "\x1b[27m");
+                if (want != on) try s.tmp.appendSlice(s.gpa, if (want) theme.invert else theme.invert_off);
                 on = want;
                 try s.tmp.appendSlice(s.gpa, b[k..j]);
                 col += text.seqWidth(b[k..j]);
@@ -511,11 +600,14 @@ pub const Screen = struct {
         }
     }
 
-    /// A sequence of the text for the terminal. A tone goes to the edge of the window as it is now.
-    fn pass(s: *Screen, e: []const u8) !void {
+    /// A sequence of the text for the terminal. A tone goes to the edge of the window as it is now:
+    /// one that begins at its left edge to the right one, else to where text ends.
+    fn pass(s: *Screen, e: []const u8, col: usize) !void {
         switch (e[e.len - 1]) {
-            'm' => try s.tmp.appendSlice(s.gpa, e),
-            'X' => try s.tmp.print(s.gpa, "\x1b[{d}X", .{s.width}),
+            'm' => try s.tmp.appendSlice(s.gpa, for (s.old.items) |*t| {
+                if (s.th.now(t, e)) |x| break x;
+            } else e),
+            'X' => try s.tmp.print(s.gpa, "\x1b[{d}X", .{@max(1, (if (col == 0) @min(s.width, cap) else edge(s.width)) -| col)}),
             else => {},
         }
     }
@@ -659,9 +751,9 @@ test "screen: what is written, scrolled and resized shows as it would in the ter
         }
     };
     try s.add("one\ntwo\n", &past);
-    try T.see(&s, &f, &o, 5, "||one|two|");
+    try T.see(&s, &f, &o, 5, "one|two|||");
     try s.add("three", &past);
-    try T.see(&s, &f, &o, 5, "||one|two|three");
+    try T.see(&s, &f, &o, 5, "one|two|three||");
     try s.add(" four five\n", &past);
     try T.see(&s, &f, &o, 5, "one|two|three four| five|");
     try s.add("\x1b[31mred\nstill\x1b[0m\nend\n", &past);
@@ -759,7 +851,7 @@ test "screen: in a window of another size a chat looks as if it had been written
             var s: Screen = .{ .gpa = std.testing.allocator, .width = width };
             errdefer s.deinit();
             var out: std.Io.Writer.Allocating = .init(y);
-            var r: Renderer = .{ .out = &out.writer, .width = @min(width - 1, read_width + 2), .margin = 2, .flows = true, .gpa = y };
+            var r: Renderer = .{ .out = &out.writer, .width = edge(width), .margin = 2, .flows = true, .gpa = y };
             const doc = "# A title\nSome words of prose that are longer than a narrow window is wide, with `code` and ⚠️ a sign.\n\n" ++
                 "| file | what it does | rows |\n|---|---|---:|\n| `a.zig` | reads the **whole** file and gives it back in one piece | 12 |\n| b | x | 3 |\n\n" ++
                 "- one that goes on and on until it does not fit any more\n  - two\n\n---\n\n> said by somebody who had a lot to say about it\n\n```sh\nmake --one=1 --two=2 --three=3 --four=4 --five=5\n```\n" ++
@@ -833,8 +925,8 @@ test "screen: a step opens where it stands, folds again, and the rows over it st
     try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
     try std.testing.expect(s.stepAt(s.spot(0, 1)).id == 7 and !s.stepAt(s.spot(0, 1)).more and s.stepAt(s.spot(1, 3)).more);
     try std.testing.expect(s.stepAt(s.spot(2, 1)).id == 0 and s.stepAt(s.spot(3, 1)).id == 8 and s.stepAt(s.spot(4, 1)).id == 0);
-    try std.testing.expect(!try s.open(8, "\x1b[1m* ran\x1b[0m b\n")); // no more to it
-    try std.testing.expect(try s.open(7, "* ran a\n1\n2\n3\n4\n5\n"));
+    try std.testing.expect(!try s.open(8, "\x1b[1m* ran\x1b[0m b\n", true) and !try s.open(8, "", false)); // no more to it
+    try std.testing.expect(try s.open(7, "* ran a\n1\n2\n3\n4\n5\n", true));
     try T.see(&s, a, "* ran a|1|2|3|4"); // its first row has not moved
     try std.testing.expect(s.isOpen(7) and s.below(5) == 4 and s.stepAt(s.spot(3, 0)).id == 7);
     try s.resize(12);
@@ -847,7 +939,82 @@ test "screen: a step opens where it stands, folds again, and the rows over it st
     try std.testing.expect(s.top != null);
     try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
     try std.testing.expect(s.top == null);
-    try std.testing.expect(!s.isOpen(7) and s.top == null and !try s.open(9, "x"));
+    try std.testing.expect(!s.isOpen(7) and s.top == null and !try s.open(9, "x", false));
+}
+
+test "screen: a line grows where it stands, opens into its steps, and each of them opens by itself" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var s: Screen = .{ .gpa = std.testing.allocator, .width = 24 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    const T = struct {
+        fn see(x: *Screen, y: Allocator, want: []const u8) !void {
+            var o: std.ArrayList(u8) = .empty;
+            defer o.deinit(std.testing.allocator);
+            try x.everything(&o);
+            try std.testing.expectEqualStrings(want, try std.mem.replaceOwned(u8, y, std.mem.trimEnd(u8, o.items, "\n"), "\n", "|"));
+            var at: usize = 0; // the rows cover all of it, in order
+            for (x.rows.items) |r| {
+                try std.testing.expect(r.line >= at and r.from >= r.line and r.to >= r.from and r.to <= x.b.items.len);
+                at = r.line;
+            }
+        }
+    };
+    const b = Screen.block;
+    try s.add("words\n" ++ b ++ "s;1\x07Read a\n" ++ b ++ "\x07", &past);
+    try s.add(b ++ "u;1\x07Read 2 files\n" ++ b ++ "\x07", &past);
+    try T.see(&s, a, "words|Read 2 files");
+    try s.add("more\n" ++ b ++ "s;5\x07question\n" ++ b ++ "\x07", &past);
+    try s.add(b ++ "u;5\x07" ++ b ++ "\x07", &past); // what stood over a question goes
+    try T.see(&s, a, "words|Read 2 files|more");
+    const two = b ++ "s;2\x07 a\n" ++ b ++ "\x07" ++ b ++ "s;3\x07 b\n" ++ b ++ "\x07";
+    try std.testing.expect(try s.open(1, two, false));
+    try T.see(&s, a, "words|Read 2 files| a| b|more");
+    try std.testing.expect(s.stepAt(.{ .row = 1, .col = 1 }).id == 1 and s.stepAt(.{ .row = 2, .col = 1 }).id == 2 and s.stepAt(.{ .row = 3, .col = 1 }).id == 3 and s.stepAt(.{ .row = 4, .col = 1 }).id == 0);
+    try std.testing.expect(try s.open(2, "  x\n  y\n", false));
+    try std.testing.expect(try s.open(3, "  z\n", false));
+    try T.see(&s, a, "words|Read 2 files| a|  x|  y| b|  z|more");
+    try s.add("end\n", &past);
+    try s.fold(2);
+    try T.see(&s, a, "words|Read 2 files| a| b|  z|more|end");
+    try std.testing.expect(s.isOpen(3) and s.stepAt(.{ .row = 4, .col = 1 }).id == 3 and s.stepNear(9) == 1);
+    try s.fold(1); // and with it what is open in it
+    try T.see(&s, a, "words|Read 2 files|more|end");
+    try std.testing.expect(!s.isOpen(3) and s.blocks.items.len == 1);
+    // one more step while it is open: the rows stay, and the new line is there once it is folded
+    try std.testing.expect(try s.open(1, two, false));
+    try s.add(b ++ "u;1\x07Read 3 files\n" ++ b ++ "\x07", &past);
+    try T.see(&s, a, "words|Read 2 files| a| b|more|end");
+    try s.fold(1);
+    try T.see(&s, a, "words|Read 3 files|more|end");
+}
+
+test "screen: another background, and the tones of what stands there follow" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const dark = theme.from(.{ 0, 0, 0 }, true);
+    const light = theme.from(.{ 255, 255, 255 }, true);
+    var s: Screen = .{ .gpa = std.testing.allocator, .width = 12, .th = &dark };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    try s.add(try std.fmt.allocPrint(a, "{s}\x1b[12Xhi{s}\n{s}no{s}\n", .{ dark.user.seq(), theme.reset, theme.bad, theme.reset }), &past);
+    for ([_]*const theme.Theme{ &dark, &light, &dark }) |t| {
+        if (t != s.th) try s.old.append(s.gpa, s.th.*);
+        s.th = t;
+        s.forget();
+        var o: std.ArrayList(u8) = .empty;
+        defer o.deinit(s.gpa);
+        var pen: cells.Pen = .{};
+        try s.draw(&o, &pen, 3);
+        const want = t.user.seq();
+        const other = if (t == &light) dark.user.seq() else light.user.seq();
+        errdefer std.debug.print("want {s} not {s} in {s}\n", .{ want[1..], other[1..], std.mem.replaceOwned(u8, a, o.items, "\x1b", "^") catch "" });
+        try std.testing.expect(std.mem.indexOf(u8, o.items, want[2 .. want.len - 1]) != null and std.mem.indexOf(u8, o.items, other[2 .. other.len - 1]) == null);
+        try std.testing.expect(std.mem.indexOf(u8, o.items, "31m") != null);
+    }
 }
 
 test "screen: the address under a click, whole over its rows and without the sentence round it" {

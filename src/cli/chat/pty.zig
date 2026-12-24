@@ -138,12 +138,20 @@ test "chat pty: far away the words wait for the picture, a typed letter does not
     }
     try std.testing.expectEqual(@as(usize, 0), Master.read(p.m, &buf).len); // the chat's thread writes nothing
     try std.testing.expectEqual(@as(?i32, 0), d.due());
+    T.show(&d, ""); // (the text takes the free rows)
+    const all = Master.read(p.m, &buf);
+    try Master.has(all, &.{"row 49"});
+    try std.testing.expect(std.mem.indexOf(u8, all, "row 12") == null); // what scrolled past was never sent
+    for (50..55) |i| try d.w.print("row {d}\n", .{i});
+    try d.w.flush();
+    d.drawn_at = 0;
     T.show(&d, "h");
     const one = Master.read(p.m, &buf);
+    errdefer for (one) |c| std.debug.print("{c}", .{if (c == 0x1b) '^' else c});
     try std.testing.expect(std.mem.startsWith(u8, one, "\x1b[18;3H\x1b[mh\x1b[?2026h")); // the letter first
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, one, "\x1b[?2026h"));
-    try Master.has(one, &.{ "row 49", "\x1b[18;4H\x1b[?2026l" });
-    try std.testing.expect(std.mem.indexOf(u8, one, "row 12") == null and d.due() == null); // what scrolled past was never sent
+    try Master.has(one, &.{ "row 54", "\x1b[18;4H\x1b[?2026l" });
+    try std.testing.expect(d.due() == null);
     d.lock();
     for (0..10) |_| d.scroll(-1);
     d.unlock();
@@ -192,7 +200,7 @@ test "chat pty: far away the words wait for the picture, a typed letter does not
     d.lock();
     d.clear();
     d.unlock();
-    const all = try T.shown(&d, "hi", p.m, &buf);
-    try std.testing.expect(std.mem.startsWith(u8, all, "\x1b[?25l") and std.mem.endsWith(u8, all, "\x1b[?25h") and std.mem.indexOf(u8, all, "\x1b[2J") == null);
+    const still = try T.shown(&d, "hi", p.m, &buf);
+    try std.testing.expect(std.mem.startsWith(u8, still, "\x1b[?25l") and std.mem.endsWith(u8, still, "\x1b[?25h") and std.mem.indexOf(u8, still, "\x1b[2J") == null);
     d.stop();
 }

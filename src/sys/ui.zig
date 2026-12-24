@@ -2,6 +2,7 @@
 //! (NO_COLOR and pipes get plain ASCII), the three glyphs with ASCII fallbacks.
 const debug_env = @import("debug_env");
 const std = @import("std");
+const theme = @import("../cli/chat/theme.zig");
 const libc = @import("pc.zig").c;
 
 /// Set by --ascii-only / --ascii-output: plain glyphs even on a UTF-8 terminal.
@@ -44,9 +45,9 @@ pub const Style = struct {
 
     fn code(k: Kind) []const u8 {
         return switch (k) {
-            .ok => "\x1b[32m",
-            .warn => "\x1b[33m",
-            .fail => "\x1b[31m",
+            .ok => theme.good,
+            .warn => theme.warn,
+            .fail => theme.bad,
         };
     }
 
@@ -55,7 +56,7 @@ pub const Style = struct {
         if (s.color) try w.writeAll(code(k));
         const g = s.glyph(k);
         try w.writeAll(g);
-        if (s.color) try w.writeAll("\x1b[0m");
+        if (s.color) try w.writeAll(theme.reset);
         if (g.len == 1 or s.uni) try w.writeByte(' ');
     }
 
@@ -64,13 +65,13 @@ pub const Style = struct {
     }
 
     pub fn off(s: Style, w: *std.Io.Writer) !void {
-        if (s.color) try w.writeAll("\x1b[0m");
+        if (s.color) try w.writeAll(theme.reset);
     }
 };
 
-pub const dim = "\x1b[2m";
-pub const bold = "\x1b[1m";
-pub const yellow = "\x1b[33m";
+pub const dim = theme.dim;
+pub const bold = theme.bold;
+pub const yellow = theme.warn;
 
 fn utf8Locale() bool {
     for ([_][*:0]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |k| {

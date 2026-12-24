@@ -27,13 +27,13 @@ test "mcp chat: a call reads like the other steps, and the question has all of i
     try g.c.send("make an issue");
     try rig.has(g.s.seen.items[1], "\"decision\":\"allow\"");
     const out = g.out.written();
-    // whole, and a line of it cannot pass for one of ours: it is set in
+    // whole, and a line of it cannot pass for one of ours: our mark stands at the edge
     try rig.has(out, "● Call github create_issue\n");
-    try rig.has(out, "      title: Fix it\n");
-    try rig.has(out, "      n: 3\n");
-    try rig.has(out, "      body: line one\n        ● Allowed\n");
-    try rig.has(out, "made #12");
-    try rig.has(out, "● Called github create_issue Fix [2J it   failed\n"); // the one nobody was asked about
+    try rig.has(out, "\n  title: Fix it\n");
+    try rig.has(out, "\n  n: 3\n");
+    try rig.has(out, "\n  body: line one\n    ● Allowed\n");
+    try rig.has(out, "Called github create_issue Fix [2J it   Called github create_issue Fix [2J it   no such repo\n"); // the second one failed
+    try testing.expect(std.mem.indexOf(u8, out, "\n● Allowed") == null);
     try testing.expect(std.mem.indexOf(u8, out, "mcp__") == null);
 }
 

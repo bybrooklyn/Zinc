@@ -1,6 +1,7 @@
 //! The live area before a reply's text: a spinner with what is happening (reading the
 //! prompt, thinking) and a dim preview of the latest reasoning. Drawn in place.
 const std = @import("std");
+const theme = @import("theme.zig");
 const text = @import("text.zig");
 const wrap = @import("wrap.zig");
 const count = @import("stats.zig").count;
@@ -60,6 +61,7 @@ pub const State = struct {
     /// one-line tool summary while a call runs (display-owned copy)
     tool_line: [192]u8 = undefined,
     tool_len: usize = 0,
+    command: bool = false, // it is a command: what it prints shows
     /// what the model is working on, read off its thinking (tok/headline.zig)
     hl: headline.Headliner = .{},
     thought: Thought = .{},
@@ -156,7 +158,7 @@ pub fn frame(w: *std.Io.Writer, st: *State, tick: usize, secs: f64, width: usize
     var cut: [200]u8 = undefined;
     const room = @max(width, 12) - 3;
     const lab = wrap.truncate(&cut, what, room);
-    try w.print("\r\x1b[36m{s}\x1b[0m \x1b[2m{f}\x1b[0m", .{ spin[tick % spin.len], text.safe(lab) });
+    try w.print("\r" ++ theme.live ++ "{s}" ++ theme.reset ++ " " ++ theme.dim ++ "{f}" ++ theme.reset, .{ spin[tick % spin.len], text.safe(lab) });
     widths[0] = 2 + text.width(lab);
     try w.writeAll("\x1b[K");
     return 1;

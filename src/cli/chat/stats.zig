@@ -52,13 +52,18 @@ pub fn line(buf: []u8, s: Stats, width: usize) []const u8 {
     return buf[0..t.len];
 }
 
-/// After an exchange, over the line: "3 steps in 12s". The rest is in /stats.
-pub fn brief(buf: []u8, steps: usize, ms: i64, s: Stats) []const u8 {
+/// The last line of an exchange: "41s   $0.09", and how it ended when that was not by itself. The
+/// rest is in /stats. `cost`: "" where nothing is paid.
+pub fn brief(buf: []u8, ms: i64, cost: []const u8, s: Stats) []const u8 {
     var a: [24]u8 = undefined;
-    var n: [24]u8 = undefined;
-    const st = if (steps == 0) "Took " else std.fmt.bufPrint(&n, "{d} step{s} in ", .{ steps, if (steps == 1) "" else "s" }) catch "";
-    const flag = if (s.interrupted) ", stopped" else if (s.context_full) ", cut: the context is full" else if (s.truncated) ", cut" else if (s.think_cut) ", thinking capped" else "";
-    return std.fmt.bufPrint(buf, "{s}{s}{s}", .{ st, @import("remote_info.zig").took(&a, ms), flag }) catch "";
+    const flag = if (s.interrupted) text.sep ++ "stopped" else if (s.context_full) text.sep ++ "cut: the context is full" else if (s.truncated) text.sep ++ "cut" else if (s.think_cut) text.sep ++ "thinking capped" else "";
+    return std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{ @import("remote_info.zig").took(&a, ms), if (cost.len > 0) text.sep else "", cost, flag }) catch "";
+}
+
+test "an exchange ends with its time and its price" {
+    var b: [96]u8 = undefined;
+    try std.testing.expectEqualStrings("41s   $0.09", brief(&b, 41_000, "$0.09", .{}));
+    try std.testing.expectEqualStrings("2m 26s   stopped", brief(&b, 146_000, "", .{ .interrupted = true }));
 }
 
 test "token counts in K and M" {

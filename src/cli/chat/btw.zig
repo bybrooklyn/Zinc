@@ -3,12 +3,13 @@
 //! never becomes part of the conversation. What a command says while Zinc works stands there too
 //! (beside.zig).
 const std = @import("std");
+const theme = @import("theme.zig");
 const convo = @import("convo.zig");
 const turn = @import("turn.zig");
 const text = @import("text.zig");
 const Remote = @import("remote.zig").Remote;
 const Renderer = @import("render.zig").Renderer;
-const Theme = @import("theme.zig").Theme;
+const Theme = theme.Theme;
 const beside = @import("beside.zig");
 const Allocator = std.mem.Allocator;
 
@@ -166,10 +167,10 @@ pub const Btw = struct {
         if (b.state == .none or (b.made and b.state == .asking)) return; // (a command has its words in a moment)
         b.mu.lockUncancelable(b.io);
         defer b.mu.unlock(b.io);
-        const off = if (color) "\x1b[0m" else "";
-        try w.print("  {s}{f}{s}\n", .{ if (color) "\x1b[1m" else "", text.safe(cut(b.question, width -| 4)), off });
+        const off = if (color) theme.reset else "";
+        try w.print("  {s}{f}{s}\n", .{ if (color) theme.bold else "", text.safe(cut(b.question, width -| 4)), off });
         const s = std.mem.trim(u8, b.answer.items, if (b.made) "\n" else " \n");
-        if (s.len == 0) return w.print("  {s}{s}{s}\n", .{ if (color) "\x1b[2m" else "", if (b.state == .done) "no answer" else "asking", off });
+        if (s.len == 0) return w.print("  {s}{s}{s}\n", .{ if (color) theme.dim else "", if (b.state == .done) "no answer" else "asking", off });
         const all = if (b.made) blk: {
             var l: std.ArrayList([]const u8) = .empty;
             var it = std.mem.splitScalar(u8, s, '\n');
@@ -177,8 +178,8 @@ pub const Btw = struct {
             break :blk l.items;
         } else try Renderer.lines(a, text.completePrefix(s), width -| 4, .{ .out = undefined, .color = color, .th = th });
         for (all[0..@min(all.len, high)]) |l| try w.print("  {s}{s}\n", .{ l, off });
-        if (all.len > high) try w.print("  {s}… {d} more rows{s}\n", .{ if (color) "\x1b[2m" else "", all.len - high, off });
-        if (b.state == .done) try w.print("  {s}esc closes it{s}\n", .{ if (color) "\x1b[2m" else "", off });
+        if (all.len > high) try w.print("  {s}… {d} more rows{s}\n", .{ if (color) theme.dim else "", all.len - high, off });
+        if (b.state == .done) try w.print("  {s}esc closes it{s}\n", .{ if (color) theme.dim else "", off });
     }
 };
 

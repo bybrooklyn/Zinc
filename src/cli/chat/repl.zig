@@ -8,6 +8,7 @@ const turn = @import("turn.zig");
 const sampler = @import("../../tok/sampler.zig");
 const Remote = @import("remote.zig").Remote;
 const info = @import("remote_info.zig");
+const theme_zig = @import("theme.zig");
 const notify = @import("notify.zig");
 const Display = @import("display.zig").Display;
 const stats_line = @import("stats.zig");
@@ -195,6 +196,7 @@ pub const Chat = struct {
     steer: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?@import("editor.zig").Line } = null,
     /// this exchange: when it began, and the calls it ran
     t0: i96 = 0,
+    spent0: f64 = 0, // dollars, when the exchange began
     steps: usize = 0,
     /// -p --max-turns: replies an exchange may take (0: no limit).
     max_replies: usize = 0,
@@ -210,6 +212,7 @@ pub const Chat = struct {
         c.coder = k;
         c.coder_text = rules;
         k.skills = &c.skills;
+        c.disp.peek = &k.peek;
         c.setTools();
     }
 
@@ -339,7 +342,7 @@ pub const Chat = struct {
         if (c.log_color) { // dim, word-wrapped to the terminal
             const s = try std.fmt.allocPrint(c.gpa, fmt, args);
             defer c.gpa.free(s);
-            var r: Renderer = .{ .out = w, .width = c.disp.width, .margin = c.disp.margin(), .flows = c.disp.flows, .markdown = false, .base = "\x1b[2m" };
+            var r: Renderer = .{ .out = w, .width = c.disp.textWidth(), .margin = c.disp.margin(), .flows = c.disp.flows, .markdown = false, .base = theme_zig.dim };
             try r.feed(s);
             try r.finish();
         } else {
@@ -374,9 +377,9 @@ pub const Chat = struct {
                 try w.print("{s}{f}\n", .{ if (k == 0) "error: " else "", text_mod.safe(s) });
                 continue;
             }
-            for (try Renderer.lines(a, s, @max(c.disp.textWidth(), margin + 28) - margin - 2, .{ .out = undefined, .cell = true, .markdown = false, .base = if (k == 1) "\x1b[2m" else "" }), 0..) |l, i| {
+            for (try Renderer.lines(a, s, @max(c.disp.textWidth(), margin + 28) - margin - 2, .{ .out = undefined, .cell = true, .markdown = false, .base = if (k == 1) theme_zig.dim else "" }), 0..) |l, i| {
                 try w.splatByteAll(' ', margin);
-                try w.print("{s}{s}\x1b[0m\n", .{ if (i == 0 and k == 0) "\x1b[33m●\x1b[0m " else "  ", l });
+                try w.print("{s}{s}" ++ theme_zig.reset ++ "\n", .{ if (i == 0 and k == 0) theme_zig.bad ++ theme_zig.dot ++ theme_zig.reset ++ " " else "  ", l });
             }
         }
         try w.flush();
@@ -416,7 +419,7 @@ pub const Chat = struct {
             const margin = c.disp.margin();
             for (try Renderer.lines(arena.allocator(), s, @max(c.disp.width, margin + 28) - margin - 8, .{ .out = undefined, .cell = true, .markdown = false }), 0..) |l, i| {
                 try w.splatByteAll(' ', margin);
-                try w.print("{s}{s}\x1b[0m\n", .{ if (i == 0) "\x1b[31merror:\x1b[0m " else "       ", l });
+                try w.print("{s}{s}" ++ theme_zig.reset ++ "\n", .{ if (i == 0) theme_zig.bad ++ "error:" ++ theme_zig.reset ++ " " else "       ", l });
             }
         } else {
             if (c.disp.docked) try w.splatByteAll(' ', c.disp.margin());
@@ -427,13 +430,11 @@ pub const Chat = struct {
 
     pub fn banner(c: *Chat) !void {
         const w = c.log;
+        const bold, const dim, const off = if (c.disp.color) .{ theme_zig.bold, theme_zig.dim, theme_zig.reset } else .{ "", "", "" };
+        if (c.disp.flows) try w.writeAll("\n"); // (at the top of the window)
         try w.splatByteAll(' ', c.disp.margin());
         var v: [48]u8 = undefined;
-        try w.print("{s}Zinc{s} {s}{s}{s}   {f}\n", .{
-            if (c.disp.color) @import("theme.zig").strong else "", if (c.disp.color) "\x1b[0m" else "",
-            if (c.disp.color) "\x1b[2m" else "",                   info.build(&v, @import("build_info").version, @import("build_info").commit),
-            if (c.disp.color) "\x1b[0m" else "",                   text_mod.safe(c.info.model),
-        });
+        try w.print("{s}Zinc{s} {s}{s}{s}   {f}\n", .{ bold, off, dim, info.build(&v, @import("build_info").version, @import("build_info").commit), off, text_mod.safe(c.info.model) });
         c.disp.last = .note;
         if (c.eng == .remote) try info.banner(c) else try c.note("experts {s}, trunk {s}, context {d}, images {s}{s}", .{
             c.info.experts,                         c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off",
@@ -699,6 +700,7 @@ pub const Chat = struct {
     fn began(c: *Chat) void {
         c.t0 = std.Io.Clock.awake.now(c.io).nanoseconds;
         c.steps = 0;
+        if (c.eng == .remote) c.spent0 = if (c.eng.remote.who) |w| w.spent() else 0;
         c.disp.began();
     }
 
@@ -941,7 +943,10 @@ pub const Chat = struct {
         }
         try c.save();
         if (c.disp.docked) {
-            c.disp.finished(stats_line.brief(&c.disp.done_buf, c.steps, @intCast(@divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - c.t0, std.time.ns_per_ms)), r.stats));
+            var cost: [24]u8 = undefined;
+            var ended: [96]u8 = undefined;
+            const paid = if (c.eng == .remote) if (c.eng.remote.who) |w| w.price(&cost, w.spent() - c.spent0) else "" else "";
+            try c.disp.finished(stats_line.brief(&ended, @intCast(@divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - c.t0, std.time.ns_per_ms)), paid, r.stats));
         } else try c.status(r.stats);
         if (r.stats.truncated) {
             c.cut = true;

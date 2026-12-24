@@ -429,12 +429,10 @@ pub fn run(c: *Chat) !void {
     defer ar.deinit();
     const v = try view(ar.allocator(), c);
     if (c.disp.docked) try c.disp.gap(.note);
-    const bg = c.disp.th.bg orelse .{ 0, 0, 0 };
     try view_zig.draw(ar.allocator(), c.log, v, .{
         .color = c.log_color,
-        .light = @as(u32, bg[0]) + bg[1] + bg[2] > 384,
         .margin = c.disp.margin(),
-        .width = c.disp.width -| 1,
+        .width = c.disp.textWidth(),
     });
     try c.log.flush();
 }

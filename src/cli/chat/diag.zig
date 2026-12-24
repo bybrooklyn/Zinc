@@ -2,6 +2,7 @@
 //! stderr in the middle of the live line. In the interactive chat stderr goes to a file
 //! instead; each new line, once, is shown dim above the prompt (`flush`).
 const std = @import("std");
+const theme = @import("theme.zig");
 const libc = @import("../../sys/pc.zig").c;
 const win = @import("builtin").os.tag == .windows;
 
@@ -87,7 +88,7 @@ pub const Capture = struct {
         const h = std.hash.Wyhash.hash(0, line);
         const e = c.shown.getOrPut(gpa, h) catch return;
         if (e.found_existing) return;
-        w.print("{s}{s}· {s}{s}\n", .{ c.lead, if (color) "\x1b[2m" else "", line, if (color) "\x1b[0m" else "" }) catch {};
+        w.print("{s}{s}· {s}{s}\n", .{ c.lead, if (color) theme.dim else "", line, if (color) theme.reset else "" }) catch {};
     }
 };
 

@@ -1,6 +1,7 @@
 //! `zn doctor [--model DIR] [--experts FILE] [--deep]`: checks the machine and the files,
 //! says how to fix each problem, exits 2 when something blocks running.
 const std = @import("std");
+const theme = @import("chat/theme.zig");
 const libc = @import("../sys/pc.zig").c;
 const builtin = @import("builtin");
 const chk = @import("doctor_check.zig");
@@ -42,9 +43,9 @@ pub const Report = struct {
             .warn => r.warns += 1,
             else => {},
         }
-        const tags = [_][2][]const u8{ .{ "\x1b[32m", " ok " }, .{ "\x1b[2m", " -- " }, .{ "\x1b[33m", "warn" }, .{ "\x1b[31m", "FAIL" } };
+        const tags = [_][2][]const u8{ .{ theme.good, " ok " }, .{ theme.dim, " -- " }, .{ theme.warn, "warn" }, .{ theme.bad, "FAIL" } };
         const t = tags[@backingInt(lv)];
-        if (r.color) try r.out.print("{s}{s}\x1b[0m", .{ t[0], t[1] }) else try r.out.writeAll(t[1]);
+        if (r.color) try r.out.print("{s}{s}" ++ theme.reset, .{ t[0], t[1] }) else try r.out.writeAll(t[1]);
         try r.out.print(" {s: <12} " ++ fmt ++ "\n", .{what} ++ args);
     }
     pub fn fix(r: *Report, comptime fmt: []const u8, args: anytype) !void {
@@ -63,7 +64,7 @@ pub const Report = struct {
         return r.blocks > 0 and r.instead.len == 0;
     }
     fn section(r: *Report, name: []const u8) !void {
-        if (r.color) try r.out.print("\n\x1b[1;36m{s}\x1b[0m\n", .{name}) else try r.out.print("\n{s}\n", .{name});
+        if (r.color) try r.out.print("\n" ++ theme.bold ++ "{s}" ++ theme.reset ++ "\n", .{name}) else try r.out.print("\n{s}\n", .{name});
     }
 };
 

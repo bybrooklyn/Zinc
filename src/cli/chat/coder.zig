@@ -9,6 +9,7 @@ const Mode = settings.Mode;
 const Result = @import("../../tools/tool.zig").Result;
 const tool = @import("../../tools/tool.zig");
 const shell_zig = @import("../../tools/shell.zig");
+const outcome = @import("../../tools/outcome.zig");
 const Jobs = @import("../../tools/jobs.zig").Jobs;
 const Job = @import("../../tools/jobs.zig").Job;
 const Picture = @import("../../tools/picture.zig").Picture;
@@ -190,6 +191,7 @@ pub const Coder = struct {
     who: ?*@import("who.zig").Who = null, // other models, and what they need here
     rest: []const Call = &.{}, // the calls of this reply after the one that runs
     checks: check.State = .{},
+    peek: shell_zig.Peek = .{}, // what the command that runs prints (display.zig)
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
     outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
     sink: ?Sink = null, // of the running call
@@ -347,6 +349,11 @@ pub const Coder = struct {
     /// The same for the user's hooks, in Claude Code's words.
     pub fn modeName(c: *const Coder) []const u8 {
         return if (c.planning) "plan" else if (c.mode == .manual) "default" else "auto";
+    }
+
+    /// It is not the usual one: it changes nothing, or it no longer asks about changes.
+    pub fn modeOdd(c: *const Coder) bool {
+        return c.planning or (c.mode == .manual and c.always);
     }
 
     /// The call as the hooks know it: a plugin's tool is the command that it runs.
@@ -724,6 +731,8 @@ pub const Coder = struct {
             .stop = sink.stop,
             .stop_ctx = sink.ctx,
             .held = c.held,
+            .peek = &c.peek,
+            .peek_n = c.peek.begin(),
         };
         const box: ?NpmBox = if (installs) NpmBox.into(a, c.project.io, &opts, c.tmp orelse cache) catch |e| return bad(a, "run_command", @errorName(e)) else null;
         defer if (box) |*b| b.drop();
@@ -772,7 +781,7 @@ pub const Coder = struct {
             .ok = r.end == .exited and r.code == 0,
             .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0) ground_zig.hint else "", astray, lost.model }),
             .summary = try std.mem.concat(a, u8, &.{ if (outside and !free) "Ran outside the sandbox: " else "Ran ", first }),
-            .preview = try std.mem.concat(a, u8, &.{ if (r.end == .exited and r.code == 0) try ending(a, "", r.text, 3) else try ending(a, end, r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
+            .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, r.end == .exited and r.code == 0), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
     }
 
@@ -807,7 +816,7 @@ pub const Coder = struct {
         j.told = true;
         const how, const text = try ended(a, j);
         const good = if (j.got) |r| r.end == .exited and r.code == 0 else |_| false;
-        return .{ .ok = good, .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]", .{ text, if (text.len == 0 or text[text.len - 1] == '\n') "" else "\n", how }), .summary = try std.fmt.allocPrint(a, "Job {d} ended: {s}", .{ j.id, j.name }), .preview = try ending(a, if (good) "" else how, text, 3) };
+        return .{ .ok = good, .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]", .{ text, if (text.len == 0 or text[text.len - 1] == '\n') "" else "\n", how }), .summary = try std.fmt.allocPrint(a, "Job {d} ended: {s}", .{ j.id, j.name }), .preview = try ending(a, try went(a, text, how, good), text, 4) };
     }
 
     /// The jobs that ended since the model last heard of them; "": none.
@@ -1002,6 +1011,12 @@ test "a command's step is named by what it does" {
         .{ "echo x > a", "echo x > a" },
         .{ "cd /other && ls", "cd /other && ls" },
     }) |t| try std.testing.expectEqualStrings(t[1], headline(t[0], "/w/p"));
+}
+
+/// How it went, for the step's line: "4 passed", "exit 1   a.c:3: expected ';'"; nothing to say: "".
+fn went(a: Allocator, text: []const u8, end: []const u8, ok: bool) ![]const u8 {
+    const x = try outcome.read(a, text, end, ok) orelse return "";
+    return outcome.join(a, .{ .how = x.how, .why = x.why[0..@min(x.why.len, 300)], .bad = x.bad });
 }
 
 /// `end`, how much is left out, and the last `n` lines.

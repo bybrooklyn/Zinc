@@ -241,7 +241,7 @@ pub const Board = struct {
         if (b.live) |l| l.f(l.ctx, b) catch {};
         const W = @min(width -| 1, widest);
         const dim = if (color) theme.dim else "";
-        const bold = if (color) "\x1b[1m" else "";
+        const bold = if (color) theme.bold else "";
         const off = if (color) theme.reset else "";
         var out: panel.Panel.Drawn = .{};
         var cut: [600]u8 = undefined;

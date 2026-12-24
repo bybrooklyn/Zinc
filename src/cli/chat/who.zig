@@ -260,7 +260,10 @@ pub const Who = struct {
 
     /// "$0.42"; "" when nothing costs anything here.
     pub fn bill(w: *const Who, buf: []u8) []const u8 {
-        const d = w.spent();
+        return w.price(buf, w.spent());
+    }
+
+    pub fn price(w: *const Who, buf: []u8, d: f64) []const u8 {
         const priced = if (w.now.load(.acquire)) |c| c.model.price != null and !c.entry.plan and c.far() else false;
         if (d == 0 and !priced) return "";
         return money(buf, d);

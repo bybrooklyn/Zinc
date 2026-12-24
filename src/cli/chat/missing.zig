@@ -2,6 +2,9 @@
 //! which it deleted, who has a copy, and which nothing has a copy of. The model has deleted a
 //! test file whose name it wanted for a script of its own, so it hears of it at once.
 const std = @import("std");
+
+/// The user has to see this, whatever else is folded away (display.zig).
+pub const lost = "Gone for good, /undo has no copy: ";
 const shell = @import("../../tools/shell.zig");
 const undo_zig = @import("../../tools/undo.zig");
 const Undo = undo_zig.Undo;
@@ -70,7 +73,7 @@ pub fn tell(a: Allocator, u: *Undo, tmp: ?[]const u8, since: usize) !Said {
     if (over.list.items.len > 0) try out.print(a, "\n[This changed {s}, and nothing has a copy of what was in there before, not even /undo. Tell the user exactly that.]", .{try over.text(a, 20)});
 
     try none.list.appendSlice(a, over.list.items);
-    return .{ .model = out.items, .user = if (none.list.items.len == 0) "" else try std.fmt.allocPrint(a, "Gone for good, /undo has no copy: {s}", .{try none.text(a, 6)}) };
+    return .{ .model = out.items, .user = if (none.list.items.len == 0) "" else try std.fmt.allocPrint(a, lost ++ "{s}", .{try none.text(a, 6)}) };
 }
 
 /// A copy in the sandbox's /tmp.

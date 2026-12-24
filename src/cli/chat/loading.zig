@@ -42,7 +42,7 @@ pub const Screen = struct {
 
     pub fn show(s: *Screen, st: State, secs: f64) void {
         s.keys();
-        if (!s.drawn) s.out.writeAll("\x1b[?25l\n  " ++ theme.strong ++ "Zinc" ++ theme.reset ++ "\n") catch return;
+        if (!s.drawn) s.out.writeAll("\x1b[?25l\n  " ++ theme.bold ++ "Zinc" ++ theme.reset ++ "\n") catch return;
         s.drawn = true;
         s.out.writeAll("\r") catch return;
         row(s.out, st, secs, term.width(1)) catch return;
@@ -71,7 +71,7 @@ fn row(w: *std.Io.Writer, st: State, secs: f64, cols: usize) !void {
     if (st.total > 0 and st.done < st.total and cols > 60) {
         const bar = 24;
         const n: usize = @intCast(@divTrunc(@as(u128, st.done) * bar, st.total));
-        try w.writeAll("   " ++ theme.accent);
+        try w.writeAll("   " ++ theme.live);
         for (0..n) |_| try w.writeAll("━");
         try w.writeAll(theme.reset ++ theme.dim);
         for (n..bar) |_| try w.writeAll("─");

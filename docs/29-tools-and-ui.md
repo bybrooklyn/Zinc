@@ -338,8 +338,27 @@ terminal's process, not in the server.
 - Ctrl+Z takes back an edit of the line, also one that Ctrl+C or Esc cleared, and Ctrl+Y puts back what was cut. A paste of more than
   8 lines stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
 - The same call three times gets a hint, five times ends the exchange.
-- Under a command stand its last lines, under a new file its first 20. Ctrl+O at the prompt prints all of a step's
-  output or of the file, one of the last 24. A click opens any of the last 400 steps, up to 4 MB of them.
+- **How a chat reads** (display.zig): the model's words are the thread, each with a round dot. What it
+  did between two texts is one grey line right under them (deeds.zig): "Read 3 files, searched for
+  is_late, ran python3 -m unittest   1 of 4 failed   test_late: False is not true". One thing is named,
+  several are counted, what went wrong is in the same line. The line grows where it stands. A change of a
+  file has a line of its own with its diff, the words that changed brighter (change.zig): up to 12 lines,
+  then "+N more lines", and the same for a new file. What once stands does not shrink later. An exchange ends with its time and, at a provider, its price.
+- How a command went is read from what it printed (src/tools/outcome.zig): unittest, pytest, cargo, zig,
+  go, node, jest, vitest, bun and ctest give "12 passed" or "1 of 15 failed" with the first test that
+  failed and its reason; all others "exit 1" and the first error. The model gets the output as before.
+- While a command runs, its last three lines stand under the live line.
+- `Ctrl+O` opens the last line of work in sight, a click any of the last 400 steps (up to 4 MB of them): a
+  line for several steps opens into those, and each of them into all that it said. Again folds it. In the
+  terminal's own history `Ctrl+O` asks which step, and prints it.
+- What stands over a question goes once it is answered: a command joins the line, a change stands as any
+  other. That something is gone for good is never folded away.
+- Text begins at the top of the window; the live line follows it. Text, bars, changes and lines across end
+  together, two columns from the edge and never past 150 (`cap` in screen.zig).
+- **Colours and marks** have their names in one table in theme.zig, each with one meaning: grey what steps
+  back, the live colour what goes on now and a mode that is not the usual one, bright blue code, green and
+  red what came and went or went well and badly. A test fails when a colour is written anywhere else.
+  The grey is ours, at least 4.5 to 1 against the background, not the terminal's dim (cells.zig).
 - A message typed while it works goes to the model at its next step; a `/` command waits for the
   end. Until then both stand over the line (waiting.zig). Up takes the last one back into the line,
   and those before it; Enter keeps the change, an emptied one is dropped, Esc leaves it as it was.

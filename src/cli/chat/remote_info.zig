@@ -62,42 +62,23 @@ pub const Bar = struct {
     tn: usize = 0,
     tokens: usize = 0,
     read: [2]usize = .{ 0, 0 },
-    done_at: i64 = 0,
-    db: [96]u8 = undefined,
-    dn: usize = 0,
-    gb: [80]u8 = undefined, // the branch, asked for now and then
-    gn: usize = 0,
-    g_at: i64 = 0,
-    lb: [300]u8 = undefined,
-    ln: usize = 0,
+    qb: [1200]u8 = undefined,
+    qn: usize = 0,
     rb: [160]u8 = undefined,
     rn: usize = 0,
 
     pub fn fill(b: *Bar, c: *Chat, cols: usize) void {
-        const n = c.disp.now(&b.nb, &b.tb, cols -| 4);
+        const n = c.disp.now(&b.nb, &b.tb, &b.qb, @min(cols, @import("screen.zig").cap) -| 4);
         b.nn = n.what.len;
         b.tn = n.thought.len;
         b.tokens = n.tokens;
         b.read = n.read;
-        b.done_at = n.done_at;
-        b.dn = n.done.len;
-        @memcpy(b.db[0..b.dn], n.done);
+        b.qn = n.tail.len;
         const d = &c.disp;
-        const model_ = c.info.model[0..@min(c.info.model.len, 60)];
-        var p: [600]u8 = undefined;
-        if (c.coder) |k| {
-            const at = @import("term.zig").nowMs();
-            if (at - b.g_at > 2000) {
-                b.g_at = at;
-                b.gn = files.branch(c.io, k.here(), &b.gb).len;
-            }
-            b.ln = len(std.fmt.bufPrint(&b.lb, "{s}{s}{s}", .{ short(&p, k.here()), if (b.gn > 0) text.sep else "", b.gb[0..b.gn] }));
-        } else b.ln = len(std.fmt.bufPrint(&b.lb, "{s}", .{model_}));
         var u: [16]u8 = undefined;
         var l: [16]u8 = undefined;
         var w: std.Io.Writer = .fixed(&b.rb);
         const who = if (c.eng == .remote) c.eng.remote.who else null;
-        if (who != null and c.coder != null and c.eng.remote.far() != null) w.print("{s}" ++ text.sep, .{model_[0..@min(model_.len, 40)]}) catch {};
         if (d.ctx_limit > 0 and d.ctx_used > 0) w.print("{s} of {s}", .{ count(&u, d.ctx_used), @import("stats.zig").size(&l, d.ctx_limit) }) catch {} else if (d.ctx_used > 0) w.print("{s} tokens", .{count(&u, d.ctx_used)}) catch {};
         if (who) |x| {
             var m: [24]u8 = undefined;
@@ -107,19 +88,10 @@ pub const Bar = struct {
         b.rn = w.end;
     }
 
-    fn len(r: std.fmt.BufPrintError![]u8) usize {
-        return if (r) |x| x.len else |_| 0;
-    }
-
-    /// The last exchange has just ended.
-    pub fn fresh(b: *const Bar, at: i64) bool {
-        return at - b.done_at < 1500;
-    }
-
     /// Another one: something in it reads differently now.
-    pub fn hash(b: *const Bar, at: i64) u64 {
-        var h = std.hash.Wyhash.init(@intFromBool(b.fresh(at)));
-        for ([_][]const u8{ b.now(), b.thought(), b.done(), b.left(), b.right(), std.mem.asBytes(&b.tokens), std.mem.asBytes(&b.read) }) |s| {
+    pub fn hash(b: *const Bar) u64 {
+        var h = std.hash.Wyhash.init(0);
+        for ([_][]const u8{ b.now(), b.thought(), b.tail(), b.right(), std.mem.asBytes(&b.tokens), std.mem.asBytes(&b.read) }) |s| {
             h.update(s);
             h.update("\x00");
         }
@@ -132,11 +104,8 @@ pub const Bar = struct {
     pub fn thought(b: *const Bar) []const u8 {
         return b.tb[0..b.tn];
     }
-    pub fn done(b: *const Bar) []const u8 {
-        return b.db[0..b.dn];
-    }
-    pub fn left(b: *const Bar) []const u8 {
-        return b.lb[0..b.ln];
+    pub fn tail(b: *const Bar) []const u8 {
+        return b.qb[0..b.qn];
     }
     pub fn right(b: *const Bar) []const u8 {
         return b.rb[0..b.rn];
@@ -160,15 +129,14 @@ pub fn modelName(buf: []u8, id: []const u8) []const u8 {
     return buf[0..id.len];
 }
 
-test "chat info: the bar's hash changes with what it says, and once the last exchange is no news" {
-    var b: Bar = .{ .done_at = 1000 };
-    @memcpy(b.lb[0..3], "~/a");
-    b.ln = 3;
-    const h = b.hash(1100);
-    try std.testing.expectEqual(h, b.hash(2400));
-    try std.testing.expect(h != b.hash(2600));
-    b.lb[2] = 'b';
-    try std.testing.expect(h != b.hash(1100));
+test "chat info: the bar's hash changes with what it says" {
+    var b: Bar = .{};
+    @memcpy(b.rb[0..3], "14K");
+    b.rn = 3;
+    const h = b.hash();
+    try std.testing.expectEqual(h, b.hash());
+    b.rb[1] = '5';
+    try std.testing.expect(h != b.hash());
 }
 
 test "chat info: the model's name and times as people write them" {

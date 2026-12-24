@@ -27,19 +27,17 @@ const View_ = struct {
     now: []const u8 = "",
     hint: []const u8 = "",
     asks: bool = false, // `now` is a question
-    /// at the right end of that row: figures that change
+    /// behind it: figures that change
     figures: []const u8 = "",
+    tail: []const u8 = "", // and under it what the running command prints: rows, a '\n' after each
     read: [2]usize = .{ 0, 0 }, // a bar: so much, of so much
-    at: i64 = 0, // the time, for the light that runs over `now`
     aside: []const u8 = "", // over all of it: a side question and its answer (btw.zig)
     waiting: []const Row = &.{}, // messages for after this step, `on`: in the line now
     tone: []const u8 = "", // the background the user's messages have
-    done: []const u8 = "", // while nothing goes on: how the last exchange went
-    fresh: bool = false, // it has just ended
-    /// under the line: where you are, or what the line may become
+    /// under the line: the mode, `loose` when it is not the usual one, and what there is to say
+    mode: []const u8 = "",
+    loose: bool = false,
     left: []const u8 = "",
-    mode: []const u8 = "", // after it, in colour when it is not the usual one
-    usual: bool = false,
     right: []const u8 = "",
     menu: []const Row = &.{},
     under: []const u8 = "", // and below that, the subagents (crew.zig): rows, a '\n' after each
@@ -51,8 +49,10 @@ const View_ = struct {
 /// The rows as they are drawn, to write only what changed.
 const Rows = struct {
     b: std.ArrayList(u8) = .empty,
-    ends: [96]usize = undefined,
+    ends: [512]usize = undefined,
     n: usize = 0,
+    free: usize = 0, // empty rows from `free_at` on: the text has not needed them yet
+    free_at: usize = 0,
 
     fn end(r: *Rows) void {
         if (r.n == r.ends.len) return;
@@ -67,6 +67,39 @@ const Rows = struct {
     fn clear(r: *Rows) void {
         r.b.clearRetainingCapacity();
         r.n = 0;
+        r.free = 0;
+    }
+
+    /// `n` empty rows more (less than 0: fewer) at `at`.
+    fn pad(r: *Rows, at: usize, n: isize) void {
+        const by: usize = @abs(n);
+        const here = if (at == 0) 0 else r.ends[at - 1];
+        if (n > 0) {
+            std.mem.copyBackwards(usize, r.ends[at + by .. r.n + by], r.ends[at..r.n]);
+            @memset(r.ends[at..][0..by], here);
+            r.n += by;
+        } else {
+            std.mem.copyForwards(usize, r.ends[at .. r.n - by], r.ends[at + by .. r.n]);
+            r.n -= by;
+        }
+    }
+};
+
+/// What stands where, for a click: rows from the first one down here.
+const Hit = struct {
+    line: usize = 0,
+    first: usize = 0,
+    seen: usize = 0,
+    menu: usize = 0,
+    menu_first: usize = 0,
+    menu_n: usize = 0,
+    panel: usize = 0,
+    place: usize = 0,
+
+    fn move(h: *Hit, by: isize) void {
+        for ([_]*usize{ &h.line, &h.menu, &h.panel, &h.place }) |x| if (x.* > 0) {
+            x.* = @intCast(@as(isize, @intCast(x.*)) + by);
+        };
     }
 };
 
@@ -111,7 +144,8 @@ pub const Dock = struct {
     was: Rows = .{},
     /// what stands where, for a click: from the first of the rows down here
     cut: usize = 0, // the rows that did not fit
-    hit: struct { line: usize = 0, first: usize = 0, seen: usize = 0, menu: usize = 0, menu_first: usize = 0, menu_n: usize = 0, panel: usize = 0, place: usize = 0 } = .{},
+    hit: Hit = .{},
+    th: *const theme.Theme = &.{},
     /// where the line's rows begin, for the text and width they were found for
     starts: std.ArrayList(usize) = .empty,
     of: std.ArrayList(u8) = .empty,
@@ -257,6 +291,7 @@ pub const Dock = struct {
         const from = d.o.items.len;
         if (d.scr) |*x| {
             d.passed();
+            d.grown(x.total());
             x.draw(&d.o, &d.pen, d.rows - d.h) catch {};
         } else if (whole(d.pend.items) > 0) {
             const n = whole(d.pend.items);
@@ -268,6 +303,20 @@ pub const Dock = struct {
             d.pen = .{ .mono = d.mono };
         }
         d.close(at, from, false);
+    }
+
+    /// The text has more rows than its window: it takes of the free ones down here, and what stands
+    /// between the two moves along.
+    fn grown(d: *Dock, n: usize) void {
+        const r = &d.was;
+        const by = @min(n -| (d.rows - d.h), r.free);
+        if (by == 0) return;
+        r.pad(r.free_at, -@as(isize, @intCast(by)));
+        r.free -= by;
+        d.h -= by;
+        d.at_row -|= by;
+        d.hit.move(-@as(isize, @intCast(by)));
+        for (0..r.free_at) |i| d.pen.row(d.gpa, &d.o, d.rows - d.h + 1 + i, null, r.get(i), d.cols) catch {};
     }
 
     fn passed(d: *Dock) void {
@@ -413,8 +462,11 @@ pub const Dock = struct {
         d.hit = .{};
         if (v.panel.len > 0) return d.asking(v);
 
-        // a line still being written has no blank one under it yet
-        if (!d.fresh and v.aside.len + v.thought.len + v.now.len + v.done.len > 0) r.end();
+        // what goes on stands right under the text. Under text from before (scrolled up) only its one
+        // line does, and what was thought does not
+        const up = d.below() > 0;
+        // (a line still being written has no blank one under it yet)
+        if ((up or !d.fresh) and v.aside.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
         if (v.aside.len > 0) {
             var rows = std.mem.splitScalar(u8, v.aside[0 .. v.aside.len - 1], '\n');
             while (rows.next()) |l| {
@@ -423,39 +475,33 @@ pub const Dock = struct {
             }
             r.end();
         }
-        var it = std.mem.splitScalar(u8, v.thought, '\n');
-        while (it.next()) |l| if (l.len > 0) {
-            var cut: [600]u8 = undefined;
-            d.put(&r.b, "  {s}{s}{f}{s}", .{ dim, if (d.color) "\x1b[3m" else "", text.safe(wrap.truncate(&cut, l, d.cols - 3)), off });
+        if (!up and std.mem.trim(u8, v.thought, "\n").len > 0) {
+            d.quiet(v.thought, theme.note);
             r.end();
-        };
-        if (std.mem.trim(u8, v.thought, "\n").len > 0) r.end();
+        }
         if (v.now.len > 0) {
             d.working(v);
             r.end();
-        } else if (v.done.len > 0) {
-            d.put(&r.b, "  {s}", .{if (v.fresh) "" else dim});
-            d.ends(v.done, text.width(v.done), v.figures);
-            r.b.appendSlice(d.gpa, off) catch {};
-            r.end();
+            if (!up) d.quiet(v.tail, theme.dim);
         }
-        if (v.waiting.len > 0 and v.now.len + v.done.len > 0) r.end();
+        if (v.waiting.len > 0 and v.now.len > 0) r.end();
         // as a message that is sent looks, but dim, and it says that it waits
         for (v.waiting) |m| {
             var cut: [600]u8 = undefined;
             const nl = std.mem.indexOfScalar(u8, m.name, '\n') orelse m.name.len;
             const label = if (m.on) "editing" else "queued";
-            const have = d.cols -| (label.len + 7);
+            const have = d.wide() -| (label.len + 6);
             const t = wrap.truncate(&cut, m.name[0..nl], have);
             const more = if (nl < m.name.len) " …" else "";
-            d.put(&r.b, "{s}  {s}{f}{s}", .{ v.tone, dimOn(d), text.safe(t), more });
-            r.b.appendNTimes(d.gpa, ' ', d.cols -| (2 + text.width(t) + text.width(more) + label.len + 1)) catch {};
-            d.put(&r.b, "{s}{s} {s}", .{ if (d.color) "\x1b[22;36m" else "", label, off });
+            d.put(&r.b, "{s}{s}" ++ theme.pick ++ " {f}{s}", .{ v.tone, dimOn(d), text.safe(t), more });
+            r.b.appendNTimes(d.gpa, ' ', d.wide() -| (2 + text.width(t) + text.width(more) + label.len + 2)) catch {};
+            d.put(&r.b, "{s}  {s}", .{ label, off });
             r.end();
         }
-        if (v.now.len + v.done.len + v.waiting.len > 0) r.end();
+        if (v.now.len + v.waiting.len > 0) r.end();
+        const over = r.n;
         const top = r.n;
-        d.rule(v.asks);
+        d.rule();
 
         const inner = d.cols - 3; // "› ", and the cursor after the last column
         d.wrapped(v.line, inner);
@@ -464,7 +510,7 @@ pub const Dock = struct {
         const seen = @min(all.len, @max(1, @min(10, d.rows / 3)));
         const first = @min(at -| (seen - 1), all.len - seen); // the cursor's row shows
         for (first..first + seen) |i| {
-            d.put(&r.b, "{s}{s}{s} ", .{ dimOn(d), if (i == 0) "›" else " ", off });
+            d.put(&r.b, "{s}{s}{s} ", .{ dimOn(d), if (i == 0) theme.pick else " ", off });
             if (v.line.len == 0) {
                 var cut: [200]u8 = undefined;
                 d.put(&r.b, "{s}{s}{s}", .{ dim, wrap.truncate(&cut, v.empty, inner), off });
@@ -475,7 +521,7 @@ pub const Dock = struct {
             }
             r.end();
         }
-        d.rule(v.asks);
+        d.rule();
         d.hit = .{ .line = top + 1, .first = first, .seen = seen, .menu = r.n };
         if (v.menu.len > 0) d.list(v.menu, (d.rows - 2) -| (seen + 2)) else {
             d.hit.place = r.n;
@@ -484,7 +530,7 @@ pub const Dock = struct {
             d.crewRows(v.under);
         }
 
-        d.put_rows(top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), true);
+        d.put_rows(d.fill(over) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), true);
     }
 
     fn crewRows(d: *Dock, rows: []const u8) void {
@@ -498,25 +544,53 @@ pub const Dock = struct {
 
     fn asking(d: *Dock, v: View) void {
         const r = &d.new;
-        d.rule(false);
+        d.rule();
         var it = std.mem.splitScalar(u8, v.panel[0 .. v.panel.len - 1], '\n');
         while (it.next()) |l| {
             r.b.appendSlice(d.gpa, l) catch {};
             r.end();
         }
-        d.rule(false);
+        d.rule();
         d.hit.place = r.n;
         d.place(v);
         r.end();
         d.hit.panel = 1;
         const c = v.panel_cur orelse .{ 0, 0 };
-        d.put_rows(1 + c[0], c[1], v.panel_cur != null);
+        d.put_rows(d.fill(0) + 1 + c[0], c[1], v.panel_cur != null);
+    }
+
+    /// Rows that step back, set in like the text.
+    fn quiet(d: *Dock, rows: []const u8, look: []const u8) void {
+        var it = std.mem.splitScalar(u8, rows, '\n');
+        while (it.next()) |l| if (l.len > 0) {
+            var cut: [600]u8 = undefined;
+            d.put(&d.new.b, "  {s}{f}{s}", .{ if (d.color) look else "", text.safe(wrap.truncate(&cut, l, d.wide() - 4)), if (d.color) theme.reset else "" });
+            d.new.end();
+        };
+    }
+
+    /// The text begins at the top of the window. The rows it does not need stand empty over the
+    /// line, from row `at` on. How many those are.
+    fn fill(d: *Dock, at: usize) usize {
+        const r = &d.new;
+        const x = if (d.scr) |*x| x else return 0;
+        const n = @min(d.rows -| (r.n + x.total()), r.ends.len - r.n);
+        r.pad(at, @intCast(n));
+        r.free = n;
+        r.free_at = at;
+        d.hit.move(@intCast(n));
+        return n;
+    }
+
+    /// Columns for all that has an end at the right.
+    pub fn wide(d: *const Dock) usize {
+        return @min(d.cols, screen.cap);
     }
 
     /// Write the new rows where they differ, and stand at `cur_row`, `cur_col` of them.
     fn put_rows(d: *Dock, cur_row: usize, cur_col: usize, cursor: bool) void {
         const r = &d.new;
-        const h = @min(r.n, d.rows - 2);
+        const h = @min(r.n, d.rows - @as(usize, if (d.scr == null) 2 else 1));
         const cut = r.n - h; // a window too low for all of it: the first rows go
         d.cut = cut;
         const moved = h != d.h or cur_row -| cut != d.at_row or cur_col != d.at_col or cursor == d.hidden;
@@ -537,96 +611,70 @@ pub const Dock = struct {
         std.mem.swap(Rows, &d.new, &d.was);
     }
 
-    /// "⠹ Running the tests                      3 steps   12s   1.2K tokens   84 tok/s"
+    /// "⠹ Running the tests   12s   1.2K tokens   esc stops it"
     fn working(d: *Dock, v: View) void {
         const b = &d.new.b;
         const dim = if (d.color) theme.dim else "";
         const off = if (d.color) theme.reset else "";
-        const colour = if (!d.color) "" else if (v.asks) "\x1b[1;33m" else theme.accent;
-        const have = d.cols - 3;
-        d.put(b, "{s}{s}{s} ", .{ colour, if (v.spin.len > 0) v.spin else "?", off });
+        const live = if (d.color) theme.live else "";
+        const have = d.wide() - 4;
         var cut: [400]u8 = undefined;
         const now = wrap.truncate(&cut, v.now, have);
+        d.put(b, "{s}{s} {f}{s}", .{ live, if (v.spin.len > 0) v.spin else "?", text.safe(now), off });
         var w = text.width(now);
-        if (v.asks or !d.color or v.spin.len == 0) {
-            d.put(b, "{s}{f}{s}", .{ if (v.asks) colour else "", text.safe(now), off });
-        } else d.lit(now, v.at);
         const bar = 20;
         if (v.read[1] > 0 and w + 2 + bar < have) {
             const n = @min(bar, (v.read[0] * bar + v.read[1] / 2) / v.read[1]);
             d.put(b, "  ", .{});
             for (0..n) |_| b.appendSlice(d.gpa, "━") catch {};
-            d.put(b, "{s}{s}", .{ off, dim });
+            d.put(b, "{s}", .{dim});
             for (n..bar) |_| b.appendSlice(d.gpa, "─") catch {};
             b.appendSlice(d.gpa, off) catch {};
             w += 2 + bar;
         }
-        if (v.hint.len > 0 and w + text.sep.len + text.width(v.hint) <= have) {
-            d.put(b, "{s}{s}{f}{s}", .{ dim, text.sep, text.safe(v.hint), off });
-            w += text.sep.len + text.width(v.hint);
-        }
         b.appendSlice(d.gpa, dim) catch {};
-        d.right(w, v.figures);
-        b.appendSlice(d.gpa, off) catch {};
-    }
-
-    /// `s`, with a light that runs over it from left to right.
-    fn lit(d: *Dock, s: []const u8, at: i64) void {
-        const b = &d.new.b;
-        const all: i64 = @intCast(text.width(s) + 24); // it is away for a while between two passes
-        const spot = @mod(@divTrunc(at, 40), all) - 4;
-        var i: usize = 0;
-        var col: i64 = 0;
-        var was: u8 = 0;
-        while (i < s.len) {
-            const j = text.next(s, i);
-            const far = @abs(col - spot);
-            const level: u8 = if (far <= 1) 2 else if (far <= 3) 1 else 0;
-            if (level != was) b.appendSlice(d.gpa, switch (level) {
-                0 => theme.reset,
-                else => "\x1b[0;1m",
-            }) catch {};
-            was = level;
-            d.put(b, "{f}", .{text.safe(s[i..j])});
-            col += @intCast(text.seqWidth(s[i..j]));
-            i = j;
+        for ([_][]const u8{ v.figures, v.hint }) |s| { // what does not fit is left out, the last first
+            var it = std.mem.splitSequence(u8, s, text.sep);
+            while (it.next()) |x| {
+                const n = text.sep.len + text.width(x);
+                if (x.len == 0 or w + n > have) continue;
+                d.put(b, "{s}{f}", .{ text.sep, text.safe(x) });
+                w += n;
+            }
         }
-        b.appendSlice(d.gpa, theme.reset) catch {};
-    }
-
-    /// `s` at the left, the figures at the right.
-    fn ends(d: *Dock, s: []const u8, w: usize, figures: []const u8) void {
-        d.put(&d.new.b, "{f}", .{text.safe(s)});
-        d.right(w, figures);
+        b.appendSlice(d.gpa, off) catch {};
     }
 
     /// Figures to the row's end, `w` columns being taken; the first ones go where they do not fit.
     fn right(d: *Dock, w: usize, figures: []const u8) void {
-        const have = d.cols - 3;
+        const have = d.wide() - 4;
         var r = figures;
         while (r.len > 0 and w + text.width(r) + 2 > have) r = if (std.mem.indexOf(u8, r, text.sep)) |i| r[i + text.sep.len ..] else "";
+        if (r.len == 0) return;
         d.new.b.appendNTimes(d.gpa, ' ', have -| w -| text.width(r)) catch {};
         d.put(&d.new.b, "{f}", .{text.safe(r)});
     }
 
-    fn rule(d: *Dock, asks: bool) void {
+    fn rule(d: *Dock) void {
         const b = &d.new.b;
-        if (d.color) b.appendSlice(d.gpa, if (asks) "\x1b[33m" else theme.dim) catch {};
-        for (0..d.cols) |_| b.appendSlice(d.gpa, "─") catch {};
+        if (d.color) b.appendSlice(d.gpa, d.th.rule.seq()) catch {};
+        for (0..d.wide()) |_| b.appendSlice(d.gpa, "─") catch {};
         if (d.color) b.appendSlice(d.gpa, theme.reset) catch {};
         d.new.end();
     }
 
-    /// Where you are at the left; the right side loses its first parts (at `text.sep`) until both fit.
+    /// The mode and what there is to say at the left, the figures at the right as far as there is room.
     fn place(d: *Dock, v: View) void {
-        const left, const mode, const figures = .{ v.left, v.mode, v.right };
+        const b = &d.new.b;
+        const dim = if (d.color) theme.dim else "";
+        const off = if (d.color) theme.reset else "";
         var lb: [300]u8 = undefined;
-        const m = if (mode.len > 0) text.width(text.sep) + text.width(mode) else 0;
-        const l = wrap.truncate(&lb, left, (d.cols - 3) -| m);
-        d.put(&d.new.b, "  {s}{f}", .{ if (d.color) theme.dim else "", text.safe(l) });
-        if (m > 0) if (d.color and !v.usual) d.put(&d.new.b, "{s}{s}{s}{f}{s}{s}", .{ theme.reset, text.sep, theme.accent, text.safe(mode), theme.reset, theme.dim }) else d.put(&d.new.b, "{s}{f}", .{ text.sep, text.safe(mode) });
-        d.right(text.width(l) + m, figures);
-        if (d.color) d.new.b.appendSlice(d.gpa, theme.reset) catch {};
+        const m = text.width(v.mode);
+        const between = if (m > 0 and v.left.len > 0) text.sep else "";
+        const l = wrap.truncate(&lb, v.left, (d.wide() - 4) -| (m + between.len));
+        d.put(b, "  {s}{f}{s}{s}{s}{f}", .{ if (!d.color) "" else if (v.loose) theme.live else dim, text.safe(v.mode), off, dim, between, text.safe(l) });
+        d.right(m + between.len + text.width(l), v.right);
+        b.appendSlice(d.gpa, off) catch {};
     }
 
     fn dimOn(d: *const Dock) []const u8 {
@@ -645,7 +693,7 @@ pub const Dock = struct {
         const menu = all[d.hit.menu_first..][0..n];
         const dim = if (d.color) theme.dim else "";
         const off = if (d.color) theme.reset else "";
-        const have = d.cols - 3;
+        const have = d.wide() - 4;
         var w: usize = 0;
         for (menu) |m| w = @max(w, text.width(m.name));
         w = @min(w, have);
@@ -653,7 +701,7 @@ pub const Dock = struct {
             var nb: [400]u8 = undefined;
             var tb: [400]u8 = undefined;
             const name = wrap.truncate(&nb, m.name, w);
-            d.put(&d.new.b, "{s}{s} {f}{s}", .{ if (m.on and d.color) theme.strong else "", if (m.on) "›" else " ", text.safe(name), off });
+            d.put(&d.new.b, "{s}{s} {f}{s}", .{ if (m.on and d.color) theme.picked else "", if (m.on) theme.pick else " ", text.safe(name), off });
             if (m.note.len > 0 and w + 8 < have) {
                 d.new.b.appendNTimes(d.gpa, ' ', w - text.width(name) + 2) catch {};
                 d.put(&d.new.b, "{s}{f}{s}", .{ if (m.on) "" else dim, text.safe(wrap.truncate(&tb, m.note, have - w - 2)), off });
@@ -686,7 +734,7 @@ pub const Dock = struct {
 
     /// The row of the question under a click.
     pub fn inPanel(d: *const Dock, y: usize) ?usize {
-        return if (d.hit.panel > 0 and y + d.cut >= 1) y + d.cut - 1 else null;
+        return if (d.hit.panel > 0 and y + d.cut >= d.hit.panel) y + d.cut - d.hit.panel else null;
     }
 
     /// Where the line's rows begin; found again only when the line or the width changed.
@@ -839,6 +887,56 @@ fn lastShown(s: []const u8) ?u8 {
         } else if (i < s.len and s[i] == ']') i = std.mem.indexOfScalarPos(u8, s, i, 7) orelse s.len;
     }
     return last;
+}
+
+test "chat dock: the text begins at the top, and what stands under the free rows is where a click finds it" {
+    const a = std.testing.allocator;
+    var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 40, .rows = 20, .scr = .{ .gpa = a, .width = 40 } };
+    defer {
+        d.scr.?.deinit();
+        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(a);
+        d.starts.deinit(a);
+    }
+    var past: std.ArrayList(u8) = .empty;
+    const T = struct {
+        /// The row of the box with `s` in it.
+        fn at(x: *Dock, s: []const u8) !usize {
+            for (0..x.was.n) |i| if (std.mem.indexOf(u8, x.was.get(i), s) != null) return i;
+            return error.TestUnexpectedResult;
+        }
+    };
+    for (0..30) |i| { // from an empty chat to one that is longer than the window
+        try d.scr.?.add("words\n", &past);
+        d.stale = true;
+        d.show(.{ .line = "typed", .cur = 5, .now = "Running", .tail = "out\n", .mode = "auto" });
+        const text_rows = d.rows - d.h;
+        try std.testing.expectEqual(@min(i + 2, 20 - 7), text_rows); // the words, and the empty row under them
+        try std.testing.expectEqual(@as(usize, 0), try T.at(&d, "Running")); // right under the words
+        try std.testing.expectEqual(@as(usize, 1), try T.at(&d, "out"));
+        try std.testing.expectEqual(d.h - 1, try T.at(&d, "auto")); // and the mode in the last row
+        try std.testing.expectEqual(@as(?usize, 3), d.inLine("typed", d.h - 3, 5));
+        try std.testing.expect(d.inPlace(d.h - 1) and !d.inPlace(d.h - 2) and d.inPanel(3) == null);
+        d.stale = true;
+        d.show(.{ .panel = "  Which?\n\n› 1. Yes\n  2. No\n", .mode = "auto" });
+        const yes = try T.at(&d, "1. Yes");
+        try std.testing.expectEqual(d.h - 4, yes);
+        try std.testing.expectEqual(@as(?usize, 2), d.inPanel(yes));
+        try std.testing.expectEqual(@as(?usize, 3), d.inPanel(yes + 1));
+        if (i < 10) try std.testing.expectEqual(@as(?usize, null), d.inPanel(0)); // an empty row over it
+    }
+    // the text takes free rows by itself, between two pictures of the box
+    d.scr.?.b.clearRetainingCapacity();
+    d.scr.?.rows.clearRetainingCapacity();
+    try d.scr.?.add("one\n", &past);
+    d.show(.{ .now = "Running", .mode = "auto" });
+    const free = d.was.free;
+    const h = d.h;
+    try d.scr.?.add("two\nthree\n", &past);
+    d.stale = true;
+    d.paint();
+    try std.testing.expect(d.was.free == free - 2 and d.h == h - 2 and d.inPlace(d.h - 1));
+    try std.testing.expectEqual(d.h - 1, try T.at(&d, "auto"));
+    try std.testing.expectEqual(@as(usize, 0), past.items.len);
 }
 
 test "chat dock: a chunk is written up to its last whole character and sequence" {
