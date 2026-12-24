@@ -27,11 +27,19 @@ pub const LaunchSpec = struct {
     default_url: []const u8,
 };
 
-/// The exact env vars `zn <agent>` sets, as `KEY=value` (value not NUL-terminated).
-pub fn agentEnv(a: std.mem.Allocator, agent: Agent, port: u16) ![]const [2][]const u8 {
+/// The context a harness is told: the running server's own, at most this. It makes room as it nears
+/// that size, and past 200K a reply is slow and seldom fits the RAM, whatever --ctx says.
+const ctx_told_most = 200_000;
+
+fn told(ctx: ?usize) ?usize {
+    return @min(ctx orelse return null, ctx_told_most);
+}
+
+/// The exact env vars `zn <agent>` sets, as `KEY=value` (value not NUL-terminated). `ctx`: the
+/// running server's context (null: not known yet).
+pub fn agentEnv(a: std.mem.Allocator, agent: Agent, port: u16, ctx: ?usize) ![]const [2][]const u8 {
     const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{port});
     const v1 = if (agent != .claude) try std.fmt.allocPrint(a, "{s}/v1", .{base}) else base;
-    const arr = try a.alloc([2][]const u8, if (agent == .claude) 9 else 2);
     if (agent == .claude) {
         const rows = [_][2][]const u8{
             .{ "ANTHROPIC_BASE_URL", base },
@@ -44,17 +52,16 @@ pub fn agentEnv(a: std.mem.Allocator, agent: Agent, port: u16) ![]const [2][]con
             .{ "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1" },
             .{ "ANTHROPIC_CUSTOM_HEADERS", "X-Zinc-Think: auto" },
         };
-        @memcpy(arr, &rows);
-    } else {
-        arr[0] = .{ "OPENAI_BASE_URL", v1 };
-        arr[1] = .{ "OPENAI_API_KEY", "zinc" };
+        const n = told(ctx) orelse return a.dupe([2][]const u8, &rows);
+        // it does not know the model, and would take a size of its own for it
+        return a.dupe([2][]const u8, &(rows ++ [_][2][]const u8{.{ "CLAUDE_CODE_MAX_CONTEXT_TOKENS", try std.fmt.allocPrint(a, "{d}", .{n}) }}));
     }
-    return arr;
+    return a.dupe([2][]const u8, &.{ .{ "OPENAI_BASE_URL", v1 }, .{ "OPENAI_API_KEY", "zinc" } });
 }
 
-fn envHint(a: std.mem.Allocator, agent: Agent, port: u16) ![]const u8 {
+fn envHint(a: std.mem.Allocator, agent: Agent, port: u16, ctx: ?usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    for (try agentEnv(a, agent, port), 0..) |kv, i| {
+    for (try agentEnv(a, agent, port, ctx), 0..) |kv, i| {
         if (i > 0) try out.append(a, ' ');
         try out.print(a, "{s}={s}", .{ kv[0], kv[1] });
     }
@@ -423,7 +430,7 @@ pub fn specFor(agent: Agent) LaunchSpec {
     };
 }
 
-pub fn persistPiConfig(io: std.Io, home: []const u8, port: u16, out: *std.Io.Writer) !void {
+pub fn persistPiConfig(io: std.Io, home: []const u8, port: u16, ctx: ?usize, out: *std.Io.Writer) !void {
     var dir_buf: [512]u8 = undefined;
     const dir_path = try std.fmt.bufPrint(&dir_buf, "{s}/.pi/agent", .{home});
     try std.Io.Dir.cwd().createDirPath(io, dir_path);
@@ -432,7 +439,9 @@ pub fn persistPiConfig(io: std.Io, home: []const u8, port: u16, out: *std.Io.Wri
     const file_path = try std.fmt.bufPrint(&file_buf, "{s}/models.json", .{dir_path});
 
     var json_buf: [1024]u8 = undefined;
-    const zinc = try std.fmt.bufPrint(&json_buf, "{{\"baseUrl\": \"http://127.0.0.1:{d}/v1\", \"apiKey\": \"zinc\", \"api\": \"openai-completions\", \"models\": [{{\"id\": \"qwen4-35b-a3b\", \"name\": \"Qwen4-35B-A3B (zinc local)\"}}]}}", .{port});
+    var size_buf: [96]u8 = undefined; // without it Pi takes 128,000, and room for a reply of 16,384
+    const sizes = if (told(ctx)) |n| try std.fmt.bufPrint(&size_buf, ", \"contextWindow\": {d}, \"maxTokens\": {d}", .{ n, @min(n, 16384) }) else "";
+    const zinc = try std.fmt.bufPrint(&json_buf, "{{\"baseUrl\": \"http://127.0.0.1:{d}/v1\", \"apiKey\": \"zinc\", \"api\": \"openai-completions\", \"models\": [{{\"id\": \"qwen4-35b-a3b\", \"name\": \"Qwen4-35B-A3B (zinc local)\"{s}}}]}}", .{ port, sizes });
     // the user's other providers stay: only providers.zinc is set
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
@@ -483,12 +492,6 @@ fn codexArgs(io: std.Io, a: std.mem.Allocator, port: u16) ![]const []const u8 {
     return list.items;
 }
 
-/// opencode settings for zinc: an OpenAI-compatible provider pointing here as the model, and
-/// the user's MCP servers (from ~/.config/opencode/opencode.json) switched off.
-fn opencodeConfig(io: std.Io, a: std.mem.Allocator, port: u16) ![:0]const u8 {
-    return opencodeConfigCtx(io, a, port, serverContext(io, a, port));
-}
-
 /// The context the running server refuses requests at: /props default_generation_settings.n_ctx
 /// (http.contextSize, the limit conv_turn and http.zig check prompts against). Null: not asked/known.
 fn serverContext(io: std.Io, a: std.mem.Allocator, port: u16) ?usize {
@@ -506,6 +509,8 @@ fn ctxOfProps(a: std.mem.Allocator, body: []const u8) ?usize {
     return if (n == .integer and n.integer > 0) @intCast(n.integer) else null;
 }
 
+/// opencode settings for zinc: an OpenAI-compatible provider pointing here as the model, and
+/// the user's MCP servers (from ~/.config/opencode/opencode.json) switched off.
 fn opencodeConfigCtx(io: std.Io, a: std.mem.Allocator, port: u16, ctx: ?usize) ![:0]const u8 {
     const limit = ctx orelse 1048576;
     var out: std.ArrayList(u8) = .empty;
@@ -630,15 +635,6 @@ fn runAgentAlive(io: std.Io, alloc: std.mem.Allocator, agent: Agent, port: u16, 
     _ = persist;
     const split = splitServeArgs(extra_args);
     const home = @import("../config.zig").homeDir();
-    const dry = blk: {
-        for (split.rest) |x| if (std.mem.eql(u8, x, "--dry-run")) break :blk true;
-        break :blk false;
-    };
-    // pi: always register the zinc provider so `zinc/qwen4-35b-a3b` resolves
-    if (agent == .pi and !dry) persistPiConfig(io, home, port, out) catch |e| {
-        try out.print("zn: could not write pi config ({s}); continuing\n", .{@errorName(e)});
-        try out.flush();
-    };
     var dry_run = false;
     var passthru: std.ArrayList([]const u8) = .empty;
     defer passthru.deinit(alloc);
@@ -662,7 +658,8 @@ fn runAgentAlive(io: std.Io, alloc: std.mem.Allocator, agent: Agent, port: u16, 
         else => &.{},
     };
     try passthru.insertSlice(alloc, 0, pre);
-    const hint = try envHint(a, agent, port);
+    var ctx = if (decision == .alive) serverContext(io, a, port) else null;
+    var hint = try envHint(a, agent, port, ctx);
     if (dry_run) {
         if (decision == .alive) {
             try out.print("zn: server already running on 127.0.0.1:{d} (would not start it)\n", .{port});
@@ -679,12 +676,22 @@ fn runAgentAlive(io: std.Io, alloc: std.mem.Allocator, agent: Agent, port: u16, 
         try out.flush();
         return 0;
     }
-    if (decision == .start and !try ensureServer(io, a, home, port, split.serve, out)) return 1;
-    if (agent == .opencode) {
-        const cfg = try opencodeConfig(io, a, port);
-        _ = setenv("OPENCODE_CONFIG_CONTENT", cfg.ptr, 1);
+    if (decision == .start) {
+        if (!try ensureServer(io, a, home, port, split.serve, out)) return 1;
+        ctx = serverContext(io, a, port);
+        hint = try envHint(a, agent, port, ctx);
     }
-    for (try agentEnv(a, agent, port)) |kv| {
+    switch (agent) {
+        .opencode => _ = setenv("OPENCODE_CONFIG_CONTENT", (try opencodeConfigCtx(io, a, port, ctx)).ptr, 1),
+        // always register the zinc provider so `zinc/qwen4-35b-a3b` resolves
+        .pi => persistPiConfig(io, home, port, ctx, out) catch |e| {
+            try out.print("zn: could not write pi config ({s}); continuing\n", .{@errorName(e)});
+            try out.flush();
+        },
+        .codex => if (told(ctx)) |n| try passthru.insertSlice(alloc, 0, &.{ "-c", try std.fmt.allocPrint(a, "model_context_window={d}", .{n}) }),
+        else => {},
+    }
+    for (try agentEnv(a, agent, port, ctx)) |kv| {
         _ = setenv((try a.dupeSentinel(u8, kv[0], 0)).ptr, (try a.dupeSentinel(u8, kv[1], 0)).ptr, 1);
     }
     var argv = try alloc.alloc(?[*:0]const u8, passthru.items.len + 2);
@@ -758,12 +765,14 @@ test "zn pi --persist keeps the user's other providers" {
     try tmp.dir.writeFile(io, .{ .sub_path = ".pi/agent/models.json", .data = "{\"providers\":{\"mine\":{\"baseUrl\":\"x\"}},\"other\":1}" });
     var buf: [256]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    try persistPiConfig(io, home, 9000, &w);
+    try persistPiConfig(io, home, 9000, 65536, &w);
     const got = try tmp.dir.readFileAlloc(io, ".pi/agent/models.json", a, .limited(1 << 16));
     const v = try std.json.parseFromSliceLeaky(std.json.Value, a, got, .{});
     const prov = v.object.get("providers").?.object;
     try std.testing.expect(prov.get("mine") != null and v.object.get("other") != null);
     try std.testing.expectEqualStrings("http://127.0.0.1:9000/v1", prov.get("zinc").?.object.get("baseUrl").?.string);
+    // Pi makes room at the server's size, not at the 128,000 it takes for a model without one
+    try std.testing.expectEqual(@as(i64, 65536), prov.get("zinc").?.object.get("models").?.array.items[0].object.get("contextWindow").?.integer);
 }
 
 test "LaunchSpec returns exact OpenAI/Anthropic endpoints per agent" {
@@ -826,7 +835,7 @@ test "the opencode config is valid JSON with a zinc provider as the model" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const cfg = try opencodeConfig(std.testing.io, a, 8080);
+    const cfg = try opencodeConfigCtx(std.testing.io, a, 8080, null);
     const v = try std.json.parseFromSliceLeaky(std.json.Value, a, cfg, .{});
     try std.testing.expectEqualStrings("zinc/" ++ http.model_id, v.object.get("model").?.string);
     try std.testing.expect(v.object.get("provider").?.object.get("zinc") != null);
@@ -894,7 +903,7 @@ test "pi gets --model zinc/<model> unless the user gave one; claude env is compl
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const env = try agentEnv(a, .claude, 8080);
+    const env = try agentEnv(a, .claude, 8080, null);
     const want = [_][]const u8{ "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ANTHROPIC_CUSTOM_HEADERS" };
     try t.expectEqual(want.len, env.len);
     for (want, env) |w, kv| try t.expectEqualStrings(w, kv[0]);
@@ -903,7 +912,14 @@ test "pi gets --model zinc/<model> unless the user gave one; claude env is compl
     try t.expectEqualStrings("1", env[7][1]);
     // the Auto opt-in ride: Claude Code sends X-Zinc-Think: auto on every request
     try t.expectEqualStrings("X-Zinc-Think: auto", env[8][1]);
-    try t.expect(std.mem.indexOf(u8, envHint(a, .claude, 8080) catch "", "ANTHROPIC_CUSTOM_HEADERS=X-Zinc-Think: auto") != null);
+    try t.expect(std.mem.indexOf(u8, envHint(a, .claude, 8080, null) catch "", "ANTHROPIC_CUSTOM_HEADERS=X-Zinc-Think: auto") != null);
+    // the running server's context: its own size, at most 200K
+    for ([_][2]usize{ .{ 40000, 40000 }, .{ 1 << 20, 200_000 } }) |c| {
+        const e = try agentEnv(a, .claude, 8080, c[0]);
+        try t.expectEqual(want.len + 1, e.len);
+        try t.expectEqualStrings("CLAUDE_CODE_MAX_CONTEXT_TOKENS", e[9][0]);
+        try t.expectEqual(c[1], try std.fmt.parseInt(usize, e[9][1], 10));
+    }
 }
 
 test "start-if-dead decision, serve spawn argv and --serve-args split" {

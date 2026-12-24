@@ -39,6 +39,7 @@ const prompt_srv = @import("prompt_srv.zig");
 const warm_prompt = @import("warm_prompt.zig");
 const turn_mode = @import("turn_mode.zig");
 const capture_mod = @import("capture.zig");
+const friendly = @import("friendly_err.zig");
 const embed = @import("../embed/embed.zig");
 pub const embed_http = @import("embed_http.zig");
 pub const request_cancel = @import("request_cancel.zig");
@@ -1298,8 +1299,14 @@ pub fn withImages(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.T
 pub fn withImagesFit(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.Tokenizer, prompt: *Prompt) !?engine.vision_input.Out {
     var p = try planImages(alloc, cfg, tok, prompt) orelse return null;
     defer p.deinit(alloc);
-    if (prompt.ids.len - p.ones.len + engine.vision_input.tokens(p, visionOf(cfg).?) >= maxContext(cfg)) return error.ContextTooLong;
+    if (tooManyWith(cfg, prompt, p)) return error.ContextTooLong;
     return try encodeImages(alloc, cfg, tok, prompt, &p, null);
+}
+
+/// Whether the prompt is over the context once its images stand in it.
+fn tooManyWith(cfg: ServerConfig, prompt: *const Prompt, p: engine.vision_input.Plan) bool {
+    friendly.size.prompt = prompt.ids.len - p.ones.len + engine.vision_input.tokens(p, visionOf(cfg).?);
+    return friendly.size.prompt >= maxContext(cfg);
 }
 
 pub fn withImagesHook(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.Tokenizer, prompt: *Prompt, abort: ?*const std.atomic.Value(bool)) !?engine.vision_input.Out {
@@ -1411,20 +1418,30 @@ pub fn promptIdsCapped(alloc: std.mem.Allocator, tok: *const bpe.Tokenizer, api:
     // length (serve-fuzz: a 2 MiB result once asked for 80 MiB at once).
     var ids: std.ArrayList(u32) = .empty;
     errdefer ids.deinit(alloc);
+    friendly.size = .{ .most = max_ids -| 1 };
+    var read: usize = 0; // bytes
     for (prompt.segments) |seg| {
         if (seg.special) {
             const part = try tok.encode(alloc, seg.text);
             defer alloc.free(part);
-            if (ids.items.len + part.len > max_ids) return error.ContextTooLong;
+            if (ids.items.len + part.len > max_ids) return overBy(rendered.len, read + seg.text.len, ids.items.len + part.len);
             try ids.appendSlice(alloc, part);
         } else {
             const part = try tok.encodeOrdinaryFrom(alloc, seg.text, ids.items.len, max_ids);
             defer alloc.free(part.ids);
-            if (part.over) return error.ContextTooLong;
+            if (part.over) return overBy(rendered.len, read + part.at, ids.items.len + part.ids.len);
             try ids.appendSlice(alloc, part.ids);
         }
+        read += seg.text.len;
     }
+    friendly.size.prompt = ids.items.len;
     return .{ .ids = try ids.toOwnedSlice(alloc), .thinking = prompt.effort != .off, .images = images, .rendered = rendered };
+}
+
+/// Too long: how long, for the client, by the tokens its first `read` bytes made.
+fn overBy(all: usize, read: usize, ids: usize) error{ContextTooLong} {
+    friendly.size.prompt = @max(ids, @as(usize, @intFromFloat(@as(f64, @floatFromInt(ids)) * @as(f64, @floatFromInt(all)) / @as(f64, @floatFromInt(@max(1, read))))));
+    return error.ContextTooLong;
 }
 
 pub fn promptIds(alloc: std.mem.Allocator, tok: *const bpe.Tokenizer, api: chat.Api, body: []const u8, opts: chat.Options) !Prompt {
@@ -1740,19 +1757,17 @@ const ChatFailure = struct {
         };
     }
 
-    /// init with a runtime message (the fit count in a refusal); the caller owns the bytes.
-    fn initRt(api: chat.Api, comptime status: []const u8, msg: []const u8, buf: []u8) ChatFailure {
-        const fb = struct {
-            fn f(b: []u8, comptime fmt: []const u8, m: []const u8) ?[]const u8 {
-                return std.fmt.bufPrint(b, fmt, .{m}) catch null;
-            }
-        }.f;
+    /// A prompt over `most` tokens (0: not known); `help` is ours. Anthropic's clients get
+    /// Anthropic's words and nothing after them: Claude Code reads the numbers.
+    fn tooLong(api: chat.Api, most: usize, help: []const u8) ChatFailure {
+        const buf = &refusal_body_buf;
+        var b: [96]u8 = undefined;
+        const over = friendly.overText(most, &b);
         const body = switch (api) {
-            .openai => fb(buf, "{{\"error\":{{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"param\":\"messages\",\"message\":\"{s}\"}}}}", msg),
-            .responses => fb(buf, "{{\"error\":{{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"param\":\"messages\",\"message\":\"{s}\"}}}}", msg),
-            .anthropic => fb(buf, "{{\"type\":\"error\",\"error\":{{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"message\":\"{s}\"}}}}", msg),
-        } orelse return init(api, status, "invalid_request_error", "context_length_exceeded", "context too large for available memory");
-        return .{ .status = status, .body = body };
+            .openai, .responses => std.fmt.bufPrint(buf, "{{\"error\":{{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"param\":\"messages\",\"message\":\"{s}: {s}\"}}}}", .{ over, help }),
+            .anthropic => std.fmt.bufPrint(buf, "{{\"type\":\"error\",\"error\":{{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"message\":\"{s}\",\"help\":\"{s}\"}}}}", .{ over, help }),
+        } catch return init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "prompt is too long");
+        return .{ .status = "400 Bad Request", .body = body };
     }
 
     fn shuttingDown(api: chat.Api) ChatFailure {
@@ -1779,19 +1794,12 @@ const ChatFailure = struct {
             error.InvalidToolArguments => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "tool call arguments must be a JSON object"),
             error.UnsupportedRole => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "unsupported message role"),
             error.EmptyPrompt => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "prompt contains no tokens"),
-            error.ContextTooLong => blk: {
-                const msg = @import("friendly_err.zig").tooLongText(mode);
-                break :blk initRt(api, "400 Bad Request", msg, &refusal_body_buf);
-            },
+            error.ContextTooLong => tooLong(api, friendly.size.most, friendly.tooLongText(mode)),
             error.InvalidContextLimit => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "max_context must be a whole number from 1 to the server's context (n_ctx in /props)"),
-            error.ContextTooLargeForVram, error.AttentionNotInVram => initRt(api, "400 Bad Request", @import("friendly_err.zig").vramRefusedText(err, mode), &refusal_body_buf),
-            error.ContextTooLargeForMemory => blk: {
-                // static buffers: ChatFailure.body and its message outlive this frame;
-                // `fit` is this request's own (Session.last_fit), never a global another
-                // thread's decide() may have reset since — generic text when null.
-                const msg = @import("friendly_err.zig").kvRefusedText(fit, mode, &engine.kv_room.refusal_buf);
-                break :blk initRt(api, "400 Bad Request", msg, &refusal_body_buf);
-            },
+            error.ContextTooLargeForVram, error.AttentionNotInVram => tooLong(api, if (err == error.AttentionNotInVram) 0 else @import("../engine/attn_dev.zig").last_vram_fit orelse 0, friendly.vramRefusedText(err, mode)),
+            // `fit` is this request's own (Session.last_fit), never a global another
+            // thread's decide() may have reset since: generic text when null
+            error.ContextTooLargeForMemory => tooLong(api, fit orelse 0, friendly.kvRefusedText(fit, mode, &engine.kv_room.refusal_buf)),
             error.OutOfMemory => init(api, "500 Internal Server Error", "server_error", "api_error", "not enough memory for this request: free some RAM (close other apps), or start the server with --lite (a smaller footprint); `zn doctor` shows what this machine can hold"),
             error.InvalidResponseFormat => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "unsupported response_format, tool_choice or tool schema"),
             error.UnsupportedServerTool => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "zinc runs only the web_search and web_fetch server tools"),
@@ -1847,7 +1855,7 @@ pub fn reportChatFailureMode(fd: libc.fd_t, api: chat.Api, err: anyerror, stream
         sendHttp(fd, failure.status, "application/json", failure.body);
         return;
     }
-    var buf: [512]u8 = undefined;
+    var buf: [refusal_body_buf.len + 256]u8 = undefined;
     if (api == .responses) { // response.error is {code, message}: unwrap {"error":{"type":..}}
         const inner = failure.body["{\"error\":{\"type\"".len .. failure.body.len - 1];
         const ev = std.fmt.bufPrint(&buf, "event: response.failed\ndata: {{\"type\":\"response.failed\",\"response\":{{\"status\":\"failed\",\"error\":{{\"code\"{s}}}}}\n\n", .{inner}) catch unreachable;
@@ -1967,7 +1975,7 @@ test "item 6: API error bodies never mention zn chat or /undo; harness text may"
     try std.testing.expect(std.mem.indexOf(u8, api_kv.body, "zn chat") == null and std.mem.indexOf(u8, api_kv.body, "/undo") == null and std.mem.indexOf(u8, api_kv.body, "/clear") == null);
     const har = ChatFailure.fromErrorMode(.openai, error.ContextTooLong, null, .harness);
     try std.testing.expect(std.mem.indexOf(u8, har.body, "/undo") != null);
-    const nm = try @import("friendly_err.zig").noModelBody(std.testing.allocator);
+    const nm = try friendly.noModelBody(std.testing.allocator);
     defer std.testing.allocator.free(nm);
     try std.testing.expect(std.mem.indexOf(u8, nm, "zn serve --model") != null);
 }
@@ -2106,7 +2114,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
                 return .{
                     .status = "503 Service Unavailable",
                     .content_type = "application/json",
-                    .body = try @import("friendly_err.zig").noModelBody(alloc),
+                    .body = try friendly.noModelBody(alloc),
                 };
             return .{ .status = "200 OK", .content_type = "application/json", .body = body };
         }
@@ -2128,7 +2136,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
         if (!hasModel(cfg)) return .{
             .status = "503 Service Unavailable",
             .content_type = "application/json",
-            .body = try @import("friendly_err.zig").noModelBody(alloc),
+            .body = try friendly.noModelBody(alloc),
         };
         request_tools = toolsValue(tools_arena.allocator(), api_now, req_root);
         defer request_tools = null;
@@ -3405,7 +3413,7 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
         };
         defer if (plan) |*p| p.deinit(alloc);
         // too long is a 400 before the stream starts (the UI shows no error chunk)
-        if (plan) |p| if (prompt.ids.len - p.ones.len + engine.vision_input.tokens(p, visionOf(cfg).?) >= maxContext(cfg)) {
+        if (plan) |p| if (tooManyWith(cfg, &prompt, p)) {
             reportChatFailure(fd, api_now, error.ContextTooLong, false, null);
             return;
         };
@@ -3435,6 +3443,7 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
         defer doneWith(cfg);
         defer lm.images = &.{};
         if (prompt.ids.len == 0 or prompt.ids.len >= lm.max_context) {
+            friendly.size = .{ .prompt = prompt.ids.len, .most = lm.max_context - 1 };
             reportChatFailure(fd, api.?, if (prompt.ids.len == 0) error.EmptyPrompt else error.ContextTooLong, hs, null);
             return;
         }
@@ -3919,6 +3928,15 @@ test "serve pipeline on the reference fixture: OpenAI, Anthropic, health, contex
     try expectSocketResponse(alloc, cfg, oai ++ "{", "400 Bad Request", "\r\n\r\n{\"error\":{\"type\":\"invalid_request_error\"");
     try expectSocketResponse(alloc, cfg, ant ++ "{\"stream\":true,", "400 Bad Request", "\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\"");
 
+    session.max_context = 20;
+    // Claude Code: /prompt is too long\W{0,3}\d+ tokens? > \d+/ and nothing after "maximum"; Pi: /prompt (?:is )?too long/
+    for ([_][]const u8{ oai, ant }) |route| for ([_][]const u8{ "", ",\"stream\":true" }) |more| {
+        const long = try std.fmt.allocPrint(alloc, "{s}{{\"max_tokens\":4{s},\"messages\":[{{\"role\":\"user\",\"content\":\"{s}\"}}]}}", .{ route, more, &@as([600]u8, @splat('a')) });
+        defer alloc.free(long);
+        try expectSocketResponse(alloc, cfg, long, "400 Bad Request", if (std.mem.eql(u8, route, ant)) "\"message\":\"prompt is too long: " else "\"code\":\"context_length_exceeded\",\"param\":\"messages\",\"message\":\"prompt is too long: ");
+        try expectSocketResponse(alloc, cfg, long, "400 Bad Request", if (std.mem.eql(u8, route, ant)) " tokens > 19 maximum\"" else " tokens > 19 maximum: ");
+        try std.testing.expect(friendly.size.prompt > 600 and friendly.size.prompt < 800); // counted on from the first 20
+    };
     session.max_context = 2;
     const r3 = try handleRequest(alloc, cfg, req_oai);
     defer alloc.free(r3.body);

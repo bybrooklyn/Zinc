@@ -13,6 +13,19 @@ pub fn noModelBody(alloc: std.mem.Allocator) ![]u8 {
     return std.fmt.allocPrint(alloc, "{{\"error\":{{\"type\":\"model_not_loaded\",\"message\":\"{s}\"}}}}", .{no_model});
 }
 
+/// The prompt this thread's request made, and the most it may be, in tokens (0: not counted). A
+/// connection has a thread of its own.
+pub const Size = struct { prompt: usize = 0, most: usize = 0 };
+pub threadlocal var size: Size = .{};
+
+/// The words a full context is known by: Claude Code and Pi make room and ask again when an error
+/// has them (Anthropic's own; Claude Code reads the numbers, too). `most` 0: not known.
+pub fn overText(most: usize, buf: []u8) []const u8 {
+    const plain = "prompt is too long";
+    if (most == 0 or size.prompt <= most) return plain;
+    return std.fmt.bufPrint(buf, plain ++ ": {d} tokens > {d} maximum", .{ size.prompt, most }) catch plain;
+}
+
 pub const oom = "not enough memory for this request: free some RAM (close other apps), or start the server with --lite (a smaller footprint)";
 
 /// KV did not fit: the prompt that would (Session.room's count, a short reply's room
@@ -70,6 +83,15 @@ pub fn kvRefusedText(fit: ?usize, mode: turn_mode.Mode, buf: []u8) []const u8 {
     var w = std.Io.Writer.fixed(buf);
     kvRefused(&w, fit, mode) catch return "context too large for available memory";
     return std.mem.trimEnd(u8, w.buffered(), "\n");
+}
+
+test "a full context is said in the words other programs look for" {
+    defer size = .{};
+    var b: [96]u8 = undefined;
+    size = .{ .prompt = 45123, .most = 40000 };
+    try std.testing.expectEqualStrings("prompt is too long: 45123 tokens > 40000 maximum", overText(size.most, &b));
+    try std.testing.expectEqualStrings("prompt is too long: 45123 tokens > 12000 maximum", overText(12000, &b));
+    for ([_]usize{ 0, 50000 }) |n| try std.testing.expectEqualStrings("prompt is too long", overText(n, &b)); // never "5 > 9"
 }
 
 pub const gpu_fallback = "the GPU is unavailable, so this runs on the CPU (much slower): run `zn doctor` to see the driver/VRAM problem and its fix";

@@ -11,7 +11,10 @@ pub fn budget(root: ?std.json.ObjectMap, prompt_len: usize, server_max: usize) !
         .integer => |n| if (n > 0 and n <= server_max) @intCast(n) else return error.InvalidContextLimit,
         else => return error.InvalidContextLimit,
     };
-    if (prompt_len >= limit) return error.ContextTooLong;
+    if (prompt_len >= limit) {
+        @import("friendly_err.zig").size = .{ .prompt = prompt_len, .most = limit - 1 };
+        return error.ContextTooLong;
+    }
     return limit - prompt_len;
 }
 

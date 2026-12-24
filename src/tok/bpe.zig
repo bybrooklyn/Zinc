@@ -296,7 +296,8 @@ pub const Tokenizer = struct {
     /// Ordinary text, stopped once `already + produced` passes `cap`: the returned
     /// ids are a prefix of the full encoding and `over` says the cap was hit, so a
     /// multi-MB segment costs at most ~8 KiB of BPE work past the cap, not its whole length.
-    pub fn encodeOrdinaryFrom(self: *const Tokenizer, alloc: std.mem.Allocator, text: []const u8, already: usize, cap: usize) !struct { ids: []u32, over: bool } {
+    /// `at`: the bytes of `text` the ids stand for.
+    pub fn encodeOrdinaryFrom(self: *const Tokenizer, alloc: std.mem.Allocator, text: []const u8, already: usize, cap: usize) !struct { ids: []u32, over: bool, at: usize } {
         @setRuntimeSafety(true);
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(alloc);
@@ -310,14 +311,14 @@ pub const Tokenizer = struct {
             if (end - i > 8192 and already + out.items.len + 8192 > cap) {
                 const before = out.items.len;
                 try self.bpePiece(alloc, text[i..][0..8192], &out);
-                if (already + out.items.len > cap) return .{ .ids = try out.toOwnedSlice(alloc), .over = true };
+                if (already + out.items.len > cap) return .{ .ids = try out.toOwnedSlice(alloc), .over = true, .at = i + 8192 };
                 out.shrinkRetainingCapacity(before);
             }
             try self.bpePiece(alloc, text[i..end], &out);
             i = end;
-            if (already + out.items.len > cap) return .{ .ids = try out.toOwnedSlice(alloc), .over = true };
+            if (already + out.items.len > cap) return .{ .ids = try out.toOwnedSlice(alloc), .over = true, .at = i };
         }
-        return .{ .ids = try out.toOwnedSlice(alloc), .over = false };
+        return .{ .ids = try out.toOwnedSlice(alloc), .over = false, .at = i };
     }
 
     /// The longest prefix of `text[from..]` no continuation can change, as tokens and
