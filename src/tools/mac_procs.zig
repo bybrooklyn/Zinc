@@ -99,10 +99,24 @@ pub fn end(m: *const Mark, root: c.pid_t, ms: u32) bool {
     }
 }
 
-pub const Child = struct { pid: c.pid_t, out: c.fd_t };
+pub const Child = struct {
+    pid: c.pid_t,
+    out: c.fd_t,
+    life: c.fd_t = -1, // `alone`: the other end is its file 9, which ends when we do
+
+    pub fn close(x: Child) void {
+        for ([_]c.fd_t{ x.out, x.life }) |fd| if (fd >= 0) {
+            _ = c.close(fd);
+        };
+    }
+};
+
+/// What a shell that runs `alone` does first: when this program goes without a word (it was
+/// killed), the end of file 9 ends the shell's session.
+pub const lifeline = "{ read -u 9; kill -9 0; } >/dev/null 2>&1 & disown; exec 9<&-; ";
 
 /// Starts `argv` (`alone`: without a way to launchd, and so to no service of this computer) in a session of its own, in `dir`, with what it prints in a pipe. No open file
-/// of ours goes along: only 0 to 2 are there.
+/// of ours goes along: only 0 to 2 are there, and for `alone` 9.
 pub fn start(a: Allocator, argv: []const []const u8, env: *const std.process.Environ.Map, dir: []const u8, alone: bool) !Child {
     const args = try a.allocSentinel(?[*:0]const u8, argv.len, null);
     for (args, argv) |*x, s| x.* = (try a.dupeSentinel(u8, s, 0)).ptr;
@@ -113,6 +127,17 @@ pub fn start(a: Allocator, argv: []const []const u8, env: *const std.process.Env
     for (pipe) |fd| _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
     defer _ = c.close(pipe[1]);
     errdefer _ = c.close(pipe[0]);
+    var life: [2]c.fd_t = .{ -1, -1 };
+    if (alone) {
+        if (c.pipe(&life) != 0) return error.SystemResources;
+        for (life) |fd| _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
+    }
+    defer if (alone) {
+        _ = c.close(life[0]);
+    };
+    errdefer if (alone) {
+        _ = c.close(life[1]);
+    };
 
     var attr: c.posix_spawnattr_t = undefined;
     if (c.posix_spawnattr_init(&attr) != 0) return error.SystemResources;
@@ -130,11 +155,12 @@ pub fn start(a: Allocator, argv: []const []const u8, env: *const std.process.Env
     if (c.posix_spawn_file_actions_addopen(&acts, 0, "/dev/null", 0, 0) != 0 or
         c.posix_spawn_file_actions_adddup2(&acts, pipe[1], 1) != 0 or
         c.posix_spawn_file_actions_adddup2(&acts, pipe[1], 2) != 0 or // (what sandbox-exec itself says)
+        (alone and c.posix_spawn_file_actions_adddup2(&acts, life[0], 9) != 0) or
         c.posix_spawn_file_actions_addchdir_np(&acts, (try a.dupeSentinel(u8, dir, 0)).ptr) != 0) return error.SystemResources;
     var pid: c.pid_t = 0;
     const rc = c.posix_spawn(&pid, args[0].?, &acts, &attr, args.ptr, vars.ptr);
     if (rc != 0) return if (rc == @backingInt(c.E.NOENT)) error.FileNotFound else error.CannotStart;
-    return .{ .pid = pid, .out = pipe[0] };
+    return .{ .pid = pid, .out = pipe[0], .life = life[1] };
 }
 extern "c" fn posix_spawnattr_setspecialport_np(attr: *c.posix_spawnattr_t, port: c_uint, which: c_int) c_int;
 extern "c" fn posix_spawnattr_setsigmask(attr: *c.posix_spawnattr_t, set: *const c.sigset_t) c_int;

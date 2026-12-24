@@ -46,13 +46,13 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const text = try profile(a, io, o, &box, .{ .cache = cache, .tmp = tmp, .proxy = if (net) |n| n.port else null, .own = own, .mark = mark.name() }, &env);
     const limit = try std.fmt.allocPrint(a, "{d}", .{procs.count() + max_procs});
     const t0 = shell.ms(io);
-    const child = try procs.start(a, &.{ seatbelt.program, "-p", text, bash(io), "-c", "ulimit -u \"$2\" 2>/dev/null; " ++ shell.run_line, "bash", o.command, limit }, &env, o.root, true);
+    const child = try procs.start(a, &.{ seatbelt.program, "-p", text, bash(io), "-c", "ulimit -u \"$2\" 2>/dev/null; " ++ procs.lifeline ++ shell.run_line, "bash", o.command, limit }, &env, o.root, true);
     var out: shell.Kept = .{};
     var said: ?[]const u8 = null; // why it was ended here
     const end = pump(a, io, child, &out, t0, o, .{ .net = net, .box = &box, .mark = &mark, .said = &said }) catch |e| {
         _ = procs.end(&mark, child.pid, 2000);
         _ = procs.reap(child.pid);
-        _ = c.close(child.out);
+        child.close();
         return e;
     };
     const all_gone = procs.end(&mark, child.pid, 5000);
@@ -60,7 +60,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
         _ = procs.reap(child.pid);
         break :blk 128 + 9;
     };
-    _ = c.close(child.out);
+    child.close();
     const connected = if (net) |n| n.used.load(.acquire) else false;
     up = false;
     const lost: ?[]const u8 = if (net) |n| try n.stop(a) else if (o.net != .none) "The sandbox has no network on this system" else null;
@@ -301,12 +301,12 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     const end = pump(a, io, child, &out, t0, o, .{}) catch |e| {
         _ = c.kill(-child.pid, .KILL);
         _ = procs.reap(child.pid);
-        _ = c.close(child.out);
+        child.close();
         return e;
     };
     if (end != .exited) _ = c.kill(-child.pid, .KILL); // its session: our own child's number
     const code = procs.reap(child.pid);
-    _ = c.close(child.out);
+    child.close();
     return .{ .text = try out.said(a, io, o, code != 0), .code = if (end == .exited) code else 128 + 9, .end = end, .ms = @intCast(shell.ms(io) - t0) };
 }
 
@@ -350,9 +350,9 @@ fn tried(gpa: Allocator, io: std.Io) !bool {
         .command = "echo in > made; cat ../secret; echo out > ../made; echo done",
         .timeout_s = 20,
     };
-    say("macOS does not start a command in its sandbox", "");
+    say("Commands are off: macOS does not start one in its sandbox", "");
     const x = try run(a, io, o);
-    say("macOS did not run a command in its sandbox as it should: ", x.text);
+    say("Commands are off: macOS did not run one in its sandbox as it should: ", x.text);
     const in = cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ o.root, "made" }), a, .limited(16)) catch return false;
     if (cwd().access(io, try std.fs.path.join(a, &.{ at, "made" }), .{})) |_| return false else |_| {}
     return x.code == 0 and std.mem.eql(u8, in, "in\n") and std.mem.endsWith(u8, x.text, "done\n") and std.mem.count(u8, x.text, "not permitted") == 2;

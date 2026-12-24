@@ -125,6 +125,22 @@ test "shell mac: what a daemon leaves behind ends with the command" {
     }
 }
 
+test "shell mac: when zinc itself is gone, so is what it ran" {
+    if (!mac) return error.SkipZigTest;
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var env = std.process.Environ.Map.init(a);
+    try env.put("PATH", "/usr/bin:/bin");
+    const x = try procs.start(a, &.{ "/bin/bash", "-c", procs.lifeline ++ "echo up; (sleep 60; echo x) & sleep 60; echo never", "bash" }, &env, "/", true);
+    var b: [16]u8 = undefined;
+    try testing.expectEqualStrings("up\n", b[0..@intCast(@max(0, c.read(x.out, &b, b.len)))]);
+    _ = c.close(x.life); // as when this program ends, however it does
+    try testing.expectEqual(@as(isize, 0), c.read(x.out, &b, b.len)); // nobody is left who could print
+    try testing.expectEqual(@as(i32, 128 + 9), procs.reap(x.pid));
+    _ = c.close(x.out);
+}
+
 extern "c" fn sandbox_check(pid: c.pid_t, op: ?[*:0]const u8, kind: c_int, ...) c_int;
 
 test "shell mac: no keychain, Apple events, clipboard, launchd or other programs' services" {
@@ -217,6 +233,7 @@ test "shell mac: other programs are neither seen nor stopped, and our own secret
     defer b.deinit();
     const a = b.ar.allocator();
     _ = @import("../sys/pc.zig").setenv("ZINC_TEST_TOKEN", "SECRET", 1);
+    defer _ = unsetenv("ZINC_TEST_TOKEN");
     const me = c.getpid();
     try never(&b, &.{
         try std.fmt.allocPrint(a, "kill -0 {d}", .{me}),
@@ -228,6 +245,7 @@ test "shell mac: other programs are neither seen nor stopped, and our own secret
     });
 }
 extern "c" fn getpgrp() c.pid_t;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
 test "shell mac: settings of agents are read-only, in capitals too, and whether they are there or not" {
     if (!mac) return error.SkipZigTest;
