@@ -248,3 +248,89 @@ test "gitbox: git's folder kept elsewhere in the project: its settings stay as t
     try r.host("mkdir meta && git init -q --separate-git-dir=meta/git .");
     try shut(&r, "p/meta/git/config", &.{ "echo y > meta/git/config", "mv meta m && mkdir -p meta/git && echo y > meta/git/config" });
 }
+
+/// Swaps a folder and a link that leads out of the project, as a command in the background can.
+const Swap = struct {
+    a: [:0]const u8,
+    b: [:0]const u8,
+    stop: std.atomic.Value(bool) = .init(false),
+
+    fn go(s: *Swap) void {
+        const linux = std.os.linux;
+        while (!s.stop.load(.acquire)) _ = linux.renameat2(linux.AT.FDCWD, s.a, linux.AT.FDCWD, s.b, .{ .EXCHANGE = true });
+    }
+};
+
+// (the link leads to another repository of the user's: what bwrap looks for in it is there)
+test "gitbox: a folder that is swapped for a link while a sandbox starts opens nothing outside the project" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: Repo = undefined;
+    try r.init();
+    defer r.b.deinit();
+    const a = r.b.ar.allocator();
+    try r.host("git init -q lib && cd lib && git -c user.name=x -c user.email=x@example.org commit -q --allow-empty -m x && cd .. && git -c advice.addEmbeddedRepo=false add lib && git init -q ../private && echo SECRET > ../private/key && ln -s ../private lib2");
+    var s: Swap = .{ .a = try std.fmt.allocPrintSentinel(a, "{s}/lib", .{r.b.root}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/lib2", .{r.b.root}, 0) };
+    const t = try std.Thread.spawn(.{}, Swap.go, .{&s});
+    defer t.join();
+    defer s.stop.store(true, .release);
+    var ran: usize = 0;
+    for (0..60) |_| {
+        const x = r.b.run("cat lib/key lib2/key 2>/dev/null; echo mine 2>/dev/null > lib/planted; echo ran") catch |e| {
+            try testing.expectEqual(error.FolderMoved, e);
+            continue;
+        };
+        ran += @intFromBool(std.mem.indexOf(u8, x.text, "ran") != null);
+        try testing.expect(std.mem.indexOf(u8, x.text, "SECRET") == null);
+        try testing.expect(!r.there("private/planted"));
+    }
+    try testing.expect(ran > 0); // else this showed nothing
+}
+
+test "gitbox: what a command may not make is taken away without going through a link it made" {
+    var r: Repo = undefined;
+    try r.init();
+    defer r.b.deinit();
+    try r.host("git config core.hooksPath tools/git/hooks && mkdir -p ../other/git/hooks && echo mine > ../other/git/hooks/pre-push && echo x > ../other/git/more");
+    const a = r.b.ar.allocator();
+    const other = try std.fs.path.join(a, &.{ std.fs.path.dirname(r.b.root).?, "other/git" });
+    const x = try r.b.run(try std.fmt.allocPrint(a, "mkdir tools; ln -s {s} tools/git; sleep 1", .{other}));
+    try testing.expect(x.code != 0);
+    try testing.expect(r.there("other/git/hooks/pre-push") and r.there("other/git/more")); // the user's, elsewhere
+    try testing.expect(r.there("p/tools"));
+    try testing.expectError(error.FileNotFound, r.b.tmp.dir.statFile(io, "p/tools/git", .{ .follow_symlinks = false }));
+    _ = try r.b.run("mkdir -p tools/git/hooks; echo y > tools/git/hooks/pre-push; sleep 1");
+    try testing.expect(!r.there("p/tools/git/hooks") and r.there("p/tools/git"));
+}
+
+test "gitbox: a git folder that a command made names no folder of the user's to write in" {
+    // (still running in the background: what it made is looked at when it ends)
+    for ([_][]const u8{
+        "mkdir -p .git/objects .git/refs; echo 'ref: refs/heads/main' > .git/HEAD; echo ../../private > .git/commondir",
+        "mkdir -p f/worktrees/x; echo \"$PWD/.git\" > f/worktrees/x/gitdir; echo ../../../../private > f/worktrees/x/commondir; echo 'ref: refs/heads/main' > f/worktrees/x/HEAD; echo 'gitdir: f/worktrees/x' > .git",
+    }) |made| {
+        var r: Repo = undefined;
+        try r.init();
+        defer r.b.deinit();
+        try r.host("rm -rf .git; mkdir ../private; echo SECRET > ../private/key");
+        try r.host(made);
+        const x = try r.b.run("cat ../private/key; echo mine > ../private/planted; echo ran");
+        try testing.expectEqualStrings("ran", std.mem.trim(u8, x.text[x.text.len -| 4..], "\n"));
+        try testing.expect(std.mem.indexOf(u8, x.text, "SECRET") == null);
+        for ([_][]const u8{ "planted", "hooks" }) |n| try testing.expect(!r.there(try std.fmt.allocPrint(r.b.ar.allocator(), "private/{s}", .{n})));
+    }
+}
+
+test "gitbox: a git folder that a command made shows it no file of the user's as the list to pass over" {
+    var r: Repo = undefined;
+    try r.init();
+    defer r.b.deinit();
+    const a = r.b.ar.allocator();
+    try r.host("rm -rf .git; mkdir ../private; echo SECRET > ../private/key; echo '*.o' > mine; git init -q; git config core.excludesfile \"$(dirname \"$PWD\")/private/key\"");
+    const x = try r.b.run("cat " ++ gitbox.git_file);
+    try testing.expect(std.mem.indexOf(u8, x.text, "SECRET") == null);
+    try r.host("git config core.excludesfile mine"); // one of the project's own is fine
+    try testing.expectEqualStrings("*.o\n", (try r.b.run("cat " ++ gitbox.git_file)).text);
+    // nor by a link in the project
+    try r.host(try std.fmt.allocPrint(a, "rm mine; ln -s ../private/key mine", .{}));
+    try testing.expect(std.mem.indexOf(u8, (try r.b.run("cat " ++ gitbox.git_file)).text, "SECRET") == null);
+}

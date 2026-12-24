@@ -757,7 +757,7 @@ pub const Coder = struct {
                 try c.project.undo.add(.{ .stays = &.{.{ .not_kept = .disk }} });
             } else try c.project.undo.add(.{ .stays = stays.items });
         }
-        const r = ran catch |e| return bad(a, "run_command", @errorName(e));
+        const r = ran catch |e| return bad(a, "run_command", shell_zig.inWords(e));
         const end = switch (r.end) {
             .exited => try std.fmt.allocPrint(a, "exit {d}", .{r.code}),
             .timeout => try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}),

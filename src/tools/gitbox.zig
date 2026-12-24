@@ -38,10 +38,26 @@ pub const Box = struct {
     pub fn broken(b: *const Box) ?[]const u8 {
         for (b.absent.items) |p| if (kind(b.io, p) != .none) {
             if (b.held) |h| if (!h.still(b.io, b.root)) return "its folder was moved or replaced";
-            cwd().deleteTree(b.io, p) catch {};
+            b.away(p);
             return "it made a file that decides what programs git runs";
         };
         return null;
+    }
+
+    /// Takes away what stands at `p` now. A link on the way there that leads out of the project
+    /// goes itself: what it leads to is the user's, and was deleted here (2026-12-24).
+    fn away(b: *const Box, p: []const u8) void {
+        var end = p.len;
+        while (std.fs.path.dirname(p[0..end])) |up| : (end = up.len) {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const real = buf[0 .. cwd().realPathFile(b.io, up, &buf) catch continue];
+            if (!inside(real, b.root) and !eql(u8, real, up)) continue;
+            const h = Held.of(b.io, real) catch continue;
+            defer h.close(b.io);
+            const name = std.fs.path.basename(p[0..end]);
+            if (end == p.len) h.dir.deleteTree(b.io, name) catch {} else h.dir.deleteFile(b.io, name) catch {};
+            return;
+        }
     }
 
     /// After a command. A repository inside the project is not taken into git here: git runs
@@ -108,9 +124,11 @@ pub const Box = struct {
     /// A git folder: writable but for these.
     fn open(b: *Box, a: Allocator, dir: []const u8, folders: []const []const u8) !void {
         try b.args.appendSlice(a, &.{ "--bind", dir, dir });
+        const h: ?Held = Held.of(b.io, dir) catch null; // (made in it, and nowhere a link leads by now)
+        defer if (h) |x| x.close(b.io);
         for (folders) |n| {
             const p = try join(a, &.{ dir, n });
-            if (kind(b.io, p) == .none) cwd().createDir(b.io, p, .default_dir) catch {};
+            if (kind(b.io, p) == .none) if (h) |x| x.dir.createDir(b.io, n, .default_dir) catch {};
             try b.ro(a, p);
         }
         for ([_][]const u8{ "config", "config.worktree", "commondir", "gitdir" }) |n| {
@@ -146,7 +164,11 @@ pub fn plan(a: Allocator, io: std.Io, root: []const u8, keep: []const []const u8
     for (keep) |p| if (kind(io, p) != .none) try b.pin(a, p);
     var shared = dir; // a worktree's settings are the main checkout's
     if (dir) |d| {
-        if (read(a, io, try join(a, &.{ d, "commondir" }))) |t| shared = try std.fs.path.resolve(a, &.{ d, trim(t) });
+        shared = try common(a, io, root, d) orelse { // a command made this .git, and is not over yet
+            try b.args.appendSlice(a, &.{ "--ro-bind", dot, dot });
+            try b.order(a, false);
+            return b;
+        };
         for ([_][]const u8{ "hooks", "config", "modules", "worktrees", "remotes", "branches" }) |n| if (kind(io, try join(a, &.{ shared.?, n })) == .other) { // a link can be replaced: nothing is writable then
             try b.args.appendSlice(a, &.{ "--ro-bind", dot, dot, "--ro-bind-try", shared.?, shared.? });
             try b.order(a, inside(root, shared.?));
@@ -182,6 +204,24 @@ fn target(a: Allocator, io: std.Io, root: []const u8, dot: []const u8) ?[]const 
     const t = read(a, io, dot) orelse return null;
     if (!std.mem.startsWith(u8, t, "gitdir:")) return null;
     return cwd().realPathFileAlloc(io, std.fs.path.resolve(a, &.{ root, trim(t[7..]) }) catch return null, a) catch null;
+}
+
+/// Whether the user's settings name this list of files to pass over, not only the project's.
+fn usersOwn(a: Allocator, io: std.Io, v: []const u8) !bool {
+    const r = std.process.run(a, io, .{ .argv = &.{ "git", "-C", "/", "config", "--includes", "--null", "--get", "core.excludesfile" }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) }) catch return false;
+    return eql(u8, std.mem.trimEnd(u8, r.stdout, "\x00"), v);
+}
+
+/// The main checkout's git folder for `d`. Only a worktree's names another one, and lies in it.
+/// Null: a commondir that says anything else; it would open that place for writing.
+fn common(a: Allocator, io: std.Io, root: []const u8, d: []const u8) !?[]const u8 {
+    if (kind(io, try join(a, &.{ d, "commondir" })) == .none) return d;
+    const t = read(a, io, try join(a, &.{ d, "commondir" })) orelse return null;
+    const all = std.fs.path.dirname(d) orelse return null;
+    const main = std.fs.path.dirname(all) orelse return null;
+    if (!eql(u8, std.fs.path.basename(all), "worktrees") or !eql(u8, try std.fs.path.resolve(a, &.{ d, trim(t) }), main)) return null;
+    // made in the project it cannot lead out of it either
+    return if (inside(d, root) and (!inside(main, root) or main.len == root.len)) null else main;
 }
 
 fn once(a: Allocator, l: *std.ArrayList([]const u8), p: []const u8) !void {
@@ -228,7 +268,14 @@ fn settings(b: *Box, a: Allocator, dir: ?[]const u8) !void {
             }
             if (eql(u8, k, "user.name")) name = v;
             if (eql(u8, k, "user.email")) mail = v;
-            if (eql(u8, k, "core.excludesfile")) ignore = try under(a, home, b.root, v);
+            if (eql(u8, k, "core.excludesfile")) {
+                const p = try under(a, home, b.root, v);
+                // a command that made this .git could name any file of the user's, and read it as this list
+                if (inside(p, b.root)) {
+                    const real = cwd().realPathFileAlloc(b.io, p, a) catch "";
+                    if (inside(real, b.root)) ignore = real;
+                } else if (try usersOwn(a, b.io, v)) ignore = p;
+            }
             if (eql(u8, k, "extensions.objectformat") and eql(u8, v, "sha256")) b.hash = 32;
             if (eql(u8, k, "core.hookspath")) {
                 const p = try under(a, home, b.root, v);

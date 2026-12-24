@@ -304,6 +304,72 @@ test "shell: what is hidden beside programs stays hidden when PATH names a folde
     _ = setenv("PATH", try std.fmt.allocPrintSentinel(a, "{s}/x/y/bin:{s}/x/bin:{s}/p/bin:{s}", .{ top, top, top, was[1] }, 0), 1);
     const r = try b.run("cat ../x/y/fine ../x/.env ../x/y/.env 2>/dev/null; echo; cat .env && mv .env gone && echo \" moved\"");
     try testing.expectEqualStrings("x/y/fine\np/.env moved\n", r.text);
+    // in the home folder itself nothing is the project's, and its programs are there all the same
+    const h = try shell.run(a, io, .{ .root = top, .ground = true, .cache = b.cache, .command = "cat x/y/fine x/.env x/y/.env 2>/dev/null; ls" });
+    try testing.expectEqualStrings("x/y/fine", h.text[0..@min(8, h.text.len)]);
+    try testing.expect(std.mem.indexOf(u8, h.text, ".env") == null and std.mem.indexOf(u8, h.text, "secret") == null);
 }
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+
+test "shell: a bwrap that takes only paths runs one command at a time in a project" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const can = &@import("held.zig").can;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    _ = try b.run("true"); // (now it is known what this one can)
+    const was = can.swap(2, .acq_rel);
+    defer can.store(was, .release);
+    const Other = struct {
+        fn go(root: []const u8, cache: []const u8, code: *i32) void {
+            var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer ar.deinit();
+            const r = shell.run(ar.allocator(), io, .{ .root = root, .cache = cache, .command = "touch began; while [ ! -e end ]; do sleep 0.05; done", .timeout_s = 60 }) catch return;
+            code.* = r.code;
+        }
+    };
+    var code: i32 = -1;
+    const t = try std.Thread.spawn(.{}, Other.go, .{ b.root, b.cache, &code });
+    for (0..600) |_| {
+        if (b.tmp.dir.access(io, "p/began", .{})) |_| break else |_| io.sleep(.fromMilliseconds(50), .awake) catch {};
+    }
+    const r = b.run("echo ran");
+    b.tmp.dir.writeFile(io, .{ .sub_path = "p/end", .data = "" }) catch {};
+    t.join();
+    try testing.expectError(error.BwrapTooOld, r);
+    try testing.expectEqual(0, code);
+    try testing.expectEqualStrings("ran\n", (try b.run("echo ran")).text);
+}
+
+test "shell: a folder elsewhere that a command names, swapped for a link meanwhile, leads nowhere else" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    const linux = std.os.linux;
+    for ([_][]const u8{ "other/lib", "private" }) |d| try b.tmp.dir.createDirPath(io, d);
+    for ([_][2][]const u8{ .{ "other/lib/in", "in\n" }, .{ "private/in", "in\nOUTSIDE\n" } }) |f| try b.tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    try b.tmp.dir.symLink(io, "../private", "other/link", .{});
+    const top = std.fs.path.dirname(b.root).?;
+    const Swap = struct {
+        a: [:0]const u8,
+        b: [:0]const u8,
+        stop: std.atomic.Value(bool) = .init(false),
+        fn go(s: *@This()) void {
+            while (!s.stop.load(.acquire)) _ = linux.renameat2(linux.AT.FDCWD, s.a, linux.AT.FDCWD, s.b, .{ .EXCHANGE = true });
+        }
+    };
+    var s: Swap = .{ .a = try std.fmt.allocPrintSentinel(a, "{s}/other/lib", .{top}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/other/link", .{top}, 0) };
+    const t = try std.Thread.spawn(.{}, Swap.go, .{&s});
+    defer t.join();
+    defer s.stop.store(true, .release);
+    var saw: usize = 0;
+    for (0..60) |_| {
+        const r = try shell.run(a, io, .{ .root = b.root, .cache = b.cache, .named = &.{s.a}, .command = "cat ../other/lib/in 2>/dev/null; echo ran" });
+        saw += @intFromBool(std.mem.startsWith(u8, r.text, "in\n"));
+        try testing.expect(std.mem.indexOf(u8, r.text, "OUTSIDE") == null);
+    }
+    try testing.expect(saw > 0);
+}

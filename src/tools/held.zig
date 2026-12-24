@@ -66,7 +66,7 @@ pub const Held = struct {
     }
 };
 
-var can: std.atomic.Value(u8) = .init(0); // 0: not known yet
+pub var can: std.atomic.Value(u8) = .init(0); // 0: not known yet
 
 /// Whether this bwrap can bind a folder that is open here (0.10 and later), not only a path.
 pub fn binds(a: Allocator, io: std.Io, bwrap: []const u8) bool {

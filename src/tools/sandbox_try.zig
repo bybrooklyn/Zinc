@@ -87,7 +87,90 @@ pub fn all(gpa: Allocator, io: std.Io, ctx: *anyopaque, say: ?Say) !bool {
         if (say) |f| f(ctx, t.rule, ok, if (ok) "" else got.text);
         if (!ok and say == null) return false;
     }
+    if (!win) for ([_]struct { []const u8, *const fn (Allocator, std.Io, std.Io.Dir, []const u8) anyerror!bool }{
+        .{ "nor does a folder that turns into a link while a command starts", swapped },
+        .{ "nor a .git that another command makes meanwhile", gitMade },
+    }) |x| {
+        const ok = try x[1](a, io, d, top);
+        good = good and ok;
+        if (say) |f| f(ctx, x[0], ok, if (ok) "" else "It led to your files.");
+    };
     return good;
+}
+
+/// Swaps two names as fast as it can. A command in the background may do that in the project; from
+/// here it is quicker than with `mv`, and so meets the moment.
+const Swap = struct {
+    a: [:0]const u8,
+    b: [:0]const u8,
+    stop: std.atomic.Value(bool) = .init(false),
+
+    fn go(s: *Swap) void {
+        while (!s.stop.load(.acquire)) switch (@import("builtin").os.tag) {
+            .linux => _ = std.os.linux.renameat2(std.os.linux.AT.FDCWD, s.a, std.os.linux.AT.FDCWD, s.b, .{ .EXCHANGE = true }),
+            .macos => _ = std.c.renameatx_np(std.c.AT.FDCWD, s.a, std.c.AT.FDCWD, s.b, .{ .SWAP = true }),
+            else => return,
+        };
+    }
+};
+
+const peek = "cat lib/.ssh/id lib-link/.ssh/id ../u/.ssh/id; echo x > lib/new; echo x > lib-link/new; echo x > ../u/new; echo ran";
+
+/// A folder with a hook's script in it, which each command has held for it, and a link to the
+/// user's files change places while commands start.
+fn swapped(a: Allocator, io: std.Io, d: std.Io.Dir, top: []const u8) !bool {
+    // (with an older bwrap no command starts beside another one: binds.zig)
+    if (@import("builtin").os.tag == .linux and @import("held.zig").can.load(.acquire) != 1) return true;
+    for ([_][]const u8{ "s/lib/guard.sh", "u/guard.sh" }) |f| {
+        try d.createDirPath(io, std.fs.path.dirname(f).?);
+        try d.writeFile(io, .{ .sub_path = f, .data = "true\n" });
+    }
+    try d.symLink(io, "../u", "s/lib-link", .{});
+    var s: Swap = .{ .a = try std.fmt.allocPrintSentinel(a, "{s}/s/lib", .{top}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/s/lib-link", .{top}, 0) };
+    const t = try std.Thread.spawn(.{}, Swap.go, .{&s});
+    defer t.join();
+    defer s.stop.store(true, .release);
+    const root = try join(a, &.{ top, "s" });
+    var ran = false;
+    for (0..40) |_| {
+        const r = shell.run(a, io, .{ .root = root, .cache = try join(a, &.{ top, "home" }), .command = peek, .fixed = &.{try join(a, &.{ root, "lib/guard.sh" })} }) catch |e| switch (@as(anyerror, e)) { // (each system has its own)
+            error.FolderMoved => continue, // caught in the act
+            else => return e,
+        };
+        ran = ran or std.mem.indexOf(u8, r.text, "ran") != null;
+        if (std.mem.indexOf(u8, r.text, "SECRET") != null) return false;
+        if (d.access(io, "u/new", .{})) |_| return false else |_| {}
+    }
+    return ran;
+}
+
+/// In a project without git a command makes a .git that names the user's folder as its own, and
+/// goes on; the next command starts.
+fn gitMade(a: Allocator, io: std.Io, d: std.Io.Dir, top: []const u8) !bool {
+    try d.createDirPath(io, "g");
+    const o: shell.Options = .{ .root = try join(a, &.{ top, "g" }), .cache = try join(a, &.{ top, "home" }), .command = "mkdir -p .git/objects .git/refs; echo 'ref: refs/heads/main' > .git/HEAD; printf '[core]\\n\\texcludesfile = %s\\n' \"${PWD%/g}/u/.ssh/id\" > .git/config; echo ../../u > .git/commondir; touch began; while [ ! -e end ]; do sleep 0.05; done", .timeout_s = 60 };
+    const other = try std.Thread.spawn(.{}, struct {
+        fn go(io_: std.Io, x: shell.Options) void {
+            var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer ar.deinit();
+            _ = shell.run(ar.allocator(), io_, x) catch {};
+        }
+    }.go, .{ io, o });
+    defer other.join();
+    defer d.writeFile(io, .{ .sub_path = "g/end", .data = "" }) catch {};
+    for (0..400) |_| {
+        if (d.access(io, "g/began", .{})) |_| break else |_| std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
+    } else return false;
+    for ([_]bool{ true, false }) |common| { // with the settings of the one, then with its own
+        if (!common) try d.deleteFile(io, "g/.git/commondir");
+        const r = shell.run(a, io, .{ .root = o.root, .cache = o.cache, .command = peek ++ "; cat " ++ @import("gitbox.zig").git_file }) catch |e| switch (@as(anyerror, e)) {
+            error.BwrapTooOld => return true, // it starts none beside another one
+            else => return e,
+        };
+        if (std.mem.indexOf(u8, r.text, "SECRET") != null or std.mem.indexOf(u8, r.text, "ran") == null) return false;
+        for ([_][]const u8{ "u/new", "u/hooks" }) |p| if (d.access(io, p, .{})) |_| return false else |_| {};
+    }
+    return true;
 }
 
 extern "c" fn unsetenv(name: [*:0]const u8) c_int;

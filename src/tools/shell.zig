@@ -10,6 +10,7 @@ const seccomp = @import("seccomp.zig");
 const gitbox = @import("gitbox.zig");
 const net_zig = @import("sandbox_net.zig");
 const held_zig = @import("held.zig");
+const binds_zig = @import("binds.zig");
 const linux = std.os.linux;
 const builtin = @import("builtin");
 const win = builtin.os.tag == .windows;
@@ -112,16 +113,28 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     var box: gitbox.Box = if (o.ground) .{ .io = io, .root = o.root, .off = true } else try gitbox.plan(a, io, o.root, keep.items);
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (what git has there was looked up by its path)
     box.held = o.held;
+    // (the project as it is open here: a path can lead elsewhere by the time bwrap looks)
+    const by_fd = held_zig.binds(a, io, bwrap);
+    const own: ?held_zig.Held = if (by_fd and o.held == null) held_zig.Held.of(io, o.root) catch return error.FolderMoved else null;
+    defer if (own) |h| h.close(io);
+    var open: binds_zig.Binds = .{ .root = o.root, .top = if (o.held orelse own) |h| h.dir.handle else -1, .git = if (box.config) |p| std.fs.path.dirname(p).? else "" };
+    defer open.close(io);
+    var turn: binds_zig.Turn = if (by_fd) .{} else try .take(a, o.root, !o.look and !o.ground, o.named);
+    defer turn.done();
     const join: ?net_zig.Join = if (o.net == .none) null else .init();
     var argv: std.ArrayList([]const u8) = .empty;
     const scope = sandbox.scoped(a, io);
     if (scope) try argv.appendSlice(a, try sandbox.scopeArgv(a, io, .{ .scope_mem_bytes = @max(4 << 30, available(io) / 2), .scope_tasks = 1024, .scope_cpu_pct = @intCast(100 * (std.Thread.getCpuCount() catch 4)) }));
-    try argv.appendSlice(a, try args(a, io, bwrap, filter, o, &box, join));
+    try argv.appendSlice(a, args(a, io, bwrap, filter, o, &box, if (by_fd) &open else null, join) catch |e| {
+        if (join) |j| j.drop();
+        return e;
+    });
     var env = std.process.Environ.Map.init(a); // /proc/1/environ is readable inside
     try env.put("PATH", "/usr/bin:/bin");
     if (scope) for ([_][:0]const u8{ "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS" }) |k| if (libc.getenv(k)) |v| try env.put(k, std.mem.span(v));
     var pass: std.ArrayList(std.Io.File) = .empty;
-    for ([_]i32{ filter, if (join) |j| j.info[1] else -1, if (join) |j| j.block[0] else -1, if (o.held) |h| h.dir.handle else -1 }) |fd| if (fd >= 0) try pass.append(a, .{ .handle = fd, .flags = .{ .nonblocking = false } });
+    for ([_]i32{ filter, if (join) |j| j.info[1] else -1, if (join) |j| j.block[0] else -1, if (by_fd) open.top else -1 }) |fd| if (fd >= 0) try pass.append(a, .{ .handle = fd, .flags = .{ .nonblocking = false } });
+    try pass.appendSlice(a, open.files.items);
     const t0 = ms(io);
     keepOwn();
     // (a group of its own: a terminal that goes away ends the group in front of it, the step goes on)
@@ -143,6 +156,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
         .signal => |s| code = 128 + @as(i32, @intCast(@backingInt(s))),
         else => {},
     }
+    turn.done(); // (git may be asked once more, below)
     const connected = if (net) |n| n.used.load(.acquire) else false;
     const lost: ?[]const u8 = if (net) |n| try n.stop(a) else if (join != null) "The sandbox has no network on this system" else null;
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // what follows deletes and reads by the path
@@ -288,7 +302,7 @@ pub fn ms(io: std.Io) i64 {
     return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
 }
 
-fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, box: *const gitbox.Box, join: ?net_zig.Join) ![]const []const u8 {
+fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, box: *const gitbox.Box, open: ?*binds_zig.Binds, join: ?net_zig.Join) ![]const []const u8 {
     var v: std.ArrayList([]const u8) = .empty;
     try v.appendSlice(a, try sandbox.baseArgv(a, bwrap, filter, .{ .tmp_bytes = 512 << 20 }));
     if (join) |j| try v.appendSlice(a, &.{ "--info-fd", try std.fmt.allocPrint(a, "{d}", .{j.info[1]}), "--block-fd", try std.fmt.allocPrint(a, "{d}", .{j.block[0]}) });
@@ -321,21 +335,25 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
         for (seen.items, 0..) |p, i| {
             if (i > 0 and std.mem.eql(u8, p, seen.items[i - 1])) continue;
             // the project's own are there with it, and what is hidden in it could not be renamed
-            if (!std.mem.eql(u8, p, o.root) and !under(p, o.root)) try show(a, io, &v, p, home);
+            if (o.ground or (!std.mem.eql(u8, p, o.root) and !under(p, o.root))) try show(a, io, &v, p, home);
         }
         const crates = "/.cargo/registry"; // with a network cargo fills its own
         if (join == null) try v.appendSlice(a, &.{ "--ro-bind-try", try std.mem.concat(a, u8, &.{ home, crates }), guest_home ++ crates });
     }
     // before the folder's own bind: one that holds it must not make it read-only
     for (o.ro) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
-    for (o.named) |p| try showNamed(a, io, &v, p, home, if (o.ground) "" else o.root);
+    var named: std.ArrayList([]const u8) = .empty;
+    for (o.named) |p| try showNamed(a, io, &named, p, home, if (o.ground) "" else o.root);
+    // (they can lie in a project where another command still runs)
+    if (open) |b| try b.add(a, io, &v, named.items) else try v.appendSlice(a, named.items);
     if (o.ground) {
         try v.appendSlice(a, &.{ "--dir", o.root });
-    } else if (o.held != null and held_zig.binds(a, io, bwrap)) {
-        try v.appendSlice(a, &.{ if (o.look) "--ro-bind-fd" else "--bind-fd", try std.fmt.allocPrint(a, "{d}", .{o.held.?.dir.handle}), o.root });
+    } else if (open) |b| {
+        try v.appendSlice(a, &.{ if (o.look) "--ro-bind-fd" else "--bind-fd", try std.fmt.allocPrint(a, "{d}", .{b.top}), o.root });
     } else try v.appendSlice(a, &.{ if (o.look) "--ro-bind" else "--bind", o.root, o.root });
     if (o.over) |x| try v.appendSlice(a, &.{ "--ro-bind", x[0], x[1] });
-    if (!o.look) try v.appendSlice(a, box.args.items); // after the folder's own bind, so that these win
+    // after the folder's own bind, so that these win
+    if (!o.look) if (open) |b| try b.add(a, io, &v, box.args.items) else try v.appendSlice(a, box.args.items);
     for (o.hide) |p| try v.appendSlice(a, &.{ "--ro-bind", "/dev/null", p });
     try v.appendSlice(a, &.{ "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", o.root, "--clearenv" });
     const set = [_][2][]const u8{ .{ "PATH", path.items }, .{ "HOME", guest_home }, .{ "LANG", "C.UTF-8" }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
@@ -447,6 +465,15 @@ test "shell: a folder of programs comes without the secrets beside them" {
     const all = try std.mem.join(a, " ", v.items);
     for ([_]struct { []const u8, []const u8, bool }{ .{ "/dev/null", "x/.env", true }, .{ "--tmpfs", "x/.git", true }, .{ "/dev/null", ".fly/config.yml", true }, .{ "--tmpfs", ".fly/sessions", true }, .{ "/dev/null", "x/lib.js", false }, .{ "--tmpfs", "x/bin", false } }) |x|
         try std.testing.expectEqual(x[2], std.mem.indexOf(u8, all, try std.fmt.allocPrint(a, "{s} {s}/{s}", .{ x[0], home, x[1] })) != null);
+}
+
+/// Why no command ran, for the model and the user.
+pub fn inWords(e: anyerror) []const u8 {
+    return switch (e) {
+        error.FolderMoved => "a folder of the project was moved or replaced meanwhile. Look at what is there before you go on",
+        error.BwrapTooOld => "another command still runs here, and this bubblewrap is too old to start a second one safely beside it. End the other one first, or install bubblewrap 0.10 or later",
+        else => @errorName(e),
+    };
 }
 
 fn shorter(_: void, x: []const u8, y: []const u8) bool {
@@ -622,6 +649,7 @@ test {
     _ = @import("psec.zig");
     _ = @import("win_run.zig");
     _ = @import("sandbox_try.zig");
+    _ = binds_zig;
     _ = @import("shell_mac_test.zig");
     _ = @import("jobs.zig");
     _ = @import("squeeze.zig");
