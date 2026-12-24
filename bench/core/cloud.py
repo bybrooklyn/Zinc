@@ -128,3 +128,4 @@ def _from_file(path):
     else:
         raise Refused(f'the key file {path} has several lines and none is {ENV}=...')
     return k.strip().strip('"\'')
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

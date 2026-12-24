@@ -122,3 +122,4 @@ def build(out, note=''):
     with open(f'{out}/report.json', 'w') as f:
         json.dump(data, f, indent=1)
     return f'{out}/report.md'
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

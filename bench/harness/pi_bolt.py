@@ -12,3 +12,4 @@ class H(pi.H):
 
     def exe(self):
         return OPT + '/' + os.path.basename(self.path)
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

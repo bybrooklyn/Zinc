@@ -63,3 +63,4 @@ def _run(rnd, p, points):
 if __name__ == '__main__':
     for t, r in ((8, 2), (20, 3), (35, 5)):
         print(f'{t} tasks, {r} repeats: called different when equal {100 * simulate(t, r):.1f}%, when one is 10 points better {100 * simulate(t, r, 0.10):.0f}%, 20 points {100 * simulate(t, r, 0.20):.0f}%')
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

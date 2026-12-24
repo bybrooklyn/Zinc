@@ -42,3 +42,4 @@ def unpack(path, folder):
     os.makedirs(folder, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(lzma.decompress(data))) as t:
         t.extractall(folder, filter='data')
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

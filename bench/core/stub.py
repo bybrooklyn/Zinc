@@ -25,13 +25,12 @@ def history(j):
             results += 1
         elif m.get('role') == 'user':
             r = [x for x in c if x.get('type') == 'tool_result'] if isinstance(c, list) else []
-            if r:
-                results += len(r)
-            else:  # a harness's own notes begin with a tag
-                own = [t for t in ([c] if isinstance(c, str) else [text_of([x]) for x in c or []]) if t.strip() and not t.lstrip().startswith('<')]
-                if own:
-                    users.append('\n'.join(own))
-                    results = 0
+            results += len(r)
+            # a harness's own notes begin with a tag; a new message can stand behind the last results
+            own = [t for t in ([c] if isinstance(c, str) else [text_of([x]) for x in c or []]) if t.strip() and not t.lstrip().startswith('<')]
+            if own:
+                users.append('\n'.join(own))
+                results = 0
     return users, results
 
 
@@ -112,7 +111,7 @@ class Stub(BaseHTTPRequestHandler):
         if call:
             msg['tool_calls'] = [{'index': 0, 'id': f'call_{time.time_ns()}', 'type': 'function', 'function': {'name': call[0], 'arguments': json.dumps(call[1])}}]
         why, use = 'tool_calls' if call else 'stop', {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120, 'prompt_tokens_details': {'cached_tokens': 60}}
-        base = {'id': 'c1', 'created': 1, 'model': ID}
+        base = {'id': f'c{time.time_ns()}', 'created': 1, 'model': ID}
         if not j.get('stream'):
             return self.send({**base, 'object': 'chat.completion', 'choices': [{'index': 0, 'message': msg, 'finish_reason': why}], 'usage': use})
         base['object'] = 'chat.completion.chunk'
@@ -121,7 +120,8 @@ class Stub(BaseHTTPRequestHandler):
     def say_messages(self, j, text, call):
         blocks = ([{'type': 'text', 'text': text}] if text else []) + ([{'type': 'tool_use', 'id': f'toolu_{time.time_ns()}', 'name': call[0], 'input': call[1]}] if call else [])
         why, use = 'tool_use' if call else 'end_turn', {'input_tokens': 40, 'cache_read_input_tokens': 60, 'cache_creation_input_tokens': 0, 'output_tokens': 20}
-        msg = {'id': 'msg_1', 'type': 'message', 'role': 'assistant', 'model': j.get('model', ID), 'content': blocks, 'stop_reason': why, 'stop_sequence': None, 'usage': use}
+        msg = {'id': f'msg_{time.time_ns()}',  # Claude Code joins answers of one id
+               'type': 'message', 'role': 'assistant', 'model': j.get('model', ID), 'content': blocks, 'stop_reason': why, 'stop_sequence': None, 'usage': use}
         if not j.get('stream'):
             return self.send(msg)
         ev = [{'type': 'message_start', 'message': {**msg, 'content': [], 'stop_reason': None, 'usage': {**use, 'output_tokens': 1}}}]
@@ -156,3 +156,4 @@ if __name__ == '__main__':
     s = serve(int(sys.argv[1]), json.load(open(sys.argv[2])))
     print(s.server_port, flush=True)
     s.serve_forever()
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

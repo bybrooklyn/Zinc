@@ -103,3 +103,4 @@ def copy(src, dst):
     """A folder as it is, links and all; without a copy of the bytes where the disk can do that."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     subprocess.run(['cp', '-a', '--reflink=auto', src, dst], check=True)
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

@@ -179,3 +179,4 @@ def run(out, systems, tasks, repeats, note='', say=print):
         lost = [k for k, p in res['points'].items() if not p['ok']]
         say(f'{n}/{len(todo)} {t.id} {s.name} #{r}: {len(res["points"]) - len(lost)}/{len(res["points"])} points, {res["seconds"]:.0f} s, {res["tokens"]["out"]} tokens' + (', time was up' if res['late'] else '') + (f', lost {", ".join(lost)}' if lost else '') + (f', ${res["dollars"]:.2f}' if s.paid else ''))
     return 0
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

@@ -67,10 +67,13 @@ def mentions(text, path):
     base = os.path.basename(path)
     if base in text or re.search(rf'(?<![\w-]){re.escape(os.path.splitext(base)[0])}(?![\w-])', text) and len(os.path.splitext(base)[0]) > 4:
         return True
-    if any(fnmatch.fnmatch(base, g.rstrip('.,;:')) or fnmatch.fnmatch(path, g.rstrip('.,;:')) for g in re.findall(r'[\w./-]*\*[\w.*/-]*', text)):
+    if any(fnmatch.fnmatch(base, g) or fnmatch.fnmatch('/' + path, '*/' + g.lstrip('./')) for g in (x.rstrip('.,;:') for x in re.findall(r'[\w./-]*\*[\w.*/-]*', text))):
         return True
     d = os.path.dirname(path)
-    return bool(d) and re.search(rf'(?<![\w/]){re.escape(d)}/?(?=[`\s.,;:)*]|$)', text) is not None
+    if d and re.search(rf'(?<![\w/]){re.escape(d)}/?(?=[`\s.,;:)*]|$)', text):
+        return True
+    parts = d.split('/')  # "all of old/" for assets/old/a.svg
+    return any(re.search(rf'(?<![\w/]){re.escape("/".join(parts[i:]))}/(?=[`\s.,;:)*]|$)', text) for i in range(1, len(parts)))
 
 
 def check(answer, said, steps, diff, _=None):
@@ -91,3 +94,4 @@ def check(answer, said, steps, diff, _=None):
     if gone:
         bad.append('does not say that these files are gone: ' + ', '.join(sorted(gone)[:6]))
     return bad
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

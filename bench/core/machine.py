@@ -35,3 +35,4 @@ def model(url):
     p, h = (x[1] if x and isinstance(x[1], dict) else {} for x in (p, h))
     d, g = m[1]['data'][0], p.get('default_generation_settings') or {}
     return {'id': d['id'], 'ctx': g.get('n_ctx') or (d.get('meta') or {}).get('n_ctx') or 0, 'file': os.path.basename(str(p.get('model_path') or '')), 'engine': h.get('engine') or p.get('build_info') or ''}
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

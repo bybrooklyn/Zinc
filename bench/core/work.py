@@ -118,3 +118,4 @@ def check(task, d, run, warm, words=False):
         if x['kind'] == 'keep' and x['ok'] and not worked:
             x.update(ok=False, why='counts only with work done: no point of the task itself was won')
     return got
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

@@ -15,3 +15,4 @@ class H(pi.H):
 
     def version(self):
         return ['bash', '-c', f'{self.exe()} version | tr "\\n" " "']
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

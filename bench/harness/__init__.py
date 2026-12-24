@@ -11,3 +11,4 @@ def load(name):
     if name not in names():
         raise SystemExit(f'zbench: no harness "{name}". There are: {", ".join(names())}')
     return importlib.import_module('harness.' + name.replace('-', '_')).H()
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

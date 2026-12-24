@@ -32,3 +32,4 @@ class H(Harness):
             if d.get('type') == 'result':
                 answer = d.get('result') or ''
         return Turn(steps, answer or (texts[-1] if texts else ''), '\n'.join(texts))
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

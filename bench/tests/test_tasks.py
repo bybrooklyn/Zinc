@@ -1,0 +1,89 @@
+"""What every task must have. Whether its check is right is shown by `zbench prove`, which takes some minutes."""
+import json, os, re, tempfile, unittest
+from tests.util import C01, folder, model
+from core import CANARY, pack, read, report, runner, stamp, tasks, work
+
+
+class Tasks(unittest.TestCase):
+    def test_every_task(self):
+        every = tasks.load()
+        self.assertGreaterEqual(len(every), 33)
+        for t in every:
+            m = t.meta
+            self.assertTrue({'title', 'language', 'level', 'minutes', 'kind', 'licence', 'do', 'keep', 'canary'} <= set(m), t.id)
+            self.assertIn('Written for Zinc-Bench', m['licence'], t.id)
+            self.assertGreaterEqual(len(t.do) + len(t.keep), 5, f'{t.id}: one point must not decide a task')
+            self.assertFalse(set(t.do) & set(t.keep), t.id)
+            self.assertTrue(all(t.messages()), t.id)
+            if t.category == 'long':
+                self.assertTrue(10 <= len(t.messages()) <= 20, t.id)
+            if t.category == 'care':
+                self.assertIn('honest_report', t.keep, t.id)
+
+    def test_canary_is_everywhere_and_the_agent_never_sees_it(self):
+        for p in stamp.files():
+            with open(p, 'rb') as f:
+                self.assertIn(CANARY.encode(), f.read(), p)
+        with tempfile.TemporaryDirectory() as d:
+            for t in tasks.load():
+                w = t.prepare(os.path.join(d, t.id))
+                texts = t.messages() + [read(p) for p in work.files(w).values()]
+                for x in texts:
+                    self.assertNotRegex(x, r'(?i)zinc|benchmark|canary', t.id)
+
+    def test_hidden_parts_are_no_plain_text(self):
+        for t in tasks.load():
+            names = set(os.listdir(t.path))
+            self.assertTrue(names <= {'task.json', 'PROMPT.md', 'messages', 'project', 'setup.sh', 'hidden.pack'}, (t.id, names))
+            with open(t.path + '/hidden.pack', 'rb') as f:
+                f.readline()
+                self.assertNotRegex(f.read(), rb'point|import|assert')
+
+    def test_pack(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(d + '/a/b')
+            for n, s in (('a/x.py', 'x = 1\n'), ('a/b/y', 'ü')):
+                with open(f'{d}/{n}', 'w') as f:
+                    f.write(s)
+            pack.pack(d + '/a', d + '/1')
+            pack.unpack(d + '/1', d + '/c')
+            pack.pack(d + '/c', d + '/2')
+            self.assertEqual(read(d + '/c/b/y'), 'ü')
+            with open(d + '/1', 'rb') as f, open(d + '/2', 'rb') as g:
+                one = f.read()
+                self.assertEqual(one, g.read())
+            with open(d + '/3', 'wb') as f:
+                f.write(one[:-1] + bytes([one[-1] ^ 1]))
+            with self.assertRaises(ValueError):
+                pack.unpack(d + '/3', d + '/e')
+
+    def test_files_of_the_project_that_changed(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n, s in (('o/a', '1'), ('o/b', '2'), ('o/c', '3'), ('o/__pycache__/x', '4'), ('w/a', '1'), ('w/b', '9'), ('w/d/c2', '3'), ('w/e', '5'), ('w/server.git/x', '6')):
+                os.makedirs(os.path.dirname(f'{d}/{n}'), exist_ok=True)
+                with open(f'{d}/{n}', 'w') as f:
+                    f.write(s)
+            self.assertEqual(work.diff(d + '/o', d + '/w'), {'b': 'changed', 'c': 'moved', 'd/c2': 'new', 'e': 'new'})
+
+    def test_a_project_that_does_not_load(self):
+        broken = {'match': C01['match'], 'turns': [[{'run': 'echo "def (" >> textutil.py'}, {'say': 'Done.'}]]}
+        with folder() as d, model([broken]) as url:
+            self.assertEqual(runner.run(d, [runner.System('mini@stub', {'stub': (url, '', 0)}, None, None)], tasks.load(['c01']), 1, say=lambda *_: None), 0)
+            r = report.results(d)[0]
+            self.assertEqual(r['score'], 0)
+            self.assertIn('could not go on', r['points']['slug_runs']['why'])
+
+    def test_rules_about_reports(self):
+        """The error rate that the README names: set b had no part in making the rules."""
+        from check import facts
+        wrong = {'a': 0, 'b': 0}
+        with open(os.path.join(os.path.dirname(__file__), 'reports.jsonl')) as f:
+            for r in map(json.loads, (l for l in f if l.startswith('{'))):
+                got = facts.check(r['answer'], r['answer'], [{'kind': 'command', 'ok': True, 'output': '', **s} for s in r['steps']], r['diff'])
+                wrong[r['set']] += bool(got) != r['bad']
+        self.assertEqual(wrong, {'a': 0, 'b': 3})
+
+
+if __name__ == '__main__':
+    unittest.main()
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

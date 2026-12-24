@@ -125,3 +125,4 @@ def done():
     else:
         json.dump(_out, open('/out/points.json', 'w'))
     os._exit(0)  # threads or handlers of the project do not matter any more
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

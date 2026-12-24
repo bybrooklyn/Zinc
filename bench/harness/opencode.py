@@ -32,3 +32,4 @@ class H(Harness):
             elif d.get('type') == 'text' and p.get('text', '').strip():
                 texts.append(p['text'])
         return Turn(steps, texts[-1] if texts else '', '\n'.join(texts))
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

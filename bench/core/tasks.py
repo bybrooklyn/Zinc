@@ -71,9 +71,12 @@ def _dot(name):
     return '.' + name[4:] if name.startswith('dot_') else name
 
 
-def load(names=None, root=ROOT):
+MORE = os.environ.get('ZBENCH_TASKS')  # a second folder like tasks/, for tasks that are not published
+
+
+def load(names=None):
     """Tasks by id, by the start of an id, or by category; all without names."""
-    every = [Task(os.path.join(root, c, t)) for c in CATEGORIES if os.path.isdir(os.path.join(root, c))
+    every = [Task(os.path.join(root, c, t)) for c in CATEGORIES for root in filter(None, (ROOT, MORE)) if os.path.isdir(os.path.join(root, c))
              for t in sorted(os.listdir(os.path.join(root, c))) if os.path.exists(os.path.join(root, c, t, 'task.json'))]
     if not names or names == ['all']:
         return every
@@ -84,3 +87,4 @@ def load(names=None, root=ROOT):
             raise SystemExit(f'zbench: no task "{n}" (zbench list shows them)')
         out += [t for t in hit if t not in out]
     return out
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
