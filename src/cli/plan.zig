@@ -102,7 +102,7 @@ fn dryPlan(io: std.Io, gpa: std.mem.Allocator, w: placement.Want, vram: ?u64, ra
     const p = placement.plan(placement.qwen4, v, r, w.fromEnv());
     try placement.format(p, out);
     try longLine(p, out);
-    try @import("../engine/xtier_plan.zig").table(out);
+    try @import("../engine/xtier_plan.zig").table((p.xcache_mb << 20) + p.xres_bytes, v != null, out);
     if (engine.ram_budget.effective()) |n| {
         const pp: engine.ram_budget.Params = .{ .trunk_on_gpu = gpu };
         if (engine.ram_budget.split(placement.qwen4, n, w.ctx, pp)) |b| try engine.ram_budget.format(b, engine.ram_budget.fitAt(b, placement.qwen4.conv_tok + placement.qwen4.keys_tok), out) else |_| try engine.ram_budget.refusal(placement.qwen4, n, pp, out);
@@ -163,6 +163,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     var ram: ?u64 = null;
     var gpu = true;
     var ctx_set = false;
+    var kv_set = libc.getenv("ZINC_KV") != null;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -183,6 +184,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         const v = args[i];
         if (std.mem.eql(u8, a, "--kv")) {
             w.kv = if (std.mem.eql(u8, v, "int8")) .int8 else if (std.mem.eql(u8, v, "nvfp4")) .nvfp4 else if (std.mem.eql(u8, v, "bf16")) .bf16 else return badFlag(out, a);
+            kv_set = true;
         } else if (std.mem.eql(u8, a, "--vram-free")) vram = placement.parseSize(v) orelse return badFlag(out, a) else if (std.mem.eql(u8, a, "--ram-free")) ram = placement.parseSize(v) orelse return badFlag(out, a) else if (std.mem.eql(u8, a, "--ple")) w.ple = placement.parseSize(v) orelse return badFlag(out, a) else if (std.mem.eql(u8, a, "--ctx")) {
             w.ctx = std.fmt.parseInt(usize, v, 10) catch return badFlag(out, a);
             ctx_set = true;
@@ -194,9 +196,37 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     const k = vram_knobs.resolve(knobs, @import("wizard.zig").loadDeviceConfig(io, home));
     w.keep = k.keep;
     w.xcache_max = k.cache_max;
+    if (gpu) servesAs(&w, kv_set, vram != null or @import("../gpu/hal.zig").Backend.deviceCount() > 0);
     if (os.darwin and !ctx_set) w.ctx = 8192; // 1M tokens of KV do not fit beside the model in 16-24 GB
     if (try dryPlan(io, gpa, w, vram, ram, gpu, out)) |p| try ledger(p, out);
     return 0;
+}
+
+/// What `zn serve` plans with on a CUDA card (serve.zig, kv_room.pickStart): the cache holds the
+/// mirror's unbuilt room and K/V is int8. Without them a 6 GB card's plan showed a third fewer slots.
+fn servesAs(w: *placement.Want, kv_set: bool, card: bool) void {
+    if (!placement.lendsHere() or !card) return;
+    w.lends = true;
+    if (!kv_set) w.kv = .int8;
+}
+
+test "zn plan plans a CUDA card as zn serve does" {
+    if (!placement.lendsHere()) return error.SkipZigTest;
+    const GiB = 1 << 30;
+    var w: placement.Want = .{ .ctx = 32768 };
+    const before = placement.plan(placement.qwen4, 54 * GiB / 10, null, w);
+    servesAs(&w, false, true);
+    try std.testing.expect(w.kv == .int8 and w.lends);
+    w.borrow = true; // (fromEnv sets it from lends)
+    const six = placement.plan(placement.qwen4, 54 * GiB / 10, null, w);
+    try std.testing.expect(before.xcache_slots == 29 and six.xcache_slots == 44); // a 6 GB card with a desktop
+    try std.testing.expect(six.attn_cap >= placement.working);
+    var set: placement.Want = .{ .kv = .bf16 };
+    servesAs(&set, true, true);
+    try std.testing.expect(set.kv == .bf16);
+    var none: placement.Want = .{};
+    servesAs(&none, false, false);
+    try std.testing.expect(!none.lends);
 }
 
 fn usage(out: *std.Io.Writer) !u8 {

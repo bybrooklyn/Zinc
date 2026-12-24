@@ -59,6 +59,10 @@ or k = 0.459 from 8 cache slots a layer serving ~20% (placement.zig); misses rea
 serially at 0.31 GB/s (low end, flat curve) or 2.6 GB/s (high end, docs/09's curve), on
 top of 42.5 tok/s. The range is wide; a run on the real model decides.
 
+(The speeds below were modelled on 2026-12-07 and were wrong both ways: a GTX 1080 with 16 GB wrote 15 to
+18.5 tok/s on 2026-12-11, this PC held to 4 cores, AVX2 and `--ram 12` 66 to 70 on 2026-12-16. `zn plan`
+no longer prints them; it says where the experts go.)
+
 | machine (free = total - 3 GiB) | experts | RAM: experts + 1 conversation + PLE | decode (modelled) |
 |---|---|---|---|
 | 16 GB | 60% hottest resident, 7.76 GiB | 7.76 + 0.74 + 0.5 = 9.0 GiB | `zn plan` prints it (the 4-31 tok/s above was for 9.76 GiB) |
