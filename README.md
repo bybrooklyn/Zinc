@@ -48,11 +48,11 @@ zinc                         # or: zinc "fix the failing test"
 
 `zinc` is a coding agent in the terminal, made for this one model. It reads, searches and edits the project's files and runs its commands. It uses the running server and starts one when there is none.
 
-- On Linux, commands run in a sandbox. They can change the project and use the web. They cannot reach your logins. Pushing, publishing and deleting for good ask you first. macOS and Windows have no sandbox yet, so it runs no commands there.
+- On Linux, commands run in a sandbox. They can change the project and use the web. They cannot reach your logins. Before it pushes, publishes or deletes for good it asks, unless you told it to do exactly that. macOS and Windows have no sandbox yet, so it runs no commands there.
 - `/undo` takes back a message and what it did to your files, including what its commands did.
 - Shift+Tab switches to plan mode, where nothing can be changed.
 - Subagents take a piece of the work and bring back the answer.
-- Skills, MCP servers and Claude Code hooks work as they are.
+- Skills, MCP servers and Claude Code's command hooks work as they are.
 - `zinc -c` goes on with the last chat in the folder.
 
 A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX 3070 Ti below with the DSpine2 drafter: 92 in short chats, 64 at 80,000 tokens.
