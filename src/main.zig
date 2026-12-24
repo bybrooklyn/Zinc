@@ -2,6 +2,10 @@ const std = @import("std");
 const libc = @import("zinc").libc;
 const zinc = @import("zinc");
 
+/// The stack for signals is part of each thread's own data and so written for every thread: 256 KB
+/// as it comes. sys/guard.zig's handlers print a line, on 64 KB in the main thread too.
+pub const std_options: std.Options = .{ .signal_stack_size = if (@import("builtin").mode == .debug) 1 << 18 else 1 << 16 };
+
 /// The terminal goes back to normal even on a panic.
 pub const panic = std.debug.FullPanic(onPanic);
 

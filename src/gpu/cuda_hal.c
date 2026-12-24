@@ -87,9 +87,12 @@ static __thread int tl_err;
 static void note_err(const char *site, CUresult r) {
     if (r == 0) return;
     tl_err = r;
-    static __thread int logged[8192];
-    if ((unsigned)r < sizeof(logged) / sizeof(logged[0]) && logged[r]) return;
-    if ((unsigned)r < sizeof(logged) / sizeof(logged[0])) logged[r] = 1;
+    static __thread unsigned char logged[1024]; /* a bit a code: each thread pays for this */
+    const unsigned c = (unsigned)r;
+    if (c < 8 * sizeof(logged)) {
+        if (logged[c / 8] >> (c % 8) & 1) return;
+        logged[c / 8] |= (unsigned char)(1u << (c % 8));
+    }
     fprintf(stderr, "zn: cuda: %s: CUresult %d\n", site, r);
 }
 int zinc_cuda_last_error(void) {

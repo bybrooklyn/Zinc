@@ -310,7 +310,7 @@ typedef float *const *Ys;
 #define GEMM_NB 4
 
 static void bp3_gemm4(const QuarryBp3Matrix *m, Aq aq, Sums sum, Scales scale, Ys y) {
-    static _Thread_local _Alignas(64) uint8_t tab[GEMM_NB][LUT_MAX_NG * 1024];
+    _Alignas(64) uint8_t tab[GEMM_NB][LUT_MAX_NG * 1024]; /* 256 KB: as thread-local data every thread paid for it */
     const size_t ng = m->n_groups;
     for (int t = 0; t < GEMM_NB; t++) lut_build(aq[t], ng * 16, tab[t]);
     const __m256i M = _mm256_loadu_si256((const __m256i *)lut_sh[1]);

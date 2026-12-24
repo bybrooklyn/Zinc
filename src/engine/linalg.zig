@@ -6,11 +6,11 @@ const V = @Vector(16, f32);
 const kc = 256; // k per pass: the packed B panel stays in L2
 const nc = 512; // columns per packed panel
 
-/// Packed B: [nc/32][kc][32], contiguous for the micro kernel (one per thread).
-threadlocal var pack: [kc * nc]f32 align(64) = undefined;
-
 /// C[m x n] += alpha * A[m x k] B[k x n].
 pub fn gemm(m: usize, n: usize, k: usize, alpha: f32, a: [*]const f32, lda: usize, b: [*]const f32, ldb: usize, c: [*]f32, ldc: usize) void {
+    // packed B: [nc/32][kc][32], contiguous for the micro kernel. (Here and not in each thread's
+    // own data: that half a megabyte was written with zeros for every thread that ever started.)
+    var pack: [kc * nc]f32 align(64) = undefined;
     var p0: usize = 0;
     while (p0 < k) : (p0 += kc) {
         const kk = @min(kc, k - p0);
@@ -25,15 +25,15 @@ pub fn gemm(m: usize, n: usize, k: usize, alpha: f32, a: [*]const f32, lda: usiz
                 for (0..kk) |p| dst[p * 32 ..][0..32].* = bp[p * ldb + j ..][0..32].*;
             }
             var i: usize = 0;
-            while (i + 6 <= m) : (i += 6) rows(6, nn, nv, kk, alpha, a + i * lda + p0, lda, bp, ldb, c + i * ldc + j0, ldc);
-            while (i < m) : (i += 1) rows(1, nn, nv, kk, alpha, a + i * lda + p0, lda, bp, ldb, c + i * ldc + j0, ldc);
+            while (i + 6 <= m) : (i += 6) rows(6, nn, nv, kk, alpha, a + i * lda + p0, lda, &pack, bp, ldb, c + i * ldc + j0, ldc);
+            while (i < m) : (i += 1) rows(1, nn, nv, kk, alpha, a + i * lda + p0, lda, &pack, bp, ldb, c + i * ldc + j0, ldc);
         }
     }
 }
 
-fn rows(comptime MR: usize, n: usize, nv: usize, k: usize, alpha: f32, a: [*]const f32, lda: usize, b: [*]const f32, ldb: usize, c: [*]f32, ldc: usize) void {
+fn rows(comptime MR: usize, n: usize, nv: usize, k: usize, alpha: f32, a: [*]const f32, lda: usize, pack: [*]const f32, b: [*]const f32, ldb: usize, c: [*]f32, ldc: usize) void {
     var j: usize = 0;
-    while (j < nv) : (j += 32) micro(MR, 2, k, alpha, a, lda, @as([*]const f32, &pack) + j * kc, 32, c + j, ldc);
+    while (j < nv) : (j += 32) micro(MR, 2, k, alpha, a, lda, pack + j * kc, 32, c + j, ldc);
     while (j + 16 <= n) : (j += 16) micro(MR, 1, k, alpha, a, lda, b + j, ldb, c + j, ldc);
     while (j < n) : (j += 1) {
         for (0..MR) |r| {

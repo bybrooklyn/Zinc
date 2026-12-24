@@ -396,7 +396,7 @@ const CacheEntry = struct {
     vec: [max_cached_dim]f32 = undefined,
 };
 var emb_cache_lock: std.atomic.Mutex = .unlocked;
-var emb_cache: [cache_cap]CacheEntry = @splat(.{});
+var emb_cache: ?*[cache_cap]CacheEntry = null; // 2 MB, from the first chunk on
 var emb_cache_next: usize = 0;
 
 fn cacheKey(model: *const embed.Model, text: []const u8) u64 {
@@ -410,7 +410,7 @@ fn embedChunkCached(a: std.mem.Allocator, model: *const embed.Model, text: []con
     if (dim <= max_cached_dim) {
         const key = cacheKey(model, text);
         while (!emb_cache_lock.tryLock()) std.atomic.spinLoopHint();
-        for (&emb_cache) |*e| {
+        if (emb_cache) |all| for (all) |*e| {
             if (e.used and e.key == key and e.dim == dim) {
                 const copy = a.alloc(f32, dim) catch {
                     emb_cache_lock.unlock();
@@ -420,18 +420,23 @@ fn embedChunkCached(a: std.mem.Allocator, model: *const embed.Model, text: []con
                 emb_cache_lock.unlock();
                 return copy;
             }
-        }
+        };
         emb_cache_lock.unlock();
 
         const res = try model.embedText(a, text, null);
         while (!emb_cache_lock.tryLock()) std.atomic.spinLoopHint();
-        const slot = &emb_cache[emb_cache_next % cache_cap];
+        defer emb_cache_lock.unlock();
+        if (emb_cache == null) {
+            const all = std.heap.page_allocator.create([cache_cap]CacheEntry) catch return res.vec; // only not kept
+            for (all) |*e| e.used = false;
+            emb_cache = all;
+        }
+        const slot = &emb_cache.?[emb_cache_next % cache_cap];
         emb_cache_next +%= 1;
         slot.used = true;
         slot.key = key;
         slot.dim = @intCast(dim);
         @memcpy(slot.vec[0..dim], res.vec);
-        emb_cache_lock.unlock();
         return res.vec;
     }
     return (try model.embedText(a, text, null)).vec;
