@@ -4,6 +4,7 @@ const std = @import("std");
 const chat = @import("../../tok/chat.zig");
 const think_level = @import("../../tok/think_level.zig");
 const msgs_zig = @import("../../tok/chat_msgs.zig");
+const js = @import("../../sys/json_fast.zig");
 
 pub const Role = enum { user, assistant, tool };
 
@@ -46,6 +47,7 @@ pub const Msg = struct {
     brief: ?[]const u8 = null, // what is sent in place of `content` (trim.zig)
     mute: bool = false, // its reasoning is not sent any more
     acted: bool = false, // resumed, and it wrote files or ran commands
+    wire: @import("wire.zig").Len = .{}, // its length in a request
 
     pub fn sent(m: *const Msg) []const u8 {
         return m.brief orelse m.content;
@@ -243,18 +245,23 @@ pub const Convo = struct {
             try j.write(c.think.tokens);
         }
         try j.objectField("messages");
+        try c.list(&j);
+        try j.endObject();
+    }
+
+    /// The value of "messages".
+    pub fn list(c: *const Convo, j: *std.json.Stringify) !void {
         try j.beginArray();
         if (c.system.len > 0) {
             try j.beginObject();
             try j.objectField("role");
             try j.write("system");
             try j.objectField("content");
-            try j.write(c.system);
+            try quoted(j, c.system);
             try j.endObject();
         }
-        for (c.msgs.items) |*m| try writeInto(&j, w, m, false);
+        for (c.msgs.items) |*m| try writeInto(j, m, false);
         try j.endArray();
-        try j.endObject();
     }
 
     pub fn toJson(c: *const Convo, gpa: std.mem.Allocator) ![]u8 {
@@ -426,10 +433,19 @@ test "the user's own words in a message, and what is not" {
 /// One message as the server takes it; `whole`: with what trim.zig took out (journal.zig).
 pub fn writeMsg(w: *std.Io.Writer, m: *const Msg, whole: bool) !void {
     var j: std.json.Stringify = .{ .writer = w };
-    try writeInto(&j, w, m, whole);
+    try writeInto(&j, m, whole);
 }
 
-fn writeInto(j: *std.json.Stringify, w: *std.Io.Writer, m: *const Msg, whole: bool) !void {
+/// `j.write` of a text, many bytes at a time.
+fn quoted(j: *std.json.Stringify, s: []const u8) !void {
+    if (!std.unicode.utf8ValidateSlice(s)) return j.write(s);
+    try j.beginWriteRaw();
+    try js.string(j.writer, s);
+    j.endWriteRaw();
+}
+
+pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
+    const w = j.writer;
     const said_ = if (whole) m.content else m.sent();
     try j.beginObject();
     try j.objectField("role");
@@ -458,24 +474,38 @@ fn writeInto(j: *std.json.Stringify, w: *std.Io.Writer, m: *const Msg, whole: bo
         try j.objectField("type");
         try j.write("text");
         try j.objectField("text");
-        try j.write(said_);
+        try quoted(j, said_);
         try j.endObject();
         try j.endArray();
     } else if (m.shed) {
         try j.beginWriteRaw();
         try w.writeByte('"');
-        try std.json.Stringify.encodeJsonStringChars(said_, .{}, w);
+        if (std.unicode.utf8ValidateSlice(said_)) try js.chars(w, said_) else try std.json.Stringify.encodeJsonStringChars(said_, .{}, w);
         try w.writeAll("\\n[Its picture is no longer in this chat.]\"");
         j.endWriteRaw();
-    } else try j.write(said_);
+    } else try quoted(j, said_);
     if (m.role == .assistant and m.reasoning.len > 0 and (whole or !m.mute)) {
         try j.objectField("reasoning_content");
-        try j.write(m.reasoning);
+        try quoted(j, m.reasoning);
     }
     if (m.calls.len > 0) {
         try j.objectField("tool_calls");
         try j.beginArray();
-        for (m.calls) |x| try j.write(.{ .id = x.id, .type = "function", .function = .{ .name = x.name, .arguments = x.args } });
+        for (m.calls) |x| {
+            try j.beginObject();
+            try j.objectField("id");
+            try j.write(x.id);
+            try j.objectField("type");
+            try j.write("function");
+            try j.objectField("function");
+            try j.beginObject();
+            try j.objectField("name");
+            try j.write(x.name);
+            try j.objectField("arguments");
+            try quoted(j, x.args);
+            try j.endObject();
+            try j.endObject();
+        }
         try j.endArray();
     }
     if (m.role == .tool) {
@@ -484,7 +514,16 @@ fn writeInto(j: *std.json.Stringify, w: *std.Io.Writer, m: *const Msg, whole: bo
     }
     if (whole) if (m.step) |x| {
         try j.objectField("zinc_step");
-        try j.write(x);
+        try j.beginObject();
+        try j.objectField("sum");
+        try j.write(x.sum);
+        try j.objectField("show");
+        try quoted(j, x.show);
+        try j.objectField("ok");
+        try j.write(x.ok);
+        try j.objectField("ms");
+        try j.write(x.ms);
+        try j.endObject();
     };
     if (whole and m.aside) {
         try j.objectField("aside");

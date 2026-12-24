@@ -9,6 +9,7 @@ const turn = @import("turn.zig");
 const convo_zig = @import("convo.zig");
 const Convo = convo_zig.Convo;
 const Call = convo_zig.Call;
+const wire = @import("wire.zig");
 const coder = @import("coder.zig");
 const think_level = @import("../../tok/think_level.zig");
 
@@ -93,12 +94,12 @@ pub const Remote = struct {
         var arena: std.heap.ArenaAllocator = .init(r.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        try convo.add(.{ .role = .user, .content = "." });
-        const b = r.body(a, convo);
-        _ = convo.pop();
         const fd = hc.connect(r.port, 60) orelse return;
         errdefer _ = libc.close(fd);
-        try hc.sendHead(a, fd, "POST", r.port, "/v1/chat/completions", r.key, "X-Zinc-Mode: harness\r\n", try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", (try b)[1..] }));
+        try convo.add(.{ .role = .user, .content = "." });
+        defer _ = convo.pop();
+        const before = try r.fields(a, convo);
+        try wire.send(a, fd, r.port, r.key, try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", before[1..] }), convo);
         r.ahead = .{ .fd = fd };
         errdefer r.ahead = null;
         r.ahead.?.th = try std.Thread.spawn(.{}, Ahead.run, .{&r.ahead.?});
@@ -192,10 +193,17 @@ pub const Remote = struct {
         return r.vision;
     }
 
-    /// The request: sampling settings, then the conversation's own fields.
-    pub fn body(r: *Remote, a: std.mem.Allocator, convo: *const Convo) ![]u8 {
+    /// A whole request, as wire.send() sends it.
+    fn body(r: *Remote, a: std.mem.Allocator, convo: *const Convo) ![]const u8 {
+        var out: std.Io.Writer.Allocating = .init(a);
+        try out.writer.writeAll(try r.fields(a, convo));
+        try wire.end(&out.writer, convo);
+        return out.written();
+    }
+
+    /// A request up to its messages: the sampling settings, then the conversation's own fields.
+    fn fields(r: *Remote, a: std.mem.Allocator, convo: *const Convo) ![]const u8 {
         r.ensureConvId();
-        const c = try convo.toJson(a);
         var out: std.Io.Writer.Allocating = .init(a);
         const w = &out.writer;
         // max_tokens counts the thinking too: the answer's budget plus the thinking's
@@ -219,8 +227,11 @@ pub const Remote = struct {
             if (p.given & sampler.SampleParams.given_repetition != 0) try w.print("\"repetition_penalty\":{d},", .{p.repetition_penalty});
         }
 
-        try w.writeAll(std.mem.trimStart(u8, c[1..], " \n"));
-        return out.toOwnedSlice();
+        // from here on it is Convo.write's text
+        try w.print("\"reasoning_effort\": \"{s}\",\n ", .{Convo.effortName(convo.effort())});
+        if (convo.think == .tokens) try w.print("\"thinking_budget\": {d},\n ", .{convo.think.tokens});
+        try w.writeAll("\"messages\"");
+        return out.written();
     }
 
     /// One turn. A server whose context cannot hold Zinc's tool prompt refuses the opt-in
@@ -245,7 +256,7 @@ pub const Remote = struct {
         r.err_msg = "";
         const fd = hc.connect(r.port, 600) orelse return r.fail("the server stopped answering", .{});
         defer _ = libc.close(fd);
-        try hc.sendHead(a, fd, "POST", r.port, "/v1/chat/completions", r.key, "X-Zinc-Mode: harness\r\n", try r.body(a, convo));
+        try wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo);
         var s: Stream = .{ .r = r, .sink = sink, .a = a };
         errdefer s.out.deinit(r.gpa);
         errdefer s.think.deinit(r.gpa);
@@ -539,6 +550,11 @@ test "the request carries the settings and the conversation" {
     try std.testing.expectApproxEqAbs(@as(f64, 1.5), v.object.get("presence_penalty").?.float, 1e-9);
     try std.testing.expect(v.object.get("temperature") == null and v.object.get("top_p") == null); // only user-set fields go out
     try std.testing.expectEqualStrings("Bad", errorText(a, "{\"error\":{\"message\":\"Bad\"}}").?);
+    // the conversation in it is Convo.write's, to the byte: the server knows it from the last turn
+    for ([_]@TypeOf(c.think){ .auto, .off, .{ .tokens = 300 } }) |t| {
+        c.think = t;
+        try std.testing.expect(std.mem.endsWith(u8, try r.body(a, &c), (try c.toJson(a))[3..]));
+    }
     // the opt-in is on by default and off once the context proved too small for it
     try std.testing.expect(v.object.get("zinc_tools").?.bool);
     r.tools = false;

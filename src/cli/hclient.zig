@@ -38,18 +38,23 @@ pub fn send(a: std.mem.Allocator, fd: libc.fd_t, method: []const u8, port: u16, 
 
 /// Send one request with extra headers (e.g. `X-Zinc-Mode: harness`); reply read from fd.
 pub fn sendHead(a: std.mem.Allocator, fd: libc.fd_t, method: []const u8, port: u16, path: []const u8, key: ?[]const u8, extra: []const u8, body: []const u8) !void {
-    const auth = if (key) |k| try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\n", .{k}) else "";
-    defer if (key != null) a.free(auth);
-    const head = try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\n{s}{s}Content-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ method, path, port, auth, extra, body.len });
-    defer a.free(head);
-    try writeAll(fd, head);
+    try head(a, fd, method, port, path, key, extra, body.len);
     try writeAll(fd, body);
 }
 
+/// Only the head of a request with a body of `len` bytes, which the caller writes.
+pub fn head(a: std.mem.Allocator, fd: libc.fd_t, method: []const u8, port: u16, path: []const u8, key: ?[]const u8, extra: []const u8, len: usize) !void {
+    const auth = if (key) |k| try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\n", .{k}) else "";
+    defer if (key != null) a.free(auth);
+    const text = try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\n{s}{s}Content-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ method, path, port, auth, extra, len });
+    defer a.free(text);
+    try writeAll(fd, text);
+}
+
 /// The status code of a reply's first line.
-pub fn status(head: []const u8) u16 {
-    if (!std.mem.startsWith(u8, head, "HTTP/1.") or head.len < 12) return 0;
-    return std.fmt.parseInt(u16, head[9..12], 10) catch 0;
+pub fn status(first: []const u8) u16 {
+    if (!std.mem.startsWith(u8, first, "HTTP/1.") or first.len < 12) return 0;
+    return std.fmt.parseInt(u16, first[9..12], 10) catch 0;
 }
 
 /// One whole request and reply (the body allocated in `a`).
