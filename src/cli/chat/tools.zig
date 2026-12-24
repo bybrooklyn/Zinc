@@ -46,6 +46,15 @@ pub fn mcpName(a: std.mem.Allocator, name: []const u8) ?[]const u8 {
     return std.fmt.allocPrint(a, "{s} {s}", .{ rest[0..at], rest[at + 2 ..] }) catch null;
 }
 
+/// A page's address as people say it: no https://, no query.
+pub fn page(a: std.mem.Allocator, args: []const u8) ?[]const u8 {
+    const v = std.json.parseFromSliceLeaky(std.json.Value, a, args, .{}) catch return null;
+    if (v != .object) return null;
+    const url = flat(a, argStr(v.object, &.{"url"}) orelse return null);
+    const s = if (std.mem.indexOf(u8, url, "://")) |i| url[i + 3 ..] else url;
+    return s[0 .. std.mem.indexOfAny(u8, s, "?#") orelse s.len];
+}
+
 /// Its step: "Called github create_issue: Fix the title".
 pub fn mcpDone(a: std.mem.Allocator, what: []const u8, args: std.json.Value) ![]const u8 {
     const first = if (args == .object) for (args.object.values()) |v| {

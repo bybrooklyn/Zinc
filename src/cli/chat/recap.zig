@@ -41,6 +41,11 @@ fn line(a: Allocator, x: std.json.Value, root: []const u8) !?[]const u8 {
         const end = got[if (std.mem.lastIndexOfScalar(u8, got, '\n')) |n| n + 1 else 0..];
         return try std.fmt.allocPrint(a, "- ran {s}{s}{s}\n", .{ try short(a, strip(cs.str(args, "command") orelse "", root), 160), if (end.len > 0 and end[0] == '[') " " else "", if (end.len > 0 and end[0] == '[') try short(a, end, 60) else "" });
     }
+    if (std.mem.eql(u8, name, "read_file")) if (args.get("paths")) |v| if (v == .array) {
+        var b: std.ArrayList(u8) = .empty;
+        for (v.array.items) |p| if (p == .string) try b.print(a, "{s}{s}", .{ if (b.items.len > 0) ", " else "- read ", own(p.string, root) });
+        if (b.items.len > 0) return try std.fmt.allocPrint(a, "{s}\n", .{try short(a, b.items, 400)});
+    };
     if (std.mem.eql(u8, name, "read_file")) return try std.fmt.allocPrint(a, "- read {s}\n", .{own(cs.str(args, "path") orelse "", root)});
     if (std.mem.eql(u8, name, "ask_user")) return try std.fmt.allocPrint(a, "- asked: {s}\n", .{try short(a, got, 600)});
     if (std.mem.eql(u8, name, "skill")) return try std.fmt.allocPrint(a, "- loaded the skill {s} (load it again to go on by it)\n", .{cs.str(args, "name") orelse ""});

@@ -31,6 +31,7 @@ const View_ = struct {
     at: i64 = 0, // the time, for the light that runs over `now`
     aside: []const u8 = "", // over all of it: a side question and its answer (btw.zig)
     waiting: []const Row = &.{}, // messages for after this step, `on`: in the line now
+    tone: []const u8 = "", // the background the user's messages have
     done: []const u8 = "", // while nothing goes on: how the last exchange went
     fresh: bool = false, // it has just ended
     /// under the line: where you are, or what the line may become
@@ -38,6 +39,7 @@ const View_ = struct {
     mode: []const u8 = "", // after it, in colour: not the usual one
     right: []const u8 = "",
     menu: []const Row = &.{},
+    under: []const u8 = "", // and below that, the subagents (crew.zig): rows, a '\n' after each
     /// a question instead of the line and what stands over it: rows, a '\n' after each
     panel: []const u8 = "",
     panel_cur: ?[2]usize = null, // where in it is typed; null: no cursor
@@ -268,11 +270,17 @@ pub const Dock = struct {
             r.end();
         }
         if (v.waiting.len > 0 and v.now.len + v.done.len > 0) r.end();
-        for (v.waiting, 0..) |m, i| {
+        // as a message that is sent looks, but dim, and it says that it waits
+        for (v.waiting) |m| {
             var cut: [600]u8 = undefined;
             const nl = std.mem.indexOfScalar(u8, m.name, '\n') orelse m.name.len;
-            const t = wrap.truncate(&cut, m.name[0..nl], d.cols - 11);
-            d.put(&r.b, "  {s}{s}{s}  {s}{f}{s}{s}", .{ dimOn(d), if (i == 0) "Next" else "    ", off, if (m.on) (if (d.color) "\x1b[1m" else "") else "", text.safe(t), if (nl < m.name.len) " …" else "", off });
+            const label = if (m.on) "editing" else "queued";
+            const have = d.cols -| (label.len + 7);
+            const t = wrap.truncate(&cut, m.name[0..nl], have);
+            const more = if (nl < m.name.len) " …" else "";
+            d.put(&r.b, "{s}  {s}{f}{s}", .{ v.tone, dimOn(d), text.safe(t), more });
+            r.b.appendNTimes(d.gpa, ' ', d.cols -| (2 + text.width(t) + text.width(more) + label.len + 1)) catch {};
+            d.put(&r.b, "{s}{s} {s}", .{ if (d.color) "\x1b[22;36m" else "", label, off });
             r.end();
         }
         if (v.now.len + v.done.len + v.waiting.len > 0) r.end();
@@ -297,9 +305,19 @@ pub const Dock = struct {
         if (v.menu.len > 0) d.list(v.menu) else {
             d.place(v.left, v.mode, v.right);
             r.end();
+            d.crewRows(v.under);
         }
 
         d.put_rows(top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), true);
+    }
+
+    fn crewRows(d: *Dock, rows: []const u8) void {
+        if (rows.len == 0) return;
+        var it = std.mem.splitScalar(u8, rows[0 .. rows.len - 1], '\n');
+        while (it.next()) |l| {
+            d.new.b.appendSlice(d.gpa, l) catch {};
+            d.new.end();
+        }
     }
 
     fn asking(d: *Dock, v: View) void {

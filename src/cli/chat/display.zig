@@ -78,6 +78,7 @@ pub const Display = struct {
     call_n: usize = 0, // of them, in the call being written
     done: []const u8 = "", // how the last exchange went, in done_buf
     done_at: i64 = 0,
+    crew: @import("crew.zig").Crew = .{}, // the subagents at work
     done_buf: [96]u8 = undefined,
     t0: std.Io.Timestamp = undefined,
     lock: std.Io.Mutex = .init,
@@ -198,7 +199,7 @@ pub const Display = struct {
         }
         return .{
             .what = live.label(buf, &d.st, 80),
-            .tokens = d.wrote + d.chunks,
+            .tokens = d.wrote + d.chunks + d.crew.tokens(),
             .thought = thought[0..n],
             .done = d.done,
             .done_at = d.done_at,
@@ -558,6 +559,7 @@ pub const Display = struct {
         const once = eq(u8, name, @import("turn.zig").once);
         const command = once or eq(u8, name, "run_command");
         const change = eq(u8, name, "edit_file") or eq(u8, name, "write_file");
+        const page = if (eq(u8, name, "fetch_url")) tools.page(a, args) else null;
         {
             d.lock.lockUncancelable(d.io);
             defer d.lock.unlock(d.io);
@@ -566,7 +568,7 @@ pub const Display = struct {
                 try d.closeThinkingLocked();
                 try d.gap(.step);
                 try d.bullet("\x1b[2m");
-                try d.out.print("{s}{f}{s} {f}\n", .{ if (d.color) "\x1b[1m" else "", text.safe(name), if (d.color) "\x1b[0m" else "", text.safe(args) });
+                try d.out.print("{s}{f}{s} {f}\n", .{ if (d.color) "\x1b[1m" else "", text.safe(if (page != null) "Open" else name), if (d.color) "\x1b[0m" else "", text.safe(page orelse args) });
             }
             try d.out.flush();
         }
@@ -581,8 +583,8 @@ pub const Display = struct {
         }
         cs[n] = .{ .label = "No", .letter = 'n' };
         const q = [_]panel_zig.Question{.{
-            .text = if (say.logins) "Run this outside the sandbox?" else if (command) "Run this?" else if (change) try std.fmt.allocPrint(a, "Change {s}?", .{if (say.path.len > 0) say.path else "this file"}) else try std.fmt.allocPrint(a, "Use {s}?", .{name}),
-            .note = say.why,
+            .text = if (say.logins) "Run this outside the sandbox?" else if (command) "Run this?" else if (change) try std.fmt.allocPrint(a, "Change {s}?", .{if (say.path.len > 0) say.path else "this file"}) else if (page != null) "Open this page?" else try std.fmt.allocPrint(a, "Use {s}?", .{name}),
+            .note = if (page != null) "Its address is long enough to carry something out of this chat." else say.why,
             .choices = cs[0 .. n + 1],
             .other = "No, and say what to do instead",
         }};

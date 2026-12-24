@@ -102,7 +102,7 @@ pub const Project = struct {
         return p.loadMax(a, rel, max_file);
     }
 
-    fn loadMax(p: *const Project, a: Allocator, rel: []const u8, max: usize) ![]const u8 {
+    pub fn loadMax(p: *const Project, a: Allocator, rel: []const u8, max: usize) ![]const u8 {
         const f = try beneath.openRead(p.io, p.dir, rel);
         defer f.close(p.io);
         var buf: [4096]u8 = undefined;

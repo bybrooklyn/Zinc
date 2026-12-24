@@ -1,0 +1,243 @@
+//! task: the model hands a piece of work to a subagent, the same model in a conversation of its
+//! own with the same tools. Only the subagent's answer comes back, so a review or a long read
+//! does not fill the chat. Its prompt starts with the chat's own system text and tools, which
+//! the server holds already. Several of one reply work side by side (`side`): their requests
+//! run together, their tools one at a time.
+const std = @import("std");
+const convo = @import("convo.zig");
+const turn = @import("turn.zig");
+const coder = @import("coder.zig");
+const panel = @import("panel.zig");
+const tool = @import("../../tools/tool.zig");
+const text = @import("text.zig");
+const Crew = @import("crew.zig").Crew;
+const Chat = @import("repl.zig").Chat;
+const Allocator = std.mem.Allocator;
+const Answer = coder.Coder.Answer;
+
+pub const name = "task";
+
+pub const json =
+    \\{"type":"function","function":{"name":"task","description":"Give a self-contained piece of work to a subagent. It starts fresh with the same tools, thinks for itself, and only its answer comes back. Good for a review of a file, a wide search, a long read. Several task calls in one reply work side by side: one for each file or question. It cannot see this conversation: put all it needs into prompt, and say what the answer must contain.","parameters":{"type":"object","properties":{"title":{"type":"string","description":"three to six words"},"prompt":{"type":"string"}},"required":["title","prompt"]}}}
+;
+
+const rules = "\n\nYou are a subagent for this one task: nobody sees your steps, only your last message. Look at everything the task names before you answer, and think as long as it needs. Your last message is the answer itself: every finding with file:line, the most important first, each in as few words as are still clear. Say what you did not look at or could not find.";
+const max_replies = 80;
+const max_answer = 24 << 10;
+// where the chat's own level is auto: tokens a reply, and of all its replies; then short looks
+const think = 16 << 10;
+const think_all = 32 << 10; // about 7 minutes of an 8 GB card
+const think_after = 512;
+const side = 2; // at work together; the chat's own slot stays its own
+
+/// A call from its start to its answer.
+const Job = struct {
+    arena: std.heap.ArenaAllocator,
+    x: convo.Call,
+    title: []const u8 = "a task",
+    prompt: ?[]const u8 = null,
+    row: ?usize = null,
+    steps: usize = 0,
+    ms: i64 = 0,
+    got: Got = .{ .ok = false, .text = "It did not run." },
+};
+
+const Got = struct { ok: bool = true, stop: bool = false, text: []const u8 };
+
+/// All the tasks among a reply's calls. One answer for each call; the other calls' are null.
+pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink) ![]?Answer {
+    const out = try a.alloc(?Answer, calls.len);
+    @memset(out, null);
+    var jobs: std.ArrayList(*Job) = .empty;
+    defer for (jobs.items) |j| j.arena.deinit();
+    for (calls) |x| if (std.mem.eql(u8, x.name, name)) {
+        const j = try a.create(Job);
+        j.* = .{ .arena = .init(c.gpa), .x = x };
+        try jobs.append(a, j);
+        const v = std.json.parseFromSliceLeaky(std.json.Value, a, x.args, .{}) catch continue;
+        if (v != .object) continue;
+        j.prompt = tool.str(v.object, "prompt");
+        if (tool.str(v.object, "title")) |t| j.title = t;
+        j.row = c.disp.crew.add(j.title);
+    };
+    if (jobs.items.len == 0) return out;
+    defer c.disp.crew.clear();
+    if (sink.tool_start) |f| try f(sink.ctx, if (jobs.items.len == 1) "1 subagent at work" else try std.fmt.allocPrint(a, "{d} subagents at work", .{jobs.items.len}));
+    var team: Team = .{ .c = c, .jobs = jobs.items, .to = sink };
+    const slots = if (c.eng == .remote) c.eng.remote.slots -| 1 else 1;
+    const n = @min(jobs.items.len, @max(1, @min(slots, @import("debug_env").subagents() orelse side)));
+    var threads: [8]std.Thread = undefined;
+    var up: usize = 0;
+    while (up + 1 < @min(n, threads.len)) : (up += 1) threads[up] = std.Thread.spawn(.{}, Team.work, .{&team}) catch break;
+    team.work(); // this thread is one of them
+    for (threads[0..up]) |t| t.join();
+    var i: usize = 0;
+    for (calls, out) |x, *o| if (std.mem.eql(u8, x.name, name)) {
+        o.* = try tell(a, jobs.items[i], sink);
+        i += 1;
+    };
+    return out;
+}
+
+/// Its line in the chat, and its answer for the model.
+fn tell(a: Allocator, j: *Job, sink: turn.Sink) !Answer {
+    const say = try a.dupe(u8, j.got.text);
+    const call = try std.json.Stringify.valueAlloc(a, .{ .name = j.x.name, .arguments = j.x.args }, .{});
+    const sum = try std.fmt.allocPrint(a, "Subagent: {s}, {d} step{s}", .{ j.title, j.steps, if (j.steps == 1) "" else "s" });
+    if (sink.tool) |f| try f(sink.ctx, call, sum, say, j.got.ok, j.ms); // (its first lines; Ctrl+O shows all)
+    if (sink.tool_all) |f| try f(sink.ctx, say);
+    return .{ .text = say, .stop = j.got.stop, .step = .{ .sum = sum, .show = say, .ok = j.got.ok, .ms = j.ms } };
+}
+
+const Team = struct {
+    c: *Chat,
+    jobs: []*Job,
+    to: turn.Sink,
+    next: std.atomic.Value(usize) = .init(0),
+    /// the project, the questions and the chat's own state: one subagent at a time
+    mu: std.Io.Mutex = .init,
+
+    fn work(t: *Team) void {
+        while (true) {
+            const i = t.next.fetchAdd(1, .monotonic);
+            if (i >= t.jobs.len) return;
+            const j = t.jobs[i];
+            const io = t.c.io;
+            const t0 = std.Io.Clock.awake.now(io).nanoseconds;
+            t.c.disp.crew.begin(j.row);
+            j.got = if (j.prompt) |p| one(t, j, p) catch |e| Got{ .ok = false, .text = @errorName(e) } else .{ .ok = false, .text = "prompt is missing" };
+            j.ms = @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds - t0, std.time.ns_per_ms));
+            t.c.disp.crew.end(j.row, j.got.ok);
+        }
+    }
+};
+
+fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
+    const c = t.c;
+    const k = c.coder orelse return .{ .ok = false, .text = "there is no project to work in" };
+    if (c.eng != .remote) return .{ .ok = false, .text = "subagents need a running server" };
+    const a = j.arena.allocator();
+    const crew = &c.disp.crew;
+    var q: Quiet = .{ .t = t, .j = j };
+    var r = c.eng.remote.*;
+    r.ahead = null;
+    r.conv_id = ""; // its own (these pointed into the other's buffers)
+    r.resumed_conv_id = null;
+    r.err_msg = "";
+    var cv: convo.Convo = .init(c.gpa);
+    defer cv.deinit();
+    cv.system = c.convo.system;
+    cv.think = c.convo.think;
+    var left: usize = think_all;
+    try cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, rules }) });
+    var asked = false; // for an answer it did not write
+    for (0..max_replies) |_| {
+        crew.doing(j.row, "Thinking");
+        if (c.convo.think == .auto and !asked) cv.think = .{ .tokens = @max(think_after, @min(think, left)) };
+        var rep = r.reply(&cv, q.sink()) catch |e| return .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}) };
+        defer rep.deinit(c.gpa);
+        left -|= rep.reasoning.len / 4;
+        crew.wrote(j.row, rep.stats.tokens);
+        q.lock();
+        defer q.unlock();
+        // what it read stands behind its answer in the chat
+        k.web = k.web or r.web;
+        c.eng.remote.web = c.eng.remote.web or r.web;
+        c.disp.counted(rep.stats.tokens);
+        if (rep.calls.len == 0) {
+            const s = std.mem.trim(u8, rep.text, " \r\n\t");
+            if (s.len > 0) return .{ .text = try a.dupe(u8, text.completePrefix(s[0..@min(s.len, max_answer)])) };
+            if (asked) return .{ .ok = false, .text = "The subagent ended without an answer." };
+            asked = true; // it is all in its thinking, which ran to its limit
+            cv.think = .off;
+            try cv.add(.{ .role = .user, .content = try convo.answerNow(a, rep.reasoning) });
+            continue;
+        }
+        try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls });
+        for (rep.calls) |y| {
+            var arena = std.heap.ArenaAllocator.init(c.gpa);
+            defer arena.deinit();
+            j.steps += 1;
+            crew.step(j.row);
+            const s = q.sink();
+            const ans: Answer = if (std.mem.eql(u8, y.name, name)) .{ .text = "A subagent has no subagents: do it yourself." } else try k.call(arena.allocator(), y, s);
+            try cv.add(try c.resultOf(arena.allocator(), y.id, ans));
+            if (s.stop(s.ctx)) return .{ .ok = false, .stop = true, .text = "The user stopped the subagent." };
+            if (ans.stop) return .{ .ok = false, .text = "The subagent was stuck on the same call." };
+        }
+    }
+    return .{ .ok = false, .text = "The subagent used up its steps without an answer. Give it a smaller piece, or do it here." };
+}
+
+/// A subagent's steps show only in its row; a question of its is asked as ever.
+const Quiet = struct {
+    t: *Team,
+    j: *Job,
+    held: bool = false, // this thread has the team's lock
+
+    fn lock(q: *Quiet) void {
+        q.t.mu.lockUncancelable(q.t.c.io);
+        q.held = true;
+    }
+    fn unlock(q: *Quiet) void {
+        q.held = false;
+        q.t.mu.unlock(q.t.c.io);
+    }
+
+    fn sink(q: *Quiet) turn.Sink {
+        const to = &q.t.to;
+        return .{
+            .ctx = q,
+            .thinking = piece,
+            .text = piece,
+            .stop = stop,
+            .tool_start = start,
+            .tool = done,
+            .diff = if (to.diff != null) diff else null,
+            .approve = if (to.approve != null) approve else null,
+            .questions = if (to.questions != null) questions else null,
+        };
+    }
+
+    fn of(ctx: *anyopaque) *Quiet {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn piece(ctx: *anyopaque, _: []const u8) anyerror!void {
+        const q = of(ctx);
+        q.t.c.disp.crew.wrote(q.j.row, null);
+    }
+    fn stop(ctx: *anyopaque) bool {
+        const q = of(ctx);
+        return q.t.to.stop(q.t.to.ctx);
+    }
+    fn start(ctx: *anyopaque, line: []const u8) anyerror!void {
+        const q = of(ctx);
+        q.t.c.disp.crew.doing(q.j.row, line);
+    }
+    /// A step that ended, the server's own (a page, a search) among them.
+    fn done(ctx: *anyopaque, _: []const u8, sum: []const u8, _: []const u8, _: bool, _: i64) anyerror!void {
+        const q = of(ctx);
+        q.t.c.disp.crew.doing(q.j.row, sum);
+        if (q.held) return; // counted with its call
+        q.j.steps += 1;
+        q.t.c.disp.crew.step(q.j.row);
+    }
+    fn diff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
+        const q = of(ctx);
+        const mine = !q.held;
+        if (mine) q.lock();
+        defer if (mine) q.unlock();
+        return q.t.to.diff.?(q.t.to.ctx, what, d);
+    }
+    fn approve(ctx: *anyopaque, n: []const u8, args: []const u8, conv: []const u8) anyerror![]const u8 {
+        const q = of(ctx);
+        const mine = !q.held;
+        if (mine) q.lock();
+        defer if (mine) q.unlock();
+        return q.t.to.approve.?(q.t.to.ctx, n, args, conv);
+    }
+    fn questions(ctx: *anyopaque, a: Allocator, qs: []const panel.Question) anyerror!?[]const []const u8 {
+        const q = of(ctx);
+        return q.t.to.questions.?(q.t.to.ctx, a, qs); // (only from a tool: the lock is held)
+    }
+};

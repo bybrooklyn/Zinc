@@ -174,6 +174,60 @@ test "coder: read, edit after a yes, answer; /undo puts the file back" {
     try testing.expectEqual(@as(usize, 0), g.c.convo.msgs.items.len);
 }
 
+test "coder: several files in one read, each with its lines; search shows the lines around a hit" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        calls(&.{ .{ "read_file", "{\\\"paths\\\":[\\\"a.txt\\\",\\\"b.txt:2-3\\\",\\\"gone.txt\\\"]}" }, .{ "search", "{\\\"pattern\\\":\\\"three|nine\\\",\\\"around\\\":1}" } }),
+        says("done"),
+    });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\ntwo\n" });
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "b.txt", .data = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n" });
+    try g.c.send("look");
+    const last = g.s.seen.items[1];
+    for ([_][]const u8{ "a.txt, 2 lines:\\none\\ntwo\\n\\nb.txt, lines 2-3 of 9:\\ntwo\\nthree\\n", "gone.txt: no such file", "b.txt\\n2- two\\n3: three\\n4- four\\n--\\n8- eight\\n9: nine\\n" }) |p| try has(last, p);
+    try has(g.out.written(), "2 of 3 files");
+}
+
+test "coder: a reply that is all thinking is asked for its answer, a subagent's too" {
+    if (win) return error.SkipZigTest;
+    const mute = "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"So it is 42.\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    var g: Rig = undefined;
+    try g.init(&.{
+        calls(&.{.{ "task", "{\\\"title\\\":\\\"count\\\",\\\"prompt\\\":\\\"How many?\\\"}" }}),
+        mute, says("There are 42."), // the subagent
+        mute, says("It counted 42."), // the chat
+    });
+    defer g.deinit();
+    try g.c.send("how many are there?");
+    for ([_]usize{ 2, 4 }) |i| {
+        try has(g.s.seen.items[i], "[Your notes so far]\\nSo it is 42.");
+        try has(g.s.seen.items[i], "\"reasoning_effort\": \"none\"");
+    }
+    try has(g.s.seen.items[3], "There are 42."); // what came back to the chat
+    try has(g.out.written(), "It counted 42.");
+    try testing.expect(std.mem.indexOf(u8, g.out.written(), "Your notes") == null);
+}
+
+test "coder: two subagents of one reply work side by side, and each call has its answer" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        calls(&.{ .{ "task", "{\\\"title\\\":\\\"first\\\",\\\"prompt\\\":\\\"Look at a.\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }, .{ "task", "{\\\"title\\\":\\\"second\\\",\\\"prompt\\\":\\\"Look at b.\\\"}" } }),
+        says("Nothing wrong there."), says("Nothing wrong there."), // whichever comes first
+        says("Both are fine."),
+    });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    try g.c.send("check both");
+    const last = g.s.seen.items[3];
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "\"Nothing wrong there.\""));
+    for ([_][]const u8{ "\"tool_call_id\": \"c0\"", "a.txt, 1 line:", "\"tool_call_id\": \"c2\"" }) |p| try has(last, p);
+    for ([_][]const u8{ "Subagent: first, 0 steps", "Subagent: second, 0 steps", "Both are fine." }) |p| try has(g.out.written(), p);
+    try testing.expectEqual(@as(usize, 0), g.c.disp.crew.n); // their rows are gone
+}
+
 test "coder: pictures that are read go to the model and stand side by side; without vision it is told" {
     if (win) return error.SkipZigTest;
     const read = comptime calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"a.png\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"b.jpg\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"cut.jpg\\\"}" } });
@@ -406,7 +460,7 @@ test "coder: Shift+Tab goes Auto, Plan, Manual" {
     try testing.expect(!k.planning and k.mode == .auto);
 }
 
-test "coder: a helper works in a conversation of its own, and only its answer comes back" {
+test "coder: a subagent works in a conversation of its own, and only its answer comes back" {
     if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{
@@ -426,11 +480,11 @@ test "coder: a helper works in a conversation of its own, and only its answer co
     const to = std.mem.indexOf(u8, s[0], "\"user\"").?;
     try has(s[1], s[0][from..to]);
     try has(s[2], "the secret line");
-    try has(s[2], "A helper has no helpers");
+    try has(s[2], "A subagent has no subagents");
     try has(s[3], "It is 41, a.txt:2.");
     try testing.expect(std.mem.indexOf(u8, s[3], "the secret line") == null);
     try testing.expectEqual(@as(usize, 4), g.c.convo.msgs.items.len);
-    try has(g.out.written(), "Helper: find the number, 2 steps");
+    try has(g.out.written(), "Subagent: find the number, 2 steps");
 }
 
 test "coder: outside the sandbox a command has the user's own HOME, and is asked for each time" {
@@ -450,7 +504,7 @@ test "coder: outside the sandbox a command has the user's own HOME, and is asked
     try has(g.s.seen.items[1], try std.fmt.allocPrint(g.ar.allocator(), "at={s}\\ndumb\\n", .{home}));
     try has(g.s.seen.items[1], "[exit 3]");
     try has(g.s.seen.items[1], "The user said no to this command.");
-    try has(g.out.written(), "Run outside the sandbox, with your network and logins:\n      echo at=");
+    try has(g.out.written(), "Outside the sandbox, with your network and logins:\n      echo at=");
     try testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < 20 * std.time.ns_per_s); // not for the sleep
 }
 

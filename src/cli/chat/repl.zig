@@ -21,7 +21,8 @@ const trim = @import("trim.zig");
 const journal = @import("journal.zig");
 const clip = @import("clip.zig");
 const panel = @import("panel.zig");
-const helper = @import("helper.zig");
+const hooks_zig = @import("hooks.zig");
+const subagent = @import("subagent.zig");
 const coder_zig = @import("coder.zig");
 const shell_zig = @import("../../tools/shell.zig");
 const skills_zig = @import("skills.zig");
@@ -110,6 +111,10 @@ pub const Chat = struct {
     log: *std.Io.Writer,
     log_color: bool,
     first: []const u8 = "", // sent as soon as the chat stands
+    hooks: hooks_zig.Hooks = .{},
+    hook_log: [600]u8 = undefined,
+    hook_start: []const u8 = "", // what SessionStart added, for the first message
+    nags: usize = 0, // how often a Stop hook kept this exchange going
     /// no "ok" after settings (applying command-line flags)
     quiet: bool = false,
     /// a desktop notification after replies over notify.min_ns
@@ -122,6 +127,7 @@ pub const Chat = struct {
     last_file: []const u8 = "", // which conversation each folder had last (last.zig)
     told_plan: bool = false, // the model was last told that plan mode is on
     step_level: ?think_level.Level = null, // for the next reply only
+    owed: bool = false, // the last reply was all thinking: it is asked for its answer
     recovered: usize = 0, // the last messages came from journal.zig
     journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
     shortened: usize = 0, // how often room was made: places in the conversation from before mean nothing then
@@ -293,6 +299,7 @@ pub const Chat = struct {
             if (c.info.mtp) ", MTP drafts" else "",
         });
         try mcp_zig.offer(c);
+        try c.offerHooks();
     }
 
     /// A message of the user's, with the pictures it names (attach.zig); they show under it.
@@ -328,8 +335,76 @@ pub const Chat = struct {
         return .{ .b64 = s.b64, .mime = s.mime };
     }
 
+    /// The user's hooks for an event of the chat itself. What they have to tell the user shows.
+    pub fn hook(c: *Chat, a: std.mem.Allocator, e: hooks_zig.Event, key: []const u8, value: std.json.Value) !hooks_zig.Said {
+        if (!c.hooks.any(e)) return .{};
+        if (c.store) |s| if (c.conv_id) |id| {
+            c.hooks.log = std.fmt.bufPrint(&c.hook_log, "{s}/{s}.jsonl", .{ s.dir, id }) catch "";
+        };
+        var more: std.json.ObjectMap = .empty;
+        if (key.len > 0) try more.put(a, key, value);
+        if (e == .Stop) try more.put(a, "stop_hook_active", .{ .bool = c.nags > 0 });
+        const said = try c.hooks.fire(a, c.io, e, if (e == .SessionStart or e == .SessionEnd) value.string else "", more, if (c.coder) |k| (if (k.planning) "plan" else if (k.mode == .manual) "default" else "auto") else "default");
+        if (said.warn.len > 0) try c.note("{s}", .{said.warn});
+        return said;
+    }
+
+    /// "/hooks": which run; "/hooks add": the project's too.
+    fn showHooks(c: *Chat, arg: []const u8) !void {
+        const h = &c.hooks;
+        const k = c.coder orelse return c.note("Hooks work in a project folder.", .{});
+        if (std.mem.eql(u8, arg, "add")) {
+            if (h.offered.len == 0) return c.note("This project has no hooks that wait.", .{});
+            try @import("allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = h.key, .outside = true });
+            const all = try c.gpa.alloc(hooks_zig.Hook, h.all.len + h.offered.len); // (as long as the chat)
+            @memcpy(all[0..h.all.len], h.all);
+            @memcpy(all[h.all.len..], h.offered);
+            h.all = all;
+            h.offered = &.{};
+            return c.note("They run from now on. A change to them asks again.", .{});
+        }
+        if (h.all.len == 0 and h.offered.len == 0) return c.note("No hooks. Zinc runs those of Claude Code: ~/.claude/settings.json and a project's .claude/settings.json.", .{});
+        for (h.all) |x| try c.note("{t: <18}{s: <14} {s}{s}", .{ x.event, if (x.matcher.len > 0) x.matcher else "*", x.command, if (x.theirs) "  (this project's)" else "" });
+        if (h.offered.len > 0) try c.offerHooks();
+        if (h.other > 0) try c.note("{d} of another type than \"command\" are left out: Zinc does not run those.", .{h.other});
+    }
+
+    /// The project's hooks are code from a repository: shown in full, run after a yes.
+    pub fn offerHooks(c: *Chat) !void {
+        if (c.hooks.offered.len == 0) return;
+        try c.note("This project has hooks of its own in .claude. Zinc does not run them unless you say so: /hooks add.", .{});
+        for (c.hooks.offered) |x| try c.note("  {t} {s}: {s}", .{ x.event, if (x.matcher.len > 0) x.matcher else "*", x.command });
+    }
+
+    /// The Stop hooks want it to go on: their reason is the next message. At most 8 times.
+    fn heldBack(c: *Chat) !bool {
+        if (!c.hooks.any(.Stop) or c.nags == 8) return false;
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const last = if (c.convo.last()) |m| m.content else "";
+        const s = try c.hook(a, .Stop, "last_assistant_message", .{ .string = last });
+        const why = s.deny orelse if (s.context.len > 0) s.context else return false;
+        if (s.stop) return false;
+        c.nags += 1;
+        try c.note("A hook keeps it going: {s}", .{why});
+        try c.convo.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ convo_zig.hook_mark, why }) });
+        return true;
+    }
+
     /// A user message: send it, stream the reply.
-    pub fn send(c: *Chat, msg: []const u8) !void {
+    pub fn send(c: *Chat, msg_: []const u8) !void {
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const said = try c.hook(arena.allocator(), .UserPromptSubmit, "prompt", .{ .string = msg_ });
+        if (said.deny) |why| {
+            try c.fail("a hook stopped this message: {s}", .{why});
+            return error.ReplyFailed;
+        }
+        const extra = if (c.hook_start.len > 0 and said.context.len > 0) try std.mem.concat(arena.allocator(), u8, &.{ c.hook_start, "\n", said.context }) else if (c.hook_start.len > 0) c.hook_start else said.context;
+        c.hook_start = "";
+        const msg = if (extra.len > 0) try std.mem.concat(arena.allocator(), u8, &.{ msg_, convo_zig.hook_mark, extra }) else msg_;
+        c.nags = 0;
         _ = try c.madeRoom();
         const at = c.convo.msgs.items.len;
         const cuts = c.shortened;
@@ -370,8 +445,13 @@ pub const Chat = struct {
         var room = true;
         defer c.step_level = null;
         const from = c.convo.msgs.items.len;
+        c.owed = false;
         while (try c.reply(false)) : (n += 1) {
             if (c.coder != null) journal.step(c, from);
+            if (c.owed) {
+                c.step_level = .off; // the thinking is done; only the answer is missing
+                continue;
+            }
             // auto: the plan gets its thinking, a step after it a short look at the result
             if (c.convo.think == .auto) c.step_level = .{ .tokens = if (c.troubled()) step_think * 3 else step_think };
             if (try trim.run(c, trim.full(c))) try c.note("Old output set aside to stay fast: about {d}K tokens now.", .{c.eng.last().context / 1024});
@@ -382,7 +462,7 @@ pub const Chat = struct {
             }
             if (room) room = try c.madeRoom(); // (once it failed, not at every step again)
             try c.steered();
-        }
+        } else while (try c.heldBack()) while (try c.reply(false)) if (c.coder != null) journal.step(c, from);
         try c.startPlan();
     }
 
@@ -464,10 +544,12 @@ pub const Chat = struct {
         const sk = c.sink();
         var pics: std.ArrayList(picture.Picture) = .empty; // read one after the other: side by side
         var go = true;
-        for (calls) |x| {
+        var team: ?[]?coder_zig.Coder.Answer = null; // the subagents' answers, once the first is called
+        for (calls, 0..) |x, i| {
             c.steps += 1;
             if (!std.mem.eql(u8, x.name, "read_file")) try show(sk, &pics);
-            const r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, x.name, helper.name)) try helper.run(c, a, x, sk) else try k.call(a, x, sk);
+            if (go and team == null and std.mem.eql(u8, x.name, subagent.name)) team = try subagent.runAll(c, a, calls, sk);
+            const r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, x.name, subagent.name)) team.?[i].? else try k.call(a, x, sk);
             if (r.picture) |p| try pics.append(a, p);
             try c.convo.add(try c.resultOf(a, x.id, r));
             if (r.stop or sk.stop(sk.ctx)) go = false;
@@ -530,6 +612,14 @@ pub const Chat = struct {
             try c.save();
             try c.note("stopped; type a new message to go on", .{});
             return false;
+        }
+        if (c.coder != null and !c.owed and !r.stats.interrupted and !r.stats.context_full and r.reasoning.len > 0 and std.mem.trim(u8, r.text, " \n").len == 0) {
+            _ = c.convo.pop();
+            const ask = try convo_zig.answerNow(c.gpa, r.reasoning);
+            defer c.gpa.free(ask);
+            try c.convo.add(.{ .role = .user, .aside = true, .content = ask });
+            c.owed = true;
+            return true;
         }
         try c.save();
         if (c.disp.docked) {
@@ -781,6 +871,7 @@ pub const Chat = struct {
             },
             .skills => try skills_zig.show(c),
             .mcp => |arg| try mcp_zig.run(c, arg),
+            .hooks => |arg| try c.showHooks(arg),
             .find => |text| try find_zig.run(c, text),
         }
         const setting = cmd == .temp or cmd == .top_p or cmd == .top_k or cmd == .presence or cmd == .frequency or cmd == .repetition or cmd == .seed or (cmd == .max and cmd.max != null) or (cmd == .think and cmd.think != null);

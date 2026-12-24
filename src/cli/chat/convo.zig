@@ -13,6 +13,10 @@ pub const Call = struct { id: []const u8, name: []const u8, args: []const u8 }; 
 /// Heads what a command of the user's own said ("!git status"): a user message, but not
 /// their words, so nobody may take leave from it (judge.zig).
 pub const ran_mark = "[I ran this in my shell]\n";
+/// After it: what the user's own hooks add to a message (hooks.zig).
+pub const hook_mark = "\n\n[From the user's hooks]\n";
+/// Before what the program asks when a reply ended without an answer (answerNow).
+pub const notes_mark = "[Your notes so far]\n";
 
 /// Between a "/name" the user typed and the skill's text, which is not their words.
 pub const skill_mark = "\n\n[The skill, as it is written]\n";
@@ -50,8 +54,9 @@ pub const Msg = struct {
     /// What the user themselves said in it. The rest of a user message is anybody's: what a
     /// command of theirs printed, a skill's text, the model's own account.
     pub fn said(m: *const Msg) []const u8 {
-        if (m.role != .user or std.mem.startsWith(u8, m.content, ran_mark) or std.mem.startsWith(u8, m.content, sum_mark)) return "";
-        const s = m.content[0 .. std.mem.indexOf(u8, m.content, skill_mark) orelse m.content.len];
+        if (m.role != .user or std.mem.startsWith(u8, m.content, ran_mark) or std.mem.startsWith(u8, m.content, notes_mark) or std.mem.startsWith(u8, m.content, sum_mark)) return "";
+        const all = m.content[0 .. std.mem.lastIndexOf(u8, m.content, hook_mark) orelse m.content.len];
+        const s = all[0 .. std.mem.indexOf(u8, all, skill_mark) orelse all.len];
         return s[0 .. std.mem.lastIndexOf(u8, s, plan_mark) orelse s.len];
     }
 
@@ -490,4 +495,28 @@ test "a message whole, and as it is sent once its old parts are out" {
     aw.clearRetainingCapacity();
     try writeMsg(&aw.writer, &m, true);
     try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"long\",\"reasoning_content\":\"why\",\"aside\":true}", aw.written());
+}
+
+/// For a reply that ended with nothing but thinking (its limit came, and the model stopped):
+/// its own notes back, and the wish for an answer.
+pub fn answerNow(a: std.mem.Allocator, notes: []const u8) ![]const u8 {
+    const most = 32 << 10; // the end holds what it came to
+    var from = notes.len -| most;
+    while (from < notes.len and notes[from] & 0xC0 == 0x80) from += 1;
+    if (std.mem.trim(u8, notes, " \n").len == 0) return a.dupe(u8, notes_mark ++ "None. Write your answer now.");
+    return std.mem.concat(a, u8, &.{ notes_mark, std.mem.trim(u8, notes[from..], " \n"), "\n\nWrite the answer now, from these notes. Do not repeat the notes." });
+}
+
+test "an answer asked for again has the end of the notes, whole characters only" {
+    const a = std.testing.allocator;
+    const many: [20000][2]u8 = @splat("\u{e9}".*);
+    const long = try std.mem.concat(a, u8, &.{ @ptrCast(&many), "the end" });
+    defer a.free(long);
+    const s = try answerNow(a, long);
+    defer a.free(s);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(s) and s.len < 33 << 10 and std.mem.indexOf(u8, s, "the end\n\nWrite the answer now") != null);
+    const none = try answerNow(a, " ");
+    defer a.free(none);
+    try std.testing.expect(std.mem.endsWith(u8, none, "Write your answer now."));
+    try std.testing.expectEqualStrings("", (Msg{ .role = .user, .content = s }).said()); // never shown as the user's words
 }
