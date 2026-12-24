@@ -364,7 +364,8 @@ pub const Chat = struct {
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const new = try c.attached.mentioned(a, msg, c.eng.vision());
+        // (a finished job names files too, and it is a program that speaks there)
+        const new = if (std.mem.startsWith(u8, msg, convo_zig.job_mark)) @import("attach.zig").Attached.Changed{} else try c.attached.mentioned(a, msg, c.eng.vision());
         if (new.no) |why| try c.note("{s}", .{why});
         const got = try c.attached.take(a, new.text orelse msg, if (c.coder) |k| k.project.root else null);
         const images = try a.alloc(convo_zig.Image, got.pics.len);
