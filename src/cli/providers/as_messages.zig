@@ -108,7 +108,11 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
         }
         try w.writeAll("],"); // (no_calls: a tool_choice would cost the cache of the whole chat. Its last message says so)
     }
-    if (x.talk.system.len > 0) try want.field(w, "system", x.talk.system);
+    if (x.talk.system.len > 0 and its(x.entry)) { // (marked: a new chat and every subagent begin with the same tools and text)
+        try w.writeAll("\"system\":[{\"type\":\"text\",\"text\":");
+        try fast.string(w, x.talk.system);
+        try w.print(",{s}}}],", .{keep});
+    } else if (x.talk.system.len > 0) try want.field(w, "system", x.talk.system);
     try w.writeAll("\"messages\":[");
     for (x.talk.items, 0..) |it, i| {
         if (i > 0) try w.writeByte(',');

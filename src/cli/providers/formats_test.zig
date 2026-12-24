@@ -260,6 +260,11 @@ test "Messages: a chat with pauses is kept for an hour, and the price knows it" 
         const v = try sent(a, as_messages, &.{ .model = &m, .entry = &e, .talk = talk, .tools = tools, .hour = hour });
         try is(v, "cache_control.type", "ephemeral");
         if (hour and url[8] == 'a') try is(v, "cache_control.ttl", "1h") else try t.expect(at(v, "cache_control.ttl") == .null);
+        // the text and the tools before it have a mark of their own, as long as the chat's: a subagent and the next chat begin with them
+        if (url[8] == 'a') {
+            try is(v, "system.0.text", "Be \"brief\".");
+            try t.expectEqualStrings(try std.json.Stringify.valueAlloc(a, at(v, "cache_control"), .{}), try std.json.Stringify.valueAlloc(a, at(v, "system.0.cache_control"), .{}));
+        } else try is(v, "system", "Be \"brief\".");
     };
     const x = try read(a, as_messages, &.{
         "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":300,\"cache_creation\":{\"ephemeral_5m_input_tokens\":100,\"ephemeral_1h_input_tokens\":200},\"output_tokens\":1}}}",
