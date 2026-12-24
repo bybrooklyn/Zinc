@@ -19,6 +19,9 @@ const SampleParams = @import("../../tok/sampler.zig").SampleParams;
 const Level = @import("../../tok/think_level.zig").Level;
 const Allocator = std.mem.Allocator;
 
+/// The logins a chat knows (Convo.know), and how many it knew when the model came into it, and one (0: that is not known).
+pub const Held = struct { all: []const []const u8, start: usize };
+
 /// Gives the key for each request, and a new one when that was refused (`stale`).
 pub const Keyer = struct {
     renews: bool = true, // false: it is only looked up when it is first needed
@@ -30,6 +33,7 @@ pub const Opts = struct {
     tools: []const u8 = "",
     level: Level = .auto,
     began: ?[]const u8 = null, // Want's
+    held: ?Held = null, // null: what the project has now holds for all of the chat
     max: usize = 0,
     params: SampleParams = .{},
     seed: ?u64 = null,
@@ -122,6 +126,11 @@ pub const Conn = struct {
         return if (c.steady()) @import("as_messages.zig").usual(c.model.id) else null;
     }
 
+    /// The logins in the project's files, which are not to leave this computer.
+    pub fn logins(c: *const Conn, a: Allocator) Hold {
+        return if (c.far() and c.root.len > 0) .of(a, c.io, c.root) else .{};
+    }
+
     /// It has a sign-in that can be renewed, not a key.
     fn signs(c: *const Conn) bool {
         return if (c.keyer) |k| k.renews else false;
@@ -132,7 +141,7 @@ pub const Conn = struct {
         defer ar.deinit();
         const a = ar.allocator();
         said.* = .{};
-        const hold: Hold = if (c.far() and c.root.len > 0) .of(a, c.io, c.root) else .{};
+        const hold: Hold = if (!c.far()) .{} else if (o.held) |h| try .these(a, h.all) else c.logins(a);
         const stop: wire.Stop = .{ .ctx = sink.ctx, .f = sink.stop };
         var stale = false;
         var fresh_key = false;
@@ -141,7 +150,7 @@ pub const Conn = struct {
         var lost: usize = 0;
         var gone: u64 = 0; // seconds since there was a way to it
         while (true) {
-            const t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .eyes = c.model.eyes });
+            const t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .held = o.held, .eyes = c.model.eyes });
             const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .chat = o.chat };
             const key = if (c.keyer) |k| k.f(k.ctx, a, stale, stop) catch |e| return switch (e) {
                 error.Interrupted => stopped(gpa),

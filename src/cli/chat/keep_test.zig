@@ -131,3 +131,40 @@ test "keep: /think says what comes of it, and what it costs where it costs" {
         try t.expectEqual(id[0] == 'a', std.mem.indexOf(u8, s.g.out.written()[k..], "Big One reads this chat anew for that: about $0.3") != null);
     }
 }
+
+test "keep: a login that is new in the project does not change what went out before; whoever comes later does not get it" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{ .{ .body = comptime says("One.") }, .{ .body = comptime says("Two.") }, .{ .body = comptime says("Three.") }, .{ .body = comptime says("Four.") }, .{ .body = comptime says("Five.") }, .{ .body = comptime says("Six.") } });
+    defer s.deinit();
+    const a = s.g.ar.allocator();
+    try s.connect();
+    for ([_][]const u8{ "new", "big" }) |id| {
+        _ = try s.w.s.use("at-x", .{ .id = id, .name = "N", .ctx = 100_000 });
+        @constCast((try s.w.conn(if (id[0] == 'n') "at-x/new" else "at-x/big")).?).away = true;
+    }
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    try s.g.c.send("the sign is zebra-zebra-77");
+    try s.g.tmp.dir.writeFile(t.io, .{ .sub_path = ".env", .data = "API_KEY=zebra-zebra-77\n" });
+    try s.g.c.send("again: zebra-zebra-77");
+    try s.g.c.send("three");
+    const b = s.f.seen.items;
+    try has(b[0].body, "the sign is zebra-zebra-77");
+    try goesOn(a, b[0].body, b[1].body);
+    try goesOn(a, b[1].body, b[2].body);
+    try has(b[2].body, "again: [held back: a login]");
+    try s.w.use(&s.g.r, "at-x/new"); // (/model would make it anew, and it is on this computer then)
+    try s.g.c.changed();
+    try s.g.c.send("four: lion-lion-lion-88");
+    try t.expect(std.mem.indexOf(u8, s.f.seen.items[3].body, "zebra") == null);
+    // what only that one was told is held back from the first one, and it stays so
+    try s.g.tmp.dir.writeFile(t.io, .{ .sub_path = ".env", .data = "API_KEY=zebra-zebra-77\nB_KEY=lion-lion-lion-88\n" });
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    for ([_][]const u8{ "five", "six" }) |x| try s.g.c.send(x);
+    for ([_]usize{ 2, 4 }, [_]usize{ 4, 5 }) |i, k| {
+        try goesOn(a, s.f.seen.items[i].body, s.f.seen.items[k].body);
+        try t.expect(std.mem.indexOf(u8, s.f.seen.items[k].body, "lion") == null);
+    }
+}

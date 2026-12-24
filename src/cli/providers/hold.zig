@@ -18,12 +18,20 @@ pub const Hold = struct {
     pub fn of(a: Allocator, io: std.Io, root: []const u8) Hold {
         var out: std.ArrayList([]const u8) = .empty;
         walk(a, io, root, &out) catch {};
-        std.mem.sort([]const u8, out.items, {}, struct {
+        return sorted(out.items);
+    }
+
+    pub fn these(a: Allocator, values: []const []const u8) !Hold {
+        return sorted(try a.dupe([]const u8, values));
+    }
+
+    fn sorted(l: [][]const u8) Hold {
+        std.mem.sort([]const u8, l, {}, struct {
             fn longer(_: void, x: []const u8, y: []const u8) bool {
                 return x.len > y.len;
             }
         }.longer);
-        return .{ .values = out.items };
+        return .{ .values = l };
     }
 
     fn walk(a: Allocator, io: std.Io, root: []const u8, out: *std.ArrayList([]const u8)) !void {

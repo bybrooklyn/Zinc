@@ -132,8 +132,13 @@ pub fn fit(c: *Chat) !bool {
 
 pub fn reply(c: *Chat, sink: turn.Sink) !turn.Reply {
     c.fresh = since(c, c.counted);
-    if (c.eng.remote.far()) |x| try c.convo.meet(x.by, c.eng.remote.project, x.effort(c.convo.think), x.usual());
-    return Of.chat(c).reply(sink);
+    const x = c.eng.remote.far() orelse return Of.chat(c).reply(sink);
+    var ar: std.heap.ArenaAllocator = .init(c.gpa);
+    defer ar.deinit();
+    try c.convo.know(x.logins(ar.allocator()).values);
+    try c.convo.meet(x.by, c.eng.remote.project, x.effort(c.convo.think), x.usual());
+    const r = try Of.chat(c).reply(sink);
+    return r;
 }
 
 /// Where the messages begin that the model has not seen: behind its last reply.

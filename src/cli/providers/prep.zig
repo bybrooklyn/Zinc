@@ -22,6 +22,7 @@ pub const How = struct {
     by: []const u8, // the provider's id
     bare: usize = 0, // the first messages go without their thinking (conn.zig, `again`)
     hold: ?*const Hold = null, // null: it runs on this computer
+    held: ?@import("conn.zig").Held = null, // a message that went out before a login was known stays as it was
     eyes: bool = false,
 };
 
@@ -33,14 +34,34 @@ const left_out = "[Left out: your provider's safety system stopped the reply to 
 
 pub const Talk = struct { system: []const u8, items: []const Item };
 
-pub fn talk(a: Allocator, c: *const Convo, how: How) !Talk {
+/// What holds for a message that this model got when `gen` - 1 logins were known; 0: it is new to it, or that is not known.
+fn holds(a: Allocator, how: How, gen: usize) !How {
+    const h = how.held orelse return how;
+    if (how.hold == null or gen == 0 or gen > h.all.len) return how;
+    var x = how;
+    const some = try a.create(Hold);
+    some.* = try .these(a, h.all[0 .. gen - 1]);
+    x.hold = some;
+    return x;
+}
+
+pub fn talk(a: Allocator, c: *const Convo, how_: How) !Talk {
+    var how = how_;
     var out: std.ArrayList(Item) = .empty;
     const msgs = c.msgs.items;
-    var i: usize = 0;
+    // each message went to it for the first time before its next reply
+    const gens = try a.alloc(usize, msgs.len + 1);
+    gens[msgs.len] = 0;
+    var i = msgs.len;
+    while (i > 0) {
+        i -= 1;
+        gens[i] = if (i + 1 < msgs.len and std.mem.eql(u8, msgs[i + 1].by, how_.by)) msgs[i + 1].gen else gens[i + 1];
+    }
     while (i < msgs.len) {
         const m = &msgs[i];
         const at = i;
         i += 1;
+        if (at == 0 or gens[at] != gens[at - 1]) how = try holds(a, how_, gens[at]);
         switch (m.role) {
             .user => try out.append(a, try user(a, m, m.sentTo(true), how)),
             .tool => try out.append(a, try user(a, m, try std.mem.concat(a, u8, &.{ "[The result of a tool]\n", m.sentTo(true) }), how)), // its call is gone
@@ -66,7 +87,7 @@ pub fn talk(a: Allocator, c: *const Convo, how: How) !Talk {
                     const j = for (m.calls, 0..) |x, j| {
                         if (x.id.len > 0 and std.mem.eql(u8, x.id, t.call_id)) break j;
                     } else k;
-                    rs[j].text = if (barred(t, how)) left_out else try result(a, m.calls[j], t, how);
+                    rs[j].text = if (barred(t, how)) left_out else try result(a, m.calls[j], t, try holds(a, how_, gens[i]));
                     if (how.eyes and !barred(t, how)) rs[j].images = t.images;
                     k += 1;
                 }
@@ -74,7 +95,7 @@ pub fn talk(a: Allocator, c: *const Convo, how: How) !Talk {
             },
         }
     }
-    return .{ .system = try clean(a, how.hold, c.system), .items = out.items };
+    return .{ .system = try clean(a, (if (how_.held) |h| try holds(a, how_, h.start) else how_).hold, c.system), .items = out.items };
 }
 
 fn barred(m: *const Msg, how: How) bool {

@@ -71,6 +71,7 @@ pub const Msg = struct {
     wire: @import("wire.zig").Len = .{}, // its length in a request
     by: []const u8 = "", // the provider that wrote it ("": Zinc's own model), and what it wants back
     proof: []const u8 = "", // of it word for word: signed or sealed thinking (providers/prep.zig)
+    gen: usize = 0, // a provider's reply: so many of Convo.held were known when it was asked for, and one (0: it is not known)
     effort: []const u8 = "", // from this message on it is to think so much (Convo.tell)
     no_to: []const u8 = "", // the provider's model whose safety system stopped at it: it does not get it again (prep.zig)
 
@@ -191,11 +192,23 @@ pub const Convo = struct {
     system: []const u8 = "",
     /// the thinking level (a budget; think_level.zig)
     think: think_level.Level = .auto,
+    held: std.ArrayList([]const u8) = .empty,
+    knows: bool = false, // `held` is up to date: not so while a stored chat is read
     firsts: std.ArrayList(First) = .empty, // one for each provider's model that wrote here
 
     /// What a provider's model was told when it came into this chat. It is told the same to the
     /// end: its cache begins with it, and the newest Claude refuses its own thinking after a change.
-    pub const First = struct { by: []const u8, system: []const u8, tools: []const u8, effort: []const u8 = "" };
+    pub const First = struct { by: []const u8, system: []const u8, tools: []const u8, effort: []const u8 = "", gen: usize = 0 };
+
+    /// The project's logins, as they became known. A message that is out is not changed for one
+    /// that is new: it would help nobody, and cost the cache. Whoever comes later gets it without.
+    pub fn know(c: *Convo, logins: []const []const u8) !void {
+        next: for (logins) |x| {
+            for (c.held.items) |y| if (std.mem.eql(u8, x, y)) continue :next;
+            try c.held.append(c.a(), try c.a().dupe(u8, x));
+        }
+        c.knows = true;
+    }
 
     pub fn first(c: *const Convo, by: []const u8) ?*const First {
         for (c.firsts.items) |*f| if (std.mem.eql(u8, f.by, by)) return f;
@@ -214,7 +227,7 @@ pub const Convo = struct {
             _ = c.firsts.swapRemove(i);
             break;
         };
-        if (c.first(by) == null) try c.firsts.append(c.a(), .{ .by = try c.a().dupe(u8, by), .system = try c.a().dupe(u8, c.system), .tools = try c.a().dupe(u8, tools), .effort = try c.a().dupe(u8, effort_) });
+        if (c.first(by) == null) try c.firsts.append(c.a(), .{ .by = try c.a().dupe(u8, by), .system = try c.a().dupe(u8, c.system), .tools = try c.a().dupe(u8, tools), .effort = try c.a().dupe(u8, effort_), .gen = c.held.items.len + 1 });
         // another effort than the last that was said begins with the message that goes out now
         const f = c.first(by).?;
         const usual = usual_ orelse return;
@@ -248,6 +261,8 @@ pub const Convo = struct {
         c.arena = fresh;
         c.msgs = .empty;
         c.firsts = .empty;
+        c.held = .empty;
+        c.knows = false;
         c.system = sys;
     }
 
@@ -268,6 +283,7 @@ pub const Convo = struct {
         copy.no_to = try c.a().dupe(u8, m.no_to);
         copy.proof = try c.a().dupe(u8, m.proof);
         copy.effort = try c.a().dupe(u8, m.effort);
+        copy.gen = if (m.by.len > 0 and c.knows) c.held.items.len + 1 else 0;
         if (m.step) |x| copy.step = .{ .sum = try c.clean(x.sum), .show = try c.clean(x.show), .ok = x.ok, .ms = x.ms };
         const calls = try c.a().alloc(Call, m.calls.len);
         for (m.calls, calls) |x, *y| y.* = .{ .id = try c.a().dupe(u8, x.id), .name = try c.a().dupe(u8, x.name), .args = try c.a().dupe(u8, x.args) };
