@@ -336,6 +336,59 @@ pub const Chat = struct {
         try w.flush();
     }
 
+    /// What went wrong at a provider: a line of what it is and what to do, and dim under it what
+    /// the provider says. After a refusal also what became of the files.
+    fn trouble(c: *Chat) !void {
+        const r = c.eng.remote;
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var one = r.wrong.text();
+        if (r.wrong.kind == .refused) if (r.far()) |x| {
+            // what it stopped at came after the last reply; that one was let through
+            const by = try c.convo.arena.allocator().dupe(u8, x.by);
+            var i = c.convo.msgs.items.len;
+            while (i > 0 and c.convo.msgs.items[i - 1].role != .assistant) : (i -= 1) c.convo.msgs.items[i - 1].no_to = by;
+            one = try std.mem.concat(a, u8, &.{ one, " ", try c.filesNow(a), "Say it another way, or pick another model with /model, then /retry." });
+        };
+        const w = c.log;
+        if (c.disp.docked) try c.disp.gap(.note);
+        const margin = c.disp.margin();
+        for ([_][]const u8{ one, r.wrong.more() }, 0..) |s, k| {
+            if (s.len == 0) continue;
+            if (!c.log_color) {
+                try w.print("{s}{f}\n", .{ if (k == 0) "error: " else "", text_mod.safe(s) });
+                continue;
+            }
+            for (try Renderer.lines(a, s, @max(c.disp.textWidth(), margin + 28) - margin - 2, .{ .out = undefined, .cell = true, .markdown = false, .base = if (k == 1) "\x1b[2m" else "" }), 0..) |l, i| {
+                try w.splatByteAll(' ', margin);
+                try w.print("{s}{s}\x1b[0m\n", .{ if (i == 0 and k == 0) "\x1b[33m●\x1b[0m " else "  ", l });
+            }
+        }
+        try w.flush();
+    }
+
+    /// What this exchange did to files, in a sentence.
+    fn filesNow(c: *Chat, a: std.mem.Allocator) ![]const u8 {
+        const k = c.coder orelse return "";
+        const row = saved.rowOf(c.convo.msgs.items, c.lastExchange() orelse return "");
+        var out: std.ArrayList(u8) = .empty;
+        var n: usize = 0;
+        var more = false; // of what commands did there is no whole account
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        for (k.project.undo.steps.items) |s| if (s.row >= row) {
+            more = more or s.left.len > 0 or s.stays.len > 0;
+            for (s.changes) |x| {
+                if ((try seen.getOrPut(a, x.path)).found_existing) continue;
+                n += 1;
+                if (n <= 3) try out.print(a, "{s}{s}", .{ if (n > 1) ", " else "", x.path });
+            }
+        };
+        if (n == 0) return if (more) "What commands did before stays. " else "No file was changed. ";
+        if (n > 3) try out.print(a, " and {d} more", .{n - 3});
+        return std.fmt.allocPrint(a, "Changed before, and still so: {s}{s} (/undo takes it back). ", .{ out.items, if (more) ", and what commands did besides" else "" });
+    }
+
     pub fn fail(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
         const w = c.log;
         if (c.disp.docked) try c.disp.gap(.note);
@@ -547,6 +600,13 @@ pub const Chat = struct {
     /// /retry: what got no answer is asked again as it stands, and nothing that was done goes. An
     /// exchange that came to its end begins anew, from the files as they were before it.
     fn retry(c: *Chat) !void {
+        const gone: ?convo_zig.Msg = switch (c.failed) {
+            .out => |x| x,
+            .here => c.convo.last(),
+            else => null,
+        };
+        if (gone) |x| if (x.no_to.len > 0 and c.eng == .remote) if (c.eng.remote.far()) |f| if (std.mem.eql(u8, f.by, x.no_to))
+            return c.note("{s} would stop the same again. Say it another way, or pick another model with /model first.", .{f.model.label()});
         switch (c.failed) {
             .none => {},
             .held => |t| {
@@ -790,7 +850,7 @@ pub const Chat = struct {
             c.disp.end() catch {};
             switch (e) {
                 error.ContextTooLong => try c.fail("this conversation is longer than the context ({d} tokens): /compact, /undo or /clear, or restart with {s}", .{ c.eng.limit(), if (@import("../../server/friendly_err.zig").ctx_from_ram) "more RAM (--ram N; the context is what the RAM budget holds)" else "a larger --ctx" }),
-                error.Server => try c.fail("{s}", .{c.eng.remote.err_msg}),
+                error.Server => if (c.eng == .remote and c.eng.remote.wrong.kind != null) try c.trouble() else try c.fail("{s}", .{c.eng.remote.err_msg}),
                 error.ContextTooLargeForMemory => {
                     var buf: [512]u8 = undefined;
                     try c.fail("{s}", .{@import("../../server/friendly_err.zig").kvRefusedText(c.eng.fit(), .harness, &buf)});

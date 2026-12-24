@@ -127,7 +127,7 @@ fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
         const s = std.mem.trim(u8, x.text, " \r\n\t");
         if (s.len >= 40 and !x.stats.interrupted) return c.gpa.dupe(u8, s);
         if (until == null) try c.fail("the conversation could not be shortened; /clear starts a new one", .{});
-    } else |e| if (until == null) try c.fail("the conversation could not be shortened: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)});
+    } else |e| if (until == null) try c.fail("the conversation could not be shortened: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}); // (it stays as it was)
     return error.ReplyFailed;
 }
 

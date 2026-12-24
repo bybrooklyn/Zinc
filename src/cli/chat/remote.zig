@@ -55,6 +55,8 @@ pub const Remote = struct {
     ran: bool = false, // the server ran a tool of its own for it: that is not done twice
     /// How long a server that was there a moment ago is waited for (a restart loads the model).
     patience_ms: usize = 0,
+    /// and what went wrong at a provider (its `kind` is null: nothing did)
+    wrong: conn.Said = .{},
     /// Stable per-process conversation id sent as zinc_conversation: without
     /// it every harness turn names a fresh workspace/shell and "always"
     /// approvals last one turn. Set lazily by ensureConvId (body() calls it).
@@ -158,10 +160,15 @@ pub const Remote = struct {
         r.lost = false;
         r.full = false;
         r.ensureConvId();
-        var said: conn.Said = .{};
-        const got = c.reply(r.gpa, convo, .{ .tools = if (r.tools) r.project else "", .level = convo.think, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .chat = r.conv_id, .bare = &r.bare }, sink, &said) catch |e| return if (e == error.Server) r.fail("{s}", .{said.text()}) else e;
+        const said = &r.wrong;
+        const got = c.reply(r.gpa, convo, .{ .tools = if (r.tools) r.project else "", .level = convo.think, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
+            if (r.who) |w| w.paid(said.cost);
+            r.lost = if (said.kind) |k| k.passes() else false;
+            r.full = said.kind == .long; // (trim.zig makes room and asks again)
+            return if (e == error.Server) r.fail("{s}", .{said.text()}) else e;
+        };
         r.last = got.stats;
-        if (r.who) |w| w.paid(got.stats.cost);
+        if (r.who) |w| w.paid(got.stats.cost + said.cost);
         return got;
     }
 
@@ -290,6 +297,7 @@ pub const Remote = struct {
     /// One turn. A server whose context cannot hold Zinc's tool prompt refuses the opt-in
     /// turn with the context-limit error: say so once and chat without the tools.
     pub fn reply(r: *Remote, convo: *const Convo, sink: turn.Sink) !turn.Reply {
+        r.wrong.kind = null;
         if (r.far()) |c| return r.elsewhere(c, convo, sink);
         if (r.port == 0) return r.fail("nobody answers here yet: /providers connects a model, zn serve starts Zinc's own", .{});
         r.settle(180_000, sink);

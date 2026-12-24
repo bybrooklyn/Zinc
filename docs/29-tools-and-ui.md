@@ -649,6 +649,29 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   server runs for its own model, run in the terminal for a provider's (`web_here.zig`, same code
   and `search.json`). MCP servers work with Zinc's own model only. Without a server the check of
   a command outside the sandbox (`judge.zig`) goes to the model that answers.
+- **When something goes wrong** (`fault.zig`; `conn.zig` acts on it). Every format's errors, in an
+  answer's status, inside of a stream or as the word a reply ended with, become one type: a kind,
+  the provider's own word and sentence, how long to wait. The user gets one line in plain words
+  with what they can do, and dim under it what the provider says, without logins. An error that
+  is not known is called that.
+
+  | Kind | What Zinc does | What it offers |
+  |---|---|---|
+  | too many requests, overloaded or down | asks again by itself, up to 5 times, as late as the provider asks for (up to 2 minutes) | `/retry`, `/model` |
+  | no answer, or it broke off or ended without its end | asks again up to twice (once on this computer), also in the middle: no call of an unfinished answer has run, what came is marked and comes anew | `/retry` |
+  | stopped by a safety system | nothing: it is never asked again by itself, never put into other words and never sent to somebody else | say it another way, or `/model` and then `/retry` |
+  | key wrong or without the right | nothing | `/providers` |
+  | no credit, or a limit of spending | nothing | the page where it is changed |
+  | chat too long, model not there, something it does not take | nothing | `/compact`, `/model` |
+
+  `x-should-retry: false` is followed. After a safety system's stop the user reads whose it was,
+  whether a part of the answer had come (it stays on the screen, marked as not finished) and what
+  is changed in the files already. What it stopped at is not sent to that model again (Anthropic:
+  else every later request is stopped, too): the user's message is taken out, or the last steps'
+  results are replaced by a note. Another model gets all of it, when the user picks one. A model's
+  own "I would rather not" is an ordinary answer. A subagent's or a helper's failure reaches the
+  main model in one line, with the advice not to try the same again.
+- **`/retry`** after a failure sends the message nobody answered, or goes on from the last step.
 - **Thinking** goes back to who wrote it, word for word, as Anthropic and OpenAI want it, and to
   nobody else. When a provider refuses it (after old output was cut, say), the request goes once
   more without. `/think` is mapped to the levels a model has; `auto` leaves it to its maker.

@@ -178,7 +178,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     for (0..max_replies) |_| {
         crew.doing(j.row, "Thinking");
         if (c.convo.think == .auto and !asked and r.far() == null) cv.think = .{ .tokens = @max(think_after, @min(think, left)) };
-        var rep = size.reply(q.sink()) catch |e| return .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}) };
+        var rep = size.reply(q.sink()) catch |e| return .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) (if (r.wrong.kind != null) try r.wrong.told(a) else r.err_msg) else @errorName(e)}) };
         defer rep.deinit(c.gpa);
         left -|= rep.reasoning.len / 4;
         crew.wrote(j.row, rep.stats.tokens);

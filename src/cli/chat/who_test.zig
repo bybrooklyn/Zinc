@@ -258,6 +258,130 @@ test "who: Zinc's server hears that foreign text is in the chat, and else the re
     try has(s.g.s.seen.items[1], "\"zinc_foreign_text\":true");
 }
 
+const declined = "data: {\"choices\":[{\"delta\":{\"content\":\"Well\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"refusal\":\"It could enable harm.\"},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n";
+
+test "who: a safety system's stop is said once, stays out of the chat with that model, and another may answer" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{
+        .{ .body = declined },
+        .{ .body = comptime says("Better.") },
+        .{ .body = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b.txt\\\",\\\"content\\\":\\\"SECRETWORK\\\"}" }}) },
+        .{ .body = declined },
+        .{ .body = comptime says("From the other.") },
+        .{ .body = comptime says("Again the first.") },
+    });
+    defer s.deinit();
+    try s.connect();
+    try s.w.s.connect(.{ .id = "at-y", .name = "Second", .url = s.f.url("/v1"), .key = .none });
+    _ = try s.w.s.use("at-y", .{ .id = "small", .name = "Small One", .ctx = 100_000 });
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    s.g.k.mode = .auto;
+    // before any file was touched: the message goes, the next one is answered
+    try t.expectError(error.ReplyFailed, s.g.c.send("the first way"));
+    const out = s.g.out.written();
+    try has(out, "Friend's safety system stopped this answer in the middle: it is not finished. No file was changed. Say it another way, or pick another model with /model, then /retry.");
+    try has(out, "Friend says: It could enable harm.");
+    try t.expect(s.f.seen.items.len == 1 and s.g.c.convo.msgs.items.len == 0);
+    try t.expect(try s.g.c.line("/retry")); // the same to the same: it would be stopped again
+    try has(s.g.out.written(), "Big One would stop the same again.");
+    try t.expectEqual(@as(usize, 1), s.f.seen.items.len);
+    try s.g.c.send("another way");
+    try t.expect(std.mem.indexOf(u8, s.f.seen.items[1].body, "the first way") == null);
+    // after a step: what was done stays and is named, the step's result does not go there again
+    try t.expectError(error.ReplyFailed, s.g.c.send("write it"));
+    try has(s.g.out.written(), "Changed before, and still so: b.txt (/undo takes it back).");
+    const last = s.g.c.convo.last().?;
+    try t.expect(last.role == .tool and std.mem.eql(u8, last.no_to, "at-x/big"));
+    // the other one goes on from there, with all of it
+    try s.w.use(&s.g.r, "at-y/small");
+    try s.g.c.changed();
+    try t.expect(try s.g.c.line("/retry"));
+    try has(s.g.out.written(), "From the other.");
+    try t.expect(std.mem.indexOf(u8, s.f.seen.items[4].body, "[Left out") == null);
+    _ = try s.g.tmp.dir.statFile(io, "b.txt", .{}); // nothing was taken back
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    try s.g.c.send("and you?");
+    try has(s.f.seen.items[5].body, "[Left out: your provider's safety system stopped the reply to this.]");
+    try t.expectEqual(@as(usize, 6), s.f.seen.items.len);
+}
+
+test "who: /retry sends the message that nobody answered, and leaves the exchange before it alone" {
+    if (win) return error.SkipZigTest;
+    const down: @import("../providers/fake.zig").Answer = .{ .status = "500 Internal Server Error", .extra = "x-should-retry: false\r\n", .body = "{\"error\":{\"message\":\"Down\"}}" };
+    var s: Two = undefined;
+    try s.init(&.{}, &.{
+        .{ .body = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b.txt\\\",\\\"content\\\":\\\"x\\\"}" }}) }, .{ .body = comptime says("Written.") },
+        down,                                                                                                         .{ .body = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"b.txt\\\"}" }}) },
+        down,                                                                                                         .{ .body = comptime says("It is x.") },
+    });
+    defer s.deinit();
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    s.g.k.mode = .auto;
+    try s.g.c.send("write b");
+    try t.expectError(error.ReplyFailed, s.g.c.send("what is in it?"));
+    try has(s.g.out.written(), "Friend is overloaded or down. /retry asks again, /model picks another model.");
+    try has(s.g.out.written(), "Friend says: Down");
+    try t.expect(try s.g.c.line("/retry")); // it reads, and then it is down again
+    try has(s.f.seen.items[3].body, "what is in it?");
+    try t.expect(try s.g.c.line("/retry")); // from where it stands
+    try t.expectEqual(@as(usize, 6), s.f.seen.items.len);
+    try has(s.f.seen.items[5].body, "b.txt, 1 line:");
+    try has(s.g.out.written(), "It is x.");
+    _ = try s.g.tmp.dir.statFile(io, "b.txt", .{});
+}
+
+test "who: a chat that is too long for a provider's model loses old output and is asked for again" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    const read = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"long.txt\\\"}" }});
+    try s.init(&.{}, &.{
+        .{ .body = read },                                                                                                .{ .body = comptime says("Read.") },
+        .{ .status = "400 Bad Request", .body = "{\"error\":{\"message\":\"m\",\"code\":\"context_length_exceeded\"}}" }, .{ .body = comptime says("It fits now.") },
+    });
+    defer s.deinit();
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    const all = try s.g.ar.allocator().alloc(u8, 60_000);
+    for (all, 0..) |*b, i| b.* = if (i % 60 == 59) '\n' else 'x';
+    try s.g.tmp.dir.writeFile(io, .{ .sub_path = "long.txt", .data = all });
+    try s.g.c.send("read it");
+    try s.g.c.send("and now?");
+    try t.expectEqual(@as(usize, 4), s.f.seen.items.len);
+    try t.expect(s.f.seen.items[3].body.len < s.f.seen.items[2].body.len);
+    try has(s.g.out.written(), "It fits now.");
+}
+
+test "who: a broken answer is marked and comes again; the main model hears why a helper stopped" {
+    if (win) return error.SkipZigTest;
+    @import("../providers/conn.zig").pause_ms = 1;
+    const half = "data: {\"choices\":[{\"delta\":{\"content\":\"Half an ans\"}}]}\n\n";
+    var s: Two = undefined;
+    try s.init(&.{}, &.{
+        .{ .body = half, .cut = true },                                                                           .{ .body = comptime says("A whole one.") },
+        .{ .body = comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"Look\\\",\\\"prompt\\\":\\\"look\\\"}" }}) }, .{ .body = declined },
+        .{ .body = comptime says("I see.") },
+    });
+    defer s.deinit();
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    try s.g.c.send("go");
+    const out = s.g.out.written();
+    const at = std.mem.indexOf(u8, out, "Half an ans").?;
+    const mark = std.mem.indexOf(u8, out, "The answer broke off here. Zinc asks again.").?;
+    try t.expect(at < mark and mark < std.mem.indexOf(u8, out, "A whole one.").?);
+    try t.expectEqualStrings("A whole one.", s.g.c.convo.last().?.content);
+    try s.g.c.send("let somebody look");
+    try has(s.f.seen.items[4].body, "Friend's safety system stopped this answer in the middle");
+    try has(s.f.seen.items[4].body, "do not send it the same again");
+}
+
 test "who: money, and a chat where nobody answers" {
     var b: [24]u8 = undefined;
     const money = @import("who.zig").money;
