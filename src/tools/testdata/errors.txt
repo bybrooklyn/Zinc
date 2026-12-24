@@ -1,0 +1,1114 @@
+=== zig_build
+test
++- run exe test-report
+   +- test test (unit)
+      +- compile test debug native 5 errors
+src/till.zig:723:31: error: expected ';' after statement
+        defer self.lines = &.{}
+                              ^
+src/cart.zig:78:100: error: use of undeclared identifier 'Item'
+    begin: *const fn (ctx: *anyopaque, a: std.mem.Allocator, history: []const u32, header: []const Item) anyerror!void,
+                                                                                                   ^~~
+src/cart.zig:375:33: error: use of undeclared identifier 'Item'
+        var segs: std.ArrayList(Item) = .empty;
+                                ^~~
+src/cart.zig:422:21: error: use of undeclared identifier 'Item'
+    header: []const Item,
+                    ^~~
+src/cart.zig:725:28: error: use of undeclared identifier 'Item'
+        const header2 = [_]Item{ .{ .text = "\n", .special = true }, .{ .text = "tool\n", .special = true } };
+                           ^~~
+error: 5 compilation errors
+failed command: /usr/bin/zig test -cflags -std=c23 -O2 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O2 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O2 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O2 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O2 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O2 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O2 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O2 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O3 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O3 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O3 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -- src/c/part.c -cflags -std=c23 -O3 -Wall -Wextra -Werror -fno-fast-m -Odebug -Mroot=src/main.zig --cache-dir .zig-cache --name test --listen=-
+
+Build Summary: 7/11 steps succeeded (1 failed); 1/1 tests passed
+test transitive failure
++- run exe test-report transitive failure
+   +- test test (unit) transitive failure
+      +- compile test debug native 5 errors
+=== zig_test
+test
++- run exe test-report
+   +- test test (unit) 63 pass, 2 fail (65 total)
+error: 'cart.test.a total holds the tax' failed: expected 107, found 100
+       /usr/lib/zig/std/testing.zig:121:17: 0x1308db9 in expectEqualInner__anon_4021 (std.zig)
+                       return error.TestExpectedEqual;
+                       ^
+       /w/shop/src/cart.zig:123:21: 0x12db539 in test.a total holds the tax (root.zig)
+           try std.testing.expectEqual(@as(u32, 107), total(&.{100}));
+           ^
+error: 'till.test.the receipt names every item' failed:
+       ====== expected this output: =========
+       tea 3␃
+       
+       ======== instead found this: =========
+       tea␃
+       
+       ======================================
+       First difference occurs on line 1:
+       expected:
+       tea 3
+          ^ ('\x20')
+       found:
+       tea
+          ^ (end of string)
+       /usr/lib/zig/std/testing.zig:696:9: 0x1249985 in expectEqualStrings (std.zig)
+               return error.TestExpectedEqual;
+               ^
+       /w/shop/src/till.zig:69:9: 0x124a1f1 in test.the receipt names every item (root.zig)
+               try std.testing.expectEqualStrings("tea 3", got.items);
+               ^
+failed command: SHOP_TEST_TIER=unit TMPDIR=/w/shop/.zig-cache/tmp SHOP_TEST_REPORT=/w/shop/.zig-cache/tmp/test-test-unit.tsv ./.zig-cache/o/58e7a9c99317bad10cef1733d25c0b45/test --cache-dir=./.zig-cache --seed=0x507468a5 --listen=-
+
+Build Summary: 8/11 steps succeeded (1 failed); 63/65 tests passed (2 failed)
+test transitive failure
++- run exe test-report transitive failure
+   +- compile exe test-report debug native cached 16ms MaxRSS:46M
+   +- test test (unit) 63 pass, 2 fail (65 total)
+      +- compile test debug native success 317ms MaxRSS:198M
+      |  +- options cached
+      |  +- run exe uipack (ui) cached
+      |  |  +- compile exe uipack safe native cached 11ms MaxRSS:47M
+      |  +- WriteFile bundle.zig cached
+      +- run test cached
+         +- compile test safe native cached 11ms MaxRSS:46M
+=== rust
+    Checking shop v0.1.0 (/w/shop)
+error[E0432]: unresolved import `crate::prices`
+ --> src/lib.rs:2:12
+  |
+2 | use crate::prices::Table;
+  |            ^^^^^^ could not find `prices` in the crate root
+
+error[E0432]: unresolved import `missing_crate`
+ --> src/lib.rs:3:5
+  |
+3 | use missing_crate::Thing;
+  |     ^^^^^^^^^^^^^ use of unresolved module or unlinked crate `missing_crate`
+  |
+  = help: if you wanted to use a crate named `missing_crate`, use `cargo add missing_crate` to add it to your `Cargo.toml`
+
+error[E0308]: mismatched types
+ --> src/lib.rs:7:18
+  |
+7 |     let s: u32 = "a";
+  |            ---   ^^^ expected `u32`, found `&str`
+  |            |
+  |            expected due to this
+
+error[E0061]: this function takes 1 argument but 2 arguments were supplied
+  --> src/lib.rs:8:15
+   |
+ 8 |     t.sum() + helper(1, 2)
+   |               ^^^^^^    - unexpected argument #2 of type `{integer}`
+   |
+note: function defined here
+  --> src/lib.rs:10:8
+   |
+10 | pub fn helper(a: u32) -> u32 { a }
+   |        ^^^^^^
+help: remove the extra argument
+   |
+ 8 -     t.sum() + helper(1, 2)
+ 8 +     t.sum() + helper(1)
+   |
+
+error[E0507]: cannot move out of index of `Vec<String>`
+ --> src/cart.rs:3:37
+  |
+3 |     pub fn first(&self) -> String { self.items[0] }
+  |                                     ^^^^^^^^^^^^^ move occurs because value has type `String`, which does not implement the `Copy` trait
+  |
+help: you can `clone` the value and consume it, but this might not be your desired behavior
+  |
+3 |     pub fn first(&self) -> String { <String as Clone>::clone(&self.items[0]) }
+  |                                     ++++++++++++++++++++++++++             +
+
+error[E0596]: cannot borrow `self.items` as mutable, as it is behind a `&` reference
+ --> src/cart.rs:4:36
+  |
+4 |     pub fn add(&self, s: String) { self.items.push(s); }
+  |                                    ^^^^^^^^^^ `self` is a `&` reference, so it cannot be borrowed as mutable
+  |
+help: consider changing this to be a mutable reference
+  |
+4 |     pub fn add(&mut self, s: String) { self.items.push(s); }
+  |                 +++
+
+Some errors have detailed explanations: E0061, E0308, E0432, E0507, E0596.
+For more information about an error, try `rustc --explain E0061`.
+error: could not compile `shop` (lib) due to 6 previous errors
+=== rust_test
+   Compiling shop v0.1.0 (/w/shop)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+     Running unittests src/lib.rs (target/debug/build/shop/a5fc5cb9d51e46c2/out/shop-a5fc5cb9d51e46c2)
+
+running 7 tests
+test tests::adds_big ... FAILED
+test tests::adds ... FAILED
+test tests::firsts ... FAILED
+test tests::ok1 ... ok
+test tests::ok3 ... ok
+test tests::ok2 ... ok
+test tests::res ... FAILED
+
+failures:
+
+---- tests::adds_big stdout ----
+
+thread 'tests::adds_big' (3384524) panicked at src/lib.rs:7:29:
+assertion `left == right` failed: ten and twenty
+  left: -10
+ right: 30
+
+---- tests::adds stdout ----
+
+thread 'tests::adds' (3384523) panicked at src/lib.rs:6:25:
+assertion `left == right` failed
+  left: -1
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::firsts stdout ----
+
+thread 'tests::firsts' (3384525) panicked at src/lib.rs:2:34:
+index out of bounds: the len is 0 but the index is 0
+
+---- tests::res stdout ----
+Error: "no luck"
+
+
+failures:
+    tests::adds
+    tests::adds_big
+    tests::firsts
+    tests::res
+
+test result: FAILED. 3 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+=== gcc
+cc -Wall -Wextra -c a.c -o a.o
+In file included from /usr/include/stdio.h:38,
+                 from a.c:2:
+/usr/lib/gcc/x86_64-pc-linux-gnu/16/include/stddef.h: In function ‘cart_total’:
+/usr/lib/gcc/x86_64-pc-linux-gnu/16/include/stddef.h:229:23: error: storage class specified for parameter ‘size_t’
+  229 | typedef __SIZE_TYPE__ size_t;
+      |                       ^~~~~~
+In file included from /usr/include/stdio.h:41:
+/usr/lib/gcc/x86_64-pc-linux-gnu/16/include/stdarg.h:40:27: error: storage class specified for parameter ‘__gnuc_va_list’
+   40 | typedef __builtin_va_list __gnuc_va_list;
+      |                           ^~~~~~~~~~~~~~
+In file included from /usr/include/stdio.h:43:
+/usr/include/bits/types.h:31:23: error: storage class specified for parameter ‘__u_char’
+   31 | typedef unsigned char __u_char;
+      |                       ^~~~~~~~
+/usr/include/bits/types.h:32:28: error: storage class specified for parameter ‘__u_short’
+   32 | typedef unsigned short int __u_short;
+      |                            ^~~~~~~~~
+/usr/include/bits/types.h:33:22: error: storage class specified for parameter ‘__u_int’
+   33 | typedef unsigned int __u_int;
+      |                      ^~~~~~~
+/usr/include/bits/types.h:34:27: error: storage class specified for parameter ‘__u_long’
+   34 | typedef unsigned long int __u_long;
+      |                           ^~~~~~~~
+/usr/include/bits/types.h:37:21: error: storage class specified for parameter ‘__int8_t’
+   37 | typedef signed char __int8_t;
+      |                     ^~~~~~~~
+/usr/include/bits/types.h:38:23: error: storage class specified for parameter ‘__uint8_t’
+   38 | typedef unsigned char __uint8_t;
+      |                       ^~~~~~~~~
+/usr/include/bits/types.h:39:26: error: storage class specified for parameter ‘__int16_t’
+   39 | typedef signed short int __int16_t;
+      |                          ^~~~~~~~~
+/usr/include/bits/types.h:40:28: error: storage class specified for parameter ‘__uint16_t’
+   40 | typedef unsigned short int __uint16_t;
+      |                            ^~~~~~~~~~
+/usr/include/bits/types.h:41:20: error: storage class specified for parameter ‘__int32_t’
+   41 | typedef signed int __int32_t;
+      |                    ^~~~~~~~~
+/usr/include/bits/types.h:42:22: error: storage class specified for parameter ‘__uint32_t’
+   42 | typedef unsigned int __uint32_t;
+      |                      ^~~~~~~~~~
+/usr/include/bits/types.h:44:25: error: storage class specified for parameter ‘__int64_t’
+   44 | typedef signed long int __int64_t;
+      |                         ^~~~~~~~~
+/usr/include/bits/types.h:45:27: error: storage class specified for parameter ‘__uint64_t’
+   45 | typedef unsigned long int __uint64_t;
+      |                           ^~~~~~~~~~
+/usr/include/bits/types.h:52:18: error: expected ‘=’, ‘,’, ‘;’, ‘asm’ or ‘__attribute__’ before ‘__int_least8_t’
+   52 | typedef __int8_t __int_least8_t;
+      |                  ^~~~~~~~~~~~~~
+/usr/include/bits/types.h:53:19: error: expected ‘=’, ‘,’, ‘;’, ‘asm’ or ‘__attribute__’ before ‘__uint_least8_t’
+/usr/include/stdio.h:954:24: error: expected declaration specifiers or ‘...’ before ‘FILE’
+  954 | extern int __overflow (FILE *, int);
+      |                        ^~~~
+a.c:3:16: error: expected ‘=’, ‘,’, ‘;’, ‘asm’ or ‘__attribute__’ before ‘{’ token
+    3 | int main(void) { struct cart c; c.m = 1; undeclared(3); return cart_total(&c, 2); }
+      |                ^
+In file included from a.c:1:
+cart.h:3:5: error: old-style parameter declarations in prototyped function definition
+    3 | int cart_total(struct cart *c)
+      |     ^~~~~~~~~~
+a.c:4: error: expected ‘{’ at end of input
+cart.h:3:29: warning: unused parameter ‘c’ [-Wunused-parameter]
+    3 | int cart_total(struct cart *c)
+      |                ~~~~~~~~~~~~~^
+a.c:4: warning: control reaches end of non-void function [-Wreturn-type]
+make: *** [Makefile:3: a.o] Error 1
+cc -Wall -Wextra -c b.c -o b.o
+b.c:1:10: fatal error: missing.h: No such file or directory
+    1 | #include "missing.h"
+      |          ^~~~~~~~~~~
+compilation terminated.
+make: *** [Makefile:3: b.o] Error 1
+cc -Wall c.c -o c
+c.c: In function ‘main’:
+c.c:2:22: warning: unused variable ‘unused’ [-Wunused-variable]
+    2 | int main(void) { int unused; return g() + h(); }
+      |                      ^~~~~~
+/usr/bin/ld: /tmp/ccogsbnk.o: in function `main':
+c.c:(.text+0xa): undefined reference to `g'
+/usr/bin/ld: c.c:(.text+0x11): undefined reference to `h'
+collect2: error: ld returned 1 exit status
+make: *** [Makefile:5: c] Error 1
+cc -Wall -Wextra -c d.c -o d.o
+d.c: In function ‘k’:
+d.c:2:15: error: unknown type name ‘foo_t’
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |               ^~~~~
+d.c:2:25: error: request for member ‘a’ in something not a structure or union
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                         ^
+d.c:2:33: error: unknown type name ‘foo_t’
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                                 ^~~~~
+d.c:2:42: error: implicit declaration of function ‘bar’ [-Wimplicit-function-declaration]
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                                          ^~~
+d.c:2:62: error: passing argument 1 of ‘f’ makes integer from pointer without a cast [-Wint-conversion]
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                                                              ^~~
+      |                                                              |
+      |                                                              char *
+d.c:1:18: note: expected ‘int’ but argument is of type ‘char *’
+    1 | static int f(int a) { return a; }
+      |              ~~~~^
+d.c: In function ‘k2’:
+d.c:3:16: error: unknown type name ‘foo_t’
+    3 | int k2(void) { foo_t x; return x; }
+      |                ^~~~~
+make: *** [Makefile:3: d.o] Error 1
+make: Target 'all' not remade because of errors.
+=== clang
+clang -Wall -Wextra -c a.c -o a.o
+In file included from a.c:1:
+./cart.h:3:31: error: expected ';' after top level declarator
+    3 | int cart_total(struct cart *c)
+      |                               ^
+      |                               ;
+a.c:3:35: error: no member named 'm' in 'struct cart'
+    3 | int main(void) { struct cart c; c.m = 1; undeclared(3); return cart_total(&c, 2); }
+      |                                 ~ ^
+a.c:3:42: error: call to undeclared function 'undeclared'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]
+    3 | int main(void) { struct cart c; c.m = 1; undeclared(3); return cart_total(&c, 2); }
+      |                                          ^
+a.c:3:79: error: too many arguments to function call, expected single argument 'c', have 2 arguments
+    3 | int main(void) { struct cart c; c.m = 1; undeclared(3); return cart_total(&c, 2); }
+      |                                                                ~~~~~~~~~~     ^
+./cart.h:3:5: note: 'cart_total' declared here
+    3 | int cart_total(struct cart *c)
+      |     ^          ~~~~~~~~~~~~~~
+4 errors generated.
+make: *** [Makefile:3: a.o] Error 1
+clang -Wall -Wextra -c b.c -o b.o
+b.c:1:10: fatal error: 'missing.h' file not found
+    1 | #include "missing.h"
+      |          ^~~~~~~~~~~
+1 error generated.
+make: *** [Makefile:3: b.o] Error 1
+clang -Wall c.c -o c
+c.c:2:22: warning: unused variable 'unused' [-Wunused-variable]
+    2 | int main(void) { int unused; return g() + h(); }
+      |                      ^~~~~~
+1 warning generated.
+/usr/bin/ld: /tmp/c-cb081e.o: in function `main':
+c.c:(.text+0x10): undefined reference to `g'
+/usr/bin/ld: c.c:(.text+0x18): undefined reference to `h'
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+make: *** [Makefile:5: c] Error 1
+clang -Wall -Wextra -c d.c -o d.o
+d.c:2:15: error: use of undeclared identifier 'foo_t'
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |               ^~~~~
+d.c:2:24: error: use of undeclared identifier 'x'
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                        ^
+d.c:2:33: error: use of undeclared identifier 'foo_t'
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                                 ^~~~~
+d.c:2:42: error: call to undeclared function 'bar'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                                          ^
+d.c:2:46: error: use of undeclared identifier 'x'
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                                              ^
+d.c:2:49: error: use of undeclared identifier 'y'
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                                                 ^
+d.c:2:62: error: incompatible pointer to integer conversion passing 'char[2]' to parameter of type 'int' [-Wint-conversion]
+    2 | int k(void) { foo_t x; x.a = 1; foo_t y; bar(x, y); return f("s"); }
+      |                                                              ^~~
+d.c:1:18: note: passing argument to parameter 'a' here
+    1 | static int f(int a) { return a; }
+      |                  ^
+d.c:3:16: error: use of undeclared identifier 'foo_t'
+    3 | int k2(void) { foo_t x; return x; }
+      |                ^~~~~
+d.c:3:32: error: use of undeclared identifier 'x'
+    3 | int k2(void) { foo_t x; return x; }
+      |                                ^
+9 errors generated.
+make: *** [Makefile:3: d.o] Error 1
+make: Target 'all' not remade because of errors.
+=== cpp
+t.cpp: In function ‘int main()’:
+t.cpp:5:79: error: conversion from ‘int’ to non-scalar type ‘std::string’ {aka ‘std::__cxx11::basic_string<char>’} requested
+    5 | int main() { std::vector<P> v; std::sort(v.begin(), v.end()); std::string s = 5; return v.foo(); }
+      |                                                                               ^
+t.cpp:5:91: error: ‘class std::vector<P>’ has no member named ‘foo’
+    5 | int main() { std::vector<P> v; std::sort(v.begin(), v.end()); std::string s = 5; return v.foo(); }
+      |                                                                                           ^~~
+In file included from /usr/include/c++/16/algorithm:63,
+                 from t.cpp:3:
+/usr/include/c++/16/bits/stl_algo.h: In instantiation of ‘constexpr void std::__insertion_sort(_RandomAccessIterator, _RandomAccessIterator, _Compare) [with _RandomAccessIterator = __gnu_cxx::__normal_iterator<P*, vector<P> >; _Compare = less<void>]’:
+/usr/include/c++/16/bits/stl_algo.h:1821:25:   required from ‘constexpr void std::__final_insertion_sort(_RandomAccessIterator, _RandomAccessIterator, _Compare) [with _RandomAccessIterator = __gnu_cxx::__normal_iterator<P*, vector<P> >; _Compare = less<void>]’
+ 1821 |           std::__insertion_sort(__first, __first + __threshold, __comp);
+      |           ~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/bits/stl_algo.h:1916:31:   required from ‘constexpr void std::__sort(_RandomAccessIterator, _RandomAccessIterator, _Compare) [with _RandomAccessIterator = __gnu_cxx::__normal_iterator<P*, vector<P> >; _Compare = less<void>]’
+ 1916 |           std::__final_insertion_sort(__first, __last, __comp);
+      |           ~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/bits/stl_algo.h:4817:18:   required from ‘constexpr void std::sort(_RAIter, _RAIter) [with _RAIter = __gnu_cxx::__normal_iterator<P*, vector<P> >]’
+ 4817 |       std::__sort(__first, __last, __gnu_cxx::__ops::less());
+      |       ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+t.cpp:5:41:   required from here
+    5 | int main() { std::vector<P> v; std::sort(v.begin(), v.end()); std::string s = 5; return v.foo(); }
+      |                                ~~~~~~~~~^~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/bits/stl_algo.h:1781:21: error: no match for call to ‘(std::less<void>) (P&, P&)’
+ 1781 |           if (__comp(*__i, *__first))
+      |               ~~~~~~^~~~~~~~~~~~~~~~
+In file included from /usr/include/c++/16/bits/predefined_ops.h:33,
+                 from /usr/include/c++/16/bits/stl_algobase.h:70,
+                 from /usr/include/c++/16/vector:64,
+                 from t.cpp:1:
+  • there are 2 candidates
+    /usr/include/c++/16/bits/stl_function.h:594:12:
+      594 |     struct less<void>
+          |            ^~~~~~~~~~
+    • candidate 1: ‘template<class _Tp, class _Up> constexpr decltype ((forward<_Tp>(__t) < forward<_Up>(__u))) std::less<void>::operator()(_Tp&&, _Up&&) const’
+      /usr/include/c++/16/bits/stl_function.h:598:9:
+        598 |         operator()(_Tp&& __t, _Up&& __u) const
+            |         ^~~~~~~~
+      • template argument deduction/substitution failed:
+        • /usr/include/c++/16/bits/stl_function.h: In substitution of ‘template<class _Tp, class _Up> constexpr decltype ((forward<_Tp>(__t) < forward<_Up>(__u))) std::less<void>::operator()(_Tp&&, _Up&&) const [with _Tp = P&; _Up = P&]’:
+        • required from ‘constexpr void std::__insertion_sort(_RandomAccessIterator, _RandomAccessIterator, _Compare) [with _RandomAccessIterator = __gnu_cxx::__normal_iterator<P*, vector<P> >; _Compare = less<void>]’
+          /usr/include/c++/16/bits/stl_algo.h:1781:14:   
+           1781 |           if (__comp(*__i, *__first))
+                |               ~~~~~~^~~~~~~~~~~~~~~~
+        • required from ‘constexpr void std::__final_insertion_sort(_RandomAccessIterator, _RandomAccessIterator, _Compare) [with _RandomAccessIterator = __gnu_cxx::__normal_iterator<P*, vector<P> >; _Compare = less<void>]’
+          /usr/include/c++/16/bits/stl_algo.h:1821:25:   
+           1821 |           std::__insertion_sort(__first, __first + __threshold, __comp);
+                |           ~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+        • required from ‘constexpr void std::__sort(_RandomAccessIterator, _RandomAccessIterator, _Compare) [with _RandomAccessIterator = __gnu_cxx::__normal_iterator<P*, vector<P> >; _Compare = less<void>]’
+          /usr/include/c++/16/bits/stl_algo.h:1916:31:   
+           1916 |           std::__final_insertion_sort(__first, __last, __comp);
+                |           ~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~
+        • required from ‘constexpr void std::sort(_RAIter, _RAIter) [with _RAIter = __gnu_cxx::__normal_iterator<P*, vector<P> >]’
+          /usr/include/c++/16/bits/stl_algo.h:4817:18:   
+           4817 |       std::__sort(__first, __last, __gnu_cxx::__ops::less());
+                |       ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+        • required from here
+          t.cpp:5:41:   
+              5 | int main() { std::vector<P> v; std::sort(v.begin(), v.end()); std::string s = 5; return v.foo(); }
+                |                                ~~~~~~~~~^~~~~~~~~~~~~~~~~~~~
+        • error: no match for ‘operator<’ (operand types are ‘P’ and ‘P’)
+          /usr/include/c++/16/bits/stl_function.h:600:44:
+            600 |         -> decltype(std::forward<_Tp>(__t) < std::forward<_Up>(__u))
+                |                     ~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~
+          • there are 7 candidates
+In file included from /usr/include/c++/16/bits/stl_algobase.h:63:
+            • candidate 1: ‘template<class _T1, class _T2, class _U1, class _U2> constexpr std::common_comparison_category_t<decltype (std::__detail::__synth3way(declval<_T1&>(), declval<_U1&>())), decltype (std::__detail::__synth3way(declval<_T2&>(), declval<_U2&>()))> std::operator<=>(const pair<_T1, _T2>&, const pair<_U1, _U2>&)’ (reversed)
+              /usr/include/c++/16/bits/stl_pair.h:1052:5:
+               1052 |     operator<=>(const pair<_T1, _T2>& __x, const pair<_U1, _U2>& __y)
+                    |     ^~~~~~~~
+              • template argument deduction/substitution failed:
+                •   ‘P’ is not derived from ‘const std::pair<_T1, _T2>’
+                  /usr/include/c++/16/bits/stl_function.h:600:44:
+                    600 |         -> decltype(std::forward<_Tp>(__t) < std::forward<_Up>(__u))
+                        |                     ~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /usr/include/c++/16/bits/stl_algobase.h:66:
+=== go
+# example.com/shop/shop
+shop/a.go:4:2: "fmt" imported and not used
+shop/a.go:5:2: "os" imported and not used
+shop/a.go:8:31: declared and not used: s
+shop/a.go:8:42: cannot use 3 (untyped int constant) as string value in variable declaration
+shop/a.go:8:52: undefined: undefinedName
+--- FAIL: TestAdd (0.00s)
+    b_test.go:7: Add(1, 2) = -1, want 3
+    --- FAIL: TestAdd/zero (0.00s)
+        b_test.go:10: no case for zero
+    --- FAIL: TestAdd/neg (0.00s)
+        b_test.go:10: no case for neg
+--- FAIL: TestBoom (0.00s)
+panic: runtime error: index out of range [5] with length 1 [recovered, repanicked]
+
+goroutine 10 [running]:
+testing.tRunner.func1.2({0x6caa80, 0xcc42006a390})
+	/usr/lib/go/src/testing/testing.go:2125 +0x232
+testing.tRunner.func1()
+	/usr/lib/go/src/testing/testing.go:2128 +0x329
+panic({0x6caa80?, 0xcc42006a390?})
+	/usr/lib/go/src/runtime/panic.go:859 +0x125
+example.com/shop/shop.Boom(...)
+	/w/shop/shop/b.go:4
+example.com/shop/shop.TestBoom(0xcc4201aab48?)
+	/w/shop/shop/b_test.go:14 +0xa
+testing.tRunner(0xcc4201aab48, 0x6d62c8)
+	/usr/lib/go/src/testing/testing.go:2195 +0xea
+created by testing.(*T).Run in goroutine 1
+	/usr/lib/go/src/testing/testing.go:2260 +0x4d4
+FAIL	example.com/shop/shop	0.003s
+FAIL
+=== tsc
+a.ts(1,23): error TS2307: Cannot find module './nothere' or its corresponding type declarations.
+a.ts(3,9): error TS2322: Type 'string' is not assignable to type 'number'.
+a.ts(4,25): error TS7006: Parameter 'r' implicitly has an 'any' type.
+a.ts(5,19): error TS2554: Expected 1 arguments, but got 2.
+a.ts(5,24): error TS2304: Cannot find name 'missing'.
+b.ts(2,34): error TS2322: Type 'number' is not assignable to type 'string'.
+b.ts(3,26): error TS2322: Type 'string' is not assignable to type 'string[]'.
+b.ts(3,38): error TS2322: Type 'string' is not assignable to type 'number'.
+=== tsc_pretty
+a.ts:1:23 - error TS2307: Cannot find module './nothere' or its corresponding type declarations.
+
+1 import { Table } from './nothere';
+                        ~~~~~~~~~~~
+
+a.ts:3:9 - error TS2322: Type 'string' is not assignable to type 'number'.
+
+3   const s: number = 'a';
+          ~
+
+a.ts:4:25 - error TS7006: Parameter 'r' implicitly has an 'any' type.
+
+4   const u = t.rows.map((r) => r.price);
+                          ~
+
+a.ts:5:19 - error TS2554: Expected 1 arguments, but got 2.
+
+5   return total(1, 2) + missing;
+                    ~
+
+a.ts:5:24 - error TS2304: Cannot find name 'missing'.
+
+5   return total(1, 2) + missing;
+                         ~~~~~~~
+
+b.ts:2:34 - error TS2322: Type 'number' is not assignable to type 'string'.
+
+2 export const c: Cart = { items: [1], totl: 3 };
+                                   ~
+
+b.ts:3:26 - error TS2322: Type 'string' is not assignable to type 'string[]'.
+
+3 export const d: Cart = { items: 'x', total: 'y' };
+                           ~~~~~
+
+  b.ts:1:18
+    1 interface Cart { items: string[]; total: number }
+                       ~~~~~
+    The expected type comes from property 'items' which is declared here on type 'Cart'
+
+b.ts:3:38 - error TS2322: Type 'string' is not assignable to type 'number'.
+
+3 export const d: Cart = { items: 'x', total: 'y' };
+                                       ~~~~~
+
+  b.ts:1:35
+    1 interface Cart { items: string[]; total: number }
+                                        ~~~~~
+    The expected type comes from property 'total' which is declared here on type 'Cart'
+
+
+Found 8 errors in 2 files.
+
+Errors  Files
+     5  a.ts:1
+     3  b.ts:2
+=== eslint
+
+/w/shop/src/cart.ts
+   12:1  error    Run autofix to sort these imports!         simple-import-sort/imports
+  993:3  error    Expected blank line before this statement  padding-line-between-statements
+  995:3  warning  Unexpected console statement               no-console
+
+/w/shop/src/till.ts
+   4:10  error  'tax' is defined but never used  @typescript-eslint/no-unused-vars
+
+✖ 4 problems (3 errors, 1 warning)
+  1 error and 0 warnings potentially fixable with the `--fix` option.
+=== node
+/w/shop/lib.js:1
+exports.load = (x) => x.items.length;
+                        ^
+
+TypeError: Cannot read properties of null (reading 'items')
+    at exports.load (/w/shop/lib.js:1:25)
+    at Object.<anonymous> (/w/shop/run.js:2:1)
+    at Module._compile (node:internal/modules/cjs/loader:1929:14)
+    at Object..js (node:internal/modules/cjs/loader:2060:10)
+    at Module.load (node:internal/modules/cjs/loader:1651:32)
+    at Module._load (node:internal/modules/cjs/loader:1443:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47
+
+Node.js v24.22.3
+=== node_test
+✖ adds (0.754159ms)
+✔ ok one (0.093491ms)
+✖ loads (0.055551ms)
+✖ objects (0.687379ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 1
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 36.181229
+
+✖ failing tests:
+
+test at lib.test.js:2:1
+✖ adds (0.754159ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  -1 !== 3
+  
+      at TestContext.<anonymous> (/w/shop/lib.test.js:2:27)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: -1,
+    expected: 3,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at lib.test.js:4:1
+✖ loads (0.055551ms)
+  TypeError [Error]: Cannot read properties of undefined (reading 'items')
+      at exports.load (/w/shop/lib.js:1:25)
+      at TestContext.<anonymous> (/w/shop/lib.test.js:4:21)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at lib.test.js:5:1
+✖ objects (0.687379ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+      a: 1,
+      b: [
+        1,
+  +     2
+  -     3
+      ]
+    }
+  
+      at TestContext.<anonymous> (/w/shop/lib.test.js:5:30)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { a: 1, b: [ 1, 2 ] },
+    expected: { a: 1, b: [ 1, 3 ] },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+=== node_tap
+TAP version 13
+# Subtest: adds
+not ok 1 - adds
+  ---
+  duration_ms: 0.741629
+  type: 'test'
+  location: '/w/shop/lib.test.js:2:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    -1 !== 3
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 3
+  actual: -1
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (/w/shop/lib.test.js:2:27)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.start (node:internal/test_runner/test:1262:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17)
+  ...
+# Subtest: ok one
+ok 2 - ok one
+  ---
+  duration_ms: 0.094672
+  type: 'test'
+  ...
+# Subtest: loads
+not ok 3 - loads
+  ---
+  duration_ms: 0.056471
+  type: 'test'
+  location: '/w/shop/lib.test.js:4:1'
+  failureType: 'testCodeFailure'
+  error: "Cannot read properties of undefined (reading 'items')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    exports.load (/w/shop/lib.js:1:25)
+    TestContext.<anonymous> (/w/shop/lib.test.js:4:21)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: objects
+not ok 4 - objects
+  ---
+  duration_ms: 0.674538
+  type: 'test'
+  location: '/w/shop/lib.test.js:5:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+      {
+        a: 1,
+        b: [
+          1,
+    +     2
+    -     3
+        ]
+      }
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    a: 1
+    b:
+      0: 1
+      1: 3
+  actual:
+    a: 1
+    b:
+      0: 1
+      1: 2
+  operator: 'deepStrictEqual'
+  stack: |-
+    TestContext.<anonymous> (/w/shop/lib.test.js:5:30)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+1..4
+# tests 4
+# suites 0
+# pass 1
+# fail 3
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 33.484026
+=== bun_test
+bun test v1.4.2 (744846f84)
+
+lib.test.ts:
+1 | import { test, expect, describe } from 'bun:test';
+2 | import { add } from './lib';
+3 | describe('lib', () => {
+4 |   test('adds', () => { expect(add(1, 2)).toBe(3); });
+                                             ^
+error: expect(received).toBe(expected)
+
+Expected: 3
+Received: -1
+
+      at <anonymous> (/w/shop/lib.test.ts:4:42)
+(fail) lib > adds [10.32ms]
+1 | import { test, expect, describe } from 'bun:test';
+2 | import { add } from './lib';
+3 | describe('lib', () => {
+4 |   test('adds', () => { expect(add(1, 2)).toBe(3); });
+5 |   test('ok', () => {});
+6 |   test('objects', () => { expect({ a: 1, b: [1, 2] }).toEqual({ a: 1, b: [1, 3] }); });
+                                                          ^
+error: expect(received).toEqual(expected)
+
+@@ -4,3 +4,3 @@
+      1,
+-     3,
++     2,
+    ],
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/w/shop/lib.test.ts:6:55)
+(fail) lib > objects [5.81ms]
+2 | import { add } from './lib';
+3 | describe('lib', () => {
+4 |   test('adds', () => { expect(add(1, 2)).toBe(3); });
+5 |   test('ok', () => {});
+6 |   test('objects', () => { expect({ a: 1, b: [1, 2] }).toEqual({ a: 1, b: [1, 3] }); });
+7 |   test('throws', () => { JSON.parse('{bad'); });
+                                  ^
+SyntaxError: JSON Parse error: Expected '}'
+      at <anonymous> (/w/shop/lib.test.ts:7:31)
+(fail) lib > throws [0.06ms]
+
+ 1 pass
+ 3 fail
+ 2 expect() calls
+Ran 4 tests across 1 file. [54.00ms]
+=== python
+Traceback (most recent call last):
+  File "/w/shop/main.py", line 6, in <module>
+    go(3)
+    ~~^^^
+  File "/w/shop/main.py", line 4, in go
+    return go(n - 1)
+  File "/w/shop/main.py", line 4, in go
+    return go(n - 1)
+  File "/w/shop/main.py", line 4, in go
+    return go(n - 1)
+  File "/w/shop/main.py", line 3, in go
+    if n == 0: return calc.load("")
+                      ~~~~~~~~~^^^^
+  File "/w/shop/calc.py", line 3, in load
+    def load(s): return json.loads(s)
+                        ~~~~~~~~~~^^^
+  File "/usr/lib/python3.14/json/__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 363, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/w/shop/main.py", line 8, in <module>
+    raise RuntimeError("could not load") from e
+RuntimeError: could not load
+=== unittest
+FFE.
+======================================================================
+ERROR: test_load (__main__.T.test_load)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/w/shop/test_calc.py", line 4, in test_load
+    def test_load(self): calc.load("{bad")
+                         ~~~~~~~~~^^^^^^^^
+  File "/w/shop/calc.py", line 3, in load
+    def load(s): return json.loads(s)
+                        ~~~~~~~~~~^^^
+  File "/usr/lib/python3.14/json/__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 361, in raw_decode
+    obj, end = self.scan_once(s, idx)
+               ~~~~~~~~~~~~~~^^^^^^^^
+json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+
+======================================================================
+FAIL: test_add (__main__.T.test_add)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/w/shop/test_calc.py", line 3, in test_add
+    def test_add(self): self.assertEqual(calc.add(1, 2), 3)
+                        ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+AssertionError: -1 != 3
+
+======================================================================
+FAIL: test_list (__main__.T.test_list)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/w/shop/test_calc.py", line 6, in test_list
+    def test_list(self): self.assertEqual([1, 2, 3], [1, 2, 4], "lists differ here")
+                         ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [1, 2, 3] != [1, 2, 4]
+
+First differing element 2:
+3
+4
+
+- [1, 2, 3]
+?        ^
+
++ [1, 2, 4]
+?        ^
+ : lists differ here
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.001s
+
+FAILED (failures=2, errors=1)
+=== pytest
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /w/shop
+collected 8 items
+
+test_shop.py FF.FFFF.                                                    [100%]
+
+=================================== FAILURES ===================================
+___________________________________ test_add ___________________________________
+
+>   def test_add(): assert calc.add(1, 2) == 3
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   assert -1 == 3
+E    +  where -1 = <function add at 0x7f77fffcfe20>(1, 2)
+E    +    where <function add at 0x7f77fffcfe20> = calc.add
+
+test_shop.py:4: AssertionError
+__________________________________ test_cart ___________________________________
+
+cart = {'items': [1, 2]}
+
+    def test_cart(cart):
+        total = sum(cart["items"])
+>       assert total == 4, "wrong total"
+E       AssertionError: wrong total
+E       assert 3 == 4
+
+test_shop.py:7: AssertionError
+_________________________________ test_many[2] _________________________________
+
+n = 2
+
+    @pytest.mark.parametrize("n", [1, 2, 3])
+>   def test_many(n): assert n < 2
+                      ^^^^^^^^^^^^
+E   assert 2 < 2
+
+test_shop.py:9: AssertionError
+_________________________________ test_many[3] _________________________________
+
+n = 3
+
+    @pytest.mark.parametrize("n", [1, 2, 3])
+>   def test_many(n): assert n < 2
+                      ^^^^^^^^^^^^
+E   assert 3 < 2
+
+test_shop.py:9: AssertionError
+__________________________________ test_load ___________________________________
+
+>   def test_load(): calc.load("{bad")
+                     ^^^^^^^^^^^^^^^^^
+
+test_shop.py:10: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+calc.py:3: in load
+    def load(s): return json.loads(s)
+                        ^^^^^^^^^^^^^
+/usr/lib/python3.14/json/__init__.py:352: in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/json/decoder.py:345: in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <json.decoder.JSONDecoder object at 0x7f7801b51a90>, s = '{bad', idx = 0
+
+    def raw_decode(self, s, idx=0):
+        """Decode a JSON document from ``s`` (a ``str`` beginning with
+        a JSON document) and return a 2-tuple of the Python
+        representation and the index in ``s`` where the document ended.
+    
+        This can be used to decode a JSON document from a string that may
+        have extraneous data at the end.
+    
+        """
+        try:
+>           obj, end = self.scan_once(s, idx)
+                       ^^^^^^^^^^^^^^^^^^^^^^
+E           json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+
+/usr/lib/python3.14/json/decoder.py:361: JSONDecodeError
+__________________________________ test_dict ___________________________________
+
+>   def test_dict(): assert {"a": 1, "b": 2, "c": [1, 2, 3]} == {"a": 1, "b": 3, "c": [1, 2, 4]}
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: assert {'a': 1, 'b':...c': [1, 2, 3]} == {'a': 1, 'b':...c': [1, 2, 4]}
+E     
+E     Omitting 1 identical items, use -vv to show
+E     Differing items:
+E     {'b': 2} != {'b': 3}
+E     {'c': [1, 2, 3]} != {'c': [1, 2, 4]}
+E     Use -v to get more diff
+
+test_shop.py:11: AssertionError
+=========================== short test summary info ============================
+FAILED test_shop.py::test_add - assert -1 == 3
+FAILED test_shop.py::test_cart - AssertionError: wrong total
+FAILED test_shop.py::test_many[2] - assert 2 < 2
+FAILED test_shop.py::test_many[3] - assert 3 < 2
+FAILED test_shop.py::test_load - json.decoder.JSONDecodeError: Expecting prop...
+FAILED test_shop.py::test_dict - AssertionError: assert {'a': 1, 'b':...c': [...
+========================= 6 failed, 2 passed in 0.02s ==========================
+=== mypy
+typed.py:4: error: Name "y" is not defined  [name-defined]
+Found 1 error in 1 file (checked 1 source file)
+typed.py:1:1: I001 [*] Import block is un-sorted or un-formatted
+typed.py:1:8: F401 [*] `os` imported but unused
+typed.py:3:5: F841 Local variable `x` is assigned to but never used
+typed.py:4:16: F821 Undefined name `y`
+Found 4 errors.
+[*] 2 fixable with `--fix` (1 unsafe fix available with `--fix --unsafe-fixes`).
+=== godot
+Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org
+
+shop opened
+WARNING: no save file
+     at: push_warning (core/variant/variant_utility.cpp:1034)
+     GDScript backtrace (most recent call first):
+         [0] _ready (res://main.gd:6)
+ERROR: price table is empty
+   at: push_error (core/variant/variant_utility.cpp:1024)
+   GDScript backtrace (most recent call first):
+       [0] _ready (res://main.gd:7)
+SCRIPT ERROR: Parse Error: Expected closing ")" after function parameters.
+          at: GDScript::reload (res://enemy.gd:5)
+          GDScript backtrace (most recent call first):
+              [0] _ready (res://main.gd:8)
+ERROR: Failed to load script "res://enemy.gd" with error "Parse error".
+   at: load (modules/gdscript/gdscript_resource_format.cpp:50)
+   GDScript backtrace (most recent call first):
+       [0] _ready (res://main.gd:8)
+(res://enemy.gd):<GDScript#-9223372009575021068>
+tick 1
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+          at: add_item (res://main.gd:16)
+          GDScript backtrace (most recent call first):
+              [0] add_item (res://main.gd:16)
+              [1] _process (res://main.gd:13)
+tick 2
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+          at: add_item (res://main.gd:16)
+          GDScript backtrace (most recent call first):
+              [0] add_item (res://main.gd:16)
+              [1] _process (res://main.gd:13)
+tick 3
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+          at: add_item (res://main.gd:16)
+          GDScript backtrace (most recent call first):
+              [0] add_item (res://main.gd:16)
+              [1] _process (res://main.gd:13)
+tick 4
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+          at: add_item (res://main.gd:16)
+          GDScript backtrace (most recent call first):
+              [0] add_item (res://main.gd:16)
+              [1] _process (res://main.gd:13)
+tick 5
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+          at: add_item (res://main.gd:16)
+          GDScript backtrace (most recent call first):
+              [0] add_item (res://main.gd:16)
+              [1] _process (res://main.gd:13)
+tick 6
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+          at: add_item (res://main.gd:16)
+          GDScript backtrace (most recent call first):
+              [0] add_item (res://main.gd:16)
+              [1] _process (res://main.gd:13)
+tick 7
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+          at: add_item (res://main.gd:16)
+          GDScript backtrace (most recent call first):
+              [0] add_item (res://main.gd:16)
+              [1] _process (res://main.gd:13)
+tick 8
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+          at: add_item (res://main.gd:16)
+          GDScript backtrace (most recent call first):
+              [0] add_item (res://main.gd:16)
+              [1] _process (res://main.gd:13)
+tick 9
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+              [1] _process (res://main.gd:13)
+tick 41
+SCRIPT ERROR: Invalid access to property or key 'items' on a base object of type 'Nil'.
+          at: add_item (res://main.gd:16)
+          GDScript backtrace (most recent call first):
+              [0] add_item (res://main.gd:16)
+              [1] _process (res://main.gd:13)
+=== cmake
+-- The CXX compiler identification is GNU 16.2.1
+CMake Error at CMakeLists.txt:12 (find_package):
+  By not providing "FindShop.cmake" in CMAKE_MODULE_PATH this project has
+  asked CMake to find a package configuration file provided by "Shop", but
+  CMake did not find one.
+
+
+-- Configuring incomplete, errors occurred!
+=== java
+src/A.java:3: error: package shop.items does not exist
+import shop.items.Tea;
+                 ^
+src/A.java:7: error: cannot find symbol
+    Tea t;
+    ^
+  symbol:   class Tea
+  location: class A
+src/A.java:9: error: cannot find symbol
+    t = new Tea();
+            ^
+  symbol:   class Tea
+  location: class A
+src/A.java:12: error: incompatible types: String cannot be converted to int
+    int n = "a";
+            ^
+4 errors

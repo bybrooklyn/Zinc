@@ -13,6 +13,7 @@ const win = @import("builtin").os.tag == .windows;
 const Allocator = std.mem.Allocator;
 
 const squeeze = @import("squeeze.zig").squeeze;
+const errors = @import("errors.zig");
 
 const head_max = 8 << 10; // of a long output the model sees this much of the start,
 const tail_max = 24 << 10; // and this much of the end, where the errors are
@@ -32,6 +33,8 @@ pub const Options = struct {
     net: enum { none, ask, open } = .none, // ask: `may` is asked when the command first connects to a host
     may: ?*const fn (ctx: *anyopaque, host: []const u8) bool = null,
     may_ctx: *anyopaque = &.{},
+    out: enum { usual, errors, all } = .usual, // errors: of a long one that failed what failed (errors.zig); all: every line
+    over: ?[2][]const u8 = null, // the first file stands where the second is (chat/check.zig)
     timeout_s: u32 = 120,
     stop: ?*const fn (*anyopaque) bool = null, // asked every 50 ms: true ends the command
     stop_ctx: *anyopaque = &.{},
@@ -121,7 +124,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
         _ = try run(a, io, .{ .root = o.root, .command = fix.items, .cache = o.cache });
     }
     var text: std.ArrayList(u8) = .empty;
-    try text.appendSlice(a, try out.text(a, o.root, try out.save(a, io, o.tmp)));
+    try text.appendSlice(a, try out.said(a, io, o, code != 0));
     if (said) |w| try note(a, &text, "Stopped: {s}.", .{w});
     if (left.gone) |w| try note(a, &text, "{s}.", .{w});
     for (left.links) |l| try note(a, &text, "{s} is a repository of its own, so it was taken out of git's index again.", .{l});
@@ -173,7 +176,7 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
         .signal => |s| code = 128 + @as(i32, @intCast(@backingInt(s))),
         else => {},
     }
-    return .{ .text = try out.text(a, o.root, try out.save(a, io, o.tmp)), .code = code, .end = end, .ms = @intCast(ms(io) - t0) };
+    return .{ .text = try out.said(a, io, o, code != 0), .code = code, .end = end, .ms = @intCast(ms(io) - t0) };
 }
 
 /// None of our open files go to a command: a socket of ours leads out of the sandbox, and the
@@ -228,6 +231,7 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
     for (o.ro) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
     for (o.named) |p| try showNamed(a, io, &v, p, home, o.root);
     try v.appendSlice(a, &.{ if (o.look) "--ro-bind" else "--bind", o.root, o.root });
+    if (o.over) |x| try v.appendSlice(a, &.{ "--ro-bind", x[0], x[1] });
     if (!o.look) try v.appendSlice(a, box.args.items); // after the folder's own bind, so that these win
     try v.appendSlice(a, &.{ "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", o.root, "--clearenv" });
     const set = [_][2][]const u8{ .{ "PATH", path.items }, .{ "HOME", guest_home }, .{ "LANG", "C.UTF-8" }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
@@ -377,6 +381,27 @@ const Kept = struct {
         const n = k.tail.items.len - tail_max;
         k.cut += n;
         k.tail.replaceRangeAssumeCapacity(0, n, &.{});
+    }
+
+    /// What the model gets of it.
+    fn said(k: *Kept, a: Allocator, io: std.Io, o: Options, failed: bool) ![]const u8 {
+        k.drop();
+        const whole = k.head.items.len + k.cut + k.tail.items.len <= whole_max;
+        if (o.out == .usual or (o.out == .errors and o.tmp == null)) return k.text(a, o.root, try k.save(a, io, o.tmp));
+        const all = try tidy(a, if (whole) k.all.items else try std.mem.concat(a, u8, &.{ k.all.items, "\n[... not kept ...]\n", k.tail.items }));
+        if (o.out == .all) return all;
+        const bad = failed or errors.saysFailed(all);
+        if (bad or k.cut > 0) {
+            const at = try std.fmt.allocPrint(a, "/tmp/out-{d}.txt", .{spills.fetchAdd(1, .monotonic) + 1});
+            if (try errors.shorten(a, all, .{ .root = o.root, .saved = at, .failed = bad, .io = io })) |s|
+                if (std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ o.tmp.?, at[5..] }), .data = all })) |_| return s else |_| {};
+        }
+        // of one that went well its start and end, and the errors that lie between
+        const mid = if (k.cut > 0) try errors.between(a, all, head_max, all.len -| tail_max, o.root, io) else null;
+        const text_ = try k.text(a, o.root, try k.save(a, io, o.tmp));
+        const e = mid orelse return text_;
+        const at = std.mem.indexOfPos(u8, text_, std.mem.indexOf(u8, text_, " KB left out") orelse 0, " ...]\n") orelse return text_;
+        return std.fmt.allocPrint(a, "{s}. Errors in that part:\n{s}\n{s}", .{ text_[0..at], e, text_[at + 1 ..] });
     }
 
     /// Where the whole output is, as the model reaches it (/tmp is the chat's own), when

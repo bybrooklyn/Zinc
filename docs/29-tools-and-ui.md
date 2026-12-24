@@ -322,6 +322,33 @@ terminal's process, not in the server.
 - To the model, a resumed chat has the text of an exchange and a line for each step, not their full
   results.
 
+### Errors (off; `ZINC_ERRORS=1` turns both parts on, to compare them with today's way)
+
+- **What failed, out of a long output** (tools/errors.zig, errors_tools.zig). When a command failed, or
+  its last lines say so (`rc=1`), and it printed over 1,500 bytes, the model gets each different error
+  once, with how often it came and where the like of it stands, and each failed test with what it
+  expected. Up to three errors with the same words are shown with their code, of more only the places.
+  Errors in the system's headers count as one, with the line of the project that leads there. Names that
+  are unknown because a file is missing fold into that error. Warnings are counted, frames inside a
+  library go, a line over 300 characters is cut in its middle. Where a tool names only the place (go, tsc,
+  mypy) the code comes from the project's file.
+  The first line says how much there was and where all of it is saved. The last 12 lines always stay as
+  they were, and so does what belongs to no error, up to 8 KB of it, but for steps and tests that went
+  well. An output with no error that is known here, or that would not get a tenth shorter, stays as it is.
+  Known are: gcc, clang, make, ld, CMake, zig, cargo and rustc, go, tsc, eslint, node, bun, vitest,
+  jest, Python, pytest, unittest, mypy, ruff, javac, Godot, shell scripts.
+  Of a command that went well and printed over 32 KB the errors between its start and its end are told as
+  well, and one that printed mostly errors (a game's log) is shortened like one that failed.
+- **A check right after a change** (chat/check.zig, in place of diagnose.zig). `edit_file` and
+  `write_file` say in their own result which errors were not there before. For the one file, after each
+  change: `zig ast-check`, `ruff` or `py_compile`, `node --check`, `bun build --no-bundle` (TypeScript),
+  `gofmt -e`, `rustfmt`, `cc -fsyntax-only`, `bash -n`, `godot --check-only`, `luac -p`, `ruby -c`, `php -l`,
+  TOML and JSON. Only when there are errors is the old text checked too, laid over the file in the sandbox.
+  For the project: `cargo check`, `go vet` or `go build`, `tsc`, once the model itself ran the tool in this
+  chat and it took under 2.5 s, after the last change of a reply.
+  A check runs where `run_command` does and by its rules: not in plan mode, not in Manual unless it is
+  allowed for good, not against a plugin's rule or a hook. One that was slow is left alone.
+
 ### Undo (src/tools/undo*.zig, src/cli/chat/takeback.zig)
 
 `/undo` puts back what the tools and the commands of an exchange changed, made, moved or deleted in
@@ -632,11 +659,8 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   deferred tools its description has their names and the stubs go).
   `Manager.init` starts no server, but `addMcp` resolves the catalog at registration, so
   `startMcp` at serve boot starts every enabled server (a dead one restarts on its next call).
-- Post-edit diagnostics (`src/tools/diagnose.zig`, research/harness.md idea 1) — NOT WIRED IN:
-  no edit/write tools exist in this tree yet (only web/file-search/run_code), so nothing calls
-  this module and nothing is fed back to the model today; the commit that added it does not
-  wire it either. When edit/write tools land, the one call to add there is shown at the top of
-  `diagnose.zig` (`Hook.snapshot` before the write, `hook.finish` after, appended to the result).
+- Post-edit diagnostics (`src/tools/diagnose.zig`, research/harness.md idea 1), called by
+  `Project.commit` for `zn chat`'s file tools unless `ZINC_ERRORS=1` (above). It runs outside the sandbox.
   Design: after the model edits a file, a fast deterministic checker for its language runs and a
   capped summary of NEW errors is appended to the edit's tool result, so the model fixes its own
   mistakes at once.

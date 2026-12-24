@@ -5,7 +5,7 @@
 const std = @import("std");
 const libc = @import("../../sys/pc.zig").c;
 const Project = @import("../../tools/project.zig").Project;
-const Mode = @import("../../tools/settings.zig").Mode;
+const Mode = settings.Mode;
 const Result = @import("../../tools/tool.zig").Result;
 const tool = @import("../../tools/tool.zig");
 const shell_zig = @import("../../tools/shell.zig");
@@ -22,6 +22,7 @@ const npm = @import("rules_npm.zig");
 const hooks_zig = @import("hooks.zig");
 const plugins_zig = @import("plugins.zig");
 const places = @import("places.zig");
+const settings = @import("../../tools/settings.zig");
 const judge = @import("judge.zig");
 const allowed = @import("allowed.zig");
 const Convo = @import("convo.zig").Convo;
@@ -506,6 +507,7 @@ pub const Coder = struct {
             .net = if ((c.web or c.private) and !(q != null and c.mode == .manual)) .ask else .open,
             .may = Gate.may,
             .may_ctx = &gate,
+            .out = if (settings.errors()) .errors else .usual,
             .timeout_s = limit_s,
             .stop = sink.stop,
             .stop_ctx = sink.ctx,
@@ -620,9 +622,10 @@ pub const Coder = struct {
         while (s.news()) |j| {
             j.told = true;
             const how, const text = try ended(a, j);
-            const cut = text[text.len - @min(text.len, 1500) ..];
+            const failed = std.mem.startsWith(u8, text, @import("../../tools/errors.zig").lead); // only what failed: all of it
+            const cut = if (failed) text else text[text.len - @min(text.len, 1500) ..];
             const from = if (cut.len == text.len) 0 else if (std.mem.indexOfScalar(u8, cut, '\n')) |i| i + 1 else 0;
-            try out.print(a, "[Job {d} ended, {s}: {s}. All it printed: read_file /tmp/job-{d}.txt. The end of it:\n{s}]\n", .{ j.id, how, j.name, j.id, std.mem.trimEnd(u8, cut[from..], "\n") });
+            try out.print(a, "[Job {d} ended, {s}: {s}. All it printed: read_file /tmp/job-{d}.txt. {s}:\n{s}]\n", .{ j.id, how, j.name, j.id, if (failed) "What failed" else "The end of it", std.mem.trimEnd(u8, cut[from..], "\n") });
         }
         return out.items;
     }
