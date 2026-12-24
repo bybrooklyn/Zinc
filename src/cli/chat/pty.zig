@@ -97,6 +97,17 @@ test "chat pty: far away the words wait for the picture, a typed letter does not
             defer x.unlock();
             x.show(.{ .line = line, .cur = line.len, .left = "~/a" });
         }
+        fn reads(m: std.c.fd_t, b: []u8, n: *usize) void {
+            n.* = Master.read(m, b).len;
+        }
+        /// What comes of it when the other end reads meanwhile (macOS keeps only 1 KB between them).
+        fn shown(x: *Dock, line: []const u8, m: std.c.fd_t, b: []u8) ![]const u8 {
+            var n: usize = 0;
+            const th = try std.Thread.spawn(.{}, reads, .{ m, b, &n });
+            show(x, line);
+            th.join();
+            return b[0..n];
+        }
     };
     T.show(&d, "");
     _ = Master.read(p.m, &buf);
@@ -153,15 +164,14 @@ test "chat pty: far away the words wait for the picture, a typed letter does not
     try std.testing.expectEqual(@as(?i32, 500), d.due()); // looked at now and then,
     while (Master.read(p.m, &buf).len > 0) {}
     try std.testing.expectEqual(@as(?i32, 0), d.due()); // and drawn when it takes something, also when nothing else goes on
-    T.show(&d, "hi");
+    const anew = try T.shown(&d, "hi", p.m, &buf);
     try std.testing.expect(!d.stuck);
-    try Master.has(Master.read(p.m, &buf), &.{ "hi", "filling" }); // all of it anew
+    try Master.has(anew, &.{ "hi", "filling" }); // all of it anew
     d.sync = false; // a terminal that shows each byte as it comes: at least the cursor stands still
     d.lock();
     d.clear();
     d.unlock();
-    T.show(&d, "hi");
-    const all = Master.read(p.m, &buf);
+    const all = try T.shown(&d, "hi", p.m, &buf);
     try std.testing.expect(std.mem.startsWith(u8, all, "\x1b[?25l") and std.mem.endsWith(u8, all, "\x1b[?25h") and std.mem.indexOf(u8, all, "\x1b[2J") == null);
     d.stop();
 }

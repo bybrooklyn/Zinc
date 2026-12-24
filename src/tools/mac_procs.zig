@@ -155,7 +155,8 @@ pub fn start(a: Allocator, argv: []const []const u8, env: *const std.process.Env
     if (c.posix_spawn_file_actions_addopen(&acts, 0, "/dev/null", 0, 0) != 0 or
         c.posix_spawn_file_actions_adddup2(&acts, pipe[1], 1) != 0 or
         c.posix_spawn_file_actions_adddup2(&acts, pipe[1], 2) != 0 or // (what sandbox-exec itself says)
-        (alone and c.posix_spawn_file_actions_adddup2(&acts, life[0], 9) != 0) or
+        // (one that is 9 already: a dup2 onto itself would leave it closed there)
+        (alone and (if (life[0] == 9) c.posix_spawn_file_actions_addinherit_np(&acts, 9) else c.posix_spawn_file_actions_adddup2(&acts, life[0], 9)) != 0) or
         c.posix_spawn_file_actions_addchdir_np(&acts, (try a.dupeSentinel(u8, dir, 0)).ptr) != 0) return error.SystemResources;
     var pid: c.pid_t = 0;
     const rc = c.posix_spawn(&pid, args[0].?, &acts, &attr, args.ptr, vars.ptr);

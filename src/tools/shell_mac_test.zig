@@ -125,6 +125,19 @@ test "shell mac: what a daemon leaves behind ends with the command" {
     }
 }
 
+test "shell mac: a command runs whatever numbers our open files have" {
+    if (!mac) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    var held: [14]c.fd_t = undefined; // one more each time, so that the pipes get every number up to 16
+    for (&held) |*fd| {
+        fd.* = c.open("/dev/null", .{});
+        try testing.expectEqualStrings("up\n", (try b.run("echo up")).text);
+    }
+    for (held) |fd| _ = c.close(fd);
+}
+
 test "shell mac: when zinc itself is gone, so is what it ran" {
     if (!mac) return error.SkipZigTest;
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
