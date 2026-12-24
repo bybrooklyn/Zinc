@@ -19,6 +19,7 @@ const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const rules = @import("rules.zig");
 const npm = @import("rules_npm.zig");
+const NpmBox = @import("npm_box.zig").Box;
 const Held = @import("../../tools/held.zig").Held;
 const hooks_zig = @import("hooks.zig");
 const plugins_zig = @import("plugins.zig");
@@ -463,7 +464,8 @@ pub const Coder = struct {
             if (sink.denied) |f| try f(sink.ctx, first, why);
             return .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ why, " ", nobody }), .summary = "Not run" };
         };
-        const installs = program and !outside and try npm.installs(a, cmd);
+        const alone = if (c.jobs) |s| s.running() == 0 else true; // what runs beside it could change the project under it
+        const installs = program and !outside and alone and try npm.installs(a, cmd);
         const look = c.planning;
         if (look and outside) {
             const out = c.where(false);
@@ -487,7 +489,7 @@ pub const Coder = struct {
         }
         const doing = if (outside) "Run outside the sandbox: " else "Run ";
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ doing, first }));
-        var gate: Gate = .{ .c = c, .a = a, .cmd = cmd, .doing = try std.mem.concat(a, u8, &.{ doing, first }), .sink = sink };
+        var gate: Gate = .{ .c = c, .a = a, .cmd = cmd, .doing = try std.mem.concat(a, u8, &.{ doing, first }), .sink = sink, .installs = installs };
         const at = c.where(!outside);
         const reads = look or (try rules.outside(a, &at, cmd)).v == .run; // then nothing can come of it
         // what it names of the user's elsewhere it can read in there
@@ -502,9 +504,9 @@ pub const Coder = struct {
         };
         const asked = if (o.get("background")) |v| v == .bool and v.bool else false;
         const limit_s = c.limit(count(o, "timeout", 120));
-        const opts: shell_zig.Options = .{
+        var opts: shell_zig.Options = .{
             .root = c.project.root,
-            .command = if (installs) try npm.alone(a, cmd) else cmd,
+            .command = cmd,
             .outside = outside,
             .look = look,
             .cache = cache,
@@ -521,8 +523,11 @@ pub const Coder = struct {
             .stop_ctx = sink.ctx,
             .held = c.held,
         };
+        const box: ?NpmBox = if (installs) NpmBox.into(a, c.project.io, &opts, c.tmp orelse cache) catch |e| return bad(a, "run_command", @errorName(e)) else null;
+        defer if (box) |*b| b.drop();
+        if (installs) opts.timeout_s = @max(limit_s, c.limit(600)); // it does not go on in the background
         var late = false;
-        const ran = if (c.jobs) |s| blk: {
+        const ran = if (if (installs) null else c.jobs) |s| blk: {
             const j = s.start(first, opts) catch |e| break :blk @as(anyerror!shell_zig.Out, e);
             // (one meant for the background still gets a moment: most mistakes show at once)
             const over = s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true;
@@ -532,9 +537,7 @@ pub const Coder = struct {
                     if (watch) |w| undo_watch.end(&c.project.undo, w, stays.items) catch |e| if (e == error.OutOfMemory) return e;
                 }
                 c.web = c.web or try rules.foreign(a, cmd, outside);
-                var on = try c.goesOn(a, j, asked);
-                if (installs) on.text = try std.mem.concat(a, u8, &.{ on.text, npm.left_out });
-                return on;
+                return c.goesOn(a, j, asked);
             }
             defer j.drop();
             late = j.late;
@@ -698,8 +701,7 @@ pub const Coder = struct {
             if (own.len > 0) try said.append(a, try x.pasted.without(a, own));
         }
         // (mcp_server) there is no wish of the user's to weigh this against
-        const program = c.forProgram(); // (npm's registry: for what `shell` runs through npm.alone, and that is for a program's alone)
-        if (program or said.items.len == 0) return .{ .allow = if (host) |h| @import("../../tools/url_out.zig").onlyGives(h) or (program and npm.registry(h) and try npm.installs(a, cmd)) else false, .why = "You did not ask for this." };
+        if (c.forProgram() or said.items.len == 0) return .{ .allow = if (host) |h| @import("../../tools/url_out.zig").onlyGives(h) else false, .why = "You did not ask for this." };
         if (x.slots == 1 and x.server.via == null) return .{ .why = "This server holds one chat at a time, so nothing checked this." }; // the check would push this one out
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Checking ", first }));
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
@@ -714,6 +716,7 @@ pub const Coder = struct {
         cmd: []const u8,
         doing: []const u8,
         sink: Sink,
+        installs: bool = false, // it runs through npm.alone, and may reach npm's registry
         shut: bool = false, // it wanted npm's registry, and is no plain install
 
         fn may(ctx: *anyopaque, host: []const u8) bool {
@@ -722,7 +725,7 @@ pub const Coder = struct {
         }
 
         fn ask(g: *Gate, host: []const u8) !bool {
-            const j = try g.c.judged(g.a, g.cmd, host, g.doing, g.sink);
+            const j: judge.Answer = if (g.installs and npm.registry(host)) .{ .allow = true } else try g.c.judged(g.a, g.cmd, host, g.doing, g.sink);
             var yes = j.allow;
             if (!yes and g.sink.approve != null) {
                 if (g.sink.diff) |f| try f(g.sink.ctx, try std.fmt.allocPrint(g.a, "Let this command reach {s}, after {s}:\n{s}", .{ host, if (g.c.web) "text from the web came into this chat" else "files from outside the project were read", g.cmd }), "");
@@ -927,5 +930,6 @@ test {
     _ = rules;
     _ = judge;
     _ = allowed;
+    _ = @import("npm_box_test.zig");
     _ = @import("../../tools/held.zig");
 }

@@ -455,11 +455,14 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
   No argument and no option changes that. A command in the sandbox reaches only the hosts that
   packages come from and that take nothing in (url_out.zig `onlyGives`).
 - npm's registry takes packages in too, so it is open only to a command that installs and does
-  nothing else: `npm install`, `npm ci`, `npm install NAME`, the same with pnpm, yarn and bun (`cd`
-  before it and `| tail` behind it are fine; another command, `--registry` or an address are not).
-  Install scripts, `.pnpmfile.cjs` and the like do not run with it, or they could publish the
-  user's files; `npm rebuild` runs the scripts, as a command like any other. `npm publish`, `npm
-  login` and what else publishes or signs in is refused before it runs (chat/rules_npm.zig).
+  nothing else, in plain words: `npm install`, `npm ci`, `npm install NAME`, the same with pnpm, yarn
+  and bun (`cd` before it and `| tail` behind it are fine; another command, a variable, a file it
+  writes, `--registry` or an address are not, nor anything in the background beside it). No other
+  code runs with it, or that could publish the user's files: no install scripts, no `.pnpmfile.cjs`,
+  no pnpm or yarn that the project names, nothing from `.yarnrc.yml` or `bunfig.toml` (rules_npm.zig
+  `alone`), a new empty HOME and /tmp each time, and no git (npm_box.zig). `npm rebuild` runs the
+  scripts afterwards, as a command like any other. `npm publish`, `npm login` and what else publishes
+  or signs in is refused before it runs.
 - The request stands in the chat as another program's (`convo.from_program`): `said()` is empty for
   it, so the judge never takes it for a yes, also when the user goes on with that chat in a
   terminal. And what the user allowed there does not count for the program's next request: the

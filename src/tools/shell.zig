@@ -42,6 +42,7 @@ pub const Options = struct {
     stop_ctx: *anyopaque = &.{},
     log: ?*Log = null,
     held: ?held_zig.Held = null, // `root`, held open: this folder is worked in, whatever its path leads to by now
+    hide: []const []const u8 = &.{}, // programs that cannot be started inside, by where they really are
 };
 
 /// A new file in the sandbox's /tmp, written from out here: a command may have put a link in its
@@ -257,6 +258,7 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
         for (o.fixed) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
     }
     if (!o.look) try v.appendSlice(a, box.args.items); // after the folder's own bind, so that these win
+    for (o.hide) |p| try v.appendSlice(a, &.{ "--ro-bind", "/dev/null", p });
     try v.appendSlice(a, &.{ "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", o.root, "--clearenv" });
     const set = [_][2][]const u8{ .{ "PATH", path.items }, .{ "HOME", guest_home }, .{ "LANG", "C.UTF-8" }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
     for (set) |s| try v.appendSlice(a, &.{ "--setenv", s[0], s[1] });
