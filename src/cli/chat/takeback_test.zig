@@ -179,7 +179,7 @@ test "takeback: /clear is undone, then the exchange before it" {
     try testing.expectEqual(@as(usize, 0), r.msgs());
     try g.c.send("something else");
     try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
-    try has(r.said(), "The conversation from before /clear is back, 4 messages.");
+    try has(r.said(), "The conversation from before /clear is back, 2 messages.");
     try testing.expectEqualStrings("Created a, 1 line.", g.c.convo.msgs.items[2].content); // with what the tools said
     try testing.expectEqualStrings("1", try g.file("a"));
     try testing.expect(try g.c.line("/undo"));
@@ -332,9 +332,16 @@ test "takeback: a chat that goes on shows where it was, knows its steps, and tak
     try testing.expect(std.mem.indexOf(u8, again, "Created").? < std.mem.indexOf(u8, again, "Wrote a.").?);
     try testing.expect(try g.c.line("go on"));
     const last = g.s.seen.items[g.s.seen.items.len - 1];
-    try testing.expect(std.mem.indexOf(u8, last, "My steps in this answer") != null and std.mem.indexOf(u8, last, "- write_file: ") != null);
+    for ([_][]const u8{ "\"tool_calls\"", "Created a, 1 line." }) |p| try has(last, p); // the step is whole (sent.zig)
     try testing.expectEqualStrings("ok", g.c.convo.last().?.content);
-    try testing.expectEqualStrings("Wrote a.", g.c.convo.msgs.items[1].content); // what is saved has no list in it
+    // a chat that has only what is stored: a line for each step
+    const dir = g.c.store.?.dir;
+    try std.Io.Dir.cwd().deleteFile(io, try std.fmt.allocPrint(g.ar.allocator(), "{s}/{s}.sent", .{ dir, id }));
+    g.c.newConversation();
+    try @import("saved.zig").resumeFrom(&g.c, id);
+    const m = &g.c.convo.msgs.items[1];
+    for ([_][]const u8{ "My steps in this answer", "- write_file: " }) |p| try has(m.sent(), p);
+    try testing.expectEqualStrings("Wrote a.", m.content); // what is saved has no list in it
 }
 
 test "takeback: what followed from a job that ended goes with the user's message, by its words" {

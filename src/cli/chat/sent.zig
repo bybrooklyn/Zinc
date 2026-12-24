@@ -1,0 +1,357 @@
+//! A chat as its model knows it, on disk: `<id>.sent` beside the stored conversation, a message a
+//! line as it goes out, with what the store does not have: each call in the reply it came with, the
+//! thinking and a provider's proof of it, which old output is out (trim.zig). A chat that goes on is
+//! put together from it, so that its next request begins with every byte of the last one. The model
+//! knows what it knew, and who has read all that before (a provider's cache, the K/V on disk) need
+//! not read it again. It is written step by step, behind what is there.
+//! The store has the last word on what was said and done: from the first message on that does not
+//! fit it, its own stand there, an answer's steps as a line each (recap.zig), and the user hears it.
+const std = @import("std");
+const convo = @import("convo.zig");
+const wire = @import("wire.zig");
+const saved = @import("saved.zig");
+const journal = @import("journal.zig");
+const js = @import("../../sys/json_fast.zig");
+const think_level = @import("../../tok/think_level.zig");
+const SampleParams = @import("../../tok/sampler.zig").SampleParams;
+const Chat = @import("repl.zig").Chat;
+const Allocator = std.mem.Allocator;
+const cwd = std.Io.Dir.cwd;
+
+/// Bytes that one chat may take, and all of them together: then the oldest go.
+pub var most: u64 = 64 << 20;
+pub var most_all: u64 = 512 << 20;
+
+const head = "{\"zinc_sent\":1}\n";
+const state_head = "{\"zinc_state\":";
+
+/// What a request has beside the messages that a user can set in a chat, and what the last one was
+/// counted to.
+const State = struct {
+    think: think_level.Level = .auto,
+    params: SampleParams = .{}, // (`given` says which count)
+    seed: ?u64 = null,
+    max: usize = 0,
+    manual: bool = false, // it asks before each change
+    bare: usize = 0, // providers/conn.zig
+    sources: usize = 0, // pages that have a number in it (web_here.zig)
+    context: usize = 0,
+    counted: usize = 0, // messages in that
+};
+
+/// A message in the file: what it was then, and where it ends there.
+const Mark = struct { of: u64, end: u64 };
+
+pub const Sent = struct {
+    f: ?std.Io.File = null, // open and locked
+    at: std.ArrayList(Mark) = .empty,
+    end: u64 = 0,
+    state: u64 = 0, // the last state in it
+    off: bool = false, // not for this conversation: another window has it, it is too large, the drive is full
+
+    pub fn close(s: *Sent, c: *Chat) void {
+        if (s.f) |f| f.close(c.io);
+        s.at.deinit(c.gpa);
+        s.* = .{};
+    }
+
+    fn write(s: *Sent, c: *Chat) !void {
+        const id = c.conv_id orelse return;
+        const dir = (c.store orelse return).dir;
+        if (s.off) return;
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const p = try std.fmt.bufPrint(&pb, "{s}/{s}.sent", .{ dir, id });
+        if (s.f == null) {
+            if (!swept.swap(true, .monotonic)) sweep(c.gpa, c.io, dir) catch {};
+            s.f = try journal.mine(c.io, p) orelse return error.Busy;
+            s.at.clearRetainingCapacity();
+            s.end = 0;
+        }
+        const f = s.f.?;
+        const msgs = c.convo.msgs.items;
+        var same: usize = 0;
+        while (same < @min(msgs.len, s.at.items.len) and s.at.items[same].of == wire.key(&msgs[same])) same += 1;
+        if (s.end == 0 or same < s.at.items.len) { // taken back, or trimmed: anew from there on
+            s.at.shrinkRetainingCapacity(same);
+            s.end = if (same > 0) s.at.items[same - 1].end else 0;
+            s.state = 0;
+            try f.setLength(c.io, s.end);
+        }
+        var out: std.Io.Writer.Allocating = .init(c.gpa);
+        defer out.deinit();
+        if (s.end == 0) try out.writer.writeAll(head);
+        for (msgs[same..]) |*m| {
+            try convo.writeMsg(&out.writer, m, true);
+            try out.writer.writeByte('\n');
+            try s.at.append(c.gpa, .{ .of = wire.key(m), .end = s.end + out.written().len });
+            if (out.written().len > 1 << 20) try s.flush(c, &out);
+        }
+        const from = out.written().len;
+        try out.writer.print("{s}{f}}}\n", .{ state_head, std.json.fmt(stateOf(c), .{}) });
+        const h = std.hash.Wyhash.hash(1, out.written()[from..]) | 1;
+        if (h == s.state) out.shrinkRetainingCapacity(from);
+        s.state = h;
+        try s.flush(c, &out);
+        if (s.end > most) return error.TooLarge;
+    }
+
+    fn flush(s: *Sent, c: *Chat, out: *std.Io.Writer.Allocating) !void {
+        try s.f.?.writePositionalAll(c.io, out.written(), s.end);
+        s.end += out.written().len;
+        out.clearRetainingCapacity();
+    }
+};
+
+fn stateOf(c: *const Chat) State {
+    var x: State = .{ .think = c.convo.think, .context = c.eng.last().context, .counted = c.counted };
+    switch (c.eng) {
+        inline else => |e| {
+            x.params = e.params;
+            x.seed = e.seed;
+            x.max = e.max_tokens;
+        },
+    }
+    if (c.eng == .remote) {
+        x.bare = c.eng.remote.bare;
+        if (c.eng.remote.who) |w| x.sources = w.web.sources;
+    }
+    if (c.coder) |k| x.manual = k.mode == .manual;
+    return x;
+}
+
+/// Bring the file up to the chat: what came is written behind the rest, and from the first message
+/// on that is another one now all is written anew. When that fails the chat goes on without it.
+pub fn sync(c: *Chat) void {
+    c.sent.write(c) catch |e| {
+        c.sent.close(c);
+        c.sent.off = true;
+        if (e == error.TooLarge) forget(c.io, c.store.?.dir, c.conv_id.?);
+    };
+}
+
+fn forget(io: std.Io, dir: []const u8, id: []const u8) void {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    cwd().deleteFile(io, std.fmt.bufPrint(&b, "{s}/{s}.sent", .{ dir, id }) catch return) catch {};
+}
+
+/// The file, read row by row (a row: saved.zig).
+const Reader = struct {
+    s: []const u8,
+    i: usize = head.len, // so far
+    row: usize = head.len, // where the last row begins
+    ends: std.ArrayList(u64) = .empty, // of its messages
+    state: []const u8 = "", // the last one seen
+
+    /// Null: there is no further whole one.
+    fn next(r: *Reader, a: Allocator) !?[]const convo.Msg {
+        var out: std.ArrayList(convo.Msg) = .empty;
+        r.ends = .empty;
+        r.row = r.i;
+        while (std.mem.indexOfScalarPos(u8, r.s, r.i, '\n')) |end| : (r.i = end + 1) {
+            const l = r.s[r.i..end];
+            if (std.mem.startsWith(u8, l, state_head)) {
+                r.state = l;
+                if (out.items.len == 0) r.row = end + 1;
+                continue;
+            }
+            const last = out.items.len > 0;
+            if (last and (out.items[0].role == .user or std.mem.startsWith(u8, l, "{\"role\":\"user\""))) break;
+            const v = js.view(a, l) catch |e| if (e == error.OutOfMemory) return e else break; // torn
+            try out.append(a, (convo.Convo.read(a, v) catch |e| if (e == error.OutOfMemory) return e else break) orelse break);
+            try r.ends.append(a, end + 1);
+        }
+        return if (out.items.len > 0) out.items else null;
+    }
+};
+
+/// An answer whose steps are a line each.
+fn recap(m: *const convo.Msg) bool {
+    return m.role == .assistant and m.calls.len == 0 and m.brief != null;
+}
+
+/// Whether these messages of the file are that row of the store, and can be sent again.
+fn fits(a: Allocator, mine: []const convo.Msg, theirs: saved.Row) !bool {
+    const l = try saved.rows(a, mine);
+    if (l.len != 1) return false;
+    const x = l[0];
+    if (x.m.role != theirs.m.role or !std.mem.eql(u8, x.m.content, theirs.m.content) or !std.mem.eql(u8, x.m.reasoning, theirs.m.reasoning)) return false;
+    if (recap(&mine[0])) return true; // (so it was sent the last time, too)
+    const ours = if (x.tools) |t| t.items else &.{};
+    const stored = if (theirs.tools) |t| t.items else &.{};
+    if (ours.len != stored.len) return false;
+    for (ours, stored) |y, z| {
+        if (y.object.get("summary") == null or z != .object) return false; // a call without its result
+        const id = z.object.get("id") orelse return false;
+        if (id != .string or !std.mem.eql(u8, y.object.get("id").?.string, id.string)) return false;
+    }
+    return true;
+}
+
+pub const Back = struct {
+    whole: bool, // no answer's steps are gone but for a line each
+    manual: bool = false, // it asks before each change, as the user had set it there
+    counted: bool = false, // the context is as large as the server last said
+};
+
+/// The chat was just read out of the store and the journal (its last `c.recovered` messages); here
+/// it becomes what its model knew. `rows`: what the store says of each of its messages.
+pub fn back(c: *Chat, id: []const u8, rows: []const saved.Row) Back {
+    if (read(c, id, rows)) |b| return b else |_| c.sent.close(c);
+    for (c.convo.msgs.items) |*m| if (recap(m)) return .{ .whole = false };
+    return .{ .whole = true };
+}
+
+fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
+    var ar: std.heap.ArenaAllocator = .init(c.gpa);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const p = try std.fmt.allocPrint(a, "{s}/{s}.sent", .{ (c.store orelse return error.NoStore).dir, id });
+    try cwd().access(c.io, p, .{});
+    const f = try journal.mine(c.io, p) orelse return error.Busy;
+    c.sent.f = f;
+    const text = try cwd().readFileAlloc(c.io, p, a, .limited(most + (64 << 20)));
+    if (!std.mem.startsWith(u8, text, head)) return error.Unknown; // another version's
+
+    const had = c.convo.msgs.items;
+    const stored = had.len - c.recovered;
+    var next: convo.Convo = .init(c.gpa);
+    errdefer next.deinit();
+    try next.setSystem(c.convo.system);
+    next.think = c.convo.think;
+    var one: std.heap.ArenaAllocator = .init(c.gpa); // for one row
+    defer one.deinit();
+    const b = one.allocator();
+    var r: Reader = .{ .s = text };
+    var old: usize = 0; // messages of the store's rows
+    var i: usize = 0; // in `had`
+    while (i < had.len) {
+        _ = one.reset(.retain_capacity);
+        const mine = try r.next(b) orelse break;
+        const theirs = if (i < stored) had[i .. i + 1] else saved.rowAt(had, i);
+        if (!try fits(b, mine, if (i < stored) rows[i] else (try saved.rows(b, theirs))[0])) break;
+        for (mine, r.ends.items, 0..) |m, end, k| {
+            try next.add(m);
+            if (k == 0) next.msgs.items[next.msgs.items.len - 1].acted = m.acted or theirs[0].acted;
+            try c.sent.at.append(c.gpa, .{ .of = @intFromBool(m.shed), .end = end });
+        }
+        if (i < stored) {
+            old += mine.len;
+            if (!recap(&mine[0])) c.saved.items[i].of = saved.hashAll(mine); // it is in there as it is
+        }
+        i += theirs.len;
+    }
+    const all = i == had.len and try r.next(b) == null; // (behind the last message its state is read)
+    var lost = false;
+    for (had[i..], i..) |m, k| {
+        try next.add(m);
+        lost = lost or recap(&m);
+        old += @intFromBool(k < stored);
+    }
+
+    const st: State = if (r.state.len == 0) .{} else std.json.parseFromSliceLeaky(State, a, r.state[state_head.len .. r.state.len - 1], .{ .ignore_unknown_fields = true }) catch .{};
+    const counted = all and c.eng == .remote and st.context > 0 and st.counted <= next.msgs.items.len;
+    if (c.eng == .remote) { // another model answers now, and it is too much for that one
+        const n = c.eng.limit();
+        if (n > 0 and (if (counted) st.context else weight(&next)) > n / 10 * 9) return error.TooLong;
+    }
+    try f.setLength(c.io, r.row);
+    c.sent.end = r.row;
+    for (c.sent.at.items, next.msgs.items[0..c.sent.at.items.len]) |*x, *m| x.of = if (x.of == @intFromBool(m.shed)) wire.key(m) else 0;
+    c.convo.deinit();
+    c.convo = next;
+    c.recovered = next.msgs.items.len - old;
+    if (r.state.len > 0) restore(c, &st);
+    if (counted) {
+        c.eng.remote.last.context = st.context;
+        c.counted = st.counted;
+    }
+    if (all and c.eng == .remote) c.eng.remote.bare = @min(st.bare, next.msgs.items.len);
+    if (c.eng == .remote) if (c.eng.remote.who) |w| {
+        w.web.sources = @max(w.web.sources, st.sources);
+    };
+    const manual = if (c.coder) |k| k.mode == .auto and st.manual else false;
+    if (manual) c.coder.?.mode = .manual; // (the other way round it is what the user wants from now on)
+    return .{ .whole = !lost, .counted = counted, .manual = manual };
+}
+
+/// Tokens, by the length.
+fn weight(v: *const convo.Convo) usize {
+    var n: usize = v.system.len;
+    for (v.msgs.items) |*m| n += m.sent().len + if (m.mute) 0 else m.reasoning.len;
+    return n * 10 / 36;
+}
+
+/// The settings of the chat, as they were.
+fn restore(c: *Chat, st: *const State) void {
+    c.convo.think = st.think;
+    switch (c.eng) {
+        inline else => |e| {
+            const p = st.params;
+            for ([_]u32{ SampleParams.given_temperature, SampleParams.given_top_p, SampleParams.given_top_k, SampleParams.given_min_p, SampleParams.given_presence, SampleParams.given_frequency, SampleParams.given_repetition }) |bit| if (p.given & bit != 0) switch (bit) {
+                SampleParams.given_temperature => e.params.temperature = p.temperature,
+                SampleParams.given_top_p => e.params.top_p = p.top_p,
+                SampleParams.given_top_k => e.params.top_k = p.top_k,
+                SampleParams.given_min_p => e.params.min_p = p.min_p,
+                SampleParams.given_presence => e.params.presence_penalty = p.presence_penalty,
+                SampleParams.given_frequency => e.params.frequency_penalty = p.frequency_penalty,
+                else => e.params.repetition_penalty = p.repetition_penalty,
+            };
+            e.params.given |= p.given;
+            e.seed = st.seed;
+            e.max_tokens = st.max;
+        },
+    }
+}
+
+/// What the user hears of it as the chat goes on, a line each; "": nothing. `idle`: ms since the
+/// last word in it.
+pub fn news(c: *const Chat, a: Allocator, b: Back, idle: i64) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    if (!b.whole) try out.appendSlice(a, "Of the earlier steps the model has only a summary now. It reads again what it needs.");
+    if (b.manual) try out.print(a, "{s}It asks before every change and command, as you had set it here.", .{if (out.items.len > 0) "\n" else ""});
+    if (c.eng != .remote or idle < cached) return out.items;
+    const m = c.eng.remote.far() orelse return out.items;
+    const n = c.eng.remote.last.context;
+    const cost = if (m.entry.plan or !m.far()) 0 else m.model.cost(.{ .write = n });
+    if (n < 200_000 or cost < 0.01) return out.items;
+    var mb: [24]u8 = undefined;
+    try out.print(a, "{s}This chat is long: the next message has {d}K tokens read again, for about {s}. /compact makes the ones after it cheaper.", .{ if (out.items.len > 0) "\n" else "", n / 1000, @import("who.zig").money(&mb, cost) });
+    return out.items;
+}
+
+/// So long a provider keeps what it has read, at least.
+const cached = 5 * 60_000;
+
+var swept: std.atomic.Value(bool) = .init(false); // once a program
+
+/// Past `most_all` those go that were not used for longest, and any whose conversation is gone.
+pub fn sweep(gpa: Allocator, io: std.Io, dir: []const u8) !void {
+    var ar: std.heap.ArenaAllocator = .init(gpa);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var d = try cwd().openDir(io, dir, .{ .iterate = true });
+    defer d.close(io);
+    const One = struct { name: []const u8, at: i96, size: u64 };
+    var all: std.ArrayList(One) = .empty;
+    var it = d.iterate();
+    while (try it.next(io)) |e| if (std.mem.endsWith(u8, e.name, ".sent")) {
+        const name = try a.dupe(u8, e.name);
+        const st = d.statFile(io, name, .{}) catch continue;
+        const gone = if (d.access(io, try std.mem.concat(a, u8, &.{ name[0 .. name.len - ".sent".len], ".jsonl" }), .{})) false else |x| x == error.FileNotFound;
+        if (gone) d.deleteFile(io, name) catch {} else try all.append(a, .{ .name = name, .at = st.mtime.nanoseconds, .size = st.size });
+    };
+    std.mem.sort(One, all.items, {}, struct {
+        fn newer(_: void, x: One, y: One) bool {
+            return x.at > y.at;
+        }
+    }.newer);
+    var sum: u64 = 0;
+    for (all.items) |x| {
+        sum += x.size;
+        if (sum > most_all) d.deleteFile(io, x.name) catch {};
+    }
+}
+
+test {
+    _ = @import("sent_test.zig");
+}

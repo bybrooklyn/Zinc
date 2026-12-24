@@ -196,6 +196,8 @@ pub const Leave = struct {
     /// From here on another terminal can have it.
     pub fn finish(l: *Leave, c: *Chat) void {
         l.write(c) catch {};
+        @import("sent.zig").sync(c);
+        c.sent.close(c); // (this file has a lock, too)
         if (c.coder) |k| if (k.jobs) |s| {
             s.deinit();
             s.list = .empty;

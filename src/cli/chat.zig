@@ -719,10 +719,25 @@ pub const Ctx = struct {
 
     /// The --system/--think/... settings, as drive does (shared by both paths).
     fn applyFlagSettings(x: Ctx, c: *repl.Chat) !?u8 {
+        if (try x.flags(c, true)) |code| return code;
+        c.leave.on = !x.one_shot;
+        const id: ?[]const u8 = x.o.resume_id orelse if (x.o.go_on) try x.lastHere(c) else null;
+        if (id) |i| {
+            @import("chat/saved.zig").resumeFrom(c, i) catch |e| {
+                if (e == error.NoConversation and x.o.resume_id == null) return null; // it was deleted: said already
+                if (e == error.NoConversation) return @backingInt(config.ExitCode.usage); // not a fresh chat under another name
+                return e;
+            };
+            return x.flags(c, false); // the chat came with its own settings: what was asked for now counts
+        }
+        return null;
+    }
+
+    fn flags(x: Ctx, c: *repl.Chat, system: bool) !?u8 {
         // settings from flags go through the same parser as the slash commands
         const pairs = .{ .{ "system", x.o.system }, .{ "think", x.o.think }, .{ "temp", x.o.temp }, .{ "top_p", x.o.top_p }, .{ "top_k", x.o.top_k }, .{ "presence", x.o.presence }, .{ "frequency", x.o.frequency }, .{ "repetition", x.o.repetition }, .{ "seed", x.o.seed }, .{ "max", x.o.max } };
         c.quiet = true;
-        inline for (pairs) |p| if (p[1]) |v| {
+        inline for (pairs) |p| if (p[1]) |v| if (system or comptime !std.mem.eql(u8, p[0], "system")) {
             const cmd = cmds.parse(try std.fmt.allocPrint(x.arena, "/{s} {s}", .{ p[0], v })).?;
             if (cmd == .bad) {
                 try x.stderr.print("zn chat: --{s}: {s}\n", .{ p[0], cmd.bad });
@@ -732,13 +747,6 @@ pub const Ctx = struct {
             _ = try c.run(cmd);
         };
         c.quiet = false;
-        c.leave.on = !x.one_shot;
-        const id: ?[]const u8 = x.o.resume_id orelse if (x.o.go_on) try x.lastHere(c) else null;
-        if (id) |i| @import("chat/saved.zig").resumeFrom(c, i) catch |e| {
-            if (e == error.NoConversation and x.o.resume_id == null) return null; // it was deleted: said already
-            if (e == error.NoConversation) return @backingInt(config.ExitCode.usage); // not a fresh chat under another name
-            return e;
-        };
         return null;
     }
 

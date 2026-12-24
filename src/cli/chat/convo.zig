@@ -284,6 +284,7 @@ pub const Convo = struct {
         copy.proof = try c.a().dupe(u8, m.proof);
         copy.effort = try c.a().dupe(u8, m.effort);
         copy.gen = if (m.by.len > 0 and c.knows) c.held.items.len + 1 else 0;
+        if (m.brief) |b| copy.brief = try c.a().dupe(u8, b);
         if (m.step) |x| copy.step = .{ .sum = try c.clean(x.sum), .show = try c.clean(x.show), .ok = x.ok, .ms = x.ms };
         const calls = try c.a().alloc(Call, m.calls.len);
         for (m.calls, calls) |x, *y| y.* = .{ .id = try c.a().dupe(u8, x.id), .name = try c.a().dupe(u8, x.name), .args = try c.a().dupe(u8, x.args) };
@@ -422,46 +423,54 @@ pub const Convo = struct {
         const msgs = root.object.get("messages") orelse return error.InvalidConversation;
         if (msgs != .array) return error.InvalidConversation;
         for (msgs.array.items) |mv| {
-            if (mv != .object) return error.InvalidConversation;
-            const o = mv.object;
-            const role = str(o, "role") orelse return error.InvalidConversation;
-            var m: Msg = .{ .role = .user, .content = "" };
-            if (o.get("content")) |cv| {
-                // every text part, in order (a saved file may carry several)
-                m.content = try msgs_zig.flattenText(na, cv);
-                var images_: std.ArrayList(Image) = .empty;
-                if (cv == .array) for (cv.array.items) |p| {
-                    if (p != .object) continue;
-                    const iu = p.object.get("image_url") orelse continue;
-                    const url = if (iu == .object) str(iu.object, "url") orelse continue else if (iu == .string) iu.string else continue;
-                    const comma = std.mem.indexOfScalar(u8, url, ',') orelse continue;
-                    if (!std.mem.startsWith(u8, url, "data:")) continue;
-                    try images_.append(na, .{ .b64 = url[comma + 1 ..], .mime = url[5 .. std.mem.indexOfScalar(u8, url, ';') orelse comma] });
-                };
-                m.images = images_.items;
-            }
-            if (std.mem.eql(u8, role, "system")) {
-                next.system = m.content;
+            const m = try read(na, mv) orelse {
+                next.system = try msgs_zig.flattenText(na, mv.object.get("content"));
                 continue;
-            }
-            m.role = std.meta.stringToEnum(Role, role) orelse return error.InvalidConversation;
-            m.reasoning = str(o, "reasoning_content") orelse "";
-            m.call_id = str(o, "tool_call_id") orelse "";
-            m.aside = o.get("aside") != null;
-            if (o.get("zinc_step")) |x| m.step = std.json.parseFromValueLeaky(Step, na, x, .{ .ignore_unknown_fields = true }) catch null;
-            if (o.get("tool_calls")) |tc| if (tc == .array) {
-                var calls: std.ArrayList(Call) = .empty;
-                for (tc.array.items) |x| {
-                    const f = (if (x == .object) x.object.get("function") else null) orelse return error.InvalidConversation;
-                    if (f != .object) return error.InvalidConversation;
-                    try calls.append(na, .{ .id = str(x.object, "id") orelse "", .name = str(f.object, "name") orelse return error.InvalidConversation, .args = str(f.object, "arguments") orelse "{}" });
-                }
-                m.calls = calls.items;
             };
             try next.msgs.append(na, m);
         }
         c.arena.deinit();
         c.* = next;
+    }
+
+    /// The message that writeMsg wrote, in `na`; null: the system prompt.
+    pub fn read(na: std.mem.Allocator, mv: std.json.Value) !?Msg {
+        if (mv != .object) return error.InvalidConversation;
+        const o = mv.object;
+        const role = str(o, "role") orelse return error.InvalidConversation;
+        if (std.mem.eql(u8, role, "system")) return null;
+        var m: Msg = .{ .role = std.meta.stringToEnum(Role, role) orelse return error.InvalidConversation, .content = "" };
+        if (o.get("content")) |cv| {
+            // every text part, in order (a saved file may carry several)
+            m.content = try msgs_zig.flattenText(na, cv);
+            var images_: std.ArrayList(Image) = .empty;
+            if (cv == .array) for (cv.array.items) |p| {
+                if (p != .object) continue;
+                const iu = p.object.get("image_url") orelse continue;
+                const url = if (iu == .object) str(iu.object, "url") orelse continue else if (iu == .string) iu.string else continue;
+                const comma = std.mem.indexOfScalar(u8, url, ',') orelse continue;
+                if (!std.mem.startsWith(u8, url, "data:")) continue;
+                try images_.append(na, .{ .b64 = url[comma + 1 ..], .mime = url[5 .. std.mem.indexOfScalar(u8, url, ';') orelse comma] });
+            };
+            m.images = images_.items;
+        }
+        m.reasoning = str(o, "reasoning_content") orelse "";
+        m.call_id = str(o, "tool_call_id") orelse "";
+        m.aside = o.get("aside") != null;
+        if (o.get("zinc_step")) |x| m.step = std.json.parseFromValueLeaky(Step, na, x, .{ .ignore_unknown_fields = true }) catch null;
+        if (o.get("tool_calls")) |tc| if (tc == .array) {
+            var calls: std.ArrayList(Call) = .empty;
+            for (tc.array.items) |x| {
+                const f = (if (x == .object) x.object.get("function") else null) orelse return error.InvalidConversation;
+                if (f != .object) return error.InvalidConversation;
+                try calls.append(na, .{ .id = str(x.object, "id") orelse "", .name = str(f.object, "name") orelse return error.InvalidConversation, .args = str(f.object, "arguments") orelse "{}" });
+            }
+            m.calls = calls.items;
+        };
+        inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime !shown(f)) if (o.get("zinc_" ++ f)) |v| {
+            if (@TypeOf(@field(m, f)) == bool) @field(m, f) = v == .bool and v.bool else if (v == .string) @field(m, f) = v.string;
+        };
+        return m;
     }
 
     /// What `write` wrote: thinking_budget, else the effort ("high": auto, the default).
@@ -651,7 +660,7 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
         try quoted(j, said_, sure);
         try j.endObject();
         try j.endArray();
-    } else if (m.shed) {
+    } else if (m.shed and !whole) {
         try j.beginWriteRaw();
         try w.writeByte('"');
         if (std.unicode.utf8ValidateSlice(said_)) try js.chars(w, said_) else try std.json.Stringify.encodeJsonStringChars(said_, .{}, w);
@@ -703,7 +712,44 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
         try j.objectField("aside");
         try j.write(true);
     }
+    if (whole) inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime !shown(f)) {
+        const v = @field(m.*, f);
+        if (@TypeOf(v) == bool) {
+            if (v) {
+                try j.objectField("zinc_" ++ f);
+                try j.write(true);
+            }
+        } else if (if (@TypeOf(v) == ?[]const u8) v else if (v.len > 0) @as(?[]const u8, v) else null) |t| {
+            try j.objectField("zinc_" ++ f);
+            try quoted(j, t, false);
+        }
+    };
     try j.endObject();
+}
+
+/// Whether a field of a message has its own place in writeInto. Every other one is a text or a yes,
+/// and stands under its name in a whole message: what a chat has to know of its messages later
+/// (sent.zig) is not lost because nobody thought of it here.
+fn shown(comptime f: []const u8) bool {
+    for ([_][]const u8{ "role", "content", "reasoning", "images", "calls", "call_id", "aside", "step", "wire" }) |x| if (std.mem.eql(u8, x, f)) return true;
+    return false;
+}
+
+test "a whole message comes back with every field it has" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var m: Msg = .{ .role = .assistant, .content = "a \u{fffd} \"b\"\n", .reasoning = "why", .images = &.{.{ .b64 = "QUJD", .mime = "image/webp" }}, .calls = &.{.{ .id = "c1", .name = "read_file", .args = "{\"path\": \"a\"}" }}, .aside = true, .step = .{ .sum = "Read a", .show = "x", .ok = false, .ms = 7 } };
+    inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime !shown(f)) {
+        if (@TypeOf(@field(m, f)) == bool) @field(m, f) = true else @field(m, f) = "[{\"" ++ f ++ "\":1}]";
+    };
+    var out: std.Io.Writer.Allocating = .init(a);
+    try writeMsg(&out.writer, &m, true);
+    const got = (try Convo.read(a, try std.json.parseFromSliceLeaky(std.json.Value, a, out.written(), .{}))).?;
+    try std.testing.expectEqualDeep(m, got);
+    var again: std.Io.Writer.Allocating = .init(a);
+    try writeMsg(&again.writer, &got, true);
+    try std.testing.expectEqualStrings(out.written(), again.written());
 }
 
 test "a message whole, and as it is sent once its old parts are out" {
@@ -714,7 +760,7 @@ test "a message whole, and as it is sent once its old parts are out" {
     try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"short\"}", aw.written());
     aw.clearRetainingCapacity();
     try writeMsg(&aw.writer, &m, true);
-    try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"long\",\"reasoning_content\":\"why\",\"aside\":true}", aw.written());
+    try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"long\",\"reasoning_content\":\"why\",\"aside\":true,\"zinc_brief\":\"short\",\"zinc_mute\":true}", aw.written());
 }
 
 /// For a reply that ended with nothing but thinking (its limit came, and the model stopped):

@@ -56,6 +56,7 @@ pub fn all(c: *Chat) !void {
         }
     }
     if (c.leave.news.len > 0) try c.note("{s}", .{c.leave.news}) else if (c.recovered > 0) try c.note("This task was cut off in the middle. Its steps are back; say \"go on\" to finish it.", .{});
+    if (c.returns.len > 0) try c.note("{s}", .{c.returns});
     try c.log.flush();
 }
 

@@ -19,6 +19,7 @@ const takeback = @import("takeback.zig");
 const btw = @import("btw.zig");
 const trim = @import("trim.zig");
 const journal = @import("journal.zig");
+const sent_zig = @import("sent.zig");
 const Leave = @import("leaving.zig").Leave;
 const clip = @import("clip.zig");
 const panel = @import("panel.zig");
@@ -159,6 +160,8 @@ pub const Chat = struct {
     leave: Leave = .{}, // the terminal is gone, or it is being closed: the running step is the last
     journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
     live: ?journal.Live = null, // where
+    sent: sent_zig.Sent = .{}, // the conversation as it goes out, on disk
+    returns: []const u8 = "", // what the user hears as a stored chat goes on (sent.zig), in the conversation's arena
     counted: usize = 0, // the server's own count (last.context) is for the chat with so many messages
     fresh: usize = 0, // about so many tokens came after them (trim.zig)
     shortened: usize = 0, // how often room was made: places in the conversation from before mean nothing then
@@ -283,6 +286,7 @@ pub const Chat = struct {
     /// The next save starts a new stored conversation. The chat goes on (shorten.zig): what came
     /// into it, what the user allowed and the loaded skills stay.
     pub fn storeAnew(c: *Chat) void {
+        c.sent.close(c);
         if (c.conv_id) |id| {
             c.leave.left(c, id);
             c.gpa.free(id);
@@ -999,6 +1003,7 @@ pub const Chat = struct {
         };
         if (end.len > 0) try c.note("{s}", .{end});
         try c.convo.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ convo_zig.ran_mark, "$ ", cmd, "\n", text, if (end.len > 0) "\n[" else "", end, if (end.len > 0) "]" else "" }) });
+        if (c.conv_id != null) try c.save(); // the chat may end before the next message
     }
 
     /// What the change of the thinking level from `was` costs, in dollars: a provider's model may have

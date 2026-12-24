@@ -105,11 +105,11 @@ fn goBack(c: *Chat) !?How {
     if (l.from.len == 0) return null;
     const from = try c.gpa.dupe(u8, l.from);
     defer c.gpa.free(from);
-    const row = l.row; // (what is resumed has a message for each row)
+    const row = l.row;
     const how = l.how;
     saved.resumeFrom(c, from) catch |e| return if (e == error.NoConversation) null else e;
     if (how == .compact) {
-        cutTo(c, row);
+        cutTo(c, saved.atRow(c.convo.msgs.items, row));
         c.weigh();
     }
     return how;
@@ -145,7 +145,7 @@ pub fn undo(c: *Chat) !void {
     }
     const at = c.lastAsked() orelse blk: {
         const how = try goBack(c) orelse return c.note("nothing to undo", .{});
-        const n = c.convo.msgs.items.len;
+        const n = saved.rowOf(c.convo.msgs.items, c.convo.msgs.items.len); // (an answer with its steps is one)
         if (how == .clear) return c.note("The conversation from before /clear is back, {d} message{s}.", .{ n, if (n == 1) "" else "s" });
         break :blk c.lastAsked() orelse return c.note("The conversation from before it was shortened is back.", .{});
     };

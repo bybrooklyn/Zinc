@@ -123,6 +123,7 @@ pub const Of = struct {
 pub fn run(c: *Chat, limit: usize) !bool {
     if (c.eng != .remote or !try Of.chat(c).slim(limit)) return false;
     c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);
+    @import("sent.zig").sync(c); // so it goes out from now on, also if the chat ends here
     return true;
 }
 

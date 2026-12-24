@@ -106,7 +106,8 @@ test "retry: an exchange that broke off in a chat before this one goes on, and n
     try saved.resumeFrom(&g.c, id);
     try testing.expect(try g.c.line("/retry"));
     try testing.expectEqualStrings("1", try g.file("a"));
-    try has(g.s.seen.items[2], "\"go on\"");
+    const from = std.mem.indexOf(u8, g.s.seen.items[1], "\"messages\"").?;
+    try std.testing.expect(std.mem.endsWith(u8, g.s.seen.items[2], g.s.seen.items[1][from..])); // the same request, with its step
 }
 
 const Seen = struct {

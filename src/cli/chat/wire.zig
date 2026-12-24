@@ -18,7 +18,7 @@ pub fn sure(m: *const Msg) bool {
 }
 
 /// Its texts are never changed in place, only others put there: where they lie says enough.
-fn key(m: *const Msg) u64 {
+pub fn key(m: *const Msg) u64 {
     var h: std.hash.Wyhash = .init(1);
     for ([_][]const u8{ m.content, m.brief orelse "", m.near orelse "", m.reasoning, m.call_id }) |s| h.update(std.mem.asBytes(&[2]usize{ @intFromPtr(s.ptr), s.len }));
     h.update(std.mem.asBytes(&[4]usize{ @intFromPtr(m.images.ptr), m.images.len, @intFromPtr(m.calls.ptr), m.calls.len }));

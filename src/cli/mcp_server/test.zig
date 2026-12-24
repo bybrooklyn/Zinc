@@ -410,7 +410,7 @@ test "mcp server: a session goes on in its folder and knows what it did; one tha
     try has((try g.result()).text, "I may not.");
     try testing.expect(!g.h.there("home/p/a"));
     try has(g.h.s.seen.items[4], "There is a bug."); // it knows
-    try has(g.h.s.seen.items[4], "- read see.txt");
+    try has(g.h.s.seen.items[4], "see.txt, 1 line:\\nbug");
     try g.call(3, "reply", try std.fmt.allocPrint(a, "{{\"session\":\"{s}\",\"prompt\":\"fix it now\",\"change\":true}}", .{id}));
     const r = try g.result();
     try has(r.text, "Files: a (new)\n");

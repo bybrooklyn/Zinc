@@ -6,6 +6,7 @@ const convo_zig = @import("convo.zig");
 const Chat = @import("repl.zig").Chat;
 const coder = @import("coder.zig");
 const panel = @import("panel.zig");
+const sent = @import("sent.zig");
 const js = @import("../../sys/json_fast.zig");
 const Value = std.json.Value;
 const tl = @import("../../tok/think_level.zig");
@@ -46,9 +47,9 @@ pub fn userPart(s: []const u8) []const u8 {
 
 /// A message as it is stored. An exchange's replies and the terminal's tool steps between
 /// them are one assistant message with `tools`, as the server stores its own.
-const Row = struct { m: convo_zig.Msg, tools: ?std.json.Array = null };
+pub const Row = struct { m: convo_zig.Msg, tools: ?std.json.Array = null };
 
-fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
+pub fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
     var out: std.ArrayList(Row) = .empty;
     for (msgs) |m| {
         const top: ?*Row = if (out.items.len > 0) &out.items[out.items.len - 1] else null;
@@ -92,7 +93,7 @@ fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
 }
 
 /// The messages from `from` on that make one row: a user's own, or a reply with its steps.
-fn rowAt(msgs: []const convo_zig.Msg, from: usize) []const convo_zig.Msg {
+pub fn rowAt(msgs: []const convo_zig.Msg, from: usize) []const convo_zig.Msg {
     var to = from + 1;
     if (msgs[from].role == .user) return msgs[from..to];
     while (to < msgs.len and msgs[to].role != .user) to += 1;
@@ -100,7 +101,7 @@ fn rowAt(msgs: []const convo_zig.Msg, from: usize) []const convo_zig.Msg {
 }
 
 /// All that `rows` makes of these messages, as a number.
-fn hashAll(msgs: []const convo_zig.Msg) u64 {
+pub fn hashAll(msgs: []const convo_zig.Msg) u64 {
     var h = std.hash.Wyhash.init(3);
     for (msgs) |m| {
         h.update(@tagName(m.role));
@@ -136,6 +137,18 @@ pub fn rowOf(msgs: []const convo_zig.Msg, at: usize) usize {
         .tool => {},
     };
     return n;
+}
+
+/// The message that begins the row `row`.
+pub fn atRow(msgs: []const convo_zig.Msg, row: usize) usize {
+    var i: usize = 0;
+    var n = row;
+    while (n > 0 and i < msgs.len) {
+        const own = rowAt(msgs, i);
+        i += own.len;
+        n -= rowOf(own, own.len);
+    }
+    return i;
 }
 
 fn joined(a: std.mem.Allocator, x: []const u8, y: []const u8) ![]const u8 {
@@ -238,6 +251,7 @@ pub fn persist(c: *Chat) !void {
         c.saved.items[i].hash = h;
         c.saved.items[i].of = of;
     }
+    sent.sync(c);
 }
 
 fn firstWords(cv: convo_zig.Convo) []const u8 {
@@ -281,6 +295,7 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     try c.convo.setSystem("");
     c.newConversation();
     var open = false; // the last answer broke off after a step
+    var had: std.ArrayList(Row) = .empty; // what the store says
     for (conv.msgs.items) |m| {
         const o = m.object;
         open = brokeOff(o);
@@ -331,9 +346,10 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         const mid_own = try c.gpa.dupe(u8, mid);
         errdefer c.gpa.free(mid_own);
         try c.saved.append(c.gpa, .{ .id = mid_own, .hash = hashOf(role, msg.content, msg.reasoning) });
+        try had.append(arena.allocator(), .{ .m = msg, .tools = if (o.get("tools")) |t| (if (t == .array) t.array else null) else null });
     }
-    const back = @import("journal.zig").recover(c, conv.id, stepsIn(conv.msgs.items));
-    c.recovered = back;
+    c.recovered = @import("journal.zig").recover(c, conv.id, stepsIn(conv.msgs.items));
+    const back = sent.back(c, conv.id, had.items);
     // plan mode as the model was last told: here it goes on, or the model hears that it is over
     for (c.convo.msgs.items) |*m| if (m.role == .user) if (std.mem.lastIndexOf(u8, m.content, convo_zig.plan_mark)) |at| {
         c.told_plan = !std.mem.eql(u8, m.content[at..], convo_zig.plan_off);
@@ -344,19 +360,25 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     if (c.convo.last()) |m| if (m.role != .assistant or open) {
         c.failed = .here;
     };
+    const until = c.convo.msgs.items.len;
     try c.leave.back(c, conv.id);
+    if (c.recovered > 0) c.recovered += c.convo.msgs.items.len - until; // (they are the last ones, replay.zig)
     if (c.coder != null) try c.setSystemText(c.system_user); // also where the stored one had none
     c.conv_id = try c.gpa.dupe(u8, conv.id);
     c.conv_title = try c.gpa.dupe(u8, conv.title);
     if (c.convo.system.len == 0) try c.setSystemText(c.system_user); // the rules and instructions of this chat
     if (c.coder) |k| try k.undoOpen(conv.id);
-    c.weigh();
+    if (back.counted) c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0) else c.weigh();
+    c.returns = try sent.news(c, c.convo.arena.allocator(), back, cs.nowMs() - conv.updated);
     const term = @import("term.zig");
     if (term.editable(0) and term.editable(1)) { // it is drawn next (replay.zig): not read a second time
         c.dropOpened();
         c.opened = conv;
         kept = true;
-    } else try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, c.convo.msgs.items.len });
+    } else {
+        try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, had.items.len });
+        if (c.returns.len > 0) try c.note("{s}", .{c.returns});
+    }
 }
 
 /// The steps of the last exchange, as they are stored.

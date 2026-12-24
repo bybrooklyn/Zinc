@@ -393,9 +393,21 @@ terminal's process, not in the server.
   On Manual nobody can be asked, so it only reads. `--output-format stream-json` prints a
   `tool_result` line for each step. Under `--timeout` one command gets at most half of the time that
   is left.
-- To the model, a resumed chat has the text of an exchange and a line for each step, not their full
-  results. Of a page or an MCP result, which may not come back a second time, the first 6 KB are there
-  (14 KB in one answer, the newest first).
+- To the model, a chat that goes on is the one it was (sent.zig). `ID.sent` beside the stored
+  conversation has each message as it goes out: the calls and their results, old output that is set
+  aside, the thinking with a provider's seal on it. After each step what is new is appended (0600),
+  and after /undo, a trim or a change it is written anew from there on. The next request begins with
+  every byte of the last one, so the prefix cache, a provider's cache and the K/V on disk hold. The
+  chat's own settings come back, too (`/think`, `/temp` and the like; a flag of the command line
+  counts more), and the context as the server counted it.
+- The stored conversation has the last word. From the first message on that does not fit it (the web
+  page went on with it, say), or where the file is missing (a chat of an older version) or the model
+  that answers now takes less, an answer has a line for each step instead of their results, and a dim
+  line says so. Of a page or an MCP result, which may not come back a second time, the first 6 KB are
+  there (14 KB in one answer, the newest first). The file goes with its conversation, or when one is
+  over 64 MB or all of them over 512 MB, the oldest first.
+- A chat of over 200K tokens at a provider says what the next message costs when it goes on after more
+  than five minutes: by then the provider has forgotten it, and reads all of it again.
 - **What the server's own tools read stays in the chat.** The terminal asks for it with
   `"zinc_rounds": true`. After the calls of a step ran, the server sends one more zinc event,
   `{"type":"round","beside":false,"calls":[{"id","name","arguments","at","text"}]}`, with the whole

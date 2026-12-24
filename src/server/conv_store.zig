@@ -262,6 +262,7 @@ pub const Store = struct {
         defer s.lock.unlock(s.io);
         var pb: [1024]u8 = undefined;
         std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, ".jsonl")) catch |e| return if (e == error.FileNotFound) error.NotFound else e;
+        for ([_][]const u8{ ".sent", ".live", ".left" }) |x| std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, x)) catch {}; // what the terminal keeps beside it
         var arena = std.heap.ArenaAllocator.init(a);
         defer arena.deinit();
         var idx = try s.readIndex(arena.allocator());
