@@ -59,16 +59,40 @@ fn matches(entry: []const u8, url: []const u8, fetch: bool) bool {
     return glob(entry[eh.len..], path);
 }
 
-/// `pat` matches a prefix of `s`; `*` matches any run.
+/// `pat` matches a prefix of `s`; `*` matches any run. Iterative with one
+/// remembered star: the naive recursion is exponential on patterns like
+/// `/*a*a*a*a*b` against a long run of a's.
 fn glob(pat: []const u8, s: []const u8) bool {
     @setRuntimeSafety(true);
     if (pat.len == 0) return true;
-    if (pat[0] == '*') {
-        var i: usize = 0;
-        while (i <= s.len) : (i += 1) if (glob(pat[1..], s[i..])) return true;
+    var p: usize = 0;
+    var t: usize = 0;
+    var star: usize = std.math.maxInt(usize); // pattern index of the last '*'
+    var mark: usize = 0; // `s` index that star has consumed up to
+    while (t < s.len) {
+        if (p < pat.len and (pat[p] == '*' or pat[p] == s[t])) {
+            if (pat[p] == '*') {
+                star = p;
+                mark = t;
+                p += 1;
+            } else {
+                p += 1;
+                t += 1;
+            }
+            if (p == pat.len) return true;
+            continue;
+        }
+        if (star != std.math.maxInt(usize)) {
+            p = star + 1;
+            mark += 1;
+            t = mark;
+            if (p == pat.len) return true;
+            continue;
+        }
         return false;
     }
-    return s.len > 0 and s[0] == pat[0] and glob(pat[1..], s[1..]);
+    while (p < pat.len and pat[p] == '*') p += 1;
+    return p == pat.len;
 }
 
 test "domains: subdomains, paths, wildcards, fetch on the domain alone" {
@@ -90,4 +114,52 @@ test "domains: subdomains, paths, wildcards, fetch on the domain alone" {
     try std.testing.expectEqualStrings("zig", try d.query(arena.allocator(), "zig"));
     try std.testing.expectEqualStrings("zig site:a.org", try (Domains{ .allowed = &.{"a.org/x"} }).query(arena.allocator(), "zig"));
     try std.testing.expectEqualStrings("zig -site:bad.com", try b.query(arena.allocator(), "zig"));
+}
+
+test "domains: empty, non-URL and malformed inputs never allow" {
+    // empty config is unrestricted: anything goes, no parse needed
+    try std.testing.expect((Domains{}).allows("https://anything.example/", false));
+    try std.testing.expect((Domains{}).allows("not a url", false));
+    // an entry without a scheme or with a wildcard/invalid byte is refused by valid()
+    try std.testing.expect(!valid(""));
+    try std.testing.expect(!valid(" "));
+    try std.testing.expect(!valid("a b.com"));
+    try std.testing.expect(!valid("/path-only"));
+    try std.testing.expect(!valid("ex\u{7f}.com"));
+    // hostname comparison is case-insensitive, subdomains need the dot boundary
+    const d: Domains = .{ .allowed = &.{"Example.COM"} };
+    try std.testing.expect(d.allows("https://EXAMPLE.com/", false));
+    try std.testing.expect(d.allows("https://WWW.example.com/", false));
+    try std.testing.expect(!d.allows("https://badexample.com/", false));
+    // with an allow-list, an unparseable URL matches nothing
+    try std.testing.expect(!d.allows("not a url", false));
+    try std.testing.expect(!d.allows("", false));
+    // blocked wins over allowed for the same host
+    const both: Domains = .{ .allowed = &.{"example.com"}, .blocked = &.{"example.com"} };
+    try std.testing.expect(!both.allows("https://example.com/", false));
+    // query(): several allowed stay off the query, every blocked is a -site:
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const q = try (Domains{ .allowed = &.{ "a.com", "b.com" }, .blocked = &.{ "c.com/x", "d.com" } }).query(arena.allocator(), "zig");
+    try std.testing.expectEqualStrings("zig -site:c.com -site:d.com", q);
+}
+
+test "domains: many stars in a path do not blow up (glob is not exponential)" {
+    // before the iterative wildcard match this pattern/path pair took >20M
+    // recursive calls (an entry like this hangs search filtering for minutes)
+    const d: Domains = .{ .allowed = &.{"blog.org/*a*a*a*a*a*a*a*b"} };
+    var path_buf: [512]u8 = undefined;
+    path_buf[0] = '/';
+    var pos: usize = 1;
+    for (0..200) |_| {
+        path_buf[pos] = 'a';
+        pos += 1;
+    }
+    var url_buf: [512]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "https://blog.org{s}", .{path_buf[0..pos]});
+    try std.testing.expect(!d.allows(url, false));
+    // and a genuine match through the same stars still matches
+    // stars match any run (including empty), so seven a's each eat one 'a'
+    try std.testing.expect(d.allows("https://blog.org/xxaaaaaaab", false));
+    try std.testing.expect(!d.allows("https://blog.org/xxaaaaaaa", false));
 }
