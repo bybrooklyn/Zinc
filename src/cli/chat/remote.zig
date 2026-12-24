@@ -189,14 +189,14 @@ pub const Remote = struct {
             tools = f.tools;
         }
         const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
-            if (r.who) |w| w.paid(said.cost);
+            if (r.who) |w| w.paid(c.by, said.cost);
             r.lost = if (said.kind) |k| k.passes() else false;
             r.full = said.kind == .long; // (trim.zig makes room and asks again)
             return if (e == error.Server) r.fail("{s}", .{said.text()}) else e;
         };
         r.last = got.stats;
         r.moved = false;
-        if (r.who) |w| w.paid(got.stats.cost + said.cost);
+        if (r.who) |w| w.paid(c.by, got.stats.cost + said.cost);
         return got;
     }
 

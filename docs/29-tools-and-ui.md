@@ -627,11 +627,26 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 
 ### Models of other providers (src/cli/providers/, src/cli/chat/who.zig, models.zig, providers.zig, signin.zig, advice.zig)
 
-Zinc's own model on this computer is the default. `/providers` connects others and `/model` says who
-answers; the choice holds for the next start. A provider's model can answer in the chat, help
+Zinc's own model on this computer is the default. `/model` and `/providers` open one screen that
+says who answers and connects others; the choice holds for the next start. A provider's model can answer in the chat, help
 when Zinc's own is stuck, or run as a subagent. Where neither the model nor a server is on this
 computer, `zinc` starts with a connected one and says so. `-p` does the same.
 
+- **The screen** (`models.zig`, drawn by `board.zig`) is grouped by where a model runs: this
+  computer first (Zinc's own model, and the servers of Ollama, LM Studio, llama.cpp and vLLM that
+  answer at their usual ports), then each provider. In front stands the newest model of each
+  family, five at most for a provider (one that sells many makers' models has two of each maker,
+  those the user already uses first); the others fold away. The screen stands at once with what
+  each provider had the last time (`~/.zinc/cache/models/`). All are asked at the same time and
+  come in as they answer (`lists.zig`); one that takes more than 3 seconds says so in its
+  heading. Family and day come from models.dev,
+  else the numbers in the ids decide (`providers/models.zig`, `front`); no model's name is in the
+  code. What is typed searches all of them, names before ids, the beginnings of words before their
+  middles. A provider's name leads to its key: replace, remove, and what it cost today and this
+  month. Those sums are Zinc's own count, a line for each reply in `~/.zinc/spent/2026-12.log`.
+  A key is tried when it is given, and a wrong one is asked for again. "When Qwen gets stuck" says
+  whether and whom Zinc's own model may ask; it stands there only where that model can run.
+  Picking Zinc's own model starts its server when it does not run (`own_start.zig`).
 - **The table** is `src/cli/providers/list.zon`: a provider is one line (name, address, format,
   how to sign in, where a key comes from). Any other address works, too: `/providers
   http://box:8000/v1`. Three formats: OpenAI's chat completions, Anthropic's Messages, OpenAI's
@@ -657,7 +672,7 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   ChatGPT plan no price is shown.
 - **Advice.** With a helper set, Zinc's model has the tool `advice`: the problem in a few
   sentences and the pieces of code it picks. The first time the user is asked whether Zinc may
-  ask other models, and never again; `/providers` changes the answer. It covers `task` with
+  ask other models, and never again; `/model` changes the answer. It covers `task` with
   `model`, too.
 - **Tools.** The terminal's own tools work the same. `web_search` and `fetch_url`, which Zinc's
   server runs for its own model, run in the terminal for a provider's (`web_here.zig`, same code

@@ -37,7 +37,7 @@ pub const Panel = struct {
     typed: [max_questions]std.ArrayList(u8) = @splat(.empty),
     state: enum { open, done, closed } = .open,
     pasting: bool = false,
-    finder: ?*@import("finder.zig").Finder = null, // a long list to search (then `qs` is its own)
+    board: ?*@import("board.zig").Board = null, // a screen of rows (there are no questions then)
     own: bool = false, // the user opened it: it stands at once
     gone: ?*std.atomic.Value(bool) = null, // true: what it waited for came another way (loop.zig)
 
@@ -90,15 +90,14 @@ pub const Panel = struct {
             .enter, .newline, .newline_ctrl, .tab => " ",
             else => return,
         };
-        if (p.finder) |f| {
-            if (k == .char) _ = try f.key(p, k);
-        } else if (p.onOther() and p.typed[p.tab].items.len + s.len <= max_typed) {
+        if (p.onOther() and p.typed[p.tab].items.len + s.len <= max_typed) {
             if (p.qs[p.tab].secret) try p.typed[p.tab].ensureTotalCapacity(p.gpa, max_typed + 8);
             try p.typed[p.tab].appendSlice(p.gpa, s);
         }
     }
 
     pub fn key(p: *Panel, k: keys.Key) !void {
+        if (p.board) |b| return b.key(p, k);
         if (k == .paste_begin) {
             p.pasting = true;
             if (p.tab < p.qs.len and p.qs[p.tab].other.len > 0) p.cur[p.tab] = count(p.qs[p.tab]) - 1;
@@ -113,7 +112,6 @@ pub const Panel = struct {
             p.state = .closed;
             return;
         }
-        if (p.finder) |f| if (try f.key(p, k)) return;
         if (p.tab == p.qs.len) switch (k) {
             .left, .back_tab => p.tab -= 1,
             .enter => p.state = .done,
@@ -220,6 +218,7 @@ pub const Panel = struct {
 
     /// The rows, a '\n' after each, at most `width` columns and `high` rows.
     pub fn draw(p: *const Panel, w: *std.Io.Writer, width: usize, high: usize, color: bool) !Drawn {
+        if (p.board) |b| return b.draw(w, width, high, color);
         var out: Drawn = .{};
         const dim = if (color) theme.dim else "";
         const strong = if (color) theme.strong else "";
@@ -277,9 +276,9 @@ pub const Panel = struct {
             const on = c == p.cur[i];
             const own = q.other.len > 0 and c + 1 == n;
             try w.print("{s}{s}{s} {s}", .{ strong, if (on) "›" else " ", off, if (on) strong else "" });
-            if (p.finder == null) try w.print("{d}. ", .{c + 1}); // (there a number is searched for)
+            try w.print("{d}. ", .{c + 1});
             try w.writeAll(if (!q.many) "" else if (p.chose(i, c)) "[x] " else "[ ] ");
-            const lead: usize = 2 + (if (p.finder == null) digits(c + 1) + 2 else 0) + @as(usize, if (q.many) 4 else 0);
+            const lead: usize = 4 + digits(c + 1) + @as(usize, if (q.many) 4 else 0);
             const have = width -| (lead + 1);
             if (own) {
                 const t = if (q.secret) hidden[0..@min(p.typed[i].items.len, hidden.len)] else p.typed[i].items;
@@ -314,7 +313,7 @@ pub const Panel = struct {
             row += 1;
         }
         out.end = row;
-        const hint = if (p.finder != null) "↑↓ choose" ++ sep ++ "type to search" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else if (p.onOther()) "enter takes what you typed" ++ sep ++ "↑↓ choose" ++ sep ++ "esc cancels" else if (q.many) "↑↓ choose" ++ sep ++ "space marks" ++ sep ++ "→ goes on" ++ sep ++ "esc cancels" else if (p.alone()) "↑↓ choose" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else "↑↓ choose" ++ sep ++ "←→ switch" ++ sep ++ "enter takes it" ++ sep ++ "esc cancels";
+        const hint = if (p.onOther()) "enter takes what you typed" ++ sep ++ "↑↓ choose" ++ sep ++ "esc cancels" else if (q.many) "↑↓ choose" ++ sep ++ "space marks" ++ sep ++ "→ goes on" ++ sep ++ "esc cancels" else if (p.alone()) "↑↓ choose" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else "↑↓ choose" ++ sep ++ "←→ switch" ++ sep ++ "enter takes it" ++ sep ++ "esc cancels";
         try w.print("\n  {s}{s}{s}\n", .{ dim, wrap.truncate(&cut, hint, width - 3), off });
         return out;
     }

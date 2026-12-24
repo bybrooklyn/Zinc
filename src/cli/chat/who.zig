@@ -38,15 +38,22 @@ pub const Who = struct {
     mu: std.Io.Mutex = .init,
     now: std.atomic.Value(?*const Conn) = .init(null), // null: Zinc's own server
     zinc: bool = false, // there is one
+    installed: bool = false, // its model is on this computer: it can be started (chat.zig)
+    small: bool = false, // this computer has little memory for it
+    near: bool = true, // look for other model servers on this computer (tests do not)
     begin: ?[]const u8 = null, // the model a chat starts with, when it is not Zinc's (chat.zig)
     steps_in: bool = false, // it was not chosen: Zinc's own is not on this computer
     home: struct { n_ctx: usize = 0, card_ctx: usize = 0, vision: bool = false, slots: usize = 0, name: []const u8 = "" } = .{},
     nanos: std.atomic.Value(u64) = .init(0), // billionths of a dollar, in this session
     base: []const u8 = "", // the terminal's own tools, before anything is added
     web: web_here.Web = .{},
+    kept: std.ArrayList(*std.heap.ArenaAllocator) = .empty, // where the lists lie
     lists: std.ArrayList(List) = .empty, // each provider's models, as asked in this session
     catalogue: []const u8 = @import("../providers/models.zig").catalogue, // (the tests have their own)
     openrouter: []const u8 = @import("../providers/openrouter.zig").site,
+
+    asked: std.ArrayList(*@import("lists.zig").Asked) = .empty, // providers that are asked for theirs now
+    closing: std.atomic.Value(bool) = .init(false),
 
     const List = struct { id: []const u8, models: []const Model };
     /// A key that is looked up with the first request: the keyring may take its time, or ask
@@ -76,7 +83,27 @@ pub const Who = struct {
         w.s = .load(a, io, try std.fmt.allocPrint(a, "{s}/providers.json", .{data}));
     }
 
+    /// What Zinc's own model is called, also where it does not run.
+    pub fn ownName(w: *const Who) []const u8 {
+        return if (w.home.name.len > 0) w.home.name else "Qwen4 35B";
+    }
+
+    pub fn listed(w: *const Who, id: []const u8) ?[]const Model {
+        for (w.lists.items) |x| if (std.mem.eql(u8, x.id, id)) return x.models;
+        return null;
+    }
+
+    /// Memory for as long as the chat, for one thread.
+    pub fn keepArena(w: *Who) !*std.heap.ArenaAllocator {
+        const x = try w.ar.allocator().create(std.heap.ArenaAllocator);
+        x.* = .init(w.ar.child_allocator);
+        try w.kept.append(w.ar.allocator(), x);
+        return x;
+    }
+
     pub fn deinit(w: *Who) void {
+        if (!@import("lists.zig").end(w)) return; // (one still waits for somebody: the program ends all the same)
+        for (w.kept.items) |x| x.deinit();
         w.wire.deinit();
         w.ar.deinit();
     }
@@ -214,8 +241,12 @@ pub const Who = struct {
 
     // ---- money ----
 
-    pub fn paid(w: *Who, dollars: f64) void {
-        if (dollars > 0 and dollars < 1e6) _ = w.nanos.fetchAdd(@intFromFloat(dollars * 1e9), .monotonic);
+    /// `by`: "anthropic/claude-x".
+    pub fn paid(w: *Who, by: []const u8, dollars: f64) void {
+        if (!(dollars > 0 and dollars < 1e6)) return;
+        _ = w.nanos.fetchAdd(@intFromFloat(dollars * 1e9), .monotonic);
+        const spend = @import("spend.zig");
+        spend.add(w.ar.child_allocator, w.io, w.data, by, dollars, spend.today()) catch {}; // (only a sum less on the Models screen)
     }
 
     /// What this chat has cost: another chat begins at nothing, a stored one at what it had.
@@ -273,7 +304,7 @@ pub const Who = struct {
         return w.web.tool(w, k, a, name, o, sink);
     }
 
-    /// Whether other models may be asked: the user says so once, and /providers changes it.
+    /// Whether other models may be asked: the user says so once, and /model changes it.
     pub fn may(w: *Who, a: Allocator, who_: []const u8, sink: turn.Sink) !bool {
         if (w.s.d.advice != .unasked) return w.s.d.advice == .yes;
         const f = sink.questions orelse return false; // nobody is here: it stays unasked
@@ -281,7 +312,7 @@ pub const Who = struct {
         const yes = "Yes, whenever it helps";
         const qs = [_]Q{.{
             .text = try std.fmt.allocPrint(a, "May Zinc ask {s} for help when it is stuck?", .{who_}),
-            .note = "You are asked this once. /providers changes it.",
+            .note = "You are asked this once. /model changes it.",
             .choices = &.{ .{ .label = yes, .note = "It sends the problem and the pieces of code it picks. Logins that Zinc recognizes are taken out." }, .{ .label = "No, it works alone" } },
             .other = "",
         }};
@@ -302,7 +333,7 @@ pub fn envKey(e: *const table.Entry) ?[]const u8 {
 /// Who answers, for the start of a chat, in `a`; "": Zinc's own.
 pub fn banner(a: Allocator, r: *const Remote) ![]const u8 {
     const w = r.who orelse return "";
-    const c = r.far() orelse return a.dupe(u8, if (r.port == 0) "Nobody answers yet: /providers connects a model." else "");
+    const c = r.far() orelse return a.dupe(u8, if (r.port == 0) "Nobody answers yet: /model connects one." else "");
     return std.fmt.allocPrint(a, "{s}{s} from {s} answers. /model changes that.{s}", .{
         if (w.steps_in) "Zinc's own model is not on this computer (zn setup brings it), so " else "",
         c.model.label(),

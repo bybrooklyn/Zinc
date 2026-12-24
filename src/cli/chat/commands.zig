@@ -66,8 +66,8 @@ pub const list = [_]Named{
     .{ .name = "/think", .desc = "how long it may think", .arg = .optional },
     .{ .name = "/image", .desc = "attach a picture to the next message", .arg = .needed },
     .{ .name = "/retry", .desc = "answer the last message again", .acts = true },
-    .{ .name = "/model", .desc = "who answers: Zinc's own model, or one of a provider", .arg = .optional },
-    .{ .name = "/providers", .desc = "OpenRouter, ChatGPT, Ollama and others: connect or remove them", .arg = .optional },
+    .{ .name = "/model", .desc = "which model answers, and which providers are connected", .arg = .optional },
+    .{ .name = "/providers", .desc = "the same screen: connect OpenRouter, ChatGPT, Ollama and others", .arg = .optional },
     .{ .name = "/help", .desc = "every command and key" },
     .{ .name = "/stats", .desc = "speed and token counts" },
     .{ .name = "/instructions", .desc = "the AGENTS.md and CLAUDE.md files it follows" },
@@ -175,8 +175,8 @@ pub const help =
     \\  settings
     \\    /config                  start mode, thinking, notifications
     \\    /think <how long>        auto, off, low, medium, high, xhigh or a number of tokens; show or hide
-    \\    /model [name]            who answers: Zinc's own model, or one of a provider
-    \\    /providers               connect or remove OpenRouter, ChatGPT, Ollama and others
+    \\    /model [name]            which model answers
+    \\    /providers               the same screen: connect OpenRouter, ChatGPT, Ollama and others
     \\    /stats                   speed, tokens and cost
     \\    /system <text>           the system prompt (nothing: show it; -: the usual one again)
     \\    /max <tokens>            the longest answer (auto: as the context allows)

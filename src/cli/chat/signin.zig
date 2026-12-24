@@ -43,6 +43,9 @@ const Visit = struct { name: []const u8, url: []const u8, door: ?oauth.Door, pat
 fn visit(c: *Chat, a: Allocator, show: anytype, v: Visit) !?[]const u8 {
     const opened = v.door != null and !term.far() and oauth.browse(c.io, v.url);
     clip.copy(c.gpa, c.io, c.disp.out, v.url) catch {};
+    const quiet = c.notes_to; // the address has to be there to copy
+    c.notes_to = null;
+    defer c.notes_to = quiet;
     try c.note("{s}\n{s}", .{ if (opened) "Your browser opens this page. If it does not, the address is in your clipboard:" else "Open this address in a browser. It is in your clipboard:", v.url });
     var p: Porter = undefined;
     var th: ?std.Thread = null;

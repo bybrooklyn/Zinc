@@ -186,6 +186,7 @@ pub const Chat = struct {
     account: []u8 = "",
     account_mu: std.Io.Mutex = .init,
     still: ?*@import("beside.zig").Still = null, // what commands read while this works
+    notes_to: ?*std.ArrayList(u8) = null, // a screen that stands says them itself (models.zig)
     steer: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?@import("editor.zig").Line } = null,
     /// this exchange: when it began, and the calls it ran
     t0: i96 = 0,
@@ -326,6 +327,7 @@ pub const Chat = struct {
     }
 
     pub fn note(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
+        if (c.notes_to) |l| return l.print(c.gpa, " " ++ fmt, args);
         const w = c.log;
         if (c.disp.docked) try c.disp.gap(.note);
         if (c.log_color) { // dim, word-wrapped to the terminal
@@ -396,6 +398,7 @@ pub const Chat = struct {
     }
 
     pub fn fail(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
+        if (c.notes_to) |l| return l.print(c.gpa, " " ++ fmt, args);
         const w = c.log;
         if (c.disp.docked) try c.disp.gap(.note);
         const s = try std.fmt.allocPrint(c.gpa, fmt, args);

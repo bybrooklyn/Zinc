@@ -360,6 +360,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     const asked = !o.local;
     defer if (asked) who.deinit();
     const have_model = o.dir != null or friendly.modelPresent(io, load.defaultModelDir(io, arena, home) catch "");
+    if (!o.local) {
+        who.installed = have_model;
+        who.small = engine.ram_budget.picked;
+    }
     if (!o.local) switch (starts(who.s.d.main != null, who.fallback() != null, server_up, have_model)) {
         .provider => return ctx.elsewhere(target, server_up, who.s.d.main.?),
         .step_in => {
@@ -1324,7 +1328,9 @@ test {
     _ = @import("chat/hooks.zig");
     _ = @import("chat/pty.zig");
     _ = @import("providers/conn.zig");
-    _ = @import("chat/finder.zig");
+    _ = @import("chat/board.zig");
+    _ = @import("chat/spend.zig");
+    _ = @import("chat/lists.zig");
     _ = @import("chat/web_here.zig");
     _ = @import("chat/providers.zig");
 }

@@ -1,13 +1,15 @@
-//! /providers: connect a provider, change its key, remove it, and say whether Zinc's own
-//! model may ask others. Connecting one is the user's yes to send it their code.
+//! Behind the Models screen (models.zig): connect a provider, change its key, remove it.
+//! Connecting one is the user's yes to send it their code. Nothing here ends in a dead end: what
+//! goes wrong is said, and the step can be done again.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Chat = @import("repl.zig").Chat;
 const panel = @import("panel.zig");
-const finder = @import("finder.zig");
+const board = @import("board.zig");
 const pick = @import("prefs.zig").pick;
 const models = @import("models.zig");
 const signin = @import("signin.zig");
+const spend = @import("spend.zig");
 const who_zig = @import("who.zig");
 const Who = who_zig.Who;
 const table = @import("../providers/table.zig");
@@ -16,75 +18,64 @@ const list = @import("../providers/models.zig");
 const Model = @import("../providers/model.zig").Model;
 const keys = @import("../providers/keys.zig");
 
+/// "/providers": the Models screen; "/providers groq", "/providers box:8000": connect that one.
 pub fn run(c: *Chat, arg: []const u8) !void {
     const w = (if (c.eng == .remote) c.eng.remote.who else null) orelse return c.note("/providers works in zinc's own chat, not with --local.", .{});
     const show = c.disp.panel orelse return c.note("/providers needs a terminal it can draw in.", .{});
+    if (arg.len == 0) return models.screen(c, w, "", "", "");
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const d = &w.s.d;
-    if (arg.len > 0 or d.providers.len == 0) return add(c, w, a, show, arg);
-    const n = @min(d.providers.len, panel.max_choices - 3);
-    const cs = try a.alloc(panel.Choice, n + 3);
-    for (d.providers[0..n], cs[0..n]) |*p, *x| {
-        const e = p.entry();
-        x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}{s}", .{ e.name, switch (p.key) {
-            .none => table.host(e.url),
-            .stored => "with a key",
-            .env => "with the key in ",
-            .sign_in => "signed in",
-        }, if (p.key == .env) e.env else "" }) };
-    }
-    const h = w.helps();
-    cs[n] = .{ .label = "Add another" };
-    cs[n + 1] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ "Helps when stuck", if (h) |x| x.model.label() else "nobody" }) };
-    cs[n + 2] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ "Zinc may ask others", switch (d.advice) {
-        .unasked => "asks you once",
-        .yes => "yes",
-        .no => "no",
-    } }) };
-    const i = try pick(c, show, .{ .text = "Providers", .note = "/model says which model answers.", .choices = cs, .other = "" }) orelse return;
-    if (i < n) return one(c, w, a, show, &d.providers[i]);
-    if (i == n) return add(c, w, a, show, "");
-    if (i == n + 1) {
-        const all = try models.every(c, w, a);
-        const l = try a.alloc(panel.Choice, all.len);
-        for (all, l) |x, *y| y.* = .{ .label = try std.fmt.allocPrint(a, "{s}   {s}", .{ x.model.label(), d.provider(x.provider).?.entry().name }) };
-        const k = try finder.pick(c.gpa, show, "Which model should help when Zinc's own is stuck?", l, "") orelse return;
-        return help(c, w, all[k]);
-    }
-    const j = try pick(c, show, .{ .text = "May Zinc's own model ask other models when it is stuck, and give them subagents?", .choices = &.{ .{ .label = "Yes, whenever it helps" }, .{ .label = "No, it works alone" }, .{ .label = "Ask me, once" } }, .other = "", .at = switch (d.advice) {
-        .yes => 0,
-        .no => 1,
-        .unasked => 2,
-    } }) orelse return;
-    d.advice = ([_]@TypeOf(d.advice){ .yes, .no, .unasked })[j];
-    try w.s.save();
-    try c.changed();
-    try c.note("{s}", .{([_][]const u8{ "It may ask them from now on.", "It works alone from now on.", "It asks you the next time." })[j]});
-}
-
-fn help(c: *Chat, w: *Who, x: models.Found) !void {
-    w.s.d.helper = try w.s.use(x.provider, x.model);
-    try w.s.save();
-    try c.changed();
-    try c.note("{s} helps when Zinc's own model is stuck.{s}", .{ x.model.label(), if (w.s.d.advice == .unasked) " The first time you are asked whether it may." else "" });
-}
-
-/// A connected one.
-fn one(c: *Chat, w: *Who, a: Allocator, show: anytype, p: *const store.Provider) !void {
-    const e = p.entry();
-    const id = try a.dupe(u8, p.id);
-    const again = switch (p.key) {
-        .sign_in => "Sign in again",
-        .none => "Look for its models again",
-        else => "Give it a new key",
+    var say: std.ArrayList(u8) = .empty;
+    defer say.deinit(c.gpa);
+    const id = id: {
+        c.notes_to = &say;
+        defer c.notes_to = null;
+        for (table.all) |*e| if (std.ascii.eqlIgnoreCase(arg, e.id) or std.ascii.eqlIgnoreCase(arg, e.name)) break :id try connect(c, w, a, show, e.*);
+        if (std.mem.indexOfAny(u8, arg, ":/") != null) if (try table.address(a, arg)) |u| break :id try own(c, w, a, show, u);
+        try c.note("Zinc does not know {s}. Connect another has the list, and any address works, too.", .{arg});
+        break :id null;
     };
-    const i = try pick(c, show, .{ .text = e.name, .note = e.url, .choices = &.{ .{ .label = "Pick one of its models" }, .{ .label = again }, .{ .label = "Remove it", .note = "Its key goes, too." } }, .other = "" }) orelse return;
-    if (i == 0) return after(c, w, a, show, id, models.of(c, w, p) catch |x| return c.fail("{s}: {s}", .{ e.name, models.why(x) }));
-    if (i == 1) return connect(c, w, a, show, e);
-    const told = if (p.key == .sign_in) (try w.holder()).leave(null) else true;
-    if (p.key == .stored or p.key == .sign_in) w.keys.drop(a, id);
+    return models.screen(c, w, "", id orelse "", say.items);
+}
+
+/// One that is connected: its key, and what it cost.
+pub fn one(c: *Chat, w: *Who, a: Allocator, show: anytype, id: []const u8) !void {
+    const p = w.s.d.provider(id) orelse return;
+    const e = p.entry();
+    if (e.sign_in == .local) return c.note("{s} does not answer at {s}. Start it, then open this again.", .{ e.name, table.host(e.url) });
+    const day = spend.today();
+    const s = spend.of(spend.month(a, w.io, w.data, day), id, day);
+    var b1: [24]u8 = undefined;
+    var b2: [24]u8 = undefined;
+    const cost = if (e.plan) "It uses your ChatGPT plan: https://chatgpt.com/settings/usage" else if (s.month == 0) "It has cost nothing this month." else try std.fmt.allocPrint(a, "It has cost {s} today and {s} this month.", .{ who_zig.money(&b1, s.today), who_zig.money(&b2, s.month) });
+    const key = switch (p.key) {
+        .none => try std.fmt.allocPrint(a, "It is at {s}, without a key. ", .{table.host(e.url)}),
+        .stored => "",
+        .env => try std.fmt.allocPrint(a, "Its key comes from {s}. ", .{e.env}),
+        .sign_in => "",
+    };
+    const i = try pick(c, show, .{ .text = e.name, .note = try std.mem.concat(a, u8, &.{ key, cost }), .choices = &.{
+        .{ .label = switch (p.key) {
+            .sign_in => "Sign in again",
+            .none => "Look for its models again",
+            else => "Give it another key",
+        } },
+        .{ .label = "Remove it", .note = if (p.key == .stored or p.key == .sign_in) "Its key goes, too." else "" },
+        .{ .label = "Back" },
+    }, .other = "" }) orelse return;
+    if (i == 0) {
+        _ = try connect(c, w, a, show, e);
+        return;
+    }
+    if (i == 1) return remove(c, w, a, id, e.name);
+}
+
+fn remove(c: *Chat, w: *Who, a: Allocator, id_: []const u8, name: []const u8) !void {
+    const id = try a.dupe(u8, id_);
+    const kind = w.s.d.provider(id).?.key;
+    const told = if (kind == .sign_in) (try w.holder()).leave(null) else true;
+    if (kind == .stored or kind == .sign_in) w.keys.drop(a, id);
     const answered = if (w.now.load(.acquire)) |x| std.mem.startsWith(u8, x.by, id) and x.by[id.len] == '/' else false;
     try w.s.remove(id);
     w.forget(id);
@@ -92,20 +83,39 @@ fn one(c: *Chat, w: *Who, a: Allocator, show: anytype, p: *const store.Provider)
     if (answered) w.answers(c.eng.remote, null);
     try c.changed();
     try c.note("{s} is removed.{s}{s}", .{
-        e.name,
+        name,
         if (told) "" else " OpenAI could not be told: end it in ChatGPT's settings, too.",
-        if (!answered) "" else if (w.zinc) " Zinc's own model answers again." else " Nobody answers now: /providers connects one, zn serve starts Zinc's own.",
+        if (!answered) "" else if (w.zinc) " Zinc's own model answers again." else " Nobody answers now: pick a model here.",
     });
 }
 
-/// Which one, then how.
-fn add(c: *Chat, w: *Who, a: Allocator, show: anytype, arg: []const u8) !void {
-    for (table.all) |*e| if (arg.len > 0 and (std.ascii.eqlIgnoreCase(arg, e.id) or std.ascii.eqlIgnoreCase(arg, e.name))) return connect(c, w, a, show, e.*);
-    if (std.mem.indexOfAny(u8, arg, ":/") != null) if (try table.address(a, arg)) |u| return own(c, w, a, show, u);
-    const cs = try a.alloc(panel.Choice, table.all.len);
-    for (table.all, cs) |*e, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <20}{s}", .{ e.name, e.note }) };
-    const i = try finder.pick(c.gpa, show, "Which provider? Connecting one lets Zinc send it your code.", cs, arg) orelse return;
-    try connect(c, w, a, show, table.all[i]);
+/// The list of those that can be connected. The one that was; null: the user went back.
+pub fn another(c: *Chat, w: *Who, show: anytype, say: *std.ArrayList(u8)) !?[]const u8 {
+    var cur: usize = 0;
+    while (true) {
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var rows: std.ArrayList(board.Row) = .empty;
+        var of: std.ArrayList(?*const table.Entry) = .empty;
+        for (table.all) |*e| if (w.s.d.provider(e.id) == null) {
+            try rows.append(a, .{ .name = e.name, .note = e.note, .words = e.id });
+            try of.append(a, e);
+        };
+        var b: board.Board = try .init(c.gpa, "Connect another", rows.items, cur);
+        defer b.deinit();
+        b.say = std.mem.trim(u8, say.items, " ");
+        b.about = "Connecting one lets Zinc send it this chat and the code it reads.";
+        b.enter = "enter connects";
+        b.leave = "esc goes back";
+        const i = board.show(&b, show) orelse {
+            say.clearRetainingCapacity();
+            return null;
+        };
+        cur = i;
+        say.clearRetainingCapacity();
+        if (try connect(c, w, a, show, of.items[i].?.*)) |id| return try w.ar.allocator().dupe(u8, id);
+    }
 }
 
 /// A word that is typed in the panel; null: the user left, or typed nothing.
@@ -119,37 +129,41 @@ fn typed(c: *Chat, a: Allocator, show: anytype, ask: []const u8, note: []const u
     return try a.dupe(u8, p.words(0));
 }
 
-fn askKey(c: *Chat, a: Allocator, show: anytype, ask: []const u8, note: []const u8) !?[]const u8 {
-    const s = try typed(c, a, show, ask, note, "the key; it does not show", true) orelse return null;
-    if (keys.tidy(s)) |k| return k;
-    try c.fail("that is not a key", .{});
-    return null;
+/// A key that is pasted; what was wrong with the last one stands over the line.
+fn askKey(c: *Chat, a: Allocator, show: anytype, ask: []const u8, page: []const u8, wrong: *[]const u8) !?[]const u8 {
+    while (true) {
+        const s = try typed(c, a, show, ask, if (wrong.len > 0) wrong.* else page, "the key; it does not show", true) orelse return null;
+        if (keys.tidy(s)) |k| return k;
+        wrong.* = "That is not a key. Copy all of it, and nothing else.";
+    }
 }
 
-fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !void {
+/// Connect `e`; its id when it is. Null: the user left, or it was said what went wrong.
+fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !?[]const u8 {
     switch (e.sign_in) {
         .address => {
             if (e.url.len > 0) return own(c, w, a, show, e.url);
-            const s = try typed(c, a, show, "Where is it?", "A server that speaks like OpenAI or Anthropic.", "http://localhost:8000/v1", false) orelse return;
-            return own(c, w, a, show, try table.address(a, s) orelse return c.fail("{s} is not an address Zinc can use", .{s}));
+            const s = try typed(c, a, show, "Where is it?", "A server that speaks like OpenAI or Anthropic.", "http://localhost:8000/v1", false) orelse return null;
+            return at(c, w, a, show, s);
         },
         .local => {
             const l = models.ask(c, w, &e, "") catch |x| {
-                if (x == error.Interrupted) return;
-                try c.note("{s} does not answer at {s}. Start it, or give its address.", .{ e.name, table.host(e.url) });
-                const s = try typed(c, a, show, try std.fmt.allocPrint(a, "Where is {s}?", .{e.name}), "", e.url, false) orelse return;
-                return own(c, w, a, show, try table.address(a, s) orelse return c.fail("{s} is not an address Zinc can use", .{s}));
+                if (x == error.Interrupted) return null;
+                const s = try typed(c, a, show, try std.fmt.allocPrint(a, "Where is {s}?", .{e.name}), try std.fmt.allocPrint(a, "It does not answer at {s}. Start it and try again, or give its address.", .{table.host(e.url)}), e.url, false) orelse return null;
+                return at(c, w, a, show, s);
             };
+            if (l.len == 0) return nothing(c, e.name);
             if (std.mem.eql(u8, e.id, "ollama")) try c.note("Ollama cuts a chat at its own context size. For work in a project start it with OLLAMA_CONTEXT_LENGTH=65536 or more.", .{});
             try w.s.connect(.{ .id = e.id });
-            return after(c, w, a, show, e.id, l);
+            return e.id;
         },
         .chatgpt => {
-            const s = try signin.plan(c, w, a, show) orelse return;
-            const l = models.ask(c, w, &e, s) catch |x| return c.fail("{s}: {s}", .{ e.name, models.why(x) });
+            const s = try signin.plan(c, w, a, show) orelse return null;
+            _ = models.ask(c, w, &e, s) catch |x| return no(c, e.name, x);
             try w.s.connect(.{ .id = e.id, .key = .sign_in });
+            w.forget(e.id);
             try c.note("You're using your ChatGPT plan. What Zinc asks counts there; see and limit it at https://chatgpt.com/settings/usage.", .{});
-            return after(c, w, a, show, e.id, l);
+            return e.id;
         },
         .key, .openrouter => {},
     }
@@ -172,35 +186,73 @@ fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !void
     cs[n] = .{ .label = "Paste a key", .note = e.keys };
     ways[n] = .paste;
     n += 1;
-    const i = if (n == 1) 0 else try pick(c, show, .{ .text = try std.fmt.allocPrint(a, "How should Zinc connect to {s}?", .{e.name}), .choices = cs[0..n], .other = "" }) orelse return;
-    const key = switch (ways[i]) {
-        .env => env.?,
-        .browser => try signin.openRouter(c, w, a, show) orelse return,
-        .paste => try askKey(c, a, show, try std.fmt.allocPrint(a, "Paste your {s} key", .{e.name}), e.keys) orelse return,
-    };
-    list.check(a, &w.wire, &e, key, signin.stopOf(c)) catch |x| if (x == error.Refused) return c.fail("{s} does not take this key", .{e.name});
-    const l = models.ask(c, w, &e, key) catch |x| return c.fail("{s}: {s}", .{ e.name, if (x == error.Refused) "it does not take this key" else models.why(x) });
-    if (ways[i] == .env) try w.s.connect(.{ .id = e.id, .key = .env }) else {
-        const at = w.keys.put(a, e.id, key) catch |x| return c.fail("the key could not be kept in {s} ({s})", .{ w.keys.file, @errorName(x) });
-        try w.s.connect(.{ .id = e.id, .key = .stored });
-        try c.note("{s} is connected. Its key is in {s}{s}.", .{ e.name, if (at == .keyring) "your system's keyring" else w.keys.file, if (at == .keyring) "" else ", which only you can read" });
+    var wrong: []const u8 = "";
+    while (true) {
+        const i = if (n == 1) 0 else try pick(c, show, .{ .text = try std.fmt.allocPrint(a, "How should Zinc connect to {s}?", .{e.name}), .note = wrong, .choices = cs[0..n], .other = "" }) orelse return null;
+        const key = switch (ways[i]) {
+            .env => env.?,
+            .browser => try signin.openRouter(c, w, a, show) orelse return null,
+            .paste => try askKey(c, a, show, try std.fmt.allocPrint(a, "Paste your {s} key", .{e.name}), try std.fmt.allocPrint(a, "It is made here: {s}", .{e.keys}), &wrong) orelse if (n == 1) return null else {
+                wrong = "";
+                continue;
+            },
+        };
+        // it is tried at once
+        const l = l: {
+            list.check(a, &w.wire, &e, key, signin.stopOf(c)) catch |x| if (x == error.Refused) break :l error.Refused;
+            break :l models.ask(c, w, &e, key);
+        } catch |x| {
+            if (x != error.Refused) return no(c, e.name, x);
+            wrong = try std.fmt.allocPrint(a, "{s} does not take that key. A new one is made here: {s}", .{ e.name, e.keys });
+            continue;
+        };
+        if (l.len == 0) return nothing(c, e.name);
+        if (ways[i] == .env) {
+            try w.s.connect(.{ .id = e.id, .key = .env });
+            try c.note("{s} is connected.", .{e.name});
+        } else {
+            const place = w.keys.put(a, e.id, key) catch |x| {
+                try c.note("The key could not be kept in {s} ({s}).", .{ w.keys.file, @errorName(x) });
+                return null;
+            };
+            try w.s.connect(.{ .id = e.id, .key = .stored });
+            try c.note("{s} is connected. Its key is in {s}{s}.", .{ e.name, if (place == .keyring) "your system's keyring" else w.keys.file, if (place == .keyring) "" else ", which only you can read" });
+        }
+        w.forget(e.id);
+        return e.id;
     }
-    w.forget(e.id);
-    try after(c, w, a, show, e.id, l);
+}
+
+fn no(c: *Chat, name: []const u8, e: anyerror) !?[]const u8 {
+    if (e != error.Interrupted) try c.note("{s} is not connected: {s}.", .{ name, models.why(e) });
+    return null;
+}
+
+fn nothing(c: *Chat, name: []const u8) !?[]const u8 {
+    try c.note("{s} is not connected: it has no model that can work with tools.", .{name});
+    return null;
+}
+
+fn at(c: *Chat, w: *Who, a: Allocator, show: anytype, s: []const u8) !?[]const u8 {
+    const u = try table.address(a, s) orelse {
+        try c.note("{s} is not an address Zinc can use.", .{s});
+        return null;
+    };
+    return own(c, w, a, show, u);
 }
 
 /// An address of the user's own: what it has, and whether it wants a key, it says itself.
-fn own(c: *Chat, w: *Who, a: Allocator, show: anytype, url: []const u8) !void {
+fn own(c: *Chat, w: *Who, a: Allocator, show: anytype, url: []const u8) !?[]const u8 {
     const keep = w.ar.allocator();
     var e: table.Entry = .{ .id = try store.idOf(keep, url), .name = try keep.dupe(u8, table.host(url)), .url = try keep.dupe(u8, url), .sign_in = .address };
     if (std.mem.indexOf(u8, url, "anthropic") != null) e.format = .messages;
     var key: []const u8 = "";
+    var wrong: []const u8 = "";
     var more = std.mem.indexOf(u8, url, "/v1") == null; // "localhost:8000" is mostly meant as "localhost:8000/v1"
     const l = while (true) break models.ask(c, w, &e, key) catch |x| switch (x) {
-        error.Interrupted => return,
         error.Refused => {
-            if (key.len > 0) try c.fail("{s} does not take this key", .{e.name});
-            key = try askKey(c, a, show, try std.fmt.allocPrint(a, "{s} wants a key", .{e.name}), "") orelse return;
+            if (key.len > 0) wrong = "It does not take that key.";
+            key = try askKey(c, a, show, try std.fmt.allocPrint(a, "{s} wants a key", .{e.name}), "", &wrong) orelse return null;
             continue;
         },
         error.NoList, error.BadList => {
@@ -209,32 +261,23 @@ fn own(c: *Chat, w: *Who, a: Allocator, show: anytype, url: []const u8) !void {
                 more = false;
                 continue;
             }
-            const m = try typed(c, a, show, "What is the model's name?", "This server does not say which it has.", "its name, as the server knows it", false) orelse return;
-            break try keep.dupe(Model, &.{.{ .id = try keep.dupe(u8, m) }});
+            const m = try typed(c, a, show, "What is the model's name?", "This server does not say which it has.", "its name, as the server knows it", false) orelse return null;
+            const mine = try keep.dupe(Model, &.{.{ .id = try keep.dupe(u8, m) }});
+            try w.lists.append(keep, .{ .id = e.id, .models = mine });
+            break mine;
         },
-        else => return c.fail("{s}: {s}", .{ e.name, models.why(x) }),
+        else => return no(c, e.name, x),
     } else unreachable;
-    if (l.len == 0) return c.fail("{s} has no model to talk to", .{e.name});
-    if (key.len > 0) _ = w.keys.put(a, e.id, key) catch |x| return c.fail("the key could not be kept in {s} ({s})", .{ w.keys.file, @errorName(x) });
+    if (l.len == 0) return nothing(c, e.name);
+    if (key.len > 0) _ = w.keys.put(a, e.id, key) catch |x| {
+        try c.note("The key could not be kept in {s} ({s}).", .{ w.keys.file, @errorName(x) });
+        return null;
+    };
     try w.s.connect(.{ .id = e.id, .name = e.name, .url = e.url, .format = e.format, .key = if (key.len > 0) .stored else .none });
     w.forget(e.id);
-    if (!table.here(e.url) and std.mem.startsWith(u8, e.url, "http://")) try c.note("The way to {s} is not encrypted: whoever is between can read along. In your own network that may be fine.", .{e.name});
-    try after(c, w, a, show, e.id, l);
-}
-
-/// Connected: which model, and what for.
-fn after(c: *Chat, w: *Who, a: Allocator, show: anytype, id: []const u8, l: []const Model) !void {
-    if (l.len == 0) return c.note("It is connected, but has no model that can work with tools.", .{});
-    const cs = try a.alloc(panel.Choice, l.len);
-    for (l, cs) |*m, *x| x.* = .{ .label = if (std.mem.eql(u8, m.label(), m.id)) m.id else try std.fmt.allocPrint(a, "{s}   {s}", .{ m.label(), m.id }) };
-    const k = if (l.len == 1) 0 else try finder.pick(c.gpa, show, "Which model do you want from it?", cs, "") orelse return c.note("It is connected. /model picks one of its models when you want it.", .{});
-    const x: models.Found = .{ .provider = id, .model = l[k] };
-    if (!w.zinc) return models.choose(c, w, x);
-    const i = try pick(c, show, .{ .text = try std.fmt.allocPrint(a, "What should {s} do?", .{l[k].label()}), .choices = &.{
-        .{ .label = "Help when Zinc's own model is stuck", .note = "Zinc's own model answers, and may ask it for advice or give it a subagent." },
-        .{ .label = "Answer from now on", .note = "/model changes that at any time." },
-    }, .other = "" }) orelse return;
-    return if (i == 0) help(c, w, x) else models.choose(c, w, x);
+    try c.note("{s} is connected.", .{e.name});
+    if (!table.here(e.url) and std.mem.startsWith(u8, e.url, "http://")) try c.note("The way to it is not encrypted: whoever is between can read along. In your own network that may be fine.", .{});
+    return e.id;
 }
 
 test {

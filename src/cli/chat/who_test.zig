@@ -21,6 +21,7 @@ pub const Two = struct {
     w: Who,
     asked: std.ArrayList(u8) = .empty, // the questions that were shown
     press: []const []const u8 = &.{}, // the keys for each
+    slow: bool = false, // a provider does not answer: it is not waited for
 
     pub fn init(s: *Two, zincs: []const []const u8, theirs: []const fake.Answer) !void {
         try s.g.init(zincs);
@@ -29,10 +30,12 @@ pub const Two = struct {
         try s.f.start();
         s.asked = .empty;
         s.press = &.{};
+        s.slow = false;
         const home = try std.fs.path.join(a, &.{ s.g.undo_dir, ".zinc" });
         try std.Io.Dir.cwd().createDirPath(io, home);
         try s.w.init(t.allocator, io, home);
         s.w.catalogue = "http://127.0.0.1:1/";
+        s.w.near = false;
         s.w.root = s.g.k.project.root;
         s.g.r.n_ctx = 65536;
         s.w.found(&s.g.r, "Qwen4");
@@ -56,6 +59,7 @@ pub const Two = struct {
         const s: *Two = @ptrCast(@alignCast(ctx));
         var b: std.Io.Writer.Allocating = .init(t.allocator);
         defer b.deinit();
+        if (!s.slow) for (s.w.asked.items) |x| while (!x.over.load(.acquire)) fake.nap(1);
         _ = p.draw(&b.writer, 100, 60, false) catch unreachable;
         s.asked.appendSlice(t.allocator, b.written()) catch unreachable;
         if (s.press.len == 0) {

@@ -14,50 +14,142 @@ const wire = @import("../providers/wire.zig");
 
 const two_models = "{\"data\":[{\"id\":\"small-1\",\"context_length\":32768},{\"id\":\"large-1\",\"context_length\":200000}]}";
 
-test "providers: an address that wants a key; the key shows nowhere" {
+test "models: an address that wants a key, a wrong one first; the key shows nowhere" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
     try s.init(&.{}, &.{
+        .{ .path = "/v1/models", .status = "401 Unauthorized", .body = "{}" },
         .{ .path = "/v1/models", .status = "401 Unauthorized", .body = "{}" },
         .{ .path = "/v1/models", .kind = "application/json", .body = two_models },
         .{ .path = "/v1/chat/completions", .body = comptime says("Hello from large.") },
     });
     defer s.deinit();
     const url = s.f.url("");
-    // the key, the model by a part of its name, and that it answers from now on
-    s.press = &.{ "\x1b[200~sk-SECRET-77\x1b[201~\r", "large\r", "2" };
+    // the keys, then its models stand in the list, and one is found by a part of its name
+    s.press = &.{ "\x1b[200~sk-WRONG-11\x1b[201~\r", "\x1b[200~sk-SECRET-77\x1b[201~\r", "large\r" };
     try t.expect(try s.g.c.line(try std.mem.concat(s.g.ar.allocator(), u8, &.{ "/providers ", url, "/v1" })));
+    try has(s.asked.items, "It does not take that key.");
+    try has(s.asked.items, "is connected.");
     try has(s.g.out.written(), "large-1 from 127.0.0.1:");
-    try has(s.asked.items, "What should large-1 do?");
     try s.g.c.send("hi");
     try has(s.g.out.written(), "Hello from large.");
-    try has(s.f.seen.items[2].head, "Bearer sk-SECRET-77");
+    try has(s.f.seen.items[3].head, "Bearer sk-SECRET-77");
     const a = s.g.ar.allocator();
-    for ([_][]const u8{ s.g.out.written(), s.asked.items, try std.Io.Dir.cwd().readFileAlloc(io, s.w.s.file, a, .limited(1 << 20)), try s.g.c.convo.toJson(a), s.f.seen.items[2].body }) |x| try t.expect(std.mem.indexOf(u8, x, "SECRET") == null);
-    // a look at the list, and gone again with its key
-    s.press = &.{ "1", "3" };
+    for ([_][]const u8{ s.g.out.written(), s.asked.items, try std.Io.Dir.cwd().readFileAlloc(io, s.w.s.file, a, .limited(1 << 20)), try s.g.c.convo.toJson(a), s.f.seen.items[3].body }) |x| try t.expect(std.mem.indexOf(u8, x, "SECRET") == null);
+    // its own row leads to its key: gone, and back in the list with a word about it
+    s.asked.clearRetainingCapacity();
+    s.press = &.{ "127\r", "2" };
     try t.expect(try s.g.c.line("/providers"));
-    try has(s.asked.items, "with a key");
-    try has(s.g.out.written(), "is removed. Zinc's own model answers again.");
+    try has(s.asked.items, "key works");
+    try has(s.asked.items, "Give it another key");
+    try has(s.asked.items, "is removed. Zinc's own model answers again.");
     try t.expect(s.w.now.load(.acquire) == null and s.w.s.d.providers.len == 0);
     try t.expect(std.mem.indexOf(u8, try std.Io.Dir.cwd().readFileAlloc(io, s.w.keys.file, a, .limited(1 << 20)), "SECRET") == null);
 }
 
-test "providers: a bare address finds its /v1, and one model to help needs one question" {
+test "models: a bare address finds its /v1; who helps Qwen, and how, is set in the same place" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
     try s.init(&.{}, &.{.{ .path = "/v1/models", .kind = "application/json", .body = "{\"data\":[{\"id\":\"only\",\"max_model_len\":9000}]}" }});
     defer s.deinit();
-    s.press = &.{"1"};
+    s.press = &.{ "stuck\r", "by itself\r", "only\r" }; // then back, and back
     try t.expect(try s.g.c.line(try std.mem.concat(s.g.ar.allocator(), u8, &.{ "/providers ", s.f.url("") })));
-    try has(s.g.out.written(), "only helps when Zinc's own model is stuck. The first time you are asked whether it may.");
-    try t.expect(std.mem.endsWith(u8, s.w.s.d.providers[0].url, "/v1") and s.w.helper().?.model.ctx == 9000);
+    try has(s.asked.items, "nobody helps yet"); // (one on this computer is not taken by itself)
+    try has(s.asked.items, "ask only, by itself");
+    try t.expect(std.mem.endsWith(u8, s.w.s.d.providers[0].url, "/v1") and s.w.helper().?.model.ctx == 9000 and s.w.s.d.advice == .yes);
     try has(s.g.r.project, "\"name\":\"advice\"");
+    try t.expect(s.w.now.load(.acquire) == null); // Zinc's own answers as before
+}
+
+const claudes =
+    \\{"data":[{"id":"claude-opus-4-8","display_name":"Claude Opus 4.8","created_at":"2026-05-28T00:00:00Z","max_input_tokens":1000000,"pricing":{"prompt":"0.000005","completion":"0.000025"}},
+    \\{"id":"claude-opus-5-6","display_name":"Claude Opus 5.6","created_at":"2026-12-21T00:00:00Z","max_input_tokens":1000000,"pricing":{"prompt":"0.000004","completion":"0.00002"}},
+    \\{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5","created_at":"2026-10-07T00:00:00Z","max_input_tokens":1000000,"pricing":{"prompt":"0.0000001","completion":"0.0000005"}},
+    \\{"id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5","created_at":"2025-10-15T00:00:00Z","max_input_tokens":200000}]}
+;
+
+test "models: grouped by who runs them, the newest of each family in front, with what they cost" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{.{ .kind = "application/json", .body = claudes }});
+    defer s.deinit();
+    try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
+    s.w.paid("anthropic/claude-opus-5-6", 1.21);
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.asked.items,
+        \\  On this computer
+        \\›   Qwen4                          answers now     free and private
+        \\
+        \\  Anthropic                                                              connected   $1.21 today
+        \\    Claude Opus 5.6                                                     1M  $4 in     $20 out
+        \\    Claude Haiku 5.5                                                    1M  $0.10     $0.50
+        \\    2 older models
+        \\
+        \\  Connect another
+    );
+    try has(s.asked.items, "OpenRouter, ChatGPT, Ollama and ");
+    try has(s.asked.items, "When Qwen gets stuck");
+    // an old one is found all the same, and the dot goes with who answers
+    s.press = &.{"opus 4\r"};
+    try t.expect(try s.g.c.line("/providers"));
+    try has(s.g.out.written(), "Claude Opus 4.8 from Anthropic answers now.");
+    s.asked.clearRetainingCapacity();
     s.press = &.{};
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "Who should answer?");
-    try has(s.asked.items, "Qwen4");
-    try has(s.asked.items, "on this computer, answers now");
+    try has(s.asked.items, "›   Claude Opus 4.8                answers now");
+    try has(s.asked.items, "1 older model\n");
+    try t.expectEqual(@as(usize, 1), s.f.seen.items.len); // asked once
+}
+
+test "models: what is known stands at once, a slow provider says so and nobody waits for it" {
+    if (win) return error.SkipZigTest;
+    const lists = @import("lists.zig");
+    const libc = @import("../../sys/pc.zig").c;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{ .{ .kind = "application/json", .body = claudes }, .{ .kind = "application/json", .body = two_models } });
+    defer s.deinit();
+    try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
+    try t.expect(try s.g.c.line("/model")); // it answers, and what it has is kept
+    // a server that takes the call and says nothing
+    const mute = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    defer _ = libc.close(mute);
+    var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    try t.expectEqual(0, libc.bind(mute, @ptrCast(&addr), @sizeOf(libc.sockaddr.in)));
+    try t.expectEqual(0, libc.listen(mute, 4));
+    var len: libc.socklen_t = @sizeOf(libc.sockaddr.in);
+    _ = libc.getsockname(mute, @ptrCast(&addr), &len);
+    s.w.unlist("anthropic");
+    try s.w.s.connect(.{ .id = "anthropic", .url = try std.fmt.allocPrint(s.g.ar.allocator(), "http://127.0.0.1:{d}/v1", .{std.mem.bigToNative(u16, addr.port)}), .format = .messages });
+    s.slow = true;
+    s.asked.clearRetainingCapacity();
+    const t0 = wire.ms(io);
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.asked.items, "asking");
+    lists.patience_ms = 0;
+    defer lists.patience_ms = 3000;
+    s.press = &.{"opus 5\r"}; // and it can be picked all the same
+    try t.expect(try s.g.c.line("/model"));
+    try t.expect(wire.ms(io) - t0 < 2000);
+    try has(s.asked.items, "no answer yet");
+    try has(s.asked.items, "Claude Opus 5.6");
+    try has(s.g.out.written(), "Claude Opus 5.6 from Anthropic answers now.");
+}
+
+test "models: what cannot be is said where it was asked for, and the list stays" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{});
+    defer s.deinit();
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(s.g.ar.allocator(), &.{ s.w.data, "config.json" }), .data = "{\"port\":1}" }); // no server of somebody else's
+    s.w.zinc = false;
+    s.w.home.name = "";
+    s.press = &.{ "qwen\r", "connect\r", "other\x1b", "zz\r" };
+    try t.expect(try s.g.c.line("/providers nowhere"));
+    try has(s.asked.items, "Zinc does not know nowhere.");
+    try has(s.asked.items, "not here yet: a 42 GB download");
+    try has(s.asked.items, "Qwen4 35B is not on this computer yet. To get it leave zinc and run zn setup");
+    try has(s.asked.items, "Connecting one lets Zinc send it this chat");
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "When Qwen gets stuck") == null); // it cannot run here
 }
 
 test "providers: the browser brings OpenRouter's key without a paste" {

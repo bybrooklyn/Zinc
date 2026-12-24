@@ -46,6 +46,8 @@ fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
         if (m.ctx == 0) m.ctx = size(x, &.{ "context_length", "n_ctx", "n_ctx_train", "context" });
         if (m.out == 0) m.out = size(x, &.{ "max_completion_tokens", "max_output_tokens", "max_tokens", "output" });
     };
+    m.made = day(got.str(o, "created_at"));
+    if (m.made == 0) m.made = since(got.int(o, "created") orelse 0);
     const cap = got.obj(o, "capabilities") orelse Obj.empty;
     m.eyes = yes(o, "supports_vision") or yes(cap, "vision") or on(cap, "image_input") or has(o, "input_modalities", "image");
     for ([_][]const u8{ "architecture", "modalities" }) |k| if (got.obj(o, k)) |x| {
@@ -69,6 +71,8 @@ fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
     };
     if (known) |k| {
         if (m.name.len == 0) m.name = got.str(k, "name");
+        m.family = got.str(k, "family");
+        if (day(got.str(k, "release_date")) > 0) m.made = day(got.str(k, "release_date")); // (a list can say when it was added there)
         if (got.obj(k, "limit")) |x| {
             if (m.ctx == 0) m.ctx = got.int(x, "context") orelse 0;
             if (m.out == 0) m.out = got.int(x, "output") orelse 0;
@@ -115,6 +119,148 @@ fn talks(id: []const u8, o: Obj, known: ?Obj) bool {
     return true;
 }
 
+/// "2026-12-24T..." -> 20261224
+fn day(s: []const u8) u32 {
+    if (s.len < 10 or s[4] != '-' or s[7] != '-') return 0;
+    const f = std.fmt.parseInt;
+    return (f(u32, s[0..4], 10) catch return 0) * 10_000 + (f(u32, s[5..7], 10) catch return 0) * 100 + (f(u32, s[8..10], 10) catch return 0);
+}
+
+/// Seconds since 1970; what is before 2015 is no date but a server's 0 or 1.
+fn since(s: usize) u32 {
+    if (s < 1_420_070_400 or s > 1 << 40) return 0;
+    const d = (std.time.epoch.EpochSeconds{ .secs = s }).getEpochDay().calculateYearDay();
+    const m = d.calculateMonthDay();
+    return @as(u32, d.year) * 10_000 + @as(u32, m.month.numeric()) * 100 + m.day_index + 1;
+}
+
+/// The numbers in an id say its version: "claude-opus-5-6" is 5, 6. Dates and sizes are none.
+fn version(id: []const u8) [3]u32 {
+    var v: [3]u32 = @splat(0);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < id.len and n < v.len) {
+        if (!std.ascii.isDigit(id[i])) {
+            i += 1;
+            continue;
+        }
+        const e = for (i..id.len) |j| {
+            if (!std.ascii.isDigit(id[j])) break j;
+        } else id.len;
+        const size_ = e < id.len and (id[e] == 'b' or id[e] == 'k') and (e + 1 == id.len or !std.ascii.isAlphabetic(id[e + 1]));
+        if (e - i < 4 and !size_) {
+            v[n] = std.fmt.parseInt(u32, id[i..e], 10) catch 0;
+            n += 1;
+        }
+        i = e;
+    }
+    return v;
+}
+
+/// What stays of an id without its numbers: its family, where nobody names one.
+fn stem(a: Allocator, m: *const Model) ![]const u8 {
+    if (m.family.len > 0) return m.family;
+    var out: std.ArrayList(u8) = .empty;
+    var it = std.mem.tokenizeAny(u8, m.id, "-_.:@~"); // ("~google/x-latest" goes with google/x)
+    while (it.next()) |w| {
+        const t = std.mem.trimEnd(u8, w, "0123456789");
+        if (std.ascii.isDigit(w[0]) or eql(u8, w, "latest") or eql(u8, w, "preview")) continue;
+        try out.print(a, "{s}-", .{t});
+    }
+    return out.items;
+}
+
+/// Whether `x` takes the place of `y`, of the same family.
+fn newer(x: *const Model, y: *const Model) bool {
+    const o = std.mem.order(u32, &version(x.id), &version(y.id));
+    if (o != .eq) return o == .gt;
+    if (std.mem.startsWith(u8, x.id, y.id)) return false; // "gpt-6-x-health" beside "gpt-6-x"
+    if (std.mem.startsWith(u8, y.id, x.id)) return true;
+    return if (x.made != y.made) x.made > y.made else x.id.len < y.id.len;
+}
+
+fn before(l: []const Model, i: usize, j: usize) bool {
+    const x = &l[i];
+    const y = &l[j];
+    if (x.made != y.made) return x.made > y.made;
+    const px = if (x.price) |p| p.out else 0;
+    const py = if (y.price) |p| p.out else 0;
+    return if (px != py) px > py else i < j; // the larger one of a day first
+}
+
+/// All of `l`'s numbers, the latest first.
+pub fn latest(a: Allocator, l: []const Model) ![]const usize {
+    const at = try a.alloc(usize, l.len);
+    for (at, 0..) |*x, i| x.* = i;
+    std.mem.sort(usize, at, l, before);
+    return at;
+}
+
+/// "anthropic/claude-x" is Anthropic's, "~google/x" Google's; "": the provider makes its own.
+pub fn maker(id: []const u8) []const u8 {
+    const i = std.mem.indexOfScalar(u8, id, '/') orelse return "";
+    return std.mem.trimStart(u8, id[0..i], "~");
+}
+
+/// How near a maker is to the user: `uses` (the makers of the models they picked), then those
+/// that are a provider themselves, then the rest.
+fn near(m: []const u8, uses: []const []const u8) u8 {
+    if (m.len == 0) return 0;
+    for (uses) |u| if (eql(u8, u, m)) return 0;
+    for (table.all) |*e| if (eql(u8, e.id, m)) return 1;
+    return 2;
+}
+
+/// Which of a provider's models stand in front: the newest of each family, the latest first, at
+/// most `most`. One that sells many makers' models has two of each maker at most, the makers
+/// that the user knows first. In `l`'s numbers. `last`: whether all others are older ones of
+/// these families.
+pub fn front(a: Allocator, l: []const Model, most: usize, uses: []const []const u8) !struct { at: []const usize, last: bool } {
+    var heads: std.StringArrayHashMapUnmanaged(usize) = .empty;
+    for (l, 0..) |*m, i| {
+        const e = try heads.getOrPut(a, try stem(a, m));
+        if (!e.found_existing or newer(m, &l[e.value_ptr.*])) e.value_ptr.* = i;
+    }
+    const at = try a.dupe(usize, heads.values());
+    std.mem.sort(usize, at, l, before);
+    var out: std.ArrayList(usize) = .empty;
+    for (0..3) |n| for (at) |i| {
+        const m = maker(l[i].id);
+        if (out.items.len == most) break;
+        if (near(m, uses) != n) continue;
+        var same: usize = 0;
+        for (out.items) |o| same += @intFromBool(m.len > 0 and eql(u8, maker(l[o].id), m));
+        if (same < 2) try out.append(a, i);
+    };
+    return .{ .at = out.items, .last = out.items.len == at.len };
+}
+
+test "front: each family's newest, by what the provider says and by the numbers" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const l = [_]Model{
+        .{ .id = "claude-opus-4-8", .family = "claude-opus", .made = 20260528 },
+        .{ .id = "claude-opus-5-6", .family = "claude-opus", .made = 20261221 },
+        .{ .id = "claude-haiku-4-5-20251001", .family = "claude-haiku", .made = 20251015 },
+        .{ .id = "claude-haiku-5-5", .family = "claude-haiku", .made = 20261007 },
+        .{ .id = "claude-opus-5-5", .family = "claude-opus", .made = 20260922 },
+        .{ .id = "gpt-6-x-health", .family = "gpt-x", .made = 20261211 },
+        .{ .id = "gpt-6-x", .family = "gpt-x", .made = 20260904 },
+    };
+    const f = try front(a, &l, 8, &.{});
+    try std.testing.expectEqualSlices(usize, &.{ 1, 3, 6 }, f.at);
+    try std.testing.expect(f.last and !(try front(a, &l, 2, &.{})).last);
+    // nobody says a family or a date: the ids do
+    const m = [_]Model{ .{ .id = "qwen3-32b" }, .{ .id = "qwen4-35b" }, .{ .id = "llama3.3:latest" }, .{ .id = "o3" }, .{ .id = "o4" }, .{ .id = "o4-mini" }, .{ .id = "~llama3.3-latest" } };
+    try std.testing.expectEqualSlices(usize, &.{ 1, 2, 4, 5 }, (try front(a, &m, 8, &.{})).at);
+    // of many makers: hers first, then those people know, two of each
+    const o = [_]Model{ .{ .id = "tencent/hy4.1", .made = 20261224 }, .{ .id = "openai/gpt-6.3", .made = 20261211 }, .{ .id = "anthropic/claude-opus-5.6", .made = 20261221 }, .{ .id = "anthropic/claude-sonnet-5.6", .made = 20261220 }, .{ .id = "anthropic/claude-haiku-5.5", .made = 20261007 }, .{ .id = "~google/gemini-latest", .made = 20261218 } };
+    try std.testing.expectEqualSlices(usize, &.{ 2, 3, 5, 1 }, (try front(a, &o, 4, &.{"anthropic"})).at);
+    try std.testing.expect(near("google", &.{}) == 1 and near("google", &.{"google"}) == 0 and near("tencent", &.{}) == 2);
+    try std.testing.expect(day("2026-12-24T00:00:00Z") == 20261224 and day("soon") == 0 and since(1798084902) == 20261224 and since(1) == 0);
+}
+
 fn cost(o: Obj) model.Price {
     return .{ .in = got.num(o, "input") orelse 0, .out = got.num(o, "output") orelse 0, .read = got.num(o, "cache_read") orelse 0, .write = got.num(o, "cache_write") orelse 0 };
 }
@@ -154,8 +300,12 @@ fn effort(a: Allocator, out: *std.ArrayList(Effort), v: std.json.Value) !void {
 
 /// Ask the provider. error.Refused: it does not take the key.
 pub fn ask(a: Allocator, w: *wire.Wire, e: *const table.Entry, key: []const u8, facts: ?Obj, stop: ?wire.Stop) ![]const Model {
+    return askWithin(a, w, e, key, facts, stop, 20_000);
+}
+
+pub fn askWithin(a: Allocator, w: *wire.Wire, e: *const table.Entry, key: []const u8, facts: ?Obj, stop: ?wire.Stop, wait_ms: i64) ![]const Model {
     const more = if (e.format == .messages) "?limit=1000" else ""; // (its pages are of 20)
-    const r = try w.fetch(a, .{ .method = .GET, .url = try std.mem.concat(a, u8, &.{ e.url, "/models", more }), .headers = try @import("conn.zig").headers(a, e, key), .quiet_ms = 20_000, .connect_ms = 10_000, .stop = stop });
+    const r = try w.fetch(a, .{ .method = .GET, .url = try std.mem.concat(a, u8, &.{ e.url, "/models", more }), .headers = try @import("conn.zig").headers(a, e, key), .quiet_ms = wait_ms, .connect_ms = @min(10_000, wait_ms), .stop = stop });
     return switch (r.status) {
         200 => read(a, r.body, facts),
         401, 403 => error.Refused,
