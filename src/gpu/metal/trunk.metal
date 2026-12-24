@@ -159,5 +159,62 @@ kernel void k_argmax_fin(device const float *part [[buffer(0)]], constant uint &
     if (tid.x == 0) out[bid.x] = (isnan(v) || v == -INFINITY) ? 0 : i;
 }
 
+// argmax with the softmax's top probability (matvec.cu k_argmax_p): (best, index, sum)
+static inline float ams_scale(float s, float v, float m) {
+    return s == 0.f ? 0.f : (isnan(m) || m == -INFINITY) ? s : s * precise::exp(v - m);
+}
+static inline void ams_merge(thread float &v, thread uint &i, thread float &s, float ov, uint oi, float os) {
+    bool b = am_better(ov, oi, v, i);
+    float m = b ? ov : v;
+    s = ams_scale(s, v, m) + ams_scale(os, ov, m);
+    if (b) v = ov, i = oi;
+}
+static inline void ams_simd(thread float &v, thread uint &i, thread float &s) {
+    for (ushort o = 16; o > 0; o >>= 1) {
+        float ov = simd_shuffle_down(v, o);
+        uint oi = simd_shuffle_down(i, o);
+        float os = simd_shuffle_down(s, o);
+        ams_merge(v, i, s, ov, oi, os);
+    }
+}
+
+kernel void k_argmax_p(device const float *x [[buffer(0)]], constant uint &V [[buffer(1)]], device float *part [[buffer(2)]], IDX) {
+    threadgroup float bv[32], bs[32];
+    threadgroup uint bi[32];
+    device const float *r = x + size_t(bid.y) * V;
+    float v = -INFINITY, s = 0.f;
+    uint i = 0;
+    for (uint j = bid.x * bdim.x + tid.x; j < V; j += gdim.x * bdim.x) {
+        float e = r[j];
+        ams_merge(v, i, s, e, j, (isnan(e) || e == INFINITY) ? as_type<float>(0x7fc00000u) : e == -INFINITY ? 0.f : 1.f);
+    }
+    ams_simd(v, i, s);
+    if ((tid.x & 31) == 0) bv[tid.x / 32] = v, bi[tid.x / 32] = i, bs[tid.x / 32] = s;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid.x < 32) {
+        bool in = tid.x < bdim.x / 32;
+        v = in ? bv[tid.x] : -INFINITY;
+        i = in ? bi[tid.x] : 0;
+        s = in ? bs[tid.x] : 0.f;
+        ams_simd(v, i, s);
+        device float *p = part + 3 * (size_t(bid.y) * gdim.x + bid.x);
+        if (tid.x == 0) p[0] = v, p[1] = as_type<float>(i), p[2] = s;
+    }
+}
+
+kernel void k_argmax_p_fin(device const float *part [[buffer(0)]], constant uint &s [[buffer(1)]], device float *out [[buffer(2)]], IDX) {
+    device const float *p = part + 3 * size_t(bid.x) * s;
+    bool in = tid.x < s;
+    float v = in ? p[3 * tid.x] : -INFINITY;
+    uint i = in ? as_type<uint>(p[3 * tid.x + 1]) : 0;
+    float t = in ? p[3 * tid.x + 2] : 0.f;
+    ams_simd(v, i, t);
+    if (tid.x == 0) {
+        bool none = isnan(v) || v == -INFINITY;
+        out[2 * bid.x] = as_type<float>(none ? 0u : i);
+        out[2 * bid.x + 1] = (t > 0.f && isfinite(t)) ? 1.f / t : 0.f;
+    }
+}
+
 // the profiler's spin: Metal has no clock in kernels, so a no-op
 kernel void k_spin(constant ulong &ns [[buffer(0)]], IDX) {}

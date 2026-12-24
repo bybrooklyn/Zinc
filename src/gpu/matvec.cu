@@ -511,6 +511,69 @@ extern "C" __global__ void k_argmax_fin(const float *part, unsigned s, unsigned 
     if (threadIdx.x == 0) out[blockIdx.x] = (isnan(v) || v == -INFINITY) ? 0 : i;
 }
 
+// k_argmax with the softmax's top probability, 1 / sum exp(x - max) (the drafter's
+// confidence, spec.zig topProb): (best, index, sum of exp(x - best)) merged online in f32.
+// A NaN or +inf in the row makes the sum NaN, so the probability 0, as on the host.
+__device__ __forceinline__ float amsScale(float s, float v, float m) {
+    return s == 0.f ? 0.f : (isnan(m) || m == -INFINITY) ? s : s * expf(v - m);
+}
+
+__device__ __forceinline__ void amsMerge(float &v, unsigned &i, float &s, float ov, unsigned oi, float os) {
+    bool b = amBetter(ov, oi, v, i);
+    float m = b ? ov : v;
+    s = amsScale(s, v, m) + amsScale(os, ov, m);
+    if (b) v = ov, i = oi;
+}
+
+__device__ __forceinline__ void amsWarp(float &v, unsigned &i, float &s) {
+    for (int o = 16; o > 0; o >>= 1) {
+        float ov = __shfl_down_sync(0xffffffffu, v, o);
+        unsigned oi = __shfl_down_sync(0xffffffffu, i, o);
+        float os = __shfl_down_sync(0xffffffffu, s, o);
+        amsMerge(v, i, s, ov, oi, os);
+    }
+}
+
+// Stage one, as k_argmax: part[r][s] is (value, index, sum).
+extern "C" __global__ void __launch_bounds__(1024) k_argmax_p(const float *x, unsigned V, float *part) {
+    __shared__ float bv[32], bs[32];
+    __shared__ unsigned bi[32];
+    const float *r = x + (size_t)blockIdx.y * V;
+    float v = -INFINITY, s = 0.f;
+    unsigned i = 0;
+    for (unsigned j = blockIdx.x * blockDim.x + threadIdx.x; j < V; j += gridDim.x * blockDim.x) {
+        float e = r[j];
+        amsMerge(v, i, s, e, j, (isnan(e) || e == INFINITY) ? __int_as_float(0x7fc00000) : e == -INFINITY ? 0.f : 1.f);
+    }
+    amsWarp(v, i, s);
+    if ((threadIdx.x & 31) == 0) bv[threadIdx.x / 32] = v, bi[threadIdx.x / 32] = i, bs[threadIdx.x / 32] = s;
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        bool in = threadIdx.x < blockDim.x / 32;
+        v = in ? bv[threadIdx.x] : -INFINITY;
+        i = in ? bi[threadIdx.x] : 0;
+        s = in ? bs[threadIdx.x] : 0.f;
+        amsWarp(v, i, s);
+        float *p = part + 3 * ((size_t)blockIdx.y * gridDim.x + blockIdx.x);
+        if (threadIdx.x == 0) p[0] = v, p[1] = __uint_as_float(i), p[2] = s;
+    }
+}
+
+// Stage two: row blockIdx.x's s parts into out[r] = (id as f32 bits, top probability).
+extern "C" __global__ void k_argmax_p_fin(const float *part, unsigned s, float *out) {
+    const float *p = part + 3 * (size_t)blockIdx.x * s;
+    bool in = threadIdx.x < s;
+    float v = in ? p[3 * threadIdx.x] : -INFINITY;
+    unsigned i = in ? __float_as_uint(p[3 * threadIdx.x + 1]) : 0;
+    float t = in ? p[3 * threadIdx.x + 2] : 0.f;
+    amsWarp(v, i, t);
+    if (threadIdx.x == 0) {
+        bool none = isnan(v) || v == -INFINITY;
+        out[2 * blockIdx.x] = __uint_as_float(none ? 0u : i);
+        out[2 * blockIdx.x + 1] = (t > 0.f && isfinite(t)) ? 1.f / t : 0.f;
+    }
+}
+
 // Busy for ns nanoseconds (the profiler queues launches behind it).
 #if defined(ZINC_HIP) && !defined(__CUDACC_RTC__)
 extern "C" __global__ void k_spin(unsigned long long ns) { // wall_clock64 ticks 100 MHz

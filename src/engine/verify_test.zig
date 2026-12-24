@@ -677,6 +677,62 @@ test "k_argmax picks what sampler.argmax picks: ties, NaN, infinities, empty row
     for (0..rows) |r| try testing.expectEqual(sampler.argmax(x[r * V ..][0..V]), @as(u32, @bitCast(got[r])));
 }
 
+test "k_argmax_p: sampler.argmax's id and spec.topProb's probability" {
+    const sampler = @import("../tok/sampler.zig");
+    const topProb = @import("spec.zig").topProb;
+    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    const V = 32768;
+    const rows = 10;
+    const x = try testing.allocator.alloc(f32, rows * V);
+    defer testing.allocator.free(x);
+    var prng = std.Random.DefaultPrng.init(0xa9b);
+    const rnd = prng.random();
+    // rows 0-3: logits-like spreads (sharp to flat); 4: a tie; 5: NaN and -inf only;
+    // 6: all -inf; 7: +inf; 8: one NaN; 9: all zero (probability 1/V)
+    for (0..4) |r| {
+        const scale: f32 = @as(f32, @floatFromInt(r + 1)) * 3;
+        for (x[r * V ..][0..V]) |*v| v.* = rnd.floatNorm(f32) * scale;
+    }
+    x[2 * V + 31000] = 60; // one sure token
+    for (x[4 * V ..][0..V]) |*v| v.* = rnd.floatNorm(f32);
+    x[4 * V + 3] = 9;
+    x[4 * V + 30000] = 9;
+    for (x[5 * V ..][0..V], 0..) |*v, i| v.* = if (i % 3 == 0) std.math.nan(f32) else -std.math.inf(f32);
+    @memset(x[6 * V ..][0..V], -std.math.inf(f32));
+    for (x[7 * V ..][0..V]) |*v| v.* = rnd.floatNorm(f32);
+    x[7 * V + 77] = std.math.inf(f32);
+    for (x[8 * V ..][0..V]) |*v| v.* = rnd.floatNorm(f32);
+    x[8 * V + 10] = std.math.nan(f32);
+    @memset(x[9 * V ..][0..V], 0);
+    for (0..3) |k| x[k * V + rnd.uintLessThan(usize, V)] = -std.math.inf(f32); // -inf adds nothing
+    const dx = try gpu.allocF32(x.len);
+    defer gpu.freeDev(dx);
+    const dout = try gpu.allocF32(2 * rows);
+    defer gpu.freeDev(dout);
+    try gpu.put(dx, x);
+    const part = try gpu.allocF32(rows * 3 * @import("round_dev.zig").argmax_split);
+    defer gpu.freeDev(part);
+    var d: devstep.Dev = undefined;
+    d.gpu = gpu;
+    d.k_argmax_p = null;
+    try @import("round_dev.zig").argmaxProb(&d, dx, V, rows, part, dout);
+    var got: [2 * rows]f32 = undefined;
+    try gpu.get(&got, dout);
+    var worst: f32 = 0;
+    for (0..rows) |r| {
+        const row = x[r * V ..][0..V];
+        const j = sampler.argmax(row);
+        try testing.expectEqual(j, @as(u32, @bitCast(got[2 * r])));
+        const want = topProb(row, j);
+        const diff = @abs(want - got[2 * r + 1]);
+        worst = @max(worst, diff);
+        std.debug.print("k_argmax_p row {d}: id {d} p host {e} device {e} |diff| {e}\n", .{ r, j, want, got[2 * r + 1], diff });
+        try testing.expect(diff <= 1e-6 + 1e-5 * want);
+    }
+    std.debug.print("k_argmax_p: max |p host - p device| {e}\n", .{worst});
+}
+
 test "long greedy runs: speculative rounds give plain decoding's tokens, on the CPU and the device" {
     const gpa = testing.allocator;
     var rig: Rig = undefined;

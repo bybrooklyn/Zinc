@@ -573,15 +573,22 @@ pub const MtpDrafter = struct {
         const m = self.mtp;
         const want_conf = i < self.conf.len;
         if (hidden == null and m.chainOn()) {
-            const r = try m.draftChain(token, pos, want_conf);
+            // the confidence from k_argmax_p: id and probability down, never the row
+            const r = try m.draftChain(token, pos, if (want_conf) .prob else .id);
             if (want_conf) {
-                self.conf[i] = topProb(r.logits.?, r.index);
+                self.conf[i] = r.prob;
                 self.n_conf = i + 1;
             }
             return r.id;
         }
         const h = hidden.?;
         if (!want_conf) return m.draftNext(h, token, pos);
+        if (m.dev != null and self.sib_len == 0) { // (a sibling reads the first draft's row)
+            const r = try m.draftTop(h, token, pos);
+            self.conf[i] = r.prob;
+            self.n_conf = i + 1;
+            return r.id;
+        }
         const lg = try m.draftLogits(h, token, pos);
         const j = sampler.argmax(lg);
         self.conf[i] = topProb(lg, j);
@@ -774,7 +781,7 @@ const Mtp = @import("mtp.zig").Mtp;
 const sampler = @import("../tok/sampler.zig");
 
 /// softmax(lg)[j] for j the argmax: 1 / sum of exp(l - lg[j]).
-fn topProb(lg: []const f32, j: usize) f32 {
+pub fn topProb(lg: []const f32, j: usize) f32 {
     const V = @Vector(16, f32);
     const top = lg[j];
     var acc: V = @splat(0);
