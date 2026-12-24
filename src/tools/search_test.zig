@@ -129,6 +129,18 @@ test "search: only a glob lists the files, the newest first" {
     try testing.expectEqualStrings("Listed 2 files", try out.summary(a, r));
 }
 
+test "search: a glob finds a name whose marks stand on their own, as macOS writes them, and the other way round" {
+    var f = try Fx.init();
+    defer f.deinit();
+    try f.dir.createDirPath(io, "Mu\u{308}sli");
+    try f.dir.writeFile(io, .{ .sub_path = "Mu\u{308}sli/cafe\u{301}.md", .data = "x\n" });
+    try f.dir.writeFile(io, .{ .sub_path = "straße é.md", .data = "x\n" });
+    for ([_][]const u8{ "café*", "Müsli/*", "caf*.md", "*e\u{301}.md" }, [_]usize{ 1, 1, 1, 2 }) |g, n| {
+        errdefer std.debug.print("{s}\n", .{g});
+        try testing.expectEqual(n, (try f.go(.{ .glob = g })).names.len);
+    }
+}
+
 test "search: a pattern that does not parse is searched as text and says so; the user can stop it" {
     var f = try Fx.init();
     defer f.deinit();

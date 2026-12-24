@@ -6,6 +6,7 @@
 const std = @import("std");
 const cmds = @import("commands.zig");
 const files = @import("files.zig");
+const letters = @import("../../tools/letters.zig");
 const Editor = @import("editor.zig").Editor;
 
 pub const Row = struct { name: []const u8, note: []const u8 = "", on: bool = false };
@@ -104,7 +105,7 @@ pub const Menu = struct {
                 while (it.next()) |p| {
                     if (files.odd(p)) continue;
                     const base = std.fs.path.basename(p);
-                    const s = @max(if (score(base, word)) |x| x + 50 else -1, score(p, word) orelse -1);
+                    const s = @max(if (alike(base, word)) |x| x + 50 else -1, alike(p, word) orelse -1);
                     if (s >= 0) try m.hits.append(m.gpa, .{ .name = p, .score = if (made(p)) s - 1000 else s, .at = m.hits.items.len });
                 }
             },
@@ -218,6 +219,14 @@ fn score(name: []const u8, q: []const u8) ?i32 {
         if (k < q.len and std.ascii.toLower(c) == std.ascii.toLower(q[k])) k += 1 else if (k > 0 and k < q.len) gaps += 1;
     }
     return if (k == q.len) @max(300 - 4 * gaps - @divTrunc(len, 4), 1) else null;
+}
+
+/// The same, also when one of them has its marks apart (letters.zig).
+fn alike(name: []const u8, q: []const u8) ?i32 {
+    if (score(name, q)) |s| return s;
+    if (letters.plain(q) or letters.plain(name)) return null;
+    var b: [2][2048]u8 = undefined;
+    return score(letters.apart(&b[0], name) orelse return null, letters.apart(&b[1], q) orelse return null);
 }
 
 fn inWords(desc: []const u8, q: []const u8) ?i32 {
@@ -354,5 +363,10 @@ test "files: a name with other letters than English ones is found, and the Finde
     m.listing = try a.dupe(u8, ".DS_Store\ngrund.txt\ngröße.txt\nsrc/.DS_Store\nsrc/a.py\n");
     var b: [256]u8 = undefined;
     try std.testing.expectEqualStrings(">größe.txt", T.names(&m, "look at @grö", &b));
+    a.free(m.listing);
+    m.listing = try a.dupe(u8, "cafe\u{301}.md\ngrund.txt\n"); // as macOS names it
+    try std.testing.expectEqualStrings(">cafe\u{301}.md", T.names(&m, "look at @café", &b));
+    a.free(m.listing);
+    m.listing = try a.dupe(u8, ".DS_Store\ngrund.txt\ngröße.txt\nsrc/.DS_Store\nsrc/a.py\n");
     try std.testing.expectEqualStrings(">grund.txt größe.txt src/a.py .DS_Store src/.DS_Store", T.names(&m, "look at @", &b));
 }

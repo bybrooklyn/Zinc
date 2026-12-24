@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const tool = @import("tool.zig");
 const beneath = @import("beneath.zig");
 const files = @import("files.zig");
+const letters = @import("letters.zig");
 const listing = @import("listing.zig");
 const pattern = @import("pattern.zig");
 const vm = @import("pattern_vm.zig");
@@ -206,7 +207,11 @@ const Walk = struct {
 
     fn fits(w: *const Walk, path: []const u8, name: []const u8) bool {
         if (w.glob.len == 0) return true;
-        return globs(w.glob, if (std.mem.indexOfScalar(u8, w.glob, '/') != null) path else name);
+        const s = if (std.mem.indexOfScalar(u8, w.glob, '/') != null) path else name;
+        if (globs(w.glob, s)) return true;
+        if (letters.plain(w.glob) or letters.plain(s)) return false;
+        var b: [2][2048]u8 = undefined;
+        return globs(letters.apart(&b[0], w.glob) orelse return false, letters.apart(&b[1], s) orelse return false);
     }
 };
 
@@ -359,6 +364,7 @@ fn scan(a: Allocator, io: std.Io, root: Dir, list: []const []const u8, m: *const
 }
 
 test {
+    _ = letters;
     _ = @import("pattern_test.zig");
     _ = @import("search_test.zig");
 }
