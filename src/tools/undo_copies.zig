@@ -20,8 +20,19 @@ const max_clones = 20_000;
 const max_fresh = 64 << 20; // a clone waits until its file is on the drive: not for more than this
 const fresh_s = 40; // Linux writes out what is older than 30 s
 
-/// For tests: as on a drive without clones.
+const low_bytes = 10 << 30; // free on the drive, or 3% of it: with less, no clone is made or kept
+
+/// For tests: as on a drive without clones, and one with little room or enough.
 pub var no_clones = false;
+pub var low: ?bool = null;
+
+/// Whether the drive has so little room that what the user deletes has to be free at once.
+pub fn isLow(fd: std.Io.File.Handle) bool {
+    if (comptime @import("builtin").os.tag != .linux) return false; // no clones there
+    if (low) |x| return x;
+    const st = room(fd);
+    return st[0] < low_bytes or st[0] < st[1] / 100 * 3;
+}
 
 /// The files git does not hold, as they last were.
 pub const Copies = struct {
@@ -38,6 +49,7 @@ pub const Copies = struct {
     can: bool = true, // clone, as far as it is known
     clones: u32 = 0, // the last one's number
     dir: bool = false, // their folder is there
+    held: u64 = 0, // bytes of files with a clone
     round: u32 = 0,
 
     const At = struct { at: u64, clone: u32 = 0, round: u32 = 0, size: u64, ino: u64, mtime: i64, ctime: i64 };
@@ -81,6 +93,8 @@ pub const Copies = struct {
     /// Clone one file: false when that cannot be.
     fn cloned(c: *Copies, u: *Undo, e: *Entry) !bool {
         if (!c.can or no_clones or c.map.count() > max_clones) return false;
+        // they hold what the user deletes by hand, too, until the next command
+        if (e.size > u.max_big or c.held + e.size > @import("undo.zig").max_clones_all) return false;
         var b: [std.fs.max_path_bytes]u8 = undefined;
         if (!c.dir) try @import("../sys/private.zig").dirPath(u.io, try clonePath(u, &b, 0));
         c.dir = true;
@@ -98,6 +112,7 @@ pub const Copies = struct {
             return false;
         }
         c.clones += 1;
+        c.held += e.size;
         e.clone = c.clones;
         return true;
     }
@@ -124,14 +139,19 @@ pub const Copies = struct {
     pub fn fill(c: *Copies, u: *Undo, a: Allocator, list: []Entry, ms: ?i64) !void {
         c.short = false;
         c.round +%= 1;
+        c.held = 0;
+        const tight = isLow(u.dir.handle);
         var need: std.ArrayList(*Entry) = .empty;
         var sum: u64 = 0;
         var used: u64 = 0;
         for (list) |*e| {
             if (e.kind != .file or e.out != .no or (e.oid.len == u.idLen() and !e.racy)) continue;
-            if (c.map.getPtr(e.path)) |x| if (x.size == e.size and x.ino == e.ino and x.mtime == e.mtime and x.ctime == e.ctime) {
+            if (c.map.getPtr(e.path)) |x| if (!(tight and x.clone != 0) and x.size == e.size and x.ino == e.ino and x.mtime == e.mtime and x.ctime == e.ctime) {
                 x.round = c.round;
-                if (x.clone != 0) e.clone = x.clone else {
+                if (x.clone != 0) {
+                    e.clone = x.clone;
+                    c.held += e.size;
+                } else {
                     e.at = x.at;
                     used += e.size;
                 }
@@ -148,8 +168,7 @@ pub const Copies = struct {
                 return x.size < y.size;
             }
         }.less);
-        const room = free(c.file.?);
-        const full = room < min_free + sum;
+        const full = room(c.file.?.handle)[0] < min_free + sum;
         const clock = listing.clock(.REALTIME_COARSE);
         const until = if (ms) |x| listing.clock(.MONOTONIC) + x * std.time.ns_per_ms else std.math.maxInt(i64);
         const buf = try a.alloc(u8, 1 << 20);
@@ -157,12 +176,12 @@ pub const Copies = struct {
         for (need.items) |e| {
             if (!c.short and (c.stop.load(.acquire) or listing.clock(.MONOTONIC) > until)) c.short = true;
             const fresh = e.size > max_fresh and clock - e.mtime < fresh_s * std.time.ns_per_s;
-            if (e.size >= min_clone and !c.short and !fresh and room > min_free and try c.cloned(u, e)) {
+            if (e.size >= min_clone and !c.short and !fresh and !tight and try c.cloned(u, e)) {
                 try c.put(u.gpa, e, .{ .at = 0, .clone = e.clone, .round = c.round, .size = e.size, .ino = e.ino, .mtime = e.mtime, .ctime = settled(e) });
                 continue;
             }
             if (e.size > max_file) {
-                e.no = if (c.short) .much else if (fresh and c.can and !no_clones) .fresh else .large;
+                e.no = if (c.short) .much else if (tight) .full else if (fresh and c.can and !no_clones) .fresh else .large;
                 continue;
             }
             if (full or c.short or c.end + have + e.size > max_copies) {
@@ -263,8 +282,9 @@ pub fn readAhead(u: *Undo) void {
     }.run, .{u}) catch null;
 }
 
-fn free(f: std.Io.File) u64 {
-    if (comptime @import("builtin").os.tag == .macos) return linux.freeOf(f.handle);
-    var st: [15]u64 = undefined; // struct statfs: the block's size, then 3 on the blocks free to us
-    return if (linux.errno(linux.syscall2(.fstatfs, @intCast(f.handle), @intFromPtr(&st))) == .SUCCESS) st[1] *| st[4] else 0;
+/// Bytes free to us, and in all, on the drive this is on.
+fn room(fd: std.Io.File.Handle) [2]u64 {
+    if (comptime @import("builtin").os.tag == .macos) return .{ linux.freeOf(fd), 0 };
+    var st: [15]u64 = undefined; // struct statfs: a block's size, then how many there are, are free, and are free to us
+    return if (linux.errno(linux.syscall2(.fstatfs, @intCast(fd), @intFromPtr(&st))) == .SUCCESS) .{ st[1] *| st[4], st[1] *| st[2] } else .{ 0, 0 };
 }

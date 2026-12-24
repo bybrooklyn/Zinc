@@ -257,9 +257,9 @@ const Report = struct {
         for ([_]struct { undo_zig.Why, []const u8 }{
             .{ .large, "Left alone, too large to keep a copy of" },
             .{ .much, "Left alone, too much here to keep a copy of everything" },
-            .{ .full, "Left alone, the drive had no room for a copy" },
+            .{ .full, "Left alone, the drive had too little room to keep a copy" },
             .{ .lost, "Left alone, no copy could be made" },
-            .{ .old, "Left alone, its copy made room for newer ones" },
+            .{ .old, "Left alone, its copy had to make room" },
             .{ .fresh, "Left alone, it was large and still on its way to the drive, so there is no copy" },
         }) |w| {
             var l: Names = .empty;

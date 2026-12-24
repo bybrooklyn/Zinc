@@ -473,7 +473,10 @@ the project's folder, and says what became of each file. Twice goes back two exc
   file without a name, up to 128 MB, the small ones first. Copying 5,000 files takes about 15 ms.
   Files of 1 MB and more are cloned instead where the drive can do that (btrfs, XFS: tools/clone.zig),
   at any size, in a third of a millisecond each and without taking room. What a command then deletes
-  or changes stays in the clone: up to 4 GB for a conversation and 8 GB in all, the oldest go first.
+  or changes stays in the clone for 7 days: up to 2 GB for a conversation and 4 GB in all, the oldest go
+  first. With less than 10 GB or 3% of the drive free no clone is made, and those there are go at the
+  next command or start of a chat, so that room somebody makes is there; /undo then says that it has no
+  copy.
   It begins with the chat's first tool call, while the model writes; a command waits up to 1 s for
   it, which only a large folder without git needs, once.
 - A file that git ignores counts like any other up to 64 KB: git could not bring a `.env` back. So

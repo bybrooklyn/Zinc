@@ -8,6 +8,7 @@ const private = @import("../sys/private.zig");
 const libc = @import("../sys/pc.zig").c;
 const builtin = @import("builtin");
 const listing = @import("listing.zig");
+const copies_zig = @import("undo_copies.zig");
 pub const Why = listing.Why;
 const Allocator = std.mem.Allocator;
 const cwd = std.Io.Dir.cwd;
@@ -15,9 +16,10 @@ const cwd = std.Io.Dir.cwd;
 pub const max_file = 16 << 20; // one file, copied
 pub const max_large = 256 << 20; // one that git holds
 const max_all = 512 << 20;
-const max_clones = 4 << 30; // cloned files of one conversation; they hold what the user deleted
-const max_clones_all = 8 << 30;
+const max_clones = 2 << 30; // cloned files of one conversation; they hold what the user deleted
+pub const max_clones_all = 4 << 30;
 const max_age = 14 * std.time.ns_per_day;
+const max_age_clones = 7 * std.time.ns_per_day;
 
 /// A file: what is in it by its hash (0: not read), else by its size, time and number.
 pub const File = struct {
@@ -243,7 +245,8 @@ pub const Undo = struct {
     /// A clone of the file `name` in `d`, for the way back.
     pub fn keepClone(u: *Undo, d: std.Io.Dir, name: []const u8, size: u64) !u64 {
         try u.start();
-        if (size + try u.bigs(null) > 2 * u.max_big) return error.NotKept;
+        if (copies_zig.isLow(u.dir.handle)) return error.DriveLow;
+        if (size + try u.bigs(null) > u.max_big) return error.NotKept;
         const f = try d.openFile(u.io, name, .{ .follow_symlinks = false });
         defer f.close(u.io);
         var n: u64 = undefined;
@@ -262,6 +265,10 @@ pub const Undo = struct {
     /// Clones that no step names go (a /redo that is over), then the oldest, until one of `size`
     /// bytes fits.
     fn makeRoom(u: *Undo, size: u64) !void {
+        if (copies_zig.isLow(u.dir.handle)) {
+            try u.dropBigs();
+            return error.DriveLow;
+        }
         if (size > u.max_big) return error.NotKept;
         var sum = size + try u.bigs(null);
         if (sum <= u.max_big) return;
@@ -276,6 +283,23 @@ pub const Undo = struct {
             x.file.big = 0;
             x.file.no = .old;
         };
+    }
+
+    /// The drive has little room left: all clones of this conversation go.
+    pub fn dropBigs(u: *Undo) !void {
+        if (u.log == null) return;
+        for ([_][]Step{ u.steps.items, u.undone.items }) |l| for (l) |*s| for (@constCast(s.changes)) |*c| for ([_]*State{ &c.was, &c.now }) |x| if (x.* == .file and x.file.big != 0) {
+            x.file.big = 0;
+            x.file.no = .full;
+        };
+        _ = try u.bigs(&.empty);
+    }
+
+    /// Whether a clone is there still: the log does not say when one had to go.
+    pub fn hasBig(u: *const Undo, n: u64) bool {
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        cwd().access(u.io, u.bigPath(&b, n) catch return false, .{}) catch return false;
+        return true;
     }
 
     /// How much the clones here are together; with `only`: the others are deleted.
@@ -669,6 +693,7 @@ pub fn sweep(gpa: Allocator, io: std.Io, base: []const u8, chats: []const u8, no
     const a = ar.allocator();
     var d = cwd().openDir(io, base, .{ .iterate = true }) catch return;
     defer d.close(io);
+    const low = copies_zig.isLow(d.handle);
     const One = struct { name: []const u8, at: i96, size: u64, big: u64 = 0, bigs: []const []const u8 = &.{} };
     var all: std.ArrayList(One) = .empty;
     var it = d.iterate();
@@ -701,7 +726,12 @@ pub fn sweep(gpa: Allocator, io: std.Io, base: []const u8, chats: []const u8, no
         var o = own.iterate();
         while (o.next(io) catch null) |x| if (std.mem.startsWith(u8, x.name, "big-")) {
             const p = try std.fs.path.join(a, &.{ name, x.name });
-            one.big += (d.statFile(io, p, .{}) catch continue).size;
+            const st = d.statFile(io, p, .{}) catch continue;
+            if (low or now - st.ctime.nanoseconds > max_age_clones) { // (its last change is when it came here)
+                d.deleteFile(io, p) catch {};
+                continue;
+            }
+            one.big += st.size;
             try bigs.append(a, p);
         };
         one.bigs = bigs.items;

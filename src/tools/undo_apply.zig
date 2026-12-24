@@ -67,6 +67,10 @@ pub fn apply(u: *Undo, a: Allocator, items: []Item) ![]Item {
     var git: std.ArrayList(*Item) = .empty;
     var goes: std.AutoHashMapUnmanaged(u64, *Item) = .empty; // files by their number, and by what is in them: one may be another's old self
     for (items) |*x| {
+        if (x.to == .file and x.to.file.big != 0 and !u.hasBig(x.to.file.big)) {
+            x.to.file.big = 0;
+            x.to.file.no = .old;
+        }
         x.now = look(u, a, x.path, (x.from == .file and x.from.file.hash != 0) or (x.to == .file and x.to.file.hash != 0));
         if (x.now.same(x.to)) x.did = .nothing else if (!x.now.same(x.from) and !(x.now == .dir and x.from == .dir) and x.from != .other) x.did = .changed;
         if (x.did == .waits and x.now == .dir and x.to == .dir and x.to.dir & 0o700 == 0o700) { // now, or what is in it cannot be seen
@@ -197,7 +201,7 @@ fn run(x: *Item, r: anyerror!void) void {
 /// The same contents in another step: a file moved or got another mode, and was changed later.
 fn copyOf(u: *const Undo, f: File) ?File {
     for (u.steps.items) |s| for (s.changes) |c| for ([_]State{ c.was, c.now }) |x|
-        if (x == .file and (x.file.kept() or x.file.oid != null) and x.file.sameBytes(f)) return x.file;
+        if (x == .file and (x.file.at != null or x.file.oid != null or (x.file.big != 0 and u.hasBig(x.file.big))) and x.file.sameBytes(f)) return x.file;
     return null;
 }
 
@@ -208,7 +212,10 @@ fn saved(u: *Undo, path: []const u8, f: File) File {
     if (f.size > undo_zig.max_file) {
         const at = At.of(u, path) catch return x;
         defer at.close(u);
-        x.big = u.keepClone(at.d, at.name, f.size) catch return x;
+        x.big = u.keepClone(at.d, at.name, f.size) catch |e| {
+            if (e == error.DriveLow) x.no = .full;
+            return x;
+        };
         x.no = .none;
         return x;
     }

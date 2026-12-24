@@ -24,6 +24,7 @@ const Box = struct {
     fn init(b: *Box) !void {
         if (shell.check(testing.allocator, io) != null) return error.SkipZigTest;
         b.* = .{ .tmp = testing.tmpDir(.{}), .ar = .init(testing.allocator), .p = undefined, .base = undefined };
+        if (copies.low == null) copies.low = false; // the drive the tests run on may be
         try b.tmp.dir.createDirPath(io, "p");
         b.base = try std.fmt.allocPrint(b.a(), "{s}/undo", .{try b.tmp.dir.realPathFileAlloc(io, ".", b.a())});
         b.p = try b.open();
@@ -40,6 +41,7 @@ const Box = struct {
         b.p.deinit();
         b.ar.deinit();
         b.tmp.cleanup();
+        copies.low = null;
     }
 
     fn a(b: *Box) std.mem.Allocator {
@@ -49,6 +51,15 @@ const Box = struct {
     /// The user, or another program: nobody watches.
     fn user(b: *Box, cmd: []const u8) !void {
         const r = try std.process.run(b.a(), io, .{ .argv = &.{ "bash", "-ec", if (mac) try std.mem.concat(b.a(), u8, &.{ gnu, cmd }) else cmd }, .cwd = .{ .dir = b.p.dir } });
+        if (!r.term.success()) {
+            std.debug.print("{s}\n{s}\n", .{ cmd, r.stderr });
+            return error.TestUnexpectedResult;
+        }
+    }
+
+    /// The same in the folder over the project, where undo's own is.
+    fn sh(b: *Box, cmd: []const u8) !void {
+        const r = try std.process.run(b.a(), io, .{ .argv = &.{ "bash", "-ec", cmd }, .cwd = .{ .dir = b.tmp.dir } });
         if (!r.term.success()) {
             std.debug.print("{s}\n{s}\n", .{ cmd, r.stderr });
             return error.TestUnexpectedResult;
@@ -708,6 +719,70 @@ test "undo: clones have a limit, the oldest go first, and what is gone from the 
     b.p.undo.row = 5;
     try b.run("echo y > x");
     try b.user("[ $(ls ../undo/new-*-clones | wc -l) = 0 ]");
+}
+
+test "undo: with little room on the drive no clone is made or kept, and /undo says it has no copy" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    copies.low = false;
+    try b.p.undo.named("c1");
+    try b.user(big ++ "big b1; big b2; big b3; big b4; echo old > small");
+    const at = struct {
+        fn at(x: *Box, name: []const u8) ![]const u8 {
+            return std.fs.path.join(x.a(), &.{ x.p.root, name });
+        }
+    }.at;
+    try b.run("eval 'rm b1'");
+    if (!b.p.undo.copies.can) return error.SkipZigTest;
+    try b.user("[ $(ls ../undo/c1 | grep -c big-) = 1 ]");
+    try testing.expect(try b.p.undo.covers(try at(&b, "b2"), null));
+    copies.low = true; // now it is nearly full
+    try testing.expect(!try b.p.undo.covers(try at(&b, "b2"), null)); // so a delete by its name asks
+    b.p.undo.row = 1;
+    try b.run("eval 'rm b2; echo new > small'");
+    try b.user("[ $(ls ../undo/c1 | grep -c big-) = 0 ]; [ $(ls ../undo/new-*-clones | wc -l) = 0 ]");
+    const items = try b.undo(0);
+    for ([_][2][]const u8{ .{ "b1", "full" }, .{ "b2", "full" }, .{ "small", "back" } }) |w| try testing.expectEqualStrings(w[1], did(items, w[0])); // small files are kept as ever
+    // a clone that went while the chat was closed: its log still names it
+    copies.low = false;
+    b.p.undo.row = 2;
+    try b.run("eval 'rm b3'");
+    b.p.deinit();
+    const now = std.Io.Clock.real.now(io).nanoseconds;
+    try undo_zig.sweep(testing.allocator, io, b.base, "", now + 6 * std.time.ns_per_day);
+    try b.sh("[ $(ls undo/c1 | grep -c big-) = 1 ]");
+    try undo_zig.sweep(testing.allocator, io, b.base, "", now + 8 * std.time.ns_per_day); // the log stays 14 days, a clone 7
+    try b.sh("[ $(ls undo/c1 | grep -c big-) = 0 ]; [ -e undo/c1/log ]");
+    b.p = try b.open();
+    try b.p.undo.open("c1");
+    try testing.expectEqualStrings("old", did(try b.undo(2), "b3"));
+    // one that is larger than all that may be kept gets no clone
+    b.p.undo.max_big = 10_000_000;
+    try testing.expect(!try b.p.undo.covers(try at(&b, "b4"), null));
+}
+
+test "undo: all conversations together hold 4 GB of clones, the newest first; none when the drive is nearly full" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    copies.low = false;
+    const now = std.Io.Clock.real.now(io).nanoseconds;
+    for ([_][]const u8{ "c1", "c2", "c3" }, 1..) |n, age| { // sparse: they take no room
+        const d = try std.fs.path.join(b.a(), &.{ b.base, n });
+        try std.Io.Dir.cwd().createDirPath(io, d);
+        for ([_][]const u8{ "log", "pack", "big-1" }) |x| {
+            const f = try std.Io.Dir.cwd().createFile(io, try std.fs.path.join(b.a(), &.{ d, x }), .{});
+            defer f.close(io);
+            if (x[0] == 'b') try f.setLength(io, 1_900_000_000);
+            try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = now - @as(i96, @intCast(age)) * std.time.ns_per_hour } } });
+        }
+    }
+    try undo_zig.sweep(testing.allocator, io, b.base, "", now);
+    try b.sh("[ \"$(cd undo; ls -d c?/big-1 | tr '\\n' ' ')\" = 'c1/big-1 c2/big-1 ' ]; [ -e undo/c3/log ]");
+    copies.low = true;
+    try undo_zig.sweep(testing.allocator, io, b.base, "", now);
+    try b.sh("[ $(find undo -name 'big-*' | wc -l) = 0 ]; [ -e undo/c1/log ]");
 }
 
 test "undo: when the copies move to a new file, none is looked for at its old place" {

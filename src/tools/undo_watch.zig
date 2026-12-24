@@ -43,6 +43,7 @@ pub fn begin(u: *Undo) !?*Watch {
     if (comptime !works) return null;
     if (u.base.len == 0) return null;
     const wait = u.copies.settle(u.io, u.copies.wait);
+    if (copies.isLow(u.dir.handle)) try u.dropBigs();
     var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     errdefer ar.deinit();
     const w = try ar.allocator().create(Watch);
@@ -235,7 +236,7 @@ fn contents(u: *Undo, a: Allocator, pairs: []Pair) !void {
         if (b.clone != 0) {
             cloned(u, p) catch |e| {
                 if (e == error.OutOfMemory) return e;
-                p.old.file.no = .full;
+                p.old.file.no = if (e == error.NotKept) .large else .full;
             };
             continue;
         }
