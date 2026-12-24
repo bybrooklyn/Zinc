@@ -46,7 +46,7 @@ cd your-project
 zinc                         # or: zinc "fix the failing test"
 ```
 
-`zinc` is a coding agent in the terminal, made for this one model. It reads, searches and edits the project's files and runs its commands. It uses the running server and starts one when there is none.
+`zinc` is a coding agent in the terminal, made for this one model. It reads, searches and edits the project's files and runs its commands. It uses the running server and starts one when there is none. The agent itself takes 9 MB of RAM when it opens. The server and the model need the rest.
 
 - On Linux, commands run in a sandbox. They can change the project and use the web. They cannot reach your logins. Before it pushes, publishes or deletes for good it asks, unless you told it to do exactly that. macOS and Windows have no sandbox yet, so it runs no commands there.
 - `/undo` takes back a message and what it did to your files, including what its commands did.
