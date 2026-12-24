@@ -121,6 +121,7 @@ pub const Want = struct {
     mirror_ctx: ?usize = null, // ZINC_MIRROR_CTX: tokens the plan reserves for the mirror (it grows past them)
     borrow: bool = false, // the cache may hold the mirror's unbuilt room (xadapt.borrow)
     lends: bool = false, // serve, whose adapter takes that room back: borrow unless ZINC_MIRROR_BORROW=0 (CUDA; the others are not measured)
+    slots_only: bool = false, // no whole layers unless all of them fit (serve with trellis experts, whose slots start full: +13 to 24% tok/s, 2026-12-24)
     adaptive: bool = false, // xadapt's runtime budgets: 1-7 slots a layer, 64 MB grains (never the startup plan)
     keep: ?u64 = null, // VRAM left free for other programs (keepSet): planned as if taken
     xcache_max: ?u64 = null, // most VRAM the routed experts hold, slots and resident layers (cacheMax)
@@ -370,6 +371,7 @@ pub fn split(z: Sizes, left_: u64, w: Want) Split {
     var r: Split = .{};
     const per = z.slot * z.experts;
     var auto_res = if (per == 0 or w.xcache_mb != null) 0 else @min(left / per, residentFor(left / @max(1, z.slot), z.layers, z.experts, cache_first));
+    if (w.slots_only and auto_res < z.layers) auto_res = 0;
     // (cache-first is residentFor's job: layers only past cache_first slots a layer;
     // a second guard here was a no-op for >96-expert models, so it is gone.)
     // the cache goes in 256 MB steps: a layer back to it while that leaves it under cache_first a layer

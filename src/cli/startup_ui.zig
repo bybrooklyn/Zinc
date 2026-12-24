@@ -19,6 +19,7 @@ pub const Facts = struct {
     ctx: usize = 0,
     sessions: usize = 0,
     mtp: bool = false,
+    dspine2: bool = false, // it drafts, not the MTP head
     batched: bool = false,
     keep: ?u64 = null, // VRAM kept free for other programs, when set (vram_knobs)
     cache_max: ?u64 = null, // the experts' VRAM cap, when set
@@ -288,7 +289,7 @@ pub const Filter = struct {
         f.style.off(w) catch {};
         var cb: [16]u8 = undefined;
         f.style.on(w, ui.dim) catch {};
-        w.print("\n{s: >16}context {s}, {d} session{s}, MTP {s}{s}; OpenAI and Anthropic APIs", .{ "", ui.count(&cb, fx.ctx), fx.sessions, if (fx.sessions == 1) "" else "s", if (fx.mtp) "on" else "off", if (fx.batched) ", batched" else "" }) catch {};
+        w.print("\n{s: >16}context {s}, {d} session{s}, {s}{s}; OpenAI and Anthropic APIs", .{ "", ui.count(&cb, fx.ctx), fx.sessions, if (fx.sessions == 1) "" else "s", if (fx.dspine2) "DSpine2 on" else if (fx.mtp) "MTP on" else "MTP off", if (fx.batched) ", batched" else "" }) catch {};
         if (fx.keep != null or fx.cache_max != null) {
             w.print("\n{s: >16}", .{""}) catch {};
             @import("vram_knobs.zig").describe(.{ .keep = fx.keep, .cache_max = fx.cache_max }, w) catch {};
