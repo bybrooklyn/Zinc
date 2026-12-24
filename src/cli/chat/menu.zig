@@ -1,6 +1,8 @@
 //! What shows under the line as you type: the commands after a "/", a command's values,
 //! the project's files after an "@". The nearest match comes first; a lone "/" shows the
-//! commands used most.
+//! commands used most. A command found by what its description says is only shown: Enter runs
+//! what was named, and never something that changes the project on a guess (2026-12-24: /files
+//! ran /undo, /style committed).
 const std = @import("std");
 const cmds = @import("commands.zig");
 const files = @import("files.zig");
@@ -17,6 +19,7 @@ pub const Menu = struct {
     kind: enum { none, command, value, file } = .none,
     hits: std.ArrayList(Hit) = .empty,
     sel: usize = 0,
+    moved: bool = false, // the user chose the row: arrows, wheel or a click
     /// the word the hits are for, and where it begins in the line
     word: std.ArrayList(u8) = .empty,
     from: usize = 0,
@@ -25,7 +28,9 @@ pub const Menu = struct {
     window: [shown + 1]Row = undefined,
     where: [40]u8 = undefined, // "1-8 of 31"
 
-    const Hit = struct { name: []const u8, note: []const u8 = "", arg: cmds.Arg = .none, score: i32 = 0, at: usize = 0 };
+    /// What of a command the word met: its description, letters of its name, or the name's start.
+    const How = enum { words, name, start };
+    const Hit = struct { name: []const u8, note: []const u8 = "", arg: cmds.Arg = .none, score: i32 = 0, at: usize = 0, how: How = .start, acts: bool = false };
 
     pub fn deinit(m: *Menu) void {
         m.hits.deinit(m.gpa);
@@ -67,6 +72,7 @@ pub const Menu = struct {
         if (m.kind == .file and was != .file) m.read();
         m.shut = false;
         m.sel = 0;
+        m.moved = false;
         m.word.clearRetainingCapacity();
         m.word.appendSlice(m.gpa, word) catch {};
         m.find(line, word) catch {};
@@ -83,13 +89,13 @@ pub const Menu = struct {
             .none => {},
             .command => {
                 // (as good a match: the more used first)
-                for (cmds.list[0..4]) |c| try m.command(c.name, c.desc, c.arg, word);
+                for (cmds.list[0..4]) |c| try m.command(c, word);
                 next: for (cmds.tasks) |c| {
                     for (m.skills) |k| if (std.mem.eql(u8, k.name, c.name)) continue :next; // the user's own goes before
-                    try m.command(c.name, c.desc, .optional, word);
+                    try m.command(.{ .name = c.name, .desc = c.desc, .arg = .optional, .acts = true }, word);
                 }
-                for (cmds.list[4..]) |c| try m.command(c.name, c.desc, c.arg, word);
-                for (m.skills) |c| try m.command(c.name, c.desc, c.arg, word);
+                for (cmds.list[4..]) |c| try m.command(c, word);
+                for (m.skills) |c| try m.command(.{ .name = c.name, .desc = c.desc, .arg = c.arg, .acts = true }, word);
             },
             .value => for (cmds.values(line[0 .. m.from - 1])) |v| if (score(v.name, word)) |s|
                 try m.hits.append(m.gpa, .{ .name = v.name, .note = v.note, .score = s, .at = m.hits.items.len }),
@@ -113,19 +119,42 @@ pub const Menu = struct {
         if (m.kind != .command and m.hits.items.len > 0 and std.mem.eql(u8, m.hits.items[0].name, word)) m.hits.clearRetainingCapacity();
     }
 
-    fn command(m: *Menu, name: []const u8, desc: []const u8, arg: cmds.Arg, word: []const u8) !void {
-        const s = score(name[1..], word[1..]) orelse inWords(desc, word[1..]) orelse return;
-        try m.hits.append(m.gpa, .{ .name = name, .note = desc, .arg = arg, .score = @divTrunc(s, 100), .at = m.hits.items.len });
+    fn command(m: *Menu, c: cmds.Named, word: []const u8) !void {
+        const q = word[1..];
+        const named = score(c.name[1..], q);
+        const s = named orelse inWords(c.desc, q) orelse return;
+        const whole = std.ascii.eqlIgnoreCase(c.name[1..], q);
+        const how: How = if (named == null) .words else if (q.len > 0 and std.ascii.startsWithIgnoreCase(c.name[1..], q)) .start else .name;
+        try m.hits.append(m.gpa, .{ .name = c.name, .note = c.desc, .arg = c.arg, .score = if (whole) 100 else @divTrunc(s, 100), .at = m.hits.items.len, .how = how, .acts = c.acts });
+    }
+
+    /// Whether a row is chosen: by the user, or by what was typed. Else Enter is for the line as it is.
+    pub fn marked(m: *const Menu) bool {
+        return m.moved or m.hits.items[0].how != .words;
+    }
+
+    /// Enter may run it at once: the user chose it, or began its name. Where other names begin so
+    /// too, only what changes nothing.
+    fn sure(m: *const Menu, h: Hit) bool {
+        if (m.kind != .command or m.moved) return true;
+        if (h.how != .start) return false;
+        if (!h.acts or h.name.len == m.word.items.len) return true;
+        return m.hits.items.len < 2 or m.hits.items[1].how != .start;
     }
 
     pub fn move(m: *Menu, by: isize) void {
         const n: isize = @intCast(m.hits.items.len);
-        if (n > 0) m.sel = @intCast(@mod(@as(isize, @intCast(m.sel)) + by, n));
+        if (n == 0) return;
+        const from: isize = if (m.marked()) @intCast(m.sel) else if (by > 0) -1 else 0;
+        m.sel = @intCast(@mod(from + by, n));
+        m.moved = true;
     }
 
     /// The wheel over it: as `move`, but it stops at the ends.
     pub fn turn(m: *Menu, by: isize) void {
-        if (m.hits.items.len > 0) m.sel = @intCast(std.math.clamp(@as(isize, @intCast(m.sel)) + by, 0, @as(isize, @intCast(m.hits.items.len - 1))));
+        if (m.hits.items.len == 0) return;
+        m.sel = @intCast(std.math.clamp(@as(isize, @intCast(m.sel)) + by, 0, @as(isize, @intCast(m.hits.items.len - 1))));
+        m.moved = true;
     }
 
     /// The rows in view, the chosen one marked.
@@ -133,7 +162,7 @@ pub const Menu = struct {
         if (!m.open()) return &.{};
         const n = @min(m.hits.items.len, shown);
         const first = @min(m.sel -| (n - 1), m.hits.items.len - n);
-        for (m.window[0..n], m.hits.items[first..][0..n], first..) |*r, h, i| r.* = .{ .name = h.name, .note = h.note, .on = i == m.sel };
+        for (m.window[0..n], m.hits.items[first..][0..n], first..) |*r, h, i| r.* = .{ .name = h.name, .note = h.note, .on = i == m.sel and m.marked() };
         if (m.hits.items.len <= shown) return m.window[0..n];
         m.window[n] = .{ .name = "", .note = std.fmt.bufPrint(&m.where, "{d}-{d} of {d}", .{ first + 1, first + n, m.hits.items.len }) catch "" };
         return m.window[0 .. n + 1];
@@ -144,15 +173,17 @@ pub const Menu = struct {
         const n = @min(m.hits.items.len, shown);
         if (!m.open() or row >= n) return false;
         m.sel = @min(m.sel -| (n - 1), m.hits.items.len - n) + row;
+        m.moved = true;
         return true;
     }
 
-    /// Put the chosen one into the line. True: the line is a whole command, to be run.
+    /// Put the chosen one into the line. True: the line is a whole command, and may be run.
     pub fn take(m: *Menu, ed: *Editor) !bool {
         const h = m.hits.items[m.sel];
         const line = ed.line();
         const end = @min(ed.cur, line.len);
         const more = h.arg == .needed or m.kind == .file;
+        const run = !more and m.sure(h);
         const space = more and (end == line.len or line[end] != ' ');
         const s = try std.fmt.allocPrint(m.gpa, "{s}{s}{s}{s}", .{ line[0..m.from], h.name, if (space) " " else "", line[end..] });
         defer m.gpa.free(s);
@@ -160,7 +191,7 @@ pub const Menu = struct {
         try ed.setLine(s);
         ed.cur = @min(cur, s.len);
         m.hits.clearRetainingCapacity();
-        return !more;
+        return run;
     }
 };
 
@@ -216,7 +247,7 @@ test "a slash shows the common commands, letters the nearest, values after a com
     try std.testing.expectEqual(@as(usize, shown + 1), m.rows().len); // and where in the list they are
     try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "/th", &b), ">/think"));
     try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "/hsty", &b), ">/history")); // letters in order
-    try std.testing.expect(std.mem.indexOf(u8, T.names(&m, "/picture", &b), "/image") != null); // by what it does
+    try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "/picture", &b), "/image")); // by what it does: shown, not chosen
     try std.testing.expectEqualStrings(">high hide xhigh", T.names(&m, "/think hi", &b));
     for ([_][]const u8{ "", "hello", "//x", "/home/me/a.py", "/zzzz", "/think high", "a /x" }) |l| try std.testing.expectEqualStrings("", T.names(&m, l, &b));
 }
@@ -256,6 +287,43 @@ test "the arrows choose, Esc shuts, and the chosen one lands in the line" {
     try std.testing.expect(m.open());
     m.move(-1);
     try std.testing.expect(m.sel == m.hits.items.len - 1);
+}
+
+test "Enter runs what was named: no command by its description, and none that changes something on a guess" {
+    const a = std.testing.allocator;
+    var hist = @import("history.zig").History.init(a, 4);
+    defer hist.deinit();
+    var ed = Editor.init(a, &hist);
+    defer ed.deinit();
+    const skills = [_]cmds.Named{.{ .name = "/contract", .desc = "a skill" }};
+    var m: Menu = .{ .gpa = a, .io = std.testing.io, .skills = &skills };
+    defer m.deinit();
+    const Got = enum { none, line, run }; // nothing chosen; it lands in the line; it runs
+    for ([_]struct { []const u8, Got, []const u8 }{
+        .{ "/files", .none, "" }, .{ "/style", .none, "" }, .{ "/message", .none, "" }, .{ "/speed", .none, "" }, // in descriptions
+        .{ "/undo", .run, "/undo" },      .{ "/un", .run, "/undo" },       .{ "/commit", .run, "/commit" }, .{ "/com", .line, "/commit" }, // (/compact begins so too)
+        .{ "/co", .line, "/commit" },     .{ "/r", .line, "/redo" },       .{ "/th", .run, "/think" },      .{ "/he", .run, "/help" },
+        .{ "/contr", .run, "/contract" }, .{ "/hsty", .line, "/history" }, .{ "/d", .line, "/undo" },       .{ "/", .line, "/plan" },
+    }) |x| {
+        try ed.setLine(x[0]);
+        m.follow(ed.line(), ed.cur);
+        errdefer std.debug.print("typed: {s}\n", .{x[0]});
+        try std.testing.expect(m.open());
+        try std.testing.expectEqual(x[1] != .none, m.marked());
+        try std.testing.expectEqual(m.marked(), m.rows()[0].on);
+        if (x[1] == .none) continue;
+        try std.testing.expectEqual(x[1] == .run, try m.take(&ed));
+        try std.testing.expectEqualStrings(x[2], ed.line());
+        if (x[1] == .run) continue;
+        m.follow(ed.line(), ed.cur); // it stands there in full now: Enter once more
+        try std.testing.expect(m.marked() and try m.take(&ed));
+        try std.testing.expectEqualStrings(x[2], ed.line());
+    }
+    try ed.setLine("/files"); // but the arrows choose any of them
+    m.follow(ed.line(), ed.cur);
+    m.move(1);
+    try std.testing.expect(m.sel == 0 and m.rows()[0].on and try m.take(&ed));
+    try std.testing.expectEqualStrings("/undo", ed.line());
 }
 
 test "files: the name counts more than the folders, and the rest of the line stays" {

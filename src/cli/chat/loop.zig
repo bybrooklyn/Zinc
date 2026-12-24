@@ -547,11 +547,11 @@ const Composer = struct {
                 try b.pictures(null);
                 return b.menu.follow(b.ed.line(), b.ed.cur);
             },
-            .enter => {
-                const whole = try b.menu.take(&b.ed);
-                if (!whole) try b.pictures(null);
+            .enter => if (b.menu.marked()) {
+                const run_ = try b.menu.take(&b.ed);
+                if (!run_) try b.pictures(null);
                 b.menu.follow(b.ed.line(), b.ed.cur);
-                if (!whole) return;
+                if (!run_) return;
             },
             else => {},
         };

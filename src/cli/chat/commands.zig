@@ -47,35 +47,36 @@ pub const Cmd = union(enum) {
 };
 
 pub const Arg = enum { none, optional, needed };
-/// `skills.zig` lists its own in this shape too.
-pub const Named = struct { name: []const u8, desc: []const u8, arg: Arg = .none };
+/// `skills.zig` lists its own in this shape too. `acts`: it changes the chat, the files or git, or
+/// sets the model to work; the menu wants it named (menu.zig).
+pub const Named = struct { name: []const u8, desc: []const u8, arg: Arg = .none, acts: bool = false };
 
 /// What a "/" shows (menu.zig), the most used first. The sampling ones only stand in /help.
 pub const list = [_]Named{
     .{ .name = "/plan", .desc = "look and plan first, change nothing", .arg = .optional },
-    .{ .name = "/undo", .desc = "take back the last exchange and what it did to files, or /clear" },
-    .{ .name = "/redo", .desc = "bring back what /undo took" },
-    .{ .name = "/clear", .desc = "start a new conversation" },
+    .{ .name = "/undo", .desc = "take back the last exchange and what it did to files, or /clear", .acts = true },
+    .{ .name = "/redo", .desc = "bring back what /undo took", .acts = true },
+    .{ .name = "/clear", .desc = "start a new conversation", .acts = true },
     .{ .name = "/history", .desc = "go on with an earlier conversation", .arg = .optional },
-    .{ .name = "/compact", .desc = "make room: a summary stands for the conversation", .arg = .optional },
+    .{ .name = "/compact", .desc = "make room: a summary stands for the conversation", .arg = .optional, .acts = true },
     .{ .name = "/context", .desc = "what fills the context, and how much room is left" },
     .{ .name = "/btw", .desc = "a quick question beside the work, not kept", .arg = .needed },
     .{ .name = "/copy", .desc = "copy the last answer, or a code block of it" },
     .{ .name = "/config", .desc = "settings: start mode, thinking, notifications" },
     .{ .name = "/think", .desc = "how long it may think", .arg = .optional },
     .{ .name = "/image", .desc = "attach a picture to the next message", .arg = .needed },
-    .{ .name = "/retry", .desc = "answer the last message again" },
+    .{ .name = "/retry", .desc = "answer the last message again", .acts = true },
     .{ .name = "/model", .desc = "who answers: Zinc's own model, or one of a provider", .arg = .optional },
     .{ .name = "/providers", .desc = "OpenRouter, ChatGPT, Ollama and others: connect or remove them", .arg = .optional },
     .{ .name = "/help", .desc = "every command and key" },
     .{ .name = "/stats", .desc = "speed and token counts" },
     .{ .name = "/instructions", .desc = "the AGENTS.md and CLAUDE.md files it follows" },
     .{ .name = "/system", .desc = "show or set the system prompt", .arg = .optional },
-    .{ .name = "/continue", .desc = "go on with a reply that was cut" },
+    .{ .name = "/continue", .desc = "go on with a reply that was cut", .acts = true },
     .{ .name = "/save", .desc = "write the conversation to a file", .arg = .needed },
     .{ .name = "/load", .desc = "read a conversation from a file", .arg = .needed },
     .{ .name = "/max", .desc = "the longest answer, in tokens", .arg = .optional },
-    .{ .name = "/exit", .desc = "quit" },
+    .{ .name = "/exit", .desc = "quit", .acts = true },
     .{ .name = "/skills", .desc = "the skills this chat can load, or you run as /name" },
     .{ .name = "/mcp", .desc = "MCP servers and their tools", .arg = .optional },
     .{ .name = "/hooks", .desc = "your Claude Code hooks, and the project's", .arg = .optional },
