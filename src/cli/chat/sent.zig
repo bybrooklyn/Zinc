@@ -319,7 +319,8 @@ pub fn news(c: *const Chat, a: Allocator, b: Back, idle: i64) ![]const u8 {
     const cost = if (m.entry.plan or !m.far()) 0 else m.model.cost(.{ .write = n });
     if (n < 200_000 or cost < 0.01) return out.items;
     var mb: [24]u8 = undefined;
-    try out.print(a, "{s}This chat is long: the next message has {d}K tokens read again, for about {s}. /compact makes the ones after it cheaper.", .{ if (out.items.len > 0) "\n" else "", n / 1000, @import("who.zig").money(&mb, cost) });
+    var nb: [16]u8 = undefined;
+    try out.print(a, "{s}This chat is long: the next message has {s} tokens read again, for about {s}. /compact makes the ones after it cheaper.", .{ if (out.items.len > 0) "\n" else "", @import("stats.zig").count(&nb, n), @import("who.zig").money(&mb, cost) });
     return out.items;
 }
 

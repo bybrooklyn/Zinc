@@ -492,7 +492,7 @@ test "sent: a long chat at a provider says once what the next message costs" {
     c.eng.remote.last.context = 230_000;
     try t.expectEqualStrings("", try sent.news(c, a, .{ .whole = true }, 3_600_000)); // it is on this computer
     far.entry.url = "https://x.example/v1";
-    try t.expectEqualStrings("This chat is long: the next message has 230K tokens read again, for about $2.30. /compact makes the ones after it cheaper.", try sent.news(c, a, .{ .whole = true }, 3_600_000));
+    try t.expectEqualStrings("This chat is long: the next message has 225K tokens read again, for about $2.30. /compact makes the ones after it cheaper.", try sent.news(c, a, .{ .whole = true }, 3_600_000));
     try t.expectEqualStrings("", try sent.news(c, a, .{ .whole = true }, 60_000)); // still in its cache
     c.eng.remote.last.context = 117_000;
     try t.expectEqualStrings("", try sent.news(c, a, .{ .whole = true }, 3_600_000));
