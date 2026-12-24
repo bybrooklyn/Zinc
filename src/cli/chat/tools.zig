@@ -226,11 +226,34 @@ pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
         const gutter = k.margin + @as(usize, if (n > 0) 5 else 0) + 2;
         if (k.flows) try w.print("{f}", .{Flow{ .own = gutter, .hang = gutter, .cut = true }});
         try w.splatByteAll(' ', k.margin);
-        const tone = if (sign == '-') k.th.del.seq() else if (sign == '+') k.th.add.seq() else "";
-        if (color and tone.len > 0) try w.print("{s}\x1b[{d}X", .{ tone, k.width -| k.margin });
+        const tone = if (!color) "" else if (sign == '-') k.th.del.seq() else if (sign == '+') k.th.add.seq() else "";
+        if (tone.len > 0) try w.print("{s}\x1b[{d}X", .{ tone, k.width -| k.margin });
         if (n > 0) try w.print("{s}{d: >5}{s}", .{ if (color) "\x1b[2m" else "", n, if (color) "\x1b[22m" else "" });
         const c = if (!color) "" else if (l.len > 0 and l[0] == '-') "\x1b[31m" else if (l.len > 0 and l[0] == '+') "\x1b[32m" else "\x1b[2m";
-        try w.print("{s} {f}{s}\n", .{ c, text.safe(l), if (color) "\x1b[0m" else "" });
+        const off = if (color) "\x1b[0m" else "";
+        try w.print("{s} ", .{c});
+        var b: [4096]u8 = undefined;
+        const s: []const u8 = if (k.flows or gutter + 10 > k.width) "" else std.fmt.bufPrint(&b, "{f}", .{text.safe(l)}) catch "";
+        if (s.len == 0) try w.print("{f}", .{text.safe(l)});
+        var i: usize = 0;
+        var col = gutter - 1;
+        while (i < s.len) {
+            const j = text.next(s, i);
+            const tab = s[i] == '\t';
+            const cw = if (tab) 4 else text.seqWidth(s[i..j]);
+            if (col + cw > k.width) {
+                try w.print("{s}\n", .{off});
+                try w.splatByteAll(' ', k.margin);
+                if (tone.len > 0) try w.print("{s}\x1b[{d}X", .{ tone, k.width - k.margin });
+                try w.splatByteAll(' ', gutter - k.margin);
+                try w.writeAll(c);
+                col = gutter;
+            }
+            if (tab) try w.writeAll("    ") else try w.writeAll(s[i..j]);
+            col += cw;
+            i = j;
+        }
+        try w.print("{s}\n", .{off});
     }
 }
 
@@ -254,6 +277,18 @@ pub fn approvalLine(buf: []u8, name_in: []const u8, args: []const u8, width: usi
     var n = @min(name.len, buf.len -| "Allow ? [y/n/always] ".len);
     while (n > 0 and n < name.len and name[n] & 0xc0 == 0x80) n -= 1;
     return std.fmt.bufPrint(buf, "Allow {s}? [y/n/always] ", .{name[0..n]}) catch buf[0..0];
+}
+
+test "a long line of a change goes on behind its number, and not under it" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const hunk = "@@ -8,1 +8,1 @@\n-\treturn a\n+\treturn b + 1234567890 ⚠️ end\n";
+    try renderHunk(&out.writer, hunk, .{ .margin = 2, .width = 30 });
+    try std.testing.expectEqualStrings("      8 -    return a\n      8 +    return b + 123456\n         7890 ⚠️ end\n", out.written());
+    // on its own screen the line is whole, with where it goes on
+    out.clearRetainingCapacity();
+    try renderHunk(&out.writer, hunk, .{ .margin = 2, .width = 30, .flows = true });
+    try std.testing.expectEqualStrings("\x1b[9;9;0;1z      8 -\treturn a\n\x1b[9;9;0;1z      8 +\treturn b + 1234567890 ⚠️ end\n", out.written());
 }
 
 test "a long new file shows its first lines, and how many are left" {
