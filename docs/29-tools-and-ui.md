@@ -442,6 +442,26 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 - Zinc's server is started when it does not run, on the first call. The user's hooks run around the
   tools as in a chat. Conversations are in `/history`. Not on Windows yet.
 
+**From another computer** (Streamable HTTP; off until somebody starts it):
+
+    zinc mcp-server key add laptop
+    zinc mcp-server folder add ~/project
+    zinc mcp-server --http --tailscale
+
+- It listens on 127.0.0.1, or with `--tailscale` on this computer's Tailscale address, port 8391
+  (`--port N`), never on every address. It ends with Ctrl+C.
+- Every request needs a key, from this computer too: `Authorization: Bearer zinc_...`. A key is
+  shown once. `~/.zinc/keys.json` (0600, src/server/keyring.zig) has only its hash, and what it is
+  for: one made here opens nothing else. `key remove NAME` takes it back at once and stops its task.
+- Only folders that were opened, with all in them. The agent reads nothing outside the project then,
+  has none of the user's skills or own instructions, and a sandbox HOME of its own. A key sees only
+  the sessions it began.
+- `Host` has to be this computer's own name or address, a foreign `Origin` or a proxy's header is
+  refused (403). Limits: 1 MiB a message, 16 KB of headers, 24 connections, 120 requests a minute, 3
+  tasks at once. Closing the connection cancels the task.
+- **An open folder is as trusted as whoever has the key**: they can read all in it, and put into a
+  build file what runs with all rights once the user builds there in their own terminal.
+
 ## Streaming events
 On `/zinc/conversations/:id/messages` (and on `/v1/chat/completions` when built-in tools are on),
 the usual deltas plus `event: zinc` SSE events whose data is one of:
