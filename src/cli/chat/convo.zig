@@ -184,6 +184,13 @@ pub const Convo = struct {
         }
     }
 
+    /// Whether the model has set about changing a file in the messages from `from` on.
+    pub fn changedSince(c: *const Convo, from: usize) bool {
+        const l = c.msgs.items;
+        for (l[@min(from, l.len)..]) |m| for (m.calls) |x| if (std.mem.eql(u8, x.name, "edit_file") or std.mem.eql(u8, x.name, "write_file")) return true;
+        return false;
+    }
+
     pub fn last(c: *const Convo) ?Msg {
         return if (c.msgs.items.len > 0) c.msgs.items[c.msgs.items.len - 1] else null;
     }
@@ -560,4 +567,15 @@ test "gist: the findings stay, plans and doubts go" {
     try std.testing.expect(try gist(a, "The parent class breaks it, not our patch.") == null);
     try std.testing.expectEqualStrings("The boot works again. The bug is in `character_selector.gd`.", (try gist(a, "The boot works again. Let me look at the full log. Actually, the game runs fine normally.\n\nThe bug is in `character_selector.gd`. Is it ours? Wait, let me check git: the old version may tell.")).?);
     try std.testing.expectEqualStrings("", (try gist(a, "Let me check whether the game uses this class anywhere else before I change the patch, and then let me run the whole thing again with a print in it to see")).?);
+}
+
+test "changedSince: reading is no change, and an earlier exchange does not count" {
+    var c: Convo = .init(std.testing.allocator);
+    defer c.deinit();
+    try c.add(.{ .role = .assistant, .content = "", .calls = &.{.{ .id = "1", .name = "write_file", .args = "{}" }} });
+    try c.add(.{ .role = .user, .content = "next" });
+    try c.add(.{ .role = .assistant, .content = "", .calls = &.{ .{ .id = "2", .name = "read_file", .args = "{}" }, .{ .id = "3", .name = "run_command", .args = "{}" } } });
+    try std.testing.expect(c.changedSince(0) and !c.changedSince(1) and !c.changedSince(99));
+    try c.add(.{ .role = .assistant, .content = "", .calls = &.{.{ .id = "4", .name = "edit_file", .args = "{}" }} });
+    try std.testing.expect(c.changedSince(1));
 }
