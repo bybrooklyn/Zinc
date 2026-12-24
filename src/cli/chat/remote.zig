@@ -365,9 +365,9 @@ const Stream = struct {
                 if (done) return;
             }
         }
-        if (!s.head) return s.r.fail("the server closed the connection", .{});
+        if (!s.head) return s.r.fail("the server went away before it answered; /retry asks again", .{});
         if (s.status != 200) return s.r.fail("{s}", .{errorText(s.a, pending.items) orelse "the server refused the request"});
-        return s.r.fail("the stream ended before [DONE]: the server dropped the reply", .{});
+        return s.r.fail("the reply was cut off in the middle; /retry asks again", .{});
     }
 
     /// Whether one of the event's own lines is `event: zinc` (never a data line that quotes it).
@@ -574,7 +574,7 @@ test "a stream that drops before [DONE] is an error" {
     var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator() };
     defer s.out.deinit(gpa);
     try std.testing.expectError(error.Server, s.run(fds[0]));
-    try std.testing.expect(std.mem.indexOf(u8, r.err_msg, "before [DONE]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r.err_msg, "cut off") != null);
 }
 
 test "B7: body() sends the resumed conversation id, not a nonce" {
@@ -700,7 +700,7 @@ test "a stream that closes before any response says closed, not refused" {
     var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator() };
     defer s.out.deinit(gpa);
     try std.testing.expectError(error.Server, s.run(fds[0]));
-    try std.testing.expect(std.mem.indexOf(u8, r.err_msg, "closed the connection") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r.err_msg, "went away") != null);
 }
 
 test "a reply that mentions event: zinc is still text" {

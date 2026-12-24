@@ -33,27 +33,33 @@ const coder_zig = @import("chat/coder.zig");
 const text_mod = @import("chat/text.zig");
 
 pub const usage_text =
-    \\usage: zn chat [--local] [--model DIR] [--experts FILE|none] [--gpu auto|off|N] [--threads N]
-    \\               [--ctx N] [--kv-nvfp4-after N|never]
-    \\               [--mtp FILE [--spec N]] [--system TEXT] [--think auto|off|low|medium|high|xhigh|N]
-    \\               [--temp T] [--top-p P] [--top-k K] [--presence P] [--frequency P] [--repetition R] [--seed N] [--max-tokens N]
-    \\               [--prompt TEXT [--image FILE]] [--show-thinking] [--no-color] [--ascii-only] [--verbose]
-    \\               [--continue | -c] [--resume [ID]]
-    \\  Headless (harness-only, never on /v1 turns): -p TEXT runs one task and exits
-    \\  (exit 0 on a final answer, non-zero on error/timeout); -p - reads the prompt
-    \\  from stdin. With a `zn serve` running, -p uses it as a harness turn (one model
-    \\  in RAM, not two); with none it loads the model locally.
-    \\  --output-format text|json|stream-json, --max-turns N, --allowed-tools a,b, --cwd DIR,
-    \\  --timeout SEC (0: no timeout). Headless runs zn's built-in tools and MCP servers
-    \\  (docs/29); --allowed-tools restricts them. JSON is one object; stream-json one event per line.
-    \\  --prompt TEXT (not -p) is a plain one-shot with no tools; with stdin piped, it is
-    \\  appended to --prompt. Otherwise an interactive session: /help lists the commands.
-    \\  A running `zn serve` answers if there is one (its port: ZINC_PORT or the config);
-    \\  --local, or any engine flag (--model ... --spec), loads the model here instead.
-    \\  -c (--continue) goes on with the last conversation in this folder.
-    \\  Conversations are saved with the server's (~/.zinc/conversations); --resume continues
-    \\  the latest or ID, /history lists them. /instructions lists the AGENTS.md/CLAUDE.md
-    \\  files loaded at start, which join the system prompt after Zinc's own (docs/16).
+    \\usage: zinc [options] ["first message"]      (zn chat is the same)
+    \\
+    \\  zinc                      open the agent in this folder
+    \\  zinc "fix the tests"      open it with a first message
+    \\  zinc -c                   go on with the last conversation here (--continue)
+    \\  zinc --resume [ID]        go on with the latest one anywhere, or with ID
+    \\  zinc -p "TEXT"            do one task without the screen and print the answer (-p -: read it from stdin)
+    \\
+    \\  It uses the running server and starts one when there is none. In the chat, /help lists
+    \\  the commands and keys. Conversations are kept in ~/.zinc/conversations.
+    \\
+    \\with -p
+    \\  --output-format text|json|stream-json   the answer, one JSON object, or an event a line
+    \\  --timeout SEC   --max-turns N   --allowed-tools a,b   --no-tools   --cwd DIR
+    \\  The exit code is 0 when it answered.
+    \\
+    \\the answer
+    \\  --think auto|off|low|medium|high|xhigh|N   --system TEXT   --max-tokens N
+    \\  --temp T   --top-p P   --top-k K   --presence P   --frequency P   --repetition R   --seed N
+    \\  --prompt TEXT [--image FILE]   one plain answer, without tools; piped text is added to it
+    \\
+    \\what shows
+    \\  --show-thinking   --no-color   --ascii-only | --no-ascii-only   --verbose
+    \\
+    \\without a server (any of these loads the model in this process)
+    \\  --local   --model DIR   --experts FILE|none   --mtp FILE   --spec N   --gpu auto|off|N
+    \\  --threads N   --ctx N   --kv-nvfp4-after N|never   --ram N | --lite
     \\
 ;
 
@@ -67,6 +73,7 @@ const Opts = struct {
     mtp: ?[]const u8 = null,
     spec: usize = 0,
     prompt: ?[]const u8 = null,
+    first: ?[]const u8 = null, // a sentence alone: the first message
     image: ?[]const u8 = null,
     system: ?[]const u8 = null,
     think: ?[]const u8 = null,
@@ -108,6 +115,9 @@ fn shouldAutostart(o: Opts) bool {
     return !o.local and !o.via_dash_p;
 }
 
+/// The flag parseArgs stopped at, and its value.
+var fault: struct { flag: []const u8 = "", v: ?[]const u8 = null } = .{};
+
 fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
     const saved = wizard.loadDeviceConfig(io, home);
     var o: Opts = .{ .threads = @import("../sys/os.zig").defaultThreads(), .ascii_only = saved.ascii_only };
@@ -116,6 +126,7 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
+        fault = .{ .flag = a, .v = if (i + 1 < args.len) args[i + 1] else null };
         const flags = .{ .{ "--show-thinking", "show_thinking" }, .{ "--no-color", "no_color" }, .{ "--ascii-only", "ascii_only" }, .{ "--local", "local" }, .{ "--no-tools", "no_tools" } };
         var hit = false;
         inline for (flags) |f| if (std.mem.eql(u8, a, f[0])) {
@@ -146,6 +157,10 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             i += 1;
             o.prompt = args[i];
             o.via_dash_p = true;
+            continue;
+        }
+        if (o.first == null and @import("names.zig").sentence(a)) {
+            o.first = a;
             continue;
         }
         if (i + 1 >= args.len) return null;
@@ -250,7 +265,15 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const home = @import("../config.zig").homeDir();
-    const o = parseArgs(io, home, args) orelse return @import("cli_io.zig").badFlagFromArgsKnown(stderr, "chat", args, usage_text, &.{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" });
+    const o = parseArgs(io, home, args) orelse {
+        const cli_io = @import("cli_io.zig");
+        for (args) |a| if (cli_io.wantsHelp(a)) return cli_io.badFlag(stdout, "chat", a, usage_text);
+        for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
+        if (std.mem.startsWith(u8, fault.flag, "-")) return cli_io.badFlag(stderr, "chat", fault.flag, "`zinc --help` lists them\n");
+        try stderr.print("zinc: put a first message in quotes: zinc \"{s} ...\"\n", .{fault.flag});
+        try stderr.flush();
+        return @backingInt(config.ExitCode.usage);
+    };
     const in_tty = term.isTty(0);
     const out_tty = term.isTty(1);
     const headless = o.via_dash_p; // -p only: --prompt stays a plain one-shot
@@ -267,7 +290,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     var filt_buf: [1024]u8 = undefined;
     filt.init(if (one_shot) stderr else stdout, if (one_shot) 2 else 1, &filt_buf);
     const log = filt.writer();
-    var message: []const u8 = o.prompt orelse "";
+    var message: []const u8 = o.prompt orelse o.first orelse "";
     if (!in_tty and !std.mem.eql(u8, message, "-")) { // -p -: stdin is the prompt (headless reads it)
         var buf: [4096]u8 = undefined;
         var r = std.Io.File.stdin().reader(io, &buf);
@@ -276,7 +299,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         if (p.len > 0) message = if (message.len > 0) try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ message, p }) else p;
     }
     if (one_shot and std.mem.trim(u8, message, " \t\r\n").len == 0 and !std.mem.eql(u8, message, "-")) {
-        try stderr.writeAll("zn chat: empty message\n");
+        try stderr.writeAll("zinc needs a terminal. For one task without it: zinc -p \"...\"\n");
         try stderr.flush();
         return @backingInt(config.ExitCode.usage);
     }
@@ -299,13 +322,12 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
             if (!o.local) {
                 if (server_up) return remote(ctx, target);
                 // no server: start one (progress below), unless -p (handled above)
+                if (o.dir == null and !one_shot) if (try getModel(io, arena, home, stdout)) |code| return code;
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);
                 if (model_dir_auto) |md| {
                     if (try autostart.ensureServer(io, arena, home, target, md, log, stderr, .{})) {
                         if (running.probe(arena, target.port) != null) return remote(ctx, target);
                     } else {
-                        try stderr.writeAll("zn chat: run `zn doctor` to see what to fix, then try again\n");
-                        try stderr.flush();
                         return @backingInt(config.ExitCode.refused_resource);
                     }
                 }
@@ -327,8 +349,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     var ckpt: engine.Checkpoint = undefined;
     var model = load.model(io, gpa, arena, model_dir, &ckpt, log) catch |e| {
         try log.flush();
-        _ = friendly.explain(stderr, e, engine.diag.last, model_dir) catch {};
-        try stderr.writeAll("zn chat: run `zn doctor` to see what to fix\n");
+        if (e != error.FileNotFound) { // (that is told already)
+            _ = friendly.explain(stderr, e, engine.diag.last, model_dir) catch {};
+            try stderr.writeAll("zn chat: run `zn doctor` to see what to fix\n");
+        }
         try stderr.flush();
         return @backingInt(config.ExitCode.pack_invalid);
     };
@@ -457,6 +481,7 @@ const Ctx = struct {
             c.log = x.stderr;
             c.log_color = false;
         }
+        c.first = x.o.first orelse "";
         c.disp.show_thinking = x.o.show_thinking;
         c.disp.width = if (x.out_tty) term.width(1) else 80;
         c.disp.tty = x.out_tty;
@@ -579,6 +604,23 @@ const Ctx = struct {
     }
 };
 
+/// The first start: no model yet, so setup is offered here. Null: there is one (now).
+fn getModel(io: std.Io, a: std.mem.Allocator, home: []const u8, out: *std.Io.Writer) !?u8 {
+    if (friendly.modelPresent(io, try load.defaultModelDir(io, a, home))) return null;
+    const ask = @import("setup.zig").Ask.open();
+    if (!ask.tty) return null; // told below, with the commands
+    if (!try ask.yes(out, "Zinc has no model yet. Set it up now (a 42 GB download)?", true)) {
+        try out.writeAll("`zn setup` does it whenever you like.\n");
+        try out.flush();
+        return 0;
+    }
+    wizard.runWizard(io, a, false, false, out) catch |e| {
+        if (e == error.BadConfig) return @backingInt(config.ExitCode.usage); // already explained
+        return e;
+    };
+    return if (friendly.modelPresent(io, try load.defaultModelDir(io, a, home))) null else @backingInt(config.ExitCode.refused_resource);
+}
+
 fn whyNot(e: anyerror) []const u8 {
     return switch (e) {
         error.Unauthorized => "wants its key: set ZINC_API_KEY",
@@ -674,7 +716,7 @@ fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
     }
     const msg = std.mem.trim(u8, message, " \t\r\n");
     if (msg.len == 0) {
-        try x.stderr.writeAll("zn chat: empty message\n");
+        try x.stderr.writeAll("zinc: an empty message\n");
         try x.stderr.flush();
         return @backingInt(config.ExitCode.usage);
     }
@@ -774,7 +816,7 @@ fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
 fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder) !u8 {
     const msg = std.mem.trim(u8, x.message, " \t\r\n");
     if (msg.len == 0) {
-        try x.stderr.writeAll("zn chat: empty message\n");
+        try x.stderr.writeAll("zinc: an empty message\n");
         return @backingInt(config.ExitCode.usage);
     }
     var r = Remote.init(x.gpa, x.arena, t.port, t.key) catch |e| {
@@ -1091,5 +1133,19 @@ test "chat: an unknown flag names the flag, shows usage, exits nonzero" {
     const code = try run(std.testing.io, std.testing.allocator, &.{"--bogus"}, &out.writer, &err.writer);
     try std.testing.expectEqual(@as(u8, 1), code);
     try std.testing.expect(std.mem.indexOf(u8, err.written(), "zn chat: unknown flag '--bogus'\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, err.written(), "usage: zn chat ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, err.written(), "zinc --help") != null);
+}
+
+test "a flag without its value, and words without quotes, are told as what they are" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    for ([_][]const []const u8{ &.{"--temp"}, &.{ "--timeout", "soon" }, &.{"fix"} }, [_][]const u8{ "--temp needs a value", "--timeout does not take 'soon'", "in quotes: zinc \"fix ...\"" }) |args, want| {
+        var out: std.Io.Writer.Allocating = .init(ar.allocator());
+        var err: std.Io.Writer.Allocating = .init(ar.allocator());
+        try std.testing.expectEqual(@as(u8, @backingInt(config.ExitCode.usage)), try run(std.testing.io, std.testing.allocator, args, &out.writer, &err.writer));
+        try std.testing.expect(std.mem.indexOf(u8, err.written(), want) != null);
+    }
+    const o = parseArgs(std.testing.io, "/nowhere", &.{ "-c", "fix the tests" }).?;
+    try std.testing.expect(o.go_on);
+    try std.testing.expectEqualStrings("fix the tests", o.first.?);
 }

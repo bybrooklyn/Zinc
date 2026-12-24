@@ -5,6 +5,7 @@ const cs = @import("../../server/conv_store.zig");
 const convo_zig = @import("convo.zig");
 const Chat = @import("repl.zig").Chat;
 const coder = @import("coder.zig");
+const panel = @import("panel.zig");
 const Value = std.json.Value;
 const tl = @import("../../tok/think_level.zig");
 
@@ -296,24 +297,58 @@ fn inSession(c: *Chat, id: []const u8) !void {
     try @import("replay.zig").all(c);
 }
 
-/// `/history`: the latest 20; `/history N` or `/history <id>` resumes one.
+/// `/history`: choose one of the latest (a list where there is no panel); `/history N` or
+/// `/history <id>` goes on with one.
 pub fn history(c: *Chat, arg: []const u8) !void {
     const store = c.store orelse return c.fail("no conversation store", .{});
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
-    const all = try store.list(arena.allocator(), "");
+    const a = arena.allocator();
+    const all = try store.list(a, "");
     if (arg.len > 0) {
         const n = std.fmt.parseInt(usize, arg, 10) catch return inSession(c, arg);
         if (n == 0 or n > all.len) return c.fail("pick 1 to {d}", .{all.len});
         return inSession(c, all[n - 1].id);
     }
-    if (all.len == 0) return c.note("no saved conversations yet", .{});
     const now = cs.nowMs();
-    for (all[0..@min(all.len, 20)], 1..) |e, i| {
-        const mins: u64 = @intCast(@divTrunc(@max(0, now - e.updated), 60_000));
-        var ab: [16]u8 = undefined;
-        const age = if (mins < 60) std.fmt.bufPrint(&ab, "{d}m", .{mins}) catch "" else if (mins < 48 * 60) std.fmt.bufPrint(&ab, "{d}h", .{mins / 60}) catch "" else std.fmt.bufPrint(&ab, "{d}d", .{mins / 1440}) catch "";
-        try c.note("{d:>2}. {s}, {d} messages, {s} ago ({s})", .{ i, if (e.title.len > 0) e.title else "(untitled)", e.messages, age, e.id });
+    if (c.disp.panel) |show| {
+        var list: std.ArrayList(panel.Choice) = .empty;
+        var ids: std.ArrayList([]const u8) = .empty;
+        for (all) |e| {
+            if (list.items.len == panel.max_choices) break;
+            if (c.conv_id) |here| if (std.mem.eql(u8, here, e.id)) continue;
+            var ab: [16]u8 = undefined;
+            try list.append(a, .{ .label = try std.fmt.allocPrint(a, "{s: >4}  {s}", .{ age(&ab, now - e.updated), titleOf(e.title) }) });
+            try ids.append(a, e.id);
+        }
+        if (list.items.len == 0) return c.note("There is no other conversation yet.", .{});
+        const qs = [_]panel.Question{.{ .text = "Which conversation should go on?", .choices = list.items, .other = "" }};
+        var p: panel.Panel = .init(c.gpa, "", &qs);
+        defer p.deinit();
+        show.f(show.ctx, &p);
+        return if (p.state == .done) inSession(c, ids.items[p.cur[0]]);
     }
-    try c.note("/history N continues one", .{});
+    if (all.len == 0) return c.note("no saved conversations yet", .{});
+    for (all[0..@min(all.len, 20)], 1..) |e, i| {
+        var ab: [16]u8 = undefined;
+        try c.note("{d:>2}. {s: >4}  {s} ({d} messages)", .{ i, age(&ab, now - e.updated), titleOf(e.title), e.messages });
+    }
+    try c.note("/history N goes on with one", .{});
+}
+
+fn titleOf(t: []const u8) []const u8 {
+    return if (t.len > 0) t else "(no title)";
+}
+
+/// "now", "5m", "3h", "12d".
+fn age(b: []u8, ms: i64) []const u8 {
+    const mins = @divTrunc(@max(0, ms), 60_000);
+    if (mins == 0) return "now";
+    const n, const unit: u8 = if (mins < 60) .{ mins, 'm' } else if (mins < 48 * 60) .{ @divTrunc(mins, 60), 'h' } else .{ @divTrunc(mins, 1440), 'd' };
+    return std.fmt.bufPrint(b, "{d}{c}", .{ n, unit }) catch "";
+}
+
+test "how long ago, in few letters" {
+    var b: [16]u8 = undefined;
+    for ([_]i64{ -5, 59_000, 60_000, 59 * 60_000, 3 * 3_600_000, 47 * 3_600_000, 50 * 3_600_000 }, [_][]const u8{ "now", "now", "1m", "59m", "3h", "47h", "2d" }) |ms, want| try std.testing.expectEqualStrings(want, age(&b, ms));
 }

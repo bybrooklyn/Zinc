@@ -137,14 +137,8 @@ pub fn stats(r: *Remote, c: *Chat) !void {
         if (x != .object) continue;
         if (int(x.object, "tokens") > 0) live += 1;
     };
-    try c.note("conversation: {d} messages; server: {d} conversations held, {d} tokens generated, {d} prefix reuses, {d:.1} tok/s last", .{
-        c.convo.msgs.items.len, live, int(h, "tokens_generated"), int(h, "prefix_reuses"), rate(h),
-    });
-    if (h.get("prefix_cache")) |p| if (p == .object) {
-        try c.note("prefix cache: {d} entries, {d} hits; batch: {d} steps, up to {d} streams", .{
-            int(p.object, "entries"), int(p.object, "hits"), if (h.get("batch")) |b| (if (b == .object) int(b.object, "steps") else 0) else 0, if (h.get("batch")) |b| (if (b == .object) int(b.object, "max_streams") else 0) else 0,
-        });
-    };
+    var b: [16]u8 = undefined;
+    try c.note("the server    {d} conversation{s} held, {s} tokens written since it started", .{ live, if (live == 1) "" else "s", @import("stats.zig").count(&b, @intCast(@max(0, int(h, "tokens_generated")))) });
 }
 
 pub fn rate(h: std.json.ObjectMap) f64 {
@@ -157,6 +151,8 @@ pub fn rate(h: std.json.ObjectMap) f64 {
 }
 
 pub fn model(r: *Remote, c: *Chat) !void {
-    try c.note("model {s} (on the server at http://127.0.0.1:{d})", .{ r.model_path, r.port });
-    try c.note("context {d}, images {s}, {d} conversations at once", .{ r.n_ctx, if (r.vision) "on" else "off", r.slots });
+    var b: [16]u8 = undefined;
+    try c.note("model     {s}", .{r.model_path});
+    try c.note("server    http://127.0.0.1:{d}, {d} conversation{s} at once", .{ r.port, r.slots, if (r.slots == 1) "" else "s" });
+    try c.note("context   up to {s} tokens, {s}", .{ @import("stats.zig").count(&b, r.n_ctx), if (r.vision) "pictures too" else "no pictures" });
 }

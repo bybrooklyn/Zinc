@@ -1,4 +1,4 @@
-//! The POSIX calls ZInC uses, on Windows: int fds, where a socket is its SOCKET value and
+//! The POSIX calls Zinc uses, on Windows: int fds, where a socket is its SOCKET value and
 //! anything else a CRT fd. Handles are created non-inheritable (the CLOEXEC equivalent).
 const std = @import("std");
 const sc = std.c;

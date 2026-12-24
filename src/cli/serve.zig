@@ -155,9 +155,56 @@ fn genLimit(io: std.Io, arena: std.mem.Allocator, home: []const u8, max_s: ?u64,
 
 /// A flag zn serve does not know, or one without its value or with a bad one: say which.
 fn badFlag(err: *std.Io.Writer, flag: []const u8, code: u8) u8 {
-    const r = @import("cli_io.zig").badFlag(err, "serve", flag, "usage: zn serve [--model DIR] [--port 8080] [--spec N] [--mtp FILE | --dflash DIR] [--ram N | --lite]\n") catch return code;
-    return if (r == 0) 0 else code;
+    if (!@import("cli_io.zig").wantsHelp(flag)) {
+        _ = @import("cli_io.zig").badFlag(err, "serve", flag, "`zn serve --help` lists them\n") catch {};
+        return code;
+    }
+    err.writeAll(serve_help) catch {};
+    err.flush() catch {};
+    return 0;
 }
+
+fn badValue(err: *std.Io.Writer, flag: []const u8, v: ?[]const u8, code: u8) u8 {
+    return @import("cli_io.zig").badValue(err, "serve", flag, v) catch code;
+}
+
+const serve_help =
+    \\usage: zn serve [options]
+    \\
+    \\  Starts the server: the web page, the OpenAI and Anthropic APIs, and what `zinc` talks to.
+    \\
+    \\where
+    \\  --port N              default 8080 (or ZINC_PORT, or the config)
+    \\  --host IP             default 127.0.0.1: this PC only
+    \\  --api-key KEY         ask callers for it (or ZINC_API_KEY)
+    \\
+    \\the model
+    \\  --model DIR           a package from `zn pull`, or a checkpoint folder
+    \\  --experts FILE        its experts file
+    \\  --mtp FILE            draft tokens with this head (on by itself when it is there)
+    \\  --dflash DIR          draft tokens with a DSpine2 or DFlash2 model
+    \\  --spec N              at most N drafted tokens a round; 0: none
+    \\
+    \\memory
+    \\  --ram N | --lite      a limit in GiB; or the smallest footprint
+    \\  --gpu auto|off|N      which card
+    \\  --ctx N               the longest conversation, in tokens
+    \\  --kv bf16|int8|nvfp4  how it is kept (default: int8 on NVIDIA cards)
+    \\  --kv-nvfp4-after N|never      go over to the smallest form after N tokens
+    \\  --sessions N          conversations at once
+    \\  --vram-keep MIB   --expert-cache-max MIB   --threads N
+    \\
+    \\what it offers
+    \\  --no-tools   --no-grammar   --no-search-prefetch   --ui DIR   --embed-model DIR   --rag-dir DIR
+    \\  --ascii-only | --no-ascii-only   --ascii-output   --image-max-pixels N
+    \\
+    \\limits
+    \\  --gen-timeout SECS   --gen-idle SECS   --read-timeout SECS   --queue-timeout SECS
+    \\  --conv-budget GB   --conv-idle MINUTES   --compact-at N   --long-reserve
+    \\
+    \\  --verbose             every line of the start
+    \\
+;
 
 pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, stdout: *std.Io.Writer, err: *std.Io.Writer) !u8 {
     var shutdown_installed = false;
@@ -239,14 +286,14 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             ascii_only = false;
             continue;
         }
-        if (i + 1 >= args.len) return badFlag(err, a, usage);
+        if (i + 1 >= args.len) return if (std.mem.indexOf(u8, serve_help, a) != null and a.len > 3) badValue(err, a, null, usage) else badFlag(err, a, usage);
         i += 1;
         const v = args[i];
-        if (std.mem.eql(u8, a, "--host")) host = @import("../server/access.zig").parse4(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--model")) dir = v else if (std.mem.eql(u8, a, "--ui")) ui_path = v else if (std.mem.eql(u8, a, "--port")) port = std.fmt.parseInt(u16, v, 10) catch return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--threads")) threads = @max(1, std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage)) else if (std.mem.eql(u8, a, "--ctx")) {
-            ctx = std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage);
-            if (ctx == 0 or ctx > (1 << 24)) return badFlag(err, a, usage); // 0: every prompt would be refused
+        if (std.mem.eql(u8, a, "--host")) host = @import("../server/access.zig").parse4(v) orelse return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--model")) dir = v else if (std.mem.eql(u8, a, "--ui")) ui_path = v else if (std.mem.eql(u8, a, "--port")) port = std.fmt.parseInt(u16, v, 10) catch return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--threads")) threads = @max(1, std.fmt.parseInt(usize, v, 10) catch return badValue(err, a, v, usage)) else if (std.mem.eql(u8, a, "--ctx")) {
+            ctx = std.fmt.parseInt(usize, v, 10) catch return badValue(err, a, v, usage);
+            if (ctx == 0 or ctx > (1 << 24)) return badValue(err, a, v, usage); // 0: every prompt would be refused
             ctx_given = true;
-        } else if (std.mem.eql(u8, a, "--kv-nvfp4-after")) engine.kv_room.nvfp4_after = engine.kv_room.parseAfter(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--gpu")) gpu_spec = gpu_opt.Spec.parse(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--experts")) experts = v else if (std.mem.eql(u8, a, "--spec")) spec_n = @min(std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage), max_spec) else if (std.mem.eql(u8, a, "--mtp")) mtp_path = v else if (std.mem.eql(u8, a, "--dflash")) dflash_dir = v else if (std.mem.eql(u8, a, "--api-key")) api_key = v else if (std.mem.eql(u8, a, "--sessions")) n_sessions = std.math.clamp(std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage), 1, @import("../engine/batch_dev.zig").max_streams) else if (std.mem.eql(u8, a, "--queue-timeout")) queue_timeout_s = std.math.clamp(std.fmt.parseInt(u32, v, 10) catch return badFlag(err, a, usage), 1, 86400) else if (std.mem.eql(u8, a, "--read-timeout")) read_timeout_s = std.math.clamp(std.fmt.parseInt(u32, v, 10) catch return badFlag(err, a, usage), 1, 3600) else if (std.mem.eql(u8, a, "--image-max-pixels")) image_px = std.math.clamp(std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage), engine.image.min_pixels, engine.image.max_pixels) else if (std.mem.eql(u8, a, "--conv-budget")) conv_gb = std.fmt.parseInt(u64, v, 10) catch return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--conv-idle")) conv_idle_min = std.math.clamp(std.fmt.parseInt(u64, v, 10) catch return badFlag(err, a, usage), 1, 1 << 24) else if (std.mem.eql(u8, a, "--kv")) engine.kv_room.start_codec = engine.kv_room.codecOf(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--compact-at")) compact_at = std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--vram-keep")) knob_flags.keep = vram_knobs.parse(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--expert-cache-max")) knob_flags.cache_max = vram_knobs.parse(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--gen-timeout")) gen_timeout_s = std.fmt.parseInt(u64, v, 10) catch return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--gen-idle")) gen_idle_s = std.fmt.parseInt(u64, v, 10) catch return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--embed-model")) embed_model_dir = v else if (std.mem.eql(u8, a, "--rag-dir")) rag_dir = v else return badFlag(err, a, usage);
+        } else if (std.mem.eql(u8, a, "--kv-nvfp4-after")) engine.kv_room.nvfp4_after = engine.kv_room.parseAfter(v) orelse return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--gpu")) gpu_spec = gpu_opt.Spec.parse(v) orelse return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--experts")) experts = v else if (std.mem.eql(u8, a, "--spec")) spec_n = @min(std.fmt.parseInt(usize, v, 10) catch return badValue(err, a, v, usage), max_spec) else if (std.mem.eql(u8, a, "--mtp")) mtp_path = v else if (std.mem.eql(u8, a, "--dflash")) dflash_dir = v else if (std.mem.eql(u8, a, "--api-key")) api_key = v else if (std.mem.eql(u8, a, "--sessions")) n_sessions = std.math.clamp(std.fmt.parseInt(usize, v, 10) catch return badValue(err, a, v, usage), 1, @import("../engine/batch_dev.zig").max_streams) else if (std.mem.eql(u8, a, "--queue-timeout")) queue_timeout_s = std.math.clamp(std.fmt.parseInt(u32, v, 10) catch return badValue(err, a, v, usage), 1, 86400) else if (std.mem.eql(u8, a, "--read-timeout")) read_timeout_s = std.math.clamp(std.fmt.parseInt(u32, v, 10) catch return badValue(err, a, v, usage), 1, 3600) else if (std.mem.eql(u8, a, "--image-max-pixels")) image_px = std.math.clamp(std.fmt.parseInt(usize, v, 10) catch return badValue(err, a, v, usage), engine.image.min_pixels, engine.image.max_pixels) else if (std.mem.eql(u8, a, "--conv-budget")) conv_gb = std.fmt.parseInt(u64, v, 10) catch return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--conv-idle")) conv_idle_min = std.math.clamp(std.fmt.parseInt(u64, v, 10) catch return badValue(err, a, v, usage), 1, 1 << 24) else if (std.mem.eql(u8, a, "--kv")) engine.kv_room.start_codec = engine.kv_room.codecOf(v) orelse return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--compact-at")) compact_at = std.fmt.parseInt(usize, v, 10) catch return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--vram-keep")) knob_flags.keep = vram_knobs.parse(v) orelse return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--expert-cache-max")) knob_flags.cache_max = vram_knobs.parse(v) orelse return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--gen-timeout")) gen_timeout_s = std.fmt.parseInt(u64, v, 10) catch return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--gen-idle")) gen_idle_s = std.fmt.parseInt(u64, v, 10) catch return badValue(err, a, v, usage) else if (std.mem.eql(u8, a, "--embed-model")) embed_model_dir = v else if (std.mem.eql(u8, a, "--rag-dir")) rag_dir = v else return badFlag(err, a, usage);
     }
     const loading = @import("../engine/loading.zig"); // for a `zn chat` that waits
     loading.begin();
@@ -303,9 +350,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const sp = engine.startup;
     sp.begin();
     var ckpt = load.open(io, gpa, model_dir) catch |e| {
-        try err.print("zn serve: cannot open checkpoint in '{s}' ({s}) {s}\n", .{ model_dir, @errorName(e), engine.diag.last });
-        if (!@import("../zir/mount.zig").isPackage(io, model_dir)) try err.writeAll("zn serve: no model there: `zn pull` downloads the ready-made package (no 104 GiB checkpoint or quant run needed), or `zn setup` for the raw checkpoint\n");
-        try @import("friendly.zig").explain(err, e, engine.diag.last, model_dir);
+        if (e != error.FileNotFound or @import("../zir/mount.zig").isPackage(io, model_dir)) try err.print("zn serve: cannot open the model in '{s}' ({s}) {s}\n", .{ model_dir, @errorName(e), engine.diag.last });
+        try @import("friendly.zig").explain(err, e, if (e == error.FileNotFound) "" else engine.diag.last, model_dir);
         try err.flush();
         return @backingInt(config.ExitCode.pack_invalid);
     };
@@ -581,7 +627,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // the scheduler after the hook: its thread may take a slot the moment it runs
     if (sched) |s| try s.start();
     try @import("rss_check.zig").serveLine(out); // planned vs measured RSS (--ram)
-    // the tools switch and mode for ZInC's clients come from /zinc/settings (settings.json)
+    // the tools switch and mode for Zinc's clients come from /zinc/settings (settings.json)
     @import("../server/settings_api.zig").loadTools(io, home);
     @import("../tools/settings.zig").source = @import("../server/settings_api.zig").toolSettings;
     const cstore = try arena.create(@import("../server/conv_store.zig").Store);
@@ -987,5 +1033,5 @@ test "serve: an unknown flag names the flag, shows usage, exits nonzero" {
     const code = try run(std.testing.io, std.testing.allocator, ar.allocator(), &.{"--bogus"}, &out.writer, &err.writer);
     try std.testing.expectEqual(@as(u8, 1), code);
     try std.testing.expect(std.mem.indexOf(u8, err.written(), "zn serve: unknown flag '--bogus'\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, err.written(), "usage: zn serve ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, err.written(), "zn serve --help") != null);
 }

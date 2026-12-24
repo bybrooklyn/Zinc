@@ -28,7 +28,7 @@ pub fn quote(w: *std.Io.Writer, s: []const u8) !void {
 }
 
 pub fn unitText(w: *std.Io.Writer, o: Opts) !void {
-    try w.writeAll("[Unit]\nDescription=ZInC inference server (zn serve)\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=");
+    try w.writeAll("[Unit]\nDescription=Zinc server (zn serve)\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=");
     try quote(w, o.exe);
     try w.print(" serve --port {d}", .{o.port});
     if (o.model) |m| {
@@ -142,6 +142,11 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
         _ = systemctl(io, a, &.{"daemon-reload"});
         try out.print("zn service: removed {s}\n", .{path});
     } else if (std.mem.eql(u8, cmd, "status")) {
+        if (std.Io.Dir.cwd().access(io, path, .{})) |_| {} else |_| {
+            try out.writeAll("zn service: not installed; `zn service install` starts the server with the PC\n");
+            try out.flush();
+            return 1;
+        }
         try out.flush();
         _ = systemctl(io, a, &.{ "status", "--no-pager", unit_name });
         try lingerHint(io, a, out);

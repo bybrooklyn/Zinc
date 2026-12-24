@@ -278,8 +278,8 @@ pub fn parseChoice(raw: []const u8, n_gpus: usize) ?SavedConfig {
 
 /// `zn setup|wizard|devices`: only --yes/--list/--web/--port N; the first other arg errors.
 pub fn badSetupArg(cmd: []const u8, args: []const []const u8, out: *std.Io.Writer) !?u8 {
-    var u: [128]u8 = undefined;
-    const usage = try std.fmt.bufPrint(&u, "usage: zn {s} [--yes] [--list] [--web [--port N]]\n", .{cmd});
+    var u: [256]u8 = undefined;
+    const usage = try std.fmt.bufPrint(&u, "usage: zn {s} [--yes] [--list] [--web [--port N]]\n  --yes: ask nothing   --list: only show the hardware   --web: in the browser\n", .{cmd});
     var web = false;
     for (args) |a| if (std.mem.eql(u8, a, "--web")) {
         web = true;
@@ -315,7 +315,7 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
     const ram_gib = preflight.probeTotalRamGib(io);
     const nvcc = findNvcc(io);
 
-    try out.print("\x1b[1;36mzinc setup\x1b[0m\n", .{});
+    try out.print("\x1b[1;36mZinc setup\x1b[0m\n", .{});
     var ask = setup.Ask.open();
     ask.auto = auto;
     if (!list_only and try setup.whereAsk(ask, out)) try setup.execWeb(out);
@@ -334,7 +334,7 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
             .amd_rocm => "AMD ROCm HIP",
             .intel_ze => "Intel Level Zero",
         };
-        try out.print("    [{d}] {s} — {s} ({d:.1}/{d:.1} GiB free)\n", .{ i, g.nameSlice(), tag, free_gib, tot_gib });
+        try out.print("    [{d}] {s} ({s}), {d:.1} of {d:.1} GiB free\n", .{ i, g.nameSlice(), tag, free_gib, tot_gib });
     }
 
     if (gpus.len > 1) {
@@ -353,7 +353,9 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
 
     if (list_only) return;
 
-    try out.print("\nChoose target [a / 0..{d} / c] (Enter = auto): ", .{if (gpus.len > 0) gpus.len - 1 else 0});
+    try out.writeAll("\nWhere should it run? Enter: choose for me");
+    if (gpus.len > 0) try out.writeAll(if (gpus.len == 1) ", 0: that card" else ", a number: that card, a: all of them");
+    try out.writeAll(", c: CPU only: ");
     try out.flush();
 
     var in_buf: [64]u8 = undefined;

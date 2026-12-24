@@ -26,7 +26,11 @@ pub fn explain(out: *std.Io.Writer, err: anyerror, detail: []const u8, dir: []co
     switch (err) {
         error.FileNotFound, error.IsDir, error.NotDir => {
             // dir is user text (a model path): bypass the ring for this line
-            try @import("telemetry.zig").unmirroredPrint(out, "model not found in '{s}'{s}: download it first with `zn setup` (or `zn pull --run`), or point --model at a checkpoint/ZIR package; check it with `zn doctor`\n", .{ dir, detail });
+            const ours = for ([_][]const u8{ "/models/raw", "/models/zir" }) |e| {
+                if (std.mem.endsWith(u8, dir, e)) break true;
+            } else false;
+            if (ours) try out.writeAll("There is no model yet.\n") else try @import("telemetry.zig").unmirroredPrint(out, "There is no model in {s}{s}\n", .{ dir, detail });
+            try out.writeAll("  zn setup    get it, step by step\n  zn pull     only download it (42 GB)\n  zn doctor   check this PC\n");
         },
         error.OutOfMemory => {
             try out.print("not enough memory{s}: free RAM (close other apps), or try `zn chat --lite` / `--ram 8` for a smaller footprint; `zn doctor` shows what this machine can hold\n", .{detail});
@@ -140,7 +144,7 @@ fn ownerName(a: std.mem.Allocator, inode: []const u8) ?[]const u8 {
 /// One line for a failed auto-start: why, and the fix (model/port/RAM named specifically).
 pub fn startupFailure(out: *std.Io.Writer, io: std.Io, a: std.mem.Allocator, dir: []const u8, port: u16, err: anyerror, detail: []const u8) !void {
     if (!modelPresent(io, dir)) {
-        try out.print("zn chat: no model in '{s}': run `zn setup` (downloads it and builds the experts file) or `zn pull --run`; then `zn doctor` to check it\n", .{dir});
+        try explain(out, error.FileNotFound, "", dir);
     } else if (portOwner(a, port)) |who| {
         try out.print("zn chat: port {d} is taken by {s}: `zn stop` stops our server, or serve on another --port; `zn doctor` checks the machine\n", .{ port, who });
     } else if (err == error.OutOfMemory) {

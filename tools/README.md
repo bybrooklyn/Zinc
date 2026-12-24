@@ -1,6 +1,6 @@
 # Tools
 
-Helpers for people working on ZInC. None of them is needed to run it. Each file's first lines say how to call it.
+Helpers for people working on Zinc. None of them is needed to run it. Each file's first lines say how to call it.
 
 | Tool | What it does |
 | --- | --- |

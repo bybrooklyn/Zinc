@@ -168,7 +168,8 @@ pub const Coder = struct {
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
         var shown = false;
         c.waited = 0;
-        const r = try c.run(a, x, sink, &shown);
+        var r = try c.run(a, x, sink, &shown);
+        if (!r.ok and r.summary.ptr == r.text.ptr) r.summary = try couldNot(a, x.name, r.summary);
         const ms: i64 = @intCast(@divTrunc(std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 - c.waited, std.time.ns_per_ms));
         const json = try std.json.Stringify.valueAlloc(a, .{ .name = x.name, .arguments = x.args }, .{});
         if (sink.tool) |f| try f(sink.ctx, json, r.summary, if (shown) "" else r.preview, r.ok, ms);
@@ -534,6 +535,26 @@ fn lastLines(s_in: []const u8, n: usize) []const u8 {
         if (seen == n) break;
     };
     return s[i..];
+}
+
+/// "a.txt: no such file." for the user: what did not work comes first, as in the other steps.
+fn couldNot(a: Allocator, name: []const u8, why: []const u8) ![]const u8 {
+    const verb = for ([_][2][]const u8{ .{ "read_file", "Could not read" }, .{ "edit_file", "Could not change" }, .{ "write_file", "Could not write" }, .{ "search", "Could not search" } }) |v| {
+        if (std.mem.eql(u8, name, v[0])) break v[1];
+    } else return why;
+    if (std.mem.indexOf(u8, why, ": ") == null) return why; // a sentence: "a.jpg is damaged."
+    const own = std.mem.startsWith(u8, why, name); // "read_file: path is missing."
+    return std.mem.concat(a, u8, &.{ verb, if (own) "" else " ", std.mem.trimEnd(u8, if (own) why[name.len..] else why, ".") });
+}
+
+test "a step that failed starts with what it could not do" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("Could not read a.txt: no such file", try couldNot(a, "read_file", "a.txt: no such file."));
+    try std.testing.expectEqualStrings("Could not change: path is missing", try couldNot(a, "edit_file", "edit_file: path is missing."));
+    try std.testing.expectEqualStrings("a.jpg is damaged.", try couldNot(a, "read_file", "a.jpg is damaged."));
+    try std.testing.expectEqualStrings("exit 1", try couldNot(a, "run_command", "exit 1"));
 }
 
 fn bad(a: Allocator, name: []const u8, why: []const u8) !Result {

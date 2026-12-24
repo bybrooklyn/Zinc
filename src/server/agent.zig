@@ -41,7 +41,7 @@ pub const Request = struct {
     tainted: bool = false,
     /// The stored history `body` came from: its replies' own ids go in (conv_ids.zig).
     msgs: []const Value = &.{},
-    /// Put tools.guard first; false: the body's system prompt has it (ZInC's chats).
+    /// Put tools.guard first; false: the body's system prompt has it (Zinc's chats).
     guard: bool = true,
     /// Turn kind (turn_mode.zig): harness turns prefetch pasted URLs; API turns never do.
     mode: turn_mode.Mode = .api,

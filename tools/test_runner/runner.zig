@@ -1,4 +1,4 @@
-//! ZInC's test runner: zig's default (server and terminal modes) plus tiers (tiers.zig) and
+//! Zinc's test runner: zig's default (server and terminal modes) plus tiers (tiers.zig) and
 //! a line per test in ZINC_TEST_REPORT (status, ms, GPU used, name, skip reason) that
 //! report.zig prints after the run. docs/TESTING.md.
 const std = @import("std");

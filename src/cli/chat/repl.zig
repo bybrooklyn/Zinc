@@ -109,6 +109,7 @@ pub const Chat = struct {
     /// notes, errors and the status line (stderr for one-shot replies)
     log: *std.Io.Writer,
     log_color: bool,
+    first: []const u8 = "", // sent as soon as the chat stands
     /// no "ok" after settings (applying command-line flags)
     quiet: bool = false,
     /// a desktop notification after replies over notify.min_ns
@@ -264,14 +265,21 @@ pub const Chat = struct {
 
     pub fn fail(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
         const w = c.log;
-        if (c.disp.docked) {
-            try c.disp.gap(.note);
-            try w.splatByteAll(' ', c.disp.margin());
-        }
-        try w.writeAll(if (c.log_color) "\x1b[31merror:\x1b[0m " else "error: ");
+        if (c.disp.docked) try c.disp.gap(.note);
         const s = try std.fmt.allocPrint(c.gpa, fmt, args);
         defer c.gpa.free(s);
-        try w.print("{f}\n", .{text_mod.safe(s)});
+        if (c.log_color) {
+            var arena = std.heap.ArenaAllocator.init(c.gpa); // the word is red; what it says wraps beside it
+            defer arena.deinit();
+            const margin = c.disp.margin();
+            for (try Renderer.lines(arena.allocator(), s, @max(c.disp.width, margin + 28) - margin - 8, .{ .out = undefined, .cell = true, .markdown = false }), 0..) |l, i| {
+                try w.splatByteAll(' ', margin);
+                try w.print("{s}{s}\x1b[0m\n", .{ if (i == 0) "\x1b[31merror:\x1b[0m " else "       ", l });
+            }
+        } else {
+            if (c.disp.docked) try w.splatByteAll(' ', c.disp.margin());
+            try w.print("error: {f}\n", .{text_mod.safe(s)});
+        }
         try w.flush();
     }
 
@@ -529,7 +537,7 @@ pub const Chat = struct {
         } else try c.status(r.stats);
         if (r.stats.truncated) {
             c.cut = true;
-            try c.note("reply cut at {d} tokens — /max to raise, or type 'continue'", .{r.stats.max});
+            try c.note("the reply stopped at {d} tokens; `continue` goes on with it, /max allows longer ones", .{r.stats.max});
         }
         c.tell();
         const took: u64 = @intCast(@max(0, std.Io.Clock.awake.now(c.io).nanoseconds - c.t0));
@@ -621,7 +629,7 @@ pub const Chat = struct {
         switch (cmd) {
             .help => {
                 if (c.disp.docked) try c.disp.gap(.note);
-                try c.log.writeAll(cmds.help);
+                try cmds.writeHelp(c.log, c.log_color, c.disp.width);
                 try c.log.flush();
             },
             .exit => return false,
@@ -824,11 +832,19 @@ pub const Chat = struct {
     }
 
     fn stats(c: *Chat) !void {
-        try c.status(c.eng.last());
+        const n = stats_line.count;
+        var b1: [16]u8 = undefined;
+        var b2: [16]u8 = undefined;
+        const s = c.eng.last();
+        if (s.tokens > 0) {
+            const first = @as(f64, @floatFromInt(if (s.ttft_ns > 0) s.ttft_ns else s.prefill_ns)) / 1e9;
+            try c.note("last answer   {d} tokens at {d:.0} tok/s, the first after {d:.1} s", .{ s.tokens, s.tokPerS(), first });
+            try c.note("              {s} tokens read for it, {s} more were known already", .{ n(&b1, s.prompt -| s.reused), n(&b2, s.reused) });
+            if (s.drafted > 0) try c.note("              {d}% of the drafted tokens held", .{s.accepted * 100 / s.drafted});
+        }
+        try c.note("this chat     {d} messages, {s} of {s} tokens", .{ c.convo.msgs.items.len, n(&b1, s.context), n(&b2, c.eng.limit()) });
         switch (c.eng) {
-            .local => |e| try c.note("session: {d} messages, {d} tokens generated, {d} prefix reuses, {d} saved states ({d:.1} MiB)", .{
-                c.convo.msgs.items.len, e.session.tokens_generated, e.session.prefix_reuses, e.marks.items.len, @as(f64, @floatFromInt(e.markBytes())) / (1 << 20),
-            }),
+            .local => |e| try c.note("this program  {s} tokens written, {d} saved states ({d:.1} MiB)", .{ n(&b1, e.session.tokens_generated), e.marks.items.len, @as(f64, @floatFromInt(e.markBytes())) / (1 << 20) }),
             .remote => |r| try info.stats(r, c),
         }
         const k = c.eng.knobs();
@@ -838,9 +854,9 @@ pub const Chat = struct {
         var mb: [24]u8 = undefined;
         var tb: [24]u8 = undefined;
         const max = if (k.max.* == 0) "auto" else std.fmt.bufPrint(&mb, "{d}", .{k.max.*}) catch "?";
-        try c.note("sampling: temp {d:.2}, top_p {d:.2}, top_k {d}, presence {d:.2}, frequency {d:.2}, repetition {d:.2}, seed {s}, max {s}, thinking {s}", .{
-            p.temperature, p.top_p, p.top_k, p.presence_penalty, p.frequency_penalty, p.repetition_penalty, seed, max, think_level.name(&tb, c.convo.think),
-        });
+        try c.note("settings      thinking {s}, longest answer {s}", .{ think_level.name(&tb, c.convo.think), max });
+        try c.note("sampling      temp {d}, top_p {d}, top_k {d}, seed {s}", .{ p.temperature, p.top_p, p.top_k, seed });
+        if (p.hasPenalties()) try c.note("              presence {d}, frequency {d}, repetition {d}", .{ p.presence_penalty, p.frequency_penalty, p.repetition_penalty });
     }
 
     fn model(c: *Chat) !void {

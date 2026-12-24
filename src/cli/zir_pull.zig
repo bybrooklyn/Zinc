@@ -107,7 +107,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     try out.print("zn pull: {s} -> {s}\n", .{ if (from) |d| d else o.source.url, o.dest });
     try out.flush();
     const r = zir.pull.run(io, gpa, &o) catch |e| {
-        try out.print("\nzn pull: {s}: {s}\n", .{ @errorName(e), diag.last });
+        const gone = e == error.HttpStatus and (std.mem.endsWith(u8, diag.last, "HTTP 401") or std.mem.endsWith(u8, diag.last, "HTTP 404"));
+        if (gone) try out.print("\nzn pull: there is no such package on Hugging Face, or it is private ({s}). `zn pull` alone takes the default one.\n", .{diag.last}) else if (e == error.BadSource) try out.print("\nzn pull: that is not a Zinc package: {s}\n", .{diag.last}) else try out.print("\nzn pull: {s}: {s}\n", .{ @errorName(e), diag.last });
         if (e == error.Unsigned) try out.writeAll("  (a local or test package: --allow-unsigned)\n");
         try out.flush();
         return @backingInt(config.ExitCode.pack_invalid);

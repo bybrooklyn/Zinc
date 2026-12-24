@@ -22,7 +22,8 @@ pub const Menu = struct {
     from: usize = 0,
     shut: bool = false, // Esc, until the word changes
     listing: []const u8 = "", // the project's files, read when an "@" begins
-    window: [shown]Row = undefined,
+    window: [shown + 1]Row = undefined,
+    where: [40]u8 = undefined, // "1-8 of 31"
 
     const Hit = struct { name: []const u8, note: []const u8 = "", arg: cmds.Arg = .none, score: i32 = 0, at: usize = 0 };
 
@@ -97,7 +98,7 @@ pub const Menu = struct {
                 while (it.next()) |p| {
                     const base = std.fs.path.basename(p);
                     const s = @max(if (score(base, word)) |x| x + 50 else -1, score(p, word) orelse -1);
-                    if (s >= 0) try m.hits.append(m.gpa, .{ .name = p, .score = s, .at = m.hits.items.len });
+                    if (s >= 0) try m.hits.append(m.gpa, .{ .name = p, .score = if (made(p)) s - 1000 else s, .at = m.hits.items.len });
                 }
             },
         }
@@ -127,7 +128,9 @@ pub const Menu = struct {
         const n = @min(m.hits.items.len, shown);
         const first = @min(m.sel -| (n - 1), m.hits.items.len - n);
         for (m.window[0..n], m.hits.items[first..][0..n], first..) |*r, h, i| r.* = .{ .name = h.name, .note = h.note, .on = i == m.sel };
-        return m.window[0..n];
+        if (m.hits.items.len <= shown) return m.window[0..n];
+        m.window[n] = .{ .name = "", .note = std.fmt.bufPrint(&m.where, "{d}-{d} of {d}", .{ first + 1, first + n, m.hits.items.len }) catch "" };
+        return m.window[0 .. n + 1];
     }
 
     /// Put the chosen one into the line. True: the line is a whole command, to be run.
@@ -146,6 +149,14 @@ pub const Menu = struct {
         return !more;
     }
 };
+
+/// What a tool makes again: named only when nothing else fits.
+fn made(path: []const u8) bool {
+    if (std.mem.endsWith(u8, path, ".pyc")) return true;
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |x| for ([_][]const u8{ "__pycache__", "node_modules", ".venv", ".zig-cache" }) |d| if (std.mem.eql(u8, x, d)) return true;
+    return false;
+}
 
 /// How well `name` answers `q`, higher is better; null: not at all. First its start, then a
 /// word's start in it, then anywhere, then the letters in order.
@@ -187,8 +198,8 @@ test "a slash shows the common commands, letters the nearest, values after a com
     var m: Menu = .{ .gpa = a, .io = std.testing.io };
     defer m.deinit();
     var b: [256]u8 = undefined;
-    try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "/", &b), ">/clear /undo "));
-    try std.testing.expectEqual(@as(usize, shown), m.rows().len);
+    try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "/", &b), ">/plan /undo "));
+    try std.testing.expectEqual(@as(usize, shown + 1), m.rows().len); // and where in the list they are
     try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "/th", &b), ">/think"));
     try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "/hsty", &b), ">/history")); // letters in order
     try std.testing.expect(std.mem.indexOf(u8, T.names(&m, "/picture", &b), "/image") != null); // by what it does

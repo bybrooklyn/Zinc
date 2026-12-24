@@ -15,7 +15,7 @@ pub const Settings = struct {
     thinking: []const u8 = "auto",
     tools: struct { enabled: bool = true, mode: []const u8 = "auto" } = .{},
     theme: []const u8 = "system",
-    /// ZInC's system prompt (sys_prompt.zig): text "" is the built-in one; api: also for
+    /// Zinc's system prompt (sys_prompt.zig): text "" is the built-in one; api: also for
     /// /v1/chat/completions (before the client's own system messages).
     prompt: struct {
         enabled: bool = true,

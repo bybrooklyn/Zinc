@@ -1630,7 +1630,7 @@ fn props(alloc: std.mem.Allocator, cfg: ServerConfig, full_path: bool) !Response
             },
         },
         // The encoder is native Zig. Expose its reasoning delimiters for the UI's template check.
-        .chat_template = if (ready) "{# ZInC native chat encoder: <think>...</think> #}" else "",
+        .chat_template = if (ready) "{# Zinc native chat encoder: <think>...</think> #}" else "",
         .chat_template_caps = .{ .reasoning_effort_levels = if (ready)
             @as([]const []const u8, &.{ "low", "high", "xhigh" })
         else

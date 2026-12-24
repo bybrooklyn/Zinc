@@ -35,23 +35,23 @@ pub fn runPower(a: std.mem.Allocator, t: running.Target, pause: bool, args: []co
 pub fn commands(io: std.Io, a: std.mem.Allocator, home: []const u8, out: *std.Io.Writer) !void {
     const t = running.target(io, a, home);
     try out.print(
-        \\ZInC: a local Qwen4-35B-A3B
+        \\Zinc: Qwen4-35B-A3B on your own PC
         \\
-        \\  zn serve         start the server: chat UI and OpenAI/Anthropic APIs
-        \\  zn chat          chat in the terminal (uses the running server if there is one)
-        \\  zn setup         download the model, quantize the experts, pick devices
-        \\  zn status        is the server running? its model, speed, memory, conversations
-        \\  zn stop          stop the server (`zn serve` or `zn service`)
-        \\  zn pause|resume  free the server's RAM and VRAM caches now / bring them back
-        \\  zn doctor        check this machine
+        \\  zinc             the coding agent in this folder (zinc -c: go on with the last chat)
+        \\
+        \\  zn serve         start the server: web page, OpenAI and Anthropic APIs
+        \\  zn status        is it running? its model, speed, memory
+        \\  zn stop          stop it
+        \\  zn pause|resume  give its RAM and VRAM back for a while; take them again
+        \\
+        \\  zn setup         get a working model, step by step
+        \\  zn doctor        check this PC
         \\  zn mcp           add tools from MCP servers
         \\  zn claude|codex  run Claude Code or Codex on the local model
-        \\  zn compile       build the model package
         \\  zn bench model   measure speed and quality here
-        \\  zn bench --share  one Markdown table to paste (system, placement, medians)
         \\
-        \\  web UI: http://127.0.0.1:{d}   (when `zn serve` runs)
-        \\  zn --help lists every command.
+        \\  web page: http://127.0.0.1:{d}   (while `zn serve` runs)
+        \\  zn help lists every command.
         \\
     , .{t.port});
     try out.flush();

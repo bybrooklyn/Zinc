@@ -7,14 +7,53 @@ const config = @import("../config.zig");
 /// The flag name is the user's own text: it goes out unmirrored (never into a
 /// telemetry ring), whatever writer the caller passes.
 pub const help_text =
-    \\usage: zn <command> [options]   (zn <command> --help shows that command's usage)
-    \\  serve [--ram N | --lite]      chat [--ram N | --lite]      gen [--ram N | --lite]      plan [--ram N | --lite]      bench model [--ram N | --lite]
-    \\  setup | wizard | devices | doctor | service | mcp | pull | pack | pause | resume | telemetry | tokenize | tune | vision-check | version (--version)
-    \\  quant | zir | kld | expert-ladder | alloc | sensitivity | gate | calib | calib-gen | compile | mtp-accept | draft-dump | mtp-tune | qch-train
-    \\  preflight | perf | eval | metal-check | inspect <pack.qpk> | ple-extract | status | stop | bench
-    \\  claude | codex | pi | hermes | opencode
-    \\gen and serve use indexed prompt lookup at depth 8 by default. --mtp FILE selects MTP at depth 2 by default. --spec 0 disables speculative decoding.
+    \\usage: zn COMMAND [options]      (zn COMMAND --help: what it takes)
+    \\
+    \\  zinc                the coding agent in this folder; also: zn chat
+    \\
+    \\the server
+    \\  serve               start it: the web page and the OpenAI and Anthropic APIs
+    \\  status  stop        how it is; end it
+    \\  pause  resume       give its memory back for a while; take it again
+    \\  service             start it with the PC
+    \\  claude  codex  pi  hermes  opencode     run another agent on it
+    \\
+    \\this PC
+    \\  setup               get a working model, step by step (setup --web: in the browser)
+    \\  pull                download the model
+    \\  doctor              check this PC, and say what to fix
+    \\  devices             the graphics cards it sees
+    \\  plan                where the model's parts would go
+    \\  bench model         measure speed and quality here (bench --share: a table to paste)
+    \\
+    \\more
+    \\  gen                 one answer in this terminal, no server
+    \\  mcp                 add tools from MCP servers
+    \\  telemetry           on, off, status, and what it would send
+    \\  version
+    \\
+    \\  serve, chat, gen, plan and bench model take --ram N (GiB) or --lite to use less memory.
+    \\
+    \\for work on Zinc itself
+    \\  compile  pack  quant  zir  inspect  ple-extract  tune  mtp-tune  qch-train  alloc  sensitivity
+    \\  kld  gate  eval  calib  calib-gen  expert-ladder  mtp-accept  draft-dump  vision-check
+    \\  tokenize  preflight  perf  metal-check  bench  wizard (setup)
+    \\
 ;
+
+pub fn wantsHelp(a: []const u8) bool {
+    return std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h");
+}
+
+/// A flag that is known, but not with this value (null: none was given).
+pub fn badValue(out: *std.Io.Writer, cmd: []const u8, flag: []const u8, value: ?[]const u8) !u8 {
+    var ub: [256]u8 = undefined;
+    var un = @import("telemetry.zig").Unmirrored.init(out, &ub);
+    const w = &un.w;
+    if (value) |v| try w.print("zn {s}: {s} does not take '{s}'; `zn {s} --help` says what it takes\n", .{ cmd, flag, v, cmd }) else try w.print("zn {s}: {s} needs a value; `zn {s} --help` says which\n", .{ cmd, flag, cmd });
+    try w.flush();
+    return @backingInt(config.ExitCode.usage);
+}
 
 pub fn badFlag(out: *std.Io.Writer, cmd: []const u8, flag: []const u8, usage: []const u8) !u8 {
     if (std.mem.eql(u8, flag, "--help") or std.mem.eql(u8, flag, "-h")) {
