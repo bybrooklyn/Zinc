@@ -622,7 +622,6 @@ pub const Coder = struct {
         const bare_ = c.bare();
         const asked_out = if (o.get("outside")) |v| v == .bool and v.bool else false;
         const into = if (c.ground != null) (try rules.outside(a, &c.where(false), cmd)).into else "";
-        if (dots_zig.own(c.home, into) == .rights) return .{ .ok = false, .text = "No command writes there: that file decides what an agent may do, or starts programs. When the user asked for just that, change it with edit_file or write_file: they are asked.", .summary = "Not run: it writes to a file that decides over rights" };
         // on a ground the sandbox shows only what a command names: one that just reads runs outside, where that needs no question
         // (and one that writes only dot files which the user said yes to: in there it would write into a home of its own)
         var dots: dots_zig.Seen = .{ .a = a, .dots = if (c.ground) |g| &g.dots else &.{}, .home = c.home, .web = c.web };
@@ -844,7 +843,7 @@ pub const Coder = struct {
         }
         const r = try rules.outside(a, if (outside) &out else &in, cmd);
         if (outside) c.private = c.private or r.home;
-        if (outside and r.v == .ask) return .{ .why = r.v.ask };
+        if (outside and r.v == .ask) return .{ .why = if (r.rights and c.web) try std.mem.concat(a, u8, &.{ r.v.ask, " Text from the web is in this chat." }) else r.v.ask };
         const keys: []const []const u8 = if (r.v == .ask or !r.whole) &.{} else if (r.keys.len == 0) &.{rules.only_reads} else r.keys;
         const saved = keys.len > 0 and try c.isSaved(a, keys, outside);
         if (manual and !saved) return .{ .keys = keys };

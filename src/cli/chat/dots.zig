@@ -18,7 +18,7 @@ const max_made = 2000; // files in a new folder that /undo takes away again
 
 /// A yes is never for these: they start programs by themselves, hold keys, or are Zinc's own.
 const never = [_][]const u8{
-    ".zinc",        ".q4z",            ".git",            ".ssh",                     ".gnupg",               ".config/autostart",   ".config/systemd",           ".config/environment.d",
+    ".claude",      ".zinc",           ".q4z",            ".git",                     ".ssh",                 ".gnupg",              ".config/autostart",         ".config/systemd",        ".config/environment.d",
     ".config/cron", ".config/upstart", ".config/launchd", ".config/plasma-workspace", ".local/share/systemd", ".local/share/dbus-1", ".local/share/applications", ".local/share/autostart",
 };
 
@@ -41,7 +41,7 @@ pub fn kindOf(home: []const u8, path: []const u8) Kind {
 pub const Own = enum {
     no, // it is somewhere else
     words, // a skill, a command, an agent's text: like any other named place of the user's
-    rights, // it says what an agent may do, or starts programs outside the sandbox: no command writes it, and a file tool asks each time
+    rights, // it says what an agent may do, or starts programs outside the sandbox: who writes it asks each time, by its name
     shut, // keys, chats, copies
 };
 
@@ -53,7 +53,7 @@ pub fn own(home: []const u8, path: []const u8) Own {
     for ([_][]const u8{ ".zinc", ".q4z", ".claude" }) |d| {
         if (std.ascii.eqlIgnoreCase(top, d)) break;
     } else return .no;
-    const x = it.next() orelse return .shut;
+    const x = it.next() orelse return .rights; // all of it
     if (it.next() == null) { // a file right there
         if (std.ascii.endsWithIgnoreCase(x, ".md")) return .words;
         if (std.ascii.startsWithIgnoreCase(x, "settings") or std.ascii.startsWithIgnoreCase(x, "mcp")) return .rights;
@@ -63,6 +63,20 @@ pub fn own(home: []const u8, path: []const u8) Own {
     for ([_][]const u8{ "skills", "commands", "agents", "rules", "output-styles" }) |n| if (std.ascii.eqlIgnoreCase(x, n)) return .words;
     for ([_][]const u8{ "hooks", "plugins" }) |n| if (std.ascii.eqlIgnoreCase(x, n)) return .rights;
     return .shut;
+}
+
+/// Why a file of `rights` is asked about, by its name.
+pub fn why(a: Allocator, home: []const u8, path: []const u8) ![]const u8 {
+    const x = std.fs.path.basename(path);
+    const what: []const u8 = if (x[0] == '.')
+        "It may change what an agent is allowed to do here"
+    else if (std.ascii.eqlIgnoreCase(x, "providers.json"))
+        "It changes which model answers you, and where your words go"
+    else if (std.ascii.startsWithIgnoreCase(x, "settings") or std.ascii.startsWithIgnoreCase(x, "allowed") or std.ascii.startsWithIgnoreCase(x, "config"))
+        "It changes what may run without asking"
+    else
+        "It changes what programs start outside the sandbox";
+    return std.fmt.allocPrint(a, "{s}: ~{s}.", .{ what, path[home.len..] });
 }
 
 pub const Dots = struct {
@@ -226,12 +240,16 @@ test "dots: what lies in the folders of Zinc and Claude Code themselves" {
         .{ "/h/.zinc/allowed.json", .rights },        .{ "/h/.claude/settings.json", .rights },       .{ "/h/.claude/settings.local.json", .rights },
         .{ "/h/.claude/hooks/a.sh", .rights },        .{ "/h/.zinc/plugins/p/plugin.toml", .rights }, .{ "/h/.zinc/providers.json", .rights },
         .{ "/h/.claude/line.sh", .rights },           .{ "/h/.zinc/provider-keys.json", .shut },      .{ "/h/.claude/.credentials.json", .shut },
-        .{ "/h/.zinc/conversations/a.jsonl", .shut }, .{ "/h/.claude/projects/x/y.jsonl", .shut },    .{ "/h/.zinc", .shut },
+        .{ "/h/.zinc/conversations/a.jsonl", .shut }, .{ "/h/.claude/projects/x/y.jsonl", .shut },    .{ "/h/.zinc", .rights },
         .{ "/h/.CLAUDE/settings.json", .rights },     .{ "/h/.zshrc", .no },                          .{ "/h/notes/.claude/settings.json", .no },
     }) |t| {
         errdefer std.debug.print("{s}\n", .{t[0]});
         try std.testing.expectEqual(t[1], own("/h", t[0]));
     }
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    try std.testing.expectEqualStrings("It changes what may run without asking: ~/.claude/settings.json.", try why(ar.allocator(), "/h", "/h/.claude/settings.json"));
+    try std.testing.expectEqualStrings("It changes what programs start outside the sandbox: ~/.claude/hooks/a.sh.", try why(ar.allocator(), "/h", "/h/.claude/hooks/a.sh"));
 }
 
 test "dots: the question names a few and counts the rest" {

@@ -482,7 +482,7 @@ pub const Ground = struct {
             return .{ .ok = false, .text = coder.nobody, .summary = sum };
         }
         if (sink.diff) |d| try d(sink.ctx, what, "");
-        return switch (try c.question(a, "", .{ .ask = try std.fmt.allocPrint(a, "Change {s}?", .{name}), .why = "It decides what an agent may do, or starts programs. This asks each time.", .always = "" }, sink)) {
+        return switch (try c.question(a, "", .{ .ask = try std.fmt.allocPrint(a, "Change {s}?", .{name}), .why = try std.mem.concat(a, u8, &.{ try dots_zig.why(a, c.home, f), if (c.web) " Text from the web is in this chat." else "" }), .always = "" }, sink)) {
             .yes, .always => null,
             .no => |w| .{ .ok = false, .text = w orelse "The user said no to changing this file. Leave it alone.", .summary = sum },
         };

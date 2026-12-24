@@ -24,7 +24,7 @@ pub const Verdict = union(enum) {
 
 /// What a check found: `keys` name the commands a judge would see ("git push"), as "always"
 /// saves them; not `whole`: something in it has no such name.
-pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "" };
+pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "", rights: bool = false };
 pub const only_reads = "commands that only read";
 
 pub const Ctx = struct {
@@ -33,6 +33,7 @@ pub const Ctx = struct {
     whole: bool = true,
     home: bool = false, // it names something of the user's outside the project
     into: []const u8 = "", // a file or folder of the user's elsewhere that it writes
+    rights: ?[]const u8 = null, // why one that it may write is asked about (dots.zig, `own`)
     named: usize = 0, // the judged commands that went into the two above
     at: *const places.Places,
     outside: bool,
@@ -83,16 +84,21 @@ pub const Ctx = struct {
         return worst;
     }
 
+    /// `path` may be written: when it decides over rights, that is remembered.
+    fn mayWrite(c: *Ctx, path: []const u8) !void {
+        const dots = @import("dots.zig");
+        if (c.rights == null) for (c.bases.items) |b| {
+            const r = try c.at.real(c.a, b, path) orelse continue;
+            if (dots.own(c.at.home, r) == .rights) c.rights = try dots.why(c.a, c.at.home, r);
+        };
+    }
+
     /// A write to `path`, which is outside the project: remembered when it is the user's, and not in a
     /// folder of data that programs make anew.
     fn wrote(c: *Ctx, path: []const u8) !void {
         for (c.bases.items) |b| {
             const r = try c.at.real(c.a, b, path) orelse continue;
             if (!places.within(r, c.at.home)) continue;
-            if (@import("dots.zig").own(c.at.home, r) == .rights) { // that one is what counts
-                c.into = r;
-                return;
-            }
             if (c.into.len == 0 and !try c.data(path)) c.into = r;
         }
     }
@@ -188,7 +194,11 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     if (out and v == .judge and !c.whole) for ([_][]const u8{ "sudo", "doas", "pkexec" }) |x| if (hasWord(text, x)) {
         v = .{ .ask = never[0].why };
     };
-    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into };
+    // what decides over an agent's rights: never by the judge, nor by an "always" for something else
+    if (out) if (c.rights) |why| {
+        v = .{ .ask = why };
+    };
+    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null };
 }
 
 /// Text that bash takes as it stands: no variable, no command in a command, no assignment, one
@@ -323,6 +333,7 @@ fn file(c: *Ctx, f: words_zig.File) !Verdict {
     if (f.to.unknown or f.to.glob) return c.dim();
     const p = try c.place(f.to.text);
     if (f.write and p != .inside) try c.wrote(f.to.text);
+    if (f.write) try c.mayWrite(f.to.text);
     return switch (p) {
         .inside => if (!f.write or std.mem.startsWith(u8, f.to.text, "/dev/")) .run else if (inGit(f.to.text)) .{ .ask = "It writes into .git." } else .judge,
         .plain => if (f.write) c.dim() else .run,
@@ -555,7 +566,11 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
         };
         if (words_ < 2 or !try c.there(last)) v = v.worse(try onePath(c, ".", false, .read));
     }
-    if (in(reads, n)) return v.worse(try args(c, w[1..], if (in("find fd fdfind", n) and reader(w, n) == .run) .list else .read)).worse(reader(w, n)); // (find -exec asks in reader)
+    if (in(reads, n)) { // (sed -i, find -exec, sort -o: one that does more than read may write what it names)
+        const how = reader(w, n);
+        if (how != .run and c.seen == null) _ = try args(c, w[1..], .other);
+        return v.worse(try args(c, w[1..], if (in("find fd fdfind", n) and how == .run) .list else .read)).worse(how); // (find -exec asks in reader)
+    }
     if (in(lists, n)) return v.worse(try args(c, w[1..], .list)).worse(if (eql(u8, n, "tree") and anyFlag(w, "-o", "--output")) .judge else .run);
     if (eql(u8, n, "set")) {
         if (w.len == 1) return .{ .ask = "It prints every variable, logins too." };
@@ -793,6 +808,7 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) !Verdict {
     }
     const p = try c.place(t);
     if (role == .write and p != .inside) try c.wrote(t);
+    if (role == .write or role == .other) try c.mayWrite(t);
     return switch (p) {
         .inside => .run,
         .plain => switch (role) {

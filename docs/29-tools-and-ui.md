@@ -506,6 +506,12 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   asked again. Never covered, so each asks by itself or stays shut: logins, `~/.ssh`, `~/.zinc`, a
   `.git` in the home, autostart folders, systemd, cron, LaunchAgents, and deleting. In `-p` it is
   refused, and Manual asks for each step as ever.
+- `~/.zinc`, `~/.claude` and the folders below them are never a project. What decides there over an
+  agent's rights or starts programs (settings, allowed.json, hooks, plugins, providers.json) asks
+  each time by the file's name: a command in every chat, a file tool here (in a project those do not
+  leave it at all): "It changes what may run without asking: ~/.claude/settings.json." No judge and no "Always"
+  passes it, and `-p` refuses it. Skills and commands there go like any named folder. Keys and
+  chats stay shut.
 - Another file in no project (`~/notes/list.txt`) is changed when the user named it or its folder,
   else it asks once for that folder.
 - A command that begins with `cd ~/x` makes the project x the one that is worked in: relative

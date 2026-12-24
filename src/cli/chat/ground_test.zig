@@ -32,6 +32,7 @@ pub const House = struct {
     answers: []const []const u8 = &.{},
     asked: usize = 0,
     diffs: std.ArrayList([]const u8) = .empty,
+    why: []const u8 = "", // the last question's
 
     pub fn init(h: *House) !void {
         if (builtin.os.tag != .linux) return error.SkipZigTest;
@@ -62,9 +63,10 @@ pub const House = struct {
         h.tmp.cleanup();
     }
 
-    fn approve(ctx: *anyopaque, _: []const u8, _: []const u8, _: []const u8) anyerror![]const u8 {
+    fn approve(ctx: *anyopaque, _: []const u8, args: []const u8, _: []const u8) anyerror![]const u8 {
         const h: *House = @ptrCast(@alignCast(ctx));
         h.asked += 1;
+        h.why = try h.ar.allocator().dupe(u8, args);
         if (h.answers.len == 0) return "deny";
         defer h.answers = h.answers[1..];
         return h.answers[0];
@@ -349,7 +351,7 @@ test "ground: the yes for dot files covers no login, nothing that starts by itse
     }
 }
 
-test "ground: what decides over rights is written by no command, and by a tool only after its name was asked" {
+test "ground: what decides over rights asks each time, by its name, whoever writes it" {
     var h: House = undefined;
     try h.init();
     defer h.deinit();
@@ -360,14 +362,33 @@ test "ground: what decides over rights is written by no command, and by a tool o
     for ([_][2][]const u8{ .{ "h/.claude/settings.json", "{}" }, .{ "h/.claude/skills/x/SKILL.md", "do it\n" }, .{ "h/.zinc/provider-keys.json", "KEY" }, .{ "h/.zinc/allowed.json", "{}" } }) |f| try t.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
     try h.says("make my skill x better");
     try h.g.dots.allow(h.g.ar.allocator(), &.{try std.fs.path.join(a, &.{ h.home, ".zshrc" })}, false);
-    // commands: refused without a question, whichever way they come
-    for ([_][]const u8{ "cp notes/n.txt .claude/settings.json", "echo x > .zinc/allowed.json", "mkdir -p .claude/hooks/new", "cp notes/n.txt .config/ok && cp notes/n.txt .claude/hooks/a.sh" }) |cmd| for ([_]bool{ false, true }) |out| {
-        const s = try h.do("run_command", .{ .command = cmd, .outside = out });
-        errdefer std.debug.print("{s}: {s}\n", .{ cmd, s });
-        try has(s, "No command writes there");
+    // commands, whichever way they come: the yes for dot files is not for these
+    for ([_][2][]const u8{
+        .{ "cp notes/n.txt .claude/settings.json", "what may run without asking: ~/.claude/settings.json." },
+        .{ "echo x > .zinc/allowed.json", "what may run without asking: ~/.zinc/allowed.json." },
+        .{ "sed -i s/{/x/ .zinc/allowed.json", "what may run without asking: ~/.zinc/allowed.json." },
+        .{ "cp notes/n.txt .config/ok && cp notes/n.txt .claude/hooks/a.sh", "what programs start outside the sandbox: ~/.claude/hooks/a.sh." },
+    }, 0..) |x, i| for ([_]bool{ false, true }) |web| {
+        if (web and i == 3) continue; // (the dot file in it is asked about again first)
+        h.k.web = web;
+        const n = h.asked;
+        const s = try h.do("run_command", .{ .command = x[0], .outside = true });
+        errdefer std.debug.print("{s}: {s}\n", .{ x[0], s });
+        try has(s, "said no");
+        try testing.expectEqual(n + 1, h.asked);
+        try has(h.why, x[1]);
+        try testing.expectEqual(web, std.mem.indexOf(u8, h.why, "Text from the web is in this chat.") != null);
     };
-    try testing.expectEqual(@as(usize, 0), h.asked);
-    try testing.expectEqualStrings("{}", try t.readFileAlloc(io, "h/.claude/settings.json", a, .limited(100)));
+    h.k.web = false;
+    h.asked = 0;
+    for ([_][]const u8{ "h/.claude/settings.json", "h/.zinc/allowed.json" }) |p| try testing.expectEqualStrings("{}", try t.readFileAlloc(io, p, a, .limited(100)));
+    // also without `outside`, and a yes is for this one time
+    h.answers = &.{"allow"};
+    _ = try h.do("run_command", .{ .command = "cp notes/n.txt .claude/settings.json" });
+    try testing.expectEqualStrings("needle two\n", try t.readFileAlloc(io, "h/.claude/settings.json", a, .limited(100)));
+    try has(try h.do("run_command", .{ .command = "cp notes/n.txt .claude/settings.json" }), "said no");
+    try testing.expectEqual(@as(usize, 2), h.asked);
+    h.asked = 0;
     // a skill: like a folder she named
     try has(try h.do("read_file", .{ .path = "~/.claude/skills/x/SKILL.md" }), "do it");
     try has(try h.do("write_file", .{ .path = "~/.claude/skills/x/SKILL.md", .content = "do it well\n" }), "Wrote .claude/skills/x/SKILL.md");
