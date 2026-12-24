@@ -757,6 +757,28 @@ test "coder: a message typed while it works reaches the next step; undo takes th
     try testing.expectError(error.FileNotFound, g.file("a"));
 }
 
+test "coder: a plugin's tool is a command to the user's hooks" {
+    if (win) return error.SkipZigTest;
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    const top = try std.mem.concat(a, u8, &.{ g.undo_dir, "/hooks" });
+    g.k.mode = .auto;
+    g.k.cache = try std.mem.concat(a, u8, &.{ g.undo_dir, "/cache" });
+    g.k.plugins.tools = &.{.{ .name = "ship", .about = "x", .run = "echo git push {where}", .args = &.{.{ .name = "where", .needed = true }} }};
+    var h: @import("hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = top, .all = &.{
+        .{ .event = .PreToolUse, .matcher = "Bash", .command = "grep -q 'git push .*main' && { echo 'not to main' >&2; exit 2; }; exit 0" },
+        .{ .event = .PostToolUse, .matcher = "Bash", .command = "grep -q '\"command\":\"echo git push' && echo '{\"hookSpecificOutput\":{\"additionalContext\":\"seen\"}}'" },
+    } };
+    g.k.hooks = &h;
+    try has((try g.k.call(a, .{ .id = "1", .name = "ship", .args = "{\"where\":\"main\"}" }, g.c.sink())).text, "a hook of the user's stopped it: not to main");
+    const r = try g.k.call(a, .{ .id = "2", .name = "ship", .args = "{\"where\":\"mine\"}" }, g.c.sink());
+    try has(r.text, "git push mine\n[exit 0]");
+    try has(r.text, "[A hook of the user's says: seen]");
+}
+
 /// Lines typed while it works, once each.
 const Lines = struct {
     l: []const @import("editor.zig").Line,

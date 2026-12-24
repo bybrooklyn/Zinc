@@ -239,11 +239,36 @@ pub const Coder = struct {
         return if (c.planning) "plan" else if (c.mode == .manual) "default" else "auto";
     }
 
+    /// The call as the hooks know it: a plugin's tool is the command that it runs.
+    fn asCommand(c: *const Coder, a: Allocator, x: Call) !Call {
+        const t = c.plugins.tool(x.name) orelse return x;
+        const v = js.parse(a, x.args) catch return x;
+        if (v != .object) return x;
+        return switch (try ofPlugin(a, t, v.object)) {
+            .run => |o| .{ .id = x.id, .name = "run_command", .args = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = o }, .{}) },
+            .no => x, // it does not run at all
+        };
+    }
+
+    fn ofPlugin(a: Allocator, t: *const plugins_zig.Tool, o: std.json.ObjectMap) !union(enum) { run: std.json.ObjectMap, no: []const u8 } {
+        const cmd = switch (try plugins_zig.line(a, t, o)) {
+            .cmd => |s| s,
+            .no => |w| return .{ .no = w },
+        };
+        var q: std.json.ObjectMap = .empty;
+        try q.put(a, "command", .{ .string = cmd });
+        try q.put(a, "outside", .{ .bool = t.outside });
+        try q.put(a, "background", .{ .bool = t.background });
+        try q.put(a, "timeout", .{ .integer = @intCast(t.timeout_s) });
+        return .{ .run = q };
+    }
+
     /// The user's PreToolUse hooks. An answer: the call does not run. They may change a command.
     pub fn before(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
         const h = c.hooks orelse return null;
         if (!h.any(.PreToolUse)) return null;
-        const name, const in = try hooks_zig.call(a, x.name, x.args, c.project.root);
+        const y = try c.asCommand(a, x.*);
+        const name, const in = try hooks_zig.call(a, y.name, y.args, c.project.root);
         var more: std.json.ObjectMap = .empty;
         try more.put(a, "tool_name", .{ .string = name });
         try more.put(a, "tool_input", in);
@@ -261,11 +286,12 @@ pub const Coder = struct {
             if (sink.denied) |f| try f(sink.ctx, sum, why);
             return .{ .text = try std.fmt.allocPrint(a, "Not run: a hook of the user's stopped it: {s}", .{why}), .step = .{ .sum = sum, .show = why, .ok = false, .ms = 0 } };
         }
-        if (s.command) |cmd| if (std.mem.eql(u8, x.name, "run_command")) {
-            const v = std.json.parseFromSliceLeaky(std.json.Value, a, x.args, .{}) catch return null;
+        if (s.command) |cmd| if (std.mem.eql(u8, y.name, "run_command")) {
+            const v = std.json.parseFromSliceLeaky(std.json.Value, a, y.args, .{}) catch return null;
             if (v != .object) return null;
             var o = v.object;
             try o.put(a, "command", .{ .string = cmd });
+            x.name = y.name;
             x.args = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = o }, .{});
         };
         return null;
@@ -276,7 +302,8 @@ pub const Coder = struct {
         const h = c.hooks orelse return text;
         const e: hooks_zig.Event = if (ok) .PostToolUse else .PostToolUseFailure;
         if (!h.any(e)) return text;
-        const name, const in = try hooks_zig.call(a, x.name, x.args, c.project.root);
+        const y = try c.asCommand(a, x);
+        const name, const in = try hooks_zig.call(a, y.name, y.args, c.project.root);
         var more: std.json.ObjectMap = .empty;
         try more.put(a, "tool_name", .{ .string = name });
         try more.put(a, "tool_input", in);
@@ -313,16 +340,10 @@ pub const Coder = struct {
         if (std.mem.eql(u8, x.name, "search")) return @import("../../tools/search_out.zig").call(a, &c.project, o, .{ .f = sink.stop, .ctx = sink.ctx });
         if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
         if (c.plugins.tool(x.name)) |t| {
-            const cmd = switch (try plugins_zig.line(a, t, o)) {
-                .cmd => |s| s,
-                .no => |w| return bad(a, x.name, w),
+            return switch (try ofPlugin(a, t, o)) {
+                .run => |q| c.shell(a, q, sink),
+                .no => |w| bad(a, x.name, w),
             };
-            var q: std.json.ObjectMap = .empty;
-            try q.put(a, "command", .{ .string = cmd });
-            try q.put(a, "outside", .{ .bool = t.outside });
-            try q.put(a, "background", .{ .bool = t.background });
-            try q.put(a, "timeout", .{ .integer = @intCast(t.timeout_s) });
-            return c.shell(a, q, sink);
         }
         if (c.who) |w| if (try w.tool(c, a, x.name, o, sink)) |r| return r;
         const path = tool.str(o, "path") orelse return bad(a, x.name, "path is missing");
