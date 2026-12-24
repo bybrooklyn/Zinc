@@ -34,6 +34,7 @@ pub const Project = struct {
     outline: ?*@import("outline.zig").Given = null, // a long file asked for without lines: its outline first
     name: []const u8 = "", // what the model calls the file it reads, when that is not its path in here
     own_check: bool = true, // after a change, by diagnose.zig; false: chat/check.zig does it
+    runner: ?*const diagnose.Runner = null, // for tests: in place of the checkers
     undo: undo_zig.Undo,
 
     /// `to`: its lines were shown from the first up to this one. `long`: the next one is too long
@@ -417,15 +418,17 @@ pub const Project = struct {
 
     /// Make the change, unless the file moved on meanwhile; its checker's new errors follow.
     pub fn commit(p: *Project, a: Allocator, c: Plan) !Result {
+        const abs = try std.fs.path.join(a, &.{ p.root, c.rel });
+        var hook: diagnose.Hook = .{};
+        const opts: diagnose.Options = .{ .enabled = p.own_check, .runner = p.runner };
+        if (c.before != null) hook.snapshot(a, p.io, abs, p.root, opts);
+        // after the checker, which can take seconds: the user may have saved the file meanwhile
         const now: ?[]const u8 = p.load(a, c.rel) catch |e| if (e == error.FileNotFound) null else return refuse(a, c.rel, e);
         const same = if (c.before) |b| now != null and std.mem.eql(u8, b, now.?) else now == null;
         if (!same) return fail(a, "{s} changed meanwhile: read it again.", .{c.rel});
-        const abs = try std.fs.path.join(a, &.{ p.root, c.rel });
-        var hook: diagnose.Hook = .{};
-        if (c.before != null) hook.snapshot(a, p.io, abs, p.root, .{ .enabled = p.own_check });
         p.store(a, c.rel, c.before, c.after) catch |e| return refuse(a, c.rel, e);
         try p.wrote(c);
-        const errors = try hook.finish(a, p.io, abs, p.root, .{ .enabled = p.own_check });
+        const errors = try hook.finish(a, p.io, abs, p.root, opts);
         return .{ .text = try diagnose.append(a, c.said, errors), .summary = c.said, .preview = c.diff };
     }
 

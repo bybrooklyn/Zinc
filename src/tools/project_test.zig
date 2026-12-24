@@ -348,3 +348,37 @@ test "project: a file of which the model saw a part is not written whole; the re
     try b.p.printed(try b.p.dir.readFileAlloc(io, "d", a, .limited(1 << 20))); // a command showed all of it
     try testing.expect((try b.p.write(a, "d", "y\n")).ok);
 }
+
+/// A checker during whose first run the user saves the file.
+const Saves = struct {
+    dir: std.Io.Dir,
+    n: usize = 0,
+
+    fn run(ctx: ?*anyopaque, a: std.mem.Allocator, _: std.Io, _: []const []const u8, _: ?[]const u8, _: u32) anyerror!@import("diagnose.zig").RunOutput {
+        const s: *Saves = @ptrCast(@alignCast(ctx.?));
+        if (s.n == 0) try s.dir.writeFile(io, .{ .sub_path = "a.py", .data = "x = 1\nmine = 2\n" });
+        s.n += 1;
+        return .{ .stdout = try a.dupe(u8, ""), .stderr = try a.dupe(u8, ""), .code = 0 };
+    }
+};
+
+test "project: what the user saves while a checker runs is not written over" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.a();
+    try b.put("a.py", "x = 1\n");
+    var s: Saves = .{ .dir = b.p.dir };
+    const runner: @import("diagnose.zig").Runner = .{ .ctx = &s, .is_real = false, .run = Saves.run };
+    b.p.runner = &runner;
+    const r = try b.p.change(a, "a.py", "x = 1", "x = 10");
+    try testing.expect(s.n > 0);
+    try has(r.text, "a.py changed meanwhile: read it again.");
+    try b.expect("a.py", "x = 1\nmine = 2\n");
+    try testing.expect((try b.p.change(a, "a.py", "x = 1", "x = 10")).ok);
+    try b.expect("a.py", "x = 10\nmine = 2\n");
+    // and at the last moment, with the same length
+    try testing.expectError(error.PathAlreadyExists, @import("whole.zig").put(io, b.p.dir, "a.py", "x = 11\nmine = 2\n", "no"));
+    try testing.expectError(error.PathAlreadyExists, @import("whole.zig").put(io, b.p.dir, "a.py", null, "no"));
+    try b.expect("a.py", "x = 10\nmine = 2\n");
+}

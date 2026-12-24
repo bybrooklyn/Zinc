@@ -16,6 +16,7 @@ const is_linux = builtin.os.tag == .linux;
 pub var named = false;
 
 /// `old`: what is in the file now; null: there is none. `rel` has no link in it (Project.plain).
+/// error.PathAlreadyExists: something else is in it by now, and stays.
 /// error.Torn: neither the new text nor the old one is whole in it. After any other error all is
 /// as it was.
 pub fn put(io: std.Io, dir: Dir, rel: []const u8, old: ?[]const u8, new: []const u8) !void {
@@ -28,7 +29,7 @@ pub fn put(io: std.Io, dir: Dir, rel: []const u8, old: ?[]const u8, new: []const
     defer if (f) |x| x.close(io);
     const was: ?File.Stat = if (f) |x| try x.stat(io) else null;
     if (was) |s| {
-        if (s.kind != .file or s.size != old.?.len) return error.PathAlreadyExists;
+        if (s.kind != .file or !try holds(io, f.?, old.?)) return error.PathAlreadyExists;
         if (s.nlink > 1) return within(io, f.?, old.?, new);
     }
     var last: anyerror = undefined;
@@ -57,7 +58,21 @@ fn beside(io: std.Io, at: Dir, name: []const u8, f: ?File, was: ?File.Stat, new:
     if (f == null) return if (there) at.renamePreserve(tmp, at, name, io) else t.hardLink(io, at, name, .{});
     if (!there) try t.hardLink(io, at, tmp, .{});
     there = true;
+    const now = try at.statFile(io, name, .{ .follow_symlinks = false }); // an editor saved it while the drive was waited for
+    if (now.inode != was.?.inode or now.size != was.?.size or now.mtime.nanoseconds != was.?.mtime.nanoseconds) return error.PathAlreadyExists;
     try at.rename(tmp, at, name, io);
+}
+
+/// Whether `f` still has this text.
+fn holds(io: std.Io, f: File, s: []const u8) !bool {
+    var b: [16 << 10]u8 = undefined;
+    var at: usize = 0;
+    while (true) {
+        const n = try f.readPositionalAll(io, &b, at);
+        if (n == 0) return at == s.len;
+        if (at + n > s.len or !std.mem.eql(u8, b[0..n], s[at..][0..n])) return false;
+        at += n;
+    }
 }
 
 fn unnamed(at: Dir, mode: std.posix.mode_t) !File {
