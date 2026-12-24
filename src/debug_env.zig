@@ -635,6 +635,11 @@ pub fn testGpuHang() ?u64 {
     return read("ZINC_TEST_GPU_HANG", ?u64, optionalInt(u64));
 }
 
+/// Seconds after its start at which serve takes the card's memory for lost (server/after_sleep.zig).
+pub fn testGpuGone() ?u64 {
+    return read("ZINC_TEST_GPU_GONE", ?u64, optionalInt(u64));
+}
+
 pub fn testHangS() ?u64 {
     return read("ZINC_TEST_HANG_S", ?u64, parseHangSeconds);
 }

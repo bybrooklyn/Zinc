@@ -26,6 +26,48 @@ fn env(a: std.mem.Allocator, root: []const u8, hang: ?[]const u8) !std.process.E
     return m;
 }
 
+/// /health of the server on `port`, null while it does not answer.
+fn health(a: std.mem.Allocator, port: []const u8) ?[]const u8 {
+    const r = std.process.run(a, t.io, .{ .argv = &.{ "curl", "-s", "-m", "3", std.fmt.allocPrint(a, "http://127.0.0.1:{s}/health", .{port}) catch return null } }) catch return null;
+    return if (r.stdout.len > 0) r.stdout else null;
+}
+
+test "zn serve loses the graphics card: it starts itself again by itself, has the card and says so" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(t.io, &buf)];
+    const dir = try std.fmt.allocPrint(a, "{s}/model", .{root});
+    try std.Io.Dir.cwd().createDirPath(t.io, dir);
+    inline for (.{ .{ "config.json", zinc.engine.testdata.config }, .{ "model.safetensors", zinc.engine.testdata.model }, .{ "tokenizer.json", zinc.engine.testdata.tokenizer } }) |f|
+        try std.Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, f[0] }), .data = f[1] });
+    var m = try env(a, root, null);
+    if (std.c.getenv("CUDA_VISIBLE_DEVICES")) |v| try m.put("CUDA_VISIBLE_DEVICES", std.mem.span(v)) else _ = m.swapRemove("CUDA_VISIBLE_DEVICES");
+    try m.put("ZINC_TEST_GPU_GONE", "2");
+    const port = try std.fmt.allocPrint(a, "{d}", .{20000 + @as(u32, @intCast(@mod(std.c.getpid(), 20000)))});
+    const log = try std.Io.Dir.cwd().createFile(t.io, try std.fmt.allocPrint(a, "{s}/serve.log", .{root}), .{});
+    defer log.close(t.io);
+    var c = try std.process.spawn(t.io, .{ .argv = &.{ zn_exe, "serve", "--model", dir, "--port", port, "--threads", "1", "--sessions", "2", "--ctx", "4096" }, .environ_map = &m, .stdin = .ignore, .stdout = .{ .file = log }, .stderr = .{ .file = log } });
+    defer c.kill(t.io);
+    const t0 = monoNs();
+    var waits = false;
+    while (monoNs() - t0 < 90 * std.time.ns_per_s) {
+        std.Io.sleep(t.io, .fromMilliseconds(250), .awake) catch {};
+        const h = health(a, port) orelse continue;
+        if (has(h, "\"gpu\":\"none\"") and !has(h, "started itself again")) return error.SkipZigTest; // no card here
+        waits = waits or has(h, "starts itself again to use the card");
+        if (has(h, "started itself again. It uses the card now.") and has(h, "\"gpu\":\"ok\"")) break;
+    } else {
+        std.debug.print("serve.log:\n{s}\n", .{std.Io.Dir.cwd().readFileAlloc(t.io, try std.fmt.allocPrint(a, "{s}/serve.log", .{root}), a, .limited(1 << 20)) catch ""});
+        return error.NotBack;
+    }
+    try t.expect(waits);
+}
+
 const Run = struct { r: std.process.RunResult, secs: f64 };
 
 fn zn(a: std.mem.Allocator, m: *const std.process.Environ.Map, argv: []const []const u8) !Run {

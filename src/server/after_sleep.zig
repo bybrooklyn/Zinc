@@ -8,6 +8,7 @@ const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const Scheduler = @import("scheduler.zig").Scheduler;
 const B = hal.Backend;
+const monoNs = @import("../sys/os.zig").monoNs;
 
 const size = 64 << 10;
 
@@ -16,6 +17,7 @@ pub const Watch = struct {
     slept: i64, // ms, as of the last look
     clock: *const fn () i64 = sleptMs,
     doubt: bool = false, // look before the next step (a reply's numbers were no numbers)
+    gone_ns: u64 = std.math.maxInt(u64), // ZINC_TEST_GPU_GONE
 
     pub fn init() ?Watch {
         var b: [size]u8 = undefined;
@@ -25,7 +27,7 @@ pub const Watch = struct {
             B.free(p);
             return null;
         };
-        return .{ .mark = p, .slept = sleptMs() };
+        return .{ .mark = p, .slept = sleptMs(), .gone_ns = if (@import("debug_env").testGpuGone()) |s| monoNs() + s * std.time.ns_per_s else std.math.maxInt(u64) };
     }
 
     pub fn deinit(w: *Watch) void {
@@ -34,6 +36,7 @@ pub const Watch = struct {
 
     /// Whether the card's memory is gone. Asks the card only after a sleep, or in doubt.
     fn lost(w: *Watch) bool {
+        if (w.gone_ns != std.math.maxInt(u64) and monoNs() >= w.gone_ns) return true;
         const t = w.clock();
         if (t - w.slept < 500 and !w.doubt) return false;
         w.slept = t;
@@ -68,7 +71,7 @@ fn ms(c: libc.clockid_t) i64 {
 pub fn check(s: *Scheduler) void {
     const w = if (s.watch) |*x| x else return;
     if (s.bd == null or !w.lost()) return;
-    std.debug.print("zn: the graphics card's memory was lost while the computer slept: the processor serves from here. Restart the server to use the card again.\n", .{});
+    std.debug.print("zn: the graphics card's memory was lost while the computer slept: the processor serves from here.\n", .{});
     const e = error.GpuDead;
     const replay = @import("replay.zig");
     replay.deviceHit(s, e, 0, true);

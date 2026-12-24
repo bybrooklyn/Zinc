@@ -24,9 +24,14 @@ fn posix_localtime_r(t: *const i64, tm: *Tm) callconv(.c) ?*Tm {
 
 const posix_c = struct {
     extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+    extern "c" fn unsetenv(name: [*:0]const u8) c_int;
     extern "c" fn getentropy(buf: [*]u8, len: usize) c_int;
 };
 pub const setenv = if (windows) c.setenv else posix_c.setenv;
+/// Windows: an empty value removes it.
+pub fn unsetenv(name: [*:0]const u8) c_int {
+    return if (windows) c.setenv(name, "", 1) else posix_c.unsetenv(name);
+}
 pub const getentropy = if (windows) c.getentropy else posix_c.getentropy;
 
 /// Windows: escape sequences and UTF-8 on the console (no-op elsewhere or when redirected).

@@ -2589,6 +2589,7 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
     if (gp.include_usage or gp.timings_per_token) try ctx.emitTiming();
 
     const finish = if (ctx.tool_idx > 0) "tool_calls" else if (reply_truncated or ctx.dec.cut_tool) "length" else "stop";
+    owed_ms.store(if (ctx.tool_idx > 0) nowMs() + 600_000 else 0, .monotonic);
     const chunk_head = chunkHead();
     var end_buf: [512]u8 = undefined;
     const end_msg = try std.fmt.bufPrint(&end_buf, "{s}\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{s}\"}}]{s}", .{ chunk_head, finish, chunk_end });
@@ -2841,6 +2842,13 @@ fn listenOn(host: [4]u8, port: u16) !libc.fd_t {
 /// Connection threads; chat requests queue on model_lock while holding one.
 const max_connections = 64;
 var open_connections: std.atomic.Value(usize) = .init(0);
+/// Until when (nowMs) the client of a reply that ended in tool calls is expected with their results.
+var owed_ms: std.atomic.Value(i64) = .init(0);
+
+/// Whether nobody needs this server now: no request, and no agent at work between two of its steps.
+pub fn nobody() bool {
+    return open_connections.load(.acquire) == 0 and nowMs() >= owed_ms.load(.monotonic);
+}
 
 /// Of those, the last 16 only loopback may take: idle remote connections cannot keep this
 /// machine's own clients (zn status, the UI on localhost) out.

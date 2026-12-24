@@ -16,7 +16,8 @@ pub fn check(r: anytype, h: std.json.ObjectMap, free: u64) !void {
         } else if (free > 0) try r.line(.info, "pictures", "{d} MiB of VRAM free, a picture at full detail needs {d} MiB: the expert cache lends the rest for that time", .{ free >> 20, whole >> 20 });
     } else try r.line(.info, "server", "it runs on the CPU", .{});
     if (h.get("fallbacks")) |f| if (f == .array) for (f.array.items) |x| {
-        if (x == .string and !std.mem.eql(u8, x.string, @import("../server/fallbacks.zig").Kind.gpu_lost.text())) try r.line(.warn, "server", "{s}", .{x.string});
+        const K = @import("../server/fallbacks.zig").Kind;
+        if (x == .string and !std.mem.eql(u8, x.string, K.gpu_lost.text())) try r.line(if (std.mem.eql(u8, x.string, K.gpu_back.text())) .info else .warn, "server", "{s}", .{x.string});
     };
 }
 

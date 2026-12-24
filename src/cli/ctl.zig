@@ -119,7 +119,7 @@ fn rssMib(pid: libc.pid_t) ?u64 {
 }
 
 /// The process's GPU memory in MiB (nvidia-smi), or null.
-fn vramMib(a: std.mem.Allocator, io: std.Io, pid: libc.pid_t) ?u64 {
+pub fn vramMib(a: std.mem.Allocator, io: std.Io, pid: libc.pid_t) ?u64 {
     const r = std.process.run(a, io, .{ .argv = &.{ "nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits" }, .timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } } }) catch return null;
     var lines = std.mem.splitScalar(u8, r.stdout, '\n');
     while (lines.next()) |l| {

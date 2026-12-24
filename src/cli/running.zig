@@ -48,6 +48,28 @@ pub fn configSecs(io: std.Io, a: std.mem.Allocator, home: []const u8, key: []con
     return if (v == .integer) std.math.cast(u64, v.integer) else null;
 }
 
+/// Whether something on by default is turned off: the variable `name` is 0, else config.json's `key` false or 0.
+pub fn isOff(io: std.Io, a: std.mem.Allocator, home: []const u8, name: [*:0]const u8, key: []const u8) bool {
+    if (libc.getenv(name)) |v| return !config.onValue(std.mem.span(v));
+    const data = std.fmt.allocPrint(a, "{s}/{s}", .{ home, config.dataDirName(io, home) }) catch return false;
+    return offIn(a, readFile(io, a, data, "config.json"), key);
+}
+
+fn offIn(a: std.mem.Allocator, json: []const u8, key: []const u8) bool {
+    return switch (jsonField(a, json, key) orelse return false) {
+        .bool => |b| !b,
+        .integer => |i| i == 0,
+        else => false,
+    };
+}
+
+test "a setting is off by false or 0, not by its absence" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    for ([_][]const u8{ "{\"x\":false}", "{\"x\":0}" }) |j| try std.testing.expect(offIn(ar.allocator(), j, "x"));
+    for ([_][]const u8{ "{\"x\":true}", "{\"x\":1}", "{}", "", "junk" }) |j| try std.testing.expect(!offIn(ar.allocator(), j, "x"));
+}
+
 /// A non-empty string config.json gives `key` (null: none).
 pub fn configStr(io: std.Io, a: std.mem.Allocator, home: []const u8, key: []const u8) ?[]const u8 {
     const data = std.fmt.allocPrint(a, "{s}/{s}", .{ home, config.dataDirName(io, home) }) catch return null;

@@ -702,6 +702,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // while serve takes requests (the scheduler runs it when idle); ZINC_WARM=0: off
     if (sched != null) @import("../server/warm_prompt.zig").kick(scfg) else @import("../server/warm_prompt.zig").now(scfg);
     loading.done();
+    @import("gpu_back.zig").start(io, engine.offload.needed(&model) / 2 + (1 << 30), gpu != null, @import("running.zig").isOff(io, arena, home, "ZINC_GPU_RESTART", "gpu_restart"), if (scfg.restart == null) null else restartWhole);
     const clean = try http.serve(gpa, scfg, out);
     // stopped (sys/shutdown.zig): streams ended at their next token, the queue got 503s;
     // the scheduler and the governor stop, then conversations are saved until a second
@@ -793,30 +794,39 @@ fn restart() void {
 
 var restart_pending: std.atomic.Value(bool) = .init(false);
 
+/// restart with every flag: gpu_back.zig, whose user changed no setting.
+fn restartWhole() void {
+    whole.store(true, .release);
+    restart();
+}
+var whole: std.atomic.Value(bool) = .init(false);
+
 fn reexec() void {
     const os = @import("../sys/os.zig");
     var buf: [64 << 10]u8 = undefined;
     const cmd = os.cmdline(&buf) orelse return;
     var mem: [64 << 10]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&mem);
-    const argv = restartArgv(fba.allocator(), cmd) catch return;
+    const argv = restartArgv(fba.allocator(), cmd, whole.load(.acquire)) catch return;
     var eb: [std.fs.max_path_bytes]u8 = undefined;
     if (os.windows) return; // serve --restart re-execs itself (not on Windows: no exec)
+    // the driver's own files too: one that stays open keeps the old process's VRAM
+    if (@import("builtin").os.tag == .linux) _ = std.os.linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = true });
     _ = libc.execve(if (os.darwin) (os.selfExe(&eb) orelse return).ptr else "/proc/self/exe", argv.ptr, @ptrCast(libc.environ));
 }
 
-/// NUL-separated argv without --host, --ctx, --experts and --mtp (and their values).
-pub fn restartArgv(a: std.mem.Allocator, cmdline: []const u8) ![:null]?[*:0]const u8 {
+/// NUL-separated argv without --host, --ctx, --experts and --mtp (and their values), or all of it.
+pub fn restartArgv(a: std.mem.Allocator, cmdline: []const u8, all: bool) ![:null]?[*:0]const u8 {
     var out: std.ArrayList(?[*:0]const u8) = .empty;
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, cmdline, "\x00"), 0);
     while (it.next()) |arg| {
         const flags = [_][]const u8{ "--host", "--ctx", "--experts", "--mtp" };
-        const owned = for (flags) |f| (if (std.mem.eql(u8, arg, f)) break true) else false;
+        const owned = !all and for (flags) |f| (if (std.mem.eql(u8, arg, f)) break true) else false;
         if (owned) {
             _ = it.next();
             continue;
         }
-        const joined = for (flags) |f| (if (std.mem.startsWith(u8, arg, f) and arg.len > f.len and arg[f.len] == '=') break true) else false;
+        const joined = !all and for (flags) |f| (if (std.mem.startsWith(u8, arg, f) and arg.len > f.len and arg[f.len] == '=') break true) else false;
         if (joined) continue; // --host=x
         try out.append(a, (try a.dupeSentinel(u8, arg, 0)).ptr);
     }
@@ -826,10 +836,14 @@ pub fn restartArgv(a: std.mem.Allocator, cmdline: []const u8) ![:null]?[*:0]cons
 test "restart drops the flags the admin page owns" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const argv = try restartArgv(arena.allocator(), "zn\x00serve\x00--ctx\x0032768\x00--port\x009000\x00--host\x000.0.0.0\x00--mtp\x00x\x00--host=1.2.3.4\x00--ctx=9\x00");
+    const argv = try restartArgv(arena.allocator(), "zn\x00serve\x00--ctx\x0032768\x00--port\x009000\x00--host\x000.0.0.0\x00--mtp\x00x\x00--host=1.2.3.4\x00--ctx=9\x00", false);
     try std.testing.expectEqual(@as(usize, 4), argv.len);
     try std.testing.expectEqualStrings("--port", std.mem.span(argv[2].?));
     try std.testing.expectEqualStrings("9000", std.mem.span(argv[3].?));
+    // for a lost card nothing changes
+    const every = try restartArgv(arena.allocator(), "zn\x00serve\x00--ctx\x0032768\x00--host=1.2.3.4\x00", true);
+    try std.testing.expectEqual(@as(usize, 5), every.len);
+    try std.testing.expectEqualStrings("--host=1.2.3.4", std.mem.span(every[4].?));
 }
 
 /// The GPU serve runs on, for the system prompt's runtime block.
@@ -1000,6 +1014,7 @@ test {
     _ = vram_knobs;
     _ = @import("serve_stop_test.zig");
     _ = @import("serve_cancel_test.zig");
+    _ = @import("gpu_back.zig");
     _ = @import("serve_conv_test.zig");
     _ = @import("serve_prefix_test.zig");
 }

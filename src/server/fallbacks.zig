@@ -7,6 +7,8 @@ const vi = @import("../engine/vision_input.zig");
 
 pub const Kind = enum {
     gpu_lost,
+    gpu_waits,
+    gpu_back,
     picture_no_vram,
     picture_no_room,
     picture_on_cpu,
@@ -16,6 +18,8 @@ pub const Kind = enum {
     pub fn text(k: Kind) []const u8 {
         return switch (k) {
             .gpu_lost => "The graphics card stopped working for Zinc, so everything runs on the processor now, much slower. To use the card again, restart Zinc's server: zn stop, then zinc.",
+            .gpu_waits => "The graphics card stopped working for Zinc, so everything runs on the processor now, much slower. When nothing runs for a moment, Zinc's server starts itself again to use the card.",
+            .gpu_back => "The graphics card had stopped working, so Zinc's server started itself again. It uses the card now.",
             .picture_no_vram => "The picture was read with less detail: the graphics card could not take all of it, most often because its memory is full. Close programs that use the card and send the picture again in a new chat.",
             .picture_no_room => "The pictures were read with less detail, so that all of them fit in the context.",
             .picture_on_cpu => "The picture was read on the processor, which is slower: the graphics card could not take it.",
@@ -70,10 +74,38 @@ pub fn experts(mode: []const u8) void {
 }
 var on_disk: std.atomic.Value(bool) = .init(false);
 
+/// cli/gpu_back.zig: whether this server will start itself again for a lost card; that this start
+/// was one, and has the card (back) or not.
+pub fn tries(yes: bool) void {
+    waits.store(yes, .monotonic);
+}
+pub fn back() void {
+    came_s.store(@max(1, sec()), .monotonic);
+}
+pub fn stillLost() void {
+    without.store(true, .monotonic);
+}
+pub var waits: std.atomic.Value(bool) = .init(false);
+var came_s: std.atomic.Value(i64) = .init(0);
+var without: std.atomic.Value(bool) = .init(false);
+
+fn sec() i64 {
+    return @intCast(@import("../sys/os.zig").monoNs() / std.time.ns_per_s);
+}
+
+/// A reply says that the card is back only in the first half hour: who asks later saw nothing go.
+fn card(s: *Set, reply: bool) void {
+    const lost = hal.isRetired() or without.load(.monotonic);
+    const came = came_s.load(.monotonic);
+    s.setPresent(.gpu_lost, lost and !waits.load(.monotonic));
+    s.setPresent(.gpu_waits, lost and waits.load(.monotonic));
+    s.setPresent(.gpu_back, !lost and came > 0 and (!reply or sec() - came < 1800));
+}
+
 /// What touched the reply this thread just made.
 pub fn ofReply() Set {
     var s = mine;
-    s.setPresent(.gpu_lost, hal.isRetired());
+    card(&s, true);
     s.setPresent(.experts_on_disk, on_disk.load(.monotonic));
     return s;
 }
@@ -83,7 +115,7 @@ pub fn now(kv4: bool) Set {
     var s: Set = .{};
     const b = last.load(.monotonic);
     for (pics, 0..) |k, i| s.setPresent(k, b >> @intCast(i) & 1 != 0);
-    s.setPresent(.gpu_lost, hal.isRetired());
+    card(&s, false);
     s.setPresent(.kv_4bit, kv4);
     s.setPresent(.experts_on_disk, on_disk.load(.monotonic));
     return s;
@@ -143,5 +175,21 @@ test "fallbacks: a lost GPU, the experts on the disk and a chat in 4 bits are sa
     const v = try std.json.parseFromSlice(std.json.Value, t.allocator, "[\"kv_4bit\",\"from a later build\",3,\"gpu_lost\",\"experts_on_disk\"]", .{});
     defer v.deinit();
     try t.expect(read(v.value).eql(want) and read(null).eql(.{}));
+    // the server means to start itself again; it did, and has the card, or has it not
+    defer {
+        tries(false);
+        came_s.store(0, .monotonic);
+        without.store(false, .monotonic);
+    }
+    tries(true);
+    try t.expect(ofReply().contains(.gpu_waits) and !ofReply().contains(.gpu_lost));
+    hal.resetForTest();
+    tries(false);
+    back();
+    try t.expect(ofReply().contains(.gpu_back) and now(false).contains(.gpu_back) and !now(false).contains(.gpu_lost));
+    came_s.store(sec() - 1801, .monotonic);
+    if (sec() > 1801) try t.expect(!ofReply().contains(.gpu_back) and now(false).contains(.gpu_back));
+    stillLost();
+    try t.expect(ofReply().contains(.gpu_lost) and !now(false).contains(.gpu_back));
     for (std.enums.values(Kind)) |k| for ([_][]const u8{ "\u{2014}", "\u{2013}", "GPU", "VRAM", "KV" }) |bad| try t.expect(std.mem.indexOf(u8, k.text(), bad) == null);
 }
