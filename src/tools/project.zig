@@ -147,12 +147,14 @@ pub const Project = struct {
     }
 
     /// Write `after`; how to take it back is written down first.
-    fn store(p: *Project, a: Allocator, rel: []const u8, before: ?[]const u8, after: []const u8) !void {
-        const at = try p.plain(a, rel);
-        if (ofGit(at)) return error.AccessDenied; // a link was put there meanwhile
-        try p.undo.edit(at, before, after);
-        whole_zig.put(p.io, p.dir, at, before, after) catch |e| {
-            if (e == error.Torn) try p.undo.torn(at);
+    fn store(p: *Project, a: Allocator, c: Plan) !void {
+        // a command in the background can put a link where a folder was: then the name leads to
+        // another file than the one that was checked. After this no link is followed (beneath.zig)
+        if (!std.mem.eql(u8, try p.plain(a, c.rel), c.at)) return error.PathAlreadyExists;
+        if (ofGit(c.at)) return error.AccessDenied; // (target() has looked already)
+        try p.undo.edit(c.at, c.before, c.after);
+        whole_zig.put(p.io, p.dir, c.at, c.before, c.after) catch |e| {
+            if (e == error.Torn) try p.undo.torn(c.at);
             return e;
         };
     }
@@ -317,7 +319,8 @@ pub const Project = struct {
     }
 
     /// A change worked out but not made: `diff` can be shown before it is.
-    pub const Plan = struct { rel: []const u8, before: ?[]const u8, after: []const u8, said: []const u8, diff: []const u8, all: bool = false }; // all: the model gave all of `after`
+    /// `at`: where the file really is, without the links in `rel`.
+    pub const Plan = struct { rel: []const u8, at: []const u8, before: ?[]const u8, after: []const u8, said: []const u8, diff: []const u8, all: bool = false }; // all: the model gave all of `after`
     pub const Planned = union(enum) { plan: Plan, no: Result };
 
     pub fn planEdit(p: *Project, a: Allocator, path: []const u8, old: []const u8, new: []const u8) !Planned {
@@ -327,7 +330,7 @@ pub const Project = struct {
     /// One or more changes to one file, each on the text the one before left. All or none: the
     /// first that cannot be made says why, and the file stays as it was.
     pub fn planEdits(p: *Project, a: Allocator, path: []const u8, changes: []const edits.Change) !Planned {
-        const rel, const before = switch (try p.target(a, path)) {
+        const rel, const before, const at = switch (try p.target(a, path)) {
             .at => |t| t,
             .no => |r| return .{ .no = r },
         };
@@ -356,7 +359,7 @@ pub const Project = struct {
             try std.fmt.allocPrint(a, "Changed {s}: lines {s} replaced.", .{ rel, said.items })
         else
             try std.fmt.allocPrint(a, "Changed {s} at line{s} {s}.", .{ rel, if (changes.len > 1) "s" else "", said.items });
-        return .{ .plan = .{ .rel = rel, .before = text, .after = cur, .said = lead, .diff = shown.items } };
+        return .{ .plan = .{ .rel = rel, .at = at, .before = text, .after = cur, .said = lead, .diff = shown.items } };
     }
 
     /// Why a change cannot be made, to the model: the nearest text when it is not found, so that
@@ -385,7 +388,7 @@ pub const Project = struct {
     pub fn planWrite(p: *Project, a: Allocator, path: []const u8, text_: []const u8) !Planned {
         var text = text_;
         var kept: []const u8 = "";
-        const rel, const before = switch (try p.target(a, path)) {
+        const rel, const before, const at = switch (try p.target(a, path)) {
             .at => |t| t,
             .no => |r| return .{ .no = r },
         };
@@ -404,7 +407,7 @@ pub const Project = struct {
             if (std.mem.eql(u8, b, text)) return no(fail(a, "{s} already holds this text.", .{rel}));
         }
         const lines = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
-        return p.planned(a, rel, before, text, try std.fmt.allocPrint(a, "{s} {s}, {d} line{s}{s}.", .{ if (before == null) "Created" else "Wrote", rel, lines, if (lines == 1) "" else "s", kept }));
+        return p.planned(a, rel, at, before, text, try std.fmt.allocPrint(a, "{s} {s}, {d} line{s}{s}.", .{ if (before == null) "Created" else "Wrote", rel, lines, if (lines == 1) "" else "s", kept }));
     }
 
     /// Why a file of which the model knows a part is not written whole: the rest would be gone.
@@ -415,18 +418,18 @@ pub const Project = struct {
     }
 
     /// The file a change is for, and its text now (null: a new file).
-    fn target(p: *Project, a: Allocator, path: []const u8) !union(enum) { at: struct { []const u8, ?[]const u8 }, no: Result } {
+    fn target(p: *Project, a: Allocator, path: []const u8) !union(enum) { at: struct { []const u8, ?[]const u8, []const u8 }, no: Result } {
         const rel = p.inside(a, path) catch |e| return .{ .no = try refuse(a, path, e) };
         if (p.gitBound(a, rel) catch |e| return .{ .no = try refuse(a, rel, e) })
             return .{ .no = try fail(a, git_only, .{rel}) };
         const at = p.plain(a, rel) catch |e| return if (e == error.OutOfMemory) e else .{ .no = try fail(a, git_only, .{rel}) };
         if (!std.mem.eql(u8, at, rel) and p.gitBound(a, at) catch true) return .{ .no = try fail(a, git_only, .{rel}) };
         const text: ?[]const u8 = p.load(a, rel) catch |e| if (e == error.FileNotFound) null else return .{ .no = try refuse(a, rel, e) };
-        return .{ .at = .{ rel, text } };
+        return .{ .at = .{ rel, text, at } };
     }
 
-    fn planned(_: *const Project, a: Allocator, rel: []const u8, before: ?[]const u8, after: []const u8, said: []const u8) !Planned {
-        return .{ .plan = .{ .rel = rel, .before = before, .after = after, .said = said, .diff = try edit.diff(a, before orelse "", after, diff_ctx), .all = true } };
+    fn planned(_: *const Project, a: Allocator, rel: []const u8, at: []const u8, before: ?[]const u8, after: []const u8, said: []const u8) !Planned {
+        return .{ .plan = .{ .rel = rel, .at = at, .before = before, .after = after, .said = said, .diff = try edit.diff(a, before orelse "", after, diff_ctx), .all = true } };
     }
 
     fn no(r: anyerror!Result) !Planned {
@@ -443,7 +446,7 @@ pub const Project = struct {
         const now: ?[]const u8 = p.load(a, c.rel) catch |e| if (e == error.FileNotFound) null else return refuse(a, c.rel, e);
         const same = if (c.before) |b| now != null and std.mem.eql(u8, b, now.?) else now == null;
         if (!same) return fail(a, "{s} changed meanwhile: read it again.", .{c.rel});
-        p.store(a, c.rel, c.before, c.after) catch |e| return switch (e) { // where it lies was found to be fine before
+        p.store(a, c) catch |e| return switch (e) { // where it lies was found to be fine before
             error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => fail(a, "{s} is read-only for you: the file or its folder is write-protected. Leave it so and tell the user, unless they asked for this change: then chmod u+w first.", .{c.rel}),
             else => refuse(a, c.rel, e),
         };

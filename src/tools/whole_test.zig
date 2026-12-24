@@ -75,9 +75,11 @@ test "whole: a change that does not fit on the drive leaves the file as it was, 
     try b.p.dir.writeFile(io, .{ .sub_path = "a.txt", .data = old });
     _ = try b.sh("cp a.txt b.txt; ln b.txt second.txt");
     const long = try times(a, "more\n", 1000);
-    for ([_]@TypeOf(whole.drive){ .good, .named, .poor }) |drive| {
+    for ([_]@TypeOf(whole.drive){ .good, .named, .poor, .good, .named }, 0..) |drive, i| {
         whole.drive = drive;
         defer whole.drive = .good;
+        whole.ordered_test = i > 2; // also where the wait for the drive comes after the answer
+        defer whole.ordered_test = null;
         const f = try Full.begin(4000);
         defer f.end();
         for ([_][]const u8{ "a.txt", "b.txt" }) |path| { // the second has two names: it is written in place
@@ -157,4 +159,59 @@ test "whole: a file that was written half way comes back with /undo" {
     try b.p.undo.torn("a");
     _ = try b.p.takeBack(a, 0);
     try b.expect("old text\n", "cat a");
+}
+
+test "whole: where the drive keeps the order the answer does not wait for it, and the file is whole at once" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    whole.ordered_test = true;
+    defer whole.ordered_test = null;
+    _ = try b.sh("echo 0 > a; chmod 640 a");
+    for (0..30) |i| {
+        const old = try std.fmt.allocPrint(a, "{d}\n", .{i});
+        const new = try std.fmt.allocPrint(a, "{d}\n", .{i + 1});
+        try testing.expect((try b.p.change(a, "a", old, new)).ok);
+        try b.expect(new, "cat a");
+    }
+    try b.expect("a\n640\n", "ls -A; stat -c %a a");
+    for (0..2000) |_| { // the waits end by themselves
+        if (whole.waiting.load(.acquire) == 0) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestUnexpectedResult;
+    _ = try b.p.takeBack(a, 0);
+    try b.expect("0\n", "cat a");
+}
+
+test "whole: a folder that becomes a link between the check and the write leads nowhere" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    const made = "mkdir -p .git/hooks inc d/in ../out; echo '# x' > d/f; echo '# x' > .git/hooks/f; echo '# x' > inc/f; echo '# x' > ../out/f; git init -q; git config include.path ../inc/f";
+    const swaps = [_][]const u8{ ".git/hooks", "inc", "../out" };
+    for (swaps) |to| {
+        // the file, then a new one, checked while d is a folder
+        for ([_][]const u8{ "d/f", "d/in/deep/new" }) |path| {
+            _ = try b.sh(made);
+            const plan = if (path.len == 3) try b.p.planEdit(a, path, "# x", "# y") else try b.p.planWrite(a, path, "y\n");
+            _ = try b.sh(try std.fmt.allocPrint(a, "mv d away; ln -s {s} d", .{to}));
+            const r = try b.p.commit(a, plan.plan);
+            testing.expect(!r.ok) catch |e| {
+                std.debug.print("{s} by {s}: {s}\n", .{ path, to, r.text });
+                return e;
+            };
+            try b.expect("# x\n# x\n# x\n# x\n", "cat away/f .git/hooks/f inc/f ../out/f");
+            try b.expect("", "ls -d .git/hooks/in inc/in ../out/in 2>/dev/null || true");
+            _ = try b.sh("rm d; rm -rf away inc .git ../out");
+        }
+        // and in the last moment, after the name was looked at once more
+        _ = try b.sh(try std.fmt.allocPrint(a, "{s}; mv d away; ln -s {s} d", .{ made, to }));
+        try testing.expectError(error.AccessDenied, whole.put(io, b.p.dir, "d/f", "# x\n", "# y\n"));
+        try testing.expectError(error.AccessDenied, whole.put(io, b.p.dir, "d/in/deep/new", null, "y\n"));
+        try b.expect("# x\n# x\n# x\n# x\n", "cat away/f .git/hooks/f inc/f ../out/f");
+        try b.expect("", "ls -d .git/hooks/in inc/in ../out/in 2>/dev/null || true");
+        _ = try b.sh("rm d; rm -rf away inc .git ../out");
+    }
 }

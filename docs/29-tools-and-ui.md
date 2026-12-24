@@ -194,7 +194,9 @@ terminal's process, not in the server.
   same folder, reaches the drive, and takes the old one's place, so a full drive or a lost power supply
   never leaves a part. Mode, owner, ACLs and other attributes go with it, and a link stays a link. A
   file with a second name, or somebody else's, is written in place and gets its old text back when
-  that fails; so is every file on Windows. It costs about 3 ms, the wait for the drive.
+  that fails; so is every file on Windows. It costs the wait for the drive: about 3 ms,
+  more while something else writes much. Only on ext4 with its default options does that wait come after
+  the answer: ext4 writes the new text before the rename counts. btrfs and APFS do not promise that.
 - **Auto**, the default (settings.json `tools.mode`), changes files and runs commands in the sandbox
   without a question. A command outside it goes through three steps:
   1. Rules in code (chat/rules*.zig over a parser, chat/words.zig). A few things always ask:

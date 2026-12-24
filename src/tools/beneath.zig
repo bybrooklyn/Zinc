@@ -57,7 +57,8 @@ fn open2(dir: fd_t, rel: []const u8, op: Op) !fd_t {
     if (!builtin.os.tag.isDarwin() or !darwinBeneath(dir)) return error.AccessDenied;
     const f: std.c.O = switch (op) {
         .read => .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
-        .dir, .folder, .names => .{ .DIRECTORY = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
+        .dir => .{ .DIRECTORY = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
+        .folder, .names => .{ .DIRECTORY = true, .CLOEXEC = true, .RESOLVE_BENEATH = true, .ALERT = true }, // this bit is O_NOFOLLOW_ANY in open(2)
         .create => .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .NONBLOCK = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
     };
     const r = std.c.openat(dir, &buf, f, mode);
@@ -115,16 +116,16 @@ pub fn names(io: std.Io, dir: std.Io.Dir, real: []const u8) !std.Io.Dir {
 /// Create (or truncate) `rel`, making its parent directories, all beneath `dir`.
 pub fn create(io: std.Io, dir: std.Io.Dir, rel: []const u8) !File {
     if (win) return bw.create(io, dir, rel);
-    try folders(dir, rel);
+    try folders(dir, rel, .dir);
     return regular(io, try open2(dir.handle, rel, .create));
 }
 
-/// Make the folders over `rel` that are not there.
-pub fn folders(dir: std.Io.Dir, rel: []const u8) !void {
+/// Make the folders over `rel` that are not there. `.folder`: through no link on the way.
+pub fn folders(dir: std.Io.Dir, rel: []const u8, how: enum { dir, folder }) !void {
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, rel, i, '/')) |s| : (i = s + 1) {
         if (s == i) continue;
-        const parent = if (i == 0) dir.handle else try open2(dir.handle, rel[0 .. i - 1], .dir);
+        const parent = if (i == 0) dir.handle else try open2(dir.handle, rel[0 .. i - 1], if (how == .folder) .folder else .dir);
         defer if (i != 0) {
             _ = std.c.close(parent);
         };

@@ -3,7 +3,9 @@
 //! full drive or a lost power supply leaves the old file or the new one, never a part. Mode,
 //! owner, ACLs and other attributes go with it. A file with a second name, somebody else's, or in
 //! a folder that lets nobody add one is written in place, and gets its old text back when that
-//! fails. 3 ms on an NVMe drive with btrfs, nearly all of it the wait for the drive.
+//! fails. Nearly all of the time is the wait for the drive: 3 ms on an NVMe one, up to seconds while
+//! something else writes much. Where the drive itself keeps that order (`ordered`), it goes on after
+//! the answer.
 const std = @import("std");
 const builtin = @import("builtin");
 const beneath = @import("beneath.zig");
@@ -22,7 +24,7 @@ pub var drive: enum { good, named, poor } = .good;
 /// as it was.
 pub fn put(io: std.Io, dir: Dir, rel: []const u8, old: ?[]const u8, new: []const u8) !void {
     if (builtin.os.tag == .windows) return windows(io, dir, rel, old, new);
-    if (old == null) try beneath.folders(dir, rel);
+    if (old == null) try beneath.folders(dir, rel, .folder);
     const at = try beneath.folder(dir, std.fs.path.dirname(rel) orelse ".");
     defer at.close(io);
     const name = std.fs.path.basename(rel);
@@ -60,7 +62,10 @@ fn beside(io: std.Io, at: Dir, name: []const u8, f: ?File, was: ?File.Stat, new:
     defer t.close(io);
     errdefer if (there) at.deleteFile(io, tmp) catch {};
     if (f) |x| try alike(io, x, t, was.?);
-    try write(io, t, new);
+    // (a new file takes no old one's place: no drive promises anything for it)
+    const later = if (f != null) ordered(t) else false;
+    try fill(io, t, new);
+    if (!later) try settle(io, t);
     if (f == null and drive == .poor) return error.OperationUnsupported;
     if (f == null) return if (there) at.renamePreserve(tmp, at, name, io) else t.hardLink(io, at, name, .{});
     if (!there) try t.hardLink(io, at, tmp, .{});
@@ -68,7 +73,71 @@ fn beside(io: std.Io, at: Dir, name: []const u8, f: ?File, was: ?File.Stat, new:
     const now = try at.statFile(io, name, .{ .follow_symlinks = false }); // an editor saved it while the drive was waited for
     if (now.inode != was.?.inode or now.size != was.?.size or now.mtime.nanoseconds != was.?.mtime.nanoseconds) return error.PathAlreadyExists;
     try at.rename(tmp, at, name, io);
+    if (comptime is_linux) if (later) after(t);
 }
+
+/// Whether this drive writes a file's data out before a rename that puts it in another's place
+/// counts. ext4 promises it for its defaults, auto_da_alloc with data=ordered (the kernel's
+/// admin-guide/ext4). btrfs does not: it begins to write then and does not wait, and after a crash the
+/// file can be empty, the old one gone. Apple's rename(2) promises that a file of that name is there,
+/// not what is in it. So they and all others wait first.
+pub fn ordered(f: File) bool {
+    if (comptime !is_linux) return false;
+    if (ordered_test) |x| return x;
+    var fs: [15]u64 = undefined; // struct statfs: type, a block's size, how many, free, free to us
+    if (linux.errno(linux.syscall2(.fstatfs, @intCast(f.handle), @intFromPtr(&fs))) != .SUCCESS) return false;
+    if (fs[0] != 0xEF53 or fs[1] *| fs[4] < 1 << 30) return false; // nearly full, it may find out only while it writes
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(f.handle, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &st)) != .SUCCESS) return false;
+    var pb: [64]u8 = undefined;
+    var lb: [std.fs.max_path_bytes]u8 = undefined;
+    const n = linux.readlink(std.fmt.bufPrintSentinel(&pb, "/sys/dev/block/{d}:{d}", .{ st.dev_major, st.dev_minor }, 0) catch return false, &lb, lb.len);
+    if (linux.errno(n) != .SUCCESS) return false;
+    var ob: [4096]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&lb, "/proc/fs/ext4/{s}/options", .{pb[0..copy(&pb, std.fs.path.basename(lb[0..n]))]}, 0) catch return false;
+    const fd = linux.open(path, .{ .CLOEXEC = true }, 0);
+    if (linux.errno(fd) != .SUCCESS) return false;
+    defer _ = linux.close(@intCast(fd));
+    const k = linux.read(@intCast(fd), &ob, ob.len);
+    return linux.errno(k) == .SUCCESS and promises(ob[0..k]);
+}
+
+/// For tests: what `ordered` says.
+pub var ordered_test: ?bool = null;
+
+fn copy(to: []u8, s: []const u8) usize {
+    const n = @min(to.len, s.len);
+    @memcpy(to[0..n], s[0..n]);
+    return n;
+}
+
+/// All the options that are in force stand there, one a line, the defaults too.
+fn promises(options: []const u8) bool {
+    var got: usize = 0;
+    var it = std.mem.tokenizeAny(u8, options, "\n,");
+    while (it.next()) |l| got += @intFromBool(std.mem.eql(u8, l, "auto_da_alloc") or std.mem.eql(u8, l, "data=ordered"));
+    return got == 2;
+}
+
+/// The wait for the drive, on a thread of its own: only a power cut asks for it now, and that finds
+/// the old file or the new one. When many wait already, the system writes it out by itself.
+fn after(f: File) void {
+    const fd = linux.fcntl(f.handle, linux.F.DUPFD_CLOEXEC, 0);
+    if (linux.errno(fd) != .SUCCESS) return;
+    if (waiting.fetchAdd(1, .acq_rel) < 4) {
+        if (std.Thread.spawn(.{}, struct {
+            fn run(x: i32) void {
+                _ = linux.fsync(x);
+                _ = linux.close(x);
+                _ = waiting.fetchSub(1, .acq_rel);
+            }
+        }.run, .{@as(i32, @intCast(fd))})) |t| return t.detach() else |_| {}
+    }
+    _ = waiting.fetchSub(1, .acq_rel);
+    _ = linux.close(@intCast(fd));
+}
+
+pub var waiting: std.atomic.Value(u32) = .init(0);
 
 /// Whether `f` still has this text.
 fn holds(io: std.Io, f: File, s: []const u8) !bool {
@@ -94,8 +163,17 @@ fn unnamed(at: Dir, mode: std.posix.mode_t) !File {
 }
 
 fn write(io: std.Io, f: File, s: []const u8) !void {
+    try fill(io, f, s);
+    try settle(io, f);
+}
+
+fn fill(io: std.Io, f: File, s: []const u8) !void {
     try f.writePositionalAll(io, s, 0);
     try f.setLength(io, s.len);
+}
+
+/// Until it is on the drive.
+fn settle(io: std.Io, f: File) !void {
     f.sync(io) catch |e| switch (e) { // some drives cannot; others say only here that they are full
         error.NoSpaceLeft, error.DiskQuota, error.InputOutput => return e,
         else => {},
@@ -186,6 +264,18 @@ fn windows(io: std.Io, dir: Dir, rel: []const u8, old: ?[]const u8, new: []const
     const f = try bw.openWrite(io, dir, rel);
     defer f.close(io);
     return within(io, f, o, new);
+}
+
+test "whole: ext4 as its defaults are, and no other way" {
+    const all = "rw\nbsddf\nnogrpid\nblock_validity\ndioread_nolock\nnodiscard\ndelalloc\nauto_da_alloc\nbarrier\ncommit=5\ndata=ordered\ninode_readahead_blks=32\n";
+    try std.testing.expect(promises(all));
+    for ([_][2][]const u8{ .{ "auto_da_alloc", "noauto_da_alloc" }, .{ "data=ordered", "data=writeback" }, .{ "data=ordered\n", "" } }) |x| {
+        var out: [400]u8 = undefined;
+        const n = std.mem.replacementSize(u8, all, x[0], x[1]);
+        _ = std.mem.replace(u8, all, x[0], x[1], &out);
+        try std.testing.expect(!promises(out[0..n]));
+    }
+    try std.testing.expect(!promises(""));
 }
 
 test {
