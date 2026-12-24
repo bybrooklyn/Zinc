@@ -691,6 +691,12 @@ fn walkLong(s: *Scheduler, t: *Ticket, path: []const u32) !?Walk {
             if (w.pos == 0) return null;
             return .{ .pos = w.pos - 1, .accepted = w.accepted - 1, .next = path[w.pos], .lost = e };
         }
+        if (greedy and rows.id(w.pos) == 0) { // also what a row of NaNs gives
+            const row = try s.gpa.alloc(f32, s.model.cfg.vocab_size);
+            defer s.gpa.free(row);
+            try verify_dev.rowTo(b.d, w.pos, row);
+            try s.sound(row[0]);
+        }
         const chosen = if (greedy) try s.choose(t, rows.id(w.pos)) else try s.verify(t, rows.row(w.pos), draft);
         if (chosen != draft) break chosen;
         w.accepted += 1;

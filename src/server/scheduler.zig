@@ -24,6 +24,7 @@ const kv_share = @import("kv_share.zig");
 const Ticket = lane.Ticket;
 const Session = engine.Session;
 const shutdown = @import("../sys/shutdown.zig");
+const after_sleep = @import("after_sleep.zig");
 const attn_dev = @import("../engine/attn_dev.zig");
 
 pub const Options = struct {
@@ -53,6 +54,7 @@ pub const Scheduler = struct {
     slots: *Slots,
     opts: Options,
     bd: ?BatchDev = null,
+    watch: ?after_sleep.Watch = null, // with bd
     sc: batch.Scratch,
     cache: PrefixCache,
     queue: lane.Queue,
@@ -129,7 +131,10 @@ pub const Scheduler = struct {
         drafts.block = opts.dspine2;
         if (opts.dspine2) |b| b.dev = slots.settings.dev; // (the slots' States do not name it)
         s.* = .{ .gpa = gpa, .io = io, .model = m, .slots = slots, .opts = opts, .sc = sc, .cache = .init(gpa, opts.prefix_budget), .drafts = drafts, .saver = .init(gpa, io), .logits = logits, .rows = rows, .queue = .{ .ctx = s, .submit = submit, .gpa = gpa, .io = io, .beat = &s.beat } };
-        if (slots.settings.dev) |d| s.bd = BatchDev.init(gpa, d, m);
+        if (slots.settings.dev) |d| {
+            s.bd = BatchDev.init(gpa, d, m);
+            s.watch = .init();
+        }
         s.cache.spill = slots.settings.conv; // evicted prefixes worth reading back go to disk
         s.cache.saver = &s.saver; // their writes run on the saver's helper, never here
         s.saver.store = slots.settings.conv; // the helper's spill store
@@ -151,6 +156,7 @@ pub const Scheduler = struct {
         s.slots.saver = null;
         if (s.warm_ids) |w| s.gpa.free(w);
         if (s.bd) |*b| b.deinit();
+        if (s.watch) |*w| w.deinit();
         s.saver.deinit();
         s.cache.deinit();
         s.sc.deinit();
@@ -368,6 +374,7 @@ pub const Scheduler = struct {
     pub fn tick(s: *Scheduler) bool {
         // a stop (sys/shutdown.zig): every request ends here, its state consistent
         if (shutdown.requested()) for (s.active.items) |t| t.cancel.store(true, .release);
+        after_sleep.check(s);
         if (s.preempt.swap(false, .acq_rel)) s.cancelSpecs();
         s.parkGrows();
         s.unparkGrows();
@@ -1115,7 +1122,16 @@ pub const Scheduler = struct {
     pub fn verify(s: *Scheduler, t: *Ticket, row: []f32, draft: ?u32) !u32 {
         if (t.think) |*k| if (k.forcing()) return s.choose(t, 0); // nothing to sample
         if (t.constraint) |c| if (c.apply(row, null) == 0) return t.stop_id orelse s.model.cfg.eos_token_id;
-        return s.choose(t, try s.sample(t, row, draft));
+        const id = try s.sample(t, row, draft);
+        try s.sound(row[id]);
+        return s.choose(t, id);
+    }
+
+    /// The sampler takes any number before a NaN: a NaN chosen means the row had none.
+    pub fn sound(s: *Scheduler, logit: f32) !void {
+        if (!std.math.isNan(logit)) return;
+        if (s.watch) |*w| w.doubt = true; // is the card's memory still what it was?
+        return error.BadLogits;
     }
 
     /// `id`, or what t's thinking cap puts in its place (the bridge, or the end where no answer has
@@ -1525,6 +1541,7 @@ test {
     _ = @import("stop_sched_test.zig");
     _ = @import("guard_sched_test.zig");
     _ = @import("think_sched_test.zig");
+    _ = after_sleep;
     _ = @import("disk_sched_test.zig");
     _ = @import("spill_sched_test.zig");
     _ = @import("draft_test.zig");

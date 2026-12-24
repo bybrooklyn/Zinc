@@ -1813,6 +1813,8 @@ const ChatFailure = struct {
                 init(api, "529 Overloaded", "", "overloaded_error", "the model's memory is held by other requests; retry in a moment")
             else
                 init(api, "503 Service Unavailable", "overloaded", "", "the model's memory is held by other requests; retry in a moment"),
+            // the model's row of scores held no number (scheduler.sound)
+            error.BadLogits => init(api, "500 Internal Server Error", "bad_logits", "api_error", "the model's numbers went wrong, so the reply was ended: send it again; if it happens again, restart the server (zn stop) and run `zn doctor`"),
             // a GPU round failed and the reply could not be resumed (server/replay.zig): retryable
             error.GpuOom => if (api == .anthropic)
                 init(api, "529 Overloaded", "", "overloaded_error", "the GPU ran out of memory mid-reply (another program may be using it) and the reply could not be resumed; retry in a moment")

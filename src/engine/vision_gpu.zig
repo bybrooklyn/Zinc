@@ -14,6 +14,8 @@ const prof = @import("gpu_prof.zig");
 
 /// VRAM left free for everything else.
 const margin = 256 << 20;
+/// Free VRAM a picture at the model's largest size asks for (Qwen4's tower, weights streamed).
+pub const whole_picture = 600 << 20;
 /// Tokens a pass of the qkv and MLP GEMMs: bounds the scratch.
 const chunk = 4096;
 /// Scalar kernels instead of the tensor-core ones (null: ZINC_VISION_REF decides; always

@@ -71,6 +71,8 @@ test "the tensor-core tower matches the scalar one at real widths and the larges
     defer g.deinit();
     const c: vision.VConfig = .{ .depth = 1 };
     const v = try vr.make(a, 3, c, .bf16, true);
+    const whole = vg.vramBytes(&v, vision.max_patches, false) + (256 << 20);
+    try std.testing.expect(whole <= vg.whole_picture and whole > vg.whole_picture - (32 << 20));
     for ([_][2]usize{ .{ 128, 128 }, .{ 64, 256 }, .{ 46, 30 } }) |gg| {
         if (!vg.room(&v, g, gg[0] * gg[1], false)) return error.SkipZigTest;
         const px = try vr.patches(a, 4, c, gg[0], gg[1]);

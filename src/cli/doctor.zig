@@ -111,7 +111,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
     try r.section("Config");
     try savedConfig(io, a, &r, home, data);
     try vramKnobs(&r, wizard.loadDeviceConfig(io, home), readAll(io, a, try std.fmt.allocPrint(a, "{s}/serve.env", .{data}), 1 << 16) orelse "");
-    try portCheck(io, a, &r);
+    try portCheck(io, a, &r, pf.cuda.vram_free_bytes);
     try r.section("Tools");
     if (mac) {
         try r.line(.info, "run_code", "the web UI's code tool is off on macOS: its sandbox is bubblewrap, which is Linux only", .{});
@@ -468,16 +468,18 @@ fn portLevel(who: []const u8, ours: bool) chk.Level {
     return if (ours) .ok else .warn;
 }
 
-fn portCheck(io: std.Io, a: std.mem.Allocator, r: *Report) !void {
+fn portCheck(io: std.Io, a: std.mem.Allocator, r: *Report, vram: u64) !void {
     const home = @import("../config.zig").homeDir();
     const port = @import("running.zig").servePort(io, a, home);
     const fr = @import("friendly.zig");
     if (fr.portOwner(a, port)) |who| {
-        const ours = @import("running.zig").probe(a, port) != null;
+        const health = @import("running.zig").probe(a, port);
+        const ours = health != null;
         const lv = portLevel(who, ours);
         try r.line(lv, "port", "{d} is in use by {s}{s}", .{ port, who, if (ours) " (zn serve)" else " (another program, not zn serve)" });
         if (ours) {
             try r.fix("`zn status` talks to it; `zn stop` stops ours, or serve on --port {d}", .{@import("../server/http.zig").suggestPort(port)});
+            try @import("doctor_live.zig").check(r, health.?, vram);
         } else {
             try r.fix("stop it, or serve on --port {d}", .{@import("../server/http.zig").suggestPort(port)});
         }
@@ -525,6 +527,7 @@ test {
     _ = fsinfo;
     _ = dg;
     _ = @import("doctor_resid.zig");
+    _ = @import("doctor_live.zig");
 }
 
 test "a GPU driver that never answers: a FAIL line with the fix, no nvidia-smi" {
