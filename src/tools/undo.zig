@@ -73,7 +73,7 @@ pub const Stay = union(enum) {
     init, // a repository
     push: []const u8, // where to
     outside: []const u8, // a command
-    not_kept: enum { over, disk }, // what its commands did: the project is too large, or nothing could be written
+    not_kept: enum { over, disk, later }, // what its commands did: the project is too large, nothing could be written, or it was in the background
 };
 
 pub const Step = struct {
@@ -255,6 +255,21 @@ pub const Undo = struct {
         u.start() catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else {}; // in this chat it still holds
         u.write(.{ .step = s }) catch {};
         if (u.end > u.max_pack) u.trim() catch {};
+    }
+
+    /// Files that the steps from `since` on deleted, and that were there before this chat: not
+    /// those it made itself, nor those that only moved.
+    pub fn lost(u: *const Undo, a: Allocator, since: usize) ![]const Change {
+        var out: std.ArrayList(Change) = .empty;
+        for (u.steps.items[@min(since, u.steps.items.len)..]) |s| next: for (s.changes) |x| {
+            if (x.now != .none or x.was != .file) continue;
+            for (s.changes) |y| if (x.was.same(y.now)) continue :next;
+            for (u.steps.items) |t| for (t.changes) |y| if (std.mem.eql(u8, x.path, y.path)) {
+                if (y.was != .none) try out.append(a, x); // its first change in this chat says where it came from
+                continue :next;
+            };
+        };
+        return out.items;
     }
 
     /// One of the chat's own tools is about to write `after` at `path`, over `before` (null: a new

@@ -315,7 +315,7 @@ pub const Project = struct {
         };
         if (before) |b| {
             const known = p.wasPrinted(b);
-            const was = p.seen.get(rel) orelse if (known) hash(b) else return no(fail(a, "{s} exists: change a part of it with edit_file, or read it first and then write all of it.", .{rel}));
+            const was = p.seen.get(rel) orelse if (known) hash(b) else return no(fail(a, "{s} exists, and is not yours. For a script of your own take another name, or /tmp. To change this file use edit_file, or read it first and then write all of it.", .{rel}));
             if (was != hash(b) and !known) return no(fail(a, "{s} changed since you read it: read it again.", .{rel}));
             if (std.mem.eql(u8, b, text)) return no(fail(a, "{s} already holds this text.", .{rel}));
         }

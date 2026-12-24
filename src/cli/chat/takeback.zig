@@ -300,7 +300,11 @@ const Report = struct {
                     .init => "It also made a git repository here; that stays.",
                     .push => |to| try std.fmt.allocPrint(r.a, "It also pushed to {s}; that stays.", .{to}),
                     .outside => |cmd| try std.fmt.allocPrint(r.a, "It also ran outside the sandbox: {s}. What that did elsewhere stays.", .{cmd}),
-                    .not_kept => |w| if (w == .over) "What its commands did to files stays: there are too many here to look through each time." else "What its commands did to files stays: nothing could be written to ~/.zinc/undo.",
+                    .not_kept => |w| switch (w) {
+                        .over => "What its commands did to files stays: there are too many here to look through each time.",
+                        .disk => "What its commands did to files stays: nothing could be written to ~/.zinc/undo.",
+                        .later => "What a command did to files once it was in the background stays.",
+                    },
                 };
                 if (!(try said.getOrPut(r.a, l)).found_existing) try c.note("{s}", .{l});
             }
