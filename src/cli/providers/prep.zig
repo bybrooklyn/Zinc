@@ -11,7 +11,7 @@ const Hold = hold_zig.Hold;
 const Allocator = std.mem.Allocator;
 
 pub const Call = struct { id: []const u8, name: []const u8, args: []const u8 };
-pub const Res = struct { id: []const u8, text: []const u8, images: []const Image = &.{} };
+pub const Res = struct { id: []const u8, text: []const u8, images: []const Image = &.{}, failed: bool = false };
 pub const Item = union(enum) {
     user: struct { text: []const u8, images: []const Image = &.{}, effort: []const u8 = "" },
     model: struct { text: []const u8, think: []const u8 = "", proof: []const u8 = "", calls: []const Call = &.{} },
@@ -89,6 +89,7 @@ pub fn talk(a: Allocator, c: *const Convo, how_: How) !Talk {
                     } else k;
                     rs[j].text = if (barred(t, how)) left_out else try result(a, m.calls[j], t, try holds(a, how_, gens[i]));
                     if (how.eyes and !barred(t, how)) rs[j].images = t.images;
+                    if (t.step) |x| rs[j].failed = !x.ok;
                     k += 1;
                 }
                 try out.append(a, .{ .results = rs });

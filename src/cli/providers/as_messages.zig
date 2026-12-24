@@ -157,6 +157,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
                     if (k > 0) try w.writeByte(',');
                     try w.writeAll("{\"type\":\"tool_result\",");
                     try want.field(w, "tool_use_id", r.id);
+                    if (r.failed and r.images.len == 0) try w.writeAll("\"is_error\":true,");
                     try w.writeAll("\"content\":[");
                     for (r.images) |p| {
                         try picture(w, p);

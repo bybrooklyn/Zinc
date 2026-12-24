@@ -248,6 +248,20 @@ test "Messages: Claude says while it thinks what about; others are asked for a s
     try t.expect(seen.n == 2 and std.mem.eql(u8, g.think.items, "Comparing the two locks.\n"));
 }
 
+test "Messages: a call that failed is said to have failed" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var c: Convo = .init(a);
+    try c.add(.{ .role = .user, .content = "build it" });
+    try c.add(.{ .role = .assistant, .content = "", .calls = &.{ .{ .id = "0", .name = "run_command", .args = "{}" }, .{ .id = "1", .name = "run_command", .args = "{}" } } });
+    try c.add(.{ .role = .tool, .content = "no", .call_id = "0", .step = .{ .sum = "", .show = "", .ok = false, .ms = 1 } });
+    try c.add(.{ .role = .tool, .content = "yes", .call_id = "1", .step = .{ .sum = "", .show = "", .ok = true, .ms = 1 } });
+    const e: Entry = .{ .id = "x", .name = "X", .url = "", .format = .messages };
+    const v = try sent(a, as_messages, &.{ .model = &.{ .id = "claude" }, .entry = &e, .talk = try prep.talk(a, &c, .{ .by = "x/claude" }), .tools = tools });
+    try t.expect(at(v, "messages.2.content.0.is_error").bool and at(v, "messages.2.content.1.is_error") == .null);
+}
+
 test "Messages: a chat with pauses is kept for an hour, and the price knows it" {
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();
