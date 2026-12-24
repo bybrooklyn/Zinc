@@ -44,11 +44,15 @@ pub fn sendHead(a: std.mem.Allocator, fd: libc.fd_t, method: []const u8, port: u
 
 /// Only the head of a request with a body of `len` bytes, which the caller writes.
 pub fn head(a: std.mem.Allocator, fd: libc.fd_t, method: []const u8, port: u16, path: []const u8, key: ?[]const u8, extra: []const u8, len: usize) !void {
-    const auth = if (key) |k| try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\n", .{k}) else "";
-    defer if (key != null) a.free(auth);
-    const text = try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\n{s}{s}Content-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ method, path, port, auth, extra, len });
+    const text = try headText(a, method, port, path, key, extra, len);
     defer a.free(text);
     try writeAll(fd, text);
+}
+
+pub fn headText(a: std.mem.Allocator, method: []const u8, port: u16, path: []const u8, key: ?[]const u8, extra: []const u8, len: usize) ![]u8 {
+    const auth = if (key) |k| try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\n", .{k}) else "";
+    defer if (key != null) a.free(auth);
+    return std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\n{s}{s}Content-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ method, path, port, auth, extra, len });
 }
 
 /// The status code of a reply's first line.

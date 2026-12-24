@@ -178,6 +178,7 @@ const Composer = struct {
     lit_at: i64 = 0,
     was_busy: bool = false,
     tidy: bool = false, // room is made in the conversation while the user reads
+    held_at: i64 = 0, // a message waits since then, though nothing goes on
     cond: std.Io.Condition = .init,
     busy: bool = false,
     pace: Pace = .{},
@@ -1064,6 +1065,12 @@ const Composer = struct {
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         } else {
             b.was_busy = false;
+            // a message that is not taken up at once never stands there without a word
+            if (!b.waiting.any()) b.held_at = 0 else if (b.held_at == 0) b.held_at = now else if (now - b.held_at > 700) {
+                v.spin = b.turn(now);
+                v.now = "Getting ready";
+                v.figures = figures(&nb, now - b.held_at, 0);
+            }
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         }
         if (b.waiting.open != null) v.left = "enter keeps the change" ++ text.sep ++ "empty it to drop the message" ++ text.sep ++ "esc leaves it as it was" else if (cmds.own(v.line) != null) v.left = "enter runs it in your shell, and Zinc sees what it says";

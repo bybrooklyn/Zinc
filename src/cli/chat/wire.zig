@@ -107,6 +107,18 @@ pub fn send(a: std.mem.Allocator, fd: libc.fd_t, port: u16, key_: ?[]const u8, b
     return error.WriteFailed;
 }
 
+/// The same as bytes, head and all, to be sent by another thread.
+pub fn whole(a: std.mem.Allocator, port: u16, key_: ?[]const u8, before: []const u8, c: *const Convo) ![]u8 {
+    var w: Writer.Allocating = try .initCapacity(a, before.len + length(c) + 1024);
+    errdefer w.deinit();
+    const text = try hc.headText(a, "POST", port, "/v1/chat/completions", key_, "X-Zinc-Mode: harness\r\n", before.len + length(c));
+    defer a.free(text);
+    try w.writer.writeAll(text);
+    try w.writer.writeAll(before);
+    try end(&w.writer, c);
+    return w.toOwnedSlice();
+}
+
 test "a request: the end of what Convo.write writes, as long as counted, also after a change" {
     const gpa = std.testing.allocator;
     var c = Convo.init(gpa);

@@ -100,20 +100,34 @@ pub const Remote = struct {
     bare: usize = 0,
 
     /// The request that `early` sent, until its answer is in.
-    ahead: ?Ahead = null,
+    ahead: ?*Ahead = null,
 
+    /// A request of its own thread: it connects, sends and reads there. The chat's thread takes the
+    /// next message and must wait for none of it, however slow the other end is. It lives until
+    /// both have let it go.
     const Ahead = struct {
-        fd: libc.fd_t,
+        port: u16,
+        body: []u8, // all of the request
+        fd: std.atomic.Value(libc.fd_t) = .init(-1),
+        gone: std.atomic.Value(bool) = .init(false), // nobody waits for it any more
         done: std.atomic.Value(bool) = .init(false),
+        holders: std.atomic.Value(u8) = .init(2),
         /// tokens read, of how many (0: not said yet)
         at: std.atomic.Value(usize) = .init(0),
         of: std.atomic.Value(usize) = .init(0),
-        th: ?std.Thread = null,
+
+        const pages = std.heap.page_allocator;
 
         fn run(x: *Ahead) void {
+            defer x.drop();
+            defer x.done.store(true, .release);
+            const fd = hc.connect(x.port, 60) orelse return;
+            x.fd.store(fd, .seq_cst); // (closed by who lets go last: until then `end` may shut it)
+            if (x.gone.load(.seq_cst)) return;
+            hc.writeAll(fd, x.body) catch return;
             var b: [4096]u8 = undefined;
             while (true) {
-                const n = libc.read(x.fd, &b, b.len);
+                const n = libc.read(fd, &b, b.len);
                 if (n <= 0) break;
                 const s = b[0..@intCast(n)];
                 const key = "\"reading\",\"done\":";
@@ -124,7 +138,22 @@ pub const Remote = struct {
                     x.of.store(std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0, .monotonic);
                 }
             }
-            x.done.store(true, .release);
+        }
+
+        /// The server sees its end at once; its thread, wherever it stands, goes by itself.
+        fn end(x: *Ahead) void {
+            x.gone.store(true, .seq_cst);
+            const fd = x.fd.load(.seq_cst);
+            if (fd >= 0) _ = libc.shutdown(fd, libc.SHUT.RDWR);
+            x.drop();
+        }
+
+        fn drop(x: *Ahead) void {
+            if (x.holders.fetchSub(1, .acq_rel) > 1) return;
+            const fd = x.fd.load(.acquire);
+            if (fd >= 0) _ = libc.close(fd);
+            pages.free(x.body);
+            pages.destroy(x);
         }
     };
 
@@ -132,29 +161,31 @@ pub const Remote = struct {
     /// message, and keeps it: the message then costs only its own words. Asks for no token.
     pub fn early(r: *Remote, convo: *Convo) !void {
         if (r.far() != null) return;
-        if (r.ahead) |*x| {
+        if (r.ahead) |x| {
             if (!x.done.load(.acquire)) return;
             r.settle(0, null);
         }
         var arena: std.heap.ArenaAllocator = .init(r.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const fd = hc.connect(r.port, 60) orelse return;
-        errdefer _ = libc.close(fd);
         try convo.add(.{ .role = .user, .content = "." });
         defer _ = convo.pop();
         r.keep = convo; // (the same request as the next one, but for the words)
         defer r.keep = null;
         const before = try r.fields(a, convo);
-        try wire.send(a, fd, r.port, r.key, try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", before[1..] }), convo);
-        r.ahead = .{ .fd = fd };
-        errdefer r.ahead = null;
-        r.ahead.?.th = try std.Thread.spawn(.{}, Ahead.run, .{&r.ahead.?});
+        const all = try wire.whole(Ahead.pages, r.port, r.key, try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", before[1..] }), convo);
+        errdefer Ahead.pages.free(all);
+        const x = try Ahead.pages.create(Ahead);
+        errdefer Ahead.pages.destroy(x);
+        x.* = .{ .port = r.port, .body = all };
+        const th = try std.Thread.spawn(.{}, Ahead.run, .{x});
+        th.detach();
+        r.ahead = x;
     }
 
     /// Up to `ms` for it to finish (the message needs the same work done), then it ends.
     pub fn settle(r: *Remote, ms: usize, sink: ?turn.Sink) void {
-        const x = if (r.ahead) |*p| p else return;
+        const x = r.ahead orelse return;
         var t: usize = 0;
         while (t < ms and !x.done.load(.acquire)) : (t += 5) {
             if (sink) |s| {
@@ -164,9 +195,7 @@ pub const Remote = struct {
             const ts: libc.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
             _ = libc.nanosleep(&ts, null);
         }
-        _ = libc.shutdown(x.fd, libc.SHUT.RDWR);
-        x.th.?.join();
-        _ = libc.close(x.fd);
+        x.end();
         r.ahead = null;
     }
 
@@ -1001,4 +1030,30 @@ test "a reply that mentions event: zinc is still text" {
     try std.testing.expectEqualStrings("say event: zinc", s.out.items);
     try std.testing.expect(Stream.isZincEvent("event: zinc\ndata: {}"));
     try std.testing.expect(!Stream.isZincEvent("data: event: zinc"));
+}
+
+test "remote: reading ahead never holds the chat, though nobody at the other end takes a byte" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const lfd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    defer _ = libc.close(lfd);
+    var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    try std.testing.expectEqual(@as(c_int, 0), libc.bind(lfd, @ptrCast(&addr), @sizeOf(libc.sockaddr.in)));
+    try std.testing.expectEqual(@as(c_int, 0), libc.listen(lfd, 4)); // it answers the door, and that is all
+    var len: libc.socklen_t = @sizeOf(libc.sockaddr.in);
+    _ = libc.getsockname(lfd, @ptrCast(&addr), &len);
+    var r: Remote = .{ .gpa = std.testing.allocator, .port = std.mem.bigToNative(u16, addr.port) };
+    var c = Convo.init(std.testing.allocator);
+    defer c.deinit();
+    const long = try std.testing.allocator.alloc(u8, 16 << 20); // more than the sockets between them hold
+    defer std.testing.allocator.free(long);
+    @memset(long, 'x');
+    try c.add(.{ .role = .user, .content = long });
+    const now = @import("term.zig").nowMs;
+    const t0 = now();
+    try r.early(&c);
+    try std.testing.expect(r.ahead != null);
+    try r.early(&c); // one at a time
+    r.settle(0, null);
+    try std.testing.expect(r.ahead == null and now() - t0 < 5000);
+    try std.testing.expectEqual(@as(usize, 1), c.msgs.items.len);
 }
