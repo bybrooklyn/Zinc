@@ -168,8 +168,12 @@ pub fn sysctlInt(name: [*:0]const u8) ?i64 {
 /// chips the performance cores only, as a barrier waits for the slowest thread.
 pub fn defaultThreads() usize {
     if (darwin) if (sysctlInt("hw.perflevel0.physicalcpu")) |p| return @intCast(@max(1, p));
-    const n = std.Thread.getCpuCount() catch 2;
-    return @max(1, if (linux and !smtActive()) n else n / 2);
+    const smt = if (windows) @import("win_topo.zig").smt() orelse true else smtActive();
+    return perCore(std.Thread.getCpuCount() catch 2, smt);
+}
+
+fn perCore(cpus: usize, smt: bool) usize {
+    return @max(1, if (smt) cpus / 2 else cpus);
 }
 
 /// Linux: whether SMT siblings run (/sys/devices/system/cpu/smt/active). A 4-core/4-thread
@@ -192,6 +196,9 @@ test "SMT off halves nothing; on or unknown halves" {
     try std.testing.expect(!smtFromText("0\n"));
     try std.testing.expect(smtFromText("1\n"));
     try std.testing.expect(smtFromText(""));
+    try std.testing.expectEqual(@as(usize, 6), perCore(6, false)); // an i5-9400F, on Windows too
+    try std.testing.expectEqual(@as(usize, 4), perCore(8, true)); // an i7-7700K
+    try std.testing.expectEqual(@as(usize, 1), perCore(1, true));
 }
 
 extern "c" fn zinc_free_bytes(path: [*:0]const u8) u64;

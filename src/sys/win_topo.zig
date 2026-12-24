@@ -51,6 +51,38 @@ pub fn sets(comptime Mask: type, rel: u32, out: []Mask) usize {
     return n;
 }
 
+/// Whether any core runs two threads (Hyper-Threading, SMT); null if Windows will not say.
+pub fn smt() ?bool {
+    var buf: [64 << 10]u8 align(8) = undefined;
+    var len: u32 = buf.len;
+    if (k.GetLogicalProcessorInformationEx(0, &buf, &len) == 0) return null;
+    return smtIn(buf[0..len]);
+}
+
+/// smt from the core records: the first byte past each header is LTP_PC_SMT (1) or 0.
+fn smtIn(recs: []const u8) ?bool {
+    var off: usize = 0;
+    var any = false;
+    while (off + 9 <= recs.len) {
+        const size = std.mem.readInt(u32, recs[off + 4 ..][0..4], .little);
+        if (size < 9) break;
+        if (recs[off + 8] & 1 != 0) return true;
+        any = true;
+        off += size;
+    }
+    return if (any) false else null;
+}
+
+test "SMT from Windows' core records: an i5-9400F has none, a hybrid CPU's P-cores do" {
+    const t = std.testing;
+    var recs: [6 * 48]u8 = @splat(0);
+    for (0..6) |i| std.mem.writeInt(u32, recs[i * 48 + 4 ..][0..4], 48, .little);
+    try t.expectEqual(@as(?bool, false), smtIn(&recs));
+    recs[4 * 48 + 8] = 1;
+    try t.expectEqual(@as(?bool, true), smtIn(&recs));
+    try t.expectEqual(@as(?bool, null), smtIn(&.{}));
+}
+
 /// Pin the calling thread to the CPUs of `m` in its first CPU's group.
 pub fn pin(m: anytype) bool {
     const first = m.findFirstSet() orelse return false;
