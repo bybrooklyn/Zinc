@@ -1,6 +1,7 @@
 //! One conversation's state in a file (conv_store.zig names and budgets them): a Snapshot's
 //! KV pages in its codec (BF16, NVFP4 or INT8), index keys, GDN and PLE state, and its tokens.
-//! Read back straight into a fresh State; every length is checked before it is used.
+//! Read back straight into a fresh State; every length is checked before it is used, and a sum
+//! over the whole file at its end: a block a crash or a bad disk lost gives another reply, not an error.
 const std = @import("std");
 const state_zig = @import("state.zig");
 const State = state_zig.State;
@@ -10,7 +11,8 @@ const Rows = @import("../kv/pages.zig").Rows;
 const checkGroups = @import("disk_cache.zig").checkGroups;
 const shutdown = @import("../sys/shutdown.zig");
 
-pub const version = 2;
+pub const version = 3; // 3: the sum
+const Sum = std.hash.XxHash64; // (std's XxHash3 is 60 times slower: 1,091 ms against 18 for 460 MiB)
 const io_buf = 8 << 20; // bytes per read or write call
 
 const Header = extern struct {
@@ -43,8 +45,10 @@ pub const Sink = struct {
     n: usize = 0,
     at: u64 = 0,
     yields: bool = false, // ends at any stop, not only when its time is nearly up
+    sum: Sum = .init(0),
 
     fn put(s: *Sink, bytes: []const u8) !void {
+        s.sum.update(bytes);
         if (s.list) |l| return l.appendSlice(s.a, bytes);
         var b = bytes;
         while (b.len > 0) {
@@ -103,6 +107,7 @@ pub fn write(s: *Sink, snap: *const Snapshot, tokens: []const u32, variant: u64)
         try s.put(std.mem.sliceAsBytes(l.ple_ring));
         if (l.ple_ring.len > 0) try s.int(l.ple_next);
     }
+    try s.int(s.sum.final());
     try s.flush();
 }
 
@@ -138,8 +143,14 @@ pub const Source = struct {
     size: u64,
     at: u64 = 0,
     any: bool = false, // the state takes the file's codec
+    sum: Sum = .init(0),
 
     pub fn get(s: *Source, dst: []u8) !void {
+        try s.read(dst);
+        s.sum.update(dst);
+    }
+
+    fn read(s: *Source, dst: []u8) !void {
         @setRuntimeSafety(true);
         if (dst.len > s.size - s.at) return error.BadState;
         const f = s.f orelse {
@@ -247,7 +258,8 @@ pub fn fill(a: std.mem.Allocator, st: *State, in: *Source, prompt: []const u32, 
             pl.next = @intCast(next);
         }
     }
-    if (in.at != in.size) return error.BadState;
+    const sum = in.sum.final();
+    if (try in.int() != sum or in.at != in.size) return error.BadState;
     st.pos = n;
     // the host rings just changed: any resident device copies are stale now
     if (st.dev orelse st.trunk) |d| d.pleInvalidate(st);

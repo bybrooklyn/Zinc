@@ -98,6 +98,12 @@ pub const Cache = struct {
         c.index.clearRetainingCapacity();
     }
 
+    /// finish and deinit.
+    pub fn close(c: *Cache) void {
+        c.finish();
+        c.deinit();
+    }
+
     pub fn deinit(c: *Cache) void {
         if (c.new) |f| {
             f.close(c.io);
@@ -204,6 +210,9 @@ pub const Cache = struct {
         defer f.close(c.io);
         const ok = !c.broken and blk: {
             f.writePositionalAll(c.io, std.mem.sliceAsBytes(c.new_index.items), c.new_at) catch break :blk false;
+            // on the disk before the header says so: after a power cut a header over lost blocks would
+            // give the model zeros for weights at every start
+            f.sync(c.io) catch break :blk false;
             const h: Header = .{ .id = c.id, .n = c.new_index.items.len, .index_off = c.new_at };
             f.writePositionalAll(c.io, std.mem.asBytes(&h), 0) catch break :blk false;
             break :blk true;

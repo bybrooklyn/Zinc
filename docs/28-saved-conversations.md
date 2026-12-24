@@ -37,12 +37,17 @@ A file is refused if any of these fail:
 
 - magic and format version
 - variant: the model fingerprint, the experts file and the PLE codec
-- KV codec (the hash is also seeded with it) and K row size. A restore looks for both
-  codecs (kv_room may have switched the conversation to NVFP4); the state takes the file's
+- KV codec (the hash is also seeded with it) and K row size. A restore looks for every
+  codec (kv_room may have switched the conversation to NVFP4); the state takes the file's
 - layer count
 - every length, checked against the model before anything is read
 - exact size
 - its tokens equal the prompt's
+- the sum (XXH64) of all of it at its end: a block that a crash or a bad disk lost is not a reply
+  that is quietly wrong, the conversation is read again
+
+A save is not synced (fsync took 9 to 24 s for 160 MiB while builds ran on the same SSD, and a stop
+waits for the saves): a power cut soon after may cost the file, and the sum says so.
 
 States with images, or with f32 KV, are not saved. The directory is made uncompressed
 (`chattr +m`, btrfs) and files are read in 8 MiB sequential calls, straight into fresh KV

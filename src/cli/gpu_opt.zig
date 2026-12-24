@@ -209,12 +209,13 @@ fn openCache(gpa: std.mem.Allocator, model: *const engine.Model) ?*tc.Cache {
 fn closeCache(gpu: *engine.Gpu, out: *std.Io.Writer) void {
     const c = gpu.cache orelse return;
     gpu.cache = null;
-    c.finish();
     const z = c.stats;
     const gib = 1024.0 * 1024.0 * 1024.0;
     if (z.hits > 0) out.print("zn: trunk read from the cache ({d:.2} GiB, {d} matrices)\n", .{ @as(f64, @floatFromInt(z.read)) / gib, z.hits }) catch {};
-    if (z.written > 0 and !c.broken) out.print("zn: trunk cached for the next start ({d:.2} GiB in {s})\n", .{ @as(f64, @floatFromInt(z.written)) / gib, std.fs.path.dirname(c.path) orelse "." }) catch {};
-    c.deinit();
+    if (z.written > 0 and !c.broken) out.print("zn: the trunk goes into the cache for the next start ({d:.2} GiB in {s})\n", .{ @as(f64, @floatFromInt(z.written)) / gib, std.fs.path.dirname(c.path) orelse "." }) catch {};
+    // its fsync takes seconds: not in the start's way (a process that ends first leaves a .tmp for prune)
+    if (c.new != null) if (std.Thread.spawn(.{}, tc.Cache.close, .{c})) |t| return t.detach() else |_| {};
+    c.close();
 }
 
 /// The GPU-resident decode step, when every per-token weight is in VRAM

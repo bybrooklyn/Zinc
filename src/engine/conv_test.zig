@@ -196,6 +196,14 @@ test "conv: damaged or mismatched files are refused" {
         st.reset(&t.model);
         try testing.expectError(error.BadState, fill(&st, bad, &all, 7));
     }
+    // one byte anywhere past the header and the tokens: the rows have no lengths to check them by
+    var off: usize = 48 + 4 * 20;
+    while (off < good.len) : (off += @max(61, good.len / 300)) {
+        @memcpy(bad, good);
+        bad[off] ^= 0x10;
+        st.reset(&t.model);
+        try testing.expectError(error.BadState, fill(&st, bad, &all, 7));
+    }
     st.reset(&t.model);
     try testing.expectError(error.BadState, fill(&st, good[0 .. good.len - 1], &all, 7));
     const long = try std.mem.concat(testing.allocator, u8, &.{ good, "x" });
