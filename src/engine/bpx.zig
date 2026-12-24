@@ -65,9 +65,9 @@ pub fn check(model: *Model, bytes: []const u8) !Checked {
     } else l.plan = h.plan() orelse return bad("unknown expert formats");
     if (h.rot == 1 and !(rot.ok(l.hidden) and rot.ok(l.inter))) return bad("rotated, but the sizes are not powers of two");
     if (h.layers != l.layers or h.experts != l.experts or h.hidden != l.hidden or h.inter != l.inter) return bad("made for another model shape");
-    if (h.fingerprint != xfile.fingerprint(model)) return bad("made from other weights");
     if (bytes.len != l.fileBytes()) return bad("wrong size (damaged or truncated)");
     if (model.experts_absent and model.experts_fp == null) model.experts_fp = h.fingerprint; // (load.zig says it is unchecked)
+    if (h.fingerprint != xfile.fingerprint(model)) return bad("made from other weights");
     return .{ .l = l, .seed = if (h.rot == 1) h.rot_seed else null };
 }
 
