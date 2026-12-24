@@ -179,3 +179,33 @@ test "logins stay on this computer, unless the provider is on it, too" {
     const p = try @import("prep.zig").talk(a, &s.convo, .{ .by = "x/m", .hold = &hold });
     try t.expect(std.mem.indexOf(u8, p.items[p.items.len - 1].user.text, "zebra") == null);
 }
+
+test "arguments nested past any sense are refused, and the chat goes on" {
+    // a call as the audit made it: 200,000 brackets, which ended the program in std's writer
+    const a = std.heap.page_allocator;
+    const n = 200_000;
+    const open = try a.alloc(u8, n);
+    @memset(open, '[');
+    const shut = try a.alloc(u8, n);
+    @memset(shut, ']');
+    const args = try std.mem.concat(a, u8, &.{ "{\\\"a\\\":", open, shut, "}" });
+    const head = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"read_file\",\"arguments\":";
+    const tail = "}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    var s: Set = undefined;
+    try s.init(&.{
+        .{ .body = try std.mem.concat(a, u8, &.{ head, "\"", args, "\"", tail }) }, // as text, the usual way
+        .{ .body = try std.mem.concat(a, u8, &.{ head, "{\"a\":", open, shut, "}", tail }) }, // as an object
+    });
+    defer s.deinit();
+    var r = try s.reply();
+    defer r.deinit(t.allocator);
+    try t.expect(r.calls.len == 1 and r.calls[0].args.len < 100);
+    _ = try std.json.parseFromSliceLeaky(std.json.Value, s.ar.allocator(), r.calls[0].args, .{});
+    try s.convo.add(.{ .role = .assistant, .content = "", .calls = r.calls, .by = r.by, .proof = r.proof });
+    const back = try @import("prep.zig").talk(s.ar.allocator(), &s.convo, .{ .by = "x/m" });
+    try t.expectEqualStrings("{}", back.items[1].model.calls[0].args);
+    if (s.reply()) |x| {
+        var y = x;
+        y.deinit(t.allocator);
+    } else |e| try t.expect(e == error.Server); // the event is not taken, and nothing breaks
+}

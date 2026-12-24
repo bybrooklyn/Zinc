@@ -214,7 +214,7 @@ pub const Conn = struct {
             errdefer gpa.free(id);
             const name = try gpa.dupe(u8, p.name);
             errdefer gpa.free(name);
-            out.appendAssumeCapacity(.{ .id = id, .name = name, .args = try gpa.dupe(u8, if (p.args.items.len > 0) p.args.items else "{}") });
+            out.appendAssumeCapacity(.{ .id = id, .name = name, .args = try gpa.dupe(u8, if (p.args.items.len > 0) @import("../../sys/json_deep.zig").arguments(p.args.items) else "{}") });
         }
         return out.toOwnedSlice(gpa);
     }
@@ -377,6 +377,7 @@ const Run = struct {
 test {
     _ = @import("conn_test.zig");
     _ = @import("models.zig");
+    _ = @import("../../sys/json_deep.zig");
     _ = @import("keys.zig");
     _ = @import("store.zig");
     _ = @import("oauth.zig");

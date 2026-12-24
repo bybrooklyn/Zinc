@@ -17,6 +17,7 @@ const fresh_ns = 7 * std.time.ns_per_day;
 
 /// The list in an answer from /models; `facts`: models.dev's part for this provider.
 pub fn read(a: Allocator, body: []const u8, facts: ?Obj) ![]const Model {
+    if (@import("../../sys/json_deep.zig").tooDeep(body)) return error.BadList;
     const v = std.json.parseFromSliceLeaky(std.json.Value, a, body, .{}) catch return error.BadList;
     const l = switch (v) {
         .array => |x| x.items,

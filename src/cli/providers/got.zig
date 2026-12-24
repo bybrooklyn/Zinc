@@ -5,6 +5,7 @@ const std = @import("std");
 const turn = @import("../chat/turn.zig");
 const Usage = @import("model.zig").Usage;
 const Allocator = std.mem.Allocator;
+const deep = @import("../../sys/json_deep.zig");
 
 pub const Part = struct {
     id: []const u8 = "",
@@ -130,11 +131,13 @@ pub const Value = std.json.Value;
 pub const Obj = std.json.ObjectMap;
 
 pub fn parse(a: Allocator, s: []const u8) ?Obj {
+    if (deep.tooDeep(s)) return null;
     const v = std.json.parseFromSliceLeaky(Value, a, s, .{ .allocate = .alloc_always }) catch return null;
     return if (v == .object) v.object else null;
 }
 /// The same for one event: its text is still there while it is looked at.
 pub fn event(a: Allocator, s: []const u8) ?Obj {
+    if (deep.tooDeep(s)) return null;
     const v = @import("../../sys/json_fast.zig").parse(a, s) catch return null;
     return if (v == .object) v.object else null;
 }
@@ -175,6 +178,7 @@ pub fn num(o: Obj, k: []const u8) ?f64 {
 /// An error's body, in any of the forms they come in.
 pub fn faultOf(a: Allocator, status: u16, body: []const u8) Fault {
     var f: Fault = .{ .status = status };
+    if (deep.tooDeep(body)) return f;
     const root = std.json.parseFromSliceLeaky(Value, a, body, .{}) catch return f;
     const o = switch (root) {
         .object => |o| o,

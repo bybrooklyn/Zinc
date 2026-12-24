@@ -36,6 +36,9 @@ pub const Remote = struct {
     project: []const u8 = "",
     /// Web or MCP text came into this chat.
     web: bool = false,
+    /// That, or a private file: from then on pages of hosts nobody named are asked about
+    /// (tools/hosts.zig; web_here.zig, `foreign`).
+    foreign: bool = false,
     /// The system text carries AGENTS.md/CLAUDE.md (chat.zig loadInstructions): the
     /// server starts each turn tainted (zinc_project_instructions, the injection gate).
     project_instructions: bool = false,
@@ -237,6 +240,7 @@ pub const Remote = struct {
         try w.print("{{\"stream\":true,{s}\"zinc_conversation\":\"{s}\",\"stream_options\":{{\"include_usage\":true}},\"max_tokens\":{d},", .{ if (!r.tools) "" else if (r.project.len > 0) try std.fmt.allocPrint(a, "\"tools\":{s},\"zinc_tools\":true,\"zinc_tools_only\":{s},", .{ r.project, coder.keep }) else "\"zinc_tools\":true,", r.conv_id, r.answer() + think });
         // (a project file read here is as untrusted as AGENTS.md: the server cannot see it come in)
         if (r.project_instructions or r.project.len > 0) try w.writeAll("\"zinc_project_instructions\":true,");
+        if (r.foreign or r.web) try w.writeAll("\"zinc_foreign_text\":true,");
         if (r.no_calls) try w.writeAll("\"tool_choice\":\"none\",");
         try w.writeAll("\"zinc_no_dash\":true,");
         if (r.seed) |s| try w.print("\"seed\":{d},", .{@as(i64, @bitCast(s))});
@@ -373,7 +377,7 @@ const Stream = struct {
             errdefer gpa.free(id);
             const name = try gpa.dupe(u8, p.name);
             errdefer gpa.free(name);
-            out.appendAssumeCapacity(.{ .id = id, .name = name, .args = try gpa.dupe(u8, p.args.items) });
+            out.appendAssumeCapacity(.{ .id = id, .name = name, .args = try gpa.dupe(u8, @import("../../sys/json_deep.zig").arguments(p.args.items)) });
         }
         return out.toOwnedSlice(gpa);
     }
