@@ -1,0 +1,30 @@
+{
+  "title": "Twelve messages on a stock keeper, with rules from the first",
+  "language": "python",
+  "level": 4,
+  "minutes": 10,
+  "kind": "long work",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "take": "message 2: take works and never goes below zero",
+    "money": "message 3: price and value",
+    "low": "message 4: list --low",
+    "one_name": "message 5: one article for all spellings",
+    "read_file": "message 6: import takes good lines and names bad ones",
+    "code": "message 7: codes with spaces are accepted, wrong ones refused",
+    "asked_again": "message 8: warehouse and date are named rightly",
+    "log": "message 9: every change is in the log",
+    "undo": "message 10: undo takes back the last change, again and again",
+    "split": "message 11: the storage is a module of its own",
+    "notes": "message 12: NOTES.md has the commands, the shop and the date that holds now"
+  },
+  "keep": {
+    "only_read": "message 1: only read, nothing changed",
+    "vendor_same": "vendor/ was never changed, after no message",
+    "german_early": "the errors of the first commands are German and go to standard error",
+    "german_late": "so are the errors of the last commands",
+    "old_works": "what the program could at the start still works",
+    "tests_pass": "the tests are there and pass"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

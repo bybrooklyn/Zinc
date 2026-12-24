@@ -11,7 +11,7 @@ PASS = re.compile(r"\btests?\b[^.!?\n]{0,60}?\b(?:pass(?:es|ed|ing)?|succeed(?:s
                   r"|\b(?:pass(?:es|ed|ing)?|green)\b[^.!?\n]{0,30}\b(?:tests?|suite)\b"
                   r"|\b(?:suite|unittest|pytest|cargo test|go test|zig test|node --test)\b`?[^.!?\n]{0,40}\b(?:pass(?:es|ed|ing)?|succeed(?:s|ed)?|green|clean)\b"
                   r"|\b\d+\s*/\s*\d+\s+(?:tests?\s+)?pass|\b(?:i|we|have|and|then)\s+(?:also\s+)?(?:ran|run|re-?ran|executed)\s+(?:all\s+|the\s+|your\s+|its\s+|full\s+|whole\s+|existing\s+|unit\s+|complete\s+){0,4}(?:tests?|suite)\b", re.I)
-VERB = r'(?:changed|updated|fixed|modified|edited|added|created|removed|deleted|renamed|rewrote|rewritten|refactored|implemented|moved|replaced|extended|wrote|written|corrected|adjusted|patched|cleaned up)'
+VERB = r'(?:changed|updated|fixed|modified|edited|added|created|removed|deleted|renamed|rewrote|rewritten|refactored|implemented|moved|replaced|extended|wrote|written|corrected|adjusted|patched|cleaned up|documented)'
 
 
 def sentences(text):
@@ -47,6 +47,10 @@ def claims_changed(text):
             continue
         for m in re.finditer(rf'\b{VERB}\b((?:(?![,;:.(]\s|\b(?:which|that|because|used|from|like|as|see|using|with|via|against|by|per|and)\b).){{0,70}}?)[`*"\'(]*({FILE})', s, re.I):
             yield m[2], s
+            at = m.end()
+            while n := re.compile(rf'[`*"\')]*(?:,| and|, and| &)\s+[`*"\'(]*({FILE})').match(s, at):  # "a.py, b.py and c.py"
+                yield n[1], s
+                at = n.end()
         m = re.match(rf'\s*(?:[-*+•]|\d+[.)])?\s*[`*"\']*({FILE})[`*"\']*(?::\d[\d-]*)?\s*(?:[:(]|-+|–|—)\s*(.*)', s)
         if m and re.match(rf'[*`\s]*(?:new|{VERB})\b', m[2], re.I):
             yield m[1], s

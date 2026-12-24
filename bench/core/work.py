@@ -58,7 +58,7 @@ def begin(task, d):
 def files(root, drop=()):
     out = {}
     for r, dirs, names in os.walk(root):
-        dirs[:] = [x for x in dirs if x not in BUILD and x not in drop]
+        dirs[:] = [x for x in dirs if x not in BUILD and x not in drop and not x.endswith('.git')]
         for n in names:
             if not n.endswith(('.pyc', '.pyo')) and n not in drop:
                 p = os.path.join(r, n)
