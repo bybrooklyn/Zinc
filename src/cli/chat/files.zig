@@ -1,5 +1,6 @@
 //! The project's files for `@file`: what git lists, or else the folder.
 const std = @import("std");
+const text = @import("text.zig");
 
 /// The path being typed: from `@` to `cur`; null if none (or an address, a@b).
 pub fn atWord(line: []const u8, cur: usize) ?struct { start: usize, word: []const u8 } {
@@ -45,6 +46,14 @@ pub fn gitFiles(io: std.Io, a: std.mem.Allocator, dir: []const u8) ?[]u8 {
     return r.stdout;
 }
 
+/// A name with a line break or an escape sequence in it cannot be typed, and must not reach the
+/// terminal. (git puts such a one in quotes.)
+pub fn odd(name: []const u8) bool {
+    var i: usize = 0;
+    while (i < name.len) : (i += 1) if (name[i] < 0x20 or name[i] == 0x7f or (name[i] == 0xc2 and i + 1 < name.len and text.c1(name[i + 1]))) return true;
+    return name.len > 0 and name[0] == '"';
+}
+
 /// Entries of a directory listing shaped like `git ls-files` output, for @file completion
 /// outside a git repository.
 pub fn listDir(io: std.Io, a: std.mem.Allocator, dir: []const u8) ![]u8 {
@@ -54,7 +63,7 @@ pub fn listDir(io: std.Io, a: std.mem.Allocator, dir: []const u8) ![]u8 {
     errdefer out.deinit();
     var it = d.iterate();
     while (try it.next(io)) |e| {
-        if (e.name[0] == '.') continue;
+        if (e.name[0] == '.' or odd(e.name)) continue;
         try out.writer.writeAll(e.name);
         try out.writer.writeAll("\n");
     }
@@ -91,6 +100,21 @@ test "approval answers parse y/n/always" {
 test "gitFiles outside a repository frees what git printed" {
     // the testing allocator reports a leak of git's stderr or stdout
     try std.testing.expect(gitFiles(std.testing.io, std.testing.allocator, "/") == null);
+}
+
+test "files: a name with an escape sequence in it is not offered" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    for ([_][]const u8{ "plain.md", "evil\x1b]52;c;QQ==\x07.md", "two\nlines", "c1\xc2\x9b2J" }) |n| try t.dir.writeFile(io, .{ .sub_path = n, .data = "" });
+    const root = try t.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const got = try listDir(io, a, root);
+    defer a.free(got);
+    try std.testing.expectEqualStrings("plain.md\n", got);
+    try std.testing.expect(odd("\"a\\033b\"") and !odd("übung.txt"));
 }
 
 test "gitFiles: letters beyond ASCII come as they are, not as \\303\\274" {

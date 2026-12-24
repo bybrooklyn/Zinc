@@ -96,6 +96,7 @@ pub const Menu = struct {
             .file => {
                 var it = std.mem.tokenizeAny(u8, m.listing, "\r\n");
                 while (it.next()) |p| {
+                    if (files.odd(p)) continue;
                     const base = std.fs.path.basename(p);
                     const s = @max(if (score(base, word)) |x| x + 50 else -1, score(p, word) orelse -1);
                     if (s >= 0) try m.hits.append(m.gpa, .{ .name = p, .score = if (made(p)) s - 1000 else s, .at = m.hits.items.len });

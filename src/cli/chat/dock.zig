@@ -425,7 +425,11 @@ pub const Dock = struct {
             if (v.line.len == 0) {
                 var cut: [200]u8 = undefined;
                 d.put(&r.b, "{s}{s}{s}", .{ dim, wrap.truncate(&cut, v.empty, inner), off });
-            } else for (clip(d.row(v.line, i), inner)) |c| r.b.append(d.gpa, if (c == '\t') ' ' else c) catch {};
+            } else {
+                const from = r.b.items.len;
+                d.put(&r.b, "{f}", .{text.safe(clip(d.row(v.line, i), inner))}); // (what is typed is clean; a line can come from a file too)
+                std.mem.replaceScalar(u8, r.b.items[from..], '\t', ' ');
+            }
             r.end();
         }
         d.rule(v.asks);

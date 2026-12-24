@@ -64,6 +64,11 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     try std.testing.expectEqualStrings("\x1b[18;3H\x1b[mx", Master.read(p.m, &buf));
     T.draw(&d, "x", &.{}); // the same again: nothing
     try std.testing.expectEqual(@as(usize, 0), Master.read(p.m, &buf).len);
+    T.draw(&d, "a\x1b]52;c;QQ==\x07\x1b[2Jb", &.{}); // (an old message from a file: its sequences stay out)
+    const odd = Master.read(p.m, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, odd, "ab") != null and std.mem.indexOf(u8, odd, "\x1b]") == null and std.mem.indexOf(u8, odd, "\x1b[2J") == null);
+    T.draw(&d, "x", &.{});
+    _ = Master.read(p.m, &buf);
     ws.col = 30; // each of the box's rows is two now
     _ = std.c.ioctl(p.s, @bitCast(@as(c_uint, set)), &ws);
     d.lock();
