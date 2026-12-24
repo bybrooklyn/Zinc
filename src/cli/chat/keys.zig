@@ -73,6 +73,7 @@ pub const Parser = struct {
     state: enum { ground, esc, csi, ss3, utf8, osc } = .ground,
     params: [16]u8 = undefined,
     np: usize = 0,
+    answer: bool = false, // "$" and the like in a sequence: the terminal's answer to a question, no key
     u: [4]u8 = undefined,
     un: u3 = 0,
     uneed: u3 = 0,
@@ -100,13 +101,14 @@ pub const Parser = struct {
                     '[' => blk: {
                         p.state = .csi;
                         p.np = 0;
+                        p.answer = false;
                         break :blk null;
                     },
                     'O' => blk: {
                         p.state = .ss3;
                         break :blk null;
                     },
-                    ']', '_' => blk: { // the terminal's own answer, late
+                    ']', '_', 'P', 'X', '^' => blk: { // the terminal's own answer, late
                         p.state = .osc;
                         break :blk null;
                     },
@@ -138,8 +140,13 @@ pub const Parser = struct {
                     }
                     return null;
                 }
+                if (b >= 0x20 and b <= 0x2f) {
+                    p.answer = true;
+                    return null;
+                }
                 p.state = .ground;
-                if (b < 0x40 or b > 0x7e) return null;
+                if (b < 0x20) return p.ground(b); // cut off: this is the next key
+                if (b < 0x40 or b > 0x7e or p.answer) return null;
                 return final(b, p.params[0..p.np]);
             },
         }
@@ -292,6 +299,16 @@ test "escape sequences, UTF-8 and paste marks" {
     try std.testing.expect(extra[0] == .newline_ctrl and extra[1] == .history_search and extra[2] == .expand_last);
     const late = keysOf("a\x1b_Gi=31;OK\x1b\\b\x16", &buf);
     try std.testing.expect(late.len == 3 and late[1].bytes()[0] == 'b' and late[2] == .paste);
+}
+
+test "a late answer of the terminal is not typed, and a cut sequence does not eat the next key" {
+    var buf: [16]Key = undefined;
+    // (mode 2026, twice; its name; which keys it can tell apart; a colour) between a and b
+    const ks = keysOf("a\x1b[?2026;2$y\x1b[?2026;0$y\x1bP>|zellij(1)\x1b\\\x1b[?1u\x1b[?62;22c\x1b]11;rgb:1/1/1\x1b\\b", &buf);
+    try std.testing.expectEqual(@as(usize, 2), ks.len);
+    try std.testing.expectEqualStrings("b", ks[1].bytes());
+    const cut = keysOf("\x1b[1;5\r\x1b[20\x1b[A", &buf);
+    try std.testing.expect(cut.len == 2 and cut[0] == .enter and cut[1] == .up);
 }
 
 test "one key by itself is told from the rest of a paste" {
