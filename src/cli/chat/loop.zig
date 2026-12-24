@@ -125,7 +125,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         .job => try b.job(),
     };
     b.unsent();
-    c.leave.linger();
+    c.leave.linger(b.far);
     c.leave.finish(c);
 }
 

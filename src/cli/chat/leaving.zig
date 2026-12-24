@@ -151,10 +151,10 @@ pub const Leave = struct {
 
     // ---- the end ----
 
-    /// The step is done and saved. After a lost connection: a while longer, unless another
-    /// terminal asks for the chat.
-    pub fn linger(l: *const Leave) void {
-        if (l.why.load(.acquire) != .lost) return;
+    /// The step is done and saved. After a lost connection (`far`): a while longer, unless
+    /// another terminal asks for the chat. A window closed on this computer was closed on purpose.
+    pub fn linger(l: *const Leave, far: bool) void {
+        if (!far or l.why.load(.acquire) != .lost) return;
         const end = term.nowMs() + linger_ms;
         while (term.nowMs() < end and !asked.load(.acquire) and !shutdown.requested()) nap(100);
     }
@@ -168,6 +168,8 @@ pub const Leave = struct {
             s.list = .empty;
         };
         if (c.coder) |k| k.project.undo.leave(); // (it has a lock too)
+        // and so has the running exchange (journal.zig): the next chat reads it once this one let go
+        if (@hasField(Chat, "live")) if (c.live) |x| x.leave(c);
         l.drop(c);
     }
 

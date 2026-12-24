@@ -37,6 +37,7 @@ test "leaving: the terminal goes in the middle of a step; it ends there, and the
     g.c.leave.finish(&g.c);
     try testing.expect(!there(st.dir, id, ".open") and there(st.dir, id, ".left"));
 
+    // (the first chat is still there: it has let go of all that the second one reads)
     var c = Chat.init(testing.allocator, io, .{ .remote = &g.r }, &g.out.writer, false);
     defer c.deinit();
     c.store = &st;
@@ -46,6 +47,21 @@ test "leaving: the terminal goes in the middle of a step; it ends there, and the
     try testing.expect(std.mem.endsWith(u8, c.leave.news, " a moment ago. The step it was on is finished and saved: say \"go on\" and it carries on with the task."));
     try testing.expectEqualStrings("and then", c.leave.line);
     try testing.expect(!there(st.dir, id, ".left") and there(st.dir, id, ".open")); // it says so once
+}
+
+test "leaving: only a lost connection is waited for, not a window that was closed here" {
+    if (win) return error.SkipZigTest;
+    const leaving = @import("leaving.zig");
+    const now = @import("term.zig").nowMs;
+    const was = leaving.linger_ms;
+    defer leaving.linger_ms = was;
+    leaving.linger_ms = 400;
+    for ([_]struct { leaving.Why, bool, bool }{ .{ .lost, true, true }, .{ .lost, false, false }, .{ .closed, true, false }, .{ .moved, true, false }, .{ .stay, true, false } }) |x| {
+        var l: leaving.Leave = .{ .why = .init(x[0]) };
+        const t = now();
+        l.linger(x[1]);
+        try testing.expectEqual(x[2], now() - t >= 300);
+    }
 }
 
 test "leaving: a chat is open in one terminal at a time" {
