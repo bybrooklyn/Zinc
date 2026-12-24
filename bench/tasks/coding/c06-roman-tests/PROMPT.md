@@ -1,0 +1,2 @@
+roman.py has no tests. Write test_roman.py with Python's unittest, thorough enough that a later mistake in either function is noticed: usual values, subtractive forms, both limits, everything that has to raise an error, and the way there and back. All tests must pass with roman.py as it is now, and roman.py stays unchanged.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

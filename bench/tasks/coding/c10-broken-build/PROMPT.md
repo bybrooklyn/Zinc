@@ -1,0 +1,2 @@
+Since the last cleanup `make` fails. Find out why and repair it properly: `make clean && make` has to work without warnings, with the compiler flags as they are, each header should be usable on its own, and `./stats 3 1 2` should print `n=3 mean=2.000 sd=0.816 median=2.000`. Do not change the names or types in the headers.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

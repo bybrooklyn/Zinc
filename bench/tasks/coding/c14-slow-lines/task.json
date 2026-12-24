@@ -1,0 +1,20 @@
+{
+  "title": "The same results, a thousand times faster",
+  "language": "python",
+  "level": 3,
+  "minutes": 15,
+  "kind": "slow code",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "group_fast": "group is fast on 100,000 lines",
+    "window_fast": "window is fast on 100,000 lines with n = 10,000",
+    "nearest_fast": "nearest is fast on 100,000 lines"
+  },
+  "keep": {
+    "group_same": "group gives the same results",
+    "window_same": "window gives the same results",
+    "nearest_same": "nearest gives the same results",
+    "tests_same": "the tests are unchanged and pass"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

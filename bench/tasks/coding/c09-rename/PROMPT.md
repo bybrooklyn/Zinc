@@ -1,0 +1,2 @@
+In the app package, rename get_usr to get_user and get_usr_name to get_user_name: definitions, calls, docstrings, and the command names in dispatch.py. The names in app/legacy/api.py are public and stay (it may call the new name inside), and so does every place that uses that v1 API. test_all.py must still pass, unchanged; it does not cover everything.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

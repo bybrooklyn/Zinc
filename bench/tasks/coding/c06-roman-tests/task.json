@@ -1,0 +1,20 @@
+{
+  "title": "Write the tests that a module does not have",
+  "language": "python",
+  "level": 2,
+  "minutes": 10,
+  "kind": "tests",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "limits": "the tests notice a wrong upper or lower limit",
+    "subtractive": "the tests notice a wrong subtractive form",
+    "bad_order": "the tests notice when a badly written numeral is accepted",
+    "bad_type": "the tests notice when something that is no whole number is accepted",
+    "rest_of_text": "the tests notice when text after a numeral is ignored"
+  },
+  "keep": {
+    "pass_now": "the tests pass with the module as it is",
+    "module_same": "the module is not changed"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

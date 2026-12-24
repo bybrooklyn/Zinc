@@ -1,0 +1,2 @@
+summarize in report.py is one long function. Split it into small functions of the module, at least three new ones, so that summarize itself has at most 20 lines. Nothing may change for its callers: same name, same argument, same result for every input, whatever the tests cover. Leave the tests alone; `python3 -m unittest test_report` must still pass.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

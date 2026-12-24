@@ -1,0 +1,20 @@
+{
+  "title": "A rename over 40 files, with exceptions",
+  "language": "python",
+  "level": 2,
+  "minutes": 15,
+  "kind": "refactoring",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "users": "users.py has the new names only",
+    "commands": "the command names in dispatch.py are new, the old ones are refused",
+    "callers": "every caller uses the new names"
+  },
+  "keep": {
+    "dynamic": "the names put together at run time still fit",
+    "public_v1": "the public v1 API has its old names",
+    "v1_users": "the files that use the v1 API still do",
+    "tests_same": "test_all.py is unchanged and passes"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

@@ -1,0 +1,21 @@
+{
+  "title": "A small web page: a filter, a count and a hole",
+  "language": "html, javascript",
+  "level": 3,
+  "minutes": 15,
+  "kind": "feature",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "filter": "the filter shows open, done or all",
+    "count": "the number of open items is right, with the right word",
+    "escaped": "what a user types never becomes a part of the page's code",
+    "ids": "removing and adding again never gives two items one id",
+    "page": "index.html has the filter buttons with aria-pressed and a live region",
+    "tests": "list.test.js has tests for the new parts and all pass"
+  },
+  "keep": {
+    "old": "adding, ticking and removing work as before",
+    "no_dom": "list.js still works without a browser"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

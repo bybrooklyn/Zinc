@@ -1,0 +1,2 @@
+The programs that use pool.go hang at their end now and then, mostly when several jobs fail. Sometimes an error is missing in Errors(), and once a program crashed with "send on closed channel". `go test ./...` passes most of the time, so do not trust it alone. Find the causes and repair pool.go; its comments say how it has to behave, and its users rely on the names and types as they are. The project has no dependencies and needs none.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

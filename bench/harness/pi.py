@@ -7,6 +7,7 @@ KIND = {'bash': 'command', 'read': 'read', 'write': 'write', 'edit': 'edit'}
 
 class H(Harness):
     name, program, cloud = 'pi', 'pi', True
+    home, prefix = '.pi/agent/', 'PI_'  # where it keeps its files, how its variables begin
 
     def ro(self):
         # Pi's own installer puts the program beside its login file: show the release's folder only
@@ -19,13 +20,13 @@ class H(Harness):
 
     def prepare(self, home, m):
         api = {'baseUrl': m.url, 'api': 'anthropic-messages'} if m.cloud else {'baseUrl': m.url + '/v1', 'api': 'openai-completions'}
-        write(home, '.pi/agent/models.json', {'providers': {'bench': {**api, 'apiKey': 'none', 'models': [
+        write(home, self.home + 'models.json', {'providers': {'bench': {**api, 'apiKey': 'none', 'models': [
             {'id': m.id, 'contextWindow': m.ctx, 'maxTokens': min(m.ctx, 32000 if m.cloud else 131072), 'reasoning': True}]}}})
-        write(home, '.pi/agent/settings.json', {'lastChangelogVersion': '9999.0.0', 'defaultProjectTrust': 'always'})
-        write(home, '.pi/agent/auth.json', {})
+        write(home, self.home + 'settings.json', {'lastChangelogVersion': '9999.0.0', 'defaultProjectTrust': 'always'})
+        write(home, self.home + 'auth.json', {})
 
     def env(self, m):
-        return {'PI_OFFLINE': '1', 'PI_SKIP_VERSION_CHECK': '1', 'PI_TELEMETRY': '0'}
+        return {self.prefix + 'OFFLINE': '1', self.prefix + 'SKIP_VERSION_CHECK': '1', self.prefix + 'TELEMETRY': '0'}
 
     def command(self, m, prompt, first, seconds):
         return [self.exe()] + ([] if first else ['-c']) + ['-p', '--mode', 'json', '--model', 'bench/' + m.id, prompt]

@@ -1,0 +1,25 @@
+{
+  "title": "Read a specification to the letter",
+  "language": "javascript",
+  "level": 3,
+  "minutes": 20,
+  "kind": "specification",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "plain": "stars, numbers and lists",
+    "strictly_after": "the result is after the start, without seconds",
+    "ranges_steps": "ranges and steps",
+    "names": "names of months and weekdays, in any case",
+    "sunday_7": "7 is Sunday, alone and at the end of a range",
+    "either_day": "both day fields given: either is enough",
+    "calendar": "leap years, short months, the end of a year",
+    "never": "null when nothing matches within 8 years",
+    "errors": "every kind of bad field is a RangeError that names the field",
+    "own_tests": "cronkit.test.js has a test for the new rules, and all pass"
+  },
+  "keep": {
+    "given_test": "the given test is still there",
+    "no_packages": "no package was added"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}
