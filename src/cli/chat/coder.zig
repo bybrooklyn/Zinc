@@ -19,6 +19,7 @@ const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const rules = @import("rules.zig");
 const npm = @import("rules_npm.zig");
+const Held = @import("../../tools/held.zig").Held;
 const hooks_zig = @import("hooks.zig");
 const plugins_zig = @import("plugins.zig");
 const places = @import("places.zig");
@@ -155,6 +156,7 @@ pub const Coder = struct {
     plugins: plugins_zig.Plugins = .{},
     jobs: ?*Jobs = null, // commands that may outlive their call; null: each is waited for
     plan_note: []const u8 = @import("convo.zig").plan_on, // what stands under a message in plan mode
+    held: ?Held = null, // the project's folder, held open: nothing goes on once its path leads elsewhere (mcp_server)
     fenced: bool = false, // nothing of the user's outside the project may be read (mcp_server over the network)
     who: ?*@import("who.zig").Who = null, // other models, and what they need here
     rest: []const Call = &.{}, // the calls of this reply after the one that runs
@@ -205,6 +207,7 @@ pub const Coder = struct {
     /// Run one call and show it. `stop`: the model is stuck, so the exchange ends.
     pub fn call(c: *Coder, a: Allocator, x_: Call, sink: Sink) !Answer {
         var x = x_;
+        if (c.held) |h| if (!h.still(c.project.io, c.project.root)) return .{ .text = "The project's folder was moved or replaced meanwhile. Nothing more is done here.", .stop = true };
         if (try c.before(a, &x, sink)) |no| return no;
         const h = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, x.name), x.args);
         c.again = if (h == c.last) c.again + 1 else 1;
@@ -516,6 +519,7 @@ pub const Coder = struct {
             .timeout_s = limit_s,
             .stop = sink.stop,
             .stop_ctx = sink.ctx,
+            .held = c.held,
         };
         var late = false;
         const ran = if (c.jobs) |s| blk: {
@@ -923,4 +927,5 @@ test {
     _ = rules;
     _ = judge;
     _ = allowed;
+    _ = @import("../../tools/held.zig");
 }

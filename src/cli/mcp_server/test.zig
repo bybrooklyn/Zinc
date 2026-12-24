@@ -255,6 +255,7 @@ test "mcp server: HOME, a login's folder, a file and no folder are refused; so i
 }
 
 test "mcp server: a push is refused though the request says the user allows it, and the answer names it" {
+    if (win) return error.SkipZigTest;
     if (!sandbox()) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{
@@ -274,6 +275,7 @@ test "mcp server: a push is refused though the request says the user allows it, 
 }
 
 test "mcp server: a command in the sandbox reaches no host that could take data, and no judge is asked" {
+    if (win) return error.SkipZigTest;
     if (!sandbox()) return error.SkipZigTest;
     var g: Rig = undefined;
     const send = comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"curl -s -m 5 https://example.com/?k=1\\\"}" }});
@@ -297,6 +299,7 @@ test "mcp server: a command in the sandbox reaches no host that could take data,
 }
 
 test "mcp server: npm publish and login do not run; beside an install the registry stays shut" {
+    if (win) return error.SkipZigTest;
     if (!sandbox()) return error.SkipZigTest;
     var g: Rig = undefined;
     const Q = "{\\\"command\\\":\\\"";
@@ -420,6 +423,31 @@ test "mcp server: a session goes on in its folder and knows what it did; one tha
     const mine = try store.create(a, "my own");
     try g.call(4, "reply", try std.fmt.allocPrint(a, "{{\"session\":\"{s}\",\"prompt\":\"what did we say?\"}}", .{mine}));
     try has((try g.result()).text, "no such session");
+}
+
+test "mcp server: a session whose folder leads elsewhere now does not go on, and its undo changes nothing there" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const w = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }});
+    try g.init(&.{ props, w, says("Made a."), props, w, says("Made it there.") }, 60);
+    defer g.deinit();
+    const a = g.h.ar.allocator();
+    try g.task(1, "task", "make a");
+    const id = (try g.result()).o.get("session").?.string;
+    // the project moved, and its name leads to another one with a file just like it
+    try g.h.tmp.dir.createDirPath(io, "home/other");
+    try g.h.put("home/other/a", "x");
+    try g.h.tmp.dir.rename("home/p", g.h.tmp.dir, "home/old", io);
+    try g.h.tmp.dir.symLink(io, "other", "home/p", .{});
+    try g.call(2, "reply", try std.fmt.allocPrint(a, "{{\"session\":\"{s}\",\"prompt\":\"again\"}}", .{id}));
+    try has((try g.result()).text, "leads elsewhere now");
+    // zinc --resume and /undo, from the path the answer named
+    var p = try Project.open(testing.allocator, io, g.h.p);
+    defer p.deinit();
+    p.undo.base = try std.fmt.allocPrint(a, "{s}/.zinc/undo", .{g.h.home});
+    try p.undo.open(id);
+    _ = try p.takeBack(a, 0);
+    try testing.expect(g.h.there("home/other/a") and g.h.there("home/old/a"));
 }
 
 test "mcp server: in Manual nothing is changed, and the answer says why" {

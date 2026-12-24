@@ -12,7 +12,6 @@ const wire = @import("wire.zig");
 const tools = @import("tools.zig");
 const report = @import("report.zig");
 const work = @import("work.zig");
-const open = @import("open.zig");
 const Head = @import("head.zig").Head;
 const Hub = @import("hub.zig").Hub;
 const Allocator = std.mem.Allocator;
@@ -212,7 +211,7 @@ const Conn = struct {
             .ask => |k| k,
         };
         var env = s.c.env;
-        env.net = .{ .who = who.id, .folders = try open.list(a, io, s.c.folders) };
+        env.net = .{ .who = who.id, .folders = s.c.folders };
         x.checked = s.now();
         const events = std.ascii.findIgnoreCase(head.get("Accept") orelse "", "text/event-stream") != null;
         const call = try s.hub.add(ar.*, r, ask, .{ .ctx = x, .send = send, .gone = gone, .beat = beat }, env) orelse

@@ -18,6 +18,9 @@ const cs = @import("../../server/conv_store.zig");
 const running = @import("../running.zig");
 const report = @import("report.zig");
 const Place = @import("queue.zig").Place;
+const Held = @import("../../tools/held.zig").Held;
+const open = @import("open.zig");
+const instructions = @import("../chat/instructions.zig");
 const Ask = @import("tools.zig").Ask;
 const Report = report.Report;
 const Allocator = std.mem.Allocator;
@@ -34,7 +37,7 @@ pub const Env = struct {
 /// What holds for a request from the network besides.
 pub const Net = struct {
     who: []const u8, // the key's name
-    folders: []const []const u8, // the user's list: these, and what is in them
+    folders: []const u8, // the file with those the user opened (open.zig), read anew each time
 };
 
 /// How a call is told what goes on, and learns that nobody wants it any more.
@@ -55,10 +58,12 @@ pub fn run(a: Allocator, env: *const Env, ask: Ask, turn: Turn) !Result {
     var w: Work = .{ .a = a, .env = env, .ask = ask, .turn = turn, .seen = .{ .a = a, .io = env.io } };
     return w.go() catch |e| switch (e) {
         error.No => .{ .no = w.why },
-        error.Over => .{ .report = .{ .status = if (turn.gone(turn.ctx)) .cancelled else .out_of_time, .why = "Another task was at work in this folder the whole time.", .folder = w.root } },
+        error.Over => if (w.shut.load(.acquire)) .{ .no = not_open } else .{ .report = .{ .status = if (turn.gone(turn.ctx)) .cancelled else .out_of_time, .why = "Another task was at work in this folder the whole time.", .folder = w.root } },
         else => e,
     };
 }
+
+const not_open = "This folder is not open to the network any more.";
 
 const Work = struct {
     a: Allocator,
@@ -70,6 +75,8 @@ const Work = struct {
     why: []const u8 = "",
     end: i64 = std.math.maxInt(i64), // on the awake clock, ns
     timed: std.atomic.Value(bool) = .init(false),
+    shut: std.atomic.Value(bool) = .init(false), // the user closed the folder to the network
+    looked: std.atomic.Value(i64) = .init(0), // when that was last looked up
 
     fn no(w: *Work, comptime fmt: []const u8, args: anytype) error{ No, OutOfMemory } {
         w.why = try std.fmt.allocPrint(w.a, fmt, args);
@@ -88,6 +95,7 @@ const Work = struct {
         if (w.ask.kind == .reply) {
             const m = try w.session(data);
             w.root = try w.project(m.folder);
+            if (!std.mem.eql(u8, w.root, m.folder)) return w.no("The folder of this session, {s}, leads elsewhere now. Begin a new one with task or look.", .{m.folder});
             look = m.look and !w.ask.change;
         } else w.root = try w.project(w.ask.folder);
 
@@ -96,8 +104,22 @@ const Work = struct {
         defer place.leave();
         w.turn.tell("Starting");
         const t = try w.server();
+        const h = try w.hold();
+        defer h.close(io);
         w.end = w.now() + @as(i64, w.env.limit_s) * std.time.ns_per_s;
-        return .{ .report = try w.chats(t, look) };
+        return .{ .report = try w.chats(t, look, h) };
+    }
+
+    /// The folder, looked at anew after the wait and held open from here on. Who can write in the
+    /// folder over it, as a task before this one could, may have put a link in its place.
+    fn hold(w: *Work) !Held {
+        const now_ = try w.project(w.root);
+        if (!std.mem.eql(u8, now_, w.root)) return w.moved();
+        return Held.of(w.env.io, w.root) catch w.moved();
+    }
+
+    fn moved(w: *Work) error{ No, OutOfMemory } {
+        return w.no("{s} was moved or replaced meanwhile, so nothing is done there.", .{w.root});
     }
 
     /// The folder as a project, its links followed.
@@ -114,8 +136,9 @@ const Work = struct {
             .plain, .inside => {},
             else => return w.no("{s} is a place where programs keep settings or logins. Zinc does not work there for another program.", .{root}),
         }
-        if (w.env.net) |n| for (n.folders) |f| {
-            if (places.within(root, std.Io.Dir.realPathFileAbsoluteAlloc(io, f, w.a) catch continue)) break;
+        // (by its name: the list has real paths, and one that became a link since opens nothing else)
+        if (w.env.net) |n| for (try open.list(w.a, io, n.folders)) |f| {
+            if (places.within(root, f)) break;
         } else return w.no("This folder is not open to the network. On Zinc's computer the user can open it: zinc mcp-server folder add {s}", .{root});
         return root;
     }
@@ -171,7 +194,7 @@ const Work = struct {
         }
     };
 
-    fn chats(w: *Work, t: running.Target, look: bool) !Report {
+    fn chats(w: *Work, t: running.Target, look: bool, held: Held) !Report {
         const a = w.a;
         const io = w.env.io;
         const gpa = w.env.gpa;
@@ -183,6 +206,8 @@ const Work = struct {
         var k: coder.Coder = undefined;
         if (!try x.openProject(&k)) return w.no("Zinc's tools are switched off in its settings, so it can do nothing in a folder.", .{});
         defer k.deinit();
+        if (!std.mem.eql(u8, k.project.root, w.root) or !held.is(io, k.project.dir)) return w.moved();
+        k.held = held;
         k.planning = look;
         k.plan_note = convo.look_on;
         k.end_ns = w.end;
@@ -208,7 +233,9 @@ const Work = struct {
             r.web = true;
         }
         if (w.env.net != null) x.home = "/dev/null"; // the user's own instructions stay here
-        try x.loadInstructions(&c);
+        // (over the network only the project's own: those of a repository around it lie outside)
+        if (w.env.net == null or (try instructions.chain(a, io, w.root)).len == 1) try x.loadInstructions(&c) else try c.setSystemText(c.system_user);
+        if (!held.still(io, w.root)) return w.moved();
 
         const at = c.convo.msgs.items.len;
         const failed: ?anyerror = if (c.send(try std.mem.concat(a, u8, &.{ convo.from_program, try text.utf8Clean(a, w.ask.prompt) }))) |_| null else |e| e;
@@ -222,7 +249,13 @@ const Work = struct {
         const words = if (last.role == .assistant and (failed == null or c.convo.msgs.items.len > at)) std.mem.trim(u8, last.content, " \r\n\t") else "";
         out.answer = try report.short(a, words, report.max_answer);
         const gone = w.turn.gone(w.turn.ctx);
-        if (gone or w.timed.load(.acquire)) {
+        if (!gone and w.shut.load(.acquire)) {
+            out.status = .failed;
+            out.why = not_open;
+        } else if (!gone and !held.still(io, w.root)) {
+            out.status = .failed;
+            out.why = "the folder was moved or replaced while it worked.";
+        } else if (gone or w.timed.load(.acquire)) {
             out.status = if (gone) .cancelled else .out_of_time;
             out.why = if (gone) "It was cancelled." else try std.fmt.allocPrint(a, "its {d} minutes were up. reply goes on from here.", .{w.env.limit_s / 60});
         } else if (failed != null or c.cut or words.len == 0) {
@@ -254,9 +287,21 @@ const Work = struct {
     fn over(ctx: *anyopaque) bool {
         const w = of(ctx);
         w.turn.tell("");
-        if (w.turn.gone(w.turn.ctx)) return true;
+        if (w.turn.gone(w.turn.ctx) or w.closed()) return true;
         if (w.now() < w.end) return false;
         w.timed.store(true, .release);
+        return true;
+    }
+    /// Whether the user has closed the folder to the network. Looked up every two seconds.
+    fn closed(w: *Work) bool {
+        const n = w.env.net orelse return false;
+        const t = w.now();
+        const was = w.looked.load(.acquire);
+        if (w.shut.load(.acquire) or t - was < 2 * std.time.ns_per_s or w.looked.cmpxchgStrong(was, t, .acq_rel, .monotonic) != null) return w.shut.load(.acquire);
+        var ar: std.heap.ArenaAllocator = .init(w.env.gpa);
+        defer ar.deinit();
+        for (open.list(ar.allocator(), w.env.io, n.folders) catch return false) |f| if (places.within(w.root, f)) return false;
+        w.shut.store(true, .release);
         return true;
     }
     fn waits(ctx: *anyopaque) void {

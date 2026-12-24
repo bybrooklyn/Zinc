@@ -77,7 +77,7 @@ fn folder(a: Allocator, io: std.Io, home: []const u8, file: []const u8, what: []
     }
     const given = path orelse return null;
     const real = std.Io.Dir.cwd().realPathFileAlloc(io, given, a) catch given;
-    if (eql(u8, what, "remove")) return if (try open.remove(a, io, file, real) or try open.remove(a, io, file, given)) .{ .text = "It is closed to the network again.\n" } else .{ .code = 1, .text = "That folder was not open.\n" };
+    if (eql(u8, what, "remove")) return if (try open.remove(a, io, file, real) or try open.remove(a, io, file, given)) .{ .text = "It is closed to the network again. A task in it that runs is stopped.\n" } else .{ .code = 1, .text = "That folder was not open.\n" };
     if (!eql(u8, what, "add")) return null;
     const at: places.Places = .{ .io = io, .root = "/dev/null/none", .home = std.Io.Dir.cwd().realPathFileAlloc(io, home, a) catch home };
     const st = std.Io.Dir.cwd().statFile(io, real, .{}) catch return .{ .code = 1, .text = "There is no such folder.\n" };

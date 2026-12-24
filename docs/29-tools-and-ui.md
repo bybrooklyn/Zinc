@@ -475,7 +475,9 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 - `folder` is a full path to a project by the rule above. Folders that hold logins or settings
   (`~/.ssh`, `~/.config/...`) are refused too, since here a program names the folder. A task has its
   folder alone, also against tasks of other programs (locked files in `~/.zinc/mcp`); those that
-  only look share it.
+  only look share it. After that wait the folder is looked at anew and held open (tools/held.zig):
+  when its path leads elsewhere by then, or later while it works, nothing more is done. A session
+  whose folder leads elsewhere does not go on.
 - It speaks 2026-07-28 (no greeting, `server/discover`) and, with `initialize`, 2025-11-25,
   2025-06-18, 2025-03-26 and 2024-11-05. Not the tasks extension: a call is answered when it is
   done.
@@ -493,7 +495,8 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 - Every request needs a key, from this computer too: `Authorization: Bearer zinc_...`. A key is
   shown once. `~/.zinc/keys.json` (0600, src/server/keyring.zig) has only its hash, and what it is
   for: one made here opens nothing else. `key remove NAME` takes it back at once and stops its task.
-- Only folders that were opened, with all in them. The agent reads nothing outside the project then,
+- Only folders that were opened, with all in them, by their real path: one that becomes a link opens
+  nothing else. `folder remove` stops the tasks in it. The agent reads nothing outside the project then,
   has none of the user's skills or own instructions, and a sandbox HOME of its own. A key sees only
   the sessions it began.
 - `Host` has to be this computer's own name or address, a foreign `Origin` or a proxy's header is

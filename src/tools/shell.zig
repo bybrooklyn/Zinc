@@ -8,6 +8,7 @@ const sandbox = @import("sandbox.zig");
 const seccomp = @import("seccomp.zig");
 const gitbox = @import("gitbox.zig");
 const net_zig = @import("sandbox_net.zig");
+const held_zig = @import("held.zig");
 const linux = std.os.linux;
 const win = @import("builtin").os.tag == .windows;
 const Allocator = std.mem.Allocator;
@@ -40,6 +41,7 @@ pub const Options = struct {
     stop: ?*const fn (*anyopaque) bool = null, // asked every 50 ms: true ends the command
     stop_ctx: *anyopaque = &.{},
     log: ?*Log = null,
+    held: ?held_zig.Held = null, // `root`, held open: this folder is worked in, whatever its path leads to by now
 };
 
 /// A new file in the sandbox's /tmp, written from out here: a command may have put a link in its
@@ -92,6 +94,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     try std.Io.Dir.cwd().createDirPath(io, o.cache);
     if (o.tmp) |t| try std.Io.Dir.cwd().createDirPath(io, t);
     var box = try gitbox.plan(a, io, o.root);
+    if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (what git has there was looked up by its path)
     const join: ?net_zig.Join = if (o.net == .none) null else .init();
     var argv: std.ArrayList([]const u8) = .empty;
     const scope = sandbox.scoped(a, io);
@@ -101,7 +104,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     try env.put("PATH", "/usr/bin:/bin");
     if (scope) for ([_][:0]const u8{ "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS" }) |k| if (libc.getenv(k)) |v| try env.put(k, std.mem.span(v));
     var pass: std.ArrayList(std.Io.File) = .empty;
-    for ([_]i32{ filter, if (join) |j| j.info[1] else -1, if (join) |j| j.block[0] else -1 }) |fd| if (fd >= 0) try pass.append(a, .{ .handle = fd, .flags = .{ .nonblocking = false } });
+    for ([_]i32{ filter, if (join) |j| j.info[1] else -1, if (join) |j| j.block[0] else -1, if (o.held) |h| h.dir.handle else -1 }) |fd| if (fd >= 0) try pass.append(a, .{ .handle = fd, .flags = .{ .nonblocking = false } });
     const t0 = ms(io);
     keepOwn();
     // (a group of its own: a terminal that goes away ends the group in front of it, the step goes on)
@@ -131,7 +134,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
         var fix: std.ArrayList(u8) = .empty;
         try fix.appendSlice(a, "git update-index --force-remove --");
         for (left.links) |l| try fix.print(a, " '{s}'", .{try std.mem.replaceOwned(u8, a, l, "'", "'\\''")});
-        _ = try run(a, io, .{ .root = o.root, .command = fix.items, .cache = o.cache });
+        _ = try run(a, io, .{ .root = o.root, .command = fix.items, .cache = o.cache, .held = o.held });
     }
     var text: std.ArrayList(u8) = .empty;
     try text.appendSlice(a, try out.said(a, io, o, code != 0));
@@ -240,7 +243,9 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
     // before the folder's own bind: one that holds it must not make it read-only
     for (o.ro) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
     for (o.named) |p| try showNamed(a, io, &v, p, home, o.root);
-    try v.appendSlice(a, &.{ if (o.look) "--ro-bind" else "--bind", o.root, o.root });
+    if (o.held != null and held_zig.binds(a, io, bwrap)) {
+        try v.appendSlice(a, &.{ if (o.look) "--ro-bind-fd" else "--bind-fd", try std.fmt.allocPrint(a, "{d}", .{o.held.?.dir.handle}), o.root });
+    } else try v.appendSlice(a, &.{ if (o.look) "--ro-bind" else "--bind", o.root, o.root });
     if (o.over) |x| try v.appendSlice(a, &.{ "--ro-bind", x[0], x[1] });
     // settings that make programs run outside, and the scripts these name
     if (!o.look) {

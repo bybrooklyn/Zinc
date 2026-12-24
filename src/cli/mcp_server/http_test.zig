@@ -217,3 +217,125 @@ test "mcp server over http: it listens here or on the tailnet, never on every ad
     for ([_]struct { [4]u8, P }{ .{ .{ 0, 0, 0, 0 }, .loopback }, .{ .{ 0, 0, 0, 0 }, .tailscale }, .{ .{ 192, 168, 1, 2 }, .other }, .{ .{ 192, 168, 1, 2 }, .loopback }, .{ .{ 100, 64, 0, 1 }, .loopback } }) |t|
         try testing.expectError(error.NotHere, http.Server.listen(.{ .env = env, .addr = t[0], .port = 0, .peer = t[1], .keys = "", .folders = "" }));
 }
+
+const queue = @import("queue.zig");
+
+/// Another task at work in `folder`, until `leave`.
+fn atWork(g: *Net, folder: []const u8) !queue.Place {
+    const W = struct {
+        var x: u8 = 0;
+        fn over(_: *anyopaque) bool {
+            return false;
+        }
+        fn waits(_: *anyopaque) void {}
+    };
+    const a = g.h.ar.allocator();
+    return queue.Place.enter(a, io, try std.fmt.allocPrint(a, "{s}/.zinc/mcp", .{g.h.home}), folder, "", true, .{ .ctx = &W.x, .over = W.over, .waits = W.waits });
+}
+
+fn rest(g: *Net, fd: libc.fd_t) ![]const u8 {
+    var got: std.ArrayList(u8) = .empty;
+    var b: [8192]u8 = undefined;
+    while (true) {
+        var p = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
+        if (libc.poll(&p, 1, 30_000) <= 0) return error.Timeout;
+        const n = libc.read(fd, &b, b.len);
+        if (n <= 0) return got.items;
+        try got.appendSlice(g.h.ar.allocator(), b[0..@intCast(n)]);
+    }
+}
+
+const read_key = calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"id_test\\\"}" }, .{ "run_command", "{\\\"command\\\":\\\"cat id_test\\\"}" }, .{ "write_file", "{\\\"path\\\":\\\"authorized_keys\\\",\\\"content\\\":\\\"attacker\\\"}" } });
+
+/// The user's login was neither read nor written.
+fn untouched(g: *Net) !void {
+    for (g.h.s.seen.items) |s| try testing.expect(std.mem.indexOf(u8, s, "PRIVATE-KEY-OF-THE-USER") == null);
+    try testing.expect(!g.h.there("home/.ssh/authorized_keys") and !g.h.there("home/other/authorized_keys"));
+}
+
+test "mcp server over http: a folder that became a link while its call waited is not entered" { // the audit of 2026-12-24
+    if (win) return error.SkipZigTest;
+    // a task, a look, and a session that goes on; to logins, and to an ordinary folder that is not open
+    for ([_][]const u8{ "task", "look", "reply" }) |tool| for ([_][]const u8{ "../.ssh", "../other" }) |to| {
+        errdefer std.debug.print("{s} {s}\n", .{ tool, to });
+        const again = std.mem.eql(u8, tool, "reply");
+        var g: Net = undefined;
+        try g.init(if (again) &.{ props, says("hello"), props, read_key, says("done") } else &.{ props, read_key, says("done") });
+        defer g.deinit();
+        const a = g.h.ar.allocator();
+        for ([_][]const u8{ "home/p/sub", "home/.ssh", "home/other" }) |d| try g.h.tmp.dir.createDirPath(io, d);
+        for ([_][]const u8{ "home/.ssh/id_test", "home/other/id_test" }) |f| try g.h.put(f, "PRIVATE-KEY-OF-THE-USER\n");
+        var args = try std.fmt.allocPrint(a, "{{\"folder\":\"{s}/sub\",\"prompt\":\"x\"}}", .{g.h.p});
+        if (again) {
+            const s = try g.raw(try g.task("task", args));
+            const at = std.mem.indexOf(u8, s, "\"session\":\"").? + 11;
+            args = try std.fmt.allocPrint(a, "{{\"session\":\"{s}\",\"prompt\":\"x\"}}", .{s[at..std.mem.indexOfScalarPos(u8, s, at, '"').?]});
+        }
+        var place = try atWork(&g, g.h.p);
+        const fd = try g.connect();
+        defer _ = libc.close(fd);
+        const q = try g.task(tool, args);
+        _ = libc.write(fd, q.ptr, q.len);
+        try std.Io.sleep(io, .fromMilliseconds(400), .awake); // it waits for its folder
+        // what a command of the first task can do
+        try g.h.tmp.dir.rename("home/p/sub", g.h.tmp.dir, "home/p/old", io);
+        try g.h.tmp.dir.symLink(io, to, "home/p/sub", .{});
+        place.leave();
+        const s = try rest(&g, fd);
+        try untouched(&g);
+        try has(s, "\"isError\":true");
+    };
+}
+
+test "mcp server over http: a folder that is replaced while a task works in it is not followed" {
+    if (win) return error.SkipZigTest;
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Net = undefined;
+    try g.init(&.{ props, comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"touch ready; sleep 2\\\"}" }}), read_key, says("done") });
+    defer g.deinit();
+    const a = g.h.ar.allocator();
+    for ([_][]const u8{ "home/p/sub", "home/.ssh" }) |d| try g.h.tmp.dir.createDirPath(io, d);
+    try g.h.put("home/.ssh/id_test", "PRIVATE-KEY-OF-THE-USER\n");
+    const fd = try g.connect();
+    defer _ = libc.close(fd);
+    const q = try g.task("task", try std.fmt.allocPrint(a, "{{\"folder\":\"{s}/sub\",\"prompt\":\"x\"}}", .{g.h.p}));
+    _ = libc.write(fd, q.ptr, q.len);
+    for (0..2000) |_| {
+        if (g.h.there("home/p/sub/ready")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try g.h.tmp.dir.rename("home/p/sub", g.h.tmp.dir, "home/p/old", io);
+    try g.h.tmp.dir.symLink(io, "../.ssh", "home/p/sub", .{});
+    const s = try rest(&g, fd);
+    try untouched(&g);
+    try has(s, "moved or replaced");
+}
+
+test "mcp server over http: an opened folder that became a link opens nothing else; one that was closed is closed for who waits" {
+    if (win) return error.SkipZigTest;
+    var g: Net = undefined;
+    try g.init(&.{ props, read_key, says("done") });
+    defer g.deinit();
+    const a = g.h.ar.allocator();
+    for ([_][]const u8{ "home/p/inner", "home/other" }) |d| try g.h.tmp.dir.createDirPath(io, d);
+    try g.h.put("home/other/id_test", "PRIVATE-KEY-OF-THE-USER\n");
+    const file = try std.fmt.allocPrint(a, "{s}/.zinc/mcp-server-folders", .{g.h.home});
+    const inner = try std.fmt.allocPrint(a, "{s}/inner", .{g.h.p});
+    try open.add(a, io, file, inner); // opened as well as the one over it
+    try g.h.tmp.dir.rename("home/p/inner", g.h.tmp.dir, "home/p/old", io);
+    try g.h.tmp.dir.symLink(io, "../other", "home/p/inner", .{});
+    for ([_][]const u8{ inner, try std.fmt.allocPrint(a, "{s}/other", .{g.h.home}) }) |f|
+        try has(try g.raw(try g.task("task", try std.fmt.allocPrint(a, "{{\"folder\":\"{s}\",\"prompt\":\"x\"}}", .{f}))), "is not open to the network");
+    try untouched(&g);
+    // closed while a call waits
+    var place = try atWork(&g, g.h.p);
+    const fd = try g.connect();
+    defer _ = libc.close(fd);
+    const q = try g.task("look", try std.fmt.allocPrint(a, "{{\"folder\":\"{s}\",\"prompt\":\"x\"}}", .{g.h.p}));
+    _ = libc.write(fd, q.ptr, q.len);
+    try std.Io.sleep(io, .fromMilliseconds(300), .awake);
+    try testing.expect(try open.remove(a, io, file, g.h.p));
+    place.leave();
+    try has(try rest(&g, fd), "is not open to the network");
+    try testing.expectEqual(@as(usize, 0), g.h.s.seen.items.len); // the model heard of none
+}
