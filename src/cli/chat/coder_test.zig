@@ -821,6 +821,23 @@ test "coder: a paste is nobody's wish, also in a message typed while it works, a
     for (c.convo.msgs.items) |*m| try testing.expect(std.mem.indexOf(u8, try c.pasted.without(a, m.said()), "push it") == null);
 }
 
+test "coder: a picture that a hook's text names is not attached: the user named none" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ says("ok"), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.r.vision = true;
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = @embedFile("../../engine/testdata/noise16.png") });
+    const pic = try std.fs.path.join(a, &.{ g.k.project.root, "a.png" });
+    g.c.hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{.{ .event = .UserPromptSubmit, .command = try std.fmt.allocPrint(a, "echo 'see @{s} now'", .{pic}) }} };
+    try g.c.send("go");
+    try has(g.c.convo.msgs.items[0].content, "a.png now");
+    try testing.expectEqual(@as(usize, 0), g.c.convo.images());
+    try g.c.send(try std.fmt.allocPrint(a, "look at @{s}", .{pic}));
+    try testing.expectEqual(@as(usize, 1), g.c.convo.images());
+}
+
 test "coder: a long output shows its end; Ctrl+O has all of it" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;

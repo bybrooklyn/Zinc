@@ -375,10 +375,11 @@ pub const Chat = struct {
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        // (a finished job names files too, and it is a program that speaks there)
-        const new = if (std.mem.startsWith(u8, msg, convo_zig.job_mark)) @import("attach.zig").Attached.Changed{} else try c.attached.mentioned(a, msg, c.eng.vision());
+        // (a finished job, a hook and a skill name files too, and it is not the user who speaks there)
+        const own_ = if (std.mem.startsWith(u8, msg, convo_zig.job_mark)) 0 else @min(std.mem.indexOf(u8, msg, convo_zig.hook_mark) orelse msg.len, std.mem.indexOf(u8, msg, convo_zig.skill_mark) orelse msg.len);
+        const new = try c.attached.mentioned(a, msg[0..own_], c.eng.vision());
         if (new.no) |why| try c.note("{s}", .{why});
-        const got = try c.attached.take(a, new.text orelse msg, if (c.coder) |k| k.project.root else null);
+        const got = try c.attached.take(a, if (new.text) |t| try std.mem.concat(a, u8, &.{ t, msg[own_..] }) else msg, if (c.coder) |k| k.project.root else null);
         const images = try a.alloc(convo_zig.Image, got.pics.len);
         for (got.pics, images) |p, *i| i.* = try imageOf(a, p);
         const planning = if (c.coder) |k| k.planning else false;
