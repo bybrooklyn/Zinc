@@ -174,7 +174,7 @@ test "the thinking budget ends the thinking; a cut reply continues from its own 
         return error.TestUnexpectedResult;
     }
     try std.testing.expect(r.truncated and c.cut);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "stopped at 5 tokens") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), try std.fmt.allocPrint(arena_state.allocator(), "cut off after {d} tokens", .{r.tokens})) != null);
 
     // 'continue' carries on from the reply's tokens: nothing is prefilled again
     const before = m.content.len;

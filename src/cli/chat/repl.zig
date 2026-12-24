@@ -901,6 +901,10 @@ pub const Chat = struct {
         const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
         c.owed = false;
         if (more) { // onto the reply it continues
+        if (!more and r.calls.len == 0 and !r.stats.interrupted and !r.stats.context_full and !r.stats.truncated and std.mem.trim(u8, r.text, " \r\n").len == 0 and std.mem.trim(u8, r.reasoning, " \r\n").len == 0) {
+            try c.fail("{s} sent an empty answer. /retry asks again.", .{if (c.info.model.len > 0) c.info.model else "The model"});
+            return error.ReplyFailed;
+        }
             const was = c.convo.last().?;
             const t = try std.mem.concat(c.gpa, u8, &.{ was.content, r.text });
             defer c.gpa.free(t);
@@ -930,7 +934,7 @@ pub const Chat = struct {
         } else try c.status(r.stats);
         if (r.stats.truncated) {
             c.cut = true;
-            try c.note("the reply stopped at {d} tokens; `continue` goes on with it, /max allows longer ones", .{r.stats.max});
+            try c.note("The answer was cut off after {d} tokens. /continue goes on with it{s}.", .{ r.stats.tokens, if (c.eng.knobs().max.* > 0) ", and /max auto allows longer ones" else "" });
         }
         c.tell();
         const took: u64 = @intCast(@max(0, std.Io.Clock.awake.now(c.io).nanoseconds - c.t0));

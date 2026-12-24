@@ -204,3 +204,29 @@ test "retry: a server that restarts is waited for, one that was never there is n
     defer got.deinit(testing.allocator);
     try testing.expectEqualStrings("back", got.text);
 }
+
+test "retry: an empty answer is said, and is out of the way" {
+    var g: Rig = undefined;
+    try start(&g, &.{ says("one"), says(""), says("two") });
+    defer g.deinit();
+    g.c.info.model = "Big Model";
+    try g.c.send("first");
+    try testing.expect(try g.c.line("why?"));
+    try has(g.out.written(), "Big Model sent an empty answer. /retry asks again.");
+    try testing.expectEqual(@as(usize, 2), g.c.convo.msgs.items.len);
+    try testing.expect(try g.c.line("/retry"));
+    try has(g.s.seen.items[2], "why?");
+    try testing.expectEqualStrings("two", g.c.convo.last().?.content);
+}
+
+test "retry: an answer that was cut says how long it got, not how long it might have been" {
+    var g: Rig = undefined;
+    const cut = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Half of\"},\"finish_reason\":\"length\"}],\"timings\":{\"prompt_n\":3,\"cache_n\":0,\"predicted_n\":57,\"prompt_ms\":1,\"predicted_ms\":9}}\n\ndata: [DONE]\n\n";
+    try start(&g, &.{ cut, cut });
+    defer g.deinit();
+    try g.c.send("tell me all");
+    try has(g.out.written(), "The answer was cut off after 57 tokens. /continue goes on with it.");
+    try testing.expect(try g.c.line("/max 57"));
+    try g.c.send("more");
+    try has(g.out.written(), "/max auto allows longer ones");
+}
