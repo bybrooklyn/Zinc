@@ -276,6 +276,12 @@ pub fn look(u: *Undo, a: Allocator, path: []const u8, deep: bool) State {
     }
 }
 
+/// The same with a copy of the file in the account, for a change that comes now.
+pub fn copied(u: *Undo, a: Allocator, path: []const u8) State {
+    const s = look(u, a, path, true);
+    return if (s == .file) .{ .file = saved(u, path, s.file) } else s;
+}
+
 fn bytesOf(u: *const Undo, path: []const u8) ?[]const u8 {
     const at = At.of(u, path) catch return null;
     defer at.close(u);

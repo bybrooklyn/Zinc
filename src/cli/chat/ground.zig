@@ -14,6 +14,7 @@ const js = @import("../../sys/json_fast.zig");
 const tool = @import("../../tools/tool.zig");
 const Project = @import("../../tools/project.zig").Project;
 const Held = @import("../../tools/held.zig").Held;
+const dots_zig = @import("dots.zig");
 const Coder = coder.Coder;
 const Call = @import("convo.zig").Call;
 const Sink = @import("turn.zig").Sink;
@@ -24,7 +25,7 @@ const max_rooms = 32;
 const max_rules = 12 << 10;
 
 /// Under a command that failed in the sandbox of a ground.
-pub const hint = "\n[In no project the sandbox shows only the folders and files that stand in the command, to read. cd ~/x at its start works in the project x. What has to change something elsewhere runs with outside.]";
+pub const hint = "\n[In no project the sandbox shows only the folders and files that stand in the command, to read. cd ~/x at its start works in the project x. Dot files do not show: read_file opens them. What has to change something elsewhere runs with outside.]";
 
 pub const Room = struct {
     project: *Project,
@@ -47,6 +48,8 @@ pub const Ground = struct {
     in: ?*Room = null, // the one the running call works in
     spot: ?[]const u8 = null, // the folder in no project that its command stands in
     lost: bool = false, // the model may think it is in a room still
+    dots: dots_zig.Dots = .{}, // the dot files of the home that may be changed
+    spots: std.ArrayList([]const u8) = .empty, // and other places outside the projects: folders, files
     first: []const u8 = "", // the project whose files were read first
     own: Room = undefined, // the ground's things, meanwhile
 
@@ -75,6 +78,8 @@ pub const Ground = struct {
         g.quiet();
         g.now = null;
         g.first = "";
+        g.dots.forget();
+        g.spots = .empty;
         for (g.rooms.items) |r| {
             r.told = false;
             r.yes = false;
@@ -376,10 +381,26 @@ pub const Ground = struct {
 
     /// read_file there. A folder's names give nothing away, and what is in an ordinary file may be
     /// read (null: go on); the rest is shut.
-    pub fn names(_: *Ground, c: *Coder, a: Allocator, path: []const u8) !?Result {
+    pub fn names(g: *Ground, c: *Coder, a: Allocator, path: []const u8, sink: ?Sink) !?Result {
         const at = c.where(false);
         const kind = try at.of(a, at.root, path);
         if (kind == .plain) return null;
+        const own_ = if (kind == .secret) .no else dots_zig.own(c.home, try at.real(a, at.root, path) orelse "");
+        if (own_ == .words and !isDir(c, (try at.real(a, at.root, path)).?)) return null;
+        if (kind == .hidden or own_ == .rights) if (try at.real(a, at.root, path)) |f| if (!isDir(c, f)) {
+            if (g.dots.covers(c.home, f) and !g.dots.stale(c.web)) return null;
+            // a dot file: by the same rule as `cat` outside the sandbox, so mostly the judge decides
+            const s = sink orelse return try shut(a, c.home, path);
+            if (s.approve == null or (own_ != .rights and dots_zig.kindOf(c.home, f) == .no)) return try shut(a, c.home, path);
+            const name = try near.short(a, c.home, f);
+            const cmd = try std.fmt.allocPrint(a, "cat '{s}'", .{try std.mem.replaceOwned(u8, a, f, "'", "'\\''")});
+            const q = try c.weigh(a, cmd, true, try std.mem.concat(a, u8, &.{ "Read ", name }), s, null) orelse return null;
+            if (s.diff) |d| try d(s.ctx, try std.mem.concat(a, u8, &.{ "Read ", name }), "");
+            return switch (try c.question(a, "", .{ .ask = try std.fmt.allocPrint(a, "Read {s}?", .{name}), .why = q.why, .always = "" }, s)) {
+                .yes, .always => null,
+                .no => |w| .{ .ok = false, .text = w orelse "The user said no to reading this file.", .summary = try std.fmt.allocPrint(a, "Not read: {s}", .{name}) },
+            };
+        };
         const real = try at.real(a, at.root, path) orelse return try shut(a, c.home, path);
         if (kind == .secret or kind == .unclear or !isDir(c, real)) return try shut(a, c.home, path);
         var d = Project.open(c.project.gpa, c.project.io, real) catch return try coder.bad(a, "read_file", "it cannot be opened");
@@ -392,12 +413,117 @@ pub const Ground = struct {
         return r;
     }
 
-    /// edit_file and write_file there.
-    pub fn change(g: *Ground, c: *Coder, a: Allocator, path: []const u8) !Result {
+    /// The home's own things, also while a call works in a room.
+    pub fn house(g: *Ground, c: *Coder) *Project {
+        return if (g.in != null) g.own.project else c.project;
+    }
+
+    /// edit_file and write_file on a file in no project: a dot file, or one in the user's other
+    /// folders. Null: go on, `path` is from the ground now.
+    pub fn open(g: *Ground, c: *Coder, a: Allocator, said: []const u8, path: *[]const u8, sink: Sink) !?Result {
+        const f = try g.full(c, a, said) orelse return try shut(a, c.home, said);
+        if (!places.within(f, g.root) or f.len == g.root.len) return try g.refuse(c, a, f);
+        const at = c.where(false);
+        const kind = try at.of(a, "/", f);
+        path.* = std.mem.trimStart(u8, f[g.root.len..], "/");
+        if (kind == .plain) return g.other(c, a, f, sink);
+        if (kind != .secret) switch (dots_zig.own(c.home, f)) {
+            .no => {},
+            .words => return g.other(c, a, f, sink),
+            .rights => return g.askRights(c, a, f, sink),
+            .shut => return try shut(a, c.home, f),
+        };
+        if (kind != .hidden) return try shut(a, c.home, f);
+        if (dots_zig.kindOf(c.home, f) == .no) return try g.refuse(c, a, f);
+        if (g.dots.covers(c.home, f) and !g.dots.stale(c.web)) return null;
+        return g.askDots(c, a, &.{f}, sink);
+    }
+
+    /// The one question for the dot files: these, and the ones that the rest of this reply is about
+    /// to change. Null: yes.
+    pub fn askDots(g: *Ground, c: *Coder, a: Allocator, first: []const []const u8, sink: Sink) !?Result {
+        var seen: dots_zig.Seen = .{ .a = a, .dots = &g.dots, .home = c.home, .web = c.web };
+        try seen.wants.appendSlice(a, first);
+        var at = c.where(false);
+        for (c.rest) |x| {
+            const v = js.parse(a, x.args) catch continue;
+            if (v != .object) continue;
+            if (std.mem.eql(u8, x.name, "run_command")) {
+                at.dots = &seen;
+                _ = try rules.outside(a, &at, tool.str(v.object, "command") orelse continue);
+            } else if (std.mem.eql(u8, x.name, "edit_file") or std.mem.eql(u8, x.name, "write_file")) {
+                const f = try g.full(c, a, tool.str(v.object, "path") orelse continue) orelse continue;
+                if (try at.of(a, "/", f) == .hidden) _ = try seen.may(f);
+            }
+        }
+        const paths = seen.wants.items;
+        const q = try dots_zig.ask(a, c.home, paths);
+        const sum = "Not changed: dot files in your home";
+        if (sink.approve == null) {
+            if (sink.denied) |f| try f(sink.ctx, std.mem.trimEnd(u8, q, "?"), "It asks before it changes dot files in the home folder.");
+            return .{ .ok = false, .text = coder.nobody, .summary = sum };
+        }
+        if (sink.diff) |f| try f(sink.ctx, try dots_zig.head(a, c.home, paths), "");
+        const why = if (c.web) "Text from the web is in this chat: look at the list first. /undo has copies." else "For this task and its other dot files. /undo has copies. Deleting still asks.";
+        switch (try c.question(a, "", .{ .ask = q, .yes = "Yes, for this task", .why = why, .always = "" }, sink)) {
+            .yes, .always => try g.dots.allow(g.ar.allocator(), paths, c.web),
+            .no => |w| return .{ .ok = false, .text = w orelse "The user said no to changing dot files in their home. Leave them alone, and ask what they want instead.", .summary = sum },
+        }
+        return null;
+    }
+
+    /// A file that says what an agent may do, or starts programs: asked by its name, each time.
+    fn askRights(_: *Ground, c: *Coder, a: Allocator, f: []const u8, sink: Sink) !?Result {
+        const name = try near.short(a, c.home, f);
+        const what = try std.fmt.allocPrint(a, "Change {s}", .{name});
+        const sum = try std.fmt.allocPrint(a, "Not changed: {s}", .{name});
+        if (sink.approve == null) {
+            if (sink.denied) |d| try d(sink.ctx, what, "It decides what an agent may do, or starts programs.");
+            return .{ .ok = false, .text = coder.nobody, .summary = sum };
+        }
+        if (sink.diff) |d| try d(sink.ctx, what, "");
+        return switch (try c.question(a, "", .{ .ask = try std.fmt.allocPrint(a, "Change {s}?", .{name}), .why = "It decides what an agent may do, or starts programs. This asks each time.", .always = "" }, sink)) {
+            .yes, .always => null,
+            .no => |w| .{ .ok = false, .text = w orelse "The user said no to changing this file. Leave it alone.", .summary = sum },
+        };
+    }
+
+    /// An ordinary file in no project: asked once for its folder, unless the user named it.
+    fn other(g: *Ground, c: *Coder, a: Allocator, f: []const u8, sink: Sink) !?Result {
+        for (g.spots.items) |s| if (places.within(f, s)) return null;
+        const dir = std.fs.path.dirname(f) orelse "/";
+        const spot = if (std.mem.eql(u8, dir, g.root) or std.mem.eql(u8, dir, c.home)) f else dir; // (not all of the home)
+        if (!c.web) for ([_][]const u8{ f, spot }) |x| if (try saidSo(c, a, std.fs.path.basename(x))) {
+            try g.spots.append(g.ar.allocator(), try g.ar.allocator().dupe(u8, x));
+            return null;
+        };
+        const name = try near.short(a, c.home, spot);
+        const what = try std.fmt.allocPrint(a, "Change {s}{s}, which is in no project", .{ if (spot.ptr == dir.ptr) "files in " else "", name });
+        const sum = try std.fmt.allocPrint(a, "Not changed: {s}", .{try near.short(a, c.home, f)});
+        if (sink.approve == null) {
+            if (sink.denied) |d| try d(sink.ctx, what, "The user has not named it.");
+            return .{ .ok = false, .text = coder.nobody, .summary = sum };
+        }
+        if (sink.diff) |d| try d(sink.ctx, what, "");
+        switch (try c.question(a, "", .{ .ask = try std.fmt.allocPrint(a, "Change {s}{s}?", .{ if (spot.ptr == dir.ptr) "files in " else "", name }), .why = "You have not named it. A yes holds for this chat. /undo has a copy.", .always = "" }, sink)) {
+            .yes, .always => try g.spots.append(g.ar.allocator(), try g.ar.allocator().dupe(u8, spot)),
+            .no => |w| return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead.", .summary = sum },
+        }
+        return null;
+    }
+
+    /// `path` as the model gave it, or in full.
+    fn shut(a: Allocator, home: []const u8, path: []const u8) !Result {
+        const s = try std.fmt.allocPrint(a, "{s} is not opened: programs keep logins or settings there.", .{try near.short(a, home, path)});
+        return .{ .ok = false, .text = s, .summary = try std.fmt.allocPrint(a, "Not opened: {s}, a place of logins or settings", .{try near.short(a, home, path)}) };
+    }
+
+    fn refuse(g: *Ground, c: *Coder, a: Allocator, f: []const u8) !Result {
+        const s = try near.short(a, c.home, f);
         return .{
             .ok = false,
-            .text = try std.fmt.allocPrint(a, "{s} is in no project, so this tool does not change it. When the user asked for just that, change it with a command and outside set. {s}", .{ path, try g.list(a, c.home) }),
-            .summary = try std.fmt.allocPrint(a, "Not changed: {s} is in no project", .{path}),
+            .text = try std.fmt.allocPrint(a, "{s} is not for this tool. When the user asked for just that, change it with a command and outside set: they are asked. {s}", .{ s, try g.list(a, c.home) }),
+            .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{s}),
         };
     }
 
@@ -423,12 +549,6 @@ pub const Ground = struct {
         return out.within(a, p, q, .{ .f = sink.stop, .ctx = sink.ctx }, try near.short(a, c.home, dir));
     }
 
-    /// `path` as the model gave it, or in full.
-    fn shut(a: Allocator, home: []const u8, path: []const u8) !Result {
-        const s = try std.fmt.allocPrint(a, "{s} is not opened: programs keep logins or settings there.", .{try near.short(a, home, path)});
-        return .{ .ok = false, .text = s, .summary = s };
-    }
-
     /// Where the model is, for the system text. (It stays the same for the whole chat.)
     pub fn about(g: *const Ground, a: Allocator, home: []const u8, with_run: bool) ![]const u8 {
         const first = if (g.stand.below.len > 0) g.stand.below[0].path else "project";
@@ -438,8 +558,8 @@ pub const Ground = struct {
             \\
             \\Here every tool works, and these are the differences:
             \\- The user says "my utils repo" or "the site": find it among those names. Ask only when two fit.
-            \\{s}- edit_file and write_file change files in those projects, wherever you are. Give the path from ~ or in full.
-            \\- read_file opens ordinary files anywhere, and lists a folder. Places of logins, keys and programs' own data are shut: leave them alone.
+            \\{s}- edit_file and write_file change files in those projects, wherever you are, and dot files or notes that the user asked you to change. Give the path from ~ or in full.
+            \\- read_file opens ordinary files anywhere, and lists a folder. A dot file (~/.zshrc) opens after a check. Places of logins, keys and programs' own data are shut: leave them alone.
             \\- search wants a path here, the folder to look in.
         , .{
             g.root,

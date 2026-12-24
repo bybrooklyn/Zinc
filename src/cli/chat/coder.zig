@@ -18,6 +18,7 @@ const ask_zig = @import("ask.zig");
 const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const ground_zig = @import("ground.zig");
+const dots_zig = @import("dots.zig");
 const rules = @import("rules.zig");
 const npm = @import("rules_npm.zig");
 const NpmBox = @import("npm_box.zig").Box;
@@ -54,7 +55,7 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
 
 const mac = @import("builtin").os.tag == .macos;
 const win = @import("builtin").os.tag == .windows;
-const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
+pub const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
 pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice" };
@@ -191,6 +192,7 @@ pub const Coder = struct {
     checks: check.State = .{},
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
     outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
+    sink: ?Sink = null, // of the running call
     ground: ?*ground_zig.Ground = null, // the chat is in no project, but above some
 
     var no_skills: Skills = .{};
@@ -255,7 +257,7 @@ pub const Coder = struct {
     /// The chat's project, and on a ground each one below that it worked in.
     pub fn parts(c: *const Coder, a: Allocator) ![]const Own {
         var out: std.ArrayList(Own) = .empty;
-        try out.append(a, .{ .p = c.project });
+        try out.append(a, .{ .p = c.project, .name = if (c.ground) |g| (if (std.mem.eql(u8, g.root, c.home)) "~/" else try std.mem.concat(a, u8, &.{ std.mem.trimEnd(u8, g.root, "/"), "/" })) else "" });
         if (c.ground) |g| for (g.rooms.items) |x| try out.append(a, .{ .p = x.project, .name = try std.mem.concat(a, u8, &.{ x.name, "/" }) });
         return out.items;
     }
@@ -321,6 +323,9 @@ pub const Coder = struct {
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
         var shown = false;
         c.waited = 0;
+        const was = c.sink;
+        c.sink = sink;
+        defer c.sink = was;
         var r = try c.run(a, x, sink, &shown);
         if (c.ground) |g| try g.rename(a, x, &r);
         if (!r.ok and r.summary.ptr == r.text.ptr) r.summary = try couldNot(a, x.name, r.summary);
@@ -451,11 +456,12 @@ pub const Coder = struct {
             };
         }
         if (c.who) |w| if (try w.tool(c, a, x.name, o, sink)) |r| return r;
-        const path = tool.str(o, "path") orelse return bad(a, x.name, "path is missing");
-        if (try @import("own_tmp.zig").change(c, a, x.name, path, o)) |r| return r;
+        const path_ = tool.str(o, "path") orelse return bad(a, x.name, "path is missing");
+        if (try @import("own_tmp.zig").change(c, a, x.name, path_, o)) |r| return r;
         if (c.planning and (std.mem.eql(u8, x.name, "edit_file") or std.mem.eql(u8, x.name, "write_file")))
-            return .{ .ok = false, .text = "Plan mode is on: no file is changed. Put this change into the plan.", .summary = try std.fmt.allocPrint(a, "Left {s} alone while planning", .{path}) };
-        if (c.bare()) return c.ground.?.change(c, a, path);
+            return .{ .ok = false, .text = "Plan mode is on: no file is changed. Put this change into the plan.", .summary = try std.fmt.allocPrint(a, "Left {s} alone while planning", .{path_}) };
+        var path = path_;
+        if (c.bare()) if (try c.ground.?.open(c, a, path_, &path, sink)) |no| return no;
         const planned = if (std.mem.eql(u8, x.name, "edit_file")) blk: {
             const ch = switch (try changes(a, o)) {
                 .ok => |l| l,
@@ -483,7 +489,7 @@ pub const Coder = struct {
                 } else return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead, or do it another way.", .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) },
             }
         }
-        return if (settings.errors()) check.change(c, a, plan, sink) else c.project.commit(a, plan);
+        return if (settings.errors() and !c.bare()) check.change(c, a, plan, sink) else c.project.commit(a, plan);
     }
 
     fn skill(c: *Coder, a: Allocator, o: std.json.ObjectMap) !Result {
@@ -576,7 +582,7 @@ pub const Coder = struct {
             const at = c.where(false);
             const full = if (p[0] == '~') try std.mem.concat(a, u8, &.{ c.home, p[1..] }) else p;
             if (c.bare()) {
-                if (try c.ground.?.names(c, a, full)) |r| return r;
+                if (try c.ground.?.names(c, a, full, c.sink)) |r| return r;
             } else if (!try rules.readable(a, &at, full)) return c.project.read(a, path, offset, lines); // it says no
             const real = (try at.real(a, c.project.root, full)).?;
             if (places.within(real, c.home)) if (c.ground) |g| try g.reads(c, a, real) else {
@@ -586,8 +592,15 @@ pub const Coder = struct {
             dir = if (folder) real else std.fs.path.dirname(real) orelse "/";
             rel = if (folder) "." else std.fs.path.basename(real);
         }
-        var q = Project.open(c.project.gpa, c.project.io, dir) catch return bad(a, p, "there is no such file");
-        defer q.deinit();
+        // (on a ground by its own project: a file has to be read before it may be written over)
+        const own = c.bare() and !std.mem.eql(u8, rel, ".") and places.within(dir, c.project.root) and !places.within(p, "/tmp");
+        if (own) rel = std.mem.trimStart(u8, try std.fs.path.join(a, &.{ dir[c.project.root.len..], rel }), "/");
+        var other: Project = undefined;
+        if (!own) other = Project.open(c.project.gpa, c.project.io, dir) catch return bad(a, p, "there is no such file");
+        defer if (own) {
+            c.project.name = "";
+        } else other.deinit();
+        const q: *Project = if (own) c.project else &other;
         q.outline = c.project.outline;
         q.name = p;
         var r = try q.read(a, rel, offset, lines);
@@ -608,9 +621,32 @@ pub const Coder = struct {
         if (cmd.len == 0) return bad(a, "run_command", "command is missing");
         const bare_ = c.bare();
         const asked_out = if (o.get("outside")) |v| v == .bool and v.bool else false;
+        const into = if (c.ground != null) (try rules.outside(a, &c.where(false), cmd)).into else "";
+        if (dots_zig.own(c.home, into) == .rights) return .{ .ok = false, .text = "No command writes there: that file decides what an agent may do, or starts programs. When the user asked for just that, change it with edit_file or write_file: they are asked.", .summary = "Not run: it writes to a file that decides over rights" };
         // on a ground the sandbox shows only what a command names: one that just reads runs outside, where that needs no question
-        const free = bare_ and !asked_out and sink.approve != null and (try rules.outside(a, &c.where(false), cmd)).v == .run;
-        const outside = asked_out or free;
+        // (and one that writes only dot files which the user said yes to: in there it would write into a home of its own)
+        var dots: dots_zig.Seen = .{ .a = a, .dots = if (c.ground) |g| &g.dots else &.{}, .home = c.home, .web = c.web };
+        var out_at = c.where(false);
+        if (c.ground) |g| if (!c.planning and places.within(c.home, g.root)) { // (else there is no account for them)
+            out_at.dots = &dots;
+        };
+        var free = false;
+        var known = false; // all that it does is writing those
+        if (c.ground) |g| if (!c.planning and sink.approve != null) {
+            var x = try rules.outside(a, &out_at, cmd);
+            if (dots.wants.items.len > 0 and c.mode != .manual) {
+                if (try g.askDots(c, a, dots.wants.items, sink)) |no| return no;
+                dots.writes = .empty;
+                dots.wants = .empty;
+                x = try rules.outside(a, &out_at, cmd);
+            }
+            known = x.v == .run and dots.writes.items.len > 0;
+            free = !asked_out and x.v == .run and (bare_ or known);
+        };
+        // one that writes into the home goes the way of `outside`: in the sandbox ~ is another folder, and
+        // it would say "done" with nothing done
+        const lifted = into.len > 0 and !asked_out and !free;
+        const outside = asked_out or free or lifted;
         if (win and bare_ and !outside) return bad(a, "run_command", "in no project a command runs outside the sandbox only: set outside, or begin with a cd to the project");
         const line = headline(cmd, c.project.root);
         const first = if (c.ground != null) try std.mem.replaceOwned(u8, a, line, c.home, "~") else line;
@@ -635,7 +671,7 @@ pub const Coder = struct {
             if (v != .run) return .{ .ok = false, .text = "Plan mode is on: outside the sandbox only commands that just read run now. Put this one into the plan.", .summary = try std.mem.concat(a, u8, &.{ "Did not run while planning: ", first }) };
         }
         // (in the sandbox the project is read-only then: nothing to ask about)
-        const q = if (look) null else try c.weigh(a, cmd, outside, first, sink);
+        const q = if (look) null else try c.weigh(a, cmd, outside, first, sink, if (outside) &out_at else null);
         if (q) |x| {
             if (sink.approve == null) {
                 if (sink.denied) |f| try f(sink.ctx, first, if (x.why.len > 0) x.why else "Zinc is set to Manual: it asks before each command.");
@@ -653,13 +689,16 @@ pub const Coder = struct {
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ doing, first }));
         var gate: Gate = .{ .c = c, .a = a, .cmd = cmd, .doing = try std.mem.concat(a, u8, &.{ doing, first }), .sink = sink, .installs = installs };
         const at = c.where(!outside);
-        const reads = look or (bare_ and !outside) or (try rules.outside(a, &at, cmd)).v == .run; // then nothing can come of it
+        const writes_dots = outside and c.ground != null and dots.writes.items.len + dots.wants.items.len > 0;
+        const reads = look or (bare_ and !outside) or (!writes_dots and (try rules.outside(a, &at, cmd)).v == .run); // then nothing can come of it
         if (!reads and !bare_ and !outside) if (c.ground) |g| if (try g.may(c, a, sink)) |no| return no;
         // what it names of the user's elsewhere it can read in there
         const shown: []const []const u8 = if (outside or c.fenced) &.{} else if (bare_) try c.ground.?.shows(c, a, cmd) else try rules.elsewhere(a, &c.where(false), cmd);
         for (shown) |p| c.private = c.private or places.within(p, c.home);
         var stays: std.ArrayList(Stay) = .empty;
         const since = c.project.undo.steps.items.len;
+        // (in Manual the user has just said yes to the command itself)
+        const dotted: ?dots_zig.Watch = if (writes_dots) try .begin(&c.ground.?.house(c).undo, a, try std.mem.concat(a, []const u8, &.{ dots.writes.items, dots.wants.items })) else null;
         const watch = if (reads or bare_) null else undo_watch.begin(&c.project.undo) catch |e| blk: {
             if (e == error.OutOfMemory) return e;
             try stays.append(a, .{ .not_kept = .disk });
@@ -690,6 +729,7 @@ pub const Coder = struct {
         const box: ?NpmBox = if (installs) NpmBox.into(a, c.project.io, &opts, c.tmp orelse cache) catch |e| return bad(a, "run_command", @errorName(e)) else null;
         defer if (box) |*b| b.drop();
         if (installs) opts.timeout_s = @max(limit_s, c.limit(600)); // it does not go on in the background
+        const began = std.Io.Clock.real.now(c.project.io).nanoseconds;
         var late = false;
         const ran = if (if (installs) null else c.jobs) |s| blk: {
             const j = s.start(first, opts) catch |e| break :blk @as(anyerror!shell_zig.Out, e);
@@ -710,7 +750,8 @@ pub const Coder = struct {
             break :blk @as(anyerror!shell_zig.Out, r);
         } else shell_zig.run(a, c.project.io, opts);
         if (!reads) {
-            if (ran) |r| try takeback.elsewhere(a, cmd, outside, r, &stays) else |_| {}
+            if (ran) |r| (if (!known) try takeback.elsewhere(a, cmd, outside, r, &stays)) else |_| {}
+            if (dotted) |d| try d.end(&c.ground.?.house(c).undo, a);
             if (watch) |w| undo_watch.end(&c.project.undo, w, stays.items) catch |e| {
                 if (e == error.OutOfMemory) return e;
                 try c.project.undo.add(.{ .stays = &.{.{ .not_kept = .disk }} });
@@ -723,13 +764,14 @@ pub const Coder = struct {
             .stopped => if (late) try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}) else if (r.code == 126) "stopped" else "stopped by the user",
         };
         if (sink.ran) |f| try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
+        const astray = if (outside or look or (bare_ and r.code != 0)) "" else try @import("own_home.zig").tell(a, c.project.io, cmd, cache, c.home, shown, began);
         const lost = try @import("missing.zig").tell(a, &c.project.undo, c.tmp, since);
         try c.project.printed(r.text);
         if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         return .{
             .ok = r.end == .exited and r.code == 0,
-            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0) ground_zig.hint else "", lost.model }),
+            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0) ground_zig.hint else "", astray, lost.model }),
             .summary = try std.mem.concat(a, u8, &.{ if (outside and !free) "Ran outside the sandbox: " else "Ran ", first }),
             .preview = try std.mem.concat(a, u8, &.{ if (r.end == .exited and r.code == 0) try ending(a, "", r.text, 3) else try ending(a, end, r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
@@ -789,12 +831,12 @@ pub const Coder = struct {
 
     /// Null: it runs. What always asks has no keys, so "always" is not offered for it, and a
     /// saved one does not help it.
-    pub fn weigh(c: *Coder, a: Allocator, cmd: []const u8, outside: bool, first: []const u8, sink: Sink) !?Question {
+    pub fn weigh(c: *Coder, a: Allocator, cmd: []const u8, outside: bool, first: []const u8, sink: Sink, at: ?*const places.Places) !?Question {
         // (nothing here reads PowerShell, and /undo does not see there what a command did)
         if (comptime win) return .{ .why = "On Windows Zinc asks before each command: /undo cannot take back what one does." };
         const manual = c.mode == .manual;
         const in = c.where(true);
-        const out = c.where(false);
+        const out = if (at) |x| x.* else c.where(false);
         if (!outside) {
             const v = (try rules.inside(a, &in, cmd)).v;
             if (v == .ask) return .{ .why = v.ask };
@@ -1083,6 +1125,8 @@ test {
     _ = judge;
     _ = ground_zig;
     _ = @import("near.zig");
+    _ = dots_zig;
+    _ = @import("own_home.zig");
     _ = allowed;
     _ = @import("npm_box_test.zig");
     _ = @import("../../tools/held.zig");

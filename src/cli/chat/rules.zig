@@ -24,7 +24,7 @@ pub const Verdict = union(enum) {
 
 /// What a check found: `keys` name the commands a judge would see ("git push"), as "always"
 /// saves them; not `whole`: something in it has no such name.
-pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false };
+pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "" };
 pub const only_reads = "commands that only read";
 
 pub const Ctx = struct {
@@ -32,6 +32,7 @@ pub const Ctx = struct {
     keys: std.ArrayList([]const u8) = .empty,
     whole: bool = true,
     home: bool = false, // it names something of the user's outside the project
+    into: []const u8 = "", // a file or folder of the user's elsewhere that it writes
     named: usize = 0, // the judged commands that went into the two above
     at: *const places.Places,
     outside: bool,
@@ -80,6 +81,20 @@ pub const Ctx = struct {
             if (p != .inside and !c.home) c.home = if (try c.at.real(c.a, b, path)) |r| places.within(r, c.at.home) else true;
         }
         return worst;
+    }
+
+    /// A write to `path`, which is outside the project: remembered when it is the user's, and not in a
+    /// folder of data that programs make anew.
+    fn wrote(c: *Ctx, path: []const u8) !void {
+        for (c.bases.items) |b| {
+            const r = try c.at.real(c.a, b, path) orelse continue;
+            if (!places.within(r, c.at.home)) continue;
+            if (@import("dots.zig").own(c.at.home, r) == .rights) { // that one is what counts
+                c.into = r;
+                return;
+            }
+            if (c.into.len == 0 and !try c.data(path)) c.into = r;
+        }
     }
 
     /// Whether a pattern can become an option: there is a file whose name begins with "-".
@@ -173,7 +188,7 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     if (out and v == .judge and !c.whole) for ([_][]const u8{ "sudo", "doas", "pkexec" }) |x| if (hasWord(text, x)) {
         v = .{ .ask = never[0].why };
     };
-    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home };
+    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into };
 }
 
 /// Text that bash takes as it stands: no variable, no command in a command, no assignment, one
@@ -306,13 +321,99 @@ fn setting(s: words_zig.Set, before: bool) Verdict {
 
 fn file(c: *Ctx, f: words_zig.File) !Verdict {
     if (f.to.unknown or f.to.glob) return c.dim();
-    return switch (try c.place(f.to.text)) {
+    const p = try c.place(f.to.text);
+    if (f.write and p != .inside) try c.wrote(f.to.text);
+    return switch (p) {
         .inside => if (!f.write or std.mem.startsWith(u8, f.to.text, "/dev/")) .run else if (inGit(f.to.text)) .{ .ask = "It writes into .git." } else .judge,
         .plain => if (f.write) c.dim() else .run,
-        .hidden => if (!f.write or try c.data(f.to.text)) c.dim() else .{ .ask = logins },
+        .hidden => if (f.write and try dot(c, f.to.text, false) == .yes) .run else if (!f.write or try c.data(f.to.text)) c.dim() else .{ .ask = logins },
         .login, .secret => .{ .ask = logins },
         .above, .unclear => c.dim(),
     };
+}
+
+/// Whether the user's yes covers a write to this dot file of theirs (dots.zig). A yes that could be
+/// had is noted there.
+fn dot(c: *Ctx, path: []const u8, folder: bool) !enum { never, wants, yes } {
+    const d = c.at.dots orelse return .never;
+    var ok = c.bases.items.len > 0;
+    for (c.bases.items) |b| {
+        const r = try c.at.real(c.a, b, path) orelse return .never;
+        const kind = if (std.Io.Dir.cwd().statFile(c.at.io, r, .{ .follow_symlinks = false })) |st| st.kind else |_| null;
+        if (kind == .directory and !folder) return .never; // into a folder that is there: not looked at here
+        const own = folder and eql(u8, r, try std.fs.path.join(c.a, &.{ c.at.home, ".config" })); // (it lies over logins, and a new home has none)
+        if ((!own and try c.at.of(c.a, "/", r) != .hidden) or !d.could(r)) return .never;
+        ok = try d.may(r) and ok;
+    }
+    return if (ok) .yes else .wants;
+}
+
+fn isFolder(c: *Ctx, path: []const u8) !bool {
+    for (c.bases.items) |b| {
+        const r = try c.at.real(c.a, b, path) orelse continue;
+        if ((std.Io.Dir.cwd().statFile(c.at.io, r, .{}) catch continue).kind == .directory) return true;
+    }
+    return false;
+}
+
+/// `ln -s ~/utils/zshrc ~/.zshrc` and the like: files brought to the home as dot files. Null: it
+/// is something else, or the user has not said yes, and the usual rules hold.
+fn toDots(c: *Ctx, w: []const Word, n: []const u8) !?Verdict {
+    const d = c.at.dots orelse return null;
+    if (!in("ln cp mv mkdir touch", n)) return null;
+    const had = .{ d.writes.items.len, d.wants.items.len };
+    var all = false; // only when a yes covers the whole command is it asked for
+    defer if (!all) {
+        d.writes.shrinkRetainingCapacity(had[0]);
+        d.wants.shrinkRetainingCapacity(had[1]);
+    };
+    const flags = if (eql(u8, n, "ln")) "sfnvrT" else if (eql(u8, n, "cp")) "rRafvpnuTi" else if (eql(u8, n, "mv")) "fnvuTi" else if (eql(u8, n, "mkdir")) "pv" else "c";
+    var l: std.ArrayList([]const u8) = .empty;
+    for (w[1..]) |x| {
+        if (x.unknown or x.glob or x.text.len == 0) return null;
+        if (x.text[0] == '-') {
+            if (x.text.len < 2 or std.mem.indexOfNone(u8, x.text[1..], flags) != null) return null;
+        } else try l.append(c.a, if (x.text[0] == '~' and !x.quoted) try std.mem.concat(c.a, u8, &.{ c.at.home, x.text[1..] }) else x.text);
+    }
+    if (in("mkdir touch", n)) {
+        if (l.items.len == 0) return null;
+        var ok = true;
+        for (l.items) |t| if (eql(u8, n, "mkdir") and try isFolder(c, t)) continue else switch (try dot(c, t, eql(u8, n, "mkdir"))) {
+            .never => return null,
+            .wants => ok = false,
+            .yes => {},
+        };
+        all = true;
+        return if (ok) .run else null;
+    }
+    if (l.items.len < 2) return null;
+    const to = l.pop().?;
+    const dir = try isFolder(c, to);
+    if (l.items.len > 1 and !dir) return null;
+    if (dir) for (w[1..]) |x| if (short(x.text, "nT")) return null; // then it can be the folder's own name that changes
+    var ok = true;
+    for (l.items) |from| {
+        // (`cp -r x/ to` copies what is in x on macOS, and x itself on Linux)
+        if (from[from.len - 1] == '/' or in(". ..", std.fs.path.basename(from))) return null;
+        if (eql(u8, n, "mv")) {
+            // it goes away there; never a whole folder: /undo has a copy of a file, not of all that is in one
+            switch (try dot(c, from, false)) {
+                .never => return null,
+                .wants => ok = false,
+                .yes => {},
+            }
+        } else switch (try c.place(from)) {
+            .inside, .plain => {},
+            else => return null,
+        }
+        switch (try dot(c, if (dir) try std.fs.path.join(c.a, &.{ to, std.fs.path.basename(from) }) else to, false)) {
+            .never => return null,
+            .wants => ok = false,
+            .yes => {},
+        }
+    }
+    all = true;
+    return if (ok) .run else null;
 }
 
 pub fn inGit(p: []const u8) bool {
@@ -462,6 +563,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
         return v;
     }
     if (in("export declare typeset readonly local", n)) return exported(w, v);
+    if (try toDots(c, w, n)) |x| return v.worse(x);
     if (eql(u8, n, "cp")) {
         const to = if (anyFlag(w, "-t", "--target-directory")) 1 else w.len - 1;
         return v.worse(try args(c, w[1..@max(to, 1)], .other)).worse(try args(c, w[@max(to, 1)..], .write)).worse(.judge);
@@ -684,8 +786,14 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) !Verdict {
         if (p == .above and role != .list) return .{ .ask = logins };
         if (dots) return if (p == .inside or p == .plain) c.dim() else .{ .ask = logins };
     };
-    if (std.mem.indexOfScalar(u8, t, '/') == null and t[0] != '.' and !places.isSecret(t) and !try c.there(t)) return .run; // no path
-    return switch (try c.place(t)) {
+    // (`touch new` names a new file: no path by its look)
+    if (std.mem.indexOfScalar(u8, t, '/') == null and t[0] != '.' and !places.isSecret(t) and !try c.there(t)) {
+        if (role == .write and c.at.ground) try c.wrote(t);
+        return .run;
+    }
+    const p = try c.place(t);
+    if (role == .write and p != .inside) try c.wrote(t);
+    return switch (p) {
         .inside => .run,
         .plain => switch (role) {
             .read, .list => .run,

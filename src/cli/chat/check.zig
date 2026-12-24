@@ -363,7 +363,7 @@ fn see(c: *Coder, a: Allocator, cmd: []const u8, h: How, sink: Sink) !?Seen {
 fn mayRun(c: *Coder, a: Allocator, cmd: []const u8, pure: bool, sink: Sink) !bool {
     if (c.planning or c.cache == null) return false;
     if (try c.plugins.refuses(a, cmd) != null) return false;
-    if (try c.weigh(a, cmd, false, "", sink)) |q| if (!pure or q.why.len > 0) return false;
+    if (try c.weigh(a, cmd, false, "", sink, null)) |q| if (!pure or q.why.len > 0) return false;
     const h = c.hooks orelse return true;
     if (!h.any(.PreToolUse)) return true;
     var args: std.json.ObjectMap = .empty;

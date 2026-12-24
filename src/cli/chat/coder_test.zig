@@ -739,6 +739,20 @@ test "coder: outside the sandbox a command has the user's own environment, and i
     try testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < 20 * std.time.ns_per_s); // not for the sleep
 }
 
+test "coder: a sandboxed command that writes to ~ is told that this is not the user's home" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined; // (in the sandbox, whose home is a folder of this test)
+    try g.init(&.{ comptime calls(&.{ .{ "run_command", "{\\\"command\\\":\\\"echo x > ~/made.txt && echo ok\\\"}" }, .{ "run_command", "{\\\"command\\\":\\\"echo y > here.txt\\\"}" } }), says("done") });
+    defer g.deinit();
+    g.k.mode = .auto;
+    g.k.home = "/nonexistent/home-of-a-test";
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
+    try g.c.send("go");
+    const last = g.s.seen.items[1];
+    try has(last, "Written to the sandbox's own home, not to the user's: ~/made.txt.");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, last, "sandbox's own home"));
+}
+
 test "coder: read_file opens the chat's /tmp and ordinary files elsewhere, no login and no way round" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var g: Rig = undefined;

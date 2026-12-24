@@ -175,8 +175,8 @@ guard prompt, no URL fetching. Opt-ins:
 name). `zinc "fix the tests"` sends a first message, `zinc -c` and `zinc -p` are the chat's flags,
 and a command's name (`zinc serve`) is still that command.
 
-`zn chat` started in a folder works on that folder: any but HOME, a folder above it, or the
-root. `--no-tools` turns this off, and `zn chat --local` does not have it. The tools run in the
+`zn chat` started in a folder works on that folder; what is different in HOME, a folder above it
+or the root stands in "In a folder that is no project" below. `--no-tools` turns this off, and `zn chat --local` does not have it. The tools run in the
 terminal's process, not in the server.
 
 | Tool | What it does |
@@ -473,7 +473,7 @@ terminal's process, not in the server.
   Zig files. The other languages have only the small examples in outline_test.zig. An outline is 7 to 11%
   of its file (median) and takes about 1 ms.
 
-### In a folder that is no project (src/cli/chat/ground.zig, near.zig)
+### In a folder that is no project (src/cli/chat/ground.zig, near.zig, dots.zig)
 
 `zinc` works in every folder. In the home folder, one above it, a folder with projects in it, `/`,
 `/etc` or the top of a drive nothing counts as the project's: the home as a project would open
@@ -484,11 +484,24 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   names and 50 ms, nothing hidden, no links, and on macOS none of the folders it asks about first
   (Desktop, Documents, Downloads, Pictures, Movies, Music, Library). The first screen names a few,
   the system text at most 20, the last used first.
-- `read_file` opens ordinary files anywhere and lists a folder's names. Logins, keys and programs'
-  own folders stay shut as in a project. `search` wants a path; without one it says which projects
+- `read_file` opens ordinary files anywhere and lists a folder's names. A dot file (`~/.zshrc`)
+  opens by the rule for `cat` outside the sandbox, so mostly the judge says yes. Logins and keys
+  stay shut as in a project. `search` wants a path; without one it says which projects
   there are.
 - In the sandbox a command sees only what it names, to read. One that only reads runs outside at
-  once, as in a project. What reads all of the home asks.
+  once, as in a project. What reads all of the home asks. One that writes to a place in the home
+  goes the way of `outside`, also when the model did not say so: in the sandbox `~` is a folder of
+  its own, and the command would say done with nothing done.
+- Dot files: ~/.zshrc itself starts programs, so nothing writes there without a yes, but one yes is
+  for the whole task: "Change dot files in your home: .zshrc, .gitconfig, 6 more?", with the list
+  above it, for all that the same reply is about to change by command or by tool. It holds in this
+  chat for those names, for more dot files directly in `~` and for `~/.config/PROGRAM`. With text
+  from the web in the chat the question says so, and when such text comes in after the yes it is
+  asked again. Never covered, so each asks by itself or stays shut: logins, `~/.ssh`, `~/.zinc`, a
+  `.git` in the home, autostart folders, systemd, cron, LaunchAgents, and deleting. In `-p` it is
+  refused, and Manual asks for each step as ever.
+- Another file in no project (`~/notes/list.txt`) is changed when the user named it or its folder,
+  else it asks once for that folder.
 - A command that begins with `cd ~/x` makes the project x the one that is worked in: relative
   paths are from there, its sandbox, `/undo` and folder are its own, and its AGENTS.md or
   CLAUDE.md goes under that step's result (not into the system text: the prefix stays). `cd ~`
@@ -499,7 +512,8 @@ empty folder, Downloads or any other plain folder stays a project of its own.
 - Files of two projects in one chat, or some that are in none, count as private: from then on each
   host that a command wants to reach is checked.
 - `/undo` and `/redo` reach every project the chat worked in, each with an account of its own
-  (`~/.zinc/undo/<conversation>@<hash of the folder>`).
+  (`~/.zinc/undo/<conversation>@<hash of the folder>`). In the home itself they have what the file
+  tools changed and the dot files that a command wrote; what else a command did there is named.
 - `zinc mcp-server` still takes no home folder, nor one above it.
 
 ### Undo (src/tools/undo*.zig, src/cli/chat/takeback.zig)

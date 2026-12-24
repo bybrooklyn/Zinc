@@ -43,6 +43,7 @@ pub const Places = struct {
     ground: bool = false, // `root` is no project (ground.zig): nothing in it counts as inside
     since: i96 = 0, // when the chat began, on the real clock
     undo: ?*@import("../../tools/undo.zig").Undo = null, // of a command in the sandbox: what it deletes may come back
+    dots: ?*@import("dots.zig").Seen = null, // the dot files of the home that the user said yes to
     chat: ?*const @import("../../tools/undo.zig").Undo = null, // it knows which files this chat found here
 
     /// The real path behind `path` as seen from `base`; null: it cannot be told.

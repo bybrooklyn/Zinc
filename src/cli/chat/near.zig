@@ -44,6 +44,13 @@ fn has(list: []const []const u8, x: []const u8) bool {
 
 /// `root` and `home` with their links followed. `a` keeps the answer.
 pub fn look(a: Allocator, io: std.Io, root: []const u8, home: []const u8) !Stand {
+    // (they hold logins and say what agents may do; a CLAUDE.md or a .git in one makes it no project)
+    if (@import("dots.zig").own(home, root) != .no) return .{ .ground = true, .what = "a folder where Zinc or Claude Code keeps its own things" };
+    const at: places.Places = .{ .io = io, .root = "/dev/null/none", .home = home };
+    switch (try at.of(a, "/", root)) {
+        .login, .secret => return .{ .ground = true, .what = "a folder where programs keep logins or settings" },
+        else => {},
+    }
     const what: []const u8 = if (!coder.isProject(root, home))
         (if (std.mem.eql(u8, std.mem.trimEnd(u8, root, "/\\"), std.mem.trimEnd(u8, home, "/\\"))) "your home folder" else "a folder above your home")
     else if (has(&tops, root)) "a folder of the system" else for (systems) |s| {
@@ -207,6 +214,15 @@ test "near: a home, a folder above projects, a project, an empty folder; the new
             std.debug.print("{s}\n", .{x[0]});
             return e;
         };
+    }
+    // folders of the agents' own and of logins, whatever lies in them, also by a link
+    for ([_][]const u8{ "h/.claude/skills/x/.git", "h/.zinc", "h/.config/gh/.git" }) |d| try t.dir.createDirPath(io, d);
+    for ([_][]const u8{ "h/.claude/CLAUDE.md", "h/.zinc/AGENTS.md" }) |f_| try t.dir.writeFile(io, .{ .sub_path = f_, .data = "" });
+    try t.dir.symLink(io, "h/.claude/skills", "mine", .{});
+    for ([_][]const u8{ "h/.claude", "h/.claude/skills/x", "h/.zinc", "h/.config/gh", "h/.config", "mine/x" }) |d| {
+        const s = try look(a, io, try t.dir.realPathFileAlloc(io, d, a), h);
+        errdefer std.debug.print("{s}\n", .{d});
+        try std.testing.expect(s.ground and s.below.len == 0);
     }
     const up = try look(a, io, std.fs.path.dirname(h).?, h);
     try std.testing.expect(up.ground and std.mem.eql(u8, up.what, "a folder above your home"));

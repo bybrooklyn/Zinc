@@ -655,11 +655,11 @@ pub const Display = struct {
             }
             try d.out.flush();
         }
-        const Say = struct { ask: []const u8 = "", why: []const u8 = "", always: []const u8 = "", path: []const u8 = "", logins: bool = false };
+        const Say = struct { ask: []const u8 = "", yes: []const u8 = "Yes", why: []const u8 = "", always: []const u8 = "", path: []const u8 = "", logins: bool = false };
         const say = std.json.parseFromSliceLeaky(Say, a, args, .{ .ignore_unknown_fields = true }) catch Say{};
         var cs: [3]panel_zig.Choice = undefined;
         var n: usize = 1;
-        cs[0] = .{ .label = "Yes", .letter = 'y' };
+        cs[0] = .{ .label = say.yes, .letter = 'y' };
         if (page == null and (say.always.len > 0 or !once)) {
             cs[n] = .{ .label = if (command and say.always.len > 0) try std.fmt.allocPrint(a, "Always for {s}", .{say.always}) else "Always in this chat", .letter = 'a' };
             n += 1;
