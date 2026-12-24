@@ -275,8 +275,16 @@ pub const Outcome = struct {
     /// The turn's sources: one number per page (n, title, url, domain, date).
     cites: tool.Cites = .{},
     /// URLs fetch_url may get after untrusted content without asking: the user's message's
-    /// and this turn's web_search results' (exact match; never links from pages or MCP).
+    /// (exact match). What a search or a page gave is in hosts.zig.
     allowed_urls: std.ArrayList([]const u8) = .empty,
+    /// The name in hosts.zig of a turn that belongs to no conversation.
+    alone: []const u8 = "",
+
+    fn chat(o: *Outcome, conversation: []const u8) ![]const u8 {
+        if (conversation.len > 0) return conversation;
+        if (o.alone.len == 0) o.alone = try hosts.fresh(o.arena.allocator());
+        return o.alone;
+    }
 
     pub fn allowUrl(o: *Outcome, url: []const u8) !void {
         if (!o.urlAllowed(url)) try o.allowed_urls.append(o.arena.allocator(), try o.arena.allocator().dupe(u8, url));
@@ -288,6 +296,7 @@ pub const Outcome = struct {
     }
 
     pub fn deinit(o: *Outcome) void {
+        if (o.alone.len > 0) hosts.forget(o.alone);
         o.arena.deinit();
     }
 
@@ -1248,12 +1257,21 @@ fn hostOf(url: []const u8) []const u8 {
 /// The injection gate (owner: ENFORCE): a fetch_url that hosts.zig wants asked about, and once
 /// the turn read untrusted content any mcp__* call, need approval in every mode (auto/manual
 /// alike). "always" never covers an MCP call, and one prompt covers one; a yes to a page holds
-/// for its host in this conversation. Returns the refusal reason when gated.
-fn gateReason(a: std.mem.Allocator, o: *const Outcome, conversation: []const u8, name: []const u8, obj: std.json.ObjectMap) !?[]u8 {
+/// for its host in this conversation. Returns the refusal reason when gated; else `obj` has the
+/// address as the page wrote it that gave it.
+fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name: []const u8, obj: *std.json.ObjectMap) !?[]u8 {
     if (std.mem.eql(u8, name, "fetch_url")) {
-        const url = tool.str(obj, "url") orelse "";
+        const url = tool.str(obj.*, "url") orelse "";
         if (o.urlAllowed(url)) return null;
-        const why = hosts.asks(url, .{ .chat = conversation, .foreign = o.foreign, .said = o.said }) orelse return null;
+        const why = switch (try hosts.weigh(a, url, .{ .chat = try o.chat(conversation), .foreign = o.foreign, .said = o.said })) {
+            .ask => |why| why,
+            .open => |u| {
+                if (std.mem.eql(u8, u, url)) return null;
+                obj.* = try obj.clone(a); // the call itself stays as the model wrote it
+                try obj.put(a, "url", .{ .string = u });
+                return null;
+            },
+        };
         const host = hostOf(url);
         return try std.fmt.allocPrint(a, "blocked: {s}; fetch_url to {s} needs approval", .{ why.text(), if (host.len > 0) host else url });
     }
@@ -1296,7 +1314,7 @@ fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: 
         return .{ .blocked = step };
     }
     if (d == .always and gated_reason == null) try approvals.allowAlways(conversation, name);
-    if (gated_reason != null and std.mem.eql(u8, name, "fetch_url")) hosts.note(conversation, tool.str(obj, "url") orelse "", .allowed);
+    if (gated_reason != null and std.mem.eql(u8, name, "fetch_url")) hosts.note(try o.chat(conversation), tool.str(obj, "url") orelse "", .allowed);
     return .allow;
 }
 
@@ -1345,7 +1363,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         const args: Value = args0;
         const obj = if (args == .object) args.object else std.json.ObjectMap.empty;
         e.t = t;
-        e.obj = obj;
+        e.obj = obj; // (the gate can change it)
         // Same round, same search twice: the later call is answered from the earlier one's
         // merged results (phase 3), never run twice. Near-duplicates count (cites.normQuery).
         if (std.mem.eql(u8, t.name, "web_search")) {
@@ -1359,7 +1377,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
                 };
             }
         }
-        const gated = try gateReason(a, o, conversation, t.name, obj);
+        const gated = try gateReason(a, o, conversation, t.name, &e.obj);
         const manual = gated == null and env.mode == .manual and !t.free and !approvals.alwaysAllowed(conversation, t.name);
         if (gated != null or manual) {
             switch (try askApproval(o, env, conversation, sink, id, t.name, args, obj, gated)) {
@@ -1463,7 +1481,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         step.sources = srcs;
         step.files = files;
         o.next_source = o.cites.next();
-        try been(o, conversation, e.t, e.obj, srcs);
+        try been(o, conversation, e.t, e.obj, srcs, res.links);
         try sendEnd(a, sink, step);
         c.* = .{ .step = step, .text = text };
         e.release();
@@ -1558,10 +1576,10 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
     var idb: [approvals.id_len]u8 = undefined;
     const id = try a.dupe(u8, approvals.nextId(&idb));
     const args: Value = args0;
-    const obj = if (args == .object) args.object else std.json.ObjectMap.empty;
+    var obj = if (args == .object) args.object else std.json.ObjectMap.empty;
     var step: Step = .{ .id = id, .name = t.name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
 
-    const gated = try gateReason(a, o, conversation, t.name, obj);
+    const gated = try gateReason(a, o, conversation, t.name, &obj);
     const manual = gated == null and env.mode == .manual and !t.free and !approvals.alwaysAllowed(conversation, t.name);
     if (ask and (gated != null or manual)) {
         switch (try askApproval(o, env, conversation, sink, id, t.name, args, obj, gated)) {
@@ -1628,18 +1646,18 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
     step.sources = res.sources;
     step.files = res.files;
     o.next_source = o.cites.next();
-    try been(o, conversation, t, obj, res.sources);
+    try been(o, conversation, t, obj, res.sources, res.links);
     try sendEnd(a, sink, step);
     return .{ .step = step, .text = text };
 }
 
 /// What a call that ran changes for those after it: whose text is in the chat, where it has been.
-fn been(o: *Outcome, conversation: []const u8, t: *const tool.Tool, obj: std.json.ObjectMap, sources: []const tool.Source) !void {
-    if (std.mem.eql(u8, t.name, "web_search")) for (sources) |src| {
-        hosts.found(conversation, src.url);
-        try o.allowUrl(src.url); // (a turn without a conversation has only this)
-    };
-    if (std.mem.eql(u8, t.name, "fetch_url")) hosts.note(conversation, tool.str(obj, "url") orelse "", .seen);
+fn been(o: *Outcome, conversation: []const u8, t: *const tool.Tool, obj: std.json.ObjectMap, sources: []const tool.Source, links: []const []const u8) !void {
+    if (std.mem.eql(u8, t.name, "web_search")) for (sources) |src| hosts.found(try o.chat(conversation), src.url);
+    if (std.mem.eql(u8, t.name, "fetch_url")) {
+        hosts.visited(try o.chat(conversation), tool.str(obj, "url") orelse "");
+        hosts.offer(try o.chat(conversation), links);
+    }
     if (!t.untrusted) return;
     o.tainted = true;
     o.foreign = true;

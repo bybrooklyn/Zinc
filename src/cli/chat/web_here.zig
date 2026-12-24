@@ -53,24 +53,32 @@ pub const Web = struct {
         if (!search and !std.mem.eql(u8, name, names[1])) return null;
         const what = tools.tool.str(o, if (search) "query" else "url") orelse return Result{ .ok = false, .text = if (search) "query is missing" else "url is missing", .summary = "Looked for nothing" };
         const short = if (search) what else page(a, try std.json.Stringify.valueAlloc(a, .{ .url = what }, .{})) orelse what;
-        if (!search and hosts.asks(what, .{ .chat = here, .foreign = k.web or k.private, .said = try said(k, a) }) != null) {
+        var args = o;
+        if (!search) switch (try hosts.weigh(a, what, .{ .chat = here, .foreign = k.web or k.private, .said = try said(k, a) })) {
+            .open => |u| if (!std.mem.eql(u8, u, what)) { // as the page wrote it that gave it
+                args = try o.clone(a);
+                try args.put(a, "url", .{ .string = u });
+            },
             // (`always` is not shown for a page: a yes holds for its host as it is)
-            switch (try k.question(a, "fetch_url", .{ .url = what, .always = "its host" }, sink)) {
+            .ask => switch (try k.question(a, "fetch_url", .{ .url = what, .always = "its host" }, sink)) {
                 .no => |words| return Result{ .ok = false, .text = words orelse "Not opened: the user has not allowed this address. Do without it, or say why you need it.", .summary = try std.fmt.allocPrint(a, "Did not open {s}", .{short}) },
                 else => hosts.note(here, what, .allowed),
-            }
-        }
+            },
+        };
         if (w.cfg == null) w.cfg = tools.engines.load(who.ar.allocator(), who.io, try std.fmt.allocPrint(a, "{s}/search.json", .{who.data}));
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (search) "Searching the web for " else "Reading ", short }));
         const env: tools.tool.Env = .{ .io = who.io, .search = w.cfg.? };
         var ctx: tools.tool.Ctx = .{ .arena = a, .env = &env, .conversation = "", .first_source = w.sources + 1 };
         const none: tools.tool.Tool = .{ .name = name, .description = "", .schema = "", .call = undefined };
-        var r = (if (search) webtools.webSearch(&none, &ctx, o) else webtools.fetchUrl(&none, &ctx, o)) catch |e| Result{ .ok = false, .text = try std.fmt.allocPrint(a, "It did not work: {s}.", .{@errorName(e)}) };
+        var r = (if (search) webtools.webSearch(&none, &ctx, args) else webtools.fetchUrl(&none, &ctx, args)) catch |e| Result{ .ok = false, .text = try std.fmt.allocPrint(a, "It did not work: {s}.", .{@errorName(e)}) };
         for (r.sources) |x| {
             w.sources = @max(w.sources, x.n);
             if (search) hosts.found(here, x.url);
         }
-        if (!search) hosts.note(here, what, .seen);
+        if (!search) {
+            hosts.visited(here, what);
+            hosts.offer(here, r.links);
+        }
         k.web = true;
         r.summary = if (search) try std.fmt.allocPrint(a, "Searched the web for {s}", .{short}) else try std.fmt.allocPrint(a, "{s} {s}", .{ if (r.ok) "Read" else "Could not read", short });
         r.preview = "";

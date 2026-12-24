@@ -218,6 +218,24 @@ test "who: with foreign text in the chat a page of a host nobody named is asked 
     try t.expect(s.press.len == 0);
 }
 
+test "who: a link of a page that was read opens without a question" {
+    if (win) return error.SkipZigTest;
+    const hosts = @import("../../tools/hosts.zig");
+    var s: Two = undefined;
+    // (a private address: the web tools never connect to one)
+    try s.init(&.{}, &.{ .{ .body = comptime calls(&.{.{ "fetch_url", "{\\\"url\\\":\\\"http://127.0.0.1:1/4f9a8b7c6d5e4f3a2b1c0d9e#x\\\"}" }}) }, .{ .body = comptime says("ok") } });
+    defer s.deinit();
+    defer hosts.forget("here");
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    s.g.k.web = true;
+    hosts.offer("here", &.{"http://127.0.0.1:1/4f9a8b7c6d5e4f3a2b1c0d9e"});
+    try s.g.c.send("go on");
+    try t.expectEqualStrings("", s.asked.items);
+    try has(s.f.seen.items[1].body, "PrivateAddress");
+}
+
 test "who: Zinc's server hears that foreign text is in the chat, and else the request is as before" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;

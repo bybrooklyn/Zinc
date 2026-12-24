@@ -4,6 +4,7 @@
 const std = @import("std");
 const tool = @import("tool.zig");
 const web = @import("web.zig");
+const links = @import("links.zig");
 const pdf = @import("pdf.zig");
 const extract = @import("extract.zig");
 const engines = @import("engines.zig");
@@ -234,6 +235,9 @@ pub fn fetchUrl(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Resu
     if (html) |h| if (c.env.favicons) |fc| {
         icon = favicons.fetchAndCache(fc, a, io, page.url, h, c.env.web, c.domains);
     };
+    var on_page: links.Page = try .init(a, url);
+    for (blocks) |b| try on_page.text(b.text);
+    if (html) |h| try on_page.html(h, page.url);
     const t = c.table();
     title = try cleanTitle(a, title);
     var src = try t.add(a, .{ .title = if (title.len > 0) title else url, .url = url, .date = date, .icon = icon });
@@ -260,7 +264,7 @@ pub fn fetchUrl(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Resu
         try out.print(a, ":\n-----\n{s}\n-----", .{p.text});
         if (p.rest.len > 0) try out.print(a, "\nNot shown: {s}. Call fetch_url with section=N to read one.", .{p.rest});
     }
-    return .{ .text = out.items, .summary = try std.fmt.allocPrint(a, "Read {s}", .{src.domain}), .sources = try a.dupe(tool.Source, &.{src}) };
+    return .{ .text = out.items, .summary = try std.fmt.allocPrint(a, "Read {s}", .{src.domain}), .sources = try a.dupe(tool.Source, &.{src}), .links = on_page.out.items };
 }
 
 test {

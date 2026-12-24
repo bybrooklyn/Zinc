@@ -163,7 +163,7 @@ fn fetch(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options, head
 
 /// A redirect's Location against the URL it came from, dot segments resolved. https never drops to
 /// http: the target is asked over https (DOI links and old sites still name http), refused on another port.
-fn join(arena: std.mem.Allocator, base: []const u8, uri: std.Uri, loc: []const u8) ![]const u8 {
+pub fn join(arena: std.mem.Allocator, base: []const u8, uri: std.Uri, loc: []const u8) ![]const u8 {
     @setRuntimeSafety(true);
     const out = try removeDots(arena, try joinRaw(arena, base, uri, loc));
     if (!std.ascii.startsWithIgnoreCase(base, "https://") or !std.ascii.startsWithIgnoreCase(out, "http://")) return out;

@@ -657,9 +657,22 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
     opened before in this chat, and the sites in `known`
     (documentation, code hosts) when the address has no query and no part that looks random.
   - A yes holds for that host in that chat (`tools/hosts.zig`, kept while the program runs).
-    An address the user wrote or the search engine gave is never asked about.
-  - This makes it hard to carry something out unseen. It cannot make it impossible: a short
-    word in an address of a host that was opened before looks like any other.
+    An address the user wrote is never asked about.
+  - What the web gave opens without a question, also on a new site, with a query or a part that
+    looks random, and where nobody can be asked (`zinc -p`): the results of a search, and the
+    links of a page that was opened (`tools/links.zig`). Whoever wrote the address knew it
+    already. It has to be the whole address; with anything added, or cut short, it is one the
+    model made up, and the rule above holds. It is opened as the page wrote it, so other
+    spellings of it (`%61` for `a`) tell nobody anything. Only the web counts: what a file, a
+    command or an MCP server printed does not, nor what a page only repeats of its own address.
+  - Ten such links to hosts that nobody named are free in a chat; after that, new ones follow the
+    rule above. Search results, hosts opened before and the sites in `known` do not count. That a
+    page's link led to a host does not make the host one that was opened before.
+  - This makes it hard to carry something out unseen, not impossible. A short word in an address
+    of a host that was opened before looks like any other. And a page can offer links for the
+    model to choose from by what it knows: ten choices from 500 links are about 90 bits, enough
+    for a password of 15 letters if the model plays along each time. A subagent on Zinc's server
+    counts its own ten.
 - Workspace retention: a stateless `/v1` request's workspace (`workspaces/chat-<hex>`, no
   `zinc_conversation`) is deleted when its newest file is over 7 days old; then the oldest go until
   the stateless ones total at most 10 GB. A sweep runs at `zn serve` start and hourly

@@ -171,6 +171,29 @@ test "fetch_url: the relevant sections of an article, a listing said to be one, 
     try testing.expect(has(s1.text, "Example Labs\u{2019} quiet season is over."));
 }
 
+test "fetch_url: the page's links go along, not what the call or the tool itself said" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const page = "<html><title>https://title.example/</title><body><p>Read the <a href=\"/guide?x=1&amp;y=2\">guide</a> or https://plain.example/a, and nothing on https://evil.example/hunter2.</p><p><a href=https://far.example/b>b</a> and a few more words so that this is a paragraph.</p></body></html>";
+    var f: Fx = .{ .s = .{ .sock = -1, .port = 0, .replies = &.{.{ .path = "/docs/a", .body = page }} } };
+    try f.s.start();
+    defer f.s.stop();
+    f.env = .{ .io = testing.io, .web = .{ .allow_private = true, .timeout_ms = 3000, .pace_ms = 0 } };
+    const r = try f.fetch(a, "/docs/a?q=https%3A%2F%2Fevil.example%2Fhunter2", ",\"query\":\"https://asked.example/x\"");
+    try testing.expect(r.ok);
+    var b: [128]u8 = undefined;
+    for ([_][]const u8{ "https://plain.example/a", f.s.url(&b, "/guide?x=1&y=2"), "https://far.example/b" }) |u| {
+        for (r.links) |l| {
+            if (std.mem.eql(u8, l, u)) break;
+        } else {
+            std.debug.print("not there: {s}\n", .{u});
+            return error.TestUnexpectedResult;
+        }
+    }
+    for (r.links) |l| try testing.expect(!has(l, "evil.example") and !has(l, "asked.example"));
+}
+
 test "backends: SearXNG on a private address, a failing one falls back to DuckDuckGo" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

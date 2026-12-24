@@ -17,6 +17,8 @@ pub const Result = struct {
     ok: bool = true,
     summary: []const u8 = "", // one line for the UI
     sources: []const Source = &.{},
+    /// fetch_url: the page's links, for hosts.zig.
+    links: []const []const u8 = &.{},
     files: []const FileOut = &.{},
     /// tool_end's preview, if not the text's head.
     preview: []const u8 = "",

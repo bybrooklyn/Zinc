@@ -187,7 +187,7 @@ fn jsonDate(a: std.mem.Allocator, page: []const u8, key: []const u8) ?[]const u8
     return dates.norm(a, page[i + 1 .. end]);
 }
 
-fn decode(a: std.mem.Allocator, s: []const u8) ![]const u8 {
+pub fn decode(a: std.mem.Allocator, s: []const u8) ![]const u8 {
     var d: std.ArrayList(u8) = .empty;
     try html.entities(a, s, &d);
     return std.mem.trim(u8, d.items, " \t\r\n");

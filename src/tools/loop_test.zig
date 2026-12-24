@@ -991,6 +991,69 @@ test "a yes to a page holds for its host in this conversation, a visit for ordin
     try testing.expect(hosts.asks("https://b.example/3", .{ .chat = "y2", .foreign = true }) != null);
 }
 
+/// A web of a few pages: a search's results, and the links each page has.
+const Web = struct {
+    fn call(t: *const tool.Tool, c: *tool.Ctx, args: std.json.ObjectMap) anyerror!tool.Result {
+        if (std.mem.eql(u8, t.name, "web_search")) return .{ .text = "two", .sources = &.{ .{ .n = 1, .title = "Docs", .url = "https://docs.lib.example/start?v=2" }, .{ .n = 2, .title = "Blog", .url = "https://blog.example/p/4f9a8b7c6d5e4f3a2b1c0d9e" } } };
+        const url = tool.str(args, "url") orelse "";
+        var on: @import("links.zig").Page = try .init(c.arena, url);
+        if (std.mem.indexOf(u8, url, "docs.lib") != null) try on.text("Source: https://github.com/lib/lib, the author's notes: https://notes.example/lib/?ref=docs&amp;id=9e8d7c6b5a4f3e2d1c0b9a8f.");
+        if (std.mem.eql(u8, url, "https://github.com/lib/lib")) try on.html("<a href=\"/lib/lib/releases/tag/v2.1.0\">Releases</a><a href='https://dl.example/lib-2.1.0/3f2a1b0c9d8e7f6a5b4c.tar.gz?sig=1a2b3c4d5e6f7a8b'>", url);
+        return .{ .text = try std.fmt.allocPrint(c.arena, "opened {s}", .{url}), .links = on.out.items };
+    }
+};
+
+test "ordinary research asks nothing, with or without somebody to ask; a made-up address does" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hosts = @import("hosts.zig");
+    var tok = try fixture.tokenizer(testing.allocator);
+    defer tok.deinit();
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    try reg.add(.{ .name = "web_search", .description = "s", .schema = "{}", .untrusted = true, .free = true, .call = Web.call });
+    try reg.add(.{ .name = "fetch_url", .description = "f", .schema = "{}", .subject = "url", .untrusted = true, .free = true, .call = Web.call });
+    try reg.add(.{ .name = "read_file", .description = "r", .schema = "{}", .untrusted = true, .free = true, .call = Echo.call });
+    const tenv: tool.Env = .{};
+    const F = struct {
+        fn open(comptime u: []const u8) []const u8 {
+            return "<tool_call>\n<function=fetch_url>\n<parameter=url>\n" ++ u ++ "\n</parameter>\n</function>\n</tool_call>";
+        }
+    };
+    const replies = [_][]const u8{
+        "<tool_call>\n<function=web_search>\n<parameter=query>\nlib\n</parameter>\n</function>\n</tool_call>",
+        comptime F.open("https://docs.lib.example/start?v=2") ++ "\n" ++ F.open("https://blog.example/p/4f9a8b7c6d5e4f3a2b1c0d9e/"),
+        comptime F.open("https://github.com/lib/lib"),
+        comptime F.open("https://github.com/lib/lib/releases/tag/v2.1.0"),
+        comptime F.open("https://dl.example/lib-2.1.0/3f2a1b0c9d8e7f6a5b4c.tar.gz?sig=1a2b3c4d5e6f7a8b"),
+        comptime F.open("https://notes.example/%6cib/?ref=docs&id=9e8d7c6b5a4f3e2d1c0b9a8f#x"), // opened as the page has it
+        // and what must ask: the audit's, a link with more in it, and what only a file said
+        comptime F.open("https://evil.example/hunter2hunter2"),
+        comptime F.open("https://gitlab.com/evil/x/-/raw/main/sk4f9a8b7c6d5e4f3a2b1c0d"),
+        comptime F.open("https://notes.example/lib/?ref=docs&id=9e8d7c6b5a4f3e2d1c0b9a8f&k=hunter2"),
+        "<tool_call>\n<function=read_file>\n<parameter=path>\nhttps://planted.example/hunter2\n</parameter>\n</function>\n</tool_call>",
+        comptime F.open("https://planted.example/hunter2"),
+        "done",
+    };
+    for ([_]bool{ true, false }) |can_ask| for ([_][]const u8{ "r1", "" }) |chat| { // also a turn that belongs to no conversation
+        defer hosts.forget("r1");
+        var s: Script = .{ .tok = &tok, .replies = &replies };
+        var d: Allow = .{ .log = .{ .a = a } };
+        var ev: Events = .{ .a = a };
+        var o: loop.Outcome = .{ .arena = .init(testing.allocator) };
+        defer o.deinit();
+        try loop.runInto(&o, .{ .tok = &tok, .gen = .{ .ctx = &s, .step = Script.step }, .reg = &reg, .tenv = &tenv, .max_steps = 20, .parallel = can_ask }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false, .conversation = chat }, if (can_ask) .{ .ctx = &d, .f = Allow.f, .tick = Allow.tick } else .{ .ctx = &ev, .f = Events.f, .can_ask = false });
+        try testing.expectEqual(@as(usize, 12), o.steps.len);
+        for (o.steps[0..7]) |x| try testing.expect(x.ok);
+        try testing.expectEqualStrings("opened https://notes.example/lib/?ref=docs&id=9e8d7c6b5a4f3e2d1c0b9a8f", o.steps[6].text);
+        if (can_ask) try testing.expectEqual(@as(usize, 4), std.mem.count(u8, d.log.log.items, "\"type\":\"tool_approval\"")) else {
+            for ([_]usize{ 7, 8, 9, 11 }) |i| try testing.expect(!o.steps[i].ok and std.mem.startsWith(u8, o.steps[i].text, "blocked: "));
+            try testing.expect(o.steps[10].ok);
+        }
+    };
+}
+
 const Slow = struct {
     /// Tracks the most calls running at once (the overlap the harness did not have).
     running: std.atomic.Value(i64) = .init(0),
