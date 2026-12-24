@@ -361,3 +361,41 @@ test "takeback: what followed from a job that ended goes with the user's message
     for ([_][]const u8{ "a", "b" }, [_][]const u8{ "1", "2" }) |f, t| try testing.expectEqualStrings(t, try g.file(f));
     try testing.expectEqual(@as(usize, 8), r.msgs());
 }
+
+test "takeback: /redo brings back what was undone before Zinc was closed, the files too, until the chat goes on" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("one"), comptime write("a", "2"), says("two"), says("three") });
+    defer r.deinit();
+    const g = &r.g;
+    const a = g.ar.allocator();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "0" });
+    try g.c.send("make it 1");
+    const one = try g.c.convo.toJson(a);
+    try g.c.send("make it 2");
+    const two = try g.c.convo.toJson(a);
+    try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
+    try testing.expectEqualStrings("0", try g.file("a"));
+    const file = try std.fmt.allocPrint(a, "conversations/{s}.redo", .{g.c.conv_id.?});
+    try testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast((try r.out.dir.statFile(io, file, .{})).permissions.toMode() & 0o777)));
+    try r.again();
+    try testing.expectEqualStrings("/redo still brings back \"make it 1\".", g.c.returns);
+    try testing.expect(try g.c.line("/redo"));
+    try testing.expectEqualStrings("1", try g.file("a"));
+    try testing.expectEqualStrings(one, try g.c.convo.toJson(a));
+    try r.again(); // closed between the two
+    try testing.expectEqualStrings("/redo still brings back \"make it 2\".", g.c.returns);
+    try testing.expect(try g.c.line("/redo") and try g.c.line("/redo"));
+    try testing.expectEqualStrings("2", try g.file("a"));
+    try testing.expectEqualStrings(two, try g.c.convo.toJson(a));
+    try has(r.said(), "nothing to redo");
+    try testing.expectError(error.FileNotFound, r.out.dir.access(io, file, .{}));
+    try testing.expect(try g.c.line("/undo")); // and it can go again
+    try testing.expectEqualStrings("1", try g.file("a"));
+    try r.again();
+    try g.c.send("go on");
+    try testing.expectError(error.FileNotFound, r.out.dir.access(io, file, .{}));
+    try r.again();
+    try testing.expectEqualStrings("", g.c.returns);
+    try testing.expect(try g.c.line("/redo"));
+    try testing.expectEqualStrings("1", try g.file("a"));
+}

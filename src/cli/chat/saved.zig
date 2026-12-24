@@ -402,7 +402,9 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     if (back.counted) c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0) else c.weigh();
     const news = try sent.news(c, arena.allocator(), back, c.convo.idle_ms);
     var lines: std.ArrayList([]const u8) = .empty;
-    for ([_][]const u8{ origin, model, news }) |l| if (l.len > 0) try lines.append(arena.allocator(), l);
+    const again = @import("redo.zig").restore(c, conv.id);
+    const redo = if (again.len > 0) try std.fmt.allocPrint(arena.allocator(), "/redo still brings back \"{s}{s}\".", .{ again[0..cs.utf8Cut(again, 60)], if (again.len > 60) "…" else "" }) else "";
+    for ([_][]const u8{ origin, model, redo, news }) |l| if (l.len > 0) try lines.append(arena.allocator(), l);
     c.returns = try std.mem.join(c.convo.arena.allocator(), "\n", lines.items);
     if (c.eng == .remote) if (c.eng.remote.who) |w| if (w.now.load(.acquire)) |x| {
         const whole = back.whole and if (c.convo.last()) |m| std.mem.eql(u8, m.by, x.by) else false;

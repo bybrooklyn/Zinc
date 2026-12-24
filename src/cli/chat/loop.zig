@@ -130,7 +130,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.diag.lead = "  ";
     b.dock.hold(true);
     try c.banner();
-    if (c.convo.msgs.items.len > 0) try @import("replay.zig").all(c);
+    if (c.convo.msgs.items.len > 0 or c.returns.len > 0) try @import("replay.zig").all(c);
     try saidBefore(c);
     b.dock.hold(false);
     if (c.first.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, c.first) } });

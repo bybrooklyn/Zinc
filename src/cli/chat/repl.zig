@@ -613,7 +613,7 @@ pub const Chat = struct {
         const at = c.convo.msgs.items.len;
         try c.addUser(msg, false);
         if (c.coder) |k| k.begin(saved.rowOf(c.convo.msgs.items, at));
-        c.back.forget(c.gpa);
+        takeback.forget(c);
         c.began();
         c.tell();
         if (!c.disp.docked) c.disp.last = .none;
@@ -665,7 +665,7 @@ pub const Chat = struct {
                 try c.convo.msgs.append(c.convo.arena.allocator(), m);
                 if (c.coder) |k| k.begin(saved.rowOf(c.convo.msgs.items, at));
                 if (c.coder != null) try c.save();
-                c.back.forget(c.gpa);
+                takeback.forget(c);
                 c.began();
                 return c.work(at);
             },
@@ -675,7 +675,7 @@ pub const Chat = struct {
                     try c.disp.said("go on");
                     return c.send("go on");
                 }
-                c.back.forget(c.gpa);
+                takeback.forget(c);
                 c.began();
                 return c.work(null);
             },
@@ -700,10 +700,10 @@ pub const Chat = struct {
                 _ = c.convo.pop();
                 c.failed = .none;
                 try takeback.redo(c);
-            } else c.back.forget(c.gpa);
+            } else takeback.forget(c);
             return e;
         };
-        c.back.forget(c.gpa);
+        takeback.forget(c);
     }
 
     /// The context's size from the text, until a reply counts it.

@@ -610,7 +610,6 @@ pub const Undo = struct {
                 k.row = r;
             };
         }
-        u.undone = .empty; // their messages are gone, so they do not come back
     }
 
     /// The conversation goes on in a new one (`how`), and the open exchange with it: its steps,

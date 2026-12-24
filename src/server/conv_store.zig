@@ -332,7 +332,7 @@ pub const Store = struct {
         var pb: [1024]u8 = undefined;
         s.rest();
         std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, ".jsonl")) catch |e| return if (e == error.FileNotFound) error.NotFound else e;
-        for ([_][]const u8{ ".sent", ".live", ".left" }) |x| std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, x)) catch {}; // what the terminal keeps beside it
+        for ([_][]const u8{ ".sent", ".live", ".left", ".redo" }) |x| std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, x)) catch {}; // what the terminal keeps beside it
         for (0..32) |n| { // pictures of a line that was not sent (cli/chat/attach.zig)
             var b: [24]u8 = undefined;
             std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, try std.fmt.bufPrint(&b, ".clip-{d}.png", .{n}))) catch {};

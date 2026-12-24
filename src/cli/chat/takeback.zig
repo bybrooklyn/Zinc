@@ -6,6 +6,7 @@ const convo = @import("convo.zig");
 const saved = @import("saved.zig");
 const rules = @import("rules.zig");
 const words = @import("words.zig");
+const redo_zig = @import("redo.zig");
 const undo_zig = @import("../../tools/undo.zig");
 const Item = @import("../../tools/undo_apply.zig").Item;
 const Out = @import("../../tools/shell.zig").Out;
@@ -30,13 +31,14 @@ const Past = struct {
     private: bool,
 };
 
-const Taken = struct { ar: std.heap.ArenaAllocator, msgs: []convo.Msg, files: []const Files, at: usize };
+const Taken = struct { ar: std.heap.ArenaAllocator, msgs: []convo.Msg, files: []const Files, at: usize, read: bool = false };
 /// What was taken out of the files of one project.
-const Files = struct { part: Part, t: Project.Taken };
+pub const Files = struct { part: Part, t: Project.Taken };
 
 pub const Back = struct {
     past: ?Past = null,
     taken: std.ArrayList(Taken) = .empty, // the last one undone comes last
+    kept: bool = false, // it stands on disk, too (redo.zig)
 
     /// The conversation goes on: /redo has nothing any more.
     pub fn forget(b: *Back, gpa: Allocator) void {
@@ -46,6 +48,7 @@ pub const Back = struct {
 
     pub fn drop(b: *Back, gpa: Allocator) void {
         b.forget(gpa);
+        b.kept = false; // (what is on disk stays with that conversation)
         const p = if (b.past) |*p| p else return;
         p.convo.deinit();
         if (p.id) |x| gpa.free(x);
@@ -56,6 +59,12 @@ pub const Back = struct {
         b.past = null;
     }
 };
+
+/// The conversation goes on: /redo has nothing any more, on disk neither.
+pub fn forget(c: *Chat) void {
+    c.back.forget(c.gpa);
+    redo_zig.gone(c);
+}
 
 /// Start a new conversation from this one; its messages from `at` on are to go over.
 pub fn setAside(c: *Chat, how: How, at: usize) !void {
@@ -77,7 +86,7 @@ pub fn setAside(c: *Chat, how: How, at: usize) !void {
 
 /// /clear in a conversation with nothing in it: the one it came from stays one /undo away.
 pub fn empty(c: *Chat) !void {
-    c.back.forget(c.gpa);
+    forget(c);
     c.reset();
     const k = c.coder orelse return;
     if (c.back.past) |p| try k.undoCut(.{ .from = p.id orelse "", .how = p.how, .row = p.row }) else k.undoLeave();
@@ -161,6 +170,7 @@ pub fn undo(c: *Chat) !void {
     c.cut = false;
     if (c.conv_id != null) try c.persist();
     try c.back.taken.append(c.gpa, .{ .ar = ar, .msgs = msgs, .files = took, .at = at });
+    redo_zig.keep(c);
 }
 
 /// /retry: the files as they were before the exchange at `at`, whose first message stays. Until
@@ -174,7 +184,7 @@ pub fn again(c: *Chat, at: usize) !void {
     const took = try files(c, a, row);
     cutTo(c, at + 1);
     c.weigh();
-    c.back.forget(c.gpa);
+    forget(c);
     if (c.coder) |k| k.begin(row);
     try c.back.taken.append(c.gpa, .{ .ar = ar, .msgs = msgs, .files = took, .at = at });
 }
@@ -185,7 +195,7 @@ pub fn redo(c: *Chat) !void {
     var t = c.back.taken.pop() orelse return c.note("nothing to redo", .{});
     defer t.ar.deinit();
     if (c.convo.msgs.items.len != t.at) {
-        c.back.forget(c.gpa);
+        forget(c);
         return c.note("nothing to redo: the conversation went on since", .{});
     }
     const a = t.ar.allocator();
@@ -195,9 +205,10 @@ pub fn redo(c: *Chat) !void {
         var r: Report = .{ .c = c, .a = a, .part = f.part };
         try r.items(f.t.back, .{ "Changed again", "Removed again", "Moved again" });
     }
-    try c.convo.msgs.appendSlice(c.convo.arena.allocator(), t.msgs); // their text never left
+    if (t.read) for (t.msgs) |m| try c.convo.add(m) else try c.convo.msgs.appendSlice(c.convo.arena.allocator(), t.msgs); // their text never left
     if (t.msgs[t.msgs.len - 1].role != .assistant) c.failed = .here; // it had not come to its end
     if (c.conv_id != null) try c.persist();
+    redo_zig.keep(c);
 }
 
 /// A message in a few words.
