@@ -31,6 +31,11 @@ pub const SampleParams = struct {
         return p.no_dash or p.weighs();
     }
 
+    /// The tokens that cannot come now, sorted.
+    fn barred(p: SampleParams, c: *const Counts) []const u32 {
+        return if (p.no_dash) c.dash.banned() else &.{};
+    }
+
     /// Penalties by how often a token came.
     fn weighs(p: SampleParams) bool {
         return p.presence_penalty != 0 or p.frequency_penalty != 0 or p.repetition_penalty != 1.0;
@@ -88,7 +93,9 @@ pub fn effectiveClient(p: SampleParams, defaults: SampleParams) SampleParams {
         if (p.given & SampleParams.given_repetition == 0) out.repetition_penalty = 1.0;
         return out;
     }
-    return defaults;
+    var out = defaults;
+    out.no_dash = p.no_dash;
+    return out;
 }
 
 /// Per-request sparse counts of the tokens generated so far (one entry per distinct token).
@@ -120,9 +127,9 @@ fn penalise(logit: f32, count: u32, p: SampleParams) f32 {
 
 /// Apply the penalties in place, only to the seen tokens (no full-vocabulary pass).
 pub fn applyPenalty(logits: []f32, p: SampleParams, counts: *const Counts) void {
-    if (p.no_dash) for (counts.dash.banned()) |id| {
+    for (p.barred(counts)) |id| {
         if (id < logits.len) logits[id] = -std.math.inf(f32);
-    };
+    }
     if (!p.weighs()) return;
     var it = counts.map.iterator();
     while (it.next()) |e| {
@@ -140,7 +147,7 @@ pub const Saved = struct { id: u32, logit: f32 };
 pub fn penaliseRow(alloc: std.mem.Allocator, logits: []f32, p: SampleParams, counts: ?*const Counts) ![]Saved {
     if (counts == null or !p.hasPenalties()) return &.{};
     const c = counts.?;
-    const off = if (p.no_dash) c.dash.banned() else &.{};
+    const off = p.barred(c);
     var live: usize = 0; // callers free the result: allocate exactly the in-range ids
     for (off) |id| live += @intFromBool(id < logits.len);
     var kit = c.map.keyIterator();
@@ -172,14 +179,14 @@ pub fn restoreRow(logits: []f32, saved: []const Saved) void {
 
 /// applyPenalty for a compact (restricted-output) logit row: ids[i] is row i's token id.
 pub fn applyPenaltyIds(logits: []f32, ids: []const u32, p: SampleParams, counts: *const Counts) void {
-    if (p.no_dash) for (counts.dash.banned()) |id| {
+    for (p.barred(counts)) |id| {
         const at = std.sort.lowerBound(u32, ids, id, struct {
             fn order(k: u32, v: u32) std.math.Order {
                 return std.math.order(k, v);
             }
         }.order);
         if (at < ids.len and ids[at] == id) logits[at] = -std.math.inf(f32);
-    };
+    }
     if (!p.weighs()) return;
     var it = counts.map.iterator();
     while (it.next()) |e| {
@@ -199,7 +206,7 @@ pub fn argmaxPenalised(logits: []const f32, params: SampleParams, counts: ?*cons
     if (counts == null or !params.hasPenalties()) return argmax(logits);
     var best: u32 = 0;
     var best_v: f32 = -std.math.inf(f32);
-    const off = if (params.no_dash) counts.?.dash.banned() else &.{};
+    const off = params.barred(counts.?);
     var k: usize = 0; // both go up
     for (logits, 0..) |v, i| {
         const id: u32 = @intCast(i);
