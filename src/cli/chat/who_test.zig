@@ -222,6 +222,30 @@ test "who: a subagent on another model has its tools and brings back its answer"
     try has(s.g.out.written(), "Subagent on at-x/big: review, 1 step");
 }
 
+test "who: subagents that only search go to the smaller model the user picked, without a question" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{
+        .{ .body = comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"where\\\",\\\"prompt\\\":\\\"Find it.\\\",\\\"model\\\":\\\"at-x/small\\\"}" }}) },
+        .{ .body = comptime says("In a.txt.") },
+        .{ .body = comptime says("Found.") },
+    });
+    defer s.deinit();
+    try s.connect();
+    s.w.s.d.scout = try s.w.s.use("at-x", .{ .id = "small", .name = "Small One", .ctx = 100_000, .price = .{ .in = 1, .out = 5 } });
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    try s.g.c.send("where is it?");
+    try has(s.f.seen.items[0].body, "A task that only searches or reads goes to at-x/small: the user wants that.");
+    try has(s.f.seen.items[1].body, "\"model\":\"small\"");
+    try has(s.f.seen.items[2].body, "In a.txt.");
+    try t.expectEqualStrings("", s.asked.items);
+    // it is no helper by that, and nothing for another provider's chat
+    try t.expectEqualStrings("big", (s.w.s.d.used[1]).model.id);
+    s.w.answers(&s.g.r, null);
+    try t.expect(s.w.scout() == null);
+}
+
 test "who: without Zinc's server the check of a command goes to the chat's own model" {
     if (win) return error.SkipZigTest;
     const judge = @import("judge.zig");

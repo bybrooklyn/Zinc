@@ -135,6 +135,32 @@ test "models: what is known stands at once, a slow provider says so and nobody w
     try has(s.g.out.written(), "Claude Opus 5.6 from Anthropic answers now.");
 }
 
+test "models: a smaller model of the same provider is offered for subagents that only search" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{.{ .kind = "application/json", .body = claudes, .stays = true }});
+    defer s.deinit();
+    try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
+    try t.expect(try s.g.c.line("/model Claude Haiku 5.5"));
+    s.asked.clearRetainingCapacity();
+    try t.expect(try s.g.c.line("/model")); // nothing is smaller than this one
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "Subagents") == null);
+    try t.expect(try s.g.c.line("/model Claude Opus 5.6"));
+    s.asked.clearRetainingCapacity();
+    s.press = &.{ "subagents\r", "\x1b[B\r" };
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.asked.items, "Subagents that only search");
+    try has(s.asked.items, "A smaller model costs less and may find less. Claude Opus 5.6 still decides what it gets.");
+    try has(s.asked.items, "›   Claude Opus 5.6                $4 in, $20 out   now");
+    try has(s.asked.items, "    Claude Haiku 5.5               $0.10 in, $0.50 out");
+    try has(s.asked.items, "Subagents that only search go to Claude Haiku 5.5 now.");
+    try t.expectEqualStrings("anthropic/claude-haiku-5-5", s.w.s.d.scout.?);
+    try t.expectEqualStrings("anthropic/claude-opus-5-6", s.w.s.d.main.?);
+    s.press = &.{ "subagents\r", "\x1b[A\r" };
+    try t.expect(try s.g.c.line("/model"));
+    try t.expect(s.w.s.d.scout == null);
+}
+
 test "models: what cannot be is said where it was asked for, and the list stays" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;

@@ -23,11 +23,14 @@ pub const json =
     \\{"type":"function","function":{"name":"task","description":"Give a self-contained piece of work to a subagent. It starts fresh with the same tools, thinks for itself, and only its answer comes back. Good for a review of a file, a wide search, a long read. Several task calls in one reply work side by side: one for each file or question. It cannot see this conversation: put all it needs into prompt, and say what the answer must contain.","parameters":{"type":"object","properties":{"title":{"type":"string","description":"three to six words"},"prompt":{"type":"string"}},"required":["title","prompt"]}}}
 ;
 
-/// The same with `model`: the names of the models it can be given to.
-pub fn withModels(a: Allocator, tools: []const u8, names: []const []const u8) ![]const u8 {
+/// The same with `model`: the names of the models it can be given to. `scout`: the one the user
+/// picked for those that only search ("": none).
+pub fn withModels(a: Allocator, tools: []const u8, names: []const []const u8, scout: []const u8) ![]const u8 {
     const end = "\"prompt\":{\"type\":\"string\"}}";
     const list = try std.json.Stringify.valueAlloc(a, names, .{});
-    const more = try std.fmt.allocPrint(a, "\"prompt\":{{\"type\":\"string\"}},\"model\":{{\"type\":\"string\",\"enum\":{s},\"description\":\"another model for it; leave it out to do it with your own. Others than zinc cost the user money: only for a hard piece, or when the user asks\"}}}}", .{list});
+    const small = if (scout.len > 0) try std.fmt.allocPrint(a, "A task that only searches or reads goes to {s}: the user wants that. ", .{scout}) else "";
+    const about = try std.json.Stringify.valueAlloc(a, try std.mem.concat(a, u8, &.{ "another model for it; leave it out to do it with your own. ", small, "Others than zinc cost the user money: only for a hard piece, or when the user asks" }), .{});
+    const more = try std.fmt.allocPrint(a, "\"prompt\":{{\"type\":\"string\"}},\"model\":{{\"type\":\"string\",\"enum\":{s},\"description\":{s}}}}}", .{ list, about });
     return std.mem.replaceOwned(u8, a, tools, end, more);
 }
 

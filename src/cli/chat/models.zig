@@ -64,13 +64,14 @@ const Act = union(enum) {
     fold: []const u8,
     connect,
     stuck,
+    scout,
 
     /// The same row, after the list was made anew.
     fn same(x: Act, y: Act) bool {
         if (std.meta.activeTag(x) != std.meta.activeTag(y)) return false;
         return switch (x) {
             .none => false,
-            .own, .connect, .stuck => true,
+            .own, .connect, .stuck, .scout => true,
             .provider => |id| std.mem.eql(u8, id, y.provider),
             .fold => |id| std.mem.eql(u8, id, y.fold),
             .model => |m| std.mem.eql(u8, m.provider, y.model.provider) and std.mem.eql(u8, m.model.id, y.model.model.id),
@@ -144,6 +145,7 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, told: []con
                 first = x;
             },
             .stuck => try stuck(c, w, show),
+            .scout => try scouts(c, w, show),
         }
         c.notes_to = null;
     }
@@ -197,6 +199,10 @@ const Sheet = struct {
             try s.add(.{ .kind = .gap }, .none);
             try s.add(.{ .kind = .group, .name = "When Qwen gets stuck", .note = if (w.s.d.advice == .no) "it works alone" else if (w.helps()) |x| try std.fmt.allocPrint(a, "ask {s}, {s}", .{ x.model.label(), if (w.s.d.advice == .yes) "by itself" else "after asking you" }) else "nobody helps yet", .words = "helper advice" }, .stuck);
         }
+        if (now) |x| if ((try smaller(a, gs, x)).len > 0) {
+            try s.add(.{ .kind = .gap }, .none);
+            try s.add(.{ .kind = .group, .name = "Subagents that only search", .note = if (w.scout()) |p| p.model.label() else x.model.label(), .words = "scout smaller cheaper" }, .scout);
+        };
     }
 
     /// A provider's models: the newest of each family, the others folded.
@@ -349,6 +355,73 @@ fn stuck(c: *Chat, w: *Who, show: anytype) !void {
         try w.s.save();
         try c.changed();
     }
+}
+
+// ---- subagents that only search ----
+
+/// What the provider that answers now has for them: the newest of each family of the same maker,
+/// at a quarter of the price or less.
+fn smaller(a: Allocator, gs: []const Group, c: *const Conn) ![]const Found {
+    const g = for (gs) |*g| {
+        if (std.mem.eql(u8, g.id, c.entry.id)) break g;
+    } else return &.{};
+    const p = c.model.price orelse return &.{};
+    if (g.plan) return &.{};
+    var l: std.ArrayList(Model) = .empty;
+    for (g.models) |m| if (m.price) |q| {
+        if (q.in * 4 <= p.in and q.out * 4 <= p.out and std.mem.eql(u8, list.maker(m.id), list.maker(c.model.id))) try l.append(a, m);
+    };
+    var out: std.ArrayList(Found) = .empty;
+    for ((try list.front(a, l.items, 3, &.{})).at) |i| try out.append(a, .{ .provider = g.id, .model = l.items[i] });
+    return out.items;
+}
+
+/// The chat's own model first, then the smaller ones, with their prices.
+fn searchers(s: *Sheet, gs: []const Group, _: []const u8) anyerror!void {
+    const now = s.w.now.load(.acquire) orelse return;
+    const picked = s.w.scout();
+    var g: Group = .{ .id = now.entry.id, .name = now.entry.name, .local = false };
+    var l: std.ArrayList(Model) = .empty;
+    try l.append(s.a, now.model);
+    for (try smaller(s.a, gs, now)) |x| try l.append(s.a, x.model);
+    g.models = l.items;
+    for (g.models, 0..) |*m, i| {
+        var unit = true;
+        try s.model(&g, i, null, &unit, 0);
+        const on = if (picked) |p| std.mem.eql(u8, p.model.id, m.id) else i == 0;
+        if (on) s.at = i;
+        const r = &s.rows.items[i]; // (the prices are what it is about: they stand in a narrow window, too)
+        r.note = try std.fmt.allocPrint(s.a, "{s}, {s}{s}", .{ r.cols[1], r.cols[2], if (on) "   now" else "" });
+        r.cols = @splat("");
+    }
+}
+
+fn scouts(c: *Chat, w: *Who, show: anytype) !void {
+    var arena = std.heap.ArenaAllocator.init(c.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now = w.now.load(.acquire) orelse return;
+    var l: Live = .{ .s = .{ .a = a, .w = w }, .new = "", .make = searchers };
+    try searchers(&l.s, try lists.groups(w, a, ""), "");
+    var b: board.Board = try .init(c.gpa, "Subagents that only search", l.s.rows.items, l.s.at);
+    defer b.deinit();
+    b.live = .{ .ctx = &l, .f = Live.look };
+    b.leave = "esc goes back";
+    b.searches = false;
+    b.about = try std.fmt.allocPrint(a, "A smaller model costs less and may find less. {s} still decides what it gets.", .{now.model.label()});
+    const i = board.show(&b, show) orelse return;
+    const x = switch (l.s.acts.items[i]) {
+        .model => |x| x,
+        else => return,
+    };
+    w.s.d.scout = if (i == 0) null else try w.s.use(x.provider, x.model);
+    try w.s.save();
+    try c.changed();
+    // (a model that has written in this chat keeps the tools it was told of, or its cache would be lost)
+    const later = for (c.convo.msgs.items) |*m| {
+        if (std.mem.eql(u8, m.by, now.by)) break true;
+    } else false;
+    try c.note("Subagents that only search go to {s} {s}.", .{ x.model.label(), if (later) "from the next chat on" else "now" });
 }
 
 // ---- who answers ----

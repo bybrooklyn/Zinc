@@ -220,8 +220,18 @@ pub const Who = struct {
     pub fn helps(w: *const Who) ?*const store.Pick {
         const d = &w.s.d;
         if (d.pick(d.helper)) |p| return p;
-        for (d.used) |*p| if (d.provider(p.provider)) |x| if (!table.here(x.entry().url)) return p;
+        for (d.used) |*p| if (d.provider(p.provider)) |x| {
+            if (!table.here(x.entry().url) and !(d.scout != null and store.named(p, d.scout.?))) return p;
+        };
         return null;
+    }
+
+    /// The smaller model that the user picked for subagents that only search. It is for the
+    /// provider that answers in the chat, and nobody else's.
+    pub fn scout(w: *const Who) ?*const store.Pick {
+        const c = w.now.load(.acquire) orelse return null;
+        const p = w.s.d.pick(w.s.d.scout) orelse return null;
+        return if (std.mem.eql(u8, p.provider, c.entry.id) and !store.named(p, c.by)) p else null;
     }
 
     /// The same, ready to answer; null: nobody, or it answers in the chat itself.
@@ -292,7 +302,7 @@ pub const Who = struct {
         const asks = h != null and w.s.d.advice != .no;
         var s = w.base;
         const l = try w.names(a, asks or far);
-        if (l.len > 0) s = try @import("subagent.zig").withModels(a, s, l);
+        if (l.len > 0) s = try @import("subagent.zig").withModels(a, s, l, if (w.scout() != null) w.s.d.scout.? else "");
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, s[0 .. s.len - 1]);
         if (far) try out.print(a, ",{s}", .{try web_here.json(a)});
@@ -306,8 +316,10 @@ pub const Who = struct {
         var out: std.ArrayList([]const u8) = .empty;
         const now_ = w.now.load(.acquire);
         if (now_ != null and w.zinc) try out.append(a, zinc);
+        const small = w.scout();
+        if (small != null) try out.append(a, w.s.d.scout.?);
         if (others and w.s.d.advice != .no) for (w.s.d.used) |*p| {
-            if (w.s.d.provider(p.provider) == null or out.items.len == 6) continue;
+            if (w.s.d.provider(p.provider) == null or out.items.len == 6 or p == small) continue;
             const n = try std.fmt.allocPrint(a, "{s}/{s}", .{ p.provider, p.model.id });
             if (now_ == null or !std.mem.eql(u8, now_.?.by, n)) try out.append(a, n);
         };
@@ -322,6 +334,7 @@ pub const Who = struct {
 
     /// Whether other models may be asked: the user says so once, and /model changes it.
     pub fn may(w: *Who, a: Allocator, who_: []const u8, sink: turn.Sink) !bool {
+        if (w.scout()) |p| if (store.named(p, who_)) return true; // (picked for this, and of the provider that has the chat)
         if (w.s.d.advice != .unasked) return w.s.d.advice == .yes;
         const f = sink.questions orelse return false; // nobody is here: it stays unasked
         const Q = @import("panel.zig").Question;

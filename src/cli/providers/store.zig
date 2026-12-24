@@ -32,6 +32,7 @@ pub const Data = struct {
     used: []const Pick = &.{}, // the newest first
     main: ?[]const u8 = null, // "provider/model"; null: Zinc's own
     helper: ?[]const u8 = null,
+    scout: ?[]const u8 = null, // a smaller one, for subagents that only search
     advice: enum { unasked, yes, no } = .unasked,
     host: []const u8 = "", // this computer's name at OpenAI (chatgpt.zig), random
     gpt: ?@import("chatgpt.zig").Known = null, // Zinc's registration there
@@ -92,6 +93,7 @@ pub const Store = struct {
         s.d.used = u.items;
         if (s.d.pick(s.d.main) == null) s.d.main = null;
         if (s.d.pick(s.d.helper) == null) s.d.helper = null;
+        if (s.d.pick(s.d.scout) == null) s.d.scout = null;
         try s.save();
     }
 
@@ -102,8 +104,10 @@ pub const Store = struct {
         try l.append(s.a, .{ .provider = provider, .model = m });
         for (s.d.used) |*x| {
             if (named(x, name)) continue;
-            // the two in use never fall off the end
-            const kept = (s.d.main != null and named(x, s.d.main.?)) or (s.d.helper != null and named(x, s.d.helper.?));
+            // those in use never fall off the end
+            const kept = for ([_]?[]const u8{ s.d.main, s.d.helper, s.d.scout }) |n| {
+                if (n != null and named(x, n.?)) break true;
+            } else false;
             if (l.items.len < most or kept) try l.append(s.a, x.*);
         }
         s.d.used = l.items;

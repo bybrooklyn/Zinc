@@ -750,6 +750,8 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   month. Those sums are Zinc's own count, a line for each reply in `~/.zinc/spent/2026-12.log`.
   A key is tried when it is given, and a wrong one is asked for again. "When Qwen gets stuck" says
   whether and whom Zinc's own model may ask; it stands there only where that model can run.
+  "Subagents that only search" gives those to a smaller model of the same provider and maker, at a
+  quarter of the price or less. That is only an offer: without a choice they use the chat's own.
   Picking Zinc's own model starts its server when it does not run (`own_start.zig`).
 - **The table** is `src/cli/providers/list.zon`: a provider is one line (name, address, format,
   how to sign in, where a key comes from). Any other address works, too: `/providers
