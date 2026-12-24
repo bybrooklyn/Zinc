@@ -467,6 +467,46 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 - **An open folder is as trusted as whoever has the key**: they can read all in it, and put into a
   build file what runs with all rights once the user builds there in their own terminal.
 
+### Models of other providers (src/cli/providers/, src/cli/chat/who.zig, models.zig, providers.zig, signin.zig, advice.zig)
+
+Zinc's own model on this computer is the default. `/providers` connects others and `/model` says who
+answers; the choice holds for the next start. A provider's model can answer in the chat, help
+when Zinc's own is stuck, or run as a subagent. Where neither the model nor a server is on this
+computer, `zinc` starts with a connected one and says so. `-p` does the same.
+
+- **The table** is `src/cli/providers/list.zon`: a provider is one line (name, address, format,
+  how to sign in, where a key comes from). Any other address works, too: `/providers
+  http://box:8000/v1`. Three formats: OpenAI's chat completions, Anthropic's Messages, OpenAI's
+  Responses. The models come from the provider's own list. What the list leaves out (sizes,
+  prices, how a model is told to think) comes from models.dev, whose whole file is read once a
+  week and kept in `~/.zinc/cache/models.dev`; nothing about the user goes along.
+- **Signing in.** A pasted key (it does not show), the key in the environment, OpenRouter's
+  sign-in in the browser (over ssh its page shows a code to paste), or Sign in with ChatGPT as
+  OpenAI offers it to open-source programs that run on the user's computer. Anthropic allows
+  only API keys in other programs. Zinc never reads another program's login.
+- **Keys** are in the system's keyring (`secret-tool` on Linux, the Keychain on a Mac), else in
+  `~/.zinc/keys.json` (0600). `~/.zinc/providers.json` says what is connected, without keys.
+- **What goes out.** To connect a provider is the yes to send it the chat and the code it reads,
+  in every project. Held back from every address that is not this computer: the result of a call
+  that names a file with logins (`places.zig`, `isSecret`), the values in the project's own
+  `.env` files wherever they show up, and text that has the form of a key. The chat keeps all of
+  it for Zinc's own model. This stops accidents, not a model that sets out to get around it.
+  Nothing that starts with `zinc_`, and no `X-Zinc-Mode`, goes to a provider.
+- **Money.** No limit and no question. What was spent since the start stands in the status line:
+  the provider's own figure when it sends one, else its tokens times the listed price. On a
+  ChatGPT plan no price is shown.
+- **Advice.** With a helper set, Zinc's model has the tool `advice`: the problem in a few
+  sentences and the pieces of code it picks. The first time the user is asked whether Zinc may
+  ask other models, and never again; `/providers` changes the answer. It covers `task` with
+  `model`, too.
+- **Tools.** The terminal's own tools work the same. `web_search` and `fetch_url`, which Zinc's
+  server runs for its own model, run in the terminal for a provider's (`web_here.zig`, same code
+  and `search.json`). MCP servers work with Zinc's own model only. Without a server the check of
+  a command outside the sandbox (`judge.zig`) goes to the model that answers.
+- **Thinking** goes back to who wrote it, word for word, as Anthropic and OpenAI want it, and to
+  nobody else. When a provider refuses it (after old output was cut, say), the request goes once
+  more without. `/think` is mapped to the levels a model has; `auto` leaves it to its maker.
+
 ## Streaming events
 On `/zinc/conversations/:id/messages` (and on `/v1/chat/completions` when built-in tools are on),
 the usual deltas plus `event: zinc` SSE events whose data is one of:
