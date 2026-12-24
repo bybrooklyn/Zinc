@@ -308,7 +308,6 @@ const Composer = struct {
         var sb: info.Bar = .{};
         var fresh = true; // nothing is drawn yet: no waiting for a key
         const beat: i32 = if (b.far) 125 else 80; // between two pictures, while nothing is typed
-        const esc: i64 = if (b.far) 100 else 40; // a sequence can come in two packets; after this it was the Escape key
         var fed: i64 = 0; // the last byte
         var shown: i64 = 0; // the last picture
         var still: Still = .{};
@@ -318,7 +317,7 @@ const Composer = struct {
             const due = b.dock.due() orelse long;
             const idle = still.wait(b.atRest(), b.nap(&sb), beat);
             b.dock.unlock();
-            const wait: i32 = if (fresh) 0 else @min(due, if (b.ed.parser.pending()) @as(i32, @intCast(std.math.clamp(fed + esc - term.nowMs(), 0, esc))) else idle);
+            const wait: i32 = if (fresh) 0 else @min(due, if (b.patience()) |ms| @min(@as(i32, @intCast(std.math.clamp(fed + ms - term.nowMs(), 0, ms))), if (b.pasting()) idle else due) else idle);
             var n: usize = 0;
             if (b.early.items.len > 0) {
                 n = @min(buf.len, b.early.items.len);
@@ -330,16 +329,9 @@ const Composer = struct {
             sb.fill(b.c, b.dock.cols);
             b.dock.lock();
             defer b.dock.unlock();
+            const quiet = term.nowMs() - fed;
             if (n > 0) fed = term.nowMs();
-            var typed = false; // more than the wheel turned
-            if (n == 0 and !eof and term.nowMs() - fed >= esc) if (b.ed.parser.timeout()) |k| {
-                typed = true; // (Escape: it is one once no more bytes came)
-                b.key(k) catch {};
-            };
-            for (buf[0..n]) |x| if (b.ed.parser.feed(x)) |k| {
-                typed = typed or k != .mouse;
-                b.key(k) catch {};
-            };
+            const typed = !eof and b.heard(buf[0..n], quiet);
             const end = leaving.seen(eof);
             if (end != .stay and !b.c.leave.now()) b.leave(end);
             if (end == .lost) return; // (nobody sees it, and nothing can be typed)
@@ -361,11 +353,44 @@ const Composer = struct {
             const says = sb.hash(now);
             if (still.holds(rest, says, n > 0 or typed or resized or b.dock.due() != null)) continue;
             // (far: new words and the wheel wait for the next picture; the figures alone are no reason for one)
-            if (more or (b.far and !typed and b.dock.due() != 0 and now - shown < beat)) continue;
+            if (more or (b.pasting() and now - shown < 500) or (b.far and !typed and b.dock.due() != 0 and now - shown < beat)) continue;
             b.draw(&sb);
             shown = now;
             still.drawn(rest, says);
         }
+    }
+
+    /// What came from the terminal, `quiet` ms after the byte before it. True: more than the wheel
+    /// turned.
+    fn heard(b: *Composer, s: []const u8, quiet: i64) bool {
+        var typed = false;
+        // The mark that ends a paste can be lost, or come in two parts. A pause in a paste is no
+        // Escape key; after a long one the paste is over, and with a key of the user's too.
+        const over = b.pasting() and if (s.len == 0) quiet >= b.patience().? else b.ed.parser.alone(s, quiet >= @as(i64, if (b.far) 1000 else 300));
+        if (over) {
+            _ = b.ed.parser.timeout();
+            b.key(.paste_end) catch {};
+            typed = true;
+        } else if (s.len == 0 and !b.pasting() and quiet >= b.patience() orelse return false) if (b.ed.parser.timeout()) |k| {
+            typed = true; // (Escape: it is one once no more bytes came)
+            b.key(k) catch {};
+        };
+        for (s) |x| if (b.ed.parser.feed(x)) |k| {
+            typed = typed or k != .mouse;
+            b.key(k) catch {};
+        };
+        return typed;
+    }
+
+    /// How long after the last byte, in ms, something begun is taken for all there is: a paste, or
+    /// a sequence (it can come in two packets; after this it was the Escape key).
+    fn patience(b: *const Composer) ?i64 {
+        if (b.pasting()) return if (b.far) 10_000 else 3_000;
+        return if (!b.ed.parser.pending()) null else if (b.far) 100 else 40;
+    }
+
+    fn pasting(b: *const Composer) bool {
+        return b.ed.pasting;
     }
 
     /// While nothing goes on: when to look again without a key. A command in the background is
@@ -417,6 +442,10 @@ const Composer = struct {
             b.looks = k == .focus_in;
             return;
         }
+        if (b.pasting()) switch (k) { // what is pasted is text, whatever bytes are in it
+            .char, .enter, .newline, .newline_ctrl, .tab, .paste_end, .mouse => {},
+            else => return,
+        };
         switch (k) {
             .mouse => |m| return b.mouse(m),
             .page_up => return b.dock.scroll(-b.dock.page()),
@@ -433,9 +462,9 @@ const Composer = struct {
         b.said_n = 0;
         if (b.panel) |p| {
             // in the middle of a word: it is for the line, and the question waits for a pause
-            if (now < b.typing and k != .interrupt and k != .escape) {
+            if ((now < b.typing or b.ed.pasting) and k != .interrupt and k != .escape) {
                 b.typing = now + 700;
-                if (k == .enter) return;
+                if (k == .enter and !b.ed.pasting) return;
             } else {
                 try p.key(k);
                 if (k == .interrupt) b.stop.store(true, .release);
@@ -970,6 +999,40 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
         try std.testing.expectEqualStrings(x[2], p.answer(&buf, 0));
         try std.testing.expect(std.mem.startsWith(u8, b.ed.line(), "yes, and tests"));
     }
+}
+
+test "chat composer: a paste whose end comes in two parts, or never, does not hold the line" {
+    const a = std.testing.allocator;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.leave = .{};
+    c.attached = .{ .gpa = a, .io = c.io };
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    const Case = struct { []const struct { []const u8, i64 }, []const u8 };
+    for ([_]Case{
+        .{ &.{ .{ "\x1b[200~one\rtwo\x1b[2", 0 }, .{ "", 70 }, .{ "01~", 5 } }, "one\ntwo" }, // a slow line cuts the mark
+        .{ &.{ .{ "\x1b[200~one\r", 0 }, .{ "", 500 }, .{ "\x7f", 400 } }, "one" }, // lost: the user's next key ends it,
+        .{ &.{ .{ "\x1b[200~one\x1b[20", 0 }, .{ "\x1b[D", 400 }, .{ "x", 9 } }, "onxe" },
+        .{ &.{ .{ "\x1b[200~one", 0 }, .{ "", 3100 } }, "one" }, // or time does
+        .{ &.{ .{ "\x1b[200~one\rtwo", 0 }, .{ "\r", 5 }, .{ "three\x1b[201~", 5 } }, "one\ntwo\nthree" }, // (a part of it)
+        .{ &.{.{ "\x1b[200~\x04a\x03b\x0c\x0f\x16c\x1b[201~", 0 }}, "abc" }, // no byte in it is a command
+    }) |x| {
+        b.ed.reset();
+        for (x[0]) |part| _ = b.heard(part[0], part[1]);
+        try std.testing.expectEqualStrings(x[1], b.ed.line());
+        try std.testing.expect(!b.ed.pasting and !b.eof and !b.waiting.any());
+    }
+    _ = b.heard("\x1b[200~one", 0);
+    _ = b.heard("", 2900);
+    try std.testing.expect(b.ed.pasting); // a slow line: there may be more
+    b.busy = true;
+    _ = b.heard("\x03", 5);
+    try std.testing.expect(!b.ed.pasting and Composer.stopped(&b));
 }
 
 test "chat composer: a line finished during the work is taken; a command and the rest wait" {

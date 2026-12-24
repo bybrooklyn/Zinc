@@ -158,6 +158,19 @@ pub const Parser = struct {
         return null;
     }
 
+    /// Whether `s`, read in one piece, is one key that the user pressed, and not a part of a paste
+    /// or the rest of a sequence. A letter can be both: it is one after a pause.
+    pub fn alone(p: *const Parser, s: []const u8, pause: bool) bool {
+        if (s.len == 1 and s[0] == 0x03) return true; // Ctrl+C, always
+        if (!pause or s.len == 0) return false;
+        if (s.len == 1 and s[0] != 0x1b and (s[0] < 0x20 or s[0] == 0x7f)) return true;
+        if (p.pending() and s[0] != 0x1b) return false; // (no sequence goes on with an ESC)
+        var q: Parser = .{};
+        for (s[0 .. s.len - 1]) |b| if (q.feed(b) != null) return false;
+        const k = q.feed(s[s.len - 1]) orelse return false;
+        return k != .paste_end and k != .mouse and k != .focus_in and k != .focus_out;
+    }
+
     pub fn pending(p: *const Parser) bool {
         return p.state != .ground;
     }
@@ -279,6 +292,15 @@ test "escape sequences, UTF-8 and paste marks" {
     try std.testing.expect(extra[0] == .newline_ctrl and extra[1] == .history_search and extra[2] == .expand_last);
     const late = keysOf("a\x1b_Gi=31;OK\x1b\\b\x16", &buf);
     try std.testing.expect(late.len == 3 and late[1].bytes()[0] == 'b' and late[2] == .paste);
+}
+
+test "one key by itself is told from the rest of a paste" {
+    var p: Parser = .{};
+    for ([_][]const u8{ "\r", "\x7f", "\x1b[D", "x", "é" }) |k| try std.testing.expect(p.alone(k, true) and !p.alone(k, false));
+    try std.testing.expect(p.alone("\x03", false));
+    for ([_][]const u8{ "", "\x1b", "\x1b[201~", "\x1b[20", "ab", "\r\r", "a\r", "\x1b[<64;5;7M" }) |k| try std.testing.expect(!p.alone(k, true));
+    for ("\x1b[20") |b| _ = p.feed(b);
+    try std.testing.expect(!p.alone("1", true) and p.alone("\r", true)); // "1~" ends the paste's mark
 }
 
 test "invalid UTF-8 and C1 sequences are not typed characters; a cut Alt+[ does not eat the next key" {

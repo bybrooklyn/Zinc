@@ -319,7 +319,15 @@ pub const Editor = struct {
 
     /// Ctrl+R: type to filter history (newest first); Enter keeps the match, Esc/Ctrl+C restores.
     fn applySearch(e: *Editor, k: keys.Key) !Action {
+        if (e.pasting) switch (k) { // a pasted line break neither takes the match nor sends it
+            .char, .paste_end => {},
+            else => return .search,
+        };
         switch (k) {
+            .paste_begin => {
+                e.pasting = true;
+                return .search;
+            },
             .escape, .interrupt => {
                 e.searching = false;
                 try e.setLine(e.search_saved.items);
