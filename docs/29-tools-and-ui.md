@@ -348,6 +348,10 @@ terminal's process, not in the server.
   go, node, jest, vitest, bun and ctest give "12 passed" or "1 of 15 failed" with the first test that
   failed and its reason; all others "exit 1" and the first error. The model gets the output as before.
 - While a command runs, its last three lines stand under the live line.
+- **The live line heats up** (`heat` in theme.zig): grey when a step begins, the terminal's yellow after 10
+  seconds, orange after a minute, never red. The time is that of the step that runs, not of the exchange.
+  Only its mark and words have the colour. Subagents and jobs do the same by their own time. With 16
+  colours it stays yellow.
 - `Ctrl+O` opens the last line of work in sight, a click any of the last 400 steps (up to 4 MB of them): a
   line for several steps opens into those, and each of them into all that it said. Again folds it. In the
   terminal's own history `Ctrl+O` asks which step, and prints it.

@@ -15,6 +15,8 @@ pub const italic = "\x1b[3m";
 pub const link = "\x1b[4m";
 pub const struck = "\x1b[9m";
 pub const live = "\x1b[1;93m"; // what goes on now, a question, a mode that is not the usual one
+pub const cool = "\x1b[1;2m"; // a step that has just begun: our grey, but bold,
+pub const hot = "\x1b[1;38;5;208m"; // and one that takes long: orange, as cells.zig sends it
 pub const picked = "\x1b[1m"; // the row that Enter takes
 pub const code = "\x1b[94m"; // code and paths in prose: the terminal's bright blue
 pub const good = "\x1b[32m"; // came in, went well
@@ -29,6 +31,16 @@ pub const dot = "●"; // before the model's words, and a change
 pub const pick = "›"; // before yours, and what is chosen
 pub const spin = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
 
+/// The live line heats up: how long the step that runs has been running shows in its colour. Three
+/// fixed steps, nothing in between, and never red: that is for errors.
+pub fn heat(ms: i64) []const u8 {
+    return if (ms < 10_000) cool else if (ms < 60_000) live else hot;
+}
+
+test "theme: a step is grey, yellow after 10 seconds, orange after a minute" {
+    for ([_]struct { i64, []const u8 }{ .{ 0, cool }, .{ 9_000, cool }, .{ 11_000, live }, .{ 59_000, live }, .{ 61_000, hot }, .{ 3_600_000, hot } }) |x| try std.testing.expectEqualStrings(x[1], heat(x[0]));
+}
+
 pub const Theme = struct {
     /// backgrounds, as SGR sequences ("" on an unknown terminal)
     panel: Tone = .{},
@@ -39,6 +51,8 @@ pub const Theme = struct {
     del_word: Tone = .{},
     grey: u32 = 0, // `dim`, as cells.zig has colours; 0: the terminal's own
     warm: u32 = 0, // `live` on a light ground, the same way
+    glow: u32 = 0, // and `hot`; 0: it stays yellow
+    few: bool = false, // the terminal has only 16 colours
     rule: Tone = .{ .b = [_]u8{ 0x1b, '[', '2', 'm' } ++ @as([36]u8, @splat(0)), .n = 4 }, // lines across
     bg: ?[3]u8 = null,
     full: bool = false, // 24-bit colour
@@ -87,6 +101,7 @@ pub fn from(bg: Rgb, full: bool) Theme {
     const g: u8 = if (light) 0x6b else 0xa6;
     const l: u8 = if (light) 0xa8 else 0x70;
     t.grey = if (full) 3 << 24 | @as(u32, g) << 16 | @as(u32, g) << 8 | g else 2 << 24 | @as(u32, if (light) 242 else 248);
+    t.glow = if (full) 3 << 24 | @as(u32, if (light) 0xc04000 else 0xff8018) else 2 << 24 | @as(u32, if (light) 130 else 208);
     if (light) t.warm = if (full) 3 << 24 | 0x884900 else 2 << 24 | 94;
     var b: [40]u8 = undefined;
     t.rule = .of(if (full) std.fmt.bufPrint(&b, "\x1b[38;2;{d};{d};{d}m", .{ l, l, l }) catch unreachable else if (light) "\x1b[38;5;248m" else "\x1b[38;5;242m");
@@ -149,6 +164,8 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     rest(gpa, s, keys);
     const full = fullColour(env("COLORTERM"), env("TERM"));
     var t: Theme = if (bg) |c| from(c, full) else .{};
+    t.few = !full and std.mem.indexOf(u8, env("TERM"), "256") == null;
+    if (t.few) t.glow = 0;
     t.sync = synced(s);
     t.keys = tellsKeys(s);
     t.pictures = pics and pictures.answered(s, pictures.known_name());
@@ -264,6 +281,7 @@ test "chat theme: grey can be read on every background, 4.5 to 1" {
         try std.testing.expect(T.contrast(g, bg) >= 4.5);
         if (t.warm != 0) try std.testing.expect(T.contrast(.{ @truncate(t.warm >> 16), @truncate(t.warm >> 8), @truncate(t.warm) }, bg) >= 4.5);
         try std.testing.expect(T.contrast(g, try T.rgb(t.user.seq())) >= 4.0); // the mark before your own words
+        try std.testing.expect(T.contrast(.{ @truncate(t.glow >> 16), @truncate(t.glow >> 8), @truncate(t.glow) }, bg) >= 4.5);
     }
 }
 

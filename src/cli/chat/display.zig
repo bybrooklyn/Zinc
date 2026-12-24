@@ -388,6 +388,7 @@ pub const Display = struct {
         thought: []const u8,
         read: [2]usize, // of the prompt, and all of it (0: not known)
         tail: []const u8, // the last rows of the command that runs
+        since: i64, // when the step that runs began (term.nowMs)
     };
 
     /// What goes on, for the rows over the line: a few words, the tokens written since the
@@ -410,6 +411,7 @@ pub const Display = struct {
             .thought = thought[0..n],
             .read = if (d.st.phase == .prompt) .{ d.st.done, d.st.total } else .{ 0, 0 },
             .tail = if (d.st.phase == .tool and d.st.command) d.printing(tail) else "",
+            .since = d.st.since,
         };
     }
 
@@ -500,6 +502,7 @@ pub const Display = struct {
         defer d.lock.unlock(d.io);
         if (what.len > 0) return d.st.setTool(what);
         d.st.tool_len = 0;
+        d.st.enter(1);
         d.st.phase = .prompt;
     }
 
@@ -507,10 +510,14 @@ pub const Display = struct {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
         const off = !d.on;
+        const step = d.st.step;
+        const since = d.st.since;
         d.lock.unlock(d.io);
         if (off) try d.startLive(); // the terminal's own tool, after the reply that called it
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        d.st.step = step; // (a command that asked for something and goes on is the same step)
+        d.st.since = since;
         const does = "Run ";
         d.st.command = std.mem.startsWith(u8, line, does);
         var b: [192]u8 = undefined;
@@ -951,6 +958,7 @@ pub const Display = struct {
             d.lock.lockUncancelable(d.io);
             defer d.lock.unlock(d.io);
             d.st = .{};
+            d.st.enter(1);
             d.t0 = std.Io.Timestamp.now(d.io, .awake);
             return;
         }
@@ -1028,6 +1036,7 @@ pub const Display = struct {
 
     /// Erase the live area and stop the ticker. Caller holds `lock` (Locked) or not.
     fn stopLiveLocked(d: *Display) void {
+        d.st.enter(4);
         d.st.phase = .writing;
         if (d.on) {
             if (d.tty) d.width = term.width(1);
@@ -1115,6 +1124,7 @@ pub const Display = struct {
         }
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        d.st.enter(3);
         d.st.phase = .thinking;
         d.chunks += @intFromBool(bytes.len > 0);
         d.st.gen_tokens = d.think_n;
@@ -1550,4 +1560,38 @@ test "a long command that asks is wrapped inside the margin" {
         if (n > 0) try std.testing.expect(std.mem.startsWith(u8, l, "  "));
     }
     try std.testing.expect(n >= 5);
+}
+
+test "a step begins anew with what runs, not with its words: the same command twice is two, a file's next line is none" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = true, .gpa = a, .docked = true };
+    defer d.deinit();
+    const s = d.sink();
+    const T = struct {
+        /// Whether it began anew since the last look.
+        fn anew(x: *Display) bool {
+            defer x.st.since = 5;
+            return x.st.since != 5;
+        }
+    };
+    d.begin();
+    try std.testing.expect(T.anew(&d));
+    try s.thinking(s.ctx, "a");
+    try std.testing.expect(T.anew(&d));
+    try s.thinking(s.ctx, "b");
+    try std.testing.expect(!T.anew(&d));
+    s.writing.?(s.ctx, "write_file", "a.py", 1, 8);
+    try std.testing.expect(T.anew(&d));
+    s.writing.?(s.ctx, "write_file", "a.py", 12, 96);
+    try std.testing.expect(!T.anew(&d));
+    for (0..2) |_| {
+        try s.tool_start.?(s.ctx, "Run make");
+        try std.testing.expect(T.anew(&d));
+        try s.tool_start.?(s.ctx, "Run make"); // (it asked for a host, and goes on)
+        try std.testing.expect(!T.anew(&d));
+        try s.tool.?(s.ctx, "{\"name\":\"run_command\"}", "Ran make", "", true, 5);
+        _ = T.anew(&d);
+    }
 }

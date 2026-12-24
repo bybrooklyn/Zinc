@@ -26,6 +26,7 @@ const View_ = struct {
     spin: []const u8 = "",
     now: []const u8 = "",
     hint: []const u8 = "",
+    heat: []const u8 = theme.live, // the colour of the two before it (theme.heat)
     asks: bool = false, // `now` is a question
     /// behind it: figures that change
     figures: []const u8 = "",
@@ -60,7 +61,7 @@ const Rows = struct {
         r.n += 1;
     }
 
-    fn get(r: *const Rows, i: usize) []const u8 {
+    pub fn get(r: *const Rows, i: usize) []const u8 {
         return r.b.items[if (i == 0) 0 else r.ends[i - 1]..r.ends[i]];
     }
 
@@ -616,7 +617,7 @@ pub const Dock = struct {
         const b = &d.new.b;
         const dim = if (d.color) theme.dim else "";
         const off = if (d.color) theme.reset else "";
-        const live = if (d.color) theme.live else "";
+        const live = if (d.color) v.heat else "";
         const have = d.wide() - 4;
         var cut: [400]u8 = undefined;
         const now = wrap.truncate(&cut, v.now, have);

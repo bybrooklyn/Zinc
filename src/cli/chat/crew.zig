@@ -118,7 +118,7 @@ pub const Crew = struct {
             const title = wrap.truncate(&tb, x.title[0..x.title_n], wide);
             const mark, const tone = switch (x.is) {
                 .waits => .{ "·", dim },
-                .works => .{ spin, if (color) theme.live else "" },
+                .works => .{ spin, if (color) theme.heat(now - x.from) else "" },
                 .done => .{ theme.dot, dim },
                 .failed => .{ theme.dot, if (color) theme.bad else "" },
             };

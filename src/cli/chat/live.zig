@@ -62,6 +62,8 @@ pub const State = struct {
     tool_line: [192]u8 = undefined,
     tool_len: usize = 0,
     command: bool = false, // it is a command: what it prints shows
+    step: u64 = 0, // what runs now, and since when (term.nowMs)
+    since: i64 = 0,
     /// what the model is working on, read off its thinking (tok/headline.zig)
     hl: headline.Headliner = .{},
     thought: Thought = .{},
@@ -75,8 +77,16 @@ pub const State = struct {
         st.thought.add(bytes);
     }
 
+    /// Another step begins; the one that runs already goes on.
+    pub fn enter(st: *State, step: u64) void {
+        if (st.step == step) return;
+        st.step = step;
+        st.since = @import("term.zig").nowMs();
+    }
+
     /// Copies a one-line tool summary into the live area and switches to the tool phase.
     pub fn setTool(st: *State, line: []const u8) void {
+        st.enter(std.hash.Wyhash.hash(9, line[0 .. std.mem.lastIndexOf(u8, line, ", line ") orelse line.len])); // (the line it is at goes on in the same step)
         const n = @min(line.len, st.tool_line.len);
         for (line[0..n], st.tool_line[0..n]) |b, *o| o.* = if (b < 0x20 or b == 0x7f) ' ' else b; // one line, no control bytes
         st.tool_len = n;

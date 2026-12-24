@@ -10,6 +10,8 @@ const Allocator = std.mem.Allocator;
 pub var grey: u32 = 0;
 /// And what stands for the live colour on a light ground, where a bright yellow is not to be seen.
 pub var live: u32 = 0;
+/// And for theme.hot; 0: the live colour, where there is no orange.
+pub var hot: u32 = 0;
 
 /// The colours and the like that are on. A colour: 0 the terminal's own, else its kind << 24.
 pub const Style = struct {
@@ -94,6 +96,7 @@ pub const Style = struct {
     /// As it is sent: dim is a colour of ours, and beside another colour nothing.
     fn sent(s: Style) Style {
         var x = s;
+        if (s.fg == table | 208) x.fg = if (hot != 0) hot else if (live != 0) live else plain | 93;
         if (live != 0 and s.fg == plain | 93) x.fg = live;
         if (grey == 0 or s.on & bit(2) == 0) return x;
         x.on &= ~bit(2);

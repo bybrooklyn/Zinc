@@ -88,6 +88,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.dock.th = &b.theme;
     @import("cells.zig").grey = b.theme.grey; // (0 with NO_COLOR)
     @import("cells.zig").live = b.theme.warm;
+    @import("cells.zig").hot = b.theme.glow;
     const typed = &@import("loading.zig").typed; // while the model loaded
     b.early.insertSlice(c.gpa, 0, typed.items) catch {};
     if (c.leave.line.len > 0) { // it was typed when the chat was left
@@ -179,6 +180,8 @@ const Composer = struct {
     was_busy: bool = false,
     tidy: bool = false, // room is made in the conversation while the user reads
     held_at: i64 = 0, // a message waits since then, though nothing goes on
+    tidy_at: i64 = 0,
+    heat: []const u8 = theme.cool, // of the step that shows
     cond: std.Io.Condition = .init,
     busy: bool = false,
     pace: Pace = .{},
@@ -247,6 +250,7 @@ const Composer = struct {
         b.busy = false;
         b.tidy = !b.waiting.any();
         const go = b.tidy;
+        b.tidy_at = term.nowMs();
         b.dock.unlock();
         if (go) term.ring(); // the box may be asleep (nap)
         if (go) shorten.run(b.c, "", .{ .ctx = b, .f = wanted }) catch {};
@@ -744,6 +748,8 @@ const Composer = struct {
         new.keys = b.theme.keys;
         new.sync = b.theme.sync;
         new.pictures = b.theme.pictures;
+        new.few = b.theme.few;
+        if (new.few) new.glow = 0;
         { // (the chat's thread writes with it, under a lock that comes before the dock's)
             b.dock.unlock();
             defer b.dock.lock();
@@ -754,6 +760,7 @@ const Composer = struct {
         }
         @import("cells.zig").grey = new.grey;
         @import("cells.zig").live = new.warm;
+        @import("cells.zig").hot = new.glow;
         b.dock.clear();
     }
 
@@ -1046,7 +1053,11 @@ const Composer = struct {
             v.spin = b.turn(now);
             const what = if (b.stop.load(.acquire)) "Stopping" else if (b.eof) "Finishing this step, then it closes" else sb.now();
             v.now = b.steady(what, now);
-            if (std.mem.eql(u8, v.now, what)) v.read = sb.read;
+            if (std.mem.eql(u8, v.now, what)) {
+                v.read = sb.read;
+                b.heat = theme.heat(now - sb.since);
+            }
+            v.heat = b.heat;
             var ca: [16]u8 = undefined;
             var cb: [16]u8 = undefined;
             var w: std.Io.Writer = .fixed(&rb);
@@ -1062,6 +1073,7 @@ const Composer = struct {
             b.was_busy = false;
             v.spin = b.turn(now);
             v.now = "Making room in the conversation";
+            v.heat = theme.heat(now - b.tidy_at);
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         } else {
             b.was_busy = false;
@@ -1069,6 +1081,7 @@ const Composer = struct {
             if (!b.waiting.any()) b.held_at = 0 else if (b.held_at == 0) b.held_at = now else if (now - b.held_at > 700) {
                 v.spin = b.turn(now);
                 v.now = "Getting ready";
+                v.heat = theme.heat(now - b.held_at);
                 v.figures = figures(&nb, now - b.held_at, 0);
             }
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
@@ -1148,12 +1161,63 @@ const Pace = struct {
     }
 };
 
+test "chat composer: the live line heats up with the step that runs, its figures stay grey" {
+    const a = std.testing.allocator;
+    const cells = @import("cells.zig");
+    defer {
+        cells.grey = 0;
+        cells.live = 0;
+        cells.hot = 0;
+    }
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
+    var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
+    defer c.deinit();
+    c.disp.docked = true;
+    var hist = History.init(a, 4);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .busy = true, .dock = .{ .gpa = a, .io = c.io, .fd = -1, .scr = .{ .gpa = a } }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    defer {
+        b.dock.scr.?.deinit();
+        for ([_]*std.ArrayList(u8){ &b.dock.pend, &b.dock.past, &b.dock.o, &b.dock.new.b, &b.dock.was.b, &b.dock.of }) |l| l.deinit(a);
+        b.dock.starts.deinit(a);
+    }
+    var sb: info.Bar = .{};
+    @memcpy(sb.nb[0..12], "Running make");
+    sb.nn = 12;
+    const now = term.nowMs();
+    b.since = now - 300_000; // the whole of it is old: that does not count
+    for ([_]struct { i64, []const u8 }{ .{ 9_000, theme.cool }, .{ 11_000, theme.live }, .{ 59_000, theme.live }, .{ 61_000, theme.hot }, .{ 1_000, theme.cool } }) |x| {
+        sb.since = now - x[0];
+        b.draw(&sb);
+        const l = for (0..b.dock.was.n) |i| {
+            if (std.mem.indexOf(u8, b.dock.was.get(i), "Running make") != null) break b.dock.was.get(i);
+        } else return error.TestUnexpectedResult;
+        errdefer std.debug.print("{d} ms: {s}\n", .{ x[0], l });
+        try std.testing.expect(std.mem.startsWith(u8, l, x[1]));
+        try std.testing.expect(std.mem.indexOf(u8, l, "Running make" ++ theme.reset ++ theme.dim ++ text.sep ++ "5m 00s") != null);
+    }
+    // what is sent for it: orange where there is one, else yellow, and never red
+    const dark = theme.from(.{ 0, 0, 0 }, true);
+    for ([_]struct { u32, u32, []const u8 }{ .{ dark.glow, 0, "38;2;255;128;24" }, .{ 0, 0, "93" }, .{ 2 << 24 | 208, 0, "38;5;208" } }) |x| {
+        cells.hot = x[0];
+        cells.live = x[1];
+        var pen: cells.Pen = .{};
+        var o: std.ArrayList(u8) = .empty;
+        defer o.deinit(a);
+        try pen.row(a, &o, 1, null, theme.hot ++ "x", 5);
+        try std.testing.expect(std.mem.indexOf(u8, o.items, x[2]) != null and std.mem.indexOf(u8, o.items, "31") == null);
+    }
+}
+
 test "chat composer: another background turns the theme, and what the terminal can do stays" {
     const a = std.testing.allocator;
     const cells = @import("cells.zig");
     defer {
         cells.grey = 0;
         cells.live = 0;
+        cells.hot = 0;
     }
     var none: std.Io.Writer.Discarding = .init(&.{});
     var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
