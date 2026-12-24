@@ -1,10 +1,13 @@
 //! The sandbox's way onto the web. Its network stays its own and empty, but for one listening
 //! socket that is made inside it and served from here: an HTTP proxy, which every program finds
 //! in http_proxy. It looks a name up itself and connects only to a public address it has
-//! checked, so nothing in the sandbox reaches this computer, its LAN or its tailnet. Linux only.
+//! checked, so nothing in the sandbox reaches this computer, its LAN or its tailnet. macOS has no
+//! network of its own for a process: there the socket is on this computer's loopback (`listen`), and
+//! the sandbox lets a command connect to that port alone (seatbelt.zig).
 const std = @import("std");
 const web = @import("web.zig");
-const linux = std.os.linux;
+const mac = @import("builtin").os.tag == .macos;
+const linux = if (mac) @import("../sys/mac_linux.zig") else std.os.linux;
 const c = std.c;
 const off = @import("builtin").os.tag != .linux;
 const gpa = std.heap.c_allocator;
@@ -53,6 +56,23 @@ pub const Join = struct {
         return null;
     }
 };
+
+/// macOS: the proxy on a loopback port of its own.
+pub fn listen(open: bool) ?*Net {
+    const fd = linux.socket(c.AF.INET, c.SOCK.STREAM, 0);
+    if (fd < 0) return null;
+    var sa: c.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+    var len: c.socklen_t = @sizeOf(c.sockaddr.in);
+    if (c.bind(fd, @ptrCast(&sa), len) == 0 and c.listen(fd, 128) == 0 and c.getsockname(fd, @ptrCast(&sa), &len) == 0) if (gpa.create(Net)) |n| {
+        n.* = .{ .fd = fd, .port = std.mem.bigToNative(u16, sa.port), .gate = .init(if (open) .open else .shut) };
+        if (std.Thread.spawn(.{}, Net.accept, .{n})) |t| {
+            n.thread = t;
+            return n;
+        } else |_| gpa.destroy(n);
+    } else |_| {};
+    _ = c.close(fd);
+    return null;
+}
 
 /// From bwrap's --info-fd: {"child-pid": 123, ...}
 fn childPid(fd: i32) ?i32 {
@@ -128,6 +148,7 @@ fn ready(fd: i32, events: i16, ms: i32) bool {
 
 pub const Net = struct {
     fd: i32,
+    port: u16 = port,
     gate: std.atomic.Value(enum(u8) { open, shut, taken, wanted, closed }),
     thread: std.Thread = undefined,
     refs: std.atomic.Value(u32) = .init(1), // a lookup can outlast the command
@@ -163,9 +184,11 @@ pub const Net = struct {
     /// The command is over: what it could not reach first, if anything.
     pub fn stop(n: *Net, a: std.mem.Allocator) !?[]const u8 {
         n.stopped.store(true, .release);
-        _ = c.shutdown(n.fd, linux.SHUT.RDWR);
-        n.thread.join();
-        _ = c.close(n.fd);
+        if (comptime mac) @import("../sys/pc.zig").closeListener(n.fd, n.port, n.thread) else {
+            _ = c.shutdown(n.fd, linux.SHUT.RDWR);
+            n.thread.join();
+            _ = c.close(n.fd);
+        }
         defer n.release();
         return try a.dupe(u8, n.note.get() orelse return null);
     }
@@ -216,7 +239,7 @@ pub const Net = struct {
 
     fn accept(n: *Net) void {
         while (true) {
-            const fd = c.accept4(n.fd, null, null, linux.SOCK.CLOEXEC);
+            const fd = if (comptime mac) linux.accept4(n.fd) else c.accept4(n.fd, null, null, linux.SOCK.CLOEXEC);
             if (n.stopped.load(.acquire)) return if (fd >= 0) {
                 _ = c.close(fd);
             };
@@ -310,7 +333,7 @@ pub const Net = struct {
     fn connect(n: *Net, sa: *c.sockaddr, len: c.socklen_t, to: u16) !i32 {
         try check(sa);
         @as(*c.sockaddr.in, @ptrCast(@alignCast(sa))).port = std.mem.nativeToBig(u16, to); // the same place in both kinds
-        const fd = c.socket(sa.family, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0);
+        const fd = (if (comptime mac) linux.socket else c.socket)(sa.family, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0);
         if (fd < 0) return error.NoSocket;
         errdefer _ = c.close(fd);
         _ = c.connect(fd, sa, len);
@@ -350,6 +373,7 @@ fn check(sa: *const c.sockaddr) !void {
     if (sa.family == linux.AF.INET) return web.checkIp(.{ .ip4 = .{ .bytes = b[0..4].*, .port = 0 } });
     if (sa.family != linux.AF.INET6) return error.PrivateAddress;
     try web.checkIp(.{ .ip6 = .{ .bytes = b[0..16].*, .port = 0 } });
+    if (comptime mac) return if (@import("../sys/mac_linux.zig").neighbour(b[0..8].*)) error.PrivateAddress;
     const fd = c.open("/proc/net/if_inet6", .{ .CLOEXEC = true });
     defer _ = c.close(fd);
     var buf: [8192]u8 = undefined;

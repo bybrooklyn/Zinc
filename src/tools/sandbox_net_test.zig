@@ -6,11 +6,13 @@ const Box = @import("shell_test.zig").Box;
 const testing = std.testing;
 const io = testing.io;
 const c = std.c;
+const mac = @import("builtin").os.tag == .macos;
 
 const Web = struct {
     fd: i32,
     port: u16,
     n: usize = 0,
+    over: std.atomic.Value(bool) = .init(false),
     t: std.Thread = undefined,
 
     fn start(w: *Web) !void {
@@ -25,10 +27,10 @@ const Web = struct {
     fn serve(w: *Web) void {
         while (true) {
             const fd = c.accept(w.fd, null, null);
-            if (fd < 0) return;
-            w.n += 1;
+            if (fd < 0 or w.over.load(.acquire)) return;
             var b: [4096]u8 = undefined;
             const k = c.read(fd, &b, b.len);
+            if (!mac or k > 0) w.n += 1; // (there shell_mac.zig itself asks whether something listens)
             const direct = k > 0 and std.mem.startsWith(u8, b[0..@intCast(k)], "GET /x HTTP/1.1\r\n") and std.mem.indexOf(u8, b[0..@intCast(k)], "Proxy-") == null;
             const s = if (direct) "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello" else "HTTP/1.1 400 No\r\nContent-Length: 0\r\n\r\n";
             _ = c.write(fd, s.ptr, s.len);
@@ -36,6 +38,8 @@ const Web = struct {
         }
     }
     fn stop(w: *Web) void {
+        w.over.store(true, .release);
+        if (mac) return @import("../sys/pc.zig").closeListener(w.fd, w.port, w.t);
         _ = c.shutdown(w.fd, c.SHUT.RDWR);
         w.t.join();
         _ = c.close(w.fd);
@@ -59,7 +63,7 @@ const Asked = struct {
 };
 
 test "sandbox net: this computer, its networks and other ports are refused, by name, number and proxy" {
-    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (@import("builtin").os.tag != .linux and @import("builtin").os.tag != .macos) return error.SkipZigTest;
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
@@ -83,7 +87,7 @@ test "sandbox net: this computer, its networks and other ports are refused, by n
 }
 
 test "sandbox net: a request goes through, plain and by tunnel; nothing else does without a network" {
-    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (@import("builtin").os.tag != .linux and @import("builtin").os.tag != .macos) return error.SkipZigTest;
     var b: Box = undefined;
     try b.init();
     defer b.deinit();

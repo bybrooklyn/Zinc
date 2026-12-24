@@ -1,4 +1,5 @@
-//! shell.zig in the real sandbox (skipped where bubblewrap does not work).
+//! shell.zig in the real sandbox (skipped where there is none). On macOS the same tests run
+//! against shell_mac.zig; what only that one does is in shell_mac_test.zig.
 const std = @import("std");
 const shell = @import("shell.zig");
 const testing = std.testing;
@@ -11,7 +12,7 @@ pub const Box = struct {
     cache: []const u8,
 
     pub fn init(b: *Box) !void {
-        if (@import("sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+        if (shell.check(testing.allocator, io) != null) return error.SkipZigTest;
         b.tmp = testing.tmpDir(.{});
         b.ar = .init(testing.allocator);
         try b.tmp.dir.createDirPath(io, "p/.git/hooks");
@@ -50,23 +51,24 @@ test "shell: with `tmp`, /tmp is kept between runs; without, each has its own" {
     try b.init();
     defer b.deinit();
     const a = b.ar.allocator();
-    try testing.expectEqualStrings("", (try b.run("echo x > /tmp/f")).text);
-    try testing.expect((try b.run("cat /tmp/f")).code != 0);
-    var o: shell.Options = .{ .root = b.root, .command = "echo x > /tmp/f", .cache = b.cache, .tmp = try std.fmt.allocPrint(a, "{s}/../tmp/1", .{b.root}) };
+    const f = comptime shell.own_tmp ++ "/f";
+    try testing.expectEqualStrings("", (try b.run("echo x > " ++ f)).text);
+    try testing.expect((try b.run("cat " ++ f)).code != 0);
+    var o: shell.Options = .{ .root = b.root, .command = "echo x > " ++ f, .cache = b.cache, .tmp = try std.fmt.allocPrint(a, "{s}/../tmp/1", .{b.root}) };
     try testing.expectEqual(@as(i32, 0), (try shell.run(a, io, o)).code);
-    o.command = "cat /tmp/f";
+    o.command = "cat " ++ f;
     try testing.expectEqualStrings("x\n", (try shell.run(a, io, o)).text);
 }
 
 test "shell: a command gets none of our open files, inside or outside" {
-    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
+    const mac = @import("builtin").os.tag == .macos;
     const fd = std.c.open("/dev/null", .{});
     defer _ = std.c.close(fd);
     for ([_]bool{ false, true }) |out| {
-        const r = try shell.run(b.ar.allocator(), io, .{ .root = b.root, .command = "ls /proc/self/fd | wc -l", .cache = b.cache, .outside = out });
+        const r = try shell.run(b.ar.allocator(), io, .{ .root = b.root, .command = if (mac) "perl -e 'print 1 + grep { -e qq(/dev/fd/$_) } 0 .. 255'; echo" else "ls /proc/self/fd | wc -l", .cache = b.cache, .outside = out });
         try testing.expectEqualStrings("4\n", r.text); // 0 to 2, and the folder ls reads
     }
 }
@@ -171,6 +173,7 @@ test "shell: a failed command's long output is shortened to its errors, and all 
 }
 
 test "shell: another file can stand in the place of one of the project's" {
+    if (@import("builtin").os.tag == .macos) return error.SkipZigTest; // no mounts there (check.zig looks before the change)
     var b: Box = undefined;
     try b.init();
     defer b.deinit();

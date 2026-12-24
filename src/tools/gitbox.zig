@@ -12,6 +12,7 @@ const join = std.fs.path.join;
 const cwd = std.Io.Dir.cwd;
 
 const Kind = enum { none, dir, file, other };
+pub const git_file = "/zn-gitignore"; // the user's list of files to pass over, in the sandbox
 
 pub const Box = struct {
     io: std.Io,
@@ -158,7 +159,6 @@ fn elsewhere(a: Allocator, io: std.Io, root: []const u8, dot: []const u8) !?[]co
 /// From `git config`, as the user's own git sees it here: their name, hooks and included files
 /// in the project, and the few settings without which a commit would come out different.
 fn settings(b: *Box, a: Allocator, dir: ?[]const u8) !void {
-    const git_file = "/zn-gitignore";
     var pass: std.ArrayList([2][]const u8) = .empty;
     // no upkeep that deletes, and no note in the (read-only) settings about a new branch
     try pass.appendSlice(a, &.{ .{ "gc.auto", "0" }, .{ "maintenance.auto", "false" }, .{ "branch.autoSetupMerge", "false" } });

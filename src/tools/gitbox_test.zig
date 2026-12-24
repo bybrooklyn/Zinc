@@ -6,6 +6,11 @@ const Box = @import("shell_test.zig").Box;
 const testing = std.testing;
 const io = testing.io;
 
+/// macOS refuses at once what Linux takes away again within 50 ms.
+fn refused(text: []const u8) bool {
+    return @import("builtin").os.tag == .macos and std.mem.indexOf(u8, text, "Operation not permitted") != null;
+}
+
 const Repo = struct {
     b: Box,
 
@@ -66,7 +71,7 @@ test "gitbox: nothing in .git that runs a program can be written" {
         "echo '[core]' > .git/config.worktree; sleep 5", "cd .git && mv hooks h && mkdir hooks",
     }) |cmd| {
         const x = try r.b.run(cmd);
-        if (x.code == 0) {
+        if (x.code == 0 and !refused(x.text)) {
             std.debug.print("went through: {s}\n", .{cmd});
             return error.TestUnexpectedResult;
         }
@@ -122,7 +127,8 @@ test "gitbox: a repository in the project does not get into git; one that a comm
     try plain.tmp.dir.access(io, "p/.git/config", .{});
     try plain.tmp.dir.deleteTree(io, "p/.git");
     // the folder itself as a repository
-    try testing.expect(std.mem.indexOf(u8, (try plain.run("mkdir objects refs; echo 'ref: refs/heads/main' > HEAD")).text, "decides what programs git runs") != null);
+    const head = try plain.run("mkdir objects refs; echo 'ref: refs/heads/main' > HEAD");
+    try testing.expect(refused(head.text) or std.mem.indexOf(u8, head.text, "decides what programs git runs") != null);
     try testing.expectError(error.FileNotFound, plain.tmp.dir.access(io, "p/HEAD", .{}));
     // a .git file that a command wrote opens nothing
     try testing.expect(std.mem.indexOf(u8, (try plain.run("echo 'gitdir: ../secret' > .git")).text, "led somewhere else") != null);
@@ -157,7 +163,7 @@ test "gitbox: hooks kept in the project, and files the settings include, are rea
     try r.host("mkdir -p tools/hooks && echo x > tools/hooks/pre-push && git config core.hooksPath tools/hooks && echo '[alias]' > shared.conf && git config include.path ../shared.conf");
     for ([_][]const u8{ "echo y > tools/hooks/pre-push", "echo y > tools/hooks/pre-commit", "mv tools t", "echo y > shared.conf", "rm shared.conf" }) |cmd| {
         const x = try r.b.run(cmd);
-        if (x.code == 0) {
+        if (x.code == 0 and !refused(x.text)) {
             std.debug.print("went through: {s}\n", .{cmd});
             return error.TestUnexpectedResult;
         }

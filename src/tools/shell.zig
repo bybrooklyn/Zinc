@@ -1,7 +1,8 @@
 //! A command in the project's folder for `zn chat`, in run_code's bubblewrap sandbox: the
 //! folder is writable at its own path, git works but for what could start a program outside
 //! (gitbox.zig), the web is there but nothing nearer (sandbox_net.zig), and of HOME only the
-//! programs on PATH are visible. Builds keep their caches in a HOME of their own. Linux only.
+//! programs on PATH are visible. Builds keep their caches in a HOME of their own. That is Linux;
+//! shell_mac.zig keeps the same rules with macOS's own sandbox.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const sandbox = @import("sandbox.zig");
@@ -11,6 +12,7 @@ const net_zig = @import("sandbox_net.zig");
 const held_zig = @import("held.zig");
 const linux = std.os.linux;
 const win = @import("builtin").os.tag == .windows;
+const mac = @import("builtin").os.tag == .macos;
 const Allocator = std.mem.Allocator;
 
 const squeeze = @import("squeeze.zig").squeeze;
@@ -21,6 +23,12 @@ const tail_max = 24 << 10; // and this much of the end, where the errors are
 const whole_max = 4 << 20; // and this much of all of it is saved for `read_file`
 var spills: std.atomic.Value(u32) = .init(0);
 pub const guest_home = "/zn-home";
+pub const own_tmp = if (mac) "$TMPDIR" else "/tmp"; // what a command calls its own folder for scratch files
+
+/// Null when commands run in a sandbox here, else why not. Without one there are no commands.
+pub fn check(gpa: Allocator, io: std.Io) ?[]const u8 {
+    return if (comptime mac) @import("shell_mac.zig").check(gpa, io) else sandbox.check(gpa, io);
+}
 
 pub const Options = struct {
     root: []const u8, // absolute, its links followed
@@ -60,14 +68,14 @@ pub const Log = struct {
     name: []const u8 = "",
     file: ?std.Io.File = null,
 
-    fn follow(l: *Log, io: std.Io, so_far: []const u8, new: []const u8) void {
+    pub fn follow(l: *Log, io: std.Io, so_far: []const u8, new: []const u8) void {
         if (!l.want.load(.acquire)) return;
         const first = l.file == null;
         if (first) l.file = into(io, l.dir, l.name) catch return;
         l.file.?.writeStreamingAll(io, if (first) so_far else new) catch {};
     }
 
-    fn close(l: *Log, io: std.Io) void {
+    pub fn close(l: *Log, io: std.Io) void {
         if (l.file) |f| f.close(io);
         l.file = null;
     }
@@ -79,13 +87,14 @@ pub const Out = struct { text: []const u8, code: i32, end: End, ms: u64, connect
 /// A pipe fails when any part does (`test | tail` would hide a failed test); a writer cut
 /// off by `head` (141, SIGPIPE) is no failure. A job left in the background is named, or the
 /// model waits for it in the next command.
-const run_line = "set -o pipefail; exec 2>&1; eval \"$1\"; c=$?; [ $c = 141 ] && c=0; " ++
+pub const run_line = "set -o pipefail; exec 2>&1; eval \"$1\"; c=$?; [ $c = 141 ] && c=0; " ++
     "[ -n \"$(jobs -pr)\" ] && printf '\\n%s\\n' '" ++ left_behind ++ "'; exit $c";
 pub const left_behind = "[A background process was still running and has been ended with this command: start and use it in one command.]";
 
 pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     if (win) return error.BwrapMissing;
     if (o.command.len > 100 << 10) return error.TooLarge; // one argument holds 128 KiB
+    if (comptime mac) return @import("shell_mac.zig").run(a, io, o);
     if (o.outside) return runOutside(a, io, o);
     const bwrap = sandbox.which(a, io, "bwrap") orelse return error.BwrapMissing;
     const filter = try seccomp.memfd(a);
@@ -148,7 +157,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     return .{ .text = text.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(ms(io) - t0), .connected = connected };
 }
 
-fn note(a: Allocator, text: *std.ArrayList(u8), comptime fmt: []const u8, v: anytype) !void {
+pub fn note(a: Allocator, text: *std.ArrayList(u8), comptime fmt: []const u8, v: anytype) !void {
     if (text.items.len > 0 and text.items[text.items.len - 1] != '\n') try text.append(a, '\n');
     try text.print(a, "[" ++ fmt ++ "]\n", v);
 }
@@ -157,15 +166,7 @@ fn note(a: Allocator, text: *std.ArrayList(u8), comptime fmt: []const u8, v: any
 /// it ends together.
 fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     const setsid = sandbox.which(a, io, "setsid") orelse return error.SetsidMissing;
-    var env = std.process.Environ.Map.init(a);
-    var it = std.c.environ;
-    while (it[0]) |kv| : (it += 1) {
-        const s = std.mem.span(kv);
-        const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
-        try env.put(s[0..eq], s[eq + 1 ..]);
-    }
-    const set = [_][2][]const u8{ .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GH_PAGER", "cat" }, .{ "GIT_TERMINAL_PROMPT", "0" }, .{ "GH_PROMPT_DISABLED", "1" }, .{ "GIT_EDITOR", "true" } };
-    for (set) |s| try env.put(s[0], s[1]);
+    var env = try outsideEnv(a);
     const t0 = ms(io);
     keepOwn();
     var child = try std.process.spawn(io, .{
@@ -195,6 +196,20 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     return .{ .text = try out.said(a, io, o, code != 0), .code = code, .end = end, .ms = @intCast(ms(io) - t0) };
 }
 
+/// The user's own environment, without colours, pagers and questions.
+pub fn outsideEnv(a: Allocator) !std.process.Environ.Map {
+    var env = std.process.Environ.Map.init(a);
+    var it = std.c.environ;
+    while (it[0]) |kv| : (it += 1) {
+        const s = std.mem.span(kv);
+        const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
+        try env.put(s[0..eq], s[eq + 1 ..]);
+    }
+    const set = [_][2][]const u8{ .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GH_PAGER", "cat" }, .{ "GIT_TERMINAL_PROMPT", "0" }, .{ "GH_PROMPT_DISABLED", "1" }, .{ "GIT_EDITOR", "true" } };
+    for (set) |s| try env.put(s[0], s[1]);
+    return env;
+}
+
 /// None of our open files go to a command: a socket of ours leads out of the sandbox, and the
 /// terminal takes keys and shows anything.
 fn keepOwn() void {
@@ -209,7 +224,7 @@ fn available(io: std.Io) u64 {
     return 1024 * (std.fmt.parseInt(u64, std.mem.trim(u8, std.mem.sliceTo(s[at..], 'k'), " "), 10) catch 0);
 }
 
-fn ms(io: std.Io) i64 {
+pub fn ms(io: std.Io) i64 {
     return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
 }
 
@@ -280,7 +295,7 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
 /// A folder of programs, read-only. Installers like to keep a login beside their bin
 /// (~/.fly/config.yml): of a hidden folder's own files only the programs show, and of another
 /// folder none of the hidden ones.
-fn show(a: Allocator, io: std.Io, v: *std.ArrayList([]const u8), p: []const u8, home: []const u8) !void {
+pub fn show(a: Allocator, io: std.Io, v: *std.ArrayList([]const u8), p: []const u8, home: []const u8) !void {
     var d = std.Io.Dir.cwd().openDir(io, p, .{ .iterate = true }) catch return;
     defer d.close(io);
     try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
@@ -304,7 +319,7 @@ fn show(a: Allocator, io: std.Io, v: *std.ArrayList([]const u8), p: []const u8, 
 
 /// A file or folder the command names, where it is and as ~ and $HOME lead to it inside. The
 /// logins in it stay out by their names; a folder too big to look through does not show.
-fn showNamed(a: Allocator, io: std.Io, v: *std.ArrayList([]const u8), p: []const u8, home: []const u8, root: []const u8) !void {
+pub fn showNamed(a: Allocator, io: std.Io, v: *std.ArrayList([]const u8), p: []const u8, home: []const u8, root: []const u8) !void {
     for ([_][]const u8{ "/usr", "/opt", "/tmp", "/dev", "/proc", "/etc" }) |d| if (std.mem.eql(u8, p, d) or under(p, d)) return; // there as far as it may be
     if (p.len < 2 or std.mem.eql(u8, p, root) or under(root, p) or under(p, root)) return;
     std.Io.Dir.cwd().access(io, p, .{}) catch return;
@@ -373,13 +388,13 @@ test "shell: a folder of programs comes without the secrets beside them" {
         try std.testing.expectEqual(x[2], std.mem.indexOf(u8, all, try std.fmt.allocPrint(a, "{s} {s}/{s}", .{ x[0], home, x[1] })) != null);
 }
 
-fn under(p: []const u8, dir: []const u8) bool {
+pub fn under(p: []const u8, dir: []const u8) bool {
     return dir.len > 0 and std.mem.startsWith(u8, p, dir) and p.len > dir.len and p[dir.len] == '/';
 }
 
 /// What a PATH folder in HOME needs to work: for `x/bin` all of x (its lib is beside it), but
 /// never HOME itself, and of ~/.cargo and ~/.local (which hold secrets and data) only the bin.
-fn programs(d_in: []const u8, home: []const u8) ?[]const u8 {
+pub fn programs(d_in: []const u8, home: []const u8) ?[]const u8 {
     const d = std.mem.trimEnd(u8, d_in, "/");
     if (!under(d, home)) return null;
     if (!std.mem.eql(u8, std.fs.path.basename(d), "bin")) return d;
@@ -390,13 +405,13 @@ fn programs(d_in: []const u8, home: []const u8) ?[]const u8 {
 }
 
 /// An output's start and end; what lies between is counted, and saved whole (`save`).
-const Kept = struct {
+pub const Kept = struct {
     head: std.ArrayList(u8) = .empty,
     tail: std.ArrayList(u8) = .empty,
     all: std.ArrayList(u8) = .empty, // all of it, up to `whole_max`
     cut: usize = 0,
 
-    fn add(k: *Kept, a: Allocator, s: []const u8) !void {
+    pub fn add(k: *Kept, a: Allocator, s: []const u8) !void {
         try k.all.appendSlice(a, s[0..@min(s.len, whole_max -| k.all.items.len)]);
         const n = @min(s.len, head_max - k.head.items.len);
         try k.head.appendSlice(a, s[0..n]);
@@ -412,7 +427,7 @@ const Kept = struct {
     }
 
     /// What the model gets of it.
-    fn said(k: *Kept, a: Allocator, io: std.Io, o: Options, failed: bool) ![]const u8 {
+    pub fn said(k: *Kept, a: Allocator, io: std.Io, o: Options, failed: bool) ![]const u8 {
         k.drop();
         const whole = k.head.items.len + k.cut + k.tail.items.len <= whole_max;
         if (o.out == .usual or (o.out == .errors and o.tmp == null)) return k.text(a, o.root, try k.save(a, io, o.tmp));
@@ -536,6 +551,9 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
 
 test {
     _ = @import("shell_test.zig");
+    _ = @import("seatbelt.zig");
+    _ = @import("mac_xcrun.zig");
+    _ = @import("shell_mac_test.zig");
     _ = @import("jobs.zig");
     _ = @import("squeeze.zig");
     _ = gitbox;
