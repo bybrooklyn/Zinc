@@ -42,7 +42,6 @@ pub const Hooks = struct {
     dir: []const u8 = "", // for the input files
     root: []const u8 = "",
     log: []const u8 = "", // the conversation's file
-    count: std.atomic.Value(u32) = .init(0),
 
     pub fn any(h: *const Hooks, e: Event) bool {
         for (h.all) |x| if (x.event == e) return true;
@@ -105,7 +104,7 @@ pub const Hooks = struct {
         try o.put(a, "permission_mode", .{ .string = mode });
         for (more.keys(), more.values()) |k, v| try o.put(a, k, v);
         try std.Io.Dir.cwd().createDirPath(io, h.dir);
-        const f = try std.fmt.allocPrint(a, "{s}/hook-{d}-{d}.json", .{ h.dir, std.c.getpid(), h.count.fetchAdd(1, .monotonic) });
+        const f = try std.fmt.allocPrint(a, "{s}/hook-{d}-{d}.json", .{ h.dir, std.c.getpid(), inputs.fetchAdd(1, .monotonic) });
         const file = try std.Io.Dir.cwd().createFile(io, f, .{ .permissions = .fromMode(0o600) });
         defer file.close(io);
         try file.writeStreamingAll(io, try std.json.Stringify.valueAlloc(a, Value{ .object = o }, .{}));
@@ -173,6 +172,8 @@ fn sumOf(io: std.Io, files: []const []const u8) [32]u8 {
     }
     return h.finalResult();
 }
+
+var inputs: std.atomic.Value(u32) = .init(0); // of all chats in this program: the MCP server has several
 
 const most = 10_000; // characters of one hook's text, as there
 
@@ -473,4 +474,21 @@ test "hooks: a script that a command changed does not run, and a guard then asks
     // and it takes a new yes
     h = try find(a, io, home, p, file, top);
     try std.testing.expect(h.all.len == 0 and h.offered.len == 2);
+}
+
+test "hooks: two chats of one program do not write over each other's input" {
+    if (win) return error.SkipZigTest;
+    const io = std.testing.io;
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const dir = try t.dir.realPathFileAlloc(io, ".", a);
+    // (the MCP server: each task has its own Hooks; a guard of one would read the other's command)
+    var one: Hooks = .{ .dir = dir };
+    var two: Hooks = .{ .dir = dir };
+    const x = try one.write(a, io, .PreToolUse, .empty, "auto");
+    const y = try two.write(a, io, .PreToolUse, .empty, "auto");
+    try std.testing.expect(!std.mem.eql(u8, x, y));
 }
