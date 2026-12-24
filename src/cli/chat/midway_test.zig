@@ -107,6 +107,27 @@ test "midway: the chat from before room was made has its steps once" {
     for ([_][]const u8{ "Created a, 1 line.", "Created b, 1 line." }) |p| try testing.expectEqual(@as(usize, 1), std.mem.count(u8, all, p));
 }
 
+test "midway: a chat that was planning goes on planning; -p, where nobody can end it, hears that it is over" {
+    var x: Two = undefined;
+    try x.init(&.{ rig.says("I looked."), comptime write("a"), rig.says("not while planning"), comptime write("b"), rig.says("done") });
+    defer x.deinit();
+    const c = &x.g.c;
+    try testing.expect(try c.line("/plan dark mode"));
+    const id = try x.g.ar.allocator().dupe(u8, c.conv_id.?);
+    x.g.k.planning = false; // another program
+    try saved.resumeFrom(c, id);
+    try testing.expect(x.g.k.planning);
+    try c.send("and the settings");
+    try testing.expectError(error.FileNotFound, x.g.file("a"));
+    x.g.k.planning = false;
+    c.leave.on = false;
+    try saved.resumeFrom(c, id);
+    try testing.expect(!x.g.k.planning);
+    try c.send("go");
+    try testing.expectEqualStrings("1", try x.g.file("b"));
+    try testing.expect(std.mem.indexOf(u8, x.g.s.seen.items[3], "Plan mode is off") != null);
+}
+
 test "midway: /retry, then the chat ends: the steps before the break come back once" {
     var x: Two = undefined;
     try x.init(&.{ comptime write("a"), "gone", comptime write("b"), rig.says("not asked for") });
@@ -116,6 +137,7 @@ test "midway: /retry, then the chat ends: the steps before the break come back o
     c.leave.set(.lost);
     try testing.expect(try c.line("/retry"));
     try testing.expect(c.leave.mid);
+    for ([_][]const u8{ "a", "b" }) |f| try testing.expectEqualStrings("1", try x.g.file(f));
     const id = try x.g.ar.allocator().dupe(u8, c.conv_id.?);
     c.leave.finish(c);
     const all = try x.found(id);

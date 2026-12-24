@@ -334,6 +334,13 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     }
     const back = @import("journal.zig").recover(c, conv.id, stepsIn(conv.msgs.items));
     c.recovered = back;
+    // plan mode as the model was last told: here it goes on, or the model hears that it is over
+    for (c.convo.msgs.items) |*m| if (m.role == .user) if (std.mem.lastIndexOf(u8, m.content, convo_zig.plan_mark)) |at| {
+        c.told_plan = !std.mem.eql(u8, m.content[at..], convo_zig.plan_off);
+        if (c.coder) |k| if (c.leave.on) { // (-p has nobody to end it)
+            k.planning = std.mem.eql(u8, m.content[at..], convo_zig.plan_on);
+        };
+    };
     if (c.convo.last()) |m| if (m.role != .assistant or open) {
         c.failed = .here;
     };
