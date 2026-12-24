@@ -1,5 +1,6 @@
 //! /copy: to the clipboard. wl-copy where there is Wayland (it stays when the chat ends), else
-//! the terminal's own way (OSC 52), which works over ssh too.
+//! the terminal's own way (OSC 52). Over ssh always that: the clipboard wanted is the one of the
+//! computer in front of the user, not this one's.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -37,7 +38,7 @@ pub fn codeBlocks(a: Allocator, s: []const u8) ![]const Block {
 }
 
 pub fn copy(gpa: Allocator, io: std.Io, out: *std.Io.Writer, s: []const u8) !void {
-    if (std.c.getenv("WAYLAND_DISPLAY") != null and wlCopy(io, s)) return;
+    if (!@import("term.zig").far() and std.c.getenv("WAYLAND_DISPLAY") != null and wlCopy(io, s)) return;
     const enc = std.base64.standard.Encoder;
     const b = try gpa.alloc(u8, enc.calcSize(s.len));
     defer gpa.free(b);
