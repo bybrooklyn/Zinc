@@ -503,20 +503,30 @@ fn chosen(c: *const Config, st: *State, m: *const Moe, li: usize, b: *const Batc
         for (slots, 0..) |slot, j| @memcpy(b.xs[j * H ..][0..H], x[(slot / k) * H ..][0..H]);
         if (st.calib) |cb| for (0..ne) |j| cb.addGateUp(li, e, b.xs[j * H ..][0..H]);
         projectExpert(st, wgu.rowsView(e * 2 * I, 2 * I), ne, b.xs[0 .. ne * H], b.gu[0 .. ne * 2 * I]);
-        for (0..ne) |j| {
-            const g = b.gu[j * 2 * I ..][0 .. 2 * I];
-            for (b.act[j * I ..][0..I], g[0..I], g[I..]) |*a, gv, u| a.* = silu(gv) * u;
-            if (st.calib) |cb| {
-                cb.addDown(li, e, b.act[j * I ..][0..I]);
-                cb.addDownWeighted(li, e, b.wts[slots[j]], b.act[j * I ..][0..I]);
-            }
-        }
+        var gated: Gated = .{ .gu = b.gu, .act = b.act, .I = I };
+        if (st.pool) |p| p.run(ne, &gated, Gated.row) else for (0..ne) |j| Gated.row(&gated, j);
+        if (st.calib) |cb| for (0..ne) |j| {
+            cb.addDown(li, e, b.act[j * I ..][0..I]);
+            cb.addDownWeighted(li, e, b.wts[slots[j]], b.act[j * I ..][0..I]);
+        };
         if (st.collect) |h| h.expert(h.ctx, e, slots, b.xs[0 .. ne * H], b.act[0 .. ne * I]);
         projectExpert(st, wdn.rowsView(e * H, H), ne, b.act[0 .. ne * I], b.ys[0 .. ne * H]);
         for (slots, 0..) |slot, j| axpy(b.wts[slot], b.ys[j * H ..][0..H], out[(slot / k) * H ..][0..H]);
     }
     st.expert_ns += Gpu.now() - t0;
 }
+
+/// act[j] = silu(gate) * up of gate_up's output j.
+const Gated = struct {
+    gu: []const f32,
+    act: []f32,
+    I: usize,
+    fn row(ctx: *anyopaque, j: usize) void {
+        const s: *@This() = @ptrCast(@alignCast(ctx));
+        const g = s.gu[j * 2 * s.I ..][0 .. 2 * s.I];
+        for (s.act[j * s.I ..][0..s.I], g[0..s.I], g[s.I..]) |*a, gv, u| a.* = silu(gv) * u;
+    }
+};
 
 fn projectExpert(st: *const State, w: matmat.W, n: usize, x: []const f32, y: []f32) void {
     if (st.weight_probe) |p| {
