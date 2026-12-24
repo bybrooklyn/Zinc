@@ -89,7 +89,7 @@ pub const Display = struct {
     tall: bool = false,
     pics: Pictures.Pictures = .{},
 
-    const Step = struct { call: []u8, what: []u8, out: []u8 };
+    const Step = struct { call: []u8, what: []u8, out: []u8, file: []u8 = &.{} }; // `file`: a new one, shown in part
     const max_steps = panel_zig.max_choices;
     const max_steps_bytes = 4 << 20;
 
@@ -101,10 +101,18 @@ pub const Display = struct {
         while (d.steps.items.len > max_steps or (d.steps_bytes > max_steps_bytes and d.steps.items.len > 1)) d.dropStep();
     }
 
+    /// All of the last step's new file, for Ctrl+O.
+    fn keepFile(d: *Display, hunk: []const u8) void {
+        if (d.steps.items.len == 0 or d.steps.items[d.steps.items.len - 1].file.len > 0) return;
+        const own = d.gpa.dupe(u8, hunk) catch return;
+        d.steps.items[d.steps.items.len - 1].file = own;
+        d.steps_bytes += own.len;
+    }
+
     fn dropStep(d: *Display) void {
         const s = d.steps.orderedRemove(0);
-        d.steps_bytes -= s.call.len + s.what.len + s.out.len;
-        for ([_][]u8{ s.call, s.what, s.out }) |x| d.gpa.free(x);
+        d.steps_bytes -= s.call.len + s.what.len + s.out.len + s.file.len;
+        for ([_][]u8{ s.call, s.what, s.out, s.file }) |x| d.gpa.free(x);
     }
 
     pub const Kind = enum { none, said, thought, step, text, note };
@@ -337,7 +345,10 @@ pub const Display = struct {
             try d.indent();
             try d.out.print("{s}{f}{s}\n", .{ if (d.color) "\x1b[1m" else "", text.safe(l), if (d.color) "\x1b[0m" else "" });
         }
-        if (step.out.len > 0) try d.printed(std.mem.trimEnd(u8, step.out, "\n"));
+        if (step.file.len > 0) try tools.renderHunk(d.out, step.file, .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th });
+        // (to a new file the model got one line, "Created x", unless a checker found something)
+        const more = std.mem.indexOfScalar(u8, std.mem.trimEnd(u8, step.out, "\n"), '\n') != null;
+        if (step.out.len > 0 and (step.file.len == 0 or more)) try d.printed(std.mem.trimEnd(u8, step.out, "\n"));
         try d.out.flush();
     }
 
@@ -402,7 +413,12 @@ pub const Display = struct {
         d.tall = asked;
         if (hunk) {
             d.tall = true;
-            try tools.renderHunk(d.out, output, look);
+            var cut = look;
+            if (tools.longFile(output)) {
+                cut.most = tools.file_rows;
+                d.keepFile(output);
+            }
+            try tools.renderHunk(d.out, output, cut);
         } else if (ok and tools.isEdit(call.name, args)) {
             if (tools.editDiff(output)) |ed| {
                 const c = tools.diffCounts(ed.old, ed.new);

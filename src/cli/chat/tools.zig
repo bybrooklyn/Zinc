@@ -158,7 +158,15 @@ pub fn renderDiff(w: *std.Io.Writer, old: []const u8, new: []const u8, color: bo
 }
 
 /// How a change is drawn.
-pub const Look = struct { color: bool = false, margin: usize = 0, width: usize = 80, th: *const theme.Theme = &.{} };
+pub const Look = struct { color: bool = false, margin: usize = 0, width: usize = 80, th: *const theme.Theme = &.{}, most: usize = std.math.maxInt(usize) };
+
+/// The lines of a new file that show by themselves: Ctrl+O has all of it.
+pub const file_rows = 20;
+
+/// Whether a diff is a new file that is longer than that. (One line left out is no gain.)
+pub fn longFile(hunk: []const u8) bool {
+    return std.mem.startsWith(u8, hunk, "@@ -1,0 +") and std.mem.count(u8, std.mem.trimEnd(u8, hunk, "\n"), "\n") > file_rows + 1;
+}
 
 /// A unified diff (project.zig's), its header left out: `-` red, `+` green, each on a tone
 /// of its colour where the terminal's background is known, the rest dim.
@@ -174,7 +182,12 @@ pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
         new = old;
     }
     var edge = true; // blank lines around the change say nothing
-    while (it.next()) |l| {
+    var rows: usize = 0;
+    while (it.next()) |l| : (rows += 1) {
+        if (rows == k.most) {
+            try w.splatByteAll(' ', k.margin + 2);
+            return w.print("{s}… {d} more lines (Ctrl+O){s}\n", .{ if (color) "\x1b[2m" else "", std.mem.count(u8, it.rest(), "\n") + 2, if (color) "\x1b[0m" else "" });
+        }
         const sign = if (l.len > 0) l[0] else ' ';
         const n = if (sign == '-') old else new;
         if (sign != '+') old += 1;
@@ -210,6 +223,24 @@ pub fn approvalLine(buf: []u8, name_in: []const u8, args: []const u8, width: usi
     var n = @min(name.len, buf.len -| "Allow ? [y/n/always] ".len);
     while (n > 0 and n < name.len and name[n] & 0xc0 == 0x80) n -= 1;
     return std.fmt.bufPrint(buf, "Allow {s}? [y/n/always] ", .{name[0..n]}) catch buf[0..0];
+}
+
+test "a long new file shows its first lines, and how many are left" {
+    const a = std.testing.allocator;
+    var hunk: std.Io.Writer.Allocating = .init(a);
+    defer hunk.deinit();
+    try hunk.writer.writeAll("@@ -1,0 +1,23 @@\n");
+    for (1..24) |i| try hunk.writer.print("+line {d}\n", .{i});
+    try std.testing.expect(longFile(hunk.written()));
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    try renderHunk(&out.writer, hunk.written(), .{ .margin = 2, .most = file_rows });
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), "     20 +line 20\n    … 3 more lines (Ctrl+O)\n"));
+    out.clearRetainingCapacity();
+    try renderHunk(&out.writer, hunk.written(), .{ .margin = 2 });
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), "     23 +line 23\n"));
+    try std.testing.expect(!longFile("@@ -1,0 +1,2 @@\n+a\n+b\n"));
+    try std.testing.expect(!longFile("@@ -1,40 +1,40 @@\n" ++ @as([]const u8, "-a\n+b\n")));
 }
 
 test "an approval question is never empty" {

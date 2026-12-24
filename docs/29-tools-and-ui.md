@@ -263,7 +263,8 @@ terminal's process, not in the server.
 - Ctrl+Z takes back an edit of the line and Ctrl+Y puts back what was cut. A paste of more than
   8 lines stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
 - The same call three times gets a hint, five times ends the exchange.
-- Under a command stand its last lines. Ctrl+O at the prompt prints all of a step's output, one of the last 24.
+- Under a command stand its last lines, under a new file its first 20. Ctrl+O at the prompt prints all of a step's
+  output or of the file, one of the last 24.
 - A message typed while it works goes to the model at its next step; a `/` command waits for the
   end. Until then both stand over the line (waiting.zig). Up takes the last one back into the line,
   and those before it; Enter keeps the change, an emptied one is dropped, Esc leaves it as it was.

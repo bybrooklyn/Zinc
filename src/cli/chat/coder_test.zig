@@ -726,6 +726,26 @@ test "coder: a long output shows its end; Ctrl+O has all of it" {
     try has(g.out.written(), "\n120\n");
 }
 
+test "coder: a long new file shows its first lines; Ctrl+O has all of it, and a question too" {
+    if (win) return error.SkipZigTest;
+    const file = comptime blk: {
+        var s: []const u8 = "{\\\"path\\\":\\\"n.txt\\\",\\\"content\\\":\\\"";
+        for (1..51) |i| s = s ++ std.fmt.comptimePrint("row {d}\\\\n", .{i});
+        break :blk s ++ "\\\"}";
+    };
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "write_file", file }}), says("ok") });
+    defer g.deinit();
+    g.k.mode = .auto;
+    try g.c.send("go");
+    try testing.expect(std.mem.endsWith(u8, try g.file("n.txt"), "\nrow 50\n"));
+    try has(g.out.written(), "+row 20\n");
+    try has(g.out.written(), "… 30 more lines (Ctrl+O)");
+    try testing.expect(std.mem.indexOf(u8, g.out.written(), "row 21") == null);
+    try g.c.disp.expandLast();
+    try has(g.out.written(), "+row 50\n");
+}
+
 test "coder: /review is its message at the prompt and with -p" {
     if (win) return error.SkipZigTest;
     var g: Rig = undefined;
