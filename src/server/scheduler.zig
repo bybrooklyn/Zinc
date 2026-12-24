@@ -348,8 +348,10 @@ pub const Scheduler = struct {
                 // idle release: the shared prefixes go to disk too, when there is room there
                 if (s.cache.spill != null and s.cache.entries.items.len > 0 and s.swept -% s.busy_at > s.opts.conv_idle_ns) s.cache.releaseIdle();
             }
-            s.idleSleep(seen, @min(5000, @as(u64, 100) << idle));
-            idle = @min(idle + 1, 6);
+            // with no request at all only a submit matters, and that ends the sleep (kick)
+            const longest: u64 = if (s.active.items.len == 0 and s.waiting() == 0) 100_000 else 5000;
+            s.idleSleep(seen, @min(longest, @as(u64, 100) << idle));
+            idle = @min(idle + 1, 10);
         }
         // stopped with requests still queued: their connections wait on `done`
         s.lock.lockUncancelable(s.io);

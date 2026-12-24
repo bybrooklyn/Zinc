@@ -15,6 +15,18 @@ const beneath = 0x08;
 
 const Op = enum { read, dir, create };
 
+/// False on a Linux older than 5.6: no file of a project or a workspace opens there.
+pub fn works() bool {
+    if (builtin.os.tag != .linux) return true;
+    const fd = open2(std.c.AT.FDCWD, ".", .dir) catch |e| return e != error.NeedsLinux5_6;
+    _ = std.c.close(fd);
+    return true;
+}
+
+test "the kernel here has openat2" {
+    try std.testing.expect(works());
+}
+
 fn open2(dir: fd_t, rel: []const u8, op: Op) !fd_t {
     var buf: [std.fs.max_path_bytes:0]u8 = undefined;
     if (rel.len >= buf.len) return error.NameTooLong;
