@@ -833,3 +833,119 @@ test "saved: only what changed is written, and a chat that another version store
     try std.testing.expectEqual(@as(usize, 2), s.msgs.items.len);
     try std.testing.expect(s.msgs.items[1].object.get("tools") != null);
 }
+
+/// A chat with a store and no server, for what is about files.
+const Bare = struct {
+    tmp: std.testing.TmpDir,
+    ar: std.heap.ArenaAllocator,
+    store: Store,
+    r: @import("remote.zig").Remote,
+    out: std.Io.Writer.Allocating,
+
+    fn init(b: *Bare) !void {
+        b.tmp = std.testing.tmpDir(.{});
+        b.ar = .init(std.testing.allocator);
+        b.store = .{ .io = std.testing.io, .dir = try std.fmt.allocPrint(b.ar.allocator(), ".zig-cache/tmp/{s}/conv", .{b.tmp.sub_path}) };
+        b.r = .{ .gpa = std.testing.allocator, .port = 1 };
+        b.out = .init(std.testing.allocator);
+    }
+
+    fn deinit(b: *Bare) void {
+        b.out.deinit();
+        b.ar.deinit();
+        b.tmp.cleanup();
+    }
+
+    fn chat(b: *Bare) Chat {
+        var c = Chat.init(std.testing.allocator, std.testing.io, .{ .remote = &b.r }, &b.out.writer, false);
+        c.store = &b.store;
+        return c;
+    }
+
+    fn say(c: *Chat, role: @import("convo.zig").Role, text: []const u8) !void {
+        try c.convo.add(.{ .role = role, .content = text });
+    }
+
+    /// The stored messages' texts, one a line.
+    fn stored(b: *Bare, id: []const u8) ![]const u8 {
+        var s = try b.store.load(std.testing.allocator, id);
+        defer s.deinit();
+        var l: std.ArrayList(u8) = .empty;
+        for (s.msgs.items) |m| try l.print(b.ar.allocator(), "{s}\n", .{m.object.get("content").?.string});
+        return l.items;
+    }
+};
+
+test "saved: two windows go on with the same chat, and nothing of either is lost" {
+    const saved = @import("saved.zig");
+    var b: Bare = undefined;
+    try b.init();
+    defer b.deinit();
+    var c = b.chat();
+    defer c.deinit();
+    try Bare.say(&c, .user, "one");
+    try Bare.say(&c, .assistant, "two");
+    try c.persist();
+    const id = try b.ar.allocator().dupe(u8, c.conv_id.?);
+    var d = b.chat();
+    defer d.deinit();
+    try saved.resumeFrom(&d, id);
+    try Bare.say(&c, .user, "c: three");
+    try c.persist();
+    try Bare.say(&d, .user, "d: three");
+    try d.persist();
+    try Bare.say(&d, .assistant, "d: four");
+    try d.persist();
+    try Bare.say(&c, .assistant, "c: four");
+    try c.persist();
+    try std.testing.expectEqualStrings("one\ntwo\nc: three\nd: three\nd: four\nc: four\n", try b.stored(id));
+    // one takes its last message back: the other's stay
+    _ = d.convo.pop();
+    try d.persist();
+    try Bare.say(&c, .user, "c: five");
+    try c.persist();
+    try std.testing.expectEqualStrings("one\ntwo\nc: three\nd: three\nc: four\nc: five\n", try b.stored(id));
+}
+
+test "journal: a window that opens a chat in the middle of another's exchange leaves it alone" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const saved = @import("saved.zig");
+    const journal = @import("journal.zig");
+    var b: Bare = undefined;
+    try b.init();
+    defer b.deinit();
+    var c = b.chat();
+    defer c.deinit();
+    try Bare.say(&c, .user, "one");
+    try c.persist();
+    const id = try b.ar.allocator().dupe(u8, c.conv_id.?);
+    try Bare.say(&c, .assistant, "c: a step");
+    journal.step(&c, 1);
+    {
+        var d = b.chat();
+        defer d.deinit();
+        try saved.resumeFrom(&d, id);
+        try std.testing.expectEqual(@as(usize, 0), d.recovered); // it is not dead
+        try Bare.say(&d, .user, "d: two");
+        try Bare.say(&d, .assistant, "d: a step");
+        journal.step(&d, 2);
+        try d.persist();
+        journal.done(&d);
+    }
+    try Bare.say(&c, .assistant, "c: another");
+    journal.step(&c, 1);
+    c.live.?.leave(&c); // killed: the lock goes with it
+    c.journaled = 0;
+    var e = b.chat();
+    defer e.deinit();
+    try saved.resumeFrom(&e, id);
+    try std.testing.expectEqual(@as(usize, 2), e.recovered);
+    try std.testing.expectEqualStrings("c: another", e.convo.last().?.content);
+    try e.persist();
+    journal.done(&e);
+    try std.testing.expectEqualStrings("one\nd: two\nd: a step\n\nc: a step\n\nc: another\n", try b.stored(id));
+    var f = b.chat();
+    defer f.deinit();
+    try saved.resumeFrom(&f, id);
+    try std.testing.expectEqual(@as(usize, 0), f.recovered); // once
+}

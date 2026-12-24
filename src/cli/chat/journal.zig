@@ -1,7 +1,8 @@
 //! A running exchange on disk, step by step: `<id>.live` beside the stored conversation, one
 //! message a line as it goes to the server. The store itself gets the exchange when it is over
 //! (saved.zig) and this file goes. Found at a resume, the chat was killed in the middle: what is
-//! in it comes back, and the model can go on.
+//! in it comes back, and the model can go on. The chat that writes it holds its lock: another
+//! window with the same chat neither writes over it nor takes it for what a killed one left.
 const std = @import("std");
 const convo = @import("convo.zig");
 const Chat = @import("repl.zig").Chat;
@@ -12,9 +13,34 @@ fn path(c: *Chat, a: std.mem.Allocator, id: []const u8) !?[]const u8 {
     return try std.fmt.allocPrint(a, "{s}/{s}.live", .{ st.dir, id });
 }
 
+/// The file of the running exchange, open and locked, and its path.
+pub const Live = struct {
+    f: std.Io.File,
+    p: []u8,
+
+    fn end(l: Live, c: *Chat) void {
+        std.Io.Dir.cwd().deleteFile(c.io, l.p) catch {};
+        l.leave(c);
+    }
+
+    pub fn leave(l: Live, c: *Chat) void {
+        l.f.close(c.io);
+        c.gpa.free(l.p);
+        c.live = null;
+    }
+};
+
 /// The messages since the last call. The first of an exchange starts the file anew.
 pub fn step(c: *Chat, from: usize) void {
     write(c, from) catch {}; // the chat goes on without
+}
+
+/// The file, locked for this chat; null: another window is in the middle of an exchange.
+fn mine(io: std.Io, p: []const u8) !?std.Io.File {
+    const f = try std.Io.Dir.cwd().createFile(io, p, .{ .truncate = false, .read = true, .permissions = if (win) .default_file else .fromMode(0o600) });
+    if (win or (f.tryLock(io, .exclusive) catch true)) return f; // (a lock there is for reading too; and not every drive has them)
+    f.close(io);
+    return null;
 }
 
 fn write(c: *Chat, from: usize) !void {
@@ -23,10 +49,18 @@ fn write(c: *Chat, from: usize) !void {
     defer ar.deinit();
     const a = ar.allocator();
     const p = try path(c, a, id) orelse return;
-    const first = c.journaled < from or c.journaled > c.convo.msgs.items.len; // of this exchange
+    // (room was made in the middle, shorten.zig: all until then is in the store, under another name)
+    if (c.live) |l| if (!std.mem.eql(u8, l.p, p)) l.end(c);
+    const first = c.live == null or c.journaled < from or c.journaled > c.convo.msgs.items.len; // of this exchange
     const at = if (first) from else c.journaled;
-    const f = try std.Io.Dir.cwd().createFile(c.io, p, .{ .truncate = first, .read = true, .permissions = if (win) .default_file else .fromMode(0o600) });
-    defer f.close(c.io);
+    if (c.live == null) {
+        const f = try mine(c.io, p) orelse return;
+        errdefer f.close(c.io);
+        const own = try c.gpa.dupe(u8, p);
+        c.live = .{ .f = f, .p = own };
+    }
+    const f = c.live.?.f;
+    if (first) try f.setLength(c.io, 0);
     var out: std.Io.Writer.Allocating = .init(a);
     for (c.convo.msgs.items[at..]) |*m| {
         try convo.writeMsg(&out.writer, m, true);
@@ -40,10 +74,16 @@ fn write(c: *Chat, from: usize) !void {
 /// The exchange is in the store.
 pub fn done(c: *Chat) void {
     c.journaled = 0;
+    if (c.live) |l| return l.end(c);
+    // an exchange without steps: there is at most what a killed chat left, taken in by now
     const id = c.conv_id orelse return;
     var b: [std.fs.max_path_bytes]u8 = undefined;
     const st = c.store orelse return;
-    std.Io.Dir.cwd().deleteFile(c.io, std.fmt.bufPrint(&b, "{s}/{s}.live", .{ st.dir, id }) catch return) catch {};
+    const p = std.fmt.bufPrint(&b, "{s}/{s}.live", .{ st.dir, id }) catch return;
+    std.Io.Dir.cwd().access(c.io, p, .{}) catch return;
+    const f = (mine(c.io, p) catch return) orelse return;
+    defer f.close(c.io);
+    std.Io.Dir.cwd().deleteFile(c.io, p) catch {};
 }
 
 /// What a killed chat had done in its last exchange, onto the conversation. The user's message
@@ -57,6 +97,9 @@ fn read(c: *Chat, id: []const u8) !usize {
     defer ar.deinit();
     const a = ar.allocator();
     const p = try path(c, a, id) orelse return 0;
+    std.Io.Dir.cwd().access(c.io, p, .{}) catch return 0;
+    const f = try mine(c.io, p) orelse return 0; // it is not dead, it is in another window
+    defer f.close(c.io);
     const s = std.Io.Dir.cwd().readFileAlloc(c.io, p, a, .limited(256 << 20)) catch return 0;
     var list: std.Io.Writer.Allocating = .init(a);
     try list.writer.writeAll("{\"messages\":[");

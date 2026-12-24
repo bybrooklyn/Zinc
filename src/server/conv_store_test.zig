@@ -126,3 +126,42 @@ test "store: a chat of 1.1.3 opens, is found, and goes on" {
     try t.expectEqual(@as(usize, 1), again.len);
     try t.expectEqual(@as(usize, 4), again[0].messages);
 }
+
+test "store: the drive is full in the middle of a save: what was stored stays, and the next save goes on" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const posix = std.posix;
+    var d: Dir = try .init();
+    defer d.deinit();
+    const a = d.ar.allocator();
+    const id = try d.s.create(a, "a chat");
+    try d.s.putMsg(a, id, try cs.message(a, "m1", "user", "one"));
+    try d.s.putMsg(a, id, try cs.message(a, "m2", "assistant", "first try"));
+    const p = try d.file(id);
+    const size = (try std.Io.Dir.cwd().statFile(t.io, p, .{})).size;
+    // no file may grow past a place in the next line: the kernel writes that far, then says no
+    var was: posix.Sigaction = undefined;
+    posix.sigaction(.XFSZ, &.{ .handler = .{ .handler = posix.SIG.IGN }, .mask = posix.sigemptyset(), .flags = 0 }, &was);
+    defer posix.sigaction(.XFSZ, &was, null);
+    const free = try posix.getrlimit(.FSIZE);
+    defer posix.setrlimit(.FSIZE, free) catch {};
+    for ([_]usize{ 0, 1, 40, 95 }) |more| {
+        const before = (try std.Io.Dir.cwd().statFile(t.io, p, .{})).size;
+        try posix.setrlimit(.FSIZE, .{ .cur = before + more, .max = free.max });
+        const r = d.s.putMsg(a, id, try cs.message(a, "m2", "assistant", "second try, and it is a long one, longer than the places at which the drive is full: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"));
+        try posix.setrlimit(.FSIZE, free);
+        try t.expect(if (r) |_| false else |_| true); // the chat hears of it, and tries again at its next save
+        var c = try d.s.load(t.allocator, id);
+        defer c.deinit();
+        try t.expectEqual(@as(usize, 2), c.msgs.items.len);
+        try t.expectEqualStrings("one", said(&c, 0));
+        try t.expectEqualStrings("first try", said(&c, 1));
+    }
+    try t.expect((try std.Io.Dir.cwd().statFile(t.io, p, .{})).size > size);
+    try d.s.putMsg(a, id, try cs.message(a, "m2", "assistant", "second try"));
+    try d.s.putMsg(a, id, try cs.message(a, "m3", "user", "three"));
+    var c = try d.s.load(t.allocator, id);
+    defer c.deinit();
+    try t.expectEqual(@as(usize, 3), c.msgs.items.len);
+    try t.expectEqualStrings("second try", said(&c, 1));
+    try t.expectEqualStrings("three", said(&c, 2));
+}

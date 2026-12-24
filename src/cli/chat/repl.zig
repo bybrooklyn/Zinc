@@ -141,6 +141,7 @@ pub const Chat = struct {
     owed: bool = false, // the last reply was all thinking: it is asked for its answer
     recovered: usize = 0, // the last messages came from journal.zig
     journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
+    live: ?journal.Live = null, // where
     shortened: usize = 0, // how often room was made: places in the conversation from before mean nothing then
     pasted: convo_zig.Pasted = .{}, // in this session, for the judge
     /// What the store holds of convo.msgs (by position) and of the system prompt.
@@ -221,6 +222,7 @@ pub const Chat = struct {
     }
 
     pub fn deinit(c: *Chat) void {
+        if (c.live) |l| l.leave(c);
         c.dropOpened();
         c.gpa.free(c.account);
         c.gpa.free(c.system_user);

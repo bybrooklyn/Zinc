@@ -281,7 +281,8 @@ terminal's process, not in the server.
   everything that is saved.
 - `zn chat -c` goes on with the last chat of this folder (last.zig), all of it on screen again
   (replay.zig), also after a crash: each step is written down as it ends (journal.zig,
-  `~/.zinc/conversations/ID.live`) until the exchange is saved.
+  `~/.zinc/conversations/ID.live`) until the exchange is saved. The file is locked while it runs: a
+  second window with the same chat leaves it alone.
 - While the server it started loads the model, `zn chat` shows how far that is, and keeps what is typed.
 - The model cannot write an em or en dash in its answers: their tokens are left out while it samples
   (tok/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.
@@ -541,8 +542,8 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
 `~/.zinc/conversations/<id>.jsonl`, one record a line, appended with fsync:
 `{"t":"conv",id,created,title}` first, `{"t":"msg","msg":{…}}` adds a message or replaces the one
 with its id, `{"t":"drop",id}`, `{"t":"title",title}`; a torn or bad line is skipped.
-`index.json` (atomic) lists them (title, preview, search text, size) and is rebuilt from the
-files when stale. Code: `src/server/conv_*.zig`.
+`index.json` (atomic) lists them (title, preview, search text, size). A message does not touch it:
+the list rebuilds the entries whose file has another size. Code: `src/server/conv_*.zig`.
 - Message: `{id, role, content, time, reasoning?, reasoning_parts?, content_parts?, tools?, attachments?:[{id,name?,kind?}], stats?,
   settings?, streaming?, tainted?, ids?, ids_after?, ids_span?}`. `content_parts` (tool turns):
   the visible text of each model reply, index k = reply k, aligned with `reasoning_parts`
