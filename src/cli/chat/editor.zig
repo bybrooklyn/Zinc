@@ -166,14 +166,40 @@ pub const Editor = struct {
         return if (up) at == 0 else at + 1 == rows.items.len;
     }
 
-    /// Where a paste's mark that ends at the cursor begins: Backspace takes it whole.
-    fn markBefore(e: *const Editor) ?usize {
-        for (e.pastes.items, 1..) |p, i| {
-            var b: [64]u8 = undefined;
-            const m = mark(&b, i, p);
-            if (std.mem.endsWith(u8, e.buf.items[0..e.cur], m)) return e.cur - m.len;
-        }
-        return null;
+    /// Where the marks of long pastes stand. A mark is one thing: it is stepped over and taken
+    /// away whole, or what was pasted would be sent no more and nobody would see it.
+    fn markIn(e: *const Editor, i: usize) ?[2]usize {
+        if (i >= e.pastes.items.len) return null;
+        var b: [64]u8 = undefined;
+        const m = mark(&b, i + 1, e.pastes.items[i]);
+        const from = std.mem.indexOf(u8, e.buf.items, m) orelse return .{ 0, 0 };
+        return .{ from, from + m.len };
+    }
+
+    /// `from..to`, and all of each mark that it touches.
+    fn wholeMarks(e: *const Editor, from: usize, to: usize) [2]usize {
+        var r: [2]usize = .{ from, to };
+        var i: usize = 0;
+        while (e.markIn(i)) |m| : (i += 1) if (r[0] < m[1] and r[1] > m[0]) {
+            r = .{ @min(r[0], m[0]), @max(r[1], m[1]) };
+        };
+        return r;
+    }
+
+    /// No place in a mark for the cursor: on to its end, or back to its beginning.
+    fn step(e: *Editor, to: usize) void {
+        const on = to > e.cur;
+        e.cur = to;
+        var i: usize = 0;
+        while (e.markIn(i)) |m| : (i += 1) if (to > m[0] and to < m[1]) {
+            e.cur = if (on) m[1] else m[0];
+        };
+    }
+
+    fn drop(e: *Editor, from: usize, to: usize) void {
+        const r = e.wholeMarks(from, to);
+        e.remove(r[0], r[1]);
+        e.cur = r[0];
     }
 
     /// `from` to the cursor becomes `s`; Ctrl+Z takes it back.
@@ -186,10 +212,10 @@ pub const Editor = struct {
     /// Cut `from..to`, for Ctrl+Y.
     fn take(e: *Editor, from: usize, to: usize) !void {
         if (to <= from) return;
+        const r = e.wholeMarks(from, to);
         e.cut.clearRetainingCapacity();
-        try e.cut.appendSlice(e.gpa, e.buf.items[from..to]);
-        e.remove(from, to);
-        e.cur = from;
+        try e.cut.appendSlice(e.gpa, e.buf.items[r[0]..r[1]]);
+        e.drop(from, to);
     }
 
     pub fn line(e: *const Editor) []const u8 {
@@ -284,22 +310,18 @@ pub const Editor = struct {
                 }
                 return .submit;
             },
-            .backspace => if (e.cur > 0) {
-                const p = e.markBefore() orelse text.prev(e.buf.items, e.cur);
-                e.remove(p, e.cur);
-                e.cur = p;
-            },
-            .delete => if (e.cur < e.buf.items.len) e.remove(e.cur, text.next(e.buf.items, e.cur)),
+            .backspace => if (e.cur > 0) e.drop(text.prev(e.buf.items, e.cur), e.cur),
+            .delete => if (e.cur < e.buf.items.len) e.drop(e.cur, text.next(e.buf.items, e.cur)),
             .eof => {
                 if (e.buf.items.len == 0) return .eof;
-                if (e.cur < e.buf.items.len) e.remove(e.cur, text.next(e.buf.items, e.cur));
+                if (e.cur < e.buf.items.len) e.drop(e.cur, text.next(e.buf.items, e.cur));
             },
-            .left, .background => e.cur = text.prev(e.buf.items, e.cur),
-            .right => e.cur = text.next(e.buf.items, e.cur),
+            .left, .background => e.step(text.prev(e.buf.items, e.cur)),
+            .right => e.step(text.next(e.buf.items, e.cur)),
             .home => e.cur = e.lineStart(e.cur),
             .end => e.cur = e.lineEnd(e.cur),
-            .word_left => e.cur = e.wordLeft(),
-            .word_right => e.cur = e.wordRight(),
+            .word_left => e.step(e.wordLeft()),
+            .word_right => e.step(e.wordRight()),
             .kill_end => try e.take(e.cur, e.lineEnd(e.cur)),
             .kill_start => try e.take(e.lineStart(e.cur), e.cur),
             .kill_word => try e.take(e.wordLeft(), e.cur),
@@ -436,7 +458,7 @@ pub const Editor = struct {
         const end = if (to + 1 < rows.items.len) text.prev(s, rows.items[to + 1]) else s.len;
         var i = rows.items[to];
         while (i < end and text.width(s[rows.items[to]..text.next(s, i)]) <= col) i = text.next(s, i);
-        e.cur = i;
+        e.step(i);
         return true;
     }
 
@@ -641,6 +663,33 @@ test "a long paste is a short mark in the line, whole when sent, and one Backspa
     try std.testing.expectEqualStrings("see ", e.line());
     _ = try e.feedAll("\x1a");
     try std.testing.expectEqualStrings("see [pasted 1: 20 lines]", e.line());
+}
+
+test "the mark of a paste is one thing: no key cuts into it" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const e = &t.ed;
+    const long: [20][4]u8 = @splat("row\r".*);
+    const m = "[pasted 1: 20 lines]";
+    for ([_]struct { []const u8, []const u8, usize }{
+        .{ "\x17", "a ", 2 }, // Ctrl+W
+        .{ "\x1b[D\x1b[3~", "a ", 2 }, // left, Delete
+        .{ "\x1b[D\x1b[Cx", "a " ++ m ++ "x", 3 + m.len }, // left and right step over it
+        .{ "\x1b[1;5Dx", "a x" ++ m, 3 }, // a word to the left
+        .{ "\x01\x1b[1;5C\x1b[1;5Cx", "a " ++ m ++ "x", 3 + m.len }, // and to the right
+        .{ "\x17\x19", "a " ++ m, 2 + m.len }, // Ctrl+Y puts it back
+        .{ "\x1b[D\x0b", "a ", 2 }, // Ctrl+K before it
+    }) |x| {
+        e.reset();
+        for ([_][]const u8{ "a \x1b[200~", @ptrCast(&long), "\x1b[201~", x[0] }) |s| _ = try e.feedAll(s);
+        errdefer std.debug.print("{f}\n", .{std.ascii.hexEscape(x[0], .lower)});
+        try std.testing.expectEqualStrings(x[1], e.line());
+        try std.testing.expectEqual(x[2], e.cur);
+        const all = try e.full(std.testing.allocator);
+        defer std.testing.allocator.free(all);
+        try std.testing.expectEqual(std.mem.indexOf(u8, x[1], m) != null, std.mem.indexOf(u8, all, "row\nrow\n") != null);
+    }
 }
 
 test "Up and Down go by the rows on screen" {
