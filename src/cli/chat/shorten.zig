@@ -109,6 +109,8 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     try c.note("made room: {s} tokens are about {s} now; the whole conversation is in /history", .{ count(&b1, was), count(&b2, r.last.context) });
 }
 
+const tries = 3; // for one that calls a tool all the same
+
 /// The model's own account, over the conversation as it stands (it is read already).
 fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
     const r = c.eng.remote;
@@ -117,17 +119,25 @@ fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
     const show = c.sink();
     if (show.tool_start) |f| try f(show.ctx, "Making room in the conversation");
     const quiet: turn.Sink = if (until) |u| .{ .ctx = u.ctx, .thinking = silent, .text = silent, .again = turn.unseen, .stop = u.f } else .{ .ctx = show.ctx, .thinking = silent, .text = silent, .again = turn.unseen, .stop = show.stop, .progress = show.progress };
+    const at = c.convo.msgs.items.len;
+    defer c.convo.msgs.shrinkRetainingCapacity(at);
     try c.convo.add(.{ .role = .user, .content = text, .aside = true });
     r.no_calls = true;
-    var got = trim.reply(c, quiet);
-    r.no_calls = false;
-    _ = c.convo.pop();
-    if (got) |*x| {
+    defer r.no_calls = false;
+    for (0..tries) |i| {
+        var x = trim.reply(c, quiet) catch |e| {
+            if (until == null) try c.fail("the conversation could not be shortened: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}); // (it stays as it was)
+            return error.ReplyFailed;
+        };
         defer x.deinit(c.gpa);
         const s = std.mem.trim(u8, x.text, " \r\n\t");
-        if (s.len >= 40 and !x.stats.interrupted) return c.gpa.dupe(u8, s);
-        if (until == null) try c.fail("the conversation could not be shortened; /clear starts a new one", .{});
-    } else |e| if (until == null) try c.fail("the conversation could not be shortened: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}); // (it stays as it was)
+        if (s.len >= 40 and !x.stats.interrupted and x.calls.len == 0) return c.gpa.dupe(u8, s);
+        if (x.calls.len == 0 or i + 1 == tries) break;
+        // (Claude is only told not to call one, as_messages.zig: then it is told again, behind what it has read)
+        try c.convo.add(.{ .role = .assistant, .content = x.text, .reasoning = x.reasoning, .calls = x.calls, .by = x.by, .proof = x.proof });
+        for (x.calls) |y| try c.convo.add(.{ .role = .tool, .content = "Not run. No tool now: write the account itself, as text.", .call_id = y.id });
+    }
+    if (until == null) try c.fail("the conversation could not be shortened; /clear starts a new one", .{});
     return error.ReplyFailed;
 }
 

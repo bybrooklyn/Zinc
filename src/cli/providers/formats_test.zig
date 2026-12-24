@@ -97,7 +97,10 @@ test "chat completions: the request" {
     try is(w, "reasoning.effort", "low");
     try is(w, "cache_control.type", "ephemeral");
     try is(w, "session_id", "c1");
-    try is(w, "tool_choice", "none");
+    try t.expect(at(w, "tool_choice") == .null); // (Claude's cache would be lost)
+    const no: Model = .{ .id = "open/large" };
+    x.model = &no;
+    try is(try sent(a, as_chat, &x), "tool_choice", "none");
     try t.expect(at(w, "messages.2.reasoning_content") == .null and at(w, "max_tokens").integer == 9 + 16384);
 }
 
@@ -184,6 +187,21 @@ test "Messages: the request" {
     const off = try sent(a, as_messages, &.{ .model = &old, .entry = &e, .talk = talk, .level = .off, .max = 500 });
     try is(off, "thinking.type", "disabled");
     try t.expect(at(off, "max_tokens").integer == 500);
+}
+
+test "Messages: a request that wants no calls begins as the one before it, or the cache of the chat is lost" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var c = try chat(a);
+    const e: Entry = .{ .id = "x", .name = "X", .url = "", .format = .messages };
+    const m: Model = .{ .id = "claude", .out = 128_000, .adaptive = true };
+    var one: std.Io.Writer.Allocating = .init(a);
+    try as_messages.send(a, &one.writer, &.{ .model = &m, .entry = &e, .talk = try prep.talk(a, &c, .{ .by = "x/claude" }), .tools = tools });
+    try c.add(.{ .role = .user, .content = "Write down what you need.", .aside = true });
+    var two: std.Io.Writer.Allocating = .init(a);
+    try as_messages.send(a, &two.writer, &.{ .model = &m, .entry = &e, .talk = try prep.talk(a, &c, .{ .by = "x/claude" }), .tools = tools, .no_calls = true });
+    try t.expect(std.mem.startsWith(u8, two.written(), one.written()[0 .. one.written().len - 2])); // (but for its end, "]}")
 }
 
 test "Messages: Claude says while it thinks what about; others are asked for a summary" {

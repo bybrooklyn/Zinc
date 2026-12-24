@@ -11,6 +11,7 @@ const fast = @import("../../sys/json_fast.zig");
 pub const path = "/chat/completions";
 
 pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
+    const claude = x.entry.think == .openrouter and std.mem.indexOf(u8, x.model.id, "anthropic/") != null;
     try w.writeByte('{');
     try want.field(w, "model", x.model.id);
     try w.writeAll("\"stream\":true,\"stream_options\":{\"include_usage\":true},");
@@ -21,12 +22,12 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
         .openrouter => try w.print("\"reasoning\":{{\"effort\":\"{t}\"}},", .{e}),
     } else if (x.level == .off and x.model.can_off and x.entry.think == .openrouter) try w.writeAll("\"reasoning\":{\"enabled\":false},");
     if (x.entry.think == .openrouter) { // Claude's cache has to be asked for; the others do it by themselves
-        if (std.mem.indexOf(u8, x.model.id, "anthropic/") != null) try w.writeAll("\"cache_control\":{\"type\":\"ephemeral\"},");
+        if (claude) try w.writeAll("\"cache_control\":{\"type\":\"ephemeral\"},");
         if (x.chat.len > 0) try want.field(w, "session_id", x.chat); // one upstream for the chat: its cache is there
     }
     if (x.tools.len > 0) {
         try w.print("\"tools\":{s},", .{x.tools});
-        if (x.no_calls) try w.writeAll("\"tool_choice\":\"none\",");
+        if (x.no_calls and !claude) try w.writeAll("\"tool_choice\":\"none\","); // (as_messages.zig: it would cost Claude's cache)
     }
     try w.writeAll("\"messages\":[");
     var first = true;

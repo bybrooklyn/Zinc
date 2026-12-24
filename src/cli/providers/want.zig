@@ -16,7 +16,7 @@ pub const Want = struct {
     max: usize = 0, // the longest answer (0: as long as it likes)
     params: SampleParams = .{},
     seed: ?u64 = null,
-    no_calls: bool = false,
+    no_calls: bool = false, // its last message asks for words alone: where it costs nothing the tools are switched off, too
     chat: []const u8 = "", // one name for the whole conversation: its cache is found by it
 };
 

@@ -317,4 +317,5 @@ pub fn money(buf: []u8, d: f64) []const u8 {
 
 test {
     _ = @import("who_test.zig");
+    _ = @import("keep_test.zig");
 }

@@ -68,8 +68,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
             try std.json.Stringify.value(t.schema, .{}, w);
             try w.writeByte('}');
         }
-        try w.writeAll("],");
-        if (x.no_calls) try w.writeAll("\"tool_choice\":{\"type\":\"none\"},");
+        try w.writeAll("],"); // (no_calls: a tool_choice would cost the cache of the whole chat. Its last message says so)
     }
     if (x.talk.system.len > 0) try want.field(w, "system", x.talk.system);
     try w.writeAll("\"messages\":[");
