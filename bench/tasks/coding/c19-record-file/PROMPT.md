@@ -1,0 +1,2 @@
+SPEC.md describes a small binary format and a program for it. Write the program in tl.c: `./tl dump` and `./tl pack`, exactly as the specification says. `make` builds it, `make test` runs the example of the specification; it is only one example, so go through the rules one by one. C11 and the standard library, nothing else.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

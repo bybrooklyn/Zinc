@@ -1,0 +1,2 @@
+`calc` evaluates formulas (`cargo run -q -- '1 + 2*x' x=3`). README.md describes the language; its section "Planned" is not there yet. Write all of it, through the lexer, the parser and the evaluation, with tests, and move the text of that section to where it belongs. No packages; `cargo test --offline` must pass, and what works now must not change.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

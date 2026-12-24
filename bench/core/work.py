@@ -96,7 +96,7 @@ def check(task, d, run, warm, words=False):
         json.dump(run, f)
     if os.path.isdir(f'{d}/snaps'):
         box.copy(f'{d}/snaps', f'{c}/in/snaps')
-    args = box.argv(['python3', '-B', '/hidden/check.py'] + (['words'] if words else []), work=f'{c}/work', home=f'{c}/home', cache=f'{c}/cache', etc=f'{d}/etc',
+    args = box.argv(['python3', '-B', '/check/go.py'] + (['words'] if words else []), work=f'{c}/work', home=f'{c}/home', cache=f'{c}/cache', etc=f'{d}/etc',
                     ro=[(f'{c}/hidden', '/hidden'), (f'{d}/orig', '/orig'), (f'{c}/in', '/in'), (CHECK, '/check')], rw=[(f'{c}/out', '/out')], env={'PYTHONPATH': '/check'})
     code, seconds, late = box.run(args, 600, f'{d}/check.out', f'{d}/check.err')
     res = f'{c}/out/' + ('words.json' if words else 'points.json')
@@ -107,6 +107,9 @@ def check(task, d, run, warm, words=False):
     if words:
         return got
     want = {**{n: 'do' for n in task.do}, **{n: 'keep' for n in task.keep}}
+    broken = got.pop('(broken)', None)
+    if broken:
+        got = {n: got.get(n) or {'ok': False, 'why': 'the check could not go on: ' + broken['why']} for n in want}
     if set(got) != set(want):
         raise RuntimeError(f'{task.id}: points of check.py and task.json differ: {set(got) ^ set(want)}')
     worked = any(got[n]['ok'] for n in task.do)

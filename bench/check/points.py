@@ -109,6 +109,11 @@ def snap(n):
     return f'/in/snaps/{n:02d}'
 
 
+def broken(e):
+    _out['(broken)'] = {'ok': False, 'why': f'{type(e).__name__}: {e}'[:400]}
+    done()
+
+
 def done():
     sys.stdout.flush()
     if WORDS:
