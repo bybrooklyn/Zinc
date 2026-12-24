@@ -39,7 +39,12 @@ const prefs = [_]Pref{
         .{ .is = "true", .label = "Yes" },
         .{ .is = "false", .label = "No" },
     } },
-};
+} ++ if (@import("builtin").os.tag == .macos) [_]Pref{stay} else [_]Pref{};
+
+const stay: Pref = .{ .name = "Stays awake", .text = "Keep this Mac awake while Zinc works?", .get = awake, .put = "{\"chat\":{\"awake\":$}}", .values = &.{
+    .{ .is = "true", .label = "Yes", .note = "Until the answer is there. The screen may still go dark." },
+    .{ .is = "false", .label = "No", .note = "It may fall asleep in the middle of a task." },
+} };
 
 fn mode(s: settings.Settings) []const u8 {
     return s.tools.mode;
@@ -56,6 +61,9 @@ fn screen(s: settings.Settings) []const u8 {
 fn notify(s: settings.Settings) []const u8 {
     return if (s.chat.notify) "true" else "false";
 }
+fn awake(s: settings.Settings) []const u8 {
+    return if (s.chat.awake) "true" else "false";
+}
 
 /// What of the settings a running chat follows.
 pub fn apply(c: *Chat, s: settings.Settings) void {
@@ -64,6 +72,7 @@ pub fn apply(c: *Chat, s: settings.Settings) void {
     c.disp.show_thinking = eql(u8, s.chat.thinking, "all");
     c.disp.rows_shown = if (eql(u8, s.chat.thinking, "line")) 0 else std.math.maxInt(usize);
     c.notify = s.chat.notify;
+    c.awake.wanted = s.chat.awake;
     c.own_screen = !eql(u8, s.chat.screen, "terminal");
 }
 
@@ -172,7 +181,7 @@ test "chat /config: every value saves as the settings route takes it, and reads 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const home = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
-    for (prefs) |p| for (p.values) |v| {
+    for (prefs ++ [_]Pref{stay}) |p| for (p.values) |v| {
         const r = (try settings.handle(a, std.testing.io, home, "PUT", "/zinc/settings", try body(a, p, v.is), null, .{ .peer = .loopback, .keyed = true })).?;
         try std.testing.expectEqualStrings("200 OK", r.status);
         try std.testing.expectEqualStrings(v.is, p.get(settings.load(a, std.testing.io, home)));

@@ -323,6 +323,8 @@ const Composer = struct {
             defer b.dock.lock();
             notify.send(b.c.io, b.c.gpa, "Zinc has a question", p.qs[0].text);
         }
+        const working = b.c.awake.pause(); // (while it waits for the user the computer may sleep)
+        defer if (working) b.c.awake.hold();
         const now = term.nowMs();
         b.stood = 0;
         b.slip = false;
@@ -1320,6 +1322,13 @@ fn cooked(c: *Chat, hist: *History) !void {
     }
 }
 
+const Power = struct { // awake.zig's, for the tests
+    fn ask(_: *u32) bool {
+        return true;
+    }
+    fn give(_: u32) void {}
+};
+
 test "chat composer: a question takes a clear y, not a letter of what is being typed" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
@@ -1327,6 +1336,8 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
     c.io = std.testing.io;
     c.coder = null;
     c.leave = .{};
+    c.awake = .{ .ask = Power.ask, .give = Power.give };
+    c.awake.hold(); // as in a turn
     c.whole = .init(false);
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
@@ -1334,6 +1345,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
     var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
     defer b.deinit();
     const T = struct {
+        var asleep: usize = 0;
         fn type_(x: *Composer, s: []const u8) !void {
             x.dock.lock();
             defer x.dock.unlock();
@@ -1348,6 +1360,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
                 if (open) break;
                 std.Thread.yield() catch {};
             }
+            asleep += @intFromBool(!x.c.awake.held); // it may, while nobody answers
             type_(x, "es, and tests") catch {};
             x.dock.lock();
             if (ms > 0) {
@@ -1373,6 +1386,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
         try std.testing.expectEqualStrings(x[2], p.answer(&buf, 0));
         try std.testing.expect(std.mem.startsWith(u8, b.ed.line(), "yes, and tests"));
     }
+    try std.testing.expect(T.asleep == 6 and c.awake.held); // and after the answer it may not
     b.ed.reset(); // with no draft less time is enough, and what does not answer is never too early
     b.stood = 10_000;
     try std.testing.expect(b.tooEarly(.enter, 10_500) and !b.tooEarly(.enter, 10_600) and !b.tooEarly(.down, 10_100));
@@ -1409,6 +1423,7 @@ test "chat composer: a list that the user opened stands at once; the model's que
     c.io = std.testing.io;
     c.coder = null;
     c.leave = .{};
+    c.awake = .{};
     c.whole = .init(false);
     c.notify = false;
     c.attached = .{ .gpa = a, .io = c.io };

@@ -623,6 +623,7 @@ pub const Ctx = struct {
         c.disp.tty = x.out_tty;
         const s = @import("../server/settings_api.zig").load(x.arena, x.io, x.home);
         c.notify = s.chat.notify;
+        c.awake.wanted = s.chat.awake;
         c.own_screen = !std.mem.eql(u8, s.chat.screen, "terminal");
         if (!x.one_shot and std.mem.eql(u8, s.chat.thinking, "all")) c.disp.show_thinking = true;
         if (std.mem.eql(u8, s.chat.thinking, "line")) c.disp.rows_shown = 0;
@@ -1322,6 +1323,7 @@ test {
     _ = @import("running.zig");
     _ = @import("hclient.zig");
     _ = @import("chat/notify.zig");
+    _ = @import("chat/awake.zig");
     _ = @import("chat/instructions.zig");
     _ = skills_zig;
     _ = @import("chat/mcp.zig");

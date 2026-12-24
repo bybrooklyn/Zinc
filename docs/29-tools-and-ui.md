@@ -317,6 +317,9 @@ terminal's process, not in the server.
   narrow the list to the nearest. `!command` runs in your own shell, and Zinc sees what it said.
 - `/config` changes the start mode, the thinking, the notifications and what stays in the terminal
   (prefs.zig), in the server's settings.json.
+- On a Mac a turn keeps the computer awake, as `caffeinate -i` does (awake.zig; `pmset -g assertions`
+  shows "Zinc is working"). It ends with the turn, and while a question waits for you. The screen goes
+  dark as ever, and a closed lid is sleep. "Stays awake" in `/config` switches it off.
 - **Pictures** (pictures.zig, attach.zig, src/tools/picture.zig): what `read_file` opens the model
   sees, in the tool's result, and you see as a thumbnail with its path. So with your own: paste or
   drop a file's path, write `@file.png`, use `/image`, or press Ctrl+V with a picture in the

@@ -145,6 +145,7 @@ pub const Chat = struct {
     /// a desktop notification after replies over notify.min_ns
     own_screen: bool = true, // the conversation on a screen that is gone when it ends (screen.zig)
     notify: bool = false,
+    awake: @import("awake.zig").Awake = .{}, // the computer does not go to sleep in a turn
     /// The conversation store (saved.zig); null: nothing is saved.
     store: ?*Store = null,
     conv_id: ?[]u8 = null,
@@ -709,6 +710,8 @@ pub const Chat = struct {
         var n: usize = 1;
         var room = true;
         defer c.step_level = null;
+        c.awake.hold();
+        defer c.awake.let();
         var from = c.begins();
         var cuts = c.shortened;
         c.owed = false;
