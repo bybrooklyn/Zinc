@@ -11,6 +11,8 @@ const win = @import("builtin").os.tag == .windows;
 
 const max_items = 32;
 
+const clip_mark = ".clip-";
+
 pub const blind = "this model cannot look at pictures";
 
 /// Whether a line can name a picture at all.
@@ -175,6 +177,43 @@ pub const Attached = struct {
         for (x.items.items) |i| if (i.pic.path.len > 0) {
             const quote = if (std.mem.indexOfAny(u8, i.pic.path, " \t(),;!?") != null) "\"" else "";
             t = try std.mem.replaceOwned(u8, a, t, i.word, try std.mem.concat(a, u8, &.{ "@", quote, i.pic.path, quote }));
+        };
+        return t;
+    }
+
+    /// `s`, which was not sent, for when the chat goes on: with the paths, and what came from the
+    /// clipboard or by /image as well. A picture from the clipboard goes into a file, `stem` and a number.
+    pub fn later(x: *Attached, a: Allocator, s: []const u8, stem: []const u8) ![]const u8 {
+        var t = try x.spelled(a, s);
+        x.mu.lockUncancelable(x.io);
+        defer x.mu.unlock(x.io);
+        for (x.items.items, 0..) |i, n| {
+            const there = std.mem.indexOf(u8, t, i.word) != null;
+            if (i.pic.path.len > 0 and !i.loose or i.pic.path.len == 0 and !there) continue;
+            var path = i.pic.path;
+            if (path.len == 0) {
+                path = try std.fmt.allocPrint(a, "{s}{s}{d}.png", .{ stem, clip_mark, n });
+                @import("../../sys/private.zig").write(x.io, path, i.pic.bytes) catch continue;
+            }
+            const m = try std.fmt.allocPrint(a, "@\"{s}\"", .{path});
+            if (there) t = try std.mem.replaceOwned(u8, a, t, i.word, m) else if (std.mem.indexOf(u8, t, path) == null) t = try std.mem.concat(a, u8, &.{ t, if (t.len > 0) " " else "", m });
+        }
+        return t;
+    }
+
+    /// What `later` made is a line with its pictures again; their files go.
+    pub fn restored(x: *Attached, a: Allocator, s: []const u8, vision: bool) ![]const u8 {
+        var t = (try x.mentioned(a, s, vision)).text orelse return s;
+        x.mu.lockUncancelable(x.io);
+        defer x.mu.unlock(x.io);
+        for (x.items.items) |*i| if (std.mem.indexOf(u8, i.pic.path, clip_mark) != null) {
+            const word = try x.newWord("clipboard.png");
+            t = try std.mem.replaceOwned(u8, a, t, i.word, word);
+            x.gpa.free(i.word);
+            i.word = word;
+            std.Io.Dir.cwd().deleteFile(x.io, i.pic.path) catch {};
+            x.gpa.free(i.pic.path);
+            i.pic.path = "";
         };
         return t;
     }

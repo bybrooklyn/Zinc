@@ -184,3 +184,19 @@ test "leaving: commands that ended with the chat are told to the user and to the
     try c.leave.back(&c, "c1");
     try testing.expect(c.leave.news.len == 0 and c.convo.msgs.items.len == 1);
 }
+
+test "leaving: what waited is one line again; a command among others is named, and one alone comes back" {
+    if (win) return error.SkipZigTest;
+    var g: rig.Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const l = &g.c.leave;
+    try l.typed(&g.c, &.{ "/undo", "then this", "!make", "half a li" }, "");
+    try testing.expectEqualStrings("then this\nhalf a li", l.line);
+    try testing.expectEqualStrings("/undo, !make", l.unrun);
+    try l.typed(&g.c, &.{"/undo"}, "");
+    try testing.expectEqualStrings("/undo", l.line);
+    try testing.expectEqualStrings("", l.unrun);
+    try l.typed(&g.c, &.{ "/etc/hosts is odd", "why?" }, ""); // a path is no command
+    try testing.expectEqualStrings("/etc/hosts is odd\nwhy?", l.line);
+}

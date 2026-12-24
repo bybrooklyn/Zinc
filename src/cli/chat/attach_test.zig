@@ -117,3 +117,32 @@ test "attach: over ssh nobody is told to install something for a clipboard that 
     try std.testing.expect(std.mem.indexOf(u8, w(true, false), "installed") == null and std.mem.indexOf(u8, w(true, false), "@") != null);
     try std.testing.expect(std.mem.indexOf(u8, w(false, false), "xclip") != null and std.mem.indexOf(u8, w(true, true), "wl-clipboard") != null);
 }
+
+test "attach: a line that was not sent has its pictures when the chat goes on, those from the clipboard, too" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = testing.allocator;
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const b = ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "my pic.png", .data = png });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", b);
+    var x: Attached = .{ .gpa = a, .io = io };
+    defer x.deinit();
+    const one = (try x.file(b, try std.fs.path.join(b, &.{ dir, "my pic.png" }), false)).?.ok.word;
+    const two = (try x.add(b, "", png, false)).ok.word;
+    const line = try std.mem.concat(b, u8, &.{ "what is ", one, " beside ", two, "?" });
+    const kept = try x.later(b, line, try std.fs.path.join(b, &.{ dir, "c1" }));
+    try std.testing.expect(std.mem.indexOf(u8, kept, one) == null and std.mem.indexOf(u8, kept, two) == null);
+    try tmp.dir.access(io, "c1.clip-1.png", .{});
+
+    var y: Attached = .{ .gpa = a, .io = io };
+    defer y.deinit();
+    const again = try y.restored(b, kept, true);
+    try std.testing.expect(std.mem.indexOf(u8, again, one) != null and std.mem.indexOf(u8, again, two) != null); // "[clipboard.png]" again
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "c1.clip-1.png", .{}));
+    const got = try y.take(b, again, null);
+    try std.testing.expectEqual(@as(usize, 2), got.pics.len);
+    for (got.pics) |p| try std.testing.expectEqualSlices(u8, png, p.bytes);
+}

@@ -11,6 +11,7 @@ const private = @import("../../sys/private.zig");
 const term = @import("term.zig");
 const convo = @import("convo.zig");
 const saved = @import("saved.zig");
+const commands = @import("commands.zig");
 const Chat = @import("repl.zig").Chat;
 const Allocator = std.mem.Allocator;
 const Flag = std.atomic.Value(bool);
@@ -89,6 +90,7 @@ const Note = struct {
     done: []const []const u8 = &.{}, // and those that were over, but nobody had heard of it
     tell: []const u8 = "", // both for the model
     line: []const u8 = "", // typed and not sent
+    unrun: []const u8 = "", // commands that waited behind the work, or before a message
 };
 
 pub const Leave = struct {
@@ -102,6 +104,7 @@ pub const Leave = struct {
     id: [80]u8 = undefined,
     n: usize = 0,
     line: []u8 = "", // typed and not sent (owned): to be kept, or brought back
+    unrun: []u8 = "", // commands that waited (owned)
     news: []u8 = "", // what the chat says as it goes on (owned)
 
     pub fn now(l: *const Leave) bool {
@@ -114,8 +117,22 @@ pub const Leave = struct {
 
     pub fn deinit(l: *Leave, c: *Chat) void {
         l.drop(c);
-        l.keep(c.gpa, &l.line, "");
-        l.keep(c.gpa, &l.news, "");
+        for ([_]*[]u8{ &l.line, &l.unrun, &l.news }) |x| l.keep(c.gpa, x, "");
+    }
+
+    /// `all` was finished or half typed when the chat ended. It is one line again when the chat goes
+    /// on; but a command would take the rest for its words, so one among others is only named then.
+    /// `stem`: attach.zig, `later`.
+    pub fn typed(l: *Leave, c: *Chat, all: []const []const u8, stem: []const u8) !void {
+        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+        defer ar.deinit();
+        const a = ar.allocator();
+        var lines: std.ArrayList([]const u8) = .empty;
+        var cmds: std.ArrayList([]const u8) = .empty;
+        for (all) |s| try (if (all.len > 1 and (commands.parse(s) != null or commands.own(s) != null)) &cmds else &lines).append(a, std.mem.trim(u8, s, "\n"));
+        l.keep(c.gpa, &l.unrun, try std.mem.join(a, ", ", cmds.items));
+        const s = try std.mem.join(a, "\n", lines.items);
+        l.keep(c.gpa, &l.line, if (stem.len > 0) try c.attached.later(a, s, stem) else s);
     }
 
     fn keep(_: *Leave, gpa: Allocator, at: *[]u8, s: []const u8) void {
@@ -259,7 +276,7 @@ pub const Leave = struct {
         defer ar.deinit();
         const a = ar.allocator();
         const why = l.why.load(.acquire);
-        var n: Note = .{ .why = if (why == .stay) .closed else why, .far = term.far(), .at = realMs(c.io), .mid = l.mid, .line = l.line };
+        var n: Note = .{ .why = if (why == .stay) .closed else why, .far = term.far(), .at = realMs(c.io), .mid = l.mid, .line = l.line, .unrun = l.unrun };
         if (c.coder) |k| if (k.jobs) |s| {
             var ended: std.ArrayList([]const u8) = .empty;
             var done: std.ArrayList([]const u8) = .empty;
@@ -280,7 +297,7 @@ pub const Leave = struct {
             n.done = done.items;
             n.tell = tell.items;
         };
-        if (why == .stay and n.ended.len + n.done.len + n.line.len == 0) return;
+        if (why == .stay and n.ended.len + n.done.len + n.line.len + n.unrun.len == 0) return;
         const p = try std.fmt.allocPrint(a, "{s}/{s}.left", .{ st.dir, id });
         const f = try std.Io.Dir.cwd().createFile(c.io, p, .{ .permissions = private.file_perm });
         defer f.close(c.io);
@@ -330,6 +347,7 @@ fn say(a: Allocator, n: Note, now: i64) ![]const u8 {
     if (n.mid) try o.appendSlice(a, " The step it was on is finished and saved: say \"go on\" and it carries on with the task.");
     if (n.done.len > 0) try o.print(a, " Over in the meantime: {s}.", .{try std.mem.join(a, ", ", n.done)});
     if (n.ended.len > 0) try o.print(a, " Ended with it: {s}.", .{try std.mem.join(a, ", ", n.ended)});
+    if (n.unrun.len > 0) try o.print(a, " Not run: {s}.", .{n.unrun});
     return o.items;
 }
 
@@ -372,6 +390,7 @@ test "leaving: what a chat says as it goes on is one line" {
         .{ .{ .why = .lost, .far = true, .at = 0, .mid = true }, "The connection was lost 5 minutes ago. The step it was on is finished and saved: say \"go on\" and it carries on with the task." },
         .{ .{ .why = .lost, .at = 0, .ended = &.{"npm run dev"} }, "The window was closed 5 minutes ago. Ended with it: npm run dev." },
         .{ .{ .why = .closed, .at = 299_000, .done = &.{"make (exit 0 after 3 s)"} }, "Zinc was closed a moment ago. Over in the meantime: make (exit 0 after 3 s)." },
+        .{ .{ .why = .lost, .at = 0, .unrun = "/undo, !make" }, "The window was closed 5 minutes ago. Not run: /undo, !make." },
         .{ .{ .why = .moved, .at = 0 }, "This chat was open in another terminal and goes on here." },
     }) |x| try std.testing.expectEqualStrings(x[1], try say(a, x[0], 300_000));
     var b: [40]u8 = undefined;

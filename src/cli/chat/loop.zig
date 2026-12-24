@@ -92,7 +92,10 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     const typed = &@import("loading.zig").typed; // while the model loaded
     b.early.insertSlice(c.gpa, 0, typed.items) catch {};
     if (c.leave.line.len > 0) { // it was typed when the chat was left
-        for ([_][]const u8{ "\x1b[201~", c.leave.line, "\x1b[200~" }) |s| b.early.insertSlice(c.gpa, 0, s) catch {};
+        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+        defer ar.deinit();
+        const line = c.attached.restored(ar.allocator(), c.leave.line, c.eng.vision()) catch c.leave.line;
+        for ([_][]const u8{ "\x1b[201~", line, "\x1b[200~" }) |s| b.early.insertSlice(c.gpa, 0, s) catch {};
     }
     typed.clearAndFree(std.heap.page_allocator);
     if (c.eng == .remote) b.btw = .{ .gpa = c.gpa, .io = c.io, .remote = c.eng.remote.* };
@@ -504,20 +507,16 @@ const Composer = struct {
     fn unsent(b: *Composer) void {
         b.dock.lock();
         defer b.dock.unlock();
-        const gpa = b.c.gpa;
-        if (b.c.leave.line.len > 0) gpa.free(b.c.leave.line);
-        b.c.leave.line = "";
-        var all: std.ArrayList(u8) = .empty;
-        for (b.waiting.items.items) |x| if (x.what == .line) {
-            const s = x.what.line.full(gpa) catch continue;
-            defer gpa.free(s);
-            all.print(gpa, "{s}\n", .{s}) catch {};
-        };
-        if (b.ed.full(gpa)) |s| {
-            defer gpa.free(s);
-            all.appendSlice(gpa, s) catch {};
-        } else |_| {}
-        b.c.leave.line = all.toOwnedSlice(gpa) catch "";
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        const a = ar.allocator();
+        var all: std.ArrayList([]const u8) = .empty;
+        for (b.waiting.items.items) |x| if (x.what == .line) all.append(a, x.what.line.full(a) catch continue) catch return;
+        const s = b.ed.full(a) catch "";
+        if (s.len > 0) all.append(a, s) catch return;
+        const l = &b.c.leave;
+        const stem = if (b.c.store != null and b.c.conv_id != null) std.fs.path.join(a, &.{ b.c.store.?.dir, b.c.conv_id.? }) catch return else "";
+        l.typed(b.c, all.items, stem) catch {};
     }
 
     fn key(b: *Composer, k: keys.Key) !void {
