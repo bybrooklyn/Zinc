@@ -1065,7 +1065,7 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     for (hl.refused.items) |r_| try x.stderr.print("zinc: not done, for nobody is here to allow it: {f}\n", .{text_mod.safe(r_)});
     if (oc == .timeout) try x.stderr.writeAll("zn chat: timeout\n");
     var b: [24]u8 = undefined;
-    if (x.who) |w| if (w.spent() > 0) try x.stderr.print("zinc: it cost {s}\n", .{w.bill(&b)});
+    if (oc == .timeout or oc == .error_reply) if (x.who) |w| if (w.spent() > 0) try x.stderr.print("zinc: it cost {s}\n", .{w.bill(&b)}); // (else it stands after the answer)
     try x.stderr.flush();
     return if (oc == .ok) 0 else 1;
 }

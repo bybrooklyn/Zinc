@@ -52,6 +52,18 @@ pub fn line(buf: []u8, s: Stats, width: usize) []const u8 {
     return buf[0..t.len];
 }
 
+/// The same for a provider's model, whose speed is no news: "142 tokens   92K of 1M   $0.47".
+pub fn far(buf: []u8, s: Stats, bill: []const u8) []const u8 {
+    var a: [16]u8 = undefined;
+    var b: [16]u8 = undefined;
+    var c: [48]u8 = undefined;
+    var d: [80]u8 = undefined;
+    const room = if (s.limit > 0) std.fmt.bufPrint(&c, " of {s}", .{size(&b, s.limit)}) catch "" else "";
+    const flag = if (s.interrupted) "stopped" else if (s.context_full) "cut: context full" else if (s.truncated) "cut" else "";
+    const more = std.fmt.bufPrint(&d, "{s}{s}{s}{s}", .{ if (bill.len > 0) text.sep else "", bill, if (flag.len > 0) text.sep else "", flag }) catch "";
+    return std.fmt.bufPrint(buf, "{d} token{s}" ++ text.sep ++ "{s}{s}{s}", .{ s.tokens, if (s.tokens == 1) "" else "s", count(&a, s.context), room, more }) catch "";
+}
+
 /// The last line of an exchange: "41s   $0.09", and how it ended when that was not by itself. The
 /// rest is in /stats. `cost`: "" where nothing is paid.
 pub fn brief(buf: []u8, ms: i64, cost: []const u8, s: Stats) []const u8 {
@@ -74,6 +86,13 @@ test "token counts in K and M" {
     try std.testing.expectEqualStrings("32K", count(&b, 32768));
     try std.testing.expectEqualStrings("4K", count(&b, 4096));
     try std.testing.expectEqualStrings("1M", count(&b, 1 << 20));
+}
+
+test "the stats line of a provider's model has tokens and money, and no speed" {
+    var buf: [256]u8 = undefined;
+    const s: Stats = .{ .tokens = 142, .context = 94_000, .limit = 1_000_000, .decode_ns = 1000 };
+    try std.testing.expectEqualStrings("142 tokens" ++ text.sep ++ "92K of 1M" ++ text.sep ++ "$0.47", far(&buf, s, "$0.47"));
+    try std.testing.expectEqualStrings("1 token" ++ text.sep ++ "10" ++ text.sep ++ "stopped", far(&buf, .{ .tokens = 1, .context = 10, .interrupted = true }, ""));
 }
 
 test "the stats line drops detail to fit" {

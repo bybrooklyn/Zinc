@@ -986,7 +986,9 @@ pub const Chat = struct {
 
     pub fn status(c: *Chat, s: turn.Stats) !void {
         var buf: [256]u8 = undefined;
-        try c.note("{s}", .{stats_line.line(&buf, s, c.disp.width -| 1)});
+        var b: [24]u8 = undefined;
+        const w = if (c.eng == .remote and c.eng.remote.far() != null) c.eng.remote.who else null;
+        try c.note("{s}", .{if (w) |x| stats_line.far(&buf, s, x.bill(&b)) else stats_line.line(&buf, s, c.disp.width -| 1)});
     }
 
     /// "!git status": the user's own command, as they would type it in their shell. What it
