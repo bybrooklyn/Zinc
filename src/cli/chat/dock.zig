@@ -108,6 +108,9 @@ pub const Dock = struct {
     deep: usize = 0, // pictures begun (`open`)
     new: Rows = .{},
     was: Rows = .{},
+    /// what stands where, for a click: from the first of the rows down here
+    cut: usize = 0, // the rows that did not fit
+    hit: struct { line: usize = 0, first: usize = 0, seen: usize = 0, menu: usize = 0, menu_first: usize = 0, menu_n: usize = 0, panel: usize = 0 } = .{},
     /// where the line's rows begin, for the text and width they were found for
     starts: std.ArrayList(usize) = .empty,
     of: std.ArrayList(u8) = .empty,
@@ -381,6 +384,7 @@ pub const Dock = struct {
         const off = if (d.color) theme.reset else "";
         const r = &d.new;
         r.clear();
+        d.hit = .{};
         if (v.panel.len > 0) return d.asking(v);
 
         // a line still being written has no blank one under it yet
@@ -446,6 +450,7 @@ pub const Dock = struct {
             r.end();
         }
         d.rule(v.asks);
+        d.hit = .{ .line = top + 1, .first = first, .seen = seen, .menu = r.n };
         if (v.menu.len > 0) d.list(v.menu, (d.rows - 2) -| (seen + 2)) else {
             d.place(v.left, v.mode, v.right);
             r.end();
@@ -475,6 +480,7 @@ pub const Dock = struct {
         d.rule(false);
         d.place(v.left, v.mode, v.right);
         r.end();
+        d.hit.panel = 1;
         const c = v.panel_cur orelse .{ 0, 0 };
         d.put_rows(1 + c[0], c[1], v.panel_cur != null);
     }
@@ -484,6 +490,7 @@ pub const Dock = struct {
         const r = &d.new;
         const h = @min(r.n, d.rows - 2);
         const cut = r.n - h; // a window too low for all of it: the first rows go
+        d.cut = cut;
         const moved = h != d.h or cur_row -| cut != d.at_row or cur_col != d.at_col or cursor == d.hidden;
         const at = d.open();
         const from = d.o.items.len;
@@ -604,7 +611,9 @@ pub const Dock = struct {
             if (m.on) break i;
         } else 0;
         const n = @min(all.len, @max(room, 1));
-        const menu = all[@min(on -| (n - 1), all.len - n)..][0..n];
+        d.hit.menu_first = @min(on -| (n - 1), all.len - n);
+        d.hit.menu_n = n;
+        const menu = all[d.hit.menu_first..][0..n];
         const dim = if (d.color) theme.dim else "";
         const off = if (d.color) theme.reset else "";
         const have = d.cols - 3;
@@ -622,6 +631,28 @@ pub const Dock = struct {
             }
             d.new.end();
         }
+    }
+
+    /// The byte of the line under a click, `y` from the first of the rows down here; null: not in the line.
+    pub fn inLine(d: *const Dock, line: []const u8, y: usize, x: usize) ?usize {
+        const at = (y + d.cut) -% d.hit.line;
+        if (at >= d.hit.seen or !std.mem.eql(u8, line, d.of.items)) return null;
+        const from = d.starts.items[d.hit.first + at];
+        const s = d.row(line, d.hit.first + at);
+        var i: usize = 0;
+        while (i < s.len and text.width(s[0..text.next(s, i)]) <= x -| 2) i = text.next(s, i);
+        return from + i;
+    }
+
+    /// The row of the menu under a click.
+    pub fn inMenu(d: *const Dock, y: usize) ?usize {
+        const at = (y + d.cut) -% d.hit.menu;
+        return if (at < d.hit.menu_n) d.hit.menu_first + at else null;
+    }
+
+    /// The row of the question under a click.
+    pub fn inPanel(d: *const Dock, y: usize) ?usize {
+        return if (d.hit.panel > 0 and y + d.cut >= 1) y + d.cut - 1 else null;
     }
 
     /// Where the line's rows begin; found again only when the line or the width changed.

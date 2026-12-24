@@ -180,7 +180,23 @@ pub const Panel = struct {
 
     // ---- drawing ----
 
-    pub const Drawn = struct { cursor: ?struct { row: usize, col: usize } = null };
+    pub const Drawn = struct {
+        cursor: ?struct { row: usize, col: usize } = null,
+        end: usize = 0, // the row after the last choice
+        first: usize = 0, // the first choice that shows, and the row each of them begins in
+        at: [max_choices + 1]u16 = @splat(std.math.maxInt(u16)),
+    };
+
+    /// A click in row `row`: the mark goes to that choice. Enter takes it: a click that only brought
+    /// the window to the front must allow nothing.
+    pub fn click(p: *Panel, d: *const Drawn, row: usize) void {
+        if (p.tab == p.qs.len) return;
+        for (0..count(p.qs[p.tab])) |c| {
+            if (c < d.first or d.at[c] == std.math.maxInt(u16) or row < d.at[c]) continue;
+            const end = if (c + 1 < d.at.len and d.at[c + 1] != std.math.maxInt(u16)) d.at[c + 1] else d.end;
+            if (row < end) p.cur[p.tab] = c;
+        }
+    }
 
     /// The rows, a '\n' after each, at most `width` columns and `high` rows.
     pub fn draw(p: *const Panel, w: *std.Io.Writer, width: usize, high: usize, color: bool) !Drawn {
@@ -233,7 +249,9 @@ pub const Panel = struct {
         const with_notes = n + notes <= room;
         const show = @min(n, @max(1, room));
         const first = @min(p.cur[i] -| (show -| 1), n - show);
+        out.first = first;
         for (first..first + show) |c| {
+            out.at[c] = @intCast(row);
             const on = c == p.cur[i];
             const own = q.other.len > 0 and c + 1 == n;
             try w.print("{s}{s}{s} {s}", .{ strong, if (on) "›" else " ", off, if (on) strong else "" });
@@ -273,6 +291,7 @@ pub const Panel = struct {
             try w.writeAll("\n");
             row += 1;
         }
+        out.end = row;
         const hint = if (p.finder != null) "↑↓ choose" ++ sep ++ "type to search" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else if (p.onOther()) "enter takes what you typed" ++ sep ++ "↑↓ choose" ++ sep ++ "esc cancels" else if (q.many) "↑↓ choose" ++ sep ++ "space marks" ++ sep ++ "→ goes on" ++ sep ++ "esc cancels" else if (p.alone()) "↑↓ choose" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else "↑↓ choose" ++ sep ++ "←→ switch" ++ sep ++ "enter takes it" ++ sep ++ "esc cancels";
         try w.print("\n  {s}{s}{s}\n", .{ dim, wrap.truncate(&cut, hint, width - 3), off });
         return out;
@@ -365,6 +384,21 @@ test "a panel: one question is answered by its choice, its number, its letter or
     try std.testing.expect(p.state == .open);
     try p.key(.escape);
     try std.testing.expect(p.state == .closed);
+}
+
+test "a panel: a click marks a choice and takes none" {
+    const a = std.testing.allocator;
+    var p: Panel = .init(a, "Ask", &two);
+    defer p.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const d = try p.draw(&out.writer, 70, 30, false);
+    // Ask, "", the question, "", Auto and its note, Ask first, Type something else, "", the keys
+    for ([_][2]usize{ .{ 6, 1 }, .{ 5, 0 }, .{ 7, 2 }, .{ 8, 2 }, .{ 4, 0 }, .{ 2, 0 } }) |x| {
+        p.click(&d, x[0]);
+        try std.testing.expectEqual(x[1], p.cur[0]);
+    }
+    try std.testing.expect(p.state == .open and p.tab == 0 and !p.answered(0));
 }
 
 test "a panel: a paste is an answer in words, never a choice" {

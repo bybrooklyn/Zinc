@@ -186,6 +186,7 @@ const Composer = struct {
     handed: bool = false, // the last key was for a question, or opened one: nothing is being typed
     quit_by: i64 = 0, // a second Ctrl+C until then quits
     menu: Menu,
+    drawn: Panel.Drawn = .{}, // the question as it stands
     far: bool = false, // the screen is on another computer
     from: ?screen.Spot = null, // where the mouse button went down
     clicks: usize = 0,
@@ -625,6 +626,21 @@ const Composer = struct {
         }
     }
 
+    /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to
+    /// an answer.
+    fn click(b: *Composer, y: usize, x: usize) !void {
+        if (b.panel) |p| if (b.dock.inPanel(y)) |row| return p.click(&b.drawn, row);
+        if (b.ed.pasting or b.ed.searching) return;
+        if (b.dock.inLine(b.ed.line(), y, x)) |i| {
+            b.ed.place(i);
+        } else if (b.dock.inMenu(y)) |row| {
+            if (!b.menu.choose(row)) return;
+            _ = try b.menu.take(&b.ed);
+            try b.pictures(null);
+        } else return;
+        b.menu.follow(b.ed.line(), b.ed.cur);
+    }
+
     /// A draft goes away, and the user is told that it is not lost.
     fn wipe(b: *Composer) !void {
         if (b.ed.line().len > 0) b.say("ctrl+z brings it back");
@@ -637,6 +653,7 @@ const Composer = struct {
         const d = &b.dock;
         const s = if (d.scr) |*x| x else return;
         const h = d.rows - d.h;
+        if (m.what == .press and m.y >= h) try b.click(m.y - h, m.x);
         switch (m.what) {
             .up => d.scroll(-3),
             .down => d.scroll(3),
@@ -801,6 +818,7 @@ const Composer = struct {
                 b.stand(now);
                 const d = p.draw(&pb.writer, b.dock.cols, b.dock.rows -| 6, b.dock.color) catch return;
                 v.panel = pb.written();
+                b.drawn = d;
                 v.panel_cur = if (d.cursor) |c| .{ c.row, c.col } else null;
             } else {
                 v.asks = true;

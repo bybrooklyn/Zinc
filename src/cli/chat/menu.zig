@@ -134,6 +134,14 @@ pub const Menu = struct {
         return m.window[0 .. n + 1];
     }
 
+    /// The row of `rows` that was clicked becomes the chosen one. False: it is none of them.
+    pub fn choose(m: *Menu, row: usize) bool {
+        const n = @min(m.hits.items.len, shown);
+        if (!m.open() or row >= n) return false;
+        m.sel = @min(m.sel -| (n - 1), m.hits.items.len - n) + row;
+        return true;
+    }
+
     /// Put the chosen one into the line. True: the line is a whole command, to be run.
     pub fn take(m: *Menu, ed: *Editor) !bool {
         const h = m.hits.items[m.sel];
@@ -220,6 +228,8 @@ test "the arrows choose, Esc shuts, and the chosen one lands in the line" {
     m.follow(ed.line(), ed.cur);
     m.move(1);
     m.follow(ed.line(), ed.cur); // nothing typed: the choice stays
+    try std.testing.expect(m.choose(3) and std.mem.eql(u8, m.rows()[3].name, "/clear") and m.rows()[3].on and !m.choose(shown));
+    try std.testing.expect(m.choose(1));
     try std.testing.expect(try m.take(&ed));
     try std.testing.expectEqualStrings("/undo", ed.line());
     try ed.setLine("/ima");

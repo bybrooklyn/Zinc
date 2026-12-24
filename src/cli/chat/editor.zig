@@ -186,6 +186,12 @@ pub const Editor = struct {
         return r;
     }
 
+    /// The cursor to a place that was clicked.
+    pub fn place(e: *Editor, to: usize) void {
+        e.step(@min(to, e.buf.items.len));
+        e.typing = false;
+    }
+
     /// No place in a mark for the cursor: on to its end, or back to its beginning.
     fn step(e: *Editor, to: usize) void {
         const on = to > e.cur;
