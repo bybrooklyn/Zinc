@@ -157,6 +157,7 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 | `ZINC_NO_LITE` | `1`: no RAM limit of Zinc's own on a computer with under 20 GiB. |
 | `ZINC_VRAM_KEEP_MB` | VRAM (MiB, or `3G`) zn leaves free for other programs, as `serve --vram-keep`. Default: 256 MiB with no display on the GPU, 512 with one. Set, the startup plan, the trunk upload and its retry, the cache's first size, the attention mirror and the MTP head's experts all leave it free (docs/26 §11.1). |
 | `ZINC_XCACHE_MAX_MB` | The most VRAM (MiB, or `3G`) the routed experts may hold, the cache's slots and resident layers together, as `serve --expert-cache-max`; `0`: no VRAM expert cache. Default: no cap. It also bounds `ZINC_XCACHE_MB`. |
+| `ZINC_PLE_VRAM` | Vulkan only. `1`: the n-gram table moves at startup to VRAM the CPU can address, where 24 GiB stay free after it (graphics that share a large RAM), so no row waits on the drive. Default: it stays a mapped file. |
 | `ZINC_PLE_CACHE_MB` | PLE n-gram rows kept in RAM (as stored, 256 B a BF16 row); `0` off. Default 8% of total RAM, at most 4096 (512 if the total is unknown). Decode's read-ahead threads come with it. |
 | `ZINC_IDLE_RELEASE_MIN` | After so many minutes without a request the caches in RAM and VRAM are let go. Default 15; `0`: never ([docs/42](42-low-ram-and-idle.md)). |
 | `ZINC_GPU_RESTART` | `0`: as `gpu_restart: false`. |
