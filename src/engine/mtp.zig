@@ -141,6 +141,7 @@ pub const Mtp = struct {
         gpu.weights = .mtp; // the ledger's account (mem.zig)
         defer gpu.weights = was;
         const keep = engine.placement.keepBytes(); // the operator's VRAM for other programs
+        if (self.vocab != null and headQ4(self.decoder.lm_head)) gpu.uploadQ4(self.decoder.lm_head) catch return;
         _ = engine.offload.upload(gpu, &self.decoder, .{ .q8 = true, .acct = .mtp, .reserve = (512 << 20) + keep }) catch return;
         for ([_]Mat{ self.fc_embedding, self.fc_hidden }) |m| {
             if (gpu.find(m) != null or gpu.freeVram() < m.data.len + (64 << 20) + keep) continue;
@@ -287,6 +288,7 @@ pub const Mtp = struct {
 
     /// Draft over `ids` only (ascending, kept by the caller): their lm_head rows as int8 (as
     /// the GPU holds the full one), 1/8 of its reads at 32K ids.
+    /// (4-bit rows in VRAM as the trunk's are: headQ4.)
     pub fn setVocab(self: *Mtp, ids: []const u32) !void {
         const m = try compactRows(self.state.allocator, self.state.pool, self.main_head, ids);
         errdefer self.state.allocator.free(m.data);
@@ -295,7 +297,7 @@ pub const Mtp = struct {
             const was = g.weights;
             g.weights = .mtp;
             defer g.weights = was;
-            try g.upload(m);
+            if (headQ4(m)) try g.uploadQ4(m) else try g.upload(m);
         }
         self.decoder.lm_head = m;
         self.vocab = ids;
@@ -653,6 +655,12 @@ pub const Mtp = struct {
     }
 };
 
+/// Whether a draft vocabulary's rows go up as 4-bit where the trunk's do: they only choose
+/// drafts, the verifier decides. ZINC_MTP_HEAD_Q4=0: int8.
+fn headQ4(m: Mat) bool {
+    return @import("../gpu/hal.zig").vulkan() and @import("gpu_prec.zig").trunk_q4 and m.enc == .q8r64 and debug_env.mtpHeadQ4();
+}
+
 /// Rows `ids` of lm as q8r64 (f32 when cols is not whole 64s); the caller frees .data.
 pub fn compactRows(gpa: std.mem.Allocator, pool: ?*engine.Pool, lm: Mat, ids: []const u32) !Mat {
     if (lm.cols > qmat.max_cols) return error.MatrixTooWide;
@@ -892,6 +900,18 @@ test "4-bit routed experts keep the head's logits close to the BF16 ones" {
     var w: std.Io.Writer = .fixed(&buf);
     try heads[1].where(&w);
     try testing.expectEqualStrings("zn: MTP head: drafts on the host (no GPU)\n", w.buffered());
+}
+
+test "a draft vocabulary's rows are 4-bit only beside a 4-bit trunk, on Vulkan" {
+    const prec = @import("gpu_prec.zig");
+    const was = prec.trunk_q4;
+    defer prec.trunk_q4 = was;
+    const m: Mat = .{ .enc = .q8r64, .rows = 1, .cols = 64, .data = &.{} };
+    prec.trunk_q4 = true;
+    try testing.expectEqual(@import("../gpu/hal.zig").vulkan(), headQ4(m));
+    try testing.expect(!headQ4(.{ .enc = .bf16, .rows = 1, .cols = 64, .data = &.{} }));
+    prec.trunk_q4 = false;
+    try testing.expect(!headQ4(m));
 }
 
 test "a draft vocabulary drafts the argmax over its ids, and full drafts are unchanged" {
