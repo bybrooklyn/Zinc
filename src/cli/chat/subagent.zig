@@ -183,7 +183,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     for (0..max_replies) |_| {
         crew.doing(j.row, "Thinking");
         if (c.convo.think == .auto and !asked and r.far() == null) cv.think = .{ .tokens = @max(think_after, @min(think, left)) };
-        var rep = size.reply(q.sink()) catch |e| return .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) (if (r.wrong.kind != null) try r.wrong.told(a) else r.err_msg) else @errorName(e)}) };
+        var rep = size.reply(q.sink()) catch |e| return if (e == error.Interrupted and k.time.closing(c.io)) too_late else .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) (if (r.wrong.kind != null) try r.wrong.told(a) else r.err_msg) else @errorName(e)}) };
         defer rep.deinit(c.gpa);
         left -|= rep.reasoning.len / 4;
         crew.wrote(j.row, rep.stats.tokens);
@@ -197,6 +197,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
         if (rep.calls.len == 0) {
             const s = std.mem.trim(u8, rep.text, " \r\n\t");
             if (s.len > 0) return .{ .text = try a.dupe(u8, text.completePrefix(s[0..@min(s.len, max_answer)])) };
+            if (k.time.closing(c.io)) return too_late;
             if (asked) return .{ .ok = false, .text = "The subagent ended without an answer." };
             asked = true; // it is all in its thinking, which ran to its limit
             if (r.far() == null) cv.think = .off; // (at a provider another level would cost its cache)
@@ -220,6 +221,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             defer k.helper = false;
             const ans: Answer = if (std.mem.eql(u8, y.name, name)) .{ .text = "A subagent has no subagents: do it yourself." } else try k.call(arena.allocator(), y, s);
             try cv.add(try c.resultOf(arena.allocator(), y.id, ans));
+            if (k.time.closing(c.io)) return too_late;
             if (s.stop(s.ctx)) return .{ .ok = false, .stop = true, .text = "The user stopped the subagent." };
             if (ans.stop) return .{ .ok = false, .text = "The subagent was stuck on the same call." };
         }
@@ -230,6 +232,8 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     }
     return .{ .ok = false, .text = "The subagent used up its steps without an answer. Give it a smaller piece, or do it here." };
 }
+
+const too_late: Got = .{ .ok = false, .text = "The time for this run is nearly over, so the subagent was ended before it had an answer." };
 
 /// A subagent's steps show only in its row; a question of its is asked as ever.
 const Quiet = struct {
@@ -273,6 +277,7 @@ const Quiet = struct {
     }
     fn stop(ctx: *anyopaque) bool {
         const q = of(ctx);
+        if (q.t.c.coder) |k| if (k.time.closing(q.t.c.io)) return true; // (what is left is for the chat's answer)
         return q.t.to.stop(q.t.to.ctx);
     }
     fn start(ctx: *anyopaque, line: []const u8) anyerror!void {

@@ -1057,7 +1057,8 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     var hl: headless_zig.Headless = .{ .fmt = x.o.out_format, .out = x.stdout, .gpa = x.gpa, .names = x.arena };
     defer hl.refused.deinit(x.gpa);
     var stop: headless_zig.ChatStop = .{ .h = &hl, .d = .init(x.io, x.o.timeout_s), .io = x.io };
-    k.end_ns = stop.d.end_ns;
+    k.time = .of(stop.d.end_ns, x.o.timeout_s);
+    stop.time = &k.time;
     c.to = headless_zig.Headless.chatSink(&stop);
     c.max_replies = x.o.max_turns;
     c.notify = false;
@@ -1075,8 +1076,9 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
         failed = true;
     } else return e;
     const last: @import("chat/convo.zig").Msg = c.convo.last() orelse .{ .role = .assistant, .content = "" };
-    const text = if (last.role == .assistant) last.content else "";
+    var text = if (last.role == .assistant) last.content else "";
     const oc: headless_zig.Outcome = if (stop.d.expired(x.io)) .timeout else if (failed) .error_reply else if (c.cut or last.role != .assistant) .truncated else .ok;
+    if (oc == .timeout and std.mem.trim(u8, text, " \r\n\t").len == 0) text = try @import("chat/time_left.zig").noAnswer(x.arena, k, x.o.timeout_s);
     const s = r.last;
     if (x.o.out_format == .text) try printAnswer(x.stdout, text) else try hl.finish(try text_mod.utf8Clean(x.arena, text), try text_mod.utf8Clean(x.arena, last.reasoning), .{ .prompt = s.prompt, .reused = s.reused, .tokens = s.tokens, .prefill_ns = s.prefill_ns, .decode_ns = s.decode_ns, .truncated = s.truncated }, oc);
     for (hl.refused.items) |r_| try x.stderr.print("zinc: not done, for nobody is here to allow it: {f}\n", .{text_mod.safe(r_)});

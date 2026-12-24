@@ -874,12 +874,91 @@ test "coder: a step's line has no cd to the project; -p's time limit leaves time
     var x: u8 = 0;
     const sink: @TypeOf(g.c.to.?) = .{ .ctx = &x, .thinking = S.quiet, .text = S.quiet, .stop = S.never, .tool = S.tool };
     const now: i64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
-    g.k.end_ns = now + 4 * std.time.ns_per_s;
+    g.k.time.end_ns = now + 4 * std.time.ns_per_s;
     const args = try std.fmt.allocPrint(a, "{{\"command\":\"cd {s} && echo a; sleep 30\"}}", .{g.k.project.root});
     const r = try g.k.call(a, .{ .id = "1", .name = "run_command", .args = args }, sink);
     try testing.expectEqualStrings("Ran sleep 30", S.line); // (nor a heading)
     try has(r.text, "a\n[stopped after ");
     try testing.expect(std.Io.Clock.awake.now(io).nanoseconds < now + 3500 * std.time.ns_per_ms);
+}
+
+test "coder: a wait says when nothing new came, what else can be done, and how much of a run's time is left" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.k.project.root});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.k.project.root});
+    try g.tmp.dir.createDirPath(io, "tmp");
+    g.k.mode = .auto;
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    defer {
+        g.k.jobs = null;
+        jobs.deinit();
+    }
+    const sk = g.c.sink();
+    const wait = "{\"job\":1,\"timeout\":1}";
+    _ = try g.k.call(a, .{ .id = "1", .name = "run_command", .args = "{\"command\":\"sleep 4; echo one; sleep 60\",\"background\":true}" }, sk);
+    const first = (try g.k.call(a, .{ .id = "2", .name = "background", .args = wait }, sk)).text;
+    try has(first, "It has printed nothing so far. You can wait on, stop it, or answer without it");
+    try testing.expect(std.mem.indexOf(u8, first, "time limit") == null);
+    g.k.time = .of(@intCast(std.Io.Clock.awake.now(io).nanoseconds + 300 * std.time.ns_per_s), 600);
+    var n: usize = 0;
+    var last: []const u8 = "";
+    while (n < 8 and std.mem.indexOf(u8, last, "What it printed by now: read_file /tmp/job-1.txt.") == null) : (n += 1) last = (try g.k.call(a, .{ .id = "3", .name = "background", .args = wait }, sk)).text;
+    try has(last, "What it printed by now: read_file /tmp/job-1.txt. This run has a time limit: 29");
+    try has(last, "the last 60 of them for your answer.");
+    for (0..4) |_| { // (as often as it likes: the same call again is no mistake here)
+        const r = try g.k.call(a, .{ .id = "4", .name = "background", .args = wait }, sk);
+        try testing.expect(!r.stop);
+        try has(r.text, "nothing new since your last wait. You can read what it printed (read_file /tmp/job-1.txt), stop it, or answer without it");
+    }
+}
+
+test "coder: in the last part of a run no tool starts, no subagent either, and the answer is asked for" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const two = comptime calls(&.{ .{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }, .{ "task", "{\\\"prompt\\\":\\\"look\\\"}" } });
+    try g.init(&.{ comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b\\\",\\\"content\\\":\\\"x\\\"}" }}), says("early"), two, says("late") });
+    defer g.deinit();
+    g.k.mode = .auto;
+    const now: i64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
+    g.k.time = .of(now + 300 * std.time.ns_per_s, 600);
+    try g.c.send("go"); // there is time
+    try testing.expectEqualStrings("x", try g.file("b"));
+    try testing.expect(std.mem.indexOf(u8, g.s.seen.items[1], "\"tool_choice\":\"none\"") == null);
+    g.k.time = .of(now + 50 * std.time.ns_per_s, 600);
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 4), g.s.seen.items.len); // (none for a subagent)
+    try testing.expectError(error.FileNotFound, g.file("a"));
+    try has(g.s.seen.items[2], "\"tool_choice\":\"none\"");
+    try has(g.s.seen.items[3], "Not run. This run ends in ");
+    try testing.expect(std.mem.count(u8, g.s.seen.items[3], "so no tool starts any more. Answer now: what you did") == 2);
+    try testing.expectEqualStrings("late", g.c.convo.last().?.content);
+    try testing.expect(!g.r.no_calls);
+    try testing.expectEqualStrings("No answer: the time limit of 600 s ended this run first. Changed until then: b. Whether that is complete or checked is not known.", try @import("time_left.zig").noAnswer(g.ar.allocator(), &g.k, 600));
+}
+
+test "coder: -p's stop breaks off a reply that still thinks in the last part, not one that answers" {
+    const headless = @import("headless.zig");
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var hl: headless.Headless = .{ .fmt = .json, .out = &out.writer, .gpa = testing.allocator };
+    const now: i64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
+    var time: @import("time_left.zig").Time = .of(now + 50 * std.time.ns_per_s, 600);
+    var stop: headless.ChatStop = .{ .h = &hl, .d = .{ .end_ns = time.end_ns }, .io = io, .time = &time };
+    const sk = headless.Headless.chatSink(&stop);
+    time.asks = true;
+    try testing.expect(!sk.stop(sk.ctx));
+    try sk.thinking(sk.ctx, "hm");
+    try testing.expect(sk.stop(sk.ctx));
+    try sk.text(sk.ctx, "It works");
+    try testing.expect(!sk.stop(sk.ctx));
+    try sk.thinking(sk.ctx, "hm");
+    time.last = true; // it was asked
+    try testing.expect(!sk.stop(sk.ctx));
 }
 
 test "coder: a crashed chat's /tmp goes, a running one's stays" {

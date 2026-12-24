@@ -737,7 +737,11 @@ pub const Chat = struct {
         var from = c.begins();
         var cuts = c.shortened;
         c.owed = false;
+        defer if (c.eng == .remote) {
+            c.eng.remote.no_calls = false;
+        };
         while (true) : (n += 1) {
+            c.lastWords();
             if (!try c.reply(false) and !try c.heldBack()) break;
             if (c.coder != null) journal.step(c, from);
             if (c.leave.now()) return c.leaves();
@@ -763,6 +767,15 @@ pub const Chat = struct {
             try c.steered();
         }
         try c.startPlan();
+    }
+
+    /// The last part of a run with a time limit: an answer, no tool and no more thinking.
+    fn lastWords(c: *Chat) void {
+        const k = c.coder orelse return;
+        if (!k.time.closing(c.io)) return;
+        k.time.last = true;
+        c.step_level = .off;
+        if (c.eng == .remote) c.eng.remote.no_calls = true;
     }
 
     /// The chat ends in the middle of the exchange, which is in the journal.
@@ -876,8 +889,11 @@ pub const Chat = struct {
             c.steps += 1;
             k.rest = calls[i + 1 ..];
             if (!std.mem.eql(u8, x.name, "read_file")) try show(sk, &pics);
-            if (go and team == null and std.mem.eql(u8, x.name, subagent.name)) team = try subagent.runAll(c, a, calls, sk);
-            var r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, x.name, subagent.name)) team.?[i].? else try k.call(a, x, sk);
+            const shut = k.time.closing(c.io);
+            const ask_ = std.mem.eql(u8, x.name, subagent.name) and (team != null or !shut); // (else `call` says that it is too late)
+            if (go and team == null and ask_) team = try subagent.runAll(c, a, calls, sk);
+            var r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (ask_) team.?[i].? else try k.call(a, x, sk);
+            if (!shut and i + 1 == calls.len and k.time.closing(c.io)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[", try k.time.late(a, c.io), "]" });
             if (r.picture) |p| try pics.append(a, p);
             if (c.leave.unanswered.swap(false, .acq_rel)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[Nobody could answer: the user's terminal was gone. That is not a no: ask again if it still matters.]" });
             try c.convo.add(try c.resultOf(a, x.id, r));
@@ -914,8 +930,10 @@ pub const Chat = struct {
             c.convo.think = l;
         };
         if (c.tee) |t| try t.begin(c.info.model);
+        if (c.coder) |k| k.time.asks = true;
         const got = if (more) c.eng.local.cont(c.sink()) else if (c.eng == .remote) trim.reply(c, c.sink()) else c.eng.reply(&c.convo, c.sink());
         c.convo.think = level;
+        if (c.coder) |k| k.time.asks = false;
         var r = got catch |e| {
             c.disp.end() catch {};
             switch (e) {
@@ -964,7 +982,8 @@ pub const Chat = struct {
             try c.note("stopped; type a new message to go on", .{});
             return false;
         }
-        if (c.coder != null and !asked and !r.stats.interrupted and !r.stats.context_full and r.reasoning.len > 0 and std.mem.trim(u8, r.text, " \n").len == 0) {
+        const cut_off = if (c.coder) |k| r.stats.interrupted and !k.time.last and k.time.closing(c.io) else false; // it still thought when the time for its answer came
+        if (cut_off or (c.coder != null and !asked and !r.stats.interrupted and !r.stats.context_full and r.reasoning.len > 0 and std.mem.trim(u8, r.text, " \n").len == 0)) {
             _ = c.convo.pop();
             const ask = try convo_zig.answerNow(c.gpa, r.reasoning);
             defer c.gpa.free(ask);

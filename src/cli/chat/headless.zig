@@ -46,9 +46,12 @@ pub const ChatStop = struct {
     h: *Headless,
     d: Deadline,
     io: std.Io,
+    time: ?*const @import("time_left.zig").Time = null, // the chat's
+    thinks: bool = false, // the reply's last piece was thinking
 
     pub fn over(ctx: *anyopaque) bool {
         const s: *ChatStop = @ptrCast(@alignCast(ctx));
+        if (s.time) |t| if (s.thinks and t.asks and !t.last and t.closing(s.io)) return true; // (it is asked for its answer then)
         return s.d.expired(s.io) or shutdown.requested();
     }
 };
@@ -93,9 +96,11 @@ pub const Headless = struct {
                 return @as(*ChatStop, @ptrCast(@alignCast(ctx))).h;
             }
             fn thinking(ctx: *anyopaque, s: []const u8) !void {
+                if (s.len > 0) @as(*ChatStop, @ptrCast(@alignCast(ctx))).thinks = true;
                 if (s.len > 0 and of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "reasoning_delta", .text = s });
             }
             fn text(ctx: *anyopaque, s: []const u8) !void {
+                if (s.len > 0) @as(*ChatStop, @ptrCast(@alignCast(ctx))).thinks = false;
                 if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "text_delta", .text = s });
             }
             fn denied(ctx: *anyopaque, what: []const u8, _: []const u8) !void {

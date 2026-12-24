@@ -27,6 +27,7 @@ pub const Job = struct {
     halt: Flag = .init(false),
     late: bool = false, // halted by its time limit
     told: bool = false, // the model knows that it ended
+    heard: u64 = 0, // bytes it had printed when the model last waited for it
     busy: std.atomic.Mutex = .unlocked, // for the two below
     asking: bool = false,
     back: bool = false,
@@ -75,6 +76,14 @@ pub const Job = struct {
         j.id = id;
         j.log.want.store(true, .release);
         return true;
+    }
+
+    /// Bytes in its file: from outside, so a link that the command put there is not followed.
+    pub fn printed(j: *const Job) u64 {
+        const d = std.Io.Dir.cwd().openDir(j.io, j.o.tmp orelse return 0, .{}) catch return 0;
+        defer d.close(j.io);
+        const st = d.statFile(j.io, if (j.o.cut) |x| x.name else j.log.name, .{ .follow_symlinks = false }) catch return 0;
+        return if (st.kind == .file) st.size else 0;
     }
 
     pub fn ms(j: *const Job) i64 {

@@ -446,8 +446,12 @@ terminal's process, not in the server.
   file and code tools do not: they work in the sandbox's folder.
 - `zn chat -p` has the same tools on a running server, and the user's hooks run there as in the chat.
   On Manual nobody can be asked, so it only reads. `--output-format stream-json` prints a
-  `tool_result` line for each step. Under `--timeout` one command gets at most half of the time that
-  is left.
+  `tool_result` line for each step. Under `--timeout` a run ends with an answer
+  (chat/time_left.zig): its last part, a minute or a tenth of a shorter run, is for that alone. A command
+  or a wait gets half of what is left before it, and a wait's result says how much time there is, whether
+  the job printed anything new, and what else can be done. Then no tool starts, a reply that still thinks
+  is broken off and asked for its answer, and subagents end. When there is none all the same, `text` says
+  so and names the changed files.
 - To the model, a chat that goes on is the one it was (sent.zig). `ID.sent` beside the stored
   conversation has each message as it goes out: the calls and their results, old output that is set
   aside, the thinking with a provider's seal on it. After each step what is new is appended (0600),

@@ -168,7 +168,7 @@ pub const Coder = struct {
     tmp: ?[]const u8 = null, // its /tmp, for this chat
     no_run: []const u8 = "", // why there are no commands: said once at the start
     user: bool = false, // somebody sits at the box, to be asked
-    end_ns: ?i64 = null, // -p's time limit, on the awake clock
+    time: @import("time_left.zig").Time = .{}, // -p's limit
     mode: Mode = .manual,
     only: ?[]const []const u8 = null, // -p --allowed-tools (only.zig); null: all
     planning: bool = false, // plan mode: it looks, and changes nothing
@@ -313,13 +313,14 @@ pub const Coder = struct {
     pub fn callHere(c: *Coder, a: Allocator, x_: Call, sink: Sink) !Answer {
         var x = x_;
         if (c.held) |h| if (!h.still(c.project.io, c.project.root)) return .{ .text = "The project's folder was moved or replaced meanwhile. Nothing more is done here.", .stop = true };
+        if (c.time.closing(c.project.io)) return .{ .text = try std.mem.concat(a, u8, &.{ "Not run. ", try c.time.late(a, c.project.io) }) };
         if (c.only) |l| if (!@import("only.zig").has(l, x.name)) {
             if (sink.denied) |f| try f(sink.ctx, x.name, "It is not among --allowed-tools.");
             return .{ .text = "This tool is not allowed in this run. Do without it, and say what you could not do." };
         };
         if (try c.before(a, &x, sink)) |no| return no;
         const h = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, x.name), x.args);
-        c.again = if (h == c.last) c.again + 1 else 1;
+        c.again = if (h == c.last and !std.mem.eql(u8, x.name, "background")) c.again + 1 else 1; // (waiting once more is no mistake)
         c.last = h;
         if (c.again == 3) return .{ .text = "You made this same call three times. Its result will not change: do something else, or say what is in the way." };
         if (c.again > 4) return .{ .text = "Stopped: the same call again.", .stop = true };
@@ -797,11 +798,12 @@ pub const Coder = struct {
     fn goesOn(c: *const Coder, a: Allocator, j: *const Job, asked: bool) !Result {
         return .{
             .ok = true,
-            .text = try std.fmt.allocPrint(a, "{s} as job {d}. What it prints: read_file /tmp/{s}. {s}", .{
+            .text = try std.fmt.allocPrint(a, "{s} as job {d}. What it prints: read_file /tmp/{s}. {s}{s}", .{
                 if (asked) "It runs in the background" else "It is still running and goes on in the background",
                 j.id,
                 if (j.o.cut) |x| x.name else try std.fmt.allocPrint(a, "job-{d}.txt", .{j.id}),
                 if (c.helper) "If you need its result, wait for it with the tool background: nobody tells you when it ends." else if (c.user) "You will be told when it ends, so do something else meanwhile, or end your turn." else "If you need its result, wait for it with the tool background: what still runs when you finish is ended.",
+                try c.time.say(a, c.project.io),
             }),
             .summary = try std.fmt.allocPrint(a, "In the background, job {d}: {s}", .{ j.id, j.name }),
         };
@@ -818,13 +820,29 @@ pub const Coder = struct {
         const most = @as(i96, c.limit(count(o, "timeout", 600))) * std.time.ns_per_s;
         while (!j.done.load(.acquire)) {
             if (sink.stop(sink.ctx)) return .{ .ok = false, .text = "The user stopped the waiting. The job goes on.", .summary = try std.fmt.allocPrint(a, "Stopped waiting for job {d}", .{j.id}) };
-            if (std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 > most) return .{ .ok = true, .text = try std.fmt.allocPrint(a, "Job {d} is still running, {d} s by now.", .{ j.id, @divTrunc(j.ms(), 1000) }), .summary = try std.fmt.allocPrint(a, "Job {d} is still running", .{j.id}) };
+            if (std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 > most) return .{ .ok = true, .text = try c.stillRuns(a, j), .summary = try std.fmt.allocPrint(a, "Job {d} is still running", .{j.id}) };
             std.Io.sleep(c.project.io, .fromMilliseconds(30), .awake) catch {};
         }
         j.told = true;
         const how, const text = try ended(a, j);
         const good = if (j.got) |r| r.end == .exited and r.code == 0 else |_| false;
         return .{ .ok = good, .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]", .{ text, if (text.len == 0 or text[text.len - 1] == '\n') "" else "\n", how }), .summary = try std.fmt.allocPrint(a, "Job {d} ended: {s}", .{ j.id, j.name }), .preview = try ending(a, try went(a, text, how, good), text, 4) };
+    }
+
+    /// What a wait has to say of a job that goes on: a small model waits again, unless it hears that
+    /// nothing comes and what else it can do.
+    fn stillRuns(c: *const Coder, a: Allocator, j: *Job) ![]const u8 {
+        const name = if (j.o.cut) |x| x.name else j.log.name;
+        const size = j.printed();
+        defer j.heard = size;
+        return std.fmt.allocPrint(a, "Job {d} is still running, {d} s by now. {s}{s}{s}{s}", .{
+            j.id,
+            @divTrunc(j.ms(), 1000),
+            if (size > j.heard) "What it printed by now: read_file /tmp/" else if (size > 0) "It has printed nothing new since your last wait. You can read what it printed (read_file /tmp/" else "It has printed nothing so far. You can wait on, stop it, or answer without it and say so.",
+            if (size > 0) name else "",
+            if (size > j.heard) "." else if (size > 0) "), stop it, or answer without it and say so." else "",
+            try c.time.say(a, c.project.io),
+        });
     }
 
     /// The jobs that ended since the model last heard of them; "": none.
@@ -939,13 +957,9 @@ pub const Coder = struct {
         }
     };
 
-    /// A command's seconds. Under a time limit half of what is left, so that the model can
-    /// still act on the result.
+    /// A command's seconds, or a wait's.
     fn limit(c: *const Coder, asked: usize) u32 {
-        const s: u32 = @intCast(std.math.clamp(asked, 1, 1800));
-        const end = c.end_ns orelse return s;
-        const left = @divTrunc(end - std.Io.Clock.awake.now(c.project.io).nanoseconds, 2 * std.time.ns_per_s);
-        return @intCast(std.math.clamp(left, 1, s));
+        return c.time.limit(c.project.io, @intCast(std.math.clamp(asked, 1, 1800)));
     }
 
     const Said = union(enum) { yes, always, no: ?[]const u8 }; // no: in the user's words
