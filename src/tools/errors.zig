@@ -424,4 +424,5 @@ const Writer = struct {
 
 test {
     _ = @import("errors_test.zig");
+    _ = @import("outcome_test.zig");
 }
