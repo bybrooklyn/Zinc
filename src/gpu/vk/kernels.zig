@@ -98,7 +98,7 @@ pub const list = [_]Kernel{
     .{ .name = "k_xpf_dn_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DCOOP" } },
     .{ .name = "k_xpf_gu_res_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_gu", "-DRES", "-DCOOP" } },
     .{ .name = "k_xpf_dn_res_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DRES", "-DCOOP" } },
-};
+} ++ each("trunk", &.{"k_topconf"});
 
 /// Kernels of one source with no extra defines.
 fn each(comptime src: []const u8, comptime names: []const []const u8) [names.len]Kernel {
