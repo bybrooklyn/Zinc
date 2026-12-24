@@ -1019,7 +1019,10 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   `Options.extra` (same record shape) without changing the hook.
 
 ## Conversations (stored in zn)
-`~/.zinc/conversations/<id>.jsonl`, one record a line, appended with fsync:
+`~/.zinc/conversations/<id>.jsonl`, one record a line, appended with fsync (a terminal chat gives
+what it writes to a thread of its own, `sys/pen.zig`, in order: a write can wait for the drive, 8 s
+beside a large copy on btrfs, and neither the next request nor the next step waits for it. Whoever
+reads the files waits first; what could not be written is said and given once more):
 `{"t":"conv",id,created,title}` first, `{"t":"msg","msg":{…}}` adds a message or replaces the one
 with its id, `{"t":"drop",id}`, `{"t":"title",title}`; a torn or bad line is skipped.
 `index.json` (atomic) lists them (title, preview, search text, size). A message does not touch it:

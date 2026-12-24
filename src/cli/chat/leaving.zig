@@ -172,6 +172,7 @@ pub const Leave = struct {
     pub fn drop(l: *Leave, c: *Chat) void {
         const f = l.file orelse return;
         l.file = null;
+        if (c.store) |st| st.rest(); // (whoever takes it reads it)
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         if (c.store) |st| if (std.fmt.bufPrint(&pb, "{s}/{s}.open", .{ st.dir, l.id[0..l.n] })) |p| std.Io.Dir.cwd().deleteFile(c.io, p) catch {} else |_| {};
         f.close(c.io);

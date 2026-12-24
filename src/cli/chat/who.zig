@@ -27,6 +27,7 @@ pub const not_allowed = "The user has not allowed Zinc to ask other models. ";
 
 pub const Who = struct {
     ar: std.heap.ArenaAllocator, // for as long as the chat: a reply may still use what was dropped
+    pen: ?*@import("../../sys/pen.zig").Pen = null, // the chat's (Store.pen): it writes what was spent
     io: std.Io,
     data: []const u8, // ~/.zinc
     root: []const u8 = "", // the project
@@ -257,7 +258,7 @@ pub const Who = struct {
         if (!(dollars > 0 and dollars < 1e6)) return;
         _ = w.nanos.fetchAdd(@intFromFloat(dollars * 1e9), .monotonic);
         const spend = @import("spend.zig");
-        spend.add(w.ar.child_allocator, w.io, w.data, by, dollars, spend.today()) catch {}; // (only a sum less on the Models screen)
+        spend.add(w.ar.child_allocator, w.io, w.pen, w.data, by, dollars, spend.today()) catch {}; // (only a sum less on the Models screen)
     }
 
     /// What this chat has cost: another chat begins at nothing, a stored one at what it had.

@@ -22,6 +22,7 @@ const Two = struct {
     g: rig.Rig,
     t: testing.TmpDir,
     st: Store,
+    pen: @import("../../sys/pen.zig").Pen = .{ .gpa = testing.allocator, .io = io },
     left: usize = 0, // steps until the terminal goes
 
     fn init(x: *Two, replies: []const []const u8) !void {
@@ -29,6 +30,8 @@ const Two = struct {
         try x.g.init(replies);
         x.t = testing.tmpDir(.{});
         x.st = .{ .io = io, .dir = try x.t.dir.realPathFileAlloc(io, ".", x.g.ar.allocator()), .sync = false };
+        x.pen = .{ .gpa = testing.allocator, .io = io };
+        x.st.pen = &x.pen;
         x.g.k.mode = .auto;
         x.g.c.store = &x.st;
         x.g.c.leave.on = true;
@@ -58,6 +61,7 @@ const Two = struct {
     }
 
     fn there(x: *Two, id: []const u8, ext: []const u8) !bool {
+        x.st.rest();
         x.t.dir.access(io, try std.mem.concat(x.g.ar.allocator(), u8, &.{ id, ext }), .{}) catch return false;
         return true;
     }
@@ -191,4 +195,41 @@ test "midway: room is made, and a Stop hook lets it go on after its end" {
     try testing.expectEqualStrings("three", c.convo.last().?.content);
     try testing.expectEqualStrings("1", try x.g.file("c"));
     try testing.expectEqual(@as(usize, 9), x.g.s.seen.items.len);
+}
+
+const Drive = struct {
+    var free: std.atomic.Value(bool) = .init(false);
+    var late: std.atomic.Value(bool) = .init(false);
+    fn busy(_: std.mem.Allocator, _: std.Io, _: []const u8, _: []const u8) anyerror!void {
+        for (0..10_000) |_| if (free.load(.acquire)) return else std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+        late.store(true, .release);
+    }
+    fn full_(_: std.mem.Allocator, _: std.Io, _: []const u8, _: []const u8) anyerror!void {
+        return error.NoSpaceLeft;
+    }
+};
+
+test "midway: messages and steps do not wait for a busy drive; what could not be written is written later, all of it" {
+    var x: Two = undefined;
+    try x.init(&.{ comptime write("a"), rig.says("one"), comptime write("b"), rig.says("two") });
+    defer x.deinit();
+    const c = &x.g.c;
+    x.pen.give(Drive.busy, "", "");
+    try c.send("make a");
+    try testing.expectEqualStrings("one", c.convo.last().?.content);
+    try testing.expect(!Drive.late.load(.acquire));
+    const id = try x.g.ar.allocator().dupe(u8, c.conv_id.?);
+    const file = try std.mem.concat(x.g.ar.allocator(), u8, &.{ id, ".jsonl" });
+    try testing.expectError(error.FileNotFound, x.t.dir.access(io, file, .{}));
+    Drive.free.store(true, .release);
+    try testing.expect(try x.there(id, ".jsonl") and !try x.there(id, ".live"));
+    try x.t.dir.deleteFile(io, file);
+    x.pen.give(Drive.full_, "", "");
+    x.pen.rest();
+    const n = x.g.out.written().len;
+    try c.send("make b");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, x.g.out.written()[n..], "not saved: NoSpaceLeft"));
+    c.leave.finish(c);
+    const all = try x.found(id);
+    for ([_][]const u8{ "make a", "Created a, 1 line.", "one", "make b", "Created b, 1 line.", "two" }) |p| try testing.expectEqual(@as(usize, 1), std.mem.count(u8, all, p));
 }

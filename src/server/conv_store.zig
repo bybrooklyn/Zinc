@@ -5,11 +5,13 @@
 //! compaction pair {"t":"compact",rec} and {"t":"uncompact",id,hold_until?}. A torn
 //! or bad line is skipped. The index is a cache that only `list` keeps: it rebuilds the entries
 //! whose file size changed. (Each message used to renew its entry, out of the whole conversation.)
+//! A terminal chat gives what it adds to a thread of its own (`Store.pen`).
 const std = @import("std");
 const builtin = @import("builtin");
 const private = @import("../sys/private.zig");
 const libc = @import("../sys/pc.zig").c;
 const js = @import("../sys/json_fast.zig");
+const Pen = @import("../sys/pen.zig").Pen;
 const Value = std.json.Value;
 
 pub const Conv = struct {
@@ -73,6 +75,8 @@ pub const Store = struct {
     /// on a busy drive: it writes without, and calls `settle` after.
     sync: bool = true,
     settling: std.atomic.Value(bool) = .init(false),
+    /// Not even the write itself is waited for: what is added goes through here, and whoever reads waits.
+    pen: ?*Pen = null,
     born: ?i64 = null, // when a new conversation starts, for tests: the prompt has the time in it
 
     /// `<home>/<data dir>/conversations`.
@@ -98,15 +102,38 @@ pub const Store = struct {
         return id;
     }
 
+    /// The conversation `id` once more from its beginning, where that could not be written.
+    pub fn createAgain(s: *Store, a: std.mem.Allocator, id: []const u8, title: []const u8) !void {
+        s.rest();
+        var pb: [1024]u8 = undefined;
+        if (std.Io.Dir.cwd().access(s.io, try s.path(&pb, id, ".jsonl"), .{})) |_| return else |_| {}
+        const line = try std.json.Stringify.valueAlloc(a, .{ .t = "conv", .id = id, .created = s.born orelse nowMs(), .title = title }, .{});
+        defer a.free(line);
+        private.dirPath(s.io, s.dir) catch {};
+        try s.appendRaw(id, line);
+    }
+
+    /// Until what was added is written.
+    pub fn rest(s: *Store) void {
+        if (s.pen) |p| p.rest();
+    }
+
+    /// What could not be written since this was last asked.
+    pub fn fault(s: *Store) ?anyerror {
+        return if (s.pen) |p| p.fault() else null;
+    }
+
     /// Bring what was written of `id` to the drive, on a thread of its own; one at a time.
     pub fn settle(s: *Store, id: []const u8) void {
+        if (s.pen) |p| {
+            var pb: [1024]u8 = undefined;
+            return p.giveLast(bring, s.path(&pb, id, ".jsonl") catch return);
+        }
         if (s.sync or s.settling.swap(true, .acq_rel)) return;
         const W = struct {
             fn run(st: *Store, p: [1024]u8, n: usize) void {
                 defer st.settling.store(false, .release);
-                const f = std.Io.Dir.cwd().openFile(st.io, p[0..n], .{ .mode = .read_write }) catch return;
-                defer f.close(st.io);
-                f.sync(st.io) catch {};
+                bring(undefined, st.io, p[0..n], "") catch {};
             }
         };
         var pb: [1024]u8 = undefined;
@@ -115,27 +142,48 @@ pub const Store = struct {
         t.detach();
     }
 
+    fn bring(_: std.mem.Allocator, io: std.Io, name: []const u8, _: []const u8) !void {
+        const f = try std.Io.Dir.cwd().openFile(io, name, .{ .mode = .read_write });
+        defer f.close(io);
+        try f.sync(io);
+    }
+
     /// Append one record (a JSON object without newline).
     fn appendRaw(s: *Store, id: []const u8, line: []const u8) !void {
         var pb: [1024]u8 = undefined;
-        const f = try std.Io.Dir.cwd().createFile(s.io, try s.path(&pb, id, ".jsonl"), .{ .truncate = false, .read = true, .permissions = private.file_perm });
-        defer f.close(s.io);
+        const p = try s.path(&pb, id, ".jsonl");
+        if (s.pen) |x| return x.give(begin, p, line);
+        try put(s.io, p, line, s.sync);
+    }
+
+    fn begin(_: std.mem.Allocator, io: std.Io, name: []const u8, line: []const u8) !void {
+        try put(io, name, line, false);
+    }
+
+    fn more(_: std.mem.Allocator, io: std.Io, name: []const u8, line: []const u8) !void {
+        std.Io.Dir.cwd().access(io, name, .{}) catch return error.NotFound;
+        try put(io, name, line, false);
+    }
+
+    fn put(io: std.Io, name: []const u8, line: []const u8, sync: bool) !void {
+        const f = try std.Io.Dir.cwd().createFile(io, name, .{ .truncate = false, .read = true, .permissions = private.file_perm });
+        defer f.close(io);
         // another process on this conversation (zn chat beside serve) must not take the same end
         // offset; this lock is per open file, and the length is read after it. Windows locks
         // reads too, so there it stays as it was.
-        const locked = builtin.os.tag != .windows and if (f.lock(s.io, .exclusive)) true else |_| false;
-        defer if (locked) f.unlock(s.io);
-        var end = try f.length(s.io);
+        const locked = builtin.os.tag != .windows and if (f.lock(io, .exclusive)) true else |_| false;
+        defer if (locked) f.unlock(io);
+        var end = try f.length(io);
         if (end > 0) { // after a torn line: start a fresh one
             var last: [1]u8 = undefined;
-            if ((try f.readPositionalAll(s.io, &last, end - 1)) == 1 and last[0] != '\n') {
-                try f.writePositionalAll(s.io, "\n", end);
+            if ((try f.readPositionalAll(io, &last, end - 1)) == 1 and last[0] != '\n') {
+                try f.writePositionalAll(io, "\n", end);
                 end += 1;
             }
         }
-        try f.writePositionalAll(s.io, line, end);
-        try f.writePositionalAll(s.io, "\n", end + line.len);
-        if (s.sync) try f.sync(s.io);
+        try f.writePositionalAll(io, line, end);
+        try f.writePositionalAll(io, "\n", end + line.len);
+        if (sync) try f.sync(io);
     }
 
     /// Append a record.
@@ -149,7 +197,9 @@ pub const Store = struct {
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
         var pb: [1024]u8 = undefined;
-        std.Io.Dir.cwd().access(s.io, try s.path(&pb, id, ".jsonl"), .{}) catch return error.NotFound;
+        const p = try s.path(&pb, id, ".jsonl");
+        if (s.pen) |x| return x.give(more, p, line);
+        std.Io.Dir.cwd().access(s.io, p, .{}) catch return error.NotFound;
         try s.appendRaw(id, line);
     }
 
@@ -163,6 +213,7 @@ pub const Store = struct {
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
         var pb: [1024]u8 = undefined;
+        s.rest();
         std.Io.Dir.cwd().access(s.io, try s.path(&pb, id, ".jsonl"), .{}) catch return error.NotFound;
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
@@ -216,6 +267,7 @@ pub const Store = struct {
         errdefer c.deinit();
         const a = c.a();
         c.id = try a.dupe(u8, id);
+        s.rest();
         const data = std.Io.Dir.cwd().readFileAlloc(s.io, p, gpa, .limited(1 << 30)) catch |e| return if (e == error.FileNotFound) error.NotFound else e;
         defer gpa.free(data); // (what is read out of it is copied)
         try replay(&c, data);
@@ -234,6 +286,7 @@ pub const Store = struct {
         for (c.compactions.items) |r| try out.writer.print("{f}\n", .{std.json.fmt(.{ .t = "compact", .rec = r }, .{})});
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
+        s.rest();
         private.dirPath(s.io, s.dir) catch {};
         var pb: [1024]u8 = undefined;
         try s.atomicWrite(try s.path(&pb, c.id, ".jsonl"), out.written());
@@ -261,6 +314,7 @@ pub const Store = struct {
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
         var pb: [1024]u8 = undefined;
+        s.rest();
         std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, ".jsonl")) catch |e| return if (e == error.FileNotFound) error.NotFound else e;
         for ([_][]const u8{ ".sent", ".live", ".left" }) |x| std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, x)) catch {}; // what the terminal keeps beside it
         var arena = std.heap.ArenaAllocator.init(a);
@@ -278,6 +332,7 @@ pub const Store = struct {
     pub fn list(s: *Store, a: std.mem.Allocator, q: []const u8) ![]Entry {
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
+        s.rest();
         var idx = try s.readIndex(a);
         var changed = false;
         // the files are the truth: add missing or changed ones, drop entries without a file

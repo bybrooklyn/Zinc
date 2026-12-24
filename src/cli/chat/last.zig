@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
+const Pen = @import("../../sys/pen.zig").Pen;
 const win = @import("builtin").os.tag == .windows;
 const max = 500; // folders
 
@@ -16,6 +17,19 @@ fn load(a: Allocator, io: std.Io, file: []const u8) Allocator.Error!Value {
 pub fn of(a: Allocator, io: std.Io, file: []const u8, folder: []const u8) !?[]const u8 {
     const v = (try load(a, io, file)).object.get(folder) orelse return null;
     return if (v == .string) v.string else null;
+}
+
+/// `note`, by the thread that writes (sys/pen.zig).
+pub fn keep(a: Allocator, io: std.Io, pen: ?*Pen, file: []const u8, folder: []const u8, id: []const u8) !void {
+    const p = pen orelse return note(a, io, file, folder, id);
+    p.give(noted, file, try std.mem.concat(a, u8, &.{ id, "\n", folder }));
+}
+
+fn noted(gpa: Allocator, io: std.Io, file: []const u8, s: []const u8) !void {
+    var ar: std.heap.ArenaAllocator = .init(gpa);
+    defer ar.deinit();
+    const at = std.mem.indexOfScalar(u8, s, '\n').?;
+    note(ar.allocator(), io, file, s[at + 1 ..], s[0..at]) catch {};
 }
 
 pub fn note(a: Allocator, io: std.Io, file: []const u8, folder: []const u8, id: []const u8) !void {

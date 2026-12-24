@@ -164,13 +164,20 @@ pub fn persist(c: *Chat) !void {
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    // what could not be written is given again, all of it: nothing says which lines are there
+    const wrong = store.fault();
+    if (wrong != null) {
+        for (c.saved.items) |*x| x.* = .{ .id = x.id, .hash = ~x.hash };
+        if (c.saved_system) |*x| x.hash = ~x.hash;
+        if (c.conv_id) |id| try store.createAgain(a, id, firstWords(c.convo));
+    }
     if (c.conv_id == null) {
         c.conv_id = try store.create(c.gpa, firstWords(c.convo));
         if (c.coder) |k| k.undoNamed(c.conv_id.?) catch {}; // /undo then ends with this chat
     }
     defer store.settle(c.conv_id.?);
     c.leave.take(c, c.conv_id.?, false) catch {};
-    if (c.coder) |k| if (c.last_file.len > 0 and c.convo.msgs.items.len > 0) @import("last.zig").note(a, c.io, c.last_file, k.project.root, c.conv_id.?) catch {}; // for -c
+    if (c.coder) |k| if (c.last_file.len > 0 and c.convo.msgs.items.len > 0) @import("last.zig").keep(a, c.io, store.pen, c.last_file, k.project.root, c.conv_id.?) catch {}; // for -c
     const id = c.conv_id.?;
     // the store keeps the user's own system text, never the project-instructions block
     // (it is re-read from the files on every start, so an edit or another directory counts)
@@ -252,6 +259,7 @@ pub fn persist(c: *Chat) !void {
         c.saved.items[i].of = of;
     }
     sent.sync(c);
+    if (wrong) |e| return e;
 }
 
 fn firstWords(cv: convo_zig.Convo) []const u8 {

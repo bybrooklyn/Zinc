@@ -13,22 +13,70 @@ fn path(c: *Chat, a: std.mem.Allocator, id: []const u8) !?[]const u8 {
     return try std.fmt.allocPrint(a, "{s}/{s}.live", .{ st.dir, id });
 }
 
-/// The file of the running exchange, open and locked, and its path.
+/// The file of the running exchange. The chat's thread only knows that there is one: another one
+/// writes it (sys/pen.zig), after what went to the store before.
 pub const Live = struct {
-    f: std.Io.File,
     p: []u8,
+    f: ?std.Io.File = null, // open and locked; null: another window has it, or it could not be written
 
-    fn end(l: Live, c: *Chat) void {
-        std.Io.Dir.cwd().deleteFile(c.io, l.p) catch {};
-        l.leave(c);
+    fn end(l: *Live, c: *Chat) void {
+        c.live = null;
+        give(c, gone, std.mem.asBytes(&l), "");
     }
 
-    pub fn leave(l: Live, c: *Chat) void {
-        l.f.close(c.io);
-        c.gpa.free(l.p);
+    pub fn leave(l: *Live, c: *Chat) void {
         c.live = null;
+        give(c, shut, std.mem.asBytes(&l), "");
     }
 };
+
+fn give(c: *Chat, do: @import("../../sys/pen.zig").Do, name: []const u8, bytes: []const u8) void {
+    if (c.store) |s| if (s.pen) |p| return p.give(do, name, bytes);
+    do(c.gpa, c.io, name, bytes) catch {};
+}
+
+// ---- for the thread that writes; the chat goes on without a journal where that fails ----
+
+fn of(name: []const u8) *Live {
+    return std.mem.bytesToValue(*Live, name[0..@sizeOf(*Live)]);
+}
+
+/// The first step of an exchange.
+fn begin(_: std.mem.Allocator, io: std.Io, name: []const u8, bytes: []const u8) !void {
+    const l = of(name);
+    if (l.f == null) l.f = mine(io, l.p) catch null;
+    if (l.f) |f| f.setLength(io, 0) catch {};
+    try more(undefined, io, name, bytes);
+}
+
+fn more(_: std.mem.Allocator, io: std.Io, name: []const u8, bytes: []const u8) !void {
+    const l = of(name);
+    const f = l.f orelse return;
+    f.writePositionalAll(io, bytes, f.length(io) catch 0) catch { // no step after one that is missing
+        f.close(io);
+        l.f = null;
+    };
+}
+
+fn shut(gpa: std.mem.Allocator, io: std.Io, name: []const u8, _: []const u8) !void {
+    const l = of(name);
+    if (l.f) |f| f.close(io);
+    gpa.free(l.p);
+    gpa.destroy(l);
+}
+
+fn gone(gpa: std.mem.Allocator, io: std.Io, name: []const u8, _: []const u8) !void {
+    if (of(name).f != null) std.Io.Dir.cwd().deleteFile(io, of(name).p) catch {};
+    try shut(gpa, io, name, "");
+}
+
+/// What a killed chat left is taken in by now.
+fn stale(_: std.mem.Allocator, io: std.Io, p: []const u8, _: []const u8) !void {
+    std.Io.Dir.cwd().access(io, p, .{}) catch return;
+    const f = (mine(io, p) catch return) orelse return;
+    defer f.close(io);
+    std.Io.Dir.cwd().deleteFile(io, p) catch {};
+}
 
 /// What the next chat has to know of these messages besides their text, or it would be freer than
 /// this one: whether text from the web or a private file came in, and what of the user's was pasted.
@@ -78,22 +126,19 @@ fn write(c: *Chat, from: usize) !void {
     if (c.live) |l| if (!std.mem.eql(u8, l.p, p)) l.leave(c);
     const first = c.live == null or c.journaled < from or c.journaled > c.convo.msgs.items.len; // of this exchange
     const at = if (first) from else c.journaled;
-    if (c.live == null) {
-        const f = try mine(c.io, p) orelse return;
-        errdefer f.close(c.io);
-        const own = try c.gpa.dupe(u8, p);
-        c.live = .{ .f = f, .p = own };
-    }
-    const f = c.live.?.f;
-    if (first) try f.setLength(c.io, 0);
     var out: std.Io.Writer.Allocating = .init(a);
     for (c.convo.msgs.items[at..]) |*m| {
         try convo.writeMsg(&out.writer, m, true);
         try out.writer.writeAll("\n");
     }
     try known(c, a, at, &out.writer);
-    const end = try f.length(c.io);
-    try f.writePositionalAll(c.io, out.written(), end);
+    if (c.live == null) {
+        const l = try c.gpa.create(Live);
+        errdefer c.gpa.destroy(l);
+        l.* = .{ .p = try c.gpa.dupe(u8, p) };
+        c.live = l;
+    }
+    give(c, if (first) begin else more, std.mem.asBytes(&c.live.?), out.written());
     c.journaled = c.convo.msgs.items.len;
 }
 
@@ -101,15 +146,12 @@ fn write(c: *Chat, from: usize) !void {
 pub fn done(c: *Chat) void {
     c.journaled = 0;
     if (c.live) |l| return l.end(c);
-    // an exchange without steps: there is at most what a killed chat left, taken in by now
+    // an exchange without steps: there is at most what a killed chat left
     const id = c.conv_id orelse return;
     var b: [std.fs.max_path_bytes]u8 = undefined;
     const st = c.store orelse return;
     const p = std.fmt.bufPrint(&b, "{s}/{s}.live", .{ st.dir, id }) catch return;
-    std.Io.Dir.cwd().access(c.io, p, .{}) catch return;
-    const f = (mine(c.io, p) catch return) orelse return;
-    defer f.close(c.io);
-    std.Io.Dir.cwd().deleteFile(c.io, p) catch {};
+    give(c, stale, p, "");
 }
 
 /// What the store has of the last exchange: how many steps, and the first one's id.

@@ -632,6 +632,11 @@ pub const Ctx = struct {
         if (!x.one_shot or x.o.resume_id != null or x.o.go_on or (x.o.via_dash_p and b == .remote)) if (x.arena.create(Store)) |st| {
             st.* = .{ .io = x.io, .dir = Store.defaultDir(x.arena, x.io, x.home) catch return c, .sync = false };
             c.store = st;
+            if (x.arena.create(@import("../sys/pen.zig").Pen)) |p| {
+                p.* = .{ .gpa = x.gpa, .io = x.io };
+                st.pen = p;
+                if (x.who) |w| w.pen = p;
+            } else |_| {}
             c.last_file = std.fmt.allocPrint(x.arena, "{s}/{s}/last.json", .{ x.home, config.dataDirName(x.io, x.home) }) catch "";
         } else |_| {};
         return c;

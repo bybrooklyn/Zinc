@@ -161,7 +161,7 @@ pub const Chat = struct {
     whole: std.atomic.Value(bool) = .init(false),
     leave: Leave = .{}, // the terminal is gone, or it is being closed: the running step is the last
     journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
-    live: ?journal.Live = null, // where
+    live: ?*journal.Live = null, // where
     sent: sent_zig.Sent = .{}, // the conversation as it goes out, on disk
     returns: []const u8 = "", // what the user hears as a stored chat goes on (sent.zig), in the conversation's arena
     counted: usize = 0, // the server's own count (last.context) is for the chat with so many messages
@@ -277,6 +277,10 @@ pub const Chat = struct {
         c.newConversation();
         c.leave.deinit(c);
         c.pasted.clear(c.gpa);
+        if (c.eng == .remote) if (c.eng.remote.who) |w| {
+            w.pen = null;
+        };
+        if (c.store) |s| if (s.pen) |p| p.end();
     }
 
     /// The next save starts a new stored conversation, and nothing leads back to this one.
