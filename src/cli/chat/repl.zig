@@ -712,6 +712,7 @@ pub const Chat = struct {
             defer l.deinit(c.gpa);
             const t = try l.full(c.gpa);
             defer c.gpa.free(t);
+            try c.pasted.note(c.gpa, l.pastes);
             try c.disp.said(l.shown);
             try c.addUser(t, true);
         }

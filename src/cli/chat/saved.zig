@@ -213,6 +213,14 @@ pub fn persist(c: *Chat) !void {
             var st: std.json.ObjectMap = .empty;
             try st.put(a, "thinking", .{ .string = storedLevel(c.convo.think) });
             try v.object.put(a, "settings", .{ .object = st });
+            var l: std.json.Array = .init(a);
+            for (try c.pasted.in(a, m.content)) |t| { // where, not the text again
+                var at_: std.json.Array = .init(a);
+                try at_.append(.{ .integer = @intCast(std.mem.indexOf(u8, m.content, t).?) });
+                try at_.append(.{ .integer = @intCast(t.len) });
+                try l.append(.{ .array = at_ });
+            }
+            if (l.items.len > 0) try v.object.put(a, "pasted", .{ .array = l });
         }
         if (m.images.len > 0) {
             var list: std.json.Array = .init(a);
@@ -300,6 +308,12 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         };
         msg.images = images.items;
         msg.aside = o.get("aside") != null;
+        if (o.get("pasted")) |l| if (l == .array) for (l.array.items) |p| {
+            const at = if (p == .array and p.array.items.len == 2 and p.array.items[0] == .integer and p.array.items[1] == .integer) p.array.items else continue;
+            const from = std.math.cast(usize, at[0].integer) orelse continue;
+            const n = std.math.cast(usize, at[1].integer) orelse continue;
+            if (from <= content.len and n <= content.len - from) try c.pasted.note(c.gpa, &.{content[from..][0..n]});
+        };
         msg.acted = ran(o, &.{ "edit_file", "write_file", "run_command" });
         msg.mute = true; // an answer that is over: its thinking helps nobody now
         if (msg.role == .assistant) if (o.get("tools")) |t| if (c.coder) |k| {

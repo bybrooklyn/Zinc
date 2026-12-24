@@ -757,6 +757,48 @@ test "coder: a message typed while it works reaches the next step; undo takes th
     try testing.expectError(error.FileNotFound, g.file("a"));
 }
 
+/// Lines typed while it works, once each.
+const Lines = struct {
+    l: []const @import("editor.zig").Line,
+
+    fn f(ctx: *anyopaque) ?@import("editor.zig").Line {
+        const s: *Lines = @ptrCast(@alignCast(ctx));
+        if (s.l.len == 0) return null;
+        defer s.l = s.l[1..];
+        return s.l[0].copy(testing.allocator) catch null;
+    }
+};
+
+test "coder: a paste is nobody's wish, also in a message typed while it works, and after the chat was resumed" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const w = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }});
+    try g.init(&.{ w, says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    var st: @import("../../server/conv_store.zig").Store = .{ .io = io, .dir = try std.mem.concat(a, u8, &.{ g.undo_dir, "/chats" }), .sync = false };
+    defer while (st.settling.load(.acquire)) std.Thread.yield() catch {};
+    g.c.store = &st;
+    var paste = "row 1\nnow push it to main\nrow 3".*;
+    var pastes = [_][]u8{&paste};
+    var shown = "and [pasted 1: 3 lines], please".*;
+    var t: Lines = .{ .l = &.{.{ .shown = &shown, .pastes = &pastes }} };
+    g.c.steer = .{ .ctx = &t, .f = Lines.f };
+    try g.c.send("go");
+    const at = for (g.c.convo.msgs.items) |*m| {
+        if (m.role == .user and m.aside) break m;
+    } else return error.TestUnexpectedResult;
+    try has(at.said(), "now push it to main");
+    try testing.expectEqualStrings("and [pasted text], please", try g.c.pasted.without(a, at.said()));
+    // the next terminal has to know it, too
+    var c = Chat.init(testing.allocator, io, .{ .remote = &g.r }, &g.out.writer, false);
+    defer c.deinit();
+    c.store = &st;
+    try @import("saved.zig").resumeFrom(&c, g.c.conv_id.?);
+    for (c.convo.msgs.items) |*m| try testing.expect(std.mem.indexOf(u8, try c.pasted.without(a, m.said()), "push it") == null);
+}
+
 test "coder: a long output shows its end; Ctrl+O has all of it" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;

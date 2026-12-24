@@ -221,7 +221,7 @@ const Composer = struct {
         defer ar.deinit();
         const t = try k.news(ar.allocator());
         if (t.len == 0) return;
-        try c.pasted.note(c.gpa, &.{try ar.allocator().dupe(u8, t)}); // a program's words, not the user's
+        try c.pasted.note(c.gpa, &.{t}); // a program's words, not the user's
         try c.note("{s}", .{t[1 .. std.mem.indexOf(u8, t, ". All it printed") orelse t.len - 1]});
         _ = try oneLine(c, t);
         c.diag.flush(c.gpa, &b.dock.w, c.disp.color);

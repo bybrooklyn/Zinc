@@ -122,13 +122,18 @@ pub fn asking(text: []const u8) struct { text: []const u8, program: bool } {
 pub const Pasted = struct {
     list: std.ArrayList([]const u8) = .empty,
 
-    pub fn note(p: *Pasted, gpa: std.mem.Allocator, texts: []const []u8) !void {
+    pub fn note(p: *Pasted, gpa: std.mem.Allocator, texts: []const []const u8) !void {
         for (texts) |x| {
             const t = std.mem.trim(u8, x, " \t\r\n");
-            if (t.len == 0) continue;
+            if (t.len == 0 or p.has(t)) continue;
             try p.list.ensureUnusedCapacity(gpa, 1);
             p.list.appendAssumeCapacity(try gpa.dupe(u8, t));
         }
+    }
+
+    fn has(p: *const Pasted, t: []const u8) bool {
+        for (p.list.items) |x| if (std.mem.eql(u8, x, t)) return true;
+        return false;
     }
 
     pub fn without(p: *const Pasted, a: std.mem.Allocator, said: []const u8) ![]const u8 {
@@ -137,6 +142,13 @@ pub const Pasted = struct {
             s = try std.mem.replaceOwned(u8, a, s, t, "[pasted text]");
         };
         return s;
+    }
+
+    /// Those that stand in `said`: they are kept with the chat, for whoever goes on with it.
+    pub fn in(p: *const Pasted, a: std.mem.Allocator, said: []const u8) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        for (p.list.items) |t| if (std.mem.indexOf(u8, said, t) != null) try out.append(a, t);
+        return out.items;
     }
 
     pub fn clear(p: *Pasted, gpa: std.mem.Allocator) void {
