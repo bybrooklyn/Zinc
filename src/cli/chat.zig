@@ -719,18 +719,42 @@ pub const Ctx = struct {
         return null;
     }
 
+    /// Flags, instructions and hooks of a chat with a screen of its own. What they have to say would
+    /// be gone with the screen before that one: the chat says it once it stands. (No chat: at once.)
+    fn quietly(x: Ctx, c: *repl.Chat) !?u8 {
+        var said: std.Io.Writer.Allocating = .init(x.arena);
+        const log, const color = .{ c.log, c.log_color };
+        c.log = &said.writer;
+        c.log_color = false;
+        defer {
+            c.log = log;
+            c.log_color = color;
+        }
+        errdefer log.writeAll(said.written()) catch {};
+        const code = blk: {
+            if (try x.applyFlagSettings(c)) |code| break :blk code;
+            try x.loadInstructions(c);
+            try x.startHooks(c);
+            c.before = said.written();
+            return null;
+        };
+        try log.writeAll(said.written());
+        try log.flush();
+        return code;
+    }
+
     /// Flags' settings, then one reply or the interactive session.
     fn drive(x: Ctx, c: *repl.Chat) !u8 {
-        if (try x.applyFlagSettings(c)) |code| return code;
-        try x.loadInstructions(c);
         if (x.one_shot) {
+            if (try x.applyFlagSettings(c)) |code| return code;
+            try x.loadInstructions(c);
             if (x.o.image) |path| {
                 if (!try c.attach(path)) return @backingInt(config.ExitCode.usage);
             }
             return loop.oneShot(c, x.message);
         }
         const hist_path = try std.fmt.allocPrint(x.arena, "{s}/{s}/chat_history", .{ x.home, config.dataDirName(x.io, x.home) });
-        try x.startHooks(c);
+        if (try x.quietly(c)) |code| return code;
         try loop.interactive(c, hist_path);
         try c.leave.bye(x.stdout);
         x.endHooks(c, "prompt_input_exit");
@@ -1330,4 +1354,23 @@ test "-p runs the user's hooks: a guard that says no in the chat says it here to
     try std.testing.expectError(error.FileNotFound, t.dir.access(io, "p/a", .{}));
     try std.testing.expect(std.mem.indexOf(u8, g.s.seen.items[2], "no new files") != null);
     try std.testing.expectEqualStrings("done\n", out.written());
+}
+
+test "what is said before the chat has its screen is said again on it; a mistake is said at once" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("chat/coder_test.zig");
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    var g: rig.Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const root = g.k.project.root;
+    var err: std.Io.Writer.Allocating = .init(ar.allocator());
+    var x: Ctx = .{ .io = std.testing.io, .gpa = std.testing.allocator, .arena = ar.allocator(), .home = root, .o = .{ .go_on = true, .cwd = root }, .one_shot = false, .out_tty = true, .message = "", .stdout = &err.writer, .stderr = &err.writer };
+    try std.testing.expectEqual(@as(?u8, null), try x.quietly(&g.c));
+    try std.testing.expectEqualStrings("", g.out.written());
+    try std.testing.expect(std.mem.indexOf(u8, g.c.before, "no earlier chat in this folder") != null);
+    x.o = .{ .resume_id = "nope", .cwd = root };
+    try std.testing.expect(try x.quietly(&g.c) != null);
+    try std.testing.expect(std.mem.indexOf(u8, g.out.written(), "error: ") != null);
 }

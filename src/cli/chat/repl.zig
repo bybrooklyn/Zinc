@@ -132,6 +132,7 @@ pub const Chat = struct {
     log: *std.Io.Writer,
     log_color: bool,
     first: []const u8 = "", // sent as soon as the chat stands
+    before: []const u8 = "", // what there was to say before that: a line each
     hooks: hooks_zig.Hooks = .{},
     hook_log: [600]u8 = undefined,
     hook_start: []const u8 = "", // what SessionStart added, for the first message
@@ -900,11 +901,11 @@ pub const Chat = struct {
         defer c.diag.flush(c.gpa, c.log, c.log_color);
         const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
         c.owed = false;
-        if (more) { // onto the reply it continues
         if (!more and r.calls.len == 0 and !r.stats.interrupted and !r.stats.context_full and !r.stats.truncated and std.mem.trim(u8, r.text, " \r\n").len == 0 and std.mem.trim(u8, r.reasoning, " \r\n").len == 0) {
             try c.fail("{s} sent an empty answer. /retry asks again.", .{if (c.info.model.len > 0) c.info.model else "The model"});
             return error.ReplyFailed;
         }
+        if (more) { // onto the reply it continues
             const was = c.convo.last().?;
             const t = try std.mem.concat(c.gpa, u8, &.{ was.content, r.text });
             defer c.gpa.free(t);
@@ -953,11 +954,6 @@ pub const Chat = struct {
         return null;
     }
 
-    pub fn status(c: *Chat, s: turn.Stats) !void {
-        var buf: [256]u8 = undefined;
-        try c.note("{s}", .{stats_line.line(&buf, s, c.disp.width -| 1)});
-    }
-
     /// Where the user's last message stands, for /undo and /retry. The end of a job in the
     /// background is an exchange of its own, and what followed from it goes with the message that
     /// began the job. Null: all of the user's are in the summary.
@@ -968,6 +964,11 @@ pub const Chat = struct {
             if (m.role == .user and !m.aside and !std.mem.startsWith(u8, m.content, convo_zig.job_mark)) return i - 1;
         }
         return c.lastExchange();
+    }
+
+    pub fn status(c: *Chat, s: turn.Stats) !void {
+        var buf: [256]u8 = undefined;
+        try c.note("{s}", .{stats_line.line(&buf, s, c.disp.width -| 1)});
     }
 
     /// "!git status": the user's own command, as they would type it in their shell. What it

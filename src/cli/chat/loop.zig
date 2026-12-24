@@ -124,6 +124,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.dock.hold(true);
     try c.banner();
     if (c.convo.msgs.items.len > 0) try @import("replay.zig").all(c);
+    try saidBefore(c);
     b.dock.hold(false);
     if (c.first.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, c.first) } });
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
@@ -1091,6 +1092,11 @@ fn oneLine(c: *Chat, t: []const u8) !bool {
     };
 }
 
+fn saidBefore(c: *Chat) !void {
+    var l = std.mem.tokenizeScalar(u8, c.before, '\n');
+    while (l.next()) |x| try c.note("{s}", .{x});
+}
+
 /// No line editing (no editable terminal, or raw mode failed): plain lines; a trailing
 /// backslash continues the message.
 fn cooked(c: *Chat, hist: *History) !void {
@@ -1112,6 +1118,7 @@ fn cooked(c: *Chat, hist: *History) !void {
     var asker: Asker = .{ .r = &r.interface };
     if (std.Io.File.stdin().isTty(c.io) catch false) c.disp.ask = .{ .ctx = &asker, .f = Asker.f }; // (a pipe is nobody to ask)
     defer c.disp.ask = null;
+    try saidBefore(c);
     if (c.first.len > 0 and !try oneLine(c, c.first)) return;
     while (true) {
         try out.writeAll(if (msg.items.len == 0) "> " else ". ");
