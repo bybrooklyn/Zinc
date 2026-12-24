@@ -9,7 +9,7 @@ Status 2026-12-07: built and unit-tested on the tiny model (`src/tok/grammar*.zi
 | OpenAI chat | `response_format: {type: json_object}` | the answer is one JSON object |
 | OpenAI chat | `response_format: {type: json_schema, json_schema: {schema}}` | the answer matches the schema |
 | Responses | `text: {format: {type: json_schema, schema}}` (or `json_object`) | same |
-| Anthropic | `output_format: {type: json_schema, schema}` | same |
+| Anthropic | `output_config.format: {type: json_schema, schema}`, or `output_format` as in its beta | same |
 | all | `tools` with `tool_choice` auto (default), only with `zn serve --tool-grammar` | prose stays free; once the model writes `<tool_call>` the name must be a declared tool, keys that tool's parameters, required ones present, values of their declared type |
 | all | `tool_choice: required` (Anthropic `{type: any}`) | the answer is one or more tool calls |
 | all | `tool_choice: {type: function, function: {name}}` (Responses `{type: function, name}`, Anthropic `{type: tool, name}`) | calls to that tool only |

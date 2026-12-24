@@ -1,5 +1,5 @@
 //! A chat request's constraint: response_format (OpenAI), text.format (Responses),
-//! output_format (Anthropic), tools and tool_choice in each API's shape.
+//! output_config.format (Anthropic), tools and tool_choice in each API's shape.
 const debug_env = @import("debug_env");
 const std = @import("std");
 const bpe = @import("bpe.zig");
@@ -71,7 +71,7 @@ fn format(api: Api, root: Obj) !?struct { schema: ?Value, object: bool = false }
     const f = switch (api) {
         .openai => root.get("response_format"),
         .responses => field(root.get("text"), "format"),
-        .anthropic => root.get("output_format"),
+        .anthropic => field(root.get("output_config"), "format") orelse root.get("output_format"), // (the second: its beta's name)
     } orelse return null;
     if (f == .null) return null;
     const t = str(field(f, "type")) orelse return error.InvalidResponseFormat;
@@ -186,6 +186,8 @@ test "request shapes: response_format, text.format, output_format, tool_choice" 
     }
     try std.testing.expectEqual(@as(?gc.Mode, .json), try P.mode(a, .openai, "{\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"x\",\"schema\":{\"type\":\"object\"}}}}"));
     try std.testing.expectEqual(@as(?gc.Mode, .json), try P.mode(a, .responses, "{\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"x\",\"schema\":{\"type\":\"integer\"}}}}"));
+    try std.testing.expectEqual(@as(?gc.Mode, .json), try P.mode(a, .anthropic, "{\"output_config\":{\"effort\":\"low\",\"format\":{\"type\":\"json_schema\",\"schema\":{\"type\":\"integer\"}}}}"));
+    try std.testing.expectEqual(@as(?gc.Mode, null), try P.mode(a, .anthropic, "{\"output_config\":{\"effort\":\"low\"}}"));
     try std.testing.expectEqual(@as(?gc.Mode, .json), try P.mode(a, .anthropic, "{\"output_format\":{\"type\":\"json_schema\",\"schema\":{\"type\":\"integer\"}}}"));
     try std.testing.expectEqual(@as(?gc.Mode, null), try P.mode(a, .openai, "{\"response_format\":{\"type\":\"text\"}}"));
     try std.testing.expectEqual(@as(?gc.Mode, null), try P.mode(a, .openai, "{" ++ tool ++ "}"));
