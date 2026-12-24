@@ -64,7 +64,8 @@ void zinc_gemv_tcq4_avx512(const ZincTcq4Matrix *m, const int8_t *restrict aq, c
     }
 }
 #else
+void zinc_gemv_tcq4_avx2(const ZincTcq4Matrix *m, const int8_t *aq, const int32_t *sum_a, const float *act_scale, float *out_y);
 void zinc_gemv_tcq4_avx512(const ZincTcq4Matrix *m, const int8_t *aq, const int32_t *sum_a, const float *act_scale, float *out_y) {
-    zinc_gemv_tcq4_oracle(m, aq, sum_a, act_scale, out_y);
+    zinc_gemv_tcq4_avx2(m, aq, sum_a, act_scale, out_y); /* (the oracle without AVX2) */
 }
 #endif
