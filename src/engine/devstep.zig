@@ -187,7 +187,7 @@ pub const Dev = struct {
         d.gpu.graphs_on = false;
         d.ad_failed = true;
         if (d.ad) |a| {
-            a.dropMirror();
+            a.deinit();
             d.ad = null;
         }
         if (d.pfa) |x| {
