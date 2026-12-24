@@ -599,7 +599,10 @@ const Ctx = struct {
             return loop.oneShot(c, x.message);
         }
         const hist_path = try std.fmt.allocPrint(x.arena, "{s}/{s}/chat_history", .{ x.home, config.dataDirName(x.io, x.home) });
+        const how: []const u8 = if (c.convo.msgs.items.len > 0) "resume" else "startup";
+        c.hook_start = (try c.hook(x.arena, .SessionStart, "source", .{ .string = how })).context;
         try loop.interactive(c, hist_path);
+        _ = c.hook(x.arena, .SessionEnd, "reason", .{ .string = "prompt_input_exit" }) catch {};
         return 0;
     }
 };
@@ -647,6 +650,8 @@ fn remote(x: Ctx, t: running.Target) !u8 {
         k.user = @import("chat/term.zig").editable(0) and @import("chat/term.zig").editable(1);
         c.useProject(&k, try coder_zig.system(x.arena, k.project.root, k.cache != null, k.user));
         c.mcp = @import("chat/mcp.zig").look(x.arena, x.io, x.home, k.project.root) catch .{};
+        c.hooks = @import("chat/hooks.zig").find(x.arena, x.io, x.home, k.project.root, k.allow_file, try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) })) catch .{};
+        k.hooks = &c.hooks;
     }
     return x.drive(&c);
 }
@@ -1121,7 +1126,9 @@ test {
     _ = @import("chat/ask.zig");
     _ = @import("chat/prefs.zig");
     _ = @import("chat/shorten.zig");
-    _ = @import("chat/helper.zig");
+    _ = @import("chat/subagent.zig");
+    _ = @import("chat/crew.zig");
+    _ = @import("chat/hooks.zig");
     _ = @import("chat/pty.zig");
 }
 

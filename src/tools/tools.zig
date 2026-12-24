@@ -44,4 +44,5 @@ pub const Runtime = struct {
 
 test {
     @import("std").testing.refAllDecls(@This());
+    _ = @import("toml.zig");
 }

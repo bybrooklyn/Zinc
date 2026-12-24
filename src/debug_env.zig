@@ -495,6 +495,12 @@ pub fn mtpChain() bool {
     return read("ZINC_MTP_CHAIN", bool, notZero);
 }
 
+/// ZINC_SUBAGENTS=N: how many subagents of a reply work side by side.
+pub fn subagents() ?usize {
+    const v = std.c.getenv("ZINC_SUBAGENTS") orelse return null;
+    return std.fmt.parseInt(usize, std.mem.span(v), 10) catch null;
+}
+
 pub fn longLookup() bool {
     return read("ZINC_LONG_LOOKUP", bool, notZero);
 }

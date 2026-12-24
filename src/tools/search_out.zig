@@ -55,8 +55,52 @@ pub fn summary(a: Allocator, r: search.Report) ![]const u8 {
     return std.fmt.allocPrint(a, "Searched {s}: {d} hit{s} in {d} file{s}", .{ p, r.total, plural(r.total, "", "s"), r.in_files, plural(r.in_files, "", "s") });
 }
 
+/// The hits with `n` lines on both sides, as grep -C has them: "12: the hit", "13- beside it".
+fn around(a: Allocator, p: *const Project, r: search.Report, n: usize) ![]const u8 {
+    var b: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < r.hits.len) {
+        const path = r.hits[i].path;
+        var j = i;
+        while (j < r.hits.len and std.mem.eql(u8, r.hits[j].path, path)) j += 1;
+        const hits = r.hits[i..j];
+        i = j;
+        if (b.items.len > most) {
+            try b.print(a, "[the lines around {d} more hits are left out: narrow it]\n", .{r.hits.len - i + hits.len});
+            break;
+        }
+        try b.print(a, "{s}\n", .{path});
+        const all = p.loadMax(a, path, 2 << 20) catch continue;
+        var k: usize = 0;
+        var at: usize = 0;
+        var last: usize = 0;
+        var it = std.mem.splitScalar(u8, all, '\n');
+        while (it.next()) |l| {
+            at += 1;
+            while (k < hits.len and hits[k].line + n < at) k += 1;
+            if (k == hits.len) break;
+            if (at + n < hits[k].line) continue;
+            const hit = for (hits[k..]) |h| {
+                if (h.line >= at) break h.line == at;
+            } else false;
+            if (last > 0 and at > last + 1) try b.appendSlice(a, "--\n");
+            last = at;
+            const t = std.mem.trimEnd(u8, l, " \t\r");
+            try b.print(a, "{d}{c} {s}{s}\n", .{ at, @as(u8, if (hit) ':' else '-'), t[0..@min(t.len, wide)], if (t.len > wide) "..." else "" });
+        }
+    }
+    return b.items;
+}
+const most = 24 << 10;
+pub const max_around = 30;
+
 /// What the model reads.
 pub fn text(a: Allocator, r: search.Report) ![]const u8 {
+    return textOf(a, r, null);
+}
+
+/// `body` stands for the plain list of hits.
+fn textOf(a: Allocator, r: search.Report, body: ?[]const u8) ![]const u8 {
     var b: std.ArrayList(u8) = .empty;
     if (r.plain) try b.appendSlice(a, "Not a valid pattern: searched as plain text.\n");
     if (r.pat.len == 0) {
@@ -66,7 +110,7 @@ pub fn text(a: Allocator, r: search.Report) ![]const u8 {
         return b.items;
     }
     var last: []const u8 = "";
-    for (r.hits) |h| {
+    if (body) |x| try b.appendSlice(a, x) else for (r.hits) |h| {
         if (!std.mem.eql(u8, h.path, last)) try b.print(a, "{s}\n", .{h.path});
         last = h.path;
         try b.print(a, "{d}: {s}\n", .{ h.line, h.text });
@@ -97,7 +141,7 @@ pub fn text(a: Allocator, r: search.Report) ![]const u8 {
     return b.items;
 }
 
-/// The call: `pattern`, `path`, `glob`. A refusal says why in a line.
+/// The call: `pattern`, `path`, `glob`, `around`. A refusal says why in a line.
 pub fn call(a: Allocator, p: *const Project, o: std.json.ObjectMap, stop: ?search.Stop) !Result {
     const pat = tool.str(o, "pattern") orelse "";
     const glob = tool.str(o, "glob") orelse "";
@@ -108,7 +152,8 @@ pub fn call(a: Allocator, p: *const Project, o: std.json.ObjectMap, stop: ?searc
         error.BadPath, error.AccessDenied => fail(a, "That path is outside the project, or not allowed."),
         else => fail(a, @errorName(e)),
     };
-    return .{ .text = try text(a, r), .summary = try summary(a, r) };
+    const n: usize = @intCast(std.math.clamp(tool.int(o, "around") orelse 0, 0, max_around));
+    return .{ .text = if (n > 0 and r.hits.len > 0) try textOf(a, r, try around(a, p, r, n)) else try text(a, r), .summary = try summary(a, r) };
 }
 
 fn fail(a: Allocator, s: []const u8) !Result {

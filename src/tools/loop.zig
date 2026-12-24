@@ -8,6 +8,7 @@ const libc = @import("../sys/pc.zig").c;
 const bpe = @import("../tok/bpe.zig");
 const tool_call = @import("../server/tool_call.zig");
 const tool = @import("tool.zig");
+const url_out = @import("url_out.zig");
 const approvals = @import("approvals.zig");
 const settings = @import("settings.zig");
 const prefetch = @import("prefetch.zig");
@@ -1241,14 +1242,14 @@ fn hostOf(url: []const u8) []const u8 {
 }
 
 /// The injection gate (owner: ENFORCE): once the turn read untrusted content, a
-/// fetch_url to a URL not yet allowed, and any mcp__* call, need approval in every
+/// fetch_url that could carry something out (url_out.zig), and any mcp__* call, need approval in every
 /// mode (auto/manual alike). "always" never covers a gated call, and one prompt
 /// covers one call. Untainted: never gated. Returns the refusal reason when gated.
 fn gateReason(a: std.mem.Allocator, o: *const Outcome, name: []const u8, obj: std.json.ObjectMap) !?[]u8 {
     if (!o.tainted) return null;
     if (std.mem.eql(u8, name, "fetch_url")) {
         const url = tool.str(obj, "url") orelse "";
-        if (o.urlAllowed(url)) return null;
+        if (o.urlAllowed(url) or !url_out.carries(url)) return null;
         const host = hostOf(url);
         return try std.fmt.allocPrint(a, "blocked: this turn read untrusted content; fetch_url to {s} needs approval", .{if (host.len > 0) host else url});
     }

@@ -560,6 +560,7 @@ const Composer = struct {
         };
         var wb: [Waiting.shown]Row = undefined;
         v.waiting = b.waiting.rows(&wb);
+        v.tone = b.theme.user.seq();
         var nb: [400]u8 = undefined;
         var sbuf: [400]u8 = undefined;
         var rb: [40]u8 = undefined;
@@ -616,6 +617,9 @@ const Composer = struct {
         var aw: std.Io.Writer.Allocating = .init(ar.allocator());
         if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
         v.aside = aw.written();
+        var uw: std.Io.Writer.Allocating = .init(ar.allocator());
+        b.c.disp.crew.rows(&uw.writer, b.dock.cols, b.dock.color, spin[@intCast(@mod(@divTrunc(now, 100), spin.len))], now) catch {};
+        v.under = uw.written();
         b.dock.draw(v);
     }
 };

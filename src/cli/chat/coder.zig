@@ -16,6 +16,7 @@ const ask_zig = @import("ask.zig");
 const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const rules = @import("rules.zig");
+const hooks_zig = @import("hooks.zig");
 const places = @import("places.zig");
 const judge = @import("judge.zig");
 const allowed = @import("allowed.zig");
@@ -34,7 +35,7 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
         var out: [8][]const u8 = undefined;
         for (&out, 0..) |*o, i| {
             const w: @TypeOf(with) = @bitCast(@as(u3, i));
-            o.* = files_json ++ "," ++ search_json ++ "," ++ @import("helper.zig").json ++ (if (w.run) "," ++ run_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
+            o.* = files_json ++ "," ++ search_json ++ "," ++ @import("subagent.zig").json ++ (if (w.run) "," ++ run_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
         }
         break :blk out;
     };
@@ -50,11 +51,11 @@ const run_json =
 ;
 
 const search_json =
-    \\{"type":"function","function":{"name":"search","description":"Find text in the project's files by regex, or with only glob list files by name. Ignored and binary files are skipped. Use it instead of grep.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"folder or file"},"glob":{"type":"string","description":"*.zig"}}}}}
+    \\{"type":"function","function":{"name":"search","description":"Find text in the project's files by regex, with file and line, or with only glob list files by name. Ignored and binary files are skipped. Use it instead of grep, find and ls.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"folder or file"},"glob":{"type":"string","description":"*.zig"},"around":{"type":"integer","description":"lines to show before and after each hit, 0 if not given"}}}}}
 ;
 
 const files_json =
-    \\[{"type":"function","function":{"name":"read_file","description":"Read a file, look at a picture (PNG, JPEG, WebP), or list a folder. A long file comes in parts: go on with offset.","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","description":"first line, from 1"},"limit":{"type":"integer","description":"number of lines"}},"required":["path"]}}},
+    \\[{"type":"function","function":{"name":"read_file","description":"Read one file (path) or several at once (paths), look at a picture (PNG, JPEG, WebP), or list a folder. Lines go behind the name: src/a.zig:40-120. A long file comes in parts.","parameters":{"type":"object","properties":{"path":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"description":"[\"src/a.zig\", \"src/b.zig:40-120\"]"}}}}},
     \\{"type":"function","function":{"name":"edit_file","description":"Replace text in a file. old must stand in the file once, copied exactly with its indentation: keep it short. For a long block give its first lines as old and its last lines as until: all between goes too. Several changes to one file: edits, a list of {old, new, until}, all or none.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"until":{"type":"string","description":"the block's last lines, once after old"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"until":{"type":"string"}},"required":["old","new"]}}},"required":["path"]}}},
     \\{"type":"function","function":{"name":"write_file","description":"Create a file, or replace all of one you have read. To change a file use edit_file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}}
 ;
@@ -72,27 +73,44 @@ pub fn system(a: Allocator, root: []const u8, with_run: bool, with_user: bool) !
         \\A question gets an answer, not a change. A task gets done: go on until it works, and do not ask leave for what was plainly asked.{s}
         \\
         \\Be quick. Few large steps, not many small ones:
-        \\- Call all the tools you can in one turn: read every file you will need together, run several commands at once.
-        \\- Think briefly. Decide and act; do not go over again what you know. A test run tells more than a long thought.
-        \\- Write relative paths, and no cd to the project and no echo headings in commands.
+        \\- Do all you can in one reply: read all the files you need with one read_file, and call several tools at once. Every further reply costs the user seconds.
+        \\- Think briefly, then act. A test run tells more than a long thought.
         \\- Use the project's own checks and tools before you write a script. Fix a script with edit_file, never by writing it again.
-        \\- Old output is taken out of a long chat. Say in a line what you learned from it, and do not read again what you still see.
+        \\- Old output is taken out of a long chat. Do not read again what you still see.
+        \\
+        \\Which tool, and how:
+        \\- search finds text and files; use it for that, not grep, find or ls in a command. The pattern is a regex: add_string|get_string finds both at once. With around 5 it shows five lines on both sides, and often no file has to be opened after it. With only glob it lists files by name.
+        \\- read_file shows files; use it for that, not cat, sed or head in a command. All you need go into paths, in one call: ["src/a.zig", "src/b.zig:40-240"]. Take the whole file when it has under 500 lines, else 200 lines around the place. Never ten lines at a time.
+        \\- edit_file changes a file. old is the shortest piece that stands in it once, copied exactly. Several places in one file go into edits, in one call. When it says Changed, it is done: do not read the file to check.
+        \\- write_file is for a new file.{s}
+        \\- web_search and fetch_url, when you have them, are for an error, a version or an interface you are not sure of. Look it up instead of guessing.
+        \\- task gives a piece of work to a subagent: a review of one file, a wide search, a long read. It starts fresh, thinks for itself and brings back only its answer. For a big job call several in one reply, one for each file or question: they work side by side. Put all it must know into prompt, and what the answer must hold.
         \\
         \\Look before you change: search for the place, read that part and what uses it.
         \\Make the smallest change that does the job, in the style around it. Leave alone what you were not asked to touch, the user's own unfinished changes above all.{s}
         \\
-        \\Write short and plain, in Markdown: paragraphs of one to three sentences, a list for three things or more, the most important thing first. Never use an em dash or an en dash: write a full stop or a comma. Name a place in the code as file:line. No praise and no plans announced: do the next step. End with a line or two: what changed, how it was checked, what is left. Never claim a check you did not run.
-    , .{ root, if (with_user) ask_part else "", if (with_run) run_part else "" });
+        \\Say only what the user needs, in the fewest words that are still clear.
+        \\- With a tool call: no text, or one sentence of at most 15 words with what you just found. "The parent class breaks it, not our patch." Never what you will do next, never your reasoning, never "Let me", "Now", "Actually" or "Wait".
+        \\- At the end: the result first, two to four short sentences, or a short list. No headings, no table, nothing the user did not ask for.
+        \\Write in Markdown. Never use an em dash or an en dash: write a full stop or a comma. Name a place in the code as file:line. No praise. The end says what changed, how it was checked and what is left. Never claim a check you did not run.
+    , .{ root, if (with_user) ask_part else "", if (with_run) run_how else "", if (with_run) run_part else "" });
 }
 
 const ask_part = " When the request can mean different things, or before a big change that could go more than one way, ask with ask_user: one round of good questions beats a wrong guess.";
+
+const run_how =
+    \\
+    \\- run_command is for what has to run: build, tests, git, the project's own scripts. One purpose a command. No cd to the project, relative paths, no echo headings, no 2>/dev/null. Of a long output take the part that counts: | tail -40, or a grep on the output. Give a timeout to what may hang.
+    \\- Not sure of a program's flags? Run it with --help first. Never guess a flag.
+    \\- run_command with outside set is only for logins (git push, gh), programs with a window, and changes outside the project.
+;
 
 const run_part =
     \\
     \\After a change run what checks it: its test, else the build. When your change broke something, fix it. When the same thing fails twice, stop and find out why before you try again.
     \\Commit, push, publish or delete only when asked to.
     \\
-    \\Commands run in a sandbox. In it git and the web work, and a folder outside the project can be read when its path stands in the command. Logins, changes outside the project and programs with a window do not work: run that one command with outside set to true, and only that one. That gh or git looks logged out in the sandbox says nothing about the user. Never search for tokens or keys, and never ask for one in the chat.
+    \\Commands run in a sandbox. In it git and the web work, and a folder outside the project can be read when its path stands in the command. Logins, changes outside the project and programs with a window do not work there. That gh or git looks logged out in the sandbox says nothing about the user. Never search for tokens or keys, and never ask for one in the chat.
 ;
 
 pub const Coder = struct {
@@ -108,6 +126,7 @@ pub const Coder = struct {
     home: []const u8 = "", // the user's, links followed
     since: i96 = 0, // when this chat began, on the real clock
     chat: ?struct { convo: *const Convo, server: judge.Server, slots: usize, pasted: *const @import("convo.zig").Pasted } = null, // for the judge
+    hooks: ?*hooks_zig.Hooks = null, // the user's Claude Code hooks
     web: bool = false, // web or MCP text, or what the user's own command printed, is in this chat
     private: bool = false, // and a file of the user's from outside the project
     last: u64 = 0, // the last call, and how often it came in a row
@@ -157,7 +176,9 @@ pub const Coder = struct {
     }
 
     /// Run one call and show it. `stop`: the model is stuck, so the exchange ends.
-    pub fn call(c: *Coder, a: Allocator, x: Call, sink: Sink) !Answer {
+    pub fn call(c: *Coder, a: Allocator, x_: Call, sink: Sink) !Answer {
+        var x = x_;
+        if (try c.before(a, &x, sink)) |no| return no;
         const h = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, x.name), x.args);
         c.again = if (h == c.last) c.again + 1 else 1;
         c.last = h;
@@ -173,8 +194,67 @@ pub const Coder = struct {
         const ms: i64 = @intCast(@divTrunc(std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 - c.waited, std.time.ns_per_ms));
         const json = try std.json.Stringify.valueAlloc(a, .{ .name = x.name, .arguments = x.args }, .{});
         if (sink.tool) |f| try f(sink.ctx, json, r.summary, if (shown) "" else r.preview, r.ok, ms);
+        r.text = try c.after(a, x, r.text, r.ok);
         if (sink.tool_all) |f| try f(sink.ctx, r.text);
         return .{ .text = r.text, .picture = r.picture, .step = .{ .sum = r.summary, .show = r.preview, .ok = r.ok, .ms = ms } };
+    }
+
+    fn modeName(c: *const Coder) []const u8 {
+        return if (c.planning) "plan" else if (c.mode == .manual) "default" else "auto";
+    }
+
+    /// The user's PreToolUse hooks. An answer: the call does not run. They may change a command.
+    pub fn before(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
+        const h = c.hooks orelse return null;
+        if (!h.any(.PreToolUse)) return null;
+        const name, const in = try hooks_zig.call(a, x.name, x.args, c.project.root);
+        var more: std.json.ObjectMap = .empty;
+        try more.put(a, "tool_name", .{ .string = name });
+        try more.put(a, "tool_input", in);
+        try more.put(a, "tool_use_id", .{ .string = x.id });
+        const s = try h.fire(a, c.project.io, .PreToolUse, name, more, c.modeName());
+        var no = s.deny;
+        if (no == null) if (s.ask) |why| switch (try c.question(a, x.name, .{ .why = why, .always = "" }, sink)) {
+            .no => |w| no = w orelse "The user said no.",
+            else => {},
+        };
+        if (no) |why| {
+            const sum = try std.fmt.allocPrint(a, "A hook stopped {s}", .{name});
+            const json = try std.json.Stringify.valueAlloc(a, .{ .name = x.name, .arguments = x.args }, .{});
+            if (sink.tool) |f| try f(sink.ctx, json, sum, why, false, 0);
+            return .{ .text = try std.fmt.allocPrint(a, "Not run: a hook of the user's stopped it: {s}", .{why}), .step = .{ .sum = sum, .show = why, .ok = false, .ms = 0 } };
+        }
+        if (s.command) |cmd| if (std.mem.eql(u8, x.name, "run_command")) {
+            const v = std.json.parseFromSliceLeaky(std.json.Value, a, x.args, .{}) catch return null;
+            if (v != .object) return null;
+            var o = v.object;
+            try o.put(a, "command", .{ .string = cmd });
+            x.args = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = o }, .{});
+        };
+        return null;
+    }
+
+    /// The hooks after a call: what they say goes under its result.
+    pub fn after(c: *Coder, a: Allocator, x: Call, text: []const u8, ok: bool) ![]const u8 {
+        const h = c.hooks orelse return text;
+        const e: hooks_zig.Event = if (ok) .PostToolUse else .PostToolUseFailure;
+        if (!h.any(e)) return text;
+        const name, const in = try hooks_zig.call(a, x.name, x.args, c.project.root);
+        var more: std.json.ObjectMap = .empty;
+        try more.put(a, "tool_name", .{ .string = name });
+        try more.put(a, "tool_input", in);
+        try more.put(a, "tool_use_id", .{ .string = x.id });
+        var out: std.json.ObjectMap = .empty;
+        if (ok and std.mem.eql(u8, name, "Bash")) {
+            try out.put(a, "stdout", .{ .string = text });
+            try out.put(a, "stderr", .{ .string = "" });
+            try out.put(a, "interrupted", .{ .bool = false });
+            try out.put(a, "isImage", .{ .bool = false });
+        }
+        try more.put(a, if (ok) "tool_response" else "error", if (out.count() > 0) .{ .object = out } else .{ .string = text });
+        const s = try h.fire(a, c.project.io, e, name, more, c.modeName());
+        const add = if (s.deny != null and s.context.len > 0) try std.mem.concat(a, u8, &.{ s.deny.?, "\n", s.context }) else s.deny orelse s.context;
+        return if (add.len == 0) text else std.fmt.allocPrint(a, "{s}{s}[A hook of the user's says: {s}]", .{ text, if (text.len > 0 and text[text.len - 1] != '\n') "\n" else "", add });
     }
 
     fn run(c: *Coder, a: Allocator, x: Call, sink: Sink, shown: *bool) !Result {
@@ -190,21 +270,8 @@ pub const Coder = struct {
         }
         if (std.mem.eql(u8, x.name, "skill")) return c.skill(a, o);
         if (std.mem.eql(u8, x.name, "search")) return @import("../../tools/search_out.zig").call(a, &c.project, o, .{ .f = sink.stop, .ctx = sink.ctx });
+        if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
         const path = tool.str(o, "path") orelse return bad(a, x.name, "path is missing");
-        if (std.mem.eql(u8, x.name, "read_file")) {
-            const in = try c.ofSkill(a, path);
-            var folder = if (in) |s| blk: {
-                const k = c.skills.all[s.i];
-                if (!c.skills.open[s.i]) return bad(a, x.name, try std.mem.concat(a, u8, &.{ "that is in the folder of the skill ", k.name, ", which is not loaded in this chat" }));
-                break :blk Project.open(a, c.project.io, k.dir) catch |e| return bad(a, x.name, @errorName(e));
-            } else null;
-            defer if (folder) |*f| f.deinit();
-            const from = count(o, "offset", 1);
-            const lines = count(o, "limit", std.math.maxInt(u32));
-            var r = if (folder) |*f| try f.read(a, in.?.rel, from, lines) else try c.readFile(a, path, from, lines);
-            if (r.ok) r.summary = try std.mem.concat(a, u8, &.{ "Read ", if (in) |s| c.skills.all[s.i].name else "", if (in != null) "/" else "", r.summary });
-            return r;
-        }
         if (c.planning and (std.mem.eql(u8, x.name, "edit_file") or std.mem.eql(u8, x.name, "write_file")))
             return .{ .ok = false, .text = "Plan mode is on: no file is changed. Put this change into the plan.", .summary = try std.fmt.allocPrint(a, "Left {s} alone while planning", .{path}) };
         const planned = if (std.mem.eql(u8, x.name, "edit_file")) blk: {
@@ -239,6 +306,48 @@ pub const Coder = struct {
         if (!c.skills.all[i].model) return bad(a, "skill", "only the user can run that one");
         const text = c.skills.load(a, i, "") catch |e| return bad(a, "skill", @errorName(e));
         return .{ .text = text, .summary = try std.mem.concat(a, u8, &.{ "Loaded the skill ", name }) };
+    }
+
+    /// read_file: one file, or several in `paths`, each with the lines wanted of it behind it.
+    fn readFiles(c: *Coder, a: Allocator, o: std.json.ObjectMap) !Result {
+        const list: []const std.json.Value = if (o.get("paths")) |v| if (v == .array) v.array.items else &.{} else &.{};
+        if (list.len == 0) {
+            const at = part(tool.str(o, "path") orelse return bad(a, "read_file", "path is missing"));
+            return c.readOne(a, at.path, count(o, "offset", at.from), count(o, "limit", at.lines));
+        }
+        var text: std.ArrayList(u8) = .empty;
+        var names: std.ArrayList(u8) = .empty;
+        var good: usize = 0;
+        for (list, 0..) |x, i| {
+            if (x != .string) continue;
+            if (i == max_reads or text.items.len >= many_bytes) {
+                try text.print(a, "[{d} more not read: the answer is full. Ask for them again]\n", .{list.len - i});
+                break;
+            }
+            const at = part(x.string);
+            const r = try c.readOne(a, at.path, at.from, at.lines);
+            if (text.items.len > 0) try text.append(a, '\n');
+            if (r.picture != null) try text.print(a, "{s}: a picture. Read it alone to see it.\n", .{at.path}) else try text.appendSlice(a, r.text);
+            if (text.items[text.items.len - 1] != '\n') try text.append(a, '\n');
+            good += @intFromBool(r.ok);
+            if (names.items.len > 0) try names.appendSlice(a, ", ");
+            try names.appendSlice(a, std.fs.path.basename(at.path));
+        }
+        const sum = if (good == list.len) try std.fmt.allocPrint(a, "Read {d} files: {s}", .{ good, names.items }) else try std.fmt.allocPrint(a, "Read {d} of {d} files: {s}", .{ good, list.len, names.items });
+        return .{ .ok = good > 0, .text = text.items, .summary = sum };
+    }
+
+    fn readOne(c: *Coder, a: Allocator, path: []const u8, from: usize, lines: usize) !Result {
+        const in = try c.ofSkill(a, path);
+        var folder = if (in) |s| blk: {
+            const k = c.skills.all[s.i];
+            if (!c.skills.open[s.i]) return bad(a, "read_file", try std.mem.concat(a, u8, &.{ "that is in the folder of the skill ", k.name, ", which is not loaded in this chat" }));
+            break :blk Project.open(a, c.project.io, k.dir) catch |e| return bad(a, "read_file", @errorName(e));
+        } else null;
+        defer if (folder) |*f| f.deinit();
+        var r = if (folder) |*f| try f.read(a, in.?.rel, from, lines) else try c.readFile(a, path, from, lines);
+        if (r.ok) r.summary = try std.mem.concat(a, u8, &.{ "Read ", if (in) |s| c.skills.all[s.i].name else "", if (in != null) "/" else "", r.summary });
+        return r;
     }
 
     /// A path in a skill's folder outside the project.
@@ -302,7 +411,7 @@ pub const Coder = struct {
         if (q) |x| {
             if (sink.approve == null) return .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ x.why, if (x.why.len > 0) " " else "", nobody }), .summary = "Not run" };
             // all of it, however long, above the question
-            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (outside) "Run outside the sandbox, with your network and logins:\n" else "Run ", cmd }), "");
+            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", cmd }), "");
             switch (try c.question(a, "run_command", .{ .why = x.why, .always = try std.mem.join(a, ", ", x.keys), .logins = outside }, sink)) {
                 .yes => {},
                 .always => for (x.keys) |k| if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch {},
@@ -560,6 +669,31 @@ test "a step that failed starts with what it could not do" {
 fn bad(a: Allocator, name: []const u8, why: []const u8) !Result {
     const s = try std.fmt.allocPrint(a, "{s}: {s}.", .{ name, why });
     return .{ .ok = false, .text = s, .summary = s };
+}
+
+/// "src/a.zig:40-120" is those lines of it, "src/a.zig:40" the lines around that one.
+const Part = struct { path: []const u8, from: usize = 1, lines: usize = std.math.maxInt(u32) };
+const max_reads = 20;
+const many_bytes = 64 << 10;
+
+fn part(s: []const u8) Part {
+    const whole: Part = .{ .path = s };
+    const colon = std.mem.lastIndexOfScalar(u8, s, ':') orelse return whole;
+    if (colon == 0) return whole;
+    var it = std.mem.splitScalar(u8, s[colon + 1 ..], '-');
+    const from = std.fmt.parseInt(u32, it.next().?, 10) catch return whole;
+    const to = if (it.next()) |x| std.fmt.parseInt(u32, x, 10) catch return whole else null;
+    if (it.next() != null or from == 0) return whole;
+    if (to) |t| return .{ .path = s[0..colon], .from = from, .lines = t -| from + 1 };
+    return .{ .path = s[0..colon], .from = @max(from, 40) - 39, .lines = 80 };
+}
+
+test "a path with its lines" {
+    const eq = std.testing.expectEqualDeep;
+    try eq(Part{ .path = "a.zig", .from = 40, .lines = 81 }, part("a.zig:40-120"));
+    try eq(Part{ .path = "a.zig", .from = 61, .lines = 80 }, part("a.zig:100"));
+    try eq(Part{ .path = "a.zig", .from = 1, .lines = 80 }, part("a.zig:7"));
+    for ([_][]const u8{ "a.zig", "C:\\x\\a.zig", "a:b", ":4", "a:1-2-3", "a:0" }) |s| try std.testing.expectEqualStrings(s, part(s).path);
 }
 
 fn count(o: std.json.ObjectMap, key: []const u8, default: usize) usize {
