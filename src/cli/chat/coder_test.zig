@@ -1059,3 +1059,17 @@ test "coder: edit_file takes old and new, or edits, not both" {
         }
     }
 }
+
+test "coder: a command that was refused says that it did not run" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ calls(&.{.{ "run_command", "{\\\"command\\\":\\\"rm a.txt\\\"}" }}), says("I left it.") });
+    defer g.deinit();
+    g.k.mode = .manual;
+    g.k.cache = ""; // (it is never started)
+    g.answers = &.{"n"};
+    try g.c.send("clean up");
+    try has(g.s.seen.items[1], "The user said no to this command");
+    try has(g.out.written(), "Run rm a.txt");
+    try has(g.out.written(), "Not run");
+}

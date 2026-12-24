@@ -464,7 +464,7 @@ pub const Display = struct {
             // the change stands above
         } else if (!ok or asked or std.mem.eql(u8, call.name, "run_command") or std.mem.eql(u8, call.name, "ask_user")) {
             // (what it is stands above already)
-            try d.under(if (output.len > 0) said_ else if (!asked) "" else if (std.mem.eql(u8, call.name, "run_command")) (if (ok) "No output" else "") else sum, 6, false);
+            try d.under(if (output.len > 0) said_ else if (!asked) "" else if (std.mem.eql(u8, call.name, "run_command")) (if (ok) "No output" else sum) else sum, 6, false);
         }
         try d.out.flush();
     }
