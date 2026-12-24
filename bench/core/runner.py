@@ -10,6 +10,7 @@ import harness
 from harness.base import Model
 from . import VERSION, box, cloud, load, machine, meter, read, work
 
+NEEDS = {'python': 'python3', 'javascript': 'node', 'typescript': 'node', 'html': 'node', 'rust': 'cargo', 'zig': 'zig', 'c': 'cc', 'go': 'go', 'git': 'git', 'shell': 'bash'}
 PORT = 8080  # the same in every box: each has a network of its own
 
 
@@ -82,7 +83,7 @@ def one(s, task, d, warm):
             if len(texts) > 1:
                 box.copy(f'{d}/work', f'{d}/snaps/{i:02d}')
             if s.budget and s.budget.stopped:
-                raise Stop('the money limit is reached; this run has no score')
+                raise Stop('the money limit is reached')
             if m.broken or not s.paid and not machine.alive(s.url):
                 raise Stop('the model went away during the run (' + (m.broken[0] if m.broken else 'no answer') + ')')
             if late:
@@ -154,6 +155,12 @@ def start(out, systems, note):
 def run(out, systems, tasks, repeats, note='', say=print):
     """0 all done, 3 the model went away, 4 the money limit. The same command goes on where it stopped."""
     out = os.path.abspath(out)
+    for t in tasks:  # without its tools a task would be lost by everybody, and nobody would know why
+        lack = [NEEDS[l] for l in t.meta['language'].split(', ') if not shutil.which(NEEDS[l])]
+        if lack:
+            raise Stop(f'{t.id} needs {", ".join(lack)}, which is not installed; leave the task out with --tasks')
+    if not shutil.which('bwrap'):
+        raise Stop('bubblewrap (bwrap) is not installed; without its box no harness is started')
     os.makedirs(f'{out}/runs', exist_ok=True)
     warm, session = f'{out}/warm', start(out, systems, note)
     todo = [(r, t, s) for r, t, s in order(systems, tasks, repeats) if not finished(f'{out}/runs/{s.name}/{t.id}/{r}', t)]
@@ -171,8 +178,9 @@ def run(out, systems, tasks, repeats, note='', say=print):
             save(f'{d}/void.json', {'task': t.id, 'system': s.name, 'repeat': r, 'session': session, 'why': why})
             os.makedirs(f'{out}/void', exist_ok=True)
             shutil.move(d, f'{out}/void/{int(time.time())}-{s.name}-{t.id}-{r}')
-            say(f'stopped: {why}. This run gets no score. The same command goes on from here.')
-            return 4 if s.budget and s.budget.stopped else 3
+            limit = s.budget and s.budget.stopped
+            say(f'stopped: {why}. This run gets no score. The same command' + (', with a higher limit,' if limit else '') + ' goes on from here.')
+            return 4 if limit else 3
         res.update(repeat=r, session=session)
         tidy(d)
         save(f'{d}/result.json', res)

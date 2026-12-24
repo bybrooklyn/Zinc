@@ -30,7 +30,8 @@ def estimate(paid, todo, repeats):
     total = 0.0
     for name in paid:
         m = name.partition('@')[2]
-        d = sum(cloud.cost(m, dict(zip(('write5', 'cached', 'out'), GUESS[t.category]))) for t in todo) * repeats
+        # as twenty requests: some models cost more for a long prompt
+        d = sum(20 * cloud.cost(m, {k: n / 20 for k, n in zip(('write5', 'cached', 'out'), GUESS[t.category])}) for t in todo) * repeats
         total += d
         print(f'{name}: {len(todo) * repeats} runs, about ${d:.2f}')
     print(f'Together about ${total:.2f}. This is a guess from typical token counts and can be three times off. Prices: {cloud.PRICES_FROM}.')
@@ -136,5 +137,14 @@ for n, h in (('unpack', 'write the hidden part of a task to a folder'), ('pack',
     q.add_argument('folder')
 sub.add_parser('stamp', help='put the line with the canary into every file of the tasks that has none')
 a = p.parse_args()
-sys.exit({'run': cmd_run, 'list': cmd_list, 'prove': cmd_prove, 'words': cmd_words, 'pack': cmd_pack, 'unpack': cmd_unpack, 'stamp': lambda a: print(f'{stamp.stamp()} files stamped'), 'report': lambda a: print(report.build(a.out))}[a.cmd](a) or 0)
+DO = {'run': cmd_run, 'list': cmd_list, 'prove': cmd_prove, 'words': cmd_words, 'pack': cmd_pack, 'unpack': cmd_unpack,
+      'stamp': lambda a: print(f'{stamp.stamp()} files stamped'), 'report': lambda a: print(report.build(a.out))}
+try:
+    code = DO[a.cmd](a) or 0
+except KeyboardInterrupt:
+    print('\nstopped; the same command goes on from here')
+    code = 130
+except BrokenPipeError:
+    code = 0
+sys.exit(code)
 # Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

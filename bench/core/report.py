@@ -67,6 +67,8 @@ def build(out, note=''):
             data['scores'].setdefault(s, {})[c or 'all'] = {'points': m, 'solved': solved, 'runs': len(rs), 'tasks': len(score(s, c)), 'solved_interval': stats.wilson(solved, len(rs))}
         rows.append(row)
     o.append(table(['System'] + [x for c in cats + ['all'] for x in (c, 'solved')], rows))
+    if len({frozenset(by[s]) for s in names}) > 1:
+        o += ['', 'The systems did not all do the same tasks, so these numbers cannot be compared with each other. The differences below use only tasks that both did.']
 
     o += ['', '## Differences', '', f'In percentage points of the points won, over the tasks that both did. "Not proven": the 95% interval holds zero, or there are fewer than {stats.ENOUGH} tasks. The worst for Zinc stands first.', '']
     mine = [s for s in names if s.startswith('zinc@')] or names[:1]

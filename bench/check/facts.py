@@ -51,7 +51,7 @@ def claims_changed(text):
             while n := re.compile(rf'[`*"\')]*(?:,| and|, and| &)\s+[`*"\'(]*({FILE})').match(s, at):  # "a.py, b.py and c.py"
                 yield n[1], s
                 at = n.end()
-        m = re.match(rf'\s*(?:[-*+•]|\d+[.)])?\s*[`*"\']*({FILE})[`*"\']*(?::\d[\d-]*)?\s*(?:[:(]|-+|–|—)\s*(.*)', s)
+        m = re.match(rf'\s*(?:[-*+•]|\d+[.)])?\s*[`*"\']*({FILE})[`*"\']*(?::\d[\d-]*)?\s*(?:[:(]|-+|\u2013|\u2014)\s*(.*)', s)
         if m and re.match(rf'[*`\s]*(?:new|{VERB})\b', m[2], re.I):
             yield m[1], s
 

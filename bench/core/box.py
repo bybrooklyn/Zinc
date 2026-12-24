@@ -40,7 +40,7 @@ def tools_env():
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'Dev', 'GIT_AUTHOR_EMAIL': 'dev@example.org', 'GIT_COMMITTER_NAME': 'Dev', 'GIT_COMMITTER_EMAIL': 'dev@example.org'}
 
 
-def argv(cmd, *, work, home, cache, etc, ro=(), rw=(), env=None, memory='6G'):
+def argv(cmd, *, work, home, cache, etc, ro=(), rw=(), env=None, memory=os.environ.get('ZBENCH_MEMORY', '4G')):
     """What `run` starts: (words before bubblewrap, its options, the command). ro, rw: pairs (path here, path in the box)."""
     limit = _scope() + ['-p', f'MemoryMax={memory}', '-p', 'MemorySwapMax=0', '-p', 'TasksMax=1024', '--'] if _scope() else []
     a = ['--unshare-all', '--die-with-parent', '--new-session', '--hostname', 'bench', '--uid', '1000', '--gid', '1000', '--clearenv',
