@@ -198,7 +198,7 @@ test "toml: a plugin's file" {
     defer ar.deinit();
     var f: Fault = .{};
     const v = try parse(ar.allocator(),
-        \\# Playmatter
+        \\# the project
         \\about = "The queue, \"game\" runs"   # and rules
         \\
         \\[instead]
