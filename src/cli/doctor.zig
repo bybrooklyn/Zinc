@@ -223,7 +223,7 @@ fn gpu(io: std.Io, a: std.mem.Allocator, r: *Report, pf: *preflight.Result, cu: 
         switch (k) {
             .none => " (compute 6.1+ and CUDA 10.1+ needed)",
             .sm61 => if (cc >= 75) " (sm_61 kernels: the driver predates CUDA 10.2; vision without tensor cores)" else " (sm_61 kernels; vision without tensor cores)",
-            .sm75 => "",
+            .sm75 => if (@import("../gpu/tensor_cores.zig").has(pf.gpuName(), cc)) "" else " (no tensor cores)",
         },
     });
     if (k != .none and pf.cuda.vram_free_bytes < 3 * GiB) try r.line(.warn, "VRAM", "under 3 GiB free: the int8 trunk needs 2.25 GiB; close GPU apps", .{});

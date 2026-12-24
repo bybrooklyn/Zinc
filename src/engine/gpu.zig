@@ -170,6 +170,7 @@ pub const Gpu = struct {
     src80_owned: bool = false,
     src120_owned: bool = false,
     mma_ok: bool = false,
+    tc_slow: bool = false, // the card's int8 GEMMs run faster on dp4a (tensor_cores.zig)
     warp: [3]hal.Func, // indexed by Mat.Enc
     block: [3]hal.Func,
     batch: [3]hal.Func, // n tokens at once
@@ -349,6 +350,11 @@ pub const Gpu = struct {
         const stream = B.createStream() orelse return error.NoGpu;
         self.* = .{ .gpa = gpa, .mod = mod, .src = src, .src_owned = src_owned, .mma_ok = mma_ok, .warp = undefined, .block = undefined, .batch = undefined, .q8 = undefined, .q8g = undefined, .stream = stream, .cur = stream };
         errdefer self.params.deinit(gpa);
+        if (mma_ok) if (B.info()) |d| switch (@import("../gpu/tensor_cores.zig").gemm(d.nameSlice(), d.cc_major * 10 + d.cc_minor)) {
+            .tensor => {},
+            .dp4a => self.tc_slow = true,
+            .timed => self.tc_slow = !(self.tcFaster() catch true),
+        };
         self.mod80 = load80(self);
         self.mod120 = load120(self);
         if (B.memInfo()) |m| mem.kernels.store(free0 -| m.free, .monotonic); // (the ledger's row)
@@ -534,7 +540,41 @@ pub const Gpu = struct {
 
     /// Whether mm_q8q8_tc runs: CUDA's tensor cores or Vulkan's cooperative matrices.
     pub fn hasTc(self: *const Gpu) bool {
-        return self.hasMma() or self.coop;
+        return (self.hasMma() and !self.tc_slow) or self.coop;
+    }
+
+    /// Whether mm_q8q8_tc beats mm_q8q8 on this card: each timed on one matrix (allocFor's zeros), best of
+    /// three after a warm-up (a card without tensor cores, once a start: a few ms).
+    pub fn tcFaster(self: *Gpu) !bool {
+        const rows: u32 = 1024;
+        const cols: u32 = 2048;
+        const n: u32 = 128;
+        const w = try self.allocFor(.scratch, rows * q8RowBytes(cols) / 4);
+        defer self.freeDev(w);
+        const x = try self.allocFor(.scratch, n * cols / 4 + n * cols / 64);
+        defer self.freeDev(x);
+        const y = try self.allocFor(.scratch, n * rows);
+        defer self.freeDev(y);
+        var ns: [2]u64 = @splat(std.math.maxInt(u64));
+        for ([_][*:0]const u8{ "mm_q8q8", "mm_q8q8_tc" }, &ns, [_][2]u32{ .{ 32, 256 }, .{ 64, 128 } }) |name, *best, shape| {
+            const k = try self.func(name);
+            for (0..4) |r| {
+                var pw = w;
+                var pq = x;
+                var ps = x + n * cols;
+                var py = y;
+                var a = [3]u32{ rows, cols, n };
+                var pg = [_]?*anyopaque{ &pw, &pq, &ps, &py, &a[0], &a[1], &a[2] };
+                try B.syncStream(self.stream);
+                const t0 = now();
+                try self.launch(k, .{ rows / 64, (n + shape[0] - 1) / shape[0], 1 }, .{ shape[1], 1, 1 }, 0, &pg);
+                try B.syncStream(self.stream);
+                if (r > 0) best.* = @min(best.*, now() - t0);
+            }
+        }
+        const tensor = ns[1] <= ns[0];
+        if (!@import("builtin").is_test) if (B.info()) |d| std.debug.print("zn: {s} (no tensor cores): prompts use the {s} kernels; timed {d} us tensor, {d} us dp4a (ZINC_TC=1 or 0 decides)\n", .{ d.nameSlice(), if (tensor) "tensor" else "dp4a", ns[1] / 1000, ns[0] / 1000 });
+        return tensor;
     }
 
     /// zn tune's picks for this GPU, driver and PTX (none in tests).

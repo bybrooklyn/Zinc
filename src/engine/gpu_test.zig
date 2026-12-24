@@ -1784,6 +1784,29 @@ test "the tensor-core GEMM gives mm_q8q8's floats, ragged rows and token counts"
     try testing.expect(!gpu.failed);
 }
 
+test "a card's own timing picks the tensor cores where it has them, and tc_slow turns to dp4a" {
+    const gpu = try gpuOrSkip();
+    defer gpu.deinit();
+    if (!gpu.hasMma()) return error.SkipZigTest;
+    const d = @import("../gpu/hal.zig").Backend.info().?;
+    if (@import("../gpu/tensor_cores.zig").has(d.nameSlice(), d.cc_major * 10 + d.cc_minor)) try testing.expect(try gpu.tcFaster());
+    gpu.act8 = true;
+    const raw: [512 * 256]u16 = @splat(0x3f00); // 0.5 as BF16; the rows and tokens the GEMM takes at least
+    const mb: Mat = .{ .enc = .bf16, .rows = 512, .cols = 256, .data = std.mem.sliceAsBytes(&raw) };
+    try gpu.uploadQ8(mb);
+    const n = 64;
+    const dx = try gpu.allocF32(n * 256);
+    defer gpu.freeDev(dx);
+    const dy = try gpu.allocF32(n * 512);
+    defer gpu.freeDev(dy);
+    for ([_]bool{ false, true }) |slow| { // (false first: that this shape takes the GEMM at all)
+        gpu.tc_slow = slow;
+        const c0 = gpu_zig.tc_calls;
+        try gpu.mmDev(mb, n, dx, dy);
+        try testing.expectEqual(!slow, gpu_zig.tc_calls > c0);
+    }
+}
+
 test "bf16 GEMM on the tensor cores: within 2e-3 of |w x| (2-norm) of exact, ragged shapes" {
     const gpu = try gpuOrSkip();
     defer gpu.deinit();

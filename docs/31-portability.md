@@ -65,6 +65,16 @@ The rest is design: what each port needs, what it costs, and the order to do the
   unmeasured. JIT-compiling the 2.4 MB PTX happens once per driver; the driver caches it in
   `~/.nv/ComputeCache`.
 
+### GTX 16 cards (TU116, TU117)
+
+A GTX 1650, 1660 or 1660 Ti reports compute 7.5, as the RTX 20 series does, so zn loads the same
+sm_75 kernels. The cards have no tensor cores, but seem to run the tensor core instructions all the same
+(AnandTech read its GTX 1660 Ti measurements that way in 2019). Whether the tensor or the plain dp4a
+kernels read prompts faster there is not known: nobody has run zn on one. So zn times both int8 GEMMs once
+at start on these cards, takes the faster, and prints one line with both times
+(`gpu/tensor_cores.zig`, `Gpu.tcFaster`). Both give the same floats. `ZINC_TC=1` or `0` decides instead.
+The vision kernels stay as on the RTX 20 series; `ZINC_VISION_REF=1` takes the plain ones.
+
 ## 2. Hard dependencies today (grep, 2026-12-07)
 
 | Where | Dependency | Effect elsewhere |
