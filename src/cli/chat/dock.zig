@@ -38,7 +38,8 @@ const View_ = struct {
     fresh: bool = false, // it has just ended
     /// under the line: where you are, or what the line may become
     left: []const u8 = "",
-    mode: []const u8 = "", // after it, in colour: not the usual one
+    mode: []const u8 = "", // after it, in colour when it is not the usual one
+    usual: bool = false,
     right: []const u8 = "",
     menu: []const Row = &.{},
     under: []const u8 = "", // and below that, the subagents (crew.zig): rows, a '\n' after each
@@ -478,7 +479,7 @@ pub const Dock = struct {
         d.hit = .{ .line = top + 1, .first = first, .seen = seen, .menu = r.n };
         if (v.menu.len > 0) d.list(v.menu, (d.rows - 2) -| (seen + 2)) else {
             d.hit.place = r.n;
-            d.place(v.left, v.mode, v.right);
+            d.place(v);
             r.end();
             d.crewRows(v.under);
         }
@@ -505,7 +506,7 @@ pub const Dock = struct {
         }
         d.rule(false);
         d.hit.place = r.n;
-        d.place(v.left, v.mode, v.right);
+        d.place(v);
         r.end();
         d.hit.panel = 1;
         const c = v.panel_cur orelse .{ 0, 0 };
@@ -617,12 +618,13 @@ pub const Dock = struct {
     }
 
     /// Where you are at the left; the right side loses its first parts (at `text.sep`) until both fit.
-    fn place(d: *Dock, left: []const u8, mode: []const u8, figures: []const u8) void {
+    fn place(d: *Dock, v: View) void {
+        const left, const mode, const figures = .{ v.left, v.mode, v.right };
         var lb: [300]u8 = undefined;
         const m = if (mode.len > 0) text.width(text.sep) + text.width(mode) else 0;
         const l = wrap.truncate(&lb, left, (d.cols - 3) -| m);
         d.put(&d.new.b, "  {s}{f}", .{ if (d.color) theme.dim else "", text.safe(l) });
-        if (m > 0) if (d.color) d.put(&d.new.b, "{s}{s}{s}{f}{s}{s}", .{ theme.reset, text.sep, theme.accent, text.safe(mode), theme.reset, theme.dim }) else d.put(&d.new.b, "{s}{f}", .{ text.sep, text.safe(mode) });
+        if (m > 0) if (d.color and !v.usual) d.put(&d.new.b, "{s}{s}{s}{f}{s}{s}", .{ theme.reset, text.sep, theme.accent, text.safe(mode), theme.reset, theme.dim }) else d.put(&d.new.b, "{s}{f}", .{ text.sep, text.safe(mode) });
         d.right(text.width(l) + m, figures);
         if (d.color) d.new.b.appendSlice(d.gpa, theme.reset) catch {};
     }

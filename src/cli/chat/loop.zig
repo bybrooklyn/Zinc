@@ -905,7 +905,8 @@ const Composer = struct {
             .line = b.ed.line(),
             .cur = b.ed.cur,
             .left = sb.left(),
-            .mode = if (b.planning()) "plan mode" else "",
+            .mode = if (b.c.coder) |k| k.modeShown() else "",
+            .usual = if (b.c.coder) |k| k.mode == .auto and !k.planning else true,
             .right = sb.right(),
             .menu = if (b.ed.searching) &.{} else b.menu.rows(),
         };

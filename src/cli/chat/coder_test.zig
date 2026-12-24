@@ -620,10 +620,13 @@ test "coder: Shift+Tab goes Auto, Plan, Manual" {
     var k: coder.Coder = .{ .project = undefined, .mode = .auto };
     _ = k.nextMode();
     try testing.expect(k.planning and k.mode == .auto);
+    try testing.expectEqualStrings("plan", k.modeShown());
     _ = k.nextMode();
     try testing.expect(!k.planning and k.mode == .manual);
+    try testing.expectEqualStrings("manual", k.modeShown());
     _ = k.nextMode();
     try testing.expect(!k.planning and k.mode == .auto);
+    try testing.expectEqualStrings("auto", k.modeShown());
 }
 
 test "coder: a subagent works in a conversation of its own, and only its answer comes back" {

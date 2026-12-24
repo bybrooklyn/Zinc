@@ -207,14 +207,14 @@ pub const Coder = struct {
         if (c.planning) {
             c.planning = false;
             c.mode = .manual;
-            return "It asks before every change and command now";
+            return "Manual: it asks before each change and command";
         }
         if (c.mode == .manual) {
             c.mode = .auto;
-            return "It works by itself now";
+            return "Auto: it works by itself";
         }
         c.planning = true;
-        return "It looks and plans now, and changes nothing";
+        return "Plan: it looks and plans, and changes nothing";
     }
 
     /// Another chat.
@@ -252,6 +252,12 @@ pub const Coder = struct {
         return .{ .text = r.text, .picture = r.picture, .step = .{ .sum = r.summary, .show = r.preview, .ok = r.ok, .ms = ms } };
     }
 
+    /// Under the line, by the name that /config and Shift+Tab use too.
+    pub fn modeShown(c: *const Coder) []const u8 {
+        return if (c.planning) "plan" else @tagName(c.mode);
+    }
+
+    /// The same for the user's hooks, in Claude Code's words.
     pub fn modeName(c: *const Coder) []const u8 {
         return if (c.planning) "plan" else if (c.mode == .manual) "default" else "auto";
     }

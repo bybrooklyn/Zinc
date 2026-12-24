@@ -15,8 +15,8 @@ const Pref = struct { name: []const u8, text: []const u8, values: []const Value,
 /// `put`: the request that saves a value, `$` standing for it.
 const prefs = [_]Pref{
     .{ .name = "Start mode", .text = "How should Zinc start in a project?", .get = mode, .put = "{\"tools\":{\"mode\":\"$\"}}", .values = &.{
-        .{ .is = "auto", .label = "Auto", .note = "It edits and runs by itself; what reaches outside the project is checked first." },
-        .{ .is = "manual", .label = "Ask first", .note = "Every change and command waits for your yes." },
+        .{ .is = "auto", .label = "Auto", .note = "It works by itself. What reaches outside the project is checked first." },
+        .{ .is = "manual", .label = "Manual", .note = "It asks before each change and command." },
     } },
     .{ .name = "Thinking", .text = "How long may it think before it answers?", .get = thinking, .put = "{\"thinking\":\"$\"}", .values = &.{
         .{ .is = "auto", .label = "By the message", .note = "Short for small things, longer for hard ones." },
