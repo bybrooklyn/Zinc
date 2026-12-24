@@ -4,7 +4,7 @@
 
 SCRIPT: [{"match": "words of the prompt", "turns": [[move, ...], ...]}], one list of moves for each message of the user.
 A move: {"run": "command"} calls the harness's own command tool; {"say": "text"} ends the turn; {"die": true} breaks the
-connection off and ends the server, as a crash does. It speaks OpenAI chat, OpenAI responses and Anthropic messages, and
+connection off and ends the server, as a crash does; {"fail": [529, "Overloaded"]} refuses the request. It speaks OpenAI chat, OpenAI responses and Anthropic messages, and
 answers what Zinc asks its own server."""
 import json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,9 +53,9 @@ class Stub(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def send(self, body, kind='application/json'):
+    def send(self, body, kind='application/json', status=200):
         b = body if isinstance(body, bytes) else json.dumps(body).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(b)))
         self.end_headers()
@@ -93,6 +93,8 @@ class Stub(BaseHTTPRequestHandler):
             self.wfile.flush()
             os._exit(7)
         time.sleep(m.get('wait', 0))
+        if m.get('fail'):
+            return self.send({'type': 'error', 'error': {'type': 'error', 'message': m['fail'][1]}}, status=m['fail'][0])
         call = None
         if 'run' in m:
             t = command_tool(j)

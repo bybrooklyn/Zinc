@@ -8,6 +8,11 @@ def read(path):
         return f.read()
 
 
+def answered(result):
+    """Whether the model said anything in this run: without that it is no result."""
+    return bool(result['tokens']['out'] or result['uncounted'])
+
+
 def load(path):
     import json
     return json.loads(read(path))

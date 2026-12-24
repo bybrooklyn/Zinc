@@ -1,6 +1,6 @@
 """report.py: report.md and report.json from a results folder. What Zinc lost stands as plainly as what it won."""
 import collections, json, os, statistics, time
-from . import CANARY, load, stats, tasks as tasks_mod
+from . import CANARY, answered, load, stats, tasks as tasks_mod
 
 
 def results(out):
@@ -9,14 +9,15 @@ def results(out):
         for t in sorted(os.listdir(f'{base}/{s}')):
             for r in sorted(os.listdir(f'{base}/{s}/{t}'), key=int):
                 p = f'{base}/{s}/{t}/{r}/result.json'
-                if os.path.exists(p):
-                    found.append(load(p))
+                if os.path.exists(p) and answered(x := load(p)):
+                    found.append(x)
     return found
 
 
 def voids(out):
     d = f'{out}/void'
-    return [load(f'{d}/{n}/void.json') for n in sorted(os.listdir(d))] if os.path.isdir(d) else []
+    every = [load(f'{d}/{n}/void.json') for n in sorted(os.listdir(d))] if os.path.isdir(d) else []
+    return [v for v in every if v.get('kind') != 'no answer']
 
 
 def pct(x):

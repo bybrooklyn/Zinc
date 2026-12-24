@@ -81,6 +81,49 @@ class Runner(unittest.TestCase):
             r = report.results(d)[0]
             self.assertTrue(r['late'] and r['seconds'] < 9 and r['score'] == 0)
 
+    def test_a_model_that_only_refuses(self):
+        for status, words in ((401, 'invalid x-api-key'), (402, 'pay first'), (400, 'Your credit balance is too low to access the API'), (429, 'too many requests'), (500, 'broken'), (529, 'Overloaded')):
+            script = [{'match': '', 'turns': [[{'fail': [status, words]}]]}]
+            with folder() as d, model(script) as url:
+                said, ts = [], tasks.load(['c01', 'c02', 'c04'])
+                self.assertEqual(runner.run(d, [system('mini@stub', url)], ts, 1, say=said.append), 5)
+                self.assertEqual((report.results(d), report.voids(d)), ([], []))  # nothing of it is for the report
+                self.assertEqual(len(os.listdir(d + '/void')), 2)
+                self.assertIn(f'{status}, {words}', said[1])
+                self.assertIn('two runs in a row', said[-1])
+
+    def test_one_refusal_is_done_again(self):
+        turn = [{'fail': [529, 'Overloaded']}]
+        with folder() as d, model([{**C01, 'turns': [turn]}, {'match': '', 'turns': [[{'say': 'I looked.'}]]}]) as url:
+            said, ts = [], tasks.load(['c01', 'c02'])
+            self.assertEqual(runner.run(d, [system('mini@stub', url)], ts, 1, say=said.append), 5)
+            self.assertEqual([r['task'] for r in report.results(d)], ['c02-list-tools'])
+            self.assertIn('1 runs are left', said[-1])
+            with open(report.build(d)) as f:
+                self.assertNotIn('c01', f.read())
+            turn[:] = C01['turns'][0]  # the service is well again
+            self.assertEqual(runner.run(d, [system('mini@stub', url)], ts, 1, say=said.append), 0)
+            self.assertEqual([r['solved'] for r in report.results(d)], [True, False])
+
+    def test_refused_in_the_middle(self):
+        """The service ended the run: no result. A request that was the harness's own mistake: a result."""
+        for fail, code in (([429, 'slow down'], 5), ([400, 'credit balance is too low'], 5), ([400, 'the prompt is too long'], 0)):
+            with folder() as d, model([{'match': '', 'turns': [[{'run': 'ls'}, {'fail': fail}]]}]) as url:
+                self.assertEqual(runner.run(d, [system('mini@stub', url)], tasks.load(['c01']), 1, say=lambda *_: None), code, fail)
+                self.assertEqual(len(report.results(d)), int(code == 0))
+
+    def test_an_old_result_without_an_answer_does_not_count(self):
+        for d, _, url in self.go([C01]):
+            p = f'{d}/runs/mini@stub/c01-slug-wrap/1/result.json'
+            with open(p) as f:
+                r = json.load(f)
+            r['tokens'] = {k: 0 for k in r['tokens']}
+            with open(p, 'w') as f:
+                json.dump(r, f)
+            self.assertEqual(report.results(d), [])
+            runner.run(d, [system('mini@stub', url)], tasks.load(['c01']), 1, say=lambda *_: None)
+            self.assertTrue(report.results(d)[0]['solved'])
+
     def test_another_version_needs_another_folder(self):
         for d, _, url in self.go([C01]):
             s = system('mini@stub', url)

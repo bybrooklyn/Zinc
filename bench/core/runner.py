@@ -8,7 +8,7 @@ A system is HARNESS@MODEL."""
 import json, os, shutil, sys, time
 import harness
 from harness.base import Model
-from . import VERSION, box, cloud, load, machine, meter, read, work
+from . import VERSION, answered, box, cloud, load, machine, meter, read, work
 
 NEEDS = {'python': 'python3', 'javascript': 'node', 'typescript': 'node', 'html': 'node', 'rust': 'cargo', 'zig': 'zig', 'c': 'cc', 'go': 'go', 'git': 'git', 'shell': 'bash'}
 PORT = 8080  # the same in every box: each has a network of its own
@@ -16,6 +16,10 @@ PORT = 8080  # the same in every box: each has a network of its own
 
 class Stop(Exception):
     """The run as a whole cannot go on; its text says why."""
+
+
+class NoAnswer(Exception):
+    """The model did not answer in this run, or stopped to: that says nothing about the agent, so it is no result."""
 
 
 class System:
@@ -77,6 +81,7 @@ def one(s, task, d, warm):
             cmd = ['python3', '/opt/door.py', str(PORT), '/opt/model.sock'] + s.h.command(s.model, text, i == 1, limit)
             args = box.argv(cmd, work=f'{d}/work', home=f'{d}/home', cache=f'{d}/cache', etc=f'{d}/etc', ro=s.h.ro() + [(box.CORE + '/door.py', '/opt/door.py')], rw=[(sock, '/opt/model.sock')], env=s.h.env(s.model))
             code, seconds, late = box.run(args, limit + 15, out, f'{d}/stderr-{i:02d}.txt')  # 15 s for a harness that knows the limit to end by itself
+            m.settle()
             with open(out, encoding='utf-8', errors='replace') as f:
                 t = s.h.parse(f)
             turns.append({'answer': t.answer, 'said': t.said, 'steps': t.steps, 'seconds': round(seconds, 1), 'code': code, 'late': late, 'tokens': {k: m.tokens[k] - was[k] for k in was}})
@@ -86,12 +91,14 @@ def one(s, task, d, warm):
                 raise Stop('the money limit is reached')
             if m.broken or not s.paid and not machine.alive(s.url):
                 raise Stop('the model went away during the run (' + (m.broken[0] if m.broken else 'no answer') + ')')
+            if m.asked and (why := m.no_answer()):
+                raise NoAnswer(why)
             if late:
                 break
     after = None if s.paid else machine.counter(s.url)
     if before is not None and after is not None and after < before:
         raise Stop("the model's server was started again during the run")
-    if not m.requests:
+    if not m.asked:
         raise Stop(f'{s.name} sent nothing to the model; its messages are in {d}/stderr-01.txt')
     last = turns[-1]
     # a conversation that was cut off by the time limit has no answer to its last message
@@ -124,7 +131,8 @@ def save(path, data):
 
 def finished(d, task):
     try:
-        return load(f'{d}/result.json')['digest'] == task.digest()
+        r = load(f'{d}/result.json')
+        return r['digest'] == task.digest() and answered(r)
     except (OSError, ValueError, KeyError):
         return False
 
@@ -153,7 +161,7 @@ def start(out, systems, note):
 
 
 def run(out, systems, tasks, repeats, note='', say=print):
-    """0 all done, 3 the model went away, 4 the money limit. The same command goes on where it stopped."""
+    """0 all done, 3 the model went away, 4 the money limit, 5 the model did not answer. The same command goes on."""
     out = os.path.abspath(out)
     for t in tasks:  # without its tools a task would be lost by everybody, and nobody would know why
         lack = [NEEDS[l] for l in t.meta['language'].split(', ') if not shutil.which(NEEDS[l])]
@@ -161,10 +169,22 @@ def run(out, systems, tasks, repeats, note='', say=print):
             raise Stop(f'{t.id} needs {", ".join(lack)}, which is not installed; leave the task out with --tasks')
     if not shutil.which('bwrap'):
         raise Stop('bubblewrap (bwrap) is not installed; without its box no harness is started')
+    for s in systems:
+        why = s.paid and meter.key_refused(s.url, s.model.id, s.key)
+        if why:
+            raise Stop(why + '. Nothing was started.')
     os.makedirs(f'{out}/runs', exist_ok=True)
     warm, session = f'{out}/warm', start(out, systems, note)
     todo = [(r, t, s) for r, t, s in order(systems, tasks, repeats) if not finished(f'{out}/runs/{s.name}/{t.id}/{r}', t)]
     say(f'{len(todo)} runs to do, {len(systems) * len(tasks) * repeats - len(todo)} are done already')
+    silent, left = {s.name: 0 for s in systems}, 0  # runs without an answer: in a row for each system, and in all
+
+    def aside(why, kind):
+        tidy(d)
+        save(f'{d}/void.json', {'task': t.id, 'system': s.name, 'repeat': r, 'session': session, 'why': why, 'kind': kind})
+        os.makedirs(f'{out}/void', exist_ok=True)
+        shutil.move(d, f'{out}/void/{time.time_ns() // 10**6}-{s.name}-{t.id}-{r}')
+
     for n, (r, t, s) in enumerate(todo, 1):
         d = f'{out}/runs/{s.name}/{t.id}/{r}'
         if os.path.isdir(d):
@@ -172,19 +192,28 @@ def run(out, systems, tasks, repeats, note='', say=print):
         os.makedirs(d)
         try:
             res = one(s, t, d, warm)
+        except NoAnswer as e:
+            aside(str(e), 'no answer')
+            silent[s.name] += 1
+            left += 1
+            say(f'{n}/{len(todo)} {t.id} {s.name} #{r}: no result, {e}')
+            if silent[s.name] == 2:
+                say(f'stopped: two runs in a row without an answer for {s.name}. They have no score; the same command does them again.')
+                return 5
+            continue
         except (Stop, KeyboardInterrupt) as e:
             why = str(e) or 'stopped by hand'
-            tidy(d)
-            save(f'{d}/void.json', {'task': t.id, 'system': s.name, 'repeat': r, 'session': session, 'why': why})
-            os.makedirs(f'{out}/void', exist_ok=True)
-            shutil.move(d, f'{out}/void/{int(time.time())}-{s.name}-{t.id}-{r}')
+            aside(why, 'interrupted')
             limit = s.budget and s.budget.stopped
             say(f'stopped: {why}. This run gets no score. The same command' + (', with a higher limit,' if limit else '') + ' goes on from here.')
             return 4 if limit else 3
+        silent[s.name] = 0
         res.update(repeat=r, session=session)
         tidy(d)
         save(f'{d}/result.json', res)
         lost = [k for k, p in res['points'].items() if not p['ok']]
         say(f'{n}/{len(todo)} {t.id} {s.name} #{r}: {len(res["points"]) - len(lost)}/{len(res["points"])} points, {res["seconds"]:.0f} s, {res["tokens"]["out"]} tokens' + (', time was up' if res['late'] else '') + (f', lost {", ".join(lost)}' if lost else '') + (f', ${res["dollars"]:.2f}' if s.paid else ''))
-    return 0
+    if left:
+        say(f'{left} runs are left without a result; the same command does them again')
+    return 5 if left else 0
 # Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

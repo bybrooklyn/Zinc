@@ -1,13 +1,14 @@
 """meter.py: stands between a harness and the model. It passes every byte on, counts the tokens from what the model's
 server says, keeps the requests and answers, and notices when the model goes away. For a paid model it adds the key
 and holds the limit. It listens on a socket file, so that a box without a network can reach it."""
-import gzip, http.client, json, os, socketserver, threading, time, urllib.parse
+import gzip, http.client, json, os, re, socketserver, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler
 from . import cloud
 
 HOP = {'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'proxy-connection', 'host', 'content-length', 'accept-encoding'}
 SECRET = {'authorization', 'x-api-key', 'cookie', 'proxy-authorization'}
 ENDS = (b'[DONE]', b'message_stop', b'response.completed', b'response.incomplete', b'"finish_reason":"', b'"finish_reason": "', b'"error"')  # an event stream without any of these broke off
+ASKS = ('/messages', '/chat/completions', '/responses', '/completions')  # requests that want an answer of the model
 PAID_PATHS = ('/v1/messages', '/v1/messages/count_tokens')
 
 
@@ -31,6 +32,52 @@ def get(url, path, seconds=5):
         return r.status, json.loads(b)
     except ValueError:
         return r.status, None
+
+
+def trouble(status, raw):
+    """None for an answer of the model, else the status and the server's own words. Some refuse inside a stream with status 200."""
+    text = raw.decode('utf-8', 'replace')
+    m = re.search(r'^data:\s*(\{\s*"(?:type"\s*:\s*"error"|error").*)$', text, re.M) if status == 200 else None
+    if status == 200 and not m and not re.match(r'\s*\{\s*"error"', text):
+        return None
+    try:
+        j = json.loads(m[1] if m else text)
+        e = j.get('error', j)
+        text = e.get('message') or e.get('type') or text if isinstance(e, dict) else str(e)
+        status = {'overloaded_error': 529, 'rate_limit_error': 429}.get(e.get('type'), status) if isinstance(e, dict) else status
+    except (ValueError, AttributeError):
+        pass
+    return f'{status}, {" ".join(text.split())[:200] or "without a word"}'
+
+
+def has_tools(body):
+    try:
+        return bool(json.loads(body).get('tools'))
+    except (ValueError, AttributeError):
+        return False
+
+
+def service_ended(why):
+    """The service, not the agent, ended the work: the key, the credit, a rate limit, too much load."""
+    return bool(why) and (why.startswith(('401,', '402,', '429,', '529,')) or 'credit balance' in why)
+
+
+def key_refused(url, model, key):
+    """Asks for the model's entry, which costs nothing. None when the key is good, else one sentence without the key."""
+    k = key.get()
+    try:
+        c = connect(url, 30)
+        c.request('GET', '/v1/models/' + model, headers={'x-api-key': k, 'anthropic-version': '2023-06-01'})
+        r = c.getresponse()
+        raw = r.read().replace(k.encode(), b'*' * len(k))
+        c.close()
+    except (OSError, http.client.HTTPException) as e:
+        return f'Anthropic cannot be reached ({type(e).__name__})'
+    if r.status == 200:
+        return None
+    if r.status in (401, 403):
+        return f'Anthropic refuses the {key.source} ({trouble(r.status, raw)})'
+    return f'Anthropic does not offer {model} with the {key.source} ({trouble(r.status, raw)})'
 
 
 def usage(raw):
@@ -80,6 +127,8 @@ class Meter:
         self.tokens = {'in': 0, 'write5': 0, 'write1h': 0, 'cached': 0, 'out': 0}
         self.requests = self.uncounted = 0
         self.dollars, self.broken, self.errors = 0.0, [], []
+        self.asked = self.open = 0
+        self.replies = []  # for each request to the model: whether it was the agent's work, and why it was refused (None: answered)
         self.lock, self.start = threading.Lock(), time.monotonic()
 
     def __enter__(self):
@@ -106,9 +155,24 @@ class Meter:
             self.file.close()
         os.unlink(self.sock)
 
+    def settle(self, seconds=5):
+        """Waits for requests that are still being booked: a harness can be gone before its last answer is counted."""
+        end = time.monotonic() + seconds
+        while self.open and time.monotonic() < end:
+            time.sleep(0.01)
+
+    def no_answer(self):
+        """None, or why this run says nothing about the agent. A title for the chat, asked for without tools, is not its work."""
+        why = [w for work, w in self.replies if work] or [w for _, w in self.replies]
+        if all(why):
+            return f'the model never answered ({(why or self.errors or ["not within the time limit"])[-1]})'
+        return f'the model stopped to answer in the middle ({why[-1]})' if service_ended(why[-1]) else None
+
     def add(self, path, status, seconds, body, answer, u, dollars):
         with self.lock:
             self.requests += path.split('?')[0] not in ('/health', '/props', '/v1/models', '/models')
+            if body and path.split('?')[0].endswith(ASKS) and status:
+                self.replies.append((has_tools(body), trouble(status, answer)))
             if u:
                 for k, n in u.items():
                     self.tokens[k] += n
@@ -139,9 +203,19 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def go(self):
+        with self.m.lock:
+            self.m.open += 1
+        try:
+            self.pass_on()
+        finally:
+            with self.m.lock:
+                self.m.open -= 1
+
+    def pass_on(self):
         m, t = self.m, time.monotonic()
         body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
         head = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+        m.asked += self.path.split('?')[0].endswith(ASKS)
         held, model, us, key = 0.0, '', False, None
         if m.key:
             head = {k: v for k, v in head.items() if k.lower() not in SECRET}

@@ -80,6 +80,7 @@ A system is `HARNESS@MODEL`. `./zbench list` shows the tasks; `--tasks` takes pa
 
 - The systems go by turns, so that each is first equally often.
 - Before and after each run the runner looks whether the model is still there. When it went away, the run gets no score and everything stops. Start the model again and give the same command: it goes on from there.
+- A run in which the model only refused (a wrong key, no credit left, too many requests, an error of the server) is no result. It has no score, is not in the report, and is done again by the next call. After two in a row for one system the runner stops and says why.
 - Each task has a time limit, for long work one for each message. What is there when the time is up is what counts.
 - `results/runs/SYSTEM/TASK/REPEAT/` keeps what the harness printed, every request to the model with its answer, the finished project, and the report of the agent.
 
@@ -101,6 +102,7 @@ Harnesses run commands. Each runs in a bubblewrap box that has `/usr` read-only,
 
 - `--limit DOLLARS` is needed. It holds for the whole results folder, over all runs, also when you go on later. Before each request the runner counts the most that it can cost, and does not send it when that could cross the limit. So a run stops a little below it.
 - Without `--yes-spend DOLLARS`, the same number again, it prints an estimate and starts nothing.
+- Before the first task the runner asks Anthropic for the name of the model, which costs nothing. When the key is refused, it stops there.
 - The prices are from [Anthropic's page](https://platform.claude.com/docs/en/about-claude/pricing), read on 2026-12-24 (`core/cloud.py`). A model without a price there is not used.
 
 The key can come from three places, in this order:
