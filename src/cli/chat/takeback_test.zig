@@ -371,13 +371,12 @@ test "takeback: /redo brings back what was undone before Zinc was closed, the fi
     r.store.pen = &pen;
     g.k.project.undo.pen = &pen;
     const a = g.ar.allocator();
-    try g.tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "0" });
     try g.c.send("make it 1");
     const one = try g.c.convo.toJson(a);
     try g.c.send("make it 2");
     const two = try g.c.convo.toJson(a);
     try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
-    try testing.expectEqualStrings("0", try g.file("a"));
+    try testing.expectError(error.FileNotFound, g.file("a"));
     pen.rest();
     const file = try std.fmt.allocPrint(a, "conversations/{s}.redo", .{g.c.conv_id.?});
     try testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast((try r.out.dir.statFile(io, file, .{})).permissions.toMode() & 0o777)));

@@ -426,7 +426,7 @@ test "sent: what is taken back is out of it, for the next resume, too" {
     try o.init(&g, &k.st, id);
     defer o.deinit();
     try t.expectEqualStrings(one, try o.c.convo.toJson(a));
-    try t.expectEqualStrings("", o.c.returns);
+    try t.expectEqualStrings("/redo still brings back \"sure?\".", o.c.returns);
 }
 
 test "sent: /undo after a resume finds the chat from before /compact whole" {

@@ -40,6 +40,7 @@ const Set = struct {
 
     /// Its rows as another program draws them.
     fn again(s: *Set, id: []const u8) ![]const []const u8 {
+        s.g.c.leave.finish(&s.g.c); // (one at a time: it has the files)
         var out: std.Io.Writer.Allocating = .init(t.allocator);
         defer out.deinit();
         var c = Chat.init(t.allocator, io, .{ .remote = &s.g.r }, &out.writer, true);
@@ -64,6 +65,7 @@ fn plain(a: std.mem.Allocator, s: []const u8) ![]const []const u8 {
     var one: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < s.len) : (i += 1) {
+        if (std.mem.startsWith(u8, s[i..], "\r\x1b[J")) one.shrinkRetainingCapacity(if (std.mem.lastIndexOfScalar(u8, one.items, '\n')) |n| n + 1 else 0); // a live line goes
         if (s[i] != 0x1b) {
             if (s[i] != '\r') try one.append(a, s[i]);
             continue;
