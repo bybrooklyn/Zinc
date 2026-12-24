@@ -413,7 +413,10 @@ const Kept = struct {
         if (bad or k.cut > 0) {
             const at = try std.fmt.allocPrint(a, "/tmp/out-{d}.txt", .{spills.fetchAdd(1, .monotonic) + 1});
             if (try errors.shorten(a, all, .{ .root = o.root, .saved = at, .failed = bad, .io = io })) |s|
-                if (std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ o.tmp.?, at[5..] }), .data = all })) |_| return s else |_| {};
+                if (into(io, o.tmp.?, at["/tmp/".len..])) |f| {
+                    defer f.close(io);
+                    if (f.writeStreamingAll(io, all)) |_| return s else |_| {}
+                } else |_| {};
         }
         // of one that went well its start and end, and the errors that lie between
         const mid = if (k.cut > 0) try errors.between(a, all, head_max, all.len -| tail_max, o.root, io) else null;

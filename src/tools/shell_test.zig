@@ -195,6 +195,10 @@ test "shell: a link planted in /tmp leads none of our own files out (audit of 20
     var o: shell.Options = .{ .root = b.root, .cache = b.cache, .tmp = tmp, .command = "" };
     o.command = try std.fmt.allocPrint(a, "for i in $(seq 1 400); do ln -s {s} /tmp/out-$i.txt; ln -s {s} /tmp/job-$i.txt; done; ln -s {s} /tmp/deleted; yes '# filler filler filler' | head -c 60000", .{ victim, victim, top });
     _ = try shell.run(a, io, o);
+    // the errors reader keeps the whole output there too
+    o.out = .errors;
+    o.command = "yes 'src/a.c:3:4: error: no such thing' | head -n 2000; exit 2";
+    _ = try shell.run(a, io, o);
     try testing.expectError(error.AccessDenied, shell.into(io, tmp, "job-1.txt"));
     try testing.expectError(error.AccessDenied, shell.into(io, tmp, "deleted/new.txt"));
     try testing.expectEqualStrings("the user's own\n", try b.tmp.dir.readFileAlloc(io, "victim", a, .limited(100)));
