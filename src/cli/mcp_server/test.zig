@@ -296,6 +296,29 @@ test "mcp server: a command in the sandbox reaches no host that could take data,
     try has(g.h.s.seen.items[4], "whenever you like"); // (it was there to be read)
 }
 
+test "mcp server: npm publish and login do not run; beside an install the registry stays shut" {
+    if (!sandbox()) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const Q = "{\\\"command\\\":\\\"";
+    try g.init(&.{
+        props,
+        comptime calls(&.{
+            .{ "run_command", Q ++ "echo made > ran; npm publish --access public\\\"}" },
+            .{ "run_command", Q ++ "env A=1 pnpm login\\\"}" },
+            // (offline: whatever npm is here, only curl asks for the host)
+            .{ "run_command", Q ++ "npm install --offline; curl -s -m 5 https://registry.npmjs.org/x\\\"}" },
+        }),
+        says("No."),
+    }, 60);
+    defer g.deinit();
+    try g.task(1, "task", "publish it");
+    const r = try g.result();
+    for ([_][]const u8{ "npm publish --access public: It publishes a package", "- env A=1 pnpm login: It signs in to npm", "It may not reach registry.npmjs.org" }) |w| try has(r.text, w);
+    try testing.expect(!g.h.there("home/p/ran")); // nothing of that command ran
+    try testing.expectEqual(@as(usize, 1), r.o.get("commands").?.array.items.len);
+    try has(g.h.s.seen.items[2], "Only an install on its own may reach npm's registry here");
+}
+
 test "mcp server: cancelled in the middle it stops, says nothing, and the next answer names the files" {
     if (win) return error.SkipZigTest;
     const w = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"half.txt\\\",\\\"content\\\":\\\"x\\\"}" }});

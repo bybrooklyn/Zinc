@@ -41,6 +41,7 @@ pub const Ctx = struct {
     depth: usize = 0,
     text: []const u8 = "",
     seen: ?*std.ArrayList([]const u8) = null, // the ordinary files and folders elsewhere that it names
+    each: ?*std.ArrayList([]const Word) = null, // its commands, out of their wrappers
 
     /// For the judge, and nothing of it can be saved as "always".
     pub fn dim(c: *Ctx) Verdict {
@@ -118,6 +119,15 @@ pub fn inside(a: Allocator, at: *const places.Places, text: []const u8) !Checked
 pub fn elsewhere(a: Allocator, at: *const places.Places, text: []const u8) ![]const []const u8 {
     var l: std.ArrayList([]const u8) = .empty;
     var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .seen = &l };
+    try c.bases.append(a, at.root);
+    _ = try script(&c, text);
+    return l.items;
+}
+
+/// Every command in it, also those behind env, timeout or bash -c, as far as it can be followed.
+pub fn commands(a: Allocator, at: *const places.Places, text: []const u8) ![]const []const Word {
+    var l: std.ArrayList([]const Word) = .empty;
+    var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .each = &l };
     try c.bases.append(a, at.root);
     _ = try script(&c, text);
     return l.items;
@@ -334,6 +344,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     if (c.depth > 8 or w.len == 0) return c.dim();
     const n = name(w[0]);
     if (try unwrapped(c, w, n)) |v| return v;
+    if (c.each) |l| try l.append(c.a, w);
     if (eql(u8, n, "cd")) return cd(c, w);
     if (try gone(c, w, n)) |why| return .{ .ask = why };
     if (!c.outside) {
@@ -710,4 +721,5 @@ test {
     _ = words_zig;
     _ = places;
     _ = @import("rules_test.zig");
+    _ = @import("rules_npm.zig");
 }

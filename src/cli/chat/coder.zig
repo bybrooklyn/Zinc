@@ -18,6 +18,7 @@ const ask_zig = @import("ask.zig");
 const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const rules = @import("rules.zig");
+const npm = @import("rules_npm.zig");
 const hooks_zig = @import("hooks.zig");
 const plugins_zig = @import("plugins.zig");
 const places = @import("places.zig");
@@ -447,6 +448,12 @@ pub const Coder = struct {
             }
             return .{ .ok = false, .text = nobody, .summary = "Not run" };
         }
+        const program = c.forProgram();
+        if (program and sink.approve == null) if (npm.gives(try rules.commands(a, &c.where(true), cmd))) |why| {
+            if (sink.denied) |f| try f(sink.ctx, first, why);
+            return .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ why, " ", nobody }), .summary = "Not run" };
+        };
+        const installs = program and !outside and try npm.installs(a, cmd);
         const look = c.planning;
         if (look and outside) {
             const out = c.where(false);
@@ -487,7 +494,7 @@ pub const Coder = struct {
         const limit_s = c.limit(count(o, "timeout", 120));
         const opts: shell_zig.Options = .{
             .root = c.project.root,
-            .command = cmd,
+            .command = if (installs) try npm.alone(a, cmd) else cmd,
             .outside = outside,
             .look = look,
             .cache = cache,
@@ -512,7 +519,9 @@ pub const Coder = struct {
                     if (watch) |w| undo_watch.end(&c.project.undo, w, stays.items) catch |e| if (e == error.OutOfMemory) return e;
                 }
                 c.web = c.web or try rules.foreign(a, cmd, outside);
-                return c.goesOn(a, j, asked);
+                var on = try c.goesOn(a, j, asked);
+                if (installs) on.text = try std.mem.concat(a, u8, &.{ on.text, npm.left_out });
+                return on;
             }
             defer j.drop();
             late = j.late;
@@ -538,7 +547,7 @@ pub const Coder = struct {
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         return .{
             .ok = r.end == .exited and r.code == 0,
-            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", try c.missing(a, since) }),
+            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else "", try c.missing(a, since) }),
             .summary = try std.mem.concat(a, u8, &.{ if (outside) "Ran outside the sandbox: " else "Ran ", first }),
             .preview = if (r.end == .exited and r.code == 0) try ending(a, "", r.text, 3) else try ending(a, end, r.text, 4),
         };
@@ -654,17 +663,28 @@ pub const Coder = struct {
         return true;
     }
 
+    /// Another program began the exchange that goes on (mcp_server): no yes of the user's, however
+    /// early, was for it.
+    fn forProgram(c: *const Coder) bool {
+        const x = c.chat orelse return false;
+        var i = x.convo.msgs.items.len;
+        while (i > 0) : (i -= 1) {
+            const m = &x.convo.msgs.items[i - 1];
+            if (m.words() and !m.aside) return m.ofProgram();
+        }
+        return false;
+    }
+
     fn judged(c: *Coder, a: Allocator, cmd: []const u8, host: ?[]const u8, first: []const u8, sink: Sink) !judge.Answer {
         const x = c.chat orelse return .{ .why = "The check did not answer." };
         var said: std.ArrayList([]const u8) = .empty;
-        var program = false; // it began the exchange that goes on: an earlier yes of the user's was not for it
         for (x.convo.msgs.items) |*m| {
-            if (m.words() and !m.aside) program = m.ofProgram();
             const own = m.said();
             if (own.len > 0) try said.append(a, try x.pasted.without(a, own));
         }
         // (mcp_server) there is no wish of the user's to weigh this against
-        if (program or said.items.len == 0) return .{ .allow = host != null and @import("../../tools/url_out.zig").onlyGives(host.?), .why = "You did not ask for this." };
+        const program = c.forProgram(); // (npm's registry: for what `shell` runs through npm.alone, and that is for a program's alone)
+        if (program or said.items.len == 0) return .{ .allow = if (host) |h| @import("../../tools/url_out.zig").onlyGives(h) or (program and npm.registry(h) and try npm.installs(a, cmd)) else false, .why = "You did not ask for this." };
         if (x.slots == 1) return .{ .why = "This server holds one chat at a time, so nothing checked this." }; // the check would push this one out
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Checking ", first }));
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
@@ -679,6 +699,7 @@ pub const Coder = struct {
         cmd: []const u8,
         doing: []const u8,
         sink: Sink,
+        shut: bool = false, // it wanted npm's registry, and is no plain install
 
         fn may(ctx: *anyopaque, host: []const u8) bool {
             const g: *Gate = @ptrCast(@alignCast(ctx));
@@ -692,6 +713,7 @@ pub const Coder = struct {
                 if (g.sink.diff) |f| try f(g.sink.ctx, try std.fmt.allocPrint(g.a, "Let this command reach {s}, after {s}:\n{s}", .{ host, if (g.c.web) "text from the web came into this chat" else "files from outside the project were read", g.cmd }), "");
                 yes = try g.c.question(g.a, "run_command", .{ .why = j.why, .always = "" }, g.sink) != .no;
             }
+            g.shut = g.shut or (!yes and g.c.forProgram() and npm.registry(host));
             if (!yes and g.sink.approve == null) if (g.sink.denied) |f| try f(g.sink.ctx, headline(g.cmd, g.c.project.root), try std.fmt.allocPrint(g.a, "It may not reach {s}: something could be sent there.", .{host}));
             if (g.sink.tool_start) |f| try f(g.sink.ctx, g.doing);
             return yes;
