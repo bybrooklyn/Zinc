@@ -77,6 +77,8 @@ pub const Renderer = struct {
     word: [320]u8 = undefined,
     wn: usize = 0,
     ww: usize = 0,
+    at: usize = 0, // its last character, and the columns of that
+    aw: usize = 0,
     wst: Style = .{}, // the style the word starts in
     spaces: usize = 0,
     col: usize = 0,
@@ -333,7 +335,7 @@ pub const Renderer = struct {
         r.hn = 0;
         var i: usize = 0;
         while (i < tail.len) {
-            const n = text.next(tail, i) - i;
+            const n = text.cpNext(tail, i) - i;
             try r.inl(tail[i..][0..n]);
             i += n;
         }
@@ -643,7 +645,7 @@ pub const Renderer = struct {
     fn again(r: *Renderer, s: []const u8) std.Io.Writer.Error!void {
         var i: usize = 0;
         while (i < s.len) {
-            const j = text.next(s, i);
+            const j = text.cpNext(s, i);
             try r.inl(s[i..j]);
             i = j;
         }
@@ -690,7 +692,7 @@ pub const Renderer = struct {
                     try r.put("(");
                     var i: usize = 0;
                     while (i < url.len) {
-                        const j = text.next(url, i);
+                        const j = text.cpNext(url, i);
                         try r.put(url[i..j]);
                         i = j;
                     }
@@ -711,7 +713,7 @@ pub const Renderer = struct {
             return;
         }
         r.prev = if (std.ascii.isAlphanumeric(s[0]) or s[0] >= 0x80) .word else .punct;
-        try r.wordAdd(s, text.seqWidth(s));
+        try r.wordAdd(s);
     }
 
     fn seq(r: *const Renderer, st: Style, buf: []u8) []const u8 {
@@ -733,12 +735,40 @@ pub const Renderer = struct {
         if (r.wn + q.len > r.word.len) try r.flushWord();
         @memcpy(r.word[r.wn..][0..q.len], q);
         r.wn += q.len;
+        r.at = r.wn;
     }
 
-    fn wordAdd(r: *Renderer, s: []const u8, w: usize) std.Io.Writer.Error!void {
+    /// One codepoint more. A mark or a joiner belongs to the letter or emoji before it.
+    fn wordAdd(r: *Renderer, s: []const u8) std.Io.Writer.Error!void {
         if (r.wn + s.len > r.word.len) try r.flushWord();
+        if (s[0] >= 0x80 and r.at < r.wn) {
+            @memcpy(r.word[r.wn..][0..s.len], s);
+            const both = r.word[r.at .. r.wn + s.len];
+            if (text.next(both, 0) == both.len) {
+                r.wn += s.len;
+                const w = text.seqWidth(both);
+                r.ww = r.ww - r.aw + w;
+                r.aw = w;
+                if (r.at == 0 or both.len > 128 or r.ww <= r.prose() -| r.hang) return;
+                // it grew past the edge (⚠ became ⚠️): what is before it goes first
+                var last: [128]u8 = undefined;
+                const n = both.len;
+                @memcpy(last[0..n], both);
+                r.wn = r.at;
+                r.ww -= w;
+                try r.flushWord();
+                @memcpy(r.word[0..n], last[0..n]);
+                r.wst = r.st;
+                r.wn = n;
+                r.ww = w;
+                return;
+            }
+        }
+        const w = text.seqWidth(s);
         if (r.ww > 0 and r.ww + w > r.prose() -| r.hang) try r.flushWord(); // wider than a line: break it
         if (r.wn == 0) r.wst = r.st;
+        r.at = r.wn;
+        r.aw = w;
         @memcpy(r.word[r.wn..][0..s.len], s);
         r.wn += s.len;
         r.ww += w;
@@ -761,6 +791,7 @@ pub const Renderer = struct {
         r.col += r.ww;
         r.wn = 0;
         r.ww = 0;
+        r.at = 0;
     }
 
     fn endLine(r: *Renderer) !void {
@@ -881,6 +912,23 @@ test "emphasis: what is text stays text, and a wrapped word keeps its style" {
     const out = try renderAs(a, "aaaa **bbbb cccc** d\n", 1, .{ .out = undefined, .width = 9 });
     defer a.free(out);
     try std.testing.expect(std.mem.indexOf(u8, out, "\n\x1b[0m\x1b[1mcccc") != null);
+}
+
+test "an emoji with its sign, its colour or its family counts as it is drawn" {
+    const a = std.testing.allocator;
+    const src = "one ⚠️ two ✔️ three 👨‍👩‍👧 four 👍🏽 five ℹ️ six ❤️ seven ▶️ eight ⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️\n";
+    for (10..40) |w| {
+        const out = try renderAs(a, src, 1, .{ .out = undefined, .width = w });
+        defer a.free(out);
+        const v = try visible(a, out);
+        defer a.free(v);
+        var it = std.mem.splitScalar(u8, v, '\n');
+        while (it.next()) |l| {
+            try std.testing.expect(text.width(l) <= w);
+            try std.testing.expect(!std.mem.startsWith(u8, l, "\u{fe0f}") and !std.mem.startsWith(u8, l, "\u{200d}"));
+        }
+    }
+    try expectSeen("a    b\n──   ─\n⚠️   x\nok   y\n", "| a | b |\n|---|---|\n| ⚠️ | x |\n| ok | y |\n", 40);
 }
 
 test "long words break at the width; list items wrap with a hanging indent" {

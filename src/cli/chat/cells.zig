@@ -143,7 +143,7 @@ fn read(s: []const u8, out: []Cell) bool {
         if (s[i] < 0x20 or s[i] == 0x7f) return false;
         const j = text.next(s, i);
         const w = text.seqWidth(s[i..j]);
-        if (std.mem.eql(u8, s[i..j], "\u{10eeee}")) return false; // a picture's place (pictures.zig)
+        if (std.mem.startsWith(u8, s[i..j], "\u{10eeee}")) return false; // a picture's place (pictures.zig)
         if (w == 0) { // onto the one before
             var k = x;
             while (k > 0 and out[k - 1].w == 0) k -= 1;
@@ -162,13 +162,14 @@ fn read(s: []const u8, out: []Cell) bool {
 }
 
 /// Characters every terminal gives the width we give them. Of the others (emoji, marks that
-/// join) none is counted on: what comes after one in its row is written with it.
+/// join) none is counted on: what comes after one in its row is written with it, at its own column.
 fn sure(s: []const u8) bool {
+    if (s.len != text.seqLen(s[0])) return false; // with marks, or joined
     const cp = std.unicode.utf8Decode(s) catch return false;
     return switch (cp) {
         0x20...0x7e, 0xa0...0xac, 0xae...0x2ff, 0x370...0x482, 0x48a...0x52f => true,
         0x2010...0x2027, 0x2030...0x205e, 0x2190...0x2193, 0x2500...0x25fc, 0x2800...0x28ff => true,
-        0x3041...0x3096, 0x30a1...0x30fa, 0x4e00...0x9fff, 0xac00...0xd7a3 => true,
+        0x3001...0x3029, 0x3041...0x3096, 0x30a1...0x30fa, 0x4e00...0x9fff, 0xac00...0xd7a3, 0xff01...0xff5e => true,
         else => false,
     };
 }
@@ -255,6 +256,9 @@ pub const Pen = struct {
             }
             try o.appendSlice(gpa, c.of(s));
             x += c.w;
+            if (!c.sure) if (x < to) try o.print(gpa, "\x1b[{d}G", .{x + 1}) else {
+                p.at = null;
+            };
         }
     }
 
@@ -392,7 +396,8 @@ test "cells: a typed letter is written alone, a row that lost its end is erased 
         .{ null, "ab", "\x1b[7;1H\x1b[mab\x1b[K" },
         .{ "⠋ Reading           3s", "⠙ Reading           4s", "\x1b[7;1H\x1b[m⠙\x1b[21G4" },
         .{ "", "0123456789012345678901234", "\x1b[7;1H\x1b[m0123456789012345678901234" }, // the last column stays
-        .{ "👍 a b", "👍 a c", "\x1b[7;1H\x1b[m👍 a c\x1b[K" }, // how wide is it there?
+        .{ "👍 a b", "👍 a c", "\x1b[7;1H\x1b[m👍\x1b[3G a c\x1b[K" }, // how wide is it there?
+        .{ null, "⚠️ e\u{301}!", "\x1b[7;1H\x1b[m⚠️\x1b[3G e\u{301}\x1b[5G!\x1b[K" },
         .{ "x", "\x1b]8;;u\x07x", "\x1b[7;1H\x1b[m\x1b[K\x1b]8;;u\x07x\x1b[m" },
     }) |c| {
         var o: std.ArrayList(u8) = .empty;
@@ -405,7 +410,7 @@ test "cells: a typed letter is written alone, a row that lost its end is erased 
 test "cells: whatever changed, the screen is the one that whole rows give" {
     var r: std.Random.DefaultPrng = .init(7);
     const q = r.random();
-    const bits = [_][]const u8{ "a", "b", " ", "  ", "word", "日", "─", "👍", "e\u{301}", "…", "\x1b[0m", "\x1b[1m", "\x1b[2m", "\x1b[22m", "\x1b[31m", "\x1b[0;36m", "\x1b[48;2;1;2;3m", "\x1b[38;5;200m", "\x1b[7m", "\x1b[27m", "\x1b[4m", "\x1b[9X", "\x1b[39m", "              " };
+    const bits = [_][]const u8{ "a", "b", " ", "  ", "word", "日", "─", "👍", "e\u{301}", "⚠️", "👨‍👩‍👧", "…", "\x1b[0m", "\x1b[1m", "\x1b[2m", "\x1b[22m", "\x1b[31m", "\x1b[0;36m", "\x1b[48;2;1;2;3m", "\x1b[38;5;200m", "\x1b[7m", "\x1b[27m", "\x1b[4m", "\x1b[9X", "\x1b[39m", "              " };
     for (0..400) |_| {
         var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
         defer ar.deinit();

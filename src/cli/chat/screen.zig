@@ -6,8 +6,9 @@ const text = @import("text.zig");
 const cells = @import("cells.zig");
 const Allocator = std.mem.Allocator;
 
-pub const enter = "\x1b[?1049h\x1b[H\x1b[2J\x1b[?1002h\x1b[?1006h";
-pub const leave = "\x1b[?1002l\x1b[?1006l\x1b[r\x1b[?1049l";
+/// (No line wraps by itself: a character that is wider there than here cannot push its row into the next.)
+pub const enter = "\x1b[?1049h\x1b[?7l\x1b[H\x1b[2J\x1b[?1002h\x1b[?1006h";
+pub const leave = "\x1b[?1002l\x1b[?1006l\x1b[r\x1b[?7h\x1b[?1049l";
 
 const Row = struct { line: u32, from: u32, to: u32 }; // offsets in `b`: where its line begins, and its own part
 

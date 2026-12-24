@@ -1,5 +1,7 @@
-//! UTF-8 and display-width helpers for the chat REPL.
+//! UTF-8 and display-width helpers for the chat REPL. A character here is what a reader takes for
+//! one: a letter with its marks, an emoji with its colour or the ones it is joined to, a flag.
 const std = @import("std");
+const widths = @import("widths.zig");
 
 /// Bytes in the UTF-8 sequence that starts with `b` (1 for a stray continuation byte).
 /// Between the parts of a row of facts: room, and no sign.
@@ -128,42 +130,80 @@ pub fn utf8Clean(a: std.mem.Allocator, s: []const u8) ![]const u8 {
 }
 
 /// Terminal columns for a codepoint: 0 for combining marks, 2 for wide East Asian and emoji.
-pub fn cpWidth(cp: u21) usize {
-    if (cp < 0x20 or cp == 0x7f) return 0;
-    if (cp >= 0x300 and cp < 0x370) return 0;
-    if ((cp >= 0x483 and cp <= 0x487) or (cp >= 0x591 and cp <= 0x5bd)) return 0; // marks, too
-    if (cp == 0x10eeee) return 1; // a cell of a picture (pictures.zig), whose marks say which
-    if (cp == 0x200b or cp == 0x200c or cp == 0x200d or (cp >= 0xfe00 and cp <= 0xfe0f)) return 0;
-    const wide = (cp >= 0x1100 and cp <= 0x115f) or (cp >= 0x2e80 and cp <= 0xa4cf) or
-        (cp >= 0xac00 and cp <= 0xd7a3) or (cp >= 0xf900 and cp <= 0xfaff) or
-        (cp >= 0xfe30 and cp <= 0xfe4f) or (cp >= 0xff00 and cp <= 0xff60) or
-        (cp >= 0xffe0 and cp <= 0xffe6) or (cp >= 0x1f300 and cp <= 0x1faff) or cp >= 0x20000;
-    return if (wide or emoji(cp)) 2 else 1;
+fn cpWidth(cp: u21) usize {
+    if (cp < 0x20 or cp == 0x7f or cp == 0xad) return 0;
+    if (cp < 0x300) return 1;
+    return if (in(&widths.zero, cp)) 0 else if (in(&widths.wide, cp)) 2 else 1;
 }
 
-/// The emoji-presentation symbols below U+1F300 (East Asian Width W): ⌚ ✅ ⚡ ❌ ⭐ …
-fn emoji(cp: u21) bool {
-    if (cp < 0x231a or cp > 0x2b55) return false;
-    const ranges = [_][2]u21{
-        .{ 0x231a, 0x231b }, .{ 0x23e9, 0x23ec }, .{ 0x23f0, 0x23f0 }, .{ 0x23f3, 0x23f3 },
-        .{ 0x25fd, 0x25fe }, .{ 0x2614, 0x2615 }, .{ 0x2648, 0x2653 }, .{ 0x267f, 0x267f },
-        .{ 0x2693, 0x2693 }, .{ 0x26a1, 0x26a1 }, .{ 0x26aa, 0x26ab }, .{ 0x26bd, 0x26be },
-        .{ 0x26c4, 0x26c5 }, .{ 0x26ce, 0x26ce }, .{ 0x26d4, 0x26d4 }, .{ 0x26ea, 0x26ea },
-        .{ 0x26f2, 0x26f3 }, .{ 0x26f5, 0x26f5 }, .{ 0x26fa, 0x26fa }, .{ 0x26fd, 0x26fd },
-        .{ 0x2705, 0x2705 }, .{ 0x270a, 0x270b }, .{ 0x2728, 0x2728 }, .{ 0x274c, 0x274c },
-        .{ 0x274e, 0x274e }, .{ 0x2753, 0x2755 }, .{ 0x2757, 0x2757 }, .{ 0x2795, 0x2797 },
-        .{ 0x27b0, 0x27b0 }, .{ 0x27bf, 0x27bf }, .{ 0x2b1b, 0x2b1c }, .{ 0x2b50, 0x2b50 },
-        .{ 0x2b55, 0x2b55 },
-    };
-    for (ranges) |r| if (cp >= r[0] and cp <= r[1]) return true;
+fn in(t: []const [2]u21, cp: u21) bool {
+    var a: usize = 0;
+    var z = t.len;
+    while (a < z) {
+        const m = (a + z) / 2;
+        if (cp > t[m][1]) a = m + 1 else if (cp < t[m][0]) z = m else return true;
+    }
     return false;
 }
 
-/// Width of one UTF-8 sequence (invalid bytes count as 1).
+/// The codepoint at `i`; null: invalid.
+fn at(s: []const u8, i: usize) ?u21 {
+    const n = seqLen(s[i]);
+    if (n > s.len - i or (n == 1 and s[i] >= 0x80)) return null;
+    return std.unicode.utf8Decode(s[i..][0..n]) catch null;
+}
+
+/// Byte index of the codepoint after `i`, for text that comes a codepoint at a time.
+pub fn cpNext(s: []const u8, i: usize) usize {
+    if (i >= s.len) return s.len;
+    return @min(s.len, i + seqLen(s[i]));
+}
+
+/// Width of one character (invalid bytes count as 1). Terminals that know characters (Ghostty,
+/// kitty, WezTerm) draw them so; an older one may give some emoji less.
 pub fn seqWidth(s: []const u8) usize {
     if (s.len == 1 and s[0] < 0x80) return @intFromBool(s[0] >= 0x20 and s[0] != 0x7f); // most of all text
-    const cp = std.unicode.utf8Decode(s) catch return 1;
-    return cpWidth(cp);
+    const first = at(s, 0) orelse return 1;
+    var w = cpWidth(first);
+    var i = cpNext(s, 0);
+    while (i < s.len and w > 0) : (i = cpNext(s, i)) switch (at(s, i) orelse 0) {
+        0xfe0f => if (first >= 0x203c or first == 0xa9 or first == 0xae or first == '#' or first == '*' or (first >= '0' and first <= '9')) { // drawn as an emoji
+            w = 2;
+        },
+        0xfe0e => w = 1, // drawn as text
+        else => |c| w = @max(w, if (c >= 0x1f000) cpWidth(c) else 0),
+    };
+    return w;
+}
+
+/// Byte index after the character that begins at `i`.
+pub fn next(s: []const u8, i: usize) usize {
+    var j = cpNext(s, i);
+    if (j >= s.len or s[j] < 0x80 or s[i] < 0x20) return j;
+    var was = at(s, i) orelse return j;
+    const first = was;
+    while (j < s.len and s[j] >= 0x80) {
+        const c = at(s, j) orelse break;
+        const joins = in(&widths.zero, c) or c == 0xad or (c >= 0x1f3fb and c <= 0x1f3ff) or // (the colours of a hand)
+            (was == 0x200d and first >= 0x203c and c >= 0x203c and cpWidth(c) > 0 and !(c >= 0x2e80 and c < 0xfe00)) or // a family
+            (flag(c) and flag(was) and j == cpNext(s, i)) or
+            (virama(was) and c >> 7 == was >> 7); // letters of India that become one
+        if (!joins) break;
+        if (!(c == 0x200d and virama(was))) was = c;
+        j = cpNext(s, j);
+    }
+    return j;
+}
+
+fn flag(c: u21) bool {
+    return c >= 0x1f1e6 and c <= 0x1f1ff;
+}
+
+fn virama(c: u21) bool {
+    return switch (c) {
+        0x94d, 0x9cd, 0xacd, 0xb4d, 0xc4d, 0xd4d => true,
+        else => false,
+    };
 }
 
 /// Display width of a UTF-8 string with no escapes in it.
@@ -171,9 +211,9 @@ pub fn width(s: []const u8) usize {
     var i: usize = 0;
     var w: usize = 0;
     while (i < s.len) {
-        const n = @min(seqLen(s[i]), s.len - i);
-        w += seqWidth(s[i..][0..n]);
-        i += n;
+        const j = next(s, i);
+        w += seqWidth(s[i..j]);
+        i = j;
     }
     return w;
 }
@@ -192,20 +232,20 @@ pub fn completePrefix(s: []const u8) []const u8 {
     return s;
 }
 
-/// Byte index of the codepoint before `i`.
+/// Byte index of the character before `i`.
 pub fn prev(s: []const u8, i: usize) usize {
-    var j = @min(i, s.len);
+    const end = @min(i, s.len);
+    // from a plain letter on (nothing joins it to what is before) to the last one that begins earlier
+    var j = end;
     while (j > 0) {
         j -= 1;
-        if (s[j] & 0xc0 != 0x80) break;
+        if (s[j] < 0x80 or (end - j >= 256 and s[j] & 0xc0 != 0x80)) break;
     }
-    return j;
-}
-
-/// Byte index of the codepoint after `i`.
-pub fn next(s: []const u8, i: usize) usize {
-    if (i >= s.len) return s.len;
-    return @min(s.len, i + seqLen(s[i]));
+    while (true) {
+        const n = next(s, j);
+        if (n >= end) return j;
+        j = n;
+    }
 }
 
 test "widths and incomplete tails" {
@@ -214,12 +254,52 @@ test "widths and incomplete tails" {
     try std.testing.expectEqual(@as(usize, 6), width("✅⚡❌"));
     try std.testing.expectEqual(@as(usize, 2), width("☺♥")); // text-presentation: narrow
     try std.testing.expectEqual(@as(usize, 1), width("e\u{301}"));
-    try std.testing.expectEqual(@as(usize, 2), width("\u{10eeee}\u{305}\u{36f}\u{10eeee}\u{483}\u{59d}"));
+    try std.testing.expectEqual(@as(usize, 2), width("\u{10eeee}\u{305}\u{36f}\u{10eeee}\u{483}\u{59d}")); // cells of a picture (pictures.zig)
     for (0..256) |c| try std.testing.expectEqual(if (c < 0x80) cpWidth(@intCast(c)) else 1, seqWidth(&.{@intCast(c)}));
     try std.testing.expectEqualStrings("a", completePrefix("a\xe6\x97"));
     try std.testing.expectEqualStrings("a日", completePrefix("a日"));
     try std.testing.expectEqual(@as(usize, 1), prev("a日", 4));
     try std.testing.expectEqual(@as(usize, 4), next("a日", 1));
+    try std.testing.expectEqual(@as(usize, 0), prev("ab", 0));
+}
+
+test "a character is what a reader takes for one, and has the columns it is drawn in" {
+    for ([_]struct { []const u8, usize }{ // (as kitty 0.51 draws them)
+        .{ "👨‍👩‍👧", 2 },
+        .{ "👍🏽", 2 },
+        .{ "👩🏽‍💻", 2 },
+        .{ "🇩🇪", 2 },
+        .{ "🏴󠁧󠁢󠁥󠁮󠁧󠁿", 2 },
+        .{ "🏳️‍🌈", 2 },
+        .{ "⚠️", 2 },
+        .{ "❤️", 2 },
+        .{ "1️⃣", 2 },
+        .{ "©\u{fe0f}", 2 },
+        .{ "a\u{fe0f}", 1 },
+        .{ "⚠", 1 },
+        .{ "⌚\u{fe0e}", 1 },
+        .{ "🀄", 2 },
+        .{ "🆗", 2 },
+        .{ "e\u{301}", 1 },
+        .{ "ש\u{5c1}\u{5b8}", 1 },
+        .{ "م\u{64e}", 1 },
+        .{ "क\u{94d}ष", 1 },
+        .{ "नि", 1 },
+        .{ "ที\u{e48}", 1 },
+        .{ "\u{1112}\u{1161}\u{11ab}", 2 },
+        .{ "、", 2 },
+        .{ "—", 1 },
+    }) |x| {
+        errdefer std.debug.print("{s} ({f})\n", .{ x[0], std.ascii.hexEscape(x[0], .lower) });
+        var b: [256]u8 = undefined;
+        const s = try std.fmt.bufPrint(&b, "a{s}b{s}{s}", .{ x[0], x[0], x[0] });
+        try std.testing.expectEqual(1 + x[0].len, next(s, 1));
+        try std.testing.expectEqual(x[1], seqWidth(x[0]));
+        try std.testing.expectEqual(2 + 3 * x[1], width(s));
+        try std.testing.expectEqual(s.len - x[0].len, prev(s, s.len)); // (two flags in a row are two)
+        try std.testing.expectEqual(2 + x[0].len, prev(s, s.len - x[0].len));
+    }
+    for ([_][]const u8{ "ab", "日本", "a日", "\n\u{301}", "a\u{200d}b", "👍👍", "\xff\xfe", "\xe6\x97" }) |s| try std.testing.expect(next(s, 0) < s.len or s.len == 2);
 }
 
 test "safe drops terminal controls and keeps UTF-8" {
