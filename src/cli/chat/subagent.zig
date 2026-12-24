@@ -222,7 +222,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             if (ans.stop) return .{ .ok = false, .text = "The subagent was stuck on the same call." };
         }
         // (its long reads would fill the context: old ones go as in the chat)
-        fresh = trim.since(cv.msgs.items, counted);
+        fresh = size.since(counted);
         _ = try size.slim(trim.full(c));
         _ = try size.fit();
     }

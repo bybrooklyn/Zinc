@@ -65,14 +65,24 @@ pub const Msg = struct {
     step: ?Step = null, // a tool's result, as it was shown (replay.zig)
     brief: ?[]const u8 = null, // what is sent in place of `content` (trim.zig)
     mute: bool = false, // its reasoning is not sent any more
+    near: ?[]const u8 = null, // both for Zinc's own model alone, whose card is small: a provider's
+    hush: bool = false, // model goes on with all that it had when the chat comes back to it
     acted: bool = false, // resumed, and it wrote files or ran commands
     wire: @import("wire.zig").Len = .{}, // its length in a request
     by: []const u8 = "", // the provider that wrote it ("": Zinc's own model), and what it wants back
     proof: []const u8 = "", // of it word for word: signed or sealed thinking (providers/prep.zig)
     no_to: []const u8 = "", // the provider's model whose safety system stopped at it: it does not get it again (prep.zig)
 
+    /// As Zinc's own model gets it.
     pub fn sent(m: *const Msg) []const u8 {
-        return m.brief orelse m.content;
+        return m.near orelse m.sentTo(true);
+    }
+    /// `far`: a provider's model.
+    pub fn sentTo(m: *const Msg, far: bool) []const u8 {
+        return if (far) m.brief orelse m.content else m.sent();
+    }
+    pub fn muteTo(m: *const Msg, far: bool) bool {
+        return m.mute or (m.hush and !far);
     }
 
     /// What the user themselves said in it. The rest of a user message is anybody's: what a
@@ -594,7 +604,7 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
         try w.writeAll("\\n[Its picture is no longer in this chat.]\"");
         j.endWriteRaw();
     } else try quoted(j, said_, sure);
-    if (m.role == .assistant and m.reasoning.len > 0 and (whole or !m.mute)) {
+    if (m.role == .assistant and m.reasoning.len > 0 and (whole or !m.muteTo(false))) {
         try j.objectField("reasoning_content");
         try quoted(j, m.reasoning, sure);
     }

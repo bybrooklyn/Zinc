@@ -9,6 +9,31 @@ const calls = rig.calls;
 const says = rig.says;
 const has = rig.has;
 const Two = @import("who_test.zig").Two;
+const trim = @import("trim.zig");
+const shorten = @import("shorten.zig");
+
+/// `next` begins as `last` did, with the same tools: a request to OpenAI's chat completions.
+fn goesOn(a: std.mem.Allocator, last: []const u8, next: []const u8) !void {
+    var v: [2]std.json.Value = undefined;
+    for (&v, [_][]const u8{ last, next }) |*x, s| x.* = try std.json.parseFromSliceLeaky(std.json.Value, a, s, .{});
+    const text = struct {
+        fn f(al: std.mem.Allocator, x: ?std.json.Value) ![]const u8 {
+            return std.json.Stringify.valueAlloc(al, x orelse .null, .{});
+        }
+    }.f;
+    try t.expectEqualStrings(try text(a, v[0].object.get("tools")), try text(a, v[1].object.get("tools")));
+    const m = v[0].object.get("messages").?.array.items;
+    const n = v[1].object.get("messages").?.array.items;
+    try t.expect(n.len > m.len);
+    for (m, n[0..m.len]) |x, y| try t.expectEqualStrings(try text(a, x), try text(a, y));
+}
+
+/// 60 KB of lines, each file with its own.
+fn long(s: *Two, name: []const u8) !void {
+    const all = try s.g.ar.allocator().alloc(u8, 60_000);
+    for (all, 0..) |*b, i| b.* = if (i % 60 == 59) '\n' else name[0];
+    try s.g.tmp.dir.writeFile(t.io, .{ .sub_path = name, .data = all });
+}
 
 test "keep: /compact with a model that calls a tool all the same: it is told again, and nothing is run" {
     if (win) return error.SkipZigTest;
@@ -31,4 +56,31 @@ test "keep: /compact with a model that calls a tool all the same: it is told aga
     const m = s.g.c.convo.msgs.items;
     try t.expect(m.len == 2 and std.mem.endsWith(u8, m[1].content, "nothing is left to do."));
     try t.expectError(error.FileNotFound, s.g.tmp.dir.access(t.io, "notes.md", .{}));
+}
+
+test "keep: a look at Zinc's own model takes nothing from the chat with a provider's" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{ says("Yes, it is."), says("x") }, &.{
+        .{ .body = comptime calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"a\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"b\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"c\\\"}" } }) },
+        .{ .body = comptime says("I have read them.") },
+        .{ .body = comptime says("Here again.") },
+    });
+    defer s.deinit();
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    for ([_][]const u8{ "a", "b", "c" }) |n| try long(&s, n);
+    try s.g.c.send("read a, b and c");
+    try t.expect(try s.g.c.line("/model zinc"));
+    // what the box does while the user reads (loop.zig, `room`): the card is small
+    try t.expect(try trim.run(&s.g.c, trim.idle));
+    try t.expect(!shorten.soon(&s.g.c)); // (it has not even read it)
+    try t.expect(s.g.r.last.context < 30_000);
+    try s.g.c.send("is it a nice day?");
+    try t.expect(try s.g.c.line("/model at-x/big"));
+    try t.expect(s.g.r.last.context > 35_000); // (as much as goes to it)
+    try s.g.c.send("and now?");
+    try t.expectEqual(@as(usize, 3), s.f.seen.items.len);
+    try goesOn(s.g.ar.allocator(), s.f.seen.items[1].body, s.f.seen.items[2].body);
 }

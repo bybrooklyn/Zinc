@@ -42,8 +42,8 @@ pub fn talk(a: Allocator, c: *const Convo, how: How) !Talk {
         const at = i;
         i += 1;
         switch (m.role) {
-            .user => try out.append(a, try user(a, m, m.sent(), how)),
-            .tool => try out.append(a, try user(a, m, try std.mem.concat(a, u8, &.{ "[The result of a tool]\n", m.sent() }), how)), // its call is gone
+            .user => try out.append(a, try user(a, m, m.sentTo(true), how)),
+            .tool => try out.append(a, try user(a, m, try std.mem.concat(a, u8, &.{ "[The result of a tool]\n", m.sentTo(true) }), how)), // its call is gone
             .assistant => {
                 const own = m.by.len > 0 and std.mem.eql(u8, m.by, how.by);
                 const calls = try a.alloc(Call, m.calls.len);
@@ -103,7 +103,7 @@ fn notSent(a: Allocator, file: []const u8) ![]const u8 {
 }
 
 fn result(a: Allocator, x: convo_zig.Call, t: *const Msg, how: How) ![]const u8 {
-    var s = t.sent();
+    var s = t.sentTo(true);
     if (how.hold != null) {
         if (try hold_zig.named(a, x.name, x.args)) |f| return notSent(a, f);
         if (std.mem.eql(u8, x.name, "search")) s = try hold_zig.search(a, s);

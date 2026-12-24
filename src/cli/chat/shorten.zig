@@ -52,7 +52,7 @@ pub fn due(c: *Chat) bool {
 pub fn soon(c: *Chat) bool {
     if (c.eng != .remote or c.convo.msgs.items.len < 4) return false;
     const r = c.eng.remote;
-    if (r.far() != null) return false; // it costs money: only when there has to be room
+    if (r.far() != null or r.moved) return false; // it costs money: only when there has to be room. And who only looks at another model keeps the chat
     return r.n_ctx > 0 and r.last.context > @min(r.n_ctx / 10 * 7, slowIn(r));
 }
 

@@ -113,7 +113,7 @@ fn sees(c: *const Chat) bool {
 
 /// Whether this reply's thinking goes along: a provider's model gets only its own (providers/prep.zig).
 fn thinks(m: *const convo.Msg, by: ?[]const u8) bool {
-    if (m.mute) return false;
+    if (m.muteTo(by != null)) return false;
     if (!@hasField(convo.Msg, "by")) return true;
     return by == null or std.mem.eql(u8, m.by, by.?);
 }
@@ -134,7 +134,7 @@ pub fn pieces(a: Allocator, c: *Chat) ![]Piece {
         const new = i >= last;
         var shown: []const u8 = "a picture";
         switch (m.role) {
-            .user => try user(&l, m, new),
+            .user => try user(&l, m, by != null, new),
             .assistant => {
                 const s = if (by == null) m.sent() else m.content; // (that one gets its answers whole)
                 try l.add(.answers, try std.mem.concat(a, u8, &.{ "answer: ", try plain(a, s) }), s, new);
@@ -151,7 +151,7 @@ pub fn pieces(a: Allocator, c: *Chat) ![]Piece {
             .tool => {
                 const w: Place = called.get(m.call_id) orelse .{ .results, "a tool" };
                 shown = w[1];
-                try l.add(w[0], w[1], m.sent(), new);
+                try l.add(w[0], w[1], m.sentTo(by != null), new);
             },
         }
         if (sees(c)) for (m.images) |x| try l.all.append(a, .{ .part = .pictures, .name = shown, .n = tokensOf(a, x), .new = new });
@@ -193,8 +193,8 @@ fn system(l: *List, c: *Chat) !void {
 }
 
 /// The user's own words, and what stands under them that nobody typed.
-fn user(l: *List, m: *const convo.Msg, new: bool) !void {
-    const s = m.sent();
+fn user(l: *List, m: *const convo.Msg, far: bool, new: bool) !void {
+    const s = m.sentTo(far);
     if (std.mem.startsWith(u8, s, convo.ran_mark)) {
         const cmd = std.mem.trimStart(u8, s[convo.ran_mark.len..], "$ ");
         return l.add(.commands, try std.mem.concat(l.a, u8, &.{ "!", try line(l.a, cmd) }), s, new);
@@ -362,7 +362,7 @@ pub fn view(a: Allocator, c: *Chat) !view_zig.View {
     if (c.eng == .remote and v.limit > 0) {
         const most = if (provider(c) == null) trim.idle else v.limit / 10 * 7; // (trim.zig)
         if (most < v.limit) v.aside = most -| used;
-        for (c.convo.msgs.items) |m| if (m.role == .tool and m.brief != null) {
+        for (c.convo.msgs.items) |m| if (m.role == .tool and (m.brief != null or (m.near != null and provider(c) == null))) {
             v.trimmed = true;
         };
         if (shortenedAt(c, v.limit)) |at| v.shorter = at -| used;

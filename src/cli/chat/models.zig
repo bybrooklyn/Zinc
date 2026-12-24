@@ -61,6 +61,7 @@ fn zincs(c: *Chat, w: *Who) !void {
     if (!w.zinc and !try w.look(c.eng.remote)) return c.note("Zinc's server does not run. Start it with zn serve, then /model zinc again.", .{});
     try w.use(c.eng.remote, null);
     try c.changed();
+    c.weigh();
     try c.note("{s} answers now, on this computer.", .{w.label()});
 }
 
@@ -70,6 +71,7 @@ pub fn choose(c: *Chat, w: *Who, x: Found) !void {
     w.forget(x.provider);
     try w.use(c.eng.remote, name);
     try c.changed();
+    c.weigh();
     const e = w.s.d.provider(x.provider).?.entry();
     try c.note("{s} from {s} answers now.{s}{s}", .{
         w.label(),

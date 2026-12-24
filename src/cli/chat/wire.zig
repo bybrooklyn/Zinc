@@ -20,9 +20,9 @@ pub fn sure(m: *const Msg) bool {
 /// Its texts are never changed in place, only others put there: where they lie says enough.
 fn key(m: *const Msg) u64 {
     var h: std.hash.Wyhash = .init(1);
-    for ([_][]const u8{ m.content, m.brief orelse "", m.reasoning, m.call_id }) |s| h.update(std.mem.asBytes(&[2]usize{ @intFromPtr(s.ptr), s.len }));
+    for ([_][]const u8{ m.content, m.brief orelse "", m.near orelse "", m.reasoning, m.call_id }) |s| h.update(std.mem.asBytes(&[2]usize{ @intFromPtr(s.ptr), s.len }));
     h.update(std.mem.asBytes(&[4]usize{ @intFromPtr(m.images.ptr), m.images.len, @intFromPtr(m.calls.ptr), m.calls.len }));
-    h.update(&.{ @backingInt(m.role), @intFromBool(m.mute), @intFromBool(m.shed), @intFromBool(m.brief != null) });
+    h.update(&.{ @backingInt(m.role), @intFromBool(m.muteTo(false)), @intFromBool(m.shed), @intFromBool(m.brief != null), @intFromBool(m.near != null) });
     return h.final() | 1; // (0: not counted yet)
 }
 
@@ -164,7 +164,7 @@ fn before113(w: *Writer, c: *const Convo) !void {
         try j.write(@tagName(m.role));
         try j.objectField("content");
         try j.write(m.sent());
-        if (m.role == .assistant and m.reasoning.len > 0 and !m.mute) {
+        if (m.role == .assistant and m.reasoning.len > 0 and !m.muteTo(false)) {
             try j.objectField("reasoning_content");
             try j.write(m.reasoning);
         }

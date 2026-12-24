@@ -169,6 +169,7 @@ pub const Who = struct {
     pub fn answers(w: *Who, r: *Remote, c: ?*const Conn) void {
         r.settle(0, null); // (Zinc's server may be reading ahead)
         w.now.store(c, .release);
+        r.moved = true;
         w.fit(r, c);
     }
 

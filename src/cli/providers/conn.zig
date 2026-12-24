@@ -325,7 +325,7 @@ fn times(a: Allocator, again: usize) ![]const u8 {
 
 fn weight(c: *const Convo) usize {
     var n: usize = 0;
-    for (c.msgs.items) |*m| n += m.sent().len;
+    for (c.msgs.items) |*m| n += m.sentTo(true).len;
     return n;
 }
 

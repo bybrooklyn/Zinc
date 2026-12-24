@@ -28,17 +28,21 @@ fn tokens(bytes: usize) usize {
     return bytes * 10 / 36;
 }
 
-/// Tokens of the messages from `at` on, by their length: the server has not counted them yet.
-pub fn since(msgs: []const convo.Msg, at: usize) usize {
+/// Tokens of the chat's messages from `at` on, by their length: the server has not counted them yet.
+pub fn since(c: *const Chat, at: usize) usize {
+    return tail(c.convo.msgs.items, at, c.eng == .remote and c.eng.remote.far() != null);
+}
+
+fn tail(msgs: []const convo.Msg, at: usize, far: bool) usize {
     var n: usize = 0;
-    for (msgs[@min(at, msgs.len)..]) |*m| n += size(m);
+    for (msgs[@min(at, msgs.len)..]) |*m| n += size(m, far);
     return n;
 }
 
 const eye = 1500; // tokens of a picture, about
 
-fn size(m: *const convo.Msg) usize {
-    var bytes = m.sent().len + if (m.mute) 0 else m.reasoning.len;
+fn size(m: *const convo.Msg, far: bool) usize {
+    var bytes = m.sentTo(far).len + if (m.muteTo(far)) 0 else m.reasoning.len;
     for (m.calls) |x| bytes += x.args.len;
     return tokens(bytes) + m.images.len * eye;
 }
@@ -54,15 +58,23 @@ pub const Of = struct {
         return .{ .r = c.eng.remote, .cv = &c.convo, .fresh = &c.fresh };
     }
 
+    pub fn since(o: Of, at: usize) usize {
+        return tail(o.cv.msgs.items, at, o.far());
+    }
+
+    fn far(o: Of) bool {
+        return o.r.far() != null;
+    }
+
     /// Set old output aside when the context is past `limit`. True: it did.
     pub fn slim(o: Of, limit: usize) !bool {
         const r = o.r;
         // a provider's model is as fast in a long chat, and what it has read costs less than reading anew
-        const most = if (r.far() == null) limit else if (r.n_ctx == 0) return false else r.n_ctx / 10 * 7;
+        const most = if (!o.far()) limit else if (r.n_ctx == 0) return false else r.n_ctx / 10 * 7;
         if (o.all() < most) return false;
         const a = o.cv.arena.allocator();
-        if (try cut(a, o.cv.msgs.items, keep, false) < worth) return false;
-        r.last.context -|= try cut(a, o.cv.msgs.items, keep, true);
+        if (try cut(a, o.cv.msgs.items, keep, o.far(), false) < worth) return false;
+        r.last.context -|= try cut(a, o.cv.msgs.items, keep, o.far(), true);
         return true;
     }
 
@@ -78,13 +90,14 @@ pub const Of = struct {
     fn squeeze(o: Of, most: usize, whole: usize) !bool {
         const a = o.cv.arena.allocator();
         const msgs = o.cv.msgs.items;
-        const out = try cut(a, msgs, whole, true);
+        const f = o.far();
+        const out = try cut(a, msgs, whole, f, true);
         o.r.last.context -|= out;
         const new = msgs[seen(msgs)..];
-        const was = since(new, 0);
-        const rest = o.all() -| sum(new, std.math.maxInt(usize)); // all but the new results
-        try clip(a, new, @max(most -| rest, most / 8));
-        const off = was - since(new, 0);
+        const was = tail(new, 0, f);
+        const rest = o.all() -| sum(new, std.math.maxInt(usize), f); // all but the new results
+        try clip(a, new, @max(most -| rest, most / 8), f);
+        const off = was - tail(new, 0, f);
         o.r.last.context -|= off -| o.fresh.*; // (a chat that was just resumed has them in there)
         o.fresh.* -|= off;
         return out + off > 0;
@@ -118,7 +131,7 @@ pub fn fit(c: *Chat) !bool {
 }
 
 pub fn reply(c: *Chat, sink: turn.Sink) !turn.Reply {
-    c.fresh = since(c.convo.msgs.items, c.counted);
+    c.fresh = since(c, c.counted);
     return Of.chat(c).reply(sink);
 }
 
@@ -130,8 +143,8 @@ fn seen(msgs: []const convo.Msg) usize {
 }
 
 /// Tokens that go when all but the newest `whole` of what the model has seen is cut to a line;
-/// `do`: take them out.
-fn cut(a: std.mem.Allocator, msgs: []convo.Msg, whole: usize, do: bool) !usize {
+/// `do`: take them out, for a provider's model (`far`: then for both) or for Zinc's own alone.
+fn cut(a: std.mem.Allocator, msgs: []convo.Msg, whole: usize, far: bool, do: bool) !usize {
     var past: usize = 0;
     var saved: usize = 0;
     var i = msgs.len;
@@ -140,42 +153,42 @@ fn cut(a: std.mem.Allocator, msgs: []convo.Msg, whole: usize, do: bool) !usize {
         i -= 1;
         const m = &msgs[i];
         const stays = past < whole or i >= old;
-        past += tokens(m.sent().len + if (m.mute) 0 else m.reasoning.len);
+        past += tokens(m.sentTo(far).len + if (m.muteTo(far)) 0 else m.reasoning.len);
         if (stays) continue;
-        if (m.role == .assistant and !m.mute and m.reasoning.len > 0) {
+        if (m.role == .assistant and !m.muteTo(far) and m.reasoning.len > 0) {
             saved += tokens(m.reasoning.len);
-            if (do) m.mute = true;
+            if (do) (if (far) &m.mute else &m.hush).* = true;
         }
-        if (m.role != .tool or m.sent().len <= small + gone.len) continue;
+        if (m.role != .tool or m.sentTo(far).len <= small + gone.len) continue;
         const line = m.content[0..@min(std.mem.indexOfScalar(u8, m.content, '\n') orelse small, small)];
         const head = @import("text.zig").completePrefix(line);
-        saved += tokens(m.sent().len - head.len -| gone.len);
-        if (do) m.brief = try std.mem.concat(a, u8, &.{ head, gone });
+        saved += tokens(m.sentTo(far).len - head.len -| gone.len);
+        if (do) (if (far) &m.brief else &m.near).* = try std.mem.concat(a, u8, &.{ head, gone });
     }
     return saved;
 }
 
 /// The results among `msgs` hold at most `most` tokens together, the longest ones give first.
-fn clip(a: std.mem.Allocator, msgs: []convo.Msg, most: usize) !void {
+fn clip(a: std.mem.Allocator, msgs: []convo.Msg, most: usize, far: bool) !void {
     var no: usize = 0; // bytes that each may have: too many
     var yes: usize = 0;
     for (msgs) |*m| if (m.role == .tool) {
-        no = @max(no, m.sent().len);
+        no = @max(no, m.sentTo(far).len);
     };
-    if (sum(msgs, no) <= most) return;
+    if (sum(msgs, no, far) <= most) return;
     while (no - yes > 64) {
         const mid = yes + (no - yes) / 2;
-        if (sum(msgs, mid) <= most) yes = mid else no = mid;
+        if (sum(msgs, mid, far) <= most) yes = mid else no = mid;
     }
-    for (msgs) |*m| if (m.role == .tool and m.sent().len > yes) {
-        m.brief = try middleOut(a, m.content, yes);
+    for (msgs) |*m| if (m.role == .tool and m.sentTo(far).len > yes) {
+        (if (far) &m.brief else &m.near).* = try middleOut(a, m.content, yes);
     };
 }
 
-fn sum(msgs: []const convo.Msg, each: usize) usize {
+fn sum(msgs: []const convo.Msg, each: usize, far: bool) usize {
     var n: usize = 0;
     for (msgs) |*m| if (m.role == .tool) {
-        n += @min(m.sent().len, each);
+        n += @min(m.sentTo(far).len, each);
     };
     return tokens(n);
 }
@@ -211,14 +224,18 @@ test "trim: old output and old thinking go, the newest and every word of the cha
         .{ .role = .tool, .content = "ok", .call_id = "2" },
         .{ .role = .tool, .content = long, .call_id = "3" },
     };
-    const saves = try cut(a, &m, keep, false);
+    const saves = try cut(a, &m, keep, true, false);
     try std.testing.expect(m[2].brief == null and saves > 25_000);
-    try std.testing.expectEqual(saves, try cut(a, &m, keep, true));
+    // for Zinc's own model alone: a provider's still gets it whole
+    try std.testing.expectEqual(saves, try cut(a, &m, keep, false, true));
+    try std.testing.expect(std.mem.startsWith(u8, m[2].sent(), "a.zig, 900 lines:\n[The rest") and m[3].muteTo(false));
+    try std.testing.expect(m[2].sentTo(true).ptr == long.ptr and !m[3].muteTo(true));
+    try std.testing.expectEqual(saves, try cut(a, &m, keep, true, true));
     try std.testing.expect(std.mem.startsWith(u8, m[2].sent(), "a.zig, 900 lines:\n[The rest"));
     try std.testing.expect(m[3].mute and m[5].brief == null and m[4].brief == null);
     try std.testing.expectEqualStrings("Now the test.", m[3].sent());
     try std.testing.expectEqualStrings(long, m[2].content); // what is saved
-    try std.testing.expectEqual(@as(usize, 0), try cut(a, &m, keep, true));
+    for ([_]bool{ true, false }) |far| try std.testing.expectEqual(@as(usize, 0), try cut(a, &m, keep, far, true));
 }
 
 test "trim: what the model has not seen stays whole while it fits; else every long result gives, a short one nothing" {
@@ -231,7 +248,7 @@ test "trim: what the model has not seen stays whole while it fits; else every lo
     try cv.add(.{ .role = .user, .content = "compare them" });
     try cv.add(.{ .role = .assistant, .content = "Reading." });
     for ([_][]const u8{ page.items, "short", page.items }, [_][]const u8{ "1", "2", "3" }) |s, id| try cv.add(.{ .role = .tool, .content = s, .call_id = id });
-    const all = since(cv.msgs.items, 2);
+    const all = tail(cv.msgs.items, 2, false);
     var r: Remote = .{ .gpa = a, .port = 1, .n_ctx = 65536 };
     r.last.context = 3000;
     var fresh = all;
@@ -249,6 +266,6 @@ test "trim: what the model has not seen stays whole while it fits; else every lo
         try std.testing.expectEqualStrings(page.items, m[i].content); // what is saved
     }
     try cv.add(.{ .role = .assistant, .content = "Seen." }); // from now on they are old output like all other
-    try std.testing.expect(try cut(a, cv.msgs.items, 0, true) > 5000);
+    try std.testing.expect(try cut(a, cv.msgs.items, 0, false, true) > 5000);
     try std.testing.expect(std.mem.endsWith(u8, cv.msgs.items[2].sent(), gone));
 }

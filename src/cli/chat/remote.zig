@@ -76,6 +76,9 @@ pub const Remote = struct {
     /// conv_id's own copy of a resumed id: the Chat frees its conv_id on /clear or /history.
     resumed_buf: [80]u8 = undefined,
 
+    /// Another model answers now, and has not read this chat yet: until it has, nothing in it is cut short.
+    moved: bool = false,
+
     /// this reply may call no tool (shorten.zig)
     no_calls: bool = false,
     /// nobody goes on with this conversation once it is answered: the server need not keep it
@@ -186,6 +189,7 @@ pub const Remote = struct {
             return if (e == error.Server) r.fail("{s}", .{said.text()}) else e;
         };
         r.last = got.stats;
+        r.moved = false;
         if (r.who) |w| w.paid(got.stats.cost + said.cost);
         return got;
     }
@@ -388,6 +392,7 @@ pub const Remote = struct {
             none.deinit(r.gpa);
         }
         r.last = s.stats;
+        r.moved = false;
         r.last.limit = r.n_ctx;
         r.last.max = r.answer();
         const owned_text = try s.out.toOwnedSlice(r.gpa);

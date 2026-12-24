@@ -677,8 +677,9 @@ pub const Chat = struct {
     pub fn weigh(c: *Chat) void {
         if (c.eng != .remote) return;
         const r = c.eng.remote;
+        const far = r.far() != null;
         var bytes: usize = c.convo.system.len + r.project.len;
-        for (c.convo.msgs.items) |*m| bytes += m.sent().len + if (m.mute) 0 else m.reasoning.len;
+        for (c.convo.msgs.items) |*m| bytes += m.sentTo(far).len + if (m.muteTo(far)) 0 else m.reasoning.len;
         r.last.context = bytes * 10 / 36;
         c.counted = c.convo.msgs.items.len;
         c.fresh = 0;
@@ -708,7 +709,7 @@ pub const Chat = struct {
                 continue;
             }
             if (c.convo.think == .auto) c.step_level = .{ .tokens = stepThink(c.convo.changedSince(from), c.troubled()) };
-            c.fresh = trim.since(c.convo.msgs.items, c.counted);
+            c.fresh = trim.since(c, c.counted);
             if (try trim.run(c, trim.full(c))) try c.note("Old output set aside to stay fast: about {d}K tokens now.", .{(c.eng.last().context + c.fresh) / 1024});
             if (try trim.fit(c)) try c.note("That was more than fits into this chat, so its middle was left out.", .{});
             if (n == c.max_replies) {
@@ -773,7 +774,7 @@ pub const Chat = struct {
     /// False: there had to be room and there is none (it was said). The message or the step it
     /// was for goes on all the same: a fifth of the context is left.
     fn madeRoom(c: *Chat) !bool {
-        c.fresh = trim.since(c.convo.msgs.items, c.counted);
+        c.fresh = trim.since(c, c.counted);
         if (!shorten.due(c)) return true;
         if (c.still) |s| s.drop(c.io); // another conversation takes this one's place
         shorten.run(c, "", null) catch |e| return if (e == error.ReplyFailed) false else e;
