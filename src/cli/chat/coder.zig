@@ -632,7 +632,7 @@ pub const Coder = struct {
                 if (asked) "It runs in the background" else "It is still running and goes on in the background",
                 j.id,
                 j.id,
-                if (c.user) "You will be told when it ends, so do something else meanwhile, or end your turn." else "If you need its result, wait for it with the tool background: what still runs when you finish is ended.",
+                if (c.helper) "If you need its result, wait for it with the tool background: nobody tells you when it ends." else if (c.user) "You will be told when it ends, so do something else meanwhile, or end your turn." else "If you need its result, wait for it with the tool background: what still runs when you finish is ended.",
             }),
             .summary = try std.fmt.allocPrint(a, "In the background, job {d}: {s}", .{ j.id, j.name }),
         };

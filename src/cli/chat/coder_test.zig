@@ -674,6 +674,24 @@ test "coder: a command that ends while a subagent works is told to the chat, not
     try has(s[4], "waited\\n[Job 1 ended, exit 5");
 }
 
+test "coder: a subagent whose command goes to the background is told to wait for it, not to end its turn" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const long = "{\\\"command\\\":\\\"sleep 5\\\",\\\"background\\\":true}";
+    try g.init(&.{ comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"t\\\",\\\"prompt\\\":\\\"test it\\\"}" }}), comptime calls(&.{.{ "run_command", long }}), says("it runs"), comptime calls(&.{.{ "run_command", long }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.user = true;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    try has(g.s.seen.items[2], "wait for it with the tool background: nobody tells you");
+    try has(g.s.seen.items[4], "You will be told when it ends");
+}
+
 test "coder: outside the sandbox a command has the user's own HOME, and is asked for each time" {
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     var g: Rig = undefined;
