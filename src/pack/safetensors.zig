@@ -89,6 +89,7 @@ fn parseDtype(s: []const u8) !Dtype {
 
 /// Parse a safetensors header from raw header JSON bytes and validate all tensor offsets against `file_size`.
 pub fn parseHeader(alloc: std.mem.Allocator, header_json: []const u8, file_size: u64) !SafetensorsIndex {
+    @setRuntimeSafety(true);
     const header_len: u64 = header_json.len;
     if (header_len > max_header) return error.InvalidSafetensors;
     const payload_offset = 8 + header_len;
@@ -179,6 +180,7 @@ pub fn parseHeader(alloc: std.mem.Allocator, header_json: []const u8, file_size:
 
 /// Open a .safetensors file and parse only its header (zero weight RAM allocated).
 pub fn openIndex(io: std.Io, alloc: std.mem.Allocator, path: []const u8) !SafetensorsIndex {
+    @setRuntimeSafety(true);
     const f = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer f.close(io);
     const st = try f.stat(io);

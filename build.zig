@@ -5,7 +5,7 @@ pub fn build(b: *std.Build) void {
         .default_target = .{ .cpu_model = .native },
     });
     const optimize = b.standardOptimizeOption(.{
-        .preferred_optimize_mode = .ReleaseFast,
+        .preferred_optimize_mode = .ReleaseFast, // parsers of outside bytes turn their checks on: @setRuntimeSafety(true)
     });
     const strip = b.option(bool, "strip", "Strip debug symbols and skip debug compression for faster local builds") orelse false;
 

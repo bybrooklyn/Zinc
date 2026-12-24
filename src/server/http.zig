@@ -423,6 +423,7 @@ fn refuse(fd: libc.fd_t, v: access.Verdict, req: []const u8) void {
 
 /// Whether the header block has a header called `name` (any case).
 fn hasHeader(req_hdrs: []const u8, name: []const u8) bool {
+    @setRuntimeSafety(true);
     var lines = std.mem.splitSequence(u8, req_hdrs, "\r\n");
     _ = lines.next(); // request line
     while (lines.next()) |line| {
@@ -434,6 +435,7 @@ fn hasHeader(req_hdrs: []const u8, name: []const u8) bool {
 
 /// The trimmed value of header `name`, or null when absent.
 pub fn headerValue(req_hdrs: []const u8, name: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     var lines = std.mem.splitSequence(u8, req_hdrs, "\r\n");
     _ = lines.next();
     while (lines.next()) |line| {
@@ -446,6 +448,7 @@ pub fn headerValue(req_hdrs: []const u8, name: []const u8) ?[]const u8 {
 
 /// Whether header `name` carries `value` (any case, trimmed).
 fn headerValueIs(req_hdrs: []const u8, name: []const u8, value: []const u8) bool {
+    @setRuntimeSafety(true);
     var lines = std.mem.splitSequence(u8, req_hdrs, "\r\n");
     _ = lines.next();
     while (lines.next()) |line| {
@@ -459,6 +462,7 @@ fn headerValueIs(req_hdrs: []const u8, name: []const u8, value: []const u8) bool
 /// Content-Length (0 when absent). Digits only; repeats must agree; too big for usize
 /// is TooLarge.
 fn parseContentLength(req_hdrs: []const u8) error{ BadLength, TooLarge }!usize {
+    @setRuntimeSafety(true);
     var found: ?usize = null;
     var lines = std.mem.splitSequence(u8, req_hdrs, "\r\n");
     while (lines.next()) |line| {
@@ -1040,6 +1044,7 @@ fn sendHttpWith(fd: libc.fd_t, status: []const u8, content_type: []const u8, ext
 
 /// The body's top-level "stream" is true (not a "stream" key inside messages or tools).
 pub fn wantsStream(alloc: std.mem.Allocator, req: []const u8) bool {
+    @setRuntimeSafety(true);
     const at = std.mem.indexOf(u8, req, "\r\n\r\n") orelse return false;
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, req[at + 4 ..], .{}) catch return false;
     defer parsed.deinit();
@@ -2809,6 +2814,7 @@ fn connectionThread(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t)
 
 /// Read one request from `cfd`, answer it, close it.
 pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) void {
+    @setRuntimeSafety(true);
     defer _ = libc.close(cfd);
     const max_req_bytes: usize = 16 * 1024 * 1024;
     const max_header_bytes: usize = 64 * 1024;
@@ -2984,6 +2990,7 @@ fn maxValues(req: []const u8) usize {
 /// stack in Stringify), or more than `max` values (counted as `[`, `{` and `,` outside
 /// strings).
 fn jsonShape(body: []const u8, max: usize) enum { ok, deep, many } {
+    @setRuntimeSafety(true);
     var depth: usize = 0;
     var values: usize = 0;
     var in_str = false;
@@ -3208,6 +3215,7 @@ fn serveEmbedded(alloc: std.mem.Allocator, bundle: *const ui_embed.Bundle, req: 
 /// `data`, sent in 64 KiB pieces like serveDisk. Returns false when `req` is not one
 /// (the buffered route in tools_http.zig handles the rest). Gate: the access verdict.
 fn serveFileDownload(alloc: std.mem.Allocator, cfg: ServerConfig, req: []const u8, fd: libc.fd_t) bool {
+    @setRuntimeSafety(true);
     if (!std.mem.startsWith(u8, req, "GET ")) return false;
     const target = requestPath(req);
     if (!std.mem.startsWith(u8, target, "/zinc/files")) return false;

@@ -8,6 +8,7 @@ const tables = @import("unicode_tables.zig");
 const Char = struct { cp: u21, len: usize };
 
 fn at(text: []const u8, i: usize) Char {
+    @setRuntimeSafety(true);
     const b = text[i];
     if (b < 0x80) return .{ .cp = b, .len = 1 };
     const len = std.unicode.utf8ByteSequenceLength(b) catch return .{ .cp = 0xFFFD, .len = 1 };
@@ -51,6 +52,7 @@ fn isSymbol(cp: u21) bool {
 }
 
 fn lettersEnd(text: []const u8, start: usize) usize {
+    @setRuntimeSafety(true);
     var j = start;
     while (j < text.len) {
         const c = at(text, j);
@@ -62,6 +64,7 @@ fn lettersEnd(text: []const u8, start: usize) usize {
 
 /// End of the piece that starts at `i` (always past `i`).
 pub fn pieceEnd(text: []const u8, i: usize) usize {
+    @setRuntimeSafety(true);
     const c0 = at(text, i);
     const next = i + c0.len;
 

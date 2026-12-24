@@ -16,6 +16,7 @@ fn err(alloc: std.mem.Allocator, status: []const u8, msg: []const u8) !http.Resp
 }
 
 fn header(head: []const u8, name: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     var it = std.mem.splitSequence(u8, head, "\r\n");
     _ = it.next();
     while (it.next()) |line| {
@@ -335,6 +336,7 @@ const Part = struct { name: []const u8, data: []const u8 };
 
 /// The first part of a multipart body that carries a filename.
 fn multipart(ct: []const u8, body: []const u8) ?Part {
+    @setRuntimeSafety(true);
     const b = std.mem.indexOf(u8, ct, "boundary=") orelse return null;
     const boundary = std.mem.trim(u8, ct[b + 9 ..], "\"");
     var delim_buf: [80]u8 = undefined;

@@ -166,11 +166,13 @@ fn goodName(s: []const u8) bool {
 
 /// A file entry's name becomes a file name at install: bare, no directories.
 fn goodFileName(s: []const u8) bool {
+    @setRuntimeSafety(true);
     return goodName(s) and s[0] != '.' and std.mem.indexOfAny(u8, s, "/\\") == null;
 }
 
 /// Bytes a tensor takes in its codec; null if the shape/dtype/codec cannot be stored.
 pub fn tensorBytes(dtype: Dtype, shape: []const u64, codec: Codec) ?u64 {
+    @setRuntimeSafety(true);
     if (shape.len == 0 or shape.len > max_dims) return null;
     var n: u64 = 1;
     for (shape) |d| {
@@ -196,6 +198,7 @@ pub fn tensorBytes(dtype: Dtype, shape: []const u64, codec: Codec) ?u64 {
 
 /// The layout with the plan's formats; null if the plan cannot be read.
 pub fn q4zbLayout(q: Q4zb) ?bpx.Layout {
+    @setRuntimeSafety(true);
     if (q.layers == 0 or q.layers > xl.max_layers) return null;
     var l: bpx.Layout = .{ .layers = q.layers, .experts = q.experts, .hidden = q.hidden, .inter = q.inter };
     const p = q.plan orelse return l;
@@ -233,6 +236,7 @@ const Span = struct {
 };
 
 pub fn validate(gpa: std.mem.Allocator, m: *const Manifest) Error!void {
+    @setRuntimeSafety(true);
     for (m.requires) |cap| {
         for (known_caps) |k| {
             if (std.mem.eql(u8, k, cap)) break;
@@ -294,6 +298,7 @@ pub fn validate(gpa: std.mem.Allocator, m: *const Manifest) Error!void {
 }
 
 fn checkEntry(m: *const Manifest, e: *const Entry) Error!void {
+    @setRuntimeSafety(true);
     if (!goodName(e.name)) return fail(Error.BadEntry, "bad entry name", .{});
     if (e.parts.len == 0 or e.parts.len > max_parts) return fail(Error.BadEntry, "'{s}': {d} parts", .{ e.name, e.parts.len });
     var total: u64 = 0;

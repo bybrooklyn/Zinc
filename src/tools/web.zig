@@ -164,6 +164,7 @@ fn fetch(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options, head
 /// A redirect's Location against the URL it came from, dot segments resolved. https never drops to
 /// http: the target is asked over https (DOI links and old sites still name http), refused on another port.
 fn join(arena: std.mem.Allocator, base: []const u8, uri: std.Uri, loc: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     const out = try removeDots(arena, try joinRaw(arena, base, uri, loc));
     if (!std.ascii.startsWithIgnoreCase(base, "https://") or !std.ascii.startsWithIgnoreCase(out, "http://")) return out;
     const rest = out["http://".len..];
@@ -176,6 +177,7 @@ fn join(arena: std.mem.Allocator, base: []const u8, uri: std.Uri, loc: []const u
 
 /// RFC 3986 5.2.4 on the path of an absolute URL (query and fragment untouched).
 fn removeDots(arena: std.mem.Allocator, url: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     const after = (std.mem.indexOf(u8, url, "://") orelse return url) + 3;
     const ps = std.mem.indexOfScalarPos(u8, url, after, '/') orelse return url;
     const pe = std.mem.indexOfAnyPos(u8, url, ps, "?#") orelse url.len;
@@ -201,6 +203,7 @@ fn removeDots(arena: std.mem.Allocator, url: []const u8) ![]const u8 {
 }
 
 fn joinRaw(arena: std.mem.Allocator, base: []const u8, uri: std.Uri, loc: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     if (std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://")) return arena.dupe(u8, loc);
     if (loc.len > 0 and (loc[0] == '?' or loc[0] == '#')) { // the same page, another query or fragment
         const end = std.mem.indexOfAny(u8, base, if (loc[0] == '?') "?#" else "#") orelse base.len;

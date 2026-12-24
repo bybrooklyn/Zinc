@@ -238,6 +238,7 @@ fn open(c: *Client, arena: std.mem.Allocator, url: []const u8, range_from: u64, 
 
 /// A redirect's Location against the URL it came from.
 pub fn join(arena: std.mem.Allocator, base: []const u8, loc: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     if (std.mem.startsWith(u8, loc, "http://") or std.mem.startsWith(u8, loc, "https://")) return arena.dupe(u8, loc);
     const after = (std.mem.indexOf(u8, base, "://") orelse return error.BadUrl) + 3;
     if (std.mem.startsWith(u8, loc, "//")) return std.fmt.allocPrint(arena, "{s}{s}", .{ base[0 .. after - 2], loc });
@@ -338,6 +339,7 @@ pub fn resumeInto(c: *Client, arena: std.mem.Allocator, io: std.Io, url: []const
 }
 
 fn contentRangeStart(h: std.http.Client.Response.Head) ?u64 {
+    @setRuntimeSafety(true);
     var it = h.iterateHeaders();
     while (it.next()) |x| {
         if (!std.ascii.eqlIgnoreCase(x.name, "content-range")) continue;

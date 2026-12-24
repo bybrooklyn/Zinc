@@ -6,6 +6,7 @@ const skip = [_][]const u8{ "script", "style", "noscript", "svg", "template", "n
 const blocks = [_][]const u8{ "p", "div", "br", "tr", "section", "article", "table", "ul", "ol", "blockquote", "pre", "hr", "main", "header", "dd", "dt", "figcaption" };
 
 pub fn title(page: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     const at = indexOfIgnoreCase(page, 0, "<title") orelse return null;
     const gt = std.mem.indexOfScalarPos(u8, page, at, '>') orelse return null;
     const end = indexOfIgnoreCase(page, gt, "</title") orelse return null;
@@ -13,6 +14,7 @@ pub fn title(page: []const u8) ?[]const u8 {
 }
 
 fn indexOfIgnoreCase(s: []const u8, from: usize, needle: []const u8) ?usize {
+    @setRuntimeSafety(true);
     if (needle.len > s.len) return null;
     var i = from;
     while (i + needle.len <= s.len) : (i += 1) if (std.ascii.eqlIgnoreCase(s[i..][0..needle.len], needle)) return i;
@@ -21,6 +23,7 @@ fn indexOfIgnoreCase(s: []const u8, from: usize, needle: []const u8) ?usize {
 
 /// The inside of the first <tag>...</tag>, if it holds a fair share of the page.
 fn region(page: []const u8, tag: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     var open: [16]u8 = undefined;
     var close: [16]u8 = undefined;
     const o = std.fmt.bufPrint(&open, "<{s}", .{tag}) catch return null;
@@ -33,6 +36,7 @@ fn region(page: []const u8, tag: []const u8) ?[]const u8 {
 }
 
 pub fn text(a: std.mem.Allocator, page: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     const body = region(page, "main") orelse region(page, "article") orelse page;
     var out: std.ArrayList(u8) = .empty;
     if (body.ptr != page.ptr) if (title(page)) |t| {
@@ -97,6 +101,7 @@ fn lineBreak(a: std.mem.Allocator, out: *std.ArrayList(u8), n: usize) !void {
 
 /// Spaces collapsed, at most one blank line, lines trimmed.
 fn tidy(a: std.mem.Allocator, s: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     var out: std.ArrayList(u8) = .empty;
     var lines = std.mem.splitScalar(u8, s, '\n');
     var blank: usize = 0;
@@ -134,6 +139,7 @@ fn entityName(e: []const u8) bool {
 
 /// `s` with &name; and &#N; decoded, appended to `out`.
 pub fn entities(a: std.mem.Allocator, s: []const u8, out: *std.ArrayList(u8)) !void {
+    @setRuntimeSafety(true);
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, s, i, '&')) |amp| {
         try out.appendSlice(a, s[i..amp]);

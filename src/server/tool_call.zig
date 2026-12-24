@@ -62,6 +62,7 @@ fn declaredType(tools: ?Value, name: []const u8, key: []const u8) ?[]const u8 {
 
 /// Drop the one newline the format puts after `>` and before `</parameter>`.
 fn inner(v: []const u8) []const u8 {
+    @setRuntimeSafety(true);
     var s = v;
     if (std.mem.startsWith(u8, s, "\r\n")) s = s[2..] else if (std.mem.startsWith(u8, s, "\n")) s = s[1..];
     if (std.mem.endsWith(u8, s, "\r\n")) s = s[0 .. s.len - 2] else if (std.mem.endsWith(u8, s, "\n")) s = s[0 .. s.len - 1];
@@ -85,6 +86,7 @@ fn utf8String(alloc: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) 
 
 /// The JSON form `{"name": .., "arguments": {..}}` (arguments may be a JSON string).
 fn parseJson(alloc: std.mem.Allocator, body: []const u8) !?Parsed {
+    @setRuntimeSafety(true);
     const t = std.mem.trim(u8, body, " \t\r\n");
     if (t.len == 0 or t[0] != '{') return null;
     var p = std.json.parseFromSlice(Value, alloc, t, .{ .duplicate_field_behavior = .use_last }) catch return null;
@@ -111,6 +113,7 @@ fn isJsonObject(alloc: std.mem.Allocator, s: []const u8) bool {
 /// (the reference's `_PARAMETER_RE`, `(?:^|\r?\n)<parameter=`), so the same
 /// text inside a value does not open a new parameter.
 fn paramStart(s: []const u8, from: usize) ?usize {
+    @setRuntimeSafety(true);
     var i = from;
     while (std.mem.indexOf(u8, s[i..], "<parameter=")) |hit| {
         const at = i + hit;
@@ -127,6 +130,7 @@ fn paramStart(s: []const u8, from: usize) ?usize {
 /// `</parameter>` counts when no newline-anchored one comes before the next
 /// anchored `<parameter=` or `</function>`.
 fn paramEnd(s: []const u8) ?usize {
+    @setRuntimeSafety(true);
     const anchored = blk: {
         if (std.mem.indexOf(u8, s, "\n</parameter>")) |i| break :blk i + 1;
         break :blk null;
@@ -152,6 +156,7 @@ pub fn parse(alloc: std.mem.Allocator, body: []const u8, tools: ?Value) !Parsed 
 /// `parse`, plus the failure kind when the body is unparseable or a parameter
 /// was dropped (unterminated). Still never rejects: the result is the old one.
 pub fn check(alloc: std.mem.Allocator, body: []const u8, tools: ?Value) !Check {
+    @setRuntimeSafety(true);
     if (try parseJson(alloc, body)) |j| return .{ .call = j }; // (a '<function=' inside a JSON string is data)
     var args: std.ArrayList(u8) = .empty;
     errdefer args.deinit(alloc);

@@ -34,6 +34,7 @@ comptime {
 }
 
 fn replacement(cp: u21) ?[]const u8 {
+    @setRuntimeSafety(true);
     const special: ?[]const u8 = switch (cp) {
         0x00A0, 0x2002...0x200A, 0x202F, 0x205F, 0x3000 => " ",
         0x2018, 0x2019, 0x201A, 0x2032 => "'",
@@ -129,6 +130,7 @@ fn boxChar(cp: u21) []const u8 {
 }
 
 fn base(comptime table: []const u8, i: u21) ?[]const u8 {
+    @setRuntimeSafety(true);
     return if (table[i] == '?') null else table[i .. i + 1];
 }
 
@@ -145,6 +147,7 @@ pub fn filter(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
 
 /// Count each Unicode code point once and each malformed UTF-8 byte as one drop.
 pub fn filterWithStats(alloc: std.mem.Allocator, text: []const u8, stats: *Stats) ![]u8 {
+    @setRuntimeSafety(true);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
     var i: usize = 0;

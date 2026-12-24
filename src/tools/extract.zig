@@ -88,6 +88,7 @@ fn pdftotextLimited(a: std.mem.Allocator, io: std.Io, path: []const u8, limit: u
 
 /// Bad bytes become U+FFFD.
 pub fn utf8(a: std.mem.Allocator, data: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     if (std.unicode.utf8ValidateSlice(data)) return data;
     return std.fmt.allocPrint(a, "{f}", .{std.unicode.fmtUtf8(data)});
 }
@@ -98,6 +99,7 @@ pub fn docx(a: std.mem.Allocator, data: []const u8) ![]const u8 {
 }
 
 pub fn docxLimited(a: std.mem.Allocator, data: []const u8, limit: usize) ![]const u8 {
+    @setRuntimeSafety(true);
     const z = try zipr.Zip.open(a, data);
     const x = try z.read(a, z.find("word/document.xml") orelse return error.NotDocx, limit);
     var out: std.ArrayList(u8) = .empty;

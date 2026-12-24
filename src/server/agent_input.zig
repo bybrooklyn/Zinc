@@ -61,6 +61,7 @@ fn userText(a: std.mem.Allocator, m: std.json.ObjectMap) ![]const u8 {
 
 /// Up to `out.len` distinct http(s) URLs in `text`, trailing punctuation dropped.
 pub fn pastedUrls(text: []const u8, out: [][]const u8) []const []const u8 {
+    @setRuntimeSafety(true);
     var n: usize = 0;
     var i: usize = 0;
     while (n < out.len) {

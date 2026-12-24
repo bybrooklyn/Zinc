@@ -35,6 +35,7 @@ pub fn decodeOver(bytes: []const u8, bg: [3]u8) !Rgb {
 }
 
 fn decodeMax(bytes: []const u8, max_side: u32, over: ?*const [3]u8) !Rgb {
+    @setRuntimeSafety(true);
     var p: ?[*]u8 = null;
     var w: u32 = 0;
     var h: u32 = 0;
@@ -67,6 +68,7 @@ fn roundHalfEven(x: f64) f64 {
 
 /// Target (height, width) for an image of h x w pixels (the reference's smart_resize).
 pub fn smartResize(h: usize, w: usize, max_px: usize) ![2]usize {
+    @setRuntimeSafety(true);
     const hf: f64 = @floatFromInt(h);
     const wf: f64 = @floatFromInt(w);
     if (@min(h, w) == 0 or @max(hf, wf) / @min(hf, wf) > 200) return error.InvalidImage;

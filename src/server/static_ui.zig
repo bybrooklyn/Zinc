@@ -35,6 +35,7 @@ pub fn rootIndex(alloc: std.mem.Allocator, data: []const u8) !?[]u8 {
 
 /// Decode once. Only literal slashes may separate components.
 pub fn path(target: []const u8, buffer: []u8) ![]const u8 {
+    @setRuntimeSafety(true);
     const raw = std.mem.sliceTo(target, '?');
     if (raw.len == 0 or raw[0] != '/' or raw.len > buffer.len) return error.InvalidPath;
     var i: usize = 1;

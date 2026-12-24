@@ -25,11 +25,13 @@ pub fn today(buf: *[10]u8) []const u8 {
 const Ymd = struct { y: u16, m: u8, d: u8 };
 
 fn ok(y: u32, m: u32, d: u32) ?Ymd {
+    @setRuntimeSafety(true);
     if (y < 1990 or y > 2100 or m < 1 or m > 12 or d < 1 or d > 31) return null;
     return .{ .y = @intCast(y), .m = @intCast(m), .d = @intCast(d) };
 }
 
 fn parse(s: []const u8) ?Ymd {
+    @setRuntimeSafety(true);
     if (allDigits(s) and (s.len == 10 or s.len == 13)) { // epoch
         const v = std.fmt.parseInt(u64, s, 10) catch return null;
         const es: std.time.epoch.EpochSeconds = .{ .secs = if (s.len == 13) v / 1000 else v };

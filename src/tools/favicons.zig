@@ -36,6 +36,7 @@ pub fn canonicalType(ct: []const u8) ?[]const u8 {
 
 /// The type the bytes themselves say (a text file named .png is none of these).
 pub fn sniff(body: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     if (std.mem.startsWith(u8, body, "\x89PNG\r\n\x1a\n")) return "image/png";
     if (body.len >= 3 and body[0] == 0xff and body[1] == 0xd8 and body[2] == 0xff) return "image/jpeg";
     if (body.len >= 4 and body[0] == 0 and body[1] == 0 and body[2] == 1 and body[3] == 0) return "image/x-icon";
@@ -45,6 +46,7 @@ pub fn sniff(body: []const u8) ?[]const u8 {
 
 /// Lower-case, no www./trailing dot; a strict hostname (labels of [a-z0-9-]).
 pub fn normalizeDomain(a: std.mem.Allocator, in: []const u8) !?[]const u8 {
+    @setRuntimeSafety(true);
     var d = std.mem.trim(u8, in, " \t");
     if (std.mem.endsWith(u8, d, ".")) d = d[0 .. d.len - 1];
     if (d.len == 0 or d.len > 253) return null;
@@ -181,6 +183,7 @@ fn parseMeta(raw: []const u8) ?struct { []const u8, i64 } {
 /// suffixes); a host with fewer labels is itself. Only the last three dot
 /// positions are kept, so any depth is safe. Comparison is case-insensitive.
 pub fn registrable(host_in: []const u8) []const u8 {
+    @setRuntimeSafety(true);
     const h = std.mem.trim(u8, host_in, "[]");
     if (std.Io.net.IpAddress.parse(h, 0)) |_| return h else |_| {}
     var last3: [3]usize = .{ 0, 0, 0 }; // starts of the last 3 labels after the first
@@ -216,6 +219,7 @@ pub fn sameSite(a: std.mem.Allocator, url_a: []const u8, url_b: []const u8) bool
 
 /// Resolve `href` against `base`; http(s) only, no userinfo, dot segments folded, fragment gone.
 pub fn resolveUrl(a: std.mem.Allocator, base: []const u8, href_in: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     const href0 = std.mem.trim(u8, href_in, " \t\r\n");
     if (href0.len == 0) return null;
     for (href0) |c| if (c <= ' ' or c == '\\') return null;
@@ -250,6 +254,7 @@ pub fn resolveUrl(a: std.mem.Allocator, base: []const u8, href_in: []const u8) ?
 }
 
 fn cleanAbsolute(a: std.mem.Allocator, url: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     const u = std.Uri.parse(url) catch return null;
     if (!std.mem.eql(u8, u.scheme, "http") and !std.mem.eql(u8, u.scheme, "https")) return null;
     const after = (std.mem.indexOf(u8, url, "://") orelse return null) + 3;
@@ -266,6 +271,7 @@ fn cleanAbsolute(a: std.mem.Allocator, url: []const u8) ?[]const u8 {
 }
 
 fn foldPath(a: std.mem.Allocator, path: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     var parts: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, path, '/');
     while (it.next()) |p| {
@@ -285,6 +291,7 @@ const Cand = struct { url: []const u8, score: i64 };
 
 /// The best icon link in `html` for a page at `page_url`, resolved and same-site; null if none.
 pub fn iconLink(a: std.mem.Allocator, html: []const u8, page_url: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     var best: ?Cand = null;
     var it: tags.Iter = .{ .s = html };
     while (it.next()) |t| {
@@ -310,6 +317,7 @@ pub fn iconLink(a: std.mem.Allocator, html: []const u8, page_url: []const u8) ?[
 }
 
 fn sizeScore(sz: []const u8) i64 {
+    @setRuntimeSafety(true);
     var best: i64 = 40;
     var toks = std.mem.tokenizeAny(u8, sz, " \t\r\n,");
     while (toks.next()) |w| {

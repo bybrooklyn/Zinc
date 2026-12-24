@@ -23,6 +23,7 @@ pub const Tag = struct {
 
     /// 1..6 for h1..h6.
     pub fn heading(t: Tag) ?u8 {
+        @setRuntimeSafety(true);
         if (t.name.len != 2 or (t.name[0] | 0x20) != 'h' or t.name[1] < '1' or t.name[1] > '6') return null;
         return t.name[1] - '0';
     }
@@ -44,6 +45,7 @@ const Attrs = struct {
     i: usize = 0,
 
     fn next(it: *Attrs) ?struct { k: []const u8, v: []const u8 } {
+        @setRuntimeSafety(true);
         const s = it.s;
         while (it.i < s.len and (std.ascii.isWhitespace(s[it.i]) or s[it.i] == '/')) it.i += 1;
         if (it.i >= s.len) return null;
@@ -72,6 +74,7 @@ pub const Iter = struct {
     i: usize = 0,
 
     pub fn next(it: *Iter) ?Tag {
+        @setRuntimeSafety(true);
         const s = it.s;
         while (std.mem.indexOfScalarPos(u8, s, it.i, '<')) |lt| {
             if (std.mem.startsWith(u8, s[lt..], "<!--")) {
@@ -112,11 +115,13 @@ pub const Iter = struct {
 
 /// A tag name ends at `i`: end of input, whitespace, '/' or '>'.
 fn endsName(s: []const u8, i: usize) bool {
+    @setRuntimeSafety(true);
     return i >= s.len or std.ascii.isWhitespace(s[i]) or s[i] == '/' or s[i] == '>';
 }
 
 /// The '>' that ends a tag, past quoted attribute values.
 fn endOfTag(s: []const u8, from: usize) ?usize {
+    @setRuntimeSafety(true);
     var i = from;
     var q: u8 = 0;
     while (i < s.len) : (i += 1) {
@@ -133,6 +138,7 @@ fn endOfTag(s: []const u8, from: usize) ?usize {
 }
 
 pub fn indexOfIgnoreCase(s: []const u8, from: usize, needle: []const u8) ?usize {
+    @setRuntimeSafety(true);
     if (needle.len > s.len) return null;
     var i = from;
     while (i + needle.len <= s.len) : (i += 1) if (std.ascii.eqlIgnoreCase(s[i..][0..needle.len], needle)) return i;
@@ -143,6 +149,7 @@ const void_names = [_][]const u8{ "area", "base", "br", "col", "embed", "hr", "i
 
 /// Just past the close tag matching `open` (same name, nesting counted); null when unclosed.
 pub fn span(s: []const u8, open: Tag) ?usize {
+    @setRuntimeSafety(true);
     if (open.raw) return open.end;
     if (open.self_close or open.isAny(&void_names)) return open.end;
     var depth: usize = 1;

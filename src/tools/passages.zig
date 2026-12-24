@@ -8,6 +8,7 @@ pub const Section = struct { heading: []const u8, body: []const u8, cont: bool =
 
 /// Sections at headings; long ones split near `max` bytes at block, then sentence, bounds.
 pub fn sections(a: std.mem.Allocator, blocks: []const reader.Block, max: usize) ![]Section {
+    @setRuntimeSafety(true);
     var out: std.ArrayList(Section) = .empty;
     var heading: []const u8 = "";
     var body: std.ArrayList(u8) = .empty;
@@ -49,6 +50,7 @@ fn close(a: std.mem.Allocator, out: *std.ArrayList(Section), heading: []const u8
 
 /// Where to cut `s` to at most `max` bytes: after a sentence, else a space, else a UTF-8 bound.
 fn cut(s: []const u8, max: usize) usize {
+    @setRuntimeSafety(true);
     if (s.len <= max) return s.len;
     const w = s[0..max];
     if (std.mem.lastIndexOf(u8, w, "\n")) |i| if (i > max / 2) return i + 1;

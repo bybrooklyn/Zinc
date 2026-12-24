@@ -95,6 +95,7 @@ pub const Checkpoint = struct {
     }
 
     pub fn addSafetensors(self: *Checkpoint, bytes: []const u8) !void {
+        @setRuntimeSafety(true);
         const alloc = self.arena.allocator();
         if (bytes.len < 8) return Error.InvalidCheckpoint;
         const hdr_len = std.mem.readInt(u64, bytes[0..8], .little);
@@ -148,6 +149,7 @@ pub const Checkpoint = struct {
     }
 
     pub fn openDir(io: std.Io, gpa: std.mem.Allocator, dir: []const u8) !Checkpoint {
+        @setRuntimeSafety(true);
         var self = Checkpoint.init(gpa);
         errdefer self.deinit();
         const alloc = self.arena.allocator();
@@ -198,6 +200,7 @@ pub const Checkpoint = struct {
     }
 
     pub fn mat(self: *const Checkpoint, name: []const u8, shape: []const usize) Error!Mat {
+        @setRuntimeSafety(true);
         const t = self.get(name) orelse {
             diag.set("checkpoint is missing tensor '{s}'", .{name});
             return Error.MissingTensor;
@@ -223,6 +226,7 @@ pub const Checkpoint = struct {
     }
 
     pub fn vecU64(self: *const Checkpoint, alloc: std.mem.Allocator, name: []const u8, len: usize) ![]u64 {
+        @setRuntimeSafety(true);
         const t = self.get(name) orelse {
             diag.set("checkpoint is missing tensor '{s}'", .{name});
             return Error.MissingTensor;

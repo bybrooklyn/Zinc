@@ -127,6 +127,7 @@ pub const Source = struct {
     at: u64 = 0,
 
     pub fn get(s: *Source, dst: []u8) !void {
+        @setRuntimeSafety(true);
         if (dst.len > s.size - s.at) return error.BadState;
         const f = s.f orelse {
             @memcpy(dst, s.b[@intCast(s.at)..][0..dst.len]);
@@ -173,6 +174,7 @@ pub fn load(io: std.Io, a: std.mem.Allocator, path: []const u8, st: *State, prom
 }
 
 pub fn fill(a: std.mem.Allocator, st: *State, in: *Source, prompt: []const u32, variant: u64) !?usize {
+    @setRuntimeSafety(true);
     if (st.kv_f32) return null;
     var h: Header = undefined;
     try in.get(std.mem.asBytes(&h));

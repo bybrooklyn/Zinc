@@ -37,6 +37,7 @@ pub fn sign(a: std.mem.Allocator, kp: Ed.KeyPair, manifest: []const u8) ![]u8 {
 }
 
 fn field(text: []const u8, name: []const u8, out: []u8) !void {
+    @setRuntimeSafety(true);
     var it = std.mem.tokenizeScalar(u8, text, '\n');
     if (!std.mem.eql(u8, it.next() orelse "", if (out.len == 32 and std.mem.eql(u8, name, "seed")) "zir-key 1" else "zir-sig 1")) return error.BadFormat;
     while (it.next()) |line| {

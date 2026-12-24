@@ -309,6 +309,7 @@ pub const Store = struct {
 };
 
 fn stemOf(name: []const u8) []const u8 {
+    @setRuntimeSafety(true);
     for ([_][]const u8{ ".tar.gz", ".tgz", ".zip", ".tar" }) |e| if (std.ascii.endsWithIgnoreCase(name, e)) return name[0 .. name.len - e.len];
     return name;
 }
@@ -325,6 +326,7 @@ pub fn checkConv(c: []const u8) !void {
 
 /// A base name safe on disk: no separators, no control characters, not "." or "..".
 fn cleanName(a: std.mem.Allocator, in: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     const base = std.fs.path.basename(std.mem.replaceOwned(u8, a, in, "\\", "/") catch in);
     var out = try a.dupe(u8, if (base.len > 200) base[base.len - 200 ..] else base);
     for (out) |*c| if (c.* < 0x20 or c.* == '/' or c.* == 0x7f) {
@@ -336,6 +338,7 @@ fn cleanName(a: std.mem.Allocator, in: []const u8) ![]const u8 {
 
 /// A relative path inside a workspace, or error.BadPath.
 pub fn cleanPath(a: std.mem.Allocator, in: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     var parts: std.ArrayList([]const u8) = .empty;
     var it = std.mem.tokenizeAny(u8, in, "/\\");
     while (it.next()) |p| {
