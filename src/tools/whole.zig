@@ -12,8 +12,9 @@ const Dir = std.Io.Dir;
 const File = std.Io.File;
 const is_linux = builtin.os.tag == .linux;
 
-/// For tests: as on a drive that has no files without a name.
-pub var named = false;
+/// For tests: as on a drive that has no files without a name; and no hard links or renames that
+/// spare what is there, either (exFAT, some network drives).
+pub var drive: enum { good, named, poor } = .good;
 
 /// `old`: what is in the file now; null: there is none. `rel` has no link in it (Project.plain).
 /// error.PathAlreadyExists: something else is in it by now, and stays.
@@ -33,13 +34,18 @@ pub fn put(io: std.Io, dir: Dir, rel: []const u8, old: ?[]const u8, new: []const
         if (s.nlink > 1) return within(io, f.?, old.?, new);
     }
     var last: anyerror = undefined;
-    for ([_]bool{ named or !is_linux, true }) |with_name| {
+    for ([_]bool{ drive != .good or !is_linux, true }) |with_name| {
         if (beside(io, at, name, f, was, new, with_name)) |_| return else |e| switch (e) {
             error.NoSpaceLeft, error.DiskQuota, error.FileTooBig, error.InputOutput, error.HardwareFailure, error.PathAlreadyExists => return e,
             else => last = e,
         }
     }
-    return if (f) |x| within(io, x, old.?, new) else last;
+    if (f) |x| return within(io, x, old.?, new);
+    if (last == error.AccessDenied or last == error.PermissionDenied) return last;
+    const x = try at.createFile(io, name, .{ .exclusive = true, .permissions = .fromMode(0o644) }); // there is nothing to lose
+    defer x.close(io);
+    errdefer at.deleteFile(io, name) catch {};
+    try write(io, x, new);
 }
 
 fn beside(io: std.Io, at: Dir, name: []const u8, f: ?File, was: ?File.Stat, new: []const u8, with_name: bool) !void {
@@ -55,6 +61,7 @@ fn beside(io: std.Io, at: Dir, name: []const u8, f: ?File, was: ?File.Stat, new:
     errdefer if (there) at.deleteFile(io, tmp) catch {};
     if (f) |x| try alike(io, x, t, was.?);
     try write(io, t, new);
+    if (f == null and drive == .poor) return error.OperationUnsupported;
     if (f == null) return if (there) at.renamePreserve(tmp, at, name, io) else t.hardLink(io, at, name, .{});
     if (!there) try t.hardLink(io, at, tmp, .{});
     there = true;

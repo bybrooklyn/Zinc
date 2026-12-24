@@ -75,9 +75,9 @@ test "whole: a change that does not fit on the drive leaves the file as it was, 
     try b.p.dir.writeFile(io, .{ .sub_path = "a.txt", .data = old });
     _ = try b.sh("cp a.txt b.txt; ln b.txt second.txt");
     const long = try times(a, "more\n", 1000);
-    for ([_]bool{ false, true }) |named| {
-        whole.named = named;
-        defer whole.named = false;
+    for ([_]@TypeOf(whole.drive){ .good, .named, .poor }) |drive| {
+        whole.drive = drive;
+        defer whole.drive = .good;
         const f = try Full.begin(4000);
         defer f.end();
         for ([_][]const u8{ "a.txt", "b.txt" }) |path| { // the second has two names: it is written in place
@@ -103,9 +103,14 @@ test "whole: mode, owner, attributes, links and second names stay" {
     const acl = [_]u8{ 2, 0, 0, 0, 1, 0, 7, 0, 255, 255, 255, 255, 2, 0, 4, 0, 254, 255, 0, 0, 4, 0, 5, 0, 255, 255, 255, 255, 16, 0, 5, 0, 255, 255, 255, 255, 32, 0, 1, 0, 255, 255, 255, 255 };
     const attrs = linux.errno(linux.fsetxattr(f.handle, "user.note", "mine", 4, 0)) == .SUCCESS;
     const acls = linux.errno(linux.fsetxattr(f.handle, "system.posix_acl_access", &acl, acl.len, 0)) == .SUCCESS;
-    for ([_]bool{ false, true }, [_][]const u8{ "new", "newer" }, [_][]const u8{ "old", "new" }) |named, new, old| {
-        whole.named = named;
-        defer whole.named = false;
+    for ([_]@TypeOf(whole.drive){ .good, .named, .poor }, [_][]const u8{ "new", "newer", "newest" }, [_][]const u8{ "old", "new", "newer" }) |drive, new, old| {
+        whole.drive = drive;
+        defer whole.drive = .good;
+        try testing.expect((try b.p.write(a, "made/one", new)).ok); // a new file, then the same again
+        try testing.expect((try b.p.write(a, "made/one", old)).ok);
+        try testing.expectError(error.PathAlreadyExists, whole.put(io, b.p.dir, "made/one", null, "x"));
+        try b.expect("644 one\n", "stat -c '%a %n' made/one | sed s,made/,,; ls -A made | grep -v one || true");
+        _ = try b.sh("rm -r made");
         for ([_][]const u8{ "lx", "two", "ld/in", "shut" }) |path| {
             const r = try b.p.change(a, path, old, new);
             testing.expect(r.ok) catch |e| {
