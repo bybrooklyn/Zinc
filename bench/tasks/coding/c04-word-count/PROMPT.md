@@ -1,0 +1,2 @@
+Add `--words` and `--chars` to counts.py. Like `--lines`, each prints only its own number. When more than one of the three is given, print the chosen numbers with one space between them, always in the order lines, words, chars, whatever the order on the command line. Add tests for the new flags to test_counts.py; `python3 -m unittest test_counts` has to pass.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

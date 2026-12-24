@@ -1,0 +1,35 @@
+"""Zinc: `zinc -p` on a running server (it reads the port from ZINC_PORT)."""
+import json
+from .base import Harness, Turn, events, step, write
+
+KIND = {'run_command': 'command', 'read_file': 'read', 'write_file': 'write', 'edit_file': 'edit'}
+
+
+class H(Harness):
+    name, program = 'zinc', 'zinc'
+
+    def prepare(self, home, m):
+        write(home, '.zinc/settings.json', {'tools': {'enabled': True, 'mode': 'auto'}})
+
+    def env(self, m):
+        return {'ZINC_PORT': str(m.port)}
+
+    def command(self, m, prompt, first, seconds):
+        return [self.exe()] + ([] if first else ['-c']) + ['-p', prompt, '--output-format', 'stream-json', '--timeout', str(seconds)]
+
+    def parse(self, lines):
+        steps, said, answer = [], '', ''
+        for d in events(lines):
+            t = d.get('type')
+            if t == 'text_delta':
+                said += d.get('text', '')
+            elif t == 'tool_result':
+                try:
+                    a = json.loads(d.get('arguments') or '{}')
+                except ValueError:
+                    a = {}
+                said += '\n'
+                steps.append(step(KIND.get(d.get('name'), 'other'), a.get('command') or a.get('path') or a, d.get('ok'), f"{d.get('summary', '')}\n{d.get('preview', '')}"))
+            elif t == 'final':
+                answer = d.get('text', '')
+        return Turn(steps, answer, said + '\n' + answer)

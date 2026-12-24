@@ -1,0 +1,18 @@
+{
+  "title": "A ring buffer that loses its order",
+  "language": "zig",
+  "level": 1,
+  "minutes": 10,
+  "kind": "bug",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "wraps": "the order holds after the end of the array",
+    "peek": "peek looks at the item it names, also after the wrap",
+    "generic_size": "it works for every capacity"
+  },
+  "keep": {
+    "full_and_empty": "a full and an empty buffer still say so",
+    "tests_same": "the given tests are still there"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

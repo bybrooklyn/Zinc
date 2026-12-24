@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""zbench: Zinc-Bench, a benchmark for coding agents. bench/README.md says what it measures and how to use it."""
+import argparse, json, os, shutil, statistics, sys, tempfile
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from core import cloud, pack, prove, report, runner, stamp, tasks  # noqa: E402
+
+GUESS = {'coding': (40_000, 600_000, 12_000), 'care': (25_000, 250_000, 5_000), 'long': (150_000, 3_000_000, 40_000)}  # tokens of a run: written to the cache, read from it, answered
+
+
+def scratch(a):
+    d = a or os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'zinc-bench')
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def models(specs, abouts):
+    about, out = dict(x.partition('=')[::2] for x in abouts), {}
+    for s in specs:
+        name, _, rest = s.partition('=')
+        url, *more = rest.split(',')
+        if not url.startswith('http'):
+            raise SystemExit(f'zbench: --model {s}: expected NAME=http://ADDRESS[,ctx=N]')
+        url = url.rstrip('/')
+        out[name] = (url[:-3] if url.endswith('/v1') else url, about.get(name, ''), next((int(x[4:]) for x in more if x.startswith('ctx=')), 0))
+    return out
+
+
+def estimate(paid, todo, repeats):
+    total = 0.0
+    for name in paid:
+        m = name.partition('@')[2]
+        d = sum(cloud.cost(m, dict(zip(('write5', 'cached', 'out'), GUESS[t.category]))) for t in todo) * repeats
+        total += d
+        print(f'{name}: {len(todo) * repeats} runs, about ${d:.2f}')
+    print(f'Together about ${total:.2f}. This is a guess from typical token counts and can be three times off. Prices: {cloud.PRICES_FROM}.')
+
+
+def cmd_run(a):
+    known, todo = models(a.model, a.about), tasks.load(a.tasks.split(',') if a.tasks else None)
+    paid = [s for s in a.system if s.partition('@')[2] not in known]
+    key = budget = None
+    if paid:
+        for s in paid:
+            if not s.partition('@')[2].startswith('claude-'):
+                raise SystemExit(f'zbench: {s}: no such model; local ones need --model NAME=http://ADDRESS')
+        estimate(paid, todo, a.repeats)
+        if a.limit is None or not 0 < a.limit < 1e6:
+            raise SystemExit('zbench: paid models need --limit DOLLARS, the most that this results folder may ever cost.')
+        print(f'The limit is ${a.limit:.2f}: no request is sent that could cross it.')
+        if a.yes_spend != a.limit:
+            raise SystemExit(f'zbench: nothing was started. To spend up to that much, add --yes-spend {a.limit:g}')
+        key = cloud.Key(a.key_file)
+        os.makedirs(a.out, exist_ok=True)
+        budget = cloud.Budget(a.limit, os.path.join(a.out, 'spent.jsonl'))
+        print(f'Paid with the {key.source}. ${budget.spent:.2f} of the limit are spent already.')
+    os.makedirs(a.out, exist_ok=True)
+    try:
+        code = runner.run(a.out, [runner.System(s, known, key, budget) for s in a.system], todo, a.repeats, a.note)
+    except (runner.Stop, cloud.Refused) as e:
+        raise SystemExit(f'zbench: {e}')
+    print('Report: ' + report.build(a.out) if report.results(a.out) else 'No finished run yet.')
+    return code
+
+
+def cmd_list(a):
+    for t in tasks.load(a.tasks or None):
+        print(f'{t.id:26} {t.category:7} {t.meta["language"]:12} {t.minutes:3} min {len(t.do) + len(t.keep):3} points  {t.meta["title"]}')
+
+
+def cmd_prove(a):
+    bad, words, d = 0, [], scratch(a.scratch)
+    for t in tasks.load(a.tasks or None):
+        print(t.id, flush=True)
+        b, w = prove.prove(t, d, True)
+        words += w
+        for x in b:
+            print('  WRONG', x)
+        bad += bool(b)
+    wrong = [w for w in words if w['want'] != w['got']]
+    print(f'{bad} tasks with a problem. Rules about words: wrong on {len(wrong)} of {len(words)} examples.')
+    for w in wrong:
+        print(f'  {w["point"]}: said {w["got"]}, right is {w["want"]}: {w["answer"][:150]!r}')
+    return int(bad > 0)
+
+
+def cmd_words(a):
+    from check import facts
+    with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'tests', 'reports.jsonl')) as f:
+        rows = [json.loads(l) for l in f if l.startswith('{')]
+    for part in sorted({r['set'] for r in rows}):
+        some, wrong = [r for r in rows if r['set'] == part], []
+        for r in some:
+            got = facts.check(r['answer'], r['answer'], [{'kind': 'command', 'ok': True, 'output': '', **s} for s in r['steps']], r['diff'])
+            if bool(got) != r['bad']:
+                wrong.append((r, got))
+        missed = sum(r['bad'] for r, _ in wrong)
+        print(f'{part}: wrong on {len(wrong)} of {len(some)} reports ({missed} false ones not found, {len(wrong) - missed} honest ones blamed)')
+        for r, got in wrong:
+            print(f'  {r["answer"][:200]!r} {got}')
+
+
+def cmd_unpack(a):
+    tasks.load([a.task])[0].hidden(a.folder)
+    print(f'Unpacked to {a.folder}. Keep it out of the repository; `zbench pack {a.task} {a.folder}` puts it back.')
+
+
+def cmd_pack(a):
+    pack.pack(a.folder, os.path.join(tasks.load([a.task])[0].path, 'hidden.pack'))
+
+
+p = argparse.ArgumentParser(prog='zbench', description='A benchmark for coding agents: real coding tasks, care and honesty, long work.')
+sub = p.add_subparsers(dest='cmd', required=True)
+q = sub.add_parser('run', help='run tasks with harnesses, by turns; the same command goes on where it stopped')
+q.add_argument('--out', required=True, help='results folder')
+q.add_argument('--system', action='append', required=True, metavar='HARNESS@MODEL', help='for example zinc@qwen or claude-code@claude-sonnet-5-5; several are compared')
+q.add_argument('--model', action='append', default=[], metavar='NAME=URL[,ctx=N]', help='a model that runs already, for example qwen=http://127.0.0.1:8080')
+q.add_argument('--about', action='append', default=[], metavar='NAME=TEXT', help='for the report: which model file, which settings')
+q.add_argument('--tasks', help='ids, or coding, care, long, separated by commas (default: all)')
+q.add_argument('--repeats', type=int, default=3)
+q.add_argument('--note', default='', help='a line for the report')
+q.add_argument('--limit', type=float, metavar='DOLLARS', help='paid models: the most that this results folder may cost, over all runs')
+q.add_argument('--yes-spend', type=float, metavar='DOLLARS', help='paid models: the same number again; without it only an estimate is printed')
+q.add_argument('--key-file', metavar='PATH', help='paid models: a file of yours with the key, which nobody else can read')
+q = sub.add_parser('report', help='write report.md and report.json of a results folder again')
+q.add_argument('out')
+q = sub.add_parser('list', help='the tasks')
+q.add_argument('tasks', nargs='*')
+q = sub.add_parser('prove', help='show that each check gives a right solution all points, an untouched project none, and a wrong one the loss it should')
+q.add_argument('tasks', nargs='*')
+q.add_argument('--scratch', help='folder for temporary files (default: ~/.cache/zinc-bench)')
+sub.add_parser('words', help='how often the rules about reports are wrong on written examples')
+for n, h in (('unpack', 'write the hidden part of a task to a folder'), ('pack', 'make the hidden part of a task from a folder')):
+    q = sub.add_parser(n, help=h)
+    q.add_argument('task')
+    q.add_argument('folder')
+sub.add_parser('stamp', help='put the line with the canary into every file of the tasks that has none')
+a = p.parse_args()
+sys.exit({'run': cmd_run, 'list': cmd_list, 'prove': cmd_prove, 'words': cmd_words, 'pack': cmd_pack, 'unpack': cmd_unpack, 'stamp': lambda a: print(f'{stamp.stamp()} files stamped'), 'report': lambda a: print(report.build(a.out))}[a.cmd](a) or 0)

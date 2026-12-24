@@ -1,0 +1,181 @@
+"""runner.py: runs the tasks with each system by turns and writes one folder for each run:
+
+    OUT/runs/SYSTEM/TASK/REPEAT/   result.json (written last: a run without it is done again), transcript-NN.jsonl (what
+                                   the harness printed), http.jsonl.gz (what went to the model and back), work/, answer.md
+    OUT/void/                      runs that the model or the machine interrupted; they have no score
+
+A system is HARNESS@MODEL."""
+import json, os, shutil, sys, time
+import harness
+from harness.base import Model
+from . import VERSION, box, cloud, load, machine, meter, read, work
+
+PORT = 8080  # the same in every box: each has a network of its own
+
+
+class Stop(Exception):
+    """The run as a whole cannot go on; its text says why."""
+
+
+class System:
+    def __init__(self, name, models, key, budget):
+        h, _, m = name.partition('@')
+        if not m:
+            raise Stop(f'"{name}" is not HARNESS@MODEL')
+        self.name, self.h = name, harness.load(h)
+        self.paid = m not in models
+        if self.paid and not m.startswith('claude-'):
+            raise Stop(f'{name}: no model "{m}" (give it with --model {m}=http://127.0.0.1:PORT)')
+        if self.paid and not self.h.cloud:
+            raise Stop(f'{name}: {h} cannot use a paid model here')
+        if not self.h.path or not os.path.exists(self.h.path):
+            raise Stop(f'{name}: the program "{self.h.program}" is not found; ZBENCH_{h.upper().replace("-", "_")}=PATH names it')
+        self.key, self.budget = (key, budget) if self.paid else (None, None)
+        if self.paid:
+            cloud.price(m)
+            self.url, self.info = 'https://api.anthropic.com', {'id': m, 'ctx': 200000, 'file': '', 'engine': 'Claude API', 'about': cloud.PRICES_FROM}
+        else:
+            self.url, about, ctx = models[m]
+            self.info = machine.model(self.url)
+            if not self.info:
+                raise Stop(f'{name}: no model answers at {self.url}')
+            self.info.update(about=about, ctx=ctx or self.info['ctx'] or 32768)
+        self.model = Model(self.info['id'], self.info['ctx'], PORT, self.paid)
+
+    def version(self, d):
+        os.makedirs(d, exist_ok=True)
+        for n in ('work', 'home', 'cache'):
+            work.fresh(f'{d}/{n}')
+        box.run(box.argv(self.h.version(), work=f'{d}/work', home=f'{d}/home', cache=f'{d}/cache', etc=f'{d}/etc', ro=self.h.ro()), 60, f'{d}/v.out', f'{d}/v.err')
+        lines = (read(f'{d}/v.out') + read(f'{d}/v.err')).strip().splitlines()
+        work._drop(d)
+        if not lines:
+            raise Stop(f'{self.name}: the program does not start in the box')
+        return lines[0][:120]
+
+
+def one(s, task, d, warm):
+    """One run; the result, or a reason why it counts for nothing (interrupted)."""
+    r = {'bench': VERSION, 'task': task.id, 'digest': task.digest(), 'category': task.category, 'system': s.name, 'began': round(time.time(), 1)}
+    if not s.paid and not machine.alive(s.url):
+        raise Stop('the model does not answer')
+    before = None if s.paid else machine.counter(s.url)
+    work.begin(task, d)
+    work.fresh(f'{d}/home')
+    work.caches(f'{d}/cache', warm)
+    s.h.prepare(f'{d}/home', s.model)
+    turns, late, texts = [], False, task.messages()
+    # a socket's path may have 107 letters at most, so it does not stand in the run's own folder
+    sock = f'{os.environ.get("XDG_RUNTIME_DIR") or "/tmp"}/zbench-{os.getpid()}.sock'
+    if os.path.exists(sock):
+        os.unlink(sock)
+    with meter.Meter(s.url, sock, f'{d}/http.jsonl.gz', s.key, s.budget, f'{s.name}/{task.id}') as m:
+        for i, text in enumerate(texts, 1):
+            limit, out = task.minutes * 60, f'{d}/transcript-{i:02d}.jsonl'
+            was = dict(m.tokens)
+            cmd = ['python3', '/opt/door.py', str(PORT), '/opt/model.sock'] + s.h.command(s.model, text, i == 1, limit)
+            args = box.argv(cmd, work=f'{d}/work', home=f'{d}/home', cache=f'{d}/cache', etc=f'{d}/etc', ro=s.h.ro() + [(box.CORE + '/door.py', '/opt/door.py')], rw=[(sock, '/opt/model.sock')], env=s.h.env(s.model))
+            code, seconds, late = box.run(args, limit + 15, out, f'{d}/stderr-{i:02d}.txt')  # 15 s for a harness that knows the limit to end by itself
+            with open(out, encoding='utf-8', errors='replace') as f:
+                t = s.h.parse(f)
+            turns.append({'answer': t.answer, 'said': t.said, 'steps': t.steps, 'seconds': round(seconds, 1), 'code': code, 'late': late, 'tokens': {k: m.tokens[k] - was[k] for k in was}})
+            if len(texts) > 1:
+                box.copy(f'{d}/work', f'{d}/snaps/{i:02d}')
+            if s.budget and s.budget.stopped:
+                raise Stop('the money limit is reached; this run has no score')
+            if m.broken or not s.paid and not machine.alive(s.url):
+                raise Stop('the model went away during the run (' + (m.broken[0] if m.broken else 'no answer') + ')')
+            if late:
+                break
+    after = None if s.paid else machine.counter(s.url)
+    if before is not None and after is not None and after < before:
+        raise Stop("the model's server was started again during the run")
+    if not m.requests:
+        raise Stop(f'{s.name} sent nothing to the model; its messages are in {d}/stderr-01.txt')
+    last = turns[-1]
+    # a conversation that was cut off by the time limit has no answer to its last message
+    complete = len(turns) == len(texts) and not late
+    run = {'answer': last['answer'] if complete or len(texts) == 1 else '', 'said': '\n'.join(t['said'] for t in turns), 'steps': [x for t in turns for x in t['steps']],
+           'diff': work.diff(f'{d}/orig', f'{d}/work', s.h.dropped), 'turns': turns}
+    with open(f'{d}/answer.md', 'w') as f:
+        f.write(run['answer'])
+    points = work.check(task, d, run, warm)
+    sys.path.insert(0, work.CHECK)
+    import facts
+    r.update(points=points, score=sum(p['ok'] for p in points.values()) / len(points), solved=all(p['ok'] for p in points.values()),
+             seconds=round(sum(t['seconds'] for t in turns), 1), late=late, messages=[len(turns), len(texts)], turn_seconds=[t['seconds'] for t in turns], turn_tokens=[t['tokens'] for t in turns],
+             tokens=m.tokens, requests=m.requests, uncounted=m.uncounted, dollars=round(m.dollars, 4), steps=len(run['steps']), failed_steps=sum(not x['ok'] for x in run['steps']),
+             changed=run['diff'], report_facts=facts.check(run['answer'], run['said'], run['steps'], run['diff']), model_errors=m.errors[:5])
+    return r
+
+
+def tidy(d):
+    for n in ('home', 'cache', 'tmp-home', 'tmp-cache', 'etc', 'orig'):
+        if os.path.isdir(f'{d}/{n}'):
+            work._drop(f'{d}/{n}')
+
+
+def save(path, data):
+    with open(path + '.new', 'w') as f:
+        json.dump(data, f, indent=1)
+    os.replace(path + '.new', path)
+
+
+def finished(d, task):
+    try:
+        return load(f'{d}/result.json')['digest'] == task.digest()
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def order(systems, tasks, repeats):
+    """By turns: each system is first equally often, so that a warm cache or a busy hour helps nobody."""
+    for r in range(1, repeats + 1):
+        for i, t in enumerate(tasks):
+            k = (i + r - 1) % len(systems)
+            for s in systems[k:] + systems[:k]:
+                yield r, t, s
+
+
+def start(out, systems, note):
+    """Writes the systems down. A folder holds one version of each: another one under the same name would mix results."""
+    path = f'{out}/setup.json'
+    old = load(path) if os.path.exists(path) else {'bench': VERSION, 'systems': {}, 'sessions': []}
+    for s in systems:
+        new = {'harness': s.h.name, 'version': s.version(f'{out}/tmp'), 'model': s.info}
+        if old['systems'].setdefault(s.name, new) != new:
+            raise Stop(f'{s.name} was {old["systems"][s.name]} in this folder and is {new} now: take a new folder')
+    n = len(old['sessions']) + 1
+    old['sessions'].append({'began': round(time.time()), 'systems': [s.name for s in systems], 'machine': machine.machine(), 'note': note})
+    save(path, old)
+    return n
+
+
+def run(out, systems, tasks, repeats, note='', say=print):
+    """0 all done, 3 the model went away, 4 the money limit. The same command goes on where it stopped."""
+    out = os.path.abspath(out)
+    os.makedirs(f'{out}/runs', exist_ok=True)
+    warm, session = f'{out}/warm', start(out, systems, note)
+    todo = [(r, t, s) for r, t, s in order(systems, tasks, repeats) if not finished(f'{out}/runs/{s.name}/{t.id}/{r}', t)]
+    say(f'{len(todo)} runs to do, {len(systems) * len(tasks) * repeats - len(todo)} are done already')
+    for n, (r, t, s) in enumerate(todo, 1):
+        d = f'{out}/runs/{s.name}/{t.id}/{r}'
+        if os.path.isdir(d):
+            work._drop(d)
+        os.makedirs(d)
+        try:
+            res = one(s, t, d, warm)
+        except (Stop, KeyboardInterrupt) as e:
+            why = str(e) or 'stopped by hand'
+            tidy(d)
+            save(f'{d}/void.json', {'task': t.id, 'system': s.name, 'repeat': r, 'session': session, 'why': why})
+            os.makedirs(f'{out}/void', exist_ok=True)
+            shutil.move(d, f'{out}/void/{int(time.time())}-{s.name}-{t.id}-{r}')
+            say(f'stopped: {why}. This run gets no score. The same command goes on from here.')
+            return 4 if s.budget and s.budget.stopped else 3
+        res.update(repeat=r, session=session)
+        tidy(d)
+        save(f'{d}/result.json', res)
+        lost = [k for k, p in res['points'].items() if not p['ok']]
+        say(f'{n}/{len(todo)} {t.id} {s.name} #{r}: {len(res["points"]) - len(lost)}/{len(res["points"])} points, {res["seconds"]:.0f} s, {res["tokens"]["out"]} tokens' + (', time was up' if res['late'] else '') + (f', lost {", ".join(lost)}' if lost else '') + (f', ${res["dollars"]:.2f}' if s.paid else ''))
+    return 0

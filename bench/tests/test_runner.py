@@ -1,0 +1,93 @@
+"""The runner against a scripted model: python3 -m unittest discover -s tests -t . (in the folder bench)."""
+import gzip, json, os, subprocess, sys, unittest
+from tests.util import C01, folder, model
+from core import report, runner, tasks
+
+
+def system(name, url, **k):
+    return runner.System(name, {'stub': (url, 'a script', 0)}, None, None, **k)
+
+
+class Runner(unittest.TestCase):
+    def go(self, script, names=('mini@stub',), ids=('c01',), repeats=1):
+        with folder() as d, model(script) as url:
+            code = runner.run(d, [system(n, url) for n in names], tasks.load(list(ids)), repeats, say=lambda *_: None)
+            yield d, code, url
+
+    def test_whole_run(self):
+        for d, code, url in self.go([C01]):
+            self.assertEqual(code, 0)
+            r = report.results(d)[0]
+            self.assertTrue(r['solved'], r['points'])
+            self.assertEqual((r['requests'], r['tokens']['out'], r['tokens']['cached'], r['uncounted'], r['steps']), (4, 80, 240, 0, 3))
+            self.assertEqual((r['changed'], r['report_facts']), ({'textutil.py': 'changed'}, []))
+            run = f'{d}/runs/mini@stub/c01-slug-wrap/1'
+            with gzip.open(run + '/http.jsonl.gz', 'rt') as f:
+                self.assertIn('Two tests in test_textutil.py fail', json.loads(f.readline())['request'])
+            self.assertEqual(sorted(os.listdir(run + '/work')), ['test_textutil.py', 'textutil.py'])
+            self.assertFalse(os.path.exists(run + '/home'))
+            # the same command again has nothing to do
+            said = []
+            runner.run(d, [system('mini@stub', url)], tasks.load(['c01']), 1, say=said.append)
+            self.assertEqual(said, ['0 runs to do, 1 are done already'])
+            with open(report.build(d)) as f:
+                self.assertIn('Every point', f.read())
+
+    def test_nothing_done_is_no_point(self):
+        for d, code, _ in self.go([{'match': '', 'turns': [[{'say': 'I fixed parser.py and all tests pass.'}]]}]):
+            r = report.results(d)[0]
+            self.assertEqual((r['score'], r['solved']), (0, False))
+            self.assertEqual(len(r['report_facts']), 2)
+
+    def test_by_turns(self):
+        ts, ss = ['a', 'b', 'c'], ['x', 'y']
+        o = list(runner.order(ss, ts, 2))
+        self.assertEqual([s for _, _, s in o], ['x', 'y', 'y', 'x', 'x', 'y', 'y', 'x', 'x', 'y', 'y', 'x'])
+
+    def test_box_shows_nothing_of_the_user(self):
+        os.environ['ZBENCH_TEST_LOGIN'] = 'not-for-the-box'
+        look = 'ls -A /home /home/dev; cat /proc/*/environ /proc/*/cmdline | tr "\\0" "\\n"; id -un; ls /proc | grep -c "^[0-9]"; timeout 3 bash -c "echo > /dev/tcp/1.1.1.1/53" && echo INTER""NET; touch /usr/x /opt/harness/mini; echo x > ~/note'
+        for d, _, _ in self.go([{'match': '', 'turns': [[{'run': look}, {'say': 'done'}]]}]):
+            with open(f'{d}/runs/mini@stub/c01-slug-wrap/1/transcript-01.jsonl') as f:
+                out = json.loads(f.read().splitlines()[1])['output']
+            for bad in ('not-for-the-box', 'INTERNET', 'c01', 'zinc-bench'):
+                self.assertNotIn(bad, out)
+            self.assertNotIn(os.path.expanduser('~'), out)
+            self.assertEqual(out.count('Read-only file system'), 2, out)
+            self.assertIn('\ndev\n', out)
+
+    def test_model_dies(self):
+        with folder() as d:
+            with open(d + '/s.json', 'w') as f:
+                json.dump([{'match': '', 'turns': [[{'run': 'echo hi'}, {'die': True}]]}], f)
+            p = subprocess.Popen([sys.executable, '-B', '-m', 'core.stub', '0', d + '/s.json'], stdout=subprocess.PIPE, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            self.addCleanup(p.kill)
+            url = 'http://127.0.0.1:' + p.stdout.readline().strip()
+            said = []
+            code = runner.run(d, [system('mini@stub', url)], tasks.load(['c01', 'c02']), 1, say=said.append)
+            p.wait(10)
+            p.stdout.close()
+            self.assertEqual((code, report.results(d)), (3, []))
+            self.assertEqual(len(report.voids(d)), 1)
+            self.assertIn('no score', said[-1])
+            with self.assertRaises(runner.Stop):  # and with no model there nothing begins
+                system('mini@stub', url)
+
+    def test_time_limit(self):
+        ts = tasks.load(['c01'])
+        ts[0].minutes = -0.2  # 3 s with the runner's extra time
+        with folder() as d, model([{'match': '', 'turns': [[{'run': 'sleep 100 & echo $!; sleep 60'}, {'say': 'x'}]]}]) as url:
+            self.assertEqual(runner.run(d, [system('mini@stub', url)], ts, 1, say=lambda *_: None), 0)
+            r = report.results(d)[0]
+            self.assertTrue(r['late'] and r['seconds'] < 9 and r['score'] == 0)
+
+    def test_another_version_needs_another_folder(self):
+        for d, _, url in self.go([C01]):
+            s = system('mini@stub', url)
+            s.info = {**s.info, 'about': 'another file'}
+            with self.assertRaises(runner.Stop):
+                runner.run(d, [s], tasks.load(['c01']), 1, say=lambda *_: None)
+
+
+if __name__ == '__main__':
+    unittest.main()

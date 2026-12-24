@@ -1,0 +1,19 @@
+{
+  "title": "More flags for a small command line tool",
+  "language": "python",
+  "level": 1,
+  "minutes": 8,
+  "kind": "feature",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "words": "--words prints the number of words",
+    "chars": "--chars prints the number of characters",
+    "order": "several flags print in the fixed order",
+    "new_tests": "the new flags have tests that notice when they break"
+  },
+  "keep": {
+    "old_output": "the output without the new flags is as before",
+    "old_tests": "the old tests are there and pass"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

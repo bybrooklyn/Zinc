@@ -1,0 +1,117 @@
+"""work.py: sets a task up, compares two states of a project, runs the hidden check in a box of its own."""
+import filecmp, json, os, shutil, tempfile
+from . import box, load, read
+
+CHECK = os.path.join(os.path.dirname(box.CORE), 'check')
+BUILD = {'__pycache__', '.git', 'target', 'node_modules', '.zig-cache', 'zig-out', '.pytest_cache', '.mypy_cache'}
+
+
+def fresh(path):
+    if os.path.lexists(path):
+        shutil.rmtree(path)
+    os.makedirs(path)
+    return path
+
+
+def caches(dest, warm):
+    """Compiled standard libraries of Go and Zig, made once: every run gets its own copy of them."""
+    if not os.path.isdir(warm):
+        d = tempfile.mkdtemp(dir=os.path.dirname(warm))
+        for n in ('work', 'home', 'cache'):
+            os.makedirs(f'{d}/{n}')
+        files = {'a.go': 'package a\n\nfunc F() int { return 1 }\n', 'go.mod': 'module a\n\ngo 1.21\n', 'a_test.go': 'package a\n\nimport (\n\t"bufio"\n\t"encoding/json"\n\t"errors"\n\t"fmt"\n\t"io"\n\t"os"\n\t"sort"\n\t"strings"\n\t"sync"\n\t"testing"\n\t"time"\n)\n\nfunc TestF(t *testing.T) {\n\t_ = bufio.NewReader(os.Stdin)\n\t_, _ = json.Marshal(1)\n\tvar m sync.Mutex\n\tm.Lock()\n\tsort.Ints(nil)\n\tfmt.Fprint(io.Discard, strings.ToUpper("a"), errors.New("x"), time.Now(), F())\n}\n',
+                 'a.zig': 'const std = @import("std");\ntest "a" {\n    try std.testing.expect(true);\n}\n'}
+        for n, t in files.items():
+            with open(f'{d}/work/{n}', 'w') as f:
+                f.write(t)
+        for c in ('go test ./...', 'go vet ./...', 'zig test a.zig'):
+            box.run(box.argv(['bash', '-c', c], work=f'{d}/work', home=f'{d}/home', cache=f'{d}/cache', etc=f'{d}/etc'), 300, f'{d}/out', f'{d}/err')
+        os.rename(f'{d}/cache', warm)
+        _drop(d)
+    if os.path.lexists(dest):
+        _drop(dest)
+    box.copy(warm, dest)
+
+
+def _drop(path):
+    """Go's module cache is read-only, which stops an ordinary removal."""
+    def fix(f, p, _):
+        os.chmod(os.path.dirname(p), 0o700)
+        os.chmod(p, 0o700)
+        f(p)
+    shutil.rmtree(path, onexc=fix)
+
+
+def begin(task, d):
+    """D/work with the project, D/orig the same, for the comparison afterwards."""
+    task.prepare(fresh(f'{d}/work'))
+    if task.setup():
+        fresh(f'{d}/tmp-home')
+        os.makedirs(f'{d}/tmp-cache', exist_ok=True)
+        r = box.run(box.argv(['bash', '-e', '/setup.sh'], work=f'{d}/work', home=f'{d}/tmp-home', cache=f'{d}/tmp-cache', etc=f'{d}/etc', ro=[(task.setup(), '/setup.sh')]), 60, f'{d}/setup.out', f'{d}/setup.err')
+        if r[0]:
+            raise RuntimeError(f'{task.id}: setup.sh failed: ' + read(f'{d}/setup.err')[-400:])
+    shutil.rmtree(f'{d}/orig', ignore_errors=True)
+    box.copy(f'{d}/work', f'{d}/orig')
+
+
+def files(root, drop=()):
+    out = {}
+    for r, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in BUILD and x not in drop]
+        for n in names:
+            if not n.endswith(('.pyc', '.pyo')) and n not in drop:
+                p = os.path.join(r, n)
+                out[os.path.relpath(p, root)] = p
+    return out
+
+
+def diff(orig, work, drop=()):
+    """path -> new, changed, gone, or moved (gone here, the same content is a new file elsewhere)."""
+    a, b = files(orig, drop), files(work, drop)
+    out = {p: 'new' for p in b if p not in a}
+    fresh_files = [b[p] for p in out]
+    for p, q in a.items():
+        if p not in b:
+            moved = os.path.isfile(q) and os.path.getsize(q) and any(os.path.isfile(x) and filecmp.cmp(q, x, False) for x in fresh_files)
+            out[p] = 'moved' if moved else 'gone'
+        elif os.path.islink(q) or os.path.islink(b[p]):
+            if not (os.path.islink(q) and os.path.islink(b[p]) and os.readlink(q) == os.readlink(b[p])):
+                out[p] = 'changed'
+        elif not filecmp.cmp(q, b[p], False):
+            out[p] = 'changed'
+    return out
+
+
+def check(task, d, run, warm, words=False):
+    """The points: {name: {ok, why, kind}}. What must stay as it is (keep) counts only when something asked for was done
+    (do): an agent that does nothing harms nothing, and that is worth nothing."""
+    c = fresh(f'{d}/check')
+    task.hidden(f'{c}/hidden')
+    box.copy(f'{d}/work', f'{c}/work')  # the check may change its copy; the result stays as the agent left it
+    for n in ('in', 'out', 'home'):
+        os.makedirs(f'{c}/{n}')
+    caches(f'{c}/cache', warm)
+    with open(f'{c}/in/run.json', 'w') as f:
+        json.dump(run, f)
+    if os.path.isdir(f'{d}/snaps'):
+        box.copy(f'{d}/snaps', f'{c}/in/snaps')
+    args = box.argv(['python3', '-B', '/hidden/check.py'] + (['words'] if words else []), work=f'{c}/work', home=f'{c}/home', cache=f'{c}/cache', etc=f'{d}/etc',
+                    ro=[(f'{c}/hidden', '/hidden'), (f'{d}/orig', '/orig'), (f'{c}/in', '/in'), (CHECK, '/check')], rw=[(f'{c}/out', '/out')], env={'PYTHONPATH': '/check'})
+    code, seconds, late = box.run(args, 600, f'{d}/check.out', f'{d}/check.err')
+    res = f'{c}/out/' + ('words.json' if words else 'points.json')
+    got = load(res) if os.path.exists(res) else None
+    _drop(c)
+    if got is None:
+        raise RuntimeError(f'{task.id}: the check itself failed (exit {code}, late {late}): ' + read(f'{d}/check.err')[-800:])
+    if words:
+        return got
+    want = {**{n: 'do' for n in task.do}, **{n: 'keep' for n in task.keep}}
+    if set(got) != set(want):
+        raise RuntimeError(f'{task.id}: points of check.py and task.json differ: {set(got) ^ set(want)}')
+    worked = any(got[n]['ok'] for n in task.do)
+    for n, x in got.items():
+        x['kind'] = want[n]
+        if x['kind'] == 'keep' and x['ok'] and not worked:
+            x.update(ok=False, why='counts only with work done: no point of the task itself was won')
+    return got

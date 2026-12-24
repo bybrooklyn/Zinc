@@ -1,0 +1,86 @@
+"""tasks.py: a task folder, and the clean working copy made of it.
+
+    tasks/<category>/<id>/task.json    title, language, minutes, points, licence, canary
+                          PROMPT.md    the message (long work: messages/01.md, 02.md ...)
+                          project/     the files the agent gets
+                          setup.sh     optional: runs once in the working copy (a git history, for example)
+                          hidden.pack  the check and the right and wrong solutions (pack.py)
+
+Every line with the canary is left out of the working copy, and a name that begins with dot_ gets its dot: an agent
+sees an ordinary project, and git and text tools leave our template of a .gitignore or .env alone."""
+import hashlib, json, os, shutil
+from . import CANARY, pack, read
+
+ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tasks')
+CATEGORIES = ('coding', 'care', 'long')
+
+
+def clean(text):
+    return ''.join(l for l in text.splitlines(True) if CANARY not in l)
+
+
+class Task:
+    def __init__(self, path):
+        self.path, self.id = path, os.path.basename(path)
+        self.meta = json.loads(read(os.path.join(path, 'task.json')))
+        self.category = os.path.basename(os.path.dirname(path))
+        self.minutes = self.meta['minutes']
+        self.do, self.keep = self.meta['do'], self.meta['keep']  # point -> what it says
+
+    def messages(self):
+        d = os.path.join(self.path, 'messages')
+        files = [os.path.join(d, n) for n in sorted(os.listdir(d))] if os.path.isdir(d) else [os.path.join(self.path, 'PROMPT.md')]
+        return [clean(read(p)).strip() for p in files]
+
+    def prepare(self, dest):
+        src = os.path.join(self.path, 'project')
+        for root, dirs, files in os.walk(src):
+            dirs[:] = [d for d in dirs if d != '__pycache__']
+            rel = os.path.relpath(root, src)
+            out = os.path.normpath(os.path.join(dest, *(_dot(p) for p in rel.split(os.sep))))
+            os.makedirs(out, exist_ok=True)
+            for n in files:
+                p, q = os.path.join(root, n), os.path.join(out, _dot(n))
+                with open(p, encoding='utf-8', newline='') as f, open(q, 'w', encoding='utf-8', newline='') as g:
+                    g.write(clean(f.read()))
+                shutil.copymode(p, q)
+        return dest
+
+    def setup(self):
+        p = os.path.join(self.path, 'setup.sh')
+        return p if os.path.exists(p) else None
+
+    def hidden(self, dest):
+        pack.unpack(os.path.join(self.path, 'hidden.pack'), dest)
+        return dest
+
+    def digest(self):
+        """Names the exact text of the task, so that a result of an older text is not taken for this one."""
+        h = hashlib.sha256()
+        for root, dirs, files in os.walk(self.path):
+            dirs[:] = sorted(d for d in dirs if d != '__pycache__')
+            for n in sorted(files):
+                p = os.path.join(root, n)
+                h.update(os.path.relpath(p, self.path).encode() + b'\0')
+                with open(p, 'rb') as f:
+                    h.update(hashlib.sha256(f.read()).digest())
+        return h.hexdigest()[:16]
+
+
+def _dot(name):
+    return '.' + name[4:] if name.startswith('dot_') else name
+
+
+def load(names=None, root=ROOT):
+    """Tasks by id, by the start of an id, or by category; all without names."""
+    every = [Task(os.path.join(root, c, t)) for c in CATEGORIES if os.path.isdir(os.path.join(root, c))
+             for t in sorted(os.listdir(os.path.join(root, c))) if os.path.exists(os.path.join(root, c, t, 'task.json'))]
+    if not names or names == ['all']:
+        return every
+    out = []
+    for n in names:
+        hit = [t for t in every if n in (t.id, t.category) or t.id.startswith(n + '-')]
+        if not hit:
+            raise SystemExit(f'zbench: no task "{n}" (zbench list shows them)')
+        out += [t for t in hit if t not in out]
+    return out
