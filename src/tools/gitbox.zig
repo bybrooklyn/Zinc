@@ -5,6 +5,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const libc = @import("../sys/pc.zig").c;
+const Held = @import("held.zig").Held;
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const join = std.fs.path.join;
@@ -15,6 +16,7 @@ const Kind = enum { none, dir, file, other };
 pub const Box = struct {
     io: std.Io,
     root: []const u8,
+    held: ?Held = null, // that folder: nothing is deleted once `root` leads elsewhere
     dir: ?[]const u8 = null, // this checkout's git folder
     was: Kind = .none, // .git, before the command
     args: std.ArrayList([]const u8) = .empty, // for bwrap, after the project's own bind
@@ -31,6 +33,7 @@ pub const Box = struct {
     /// is deleted.
     pub fn broken(b: *const Box) ?[]const u8 {
         for (b.absent.items) |p| if (kind(b.io, p) != .none) {
+            if (b.held) |h| if (!h.still(b.io, b.root)) return "its folder was moved or replaced";
             cwd().deleteTree(b.io, p) catch {};
             return "it made a file that decides what programs git runs";
         };

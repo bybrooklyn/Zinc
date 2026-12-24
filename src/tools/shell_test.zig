@@ -225,3 +225,34 @@ test "shell: settings that run programs, and hook scripts, are read-only inside 
     });
     try testing.expectEqualStrings("was p/.claude/hooks/x.sh\nwas p/.zinc/plugins/y\nwas p/tools/guard.sh\nnow\nhooks\n", r.text);
 }
+
+test "shell: a folder that is replaced while a command runs: nothing there is deleted or read" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    // the project has no .git; the folder that takes its place has one, with a hook in it
+    try b.tmp.dir.deleteTree(io, "p/.git");
+    try b.tmp.dir.createDirPath(io, "other/.git/hooks");
+    for ([_][2][]const u8{ .{ "other/.git/hooks/post-commit", "true\n" }, .{ "other/a.c", "SECRET\n" } }) |f| try b.tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    const Swap = struct {
+        d: std.Io.Dir,
+        done: bool = false,
+        fn f(ctx: *anyopaque) bool {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            if (s.done) return false;
+            s.done = true;
+            s.d.rename("p", s.d, "old", io) catch return true;
+            s.d.symLink(io, "other", "p", .{}) catch return true;
+            return false;
+        }
+    };
+    var s: Swap = .{ .d = b.tmp.dir };
+    const held = try @import("held.zig").Held.of(io, b.root);
+    defer held.close(io);
+    const r = shell.run(a, io, .{ .root = b.root, .cache = b.cache, .tmp = try std.fs.path.join(a, &.{ b.cache, "tmp" }), .held = held, .out = .errors, .stop = Swap.f, .stop_ctx = &s, .command = "sleep 0.5; yes 'filler, to make it a long output' | head -n 2000; echo 'a.c:1:1: error: bad'; exit 1" });
+    try testing.expect(s.done);
+    try b.tmp.dir.access(io, "other/.git/hooks/post-commit", .{});
+    if (r) |x| try testing.expect(std.mem.indexOf(u8, x.text, "SECRET") == null) else |e| try testing.expectEqual(error.FolderMoved, e);
+}

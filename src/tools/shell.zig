@@ -96,6 +96,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     if (o.tmp) |t| try std.Io.Dir.cwd().createDirPath(io, t);
     var box = try gitbox.plan(a, io, o.root);
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (what git has there was looked up by its path)
+    box.held = o.held;
     const join: ?net_zig.Join = if (o.net == .none) null else .init();
     var argv: std.ArrayList([]const u8) = .empty;
     const scope = sandbox.scoped(a, io);
@@ -129,6 +130,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     }
     const connected = if (net) |n| n.used.load(.acquire) else false;
     const lost: ?[]const u8 = if (net) |n| try n.stop(a) else if (join != null) "The sandbox has no network on this system" else null;
+    if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // what follows deletes and reads by the path
     if (box.broken()) |w| said = w;
     const left = try box.after(a);
     if (left.links.len > 0) { // the command's own text has to come first
