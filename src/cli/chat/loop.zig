@@ -61,6 +61,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
 
     var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu }, .waiting = .{ .gpa = c.gpa } };
     defer b.deinit();
+    b.far = term.far();
     if (c.disp.color) b.theme = theme.ask(c.gpa, out, &b.early);
     const typed = &@import("loading.zig").typed; // while the model loaded
     b.early.insertSlice(c.gpa, 0, typed.items) catch {};
@@ -147,6 +148,7 @@ const Composer = struct {
     typing: i64 = 0,
     quit_by: i64 = 0, // a second Ctrl+C until then quits
     menu: Menu,
+    far: bool = false, // the screen is on another computer
     from: ?screen.Spot = null, // where the mouse button went down
     clicks: usize = 0,
     click_at: i64 = 0,
@@ -259,12 +261,13 @@ const Composer = struct {
         var buf: [4096]u8 = undefined;
         var sb: info.Bar = .{};
         var fresh = true; // nothing is drawn yet: no waiting for a key
+        const beat: i32 = if (b.far) 250 else 80; // between two pictures, while nothing is typed
         while (!b.quit.load(.acquire)) {
             var eof = false;
             b.dock.lock();
             const calm = !b.busy and !b.tidy and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
             b.dock.unlock();
-            const wait: i32 = if (fresh) 0 else if (b.ed.parser.pending()) 40 else if (calm) 500 else 80;
+            const wait: i32 = if (fresh) 0 else if (b.ed.parser.pending()) 40 else if (calm) 500 else beat;
             var n: usize = 0;
             if (b.early.items.len > 0) {
                 n = @min(buf.len, b.early.items.len);
@@ -547,6 +550,10 @@ const Composer = struct {
         return text.completePrefix(b.text_b[0..b.text_n]);
     }
 
+    fn turn(b: *const Composer, now: i64) []const u8 {
+        return spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 250 else 100)), spin.len))];
+    }
+
     fn draw(b: *Composer, sb: *info.Bar) void {
         const now = term.nowMs();
         b.ed.width = b.dock.cols - 3;
@@ -579,10 +586,10 @@ const Composer = struct {
         } else if (b.busy) {
             v.empty = if (b.waiting.lines() > 0) "up edits what waits" ++ text.sep ++ "esc sends it now" else "Add a message" ++ text.sep ++ "esc stops it";
             v.thought = sb.thought();
-            v.spin = spin[@intCast(@mod(@divTrunc(now, 100), spin.len))];
+            v.spin = b.turn(now);
             const what = if (b.stop.load(.acquire)) "Stopping" else sb.now();
             v.now = b.steady(what, now);
-            v.at = now - b.lit_at;
+            v.at = if (b.far) 0 else now - b.lit_at; // (the light that runs over it redraws the row each time)
             if (std.mem.eql(u8, v.now, what)) v.read = sb.read;
             var ca: [16]u8 = undefined;
             var cb: [16]u8 = undefined;
@@ -591,7 +598,7 @@ const Composer = struct {
             v.figures = b.figures(&nb, now - b.since, b.pace.shown, b.pace.speed(now));
         } else if (b.tidy) {
             b.was_busy = false;
-            v.spin = spin[@intCast(@mod(@divTrunc(now, 100), spin.len))];
+            v.spin = b.turn(now);
             v.now = "Making room in the conversation";
             v.at = now;
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
@@ -618,7 +625,7 @@ const Composer = struct {
         if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
         v.aside = aw.written();
         var uw: std.Io.Writer.Allocating = .init(ar.allocator());
-        b.c.disp.crew.rows(&uw.writer, b.dock.cols, b.dock.color, spin[@intCast(@mod(@divTrunc(now, 100), spin.len))], now) catch {};
+        b.c.disp.crew.rows(&uw.writer, b.dock.cols, b.dock.color, b.turn(now), now) catch {};
         v.under = uw.written();
         b.dock.draw(v);
     }

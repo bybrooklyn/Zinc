@@ -108,6 +108,13 @@ pub fn moreInput(fd: libc.fd_t) bool {
     return libc.poll(&fds, fds.len, 0) > 0 and fds[0].revents & posix.POLL.IN != 0;
 }
 
+/// Whether input, or its end, comes on `fd` within `ms`. (Windows: always yes, nothing is asked.)
+pub fn arrives(fd: libc.fd_t, ms: i32) bool {
+    if (win) return true;
+    var fds = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
+    return libc.poll(&fds, fds.len, ms) != 0;
+}
+
 /// Wait up to `ms` (-1: forever) for input; read what is there. 0 bytes: timeout or EOF
 /// (`eof` tells which; SIGTERM / SIGINT count as EOF).
 pub fn readSome(fd: libc.fd_t, buf: []u8, ms: i32, eof: *bool) usize {
@@ -172,4 +179,19 @@ test "a stop request reads as EOF" {
     var eof = false;
     try std.testing.expectEqual(@as(usize, 0), readSome(0, &buf, -1, &eof));
     try std.testing.expect(eof);
+}
+
+/// The screen is on another computer (ssh, mosh): each byte travels, and so does each key.
+pub fn far() bool {
+    return libc.getenv("SSH_CONNECTION") != null or libc.getenv("SSH_TTY") != null;
+}
+
+test "arrives: an open socket is quiet, its end or a byte is not" {
+    if (win) return error.SkipZigTest;
+    var p: [2]libc.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &p));
+    defer _ = std.c.close(p[0]);
+    try std.testing.expect(!arrives(p[0], 1));
+    _ = std.c.close(p[1]);
+    try std.testing.expect(arrives(p[0], 1));
 }
