@@ -76,15 +76,15 @@ pub fn talk(a: Allocator, c: *const Convo, how: How) !Talk {
 
 fn user(a: Allocator, m: *const Msg, said: []const u8, how: How) !Item {
     var s = said;
-    if (how.hold) |h| {
+    if (how.hold != null) {
         // what a command of the user's own printed: "$ cat .env"
         if (std.mem.startsWith(u8, s, convo_zig.ran_mark)) {
             const l = s[convo_zig.ran_mark.len..];
             const cmd = l[0 .. std.mem.indexOfScalar(u8, l, '\n') orelse l.len];
             if (hold_zig.inCommand(cmd)) |f| s = try std.mem.concat(a, u8, &.{ convo_zig.ran_mark, cmd, "\n", try notSent(a, f) });
         }
-        s = try h.clean(a, s);
     }
+    s = try clean(a, how.hold, s);
     if (m.shed) s = try std.mem.concat(a, u8, &.{ s, shed });
     if (m.images.len > 0 and !how.eyes) s = try std.mem.concat(a, u8, &.{ s, unseen });
     return .{ .user = .{ .text = if (std.mem.trim(u8, s, " \r\n\t").len == 0) "(empty)" else s, .images = if (how.eyes) m.images else &.{} } };
@@ -96,11 +96,11 @@ fn notSent(a: Allocator, file: []const u8) ![]const u8 {
 
 fn result(a: Allocator, x: convo_zig.Call, t: *const Msg, how: How) ![]const u8 {
     var s = t.sent();
-    if (how.hold) |h| {
+    if (how.hold != null) {
         if (try hold_zig.named(a, x.name, x.args)) |f| return notSent(a, f);
         if (std.mem.eql(u8, x.name, "search")) s = try hold_zig.search(a, s);
-        s = try h.clean(a, s);
     }
+    s = try clean(a, how.hold, s);
     if (t.shed) s = try std.mem.concat(a, u8, &.{ s, shed });
     if (t.images.len > 0 and !how.eyes) s = try std.mem.concat(a, u8, &.{ s, unseen });
     return if (s.len == 0) "(no output)" else s;
@@ -121,7 +121,9 @@ fn arguments(a: Allocator, x: convo_zig.Call, hold: ?*const Hold) ![]const u8 {
     return c;
 }
 
-fn clean(a: Allocator, hold: ?*const Hold, s: []const u8) ![]const u8 {
+/// Without logins, and whole UTF-8: a tool can print anything, and no request may hold it.
+fn clean(a: Allocator, hold: ?*const Hold, s_: []const u8) ![]const u8 {
+    const s = if (std.unicode.utf8ValidateSlice(s_)) s_ else try @import("../chat/text.zig").utf8Clean(a, s_);
     return if (hold) |h| h.clean(a, s) else s;
 }
 
@@ -153,6 +155,9 @@ test "prep: each call has its result, ids are made anew for others, logins stay 
     try std.testing.expectEqualStrings("z00001001", r[1].id);
     const own = t.items[4].model;
     try std.testing.expect(std.mem.eql(u8, own.think, "why") and std.mem.eql(u8, own.proof, "{}") and std.mem.eql(u8, own.calls[0].id, "toolu_9"));
+    try c.add(.{ .role = .user, .content = "caf\xe9" });
+    const x = try talk(a, &c, .{ .by = "p" });
+    try std.testing.expect(std.unicode.utf8ValidateSlice(x.items[x.items.len - 1].user.text));
     try std.testing.expectEqualStrings("(no output)", t.items[5].results[0].text);
     try std.testing.expect(std.mem.endsWith(u8, t.items[6].user.text, "lost"));
     // on this computer nothing is held back; and thinking that was refused stays out

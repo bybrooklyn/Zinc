@@ -61,7 +61,7 @@ pub const Got = struct {
     pub fn say(g: *Got, s: []const u8) anyerror!void {
         if (s.len == 0) return;
         switch (g.in_tag) {
-            .no => return g.put(s),
+            .no => return g.put(if (g.text.items.len == 0 and g.think.items.len > 0) std.mem.trimStart(u8, s, "\r\n") else s),
             .unknown => {
                 try g.tag.appendSlice(g.a, s);
                 const t = std.mem.trimStart(u8, g.tag.items, " \r\n");
@@ -80,8 +80,7 @@ pub const Got = struct {
                     g.tag.clearRetainingCapacity();
                     g.in_tag = .no;
                     try g.ponder(all[0..i]);
-                    const rest = std.mem.trimStart(u8, all[i + close.len ..], "\r\n");
-                    return if (rest.len > 0) g.put(rest);
+                    return g.say(all[i + close.len ..]);
                 }
                 // its end may be cut in two
                 var keep: usize = @min(close.len - 1, g.tag.items.len);
@@ -95,6 +94,7 @@ pub const Got = struct {
     }
 
     fn put(g: *Got, s: []const u8) !void {
+        if (s.len == 0) return;
         try g.text.appendSlice(g.a, s);
         try g.sink.text(g.sink.ctx, s);
     }
@@ -135,7 +135,7 @@ pub fn parse(a: Allocator, s: []const u8) ?Obj {
 }
 /// The same for one event: its text is still there while it is looked at.
 pub fn event(a: Allocator, s: []const u8) ?Obj {
-    const v = std.json.parseFromSliceLeaky(Value, a, s, .{}) catch return null;
+    const v = @import("../../sys/json_fast.zig").parse(a, s) catch return null;
     return if (v == .object) v.object else null;
 }
 /// A copy that stays.

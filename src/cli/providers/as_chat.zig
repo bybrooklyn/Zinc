@@ -6,6 +6,7 @@ const got = @import("got.zig");
 const Got = got.Got;
 const Image = @import("../chat/convo.zig").Image;
 const Allocator = std.mem.Allocator;
+const fast = @import("../../sys/json_fast.zig");
 
 pub const path = "/chat/completions";
 
@@ -13,7 +14,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     try w.writeByte('{');
     try want.field(w, "model", x.model.id);
     try w.writeAll("\"stream\":true,\"stream_options\":{\"include_usage\":true},");
-    if (x.max > 0) try want.field(w, "max_tokens", x.max);
+    if (x.max > 0) try want.field(w, "max_tokens", if (x.model.efforts.len > 0) x.max + 16384 else x.max); // (its thinking counts, too)
     try want.sampling(w, x);
     if (x.model.effort(x.level)) |e| switch (x.entry.think) {
         .effort => try want.field(w, "reasoning_effort", @tagName(e)),
@@ -69,7 +70,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
 
 fn text(w: *std.Io.Writer, key: []const u8, s: []const u8) !void {
     try w.print("\"{s}\":", .{key});
-    try std.json.Stringify.value(s, .{}, w);
+    try fast.string(w, s);
 }
 
 fn user(w: *std.Io.Writer, s: []const u8, images: []const Image) !void {

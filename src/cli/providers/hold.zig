@@ -97,7 +97,7 @@ pub fn search(a: Allocator, s: []const u8) Allocator.Error![]const u8 {
     var skip = false;
     var cut = false;
     while (it.next()) |l| {
-        const numbered = l.len > 0 and (std.ascii.isDigit(l[0]) or l[0] == ' ' or l[0] == '-' or l[0] == '[');
+        const numbered = l.len > 0 and (std.ascii.isDigit(l[0]) or l[0] == ' ' or l[0] == '-');
         if (!numbered) skip = isSecret(l[0 .. std.mem.indexOfScalar(u8, l, ':') orelse l.len]);
         if (skip) {
             cut = true;

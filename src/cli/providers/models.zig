@@ -93,12 +93,16 @@ fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
         if (m.budget) m.adaptive = false;
     }
     m.efforts = es.items;
+    // a server of one's own mostly says nothing but the name
+    if (known == null and o.get("architecture") == null and !m.eyes) for ([_][]const u8{ "-vl", "vision", "llava", "gemma-3", "gemma3", "gemma-4", "gemma4", "qwen4", "pixtral", "omni" }) |x| {
+        m.eyes = m.eyes or std.ascii.findIgnoreCase(id, x) != null;
+    };
     return m;
 }
 
 /// Whether it is one to talk to with tools, and not one for pictures, sound or search.
 fn talks(id: []const u8, o: Obj, known: ?Obj) bool {
-    if (eql(u8, got.str(o, "visibility"), "hide")) return false;
+    if (eql(u8, got.str(o, "visibility"), "hide") or std.mem.endsWith(u8, id, ":batch")) return false; // (batch: answers hours later)
     if (known) |k| if (k.get("tool_call")) |x| return x == .bool and x.bool;
     const p = got.list(o, "supported_parameters");
     if (p.len > 0) return has(o, "supported_parameters", "tools");
@@ -106,7 +110,7 @@ fn talks(id: []const u8, o: Obj, known: ?Obj) bool {
     for ([_][]const u8{ "architecture", "modalities" }) |k| if (got.obj(o, k)) |x| {
         for ([_][]const u8{ "output_modalities", "output" }) |y| if (got.list(x, y).len > 0 and !has(x, y, "text")) return false;
     };
-    for ([_][]const u8{ "embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "-image", "realtime", "sora", "imagen", "veo-", "lyria", "guard" }) |w| if (std.ascii.findIgnoreCase(id, w) != null) return false;
+    for ([_][]const u8{ "embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "-image", "realtime", "sora", "imagen", "veo-", "lyria", "guard", "bge-" }) |w| if (std.ascii.findIgnoreCase(id, w) != null) return false;
     return true;
 }
 
@@ -241,6 +245,7 @@ test "a provider's list in the shapes they come in" {
     try std.testing.expect(p.len == 1 and p[0].ctx == 272_000 and p[0].efforts.len == 2 and p[0].eyes);
     try std.testing.expectEqual(@as(usize, 32768), (try read(a, "{\"data\":[{\"id\":\"q\",\"max_model_len\":32768}]}", null))[0].ctx);
     try std.testing.expectEqual(@as(usize, 8192), (try read(a, "[{\"id\":\"q\",\"type\":\"chat\",\"context_length\":8192},{\"id\":\"i\",\"type\":\"image\"}]", null))[0].ctx);
+    try std.testing.expect((try read(a, "{\"data\":[{\"id\":\"qwen3-VL:8b\"}]}", null))[0].eyes);
     try std.testing.expectEqualStrings("gemini-4", (try read(a, "{\"data\":[{\"id\":\"models/gemini-4\"}]}", null))[0].id);
     try std.testing.expectError(error.BadList, read(a, "<html>", null));
 }

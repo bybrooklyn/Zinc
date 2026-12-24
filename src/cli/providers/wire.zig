@@ -99,7 +99,7 @@ pub const Wire = struct {
         while (true) {
             var v = [1][]u8{&piece};
             const n = r.readVec(&v) catch |e| switch (e) {
-                error.EndOfStream => return,
+                error.EndOfStream => return if (dog.why.load(.acquire) != .none) error.BrokenOff, // (it ended because we shut it)
                 else => return error.BrokenOff,
             };
             dog.bump();

@@ -5,6 +5,7 @@ const want = @import("want.zig");
 const got = @import("got.zig");
 const Got = got.Got;
 const Allocator = std.mem.Allocator;
+const fast = @import("../../sys/json_fast.zig");
 
 pub const path = "/messages";
 pub const version = "2026-10-21";
@@ -107,7 +108,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
 
 fn words(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeAll("{\"type\":\"text\",\"text\":");
-    try std.json.Stringify.value(s, .{}, w);
+    try fast.string(w, s);
     try w.writeByte('}');
 }
 
@@ -223,13 +224,13 @@ pub const Reader = struct {
                 },
                 .sealed => {
                     try w.writeAll("{\"type\":\"redacted_thinking\",\"data\":");
-                    try std.json.Stringify.value(b.text.items, .{}, w);
+                    try fast.string(w, b.text.items);
                 },
                 .thinking => {
                     try w.writeAll("{\"type\":\"thinking\",");
                     try want.field(w, "thinking", b.text.items);
                     try w.writeAll("\"signature\":");
-                    try std.json.Stringify.value(b.sign.items, .{}, w);
+                    try fast.string(w, b.sign.items);
                 },
                 .call => {
                     const p = &g.parts.items[b.part];

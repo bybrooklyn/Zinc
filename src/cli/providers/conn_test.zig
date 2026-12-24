@@ -71,9 +71,9 @@ test "busy, asked to wait, then an answer; the wait is told" {
     var s: Set = undefined;
     try s.init(&.{
         .{ .status = "429 Too Many Requests", .extra = "Retry-After: 7\r\n", .body = "{\"error\":{\"message\":\"slow down\"}}" },
+        .{ .body = "" },
         .{ .status = "503 Service Unavailable" },
         .{ .body = "data: {\"error\":{\"code\":529,\"message\":\"Overloaded\"}}\n\n" }, // said inside a good answer
-        .{ .body = "" },
         .{ .body = hello },
     });
     defer s.deinit();
@@ -139,6 +139,7 @@ test "a stop keeps what came and hangs up; a stream that breaks says so" {
     defer r.deinit(t.allocator);
     try t.expect(r.stats.interrupted and r.calls.len == 0 and r.proof.len == 0 and wire.ms(io) - t0 < 5000);
     try t.expectEqualStrings("Hello wor", r.text);
+    try t.expect(r.stats.prompt == 0 and r.stats.context == 2); // ("hi": nobody counted)
     s.screen.stopped.store(false, .release);
     s.screen.stop_at = 999;
     try s.fails("cut off in the middle");

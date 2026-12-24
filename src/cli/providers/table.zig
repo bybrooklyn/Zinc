@@ -91,7 +91,7 @@ test "the table: every line is whole, ids are their own, addresses are https" {
         }
         if (e.sign_in == .key) try std.testing.expect(std.mem.startsWith(u8, e.keys, "https://") and e.env.len > 0);
     }
-    try std.testing.expectEqualStrings("OpenRouter", all[0].name); // her order: this, ChatGPT, any address
+    try std.testing.expectEqualStrings("OpenRouter", all[0].name); // these three stand first
     try std.testing.expect(all[1].plan and all[2].sign_in == .address);
 }
 

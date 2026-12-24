@@ -98,7 +98,7 @@ test "chat completions: the request" {
     try is(w, "cache_control.type", "ephemeral");
     try is(w, "session_id", "c1");
     try is(w, "tool_choice", "none");
-    try t.expect(at(w, "messages.2.reasoning_content") == .null and at(w, "max_tokens").integer == 9);
+    try t.expect(at(w, "messages.2.reasoning_content") == .null and at(w, "max_tokens").integer == 9 + 16384);
 }
 
 test "chat completions: a reply with thinking, two calls under one number, usage and cost" {

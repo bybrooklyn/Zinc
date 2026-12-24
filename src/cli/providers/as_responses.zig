@@ -6,6 +6,7 @@ const want = @import("want.zig");
 const got = @import("got.zig");
 const Got = got.Got;
 const Allocator = std.mem.Allocator;
+const fast = @import("../../sys/json_fast.zig");
 
 pub const path = "/responses";
 const space = "zinc"; // on a ChatGPT plan tools have to stand in a namespace
@@ -63,7 +64,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
             if (r.text.len > 0) {
                 try comma(w, &n);
                 try w.writeAll("{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":");
-                try std.json.Stringify.value(r.text, .{}, w);
+                try fast.string(w, r.text);
                 try w.writeAll("}]}");
             }
             for (r.calls) |c| {
@@ -73,7 +74,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
                 if (plan) try want.field(w, "namespace", space);
                 try want.field(w, "name", c.name);
                 try w.writeAll("\"arguments\":");
-                try std.json.Stringify.value(c.args, .{}, w);
+                try fast.string(w, c.args);
                 try w.writeByte('}');
             }
         },
@@ -82,7 +83,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
             try w.writeAll("{\"type\":\"function_call_output\",");
             try want.field(w, "call_id", r.id);
             try w.writeAll("\"output\":");
-            if (r.images.len == 0) try std.json.Stringify.value(r.text, .{}, w) else {
+            if (r.images.len == 0) try fast.string(w, r.text) else {
                 try w.writeByte('[');
                 try content(w, r.text, r.images);
                 try w.writeByte(']');
@@ -105,7 +106,7 @@ fn content(w: *std.Io.Writer, text: []const u8, images: []const @import("../chat
         try w.writeAll("},");
     }
     try w.writeAll("{\"type\":\"input_text\",\"text\":");
-    try std.json.Stringify.value(text, .{}, w);
+    try fast.string(w, text);
     try w.writeByte('}');
 }
 
@@ -174,7 +175,8 @@ pub const Reader = struct {
         try r.calls.append(g.a, try g.a.dupe(u8, id));
         const p = try g.part(r.calls.items.len - 1);
         p.id = try g.a.dupe(u8, got.str(it, "call_id"));
-        p.name = try g.a.dupe(u8, got.str(it, "name"));
+        const n = got.str(it, "name");
+        p.name = try g.a.dupe(u8, if (std.mem.startsWith(u8, n, space ++ ".")) n[space.len + 1 ..] else n);
         return p;
     }
 

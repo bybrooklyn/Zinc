@@ -20,6 +20,7 @@ const Allocator = std.mem.Allocator;
 
 /// Gives the key for each request, and a new one when that was refused (`stale`).
 pub const Keyer = struct {
+    renews: bool = true, // false: it is only looked up when it is first needed
     ctx: *anyopaque,
     f: *const fn (ctx: *anyopaque, a: Allocator, stale: bool, stop: ?wire.Stop) anyerror![]const u8,
 };
@@ -72,6 +73,11 @@ pub const Conn = struct {
         return !table.here(c.entry.url);
     }
 
+    /// It has a sign-in that can be renewed, not a key.
+    fn signs(c: *const Conn) bool {
+        return if (c.keyer) |k| k.renews else false;
+    }
+
     pub fn reply(c: *const Conn, gpa: Allocator, convo: *const Convo, o: Opts, sink: turn.Sink, said: *Said) !turn.Reply {
         var ar: std.heap.ArenaAllocator = .init(gpa);
         defer ar.deinit();
@@ -81,6 +87,7 @@ pub const Conn = struct {
         const stop: wire.Stop = .{ .ctx = sink.ctx, .f = sink.stop };
         var stale = false;
         var fresh_key = false;
+        var empty = false;
         var n: usize = 0;
         while (true) : (n += 1) {
             const t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .eyes = c.model.eyes });
@@ -96,6 +103,7 @@ pub const Conn = struct {
                 .messages => .{ .messages = .{} },
                 .responses => .{ .responses = .{} },
             } };
+            r.about = (convo.system.len + o.tools.len + weight(convo)) * 10 / 36;
             r.ev = .init(gpa);
             defer r.ev.deinit();
             r.g.ev = r.ev.allocator();
@@ -109,7 +117,8 @@ pub const Conn = struct {
                 .stop = stop,
             }, &r);
             if (res) |_| {
-                if (r.h.status == 200 and !r.g.done and r.g.fault == null and !r.g.begun()) r.g.fault = .{ .status = 502, .say = "it sent an empty answer" };
+                empty = r.h.status == 200 and !r.g.done and r.g.fault == null and !r.g.begun();
+                if (empty) r.g.fault = .{ .status = 502, .say = "it sent an empty answer" };
                 if (r.h.status == 200 and r.g.fault == null) {
                     if (!r.g.done) return said.set("the reply was cut off in the middle; /retry asks again", .{});
                     return c.whole(gpa, &r, t0, false);
@@ -122,7 +131,7 @@ pub const Conn = struct {
                         try c.wait(a, sink, "does not answer", 2 + 3 * n);
                         continue;
                     }
-                    return said.set("{s} does not answer at {s}{s}", .{ c.entry.name, table.host(c.entry.url), if (c.far()) ". Is there a network?" else ". Is it running?" });
+                    return said.set("{s} does not answer{s}{s}{s}", .{ c.entry.name, if (c.entry.sign_in == .address) "" else " at ", if (c.entry.sign_in == .address) "" else table.host(c.entry.url), if (c.far()) ". Is there a network?" else ". Is it running?" });
                 },
                 error.NotSafe => return said.set("no safe connection to {s} could be made (its certificate, or this computer's list of them)", .{table.host(c.entry.url)}),
                 error.BadAddress => return said.set("{s} is not an address", .{c.entry.url}),
@@ -130,21 +139,21 @@ pub const Conn = struct {
             }
             // it said no, or gave up on the way
             var f = r.g.fault orelse got_zig.faultOf(a, r.h.status, r.all.items);
-            if (f.status == 0) f.status = r.h.status;
+            if (f.status == 0) f.status = if (r.h.status == 200) statusOf(f) else r.h.status;
             const begun = r.g.begun();
             if (!begun) {
-                if (f.status == 400 and o.bare.* < convo.msgs.items.len and carries(t)) { // perhaps its own thinking, after a change to what came before it
+                if (f.status == 400 and o.bare.* < convo.msgs.items.len and carries(t) and !long(f)) { // perhaps its own thinking, after a change to what came before it
                     o.bare.* = convo.msgs.items.len;
                     continue;
                 }
-                if (f.status == 401 and c.keyer != null and !fresh_key) {
+                if (f.status == 401 and c.signs() and !fresh_key) {
                     fresh_key = true;
                     stale = true;
                     continue;
                 }
                 stale = false;
                 const s = r.h.retry_s orelse ([_]u64{ 2, 5, 10, 20, 30, 30 })[@min(n, 5)];
-                if (n + 1 < tries and worthWaiting(f) and s <= longest_wait) {
+                if (n + 1 < @as(usize, if (empty) 3 else tries) and worthWaiting(f) and s <= longest_wait) {
                     try c.wait(a, sink, if (f.status == 429) "wants a pause" else "is busy", @max(1, s));
                     continue;
                 }
@@ -163,7 +172,7 @@ pub const Conn = struct {
         if (g.end == .refused and g.text.items.len == 0) try g.say(try std.fmt.allocPrint(g.a, "{s} declined to answer this.", .{c.model.label()}));
         try g.flush();
         var s: turn.Stats = .{
-            .prompt = g.use.all(),
+            .prompt = if (g.use.all() > 0) g.use.all() else r.about,
             .reused = g.use.read,
             .tokens = if (g.use.out > 0) g.use.out else (g.text.items.len + g.think.items.len) / 4,
             .prefill_ns = @intCast(@max(0, first - t0)),
@@ -236,7 +245,7 @@ pub const Conn = struct {
         if (long(f)) return said.set("This conversation is longer than {s} takes. /compact makes room, /clear starts a new one.", .{c.model.label()});
         if (f.status == 402 or spent(f)) return said.set("The credit at {s} is used up: {s}{s}", .{ who, credit, more });
         return switch (f.status) {
-            401 => if (c.keyer != null) said.set("{s} wants you to sign in again: /providers.{s}", .{ who, more }) else if (key.len == 0) said.set("{s} wants a key: /providers sets one.", .{who}) else said.set("{s} does not take this key. /providers sets a new one.{s}", .{ who, more }),
+            401 => if (c.signs()) said.set("{s} wants you to sign in again: /providers.{s}", .{ who, more }) else if (key.len == 0) said.set("{s} wants a key: /providers sets one.", .{who}) else said.set("{s} does not take this key. /providers sets a new one.{s}", .{ who, more }),
             403 => said.set("{s} does not allow this.{s}", .{ who, more }),
             404 => said.set("{s} has no {s} (any more). /model picks another one.{s}", .{ who, c.model.label(), more }),
             429 => if (retry_s != null and retry_s.? > longest_wait) said.set("{s} wants a pause of {d} minutes. /model picks another one meanwhile.{s}", .{ who, retry_s.? / 60 + 1, more }) else said.set("{s} is asked too often. Wait a little, then /retry.{s}", .{ who, more }),
@@ -246,6 +255,19 @@ pub const Conn = struct {
         };
     }
 };
+
+/// What a fault inside a stream would have been as an answer of its own.
+fn statusOf(f: Fault) u16 {
+    if (any(f, &.{ "rate_limit", "usage_limit", "quota" })) return 429;
+    if (any(f, &.{"authentication"})) return 401;
+    return if (any(f, &.{ "invalid", "context_length", "too long", "unsupported" })) 400 else 503;
+}
+
+fn weight(c: *const Convo) usize {
+    var n: usize = 0;
+    for (c.msgs.items) |*m| n += m.sent().len;
+    return n;
+}
 
 fn reason(e: anyerror) []const u8 {
     return switch (e) {
@@ -327,6 +349,7 @@ const Run = struct {
     all: std.ArrayList(u8) = .empty, // an error's body
     events: wire.Events = .{},
     first: i96 = 0, // when its first word came
+    about: usize = 0, // tokens of the request, roughly, for when nobody counts them
     read: union(table.Format) { chat: Form(.chat).Reader, messages: Form(.messages).Reader, responses: Form(.responses).Reader },
 
     pub fn head(r: *Run, h: wire.Head) !void {

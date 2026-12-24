@@ -5,6 +5,7 @@ const Model = @import("model.zig").Model;
 const Entry = @import("table.zig").Entry;
 const SampleParams = @import("../../tok/sampler.zig").SampleParams;
 const Level = @import("../../tok/think_level.zig").Level;
+const fast = @import("../../sys/json_fast.zig");
 
 pub const Want = struct {
     model: *const Model,
@@ -22,7 +23,7 @@ pub const Want = struct {
 /// `"key":value,`
 pub fn field(w: *std.Io.Writer, key: []const u8, v: anytype) !void {
     try w.print("\"{s}\":", .{key});
-    try std.json.Stringify.value(v, .{}, w);
+    if (@TypeOf(v) == []const u8) try fast.string(w, v) else try std.json.Stringify.value(v, .{}, w);
     try w.writeByte(',');
 }
 
