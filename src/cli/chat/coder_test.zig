@@ -220,6 +220,30 @@ test "coder: a reply that is all thinking is asked for its answer, a subagent's 
     try testing.expect(std.mem.indexOf(u8, g.out.written(), "Your notes") == null);
 }
 
+test "coder: after a reply that was all thinking the steps think again, and hear what is typed" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const thought = "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hm\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    const read = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }});
+    try g.init(&.{ thought, read, says("done") });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    const Typed = struct {
+        n: usize = 0,
+        fn f(ctx: *anyopaque) ?@import("editor.zig").Line {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            defer s.n += 1;
+            return if (s.n == 0) .{ .shown = testing.allocator.dupe(u8, "this too") catch return null } else null;
+        }
+    };
+    var typed: Typed = .{};
+    g.c.steer = .{ .ctx = &typed, .f = Typed.f };
+    try g.c.send("go");
+    try has(g.s.seen.items[1], "\"reasoning_effort\": \"none\"");
+    try has(g.s.seen.items[2], "\"reasoning_effort\": \"high\"");
+    try has(g.s.seen.items[2], "this too");
+}
+
 test "coder: two subagents of one reply work side by side, and each call has its answer" {
     if (win) return error.SkipZigTest;
     var g: Rig = undefined;

@@ -122,6 +122,40 @@ test "midway: /retry, then the chat ends: the steps before the break come back o
     for ([_][]const u8{ "Created a, 1 line.", "Created b, 1 line." }) |p| try testing.expectEqual(@as(usize, 1), std.mem.count(u8, all, p));
 }
 
+test "midway: what the user stopped no Stop hook starts again; what one starts again hears what is typed" {
+    var x: Two = undefined;
+    try x.init(&.{ rig.says("one"), rig.says("two"), comptime write("a"), rig.says("three"), rig.says("not asked for") });
+    defer x.deinit();
+    const c = &x.g.c;
+    const root = x.g.k.project.root;
+    c.hooks = .{ .root = root, .dir = root, .all = &.{.{ .event = .Stop, .command = "echo run the tests >&2; test -e a || exit 2" }} };
+    const Typed = struct {
+        stop: bool = true,
+        n: usize = 0,
+        fn stopped(ctx: *anyopaque) bool {
+            return @as(*@This(), @ptrCast(@alignCast(ctx))).stop;
+        }
+        fn f(ctx: *anyopaque) ?Line {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            defer s.n += 1;
+            return if (s.n == 0) .{ .shown = testing.allocator.dupe(u8, "in short") catch return null } else null;
+        }
+    };
+    var typed: Typed = .{};
+    c.disp.poll = .{ .ctx = &typed, .f = Typed.stopped };
+    c.steer = .{ .ctx = &typed, .f = Typed.f };
+    try c.send("explain"); // the user breaks in
+    while (@atomicLoad(usize, &x.g.s.seen.items.len, .acquire) == 0) std.Thread.yield() catch {};
+    try testing.expectEqual(@as(usize, 2), c.convo.msgs.items.len);
+    typed.stop = false;
+    const n = x.g.s.seen.items.len;
+    try c.send("explain it");
+    try testing.expectEqualStrings("three", c.convo.last().?.content);
+    try testing.expectEqual(n + 3, x.g.s.seen.items.len);
+    const after = x.g.s.seen.items[n + 1];
+    try testing.expect(std.mem.indexOf(u8, after, "run the tests") != null and std.mem.indexOf(u8, after, "in short") != null);
+}
+
 test "midway: room is made, and a Stop hook lets it go on after its end" {
     var x: Two = undefined;
     try x.init(&.{ comptime write("a"), comptime write("a2"), comptime write("a3"), rig.says("one"), full ++ comptime write("b"), rig.says(account), rig.says("two"), comptime write("c"), rig.says("three") });

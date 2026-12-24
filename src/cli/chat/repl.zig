@@ -471,9 +471,12 @@ pub const Chat = struct {
         for (c.hooks.offered) |x| try c.note("  {t} {s}: {s}", .{ x.event, if (x.matcher.len > 0) x.matcher else "*", x.command });
     }
 
-    /// The Stop hooks want it to go on: their reason is the next message. At most 8 times.
+    /// The Stop hooks want it to go on: their reason is the next message. At most 8 times, and
+    /// never when it was the user who stopped it, or nobody is there any more.
     fn heldBack(c: *Chat) !bool {
-        if (!c.hooks.any(.Stop) or c.nags == 8) return false;
+        if (!c.hooks.any(.Stop) or c.nags == 8 or c.leave.now()) return false;
+        const s_ = c.sink();
+        if (s_.stop(s_.ctx)) return false;
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -613,7 +616,8 @@ pub const Chat = struct {
         var from = c.begins();
         var cuts = c.shortened;
         c.owed = false;
-        while (try c.reply(false)) : (n += 1) {
+        while (true) : (n += 1) {
+            if (!try c.reply(false) and !try c.heldBack()) break;
             if (c.coder != null) journal.step(c, from);
             if (c.leave.now()) return c.leaves();
             if (c.owed) {
@@ -634,7 +638,7 @@ pub const Chat = struct {
                 from = c.begins();
             }
             try c.steered();
-        } else while (!c.leave.now() and try c.heldBack()) while (try c.reply(false)) if (c.coder != null) journal.step(c, from);
+        }
         try c.startPlan();
     }
 
@@ -791,6 +795,8 @@ pub const Chat = struct {
         c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
         c.disp.seedMeters(r.stats.context, c.eng.limit(), r.stats.tokPerS());
         defer c.diag.flush(c.gpa, c.log, c.log_color);
+        const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
+        c.owed = false;
         if (more) { // onto the reply it continues
             const was = c.convo.last().?;
             const t = try std.mem.concat(c.gpa, u8, &.{ was.content, r.text });
@@ -806,7 +812,7 @@ pub const Chat = struct {
             try c.note("stopped; type a new message to go on", .{});
             return false;
         }
-        if (c.coder != null and !c.owed and !r.stats.interrupted and !r.stats.context_full and r.reasoning.len > 0 and std.mem.trim(u8, r.text, " \n").len == 0) {
+        if (c.coder != null and !asked and !r.stats.interrupted and !r.stats.context_full and r.reasoning.len > 0 and std.mem.trim(u8, r.text, " \n").len == 0) {
             _ = c.convo.pop();
             const ask = try convo_zig.answerNow(c.gpa, r.reasoning);
             defer c.gpa.free(ask);
