@@ -262,14 +262,14 @@ pub fn find(a: Allocator, io: std.Io, own: []const u8, root: []const u8, file: [
             }
         }.less);
         if (i == 1 and l.items.len > 0) {
-            var h = std.hash.Wyhash.init(0);
+            var h: std.crypto.hash.sha2.Sha256 = .init(.{});
             for (l.items) |x| {
                 h.update(x[0]);
                 h.update("\x00");
                 h.update(x[1]);
                 h.update("\x00");
             }
-            p.key = try std.fmt.allocPrint(a, "this project's plugins ({x:0>16})", .{h.final()});
+            p.key = try std.fmt.allocPrint(a, "this project's plugins ({x})", .{h.finalResult()});
             if (file.len == 0 or !allowed.has(allowed.list(a, io, file, root) catch &.{}, p.key, true)) {
                 var o: std.ArrayList([]const u8) = .empty;
                 for (l.items) |x| try o.append(a, x[0]);
