@@ -84,3 +84,27 @@ test "keep: a look at Zinc's own model takes nothing from the chat with a provid
     try t.expectEqual(@as(usize, 3), s.f.seen.items.len);
     try goesOn(s.g.ar.allocator(), s.f.seen.items[1].body, s.f.seen.items[2].body);
 }
+
+test "keep: a model used here for the first time changes nothing for the one that was here before" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{ .{ .body = comptime says("One.") }, .{ .body = comptime says("Two.") }, .{ .body = comptime says("Three.") }, .{ .body = comptime says("Four.") } });
+    defer s.deinit();
+    const a = s.g.ar.allocator();
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    try s.g.c.send("one");
+    _ = try s.w.s.use("at-x", .{ .id = "new", .name = "New One", .ctx = 100_000 });
+    try t.expect(try s.g.c.line("/model at-x/new"));
+    try s.g.c.send("two");
+    try t.expect(try s.g.c.line("/model at-x/big"));
+    try s.g.c.send("three");
+    try goesOn(a, s.f.seen.items[0].body, s.f.seen.items[2].body);
+    // another chat may give it subagents; and what the user sets holds at once
+    try t.expect(std.mem.indexOf(u8, s.f.seen.items[2].body, "at-x/new") == null);
+    try t.expect(try s.g.c.line("/system Be brief."));
+    try s.g.c.send("four");
+    try has(s.f.seen.items[3].body, "Be brief.");
+    try has(s.f.seen.items[3].body, "at-x/new");
+}

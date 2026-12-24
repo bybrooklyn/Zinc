@@ -182,7 +182,13 @@ pub const Remote = struct {
         r.full = false;
         r.ensureConvId();
         const said = &r.wrong;
-        const got = c.reply(r.gpa, convo, .{ .tools = if (r.tools) r.project else "", .level = convo.think, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
+        var cv = convo.*;
+        var tools = r.project;
+        if (convo.first(c.by)) |f| {
+            cv.system = f.system;
+            tools = f.tools;
+        }
+        const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
             if (r.who) |w| w.paid(said.cost);
             r.lost = if (said.kind) |k| k.passes() else false;
             r.full = said.kind == .long; // (trim.zig makes room and asks again)

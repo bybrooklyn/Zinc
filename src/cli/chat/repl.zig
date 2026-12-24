@@ -1066,6 +1066,7 @@ pub const Chat = struct {
                     try c.note("system: {s}", .{if (c.convo.system.len > 0) c.convo.system else "(none)"});
                 } else {
                     try c.setSystemText(if (std.mem.eql(u8, s, "-")) "" else s);
+                    c.convo.firsts.clearRetainingCapacity(); // (the user wants it now, whatever it costs)
                     if (!c.quiet) try c.note("system prompt {s}", .{if (c.convo.system.len > 0) "set" else "dropped"});
                 }
             },

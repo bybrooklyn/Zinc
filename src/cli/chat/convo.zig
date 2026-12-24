@@ -190,6 +190,27 @@ pub const Convo = struct {
     system: []const u8 = "",
     /// the thinking level (a budget; think_level.zig)
     think: think_level.Level = .auto,
+    firsts: std.ArrayList(First) = .empty, // one for each provider's model that wrote here
+
+    /// What a provider's model was told when it came into this chat. It is told the same to the
+    /// end: its cache begins with it, and the newest Claude refuses its own thinking after a change.
+    pub const First = struct { by: []const u8, system: []const u8, tools: []const u8 };
+
+    pub fn first(c: *const Convo, by: []const u8) ?*const First {
+        for (c.firsts.items) |*f| if (std.mem.eql(u8, f.by, by)) return f;
+        return null;
+    }
+
+    /// `by` is asked next. As long as it has not written anything here, it gets what holds now.
+    pub fn meet(c: *Convo, by: []const u8, tools: []const u8) !void {
+        for (c.firsts.items, 0..) |f, i| if (std.mem.eql(u8, f.by, by)) {
+            for (c.msgs.items) |*m| if (std.mem.eql(u8, m.by, by)) return;
+            if (std.mem.eql(u8, f.system, c.system) and std.mem.eql(u8, f.tools, tools)) return;
+            _ = c.firsts.swapRemove(i);
+            break;
+        };
+        try c.firsts.append(c.a(), .{ .by = try c.a().dupe(u8, by), .system = try c.a().dupe(u8, c.system), .tools = try c.a().dupe(u8, tools) });
+    }
 
     pub fn init(gpa: std.mem.Allocator) Convo {
         return .{ .arena = .init(gpa) };
@@ -211,6 +232,7 @@ pub const Convo = struct {
         c.arena.deinit();
         c.arena = fresh;
         c.msgs = .empty;
+        c.firsts = .empty;
         c.system = sys;
     }
 
