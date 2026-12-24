@@ -306,6 +306,13 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         try stderr.flush();
         return @backingInt(config.ExitCode.usage);
     };
+    if (o.cwd) |d| { // (without it -p would work with no project, and say nothing)
+        if (std.Io.Dir.cwd().openDir(io, d, .{})) |dir| dir.close(io) else |_| {
+            try stderr.print("zinc: there is no folder {s}\n", .{d});
+            try stderr.flush();
+            return @backingInt(config.ExitCode.usage);
+        }
+    }
     const in_tty = term.isTty(0);
     const out_tty = term.isTty(1);
     const headless = o.via_dash_p; // -p only: --prompt stays a plain one-shot
@@ -335,7 +342,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         } else if (p.len > 0) message = p;
     }
     if (one_shot and std.mem.trim(u8, message, " \t\r\n").len == 0 and !std.mem.eql(u8, message, "-")) {
-        try stderr.writeAll("zinc needs a terminal. For one task without it: zinc -p \"...\"\n");
+        try stderr.writeAll(if (headless) "zinc: -p needs a task: zinc -p \"fix the tests\"\n" else "zinc needs a terminal. For one task without it: zinc -p \"fix the tests\"\n");
         try stderr.flush();
         return @backingInt(config.ExitCode.usage);
     }
@@ -555,9 +562,21 @@ pub const Ctx = struct {
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
     who: ?*Who = null,
+    input: ?std.Io.File = null, // instead of stdin (tests)
+
+    /// -p's task; `-p -`: all of the input.
+    fn task(x: Ctx) ![]const u8 {
+        if (!std.mem.eql(u8, x.message, "-")) return std.mem.trim(u8, x.message, " \t\r\n");
+        var buf: [4096]u8 = undefined;
+        var r = (x.input orelse std.Io.File.stdin()).reader(x.io, &buf);
+        return std.mem.trim(u8, try r.interface.allocRemaining(x.arena, .limited(64 << 20)), " \t\r\n");
+    }
+
+    const no_task = "zinc: there is no task: the input is empty\n";
 
     /// A provider's model answers (and Zinc's server, when it runs, is there to change to).
     fn elsewhere(x: Ctx, t: running.Target, server_up: bool, name: []const u8) !u8 {
+        defer x.stderr.flush() catch {}; // (what it says before it gives up)
         x.who.?.begin = name;
         if (!x.o.via_dash_p) return remote(x, t, server_up);
         var k: coder_zig.Coder = undefined;
@@ -610,7 +629,7 @@ pub const Ctx = struct {
     /// The folder to work in (--cwd, else where zn was started) as a project, or false: HOME
     /// and what is above it are not one, and the saved switch for tools counts here too.
     pub fn openProject(x: Ctx, k: *coder_zig.Coder) !bool {
-        if (!headless_zig.useSavedTools(x.io, x.home)) return false;
+        if (!headless_zig.useSavedTools(x.io, x.home) and !(x.o.via_dash_p and x.o.allowed_tools != null)) return false;
         k.* = .{ .project = Project.open(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
         if (coder_zig.isProject(k.project.root, x.home)) {
             k.held = @import("../tools/held.zig").Held.from(x.io, k.project.dir, k.project.root); // a chat in a folder above can put a link in its place
@@ -847,8 +866,9 @@ fn remoteIgnored(o: Opts, buf: []u8) []const u8 {
 /// server's own tool approval mode decides; --allowed-tools and --max-turns are
 /// refused for a remote turn.
 fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
+    defer x.stderr.flush() catch {};
     var k: coder_zig.Coder = undefined;
-    if (!x.o.no_tools and x.o.allowed_tools == null and try x.openProject(&k)) {
+    if (!x.o.no_tools and try x.openProject(&k)) {
         defer k.deinit();
         return projectHeadless(x, t, &k, true);
     }
@@ -869,18 +889,9 @@ fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
         instructions = got.text;
         from_project = instructions_zig.fromProject(got.labels);
     }
-    // the message: -p - already resolved to stdin text in run(); only a bare
-    // "-" reaching here means stdin was never read
-    var message: []const u8 = x.message;
-    if (std.mem.eql(u8, message, "-")) {
-        var buf: [4096]u8 = undefined;
-        var r = std.Io.File.stdin().reader(io, &buf);
-        message = try r.interface.allocRemaining(a, .limited(64 << 20));
-    }
-    const msg = std.mem.trim(u8, message, " \t\r\n");
+    const msg = try x.task();
     if (msg.len == 0) {
-        try x.stderr.writeAll("zinc: an empty message\n");
-        try x.stderr.flush();
+        try x.stderr.writeAll(Ctx.no_task);
         return @backingInt(config.ExitCode.usage);
     }
     if (remoteRefused(x.o)) |flag| {
@@ -977,10 +988,21 @@ fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
 /// -p in a project: the chat's own loop with the terminal's tools (coder.zig) on the
 /// running server, in -p's output formats. Nobody can be asked, so Manual changes nothing.
 fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bool) !u8 {
-    const msg = std.mem.trim(u8, x.message, " \t\r\n");
+    defer x.stderr.flush() catch {};
+    const msg = try x.task();
     if (msg.len == 0) {
-        try x.stderr.writeAll("zinc: an empty message\n");
+        try x.stderr.writeAll(Ctx.no_task);
         return @backingInt(config.ExitCode.usage);
+    }
+    if (try headless_zig.allowedList(x.arena, x.o.allowed_tools)) |l| {
+        if (@import("chat/only.zig").unknown(k, l)) |n| {
+            try x.stderr.print("zinc: --allowed-tools: there is no tool {s}. These are:", .{n});
+            for (coder_zig.taken) |t_| try x.stderr.print(" {s}", .{t_});
+            try x.stderr.writeAll(", and mcp__SERVER__NAME\n");
+            return @backingInt(config.ExitCode.usage);
+        }
+        k.only = l;
+        k.mode = .auto; // who names a tool there allows it
     }
     var r = x.link(t, server_up, k.project.root) catch |e| {
         try x.stderr.print("zn chat: the server at port {d} {s}\n", .{ t.port, whyNot(e) });
@@ -991,7 +1013,7 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     var c = x.chat(.{ .remote = &r });
     defer c.deinit();
     c.useProject(k, try coder_zig.system(x.arena, k.project.root, k.cache != null, false));
-    var hl: headless_zig.Headless = .{ .fmt = x.o.out_format, .out = x.stdout, .gpa = x.gpa };
+    var hl: headless_zig.Headless = .{ .fmt = x.o.out_format, .out = x.stdout, .gpa = x.gpa, .names = x.arena };
     defer hl.refused.deinit(x.gpa);
     var stop: headless_zig.ChatStop = .{ .h = &hl, .d = .init(x.io, x.o.timeout_s), .io = x.io };
     k.end_ns = stop.d.end_ns;
@@ -1016,6 +1038,7 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     const oc: headless_zig.Outcome = if (stop.d.expired(x.io)) .timeout else if (failed) .error_reply else if (c.cut or last.role != .assistant) .truncated else .ok;
     const s = r.last;
     if (x.o.out_format == .text) try printAnswer(x.stdout, text) else try hl.finish(try text_mod.utf8Clean(x.arena, text), try text_mod.utf8Clean(x.arena, last.reasoning), .{ .prompt = s.prompt, .reused = s.reused, .tokens = s.tokens, .prefill_ns = s.prefill_ns, .decode_ns = s.decode_ns, .truncated = s.truncated }, oc);
+    for (hl.refused.items) |r_| try x.stderr.print("zinc: not done, for nobody is here to allow it: {f}\n", .{text_mod.safe(r_)});
     if (oc == .timeout) try x.stderr.writeAll("zn chat: timeout\n");
     var b: [24]u8 = undefined;
     if (x.who) |w| if (w.spent() > 0) try x.stderr.print("zinc: it cost {s}\n", .{w.bill(&b)});
@@ -1289,6 +1312,7 @@ test {
     _ = @import("chat/waiting.zig");
     _ = @import("chat/btw.zig");
     _ = @import("chat/beside.zig");
+    _ = @import("chat/only.zig");
     _ = @import("chat/clip.zig");
     _ = @import("chat/ask.zig");
     _ = @import("chat/prefs.zig");
@@ -1373,4 +1397,96 @@ test "what is said before the chat has its screen is said again on it; a mistake
     x.o = .{ .resume_id = "nope", .cwd = root };
     try std.testing.expect(try x.quietly(&g.c) != null);
     try std.testing.expect(std.mem.indexOf(u8, g.out.written(), "error: ") != null);
+}
+
+/// projectHeadless in a folder of its own, for the tests of -p.
+fn projectRun(g: *@import("chat/coder_test.zig").Rig, a: std.mem.Allocator, o: Opts, msg: []const u8, input: ?std.Io.File, mode: tools_mod.settings.Mode) !struct { code: u8, out: []const u8, err: []const u8 } {
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const root = try t.dir.realPathFileAlloc(io, ".", a);
+    var out: std.Io.Writer.Allocating = .init(a);
+    var buf: [4096]u8 = undefined; // as main's: what nobody flushes is lost
+    const f = try t.dir.createFile(io, "err", .{ .read = true });
+    defer f.close(io);
+    var err = f.writer(io, &buf);
+    var o_ = o;
+    o_.via_dash_p = true;
+    o_.cwd = root;
+    const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = root, .o = o_, .one_shot = true, .out_tty = false, .message = msg, .input = input, .stdout = &out.writer, .stderr = &err.interface };
+    var k: coder_zig.Coder = .{ .project = try Project.open(std.testing.allocator, io, root), .mode = mode };
+    defer k.deinit();
+    const code = try projectHeadless(x, .{ .port = g.s.port, .data = "", .unit = "" }, &k, true);
+    return .{ .code = code, .out = out.written(), .err = try t.dir.readFileAlloc(io, "err", a, .unlimited) };
+}
+
+test "-p -: the task is what comes in, and none is a mistake that is said" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("chat/coder_test.zig");
+    const io = std.testing.io;
+    var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    const a = ar.allocator();
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    try t.dir.writeFile(io, .{ .sub_path = "in", .data = "fix the parser\n" });
+    try t.dir.writeFile(io, .{ .sub_path = "none", .data = " \n" });
+    var g: rig.Rig = undefined;
+    try g.init(&.{ "HTTP/1.1 200 OK\r\n\r\n{}", rig.says("done") });
+    defer g.deinit();
+    const none = try t.dir.openFile(io, "none", .{});
+    defer none.close(io);
+    const no = try projectRun(&g, a, .{}, "-", none, .auto);
+    try std.testing.expect(no.code != 0);
+    try std.testing.expectEqualStrings("zinc: there is no task: the input is empty\n", no.err);
+    const in = try t.dir.openFile(io, "in", .{});
+    defer in.close(io);
+    const got = try projectRun(&g, a, .{}, "-", in, .auto);
+    try std.testing.expectEqualStrings("done\n", got.out);
+    try std.testing.expect(std.mem.indexOf(u8, g.s.seen.items[1], "fix the parser") != null);
+}
+
+test "-p names what nobody could allow, for people and in its JSON" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("chat/coder_test.zig");
+    var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    const a = ar.allocator();
+    var g: rig.Rig = undefined;
+    try g.init(&.{ "HTTP/1.1 200 OK\r\n\r\n{}", comptime rig.calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"1\\\"}" }}), rig.says("I could not.") });
+    defer g.deinit();
+    const got = try projectRun(&g, a, .{ .out_format = .json }, "make a", null, .manual);
+    try std.testing.expectEqual(@as(u8, 0), got.code);
+    try std.testing.expect(std.mem.indexOf(u8, got.out, "\"refused\":[\"create a\"]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got.err, "nobody is here to allow it: create a\n") != null);
+}
+
+test "-p --allowed-tools: only these are offered and run, and they need no yes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("chat/coder_test.zig");
+    var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    const a = ar.allocator();
+    var g: rig.Rig = undefined;
+    const w = "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"1\\\"}";
+    try g.init(&.{ "HTTP/1.1 200 OK\r\n\r\n{}", comptime rig.calls(&.{ .{ "write_file", w }, .{ "search", "{\\\"pattern\\\":\\\"x\\\"}" } }), rig.says("done") });
+    defer g.deinit();
+    const bad = try projectRun(&g, a, .{ .allowed_tools = "write_file,grep" }, "make a", null, .manual);
+    try std.testing.expect(bad.code != 0 and std.mem.indexOf(u8, bad.err, "there is no tool grep. These are: read_file") != null);
+    const got = try projectRun(&g, a, .{ .allowed_tools = "write_file" }, "make a", null, .manual); // Manual asks: here it was allowed
+    try std.testing.expectEqual(@as(u8, 0), got.code);
+    const asked = g.s.seen.items;
+    const first = asked[asked.len - 2];
+    try std.testing.expect(std.mem.indexOf(u8, first, "\"name\":\"write_file\"") != null and std.mem.indexOf(u8, first, "\"name\":\"search\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "\"zinc_tools_only\":[]") != null);
+    try rig.has(asked[asked.len - 1], "Created a, 1 line");
+    try rig.has(asked[asked.len - 1], "This tool is not allowed in this run");
+    try std.testing.expect(std.mem.indexOf(u8, got.err, "allow it: search\n") != null);
+}
+
+test "-p in a folder that is not there says so" {
+    var err: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer err.deinit();
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const code = try run(std.testing.io, std.testing.allocator, &.{ "-p", "x", "--cwd", "/nonexistent/zinc" }, &out.writer, &err.writer);
+    try std.testing.expect(code != 0);
+    try std.testing.expectEqualStrings("zinc: there is no folder /nonexistent/zinc\n", err.written());
 }

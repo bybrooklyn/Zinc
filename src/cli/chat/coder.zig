@@ -156,6 +156,7 @@ pub const Coder = struct {
     user: bool = false, // somebody sits at the box, to be asked
     end_ns: ?i64 = null, // -p's time limit, on the awake clock
     mode: Mode = .manual,
+    only: ?[]const []const u8 = null, // -p --allowed-tools (only.zig); null: all
     planning: bool = false, // plan mode: it looks, and changes nothing
     always: bool = false, // "always" for a change to a file: no more of those questions in this chat
     allow_file: []const u8 = "", // where "always" for a command is kept (allowed.zig); "": nowhere
@@ -229,6 +230,10 @@ pub const Coder = struct {
     pub fn call(c: *Coder, a: Allocator, x_: Call, sink: Sink) !Answer {
         var x = x_;
         if (c.held) |h| if (!h.still(c.project.io, c.project.root)) return .{ .text = "The project's folder was moved or replaced meanwhile. Nothing more is done here.", .stop = true };
+        if (c.only) |l| if (!@import("only.zig").has(l, x.name)) {
+            if (sink.denied) |f| try f(sink.ctx, x.name, "It is not among --allowed-tools.");
+            return .{ .text = "This tool is not allowed in this run. Do without it, and say what you could not do." };
+        };
         if (try c.before(a, &x, sink)) |no| return no;
         const h = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, x.name), x.args);
         c.again = if (h == c.last) c.again + 1 else 1;

@@ -34,6 +34,8 @@ pub const Remote = struct {
     tools: bool = true,
     /// The terminal has a project: its tools, as JSON, go along (coder.zig). Empty: none.
     project: []const u8 = "",
+    /// And which of the server's own it may add (only.zig).
+    adds: []const u8 = coder.keep,
     /// Web or MCP text came into this chat.
     web: bool = false,
     /// That, or a private file: from then on pages of hosts nobody named are asked about
@@ -157,6 +159,16 @@ pub const Remote = struct {
     }
 
     /// The provider's model that answers; null: this server does.
+    /// Only these of all the tools, the project's and the server's.
+    pub fn offer(r: *Remote, only: []const []const u8) void {
+        const a = std.heap.page_allocator; // (kept as long as the program, as the lists are)
+        const o = @import("only.zig");
+        r.project = o.offered(a, r.project, only) catch "";
+        r.adds = o.ofServer(a, only) catch "[]";
+        r.tools = r.project.len > 0 or r.adds.len > "[]".len;
+        if (r.project.len == 0 and r.tools) r.project = "[]"; // (the server's alone)
+    }
+
     pub fn far(r: *const Remote) ?*const conn.Conn {
         return r.as orelse if (r.who) |w| w.now.load(.acquire) else null;
     }
@@ -264,7 +276,7 @@ pub const Remote = struct {
         // max_tokens counts the thinking too: the answer's budget plus the thinking's
         const think = think_level.budget(convo.think, convo.lastUser()) orelse 0;
 
-        try w.print("{{\"stream\":true,{s}\"zinc_conversation\":\"{s}\",\"stream_options\":{{\"include_usage\":true}},\"max_tokens\":{d},", .{ if (!r.tools) "" else if (r.project.len > 0) try std.fmt.allocPrint(a, "\"tools\":{s},\"zinc_tools\":true,\"zinc_tools_only\":{s},", .{ r.project, coder.keep }) else "\"zinc_tools\":true,", r.conv_id, r.answer() + think });
+        try w.print("{{\"stream\":true,{s}\"zinc_conversation\":\"{s}\",\"stream_options\":{{\"include_usage\":true}},\"max_tokens\":{d},", .{ if (!r.tools) "" else if (r.project.len > 0) try std.fmt.allocPrint(a, "\"tools\":{s},\"zinc_tools\":true,\"zinc_tools_only\":{s},", .{ r.project, r.adds }) else "\"zinc_tools\":true,", r.conv_id, r.answer() + think });
         // (a project file read here is as untrusted as AGENTS.md: the server cannot see it come in)
         if (r.project_instructions or r.project.len > 0) try w.writeAll("\"zinc_project_instructions\":true,");
         if (r.foreign or r.web) try w.writeAll("\"zinc_foreign_text\":true,");

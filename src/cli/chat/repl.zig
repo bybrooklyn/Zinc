@@ -222,6 +222,7 @@ pub const Chat = struct {
         const own_ = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
         c.eng.remote.project = own_;
         const w = c.eng.remote.who orelse return;
+        defer if (k.only) |l| c.eng.remote.offer(l);
         k.who = w;
         w.base = own_;
         c.eng.remote.project = w.tools(std.heap.page_allocator, c.eng.remote.far() != null) catch own_;

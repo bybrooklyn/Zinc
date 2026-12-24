@@ -77,6 +77,8 @@ pub const Headless = struct {
     err_msg: []const u8 = "",
     /// names of tool calls refused this run (approval needed / tainted gate)
     refused: std.ArrayList([]const u8) = .empty,
+    /// (from a chat with a project: commands and files, their text kept here)
+    names: ?std.mem.Allocator = null,
 
     /// stream-json: like text, but each delta and tool step is one JSON line.
     pub fn sink(h: *Headless) loop.Sink {
@@ -96,6 +98,10 @@ pub const Headless = struct {
             fn text(ctx: *anyopaque, s: []const u8) !void {
                 if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "text_delta", .text = s });
             }
+            fn denied(ctx: *anyopaque, what: []const u8, _: []const u8) !void {
+                const x = of(ctx);
+                try x.refused.append(x.gpa, try x.names.?.dupe(u8, what));
+            }
             fn again(ctx: *anyopaque, s: []const u8) !void {
                 if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "again", .text = s });
             }
@@ -109,7 +115,7 @@ pub const Headless = struct {
                 try x.line(.{ .type = "tool_result", .name = c.name, .arguments = c.arguments, .ok = ok, .summary = sum, .preview = preview, .ms = @intCast(@max(ms, 0)) });
             }
         };
-        return .{ .ctx = d, .thinking = F.thinking, .text = F.text, .stop = ChatStop.over, .tool = F.tool, .again = F.again };
+        return .{ .ctx = d, .thinking = F.thinking, .text = F.text, .stop = ChatStop.over, .tool = F.tool, .again = F.again, .denied = if (d.h.names != null) F.denied else null };
     }
 
     fn onEvent(ctx: *anyopaque, ev: loop.Event) anyerror!void {
