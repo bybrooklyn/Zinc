@@ -19,6 +19,7 @@ pub const Tiers = struct {
     score: []f32, // the uses before, decayed: round's order (written under mu only, so the
     // sort's keys hold still; sorting live counts crashed std.mem.sort, #70)
     hot: []bool, // resident (anonymous); written under mu, read unlocked: atomic bytes
+    in_vram: []bool = &.{}, // its slot serves it (xhome.zig): a copy here is worth a quarter; atomic bytes
     expert_bytes: []u64, // page-interior bytes a move covers, per expert
     resident: std.atomic.Value(u64) = .init(0),
     budget: std.atomic.Value(u64),
@@ -65,16 +66,19 @@ pub const Tiers = struct {
         errdefer gpa.free(score);
         const hot = try gpa.alloc(bool, n);
         errdefer gpa.free(hot);
+        const in_vram = try gpa.alloc(bool, n);
+        errdefer gpa.free(in_vram);
         const expert_bytes = try gpa.alloc(u64, n);
         errdefer gpa.free(expert_bytes);
         const wn_cache = try gpa.alloc(std.atomic.Value(u8), n);
         errdefer gpa.free(wn_cache);
-        t.* = .{ .layers = layers, .span = span, .max_hot = n, .counts = counts, .pfcounts = pfcounts, .score = score, .hot = hot, .expert_bytes = expert_bytes, .wn_cache = wn_cache, .budget = .init(budget), .half_uses = half_per_expert * @as(f64, @floatFromInt(n)) };
+        t.* = .{ .layers = layers, .span = span, .max_hot = n, .counts = counts, .pfcounts = pfcounts, .score = score, .hot = hot, .in_vram = in_vram, .expert_bytes = expert_bytes, .wn_cache = wn_cache, .budget = .init(budget), .half_uses = half_per_expert * @as(f64, @floatFromInt(n)) };
         @memset(t.counts, .init(0));
         @memset(t.pfcounts, .init(0));
         @memset(t.wn_cache, .init(0));
         @memset(t.score, 0);
         @memset(t.hot, all_hot);
+        @memset(t.in_vram, false);
         var total: u64 = 0;
         for (layers, 0..) |l, li| for (0..ne) |e| {
             var rs: [4][]const u8 = undefined;
@@ -116,6 +120,7 @@ pub const Tiers = struct {
         gpa.free(t.pfcounts);
         gpa.free(t.score);
         gpa.free(t.hot);
+        gpa.free(t.in_vram);
         gpa.free(t.expert_bytes);
         gpa.free(t.wn_cache);
         if (t.wn_owned) if (t.willneed_shards) |s| std.heap.page_allocator.free(s);
@@ -312,6 +317,11 @@ pub const Tiers = struct {
         t.fold();
         const order = std.heap.page_allocator.alloc(u32, t.hot.len) catch return;
         defer std.heap.page_allocator.free(order);
+        const rank = std.heap.page_allocator.dupe(f32, t.score) catch return;
+        defer std.heap.page_allocator.free(rank);
+        for (rank, t.in_vram) |*r, *v| if (@atomicLoad(bool, v, .monotonic)) {
+            r.* *= @import("xhome.zig").weight;
+        };
         // the resident coldest first (the victims), then the routed rest hottest first
         var nh: usize = 0;
         for (t.hot, 0..) |h, i| if (h) {
@@ -319,12 +329,12 @@ pub const Tiers = struct {
             nh += 1;
         };
         var nc = nh;
-        for (t.hot, t.score, 0..) |h, sc, i| if (!h and sc > 0) {
+        for (t.hot, rank, 0..) |h, sc, i| if (!h and sc > 0) {
             order[nc] = @intCast(i);
             nc += 1;
         };
-        std.mem.sort(u32, order[0..nh], @as([]const f32, t.score), colder);
-        std.mem.sort(u32, order[nh..nc], @as([]const f32, t.score), hotter);
+        std.mem.sort(u32, order[0..nh], @as([]const f32, rank), colder);
+        std.mem.sort(u32, order[nh..nc], @as([]const f32, rank), hotter);
         const vic = order[0..nh];
         var v: usize = 0;
         var held = nh;
@@ -339,7 +349,7 @@ pub const Tiers = struct {
             if (moved >= max_move or held >= t.max_hot or os.monoNs() >= until or warm.cancelled()) break;
             const need = t.expert_bytes[i];
             const full = t.resident.load(.acquire) + need > budget;
-            if (full and (v == vic.len or !beats(t.score[i], t.score[vic[v]], t.hyst))) return;
+            if (full and (v == vic.len or !beats(rank[i], rank[vic[v]], t.hyst))) return;
             const r = room orelse t.mapRoom(); // only when about to copy: it reads maps
             room = r - 1;
             if (r <= 0) {
@@ -348,14 +358,14 @@ pub const Tiers = struct {
                 // count about where it was (a few a round, recounted the next; none once
                 // deep in the margin)
                 t.capped();
-                if (r <= min_room or swaps == 0 or v == vic.len or !beats(t.score[i], t.score[vic[v]], t.hyst)) return;
+                if (r <= min_room or swaps == 0 or v == vic.len or !beats(rank[i], rank[vic[v]], t.hyst)) return;
                 swaps -= 1;
                 if (t.apply(vic[v], false)) held -= 1;
                 v += 1;
             }
             while (t.resident.load(.acquire) + need > budget) : (v += 1) {
                 // candidates only get colder and victims hotter: none after this one wins
-                if (v == vic.len or !beats(t.score[i], t.score[vic[v]], t.hyst)) return;
+                if (v == vic.len or !beats(rank[i], rank[vic[v]], t.hyst)) return;
                 if (t.apply(vic[v], false)) held -= 1;
             }
             if (!t.apply(i, true)) return;
@@ -572,6 +582,7 @@ pub fn noteDecode(l: bpx.Layer, e: u32) void {
 test {
     _ = @import("xtier_test.zig");
     _ = @import("xtier_round_test.zig");
+    _ = @import("xhome.zig");
 }
 
 test "hysteresis: a resident expert gives way only to a clear lead" {

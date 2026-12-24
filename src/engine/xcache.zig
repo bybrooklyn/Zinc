@@ -659,6 +659,7 @@ pub const XCache = struct {
     pub fn flushFills(x: *XCache) !void {
         defer if (x.after_step) |h| h.f(h.ctx); // last: after the fills' uploads are queued
         defer x.rebalance();
+        defer if (@import("xtier.zig").current) |t| @import("xhome.zig").tell(&x.s, t);
         defer x.n_staged = 0;
         x.landDone();
         if (x.s.n_flying > 0) return;

@@ -199,6 +199,29 @@ test "xtier round: a seeded tier copies the last session's hot set first" {
     for (t.hot, 0..) |h, i| try testing.expectEqual(i == p[3] or i == p[1], h);
 }
 
+test "xtier round: an expert the VRAM cache serves gives its RAM to one it does not" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const t = f.t;
+    const p = try f.four();
+    t.budget.store(f.size(p[0..2]), .release); // full at two
+    f.route(p[0], 100);
+    f.route(p[1], 60);
+    t.round(all);
+    f.route(p[2], 55);
+    f.route(p[3], 1);
+    t.round(all);
+    try testing.expect(t.hot[p[0]] and t.hot[p[1]]); // 55 is no clear lead
+    t.in_vram[p[0]] = true; // the hottest got a slot: 100 counts as 25
+    t.round(all);
+    try testing.expect(!t.hot[p[0]] and t.hot[p[1]] and t.hot[p[2]]);
+    t.in_vram[p[0]] = false; // and lost it again
+    t.round(all);
+    try testing.expectEqual(@as(usize, 2), f.nhot());
+}
+
 test "xtier rebalance: far from full a round moves fill_bytes, and only for round_ms" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var f: Fix = undefined;
