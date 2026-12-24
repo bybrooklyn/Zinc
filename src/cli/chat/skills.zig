@@ -2,6 +2,7 @@
 //! one line of each and loads one with the `skill` tool; the user runs one with /name. A
 //! loaded skill's folder can be read, and a sandboxed command sees it, read-only.
 const std = @import("std");
+const fit = @import("skills_fit.zig");
 const file = @import("skill_file.zig");
 const cmds = @import("commands.zig");
 const instructions = @import("instructions.zig");
@@ -115,7 +116,7 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Skills
     for (list.items) |k| if (k.user and !cmds.taken(k.name)) try menu.append(a, .{ .name = try std.mem.concat(a, u8, &.{ "/", k.name }), .desc = try cut(a, k.about, 100), .arg = .optional });
     const open = try a.alloc(bool, list.items.len);
     @memset(open, false);
-    return .{ .io = io, .home = home, .all = list.items, .open = open, .menu = menu.items, .rules = try rules(a, list.items) };
+    return .{ .io = io, .home = home, .all = list.items, .open = open, .menu = menu.items, .rules = try rules(a, list.items, try fit.project(a, io, up[0])) };
 }
 
 /// The skills in one folder. `root`: a repository's, which must not lead out of it.
@@ -183,20 +184,34 @@ fn cut(a: Allocator, s: []const u8, max: usize) ![]const u8 {
 
 const intro = "Skills are the user's own instructions for one kind of task. Before you start a task, go through this list. When one fits, even in part, load it with the skill tool first, before you look at anything else, and follow it: it knows what you would have to find out or ask.";
 
-/// The list for the system prompt: the more skills, the less is said of each.
-fn rules(a: Allocator, all: []const Skill) ![]const u8 {
+const few = 1200; // bytes of the list that nobody minds: then all are told
+
+/// The list for the system prompt: the more skills, the less is said of each. In a long one those
+/// that have nothing to do with the project (skills_fit.zig) are only named.
+fn rules(a: Allocator, all: []const Skill, p: fit.Project) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    for ([_]usize{ 160, 110, 70, 40 }) |max| {
+    var rest: std.ArrayList(u8) = .empty;
+    var long = false;
+    for ([_]usize{ 160, 160, 110, 70, 40 }, 0..) |max, i| {
         out.clearRetainingCapacity();
-        var n: usize = 0;
+        rest.clearRetainingCapacity();
         for (all) |k| if (k.model) {
-            n += 1;
-            try out.print(a, "\n- {s}: {s}", .{ k.name, try cut(a, k.about, max) });
+            if (long and !k.project and !try fit.fits(a, p, k.name, k.about))
+                try rest.print(a, "{s}{s}", .{ if (rest.items.len > 0) ", " else "\nAlso there, mostly for other work: ", k.name })
+            else
+                try out.print(a, "\n- {s}: {s}", .{ k.name, try cut(a, k.about, max) });
         };
-        if (n == 0) return "";
-        if (intro.len + out.items.len <= max_rules) break;
-    } else out.items.len = std.mem.lastIndexOfScalar(u8, out.items[0 .. max_rules - intro.len], '\n').?;
-    return std.mem.concat(a, u8, &.{ intro, out.items });
+        if (out.items.len + rest.items.len == 0) return "";
+        long = true;
+        if (intro.len + out.items.len + rest.items.len <= if (i == 0) intro.len + few else max_rules) break;
+    } else {
+        if (rest.items.len > max_rules / 3) {
+            rest.items.len = std.mem.lastIndexOfScalar(u8, rest.items[0 .. max_rules / 3], ',').?;
+            try rest.appendSlice(a, " and more");
+        }
+        out.items.len = std.mem.lastIndexOfScalar(u8, out.items[0..@min(out.items.len, max_rules - intro.len - rest.items.len)], '\n') orelse 0;
+    }
+    return std.mem.concat(a, u8, &.{ intro, out.items, rest.items });
 }
 
 /// `/skills`.

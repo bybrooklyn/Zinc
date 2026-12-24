@@ -635,8 +635,10 @@ line of the text), `disable-model-invocation` and `user-invocable`, and passes o
   to its git root; the nearest wins) and in HOME. The project's wins over the user's own when two
   have one name. The user's may be links; a repository's may not lead out of the repository.
 - They are found when the chat starts, and the list stays the same for the whole chat. The model
-  gets one line of each, at most 3.6 KB in all: with many skills each line is shorter, and past
-  about 50 the last ones are left out.
+  gets one line of each, at most 3.6 KB in all. When that is over 1,200 bytes, those of the user's own
+  that have nothing to do with the project are only named (chat/skills_fit.zig): one fits when it names
+  the project's folder, or shares two rarer words with its README and the names in the folder. The model
+  can load any of them. With many skills each line is shorter, and past about 50 the last ones are left out.
 - The model loads one with the `skill` tool. The user runs one with `/name arguments`: the typed
   line goes to the model with the skill's text under it. `$ARGUMENTS`, `$ARGUMENTS[0]` and `$0` are
   filled in, `\$0` stays as it is, and arguments nothing asks for follow at the end. A

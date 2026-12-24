@@ -101,15 +101,35 @@ test "skills: however many and long, the list stays under its cap and whole" {
     defer p.deinit();
     const a = p.ar.allocator();
     const long = "Does a thing that takes many words to say, with every case in which it could be of use, one after the other, and then says all of it again in other words so that nobody can miss when to load it.";
-    for (0..20) |i| try p.put(try std.fmt.allocPrint(a, "home/.claude/skills/skill-number-{d}/SKILL.md", .{i}), "---\ndescription: " ++ long ++ "\n---\n");
-    const twenty = try p.find("home");
+    for (0..20) |i| try p.put(try std.fmt.allocPrint(a, "repo/.claude/skills/skill-number-{d}/SKILL.md", .{i}), "---\ndescription: " ++ long ++ "\n---\n");
+    const twenty = try p.find("repo");
     try testing.expect(twenty.rules.len < 3700 and std.mem.count(u8, twenty.rules, "\n- ") == 20);
     try rig.has(twenty.rules, "…\n- ");
-    for (20..150) |i| try p.put(try std.fmt.allocPrint(a, "home/.claude/skills/skill-number-{d}/SKILL.md", .{i}), "---\ndescription: " ++ long ++ "\n---\n");
-    const many = try p.find("home");
+    for (20..150) |i| try p.put(try std.fmt.allocPrint(a, "repo/.claude/skills/skill-number-{d}/SKILL.md", .{i}), "---\ndescription: " ++ long ++ "\n---\n");
+    const many = try p.find("repo");
     try testing.expectEqual(@as(usize, 150), many.all.len);
     try testing.expect(many.rules.len < 3700 and many.rules.len > 3000 and std.mem.endsWith(u8, many.rules, "…"));
-    try testing.expectEqualStrings(many.rules, (try p.find("home")).rules); // the same bytes each time
+    try testing.expectEqualStrings(many.rules, (try p.find("repo")).rules); // the same bytes each time
+}
+
+test "skills: of the user's many only those that fit the project are described, the others are named" {
+    var p: Place = undefined;
+    try p.init();
+    defer p.deinit();
+    const a = p.ar.allocator();
+    const long = "Does a thing for other work that takes many words to say, with every case in which it could be of use, one after the other, and then all of it again.";
+    for (0..12) |i| try p.put(try std.fmt.allocPrint(a, "home/.claude/skills/other-{d}/SKILL.md", .{i}), "---\ndescription: " ++ long ++ "\n---\n");
+    try p.put("home/.claude/skills/decompile/SKILL.md", "---\ndescription: Take a Godot game apart and read its scenes. Use it when a game was updated.\n---\n");
+    try p.put("repo/.claude/skills/ship/SKILL.md", "---\ndescription: how this project ships\n---\n");
+    try p.put("repo/README.md", "# Mod\n\nA loader for mods of a Godot game: it adds scenes of its own.\n");
+    const s = try p.find("repo");
+    try testing.expectEqual(@as(usize, 14), s.all.len);
+    try rig.has(s.rules, "\n- ship: how this project ships\n- decompile: Take a Godot game apart and read its scenes. Use it when a game was updated.\nAlso there, mostly for other work: other-0, other-1, other-10, ");
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, s.rules, "\n- "));
+    // and with hundreds the names have an end too
+    for (12..190) |i| try p.put(try std.fmt.allocPrint(a, "home/.claude/skills/other-{d}/SKILL.md", .{i}), "---\ndescription: " ++ long ++ "\n---\n");
+    const all = try p.find("repo");
+    try testing.expect(all.rules.len < 3700);
 }
 
 /// A chat in a repository beside the skills of `p`'s home.
