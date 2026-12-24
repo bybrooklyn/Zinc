@@ -486,6 +486,28 @@ test "mcp server: garbage and huge input get an error each, and it goes on" {
     try testing.expectEqual(@as(i64, 5), (try g.next()).get("id").?.integer);
 }
 
+test "mcp server: a session that is open in a terminal is not written to" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ props, says("It is fine."), props, props, says("Fine again.") }, 60);
+    defer g.deinit();
+    const a = g.h.ar.allocator();
+    try g.task(1, "look", "any bugs?"); // it changed nothing: there is no log for /undo that could be locked
+    const id = (try g.result()).o.get("session").?.string;
+    const ask = try std.fmt.allocPrint(a, "{{\"session\":\"{s}\",\"prompt\":\"and now?\"}}", .{id});
+    {
+        // as leaving.zig does it for `zinc --resume`
+        const f = try g.h.tmp.dir.createFile(io, try std.fmt.allocPrint(a, "home/.zinc/conversations/{s}.open", .{id}), .{});
+        defer f.close(io);
+        try testing.expect(try f.tryLock(io, .exclusive));
+        try g.call(2, "reply", ask);
+        try has((try g.result()).text, "open in a terminal");
+    }
+    try g.call(3, "reply", ask);
+    try has((try g.result()).text, "Fine again.");
+    try testing.expect(!g.h.there(try std.fmt.allocPrint(a, "home/.zinc/conversations/{s}.open", .{id})));
+}
+
 test "mcp server: a terminal chat, too, does not follow its folder when another one takes its place" {
     if (@import("builtin").os.tag != .linux or !sandbox()) return error.SkipZigTest;
     var h: Home = undefined;

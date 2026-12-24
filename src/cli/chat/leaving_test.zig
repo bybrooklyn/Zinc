@@ -131,6 +131,35 @@ test "leaving: a chat is open in one terminal at a time" {
     c[0].leave.deinit(&c[0]);
 }
 
+test "leaving: a chat at work without a terminal is nobody else's, and no pid stands there to be signalled" {
+    if (win) return error.SkipZigTest;
+    const a = testing.allocator;
+    var t = testing.tmpDir(.{});
+    defer t.cleanup();
+    const dir = try t.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const leaving = @import("leaving.zig");
+    var st: Store = .{ .io = io, .dir = dir, .sync = false };
+    var c: Chat = undefined;
+    c.store = &st;
+    c.io = io;
+    c.gpa = a;
+    c.leave = .{ .on = true };
+    try t.dir.writeFile(io, .{ .sub_path = "c1.open", .data = "4242\n" }); // from one that was killed
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const o = (try leaving.own(ar.allocator(), io, dir, "c1")).?;
+    try testing.expectEqualStrings("", try t.dir.readFileAlloc(io, "c1.open", ar.allocator(), .limited(10)));
+    try testing.expect(try leaving.own(ar.allocator(), io, dir, "c1") == null);
+    try c.leave.take(&c, "c1", false);
+    try testing.expect(c.leave.file == null);
+    o.close(io);
+    try c.leave.take(&c, "c1", false);
+    try testing.expect(c.leave.file != null);
+    try testing.expect(try leaving.own(ar.allocator(), io, dir, "c1") == null); // and the other way round
+    c.leave.deinit(&c);
+}
+
 test "leaving: commands that ended with the chat are told to the user and to the model, once" {
     if (win) return error.SkipZigTest;
     const a = testing.allocator;

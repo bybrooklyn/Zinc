@@ -9,6 +9,7 @@ const chat = @import("../chat.zig");
 const convo = @import("../chat/convo.zig");
 const coder = @import("../chat/coder.zig");
 const saved = @import("../chat/saved.zig");
+const leaving = @import("../chat/leaving.zig");
 const places = @import("../chat/places.zig");
 const text = @import("../chat/text.zig");
 const Sink = @import("../chat/turn.zig").Sink;
@@ -227,9 +228,13 @@ const Work = struct {
         if (hooks) |*h| k.hooks = h; // the user's own, around each tool
         c.to = w.sink();
         c.notify = false;
+        var own: leaving.Own = .{};
+        defer own.close(io);
         if (w.ask.session.len > 0) {
+            const busy = "This session is open in a terminal of the user's now.";
+            if (c.store) |s| own = try leaving.own(a, io, s.dir, w.ask.session) orelse return w.no(busy, .{});
             saved.resumeFrom(&c, w.ask.session) catch return w.no("This session cannot be read any more.", .{});
-            if (k.project.undo.lacks == .busy) return w.no("This session is open in a terminal of the user's now.", .{});
+            if (k.project.undo.lacks == .busy) return w.no(busy, .{});
             r.web = true;
         }
         if (w.env.net != null) x.home = "/dev/null"; // the user's own instructions stay here

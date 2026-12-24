@@ -45,6 +45,39 @@ pub fn seen(eof: bool) Why {
     return if (asked.load(.acquire)) .moved else .stay;
 }
 
+/// A chat that is at work without a terminal (mcp_server): until `close` no terminal opens it.
+pub const Own = struct {
+    f: ?std.Io.File = null,
+    p: []const u8 = "",
+
+    pub fn close(o: *const Own, io: std.Io) void {
+        const f = o.f orelse return;
+        std.Io.Dir.cwd().deleteFile(io, o.p) catch {};
+        f.close(io);
+    }
+};
+
+/// Null: it is open in a terminal. The file stays empty: with no pid in it nobody is sent a
+/// signal, who wants the chat waits.
+pub fn own(a: Allocator, io: std.Io, dir: []const u8, id: []const u8) !?Own {
+    if (win) return .{};
+    const p = try std.fmt.allocPrint(a, "{s}/{s}.open", .{ dir, id });
+    while (true) {
+        const f = try std.Io.Dir.cwd().createFile(io, p, .{ .truncate = false, .read = true, .permissions = private.file_perm });
+        if (!(f.tryLock(io, .exclusive) catch true)) {
+            f.close(io);
+            return null;
+        }
+        const mine = f.stat(io) catch null;
+        const named = std.Io.Dir.cwd().statFile(io, p, .{}) catch null;
+        if (mine != null and named != null and mine.?.inode == named.?.inode) {
+            f.setLength(io, 0) catch {};
+            return .{ .f = f, .p = p };
+        }
+        f.close(io); // (the one before took its name away as it let go)
+    }
+}
+
 /// What lies in `<id>.left`.
 const Note = struct {
     why: Why,

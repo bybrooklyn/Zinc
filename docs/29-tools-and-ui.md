@@ -488,7 +488,8 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
   model to do. Three tools: `task {folder, prompt}` does a task in a project folder, `look
   {folder, prompt}` answers and changes nothing (the project is read-only then, as in plan mode),
   `reply {session, prompt, change?}` goes on with a session of theirs, always in its own folder.
-  Only sessions that began over MCP can be continued; the user's own chats cannot.
+  Only sessions that began over MCP can be continued; the user's own chats cannot, nor one that is
+  open in a terminal now.
 - The agent is the one of `zinc -p`, with nobody there to ask. What `zinc` would ask the user about
   is refused: anything outside the sandbox, so every push, login and publishing; what the rules
   call hard to undo; web addresses that could carry data out. In Manual all changes are refused.
