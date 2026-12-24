@@ -356,8 +356,19 @@ test "sent: without it, or where it does not fit the stored chat, the steps come
         try has(n.c.returns, short);
         try t.expect(n.r.last.context < 8192);
     }
-    // cut anywhere, it is as much of the chat as fits, and the rest is the store's
     const whole = try k.tmp.dir.readFileAlloc(io, file, a, .limited(16 << 20));
+    { // killed before the count was written: that of an earlier step is not this chat's
+        var d: Kept = undefined;
+        try k.copy(&d, a);
+        defer d.deinit();
+        try d.tmp.dir.writeFile(io, .{ .sub_path = file, .data = whole[0..std.mem.lastIndexOf(u8, whole, "{\"zinc_state\"").?] });
+        var n: Next = undefined;
+        try n.init(&g, &d.st, id);
+        defer n.deinit();
+        try t.expectEqualStrings(try c.convo.toJson(a), try n.c.convo.toJson(a));
+        try t.expect(n.r.last.context != c.eng.remote.last.context and n.r.last.context > 20_000); // by its length
+    }
+    // cut anywhere, it is as much of the chat as fits, and the rest is the store's
     var at: usize = 0;
     while (at < whole.len) : (at += 7919) {
         var d: Kept = undefined;

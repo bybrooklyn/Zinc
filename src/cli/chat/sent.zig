@@ -141,6 +141,7 @@ const Reader = struct {
     row: usize = head.len, // where the last row begins
     ends: std.ArrayList(u64) = .empty, // of its messages
     state: []const u8 = "", // the last one seen
+    behind: bool = false, // and nothing was written after it
 
     /// Null: there is no further whole one.
     fn next(r: *Reader, a: Allocator) !?[]const convo.Msg {
@@ -151,6 +152,7 @@ const Reader = struct {
             const l = r.s[r.i..end];
             if (std.mem.startsWith(u8, l, state_head)) {
                 r.state = l;
+                r.behind = true;
                 if (out.items.len == 0) r.row = end + 1;
                 continue;
             }
@@ -159,6 +161,7 @@ const Reader = struct {
             const v = js.view(a, l) catch |e| if (e == error.OutOfMemory) return e else break; // torn
             try out.append(a, (convo.Convo.read(a, v) catch |e| if (e == error.OutOfMemory) return e else break) orelse break);
             try r.ends.append(a, end + 1);
+            r.behind = false;
         }
         return if (out.items.len > 0) out.items else null;
     }
@@ -249,7 +252,7 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     }
 
     const st: State = if (r.state.len == 0) .{} else std.json.parseFromSliceLeaky(State, a, r.state[state_head.len .. r.state.len - 1], .{ .ignore_unknown_fields = true }) catch .{};
-    const counted = all and c.eng == .remote and st.context > 0 and st.counted <= next.msgs.items.len;
+    const counted = all and r.behind and c.eng == .remote and st.context > 0 and st.counted <= next.msgs.items.len;
     if (c.eng == .remote) { // another model answers now, and it is too much for that one
         const n = c.eng.limit();
         if (n > 0 and (if (counted) st.context else weight(&next)) > n / 10 * 9) return error.TooLong;
