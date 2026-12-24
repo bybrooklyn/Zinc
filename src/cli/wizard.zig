@@ -315,11 +315,12 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
     const ram_gib = preflight.probeTotalRamGib(io);
     const nvcc = findNvcc(io);
 
-    try out.print("\x1b[1;36mZinc setup\x1b[0m\n", .{});
+    setup.plain();
+    try out.print("{s}Zinc setup{s}\n", .{ setup.cyan, setup.reset });
     var ask = setup.Ask.open();
     ask.auto = auto;
     if (!list_only and try setup.whereAsk(ask, out)) try setup.execWeb(out);
-    try out.print("\x1b[1mHardware\x1b[0m\n", .{});
+    try out.print("{s}Hardware{s}\n", .{ setup.bold, setup.reset });
     try out.print("  RAM:  {d:.1} GiB\n", .{ram_gib});
     try out.print("  nvcc: {s}\n", .{nvcc orelse "not found (using built-in per-gen CUDA PTX via libcuda.so.1)"});
     try out.print("  GPUs: {d} detected\n", .{gpus.len});
@@ -449,7 +450,7 @@ fn showPlan(io: std.Io, alloc: std.mem.Allocator, cfg: SavedConfig, gpus: []cons
     } else null;
     const mtp_path = try std.fmt.allocPrint(alloc, "{s}/models/mtp.safetensors", .{data_dir});
     const mtp = if (std.Io.Dir.cwd().statFile(io, mtp_path, .{})) |_| true else |_| false;
-    try out.writeAll("\n\x1b[36mPlan\x1b[0m \x1b[2m(VRAM and RAM free now; `zn plan` shows it again)\x1b[0m\n  ");
+    try out.print("\n{s}Plan{s} {s}(VRAM and RAM free now; `zn plan` shows it again){s}\n  ", .{ setup.cyan, setup.reset, setup.dim, setup.reset });
     // ctx 0: what the RAM budget holds (serve's default on a small box), at most 1M
     try plan.dry(io, alloc, .{ .ctx = if (cfg.ctx > 0) cfg.ctx else 1 << 20, .sessions = 3, .mtp = mtp }, vram, null, false, out);
 }

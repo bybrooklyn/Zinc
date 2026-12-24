@@ -31,6 +31,7 @@ fn gib(b: u64) f64 {
 pub const Report = struct {
     out: *std.Io.Writer,
     color: bool,
+    all: bool = false, // --verbose: also what is not in use
     blocks: usize = 0,
     warns: usize = 0,
 
@@ -68,19 +69,20 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
     var model_dir = try load.defaultModelDir(io, a, home);
     var experts: ?[]const u8 = null; // null: the package's own, else experts.q4x
     var deep = false;
+    var all = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
-        if (std.mem.eql(u8, args[i], "--deep")) deep = true else if (i + 1 < args.len and std.mem.eql(u8, args[i], "--model")) {
+        if (std.mem.eql(u8, args[i], "--deep")) deep = true else if (std.mem.eql(u8, args[i], "--verbose")) all = true else if (i + 1 < args.len and std.mem.eql(u8, args[i], "--model")) {
             i += 1;
             model_dir = args[i];
         } else if (i + 1 < args.len and std.mem.eql(u8, args[i], "--experts")) {
             i += 1;
             experts = args[i];
         } else {
-            return @import("cli_io.zig").badFlag(out, "doctor", args[i], "usage: zn doctor [--model DIR] [--experts FILE] [--deep]\n  --deep also loads the model to check the experts file was made from it\n");
+            return @import("cli_io.zig").badFlag(out, "doctor", args[i], "usage: zn doctor [--model DIR] [--experts FILE] [--deep] [--verbose]\n  --deep      also loads the model, to check that the experts file was made from it\n  --verbose   also shows the devices that are not in use\n");
         }
     }
-    var r: Report = .{ .out = out, .color = libc.isatty(1) != 0 };
+    var r: Report = .{ .out = out, .color = libc.isatty(1) != 0, .all = all };
     var pf: preflight.Result = .{};
     // the drivers answer in children (doctor_gpu.zig): a stuck one cannot hang the report
     const t0 = monoNs();
@@ -121,8 +123,11 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
             try r.fix("install bubblewrap (pacman -S bubblewrap, apt install bubblewrap) and allow user namespaces", .{});
     } else try r.line(.ok, "run_code", "bubblewrap sandbox works (no network, workspace only)", .{});
 
-    try out.print("\n{d} blocking, {d} warnings\n", .{ r.blocks, r.warns });
-    if (r.blocks > 0) try out.writeAll("Fix the FAIL lines first; `zn setup` does the downloads.\n");
+    if (r.blocks > 0) {
+        try out.print("\n{d} thing{s} to fix before Zinc can run: the FAIL line{s} above. `zn setup` does the downloads.\n", .{ r.blocks, if (r.blocks == 1) "" else "s", if (r.blocks == 1) "" else "s" });
+    } else if (r.warns > 0) {
+        try out.print("\nZinc can run here. {d} thing{s} could be better: the warn line{s} above.\n", .{ r.warns, if (r.warns == 1) "" else "s", if (r.warns == 1) "" else "s" });
+    } else try out.writeAll("\nZinc can run here.\n");
     try out.flush();
     return if (r.blocks > 0) @backingInt(config.ExitCode.refused_resource) else 0;
 }
@@ -279,6 +284,7 @@ fn vulkan(r: *Report, p: ?*const dg.Probe, cuda: bool) !bool {
     const v = p orelse return false;
     if (!v.vk and v.vk_count == 0) return false;
     const used = if (std.c.getenv("ZINC_GPU")) |e| std.mem.eql(u8, std.mem.span(e), "vulkan") else !cuda;
+    if (!used and !r.all) return v.vk;
     if (v.vk) {
         try r.line(.ok, "Vulkan", "{s}; {d:.1} of {d:.1} GiB free{s}", .{ std.mem.sliceTo(&v.vk_desc, 0), gib(v.vk_free), gib(v.vk_total), if (used) " (in use)" else " (ZINC_GPU=vulkan uses it)" });
         if (v.vk_info and !v.vk_int8) try r.line(.warn, "Vulkan", "no int8 dot product: the int8 kernels take the slower path", .{});
@@ -412,7 +418,7 @@ pub fn files(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, r: *Repor
     }
     try expertsFile(io, gpa, a, r, dir, experts, layout, deep);
     if (size(io, p.mtp)) |n| {
-        try r.line(.ok, "MTP head", "{s}, {d:.2} GiB (use with --mtp)", .{ p.mtp, gib(n) });
+        try r.line(.ok, "MTP head", "{s}, {d:.2} GiB: drafts tokens", .{ p.mtp, gib(n) });
     } else try r.line(.info, "MTP head", "not downloaded (optional, 1.7 GB: zn pull --mtp)", .{});
 }
 
