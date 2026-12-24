@@ -1,0 +1,218 @@
+//! Skills (docs/29): folders with a SKILL.md, found once when the chat starts. The model sees
+//! one line of each and loads one with the `skill` tool; the user runs one with /name. A
+//! loaded skill's folder can be read, and a sandboxed command sees it, read-only.
+const std = @import("std");
+const file = @import("skill_file.zig");
+const cmds = @import("commands.zig");
+const instructions = @import("instructions.zig");
+const beneath = @import("../../tools/beneath.zig");
+const text_mod = @import("text.zig");
+const Chat = @import("repl.zig").Chat;
+const Allocator = std.mem.Allocator;
+
+const places = [_][]const u8{ ".zinc/skills", ".claude/skills", ".agents/skills" };
+const max_file = 1 << 20;
+const max_text = 48 << 10; // as read_file gives at most
+const max_skills = 200;
+
+/// Every chat starts with the list, and the model reads all of it: about 1,000 tokens.
+const max_rules = 3600;
+
+pub const Skill = struct {
+    name: []const u8,
+    about: []const u8,
+    dir: []const u8, // its links followed
+    at: []const u8, // as it was found
+    project: bool, // the repository's, not the user's own
+    model: bool,
+    user: bool,
+    broken: bool,
+};
+
+pub const Skills = struct {
+    io: std.Io = undefined,
+    home: []const u8 = "",
+    all: []const Skill = &.{},
+    open: []bool = &.{}, // loaded in this chat
+    /// What "/" offers of them (menu.zig). Fixed for the chat: any thread may read it.
+    menu: []const cmds.Named = &.{},
+    /// Their part of the system prompt; empty: none for the model, so no `skill` tool.
+    rules: []const u8 = "",
+
+    /// Text of the repository's is in the prompt or can get there (instructions.fromProject).
+    pub fn fromProject(s: *const Skills) bool {
+        for (s.all) |k| if (k.project) return true;
+        return false;
+    }
+
+    /// Another chat: its model has seen none of them.
+    pub fn forget(s: *Skills) void {
+        @memset(s.open, false);
+    }
+
+    pub fn find(s: *const Skills, name: []const u8) ?usize {
+        for (s.all, 0..) |k, i| if (std.mem.eql(u8, k.name, name)) return i;
+        return null;
+    }
+
+    /// Its text, with `args` in it, after a line that says where it is from.
+    pub fn load(s: *Skills, a: Allocator, i: usize, args: []const u8) ![]const u8 {
+        const k = s.all[i];
+        const dir = try std.Io.Dir.cwd().openDir(s.io, k.dir, .{ .iterate = true });
+        defer dir.close(s.io);
+        const got = try file.parse(a, try readAll(a, s.io, dir, k.project));
+        s.open[i] = true;
+        var body = try file.fill(a, got.body, args, k.dir);
+        if (body.len > max_text) body = try std.fmt.allocPrint(a, "{s}\n[cut here: the rest is in {s}/SKILL.md]", .{ text_mod.completePrefix(body[0..max_text]), k.dir });
+        const more = if (hasMore(s.io, dir)) " The files it names are in that folder: give read_file and run_command their full path." else "";
+        return std.fmt.allocPrint(a, "The skill \"{s}\", from {s}.{s}\n\n{s}", .{ k.name, k.dir, more, body });
+    }
+
+    pub const In = struct { i: usize, rel: []const u8 };
+
+    /// The skill whose folder `path` is in, and the path in that folder.
+    pub fn holding(s: *const Skills, a: Allocator, path: []const u8) !?In {
+        const p = if (std.mem.startsWith(u8, path, "~/")) try std.mem.concat(a, u8, &.{ s.home, path[1..] }) else path;
+        for (s.all, 0..) |k, i| for ([_][]const u8{ k.dir, k.at }) |d| {
+            if (std.mem.startsWith(u8, p, d) and (p.len == d.len or std.fs.path.isSep(p[d.len])))
+                return .{ .i = i, .rel = if (p.len > d.len + 1) p[d.len + 1 ..] else "." };
+        };
+        return null;
+    }
+
+    /// The loaded ones' folders, for the sandbox.
+    pub fn dirs(s: *const Skills, a: Allocator) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        for (s.all, s.open) |k, o| if (o) try out.append(a, k.dir);
+        return out.items;
+    }
+};
+
+/// The skills of the project (`cwd`, and up to its git root: the nearest wins) and the
+/// user's own. The project's wins when two have one name.
+pub fn find(a: Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Skills {
+    var list: std.ArrayList(Skill) = .empty;
+    const here = instructions.realDir(a, io, cwd) orelse cwd;
+    const up = try instructions.chain(a, io, here);
+    var own: [places.len]?[]const u8 = undefined;
+    for (places, &own) |p, *o| o.* = instructions.realDir(a, io, try std.fs.path.join(a, &.{ home, p }));
+    var n = up.len;
+    while (n > 0) : (n -= 1) for (places) |p| {
+        const at = try std.fs.path.join(a, &.{ up[n - 1], p });
+        const real = instructions.realDir(a, io, at) orelse continue;
+        const mine = for (own) |o| {
+            if (o != null and std.mem.eql(u8, o.?, real)) break true;
+        } else false; // started in HOME, or HOME is a repository
+        if (!mine) try scan(a, io, at, up[0], &list);
+    };
+    for (places, own) |p, o| if (o != null) try scan(a, io, try std.fs.path.join(a, &.{ home, p }), null, &list);
+    std.mem.sort(Skill, list.items, {}, struct {
+        fn lt(_: void, x: Skill, y: Skill) bool {
+            return if (x.project != y.project) x.project else std.mem.lessThan(u8, x.name, y.name);
+        }
+    }.lt);
+    var menu: std.ArrayList(cmds.Named) = .empty;
+    for (list.items) |k| if (k.user and !cmds.taken(k.name)) try menu.append(a, .{ .name = try std.mem.concat(a, u8, &.{ "/", k.name }), .desc = try cut(a, k.about, 100), .arg = .optional });
+    const open = try a.alloc(bool, list.items.len);
+    @memset(open, false);
+    return .{ .io = io, .home = home, .all = list.items, .open = open, .menu = menu.items, .rules = try rules(a, list.items) };
+}
+
+/// The skills in one folder. `root`: a repository's, which must not lead out of it.
+fn scan(a: Allocator, io: std.Io, at: []const u8, root: ?[]const u8, list: *std.ArrayList(Skill)) !void {
+    var d = std.Io.Dir.cwd().openDir(io, at, .{ .iterate = true }) catch return;
+    defer d.close(io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = d.iterate();
+    while (it.next(io) catch null) |e| if (e.name[0] != '.' and e.kind != .file and names.items.len < 1000) try names.append(a, try a.dupe(u8, e.name));
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.lt);
+    next: for (names.items) |n| {
+        if (list.items.len == max_skills) return;
+        const path = try std.fs.path.join(a, &.{ at, n });
+        const real = instructions.realDir(a, io, path) orelse continue;
+        if (root) |r| if (!instructions.beneath(r, real)) continue;
+        const dir = std.Io.Dir.cwd().openDir(io, real, .{}) catch continue;
+        defer dir.close(io);
+        const k = try file.parse(a, readAll(a, io, dir, root != null) catch continue);
+        const name = try plain(a, if (k.name.len > 0) k.name else n);
+        if (name.len == 0) continue;
+        for (list.items) |x| if (std.mem.eql(u8, x.name, name) or std.mem.eql(u8, x.dir, real)) continue :next;
+        try list.append(a, .{ .name = name, .about = k.about, .dir = real, .at = path, .project = root != null, .model = k.model, .user = k.user, .broken = k.broken });
+    }
+}
+
+/// SKILL.md. A repository's must be in its folder; the user's own may be a link.
+fn readAll(a: Allocator, io: std.Io, dir: std.Io.Dir, project: bool) ![]const u8 {
+    const f = if (project) try beneath.openRead(io, dir, "SKILL.md") else blk: {
+        if ((try dir.statFile(io, "SKILL.md", .{})).kind != .file) return error.NotAFile; // a FIFO would block the open
+        break :blk try dir.openFile(io, "SKILL.md", .{});
+    };
+    defer f.close(io);
+    var buf: [4096]u8 = undefined;
+    var r = f.reader(io, &buf);
+    return r.interface.allocRemaining(a, .limited(max_file));
+}
+
+fn hasMore(io: std.Io, dir: std.Io.Dir) bool {
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| if (e.name[0] != '.' and !std.mem.eql(u8, e.name, "SKILL.md")) return true;
+    return false;
+}
+
+/// A name that is one word after a slash: letters, digits, "-" and "_".
+fn plain(a: Allocator, s: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (s[0..@min(s.len, 64)]) |b| {
+        const ok = std.ascii.isAlphanumeric(b) or b == '_';
+        if (ok) try out.append(a, b) else if (out.items.len > 0 and out.items[out.items.len - 1] != '-') try out.append(a, '-');
+    }
+    return std.mem.trim(u8, out.items, "-");
+}
+
+/// At most `max` bytes, cut after a word.
+fn cut(a: Allocator, s: []const u8, max: usize) ![]const u8 {
+    if (s.len <= max) return s;
+    const t = text_mod.completePrefix(s[0..max]);
+    const at = std.mem.lastIndexOfScalar(u8, t, ' ') orelse t.len;
+    return std.mem.concat(a, u8, &.{ std.mem.trimEnd(u8, t[0..if (at > max / 2) at else t.len], " ,.;:"), "…" });
+}
+
+const intro = "Skills are the user's own instructions for one kind of task. Before you start a task, go through this list. When one fits, even in part, load it with the skill tool first, before you look at anything else, and follow it: it knows what you would have to find out or ask.";
+
+/// The list for the system prompt: the more skills, the less is said of each.
+fn rules(a: Allocator, all: []const Skill) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for ([_]usize{ 160, 110, 70, 40 }) |max| {
+        out.clearRetainingCapacity();
+        var n: usize = 0;
+        for (all) |k| if (k.model) {
+            n += 1;
+            try out.print(a, "\n- {s}: {s}", .{ k.name, try cut(a, k.about, max) });
+        };
+        if (n == 0) return "";
+        if (intro.len + out.items.len <= max_rules) break;
+    } else out.items.len = std.mem.lastIndexOfScalar(u8, out.items[0 .. max_rules - intro.len], '\n').?;
+    return std.mem.concat(a, u8, &.{ intro, out.items });
+}
+
+/// `/skills`.
+pub fn show(c: *Chat) !void {
+    const all = c.skills.all;
+    if (all.len == 0) return c.note("No skills yet. A skill is a folder with a SKILL.md in it: put it in .claude/skills, .agents/skills or .zinc/skills, in this project or in your home folder, and start zn chat again.", .{});
+    try c.note("Run one with /name, or just ask: the model loads one when it fits.", .{});
+    for (all) |k| {
+        const how: []const u8 = if (k.broken) ", only you can run it: its --- header does not close" else if (cmds.taken(k.name)) ", only the model can load it: the name is a command's here" else if (!k.user) ", only the model can load it" else if (!k.model) ", only you can run it" else "";
+        var b: [160]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&b);
+        try c.note("/{s}, {s}{s}: {s}", .{ k.name, if (k.project) "this project's" else "yours", how, try cut(fba.allocator(), k.about, 120) });
+    }
+}
+
+test {
+    _ = file;
+    _ = @import("skills_test.zig");
+}

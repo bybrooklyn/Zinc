@@ -21,22 +21,55 @@ pub const Key = union(enum) {
     kill_word, // Ctrl+W, Alt+Backspace
     clear_screen, // Ctrl+L
     tab,
+    back_tab, // Shift+Tab
     newline_ctrl, // Ctrl+J
     history_search, // Ctrl+R
     expand_last, // Ctrl+O
+    think_view, // Ctrl+T
+    yank, // Ctrl+Y
+    undo, // Ctrl+Z, Ctrl+_
     escape, // lone Esc
     interrupt, // Ctrl+C
     eof, // Ctrl+D
+    paste, // Ctrl+V: a picture in the clipboard comes by no other key
+    focus_in, // the window has the keyboard, or not
+    focus_out,
     paste_begin,
     paste_end,
+    page_up,
+    page_down,
+    mouse: Mouse, // on a screen of its own (screen.zig)
 
     pub fn bytes(k: *const Key) []const u8 {
         return k.char.b[0..k.char.n];
     }
 };
 
+pub const Mouse = struct { what: enum { up, down, press, drag, release }, x: u16, y: u16 }; // up, down: the wheel; from 0
+
+/// "<0;12;5" and M or m: the left button and the wheel.
+fn mouse(p: []const u8, low: bool) ?Key {
+    var n: [3]u16 = undefined;
+    var it = std.mem.splitScalar(u8, p[1..], ';');
+    for (&n) |*x| x.* = std.fmt.parseInt(u16, it.next() orelse return null, 10) catch return null;
+    if (n[1] == 0 or n[2] == 0) return null;
+    return .{
+        .mouse = .{
+            .x = n[1] - 1,
+            .y = n[2] - 1,
+            .what = switch (n[0] & ~@as(u16, 28)) { // (28: Shift, Alt, Ctrl)
+                64 => .up,
+                65 => .down,
+                0 => if (low) .release else .press,
+                32 => .drag,
+                else => return null,
+            },
+        },
+    };
+}
+
 pub const Parser = struct {
-    state: enum { ground, esc, csi, ss3, utf8 } = .ground,
+    state: enum { ground, esc, csi, ss3, utf8, osc } = .ground,
     params: [16]u8 = undefined,
     np: usize = 0,
     u: [4]u8 = undefined,
@@ -72,6 +105,10 @@ pub const Parser = struct {
                         p.state = .ss3;
                         break :blk null;
                     },
+                    ']', '_' => blk: { // the terminal's own answer, late
+                        p.state = .osc;
+                        break :blk null;
+                    },
                     '\r', '\n' => .newline,
                     'b', 'B' => .word_left,
                     'f', 'F' => .word_right,
@@ -82,6 +119,11 @@ pub const Parser = struct {
                     },
                     else => null,
                 };
+            },
+            .osc => {
+                if (b == 7) p.state = .ground;
+                if (b == 0x1b) p.state = .esc; // its end, ESC \\
+                return null;
             },
             .ss3 => {
                 p.state = .ground;
@@ -140,10 +182,14 @@ pub const Parser = struct {
             0x0c => .clear_screen,
             '\t' => .tab,
             0x12 => .history_search, // Ctrl+R
-            0x0f => .expand_last, // Ctrl+O
+            0x0f => .expand_last,
+            0x14 => .think_view,
+            0x19 => .yank,
+            0x1a, 0x1f => .undo,
             0x03 => .interrupt,
             0x04 => .eof,
-            0x00, 0x07, 0x11, 0x13...0x14, 0x16, 0x18...0x1a, 0x1c...0x1f => null,
+            0x16 => .paste,
+            0x00, 0x07, 0x11, 0x13, 0x18, 0x1c...0x1e => null,
             0x20...0x7e => .{ .char = .{ .b = .{ b, 0, 0, 0 }, .n = 1 } },
             else => blk: {
                 const need = text.seqLen(b);
@@ -158,6 +204,7 @@ pub const Parser = struct {
     }
 
     fn final(b: u8, params: []const u8) ?Key {
+        if (params.len > 1 and params[0] == '<') return if (b == 'M' or b == 'm') mouse(params, b == 'm') else null;
         // a modifier (";5" Ctrl, ";3" Alt) turns arrows into word jumps
         const mod = std.mem.indexOfScalar(u8, params, ';') != null and
             (std.mem.endsWith(u8, params, "5") or std.mem.endsWith(u8, params, "3"));
@@ -169,6 +216,9 @@ pub const Parser = struct {
             'B' => .down,
             'C' => if (mod) .word_right else .right,
             'D' => if (mod) .word_left else .left,
+            'I' => if (params.len == 0) .focus_in else null,
+            'O' => if (params.len == 0) .focus_out else null,
+            'Z' => .back_tab,
             'H' => .home,
             'F' => .end,
             '~' => blk: {
@@ -177,6 +227,8 @@ pub const Parser = struct {
                     1, 7 => .home,
                     4, 8 => .end,
                     3 => .delete,
+                    5 => .page_up,
+                    6 => .page_down,
                     200 => .paste_begin,
                     201 => .paste_end,
                     else => null,
@@ -195,6 +247,14 @@ fn keysOf(s: []const u8, out: []Key) []Key {
         n += 1;
     };
     return out[0..n];
+}
+
+test "the mouse and the page keys" {
+    var buf: [16]Key = undefined;
+    const ks = keysOf("\x1b[<64;5;7M\x1b[<65;5;7M\x1b[<0;1;1M\x1b[<36;200;60M\x1b[<0;3;2m\x1b[<35;1;1M\x1b[<0;0;1M\x1b[5~\x1b[6~a", &buf);
+    try std.testing.expectEqual(@as(usize, 8), ks.len);
+    for ([_]Mouse{ .{ .what = .up, .x = 4, .y = 6 }, .{ .what = .down, .x = 4, .y = 6 }, .{ .what = .press, .x = 0, .y = 0 }, .{ .what = .drag, .x = 199, .y = 59 }, .{ .what = .release, .x = 2, .y = 1 } }, ks[0..5]) |w, k| try std.testing.expectEqual(w, k.mouse);
+    try std.testing.expect(ks[5] == .page_up and ks[6] == .page_down and ks[7] == .char);
 }
 
 test "escape sequences, UTF-8 and paste marks" {
@@ -216,6 +276,8 @@ test "escape sequences, UTF-8 and paste marks" {
     const extra = keysOf("\n\x12\x0f", &buf);
     try std.testing.expectEqual(@as(usize, 3), extra.len);
     try std.testing.expect(extra[0] == .newline_ctrl and extra[1] == .history_search and extra[2] == .expand_last);
+    const late = keysOf("a\x1b_Gi=31;OK\x1b\\b\x16", &buf);
+    try std.testing.expect(late.len == 3 and late[1].bytes()[0] == 'b' and late[2] == .paste);
 }
 
 test "invalid UTF-8 and C1 sequences are not typed characters; a cut Alt+[ does not eat the next key" {

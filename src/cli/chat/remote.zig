@@ -1,11 +1,15 @@
 //! `zn chat` as a client of a running `zn serve`: each turn is one streamed OpenAI chat
 //! request with the whole conversation, so the server's slots and prefix cache apply.
 const std = @import("std");
+const steps = @import("tools.zig");
 const libc = @import("../../sys/pc.zig").c;
 const hc = @import("../hclient.zig");
 const sampler = @import("../../tok/sampler.zig");
 const turn = @import("turn.zig");
-const Convo = @import("convo.zig").Convo;
+const convo_zig = @import("convo.zig");
+const Convo = convo_zig.Convo;
+const Call = convo_zig.Call;
+const coder = @import("coder.zig");
 const think_level = @import("../../tok/think_level.zig");
 
 pub const Remote = struct {
@@ -17,12 +21,17 @@ pub const Remote = struct {
     max_tokens: usize = 0,
     seed: ?u64 = null,
     n_ctx: usize = 0,
+    card_ctx: usize = 0, // tokens the server keeps at full speed (0: it does not say)
     vision: bool = false,
     model_path: []const u8 = "",
     slots: usize = 0,
     last: turn.Stats = .{},
     /// Opt in to Zinc's tools (zinc_tools); off for a turn the server's context proved too small for.
     tools: bool = true,
+    /// The terminal has a project: its tools, as JSON, go along (coder.zig). Empty: none.
+    project: []const u8 = "",
+    /// Web or MCP text came into this chat.
+    web: bool = false,
     /// The system text carries AGENTS.md/CLAUDE.md (chat.zig loadInstructions): the
     /// server starts each turn tainted (zinc_project_instructions, the injection gate).
     project_instructions: bool = false,
@@ -41,6 +50,77 @@ pub const Remote = struct {
 
     /// conv_id's own copy of a resumed id: the Chat frees its conv_id on /clear or /history.
     resumed_buf: [80]u8 = undefined,
+
+    /// this reply may call no tool (shorten.zig)
+    no_calls: bool = false,
+
+    /// The request that `early` sent, until its answer is in.
+    ahead: ?Ahead = null,
+
+    const Ahead = struct {
+        fd: libc.fd_t,
+        done: std.atomic.Value(bool) = .init(false),
+        /// tokens read, of how many (0: not said yet)
+        at: std.atomic.Value(usize) = .init(0),
+        of: std.atomic.Value(usize) = .init(0),
+        th: ?std.Thread = null,
+
+        fn run(x: *Ahead) void {
+            var b: [4096]u8 = undefined;
+            while (true) {
+                const n = libc.read(x.fd, &b, b.len);
+                if (n <= 0) break;
+                const s = b[0..@intCast(n)];
+                const key = "\"reading\",\"done\":";
+                if (std.mem.lastIndexOf(u8, s, key)) |i| {
+                    var it = std.mem.tokenizeAny(u8, s[i + key.len ..], ",:}\"");
+                    x.at.store(std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0, .monotonic);
+                    _ = it.next(); // total
+                    x.of.store(std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0, .monotonic);
+                }
+            }
+            x.done.store(true, .release);
+        }
+    };
+
+    /// While the user reads or types, the server reads all that stands before their next
+    /// message, and keeps it: the message then costs only its own words. Asks for no token.
+    pub fn early(r: *Remote, convo: *Convo) !void {
+        if (r.ahead) |*x| {
+            if (!x.done.load(.acquire)) return;
+            r.settle(0, null);
+        }
+        var arena: std.heap.ArenaAllocator = .init(r.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        try convo.add(.{ .role = .user, .content = "." });
+        const b = r.body(a, convo);
+        _ = convo.pop();
+        const fd = hc.connect(r.port, 60) orelse return;
+        errdefer _ = libc.close(fd);
+        try hc.sendHead(a, fd, "POST", r.port, "/v1/chat/completions", r.key, "X-Zinc-Mode: harness\r\n", try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", (try b)[1..] }));
+        r.ahead = .{ .fd = fd };
+        errdefer r.ahead = null;
+        r.ahead.?.th = try std.Thread.spawn(.{}, Ahead.run, .{&r.ahead.?});
+    }
+
+    /// Up to `ms` for it to finish (the message needs the same work done), then it ends.
+    pub fn settle(r: *Remote, ms: usize, sink: ?turn.Sink) void {
+        const x = if (r.ahead) |*p| p else return;
+        var t: usize = 0;
+        while (t < ms and !x.done.load(.acquire)) : (t += 5) {
+            if (sink) |s| {
+                if (s.stop(s.ctx)) break;
+                if (s.progress) |f| if (x.of.load(.monotonic) > 0) f(s.ctx, x.at.load(.monotonic), x.of.load(.monotonic));
+            }
+            const ts: libc.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
+            _ = libc.nanosleep(&ts, null);
+        }
+        _ = libc.shutdown(x.fd, libc.SHUT.RDWR);
+        x.th.?.join();
+        _ = libc.close(x.fd);
+        r.ahead = null;
+    }
 
     pub fn ensureConvId(r: *Remote) void {
         if (r.conv_id.len > 0) return;
@@ -65,7 +145,15 @@ pub const Remote = struct {
     /// The server's defaults from /props (sampling, context, images).
     pub fn init(gpa: std.mem.Allocator, arena: std.mem.Allocator, port: u16, key: ?[]const u8) !Remote {
         var r: Remote = .{ .gpa = gpa, .port = port, .key = key };
-        const resp = try hc.fetch(arena, "GET", port, "/props", key, "", 10);
+        var tries: usize = 0;
+        const resp = while (true) : (tries += 1) { // one dropped connection says nothing about the server
+            break hc.fetch(arena, "GET", port, "/props", key, "", 10) catch |e| {
+                if (tries == 2 or (e != error.BadReply and e != error.WriteFailed)) return e;
+                const ts: libc.timespec = .{ .sec = 0, .nsec = 100 * std.time.ns_per_ms };
+                _ = libc.nanosleep(&ts, null);
+                continue;
+            };
+        };
         if (resp.status == 401) return error.Unauthorized;
         if (resp.status != 200) return error.BadReply;
         const v = std.json.parseFromSliceLeaky(std.json.Value, arena, resp.body, .{}) catch return error.BadReply;
@@ -81,6 +169,7 @@ pub const Remote = struct {
         const d = o.get("default_generation_settings") orelse return r;
         if (d != .object) return r;
         r.n_ctx = @intCast(int(d.object.get("n_ctx")) orelse 0);
+        r.card_ctx = @intCast(@max(0, int(d.object.get("card_ctx")) orelse 0));
         const p = d.object.get("params") orelse return r;
         if (p != .object) return r;
         if (num(p.object.get("temperature"))) |t| r.params.temperature = t;
@@ -110,11 +199,13 @@ pub const Remote = struct {
         var out: std.Io.Writer.Allocating = .init(a);
         const w = &out.writer;
         // max_tokens counts the thinking too: the answer's budget plus the thinking's
-        const last = convo.last();
-        const think = think_level.budget(convo.think, if (last) |m| m.content else "") orelse 0;
+        const think = think_level.budget(convo.think, convo.lastUser()) orelse 0;
 
-        try w.print("{{\"stream\":true,{s}\"zinc_conversation\":\"{s}\",\"stream_options\":{{\"include_usage\":true}},\"max_tokens\":{d},", .{ if (r.tools) "\"zinc_tools\":true," else "", r.conv_id, r.answer() + think });
-        if (r.project_instructions) try w.writeAll("\"zinc_project_instructions\":true,");
+        try w.print("{{\"stream\":true,{s}\"zinc_conversation\":\"{s}\",\"stream_options\":{{\"include_usage\":true}},\"max_tokens\":{d},", .{ if (!r.tools) "" else if (r.project.len > 0) try std.fmt.allocPrint(a, "\"tools\":{s},\"zinc_tools\":true,\"zinc_tools_only\":{s},", .{ r.project, coder.keep }) else "\"zinc_tools\":true,", r.conv_id, r.answer() + think });
+        // (a project file read here is as untrusted as AGENTS.md: the server cannot see it come in)
+        if (r.project_instructions or r.project.len > 0) try w.writeAll("\"zinc_project_instructions\":true,");
+        if (r.no_calls) try w.writeAll("\"tool_choice\":\"none\",");
+        try w.writeAll("\"zinc_no_dash\":true,");
         if (r.seed) |s| try w.print("\"seed\":{d},", .{@as(i64, @bitCast(s))});
         // send only the sampling fields the user set (given bits): per-turn defaults are the server's
         {
@@ -135,6 +226,7 @@ pub const Remote = struct {
     /// One turn. A server whose context cannot hold Zinc's tool prompt refuses the opt-in
     /// turn with the context-limit error: say so once and chat without the tools.
     pub fn reply(r: *Remote, convo: *const Convo, sink: turn.Sink) !turn.Reply {
+        r.settle(180_000, sink);
         return r.replyOnce(convo, sink) catch |e| {
             if (e != error.Server or !r.tools or std.mem.indexOf(u8, r.err_msg, "context limit") == null) return e;
             // only this turn goes without tools: the next one tries them again
@@ -158,12 +250,17 @@ pub const Remote = struct {
         errdefer s.out.deinit(r.gpa);
         errdefer s.think.deinit(r.gpa);
         try s.run(fd);
+        const calls = try s.ownCalls();
+        errdefer {
+            var none: turn.Reply = .{ .text = &.{}, .reasoning = &.{}, .stats = .{}, .calls = calls };
+            none.deinit(r.gpa);
+        }
         r.last = s.stats;
         r.last.limit = r.n_ctx;
         r.last.max = r.answer();
         const owned_text = try s.out.toOwnedSlice(r.gpa);
         errdefer r.gpa.free(owned_text);
-        return .{ .text = owned_text, .reasoning = try s.think.toOwnedSlice(r.gpa), .stats = r.last };
+        return .{ .text = owned_text, .reasoning = try s.think.toOwnedSlice(r.gpa), .stats = r.last, .calls = calls };
     }
 
     fn fail(r: *Remote, comptime fmt: []const u8, args: anytype) error{Server} {
@@ -199,8 +296,47 @@ const Stream = struct {
     out: std.ArrayList(u8) = .empty,
     think: std.ArrayList(u8) = .empty,
     stats: turn.Stats = .{},
+    calls: std.ArrayList(Part) = .empty,
     head: bool = false,
     status: u16 = 0,
+
+    /// A call as its pieces arrive.
+    const Part = struct { id: []const u8 = "", name: []const u8 = "", args: std.ArrayList(u8) = .empty };
+    const max_calls = 64;
+
+    fn addCall(s: *Stream, v: std.json.Value) !void {
+        if (v != .object) return;
+        const i: usize = @intCast(int(v.object.get("index")) orelse s.calls.items.len);
+        if (i >= max_calls) return;
+        while (s.calls.items.len <= i) try s.calls.append(s.a, .{});
+        const p = &s.calls.items[i];
+        if (str(v.object.get("id"))) |x| p.id = x;
+        const f = v.object.get("function") orelse return;
+        if (f != .object) return;
+        if (str(f.object.get("name"))) |x| p.name = x;
+        if (str(f.object.get("arguments"))) |x| try p.args.appendSlice(s.a, x);
+    }
+
+    /// The finished calls, on the gpa; none when the reply was broken off.
+    fn ownCalls(s: *Stream) ![]const Call {
+        if (s.stats.interrupted or s.stats.truncated) return &.{};
+        const gpa = s.r.gpa;
+        var out: std.ArrayList(Call) = .empty;
+        errdefer {
+            for (out.items) |c| for ([_][]const u8{ c.id, c.name, c.args }) |x| gpa.free(x);
+            out.deinit(gpa);
+        }
+        for (s.calls.items) |p| {
+            if (p.name.len == 0) continue;
+            try out.ensureUnusedCapacity(gpa, 1);
+            const id = try gpa.dupe(u8, p.id);
+            errdefer gpa.free(id);
+            const name = try gpa.dupe(u8, p.name);
+            errdefer gpa.free(name);
+            out.appendAssumeCapacity(.{ .id = id, .name = name, .args = try gpa.dupe(u8, p.args.items) });
+        }
+        return out.toOwnedSlice(gpa);
+    }
 
     fn run(s: *Stream, fd: libc.fd_t) !void {
         var pending: std.ArrayList(u8) = .empty;
@@ -269,6 +405,7 @@ const Stream = struct {
                 try s.think.appendSlice(s.r.gpa, t);
                 try s.sink.thinking(s.sink.ctx, t);
             }
+            if (delta.object.get("tool_calls")) |t| if (t == .array) for (t.array.items) |x| try s.addCall(x);
             if (str(delta.object.get("content"))) |t| {
                 try s.out.appendSlice(s.r.gpa, t);
                 try s.sink.text(s.sink.ctx, t);
@@ -277,21 +414,33 @@ const Stream = struct {
         return false;
     }
 
-    /// A zinc tool event: tool_start -> live line; tool_end -> summary; tool_approval -> prompt + POST.
+    /// A zinc event: reading and writing -> how far it is; tool_start -> live line; tool_end -> summary; tool_approval -> prompt + POST.
     fn zincEvent(s: *Stream, json: []const u8) !void {
         const v = std.json.parseFromSliceLeaky(std.json.Value, s.a, json, .{}) catch return;
         if (v != .object) return;
         const o = v.object;
         const typ = str(o.get("type")) orelse return;
+        if (std.mem.eql(u8, typ, "reading")) {
+            if (s.sink.progress) |f| f(s.sink.ctx, @intCast(int(o.get("done")) orelse 0), @intCast(int(o.get("total")) orelse 0));
+            return;
+        }
+        if (std.mem.eql(u8, typ, "writing")) {
+            if (s.sink.writing) |f| f(s.sink.ctx, str(o.get("name")) orelse "", str(o.get("what")) orelse "", @intCast(int(o.get("lines")) orelse 0), @intCast(int(o.get("tokens")) orelse 0));
+            return;
+        }
         if (std.mem.eql(u8, typ, "tool_start")) { // live line shows what runs; tool_end clears it
-            const line = str(o.get("summary")) orelse "";
+            if (str(o.get("name"))) |n| if (!std.mem.eql(u8, n, "tool_search")) {
+                s.r.web = true;
+            };
+            const line = if (mcpOf(s.a, o)) |m| try std.mem.concat(s.a, u8, &.{ "Call ", m }) else str(o.get("summary")) orelse "";
             if (line.len > 0) if (s.sink.tool_start) |f| try f(s.sink.ctx, line);
             return;
         }
         if (std.mem.eql(u8, typ, "tool_end")) {
             const ok = if (o.get("ok")) |b| b == .bool and b.bool else true;
             const ms: i64 = if (o.get("ms")) |m| if (m == .integer) m.integer else 0 else 0;
-            if (s.sink.tool) |f| try f(s.sink.ctx, json, str(o.get("summary")) orelse "", str(o.get("preview")) orelse "", ok, ms);
+            const sum = if (mcpOf(s.a, o)) |m| try steps.mcpDone(s.a, m, o.get("args") orelse .null) else str(o.get("summary")) orelse "";
+            if (s.sink.tool) |f| try f(s.sink.ctx, json, sum, str(o.get("preview")) orelse "", ok, ms);
             return;
         }
         if (std.mem.eql(u8, typ, "context_full")) { // the stats line says why the turn was cut
@@ -302,6 +451,8 @@ const Stream = struct {
         if (std.mem.eql(u8, typ, "tool_approval")) {
             const id = str(o.get("id")) orelse return;
             const conv = str(o.get("conversation")) orelse "";
+            // what it is about stands above the question, as for the terminal's own tools
+            if (mcpOf(s.a, o)) |m| if (s.sink.diff) |f| try f(s.sink.ctx, try steps.mcpAsk(s.a, m, o.get("args") orelse .null), "");
             const args = if (o.get("args")) |a2| try std.json.Stringify.valueAlloc(s.a, a2, .{}) else "{}";
             const decision: []const u8 = blk: { // allow / deny / always, as answered
                 if (s.sink.approve) |f| break :blk try f(s.sink.ctx, str(o.get("name")) orelse "tool", args, conv);
@@ -321,6 +472,10 @@ const Stream = struct {
         s.stats.context = s.stats.prompt + s.stats.tokens;
     }
 };
+
+fn mcpOf(a: std.mem.Allocator, o: std.json.ObjectMap) ?[]const u8 {
+    return steps.mcpName(a, str(o.get("name")) orelse return null);
+}
 
 /// {"error":{"message":...}} -> the message.
 fn errorText(a: std.mem.Allocator, json: []const u8) ?[]const u8 {

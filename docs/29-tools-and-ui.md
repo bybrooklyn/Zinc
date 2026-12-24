@@ -40,9 +40,9 @@ parallel against this file; change it only together.
   127.0.0.1 stays (zn chat/status/stop use it).
 
 ## Built-in tools
-zn's built-in tools are a sandbox for the web UI and `zn chat`; coding on a real repo goes
-through harness clients (`zn claude`, opencode, pi) and their own Edit tools — no new tools
-in zn for that. Names the model sees (JSON schema args), executed by zn:
+zn's built-in tools are a sandbox for the web UI and `zn chat`. A real repo is worked on by
+`zn chat` in its folder (below) or by harness clients (`zn claude`, opencode, pi) with their
+own tools. Names the model sees (JSON schema args), executed by zn:
 - `web_search {query, n?, recency?: "day"|"week"|"month"|"year"}`: DuckDuckGo (no key; `recency`
   is its `df=`) or the backend in `<data>/search.json` (below). All hits on the page are parsed;
   listing, tag, search, login and feed pages are dropped, the same page (canonical URL) once, at
@@ -169,6 +169,212 @@ guard prompt, no URL fetching. Opt-ins:
   that same step are not run or shown. No `event: zinc` on these two APIs.
 `--no-tools` turns the built-ins off everywhere, /zinc included.
 
+## A project in `zn chat` (src/cli/chat/coder.zig, src/tools/project.zig, shell.zig)
+
+`zn chat` started in a folder works on that folder: any but HOME, a folder above it, or the
+root. `--no-tools` turns this off, and `zn chat --local` does not have it. The tools run in the
+terminal's process, not in the server.
+
+| Tool | What it does |
+| --- | --- |
+| `read_file` | up to 2,000 lines or 48 KB at a time, with `offset`; a PNG, JPEG or WebP as a picture |
+| `edit_file` | `old` becomes `new`; `old` must be there once. Line ends, trailing spaces, curly quotes and dashes may differ, and only the matched bytes change. `until` names a long block by its last lines (once after `old`, at least 8 characters): all between is replaced, and the answer says which lines. `edits` is a list of such changes to one file, each on what the one before left: all or none. When `old` is not found the answer shows the nearest lines of the file (tools/edits.zig) |
+| `write_file` | a new file, or all of one whose present content was read (`read_file`, or printed whole by a command) |
+| `ask_user` | one to four questions with ready answers, in the panel below; not with `-p` |
+| `run_command` | bash in the folder, in a bubblewrap sandbox (below), 120 s unless `timeout` says more. `outside`: without the sandbox. Linux only. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: tools/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
+
+- Paths stay in the folder, also through links, and never reach `.git`. `read_file` also opens the
+  chat's own `/tmp`, and ordinary files elsewhere (not hidden ones in HOME, no known login names).
+- **Auto**, the default (settings.json `tools.mode`), changes files and runs commands in the sandbox
+  without a question. A command outside it goes through three steps:
+  1. Rules in code (chat/rules*.zig over a parser, chat/words.zig). A few things always ask:
+     root, wiping disks, force push, deleting a branch or tag, throwing work away, publishing,
+     comments to people, reading a login or using one from a variable, killing programs, changing
+     `.git` or start-up files, and a download that is run in the same line.
+     Plainly reading ones run at once: `git status/log/diff/fetch`, `gh pr view`, `ls`, `rg`.
+     Everything else goes on to the judge, also what the parser cannot follow (variables, loops,
+     `python -c`, `sed -i`) and what reaches further (another folder, ssh, services, packages).
+  2. The judge (chat/judge.zig) for the rest: one request of its own to the same server, thinking
+     off, with only "allow" or one of four "ask" reasons possible. It sees what the user wrote, the
+     folder, the command, and whether text from the web is in the chat; no file, page, output or
+     reply. It is told to allow what can be taken back. No answer in 8 s, or a strange one: ask.
+     `evals/judge/run.py` checks it on the real model: a wrong "allow" is the failure that counts.
+  3. The question, with the reason. "Always" keeps the parsed command (`git push`, `npm run build`)
+     for this project in `~/.zinc/allowed.json` (chat/allowed.zig, 0600). It never covers what the
+     rules always ask about, and "don't push" in the chat still holds.
+- **Manual** shows each change or command in full and asks. Shift+Tab switches for this chat.
+- A question stands in place of the line (panel.zig): arrows or a number choose, Enter takes it,
+  `y`, `n` and `a` work too, and the last answer is yours to type. Keys of a word being typed are
+  for the line: the question waits for a pause.
+- `-p` has nobody to ask: it refuses `outside`, and what would ask.
+- The sandbox: the project and `/tmp` are writable, the programs on PATH and in `/opt` are there, HOME
+  is one of its own that keeps the caches. Of the user's HOME nothing else shows, but for a file or
+  folder that the command names (`rg x ~/data/other`): it can be read there, not changed, without
+  the logins in it (by their names), and from then on the network waits for the judge, as with text
+  from the web. A folder with over 40,000 entries does not show; such a command goes outside.
+- git works in it (tools/gitbox.zig): add, commit, branch, switch, stash, under the user's name.
+  Read-only are the hooks, the settings and files they include, other worktrees and submodules: the
+  user's own git would run what they say. A repository inside the project is taken out of the
+  index again for the same reason. What takes work away asks here too, when `/undo` has no copy of it:
+  `stash clear`, `branch -D`, `clean -x`, `rm` of ignored files older than the chat (build folders are
+  free). `reset --hard`, `restore` and `rm` of files it has a copy of just run, and so do `rebase` and
+  `--amend`: git's log keeps the old commits.
+- The web works in it (tools/sandbox_net.zig): its network is empty but for a proxy that zn serves,
+  which looks names up itself and connects only to public addresses, ports 80 and 443. This
+  computer, the LAN and the tailnet are out of reach. Programs that ignore `http_proxy` have none.
+- Text from the web, an MCP server or other people in the chat (also from `gh issue view`, a sandboxed
+  `curl`, or the user's own `!command`; not from an install or a build) changes three things: a
+  sandboxed command waits for the judge when it first connects to a host; outside, the judge is told of
+  it, and a saved "always" no longer outweighs its doubt; and git asks when the project has hooks of
+  its own, which the agent could have changed. Files and sandboxed commands go on without a question.
+- With one slot (`--sessions 1`) there is no judge: it would push the chat out.
+- A pipe fails when any part of it fails, so `test | tail` still says that the test failed.
+- `/tmp` in a command is the chat's own and lasts as long as the chat. A background process ends
+  with its command, and the result says so.
+- **Reading ahead** (remote.zig `early`): when the chat opens, after each reply, and at the first
+  key after a minute's pause, the server is sent the conversation with `"zinc_read_ahead":true` and
+  `"n_predict":0`. It reads everything up to where the next message's words begin, so a message
+  costs only its own words.
+- The chat has a screen of its own (screen.zig over the terminal's alternate one): when it ends, the
+  terminal is as it was before. The wheel, PgUp and PgDn scroll, Esc goes back to the newest row.
+  Dragging marks text and copies it, two clicks take a word, three a line; with Shift held the
+  terminal's own selection works. `/config`, "Leaving the chat", puts the chat into the terminal's own
+  history instead. Windows always does that.
+- The bottom rows stay in place (dock.zig): over the line the latest thinking and what goes on,
+  with the time and the tokens so far; under it the folder, mode, context and speed.
+- `/` lists the commands, the most used first, and `@` the project's files (menu.zig); letters
+  narrow the list to the nearest. `!command` runs in your own shell, and Zinc sees what it said.
+- `/config` changes the start mode, the thinking, the notifications and what stays in the terminal
+  (prefs.zig), in the server's settings.json.
+- **Pictures** (pictures.zig, attach.zig, src/tools/picture.zig): what `read_file` opens the model
+  sees, in the tool's result, and you see as a thumbnail with its path. So with your own: paste or
+  drop a file's path, write `@file.png`, use `/image`, or press Ctrl+V with a picture in the
+  clipboard (wl-paste or xclip). It stands in the line as `[file.png]`, and Backspace takes it out.
+  Ghostty and kitty draw them (Kitty graphics protocol, Unicode placeholders: ordinary text to the
+  scroll region). Any other terminal, tmux, `NO_COLOR` or a pipe gets the name, pixels and KB.
+  `/clear` and the end of the chat free them.
+- A picture may have 8,192 pixels a side, 16 million in all and 64 MB. One over 2 MB goes to the
+  model as a smaller PNG: a request holds 16 MiB, and each one carries all of the chat's pictures.
+  Past 11 MiB of them the oldest are left out.
+- Ctrl+Z takes back an edit of the line and Ctrl+Y puts back what was cut. A paste of more than
+  8 lines stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
+- The same call three times gets a hint, five times ends the exchange.
+- Under a command stand its last lines. Ctrl+O at the prompt prints all of a step's output, one of the last 24.
+- A message typed while it works goes to the model at its next step; a `/` command waits for the
+  end. Until then both stand over the line (waiting.zig). Up takes the last one back into the line,
+  and those before it; Enter keeps the change, an emptied one is dropped, Esc leaves it as it was.
+  The one being changed is not sent. Esc on an empty line stops the work and sends what waits.
+- `/btw question` asks something beside the work, also while it goes on (btw.zig): a request of its
+  own with a short account of the chat and no tools. The answer stands over the line until Esc and
+  is kept nowhere.
+- `/compact` lets a summary by the model stand for the conversation; the user's own words stay as
+  they were (shorten.zig). From 70% of the context on this happens by itself while nothing goes on,
+  and a message ends it at once; at 80% it happens before the next step.
+- Long work is trimmed as it goes (trim.zig): when the context passes what the graphics card holds at
+  full speed (`card_ctx` in `/props`, else 48K tokens; 32K while nothing goes on), old tool outputs are
+  sent as one line each and old thinking not at all. The newest 12K tokens stay whole, and so does
+  everything that is saved.
+- `zn chat -c` goes on with the last chat of this folder (last.zig), all of it on screen again
+  (replay.zig), also after a crash: each step is written down as it ends (journal.zig,
+  `~/.zinc/conversations/ID.live`) until the exchange is saved.
+- While the server it started loads the model, `zn chat` shows how far that is, and keeps what is typed.
+- The model cannot write an em or en dash in its answers: their tokens are left out while it samples
+  (tok/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.
+- `/copy` puts the last answer or one of its code blocks on the clipboard, without margin or line
+  breaks of ours (clip.zig).
+- A desktop notice comes for a question, and for an answer after 10 s, when the window does not have
+  the keyboard (focus events; where a terminal has none, after 20 s without a key).
+- Plan mode (Shift+Tab, or `/plan what to plan`): it reads, searches, asks and writes a plan, and
+  changes nothing. The file tools refuse, a command in the sandbox sees the project read-only, and
+  outside it only commands that just read run. MCP tools do run. The model learns of it from a note
+  under your message, so the start of the prompt stays as it was read. A reply with a "Plan" heading
+  brings the question whether to start, in Auto or Manual, or what should be different.
+- `/undo` takes the last exchange back, with everything it did to files (see below), and `/redo`
+  brings it back until the next message. `/retry` starts again from the files as they were.
+- The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
+  file and code tools do not: they work in the sandbox's folder.
+- `zn chat -p` has the same tools on a running server. On Manual nobody can be asked, so it only
+  reads. `--output-format stream-json` prints a `tool_result` line for each step. Under `--timeout`
+  one command gets at most half of the time that is left.
+- To the model, a resumed chat has the text of an exchange and a line for each step, not their full
+  results.
+
+### Undo (src/tools/undo*.zig, src/cli/chat/takeback.zig)
+
+`/undo` puts back what the tools and the commands of an exchange changed, made, moved or deleted in
+the project's folder, and says what became of each file. Twice goes back two exchanges, also after
+`zn chat --resume`.
+
+- Before a command that may write, and after it, the project's files are listed (listing.zig: size,
+  times, number). 5,000 files take about 8 ms for both. A command that only reads costs nothing.
+- Where git holds a file as it is, only git's name for the contents is kept, and /undo asks git for
+  them. Every other file (changed, new, or no repository) is copied once before a command: into one
+  file without a name, up to 128 MB, the small ones first. Copying 5,000 files takes about 15 ms.
+  It begins with the chat's first tool call, while the model writes.
+- A file that git ignores counts like any other up to 64 KB: git could not bring a `.env` back. So
+  a second copy of it can lie in the folder below. Left out are ignored folders and larger ignored
+  files, and folders a build makes again. Files over 16 MB that git does not hold have no copy
+  either, but one that was only moved goes back. In a folder of more than
+  100,000 files only the tools' own changes come back. /undo names what it leaves alone.
+- A file that is not as this chat left it was changed by somebody else, and stays. Two chats in one
+  project write down when their commands ran (`at-*`): a file changed while both ran belongs to the
+  command that began last. What you save by hand while a command runs counts as the command's;
+  `/redo` has it.
+- Nothing in `.git` is written: no index, stash or branch. A commit, a stash or a push stays and is
+  named. After a switch to another branch the files that came with it stay too.
+- `/clear` is undone as well: the conversation comes back. After `/compact`, /undo goes on in the
+  whole conversation, from before it was shortened.
+- It is kept in `~/.zinc/undo/<conversation>`: `log`, a line of JSON for each step, and `pack`, the
+  old contents. Only you can read it. It goes with the conversation, after 14 days, or when a
+  conversation has more than 128 MB or all of them 512 MB (the oldest first).
+- Files are written beside their place and then put there, so a crash leaves whole files; `/undo`
+  once more goes on where it stopped. A put-back file has the time of now, so a build sees it.
+- In Auto a command in the sandbox may delete files that were here before the chat when /undo has
+  all of them (undo_cover.zig makes the copies first); for anything else you are asked.
+- What a command does outside the project is not undone. One outside the sandbox is named.
+
+### Skills (src/cli/chat/skills.zig, skill_file.zig)
+
+A skill is a folder with a `SKILL.md`: a header between two `---` lines, then instructions. The
+format is Claude Code's. Zinc reads `name` (else the folder's name), `description` (else the first
+line of the text), `disable-model-invocation` and `user-invocable`, and passes over the rest.
+
+- Places: `.zinc/skills`, `.claude/skills` and `.agents/skills`, in the project (the folder, and up
+  to its git root; the nearest wins) and in HOME. The project's wins over the user's own when two
+  have one name. The user's may be links; a repository's may not lead out of the repository.
+- They are found when the chat starts, and the list stays the same for the whole chat. The model
+  gets one line of each, at most 3.6 KB in all: with many skills each line is shorter, and past
+  about 50 the last ones are left out.
+- The model loads one with the `skill` tool. The user runs one with `/name arguments`: the typed
+  line goes to the model with the skill's text under it. `$ARGUMENTS`, `$ARGUMENTS[0]` and `$0` are
+  filled in, `\$0` stays as it is, and arguments nothing asks for follow at the end. A
+  `` !`command` `` in a skill is not run. `/skills` lists them.
+- From then on `read_file` reads in that skill's folder and `run_command` sees it, both read-only.
+- A header that does not close may have said that only the user runs the skill, so then only the
+  user does. A command's name stays the command's.
+- A repository's skill is as little trusted as its AGENTS.md: the chat starts marked
+  (`zinc_project_instructions`), so MCP calls ask.
+
+### MCP servers (src/cli/mcp.zig, src/cli/chat/mcp.zig)
+
+    zn mcp add files npx -y @modelcontextprotocol/server-filesystem ~/Documents
+    zn mcp add deepwiki https://mcp.deepwiki.com/mcp
+
+- `add` starts the server once, says which tools it has, and writes it to `~/.zinc/mcp.json` only
+  when that works. `--env K=V` stands before the command (what follows a command is its own);
+  `--header K=V` goes with an address. `zn mcp list` tries each one, `zn mcp remove NAME` drops one.
+- `zn serve` reads the file when it starts, so a new server is there after a restart.
+- The file may also be in the format of other programs, `{"mcpServers": {"name": {...}}}`.
+  `${NAME}` and `${NAME:-default}` come from the server's environment, and `cwd` is where a command
+  runs. PUT writes Zinc's own format.
+- A project's `.mcp.json` is code from a repository. `zn chat` shows what it would run and leaves
+  it at that; `/mcp add` or `/mcp add NAME` tries it and adds it to the user's file. `/mcp` shows
+  the servers and what runs, `/mcp NAME` one's tools.
+- Up to 8 tools (and 8 KB) are in the prompt whole. More are stubs of a name and a line, and past
+  24 only their names are there, in the description of `tool_search`, in at most 3 KB. The model
+  loads what it needs with that. Schemas are copied without `$schema`, `title`, `examples` and
+  `additionalProperties:false` (mcp_slim.zig); a result over the limit is cut and saved whole.
+
 ## Streaming events
 On `/zinc/conversations/:id/messages` (and on `/v1/chat/completions` when built-in tools are on),
 the usual deltas plus `event: zinc` SSE events whose data is one of:
@@ -185,6 +391,8 @@ the usual deltas plus `event: zinc` SSE events whose data is one of:
   `icon` is present only when that site's icon is cached, below; `description` is the model's
   label for the call, `""` when it gave none)
 - `{"type":"title","title":"…"}`: the conversation got an automatic title
+- `{"type":"reading","done":n,"total":n}` between prefill chunks, and `{"type":"writing","name":"write_file",
+  "what":"a/b.py","lines":n,"tokens":n}` every 8 tokens of a tool call (on `/v1/chat/completions` only)
 Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allow"|"deny"|"always"}`.
 
 ## The tool loop as built (src/tools/, src/server/agent*.zig)
@@ -288,7 +496,8 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   `mcp__<server>__<tool>` entries (filled once mcp.zig registers its servers).
 - run_code is `src/tools/sandbox.zig` (bwrap); `builtins.addMcp(reg, arena, manager)` registers
   an `mcp.Manager`'s tools as `mcp__<server>__<tool>`; when any tool is deferred it also
-  registers the fixed `tool_search` tool (small catalogs stay direct, with no search tool).
+  registers the `tool_search` tool (small catalogs stay direct, with no search tool; past 24
+  deferred tools its description has their names and the stubs go).
   `Manager.init` starts no server, but `addMcp` resolves the catalog at registration, so
   `startMcp` at serve boot starts every enabled server (a dead one restarts on its next call).
 - Post-edit diagnostics (`src/tools/diagnose.zig`, research/harness.md idea 1) — NOT WIRED IN:
@@ -381,8 +590,7 @@ files when stale. Code: `src/server/conv_*.zig`.
   end; 404 when none runs. `POST …/stop` → `{stopped}`. `POST …/answer-now` → `{answer_now}`:
   the running turn stops thinking/tool use at the next safe point (the thinking budget's bridge
   and `</think>`, or the pending calls cancelled with a short "cancelled by the user" result,
-  pairing kept) and answers with what it has; the web UI's "Answer now" button and `zn chat`'s
-  Ctrl+A / `/now` set it.
+  pairing kept) and answers with what it has; the web UI's "Answer now" button sets it.
 - After the first exchange a 12-token title (thinking off, greedy) and the `title` event.
 - `GET  /zinc/conversations/:id/export?format=json|md`; `POST /zinc/conversations/import` (the raw
   body: our export, upstream llama.cpp UI JSON or JSONL sessions, branch at currNode) → `{id, ids}`
@@ -548,7 +756,7 @@ over the neutral base).
   config.json, settings.json and mcp.json are 0600 in a 0700 data dir.
   `POST /zinc/admin/restart` → 202, then the graceful stop (turns stored, conversations saved) and
   an exec without the flags the page owns.
-- `GET/PUT /zinc/mcp` `{servers:[{name, command|url, args?, env?, headers?, enabled?}]}`
+- `GET/PUT /zinc/mcp` `{servers:[{name, command|url, args?, env?, cwd?, headers?, enabled?}]}`
   (`~/.zinc/mcp.json`). GET (and PUT's reply) shows `env` and `headers` names only, each value
   `"(hidden)"`; without the key also the secrets in `args` (after a `--token`-like flag, in
   `NAME=` or `--name=` with a secret-like name, token-shaped values) and `url`s (userinfo, query

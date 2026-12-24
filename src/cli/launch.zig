@@ -303,6 +303,8 @@ pub const EnsureOpts = struct {
     exe_override: ?[]const u8 = null,
     timeout_s: u64 = start_timeout_s,
     poll_ms: u64 = 250,
+    /// Shows how far it is, in place of the lines here (chat/loading.zig).
+    show: ?*@import("chat/loading.zig").Screen = null,
 };
 
 pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16, serve_args: []const []const u8, out: *std.Io.Writer, o: EnsureOpts) !bool {
@@ -327,7 +329,12 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
         const argv = try serveSpawnArgv(a, exe, port, serve_args, scoped);
         const log_path = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, config.dataDirName(io, home) });
         if (attempt > 0) try out.print("\nzn: systemd scope unusable; retrying plain (no 22G cap)\n", .{});
-        try out.print("zn: starting Zinc", .{});
+        const loading = try std.fmt.allocPrintSentinel(a, "{s}/{s}/serve.loading", .{ home, config.dataDirName(io, home) }, 0);
+        if (o.show != null) {
+            std.Io.Dir.cwd().deleteFile(io, loading) catch {};
+            _ = @import("../sys/pc.zig").setenv("ZINC_LOADING", loading, 1); // the server's (engine/loading.zig)
+        } else try out.print("zn: starting Zinc", .{});
+        defer std.Io.Dir.cwd().deleteFile(io, loading) catch {};
         try out.flush();
         const detached = spawnDetached(io, a, argv, log_path) catch {
             try out.print("\nzn: could not start `zn serve` (see {s})\n", .{log_path});
@@ -339,7 +346,7 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
         while (true) {
             if (serverAlive(a, port)) {
                 const secs: u64 = @intCast(@divTrunc(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds, std.time.ns_per_s));
-                try out.print(" ready in {d} s\n", .{secs});
+                if (o.show == null) try out.print(" ready in {d} s\n", .{secs});
                 try out.flush();
                 return true;
             }
@@ -364,7 +371,11 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
                 try out.flush();
                 return false;
             }
-            if (elapsed_s >= next_report) {
+            if (o.show) |s| {
+                const st = if (std.Io.Dir.cwd().readFileAlloc(io, loading, a, .limited(256))) |t| @import("../engine/loading.zig").parse(t) else |_| null;
+                const ns: f64 = @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds);
+                s.show(st orelse .{}, ns / std.time.ns_per_s);
+            } else if (elapsed_s >= next_report) {
                 next_report = elapsed_s + 5;
                 try out.print("\rzn: starting Zinc… {d} s (log {s})\x1b[K", .{ elapsed_s, log_path });
                 try out.flush();

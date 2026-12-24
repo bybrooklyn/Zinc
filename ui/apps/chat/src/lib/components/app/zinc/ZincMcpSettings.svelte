@@ -43,10 +43,12 @@
 				.filter((l) => l.includes('='))
 				.map((l) => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1)])
 		);
-		const args = argline.trim() ? argline.trim().split(/\s+/) : [];
+		// untouched arguments keep their spaces; what this page does not show (headers, cwd) stays
+		const typed = argline.trim() ? argline.trim().split(/\s+/) : [];
+		const args = argline === (s.args ?? []).join(' ') ? s.args : typed;
 		return s.url
-			? { enabled: s.enabled, env, name: s.name, url: s.url }
-			: { args, command: s.command, enabled: s.enabled, env, name: s.name };
+			? { ...s, args: undefined, command: undefined, env }
+			: { ...s, args, env, url: undefined };
 	}
 	const loadTools = async () => (tools = await json<Tool[]>('/zinc/mcp/tools').catch(() => []));
 	const toolsOf = (name: string) =>

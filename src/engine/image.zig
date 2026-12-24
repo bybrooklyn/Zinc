@@ -4,7 +4,7 @@
 const std = @import("std");
 const resize = @import("resize.zig");
 
-extern "c" fn zinc_image_decode(data: [*]const u8, len: usize, max_dim: u32, max_area: u64, rgb: *?[*]u8, w: *u32, h: *u32) c_int;
+extern "c" fn zinc_image_decode(data: [*]const u8, len: usize, max_dim: u32, max_area: u64, over: ?*const [3]u8, rgb: *?[*]u8, w: *u32, h: *u32) c_int;
 extern "c" fn zinc_image_free(p: ?[*]u8) void;
 
 /// Longest side accepted from the decoder (checked before any pixel memory is allocated).
@@ -24,16 +24,21 @@ pub const Rgb = struct {
     }
 };
 
-/// A PNG or JPEG (any channel count) as RGB; alpha is dropped, not composited.
+/// A PNG, JPEG or WebP (any channel count) as RGB; alpha is dropped, not composited.
 pub fn decode(bytes: []const u8) !Rgb {
-    return decodeMax(bytes, max_dim);
+    return decodeMax(bytes, max_dim, null);
 }
 
-fn decodeMax(bytes: []const u8, max_side: u32) !Rgb {
+/// The same for people to look at: what is see-through shows `bg`.
+pub fn decodeOver(bytes: []const u8, bg: [3]u8) !Rgb {
+    return decodeMax(bytes, max_dim, &bg);
+}
+
+fn decodeMax(bytes: []const u8, max_side: u32, over: ?*const [3]u8) !Rgb {
     var p: ?[*]u8 = null;
     var w: u32 = 0;
     var h: u32 = 0;
-    switch (zinc_image_decode(bytes.ptr, bytes.len, max_side, max_area, &p, &w, &h)) {
+    switch (zinc_image_decode(bytes.ptr, bytes.len, max_side, max_area, over, &p, &w, &h)) {
         0 => {},
         3 => return error.ImageTooLarge,
         4 => return error.OutOfMemory,
@@ -221,6 +226,26 @@ test "baseline JPEG decodes close to its source" {
     };
 }
 
+const grad_webp = @embedFile("testdata/grad16.webp"); // the same picture, lossy
+const alpha_webp = @embedFile("testdata/alpha.webp"); // 4x2, lossless: clear red, half blue, then (200, 100, 50)
+
+test "WebP decodes, lossy and lossless; decodeOver puts a see-through picture on a colour" {
+    const img = try decode(grad_webp);
+    defer img.deinit();
+    try std.testing.expectEqual([2]usize{ 16, 16 }, .{ img.h, img.w });
+    var off: usize = 0;
+    for (0..16) |y| for (0..16) |x| for ([3]i32{ @intCast(x * 16), @intCast(y * 16), 128 }, 0..) |want, c| {
+        off += @abs(@as(i32, img.pixels[(y * 16 + x) * 3 + c]) - want);
+    };
+    try std.testing.expect(off < 16 * 16 * 3 * 8);
+    const flat = try decode(alpha_webp);
+    defer flat.deinit();
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 0, 0, 255, 200, 100, 50 }, flat.pixels[0..9]);
+    const over = try decodeOver(alpha_webp, .{ 10, 20, 30 });
+    defer over.deinit();
+    try std.testing.expectEqualSlices(u8, &.{ 10, 20, 30, 5, 10, 143, 200, 100, 50 }, over.pixels[0..9]);
+}
+
 test "oversized headers are refused before allocation" {
     const a = std.testing.allocator;
     const png = try testPng(a, max_dim + 1, 1, 2, &.{ 0, 0, 0, 0 });
@@ -254,22 +279,22 @@ test "truncated and mutated images fail cleanly" {
     for (0..8) |y| raw[y * 25] = @intCast(y % 5); // every filter type
     const png = try testPng(a, 8, 8, 2, &raw);
     defer a.free(png);
-    const fixtures = [_][]const u8{ png, @embedFile("testdata/noise16.png"), grad_jpg };
+    const fixtures = [_][]const u8{ png, @embedFile("testdata/noise16.png"), grad_jpg, grad_webp, alpha_webp };
     for (fixtures) |f| for (0..f.len) |n| {
-        if (decodeMax(f[0..n], 64)) |img| img.deinit() else |_| {}
+        if (decodeMax(f[0..n], 64, null)) |img| img.deinit() else |_| {}
     };
     var prng = std.Random.DefaultPrng.init(0x5eed);
     const r = prng.random();
     var buf: [1024]u8 = undefined;
     var ok: usize = 0;
-    for (0..3000) |i| {
-        const f = fixtures[i % 3];
+    for (0..5000) |i| {
+        const f = fixtures[i % fixtures.len];
         const m = buf[0..f.len];
         @memcpy(m, f);
         for (0..r.intRangeAtMost(usize, 1, 8)) |_| m[r.uintLessThan(usize, m.len)] = r.int(u8);
         if (f[0] == 0x89) fixCrcs(m);
         const len = if (r.uintLessThan(u8, 4) != 0) m.len else r.uintLessThan(usize, m.len);
-        if (decodeMax(m[0..len], 64)) |img| {
+        if (decodeMax(m[0..len], 64, null)) |img| {
             ok += 1;
             img.deinit();
         } else |_| {}

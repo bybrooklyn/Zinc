@@ -130,6 +130,8 @@ pub const Session = struct {
     /// The next prompt's images (set before generate, cleared by it): where each starts in
     /// the prompt, its merged-patch grid, its encoder output and a hash of its bytes.
     images: []const Image = &.{},
+    /// Prompt tokens read so far, told by the queue (server/lane.zig); 0: see `st.pos`.
+    read_at: usize = 0,
     /// Prompt prefixes' states shared by every slot (server/scheduler.zig).
     prefixes: ?*PrefixCache = null,
     /// <|im_start|>: chat prompts leave entries there at their system turns' ends.

@@ -72,6 +72,15 @@ fn uiRequest(a: std.mem.Allocator, b64: []const u8) ![]u8 {
     return std.fmt.allocPrint(a, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://localhost:8080\r\nContent-Type: application/json\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });
 }
 
+/// zn chat's request after its read_file opened a picture: it stands in the tool's result.
+fn toolRequest(a: std.mem.Allocator, b64: []const u8) ![]u8 {
+    const body = try std.fmt.allocPrint(a,
+        \\{{"messages":[{{"role":"user","content":"look"}},{{"role":"assistant","content":"","tool_calls":[{{"id":"c0","type":"function","function":{{"name":"read_file","arguments":"{{\"path\":\"a.webp\"}}"}}}}]}},{{"role":"tool","content":[{{"type":"image_url","image_url":{{"url":"data:image/webp;base64,{s}"}}}},{{"type":"text","text":"a.webp"}}],"tool_call_id":"c0"}}],"stream":true,"return_progress":true,"max_tokens":3}}
+    , .{b64});
+    defer a.free(body);
+    return std.fmt.allocPrint(a, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost:8080\r\nContent-Type: application/json\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });
+}
+
 const tok_json =
     \\{"added_tokens":[{"id":4,"content":"<|im_end|>","special":true},{"id":5,"content":"<|im_start|>","special":true},
     \\ {"id":8,"content":"<|vision_start|>","special":true},{"id":9,"content":"<|image_pad|>","special":true},
@@ -169,6 +178,18 @@ test "a UI-shaped screenshot request streams progress, then a reply; a cached re
     defer gpa.free(r3);
     try std.testing.expectStringStartsWith(r3, "HTTP/1.1 400");
     try std.testing.expect(std.mem.indexOf(u8, r3, "could not be decoded") != null);
+
+    // a picture in a tool's result, a WebP one: encoded like a user's, and refused like it
+    var wb: [512]u8 = undefined;
+    const webp = std.base64.standard.Encoder.encode(&wb, @embedFile("../engine/testdata/grad16.webp"));
+    for ([_][]const u8{ webp, "iVBORw0KGgoAAAAA" }, [_][]const u8{ "HTTP/1.1 200 OK", "HTTP/1.1 400" }) |x, want| {
+        const q = try toolRequest(gpa, x);
+        defer gpa.free(q);
+        const r = try exchange(gpa, cfg, q);
+        defer gpa.free(r);
+        try std.testing.expectStringStartsWith(r, want);
+        try std.testing.expectEqual(x.ptr == webp.ptr, count(r, "\"prompt_progress\"") == 1 + vc.depth);
+    }
 
     // image tokens past the context: a 400 too, not an error inside a started stream
     session.max_context = 64;

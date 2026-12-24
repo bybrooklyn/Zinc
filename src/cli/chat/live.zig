@@ -11,8 +11,42 @@ pub const preview_lines = 0;
 /// A headline stays this long (seconds) before the next replaces it.
 const dwell = 0.8;
 
+/// The thinking's latest words, in rows. It is wrapped from where a row began, so a row
+/// stays as it is once the next has started.
+pub const Thought = struct {
+    buf: [1536]u8 = undefined,
+    n: usize = 0,
+
+    pub const max = 3;
+
+    pub fn add(t: *Thought, bytes: []const u8) void {
+        for (bytes) |b| {
+            const c: u8 = if (b == '\n') b else if (b < 0x20 or b == 0x7f) ' ' else b;
+            if (c == '*' or c == '`') continue; // marks
+            if ((c == ' ' or c == '\n') and (t.n == 0 or t.buf[t.n - 1] == ' ' or t.buf[t.n - 1] == '\n')) continue;
+            if (t.n == t.buf.len) t.drop(std.mem.indexOfScalarPos(u8, &t.buf, t.buf.len / 2, ' ') orelse t.n - 1);
+            t.buf[t.n] = c;
+            t.n += 1;
+        }
+    }
+
+    fn drop(t: *Thought, n: usize) void {
+        std.mem.copyForwards(u8, t.buf[0 .. t.n - n], t.buf[n..t.n]);
+        t.n -= n;
+    }
+
+    pub fn rows(t: *Thought, width: usize, out: *[max][]const u8) []const []const u8 {
+        var n = wrap.tail(text.completePrefix(t.buf[0..t.n]), width, out);
+        if (n > max) {
+            t.drop(@intFromPtr(out[0].ptr) - @intFromPtr(&t.buf));
+            n = wrap.tail(text.completePrefix(t.buf[0..t.n]), width, out);
+        }
+        return out[0..@min(n, max)];
+    }
+};
+
 pub const State = struct {
-    phase: enum { prompt, thinking, tool } = .prompt,
+    phase: enum { prompt, thinking, tool, writing } = .prompt,
     /// prompt position and length (total 0: unknown, as from a server)
     done: usize = 0,
     total: usize = 0,
@@ -28,6 +62,7 @@ pub const State = struct {
     tool_len: usize = 0,
     /// what the model is working on, read off its thinking (tok/headline.zig)
     hl: headline.Headliner = .{},
+    thought: Thought = .{},
     shown: [headline.max_len + 8]u8 = undefined,
     sn: usize = 0,
     shown_ver: usize = 0,
@@ -35,6 +70,7 @@ pub const State = struct {
 
     pub fn addThinking(st: *State, bytes: []const u8) void {
         _ = st.hl.feed(bytes);
+        st.thought.add(bytes);
     }
 
     /// Copies a one-line tool summary into the live area and switches to the tool phase.
@@ -66,6 +102,21 @@ pub fn rows(widths: []const usize, width: usize) usize {
     return n;
 }
 
+/// What goes on, for the box at the bottom, which adds the time.
+pub fn label(buf: []u8, st: *State, width: usize) []const u8 {
+    const s: []const u8 = switch (st.phase) {
+        .writing => "Writing",
+        .prompt => "Reading",
+        .tool => st.tool_line[0..st.tool_len],
+        .thinking => "Thinking", // its last lines stand above (a title made of them reads badly)
+    };
+    const t = wrap.truncate(buf, s, width);
+    if (t.ptr == buf.ptr) return t;
+    const n = @min(t.len, buf.len);
+    @memcpy(buf[0..n], t[0..n]);
+    return buf[0..n];
+}
+
 /// Writes the area's one line (overwritten from \r and cleared after, short of the last
 /// column), its width in `widths`; returns how many lines (1).
 pub fn frame(w: *std.Io.Writer, st: *State, tick: usize, secs: f64, width: usize, widths: *[1 + preview_lines]usize) !usize {
@@ -73,16 +124,17 @@ pub fn frame(w: *std.Io.Writer, st: *State, tick: usize, secs: f64, width: usize
     var head: [256]u8 = undefined; // a long tool line plus the meters
     var a: [16]u8 = undefined;
     var b: [16]u8 = undefined;
-    const label = switch (st.phase) {
+    const what = switch (st.phase) {
         .prompt => blk: {
             var mb: [24]u8 = undefined;
             const meters = meterSuffix(&mb, st);
             if (st.total > 0 and st.done > 0)
-                break :blk std.fmt.bufPrint(&head, "reading prompt · {s}/{s} tokens · {d}% · {d:.1}s{s}", .{ count(&a, st.done), count(&b, st.total), st.done * 100 / st.total, secs, meters });
+                break :blk std.fmt.bufPrint(&head, "reading prompt  {s}/{s} tokens  {d}%  {d:.1}s{s}", .{ count(&a, st.done), count(&b, st.total), st.done * 100 / st.total, secs, meters });
             if (st.total > 0)
-                break :blk std.fmt.bufPrint(&head, "reading prompt · {s} tokens · {d:.1}s{s}", .{ count(&a, st.total), secs, meters });
-            break :blk std.fmt.bufPrint(&head, "reading prompt · {d:.1}s{s}", .{ secs, meters });
+                break :blk std.fmt.bufPrint(&head, "reading prompt  {s} tokens  {d:.1}s{s}", .{ count(&a, st.total), secs, meters });
+            break :blk std.fmt.bufPrint(&head, "reading prompt  {d:.1}s{s}", .{ secs, meters });
         },
+        .writing => "writing",
         .tool => blk: {
             var mb: [24]u8 = undefined;
             const meters = meterSuffix(&mb, st);
@@ -94,7 +146,7 @@ pub fn frame(w: *std.Io.Writer, st: *State, tick: usize, secs: f64, width: usize
             var t: [64]u8 = undefined;
             const meters = meterSuffix(&t, st);
             var t2: [64]u8 = undefined;
-            const timer = std.fmt.bufPrint(&t2, " · {d:.1}s{s}", .{ secs, meters }) catch meters;
+            const timer = std.fmt.bufPrint(&t2, "  {d:.1}s{s}", .{ secs, meters }) catch meters;
             const h = st.current(secs);
             var hb: [160]u8 = undefined;
             const room_h = (@max(width, 12) - 3) -| text.width(timer);
@@ -103,9 +155,10 @@ pub fn frame(w: *std.Io.Writer, st: *State, tick: usize, secs: f64, width: usize
     } catch "";
     var cut: [200]u8 = undefined;
     const room = @max(width, 12) - 3;
-    const lab = wrap.truncate(&cut, label, room);
-    try w.print("\r\x1b[36m{s}\x1b[0m \x1b[2m{f}\x1b[0m\x1b[K", .{ spin[tick % spin.len], text.safe(lab) });
+    const lab = wrap.truncate(&cut, what, room);
+    try w.print("\r\x1b[36m{s}\x1b[0m \x1b[2m{f}\x1b[0m", .{ spin[tick % spin.len], text.safe(lab) });
     widths[0] = 2 + text.width(lab);
+    try w.writeAll("\x1b[K");
     return 1;
 }
 
@@ -150,7 +203,7 @@ test "the prompt frame shows progress when known" {
     var st: State = .{ .done = 512, .total = 2048 };
     var ws: [1 + preview_lines]usize = undefined;
     try std.testing.expectEqual(@as(usize, 1), try frame(&out.writer, &st, 0, 0.5, 80, &ws));
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "reading prompt · 512/2K tokens · 25% · 0.5s") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "reading prompt  512/2K tokens  25%  0.5s") != null);
 }
 
 test "one spinner character, a context meter, and a tool phase line" {
@@ -185,14 +238,14 @@ test "tok/s shows when tokens have flowed, hidden at zero" {
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "50 tok/s") != null);
 }
 
-/// " · ctx {d}%" when the limit is known, plus " · {d} tok/s" once tokens flow
+/// "  ctx {d}%" when the limit is known, plus "  {d} tok/s" once tokens flow
 /// (the rate uses `gen_tokens` and `gen_secs`, stored by the latest frame).
 fn meterSuffix(buf: []u8, st: *const State) []const u8 {
     var tmp: [96]u8 = undefined;
     var pos: usize = 0;
     if (st.ctx_limit > 0) {
         const pct = @min(st.ctx_used * 100 / st.ctx_limit, 100);
-        const s = std.fmt.bufPrint(&tmp, " · ctx {d}%", .{pct}) catch "";
+        const s = std.fmt.bufPrint(&tmp, "  ctx {d}%", .{pct}) catch "";
         if (pos + s.len <= buf.len) {
             @memcpy(buf[pos..][0..s.len], s);
             pos += s.len;
@@ -201,7 +254,7 @@ fn meterSuffix(buf: []u8, st: *const State) []const u8 {
     if (st.gen_tokens >= 2 and st.gen_secs > 0) {
         const rate = @as(f64, @floatFromInt(st.gen_tokens - 1)) / st.gen_secs;
         if (rate >= 1) {
-            const s = std.fmt.bufPrint(&tmp, " · {d:.0} tok/s", .{rate}) catch "";
+            const s = std.fmt.bufPrint(&tmp, "  {d:.0} tok/s", .{rate}) catch "";
             if (pos + s.len <= buf.len) {
                 @memcpy(buf[pos..][0..s.len], s);
                 pos += s.len;
@@ -253,4 +306,19 @@ test "a tool line is one line of plain bytes and a long one still shows on a wid
     var ws: [1 + preview_lines]usize = undefined;
     _ = try frame(&out.writer, &st, 0, 1.0, 400, &ws);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "uuuuuuuuuu") != null);
+}
+
+test "the thinking's rows stay as they are while the last one grows" {
+    var t: Thought = .{};
+    var out: [Thought.max][]const u8 = undefined;
+    t.add("**Looking**\n\nThe slug test fails, so ");
+    try std.testing.expectEqualStrings("Looking", t.rows(22, &out)[0]);
+    t.add("read the module first. Then the regex");
+    const r = t.rows(22, &out);
+    try std.testing.expectEqual(@as(usize, 3), r.len);
+    try std.testing.expectEqualStrings("The slug test fails,", r[0]);
+    try std.testing.expectEqualStrings("so read the module", r[1]);
+    try std.testing.expectEqualStrings("first. Then the regex", r[2]);
+    for (0..500) |_| t.add("words é go on ");
+    for (t.rows(22, &out)) |x| try std.testing.expect(text.width(x) <= 22 and std.unicode.utf8ValidateSlice(x));
 }

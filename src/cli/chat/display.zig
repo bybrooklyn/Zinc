@@ -1,6 +1,6 @@
-//! Where a streamed reply is shown: a live spinner area while the prompt is read and the
-//! model thinks (collapsed to one line after, or thinking shown dim), then the answer
-//! through the Markdown renderer. Implements turn.Sink.
+//! Where an exchange is shown: your message, the model's steps, its answer through the
+//! Markdown renderer, blank lines between the kinds. What goes on right now shows in the
+//! box at the bottom (loop.zig), or in a live line for a one-shot. Implements turn.Sink.
 const std = @import("std");
 const libc = @import("../../sys/pc.zig").c;
 const Renderer = @import("render.zig").Renderer;
@@ -9,9 +9,18 @@ const live = @import("live.zig");
 const term = @import("term.zig");
 const text = @import("text.zig");
 const wrap = @import("wrap.zig");
-const headline = @import("../../tok/headline.zig");
 const tools = @import("tools.zig");
 const files = @import("files.zig");
+const theme = @import("theme.zig");
+const panel_zig = @import("panel.zig");
+const Panel = panel_zig.Panel;
+const Pictures = @import("pictures.zig");
+const Picture = @import("../../tools/picture.zig").Picture;
+
+/// A thought shorter than this (seconds) leaves no line.
+const shown_after = if (@import("builtin").is_test) 0 else 8;
+
+const read_width = 100;
 
 pub const Display = struct {
     out: *std.Io.Writer,
@@ -21,28 +30,39 @@ pub const Display = struct {
     /// stdout is a terminal: the width is asked again each reply and each frame
     tty: bool = false,
     show_thinking: bool = false,
-    /// polled once a token: the sink's stop (Ctrl+C) and answer-now (Ctrl+A)
+    rows_shown: usize = std.math.maxInt(usize), // of the thinking, over the line (0: none)
+    /// polled once a token: the sink's stop (Ctrl+C)
     poll: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool } = null,
-    poll_now: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool } = null,
+    /// the box at the bottom shows what goes on (loop.zig): no live line in the text
+    docked: bool = false,
+    th: *const theme.Theme = &.{},
     ctx_used: usize = 0,
     ctx_limit: usize = 0,
+    rate: f64 = 0, // tokens a second, the last reply
     /// answer source for approvals: reads one line (echoes, Esc/Ctrl+C cancels).
     /// `out` is stdout in loop; tests inject a fake that records the echo.
     ask: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, ?*std.Io.Writer) anyerror![]const u8 } = null,
     ask_buf: [256]u8 = undefined,
-    /// last tool call in full (Ctrl+O shows it); owned copies, freed on the next
-    last_tool: ?[]u8 = null,
-    last_tool_out: ?[]u8 = null,
+    /// the box can show questions (loop.zig): returns once they are answered or closed
+    panel: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, *Panel) void } = null,
+    words: std.ArrayList(u8) = .empty, // an answer's own words
+    /// the question is for one command alone: "always" is no answer (turn.zig `once`)
+    once: bool = false,
+    /// the step in question stands above it: what follows is its result
+    asked: bool = false,
+    /// what was drawn last, for the blank lines between
+    last: Kind = .none,
+    count_buf: [48]u8 = undefined,
+    /// the last steps in full, for Ctrl+O
+    steps: std.ArrayList(Step) = .empty,
+    steps_bytes: usize = 0,
     gpa: std.mem.Allocator = std.heap.page_allocator,
 
     md: Renderer = undefined,
     dim: Renderer = undefined,
     think: enum { none, live, shown, done } = .none,
     think_start: std.Io.Timestamp = undefined,
-    head: [240]u8 = undefined,
-    hn: usize = 0,
     started: bool = false,
-    hinted: bool = false,
 
     // the live area: drawn by the ticker thread; `lock` guards it and `out` while it runs
     st: live.State = .{},
@@ -52,27 +72,184 @@ pub const Display = struct {
     tick: usize = 0,
     /// thinking chunks so far (a token each, near enough)
     think_n: usize = 0,
+    /// tokens since the message: of the replies done, and the pieces of this one
+    wrote: usize = 0,
+    chunks: usize = 0,
+    call_n: usize = 0, // of them, in the call being written
+    done: []const u8 = "", // how the last exchange went, in done_buf
+    done_at: i64 = 0,
+    done_buf: [96]u8 = undefined,
     t0: std.Io.Timestamp = undefined,
     lock: std.Io.Mutex = .init,
     ticker: ?std.Thread = null,
 
-    /// Seed the live status meters (context %); called by repl before each reply.
-    pub fn seedMeters(d: *Display, used: usize, limit: usize) void {
-        d.ctx_used = used;
-        d.ctx_limit = limit;
+    /// the last step has more than its one line
+    tall: bool = false,
+    pics: Pictures.Pictures = .{},
+
+    const Step = struct { call: []u8, what: []u8, out: []u8 };
+    const max_steps = panel_zig.max_choices;
+    const max_steps_bytes = 4 << 20;
+
+    fn keepStep(d: *Display, call: []const u8, what: []const u8, out: []const u8) void {
+        const g = d.gpa;
+        const s: Step = .{ .call = g.dupe(u8, call) catch return, .what = g.dupe(u8, what) catch return, .out = g.dupe(u8, out) catch return };
+        d.steps.append(g, s) catch return;
+        d.steps_bytes += call.len + what.len + out.len;
+        while (d.steps.items.len > max_steps or (d.steps_bytes > max_steps_bytes and d.steps.items.len > 1)) d.dropStep();
+    }
+
+    fn dropStep(d: *Display) void {
+        const s = d.steps.orderedRemove(0);
+        d.steps_bytes -= s.call.len + s.what.len + s.out.len;
+        for ([_][]u8{ s.call, s.what, s.out }) |x| d.gpa.free(x);
+    }
+
+    pub const Kind = enum { none, said, thought, step, text, note };
+
+    /// A blank line where another kind of thing begins, and after a step with more than its
+    /// line. A thought heads the steps after it.
+    pub fn gap(d: *Display, next: Kind) !void {
+        const was = d.last;
+        const tall = d.tall;
+        d.last = next;
+        d.tall = false;
+        if (was == .text) try d.md.finish();
+        if (was == .none or (was == next and next != .said and !tall) or (was == .thought and next == .step)) return;
+        try d.out.writeAll("\n");
+    }
+
+    /// From now on `w` leads to the rows over the box.
+    pub fn dock(d: *Display, w: *std.Io.Writer, th: *const theme.Theme) void {
+        d.docked = true;
+        d.out = w;
+        d.th = th;
+        d.pics.on = th.pictures;
+        d.pics.bg = th.bg orelse .{ 24, 24, 24 };
+        d.width = term.width(1);
+        d.t0 = std.Io.Timestamp.now(d.io, .awake);
+        d.think_start = d.t0;
+    }
+
+    pub fn undock(d: *Display, out: *std.Io.Writer) void {
+        d.pics.free(out) catch {};
+        d.pics.on = false;
+        d.docked = false;
+        d.out = out;
+        d.th = &.{};
+    }
+
+    pub fn margin(d: *const Display) usize {
+        return if (d.docked) 2 else 0;
+    }
+
+    fn indent(d: *Display) !void {
+        try d.out.splatByteAll(' ', d.margin());
+    }
+
+    /// What the user sent, set off from everything else.
+    pub fn said(d: *Display, line: []const u8) !void {
+        try d.gap(.said);
+        if (!d.color) {
+            try d.out.print("> {f}\n", .{text.safe(line)});
+            return d.out.flush();
+        }
+        if (line.len > 1 and line[0] == '/' and line[1] != '/') {
+            try d.out.print("\x1b[2m› {f}\x1b[0m\n", .{text.safe(line)});
+            return d.out.flush();
+        }
+        var arena = std.heap.ArenaAllocator.init(d.gpa);
+        defer arena.deinit();
+        const w = @max(d.width, 12) - 1;
+        const tone = d.th.user.seq();
+        for (try Renderer.lines(arena.allocator(), line, w - 4, .{ .out = undefined, .cell = true, .markdown = false, .base = tone })) |l| {
+            if (tone.len > 0) try d.out.print("{s}\x1b[{d}X", .{ tone, w });
+            try d.out.print("\x1b[36m▌\x1b[39m {s}\x1b[0m\n", .{l});
+        }
+        try d.out.flush();
+    }
+
+    pub const Now = struct {
+        what: []const u8,
+        tokens: usize,
+        thought: []const u8,
+        read: [2]usize, // of the prompt, and all of it (0: not known)
+        done: []const u8, // the last exchange, and when it ended (term.nowMs)
+        done_at: i64,
+    };
+
+    /// What goes on, for the rows over the line: a few words, the tokens written since the
+    /// message, and the latest thinking in rows of `width` ('\n' after each).
+    pub fn now(d: *Display, buf: []u8, thought: []u8, width: usize) Now {
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        var n: usize = 0;
+        if (d.st.phase == .thinking and d.think == .live) {
+            var out: [live.Thought.max][]const u8 = undefined;
+            const all = d.st.thought.rows(width, &out);
+            for (all[0..@min(all.len, d.rows_shown)]) |r| {
+                const s = std.fmt.bufPrint(thought[n..], "{s}\n", .{r}) catch break;
+                n += s.len;
+            }
+        }
+        return .{
+            .what = live.label(buf, &d.st, 80),
+            .tokens = d.wrote + d.chunks,
+            .thought = thought[0..n],
+            .done = d.done,
+            .done_at = d.done_at,
+            .read = if (d.st.phase == .prompt) .{ d.st.done, d.st.total } else .{ 0, 0 },
+        };
+    }
+
+    /// An exchange ended: what stands over the line until the next.
+    pub fn finished(d: *Display, s: []const u8) void {
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        d.done = s;
+        d.done_at = term.nowMs();
+    }
+
+    /// A message was sent: its tokens count from zero.
+    pub fn began(d: *Display) void {
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        d.wrote = 0;
+        d.chunks = 0;
+        d.done = "";
+    }
+
+    /// A reply ended with `n` tokens, the server's own count.
+    pub fn counted(d: *Display, n: usize) void {
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        d.wrote += @max(n, d.chunks);
+        d.chunks = 0;
+        d.call_n = 0;
+    }
+
+    /// Seed the meters (context, speed); called by repl around each reply.
+    pub fn seedMeters(d: *Display, used: usize, limit: usize, rate: f64) void {
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        d.ctx_used = used;
+        d.ctx_limit = limit;
+        if (rate > 0) d.rate = rate;
         d.st.ctx_used = used;
         d.st.ctx_limit = limit;
     }
 
     pub fn sink(d: *Display) Sink {
-        return .{ .ctx = d, .thinking = onThinking, .text = onText, .stop = onStop, .progress = onProgress, .answer_now = onNow, .tool_start = onToolStart, .tool = onTool, .approve = if (d.ask != null) onApproveDecision else null };
+        return .{ .ctx = d, .thinking = onThinking, .text = onText, .stop = onStop, .progress = onProgress, .writing = onWriting, .tool_start = onToolStart, .tool_all = onToolAll, .pictures = onPictures, .diff = onDiff, .tool = onTool, .approve = if (d.ask != null or d.panel != null) onApproveDecision else null, .questions = if (d.panel != null) onQuestions else null };
     }
 
     /// The live line shows what is running (State.setTool), kept until the tool ends.
     fn onToolStart(ctx: *anyopaque, line: []const u8) anyerror!void {
         const d = cast(ctx);
+        d.lock.lockUncancelable(d.io);
+        const off = !d.on;
+        d.lock.unlock(d.io);
+        if (off) try d.startLive(); // the terminal's own tool, after the reply that called it
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         d.st.setTool(line);
@@ -86,22 +263,79 @@ pub const Display = struct {
         };
     }
 
+    fn onToolAll(ctx: *anyopaque, all: []const u8) anyerror!void {
+        const d = cast(ctx);
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        if (d.steps.items.len == 0) return;
+        const s = &d.steps.items[d.steps.items.len - 1];
+        const own = d.gpa.dupe(u8, all) catch return;
+        d.steps_bytes = d.steps_bytes - s.out.len + own.len;
+        d.gpa.free(s.out);
+        s.out = own;
+    }
+
+    fn onPictures(ctx: *anyopaque, list: []const Picture) anyerror!void {
+        _ = try cast(ctx).pictures(list); // where it draws none, the step's line has their size
+    }
+
+    /// Thumbnails under what was drawn last. False: not in this terminal.
+    pub fn pictures(d: *Display, list: []const Picture) !bool {
+        if (!d.pics.on or list.len == 0) return false;
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        const look: Pictures.Look = .{ .width = d.width -| 1, .indent = d.margin() + @as(usize, if (d.last == .step) 2 else 0), .cell = Pictures.cellSize(1), .home = if (libc.getenv("HOME")) |h| std.mem.span(h) else "" };
+        if (!try d.pics.show(d.gpa, d.io, d.out, list, look)) return false;
+        d.tall = true;
+        try d.out.flush();
+        return true;
+    }
+
+    /// The chat they belong to is over.
+    pub fn dropPictures(d: *Display) void {
+        d.pics.free(d.out) catch {};
+    }
+
     /// Ctrl+O: print the last tool call in full (args, then output/preview).
+    /// Ctrl+O: a step with all that it said. With more than one the user picks it.
     pub fn expandLast(d: *Display) !void {
-        const call = d.last_tool orelse {
-            try d.out.writeAll(if (d.color) "\x1b[2m(no tool call yet)\x1b[0m\n" else "(no tool call yet)\n");
+        const n = d.steps.items.len;
+        if (n == 0) {
+            try d.gap(.note);
+            try d.indent();
+            try d.out.print("{s}nothing has run yet{s}\n", .{ if (d.color) "\x1b[2m" else "", if (d.color) "\x1b[0m" else "" });
             return d.out.flush();
-        };
-        try d.out.writeAll(if (d.color) "\x1b[2m" else "");
-        try d.out.print("{f}", .{text.safe(call)});
-        if (d.color) try d.out.writeAll("\x1b[0m");
-        try d.out.writeAll("\n");
-        if (d.last_tool_out) |o| {
-            try d.out.print("{f}", .{text.safe(o)});
-            if (!std.mem.endsWith(u8, o, "\n")) try d.out.writeAll("\n");
         }
+        var at = n - 1;
+        if (n > 1) if (d.panel) |p| {
+            var cs: [max_steps]panel_zig.Choice = undefined;
+            for (d.steps.items, cs[0..n]) |s, *x| x.* = .{ .label = s.what };
+            const q = [_]panel_zig.Question{.{ .text = "Which step?", .choices = cs[0..n], .other = "", .at = at }};
+            var box: Panel = .init(d.gpa, "", &q);
+            defer box.deinit();
+            p.f(p.ctx, &box);
+            if (box.state != .done) return;
+            at = box.cur[0];
+        };
+        const step = d.steps.items[at];
+        var arena = std.heap.ArenaAllocator.init(d.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const call = std.json.parseFromSliceLeaky(Called, a, step.call, .{ .ignore_unknown_fields = true }) catch Called{};
+        var v = call.arguments; // (as the terminal's own tools give them, a string)
+        if (v == .string) v = std.json.parseFromSliceLeaky(std.json.Value, a, v.string, .{}) catch v;
+        const cmd = if (v == .object) if (v.object.get("command")) |x| if (x == .string) x.string else "" else "" else "";
+        try d.gap(.note);
+        var it = std.mem.splitScalar(u8, if (cmd.len > 0) cmd else step.what, '\n');
+        while (it.next()) |l| {
+            try d.indent();
+            try d.out.print("{s}{f}{s}\n", .{ if (d.color) "\x1b[1m" else "", text.safe(l), if (d.color) "\x1b[0m" else "" });
+        }
+        if (step.out.len > 0) try d.printed(std.mem.trimEnd(u8, step.out, "\n"));
         try d.out.flush();
     }
+
+    const Called = struct { name: []const u8 = "tool", arguments: std.json.Value = .null };
 
     fn onTool(ctx: *anyopaque, call_json: []const u8, sum: []const u8, output: []const u8, ok: bool, ms: i64) !void {
         const d = cast(ctx);
@@ -111,78 +345,274 @@ pub const Display = struct {
         var arena_state = std.heap.ArenaAllocator.init(d.gpa);
         defer arena_state.deinit();
         const a = arena_state.allocator();
-        if (d.last_tool) |old| d.gpa.free(old);
-        d.last_tool = d.gpa.dupe(u8, call_json) catch null;
-        if (d.last_tool_out) |old| d.gpa.free(old);
-        d.last_tool_out = if (output.len > 0) d.gpa.dupe(u8, output) catch null else null;
-        // one-line summary, committed above the reply (scrollback, like Claude Code)
-        if (!d.started) {
-            d.stopLiveLocked();
-            d.started = true;
-        }
+        // one line; under it the change, or what the command said
+        d.stopLiveLocked();
         try d.closeThinkingLocked();
+        const asked = d.asked; // its line and its change stand above the question already
+        d.asked = false;
+        try d.gap(.step);
+        d.started = true;
+        const call = std.json.parseFromSliceLeaky(Called, a, call_json, .{ .ignore_unknown_fields = true }) catch Called{};
+        const args = std.json.Stringify.valueAlloc(a, call.arguments, .{}) catch call_json;
         var buf: [384]u8 = undefined;
-        // remote calls arrive as a ready summary with the tool_end JSON; no JSON parse needed
-        var name: []const u8 = "tool";
-        var args: []const u8 = call_json;
-        if (sum.len == 0) {
-            if (std.json.parseFromSliceLeaky(std.json.Value, a, call_json, .{})) |v| {
-                if (v == .object) {
-                    if (v.object.get("name")) |n| if (n == .string) {
-                        name = n.string;
-                    };
-                    if (v.object.get("arguments")) |a2| {
-                        args = std.json.Stringify.valueAlloc(a, a2, .{}) catch call_json;
-                    }
-                }
-            } else |_| {}
+        d.keepStep(call_json, tools.oneLine(a, &buf, call.name, args, sum), output);
+        const hunk = ok and std.mem.startsWith(u8, output, "@@ ");
+        // how it went, at the line's end; a failed command's first line says it ("exit 1")
+        var how: []const u8 = "";
+        var said_ = output;
+        if (!ok and std.mem.eql(u8, call.name, "run_command")) {
+            const nl = std.mem.indexOfScalar(u8, output, '\n') orelse output.len;
+            how = output[0..nl];
+            said_ = output[@min(nl + 1, output.len)..];
+        } else if (hunk) {
+            how = d.changes(output);
+        } else if (!ok and !d.color) {
+            how = "failed"; // (else the dot is red)
+        } else if (ms >= 2000 and !asked) {
+            var tb: [24]u8 = undefined;
+            how = try a.dupe(u8, @import("remote_info.zig").took(&tb, ms));
         }
-        const line = tools.oneLine(a, &buf, name, args, sum, ok, ms);
-        if (d.color) try d.out.print("\x1b[36m{f}\x1b[0m\n", .{text.safe(line)}) else try d.out.print("{f}\n", .{text.safe(line)});
-        // edit/write results: the diff (+counts on the line, the diff below) when the
-        // output carries both an old and a new text; errors keep their first lines.
-        if (ok and tools.isEdit(name, args)) {
+        if (!asked) {
+            var s = tools.oneLine(a, &buf, call.name, args, sum);
+            if (hunk) s = s[0 .. std.mem.lastIndexOf(u8, s, " at line ") orelse s.len]; // the change has the number
+            try d.bullet(if (ok) "\x1b[32m" else "\x1b[31m");
+            try d.stepLine(s, how, !ok);
+        } else if (!ok and how.len > 0) try d.under(how, 1, true);
+        const look: tools.Look = .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th };
+        d.tall = asked;
+        if (hunk) {
+            d.tall = true;
+            try tools.renderHunk(d.out, output, look);
+        } else if (ok and tools.isEdit(call.name, args)) {
             if (tools.editDiff(output)) |ed| {
                 const c = tools.diffCounts(ed.old, ed.new);
                 try d.out.print("\x1b[2m+{d} -{d}\x1b[0m\n", .{ c.add, c.del });
                 try tools.renderDiff(d.out, ed.old, ed.new, d.color);
-            } else if (output.len > 0) {
-                try d.out.print("{f}", .{text.safe(output)});
-                if (!std.mem.endsWith(u8, output, "\n")) try d.out.writeAll("\n");
-            }
-        } else if (!ok and output.len > 0) { // errors show their first lines
-            var cut: [200]u8 = undefined;
-            const first = firstLines(&cut, output, 3);
-            try d.out.print("{f}", .{text.safe(first)});
-            if (!std.mem.endsWith(u8, first, "\n")) try d.out.writeAll("\n");
+            } else try d.under(if (output.len > 0) output else if (asked) sum else "", 20, false);
+        } else if (ok and asked and (std.mem.eql(u8, call.name, "edit_file") or std.mem.eql(u8, call.name, "write_file"))) {
+            // the change stands above
+        } else if (!ok or asked or std.mem.eql(u8, call.name, "run_command") or std.mem.eql(u8, call.name, "ask_user")) {
+            // (what it is stands above already)
+            try d.under(if (output.len > 0) said_ else if (!asked) "" else if (std.mem.eql(u8, call.name, "run_command")) (if (ok) "No output" else "") else sum, 6, false);
         }
         try d.out.flush();
     }
 
-    fn firstLines(buf: []u8, s: []const u8, max: usize) []const u8 {
-        var n: usize = 0;
-        var i: usize = 0;
-        while (i < s.len and n < max) {
-            if (s[i] == '\n') n += 1;
-            i += 1;
+    /// "Ran zig build test   exit 1": what was done stands out, how it went steps back. A long
+    /// one takes two rows (Ctrl+O has all of it).
+    fn stepLine(d: *Display, s: []const u8, how: []const u8, bad: bool) !void {
+        const between = if (how.len > 0) text.sep else "";
+        const room = @max(d.width, 24) - 1 - d.margin() - 2;
+        const tail = text.width(between) + text.width(how);
+        const verb = std.mem.indexOfScalar(u8, s, ' ') orelse s.len;
+        const cut = if (text.width(s) + tail <= room) s.len else @max(verb, breakAt(s, room));
+        if (d.color) try d.out.print("\x1b[1m{f}\x1b[0m{f}", .{ text.safe(s[0..verb]), text.safe(std.mem.trimEnd(u8, s[verb..cut], " ")) }) else try d.out.print("{f}", .{text.safe(std.mem.trimEnd(u8, s[0..cut], " "))});
+        if (cut < s.len) {
+            var b: [400]u8 = undefined;
+            try d.out.writeAll("\n");
+            try d.indent();
+            try d.out.print("  {f}", .{text.safe(wrap.truncate(&b, s[cut..], room -| tail))});
         }
-        const take = @min(i, buf.len);
-        @memcpy(buf[0..take], s[0..take]);
-        return buf[0..take];
+        try d.out.print("{s}{s}{f}{s}\n", .{ between, if (!d.color) "" else if (bad) "\x1b[31m" else "\x1b[2m", text.safe(how), if (d.color) "\x1b[0m" else "" });
+    }
+
+    /// Where a row of `free` columns ends in `s`: after a space, or in a word that is too long.
+    fn breakAt(s: []const u8, free: usize) usize {
+        var i: usize = 0;
+        var w: usize = 0;
+        var gap_at: usize = 0;
+        while (i < s.len) {
+            const n = text.next(s, i);
+            w += text.width(s[i..n]);
+            if (w > free) break;
+            i = n;
+            if (s[i - 1] == ' ') gap_at = i;
+        }
+        if (i == s.len) return i;
+        return if (gap_at > i / 2) gap_at else @max(i, text.next(s, 0));
+    }
+
+    fn bullet(d: *Display, colour: []const u8) !void {
+        try d.indent();
+        if (d.color) try d.out.print("{s}●\x1b[0m ", .{colour}) else try d.out.writeAll("● ");
+    }
+
+    /// What the user's own command said: all of it, up to a screenful's worth.
+    pub fn printed(d: *Display, s: []const u8) !void {
+        try d.gap(.step);
+        d.tall = true;
+        const max = 200;
+        var it = std.mem.splitScalar(u8, s, '\n');
+        const over = (std.mem.count(u8, s, "\n") + 1) -| max;
+        var n: usize = 0;
+        while (it.next()) |l| : (n += 1) if (n >= over and (n > 0 or l.len > 0)) {
+            if (n == over and over > 0) try d.out.print("  … {d} lines before this\n", .{over});
+            try d.indent();
+            try d.out.print("{f}\n", .{text.safe(std.mem.trimEnd(u8, l, "\r"))});
+        };
+        try d.out.flush();
+    }
+
+    /// What a step gave, under its line: `max` lines, each cut to the width.
+    fn under(d: *Display, s: []const u8, max: usize, bad: bool) !void {
+        var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, s, " \r\n"), '\n');
+        var n: usize = 0;
+        while (it.next()) |l| {
+            if (std.mem.trim(u8, l, " \t\r").len == 0 or std.mem.trim(u8, l, "-=_*~ \t\r").len == 0) continue; // nothing to read
+            if (n == max) break;
+            d.tall = true;
+            n += 1;
+            var b: [400]u8 = undefined;
+            const t = wrap.truncate(&b, l[0..@min(l.len, 380)], @max(d.width, 14) - 4 - d.margin());
+            try d.indent();
+            try d.out.print("  {s}{f}{s}\n", .{ if (!d.color) "" else if (bad) "\x1b[31m" else "\x1b[2m", text.safe(t), if (d.color) "\x1b[0m" else "" });
+        }
+    }
+
+    /// What an approval question is about, above it: a change (its file, then the diff) or
+    /// a command, every line of it.
+    fn onDiff(ctx: *anyopaque, what: []const u8, diff: []const u8) !void {
+        const d = cast(ctx);
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        d.st.tool_len = 0;
+        d.stopLiveLocked();
+        try d.closeThinkingLocked();
+        try d.gap(.step);
+        d.started = true;
+        var it = std.mem.splitScalar(u8, what, '\n');
+        try d.bullet("\x1b[36m");
+        const first = it.first();
+        const verb = if (d.color) std.mem.indexOfScalar(u8, first, ' ') orelse 0 else 0;
+        if (verb > 0) try d.out.print("\x1b[1m{f}\x1b[0m", .{text.safe(first[0..verb])});
+        try d.wrapped(first[verb..], verb, 2);
+        if (diff.len > 0) try d.out.print("{s}{s}{s}{s}", .{ text.sep, if (d.color) "\x1b[2m" else "", d.changes(diff), if (d.color) "\x1b[0m" else "" });
+        try d.out.writeAll("\n");
+        while (it.next()) |l| {
+            try d.indent();
+            try d.out.writeAll("      ");
+            try d.wrapped(l, 0, 6);
+            try d.out.writeAll("\n");
+        }
+        if (diff.len > 0) try tools.renderHunk(d.out, diff, .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th });
+        d.asked = true;
+        try d.out.flush();
+    }
+
+    /// All of `s`, `used` columns into its first row; the rows after it stand `hang` in.
+    fn wrapped(d: *Display, s: []const u8, used: usize, hang: usize) !void {
+        const room = @max(d.width, 24) - 1 - d.margin() - hang;
+        var left = s;
+        var free = room -| used;
+        while (text.width(left) > free) {
+            const cut = breakAt(left, free);
+            try d.out.print("{f}\n", .{text.safe(std.mem.trimEnd(u8, left[0..cut], " "))});
+            left = left[cut..];
+            free = room;
+            try d.indent();
+            try d.out.splatByteAll(' ', hang);
+        }
+        try d.out.print("{f}", .{text.safe(left)});
+    }
+
+    /// "+2 -1" of a hunk.
+    fn changes(d: *Display, hunk: []const u8) []const u8 {
+        var add: usize = 0;
+        var del: usize = 0;
+        var it = std.mem.splitScalar(u8, hunk, '\n');
+        while (it.next()) |l| if (l.len > 0) {
+            add += @intFromBool(l[0] == '+');
+            del += @intFromBool(l[0] == '-');
+        };
+        return std.fmt.bufPrint(&d.count_buf, "+{d} -{d}", .{ add, del }) catch "";
     }
 
     fn onApproveDecision(ctx: *anyopaque, name: []const u8, args: []const u8, conv: []const u8) ![]const u8 {
         _ = conv;
         const d = cast(ctx);
-        d.lock.lockUncancelable(d.io);
-        defer d.lock.unlock(d.io);
-        d.stopLiveLocked();
-        var buf: [256]u8 = undefined;
-        try d.out.print("{f}", .{text.safe(tools.approvalLine(&buf, name, args, d.width))});
-        try d.out.flush();
+        if (d.panel) |p| return d.allow(p, name, args);
         const ask = d.ask orelse return error.NoApproval;
-        const ans = try ask.f(ask.ctx, d.out);
-        return sinkDecision(ans);
+        {
+            d.lock.lockUncancelable(d.io);
+            defer d.lock.unlock(d.io);
+            d.stopLiveLocked();
+            d.once = std.mem.eql(u8, name, @import("turn.zig").once);
+            var buf: [256]u8 = undefined;
+            try d.out.print("{f}", .{text.safe(if (d.once) "  Allow? [y/n] " else if (d.asked) "  Allow? [y/n/always] " else tools.approvalLine(&buf, name, args, d.width))});
+            try d.out.flush();
+        }
+        return sinkDecision(try ask.f(ask.ctx, d.out));
+    }
+
+    /// The allow prompt, in the box; what it is about stands above it already, or is put
+    /// there. `args` may say why it asks and what an "always" would cover.
+    fn allow(d: *Display, p: anytype, name: []const u8, args: []const u8) ![]const u8 {
+        var arena = std.heap.ArenaAllocator.init(d.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const eq = std.mem.eql;
+        const once = eq(u8, name, @import("turn.zig").once);
+        const command = once or eq(u8, name, "run_command");
+        const change = eq(u8, name, "edit_file") or eq(u8, name, "write_file");
+        {
+            d.lock.lockUncancelable(d.io);
+            defer d.lock.unlock(d.io);
+            d.stopLiveLocked();
+            if (!d.asked) { // a server tool: the whole call
+                try d.closeThinkingLocked();
+                try d.gap(.step);
+                try d.bullet("\x1b[36m");
+                try d.out.print("{s}{f}{s} {f}\n", .{ if (d.color) "\x1b[1m" else "", text.safe(name), if (d.color) "\x1b[0m" else "", text.safe(args) });
+            }
+            try d.out.flush();
+        }
+        const Say = struct { why: []const u8 = "", always: []const u8 = "", path: []const u8 = "", logins: bool = false };
+        const say = std.json.parseFromSliceLeaky(Say, a, args, .{ .ignore_unknown_fields = true }) catch Say{};
+        var cs: [3]panel_zig.Choice = undefined;
+        var n: usize = 1;
+        cs[0] = .{ .label = "Yes", .letter = 'y' };
+        if (say.always.len > 0 or !once) {
+            cs[n] = .{ .label = if (command and say.always.len > 0) try std.fmt.allocPrint(a, "Always for {s}", .{say.always}) else "Always in this chat", .letter = 'a' };
+            n += 1;
+        }
+        cs[n] = .{ .label = "No", .letter = 'n' };
+        const q = [_]panel_zig.Question{.{
+            .text = if (say.logins) "Run this outside the sandbox?" else if (command) "Run this?" else if (change) try std.fmt.allocPrint(a, "Change {s}?", .{if (say.path.len > 0) say.path else "this file"}) else try std.fmt.allocPrint(a, "Use {s}?", .{name}),
+            .note = say.why,
+            .choices = cs[0 .. n + 1],
+            .other = "No, and say what to do instead",
+        }};
+        var box: Panel = .init(d.gpa, "", &q);
+        defer box.deinit();
+        p.f(p.ctx, &box);
+        if (box.state != .done) return "deny";
+        const w = box.words(0);
+        if (w.len > 0) {
+            d.words.clearRetainingCapacity();
+            try d.words.print(d.gpa, "deny: {s}", .{w});
+            return d.words.items;
+        }
+        return if (box.chose(0, 0)) "allow" else if (box.chose(0, n)) "deny" else "always";
+    }
+
+    fn onQuestions(ctx: *anyopaque, a: std.mem.Allocator, qs: []const panel_zig.Question) anyerror!?[]const []const u8 {
+        const d = cast(ctx);
+        const p = d.panel orelse return null;
+        {
+            d.lock.lockUncancelable(d.io);
+            defer d.lock.unlock(d.io);
+            d.stopLiveLocked();
+            try d.closeThinkingLocked();
+            try d.out.flush();
+        }
+        var box: Panel = .init(d.gpa, "Ask", qs);
+        defer box.deinit();
+        p.f(p.ctx, &box);
+        if (box.state != .done) return null;
+        const out = try a.alloc([]const u8, qs.len);
+        const b = try a.alloc(u8, 4096);
+        for (out, 0..) |*o, i| o.* = try a.dupe(u8, box.answer(b, i));
+        return out;
     }
 
     /// Parse y/n/always from an answer line (via files.parseAnswer).
@@ -194,17 +624,40 @@ pub const Display = struct {
         };
     }
 
+    /// An answer's text from before (replay.zig).
+    pub fn told(d: *Display, s: []const u8) !void {
+        if (s.len == 0) return;
+        try d.gap(.text);
+        d.md = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .th = d.th, .gpa = d.gpa };
+        try d.md.feed(s);
+        try d.md.finish();
+        d.last = .note; // it is closed
+    }
+
     /// Before the request: the spinner shows at once.
     pub fn begin(d: *Display) void {
         if (d.tty) d.width = term.width(1);
         // a column short of the edge: a full line leaves the cursor in no pending wrap
-        d.md = .{ .out = d.out, .color = d.color, .width = d.width -| 1 };
-        d.dim = .{ .out = d.out, .color = d.color, .width = d.width -| 1, .markdown = false, .base = "\x1b[2;3m" };
+        d.md = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .th = d.th, .gpa = d.gpa };
+        d.dim = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .markdown = false, .base = "\x1b[2;3m" };
         d.think = .none;
         d.think_n = 0;
-        d.hn = 0;
         d.started = false;
+        d.startLive() catch {};
+    }
+
+    /// The live line and its ticker, from now.
+    fn startLive(d: *Display) !void {
+        if (d.docked) {
+            d.lock.lockUncancelable(d.io);
+            defer d.lock.unlock(d.io);
+            d.st = .{};
+            d.t0 = std.Io.Timestamp.now(d.io, .awake);
+            return;
+        }
         if (!d.color) return;
+        if (d.ticker) |t| t.join(); // it ended with the last live line
+        d.ticker = null;
         d.st = .{};
         d.st.ctx_used = d.ctx_used;
         d.st.ctx_limit = d.ctx_limit;
@@ -227,10 +680,10 @@ pub const Display = struct {
 
     /// Free the kept last tool call (Ctrl+O copy).
     pub fn deinit(d: *Display) void {
-        if (d.last_tool) |t| d.gpa.free(t);
-        d.last_tool = null;
-        if (d.last_tool_out) |t| d.gpa.free(t);
-        d.last_tool_out = null;
+        d.words.deinit(d.gpa);
+        while (d.steps.items.len > 0) d.dropStep();
+        d.steps.deinit(d.gpa);
+        d.steps = .empty;
     }
 
     /// The ticker: wakes every 10 ms (so stopping is quick), redraws every 80 ms.
@@ -269,6 +722,7 @@ pub const Display = struct {
 
     /// Erase the live area and stop the ticker. Caller holds `lock` (Locked) or not.
     fn stopLiveLocked(d: *Display) void {
+        d.st.phase = .writing;
         if (d.on) {
             if (d.tty) d.width = term.width(1);
             d.home();
@@ -297,12 +751,6 @@ pub const Display = struct {
         return p.f(p.ctx);
     }
 
-    fn onNow(ctx: *anyopaque) bool {
-        const d = cast(ctx);
-        const p = d.poll_now orelse return false;
-        return p.f(p.ctx);
-    }
-
     fn onProgress(ctx: *anyopaque, done: usize, total: usize) void {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
@@ -311,24 +759,40 @@ pub const Display = struct {
         d.st.total = total;
     }
 
+    fn onWriting(ctx: *anyopaque, name: []const u8, what: []const u8, lines: usize, tokens: usize) void {
+        const d = cast(ctx);
+        if (d.docked and d.last == .text) { // its last word is still held back
+            d.md.finish() catch {};
+            d.out.flush() catch {};
+        }
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        if (tokens < d.call_n) d.call_n = 0; // the next call
+        d.chunks += tokens - d.call_n;
+        d.call_n = tokens;
+        var b: [320]u8 = undefined;
+        const cmd = std.mem.eql(u8, name, "run_command");
+        const s = if (std.mem.eql(u8, name, "write_file") and what.len > 0)
+            std.fmt.bufPrint(&b, "Writing {s}, line {d}", .{ what, lines })
+        else if (std.mem.eql(u8, name, "edit_file") and what.len > 0)
+            std.fmt.bufPrint(&b, "Changing {s}", .{what})
+        else
+            std.fmt.bufPrint(&b, "{s}", .{if (cmd) "Writing a command" else "Choosing the next step"});
+        d.st.setTool(s catch "Writing");
+    }
+
     fn onThinking(ctx: *anyopaque, bytes: []const u8) !void {
         const d = cast(ctx);
         if (d.think == .none) {
             d.think_start = std.Io.Timestamp.now(d.io, .awake);
             d.think = if (d.show_thinking) .shown else .live;
-            if (d.think == .shown) d.stopLive();
+            if (d.think == .shown) {
+                d.stopLive();
+                try d.gap(.thought);
+            }
         }
         if (d.think == .done) return;
         d.think_n += 1;
-        for (bytes) |b| if (d.hn < d.head.len) {
-            const c: u8 = if (b < 0x20 or b == 0x7f) ' ' else b;
-            if (d.hn > 0 and d.head[d.hn - 1] == 0xc2 and text.c1(c)) { // U+0080-U+009F
-                d.head[d.hn - 1] = ' ';
-            } else if (!(c == ' ' and (d.hn == 0 or d.head[d.hn - 1] == ' '))) {
-                d.head[d.hn] = c;
-                d.hn += 1;
-            }
-        };
         if (d.think == .shown) {
             d.fit();
             try d.dim.feed(bytes);
@@ -338,6 +802,7 @@ pub const Display = struct {
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         d.st.phase = .thinking;
+        d.chunks += 1;
         d.st.gen_tokens = d.think_n;
         d.st.addThinking(bytes);
     }
@@ -352,9 +817,20 @@ pub const Display = struct {
             d.stopLive();
         }
         try d.closeThinking();
+        {
+            d.lock.lockUncancelable(d.io);
+            defer d.lock.unlock(d.io);
+            d.chunks += 1;
+        }
+        if (d.last != .text) try d.gap(.text);
         d.fit();
         try d.md.feed(b);
         try d.out.flush();
+    }
+
+    /// Of prose: past about 100 columns the eye loses its line. Commands, code and changes take all.
+    pub fn textWidth(d: *const Display) usize {
+        return @min(d.width -| 1, read_width + d.margin());
     }
 
     /// A resized terminal: wrap the rest at the new width.
@@ -363,8 +839,8 @@ pub const Display = struct {
         const w = term.width(1);
         if (w == d.width) return;
         d.width = w;
-        d.md.width = w -| 1;
-        d.dim.width = w -| 1;
+        d.md.width = d.textWidth();
+        d.dim.width = d.textWidth();
     }
 
     fn closeThinkingLocked(d: *Display) !void {
@@ -373,11 +849,12 @@ pub const Display = struct {
             .none, .done => return,
             .shown => {
                 try d.dim.finish();
-                if (d.color) try d.out.writeAll(d.summary(&buf, secondsSince(d.io, d.think_start), false));
+                if (d.color) try d.out.writeAll(summary(&buf, secondsSince(d.io, d.think_start)));
             },
-            .live => if (d.color) {
-                try d.out.writeAll(d.summary(&buf, secondsSince(d.io, d.think_start), true));
-                d.hinted = true;
+            .live => if (d.color and secondsSince(d.io, d.think_start) >= shown_after) { // a short one says nothing
+                try d.gap(.thought);
+                try d.indent();
+                try d.out.writeAll(summary(&buf, secondsSince(d.io, d.think_start)));
             },
         }
         d.think = .done;
@@ -387,20 +864,9 @@ pub const Display = struct {
         return d.closeThinkingLocked();
     }
 
-    /// "∴ thought 2.2s · 380 tok · first words of the reasoning…", one dim line (the gist
-    /// only when the thinking was not shown).
-    fn summary(d: *const Display, buf: []u8, secs: f64, gist_too: bool) []const u8 {
-        var pre: [64]u8 = undefined;
-        const p = std.fmt.bufPrint(&pre, "∴ thought {d:.1}s · {d} tok", .{ secs, d.think_n }) catch "∴ thought";
-        if (!gist_too) return std.fmt.bufPrint(buf, "\x1b[2m{s}\x1b[0m\n", .{p}) catch "";
-        const hint = if (d.hinted) "" else " (/think show)";
-        const used = text.width(p) + hint.len + 4;
-        var gb: [240]u8 = undefined;
-        var gist = headline.clean(&gb, text.completePrefix(d.head[0..d.hn])); // no art, fences or marks
-        if (std.mem.indexOf(u8, gist, ". ")) |dot| gist = gist[0 .. dot + 1];
-        var cut: [256]u8 = undefined;
-        const g = if (d.width > used + 8) wrap.truncate(&cut, gist, d.width - used) else "";
-        return std.fmt.bufPrint(buf, "\x1b[2m{s}{s}{f}{s}\x1b[0m\n", .{ p, if (g.len > 0) " · " else "", text.safe(g), hint }) catch "";
+    /// "Thought for 12s", one dim line.
+    fn summary(buf: []u8, secs: f64) []const u8 {
+        return std.fmt.bufPrint(buf, "\x1b[2mThought for {d:.0}s\x1b[0m\n", .{secs}) catch "";
     }
 };
 
@@ -409,20 +875,38 @@ fn secondsSince(io: std.Io, t: std.Io.Timestamp) f64 {
     return @as(f64, @floatFromInt(ns)) / 1e9;
 }
 
-test "the collapsed thought fits on one line" {
-    var d: Display = .{ .out = undefined, .io = std.testing.io, .color = true, .width = 76, .think_n = 380 };
-    const r = "The user has just said \"hello\" — a simple greeting. There's no complex task here.";
-    @memcpy(d.head[0..r.len], r);
-    d.hn = r.len;
+test "what goes on: reading, thinking, a file being written, and the tokens of the whole exchange" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .docked = true, .gpa = std.testing.allocator };
+    d.t0 = std.Io.Timestamp.now(d.io, .awake);
+    d.think_start = d.t0;
+    d.md = .{ .out = &out.writer, .color = false };
+    const s = d.sink();
+    var b: [256]u8 = undefined;
+    var t: [600]u8 = undefined;
+    d.began();
+    s.progress.?(s.ctx, 4096, 8400);
+    try std.testing.expectEqualStrings("Reading", d.now(&b, &t, 40).what);
+    try std.testing.expectEqual([2]usize{ 4096, 8400 }, d.now(&b, &t, 40).read);
+    try s.thinking(s.ctx, "The test fails.\nSo ");
+    const n = d.now(&b, &t, 40);
+    try std.testing.expectEqualStrings("The test fails.\nSo\n", n.thought);
+    s.writing.?(s.ctx, "write_file", "a/b.py", 1, 8);
+    s.writing.?(s.ctx, "write_file", "a/b.py", 12, 96);
+    const w = d.now(&b, &t, 40);
+    try std.testing.expectEqualStrings("Writing a/b.py, line 12", w.what);
+    try std.testing.expectEqualStrings("", w.thought);
+    try std.testing.expectEqual(@as(usize, 97), w.tokens);
+    d.counted(120); // the server's own count
+    s.writing.?(s.ctx, "run_command", "", 1, 8);
+    try std.testing.expectEqual(@as(usize, 128), d.now(&b, &t, 40).tokens);
+}
+
+test "a thought is one short line afterwards" {
     var buf: [512]u8 = undefined;
     var vis: [512]u8 = undefined;
-    const l = live.strip(&vis, d.summary(&buf, 2.2, true));
-    try std.testing.expectEqualStrings("∴ thought 2.2s · 380 tok · The user has just said \"hello\"… (/think show)\n", l);
-    try std.testing.expect(text.width(l) < 76);
-    d.hinted = true;
-    d.width = 40;
-    try std.testing.expectEqualStrings("∴ thought 2.2s · 380 tok · The user…\n", live.strip(&vis, d.summary(&buf, 2.2, true)));
-    try std.testing.expectEqualStrings("∴ thought 2.2s · 380 tok\n", live.strip(&vis, d.summary(&buf, 2.2, false)));
+    try std.testing.expectEqualStrings("Thought for 12s\n", live.strip(&vis, Display.summary(&buf, 12.2)));
 }
 
 fn never(_: *anyopaque) bool {
@@ -502,7 +986,7 @@ test "plain output is the reply alone; a terminal gets the spinner and its curso
         }
         const hide = std.mem.indexOf(u8, got, "\x1b[?25l").?;
         try std.testing.expect(std.mem.lastIndexOf(u8, got, "\x1b[?25h").? > hide);
-        try std.testing.expect(std.mem.indexOf(u8, got, "∴ thought") != null);
+        try std.testing.expect(std.mem.indexOf(u8, got, "Thought") != null);
         try std.testing.expect(std.mem.indexOf(u8, got, "\x1b[1mthere") != null);
     }
 }
@@ -530,7 +1014,7 @@ test "tool text never reaches the terminal with control bytes; our colours and U
     }
     try std.testing.expectEqual(@as(usize, 0), bad);
     try std.testing.expect(std.mem.indexOf(u8, w, clean) != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "\x1b[36m") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "\x1b[31m") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "]0;t") != null); // the ESC went, the rest is plain text
     d.deinit();
 }
@@ -552,13 +1036,95 @@ test "the approval question is filtered too" {
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "ls ]52") != null);
 }
 
-test "the collapsed thought's gist drops control bytes" {
-    var d: Display = .{ .out = undefined, .io = std.testing.io, .color = true, .width = 76, .think_n = 3 };
-    const r = "Plan \x1b]52;c;QQ==\x07it now.";
-    @memcpy(d.head[0..r.len], r);
-    d.hn = r.len;
-    var buf: [512]u8 = undefined;
-    const got = d.summary(&buf, 1.0, true);
-    try std.testing.expect(std.mem.indexOfScalar(u8, got, 7) == null);
-    try std.testing.expect(std.mem.count(u8, got, "\x1b") == 2); // our own dim and reset
+test "the question speaks of logins only for a command that has them" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .gpa = std.testing.allocator };
+    defer d.deinit();
+    const Seen = struct {
+        text: []const u8 = "",
+        fn f(ctx: *anyopaque, p: *Panel) void {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.text = p.qs[0].text;
+        }
+    };
+    var seen: Seen = .{};
+    d.panel = .{ .ctx = &seen, .f = Seen.f };
+    const s = d.sink();
+    const once = @import("turn.zig").once;
+    _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", "");
+    try std.testing.expectEqualStrings("Run this?", seen.text);
+    _ = try s.approve.?(s.ctx, "run_command", "{\"why\":\"x\",\"always\":\"git push\",\"logins\":true}", "");
+    try std.testing.expectEqualStrings("Run this outside the sandbox?", seen.text);
+}
+
+test "chat display: one blank line between kinds of things, none within one; a thought heads its steps" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const th: theme.Theme = .{};
+    var d: Display = .{ .out = undefined, .io = std.testing.io, .color = true, .gpa = std.testing.allocator };
+    d.dock(&out.writer, &th);
+    d.width = 60;
+    defer d.deinit();
+    const s = d.sink();
+    try d.said("fix it\nplease");
+    d.begin();
+    try s.thinking(s.ctx, "Look first.");
+    try d.end();
+    try s.tool.?(s.ctx, "{\"name\":\"read_file\"}", "Read a.zig, 7 lines", "", true, 1);
+    try s.tool.?(s.ctx, "{\"name\":\"run_command\"}", "Ran ls", "a\n-----\nb", true, 1);
+    try s.tool.?(s.ctx, "{\"name\":\"read_file\"}", "Read b.zig, 2 lines", "", true, 1);
+    d.begin();
+    try s.text(s.ctx, "\nDone.\n\n");
+    try d.end();
+    try d.said("/stats");
+    var vis: [600]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        \\▌ fix it
+        \\▌ please
+        \\
+        \\  Thought for 0s
+        \\  ● Read a.zig, 7 lines
+        \\  ● Ran ls
+        \\    a
+        \\    b
+        \\
+        \\  ● Read b.zig, 2 lines
+        \\
+        \\  Done.
+        \\
+        \\› /stats
+        \\
+    , live.strip(&vis, out.written()));
+}
+
+test "a long command that asks is wrapped inside the margin" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .gpa = std.testing.allocator, .width = 40 };
+    defer d.deinit();
+    const s = d.sink();
+    try s.diff.?(s.ctx, "Run mkdir -p lib && mv textutil.py lib/text.py && sed -i 's/textutil/lib.text/' test_text.py\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "");
+    var it = std.mem.splitScalar(u8, std.mem.trim(u8, out.written(), "\n"), '\n');
+    var n: usize = 0;
+    while (it.next()) |l| : (n += 1) {
+        try std.testing.expect(text.width(l) < 40);
+        if (n > 0) try std.testing.expect(std.mem.startsWith(u8, l, "  "));
+    }
+    try std.testing.expect(n >= 5);
+}
+
+test "a long step takes two rows inside the margin, how it went at the end" {
+    for ([_]bool{ false, true }) |color| {
+        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer out.deinit();
+        var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = color, .gpa = std.testing.allocator, .width = 60 };
+        defer d.deinit();
+        try d.stepLine("Ran mkdir -p lib && mv textutil.py lib/text.py && mv helpers lib/helpers && sed -i s/textutil/lib.text/ test_text.py", "exit 1", true);
+        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.written(), "\n"));
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "\u{2026}") != null and std.mem.indexOf(u8, out.written(), "exit 1") != null);
+        out.clearRetainingCapacity();
+        try d.stepLine("Ran zig build test", "exit 1", true);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.written(), "\n"));
+    }
 }

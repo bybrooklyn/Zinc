@@ -1,6 +1,7 @@
 //! Sampling: the parameters, the mode defaults, the repetition penalties and the token pick.
 const std = @import("std");
 const scan = @import("scan.zig");
+const dash = @import("dash.zig");
 
 pub const SampleParams = struct {
     temperature: f32 = 0.0, // 0.0 -> structural greedy argmax fast path (zero FP ops on logits); callers that want chat use modelDefaults/effective
@@ -13,6 +14,8 @@ pub const SampleParams = struct {
     frequency_penalty: f32 = 0.0,
     // HF semantics (multiplicative): 1.0 = off; positive seen logits divide, negative multiply.
     repetition_penalty: f32 = 1.0,
+    /// No em or en dash outside code and tool calls (dash.zig).
+    no_dash: bool = false,
     /// Which fields a request set explicitly (given_* bits); the rest take model defaults.
     given: u32 = 0,
 
@@ -25,6 +28,11 @@ pub const SampleParams = struct {
     pub const given_repetition: u32 = 1 << 6;
 
     pub fn hasPenalties(p: SampleParams) bool {
+        return p.no_dash or p.weighs();
+    }
+
+    /// Penalties by how often a token came.
+    fn weighs(p: SampleParams) bool {
         return p.presence_penalty != 0 or p.frequency_penalty != 0 or p.repetition_penalty != 1.0;
     }
 };
@@ -86,8 +94,10 @@ pub fn effectiveClient(p: SampleParams, defaults: SampleParams) SampleParams {
 /// Per-request sparse counts of the tokens generated so far (one entry per distinct token).
 pub const Counts = struct {
     map: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    dash: dash.State = .{},
 
     pub fn add(c: *Counts, alloc: std.mem.Allocator, id: u32) !void {
+        c.dash.add(id);
         const g = try c.map.getOrPut(alloc, id);
         if (!g.found_existing) g.value_ptr.* = 0;
         g.value_ptr.* += 1;
@@ -110,7 +120,10 @@ fn penalise(logit: f32, count: u32, p: SampleParams) f32 {
 
 /// Apply the penalties in place, only to the seen tokens (no full-vocabulary pass).
 pub fn applyPenalty(logits: []f32, p: SampleParams, counts: *const Counts) void {
-    if (!p.hasPenalties()) return;
+    if (p.no_dash) for (counts.dash.banned()) |id| {
+        if (id < logits.len) logits[id] = -std.math.inf(f32);
+    };
+    if (!p.weighs()) return;
     var it = counts.map.iterator();
     while (it.next()) |e| {
         const id = e.key_ptr.*;
@@ -127,15 +140,25 @@ pub const Saved = struct { id: u32, logit: f32 };
 pub fn penaliseRow(alloc: std.mem.Allocator, logits: []f32, p: SampleParams, counts: ?*const Counts) ![]Saved {
     if (counts == null or !p.hasPenalties()) return &.{};
     const c = counts.?;
+    const off = if (p.no_dash) c.dash.banned() else &.{};
     var live: usize = 0; // callers free the result: allocate exactly the in-range ids
+    for (off) |id| live += @intFromBool(id < logits.len);
     var kit = c.map.keyIterator();
-    while (kit.next()) |k| live += @intFromBool(k.* < logits.len);
+    if (p.weighs()) while (kit.next()) |k| {
+        live += @intFromBool(k.* < logits.len and !dash.has(off, k.*));
+    };
     const saved = try alloc.alloc(Saved, live);
     var n: usize = 0;
+    for (off) |id| if (id < logits.len) {
+        saved[n] = .{ .id = id, .logit = logits[id] };
+        logits[id] = -std.math.inf(f32);
+        n += 1;
+    };
+    if (!p.weighs()) return saved;
     var it = c.map.iterator();
     while (it.next()) |e| {
         const id = e.key_ptr.*;
-        if (id >= logits.len) continue;
+        if (id >= logits.len or dash.has(off, id)) continue;
         saved[n] = .{ .id = id, .logit = logits[id] };
         logits[id] = penalise(logits[id], e.value_ptr.*, p);
         n += 1;
@@ -149,7 +172,15 @@ pub fn restoreRow(logits: []f32, saved: []const Saved) void {
 
 /// applyPenalty for a compact (restricted-output) logit row: ids[i] is row i's token id.
 pub fn applyPenaltyIds(logits: []f32, ids: []const u32, p: SampleParams, counts: *const Counts) void {
-    if (!p.hasPenalties()) return;
+    if (p.no_dash) for (counts.dash.banned()) |id| {
+        const at = std.sort.lowerBound(u32, ids, id, struct {
+            fn order(k: u32, v: u32) std.math.Order {
+                return std.math.order(k, v);
+            }
+        }.order);
+        if (at < ids.len and ids[at] == id) logits[at] = -std.math.inf(f32);
+    };
+    if (!p.weighs()) return;
     var it = counts.map.iterator();
     while (it.next()) |e| {
         const j = std.sort.binarySearch(u32, ids, e.key_ptr.*, struct {
@@ -168,8 +199,14 @@ pub fn argmaxPenalised(logits: []const f32, params: SampleParams, counts: ?*cons
     if (counts == null or !params.hasPenalties()) return argmax(logits);
     var best: u32 = 0;
     var best_v: f32 = -std.math.inf(f32);
+    const off = if (params.no_dash) counts.?.dash.banned() else &.{};
+    var k: usize = 0; // both go up
     for (logits, 0..) |v, i| {
         const id: u32 = @intCast(i);
+        if (k < off.len and off[k] == id) {
+            k += 1;
+            continue;
+        }
         var x = v;
         if (counts.?.map.get(id)) |n| x = penalise(v, n, params);
         if (x > best_v) {
@@ -1021,4 +1058,29 @@ test "top_p 1 draws the same token as the full sort, for many seeds" {
         }
     }
     try std.testing.expect(fast_rows >= 6);
+}
+
+test "no_dash: a banned token is never picked, the row is whole again after, and code may have it" {
+    const gpa = std.testing.allocator;
+    defer dash.set(&.{}, &.{}, std.math.maxInt(u32), std.math.maxInt(u32));
+    dash.set(&.{ 1, 4 }, &.{}, 6, 7);
+    var c: Counts = .{};
+    defer c.deinit(gpa);
+    var rng = std.Random.DefaultPrng.init(3);
+    var row = [_]f32{ 1, 9, 2, 1, 8, 0, 0, 0 };
+    const was = row;
+    for ([_]SampleParams{ .{ .temperature = 1, .no_dash = true }, .{ .temperature = 1, .no_dash = true, .presence_penalty = 0.5 } }) |p| {
+        for (0..200) |_| {
+            const id = try sampleC(gpa, &row, p, &c, rng.random());
+            try std.testing.expect(id != 1 and id != 4);
+            try std.testing.expectEqualSlices(f32, &was, &row);
+        }
+        try std.testing.expectEqual(@as(u32, 2), argmaxPenalised(&row, p, &c));
+        try c.add(gpa, 3);
+    }
+    var few = [_]f32{ 9, 2, 8 };
+    applyPenaltyIds(&few, &.{ 1, 2, 4 }, .{ .no_dash = true }, &c);
+    try std.testing.expectEqual(@as(u32, 1), argmax(&few));
+    try c.add(gpa, 6); // a tool call begins
+    try std.testing.expectEqual(@as(u32, 1), argmaxPenalised(&row, .{ .no_dash = true }, &c));
 }

@@ -163,6 +163,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
         alloc.free(prompt.ids);
         prompt.ids = ids;
     }
+    if (root.get("zinc_read_ahead")) |v| if (v == .bool and v.bool) try beforeWords(alloc, tok, &prompt.ids);
     var vis = try http.withImagesFit(alloc, cfg, tok, &prompt);
     defer if (vis) |*v| v.deinit(alloc);
     var gp = http.parseGenParams(alloc, body, cfg.max_tokens, cfg.default_sample);
@@ -189,6 +190,17 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     return o;
 }
 
+/// "zinc_read_ahead": the prompt up to where the last user message's words begin. `zn chat`
+/// sends it while the user reads or types: whatever they write then goes on from there.
+fn beforeWords(alloc: std.mem.Allocator, tok: *const bpe.Tokenizer, ids: *[]u32) !void {
+    const head = try tok.encode(alloc, "<|im_start|>user\n");
+    defer alloc.free(head);
+    const at = std.mem.lastIndexOf(u32, ids.*, head) orelse return;
+    const cut = try alloc.dupe(u32, ids.*[0 .. at + head.len]);
+    alloc.free(ids.*);
+    ids.* = cut;
+}
+
 /// The guard first (if `guard`), the built-ins after the request's own tools (a client tool
 /// of the same name wins); a server-tool entry ({"type":"web_search"}) brings web_search and
 /// fetch_url only. Returns the merged list, also put in `root`; `added` gets the built-ins in it.
@@ -198,18 +210,37 @@ fn withTools(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.Obj
 
 fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.ObjectMap, added: ?*tools.tool.Registry, guard: bool, opt: turn_mode.ApiTools) ![]Value {
     const do_guard = guard and opt != .none;
-    if (do_guard) try tools.guard.inject(a, root);
+    if (do_guard) try tools.guard.inject(a, root, if (root.get("zinc_tools_only") != null) tools.guard.short else tools.guard.text);
     var list: std.ArrayList(Value) = .empty;
     if (root.get("tools")) |t| if (t == .array) for (t.array.items) |x| if (!turn_mode.isServerToolEntry(x)) try list.append(a, x);
     if (opt != .none) for (try rt.reg.values(a), rt.reg.list.items) |b, t| {
         const name = t.name;
         if (opt == .search_only and !webOnlyTool(name)) continue;
+        if (root.get("zinc_tools_only")) |only| if (!named(only, name)) continue;
         if (hasTool(list.items, name)) continue;
-        try list.append(a, b);
+        if (!t.unlisted) try list.append(a, b);
         if (added) |r| try r.add(t);
     };
     try root.put(a, "tools", .{ .array = std.json.Array.fromOwnedSlice(a, list.items) });
     return list.items;
+}
+
+/// "zinc_tools_only" leaves built-ins out and never adds one: names, `mcp__*` for a prefix.
+fn named(only: Value, name: []const u8) bool {
+    if (only != .array) return true;
+    for (only.array.items) |v| if (v == .string) {
+        const s = v.string;
+        if (std.mem.eql(u8, s, name) or (std.mem.endsWith(u8, s, "*") and std.mem.startsWith(u8, name, s[0 .. s.len - 1]))) return true;
+    };
+    return false;
+}
+
+test "zinc_tools_only narrows the built-ins" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const v = try std.json.parseFromSliceLeaky(Value, ar.allocator(), "[\"web_search\",\"mcp__*\"]", .{});
+    try std.testing.expect(named(v, "web_search") and named(v, "mcp__git__log") and named(.null, "run_code"));
+    try std.testing.expect(!named(v, "run_code") and !named(v, "web_search2") and !named(v, "mcp"));
 }
 
 /// A chat's `body` as chatTurn renders it (tools; its system prompt has the guard; no pasted
@@ -589,9 +620,9 @@ const Gen = struct {
             if (active) |x| x.deinit(g.gpa);
         }
         // keep-alives between prefill chunks: the sink's tick (it also sees a client that left)
-        var hook_sink = sink;
+        var hook: Reading = .{ .sink = sink, .lm = lm, .total = prompt.len };
         if (g.fd) |f| http.armWire(f); // not reset after: sent early headers commit the status
-        if (sink.tick != null) lm.st.chunk_hook = .{ .ctx = @ptrCast(&hook_sink), .f = Live.ping };
+        if (sink.tick != null) lm.st.chunk_hook = .{ .ctx = @ptrCast(&hook), .f = Reading.chunk };
         defer lm.st.chunk_hook = null;
         var usage: engine.Session.GenerationUsage = .{ .begin_ns = engine.Session.monoNs() }; // (ttft: from the step's start)
         lm.generation_usage = &usage;
@@ -622,6 +653,23 @@ const Gen = struct {
     }
 };
 
+/// Between prefill chunks: a keep-alive, and how far it is.
+const Reading = struct {
+    sink: loop.Sink,
+    lm: *const engine.Session,
+    total: usize,
+    said: usize = 0,
+
+    fn chunk(ctx: *anyopaque) anyerror!void {
+        const r: *Reading = @ptrCast(@alignCast(ctx));
+        try r.sink.tick.?(r.sink.ctx);
+        const at = if (r.lm.read_at > 0) r.lm.read_at else r.lm.st.pos;
+        if (at <= r.said or at >= r.total) return;
+        r.said = at;
+        try r.sink.send(.{ .reading = .{ .done = at, .total = r.total } });
+    }
+};
+
 const Live = struct {
     a: std.mem.Allocator,
     tok: *const bpe.Tokenizer,
@@ -636,6 +684,7 @@ const Live = struct {
     end_think: ?u32 = null,
     reasoning: usize = 0,
     stopped: bool = false, // the server is shutting down
+    call_n: usize = 0, // tokens of the call being written
 
     fn ping(ctx: *anyopaque) anyerror!void {
         const s: *loop.Sink = @ptrCast(@alignCast(ctx));
@@ -655,6 +704,10 @@ const Live = struct {
         try l.tok.appendDecodedTokenMarked(l.a, &l.text, id);
         try l.filt.push(l.a, l.text.items, &l.safe);
         try l.dec.feed(l.safe.items, l, onEvent);
+        if (l.dec.mode == .tool_call) {
+            if (l.call_n % 8 == 0) try l.sink.send(.{ .writing = .{ .tokens = l.call_n, .body = l.dec.tool_buf.items } });
+            l.call_n += 1;
+        } else l.call_n = 0;
         if (l.filt.hit != null) return error.StopSequence;
         if (shutdown.requested()) { // a clean, short reply; no further steps
             l.calls.clearRetainingCapacity();
@@ -724,6 +777,42 @@ fn timingsOf(r: *const loop.Outcome) Timings {
 
 const choice_open = "\"choices\":[{\"index\":0,\"delta\":";
 
+/// What is known of a call before its end: the tool, its first parameter once that is
+/// whole (a file's name, before the text for it), and the lines of the last one so far.
+const Written = struct {
+    name: []const u8 = "",
+    what: []const u8 = "",
+    lines: usize = 0,
+
+    fn of(body: []const u8) Written {
+        var w: Written = .{};
+        const f = "<function=";
+        const at = (std.mem.indexOf(u8, body, f) orelse return w) + f.len;
+        const end = std.mem.indexOfScalarPos(u8, body, at, '>') orelse return w;
+        w.name = body[at..end];
+        const p = "<parameter=";
+        const one = std.mem.indexOfPos(u8, body, end, p) orelse return w;
+        const last = std.mem.lastIndexOf(u8, body, "\n" ++ p) orelse one;
+        const text = (std.mem.indexOfPos(u8, body, last, ">\n") orelse return w) + 2;
+        w.lines = std.mem.count(u8, body[text..], "\n") + @intFromBool(body.len > text);
+        const from = (std.mem.indexOfPos(u8, body, one, ">\n") orelse return w) + 2;
+        const to = std.mem.indexOfPos(u8, body, from, "\n</parameter>") orelse return w;
+        const s = body[from..to];
+        if (s.len <= 200 and std.unicode.utf8ValidateSlice(s) and std.mem.indexOfScalar(u8, s, '\n') == null) w.what = s;
+        return w;
+    }
+};
+
+test "a call as far as it is written: the tool, the file, the lines" {
+    const eq = std.testing.expectEqualStrings;
+    try eq("", Written.of("<functi").name);
+    try eq("write_file", Written.of("<function=write_file>\n<param").name);
+    const w = Written.of("<function=write_file>\n<parameter=path>\na/b.py\n</parameter>\n<parameter=content>\nx = 1\ny = 2\nz");
+    try eq("a/b.py", w.what);
+    try std.testing.expectEqual(@as(usize, 3), w.lines);
+    try eq("", Written.of("<function=run_command>\n<parameter=command>\nls -").what);
+}
+
 /// The HTTP side of the sink.
 const Out = struct {
     alloc: std.mem.Allocator,
@@ -788,6 +877,13 @@ const Out = struct {
             .round_start, .round_end => {},
             // zinc's extension: only for a client that opted in to every built-in
             .zinc => |z| if (o.zinc_events) try b.print(o.alloc, "event: zinc\ndata: {s}\n\n", .{z}) else return,
+            .reading => |x| if (o.zinc_events) try b.print(o.alloc, "event: zinc\ndata: {{\"type\":\"reading\",\"done\":{d},\"total\":{d}}}\n\n", .{ x.done, x.total }) else return,
+            .writing => |x| if (o.zinc_events) {
+                const c = Written.of(x.body);
+                const rec = try std.json.Stringify.valueAlloc(o.alloc, .{ .type = "writing", .name = c.name, .what = c.what, .lines = c.lines, .tokens = x.tokens }, .{});
+                defer o.alloc.free(rec);
+                try b.print(o.alloc, "event: zinc\ndata: {s}\n\n", .{rec});
+            } else return,
             .step, .answer_now, .zinc_progress => return,
             .client_call => |c| {
                 try o.closeThink();

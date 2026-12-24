@@ -4,6 +4,7 @@ const std = @import("std");
 const cs = @import("../../server/conv_store.zig");
 const convo_zig = @import("convo.zig");
 const Chat = @import("repl.zig").Chat;
+const coder = @import("coder.zig");
 const Value = std.json.Value;
 const tl = @import("../../tok/think_level.zig");
 
@@ -40,6 +41,74 @@ pub fn userPart(s: []const u8) []const u8 {
     return std.mem.trim(u8, s, " \t\r\n");
 }
 
+/// A message as it is stored. An exchange's replies and the terminal's tool steps between
+/// them are one assistant message with `tools`, as the server stores its own.
+const Row = struct { m: convo_zig.Msg, tools: ?std.json.Array = null };
+
+fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
+    var out: std.ArrayList(Row) = .empty;
+    for (msgs) |m| {
+        const top: ?*Row = if (out.items.len > 0) &out.items[out.items.len - 1] else null;
+        switch (m.role) {
+            .user => try out.append(a, .{ .m = m }),
+            .assistant => {
+                const r = if (top != null and top.?.m.role == .assistant) blk: {
+                    top.?.m.content = try joined(a, top.?.m.content, m.content);
+                    top.?.m.reasoning = try joined(a, top.?.m.reasoning, m.reasoning);
+                    break :blk top.?;
+                } else blk: {
+                    try out.append(a, .{ .m = m });
+                    break :blk &out.items[out.items.len - 1];
+                };
+                if (m.calls.len > 0 and r.tools == null) r.tools = .init(a);
+                for (m.calls) |x| {
+                    var s: std.json.ObjectMap = .empty;
+                    try s.put(a, "at", .{ .integer = @intCast(r.m.content.len) }); // where in the text it came
+                    try s.put(a, "id", .{ .string = x.id });
+                    try s.put(a, "name", .{ .string = x.name });
+                    try s.put(a, "args", std.json.parseFromSliceLeaky(Value, a, x.args, .{}) catch .null);
+                    try s.put(a, "ok", .{ .bool = true });
+                    try s.put(a, "ms", .{ .integer = 0 });
+                    try r.tools.?.append(.{ .object = s });
+                }
+            },
+            .tool => if (top) |t| if (t.tools) |*l| for (l.items) |*s| if (std.mem.eql(u8, s.object.get("id").?.string, m.call_id)) {
+                const line = m.content[0 .. std.mem.indexOfScalar(u8, m.content, '\n') orelse m.content.len];
+                try s.object.put(a, "summary", .{ .string = if (m.step) |x| x.sum else line });
+                if (m.step) |x| {
+                    try s.object.put(a, "show", .{ .string = x.show });
+                    try s.object.put(a, "ok", .{ .bool = x.ok });
+                    try s.object.put(a, "ms", .{ .integer = x.ms });
+                }
+                try s.object.put(a, "preview", .{ .string = m.content });
+            },
+        }
+    }
+    return out.items;
+}
+
+/// Where message `at` stands in the stored conversation.
+pub fn rowOf(msgs: []const convo_zig.Msg, at: usize) usize {
+    var n: usize = 0;
+    var reply = false; // the row before is one: the next part of it joins it
+    for (msgs[0..at]) |m| switch (m.role) {
+        .user => {
+            n += 1;
+            reply = false;
+        },
+        .assistant => {
+            n += @intFromBool(!reply);
+            reply = true;
+        },
+        .tool => {},
+    };
+    return n;
+}
+
+fn joined(a: std.mem.Allocator, x: []const u8, y: []const u8) ![]const u8 {
+    return if (x.len == 0) y else if (y.len == 0) x else std.mem.concat(a, u8, &.{ x, "\n\n", y });
+}
+
 /// Bring the store up to the conversation by appending: new messages, changed ones (a
 /// retry) under their ids, dropped ones (/undo). What else the server stored on a message
 /// (tools, stats, attachments) stays.
@@ -49,11 +118,17 @@ pub fn persist(c: *Chat) !void {
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    if (c.conv_id == null) c.conv_id = try store.create(c.gpa, firstWords(c.convo));
+    if (c.conv_id == null) {
+        c.conv_id = try store.create(c.gpa, firstWords(c.convo));
+        if (c.coder) |k| k.project.undo.named(c.conv_id.?) catch {}; // /undo then ends with this chat
+    }
+    defer store.settle(c.conv_id.?);
+    if (c.coder) |k| if (c.last_file.len > 0 and c.convo.msgs.items.len > 0) @import("last.zig").note(a, c.io, c.last_file, k.project.root, c.conv_id.?) catch {}; // for -c
     const id = c.conv_id.?;
     // the store keeps the user's own system text, never the project-instructions block
     // (it is re-read from the files on every start, so an edit or another directory counts)
-    const sys = userPart(if (c.system_user.len > 0) c.system_user else c.convo.system);
+    // (nor a project's rules: they join it anew each time)
+    const sys = userPart(if (c.system_user.len > 0 or c.coder != null) c.system_user else c.convo.system);
     if (sys.len > 0 or c.saved_system != null) {
         const h = hashOf("system", sys, "");
         if (c.saved_system == null or c.saved_system.?.hash != h) {
@@ -62,14 +137,18 @@ pub fn persist(c: *Chat) !void {
             c.saved_system = .{ .id = sid, .hash = h };
         }
     }
-    while (c.saved.items.len > c.convo.msgs.items.len) {
+    const now = try rows(a, c.convo.msgs.items);
+    while (c.saved.items.len > now.len) {
         const x = c.saved.items[c.saved.items.len - 1];
         try store.dropMsg(a, id, x.id); // forget it only once the store has
         _ = c.saved.pop();
         c.gpa.free(x.id);
     }
-    for (c.convo.msgs.items, 0..) |m, i| {
-        const h = hashOf(@tagName(m.role), m.content, m.reasoning);
+    for (now, 0..) |row, i| {
+        const m = row.m;
+        const steps = if (row.tools) |t| try std.json.Stringify.valueAlloc(a, Value{ .array = t }, .{}) else "";
+        // (without steps it is what resumeFrom reckons: what the server stored stays)
+        const h = hashOf(@tagName(m.role), m.content, m.reasoning) ^ if (steps.len > 0) std.hash.Wyhash.hash(0, steps) else 0;
         if (i < c.saved.items.len and c.saved.items[i].hash == h) continue;
         const is_new = i >= c.saved.items.len;
         const mid = if (!is_new) c.saved.items[i].id else try cs.newId(c.gpa, c.io, 'm');
@@ -80,18 +159,24 @@ pub fn persist(c: *Chat) !void {
         };
         var v = try cs.message(a, mid, @tagName(m.role), m.content);
         if (m.reasoning.len > 0) try v.object.put(a, "reasoning", .{ .string = m.reasoning });
+        if (row.tools) |t| try v.object.put(a, "tools", .{ .array = t });
+        if (m.aside) try v.object.put(a, "aside", .{ .bool = true });
+        if (c.eng == .remote and c.eng.remote.web and m.role == .assistant) try v.object.put(a, "web", .{ .bool = true });
+        if (c.coder) |k| if (k.private and m.role == .assistant) try v.object.put(a, "private", .{ .bool = true });
         if (m.role == .user) { // the effort, as the server's turns record it
             var st: std.json.ObjectMap = .empty;
             try st.put(a, "thinking", .{ .string = storedLevel(c.convo.think) });
             try v.object.put(a, "settings", .{ .object = st });
         }
-        if (m.image) |img| {
-            var att: std.json.ObjectMap = .empty;
-            try att.put(a, "kind", .{ .string = "image" });
-            try att.put(a, "mime", .{ .string = m.mime });
-            try att.put(a, "data", .{ .string = img });
+        if (m.images.len > 0) {
             var list: std.json.Array = .init(a);
-            try list.append(.{ .object = att });
+            for (m.images) |x| {
+                var att: std.json.ObjectMap = .empty;
+                try att.put(a, "kind", .{ .string = "image" });
+                try att.put(a, "mime", .{ .string = x.mime });
+                try att.put(a, "data", .{ .string = x.b64 });
+                try list.append(.{ .object = att });
+            }
             try v.object.put(a, "attachments", .{ .array = list });
         }
         try store.putMsg(a, id, v);
@@ -100,10 +185,12 @@ pub fn persist(c: *Chat) !void {
 }
 
 fn firstWords(cv: convo_zig.Convo) []const u8 {
-    for (cv.msgs.items) |m| if (m.role == .user) {
+    for (cv.msgs.items) |m| if (m.words()) {
         var end: usize = 0;
         var n: usize = 0;
-        var it = std.mem.tokenizeAny(u8, m.content, " \t\r\n");
+        // under "/name arguments" stands the skill's text (repl.zig, sendSkill)
+        const text = if (std.mem.startsWith(u8, m.content, "/")) std.mem.sliceTo(m.content, '\n') else m.content;
+        var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
         while (it.next()) |w| : (n += 1) {
             if (n == 6) break;
             end = @intFromPtr(w.ptr) - @intFromPtr(m.content.ptr) + w.len;
@@ -143,7 +230,7 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
             // no --system: the stored prompt's user part (a 1.1.1 save also holds the old
             // instructions block: dropped) is the session's own; the instructions loaded now
             // join it, and the store keeps only the user part
-            if (c.system_user.len == 0) try c.setSystemText(userPart(content)) else try c.convo.setSystem(content);
+            if (c.system_user.len == 0 and !std.mem.startsWith(u8, content, coder.opening)) try c.setSystemText(userPart(content)) else try c.convo.setSystem(content);
             const sid = try c.gpa.dupe(u8, mid);
             if (c.saved_system) |x| c.gpa.free(x.id);
             c.saved_system = .{ .id = sid, .hash = hashOf("system", content, "") };
@@ -155,25 +242,58 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
             }
         };
         var msg: convo_zig.Msg = .{ .role = std.meta.stringToEnum(convo_zig.Role, role) orelse continue, .content = content, .reasoning = cs.str(o, "reasoning") orelse "" };
+        var images: std.ArrayList(convo_zig.Image) = .empty;
         if (o.get("attachments")) |atts| if (atts == .array) for (atts.array.items) |at| if (at == .object) {
-            if (cs.str(at.object, "data")) |d| {
-                msg.image = d;
-                msg.mime = cs.str(at.object, "mime") orelse "image/png";
-            }
+            if (cs.str(at.object, "data")) |d| try images.append(arena.allocator(), .{ .b64 = d, .mime = cs.str(at.object, "mime") orelse "image/png" });
+        };
+        msg.images = images.items;
+        msg.aside = o.get("aside") != null;
+        msg.acted = ran(o, &.{ "edit_file", "write_file", "run_command" });
+        msg.mute = true; // an answer that is over: its thinking helps nobody now
+        if (msg.role == .assistant) if (o.get("tools")) |t| if (c.coder) |k| {
+            msg.brief = try @import("recap.zig").of(c.convo.arena.allocator(), content, t, k.project.root);
         };
         try c.convo.add(msg);
+        if (c.eng == .remote and readWeb(o)) c.eng.remote.web = true;
+        if (c.coder) |k| k.private = k.private or o.get("private") != null;
         const mid_own = try c.gpa.dupe(u8, mid);
         errdefer c.gpa.free(mid_own);
         try c.saved.append(c.gpa, .{ .id = mid_own, .hash = hashOf(role, msg.content, msg.reasoning) });
     }
+    const back = @import("journal.zig").recover(c, conv.id);
+    c.recovered = back;
+    if (back > 0) try c.note("The last task was cut off in the middle. Its {d} steps are back; say \"go on\" to finish it.", .{back});
+    if (c.coder != null) try c.setSystemText(c.system_user); // also where the stored one had none
     c.conv_id = try c.gpa.dupe(u8, conv.id);
     c.conv_title = try c.gpa.dupe(u8, conv.title);
+    if (c.convo.system.len == 0) try c.setSystemText(c.system_user); // the rules and instructions of this chat
+    if (c.coder) |k| try k.project.undo.open(conv.id);
+    c.weigh();
     try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, c.convo.msgs.items.len });
 }
 
+fn ran(o: std.json.ObjectMap, tools: []const []const u8) bool {
+    const t = o.get("tools") orelse return false;
+    if (t == .array) for (t.array.items) |x| if (x == .object) if (cs.str(x.object, "name")) |n| for (tools) |y| if (std.mem.eql(u8, n, y)) return true;
+    return false;
+}
+
+/// Whether text from the web or an MCP server came into a stored reply (coder.zig asks more then).
+fn readWeb(o: std.json.ObjectMap) bool {
+    if (o.get("web") != null) return true;
+    const t = o.get("tools") orelse return false;
+    if (t == .array) for (t.array.items) |x| if (x == .object) if (cs.str(x.object, "name")) |n| {
+        for ([_][]const u8{ "read_file", "edit_file", "write_file", "run_command", "search_files", "run_code", "tool_search", "ask_user", "skill", "task" }) |own| {
+            if (std.mem.eql(u8, n, own)) break;
+        } else return true;
+    };
+    return false;
+}
+
 /// /history in a running chat: a missing conversation was already said; the chat goes on.
-fn inSession(r: anytype) !void {
-    r catch |e| if (e != error.NoConversation) return e;
+fn inSession(c: *Chat, id: []const u8) !void {
+    resumeFrom(c, id) catch |e| return if (e != error.NoConversation) e;
+    try @import("replay.zig").all(c);
 }
 
 /// `/history`: the latest 20; `/history N` or `/history <id>` resumes one.
@@ -183,9 +303,9 @@ pub fn history(c: *Chat, arg: []const u8) !void {
     defer arena.deinit();
     const all = try store.list(arena.allocator(), "");
     if (arg.len > 0) {
-        const n = std.fmt.parseInt(usize, arg, 10) catch return inSession(resumeFrom(c, arg));
+        const n = std.fmt.parseInt(usize, arg, 10) catch return inSession(c, arg);
         if (n == 0 or n > all.len) return c.fail("pick 1 to {d}", .{all.len});
-        return inSession(resumeFrom(c, all[n - 1].id));
+        return inSession(c, all[n - 1].id);
     }
     if (all.len == 0) return c.note("no saved conversations yet", .{});
     const now = cs.nowMs();
@@ -193,7 +313,7 @@ pub fn history(c: *Chat, arg: []const u8) !void {
         const mins: u64 = @intCast(@divTrunc(@max(0, now - e.updated), 60_000));
         var ab: [16]u8 = undefined;
         const age = if (mins < 60) std.fmt.bufPrint(&ab, "{d}m", .{mins}) catch "" else if (mins < 48 * 60) std.fmt.bufPrint(&ab, "{d}h", .{mins / 60}) catch "" else std.fmt.bufPrint(&ab, "{d}d", .{mins / 1440}) catch "";
-        try c.note("{d:>2}. {s} · {d} messages · {s} ago · {s}", .{ i, if (e.title.len > 0) e.title else "(untitled)", e.messages, age, e.id });
+        try c.note("{d:>2}. {s}, {d} messages, {s} ago ({s})", .{ i, if (e.title.len > 0) e.title else "(untitled)", e.messages, age, e.id });
     }
     try c.note("/history N continues one", .{});
 }

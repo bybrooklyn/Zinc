@@ -248,6 +248,9 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             ctx_given = true;
         } else if (std.mem.eql(u8, a, "--kv-nvfp4-after")) engine.kv_room.nvfp4_after = engine.kv_room.parseAfter(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--gpu")) gpu_spec = gpu_opt.Spec.parse(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--experts")) experts = v else if (std.mem.eql(u8, a, "--spec")) spec_n = @min(std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage), max_spec) else if (std.mem.eql(u8, a, "--mtp")) mtp_path = v else if (std.mem.eql(u8, a, "--dflash")) dflash_dir = v else if (std.mem.eql(u8, a, "--api-key")) api_key = v else if (std.mem.eql(u8, a, "--sessions")) n_sessions = std.math.clamp(std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage), 1, @import("../engine/batch_dev.zig").max_streams) else if (std.mem.eql(u8, a, "--queue-timeout")) queue_timeout_s = std.math.clamp(std.fmt.parseInt(u32, v, 10) catch return badFlag(err, a, usage), 1, 86400) else if (std.mem.eql(u8, a, "--read-timeout")) read_timeout_s = std.math.clamp(std.fmt.parseInt(u32, v, 10) catch return badFlag(err, a, usage), 1, 3600) else if (std.mem.eql(u8, a, "--image-max-pixels")) image_px = std.math.clamp(std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage), engine.image.min_pixels, engine.image.max_pixels) else if (std.mem.eql(u8, a, "--conv-budget")) conv_gb = std.fmt.parseInt(u64, v, 10) catch return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--conv-idle")) conv_idle_min = std.math.clamp(std.fmt.parseInt(u64, v, 10) catch return badFlag(err, a, usage), 1, 1 << 24) else if (std.mem.eql(u8, a, "--kv")) engine.kv_room.start_codec = engine.kv_room.codecOf(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--compact-at")) compact_at = std.fmt.parseInt(usize, v, 10) catch return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--vram-keep")) knob_flags.keep = vram_knobs.parse(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--expert-cache-max")) knob_flags.cache_max = vram_knobs.parse(v) orelse return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--gen-timeout")) gen_timeout_s = std.fmt.parseInt(u64, v, 10) catch return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--gen-idle")) gen_idle_s = std.fmt.parseInt(u64, v, 10) catch return badFlag(err, a, usage) else if (std.mem.eql(u8, a, "--embed-model")) embed_model_dir = v else if (std.mem.eql(u8, a, "--rag-dir")) rag_dir = v else return badFlag(err, a, usage);
     }
+    const loading = @import("../engine/loading.zig"); // for a `zn chat` that waits
+    loading.begin();
+    defer loading.done();
     // the startup log: header, one row a stage, the ready line (--verbose: every line)
     ui.force_ascii = ascii_only or ascii_output;
     var filt: startup_ui.Filter = undefined;
@@ -380,6 +383,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         return @backingInt(config.ExitCode.pack_invalid);
     };
     var tok = try bpe.Tokenizer.loadHuggingFaceJson(arena, tok_json);
+    try @import("../tok/dash.zig").init(arena, &tok);
     sp.mark("tokenizer");
 
     const pool = try engine.Pool.create(gpa, io, threads);
@@ -637,6 +641,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // the prefix new chats start with (system prompt, tools): prefilled or read from disk
     // while serve takes requests (the scheduler runs it when idle); ZINC_WARM=0: off
     if (sched != null) @import("../server/warm_prompt.zig").kick(scfg) else @import("../server/warm_prompt.zig").now(scfg);
+    loading.done();
     const clean = try http.serve(gpa, scfg, out);
     // stopped (sys/shutdown.zig): streams ended at their next token, the queue got 503s;
     // the scheduler and the governor stop, then conversations are saved until a second

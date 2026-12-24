@@ -1,0 +1,34 @@
+name: It is slow
+description: Zinc is slower than you expected, or slower than it was.
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What is slow?
+      description: Starting, reading a long prompt, or writing the answer? Since which version, if it was faster before?
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Numbers
+      description: The lines `zn serve` prints for a reply, with prefill and decode in tok/s. Three replies say more than one.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `zn version` prints.
+      placeholder: "1.1.3"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: zn doctor
+      description: Run it while Zinc is slow, with the same programs open. It names your hardware, your folders and the programs that use the graphics card. Take out what you don't want to share.
+      render: text
+    validations:
+      required: true

@@ -3,11 +3,12 @@
 const std = @import("std");
 const text = @import("text.zig");
 const wrap = @import("wrap.zig");
+const theme = @import("theme.zig");
 
 /// Friendly verb for a tool name; unknown names keep their own.
 fn verb(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "read_file") or std.mem.eql(u8, name, "read")) return "Read";
-    if (std.mem.eql(u8, name, "run_code") or std.mem.eql(u8, name, "run") or std.mem.eql(u8, name, "bash")) return "Bash";
+    if (std.mem.eql(u8, name, "run_command") or std.mem.eql(u8, name, "run_code") or std.mem.eql(u8, name, "run") or std.mem.eql(u8, name, "bash")) return "Bash";
     if (std.mem.eql(u8, name, "web_search") or std.mem.eql(u8, name, "search")) return "Search";
     if (std.mem.eql(u8, name, "fetch_url")) return "Fetch";
     if (std.mem.eql(u8, name, "write_file") or std.mem.eql(u8, name, "edit_file")) return "Edit";
@@ -37,10 +38,37 @@ fn flat(a: std.mem.Allocator, s: []const u8) []const u8 {
     return o;
 }
 
-/// One line: "Read src/x.zig · 120 lines" / "Bash zig build test · ok 3.2s".
-/// `result` (a tool_end summary) wins when given; `ok`/`ms` add the outcome suffix.
-/// Writes into `buf`, returns the slice.
-pub fn oneLine(a: std.mem.Allocator, buf: []u8, name_in: []const u8, args: []const u8, result_in: []const u8, ok: ?bool, ms: ?i64) []const u8 {
+/// An MCP call in words: "github create_issue"; null: another tool.
+pub fn mcpName(a: std.mem.Allocator, name: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, name, "mcp__")) return null;
+    const rest = name[5..];
+    const at = std.mem.indexOf(u8, rest, "__") orelse return null;
+    return std.fmt.allocPrint(a, "{s} {s}", .{ rest[0..at], rest[at + 2 ..] }) catch null;
+}
+
+/// Its step: "Called github create_issue: Fix the title".
+pub fn mcpDone(a: std.mem.Allocator, what: []const u8, args: std.json.Value) ![]const u8 {
+    const first = if (args == .object) for (args.object.values()) |v| {
+        if (v == .string and v.string.len > 0) break v.string;
+    } else "" else "";
+    var b: [160]u8 = undefined;
+    return std.fmt.allocPrint(a, "Called {s}{s}{s}", .{ what, if (first.len > 0) " " else "", wrap.truncate(&b, flat(a, first), 60) });
+}
+
+/// The question about it: the call, then every argument, whole. A value's further lines are
+/// set in, so that none of them reads as another argument.
+pub fn mcpAsk(a: std.mem.Allocator, what: []const u8, args: std.json.Value) ![]const u8 {
+    var s: std.ArrayList(u8) = .empty;
+    try s.print(a, "Call {s}", .{what});
+    if (args == .object) for (args.object.keys(), args.object.values()) |k, v| {
+        try s.print(a, "\n{s}: {s}", .{ flat(a, k), if (v == .string) try std.mem.replaceOwned(u8, a, v.string, "\n", "\n  ") else try std.json.Stringify.valueAlloc(a, v, .{}) });
+    };
+    return s.items;
+}
+
+/// A step in one line: "Read src/x.zig, 120 lines", "Bash zig build test". `result` (a
+/// tool_end summary) wins when given. Writes into `buf`, returns the slice.
+pub fn oneLine(a: std.mem.Allocator, buf: []u8, name_in: []const u8, args: []const u8, result_in: []const u8) []const u8 {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const aa = arena.allocator();
@@ -48,25 +76,10 @@ pub fn oneLine(a: std.mem.Allocator, buf: []u8, name_in: []const u8, args: []con
     const result = flat(aa, result_in);
     var subj_buf: [160]u8 = undefined;
     const subj = wrap.truncate(&subj_buf, subject(aa, args), 60);
-    var main_buf: [256]u8 = undefined;
-    const main = blk: {
-        if (result.len > 0) break :blk result;
-        if (subj.len > 0) break :blk std.fmt.bufPrint(&main_buf, "{s} {s}", .{ verb(name), subj }) catch verb(name);
-        break :blk verb(name);
-    };
-    if (ok == null and ms == null) return std.fmt.bufPrint(buf, "{s}", .{main}) catch blk: {
-        const n = @min(main.len, buf.len);
-        @memcpy(buf[0..n], main[0..n]);
-        break :blk buf[0..n];
-    };
-    const secs = (@as(f64, @floatFromInt(@max(ms orelse 0, 0))) / 1000.0);
-    var suf_buf: [48]u8 = undefined;
-    const suffix = if (ok) |o| std.fmt.bufPrint(&suf_buf, " · {s} {d:.1}s", .{ if (o) "ok" else "failed", secs }) catch "" else std.fmt.bufPrint(&suf_buf, " · {d:.1}s", .{secs}) catch "";
-    return std.fmt.bufPrint(buf, "{s}{s}", .{ main, suffix }) catch blk: {
-        const n = @min(main.len, buf.len);
-        @memcpy(buf[0..n], main[0..n]);
-        break :blk buf[0..n];
-    };
+    const s = if (result.len > 0) result else if (subj.len > 0) std.mem.concat(aa, u8, &.{ verb(name), " ", subj }) catch verb(name) else verb(name);
+    const n = @import("text.zig").completePrefix(s[0..@min(s.len, buf.len)]).len;
+    @memcpy(buf[0..n], s[0..n]);
+    return std.mem.trimEnd(u8, buf[0..n], ".");
 }
 
 /// An edit result carrying both texts: `--- old` / `+++ new` blocks (the diff display
@@ -134,6 +147,39 @@ pub fn renderDiff(w: *std.Io.Writer, old: []const u8, new: []const u8, color: bo
     for (o[o.len - suf ..]) |l| try w.print("{s}  {f}{s}\n", .{ ctx, text.safe(l), rst });
 }
 
+/// How a change is drawn.
+pub const Look = struct { color: bool = false, margin: usize = 0, width: usize = 80, th: *const theme.Theme = &.{} };
+
+/// A unified diff (project.zig's), its header left out: `-` red, `+` green, each on a tone
+/// of its colour where the terminal's background is known, the rest dim.
+pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
+    const color = k.color;
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, hunk, "\n"), '\n');
+    const first = it.peek() orelse return;
+    var old: usize = 0;
+    var new: usize = 0;
+    if (std.mem.startsWith(u8, first, "@@ -")) { // "@@ -4,3 +4,3 @@": where both sides start
+        _ = it.next();
+        old = std.fmt.parseInt(usize, first[4 .. std.mem.indexOfScalarPos(u8, first, 4, ',') orelse first.len], 10) catch 0;
+        new = old;
+    }
+    var edge = true; // blank lines around the change say nothing
+    while (it.next()) |l| {
+        const sign = if (l.len > 0) l[0] else ' ';
+        const n = if (sign == '-') old else new;
+        if (sign != '+') old += 1;
+        if (sign != '-') new += 1;
+        if (sign == ' ' and std.mem.trim(u8, l, " \r").len == 0 and (edge or it.peek() == null)) continue;
+        edge = false;
+        try w.splatByteAll(' ', k.margin);
+        const tone = if (sign == '-') k.th.del.seq() else if (sign == '+') k.th.add.seq() else "";
+        if (color and tone.len > 0) try w.print("{s}\x1b[{d}X", .{ tone, k.width -| k.margin });
+        if (n > 0) try w.print("{s}{d: >5}{s}", .{ if (color) "\x1b[2m" else "", n, if (color) "\x1b[22m" else "" });
+        const c = if (!color) "" else if (l.len > 0 and l[0] == '-') "\x1b[31m" else if (l.len > 0 and l[0] == '+') "\x1b[32m" else "\x1b[2m";
+        try w.print("{s} {f}{s}\n", .{ c, text.safe(l), if (color) "\x1b[0m" else "" });
+    }
+}
+
 /// The inline approval question (one line; the bare question when the subject does not fit `width`).
 pub fn approvalLine(buf: []u8, name_in: []const u8, args: []const u8, width: usize) []const u8 {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -171,14 +217,14 @@ test "an approval question is never empty" {
 test "one-line summaries for read, bash and edit calls, with outcomes" {
     const a = std.testing.allocator;
     var buf: [384]u8 = undefined;
-    try std.testing.expectEqualStrings("Read src/x.zig", oneLine(a, &buf, "read_file", "{\"path\":\"src/x.zig\"}", "", null, null));
-    try std.testing.expectEqualStrings("Bash zig build test · ok 3.2s", oneLine(a, &buf, "run_code", "{\"cmd\":\"zig build test\"}", "Bash zig build test", true, 3200));
-    try std.testing.expectEqualStrings("Bash zig build test · failed 0.5s", oneLine(a, &buf, "bash", "{\"command\":\"zig build test\"}", "", false, 500));
-    try std.testing.expectEqualStrings("frobnicate", oneLine(a, &buf, "frobnicate", "{}", "", null, null));
+    try std.testing.expectEqualStrings("Read src/x.zig", oneLine(a, &buf, "read_file", "{\"path\":\"src/x.zig\"}", ""));
+    try std.testing.expectEqualStrings("Bash zig build test", oneLine(a, &buf, "run_code", "{\"cmd\":\"zig build test\"}", "Bash zig build test"));
+    try std.testing.expectEqualStrings("Bash zig build test", oneLine(a, &buf, "bash", "{\"command\":\"zig build test\"}", ""));
+    try std.testing.expectEqualStrings("frobnicate", oneLine(a, &buf, "frobnicate", "{}", ""));
     // a command shows ahead of any path: the prompt shows what runs
-    try std.testing.expectEqualStrings("Bash rm -rf x", oneLine(a, &buf, "run_code", "{\"path\":\"notes.txt\",\"cmd\":\"rm -rf x\"}", "", null, null));
+    try std.testing.expectEqualStrings("Bash rm -rf x", oneLine(a, &buf, "run_code", "{\"path\":\"notes.txt\",\"cmd\":\"rm -rf x\"}", ""));
     // long subjects truncate by display width
-    const long = oneLine(a, &buf, "read_file", "{\"path\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}", "", null, null);
+    const long = oneLine(a, &buf, "read_file", "{\"path\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}", "");
     try std.testing.expect(text.width(long) <= 90);
 }
 

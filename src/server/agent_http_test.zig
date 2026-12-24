@@ -239,3 +239,41 @@ test "tools on /v1 only by opt-in: zinc_tools true, or a web_search server-tool 
     // --no-tools (no runtime): never
     try testing.expect(!@import("agent.zig").wants(testing.allocator, .{}, head ++ "{\"zinc_tools\":true}"));
 }
+
+fn figure(s: []const u8, key: []const u8) !usize {
+    const at = (std.mem.indexOf(u8, s, key) orelse return error.NoFigure) + key.len;
+    return std.fmt.parseInt(usize, s[at .. std.mem.indexOfNonePos(u8, s, at, "0123456789") orelse s.len], 10);
+}
+
+test "read ahead: all before the next message's words is read, and the message goes on from there" {
+    const alloc = testing.allocator;
+    var tok = try fixture.tokenizer(alloc);
+    defer tok.deinit();
+    var ckpt = engine.Checkpoint.init(alloc);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(engine.testdata.model);
+    var model = try engine.Model.init(alloc, &ckpt, engine.testdata.config);
+    defer model.deinit();
+    var session = try engine.Session.init(alloc, &model, null);
+    defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = try files_test.tmpStore(a, &tmp);
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = alloc }, .max_steps = 2, .env = .{ .store = &store } };
+    defer rt.reg.deinit();
+    try agent_test.registry(&rt.reg);
+    const cfg: http.ServerConfig = .{ .io = testing.io, .loaded_model = &session, .tokenizer = &tok, .max_tokens = 400, .tools = &rt };
+    const pre = "\"zinc_tools\":true,\"chat_template_kwargs\":{\"enable_thinking\":false},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":2,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":\"yes\"},{\"role\":\"user\",\"content\":\"";
+    var n: [2][3]usize = undefined;
+    for ([_][2][]const u8{ .{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", "." }, .{ "{", "go on then" } }, &n) |x, *o| {
+        const got = try exchange(cfg, try request(a, "/v1/chat/completions", "", try std.mem.concat(a, u8, &.{ x[0], pre, x[1], "\"}]}" })), {}, ignore);
+        defer alloc.free(got);
+        o.* = .{ try figure(got, "\"prompt_n\":"), try figure(got, "\"cache_n\":"), try figure(got, "\"predicted_n\":") };
+    }
+    try testing.expectEqual(@as(usize, 0), n[0][2]);
+    try testing.expectEqual(n[0][0] + n[0][1], n[1][1]); // all of it, and no more
+    try testing.expect(n[1][0] > 0 and n[1][2] > 0);
+}

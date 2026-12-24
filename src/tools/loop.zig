@@ -25,6 +25,9 @@ pub const Event = union(enum) {
     /// A progress line while a call runs ("fetching example.com…"), with that call's
     /// id: the harness sink forwards it as a tool_progress record; /v1 sinks ignore it.
     zinc_progress: struct { id: []const u8, line: []const u8 },
+    /// How far the prompt is read, and a call as far as it is written: `zn chat` shows both.
+    reading: struct { done: usize, total: usize },
+    writing: struct { tokens: usize, body: []const u8 },
     client_call: struct { name: []const u8, arguments: []const u8 },
     step: Step, // a built-in call ran (after its tool_end): for API-shaped results
     /// "Answer now": stop thinking/tool use at the next safe point and answer with what
@@ -519,7 +522,8 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 if (dup) continue;
             }
             // only built-ins this turn offered: without the grammar a page could name any
-            const is_builtin = env.reg.find(p.name) != null and offered(offered_tools, p.name);
+            // (an unlisted one is offered by its name, in tool_search's description)
+            const is_builtin = if (env.reg.find(p.name)) |t| t.unlisted or offered(offered_tools, p.name) else false;
             if (env.harness and chk.fault != null and cut == null) {
                 // An unparseable body (dropped parameter) or an unknown name is a
                 // failure the model can fix in a harness turn, not a run/client

@@ -1,0 +1,413 @@
+//! The project's files for `zn chat` (docs/29): read, edit and write under one folder, with
+//! undo (undo.zig). The terminal runs these itself, so a server never needs to write anywhere.
+//! Nothing leads out of the folder (beneath.zig), and .git is read-only: a hook or a config
+//! written there would run outside the sandbox.
+const std = @import("std");
+const tool = @import("tool.zig");
+const beneath = @import("beneath.zig");
+const files = @import("files.zig");
+const edit = @import("edit.zig");
+const edits = @import("edits.zig");
+const diagnose = @import("diagnose.zig");
+const picture = @import("picture.zig");
+const undo_zig = @import("undo.zig");
+const undo_apply = @import("undo_apply.zig");
+const Allocator = std.mem.Allocator;
+pub const Result = tool.Result;
+
+const max_file = 16 << 20;
+pub const max_lines = 2000;
+pub const max_bytes = 48 << 10;
+const diff_ctx = 3;
+
+pub const Project = struct {
+    gpa: Allocator,
+    io: std.Io,
+    root: []const u8, // absolute, its links followed
+    dir: std.Io.Dir,
+    /// What the model last saw of a file: overwriting one takes having read it as it is now.
+    seen: std.StringHashMapUnmanaged(u64) = .empty,
+    /// The last commands' outputs: a file whose text stands whole in one was read too (`cat`).
+    outputs: [8][]const u8 = @splat(""),
+    outputs_n: usize = 0,
+    undo: undo_zig.Undo,
+
+    pub fn open(gpa: Allocator, io: std.Io, root: []const u8) !Project {
+        const dir = try std.Io.Dir.cwd().openDir(io, root, .{});
+        errdefer dir.close(io);
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const real = buf[0..try dir.realPath(io, &buf)];
+        const own = try gpa.dupe(u8, real);
+        return .{ .gpa = gpa, .io = io, .root = own, .dir = dir, .undo = .init(gpa, io, own, dir) };
+    }
+
+    pub fn deinit(p: *Project) void {
+        var it = p.seen.keyIterator();
+        while (it.next()) |k| p.gpa.free(k.*);
+        p.seen.deinit(p.gpa);
+        for (p.outputs) |s| p.gpa.free(s);
+        p.undo.deinit();
+        p.dir.close(p.io);
+        p.gpa.free(p.root);
+    }
+
+    /// The model got this output of a command.
+    pub fn printed(p: *Project, text: []const u8) !void {
+        const s = try p.gpa.dupe(u8, text);
+        const at = &p.outputs[p.outputs_n % p.outputs.len];
+        p.gpa.free(at.*);
+        at.* = s;
+        p.outputs_n += 1;
+    }
+
+    fn wasPrinted(p: *const Project, text: []const u8) bool {
+        for (p.outputs) |s| if (std.mem.indexOf(u8, s, text) != null) return true;
+        return false;
+    }
+
+    /// The path inside the project: relative, or absolute under its root.
+    fn inside(p: *const Project, a: Allocator, in: []const u8) ![]const u8 {
+        var rel = std.mem.trim(u8, in, " \t\r\n");
+        if (std.fs.path.isAbsolute(rel)) {
+            if (!std.mem.startsWith(u8, rel, p.root) or rel.len <= p.root.len or !std.fs.path.isSep(rel[p.root.len])) return error.BadPath;
+            rel = rel[p.root.len + 1 ..];
+        }
+        return files.cleanPath(a, rel);
+    }
+
+    /// Whether a real path is the project's folder or in it.
+    fn holds(p: *const Project, real: []const u8) bool {
+        return std.mem.startsWith(u8, real, p.root) and (real.len == p.root.len or std.fs.path.isSep(real[p.root.len]));
+    }
+
+    /// Whether writing `rel` would write into .git, by its name or through a link, or into a
+    /// file that git's settings include.
+    fn gitBound(p: *const Project, a: Allocator, rel: []const u8) !bool {
+        if (ofGit(rel)) return true;
+        // a HEAD in a folder without a .git makes git take the folder itself for a repository
+        if (std.ascii.eqlIgnoreCase(rel, "HEAD")) p.dir.access(p.io, ".git", .{}) catch return true;
+        var at: ?[]const u8 = rel;
+        while (at) |x| : (at = std.fs.path.dirname(x)) {
+            const real = p.dir.realPathFileAlloc(p.io, x, a) catch |e| switch (e) {
+                error.FileNotFound => continue, // its nearest parent that exists decides
+                else => return e,
+            };
+            if (!p.holds(real) or ofGit(real[p.root.len..])) return true;
+            return @import("gitbox.zig").included(a, p.io, p.root, try std.mem.concat(a, u8, &.{ real, rel[x.len..] }));
+        }
+        return @import("gitbox.zig").included(a, p.io, p.root, try std.fs.path.join(a, &.{ p.root, rel }));
+    }
+
+    fn load(p: *const Project, a: Allocator, rel: []const u8) ![]const u8 {
+        return p.loadMax(a, rel, max_file);
+    }
+
+    fn loadMax(p: *const Project, a: Allocator, rel: []const u8, max: usize) ![]const u8 {
+        const f = try beneath.openRead(p.io, p.dir, rel);
+        defer f.close(p.io);
+        var buf: [4096]u8 = undefined;
+        var r = f.reader(p.io, &buf);
+        return r.interface.allocRemaining(a, .limited(max)) catch |e| switch (e) {
+            error.StreamTooLong => error.TooLarge,
+            else => e,
+        };
+    }
+
+    fn note(p: *Project, rel: []const u8, text: []const u8) !void {
+        const g = try p.seen.getOrPut(p.gpa, rel);
+        if (!g.found_existing) g.key_ptr.* = p.gpa.dupe(u8, rel) catch |e| {
+            p.seen.removeByPtr(g.key_ptr);
+            return e;
+        };
+        g.value_ptr.* = hash(text);
+    }
+
+    /// Write `after`; how to take it back is written down first.
+    fn store(p: *Project, a: Allocator, rel: []const u8, before: ?[]const u8, after: []const u8) !void {
+        try p.undo.edit(try p.plain(a, rel), before, after);
+        try p.put(rel, after);
+        try p.note(rel, after);
+    }
+
+    /// `rel` without the links in it: a command's changes are found under that name.
+    fn plain(p: *const Project, a: Allocator, rel: []const u8) ![]const u8 {
+        if (@import("builtin").os.tag == .windows) return rel;
+        var at: ?[]const u8 = rel;
+        while (at) |x| : (at = std.fs.path.dirname(x)) {
+            const real = p.dir.realPathFileAlloc(p.io, x, a) catch continue;
+            if (!p.holds(real) or real.len == p.root.len) return rel;
+            return std.mem.concat(a, u8, &.{ real[p.root.len + 1 ..], rel[x.len..] });
+        }
+        return rel;
+    }
+
+    fn put(p: *Project, rel: []const u8, text: []const u8) !void {
+        const f = try beneath.create(p.io, p.dir, rel);
+        defer f.close(p.io);
+        try f.writeStreamingAll(p.io, text);
+    }
+
+    /// Put the files back as they were before the exchanges from `row` on. What came of each
+    /// file, and the way back to now.
+    pub fn takeBack(p: *Project, a: Allocator, row: usize) !Taken {
+        const items = try undo_apply.plan(&p.undo, a, row);
+        const back = try p.go(a, items);
+        return .{ .items = items, .back = back, .steps = try p.undo.mark(row) };
+    }
+
+    pub const Taken = struct { items: []undo_apply.Item, back: []undo_apply.Item, steps: usize };
+
+    /// Bring in again what takeBack() took.
+    pub fn bringBack(p: *Project, a: Allocator, t: Taken) !void {
+        _ = try p.go(a, t.back);
+        try p.undo.unmark(t.steps);
+    }
+
+    fn go(p: *Project, a: Allocator, items: []undo_apply.Item) ![]undo_apply.Item {
+        const back = try undo_apply.apply(&p.undo, a, items);
+        for (items) |x| switch (x.did) { // what the model saw is not what it left there
+            .back, .moved => if (x.to == .file) if (p.seen.getPtr(x.path)) |h| {
+                h.* = if (p.load(a, x.path)) |t| hash(t) else |_| 0;
+            },
+            .removed => if (p.seen.fetchRemove(x.path)) |kv| p.gpa.free(kv.key),
+            else => {},
+        };
+        return back;
+    }
+
+    /// A folder's names, sorted, folders with a "/": a model reads "." to look around.
+    fn list(p: *Project, a: Allocator, rel: []const u8) !Result {
+        const real = p.dir.realPathFileAlloc(p.io, rel, a) catch |e| return refuse(a, rel, e);
+        if (!p.holds(real)) return refuse(a, rel, error.BadPath);
+        var d = p.dir.openDir(p.io, rel, .{ .iterate = true }) catch |e| return refuse(a, rel, if (e == error.NotDir) error.NotAFile else e);
+        defer d.close(p.io);
+        var names: std.ArrayList([]const u8) = .empty;
+        var it = d.iterate();
+        while (try it.next(p.io)) |x| {
+            if (std.mem.eql(u8, x.name, ".git")) continue;
+            if (names.items.len == 5000) break;
+            try names.append(a, try std.mem.concat(a, u8, &.{ x.name, if (x.kind == .directory) "/" else "" }));
+        }
+        std.mem.sort([]const u8, names.items, {}, struct {
+            fn lt(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.lessThan(u8, x, y);
+            }
+        }.lt);
+        const n = @min(names.items.len, 300);
+        const sum = try std.fmt.allocPrint(a, "{s}, a folder with {d} entr{s}", .{ rel, names.items.len, if (names.items.len == 1) "y" else "ies" });
+        const more = if (names.items.len > n) try std.fmt.allocPrint(a, "\n[{d} more]", .{names.items.len - n}) else "";
+        return .{ .text = try std.fmt.allocPrint(a, "{s}:\n{s}{s}", .{ sum, try std.mem.join(a, "\n", names.items[0..n]), more }), .summary = sum };
+    }
+
+    pub fn read(p: *Project, a: Allocator, path: []const u8, offset: usize, limit: usize) !Result {
+        const bare = std.mem.trimEnd(u8, path, "/");
+        if (std.mem.eql(u8, bare, ".") or std.mem.eql(u8, bare, p.root)) return p.list(a, ".");
+        const rel = p.inside(a, bare) catch |e| return refuse(a, path, e);
+        const pic = picture.named(rel);
+        const text = p.loadMax(a, rel, if (pic) picture.max_file else max_file) catch |e| return switch (e) {
+            error.IsDir, error.NotAFile => p.list(a, rel),
+            else => if (pic and e == error.TooLarge) fail(a, "{s} {s}.", .{ rel, picture.too_big }) else refuse(a, rel, e),
+        };
+        const binary = std.mem.indexOfScalar(u8, text[0..@min(text.len, 8192)], 0) != null;
+        if (picture.kindOf(text) != null or (binary and pic)) return look(a, rel, text);
+        if (binary) return fail(a, "{s} is a binary file.", .{rel});
+        try p.note(rel, text);
+        const total = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
+        if (total == 0) return .{ .text = try std.fmt.allocPrint(a, "{s} is empty.", .{rel}), .summary = rel };
+        const first = @max(1, offset);
+        if (first > total) return fail(a, "{s} has {d} lines.", .{ rel, total });
+        var out: std.ArrayList(u8) = .empty;
+        var n: usize = 1;
+        var last = first - 1;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |l| : (n += 1) {
+            if (n < first) continue;
+            if (n > total or n - first >= @min(limit, max_lines)) break;
+            if (out.items.len + l.len + 1 > max_bytes and last >= first) break;
+            try out.appendSlice(a, l[0..@min(l.len, max_bytes)]);
+            try out.append(a, '\n');
+            last = n;
+        }
+        const whole = first == 1 and last == total;
+        const head = if (whole) try std.fmt.allocPrint(a, "{s}, {d} line{s}:\n", .{ rel, total, if (total == 1) "" else "s" }) else try std.fmt.allocPrint(a, "{s}, lines {d}-{d} of {d}:\n", .{ rel, first, last, total });
+        const tail = if (last < total) try std.fmt.allocPrint(a, "[more: offset {d}]", .{last + 1}) else "";
+        return .{ .text = try std.mem.concat(a, u8, &.{ head, out.items, tail }), .summary = std.mem.trimEnd(u8, head, ":\n") };
+    }
+
+    fn look(a: Allocator, rel: []const u8, bytes: []const u8) !Result {
+        const x = switch (picture.open(rel, bytes)) {
+            .ok => |x| x,
+            .no => |why| return fail(a, "{s} {s}.", .{ rel, why }),
+        };
+        var b: [64]u8 = undefined;
+        return .{
+            .text = try std.fmt.allocPrint(a, "{s}: a picture, {d}x{d} pixels.", .{ rel, x.w, x.h }),
+            .summary = try std.fmt.allocPrint(a, "{s}, {s}", .{ rel, x.facts(&b) }),
+            .picture = x,
+        };
+    }
+
+    /// A change worked out but not made: `diff` can be shown before it is.
+    pub const Plan = struct { rel: []const u8, before: ?[]const u8, after: []const u8, said: []const u8, diff: []const u8 };
+    pub const Planned = union(enum) { plan: Plan, no: Result };
+
+    pub fn planEdit(p: *Project, a: Allocator, path: []const u8, old: []const u8, new: []const u8) !Planned {
+        return p.planEdits(a, path, &.{.{ .old = old, .new = new }});
+    }
+
+    /// One or more changes to one file, each on the text the one before left. All or none: the
+    /// first that cannot be made says why, and the file stays as it was.
+    pub fn planEdits(p: *Project, a: Allocator, path: []const u8, changes: []const edits.Change) !Planned {
+        const rel, const before = switch (try p.target(a, path)) {
+            .at => |t| t,
+            .no => |r| return .{ .no = r },
+        };
+        const text = before orelse return no(refuse(a, rel, error.FileNotFound));
+        var cur = text;
+        var said: std.ArrayList(u8) = .empty;
+        var shown: std.ArrayList(u8) = .empty;
+        for (changes, 1..) |c, i| {
+            const out = if (c.until) |u| try edits.between(a, cur, c.old, u, c.new) else try edit.apply(a, cur, c.old, c.new);
+            const e = switch (out) {
+                .ok => |e| e,
+                else => return no(refusal(a, rel, cur, c, out, if (changes.len > 1) .{ i, changes.len } else null)),
+            };
+            if (shown.items.len > 0) try shown.append(a, '\n');
+            try shown.appendSlice(a, try edit.diff(a, cur, e.text, diff_ctx));
+            if (said.items.len > 0) try said.appendSlice(a, ", ");
+            if (e.gone > 1 and c.until != null) try said.print(a, "{d}-{d}", .{ e.line, e.line + e.gone - 1 }) else try said.print(a, "{d}", .{e.line});
+            cur = e.text;
+        }
+        const lead = if (changes.len == 1 and changes[0].until != null)
+            try std.fmt.allocPrint(a, "Changed {s}: lines {s} replaced.", .{ rel, said.items })
+        else
+            try std.fmt.allocPrint(a, "Changed {s} at line{s} {s}.", .{ rel, if (changes.len > 1) "s" else "", said.items });
+        return .{ .plan = .{ .rel = rel, .before = text, .after = cur, .said = lead, .diff = shown.items } };
+    }
+
+    /// Why a change cannot be made, to the model: the nearest text when it is not found, so that
+    /// it need not read the file again.
+    fn refusal(a: Allocator, rel: []const u8, text: []const u8, c: edits.Change, out: edit.Outcome, of: ?struct { usize, usize }) !Result {
+        const lead = if (of) |o| try std.fmt.allocPrint(a, "Edit {d} of {d} failed, and none was made. ", .{ o[0], o[1] }) else "";
+        const m = switch (out) {
+            .empty => "old is empty: give the text to replace, or use write_file for a new file.",
+            .same => "old and new are the same: nothing changed.",
+            .until_short => "until is too short to say where the block ends: give its last line or two.",
+            .until_missing => try std.fmt.allocPrint(a, "until was not found after old in {s}: copy the block's last lines exactly.", .{rel}),
+            .until_many => |m| try std.fmt.allocPrint(a, "until stands {d} times after old in {s} (lines {d} and {d}{s}): add lines to it so that it stands once.", .{ m.n, rel, m.lines[0], m.lines[1], if (m.n > 2) ", ..." else "" }),
+            .many => |m| try std.fmt.allocPrint(a, "old stands {d} times in {s} (lines {d} and {d}{s}): add lines around it so that it stands once.", .{ m.n, rel, m.lines[0], m.lines[1], if (m.n > 2) ", ..." else "" }),
+            .missing => |l| blk: {
+                if (try edits.nearest(a, text, c.old)) |at| break :blk try std.fmt.allocPrint(a, "old was not found in {s}. The nearest text is lines {d}-{d}:\n{s}Copy from that exactly.", .{ rel, at[0], at[1], try edits.lines(a, text, at) });
+                break :blk if (l) |n|
+                    try std.fmt.allocPrint(a, "old was not found in {s}. Its first line stands at line {d}, but the text differs: read from there and copy it exactly.", .{ rel, n })
+                else
+                    try std.fmt.allocPrint(a, "old was not found in {s}: read the file and copy the text exactly.", .{rel});
+            },
+            .ok => unreachable,
+        };
+        return fail(a, "{s}{s}", .{ lead, m });
+    }
+
+    pub fn planWrite(p: *Project, a: Allocator, path: []const u8, text: []const u8) !Planned {
+        const rel, const before = switch (try p.target(a, path)) {
+            .at => |t| t,
+            .no => |r| return .{ .no = r },
+        };
+        if (before) |b| {
+            const known = p.wasPrinted(b);
+            const was = p.seen.get(rel) orelse if (known) hash(b) else return no(fail(a, "{s} exists: change a part of it with edit_file, or read it first and then write all of it.", .{rel}));
+            if (was != hash(b) and !known) return no(fail(a, "{s} changed since you read it: read it again.", .{rel}));
+            if (std.mem.eql(u8, b, text)) return no(fail(a, "{s} already holds this text.", .{rel}));
+        }
+        const lines = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
+        return p.planned(a, rel, before, text, try std.fmt.allocPrint(a, "{s} {s}, {d} line{s}.", .{ if (before == null) "Created" else "Wrote", rel, lines, if (lines == 1) "" else "s" }));
+    }
+
+    /// The file a change is for, and its text now (null: a new file).
+    fn target(p: *Project, a: Allocator, path: []const u8) !union(enum) { at: struct { []const u8, ?[]const u8 }, no: Result } {
+        const rel = p.inside(a, path) catch |e| return .{ .no = try refuse(a, path, e) };
+        if (p.gitBound(a, rel) catch |e| return .{ .no = try refuse(a, rel, e) })
+            return .{ .no = try fail(a, "{s}: .git, the files its settings include and links out of the project are read-only.", .{rel}) };
+        const text: ?[]const u8 = p.load(a, rel) catch |e| if (e == error.FileNotFound) null else return .{ .no = try refuse(a, rel, e) };
+        return .{ .at = .{ rel, text } };
+    }
+
+    fn planned(_: *const Project, a: Allocator, rel: []const u8, before: ?[]const u8, after: []const u8, said: []const u8) !Planned {
+        return .{ .plan = .{ .rel = rel, .before = before, .after = after, .said = said, .diff = try edit.diff(a, before orelse "", after, diff_ctx) } };
+    }
+
+    fn no(r: anyerror!Result) !Planned {
+        return .{ .no = try r };
+    }
+
+    /// Make the change, unless the file moved on meanwhile; its checker's new errors follow.
+    pub fn commit(p: *Project, a: Allocator, c: Plan) !Result {
+        const now: ?[]const u8 = p.load(a, c.rel) catch |e| if (e == error.FileNotFound) null else return refuse(a, c.rel, e);
+        const same = if (c.before) |b| now != null and std.mem.eql(u8, b, now.?) else now == null;
+        if (!same) return fail(a, "{s} changed meanwhile: read it again.", .{c.rel});
+        const abs = try std.fs.path.join(a, &.{ p.root, c.rel });
+        var hook: diagnose.Hook = .{};
+        if (c.before != null) hook.snapshot(a, p.io, abs, p.root, .{});
+        p.store(a, c.rel, c.before, c.after) catch |e| return refuse(a, c.rel, e);
+        const errors = try hook.finish(a, p.io, abs, p.root, .{});
+        return .{ .text = try diagnose.append(a, c.said, errors), .summary = c.said, .preview = c.diff };
+    }
+
+    pub fn change(p: *Project, a: Allocator, path: []const u8, old: []const u8, new: []const u8) !Result {
+        return p.make(a, try p.planEdit(a, path, old, new));
+    }
+
+    pub fn change2(p: *Project, a: Allocator, path: []const u8, ch: []const edits.Change) !Result {
+        return p.make(a, try p.planEdits(a, path, ch));
+    }
+
+    pub fn write(p: *Project, a: Allocator, path: []const u8, text: []const u8) !Result {
+        return p.make(a, try p.planWrite(a, path, text));
+    }
+
+    fn make(p: *Project, a: Allocator, x: Planned) !Result {
+        return switch (x) {
+            .plan => |c| p.commit(a, c),
+            .no => |r| r,
+        };
+    }
+};
+
+fn hash(s: []const u8) u64 {
+    return std.hash.Wyhash.hash(0, s);
+}
+
+/// Any part named .git, or the short name Windows gives it.
+fn ofGit(rel: []const u8) bool {
+    var it = std.mem.tokenizeAny(u8, rel, "/\\");
+    while (it.next()) |x| {
+        const n = std.mem.trimEnd(u8, x, ". ");
+        if (std.ascii.eqlIgnoreCase(n, ".git") or std.ascii.eqlIgnoreCase(n, "git~1") or std.ascii.startsWithIgnoreCase(n, ".git:")) return true;
+    }
+    return false;
+}
+
+fn fail(a: Allocator, comptime fmt: []const u8, args: anytype) !Result {
+    const s = try std.fmt.allocPrint(a, fmt, args);
+    return .{ .ok = false, .text = s, .summary = s };
+}
+
+fn refuse(a: Allocator, path: []const u8, e: anyerror) !Result {
+    return switch (e) {
+        error.OutOfMemory => e,
+        error.FileNotFound => fail(a, "{s}: no such file.", .{path}),
+        error.IsDir, error.NotAFile => fail(a, "{s} is not a file.", .{path}),
+        error.BadPath, error.AccessDenied => fail(a, "{s}: outside the project, or not allowed.", .{path}),
+        error.TooLarge => fail(a, "{s} is larger than 16 MB.", .{path}),
+        else => fail(a, "{s}: {s}", .{ path, @errorName(e) }),
+    };
+}
+
+test {
+    _ = edit;
+    _ = edits;
+    _ = @import("project_test.zig");
+    if (@import("builtin").os.tag == .linux) _ = @import("undo_test.zig"); // commands run only there
+    _ = @import("ignore.zig");
+    _ = picture;
+}

@@ -28,7 +28,7 @@ pub fn truncate(buf: []u8, s: []const u8, width: usize) []const u8 {
     return buf[0 .. keep.len + 3];
 }
 
-/// Word-wrap `s` (one paragraph) to `width` columns and keep the last `out.len` lines;
+/// Word-wrap `s` to `width` columns and keep the last `out.len` lines;
 /// returns how many lines the whole text took. Words wider than a line are broken.
 pub fn tail(s: []const u8, width: usize, out: [][]const u8) usize {
     if (out.len == 0 or width == 0) return 0;
@@ -39,6 +39,15 @@ pub fn tail(s: []const u8, width: usize, out: [][]const u8) usize {
     var i: usize = 0;
     while (i < s.len) {
         const j = text.next(s, i);
+        if (s[i] == '\n') {
+            const line = std.mem.trim(u8, s[start..i], " ");
+            if (line.len > 0) push(out, &n, line);
+            start = j;
+            brk = null;
+            w = 0;
+            i = j;
+            continue;
+        }
         const cw = text.seqWidth(s[i..j]);
         if (s[i] == ' ') brk = i;
         if (w + cw > width and s[i] != ' ') {
@@ -54,6 +63,42 @@ pub fn tail(s: []const u8, width: usize, out: [][]const u8) usize {
     const last = std.mem.trim(u8, s[start..], " ");
     if (last.len > 0) push(out, &n, last);
     return n;
+}
+
+/// Where each row of typed text begins, word-wrapped to `width` columns. A space at a row's
+/// end may stand past the edge.
+pub fn starts(gpa: std.mem.Allocator, out: *std.ArrayList(usize), s: []const u8, width_: usize) !void {
+    out.clearRetainingCapacity();
+    try out.append(gpa, 0);
+    var w: usize = 0;
+    var word: usize = 0; // where the last word began
+    var i: usize = 0;
+    while (i < s.len) {
+        const j = text.next(s, i);
+        defer i = j;
+        if (s[i] == '\n') {
+            try out.append(gpa, j);
+            w = 0;
+            word = j;
+            continue;
+        }
+        const cw = @max(text.seqWidth(s[i..j]), @intFromBool(s[i] == '\t'));
+        if (w + cw > width_ and s[i] != ' ') {
+            const from = if (word > out.items[out.items.len - 1]) word else i;
+            try out.append(gpa, from);
+            w = text.width(s[from..i]);
+            word = from;
+        }
+        w += cw;
+        if (s[i] == ' ') word = j;
+    }
+}
+
+/// The row of `starts` that `at` is on.
+pub fn rowOf(at_starts: []const usize, at: usize) usize {
+    var r: usize = at_starts.len - 1;
+    while (r > 0 and at_starts[r] > at) r -= 1;
+    return r;
 }
 
 fn push(out: [][]const u8, n: *usize, line: []const u8) void {
@@ -88,4 +133,23 @@ test "tail keeps the last wrapped lines, breaking only long words" {
     try std.testing.expectEqualStrings("ijklmnop", three[2]);
     try std.testing.expectEqual(@as(usize, 3), m);
     try std.testing.expectEqual(@as(usize, 1), tail("日本語", 6, &three));
+}
+
+test "typed text wraps between words, and the cursor's row is found" {
+    const a = std.testing.allocator;
+    var l: std.ArrayList(usize) = .empty;
+    defer l.deinit(a);
+    const s = "fix the slug test\n\nabcdefghijkl 日本語";
+    try starts(a, &l, s, 9);
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(a);
+    for (l.items, 0..) |from, i| {
+        const to = if (i + 1 < l.items.len) l.items[i + 1] else s.len;
+        try got.print(a, "{s}|", .{std.mem.trimEnd(u8, s[from..to], "\n")});
+    }
+    try std.testing.expectEqualStrings("fix the |slug test||abcdefghi|jkl |日本語|", got.items);
+    try std.testing.expectEqual(@as(usize, 0), rowOf(l.items, 7));
+    try std.testing.expectEqual(@as(usize, 1), rowOf(l.items, 8));
+    try std.testing.expectEqual(@as(usize, 2), rowOf(l.items, 18));
+    try std.testing.expectEqual(@as(usize, 5), rowOf(l.items, s.len));
 }

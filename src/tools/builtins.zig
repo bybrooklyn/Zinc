@@ -267,14 +267,19 @@ fn tempDir(a: std.mem.Allocator, io: std.Io) ![]const u8 {
 pub fn addMcp(reg: *tool.Registry, arena: std.mem.Allocator, m: *mcp.Manager) !void {
     const defs = try m.listTools();
     const defer_all = mcp.manager.shouldDefer(defs);
-    var any_deferred = false;
+    var later: std.ArrayList([]const u8) = .empty;
+    for (defs) |d| if (defer_all and m.exposureOf(d.name) == .deferred) try later.append(arena, d.name);
+    const many = later.items.len > mcp.manager.list_count;
     for (defs) |d| {
         const def = m.exposureOf(d.name) == .deferred and defer_all;
-        any_deferred = any_deferred or def;
         const full = if (d.schema_json.len > 2) d.schema_json else "{\"type\":\"object\"}";
-        try reg.add(.{ .name = try arena.dupe(u8, d.name), .description = try arena.dupe(u8, if (def) try mcp.manager.oneLine(arena, d.description) else d.description), .schema = try arena.dupe(u8, if (def) tool.stub_schema else full), .full_schema = try arena.dupe(u8, full), .verb = "Calling", .untrusted = true, .serial = true, .deferred = def, .ctx = m, .call = mcpCall });
+        try reg.add(.{ .name = try arena.dupe(u8, d.name), .description = try arena.dupe(u8, if (def) try mcp.manager.oneLine(arena, d.description) else d.description), .schema = try arena.dupe(u8, if (def) tool.stub_schema else full), .full_schema = try arena.dupe(u8, full), .verb = "Calling", .untrusted = true, .serial = true, .deferred = def, .unlisted = def and many, .ctx = m, .call = mcpCall });
     }
-    if (any_deferred) try addToolSearch(reg, arena, m);
+    if (later.items.len > 0) try addToolSearch(reg, arena, m);
+    if (many) {
+        const t = &reg.list.items[reg.list.items.len - 1];
+        t.description = try std.mem.concat(arena, u8, &.{ t.description, " Not loaded yet, by server:", try mcp.manager.namesOf(arena, later.items) });
+    }
 }
 
 fn mcpCall(t: *const Tool, c: *Ctx, args: Obj) anyerror!tool.Result {
@@ -339,7 +344,7 @@ fn toolSearch(t: *const Tool, c: *Ctx, args: Obj) anyerror!tool.Result {
         }
         try w.writer.writeAll("\n");
     }
-    return .{ .text = w.written(), .summary = try std.fmt.allocPrint(c.arena, "{d} tool(s) loaded", .{hits.len}) };
+    return .{ .text = w.written(), .summary = try std.fmt.allocPrint(c.arena, "Found {d} tool{s}", .{ hits.len, if (hits.len == 1) "" else "s" }) };
 }
 
 test {

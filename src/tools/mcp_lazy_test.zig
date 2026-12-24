@@ -75,6 +75,44 @@ test "lazy: 40 tools render as stubs plus tool_search; searching loads; head byt
     try testing.expectEqual(@as(usize, 0), (try reg2.tail(a)).len);
 }
 
+test "lazy: past 24 tools only their names are in the prompt, under a cap" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]usize{ 24, 40, 400 }) |n| {
+        var m: mcp.Manager = .{ .a = a, .io = testing.io, .entries = &.{} };
+        m.catalog = try fakeDefs(a, n);
+        var reg: tool.Registry = .{ .gpa = testing.allocator };
+        defer reg.deinit();
+        try builtins.addMcp(&reg, a, &m);
+        for (reg.list.items[0..n]) |t| try testing.expectEqual(n > 24, t.unlisted);
+        const d = reg.find("tool_search").?.description;
+        try testing.expectEqual(n > 24, std.mem.indexOf(u8, d, " big: tool0, tool1, ") != null);
+        try testing.expect(d.len < 3500);
+        if (n == 400) try testing.expect(std.mem.endsWith(u8, d, " more."));
+    }
+    try testing.expectEqualStrings(" a: x, y. b: z.", try mcp.manager.namesOf(a, &.{ "mcp__a__x", "mcp__a__y", "mcp__b__z" }));
+}
+
+test "mcp: slow servers start side by side" {
+    std.Io.Dir.cwd().access(testing.io, "/usr/bin/python3", .{}) catch return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "f.py", .data = "import time\ntime.sleep(1)\n" ++ @embedFile("../testdata/mcp_fake.py") });
+    const f = try tmp.dir.realPathFileAlloc(testing.io, "f.py", a);
+    var cfgs: [4]mcp.Config = undefined;
+    for (&cfgs, [_][]const u8{ "a", "b", "c", "off" }) |*c, n| c.* = .{ .name = n, .command = "/usr/bin/python3", .args = &.{f}, .enabled = n.len == 1 };
+    var m = try mcp.Manager.init(testing.allocator, testing.io, &cfgs);
+    defer m.deinit();
+    const t0 = std.Io.Clock.awake.now(testing.io).nanoseconds;
+    try testing.expectEqual(@as(usize, 15), (try m.listTools()).len);
+    try testing.expect(std.Io.Clock.awake.now(testing.io).nanoseconds - t0 < 2500 * std.time.ns_per_ms);
+    try testing.expect(m.entries[3].client == null);
+}
+
 test "lazy: a small catalog registers direct (no stubs, no search needed)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

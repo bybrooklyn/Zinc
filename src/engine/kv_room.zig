@@ -17,6 +17,23 @@ const bf16ToF32 = @import("../pack/safetensors.zig").bf16ToF32;
 
 /// --kv-nvfp4-after N: below N tokens KV stays BF16 (exact); maxInt: never switch.
 pub var nvfp4_after: usize = 131072;
+/// Tokens whose BF16 K/V the card holds for every attention layer (placement's plan; 0: not
+/// known). Past it layers fall to the CPU one by one, and a token takes twice as long.
+pub var card_fit: usize = 0;
+/// Past this many held tokens a conversation goes on in NVFP4, which the card holds 3.5 times as
+/// many of. ZINC_KV_FAST=N, or `card` for card_fit; maxInt: only when RAM asks for it.
+pub var fast_from: usize = std.math.maxInt(usize);
+
+/// Tokens a conversation can have with all of its attention on the card.
+pub fn cardCtx() usize {
+    return if (fast_from == std.math.maxInt(usize)) card_fit else card_fit * 3;
+}
+
+pub fn fastEnv() void {
+    const v = std.mem.span(@import("../sys/pc.zig").c.getenv("ZINC_KV_FAST") orelse return);
+    fast_from = if (std.mem.eql(u8, v, "card")) (if (card_fit > 0) card_fit else std.math.maxInt(usize)) else std.fmt.parseInt(usize, v, 10) catch return;
+}
+
 /// Reply tokens a request is checked for (a client's max_tokens may be the whole context).
 pub var reply_horizon: usize = 32768;
 
@@ -74,6 +91,7 @@ pub const Need = struct {
     avail: ?u64,
     after: usize = 131072,
     margin: u64 = 1 << 30,
+    fast: usize = std.math.maxInt(usize), // held tokens from which NVFP4 is the faster one
 };
 
 /// keep: the codec as is; nvfp4: re-encode first.
@@ -123,6 +141,7 @@ pub fn decide(n: Need) error{ContextTooLargeForMemory}!Choice {
     last_fit = null;
     const cur = curTok(n);
     const freed: u64 = if (n.codec == .bf16) @as(u64, n.held) * (n.bf16_tok -| n.nv_tok) else 0;
+    if (n.codec == .bf16 and n.held > n.fast and n.nv_tok < n.bf16_tok and fitsTok(n, n.nv_tok, freed)) return .nvfp4;
     // BF16 first: a request that fits in BF16 stays exact, past `after` or not
     // (NVFP4 loses the GPU prefill-attention path, prefill_dev.zig). Once BF16
     // would not fit: past `after`, NVFP4 from the first (new) token if it fits;
@@ -189,6 +208,7 @@ fn need(model: *const Model, st: *const State, total: usize) Need {
         .key_tok = groupBytes(model) / @max(1, model.cfg.idx_group),
         .avail = free,
         .after = if (nv_ok) nvfp4_after else std.math.maxInt(usize),
+        .fast = if (nv_ok) fast_from else std.math.maxInt(usize),
         .margin = 0,
     };
 }
@@ -328,4 +348,18 @@ pub fn capped(free: u64, root: []const u8) u64 {
 test {
     _ = @import("kv_room_test.zig");
     _ = @import("kv_fit_test.zig");
+}
+
+test "past what the card holds a chat goes on in the small format, a new prompt does not" {
+    const n: Need = .{ .held = 50_000, .total = 90_000, .codec = .bf16, .bf16_tok = 20480, .nv_tok = 5920, .i8_tok = 0, .key_tok = 0, .avail = 8 << 30, .after = 131072, .margin = 0, .fast = 40_960 };
+    try std.testing.expectEqual(Choice.nvfp4, try decide(n));
+    var m = n;
+    m.held = 0;
+    try std.testing.expectEqual(Choice.keep, try decide(m));
+    m = n;
+    m.codec = .nvfp4;
+    try std.testing.expectEqual(Choice.keep, try decide(m));
+    m = n;
+    m.fast = std.math.maxInt(usize);
+    try std.testing.expectEqual(Choice.keep, try decide(m));
 }

@@ -58,6 +58,14 @@ pub fn width(fd: c_int) usize {
     return if (right > left) @intCast(right - left + 1) else 80;
 }
 
+pub fn height(fd: c_int) usize {
+    var i: [22]u8 align(4) = undefined;
+    if (k.GetConsoleScreenBufferInfo(std_handle(fd) orelse return 24, &i) == 0) return 24;
+    const top = std.mem.readInt(i16, i[12..14], .little);
+    const bottom = std.mem.readInt(i16, i[16..18], .little);
+    return if (bottom > top) @intCast(bottom - top + 1) else 24;
+}
+
 /// Wait up to `ms` (-1: forever) for a key on stdin; other console events are dropped.
 /// A pipe or file counts as ready.
 pub fn waitKey(ms: i32) bool {

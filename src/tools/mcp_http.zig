@@ -13,6 +13,7 @@ url: []const u8,
 headers: []const rpc.KV,
 client: std.http.Client,
 session: ?[]u8 = null,
+status: u16 = 0, // the last answer's
 version: ?[]const u8 = null, // sent as MCP-Protocol-Version once negotiated
 
 pub fn init(a: std.mem.Allocator, io: std.Io, url: []const u8, headers: []const rpc.KV) !Http {
@@ -128,6 +129,7 @@ fn exchange(h: *Http, req: *std.http.Client.Request, msg: []const u8, want: ?u64
     var redirect: [2048]u8 = undefined;
     var resp = try req.receiveHead(&redirect);
     const st = @backingInt(resp.head.status);
+    h.status = st;
     if (st == 404 and h.session != null) return error.SessionExpired;
     if (st < 200 or st > 299) return error.HttpStatus;
     var it = resp.head.iterateHeaders();

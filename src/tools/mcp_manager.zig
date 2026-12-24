@@ -23,6 +23,43 @@ pub const search_schema =
 /// schemas exceed about this many bytes (roughly 2,000 tokens).
 pub const defer_count: usize = 8;
 pub const defer_bytes: usize = 8 * 1024;
+/// More deferred tools than this are not even listed as stubs (about 55 tokens each, read
+/// at the start of a chat): tool_search's description has their names, in at most `names_max`.
+pub const list_count: usize = 24;
+pub const names_max: usize = 3000;
+
+/// "github: create_issue, list_issues. linear: ...", each server cut to its share.
+pub fn namesOf(a: std.mem.Allocator, full: []const []const u8) ![]const u8 {
+    var n: usize = 0;
+    for (full, 0..) |f, i| n += @intFromBool(i == 0 or !std.mem.eql(u8, serverOf(f), serverOf(full[i - 1])));
+    const share = names_max / @max(n, 1);
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < full.len) {
+        const srv = serverOf(full[i]);
+        var end = i;
+        while (end < full.len and std.mem.eql(u8, serverOf(full[end]), srv)) end += 1;
+        const from = out.items.len;
+        try out.print(a, " {s}:", .{srv});
+        for (full[i..end], i..) |f, k| {
+            const name = f[prefix.len + srv.len + 2 ..];
+            if (k > i and out.items.len - from + name.len + 20 > share) {
+                try out.print(a, " and {d} more", .{end - k});
+                break;
+            }
+            try out.print(a, "{s} {s}", .{ if (k == i) "" else ",", name });
+        }
+        try out.append(a, '.');
+        i = end;
+    }
+    return out.items;
+}
+
+/// "mcp__github__x" -> "github".
+fn serverOf(full: []const u8) []const u8 {
+    const rest = full[prefix.len..];
+    return rest[0 .. std.mem.indexOf(u8, rest, "__") orelse rest.len];
+}
 
 const Entry = struct {
     cfg: mcp.Config,
@@ -136,6 +173,22 @@ pub const Manager = struct {
         return c;
     }
 
+    /// Start what is not running side by side: npx takes seconds for each, and one that
+    /// hangs would hold up `zn serve` for all.
+    fn startAll(m: *Manager) void {
+        var ths: [16]?std.Thread = @splat(null);
+        for (m.entries[0..@min(m.entries.len, ths.len)], 0..) |*e, i| if (e.cfg.enabled and m.entries.len > 1) {
+            ths[i] = std.Thread.spawn(.{}, startOne, .{ m, e }) catch null;
+        };
+        for (ths) |t| if (t) |x| x.join();
+    }
+
+    fn startOne(m: *Manager, e: *Entry) void {
+        e.lock.lockUncancelable(m.io);
+        defer e.lock.unlock(m.io);
+        _ = m.client(e, false) catch {};
+    }
+
     /// Every enabled server's tools, namespaced; resolved once (starting the
     /// servers lazily), then cached. Manager-owned: do not free.
     pub fn catalogAll(m: *Manager) ![]mcp.ToolDef {
@@ -148,6 +201,7 @@ pub const Manager = struct {
             m.catalog = null;
             m.rescans += 1;
         }
+        m.startAll();
         var partial = false;
         var out: std.ArrayList(mcp.ToolDef) = .empty;
         errdefer {

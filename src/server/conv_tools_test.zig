@@ -55,7 +55,7 @@ test "conversation turns with tools: the step is stored and sent again next turn
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    var store: cs.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}) };
+    var store: cs.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}), .born = 1_766_000_000_000 };
     // 400: the tiny model's path through a forced call depends on the prompt's text
     // (the system prompt grew it; the /v1 loop tests got the same raise)
     const cfg: http.ServerConfig = .{ .io = testing.io, .loaded_model = &session, .tokenizer = &tok, .max_tokens = 400, .read_timeout_ms = 5000, .conv_store = &store, .home = home, .tools = &rt };
@@ -148,7 +148,7 @@ test "conversation turns with tools: a reply that left a call open is reused nex
     // no clock in the prompt (the system prompt off: no runtime block), so every run is the same
     try tmp.dir.createDirPath(testing.io, ".zinc");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = ".zinc/settings.json", .data = "{\"prompt\":{\"enabled\":false}}" });
-    var store: cs.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}) };
+    var store: cs.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}), .born = 1_766_000_000_000 };
     const cfg: http.ServerConfig = .{ .io = testing.io, .loaded_model = &session, .tokenizer = &tok, .max_tokens = 400, .read_timeout_ms = 5000, .conv_store = &store, .home = home, .tools = &rt };
     const id = try store.create(a, "t"); // titled: no title job, no prime after it
     const path = try std.fmt.allocPrint(a, "/zinc/conversations/{s}/messages", .{id});
@@ -207,7 +207,7 @@ test "conversation turns: settings.project_instructions starts the turn tainted"
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    var store: cs.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}) };
+    var store: cs.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}), .born = 1_766_000_000_000 };
     const cfg: http.ServerConfig = .{ .io = testing.io, .loaded_model = &session, .tokenizer = &tok, .max_tokens = 400, .read_timeout_ms = 5000, .conv_store = &store, .home = home, .tools = &rt };
     for ([_]bool{ false, true }) |flag| {
         const id = try store.create(a, "t");
@@ -256,7 +256,7 @@ const Conv = struct {
         c.rt = .{ .reg = .{ .gpa = gpa }, .max_steps = max_steps };
         c.tmp = testing.tmpDir(.{});
         const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{c.tmp.sub_path});
-        c.store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}) };
+        c.store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}), .born = 1_766_000_000_000 };
         c.cfg = .{ .io = testing.io, .loaded_model = &c.session, .tokenizer = &c.tok, .max_tokens = 400, .read_timeout_ms = 60000, .conv_store = &c.store, .home = home, .tools = &c.rt };
         c.id = try c.store.create(a, "t");
         c.path = try std.fmt.allocPrint(a, "/zinc/conversations/{s}/messages", .{c.id});
@@ -316,7 +316,7 @@ test "conversation tools turn: Stop while a tool runs keeps its step, ends clean
     try testing.expectEqualStrings("calc", cs.str(m.get("tools").?.array.items[0].object, "name").?);
     try testing.expectEqualStrings("steps", cs.str(m, "ids_span").?); // its ids hold the tool turn
     // the next turn: 200, and its prompt has the call followed by its result
-    const r2 = try post(a, c.cfg, c.path, "{\"content\":\"more\",\"settings\":{\"thinking\":\"off\",\"tool_choice\":\"none\",\"max_tokens\":4}}");
+    const r2 = try post(a, c.cfg, c.path, "{\"content\":\"more\",\"settings\":{\"thinking\":\"off\",\"tool_choice\":\"none\",\"seed\":1,\"temperature\":0,\"max_tokens\":4}}");
     try testing.expect(std.mem.startsWith(u8, r2, "HTTP/1.1 200"));
     try answered(&c);
 }
@@ -499,7 +499,7 @@ test "conversation turns: an attachment starts the turn tainted" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    var store: cs.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}) };
+    var store: cs.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}), .born = 1_766_000_000_000 };
     const cfg: http.ServerConfig = .{ .io = testing.io, .loaded_model = &session, .tokenizer = &tok, .max_tokens = 400, .read_timeout_ms = 5000, .conv_store = &store, .home = home, .tools = &rt };
     for ([_]bool{ false, true }) |flag| {
         const id = try store.create(a, "t");

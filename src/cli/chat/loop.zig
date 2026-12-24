@@ -1,18 +1,32 @@
-//! The input loops: the raw-mode line editor, a plain line reader for dumb terminals, and
-//! the one-shot reply.
+//! The input: the line at the bottom, read by its own thread so typing never waits for the
+//! model; a plain line reader for dumb terminals; and the one-shot reply.
 const std = @import("std");
 const term = @import("term.zig");
-const cmds = @import("commands.zig");
-const text_mod = @import("text.zig");
+const notify = @import("notify.zig");
+const btw_zig = @import("btw.zig");
+const shorten = @import("shorten.zig");
 const ed_zig = @import("editor.zig");
-const View = @import("view.zig").View;
+const keys = @import("keys.zig");
+const theme = @import("theme.zig");
+const Dock = @import("dock.zig").Dock;
+const screen = @import("screen.zig");
+const clip_zig = @import("clip.zig");
+const Row = @import("menu.zig").Row;
 const Chat = @import("repl.zig").Chat;
 const History = ed_zig.History;
 const shutdown = @import("../../sys/shutdown.zig");
-const files = @import("files.zig");
+const Menu = @import("menu.zig").Menu;
+const Waiting = @import("waiting.zig").Waiting;
+const panel_zig = @import("panel.zig");
+const Panel = panel_zig.Panel;
+const cmds = @import("commands.zig");
+const info = @import("remote_info.zig");
+const count = @import("stats.zig").count;
+const text = @import("text.zig");
+const attach = @import("attach.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
-    c.send(msg) catch |e| {
+    c.sendSkill(msg) catch |e| {
         if (e == error.ReplyFailed) return 1;
         return e;
     };
@@ -26,192 +40,644 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer hist.deinit();
     hist.load(c.io, hist_path);
     defer hist.save(c.io, hist_path) catch {};
-    // the line editor needs cursor movement, not color: NO_COLOR keeps it, uncolored
-    if (!term.editable(0) or !term.editable(1)) return cooked(c, &hist);
-    var raw = term.Raw.enter(0, c.disp.out) catch return cooked(c, &hist);
+    // the box needs cursor movement, not color: NO_COLOR keeps it, uncolored
+    if (!term.editable(0) or !term.editable(1)) {
+        try c.banner();
+        return cooked(c, &hist);
+    }
+    const out = c.disp.out;
+    var raw = term.Raw.enter(0, out) catch {
+        try c.banner();
+        return cooked(c, &hist);
+    };
     defer raw.leave();
-    // engine diagnostics must not land in the live line: stderr to a file, shown above the prompt
+    // engine diagnostics must not land in the box: stderr to a file, shown above it
     var fp: [600]u8 = undefined;
     if (std.fmt.bufPrintSentinel(&fp, "{s}/chat_diag.log", .{std.fs.path.dirname(hist_path) orelse "."}, 0)) |p| c.diag.start(p) else |_| {}
     defer c.diag.stop(c.gpa);
     // Ctrl+C is a key here; SIGTERM ends the session like Ctrl+D
     installed = if (shutdown.install()) |_| true else |_| false;
     term.watchResize();
-    var poller: term.Poller = .{ .gpa = c.gpa };
-    defer poller.typeahead.deinit(c.gpa);
-    defer poller.line.deinit(c.gpa);
-    c.disp.poll = .{ .ctx = &poller, .f = term.Poller.check };
-    c.disp.poll_now = .{ .ctx = &poller, .f = term.Poller.answerNowCheck };
-    defer c.disp.poll = null;
-    defer c.disp.poll_now = null;
-    c.disp.ask = .{ .f = readApproval, .ctx = &poller };
-    defer c.disp.ask = null;
 
-    var ed = ed_zig.Editor.init(c.gpa, &hist);
-    defer ed.deinit();
-    var view: View = .{ .color = c.disp.color };
-    var list: std.ArrayList([]const u8) = .empty;
-    defer list.deinit(c.gpa);
-    const out = c.disp.out;
-    while (true) {
-        ed.reset();
-        c.diag.flush(c.gpa, out, c.disp.color);
-        const action = try readLine(c, &ed, &view, &poller, &list);
-        switch (action) {
-            .eof => {
-                try out.writeAll("\n");
-                try out.flush();
+    var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu }, .waiting = .{ .gpa = c.gpa } };
+    defer b.deinit();
+    if (c.disp.color) b.theme = theme.ask(c.gpa, out, &b.early);
+    const typed = &@import("loading.zig").typed; // while the model loaded
+    b.early.insertSlice(c.gpa, 0, typed.items) catch {};
+    typed.clearAndFree(std.heap.page_allocator);
+    if (c.eng == .remote) b.btw = .{ .gpa = c.gpa, .io = c.io, .remote = c.eng.remote.* };
+    const own = c.own_screen and @import("builtin").os.tag != .windows;
+    if (own) b.dock.scr = .{ .gpa = c.gpa };
+    b.dock.start();
+    shutdown.term_end = if (own) @import("screen.zig").leave else "\x1b7\x1b[r\x1b8\x1b[99B\r\n"; // a forced exit gives the terminal back too
+    const log = c.log;
+    c.disp.dock(&b.dock.w, &b.theme);
+    c.log = &b.dock.w;
+    c.disp.poll = .{ .ctx = &b, .f = Composer.stopped };
+    c.disp.panel = .{ .ctx = &b, .f = Composer.ask };
+    c.steer = .{ .ctx = &b, .f = Composer.take };
+    c.away = .{ .ctx = &b, .f = Composer.away };
+    defer {
+        c.disp.undock(out);
+        c.log = log;
+        c.disp.poll = null;
+        c.disp.panel = null;
+        c.steer = null;
+        c.away = null;
+        b.dock.stop();
+        shutdown.term_end = "";
+    }
+    c.diag.lead = "  ";
+    b.dock.hold(true);
+    try c.banner();
+    if (c.convo.msgs.items.len > 0) try @import("replay.zig").all(c);
+    b.dock.hold(false);
+    const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
+    b.ahead();
+    defer if (c.eng == .remote) c.eng.remote.settle(0, null);
+    defer th.join();
+    defer b.quit.store(true, .release);
+    while (b.next()) |item| switch (item) {
+        .expand => c.disp.expandLast() catch |e| try c.fail("{s}", .{@errorName(e)}),
+        .line => |line| {
+            defer line.deinit(c.gpa);
+            const full = try line.full(c.gpa);
+            defer c.gpa.free(full);
+            try c.pasted.note(c.gpa, line.pastes);
+            try c.disp.said(line.shown);
+            if (!try oneLine(c, full)) return;
+            c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
+            b.room();
+            b.ahead();
+        },
+        .wake => b.ahead(),
+    };
+}
+
+/// What the user types, all the time: its own thread edits the line, shows what goes on
+/// and hands finished lines over. `dock.mu` guards all of it but the atomics.
+const Composer = struct {
+    c: *Chat,
+    dock: Dock,
+    ed: ed_zig.Editor,
+    theme: theme.Theme = .{},
+    early: std.ArrayList(u8) = .empty, // typed before the box stood
+    waiting: Waiting,
+    btw: ?btw_zig.Btw = null,
+    text_b: [320]u8 = undefined, // what goes on, as it shows (steady)
+    text_n: usize = 0,
+    text_is: u64 = 0,
+    next_text: u64 = 0,
+    next_at: i64 = 0,
+    lit_at: i64 = 0,
+    was_busy: bool = false,
+    tidy: bool = false, // room is made in the conversation while the user reads
+    cond: std.Io.Condition = .init,
+    busy: bool = false,
+    pace: Pace = .{},
+    since: i64 = 0, // when the exchange began
+    eof: bool = false,
+    stop: std.atomic.Value(bool) = .init(false),
+    quit: std.atomic.Value(bool) = .init(false),
+    panel: ?*Panel = null, // a question stands instead of the line
+    last_key: i64 = 0,
+    looks: ?bool = null, // the window has the keyboard (null: this terminal does not say)
+    /// before this, keys belong to the line, not to a question
+    typing: i64 = 0,
+    quit_by: i64 = 0, // a second Ctrl+C until then quits
+    menu: Menu,
+    from: ?screen.Spot = null, // where the mouse button went down
+    clicks: usize = 0,
+    click_at: i64 = 0,
+    said: [200]u8 = undefined, // under the line until the next key
+    said_n: usize = 0,
+
+    fn deinit(b: *Composer) void {
+        b.waiting.deinit();
+        if (b.btw) |*x| x.deinit();
+        b.menu.deinit();
+        b.early.deinit(b.c.gpa);
+        b.ed.deinit();
+    }
+
+    fn of(ctx: *anyopaque) *Composer {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    // ---- for the chat's thread ----
+
+    /// The server reads what stands before the next message, unless that is here already.
+    fn ahead(b: *Composer) void {
+        if (b.c.eng != .remote) return;
+        b.dock.lock();
+        const go = !b.waiting.any() and !b.eof;
+        b.dock.unlock();
+        if (go) b.c.eng.remote.early(&b.c.convo) catch {};
+    }
+
+    /// While the user reads: a long conversation is cut down now, not when the next message
+    /// needs the room. A message ends it at once.
+    fn room(b: *Composer) void {
+        _ = @import("trim.zig").run(b.c, @import("trim.zig").idle) catch false; // read again before the next message (ahead)
+        if (!shorten.soon(b.c)) return;
+        b.dock.lock();
+        b.busy = false;
+        b.tidy = !b.waiting.any();
+        const go = b.tidy;
+        b.dock.unlock();
+        if (go) shorten.run(b.c, "", .{ .ctx = b, .f = wanted }) catch {};
+        b.dock.lock();
+        b.tidy = false;
+        b.dock.unlock();
+    }
+
+    fn wanted(ctx: *anyopaque) bool {
+        const b = of(ctx);
+        b.dock.lock();
+        defer b.dock.unlock();
+        return b.eof or b.waiting.any();
+    }
+
+    /// The next line; null: the user is done.
+    fn next(b: *Composer) ?Waiting.What {
+        b.dock.lock();
+        defer b.dock.unlock();
+        b.busy = false;
+        b.stop.store(shutdown.requested(), .release);
+        while (true) {
+            if (b.waiting.pop()) |x| {
+                b.busy = true;
+                b.since = term.nowMs();
+                return x;
+            }
+            if (b.eof) return null;
+            b.cond.waitUncancelable(b.c.io, &b.dock.mu);
+        }
+    }
+
+    /// Ctrl+C or Esc since the exchange began.
+    fn stopped(ctx: *anyopaque) bool {
+        return of(ctx).stop.load(.acquire);
+    }
+
+    /// A message finished while the exchange runs, for its next step.
+    fn take(ctx: *anyopaque) ?ed_zig.Line {
+        const b = of(ctx);
+        b.dock.lock();
+        defer b.dock.unlock();
+        return b.waiting.take();
+    }
+
+    /// Show a question and wait for its end. What was being typed stays in the line.
+    fn ask(ctx: *anyopaque, p: *Panel) void {
+        const b = of(ctx);
+        b.dock.lock();
+        defer b.dock.unlock();
+        if (b.c.notify and p.qs.len > 0 and away(ctx)) {
+            b.dock.unlock();
+            defer b.dock.lock();
+            notify.send(b.c.io, b.c.gpa, "Zinc has a question", p.qs[0].text);
+        }
+        const now = term.nowMs();
+        b.typing = if (now - b.last_key < 700) b.last_key + 700 else now + 200;
+        b.panel = p;
+        defer b.panel = null;
+        while (p.state == .open and !b.eof and !b.stop.load(.acquire)) b.cond.waitUncancelable(b.c.io, &b.dock.mu);
+        if (p.state == .open) p.state = .closed;
+    }
+
+    /// Nobody seems to be looking: worth a word on the desktop.
+    fn away(ctx: *anyopaque) bool {
+        const b = of(ctx);
+        return if (b.looks) |l| !l else term.nowMs() - b.last_key > 20_000;
+    }
+
+    // ---- the box's own thread ----
+
+    fn run(b: *Composer) void {
+        var buf: [4096]u8 = undefined;
+        var sb: info.Bar = .{};
+        var fresh = true; // nothing is drawn yet: no waiting for a key
+        while (!b.quit.load(.acquire)) {
+            var eof = false;
+            b.dock.lock();
+            const calm = !b.busy and !b.tidy and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
+            b.dock.unlock();
+            const wait: i32 = if (fresh) 0 else if (b.ed.parser.pending()) 40 else if (calm) 500 else 80;
+            var n: usize = 0;
+            if (b.early.items.len > 0) {
+                n = @min(buf.len, b.early.items.len);
+                @memcpy(buf[0..n], b.early.items[0..n]);
+                b.early.replaceRangeAssumeCapacity(0, n, &.{});
+            } else n = term.readSome(0, &buf, wait, &eof);
+            fresh = false;
+            const more = n == buf.len and term.moreInput(0); // a paste still arriving: drawn at its end
+            sb.fill(b.c, b.dock.cols);
+            b.dock.lock();
+            defer b.dock.unlock();
+            if (n == 0 and !eof) if (b.ed.parser.timeout()) |k| b.key(k) catch {};
+            for (buf[0..n]) |x| if (b.ed.parser.feed(x)) |k| b.key(k) catch {};
+            if (eof) {
+                b.eof = true;
+                b.stop.store(true, .release);
+                b.cond.signal(b.c.io);
+                return;
+            }
+            _ = b.dock.resize();
+            if (!more) b.draw(&sb);
+        }
+    }
+
+    fn key(b: *Composer, k: keys.Key) !void {
+        if (k == .focus_in or k == .focus_out) {
+            b.looks = k == .focus_in;
+            return;
+        }
+        switch (k) {
+            .mouse => |m| return b.mouse(m),
+            .page_up => return b.dock.scroll(-b.dock.page()),
+            .page_down => return b.dock.scroll(b.dock.page()),
+            else => if (b.dock.below() > 0) {
+                b.dock.scroll(std.math.maxInt(i32)); // back to the newest, where the line is
+                if (k == .escape or k == .end) return;
+            },
+        }
+        const now = term.nowMs();
+        // the server may have put its memory to other use meanwhile: it is back by the end of the line
+        if (!b.busy and b.last_key != 0 and now - b.last_key > 60_000) try b.push(.wake);
+        defer b.last_key = now;
+        b.said_n = 0;
+        if (b.panel) |p| {
+            // in the middle of a word: it is for the line, and the question waits for a pause
+            if (now < b.typing and k != .interrupt and k != .escape) {
+                b.typing = now + 700;
+                if (k == .enter) return;
+            } else {
+                try p.key(k);
+                if (k == .interrupt) b.stop.store(true, .release);
+                if (p.state != .open) b.cond.signal(b.c.io);
+                return;
+            }
+        }
+        if (b.menu.open() and !b.ed.pasting and !b.ed.searching) switch (k) {
+            .up => return b.menu.move(-1),
+            .down => return b.menu.move(1),
+            .escape => {
+                b.menu.shut = true;
                 return;
             },
-            .submit => {
-                const line = try c.gpa.dupe(u8, ed.line());
-                defer c.gpa.free(line);
-                try hist.add(line);
-                c.disp.width = term.width(1);
-                if (!try c.line(line)) return;
+            .tab => {
+                _ = try b.menu.take(&b.ed);
+                try b.pictures(null);
+                return b.menu.follow(b.ed.line(), b.ed.cur);
+            },
+            .enter => {
+                const whole = try b.menu.take(&b.ed);
+                if (!whole) try b.pictures(null);
+                b.menu.follow(b.ed.line(), b.ed.cur);
+                if (!whole) return;
             },
             else => {},
+        };
+        defer if (!b.ed.pasting and !b.ed.searching) b.menu.follow(b.ed.line(), b.ed.cur);
+        switch (k) {
+            .interrupt => if (b.busy) b.stop.store(true, .release) else {
+                if (b.ed.line().len == 0 and !b.ed.searching) {
+                    if (now < b.quit_by) {
+                        b.eof = true;
+                        return b.cond.signal(b.c.io);
+                    }
+                    b.quit_by = now + 2000;
+                }
+                _ = try b.ed.apply(k);
+            },
+            .up, .down => {
+                const free = !b.ed.searching and !b.ed.pasting and b.ed.hist_pos == null and try b.ed.atEdge(k == .up);
+                if (free and try if (k == .up) b.waiting.up(&b.ed) else b.waiting.down(&b.ed)) return b.cond.signal(b.c.io);
+                _ = try b.ed.apply(k);
+            },
+            .escape => if (b.ed.searching) {
+                _ = try b.ed.apply(k);
+            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.stop.store(true, .release) else try b.ed.setLine(""),
+            .eof => if (b.ed.line().len == 0) {
+                b.eof = true;
+                b.cond.signal(b.c.io);
+            } else {
+                _ = try b.ed.apply(k);
+            },
+            .clear_screen => b.dock.clear(),
+            .back_tab => if (b.c.coder) |x| {
+                b.say(x.nextMode());
+            },
+            .expand_last => try b.push(.expand),
+            .think_view => b.c.disp.show_thinking = !b.c.disp.show_thinking,
+            .paste => if (!b.ed.searching) try b.clip(),
+            .backspace => {
+                const n = if (b.ed.searching) null else b.c.attached.wordBefore(b.ed.line()[0..b.ed.cur]);
+                if (n) |len| try b.ed.put(b.ed.cur - len, "") else _ = try b.ed.apply(k);
+            },
+            .paste_end => {
+                if (b.ed.pasting and !b.ed.searching) try b.pictures(b.ed.paste_at); // before a long one is folded
+                _ = try b.ed.apply(k);
+            },
+            else => switch (try b.ed.apply(k)) {
+                .submit => {
+                    const gpa = b.c.gpa;
+                    b.ed.cur = b.ed.line().len;
+                    if (cmds.parse(b.ed.line()) == null and cmds.own(b.ed.line()) == null) try b.pictures(null);
+                    const all = try b.ed.full(gpa);
+                    defer gpa.free(all);
+                    const t = std.mem.trim(u8, all, " \t\r\n");
+                    if (t.len > 0) {
+                        var ar: std.heap.ArenaAllocator = .init(gpa);
+                        defer ar.deinit();
+                        try b.ed.hist.add(try b.c.attached.spelled(ar.allocator(), t));
+                    }
+                    if (try b.waiting.keep(&b.ed)) return b.cond.signal(b.c.io);
+                    if (btw_zig.of(t)) |q| if (b.btw) |*x| {
+                        b.ed.reset();
+                        b.c.account_mu.lockUncancelable(b.c.io);
+                        defer b.c.account_mu.unlock(b.c.io);
+                        return x.ask(q, b.c.account);
+                    };
+                    if (t.len == 0) return b.ed.reset();
+                    const l = try b.ed.lift();
+                    errdefer l.deinit(gpa);
+                    try b.push(.{ .line = l });
+                },
+                else => if (k == .char and k.char.b[0] == ' ' and !b.ed.pasting and !b.ed.searching) try b.pictures(null),
+            },
         }
     }
-}
 
-/// Read one approval answer (raw bytes): echo, Enter to send, Esc/Ctrl+C cancels
-/// (deny), 60 s timeout (deny). Output goes to stdout (the prompt's writer) so the
-/// echoed answer sits under the approval line.
-fn readApproval(ctx: *anyopaque, out: ?*std.Io.Writer) anyerror![]const u8 {
-    const p: *term.Poller = @ptrCast(@alignCast(ctx));
-    // what was typed before this prompt appeared (queued, or still unread) is not an
-    // answer to it: it goes to the typeahead, for the composer
-    // all of it, a long paste too (bounded: 4096 reads of 256 bytes); Ctrl+C typed ahead denies
-    if (term.Poller.check(p)) return "";
-    var reads: usize = 0;
-    while (reads < 4096 and term.moreInput(p.fd)) : (reads += 1) if (term.Poller.check(p)) return "";
-    return term.readApprovalLine(p.fd, out, &p.answer); // the answer lives in the Poller, not on this frame
-}
-
-/// `before` + "@" + the completed path + `tail`, whatever their length.
-fn joinCompleted(gpa: std.mem.Allocator, before: []const u8, done: []const u8, tail: []const u8) ![]u8 {
-    return std.fmt.allocPrint(gpa, "{s}@{s}{s}", .{ before, done, tail });
-}
-
-/// A key that resolved on the timeout (a lone Esc): Esc clears the line, or ends a Ctrl+R
-/// search (then the search header must go too).
-fn timedKey(ed: *ed_zig.Editor, view: *View, out: *std.Io.Writer, tk: @import("keys.zig").Key) !void {
-    const act = try ed.apply(tk);
-    view.searching = ed.searching;
-    view.search_query = ed.search_query.items;
-    if (act == .escape) try ed.setLine(""); // Esc at the prompt clears the line (like Ctrl+C once)
-    if (act == .escape or act == .search or ed.searching) {
-        try view.draw(out, ed.line(), ed.cur);
-        try out.flush();
+    /// The wheel scrolls; the button marks, and what is marked is copied when it comes up. Two
+    /// presses take the word, three the line.
+    fn mouse(b: *Composer, m: keys.Mouse) !void {
+        const d = &b.dock;
+        const s = if (d.scr) |*x| x else return;
+        const h = d.rows - d.h;
+        switch (m.what) {
+            .up => d.scroll(-3),
+            .down => d.scroll(3),
+            .press => {
+                const now = term.nowMs();
+                const again = now - b.click_at < 400;
+                b.click_at = now;
+                b.clicks = if (again) b.clicks + 1 else 1;
+                s.mark = null;
+                b.from = if (m.y < h) s.spot(m.y, m.x) else null;
+                if (b.from) |p| if (b.clicks > 1) s.grow(p, b.clicks > 2);
+                d.paint();
+            },
+            .drag => {
+                const p = b.from orelse return;
+                if (m.y == 0) d.scroll(-1) else if (m.y >= h) d.scroll(1);
+                const to = s.spot(@min(m.y, h - 1), m.x);
+                const back = to.row < p.row or (to.row == p.row and to.col < p.col);
+                s.mark = if (back) .{ .{ .row = p.row, .col = p.col + 1 }, to } else .{ p, .{ .row = to.row, .col = to.col + 1 } };
+                d.paint();
+            },
+            .release => {
+                if (b.from == null or s.mark == null) return;
+                b.from = null;
+                var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+                defer ar.deinit();
+                const t = try s.taken(ar.allocator());
+                if (t.len == 0) return;
+                var w: std.Io.Writer.Allocating = .init(ar.allocator());
+                {
+                    d.unlock();
+                    defer d.lock();
+                    try clip_zig.copy(ar.allocator(), b.c.io, &w.writer, t);
+                }
+                d.raw(w.written());
+                b.say("Copied");
+            },
+        }
     }
-}
 
-/// Edit one line; returns .submit, .eof or .cancel.
-fn readLine(c: *Chat, ed: *ed_zig.Editor, view: *View, poller: *term.Poller, list: *std.ArrayList([]const u8)) !ed_zig.Action {
-    const out = c.disp.out;
-    view.width = term.width(1);
-    try view.draw(out, ed.line(), ed.cur);
-    try out.flush();
-    var buf: [1024]u8 = undefined;
-    while (true) {
-        var chunk: []const u8 = undefined;
-        var more = false; // a paste is still arriving: draw once at its end
-        if (poller.typeahead.items.len > 0) { // typed during the last reply
-            const n = @min(buf.len, poller.typeahead.items.len);
-            @memcpy(buf[0..n], poller.typeahead.items[0..n]);
-            poller.typeahead.replaceRangeAssumeCapacity(0, n, &.{});
-            chunk = buf[0..n];
+    /// A word to the user, under the line until the next key.
+    fn planning(b: *const Composer) bool {
+        return if (b.c.coder) |k| k.planning else false;
+    }
+
+    fn say(b: *Composer, s: []const u8) void {
+        b.said_n = @min(s.len, b.said.len);
+        @memcpy(b.said[0..b.said_n], s[0..b.said_n]);
+    }
+
+    /// Pictures named before the cursor become words in the line (attach.zig): what was
+    /// pasted from `from` on, or each @path. The files are read without the lock.
+    fn pictures(b: *Composer, from: ?usize) !void {
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        const at = @min(from orelse 0, b.ed.cur);
+        const s = b.ed.line()[at..b.ed.cur];
+        if (!attach.maybe(s)) return;
+        const r = blk: {
+            b.dock.unlock();
+            defer b.dock.lock();
+            const eyes = b.c.eng.vision();
+            break :blk try if (from != null) b.c.attached.pasted(ar.allocator(), s, eyes) else b.c.attached.mentioned(ar.allocator(), s, eyes);
+        };
+        if (r.text) |t| try b.ed.put(at, t);
+        if (r.no) |why| b.say(why);
+    }
+
+    /// Ctrl+V: the picture in the clipboard, or its text.
+    fn clip(b: *Composer) anyerror!void {
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        const got = blk: {
+            b.dock.unlock();
+            defer b.dock.lock();
+            break :blk attach.clipboard(ar.allocator(), b.c.io);
+        };
+        switch (got) {
+            .no => |why| b.say(why),
+            .text => |t| {
+                try b.key(.paste_begin);
+                for (t) |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
+                try b.key(.paste_end);
+            },
+            .picture => |x| switch (if (b.c.eng.vision()) try b.c.attached.add(ar.allocator(), "", x, false) else attach.Attached.Added{ .no = attach.blind }) {
+                .no => |why| b.say(why),
+                .ok => |k| {
+                    try b.ed.put(b.ed.cur, k.word);
+                    try b.ed.insert(" ");
+                },
+            },
+        }
+    }
+
+    fn push(b: *Composer, x: Waiting.What) !void {
+        try b.waiting.push(x);
+        b.cond.signal(b.c.io);
+    }
+
+    /// "3 steps   12s   1.2K tokens   84 tok/s". `ms` null: the time is said elsewhere.
+    fn figures(b: *const Composer, buf: []u8, ms: ?i64, tokens: usize, rate: f64) []const u8 {
+        var w: std.Io.Writer = .fixed(buf);
+        var a: [24]u8 = undefined;
+        if (ms) |t| {
+            if (b.c.steps > 0) w.print("{d} step{s}" ++ text.sep, .{ b.c.steps, if (b.c.steps == 1) "" else "s" }) catch {};
+            w.print("{s}" ++ text.sep, .{info.took(&a, t)}) catch {};
+        }
+        if (tokens > 0) w.print("{s} tokens" ++ text.sep, .{count(a[0..16], tokens)}) catch {};
+        if (rate >= 1) w.print("{d:.0} tok/s", .{rate}) catch {};
+        return std.mem.trimEnd(u8, w.buffered(), " ");
+    }
+
+    /// What goes on, without the flashes: a text shows once it has been true for a quarter of a
+    /// second, and the light over it begins anew (dock.zig).
+    fn steady(b: *Composer, what: []const u8, now: i64) []const u8 {
+        const h = std.hash.Wyhash.hash(0, what);
+        if (h != b.next_text) {
+            b.next_text = h;
+            b.next_at = now;
+        }
+        if (h != b.text_is and (b.text_n == 0 or now - b.next_at >= 250 or !b.was_busy)) {
+            b.text_n = @min(what.len, b.text_b.len);
+            @memcpy(b.text_b[0..b.text_n], what[0..b.text_n]);
+            b.text_is = h;
+            b.lit_at = now;
+        }
+        b.was_busy = true;
+        return text.completePrefix(b.text_b[0..b.text_n]);
+    }
+
+    fn draw(b: *Composer, sb: *info.Bar) void {
+        const now = term.nowMs();
+        b.ed.width = b.dock.cols - 3;
+        var v: Dock.View = .{
+            .line = b.ed.line(),
+            .cur = b.ed.cur,
+            .left = sb.left(),
+            .mode = if (b.planning()) "plan mode" else "",
+            .right = sb.right(),
+            .menu = if (b.ed.searching) &.{} else b.menu.rows(),
+        };
+        var wb: [Waiting.shown]Row = undefined;
+        v.waiting = b.waiting.rows(&wb);
+        var nb: [400]u8 = undefined;
+        var sbuf: [400]u8 = undefined;
+        var rb: [40]u8 = undefined;
+        var pb: std.Io.Writer.Allocating = .init(b.c.gpa);
+        defer pb.deinit();
+        if (b.panel) |p| {
+            if (now >= b.typing) {
+                const d = p.draw(&pb.writer, b.dock.cols, b.dock.rows -| 6, b.dock.color) catch return;
+                v.panel = pb.written();
+                v.panel_cur = if (d.cursor) |c| .{ c.row, c.col } else null;
+            } else {
+                v.asks = true;
+                v.now = "A question is next";
+                v.hint = "when you stop typing";
+            }
+        } else if (b.busy) {
+            v.empty = if (b.waiting.lines() > 0) "up edits what waits" ++ text.sep ++ "esc sends it now" else "Add a message" ++ text.sep ++ "esc stops it";
+            v.thought = sb.thought();
+            v.spin = spin[@intCast(@mod(@divTrunc(now, 100), spin.len))];
+            const what = if (b.stop.load(.acquire)) "Stopping" else sb.now();
+            v.now = b.steady(what, now);
+            v.at = now - b.lit_at;
+            if (std.mem.eql(u8, v.now, what)) v.read = sb.read;
+            var ca: [16]u8 = undefined;
+            var cb: [16]u8 = undefined;
+            if (sb.read[1] > 0) v.hint = std.fmt.bufPrint(&rb, "{s} of {s}", .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch "";
+            b.pace.see(sb.tokens, now);
+            v.figures = b.figures(&nb, now - b.since, b.pace.shown, b.pace.speed(now));
+        } else if (b.tidy) {
+            b.was_busy = false;
+            v.spin = spin[@intCast(@mod(@divTrunc(now, 100), spin.len))];
+            v.now = "Making room in the conversation";
+            v.at = now;
+            v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         } else {
-            var eof = false;
-            const n = term.readSome(0, &buf, if (ed.parser.pending()) 40 else -1, &eof);
-            if (n == 0) {
-                if (eof) return .eof;
-                if (ed.parser.timeout()) |tk| try timedKey(ed, view, out, tk);
-                if (!term.resized()) continue;
-                view.width = term.width(1); // SIGWINCH: redraw at the new width now
-                try view.draw(out, ed.line(), ed.cur);
-                try out.flush();
-                continue;
-            }
-            chunk = buf[0..n];
-            more = n == buf.len and term.moreInput(0);
+            b.was_busy = false;
+            v.done = sb.done();
+            v.fresh = now - sb.done_at < 1500;
+            v.figures = b.figures(&nb, null, sb.tokens, b.c.disp.rate);
+            v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         }
-        for (chunk, 0..) |b, i| {
-            const was_empty = ed.line().len == 0;
-            switch (try ed.feed(b)) {
-                .none => {},
-                .submit, .eof => |a| {
-                    try poller.typeahead.insertSlice(c.gpa, 0, chunk[i + 1 ..]);
-                    // drawn first: a line typed ahead during the reply shows before it goes
-                    try view.draw(out, ed.line(), ed.cur);
-                    try view.finish(out, ed.line());
-                    try out.flush(); // Enter shows at once, not with the first token
-                    return a;
-                },
-                .cancel => {
-                    try out.writeAll(" \x1b[2m^C\x1b[0m");
-                    try view.finish(out, "");
-                    // at an empty prompt a second Ctrl+C quits (not a double tap on the one
-                    // that just stopped a reply)
-                    const now = term.nowMs();
-                    if (was_empty and now - poller.cancel_ms < 2000 and now - poller.stopped_ms > 500) return .eof;
-                    if (was_empty) {
-                        poller.cancel_ms = now;
-                        try out.writeAll("\x1b[2m(Ctrl+C again or Ctrl+D to quit)\x1b[0m\n");
-                    }
-                    try poller.typeahead.insertSlice(c.gpa, 0, chunk[i + 1 ..]);
-                    return .cancel;
-                },
-                .complete => {
-                    var cbuf: [256]u8 = undefined;
-                    if (files.atWord(ed.line(), ed.cur)) |aw| {
-                        const listing = files.gitFiles(c.io, c.gpa, ".") orelse files.listDir(c.io, c.gpa, ".") catch "";
-                        defer if (listing.len > 0) c.gpa.free(listing);
-                        var fbuf: [512]u8 = undefined;
-                        if (try files.completeWord(listing, aw.word, &fbuf, list, c.gpa)) |done| {
-                            // the line before the word, the completion, then the tail after the cursor (any length)
-                            const full = try joinCompleted(c.gpa, ed.line()[0..aw.start], done, ed.line()[ed.cur..]);
-                            defer c.gpa.free(full);
-                            try ed.setLine(full);
-                        } else if (list.items.len > 1) {
-                            try view.finish(out, ed.line());
-                            try out.writeAll("\x1b[2m");
-                            for (list.items) |n| try out.print("{f}  ", .{text_mod.safe(n)});
-                            try out.writeAll("\x1b[0m\n");
-                        }
-                    } else if (try cmds.complete(ed.line(), &cbuf, list, c.gpa)) |s| {
-                        try ed.setLine(s);
-                    } else if (list.items.len > 1) {
-                        try view.finish(out, ed.line());
-                        try out.writeAll("\x1b[2m");
-                        for (list.items) |n| try out.print("{f}  ", .{text_mod.safe(n)});
-                        try out.writeAll("\x1b[0m\n");
-                    }
-                },
-                .search => {
-                    // Ctrl+R: redraw with the match (query shown in the line itself via editor)
-                    view.searching = ed.searching;
-                    view.search_query = ed.search_query.items;
-                },
-                .expand => {
-                    try view.finish(out, ed.line());
-                    try c.disp.expandLast();
-                },
-                .escape => {
-                    try ed.setLine("");
-                },
-                .clear_screen => {
-                    try out.writeAll("\x1b[H\x1b[2J");
-                    view.cursor_row = 0;
-                },
-            }
+        if (b.waiting.open != null) v.left = "enter keeps the change" ++ text.sep ++ "empty it to drop the message" ++ text.sep ++ "esc leaves it as it was" else if (cmds.own(v.line) != null) v.left = "enter runs it in your shell, and Zinc sees what it says";
+        if (b.ed.searching) {
+            v.left = std.fmt.bufPrint(&sbuf, "earlier messages with \"{s}\"", .{b.ed.search_query.items[0..@min(b.ed.search_query.items.len, 200)]}) catch "";
+            v.right = "ctrl+r older" ++ text.sep ++ "enter takes it" ++ text.sep ++ "esc back";
+        } else if (now < b.quit_by) v.left = "ctrl+c again quits" else if (b.said_n > 0) v.left = b.said[0..b.said_n];
+        var below: [64]u8 = undefined;
+        if (b.dock.below() > 0 and b.said_n == 0) {
+            v.left = std.fmt.bufPrint(&below, "{d} more rows below" ++ text.sep ++ "esc goes there", .{b.dock.below()}) catch "";
+            v.mode = "";
         }
-        if (more) continue;
-        view.width = term.width(1);
-        try view.draw(out, ed.line(), ed.cur);
-        try out.flush();
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        var aw: std.Io.Writer.Allocating = .init(ar.allocator());
+        if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
+        v.aside = aw.written();
+        b.dock.draw(v);
     }
+};
+
+/// The tokens as they are shown: they run up to the true count, and how fast it grows.
+const Pace = struct {
+    shown: usize = 0,
+    n: usize = 0, // the count at `t`
+    t: i64 = 0,
+    rate: f64 = 0,
+    grew: i64 = 0, // when it last did
+
+    fn see(p: *Pace, tokens: usize, now: i64) void {
+        if (tokens < p.n) p.* = .{}; // another exchange
+        if (tokens > p.shown) p.shown += (tokens - p.shown + 2) / 3 else p.shown = tokens;
+        if (tokens > p.n and p.t == 0) {
+            p.n = tokens;
+            p.t = now;
+            p.grew = now;
+        }
+        if (now - p.t < 400 or p.t == 0) return;
+        const r = @as(f64, @floatFromInt(tokens - p.n)) * 1000 / @as(f64, @floatFromInt(now - p.t));
+        if (tokens > p.n) {
+            p.rate = if (p.rate == 0 or now - p.grew > 1500) r else p.rate * 0.6 + r * 0.4;
+            p.grew = now;
+        }
+        p.n = tokens;
+        p.t = now;
+    }
+
+    /// 0 while nothing is written.
+    fn speed(p: *const Pace, now: i64) f64 {
+        return if (p.t > 0 and now - p.grew < 1200) p.rate else 0;
+    }
+};
+
+test "the shown tokens run up to the count, and the speed is that of the last moments" {
+    var p: Pace = .{};
+    var now: i64 = 1000;
+    for (1..31) |i| {
+        p.see(i * 8, now);
+        now += 100;
+    }
+    try std.testing.expect(p.shown <= 240 and p.shown > 220);
+    try std.testing.expectApproxEqAbs(@as(f64, 80), p.speed(now), 4);
+    for (0..20) |_| {
+        p.see(240, now);
+        now += 100;
+    }
+    try std.testing.expect(p.shown == 240 and p.speed(now) == 0);
+    p.see(3, now);
+    try std.testing.expectEqual(@as(usize, 1), p.shown);
+}
+
+const spin = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+
+/// One thing going wrong does not end the chat. False: the user is done.
+fn oneLine(c: *Chat, t: []const u8) !bool {
+    return c.line(t) catch |e| {
+        if (e == error.WriteFailed) return e;
+        try c.fail("{s}", .{if (e == error.ConnectionRefused) "the server does not answer; zn status says how it is" else @errorName(e)});
+        return true;
+    };
 }
 
 /// No line editing (no editable terminal, or raw mode failed): plain lines; a trailing
@@ -224,6 +690,17 @@ fn cooked(c: *Chat, hist: *History) !void {
     defer msg.deinit(c.gpa);
     var lb: std.Io.Writer.Allocating = .init(c.gpa); // a line of any length
     defer lb.deinit();
+    const Asker = struct {
+        r: *std.Io.Reader,
+        fn f(ctx: *anyopaque, _: ?*std.Io.Writer) anyerror![]const u8 {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            const t = s.r.takeDelimiter('\n') catch return "";
+            return std.mem.trim(u8, t orelse "", " \t\r");
+        }
+    };
+    var asker: Asker = .{ .r = &r.interface };
+    if (std.Io.File.stdin().isTty(c.io) catch false) c.disp.ask = .{ .ctx = &asker, .f = Asker.f }; // (a pipe is nobody to ask)
+    defer c.disp.ask = null;
     while (true) {
         try out.writeAll(if (msg.items.len == 0) "> " else ". ");
         try out.flush();
@@ -236,7 +713,7 @@ fn cooked(c: *Chat, hist: *History) !void {
             if (msg.items.len > 0) { // a last line ending in a backslash is still a message
                 const m = std.mem.trimEnd(u8, msg.items, "\n");
                 try hist.add(m);
-                _ = try c.line(m);
+                _ = try oneLine(c, m);
             }
             return;
         }
@@ -249,65 +726,136 @@ fn cooked(c: *Chat, hist: *History) !void {
         try msg.appendSlice(c.gpa, t);
         defer msg.clearRetainingCapacity();
         try hist.add(msg.items);
-        if (!try c.line(msg.items) or shutdown.requested()) return;
+        if (!try oneLine(c, msg.items) or shutdown.requested()) return;
     }
 }
 
-test "typed-ahead text does not answer an approval prompt and is kept for the composer" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no AF_UNIX socketpair
-    const libc = std.c;
-    var fds: [2]libc.fd_t = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
-    defer _ = libc.close(fds[0]);
-    defer _ = libc.close(fds[1]);
-    var p: term.Poller = .{ .fd = fds[0], .gpa = std.testing.allocator };
-    defer p.typeahead.deinit(std.testing.allocator);
-    defer p.line.deinit(std.testing.allocator);
-    try p.typeahead.appendSlice(std.testing.allocator, "yes please\ny\n"); // queued during the reply
-    _ = libc.write(fds[1], "always\n", 7); // typed after the last poll, before the prompt
-    var big: [1000]u8 = undefined; // a long paste, more than one drain read
-    @memset(&big, 'y');
-    big[big.len - 1] = '\n';
-    _ = libc.write(fds[1], &big, big.len);
+test "chat composer: a question takes a clear y, not a letter of what is being typed" {
+    const a = std.testing.allocator;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.attached = .{ .gpa = a, .io = c.io };
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
     const T = struct {
-        fn answer(fd: libc.fd_t) void {
-            const ts: libc.timespec = .{ .sec = 0, .nsec = 300 * std.time.ns_per_ms };
-            _ = libc.nanosleep(&ts, null);
-            _ = libc.write(fd, "n\n", 2);
+        fn type_(x: *Composer, s: []const u8) !void {
+            x.dock.lock();
+            defer x.dock.unlock();
+            for (s) |ch| if (x.ed.parser.feed(ch)) |k| try x.key(k);
+        }
+        fn later(x: *Composer, ms: i64, s: []const u8) void {
+            while (true) { // the question stands
+                x.dock.lock();
+                const open = x.panel != null;
+                x.dock.unlock();
+                if (open) break;
+                std.Thread.yield() catch {};
+            }
+            type_(x, "es, and tests") catch {};
+            x.dock.lock();
+            x.typing -= ms;
+            x.dock.unlock();
+            type_(x, s) catch {};
         }
     };
-    const th = try std.Thread.spawn(.{}, T.answer, .{fds[1]});
-    defer th.join();
-    const got = try readApproval(&p, null);
-    try std.testing.expectEqualStrings("n", got);
-    // the answer is Poller storage, not the dead frame of readApproval
-    try std.testing.expect(@intFromPtr(got.ptr) == @intFromPtr(&p.answer));
-    try std.testing.expectEqual(@as(usize, "yes please\ny\nalways\n".len + 1000), p.typeahead.items.len);
-    try std.testing.expect(std.mem.startsWith(u8, p.typeahead.items, "yes please\ny\nalways\n"));
+    const q = [_]panel_zig.Question{.{ .text = "Allow this?", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } } }};
+    for ([_]struct { i64, []const u8, []const u8 }{ .{ 1000, "y", "Yes" }, .{ 1000, "n", "No" }, .{ 1000, "3later\r", "later" }, .{ 0, "y\x03", "(no answer)" } }) |x| {
+        b.ed.reset();
+        b.stop.store(false, .release);
+        try T.type_(&b, "y");
+        const th = try std.Thread.spawn(.{}, T.later, .{ &b, x[0], x[1] });
+        var p: Panel = .init(a, "", &q);
+        defer p.deinit();
+        Composer.ask(&b, &p);
+        th.join();
+        var buf: [32]u8 = undefined;
+        try std.testing.expectEqualStrings(x[2], p.answer(&buf, 0));
+        try std.testing.expect(std.mem.startsWith(u8, b.ed.line(), "yes, and tests"));
+    }
 }
 
-test "Esc out of Ctrl+R takes the search header off the later prompts" {
-    var hist = ed_zig.History.init(std.testing.allocator, 10);
+test "chat composer: a line finished during the work is taken; a command and the rest wait" {
+    const a = std.testing.allocator;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.disp.once = false;
+    c.attached = .{ .gpa = a, .io = c.io };
+    var hist = History.init(a, 10);
     defer hist.deinit();
-    try hist.add("older");
-    var ed = ed_zig.Editor.init(std.testing.allocator, &hist);
-    defer ed.deinit();
-    var view: View = .{ .color = false };
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try std.testing.expectEqual(ed_zig.Action.search, try ed.feed(0x12)); // Ctrl+R
-    view.searching = ed.searching; // the .search arm of readLine
-    try std.testing.expect(view.searching);
-    try std.testing.expectEqual(ed_zig.Action.none, try ed.feed(0x1b)); // a lone Esc waits for the timeout
-    try timedKey(&ed, &view, &out.writer, ed.parser.timeout().?);
-    try std.testing.expect(!view.searching and !ed.searching);
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .busy = true, .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    for ("\rnow tesst\x7f\x7ft it\r/undo\rmore\rhalf") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
+    const one = Composer.take(&b).?;
+    defer one.deinit(a);
+    try std.testing.expectEqualStrings("now test it", one.shown);
+    try std.testing.expect(Composer.take(&b) == null); // the command first
+    try std.testing.expectEqualStrings("half", b.ed.line());
+    try std.testing.expect(!Composer.stopped(&b));
+    try b.key(.escape);
+    try std.testing.expect(Composer.stopped(&b));
+    const x = b.next().?;
+    defer x.line.deinit(a);
+    try std.testing.expectEqualStrings("/undo", x.line.shown);
+    try std.testing.expect(!Composer.stopped(&b));
 }
 
-test "@-completion keeps the text around the word on long lines" {
-    const before: [700]u8 = @splat('b');
-    const tail: [700]u8 = @splat('t');
-    const got = try joinCompleted(std.testing.allocator, &before, "src/file.zig", &tail);
-    defer std.testing.allocator.free(got);
-    try std.testing.expectEqual(@as(usize, 700 + 1 + "src/file.zig".len + 700), got.len);
-    try std.testing.expect(std.mem.indexOf(u8, got, "file.zigtt") != null and std.mem.indexOf(u8, got, "b@src/file") != null);
+test "chat composer: a pasted picture is a word in the line; Backspace takes it whole, history has its path" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .vision = true };
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.eng = .{ .remote = &r };
+    c.attached = .{ .gpa = a, .io = c.io };
+    defer c.attached.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "my pic.png", .data = @embedFile("../../engine/testdata/noise16.png") });
+    const dir = try tmp.dir.realPathFileAlloc(c.io, ".", a);
+    defer a.free(dir);
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    b.dock.lock();
+    defer b.dock.unlock();
+    const T = struct {
+        fn type_(x: *Composer, parts: []const []const u8) !void {
+            for (parts) |s| for (s) |ch| if (x.ed.parser.feed(ch)) |k| try x.key(k);
+        }
+    };
+    try T.type_(&b, &.{ "why is \x1b[200~'", dir, "/my pic.png'\x1b[201~" });
+    try std.testing.expectEqualStrings("why is [my pic.png] ", b.ed.line());
+    try T.type_(&b, &.{"\x7f\x7f"});
+    try std.testing.expectEqualStrings("why is ", b.ed.line());
+    try T.type_(&b, &.{ "@\"", dir, "/my pic.png\" red\r" });
+    try std.testing.expectEqualStrings("why is [my pic.png] red", b.waiting.items.items[0].what.line.shown);
+    const kept = try std.fmt.allocPrint(a, "why is @\"{s}/my pic.png\" red", .{dir});
+    defer a.free(kept);
+    try std.testing.expectEqualStrings(kept, hist.items.items[0]);
+    try T.type_(&b, &.{"\x1b[200~plain text.png\x1b[201~"});
+    try std.testing.expectEqualStrings("plain text.png", b.ed.line());
+}
+
+test "what goes on: a flash does not show, and the light starts again with a new text" {
+    var b: Composer = undefined;
+    b.text_n = 0;
+    b.text_is = 0;
+    b.next_text = 0;
+    b.was_busy = false;
+    try std.testing.expectEqualStrings("Reading", b.steady("Reading", 1000));
+    try std.testing.expectEqual(@as(i64, 1000), b.lit_at);
+    try std.testing.expectEqualStrings("Reading", b.steady("Thinking", 1080));
+    try std.testing.expectEqualStrings("Reading", b.steady("Run ls", 1160)); // Thinking was a flash
+    try std.testing.expectEqualStrings("Reading", b.steady("Run ls", 1320));
+    try std.testing.expectEqualStrings("Run ls", b.steady("Run ls", 1420));
+    try std.testing.expectEqual(@as(i64, 1420), b.lit_at);
 }

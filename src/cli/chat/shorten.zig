@@ -1,0 +1,126 @@
+//! /compact, and the same by itself once a chat fills four fifths of its context: the model
+//! writes down what it needs to go on, and that stands for the conversation from then on.
+//! What the user said stays word for word; the whole chat stays in /history.
+const std = @import("std");
+const convo = @import("convo.zig");
+const turn = @import("turn.zig");
+const count = @import("stats.zig").count;
+const Chat = @import("repl.zig").Chat;
+const saved = @import("saved.zig");
+const takeback = @import("takeback.zig");
+
+const task =
+    \\This conversation is about to be cut to make room. Write down what you need to go on without it. You will keep my messages, but nothing else.
+    \\- What is done, and what you found out: files with the lines that matter, commands with what they showed, causes.
+    \\- What is left, the next step first.
+    \\- What was tried and did not work.
+    \\Exact names, paths, numbers and error texts, in at most 600 words. No greeting, and do not call a tool.
+;
+
+/// The user's messages that are kept, newest first, hold at most this many bytes together.
+const keep_words = 12 << 10;
+
+/// Past this many tokens, with old output already out (trim.zig), a chat is slow: a summary helps.
+const slow = 48 << 10;
+
+/// About a tenth of a small context, or it would be full again at once.
+fn keepIn(n_ctx: usize) usize {
+    return if (n_ctx == 0) keep_words else @min(keep_words, n_ctx * 2 / 5);
+}
+
+test "a small context keeps fewer of the user's words" {
+    try std.testing.expectEqual(@as(usize, 12 << 10), keepIn(65536));
+    try std.testing.expectEqual(@as(usize, 3276), keepIn(8192));
+    try std.testing.expectEqual(@as(usize, 12 << 10), keepIn(0));
+}
+
+pub fn due(c: *Chat) bool {
+    if (c.eng != .remote) return false;
+    const r = c.eng.remote;
+    return r.n_ctx > 0 and r.last.context > @min(r.n_ctx / 5 * 4, slow * 4 / 3);
+}
+
+/// From here on it is done while the user reads, before the next message has to wait for it.
+pub fn soon(c: *Chat) bool {
+    if (c.eng != .remote or c.convo.msgs.items.len < 4) return false;
+    const r = c.eng.remote;
+    return r.n_ctx > 0 and r.last.context > @min(r.n_ctx / 10 * 7, slow);
+}
+
+pub const Until = struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool };
+
+/// `until`: it may be given up, without a word, once this says so. `focus`: what to keep above all, in the user's words.
+pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
+    if (c.eng != .remote) return c.note("/compact works with a running server (`zn serve`)", .{});
+    const r = c.eng.remote;
+    const msgs = c.convo.msgs.items;
+    if (msgs.len < 2) return c.note("nothing to shorten yet", .{});
+    const was = r.last.context;
+    const mid = msgs[msgs.len - 1].role != .assistant; // in the middle of an exchange
+    const from = if (mid) c.lastExchange() orelse msgs.len else msgs.len; // it goes on in the new one
+    const sum = try ask(c, focus, until);
+    defer c.gpa.free(sum);
+
+    var arena = std.heap.ArenaAllocator.init(c.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var kept: std.ArrayList(convo.Msg) = .empty;
+    var room: usize = keepIn(r.n_ctx);
+    var i = c.convo.msgs.items.len;
+    while (i > 0) {
+        i -= 1;
+        const m = c.convo.msgs.items[i];
+        if (!m.words()) continue;
+        if (m.content.len > room and kept.items.len > 0) break;
+        room -|= m.content.len;
+        const open = mid and kept.items.len == 0; // the one being worked on, with its picture
+        try kept.append(a, .{ .role = .user, .content = try a.dupe(u8, m.content), .aside = !open, .images = if (open) try own(a, m.images) else &.{} });
+    }
+    std.mem.reverse(convo.Msg, kept.items);
+    const text = try std.mem.concat(a, u8, &.{ convo.sum_mark, sum });
+    c.shortened += 1;
+    if (mid) try c.persist();
+    try takeback.setAside(c, .compact, from); // the full one stays as it was saved
+    const before = if (mid and kept.items.len > 0) kept.items.len - 1 else kept.items.len;
+    for (kept.items[0..before]) |m| try c.convo.add(m);
+    try c.convo.add(.{ .role = .user, .content = text, .aside = true });
+    for (kept.items[before..]) |m| try c.convo.add(m);
+    if (c.coder) |k| k.project.undo.renumber(saved.rowOf(c.convo.msgs.items, c.lastExchange() orelse 0));
+    var bytes: usize = c.convo.system.len + r.project.len;
+    for (c.convo.msgs.items) |m| bytes += m.content.len;
+    r.last.context = bytes / 4; // until the next reply counts it
+    c.disp.seedMeters(r.last.context, r.n_ctx, 0);
+    var b1: [16]u8 = undefined;
+    var b2: [16]u8 = undefined;
+    try c.note("made room: {s} tokens are about {s} now; the whole conversation is in /history", .{ count(&b1, was), count(&b2, r.last.context) });
+}
+
+/// The model's own account, over the conversation as it stands (it is read already).
+fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
+    const r = c.eng.remote;
+    const text = if (focus.len == 0) try c.gpa.dupe(u8, task) else try std.fmt.allocPrint(c.gpa, "{s}\nAbove all keep: {s}", .{ task, focus });
+    defer c.gpa.free(text);
+    const show = c.sink();
+    if (show.tool_start) |f| try f(show.ctx, "Making room in the conversation");
+    const quiet: turn.Sink = if (until) |u| .{ .ctx = u.ctx, .thinking = silent, .text = silent, .stop = u.f } else .{ .ctx = show.ctx, .thinking = silent, .text = silent, .stop = show.stop, .progress = show.progress };
+    try c.convo.add(.{ .role = .user, .content = text, .aside = true });
+    r.no_calls = true;
+    var got = r.reply(&c.convo, quiet);
+    r.no_calls = false;
+    _ = c.convo.pop();
+    if (got) |*x| {
+        defer x.deinit(c.gpa);
+        const s = std.mem.trim(u8, x.text, " \r\n\t");
+        if (s.len >= 40 and !x.stats.interrupted) return c.gpa.dupe(u8, s);
+        if (until == null) try c.fail("the conversation could not be shortened; /clear starts a new one", .{});
+    } else |e| if (until == null) try c.fail("the conversation could not be shortened: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)});
+    return error.ReplyFailed;
+}
+
+fn own(a: std.mem.Allocator, list: []const convo.Image) ![]const convo.Image {
+    const out = try a.dupe(convo.Image, list);
+    for (out) |*x| x.* = .{ .b64 = try a.dupe(u8, x.b64), .mime = try a.dupe(u8, x.mime) };
+    return out;
+}
+
+fn silent(_: *anyopaque, _: []const u8) anyerror!void {}

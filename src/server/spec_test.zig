@@ -236,7 +236,7 @@ test "the seccomp memfd is CLOEXEC: only the bwrap child is handed it" {
 test "MCP stdio: a send to a server that never reads fails at its deadline" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const a = testing.allocator;
-    var s = try mcp_stdio.spawn(a, testing.io, "sleep", &.{"30"}, &.{});
+    var s = try mcp_stdio.spawn(a, testing.io, "sleep", &.{"30"}, &.{}, null);
     defer s.deinit();
     const big = try a.alloc(u8, 4 << 20);
     defer a.free(big);
