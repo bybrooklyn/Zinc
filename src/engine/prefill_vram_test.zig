@@ -307,7 +307,7 @@ test "prefill VRAM, card the ledger fills: K/V refused beside the ring takes one
         hal.oom_hook = null;
         var slot: ?*PfAttn = null;
         defer if (slot) |x| x.deinit();
-        try testing.expect(try PfAttn.take(&slot, testing.allocator, gpu, c, &g, g.layers, 0, cap, n, 64 << 20) == null);
+        try testing.expect(try PfAttn.take(&slot, testing.allocator, gpu, c, &g, g.layers, 0, cap, n, 64 << 20, false) == null);
         const x = try PfAttn.takeOne(&slot, testing.allocator, gpu, c, &g, cap, n);
         try testing.expectEqual(fits, x != null);
         if (x) |a| try testing.expect(a.slots == 1 and !a.gather and a.cap == cap);

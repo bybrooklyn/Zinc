@@ -638,6 +638,28 @@ pub const AttnDev = struct {
         return @min(n, a.pos, kv[0].kept(a.stamp), kv[1].kept(a.stamp), as.groups.kept(a.stamp) * a.m.gsz);
     }
 
+    /// Whether a may stand in for st's host rows in a prompt: it holds st's rows, sound (stale only
+    /// by hostMoved, so kept) and in st's codec. prefix tells which of its rows still hold.
+    pub fn soundFor(a: *const AttnDev, st: *const State) bool {
+        if (a.off or a.cap == 0 or a.st != st or st.kv_f32 or !(a.kept or !a.stale)) return false;
+        return a.nv4 == (st.kv_codec == .nvfp4) and a.i8 == (st.kv_codec == .int8);
+    }
+
+    /// Layer li's K and V on the card, and how many leading rows (of n) the host still has as the
+    /// mirror copied them (rows 0: none to use). Int8 mirrors: none.
+    pub const Prefix = struct { k: Ptr, v: Ptr, rows: usize };
+
+    pub fn prefix(a: *const AttnDev, li: usize, as: *const AttnState, n: usize) Prefix {
+        const none: Prefix = .{ .k = 0, .v = 0, .rows = 0 };
+        if (a.i8 or li >= a.layers.len) return none;
+        const x = a.layers[li] orelse return none;
+        if (!x.on) return none;
+        const kr = if (a.nv4) &as.k4 else &as.k;
+        const vr = if (a.nv4) &as.v4 else &as.v;
+        if (kr.row_bytes != a.m.shape(a.nv4, false).kvRow() or vr.row_bytes != kr.row_bytes) return none;
+        return .{ .k = x.k, .v = x.v, .rows = @min(n, a.pos, kr.kept(a.stamp), vr.kept(a.stamp)) };
+    }
+
     /// A layer's host rows from token lo (keys from group lo/gsz) and open group up.
     fn upLayer(a: *AttnDev, as: *AttnState, x: Layer, lo: usize) !void {
         const s = a.gpu.stream;

@@ -19,6 +19,7 @@ const Config = @import("config.zig").Config;
 const AttnState = @import("attn.zig").AttnState;
 const State = @import("state.zig").State;
 const Rows = @import("../kv/pages.zig").Rows;
+const AttnDev = @import("attn_dev.zig").AttnDev;
 const diag = @import("diag.zig");
 const mem = @import("../mem/mem.zig");
 const Ptr = hal.DevPtr;
@@ -64,6 +65,7 @@ pub const PfAttn = struct {
     gsz: u32,
     kb: u32,
     owner: ?*const anyopaque = null, // the State whose rows these are (take)
+    mir: ?*const AttnDev = null, // the card's mirror of that State (set per slice by prefill): rows [0, p0) come from it
     stage: hal.HostRing = .{}, // pinned groups: a part's upload never waits
     last: []u8 = &.{}, // each layer's last K and V row up, to check they still stand
     // gather mode (initGather): one K/V of cap rows for every layer, each call sending the
@@ -216,7 +218,7 @@ pub const PfAttn = struct {
         const was = max_slots;
         defer max_slots = was;
         max_slots = 1;
-        return take(slot, gpa, gpu, c, st, st.layers, st.pos, cap, n, 0);
+        return take(slot, gpa, gpu, c, st, st.layers, st.pos, cap, n, 0, true);
     }
 
     /// The most rows a gathered K/V holds.
@@ -409,16 +411,21 @@ pub const PfAttn = struct {
         x.gpa.destroy(x);
     }
 
+    /// Rows copied from a kept mirror (copyPrefix; ttft's profile prints it).
+    pub var copied: usize = 0;
     /// Calls kept from (tests check the copy was reused).
     pub var kept: usize = 0;
 
     /// slot's copy if it is st's and holds what it needs, else a new one (or null, as init).
     /// Rows past p0, or whose last row changed (a rewind), go up again.
-    pub fn take(slot: *?*PfAttn, gpa: std.mem.Allocator, gpu: *Gpu, c: *const Config, st: *const anyopaque, layers: anytype, p0: usize, cap: usize, n: usize, leave: u64) !?*PfAttn {
+    pub fn take(slot: *?*PfAttn, gpa: std.mem.Allocator, gpu: *Gpu, c: *const Config, st: *const anyopaque, layers: anytype, p0: usize, cap: usize, n: usize, leave: u64, one: bool) !?*PfAttn {
         const sstate: *const State = @ptrCast(@alignCast(st));
         const nv4 = sstate.kv_codec == .nvfp4;
         if (sstate.kv_f32 or (sstate.kv_codec == .int8 and c.head_dim % int8kv.blk != 0)) return null;
         if (nv4 and (gpu.func("k_nv4_to_16") catch null) == null) return null;
+        const was = max_slots;
+        defer max_slots = was;
+        if (one) max_slots = 1; // (a kept mirror holds the room: its layers take turns through one slot)
         if (slot.*) |x| {
             if (x.serves(st, sstate.kv_codec, gpu, cap, n)) {
                 x.check(layers, p0);
@@ -496,6 +503,40 @@ pub const PfAttn = struct {
         return x.attend(li, p0, n, q[0 .. n * qd], q[n * qd ..][0 .. n * qd], sel, out, 0);
     }
 
+    /// Rows [0, q) of slot s's K and V from the card's mirror of layer li (x.mir), q its rows
+    /// the host still has as copied (AttnDev.prefix). BF16 rows copy as they are (the cvt that
+    /// follows makes them F16); NVFP4 codes decode here. 0 when there is none (RAM's rows then).
+    fn copyPrefix(x: *PfAttn, s: usize, li: usize, as: *const AttnState, p0: usize) !usize {
+        const a = x.mir orelse return 0;
+        if (x.i8 or p0 == 0) return 0;
+        const pf = a.prefix(li, as, p0);
+        if (pf.rows == 0) return 0;
+        if (x.nv4) {
+            try x.copyNv4Rows(x.kv[2 * s], pf.k, as.k4.row_bytes, pf.rows);
+            try x.copyNv4Rows(x.kv[2 * s + 1], pf.v, as.v4.row_bytes, pf.rows);
+        } else {
+            const row16 = @as(usize, x.nkv) * x.hd * 2;
+            if (as.k.row_bytes != row16 or as.v.row_bytes != row16) return 0;
+            try B.copy(x.kv[2 * s], pf.k, pf.rows * row16, x.gpu.stream);
+            try B.copy(x.kv[2 * s + 1], pf.v, pf.rows * row16, x.gpu.stream);
+        }
+        copied += pf.rows;
+        return pf.rows;
+    }
+
+    /// copyPrefix's NVFP4 rows: codes from the card through the staging, decoded as uploadNv4Rows does.
+    fn copyNv4Rows(x: *PfAttn, dst_base: Ptr, src: Ptr, rb: usize, n: usize) !void {
+        try x.ensureNv4Buf(n, rb);
+        const row16 = @as(usize, x.nkv) * x.hd * 2;
+        var t0: usize = 0;
+        while (t0 < n) {
+            const cnt = @min(n - t0, x.nv4_cap);
+            try B.copy(x.nv4_buf, src + t0 * rb, cnt * rb, x.gpu.stream);
+            try x.decodeNv4Chunk(dst_base + t0 * row16, cnt);
+            t0 += cnt;
+        }
+    }
+
     /// Layer li's K/V rows up to p0 + n on the device: those from p0 (or the first missing).
     pub fn kvUp(x: *PfAttn, li: usize, as: *const AttnState, p0: usize, n: usize) !void {
         const ix: usize = @intCast(x.lix[li]);
@@ -508,9 +549,10 @@ pub const PfAttn = struct {
             x.have[s] = 0;
         }
         const from = @min(x.have[s], p0);
+        const q = if (from == 0) try x.copyPrefix(s, li, as, p0) else 0; // (its cvt below covers them)
         if (x.nv4) {
-            try x.uploadNv4Rows(x.kv[2 * s], &as.k4, from, p0 + n);
-            try x.uploadNv4Rows(x.kv[2 * s + 1], &as.v4, from, p0 + n);
+            try x.uploadNv4Rows(x.kv[2 * s], &as.k4, @max(from, q), p0 + n);
+            try x.uploadNv4Rows(x.kv[2 * s + 1], &as.v4, @max(from, q), p0 + n);
             x.have[s] = p0 + n;
             const rb = as.k4.row_bytes;
             @memcpy(x.last[2 * ix * rb ..][0..rb], as.k4.row(p0 + n - 1));
@@ -519,8 +561,8 @@ pub const PfAttn = struct {
         }
         const row16 = @as(usize, x.nkv) * x.hd * 2;
         if (x.i8) try x.uploadI8Rows(x.kv[2 * s], x.kv[2 * s + 1], as, from, p0 + n) else {
-            try up(x.gpu, x.kv[2 * s], &as.k, from, p0 + n);
-            try up(x.gpu, x.kv[2 * s + 1], &as.v, from, p0 + n);
+            try up(x.gpu, x.kv[2 * s], &as.k, @max(from, q), p0 + n);
+            try up(x.gpu, x.kv[2 * s + 1], &as.v, @max(from, q), p0 + n);
         }
         x.have[s] = p0 + n;
         if (x.cvt != null) for ([_]Ptr{ x.kv[2 * s], x.kv[2 * s + 1] }) |d| { // F16 for the TC attend
@@ -656,12 +698,13 @@ pub const PfAttn = struct {
         }
         const from = @min(x.have[s], p0);
         if (from < p0) {
+            const q = if (from == 0) try x.copyPrefix(s, li, as, p0) else 0; // (its cvt below covers them)
             if (x.nv4) {
-                try x.uploadNv4Rows(x.kv[2 * s], &as.k4, from, p0);
-                try x.uploadNv4Rows(x.kv[2 * s + 1], &as.v4, from, p0);
+                try x.uploadNv4Rows(x.kv[2 * s], &as.k4, @max(from, q), p0);
+                try x.uploadNv4Rows(x.kv[2 * s + 1], &as.v4, @max(from, q), p0);
             } else {
-                try up(x.gpu, x.kv[2 * s], &as.k, from, p0);
-                try up(x.gpu, x.kv[2 * s + 1], &as.v, from, p0);
+                try up(x.gpu, x.kv[2 * s], &as.k, @max(from, q), p0);
+                try up(x.gpu, x.kv[2 * s + 1], &as.v, @max(from, q), p0);
                 if (x.cvt != null) for ([_]Ptr{ x.kv[2 * s], x.kv[2 * s + 1] }) |d| {
                     var p = d + from * as.k.row_bytes;
                     var cnt: u64 = (p0 - from) * as.k.row_bytes / 2;

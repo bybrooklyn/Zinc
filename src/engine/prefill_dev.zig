@@ -333,7 +333,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     defer gpu.bf_tc = false;
     // decode's attention mirror is rebuilt from the host after every prefill (push marks it
     // stale): a long prompt takes its VRAM meanwhile (~300 MB at 11K tokens)
-    if (tokens.len >= 1024) if (d.ad) |a| a.dropMirror();
+    if (tokens.len >= 1024) if (d.ad) |a| if (!keepsMirror(a, st, tokens.len)) a.dropMirror();
     if (tokens.len >= 512) @import("verify_dev.zig").dropLong(d);
     if (tokens.len >= keep_mirror_below) _ = @import("attn_dev.zig").dropIdle();
     // unmap empty or barely-populated decode cache slabs during prefill so chunkPlan gets 4K chunks without lending lm_head
@@ -469,8 +469,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     const total = st.pos + tokens.len + ahead;
     // at long context decode's mirror (rebuilt after the prompt anyway) gives up its VRAM
     if (total > long_from) {
-        if (d.ad) |x| x.dropMirror();
-        if (tokens.len >= 1024) _ = @import("attn_dev.zig").dropIdle();
+        if (d.ad) |x| if (!keepsMirror(x, st, tokens.len)) x.dropMirror();
+        if (tokens.len >= 1024 and keptMirror(d, st, tokens.len) == null) _ = @import("attn_dev.zig").dropIdle();
     }
     // (leaving the expert ring its least: fewer K/V slots, not CPU experts)
     const n_res = resCount(m, d);
@@ -494,8 +494,12 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     defer if (ahead == 0 or pfs == null) dropSel(st);
     errdefer dropSel(st);
     const no_pfa = PfAttn.force_gather or st.kv_f32 or tokens.len + ahead < PfAttn.min_tokens;
-    const pfa = if (no_pfa) null else (PfAttn.take(&d.pfa, st.allocator, gpu, c, st, st.layers, st.pos, total, @min(tokens.len, per), leave) catch null) orelse
+    // a short prompt on a sound mirror: its rows copy from the card (the copy takes one K/V slot)
+    const mir = keptMirror(d, st, tokens.len);
+    const pfa = if (no_pfa) null else (PfAttn.take(&d.pfa, st.allocator, gpu, c, st, st.layers, st.pos, total, @min(tokens.len, per), leave, mir != null) catch null) orelse
         if (pfs != null) PfAttn.takeOne(&d.pfa, st.allocator, gpu, c, st, total, @min(tokens.len, per)) catch null else null;
+    if (pfa) |x| x.mir = mir;
+    if (ttft.on()) std.debug.print("prefill: mirror kept {d}, rows copied from the card so far {d}\n", .{ @intFromBool(mir != null), PfAttn.copied });
     // kept for the prompt's next slice, else its VRAM back to decode
     defer if (ahead == 0 or pfa == null) dropKept(st);
     errdefer dropKept(st);
@@ -1011,6 +1015,25 @@ pub var long_from: usize = 16384;
 /// A prompt shorter than this leaves serve's kept mirror (attn_dev.idle) in VRAM: a follow-up then sends
 /// only its own rows. Longer ones want the room for their chunks (past long_from from 1024 tokens on).
 pub var keep_mirror_below: usize = 4096;
+
+/// A prompt shorter than keep_mirror_below keeps st's sound mirror on the card (its K/V rows copy
+/// from there into the prefill's attention, and decode then sends only the new rows).
+fn keepsMirror(a: *const @import("attn_dev.zig").AttnDev, st: *const State, n: usize) bool {
+    return n < keep_mirror_below and !keepOff() and @import("attn_dev.zig").AttnDev.soundFor(a, st);
+}
+
+/// ZINC_KEEP_MIRROR=0 (measuring): the old path, the mirror dropped as before.
+fn keepOff() bool {
+    const v = std.c.getenv("ZINC_KEEP_MIRROR") orelse return false;
+    return std.mem.eql(u8, std.mem.span(v), "0");
+}
+
+/// The sound mirror of st a short prompt keeps: Dev's, else the one serve kept between requests (idle).
+fn keptMirror(d: *Dev, st: *const State, n: usize) ?*@import("attn_dev.zig").AttnDev {
+    if (d.ad) |a| if (keepsMirror(a, st, n)) return a;
+    const a = @import("attn_dev.zig").idle orelse return null;
+    return if (keepsMirror(a, st, n)) a else null;
+}
 
 /// A retired conversation's long-context mirror grant back to the planner.
 pub fn releaseLong(st: *const State) void {
