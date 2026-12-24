@@ -49,9 +49,11 @@ pub fn build(b: *std.Build) void {
     lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_q8_oracle.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq_oracle.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq4_oracle.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq3r_oracle.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp2.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp3.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/quant/quant_q4.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_tcq3r.c"), .flags = native_flags }); // AVX-512, else empty
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp2_avx512.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp3_avx512.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q4_avx512.c"), .flags = native_flags });
