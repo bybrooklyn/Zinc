@@ -585,13 +585,6 @@ pub const Coder = struct {
         return .{ .ok = good, .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]", .{ text, if (text.len == 0 or text[text.len - 1] == '\n') "" else "\n", how }), .summary = try std.fmt.allocPrint(a, "Job {d} ended: {s}", .{ j.id, j.name }), .preview = try ending(a, if (good) "" else how, text, 3) };
     }
 
-    /// How a job ended, and what it printed.
-    fn ended(a: Allocator, j: *Job) !struct { []const u8, []const u8 } {
-        const r = j.got catch |e| return .{ @errorName(e), "" };
-        const how = if (r.end == .exited) try std.fmt.allocPrint(a, "exit {d}", .{r.code}) else "stopped";
-        return .{ try std.fmt.allocPrint(a, "{s} after {d} s", .{ how, r.ms / 1000 }), r.text };
-    }
-
     /// The jobs that ended since the model last heard of them; "": none.
     pub fn news(c: *Coder, a: Allocator) ![]const u8 {
         const s = c.jobs orelse return "";
@@ -706,6 +699,13 @@ pub const Coder = struct {
         return .{ .no = if (words.len > 0) try std.fmt.allocPrint(a, "The user said no: {s}\nDo that instead.", .{words}) else null };
     }
 };
+
+/// How a job ended, and what it printed.
+pub fn ended(a: Allocator, j: *Job) !struct { []const u8, []const u8 } {
+    const r = j.got catch |e| return .{ @errorName(e), "" };
+    const how = if (r.end == .exited) try std.fmt.allocPrint(a, "exit {d}", .{r.code}) else "stopped";
+    return .{ try std.fmt.allocPrint(a, "{s} after {d} s", .{ how, r.ms / 1000 }), r.text };
+}
 
 /// edit_file's changes: `edits` (a list, or the list as text), or `old` and `new` for one.
 pub fn changes(a: Allocator, o: std.json.ObjectMap) !union(enum) { ok: []const edits_zig.Change, no: []const u8 } {

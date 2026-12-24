@@ -290,6 +290,14 @@ terminal's process, not in the server.
   (replay.zig), also after a crash: each step is written down as it ends (journal.zig,
   `~/.zinc/conversations/ID.live`) until the exchange is saved. The file is locked while it runs: a
   second window with the same chat leaves it alone.
+- **When the connection is lost** or the window is closed (leaving.zig), the step that runs is finished
+  and saved, and nothing is begun after it. The chat waits two minutes, then it ends. Ctrl+D in the
+  middle of a task ends it after the step as well, and Ctrl+C then at once. `zinc -c` says in a line
+  what happened, with the commands in the background that ended with it, and has the half typed line
+  again; "go on" carries on with the task. A question nobody could answer is no "no": the model hears
+  that, and asks again.
+- A chat is open in one terminal at a time (`ID.open` is locked). `zinc -c` in another one takes it over:
+  the first finishes its step and says where the chat went. No process stays behind.
 - While the server it started loads the model, `zn chat` shows how far that is, and keeps what is typed.
 - The model cannot write an em or en dash in its answers: their tokens are left out while it samples
   (tok/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.

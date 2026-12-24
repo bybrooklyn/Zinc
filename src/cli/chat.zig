@@ -586,6 +586,7 @@ const Ctx = struct {
             _ = try c.run(cmd);
         };
         c.quiet = false;
+        c.leave.on = !x.one_shot;
         const id: ?[]const u8 = x.o.resume_id orelse if (x.o.go_on) try x.lastHere(c) else null;
         if (id) |i| @import("chat/saved.zig").resumeFrom(c, i) catch |e| {
             if (e == error.NoConversation and x.o.resume_id == null) return null; // it was deleted: said already
@@ -620,6 +621,7 @@ const Ctx = struct {
         const how: []const u8 = if (c.convo.msgs.items.len > 0) "resume" else "startup";
         c.hook_start = (try c.hook(x.arena, .SessionStart, "source", .{ .string = how })).context;
         try loop.interactive(c, hist_path);
+        try c.leave.bye(x.stdout);
         _ = c.hook(x.arena, .SessionEnd, "reason", .{ .string = "prompt_input_exit" }) catch {};
         return 0;
     }

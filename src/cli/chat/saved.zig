@@ -155,6 +155,7 @@ pub fn persist(c: *Chat) !void {
         if (c.coder) |k| k.project.undo.named(c.conv_id.?) catch {}; // /undo then ends with this chat
     }
     defer store.settle(c.conv_id.?);
+    c.leave.take(c, c.conv_id.?, false) catch {};
     if (c.coder) |k| if (c.last_file.len > 0 and c.convo.msgs.items.len > 0) @import("last.zig").note(a, c.io, c.last_file, k.project.root, c.conv_id.?) catch {}; // for -c
     const id = c.conv_id.?;
     // the store keeps the user's own system text, never the project-instructions block
@@ -261,6 +262,7 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         if (all.len == 0) return notFound(c, "no saved conversations yet", .{});
         break :blk all[0].id;
     };
+    c.leave.take(c, want, true) catch return notFound(c, "stopped waiting for the other terminal", .{});
     var conv = store.load(c.gpa, want) catch return notFound(c, "no conversation {s}", .{want});
     var kept = false;
     defer if (!kept) conv.deinit();
@@ -308,6 +310,7 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     }
     const back = @import("journal.zig").recover(c, conv.id);
     c.recovered = back;
+    try c.leave.back(c, conv.id);
     if (c.coder != null) try c.setSystemText(c.system_user); // also where the stored one had none
     c.conv_id = try c.gpa.dupe(u8, conv.id);
     c.conv_title = try c.gpa.dupe(u8, conv.title);
@@ -344,6 +347,7 @@ fn readWeb(o: std.json.ObjectMap) bool {
 fn inSession(c: *Chat, id: []const u8) !void {
     resumeFrom(c, id) catch |e| return if (e != error.NoConversation) e;
     try @import("replay.zig").all(c);
+    if (c.leave.line.len > 0) try c.note("Typed there and not sent: {s}", .{c.leave.line});
 }
 
 /// `/history`: choose one of the latest (a list where there is no panel); `/history N` or

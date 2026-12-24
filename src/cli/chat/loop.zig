@@ -20,6 +20,7 @@ const Waiting = @import("waiting.zig").Waiting;
 const panel_zig = @import("panel.zig");
 const Panel = panel_zig.Panel;
 const cmds = @import("commands.zig");
+const leaving = @import("leaving.zig");
 const info = @import("remote_info.zig");
 const count = @import("stats.zig").count;
 const text = @import("text.zig");
@@ -58,6 +59,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     // Ctrl+C is a key here; SIGTERM ends the session like Ctrl+D
     installed = if (shutdown.install()) |_| true else |_| false;
     term.watchResize();
+    leaving.watch();
 
     var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu }, .waiting = .{ .gpa = c.gpa } };
     defer b.deinit();
@@ -67,6 +69,9 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.dock.sync = b.theme.sync;
     const typed = &@import("loading.zig").typed; // while the model loaded
     b.early.insertSlice(c.gpa, 0, typed.items) catch {};
+    if (c.leave.line.len > 0) { // it was typed when the chat was left
+        for ([_][]const u8{ "\x1b[201~", c.leave.line, "\x1b[200~" }) |s| b.early.insertSlice(c.gpa, 0, s) catch {};
+    }
     typed.clearAndFree(std.heap.page_allocator);
     if (c.eng == .remote) b.btw = .{ .gpa = c.gpa, .io = c.io, .remote = c.eng.remote.* };
     const own = c.own_screen and @import("builtin").os.tag != .windows;
@@ -103,7 +108,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer if (c.eng == .remote) c.eng.remote.settle(0, null);
     defer th.join();
     defer b.quit.store(true, .release);
-    while (b.next()) |item| switch (item) {
+    work: while (b.next()) |item| switch (item) {
         .expand => c.disp.expandLast() catch |e| try c.fail("{s}", .{@errorName(e)}),
         .line => |line| {
             defer line.deinit(c.gpa);
@@ -111,7 +116,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             defer c.gpa.free(full);
             try c.pasted.note(c.gpa, line.pastes);
             try c.disp.said(line.shown);
-            if (!try oneLine(c, full)) return;
+            if (!try oneLine(c, full)) break :work;
             c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
             b.room();
             b.ahead();
@@ -119,6 +124,9 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         .wake => b.ahead(),
         .job => try b.job(),
     };
+    b.unsent();
+    c.leave.linger();
+    c.leave.finish(c);
 }
 
 /// What the user types, all the time: its own thread edits the line, shows what goes on
@@ -186,6 +194,7 @@ const Composer = struct {
     /// While the user reads: a long conversation is cut down now, not when the next message
     /// needs the room. A message ends it at once.
     fn room(b: *Composer) void {
+        if (b.c.leave.now()) return;
         _ = @import("trim.zig").run(b.c, @import("trim.zig").idle) catch false; // read again before the next message (ahead)
         if (!shorten.soon(b.c)) return;
         b.dock.lock();
@@ -228,7 +237,7 @@ const Composer = struct {
         defer b.dock.unlock();
         b.busy = false;
         b.stop.store(shutdown.requested(), .release);
-        while (true) {
+        while (!b.c.leave.now()) {
             if (b.waiting.pop()) |x| {
                 b.busy = true;
                 b.since = term.nowMs();
@@ -237,6 +246,7 @@ const Composer = struct {
             if (b.eof) return null;
             b.cond.waitUncancelable(b.c.io, &b.dock.mu);
         }
+        return null;
     }
 
     /// Ctrl+C or Esc since the exchange began.
@@ -267,7 +277,9 @@ const Composer = struct {
         b.panel = p;
         defer b.panel = null;
         while (p.state == .open and !b.eof and !b.stop.load(.acquire)) b.cond.waitUncancelable(b.c.io, &b.dock.mu);
-        if (p.state == .open) p.state = .closed;
+        if (p.state != .open) return;
+        p.state = .closed;
+        if (b.c.leave.now()) b.c.leave.unanswered.store(true, .release);
     }
 
     fn raw(ctx: *anyopaque, s: []const u8) void {
@@ -313,6 +325,9 @@ const Composer = struct {
             if (n > 0) fed = term.nowMs();
             if (n == 0 and !eof and term.nowMs() - fed >= esc) if (b.ed.parser.timeout()) |k| b.key(k) catch {};
             for (buf[0..n]) |x| if (b.ed.parser.feed(x)) |k| b.key(k) catch {};
+            const end = leaving.seen(eof);
+            if (end != .stay and !b.c.leave.now()) b.leave(end);
+            if (end == .lost) return; // (nobody sees it, and nothing can be typed)
             if (eof) {
                 b.eof = true;
                 b.stop.store(true, .release);
@@ -323,6 +338,33 @@ const Composer = struct {
             if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null) b.push(.job) catch {};
             if (!more) b.draw(&sb);
         }
+    }
+
+    /// The running step is the last one here (leaving.zig).
+    fn leave(b: *Composer, why: leaving.Why) void {
+        b.c.leave.set(why);
+        b.eof = true;
+        b.cond.signal(b.c.io);
+    }
+
+    /// What was typed and not sent is there again when the chat goes on.
+    fn unsent(b: *Composer) void {
+        b.dock.lock();
+        defer b.dock.unlock();
+        const gpa = b.c.gpa;
+        if (b.c.leave.line.len > 0) gpa.free(b.c.leave.line);
+        b.c.leave.line = "";
+        var all: std.ArrayList(u8) = .empty;
+        for (b.waiting.items.items) |x| if (x.what == .line) {
+            const s = x.what.line.full(gpa) catch continue;
+            defer gpa.free(s);
+            all.print(gpa, "{s}\n", .{s}) catch {};
+        };
+        if (b.ed.full(gpa)) |s| {
+            defer gpa.free(s);
+            all.appendSlice(gpa, s) catch {};
+        } else |_| {}
+        b.c.leave.line = all.toOwnedSlice(gpa) catch "";
     }
 
     fn key(b: *Composer, k: keys.Key) !void {
@@ -397,6 +439,7 @@ const Composer = struct {
                 _ = try b.ed.apply(k);
             } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.stop.store(true, .release) else try b.ed.setLine(""),
             .eof => if (b.ed.line().len == 0) {
+                if (b.busy) return b.leave(.closed);
                 b.eof = true;
                 b.cond.signal(b.c.io);
             } else {
@@ -626,10 +669,10 @@ const Composer = struct {
                 v.hint = "when you stop typing";
             }
         } else if (b.busy) {
-            v.empty = if (b.waiting.lines() > 0) "up edits what waits" ++ text.sep ++ "esc sends it now" else "Add a message" ++ text.sep ++ "esc stops it";
+            v.empty = if (b.eof) "ctrl+c closes it now" else if (b.waiting.lines() > 0) "up edits what waits" ++ text.sep ++ "esc sends it now" else "Add a message" ++ text.sep ++ "esc stops it";
             v.thought = sb.thought();
             v.spin = b.turn(now);
-            const what = if (b.stop.load(.acquire)) "Stopping" else sb.now();
+            const what = if (b.stop.load(.acquire)) "Stopping" else if (b.eof) "Finishing this step, then it closes" else sb.now();
             v.now = b.steady(what, now);
             v.at = if (b.far) 0 else now - b.lit_at; // (the light that runs over it redraws the row each time)
             if (std.mem.eql(u8, v.now, what)) v.read = sb.read;
@@ -795,6 +838,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
+    c.leave = .{};
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
     defer hist.deinit();
@@ -843,6 +887,7 @@ test "chat composer: a line finished during the work is taken; a command and the
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
+    c.leave = .{};
     c.disp.once = false;
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
@@ -872,6 +917,7 @@ test "chat composer: a pasted picture is a word in the line; Backspace takes it 
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
+    c.leave = .{};
     c.eng = .{ .remote = &r };
     c.attached = .{ .gpa = a, .io = c.io };
     defer c.attached.deinit();

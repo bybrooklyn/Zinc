@@ -91,7 +91,8 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     for ([_]i32{ filter, if (join) |j| j.info[1] else -1, if (join) |j| j.block[0] else -1 }) |fd| if (fd >= 0) try pass.append(a, .{ .handle = fd, .flags = .{ .nonblocking = false } });
     const t0 = ms(io);
     keepOwn();
-    var child = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore, .inherit_files = pass.items }) catch |e| {
+    // (a group of its own: a terminal that goes away ends the group in front of it, the step goes on)
+    var child = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore, .inherit_files = pass.items, .pgid = 0 }) catch |e| {
         if (join) |j| j.drop();
         return e;
     };

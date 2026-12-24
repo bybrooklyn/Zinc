@@ -19,6 +19,7 @@ const takeback = @import("takeback.zig");
 const btw = @import("btw.zig");
 const trim = @import("trim.zig");
 const journal = @import("journal.zig");
+const Leave = @import("leaving.zig").Leave;
 const clip = @import("clip.zig");
 const panel = @import("panel.zig");
 const hooks_zig = @import("hooks.zig");
@@ -140,6 +141,7 @@ pub const Chat = struct {
     step_level: ?think_level.Level = null, // for the next reply only
     owed: bool = false, // the last reply was all thinking: it is asked for its answer
     recovered: usize = 0, // the last messages came from journal.zig
+    leave: Leave = .{}, // the terminal is gone, or it is being closed: the running step is the last
     journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
     live: ?journal.Live = null, // where
     shortened: usize = 0, // how often room was made: places in the conversation from before mean nothing then
@@ -230,6 +232,7 @@ pub const Chat = struct {
         c.disp.deinit();
         c.convo.deinit();
         c.newConversation();
+        c.leave.deinit(c);
         c.pasted.clear(c.gpa);
     }
 
@@ -243,7 +246,10 @@ pub const Chat = struct {
     /// The next save starts a new stored conversation. The chat goes on (shorten.zig): what came
     /// into it, what the user allowed and the loaded skills stay.
     pub fn storeAnew(c: *Chat) void {
-        if (c.conv_id) |id| c.gpa.free(id);
+        if (c.conv_id) |id| {
+            c.leave.left(c, id);
+            c.gpa.free(id);
+        }
         if (c.conv_title.len > 0) c.gpa.free(c.conv_title);
         c.conv_id = null;
         c.conv_title = "";
@@ -469,8 +475,9 @@ pub const Chat = struct {
         c.tell();
         if (!c.disp.docked) c.disp.last = .none;
         if (c.coder != null) try c.save(); // the message is safe before the work begins
-        defer journal.done(c);
+        defer if (!c.leave.mid) journal.done(c);
         c.generate() catch |e| {
+            if (c.leave.mid) return e; // its steps are in the journal, for the chat that goes on
             // once tools ran the exchange stays: the files are changed, and the model has to know
             if (c.convo.msgs.items.len == at + 1 and c.shortened == cuts) _ = c.convo.pop() else try c.save();
             return e;
@@ -502,6 +509,10 @@ pub const Chat = struct {
         c.owed = false;
         while (try c.reply(false)) : (n += 1) {
             if (c.coder != null) journal.step(c, from);
+            if (c.leave.now()) {
+                c.leave.mid = true;
+                return error.ReplyFailed;
+            }
             if (c.owed) {
                 c.step_level = .off; // the thinking is done; only the answer is missing
                 continue;
@@ -515,7 +526,7 @@ pub const Chat = struct {
             }
             if (room) room = try c.madeRoom(); // (once it failed, not at every step again)
             try c.steered();
-        } else while (try c.heldBack()) while (try c.reply(false)) if (c.coder != null) journal.step(c, from);
+        } else while (!c.leave.now() and try c.heldBack()) while (try c.reply(false)) if (c.coder != null) journal.step(c, from);
         try c.startPlan();
     }
 
@@ -602,8 +613,9 @@ pub const Chat = struct {
             c.steps += 1;
             if (!std.mem.eql(u8, x.name, "read_file")) try show(sk, &pics);
             if (go and team == null and std.mem.eql(u8, x.name, subagent.name)) team = try subagent.runAll(c, a, calls, sk);
-            const r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, x.name, subagent.name)) team.?[i].? else try k.call(a, x, sk);
+            var r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, x.name, subagent.name)) team.?[i].? else try k.call(a, x, sk);
             if (r.picture) |p| try pics.append(a, p);
+            if (c.leave.unanswered.swap(false, .acq_rel)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[Nobody could answer: the user's terminal was gone. That is not a no: ask again if it still matters.]" });
             try c.convo.add(try c.resultOf(a, x.id, r));
             if (r.stop or sk.stop(sk.ctx)) go = false;
             r0.web = r0.web or k.web; // kept with the chat (saved.zig)
@@ -887,6 +899,7 @@ pub const Chat = struct {
                     };
                     try takeback.again(c, at);
                     c.began();
+                    defer if (!c.leave.mid) journal.done(c);
                     c.generate() catch |err| if (err != error.ReplyFailed) return err;
                     return true;
                 }
