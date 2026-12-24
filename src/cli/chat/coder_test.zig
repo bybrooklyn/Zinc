@@ -166,8 +166,14 @@ test "coder: read, edit after a yes, answer; /undo puts the file back" {
     const last = g.s.seen.items[2];
     for ([_][]const u8{ "a.txt, 2 lines:", "Changed a.txt at line 2.", "The user said no", "\"tool_call_id\": \"c1\"" }) |p| try has(last, p);
     // what a request starts with is the next one's start too: the prefix cache holds
-    const cut = std.mem.indexOf(u8, g.s.seen.items[1], "\"messages\"").?;
-    try testing.expectEqualStrings(g.s.seen.items[1][0..cut], last[0..cut]);
+    // (the thinking's room, a number between the two, changes from step to step: it is not in the prompt)
+    const second = g.s.seen.items[1];
+    const cut = std.mem.indexOf(u8, second, "\"max_tokens\"").?;
+    try testing.expectEqualStrings(second[0..cut], last[0..cut]);
+    const from = std.mem.indexOf(u8, second, "\"messages\"").?;
+    const upto = std.mem.trimEnd(u8, second[0..std.mem.lastIndexOfScalar(u8, second, ']').?], " \n").len; // a comma may follow
+    const same = std.mem.indexOf(u8, last, "\"messages\"").?;
+    try testing.expectEqualStrings(second[from..upto], last[same..][0 .. upto - from]);
     try has(g.out.written(), "-two");
     _ = try g.c.run(.undo);
     try testing.expectEqualStrings("one\ntwo\n", try g.file("a.txt"));

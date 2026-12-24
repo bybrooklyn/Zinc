@@ -89,8 +89,18 @@ pub const Backend = union(enum) {
 
 const Knobs = struct { params: *sampler.SampleParams, seed: *?u64, max: *usize };
 
-/// Thinking tokens for a step after the first, when the level is auto.
-const step_think = 512;
+/// Thinking tokens for a step after the first, when the level is auto. Until a file is changed
+/// the model may plan: the reply after the files were read is the one that designs. With 512
+/// tokens there (until 2026-12-24) it wrote faulty programs and spent its time on repairs.
+/// After that a short look at a result does; a failed check gets room to find the cause.
+fn stepThink(changed: bool, failed: bool) usize {
+    return if (!changed) think_level.high else if (failed) think_level.high / 2 else think_level.low * 2;
+}
+
+test "a step's thinking: room until the first change and after a failure, else little" {
+    try std.testing.expect(stepThink(false, false) == 8192 and stepThink(false, true) == 8192);
+    try std.testing.expect(stepThink(true, true) == 4096 and stepThink(true, false) == 1024);
+}
 
 pub const Chat = struct {
     gpa: std.mem.Allocator,
@@ -487,8 +497,7 @@ pub const Chat = struct {
                 c.step_level = .off; // the thinking is done; only the answer is missing
                 continue;
             }
-            // auto: the plan gets its thinking, a step after it a short look at the result
-            if (c.convo.think == .auto) c.step_level = .{ .tokens = if (c.troubled()) step_think * 3 else step_think };
+            if (c.convo.think == .auto) c.step_level = .{ .tokens = stepThink(c.convo.changedSince(from), c.troubled()) };
             if (try trim.run(c, trim.full(c))) try c.note("Old output set aside to stay fast: about {d}K tokens now.", .{c.eng.last().context / 1024});
             if (n == c.max_replies) {
                 c.cut = true;
