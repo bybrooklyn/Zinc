@@ -9,6 +9,8 @@ const Mode = @import("../../tools/settings.zig").Mode;
 const Result = @import("../../tools/tool.zig").Result;
 const tool = @import("../../tools/tool.zig");
 const shell_zig = @import("../../tools/shell.zig");
+const Jobs = @import("../../tools/jobs.zig").Jobs;
+const Job = @import("../../tools/jobs.zig").Job;
 const Picture = @import("../../tools/picture.zig").Picture;
 const Call = @import("convo.zig").Call;
 const Sink = @import("turn.zig").Sink;
@@ -35,7 +37,7 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
         var out: [8][]const u8 = undefined;
         for (&out, 0..) |*o, i| {
             const w: @TypeOf(with) = @bitCast(@as(u3, i));
-            o.* = files_json ++ "," ++ search_json ++ "," ++ @import("subagent.zig").json ++ (if (w.run) "," ++ run_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
+            o.* = files_json ++ "," ++ search_json ++ "," ++ @import("subagent.zig").json ++ (if (w.run) "," ++ run_json ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
         }
         break :blk out;
     };
@@ -47,7 +49,11 @@ const skill_json =
 ;
 
 const run_json =
-    \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: build, test, git, installs, downloads, anything search cannot do. A sandbox: the web works and other folders can be read when the command names them; this computer's services, the local network and the user's logins do not. Background processes end with the command. Over 32 KB of output keeps its start and end, and says where all of it is saved: read_file it. Paths show without the project's folder.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins: git push, gh, changing another folder, a program with a window or its own data"},"timeout":{"type":"integer","description":"seconds, 120 if not given; more only for a long build"}},"required":["command"]}}}
+    \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: build, test, git, installs, downloads, anything search cannot do. A sandbox: the web works and other folders can be read when the command names them; this computer's services, the local network and the user's logins do not. Processes left behind end with the command. Over 32 KB of output keeps its start and end, and says where all of it is saved: read_file it. Paths show without the project's folder.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins: git push, gh, changing another folder, a program with a window or its own data"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"},"timeout":{"type":"integer","description":"seconds to wait for it, 120 if not given; then it goes on in the background"}},"required":["command"]}}}
+;
+
+const background_json =
+    \\{"type":"function","function":{"name":"background","description":"Wait for a command that runs in the background, or stop it. Only when there is nothing else to do: you are told when it ends.","parameters":{"type":"object","properties":{"job":{"type":"integer"},"do":{"type":"string","enum":["wait","stop"]},"timeout":{"type":"integer","description":"seconds to wait, 600 if not given"}},"required":["job"]}}}
 ;
 
 const search_json =
@@ -134,12 +140,14 @@ pub const Coder = struct {
     ahead: bool = false, // undo has looked through the project once
     waited: i96 = 0, // for the user's answer, in this call
     skills: *Skills = &no_skills,
+    jobs: ?*Jobs = null, // commands that may outlive their call; null: each is waited for
 
     var no_skills: Skills = .{};
 
     pub const Answer = struct { text: []const u8, stop: bool = false, picture: ?Picture = null, step: ?@import("convo.zig").Step = null };
 
     pub fn deinit(c: *Coder) void {
+        if (c.jobs) |s| s.deinit(); // first: their /tmp goes next
         if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
         c.project.deinit();
     }
@@ -195,6 +203,8 @@ pub const Coder = struct {
         const json = try std.json.Stringify.valueAlloc(a, .{ .name = x.name, .arguments = x.args }, .{});
         if (sink.tool) |f| try f(sink.ctx, json, r.summary, if (shown) "" else r.preview, r.ok, ms);
         r.text = try c.after(a, x, r.text, r.ok);
+        const more = try c.news(a);
+        if (more.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", more });
         if (sink.tool_all) |f| try f(sink.ctx, r.text);
         return .{ .text = r.text, .picture = r.picture, .step = .{ .sum = r.summary, .show = r.preview, .ok = r.ok, .ms = ms } };
     }
@@ -262,6 +272,7 @@ pub const Coder = struct {
         if (v != .object) return bad(a, x.name, "its arguments are not a JSON object");
         const o = v.object;
         if (std.mem.eql(u8, x.name, "run_command")) return c.shell(a, o, sink);
+        if (std.mem.eql(u8, x.name, "background")) return c.background(a, o, sink);
         if (std.mem.eql(u8, x.name, ask_zig.name)) {
             const f = sink.questions orelse return bad(a, x.name, "nobody is here to answer: decide yourself and say what you chose");
             const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
@@ -427,12 +438,15 @@ pub const Coder = struct {
         const shown: []const []const u8 = if (outside) &.{} else try rules.elsewhere(a, &c.where(false), cmd);
         for (shown) |p| c.private = c.private or places.within(p, c.home);
         var stays: std.ArrayList(Stay) = .empty;
+        const since = c.project.undo.steps.items.len;
         const watch = if (reads) null else undo_watch.begin(&c.project.undo) catch |e| blk: {
             if (e == error.OutOfMemory) return e;
             try stays.append(a, .{ .not_kept = .disk });
             break :blk null;
         };
-        const ran = shell_zig.run(a, c.project.io, .{
+        const asked = if (o.get("background")) |v| v == .bool and v.bool else false;
+        const limit_s = c.limit(count(o, "timeout", 120));
+        const opts: shell_zig.Options = .{
             .root = c.project.root,
             .command = cmd,
             .outside = outside,
@@ -444,10 +458,29 @@ pub const Coder = struct {
             .net = if ((c.web or c.private) and !(q != null and c.mode == .manual)) .ask else .open,
             .may = Gate.may,
             .may_ctx = &gate,
-            .timeout_s = c.limit(count(o, "timeout", 120)),
+            .timeout_s = limit_s,
             .stop = sink.stop,
             .stop_ctx = sink.ctx,
-        });
+        };
+        var late = false;
+        const ran = if (c.jobs) |s| blk: {
+            const j = s.start(first, opts) catch |e| break :blk @as(anyerror!shell_zig.Out, e);
+            // (one meant for the background still gets a moment: most mistakes show at once)
+            const over = s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true;
+            if (!over) {
+                if (!reads) {
+                    try stays.append(a, .{ .not_kept = .later });
+                    if (watch) |w| undo_watch.end(&c.project.undo, w, stays.items) catch |e| if (e == error.OutOfMemory) return e;
+                }
+                c.web = c.web or try rules.foreign(a, cmd, outside);
+                return c.goesOn(a, j, asked);
+            }
+            defer j.drop();
+            late = j.late;
+            var r = j.got catch |e| break :blk @as(anyerror!shell_zig.Out, e);
+            r.text = try a.dupe(u8, r.text);
+            break :blk @as(anyerror!shell_zig.Out, r);
+        } else shell_zig.run(a, c.project.io, opts);
         if (!reads) {
             if (ran) |r| try takeback.elsewhere(a, cmd, outside, r, &stays) else |_| {}
             if (watch) |w| undo_watch.end(&c.project.undo, w, stays.items) catch |e| {
@@ -459,16 +492,95 @@ pub const Coder = struct {
         const end = switch (r.end) {
             .exited => try std.fmt.allocPrint(a, "exit {d}", .{r.code}),
             .timeout => try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}),
-            .stopped => if (r.code == 126) "stopped" else "stopped by the user",
+            .stopped => if (late) try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}) else if (r.code == 126) "stopped" else "stopped by the user",
         };
         try c.project.printed(r.text);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         return .{
             .ok = r.end == .exited and r.code == 0,
-            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "" }),
+            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", try c.missing(a, since) }),
             .summary = try std.mem.concat(a, u8, &.{ if (outside) "Ran outside the sandbox: " else "Ran ", first }),
             .preview = if (r.end == .exited and r.code == 0) try ending(a, "", r.text, 3) else try ending(a, end, r.text, 4),
         };
+    }
+
+    /// What the model hears when a command deleted files of the user's; copies lie in its /tmp.
+    /// It has done that to a test file whose name it wanted for a script of its own.
+    fn missing(c: *Coder, a: Allocator, since: usize) ![]const u8 {
+        const l = try c.project.undo.lost(a, since);
+        if (l.len == 0) return "";
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "\n[This deleted files that were here before you:");
+        var kept: usize = 0;
+        for (l, 0..) |x, i| {
+            if (i == 10) {
+                try out.print(a, " and {d} more", .{l.len - i});
+                break;
+            }
+            try out.print(a, "{s} {s}", .{ if (i == 0) "" else ",", x.path });
+            const to = try std.fs.path.join(a, &.{ c.tmp orelse continue, "deleted", x.path });
+            const s = c.project.undo.text(a, x.was.file) catch continue;
+            std.Io.Dir.cwd().createDirPath(c.project.io, std.fs.path.dirname(to).?) catch continue;
+            std.Io.Dir.cwd().writeFile(c.project.io, .{ .sub_path = to, .data = s }) catch continue;
+            kept += 1;
+        }
+        try out.print(a, ". Unless the user asked for that, bring them back now{s}. Either way say in your answer that they were deleted or restored.]", .{if (kept == l.len) ": copies are in /tmp/deleted" else if (kept > 0) ": copies are in /tmp/deleted, and git restore has the others" else ": git restore has them"});
+        return out.items;
+    }
+
+    /// What the model hears of a command that goes on without it.
+    fn goesOn(c: *const Coder, a: Allocator, j: *const Job, asked: bool) !Result {
+        return .{
+            .ok = true,
+            .text = try std.fmt.allocPrint(a, "{s} as job {d}. What it prints: read_file /tmp/job-{d}.txt. {s}", .{
+                if (asked) "It runs in the background" else "It is still running and goes on in the background",
+                j.id,
+                j.id,
+                if (c.user) "You will be told when it ends, so do something else meanwhile, or end your turn." else "If you need its result, wait for it with the tool background: what still runs when you finish is ended.",
+            }),
+            .summary = try std.fmt.allocPrint(a, "In the background, job {d}: {s}", .{ j.id, j.name }),
+        };
+    }
+
+    /// The tool `background`: wait for a job, or stop it.
+    fn background(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
+        const s = c.jobs orelse return bad(a, "background", "nothing can run in the background here");
+        const id = count(o, "job", 0);
+        const j = s.get(@intCast(@min(id, std.math.maxInt(u32)))) orelse return bad(a, "background", try std.fmt.allocPrint(a, "there is no job {d}", .{id}));
+        if (std.mem.eql(u8, tool.str(o, "do") orelse "wait", "stop")) j.halt.store(true, .release);
+        if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "Waiting for job {d}: {s}", .{ j.id, j.name }));
+        const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
+        const most = @as(i96, c.limit(count(o, "timeout", 600))) * std.time.ns_per_s;
+        while (!j.done.load(.acquire)) {
+            if (sink.stop(sink.ctx)) return .{ .ok = false, .text = "The user stopped the waiting. The job goes on.", .summary = try std.fmt.allocPrint(a, "Stopped waiting for job {d}", .{j.id}) };
+            if (std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 > most) return .{ .ok = true, .text = try std.fmt.allocPrint(a, "Job {d} is still running, {d} s by now.", .{ j.id, @divTrunc(j.ms(), 1000) }), .summary = try std.fmt.allocPrint(a, "Job {d} is still running", .{j.id}) };
+            std.Io.sleep(c.project.io, .fromMilliseconds(30), .awake) catch {};
+        }
+        j.told = true;
+        const how, const text = try ended(a, j);
+        const good = if (j.got) |r| r.end == .exited and r.code == 0 else |_| false;
+        return .{ .ok = good, .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]", .{ text, if (text.len == 0 or text[text.len - 1] == '\n') "" else "\n", how }), .summary = try std.fmt.allocPrint(a, "Job {d} ended: {s}", .{ j.id, j.name }), .preview = try ending(a, if (good) "" else how, text, 3) };
+    }
+
+    /// How a job ended, and what it printed.
+    fn ended(a: Allocator, j: *Job) !struct { []const u8, []const u8 } {
+        const r = j.got catch |e| return .{ @errorName(e), "" };
+        const how = if (r.end == .exited) try std.fmt.allocPrint(a, "exit {d}", .{r.code}) else "stopped";
+        return .{ try std.fmt.allocPrint(a, "{s} after {d} s", .{ how, r.ms / 1000 }), r.text };
+    }
+
+    /// The jobs that ended since the model last heard of them; "": none.
+    pub fn news(c: *Coder, a: Allocator) ![]const u8 {
+        const s = c.jobs orelse return "";
+        var out: std.ArrayList(u8) = .empty;
+        while (s.news()) |j| {
+            j.told = true;
+            const how, const text = try ended(a, j);
+            const cut = text[text.len - @min(text.len, 1500) ..];
+            const from = if (cut.len == text.len) 0 else if (std.mem.indexOfScalar(u8, cut, '\n')) |i| i + 1 else 0;
+            try out.print(a, "[Job {d} ended, {s}: {s}. All it printed: read_file /tmp/job-{d}.txt. The end of it:\n{s}]\n", .{ j.id, how, j.name, j.id, std.mem.trimEnd(u8, cut[from..], "\n") });
+        }
+        return out.items;
     }
 
     /// A question about a command: why it is asked, and what "always" would cover.

@@ -23,6 +23,7 @@ pub const Key = union(enum) {
     tab,
     back_tab, // Shift+Tab
     newline_ctrl, // Ctrl+J
+    background, // Ctrl+B: the running command goes on without the chat; with none, one to the left
     history_search, // Ctrl+R
     expand_last, // Ctrl+O
     think_view, // Ctrl+T
@@ -172,7 +173,7 @@ pub const Parser = struct {
             0x7f, 0x08 => .backspace,
             0x01 => .home,
             0x05 => .end,
-            0x02 => .left,
+            0x02 => .background, // Ctrl+B
             0x06 => .right,
             0x10 => .up,
             0x0e => .down,

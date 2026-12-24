@@ -33,6 +33,7 @@ pub const Cmd = union(enum) {
     compact: []const u8, // what to keep above all
     skills,
     hooks: []const u8, // empty: list; add: the project's
+    tasks: []const u8, // empty: list; N: its output; stop N
     mcp: []const u8, // empty: list; NAME: its tools; add [NAME]: the project's
     find: []const u8, // search the project's files for it
     exit,
@@ -73,6 +74,7 @@ pub const list = [_]Named{
     .{ .name = "/skills", .desc = "the skills this chat can load, or you run as /name" },
     .{ .name = "/mcp", .desc = "MCP servers and their tools", .arg = .optional },
     .{ .name = "/hooks", .desc = "your Claude Code hooks, and the project's", .arg = .optional },
+    .{ .name = "/tasks", .desc = "what runs in the background (ctrl+b sends a command there)", .arg = .optional },
     .{ .name = "/find", .desc = "search the project's files for text", .arg = .needed },
 };
 
@@ -159,6 +161,7 @@ pub const help =
     \\    /instructions            the AGENTS.md and CLAUDE.md files it follows
     \\    /skills  /mcp [NAME]     what it can load; tool servers (/mcp add: the ones in .mcp.json)
     \\    /hooks                   your Claude Code hooks (/hooks add: the project's too)
+    \\    /tasks                   what runs in the background (/tasks 1: its output, /tasks stop 1)
     \\
     \\  settings
     \\    /config                  start mode, thinking, notifications
@@ -293,6 +296,7 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "skills")) return .skills;
     if (eq(name, "mcp")) return .{ .mcp = arg };
     if (eq(name, "hooks")) return .{ .hooks = arg };
+    if (eq(name, "tasks")) return .{ .tasks = arg };
     if (eq(name, "find")) return if (arg.len > 0) .{ .find = arg } else .{ .bad = "/find TEXT" };
     if (eq(name, "exit") or eq(name, "quit") or eq(name, "q")) return .exit;
     return .{ .bad = unknown };
