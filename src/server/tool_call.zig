@@ -4,8 +4,13 @@
 //! (the vendor's rule: "75001" for a string parameter must not turn into a number).
 const std = @import("std");
 const pyjson = @import("../tok/pyjson.zig");
+const param_kind = @import("../tok/param_kind.zig");
 const chat = @import("../tok/chat.zig");
 const Value = std.json.Value;
+
+test {
+    _ = param_kind;
+}
 
 pub const Parsed = struct {
     name: []const u8, // points into the input
@@ -31,33 +36,20 @@ fn field(v: ?Value, key: []const u8) ?Value {
     return if (val == .object) val.object.get(key) else null;
 }
 
-/// The JSON type the tools declare for `name`'s parameter `key`. Handles OpenAI
+/// What the tools declare for `name`'s parameter `key`. Handles OpenAI
 /// (`function.parameters`), bare, and Anthropic (`input_schema`) tool shapes.
-fn declaredType(tools: ?Value, name: []const u8, key: []const u8) ?[]const u8 {
-    const list = tools orelse return null;
-    if (list != .array) return null;
+fn declared(tools: ?Value, name: []const u8, key: []const u8) param_kind.Kinds {
+    const list = tools orelse return .{};
+    if (list != .array) return .{};
     for (list.array.items) |t| {
         const f = field(t, "function") orelse t;
         const n = field(f, "name") orelse continue;
         if (n != .string or !std.mem.eql(u8, n.string, name)) continue;
         const schema = field(f, "parameters") orelse field(f, "input_schema");
         const ps = field(schema, "properties") orelse continue; // a stub (lazy MCP): keep looking
-        const ty = field(field(ps, key), "type") orelse continue;
-        switch (ty) {
-            .string => |s| return s,
-            .array => |alts| { // e.g. ["string", "null"]: a string wins, else the first
-                var first: ?[]const u8 = null;
-                for (alts.items) |a| {
-                    if (a != .string) continue;
-                    if (std.mem.eql(u8, a.string, "string")) return "string";
-                    if (first == null) first = a.string;
-                }
-                return first;
-            },
-            else => return null,
-        }
+        return param_kind.of(schema, field(ps, key) orelse continue);
     }
-    return null;
+    return .{};
 }
 
 /// Drop the one newline the format puts after `>` and before `</parameter>`.
@@ -203,9 +195,8 @@ pub fn check(alloc: std.mem.Allocator, body: []const u8, tools: ?Value) !Check {
 
         var rendered: std.ArrayList(u8) = .empty;
         errdefer rendered.deinit(alloc);
-        const ty = declaredType(tools, name, key) orelse "string";
         const typed = std.mem.trim(u8, value, " \t\r\n");
-        if (!std.mem.eql(u8, ty, "string") and isJson(alloc, typed)) {
+        if (declared(tools, name, key).json(typed) and isJson(alloc, typed)) {
             try rendered.appendSlice(alloc, typed);
         } else try utf8String(alloc, &rendered, value);
         const slot = try seen.getOrPut(alloc, key);
@@ -224,6 +215,19 @@ pub fn check(alloc: std.mem.Allocator, body: []const u8, tools: ?Value) !Check {
         @import("tool_fail.zig").note(f.kind, if (f.detail.len > 0) f.detail else name);
     }
     return .{ .call = .{ .name = name, .arguments = try args.toOwnedSlice(alloc) }, .fault = fault };
+}
+
+test "a parameter without a plain type is still what its schema says" {
+    const a = std.testing.allocator;
+    const v = try std.json.parseFromSlice(Value, a,
+        \\[{"name":"find","input_schema":{"type":"object","properties":{
+        \\ "limit":{"anyOf":[{"type":"integer"},{"type":"null"}]}, "tags":{"anyOf":[{"type":"array"},{"type":"null"}]},
+        \\ "level":{"enum":[1,2,3]}, "on":{"$ref":"#/$defs/B"}, "zip":{"type":["string","null"]}},"$defs":{"B":{"type":"boolean"}}}}]
+    , .{});
+    defer v.deinit();
+    const c = try parse(a, "<function=find>\n<parameter=limit>\n5\n</parameter>\n<parameter=tags>\n[\"a\"]\n</parameter>\n<parameter=level>\n2\n</parameter>\n<parameter=on>\ntrue\n</parameter>\n<parameter=zip>\n75001\n</parameter>\n</function>", v.value);
+    defer c.deinit(a);
+    try std.testing.expectEqualStrings("{\"limit\": 5, \"tags\": [\"a\"], \"level\": 2, \"on\": true, \"zip\": \"75001\"}", c.arguments);
 }
 
 test "values are typed by the schema and stay strings otherwise" {

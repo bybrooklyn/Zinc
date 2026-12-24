@@ -5,6 +5,7 @@
 const std = @import("std");
 const ctl = @import("ctl.zig");
 const pyjson = @import("pyjson.zig");
+const param_kind = @import("param_kind.zig");
 const Value = std.json.Value;
 
 pub const Id = u16;
@@ -166,7 +167,7 @@ const Compiler = struct {
                 try key.print(c.a, "{s}>\n", .{kv.key_ptr.*});
             } else try pyjson.string(c.a, &key, kv.key_ptr.*);
             try keys.append(c.a, key.items);
-            const raw = tool and isRaw(kv.value_ptr.*);
+            const raw = tool and param_kind.of(c.root, kv.value_ptr.*).text(); // as tool_call.zig reads it
             const n = if (raw) try c.rawNode(kv.value_ptr.*) else try c.node(kv.value_ptr.*);
             try nodes.append(c.a, .{ .node = n, .required = required(req, kv.key_ptr.*), .raw = raw });
         }
@@ -299,27 +300,6 @@ fn required(req: ?Value, key: []const u8) bool {
     if (r != .array) return false;
     for (r.array.items) |x| if (x == .string and std.mem.eql(u8, x.string, key)) return true;
     return false;
-}
-
-/// tool_call.zig's rule: a declared string (also in a type list) or no type is raw text.
-fn isRaw(v: Value) bool {
-    if (v != .object) return true;
-    const t = v.object.get("type") orelse return v.object.get("enum") == null or isStringEnum(v);
-    switch (t) {
-        .string => |s| return std.mem.eql(u8, s, "string"),
-        .array => |list| {
-            for (list.items) |x| if (x == .string and std.mem.eql(u8, x.string, "string")) return true;
-            return false;
-        },
-        else => return true,
-    }
-}
-
-fn isStringEnum(v: Value) bool {
-    const e = v.object.get("enum").?;
-    if (e != .array) return true;
-    for (e.array.items) |x| if (x != .string) return false;
-    return true;
 }
 
 /// Nodes every grammar has.
