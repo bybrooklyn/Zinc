@@ -69,23 +69,51 @@ test "check: a change that breaks its file hears so, an old error is not told ag
     try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "a", "fi"));
 }
 
-test "check: by the rules of run_command: a plugin's no, plan mode and Manual hold" {
+test "check: by the rules of run_command: a plugin's no, a hook's, and plan mode hold" {
     var b: Bench = undefined;
     try b.init();
     defer b.deinit();
     try b.put("run.sh", "a\n");
     b.k.plugins.rules = &.{.{ .start = &.{ "bash", "-n" }, .say = "In this project run x instead of bash -n." }};
     try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "a", "fi"));
-    b.k.plugins.rules = &.{};
     b.k.mode = .manual;
-    try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "fi", "done"));
+    try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "fi", "esac"));
+    b.k.plugins.rules = &.{};
     b.k.mode = .auto;
     b.k.planning = true;
-    try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "done", "then"));
+    try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "esac", "then"));
     // JSON needs no program
     try b.put("a.json", "{\"a\": 1}\n");
     const r = try b.edit("a.json", "1", "1,,");
     try testing.expect(std.mem.startsWith(u8, r, "Changed a.json at line 1.\n[An error that was not there before]\na.json:1:"));
+}
+
+test "check: in Manual what only reads the file runs without a question, what builds does not" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var b: Bench = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    b.k.mode = .manual;
+    try b.put("run.sh", "a\n");
+    try testing.expect(std.mem.indexOf(u8, try b.edit("run.sh", "a", "fi"), "\n[bash finds 1 error that was not there before]\n") != null);
+    // a tsc that is quick and was seen, but would leave a trace: it does not run
+    try b.put("node_modules/.bin/tsc", "#!/bin/bash\necho ran > trace\necho 'src/a.ts(1,1): error TS1005: bad.'\nexit 1\n");
+    try b.tmp.dir.setFilePermissions(io, "p/node_modules/.bin/tsc", .fromMode(0o755), .{});
+    try b.put("tsconfig.json", "{}");
+    try b.put("src/a.ts", "// one\n");
+    b.k.checks.saw("tsc --noEmit", 300);
+    try testing.expectEqualStrings("Changed src/a.ts at line 1.", try b.edit("src/a.ts", "one", "two"));
+    try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "p/trace", .{}));
+    // unless the user allowed that very command for good
+    b.k.allow_file = try std.fs.path.join(a, &.{ b.k.cache.?, "..", "allowed.json" });
+    try @import("allowed.zig").add(a, io, b.k.allow_file, b.k.project.root, .{ .text = "./node_modules/.bin/tsc", .outside = false });
+    try testing.expect(std.mem.indexOf(u8, try b.edit("src/a.ts", "two", "three"), "\n[tsc finds ") != null);
+    try b.tmp.dir.access(io, "p/trace", .{});
+    // and a rustfmt that the project brings itself is no check that only reads
+    try b.put("rust-toolchain.toml", "[toolchain]\npath = \"mine\"\n");
+    try b.put("a.rs", "fn f() {}\n");
+    try testing.expectEqualStrings("Changed a.rs at line 1.", try b.edit("a.rs", "{}", "{ let x = ; }"));
 }
 
 test "check: the project's own once it was seen to be quick, after the last change of a reply" {

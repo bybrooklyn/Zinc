@@ -165,7 +165,7 @@ fn general(raw: []const u8) ?Head {
     if (placeAt(l)) |p| {
         var rest = std.mem.trimStart(u8, l[p.end..], ": ");
         if (begins(rest, "- ")) rest = rest[2..]; // tsc on a terminal
-        if (rest.len == 0) return null;
+        if (rest.len == 0 or isEcho(l)) return null;
         const s = sev(rest) orelse Sev{ .kind = .err, .msg = rest };
         const known = sev(rest) != null or isCode(rest) or std.mem.endsWith(u8, rest, "Error)") or // ruff; Ruby
             ((std.mem.endsWith(u8, p.file, ".go") or std.mem.endsWith(u8, p.file, ".lua")) and l[p.end] == ':' and !begins(rest, "0x")) or
@@ -266,7 +266,7 @@ fn grow(lines: Lines, from: usize, in: usize) usize {
             j += 1;
         } else if (general(l) != null) {
             break;
-        } else if (isStep(l)) {
+        } else if (isStep(l) or isEcho(l)) {
             j += 1;
         } else if (listAfter(lines, j)) |k| {
             j = k;
@@ -285,6 +285,12 @@ fn listAfter(lines: Lines, j: usize) ?usize {
     var k = j + 1;
     while (k < lines.len and begins(std.mem.trimStart(u8, lines[k], " "), "from ")) k += 1;
     return if (k < lines.len and begins(std.mem.trimStart(u8, lines[k], " "), "•")) k else null;
+}
+
+/// bash: "a.sh: line 3: `fi'", the code of the error before
+fn isEcho(l: []const u8) bool {
+    const p = placeAt(l) orelse return false;
+    return begins(l[p.end..], ": `") and begins(l[p.file.len..], ": line ");
 }
 
 /// zig: "/w/a.zig:3:5: 0x12db539 in main (a.zig)"

@@ -356,8 +356,10 @@ terminal's process, not in the server.
   TOML and JSON. Only when there are errors is the old text checked too, laid over the file in the sandbox.
   For the project: `cargo check`, `go vet` or `go build`, `tsc`, once the model itself ran the tool in this
   chat and it took under 2.5 s, after the last change of a reply.
-  A check runs where `run_command` does and by its rules: not in plan mode, not in Manual unless it is
-  allowed for good, not against a plugin's rule or a hook. One that was slow is left alone.
+  A check runs where `run_command` does and by its rules: not in plan mode, not against a plugin's rule or
+  a hook. The checks of one file see the project read-only and have no network; they run in Manual too,
+  without a question, but for Godot, which opens the whole project. In Manual `cargo`, `go` and `tsc` run
+  only when that command is allowed for good. One that was slow twice is left alone.
 
 ### Undo (src/tools/undo*.zig, src/cli/chat/takeback.zig)
 

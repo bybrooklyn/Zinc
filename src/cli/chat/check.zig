@@ -3,7 +3,8 @@
 //! `files` read only the one file, in some 20 ms, after each change. `projects` see the whole
 //! project (cargo, go, tsc): only once the model itself ran the tool in this chat and it was
 //! quick, and after the last change of a reply, for those before it may not fit together yet.
-//! All run in run_command's sandbox and by its rules: what would ask there does not run here.
+//! All run in run_command's sandbox and by its rules: what would ask there does not run here,
+//! but for Manual, where `files` go on: they only read.
 const std = @import("std");
 const shell = @import("../../tools/shell.zig");
 const errors = @import("../../tools/errors.zig");
@@ -18,19 +19,20 @@ const Sink = @import("turn.zig").Sink;
 const hooks = @import("hooks.zig");
 const Allocator = std.mem.Allocator;
 
-const One = struct { ends: []const u8, needs: []const u8, cmd: []const u8, then: []const u8 = "" };
-/// The first whose program is there. None of them runs the file, or writes in the project.
+const One = struct { ends: []const u8, needs: []const u8, cmd: []const u8, then: []const u8 = "", pure: bool = true };
+/// The first whose program is there. The project is read-only for them, and there is no network.
+/// `pure`: it reads the file and runs nothing of the project's; those run in Manual too.
 const files = [_]One{
     .{ .ends = "zig zon", .needs = "zig", .cmd = "zig ast-check" },
     .{ .ends = "py", .needs = "ruff", .cmd = "ruff check --select E9,F82 --no-cache --output-format concise" },
     .{ .ends = "py", .needs = "python3", .cmd = "python3 -I -X pycache_prefix=/tmp/pycache -m py_compile" },
     .{ .ends = "js mjs cjs", .needs = "node", .cmd = "node --check" },
-    .{ .ends = "ts tsx mts cts jsx", .needs = "bun", .cmd = "bun build --no-bundle --outfile=/dev/null" },
+    .{ .ends = "ts tsx mts cts jsx", .needs = "bun", .cmd = "bun build --no-bundle --no-macros --outfile=/dev/null" },
     .{ .ends = "go", .needs = "gofmt", .cmd = "gofmt -e -l" },
     .{ .ends = "rs", .needs = "rustfmt", .cmd = "rustfmt --emit stdout --edition", .then = " >/dev/null" },
     .{ .ends = "c", .needs = "cc", .cmd = "cc -fsyntax-only -I. -Iinclude -Isrc" },
     .{ .ends = "sh bash", .needs = "bash", .cmd = "bash -n" },
-    .{ .ends = "gd", .needs = "godot", .cmd = "godot --headless --check-only --script" },
+    .{ .ends = "gd", .needs = "godot", .cmd = "godot --headless --check-only --script", .pure = false },
     .{ .ends = "lua", .needs = "luac", .cmd = "luac -p" },
     .{ .ends = "rb", .needs = "ruby", .cmd = "ruby -c" },
     .{ .ends = "php", .needs = "php", .cmd = "php -l" },
@@ -156,7 +158,7 @@ fn one(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !?Said {
     // (Godot knows the project's classes only once the editor has listed them)
     if (gd) c.project.dir.access(c.project.io, ".godot/global_script_class_cache.cfg", .{}) catch return null;
     const cmd = try std.fmt.allocPrint(a, "{s} {s}{s}{s}{s}", .{ f.cmd, if (std.mem.eql(u8, f.ends, "rs")) try edition(c, a, plan.rel) else "", if (gd) "res://" else if (plan.rel[0] == '-') "./" else "", try word(a, plan.rel), f.then });
-    if (!try mayRun(c, a, cmd, sink)) return null;
+    if (!try mayRun(c, a, cmd, f.pure and !try ownRust(c, a, plan.rel), sink)) return null;
     const now = try see(c, a, cmd, .{ .look = true, .limit_s = 3 }, sink) orelse {
         c.checks.slow[i] += @intFromBool(!sink.stop(sink.ctx));
         return null;
@@ -188,6 +190,17 @@ fn edition(c: *Coder, a: Allocator, rel: []const u8) ![]const u8 {
     return "2021 ";
 }
 
+/// Whether rustup would take rustfmt out of the project itself.
+fn ownRust(c: *Coder, a: Allocator, rel: []const u8) !bool {
+    if (!std.mem.endsWith(u8, rel, ".rs")) return false;
+    for ([_][]const u8{ "rust-toolchain.toml", "rust-toolchain" }) |n| {
+        const d = try up(c, a, rel, n) orelse continue;
+        const text = c.project.loadMax(a, try std.fs.path.join(a, &.{ d, n }), 1 << 16) catch return true;
+        if (std.mem.indexOf(u8, text, "path") != null) return true;
+    }
+    return false;
+}
+
 /// Without what a look at one file alone gets wrong.
 fn real(a: Allocator, all: []const errors.Block, rel: []const u8) ![]errors.Block {
     var out: std.ArrayList(errors.Block) = .empty;
@@ -195,6 +208,7 @@ fn real(a: Allocator, all: []const errors.Block, rel: []const u8) ![]errors.Bloc
         if (b.kind != .err or b.file.len == 0) continue;
         // C without its flags: nothing after this can be trusted
         if (std.mem.endsWith(u8, rel, ".c") and tools.isMissing(b.msg)) return &.{};
+        if (std.mem.eql(u8, b.msg, "Macros are disabled")) continue; // bun's would run code of the project
         if (std.mem.endsWith(u8, rel, ".js") and std.mem.indexOf(u8, b.msg, "token '<'") != null) return &.{}; // React in .js
         // Godot: classes made since the editor's list, and autoloads. By custom they begin with a capital
         if (std.mem.endsWith(u8, rel, ".gd")) if (for ([_][]const u8{ "Identifier \"", "Identifier not found: ", "find type \"", "resolve class \"" }) |x| {
@@ -263,7 +277,7 @@ fn up(c: *Coder, a: Allocator, rel: []const u8, what: []const u8) Allocator.Erro
 }
 
 fn runBig(c: *Coder, a: Allocator, b: Which, sink: Sink) !?Seen {
-    if (!try mayRun(c, a, b.cmd, sink)) return null;
+    if (!try mayRun(c, a, b.cmd, false, sink)) return null;
     if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Check with ", b.name }));
     const s = &c.checks.big[b.i];
     // a build script may write anywhere, so /undo has to know
@@ -319,11 +333,12 @@ fn see(c: *Coder, a: Allocator, cmd: []const u8, h: How, sink: Sink) !?Seen {
     return .{ .lines = f.lines, .all = f.all, .code = r.code, .ms = @intCast(@divTrunc(std.Io.Clock.awake.now(c.project.io).nanoseconds - t0, std.time.ns_per_ms)) };
 }
 
-/// As run_command would without a question.
-fn mayRun(c: *Coder, a: Allocator, cmd: []const u8, sink: Sink) !bool {
+/// As run_command would without a question. Manual asks about every command, but not about a
+/// `pure` one: the user said yes to the change, and this only reads it.
+fn mayRun(c: *Coder, a: Allocator, cmd: []const u8, pure: bool, sink: Sink) !bool {
     if (c.planning or c.cache == null) return false;
     if (try c.plugins.refuses(a, cmd) != null) return false;
-    if (try c.weigh(a, cmd, false, "", sink) != null) return false;
+    if (try c.weigh(a, cmd, false, "", sink)) |q| if (!pure or q.why.len > 0) return false;
     const h = c.hooks orelse return true;
     if (!h.any(.PreToolUse)) return true;
     var args: std.json.ObjectMap = .empty;
