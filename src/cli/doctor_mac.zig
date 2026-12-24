@@ -47,6 +47,6 @@ pub fn machine(r: anytype) !void {
     } else try r.line(.warn, "GPU", "no Metal device: everything runs on the CPU", .{});
     const pl = pm.plan(qwen4, pm.qwen4_weights, .{ .ram = m.total, .working_set = ws }, 8192);
     try r.line(if (pl.cpu_budget >= pl.min_file) .ok else .warn, "experts", "{d:.1} GiB fits beside the int8 trunk ({d:.1}), 8K context and the PLE cache; smallest file {d:.1} GiB", .{ gib(pl.cpu_budget), gib(pl.trunk), gib(pl.min_file) });
-    try r.fix("on the Linux box: zn compile --budget-gib {d:.1}, then copy the file here (docs/32)", .{@min(gib(pl.cpu_budget), 15)});
+    try r.fix("to make a file that fits: zn compile --budget-gib {d:.1} on a computer with more RAM (docs/32)", .{@min(gib(pl.cpu_budget), 15)});
     if (ws > 0 and pl.gpu_budget < pl.min_file) try r.fix("for experts on the GPU: sudo sysctl iogpu.wired_limit_mb=12288 raises Metal's working set", .{});
 }

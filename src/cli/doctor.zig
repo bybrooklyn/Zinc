@@ -32,6 +32,7 @@ pub const Report = struct {
     out: *std.Io.Writer,
     color: bool,
     all: bool = false, // --verbose: also what is not in use
+    instead: []const u8 = "", // a provider's model that answers in zinc: its own is not needed then
     blocks: usize = 0,
     warns: usize = 0,
 
@@ -48,6 +49,18 @@ pub const Report = struct {
     }
     pub fn fix(r: *Report, comptime fmt: []const u8, args: anytype) !void {
         try r.out.print("                  " ++ fmt ++ "\n", args);
+    }
+    /// The last words, and whether something is in the way.
+    fn verdict(r: *Report) !bool {
+        const s = if (r.blocks == 1) "" else "s";
+        if (r.blocks > 0 and r.instead.len > 0) {
+            try r.out.print("\nZinc can run here: {s} answers. For its own model there {s} {d} thing{s} to fix: the FAIL line{s} above.\n", .{ r.instead, if (r.blocks == 1) "is" else "are", r.blocks, s, s });
+        } else if (r.blocks > 0) {
+            try r.out.print("\n{d} thing{s} to fix before Zinc can run: the FAIL line{s} above. `zn setup` does the downloads.\n", .{ r.blocks, s, s });
+        } else if (r.warns > 0) {
+            try r.out.print("\nZinc can run here. {d} thing{s} could be better: the warn line{s} above.\n", .{ r.warns, if (r.warns == 1) "" else "s", if (r.warns == 1) "" else "s" });
+        } else try r.out.writeAll("\nZinc can run here.\n");
+        return r.blocks > 0 and r.instead.len == 0;
     }
     fn section(r: *Report, name: []const u8) !void {
         if (r.color) try r.out.print("\n\x1b[1;36m{s}\x1b[0m\n", .{name}) else try r.out.print("\n{s}\n", .{name});
@@ -83,6 +96,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
         }
     }
     var r: Report = .{ .out = out, .color = libc.isatty(1) != 0, .all = all };
+    const others: @import("providers/store.zig").Store = .load(a, io, try std.fmt.allocPrint(a, "{s}/providers.json", .{data}));
+    if (others.d.pick(others.d.main)) |x| r.instead = x.model.label();
     var pf: preflight.Result = .{};
     // the drivers answer in children (doctor_gpu.zig): a stuck one cannot hang the report
     const t0 = monoNs();
@@ -126,13 +141,9 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
     if (@import("builtin").os.tag == .windows) if (@import("../tools/shell.zig").check(a, io)) |why| try r.line(.info, "commands", "{s}", .{why}) else try r.line(.ok, "commands", "zinc runs them in PowerShell, in Windows' own sandbox", .{});
     if (!@import("../tools/beneath.zig").works()) try r.line(.warn, "files", "this Linux is older than 5.6: the file tools and the coding agent cannot open files", .{});
 
-    if (r.blocks > 0) {
-        try out.print("\n{d} thing{s} to fix before Zinc can run: the FAIL line{s} above. `zn setup` does the downloads.\n", .{ r.blocks, if (r.blocks == 1) "" else "s", if (r.blocks == 1) "" else "s" });
-    } else if (r.warns > 0) {
-        try out.print("\nZinc can run here. {d} thing{s} could be better: the warn line{s} above.\n", .{ r.warns, if (r.warns == 1) "" else "s", if (r.warns == 1) "" else "s" });
-    } else try out.writeAll("\nZinc can run here.\n");
+    const in_the_way = try r.verdict();
     try out.flush();
-    return if (r.blocks > 0) @backingInt(config.ExitCode.refused_resource) else 0;
+    return if (in_the_way) @backingInt(config.ExitCode.refused_resource) else 0;
 }
 
 fn cpu(io: std.Io, a: std.mem.Allocator, r: *Report, pf: *const preflight.Result) !void {
@@ -390,7 +401,9 @@ pub fn files(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, r: *Repor
         const cfg_raw = readAll(io, a, try std.fmt.allocPrint(a, "{s}/config.json", .{dir}), 1 << 20);
         const idx = readAll(io, a, try std.fmt.allocPrint(a, "{s}/model.safetensors.index.json", .{dir}), 64 << 20);
         const single = size(io, try std.fmt.allocPrint(a, "{s}/model.safetensors", .{dir})) != null;
-        if ((cfg_raw == null or (idx == null and !single)) and mac) {
+        if ((cfg_raw == null or (idx == null and !single)) and r.instead.len > 0) {
+            return r.line(.info, "model", "none on this computer: {s}, a provider's, answers in zinc", .{r.instead});
+        } else if ((cfg_raw == null or (idx == null and !single)) and mac) {
             try r.line(.block, "model", "none in {s}", .{dir});
             try r.fix("zn pull   (the ready-made package, 42 GB)", .{});
             return;
@@ -509,6 +522,25 @@ fn vramKnobs(r: *Report, c: wizard.SavedConfig, env_file: []const u8) !void {
     var w: std.Io.Writer = .fixed(&buf);
     try vk.describe(k, &w);
     try r.line(.info, "VRAM", "{s} (serve.env, ZINC_* or config.json; serve's flags override)", .{w.buffered()});
+}
+
+test "doctor: without a model of its own Zinc runs all the same when a provider's model answers" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var w: std.Io.Writer.Allocating = .init(a);
+    for ([_][]const u8{ "", "Opus" }, [_]bool{ true, false }) |who, bad| {
+        w.clearRetainingCapacity();
+        var r: Report = .{ .out = &w.writer, .color = false, .instead = who };
+        try files(std.testing.io, std.testing.allocator, a, &r, "/nonexistent/zinc/raw", null, try .init(a, "/nonexistent/zinc"), false);
+        try std.testing.expectEqual(bad, try r.verdict());
+        const s = w.written();
+        try std.testing.expectEqual(bad, std.mem.indexOf(u8, s, "FAIL model") != null);
+        try std.testing.expect(std.mem.endsWith(u8, s, if (bad) "does the downloads.\n" else "\nZinc can run here.\n"));
+    }
+    var r: Report = .{ .out = &w.writer, .color = false, .instead = "Opus", .blocks = 1 };
+    try std.testing.expect(!try r.verdict());
+    try std.testing.expect(std.mem.endsWith(u8, w.written(), "Zinc can run here: Opus answers. For its own model there is 1 thing to fix: the FAIL line above.\n"));
 }
 
 test "doctor names the shared-card VRAM knobs when set" {
