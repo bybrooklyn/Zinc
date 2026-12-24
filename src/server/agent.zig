@@ -181,6 +181,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     var vis = try http.withImagesFit(alloc, cfg, tok, &prompt);
     defer if (vis) |*v| v.deinit(alloc);
     var gp = http.parseGenParams(alloc, body, cfg.max_tokens, cfg.default_sample);
+    if (gp.chat == 0) gp.chat = http.chatMark(req.conversation);
     // sampling by turn mode: harness fills unset fields from generation_config over
     // the Qwen defaults (presence 0 with tools); an API turn keeps the client's own.
     const feats = turn_mode.features(.{ .mode = req.mode, .tools = req.tools_opt });
@@ -432,7 +433,7 @@ const Gen = struct {
             const owned0 = try ga.dupe(u32, prompt);
             var owned0_owned = true;
             errdefer if (owned0_owned) ga.free(owned0);
-            t.* = .{ .prompt = owned0, .images = g.images, .max_tokens = 0, .stop_id = null, .params = .{}, .prng = .init(0), .grow_mode = true };
+            t.* = .{ .prompt = owned0, .images = g.images, .max_tokens = 0, .stop_id = null, .params = .{}, .prng = .init(0), .grow_mode = true, .chat = g.gp.chat };
             g.grow_t = t;
             s.queue.submit(s.queue.ctx, t);
             var spins: u32 = 0;
@@ -668,6 +669,7 @@ const Gen = struct {
         var live: Live = .{ .a = a, .tok = g.tok, .dec = .initWithThinking(a, g.thinking), .sink = sink, .fd = g.fd, .filt = .{ .stops = g.gp.stops }, .end_think = if (g.thinking) g.tok.special_to_id.get("</think>") else null };
         // the repeat guard may end a looping reply (harness and API turns, turn_mode)
         lm.once = g.gp.once;
+        lm.chat = g.gp.chat;
         defer lm.once = false;
         lm.guard_repeat = g.guard_repeat;
         lm.guard_skip = repeat_guard.toolSpan(g.tok); // a tool call's body is never cut

@@ -1098,7 +1098,13 @@ pub const ReqGenParams = struct {
     no_tools: bool = false, // tool_choice none: no call reaches the client
     single_call: bool = false, // parallel_tool_calls:false / disable_parallel_tool_use:true
     once: bool = false, // zinc_once: nobody goes on with this chat once it is answered (docs/28)
+    chat: u32 = 0, // whose words these are (chatMark)
 };
+
+/// The mark of chat `id` in what is kept of it (forget.zig); 0: of none that is known.
+pub fn chatMark(id: []const u8) u32 {
+    return if (id.len == 0) 0 else @import("../engine/conv_store.zig").chatKey(id);
+}
 
 /// Chat options this server cannot honor: n above 1, max_tokens of 0 or less
 /// (-1 is llama.cpp's "no limit"), and sampling fields that are no numbers.
@@ -1211,6 +1217,10 @@ pub fn genParams(root: ?std.json.ObjectMap, default_max: usize, default_sample: 
     // repetition guards (OpenAI's presence/frequency, HF's multiplicative repetition):
     // accepted on every API (OpenAI, Anthropic, Responses) as extension fields; signals
     // other than temperature/top_p/top_k (Anthropic's own sampling) stay off here.
+    // (zinc_chat: the stored chat, when the terminal goes by another name for its workspace)
+    for ([_][]const u8{ "zinc_conversation", "zinc_chat" }) |k| if (obj.get(k)) |v| if (v == .string and v.string.len > 0) {
+        out.chat = chatMark(v.string);
+    };
     if (obj.get("zinc_once")) |v| out.once = v == .bool and v.bool;
     if (obj.get("zinc_no_dash")) |v| out.sample.no_dash = v == .bool and v.bool; // tok/dash.zig
     if (obj.get("presence_penalty")) |v| if (v != .null) {
@@ -2207,6 +2217,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
             lm.generation_usage = &measurements;
             defer lm.generation_usage = null;
             lm.once = gp.once;
+            lm.chat = gp.chat;
             defer lm.once = false;
             lm.guard_repeat = feats.repeat_guard;
             lm.guard_skip = repeat_guard.toolSpan(tok);
@@ -2294,6 +2305,15 @@ fn zincRoutes(alloc: std.mem.Allocator, cfg: ServerConfig, req: []const u8, who:
             return try jsonResponse(alloc, .{ .stopped = conv_turn.stop(sp.id) });
         if (std.mem.eql(u8, method, "POST")) if (conv_api.split(std.mem.sliceTo(target, '?'))) |sp| if (std.mem.eql(u8, sp.rest, "/answer-now"))
             return try jsonResponse(alloc, .{ .answer_now = conv_turn.answerNow(sp.id) });
+        if (std.mem.eql(u8, method, "DELETE")) if (conv_api.split(std.mem.sliceTo(target, '?'))) |sp| if (sp.rest.len == 0 and conv_store.validId(sp.id)) {
+            const forget = @import("forget.zig");
+            if (!forget.quiet(io, sp.id)) return .{ .status = "409 Conflict", .content_type = "application/json", .body = try alloc.dupe(u8, "{\"error\":{\"message\":\"a reply is being written in this conversation\"}}") };
+            const mine = forget.of(a, cfg.tokenizer, st, sp.id) catch null; // (before it is gone; none: no such chat, said below)
+            const r = (try conv_api.handle(a, st, method, target, body)).?;
+            const m = mine orelse return .{ .status = r.status, .content_type = r.content_type, .body = try alloc.dupe(u8, r.body) };
+            @import("compact_run.zig").forget(sp.id);
+            return try jsonResponse(alloc, .{ .deleted = sp.id, .states = try forget.states(a, cfg, &m) });
+        };
         if (try conv_api.handle(a, st, method, target, body)) |r| return .{ .status = r.status, .content_type = r.content_type, .body = try alloc.dupe(u8, r.body) };
     }
     const path = std.mem.sliceTo(target, '?');
@@ -3502,6 +3522,7 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
         lm.think = if (think) |*b| b else null;
         defer lm.think = null;
         lm.once = gp.once;
+        lm.chat = gp.chat;
         defer lm.once = false;
         lm.guard_repeat = feats.repeat_guard; // a looping reply ends with finish length
         lm.guard_skip = repeat_guard.toolSpan(tok); // a tool call's body is never cut
@@ -5562,6 +5583,7 @@ test {
     _ = @import("tools_http.zig");
     _ = @import("agent_http_test.zig");
     _ = @import("halt_test.zig");
+    _ = @import("forget_test.zig");
     _ = @import("grammar_http_test.zig");
     _ = @import("api_guard_test.zig");
     _ = @import("guard_skip_test.zig");

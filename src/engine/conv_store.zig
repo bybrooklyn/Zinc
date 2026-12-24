@@ -67,6 +67,44 @@ pub const Store = struct {
         return .{ .hash = keyHash(self.seed(codec), tokens), .n = tokens.len };
     }
 
+    /// Delete the files of the states that `m` says are a deleted chat's; how many. One that another chat's
+    /// file or `others` (what the server holds of them) goes on from stays, as that one's: it has nothing past
+    /// what the two share.
+    pub fn forget(self: *Store, m: anytype, others: []const Held) !usize {
+        while (!self.lock.tryLock()) std.atomic.spinLoopHint();
+        defer self.lock.unlock();
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const F = struct { path: []const u8, tokens: []const u32 };
+        var mine: std.ArrayList(F) = .empty;
+        var theirs: std.ArrayList(Held) = .empty;
+        try theirs.appendSlice(a, others);
+        const conv = std.mem.eql(u8, std.fs.path.basename(self.dir), "conv");
+        for ([_]?[]const u8{ self.dir, if (conv) std.fs.path.dirname(self.dir) else null }, [_][]const u8{ ".conv", ".state" }) |dir, ext| {
+            var d = std.Io.Dir.cwd().openDir(self.io, dir orelse continue, .{ .iterate = true }) catch continue;
+            defer d.close(self.io);
+            var it = d.iterate();
+            while (try it.next(self.io)) |f| {
+                if (!std.mem.endsWith(u8, f.name, ext)) continue;
+                const p = try std.fs.path.join(a, &.{ dir.?, f.name });
+                const x = conv_file.peek(self.io, a, p) orelse continue;
+                if (m.is(x.chat, x.tokens)) try mine.append(a, .{ .path = p, .tokens = x.tokens }) else try theirs.append(a, .{ .chat = x.chat, .tokens = x.tokens });
+            }
+        }
+        var n: usize = 0;
+        for (mine.items) |f| {
+            if (m.keeps(f.tokens)) continue;
+            if (heir(theirs.items, f.tokens)) |chat| {
+                conv_file.mark(self.io, f.path, chat);
+                continue;
+            }
+            std.Io.Dir.cwd().deleteFile(self.io, f.path) catch continue;
+            n += 1;
+        }
+        return n;
+    }
+
     /// Keep the budget now: at serve's start, and after a long prompt's state was written.
     pub fn trim(self: *Store) void {
         while (!self.lock.tryLock()) std.atomic.spinLoopHint();
@@ -283,6 +321,21 @@ pub fn victims(a: std.mem.Allocator, files: []Entry, budget: u64, keep: ?Entry, 
         total -= f.size;
     }
     return out.toOwnedSlice(a);
+}
+
+/// Something kept of a chat: its mark, its tokens.
+pub const Held = struct { chat: u32, tokens: []const u32 };
+
+/// The mark of one that goes on from `start`; null: none does.
+pub fn heir(list: []const Held, start: []const u32) ?u32 {
+    return for (list) |x| {
+        if (std.mem.startsWith(u32, x.tokens, start)) break x.chat;
+    } else null;
+}
+
+/// A chat's mark in what is kept of it, never 0.
+pub fn chatKey(id: []const u8) u32 {
+    return @as(u32, @truncate(std.hash.Wyhash.hash(0, id))) | 1;
 }
 
 pub fn keyHash(seed: u64, tokens: []const u32) u64 {

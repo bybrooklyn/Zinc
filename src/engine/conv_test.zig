@@ -78,6 +78,15 @@ test "conv: logits after restore equal logits after re-prefill, bit for bit" {
         const all = tokens(53, @backingInt(codec));
         const ref = try saveAndRef(&t, &s, codec, &all, 40);
         defer testing.allocator.free(ref);
+        // given to another chat (server/forget.zig) it reads the same
+        var nb: [64]u8 = undefined;
+        const p = try std.fmt.allocPrint(testing.allocator, "{s}/{s}", .{ s.dir, store_zig.nameOf(&nb, s.match(&all, codec).?) });
+        defer testing.allocator.free(p);
+        conv_file.mark(testing.io, p, 77);
+        const seen = conv_file.peek(testing.io, testing.allocator, p).?;
+        defer testing.allocator.free(seen.tokens);
+        try testing.expectEqual(@as(u32, 77), seen.chat);
+        try testing.expectEqualSlices(u32, all[0..40], seen.tokens);
         const got = try restored(&t, &s, codec, &all, 40);
         defer testing.allocator.free(got);
         try testing.expectEqualSlices(f32, ref, got);

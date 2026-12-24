@@ -190,6 +190,7 @@ pub fn generate(t: *Turn) !void {
     defer lm.images = &.{};
     defer http.doneWith(t.cfg);
     if (prompt.ids.len == 0 or prompt.ids.len >= lm.max_context) return error.ContextTooLong;
+    lm.chat = http.chatMark(t.conv_id);
     http.reseed(t.cfg, lm, gp.seed);
     var usage: engine.Session.GenerationUsage = .{};
     lm.generation_usage = &usage;
@@ -836,6 +837,7 @@ fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, 
     if (prompt.ids.len + 12 >= lm.max_context) return error.ContextTooLong;
     lm.once = true;
     defer lm.once = false;
+    lm.chat = http.chatMark(conv);
     const ids = try lm.generate(a, prompt.ids, 12, tok.special_to_id.get("<|im_end|>"), .{ .temperature = 0 });
     demote(cfg, prompt.ids);
     return clean(try tok.decode(a, afterThink(tok, ids))) orelse fallbackTitle(msgs);
@@ -864,6 +866,7 @@ pub fn primePrefix(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const V
     const lm = try http.sessionFor(cfg, ids, &.{});
     defer http.doneWith(cfg);
     if (ids.len >= lm.max_context) return;
+    lm.chat = http.chatMark(conv);
     _ = try lm.generate(a, ids, 0, null, .{ .temperature = 0 });
 }
 

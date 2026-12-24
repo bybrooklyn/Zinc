@@ -20,11 +20,24 @@ const Header = extern struct {
     version: u32 = version,
     variant: u64, // model and experts file
     codec: u32,
-    pad: u32 = 0,
+    chat: u32 = 0, // whose words (Snapshot.chat); 0 in files of before 24 December. Not in the sum: it may change
     kv_row: u64, // bytes of a K row: the codec's and the model's shape
     n_tokens: u64,
     layers: u64,
 };
+
+fn unmarked(h: Header) Header {
+    var x = h;
+    x.chat = 0;
+    return x;
+}
+
+/// Give a file to another chat.
+pub fn mark(io: std.Io, path: []const u8, chat: u32) void {
+    const f = std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write }) catch return;
+    defer f.close(io);
+    f.writePositionalAll(io, std.mem.asBytes(&chat), @offsetOf(Header, "chat")) catch {};
+}
 
 /// The K and V tables of AttnState.tables() a codec uses.
 fn kvIdx(codec: KvCodec) [2]usize {
@@ -49,6 +62,9 @@ pub const Sink = struct {
 
     fn put(s: *Sink, bytes: []const u8) !void {
         s.sum.update(bytes);
+        return s.unsummed(bytes);
+    }
+    fn unsummed(s: *Sink, bytes: []const u8) !void {
         if (s.list) |l| return l.appendSlice(s.a, bytes);
         var b = bytes;
         while (b.len > 0) {
@@ -87,8 +103,9 @@ pub fn write(s: *Sink, snap: *const Snapshot, tokens: []const u32, variant: u64)
         kv_row = kv[ki[0]].row_bytes;
         break;
     };
-    const h: Header = .{ .variant = variant, .codec = @backingInt(snap.codec), .kv_row = kv_row, .n_tokens = tokens.len, .layers = snap.layers.len };
-    try s.put(std.mem.asBytes(&h));
+    const h: Header = .{ .variant = variant, .codec = @backingInt(snap.codec), .chat = snap.chat, .kv_row = kv_row, .n_tokens = tokens.len, .layers = snap.layers.len };
+    s.sum.update(std.mem.asBytes(&unmarked(h)));
+    try s.unsummed(std.mem.asBytes(&h));
     try s.put(std.mem.sliceAsBytes(tokens));
     for (snap.layers) |*l| {
         try s.put(std.mem.sliceAsBytes(l.gdn_s));
@@ -186,6 +203,20 @@ pub const Source = struct {
 
 /// The state in the file at `path` into `st` (freshly reset) if `prompt` starts with its
 /// tokens and leaves at least one to feed: how many tokens it covers. Null: no use; error: damaged.
+/// What a file says of itself without its state: whose words it holds, and the words (`a`'s).
+pub fn peek(io: std.Io, a: std.mem.Allocator, path: []const u8) ?struct { chat: u32, tokens: []u32 } {
+    const f = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
+    defer f.close(io);
+    const size = (f.stat(io) catch return null).size;
+    var h: Header = undefined;
+    if ((f.readPositionalAll(io, std.mem.asBytes(&h), 0) catch return null) != @sizeOf(Header)) return null;
+    if (!std.mem.eql(u8, &h.magic, "ZNCV") or h.n_tokens > (size - @sizeOf(Header)) / 4) return null;
+    const toks = a.alloc(u32, @intCast(h.n_tokens)) catch return null;
+    if ((f.readPositionalAll(io, std.mem.sliceAsBytes(toks), @sizeOf(Header)) catch 0) == toks.len * 4) return .{ .chat = h.chat, .tokens = toks };
+    a.free(toks);
+    return null;
+}
+
 pub fn load(io: std.Io, a: std.mem.Allocator, path: []const u8, st: *State, prompt: []const u32, variant: u64) !?usize {
     return open(io, a, path, st, prompt, variant, false);
 }
@@ -210,7 +241,8 @@ pub fn fill(a: std.mem.Allocator, st: *State, in: *Source, prompt: []const u32, 
     @setRuntimeSafety(true);
     if (st.kv_f32) return null;
     var h: Header = undefined;
-    try in.get(std.mem.asBytes(&h));
+    try in.read(std.mem.asBytes(&h));
+    in.sum.update(std.mem.asBytes(&unmarked(h)));
     if (!std.mem.eql(u8, &h.magic, "ZNCV") or h.version != version or h.variant != variant or h.layers != st.layers.len) return error.BadState;
     if (in.any) st.kv_codec = std.enums.fromInt(KvCodec, h.codec) orelse return error.BadState;
     if (h.codec != @backingInt(st.kv_codec)) return error.BadState;

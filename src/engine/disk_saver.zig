@@ -103,7 +103,7 @@ pub const Saver = struct {
         }
         s.job = job;
         s.last_ns.store(t0, .release);
-        s.cond.signal(s.io);
+        s.cond.broadcast(s.io); // (forget and wait stand there, too)
         s.mutex.unlock(s.io);
     }
 
@@ -148,7 +148,7 @@ pub const Saver = struct {
             s.freeSpill(&job);
             return false;
         }
-        s.cond.signal(s.io);
+        s.cond.broadcast(s.io); // (forget and wait stand there, too)
         s.mutex.unlock(s.io);
         return true;
     }
@@ -241,6 +241,28 @@ pub const Saver = struct {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         while (s.busy or s.pending > 0) s.cond.waitUncancelable(s.io, &s.mutex);
+    }
+
+    /// Take the queued writes that `gone` names out, and wait for the one in flight.
+    pub fn forget(s: *Saver, ctx: anytype, comptime gone: fn (@TypeOf(ctx), u32, []const u32) bool) void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        if (s.job) |*j| if (gone(ctx, j.snap.chat, j.tokens)) {
+            s.free(j);
+            s.job = null;
+            s.busy = false;
+        };
+        var i = s.spills.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (!gone(ctx, s.spills.items[i].snap.chat, s.spills.items[i].tokens)) continue;
+            var x = s.spills.orderedRemove(i);
+            s.pending -= 1;
+            s.spill_bytes -|= x.bytes;
+            s.freeSpill(&x);
+        }
+        s.cond.broadcast(s.io);
+        while ((s.busy and s.job == null) or s.pending > s.spills.items.len) s.cond.waitUncancelable(s.io, &s.mutex);
     }
 
     /// Free the queue's backing store (after stop; any spill left is freed unfetched).

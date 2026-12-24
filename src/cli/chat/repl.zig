@@ -826,7 +826,7 @@ pub const Chat = struct {
         const r0 = c.eng.remote;
         k.web = k.web or r0.web;
         for (c.convo.msgs.items) |*m| k.web = k.web or std.mem.startsWith(u8, m.content, convo_zig.ran_mark);
-        k.chat = .{ .convo = &c.convo, .server = .{ .port = r0.port, .key = r0.key, .via = if (r0.port == 0) r0.far() else null, .who = r0.who }, .slots = r0.slots, .pasted = &c.pasted };
+        k.chat = .{ .convo = &c.convo, .server = .{ .port = r0.port, .key = r0.key, .via = if (r0.port == 0) r0.far() else null, .who = r0.who, .chat = c.conv_id }, .slots = r0.slots, .pasted = &c.pasted };
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -864,6 +864,7 @@ pub const Chat = struct {
     /// True: the reply called tools, they ran, and it goes on.
     fn reply(c: *Chat, more: bool) !bool {
         if (c.eng == .remote) c.eng.remote.resumed_conv_id = c.conv_id;
+        if (c.eng == .remote) c.eng.remote.keptAs(c.conv_id);
         if (c.eng == .remote) c.eng.remote.foreign = @import("web_here.zig").foreign(c);
         if (c.eng == .remote) c.eng.remote.own = .{ .pasted = &c.pasted };
         if (c.eng == .remote) c.eng.remote.keep = &c.convo; // (what its own tools read goes in as they end)

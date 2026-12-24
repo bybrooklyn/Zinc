@@ -23,6 +23,7 @@ pub const Snapshot = struct {
     gpa: std.mem.Allocator,
     ledgered: usize = 0, // the arena's bytes in the ledger's `states` (mem.zig)
     pos: usize = 0,
+    chat: u32 = 0, // State.chat
     spans_len: usize = 0, // images so far (they only grow)
     codec: KvCodec = .bf16, // the state's at save (kv_room may switch it later)
     kv_f32: bool = false,
@@ -74,7 +75,7 @@ pub const Snapshot = struct {
         // bytes are asserted equal either way
         const held = arena.queryCapacity();
         mem.ram.getPtr(.states).take(held);
-        return .{ .arena = arena, .gpa = gpa, .layers = layers, .copy_bytes = copy_bytes, .gdn = gdn, .x = x, .streams = streams, .ledgered = held };
+        return .{ .arena = arena, .gpa = gpa, .layers = layers, .copy_bytes = copy_bytes, .gdn = gdn, .x = x, .streams = streams, .ledgered = held, .chat = st.chat };
     }
 
     pub fn deinit(self: *Snapshot) void {
@@ -132,6 +133,7 @@ pub const Snapshot = struct {
             for (&l.kv.?, as.tables()) |*r, src| try r.reserve(self.gpa, src.pages.items.len);
         };
         self.pos = st.pos;
+        self.chat = st.chat;
         // only images this position has reached: a span past it must not survive a restore
         self.spans_len = 0;
         while (self.spans_len < st.spans.items.len and st.spans.items[self.spans_len].start < st.pos) self.spans_len += 1;
@@ -211,7 +213,7 @@ pub const Snapshot = struct {
         // the copies in the ledger's states, as init's (a queued spill holds them)
         const held = arena.queryCapacity();
         mem.ram.getPtr(.states).take(held);
-        return .{ .arena = arena, .gpa = gpa, .ledgered = held, .pos = self.pos, .spans_len = self.spans_len, .codec = self.codec, .kv_f32 = self.kv_f32, .layers = layers, .copy_bytes = self.copy_bytes, .gdn = self.gdn, .x = x, .streams = streams };
+        return .{ .arena = arena, .gpa = gpa, .ledgered = held, .pos = self.pos, .chat = self.chat, .spans_len = self.spans_len, .codec = self.codec, .kv_f32 = self.kv_f32, .layers = layers, .copy_bytes = self.copy_bytes, .gdn = self.gdn, .x = x, .streams = streams };
     }
 
     /// Put `st` back where it was at `save`: its KV and index key tables become forks of

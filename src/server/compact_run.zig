@@ -177,6 +177,7 @@ fn modelWriter(ctx: *anyopaque, a: Alloc, span: []const Value, attempt: u8) anye
     defer http.doneWith(cfg);
     lm.once = true;
     defer lm.once = false;
+    lm.chat = http.chatMark(env.conv_id);
     lm.limit = .{}; // no time caps: max_out bounds it, and salvage would store a cut summary as partial
     http.reseed(cfg, lm, 1000 + @as(u64, attempt));
     // no thinking budget on the summary call (see above): lm.think stays null, so max_out
@@ -532,6 +533,7 @@ pub fn primeWithAbort(a: Alloc, cfg: http.ServerConfig, msgs: []const Value, s: 
     const lm = try http.sessionFor(cfg, ids, &.{});
     defer http.doneWith(cfg);
     if (ids.len >= lm.max_context) return;
+    lm.chat = http.chatMark(conv);
     const Gate = struct {
         ab: Abort,
         fn hook(p: *anyopaque) anyerror!void {

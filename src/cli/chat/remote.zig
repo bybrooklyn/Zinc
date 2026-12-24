@@ -79,6 +79,11 @@ pub const Remote = struct {
     /// Another model answers now, and has not read this chat yet: until it has, nothing in it is cut short.
     moved: bool = false,
 
+    /// The stored chat whose words the requests hold, for the server's mark on what it keeps of them (its own
+    /// copy: subagents and /btw go on with it when the chat frees its id). conv_id may be another name.
+    kept_buf: [64]u8 = undefined,
+    kept_n: usize = 0,
+
     /// this reply may call no tool (shorten.zig)
     no_calls: bool = false,
     /// nobody goes on with this conversation once it is answered: the server need not keep it
@@ -204,6 +209,13 @@ pub const Remote = struct {
         return got;
     }
 
+    /// The requests from now on are of stored chat `id` (null: it is not stored yet).
+    pub fn keptAs(r: *Remote, id: ?[]const u8) void {
+        const x = id orelse "";
+        r.kept_n = if (x.len <= r.kept_buf.len) x.len else 0;
+        @memcpy(r.kept_buf[0..r.kept_n], x[0..r.kept_n]);
+    }
+
     pub fn ensureConvId(r: *Remote) void {
         if (r.conv_id.len > 0) return;
         if (r.resumed_conv_id) |id| {
@@ -303,6 +315,7 @@ pub const Remote = struct {
             };
             try w.writeAll("],");
         };
+        if (r.kept_n > 0) try w.print("\"zinc_chat\":\"{s}\",", .{r.kept_buf[0..r.kept_n]});
         if (r.once) try w.writeAll("\"zinc_once\":true,");
         if (r.no_calls) try w.writeAll("\"tool_choice\":\"none\",");
         if (r.keep != null and r.tools) try w.print("\"zinc_rounds\":true,\"zinc_next_source\":{d},", .{r.sources + 1});
@@ -789,6 +802,11 @@ test "the request carries the settings and the conversation" {
         c.think = t;
         try std.testing.expect(std.mem.endsWith(u8, try r.body(a, &c), (try c.toJson(a))[3..]));
     }
+    // what is kept of it has the stored chat's mark, whatever the workspace is called
+    try std.testing.expect(v.object.get("zinc_chat") == null);
+    r.keptAs("c-1a2b");
+    try std.testing.expectEqualStrings("c-1a2b", (try std.json.parseFromSliceLeaky(std.json.Value, a, try r.body(a, &c), .{})).object.get("zinc_chat").?.string);
+    r.keptAs(null);
     // a subagent's conversation ends with its answer
     try std.testing.expect(v.object.get("zinc_once") == null);
     r.once = true;

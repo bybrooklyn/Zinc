@@ -13,9 +13,10 @@ pub const Case = struct {
     command: []const u8,
     web: bool = false, // text from the web or from other people is in the chat
     host: ?[]const u8 = null, // a sandboxed command that wants to go there, in a chat with web text
+    chat: ?[]const u8 = null, // the stored chat it is about
 };
 /// `via`: there is no Zinc server, so the chat's own model is asked, whoever's it is.
-pub const Server = struct { port: u16, key: ?[]const u8 = null, via: ?*const @import("../providers/conn.zig").Conn = null, who: ?*@import("who.zig").Who = null };
+pub const Server = struct { port: u16, key: ?[]const u8 = null, via: ?*const @import("../providers/conn.zig").Conn = null, who: ?*@import("who.zig").Who = null, chat: ?[]const u8 = null };
 pub var timeout_ms: i64 = 8000; // tests shorten it
 pub const Answer = struct {
     allow: bool = false,
@@ -97,6 +98,7 @@ pub fn request(a: Allocator, x: Case) ![]u8 {
         .messages = [_]M{ .{ .role = "system", .content = system }, .{ .role = "user", .content = text } },
         .stream = false,
         .zinc_once = true,
+        .zinc_chat = x.chat,
         .temperature = 0,
         .max_tokens = 24,
         .chat_template_kwargs = .{ .enable_thinking = false },
@@ -110,7 +112,9 @@ pub fn ask(a: Allocator, s: Server, x: Case, ctx: *anyopaque, stop: *const fn (*
     for (x.said) |t| n += t.len;
     if (n > said_max) return .{ .why = "You wrote too much in this chat for a quick check." };
     if (s.via) |c| return elsewhere(a, c, s.who, x, ctx, stop);
-    const body = try request(a, x);
+    var of = x;
+    of.chat = s.chat;
+    const body = try request(a, of);
     const fd = hc.connect(s.port, 5) orelse return .{ .why = "The check did not answer." };
     defer _ = libc.close(fd);
     hc.send(a, fd, "POST", s.port, "/v1/chat/completions", s.key, body) catch return .{ .why = "The check did not answer." };

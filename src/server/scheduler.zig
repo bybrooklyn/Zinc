@@ -720,6 +720,7 @@ pub const Scheduler = struct {
         const part = s.near(t.prompt); // before reuse replaces this slot's state
         const r = try ss.reuse(t.prompt);
         ttft.add(.lookup, t_look);
+        s.cache.claim(t.prompt, t.chat);
         ttft.note(t.prompt.len - r.start, r.start, 0, "");
         var grant = @min(t.max_tokens, ss.max_context - t.prompt.len);
         if (t.spec) { // no switch to NVFP4, no refusal that forgets: a draft that does not fit is skipped
@@ -816,8 +817,10 @@ pub const Scheduler = struct {
     /// Prefill t's next slice: opts.chunk tokens beside decoding streams, else a few of
     /// prefill's own chunks (pings and cancel checks after each).
     fn prefillChunk(s: *Scheduler, t: *Ticket, alone: bool) void {
-        if (t.replay.len > 0) return replay.chunk(s, t, alone);
         const ss = s.sessionOf(t.slot);
+        // (each time: a state forgotten since begin has no mark; one that is not said goes on in the chat it is in)
+        if (t.chat != 0 or ss.history.items.len == 0) ss.st.chat = t.chat;
+        if (t.replay.len > 0) return replay.chunk(s, t, alone);
         // streaming prefill: take whatever grew, under the ticket's lock
         var grow_done = false;
         if (t.grow_mode) {
@@ -1352,6 +1355,7 @@ pub const Scheduler = struct {
         defer ss.images = &.{};
         const part = s.near(t.prompt);
         const r = try ss.reuse(t.prompt);
+        s.cache.claim(t.prompt, t.chat);
         // the parked prefix was fed on the old slot: this slot's state is what reuse left
         // (below the reused end it is refed from there, past it nothing is fed twice)
         t.fed = r.start;

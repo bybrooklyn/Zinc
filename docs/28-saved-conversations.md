@@ -154,6 +154,11 @@ any prefix; read-ahead while typing uses it through `Session.share` too.
   (`~/.zinc/cache/*.state`, 8 at most). The file unused for longest goes first, at a save and at the
   server's start, never that of a chat that is open or the one used last. A chat whose file is gone
   has lost nothing: when you go on with it, it is read again once.
+- **Deleting a chat** (`DELETE /zinc/conversations/:id`, the web UI) deletes what is kept of it, too: its
+  slot, its restore points, writes that wait, its files here and `~/.zinc/cache/*.state`. A reply being
+  written in it is ended first. Each state has its chat's mark; one without (from before 24 December) is told
+  by the chat's own messages of 16 tokens and more. A state that another chat goes on from stays, for it has
+  nothing past what the two share, and so does a system text alone. `src/server/forget.zig`.
 - **Stats.** `/health` `prefix_cache`: entries, bytes, budget, hits, puts, evictions,
   spilled, misses, and `reuse` by source (`slot`, `shared`, `disk`) with hits and tokens.
   The request log line ends with `from slot|shared|disk` when a prefix was reused.

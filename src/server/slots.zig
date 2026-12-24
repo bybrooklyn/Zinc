@@ -379,6 +379,17 @@ pub const Slots = struct {
         return free >= 2 * need + engine.kv_room.margin;
     }
 
+    /// Drop the chats that `gone` names, unwritten; how many. The caller holds the scheduler.
+    pub fn forget(self: *Slots, ctx: anytype, comptime gone: fn (@TypeOf(ctx), u32, []const u32) bool) usize {
+        var n: usize = 0;
+        for (self.sessions, 0..) |*s, i| if (s.*) |*x| {
+            if (self.busy[i] or !gone(ctx, x.st.chat, if (x.snap_tokens.items.len > x.history.items.len) x.snap_tokens.items else x.history.items)) continue;
+            self.drop(i);
+            n += 1;
+        };
+        return n;
+    }
+
     fn drop(self: *Slots, i: usize) void {
         self.sessions[i].?.deinit();
         self.sessions[i] = null;

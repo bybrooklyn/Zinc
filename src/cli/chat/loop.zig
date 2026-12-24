@@ -224,7 +224,9 @@ const Composer = struct {
         b.dock.lock();
         const go = !b.waiting.any() and !b.eof;
         b.dock.unlock();
-        if (go) b.c.eng.remote.early(&b.c.convo) catch {};
+        if (!go) return;
+        b.c.eng.remote.keptAs(b.c.conv_id); // (/clear and /history change it between two replies)
+        b.c.eng.remote.early(&b.c.convo) catch {};
     }
 
     /// While the user reads: a long conversation is cut down now, not when the next message
@@ -633,6 +635,8 @@ const Composer = struct {
                         b.ed.reset();
                         b.c.account_mu.lockUncancelable(b.c.io);
                         defer b.c.account_mu.unlock(b.c.io);
+                        x.close(); // (its thread reads the remote)
+                        x.remote.keptAs(b.c.conv_id);
                         return x.ask(q, b.c.account);
                     };
                     if (t.len == 0) return b.ed.reset();

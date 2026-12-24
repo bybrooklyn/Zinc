@@ -198,7 +198,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     if (n == 0 or n >= sched.slots.settings.max_context) return skipped(fd, "short");
     const ids = hp.ids[0..n];
 
-    var t: lane.Ticket = .{ .prompt = ids, .images = if (vis) |v| v.images else &.{}, .max_tokens = 0, .stop_id = null, .params = .{}, .prng = .init(0), .spec = true };
+    var t: lane.Ticket = .{ .prompt = ids, .images = if (vis) |v| v.images else &.{}, .max_tokens = 0, .stop_id = null, .params = .{}, .prng = .init(0), .spec = true, .chat = http.chatMark(id) };
     defer t.out.deinit(sched.gpa);
     lock();
     if (entry(id, now)) |e| e.t = &t;

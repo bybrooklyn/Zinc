@@ -160,6 +160,8 @@ pub const State = struct {
     /// Prompt tokens still to come after this prefill call (the scheduler's slices): GPU
     /// prefill keeps attention's device K/V for them.
     pf_ahead: usize = 0,
+    /// Whose words these are (conv_store.chatKey; 0: not known): deleting that chat deletes this, too.
+    chat: u32 = 0,
     /// Those tokens, right after the call's own in memory: their PLE rows are read ahead.
     pf_rest: []const u32 = &.{},
     /// Restart points to save inside a prefill's chunks (pf_marks.zig), set around the call.
@@ -343,6 +345,7 @@ pub const State = struct {
 
     pub fn reset(self: *State, model: *const Model) void {
         self.pos = 0;
+        self.chat = 0;
         self.spans.clearRetainingCapacity();
         self.img_emb.clearRetainingCapacity();
         for (self.layers) |*ls| {

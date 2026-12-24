@@ -56,6 +56,15 @@ pub fn turnMarks(prompt: []const u32, turn: u32) [2]usize {
     return m;
 }
 
+/// Whether these are a system text and nothing of a chat (it is the first turn, always there).
+pub fn systemOnly(tokens: []const u32, turn: u32) bool {
+    if (tokens.len < 2 or tokens[0] != turn) return false;
+    var i: usize = 1;
+    while (std.mem.indexOfScalarPos(u32, tokens, i, turn)) |at| : (i = at + 1)
+        if (at + 1 < tokens.len and tokens[at + 1] != tokens[1]) return false;
+    return true;
+}
+
 /// Where the turn starts that a person wrote last (0: none). The first turn after the system text is
 /// theirs, so it shows their role's token; the tools and the model have others.
 pub fn lastSaid(chat: []const u32, turn: u32) usize {
@@ -408,6 +417,28 @@ pub const Cache = struct {
     /// back). Saving a conversation that extends it later supersedes the file.
     pub fn spillPinned(c: *Cache) void {
         for (c.entries.items) |e| if (e.kind == .pinned) c.spillOut(e, false);
+    }
+
+    /// Chat `chat` goes on over these: what `prompt` starts with is its now.
+    pub fn claim(c: *Cache, prompt: []const u32, chat: u32) void {
+        if (chat == 0) return;
+        for (c.entries.items) |e| if (e.len <= prompt.len and e.snap.chat != chat and std.mem.eql(u32, e.tokens, prompt[0..e.len])) {
+            e.snap.chat = chat;
+        };
+    }
+
+    /// Drop the entries that `gone` names, unwritten; how many.
+    pub fn forget(c: *Cache, ctx: anytype, comptime gone: fn (@TypeOf(ctx), *Entry) bool) usize {
+        var n: usize = 0;
+        var i = c.entries.items.len;
+        while (i > 0) {
+            i -= 1;
+            const e = c.entries.items[i];
+            if (e.kind == .pinned or !gone(ctx, e)) continue;
+            c.remove(i);
+            n += 1;
+        }
+        return n;
     }
 
     fn addLen(c: *Cache, n: usize) !void {
