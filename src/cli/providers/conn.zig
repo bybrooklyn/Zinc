@@ -38,6 +38,7 @@ pub const Opts = struct {
     params: SampleParams = .{},
     seed: ?u64 = null,
     no_calls: bool = false,
+    hour: bool = false, // Want's
     chat: []const u8 = "",
     /// how many messages go without their thinking from now on: it was refused with it once
     bare: *usize,
@@ -126,6 +127,13 @@ pub const Conn = struct {
         return if (c.steady()) @import("as_messages.zig").usual(c.model.id) else null;
     }
 
+    /// What it costs that it reads `tokens` of a chat anew; `hour`: a pause was longer than five
+    /// minutes, and it is asked to keep them for an hour now (Convo.hours).
+    pub fn again(c: *const Conn, tokens: usize, hour: bool) f64 {
+        if (c.entry.plan or !c.far()) return 0;
+        return c.model.anew(tokens, hour and @import("as_messages.zig").its(&c.entry));
+    }
+
     /// The logins in the project's files, which are not to leave this computer.
     pub fn logins(c: *const Conn, a: Allocator) Hold {
         return if (c.far() and c.root.len > 0) .of(a, c.io, c.root) else .{};
@@ -151,7 +159,7 @@ pub const Conn = struct {
         var gone: u64 = 0; // seconds since there was a way to it
         while (true) {
             const t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .held = o.held, .eyes = c.model.eyes });
-            const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .chat = o.chat };
+            const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .hour = o.hour, .chat = o.chat };
             const key = if (c.keyer) |k| k.f(k.ctx, a, stale, stop) catch |e| return switch (e) {
                 error.Interrupted => stopped(gpa),
                 error.SignIn => said.set(.key, "{s} wants you to sign in again: /providers", .{c.entry.name}),
@@ -243,6 +251,8 @@ pub const Conn = struct {
         var s: turn.Stats = .{
             .prompt = if (g.use.all() > 0) g.use.all() else r.about,
             .reused = g.use.read,
+            .written = g.use.write,
+            .hour = g.use.hour > 0,
             .tokens = if (g.use.out > 0) g.use.out else (g.text.items.len + g.think.items.len) / 4,
             .prefill_ns = @intCast(@max(0, first - t0)),
             .ttft_ns = @intCast(@max(0, first - t0)),

@@ -368,8 +368,9 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     c.conv_title = try c.gpa.dupe(u8, conv.title);
     if (c.convo.system.len == 0) try c.setSystemText(c.system_user); // the rules and instructions of this chat
     if (c.coder) |k| try k.undoOpen(conv.id);
+    c.convo.idle_ms = cs.nowMs() - conv.updated;
     if (back.counted) c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0) else c.weigh();
-    c.returns = try sent.news(c, c.convo.arena.allocator(), back, cs.nowMs() - conv.updated);
+    c.returns = try sent.news(c, c.convo.arena.allocator(), back, c.convo.idle_ms);
     const term = @import("term.zig");
     if (term.editable(0) and term.editable(1)) { // it is drawn next (replay.zig): not read a second time
         c.dropOpened();

@@ -138,7 +138,10 @@ pub fn reply(c: *Chat, sink: turn.Sink) !turn.Reply {
     defer ar.deinit();
     try c.convo.know(x.logins(ar.allocator()).values);
     try c.convo.meet(x.by, c.eng.remote.project, x.effort(c.convo.think), x.usual());
+    const t0 = std.Io.Clock.boot.now(c.io).toMilliseconds();
+    c.eng.remote.hour = c.convo.hours(x.by, t0, c.eng.remote.no_calls) and c.disp.docked; // (-p has no pauses)
     const r = try Of.chat(c).reply(sink);
+    c.convo.used(x.by, t0 + @as(i64, @intCast(r.stats.ttft_ns / std.time.ns_per_ms)));
     return r;
 }
 

@@ -194,11 +194,36 @@ pub const Convo = struct {
     think: think_level.Level = .auto,
     held: std.ArrayList([]const u8) = .empty,
     knows: bool = false, // `held` is up to date: not so while a stored chat is read
+    idle_ms: i64 = 0, // how long it had been left when it was taken up again (saved.zig)
     firsts: std.ArrayList(First) = .empty, // one for each provider's model that wrote here
 
     /// What a provider's model was told when it came into this chat. It is told the same to the
     /// end: its cache begins with it, and the newest Claude refuses its own thinking after a change.
-    pub const First = struct { by: []const u8, system: []const u8, tools: []const u8, effort: []const u8 = "", gen: usize = 0 };
+    pub const First = struct { by: []const u8, system: []const u8, tools: []const u8, effort: []const u8 = "", gen: usize = 0, used_ms: i64 = 0, hour: bool = false };
+
+    /// Whether `by` is asked to keep this chat for an hour and not for five minutes. That costs 1.6
+    /// times as much to write, and a change while the cache lives writes all of it anew. So a chat
+    /// begins with the five minutes, and has the hour from the first pause on that they did not
+    /// outlast: short chats mostly have none, and after it all is written anew in any case.
+    /// `now_ms`: a clock that goes on while the computer sleeps. `ends`: a short account of the
+    /// chat takes its place after this (shorten.zig), so nobody reads what is written now.
+    pub fn hours(c: *Convo, by: []const u8, now_ms: i64, ends: bool) bool {
+        for (c.firsts.items) |*f| if (std.mem.eql(u8, f.by, by)) {
+            const pause = if (f.used_ms > 0) now_ms - f.used_ms else c.idle_ms;
+            if (pause > if (f.hour) gone_hour_ms else gone_ms) f.hour = !ends;
+            return f.hour;
+        };
+        return false;
+    }
+    const gone_hour_ms: i64 = 3_630_000;
+    const gone_ms: i64 = 330_000; // (half a minute more than they are: when it begins to count there is not known to the second)
+
+    /// Its cache was used at `at_ms`, when a reply began.
+    pub fn used(c: *Convo, by: []const u8, at_ms: i64) void {
+        for (c.firsts.items) |*f| if (std.mem.eql(u8, f.by, by)) {
+            f.used_ms = @max(1, at_ms);
+        };
+    }
 
     /// The project's logins, as they became known. A message that is out is not changed for one
     /// that is new: it would help nobody, and cost the cache. Whoever comes later gets it without.
@@ -485,6 +510,22 @@ pub const Convo = struct {
         return if (v == .string) v.string else null;
     }
 };
+
+test "a provider keeps a chat for an hour once it had a pause that five minutes do not outlast" {
+    var c = Convo.init(std.testing.allocator);
+    defer c.deinit();
+    try c.meet("p/m", "[]", "", null);
+    try c.meet("p/n", "[]", "", null);
+    const min = 60_000;
+    const last = true; // minutes, /compact, for an hour
+    for ([_]struct { i64, bool, bool }{ .{ 1, false, false }, .{ 5, false, false }, .{ 9, false, false }, .{ 15, false, true }, .{ 16, false, true }, .{ 60, last, true }, .{ 130, last, false }, .{ 131, last, false }, .{ 132, false, false }, .{ 140, false, true }, .{ 210, false, true } }) |x| {
+        try std.testing.expectEqual(x[2], c.hours("p/m", x[0] * min, x[1]));
+        c.used("p/m", x[0] * min + 20_000); // (its first word came late)
+    }
+    try std.testing.expect(!c.hours("p/n", 81 * min, false) and !c.hours("nobody", 1, false));
+    c.idle_ms = 24 * 60 * min; // taken up again on the next day
+    try std.testing.expect(!c.hours("p/n", 81 * min, last) and c.hours("p/n", 81 * min, false));
+}
 
 test "save and load round trip, and the body chat.encode reads" {
     const gpa = std.testing.allocator;

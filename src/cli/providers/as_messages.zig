@@ -44,9 +44,13 @@ fn version_(id: []const u8) ?usize {
     return if (major < 100) major * 100 + if (minor < 100) minor else 0 else null; // (a date is no version)
 }
 
+pub fn its(e: *const @import("table.zig").Entry) bool {
+    return std.mem.startsWith(u8, e.url, home);
+}
+
 /// Others speak this format too, and may not know what is in a beta.
 pub fn own(e: *const @import("table.zig").Entry) bool {
-    return std.mem.startsWith(u8, e.url, home) and !no_titles.load(.acquire);
+    return its(e) and !no_titles.load(.acquire);
 }
 
 /// This account may not use the beta: it goes without from now on. False: that is not what is wrong.
@@ -70,7 +74,8 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     try want.field(w, "model", m.id);
     const max = if (m.out > 0) @min(m.out, 128_000) else usual_max;
     try want.field(w, "max_tokens", if (x.max > 0 and !m.adaptive) @min(x.max, max) else max); // (its thinking counts, too: a short answer would be cut in it)
-    try w.writeAll("\"stream\":true,\"cache_control\":{\"type\":\"ephemeral\"},");
+    const keep: []const u8 = if (x.hour and its(x.entry)) "\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}" else "\"cache_control\":{\"type\":\"ephemeral\"}";
+    try w.print("\"stream\":true,{s},", .{keep});
     if (x.level == .off and m.can_off) {
         try w.writeAll("\"thinking\":{\"type\":\"disabled\"},");
     } else if (m.adaptive) {
@@ -96,7 +101,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
             try want.field(w, "name", t.name);
             try want.field(w, "description", t.about);
             // (else a file comes in one piece when all of it is written: a minute with nothing to see)
-            if (std.mem.startsWith(u8, x.entry.url, home)) try w.writeAll("\"eager_input_streaming\":true,");
+            if (its(x.entry)) try w.writeAll("\"eager_input_streaming\":true,");
             try w.writeAll("\"input_schema\":");
             try std.json.Stringify.value(t.schema, .{}, w);
             try w.writeByte('}');
@@ -267,6 +272,7 @@ pub const Reader = struct {
         if (got.int(u, "input_tokens")) |n| s.fresh = n;
         if (got.int(u, "cache_read_input_tokens")) |n| s.read = n;
         if (got.int(u, "cache_creation_input_tokens")) |n| s.write = n;
+        if (got.obj(u, "cache_creation")) |x| s.hour = got.int(x, "ephemeral_1h_input_tokens") orelse 0;
         if (got.int(u, "output_tokens")) |n| s.out = n;
         if (got.num(u, "cost")) |n| s.cost = n;
     }

@@ -147,6 +147,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     var q: Quiet = .{ .t = t, .j = j };
     var r = c.eng.remote.*;
     r.ahead = null;
+    r.hour = false;
     r.once = true;
     r.conv_id = ""; // its own (these pointed into the other's buffers)
     r.resumed_conv_id = null;

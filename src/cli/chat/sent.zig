@@ -383,10 +383,11 @@ pub fn news(c: *const Chat, a: Allocator, b: Back, idle: i64) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     if (!b.whole) try out.appendSlice(a, "Of the earlier steps the model has only a summary now. It reads again what it needs.");
     if (b.manual) try out.print(a, "{s}It asks before every change and command, as you had set it here.", .{if (out.items.len > 0) "\n" else ""});
-    if (c.eng != .remote or idle < cached) return out.items;
+    if (c.eng != .remote) return out.items;
     const m = c.eng.remote.far() orelse return out.items;
+    if (idle < if (if (c.convo.first(m.by)) |f| f.hour else false) 12 * cached else cached) return out.items;
     const n = c.eng.remote.last.context;
-    const cost = if (m.entry.plan or !m.far()) 0 else m.model.cost(.{ .write = n });
+    const cost = m.again(n, c.leave.on); // (-p has no pauses)
     if (n < 200_000 or cost < 0.01) return out.items;
     var mb: [24]u8 = undefined;
     var nb: [16]u8 = undefined;
@@ -395,7 +396,7 @@ pub fn news(c: *const Chat, a: Allocator, b: Back, idle: i64) ![]const u8 {
 }
 
 /// So long a provider keeps what it has read, at least.
-const cached = 5 * 60_000;
+const cached: i64 = 5 * 60_000;
 
 var swept: std.atomic.Value(bool) = .init(false); // once a program
 

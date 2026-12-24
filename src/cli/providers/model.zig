@@ -12,6 +12,7 @@ pub const Usage = struct {
     fresh: usize = 0, // tokens read anew
     read: usize = 0, // and from its cache
     write: usize = 0, // and written into it
+    hour: usize = 0, // so many of those for an hour, the others for five minutes
     out: usize = 0,
     cost: ?f64 = null, // dollars, when the provider says so itself
 
@@ -39,6 +40,8 @@ pub const Model = struct {
         return if (m.name.len > 0) m.name else m.id;
     }
 
+    /// (What is kept for an hour costs twice the price of reading: Anthropic says so for all of its
+    /// models, and models.dev has no number for it.)
     pub fn cost(m: *const Model, u: Usage) f64 {
         if (u.cost) |c| return c;
         const p = if (m.over != null and u.all() > m.over.?.at) m.over.?.price else m.price orelse return 0;
@@ -47,12 +50,12 @@ pub const Model = struct {
                 return @floatFromInt(x);
             }
         }.f;
-        return (n(u.fresh) * p.in + n(u.read) * (if (p.read > 0) p.read else p.in) + n(u.write) * (if (p.write > 0) p.write else p.in) + n(u.out) * p.out) / 1e6;
+        return (n(u.fresh) * p.in + n(u.read) * (if (p.read > 0) p.read else p.in) + n(u.write - @min(u.hour, u.write)) * (if (p.write > 0) p.write else p.in) + n(@min(u.hour, u.write)) * 2 * p.in + n(u.out) * p.out) / 1e6;
     }
 
-    /// What it costs to read `tokens` of a chat anew, once its cache is gone.
-    pub fn anew(m: *const Model, tokens: usize) f64 {
-        return m.cost(.{ .write = tokens });
+    /// What it costs to read `tokens` of a chat anew, once its cache is gone; `hour`: to be kept that long.
+    pub fn anew(m: *const Model, tokens: usize, hour: bool) f64 {
+        return m.cost(.{ .write = tokens, .hour = if (hour) tokens else 0 });
     }
 
     fn has(m: *const Model, e: Effort) bool {
@@ -98,6 +101,9 @@ test "a model's effort for a level of /think" {
 test "what a reply costs" {
     const m: Model = .{ .id = "x", .price = .{ .in = 4, .out = 20, .read = 0.2, .write = 5 }, .over = .{ .at = 200_000, .price = .{ .in = 8, .out = 30 } } };
     try std.testing.expectApproxEqAbs(@as(f64, 0.0202), m.cost(.{ .fresh = 1000, .read = 50_000, .write = 1000, .out = 60 }), 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.005 + 0.024), m.cost(.{ .write = 4000, .hour = 3000 }), 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.8), m.anew(100_000, true), 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), m.anew(100_000, false), 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 2.4), m.cost(.{ .fresh = 300_000 }), 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 0.5), m.cost(.{ .fresh = 300_000, .cost = 0.5 }), 1e-9);
     try std.testing.expectEqual(@as(f64, 0), (Model{ .id = "x" }).cost(.{ .fresh = 9 }));

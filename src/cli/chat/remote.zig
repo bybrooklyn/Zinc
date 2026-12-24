@@ -84,6 +84,10 @@ pub const Remote = struct {
     kept_buf: [64]u8 = undefined,
     kept_n: usize = 0,
 
+    /// Somebody sits at this chat, and has been away for a while before: a provider is to keep it for
+    /// an hour (Convo.hours). Subagents and -p have no pauses.
+    hour: bool = false,
+
     /// this reply may call no tool (shorten.zig)
     no_calls: bool = false,
     /// nobody goes on with this conversation once it is answered: the server need not keep it
@@ -197,7 +201,7 @@ pub const Remote = struct {
             tools = f.tools;
             began = f.effort;
         }
-        const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
+        const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
             if (r.who) |w| w.paid(c.by, said.cost);
             r.lost = if (said.kind) |k| k.passes() else false;
             r.full = said.kind == .long; // (trim.zig makes room and asks again)

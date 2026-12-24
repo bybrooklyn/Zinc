@@ -1009,8 +1009,8 @@ pub const Chat = struct {
         const x = (if (c.eng == .remote) c.eng.remote.far() else null) orelse return 0;
         // (OpenAI's cache does not mind; Claude's does, where the change is no message of its own)
         const minds = x.entry.format == .messages or std.mem.startsWith(u8, x.model.id, "anthropic/");
-        if (!minds or x.steady() or x.entry.plan or c.convo.first(x.by) == null) return 0;
-        return if (std.mem.eql(u8, x.effort(was), x.effort(c.convo.think))) 0 else x.model.anew(c.eng.last().context);
+        if (!minds or x.steady() or c.convo.first(x.by) == null) return 0;
+        return if (std.mem.eql(u8, x.effort(was), x.effort(c.convo.think))) 0 else x.again(c.eng.last().context, c.eng.remote.hour);
     }
 
     /// A line typed at the prompt. False: quit.

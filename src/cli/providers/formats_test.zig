@@ -248,6 +248,27 @@ test "Messages: Claude says while it thinks what about; others are asked for a s
     try t.expect(seen.n == 2 and std.mem.eql(u8, g.think.items, "Comparing the two locks.\n"));
 }
 
+test "Messages: a chat with pauses is kept for an hour, and the price knows it" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var c = try chat(a);
+    const m: Model = .{ .id = "claude-opus-5-6", .adaptive = true };
+    const talk = try prep.talk(a, &c, .{ .by = "x/claude" });
+    for ([_][]const u8{ "https://api.anthropic.com/v1", "https://claude.example/v1" }) |url| for ([_]bool{ true, false }) |hour| {
+        const e: Entry = .{ .id = "x", .name = "X", .url = url, .format = .messages };
+        const v = try sent(a, as_messages, &.{ .model = &m, .entry = &e, .talk = talk, .tools = tools, .hour = hour });
+        try is(v, "cache_control.type", "ephemeral");
+        if (hour and url[8] == 'a') try is(v, "cache_control.ttl", "1h") else try t.expect(at(v, "cache_control.ttl") == .null);
+    };
+    const x = try read(a, as_messages, &.{
+        "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":300,\"cache_creation\":{\"ephemeral_5m_input_tokens\":100,\"ephemeral_1h_input_tokens\":200},\"output_tokens\":1}}}",
+        "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}",
+        "{\"type\":\"message_stop\"}",
+    });
+    try t.expect(x.g.use.write == 300 and x.g.use.hour == 200 and x.g.use.read == 7 and x.g.use.out == 9);
+}
+
 test "Messages: another effort in the middle is one more message, and all before it stays" {
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();

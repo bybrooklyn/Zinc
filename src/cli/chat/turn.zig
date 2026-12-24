@@ -70,6 +70,9 @@ pub fn unseen(_: *anyopaque, _: []const u8) anyerror!void {}
 pub const Stats = struct {
     prompt: usize = 0,
     reused: usize = 0,
+    /// a provider's: what its cache has taken in, and whether it keeps that for an hour
+    written: usize = 0,
+    hour: bool = false,
     tokens: usize = 0,
     prefill_ns: u64 = 0,
     decode_ns: u64 = 0,
