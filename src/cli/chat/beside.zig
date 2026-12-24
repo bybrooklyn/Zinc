@@ -16,7 +16,7 @@ pub const Look = struct { width: usize = 80, color: bool = false, th: *const The
 /// Whether the command only tells something (or stops a job), so that it need not wait.
 pub fn tells(cmd: cmds.Cmd) bool {
     return switch (cmd) {
-        .help, .stats, .context, .instructions, .skills, .tasks, .bad => true,
+        .help, .stats, .context, .instructions, .skills, .tasks, .bad, .unknown => true,
         .hooks, .plugins, .mcp => |arg| !std.mem.startsWith(u8, arg, "add"),
         .think => |t| t == null,
         .max => |n| n == null,

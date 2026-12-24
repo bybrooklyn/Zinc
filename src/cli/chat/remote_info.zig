@@ -155,14 +155,17 @@ fn int(o: std.json.ObjectMap, k: []const u8) i64 {
     return if (v == .integer) v.integer else 0;
 }
 
+pub fn cost(r: *Remote, c: *Chat) !void {
+    const w = r.who orelse return;
+    if (w.spent() == 0) return;
+    var m: [24]u8 = undefined;
+    try c.note("cost          {s}, by the providers' own prices", .{w.bill(&m)});
+}
+
 /// The server's counters from /health.
 pub fn stats(r: *Remote, c: *Chat) !void {
     var arena = std.heap.ArenaAllocator.init(r.gpa);
     defer arena.deinit();
-    if (r.who) |w| if (w.spent() > 0) {
-        var m: [24]u8 = undefined;
-        try c.note("paid          {s} in this chat, by the providers' own prices", .{w.bill(&m)});
-    };
     if (r.port == 0) return;
     const h = running.probe(arena.allocator(), r.port) orelse return c.fail("the server at port {d} does not answer", .{r.port});
     var live: usize = 0;

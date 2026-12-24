@@ -524,7 +524,8 @@ pub fn history(c: *Chat, arg: []const u8) !void {
     const all = try listed(c, a, try store.list(a, ""));
     if (arg.len > 0) {
         const n = std.fmt.parseInt(usize, arg, 10) catch return inSession(c, arg);
-        if (n == 0 or n > all.len) return c.fail("pick 1 to {d}", .{all.len});
+        if (all.len == 0) return c.note("There is no earlier chat.", .{});
+        if (n == 0 or n > all.len) return c.note("There are {d} earlier chats: /resume 1 to /resume {d}.", .{ all.len, all.len });
         return inSession(c, all[n - 1].e.id);
     }
     const now = cs.nowMs();
@@ -553,7 +554,7 @@ pub fn history(c: *Chat, arg: []const u8) !void {
         var ab: [16]u8 = undefined;
         try c.note("{d:>2}. {s: >4}  {s} ({d} messages{s}{s})", .{ i, age(&ab, now - e.updated), titleOf(e.title), e.messages, if (x.from.len > 0) ", " else "", x.from });
     }
-    try c.note("/history N goes on with one", .{});
+    try c.note("/resume N goes on with one", .{});
 }
 
 fn titleOf(t: []const u8) []const u8 {

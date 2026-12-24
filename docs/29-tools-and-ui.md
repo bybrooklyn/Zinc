@@ -323,10 +323,17 @@ terminal's process, not in the server.
   most, by the box's own thread: a typed letter goes out at once and before them, and many steps of the
   wheel are one picture. What scrolled past in between is never sent. The chat never waits for a line
   that is slow or dead.
-- `/` lists the commands, the most used first, and `@` the project's files (menu.zig); letters
-  narrow the list to the nearest. `!command` runs in your own shell, and Zinc sees what it said.
+- `/` lists the commands that most people need (commands.zig `list`), and `@` the project's files
+  (menu.zig); letters narrow the list to the nearest. What is needed now and then, and other names for
+  the same (`rest`: `/history` is `/resume`, `/stats` and `/cost` are `/usage`, `/tasks` is `/jobs`), shows
+  once its name is begun; a skill of the user's goes before a borrowed name. Enter runs a command that
+  was named or chosen with the arrows. A word that only stands in a description is shown and not run, and
+  where several names begin so, one that changes something is written into the line first. `?` alone
+  shows the keys, `/help` the ten commands to begin with, `/help all` the rest.
+- `!command` runs in your own shell, and Zinc sees what it said.
 - `/config` changes the start mode, the thinking, the notifications and what stays in the terminal
-  (prefs.zig), in the server's settings.json.
+  (prefs.zig), in the server's settings.json. Its page "This project" (brings.zig) has the instructions,
+  MCP servers, hooks and plugins that come with the files, and turns on what waits for a yes.
 - On a Mac a turn keeps the computer awake, as `caffeinate -i` does (awake.zig; `pmset -g assertions`
   shows "Zinc is working"). It ends with the turn, and while a question waits for you. The screen goes
   dark as ever, and a closed lid is sleep. "Stays awake" in `/config` switches it off.
@@ -347,7 +354,8 @@ terminal's process, not in the server.
 - A paste whose end mark is lost ends with the next key, or by itself after 3 s (10 s over ssh). No byte
   in a paste is a command.
 - What was typed is kept in `~/.zinc/chat_history` at once, with its folder: several chats add to it side
-  by side, and Up offers this folder's messages first.
+  by side, and Up offers this folder's messages first. A thread of its own writes it: on a busy drive such
+  a write can take seconds, and the thread that draws and reads the keys waits for no file.
 - Ctrl+Z takes back an edit of the line, also one that Ctrl+C or Esc cleared, and Ctrl+Y puts back what was cut. A paste of more than
   8 lines stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
 - The same call three times gets a hint, five times ends the exchange.
@@ -376,8 +384,10 @@ terminal's process, not in the server.
   back, the live colour what goes on now and a mode that is not the usual one, bright blue code, green and
   red what came and went or went well and badly. A test fails when a colour is written anywhere else.
   The grey is ours, at least 4.5 to 1 against the background, not the terminal's dim (cells.zig).
-- A message typed while it works goes to the model at its next step; a `/` command waits for the
-  end. Until then both stand over the line (waiting.zig). Up takes the last one back into the line,
+- A message typed while it works goes to the model at its next step. A command that only tells
+  something (`/help`, `/context`, `/usage`, `/jobs`, ...) answers at once, over the line (beside.zig: it reads
+  a still of the chat, taken at each step), and `/exit` ends the chat after the step. The other commands
+  wait for the end. What waits stands over the line (waiting.zig). Up takes the last one back into the line,
   and those before it; Enter keeps the change, an emptied one is dropped, Esc leaves it as it was.
   The one being changed is not sent. Esc on an empty line stops the work and sends what waits.
 - `/btw question` asks something beside the work, also while it goes on (btw.zig): a request of its
@@ -434,9 +444,11 @@ terminal's process, not in the server.
   outside it only commands that just read run. MCP tools do run. The model learns of it from a note
   under your message, so the start of the prompt stays as it was read. `zinc -c` goes on planning. A reply with a "Plan" heading
   brings the question whether to start, in Auto or Manual, or what should be different.
-- `/undo` takes the last exchange back, with everything it did to files (see below), and `/redo`
-  brings it back until the next message, also when Zinc was closed in between (redo.zig, `ID.redo`). `/retry` starts again from the files as they were; when
-  nothing answers, the old exchange and its files come back.
+- `/undo` takes the last message back, with everything it did to files (see below) and what followed when
+  a job of it ended, and `/redo` brings it back until the next message, also when Zinc was closed in
+  between (redo.zig, `ID.redo`). `/rewind`, or Esc twice at rest, goes back to before any of your messages,
+  and puts that one into the line again. `/retry` starts again from the files as they were; when
+  nothing answers, the old exchange and its files come back. An answer that was cut at its length goes on.
 - A request that breaks (the server went away, the reply was cut off) is asked again by itself, twice
   at most and never after the server ran a tool for it. A server that restarts is waited for, 90
   seconds; Esc ends that. In stream-json a line of the type `again` says that the reply begins anew.
@@ -445,7 +457,9 @@ terminal's process, not in the server.
 - The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
   file and code tools do not: they work in the sandbox's folder.
 - `zn chat -p` has the same tools on a running server, and the user's hooks run there as in the chat.
-  On Manual nobody can be asked, so it only reads. `--output-format stream-json` prints a
+  `-p -` takes the task from the input. On Manual nobody can be asked, so it only reads;
+  `--allowed-tools a,b` offers these tools alone and lets them work without a question (only.zig), and the
+  sandbox and its rules stay. What nobody could allow is named at the end, and in `refused` of the JSON. `--output-format stream-json` prints a
   `tool_result` line for each step. Under `--timeout` a run ends with an answer
   (chat/time_left.zig): its last part, a minute or a tenth of a shorter run, is for that alone. A command
   or a wait gets half of what is left before it, and a wait's result says how much time there is, whether
@@ -726,7 +740,7 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
   2025-06-18, 2025-03-26 and 2024-11-05. Not the tasks extension: a call is answered when it is
   done.
 - Zinc's server is started when it does not run, on the first call. The user's hooks run around the
-  tools as in a chat. Conversations are in `/history`. Not on Windows yet.
+  tools as in a chat. Conversations are in `/resume`. Not on Windows yet.
 
 **From another computer** (Streamable HTTP; off until somebody starts it):
 
@@ -1103,7 +1117,7 @@ the list rebuilds the entries whose file has another size. Code: `src/server/con
 - After the first exchange a 12-token title (thinking off, greedy) and the `title` event.
 - `GET  /zinc/conversations/:id/export?format=json|md`; `POST /zinc/conversations/import` (the raw
   body: our export, upstream llama.cpp UI JSON or JSONL sessions, branch at currNode) → `{id, ids}`
-`zn chat` uses the same store (resume with `zn chat --resume [id]`, list with `/history [N|id]`):
+`zn chat` uses the same store (resume with `zn chat --resume [id]`, list with `/resume [N|id]`):
 appends new messages, a retry replaces its id, /undo drops. A turn after a restart restores the
 saved state (docs/28).
 

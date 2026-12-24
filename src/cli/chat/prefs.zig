@@ -6,6 +6,7 @@ const think_level = @import("../../tok/think_level.zig");
 const hc = @import("../hclient.zig");
 const panel = @import("panel.zig");
 const allowed = @import("allowed.zig");
+const brings = @import("brings.zig");
 const Chat = @import("repl.zig").Chat;
 const eql = std.mem.eql;
 
@@ -89,13 +90,20 @@ pub fn run(c: *Chat) !void {
     while (true) {
         const got = ask(c, a, r, "GET", "") catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
-        var list: [prefs.len + 1]panel.Choice = undefined;
+        var list: [prefs.len + 2]panel.Choice = undefined;
         for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else label(p, p.get(s)) }) };
         const rules: []const allowed.Rule = if (c.coder) |k| allowed.list(a, c.io, k.allow_file, k.project.root) catch &.{} else &.{};
-        list[prefs.len] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{d} command{s}", .{ "Always allowed here", rules.len, if (rules.len == 1) "" else "s" }) };
-        const i = try pick(c, show, .{ .text = "Settings", .choices = list[0 .. prefs.len + @intFromBool(rules.len > 0)], .other = "", .at = at }) orelse return;
+        const project = c.coder != null;
+        const last = prefs.len + @intFromBool(project);
+        if (project) list[prefs.len] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ "This project", try brings.short(a, c) }) };
+        list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{d} command{s}", .{ "Always allowed here", rules.len, if (rules.len == 1) "" else "s" }) };
+        const i = try pick(c, show, .{ .text = "Settings", .choices = list[0 .. last + @intFromBool(rules.len > 0)], .other = "", .at = at }) orelse return;
         at = i;
-        if (i == prefs.len) {
+        if (project and i == prefs.len) {
+            if (try brings.run(c, show)) return; // it was shown in the chat
+            continue;
+        }
+        if (i == last) {
             const all = try a.alloc(panel.Choice, @min(rules.len, panel.max_choices));
             for (all, rules[0..all.len]) |*x, y| x.* = .{ .label = y.text, .note = if (y.outside) "With your logins." else "In the sandbox, when it asks first." };
             const j = try pick(c, show, .{ .text = "Which one should it ask about again?", .choices = all, .other = "" }) orelse continue;

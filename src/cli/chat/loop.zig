@@ -215,6 +215,7 @@ const Composer = struct {
     click_y: usize = 0,
     clicked: ?screen.Spot = null, // it opens what stands there at `open_at`, if no second click makes a word of it
     open_at: i64 = 0,
+    esc_at: i64 = 0, // at rest, with nothing in the line
     click_at: i64 = 0,
     said: [200]u8 = undefined, // under the line until the next key
     said_n: usize = 0,
@@ -291,6 +292,11 @@ const Composer = struct {
         b.dock.lock();
         defer b.dock.unlock();
         b.busy = false;
+        if (b.c.refill) |s| { // a message to be changed and sent again
+            if (b.ed.line().len == 0) b.ed.setLine(s) catch {};
+            b.c.gpa.free(s);
+            b.c.refill = null;
+        }
         b.stop.store(shutdown.requested(), .release);
         while (!b.c.leave.now()) {
             if (b.waiting.pop()) |x| {
@@ -569,15 +575,18 @@ const Composer = struct {
             .up => return b.menu.move(-1),
             .down => return b.menu.move(1),
             .escape => {
-                b.menu.shut = true;
-                return;
+                if (b.menu.kind == .keys) b.ed.reset() else b.menu.shut = true;
+                return b.menu.follow(b.ed.line(), b.ed.cur);
             },
             .tab => {
                 _ = try b.menu.take(&b.ed);
                 try b.pictures(null);
                 return b.menu.follow(b.ed.line(), b.ed.cur);
             },
-            .enter => if (b.menu.marked()) {
+            .enter => if (b.menu.kind == .keys) {
+                b.ed.reset(); // ("?" is a question to the box, no message)
+                return b.menu.follow(b.ed.line(), b.ed.cur);
+            } else if (b.menu.marked()) {
                 const run_ = try b.menu.take(&b.ed);
                 if (!run_) try b.pictures(null);
                 b.menu.follow(b.ed.line(), b.ed.cur);
@@ -604,7 +613,14 @@ const Composer = struct {
             },
             .escape => if (b.ed.searching) {
                 _ = try b.ed.apply(k);
-            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.halt() else try b.wipe(),
+            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.halt() else if (b.ed.line().len > 0) try b.wipe() else if (now - b.esc_at < 800) {
+                b.esc_at = 0;
+                try b.push(.{ .line = .{ .shown = try b.c.gpa.dupe(u8, "/rewind") } });
+                b.handed = true;
+            } else {
+                b.esc_at = now;
+                b.say("esc again: back to an earlier message");
+            },
             .eof => if (b.ed.line().len == 0) {
                 if (b.busy) return b.leave(.closed);
                 b.eof = true;
@@ -1021,6 +1037,7 @@ const Composer = struct {
     fn draw(b: *Composer, sb: *info.Bar) void {
         const now = term.nowMs();
         b.ed.width = b.dock.cols - 3;
+        b.menu.jobs = if (b.jobs()) |s| s.any() else false;
         var v: Dock.View = .{
             .line = b.ed.line(),
             .cur = b.ed.cur,
@@ -1343,6 +1360,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
     c.awake = .{ .ask = Power.ask, .give = Power.give };
     c.awake.hold(); // as in a turn
     c.whole = .init(false);
+    c.refill = null;
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
     defer hist.deinit();
@@ -1429,6 +1447,7 @@ test "chat composer: a list that the user opened stands at once; the model's que
     c.leave = .{};
     c.awake = .{};
     c.whole = .init(false);
+    c.refill = null;
     c.notify = false;
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
@@ -1476,6 +1495,7 @@ test "chat composer: a paste whose end comes in two parts, or never, does not ho
     c.coder = null;
     c.leave = .{};
     c.whole = .init(false);
+    c.refill = null;
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
     defer hist.deinit();
@@ -1560,6 +1580,7 @@ test "chat composer: a line finished during the work is taken; a command and the
     c.coder = null;
     c.leave = .{};
     c.whole = .init(false);
+    c.refill = null;
     c.disp.once = false;
     c.attached = .{ .gpa = a, .io = c.io };
     var hist = History.init(a, 10);
@@ -1633,6 +1654,7 @@ test "chat composer: Enter does not wait for the history's file, nor any key aft
     c.coder = null;
     c.leave = .{};
     c.whole = .init(false);
+    c.refill = null;
     c.attached = .{ .gpa = a, .io = io };
     var hist = History.init(a, 10);
     defer hist.deinit();
@@ -1666,6 +1688,50 @@ test "chat composer: Enter does not wait for the history's file, nor any key aft
     try std.testing.expect(Composer.stopped(&b));
 }
 
+test "chat composer: ? shows the keys and is no message; Esc twice at rest goes back to a message" {
+    const a = std.testing.allocator;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.leave = .{};
+    c.whole = .init(false);
+    c.refill = null;
+    c.attached = .{ .gpa = a, .io = c.io };
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    const T = struct {
+        fn keys_(x: *Composer, s: []const u8) !void {
+            for (s) |ch| if (x.ed.parser.feed(ch)) |k| try x.key(k);
+        }
+    };
+    try T.keys_(&b, "?");
+    try std.testing.expect(b.menu.open() and b.menu.rows().len == cmds.keys.len);
+    try T.keys_(&b, "\r");
+    try std.testing.expect(!b.waiting.any() and b.ed.line().len == 0 and !b.menu.open());
+    try T.keys_(&b, "? no"); // what begins so is a message
+    try std.testing.expect(!b.menu.open());
+    try b.key(.escape); // the draft first
+    try std.testing.expect(b.ed.line().len == 0 and !b.waiting.any());
+    try b.key(.escape);
+    try std.testing.expect(!b.waiting.any());
+    try b.key(.escape);
+    const x = b.next().?;
+    defer x.line.deinit(a);
+    try std.testing.expectEqualStrings("/rewind", x.line.shown);
+    b.busy = false;
+    try b.key(.escape); // one alone, long after, does nothing
+    b.esc_at -= 5000;
+    try b.key(.escape);
+    try std.testing.expect(!b.waiting.any());
+    c.refill = try a.dupe(u8, "make b"); // what /rewind gives back
+    try b.push(.wake);
+    _ = b.next();
+    try std.testing.expectEqualStrings("make b", b.ed.line());
+}
+
 test "chat composer: a pasted picture is a word in the line; Backspace takes it whole, history has its path" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -1676,6 +1742,7 @@ test "chat composer: a pasted picture is a word in the line; Backspace takes it 
     c.coder = null;
     c.leave = .{};
     c.whole = .init(false);
+    c.refill = null;
     c.eng = .{ .remote = &r };
     c.attached = .{ .gpa = a, .io = c.io };
     defer c.attached.deinit();

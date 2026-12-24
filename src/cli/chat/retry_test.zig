@@ -229,8 +229,39 @@ test "retry: an answer that was cut says how long it got, not how long it might 
     try start(&g, &.{ cut, cut });
     defer g.deinit();
     try g.c.send("tell me all");
-    try has(g.out.written(), "The answer was cut off after 57 tokens. /continue goes on with it.");
+    try has(g.out.written(), "The answer was cut off after 57 tokens. /retry goes on with it.");
     try testing.expect(try g.c.line("/max 57"));
     try g.c.send("more");
     try has(g.out.written(), "/max auto allows longer ones");
+}
+
+test "retry: an answer that was cut goes on, and the old name does so too" {
+    var g: Rig = undefined;
+    const cut = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Half of\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+    try start(&g, &.{ cut, cut, says("it.") });
+    defer g.deinit();
+    try testing.expect(try g.c.line("/continue"));
+    try has(g.out.written(), "No answer was cut off.");
+    try testing.expect(try g.c.line("tell me all"));
+    try testing.expect(try g.c.line("/retry"));
+    try has(g.s.seen.items[1], "go on from exactly where you stopped");
+    try testing.expect(try g.c.line("/continue"));
+    try has(g.s.seen.items[2], "go on from exactly where you stopped");
+    try testing.expectEqualStrings("it.", g.c.convo.last().?.content);
+}
+
+test "a command that is none says what was meant" {
+    var g: Rig = undefined;
+    try start(&g, &.{});
+    defer g.deinit();
+    for ([_][2][]const u8{ .{ "/hlep", "There is no /hlep. Did you mean /help?" }, .{ "/frobnicate", "There is no /frobnicate. / shows all commands." }, .{ "/jobs 9", "There is no job 9" }, .{ "/help all", "/repetition" } }) |x| {
+        g.out.clearRetainingCapacity();
+        g.k.jobs = null;
+        try testing.expect(try g.c.line(x[0]));
+        if (!std.mem.startsWith(u8, x[0], "/jobs")) try has(g.out.written(), x[1]);
+    }
+    g.c.coder = null; // no project
+    g.out.clearRetainingCapacity();
+    try testing.expect(try g.c.line("/review"));
+    try has(g.out.written(), "/review works in a project folder.");
 }

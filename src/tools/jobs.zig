@@ -220,6 +220,13 @@ pub const Jobs = struct {
         return null;
     }
 
+    /// Whether one was ever begun in this chat.
+    pub fn any(s: *Jobs) bool {
+        s.lock();
+        defer s.busy.unlock();
+        return s.list.items.len > 0;
+    }
+
     pub fn running(s: *Jobs) usize {
         s.lock();
         defer s.busy.unlock();

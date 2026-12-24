@@ -71,6 +71,7 @@ test "chat turns on the tiny model reuse the prefix; retry, undo, stop, save and
     try std.testing.expectEqual(@as(usize, 4), c.convo.msgs.items.len);
 
     // /retry samples the last reply again from the state after the first prompt
+    c.cut = false; // (the budget ended it: /retry would go on with it)
     try std.testing.expect(try c.line("/retry"));
     try std.testing.expectEqual(second.prompt, eng.last.prompt);
     try std.testing.expect(eng.last.reused >= first.prompt);
@@ -122,6 +123,7 @@ test "chat turns on the tiny model reuse the prefix; retry, undo, stop, save and
     eng.keep = 0;
     try std.testing.expect(try c.line("one more"));
     const before_retry_prompt = eng.last.prompt;
+    c.cut = false; // (a new answer, not the rest of this one)
     try std.testing.expect(try c.line("/retry"));
     try std.testing.expectEqual(before_retry_prompt, eng.last.reused);
 

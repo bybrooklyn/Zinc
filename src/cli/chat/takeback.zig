@@ -11,6 +11,7 @@ const undo_zig = @import("../../tools/undo.zig");
 const Item = @import("../../tools/undo_apply.zig").Item;
 const Out = @import("../../tools/shell.zig").Out;
 const Project = @import("../../tools/project.zig").Project;
+const panel = @import("panel.zig");
 const Chat = @import("repl.zig").Chat;
 const Allocator = std.mem.Allocator;
 const Part = @import("coder.zig").Coder.Own;
@@ -158,12 +159,19 @@ pub fn undo(c: *Chat) !void {
         if (how == .clear) return c.note("The conversation from before /clear is back, {d} message{s}.", .{ n, if (n == 1) "" else "s" });
         break :blk c.lastAsked() orelse return c.note("The conversation from before it was shortened is back.", .{});
     };
+    return backTo(c, at);
+}
+
+/// The messages from `at` on leave the chat, and what they did leaves the files.
+fn backTo(c: *Chat, at: usize) !void {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     errdefer ar.deinit();
     const a = ar.allocator();
     const row = saved.rowOf(c.convo.msgs.items, at);
     const msgs = try a.dupe(convo.Msg, c.convo.msgs.items[at..]);
-    try c.note("Took back: {s}", .{try head(a, &msgs[0])});
+    var after: usize = 0;
+    for (msgs[1..]) |*m| after += @intFromBool(asked(m));
+    if (after == 0) try c.note("Took back: {s}", .{try head(a, &msgs[0])}) else try c.note("Took back: {s} and {s} after it", .{ try head(a, &msgs[0]), if (after == 1) "the message" else try std.fmt.allocPrint(a, "the {d} messages", .{after}) });
     const took = try files(c, a, row);
     cutTo(c, at);
     c.weigh();
@@ -171,6 +179,42 @@ pub fn undo(c: *Chat) !void {
     if (c.conv_id != null) try c.persist();
     try c.back.taken.append(c.gpa, .{ .ar = ar, .msgs = msgs, .files = took, .at = at });
     redo_zig.keep(c);
+}
+
+fn asked(m: *const convo.Msg) bool {
+    return m.role == .user and !m.aside and m.words();
+}
+
+/// /rewind, or Esc twice: back to before one of the user's messages, which is in the line again.
+/// /redo brings all of it back.
+pub fn rewind(c: *Chat) !void {
+    const show = c.disp.panel orelse return c.note("/rewind needs a terminal it can draw in. /undo takes back the last message.", .{});
+    var ar: std.heap.ArenaAllocator = .init(c.gpa);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var at: std.ArrayList(usize) = .empty;
+    var list: std.ArrayList(panel.Choice) = .empty;
+    var i = c.convo.msgs.items.len;
+    while (i > 0 and list.items.len < panel.max_choices) {
+        i -= 1;
+        const m = &c.convo.msgs.items[i];
+        if (!asked(m)) continue;
+        try at.append(a, i);
+        try list.append(a, .{ .label = try head(a, m) });
+    }
+    if (at.items.len == 0) return c.note("There is no message to go back to yet.", .{});
+    const k = try @import("prefs.zig").pick(c, show, .{ .text = "Go back to before which message?", .note = "It comes back into the line. What followed leaves the chat and the files, and /redo brings it back.", .choices = list.items, .other = "" }) orelse return;
+    const m = &c.convo.msgs.items[at.items[k]];
+    const again_ = try c.gpa.dupe(u8, m.request());
+    c.failed = .none;
+    begin(c, "Going back");
+    defer end(c);
+    backTo(c, at.items[k]) catch |e| {
+        c.gpa.free(again_);
+        return e;
+    };
+    if (c.refill) |x| c.gpa.free(x);
+    c.refill = again_;
 }
 
 /// /retry: the files as they were before the exchange at `at`, whose first message stays. Until
@@ -217,7 +261,7 @@ pub fn redo(c: *Chat) !void {
 fn head(a: Allocator, m: *const convo.Msg) ![]const u8 {
     if (std.mem.startsWith(u8, m.content, convo.job_mark)) return std.fmt.allocPrint(a, "what followed when a job ended ({s})", .{convo.jobLine(m.content)});
     const s = std.mem.trim(u8, std.mem.sliceTo(if (m.words()) m.request() else m.content, '\n'), " \t\r");
-    const n = @import("../../server/conv_store.zig").utf8Cut(s, 60);
+    const n = @import("../../server/conv_store.zig").utf8Cut(s, 100);
     return std.fmt.allocPrint(a, "\"{s}{s}\"", .{ s[0..n], if (n < s.len) "…" else "" });
 }
 

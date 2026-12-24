@@ -136,6 +136,7 @@ pub const Chat = struct {
     log: *std.Io.Writer,
     log_color: bool,
     first: []const u8 = "", // sent as soon as the chat stands
+    refill: ?[]u8 = null, // a message for the line again, to be changed (takeback.zig)
     before: []const u8 = "", // what there was to say before that: a line each
     aloud: ?*std.Io.Writer = null, // while the rest waits for `before`: for what the user has to see now
     hooks: hooks_zig.Hooks = .{},
@@ -278,6 +279,7 @@ pub const Chat = struct {
         if (c.live) |l| l.leave(c);
         c.dropOpened();
         c.gpa.free(c.account);
+        if (c.refill) |x| c.gpa.free(x);
         c.gpa.free(c.system_user);
         c.attached.deinit();
         c.disp.deinit();
@@ -527,7 +529,7 @@ pub const Chat = struct {
     }
 
     /// "/plugins": what they add; "/plugins add": the project's too, from the next message on.
-    fn showPlugins(c: *Chat, arg: []const u8) !void {
+    pub fn showPlugins(c: *Chat, arg: []const u8) !void {
         const k = c.coder orelse return c.note("Plugins work in a project folder.", .{});
         const p = &k.plugins;
         if (std.mem.eql(u8, arg, "add")) {
@@ -553,7 +555,7 @@ pub const Chat = struct {
     }
 
     /// "/hooks": which run; "/hooks add": the project's too.
-    fn showHooks(c: *Chat, arg: []const u8) !void {
+    pub fn showHooks(c: *Chat, arg: []const u8) !void {
         const h = &c.hooks;
         const k = c.coder orelse return c.note("Hooks work in a project folder.", .{});
         if (std.mem.eql(u8, arg, "add")) {
@@ -1007,7 +1009,7 @@ pub const Chat = struct {
         } else try c.status(r.stats);
         if (r.stats.truncated) {
             c.cut = true;
-            try c.note("The answer was cut off after {d} tokens. /continue goes on with it{s}.", .{ r.stats.tokens, if (c.eng.knobs().max.* > 0) ", and /max auto allows longer ones" else "" });
+            try c.note("The answer was cut off after {d} tokens. /retry goes on with it{s}.", .{ r.stats.tokens, if (c.eng.knobs().max.* > 0) ", and /max auto allows longer ones" else "" });
         }
         c.tell();
         const took: u64 = @intCast(@max(0, std.Io.Clock.awake.now(c.io).nanoseconds - c.t0));
@@ -1084,12 +1086,13 @@ pub const Chat = struct {
         const t = std.mem.trim(u8, text, " \t\r\n");
         if (t.len == 0) return true;
         const cmd = cmds.parse(text);
-        if (cmd) |x| if (!cmds.isUnknown(x)) return c.run(x);
+        const theirs = c.asSkill(t);
+        if (cmd) |x| if (x != .unknown and (theirs == null or cmds.taken(c.skills.all[theirs.?].name))) return c.run(x);
         if (cmds.own(t)) |x| {
             try c.own(x);
             return true;
         }
-        if (cmd) |x| if (c.asSkill(t) == null and (c.coder == null or !cmds.isTask(t))) return c.run(x); // it says so
+        if (cmd) |x| if (!c.isMessage(t)) return c.run(x); // it says so
         if (c.cut and std.ascii.eqlIgnoreCase(t, "continue")) return c.run(.cont);
         const r = if (cmd != null) c.sendSkill(t) else c.send(if (std.mem.startsWith(u8, t, "//")) t[1..] else t);
         r catch |e| if (e != error.ReplyFailed) return e;
@@ -1129,13 +1132,23 @@ pub const Chat = struct {
     pub fn run(c: *Chat, cmd: cmds.Cmd) !bool {
         const k = c.eng.knobs();
         switch (cmd) {
-            .help => {
+            .help => |what| {
                 if (c.disp.docked) try c.disp.gap(.note);
-                try cmds.writeHelp(c.log, c.log_color, c.disp.width);
+                try cmds.writeHelp(c.log, cmds.help, c.log_color, c.disp.width);
+                if (std.mem.eql(u8, what, "all")) {
+                    try c.log.writeByte('\n');
+                    try cmds.writeHelp(c.log, cmds.help_more, c.log_color, c.disp.width);
+                }
                 try c.log.flush();
             },
             .exit => return false,
             .bad => |msg| try c.fail("{s}", .{msg}),
+            .unknown => |name| {
+                var b: [40]u8 = undefined;
+                if (cmds.isTask(std.fmt.bufPrint(&b, "/{s}", .{name}) catch "")) {
+                    try c.note("/{s} works in a project folder.", .{name});
+                } else if (cmds.near(name, c.skills.menu)) |x| try c.note("There is no /{s}. Did you mean {s}?", .{ name, x }) else try c.note("There is no /{s}. / shows all commands.", .{name});
+            },
             .clear => {
                 if (c.convo.msgs.items.len > 0) {
                     try takeback.setAside(c, .clear, c.convo.msgs.items.len);
@@ -1177,7 +1190,7 @@ pub const Chat = struct {
             },
             .cont => {
                 if (!c.cut) {
-                    try c.fail("nothing to continue (only a reply cut at /max)", .{});
+                    try c.note("No answer was cut off.", .{});
                     return true;
                 }
                 // a server has the reply as text only: ask it to go on
@@ -1248,7 +1261,10 @@ pub const Chat = struct {
                 try c.note("loaded {d} messages", .{c.convo.msgs.items.len});
             },
             .stats => try c.stats(),
-            .retry => c.retry() catch |e| if (e != error.ReplyFailed) return e,
+            .retry => {
+                if (c.cut and c.failed == .none) return c.run(.cont); // cut at its length: it goes on
+                c.retry() catch |e| if (e != error.ReplyFailed) return e;
+            },
             .plan => |what| {
                 const p = c.coder orelse {
                     try c.note("/plan works in a project folder", .{});
@@ -1263,6 +1279,7 @@ pub const Chat = struct {
                 c.send(what) catch |e| if (e != error.ReplyFailed) return e;
             },
             .undo => try takeback.undo(c),
+            .rewind => try takeback.rewind(c),
             .redo => try takeback.redo(c),
             .model => |arg| try @import("models.zig").run(c, arg),
             .providers => |arg| try @import("providers.zig").run(c, arg),
@@ -1338,31 +1355,38 @@ pub const Chat = struct {
         try c.note("copied {d} line{s}", .{ std.mem.count(u8, what, "\n") + 1, if (std.mem.indexOfScalar(u8, what, '\n') == null) "" else "s" });
     }
 
+    /// /usage: this chat, what it cost, the last answer. The speed is Zinc's own model's: how fast
+    /// a provider's answer came says nothing about it.
     fn stats(c: *Chat) !void {
         const n = stats_line.count;
         var b1: [16]u8 = undefined;
         var b2: [16]u8 = undefined;
         const s = c.eng.last();
+        const far = if (c.eng == .remote) c.eng.remote.far() else null;
+        const msgs = c.convo.msgs.items.len;
+        try c.note("this chat     {s} of {s} tokens, {d} message{s}", .{ n(&b1, s.context), stats_line.size(&b2, c.eng.limit()), msgs, if (msgs == 1) "" else "s" });
+        if (c.eng == .remote) try info.cost(c.eng.remote, c);
         if (s.tokens > 0) {
             const first = @as(f64, @floatFromInt(if (s.ttft_ns > 0) s.ttft_ns else s.prefill_ns)) / 1e9;
-            try c.note("last answer   {d} tokens at {d:.0} tok/s, the first after {d:.1} s", .{ s.tokens, s.tokPerS(), first });
-            try c.note("              {s} tokens read for it, {s} more were known already", .{ n(&b1, s.prompt -| s.reused), n(&b2, s.reused) });
+            if (far == null) {
+                try c.note("last answer   {d} tokens at {d:.0} tok/s, the first after {d:.1} s", .{ s.tokens, s.tokPerS(), first });
+                try c.note("              {s} tokens read for it, {s} more were known already", .{ n(&b1, s.prompt -| s.reused), n(&b2, s.reused) });
+            } else try c.note("last answer   {d} tokens; {s} read for it, {s} of them from the cache", .{ s.tokens, n(&b1, s.prompt), n(&b2, s.reused) });
             if (s.drafted > 0) try c.note("              {d}% of the drafted tokens held", .{s.accepted * 100 / s.drafted});
         }
-        try c.note("this chat     {d} messages, {s} of {s} tokens", .{ c.convo.msgs.items.len, n(&b1, s.context), n(&b2, c.eng.limit()) });
+        const k = c.eng.knobs();
+        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+        defer ar.deinit();
+        try c.note("{s}", .{try setting.thinking(ar.allocator(), far, c.convo.think)});
+        if (k.max.* > 0) try c.note("Longest answer: {d} tokens", .{k.max.*});
+        if (far != null) return; // (the rest is about this computer)
         switch (c.eng) {
             .local => |e| try c.note("this program  {s} tokens written, {d} saved states ({d:.1} MiB)", .{ n(&b1, e.session.tokens_generated), e.marks.items.len, @as(f64, @floatFromInt(e.markBytes())) / (1 << 20) }),
             .remote => |r| try info.stats(r, c),
         }
-        const k = c.eng.knobs();
         const p = k.params.*;
         var sb: [24]u8 = undefined;
         const seed = if (k.seed.*) |v| std.fmt.bufPrint(&sb, "{d}", .{v}) catch "?" else "random";
-        var mb: [24]u8 = undefined;
-        var tb: [24]u8 = undefined;
-        const max = if (k.max.* == 0) "auto" else std.fmt.bufPrint(&mb, "{d}", .{k.max.*}) catch "?";
-        try c.note("settings      thinking {s}, longest answer {s}", .{ think_level.name(&tb, c.convo.think), max });
-        if (c.eng == .remote and c.eng.remote.far() != null) return; // the provider's own, but for what /temp and the like set
         try c.note("sampling      temp {d}, top_p {d}, top_k {d}, seed {s}", .{ p.temperature, p.top_p, p.top_k, seed });
         if (p.hasPenalties()) try c.note("              presence {d}, frequency {d}, repetition {d}", .{ p.presence_penalty, p.frequency_penalty, p.repetition_penalty });
     }

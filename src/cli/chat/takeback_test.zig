@@ -405,3 +405,33 @@ test "takeback: /redo brings back what was undone before Zinc was closed, the fi
     try testing.expect(try g.c.line("/redo"));
     try testing.expectEqualStrings("1", try g.file("a"));
 }
+
+test "takeback: /rewind goes back to before a message, which is in the line again, and /redo comes forward" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("one"), comptime write("b", "2"), says("two"), comptime write("c", "3"), says("three") });
+    defer r.deinit();
+    const g = &r.g;
+    const Pick = struct {
+        at: usize,
+        saw: usize = 0,
+        fn f(ctx: *anyopaque, p: *@import("panel.zig").Panel) void {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.saw = p.qs[0].choices.len;
+            p.cur[0] = s.at;
+            p.state = .done;
+        }
+    };
+    var pick: Pick = .{ .at = 1 }; // the newest comes first
+    g.c.disp.panel = .{ .ctx = &pick, .f = Pick.f };
+    try testing.expect(try g.c.line("/rewind"));
+    try has(r.said(), "There is no message to go back to yet.");
+    for ([_][]const u8{ "make a", "make b", "make c" }) |m| try g.c.send(m);
+    try testing.expect(try g.c.line("/rewind"));
+    try testing.expectEqual(@as(usize, 3), pick.saw);
+    try has(r.said(), "Took back: \"make b\" and the message after it");
+    try testing.expectEqualStrings("make b", g.c.refill.?);
+    try testing.expectEqualStrings("1", try g.file("a"));
+    for ([_][]const u8{ "b", "c" }) |f| try testing.expectError(error.FileNotFound, g.file(f));
+    try testing.expect(try g.c.line("/redo"));
+    for ([_][]const u8{ "a", "b", "c" }, [_][]const u8{ "1", "2", "3" }) |f, t| try testing.expectEqualStrings(t, try g.file(f));
+}

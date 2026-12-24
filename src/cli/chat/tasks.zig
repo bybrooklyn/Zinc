@@ -42,11 +42,14 @@ pub fn command(c: *Chat, arg: []const u8) !void {
             const how = if (!j.done.load(.acquire)) "runs" else if (j.got) |r| (if (r.end != .exited) "stopped" else if (r.code == 0) "done" else "failed") else |_| "failed";
             try c.note("job {d}   {s: <8}{s: >8}   {s}", .{ j.id, how, took(&tb, j.ms()), j.name });
         }
-        return c.note("/tasks 1 shows what job 1 printed, /tasks stop 1 ends it.", .{});
+        return c.note("/jobs 1 shows what job 1 printed, /jobs stop 1 ends it.", .{});
     };
     const stop = std.mem.eql(u8, word, "stop");
     if (stop) word = it.next() orelse "";
-    const j = s.get(std.fmt.parseInt(u32, word, 10) catch 0) orelse return c.fail("/tasks, /tasks NUMBER or /tasks stop NUMBER", .{});
+    const j = s.get(std.fmt.parseInt(u32, word, 10) catch 0) orelse {
+        if (word.len == 0) return c.note("Which one? /jobs lists them, /jobs stop 1 ends the first.", .{});
+        return c.note("There is no job {s}. /jobs lists them.", .{word});
+    };
     if (stop) {
         if (j.done.load(.acquire)) return c.note("Job {d} has ended already.", .{j.id});
         j.halt.store(true, .release);

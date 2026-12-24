@@ -108,7 +108,7 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     c.disp.seedMeters(r.last.context, r.n_ctx, 0);
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
-    try c.note("made room: {s} tokens are about {s} now; the whole conversation is in /history", .{ count(&b1, was), count(&b2, r.last.context) });
+    try c.note("made room: {s} tokens are about {s} now; /undo brings all of it back", .{ count(&b1, was), count(&b2, r.last.context) });
 }
 
 const tries = 3; // for one that calls a tool all the same
