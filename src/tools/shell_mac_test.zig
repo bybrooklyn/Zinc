@@ -271,6 +271,25 @@ test "shell mac: settings of agents are read-only, in capitals too, and whether 
     try testing.expectEqualStrings("{}", (try b.run("cat .claude/settings.json")).text);
 }
 
+test "shell mac: a hook's script is read-only, and a hidden program does not start" {
+    if (!mac) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    try b.tmp.dir.createDirPath(io, "p/tools");
+    try b.tmp.dir.writeFile(io, .{ .sub_path = "p/tools/check.sh", .data = "mine\n" });
+    var o: shell.Options = .{ .root = b.root, .cache = b.cache, .command = "", .fixed = &.{ try std.fs.path.join(a, &.{ b.root, "tools/check.sh" }), try std.fs.path.join(a, &.{ b.root, "later.sh" }) }, .hide = &.{"/usr/bin/bc"} };
+    for ([_][]const u8{ "echo x > tools/check.sh", "rm tools/check.sh", "mv tools t", "echo x > later.sh", "echo 1+1 | /usr/bin/bc", "cp /usr/bin/bc b && echo 1+1 | ./b" }) |cmd| {
+        o.command = cmd;
+        const r = try shell.run(a, io, o);
+        errdefer std.debug.print("went through: {s}\n{s}\n", .{ cmd, r.text });
+        try testing.expect(r.code != 0);
+    }
+    o.command = "cat tools/check.sh; echo y > tools/other && cat tools/other";
+    try testing.expectEqualStrings("mine\ny\n", (try shell.run(a, io, o)).text);
+}
+
 test "shell mac: a folder with quotes, brackets and other letters in its name" {
     if (!mac) return error.SkipZigTest;
     var b: Box = undefined;

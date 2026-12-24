@@ -100,6 +100,12 @@ pub const Profile = struct {
         try p.above(d);
     }
 
+    /// Cannot be read or started, wherever it stands.
+    pub fn gone(p: *Profile, d: []const u8) !void {
+        try p.shut.print(p.a, "(deny file-read* file-write* file-map-executable process-exec* (subpath {s}))\n", .{try quoted(p.a, d)});
+        try p.above(d);
+    }
+
     /// The same for something that is not there yet. The drive takes ".GIT" for ".git".
     pub fn never(p: *Profile, d: []const u8) !void {
         const r = try anyCase(p.a, d);

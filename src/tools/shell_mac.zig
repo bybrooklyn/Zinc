@@ -11,6 +11,7 @@ const net_zig = @import("sandbox_net.zig");
 const procs = @import("mac_procs.zig");
 const seatbelt = @import("seatbelt.zig");
 const xcrun = @import("mac_xcrun.zig");
+const roots = @import("mac_roots.zig");
 const os = @import("../sys/mac_linux.zig");
 const Profile = seatbelt.Profile;
 const Options = shell.Options;
@@ -34,6 +35,8 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     xcrun.carry(a, io, cache, tmp);
     defer xcrun.carry(a, io, tmp, cache);
     var box = try gitbox.plan(a, io, o.root);
+    if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (the sandbox goes by paths, and so by what stands there now)
+    box.held = o.held;
     const net: ?*net_zig.Net = if (o.net == .none) null else net_zig.listen(o.net == .open);
     var up = net != null;
     errdefer if (up) {
@@ -43,7 +46,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const mark: procs.Mark = .init(io);
     var env = std.process.Environ.Map.init(a);
     const own = try ports(a, o.command);
-    const text = try profile(a, io, o, &box, .{ .cache = cache, .tmp = tmp, .proxy = if (net) |n| n.port else null, .own = own, .mark = mark.name() }, &env);
+    const text = try profile(a, io, o, &box, .{ .cache = cache, .tmp = tmp, .proxy = if (net) |n| n.port else null, .own = own, .mark = mark.name(), .roots = if (net != null) try roots.file(a, io, cache) else null }, &env);
     const limit = try std.fmt.allocPrint(a, "{d}", .{procs.count() + max_procs});
     const t0 = shell.ms(io);
     const child = try procs.start(a, &.{ seatbelt.program, "-p", text, bash(io), "-c", "ulimit -u \"$2\" 2>/dev/null; " ++ procs.lifeline ++ shell.run_line, "bash", o.command, limit }, &env, o.root, true);
@@ -64,13 +67,14 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const connected = if (net) |n| n.used.load(.acquire) else false;
     up = false;
     const lost: ?[]const u8 = if (net) |n| try n.stop(a) else if (o.net != .none) "The sandbox has no network on this system" else null;
+    if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // what follows deletes and reads by the path
     if (box.broken()) |w| said = w;
     const left = try box.after(a);
     if (left.links.len > 0) { // the command's own text has to come first
         var fix: std.ArrayList(u8) = .empty;
         try fix.appendSlice(a, "git update-index --force-remove --");
         for (left.links) |l| try fix.print(a, " '{s}'", .{try std.mem.replaceOwned(u8, a, l, "'", "'\\''")});
-        _ = try run(a, io, .{ .root = o.root, .command = fix.items, .cache = o.cache });
+        _ = try run(a, io, .{ .root = o.root, .command = fix.items, .cache = o.cache, .held = o.held });
     }
     var all: std.ArrayList(u8) = .empty;
     try all.appendSlice(a, try out.said(a, io, o, code != 0));
@@ -79,7 +83,10 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     for (left.links) |l| try shell.note(a, &all, "{s} is a repository of its own, so it was taken out of git's index again.", .{l});
     if (lost) |w| if (code != 0 or net != null) try shell.note(a, &all, "{s}.", .{w});
     if (!all_gone) try shell.note(a, &all, "{s}.", .{"Some of its processes did not end"});
-    if (code != 0 and said == null and refused(all.items)) try shell.note(a, &all, "{s}", .{hint});
+    if (net != null and roots.refused(all.items)) try shell.note(a, &all, "{s}.", .{roots.hint});
+    if (code != 0 and said == null and (std.mem.indexOf(u8, all.items, "sandbox_apply: Operation not permitted") != null or std.mem.indexOf(u8, all.items, "error: permissionDenied") != null)) {
+        try shell.note(a, &all, "{s}", .{"No sandbox starts inside this one: swift build and swift test work with --disable-sandbox --build-system native, others run with outside."});
+    } else if (code != 0 and said == null and refused(all.items)) try shell.note(a, &all, "{s}", .{hint});
     return .{ .text = all.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(shell.ms(io) - t0), .connected = connected };
 }
 
@@ -103,7 +110,7 @@ fn bash(io: std.Io) []const u8 {
     return "/bin/bash";
 }
 
-const Places = struct { cache: []const u8, tmp: []const u8, proxy: ?u16, own: []const u16, mark: []const u8 };
+const Places = struct { cache: []const u8, tmp: []const u8, proxy: ?u16, own: []const u16, mark: []const u8, roots: ?[]const u8 };
 
 /// What it may touch, and what it finds in its environment.
 fn profile(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, at: Places, env: *std.process.Environ.Map) ![]const u8 {
@@ -138,7 +145,9 @@ fn profile(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, at: Pla
         for (box.absent.items) |x| try p.never(x);
         // settings that start programs of the user's own agents
         for ([_][]const u8{ ".claude", ".zinc" }) |x| try p.never(try std.fs.path.join(a, &.{ o.root, x }));
+        for (o.fixed) |x| try p.never(x); // and the scripts these name
     }
+    for (o.hide) |x| try p.gone(x);
 
     const set = [_][2][]const u8{
         .{ "PATH", path.items }, .{ "HOME", at.cache },  .{ "CFFIXED_USER_HOME", at.cache }, .{ "TMPDIR", at.tmp },          .{ "TMP", at.tmp },              .{ "TEMP", at.tmp },
@@ -150,6 +159,10 @@ fn profile(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, at: Pla
         if (std.mem.eql(u8, x, gitbox.git_file)) break box.args.items[i - 1];
     } else "";
     for (box.env.items) |s| try env.put(s[0], if (std.mem.eql(u8, s[1], gitbox.git_file)) ignore else s[1]);
+    if (at.roots) |f| {
+        try p.reads(f);
+        for (roots.names) |k| try env.put(k, f);
+    }
     if (at.proxy) |n| {
         const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{n});
         for ([_][]const u8{ "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY" }) |k| try env.put(k, url);

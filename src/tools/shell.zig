@@ -553,6 +553,7 @@ test {
     _ = @import("shell_test.zig");
     _ = @import("seatbelt.zig");
     _ = @import("mac_xcrun.zig");
+    _ = @import("mac_roots.zig");
     _ = @import("psec.zig");
     _ = @import("win_run.zig");
     _ = @import("sandbox_try.zig");

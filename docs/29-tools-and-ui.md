@@ -255,8 +255,12 @@ terminal's process, not in the server.
   - What a command left running is found by a mark in its profile, also when it began a session of its
     own, and ends with it. When zinc itself is killed by force, the command's session ends at once; only
     a process that began a session of its own would go on then.
-  - Programs that make a Seatbelt sandbox themselves (`swift build` without `--disable-sandbox`,
-    Bazel, Nix) cannot do so inside another. Xcode's simulators and the GPU are out of reach.
+  - No program can ask macOS which certificates to trust. So the tools get Apple's list of roots as a file
+    (tools/mac_roots.zig): curl, git, cargo, pip, node and what uses OpenSSL. A Go program (`go get`, `gh`) takes
+    none and runs `outside`; Apple's own python3 and ruby fail on sites with a newer root. A company's
+    own root certificate is not in the list.
+  - Programs that make a Seatbelt sandbox themselves (`swift build` without `--disable-sandbox
+    --build-system native`, Bazel, Nix) cannot do so inside another. Xcode's simulators and the GPU are out of reach.
   - Apple calls `sandbox-exec` deprecated and its language undocumented. Chromium, Codex and Claude Code
     use it all the same. zinc tries it before the first command: where it does not hold there are none.
 - **On Windows** commands are off. See [34](34-windows.md).

@@ -57,6 +57,10 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     var box = try gitbox.plan(a, io, o.root);
     for ([_][]const u8{ ".claude", ".zinc" }) |n| try fixed(a, io, &box, try join(a, &.{ o.root, n }));
 
+    for (o.fixed) |p| try fixed(a, io, &box, p);
+    if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved;
+    box.held = o.held;
+
     var held: std.ArrayList(H) = .empty;
     defer for (held.items) |h| win_run.letGo(h);
     const spec = try rules(a, io, o, &box, cache, tmp, &held);
@@ -76,6 +80,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
         return x;
     };
     child.kill(); // what it left running, too
+    if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved;
     if (box.broken()) |w| said = w;
     const left = try box.after(a);
     const code: i32 = if (end == .exited) child.code() else 128 + 9;
@@ -116,7 +121,7 @@ fn rules(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, cache: []
             }
         }
     }
-    return psec.encode(a, .{ .write = write.items, .read = read.items, .ui = ui });
+    return psec.encode(a, .{ .write = write.items, .read = read.items, .shut = o.hide, .ui = ui });
 }
 
 /// Read-only where it is, and not to come where it is not.
