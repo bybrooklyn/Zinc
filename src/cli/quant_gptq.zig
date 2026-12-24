@@ -11,7 +11,7 @@ pub const usage =
     \\usage: zn quant --gptq [--bitplane [--rotate] [--alloc PLAN] | --gate-up F --down F] --model DIR --out FILE --text FILE... [options]
     \\       zn quant --gptq --bitplane [--rotate] --errors JSON --model DIR --text FILE... [options]
     \\       zn quant --probe LAYER [--rotate] [--formats] --model DIR --text FILE... [--samples N] [--down-bits 4,6,8] [options]
-    \\  options: [--tokens N] [--threads N] [--gpu auto|off|N] [--damp X] [--prior X] [--min-tokens N]
+    \\  options: [--tokens N] [--threads N] [--gpu auto|off|N] [--damp X] [--damp-tokens N] [--prior X] [--min-tokens N]
     \\           [--refine] [--refine-passes N] [--scale-tune] [--gptaq] [--balance M]
     \\           [--errors JSON] [--err-samples N (32)] [--walk-cache DIR]
     \\           [--awq] [--autoround matrix|expert|gptq] [--iters N (200)] [--batch N (256)]
@@ -45,6 +45,10 @@ pub const usage =
     \\  gptq,refine,gptaq,awq,ar-matrix,ar,ar-gptq,awq-ar-gptq.
     \\  --stream DIR (default): streamed Hessians, peak RAM independent of --tokens,
     \\  resumable per-layer checkpoint under DIR; --no-stream: the in-memory walk.
+    \\  --damp-tokens N: damping x (1 + N / the expert's tokens) (default 0: the same for all).
+    \\  --trellis: a test: every expert on a 4-bit trellis, stored as q8s; --out3 FILE: also on a
+    \\  3-bit one, from the same walk and Hessians. A rerun goes on after the last finished layer,
+    \\  as --layers does (with the same options). Streamed, AVX-512 only.
     \\  --gptaq/--awq/--autoround/--errors/--probe always use the in-memory walk.
     \\
 ;
@@ -65,6 +69,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     }
     var dir: ?[]const u8 = null;
     var path: ?[]const u8 = null;
+    var path3: ?[]const u8 = null;
     var probe: ?usize = null;
     var bitplane = false;
     var gu: ?engine.qmat.Format = null;
@@ -96,6 +101,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             o.awq = true;
         } else if (std.mem.eql(u8, a, "--refine")) {
             if (o.refine == 0) o.refine = 2;
+        } else if (std.mem.eql(u8, a, "--trellis")) {
+            o.trellis = 1;
         } else if (std.mem.eql(u8, a, "--no-stream")) {
             stream_on = false;
         } else if (!std.mem.eql(u8, a, "--gptq")) try rest.append(arena, a);
@@ -110,7 +117,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
                 return std.mem.eql(u8, x, y);
             }
         }.f;
-        if (eq(a, "--model")) dir = v else if (eq(a, "--out")) path = v else if (eq(a, "--text")) {
+        if (eq(a, "--model")) dir = v else if (eq(a, "--out")) path = v else if (eq(a, "--out3")) path3 = v else if (eq(a, "--text")) {
             try texts.append(arena, v);
         } else if (eq(a, "--probe")) {
             probe = std.fmt.parseInt(usize, v, 10) catch return bad(out);
@@ -135,6 +142,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             gpu_spec = gpu_opt.Spec.parse(v) orelse return bad(out);
         } else if (eq(a, "--damp")) {
             o.damp = std.fmt.parseFloat(f32, v) catch return bad(out);
+        } else if (eq(a, "--damp-tokens")) {
+            o.damp_tokens = std.fmt.parseFloat(f32, v) catch return bad(out);
         } else if (eq(a, "--prior")) {
             o.prior = std.fmt.parseFloat(f32, v) catch return bad(out);
         } else if (eq(a, "--refine-passes")) {
@@ -179,6 +188,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     if ((alloc != null or errors != null) and (!bitplane or probe != null)) return bad(out);
     if (path != null and !bitplane and (gu == null or dn == null)) return bad(out);
     if (o.rot_seed != null and !bitplane and probe == null) return bad(out);
+    if (path3 != null) o.trellis = 2;
+    if (o.trellis > 0 and (path == null or !bitplane or alloc != null or errors != null or !stream_on or gl.whole(o) or o.gptaq or o.refine > 0 or o.scale_tune)) return bad(out);
     if (alt and (probe == null or (down_bits.items.len > 0 and !std.mem.allEqual(u8, down_bits.items, 4)))) return bad(out);
     // the method probe is 3/4-bit only; the error tables measure plain GPTQ
     if (methods.items.len > 0 and (probe == null or alt or down_bits.items.len > 0)) return bad(out);
@@ -193,6 +204,14 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     load.needRaw(&ckpt, "quant", out) catch return fail(out);
     if (probe) |li| if (li >= model.layers.len) return bad(out);
     if (o.layers) |r| if (r[1] > model.layers.len) return bad(out);
+    if (o.trellis > 0) {
+        if (!gl.trellis_ok) {
+            try out.writeAll("zn quant: --trellis needs a build with AVX-512\n");
+            return fail(out);
+        }
+        alloc = "q8s,q8s";
+        if (o.layers == null) o.layers = .{ 0, model.layers.len }; // resumed from the files themselves
+    }
     const tok_json = load.readFirst(io, arena, dir.?, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse return fail(out);
     var tok = try bpe.Tokenizer.loadHuggingFaceJson(arena, tok_json);
     if (balance == 0 or balance > 16) return bad(out);
@@ -270,7 +289,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // RAM: streams, the layer's routed inputs and activations, its output, 8 expert workers
     const ram = n * c.hidden_size * c.hc_count * 4 + n * (c.top_k * (c.hidden_size + c.moe_inter) + c.hidden_size) * 4;
     // a --layers chunk keeps the in-memory walk: the streamed one writes every layer and the header
-    const use_stream = stream_on and o.layers == null and probe == null and errors == null and !o.gptaq and !gl.whole(o) and !lay.plan.trellis(model.cfg.numLayers(), c.num_experts); // tcq3 needs the in-memory collector
+    const use_stream = stream_on and (o.layers == null or o.trellis > 0) and probe == null and errors == null and !o.gptaq and !gl.whole(o) and !lay.plan.trellis(model.cfg.numLayers(), c.num_experts); // tcq3 needs the in-memory collector
     if (use_stream) {
         const sdir = stream_dir_arg orelse blk: {
             const d = try std.fmt.allocPrint(arena, "{s}.gptq-stream", .{path.?});
@@ -308,6 +327,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var want: []const u8 = ""; // this run's header: the plan a record names, the file's once finished
     var tmp: ?[]const u8 = null;
     var f: std.Io.File = undefined;
+    var f3: ?std.Io.File = null;
+    defer if (f3) |g| g.close(io);
     if (chunked) {
         want = gl.header(o, target, engine.xfile.fingerprint(&model), &head);
         // a chunk writes into the file itself (the checkpoint), not a temp renamed at the end
@@ -359,6 +380,15 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
                 return fail(out);
             }
         }
+        if (path3) |p3| {
+            f3 = try cwd.createFile(io, p3, .{ .truncate = false, .read = true });
+            if ((try f3.?.stat(io)).size != if (made) 0 else bytes) {
+                f.close(io);
+                try out.writeAll("zn quant: --out3 is not the file of --out's run; remove both files and the .progress file\n");
+                return fail(out);
+            }
+            try f3.?.setLength(io, bytes);
+        }
         const done = p.done;
         // the first layer of this chunk not done yet (a rerun never skips an undone layer)
         const lo0 = first;
@@ -393,8 +423,14 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         layers: usize,
         first: usize,
         progress: ?*Progress,
+        f3: ?std.Io.File,
+        bytes: usize,
         done: usize = 0,
         pub fn put(s: *@This(), at: usize, data: []const u8) !void {
+            if (at >= s.bytes) { // --out3's half of a layer, before --out's
+                try s.f3.?.writePositionalAll(s.io, data, at - s.bytes);
+                return s.f3.?.sync(s.io);
+            }
             try s.f.writePositionalAll(s.io, data, at);
             if (s.done == s.layers) return; // the header of a run without --layers, written last
             try s.f.sync(s.io); // a done layer is on disk before it is recorded
@@ -408,18 +444,22 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             try s.out.print("[{d}/{d}] {d:.0}s, about {d:.0} min left\n", .{ s.done, s.layers, t, @ceil(left / 60) });
         }
     };
-    var sink: Sink = .{ .f = f, .io = io, .out = out, .t0 = std.Io.Timestamp.now(io, .awake), .layers = last - first, .first = first, .progress = if (progress) |*p| p else null };
+    var sink: Sink = .{ .f = f, .io = io, .out = out, .t0 = std.Io.Timestamp.now(io, .awake), .layers = last - first, .first = first, .progress = if (progress) |*p| p else null, .f3 = f3, .bytes = bytes };
     // a full-size file even if a layer's tail bytes stay zero
     try f.setLength(io, bytes);
     const tot = try gl.fill(gpa, pool, &model, &st, ids, o, target, &sink, out);
     // the header, the last thing written and only once the record lists every layer: the
     // loader refuses a file without it
-    if (progress) |*p| _ = try p.finish(io, f, want);
+    if (progress) |*p| {
+        if (f3) |g| _ = try p.finish(io, g, want);
+        _ = try p.finish(io, f, want);
+    }
     if (errors) |e| try engine.xerr.write(io, e, &table);
     try f.sync(io);
     if (tmp) |t| try cwd.rename(t, cwd, path.?, io);
     ok = true;
     try out.print("done in {d:.0}s (walk {d:.0}s, quantizing {d:.0}s): relative output error gate_up {e:.3}, down {e:.3} (calibration tokens)\n", .{ secs(io, t0), @as(f64, @floatFromInt(tot.walk_ns)) / 1e9, @as(f64, @floatFromInt(tot.quant_ns)) / 1e9, tot.gate_up.rel(), tot.down.rel() });
+    if (path3) |p3| try out.print("3-bit file {s}: relative output error gate_up {e:.3}, down {e:.3}\n", .{ p3, tot.gate_up3.rel(), tot.down3.rel() });
     try out.flush();
     return 0;
 }

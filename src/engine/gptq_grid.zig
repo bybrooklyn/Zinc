@@ -182,7 +182,7 @@ pub fn quantAlt(gpa: std.mem.Allocator, alt: Alt, cb: *const tcq.Codebook, bits:
     const t = sc[128 * d + d ..];
     const scales = try gpa.alloc(f16, rows * d / G);
     defer gpa.free(scales);
-    var damp = o.damp;
+    var damp = o.dampFor(n);
     for (0..4) |_| {
         gl.buildH(x, n, d, avg, o.prior, xt, h);
         if (gptq.prepare(h, d, damp, sc[0 .. 128 * d], v)) {
@@ -214,7 +214,7 @@ pub fn quantTcq3(gpa: std.mem.Allocator, rows: usize, d: usize, w: []const f32, 
     const t = s[128 * d + d ..];
     const scales = try gpa.alloc(f16, rows * ng);
     defer gpa.free(scales);
-    var damp = o.damp;
+    var damp = o.dampFor(n);
     var done = false;
     for (0..5) |a| {
         gl.buildH(x, n, d, avg, o.prior, xt, h);

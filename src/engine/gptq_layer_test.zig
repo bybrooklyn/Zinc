@@ -832,6 +832,89 @@ test "resume equals an uninterrupted streamed run (checkpointed layers walked, c
     try testing.expectEqualSlices(u8, full, resumed);
 }
 
+test "gptq trellis pair: one walk gives a 4-bit and a 3-bit file; layer chunks give the same bytes; a big prior stays sound" {
+    if (!gptq.trellis_ok) return error.SkipZigTest;
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var w = try wideModel(al);
+    defer w.model.deinit();
+    defer w.ck.deinit();
+    const model = &w.model;
+    const L = model.layers.len;
+    var l = bpx.Layout.forModel(model);
+    l.plan = try @import("xalloc.zig").parsePlan(al, "q8s,q8s", L, l.experts);
+    var prng = std.Random.DefaultPrng.init(77);
+    const ids = try al.alloc(u32, 700);
+    for (ids) |*t| t.* = prng.random().uintLessThan(u32, @intCast(model.cfg.vocab_size));
+    var st = try mz.State.init(a, model);
+    defer st.deinit();
+    st.bf16_experts = true;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dirbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dirbuf[0..try tmp.dir.realPath(testing.io, &dirbuf)];
+    var o: gl.Options = .{ .window = 256, .chunk = 100, .rot_seed = rot.default_seed, .trellis = 2, .stream_dir = try std.fmt.allocPrint(al, "{s}/s", .{dir}) };
+    const n = l.fileBytes();
+    const full = try al.alignedAlloc(u8, .@"64", 2 * n);
+    const parts = try al.alignedAlloc(u8, .@"64", 2 * n);
+    @memset(full, 0);
+    @memset(parts, 0);
+    var sf: xwrite.MemSink = .{ .bytes = full };
+    const tot = try gl.fill(a, null, model, &st, ids, o, .{ .bpx = l }, &sf, null);
+    try testing.expect(tot.gate_up.rel() < tot.gate_up3.rel() and tot.down.rel() < tot.down3.rel());
+    // every expert plain rounded, then a prior far above the token counts with damping by count
+    var none: xwrite.MemSink = .{ .bytes = parts };
+    var op = o;
+    op.min_tokens = 1 << 20;
+    const plain = try gl.fill(a, null, model, &st, ids, op, .{ .bpx = l }, &none, null);
+    try testing.expectEqual(L * l.experts, plain.rtn);
+    op.min_tokens = 1;
+    op.prior = 8000;
+    op.damp_tokens = 512;
+    const big = try gl.fill(a, null, model, &st, ids, op, .{ .bpx = l }, &none, null);
+    try testing.expectEqual(0, big.rtn);
+    for ([_]gl.Totals{ plain, big }) |x| {
+        // no codes blew up: both stay near the first run's error
+        try testing.expect(x.gate_up.rel() < 1.1 * tot.gate_up.rel() and x.gate_up3.rel() < 1.1 * tot.gate_up3.rel());
+        try testing.expect(x.down.rel() < 1.1 * tot.down.rel() and x.down3.rel() < 1.1 * tot.down3.rel());
+    }
+    // in two chunks, the caller writing the header
+    @memset(parts, 0);
+    for ([_][2]usize{ .{ 0, 1 }, .{ 1, L } }) |r| {
+        o.layers = r;
+        _ = try gl.fill(a, null, model, &st, ids, o, .{ .bpx = l }, &none, null);
+    }
+    // the 4-bit file alone is the pair's first file
+    o.trellis = 1;
+    o.layers = null;
+    const alone = try al.alloc(u8, n);
+    @memset(alone, 0);
+    var s1: xwrite.MemSink = .{ .bytes = alone };
+    _ = try gl.fill(a, null, model, &st, ids, o, .{ .bpx = l }, &s1, null);
+    try testing.expectEqualSlices(u8, full[0..n], alone);
+    var hb: [gl.header_max]u8 = undefined;
+    const head = gl.header(o, .{ .bpx = l }, xfile.fingerprint(model), &hb);
+    for ([_]usize{ 0, n }) |at| @memcpy(parts[at..][0..head.len], head);
+    try testing.expectEqualSlices(u8, full, parts);
+    // each half of a group holds at most the trellis's 32 or 16 levels
+    for ([_][]align(64) u8{ full[0..n], @alignCast(full[n..]) }, [_]usize{ 32, 16 }) |bytes, most| {
+        try bpx.attach(model, bytes);
+        const x = model.layers[0].moe.bp.?.gu[0];
+        const tb = x.kind.tileBytes();
+        for (0..8) |r| for (0..x.n_groups) |g| {
+            var codes: [128]u8 = undefined;
+            bpx.xmat.unpack(x.kind, x.data[g * tb ..][0..tb], r, &codes);
+            for ([_][]const u8{ codes[0..64], codes[64..] }) |half| {
+                var seen: [256]bool = @splat(false);
+                for (half) |c| seen[c] = true;
+                try testing.expect(std.mem.count(bool, &seen, &.{true}) <= most);
+            }
+        };
+    }
+}
+
 test "a per-expert plan whose kind table outgrows the header buffer is refused, not written past it" {
     const a = testing.allocator;
     var arena = std.heap.ArenaAllocator.init(a);
