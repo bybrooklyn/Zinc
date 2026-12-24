@@ -1,4 +1,6 @@
-//! Input history, capped; in its file one entry a line (newlines and backslashes escaped).
+//! Input history, capped; in its file one entry a line (newlines and backslashes escaped), after
+//! the folder it was typed in: `\@/home/me/site\ fix the slugs`. A chat has what was typed in its
+//! folder before what was typed elsewhere.
 const std = @import("std");
 
 pub const History = struct {
@@ -7,6 +9,7 @@ pub const History = struct {
     cap: usize,
     io: std.Io = undefined,
     path: []const u8 = "", // "": it is kept nowhere
+    folder: []const u8 = "", // "": all are alike
 
     const max_entry = 256 << 10; // a longer one is only there while the chat runs
     const max_read = 64 << 20;
@@ -43,23 +46,35 @@ pub const History = struct {
             '\\' => try w.writeAll("\\\\"),
             else => try w.writeByte(c),
         };
-        try w.writeByte('\n');
     }
 
+    /// `s` up to an escaped `end` (null: all of it), and how much of it that is.
+    fn plain(o: *std.ArrayList(u8), gpa: std.mem.Allocator, s: []const u8, end: ?u8) !usize {
+        o.clearRetainingCapacity();
+        var i: usize = 0;
+        while (i < s.len) : (i += 1) {
+            if (s[i] == '\\' and i + 1 < s.len) {
+                i += 1;
+                if (end == s[i]) return i + 1;
+                try o.append(gpa, if (s[i] == 'n') '\n' else s[i]);
+            } else try o.append(gpa, s[i]);
+        }
+        return s.len;
+    }
+
+    /// The entries of other folders, then this one's: Up meets those first.
     fn decode(h: *History, data: []const u8) !void {
-        var it = std.mem.splitScalar(u8, data, '\n');
         var tmp: std.ArrayList(u8) = .empty;
         defer tmp.deinit(h.gpa);
-        while (it.next()) |l| {
-            tmp.clearRetainingCapacity();
-            var i: usize = 0;
-            while (i < l.len) : (i += 1) {
-                if (l[i] == '\\' and i + 1 < l.len) {
-                    i += 1;
-                    try tmp.append(h.gpa, if (l[i] == 'n') '\n' else l[i]);
-                } else try tmp.append(h.gpa, l[i]);
+        for ([_]bool{ false, true }) |mine| {
+            var it = std.mem.splitScalar(u8, data, '\n');
+            while (it.next()) |l| {
+                var from: usize = 0;
+                if (std.mem.startsWith(u8, l, "\\@")) from = 2 + try plain(&tmp, h.gpa, l[2..], ' ');
+                if (mine != (from > 0 and std.mem.eql(u8, tmp.items, h.folder))) continue;
+                _ = try plain(&tmp, h.gpa, l[from..], null);
+                _ = try h.put(tmp.items);
             }
-            _ = try h.put(tmp.items);
         }
     }
 
@@ -81,7 +96,13 @@ pub const History = struct {
         var last: [1]u8 = .{'\n'};
         if (end > 0) _ = try f.readPositionalAll(h.io, &last, end - 1);
         if (last[0] != '\n') try out.writer.writeByte('\n'); // (a chat was killed while it wrote)
+        if (h.folder.len > 0) {
+            try out.writer.writeAll("\\@");
+            try encode(&out.writer, h.folder);
+            try out.writer.writeAll("\\ ");
+        }
         try encode(&out.writer, s);
+        try out.writer.writeByte('\n');
         try f.writePositionalAll(h.io, out.written(), end);
     }
 
@@ -137,6 +158,38 @@ test "history: newlines, the cap, and no entry twice in a row" {
     try std.testing.expectEqual(@as(usize, 2), h.items.items.len);
     try std.testing.expectEqualStrings("two\nlines \\ here", h.items.items[0]);
     try std.testing.expectEqualStrings("three", h.items.items[1]);
+}
+
+test "history: this folder's messages are the nearest, the others come after them" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const dir = try t.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const path = try std.fs.path.join(a, &.{ dir, "h" });
+    defer a.free(path);
+    try t.dir.writeFile(io, .{ .sub_path = "h", .data = "from before\n" }); // (written by an older version)
+    for ([_][2][]const u8{ .{ "/a b", "one" }, .{ "/x\\y", "\\@two\\ \n2" }, .{ "/a b", "three" }, .{ "", "four" }, .{ "/x\\y", "five" } }) |x| {
+        var h = History.init(a, 10);
+        defer h.deinit();
+        h.folder = x[0];
+        h.open(io, path);
+        try h.add(x[1]);
+    }
+    for ([_][2][]const u8{
+        .{ "/a b", "from before|\\@two\\ \n2|four|five|one|three" },
+        .{ "/x\\y", "from before|one|three|four|\\@two\\ \n2|five" },
+        .{ "/new", "from before|one|\\@two\\ \n2|three|four|five" },
+    }) |x| {
+        var h = History.init(a, 10);
+        defer h.deinit();
+        h.folder = x[0];
+        h.open(io, path);
+        const all = try std.mem.join(a, "|", h.items.items);
+        defer a.free(all);
+        try std.testing.expectEqualStrings(x[1], all);
+    }
 }
 
 test "history: two chats at once keep each other's messages, and a killed one its own" {

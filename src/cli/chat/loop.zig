@@ -40,6 +40,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer if (installed) shutdown.uninstall();
     var hist = History.init(c.gpa, 1000);
     defer hist.deinit();
+    if (c.coder) |k| hist.folder = k.project.root;
     hist.open(c.io, hist_path);
     // the box needs cursor movement, not colours
     if (!term.editable(0) or !term.editable(1)) {
