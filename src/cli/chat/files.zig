@@ -1,6 +1,7 @@
 //! The project's files for `@file`: what git lists, or else the folder.
 const std = @import("std");
 const text = @import("text.zig");
+const term = @import("term.zig");
 
 /// The path being typed: from `@` to `cur`; null if none (or an address, a@b).
 pub fn atWord(line: []const u8, cur: usize) ?struct { start: usize, word: []const u8 } {
@@ -73,6 +74,49 @@ pub fn listDir(io: std.Io, a: std.mem.Allocator, dir: []const u8) ![]u8 {
     }
     return out.toOwnedSlice();
 }
+
+/// The files for `@file`, read beside: git looks through the whole project for them, and the thread
+/// that asks draws and reads keys (30 ms in this repository, seconds from a cold drive).
+pub const Lister = struct {
+    on: ?std.Io.Future(void) = null,
+    here: std.atomic.Value(bool) = .init(false),
+    got: []u8 = &.{},
+    read: *const fn (std.Io, std.mem.Allocator, bool) []u8 = all, // (a test holds it up)
+
+    /// `flat`: only the names in this folder.
+    pub fn ask(l: *Lister, io: std.Io, gpa: std.mem.Allocator, flat: bool) void {
+        if (l.on != null) return; // one is on its way
+        l.here.store(false, .release);
+        l.on = io.concurrent(run, .{ l, io, gpa, flat }) catch null;
+    }
+
+    fn run(l: *Lister, io: std.Io, gpa: std.mem.Allocator, flat: bool) void {
+        l.got = l.read(io, gpa, flat);
+        l.here.store(true, .release);
+        term.ring();
+    }
+
+    fn all(io: std.Io, gpa: std.mem.Allocator, flat: bool) []u8 {
+        return (if (flat) null else gitFiles(io, gpa, ".")) orelse listDir(io, gpa, ".") catch &.{};
+    }
+
+    /// What it found, once; it is the caller's.
+    pub fn take(l: *Lister, io: std.Io) ?[]u8 {
+        if (l.on == null or !l.here.load(.acquire)) return null;
+        l.on.?.await(io);
+        l.on = null;
+        defer l.got = &.{};
+        return l.got;
+    }
+
+    /// Nobody wants it any more: git is ended too.
+    pub fn end(l: *Lister, io: std.Io, gpa: std.mem.Allocator) void {
+        if (l.on) |*f| f.cancel(io);
+        l.on = null;
+        gpa.free(l.got);
+        l.got = &.{};
+    }
+};
 
 /// One approval answer line, already read and echoed by the caller: classified as y/n/always.
 pub const Answer = enum { allow, deny, always };

@@ -26,7 +26,9 @@ pub const Menu = struct {
     word: std.ArrayList(u8) = .empty,
     from: usize = 0,
     shut: bool = false, // Esc, until the word changes
-    listing: []const u8 = "", // the project's files, read when an "@" begins
+    listing: []const u8 = "", // the project's files, read anew when an "@" begins; until they are here, those of before
+    lister: files.Lister = .{},
+    known: bool = false, // they were read once
     flat: bool = false, // in no project (ground.zig): only the names in this folder, nothing is walked through
     window: [cmds.keys.len + shown + 1]Row = undefined,
     where: [40]u8 = undefined, // "1-8 of 31"
@@ -38,11 +40,17 @@ pub const Menu = struct {
     pub fn deinit(m: *Menu) void {
         m.hits.deinit(m.gpa);
         m.word.deinit(m.gpa);
+        m.lister.end(m.io, m.gpa);
         m.gpa.free(m.listing);
     }
 
     pub fn open(m: *const Menu) bool {
         return m.hits.items.len > 0 and !m.shut;
+    }
+
+    /// The files are not here yet, and there are none of before: only a row says so.
+    pub fn waits(m: *const Menu) bool {
+        return m.kind == .file and !m.known and !m.shut and m.lister.on != null;
     }
 
     /// The hits for what stands before the cursor.
@@ -75,7 +83,7 @@ pub const Menu = struct {
         }
         word = head[m.from..];
         if (was == m.kind and std.mem.eql(u8, word, m.word.items)) return;
-        if (m.kind == .file and was != .file) m.read();
+        if (m.kind == .file and was != .file) m.lister.ask(m.io, m.gpa, m.flat);
         m.shut = false;
         m.sel = 0;
         m.moved = false;
@@ -84,9 +92,23 @@ pub const Menu = struct {
         m.find(line, word) catch {};
     }
 
-    fn read(m: *Menu) void {
-        m.gpa.free(m.listing);
-        m.listing = (if (m.flat) null else files.gitFiles(m.io, m.gpa, ".")) orelse files.listDir(m.io, m.gpa, ".") catch "";
+    /// Takes in the files that were asked for, once they are here. True: what shows is another.
+    pub fn fill(m: *Menu) bool {
+        const new = m.lister.take(m.io) orelse return false;
+        const old = m.listing;
+        defer m.gpa.free(old);
+        m.listing = new;
+        m.known = true;
+        if (m.kind != .file) return false; // (the hits are of something else)
+        const chosen: ?[]const u8 = if (m.moved and m.sel < m.hits.items.len) m.hits.items[m.sel].name else null;
+        m.find("", m.word.items) catch {};
+        m.sel = 0;
+        m.moved = false;
+        if (chosen) |c| for (m.hits.items, 0..) |h, i| if (std.mem.eql(u8, h.name, c)) {
+            m.sel = i;
+            m.moved = true;
+        };
+        return true;
     }
 
     fn find(m: *Menu, line: []const u8, word: []const u8) !void {
@@ -168,6 +190,10 @@ pub const Menu = struct {
 
     /// The rows in view, the chosen one marked.
     pub fn rows(m: *Menu) []const Row {
+        if (m.waits()) {
+            m.window[0] = .{ .name = "", .note = "reading the files" };
+            return m.window[0..1];
+        }
         if (!m.open()) return &.{};
         const most = if (m.kind == .keys) cmds.keys.len else shown;
         const n = @min(m.hits.items.len, most);
@@ -386,4 +412,59 @@ test "files: a name with other letters than English ones is found, and the Finde
     a.free(m.listing);
     m.listing = try a.dupe(u8, ".DS_Store\ngrund.txt\ngröße.txt\nsrc/.DS_Store\nsrc/a.py\n");
     try std.testing.expectEqualStrings(">grund.txt größe.txt src/a.py .DS_Store src/.DS_Store", T.names(&m, "look at @", &b));
+}
+
+const Held = struct { // the files, held up until `go`
+    var go: std.atomic.Value(bool) = .init(true);
+    var names: []const u8 = "";
+    fn read(io: std.Io, gpa: std.mem.Allocator, _: bool) []u8 {
+        while (!go.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch return &.{}; // (cancelled)
+        return gpa.dupe(u8, names) catch &.{};
+    }
+    fn come(m: *Menu, s: []const u8) !void {
+        names = s;
+        go.store(true, .release);
+        for (0..5000) |_| if (m.lister.here.load(.acquire)) break else try std.Io.sleep(m.io, .fromMilliseconds(1), .awake);
+        try std.testing.expect(m.fill() and !m.fill());
+        go.store(false, .release);
+    }
+};
+
+test "files: the list opens at once and fills in, those of before show until then, and what was chosen stays chosen" {
+    const a = std.testing.allocator;
+    var hist = @import("history.zig").History.init(a, 4);
+    defer hist.deinit();
+    var ed = Editor.init(a, &hist);
+    defer ed.deinit();
+    var m: Menu = .{ .gpa = a, .io = std.testing.io, .lister = .{ .read = Held.read } };
+    defer m.deinit(); // (with one on its way that never comes)
+    var b: [256]u8 = undefined;
+    Held.go.store(false, .release);
+    defer Held.go.store(true, .release);
+    _ = T.names(&m, "@", &b);
+    try std.testing.expect(m.waits() and !m.open() and !m.fill());
+    try std.testing.expectEqualStrings("reading the files", m.rows()[0].note);
+    _ = T.names(&m, "@do", &b); // typed on meanwhile
+    try Held.come(&m, "README.md\nsrc/dock.zig\n");
+    try std.testing.expect(!m.waits());
+    try std.testing.expectEqualStrings("src/dock.zig", m.rows()[0].name);
+    _ = T.names(&m, "", &b);
+    try std.testing.expectEqualStrings(">README.md src/dock.zig", T.names(&m, "@", &b)); // of before, at once
+    m.move(1);
+    try Held.come(&m, "README.md\na.md\nsrc/dock.zig\n");
+    try std.testing.expect(m.sel == 2 and m.moved);
+    try ed.setLine("@");
+    try std.testing.expect(!try m.take(&ed));
+    try std.testing.expectEqualStrings("@src/dock.zig ", ed.line());
+    // a menu of something else is left alone, and leaving does not wait for the files
+    _ = T.names(&m, "", &b);
+    _ = T.names(&m, "@", &b);
+    try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "/", &b), ">/plan /undo "));
+    Held.names = "new.md\n";
+    Held.go.store(true, .release);
+    for (0..5000) |_| if (m.lister.here.load(.acquire)) break else try std.Io.sleep(m.io, .fromMilliseconds(1), .awake);
+    try std.testing.expect(!m.fill() and std.mem.startsWith(u8, m.rows()[0].name, "/plan"));
+    Held.go.store(false, .release);
+    _ = T.names(&m, "", &b);
+    try std.testing.expectEqualStrings(">new.md", T.names(&m, "@", &b));
 }

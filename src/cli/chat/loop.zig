@@ -414,6 +414,7 @@ const Composer = struct {
                 return;
             }
             const resized = b.dock.resize();
+            const filled = b.menu.fill();
             if (b.panel) |p| if (p.gone) |g| if (g.load(.acquire) and p.state == .open) {
                 p.state = .closed;
                 b.cond.signal(b.c.io);
@@ -423,7 +424,7 @@ const Composer = struct {
             const now = term.nowMs();
             const rest = b.atRest() and (if (b.jobs()) |s| s.running() == 0 else true);
             const says = sb.hash();
-            if (still.holds(rest, says, n > 0 or typed or resized or b.dock.due() != null)) continue;
+            if (still.holds(rest, says, n > 0 or typed or resized or filled or b.dock.due() != null)) continue;
             // (far: new words and the wheel wait for the next picture; the figures alone are no reason for one)
             if (more or (b.pasting() and now - shown < 500) or (b.far and !typed and b.dock.due() != 0 and now - shown < beat)) continue;
             b.draw(&sb);
@@ -499,7 +500,7 @@ const Composer = struct {
 
     /// Nothing goes on that shows.
     fn atRest(b: *const Composer) bool {
-        return !b.busy and !b.tidy and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
+        return !b.busy and !b.tidy and b.menu.lister.on == null and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
     }
 
     /// The running step is the last one here (leaving.zig).
@@ -571,6 +572,10 @@ const Composer = struct {
                 return;
             }
         };
+        if (k == .escape and b.menu.waits()) { // it closes the list, also before that has its files
+            b.menu.shut = true;
+            return;
+        }
         if (b.menu.open() and !b.ed.pasting and !b.ed.searching) switch (k) {
             .up => return b.menu.move(-1),
             .down => return b.menu.move(1),
