@@ -1587,6 +1587,7 @@ test {
     _ = @import("scheduler_test.zig");
     _ = @import("defer_sched_test.zig");
     _ = @import("once_sched_test.zig");
+    _ = @import("grow_points_test.zig");
     _ = @import("stop_sched_test.zig");
     _ = @import("guard_sched_test.zig");
     _ = @import("think_sched_test.zig");
