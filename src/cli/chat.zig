@@ -653,6 +653,7 @@ fn whyNot(e: anyerror) []const u8 {
 
 /// A client of the running server: its model, slots and prefix cache.
 fn remote(x: Ctx, t: running.Target) !u8 {
+    @import("../sys/heap.zig").start(2, 256 << 10); // half the memory of a long chat was freed and kept
     var r = Remote.init(x.gpa, x.arena, t.port, t.key) catch |e| {
         try x.stderr.print("zn chat: the server at port {d} {s}; `zn doctor` says what to fix\n", .{ t.port, whyNot(e) });
         try x.stderr.flush();
