@@ -189,6 +189,11 @@ terminal's process, not in the server.
 
 - Paths stay in the folder, also through links, and never reach `.git`. `read_file` also opens the
   chat's own `/tmp`, and ordinary files elsewhere (not hidden ones in HOME, no known login names).
+- A change is whole or not made (tools/whole.zig): the new text goes into a file without a name in the
+  same folder, reaches the drive, and takes the old one's place, so a full drive or a lost power supply
+  never leaves a part. Mode, owner, ACLs and other attributes go with it, and a link stays a link. A
+  file with a second name, or somebody else's, is written in place and gets its old text back when
+  that fails; so is every file on Windows. It costs about 3 ms, the wait for the drive.
 - **Auto**, the default (settings.json `tools.mode`), changes files and runs commands in the sandbox
   without a question. A command outside it goes through three steps:
   1. Rules in code (chat/rules*.zig over a parser, chat/words.zig). A few things always ask:

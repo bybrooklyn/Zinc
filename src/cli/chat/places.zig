@@ -31,6 +31,7 @@ pub const Places = struct {
     home: []const u8,
     since: i96 = 0, // when the chat began, on the real clock
     undo: ?*@import("../../tools/undo.zig").Undo = null, // of a command in the sandbox: what it deletes may come back
+    chat: ?*const @import("../../tools/undo.zig").Undo = null, // it knows which files this chat found here
     build: []const []const u8 = &@import("../../tools/listing.zig").build_dirs,
 
     /// The real path behind `path` as seen from `base`; null: it cannot be told.
@@ -92,6 +93,7 @@ pub const Places = struct {
     pub fn old(p: *const Places, a: Allocator, path: []const u8) Allocator.Error!bool {
         var it = std.mem.tokenizeScalar(u8, if (within(path, p.root)) path[p.root.len..] else "", '/');
         while (it.next()) |x| for (p.build) |b| if (std.mem.eql(u8, x, b)) return false;
+        if (p.chat) |u| if (within(path, p.root) and u.had(std.mem.trim(u8, path[p.root.len..], "/"))) return p.exists(a, &.{path});
         var left: usize = 5000;
         return p.anyOld(a, path, &left);
     }

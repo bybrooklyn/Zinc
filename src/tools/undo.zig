@@ -125,6 +125,7 @@ pub const Undo = struct {
     copies: @import("undo_copies.zig").Copies = .{},
     max_pack: u64 = 128 << 20, // the old contents of one conversation
     look: listing.Limits = .{}, // how much of a project is looked through
+    first: std.StringHashMapUnmanaged(bool) = .empty, // each path a step names: whether it was there before the first
 
     pub fn init(gpa: Allocator, io: std.Io, root: []const u8, dir: std.Io.Dir) Undo {
         return .{ .gpa = gpa, .io = io, .root = root, .dir = dir, .arena = .init(gpa) };
@@ -133,6 +134,9 @@ pub const Undo = struct {
     pub fn deinit(u: *Undo) void {
         u.leave();
         u.copies.deinit(u.gpa, u.io);
+        var it = u.first.keyIterator();
+        while (it.next()) |k| u.gpa.free(k.*);
+        u.first.deinit(u.gpa);
         u.arena.deinit();
     }
 
@@ -244,9 +248,41 @@ pub const Undo = struct {
         return s;
     }
 
+    /// Whether `path`, or something in it, was there before this chat came to it. The times of a
+    /// file do not say: one that is written anew, or put back, is born then.
+    pub fn had(u: *const Undo, path_: []const u8) bool {
+        if (u.first.get(path_)) |x| if (x) return true;
+        var it = u.first.iterator();
+        while (it.next()) |x| if (x.value_ptr.* and (path_.len == 0 or (std.mem.startsWith(u8, x.key_ptr.*, path_) and x.key_ptr.len > path_.len and x.key_ptr.*[path_.len] == '/'))) return true;
+        return false;
+    }
+
+    fn meet(u: *Undo, changes: []const Change) !void {
+        for (changes) |c| {
+            const g = try u.first.getOrPut(u.gpa, c.path);
+            if (g.found_existing) continue;
+            g.value_ptr.* = c.was != .none;
+            g.key_ptr.* = u.gpa.dupe(u8, c.path) catch |e| {
+                u.first.removeByPtr(g.key_ptr);
+                return e;
+            };
+        }
+    }
+
+    /// The last edit() left a part of its text at `path`: that is this chat's doing, too.
+    pub fn torn(u: *Undo, path_: []const u8) !void {
+        if (u.base.len == 0 or u.steps.items.len == 0) return;
+        var ar: std.heap.ArenaAllocator = .init(u.gpa);
+        defer ar.deinit();
+        const last = u.steps.items[u.steps.items.len - 1].changes;
+        const now = @import("undo_apply.zig").look(u, ar.allocator(), path_, true);
+        try u.add(.{ .changes = &.{.{ .path = path_, .was = last[last.len - 1].now, .now = now }} });
+    }
+
     /// Remember a step of the exchange that goes on now.
     pub fn add(u: *Undo, x: Step) !void {
         if (x.changes.len + x.left.len + x.stays.len == 0) return;
+        try u.meet(x.changes);
         const a = u.arena.allocator();
         var s = try copied(a, x);
         s.row = u.row;

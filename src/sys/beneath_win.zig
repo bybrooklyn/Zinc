@@ -36,9 +36,18 @@ fn parent(io: std.Io, root: Dir, rel: []const u8, mk: bool) !struct { dir: Dir, 
 
 /// An existing regular file, read-only.
 pub fn openRead(io: std.Io, root: Dir, rel: []const u8) !File {
+    return openAs(io, root, rel, .read_only);
+}
+
+/// The same, to be written; what is in it stays.
+pub fn openWrite(io: std.Io, root: Dir, rel: []const u8) !File {
+    return openAs(io, root, rel, .read_write);
+}
+
+fn openAs(io: std.Io, root: Dir, rel: []const u8, mode: Dir.OpenFileOptions.Mode) !File {
     const p = try parent(io, root, rel, false);
     defer if (p.dir.handle != root.handle) p.dir.close(io);
-    const f = try p.dir.openFile(io, p.name, .{ .follow_symlinks = false });
+    const f = try p.dir.openFile(io, p.name, .{ .mode = mode, .follow_symlinks = false });
     errdefer f.close(io);
     const st = try f.stat(io);
     if (st.kind == .sym_link) return error.AccessDenied;

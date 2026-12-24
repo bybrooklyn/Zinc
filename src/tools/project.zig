@@ -5,6 +5,7 @@
 const std = @import("std");
 const tool = @import("tool.zig");
 const beneath = @import("beneath.zig");
+const whole_zig = @import("whole.zig");
 const files = @import("files.zig");
 const edit = @import("edit.zig");
 const edits = @import("edits.zig");
@@ -127,27 +128,38 @@ pub const Project = struct {
 
     /// Write `after`; how to take it back is written down first.
     fn store(p: *Project, a: Allocator, rel: []const u8, before: ?[]const u8, after: []const u8) !void {
-        try p.undo.edit(try p.plain(a, rel), before, after);
-        try p.put(rel, after);
+        const at = try p.plain(a, rel);
+        if (ofGit(at)) return error.AccessDenied; // a link was put there meanwhile
+        try p.undo.edit(at, before, after);
+        whole_zig.put(p.io, p.dir, at, before, after) catch |e| {
+            if (e == error.Torn) try p.undo.torn(at);
+            return e;
+        };
         try p.note(rel, after);
     }
 
-    /// `rel` without the links in it: a command's changes are found under that name.
-    fn plain(p: *const Project, a: Allocator, rel: []const u8) ![]const u8 {
-        if (@import("builtin").os.tag == .windows) return rel;
-        var at: ?[]const u8 = rel;
-        while (at) |x| : (at = std.fs.path.dirname(x)) {
-            const real = p.dir.realPathFileAlloc(p.io, x, a) catch continue;
-            if (!p.holds(real) or real.len == p.root.len) return rel;
-            return std.mem.concat(a, u8, &.{ real[p.root.len + 1 ..], rel[x.len..] });
+    /// `rel` without the links in it, also one that leads to nothing yet: the file is written
+    /// there, and a command's changes are found under that name.
+    fn plain(p: *const Project, a: Allocator, rel_: []const u8) ![]const u8 {
+        if (@import("builtin").os.tag == .windows) return rel_;
+        var rel = rel_;
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        for (0..16) |_| {
+            var at: ?[]const u8 = rel;
+            rel = while (at) |x| : (at = std.fs.path.dirname(x)) {
+                if (p.dir.realPathFileAlloc(p.io, x, a)) |real| {
+                    if (!p.holds(real)) return error.AccessDenied;
+                    if (real.len == p.root.len) return rel;
+                    return std.mem.concat(a, u8, &.{ real[p.root.len + 1 ..], rel[x.len..] });
+                } else |_| {}
+                const n = p.dir.readLink(p.io, x, &b) catch continue;
+                const up = p.dir.realPathFileAlloc(p.io, std.fs.path.dirname(x) orelse ".", a) catch return error.AccessDenied;
+                const to = try std.fs.path.resolve(a, &.{ up, b[0..n] });
+                if (!p.holds(to) or to.len == p.root.len) return error.AccessDenied;
+                break try std.mem.concat(a, u8, &.{ to[p.root.len + 1 ..], rel[x.len..] });
+            } else return rel;
         }
-        return rel;
-    }
-
-    fn put(p: *Project, rel: []const u8, text: []const u8) !void {
-        const f = try beneath.create(p.io, p.dir, rel);
-        defer f.close(p.io);
-        try f.writeStreamingAll(p.io, text);
+        return error.AccessDenied;
     }
 
     /// Put the files back as they were before the exchanges from `row` on. What came of each
@@ -336,7 +348,9 @@ pub const Project = struct {
     fn target(p: *Project, a: Allocator, path: []const u8) !union(enum) { at: struct { []const u8, ?[]const u8 }, no: Result } {
         const rel = p.inside(a, path) catch |e| return .{ .no = try refuse(a, path, e) };
         if (p.gitBound(a, rel) catch |e| return .{ .no = try refuse(a, rel, e) })
-            return .{ .no = try fail(a, "{s}: .git, the files its settings include and links out of the project are read-only.", .{rel}) };
+            return .{ .no = try fail(a, git_only, .{rel}) };
+        const at = p.plain(a, rel) catch |e| return if (e == error.OutOfMemory) e else .{ .no = try fail(a, git_only, .{rel}) };
+        if (!std.mem.eql(u8, at, rel) and p.gitBound(a, at) catch true) return .{ .no = try fail(a, git_only, .{rel}) };
         const text: ?[]const u8 = p.load(a, rel) catch |e| if (e == error.FileNotFound) null else return .{ .no = try refuse(a, rel, e) };
         return .{ .at = .{ rel, text } };
     }
@@ -386,6 +400,8 @@ fn hash(s: []const u8) u64 {
     return std.hash.Wyhash.hash(0, s);
 }
 
+const git_only = "{s}: .git, the files its settings include and links out of the project are read-only.";
+
 /// Any part named .git, or the short name Windows gives it.
 fn ofGit(rel: []const u8) bool {
     var it = std.mem.tokenizeAny(u8, rel, "/\\");
@@ -408,6 +424,9 @@ fn refuse(a: Allocator, path: []const u8, e: anyerror) !Result {
         error.IsDir, error.NotAFile => fail(a, "{s} is not a file.", .{path}),
         error.BadPath, error.AccessDenied => fail(a, "{s}: outside the project, or not allowed.", .{path}),
         error.TooLarge => fail(a, "{s} is larger than 16 MB.", .{path}),
+        error.NoSpaceLeft, error.DiskQuota => fail(a, "{s}: the drive is full. Nothing was changed.", .{path}),
+        error.PathAlreadyExists => fail(a, "{s} changed meanwhile: read it again.", .{path}),
+        error.Torn => fail(a, "{s}: writing it failed half way, and so did putting the old text back. Tell the user: /undo has the old text.", .{path}),
         else => fail(a, "{s}: {s}", .{ path, @errorName(e) }),
     };
 }
@@ -415,6 +434,7 @@ fn refuse(a: Allocator, path: []const u8, e: anyerror) !Result {
 test {
     _ = edit;
     _ = edits;
+    _ = whole_zig;
     _ = @import("project_test.zig");
     if (@import("builtin").os.tag == .linux) _ = @import("undo_test.zig"); // commands run only there
     _ = @import("ignore.zig");

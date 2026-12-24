@@ -11,9 +11,10 @@ const bw = @import("../sys/beneath_win.zig");
 
 const How = extern struct { flags: u64, mode: u64, resolve: u64 };
 const no_magiclinks = 0x02;
+const no_symlinks = 0x04;
 const beneath = 0x08;
 
-const Op = enum { read, dir, create };
+const Op = enum { read, dir, create, folder };
 
 /// False on a Linux older than 5.6: no file of a project or a workspace opens there.
 pub fn works() bool {
@@ -36,10 +37,10 @@ fn open2(dir: fd_t, rel: []const u8, op: Op) !fd_t {
     if (builtin.os.tag == .linux) {
         const f: linux.O = switch (op) {
             .read => .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true },
-            .dir => .{ .DIRECTORY = true, .PATH = true, .CLOEXEC = true },
+            .dir, .folder => .{ .DIRECTORY = true, .PATH = true, .CLOEXEC = true },
             .create => .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .NONBLOCK = true, .CLOEXEC = true },
         };
-        const how: How = .{ .flags = @as(u32, @bitCast(f)), .mode = mode, .resolve = beneath | no_magiclinks };
+        const how: How = .{ .flags = @as(u32, @bitCast(f)), .mode = mode, .resolve = beneath | no_magiclinks | @as(u64, if (op == .folder) no_symlinks else 0) };
         const r = linux.syscall4(.openat2, @as(usize, @bitCast(@as(isize, dir))), @intFromPtr(&buf), @intFromPtr(&how), @sizeOf(How));
         return switch (linux.errno(r)) {
             .SUCCESS => @intCast(r),
@@ -55,7 +56,7 @@ fn open2(dir: fd_t, rel: []const u8, op: Op) !fd_t {
     if (!builtin.os.tag.isDarwin() or !darwinBeneath(dir)) return error.AccessDenied;
     const f: std.c.O = switch (op) {
         .read => .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
-        .dir => .{ .DIRECTORY = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
+        .dir, .folder => .{ .DIRECTORY = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
         .create => .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .NONBLOCK = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
     };
     const r = std.c.openat(dir, &buf, f, mode);
@@ -98,9 +99,20 @@ pub fn openRead(io: std.Io, dir: std.Io.Dir, rel: []const u8) !File {
     return regular(io, try open2(dir.handle, rel, .read));
 }
 
+/// The folder `rel` below `dir`, to work in; on Linux by no link at all.
+pub fn folder(dir: std.Io.Dir, rel: []const u8) !std.Io.Dir {
+    return .{ .handle = try open2(dir.handle, rel, .folder) };
+}
+
 /// Create (or truncate) `rel`, making its parent directories, all beneath `dir`.
 pub fn create(io: std.Io, dir: std.Io.Dir, rel: []const u8) !File {
     if (win) return bw.create(io, dir, rel);
+    try folders(dir, rel);
+    return regular(io, try open2(dir.handle, rel, .create));
+}
+
+/// Make the folders over `rel` that are not there.
+pub fn folders(dir: std.Io.Dir, rel: []const u8) !void {
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, rel, i, '/')) |s| : (i = s + 1) {
         if (s == i) continue;
@@ -113,9 +125,13 @@ pub fn create(io: std.Io, dir: std.Io.Dir, rel: []const u8) !File {
         @memcpy(nb[0 .. s - i], rel[i..s]);
         nb[s - i] = 0;
         const rc = std.c.mkdirat(parent, &nb, 0o755);
-        if (rc != 0 and std.c.errno(rc) != .EXIST) return error.AccessDenied;
+        if (rc != 0) switch (std.c.errno(rc)) {
+            .EXIST => {},
+            .NOSPC => return error.NoSpaceLeft,
+            .DQUOT => return error.DiskQuota,
+            else => return error.AccessDenied,
+        };
     }
-    return regular(io, try open2(dir.handle, rel, .create));
 }
 
 test "symlinks out of the directory and FIFOs are refused" {

@@ -450,7 +450,7 @@ pub const Coder = struct {
     }
 
     fn where(c: *Coder, inside: bool) places.Places {
-        return .{ .undo = if (inside and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .root = c.project.root, .home = if (inside) shell_zig.guest_home else c.home, .since = c.since };
+        return .{ .undo = if (inside and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .root = c.project.root, .home = if (inside) shell_zig.guest_home else c.home, .since = c.since, .chat = &c.project.undo };
     }
 
     fn shell(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
