@@ -11,8 +11,9 @@ const gitbox = @import("gitbox.zig");
 const net_zig = @import("sandbox_net.zig");
 const held_zig = @import("held.zig");
 const linux = std.os.linux;
-const win = @import("builtin").os.tag == .windows;
-const mac = @import("builtin").os.tag == .macos;
+const builtin = @import("builtin");
+const win = builtin.os.tag == .windows;
+const mac = builtin.os.tag == .macos;
 const Allocator = std.mem.Allocator;
 
 const squeeze = @import("squeeze.zig").squeeze;
@@ -93,6 +94,7 @@ pub const left_behind = "[A background process was still running and has been en
 
 pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     if (o.command.len > 100 << 10) return error.TooLarge; // one argument holds 128 KiB
+    if (comptime builtin.is_test) if (o.outside and !ofTest(o.command, o.root)) return error.NotFromATest;
     if (comptime win) return @import("shell_win.zig").run(a, io, o);
     if (comptime mac) return @import("shell_mac.zig").run(a, io, o);
     if (o.outside) return runOutside(a, io, o);
@@ -199,6 +201,59 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     return .{ .text = try out.said(a, io, o, code != 0), .code = code, .end = end, .ms = @intCast(ms(io) - t0) };
 }
 
+/// In a test build: whether a command may run outside the sandbox. bash takes ~ for the real home
+/// of whoever runs the tests, whatever home the test made up; so a mistake in the very rules that
+/// are tested would reach their files. Such a command is not started: not one that names a home,
+/// nor a path outside the test's own folder. Ask the rules for their verdict instead (rules.zig).
+fn ofTest(cmd: []const u8, root: []const u8) bool {
+    for ([_][]const u8{ "$HOME", "${HOME", "%USERPROFILE%", "$env:USERPROFILE" }) |x| if (std.ascii.findIgnoreCase(cmd, x) != null) return false;
+    const dir = "/.zig-cache/tmp/"; // of testing.tmpDir, whose folders have one name each
+    const own = if (std.mem.indexOf(u8, root, dir)) |i| root[0 .. std.mem.indexOfScalarPos(u8, root, i + dir.len, '/') orelse root.len] else root;
+    for (cmd, 0..) |ch, i| {
+        if ((ch != '~' and ch != '/') or (i > 0 and std.mem.indexOfScalar(u8, " \t\n;&|()<>='\":,`{", cmd[i - 1]) == null)) continue;
+        if (ch == '~') return false;
+        const p = cmd[i..];
+        const n = std.mem.indexOfAny(u8, p, " \t\n;&|()<>'\"`") orelse p.len;
+        if (std.mem.indexOf(u8, p[0..n], "/..") != null) return false;
+        if (std.mem.eql(u8, p[0..n], "/proc/self/fd")) continue; // its own open files, by number
+        if (own.len > 1 and std.mem.startsWith(u8, p, own) and (p.len == own.len or p[own.len] == '/' or n == own.len)) continue;
+        for ([_][]const u8{ "/dev/", "/usr/bin/", "/bin/" }) |x| {
+            if (std.mem.startsWith(u8, p, x)) break;
+        } else return false;
+    }
+    return true;
+}
+
+test "shell: a test starts no command outside the sandbox that names a home or a path not its own" {
+    const root = "/w/.zig-cache/tmp/abc/h/p";
+    const T = struct { []const u8, bool };
+    for ([_]T{
+        .{ "ls -la && echo 1/2 a/b > out.txt", true },
+        .{ "cat /w/.zig-cache/tmp/abc/h/x 2>/dev/null", true },
+        .{ "/usr/bin/env true; cat a~ HEAD~1", true },
+        .{ "ls ~", false },
+        .{ "rm -r ~/notes", false },
+        .{ "cat \"$HOME/x\"", false },
+        .{ "cd ${HOME}; ls", false },
+        .{ "X=~/a; ls $X", false },
+        .{ "cat /etc/passwd", false },
+        .{ "ls /proc/self/fd | wc -l", true },
+        .{ "cat /proc/self/environ", false },
+        .{ "ls /proc/self/fd/3", false },
+        .{ "ls /", false },
+        .{ "ls /w/.zig-cache/tmp/abcd", false },
+        .{ "ls /w/.zig-cache/tmp/abc/../../../..", false },
+        .{ "tar cf /tmp/x.tar .", false },
+    }) |t| {
+        errdefer std.debug.print("{s}\n", .{t[0]});
+        try std.testing.expectEqual(t[1], ofTest(t[0], root));
+    }
+    // and it is refused where commands start
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    try std.testing.expectError(error.NotFromATest, run(ar.allocator(), std.testing.io, .{ .root = root, .cache = "", .command = "ls ~", .outside = true }));
+}
+
 /// The user's own environment, without colours, pagers and questions.
 pub fn outsideEnv(a: Allocator) !std.process.Environ.Map {
     var env = std.process.Environ.Map.init(a);
@@ -208,6 +263,7 @@ pub fn outsideEnv(a: Allocator) !std.process.Environ.Map {
         const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
         try env.put(s[0..eq], s[eq + 1 ..]);
     }
+    if (comptime builtin.is_test) try env.put("HOME", "/nonexistent/home-of-a-test"); // see ofTest
     const set = [_][2][]const u8{ .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GH_PAGER", "cat" }, .{ "GIT_TERMINAL_PROMPT", "0" }, .{ "GH_PROMPT_DISABLED", "1" }, .{ "GIT_EDITOR", "true" } };
     for (set) |s| try env.put(s[0], s[1]);
     return env;

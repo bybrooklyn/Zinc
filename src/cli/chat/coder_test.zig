@@ -718,10 +718,10 @@ test "coder: a subagent whose command goes to the background is told to wait for
     try has(g.s.seen.items[4], "You will be told when it ends");
 }
 
-test "coder: outside the sandbox a command has the user's own HOME, and is asked for each time" {
+test "coder: outside the sandbox a command has the user's own environment, and is asked for each time" {
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     var g: Rig = undefined;
-    const cmd = "{\\\"command\\\":\\\"echo at=$HOME; echo $TERM; sleep 60 & exit 3\\\",\\\"outside\\\":true}";
+    const cmd = "{\\\"command\\\":\\\"echo at=$PATH; echo $TERM; sleep 60 & exit 3\\\",\\\"outside\\\":true}";
     const in = "{\\\"command\\\":\\\"echo in=$HOME\\\"}";
     try g.init(&.{ comptime calls(&.{ .{ "run_command", in }, .{ "run_command", cmd }, .{ "run_command", cmd } }), says("ok"), comptime calls(&.{.{ "run_command", cmd }}), says("no") });
     defer g.deinit();
@@ -730,9 +730,9 @@ test "coder: outside the sandbox a command has the user's own HOME, and is asked
     const t0 = std.Io.Clock.awake.now(io).nanoseconds;
     try g.c.send("go");
     try testing.expectEqual(@as(usize, 0), g.answers.len); // "always" was for the sandbox
-    const home = std.mem.span(std.c.getenv("HOME").?);
+    const path = std.mem.span(std.c.getenv("PATH").?); // (HOME is not the real one there in a test: shell.zig, ofTest)
     try has(g.s.seen.items[1], "in=/zn-home");
-    try has(g.s.seen.items[1], try std.fmt.allocPrint(g.ar.allocator(), "at={s}\\ndumb\\n", .{home}));
+    try has(g.s.seen.items[1], try std.fmt.allocPrint(g.ar.allocator(), "at={s}\\ndumb\\n", .{path}));
     try has(g.s.seen.items[1], "[exit 3]");
     try has(g.s.seen.items[1], "The user said no to this command.");
     try has(g.out.written(), "Outside the sandbox, with your network and logins:\n      echo at=");
