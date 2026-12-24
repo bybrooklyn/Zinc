@@ -170,6 +170,7 @@ test {
     _ = @import("cli/chat/replay.zig");
     _ = @import("cli/chat/screen.zig");
     _ = @import("cli/chat/cells.zig");
+    _ = @import("cli/chat/events.zig"); // no chat uses it yet
     _ = @import("cli/chat/leaving.zig");
     _ = @import("cli/chat/recap.zig");
     _ = @import("cli/chat/loading.zig");

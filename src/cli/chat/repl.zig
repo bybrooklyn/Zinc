@@ -163,6 +163,7 @@ pub const Chat = struct {
     mcp: mcp_zig.Here = .{},
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
     to: ?turn.Sink = null,
+    tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends
     /// A message the user finished while the exchange ran (loop.zig), owned by the caller.
     /// nobody looks at the window (loop.zig)
     away: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool } = null,
@@ -639,6 +640,7 @@ pub const Chat = struct {
         c.disp.begin();
         const level = c.convo.think;
         if (c.step_level) |l| c.convo.think = l;
+        if (c.tee) |t| try t.begin(c.info.model);
         const got = if (more) c.eng.local.cont(c.sink()) else c.eng.reply(&c.convo, c.sink());
         c.convo.think = level;
         var r = got catch |e| {
@@ -659,6 +661,7 @@ pub const Chat = struct {
             return error.ReplyFailed;
         };
         defer r.deinit(c.gpa);
+        if (c.tee) |t| try t.end(r.calls, r.stats.tokens, r.stats.truncated);
         try c.disp.end();
         c.disp.counted(r.stats.tokens);
         c.disp.seedMeters(r.stats.context, c.eng.limit(), r.stats.tokPerS());
