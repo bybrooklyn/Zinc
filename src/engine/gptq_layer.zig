@@ -491,6 +491,9 @@ pub const StreamH = struct {
     pool: ?*Pool = null,
     /// The Grams on CUDA (bit-identical), or null.
     gpu: ?*gq.Dev = null,
+    /// Every sample_every-th token's input, not rotated (0: none), for downAvg.
+    sample: std.ArrayList(f32) = .empty,
+    sample_every: usize = 0,
     /// Floats buffered and not yet in a Gram.
     held: usize = 0,
     /// Buffered floats that force a flush mid-walk: RAM stays bounded at any token count.
@@ -519,6 +522,7 @@ pub const StreamH = struct {
         s.gpa.free(s.hdn);
         s.gpa.free(s.iall);
         s.iall_buf.deinit(s.gpa);
+        s.sample.deinit(s.gpa);
         for (s.bp, s.ba) |*a, *b| {
             a.deinit(s.gpa);
             b.deinit(s.gpa);
@@ -533,6 +537,7 @@ pub const StreamH = struct {
         @memset(s.hdn, 0);
         @memset(s.iall, 0);
         s.iall_buf.clearRetainingCapacity();
+        s.sample.clearRetainingCapacity();
         s.iall_n = 0;
         s.held = 0;
         // freed: an expert busy in one layer would keep its room in all later ones
@@ -557,6 +562,11 @@ pub const StreamH = struct {
         s.iall_buf.appendSlice(s.gpa, x) catch {
             s.failed = true;
             return;
+        };
+        if (s.sample_every > 0) for (0..x.len / s.H) |t| {
+            if ((s.iall_n + t) % s.sample_every == 0) s.sample.appendSlice(s.gpa, x[t * s.H ..][0..s.H]) catch {
+                s.failed = true;
+            };
         };
         s.iall_n += x.len / s.H;
         s.held += x.len;
@@ -705,9 +715,34 @@ pub const StreamH = struct {
     }
 };
 
+/// Tokens a layer that downAvg sees: 8 a column of down.
+const down_sample = 4096;
+
+/// The mean of h h^T (lower) over the sampled tokens xt [H x n], h = silu(gate x) * up x of
+/// this expert's own gate_up gu: the prior of its down. Other experts' hidden units are
+/// other features, so their average says nothing about this one's.
+pub fn downAvg(gpa: std.mem.Allocator, gu: []const f32, xt: []const f32, n: usize, H: usize, I: usize, signs: ?[]const f32) ![]f32 {
+    const y = try gpa.alloc(f32, 2 * I * n);
+    defer gpa.free(y);
+    @memset(y, 0);
+    @import("linalg.zig").gemm(2 * I, n, H, 1, gu.ptr, H, xt.ptr, n, y.ptr, n);
+    const a = try gpa.alloc(f32, n * I);
+    defer gpa.free(a);
+    for (0..n) |t| for (a[t * I ..][0..I], 0..) |*v, i| {
+        v.* = @import("math.zig").silu(y[i * n + t]) * y[(I + i) * n + t];
+    };
+    if (signs) |r| rot.rotateRows(r, a);
+    const h = try gpa.alloc(f32, I * I);
+    gptq.gram(a, n, I, y[0 .. I * n], h);
+    const inv = 1 / @as(f32, @floatFromInt(n));
+    for (h) |*v| v.* *= inv;
+    return h;
+}
+
 /// One layer's experts from streamed Hessians, into buf. The Grams are already in the
 /// rotated basis when o.rot_seed is set (StreamH rotates the rows), so only the
-/// weights rotate here; the averages come from those same Grams. Modes that need raw rows
+/// weights rotate here; the averages come from those same Grams (`trellis`: down's from
+/// downAvg). Modes that need raw rows
 /// (whole-expert xtune, GPTAQ, tcq3) take the collector path instead.
 pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: usize, sh: *StreamH, total: usize, o: Options, target: Target, buf: []u8) !Totals {
     const c = &m.cfg;
@@ -737,6 +772,7 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
         target: Target,
         buf: []u8,
         avg: [2][]const f32,
+        xt: []const f32, // the sampled tokens [H x n] (`trellis`)
         rot: ?rot.Rot,
         res: []Totals,
         failed: std.atomic.Value(u16) = .init(0),
@@ -748,6 +784,8 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
         }
         fn one(j: *@This(), e: usize) !void {
             try shutdown.check();
+            var avg = j.avg;
+            defer if (avg[1].ptr != j.avg[1].ptr) j.gpa.free(avg[1]);
             const slot = if (j.sh.gpu) |d| try d.acquire() else null;
             defer if (slot) |sl| j.sh.gpu.?.release(sl);
             const hs = [2][]const f32{ j.sh.hgu[e * j.sh.H * j.sh.H ..][0 .. j.sh.H * j.sh.H], j.sh.hdn[e * j.sh.I * j.sh.I ..][0 .. j.sh.I * j.sh.I] };
@@ -770,6 +808,7 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
                 const scales = try j.gpa.alloc(f16, rows * pc / fmt.group);
                 defer j.gpa.free(scales);
                 for (0..rows) |r| mat.row(r, w[r * d ..][0..d]);
+                if (k == 0 and j.xt.len > 0) avg[1] = try downAvg(j.gpa, w[0 .. rows * d], j.xt, j.xt.len / d, d, j.sh.I, if (j.rot) |r| r.dn else null);
                 if (j.rot) |r| rot.rotateRows(if (k == 0) r.gu else r.dn, w[0 .. rows * d]);
                 const hsum = hs[k];
                 if (j.o.trellis > 0) {
@@ -777,14 +816,14 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
                     const r = &j.res[e];
                     const stats = if (k == 0) [2]*Stats{ &r.gate_up, &r.gate_up3 } else [2]*Stats{ &r.down, &r.down3 };
                     for (([_]u8{ 4, 3 })[0..j.o.trellis], stats[0..j.o.trellis], 0..) |bits, s, f| {
-                        const st = try quantWHOn(slot, bits, j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], j.avg[k], j.o, hsum, w[rows * d ..], codes, scales);
+                        const st = try quantWHOn(slot, bits, j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], avg[k], j.o, hsum, w[rows * d ..], codes, scales);
                         s.* = .{ .energy = st[0], .err = st[1] };
                         putBpx(j.target.bpx, j.li, e, k == 1, codes, scales, j.buf[f * part ..][0..part]);
                     }
                     if (j.sh.counts[e] < j.o.min_tokens) r.rtn = 1;
                     continue;
                 }
-                const st = try quantWHOn(slot, null, j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], j.avg[k], j.o, hsum, w[rows * d ..], codes, scales);
+                const st = try quantWHOn(slot, null, j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], avg[k], j.o, hsum, w[rows * d ..], codes, scales);
                 if (k == 0) j.res[e].gate_up = .{ .energy = st[0], .err = st[1] } else j.res[e].down = .{ .energy = st[0], .err = st[1] };
                 if (j.sh.counts[e] < j.o.min_tokens) j.res[e].rtn = 1;
                 switch (j.target) {
@@ -803,7 +842,13 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
     @memset(res, .{});
     const ro: ?rot.Rot = if (o.rot_seed) |s| try rot.Rot.init(gpa, s, li, H, I) else null;
     defer if (ro) |r| r.deinit(gpa);
-    var job: Job = .{ .gpa = gpa, .m = m, .li = li, .sh = sh, .o = o, .target = target, .buf = buf, .avg = .{ avg_gu, avg_dn }, .rot = ro, .res = res };
+    const ns = sh.sample.items.len / H;
+    const xt = try gpa.alloc(f32, H * ns);
+    defer gpa.free(xt);
+    for (0..ns) |t| for (0..H) |i| {
+        xt[i * ns + t] = sh.sample.items[t * H + i];
+    };
+    var job: Job = .{ .gpa = gpa, .m = m, .li = li, .sh = sh, .o = o, .target = target, .buf = buf, .avg = .{ avg_gu, avg_dn }, .xt = xt, .rot = ro, .res = res };
     if (pool) |p| p.run(E, &job, Job.work) else for (0..E) |e| Job.work(&job, e);
     if (job.failed.load(.acquire) != 0) return @errorFromInt(job.failed.load(.acquire));
     var tot: Totals = .{};
@@ -1143,6 +1188,7 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
     const gpu = if (st.gpu != null) gq.Dev.init(gpa) else null;
     defer if (gpu) |g| g.deinit();
     sh.gpu = gpu;
+    if (o.trellis > 0) sh.sample_every = (ids.len + down_sample - 1) / down_sample;
     const files: usize = @max(o.trellis, 1);
     const buf = try gpa.alloc(u8, files * target.maxLayerBytes());
     defer gpa.free(buf);
@@ -1248,7 +1294,7 @@ fn putLayer(sink: anytype, o: Options, target: Target, li: usize, lb: []const u8
 /// and the target plan. A checkpoint of a different run never matches this seed.
 pub const ckptSeedForTest = ckptSeed;
 
-fn ckptSeed(m: *const Model, ids: []const u32, o: Options, target: Target) u64 {
+pub fn ckptSeed(m: *const Model, ids: []const u32, o: Options, target: Target) u64 {
     var h = std.hash.Wyhash.init(0x9e37);
     h.update(std.mem.asBytes(&xfile.fingerprint(m)));
     h.update(std.mem.asBytes(&@as(u64, @intCast(ids.len))));

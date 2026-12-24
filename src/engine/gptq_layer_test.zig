@@ -875,10 +875,44 @@ test "gptq trellis pair: one walk gives a 4-bit and a 3-bit file; layer chunks g
     op.damp_tokens = 512;
     const big = try gl.fill(a, null, model, &st, ids, op, .{ .bpx = l }, &none, null);
     try testing.expectEqual(0, big.rtn);
-    for ([_]gl.Totals{ plain, big }) |x| {
-        // no codes blew up: both stay near the first run's error
-        try testing.expect(x.gate_up.rel() < 1.1 * tot.gate_up.rel() and x.gate_up3.rel() < 1.1 * tot.gate_up3.rel());
-        try testing.expect(x.down.rel() < 1.1 * tot.down.rel() and x.down3.rel() < 1.1 * tot.down3.rel());
+    // on the calibration tokens GPTQ beats plain rounding, also with the big prior
+    for ([_]gl.Totals{ tot, big }) |x| {
+        try testing.expect(x.gate_up.rel() < plain.gate_up.rel() and x.gate_up3.rel() < plain.gate_up3.rel());
+        try testing.expect(x.down.rel() < plain.down.rel() and x.down3.rel() < plain.down3.rel());
+    }
+    // the resume key follows the options and the tokens
+    {
+        const key = gl.ckptSeed(model, ids, o, .{ .bpx = l });
+        var od = o;
+        od.damp *= 2;
+        try testing.expect(key != gl.ckptSeed(model, ids, od, .{ .bpx = l }));
+        try testing.expect(key != gl.ckptSeed(model, ids, op, .{ .bpx = l }));
+        try testing.expect(key != gl.ckptSeed(model, ids[1..], o, .{ .bpx = l }));
+    }
+    // down's prior: the sample through the expert's own gate_up, here its own routed tokens
+    {
+        const H = l.hidden;
+        const I = l.inter;
+        var walk = try @import("walk.zig").Walk.init(a, model, &st, ids, 256, 100);
+        defer walk.deinit();
+        var col = try gl.Collector.init(a, model, &walk.base);
+        defer col.deinit();
+        st.collect = col.hook();
+        defer st.collect = null;
+        try walk.layer(0);
+        const m = col.count(0);
+        try testing.expect(m > 0);
+        const gu = try al.alloc(f32, 2 * I * H);
+        for (0..2 * I) |i| model.layers[0].moe.gate_up.row(i, gu[i * H ..][0..H]);
+        const xt = try al.alloc(f32, H * m);
+        for (0..m) |t| for (0..H) |i| {
+            xt[i * m + t] = col.xs[0].items[t * H + i];
+        };
+        const got = try gl.downAvg(a, gu, xt, m, H, I, null);
+        defer a.free(got);
+        const want = try gl.avgGram(a, null, &.{col.act[0].items}, I);
+        defer a.free(want);
+        for (0..I) |i| for (got[i * I ..][0 .. i + 1], want[i * I ..][0 .. i + 1]) |g, x| try testing.expectApproxEqAbs(x, g, 1e-3 * (1 + @abs(x)));
     }
     // in two chunks, the caller writing the header
     @memset(parts, 0);
