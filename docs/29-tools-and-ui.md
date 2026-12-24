@@ -187,8 +187,9 @@ terminal's process, not in the server.
 | `ask_user` | one to four questions with ready answers, in the panel below; not with `-p` |
 | `run_command` | bash in the folder, in a sandbox (below), 120 s unless `timeout` says more. `outside`: without the sandbox. Linux and macOS; on Windows PowerShell, off unless `ZINC_WIN_COMMANDS=1`. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: tools/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
 
-- Paths stay in the folder, also through links, and never reach `.git`. `read_file` also opens the
-  chat's own `/tmp`, and ordinary files elsewhere (not hidden ones in HOME, no known login names).
+- Paths stay in the folder, also through links, and never reach `.git`. All three file tools also work
+  in the chat's own `/tmp` (chat/own_tmp.zig; nothing there is asked about or undone). `read_file` also
+  opens ordinary files elsewhere (not hidden ones in HOME, no known login names).
 - A change is whole or not made (tools/whole.zig): the new text goes into a file without a name in the
   same folder, reaches the drive, and takes the old one's place, so a full drive or a lost power supply
   never leaves a part. Mode, owner, ACLs and other attributes go with it, and a link stays a link. A

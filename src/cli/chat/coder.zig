@@ -364,6 +364,7 @@ pub const Coder = struct {
         }
         if (c.who) |w| if (try w.tool(c, a, x.name, o, sink)) |r| return r;
         const path = tool.str(o, "path") orelse return bad(a, x.name, "path is missing");
+        if (try @import("own_tmp.zig").change(c, a, x.name, path, o)) |r| return r;
         if (c.planning and (std.mem.eql(u8, x.name, "edit_file") or std.mem.eql(u8, x.name, "write_file")))
             return .{ .ok = false, .text = "Plan mode is on: no file is changed. Put this change into the plan.", .summary = try std.fmt.allocPrint(a, "Left {s} alone while planning", .{path}) };
         const planned = if (std.mem.eql(u8, x.name, "edit_file")) blk: {
@@ -896,7 +897,7 @@ test "a step that failed starts with what it could not do" {
     try std.testing.expectEqualStrings("exit 1", try couldNot(a, "run_command", "exit 1"));
 }
 
-fn bad(a: Allocator, name: []const u8, why: []const u8) !Result {
+pub fn bad(a: Allocator, name: []const u8, why: []const u8) !Result {
     const s = try std.fmt.allocPrint(a, "{s}: {s}.", .{ name, why });
     return .{ .ok = false, .text = s, .summary = s };
 }
@@ -965,6 +966,7 @@ pub fn isProject(dir: []const u8, home: []const u8) bool {
 
 test {
     _ = @import("coder_test.zig");
+    _ = @import("own_tmp.zig");
     _ = check;
     _ = @import("find_test.zig");
     _ = takeback;

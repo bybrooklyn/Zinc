@@ -34,6 +34,7 @@ pub const Project = struct {
     outline: ?*@import("outline.zig").Given = null, // a long file asked for without lines: its outline first
     name: []const u8 = "", // what the model calls the file it reads, when that is not its path in here
     own_check: bool = true, // after a change, by diagnose.zig; false: chat/check.zig does it
+    mine: bool = false, // the sandbox's /tmp: no file in it is the user's
     runner: ?*const diagnose.Runner = null, // for tests: in place of the checkers
     undo: undo_zig.Undo,
 
@@ -372,7 +373,7 @@ pub const Project = struct {
             .at => |t| t,
             .no => |r| return .{ .no = r },
         };
-        if (before) |b| {
+        if (if (p.mine) null else before) |b| {
             const known = p.wasPrinted(b);
             const was = p.seen.get(rel) orelse if (known) Seen{ .hash = 0 } else return no(fail(a, "{s} exists, and is not yours. For a script of your own take another name, or /tmp. To change this file use edit_file, or read it first and then write all of it.", .{rel}));
             if (was.hash != hash(b) and !known) return no(fail(a, "{s} changed since you read it: read it again.", .{rel}));

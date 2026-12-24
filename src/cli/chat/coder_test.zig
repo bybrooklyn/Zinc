@@ -371,6 +371,29 @@ test "coder: a command that deletes a file of the user's is told so, with a copy
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, last, "This deleted files"));
 }
 
+test "coder: write_file and edit_file work in the chat's own /tmp, unasked, and commands see it" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        comptime calls(&.{ .{ "write_file", "{\\\"path\\\":\\\"/tmp/t/x.sh\\\",\\\"content\\\":\\\"echo one\\\"}" }, .{ "write_file", "{\\\"path\\\":\\\"/tmp/t/x.sh\\\",\\\"content\\\":\\\"echo two\\\"}" } }),
+        comptime calls(&.{ .{ "edit_file", "{\\\"path\\\":\\\"/tmp/t/x.sh\\\",\\\"old\\\":\\\"two\\\",\\\"new\\\":\\\"three\\\"}" }, .{ "write_file", "{\\\"path\\\":\\\"/tmp/../etc/x\\\",\\\"content\\\":\\\"x\\\"}" }, .{ "run_command", "{\\\"command\\\":\\\"bash /tmp/t/x.sh\\\"}" } }),
+        says("ok"),
+    });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    g.answers = &.{"y"}; // Manual: for the command alone
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 0), g.answers.len);
+    try has(g.s.seen.items[1], "Created /tmp/t/x.sh, 1 line.");
+    try has(g.s.seen.items[1], "Wrote /tmp/t/x.sh, 1 line.");
+    const last = g.s.seen.items[2];
+    try has(last, "Changed /tmp/t/x.sh at line 1.");
+    try has(last, "outside the project, or not allowed");
+    try has(last, "three\\n[exit 0]");
+}
+
 test "coder: what a command took away for good is named, to the model and to the user" {
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     @import("../../tools/undo_copies.zig").no_clones = true;
