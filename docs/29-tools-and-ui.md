@@ -188,9 +188,10 @@ terminal's process, not in the server.
 | `run_command` | bash in the folder, in a sandbox (below), 120 s at most: what takes longer goes on in the background. `outside`: without the sandbox. Linux and macOS; on Windows PowerShell, off unless `ZINC_WIN_COMMANDS=1`. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: tools/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
 
 - What the model is told (chat/prompt.zig) comes in two lengths with the same facts. Zinc's own model gets
-  about 4,000 characters: how to work, and the tools in the order of use. A provider's model gets about
+  about 4,400 characters: how to work, and the tools in the order of use. A provider's model gets about
   1,900: only what it cannot know (the day the chat began, the system), and nothing that stands in a tool's
-  description. No path is in either. The text and the tools stay the same for the whole chat: another word
+  description. Both say how Zinc sounds, dry and blunt, and that what failed, is risky or was not tested is
+  said all the same. A path is in them only where the folder is no project. The text and the tools stay the same for the whole chat: another word
   costs a provider's model its cache, and Claude Opus 5.6 refuses its own signed thinking then. Where no command can run, that is the second sentence, with the
   reason, and that no build or test can be claimed. Ahead of instruction files and skills stands which of
   Claude Code's tool names is which here.

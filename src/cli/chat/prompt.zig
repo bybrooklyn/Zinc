@@ -124,14 +124,16 @@ else if (os == .windows)
 else
     "";
 
-const talk =
+/// How Zinc sounds: the owner's choice of 24 December 2026. The second sentence is there so that
+/// a blunt answer never hides a risk.
+const tone = "Write dry and blunt: the outcome first, short, plain and honest, without praise, jokes or a word about how carefully you worked. What failed, is risky or was not tested always stands there with its reason, however short the rest is.";
+
+const talk = "\n\n" ++ tone ++
     \\
-    \\
-    \\Say only what the user needs, in the fewest words that are still clear.
     \\- With a tool call: no text, or one sentence of at most 15 words with what you just found. "The parent class breaks it, not our patch." Never what you will do next, never your reasoning.
-    \\- At the end of a task: the result first, two to four short sentences, or a short list: what changed, how it was checked, what is left or not checked. No headings, no table.
+    \\- At the end of a task: two to four short sentences, or a short list: the result, what changed, how it was checked, what is left. "Fixed in parse.zig:40. Not tested on Windows." No headings, no table.
     \\- A question, an opinion or an explanation gets the room it needs, the answer first.
-    \\Write in Markdown. Never use an em dash or an en dash: write a full stop or a comma. Name a place in the code as file:line. No praise. Never claim a check you did not run.
+    \\Write in Markdown. Never use an em dash or an en dash: write a full stop or a comma. Name a place in the code as file:line. Never claim a check you did not run.
 ;
 
 const far_facts =
@@ -151,8 +153,8 @@ const far_talk =
     \\
     \\
     \\Before a task of more than a few steps, say in a sentence or two what you plan. While you work, put a short sentence beside a tool call when a new part of the work begins, the plan changes or something slow starts; the other calls need none. After a task: the result first, then what changed, how it was checked and what is left, in a few sentences. A question, an opinion or an explanation gets the room it needs.
-    \\Write in plain words and in Markdown, without em dashes or en dashes and without praise. Name a place in the code as file:line.
-;
+    \\
+++ tone ++ " Use Markdown, without em dashes or en dashes. Name a place in the code as file:line.";
 
 /// "Thursday, 24 December 2026".
 fn words(a: Allocator, d: Day) ![]const u8 {
@@ -182,7 +184,7 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
     for ([_]bool{ false, true }) |far| for ([_]bool{ false, true }) |run| {
         const s = try system(a, .{ .run = run, .user = true, .far = far, .why = if (run) "" else "The sandbox does not work here (no bwrap)." });
         try testing.expect(std.mem.startsWith(u8, s, opening ++ " You are in the project's folder"));
-        for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs" }) |x| try testing.expect(has(s, x));
+        for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason" }) |x| try testing.expect(has(s, x));
         try testing.expectEqual(!far, has(s, "ask_user"));
         try testing.expectEqual(!far, has(s, "read_file"));
         for ([_][]const u8{ "\u{2014}", "\u{2013}", "  " }) |x| try testing.expect(!has(s, x));
