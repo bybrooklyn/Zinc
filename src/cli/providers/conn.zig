@@ -87,6 +87,7 @@ pub const Said = struct {
 pub var pause_ms: i64 = 1000; // a second of waiting; tests shorten it
 const tries = 6; // of a provider that is busy
 const cuts = 2; // that often it is asked again after it broke off; once on this computer
+const patience = 300; // seconds without a way to it, before a task ends for that: the Wi-Fi changes, a train is in a tunnel
 pub var beat_ms: i64 = 90_000; // of a provider whose streams are never silent (table.Entry.beats); tests shorten it
 const longest_wait = 120; // seconds; a limit for hours is told, not waited for
 
@@ -122,6 +123,8 @@ pub const Conn = struct {
         var fresh_key = false;
         var busy: usize = 0; // how often it was asked again for each
         var cut: usize = 0;
+        var lost: usize = 0;
+        var gone: u64 = 0; // seconds since there was a way to it
         while (true) {
             const t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .eyes = c.model.eyes });
             const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .max = o.max, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .chat = o.chat };
@@ -182,10 +185,12 @@ pub const Conn = struct {
             }
             stale = false;
             // (no call of a reply that is not whole has run)
-            const broken = begun or f.kind == .line or f.kind == .unended;
-            const n = if (broken) &cut else &busy;
-            const most: usize = if (!broken) tries - 1 else if (c.far()) cuts else 1;
-            const s = f.wait_s orelse if (broken) @as(u64, if (begun or f.kind == .unended) 1 else 2) + 2 * n.* else ([_]u64{ 2, 5, 10, 20, 30, 30 })[@min(n.*, 5)];
+            const broken = begun or f.kind == .unended;
+            const line = !broken and f.kind == .line;
+            const n = if (broken) &cut else if (line) &lost else &busy;
+            const s = f.wait_s orelse if (broken) @as(u64, 1) + 2 * n.* else if (line) ([_]u64{ 2, 4, 8, 15 })[@min(n.*, 3)] else ([_]u64{ 2, 5, 10, 20, 30, 30 })[@min(n.*, 5)];
+            gone = if (line) gone + s + @as(u64, @intCast(@max(0, @divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - t0, std.time.ns_per_s)))) else 0;
+            const most: usize = if (line and c.far()) (if (gone <= patience) n.* + 1 else 0) else if (broken or line) (if (c.far()) cuts else 1) else tries - 1;
             if (f.kind.passes() and !f.final and n.* < most and s <= longest_wait and (!begun or sink.again != null)) {
                 n.* += 1;
                 if (begun) try sink.again.?(sink.ctx, turn.broke);
@@ -197,7 +202,7 @@ pub const Conn = struct {
                 }, @max(1, s));
                 continue;
             }
-            return c.tell(a, said, f, key, begun, &hold, busy + cut);
+            return c.tell(a, said, f, key, begun, &hold, busy + cut + lost);
         }
     }
 
@@ -307,7 +312,7 @@ pub const Conn = struct {
             .long => return said.set(.long, "This chat is longer than {s} takes. /compact makes room, /clear starts a new one.", .{what}),
             .model => return said.set(.model, "{s} has no {s}, or not for you. /model picks another one.", .{ who, what }),
             .input => return said.set(.input, "{s} does not take something in this request. /model picks another model.", .{who}),
-            .line => return said.set(.line, "{s} does not answer{s}{s}{s}", .{ who, if (c.entry.sign_in == .address) "" else " at ", if (c.entry.sign_in == .address) "" else table.host(c.entry.url), if (c.far()) ". Is there a network?" else ". Is it running?" }),
+            .line => return said.set(.line, "{s} does not answer{s}{s}{s}", .{ who, if (c.entry.sign_in == .address) "" else " at ", if (c.entry.sign_in == .address) "" else table.host(c.entry.url), if (!c.far()) ". Is it running?" else if (f.final) ". Is there a network? /retry asks again." else ", for five minutes now. Is there a network? /retry goes on." }),
             .unended => return if (begun) said.set(.unended, "The answer broke off in the middle{s}: it is not finished. /retry asks again.", .{try times(a, asked)}) else said.set(.unended, "{s} sent no answer{s}. /retry asks again.", .{ who, try times(a, asked) }),
             .unknown => {
                 if (f.status == 0) return said.set(.unknown, "{s} sent an error that Zinc does not know. /retry asks again.", .{who});

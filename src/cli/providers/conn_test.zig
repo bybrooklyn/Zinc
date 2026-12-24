@@ -193,6 +193,21 @@ test "in the middle of an answer, each kind in each format: asked again only whe
     try t.expectEqual(@as(usize, 4), s.f.seen.items.len);
 }
 
+test "a network that is away for a while: it is waited for, minutes long, and then said" {
+    var s: Set = undefined;
+    const away: fake.Answer = .{ .mute = true };
+    try s.init(&.{ away, away, away, away, away, away, .{ .body = hello } });
+    defer s.deinit();
+    s.c.away = true;
+    var r = try s.reply();
+    defer r.deinit(t.allocator);
+    try t.expectEqualStrings("Hello", r.text);
+    try t.expect(s.f.seen.items.len == 7 and s.screen.voids == 0);
+    try t.expect(std.mem.indexOf(u8, s.screen.said.items, "Xprov does not answer. Trying again in 15 s") != null);
+    s.c.entry.url = "http://127.0.0.1:1/v1";
+    try s.fails("Xprov does not answer at 127.0.0.1:1, for five minutes now. Is there a network? /retry goes on.");
+}
+
 test "a dead line is known by its silence where the provider is never silent, and by a sleep of this computer" {
     const hour = struct {
         var n: std.atomic.Value(usize) = .init(0);

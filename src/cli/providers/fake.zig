@@ -14,6 +14,7 @@ pub const Answer = struct {
     cut: bool = false, // the connection ends without the rest of what was promised
     hang: bool = false, // after the body it stays silent
     stays: bool = false, // it answers every time
+    mute: bool = false, // it hangs up without a word
 };
 
 pub const Fake = struct {
@@ -78,6 +79,7 @@ pub const Fake = struct {
         for (f.answers, 0..) |*x, i| {
             if ((f.used[i] and !x.stays) or !std.mem.endsWith(u8, std.mem.sliceTo(path, '?'), x.path)) continue;
             f.used[i] = true;
+            if (x.mute) return;
             const h = try std.fmt.allocPrint(f.a, "HTTP/1.1 {s}\r\n{s}Content-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ x.status, x.extra, x.kind, x.body.len + @as(usize, if (x.cut or x.hang) 1000 else 0) });
             _ = libc.write(c, h.ptr, h.len);
             var k: usize = 0;
