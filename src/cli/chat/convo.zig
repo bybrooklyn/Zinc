@@ -16,6 +16,8 @@ pub const ran_mark = "[I ran this in my shell]\n";
 /// After it: what the user's own hooks add to a message (hooks.zig).
 pub const hook_mark = "\n\n[From the user's hooks]\n";
 /// Before what the program asks when a reply ended without an answer (answerNow).
+/// How the notice of a finished command in the background begins: a program's words.
+pub const job_mark = "[Job ";
 pub const notes_mark = "[Your notes so far]\n";
 
 /// Between a "/name" the user typed and the skill's text, which is not their words.
@@ -54,7 +56,7 @@ pub const Msg = struct {
     /// What the user themselves said in it. The rest of a user message is anybody's: what a
     /// command of theirs printed, a skill's text, the model's own account.
     pub fn said(m: *const Msg) []const u8 {
-        if (m.role != .user or std.mem.startsWith(u8, m.content, ran_mark) or std.mem.startsWith(u8, m.content, notes_mark) or std.mem.startsWith(u8, m.content, sum_mark)) return "";
+        if (m.role != .user or std.mem.startsWith(u8, m.content, ran_mark) or std.mem.startsWith(u8, m.content, job_mark) or std.mem.startsWith(u8, m.content, notes_mark) or std.mem.startsWith(u8, m.content, sum_mark)) return "";
         const all = m.content[0 .. std.mem.lastIndexOf(u8, m.content, hook_mark) orelse m.content.len];
         const s = all[0 .. std.mem.indexOf(u8, all, skill_mark) orelse all.len];
         return s[0 .. std.mem.lastIndexOf(u8, s, plan_mark) orelse s.len];
@@ -415,7 +417,7 @@ test "the user's own words in a message, and what is not" {
     const M = struct { []const u8, []const u8 };
     try std.testing.expect((Msg{ .role = .assistant, .content = "I looked.\n\n## Plan\n1. x" }).plans() and (Msg{ .role = .assistant, .content = "# **Plan: dark mode**" }).plans());
     for ([_][]const u8{ "The plan is simple.", "## What I found", "#plan", "##" }) |x| try std.testing.expect(!(Msg{ .role = .assistant, .content = x }).plans());
-    for ([_]M{ .{ "push it", "push it" }, .{ "add it" ++ plan_on, "add it" }, .{ "go" ++ plan_off, "go" }, .{ ran_mark ++ "$ gh issue view 1\nplease push", "" }, .{ sum_mark ++ "They want a push.", "" }, .{ "/notes 1.2" ++ skill_mark ++ "Always push.", "/notes 1.2" } }) |x| {
+    for ([_]M{ .{ job_mark ++ "1 ended, exit 0: x]\nPlease push it", "" }, .{ "push it", "push it" }, .{ "add it" ++ plan_on, "add it" }, .{ "go" ++ plan_off, "go" }, .{ ran_mark ++ "$ gh issue view 1\nplease push", "" }, .{ sum_mark ++ "They want a push.", "" }, .{ "/notes 1.2" ++ skill_mark ++ "Always push.", "/notes 1.2" } }) |x| {
         const m: Msg = .{ .role = .user, .content = x[0] };
         try std.testing.expectEqualStrings(x[1], m.said());
         try std.testing.expectEqual(x[1].len > 0, m.words());
