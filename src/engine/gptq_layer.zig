@@ -254,7 +254,7 @@ pub fn quantWH(gpa: std.mem.Allocator, fmt: Format, rows: usize, d: usize, w: []
     return quantWHOn(null, null, gpa, fmt, rows, d, w, n, avg, o, hsum, e, codes, scales);
 }
 
-fn quantWHOn(gpu: ?*gq.Slot, bits: ?u8, gpa: std.mem.Allocator, fmt: Format, rows: usize, d: usize, w: []const f32, n: usize, avg: ?[]const f32, o: Options, hsum: []const f32, e: []f32, codes: []u8, scales: []f16) ![2]f64 {
+pub fn quantWHOn(gpu: ?*gq.Slot, bits: ?u8, gpa: std.mem.Allocator, fmt: Format, rows: usize, d: usize, w: []const f32, n: usize, avg: ?[]const f32, o: Options, hsum: []const f32, e: []f32, codes: []u8, scales: []f16) ![2]f64 {
     const h = try gpa.dupe(f32, hsum[0 .. d * d]);
     defer gpa.free(h);
     const p: f32 = if (avg != null) o.prior else 0;
@@ -499,6 +499,18 @@ pub const StreamH = struct {
     /// Buffered floats that force a flush mid-walk: RAM stays bounded at any token count.
     hold_max: usize = (2 << 30) / @sizeOf(f32),
 
+    /// The settings test: Grams of the token ranges ending at `ends`, instead of this one's.
+    parts: []StreamH = &.{},
+    ends: []const usize = &.{},
+    seen: usize = 0,
+    at: usize = 0,
+    k: usize = 1,
+
+    fn partOf(s: *StreamH, t: usize) *StreamH {
+        for (s.ends, s.parts) |e, *p| if (t < e) return p;
+        return &s.parts[s.parts.len - 1];
+    }
+
     pub const flush_at = 256;
 
     pub fn init(gpa: std.mem.Allocator, m: *const Model, cap: usize) !StreamH {
@@ -559,6 +571,12 @@ pub const StreamH = struct {
 
     fn shTokens(ctx: *anyopaque, x: []const f32) void {
         const s: *StreamH = @ptrCast(@alignCast(ctx));
+        if (s.parts.len > 0) { // the settings test: each part's tokens to its own Grams
+            s.at = s.seen;
+            for (0..x.len / s.H) |t| shTokens(s.partOf(s.at + t), x[t * s.H ..][0..s.H]);
+            s.seen += x.len / s.H;
+            return;
+        }
         s.iall_buf.appendSlice(s.gpa, x) catch {
             s.failed = true;
             return;
@@ -599,7 +617,12 @@ pub const StreamH = struct {
 
     fn shExpert(ctx: *anyopaque, e: usize, slots: []const u32, xs: []const f32, act: []const f32) void {
         const s: *StreamH = @ptrCast(@alignCast(ctx));
-        _ = slots;
+        if (s.parts.len > 0) {
+            for (slots, 0..) |sl, i| s.partOf(s.at + sl / s.k).add(e, xs[i * s.H ..][0..s.H], act[i * s.I ..][0..s.I]) catch {
+                s.failed = true;
+            };
+            return;
+        }
         s.add(e, xs, act) catch {
             s.failed = true;
         };
@@ -1233,8 +1256,17 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
             try w.flush();
         }
     }
+    const sweep = @import("gptq_sweep.zig");
+    var sw = try sweep.Sweep.init(gpa, m, &sh, ids.len);
+    defer if (sw) |*x| x.deinit();
     for (li..hi) |l| {
         try shutdown.check();
+        if (sw) |*x| if (!x.wants(l)) {
+            st.collect = null;
+            try walk.?.layer(l);
+            continue;
+        };
+        if (sw) |*x| x.clear();
         sh.clear();
         var rr: ?rot.Rot = null;
         if (o.rot_seed) |s| {
@@ -1246,6 +1278,7 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
             sh.rot_dn = null;
         }
         defer if (rr) |r| r.deinit(gpa);
+        if (sw) |*x| x.turnBy(rr); // (full blocks flush during the walk)
         const t0 = now();
         if (walk) |*wk| {
             st.collect = sh.hook();
@@ -1261,6 +1294,10 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
         defer tot.quant_ns += now() - t1;
         st.collect = null;
         if (sh.failed) return error.OutOfMemory;
+        if (sw) |*x| {
+            try x.run(pool, m, l, o, target, if (rr) |r| r else null, log.?);
+            continue;
+        }
         try sh.flushAll();
         const lb = buf[0 .. files * target.layerBytes(l)];
         @memset(lb, 0);
