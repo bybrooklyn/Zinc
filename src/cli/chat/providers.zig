@@ -35,7 +35,7 @@ pub fn run(c: *Chat, arg: []const u8) !void {
             .sign_in => "signed in",
         }, if (p.key == .env) e.env else "" }) };
     }
-    const h = d.pick(d.helper);
+    const h = w.helps();
     cs[n] = .{ .label = "Add another" };
     cs[n + 1] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ "Helps when stuck", if (h) |x| x.model.label() else "nobody" }) };
     cs[n + 2] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ "Zinc may ask others", switch (d.advice) {

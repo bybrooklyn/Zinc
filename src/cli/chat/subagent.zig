@@ -80,12 +80,14 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
         const w = if (c.eng == .remote) c.eng.remote.who else null;
         if (w == null or !try w.?.may(a, j.model, sink)) {
             j.prompt = null;
-            j.why = "The user does not want other models asked. Give it out without model, or do it yourself.";
+            j.why = who.not_allowed ++ "Give it out without model, or do it yourself.";
         }
     };
     var team: Team = .{ .c = c, .jobs = jobs.items, .to = sink };
     const slots = if (c.eng == .remote) c.eng.remote.slots -| 1 else 1;
-    const n = @min(jobs.items.len, @max(1, @min(slots, @import("debug_env").subagents() orelse side)));
+    var away: usize = 0; // those that other computers work on do not wait for this one's slots
+    for (jobs.items) |j| away += @intFromBool(if (j.model.len > 0) !std.mem.eql(u8, j.model, who.zinc) else c.eng == .remote and c.eng.remote.far() != null);
+    const n = @min(jobs.items.len, @max(1, @min(slots, @import("debug_env").subagents() orelse side)) + @min(away, 4));
     var threads: [8]std.Thread = undefined;
     var up: usize = 0;
     while (up + 1 < @min(n, threads.len)) : (up += 1) threads[up] = std.Thread.spawn(.{}, Team.work, .{&team}) catch break;

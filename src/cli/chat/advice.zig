@@ -37,7 +37,7 @@ pub fn run(w: *Who, k: *Coder, a: Allocator, o: std.json.ObjectMap, sink: turn.S
     const c = w.helper() orelse return no("No other model is connected.");
     const problem = std.mem.trim(u8, tool.str(o, "problem") orelse "", " \r\n\t");
     if (problem.len == 0) return no("problem is missing: say in a few sentences what is wrong.");
-    if (!try w.may(a, c.model.label(), sink)) return no("The user does not want other models asked. Go on alone, or tell the user what is in the way.");
+    if (!try w.may(a, c.model.label(), sink)) return no(who_zig.not_allowed ++ "Go on alone, or tell the user what is in the way.");
     var text: std.ArrayList(u8) = .empty;
     try text.appendSlice(a, problem);
     var held: std.ArrayList(u8) = .empty;

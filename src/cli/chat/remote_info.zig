@@ -72,7 +72,14 @@ pub const Bar = struct {
         var u: [16]u8 = undefined;
         var l: [16]u8 = undefined;
         var w: std.Io.Writer = .fixed(&b.rb);
-        if (d.ctx_limit > 0 and d.ctx_used > 0) w.print("{s} of {s}", .{ count(&u, d.ctx_used), count(&l, d.ctx_limit) }) catch {};
+        const who = if (c.eng == .remote) c.eng.remote.who else null;
+        if (who != null and c.coder != null and c.eng.remote.far() != null) w.print("{s}" ++ text.sep, .{model_[0..@min(model_.len, 40)]}) catch {};
+        if (d.ctx_limit > 0 and d.ctx_used > 0) w.print("{s} of {s}", .{ count(&u, d.ctx_used), @import("stats.zig").size(&l, d.ctx_limit) }) catch {} else if (d.ctx_used > 0) w.print("{s} tokens", .{count(&u, d.ctx_used)}) catch {};
+        if (who) |x| {
+            var m: [24]u8 = undefined;
+            const bill = x.bill(&m);
+            if (bill.len > 0) w.print("{s}{s}", .{ if (w.end > 0 and !std.mem.endsWith(u8, w.buffered(), text.sep)) text.sep else "", bill }) catch {};
+        }
         b.rn = w.end;
     }
 
@@ -157,6 +164,11 @@ fn int(o: std.json.ObjectMap, k: []const u8) i64 {
 pub fn stats(r: *Remote, c: *Chat) !void {
     var arena = std.heap.ArenaAllocator.init(r.gpa);
     defer arena.deinit();
+    if (r.who) |w| if (w.spent() > 0) {
+        var m: [24]u8 = undefined;
+        try c.note("paid          {s} since zinc started, by the providers' own prices", .{w.bill(&m)});
+    };
+    if (r.port == 0) return;
     const h = running.probe(arena.allocator(), r.port) orelse return c.fail("the server at port {d} does not answer", .{r.port});
     var live: usize = 0;
     if (h.get("sessions")) |s| if (s == .array) for (s.array.items) |x| {

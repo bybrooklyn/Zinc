@@ -346,6 +346,11 @@ pub const Chat = struct {
             c.info.experts,                         c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off",
             if (c.info.mtp) ", MTP drafts" else "",
         });
+        if (c.eng == .remote) {
+            const said = try @import("who.zig").banner(c.gpa, c.eng.remote);
+            defer c.gpa.free(said);
+            if (said.len > 0) try c.note("{s}", .{said});
+        }
         try mcp_zig.offer(c);
         try c.offerHooks();
         if (c.coder) |k| for (k.plugins.faults) |f| try c.fail("{s}", .{f});
@@ -1040,6 +1045,7 @@ pub const Chat = struct {
         var tb: [24]u8 = undefined;
         const max = if (k.max.* == 0) "auto" else std.fmt.bufPrint(&mb, "{d}", .{k.max.*}) catch "?";
         try c.note("settings      thinking {s}, longest answer {s}", .{ think_level.name(&tb, c.convo.think), max });
+        if (c.eng == .remote and c.eng.remote.far() != null) return; // the provider's own, but for what /temp and the like set
         try c.note("sampling      temp {d}, top_p {d}, top_k {d}, seed {s}", .{ p.temperature, p.top_p, p.top_k, seed });
         if (p.hasPenalties()) try c.note("              presence {d}, frequency {d}, repetition {d}", .{ p.presence_penalty, p.frequency_penalty, p.repetition_penalty });
     }

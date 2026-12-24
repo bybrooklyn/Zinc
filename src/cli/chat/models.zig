@@ -6,7 +6,7 @@ const Chat = @import("repl.zig").Chat;
 const panel = @import("panel.zig");
 const finder = @import("finder.zig");
 const text = @import("text.zig");
-const count = @import("stats.zig").count;
+const size = @import("stats.zig").size;
 const who_zig = @import("who.zig");
 const Who = who_zig.Who;
 const table = @import("../providers/table.zig");
@@ -27,15 +27,22 @@ pub fn run(c: *Chat, arg: []const u8) !void {
     defer arena.deinit();
     const a = arena.allocator();
     if (std.ascii.eqlIgnoreCase(arg, "zinc") or std.ascii.eqlIgnoreCase(arg, "qwen4")) return zincs(c, w);
+    // one that was used before is known by its name, and nobody has to be asked for it
+    if (arg.len > 0) for (w.s.d.used) |p| if (w.s.d.provider(p.provider) != null and fits(arg, .{ .provider = p.provider, .model = p.model })) return choose(c, w, .{ .provider = p.provider, .model = p.model });
     const all = try every(c, w, a);
-    for (all) |x| if (arg.len > 0 and (is(arg, x) or std.mem.eql(u8, arg, x.model.id))) return choose(c, w, x); // it fits one: no question
+    if (arg.len > 0) for (all) |x| if (fits(arg, x)) return choose(c, w, x);
     const show = c.disp.panel orelse return c.note("Say which: /model provider/name, or /model zinc. Known ones: {s}", .{try known(a, w)});
     const cs = try a.alloc(panel.Choice, all.len + 1);
     const now = w.now.load(.acquire);
     cs[0] = .{ .label = try std.fmt.allocPrint(a, "{s}{s}", .{ try pad(a, if (w.home.name.len > 0) w.home.name else "Zinc's own model", name_w), if (now == null) "on this computer, answers now" else if (w.zinc) "on this computer" else "not running; zn serve starts it" }) };
     for (all, cs[1..]) |x, *y| y.* = .{ .label = try row(a, w, x, now != null and is(now.?.by, x)) };
-    const i = try finder.pick(c.gpa, show, "Who should answer?", cs, arg) orelse return;
+    const i = try finder.pick(c.gpa, show, "Who should answer? Prices are for a million tokens, in / out.", cs, arg) orelse return;
     return if (i == 0) zincs(c, w) else choose(c, w, all[i - 1]);
+}
+
+/// Its whole name, with or without the provider.
+fn fits(arg: []const u8, x: Found) bool {
+    return is(arg, x) or std.ascii.eqlIgnoreCase(arg, x.model.id) or std.ascii.eqlIgnoreCase(arg, x.model.label());
 }
 
 fn is(name: []const u8, x: Found) bool {
@@ -126,7 +133,7 @@ pub fn ask(c: *Chat, w: *Who, e: *const table.Entry, key: []const u8) ![]const M
     const s = c.sink();
     const stop: wire.Stop = .{ .ctx = s.ctx, .f = s.stop };
     if (s.tool_start) |f| try f(s.ctx, try std.fmt.allocPrint(a, "Asking {s} for its models", .{e.name}));
-    defer c.disp.end() catch {};
+    defer c.disp.stopLive();
     const in_table = table.find(e.id) != null and e.sign_in != .local and e.sign_in != .openrouter; // (OpenRouter says it all itself)
     const facts = if (in_table) list.about(a, w.io, &w.wire, try std.fmt.allocPrint(a, "{s}/cache/models.dev", .{w.data}), e.devId(), w.catalogue, stop) else null;
     const l = try list.ask(a, &w.wire, e, key, facts, stop);
@@ -145,7 +152,7 @@ fn row(a: Allocator, w: *const Who, x: Found, now: bool) ![]const u8 {
     const e = w.s.d.provider(x.provider).?.entry();
     const price = if (e.plan) "your plan" else if (m.price) |y| try std.fmt.bufPrint(&p, "${d} / ${d}", .{ short(y.in), short(y.out) }) else "";
     return std.fmt.allocPrint(a, "{s}{s: >5}  {s: <14} {s}{s}{s}{s}", .{
-        try pad(a, m.label(), name_w),    if (m.ctx > 0) count(&b, m.ctx) else "",
+        try pad(a, m.label(), name_w),    if (m.ctx > 0) size(&b, m.ctx) else "",
         price,                            e.name,
         if (now) ", answers now" else "",
         if (std.mem.eql(u8, m.label(), m.id)) "" else "   ", // (a search may be for the id)

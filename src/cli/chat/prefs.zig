@@ -78,7 +78,7 @@ pub fn run(c: *Chat) !void {
     const r = c.eng.remote;
     var at: usize = 0;
     while (true) {
-        const got = hc.fetch(a, "GET", r.port, "/zinc/settings", r.key, "", 10) catch return c.fail("{s}", .{gone});
+        const got = ask(c, a, r, "GET", "") catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
         var list: [prefs.len + 1]panel.Choice = undefined;
         for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ p.name, label(p, p.get(s)) }) };
@@ -102,14 +102,23 @@ pub fn run(c: *Chat) !void {
             if (eql(u8, v.is, p.get(s))) now = j;
         }
         const j = try pick(c, show, .{ .text = p.text, .choices = vs[0..p.values.len], .other = "", .at = now }) orelse continue;
-        const resp = hc.fetch(a, "PUT", r.port, "/zinc/settings", r.key, try body(a, p, p.values[j].is), 10) catch return c.fail("{s}", .{gone});
+        const resp = ask(c, a, r, "PUT", try body(a, p, p.values[j].is)) catch return c.fail("{s}", .{gone});
         if (resp.status != 200) return c.fail("the server did not take that setting ({d})", .{resp.status});
         apply(c, parse(a, resp.body));
         try c.note("{s}: {s}", .{ p.name, p.values[j].label });
     }
 }
 
-fn pick(c: *Chat, show: anytype, q: panel.Question) !?usize {
+/// The settings route of the server; in a chat without one, the same code here.
+fn ask(c: *Chat, a: std.mem.Allocator, r: *const @import("remote.zig").Remote, method: []const u8, put: []const u8) !hc.Resp {
+    const path = "/zinc/settings";
+    const w = r.who;
+    if (r.port != 0 or w == null) return hc.fetch(a, method, r.port, path, r.key, put, 10);
+    const got = try settings.handle(a, c.io, std.fs.path.dirname(w.?.data) orelse "", method, path, put, null, .{ .peer = .loopback, .keyed = true }) orelse return error.BadReply;
+    return .{ .status = if (std.mem.startsWith(u8, got.status, "200")) 200 else 400, .body = got.body };
+}
+
+pub fn pick(c: *Chat, show: anytype, q: panel.Question) !?usize {
     const qs = [_]panel.Question{q};
     var p: panel.Panel = .init(c.gpa, "", &qs);
     defer p.deinit();

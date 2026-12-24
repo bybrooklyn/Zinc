@@ -105,6 +105,7 @@ fn list(c: *Chat, a: Allocator) !void {
         const on = if (s.object.get("enabled")) |e| e == .bool and e.bool else true;
         try c.note("{s}: {s}\n  {s}", .{ name, if (!on) "off" else if (names.items.len == 0) "not running. zn mcp list says why; if it is new, the server has to start again." else try cli.toolLine(a, names.items, 8), try cli.shown(a, s.object) });
     };
+    if (c.eng == .remote and c.eng.remote.far() != null) try c.note("They work with Zinc's own model. A provider's model does not get them yet.", .{});
     if (got.servers.len == 0) try c.note("No MCP servers. zn mcp add, in a shell, shows how to add one.", .{});
     try offer(c);
 }

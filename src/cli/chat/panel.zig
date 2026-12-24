@@ -204,12 +204,14 @@ pub const Panel = struct {
         for (q.choices[0..@min(q.choices.len, max_choices)]) |c| notes += @min(2, wrap.tail(c.note, width -| (lead_max + 1), &rows2));
         const with_notes = n + notes <= room;
         const show = @min(n, @max(1, room));
-        const first = @min(p.cur[i] -| (show - 1), n - show);
+        const first = @min(p.cur[i] -| (show -| 1), n - show);
         for (first..first + show) |c| {
             const on = c == p.cur[i];
             const own = q.other.len > 0 and c + 1 == n;
-            try w.print("{s}{s}{s} {s}{d}. {s}", .{ strong, if (on) "›" else " ", off, if (on) strong else "", c + 1, if (!q.many) "" else if (p.chose(i, c)) "[x] " else "[ ] " });
-            const lead: usize = 2 + digits(c + 1) + 2 + @as(usize, if (q.many) 4 else 0);
+            try w.print("{s}{s}{s} {s}", .{ strong, if (on) "›" else " ", off, if (on) strong else "" });
+            if (p.finder == null) try w.print("{d}. ", .{c + 1}); // (there a number is searched for)
+            try w.writeAll(if (!q.many) "" else if (p.chose(i, c)) "[x] " else "[ ] ");
+            const lead: usize = 2 + (if (p.finder == null) digits(c + 1) + 2 else 0) + @as(usize, if (q.many) 4 else 0);
             const have = width -| (lead + 1);
             if (own) {
                 const t = if (q.secret) hidden[0..@min(p.typed[i].items.len, hidden.len)] else p.typed[i].items;

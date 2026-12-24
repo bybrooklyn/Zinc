@@ -263,6 +263,7 @@ pub const Remote = struct {
     /// turn with the context-limit error: say so once and chat without the tools.
     pub fn reply(r: *Remote, convo: *const Convo, sink: turn.Sink) !turn.Reply {
         if (r.far()) |c| return r.elsewhere(c, convo, sink);
+        if (r.port == 0) return r.fail("nobody answers here yet: /providers connects a model, zn serve starts Zinc's own", .{});
         r.settle(180_000, sink);
         return r.replyOnce(convo, sink) catch |e| {
             if (e != error.Server or !r.tools or std.mem.indexOf(u8, r.err_msg, "context limit") == null) return e;

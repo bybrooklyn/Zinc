@@ -772,7 +772,7 @@ pub const Display = struct {
         }
     }
 
-    fn stopLive(d: *Display) void {
+    pub fn stopLive(d: *Display) void {
         d.lock.lockUncancelable(d.io);
         d.stopLiveLocked();
         d.lock.unlock(d.io);

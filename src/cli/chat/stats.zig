@@ -7,6 +7,13 @@ const wrap = @import("wrap.zig");
 
 pub const count = @import("../../sys/ui.zig").count;
 
+/// A model's size as its maker says it: 400,000 is 400K and 1,000,000 is 1M, but 32,768 is 32K.
+pub fn size(buf: []u8, n: usize) []const u8 {
+    if (n >= 1_000_000 and n % 10_000 == 0) return std.fmt.bufPrint(buf, "{d}M", .{@as(f64, @floatFromInt(n)) / 1e6}) catch "";
+    if (n >= 1000 and n % 1000 == 0) return std.fmt.bufPrint(buf, "{d}K", .{n / 1000}) catch "";
+    return count(buf[0..16], n);
+}
+
 /// "  41.2 tok/s    142 tok  ttft  0.84 s  prompt    23 (+1.1K cached)  mtp  78%  ctx 85/32K":
 /// numbers right-aligned; the most detailed form that fits the width.
 pub fn line(buf: []u8, s: Stats, width: usize) []const u8 {
@@ -56,6 +63,7 @@ pub fn brief(buf: []u8, steps: usize, ms: i64, s: Stats) []const u8 {
 
 test "token counts in K and M" {
     var b: [16]u8 = undefined;
+    for ([_]struct { usize, []const u8 }{ .{ 400_000, "400K" }, .{ 1_000_000, "1M" }, .{ 1_050_000, "1.05M" }, .{ 32768, "32K" }, .{ 1 << 20, "1M" } }) |x| try std.testing.expectEqualStrings(x[1], size(&b, x[0]));
     try std.testing.expectEqualStrings("85", count(&b, 85));
     try std.testing.expectEqualStrings("1.5K", count(&b, 1536));
     try std.testing.expectEqualStrings("32K", count(&b, 32768));

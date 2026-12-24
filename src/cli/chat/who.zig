@@ -22,6 +22,8 @@ const Result = @import("../../tools/tool.zig").Result;
 
 /// What a subagent's `model` calls Zinc's own.
 pub const zinc = "zinc";
+/// To the model that asked, when the user said no or nobody is there to say yes.
+pub const not_allowed = "The user has not allowed Zinc to ask other models. ";
 
 pub const Who = struct {
     ar: std.heap.ArenaAllocator, // for as long as the chat: a reply may still use what was dropped
@@ -36,6 +38,8 @@ pub const Who = struct {
     mu: std.Io.Mutex = .init,
     now: std.atomic.Value(?*const Conn) = .init(null), // null: Zinc's own server
     zinc: bool = false, // there is one
+    begin: ?[]const u8 = null, // the model a chat starts with, when it is not Zinc's (chat.zig)
+    steps_in: bool = false, // it was not chosen: Zinc's own is not on this computer
     home: struct { n_ctx: usize = 0, card_ctx: usize = 0, vision: bool = false, slots: usize = 0, name: []const u8 = "" } = .{},
     nanos: std.atomic.Value(u64) = .init(0), // billionths of a dollar, in this session
     base: []const u8 = "", // the terminal's own tools, before anything is added
@@ -45,6 +49,23 @@ pub const Who = struct {
     openrouter: []const u8 = @import("../providers/openrouter.zig").site,
 
     const List = struct { id: []const u8, models: []const Model };
+    /// A key that is looked up with the first request: the keyring may take its time, or ask
+    /// for a password, and the start of a chat waits for neither.
+    const Late = struct {
+        w: *Who,
+        id: []const u8,
+        key: ?[]const u8 = null,
+        mu: std.Io.Mutex = .init,
+
+        fn give(ctx: *anyopaque, _: Allocator, _: bool, _: ?wire.Stop) anyerror![]const u8 {
+            const l: *Late = @ptrCast(@alignCast(ctx));
+            l.mu.lockUncancelable(l.w.io);
+            defer l.mu.unlock(l.w.io);
+            if (l.key == null) l.key = l.w.keys.get(l.w.ar.allocator(), l.id) orelse "";
+            return l.key.?;
+        }
+    };
+
     const Made = struct { name: []const u8, c: *const Conn };
 
     pub fn init(w: *Who, gpa: Allocator, io: std.Io, data: []const u8) !void {
@@ -74,7 +95,11 @@ pub const Who = struct {
         c.* = .{ .io = w.io, .wire = &w.wire, .entry = from.entry(), .model = p.model, .by = try a.dupe(u8, name), .root = w.root };
         switch (from.key) {
             .none => {},
-            .stored => c.key = w.keys.get(a, from.id) orelse "",
+            .stored => {
+                const l = try a.create(Late);
+                l.* = .{ .w = w, .id = try a.dupe(u8, from.id) };
+                c.keyer = .{ .renews = false, .ctx = l, .f = Late.give };
+            },
             .env => c.key = envKey(&c.entry) orelse "",
             .sign_in => c.keyer = (try w.holder()).keyer(),
         }
@@ -161,10 +186,29 @@ pub const Who = struct {
         return if (w.now.load(.acquire)) |c| c.model.label() else w.home.name;
     }
 
-    /// The model that helps Zinc's own; null: none, or it answers itself.
+    /// Who helps Zinc's own model: the one the user chose for it, else the last one used that is
+    /// not on this computer.
+    pub fn helps(w: *const Who) ?*const store.Pick {
+        const d = &w.s.d;
+        if (d.pick(d.helper)) |p| return p;
+        for (d.used) |*p| if (d.provider(p.provider)) |x| if (!table.here(x.entry().url)) return p;
+        return null;
+    }
+
+    /// The same, ready to answer; null: nobody, or it answers in the chat itself.
     pub fn helper(w: *Who) ?*const Conn {
-        const c = (w.conn(w.s.d.helper orelse return null) catch return null) orelse return null;
+        const p = w.helps() orelse return null;
+        var b: [300]u8 = undefined;
+        const c = (w.conn(std.fmt.bufPrint(&b, "{s}/{s}", .{ p.provider, p.model.id }) catch return null) catch return null) orelse return null;
         return if (w.now.load(.acquire) == c) null else c;
+    }
+
+    /// Who can step in where Zinc's own model cannot run.
+    pub fn fallback(w: *const Who) ?[]const u8 {
+        const d = &w.s.d;
+        if (w.helps()) |p| return std.fmt.allocPrint(w.s.a, "{s}/{s}", .{ p.provider, p.model.id }) catch null;
+        for (d.used) |*p| if (d.provider(p.provider) != null) return std.fmt.allocPrint(w.s.a, "{s}/{s}", .{ p.provider, p.model.id }) catch null;
+        return null;
     }
 
     // ---- money ----
@@ -247,6 +291,18 @@ pub fn envKey(e: *const table.Entry) ?[]const u8 {
     var b: [64]u8 = undefined;
     const v = std.mem.span(libc.getenv(std.fmt.bufPrintSentinel(&b, "{s}", .{e.env}, 0) catch return null) orelse return null);
     return @import("../providers/keys.zig").tidy(v);
+}
+
+/// Who answers, for the start of a chat, in `a`; "": Zinc's own.
+pub fn banner(a: Allocator, r: *const Remote) ![]const u8 {
+    const w = r.who orelse return "";
+    const c = r.far() orelse return a.dupe(u8, if (r.port == 0) "Nobody answers yet: /providers connects a model." else "");
+    return std.fmt.allocPrint(a, "{s}{s} from {s} answers. /model changes that.{s}", .{
+        if (w.steps_in) "Zinc's own model is not on this computer (zn setup brings it), so " else "",
+        c.model.label(),
+        c.entry.name,
+        if (c.entry.plan) " It uses your ChatGPT plan: https://chatgpt.com/settings/usage" else "",
+    });
 }
 
 /// Dollars as people write them, small sums with one more digit.

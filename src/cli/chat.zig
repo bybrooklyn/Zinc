@@ -18,6 +18,7 @@ const term = @import("chat/term.zig");
 const loop = @import("chat/loop.zig");
 const cmds = @import("chat/commands.zig");
 const Remote = @import("chat/remote.zig").Remote;
+const Who = @import("chat/who.zig").Who;
 const running = @import("running.zig");
 const autostart = @import("autostart.zig");
 const friendly = @import("friendly.zig");
@@ -42,7 +43,8 @@ pub const usage_text =
     \\  zinc -p "TEXT"            do one task without the screen and print the answer (-p -: read it from stdin)
     \\
     \\  It uses the running server and starts one when there is none. In the chat, /help lists
-    \\  the commands and keys. Conversations are kept in ~/.zinc/conversations.
+    \\  the commands and keys, and /providers connects models from elsewhere (OpenRouter, ChatGPT,
+    \\  Ollama, any compatible server). Conversations are kept in ~/.zinc/conversations.
     \\
     \\with -p
     \\  --output-format text|json|stream-json   the answer, one JSON object, or an event a line
@@ -229,6 +231,23 @@ fn pipedIn(io: std.Io, told: bool, stderr: *std.Io.Writer) !bool {
 /// one it loads the model locally. `--prompt` and piped stdin are plain
 /// one-shots the server may answer; anything else is interactive (or the
 /// server's REPL). run() acts on this: no dead decision function.
+/// Who a chat begins with: the model the user chose last; Zinc's own, on its server; and with
+/// neither the model nor a server on this computer, one of a provider that is connected.
+pub const Start = enum { provider, server, start, step_in };
+pub fn starts(chosen: bool, connected: bool, server_up: bool, model: bool) Start {
+    if (chosen) return .provider;
+    if (server_up) return .server;
+    return if (connected and !model) .step_in else .start;
+}
+
+test "who a chat begins with" {
+    try std.testing.expectEqual(Start.provider, starts(true, true, true, true));
+    try std.testing.expectEqual(Start.server, starts(false, true, true, true));
+    try std.testing.expectEqual(Start.start, starts(false, true, false, true)); // Zinc's own comes first
+    try std.testing.expectEqual(Start.step_in, starts(false, true, false, false));
+    try std.testing.expectEqual(Start.start, starts(false, false, false, false)); // setup is offered
+}
+
 pub const Route = enum { headless_remote, headless_local, one_shot_remote_or_local, interactive };
 pub fn route(o: Opts, in_tty: bool, server_running: bool) Route {
     if (o.via_dash_p) return if (server_running and !o.local) .headless_remote else .headless_local;
@@ -316,11 +335,27 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         try stderr.flush();
         return @backingInt(config.ExitCode.usage);
     }
-    const ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = arena, .home = home, .o = o, .one_shot = one_shot, .out_tty = out_tty, .message = message, .stdout = stdout, .stderr = stderr };
+    var ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = arena, .home = home, .o = o, .one_shot = one_shot, .out_tty = out_tty, .message = message, .stdout = stdout, .stderr = stderr };
     // the route decides (route() above): -p never auto-starts a server (uses a
     // running one as a harness turn, else loads locally); --prompt may.
     const target = running.target(io, arena, home);
     const server_up = !o.local and running.probe(arena, target.port) != null;
+    // the models of others that the user connected (/providers)
+    var who: Who = undefined;
+    if (!o.local) {
+        try who.init(gpa, io, try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) }));
+        ctx.who = &who;
+    }
+    defer if (!o.local) who.deinit();
+    const have_model = o.dir != null or friendly.modelPresent(io, load.defaultModelDir(io, arena, home) catch "");
+    if (!o.local) switch (starts(who.s.d.main != null, who.fallback() != null, server_up, have_model)) {
+        .provider => return ctx.elsewhere(target, server_up, who.s.d.main.?),
+        .step_in => {
+            who.steps_in = true;
+            return ctx.elsewhere(target, false, who.fallback().?);
+        },
+        .server, .start => {},
+    };
     switch (route(o, in_tty, server_up)) {
         .headless_remote => {
             try log.writeAll("zn chat: -p runs on the running server (harness turn)\n");
@@ -333,14 +368,22 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         },
         .one_shot_remote_or_local, .interactive => {
             if (!o.local) {
-                if (server_up) return remote(ctx, target);
+                if (server_up) return remote(ctx, target, true);
                 // no server: start one (progress below), unless -p (handled above)
-                if (o.dir == null and !one_shot) if (try getModel(io, arena, home, stdout)) |code| return code;
+                if (o.dir == null and !one_shot) if (try getModel(io, arena, home, stdout)) |code| {
+                    if (code != connect_instead) return code;
+                    ctx.o.first = "/providers";
+                    return remote(ctx, target, false);
+                };
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);
                 if (model_dir_auto) |md| {
                     if (try autostart.ensureServer(io, arena, home, target, md, log, stderr, .{})) {
-                        if (running.probe(arena, target.port) != null) return remote(ctx, target);
+                        if (running.probe(arena, target.port) != null) return remote(ctx, target, true);
                     } else {
+                        if (who.fallback()) |n| { // it could not start: somebody else can answer
+                            who.steps_in = true;
+                            return ctx.elsewhere(target, false, n);
+                        }
                         return @backingInt(config.ExitCode.refused_resource);
                     }
                 }
@@ -487,6 +530,31 @@ pub const Ctx = struct {
     message: []const u8,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
+    who: ?*Who = null,
+
+    /// A provider's model answers (and Zinc's server, when it runs, is there to change to).
+    fn elsewhere(x: Ctx, t: running.Target, server_up: bool, name: []const u8) !u8 {
+        x.who.?.begin = name;
+        if (!x.o.via_dash_p) return remote(x, t, server_up);
+        var k: coder_zig.Coder = undefined;
+        if (!try x.openProject(&k)) {
+            try x.stderr.writeAll("zinc: -p with a provider's model works in a project folder only (cd into one, or --cwd DIR)\n");
+            return @backingInt(config.ExitCode.usage);
+        }
+        defer k.deinit();
+        return projectHeadless(x, t, &k, server_up);
+    }
+
+    /// The server's Remote, or an empty one for a chat without it; who else can answer stands in it.
+    fn link(x: Ctx, t: running.Target, server_up: bool, root: []const u8) !Remote {
+        var r: Remote = if (server_up) try .init(x.gpa, x.arena, t.port, t.key) else .{ .gpa = x.gpa, .port = 0 };
+        const w = x.who orelse return r;
+        w.root = root;
+        if (server_up) w.found(&r, try modelLabel(x.arena, t.port, r.model_path));
+        r.who = w;
+        if (w.begin) |n| w.answers(&r, try w.conn(n));
+        return r;
+    }
 
     pub fn chat(x: Ctx, b: repl.Backend) repl.Chat {
         var c = repl.Chat.init(x.gpa, x.io, b, x.stdout, !x.o.no_color and term.fancy(1));
@@ -627,12 +695,15 @@ pub const Ctx = struct {
     }
 };
 
+const connect_instead = 0xff; // getModel: no download, a provider
+
 /// The first start: no model yet, so setup is offered here. Null: there is one (now).
 fn getModel(io: std.Io, a: std.mem.Allocator, home: []const u8, out: *std.Io.Writer) !?u8 {
     if (friendly.modelPresent(io, try load.defaultModelDir(io, a, home))) return null;
     const ask = @import("setup.zig").Ask.open();
     if (!ask.tty) return null; // told below, with the commands
     if (!try ask.yes(out, "Zinc has no model yet. Set it up now (a 42 GB download)?", true)) {
+        if (try ask.yes(out, "Use a model from elsewhere instead (OpenRouter, ChatGPT, Ollama, another server)?", false)) return connect_instead;
         try out.writeAll("`zn setup` does it whenever you like.\n");
         try out.flush();
         return 0;
@@ -654,19 +725,19 @@ fn whyNot(e: anyerror) []const u8 {
 }
 
 /// A client of the running server: its model, slots and prefix cache.
-fn remote(x: Ctx, t: running.Target) !u8 {
+fn remote(x: Ctx, t: running.Target, server_up: bool) !u8 {
     @import("../sys/heap.zig").start(2, 256 << 10); // half the memory of a long chat was freed and kept
-    var r = Remote.init(x.gpa, x.arena, t.port, t.key) catch |e| {
+    var k: coder_zig.Coder = undefined;
+    const on = !x.one_shot and !x.o.no_tools and try x.openProject(&k);
+    defer if (on) k.deinit();
+    var r = x.link(t, server_up, if (on) k.project.root else "") catch |e| {
         try x.stderr.print("zn chat: the server at port {d} {s}; `zn doctor` says what to fix\n", .{ t.port, whyNot(e) });
         try x.stderr.flush();
         return 1;
     };
-    var k: coder_zig.Coder = undefined;
-    const on = !x.one_shot and !x.o.no_tools and try x.openProject(&k);
-    defer if (on) k.deinit();
     var c = x.chat(.{ .remote = &r });
     defer c.deinit(); // before the project's: it still uses that
-    c.info = .{ .model = try modelLabel(x.arena, t.port, r.model_path) };
+    c.info = .{ .model = if (x.who) |w| w.label() else try modelLabel(x.arena, t.port, r.model_path) };
     if (on) {
         k.user = @import("chat/term.zig").editable(0) and @import("chat/term.zig").editable(1);
         c.useProject(&k, try coder_zig.system(x.arena, k.project.root, k.cache != null, k.user));
@@ -678,7 +749,7 @@ fn remote(x: Ctx, t: running.Target) !u8 {
 }
 
 /// The model's name for people: the server's id, else its folder's name.
-fn modelLabel(a: std.mem.Allocator, port: u16, path: []const u8) ![]const u8 {
+pub fn modelLabel(a: std.mem.Allocator, port: u16, path: []const u8) ![]const u8 {
     if (running.probe(a, port)) |h| if (h.get("model")) |v| if (v == .string and v.string.len > 0)
         return @import("chat/remote_info.zig").modelName(try a.alloc(u8, v.string.len), v.string);
     return if (path.len > 0) std.fs.path.basename(path) else "a server";
@@ -713,7 +784,7 @@ fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
     var k: coder_zig.Coder = undefined;
     if (!x.o.no_tools and x.o.allowed_tools == null and try x.openProject(&k)) {
         defer k.deinit();
-        return projectHeadless(x, t, &k);
+        return projectHeadless(x, t, &k, true);
     }
     const a = x.arena;
     const io = x.io;
@@ -839,16 +910,17 @@ fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
 
 /// -p in a project: the chat's own loop with the terminal's tools (coder.zig) on the
 /// running server, in -p's output formats. Nobody can be asked, so Manual changes nothing.
-fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder) !u8 {
+fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bool) !u8 {
     const msg = std.mem.trim(u8, x.message, " \t\r\n");
     if (msg.len == 0) {
         try x.stderr.writeAll("zinc: an empty message\n");
         return @backingInt(config.ExitCode.usage);
     }
-    var r = Remote.init(x.gpa, x.arena, t.port, t.key) catch |e| {
+    var r = x.link(t, server_up, k.project.root) catch |e| {
         try x.stderr.print("zn chat: the server at port {d} {s}\n", .{ t.port, whyNot(e) });
         return 1;
     };
+    if (r.far()) |f| try x.stderr.print("zinc: {s} from {s} answers\n", .{ f.model.label(), f.entry.name });
     if (k.mode == .manual) try x.stderr.writeAll("zn chat: tools are on Manual, and -p has nobody to ask: files can be read, changes and commands are refused\n");
     var c = x.chat(.{ .remote = &r });
     defer c.deinit();
@@ -875,6 +947,9 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder) !u8 {
     const s = r.last;
     if (x.o.out_format == .text) try printAnswer(x.stdout, text) else try hl.finish(try text_mod.utf8Clean(x.arena, text), try text_mod.utf8Clean(x.arena, last.reasoning), .{ .prompt = s.prompt, .reused = s.reused, .tokens = s.tokens, .prefill_ns = s.prefill_ns, .decode_ns = s.decode_ns, .truncated = s.truncated }, oc);
     if (oc == .timeout) try x.stderr.writeAll("zn chat: timeout\n");
+    var b: [24]u8 = undefined;
+    if (x.who) |w| if (w.spent() > 0) try x.stderr.print("zinc: it cost {s}\n", .{w.bill(&b)});
+    try x.stderr.flush();
     return if (oc == .ok) 0 else 1;
 }
 
@@ -1152,6 +1227,9 @@ test {
     _ = @import("chat/hooks.zig");
     _ = @import("chat/pty.zig");
     _ = @import("providers/conn.zig");
+    _ = @import("chat/finder.zig");
+    _ = @import("chat/web_here.zig");
+    _ = @import("chat/providers.zig");
 }
 
 test "chat: an unknown flag names the flag, shows usage, exits nonzero" {

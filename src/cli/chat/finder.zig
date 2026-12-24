@@ -112,7 +112,7 @@ test "finder: typing narrows, the choice is one of the whole list" {
     try std.testing.expectEqual(@as(?usize, 1), try t.go("\x1b[B\r", &all, ""));
     try std.testing.expect(std.mem.indexOf(u8, t.out.written(), "Type to search 40.") != null);
     try std.testing.expectEqual(@as(?usize, 33), try t.go("PICT\r", &all, ""));
-    try std.testing.expectEqual(@as(?usize, 39), try t.go("9 \x1b[B\x1b[B\x1b[B\r", &all, "model")); // 9, 19, 29, 39: digits are for the search
+    try std.testing.expectEqual(@as(?usize, 39), try t.go("9 \x1b[B\x1b[B\x1b[B\r", &all, "model ")); // 9, 19, 29, 39: digits are for the search
     try std.testing.expectEqual(@as(?usize, 7), try t.go("the 3\r", &all, ""));
     try std.testing.expectEqual(@as(?usize, null), try t.go("zzz\r", &all, ""));
     try std.testing.expect(std.mem.indexOf(u8, t.out.written(), "nothing has that") != null);
