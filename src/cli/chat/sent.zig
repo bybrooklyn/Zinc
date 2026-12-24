@@ -341,7 +341,6 @@ fn fits(a: Allocator, mine: []const convo.Msg, theirs: saved.Row) !bool {
 
 pub const Back = struct {
     whole: bool, // no answer's steps are gone but for a line each
-    manual: bool = false, // it asks before each change, as the user had set it there
     counted: bool = false, // the context is as large as the server last said
 };
 
@@ -433,9 +432,10 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
         c.eng.remote.sources = st.sources;
         if (c.eng.remote.who) |w| w.web.sources = @max(w.web.sources, st.sources);
     }
-    const manual = if (c.coder) |k| k.mode == .auto and st.manual else false;
-    if (manual) c.coder.?.mode = .manual; // (the other way round it is what the user wants from now on)
-    return .{ .whole = !lost, .counted = counted, .manual = manual };
+    if (c.coder) |k| if (st.manual) {
+        k.mode = .manual; // (the other way round it is what the user wants from now on)
+    };
+    return .{ .whole = !lost, .counted = counted };
 }
 
 /// Whose model answered last in the chat `id`: "" is Zinc's own. Null: its file is not there, or
@@ -493,7 +493,6 @@ fn restore(c: *Chat, st: *const State) void {
 pub fn news(c: *const Chat, a: Allocator, b: Back, idle: i64) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     if (!b.whole) try out.appendSlice(a, "Of the earlier steps the model has only a summary now. It reads again what it needs.");
-    if (b.manual) try out.print(a, "{s}It asks before every change and command, as you had set it here.", .{if (out.items.len > 0) "\n" else ""});
     const cost = dear(c, idle) orelse return out.items;
     var mb: [24]u8 = undefined;
     var nb: [16]u8 = undefined;

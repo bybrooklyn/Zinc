@@ -142,7 +142,7 @@ test "sent: closed and opened again, a chat sends what it would have sent, to th
     defer n.deinit();
     try t.expect(g.k.mode == .manual);
     try t.expectEqual(at, n.r.last.context); // as the server counted it
-    try t.expectEqualStrings("It asks before every change and command, as you had set it here.", n.c.returns);
+    try t.expectEqualStrings("", n.c.returns);
     _ = try n.c.line("!echo hi");
     try n.c.send("and now?");
     try t.expectEqualStrings(g.s.seen.items[6], g.s.seen.items[7]);
