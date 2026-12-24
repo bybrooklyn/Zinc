@@ -20,6 +20,7 @@ pub fn text(a: std.mem.Allocator, data: []const u8) ![]const u8 {
 }
 
 pub fn textLimited(a: std.mem.Allocator, data: []const u8, limit: usize) ![]const u8 {
+    @setRuntimeSafety(true);
     const strict = limit < max_total;
     var objs: std.AutoHashMapUnmanaged(u32, Obj) = .empty;
     try readObjects(a, data, &objs, @min(max_total, limit), strict);
@@ -52,6 +53,7 @@ pub fn textLimited(a: std.mem.Allocator, data: []const u8, limit: usize) ![]cons
 }
 
 fn readObjects(a: std.mem.Allocator, data: []const u8, objs: *std.AutoHashMapUnmanaged(u32, Obj), total_cap: usize, strict: bool) !void {
+    @setRuntimeSafety(true);
     var i: usize = 0;
     var budget: usize = total_cap;
     while (std.mem.indexOfPos(u8, data, i, " obj")) |at| {
@@ -78,6 +80,7 @@ fn readObjects(a: std.mem.Allocator, data: []const u8, objs: *std.AutoHashMapUnm
 
 /// "12 0" before " obj": the object number.
 fn numBefore(d: []const u8, at: usize) ?u32 {
+    @setRuntimeSafety(true);
     var j = at;
     while (j > 0 and std.ascii.isDigit(d[j - 1])) j -= 1; // generation
     if (j == at or j == 0 or d[j - 1] != ' ') return null;
@@ -93,6 +96,7 @@ fn has(d: []const u8, s: []const u8) bool {
 }
 
 fn decode(a: std.mem.Allocator, dict: []const u8, raw: []const u8, budget: *usize, strict: bool) !?[]const u8 {
+    @setRuntimeSafety(true);
     if (!has(dict, "/Filter")) return std.mem.trimEnd(u8, raw, "\r\n");
     if (!has(dict, "/FlateDecode") or has(dict, "/DecodeParms")) return null; // predictors: images, xref streams
     const out = zipr.inflate(a, raw, .zlib, @min(max_stream, budget.*)) catch |e| { // untrimmed: the Adler-32 may end in \n or \r
@@ -105,6 +109,7 @@ fn decode(a: std.mem.Allocator, dict: []const u8, raw: []const u8, budget: *usiz
 }
 
 fn objStream(dict: []const u8, s: []const u8, objs: *std.AutoHashMapUnmanaged(u32, Obj), a: std.mem.Allocator) !void {
+    @setRuntimeSafety(true);
     const n = intAfter(dict, "/N") orelse return;
     const first = intAfter(dict, "/First") orelse return;
     if (first > s.len) return;
@@ -125,6 +130,7 @@ fn objStream(dict: []const u8, s: []const u8, objs: *std.AutoHashMapUnmanaged(u3
 }
 
 fn intAfter(d: []const u8, key: []const u8) ?usize {
+    @setRuntimeSafety(true);
     var i: usize = 0;
     while (std.mem.indexOfPos(u8, d, i, key)) |at| {
         i = at + key.len;
@@ -139,6 +145,7 @@ fn intAfter(d: []const u8, key: []const u8) ?usize {
 
 /// "N 0 R" references at the start of `s` (one, or an array when `array`).
 fn parseRefs(a: std.mem.Allocator, s: []const u8, out: *std.ArrayList(u32), array: bool) !void {
+    @setRuntimeSafety(true);
     const t = std.mem.trimStart(u8, s, " \r\n\t");
     const in_arr = array and t.len > 0 and t[0] == '[';
     const body = if (in_arr) t[1 .. std.mem.indexOfScalar(u8, t, ']') orelse t.len] else t;
@@ -154,6 +161,7 @@ fn parseRefs(a: std.mem.Allocator, s: []const u8, out: *std.ArrayList(u32), arra
 }
 
 fn rootPages(objs: *std.AutoHashMapUnmanaged(u32, Obj)) ?u32 {
+    @setRuntimeSafety(true);
     var it = objs.iterator();
     while (it.next()) |kv| {
         const d = kv.value_ptr.dict;
@@ -168,6 +176,7 @@ fn rootPages(objs: *std.AutoHashMapUnmanaged(u32, Obj)) ?u32 {
 }
 
 fn kids(a: std.mem.Allocator, objs: *std.AutoHashMapUnmanaged(u32, Obj), n: u32, out: *std.ArrayList(u32), seen: *std.AutoHashMapUnmanaged(u32, void), depth: usize) !void {
+    @setRuntimeSafety(true);
     if (depth > 32 or seen.contains(n) or out.items.len > 100_000) return;
     try seen.put(a, n, {});
     const d = (objs.get(n) orelse return).dict;
@@ -179,6 +188,7 @@ fn kids(a: std.mem.Allocator, objs: *std.AutoHashMapUnmanaged(u32, Obj), n: u32,
 
 /// "/Font << /F1 5 0 R ... >>" (or "/Font 9 0 R"): each name's ToUnicode map.
 fn fontNames(a: std.mem.Allocator, objs: *std.AutoHashMapUnmanaged(u32, Obj), d: []const u8, cmaps: *std.StringHashMapUnmanaged(*CMap), fonts: *Fonts) !void {
+    @setRuntimeSafety(true);
     var i: usize = 0;
     while (std.mem.indexOfPos(u8, d, i, "/Font")) |at| {
         i = at + 5;
@@ -223,6 +233,7 @@ fn fontNames(a: std.mem.Allocator, objs: *std.AutoHashMapUnmanaged(u32, Obj), d:
 }
 
 fn hexVal(a: std.mem.Allocator, h: []const u8) ![]u8 {
+    @setRuntimeSafety(true);
     var out: std.ArrayList(u8) = .empty;
     var hi: ?u8 = null;
     for (h) |c| {
@@ -237,6 +248,7 @@ fn hexVal(a: std.mem.Allocator, h: []const u8) ![]u8 {
 }
 
 fn code(b: []const u8) u32 {
+    @setRuntimeSafety(true);
     var v: u32 = 0;
     for (b[0..@min(b.len, 4)]) |x| v = v << 8 | x;
     return v;
@@ -244,6 +256,7 @@ fn code(b: []const u8) u32 {
 
 /// UTF-16BE -> UTF-8.
 fn utf16(a: std.mem.Allocator, b: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     var u: std.ArrayList(u16) = .empty;
     var i: usize = 0;
     while (i + 1 < b.len) : (i += 2) try u.append(a, std.mem.readInt(u16, b[i..][0..2], .big));
@@ -251,6 +264,7 @@ fn utf16(a: std.mem.Allocator, b: []const u8) ![]const u8 {
 }
 
 fn parseCMap(a: std.mem.Allocator, s: []const u8, file_work: *usize) !CMap {
+    @setRuntimeSafety(true);
     var m: CMap = .{};
     if (std.mem.indexOf(u8, s, "begincodespacerange")) |at| {
         const lt = std.mem.indexOfScalarPos(u8, s, at, '<') orelse 0;
@@ -322,14 +336,17 @@ fn parseCMap(a: std.mem.Allocator, s: []const u8, file_work: *usize) !CMap {
 const Op = union(enum) { num: f32, str: []const u8, name: []const u8, arr: []const Op };
 
 fn newline(a: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
+    @setRuntimeSafety(true);
     if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') try out.append(a, '\n');
 }
 
 fn space(a: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
+    @setRuntimeSafety(true);
     if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) try out.append(a, ' ');
 }
 
 fn show(a: std.mem.Allocator, b: []const u8, m: ?*CMap, out: *std.ArrayList(u8)) !void {
+    @setRuntimeSafety(true);
     if (m) |c| {
         var i: usize = 0;
         while (i + c.width <= b.len) : (i += c.width) if (c.map.get(code(b[i..][0..c.width]))) |u| {
@@ -347,6 +364,7 @@ fn show(a: std.mem.Allocator, b: []const u8, m: ?*CMap, out: *std.ArrayList(u8))
 
 /// A literal string's bytes, escapes undone; `i` ends past its ')'.
 fn literal(a: std.mem.Allocator, s: []const u8, i: *usize) ![]const u8 {
+    @setRuntimeSafety(true);
     var out: std.ArrayList(u8) = .empty;
     var depth: usize = 1;
     var j = i.* + 1;
@@ -387,6 +405,7 @@ fn literal(a: std.mem.Allocator, s: []const u8, i: *usize) ![]const u8 {
 }
 
 fn content(a: std.mem.Allocator, s: []const u8, cmaps: *std.StringHashMapUnmanaged(*CMap), out: *std.ArrayList(u8), out_limit: usize) !void {
+    @setRuntimeSafety(true);
     var stack: std.ArrayList(Op) = .empty;
     var marks: std.ArrayList(usize) = .empty;
     const max_ops = 1 << 16;
@@ -459,6 +478,7 @@ fn isDelim(c: u8) bool {
 }
 
 fn operator(a: std.mem.Allocator, w: []const u8, ops: []const Op, cmaps: *std.StringHashMapUnmanaged(*CMap), font: *?*CMap, out: *std.ArrayList(u8)) !void {
+    @setRuntimeSafety(true);
     const eq = std.mem.eql;
     const last: ?Op = if (ops.len > 0) ops[ops.len - 1] else null;
     if (eq(u8, w, "Tf")) {

@@ -57,6 +57,7 @@ pub const Header = extern struct {
 };
 
 pub fn read(bytes: []const u8) ?Header {
+    @setRuntimeSafety(true);
     if (bytes.len < @sizeOf(Header)) return null;
     const h = std.mem.bytesToValue(Header, bytes[0..@sizeOf(Header)]);
     return if (std.mem.eql(u8, &h.magic, "ZPLE") and h.version == 1) h else null;
@@ -105,6 +106,7 @@ pub fn path(a: std.mem.Allocator, dir: []const u8, fp: u64, codec: ?rowq.Codec) 
 /// header `want` (hot rows aside). Arrays come from `a`. error.Mismatch if the file is
 /// for other rows or unfinished.
 pub fn use(a: std.mem.Allocator, p: *ple.Ple, bytes: []const u8, want: Header) !void {
+    @setRuntimeSafety(true);
     if (bytes.len < header_size) return error.Mismatch;
     const h = read(bytes) orelse return error.Mismatch;
     if (!h.sameRows(want) or h.pending != 0) return error.Mismatch;

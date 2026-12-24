@@ -94,6 +94,7 @@ pub fn fingerprint(model: *const Model) u64 {
 
 /// Point every layer's experts at `bytes` (the mapped sidecar), after checking it fits the model.
 pub fn attach(model: *Model, bytes: []const u8) !Layout {
+    @setRuntimeSafety(true);
     const bad = error.BadExpertsFile;
     if (bytes.len < header_size) return bad;
     const h = std.mem.bytesToValue(Header, bytes[0..@sizeOf(Header)]);

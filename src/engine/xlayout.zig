@@ -84,6 +84,7 @@ pub const Header = extern struct {
     /// A version 4 plan from its table ([layers][experts][2]u8 header codes); the layer
     /// entry must name expert 0. `a` owns the returned slices.
     pub fn planFromTable(h: *const Header, a: std.mem.Allocator, table: []const u8, layers: usize, experts: usize) ?Plan {
+        @setRuntimeSafety(true);
         if (h.version != 4 or h.layers != layers or table.len != layers * experts * 2) return null;
         var p: Plan = .{};
         const gu = a.alloc(Kind, layers * experts) catch return null;
@@ -117,6 +118,7 @@ pub const Header = extern struct {
     /// The formats it records, or null if this build cannot read them. Version 4's table
     /// is not in the header, so plan() refuses it: planFromTable reads it.
     pub fn plan(h: *const Header) ?Plan {
+        @setRuntimeSafety(true);
         var p: Plan = .{};
         if (h.layers > max_layers) return null;
         if (h.version != 3 and h.version != 4 and std.mem.indexOfNone(u8, &h.tcq_table, &.{0}) != null) return null;

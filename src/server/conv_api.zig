@@ -10,6 +10,7 @@ const prefix = "/zinc/conversations";
 
 /// The id and the rest of `/zinc/conversations/<id>[/rest]`; null for other paths.
 pub fn split(path: []const u8) ?struct { id: []const u8, rest: []const u8 } {
+    @setRuntimeSafety(true);
     if (!std.mem.startsWith(u8, path, prefix ++ "/")) return null;
     const tail = path[prefix.len + 1 ..];
     const slash = std.mem.indexOfScalar(u8, tail, '/') orelse tail.len;
@@ -122,6 +123,7 @@ fn notFound(a: std.mem.Allocator, e: anyerror) !Reply {
 
 /// A query parameter, percent- and plus-decoded ("" when absent).
 pub fn param(a: std.mem.Allocator, query: []const u8, name: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     var it = std.mem.splitScalar(u8, query, '&');
     while (it.next()) |kv| {
         const e = std.mem.indexOfScalar(u8, kv, '=') orelse kv.len;

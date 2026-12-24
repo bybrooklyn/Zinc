@@ -31,6 +31,7 @@ pub const Domains = struct {
 };
 
 fn host(entry: []const u8) []const u8 {
+    @setRuntimeSafety(true);
     return entry[0 .. std.mem.indexOfScalar(u8, entry, '/') orelse entry.len];
 }
 
@@ -43,6 +44,7 @@ pub fn valid(entry: []const u8) bool {
 }
 
 fn matches(entry: []const u8, url: []const u8, fetch: bool) bool {
+    @setRuntimeSafety(true);
     const u = std.Uri.parse(url) catch return false;
     var hb: [256]u8 = undefined;
     const h = std.mem.trimEnd(u8, (u.host orelse return false).toRaw(&hb) catch return false, "."); // "bad.com." is bad.com
@@ -59,6 +61,7 @@ fn matches(entry: []const u8, url: []const u8, fetch: bool) bool {
 
 /// `pat` matches a prefix of `s`; `*` matches any run.
 fn glob(pat: []const u8, s: []const u8) bool {
+    @setRuntimeSafety(true);
     if (pat.len == 0) return true;
     if (pat[0] == '*') {
         var i: usize = 0;

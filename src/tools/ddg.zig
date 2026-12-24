@@ -28,6 +28,7 @@ pub fn refused(status: u16, body: []const u8) bool {
 
 /// Tags out, entities decoded, spaces collapsed.
 pub fn plain(a: std.mem.Allocator, s: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     var t: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, s, i, '<')) |lt| {
@@ -48,6 +49,7 @@ pub fn plain(a: std.mem.Allocator, s: []const u8) ![]const u8 {
 
 /// The uddg= target of a //duckduckgo.com/l/ link, else the href itself.
 fn target(a: std.mem.Allocator, href_raw: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     var hb: std.ArrayList(u8) = .empty;
     try html.entities(a, href_raw, &hb);
     const href = hb.items;
@@ -58,6 +60,7 @@ fn target(a: std.mem.Allocator, href_raw: []const u8) ![]const u8 {
 }
 
 fn attr(tag: []const u8, name: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     var key: [16]u8 = undefined;
     const k = std.fmt.bufPrint(&key, "{s}=\"", .{name}) catch return null;
     const at = std.mem.indexOf(u8, tag, k) orelse return null;
@@ -66,6 +69,7 @@ fn attr(tag: []const u8, name: []const u8) ?[]const u8 {
 
 /// "2026-12-03T..." in a result's extras (DDG shows one for some pages).
 fn dateIn(s: []const u8) []const u8 {
+    @setRuntimeSafety(true);
     var i: usize = 0;
     while (i + 10 <= s.len) : (i += 1) {
         const d = s[i..][0..10];
@@ -77,6 +81,7 @@ fn dateIn(s: []const u8) []const u8 {
 }
 
 pub fn parse(a: std.mem.Allocator, page: []const u8, max: usize) ![]Hit {
+    @setRuntimeSafety(true);
     var out: std.ArrayList(Hit) = .empty;
     var i: usize = 0;
     while (out.items.len < max) {
@@ -107,6 +112,7 @@ pub fn parse(a: std.mem.Allocator, page: []const u8, max: usize) ![]Hit {
 /// The lite page: a table of `a.result-link` rows, each followed by a `td.result-snippet`.
 /// (Its shape as last seen; on 2026-12-08 DuckDuckGo sent this machine only its bot page.)
 pub fn parseLite(a: std.mem.Allocator, page: []const u8, max: usize) ![]Hit {
+    @setRuntimeSafety(true);
     const tags = @import("tags.zig");
     var out: std.ArrayList(Hit) = .empty;
     var it: tags.Iter = .{ .s = page };

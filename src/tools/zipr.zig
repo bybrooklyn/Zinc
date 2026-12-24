@@ -23,6 +23,7 @@ pub const Zip = struct {
 
     /// The central directory of `data` (entries point into it).
     pub fn open(a: std.mem.Allocator, data: []const u8) !Zip {
+        @setRuntimeSafety(true);
         if (data.len < 22) return error.NotZip;
         var e = data.len - 22;
         while (!std.mem.eql(u8, data[e..][0..4], "PK\x05\x06")) {
@@ -49,6 +50,7 @@ pub const Zip = struct {
 
     /// An entry's bytes, at most `limit` of them.
     pub fn read(z: Zip, a: std.mem.Allocator, x: Entry, limit: usize) ![]const u8 {
+        @setRuntimeSafety(true);
         const h = x.offset;
         if (h + 30 > z.data.len or !std.mem.eql(u8, z.data[h..][0..4], "PK\x03\x04")) return error.NotZip;
         const start = h + 30 + rd16(z.data, h + 26) + rd16(z.data, h + 28);
@@ -63,10 +65,12 @@ pub const Zip = struct {
 };
 
 fn rd16(d: []const u8, i: usize) u16 {
+    @setRuntimeSafety(true);
     return std.mem.readInt(u16, d[i..][0..2], .little);
 }
 
 fn rd32(d: []const u8, i: usize) u32 {
+    @setRuntimeSafety(true);
     return std.mem.readInt(u32, d[i..][0..4], .little);
 }
 

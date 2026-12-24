@@ -4,7 +4,8 @@
 # release fits; then `zn doctor` and `zn setup` (the signed package via `zn pull`,
 # or model + experts + MTP head).
 #   curl -fsSL https://raw.githubusercontent.com/bybrooklyn/Zinc/main/install.sh | bash
-#   ZINC_FROM_SOURCE=1   always build from source
+#   ZINC_FROM_SOURCE=1   always build from source: this directory if it is a Zinc checkout,
+#                        else the release tag
 #   ZINC_RELEASE_URL     where the binaries and SHA256SUMS are (default: latest GitHub release)
 #   ZINC_BIN_DIR         where zn goes (default: ~/.local/bin)
 #   ZINC_SKIP_SETUP=1    install zn, run `zn doctor`, do not run `zn setup`
@@ -67,8 +68,12 @@ sha256_ok() {
   [ "$got" = "$want" ]
 }
 
-# Trust a checkout here only if its build.zig.zon says .name = .zinc. Any other
-# build.zig (another project, a trap) is not built; the release tag is cloned instead.
+# A build runs the checkout's build.zig and scripts, and any project can name itself
+# .zinc: the current directory is built only when the user asks (ZINC_FROM_SOURCE=1).
+build_here() { [ -n "${ZINC_FROM_SOURCE:-}" ] && is_zinc_checkout "$1"; }
+
+# build.zig.zon says .name = .zinc: another project is not built by mistake, the
+# release tag is cloned instead.
 is_zinc_checkout() {
   [ -f "$1/build.zig" ] && [ -f "$1/build.zig.zon" ] &&
     grep -qE '^[[:space:]]*\.name[[:space:]]*=[[:space:]]*\.zinc([[:space:]]|,|$)' "$1/build.zig.zon"
@@ -219,7 +224,7 @@ build_source() {
   step "Building zn with -Dcpu=native --release=fast"
   SRC_DIR="$(pwd)"
   command -v git >/dev/null 2>&1 || die "git is required to build from source but is not found; install git and re-run, or use a released binary"
-  if ! is_zinc_checkout "$SRC_DIR"; then
+  if ! build_here "$SRC_DIR"; then
     SRC_DIR="$DATA_DIR/src"
     resolve_release_tag ||
       die "no release tag to clone (set ZINC_RELEASE_TAG or ZINC_RELEASE_URL to a tagged release)"
@@ -269,8 +274,7 @@ EOF
   RELEASE_TAG="${ZINC_RELEASE_TAG:-$(release_tag || true)}"
 
   step "1/3 Installing zn"
-  # a source checkout builds itself; elsewhere the release binary comes first
-  if [ -z "${ZINC_FROM_SOURCE:-}" ] && ! is_zinc_checkout "$(pwd)" && NAME="$(release_name)"; then
+  if [ -z "${ZINC_FROM_SOURCE:-}" ] && NAME="$(release_name)"; then
     install_release "$NAME" || build_source
   else
     build_source

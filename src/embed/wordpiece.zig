@@ -21,6 +21,7 @@ pub const Tokenizer = struct {
 
     /// Load from a directory containing `tokenizer.json` or `vocab.txt`.
     pub fn loadDir(gpa: std.mem.Allocator, io: std.Io, dir_path: []const u8) !Tokenizer {
+        @setRuntimeSafety(true);
         var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{});
         defer dir.close(io);
         if (dir.readFileAlloc(io, "tokenizer.json", gpa, .limited(64 << 20))) |raw| {
@@ -45,6 +46,7 @@ pub const Tokenizer = struct {
     }
 
     pub fn fromTokenizerJson(gpa: std.mem.Allocator, json_bytes: []const u8) !Tokenizer {
+        @setRuntimeSafety(true);
         var tok: Tokenizer = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
         errdefer tok.deinit();
         const a = tok.arena.allocator();
@@ -109,6 +111,7 @@ pub const Tokenizer = struct {
     }
 
     pub fn fromVocabTxt(gpa: std.mem.Allocator, raw: []const u8, lowercase: bool) !Tokenizer {
+        @setRuntimeSafety(true);
         var tok: Tokenizer = .{
             .arena = std.heap.ArenaAllocator.init(gpa),
             .lowercase = lowercase,
@@ -140,6 +143,7 @@ pub const Tokenizer = struct {
 
     /// Encode `text` into `[CLS] ... [SEP]` token ids, truncated to at most `max_len`.
     pub fn encode(self: *const Tokenizer, alloc: std.mem.Allocator, text: []const u8, max_len: usize) ![]u32 {
+        @setRuntimeSafety(true);
         const cap = @max(max_len, 2);
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(alloc);
@@ -182,6 +186,7 @@ pub const Tokenizer = struct {
     }
 
     fn flushWord(self: *const Tokenizer, alloc: std.mem.Allocator, word_buf: *std.ArrayList(u8), sub_buf: *std.ArrayList(u8), out: *std.ArrayList(u32), limit: usize) !void {
+        @setRuntimeSafety(true);
         if (word_buf.items.len == 0) return;
         defer word_buf.clearRetainingCapacity();
         if (out.items.len >= limit) return;
@@ -189,6 +194,7 @@ pub const Tokenizer = struct {
     }
 
     fn appendWordPiece(self: *const Tokenizer, alloc: std.mem.Allocator, word: []const u8, sub_buf: *std.ArrayList(u8), out: *std.ArrayList(u32), limit: usize) !void {
+        @setRuntimeSafety(true);
         if (out.items.len >= limit) return;
         const cp_count = std.unicode.utf8CountCodepoints(word) catch word.len;
         if (cp_count > self.max_chars_per_word) {
@@ -237,6 +243,7 @@ pub const Tokenizer = struct {
 };
 
 fn prevUtf8Start(s: []const u8, pos: usize) usize {
+    @setRuntimeSafety(true);
     if (pos == 0) return 0;
     var i = pos - 1;
     while (i > 0 and (s[i] & 0xC0) == 0x80) i -= 1;

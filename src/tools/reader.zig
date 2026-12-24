@@ -33,6 +33,7 @@ const exact = [_][]const u8{ "toc", "navbox", "catlinks", "reflist", "mw-editsec
 const boiler = [_][]const u8{ "skip to", "cookie", "subscribe", "sign up", "sign in", "log in", "advertisement", "share this", "all rights reserved", "loading comments", "accept all", "javascript" };
 
 pub fn read(a: std.mem.Allocator, page: []const u8) !Page {
+    @setRuntimeSafety(true);
     var p: Page = .{};
     try meta(a, page, &p);
     var tab = try tags.spans(a, page);
@@ -81,6 +82,7 @@ pub fn read(a: std.mem.Allocator, page: []const u8) !Page {
 }
 
 fn boilerplate(t: []const u8) bool {
+    @setRuntimeSafety(true);
     var b: [64]u8 = undefined;
     const l = std.ascii.lowerString(&b, t[0..@min(t.len, b.len)]);
     for (boiler) |x| if (std.mem.indexOf(u8, l, x) != null) return true;
@@ -91,6 +93,7 @@ const Span = struct { start: usize, end: usize };
 
 /// [itemprop=articleBody], else the one big <article>, else <main> / role=main, else <body>.
 fn content(page: []const u8, tab: *const std.AutoHashMap(usize, tags.Range)) Span {
+    @setRuntimeSafety(true);
     var best: ?Span = null;
     var second: usize = 0;
     var main: ?Span = null;
@@ -123,6 +126,7 @@ fn eqlAttr(t: Tag, name: []const u8, v: []const u8) bool {
 
 /// Title, date and canonical URL from <head>'s meta, JSON-LD and <link rel=canonical>.
 fn meta(a: std.mem.Allocator, page: []const u8, p: *Page) !void {
+    @setRuntimeSafety(true);
     var title: []const u8 = "";
     var pub_rank: usize = 99;
     var published: []const u8 = "";
@@ -174,6 +178,7 @@ fn isModified(k: []const u8) bool {
 
 /// "datePublished": "2026-12-08T17:14:00+00:00" anywhere (JSON-LD).
 fn jsonDate(a: std.mem.Allocator, page: []const u8, key: []const u8) ?[]const u8 {
+    @setRuntimeSafety(true);
     const at = std.mem.indexOf(u8, page, key) orelse return null;
     var i = at + key.len;
     while (i < page.len and (page[i] == ' ' or page[i] == ':' or page[i] == '\n')) i += 1;
@@ -190,6 +195,7 @@ fn decode(a: std.mem.Allocator, s: []const u8) ![]const u8 {
 
 /// display:none or visibility:hidden in a style value, any case, spaces ignored.
 fn hiddenStyle(s: []const u8) bool {
+    @setRuntimeSafety(true);
     var b: [256]u8 = undefined;
     var n: usize = 0;
     for (s) |c| {
@@ -203,6 +209,7 @@ fn hiddenStyle(s: []const u8) bool {
 
 /// Container names that mean chrome (and not content), or hidden.
 fn chrome(t: Tag) bool {
+    @setRuntimeSafety(true);
     if (t.has("hidden") or t.has("x-cloak")) return true;
     if (eqlAttr(t, "aria-hidden", "true")) return true;
     if (t.attr("style")) |s| if (hiddenStyle(s)) return true;
@@ -259,6 +266,7 @@ const Walk = struct {
     time: []const u8 = "",
 
     fn run(w: *Walk, start: usize, end: usize) !void {
+        @setRuntimeSafety(true);
         var it: tags.Iter = .{ .s = w.page[0..end], .i = start };
         var text_from = start;
         while (it.next()) |t| {
@@ -284,6 +292,7 @@ const Walk = struct {
     }
 
     fn tag(w: *Walk, t: Tag) !void {
+        @setRuntimeSafety(true);
         if (t.is("a")) {
             if (t.closing) w.in_a -|= 1 else if (!t.self_close) w.in_a += 1;
         } else if (t.is("br")) {
@@ -336,6 +345,7 @@ const Walk = struct {
     }
 
     fn text(w: *Walk, raw: []const u8) !void {
+        @setRuntimeSafety(true);
         if (raw.len == 0) return;
         const before = w.buf.items.len;
         try html.entities(w.a, raw, &w.buf);
@@ -345,6 +355,7 @@ const Walk = struct {
     }
 
     fn flush(w: *Walk) !void {
+        @setRuntimeSafety(true);
         defer {
             w.buf.clearRetainingCapacity();
             w.link_bytes = 0;
@@ -362,6 +373,7 @@ const Walk = struct {
 
 /// Spaces collapsed, kept breaks (byte 1) as newlines, footnote marks like [12] dropped.
 pub fn collapse(a: std.mem.Allocator, s: []const u8) ![]const u8 {
+    @setRuntimeSafety(true);
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     var space = false;
@@ -389,6 +401,7 @@ pub fn collapse(a: std.mem.Allocator, s: []const u8) ![]const u8 {
 
 /// The length of "[12]", "[a]" or "[citation needed]" at the start of `s`.
 fn footnote(s: []const u8) ?usize {
+    @setRuntimeSafety(true);
     const end = std.mem.indexOfScalar(u8, s[0..@min(s.len, 20)], ']') orelse return null;
     const in = s[1..end];
     if (std.mem.eql(u8, in, "citation needed") or std.mem.eql(u8, in, "edit")) return end + 1;
@@ -399,6 +412,7 @@ fn footnote(s: []const u8) ?usize {
 
 /// Plain text (PDF, text/plain) as blocks: paragraphs at blank lines, markdown # headings.
 pub fn fromText(a: std.mem.Allocator, t: []const u8) ![]const Block {
+    @setRuntimeSafety(true);
     var out: std.ArrayList(Block) = .empty;
     var it = std.mem.splitSequence(u8, t, "\n\n");
     while (it.next()) |raw| {

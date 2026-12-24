@@ -222,6 +222,7 @@ pub const Tokenizer = struct {
     }
 
     fn encodeRaw(self: *const Tokenizer, alloc: std.mem.Allocator, text: []const u8, ascii_only: bool) ![]u32 {
+        @setRuntimeSafety(true);
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(alloc);
 
@@ -296,6 +297,7 @@ pub const Tokenizer = struct {
     /// ids are a prefix of the full encoding and `over` says the cap was hit, so a
     /// multi-MB segment costs at most ~8 KiB of BPE work past the cap, not its whole length.
     pub fn encodeOrdinaryFrom(self: *const Tokenizer, alloc: std.mem.Allocator, text: []const u8, already: usize, cap: usize) !struct { ids: []u32, over: bool } {
+        @setRuntimeSafety(true);
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(alloc);
         var i: usize = 0;
@@ -326,6 +328,7 @@ pub const Tokenizer = struct {
     /// calls again with `from` at the returned end. Special tokens are never
     /// recognised here (the segment is ordinary, as in `encodeSegments`).
     pub fn encodeStable(self: *const Tokenizer, alloc: std.mem.Allocator, from: usize, text: []const u8) !struct { ids: []u32, end: usize } {
+        @setRuntimeSafety(true);
         var end = from;
         var i = from;
         // a multi-byte character cut at the end is not a piece boundary yet
@@ -351,6 +354,7 @@ pub const Tokenizer = struct {
 
     /// Ordinary text: split into pieces, then BPE inside each piece.
     fn encodeChunk(self: *const Tokenizer, alloc: std.mem.Allocator, chunk: []const u8, out: *std.ArrayList(u32)) !void {
+        @setRuntimeSafety(true);
         var i: usize = 0;
         while (i < chunk.len) {
             const end = pretok.pieceEnd(chunk, i);
@@ -363,6 +367,7 @@ pub const Tokenizer = struct {
     /// (merged id = rank, left position); stale entries are skipped. Same result as the
     /// quadratic rescan loop (see bpeRef), in O(n log n).
     fn wholePieceId(self: *const Tokenizer, alloc: std.mem.Allocator, chunk: []const u8, scratch: *std.ArrayList(u8)) !?u32 {
+        @setRuntimeSafety(true);
         if (self.byte_level_unicode) {
             scratch.clearRetainingCapacity();
             try scratch.ensureTotalCapacity(alloc, chunk.len * 2);
@@ -377,6 +382,7 @@ pub const Tokenizer = struct {
     }
 
     fn bpePiece(self: *const Tokenizer, alloc: std.mem.Allocator, chunk: []const u8, out: *std.ArrayList(u32)) !void {
+        @setRuntimeSafety(true);
         if (self.ignore_merges) {
             var scratch: std.ArrayList(u8) = .empty;
             defer scratch.deinit(alloc);
@@ -505,6 +511,7 @@ pub const Tokenizer = struct {
     /// Give `id` the string `s`. The old string is dropped from the reverse map first, so
     /// no key there points at freed memory.
     fn setToken(alloc: std.mem.Allocator, id_to_bytes: [][]u8, rev: *std.StringHashMap(u32), id: u32, s: []const u8) !void {
+        @setRuntimeSafety(true);
         const old = id_to_bytes[id];
         if (std.mem.eql(u8, old, s) and old.len > 0) return;
         const new = try alloc.dupe(u8, s);
@@ -535,6 +542,7 @@ pub const Tokenizer = struct {
 
     /// Load directly from a Hugging Face `tokenizer.json` payload (zero external deps).
     pub fn loadHuggingFaceJson(alloc: std.mem.Allocator, json_bytes: []const u8) !Tokenizer {
+        @setRuntimeSafety(true);
         var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json_bytes, .{});
         defer parsed.deinit();
         if (parsed.value != .object) return error.InvalidTokenizerJson;
