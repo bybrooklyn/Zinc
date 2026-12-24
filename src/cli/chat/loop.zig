@@ -21,6 +21,7 @@ const panel_zig = @import("panel.zig");
 const Panel = panel_zig.Panel;
 const cmds = @import("commands.zig");
 const leaving = @import("leaving.zig");
+const jobs_zig = @import("../../tools/jobs.zig");
 const info = @import("remote_info.zig");
 const count = @import("stats.zig").count;
 const text = @import("text.zig");
@@ -105,6 +106,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (c.first.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, c.first) } });
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
     b.ahead();
+    jobs_zig.on_end = term.ring; // a command that ends in the background is told at once
     defer if (c.eng == .remote) c.eng.remote.settle(0, null);
     defer th.join();
     defer {
@@ -205,6 +207,7 @@ const Composer = struct {
         b.tidy = !b.waiting.any();
         const go = b.tidy;
         b.dock.unlock();
+        if (go) term.ring(); // the box may be asleep (nap)
         if (go) shorten.run(b.c, "", .{ .ctx = b, .f = wanted }) catch {};
         b.dock.lock();
         b.tidy = false;
@@ -308,15 +311,14 @@ const Composer = struct {
         const esc: i64 = if (b.far) 100 else 40; // a sequence can come in two packets; after this it was the Escape key
         var fed: i64 = 0; // the last byte
         var shown: i64 = 0; // the last picture
-        var rested = false; // it was one of a chat where nothing goes on,
-        var said: u64 = 0; // and what the rows round the line said in it
+        var still: Still = .{};
         while (!b.quit.load(.acquire)) {
             var eof = false;
             b.dock.lock();
-            const due = b.dock.due() orelse 500;
-            const calm = b.atRest();
+            const due = b.dock.due() orelse long;
+            const idle = still.wait(b.atRest(), b.nap(&sb), beat);
             b.dock.unlock();
-            const wait: i32 = if (fresh) 0 else @min(due, if (b.ed.parser.pending()) @as(i32, @intCast(std.math.clamp(fed + esc - term.nowMs(), 0, esc))) else if (calm) 500 else beat);
+            const wait: i32 = if (fresh) 0 else @min(due, if (b.ed.parser.pending()) @as(i32, @intCast(std.math.clamp(fed + esc - term.nowMs(), 0, esc))) else idle);
             var n: usize = 0;
             if (b.early.items.len > 0) {
                 n = @min(buf.len, b.early.items.len);
@@ -329,8 +331,11 @@ const Composer = struct {
             b.dock.lock();
             defer b.dock.unlock();
             if (n > 0) fed = term.nowMs();
-            if (n == 0 and !eof and term.nowMs() - fed >= esc) if (b.ed.parser.timeout()) |k| b.key(k) catch {};
             var typed = false; // more than the wheel turned
+            if (n == 0 and !eof and term.nowMs() - fed >= esc) if (b.ed.parser.timeout()) |k| {
+                typed = true; // (Escape: it is one once no more bytes came)
+                b.key(k) catch {};
+            };
             for (buf[0..n]) |x| if (b.ed.parser.feed(x)) |k| {
                 typed = typed or k != .mouse;
                 b.key(k) catch {};
@@ -354,16 +359,26 @@ const Composer = struct {
             const now = term.nowMs();
             const rest = b.atRest() and (if (b.jobs()) |s| s.running() == 0 else true);
             const says = sb.hash(now);
-            if (rest and rested and says == said and n == 0 and !resized and b.dock.due() == null) continue;
-            rested = false;
+            if (still.holds(rest, says, n > 0 or typed or resized or b.dock.due() != null)) continue;
             // (far: new words and the wheel wait for the next picture; the figures alone are no reason for one)
             if (more or (b.far and !typed and b.dock.due() != 0 and now - shown < beat)) continue;
             b.draw(&sb);
             shown = now;
-            rested = rest;
-            said = says;
+            still.drawn(rest, says);
         }
     }
+
+    /// While nothing goes on: when to look again without a key. A command in the background is
+    /// looked after; else only the branch can change (`git switch` in another terminal), and a
+    /// key, a click or coming back to the window shows it at once.
+    fn nap(b: *const Composer, sb: *const info.Bar) i32 {
+        if (@import("builtin").os.tag == .windows) return 500; // (no signal there when the window changes its size)
+        if (sb.fresh(term.nowMs())) return 500;
+        if (b.jobs()) |s| if (s.running() > 0 or s.news() != null) return 500;
+        return long;
+    }
+
+    const long = 10_000; // ms
 
     /// Nothing goes on that shows.
     fn atRest(b: *const Composer) bool {
@@ -661,7 +676,7 @@ const Composer = struct {
         return text.completePrefix(b.text_b[0..b.text_n]);
     }
 
-    fn jobs(b: *const Composer) ?*@import("../../tools/jobs.zig").Jobs {
+    fn jobs(b: *const Composer) ?*jobs_zig.Jobs {
         return if (b.c.coder) |k| k.jobs else null;
     }
 
@@ -749,6 +764,52 @@ const Composer = struct {
         b.dock.show(v);
     }
 };
+
+/// Whether the last picture still holds, and how long the box may sleep on it. Long only after a
+/// look that found nothing new: an exchange can end right behind a picture of it, or between the
+/// look at what goes on and the picture.
+const Still = struct {
+    rest: bool = false, // the last picture is of a chat at rest,
+    says: u64 = 0, // and this is what the rows round the line said in it
+    sure: bool = false,
+
+    /// Nothing is new: the same picture is not put together again. Else one is owed.
+    fn holds(s: *Still, rest: bool, says: u64, new: bool) bool {
+        s.sure = rest and s.rest and says == s.says and !new;
+        if (!s.sure) s.rest = false;
+        return s.sure;
+    }
+
+    fn drawn(s: *Still, rest: bool, says: u64) void {
+        s.* = .{ .rest = rest, .says = says };
+    }
+
+    fn wait(s: *const Still, rest: bool, nap: i32, beat: i32) i32 {
+        return if (rest and (s.sure or nap <= 500)) nap else beat;
+    }
+};
+
+test "the box sleeps long only on a picture that a second look found true" {
+    var s: Still = .{};
+    const at_work, const at_rest = .{ false, true };
+    s.drawn(at_work, 1);
+    try std.testing.expectEqual(@as(i32, 80), s.wait(at_work, 10_000, 80));
+    // the exchange ends right behind that picture: the box is at rest now, what it shows is not
+    try std.testing.expectEqual(@as(i32, 80), s.wait(at_rest, 10_000, 80));
+    try std.testing.expect(!s.holds(at_rest, 1, false));
+    s.drawn(at_rest, 1);
+    // it ended between the look (says: 1) and this picture: the next look finds the difference
+    try std.testing.expectEqual(@as(i32, 80), s.wait(at_rest, 10_000, 80));
+    try std.testing.expect(!s.holds(at_rest, 2, false));
+    s.drawn(at_rest, 2);
+    try std.testing.expect(s.holds(at_rest, 2, false));
+    try std.testing.expectEqual(@as(i32, 10_000), s.wait(at_rest, 10_000, 80));
+    try std.testing.expectEqual(@as(i32, 500), s.wait(at_rest, 500, 80));
+    // a key whose picture has to wait (a paste still arriving) is owed until it is drawn
+    try std.testing.expect(!s.holds(at_rest, 2, true));
+    try std.testing.expect(!s.holds(at_rest, 2, false));
+    try std.testing.expectEqual(@as(i32, 80), s.wait(at_rest, 10_000, 80));
+}
 
 /// The tokens as they are shown: they run up to the true count, and how fast it grows.
 const Pace = struct {
@@ -993,4 +1054,18 @@ test "what goes on: a flash does not show, and the light starts again with a new
     try std.testing.expectEqualStrings("Reading", b.steady("Run ls", 1320));
     try std.testing.expectEqualStrings("Run ls", b.steady("Run ls", 1420));
     try std.testing.expectEqual(@as(i64, 1420), b.lit_at);
+}
+
+test "chat composer: with nothing going on the chat looks after itself every ten seconds, not twice a second" {
+    const a = std.testing.allocator;
+    var hist = History.init(a, 4);
+    defer hist.deinit();
+    var c: Chat = undefined;
+    c.coder = null;
+    const b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = std.testing.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = std.testing.io }, .waiting = .{ .gpa = a } };
+    var sb: info.Bar = .{ .done_at = term.nowMs() - 60_000 };
+    const far_off: i32 = if (@import("builtin").os.tag == .windows) 500 else 10_000;
+    try std.testing.expectEqual(far_off, b.nap(&sb));
+    sb.done_at = term.nowMs(); // "Done in 3s" is still bright: it goes dim by itself
+    try std.testing.expectEqual(@as(i32, 500), b.nap(&sb));
 }

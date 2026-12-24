@@ -9,6 +9,9 @@ const win = @import("builtin").os.tag == .windows;
 
 pub const max = 8; // in the background at once
 
+/// Called in a command's own thread once it has ended: the chat may be asleep. Set before the first one starts.
+pub var on_end: ?*const fn () void = null;
+
 pub const Job = struct {
     ar: std.heap.ArenaAllocator,
     io: std.Io,
@@ -38,7 +41,9 @@ pub const Job = struct {
         if (comptime win) return;
         j.got = shell.run(j.ar.allocator(), j.io, j.o);
         j.done.store(true, .release);
+        const ring = on_end;
         _ = std.c.write(j.over[1], "x", 1);
+        if (ring) |f| f(); // (`j` can be gone by now)
     }
 
     fn halted(ctx: *anyopaque) bool {

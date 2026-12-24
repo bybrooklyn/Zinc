@@ -249,6 +249,8 @@ terminal's process, not in the server.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.
+- With nothing going on the chat sleeps: a key, the window's size, the end of a command in the background
+  or another terminal wakes it at once, and by itself it looks only every ten seconds (for the branch).
 - **Over ssh** (`SSH_CONNECTION` or `SSH_TTY`) the words of an answer are drawn 30 times a second at
   most, by the box's own thread: a typed letter goes out at once and before them, and many steps of the
   wheel are one picture. What scrolled past in between is never sent. The chat never waits for a line

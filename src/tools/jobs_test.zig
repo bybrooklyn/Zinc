@@ -87,3 +87,26 @@ test "jobs: Ctrl+C ends one; without a place for its output the limit does; the 
     const three = try s.start("three", try options(&b, "sleep 60"));
     try testing.expect(try s.leave(three)); // still running when deinit comes
 }
+
+test "jobs: the end of a command rings, once" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const T = struct {
+        var rung: std.atomic.Value(u32) = .init(0);
+        fn ring() void {
+            _ = rung.fetchAdd(1, .acq_rel);
+        }
+    };
+    jobs.on_end = T.ring;
+    defer jobs.on_end = null;
+    {
+        var s: jobs.Jobs = .{ .gpa = testing.allocator, .io = io };
+        defer s.deinit(); // (its thread is over then)
+        const j = try s.start("sleep", try options(&b, "sleep 1.3"));
+        try testing.expect(!try s.wait(j, .{ .limit_s = 1 }));
+        try testing.expectEqual(@as(u32, 0), T.rung.load(.acquire));
+        try until(j);
+    }
+    try testing.expectEqual(@as(u32, 1), T.rung.load(.acquire));
+}
