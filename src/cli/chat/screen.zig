@@ -19,8 +19,9 @@ pub const keys_off = "\x1b[<u";
 /// Columns of prose and tables: past about 100 the eye loses its line.
 pub const read_width = 100;
 
-/// A table or a rule: where it stands in the text, and what it was drawn from.
-const Block = struct { at: usize, to: usize = 0, margin: usize, src: []u8 };
+/// A table or a rule: where it stands in the text, and what it was drawn from. Or (`id`) a step of
+/// the model's: when it is open, `src` is what stood there before.
+const Block = struct { at: usize, to: usize = 0, margin: usize = 0, id: u32 = 0, open: bool = false, src: []u8 = &.{} };
 
 const Row = struct { line: u32, from: u32, to: u32 }; // offsets in `b`: where its line begins, and its own part
 
@@ -131,6 +132,7 @@ pub const Screen = struct {
             if (s.blocks.items.len > 0) s.blocks.items[s.blocks.items.len - 1].to = s.b.items.len;
             return;
         }
+        if (std.mem.startsWith(u8, t, "s;")) return s.blocks.append(s.gpa, .{ .at = s.b.items.len, .id = std.fmt.parseInt(u32, t[2..], 10) catch 0 });
         const semi = std.mem.indexOfScalarPos(u8, t, 1, ';') orelse return;
         const src = try s.gpa.dupe(u8, t[semi + 1 ..]);
         errdefer s.gpa.free(src);
@@ -143,26 +145,113 @@ pub const Screen = struct {
         while (i > 0) {
             i -= 1;
             const x = &s.blocks.items[i];
-            if (x.to <= x.at) continue; // (its end is still to come)
+            if (x.to <= x.at or x.id > 0) continue; // (its end is still to come; a step wraps as text does)
             var out: std.Io.Writer.Allocating = .init(s.gpa);
             defer out.deinit();
             var r: Renderer = .{ .out = &out.writer, .width = @min(s.width -| 1, read_width + x.margin), .margin = x.margin, .flows = true, .redrawn = true, .gpa = s.gpa };
             r.feed(x.src) catch continue;
             r.finish() catch continue;
-            const was = x.to;
-            try s.b.replaceRange(s.gpa, x.at, was - x.at, out.written());
-            x.to = x.at + out.written().len;
-            const moved = struct {
-                fn f(n: usize, from: usize, to: usize) usize {
-                    return n + to - from;
-                }
-            }.f;
-            for (s.blocks.items[i + 1 ..]) |*y| {
-                y.at = moved(y.at, was, x.to);
-                if (y.to > 0) y.to = moved(y.to, was, x.to);
-            }
-            if (keep.*) |k| keep.* = if (k >= was) @intCast(moved(k, was, x.to)) else @min(k, @as(u32, @intCast(x.at)));
+            try s.swap(i, out.written(), keep);
         }
+    }
+
+    /// Other text for a block. What stands behind it moves, `keep` too.
+    fn swap(s: *Screen, i: usize, new: []const u8, keep: *?u32) !void {
+        const x = &s.blocks.items[i];
+        const was = x.to;
+        try s.b.replaceRange(s.gpa, x.at, was - x.at, new);
+        x.to = x.at + new.len;
+        const moved = struct {
+            fn f(n: usize, from: usize, to: usize) usize {
+                return n + to - from;
+            }
+        }.f;
+        for (s.blocks.items[i + 1 ..]) |*y| {
+            y.at = moved(y.at, was, x.to);
+            if (y.to > 0) y.to = moved(y.to, was, x.to);
+        }
+        if (keep.*) |k| keep.* = if (k >= was) @intCast(moved(k, was, x.to)) else @min(k, @as(u32, @intCast(x.at)));
+    }
+
+    // ---- steps that open ----
+
+    fn step(s: *const Screen, id: u32) ?usize {
+        for (s.blocks.items, 0..) |x, i| if (id > 0 and x.id == id and x.to > x.at) return i;
+        return null;
+    }
+
+    /// The step that stands at a spot (0: none), and whether its row says that there is more.
+    pub fn stepAt(s: *const Screen, p: Spot) struct { id: u32 = 0, more: bool = false } {
+        if (p.row >= s.rows.items.len or p.col >= s.width) return .{};
+        const r = s.rows.items[p.row];
+        for (s.blocks.items) |x| if (x.id > 0 and r.line >= x.at and r.line < x.to) {
+            var k: usize = r.line;
+            while (k < r.to) k += if (s.b.items[k] == 0x1b) seq(s.b.items[k..]) else if (s.b.items[k] == ' ') 1 else break;
+            return .{ .id = x.id, .more = std.mem.startsWith(u8, s.b.items[k..r.to], "…") };
+        };
+        return .{};
+    }
+
+    pub fn isOpen(s: *const Screen, id: u32) bool {
+        return if (s.step(id)) |i| s.blocks.items[i].open else false;
+    }
+
+    /// Step `id` opens where it stands: `full` instead of its few rows. False: that is all there is.
+    pub fn open(s: *Screen, id: u32, full: []const u8) !bool {
+        const i = s.step(id) orelse return false;
+        const x = &s.blocks.items[i];
+        if (x.open) return false;
+        var t: Screen = .{ .gpa = s.gpa, .width = s.width }; // (as text that is written comes in)
+        defer t.deinit();
+        var past: std.ArrayList(u8) = .empty;
+        defer past.deinit(s.gpa);
+        try t.add(full, &past);
+        if (try s.alike(s.b.items[x.at..x.to], t.b.items)) return false;
+        const old = try s.gpa.dupe(u8, s.b.items[x.at..x.to]);
+        errdefer s.gpa.free(old);
+        try s.inPlace(i, t.b.items);
+        x.src = old;
+        x.open = true;
+        return true;
+    }
+
+    pub fn fold(s: *Screen, id: u32) !void {
+        const i = s.step(id) orelse return;
+        const x = &s.blocks.items[i];
+        if (!x.open) return;
+        try s.inPlace(i, x.src);
+        s.gpa.free(x.src);
+        x.src = &.{};
+        x.open = false;
+    }
+
+    /// The rows over it stay where they are.
+    fn inPlace(s: *Screen, i: usize, new: []const u8) !void {
+        const n = s.rows.items.len;
+        var keep: ?u32 = if (n == 0) null else s.rows.items[@min(n - 1, @as(usize, @intCast(@max(s.at, 0))))].from;
+        const from = s.blocks.items[i].at;
+        try s.swap(i, new, &keep);
+        try s.wrap(from);
+        s.mark = null;
+        const top = for (s.rows.items, 0..) |r, k| {
+            if (r.to >= keep orelse 0) break k;
+        } else 0;
+        s.top = if (top >= s.total() -| s.high) null else top;
+    }
+
+    /// The same words, whatever their colours and rows.
+    fn alike(s: *Screen, a: []const u8, b: []const u8) !bool {
+        var two: [2]std.ArrayList(u8) = @splat(.empty);
+        defer for (&two) |*l| l.deinit(s.gpa);
+        for ([_][]const u8{ a, b }, &two) |t, *l| {
+            var k: usize = 0;
+            while (k < t.len) {
+                const j = k + if (t[k] == 0x1b) seq(t[k..]) else 1;
+                if (t[k] > ' ') if (t[k] != 0x1b) try l.append(s.gpa, t[k]);
+                k = j;
+            }
+        }
+        return std.mem.eql(u8, two[0].items, two[1].items);
     }
 
     /// The colours that go on over the end of a line.
@@ -313,6 +402,9 @@ pub const Screen = struct {
     pub fn draw(s: *Screen, o: *std.ArrayList(u8), pen: *cells.Pen, h: usize) !void {
         const n = s.total();
         const end = n -| h;
+        if (s.top) |t| if (t >= end) {
+            s.top = null; // (the box took fewer rows: the newest shows, and what comes is followed)
+        };
         const at = @as(isize, @intCast(@min(s.top orelse end, end))) - @as(isize, @intCast(h -| n));
         const all = @max(s.high, h);
         while (s.drawn.items.len < all) try s.drawn.append(s.gpa, .{});
@@ -673,6 +765,51 @@ test "screen: in a window of another size a chat looks as if it had been written
         try s.resize(w);
         try std.testing.expectEqualStrings(was, lineOf(&s));
     }
+}
+
+test "screen: a step opens where it stands, folds again, and the rows over it stay" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var s: Screen = .{ .gpa = std.testing.allocator, .width = 20 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    const T = struct {
+        fn see(x: *Screen, y: Allocator, want: []const u8) !void {
+            var f: cells.Fake = try .init(y, x.width, 5);
+            var o: std.ArrayList(u8) = .empty;
+            defer o.deinit(std.testing.allocator);
+            var pen: cells.Pen = .{};
+            x.forget();
+            try x.draw(&o, &pen, 5);
+            try f.feed(o.items);
+            const l = try y.alloc([]const u8, 5);
+            for (l, 0..) |*r, i| r.* = try f.line(i);
+            try std.testing.expectEqualStrings(want, try std.mem.join(y, "|", l));
+        }
+    };
+    const bel = "\x07";
+    try s.add("before\n" ++ Screen.block ++ "s;7" ++ bel ++ "* ran a\n  \x1b[2m… 2 more\x1b[0m\n" ++ Screen.block ++ bel ++ "after\n", &past);
+    try s.add(Screen.block ++ "s;8" ++ bel ++ "* ran b\n" ++ Screen.block ++ bel, &past);
+    try std.testing.expectEqual(@as(usize, 0), past.items.len);
+    try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
+    try std.testing.expect(s.stepAt(s.spot(0, 1)).id == 7 and !s.stepAt(s.spot(0, 1)).more and s.stepAt(s.spot(1, 3)).more);
+    try std.testing.expect(s.stepAt(s.spot(2, 1)).id == 0 and s.stepAt(s.spot(3, 1)).id == 8 and s.stepAt(s.spot(4, 1)).id == 0);
+    try std.testing.expect(!try s.open(8, "\x1b[1m* ran\x1b[0m b\n")); // no more to it
+    try std.testing.expect(try s.open(7, "* ran a\n1\n2\n3\n4\n5\n"));
+    try T.see(&s, a, "* ran a|1|2|3|4"); // its first row has not moved
+    try std.testing.expect(s.isOpen(7) and s.below(5) == 4 and s.stepAt(s.spot(3, 0)).id == 7);
+    try s.resize(12);
+    s.scroll(99, 5);
+    try T.see(&s, a, "4|5|after|* ran b|");
+    try s.fold(7);
+    try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
+    // a window that grew to its end follows what comes
+    s.scroll(-2, 2);
+    try std.testing.expect(s.top != null);
+    try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
+    try std.testing.expect(s.top == null);
+    try std.testing.expect(!s.isOpen(7) and s.top == null and !try s.open(9, "x"));
 }
 
 test "screen: marked text comes back as it was written" {

@@ -193,6 +193,7 @@ fn helpOn(comptime mac: bool) []const u8 {
         \\    Shift+Tab                Auto, Plan, Manual
         \\    Esc                      stop the reply, or clear the line; Ctrl+C twice leaves
         \\    Ctrl+O                   the last step in full
+        \\    Mouse                    a click opens a step or takes a choice, dragging copies, the wheel scrolls
         \\    Ctrl+G                   write the message in your editor ($EDITOR)
         \\    Ctrl+F                   the whole chat in your pager, to search it
         \\    Ctrl+R                   search what you typed before; Up and Down go through it

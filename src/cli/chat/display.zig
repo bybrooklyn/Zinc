@@ -13,6 +13,7 @@ const tools = @import("tools.zig");
 const files = @import("files.zig");
 const theme = @import("theme.zig");
 const Flow = @import("screen.zig").Flow;
+const Screen = @import("screen.zig").Screen;
 const js = @import("../../sys/json_fast.zig");
 const panel_zig = @import("panel.zig");
 const Panel = panel_zig.Panel;
@@ -62,6 +63,7 @@ pub const Display = struct {
     /// the last steps in full, for Ctrl+O
     steps: std.ArrayList(Step) = .empty,
     steps_bytes: usize = 0,
+    step_id: u32 = 0,
     gpa: std.mem.Allocator = std.heap.page_allocator,
 
     md: Renderer = undefined,
@@ -94,19 +96,20 @@ pub const Display = struct {
     tall: bool = false,
     pics: Pictures.Pictures = .{},
 
-    const Step = struct { call: []u8, what: []u8, out: []u8, file: []u8 = &.{} }; // `file`: a new one, shown in part
-    const max_steps = panel_zig.max_choices;
+    const Step = struct { id: u32, ok: bool, head: bool = true, call: []u8, what: []u8, out: []u8, how: []u8 = &.{}, file: []u8 = &.{} }; // `head`: its line stands with it; `file`: the change
+    const max_steps = 400; // (Ctrl+O lists the last of them)
     const max_steps_bytes = 4 << 20;
 
-    fn keepStep(d: *Display, call: []const u8, what: []const u8, out: []const u8) void {
+    fn keepStep(d: *Display, call: []const u8, what: []const u8, out: []const u8, ok: bool) void {
         const g = d.gpa;
-        const s: Step = .{ .call = g.dupe(u8, call) catch return, .what = g.dupe(u8, what) catch return, .out = g.dupe(u8, out) catch return };
+        d.step_id += 1;
+        const s: Step = .{ .id = d.step_id, .ok = ok, .call = g.dupe(u8, call) catch return, .what = g.dupe(u8, what) catch return, .out = g.dupe(u8, out) catch return };
         d.steps.append(g, s) catch return;
         d.steps_bytes += call.len + what.len + out.len;
         while (d.steps.items.len > max_steps or (d.steps_bytes > max_steps_bytes and d.steps.items.len > 1)) d.dropStep();
     }
 
-    /// All of the last step's new file, for Ctrl+O.
+    /// All of the last step's change, for Ctrl+O and a click.
     fn keepFile(d: *Display, hunk: []const u8) void {
         if (d.steps.items.len == 0 or d.steps.items[d.steps.items.len - 1].file.len > 0) return;
         const own = d.gpa.dupe(u8, hunk) catch return;
@@ -116,9 +119,64 @@ pub const Display = struct {
 
     fn dropStep(d: *Display) void {
         const s = d.steps.orderedRemove(0);
-        d.steps_bytes -= s.call.len + s.what.len + s.out.len + s.file.len;
-        for ([_][]u8{ s.call, s.what, s.out, s.file }) |x| d.gpa.free(x);
+        d.steps_bytes -= s.call.len + s.what.len + s.out.len + s.how.len + s.file.len;
+        for ([_][]u8{ s.call, s.what, s.out, s.how, s.file }) |x| d.gpa.free(x);
     }
+
+    /// Step `id` with all that it said, as it stands in the text once it is open. False: it is no
+    /// longer kept. (For the box's thread: it must not hold the box's lock.)
+    pub fn whole(d: *Display, gpa: std.mem.Allocator, id: u32, o: *std.ArrayList(u8)) !bool {
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        const s = for (d.steps.items) |*x| {
+            if (x.id == id) break x;
+        } else return false;
+        var out: std.Io.Writer.Allocating = .fromArrayList(gpa, o);
+        defer o.* = out.toArrayList();
+        var ar = std.heap.ArenaAllocator.init(gpa);
+        defer ar.deinit();
+        const a = ar.allocator();
+        const call = try Called.of(a, s.call);
+        var v = call.arguments; // (as the terminal's own tools give them, a string)
+        if (v == .string) v = js.parse(a, v.string) catch v;
+        const cmd = if (v == .object) if (v.object.get("command")) |x| if (x == .string) x.string else "" else "" else "";
+        // the same line, but whole
+        var t: Display = .{ .out = &out.writer, .io = d.io, .color = d.color, .width = d.width, .docked = d.docked, .flows = d.flows, .th = d.th };
+        const hue = if (s.ok) tools.hue(call.name) else "\x1b[31m";
+        const verb = std.mem.indexOfScalar(u8, s.what, ' ') orelse s.what.len;
+        var it = std.mem.splitScalar(u8, if (s.head) cmd else "", '\n');
+        const first = it.first();
+        if (s.head) {
+            try t.bullet(hue);
+            try out.writer.print("{s}\x1b[1m{f}\x1b[0m", .{ hue, text.safe(s.what[0..verb]) });
+            try out.writer.print(" {f}", .{text.safe(if (cmd.len > 0) first else std.mem.trimStart(u8, s.what[verb..], " "))});
+            if (s.how.len > 0) try out.writer.print("{s}{s}{f}\x1b[0m", .{ text.sep, if (s.ok) "\x1b[2m" else "\x1b[31m", text.safe(s.how) });
+            try out.writer.writeAll("\n");
+        }
+        while (it.next()) |l| {
+            try t.flow(2, false);
+            try t.indent();
+            try out.writer.print("  {f}\n", .{text.safe(l)});
+        }
+        const look: tools.Look = .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th, .flows = d.flows };
+        if (s.file.len > 0) try tools.renderHunk(&out.writer, s.file, look);
+        const said_ = std.mem.trimEnd(u8, s.out, " \r\n");
+        if (said_.len == 0 or std.mem.startsWith(u8, said_, "@@ ") or (s.file.len > 0 and std.mem.indexOfScalar(u8, said_, '\n') == null)) return true;
+        it = std.mem.splitScalar(u8, said_, '\n');
+        var n: usize = 0;
+        while (it.next()) |l| : (n += 1) {
+            try t.flow(2, true);
+            try t.indent();
+            if (n == most_open) return blk: {
+                try out.writer.print("  \x1b[2m… {d} more lines, too many for here\x1b[0m\n", .{std.mem.count(u8, it.rest(), "\n") + 2});
+                break :blk true;
+            };
+            try out.writer.print("  \x1b[2m{f}\x1b[0m\n", .{text.safe(std.mem.trimEnd(u8, l, "\r"))});
+        }
+        return true;
+    }
+
+    const most_open = 5000; // lines
 
     pub const Kind = enum { none, said, thought, step, text, note };
 
@@ -354,7 +412,8 @@ pub const Display = struct {
     /// Ctrl+O: print the last tool call in full (args, then output/preview).
     /// Ctrl+O: a step with all that it said. With more than one the user picks it.
     pub fn expandLast(d: *Display) !void {
-        const n = d.steps.items.len;
+        const last = d.steps.items[d.steps.items.len -| panel_zig.max_choices..];
+        const n = last.len;
         if (n == 0) {
             try d.gap(.note);
             try d.indent();
@@ -363,8 +422,8 @@ pub const Display = struct {
         }
         var at = n - 1;
         if (n > 1) if (d.panel) |p| {
-            var cs: [max_steps]panel_zig.Choice = undefined;
-            for (d.steps.items, cs[0..n]) |s, *x| x.* = .{ .label = s.what };
+            var cs: [panel_zig.max_choices]panel_zig.Choice = undefined;
+            for (last, cs[0..n]) |s, *x| x.* = .{ .label = s.what };
             const q = [_]panel_zig.Question{.{ .text = "Which step?", .choices = cs[0..n], .other = "", .at = at }};
             var box: Panel = .init(d.gpa, "", &q);
             box.own = true;
@@ -373,7 +432,7 @@ pub const Display = struct {
             if (box.state != .done) return;
             at = box.cur[0];
         };
-        const step = d.steps.items[at];
+        const step = last[at];
         var arena = std.heap.ArenaAllocator.init(d.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -429,7 +488,7 @@ pub const Display = struct {
         const call = try Called.of(a, call_json);
         const args = try js.text(a, call.arguments); // (a whole file, when one was written)
         var buf: [384]u8 = undefined;
-        d.keepStep(call_json, tools.oneLine(a, &buf, call.name, args, sum), output);
+        d.keepStep(call_json, tools.oneLine(a, &buf, call.name, args, sum), output, ok);
         const hunk = ok and std.mem.startsWith(u8, output, "@@ ");
         // how it went, at the line's end; a failed command's first line says it ("exit 1")
         var how: []const u8 = "";
@@ -446,6 +505,19 @@ pub const Display = struct {
             var tb: [24]u8 = undefined;
             how = try a.dupe(u8, @import("remote_info.zig").took(&tb, ms));
         }
+        if (how.len > 0 and d.steps.items.len > 0) {
+            const k = &d.steps.items[d.steps.items.len - 1];
+            k.how = d.gpa.dupe(u8, how) catch &.{};
+            d.steps_bytes += k.how.len;
+        }
+        if (d.steps.items.len > 0) d.steps.items[d.steps.items.len - 1].head = !asked;
+        if (hunk) d.keepFile(output);
+        // a click opens it where it stands (loop.zig)
+        if (d.flows) try d.out.print(Screen.block ++ "s;{d}\x07", .{d.step_id});
+        defer if (d.flows) {
+            d.out.writeAll(Screen.block ++ "\x07") catch {};
+            d.out.flush() catch {};
+        };
         if (!asked) {
             var s = tools.oneLine(a, &buf, call.name, args, sum);
             if (hunk) s = s[0 .. std.mem.lastIndexOf(u8, s, " at line ") orelse s.len]; // the change has the number
@@ -458,10 +530,7 @@ pub const Display = struct {
         if (hunk) {
             d.tall = true;
             var cut = look;
-            if (tools.longFile(output)) {
-                cut.most = tools.file_rows;
-                d.keepFile(output);
-            }
+            if (tools.longFile(output)) cut.most = tools.file_rows;
             try tools.renderHunk(d.out, output, cut);
         } else if (ok and tools.isEdit(call.name, args)) {
             if (tools.editDiff(output)) |ed| {
@@ -475,7 +544,7 @@ pub const Display = struct {
             // (what it is stands above already)
             try d.under(if (output.len > 0) said_ else if (!asked) "" else if (std.mem.eql(u8, call.name, "run_command")) (if (ok) "No output" else sum) else sum, 6, false);
         }
-        try d.out.flush();
+        if (!d.flows) try d.out.flush();
     }
 
     /// "Ran zig build test   exit 1": what was done stands out, how it went steps back. A long
@@ -1193,6 +1262,34 @@ test "chat display: one blank line between kinds of things, none within one; a t
         \\› /stats
         \\
     , live.strip(&vis, out.written()));
+}
+
+test "a step opens with all that it said: the command whole, the change, and nothing once it is dropped" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = true, .gpa = a, .width = 40, .docked = true, .flows = true };
+    defer d.deinit();
+    const s = d.sink();
+    try s.tool.?(s.ctx, "{\"name\":\"run_command\",\"arguments\":{\"command\":\"make all\\ntest\"}}", "Ran make all", "exit 2\n… 2 more lines (Ctrl+O)\nthree", false, 5);
+    try s.tool_all.?(s.ctx, "one\ntwo\nthree\n[exit 2]");
+    try s.tool.?(s.ctx, "{\"name\":\"edit_file\",\"arguments\":{\"path\":\"a\"}}", "Changed a at line 3.", "@@ -3,1 +3,1 @@\n-x\n+y\n", true, 5);
+    try s.tool_all.?(s.ctx, "Changed a at line 3.");
+    try std.testing.expect(std.mem.count(u8, out.written(), Screen.block ++ "s;") == 2 and std.mem.count(u8, out.written(), Screen.block ++ "\x07") == 2);
+    for ([_]struct { u32, bool, []const u8 }{
+        .{ 1, true, "● Ran make all   exit 2    test    one    two    three    [exit 2]" },
+        .{ 2, true, "● Changed a at line 3   +1 -1      3 -x      3 +y" },
+        .{ 3, false, "" },
+    }) |x| {
+        var o: std.ArrayList(u8) = .empty;
+        defer o.deinit(a);
+        try std.testing.expectEqual(x[1], try d.whole(a, x[0], &o));
+        var b: [600]u8 = undefined;
+        const got = live.strip(&b, o.items);
+        const flat = try std.mem.replaceOwned(u8, a, got, "\n", "");
+        defer a.free(flat);
+        try std.testing.expectEqualStrings(x[2], std.mem.trim(u8, flat, " "));
+    }
 }
 
 test "a long command that asks is wrapped inside the margin" {

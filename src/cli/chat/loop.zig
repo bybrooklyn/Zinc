@@ -200,6 +200,8 @@ const Composer = struct {
     far: bool = false, // the screen is on another computer
     from: ?screen.Spot = null, // where the mouse button went down
     clicks: usize = 0,
+    open_id: u32 = 0, // a step that was clicked opens at `open_at`, if no second click makes a word of it
+    open_at: i64 = 0,
     click_at: i64 = 0,
     said: [200]u8 = undefined, // under the line until the next key
     said_n: usize = 0,
@@ -359,8 +361,9 @@ const Composer = struct {
             b.dock.lock();
             const due = b.dock.due() orelse long;
             const idle = still.wait(b.atRest(), b.nap(&sb), beat);
+            const soon: i32 = if (b.open_id > 0) @intCast(std.math.clamp(b.open_at - term.nowMs(), 0, 250)) else long;
             b.dock.unlock();
-            const wait: i32 = if (fresh) 0 else @min(due, if (b.patience()) |ms| @min(@as(i32, @intCast(std.math.clamp(fed + ms - term.nowMs(), 0, ms))), if (b.pasting()) idle else due) else idle);
+            const wait: i32 = if (fresh) 0 else @min(due, soon, if (b.patience()) |ms| @min(@as(i32, @intCast(std.math.clamp(fed + ms - term.nowMs(), 0, ms))), if (b.pasting()) idle else due) else idle);
             var n: usize = 0;
             if (b.early.items.len > 0) {
                 n = @min(buf.len, b.early.items.len);
@@ -375,6 +378,7 @@ const Composer = struct {
             const quiet = term.nowMs() - fed;
             if (n > 0) fed = term.nowMs();
             const typed = !eof and b.heard(buf[0..n], quiet);
+            if (b.open_id > 0 and term.nowMs() >= b.open_at) b.unfold() catch {};
             const end = leaving.seen(eof);
             if (end != .stay and !b.c.leave.now()) b.leave(end);
             if (end == .lost) return; // (nobody sees it, and nothing can be typed)
@@ -720,6 +724,25 @@ const Composer = struct {
         return got;
     }
 
+    /// A step that was clicked opens where it stands with all that it said, or folds again.
+    fn unfold(b: *Composer) !void {
+        const id = b.open_id;
+        b.open_id = 0;
+        const s = if (b.dock.scr) |*x| x else return;
+        b.dock.marked();
+        if (s.isOpen(id)) return s.fold(id);
+        const gpa = b.c.gpa;
+        var o: std.ArrayList(u8) = .empty;
+        defer o.deinit(gpa);
+        const kept = blk: { // (the chat's thread holds that lock while it writes here)
+            b.dock.unlock();
+            defer b.dock.lock();
+            break :blk try b.c.disp.whole(gpa, id, &o);
+        };
+        if (!kept) return b.say("that step is too far back: only its first rows are kept");
+        if (!try s.open(id, o.items)) b.say("that is all of it");
+    }
+
     /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to an
     /// answer, and the marked answer is taken.
     fn click(b: *Composer, y: usize, x: usize) !void {
@@ -777,6 +800,7 @@ const Composer = struct {
                 const again = now - b.click_at < 400;
                 b.click_at = now;
                 b.clicks = if (again) b.clicks + 1 else 1;
+                b.open_id = 0;
                 s.mark = null;
                 b.from = if (m.y < h) s.spot(m.y, m.x) else null;
                 if (b.from) |p| if (b.clicks > 1) s.grow(p, b.clicks > 2);
@@ -791,8 +815,15 @@ const Composer = struct {
                 d.marked();
             },
             .release => {
-                if (b.from == null or s.mark == null) return;
+                const at = b.from orelse return;
                 b.from = null;
+                if (s.mark == null) { // a click, and nothing was marked
+                    const x = s.stepAt(at);
+                    if (b.clicks != 1 or x.id == 0) return;
+                    b.open_id = x.id;
+                    b.open_at = if (x.more) 0 else b.click_at + 250;
+                    return;
+                }
                 var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
                 defer ar.deinit();
                 const t = try s.taken(ar.allocator());
