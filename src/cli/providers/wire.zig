@@ -59,7 +59,7 @@ pub const Wire = struct {
         var dog: Dog = .{ .io = io, .fd = pc.fdOf(req.connection.?.stream_reader.stream.socket.handle), .quiet_ms = q.quiet_ms, .stop = q.stop, .last = .init(ms(io)) };
         const th = std.Thread.spawn(.{}, Dog.run, .{&dog}) catch return error.OutOfMemory;
         defer {
-            dog.done.store(true, .release);
+            dog.done.set(io);
             th.join();
         }
         w.talk(a, &req, q, &dog, to) catch |e| return switch (dog.why.load(.acquire)) {
@@ -196,7 +196,7 @@ const Dog = struct {
     quiet_ms: i64,
     stop: ?Stop,
     last: std.atomic.Value(i64),
-    done: std.atomic.Value(bool) = .init(false),
+    done: std.Io.Event = .unset, // the reply is over: it wakes at once, nobody waits for its next look
     why: std.atomic.Value(enum(u8) { none, stopped, quiet }) = .init(.none),
 
     fn bump(d: *Dog) void {
@@ -204,11 +204,10 @@ const Dog = struct {
     }
 
     fn run(d: *Dog) void {
-        while (!d.done.load(.acquire)) {
+        while (!d.done.isSet()) {
             if (d.stop) |s| if (s.now()) return d.end(.stopped);
             if (ms(d.io) - d.last.load(.acquire) > d.quiet_ms) return d.end(.quiet);
-            const ts: libc.timespec = .{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
-            _ = libc.nanosleep(&ts, null);
+            d.done.waitTimeout(d.io, .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } }) catch {};
         }
     }
 
@@ -265,4 +264,20 @@ test "events: pieces of any size, both line ends, comments left out" {
         while (i < s.len) : (i += k) if (try e.feed(a, s[i..@min(s.len, i + k)], &t)) break;
         try std.testing.expectEqualStrings("<{\"a\":1}><b\nc><[DONE]>", t.out.items);
     }
+}
+
+test "the end of a reply does not wait for the watchdog's next look" {
+    const io = std.testing.io;
+    var least: i96 = std.math.maxInt(i96);
+    for (0..8) |_| { // (the least of some: the machine may be busy)
+        var d: Dog = .{ .io = io, .fd = -1, .quiet_ms = 60_000, .stop = null, .last = .init(ms(io)) };
+        const th = try std.Thread.spawn(.{}, Dog.run, .{&d});
+        try std.Io.sleep(io, .fromMilliseconds(3), .awake); // it naps now
+        const t = std.Io.Clock.awake.now(io).nanoseconds;
+        d.done.set(io);
+        th.join();
+        least = @min(least, std.Io.Clock.awake.now(io).nanoseconds - t);
+        try std.testing.expect(d.why.load(.acquire) == .none);
+    }
+    try std.testing.expect(least < 8 * std.time.ns_per_ms);
 }
