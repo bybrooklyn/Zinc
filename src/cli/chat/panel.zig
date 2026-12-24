@@ -150,6 +150,7 @@ pub const Panel = struct {
         var out: Drawn = .{};
         const dim = if (color) theme.dim else "";
         const strong = if (color) theme.strong else "";
+        const bold = if (color) "\x1b[1m" else "";
         const off = if (color) theme.reset else "";
         var row: usize = 0;
         if (!p.alone()) {
@@ -163,7 +164,7 @@ pub const Panel = struct {
             for (p.qs, 0..) |q, i| {
                 try w.print("  {f}\n", .{text.safe(wrap.truncate(&cut, q.text, width - 3))});
                 missing = missing or !p.answered(i);
-                try w.print("    {s}", .{if (p.answered(i)) strong else dim});
+                try w.print("    {s}", .{if (p.answered(i)) bold else dim});
                 var b: [400]u8 = undefined;
                 try w.print("{f}{s}\n", .{ text.safe(wrap.truncate(&cut, p.answer(&b, i), width - 5)), off });
             }
@@ -273,7 +274,7 @@ pub const Panel = struct {
             const done = i < p.qs.len and p.answered(i);
             if (i == p.tab) {
                 try w.print("{s} {f} {s}", .{ if (color) "\x1b[7;1m" else "[", text.safe(name), if (color) off else "]" });
-            } else try w.print(" {s}{f}{s} ", .{ if (done and color) theme.accent else "", text.safe(name), off });
+            } else try w.print(" {s}{f}{s} ", .{ "", text.safe(name), off });
             try w.writeAll(if (done) "✓ " else "  ");
         }
         try w.writeAll("\n");

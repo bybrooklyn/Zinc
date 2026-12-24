@@ -62,7 +62,7 @@ pub const Rules = struct {
 
 /// Shell patterns where only "**" crosses a "/". It goes back to the last star alone, so no
 /// repository can bring a rule that takes forever.
-fn match(p: []const u8, s: []const u8) bool {
+pub fn match(p: []const u8, s: []const u8) bool {
     const At = struct { p: usize, s: usize };
     var star: ?At = null;
     var deep: ?At = null; // the last "**/"

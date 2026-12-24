@@ -144,7 +144,8 @@ pub const Want = struct {
     }
 };
 
-fn lendsHere() bool {
+/// CUDA: the one with every kernel (mirror lending, int8 K/V).
+pub fn lendsHere() bool {
     const hal = @import("../gpu/hal.zig");
     return !hal.metal and !hal.hip and !hal.vulkan();
 }

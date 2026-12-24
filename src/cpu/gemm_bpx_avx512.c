@@ -118,15 +118,17 @@ void zinc_gemm_bp3(const QuarryBp3Matrix *m, size_t nt, Aq aq, Sums sum, Scales 
     }
 }
 
+#if defined(__AVX512VBMI__) && defined(__AVX512VBMI2__)
 /* gemv_tcq4_avx512.c's decode, two steps at a time */
 static inline __m512i nib5(__m256i v) {
     const __m512i w = _mm512_cvtepu8_epi16(v);
     return _mm512_ternarylogic_epi32(w, _mm512_slli_epi16(w, 4), _mm512_set1_epi16(0x0F0F), 0xA8);
 }
+#endif
 
 void zinc_gemm_tcq4(const ZincTcq4Matrix *m, size_t nt, Aq aq, Sums sum, Scales scale, Ys y) {
-    const size_t ng = m->n_groups, nrt = m->n_row_tiles;
 #if defined(__AVX512VBMI__) && defined(__AVX512VBMI2__)
+    const size_t ng = m->n_groups, nrt = m->n_row_tiles;
     if (ng <= MAXG) {
         const __m512i tab = _mm512_broadcast_i64x4(_mm256_loadu_si256((const __m256i *)zinc_tcq4_table)), one = _mm512_set1_epi32(0x11111111);
         alignas(64) __m512i w[2 * MAXG * 16];

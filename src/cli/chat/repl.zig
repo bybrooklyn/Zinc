@@ -26,6 +26,7 @@ const coder_zig = @import("coder.zig");
 const shell_zig = @import("../../tools/shell.zig");
 const skills_zig = @import("skills.zig");
 const mcp_zig = @import("mcp.zig");
+const find_zig = @import("find.zig");
 const diag = @import("diag.zig");
 const Store = @import("../../server/conv_store.zig").Store;
 const think_level = @import("../../tok/think_level.zig");
@@ -277,7 +278,7 @@ pub const Chat = struct {
     pub fn banner(c: *Chat) !void {
         const w = c.log;
         try w.splatByteAll(' ', c.disp.margin());
-        try w.print("{s}Zinc{s} {f}\n", .{ if (c.disp.color) "\x1b[1;36m" else "", if (c.disp.color) "\x1b[0m" else "", text_mod.safe(c.info.model) });
+        try w.print("{s}Zinc{s} {f}\n", .{ if (c.disp.color) "\x1b[1m" else "", if (c.disp.color) "\x1b[0m" else "", text_mod.safe(c.info.model) });
         c.disp.last = .note;
         if (c.eng == .remote) try info.banner(c) else try c.note("experts {s}, trunk {s}, context {d}, images {s}{s}", .{
             c.info.experts,                         c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off",
@@ -772,6 +773,7 @@ pub const Chat = struct {
             },
             .skills => try skills_zig.show(c),
             .mcp => |arg| try mcp_zig.run(c, arg),
+            .find => |text| try find_zig.run(c, text),
         }
         const setting = cmd == .temp or cmd == .top_p or cmd == .top_k or cmd == .presence or cmd == .frequency or cmd == .repetition or cmd == .seed or (cmd == .max and cmd.max != null) or (cmd == .think and cmd.think != null);
         if (setting and !c.quiet)

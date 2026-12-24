@@ -446,7 +446,7 @@ pub const BatchDev = struct {
         for (b.slots.items) |o| if (o != s) if (o.ad) |x| {
             others += x.bytes();
         };
-        a.limit = total -| others;
+        a.limit = if (others == 0) std.math.maxInt(usize) else total -| others; // alone it may take what the cache gives
         a.keys_ok = false; // batch rounds attend keys-only layers on the CPU: no picks
         return a;
     }

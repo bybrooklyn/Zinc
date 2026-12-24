@@ -277,3 +277,29 @@ test "rules: names in hidden folders are only names; what is in the files asks" 
     });
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+// ZN_RULES_LIST=FILE (a JSON list of commands) ZN_RULES_ROOT=DIR: how often the rules ask, with
+// every command taken as one for outside the sandbox.
+test "rules: counted over a list" {
+    const c = @import("../../sys/pc.zig").c;
+    const path = c.getenv("ZN_RULES_LIST") orelse return error.SkipZigTest;
+    const root = c.getenv("ZN_RULES_ROOT") orelse return error.SkipZigTest;
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const list = try std.json.parseFromSliceLeaky([]const []const u8, a, try std.Io.Dir.cwd().readFileAlloc(io, std.mem.span(path), a, .limited(64 << 20)), .{});
+    const at: Places = .{ .io = io, .home = std.mem.span(c.getenv("HOME").?), .root = std.mem.span(root) };
+    var n: [3]usize = @splat(0);
+    var why: std.StringArrayHashMapUnmanaged(usize) = .empty;
+    for (list) |cmd| {
+        const v = (try rules.outside(a, &at, cmd)).v;
+        n[@backingInt(std.meta.activeTag(v))] += 1;
+        if (v == .ask) {
+            const g = try why.getOrPut(a, v.ask);
+            g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
+            if (g.value_ptr.* <= 6 and c.getenv("ZN_RULES_SHOW") != null) std.debug.print("SHOW {s}: {s}\n", .{ v.ask, cmd[0..@min(cmd.len, 260)] });
+        }
+    }
+    std.debug.print("{d} commands: {d} run, {d} for the judge, {d} always ask\n", .{ list.len, n[0], n[1], n[2] });
+    for (why.keys(), why.values()) |k, x| std.debug.print("  {d:>5}  {s}\n", .{ x, k });
+}

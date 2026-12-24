@@ -315,7 +315,7 @@ test "prefill VRAM, card the ledger fills: K/V refused beside the ring takes one
     }
 }
 
-test "prefill VRAM, card the ledger fills: f32 KV asks for no K/V or keys, int8 KV for the keys alone" {
+test "prefill VRAM, card the ledger fills: f32 KV asks for no K/V or keys, int8 KV for both" {
     const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
     var t: Tiny = undefined;
@@ -353,9 +353,9 @@ test "prefill VRAM, card the ledger fills: f32 KV asks for no K/V or keys, int8 
         if (f32kv) {
             try testing.expectEqual(@as(usize, 0), Card.asks); // nothing on the device to make
         } else if (PfSel.on()) {
-            // the keys and their reserve, no K/V: the GPU picked the groups
+            // unpacked on the way up: the GPU picks the groups and attends
             try testing.expectEqual(@as(usize, 1), Card.asks);
-            try testing.expect(Card.asked < PfAttn.bytes(&t.model.cfg, nAttn(&t.model), 1024, 1024) + PfSel.bytes(&t.model.cfg, nAttn(&t.model), 1024, 1024) + (300 << 20));
+            try testing.expect(Card.asked >= PfAttn.bytes(&t.model.cfg, nAttn(&t.model), 1024, 1024) + PfSel.bytes(&t.model.cfg, nAttn(&t.model), 1024, 1024));
             try testing.expect(PfSel.calls > s0);
         }
         for (want, got) |x, y| try testing.expectApproxEqAbs(x, y, 2e-3 * (1 + @abs(x)));

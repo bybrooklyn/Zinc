@@ -13,6 +13,7 @@ pub const zipr = @import("zipr.zig");
 pub const guard = @import("guard.zig");
 pub const builtins = @import("builtins.zig");
 pub const project = @import("project.zig");
+pub const search = @import("search.zig");
 pub const shell = @import("shell.zig");
 pub const ddg = @import("ddg.zig");
 pub const bm25 = @import("bm25.zig");

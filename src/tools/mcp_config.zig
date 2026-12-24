@@ -217,7 +217,8 @@ test "mcp.json: other programs' format, and variables in it" {
     try std.testing.expectEqual(@as(usize, 4), cs.len);
     try std.testing.expectEqualStrings("ours", cs[0].command.?);
     try std.testing.expectEqualStrings("fs", cs[1].name);
-    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/d", .{std.mem.span(std.c.getenv("HOME").?)}), cs[1].args[2]);
+    const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else "${HOME}"; // (Windows has none)
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/d", .{home}), cs[1].args[2]);
     try std.testing.expectEqualStrings("dflt", cs[1].env[0].value);
     try std.testing.expectEqualStrings("/w", cs[1].cwd.?);
     try std.testing.expect(cs[1].enabled and !cs[2].enabled);

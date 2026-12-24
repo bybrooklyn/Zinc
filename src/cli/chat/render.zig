@@ -36,6 +36,8 @@ pub const Renderer = struct {
     cell: bool = false,
     base: []const u8 = "",
     th: *const theme.Theme = &no_tones,
+    after_h: bool = false, // the block before was a heading
+    is_h: bool = false,
     gpa: std.mem.Allocator = std.heap.page_allocator,
 
     u: [4]u8 = undefined,
@@ -177,7 +179,8 @@ pub const Renderer = struct {
 
     /// A blank line before what comes, when one is due (never at the top).
     fn space(r: *Renderer, want: bool) !void {
-        if (r.any and (r.gap or want)) try r.out.writeAll("\n");
+        if (r.any and (r.gap or want or r.after_h)) try r.out.writeAll("\n"); // air after a heading
+        r.after_h = false;
         r.any = true;
         r.gap = false;
     }
@@ -254,11 +257,8 @@ pub const Renderer = struct {
                 if (n == rest.len and n <= 6 and !complete) return;
                 if (n <= 6 and n < rest.len and rest[n] == ' ') {
                     r.gap = r.any;
-                    return r.start(h, sp + n + 1, "", switch (n) {
-                        1 => "\x1b[1;36m",
-                        2 => "\x1b[1;36m",
-                        else => "\x1b[1m",
-                    }, 0);
+                    r.is_h = true;
+                    return r.start(h, sp + n + 1, "", if (n > 2) "\x1b[3m" else "\x1b[1m", 0);
                 }
             },
             '-', '*', '+' => {
@@ -269,7 +269,7 @@ pub const Renderer = struct {
                     const done = task and rest.len >= 6 and (std.mem.startsWith(u8, rest[2..], "[x] ") or std.mem.startsWith(u8, rest[2..], "[X] "));
                     const open = task and std.mem.startsWith(u8, rest[2..], "[ ] ");
                     const in = @min(sp, 16);
-                    const mark = if (done) "\x1b[32m✓" else if (open) "\x1b[36m○" else if (in < 2) "\x1b[36m•" else if (in < 4) "\x1b[36m◦" else "\x1b[36m▪";
+                    const mark = if (done) "\x1b[2m✓" else if (open) "\x1b[2m○" else "\x1b[2m-";
                     var pre: [48]u8 = undefined;
                     return r.start(h, sp + 2 + @as(usize, if (done or open) 4 else 0), std.fmt.bufPrint(&pre, "{s}{s}{s} ", .{ h[0..in], mark, reset }) catch "", "", in + 2);
                 }
@@ -281,29 +281,36 @@ pub const Renderer = struct {
                 if (n < 4 and n + 1 < rest.len and (rest[n] == '.' or rest[n] == ')') and rest[n + 1] == ' ') {
                     var pre: [48]u8 = undefined;
                     const in = @min(sp, 16);
-                    return r.start(h, sp + n + 2, std.fmt.bufPrint(&pre, "{s}\x1b[36m{s}{s} ", .{ h[0..in], rest[0 .. n + 1], reset }) catch "", "", in + n + 2);
+                    return r.start(h, sp + n + 2, std.fmt.bufPrint(&pre, "{s}\x1b[2m{s}{s} ", .{ h[0..in], rest[0 .. n + 1], reset }) catch "", "", in + n + 2);
                 }
             },
             '>' => {
                 if (rest.len == 1 and !complete) return;
                 r.bar = true;
-                return r.start(h, sp + @as(usize, if (rest.len > 1 and rest[1] == ' ') 2 else 1), bar_s, "\x1b[3m", 2);
+                return r.start(h, sp + @as(usize, if (rest.len > 1 and rest[1] == ' ') 2 else 1), bar_s, "", 2);
             },
             else => {},
         }
         return r.start(h, 0, "", "", 0);
     }
 
-    const bar_s = "\x1b[36m▎" ++ reset ++ " ";
+    const bar_s = dim ++ "│" ++ reset ++ " ";
 
     /// Columns a line has.
     fn room(r: *const Renderer) usize {
         return @max(r.width -| r.margin, 1);
     }
 
+    /// Prose stays short of the full width: long lines are hard to read.
+    fn prose(r: *const Renderer) usize {
+        return @min(r.room(), 88);
+    }
+
     /// Write the line's prefix, then the head bytes after the marker as ordinary text.
     fn start(r: *Renderer, h: []const u8, skip: usize, prefix: []const u8, look: []const u8, indent: usize) !void {
         try r.space(false);
+        r.after_h = r.is_h;
+        r.is_h = false;
         r.line_start = false;
         r.kind = .para;
         r.line_style = look;
@@ -330,26 +337,18 @@ pub const Renderer = struct {
 
     fn openFence(r: *Renderer) !void {
         try r.space(true);
-        if (r.langn == 0 and r.th.panel.n == 0) return;
-        try r.codeRow();
-        try r.out.print("{s}{s}{s}\n", .{ if (r.th.panel.n > 0) dim else "\x1b[2m", r.lang[0..r.langn], reset });
-        r.ccol = null;
     }
 
     fn closeFence(r: *Renderer) !void {
         r.fence = 0;
-        if (r.th.panel.n > 0) {
-            try r.codeRow();
-            try r.out.writeAll(reset ++ "\n");
-        }
         r.ccol = null;
         r.gap = true;
     }
 
-    /// The start of a row of the block: its tone over the whole width, or a bar.
+    /// The start of a row of the block: a bar.
     fn codeRow(r: *Renderer) !void {
         try r.out.splatByteAll(' ', r.margin);
-        if (r.th.panel.n > 0) try r.out.print("{s}\x1b[{d}X  ", .{ r.th.panel.seq(), r.room() }) else try r.out.writeAll(dim ++ "│" ++ reset ++ " ");
+        try r.out.writeAll(dim ++ "│" ++ reset ++ " ");
         r.ccol = 0;
     }
 
@@ -366,7 +365,7 @@ pub const Renderer = struct {
     fn codeLine(r: *Renderer, line: []const u8, ends: bool) !void {
         if (r.ccol == null) try r.codeRow();
         var it: code.Iterator = .{ .line = line, .lang = .of(r.lang[0..r.langn]) };
-        const wide = r.room() -| @as(usize, if (r.th.panel.n > 0) 4 else 2);
+        const wide = r.room() -| 2;
         while (it.next()) |p| {
             try r.out.writeAll(p.style);
             var i: usize = 0;
@@ -383,7 +382,7 @@ pub const Renderer = struct {
                 r.ccol.? += w;
                 i = j;
             }
-            if (p.style.len > 0) try r.out.print("{s}{s}", .{ reset, r.th.panel.seq() });
+            if (p.style.len > 0) try r.out.writeAll(reset);
         }
         if (!ends) return;
         try r.out.writeAll(reset ++ "\n");
@@ -712,7 +711,7 @@ pub const Renderer = struct {
         return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
             reset,                             r.base,                         r.line_style,
             if (st.bold) "\x1b[1m" else "",    if (st.ital) "\x1b[3m" else "", if (st.strike) "\x1b[9m" else "",
-            if (st.link) "\x1b[4;36m" else "", if (st.url) dim else "",        if (st.code) r.th.code.seq() else "",
+            if (st.link) "\x1b[4m" else "",    if (st.url) dim else "",        if (st.code and !r.cell) (if (r.th.panel.n > 0) r.th.panel.seq() else "\x1b[1m") else "",
         }) catch reset;
     }
 
@@ -731,7 +730,7 @@ pub const Renderer = struct {
 
     fn wordAdd(r: *Renderer, s: []const u8, w: usize) std.Io.Writer.Error!void {
         if (r.wn + s.len > r.word.len) try r.flushWord();
-        if (r.ww > 0 and r.ww + w > r.room() -| r.hang) try r.flushWord(); // wider than a line: break it
+        if (r.ww > 0 and r.ww + w > r.prose() -| r.hang) try r.flushWord(); // wider than a line: break it
         if (r.wn == 0) r.wst = r.st;
         @memcpy(r.word[r.wn..][0..s.len], s);
         r.wn += s.len;
@@ -740,7 +739,7 @@ pub const Renderer = struct {
 
     fn flushWord(r: *Renderer) std.Io.Writer.Error!void {
         if (r.wn == 0) return;
-        if (r.ww > 0 and r.col > r.hang and r.col + r.spaces + r.ww > r.room()) {
+        if (r.ww > 0 and r.col > r.hang and r.col + r.spaces + r.ww > r.prose()) {
             try r.out.writeAll(reset ++ "\n");
             try r.out.splatByteAll(' ', r.margin);
             if (r.bar) try r.out.writeAll(bar_s) else try r.out.splatByteAll(' ', r.hang);
@@ -854,7 +853,7 @@ test "markdown styling, code fences and wrapping" {
     defer a.free(out);
     const vis = try visible(a, out);
     defer a.free(vis);
-    for ([_][]const u8{ "│ zig\n│ const x = \"**no bold**\n│ \";\n", "• one 日本語", "12. two", "▎ quoted line that goes\n▎ on and on\n", "✓ done", "after *this* 2*3", "snake_case no", "a              b|c\n─   ──────────────\n1   x (http://y.z)\n\nafter" }) |x|
+    for ([_][]const u8{ "│ const x = \"**no bold**\n│ \";\n", "- one 日本語", "12. two", "│ quoted line that goes\n│ on and on\n", "✓ done", "after *this* 2*3", "snake_case no", "a              b|c\n─   ──────────────\n1   x (http://y.z)\n\nafter" }) |x|
         if (std.mem.indexOf(u8, vis, x) == null) {
             std.debug.print("missing {s} in\n{s}\n", .{ x, vis });
             return error.TestUnexpectedResult;
@@ -879,7 +878,7 @@ test "emphasis: what is text stays text, and a wrapped word keeps its style" {
 
 test "long words break at the width; list items wrap with a hanging indent" {
     try expectSeen("see\n" ++ "xxxxxxxxxxxxxxxxxxxxxxxx" ++ "\n" ++ "xxxxxx" ++ " ok\n" ++
-        "• a list item that is\n  long enough to wrap\n  ◦ two\n", "see " ++ "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" ++ " ok\n- a list item that is long enough to wrap\n  - two\n", 24);
+        "- a list item that is\n  long enough to wrap\n  - two\n", "see " ++ "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" ++ " ok\n- a list item that is long enough to wrap\n  - two\n", 24);
 }
 
 test "one blank line between blocks, none at the top or the end; the margin holds" {
@@ -888,7 +887,7 @@ test "one blank line between blocks, none at the top or the end; the margin hold
     defer a.free(out);
     const vis = try visible(a, out);
     defer a.free(vis);
-    try std.testing.expectEqualStrings("  intro\n\n  Head\n  text\n\n  more\n\n  │ code\n\n  end\n", vis);
+    try std.testing.expectEqualStrings("  intro\n\n  Head\n\n  text\n\n  more\n\n  │ code\n\n  end\n", vis);
 }
 
 test "a table's columns line up, wrap when they must, and align right" {
@@ -904,20 +903,46 @@ test "a table's columns line up, wrap when they must, and align right" {
     );
 }
 
-test "a code block on a tone: every row starts with it, and long lines stay inside" {
+test "a code block has a bar on every row, no label, and long lines stay inside" {
     const a = std.testing.allocator;
-    const th = theme.from(.{ 20, 20, 20 }, true);
-    const out = try renderAs(a, "```py\nx = 'aaaaaaaaaaaaaaaaaaaaaaaaaaa'\n\n```\n", 5, .{ .out = undefined, .width = 24, .margin = 2, .th = &th });
+    const out = try renderAs(a, "```py\nx = 'aaaaaaaaaaaaaaaaaaaaaaaaaaa'\n\n```\n", 5, .{ .out = undefined, .width = 24, .margin = 2 });
     defer a.free(out);
     var rows = std.mem.splitScalar(u8, std.mem.trimEnd(u8, out, "\n"), '\n');
     var n: usize = 0;
     while (rows.next()) |l| : (n += 1) {
-        try std.testing.expect(std.mem.startsWith(u8, l, "  \x1b[48;2;34;34;34m\x1b[22X  "));
+        try std.testing.expect(std.mem.startsWith(u8, l, "  \x1b[2m│"));
         const v = try visible(a, l);
         defer a.free(v);
-        try std.testing.expect(text.width(v) <= 22);
+        try std.testing.expect(text.width(v) <= 24);
     }
-    try std.testing.expectEqual(@as(usize, 5), n); // py, two rows, the empty line, the end
+    try std.testing.expectEqual(@as(usize, 3), n); // two rows for the long line, the empty line
+}
+
+test "inline code: a faint tone in prose, nothing in a table cell, bold when there are no tones" {
+    const a = std.testing.allocator;
+    const th = theme.from(.{ 20, 20, 20 }, true);
+    const tone = th.panel.seq();
+    const prose = try renderAs(a, "a `b` c\n", 4, .{ .out = undefined, .width = 40, .th = &th });
+    defer a.free(prose);
+    try std.testing.expect(std.mem.indexOf(u8, prose, tone) != null);
+    const plain = try renderAs(a, "a `b` c\n", 4, .{ .out = undefined, .width = 40 });
+    defer a.free(plain);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "\x1b[1mb") != null);
+    const cell = try renderAs(a, "| h |\n|---|\n| `b` |\n", 4, .{ .out = undefined, .width = 40, .th = &th });
+    defer a.free(cell);
+    try std.testing.expect(std.mem.indexOf(u8, cell, tone) == null);
+}
+
+test "a heading has a blank row after it, and prose stops at 88 columns" {
+    const a = std.testing.allocator;
+    const w = "word word word word word word word word word word ";
+    const out = try renderAs(a, "## H\ntext\n\n" ++ w ++ w ++ w ++ w ++ "\n", 7, .{ .out = undefined, .width = 150 });
+    defer a.free(out);
+    const v = try visible(a, out);
+    defer a.free(v);
+    try std.testing.expect(std.mem.startsWith(u8, v, "H\n\ntext\n\n"));
+    var it = std.mem.splitScalar(u8, v, '\n');
+    while (it.next()) |l| try std.testing.expect(text.width(l) <= 88);
 }
 
 test "without color the text passes through untouched" {

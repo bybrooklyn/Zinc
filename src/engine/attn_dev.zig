@@ -244,6 +244,7 @@ pub const AttnDev = struct {
     m: Dims,
     layers: []?Layer, // by model layer; null for the others
     cap: usize = 0, // tokens the mirror holds
+    not_whole: usize = std.math.maxInt(usize), // from this length on the card has no room for every layer
     meta: Ptr = 0, // [n_tok, -, -, -, cos, sin, cos2, sin2]
     scores: Ptr = 0,
     sel: Ptr = 0,
@@ -554,6 +555,7 @@ pub const AttnDev = struct {
         };
         var sound = a.kept and a.st == st;
         a.kept = false; // until this build is whole
+        if (a.st != st) a.not_whole = std.math.maxInt(usize);
         try a.gpu.segEnd(); // allocating and copying sync the stream: no capture open
         const grow = a.needLong(n + more);
         const shrink = n + more <= long_from and a.long_held > 0; // a long grant back
@@ -566,13 +568,25 @@ pub const AttnDev = struct {
             a.i8 = is_i8;
             var want: usize = 0;
             for (a.layers) |l| want += @intFromBool(l != null);
-            const planned = @max(plan_grant, a.long_held, std.math.mul(usize, a.own_cap orelse max_cap, want * m.tokBytes()) catch std.math.maxInt(usize));
+            const sh0 = if (is_i8) m.shapeI8(a.f8_cfg) else m.shape(nv4, a.f8_cfg);
+            const rm = @max(min_room, if (n > long_from) n / 16 else n / 4); // (a longer prompt drops the mirror anyway)
+            // The plan's share, in bytes: a smaller codec holds more tokens in it. Past it every layer still
+            // goes on the card where the expert cache can make room: one layer on the CPU costs a token
+            // ~9 ms (3070 Ti, 45K tokens, 12-23), far more than the cache's slots win back.
+            const share = @max(plan_grant, a.long_held, std.math.mul(usize, a.own_cap orelse max_cap, want * m.tokBytes()) catch std.math.maxInt(usize));
+            const whole = sh0.bytes(want, std.mem.alignForward(usize, n + more + rm, 8 * m.gsz));
             const keep = keepFree();
-            if (grant) |g| g(@min(planned, (n + more + @max(min_room, n / 4)) * want * m.tokBytes()), keep);
-            const avail = if (B.memInfo()) |mi| mi.free -| keep else std.math.maxInt(usize);
-            const bud = budget orelse @min(avail, planned, a.limit);
-            const sh0 = m.shape(nv4, a.f8_cfg);
-            const rm = @max(min_room, n / 4);
+            const vram = struct {
+                fn past(k: u64) usize {
+                    return if (B.memInfo()) |mi| mi.free -| k else std.math.maxInt(usize);
+                }
+            };
+            var bud = budget orelse @min(share, a.limit);
+            if (budget == null and a.own_cap == null and whole > share and whole <= a.limit and n < a.not_whole) {
+                if (grant) |g| g(whole, keep);
+                if (vram.past(keep) >= whole) bud = whole else a.not_whole = n; // no use asking again past this length
+            } else if (grant) |g| g(@min(bud, whole), keep);
+            if (budget == null) bud = @min(bud, vram.past(keep));
             fit.threads = if (st.pool) |pl| pl.threads.len + 1 else 1;
             const p = if (keys_mode and a.keys_ok and !keysOff() and !vram_only) fit.planKeys(sh0, want, n, more, rm, min_room, bud) else fit.plan(sh0, want, n, more, rm, min_room, bud);
             if (p.layers + p.keys == 0) return error.MirrorDoesNotFit;

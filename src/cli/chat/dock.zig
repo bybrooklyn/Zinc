@@ -272,7 +272,7 @@ pub const Dock = struct {
             var cut: [600]u8 = undefined;
             const nl = std.mem.indexOfScalar(u8, m.name, '\n') orelse m.name.len;
             const t = wrap.truncate(&cut, m.name[0..nl], d.cols - 11);
-            d.put(&r.b, "  {s}{s}{s}  {s}{f}{s}{s}", .{ if (d.color) theme.accent else "", if (i == 0) "Next" else "    ", off, if (m.on) (if (d.color) theme.strong else "") else "", text.safe(t), if (nl < m.name.len) " …" else "", off });
+            d.put(&r.b, "  {s}{s}{s}  {s}{f}{s}{s}", .{ dimOn(d), if (i == 0) "Next" else "    ", off, if (m.on) (if (d.color) "\x1b[1m" else "") else "", text.safe(t), if (nl < m.name.len) " …" else "", off });
             r.end();
         }
         if (v.now.len + v.done.len + v.waiting.len > 0) r.end();
@@ -286,7 +286,7 @@ pub const Dock = struct {
         const show = @min(all.len, @max(1, @min(10, d.rows / 3)));
         const first = @min(at -| (show - 1), all.len - show); // the cursor's row shows
         for (first..first + show) |i| {
-            d.put(&r.b, "{s}{s}{s} ", .{ if (d.color) theme.strong else "", if (i == 0) "›" else " ", off });
+            d.put(&r.b, "{s}{s}{s} ", .{ dimOn(d), if (i == 0) "›" else " ", off });
             if (v.line.len == 0) {
                 var cut: [200]u8 = undefined;
                 d.put(&r.b, "{s}{s}{s}", .{ dim, wrap.truncate(&cut, v.empty, inner), off });
@@ -360,7 +360,7 @@ pub const Dock = struct {
         const bar = 20;
         if (v.read[1] > 0 and w + 2 + bar < have) {
             const n = @min(bar, (v.read[0] * bar + v.read[1] / 2) / v.read[1]);
-            d.put(b, "  {s}", .{if (d.color) theme.accent else ""});
+            d.put(b, "  ", .{});
             for (0..n) |_| b.appendSlice(d.gpa, "━") catch {};
             d.put(b, "{s}{s}", .{ off, dim });
             for (n..bar) |_| b.appendSlice(d.gpa, "─") catch {};
@@ -390,8 +390,7 @@ pub const Dock = struct {
             const level: u8 = if (far <= 1) 2 else if (far <= 3) 1 else 0;
             if (level != was) b.appendSlice(d.gpa, switch (level) {
                 0 => theme.reset,
-                1 => "\x1b[0;36m",
-                else => "\x1b[0;1;36m",
+                else => "\x1b[0;1m",
             }) catch {};
             was = level;
             d.put(b, "{f}", .{text.safe(s[i..j])});
@@ -433,6 +432,10 @@ pub const Dock = struct {
         if (m > 0) if (d.color) d.put(&d.new.b, "{s}{s}{s}{f}{s}{s}", .{ theme.reset, text.sep, theme.accent, text.safe(mode), theme.reset, theme.dim }) else d.put(&d.new.b, "{s}{f}", .{ text.sep, text.safe(mode) });
         d.right(text.width(l) + m, figures);
         if (d.color) d.new.b.appendSlice(d.gpa, theme.reset) catch {};
+    }
+
+    fn dimOn(d: *const Dock) []const u8 {
+        return if (d.color) theme.dim else "";
     }
 
     fn list(d: *Dock, menu: []const Row) void {

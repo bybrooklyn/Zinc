@@ -96,7 +96,7 @@ Reproduce: `just perf --long 8192`, `just perf --long 32768` (history record). S
 | GPTQ + Hadamard rotation (default experts here) | 0.0675 | 89.0% | 6.387 | measured | ecf798a9 |
 | GPTQ + rotation, PLE as q8g32 with hot rows | 0.06425 (BF16 PLE: 0.06512) | | | reported by the owner; no run record in the repo | pending a `zn kld` rerun to cite |
 | Trunk int8 vs true bf16 (prose, 512 tokens) | 0.0291 all int8; 0.0015 with hyper+GDN bf16 | | | measured | `docs/22` |
-| NVFP4 KV vs BF16 KV, real model | TBD (measuring). Tiny model only so far (mean KL ~1e-3) | | | | |
+| K/V format, KL after 32,768 tokens (code / prose, 1,023 positions each): BF16, int8, NVFP4 | 0.0111 / 0.0185, 0.0109 / 0.0190, 0.0195 / 0.0284 | | | measured 2026-12-23 | `docs/35`; the reference is the exact-table bf16-trunk run, so BF16 is not 0 |
 | Per-layer mixed precision (`zn compile`) | TBD (measuring). Not yet run on the real model | | | | |
 | Trellis / LUT formats (`docs/30`) | TBD (measuring). Synthetic only | | | | |
 

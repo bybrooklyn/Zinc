@@ -24,9 +24,11 @@ pub var card_fit: usize = 0;
 /// many of. ZINC_KV_FAST=N, or `card` for card_fit; maxInt: only when RAM asks for it.
 pub var fast_from: usize = std.math.maxInt(usize);
 
-/// Tokens a conversation can have with all of its attention on the card.
+/// Tokens a conversation can have at about full speed: the plan's room, which is counted in BF16,
+/// in the codec chats are kept in. (Past it attention stays on the card at the expert cache's cost.)
 pub fn cardCtx() usize {
-    return if (fast_from == std.math.maxInt(usize)) card_fit else card_fit * 3;
+    const codec = start_codec orelse @import("state.zig").kvCodecEnv();
+    return if (codec == .nvfp4 or fast_from != std.math.maxInt(usize)) card_fit * 3 else if (codec == .int8) card_fit / 10 * 17 else card_fit;
 }
 
 pub fn fastEnv() void {
@@ -140,14 +142,14 @@ fn curTok(n: Need) usize {
 pub fn decide(n: Need) error{ContextTooLargeForMemory}!Choice {
     last_fit = null;
     const cur = curTok(n);
-    const freed: u64 = if (n.codec == .bf16) @as(u64, n.held) * (n.bf16_tok -| n.nv_tok) else 0;
+    const freed: u64 = if (n.codec != .nvfp4) @as(u64, n.held) * (cur -| n.nv_tok) else 0;
     if (n.codec == .bf16 and n.held > n.fast and n.nv_tok < n.bf16_tok and fitsTok(n, n.nv_tok, freed)) return .nvfp4;
     // BF16 first: a request that fits in BF16 stays exact, past `after` or not
     // (NVFP4 loses the GPU prefill-attention path, prefill_dev.zig). Once BF16
     // would not fit: past `after`, NVFP4 from the first (new) token if it fits;
     // at or below it, BF16 or refuse (nvfp4_after = never refuses instead).
     if (fitsTok(n, cur, 0)) return .keep;
-    if (n.codec == .bf16 and n.nv_tok < n.bf16_tok and n.total > n.after) {
+    if (n.codec != .nvfp4 and n.nv_tok < cur and n.total > n.after) {
         if (fitsTok(n, n.nv_tok, freed)) return .nvfp4;
         return refuse(n, n.nv_tok, freed);
     }
@@ -175,8 +177,8 @@ pub fn reach(model: *const Model, st: *const State, total: usize, as: Choice) us
     if (st.kv_f32) return std.math.maxInt(usize);
     const n = need(model, st, total);
     const free = n.avail orelse return std.math.maxInt(usize);
-    const sw = as == .nvfp4 and n.codec == .bf16;
-    const freed: u64 = if (sw) @as(u64, n.held) * (n.bf16_tok -| n.nv_tok) else 0;
+    const sw = as == .nvfp4 and n.codec != .nvfp4;
+    const freed: u64 = if (sw) @as(u64, n.held) * (curTok(n) -| n.nv_tok) else 0;
     const grow = (free +| freed) / @max(1, (if (sw) n.nv_tok else curTok(n)) + n.key_tok);
     return n.held +| @as(usize, @intCast(@min(grow, std.math.maxInt(usize))));
 }
@@ -254,7 +256,7 @@ pub fn budgetFit(model: *const Model) ?usize {
         .int8 => tokenBytes(model, if (model.cfg.head_dim % int8kv.blk == 0) .int8 else .nvfp4),
     };
     const fit: usize = @intCast(@min(cap / @max(1, tok + key), std.math.maxInt(usize)));
-    if (codec != .bf16 or model.cfg.head_dim % nvfp4.blk != 0 or fit <= nvfp4_after) return fit;
+    if (codec == .nvfp4 or model.cfg.head_dim % nvfp4.blk != 0 or fit <= nvfp4_after) return fit;
     return @max(fit, @as(usize, @intCast(@min(cap / @max(1, tokenBytes(model, .nvfp4) + key), std.math.maxInt(usize)))));
 }
 
@@ -277,7 +279,7 @@ pub fn gatherRam(model: *const Model, st: *const State, total: usize) u64 {
     return @min(total, pf.max_gather) * 4 * c.num_kv_heads * c.head_dim;
 }
 
-/// Re-encode st's BF16 KV rows as NVFP4, a layer at a time (its BF16 pages go back before
+/// Re-encode st's BF16 or int8 KV rows as NVFP4, a layer at a time (its old pages go back before
 /// the next layer's are encoded), pages spread over the pool, and switch the state's codec.
 /// (One thread took ~15 s at 131072 tokens.)
 pub fn toNvfp4(st: *State, model: *const Model) !void {
@@ -286,11 +288,12 @@ pub fn toNvfp4(st: *State, model: *const Model) !void {
     const hd = c.head_dim;
     if (hd % nvfp4.blk != 0 or hd > max_hd) return error.UnsupportedHeadDim;
     for (st.layers) |*ls| if (ls.attn) |*as| {
-        for ([_][2]*@TypeOf(as.k){ .{ &as.k, &as.k4 }, .{ &as.v, &as.v4 } }) |p| {
+        const eight = st.kv_codec == .int8;
+        for ([_][2]*@TypeOf(as.k){ .{ if (eight) &as.k8 else &as.k, &as.k4 }, .{ if (eight) &as.v8 else &as.v, &as.v4 } }) |p| {
             const src = p[0];
             const dst = p[1];
             try dst.resetTo(st.allocator, src.len);
-            var job: Job = .{ .src = src, .dst = dst, .nkv = c.num_kv_heads, .hd = hd };
+            var job: Job = .{ .src = src, .dst = dst, .nkv = c.num_kv_heads, .hd = hd, .eight = eight };
             if (st.pool) |pl| pl.run(dst.pages.items.len, &job, Job.work) else for (0..dst.pages.items.len) |i| Job.work(&job, i);
             src.truncate(0);
             src.trim();
@@ -307,6 +310,7 @@ pub const Job = struct {
     dst: *@import("../kv/pages.zig").Rows,
     nkv: usize,
     hd: usize,
+    eight: bool = false, // src holds int8 rows
     pub fn work(p: *anyopaque, i: usize) void {
         const j: *Job = @ptrCast(@alignCast(p));
         const rb = nvfp4.rowBytes(j.hd);
@@ -314,10 +318,10 @@ pub const Job = struct {
         const t0 = i * j.dst.pageRows();
         var row: [max_hd]f32 = undefined;
         for (0..out.len / j.dst.row_bytes) |k| {
-            const in = std.mem.bytesAsSlice(u16, j.src.row(t0 + k));
+            const in = j.src.row(t0 + k);
             const o = out[k * j.dst.row_bytes ..];
             for (0..j.nkv) |h| {
-                for (row[0..j.hd], in[h * j.hd ..][0..j.hd]) |*x, b| x.* = bf16ToF32(b);
+                if (j.eight) int8kv.decodeRow(in[h * int8kv.rowBytes(j.hd) ..][0..int8kv.rowBytes(j.hd)], row[0..j.hd]) else for (row[0..j.hd], std.mem.bytesAsSlice(u16, in)[h * j.hd ..][0..j.hd]) |*x, b| x.* = bf16ToF32(b);
                 nvfp4.encodeRow(row[0..j.hd], o[h * rb ..][0..rb]);
             }
         }
@@ -326,6 +330,15 @@ pub const Job = struct {
 
 /// The codec a state starting fresh uses (`--kv`; tests set it per state).
 pub var start_codec: ?KvCodec = null;
+
+/// Int8 where nothing else was asked for and CUDA serves: half of BF16's room in RAM and VRAM, KL
+/// against BF16 K/V under 0.001 after 33K tokens (docs/35). Vulkan, Metal and a CPU run have no
+/// int8 attention of their own and stay on BF16.
+pub fn pickStart(gpu: bool) void {
+    if (start_codec != null or @import("../sys/pc.zig").c.getenv("ZINC_KV") != null) return;
+    const hal = @import("../gpu/hal.zig");
+    if (gpu and @import("placement.zig").lendsHere() and hal.Backend.deviceCount() > 0 and !hal.vulkan()) start_codec = .int8;
+}
 
 /// MemAvailable from /proc/meminfo.
 pub fn procAvail() ?u64 {
@@ -362,4 +375,16 @@ test "past what the card holds a chat goes on in the small format, a new prompt 
     m = n;
     m.fast = std.math.maxInt(usize);
     try std.testing.expectEqual(Choice.keep, try decide(m));
+}
+
+test "int8 K/V: re-encoded as NVFP4 where the RAM asks for it, the values kept" {
+    const n: Need = .{ .held = 200_000, .total = 300_000, .codec = .int8, .bf16_tok = 20480, .nv_tok = 5920, .i8_tok = 11520, .key_tok = 0, .avail = 200 << 20, .after = 131072, .margin = 0 };
+    try std.testing.expectEqual(Choice.nvfp4, try decide(n));
+    var m = n;
+    m.avail = 4 << 30;
+    try std.testing.expectEqual(Choice.keep, try decide(m));
+    m = n;
+    m.total = 100_000;
+    m.held = 10_000;
+    try std.testing.expectError(error.ContextTooLargeForMemory, decide(m));
 }

@@ -120,6 +120,7 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         engine.placement.want.dflash, engine.placement.want.dflash_bf16 = DFlash.wantFor(df_prec, b);
     }
     engine.placement.want.ctx = ctx;
+    engine.kv_room.pickStart(gpu_spec.mode != .off);
     if (engine.kv_room.start_codec) |sc| engine.placement.want.kv = switch (sc) {
         .bf16 => .bf16,
         .nvfp4 => .nvfp4,

@@ -48,6 +48,7 @@ pub fn all(c: *Chat) !void {
             },
         }
     }
+    if (c.recovered > 0) try c.note("This task was cut off in the middle. Its steps are back; say \"go on\" to finish it.", .{});
     try c.log.flush();
 }
 
@@ -88,12 +89,9 @@ fn older(a: Allocator, name: []const u8, args: std.json.ObjectMap, got_in: []con
         const end = got[if (nl) |n| n + 1 else 0..];
         const ok = std.mem.eql(u8, end, "[exit 0]");
         const body = got[0 .. nl orelse 0];
-        var cmd = cs.str(args, "command") orelse "";
-        if (std.mem.startsWith(u8, cmd, "cd /")) if (std.mem.indexOf(u8, cmd, " && ")) |i| {
-            cmd = cmd[i + 4 ..];
-        };
+        const cmd = cs.str(args, "command") orelse "";
         return .{
-            .sum = try std.mem.concat(a, u8, &.{ "Ran ", cmd[0 .. std.mem.indexOfScalar(u8, cmd, '\n') orelse cmd.len] }),
+            .sum = try std.mem.concat(a, u8, &.{ "Ran ", @import("coder.zig").headline(cmd, "/") }),
             .show = try @import("coder.zig").ending(a, if (ok) "" else std.mem.trim(u8, end, "[]"), body, 3),
             .ok = ok,
         };

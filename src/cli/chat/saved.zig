@@ -262,14 +262,14 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     }
     const back = @import("journal.zig").recover(c, conv.id);
     c.recovered = back;
-    if (back > 0) try c.note("The last task was cut off in the middle. Its {d} steps are back; say \"go on\" to finish it.", .{back});
     if (c.coder != null) try c.setSystemText(c.system_user); // also where the stored one had none
     c.conv_id = try c.gpa.dupe(u8, conv.id);
     c.conv_title = try c.gpa.dupe(u8, conv.title);
     if (c.convo.system.len == 0) try c.setSystemText(c.system_user); // the rules and instructions of this chat
     if (c.coder) |k| try k.project.undo.open(conv.id);
     c.weigh();
-    try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, c.convo.msgs.items.len });
+    const term = @import("term.zig");
+    if (!term.editable(0) or !term.editable(1)) try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, c.convo.msgs.items.len });
 }
 
 fn ran(o: std.json.ObjectMap, tools: []const []const u8) bool {

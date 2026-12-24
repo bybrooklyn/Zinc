@@ -34,7 +34,7 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
         var out: [8][]const u8 = undefined;
         for (&out, 0..) |*o, i| {
             const w: @TypeOf(with) = @bitCast(@as(u3, i));
-            o.* = files_json ++ "," ++ @import("helper.zig").json ++ (if (w.run) "," ++ run_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
+            o.* = files_json ++ "," ++ search_json ++ "," ++ @import("helper.zig").json ++ (if (w.run) "," ++ run_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
         }
         break :blk out;
     };
@@ -46,7 +46,11 @@ const skill_json =
 ;
 
 const run_json =
-    \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: search (rg, grep, ls), build, test, git, installs, downloads. A sandbox: the web works and other folders can be read when the command names them; this computer's services, the local network and the user's logins do not. Background processes end with the command. Over 32 KB of output keeps its start and end, and says where all of it is saved: read_file it. Paths show without the project's folder.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins: git push, gh, changing another folder, a program with a window or its own data"},"timeout":{"type":"integer","description":"seconds, 120 if not given; more only for a long build"}},"required":["command"]}}}
+    \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: build, test, git, installs, downloads, anything search cannot do. A sandbox: the web works and other folders can be read when the command names them; this computer's services, the local network and the user's logins do not. Background processes end with the command. Over 32 KB of output keeps its start and end, and says where all of it is saved: read_file it. Paths show without the project's folder.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins: git push, gh, changing another folder, a program with a window or its own data"},"timeout":{"type":"integer","description":"seconds, 120 if not given; more only for a long build"}},"required":["command"]}}}
+;
+
+const search_json =
+    \\{"type":"function","function":{"name":"search","description":"Find text in the project's files by regex, or with only glob list files by name. Ignored and binary files are skipped. Use it instead of grep.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"folder or file"},"glob":{"type":"string","description":"*.zig"}}}}}
 ;
 
 const files_json =
@@ -184,6 +188,7 @@ pub const Coder = struct {
             return ask_zig.run(a, o, sink.ctx, f);
         }
         if (std.mem.eql(u8, x.name, "skill")) return c.skill(a, o);
+        if (std.mem.eql(u8, x.name, "search")) return @import("../../tools/search_out.zig").call(a, &c.project, o, .{ .f = sink.stop, .ctx = sink.ctx });
         const path = tool.str(o, "path") orelse return bad(a, x.name, "path is missing");
         if (std.mem.eql(u8, x.name, "read_file")) {
             const in = try c.ofSkill(a, path);
@@ -475,13 +480,37 @@ pub fn changes(a: Allocator, o: std.json.ObjectMap) !union(enum) { ok: []const e
 }
 
 /// A command in one line: its first, without the `cd` to where it runs anyway.
-fn headline(cmd: []const u8, root: []const u8) []const u8 {
-    var s = cmd;
-    if (std.mem.startsWith(u8, s, "cd ") and std.mem.startsWith(u8, s[3..], root)) {
-        const rest = std.mem.trimStart(u8, s[3 + root.len ..], " ");
-        if (std.mem.startsWith(u8, rest, "&& ")) s = std.mem.trimStart(u8, rest[3..], " ");
+/// The command as its step is named: without the way to the project, without headings (`echo
+/// "=== x ==="`) and what they are joined with, its first line.
+pub fn headline(cmd: []const u8, root: []const u8) []const u8 {
+    var s = std.mem.trim(u8, cmd, " \n");
+    while (true) {
+        const go = std.mem.startsWith(u8, s, "cd ") and std.mem.startsWith(u8, std.mem.trimStart(u8, s[3..], "\"'"), root);
+        if (!go and !std.mem.startsWith(u8, s, "echo ")) break;
+        var i: usize = 3;
+        var q: u8 = 0;
+        while (i < s.len) : (i += 1) {
+            if (q != 0) {
+                if (s[i] == q) q = 0;
+            } else if (s[i] == '"' or s[i] == '\'') q = s[i] else if (std.mem.indexOfScalar(u8, ";&\n|>", s[i]) != null) break;
+        }
+        if (i >= s.len or s[i] == '|' or s[i] == '>') break; // echo x > file does something
+        const rest = std.mem.trimStart(u8, s[i..], ";&\n ");
+        if (rest.len == 0) break;
+        s = rest;
     }
     return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
+}
+
+test "a command's step is named by what it does" {
+    for ([_][2][]const u8{
+        .{ "cd /w/p && make test", "make test" },
+        .{ "echo \"=== a; b ===\"; grep -n x f; echo \"=== c\"", "grep -n x f; echo \"=== c\"" },
+        .{ "cd /w/p && echo '--- x' && ls\npwd", "ls" },
+        .{ "echo hi", "echo hi" },
+        .{ "echo x > a", "echo x > a" },
+        .{ "cd /other && ls", "cd /other && ls" },
+    }) |t| try std.testing.expectEqualStrings(t[1], headline(t[0], "/w/p"));
 }
 
 /// `end`, how much is left out, and the last `n` lines.
@@ -543,6 +572,7 @@ pub fn isProject(dir: []const u8, home: []const u8) bool {
 
 test {
     _ = @import("coder_test.zig");
+    _ = @import("find_test.zig");
     _ = takeback;
     _ = rules;
     _ = judge;

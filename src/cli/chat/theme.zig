@@ -16,8 +16,6 @@ pub const Theme = struct {
     user: Tone = .{},
     add: Tone = .{},
     del: Tone = .{},
-    /// inline code: its background and colour
-    code: Tone = .of("\x1b[36m"),
     bg: ?[3]u8 = null,
     pictures: bool = false, // the terminal draws them (pictures.zig)
 
@@ -42,12 +40,9 @@ const Rgb = [3]u8;
 /// The tones for a background. `full`: the terminal has 24-bit colour.
 pub fn from(bg: Rgb, full: bool) Theme {
     const light = @as(u32, bg[0]) * 3 + @as(u32, bg[1]) * 6 + bg[2] > 1280;
-    var t: Theme = .{ .panel = tone(bg, light, 6, full), .user = tone(bg, light, 11, full), .code = tone(bg, light, 13, full) };
+    var t: Theme = .{ .panel = tone(bg, light, 6, full), .user = tone(bg, light, 11, full) };
     t.add = mix(bg, if (light) .{ 0, 160, 60 } else .{ 40, 200, 90 }, 16, full);
     t.del = mix(bg, if (light) .{ 220, 30, 30 } else .{ 230, 60, 60 }, 16, full);
-    const ink = if (light) "\x1b[38;5;94m" else "\x1b[38;5;223m";
-    @memcpy(t.code.b[t.code.n..][0..ink.len], ink);
-    t.code.n += ink.len;
     return t;
 }
 

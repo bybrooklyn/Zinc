@@ -20,7 +20,7 @@ test "coder: the tools are valid JSON and name what run() knows" {
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ar.deinit();
     const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), coder.toolsJson(.{ .run = true, .user = true, .skill = true }), .{});
-    const names = [_][]const u8{ "read_file", "edit_file", "write_file", "task", "run_command", "skill", "ask_user" };
+    const names = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "skill", "ask_user" };
     try testing.expectEqual(names.len - 3, (try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), coder.toolsJson(.{}), .{})).array.items.len);
     try testing.expectEqual(names.len, v.array.items.len);
     for (v.array.items, names) |t, n| try testing.expectEqualStrings(n, t.object.get("function").?.object.get("name").?.string);
@@ -511,7 +511,7 @@ test "coder: a step's line has no cd to the project; -p's time limit leaves time
     g.k.end_ns = now + 4 * std.time.ns_per_s;
     const args = try std.fmt.allocPrint(a, "{{\"command\":\"cd {s} && echo a; sleep 30\"}}", .{g.k.project.root});
     const r = try g.k.call(a, .{ .id = "1", .name = "run_command", .args = args }, sink);
-    try testing.expectEqualStrings("Ran echo a; sleep 30", S.line);
+    try testing.expectEqualStrings("Ran sleep 30", S.line); // (nor a heading)
     try has(r.text, "a\n[stopped after ");
     try testing.expect(std.Io.Clock.awake.now(io).nanoseconds < now + 3500 * std.time.ns_per_ms);
 }

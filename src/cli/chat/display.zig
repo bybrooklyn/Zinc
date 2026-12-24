@@ -164,7 +164,8 @@ pub const Display = struct {
         const tone = d.th.user.seq();
         for (try Renderer.lines(arena.allocator(), line, w - 4, .{ .out = undefined, .cell = true, .markdown = false, .base = tone })) |l| {
             if (tone.len > 0) try d.out.print("{s}\x1b[{d}X", .{ tone, w });
-            try d.out.print("\x1b[36m▌\x1b[39m {s}\x1b[0m\n", .{l});
+            // the tone sets it off; with none, a faint bar
+            try d.out.print("{s} {s}\x1b[0m\n", .{ if (tone.len > 0) " " else "\x1b[2m▌\x1b[39m", l });
         }
         try d.out.flush();
     }
@@ -375,7 +376,7 @@ pub const Display = struct {
         if (!asked) {
             var s = tools.oneLine(a, &buf, call.name, args, sum);
             if (hunk) s = s[0 .. std.mem.lastIndexOf(u8, s, " at line ") orelse s.len]; // the change has the number
-            try d.bullet(if (ok) "\x1b[32m" else "\x1b[31m");
+            try d.bullet(if (ok) "\x1b[2m" else "\x1b[31m");
             try d.stepLine(s, how, !ok);
         } else if (!ok and how.len > 0) try d.under(how, 1, true);
         const look: tools.Look = .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th };
@@ -481,7 +482,7 @@ pub const Display = struct {
         try d.gap(.step);
         d.started = true;
         var it = std.mem.splitScalar(u8, what, '\n');
-        try d.bullet("\x1b[36m");
+        try d.bullet("\x1b[2m");
         const first = it.first();
         const verb = if (d.color) std.mem.indexOfScalar(u8, first, ' ') orelse 0 else 0;
         if (verb > 0) try d.out.print("\x1b[1m{f}\x1b[0m", .{text.safe(first[0..verb])});
@@ -561,7 +562,7 @@ pub const Display = struct {
             if (!d.asked) { // a server tool: the whole call
                 try d.closeThinkingLocked();
                 try d.gap(.step);
-                try d.bullet("\x1b[36m");
+                try d.bullet("\x1b[2m");
                 try d.out.print("{s}{f}{s} {f}\n", .{ if (d.color) "\x1b[1m" else "", text.safe(name), if (d.color) "\x1b[0m" else "", text.safe(args) });
             }
             try d.out.flush();
