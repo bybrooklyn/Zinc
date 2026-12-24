@@ -9,7 +9,7 @@ const File = std.Io.File;
 pub const Got = enum { yes, no, never }; // never: this drive has none, or it is another drive
 
 /// `to` becomes a copy of all of `from`.
-pub fn clone(from: i32, to: i32) Got {
+pub fn clone(from: File.Handle, to: File.Handle) Got {
     if (comptime @import("builtin").os.tag != .linux) return .never;
     return switch (linux.errno(linux.ioctl(to, 0x40049409, @intCast(from)))) { // FICLONE
         .SUCCESS => .yes,
