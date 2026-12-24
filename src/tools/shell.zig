@@ -35,6 +35,26 @@ pub const Options = struct {
     timeout_s: u32 = 120,
     stop: ?*const fn (*anyopaque) bool = null, // asked every 50 ms: true ends the command
     stop_ctx: *anyopaque = &.{},
+    log: ?*Log = null,
+};
+
+/// A file with the output as it comes, from the moment somebody wants one: what came before goes first.
+pub const Log = struct {
+    want: std.atomic.Value(bool) = .init(false),
+    path: []const u8 = "", // set before `want`
+    file: ?std.Io.File = null,
+
+    fn follow(l: *Log, io: std.Io, so_far: []const u8, new: []const u8) void {
+        if (!l.want.load(.acquire)) return;
+        const first = l.file == null;
+        if (first) l.file = std.Io.Dir.cwd().createFile(io, l.path, .{}) catch return;
+        l.file.?.writeStreamingAll(io, if (first) so_far else new) catch {};
+    }
+
+    fn close(l: *Log, io: std.Io) void {
+        if (l.file) |f| f.close(io);
+        l.file = null;
+    }
 };
 
 pub const End = enum { exited, timeout, stopped };
@@ -420,7 +440,12 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
     var deadline = t0 + @as(i64, o.timeout_s) * 1000;
     var over = false;
     var buf: [65536]u8 = undefined;
+    defer if (o.log) |l| {
+        l.follow(io, out.all.items, ""); // wanted in its last moment
+        l.close(io);
+    };
     while (fds[0].fd >= 0 or fds[1].fd >= 0) {
+        if (o.log) |l| l.follow(io, out.all.items, "");
         if (o.stop) |f| if (f(o.stop_ctx)) return .stopped;
         if (ms(io) >= deadline) return if (over) .exited else .timeout;
         if (w.net) |n| if (n.waiting()) |host| {
@@ -435,7 +460,10 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
         if (libc.poll(&fds, fds.len, 50) < 0) continue;
         if (fds[0].fd >= 0 and fds[0].revents != 0) {
             const n = libc.read(fds[0].fd, &buf, buf.len);
-            if (n <= 0) fds[0].fd = -1 else try out.add(a, buf[0..@intCast(n)]);
+            if (n <= 0) fds[0].fd = -1 else {
+                try out.add(a, buf[0..@intCast(n)]);
+                if (o.log) |l| l.follow(io, out.all.items, buf[0..@intCast(n)]);
+            }
         }
         if (fds[1].revents != 0) {
             fds[1].fd = -1;
@@ -450,6 +478,7 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
 
 test {
     _ = @import("shell_test.zig");
+    _ = @import("jobs.zig");
     _ = @import("squeeze.zig");
     _ = gitbox;
     _ = net_zig;

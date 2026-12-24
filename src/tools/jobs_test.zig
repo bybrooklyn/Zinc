@@ -1,0 +1,89 @@
+//! jobs.zig in the real sandbox (skipped where bubblewrap does not work).
+const std = @import("std");
+const jobs = @import("jobs.zig");
+const shell = @import("shell.zig");
+const Box = @import("shell_test.zig").Box;
+const testing = std.testing;
+const io = testing.io;
+
+fn options(b: *Box, cmd: []const u8) !shell.Options {
+    return .{ .root = b.root, .command = cmd, .cache = b.cache, .tmp = try std.fmt.allocPrint(b.ar.allocator(), "{s}/../tmp/1", .{b.root}) };
+}
+
+fn until(j: *jobs.Job) !void {
+    for (0..200) |_| {
+        if (j.done.load(.acquire)) return;
+        try std.Io.sleep(io, .fromMilliseconds(50), .awake);
+    }
+    return error.StillRunning;
+}
+
+test "jobs: one that is waited for gives its result, and leaves no file" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    var s: jobs.Jobs = .{ .gpa = testing.allocator, .io = io };
+    defer s.deinit();
+    const j = try s.start("echo", try options(&b, "echo one; exit 3"));
+    defer j.drop();
+    try testing.expect(try s.wait(j, .{ .limit_s = 20 }));
+    const r = try j.got;
+    try testing.expectEqualStrings("one\n", r.text);
+    try testing.expect(r.code == 3 and s.running() == 0 and s.news() == null);
+    try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "tmp/1/job-1.txt", .{}));
+}
+
+test "jobs: Ctrl+B and the time limit send it to the background; it goes on, and its file has all of it" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    var s: jobs.Jobs = .{ .gpa = testing.allocator, .io = io };
+    defer s.deinit();
+    const press = struct {
+        fn f(x: *jobs.Jobs) void {
+            while (!x.waits.load(.acquire)) std.Thread.yield() catch {};
+            x.key.store(true, .release);
+        }
+    }.f;
+    const one = try s.start("one", try options(&b, "echo before; sleep 0.6; echo after"));
+    const th = try std.Thread.spawn(.{}, press, .{&s});
+    try testing.expect(!try s.wait(one, .{ .limit_s = 20, .leave = &s.key }));
+    th.join();
+    try testing.expect(!s.key.load(.acquire) and !s.waits.load(.acquire) and one.id == 1 and s.running() == 1);
+    const two = try s.start("two", try options(&b, "sleep 1.5; echo late"));
+    try testing.expect(!try s.wait(two, .{ .limit_s = 1 }));
+    try until(one);
+    try until(two);
+    for ([_][]const u8{ "before\nafter\n", "late\n" }, 1..) |want, n| {
+        const p = try std.fmt.allocPrint(b.ar.allocator(), "tmp/1/job-{d}.txt", .{n});
+        try testing.expectEqualStrings(want, try b.tmp.dir.readFileAlloc(io, p, b.ar.allocator(), .limited(1 << 16)));
+    }
+    try testing.expect(s.news().? == one);
+    one.told = true;
+    try testing.expect(s.news().? == two and s.get(2).? == two and s.running() == 0);
+}
+
+test "jobs: Ctrl+C ends one; without a place for its output the limit does; the rest end with the chat" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    var s: jobs.Jobs = .{ .gpa = testing.allocator, .io = io };
+    defer s.deinit();
+    const yes = struct {
+        fn f(_: *anyopaque) bool {
+            return true;
+        }
+    }.f;
+    const one = try s.start("one", try options(&b, "sleep 60"));
+    defer one.drop();
+    try testing.expect(try s.wait(one, .{ .limit_s = 20, .stop = yes }));
+    try testing.expect((try one.got).end == .stopped and !one.late);
+    var o = try options(&b, "sleep 60");
+    o.tmp = null;
+    const two = try s.start("two", o);
+    defer two.drop();
+    try testing.expect(try s.wait(two, .{ .limit_s = 1 }));
+    try testing.expect(two.late);
+    const three = try s.start("three", try options(&b, "sleep 60"));
+    try testing.expect(try s.leave(three)); // still running when deinit comes
+}

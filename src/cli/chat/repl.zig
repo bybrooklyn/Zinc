@@ -872,6 +872,7 @@ pub const Chat = struct {
             .skills => try skills_zig.show(c),
             .mcp => |arg| try mcp_zig.run(c, arg),
             .hooks => |arg| try c.showHooks(arg),
+            .tasks => |arg| try @import("tasks.zig").command(c, arg),
             .find => |text| try find_zig.run(c, text),
         }
         const setting = cmd == .temp or cmd == .top_p or cmd == .top_k or cmd == .presence or cmd == .frequency or cmd == .repetition or cmd == .seed or (cmd == .max and cmd.max != null) or (cmd == .think and cmd.think != null);

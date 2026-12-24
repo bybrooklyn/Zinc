@@ -113,6 +113,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             b.ahead();
         },
         .wake => b.ahead(),
+        .job => try b.job(),
     };
 }
 
@@ -192,6 +193,22 @@ const Composer = struct {
         b.dock.lock();
         b.tidy = false;
         b.dock.unlock();
+    }
+
+    /// A command in the background ended while nobody worked: the model hears of it and goes on.
+    fn job(b: *Composer) !void {
+        const c = b.c;
+        const k = c.coder orelse return;
+        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+        defer ar.deinit();
+        const t = try k.news(ar.allocator());
+        if (t.len == 0) return;
+        try c.pasted.note(c.gpa, &.{try ar.allocator().dupe(u8, t)}); // a program's words, not the user's
+        try c.note("{s}", .{t[1 .. std.mem.indexOf(u8, t, ". All it printed") orelse t.len - 1]});
+        _ = try oneLine(c, t);
+        c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
+        b.room();
+        b.ahead();
     }
 
     fn wanted(ctx: *anyopaque) bool {
@@ -288,6 +305,7 @@ const Composer = struct {
                 return;
             }
             _ = b.dock.resize();
+            if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null) b.push(.job) catch {};
             if (!more) b.draw(&sb);
         }
     }
@@ -370,6 +388,11 @@ const Composer = struct {
                 _ = try b.ed.apply(k);
             },
             .clear_screen => b.dock.clear(),
+            .background => if (b.jobs()) |s| {
+                if (s.waits.load(.acquire)) s.key.store(true, .release) else _ = try b.ed.apply(.left);
+            } else {
+                _ = try b.ed.apply(.left);
+            },
             .back_tab => if (b.c.coder) |x| {
                 b.say(x.nextMode());
             },
@@ -550,6 +573,10 @@ const Composer = struct {
         return text.completePrefix(b.text_b[0..b.text_n]);
     }
 
+    fn jobs(b: *const Composer) ?*@import("../../tools/jobs.zig").Jobs {
+        return if (b.c.coder) |k| k.jobs else null;
+    }
+
     fn turn(b: *const Composer, now: i64) []const u8 {
         return spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 250 else 100)), spin.len))];
     }
@@ -594,6 +621,9 @@ const Composer = struct {
             var ca: [16]u8 = undefined;
             var cb: [16]u8 = undefined;
             if (sb.read[1] > 0) v.hint = std.fmt.bufPrint(&rb, "{s} of {s}", .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch "";
+            if (sb.read[1] == 0) if (b.jobs()) |s| if (s.waits.load(.acquire) and now - b.lit_at > 2000) {
+                v.hint = "ctrl+b to the background";
+            };
             b.pace.see(sb.tokens, now);
             v.figures = b.figures(&nb, now - b.since, b.pace.shown, b.pace.speed(now));
         } else if (b.tidy) {
@@ -626,6 +656,7 @@ const Composer = struct {
         v.aside = aw.written();
         var uw: std.Io.Writer.Allocating = .init(ar.allocator());
         b.c.disp.crew.rows(&uw.writer, b.dock.cols, b.dock.color, b.turn(now), now) catch {};
+        if (b.jobs()) |s| @import("tasks.zig").rows(s, &uw.writer, b.dock.cols, b.dock.color, b.turn(now)) catch {};
         v.under = uw.written();
         b.dock.draw(v);
     }

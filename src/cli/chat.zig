@@ -530,6 +530,9 @@ const Ctx = struct {
                 const dir = try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) });
                 k.cache = try std.fmt.allocPrint(x.arena, "{s}/run-home", .{dir});
                 k.tmp = try coder_zig.ownTmp(x.arena, x.io, try std.fmt.allocPrint(x.arena, "{s}/run-tmp", .{dir}));
+                const jobs = try x.arena.create(@import("../tools/jobs.zig").Jobs);
+                jobs.* = .{ .gpa = x.gpa, .io = x.io };
+                k.jobs = jobs;
             }
             return true;
         }

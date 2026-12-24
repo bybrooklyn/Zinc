@@ -20,8 +20,8 @@ test "coder: the tools are valid JSON and name what run() knows" {
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ar.deinit();
     const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), coder.toolsJson(.{ .run = true, .user = true, .skill = true }), .{});
-    const names = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "skill", "ask_user" };
-    try testing.expectEqual(names.len - 3, (try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), coder.toolsJson(.{}), .{})).array.items.len);
+    const names = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user" };
+    try testing.expectEqual(names.len - 4, (try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), coder.toolsJson(.{}), .{})).array.items.len);
     try testing.expectEqual(names.len, v.array.items.len);
     for (v.array.items, names) |t, n| try testing.expectEqualStrings(n, t.object.get("function").?.object.get("name").?.string);
 }
@@ -317,6 +317,44 @@ test "coder: a command runs in the project after a yes; its result has the exit 
     try has(g.s.seen.items[1], "The user said no to this command.");
     try has(g.s.seen.items[1], "out\\n[exit 4]");
     try has(g.out.written(), "echo hi > made; echo out; exit 4"); // all of it, before the question
+}
+
+test "coder: a command that deletes a file of the user's is told so, with a copy; its own file is its own" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const one = "{\\\"command\\\":\\\"echo x > own.txt; mv moved.txt there.txt; rm mine.txt\\\"}";
+    const two = "{\\\"command\\\":\\\"rm own.txt; cat /tmp/deleted/mine.txt\\\"}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", one }}), comptime calls(&.{.{ "run_command", two }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "mine.txt", .data = "the user's\n" });
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "moved.txt", .data = "goes elsewhere\n" });
+    try g.c.send("go");
+    try has(g.s.seen.items[1], "[This deleted files that were here before you: mine.txt. Unless the user asked");
+    const last = g.s.seen.items[2];
+    try has(last, "the user's\\n[exit 0]");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, last, "This deleted files"));
+}
+
+test "coder: a command meant for the background gives the turn back, and its end comes with a later result" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const one = "{\\\"command\\\":\\\"echo first; sleep 3; echo late; exit 5\\\",\\\"background\\\":true}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", one }}), comptime calls(&.{.{ "background", "{\\\"job\\\":1}" }}), comptime calls(&.{.{ "background", "{\\\"job\\\":2}" }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    try has(g.s.seen.items[1], "It runs in the background as job 1.");
+    try has(g.s.seen.items[2], "first\\nlate\\n[exit 5 after 3 s]");
+    try has(g.s.seen.items[3], "there is no job 2");
 }
 
 test "coder: what stands before the next message goes ahead of it, the same bytes, for no token" {

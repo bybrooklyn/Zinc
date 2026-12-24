@@ -283,7 +283,7 @@ pub const Editor = struct {
                 if (e.buf.items.len == 0) return .eof;
                 if (e.cur < e.buf.items.len) e.remove(e.cur, text.next(e.buf.items, e.cur));
             },
-            .left => e.cur = text.prev(e.buf.items, e.cur),
+            .left, .background => e.cur = text.prev(e.buf.items, e.cur),
             .right => e.cur = text.next(e.buf.items, e.cur),
             .home => e.cur = e.lineStart(e.cur),
             .end => e.cur = e.lineEnd(e.cur),

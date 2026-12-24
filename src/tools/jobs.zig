@@ -1,0 +1,224 @@
+//! Commands in threads of their own. The agent waits for one as long as it likes; one it no
+//! longer waits for (Ctrl+B, its time limit, the model's own wish) goes on in the background,
+//! and its output goes into a file that the model can read.
+const std = @import("std");
+const shell = @import("shell.zig");
+const Allocator = std.mem.Allocator;
+const Flag = std.atomic.Value(bool);
+const win = @import("builtin").os.tag == .windows;
+
+pub const max = 8; // in the background at once
+
+pub const Job = struct {
+    ar: std.heap.ArenaAllocator,
+    io: std.Io,
+    name: []const u8, // the command's first line
+    id: u32 = 0, // 0: it never went to the background
+    o: shell.Options,
+    ask: ?*const fn (*anyopaque, []const u8) bool, // may it reach this host? Only while somebody waits
+    ask_ctx: *anyopaque,
+    got: anyerror!shell.Out = error.Unfinished,
+    log: shell.Log = .{},
+    over: [2]std.c.fd_t = .{ -1, -1 }, // a byte once it ended
+    done: Flag = .init(false),
+    halt: Flag = .init(false),
+    late: bool = false, // halted by its time limit
+    told: bool = false, // the model knows that it ended
+    busy: std.atomic.Mutex = .unlocked, // for the two below
+    asking: bool = false,
+    back: bool = false,
+    from: i64,
+    thread: std.Thread = undefined,
+
+    fn lock(j: *Job) void {
+        while (!j.busy.tryLock()) std.atomic.spinLoopHint();
+    }
+
+    fn work(j: *Job) void {
+        j.got = shell.run(j.ar.allocator(), j.io, j.o);
+        j.done.store(true, .release);
+        _ = std.c.write(j.over[1], "x", 1);
+    }
+
+    fn halted(ctx: *anyopaque) bool {
+        const j: *Job = @ptrCast(@alignCast(ctx));
+        return j.halt.load(.acquire);
+    }
+
+    fn may(ctx: *anyopaque, host: []const u8) bool {
+        const j: *Job = @ptrCast(@alignCast(ctx));
+        const f = j.ask orelse return false;
+        j.lock();
+        const alone = j.back;
+        j.asking = !alone;
+        j.busy.unlock();
+        if (alone) return false; // the question's own memory went with the turn
+        defer {
+            j.lock();
+            j.asking = false;
+            j.busy.unlock();
+        }
+        return f(j.ask_ctx, host);
+    }
+
+    /// Not while it asks the user something.
+    fn leave(j: *Job, id: u32) bool {
+        j.lock();
+        defer j.busy.unlock();
+        if (j.asking) return false;
+        j.back = true;
+        j.id = id;
+        j.log.want.store(true, .release);
+        return true;
+    }
+
+    pub fn ms(j: *const Job) i64 {
+        if (j.done.load(.acquire)) if (j.got) |r| return @intCast(r.ms) else |_| {};
+        return clock(j.io) - j.from;
+    }
+
+    /// Ends it and frees it. Its thread sees the wish within 50 ms.
+    pub fn drop(j: *Job) void {
+        j.halt.store(true, .release);
+        j.thread.join();
+        for (j.over) |fd| _ = std.c.close(fd);
+        var ar = j.ar;
+        ar.deinit();
+    }
+};
+
+pub const Wait = struct {
+    limit_s: u32,
+    stop: ?*const fn (*anyopaque) bool = null, // the user's Ctrl+C
+    ctx: *anyopaque = &.{},
+    leave: ?*Flag = null, // Ctrl+B, taken back here once it is done
+};
+
+pub const Jobs = struct {
+    gpa: Allocator,
+    io: std.Io,
+    list: std.ArrayList(*Job) = .empty, // those in the background, till the chat ends
+    busy: std.atomic.Mutex = .unlocked, // for the list: the composer's thread reads it too
+    last: u32 = 0,
+    key: Flag = .init(false), // Ctrl+B
+    waits: Flag = .init(false), // a command is waited for now: the key has something to do
+
+    pub fn lock(s: *Jobs) void {
+        while (!s.busy.tryLock()) std.atomic.spinLoopHint();
+    }
+
+    /// The chat ends, and what it started with it.
+    pub fn deinit(s: *Jobs) void {
+        for (s.list.items) |j| j.halt.store(true, .release); // all at once, then one by one
+        for (s.list.items) |j| j.drop();
+        s.list.deinit(s.gpa);
+    }
+
+    pub fn start(s: *Jobs, name: []const u8, o: shell.Options) !*Job {
+        var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        errdefer ar.deinit();
+        const a = ar.allocator();
+        const j = try a.create(Job);
+        j.* = .{ .ar = undefined, .io = s.io, .name = try a.dupe(u8, name), .o = o, .ask = o.may, .ask_ctx = o.may_ctx, .from = clock(s.io) };
+        // it can outlive the turn, and the turn's memory
+        j.o.root = try a.dupe(u8, o.root);
+        j.o.command = try a.dupe(u8, o.command);
+        j.o.cache = try a.dupe(u8, o.cache);
+        if (o.tmp) |t| j.o.tmp = try a.dupe(u8, t);
+        j.o.ro = try all(a, o.ro);
+        j.o.named = try all(a, o.named);
+        j.o.may = if (o.may != null) Job.may else null;
+        j.o.may_ctx = j;
+        j.o.stop = Job.halted;
+        j.o.stop_ctx = j;
+        j.o.timeout_s = 24 * 3600; // `wait` has the limit
+        j.o.log = &j.log;
+        if (win) return error.BwrapMissing;
+        if (std.c.pipe(&j.over) != 0) return error.SystemResources;
+        errdefer for (j.over) |fd| {
+            _ = std.c.close(fd);
+        };
+        j.ar = ar;
+        j.thread = try std.Thread.spawn(.{}, Job.work, .{j});
+        return j;
+    }
+
+    /// Until it ends (true: read `got`, then `drop` it) or goes to the background (false).
+    pub fn wait(s: *Jobs, j: *Job, w: Wait) !bool {
+        if (w.leave != null) s.key.store(false, .release); // pressed before this one
+        s.waits.store(w.leave != null, .release);
+        defer s.waits.store(false, .release);
+        var end = clock(s.io) + @as(i64, w.limit_s) * 1000;
+        var was = clock(s.io);
+        while (!j.done.load(.acquire)) {
+            var fds = [_]std.posix.pollfd{.{ .fd = j.over[0], .events = std.posix.POLL.IN, .revents = 0 }};
+            _ = std.c.poll(&fds, fds.len, 50);
+            const now = clock(s.io);
+            defer was = now;
+            j.lock();
+            const asking = j.asking;
+            j.busy.unlock();
+            if (asking) end += now - was; // the user's time to answer is not the command's
+            if (w.stop) |f| if (f(w.ctx)) j.halt.store(true, .release);
+            if (j.halt.load(.acquire) or asking) continue;
+            const key = if (w.leave) |l| l.swap(false, .acq_rel) else false;
+            if (!key and now < end) continue;
+            if (try s.leave(j)) return false;
+            if (key) continue; // no room for it: it stays here
+            j.late = true;
+            j.halt.store(true, .release);
+        }
+        return true;
+    }
+
+    /// To the background. False: there is no place for its output, too many are there, or it asks something.
+    pub fn leave(s: *Jobs, j: *Job) !bool {
+        const tmp = j.o.tmp orelse return false;
+        if (s.running() >= max) return false;
+        s.lock();
+        defer s.busy.unlock();
+        try s.list.ensureUnusedCapacity(s.gpa, 1);
+        j.log.path = try std.fmt.allocPrint(j.ar.allocator(), "{s}/job-{d}.txt", .{ tmp, s.last + 1 });
+        if (!j.leave(s.last + 1)) return false;
+        s.last += 1;
+        s.list.appendAssumeCapacity(j);
+        return true;
+    }
+
+    pub fn get(s: *Jobs, id: u32) ?*Job {
+        s.lock();
+        defer s.busy.unlock();
+        for (s.list.items) |j| if (j.id == id) return j;
+        return null;
+    }
+
+    /// One that ended and that the model has not heard of.
+    pub fn news(s: *Jobs) ?*Job {
+        s.lock();
+        defer s.busy.unlock();
+        for (s.list.items) |j| if (!j.told and j.done.load(.acquire)) return j;
+        return null;
+    }
+
+    pub fn running(s: *Jobs) usize {
+        s.lock();
+        defer s.busy.unlock();
+        var n: usize = 0;
+        for (s.list.items) |j| n += @intFromBool(!j.done.load(.acquire));
+        return n;
+    }
+};
+
+fn all(a: Allocator, l: []const []const u8) ![]const []const u8 {
+    const out = try a.alloc([]const u8, l.len);
+    for (out, l) |*x, s| x.* = try a.dupe(u8, s);
+    return out;
+}
+
+fn clock(io: std.Io) i64 {
+    return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
+}
+
+test {
+    _ = @import("jobs_test.zig");
+}

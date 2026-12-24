@@ -17,7 +17,7 @@ pub const Waiting = struct {
     draft: ?Line = null,
     last_id: u32 = 0,
 
-    pub const What = union(enum) { line: Line, expand, wake };
+    pub const What = union(enum) { line: Line, expand, wake, job }; // job: one in the background ended
     const Item = struct { id: u32, what: What };
 
     pub fn deinit(w: *Waiting) void {
