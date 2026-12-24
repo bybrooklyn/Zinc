@@ -396,13 +396,21 @@ terminal's process, not in the server.
   (replay.zig), also after a crash: each step is written down as it ends (journal.zig,
   `~/.zinc/conversations/ID.live`) until the exchange is saved. The file is locked while it runs: a
   second window with the same chat leaves it alone.
+- What stands on screen after `zinc -c` is what stood there: also your own `!commands` with what they
+  printed, the thinking where all of it shows, and above a chat that was shortened the ones it came from,
+  eight at most. Ctrl+O opens the old steps whole.
+- A chat keeps the folder it works in (`/history` has this folder's chats first and names the others'),
+  who began it (what `zinc -p` or another agent did is not what `zinc -c` goes on with), and the model
+  that answers in it (own_model.zig). One that goes on in another folder says so, to you and to the
+  model; so does one whose model is not connected any more.
 - When room is made in the middle of a task, the work goes on in a new conversation, which is saved at
   once: a chat that ends after that comes back with every step, and the old one stays as it was.
 - **When the connection is lost** or the window is closed (leaving.zig), the step that runs is finished
   and saved, and nothing is begun after it. Then the chat ends: over ssh after two minutes, on this
   computer at once. Ctrl+D in the middle of a task ends it after the step as well, and Ctrl+C then at
   once. `zinc -c` says in a line what happened, with the commands in the background that ended with it,
-  and has the half typed line again; "go on" carries on with the task. A question nobody could answer
+  and has the half typed line again, with its pictures, and what waited behind the work; a command among
+  that is named and not run. "go on" carries on with the task. A question nobody could answer
   is no "no": the model hears that, and asks again.
 - A chat is open in one terminal at a time (`ID.open` is locked). `zinc -c` in another one takes it over:
   the first finishes its step and says where the chat went. No process stays behind.
@@ -421,7 +429,7 @@ terminal's process, not in the server.
   under your message, so the start of the prompt stays as it was read. `zinc -c` goes on planning. A reply with a "Plan" heading
   brings the question whether to start, in Auto or Manual, or what should be different.
 - `/undo` takes the last exchange back, with everything it did to files (see below), and `/redo`
-  brings it back until the next message. `/retry` starts again from the files as they were; when
+  brings it back until the next message, also when Zinc was closed in between (redo.zig, `ID.redo`). `/retry` starts again from the files as they were; when
   nothing answers, the old exchange and its files come back.
 - A request that breaks (the server went away, the reply was cut off) is asked again by itself, twice
   at most and never after the server ran a tool for it. A server that restarts is waited for, 90
