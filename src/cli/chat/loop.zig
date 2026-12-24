@@ -40,8 +40,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer if (installed) shutdown.uninstall();
     var hist = History.init(c.gpa, 1000);
     defer hist.deinit();
-    hist.load(c.io, hist_path);
-    defer hist.save(c.io, hist_path) catch {};
+    hist.open(c.io, hist_path);
     // the box needs cursor movement, not color: NO_COLOR keeps it, uncolored
     if (!term.editable(0) or !term.editable(1)) {
         try c.banner();
