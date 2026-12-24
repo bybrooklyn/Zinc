@@ -406,7 +406,12 @@ fn largest(a: Allocator, all: []const Piece) ![]const view_zig.Row {
 pub fn shortenedAt(c: *Chat, limit: usize) ?usize {
     const last = &c.eng.remote.last;
     const was = last.context;
-    defer last.context = was;
+    const fresh = c.fresh;
+    c.fresh = 0;
+    defer {
+        last.context = was;
+        c.fresh = fresh;
+    }
     var no: usize = 0;
     var yes = limit;
     last.context = yes;

@@ -154,6 +154,7 @@ pub const Chat = struct {
     journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
     live: ?journal.Live = null, // where
     counted: usize = 0, // the server's own count (last.context) is for the chat with so many messages
+    fresh: usize = 0, // about so many tokens came after them (trim.zig)
     shortened: usize = 0, // how often room was made: places in the conversation from before mean nothing then
     pasted: convo_zig.Pasted = .{}, // in this session, for the judge
     /// What the store holds of convo.msgs (by position) and of the system prompt.
@@ -297,7 +298,11 @@ pub const Chat = struct {
     pub fn reset(c: *Chat) void {
         c.storeAnew();
         c.counted = 0;
-        if (c.eng == .remote) c.eng.remote.web = false;
+        c.fresh = 0;
+        if (c.eng == .remote) {
+            c.eng.remote.web = false;
+            c.eng.remote.last.context = 0; // that was the other one's
+        }
         @import("web_here.zig").forget();
         c.told_plan = false;
         if (c.coder) |k| k.forget();
@@ -602,6 +607,8 @@ pub const Chat = struct {
         var bytes: usize = c.convo.system.len + r.project.len;
         for (c.convo.msgs.items) |*m| bytes += m.sent().len + if (m.mute) 0 else m.reasoning.len;
         r.last.context = bytes * 10 / 36;
+        c.counted = c.convo.msgs.items.len;
+        c.fresh = 0;
         c.disp.seedMeters(r.last.context, r.n_ctx, 0);
     }
 
@@ -628,7 +635,9 @@ pub const Chat = struct {
                 continue;
             }
             if (c.convo.think == .auto) c.step_level = .{ .tokens = stepThink(c.convo.changedSince(from), c.troubled()) };
-            if (try trim.run(c, trim.full(c))) try c.note("Old output set aside to stay fast: about {d}K tokens now.", .{c.eng.last().context / 1024});
+            c.fresh = trim.since(c.convo.msgs.items, c.counted);
+            if (try trim.run(c, trim.full(c))) try c.note("Old output set aside to stay fast: about {d}K tokens now.", .{(c.eng.last().context + c.fresh) / 1024});
+            if (try trim.fit(c)) try c.note("That was more than fits into this chat, so its middle was left out.", .{});
             if (n == c.max_replies) {
                 c.cut = true;
                 try c.save();
@@ -691,6 +700,7 @@ pub const Chat = struct {
     /// False: there had to be room and there is none (it was said). The message or the step it
     /// was for goes on all the same: a fifth of the context is left.
     fn madeRoom(c: *Chat) !bool {
+        c.fresh = trim.since(c.convo.msgs.items, c.counted);
         if (shorten.due(c)) shorten.run(c, "", null) catch |e| return if (e == error.ReplyFailed) false else e;
         return true;
     }
@@ -774,7 +784,7 @@ pub const Chat = struct {
             c.convo.think = l;
         };
         if (c.tee) |t| try t.begin(c.info.model);
-        const got = if (more) c.eng.local.cont(c.sink()) else c.eng.reply(&c.convo, c.sink());
+        const got = if (more) c.eng.local.cont(c.sink()) else if (c.eng == .remote) trim.reply(c, c.sink()) else c.eng.reply(&c.convo, c.sink());
         c.convo.think = level;
         var r = got catch |e| {
             c.disp.end() catch {};
@@ -798,6 +808,7 @@ pub const Chat = struct {
         try c.disp.end();
         c.disp.counted(r.stats.tokens);
         c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
+        c.fresh = 0;
         c.disp.seedMeters(r.stats.context, c.eng.limit(), r.stats.tokPerS());
         defer c.diag.flush(c.gpa, c.log, c.log_color);
         const asked = c.owed; // this is the answer it was asked for; what comes after thinks again

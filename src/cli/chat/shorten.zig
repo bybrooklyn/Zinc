@@ -9,6 +9,7 @@ const Chat = @import("repl.zig").Chat;
 const saved = @import("saved.zig");
 const takeback = @import("takeback.zig");
 const journal = @import("journal.zig");
+const trim = @import("trim.zig");
 
 const task =
     \\This conversation is about to be cut to make room. Write down what you need to go on without it. You will keep my messages, but nothing else.
@@ -43,7 +44,8 @@ test "a small context keeps fewer of the user's words" {
 pub fn due(c: *Chat) bool {
     if (c.eng != .remote) return false;
     const r = c.eng.remote;
-    return r.n_ctx > 0 and r.last.context > @min(r.n_ctx / 5 * 4, slowIn(r) * 4 / 3);
+    // (new results make it slow only once the model has seen them; room they need at once)
+    return r.n_ctx > 0 and (r.last.context > @min(r.n_ctx / 5 * 4, slowIn(r) * 4 / 3) or r.last.context + c.fresh > r.n_ctx / 5 * 4);
 }
 
 /// From here on it is done while the user reads, before the next message has to wait for it.
@@ -99,6 +101,8 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     var bytes: usize = c.convo.system.len + r.project.len;
     for (c.convo.msgs.items) |m| bytes += m.content.len;
     r.last.context = bytes / 4; // until the next reply counts it
+    c.counted = c.convo.msgs.items.len;
+    c.fresh = 0;
     c.disp.seedMeters(r.last.context, r.n_ctx, 0);
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
@@ -115,7 +119,7 @@ fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
     const quiet: turn.Sink = if (until) |u| .{ .ctx = u.ctx, .thinking = silent, .text = silent, .stop = u.f } else .{ .ctx = show.ctx, .thinking = silent, .text = silent, .stop = show.stop, .progress = show.progress };
     try c.convo.add(.{ .role = .user, .content = text, .aside = true });
     r.no_calls = true;
-    var got = r.reply(&c.convo, quiet);
+    var got = trim.reply(c, quiet);
     r.no_calls = false;
     _ = c.convo.pop();
     if (got) |*x| {

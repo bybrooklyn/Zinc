@@ -95,6 +95,7 @@ fn goBack(c: *Chat) !?How {
         if (c.coder) |k| k.private = p.private;
         if (p.id) |id| if (c.coder) |k| try k.project.undo.open(id);
         if (p.how == .compact) cutTo(c, p.at);
+        c.weigh();
         return p.how;
     }
     const l = (if (c.coder) |k| k.project.undo.link else null) orelse return null;
@@ -104,7 +105,10 @@ fn goBack(c: *Chat) !?How {
     const row = l.row; // (what is resumed has a message for each row)
     const how = l.how;
     saved.resumeFrom(c, from) catch |e| return if (e == error.NoConversation) null else e;
-    if (how == .compact) cutTo(c, row);
+    if (how == .compact) {
+        cutTo(c, row);
+        c.weigh();
+    }
     return how;
 }
 
@@ -137,6 +141,7 @@ pub fn undo(c: *Chat) !void {
     try c.note("Took back: {s}", .{try head(a, &msgs[0])});
     const took = try files(c, a, row);
     cutTo(c, at);
+    c.weigh();
     c.cut = false;
     if (c.conv_id != null) try c.persist();
     try c.back.taken.append(c.gpa, .{ .ar = ar, .msgs = msgs, .files = took, .at = at });
@@ -152,6 +157,7 @@ pub fn again(c: *Chat, at: usize) !void {
     const msgs = try a.dupe(convo.Msg, c.convo.msgs.items[at..]);
     const took = try files(c, a, row);
     cutTo(c, at + 1);
+    c.weigh();
     c.back.forget(c.gpa);
     if (c.coder) |k| k.begin(row);
     try c.back.taken.append(c.gpa, .{ .ar = ar, .msgs = msgs, .files = took, .at = at });

@@ -462,6 +462,51 @@ test "coder: a chat near its limit is cut to the user's words and the model's ow
     try testing.expect(g.r.web and g.k.web and g.k.always);
 }
 
+const too_long = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\":{\"message\":\"this conversation is longer than the context limit: shorten it\"}}";
+
+test "coder: results that do not fit give way and the tools stay, also after a refusal; /compact works then too" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const two = comptime calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"b.txt\\\"}" } });
+    const account = "Both files are lists of words, a.txt and b.txt; nothing is left to do with them.";
+    try g.init(&.{ two, too_long, says("they are alike"), too_long, says(account) });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    var page: std.ArrayList(u8) = .empty;
+    for (0..1200) |i| try page.print(a, "{d}: a line with some words in it\n", .{i});
+    for ([_][]const u8{ "a.txt", "b.txt" }) |f| try g.tmp.dir.writeFile(io, .{ .sub_path = f, .data = page.items });
+    g.r.n_ctx = 16384;
+    try g.c.send("compare the two");
+    const s = g.s.seen.items;
+    try testing.expect(s[1].len < 16384 * 36 / 10 and s[2].len < s[1].len / 10 * 8);
+    for (s[1..3]) |x| for ([_][]const u8{ "\"tools\":[", "1199: a line", "bytes are left out here" }) |p| try has(x, p);
+    try testing.expectEqualStrings("they are alike", g.c.convo.last().?.content);
+    try testing.expect(try g.c.line("/compact"));
+    try has(g.out.written(), "made room");
+    try has(g.s.seen.items[3], "about to be cut");
+}
+
+test "coder: a subagent's long reads do not end it" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const read = struct {
+        fn f(comptime n: []const u8) []const u8 {
+            return calls(&.{.{ "read_file", "{\\\"path\\\":\\\"" ++ n ++ ".txt\\\"}" }});
+        }
+    }.f;
+    try g.init(&.{ comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"t\\\",\\\"prompt\\\":\\\"read them\\\"}" }}), comptime read("a"), comptime read("b"), too_long, comptime read("c"), says("nothing odd"), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    var page: std.ArrayList(u8) = .empty;
+    for (0..700) |i| try page.print(a, "{d}: a line with some words in it\n", .{i});
+    for ([_][]const u8{ "a.txt", "b.txt", "c.txt" }) |f| try g.tmp.dir.writeFile(io, .{ .sub_path = f, .data = page.items });
+    g.r.n_ctx = 16384;
+    try g.c.send("look for odd things");
+    try has(g.s.seen.items[6], "nothing odd");
+    try has(g.s.seen.items[5], "[The rest of this old output"); // the first read
+    try has(g.s.seen.items[5], "699: a line"); // the last
+}
+
 test "coder: when the server cannot make room the message still goes, and the exchange goes on" {
     if (win) return error.SkipZigTest;
     var g: Rig = undefined;

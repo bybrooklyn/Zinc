@@ -13,6 +13,7 @@ const text = @import("text.zig");
 const Crew = @import("crew.zig").Crew;
 const Chat = @import("repl.zig").Chat;
 const who = @import("who.zig");
+const trim = @import("trim.zig");
 const Allocator = std.mem.Allocator;
 const Answer = coder.Coder.Answer;
 
@@ -170,11 +171,14 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     cv.think = c.convo.think;
     var left: usize = think_all;
     try cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, rules }) });
+    var fresh: usize = 0;
+    const size: trim.Of = .{ .r = &r, .cv = &cv, .fresh = &fresh };
+    r.last.context = 0;
     var asked = false; // for an answer it did not write
     for (0..max_replies) |_| {
         crew.doing(j.row, "Thinking");
         if (c.convo.think == .auto and !asked and r.far() == null) cv.think = .{ .tokens = @max(think_after, @min(think, left)) };
-        var rep = r.reply(&cv, q.sink()) catch |e| return .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}) };
+        var rep = size.reply(q.sink()) catch |e| return .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}) };
         defer rep.deinit(c.gpa);
         left -|= rep.reasoning.len / 4;
         crew.wrote(j.row, rep.stats.tokens);
@@ -194,6 +198,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             try cv.add(.{ .role = .user, .content = try convo.answerNow(a, rep.reasoning) });
             continue;
         }
+        const counted = cv.msgs.items.len + 1;
         try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls, .by = rep.by, .proof = rep.proof, .brief = try convo.gist(cv.arena.allocator(), rep.text) });
         for (rep.calls, 1..) |y, n| {
             k.rest = rep.calls[n..];
@@ -209,6 +214,10 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             if (s.stop(s.ctx)) return .{ .ok = false, .stop = true, .text = "The user stopped the subagent." };
             if (ans.stop) return .{ .ok = false, .text = "The subagent was stuck on the same call." };
         }
+        // (its long reads would fill the context: old ones go as in the chat)
+        fresh = trim.since(cv.msgs.items, counted);
+        _ = try size.slim(trim.full(c));
+        _ = try size.fit();
     }
     return .{ .ok = false, .text = "The subagent used up its steps without an answer. Give it a smaller piece, or do it here." };
 }

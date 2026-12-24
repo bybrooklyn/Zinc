@@ -49,6 +49,7 @@ pub const Remote = struct {
     err_buf: [700]u8 = undefined,
     err_msg: []const u8 = "",
     lost: bool = false, // it was no answer: the server did not get the request, or went away over it
+    full: bool = false, // the server refused it: the conversation is longer than its context
     /// Stable per-process conversation id sent as zinc_conversation: without
     /// it every harness turn names a fresh workspace/shell and "always"
     /// approvals last one turn. Set lazily by ensureConvId (body() calls it).
@@ -150,6 +151,7 @@ pub const Remote = struct {
     fn elsewhere(r: *Remote, c: *const conn.Conn, convo: *const Convo, sink: turn.Sink) !turn.Reply {
         r.err_msg = "";
         r.lost = false;
+        r.full = false;
         r.ensureConvId();
         var said: conn.Said = .{};
         const got = c.reply(r.gpa, convo, .{ .tools = if (r.tools) r.project else "", .level = convo.think, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .chat = r.conv_id, .bare = &r.bare }, sink, &said) catch |e| return if (e == error.Server) r.fail("{s}", .{said.text()}) else e;
@@ -287,7 +289,8 @@ pub const Remote = struct {
         if (r.port == 0) return r.fail("nobody answers here yet: /providers connects a model, zn serve starts Zinc's own", .{});
         r.settle(180_000, sink);
         return r.replyOnce(convo, sink) catch |e| {
-            if (e != error.Server or !r.tools or std.mem.indexOf(u8, r.err_msg, "context limit") == null) return e;
+            // (with the terminal's own tools it is the chat that is too long, and that has a remedy: trim.zig)
+            if (!r.full or !r.tools or r.project.len > 0) return e;
             // only this turn goes without tools: the next one tries them again
             r.tools = false;
             defer r.tools = true;
@@ -303,6 +306,7 @@ pub const Remote = struct {
         const a = arena_state.allocator();
         r.err_msg = "";
         r.lost = false;
+        r.full = false;
         const fd = hc.connect(r.port, 600) orelse return r.drop("the server does not answer; /retry asks again, `zn status` says how it is", .{});
         defer _ = libc.close(fd);
         wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo) catch |e| {
@@ -439,7 +443,11 @@ const Stream = struct {
             pending.replaceRangeAssumeCapacity(0, from, &.{});
         }
         if (!s.head) return s.r.drop("the server went away before it answered; /retry asks again", .{});
-        if (s.status != 200) return s.r.fail("{s}", .{errorText(s.a, pending.items) orelse "the server refused the request"});
+        if (s.status != 200) {
+            const why = errorText(s.a, pending.items) orelse "the server refused the request";
+            for ([_][]const u8{ "context limit", "longer than the context", "KV cache for this conversation" }) |t| s.r.full = s.r.full or std.mem.indexOf(u8, why, t) != null; // (friendly_err.zig)
+            return s.r.fail("{s}", .{why});
+        }
         return s.r.drop("the reply was cut off in the middle; /retry asks again", .{});
     }
 
