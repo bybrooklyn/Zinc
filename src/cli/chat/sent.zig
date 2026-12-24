@@ -241,14 +241,14 @@ fn stateOf(c: *const Chat) State {
     }
     if (c.eng == .remote) {
         x.bare = c.eng.remote.bare;
-        x.by = whose(c);
+        x.by = answers(c);
         x.sources = @max(c.eng.remote.sources, if (c.eng.remote.who) |w| w.web.sources else 0);
     }
     if (c.coder) |k| x.manual = k.mode == .manual;
     return x;
 }
 
-fn whose(c: *const Chat) []const u8 {
+fn answers(c: *const Chat) []const u8 {
     if (c.eng != .remote) return "";
     return if (c.eng.remote.far()) |m| m.by else "";
 }
@@ -405,7 +405,7 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     }
 
     const st: State = if (r.state.len == 0) .{} else std.json.parseFromSliceLeaky(State, a, r.state[state_head.len .. r.state.len - 1], .{ .ignore_unknown_fields = true }) catch .{};
-    const counted = all and r.behind and c.eng == .remote and st.context > 0 and st.counted <= next.msgs.items.len and std.mem.eql(u8, st.by, whose(c));
+    const counted = all and r.behind and c.eng == .remote and st.context > 0 and st.counted <= next.msgs.items.len and std.mem.eql(u8, st.by, answers(c));
     if (r.firsts.len > 0) for (try std.json.parseFromSliceLeaky([]const convo.Convo.First, a, r.firsts[firsts_head.len .. r.firsts.len - 1], .{ .ignore_unknown_fields = true })) |x| try Texts.put(&next, x);
     // (else what is known today is held back in all of them, conn.zig)
     if (all and r.held.len > 0) {
@@ -415,7 +415,7 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     }
     if (c.eng == .remote) { // another model answers now, and it is too much for that one
         const n = c.eng.limit();
-        if (n > 0 and (if (counted) st.context else weight(&next, whose(c).len > 0)) > n / 10 * 9) return error.TooLong;
+        if (n > 0 and (if (counted) st.context else weight(&next, answers(c).len > 0)) > n / 10 * 9) return error.TooLong;
     }
     try f.setLength(c.io, r.row);
     c.sent.end = r.row;
@@ -436,6 +436,27 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     const manual = if (c.coder) |k| k.mode == .auto and st.manual else false;
     if (manual) c.coder.?.mode = .manual; // (the other way round it is what the user wants from now on)
     return .{ .whole = !lost, .counted = counted, .manual = manual };
+}
+
+/// Whose model answered last in the chat `id`: "" is Zinc's own. Null: its file is not there, or
+/// from before that stood in it.
+pub fn whose(a: Allocator, io: std.Io, dir: []const u8, id: []const u8) !?[]const u8 {
+    const f = cwd().openFile(io, try std.fmt.allocPrint(a, "{s}/{s}.sent", .{ dir, id }), .{}) catch return null;
+    defer f.close(io);
+    const all = f.length(io) catch return null;
+    var n: u64 = 64 << 10; // (one message can be long, and stand behind it)
+    while (true) : (n *= 16) {
+        const b = try a.alloc(u8, @intCast(@min(n, all)));
+        const s = b[0 .. f.readPositionalAll(io, b, all - b.len) catch return null];
+        var end = s.len;
+        while (std.mem.lastIndexOf(u8, s[0..end], "\n" ++ state_head)) |i| : (end = i) {
+            const l = std.mem.sliceTo(s[i + 1 ..], '\n');
+            if (l[l.len - 1] != '}') continue; // torn
+            const st = std.json.parseFromSliceLeaky(struct { by: ?[]const u8 = null }, a, l[state_head.len .. l.len - 1], .{ .ignore_unknown_fields = true }) catch continue;
+            return st.by;
+        }
+        if (n >= all) return null;
+    }
 }
 
 /// Tokens, by the length. `far`: to a provider's model.

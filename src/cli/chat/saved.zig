@@ -322,6 +322,7 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     try c.convo.clear();
     try c.convo.setSystem("");
     c.newConversation();
+    const model = try @import("own_model.zig").keep(c, arena.allocator(), want); // (how much fits into it counts below)
     var open = false; // the last answer broke off after a step
     var had: std.ArrayList(Row) = .empty; // what the store says
     for (conv.msgs.items) |m| {
@@ -400,7 +401,9 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     c.convo.idle_ms = cs.nowMs() - conv.updated;
     if (back.counted) c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0) else c.weigh();
     const news = try sent.news(c, arena.allocator(), back, c.convo.idle_ms);
-    c.returns = try std.mem.concat(c.convo.arena.allocator(), u8, &.{ origin, if (origin.len > 0 and news.len > 0) "\n" else "", news });
+    var lines: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ origin, model, news }) |l| if (l.len > 0) try lines.append(arena.allocator(), l);
+    c.returns = try std.mem.join(c.convo.arena.allocator(), "\n", lines.items);
     if (c.eng == .remote) if (c.eng.remote.who) |w| if (w.now.load(.acquire)) |x| {
         const whole = back.whole and if (c.convo.last()) |m| std.mem.eql(u8, m.by, x.by) else false;
         const hour = if (c.convo.first(x.by)) |f| f.hour else false;

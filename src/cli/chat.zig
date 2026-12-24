@@ -364,8 +364,17 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         who.installed = have_model;
         who.small = engine.ram_budget.picked;
     }
-    if (!o.local) switch (starts(who.s.d.main != null, who.fallback() != null, server_up, have_model)) {
-        .provider => return ctx.elsewhere(target, server_up, who.s.d.main.?),
+    // a chat that goes on has a model of its own
+    var main: ?[]const u8 = if (o.local) null else who.s.d.main;
+    if (!o.local and (o.go_on or o.resume_id != null)) {
+        const data = try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) });
+        var st: Store = .{ .io = io, .dir = try Store.defaultDir(arena, io, home) };
+        if (try @import("chat/own_model.zig").asked(arena, io, &st, try std.fmt.allocPrint(arena, "{s}/last.json", .{data}), o.resume_id, o.cwd orelse ".")) |by| {
+            if (by.len == 0) main = null else if (who.s.d.pick(by) != null) main = by;
+        }
+    }
+    if (!o.local) switch (starts(main != null, who.fallback() != null, server_up, have_model)) {
+        .provider => return ctx.elsewhere(target, server_up, main.?),
         .step_in => {
             who.steps_in = true;
             return ctx.elsewhere(target, false, who.fallback().?);

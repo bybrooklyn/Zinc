@@ -333,6 +333,10 @@ pub const Store = struct {
         s.rest();
         std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, ".jsonl")) catch |e| return if (e == error.FileNotFound) error.NotFound else e;
         for ([_][]const u8{ ".sent", ".live", ".left" }) |x| std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, x)) catch {}; // what the terminal keeps beside it
+        for (0..32) |n| { // pictures of a line that was not sent (cli/chat/attach.zig)
+            var b: [24]u8 = undefined;
+            std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, try std.fmt.bufPrint(&b, ".clip-{d}.png", .{n}))) catch {};
+        }
         var arena = std.heap.ArenaAllocator.init(a);
         defer arena.deinit();
         var idx = try s.readIndex(arena.allocator());
