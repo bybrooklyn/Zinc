@@ -560,6 +560,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         const on_gpu = if (xp) |x| (want_stream or want_res) and try x.beginMode(n, want_stream) else false;
         if (ttft.on()) std.debug.print("  chunk at {d}: {d} tokens, experts on the GPU {d} of {d} ({d} layers resident)\n", .{ done, n, if (on_gpu and want_stream and xp.?.ring != 0) xp.?.eg else 0, E, if (on_gpu) xp.?.n_res else 0 });
         var pending_inj: ?PendingInj = null;
+        // an attention layer's new rows, on their way to the host: stored once its experts run
+        var owed: ?Owed = null;
         for (m.layers, st.layers, 0..) |*layer, *ls, li| {
             if (layer.ple) |*p| {
                 if (pending_inj) |pj| {
@@ -601,8 +603,15 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
                         pp.mark(.attn);
                         try gpu.mmDev(a.o, n, b.o, b.y);
                         pp.mark(.attn_mm);
-                        try pfa.?.kvFetchHost(li, &ls.attn.?, st.allocator, st.pool, p0, n);
-                        try pfs.?.fetchGroupsHost(li, &ls.attn.?, st.allocator, p0, n, b.pi, st, ginfo, ch.iq[0 .. n * idn]);
+                        const kv_rb = if (st.kv_codec == .nvfp4) ls.attn.?.k4.row_bytes else ls.attn.?.k.row_bytes;
+                        const later = on_gpu and xp.?.hasRes(li) and rowsAhead(c.top_k);
+                        if (if (later) try pfa.?.kvSend(n, kv_rb, pfs.?.sendBytes(n, ginfo)) else null) |to| {
+                            try pfs.?.groupsSend(li, n, b.pi, ginfo, to.dev);
+                            owed = .{ .info = ginfo, .from = to.host };
+                        } else {
+                            try pfa.?.kvFetchHost(li, &ls.attn.?, st.allocator, st.pool, p0, n);
+                            try pfs.?.fetchGroupsHost(li, &ls.attn.?, st.allocator, p0, n, b.pi, st, ginfo, ch.iq[0 .. n * idn]);
+                        }
                         st.pos = p0 + n - 1;
                         st.ropeAt(st.pos3(st.pos), st.cos, st.sin);
                     } else {
@@ -638,7 +647,15 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             try preAdd(d, b, c, &layer.mlp_hc, d.mlp_norm[li], n, true, .{ .y = b.y });
             pp.mark(.hyper);
             const mo = &layer.moe;
-            try gpu.mmDevEach(&.{ mo.router, mo.sh_gate, mo.sh_up, mo.sh_scale }, n, b.x, &.{ b.logits, b.sg, b.su, b.scale });
+            // resident layers: the picks first, and the shared expert while the host sorts them
+            var ahead_rt = false;
+            if (on_gpu and xp.?.hasRes(li) and rowsAhead(c.top_k)) {
+                try gpu.mmDevEach(&.{mo.router}, n, b.x, &.{b.logits});
+                try routeN(c, gpu, b, n);
+                ahead_rt = try xp.?.routeAhead(n, b.rsel, b.rw);
+                gpu.sameRows();
+                try gpu.mmDevEach(&.{ mo.sh_gate, mo.sh_up, mo.sh_scale }, n, b.x, &.{ b.sg, b.su, b.scale });
+            } else try gpu.mmDevEach(&.{ mo.router, mo.sh_gate, mo.sh_up, mo.sh_scale }, n, b.x, &.{ b.logits, b.sg, b.su, b.scale });
             var sg = b.sg;
             var su = b.su;
             var S: u32 = @intCast(c.shared_inter * n);
@@ -647,7 +664,14 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             try gpu.mmDev(mo.sh_down, n, b.sg, b.shy);
             pp.mark(.moe_mm);
             if (on_gpu and xp.?.hasRes(li)) {
-                try routedOnGpuRes(c, st, xp.?, &ch, b, li, n);
+                try routedOnGpuRes(c, st, xp.?, &ch, b, li, n, ahead_rt);
+                if (owed) |o| { // (the picks came down behind these rows)
+                    try gpu.segEnd();
+                    if (ahead_rt) try hal.Backend.recordEvent(xp.?.ev_go, gpu.stream) else try hal.Backend.syncStream(gpu.stream);
+                    try pfa.?.kvLand(li, &ls.attn.?, st.allocator, st.pool, p0, n, true);
+                    try pfs.?.groupsLand(li, &ls.attn.?, st.allocator, p0, n, st, o.info, o.from);
+                    owed = null;
+                }
             } else if (on_gpu and want_stream and xp.?.ring != 0 and xp.?.has(li)) {
                 try routedOnGpu(c, st, mo, xp.?, &ch, b, li, n);
             } else if (n <= 255 and @import("pf_xcache.zig").usable(d, c, st, mo, li) and xrx.ok(d, arena.allocator(), H, @min(255, tokens.len, per))) {
@@ -1086,23 +1110,39 @@ pub fn gpuRoutes(k: usize) bool {
     return !route_off and k <= 32;
 }
 
-fn routedOnGpuRes(c: anytype, st: *State, x: *xpf.XPf, ch: *prefill.Chunk, b: *Bufs, li: usize, n: usize) !void {
+const Owed = struct { info: PfSel.GpuPrepInfo, from: [*]const u8 };
+
+/// Whether a resident layer's picks and new K/V come down while the GPU goes on
+/// (ZINC_PF_AHEAD=0: it waits for each, as before).
+fn rowsAhead(k: usize) bool {
+    return hal.vulkan() and debug_env.pfAhead() and gpuRoutes(k);
+}
+
+fn routeN(c: anytype, gpu: anytype, b: *Bufs, n: usize) !void {
+    var pl = b.logits;
+    var Eu: u32 = @intCast(c.num_experts);
+    var ku: u32 = @intCast(c.top_k);
+    var norm: u32 = @intFromBool(c.norm_topk_prob);
+    var ps = b.rsel;
+    var pw = b.rw;
+    var p = [_]?*anyopaque{ &pl, &Eu, &ku, &norm, &ps, &pw };
+    try gpu.launch(try gpu.func("k_route_n"), .{ @intCast(n), 1, 1 }, .{ 32, 1, 1 }, 0, &p);
+}
+
+/// ahead: routeAhead has the picks.
+fn routedOnGpuRes(c: anytype, st: *State, x: *xpf.XPf, ch: *prefill.Chunk, b: *Bufs, li: usize, n: usize, ahead: bool) !void {
     const H = c.hidden_size;
     const E = c.num_experts;
     const gpu = x.gpu;
     const k = c.top_k;
-    if (!gpuRoutes(k)) {
+    if (ahead) {
+        try x.routeLand(ch.mb.sel[0 .. n * k], ch.mb.wts[0 .. n * k]);
+        moe.sortSlots(&ch.mb, n * k, E);
+    } else if (!gpuRoutes(k)) {
         try gpu.get(ch.mb.logits[0 .. n * E], b.logits);
         moe.group(c, st, li, &ch.mb, n, ch.xs[0 .. n * H]);
     } else {
-        var pl = b.logits;
-        var Eu: u32 = @intCast(E);
-        var ku: u32 = @intCast(k);
-        var norm: u32 = @intFromBool(c.norm_topk_prob);
-        var ps = b.rsel;
-        var pw = b.rw;
-        var p = [_]?*anyopaque{ &pl, &Eu, &ku, &norm, &ps, &pw };
-        try gpu.launch(try gpu.func("k_route_n"), .{ @intCast(n), 1, 1 }, .{ 32, 1, 1 }, 0, &p);
+        try routeN(c, gpu, b, n);
         try gpu.get(@ptrCast(ch.mb.sel[0 .. n * k]), b.rsel);
         try gpu.get(ch.mb.wts[0 .. n * k], b.rw);
         moe.sortSlots(&ch.mb, n * k, E);
@@ -1252,7 +1292,8 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
     const hooks = st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts;
     const opts = xpf.Opts.fromEnv();
     const can_stream = !d.xpf_off and !hooks and opts != null;
-    if (pinned) |pc| return .{ .per = pc, .lend = can_stream and can_lend and (n_tok > pc) };
+    // (every layer resident: no ring to lend the lm_head's VRAM to; measured on Vulkan only)
+    if (pinned) |pc| return .{ .per = pc, .lend = can_stream and can_lend and n_tok > pc and !(hal.vulkan() and resCount(m, d) == m.layers.len) };
     if (per < 256 or n_tok <= per or hooks) return .{ .per = per };
     const c = &m.cfg;
     const H = c.hidden_size;

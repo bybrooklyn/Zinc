@@ -515,6 +515,10 @@ pub fn longLookup() bool {
     return read("ZINC_LONG_LOOKUP", bool, notZero);
 }
 
+pub fn pfAhead() bool {
+    return read("ZINC_PF_AHEAD", bool, notZero);
+}
+
 pub fn mtpTop() bool {
     return read("ZINC_MTP_TOP", bool, notZero);
 }
