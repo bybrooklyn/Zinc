@@ -107,7 +107,7 @@ test "who: a provider's model works in the project, gets nothing of Zinc's own f
     // what the chat has cost stays with it: another begins at nothing, this one goes on where it was
     const id = try s.g.ar.allocator().dupe(u8, s.g.c.conv_id.?);
     s.g.c.newConversation();
-    try t.expectEqualStrings("$0.00", s.w.bill(&b));
+    try t.expectEqualStrings("", s.w.bill(&b)); // (nothing is shown for a server on this computer)
     try @import("saved.zig").resumeFrom(&s.g.c, id);
     try t.expectEqualStrings("$0.20", s.w.bill(&b));
     // it is there the next time, and Zinc's own is a word away
