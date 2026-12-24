@@ -106,6 +106,11 @@ pub const Msg = struct {
     }
 };
 
+/// `said` for a message that is only text (server/agent_input.zig).
+pub fn ownWords(text: []const u8) []const u8 {
+    return (Msg{ .role = .user, .content = text }).said();
+}
+
 /// The long pastes of this session: other people's words, or a log's, not what the user asks.
 pub const Pasted = struct {
     list: std.ArrayList([]const u8) = .empty,

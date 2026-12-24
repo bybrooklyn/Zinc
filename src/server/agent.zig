@@ -39,6 +39,8 @@ pub const Request = struct {
     fd: ?libc.fd_t = null,
     /// Untrusted content is already in the conversation (earlier turns' pages and files).
     tainted: bool = false,
+    /// Not only the project's own files are: loop.Outcome.foreign.
+    foreign: bool = false,
     /// The stored history `body` came from: its replies' own ids go in (conv_ids.zig).
     msgs: []const Value = &.{},
     /// Put tools.guard first; false: the body's system prompt has it (Zinc's chats).
@@ -124,6 +126,9 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     const root_v = std.json.parseFromSliceLeaky(Value, a, req.body, .{}) catch return error.InvalidRequest;
     if (root_v != .object) return error.InvalidRequest;
     var root = root_v.object;
+    // (zn chat says when web text, somebody's tool or a private file came into the chat earlier)
+    o.foreign = req.foreign or (if (root.get("zinc_foreign_text")) |v| v == .bool and v.bool else false);
+    o.said = try prefetch.said(a, &root, req.msgs);
     const conv = if (req.conversation.len > 0) req.conversation else try freshId(a, cfg.io);
     var env: loop.Env = .{ .tok = tok, .gen = undefined, .reg = &rt.reg, .tenv = &rt.env, .mode = tools.settings.get().mode, .max_steps = rt.max_steps, .parallel = req.mode == .harness, .doom_guard = turn_mode.features(.{ .mode = req.mode }).doom_guard, .harness = turn_mode.features(.{ .mode = req.mode }).harness };
     var list: []Value = undefined;

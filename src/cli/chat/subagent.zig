@@ -177,6 +177,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
         // what it read stands behind its answer in the chat
         k.web = k.web or r.web;
         c.eng.remote.web = c.eng.remote.web or r.web;
+        r.foreign = r.foreign or k.web or k.private;
         c.disp.counted(rep.stats.tokens);
         if (rep.calls.len == 0) {
             const s = std.mem.trim(u8, rep.text, " \r\n\t");

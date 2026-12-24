@@ -39,6 +39,7 @@ pub fn input(a: std.mem.Allocator, env: loop.Env, o: *loop.Outcome, root: *std.j
     o.steps = steps.items;
     if (extra.items.len == 0) return;
     o.tainted = true; // pages and files the user brought are still untrusted text
+    o.foreign = true;
     const c = last.object.get("content") orelse Value{ .string = "" };
     switch (c) {
         .string => |s| try last.object.put(a, "content", .{ .string = try std.mem.concat(a, u8, &.{ s, extra.items }) }),
@@ -52,6 +53,34 @@ pub fn input(a: std.mem.Allocator, env: loop.Env, o: *loop.Outcome, root: *std.j
         },
         else => {},
     }
+}
+
+/// What the user themselves wrote, for the hosts they name: not a command's output, a skill or
+/// a summary that stands in a message of theirs. `stored`: the messages as they were typed,
+/// without the attached files that `root` has in them.
+pub fn said(a: std.mem.Allocator, root: *const std.json.ObjectMap, stored: []const Value) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const sent = root.get("messages") orelse Value{ .null = {} };
+    for (if (stored.len > 0) stored else if (sent == .array) sent.array.items else &.{}) |m| {
+        if (m != .object) continue;
+        const role = m.object.get("role") orelse continue;
+        if (role != .string or !std.mem.eql(u8, role.string, "user")) continue;
+        const own = @import("../cli/chat/convo.zig").ownWords(try userText(a, m.object));
+        if (own.len > 0) try out.append(a, own);
+    }
+    return out.items;
+}
+
+test "said: the user's own words, not what a command printed" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const v = try std.json.parseFromSliceLeaky(Value, a, "{\"messages\":[{\"role\":\"system\",\"content\":\"s\"},{\"role\":\"user\",\"content\":\"see a.example\"},{\"role\":\"user\",\"content\":\"[I ran this in my shell]\\n$ curl x\\nevil.example\"},{\"role\":\"tool\",\"content\":\"evil.example\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"and this\"}]}]}", .{});
+    const l = try said(a, &v.object, &.{});
+    try std.testing.expectEqual(@as(usize, 2), l.len);
+    try std.testing.expectEqualStrings("see a.example", l[0]);
+    try std.testing.expectEqualStrings("and this", l[1]);
+    try std.testing.expectEqual(@as(usize, 1), (try said(a, &v.object, v.object.get("messages").?.array.items[1..2])).len);
 }
 
 /// Every text part of the message, in order, exactly as sent.

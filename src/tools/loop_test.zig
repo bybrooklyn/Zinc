@@ -852,8 +852,10 @@ fn gateAsks(a: std.mem.Allocator, name: []const u8, mode: @import("settings.zig"
     try reg.add(.{ .name = "run_code", .description = "c", .schema = schema, .call = Echo.call });
     try reg.add(.{ .name = "mcp__s__t", .description = "m", .schema = schema, .untrusted = true, .call = Echo.call });
     const tenv: tool.Env = .{};
-    const call = if (std.mem.eql(u8, name, "fetch_url"))
-        try aa.dupe(u8, "<tool_call>\n<function=fetch_url>\n<parameter=url>\nhttps://example.org/new?k=sk4f9a8b7c6d5e4f3a2b1c0d\n</parameter>\n</function>\n</tool_call>")
+    @import("hosts.zig").forget("m1"); // a yes of the last one would hold
+    const url = if (std.mem.eql(u8, name, "fetch_url")) "https://example.org/new" else "https://example.org/new?k=sk4f9a8b7c6d5e4f3a2b1c0d";
+    const call = if (std.mem.startsWith(u8, name, "fetch_"))
+        try std.fmt.allocPrint(aa, "<tool_call>\n<function=fetch_url>\n<parameter=url>\n{s}\n</parameter>\n</function>\n</tool_call>", .{url})
     else
         try std.fmt.allocPrint(aa, "<tool_call>\n<function={s}>\n</function>\n</tool_call>", .{name});
     var s: Script = .{ .tok = &tok, .replies = &.{ call, "done" } };
@@ -862,6 +864,7 @@ fn gateAsks(a: std.mem.Allocator, name: []const u8, mode: @import("settings.zig"
     var o: loop.Outcome = .{ .arena = .init(testing.allocator) };
     defer o.deinit();
     o.tainted = tainted;
+    o.foreign = tainted;
     if (allowed_url) |u| try o.allowUrl(u);
     try loop.runInto(&o, .{ .tok = &tok, .gen = .{ .ctx = &s, .step = Script.step }, .reg = &reg, .tenv = &tenv, .mode = mode, .parallel = parallel }, .{ .prompt = try tok.encode(aa, "hi"), .thinking = false, .conversation = "m1", .project_instructions = instructions_tainted }, if (can_ask) .{ .ctx = &d, .f = Allow.f, .tick = Allow.tick } else .{ .ctx = &ev, .f = Events.f, .can_ask = false });
     const log = if (can_ask) d.log.log.items else ev.log.items;
@@ -878,6 +881,8 @@ fn asks(name: []const u8, mode: @import("settings.zig").Mode, tainted: bool) !us
 }
 
 test "approvals per tool per mode: the taint gate asks for new fetches and MCP in every mode" {
+    // an address that looks like it holds a key asks in every mode, whatever came before
+    for ([_]bool{ false, true }) |t| for ([_]@import("settings.zig").Mode{ .auto, .manual }) |m| try testing.expectEqual(@as(usize, 1), try asks("fetch_key", m, t));
     // untainted: exactly as before (search/fetch free; the rest follow the mode)
     for ([_][]const u8{ "web_search", "fetch_url" }) |n| {
         try testing.expectEqual(@as(usize, 0), try asks(n, .manual, false));
@@ -903,7 +908,7 @@ test "taint gate: an allowed URL does not ask, a new one does; instructions tain
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const url = "https://example.org/new?k=sk4f9a8b7c6d5e4f3a2b1c0d";
+    const url = "https://example.org/new";
     for ([_]@import("settings.zig").Mode{ .auto, .manual }) |mode| {
         // tainted + already-allowed URL: no prompt, runs
         var r = try gateAsks(a, "fetch_url", mode, true, true, url, false, false);
@@ -921,10 +926,12 @@ test "taint gate: an allowed URL does not ask, a new one does; instructions tain
         try testing.expectEqual(@as(usize, 0), r.approvals);
         try testing.expect(r.ok);
     }
-    // AGENTS.md/CLAUDE.md instructions in the prompt taint the turn from the start
+    // AGENTS.md/CLAUDE.md instructions in the prompt taint the turn from the start: MCP asks.
+    // They are the project's own, so an ordinary page does not, and one with a key does
     const ri = try gateAsks(a, "fetch_url", .auto, false, true, null, true, false);
-    try testing.expectEqual(@as(usize, 1), ri.approvals);
-    try testing.expect(ri.ok and ri.tainted);
+    try testing.expect(ri.approvals == 0 and ri.ok and ri.tainted);
+    const rk = try gateAsks(a, "fetch_key", .auto, false, true, null, true, false);
+    try testing.expect(rk.approvals == 1 and rk.ok);
     const rm = try gateAsks(a, "mcp__s__t", .auto, false, true, null, true, false);
     try testing.expectEqual(@as(usize, 1), rm.approvals);
     try testing.expect(rm.ok);
@@ -942,16 +949,46 @@ test "taint gate: a client that cannot ask is refused with the reason, nothing r
     const rm = try gateAsks(a, "mcp__s__t", .auto, true, false, null, false, false);
     try testing.expect(!rm.ok and rm.starts == 0);
     try testing.expect(std.mem.indexOf(u8, rm.text, "blocked: this turn read untrusted content; mcp__s__t needs approval") != null);
-    // instructions-tainted, no-ask client: same refusal
-    const ri = try gateAsks(a, "fetch_url", .auto, false, false, null, true, false);
+    // a key in the address, no-ask client: refused, too, and it says why
+    const ri = try gateAsks(a, "fetch_key", .auto, false, false, null, false, false);
     try testing.expect(!ri.ok and ri.starts == 0);
-    try testing.expect(std.mem.indexOf(u8, ri.text, "blocked: this turn read untrusted content; fetch_url to example.org") != null);
+    try testing.expect(std.mem.indexOf(u8, ri.text, "blocked: the address looks like it holds a key; fetch_url to example.org") != null);
     // untainted + no-ask client in auto: unchanged, the fetch runs
     const ru = try gateAsks(a, "fetch_url", .auto, false, false, null, false, false);
     try testing.expect(ru.ok and ru.starts == 1);
     // tainted + allowed URL + no-ask client: runs (no approval needed)
-    const ra = try gateAsks(a, "fetch_url", .auto, true, false, "https://example.org/new?k=sk4f9a8b7c6d5e4f3a2b1c0d", false, false);
+    const ra = try gateAsks(a, "fetch_key", .auto, true, false, "https://example.org/new?k=sk4f9a8b7c6d5e4f3a2b1c0d", false, false);
     try testing.expect(ra.ok and ra.starts == 1);
+}
+
+test "a yes to a page holds for its host in this conversation, a visit for ordinary addresses" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hosts = @import("hosts.zig");
+    defer hosts.forget("y1");
+    var tok = try fixture.tokenizer(testing.allocator);
+    defer tok.deinit();
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    try reg.add(.{ .name = "fetch_url", .description = "f", .schema = "{}", .verb = "Reading", .subject = "url", .untrusted = true, .free = true, .call = Echo.call });
+    const tenv: tool.Env = .{};
+    const open = struct {
+        fn f(comptime u: []const u8) []const u8 {
+            return "<tool_call>\n<function=fetch_url>\n<parameter=url>\n" ++ u ++ "\n</parameter>\n</function>\n</tool_call>";
+        }
+    }.f;
+    // the user named a.example; b.example is asked about once; then its pages are free
+    var s: Script = .{ .tok = &tok, .replies = &.{ comptime open("https://a.example/1"), comptime open("https://b.example/1"), comptime open("https://b.example/2"), comptime open("https://docs.python.org/3/"), "done" } };
+    var d: Allow = .{ .log = .{ .a = a } };
+    var o: loop.Outcome = .{ .arena = .init(testing.allocator), .foreign = true, .said = &.{"see a.example"} };
+    defer o.deinit();
+    try loop.runInto(&o, .{ .tok = &tok, .gen = .{ .ctx = &s, .step = Script.step }, .reg = &reg, .tenv = &tenv }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false, .conversation = "y1" }, .{ .ctx = &d, .f = Allow.f, .tick = Allow.tick });
+    try testing.expectEqual(@as(usize, 4), o.steps.len);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, d.log.log.items, "\"type\":\"tool_approval\""));
+    // also in the next turn, and not in another conversation
+    try testing.expect(hosts.asks("https://b.example/3", .{ .chat = "y1", .foreign = true }) == null);
+    try testing.expect(hosts.asks("https://b.example/3", .{ .chat = "y2", .foreign = true }) != null);
 }
 
 const Slow = struct {

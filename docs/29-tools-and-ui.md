@@ -526,12 +526,14 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   OpenAI offers it to open-source programs that run on the user's computer. Anthropic allows
   only API keys in other programs. Zinc never reads another program's login.
 - **Keys** are in the system's keyring (`secret-tool` on Linux, the Keychain on a Mac), else in
-  `~/.zinc/keys.json` (0600). `~/.zinc/providers.json` says what is connected, without keys.
+  `~/.zinc/provider-keys.json` (0600). `~/.zinc/providers.json` says what is connected, without keys.
 - **What goes out.** To connect a provider is the yes to send it the chat and the code it reads,
   in every project. Held back from every address that is not this computer: the result of a call
-  that names a file with logins (`places.zig`, `isSecret`), the values in the project's own
-  `.env` files wherever they show up, and text that has the form of a key. The chat keeps all of
-  it for Zinc's own model. This stops accidents, not a model that sets out to get around it.
+  that names a file with logins (`places.zig`, `isSecret`; also by a pattern, `deploy/.e*`), the
+  values of logins in such files of the project, in all its folders, wherever they show up, and
+  text that has the form of a key (`hold.zig`). The chat keeps all of it for Zinc's own model.
+  This stops accidents, not a model that sets out to get around it: a value of under six
+  letters, or one that a command prints changed, goes out.
   Nothing that starts with `zinc_`, and no `X-Zinc-Mode`, goes to a provider.
 - **Money.** No limit and no question. What was spent since the start stands in the status line:
   the provider's own figure when it sends one, else its tokens times the listed price. On a
@@ -597,8 +599,8 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   tries). The model is uncensored: this is the main guardrail. /v1 turns with built-ins get it as
   a system message of its own, first; Zinc's chats inside their system prompt (below).
 - Approvals: web_search and fetch_url never ask, in any mode (logged; their content
-  stays untrusted for the guard prompt; SSRF/private-address blocks stay), except a
-  tainted turn's fetch_url to a URL not yet allowed (the injection gate below).
+  stays untrusted for the guard prompt; SSRF/private-address blocks stay), except for an
+  address that the rule below wants asked about.
   run_code, read_file, search_files and MCP calls: manual asks, auto never prompts
   (calls are logged and their results stay untrusted); a tainted turn's MCP call
   always asks (the gate). The guard prompt tells the model its tools are authorized.
@@ -611,23 +613,32 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   ~/.config/zinc/AGENTS.md or ~/.claude/CLAUDE.md: a local `zn chat -p`
   knows; against a server, zn chat says so with `"zinc_project_instructions":true`
   in a /v1 body or `settings.project_instructions` on a conversation message, taint
-  only, so the server takes the client's word), the loop asks before
-  (a) `fetch_url` to a URL not yet allowed (`Outcome.urlAllowed`: the user's own
-  pasted URLs and this turn's web_search results, exact match — links from pages
-  or MCP never widen it) and (b) ANY `mcp__*` tool, in EVERY mode (auto and
-  manual alike). One prompt per call; "always" never covers a gated call (a gated
-  fetch to a NEW url always asks, whatever was remembered). A client that
-  cannot ask (`can_ask` false: API/headless/non-streamed) gets a refusal instead:
-  the model sees `blocked: this turn read untrusted content; fetch_url to <host>
-  / <tool> needs approval` and nothing runs. Untainted turns behave exactly as
-  before (no new prompts). Taint is only ever added (`o.tainted = req.tainted or
-  o.tainted`), never reset mid-turn.
+  only, so the server takes the client's word), the loop asks before ANY `mcp__*`
+  tool, in EVERY mode (auto and manual alike). One prompt per call; "always" never
+  covers a gated call. A client that cannot ask (`can_ask` false: API/headless/
+  non-streamed) gets a refusal instead: the model sees `blocked: this turn read
+  untrusted content; <tool> needs approval` and nothing runs. Taint is only ever
+  added (`o.tainted = req.tainted or o.tainted`), never reset mid-turn.
+- Which addresses are asked about (`tools/url_out.zig`, `asks`; one rule for `fetch_url` on
+  Zinc's server and in the terminal, in every mode). A page can tell the model to put what it
+  knows into an address.
+  - Always: an address that looks like it holds a key (letters and digits mixed as in a key,
+    also with dashes, cut into a path or in the host's name; the name of a login; a long query).
+  - Once foreign text or a private file is in the chat (`Outcome.foreign`: as `tainted`, but the
+    project's own AGENTS.md does not count; zn chat says so with `"zinc_foreign_text":true`):
+    also a host that nobody named. Free are hosts that the user's own words name or that were
+    opened before in this chat, and the sites in `known`
+    (documentation, code hosts) when the address has no query and no part that looks random.
+  - A yes holds for that host in that chat (`tools/hosts.zig`, kept while the program runs).
+    An address the user wrote or the search engine gave is never asked about.
+  - This makes it hard to carry something out unseen. It cannot make it impossible: a short
+    word in an address of a host that was opened before looks like any other.
 - Workspace retention: a stateless `/v1` request's workspace (`workspaces/chat-<hex>`, no
   `zinc_conversation`) is deleted when its newest file is over 7 days old; then the oldest go until
   the stateless ones total at most 10 GB. A sweep runs at `zn serve` start and hourly
   (`tools/workspace_gc.zig`). Workspaces named by a stored conversation id are never touched.
 - Pasted URLs (up to 3) in the last user message are fetched before the loop (tool_start/tool_end
-  events) and appended to that message: at once (the user asked; fetch_url never asks).
+  events) and appended to that message: at once (the user asked for them).
   Attachments: whole when
   under 24k tokens (about bytes/4), else a note pointing at search_files (BM25 over ~1.5 KB
   chunks) and read_file. Archives unpack into the workspace.

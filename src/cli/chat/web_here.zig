@@ -5,7 +5,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tools = @import("../../tools/tools.zig");
 const webtools = tools.webtools;
-const url_out = @import("../../tools/url_out.zig");
+const hosts = @import("../../tools/hosts.zig");
+const convo = @import("convo.zig");
+const Chat = @import("repl.zig").Chat;
 const Result = tools.tool.Result;
 const Coder = @import("coder.zig").Coder;
 const Who = @import("who.zig").Who;
@@ -13,6 +15,22 @@ const turn = @import("turn.zig");
 const page = @import("tools.zig").page;
 
 const names = [_][]const u8{ "web_search", "fetch_url" };
+
+const here = "here"; // this chat's name in hosts.zig: the terminal has one at a time
+
+/// Another chat begins: what the user allowed in the last one is over.
+pub fn forget() void {
+    hosts.forget(here);
+}
+
+/// Whether text that is neither the user's nor the project's is in the chat, or a private file
+/// of theirs: from the web, from somebody's tool, or printed by a command of their own.
+pub fn foreign(c: *const Chat) bool {
+    if (c.eng != .remote) return false;
+    if (c.eng.remote.web or (if (c.coder) |k| k.web or k.private else false)) return true;
+    for (c.convo.msgs.items) |*m| if (std.mem.startsWith(u8, m.content, convo.ran_mark)) return true;
+    return false;
+}
 
 /// Both, as they stand in a request.
 pub fn json(a: Allocator) ![]const u8 {
@@ -35,12 +53,11 @@ pub const Web = struct {
         if (!search and !std.mem.eql(u8, name, names[1])) return null;
         const what = tools.tool.str(o, if (search) "query" else "url") orelse return Result{ .ok = false, .text = if (search) "query is missing" else "url is missing", .summary = "Looked for nothing" };
         const short = if (search) what else page(a, try std.json.Stringify.valueAlloc(a, .{ .url = what }, .{})) orelse what;
-        // an address that could carry something out, and that nobody but the model has named
-        if (!search and url_out.carries(what) and !named(k, what)) {
-            const why = "It is long or holds something like a key, and it stands nowhere in this chat.";
-            switch (try k.question(a, "fetch_url", .{ .url = what, .why = why, .always = "" }, sink)) {
-                .no => |words| return Result{ .ok = false, .text = words orelse "Not opened: the user did not allow this address.", .summary = try std.fmt.allocPrint(a, "Did not open {s}", .{short}) },
-                else => {},
+        if (!search and hosts.asks(what, .{ .chat = here, .foreign = k.web or k.private, .said = try said(k, a) }) != null) {
+            // (`always` is not shown for a page: a yes holds for its host as it is)
+            switch (try k.question(a, "fetch_url", .{ .url = what, .always = "its host" }, sink)) {
+                .no => |words| return Result{ .ok = false, .text = words orelse "Not opened: the user has not allowed this address. Do without it, or say why you need it.", .summary = try std.fmt.allocPrint(a, "Did not open {s}", .{short}) },
+                else => hosts.note(here, what, .allowed),
             }
         }
         if (w.cfg == null) w.cfg = tools.engines.load(who.ar.allocator(), who.io, try std.fmt.allocPrint(a, "{s}/search.json", .{who.data}));
@@ -49,17 +66,23 @@ pub const Web = struct {
         var ctx: tools.tool.Ctx = .{ .arena = a, .env = &env, .conversation = "", .first_source = w.sources + 1 };
         const none: tools.tool.Tool = .{ .name = name, .description = "", .schema = "", .call = undefined };
         var r = (if (search) webtools.webSearch(&none, &ctx, o) else webtools.fetchUrl(&none, &ctx, o)) catch |e| Result{ .ok = false, .text = try std.fmt.allocPrint(a, "It did not work: {s}.", .{@errorName(e)}) };
-        for (r.sources) |x| w.sources = @max(w.sources, x.n);
+        for (r.sources) |x| {
+            w.sources = @max(w.sources, x.n);
+            if (search) hosts.found(here, x.url);
+        }
+        if (!search) hosts.note(here, what, .seen);
         k.web = true;
         r.summary = if (search) try std.fmt.allocPrint(a, "Searched the web for {s}", .{short}) else try std.fmt.allocPrint(a, "{s} {s}", .{ if (r.ok) "Read" else "Could not read", short });
         r.preview = "";
         return r;
     }
 
-    fn named(k: *Coder, url: []const u8) bool {
-        const c = k.chat orelse return false;
-        for (c.convo.msgs.items) |*m| if (m.role != .assistant and std.mem.indexOf(u8, m.content, url) != null) return true;
-        return false;
+    /// The user's own messages, without what they pasted.
+    fn said(k: *Coder, a: Allocator) ![]const []const u8 {
+        const c = k.chat orelse return &.{};
+        var out: std.ArrayList([]const u8) = .empty;
+        for (c.convo.msgs.items) |*m| if (m.words()) try out.append(a, try c.pasted.without(a, m.said()));
+        return out.items;
     }
 };
 

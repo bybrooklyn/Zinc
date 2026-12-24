@@ -56,6 +56,12 @@ pub fn page(a: std.mem.Allocator, args: []const u8) ?[]const u8 {
     return s[0 .. std.mem.indexOfAny(u8, s, "?#") orelse s.len];
 }
 
+/// A page's address whole.
+pub fn address(a: std.mem.Allocator, args: []const u8) ?[]const u8 {
+    const v = std.json.parseFromSliceLeaky(std.json.Value, a, args, .{}) catch return null;
+    return if (v == .object) flat(a, argStr(v.object, &.{"url"}) orelse return null) else null;
+}
+
 /// Its step: "Called github create_issue: Fix the title".
 pub fn mcpDone(a: std.mem.Allocator, what: []const u8, args: std.json.Value) ![]const u8 {
     const first = if (args == .object) for (args.object.values()) |v| {

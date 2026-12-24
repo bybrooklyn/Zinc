@@ -287,6 +287,7 @@ pub const Chat = struct {
         c.storeAnew();
         c.counted = 0;
         if (c.eng == .remote) c.eng.remote.web = false;
+        @import("web_here.zig").forget();
         c.told_plan = false;
         if (c.coder) |k| k.forget();
         c.skills.forget();
@@ -659,6 +660,7 @@ pub const Chat = struct {
     /// True: the reply called tools, they ran, and it goes on.
     fn reply(c: *Chat, more: bool) !bool {
         if (c.eng == .remote) c.eng.remote.resumed_conv_id = c.conv_id;
+        if (c.eng == .remote) c.eng.remote.foreign = @import("web_here.zig").foreign(c);
         c.cut = false;
         // seed the status-line context meter from the last reply's usage
         c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);

@@ -206,7 +206,7 @@ pub const Headless = struct {
             if (i > 0) try w.writeAll(", ");
             try w.print("{f}", .{text_mod.safe(n)});
         }
-        try w.writeAll(". --allowed-tools pre-approves tools; fetch_url and MCP calls after AGENTS.md or web content still need approval.\n");
+        try w.writeAll(". --allowed-tools pre-approves tools; MCP calls after AGENTS.md or web content, and pages of sites nobody named after web content, still need approval.\n");
         try w.flush();
     }
 };

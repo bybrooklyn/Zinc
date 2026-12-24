@@ -592,7 +592,7 @@ pub const Display = struct {
         const once = eq(u8, name, @import("turn.zig").once);
         const command = once or eq(u8, name, "run_command");
         const change = eq(u8, name, "edit_file") or eq(u8, name, "write_file");
-        const page = if (eq(u8, name, "fetch_url")) tools.page(a, args) else null;
+        const page = if (eq(u8, name, "fetch_url")) tools.address(a, args) else null; // whole: what would go out shows
         {
             d.lock.lockUncancelable(d.io);
             defer d.lock.unlock(d.io);
@@ -610,14 +610,14 @@ pub const Display = struct {
         var cs: [3]panel_zig.Choice = undefined;
         var n: usize = 1;
         cs[0] = .{ .label = "Yes", .letter = 'y' };
-        if (say.always.len > 0 or !once) {
+        if (page == null and (say.always.len > 0 or !once)) {
             cs[n] = .{ .label = if (command and say.always.len > 0) try std.fmt.allocPrint(a, "Always for {s}", .{say.always}) else "Always in this chat", .letter = 'a' };
             n += 1;
         }
         cs[n] = .{ .label = "No", .letter = 'n' };
         const q = [_]panel_zig.Question{.{
             .text = if (say.logins) "Run this outside the sandbox?" else if (command) "Run this?" else if (change) try std.fmt.allocPrint(a, "Change {s}?", .{if (say.path.len > 0) say.path else "this file"}) else if (page != null) "Open this page?" else try std.fmt.allocPrint(a, "Use {s}?", .{name}),
-            .note = if (page != null) "Its address is long enough to carry something out of this chat." else say.why,
+            .note = if (page == null) say.why else if (@import("../../tools/url_out.zig").carries(page.?)) "Its address holds something that looks like a key. Nothing of yours should go out in it." else "You have not named this site. A yes holds for it in this chat.",
             .choices = cs[0 .. n + 1],
             .other = "No, and say what to do instead",
         }};
