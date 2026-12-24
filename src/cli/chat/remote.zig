@@ -39,6 +39,9 @@ pub const Remote = struct {
     /// That, or a private file: from then on pages of hosts nobody named are asked about
     /// (tools/hosts.zig; web_here.zig, `foreign`).
     foreign: bool = false,
+    /// Whose words are the user's, where the messages do not show it: `convo` is the chat that a
+    /// subagent works for. The server opens what the user named without a question.
+    own: ?struct { pasted: *const @import("convo.zig").Pasted, convo: ?*const Convo = null } = null,
     /// The system text carries AGENTS.md/CLAUDE.md (chat.zig loadInstructions): the
     /// server starts each turn tainted (zinc_project_instructions, the injection gate).
     project_instructions: bool = false,
@@ -243,6 +246,15 @@ pub const Remote = struct {
         // (a project file read here is as untrusted as AGENTS.md: the server cannot see it come in)
         if (r.project_instructions or r.project.len > 0) try w.writeAll("\"zinc_project_instructions\":true,");
         if (r.foreign or r.web) try w.writeAll("\"zinc_foreign_text\":true,");
+        if (r.own) |o| if (o.convo != null or o.pasted.list.items.len > 0) {
+            try w.writeAll("\"zinc_said\":[");
+            var n: usize = 0;
+            for ((o.convo orelse convo).msgs.items) |*m| if (m.said().len > 0) {
+                try w.print("{s}{f}", .{ if (n == 0) "" else ",", std.json.fmt(try o.pasted.without(a, m.said()), .{}) });
+                n += 1;
+            };
+            try w.writeAll("],");
+        };
         if (r.no_calls) try w.writeAll("\"tool_choice\":\"none\",");
         try w.writeAll("\"zinc_no_dash\":true,");
         if (r.seed) |s| try w.print("\"seed\":{d},", .{@as(i64, @bitCast(s))});

@@ -759,6 +759,7 @@ pub const Chat = struct {
     fn reply(c: *Chat, more: bool) !bool {
         if (c.eng == .remote) c.eng.remote.resumed_conv_id = c.conv_id;
         if (c.eng == .remote) c.eng.remote.foreign = @import("web_here.zig").foreign(c);
+        if (c.eng == .remote) c.eng.remote.own = .{ .pasted = &c.pasted };
         c.cut = false;
         // seed the status-line context meter from the last reply's usage
         c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);

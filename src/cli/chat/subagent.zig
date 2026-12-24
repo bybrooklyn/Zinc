@@ -146,6 +146,8 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     r.conv_id = ""; // its own (these pointed into the other's buffers)
     r.resumed_conv_id = null;
     r.err_msg = "";
+    r.own = .{ .pasted = &c.pasted, .convo = &c.convo }; // its first message is the model's
+    r.foreign = r.foreign or k.web or k.private;
     var system = c.convo.system;
     if (r.who) |w| if (j.model.len > 0) {
         const own = std.mem.eql(u8, j.model, who.zinc);

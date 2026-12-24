@@ -691,7 +691,9 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   the stateless ones total at most 10 GB. A sweep runs at `zn serve` start and hourly
   (`tools/workspace_gc.zig`). Workspaces named by a stored conversation id are never touched.
 - Pasted URLs (up to 3) in the last user message are fetched before the loop (tool_start/tool_end
-  events) and appended to that message: at once (the user asked for them).
+  events) and appended to that message: at once (the user asked for them). Only those the user wrote,
+  or a program over MCP: a user message can also hold what a job printed or a hook said, and a
+  subagent's first one is the model's. `zn chat` says so with `zinc_said`, the user's own words.
   Attachments: whole when
   under 24k tokens (about bytes/4), else a note pointing at search_files (BM25 over ~1.5 KB
   chunks) and read_file. Archives unpack into the workspace.

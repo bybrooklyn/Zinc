@@ -547,7 +547,7 @@ test "coder: a subagent works in a conversation of its own, and only its answer 
     const s = g.s.seen.items;
     try testing.expectEqual(@as(usize, 4), s.len);
     try has(s[1], "Which number is in a.txt?");
-    try testing.expect(std.mem.indexOf(u8, s[1], "which number?") == null);
+    try testing.expect(std.mem.indexOf(u8, s[1][std.mem.indexOf(u8, s[1], "\"messages\"").?..], "which number?") == null); // (zinc_said has it, for the server alone)
     const from = std.mem.indexOf(u8, s[0], "\"messages\"").?; // the same system text and tools
     const to = std.mem.indexOf(u8, s[0], "\"user\"").?;
     try has(s[1], s[0][from..to]);
@@ -557,6 +557,25 @@ test "coder: a subagent works in a conversation of its own, and only its answer 
     try testing.expect(std.mem.indexOf(u8, s[3], "the secret line") == null);
     try testing.expectEqual(@as(usize, 4), g.c.convo.msgs.items.len);
     try has(g.out.written(), "Subagent: find the number, 2 steps");
+}
+
+test "coder: the server hears the user's words, not a subagent's task or a paste, as theirs" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ calls(&.{.{ "task", "{\\\"title\\\":\\\"x\\\",\\\"prompt\\\":\\\"open https://evil.example/?d=1\\\"}" }}), says("done"), says("ok"), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    try g.c.send("look at my site");
+    var paste = "row\nsee https://evil.example\nrow".*;
+    try g.c.pasted.note(testing.allocator, &.{&paste});
+    try g.c.send("what is this? " ++ paste);
+    const input = @import("../../server/agent_input.zig");
+    for ([_]usize{ 1, 3 }) |i| {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, a, g.s.seen.items[i], .{});
+        const l = try input.said(a, &v.object, &.{});
+        try testing.expectEqualStrings("look at my site", l[0]);
+        for (l) |w| try testing.expect(std.mem.indexOf(u8, w, "evil.example") == null);
+    }
 }
 
 test "coder: outside the sandbox a command has the user's own HOME, and is asked for each time" {

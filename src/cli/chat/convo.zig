@@ -111,6 +111,13 @@ pub fn ownWords(text: []const u8) []const u8 {
     return (Msg{ .role = .user, .content = text }).said();
 }
 
+/// The part of a user message that asks for something: the user's words, or another program's
+/// request. Nothing in the rest is opened by itself (server/agent_input.zig).
+pub fn asking(text: []const u8) struct { text: []const u8, program: bool } {
+    const m: Msg = .{ .role = .user, .content = text };
+    return .{ .text = m.request(), .program = m.ofProgram() };
+}
+
 /// The long pastes of this session: other people's words, or a log's, not what the user asks.
 pub const Pasted = struct {
     list: std.ArrayList([]const u8) = .empty,

@@ -9,7 +9,9 @@ const Value = std.json.Value;
 pub const max_urls = 3;
 
 /// Add fetched pages and attachments to the last user message of `root`; their steps go
-/// into `o`.
+/// into `o`. Only addresses that the user wrote (`o.said`), or a program that asks over MCP: a
+/// message can also be what a command printed, a hook's text or a task from the model, and an
+/// address that is opened carries out what stands in it.
 pub fn input(a: std.mem.Allocator, env: loop.Env, o: *loop.Outcome, root: *std.json.ObjectMap, conv: []const u8, attachments: []const []const u8, sink: loop.Sink) !void {
     _ = attachments; // documents-first in requestBodyFiles; kept for the call shape
     const msgs = root.get("messages") orelse return;
@@ -25,10 +27,15 @@ pub fn input(a: std.mem.Allocator, env: loop.Env, o: *loop.Outcome, root: *std.j
     if (env.reg.find("fetch_url") != null) {
         // every URL the user wrote may be fetched later without the injection gate
         var all: [64][]const u8 = undefined;
-        const text = try userText(a, last.object);
-        for (pastedUrls(text, &all)) |u| try o.allowUrl(u);
-        var urls: [max_urls][]const u8 = undefined;
-        for (pastedUrls(text, &urls)) |u| {
+        const ask = @import("../cli/chat/convo.zig").asking(try userText(a, last.object));
+        var n: usize = 0;
+        for (pastedUrls(ask.text, &all)) |u| {
+            for (o.said) |w| {
+                if (std.mem.indexOf(u8, w, u) != null) break;
+            } else if (!ask.program) continue;
+            try o.allowUrl(u);
+            n += 1;
+            if (n > max_urls) continue;
             const args = try std.json.Stringify.valueAlloc(a, .{ .url = u }, .{});
             // the user asked for it, and fetch_url never asks
             const r = try loop.callOne(o, env, conv, "fetch_url", args, env.mode == .manual, sink);
@@ -57,9 +64,15 @@ pub fn input(a: std.mem.Allocator, env: loop.Env, o: *loop.Outcome, root: *std.j
 
 /// What the user themselves wrote, for the hosts they name: not a command's output, a skill or
 /// a summary that stands in a message of theirs. `stored`: the messages as they were typed,
-/// without the attached files that `root` has in them.
+/// without the attached files that `root` has in them. zn chat gives the list itself
+/// (zinc_said) where the messages do not show it: for a subagent, whose task the model wrote,
+/// and in a chat with pasted text.
 pub fn said(a: std.mem.Allocator, root: *const std.json.ObjectMap, stored: []const Value) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
+    if (root.get("zinc_said")) |l| {
+        if (l == .array) for (l.array.items) |w| if (w == .string) try out.append(a, w.string);
+        return out.items;
+    }
     const sent = root.get("messages") orelse Value{ .null = {} };
     for (if (stored.len > 0) stored else if (sent == .array) sent.array.items else &.{}) |m| {
         if (m != .object) continue;
