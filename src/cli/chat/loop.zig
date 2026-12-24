@@ -107,7 +107,10 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.ahead();
     defer if (c.eng == .remote) c.eng.remote.settle(0, null);
     defer th.join();
-    defer b.quit.store(true, .release);
+    defer {
+        b.quit.store(true, .release);
+        term.ring(); // (its thread waits for a key)
+    }
     work: while (b.next()) |item| switch (item) {
         .expand => c.disp.expandLast() catch |e| try c.fail("{s}", .{@errorName(e)}),
         .line => |line| {

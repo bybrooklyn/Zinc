@@ -145,7 +145,9 @@ test "chat pty: far away the words wait for the picture, a typed letter does not
     }
     try std.testing.expect(d.stuck);
     T.show(&d, "hi"); // (at once)
+    try std.testing.expectEqual(@as(?i32, 500), d.due()); // looked at now and then,
     while (Master.read(p.m, &buf).len > 0) {}
+    try std.testing.expectEqual(@as(?i32, 0), d.due()); // and drawn when it takes something, also when nothing else goes on
     T.show(&d, "hi");
     try std.testing.expect(!d.stuck);
     try Master.has(Master.read(p.m, &buf), &.{ "hi", "filling" }); // all of it anew

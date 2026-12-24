@@ -240,6 +240,7 @@ pub const Dock = struct {
 
     /// In how many ms the text is to be drawn; null: it stands as it is.
     pub fn due(d: *const Dock) ?i32 {
+        if (d.stuck) return if (term.takes(d.fd, 0)) 0 else 500; // (all of it anew, once it takes something again)
         if (!d.stale or d.held) return null;
         if (d.moved and !d.far) return 0;
         const left = d.drawn_at + pause - term.nowMs();
