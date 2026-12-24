@@ -24,17 +24,8 @@ pub fn all(c: *Chat) !void {
     defer conv.deinit();
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
-    for (conv.msgs.items) |m| {
-        _ = ar.reset(.retain_capacity);
-        if (m != .object) continue;
-        const o = m.object;
-        const role = cs.str(o, "role") orelse continue;
-        const content = cs.str(o, "content") orelse "";
-        if (std.mem.eql(u8, role, "user")) {
-            const said = (convo.Msg{ .role = .user, .content = content }).request();
-            if (said.len > 0) try c.disp.said(said);
-        } else if (std.mem.eql(u8, role, "assistant")) try answer(c, ar.allocator(), content, o.get("tools") orelse .null);
-    }
+    const skip = try before(c, store, &ar, &conv, most);
+    try rows(c, &ar, conv.msgs.items, skip, std.math.maxInt(usize));
     // what a killed chat had done since (journal.zig)
     const msgs = c.convo.msgs.items;
     var calls: []const convo.Call = &.{};
@@ -45,6 +36,7 @@ pub fn all(c: *Chat) !void {
             .user => if (m.words()) try c.disp.said(m.request()),
             .assistant => {
                 calls = m.calls;
+                try c.disp.thinks(m.reasoning);
                 try c.disp.told(m.content);
             },
             .tool => for (calls) |x| if (std.mem.eql(u8, x.id, m.call_id)) {
@@ -52,6 +44,7 @@ pub fn all(c: *Chat) !void {
                 const args = std.json.parseFromSliceLeaky(std.json.Value, a, x.args, .{}) catch .null;
                 const sink = c.disp.sink();
                 if (sink.tool) |f| try f(sink.ctx, try std.json.Stringify.valueAlloc(a, .{ .name = x.name, .arguments = args }, .{}), st.sum, st.show, st.ok, st.ms);
+                if (sink.tool_all) |f| try f(sink.ctx, m.content);
             },
         }
     }
@@ -60,19 +53,110 @@ pub fn all(c: *Chat) !void {
     try c.log.flush();
 }
 
-fn answer(c: *Chat, a: Allocator, content: []const u8, tools: std.json.Value) !void {
+/// So many chats, one shortened from the other, stand on screen.
+const most = 8;
+
+/// The chat that this one was shortened from (shorten.zig) stands above it, up to where it went
+/// over. How many messages of this one stand for that: the user's words again, and the summary.
+fn before(c: *Chat, store: anytype, ar: *std.heap.ArenaAllocator, conv: *const cs.Conv, left: usize) anyerror!usize {
+    const id = conv.from.id;
+    if (id.len == 0 or std.mem.eql(u8, id, conv.id)) return 0;
+    const own = for (conv.msgs.items, 0..) |m, i| {
+        if (m == .object and std.mem.startsWith(u8, cs.str(m.object, "content") orelse "", convo.sum_mark)) break i + 1;
+    } else return 0;
+    if (left == 0) {
+        try c.note("What was said before that is in /history.", .{});
+        return own;
+    }
+    var old = store.load(c.gpa, id) catch return 0; // it was deleted
+    defer old.deinit();
+    const skip = try before(c, store, ar, &old, left - 1);
+    try rows(c, ar, old.msgs.items, skip, conv.from.row);
+    try c.note("Room was made here. The model has a summary of what stands above.", .{});
+    return own;
+}
+
+/// The messages from `from` on (a place in `msgs`), and none from the `to`th on (the system text
+/// does not count there).
+fn rows(c: *Chat, ar: *std.heap.ArenaAllocator, msgs: []const std.json.Value, from: usize, to: usize) !void {
+    var n: usize = 0;
+    for (msgs, 0..) |m, i| {
+        _ = ar.reset(.retain_capacity);
+        if (m != .object) continue;
+        const o = m.object;
+        const role = cs.str(o, "role") orelse continue;
+        if (std.mem.eql(u8, role, "system")) continue;
+        defer n += 1;
+        if (i < from or n >= to) continue;
+        const content = cs.str(o, "content") orelse "";
+        if (std.mem.eql(u8, role, "user")) try user(c, content) else if (std.mem.eql(u8, role, "assistant")) try answer(c, ar.allocator(), o, content);
+    }
+}
+
+fn user(c: *Chat, s: []const u8) !void {
+    const words = (convo.Msg{ .role = .user, .content = s }).request();
+    if (words.len > 0) return c.disp.said(words);
+    if (std.mem.startsWith(u8, s, convo.job_mark)) return c.note("{s}", .{convo.jobLine(s)});
+    if (!std.mem.startsWith(u8, s, convo.ran_mark ++ "$ ")) return;
+    // a command of their own, "!git status", and what it printed (repl.zig, `own`)
+    const l = s[convo.ran_mark.len + 2 ..];
+    const nl = std.mem.indexOfScalar(u8, l, '\n') orelse l.len;
+    var got = l[@min(nl + 1, l.len)..];
+    var end: []const u8 = "";
+    if (std.mem.endsWith(u8, got, "]")) if (std.mem.lastIndexOf(u8, got, "\n[")) |i| {
+        const x = got[i + 2 .. got.len - 1];
+        if (std.mem.startsWith(u8, x, "exit ") or std.mem.startsWith(u8, x, "stopped")) {
+            end = x;
+            got = got[0..i];
+        }
+    };
+    const line = try std.mem.concat(c.gpa, u8, &.{ "!", l[0..nl] });
+    defer c.gpa.free(line);
+    try c.disp.said(line);
+    try c.disp.printed(got);
+    if (end.len > 0) try c.note("{s}", .{end});
+}
+
+/// An answer's text with its steps in it, and before each part what was thought for it.
+fn answer(c: *Chat, a: Allocator, o: std.json.ObjectMap, content: []const u8) !void {
+    const tools: []const std.json.Value = if (o.get("tools")) |t| (if (t == .array) t.array.items else &.{}) else &.{};
+    var th: Thoughts = .{ .all = cs.str(o, "reasoning") orelse "", .at = if (o.get("thoughts")) |t| (if (t == .array) t.array.items else &.{}) else &.{} };
     var from: usize = 0;
-    if (tools == .array) for (tools.array.items) |t| {
+    for (tools, 0..) |t, i| {
         if (t != .object) continue;
+        try th.show(c, i);
         const at: usize = if (t.object.get("at")) |v| if (v == .integer) @intCast(std.math.clamp(v.integer, 0, @as(i64, @intCast(content.len)))) else from else from;
         if (at > from) {
             try c.disp.told(std.mem.trim(u8, content[from..at], "\n"));
             from = at;
         }
         try step(c, a, t.object);
-    };
+    }
+    try th.show(c, tools.len);
     if (from < content.len) try c.disp.told(std.mem.trim(u8, content[from..], "\n"));
 }
+
+/// The parts of an answer's thinking, each before the steps it led to (saved.Row). An older chat
+/// has all of it at the start.
+const Thoughts = struct {
+    all: []const u8,
+    at: []const std.json.Value,
+    n: usize = 0,
+
+    fn part(t: *const Thoughts, i: usize) [2]usize {
+        const x = if (i < t.at.len and t.at[i] == .array) t.at[i].array.items else return .{ if (i == 0) 0 else t.all.len, 0 };
+        if (x.len != 2 or x[0] != .integer or x[1] != .integer) return .{ t.all.len, 0 };
+        return .{ @intCast(std.math.clamp(x[0].integer, 0, @as(i64, @intCast(t.all.len)))), @intCast(@max(0, x[1].integer)) };
+    }
+
+    /// Those that came before step `done`.
+    fn show(t: *Thoughts, c: *Chat, done: usize) !void {
+        while (t.n < @max(t.at.len, 1) and t.part(t.n)[1] <= done) : (t.n += 1) {
+            const from = t.part(t.n)[0];
+            try c.disp.thinks(t.all[from..@max(from, t.part(t.n + 1)[0])]);
+        }
+    }
+};
 
 fn step(c: *Chat, a: Allocator, o: std.json.ObjectMap) !void {
     const name = cs.str(o, "name") orelse return;
@@ -81,9 +165,14 @@ fn step(c: *Chat, a: Allocator, o: std.json.ObjectMap) !void {
     const sink = c.disp.sink();
     const f = sink.tool orelse return;
     const ms: i64 = if (o.get("ms")) |v| if (v == .integer) v.integer else 0 else 0;
-    if (cs.str(o, "show")) |show| return f(sink.ctx, call, cs.str(o, "summary") orelse "", show, if (o.get("ok")) |v| v != .bool or v.bool else true, ms);
-    const old = try older(a, name, if (args == .object) args.object else .empty, cs.str(o, "preview") orelse cs.str(o, "summary") orelse "");
-    try f(sink.ctx, call, old.sum, old.show, old.ok, ms);
+    const got = cs.str(o, "preview") orelse cs.str(o, "summary") orelse "";
+    if (cs.str(o, "show")) |show| {
+        try f(sink.ctx, call, cs.str(o, "summary") orelse "", show, if (o.get("ok")) |v| v != .bool or v.bool else true, ms);
+    } else {
+        const old = try older(a, name, if (args == .object) args.object else .empty, got);
+        try f(sink.ctx, call, old.sum, old.show, old.ok, ms);
+    }
+    if (sink.tool_all) |g| try g(sink.ctx, got); // all of it, for Ctrl+O
 }
 
 const Shown = struct { sum: []const u8, show: []const u8 = "", ok: bool = true };
@@ -119,6 +208,10 @@ fn moved(a: Allocator, hunk: []const u8, by: usize) ![]const u8 {
     var n: [4]usize = undefined;
     for (&n) |*x| x.* = std.fmt.parseInt(usize, it.next() orelse return hunk, 10) catch return hunk;
     return std.fmt.allocPrint(a, "@@ -{d},{d} +{d},{d}{s}", .{ n[0] + by, n[1], n[2] + by, n[3], hunk[std.mem.indexOfPos(u8, hunk, 4, " @@").?..] });
+}
+
+test {
+    _ = @import("replay_test.zig");
 }
 
 test "replay: an older step has its line, its end and its change" {

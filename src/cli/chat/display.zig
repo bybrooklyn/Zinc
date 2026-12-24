@@ -307,6 +307,16 @@ pub const Display = struct {
         d.tall = d.question.tall;
     }
 
+    /// What was thought for an answer that is over: it stands there when all of it shows.
+    pub fn thinks(d: *Display, s: []const u8) !void {
+        const t = std.mem.trim(u8, s, " \n\r\t");
+        if (!d.show_thinking or t.len == 0) return;
+        try d.gap(.thought);
+        d.dim = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .markdown = false, .base = "\x1b[2;3m" };
+        try d.dim.feed(t);
+        try d.dim.finish();
+    }
+
     /// From now on `w` leads to the rows over the box.
     pub fn dock(d: *Display, w: *std.Io.Writer, th: *const theme.Theme) void {
         d.docked = true;

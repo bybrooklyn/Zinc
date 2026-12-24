@@ -49,7 +49,8 @@ pub fn userPart(s: []const u8) []const u8 {
 
 /// A message as it is stored. An exchange's replies and the terminal's tool steps between
 /// them are one assistant message with `tools`, as the server stores its own.
-pub const Row = struct { m: convo_zig.Msg, tools: ?std.json.Array = null };
+/// `thoughts`: where in `reasoning` each reply's begins, and how many steps were done by then.
+pub const Row = struct { m: convo_zig.Msg, tools: ?std.json.Array = null, thoughts: ?std.json.Array = null };
 
 pub fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
     var out: std.ArrayList(Row) = .empty;
@@ -60,10 +61,13 @@ pub fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
             .assistant => {
                 const r = if (top != null and top.?.m.role == .assistant) blk: {
                     top.?.m.content = try joined(a, top.?.m.content, m.content);
-                    top.?.m.reasoning = try joined(a, top.?.m.reasoning, m.reasoning);
-                    break :blk top.?;
+                    const r = top.?;
+                    if (m.reasoning.len > 0) try thought(a, r, r.m.reasoning.len + @as(usize, if (r.m.reasoning.len > 0) 2 else 0));
+                    r.m.reasoning = try joined(a, r.m.reasoning, m.reasoning);
+                    break :blk r;
                 } else blk: {
                     try out.append(a, .{ .m = m });
+                    if (m.reasoning.len > 0) try thought(a, &out.items[out.items.len - 1], 0);
                     break :blk &out.items[out.items.len - 1];
                 };
                 if (m.calls.len > 0 and r.tools == null) r.tools = .init(a);
@@ -92,6 +96,14 @@ pub fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
         }
     }
     return out.items;
+}
+
+fn thought(a: std.mem.Allocator, r: *Row, at: usize) !void {
+    if (r.thoughts == null) r.thoughts = .init(a);
+    var x: std.json.Array = .init(a);
+    try x.append(.{ .integer = @intCast(at) });
+    try x.append(.{ .integer = @intCast(if (r.tools) |t| t.items.len else 0) });
+    try r.thoughts.?.append(.{ .array = x });
 }
 
 /// The messages from `from` on that make one row: a user's own, or a reply with its steps.
@@ -233,6 +245,7 @@ pub fn persist(c: *Chat) !void {
         var v = try cs.message(a, mid, @tagName(m.role), m.content);
         if (m.reasoning.len > 0) try v.object.put(a, "reasoning", .{ .string = m.reasoning });
         if (row.tools) |t| try v.object.put(a, "tools", .{ .array = t });
+        if (row.tools != null) if (row.thoughts) |t| try v.object.put(a, "thoughts", .{ .array = t });
         if (m.aside) try v.object.put(a, "aside", .{ .bool = true });
         if (m.role == .assistant and c.eng == .remote) if (c.eng.remote.who) |w| if (w.spent() > 0) try v.object.put(a, "paid", .{ .float = w.spent() }); // the chat's, up to here
         if (c.eng == .remote and c.eng.remote.web and m.role == .assistant) try v.object.put(a, "web", .{ .bool = true });

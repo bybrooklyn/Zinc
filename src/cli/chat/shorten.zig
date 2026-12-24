@@ -99,6 +99,7 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     if (c.coder) |k| if (k.ground) |g| g.retell();
     if (c.coder) |k| k.undoRenumber(saved.rowOf(c.convo.msgs.items, c.lastExchange() orelse 0));
     try c.persist(); // from here on the work is in this one: it needs a name for its journal and its lock
+    if (c.store) |s| if (c.conv_id) |id| if (c.back.past) |p| if (p.id) |old| s.append(a, id, .{ .t = "from", .id = old, .row = p.row }) catch {}; // (replay.zig shows that one above it)
     var bytes: usize = c.convo.system.len + r.project.len;
     for (c.convo.msgs.items) |m| bytes += m.content.len;
     r.last.context = bytes / 4; // until the next reply counts it

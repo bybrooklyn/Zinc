@@ -3,7 +3,8 @@
 //! text. Records: {"t":"conv",id,created,title} first, {"t":"msg",msg:{id,role,...}} adds a
 //! message or replaces the one with its id, {"t":"drop",id}, {"t":"title",title}, and the
 //! compaction pair {"t":"compact",rec} and {"t":"uncompact",id,hold_until?}. The terminal adds
-//! {"t":"place",folder,by}: where the chat works, and who began it. A torn
+//! {"t":"place",folder,by}: where the chat works, and who began it; {"t":"from",id,row}: it was
+//! shortened from that one, which went over into it from that message on. A torn
 //! or bad line is skipped. The index is a cache that only `list` keeps: it rebuilds the entries
 //! whose file size changed. (Each message used to renew its entry, out of the whole conversation.)
 //! A terminal chat gives what it adds to a thread of its own (`Store.pen`).
@@ -32,6 +33,9 @@ pub const Conv = struct {
     hold_until: usize = 0,
     folder: []const u8 = "", // a terminal chat's; "": not known
     by: By = .user,
+    from: From = .{},
+
+    pub const From = struct { id: []const u8 = "", row: usize = 0 };
 
     pub fn deinit(c: *Conv) void {
         c.arena.deinit();
@@ -444,6 +448,8 @@ pub fn replay(c: *Conv, data: []const u8) !void {
         } else if (std.mem.eql(u8, t, "place") or std.mem.eql(u8, t, "mcp")) {
             c.folder = str(o, "folder") orelse c.folder;
             c.by = if (t[0] == 'm') .agent else std.meta.stringToEnum(By, str(o, "by") orelse "") orelse .user;
+        } else if (std.mem.eql(u8, t, "from")) {
+            c.from = .{ .id = str(o, "id") orelse "", .row = @intCast(std.math.clamp(int(o, "row"), 0, 1 << 32)) };
         } else if (std.mem.eql(u8, t, "compact")) {
             const r = o.get("rec") orelse continue;
             if (r == .object) try c.compactions.append(a, r);
