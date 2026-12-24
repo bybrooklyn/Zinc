@@ -638,6 +638,21 @@ pub const Ctx = struct {
         return false;
     }
 
+    /// The user's hooks, and the project's they allowed, for a chat in this folder.
+    fn findHooks(x: Ctx, c: *repl.Chat, k: *coder_zig.Coder) !void {
+        c.hooks = @import("chat/hooks.zig").find(x.arena, x.io, x.home, k.project.root, k.allow_file, try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) })) catch .{};
+        k.hooks = &c.hooks;
+    }
+
+    fn startHooks(x: Ctx, c: *repl.Chat) !void {
+        const how: []const u8 = if (c.convo.msgs.items.len > 0) "resume" else "startup";
+        c.hook_start = (try c.hook(x.arena, .SessionStart, "source", .{ .string = how })).context;
+    }
+
+    fn endHooks(x: Ctx, c: *repl.Chat, why: []const u8) void {
+        _ = c.hook(x.arena, .SessionEnd, "reason", .{ .string = why }) catch {};
+    }
+
     /// Load the project instructions (AGENTS.md/CLAUDE.md, instructions.zig) for this
     /// session: --cwd or the process cwd, from the git root to it, plus the user's own.
     pub fn loadInstructions(x: Ctx, c: *repl.Chat) !void {
@@ -714,11 +729,10 @@ pub const Ctx = struct {
             return loop.oneShot(c, x.message);
         }
         const hist_path = try std.fmt.allocPrint(x.arena, "{s}/{s}/chat_history", .{ x.home, config.dataDirName(x.io, x.home) });
-        const how: []const u8 = if (c.convo.msgs.items.len > 0) "resume" else "startup";
-        c.hook_start = (try c.hook(x.arena, .SessionStart, "source", .{ .string = how })).context;
+        try x.startHooks(c);
         try loop.interactive(c, hist_path);
         try c.leave.bye(x.stdout);
-        _ = c.hook(x.arena, .SessionEnd, "reason", .{ .string = "prompt_input_exit" }) catch {};
+        x.endHooks(c, "prompt_input_exit");
         return 0;
     }
 };
@@ -770,8 +784,7 @@ fn remote(x: Ctx, t: running.Target, server_up: bool) !u8 {
         k.user = @import("chat/term.zig").editable(0) and @import("chat/term.zig").editable(1);
         c.useProject(&k, try coder_zig.system(x.arena, k.project.root, k.cache != null, k.user));
         c.mcp = @import("chat/mcp.zig").look(x.arena, x.io, x.home, k.project.root) catch .{};
-        c.hooks = @import("chat/hooks.zig").find(x.arena, x.io, x.home, k.project.root, k.allow_file, try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) })) catch .{};
-        k.hooks = &c.hooks;
+        try x.findHooks(&c, &k);
     }
     return x.drive(&c);
 }
@@ -965,6 +978,10 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     if (x.o.image) |path| {
         if (!try c.attach(path)) return @backingInt(config.ExitCode.usage);
     }
+    try x.findHooks(&c, k); // (a guard that says no in the chat says it here too)
+    if (c.hooks.offered.len > 0) try x.stderr.writeAll("zinc: this project has hooks of its own that nobody allowed, so they do not run; /hooks add in the chat lets them\n");
+    try x.startHooks(&c);
+    defer x.endHooks(&c, "other");
     var failed = false;
     c.sendSkill(msg) catch |e| if (e == error.ReplyFailed) {
         failed = true;
@@ -1283,4 +1300,32 @@ test "a flag without its value, and words without quotes, are told as what they 
     const o = parseArgs(std.testing.io, "/nowhere", &.{ "-c", "fix the tests" }).?;
     try std.testing.expect(o.go_on);
     try std.testing.expectEqualStrings("fix the tests", o.first.?);
+}
+
+test "-p runs the user's hooks: a guard that says no in the chat says it here too" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("chat/coder_test.zig");
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator); // (kept: the store's own thread may still read it)
+    const a = ar.allocator();
+    for ([_][]const u8{ "h/.claude", "p" }) |d| try t.dir.createDirPath(io, d);
+    try t.dir.writeFile(io, .{ .sub_path = "h/.claude/settings.json", .data =
+        \\{"hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"echo no new files >&2; exit 2"}]}]}}
+    });
+    const top = try t.dir.realPathFileAlloc(io, ".", a);
+    var g: rig.Rig = undefined;
+    try g.init(&.{ "HTTP/1.1 200 OK\r\n\r\n{}", comptime rig.calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"1\\\"}" }}), rig.says("done") });
+    defer g.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err: std.Io.Writer.Allocating = .init(a);
+    const root = try std.fs.path.join(a, &.{ top, "p" });
+    const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = try std.fs.path.join(a, &.{ top, "h" }), .o = .{ .via_dash_p = true, .cwd = root }, .one_shot = true, .out_tty = false, .message = "make a", .stdout = &out.writer, .stderr = &err.writer };
+    var k: coder_zig.Coder = .{ .project = try Project.open(std.testing.allocator, io, root), .mode = .auto };
+    defer k.deinit();
+    try std.testing.expectEqual(@as(u8, 0), try projectHeadless(x, .{ .port = g.s.port, .data = "", .unit = "" }, &k, true));
+    try std.testing.expectError(error.FileNotFound, t.dir.access(io, "p/a", .{}));
+    try std.testing.expect(std.mem.indexOf(u8, g.s.seen.items[2], "no new files") != null);
+    try std.testing.expectEqualStrings("done\n", out.written());
 }

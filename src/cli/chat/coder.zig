@@ -293,7 +293,7 @@ pub const Coder = struct {
         const s = try h.fire(a, c.project.io, .PreToolUse, name, more, c.modeName());
         var no = s.deny;
         if (no == null) if (s.ask) |why| switch (try c.question(a, x.name, .{ .why = why, .always = "" }, sink)) {
-            .no => |w| no = w orelse "The user said no.",
+            .no => |w| no = w orelse if (sink.approve == null) try std.fmt.allocPrint(a, "it wants the user asked first, and nobody is here ({s})", .{why}) else "The user said no.",
             else => {},
         };
         if (no) |why| {

@@ -382,9 +382,10 @@ terminal's process, not in the server.
   way of the next one; `/retry` sends it once more, `/undo` drops it.
 - The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
   file and code tools do not: they work in the sandbox's folder.
-- `zn chat -p` has the same tools on a running server. On Manual nobody can be asked, so it only
-  reads. `--output-format stream-json` prints a `tool_result` line for each step. Under `--timeout`
-  one command gets at most half of the time that is left.
+- `zn chat -p` has the same tools on a running server, and the user's hooks run there as in the chat.
+  On Manual nobody can be asked, so it only reads. `--output-format stream-json` prints a
+  `tool_result` line for each step. Under `--timeout` one command gets at most half of the time that
+  is left.
 - To the model, a resumed chat has the text of an exchange and a line for each step, not their full
   results.
 
