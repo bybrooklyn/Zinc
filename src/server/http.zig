@@ -1658,6 +1658,19 @@ fn tokenize(alloc: std.mem.Allocator, cfg: ServerConfig, req: []const u8) !Respo
         const parsed = std.json.parseFromSlice(std.json.Value, alloc, req[body + 4 ..], .{}) catch break :valid;
         defer parsed.deinit();
         if (parsed.value != .object) break :valid;
+        // several texts at once: only how many tokens each has (`zn chat`'s /context)
+        if (parsed.value.object.get("texts")) |l| {
+            if (l != .array) break :valid;
+            const counts = try alloc.alloc(usize, l.array.items.len);
+            defer alloc.free(counts);
+            for (l.array.items, counts) |s, *n| {
+                if (s != .string or !std.unicode.utf8ValidateSlice(s.string)) break :valid;
+                const ids = try tok.encode(alloc, s.string);
+                defer alloc.free(ids);
+                n.* = ids.len;
+            }
+            return jsonResponse(alloc, .{ .counts = counts });
+        }
         const content = parsed.value.object.get("content") orelse break :valid;
         if (content != .string or !std.unicode.utf8ValidateSlice(content.string)) break :valid;
         const ids = try tok.encode(alloc, content.string);
@@ -3785,6 +3798,8 @@ test "serve pipeline on the reference fixture: OpenAI, Anthropic, health, contex
     try expectSocketResponse(alloc, cfg, "GET /v1/models HTTP/1.1\r\nHost: localhost\r\n\r\n", "200", "\"value\":\"loaded\"");
     try expectSocketResponse(alloc, cfg, "GET /slots HTTP/1.1\r\nHost: localhost\r\n\r\n", "200", "\"is_processing\":false");
     try expectSocketResponse(alloc, cfg, "POST /tokenize HTTP/1.1\r\nHost: localhost\r\n\r\n{\"content\":\"abc\"}", "200", "\"tokens\":[0,1,2]");
+    try expectSocketResponse(alloc, cfg, "POST /tokenize HTTP/1.1\r\nHost: localhost\r\n\r\n{\"texts\":[\"abc\",\"\",\"ab\"]}", "200", "\"counts\":[3,0,2]");
+    try expectSocketResponse(alloc, cfg, "POST /tokenize HTTP/1.1\r\nHost: localhost\r\n\r\n{\"texts\":[\"abc\",7]}", "400", "content string");
     try expectSocketResponse(alloc, cfg, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n\r\n{\"n_predict\":0,\"messages\":[{\"role\":\"user\",\"content\":\"abc\"}]}", "200", "\"predicted_n\":0");
 
     const req_oai = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n{\"messages\":[{\"role\":\"user\",\"content\":\"abc\"}]}";

@@ -59,7 +59,7 @@ pub const Backend = union(enum) {
             inline else => |e| e.reply(convo, sink),
         };
     }
-    fn limit(b: Backend) usize {
+    pub fn limit(b: Backend) usize {
         return switch (b) {
             inline else => |e| e.limit(),
         };
@@ -75,7 +75,7 @@ pub const Backend = union(enum) {
             .remote => null, // the server's message already carries its count
         };
     }
-    fn last(b: Backend) turn.Stats {
+    pub fn last(b: Backend) turn.Stats {
         return switch (b) {
             inline else => |e| e.last,
         };
@@ -144,6 +144,7 @@ pub const Chat = struct {
     leave: Leave = .{}, // the terminal is gone, or it is being closed: the running step is the last
     journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
     live: ?journal.Live = null, // where
+    counted: usize = 0, // the server's own count (last.context) is for the chat with so many messages
     shortened: usize = 0, // how often room was made: places in the conversation from before mean nothing then
     pasted: convo_zig.Pasted = .{}, // in this session, for the judge
     /// What the store holds of convo.msgs (by position) and of the system prompt.
@@ -284,6 +285,7 @@ pub const Chat = struct {
     /// Another chat.
     pub fn reset(c: *Chat) void {
         c.storeAnew();
+        c.counted = 0;
         if (c.eng == .remote) c.eng.remote.web = false;
         c.told_plan = false;
         if (c.coder) |k| k.forget();
@@ -689,6 +691,7 @@ pub const Chat = struct {
         if (c.tee) |t| try t.end(r.calls, r.stats.tokens, r.stats.truncated);
         try c.disp.end();
         c.disp.counted(r.stats.tokens);
+        c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
         c.disp.seedMeters(r.stats.context, c.eng.limit(), r.stats.tokPerS());
         defer c.diag.flush(c.gpa, c.log, c.log_color);
         if (more) { // onto the reply it continues
@@ -956,6 +959,7 @@ pub const Chat = struct {
             .model => |arg| try @import("models.zig").run(c, arg),
             .providers => |arg| try @import("providers.zig").run(c, arg),
             .compact => |focus| shorten.run(c, focus, null) catch |e| if (e != error.ReplyFailed) return e,
+            .context => try @import("context.zig").run(c),
             .copy => try c.copy(),
             .config => try @import("prefs.zig").run(c),
             .history => |arg| try saved.history(c, arg),

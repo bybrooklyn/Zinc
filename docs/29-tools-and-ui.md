@@ -282,6 +282,14 @@ terminal's process, not in the server.
 - `/compact` lets a summary by the model stand for the conversation; the user's own words stay as
   they were (shorten.zig). From 70% of the context on this happens by itself while nothing goes on,
   and a message ends it at once; at 80% it happens before the next step.
+- `/context` shows what the next message takes along (context.zig, context_view.zig): how full the
+  context is, a bar and a row for each part (your messages, answers, thinking still sent, files read,
+  changes, commands with their output, other results, pictures, Zinc's instructions, the tools, skills,
+  the project's rules), the five largest single pieces, and how much is left until old output is set
+  aside or the chat is shortened. It counts what is sent, so briefs count as briefs. The server's
+  tokenizer counts (`POST /tokenize {"texts":[…]}` -> `{"counts":[…]}`); without it the length says
+  about how much. What the server counted beyond the parts for its last answer (its own rules, the
+  marks between messages) stands as "The server's own part", and when it counted less, that is said.
 - Long work is trimmed as it goes (trim.zig): when the context passes what the graphics card holds at
   full speed (`card_ctx` in `/props`, else 48K tokens; 32K while nothing goes on), old tool outputs are
   sent as one line each and old thinking not at all. The newest 12K tokens stay whole, and so does

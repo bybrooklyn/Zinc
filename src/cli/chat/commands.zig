@@ -32,6 +32,7 @@ pub const Cmd = union(enum) {
     copy,
     plan: []const u8, // empty: on or off; else on, and this is what to plan
     compact: []const u8, // what to keep above all
+    context,
     skills,
     hooks: []const u8, // empty: list; add: the project's
     plugins: []const u8, // empty: list; add: the project's
@@ -57,6 +58,7 @@ pub const list = [_]Named{
     .{ .name = "/clear", .desc = "start a new conversation" },
     .{ .name = "/history", .desc = "go on with an earlier conversation", .arg = .optional },
     .{ .name = "/compact", .desc = "make room: a summary stands for the conversation", .arg = .optional },
+    .{ .name = "/context", .desc = "what fills the context, and how much room is left" },
     .{ .name = "/btw", .desc = "a quick question beside the work, not kept", .arg = .needed },
     .{ .name = "/copy", .desc = "copy the last answer, or a code block of it" },
     .{ .name = "/config", .desc = "settings: start mode, thinking, notifications" },
@@ -156,6 +158,7 @@ pub const help =
     \\    /image <path>            attach a picture (also Ctrl+V, @file.png, or its path pasted)
     \\    /copy                    copy the last answer, or a code block of it
     \\    /compact [what to keep]  make room: a summary stands for the conversation (it also comes by itself)
+    \\    /context                 what fills the context, the largest pieces of it, and how much room is left
     \\
     \\  the project
     \\    /plan [what]             look and plan first; nothing changes until you start it
@@ -300,6 +303,7 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "copy")) return .copy;
     if (eq(name, "btw")) return .{ .bad = "/btw <question>, in a chat with a server" }; // the box takes it before this
     if (eq(name, "compact")) return .{ .compact = arg };
+    if (eq(name, "context")) return .context;
     if (eq(name, "config") or eq(name, "settings")) return .config;
     if (eq(name, "skills")) return .skills;
     if (eq(name, "mcp")) return .{ .mcp = arg };
