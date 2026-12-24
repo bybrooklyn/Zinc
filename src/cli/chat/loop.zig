@@ -281,7 +281,13 @@ const Composer = struct {
         const now = term.nowMs();
         b.typing = if (now - b.last_key < 700) b.last_key + 700 else now + 200;
         b.panel = p;
-        defer b.panel = null;
+        defer {
+            b.panel = null;
+            if (p.pasting) { // the rest of it comes yet: text for the line, no keys
+                b.ed.pasting = true;
+                b.ed.paste_at = b.ed.cur;
+            }
+        }
         while (p.state == .open and !b.eof and !b.stop.load(.acquire)) b.cond.waitUncancelable(b.c.io, &b.dock.mu);
         if (p.state != .open) return;
         p.state = .closed;
@@ -390,7 +396,7 @@ const Composer = struct {
     }
 
     fn pasting(b: *const Composer) bool {
-        return b.ed.pasting;
+        return b.ed.pasting or if (b.panel) |p| p.pasting else false;
     }
 
     /// While nothing goes on: when to look again without a key. A command in the background is
@@ -460,7 +466,7 @@ const Composer = struct {
         if (!b.busy and b.last_key != 0 and now - b.last_key > 60_000) try b.push(.wake);
         defer b.last_key = now;
         b.said_n = 0;
-        if (b.panel) |p| {
+        if (b.panel) |p| if (p.state == .open) { // (answered: what comes now is for the line)
             // in the middle of a word: it is for the line, and the question waits for a pause
             if ((now < b.typing or b.ed.pasting) and k != .interrupt and k != .escape) {
                 b.typing = now + 700;
@@ -471,7 +477,7 @@ const Composer = struct {
                 if (p.state != .open) b.cond.signal(b.c.io);
                 return;
             }
-        }
+        };
         if (b.menu.open() and !b.ed.pasting and !b.ed.searching) switch (k) {
             .up => return b.menu.move(-1),
             .down => return b.menu.move(1),

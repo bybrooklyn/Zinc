@@ -36,6 +36,7 @@ pub const Panel = struct {
     picked: [max_questions]u32 = @splat(0),
     typed: [max_questions]std.ArrayList(u8) = @splat(.empty),
     state: enum { open, done, closed } = .open,
+    pasting: bool = false,
     finder: ?*@import("finder.zig").Finder = null, // a long list to search (then `qs` is its own)
     gone: ?*std.atomic.Value(bool) = null, // true: what it waited for came another way (loop.zig)
 
@@ -80,7 +81,33 @@ pub const Panel = struct {
         return if (q.other.len > 0 and p.chose(i, count(q) - 1)) std.mem.trim(u8, p.typed[i].items, " \n") else "";
     }
 
+    /// What is pasted is the user's own words, whatever it begins with: "yes, but not here" must
+    /// not allow a command, and its line breaks take nothing.
+    fn pasted(p: *Panel, k: keys.Key) !void {
+        const s: []const u8 = switch (k) {
+            .char => k.bytes(),
+            .enter, .newline, .newline_ctrl, .tab => " ",
+            else => return,
+        };
+        if (p.finder) |f| {
+            if (k == .char) _ = try f.key(p, k);
+        } else if (p.onOther() and p.typed[p.tab].items.len + s.len <= max_typed) {
+            if (p.qs[p.tab].secret) try p.typed[p.tab].ensureTotalCapacity(p.gpa, max_typed + 8);
+            try p.typed[p.tab].appendSlice(p.gpa, s);
+        }
+    }
+
     pub fn key(p: *Panel, k: keys.Key) !void {
+        if (k == .paste_begin) {
+            p.pasting = true;
+            if (p.tab < p.qs.len and p.qs[p.tab].other.len > 0) p.cur[p.tab] = count(p.qs[p.tab]) - 1;
+            return;
+        }
+        if (k == .paste_end) {
+            p.pasting = false;
+            return;
+        }
+        if (p.pasting) return p.pasted(k);
         if (k == .escape or k == .interrupt) {
             p.state = .closed;
             return;
@@ -337,6 +364,22 @@ test "a panel: one question is answered by its choice, its number, its letter or
     try std.testing.expect(p.state == .open);
     try p.key(.escape);
     try std.testing.expect(p.state == .closed);
+}
+
+test "a panel: a paste is an answer in words, never a choice" {
+    const a = std.testing.allocator;
+    const q = [_]Question{.{ .text = "Run this?", .other = "No, do this instead", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } } }};
+    var p: Panel = .init(a, "", &q);
+    defer p.deinit();
+    try press(&p, "\x1b[200~yes, but\r1 test\x03 first\r\x1b[201~");
+    try std.testing.expect(p.state == .open and !p.pasting);
+    try press(&p, "\r");
+    try std.testing.expectEqualStrings("yes, but 1 test first", p.words(0));
+    const only = [_]Question{.{ .text = "Which?", .other = "", .choices = q[0].choices }}; // nowhere to type
+    var o: Panel = .init(a, "", &only);
+    defer o.deinit();
+    try press(&o, "\x1b[200~y\r\x1b[201~");
+    try std.testing.expect(o.state == .open);
 }
 
 test "a panel: several questions go tab by tab, some with several answers, and end at Submit" {
