@@ -269,8 +269,23 @@ terminal's process, not in the server.
 - The chat has a screen of its own (screen.zig over the terminal's alternate one): when it ends, the
   terminal is as it was before. The wheel, PgUp and PgDn scroll, Esc goes back to the newest row.
   Dragging marks text and copies it, two clicks take a word, three a line; with Shift held the
-  terminal's own selection works. `/config`, "Leaving the chat", puts the chat into the terminal's own
+  terminal's own selection works. What is copied is the text as it was written: no margin, no bar of a
+  code block, no line number of a change, and a line that took several rows in one piece. A click puts
+  the cursor into the line, takes a row of the menu, or marks an answer (Enter takes that). `/config`, "Leaving the chat", puts the chat into the terminal's own
   history instead. Windows always does that.
+- The screen wraps the text itself: each line says how it goes on (`Flow` in screen.zig), and a table or
+  a rule comes with its source. So a chat in a window of another size looks as if it had been written
+  there. `Ctrl+F` opens all of it in `$PAGER` (or less) to search it, which the terminal's own search
+  cannot do on another screen, and `Ctrl+G` opens the message in `$VISUAL` or `$EDITOR` (outside.zig).
+- A character is as wide as Ghostty and kitty draw it (text.zig, widths.zig from
+  scripts/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
+  wraps by itself, and what follows an emoji is placed by its column, so an older terminal that draws
+  one narrower still has the rest in its place.
+- Keys come in kitty's keyboard protocol where the terminal says it knows it (theme.zig asks, keys.zig
+  reads): Shift+Enter is a new line there, and Ctrl+C is Ctrl+C on a keyboard of another alphabet.
+  tmux and xterm send Shift+Enter with their own setting (`extended-keys on`). Alt+Enter, Ctrl+J and a
+  `\` at the end work everywhere.
+- `NO_COLOR` keeps the chat as it is, bold and dim too, without the colours.
 - The bottom rows stay in place (dock.zig): over the line the latest thinking and what goes on,
   with the time and the tokens so far; under it the folder, mode, context and speed.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
@@ -296,7 +311,15 @@ terminal's process, not in the server.
 - A picture may have 8,192 pixels a side, 16 million in all and 64 MB. One over 2 MB goes to the
   model as a smaller PNG: a request holds 16 MiB, and each one carries all of the chat's pictures.
   Past 11 MiB of them the oldest are left out.
-- Ctrl+Z takes back an edit of the line and Ctrl+Y puts back what was cut. A paste of more than
+- What answers a question has to be meant for it. It waits until nobody types; then it must have been in
+  sight for a moment (0.6 s, with a draft in the line 1.2 s) before Enter, a letter or a digit answers it.
+  What comes earlier stays with the line, and that is said. Pasted text is an answer in words, never a
+  choice. Esc, Ctrl+C and the arrows work at once, and so does a list that the user opened.
+- A paste whose end mark is lost ends with the next key, or by itself after 3 s (10 s over ssh). No byte
+  in a paste is a command.
+- What was typed is kept in `~/.zinc/chat_history` at once, with its folder: several chats add to it side
+  by side, and Up offers this folder's messages first.
+- Ctrl+Z takes back an edit of the line, also one that Ctrl+C or Esc cleared, and Ctrl+Y puts back what was cut. A paste of more than
   8 lines stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
 - The same call three times gets a hint, five times ends the exchange.
 - Under a command stand its last lines, under a new file its first 20. Ctrl+O at the prompt prints all of a step's
