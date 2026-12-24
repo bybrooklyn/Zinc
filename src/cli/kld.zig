@@ -510,6 +510,26 @@ pub const Chunks = struct {
         }
         if (c.pos == c.tokens.len) return null;
         const vocab = model.cfg.vocab_size;
+        if (st.dev) |d| if (libc.getenv("ZINC_KLD_ROUND") != null) { // the card's long rounds, every row kept
+            const vd = @import("../engine/verify_dev.zig");
+            const n = vd.longRows(model, st, d, @min(c.logits.len / vocab, c.tokens.len - c.pos));
+            if (n >= 2) {
+                const toks = try st.allocator.alloc(u32, n);
+                defer st.allocator.free(toks);
+                @memcpy(toks, c.tokens[c.pos..][0..n]);
+                try vd.runLong(model, st, d, toks);
+                var lo: usize = 0;
+                while (lo < n) {
+                    const k = @min(vd.head_rows, n - lo);
+                    try vd.head(model, d, lo, k, c.logits[lo * vocab ..][0 .. k * vocab]);
+                    lo += k;
+                }
+                try vd.keep(model, st, d, 0, toks, n);
+                std.debug.print("kround {d} {d}\n", .{ c.pos, n });
+                c.pos += n;
+                return c.logits[0 .. n * vocab];
+            }
+        };
         const count = if (st.dev != null or st.route_hist != null)
             1
         else
