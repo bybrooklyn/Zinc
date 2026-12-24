@@ -249,3 +249,69 @@ the -15% bar of section 4 on all three layers, and LUT on down clears it too.
 - Kernels: the tcq3 C oracle, AVX-512 gemv and batched gemm, and the VRAM cache's `k_xc_mv`
   (codebook in shared memory). Every kernel is checked against the oracle in tests. Prefill's
   streamed experts (`xpf`) stay BP3/Q4 only, so tcq3 layers run there on the CPU.
+
+## 7. tcq3r: the 3-bit trellis along a row (2026-12-24)
+
+`tcq4` (a 4-bit trellis, 64 states, the path along one row of 128 weights) has fast card kernels, so the 3-bit format
+follows it and not `tcq3`. `src/quant/quant_tcq3r.h` is the exact format, with pack and unpack; `quant_tcq3r.c` an encoder
+with GPTQ's feedback. Tiles are BP3's size (384 bytes), so a wholly 3-bit expert is 1.23 MB against 1.36 today (BP3 + Q4)
+and 1.62 in `tcq4`.
+
+Two things differ from "tcq4 with a bit less":
+
+- **32 levels in 8 groups of 4**, not 16 in 4 groups: the same bits, states and branches.
+- **A free start state** instead of a path that bites its tail. Its six bits lie in the f16 scale: the sign and the five
+  low mantissa bits, which a scale does not need (over 7 real layers the smallest scale is 1.4e-4; f16 loses
+  precision below 6.1e-5).
+
+Relative output error on held-out inputs with GPTQ's feedback, against GPTQ on the BP3 grid. Real expert weights, rotated;
+synthetic inputs (layer 20) or token embeddings (layer 35), no model run: read the ratios, not a KL.
+
+| | L20 gate_up | L20 down | L35 gate_up | L35 down |
+|---|---|---|---|---|
+| tcq4 less one bit (16 levels, tail-biting) | 0.627 | 0.637 | 0.637 | 0.632 |
+| 32 levels, tail-biting | 0.552 | 0.561 | 0.557 | 0.556 |
+| **tcq3r**: 32 levels, free start, one scale with feedback | 0.504 | 0.513 | 0.524 | 0.513 |
+| the same, five scales tried with feedback | 0.488 | 0.497 | 0.516 | 0.503 |
+| tcq4 | 0.160 | 0.163 | 0.165 | 0.162 |
+
+A file may mix `tcq3r` and `tcq4` experts inside a layer (header version 4; an expert's two halves alike). The VRAM cache
+then has slots of two sizes (`xsizes.zig`): each 64 MiB slab holds one size, and the slabs follow the uses. By the counts
+of one real session and the best fixed choice, uses served from VRAM:
+
+| slots | BP3 + Q4 | all tcq3r | 25 % at 4 bits, one size / two | 50 % at 4 bits, one size / two |
+|---|---|---|---|---|
+| 4 GiB | 88.6 % | 90.9 % | 84.4 / 87.9 % | 84.4 / 86.3 % |
+| 5 GiB | 93.2 % | 95.0 % | 89.7 / 92.8 % | 89.7 / 91.4 % |
+
+The 4-bit experts there were another session's most used ones. The two sessions' counts hardly agree (correlation 0.22),
+so "most used" is a property of a task, not of the model.
+
+### On the card and the CPU
+
+Kernel time on an RTX 3070 Ti, microseconds an expert and row (gate_up, activation, down), weights cold, median of 9
+(`ZINC_XMIX_BENCH=1`, the test "expert kernels by format"). Rounds: every row its own 8 experts / 3 of the 8 are every
+row's / all 8 are.
+
+| | one word | rounds of 2 | of 4 | of 8 |
+|---|---|---|---|---|
+| BP3 + Q4 | 4.24 | 5.48 / 4.49 / 3.50 | 4.60 / 3.87 / 2.34 | 4.47 / 3.49 / 2.16 |
+| Q4 + Q4 | 4.12 | 3.81 / 3.43 / 2.51 | 3.48 / 2.72 / 1.65 | 3.63 / 2.63 / 1.36 |
+| tcq4 | 5.64 | 4.60 / 4.13 / 3.53 | 4.06 / 3.22 / 2.06 | 3.85 / 3.02 / 1.76 |
+| tcq3r | 3.64 | 3.78 / 3.38 / 2.79 | 3.27 / 2.82 / 2.32 | 3.12 / 2.59 / 2.10 |
+| 1 tcq4 : 3 tcq3r | 3.95 | 3.98 / 3.77 / 2.89 | 3.52 / 3.00 / 2.48 | 3.33 / 2.76 / 2.24 |
+
+The kernels (`matvec_mix.cu`) decode to signed weights with funnel shifts and byte permutes, a warp a row tile, and take
+an expert's words two at a time. Four at a time was faster only where a round's rows share every expert (1.96 against 2.29
+at 4 rows, 1.73 against 2.10 at 8), and 6 to 23 % slower elsewhere.
+
+One CPU thread of a 9700X, a cold gate_up in microseconds:
+
+| | BP3 | Q4 | tcq3r | tcq4 |
+|---|---|---|---|---|
+| AVX-512 | 22 | 32 | 28.5 | 81 |
+| AVX2 | 34 | 31 | 63 | 74 |
+
+So a gate_up the cache does not hold takes longer on the CPU than today's BP3: 30 % on AVX-512, 85 % on AVX2. CUDA
+only so far: Vulkan, HIP and Metal leave tcq3r to the CPU, and ARM runs the scalar reference. Nothing here was run on the
+real model: no words per second, no KL.

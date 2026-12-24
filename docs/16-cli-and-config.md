@@ -74,6 +74,8 @@ At its start `zinc` reads `~/.config/zinc/AGENTS.md`, `~/.claude/CLAUDE.md`, and
 | `--ascii-only`, `--ascii-output` | off | Reduce what clients send, or what the model writes, to ASCII. |
 | `--verbose` | off | Every line of the start. |
 
+An experts file replaces the checkpoint's own routed experts, so the checkpoint's files that hold nothing else need not be there (9 of the 33 files of the normal Qwen4-35B-A3B, 29.5 GB). `zn` then takes only an experts file named with `--experts` or in `config.json`, says that it cannot check which model it was made from, and still refuses files of another shape. A missing file with any other tensor in it is an error that names both. `quant`, `calib` and `kld` with the original experts need every file.
+
 A DSpine2 drafter is not part of the package. It is Tencent's, 1.2 GB, Apache-2.0:
 
 ```sh
