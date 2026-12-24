@@ -323,14 +323,14 @@ fn killTree(child: *std.process.Child, io: std.Io) void {
 
 // --- one-time tool probing (cached process-wide) ---
 
-const Probes = struct { zig: bool, python3: bool, ruff: bool, node: bool, tsc: bool, cargo: bool, go: bool, cc: ?[]const u8, yaml_mod: bool };
+const Probes = struct { zig: bool, python3: bool, ruff: bool, node: bool, tsc: bool, cargo: bool, go: bool, cc: ?[]const u8 };
 
 var probe_lock: std.Io.Mutex = .init;
 var probes_cache: ?Probes = null;
 
 fn probes(a: std.mem.Allocator, io: std.Io, runner: *const Runner) Probes {
-    if (!runner.is_real) return .{ .zig = true, .python3 = true, .ruff = true, .node = true, .tsc = true, .cargo = true, .go = true, .cc = "cc", .yaml_mod = true };
-    probe_lock.lock(io) catch return .{ .zig = false, .python3 = false, .ruff = false, .node = false, .tsc = false, .cargo = false, .go = false, .cc = null, .yaml_mod = false };
+    if (!runner.is_real) return .{ .zig = true, .python3 = true, .ruff = true, .node = true, .tsc = true, .cargo = true, .go = true, .cc = "cc" };
+    probe_lock.lock(io) catch return .{ .zig = false, .python3 = false, .ruff = false, .node = false, .tsc = false, .cargo = false, .go = false, .cc = null };
     defer probe_lock.unlock(io);
     if (probes_cache) |p| return p;
     const has = struct {
@@ -338,7 +338,7 @@ fn probes(a: std.mem.Allocator, io: std.Io, runner: *const Runner) Probes {
             return sandbox.which(aa, io_, name) != null;
         }
     }.f;
-    var p: Probes = .{
+    const p: Probes = .{
         .zig = has(a, io, "zig"),
         .python3 = has(a, io, "python3"),
         .ruff = has(a, io, "ruff"),
@@ -347,24 +347,32 @@ fn probes(a: std.mem.Allocator, io: std.Io, runner: *const Runner) Probes {
         .cargo = has(a, io, "cargo"),
         .go = has(a, io, "go"),
         .cc = if (has(a, io, "cc")) "cc" else if (has(a, io, "clang")) "clang" else null,
-        .yaml_mod = false,
     };
-    if (p.python3) {
-        // cwd=/ (see runAll) plus an absolute file path: the project tree is never
-        // on sys.path[0], so a repo-local yaml.py/traceback.py cannot be imported.
-        var out = realRun(null, a, io, &.{ "python3", "-I", "-B", "-c", "import yaml" }, "/", timeout_ms_default) catch null;
-        if (out) |*o| {
-            p.yaml_mod = o.code == 0;
-            o.deinit(a);
-        }
-    }
     probes_cache = p;
     return p;
+}
+
+var yaml_cache: ?bool = null;
+
+/// Whether python3 has PyYAML. Asked at the first YAML file: starting Python takes 20 ms, and the
+/// first change of any chat used to wait for it.
+fn hasYaml(a: std.mem.Allocator, io: std.Io, runner: *const Runner) bool {
+    if (!runner.is_real) return true;
+    probe_lock.lock(io) catch return false;
+    defer probe_lock.unlock(io);
+    if (yaml_cache) |y| return y;
+    // cwd=/ (see runAll) plus an absolute file path: the project tree is never
+    // on sys.path[0], so a repo-local yaml.py/traceback.py cannot be imported.
+    var out = realRun(null, a, io, &.{ "python3", "-I", "-B", "-c", "import yaml" }, "/", timeout_ms_default) catch return false;
+    defer out.deinit(a);
+    yaml_cache = out.code == 0;
+    return yaml_cache.?;
 }
 
 /// Test seam: forget cached probes (the next run re-probes PATH).
 pub fn resetProbesForTest() void {
     probes_cache = null;
+    yaml_cache = null;
 }
 
 // --- planning ---
@@ -492,7 +500,7 @@ pub fn plan(a: std.mem.Allocator, io: std.Io, path: []const u8, project_root: []
             }) catch return null;
             return mkPlan(a, &.{.{ .argv = argv.items, .timeout_ms = opts.timeout_ms }}, null);
         },
-        .yaml => if (p.python3 and p.yaml_mod) return mkPlan(a, &.{
+        .yaml => if (p.python3 and hasYaml(a, io, runner)) return mkPlan(a, &.{
             // -I -B (not -S): an installed PyYAML lives in site-packages; cwd=/
             // still keeps project-local yaml.py off sys.path[0].
             .{ .argv = &.{ "python3", "-I", "-B", "-c", yaml_script, file_arg }, .timeout_ms = opts.timeout_ms, .cwd = "/" },
