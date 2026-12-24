@@ -589,7 +589,7 @@ fn deletes(c: *Ctx, x: Word) !?[]const u8 {
     if (!c.outside and (places.within(t, "/tmp") or places.within(t, c.at.home))) return null; // the sandbox's own
     var like: ?[]const u8 = null;
     if (x.glob) {
-        for ([_][]const u8{ ".o", ".a", ".so", ".pyc", ".class", ".obj", ".gcda", ".gcno" }) |e| if (std.mem.endsWith(u8, t, e)) return null;
+        for (@import("../../tools/listing.zig").build_ends) |e| if (std.mem.endsWith(u8, t, e)) return null;
         const g = std.mem.indexOfAny(u8, t, "*?[") orelse return lost;
         const cut = std.mem.lastIndexOfScalar(u8, t[0..g], '/');
         like = t[if (cut) |i| i + 1 else 0..];

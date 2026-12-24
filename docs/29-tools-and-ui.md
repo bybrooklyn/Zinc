@@ -409,7 +409,9 @@ the project's folder, and says what became of each file. Twice goes back two exc
   It begins with the chat's first tool call, while the model writes.
 - A file that git ignores counts like any other up to 64 KB: git could not bring a `.env` back. So
   a second copy of it can lie in the folder below. Left out are ignored folders and larger ignored
-  files, and folders a build makes again. Files over 16 MB that git does not hold have no copy
+  files, and folders a build makes again: `node_modules`, `.zig-cache` and the like by their name;
+  `out`, `build`, `dist`, `target`, `coverage` and `venv`, where people keep work too, only when git
+  ignores them or a build left its mark there (`CACHEDIR.TAG`, `pyvenv.cfg`, `CMakeCache.txt`). Files over 16 MB that git does not hold have no copy
   either, but one that was only moved goes back. In a folder of more than
   100,000 files only the tools' own changes come back. /undo names what it leaves alone.
 - A file that is not as this chat left it was changed by somebody else, and stays. Two chats in one

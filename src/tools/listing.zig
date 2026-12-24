@@ -1,6 +1,6 @@
 //! Every file of the project as it is at one moment: undo (undo_watch.zig) takes one before a
 //! command and one after it. Left out: folders and large files that git ignores, and folders a build
-//! makes again. A file whose times are those in git's index is one git holds, so nobody has to copy it.
+//! makes again (`again`). A file whose times are those in git's index is one git holds, so nobody has to copy it.
 //! Linux only, like the commands. 5,000 files take about 4 ms.
 const std = @import("std");
 const linux = std.os.linux;
@@ -11,9 +11,14 @@ const ns = std.time.ns_per_s;
 /// A file's times can be this much behind the clock.
 pub const tick = 10 * std.time.ns_per_ms;
 
-/// Folders that are made again (places.zig lets them be deleted for the same reason).
-pub const build_dirs = [_][]const u8{ "node_modules", "zig-out", ".zig-cache", "zig-cache", "target", "dist", "build", "out", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv", ".next", "coverage", ".turbo", ".gradle" };
-const build_ends = [_][]const u8{ ".o", ".a", ".so", ".pyc", ".class", ".obj", ".gcda", ".gcno" };
+/// Folders that a program makes again, whatever the project is. No one keeps work in them.
+pub const build_dirs = [_][]const u8{ "node_modules", "zig-out", ".zig-cache", "zig-cache", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", ".next", ".turbo", ".gradle" };
+/// Names that builds use, and people for their results and scripts: only where git ignores the
+/// folder, or a build has left its mark in it.
+const maybe_dirs = [_][]const u8{ "target", "dist", "build", "out", "coverage", "venv" };
+const marks = [_][:0]const u8{ "CACHEDIR.TAG", "pyvenv.cfg", "CMakeCache.txt" }; // cargo and others; Python; CMake
+pub const build_ends = [_][]const u8{ ".o", ".pyc", ".class", ".obj", ".gcda", ".gcno" };
+const maybe_ends = [_][]const u8{ ".a", ".so" }; // a library somebody was given has them too
 
 /// Why there is no copy of a file.
 pub const Why = enum {
@@ -99,7 +104,7 @@ pub const Limits = struct {
 /// `a` keeps all of it: an arena.
 pub fn take(a: Allocator, io: std.Io, root: std.Io.Dir, repo: ?Repo, home: []const u8, lim: Limits) !List {
     if (comptime @import("builtin").os.tag != .linux) return .{ .over = true };
-    var w: Walk = .{ .a = a, .lim = lim, .t0 = clock(.MONOTONIC), .rules = .{ .a = a } };
+    var w: Walk = .{ .a = a, .lim = lim, .t0 = clock(.MONOTONIC), .rules = .{ .a = a }, .git = repo != null };
     if (repo) |r| {
         try w.index(io, r);
         if (r.prefix.len == 0 or w.held.items.len > 0) { // else a repository over it (dotfiles in HOME) has no say here
@@ -123,6 +128,7 @@ const Walk = struct {
     known: std.StringHashMapUnmanaged(u32) = .empty,
     held: std.ArrayList(Index.Entry) = .empty, // git's, in its order
     index_at: i64 = 0, // when the index was written
+    git: bool,
     top: usize = 0, // the project's own path in the repository ends here
     path: [std.fs.max_path_bytes]u8 = undefined,
     buf: [32 << 10]u8 align(8) = undefined,
@@ -191,8 +197,9 @@ const Walk = struct {
                 const git: ?*const Index.Entry = if (w.known.get(full)) |k| &w.held.items[k] else null;
                 const dir = e.kind == .dir;
                 if (git == null) {
-                    if (aside or (w.rules.out(full, name, dir) and (dir or e.size > w.lim.ignored))) e.out = .ignored;
-                    if (e.out == .no and made(name, dir)) e.out = .build;
+                    const left = w.rules.out(full, name, dir);
+                    const again_ = made(name, dir, left and w.git) or (dir and may(name) and marked(fd, name));
+                    e.out = if (dir and again_) .build else if (aside or (left and (dir or e.size > w.lim.ignored))) .ignored else if (again_) .build else .no;
                 }
                 e.path = try w.a.dupe(u8, full[w.top..]);
                 if (dir) {
@@ -237,11 +244,67 @@ const Walk = struct {
     }
 };
 
-fn made(name: []const u8, dir: bool) bool {
-    if (dir) {
-        for (build_dirs) |b| if (std.mem.eql(u8, name, b)) return true;
-    } else for (build_ends) |b| if (std.mem.endsWith(u8, name, b)) return true;
+/// Whether a build makes it again; `left`: git ignores it.
+fn made(name: []const u8, dir: bool, left: bool) bool {
+    if (dir) return isBuild(name) or (left and may(name));
+    for (build_ends) |b| if (std.mem.endsWith(u8, name, b)) return true;
+    if (left) for (maybe_ends) |b| if (std.mem.endsWith(u8, name, b)) return true;
     return false;
+}
+
+pub fn isBuild(name: []const u8) bool {
+    for (build_dirs) |b| if (std.mem.eql(u8, name, b)) return true;
+    return false;
+}
+
+/// A name that says it only together with git or a mark.
+pub fn may(name: []const u8) bool {
+    for (maybe_dirs) |b| if (std.mem.eql(u8, name, b)) return true;
+    return false;
+}
+
+/// Whether the folder `name` in `dir` has the mark of a build.
+fn marked(dir: i32, name: []const u8) bool {
+    var b: [300:0]u8 = undefined;
+    for (marks) |m| {
+        const p = std.fmt.bufPrintSentinel(&b, "{s}/{s}", .{ name, m }, 0) catch return false;
+        if (linux.errno(linux.faccessat(dir, p, linux.F_OK, linux.AT.SYMLINK_NOFOLLOW)) == .SUCCESS) return true;
+    }
+    return false;
+}
+
+/// Whether a build makes the folder `rel` of the project again: by its name, by git, by its mark.
+pub fn again(a: Allocator, io: std.Io, root: []const u8, home: []const u8, rel: []const u8) !bool {
+    const name = std.fs.path.basename(rel);
+    if (isBuild(name)) return true;
+    if (!may(name)) return false;
+    for (marks) |m| if (std.Io.Dir.cwd().access(io, try std.fs.path.join(a, &.{ root, rel, m }), .{ .follow_symlinks = false })) |_| return true else |_| {};
+    return ignores(a, io, root, home, rel) catch |e| if (e == error.OutOfMemory) e else false;
+}
+
+/// Whether git ignores the folder `rel` of the project at `root`, or one it is in.
+fn ignores(a: Allocator, io: std.Io, root: []const u8, home: []const u8, rel: []const u8) !bool {
+    const r = try Repo.find(a, io, root) orelse return false;
+    if (r.prefix.len > 0) { // a repository over it that holds nothing of it (dotfiles in HOME) has no say here
+        const s = std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ r.dir, "index" }), a, .limited(256 << 20)) catch return false;
+        var it: Index.Index = .init(a, s, r.hash);
+        while (try it.next()) |e| {
+            if (std.mem.startsWith(u8, e.path, r.prefix)) break;
+        } else return false;
+    }
+    var rules: Rules = .{ .a = a };
+    const cwd = std.Io.Dir.cwd();
+    for ([_][]const []const u8{ &.{ home, ".config/git/ignore" }, &.{ r.shared, "info/exclude" } }) |p|
+        if (cwd.readFileAlloc(io, try std.fs.path.join(a, p), a, .limited(1 << 20))) |t| try rules.add(t, 0) else |_| {};
+    const full = try std.mem.concat(a, u8, &.{ r.prefix, rel });
+    var i: usize = 0;
+    while (true) {
+        if (cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ r.top, full[0..i], ".gitignore" }), a, .limited(1 << 20))) |t| try rules.add(t, i) else |_| {}
+        const e = std.mem.indexOfScalarPos(u8, full, i, '/') orelse full.len;
+        if (rules.out(full[0..e], full[i..e], true)) return true;
+        if (e == full.len) return false;
+        i = e + 1;
+    }
 }
 
 /// What stands at `name` in a folder (or, for "", the open `dir` itself); null: nothing a file,

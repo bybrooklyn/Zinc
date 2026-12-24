@@ -213,6 +213,20 @@ test "rules: inside the sandbox only what cannot be brought back asks" {
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
+test "rules: folders a build makes again go without a question, but not one that only has such a name" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    for ([_][]const u8{ "h/p/out", "h/p/build/x", "h/p/docs/build", "h/p/dist", "h/p/target" }) |d| try g.tmp.dir.createDirPath(io, d);
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "h/p/target/CACHEDIR.TAG", .data = "x" });
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "h/p/.gitignore", .data = "/dist\n" });
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "h/p/docs/.gitignore", .data = "build/\n" });
+    g.at.since = std.Io.Clock.real.now(io).nanoseconds + std.time.ns_per_s; // all of it is older than the chat
+    const bad = try g.all(false, ask, &.{ "rm -rf out", "rm -rf build", "rm -rf build/x", "cd build && rm -rf x", "find out -delete", "rm -f src/*.a" }) +
+        try g.all(false, run, &.{ "rm -rf dist", "rm -rf docs/build", "rm -rf target/debug", "rm -rf node_modules", "rm -f src/*.o" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
 test "rules: what always would cover, by the parsed command" {
     var g: Rig = undefined;
     try g.init();

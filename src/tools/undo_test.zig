@@ -599,3 +599,26 @@ test "undo: it says beforehand whether all of a delete comes back" {
     u.base = "";
     try testing.expect(!try u.covers(b.p.root, "*.txt"));
 }
+
+test "undo: a folder called out or build is the user's, unless git ignores it or a build left its mark" {
+    const all_ = "mkdir -p out build/scripts dist coverage target/debug venv/bin; echo days > out/r.csv; echo mine > build/scripts/release.sh; echo a > dist/a; echo c > coverage/c; " ++
+        "echo Signature > target/CACHEDIR.TAG; echo t > target/debug/t; echo home > venv/pyvenv.cfg; echo l > given.a; echo o > x.o; ";
+    for ([_][]const u8{ "", git ++ "printf 'dist/\n/deep/coverage\n*.a\n' > .gitignore; git add .gitignore; git commit -qm a; " }) |repo| {
+        var b: Box = undefined;
+        try b.init();
+        defer b.deinit();
+        try b.user(all_ ++ "true");
+        if (repo.len > 0) try b.user(repo);
+        const own = [_][]const u8{ "out", "build", "coverage" };
+        for (own) |d| try testing.expect(try b.p.undo.covers(try std.fs.path.join(b.a(), &.{ b.p.root, d }), null));
+        for ([_]struct { []const u8, bool }{ .{ "out", false }, .{ "build", false }, .{ "coverage", false }, .{ "target", true }, .{ "venv", true }, .{ "node_modules", true }, .{ "src", false }, .{ "dist", repo.len > 0 } }) |x|
+            testing.expectEqual(x[1], try listing.again(b.a(), io, b.p.root, "", x[0])) catch |e| {
+                std.debug.print("{s} {s}\n", .{ x[0], repo });
+                return e;
+            };
+        try b.run("rm -rf out build dist coverage target venv given.a x.o");
+        _ = try b.undo(0);
+        try b.user("[ $(cat out/r.csv build/scripts/release.sh coverage/c | tr -d '\\n') = daysminec ]; [ ! -e target ]; [ ! -e venv ]; [ ! -e x.o ]");
+        try b.user(if (repo.len > 0) "[ ! -e dist ]" else "[ $(cat dist/a given.a | tr -d '\\n') = al ]");
+    }
+}

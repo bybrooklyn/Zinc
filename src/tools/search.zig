@@ -194,8 +194,7 @@ const Walk = struct {
 };
 
 fn isBuild(name: []const u8) bool {
-    for (listing.build_dirs) |b| if (std.mem.eql(u8, name, b)) return true;
-    return false;
+    return listing.isBuild(name) or listing.may(name);
 }
 
 /// A shell pattern, with {a,b} for either.

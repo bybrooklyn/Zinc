@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
+const listing = @import("../../tools/listing.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Place = enum {
@@ -32,7 +33,6 @@ pub const Places = struct {
     since: i96 = 0, // when the chat began, on the real clock
     undo: ?*@import("../../tools/undo.zig").Undo = null, // of a command in the sandbox: what it deletes may come back
     chat: ?*const @import("../../tools/undo.zig").Undo = null, // it knows which files this chat found here
-    build: []const []const u8 = &@import("../../tools/listing.zig").build_dirs,
 
     /// The real path behind `path` as seen from `base`; null: it cannot be told.
     pub fn real(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!?[]const u8 {
@@ -91,8 +91,12 @@ pub const Places = struct {
     /// Whether deleting `path` takes something that was there before this chat, or that this
     /// cannot tell. Build folders do not count: they are made again.
     pub fn old(p: *const Places, a: Allocator, path: []const u8) Allocator.Error!bool {
-        var it = std.mem.tokenizeScalar(u8, if (within(path, p.root)) path[p.root.len..] else "", '/');
-        while (it.next()) |x| for (p.build) |b| if (std.mem.eql(u8, x, b)) return false;
+        const rel = if (within(path, p.root)) std.mem.trim(u8, path[p.root.len..], "/") else "";
+        var at: usize = 0;
+        while (at < rel.len) : (at += 1) {
+            at = std.mem.indexOfScalarPos(u8, rel, at, '/') orelse rel.len;
+            if (try listing.again(a, p.io, p.root, if (p.chat) |u| u.home else p.home, rel[0..at])) return false;
+        }
         if (p.chat) |u| if (within(path, p.root) and u.had(std.mem.trim(u8, path[p.root.len..], "/"))) return p.exists(a, &.{path});
         var left: usize = 5000;
         return p.anyOld(a, path, &left);
