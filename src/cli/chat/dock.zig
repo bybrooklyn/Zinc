@@ -13,6 +13,7 @@ const term = @import("term.zig");
 const Row = @import("menu.zig").Row;
 const screen = @import("screen.zig");
 const Pen = @import("cells.zig").Pen;
+const Style = @import("cells.zig").Style;
 
 const View_ = struct {
     line: []const u8 = "",
@@ -75,6 +76,7 @@ pub const Dock = struct {
     fd: libc.fd_t = 1,
     own_fd: libc.fd_t = -1, // far: writes to it do not wait (term.reopen)
     color: bool = true,
+    mono: bool = false, // NO_COLOR: everything as it is, only without the colours
     /// guards everything here; the composer's own state too (loop.zig)
     mu: std.Io.Mutex = .init,
     w: std.Io.Writer = undefined,
@@ -225,9 +227,11 @@ pub const Dock = struct {
             x.draw(&d.o, &d.pen, d.rows - d.h) catch {};
         } else if (whole(d.pend.items) > 0) {
             const n = whole(d.pend.items);
-            d.print("\x1b8{s}\x1b7", .{d.pend.items[0..n]});
+            d.print("\x1b8", .{});
+            if (d.mono) Style.plainOf(d.gpa, &d.o, d.pend.items[0..n]) catch {} else d.print("{s}", .{d.pend.items[0..n]});
+            d.print("\x1b7", .{});
             d.pend.replaceRangeAssumeCapacity(0, n, &.{});
-            d.pen = .{};
+            d.pen = .{ .mono = d.mono };
         }
         d.close(at, from, false);
     }
@@ -309,7 +313,7 @@ pub const Dock = struct {
 
     fn begin(d: *Dock) void {
         d.o.clearRetainingCapacity();
-        d.pen = .{};
+        d.pen = .{ .mono = d.mono };
     }
 
     /// A picture begins: the terminal shows it once it is closed, or at least no cursor that

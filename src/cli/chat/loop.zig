@@ -41,7 +41,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     var hist = History.init(c.gpa, 1000);
     defer hist.deinit();
     hist.open(c.io, hist_path);
-    // the box needs cursor movement, not color: NO_COLOR keeps it, uncolored
+    // the box needs cursor movement, not colours
     if (!term.editable(0) or !term.editable(1)) {
         try c.banner();
         return cooked(c, &hist);
@@ -64,7 +64,18 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu }, .waiting = .{ .gpa = c.gpa } };
     defer b.deinit();
     b.far = term.far();
-    if (c.disp.color) b.theme = theme.ask(c.gpa, out, &b.early);
+    b.theme = theme.ask(c.gpa, out, &b.early);
+    // NO_COLOR: the same chat, with bold and dim and without the colours
+    const mono = !c.disp.color;
+    if (mono) b.theme = .{ .sync = b.theme.sync };
+    b.dock.mono = mono;
+    b.dock.color = true;
+    c.disp.color = true;
+    c.log_color = true;
+    defer if (mono) {
+        c.disp.color = false;
+        c.log_color = false;
+    };
     b.dock.far = b.far;
     b.dock.sync = b.theme.sync;
     const typed = &@import("loading.zig").typed; // while the model loaded

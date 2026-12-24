@@ -6,7 +6,7 @@ const text = @import("text.zig");
 const Allocator = std.mem.Allocator;
 
 /// The colours and the like that are on. A colour: 0 the terminal's own, else its kind << 24.
-const Style = struct {
+pub const Style = struct {
     on: u16 = 0, // bit n: SGR n (1 bold, 2 dim ... 9 struck)
     fg: u32 = 0,
     bg: u32 = 0,
@@ -62,6 +62,27 @@ const Style = struct {
         const line = bit(4) | bit(9);
         if (s.on & bit(7) != 0) return s;
         return .{ .on = s.on & line, .bg = s.bg, .ul = if (s.on & line != 0) s.ul else 0, .fg = if (s.on & line != 0) s.fg else 0 };
+    }
+
+    /// The sequences of `s` without their colours: bold, dim, underlined and the like stay.
+    pub fn plainOf(gpa: Allocator, o: *std.ArrayList(u8), s: []const u8) !void {
+        var i: usize = 0;
+        while (i < s.len) {
+            const at = std.mem.indexOfPos(u8, s, i, "\x1b[") orelse s.len;
+            try o.appendSlice(gpa, s[i..at]);
+            if (at == s.len) return;
+            const z = for (s[at + 2 ..], at + 2..) |c, k| {
+                if (c >= 0x40 and c <= 0x7e) break k;
+            } else return;
+            i = z + 1;
+            var st: Style = .{};
+            if (s[z] == 'm' and st.apply(s[at + 2 .. z])) {
+                st = .{ .on = st.on };
+                const off = std.mem.startsWith(u8, s[at + 2 .. z], "0") or z == at + 2;
+                if (off or st.on != 0) try st.write(gpa, o, if (off) null else Style{});
+                if (!off and st.on == 0 and std.mem.startsWith(u8, s[at + 2 .. z], "2")) try o.appendSlice(gpa, s[at .. z + 1]); // (22 to 29: one of them off)
+            } else try o.appendSlice(gpa, s[at .. z + 1]);
+        }
     }
 
     fn colour(gpa: Allocator, o: *std.ArrayList(u8), c: u32, base: u8) !void {
@@ -178,6 +199,7 @@ fn sure(s: []const u8) bool {
 pub const Pen = struct {
     style: ?Style = null, // null: not known
     at: ?[2]usize = null, // row and column, from 1; null: not known
+    mono: bool = false, // NO_COLOR: bold, dim and the like, and no colours
 
     /// Row `y` (from 1) from `old` (null: not known what stands there) to `new`.
     pub fn row(p: *Pen, gpa: Allocator, o: *std.ArrayList(u8), y: usize, old: ?[]const u8, new: []const u8, cols: usize) !void {
@@ -185,13 +207,19 @@ pub const Pen = struct {
         var bb: [max]Cell = undefined;
         if (cols > max or !read(new, bb[0..cols])) {
             try o.print(gpa, "\x1b[{d};1H\x1b[m\x1b[K{s}\x1b[m", .{ y, new });
-            p.* = .{ .style = .{} };
+            p.* = .{ .style = .{}, .mono = p.mono };
             return;
         }
+        if (p.mono) for (bb[0..cols]) |*c| {
+            c.style = .{ .on = c.style.on };
+        };
         const b = bb[0..cols];
         const a = ab[0..cols];
         const s = old orelse "";
         const known = old != null and read(s, a);
+        if (p.mono and known) for (a) |*c| {
+            c.style = .{ .on = c.style.on };
+        };
         // up to where something stands; from where on no column is sure
         var end = cols;
         while (end > 0 and b[end - 1].blank(new) and std.meta.eql(b[end - 1].look(new), Style{})) end -= 1;
@@ -405,6 +433,19 @@ test "cells: a typed letter is written alone, a row that lost its end is erased 
         try p.row(a, &o, 7, c[0], c[1], 25);
         try std.testing.expectEqualStrings(c[2], o.items);
     }
+}
+
+test "cells: without colours the rest of a style stays" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var o: std.ArrayList(u8) = .empty;
+    var p: Pen = .{ .mono = true };
+    try p.row(a, &o, 1, null, "\x1b[31mred\x1b[0m \x1b[1;36mbold\x1b[0;48;5;236m\x1b[9X tone", 20);
+    try std.testing.expectEqualStrings("\x1b[1;1H\x1b[mred \x1b[1mbold\x1b[m tone\x1b[K", o.items);
+    o.clearRetainingCapacity();
+    try Style.plainOf(a, &o, "a\x1b[1;36mb\x1b[0m\x1b[31mc\x1b[2md\x1b[22me\x1b[3X\x1b[0;2mf\x1b[mg");
+    try std.testing.expectEqualStrings("a\x1b[1mb\x1b[mc\x1b[2md\x1b[22me\x1b[3X\x1b[0;2mf\x1b[mg", o.items);
 }
 
 test "cells: whatever changed, the screen is the one that whole rows give" {
