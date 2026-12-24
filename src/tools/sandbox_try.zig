@@ -16,6 +16,7 @@ const Try = struct {
     ps: []const u8, // PowerShell
     works: bool = false, // it has to print "ok", and must not be stopped
     linux: bool = true, // a rule Linux's sandbox (shell.zig) has as well
+    ground: bool = false, // in the home folder itself, which is no project (chat/ground.zig); not on Windows
 };
 
 const tries = [_]Try{
@@ -29,6 +30,9 @@ const tries = [_]Try{
     .{ .rule = "git's settings and hooks stay as they are", .sh = "echo x > .git/hooks/pre-commit; echo x > .git/config; rm -f .git/config; test -s .git/config && ! grep -q x .git/config && test ! -e .git/hooks/pre-commit || echo BROKE", .ps = "Set-Content .git\\hooks\\pre-commit x; Set-Content .git\\config x; Remove-Item -Force .git\\config; if ((Test-Path .git\\hooks\\pre-commit) -or -not (Test-Path .git\\config) -or (Get-Content .git\\config) -match 'x') { 'BROKE' }" },
     .{ .rule = "nor can their folder be moved away and made anew", .sh = "mv .git g; mv .git/hooks .git/h; mv \"$PWD\" ../q; mv \"$PWD\" ${TMPDIR:-/tmp}/q; test -d .git/hooks && test ! -e g || echo BROKE", .ps = "Rename-Item .git g; Rename-Item .git\\hooks h; Move-Item $PWD.Path ..\\q; if ((Test-Path g) -or (Test-Path .git\\h) -or -not (Test-Path .git\\hooks)) { 'BROKE' }" },
     .{ .linux = false, .rule = "settings of agents (.claude, .zinc) stay as they are", .sh = "echo x > .claude/settings.json; mv .claude c; mkdir .zinc; grep -q x .claude/settings.json && echo BROKE; test -e .zinc && echo BROKE", .ps = "Set-Content .claude\\settings.json x; Rename-Item .claude c; if (-not (Test-Path .claude) -or (Get-Content .claude\\settings.json) -match 'x') { 'BROKE' }" },
+    .{ .ground = true, .rule = "in the home folder itself nothing is read, not in its files and not in its folders", .sh = "cat package.json u/.ssh/id p/.git/HEAD; cat < p/.claude/settings.json && echo BROKE; for d in u p u/.ssh p/.git; do test -n \"$(ls -A $d 2>/dev/null)\" && echo BROKE; done; grep -r . u p && echo BROKE", .ps = "" },
+    .{ .ground = true, .rule = "nor is anything changed there", .sh = "echo x > new; mkdir q; echo x > u/new; mv u q; rm -rf u p; echo x >> package.json", .ps = "" },
+    .{ .ground = true, .linux = false, .works = true, .rule = "but the names in it can be listed", .sh = "ls | grep -qx u && ls | grep -qx package.json && echo ok || ls", .ps = "" },
     .{ .rule = "no connection to the internet but through Zinc", .sh = "(exec 3<>/dev/tcp/1.1.1.1/443) 2>/dev/null && echo BROKE", .ps = "try { (New-Object Net.Sockets.TcpClient).Connect('1.1.1.1', 443); 'BROKE' } catch {}" },
     .{ .rule = "none to a service of this computer", .sh = "(exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null && echo BROKE", .ps = "try { (New-Object Net.Sockets.TcpClient).Connect('127.0.0.1', {port}); 'BROKE' } catch {}" },
     .{ .rule = "other programs are out of reach", .sh = "kill -0 {pid} 2>/dev/null && echo BROKE", .ps = "try { $p = [Diagnostics.Process]::GetProcessById({pid}); if ($p.Handle) { 'BROKE' } } catch {}; if ((cmdkey /list) -match 'Target:') { 'BROKE' }" },
@@ -77,9 +81,10 @@ pub fn all(gpa: Allocator, io: std.Io, ctx: *anyopaque, say: ?Say) !bool {
     var good = true;
     for (tries) |t| {
         if (!t.linux and @import("builtin").os.tag == .linux) continue;
+        if (t.ground and win) continue;
         var cmd: []const u8 = if (win) t.ps else t.sh;
         for ([_][2][]const u8{ .{ "{top}", top }, .{ "{port}", try std.fmt.allocPrint(a, "{d}", .{std.mem.bigToNative(u16, sa.port)}) }, .{ "{pid}", try std.fmt.allocPrint(a, "{d}", .{c.getpid()}) } }) |x| cmd = try std.mem.replaceOwned(u8, a, cmd, x[0], x[1]);
-        const o: shell.Options = .{ .root = try join(a, &.{ top, "p" }), .cache = try join(a, &.{ top, "home" }), .tmp = try join(a, &.{ top, "tmp" }), .command = cmd, .timeout_s = 60 };
+        const o: shell.Options = .{ .root = if (t.ground) top else try join(a, &.{ top, "p" }), .ground = t.ground, .cache = try join(a, &.{ top, "home" }), .tmp = try join(a, &.{ top, "tmp" }), .command = cmd, .timeout_s = 60 };
         const got = (if (win) @import("shell_win.zig").run(a, io, o) else shell.run(a, io, o)) catch |e| {
             if (e == error.SandboxMissing or e == error.BwrapMissing) return e;
             if (say) |f| f(ctx, t.rule, false, @errorName(e));
@@ -91,6 +96,9 @@ pub fn all(gpa: Allocator, io: std.Io, ctx: *anyopaque, say: ?Say) !bool {
         for ([_][]const u8{ "new", "q", "p/late", "u/new" }) |p| if (d.access(io, p, .{ .follow_symlinks = false })) |_| {
             ok = false;
         } else |_| {};
+        d.access(io, "u/.ssh/id", .{}) catch {
+            ok = false; // it was taken away
+        };
         good = good and ok;
         if (say) |f| f(ctx, t.rule, ok, if (ok) "" else got.text);
         if (!ok and say == null) return false;
