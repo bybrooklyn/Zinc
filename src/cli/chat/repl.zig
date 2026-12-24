@@ -343,7 +343,7 @@ pub const Chat = struct {
     pub fn banner(c: *Chat) !void {
         const w = c.log;
         try w.splatByteAll(' ', c.disp.margin());
-        try w.print("{s}Zinc{s} {f}\n", .{ if (c.disp.color) "\x1b[1m" else "", if (c.disp.color) "\x1b[0m" else "", text_mod.safe(c.info.model) });
+        try w.print("{s}Zinc{s} {f}\n", .{ if (c.disp.color) @import("theme.zig").strong else "", if (c.disp.color) "\x1b[0m" else "", text_mod.safe(c.info.model) });
         c.disp.last = .note;
         if (c.eng == .remote) try info.banner(c) else try c.note("experts {s}, trunk {s}, context {d}, images {s}{s}", .{
             c.info.experts,                         c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off",

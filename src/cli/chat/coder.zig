@@ -385,7 +385,7 @@ pub const Coder = struct {
             if (text.items[text.items.len - 1] != '\n') try text.append(a, '\n');
             good += @intFromBool(r.ok);
             if (names.items.len > 0) try names.appendSlice(a, ", ");
-            try names.appendSlice(a, std.fs.path.basename(at.path));
+            try names.appendSlice(a, try told(a, list, at.path));
         }
         const sum = if (good == list.len) try std.fmt.allocPrint(a, "Read {d} files: {s}", .{ good, names.items }) else try std.fmt.allocPrint(a, "Read {d} of {d} files: {s}", .{ good, list.len, names.items });
         return .{ .ok = good > 0, .text = text.items, .summary = sum };
@@ -932,4 +932,38 @@ test {
     _ = allowed;
     _ = @import("npm_box_test.zig");
     _ = @import("../../tools/held.zig");
+}
+
+/// A file's name for the step's line; with the folder that tells it from others of the same name.
+fn told(a: Allocator, list: []const std.json.Value, path: []const u8) ![]const u8 {
+    const name = std.fs.path.basename(path);
+    var deep: usize = 0; // folders up
+    for (list) |x| if (x == .string) {
+        const other = part(x.string).path;
+        if (std.mem.eql(u8, other, path) or !std.mem.eql(u8, std.fs.path.basename(other), name)) continue;
+        var p: ?[]const u8 = std.fs.path.dirname(path);
+        var o: ?[]const u8 = std.fs.path.dirname(other);
+        var n: usize = 1;
+        while (p != null and o != null and std.mem.eql(u8, std.fs.path.basename(p.?), std.fs.path.basename(o.?))) : (n += 1) {
+            p = std.fs.path.dirname(p.?);
+            o = std.fs.path.dirname(o.?);
+        }
+        deep = @max(deep, n);
+    };
+    var at: ?[]const u8 = path;
+    for (0..deep) |_| at = std.fs.path.dirname(at orelse break);
+    const folder = at orelse return if (deep > 0) path else name;
+    if (deep == 0) return name;
+    return std.fmt.allocPrint(a, "{s}/{s}{s}", .{ std.fs.path.basename(folder), if (deep > 1) "…/" else "", name });
+}
+
+test "coder: files of the same name are told apart by their folder" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const list = try std.json.parseFromSliceLeaky([]const std.json.Value, a,
+        \\["crates/core/src/lib.rs","crates/net/src/lib.rs","lib.rs","a/x.zig","b/x.zig:10-20","one.md"]
+    , .{});
+    for ([_][2][]const u8{ .{ "crates/core/src/lib.rs", "core/…/lib.rs" }, .{ "crates/net/src/lib.rs", "net/…/lib.rs" }, .{ "lib.rs", "lib.rs" }, .{ "a/x.zig", "a/x.zig" }, .{ "b/x.zig", "b/x.zig" }, .{ "one.md", "one.md" } }) |t|
+        try std.testing.expectEqualStrings(t[1], try told(a, list, t[0]));
 }

@@ -408,8 +408,9 @@ pub const Display = struct {
         if (!asked) {
             var s = tools.oneLine(a, &buf, call.name, args, sum);
             if (hunk) s = s[0 .. std.mem.lastIndexOf(u8, s, " at line ") orelse s.len]; // the change has the number
-            try d.bullet(if (ok) "\x1b[2m" else "\x1b[31m");
-            try d.stepLine(s, how, !ok);
+            const hue = if (ok) tools.hue(call.name) else "\x1b[31m";
+            try d.bullet(hue);
+            try d.stepLine(s, how, !ok, hue);
         } else if (!ok and how.len > 0) try d.under(how, 1, true);
         const look: tools.Look = .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th };
         d.tall = asked;
@@ -438,13 +439,13 @@ pub const Display = struct {
 
     /// "Ran zig build test   exit 1": what was done stands out, how it went steps back. A long
     /// one takes two rows (Ctrl+O has all of it).
-    fn stepLine(d: *Display, s: []const u8, how: []const u8, bad: bool) !void {
+    fn stepLine(d: *Display, s: []const u8, how: []const u8, bad: bool, hue: []const u8) !void {
         const between = if (how.len > 0) text.sep else "";
         const room = @max(d.width, 24) - 1 - d.margin() - 2;
         const tail = text.width(between) + text.width(how);
         const verb = std.mem.indexOfScalar(u8, s, ' ') orelse s.len;
         const cut = if (text.width(s) + tail <= room) s.len else @max(verb, breakAt(s, room));
-        if (d.color) try d.out.print("\x1b[1m{f}\x1b[0m{f}", .{ text.safe(s[0..verb]), text.safe(std.mem.trimEnd(u8, s[verb..cut], " ")) }) else try d.out.print("{f}", .{text.safe(std.mem.trimEnd(u8, s[0..cut], " "))});
+        if (d.color) try d.out.print("{s}\x1b[1m{f}\x1b[0m{f}", .{ hue, text.safe(s[0..verb]), text.safe(std.mem.trimEnd(u8, s[verb..cut], " ")) }) else try d.out.print("{f}", .{text.safe(std.mem.trimEnd(u8, s[0..cut], " "))});
         if (cut < s.len) {
             var b: [400]u8 = undefined;
             try d.out.writeAll("\n");
@@ -831,7 +832,7 @@ pub const Display = struct {
             }
         }
         if (d.think == .done) return;
-        d.think_n += 1;
+        d.think_n += @intFromBool(bytes.len > 0); // (empty: it has begun to think and shows nothing yet)
         if (d.think == .shown) {
             d.fit();
             try d.dim.feed(bytes);
@@ -841,7 +842,7 @@ pub const Display = struct {
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         d.st.phase = .thinking;
-        d.chunks += 1;
+        d.chunks += @intFromBool(bytes.len > 0);
         d.st.gen_tokens = d.think_n;
         d.st.addThinking(bytes);
     }
@@ -1159,11 +1160,11 @@ test "a long step takes two rows inside the margin, how it went at the end" {
         defer out.deinit();
         var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = color, .gpa = std.testing.allocator, .width = 60 };
         defer d.deinit();
-        try d.stepLine("Ran mkdir -p lib && mv textutil.py lib/text.py && mv helpers lib/helpers && sed -i s/textutil/lib.text/ test_text.py", "exit 1", true);
+        try d.stepLine("Ran mkdir -p lib && mv textutil.py lib/text.py && mv helpers lib/helpers && sed -i s/textutil/lib.text/ test_text.py", "exit 1", true, "\x1b[36m");
         try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.written(), "\n"));
         try std.testing.expect(std.mem.indexOf(u8, out.written(), "\u{2026}") != null and std.mem.indexOf(u8, out.written(), "exit 1") != null);
         out.clearRetainingCapacity();
-        try d.stepLine("Ran zig build test", "exit 1", true);
+        try d.stepLine("Ran zig build test", "exit 1", true, "\x1b[36m");
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.written(), "\n"));
     }
 }

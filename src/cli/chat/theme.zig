@@ -9,6 +9,10 @@ pub const reset = "\x1b[0m";
 pub const dim = "\x1b[2m";
 pub const accent = "\x1b[36m";
 pub const strong = "\x1b[1;36m";
+// kinds of steps (tools.hue); the terminal's own colours, so they fit its theme
+pub const change = "\x1b[32m";
+pub const run = "\x1b[33m";
+pub const hand = "\x1b[35m";
 
 pub const Theme = struct {
     /// backgrounds, as SGR sequences ("" on an unknown terminal)

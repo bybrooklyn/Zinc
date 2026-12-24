@@ -258,7 +258,7 @@ pub const Renderer = struct {
                 if (n <= 6 and n < rest.len and rest[n] == ' ') {
                     r.gap = r.any;
                     r.is_h = true;
-                    return r.start(h, sp + n + 1, "", if (n > 2) "\x1b[3m" else "\x1b[1m", 0);
+                    return r.start(h, sp + n + 1, "", if (n > 2) "\x1b[3m" else if (r.th.bg != null) @import("theme.zig").strong else "\x1b[1m", 0);
                 }
             },
             '-', '*', '+' => {
@@ -711,7 +711,7 @@ pub const Renderer = struct {
         return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
             reset,                          r.base,                         r.line_style,
             if (st.bold) "\x1b[1m" else "", if (st.ital) "\x1b[3m" else "", if (st.strike) "\x1b[9m" else "",
-            if (st.link) "\x1b[4m" else "", if (st.url) dim else "",        if (st.code and !r.cell) (if (r.th.panel.n > 0) r.th.panel.seq() else "\x1b[1m") else "",
+            if (st.link) "\x1b[4m" else "", if (st.url) dim else "",        if (st.code and !r.cell) (if (r.th.bg != null) @import("theme.zig").accent else "\x1b[1m") else "",
         }) catch reset;
     }
 

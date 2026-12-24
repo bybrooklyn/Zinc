@@ -16,6 +16,27 @@ fn verb(name: []const u8) []const u8 {
     return name;
 }
 
+/// What kind of step it is, as a colour: looking, changing, running, handing on.
+pub fn hue(name: []const u8) []const u8 {
+    const is = struct {
+        fn of(n: []const u8, list: []const []const u8) bool {
+            for (list) |x| if (std.mem.eql(u8, n, x)) return true;
+            return false;
+        }
+    }.of;
+    if (is(name, &.{ "edit_file", "write_file" })) return theme.change;
+    if (is(name, &.{ "run_command", "run_code", "run", "bash", "background" })) return theme.run;
+    if (is(name, &.{ "task", "skill" }) or std.mem.startsWith(u8, name, "mcp__")) return theme.hand;
+    return theme.accent;
+}
+
+test "tools: a step's colour says what it does" {
+    try std.testing.expectEqualStrings(theme.accent, hue("read_file"));
+    try std.testing.expectEqualStrings(theme.change, hue("edit_file"));
+    try std.testing.expectEqualStrings(theme.run, hue("run_command"));
+    try std.testing.expectEqualStrings(theme.hand, hue("mcp__github__create_issue"));
+}
+
 fn argStr(obj: std.json.ObjectMap, keys: []const []const u8) ?[]const u8 {
     for (keys) |k| if (obj.get(k)) |v| if (v == .string and v.string.len > 0) return v.string;
     return null;
