@@ -279,14 +279,17 @@ pub const Display = struct {
         return .{ .ctx = d, .thinking = onThinking, .text = onText, .stop = onStop, .again = onAgain, .progress = onProgress, .writing = onWriting, .tool_start = onToolStart, .tool_all = onToolAll, .pictures = onPictures, .diff = onDiff, .tool = onTool, .approve = if (d.ask != null or d.panel != null) onApproveDecision else null, .questions = if (d.panel != null) onQuestions else null };
     }
 
-    /// The live line shows what is running (State.setTool), kept until the tool ends.
-    fn onAgain(ctx: *anyopaque) anyerror!void {
+    /// The answer above is not finished, and comes once more from its beginning.
+    fn onAgain(ctx: *anyopaque, why: []const u8) anyerror!void {
         const d = cast(ctx);
         try d.end();
         try d.gap(.note);
-        try d.out.print("{s}{s}The server went away in the middle of that. Asking again.{s}\n", .{ if (d.docked) "  " else "", if (d.color) "\x1b[2m" else "", if (d.color) "\x1b[0m" else "" });
+        try d.indent();
+        try d.out.print("{s}{f}{s}\n", .{ if (d.color) "\x1b[2m" else "", text.safe(why), if (d.color) "\x1b[0m" else "" });
         d.begin();
     }
+
+    /// The live line shows what is running (State.setTool), kept until the tool ends.
     fn onToolStart(ctx: *anyopaque, line: []const u8) anyerror!void {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);

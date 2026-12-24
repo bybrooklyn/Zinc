@@ -109,7 +109,7 @@ pub const Btw = struct {
         const q = try std.fmt.allocPrint(b.gpa, "The chat so far:\n{s}\n\nThe question: {s}", .{ if (acc.len > 0) acc else "(nothing yet)", b.question });
         defer b.gpa.free(q);
         try c.add(.{ .role = .user, .content = q });
-        var got = try r.reply(&c, .{ .ctx = b, .thinking = silent, .text = onText, .stop = onStop });
+        var got = try r.reply(&c, .{ .ctx = b, .thinking = silent, .text = onText, .stop = onStop, .again = onAgain });
         got.deinit(b.gpa);
     }
 
@@ -122,6 +122,12 @@ pub const Btw = struct {
     fn onText(ctx: *anyopaque, s: []const u8) anyerror!void {
         const b: *Btw = @ptrCast(@alignCast(ctx));
         b.add(s);
+    }
+    fn onAgain(ctx: *anyopaque, _: []const u8) anyerror!void {
+        const b: *Btw = @ptrCast(@alignCast(ctx));
+        b.mu.lockUncancelable(b.io);
+        defer b.mu.unlock(b.io);
+        b.answer.clearRetainingCapacity();
     }
     fn silent(_: *anyopaque, _: []const u8) anyerror!void {}
     fn onStop(ctx: *anyopaque) bool {

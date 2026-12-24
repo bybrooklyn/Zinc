@@ -126,17 +126,23 @@ pub const Reader = struct {
             return true;
         }
         const o = got.event(g.ev, data) orelse return false;
+        if (got.obj(o, "usage")) |u| use(g, u);
         if (o.get("error")) |e| if (e != .null) {
-            try g.wrong(@intCast(@min(999, if (e == .object) got.int(e.object, "code") orelse 0 else 0)), data);
+            try g.wrong(data);
             return true;
         };
-        if (got.obj(o, "usage")) |u| use(g, u);
+        var end: []const u8 = "";
         for (got.list(o, "choices")) |c| {
             if (c != .object) continue;
+            if (c.object.get("error")) |e| if (e != .null) { // OpenRouter, beside what came so far
+                try g.wrong(data);
+                return true;
+            };
             const f = got.str(c.object, "finish_reason");
             if (f.len > 0) {
                 g.done = true; // some send no [DONE]
-                g.end = if (std.mem.eql(u8, f, "length")) .length else if (std.mem.eql(u8, f, "content_filter")) .refused else .stop;
+                g.end = if (std.ascii.eqlIgnoreCase(f, "length") or std.mem.eql(u8, f, "model_length") or std.mem.eql(u8, f, "MAX_TOKENS")) .length else .stop;
+                end = f;
             }
             const d = got.obj(c.object, "delta") orelse got.obj(c.object, "message") orelse continue;
             for ([_][]const u8{ "reasoning_content", "reasoning" }) |k| {
@@ -155,11 +161,12 @@ pub const Reader = struct {
                 },
                 else => {},
             };
-            if (got.str(d, "refusal").len > 0) {
-                try g.say(got.str(d, "refusal"));
-                g.end = .refused;
-            }
+            try g.no.appendSlice(g.a, got.str(d, "refusal"));
             for (got.list(d, "tool_calls")) |x| if (x == .object) try r.call(g, x.object);
+        }
+        if (@import("fault.zig").ended(end)) |k| {
+            try g.broke(k, end, "", "");
+            g.fault.?.from = try g.a.dupe(u8, got.str(o, "provider")); // OpenRouter: who answered
         }
         return false;
     }

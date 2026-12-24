@@ -96,8 +96,8 @@ pub const Headless = struct {
             fn text(ctx: *anyopaque, s: []const u8) !void {
                 if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "text_delta", .text = s });
             }
-            fn again(ctx: *anyopaque) !void {
-                if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "again" });
+            fn again(ctx: *anyopaque, s: []const u8) !void {
+                if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "again", .text = s });
             }
             fn tool(ctx: *anyopaque, call: []const u8, sum: []const u8, preview: []const u8, ok: bool, ms: i64) !void {
                 const x = of(ctx);

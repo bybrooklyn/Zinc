@@ -6,6 +6,8 @@ const turn = @import("../chat/turn.zig");
 const Usage = @import("model.zig").Usage;
 const Allocator = std.mem.Allocator;
 const deep = @import("../../sys/json_deep.zig");
+const fault_zig = @import("fault.zig");
+const Fault = fault_zig.Fault;
 
 pub const Part = struct {
     id: []const u8 = "",
@@ -23,10 +25,7 @@ pub const Part = struct {
     }
 };
 
-pub const End = enum { none, stop, length, refused, full };
-
-/// What a provider says went wrong. `kind` is its own word for it.
-pub const Fault = struct { status: u16 = 0, kind: []const u8 = "", say: []const u8 = "" };
+pub const End = enum { none, stop, length, full };
 
 pub const Got = struct {
     a: Allocator, // for the whole reply
@@ -41,6 +40,7 @@ pub const Got = struct {
     end: End = .none,
     done: bool = false, // the stream came to its proper end
     fault: ?Fault = null,
+    no: std.ArrayList(u8) = .empty, // "I cannot help with that", sent apart from the answer
     in_tag: enum { unknown, inside, no } = .unknown, // "<think>" in the text (local servers)
     tag: std.ArrayList(u8) = .empty,
 
@@ -107,6 +107,11 @@ pub const Got = struct {
 
     /// What was held back for a tag, at the end.
     pub fn flush(g: *Got) !void {
+        if (g.no.items.len > 0 and g.fault == null) { // the model's own words, and no safety system's: an answer
+            const words = try g.a.dupe(u8, g.no.items);
+            g.no.clearRetainingCapacity();
+            try g.say(words);
+        }
         const rest = try g.a.dupe(u8, g.tag.items);
         g.tag.clearRetainingCapacity();
         if (rest.len == 0) return;
@@ -125,8 +130,17 @@ pub const Got = struct {
         if (g.sink.writing) |f| f(g.sink.ctx, p.name, p.file(), std.mem.count(u8, p.args.items, "\\n") + 1, p.args.items.len / 4);
     }
 
-    pub fn wrong(g: *Got, status: u16, data: []const u8) !void {
-        g.fault = faultOf(g.a, status, try g.a.dupe(u8, data));
+    /// An error that stands inside of the reply.
+    pub fn wrong(g: *Got, data: []const u8) !void {
+        g.fault = try fault_zig.of(g.a, 0, try g.a.dupe(u8, data), .{});
+    }
+
+    /// It ended with `word`, which is no good end.
+    pub fn broke(g: *Got, kind: fault_zig.Kind, word: []const u8, why: []const u8, words: []const u8) !void {
+        if (g.fault != null) return;
+        const w = try g.a.dupe(u8, word);
+        const plain = std.mem.eql(u8, word, "content_filter") or std.mem.eql(u8, word, "refusal");
+        g.fault = .{ .kind = kind, .word = w, .why = if (why.len > 0 or plain or kind != .refused) try g.a.dupe(u8, why) else w, .say = try g.a.dupe(u8, if (words.len > 0) words else g.no.items) };
     }
 };
 
@@ -180,39 +194,6 @@ pub fn num(o: Obj, k: []const u8) ?f64 {
     };
 }
 
-/// An error's body, in any of the forms they come in.
-pub fn faultOf(a: Allocator, status: u16, body: []const u8) Fault {
-    var f: Fault = .{ .status = status };
-    if (deep.tooDeep(body)) return f;
-    const root = std.json.parseFromSliceLeaky(Value, a, body, .{}) catch return f;
-    const o = switch (root) {
-        .object => |o| o,
-        .array => |l| if (l.items.len > 0 and l.items[0] == .object) l.items[0].object else return f, // Google
-        else => return f,
-    };
-    if (obj(o, "error")) |e| {
-        f.say = str(e, "message");
-        for ([_][]const u8{ "code", "type", "status" }) |k| if (f.kind.len == 0) {
-            f.kind = str(e, k);
-        };
-        // OpenRouter: what the provider behind it said
-        if (obj(e, "metadata")) |m| {
-            const raw = str(m, "raw");
-            if (raw.len > 0) {
-                const in = faultOf(a, status, raw);
-                f.say = if (in.say.len > 0) in.say else raw;
-            }
-            if (f.kind.len == 0) f.kind = str(m, "error_type");
-        }
-    } else {
-        for ([_][]const u8{ "error", "message", "detail", "msg" }) |k| if (f.say.len == 0) {
-            f.say = str(o, k);
-        };
-        f.kind = str(o, "code");
-    }
-    return f;
-}
-
 pub const quiet = struct {
     fn no(_: *anyopaque) bool {
         return false;
@@ -220,7 +201,7 @@ pub const quiet = struct {
     fn put(_: *anyopaque, _: []const u8) anyerror!void {}
     var x: u8 = 0;
     /// A sink that shows nothing and never stops.
-    pub const sink: turn.Sink = .{ .ctx = &x, .thinking = put, .text = put, .stop = no };
+    pub const sink: turn.Sink = .{ .ctx = &x, .thinking = put, .text = put, .stop = no, .again = turn.unseen };
 };
 
 test "got: thinking in tags is thinking, in pieces of any size" {
@@ -240,23 +221,4 @@ test "got: thinking in tags is thinking, in pieces of any size" {
         try std.testing.expectEqualStrings(x[1], g.think.items);
         try std.testing.expectEqualStrings(x[2], g.text.items);
     };
-}
-
-test "got: errors in the forms they come in" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    const a = ar.allocator();
-    for ([_][3][]const u8{
-        .{ "{\"error\":{\"message\":\"No auth\",\"code\":401}}", "No auth", "" },
-        .{ "{\"error\":{\"message\":\"Used up\",\"type\":\"x\",\"code\":\"insufficient_quota\"}}", "Used up", "insufficient_quota" },
-        .{ "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", "Overloaded", "overloaded_error" },
-        .{ "{\"detail\":\"not here\"}", "not here", "" },
-        .{ "[{\"error\":{\"code\":400,\"message\":\"API key not valid\",\"status\":\"INVALID_ARGUMENT\"}}]", "API key not valid", "INVALID_ARGUMENT" },
-        .{ "{\"error\":{\"message\":\"Provider returned error\",\"code\":429,\"metadata\":{\"raw\":\"{\\\"error\\\":{\\\"message\\\":\\\"slow down\\\"}}\"}}}", "slow down", "" },
-        .{ "<html>", "", "" },
-    }) |x| {
-        const f = faultOf(a, 400, x[0]);
-        try std.testing.expectEqualStrings(x[1], f.say);
-        try std.testing.expectEqualStrings(x[2], f.kind);
-    }
 }

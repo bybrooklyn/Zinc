@@ -33,7 +33,8 @@ pub const Ask = struct {
     zip: bool = false, // the answer may come compressed: for a large file, not for a stream
 };
 
-pub const Head = struct { status: u16 = 0, retry_s: ?u64 = null };
+/// `again`: whether it says that asking again can help.
+pub const Head = struct { status: u16 = 0, retry_s: ?u64 = null, again: ?bool = null };
 pub const Whole = struct { status: u16, body: []const u8, retry_s: ?u64 = null };
 pub const Error = error{ Interrupted, Timeout, Unreachable, NotSafe, BrokenOff, BadAddress, OutOfMemory };
 
@@ -88,9 +89,19 @@ pub const Wire = struct {
         dog.bump();
         var h: Head = .{ .status = @backingInt(resp.head.status) };
         var it = resp.head.iterateHeaders();
-        while (it.next()) |x| if (std.ascii.eqlIgnoreCase(x.name, "retry-after")) {
-            h.retry_s = std.fmt.parseInt(u64, std.mem.sliceTo(std.mem.trim(u8, x.value, " "), '.'), 10) catch null;
-        };
+        while (it.next()) |x| {
+            const eql = std.ascii.eqlIgnoreCase;
+            const seconds = @import("fault.zig").seconds;
+            if (eql(x.name, "retry-after")) {
+                h.retry_s = seconds(x.value) orelse h.retry_s;
+            } else if (eql(x.name, "x-should-retry")) {
+                h.again = eql(x.value, "true");
+            } else if (eql(x.name, "x-ratelimit-reset") and h.retry_s == null) { // OpenRouter: when, in ms since 1970
+                const at = std.fmt.parseInt(i64, x.value, 10) catch continue;
+                const left = @divTrunc(at - std.Io.Clock.real.now(dog.io).toMilliseconds(), 1000);
+                if (at > 1 << 40 and left >= 0) h.retry_s = @intCast(left + 1);
+            }
+        }
         try to.head(h);
         var tb: [16384]u8 = undefined;
         var z: http.Decompress = undefined;

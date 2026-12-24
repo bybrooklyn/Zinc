@@ -109,11 +109,12 @@ pub const Screen = struct {
     text: std.ArrayList(u8) = .empty,
     think: std.ArrayList(u8) = .empty,
     said: std.ArrayList(u8) = .empty,
+    voids: usize = 0, // how often what came was taken back
     stop_at: usize = std.math.maxInt(usize),
     stopped: std.atomic.Value(bool) = .init(false),
 
     pub fn sink(s: *Screen) @import("../chat/turn.zig").Sink {
-        return .{ .ctx = s, .thinking = onThink, .text = onText, .stop = onStop, .tool_start = onStart };
+        return .{ .ctx = s, .thinking = onThink, .text = onText, .stop = onStop, .tool_start = onStart, .again = onAgain };
     }
     fn of(ctx: *anyopaque) *Screen {
         return @ptrCast(@alignCast(ctx));
@@ -130,6 +131,9 @@ pub const Screen = struct {
     fn onStart(ctx: *anyopaque, t: []const u8) anyerror!void {
         const s = of(ctx);
         try s.said.print(s.a, "{s}\n", .{t});
+    }
+    fn onAgain(ctx: *anyopaque, _: []const u8) anyerror!void {
+        of(ctx).voids += 1;
     }
     fn onStop(ctx: *anyopaque) bool {
         return of(ctx).stopped.load(.acquire);

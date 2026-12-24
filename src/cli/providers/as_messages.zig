@@ -12,10 +12,26 @@ pub const version = "2026-10-21";
 /// Short lines that say what it thinks about while it does. (A summary comes only when the
 /// thinking is over with the newest models: a long wait with nothing to see.)
 pub const titles = "thinking-display-titles-2026-12-01";
+pub var home: []const u8 = "https://api.anthropic.com/"; // (a test has its own)
+var no_titles: std.atomic.Value(bool) = .init(false);
 
 /// Others speak this format too, and may not know what is in a beta.
 pub fn own(e: *const @import("table.zig").Entry) bool {
-    return std.mem.startsWith(u8, e.url, "https://api.anthropic.com/");
+    return std.mem.startsWith(u8, e.url, home) and !no_titles.load(.acquire);
+}
+
+/// This account may not use the beta: it goes without from now on. False: that is not what is wrong.
+pub fn untitled(e: *const @import("table.zig").Entry, say: []const u8) bool {
+    if (e.format != .messages or !own(e)) return false;
+    for ([_][]const u8{ "anthropic-beta", "thinking-display-titles", "display" }) |w| {
+        if (std.ascii.findIgnoreCase(say, w) != null) break;
+    } else return false;
+    no_titles.store(true, .release);
+    return true;
+}
+
+pub fn titledAgain() void { // tests
+    no_titles.store(false, .release);
 }
 const usual_max = 32_000; // where the model's own is not known
 
@@ -186,13 +202,18 @@ pub const Reader = struct {
             if (std.mem.eql(u8, k, "input_json_delta") and b.kind == .call) try g.write(&g.parts.items[b.part], got.str(d, "partial_json"));
         } else if (std.mem.eql(u8, t, "message_delta")) {
             if (got.obj(o, "usage")) |u| use(g, u);
-            const s = if (got.obj(o, "delta")) |d| got.str(d, "stop_reason") else "";
-            if (s.len > 0) g.end = if (std.mem.eql(u8, s, "max_tokens")) .length else if (std.mem.eql(u8, s, "refusal")) .refused else if (std.mem.eql(u8, s, "model_context_window_exceeded")) .full else .stop;
+            const d = got.obj(o, "delta") orelse return false;
+            const s = got.str(d, "stop_reason");
+            if (std.mem.eql(u8, s, "refusal")) {
+                const why = got.obj(d, "stop_details");
+                try g.broke(.refused, s, if (why) |w| got.str(w, "category") else "", if (why) |w| got.str(w, "explanation") else "");
+            }
+            if (s.len > 0) g.end = if (std.mem.eql(u8, s, "max_tokens")) .length else if (std.mem.eql(u8, s, "model_context_window_exceeded")) .full else .stop;
         } else if (std.mem.eql(u8, t, "message_stop")) {
             g.done = true;
             return true;
         } else if (std.mem.eql(u8, t, "error")) {
-            try g.wrong(0, data);
+            try g.wrong(data);
             return true;
         }
         return false;

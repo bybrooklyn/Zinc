@@ -119,9 +119,10 @@ pub const Reader = struct {
         const o = got.event(g.ev, data) orelse return false;
         const t = got.str(o, "type");
         const eql = std.mem.eql;
-        if (eql(u8, t, "response.output_text.delta") or eql(u8, t, "response.refusal.delta")) {
+        if (eql(u8, t, "response.output_text.delta")) {
             try g.say(got.str(o, "delta"));
-            if (t[9] == 'r') g.end = .refused;
+        } else if (eql(u8, t, "response.refusal.delta")) {
+            try g.no.appendSlice(g.a, got.str(o, "delta"));
         } else if (eql(u8, t, "response.reasoning_summary_text.delta") or eql(u8, t, "response.reasoning_text.delta")) {
             try g.ponder(got.str(o, "delta"));
         } else if (eql(u8, t, "response.reasoning_summary_part.added")) {
@@ -152,17 +153,16 @@ pub const Reader = struct {
                 g.use = .{ .fresh = in -| (read + write), .read = read, .write = write, .out = got.int(u, "output_tokens") orelse 0, .cost = got.num(u, "cost") };
             }
             if (t[9] == 'f') {
-                // (in it the error stands as in any refusal)
-                try g.wrong(0, try std.json.Stringify.valueAlloc(g.ev, std.json.Value{ .object = x }, .{}));
-                if (g.fault.?.say.len == 0) g.fault.?.say = "it gave up on this reply";
+                try g.wrong(data);
             } else {
                 g.done = true;
                 const why = if (got.obj(x, "incomplete_details")) |d| got.str(d, "reason") else "";
-                if (g.end == .none) g.end = if (eql(u8, why, "max_output_tokens")) .length else if (eql(u8, why, "content_filter")) .refused else if (t[9] == 'i') .length else .stop;
+                if (@import("fault.zig").ended(why)) |k| try g.broke(k, why, "", "");
+                g.end = if (t[9] == 'i') .length else .stop;
             }
             return true;
         } else if (eql(u8, t, "error")) {
-            try g.wrong(0, data);
+            try g.wrong(data);
             return true;
         }
         return false;

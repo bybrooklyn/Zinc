@@ -64,6 +64,7 @@ pub const Msg = struct {
     wire: @import("wire.zig").Len = .{}, // its length in a request
     by: []const u8 = "", // the provider that wrote it ("": Zinc's own model), and what it wants back
     proof: []const u8 = "", // of it word for word: signed or sealed thinking (providers/prep.zig)
+    no_to: []const u8 = "", // the provider's model whose safety system stopped at it: it does not get it again (prep.zig)
 
     pub fn sent(m: *const Msg) []const u8 {
         return m.brief orelse m.content;
@@ -212,6 +213,7 @@ pub const Convo = struct {
         copy.images = images_;
         copy.call_id = try c.a().dupe(u8, m.call_id);
         copy.by = try c.a().dupe(u8, m.by);
+        copy.no_to = try c.a().dupe(u8, m.no_to);
         copy.proof = try c.a().dupe(u8, m.proof);
         if (m.step) |x| copy.step = .{ .sum = try c.clean(x.sum), .show = try c.clean(x.show), .ok = x.ok, .ms = x.ms };
         const calls = try c.a().alloc(Call, m.calls.len);

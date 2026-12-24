@@ -123,7 +123,7 @@ const Seen = struct {
     fn no(_: *anyopaque) bool {
         return false;
     }
-    fn again(ctx: *anyopaque) anyerror!void {
+    fn again(ctx: *anyopaque, _: []const u8) anyerror!void {
         const s: *Seen = @ptrCast(@alignCast(ctx));
         s.n = 0;
         s.fresh += 1;

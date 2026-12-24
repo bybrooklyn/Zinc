@@ -263,7 +263,7 @@ test "Messages: a reply goes back word for word when it has thinking" {
     try t.expect(at(v, "messages.0.content").array.items.len == 4 and at(v, "messages.0.content.3.input").object.count() == 0);
     try is(v, "messages.1.content.0.content.0.text", "y"); // by their ids, not their order
     const f = try read(a, as_messages, &.{"{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"});
-    try t.expectEqualStrings("overloaded_error", f.g.fault.?.kind);
+    try t.expectEqualStrings("overloaded_error", f.g.fault.?.word);
 }
 
 test "Responses: the request, with a key and on a plan" {
@@ -330,7 +330,39 @@ test "Responses: a reply, and back it goes as it was" {
     try is(v, "input.2.namespace", "zinc");
     try is(v, "input.3.output", "Not run.");
     const f = try read(a, as_responses, &.{"{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"message\":\"Limit\"}}}"});
-    try t.expectEqualStrings("subscription_sharing_usage_limit_exceeded", f.g.fault.?.kind);
+    try t.expectEqualStrings("subscription_sharing_usage_limit_exceeded", f.g.fault.?.word);
     const l = try read(a, as_responses, &.{"{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}"});
     try t.expect(l.g.end == .length and l.g.done);
+}
+
+test "a safety system's stop in each format, and a no in the model's own words" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const F = @import("fault.zig").Fault;
+    const x = [_]F{
+        (try read(a, as_messages, &.{ "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"Well\"}}", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":\"cyber\",\"explanation\":\"It could enable harm.\"}},\"usage\":{\"output_tokens\":18}}", "{\"type\":\"message_stop\"}" })).g.fault.?,
+        (try read(a, as_chat, &.{ "{\"provider\":\"Anthropic\",\"choices\":[{\"delta\":{\"content\":\"Well\"}}]}", "{\"provider\":\"Anthropic\",\"choices\":[{\"delta\":{\"refusal\":\"It could enable harm.\"},\"finish_reason\":\"content_filter\"}]}", "[DONE]" })).g.fault.?,
+        (try read(a, as_responses, &.{ "{\"type\":\"response.refusal.delta\",\"delta\":\"It could enable harm.\"}", "{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"}}}" })).g.fault.?,
+    };
+    for (x) |f| try t.expect(f.kind == .refused and std.mem.eql(u8, f.say, "It could enable harm."));
+    try t.expect(std.mem.eql(u8, x[0].why, "cyber") and std.mem.eql(u8, x[1].from, "Anthropic") and x[2].why.len == 0);
+    // without a reason, and Google's word
+    const none = (try read(a, as_messages, &.{ "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":null,\"explanation\":null}}}", "{\"type\":\"message_stop\"}" })).g.fault.?;
+    try t.expect(none.kind == .refused and none.say.len == 0 and none.why.len == 0);
+    try t.expectEqualStrings("SAFETY", (try read(a, as_chat, &.{"{\"choices\":[{\"delta\":{},\"finish_reason\":\"SAFETY\"}]}"})).g.fault.?.why);
+    // the model itself said no: that is its answer
+    for ([_]got.Got{
+        (try read(a, as_chat, &.{ "{\"choices\":[{\"delta\":{\"refusal\":\"I would \"}}]}", "{\"choices\":[{\"delta\":{\"refusal\":\"rather not.\"},\"finish_reason\":\"stop\"}]}" })).g,
+        (try read(a, as_responses, &.{ "{\"type\":\"response.refusal.delta\",\"delta\":\"I would rather not.\"}", "{\"type\":\"response.completed\",\"response\":{}}" })).g,
+    }) |y| {
+        var g = y;
+        try g.flush();
+        try t.expect(g.fault == null and g.done);
+        try t.expectEqualStrings("I would rather not.", g.text.items);
+    }
+    // broken from inside: DeepSeek's words for it, OpenRouter's error beside the answer
+    try t.expect((try read(a, as_chat, &.{"{\"choices\":[{\"delta\":{\"content\":\"H\"},\"finish_reason\":\"insufficient_system_resource\"}]}"})).g.fault.?.kind == .busy);
+    try t.expect((try read(a, as_chat, &.{"{\"choices\":[{\"delta\":{\"content\":\"H\"},\"finish_reason\":\"aborted\"}]}"})).g.fault.?.kind == .unended);
+    try t.expect((try read(a, as_chat, &.{"{\"choices\":[{\"finish_reason\":\"error\",\"error\":{\"code\":502,\"message\":\"m\"}}]}"})).g.fault.?.kind == .busy);
 }

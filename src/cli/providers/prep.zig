@@ -27,6 +27,9 @@ pub const How = struct {
 
 const unseen = "\n[A picture was here. This model cannot see pictures.]";
 const shed = "\n[Its picture is no longer in this chat.]";
+/// In place of what a safety system stopped at: while it stands in the chat, every later request
+/// is stopped, too.
+const left_out = "[Left out: your provider's safety system stopped the reply to this.]";
 
 pub const Talk = struct { system: []const u8, items: []const Item };
 
@@ -63,8 +66,8 @@ pub fn talk(a: Allocator, c: *const Convo, how: How) !Talk {
                     const j = for (m.calls, 0..) |x, j| {
                         if (x.id.len > 0 and std.mem.eql(u8, x.id, t.call_id)) break j;
                     } else k;
-                    rs[j].text = try result(a, m.calls[j], t, how);
-                    if (how.eyes) rs[j].images = t.images;
+                    rs[j].text = if (barred(t, how)) left_out else try result(a, m.calls[j], t, how);
+                    if (how.eyes and !barred(t, how)) rs[j].images = t.images;
                     k += 1;
                 }
                 try out.append(a, .{ .results = rs });
@@ -74,7 +77,12 @@ pub fn talk(a: Allocator, c: *const Convo, how: How) !Talk {
     return .{ .system = try clean(a, how.hold, c.system), .items = out.items };
 }
 
+fn barred(m: *const Msg, how: How) bool {
+    return m.no_to.len > 0 and std.mem.eql(u8, m.no_to, how.by);
+}
+
 fn user(a: Allocator, m: *const Msg, said: []const u8, how: How) !Item {
+    if (barred(m, how)) return .{ .user = .{ .text = left_out } };
     var s = said;
     if (how.hold != null) {
         // what a command of the user's own printed: "$ cat .env"
@@ -160,6 +168,14 @@ test "prep: each call has its result, ids are made anew for others, logins stay 
     try std.testing.expect(std.unicode.utf8ValidateSlice(x.items[x.items.len - 1].user.text));
     try std.testing.expectEqualStrings("(no output)", t.items[5].results[0].text);
     try std.testing.expect(std.mem.endsWith(u8, t.items[6].user.text, "lost"));
+    // what its safety system stopped at goes to others only
+    c.msgs.items[0].no_to = "p";
+    c.msgs.items[2].no_to = "p";
+    const v = try talk(a, &c, .{ .by = "p", .eyes = true });
+    try std.testing.expect(std.mem.startsWith(u8, v.items[0].user.text, "[Left out") and v.items[0].user.images.len == 0 and std.mem.startsWith(u8, v.items[2].results[0].text, "[Left out"));
+    const o = try talk(a, &c, .{ .by = "q" });
+    try std.testing.expect(std.mem.startsWith(u8, o.items[0].user.text, "go") and std.mem.eql(u8, o.items[2].results[0].text, "KEY=abc"));
+    for (c.msgs.items) |*y| y.no_to = "";
     // on this computer nothing is held back; and thinking that was refused stays out
     const u = try talk(a, &c, .{ .by = "p", .bare = 99, .eyes = true });
     try std.testing.expectEqualStrings("KEY=abc", u.items[2].results[0].text);

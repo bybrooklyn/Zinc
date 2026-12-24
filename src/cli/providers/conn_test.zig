@@ -44,11 +44,12 @@ const Set = struct {
     }
     fn fails(s: *Set, want: []const u8) !void {
         try t.expectError(error.Server, s.reply());
-        t.expect(std.mem.indexOf(u8, s.said.text(), want) != null) catch |e| {
-            std.debug.print("{s}\n", .{s.said.text()});
+        const all = try s.said.told(s.ar.allocator());
+        t.expect(std.mem.indexOf(u8, all, want) != null) catch |e| {
+            std.debug.print("{s}\n", .{all});
             return e;
         };
-        try t.expect(std.mem.indexOf(u8, s.said.text(), "sk-the-key-1") == null);
+        try t.expect(std.mem.indexOf(u8, all, "sk-the-key-1") == null);
     }
 };
 
@@ -80,20 +81,26 @@ test "busy, asked to wait, then an answer; the wait is told" {
     var r = try s.reply();
     defer r.deinit(t.allocator);
     try t.expectEqualStrings("Hello", r.text);
-    try t.expect(std.mem.startsWith(u8, s.screen.said.items, "Xprov wants a pause. Trying again in 7 s\nXprov is busy. Trying again in 5 s\n"));
+    try t.expect(std.mem.startsWith(u8, s.screen.said.items, "Xprov wants a pause. Trying again in 7 s\nXprov sent nothing. Trying again in 1 s\nXprov is busy. Trying again in 5 s\n"));
     try t.expectEqual(@as(usize, 5), s.f.seen.items.len);
 }
 
-test "refusals in plain words, without the key" {
+test "errors in plain words, without the key, and nothing is asked twice in vain" {
     const E = struct { []const u8, []const u8, []const u8 };
     for ([_]E{
-        .{ "401 Unauthorized", "{\"error\":{\"message\":\"Bad key sk-the-key-1\"}}", "Xprov does not take this key. /providers sets a new one. It says: Bad key (the key)" },
-        .{ "402 Payment Required", "{\"error\":{\"message\":\"no money\"}}", "The credit at Xprov is used up: https://x.example/pay" },
-        .{ "429 Too Many Requests", "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"q\"}}", "The credit at Xprov is used up" },
-        .{ "404 Not Found", "{\"error\":{\"message\":\"gone\"}}", "Xprov has no Model M (any more). /model picks another one." },
+        .{ "401 Unauthorized", "{\"error\":{\"message\":\"Bad key sk-the-key-1\"}}", "Xprov does not take this key. /providers sets a new one. Xprov says: Bad key (the key)" },
+        .{ "403 Forbidden", "{\"error\":{\"message\":\"n\",\"type\":\"permission_error\"}}", "Xprov does not let this key use Model M. /providers sets another key" },
+        .{ "402 Payment Required", "{\"error\":{\"message\":\"no money\"}}", "There is no credit left at Xprov. /model picks another model, credit is added here: https://x.example/pay" },
+        .{ "429 Too Many Requests", "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"q\"}}", "There is no credit left at Xprov." },
+        .{ "429 Too Many Requests", "{\"error\":{\"type\":\"rate_limit_error\",\"message\":\"q\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}", "A limit for spending at Xprov is reached. /model picks another model, the limit is changed here: https://x.example/pay" },
+        .{ "404 Not Found", "{\"error\":{\"message\":\"model gone\"}}", "Xprov has no Model M, or not for you. /model picks another one." },
         .{ "400 Bad Request", "{\"error\":{\"message\":\"This model's maximum context length is 9000 tokens\"}}", "longer than Model M takes. /compact" },
-        .{ "400 Bad Request", "<html>", "Xprov refused the request (400)." },
-        .{ "302 Found", "", "refused the request (302)" }, // the key goes to no other address
+        .{ "400 Bad Request", "{\"error\":{\"message\":\"pictures are not supported, AKIAIOSFODNN7EXAMPLE\",\"code\":\"unsupported_parameter\"}}", "Xprov does not take something in this request. /model picks another model. Xprov says: pictures are not supported, [held back: a login]" },
+        .{ "400 Bad Request", "<html>", "Xprov sent an error that Zinc does not know (400)." },
+        .{ "418 Teapot", "{\"error\":{\"message\":\"I am\\na teapot\"}}", "does not know (418). /retry asks again. Xprov says: I am a teapot" },
+        .{ "200 OK", "{\"error\":{\"message\":\"boom\",\"type\":\"strange\"}}", "Xprov sent an error that Zinc does not know. /retry asks again. Xprov says: boom" }, // good by its status alone
+        .{ "302 Found", "", "does not know (302)" }, // the key goes to no other address
+        .{ "403 Forbidden", "{\"error\":{\"code\":403,\"message\":\"flagged\",\"metadata\":{\"reasons\":[\"self_harm\"],\"provider_name\":\"OpenAI\"}}}", "OpenAI's safety system (asked through Xprov) stopped this before an answer. OpenAI says: flagged This is a decision of theirs" },
     }) |x| {
         var s: Set = undefined;
         try s.init(&.{.{ .status = x[0], .body = x[1], .kind = "application/json", .extra = if (x[0][0] == '3') "Location: http://127.0.0.1:1/\r\n" else "" }});
@@ -101,18 +108,141 @@ test "refusals in plain words, without the key" {
         try s.fails(x[2]);
         try t.expectEqual(@as(usize, 1), s.f.seen.items.len);
     }
+    var r: Set = undefined; // a reason, and no sentence
+    try r.init(&.{.{ .body = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"PROHIBITED_CONTENT\"}]}\n\n" }});
+    defer r.deinit();
+    try r.fails("stopped this before an answer. The reason Xprov gives: PROHIBITED CONTENT.");
     var s: Set = undefined;
-    try s.init(&.{.{ .status = "429 Too Many Requests", .extra = "Retry-After: 7200\r\n" }}); // hours: told, not waited for
+    try s.init(&.{ .{ .status = "429 Too Many Requests", .extra = "Retry-After: 7200\r\n" }, .{ .status = "500 Internal Server Error", .extra = "x-should-retry: false\r\n" } }); // hours: told, not waited for
     defer s.deinit();
     try s.fails("a pause of 121 minutes");
+    try s.fails("Xprov is overloaded or down. /retry");
+    try t.expectEqual(@as(usize, 2), s.f.seen.items.len);
     s.c.entry.url = "http://127.0.0.1:1/v1";
     try s.fails("Xprov does not answer at 127.0.0.1:1. Is it running?");
+}
+
+const Format = table.Format;
+/// How a reply begins in each format, and how a whole one goes.
+fn begins(f: Format) []const u8 {
+    return switch (f) {
+        .chat => "data: {\"choices\":[{\"delta\":{\"content\":\"Hal\",\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"run_command\",\"arguments\":\"{}\"}}]}}]}\n\n",
+        .messages => "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"Hal\"}}\n\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"run_command\",\"input\":{}}}\n\n",
+        .responses => "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hal\"}\n\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"id\":\"f\",\"call_id\":\"a\",\"name\":\"run_command\",\"arguments\":\"{}\"}}\n\n",
+    };
+}
+fn whole(f: Format) []const u8 {
+    return switch (f) {
+        .chat => hello,
+        .messages => "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"Hello\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+        .responses => "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+    };
+}
+/// An error of the kind `word` as each format sends it in the middle.
+fn inside(comptime f: Format, comptime word: []const u8) []const u8 {
+    return switch (f) {
+        .chat => "data: {\"error\":{\"code\":\"" ++ word ++ "\",\"message\":\"It says so.\"}}\n\n",
+        .messages => "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"" ++ word ++ "\",\"message\":\"It says so.\"}}\n\n",
+        .responses => "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"" ++ word ++ "\",\"message\":\"It says so.\"}}}\n\n",
+    };
+}
+
+test "in the middle of an answer, each kind in each format: asked again only where that can help" {
+    const Kind = @import("fault.zig").Kind;
+    inline for (.{ Format.chat, Format.messages, Format.responses }) |f| {
+        inline for (.{
+            .{ Kind.refused, "content_policy_violation", "stopped this answer in the middle: it is not finished." },
+            .{ Kind.key, "authentication_error", "does not take this key" },
+            .{ Kind.credit, "insufficient_quota", "no credit left" },
+            .{ Kind.long, "context_length_exceeded", "/compact" },
+            .{ Kind.model, "model_not_found", "/model picks another one" },
+            .{ Kind.input, "unsupported_parameter", "does not take something" },
+            .{ Kind.unknown, "never_seen", "does not know" },
+        }) |x| {
+            var s: Set = undefined;
+            try s.init(&.{.{ .body = comptime begins(f) ++ inside(f, x[1]) }});
+            defer s.deinit();
+            s.c.entry.format = f;
+            try s.fails(x[2]);
+            try t.expect(s.said.kind == x[0] and s.said.begun and s.f.seen.items.len == 1);
+            try t.expect(std.mem.indexOf(u8, s.said.more(), "It says so.") != null);
+        }
+        // busy, too often, broken off and ended without its end: up to twice more, then told
+        inline for (.{ "overloaded_error", "rate_limit_exceeded", "", "cut" }, .{ "overloaded or down, also the third time", "asked too often", "broke off in the middle, also the third time", "broke off in the middle, also the third time" }) |w, want| {
+            const bad: fake.Answer = .{ .body = comptime begins(f) ++ if (w.len > 3) inside(f, w) else "", .cut = w.len == 3 };
+            var s: Set = undefined;
+            try s.init(&.{ bad, bad, .{ .body = comptime whole(f) }, bad, bad, bad });
+            defer s.deinit();
+            s.c.entry.format = f;
+            s.c.away = true;
+            var r = try s.reply();
+            defer r.deinit(t.allocator);
+            try t.expectEqualStrings("Hello", r.text); // nothing of the broken ones, and none of their calls
+            try t.expect(r.calls.len == 0 and s.screen.voids == 2 and s.f.seen.items.len == 3);
+            try s.fails(want);
+            try t.expectEqual(@as(usize, 6), s.f.seen.items.len);
+        }
+    }
+    // on this computer once more
+    var s: Set = undefined;
+    try s.init(&.{ .{ .body = comptime begins(.chat), .cut = true }, .{ .body = hello }, .{ .body = comptime begins(.chat) }, .{ .body = comptime begins(.chat) } });
+    defer s.deinit();
+    var r = try s.reply();
+    r.deinit(t.allocator);
+    try s.fails("also the second time");
+    try t.expectEqual(@as(usize, 4), s.f.seen.items.len);
+}
+
+test "in the middle of a beta: an account that may not use it is asked without, from then on" {
+    const m = @import("as_messages.zig");
+    var s: Set = undefined;
+    try s.init(&.{
+        .{ .status = "400 Bad Request", .body = "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Unexpected value(s) `thinking-display-titles-2026-12-01` for the `anthropic-beta` header.\"}}" },
+        .{ .body = comptime whole(.messages) },
+        .{ .body = comptime whole(.messages) },
+    });
+    defer s.deinit();
+    const home = m.home;
+    m.home = s.f.url("/");
+    defer m.home = home;
+    defer m.titledAgain();
+    s.c.entry.format = .messages;
+    s.c.model.adaptive = true;
+    for (0..2) |_| {
+        var r = try s.reply();
+        r.deinit(t.allocator);
+    }
+    const seen = s.f.seen.items;
+    try t.expectEqual(@as(usize, 3), seen.len);
+    try t.expect(std.mem.indexOf(u8, seen[0].head, "anthropic-beta") != null and std.mem.indexOf(u8, seen[0].body, "\"titles\"") != null);
+    for (seen[1..]) |x| try t.expect(std.mem.indexOf(u8, x.head, "anthropic-beta") == null and std.mem.indexOf(u8, x.body, "\"summarized\"") != null);
+}
+
+test "a refusal is asked once, its calls do not run, and what it cost is counted" {
+    inline for (.{ Format.chat, Format.messages, Format.responses }) |f| {
+        const end = switch (f) {
+            .chat => "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":100}}\n\ndata: [DONE]\n\n",
+            .messages => "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":\"cyber\",\"explanation\":\"No.\"}},\"usage\":{\"input_tokens\":1000,\"output_tokens\":100}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+            .responses => "data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"},\"usage\":{\"input_tokens\":1000,\"output_tokens\":100}}}\n\n",
+        };
+        for ([_]bool{ true, false }) |mid| {
+            var s: Set = undefined;
+            try s.init(&.{.{ .body = if (mid) comptime begins(f) ++ end else end }});
+            defer s.deinit();
+            s.c.entry.format = f;
+            s.c.away = true;
+            try s.fails(if (mid) "Xprov's safety system stopped this answer in the middle" else "Xprov's safety system stopped this before an answer.");
+            try t.expect(s.said.kind == .refused and s.said.begun == mid and s.f.seen.items.len == 1);
+            try t.expectApproxEqAbs(@as(f64, 0.003), s.said.cost, 1e-9);
+            try t.expect(std.mem.indexOf(u8, s.said.more(), if (f == .messages) "Xprov says: No." else "gives no reason") != null);
+        }
+    }
 }
 
 test "its own thinking refused after a change: once more without, and none from then on" {
     var s: Set = undefined;
     try s.init(&.{
-        .{ .status = "400 Bad Request", .body = "{\"error\":{\"message\":\"Invalid signature in thinking block\"}}" },
+        .{ .status = "400 Bad Request", .body = "{\"error\":{\"message\":\"Invalid signature in thinking block\",\"type\":\"invalid_request_error\"}}" },
         .{ .body = hello },
         .{ .body = hello },
     });
@@ -131,7 +261,7 @@ test "its own thinking refused after a change: once more without, and none from 
 test "a stop keeps what came and hangs up; a stream that breaks says so" {
     var s: Set = undefined;
     const call = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello wor\",\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}}]}}]}\n\n";
-    try s.init(&.{ .{ .body = call, .hang = true }, .{ .body = call, .cut = true } });
+    try s.init(&.{ .{ .body = call, .hang = true }, .{ .body = call, .cut = true }, .{ .body = call, .cut = true } });
     defer s.deinit();
     s.screen.stop_at = 5;
     const t0 = wire.ms(io);
@@ -142,7 +272,7 @@ test "a stop keeps what came and hangs up; a stream that breaks says so" {
     try t.expect(r.stats.prompt == 0 and r.stats.context == 2); // ("hi": nobody counted)
     s.screen.stopped.store(false, .release);
     s.screen.stop_at = 999;
-    try s.fails("cut off in the middle");
+    try s.fails("broke off in the middle");
 }
 
 test "a stop ends a wait, too" {
