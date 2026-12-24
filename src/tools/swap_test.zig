@@ -113,24 +113,41 @@ test "swap: no file tool goes through a folder that turned into a link" {
     for (fine) |n| try testing.expect(n > 0); // else this showed nothing
 }
 
+/// Many files at once, each with a link of its own to the file outside: whether one of them is a
+/// link in the moment that counts is luck, and /undo puts a file over the link it meets.
+const Many = struct {
+    pairs: [60]Swap,
+    stop: std.atomic.Value(bool) = .init(false),
+
+    fn go(m: *Many) void {
+        while (!m.stop.load(.acquire)) for (&m.pairs) |*s| {
+            _ = linux.renameat2(linux.AT.FDCWD, s.a, linux.AT.FDCWD, s.b, .{ .EXCHANGE = true });
+        };
+    }
+
+    /// `cmd` runs in the project with files m0, m1 ..., then all of it is undone and done again
+    /// while they change places with the links.
+    fn thereAndBack(m: *Many, b: *Box, cmd: []const u8) !void {
+        const a = b.ar.allocator();
+        m.* = .{ .pairs = undefined };
+        for (0..m.pairs.len) |i| try b.tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "p/m{d}", .{i}), .data = "before\n", .flags = .{ .permissions = .fromMode(0o755) } });
+        try b.run(cmd);
+        for (&m.pairs, 0..) |*s, i| s.* = try b.swap(try std.fmt.allocPrint(a, "m{d}", .{i}), "../private/key");
+        const t = try std.Thread.spawn(.{}, Many.go, .{m});
+        defer t.join();
+        defer m.stop.store(true, .release);
+        try b.p.bringBack(a, try b.p.takeBack(a, 0));
+    }
+};
+
 test "swap: undo changes the mode of no file outside the project" {
     if (shell.check(testing.allocator, io) != null or @import("builtin").os.tag != .linux) return error.SkipZigTest;
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
-    try b.run("chmod 644 f");
-    var s = try b.swap("f", "../private/key");
-    try s.start();
-    defer s.end();
-    for (0..1000) |i| {
-        const t = try b.p.takeBack(b.ar.allocator(), 0);
-        const m = (try b.tmp.dir.statFile(io, "private/key", .{})).permissions.toMode() & 0o777;
-        if (m != 0o600) {
-            std.debug.print("600 became {o} with undo {d}\n", .{ m, i + 1 });
-            return error.TestUnexpectedResult;
-        }
-        try b.p.bringBack(b.ar.allocator(), t);
-    }
+    var m: Many = undefined;
+    try m.thereAndBack(&b, "chmod 644 m*");
+    try testing.expectEqual(0o600, (try b.tmp.dir.statFile(io, "private/key", .{})).permissions.toMode() & 0o777);
 }
 
 test "swap: undo and redo bring no text from outside into the project" {
@@ -138,21 +155,17 @@ test "swap: undo and redo bring no text from outside into the project" {
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
-    const a = b.ar.allocator();
-    try b.run("echo two > g");
-    var s = try b.swap("g", "../private/key");
-    try s.start();
-    defer s.end();
-    for (0..1000) |i| {
-        const t = try b.p.takeBack(a, 0);
-        try b.p.bringBack(a, t);
-        for ([_][]const u8{ "g", "g-link" }) |n| {
-            const f = @import("beneath.zig").openRead(io, b.p.dir, n) catch continue; // the link
-            defer f.close(io);
-            var buf: [64]u8 = undefined;
-            if (!has(buf[0 .. f.readPositionalAll(io, &buf, 0) catch 0], "SECRET")) continue;
-            std.debug.print("there with redo {d}\n", .{i + 1});
-            return error.TestUnexpectedResult;
-        }
-    }
+    var m: Many = undefined;
+    // (as long as the text outside: a copy of another length is not given back)
+    try m.thereAndBack(&b, "for f in m*; do echo afterw > $f; done");
+    var out: usize = 0;
+    for (m.pairs) |s| for ([_][]const u8{ s.a, s.b }) |n| {
+        const f = @import("beneath.zig").openRead(io, b.p.dir, std.fs.path.basename(n)) catch continue; // the link
+        defer f.close(io);
+        var buf: [64]u8 = undefined;
+        out += @intFromBool(has(buf[0 .. f.readPositionalAll(io, &buf, 0) catch 0], "SECRET"));
+    };
+    if (out == 0) return;
+    std.debug.print("the text from outside is in {d} files\n", .{out});
+    return error.TestUnexpectedResult;
 }
