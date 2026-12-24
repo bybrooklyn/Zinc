@@ -508,6 +508,7 @@ pub const Coder = struct {
             .tmp = c.tmp,
             .ro = try c.skills.dirs(a),
             .named = shown,
+            .fixed = if (c.hooks) |h| try h.scripts(a) else &.{},
             .net = if ((c.web or c.private) and !(q != null and c.mode == .manual)) .ask else .open,
             .may = Gate.may,
             .may_ctx = &gate,
