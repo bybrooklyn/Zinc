@@ -519,6 +519,11 @@ pub fn pfAhead() bool {
     return read("ZINC_PF_AHEAD", bool, notZero);
 }
 
+/// ZINC_PLE_ROUND_GPU=1: a drafted round's PLE step on the GPU.
+pub fn pleRoundGpu() bool {
+    return read("ZINC_PLE_ROUND_GPU", bool, switchedOn);
+}
+
 pub fn mtpHeadQ4() bool {
     return read("ZINC_MTP_HEAD_Q4", bool, notZero);
 }
