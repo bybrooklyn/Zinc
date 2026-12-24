@@ -109,7 +109,7 @@ pub fn apply(u: *Undo, a: Allocator, items: []Item) ![]Item {
             if (x.to.file.no == .none) x.to.file.no = .lost;
         }
     };
-    if (comptime builtin.os.tag == .linux) if (git.items.len > 0) @import("undo_git.zig").fetch(u, a, git.items) catch |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+    if (comptime @import("listing.zig").works) if (git.items.len > 0) @import("undo_git.zig").fetch(u, a, git.items) catch |e| if (e == error.OutOfMemory) return error.OutOfMemory;
     for (git.items) |x| if (x.to.file.at == null) {
         x.did = .no_copy;
         x.to.file.no = .lost;
@@ -229,7 +229,7 @@ const At = struct {
     fn of(u: *const Undo, path: []const u8) !At {
         const up = std.fs.path.dirname(path) orelse return .{ .d = u.dir, .name = path, .own = false };
         const name = std.fs.path.basename(path);
-        if (builtin.os.tag != .linux) return .{ .d = try u.dir.openDir(u.io, up, .{ .follow_symlinks = false }), .name = name, .own = true };
+        if (comptime !@import("listing.zig").works) return .{ .d = try u.dir.openDir(u.io, up, .{ .follow_symlinks = false }), .name = name, .own = true };
         const fd = try @import("listing.zig").openIn(u.dir.handle, up, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true });
         return .{ .d = .{ .handle = fd }, .name = name, .own = true };
     }

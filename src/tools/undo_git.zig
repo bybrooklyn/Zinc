@@ -1,7 +1,7 @@
 //! The old contents git holds, for /undo (undo_apply.zig). git only reads here: no lock, no hook,
 //! nothing fetched from elsewhere.
 const std = @import("std");
-const linux = std.os.linux;
+const linux = if (@import("builtin").os.tag == .macos) @import("../sys/mac_linux.zig") else std.os.linux;
 const listing = @import("listing.zig");
 const undo_zig = @import("undo.zig");
 const Undo = undo_zig.Undo;
@@ -72,15 +72,19 @@ pub fn fetch(u: *Undo, a: Allocator, list: []*Item) !void {
     }
 }
 
+fn nameless() ?std.c.fd_t {
+    if (comptime @import("builtin").os.tag == .macos) return linux.nameless();
+    const rc = linux.memfd_create("zinc-undo", linux.MFD.CLOEXEC);
+    return if (linux.errno(rc) == .SUCCESS) @intCast(rc) else null;
+}
+
 const Git = struct {
     child: std.process.Child,
     in: std.Io.File,
     rd: std.Io.File.Reader = undefined,
 
     fn start(u: *Undo, env: *const std.process.Environ.Map, argv: []const []const u8, input: []const u8) !Git {
-        const rc = linux.memfd_create("zinc-undo", linux.MFD.CLOEXEC); // no pipe: both sides could wait for each other
-        if (linux.errno(rc) != .SUCCESS) return error.NoMemfd;
-        const in: std.Io.File = .{ .handle = @intCast(rc), .flags = .{ .nonblocking = false } };
+        const in: std.Io.File = .{ .handle = nameless() orelse return error.NoMemfd, .flags = .{ .nonblocking = false } }; // no pipe: both sides could wait for each other
         errdefer in.close(u.io);
         try in.writePositionalAll(u.io, input, 0);
         return .{ .in = in, .child = try std.process.spawn(u.io, .{ .argv = argv, .environ_map = env, .stdin = .{ .file = in }, .stdout = .pipe, .stderr = .ignore }) };

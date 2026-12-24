@@ -1,7 +1,6 @@
 //! Two chats in one project: each writes down when it worked (~/.zinc/undo/at-*), so that neither
 //! takes back what the other did while its own command ran.
 const std = @import("std");
-const linux = std.os.linux;
 const libc = @import("../sys/pc.zig").c;
 const listing = @import("listing.zig");
 const undo_zig = @import("undo.zig");
@@ -39,7 +38,7 @@ pub fn lane(u: *Undo, x: Lane) void {
 
 /// A tool of this chat changes `path` now.
 pub fn edits(u: *Undo, path: []const u8) void {
-    if (comptime @import("builtin").os.tag != .linux) return;
+    if (comptime !listing.works) return;
     if (u.base.len > 0) lane(u, .{ .p = libc.getpid(), .s = listing.clock(.REALTIME_COARSE), .f = path });
 }
 

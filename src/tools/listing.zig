@@ -1,9 +1,11 @@
 //! Every file of the project as it is at one moment: undo (undo_watch.zig) takes one before a
 //! command and one after it. Left out: folders and large files that git ignores, and folders a build
 //! makes again (`again`). A file whose times are those in git's index is one git holds, so nobody has to copy it.
-//! Linux only, like the commands. 5,000 files take about 4 ms.
+//! Linux and macOS. 5,000 files take about 4 ms.
 const std = @import("std");
-const linux = std.os.linux;
+const linux = if (@import("builtin").os.tag == .macos) @import("../sys/mac_linux.zig") else std.os.linux;
+/// Where a command's changes can be seen.
+pub const works = @import("builtin").os.tag == .linux or @import("builtin").os.tag == .macos;
 const Index = @import("git_index.zig");
 const Rules = @import("ignore.zig").Rules;
 const Allocator = std.mem.Allocator;
@@ -105,7 +107,7 @@ pub const Limits = struct {
 
 /// `a` keeps all of it: an arena.
 pub fn take(a: Allocator, io: std.Io, root: std.Io.Dir, repo: ?Repo, home: []const u8, lim: Limits) !List {
-    if (comptime @import("builtin").os.tag != .linux) return .{ .over = true };
+    if (comptime !works) return .{ .over = true };
     var w: Walk = .{ .a = a, .lim = lim, .t0 = clock(.MONOTONIC), .rules = .{ .a = a }, .git = repo != null };
     if (repo) |r| {
         try w.index(io, r);
@@ -312,9 +314,13 @@ fn ignores(a: Allocator, io: std.Io, root: []const u8, home: []const u8, rel: []
 /// What stands at `name` in a folder (or, for "", the open `dir` itself); null: nothing a file,
 /// a folder or a link would be.
 pub fn stat(dir: i32, name: [:0]const u8) ?Entry {
+    return statWith(dir, name, linux.AT.SYMLINK_NOFOLLOW | linux.AT.EMPTY_PATH);
+}
+
+fn statWith(dir: i32, name: [*:0]const u8, flags: u32) ?Entry {
     var st: linux.Statx = undefined;
     const want: linux.STATX = .{ .TYPE = true, .MODE = true, .MTIME = true, .CTIME = true, .INO = true, .SIZE = true, .BTIME = true };
-    if (linux.errno(linux.statx(dir, name, linux.AT.SYMLINK_NOFOLLOW | linux.AT.EMPTY_PATH, want, &st)) != .SUCCESS) return null;
+    if (linux.errno(linux.statx(dir, name, flags, want, &st)) != .SUCCESS) return null;
     return .{
         .path = "",
         .kind = switch (st.mode & linux.S.IFMT) {
@@ -332,12 +338,30 @@ pub fn stat(dir: i32, name: [:0]const u8) ?Entry {
     };
 }
 
+/// What stands at `path` under `dir`, by no link on the way.
+pub fn statIn(dir: i32, path: []const u8) ?Entry {
+    if (comptime @import("builtin").os.tag == .macos) {
+        var z: [std.fs.max_path_bytes:0]u8 = undefined;
+        if (path.len >= z.len) return null;
+        @memcpy(z[0..path.len], path);
+        z[path.len] = 0;
+        return statWith(dir, &z, linux.AT.SYMLINK_NOFOLLOW | linux.AT.NOFOLLOW_ANY);
+    }
+    const fd = openIn(dir, path, .{ .PATH = true, .NOFOLLOW = true, .CLOEXEC = true }) catch return null;
+    defer _ = linux.close(fd);
+    return stat(fd, "");
+}
+
 /// A file or folder under `dir`, by no link on the way.
 pub fn openIn(dir: i32, path: []const u8, f: linux.O) !i32 {
     var z: [std.fs.max_path_bytes:0]u8 = undefined;
     if (path.len >= z.len) return error.NameTooLong;
     @memcpy(z[0..path.len], path);
     z[path.len] = 0;
+    if (comptime @import("builtin").os.tag == .macos) {
+        const m = linux.openIn(dir, &z, f);
+        return if (linux.errno(m) == .SUCCESS) @intCast(m) else error.NotThere;
+    }
     const How = extern struct { flags: u64, mode: u64 = 0, resolve: u64 };
     const how: How = .{ .flags = @as(u32, @bitCast(f)), .resolve = 0x08 | 0x04 | 0x02 }; // beneath, no links, no magic links
     const r = linux.syscall4(.openat2, @as(usize, @bitCast(@as(isize, dir))), @intFromPtr(&z), @intFromPtr(&how), @sizeOf(How));

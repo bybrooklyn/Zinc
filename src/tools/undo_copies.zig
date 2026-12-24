@@ -4,7 +4,7 @@
 //! are cloned where the drive can do that (clone.zig), each into a file of its own; elsewhere the
 //! ones over 16 MB have no copy.
 const std = @import("std");
-const linux = std.os.linux;
+const linux = if (@import("builtin").os.tag == .macos) @import("../sys/mac_linux.zig") else std.os.linux;
 const libc = @import("../sys/pc.zig").c;
 const listing = @import("listing.zig");
 const Undo = @import("undo.zig").Undo;
@@ -248,7 +248,7 @@ pub const Copies = struct {
 /// Copy what will be needed while the model goes on, so that the first command does not wait
 /// for it: a folder without git, 20,000 files not read since the computer started.
 pub fn readAhead(u: *Undo) void {
-    if (comptime @import("builtin").os.tag != .linux) return;
+    if (comptime !listing.works) return;
     if (u.base.len == 0 or u.copies.ahead != null) return;
     _ = u.idLen(); // the thread only reads it
     u.copies.ahead = std.Thread.spawn(.{}, struct {
@@ -264,6 +264,7 @@ pub fn readAhead(u: *Undo) void {
 }
 
 fn free(f: std.Io.File) u64 {
+    if (comptime @import("builtin").os.tag == .macos) return linux.freeOf(f.handle);
     var st: [15]u64 = undefined; // struct statfs: the block's size, then 3 on the blocks free to us
     return if (linux.errno(linux.syscall2(.fstatfs, @intCast(f.handle), @intFromPtr(&st))) == .SUCCESS) st[1] *| st[4] else 0;
 }

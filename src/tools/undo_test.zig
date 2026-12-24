@@ -10,6 +10,10 @@ const shell = @import("shell.zig");
 const testing = std.testing;
 const io = testing.io;
 
+const mac = @import("builtin").os.tag == .macos;
+/// What the user types here, for macOS' own tools.
+const gnu = "stat(){ if [ \"$1\" = -c ]; then case $2 in %a) command stat -f %Lp \"$3\";; %s) command stat -f %z \"$3\";; esac; else command stat \"$@\"; fi; }; ";
+
 const Box = struct {
     tmp: std.testing.TmpDir,
     ar: std.heap.ArenaAllocator,
@@ -18,7 +22,7 @@ const Box = struct {
     sandbox: bool = true,
 
     fn init(b: *Box) !void {
-        if (@import("sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+        if (shell.check(testing.allocator, io) != null) return error.SkipZigTest;
         b.* = .{ .tmp = testing.tmpDir(.{}), .ar = .init(testing.allocator), .p = undefined, .base = undefined };
         try b.tmp.dir.createDirPath(io, "p");
         b.base = try std.fmt.allocPrint(b.a(), "{s}/undo", .{try b.tmp.dir.realPathFileAlloc(io, ".", b.a())});
@@ -44,7 +48,7 @@ const Box = struct {
 
     /// The user, or another program: nobody watches.
     fn user(b: *Box, cmd: []const u8) !void {
-        const r = try std.process.run(b.a(), io, .{ .argv = &.{ "bash", "-ec", cmd }, .cwd = .{ .dir = b.p.dir } });
+        const r = try std.process.run(b.a(), io, .{ .argv = &.{ "bash", "-ec", if (mac) try std.mem.concat(b.a(), u8, &.{ gnu, cmd }) else cmd }, .cwd = .{ .dir = b.p.dir } });
         if (!r.term.success()) {
             std.debug.print("{s}\n{s}\n", .{ cmd, r.stderr });
             return error.TestUnexpectedResult;
@@ -63,6 +67,7 @@ const Box = struct {
 
     /// Every file, folder and link with its mode and contents, .git left out.
     fn all(b: *Box) ![]const u8 {
+        if (mac) return (try std.process.run(b.a(), io, .{ .argv = &.{ "bash", "-c", "find . -name .git -prune -o -print0 | sort -z | xargs -0 stat -f '%N %HT %Lp %Y'; find . -name .git -prune -o -type f -print0 | sort -z | xargs -0r shasum -a 256" }, .cwd = .{ .dir = b.p.dir } })).stdout;
         const r = try std.process.run(b.a(), io, .{ .argv = &.{ "bash", "-c", "find . -name .git -prune -o -printf '%p %y %m %l\\n' | sort; find . -name .git -prune -o -type f -print0 | sort -z | xargs -0r sha256sum" }, .cwd = .{ .dir = b.p.dir } });
         return r.stdout;
     }
@@ -87,7 +92,7 @@ test "undo: everything a command does to files comes back, in a repository and w
         try b.user("mkdir -p src/deep empty; echo one > src/a.txt; echo two > src/deep/b.txt; echo '#!/bin/sh' > run.sh; chmod 755 run.sh; ln -s src/a.txt link; printf 'x\\0y' > bin; echo five > dup; echo five > dup2; echo long > 'a b.txt'");
         if (repo) try b.user(git ++ "git add -A; git commit -qm a; echo dirty > src/a.txt; echo new > untracked");
         const before = try b.all();
-        try b.run("echo changed >> src/a.txt; rm src/deep/b.txt; rmdir src/deep; chmod 644 run.sh; ln -sf dup link; mv bin bin2; mkdir made made/x; echo n > made/n; rmdir empty; rm 'a b.txt'; mkdir 'a b.txt'; echo z > 'a b.txt/in'; cp dup dup3; sed -i s/five/six/ dup");
+        try b.run("echo changed >> src/a.txt; rm src/deep/b.txt; rmdir src/deep; chmod 644 run.sh; ln -sf dup link; mv bin bin2; mkdir made made/x; echo n > made/n; rmdir empty; rm 'a b.txt'; mkdir 'a b.txt'; echo z > 'a b.txt/in'; cp dup dup3; perl -pi -e s/five/six/ dup");
         const after = try b.all();
         const t = try b.p.takeBack(b.a(), 0);
         try testing.expectEqualStrings(before, try b.all());
@@ -187,13 +192,14 @@ test "undo: too large, not to be read, no file at all: named, and nothing else s
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
-    try b.user("truncate -s 17M big; echo s > shut; chmod 000 shut; mkfifo pipe; echo ok > ok; printf 'x' > $'odd\\n\\xff name'");
+    const odd = if (mac) "$'odd\\n\\xc3\\xbf name'" else "$'odd\\n\\xff name'"; // (macOS takes no name that is not UTF-8)
+    try b.user("truncate -s 17M big; echo s > shut; chmod 000 shut; mkfifo pipe; echo ok > ok; printf 'x' > " ++ odd);
     try b.run("echo x >> big; rm -f shut pipe; echo no > ok; rm odd*");
     const items = try b.undo(0);
     try testing.expectEqualStrings("large", did(items, "big"));
     try testing.expectEqualStrings("lost", did(items, "shut"));
     try testing.expectEqualStrings("back", did(items, "ok"));
-    try b.user("test $(cat ok) = ok; test $(cat $'odd\\n\\xff name') = x");
+    try b.user("test $(cat ok) = ok; test $(cat " ++ odd ++ ") = x");
 }
 
 test "undo: never through a link that stands where a folder was" {
@@ -372,7 +378,7 @@ test "undo: two chats at once: a change belongs to the command that began last, 
     try b.user("echo 1 > a; echo 1 > b; echo 1 > c; echo 1 > d");
     const w = (try watch.begin(&b.p.undo)).?;
     // the other chat, by its lines: another process that lives
-    const other = std.os.linux.getppid();
+    const other = std.c.getppid();
     const now = listing.clock(.REALTIME_COARSE);
     try b.user("echo ours > a");
     std.Io.sleep(io, .fromMilliseconds(30), .awake) catch {};
@@ -403,7 +409,7 @@ test "undo: what is kept has an end: by age, by size, and with the conversation"
     const day = std.time.ns_per_day;
     const top = std.fs.path.dirname(b.base).?;
     const dead = try std.fmt.allocPrint(a, "new-{d}-1", .{2147483646});
-    const live = try std.fmt.allocPrint(a, "new-{d}-1", .{std.os.linux.getppid()});
+    const live = try std.fmt.allocPrint(a, "new-{d}-1", .{std.c.getppid()});
     for ([_]struct { []const u8, i64, u64 }{ .{ "c1", 1, 300 << 20 }, .{ "c2", 13, 100 << 20 }, .{ "c3", 14, 200 << 20 }, .{ "c4", 15, 1 }, .{ "gone", 1, 1 }, .{ dead, 1, 1 }, .{ live, 1, 1 } }) |x| {
         const d = try std.fs.path.join(a, &.{ b.base, x[0] });
         try std.Io.Dir.cwd().createDirPath(io, d);
@@ -458,7 +464,7 @@ test "undo: the same size and time is not the same file" {
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
-    try b.user("for i in 1 2 3 4; do echo $i > f$i; done; touch -d 2024-01-01 f?");
+    try b.user("for i in 1 2 3 4; do echo $i > f$i; done; touch -t 202401010000 f?");
     const before = try b.all();
     try b.run("cp -p f1 f2; mv f3 g3; cp -p f4 g3; chmod 600 f1");
     const items = try b.undo(0);
@@ -500,7 +506,7 @@ test "undo: random commands, undone, redone and undone again" {
     const ops = [_][]const u8{
         "echo $RANDOM > '1'",     "echo $RANDOM >> '1'",                         "rm -rf '1'",                           "mv '1' '2'",         "mv -T '1' '2'",      "cp -r '1' '2'",
         "chmod 700 '1'",          "test -d '1' || chmod 640 '1'",                "ln -sf '2' '1'",                       "mkdir -p '1'",       "touch '1'",          "cp -p '1' '2'",
-        "sed -i s/1/7/ '1'",      "ln '1' '2'",                                  "rmdir '1'",                            "printf x > '1'",     ": > '1'",            "mv '1' t0; mv '2' '1'; mv t0 '2'",
+        "perl -pi -e s/1/7/ '1'", "ln '1' '2'",                                  "rmdir '1'",                            "printf x > '1'",     ": > '1'",            "mv '1' t0; mv '2' '1'; mv t0 '2'",
         "rm -rf '1'; echo > '1'", "mkdir -p \"$(dirname '1')\"; echo new > '1'", "mkdir -p '1/m/n'; echo m > '1/m/n/o'", "mv d d2; mv d2/e d", "truncate -s 20 '1'",
     };
     const git_ops = [_][]const u8{ "git add -A", "git checkout -q -- .", "git rm -rqf --cached .", "git mv '1' '2'", "git add -A; git commit -qm x" };

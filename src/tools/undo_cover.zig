@@ -11,7 +11,7 @@ const max_sum = @import("undo_copies.zig").max_copies; // what one command may l
 
 /// All of `path`, an absolute one; `like`: only what that pattern names in the folder `path`.
 pub fn covers(u: *Undo, path: []const u8, like: ?[]const u8) !bool {
-    if (comptime @import("builtin").os.tag != .linux) return false;
+    if (comptime !listing.works) return false;
     if (u.base.len == 0 or !std.mem.startsWith(u8, path, u.root)) return false;
     if (path.len > u.root.len and path[u.root.len] != '/') return false;
     const rel = std.mem.trim(u8, path[u.root.len..], "/");

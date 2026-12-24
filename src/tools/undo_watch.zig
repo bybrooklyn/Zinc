@@ -4,7 +4,7 @@
 //! them (undo_git.zig). Nothing of the user's repository is written.
 //! 5,000 files cost about 8 ms a command, and 15 more the first time when git holds none of them.
 const std = @import("std");
-const linux = std.os.linux;
+const linux = if (@import("builtin").os.tag == .macos) @import("../sys/mac_linux.zig") else std.os.linux;
 const libc = @import("../sys/pc.zig").c;
 const listing = @import("listing.zig");
 const copies = @import("undo_copies.zig");
@@ -17,7 +17,7 @@ const Left = undo_zig.Left;
 const State = undo_zig.State;
 const Stay = undo_zig.Stay;
 const Allocator = std.mem.Allocator;
-const is_linux = @import("builtin").os.tag == .linux;
+const works = listing.works;
 
 const max_file = undo_zig.max_file;
 const max_step = copies.max_copies; // old contents one command leaves in the pack: all that were copied
@@ -31,11 +31,16 @@ pub const Watch = struct {
     repo: ?listing.Repo,
     head: u64 = 0, // how long git's own account of this checkout was
     stash: u64 = 0,
+    next: ?u64 = null, // macOS: a file with a smaller number was there before
+
+    fn before(w: *const Watch, e: *const Entry) bool {
+        return if (w.next) |n| e.ino < n else e.born != 0 and e.born < w.t0 - tick;
+    }
 };
 
 /// Before a command that may write. Null: there is nothing to watch it with.
 pub fn begin(u: *Undo) !?*Watch {
-    if (comptime !is_linux) return null;
+    if (comptime !works) return null;
     if (u.base.len == 0) return null;
     const wait = u.copies.settle(u.io, u.copies.wait);
     var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
@@ -51,6 +56,7 @@ pub fn begin(u: *Undo) !?*Watch {
         w.head = try size(u, a, r.dir, "logs/HEAD");
         w.stash = try size(u, a, r.shared, "logs/refs/stash");
     }
+    if (comptime @import("builtin").os.tag == .macos) w.next = linux.nextNumber(u.dir.handle, u.base);
     w.ar = ar;
     return w;
 }
@@ -73,7 +79,7 @@ const Pair = struct {
 
 /// After it. `stays_in`: what the chat knows it did elsewhere.
 pub fn end(u: *Undo, w: *Watch, stays_in: []const Stay) !void {
-    if (comptime !is_linux) return;
+    if (comptime !works) return;
     defer drop(w);
     const a = w.ar.allocator();
     const t1 = listing.clock(.REALTIME_COARSE);
@@ -142,7 +148,7 @@ fn compare(u: *Undo, a: Allocator, w: *Watch, after: *const listing.List, left: 
     } else try made.append(a, e);
     for (before, seen) |*b, s| if (!s) {
         var now: ?*Entry = null;
-        if (statIn(u.dir.handle, b.path)) |x| { // still there, in a folder that is left out since
+        if (listing.statIn(u.dir.handle, b.path)) |x| { // still there, in a folder that is left out since
             if (b.same(&x)) continue;
             now = try a.create(Entry);
             now.?.* = x;
@@ -163,7 +169,7 @@ fn compare(u: *Undo, a: Allocator, w: *Watch, after: *const listing.List, left: 
         } else if (e.out != .no) {
             try left.append(a, .{ .path = e.path, .why = e.why(), .how = .made });
         } else {
-            if (!known and e.born != 0 and e.born < w.t0 - tick) { // older than the command: moved here
+            if (!known and w.before(e)) { // older than the command: moved here
                 try left.append(a, .{ .path = e.path, .why = .from_there, .how = .made });
                 continue;
             }
@@ -354,12 +360,6 @@ fn size(u: *Undo, a: Allocator, dir: []const u8, name: []const u8) !u64 {
 }
 
 // The project's files, never through a link.
-
-fn statIn(dir: i32, path: []const u8) ?Entry {
-    const fd = listing.openIn(dir, path, .{ .PATH = true, .NOFOLLOW = true, .CLOEXEC = true }) catch return null;
-    defer _ = linux.close(fd);
-    return listing.stat(fd, "");
-}
 
 /// The bytes of a file, if they are still those of the listing.
 fn readIn(u: *Undo, buf: *std.ArrayList(u8), e: *const Entry) !?[]const u8 {
