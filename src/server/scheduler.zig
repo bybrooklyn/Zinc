@@ -9,7 +9,8 @@ const builtin = @import("builtin");
 const engine = @import("../engine/model.zig");
 const batch = @import("../engine/batch.zig");
 const BatchDev = @import("../engine/batch_dev.zig").BatchDev;
-const PrefixCache = @import("../engine/prefix_cache.zig").Cache;
+const prefix_cache = @import("../engine/prefix_cache.zig");
+const PrefixCache = prefix_cache.Cache;
 const sampler = @import("../tok/sampler.zig");
 const repeat_guard = @import("../tok/repeat_guard.zig");
 const ttft = @import("../engine/ttft.zig");
@@ -137,6 +138,7 @@ pub const Scheduler = struct {
         }
         s.cache.spill = slots.settings.conv; // evicted prefixes worth reading back go to disk
         s.cache.saver = &s.saver; // their writes run on the saver's helper, never here
+        s.cache.held_whole = .{ .ctx = s, .f = heldWhole };
         s.saver.store = slots.settings.conv; // the helper's spill store
         slots.saver = &s.saver; // chats pushed out of their slot go the same way
         s.saver.on_spill = .{ .ctx = &s.cache.spill_cost, .f = struct {
@@ -149,6 +151,27 @@ pub const Scheduler = struct {
         if (opts.prefix_wide) |w| s.cache.wide_from = w;
         s.busy_at = now(io);
         return s;
+    }
+
+    /// Whether the chat that a restore point is of sits in a slot or is being read, and will be filed
+    /// whole: the point's own file would be as large, and only serve a chat rewritten after a restart.
+    /// Not the end of the system text: new chats start from that one.
+    fn heldWhole(ctx: *anyopaque, e: *const prefix_cache.Entry) bool {
+        const s: *Scheduler = @ptrCast(@alignCast(ctx));
+        const store = s.slots.settings.conv orelse return false;
+        for (s.slots.sessions) |*x| if (x.*) |*ss| {
+            if (ss.aside == .no and ss.st.spans.items.len == 0 and s.within(e, ss.history.items, store.min_tokens)) return true;
+        };
+        for (s.active.items) |t| {
+            if (!t.once and !t.spec and t.images.len == 0 and s.within(e, t.prompt, store.min_tokens)) return true;
+        }
+        return false;
+    }
+
+    fn within(s: *const Scheduler, e: *const prefix_cache.Entry, chat: []const u32, min: usize) bool {
+        if (chat.len < min or e.len > chat.len or !std.mem.eql(u32, e.tokens, chat[0..e.len])) return false;
+        const turn = s.slots.settings.turn orelse return e.kind == .periodic; // (no telling where the system text ends)
+        return e.len > prefix_cache.turnMarks(chat, turn)[1];
     }
 
     pub fn destroy(s: *Scheduler) void {

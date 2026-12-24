@@ -136,7 +136,9 @@ any prefix; read-ahead while typing uses it through `Session.share` too.
   `tokens / prefill_tps > 1.25 * bytes / disk_bps`, both figures running averages of what
   was measured. Spilled files keep the shorter files of the same tokens (an edit resumes
   from them); a later saved conversation that extends them supersedes them. A restore
-  (`Session.convRestore`) applies the same test to the tokens it would gain. Idle for
+  (`Session.convRestore`) applies the same test to the tokens it would gain. An entry pushed out
+  while its chat sits in a slot is not written: the chat is filed whole when it leaves. The end of a
+  system text is, and so are the points of a chat with pictures, which is not filed itself. Idle for
   `--conv-idle` minutes, the scheduler spills the whole cache and frees its RAM.
 - **Budget.** The default `--conv-budget` is 10% of the free space where `~/.zinc/cache`
   lives, within 2 to 20 GB, recomputed at each save; the startup line logs it. The spill

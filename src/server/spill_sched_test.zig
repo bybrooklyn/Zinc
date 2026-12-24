@@ -141,3 +141,54 @@ test "scheduler: a chat pushed out of its slot is written off its thread, and co
     defer gpa.free(want);
     try testing.expectEqualSlices(u32, want, back[0].got.items);
 }
+
+test "scheduler: a restore point is not written while its chat sits in a slot, nor kept back after" {
+    const gpa = testing.allocator;
+    var rig: sch.Rig = undefined;
+    try rig.init(gpa, false);
+    defer rig.deinit();
+    // the chat's slot is kept (4) or taken by the next one (1); `pic`: as with a picture in it, never filed itself
+    for ([_]struct { n: usize, pic: bool = false, written: bool }{ .{ .n = 4, .written = false }, .{ .n = 1, .written = true }, .{ .n = 4, .pic = true, .written = true } }) |x| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+        defer gpa.free(dir);
+        var store = ConvStore.init(testing.io, gpa, dir, 1, 1 << 40);
+        store.min_tokens = 256;
+        var set = rig.settings();
+        set.conv = &store;
+        set.prefill_chunk = 256;
+        set.max_context = 4096;
+        set.turn = 251;
+        var slots = try Slots.init(gpa, &rig.model, set, x.n, std.math.maxInt(usize));
+        defer slots.deinit();
+        const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 512, .prefix_budget = 1 << 40, .prefix_every = 256 });
+        defer s.destroy();
+        try s.start();
+        // turns of [251, role]: a system text of 300 tokens, a long question, the reply's start
+        var p: [3][1200]u32 = undefined;
+        for (&p, 0..) |*q, k| {
+            for (q, 0..) |*t, i| t.* = @intCast((i * 13 + (if (i < 300) 0 else k * 7)) % 240 + 1);
+            for ([_]usize{ 0, 300, 1190 }, [_]u32{ 245, 246, 247 }) |at, role| q[at..][0..2].* = .{ 251, role };
+        }
+        for (p[0..], 0..) |*q, k| {
+            var one = [_]sch.Client{.{ .prompt = q, .max = 2 }};
+            defer one[0].got.deinit(gpa);
+            try sch.runAll(s, &rig.model, &one);
+            try testing.expectEqual(@as(?anyerror, null), one[0].err);
+            if (k > 0) continue;
+            s.pause();
+            defer s.unpause();
+            try testing.expect(s.cache.entries.items.len >= 4);
+            s.cache.budget = s.cache.held + s.cache.held / 4; // the next chats' points push this one's out
+            if (x.pic) try slots.sessions[0].?.st.spans.append(slots.sessions[0].?.st.allocator, .{ .start = 1100, .h = 1, .w = 1, .emb = 0 });
+        }
+        s.saver.wait();
+        s.pause();
+        defer s.unpause();
+        if (x.pic) slots.sessions[0].?.st.spans.clearRetainingCapacity();
+        for (s.cache.entries.items) |e| try testing.expect(e.len <= 310 or e.tokens[310] != p[0][310]); // all of its own are out
+        try testing.expect(s.cache.evictions > 0);
+        try testing.expectEqual(x.written, s.cache.spilled > 0);
+    }
+}

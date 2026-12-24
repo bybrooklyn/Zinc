@@ -125,6 +125,9 @@ pub const Cache = struct {
     /// Off-thread spill writer (engine/disk_saver.zig): spillOut only forks the entry
     /// there; null in tests and ZINC_SERIAL (synchronous, as before).
     saver: ?*Saver = null,
+    /// Whether an entry's chat is held whole elsewhere, and filed itself when it goes (the
+    /// scheduler's slots): then a routine eviction does not write the entry.
+    held_whole: ?struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, e: *const Entry) bool } = null,
     /// Cost figures learned from finished spills, off-thread (a finished spill notes
     /// its bytes and time here on the helper thread).
     spill_cost: @import("disk_saver.zig").CostSink = .{},
@@ -426,10 +429,11 @@ pub const Cache = struct {
 
     /// Entry `at` out: to disk if worth it, its pages and copies freed. A cadence point whose
     /// tokens a held entry extends is not written in a routine eviction: that one's spill
-    /// would only prune the file again.
+    /// would only prune the file again. Nor is a point of a chat that sits in its slot.
     fn removeAt(c: *Cache, at: usize, prune: bool) void {
         const e = c.entries.items[at];
-        if (!(prune and e.kind == .periodic and c.extended(e))) c.spillOut(e, prune);
+        const whole = prune and if (c.held_whole) |h| h.f(h.ctx, e) else false;
+        if (!whole and !(prune and e.kind == .periodic and c.extended(e))) c.spillOut(e, prune);
         c.evictions += 1;
         c.remove(at);
     }
