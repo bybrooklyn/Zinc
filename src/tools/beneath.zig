@@ -14,7 +14,7 @@ const no_magiclinks = 0x02;
 const no_symlinks = 0x04;
 const beneath = 0x08;
 
-const Op = enum { read, dir, create, folder };
+const Op = enum { read, dir, create, folder, names };
 
 /// False on a Linux older than 5.6: no file of a project or a workspace opens there.
 pub fn works() bool {
@@ -38,9 +38,10 @@ fn open2(dir: fd_t, rel: []const u8, op: Op) !fd_t {
         const f: linux.O = switch (op) {
             .read => .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true },
             .dir, .folder => .{ .DIRECTORY = true, .PATH = true, .CLOEXEC = true },
+            .names => .{ .DIRECTORY = true, .CLOEXEC = true },
             .create => .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .NONBLOCK = true, .CLOEXEC = true },
         };
-        const how: How = .{ .flags = @as(u32, @bitCast(f)), .mode = mode, .resolve = beneath | no_magiclinks | @as(u64, if (op == .folder) no_symlinks else 0) };
+        const how: How = .{ .flags = @as(u32, @bitCast(f)), .mode = mode, .resolve = beneath | no_magiclinks | @as(u64, if (op == .folder or op == .names) no_symlinks else 0) };
         const r = linux.syscall4(.openat2, @as(usize, @bitCast(@as(isize, dir))), @intFromPtr(&buf), @intFromPtr(&how), @sizeOf(How));
         return switch (linux.errno(r)) {
             .SUCCESS => @intCast(r),
@@ -56,7 +57,7 @@ fn open2(dir: fd_t, rel: []const u8, op: Op) !fd_t {
     if (!builtin.os.tag.isDarwin() or !darwinBeneath(dir)) return error.AccessDenied;
     const f: std.c.O = switch (op) {
         .read => .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
-        .dir, .folder => .{ .DIRECTORY = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
+        .dir, .folder, .names => .{ .DIRECTORY = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
         .create => .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .NONBLOCK = true, .CLOEXEC = true, .RESOLVE_BENEATH = true },
     };
     const r = std.c.openat(dir, &buf, f, mode);
@@ -102,6 +103,13 @@ pub fn openRead(io: std.Io, dir: std.Io.Dir, rel: []const u8) !File {
 /// The folder `rel` below `dir`, to work in; on Linux by no link at all.
 pub fn folder(dir: std.Io.Dir, rel: []const u8) !std.Io.Dir {
     return .{ .handle = try open2(dir.handle, rel, .folder) };
+}
+
+/// The folder that `real` names, a path under `dir` with its links followed, to list what is in it.
+/// It is opened through no link: a command could put one there since.
+pub fn names(io: std.Io, dir: std.Io.Dir, real: []const u8) !std.Io.Dir {
+    if (win) return dir.openDir(io, real, .{ .iterate = true });
+    return .{ .handle = try open2(dir.handle, real, .names) };
 }
 
 /// Create (or truncate) `rel`, making its parent directories, all beneath `dir`.

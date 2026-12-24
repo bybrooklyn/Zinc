@@ -649,6 +649,7 @@ test {
     _ = @import("psec.zig");
     _ = @import("win_run.zig");
     _ = @import("sandbox_try.zig");
+    _ = @import("swap_test.zig");
     _ = binds_zig;
     _ = @import("shell_mac_test.zig");
     _ = @import("jobs.zig");

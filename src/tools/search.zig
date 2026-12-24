@@ -117,9 +117,11 @@ const Walk = struct {
         rel = std.mem.trimEnd(u8, rel, "/\\");
         if (std.mem.eql(u8, rel, ".")) rel = "";
         if (rel.len > 0) rel = try files.cleanPath(w.a, rel);
+        var at: []const u8 = "."; // `rel` without the links in it
         if (rel.len > 0) {
             const real = root.realPathFileAlloc(w.io, rel, w.a) catch return error.FileNotFound;
             if (!std.mem.startsWith(u8, real, root_path) or (real.len > root_path.len and !std.fs.path.isSep(real[root_path.len]))) return error.BadPath;
+            if (real.len > root_path.len) at = std.mem.trimStart(u8, real[root_path.len..], "/\\");
             const st = try root.statFile(w.io, rel, .{});
             if (st.kind == .file) {
                 try w.found.append(w.a, rel);
@@ -127,7 +129,7 @@ const Walk = struct {
             }
             try w.above(root, rel);
         } else try w.above(root, "");
-        var d = if (rel.len > 0) try root.openDir(w.io, rel, .{ .iterate = true }) else try root.openDir(w.io, ".", .{ .iterate = true });
+        var d = try beneath.names(w.io, root, at);
         defer d.close(w.io);
         try w.dir(d, if (rel.len > 0) try std.mem.concat(w.a, u8, &.{ rel, "/" }) else "", 0);
     }

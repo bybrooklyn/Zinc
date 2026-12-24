@@ -227,7 +227,8 @@ pub const Project = struct {
     fn list(p: *Project, a: Allocator, rel: []const u8) !Result {
         const real = p.dir.realPathFileAlloc(p.io, rel, a) catch |e| return refuse(a, rel, e);
         if (!p.holds(real)) return refuse(a, rel, error.BadPath);
-        var d = p.dir.openDir(p.io, rel, .{ .iterate = true }) catch |e| return refuse(a, rel, if (e == error.NotDir) error.NotAFile else e);
+        const at = if (real.len > p.root.len) std.mem.trimStart(u8, real[p.root.len..], "/\\") else ".";
+        var d = beneath.names(p.io, p.dir, at) catch |e| return refuse(a, rel, if (e == error.NotDir) error.NotAFile else e);
         defer d.close(p.io);
         var names: std.ArrayList([]const u8) = .empty;
         var it = d.iterate();

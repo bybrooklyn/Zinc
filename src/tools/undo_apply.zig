@@ -285,7 +285,14 @@ pub fn copied(u: *Undo, a: Allocator, path: []const u8) State {
 fn bytesOf(u: *const Undo, path: []const u8) ?[]const u8 {
     const at = At.of(u, path) catch return null;
     defer at.close(u);
-    return at.d.readFileAlloc(u.io, at.name, u.gpa, .limited(undo_zig.max_file + 1)) catch null;
+    // (a link in its place by now leads to a file that is not the project's)
+    if (comptime !@import("listing.zig").works) return at.d.readFileAlloc(u.io, at.name, u.gpa, .limited(undo_zig.max_file + 1)) catch null;
+    const f: std.Io.File = .{ .handle = @import("listing.zig").openIn(at.d.handle, at.name, .{ .NONBLOCK = true, .NOFOLLOW = true, .CLOEXEC = true }) catch return null, .flags = .{ .nonblocking = false } };
+    defer f.close(u.io);
+    if ((f.stat(u.io) catch return null).kind != .file) return null;
+    var b: [4096]u8 = undefined;
+    var r = f.reader(u.io, &b);
+    return r.interface.allocRemaining(u.gpa, .limited(undo_zig.max_file + 1)) catch null;
 }
 
 fn remove(u: *const Undo, path: []const u8) !void {
@@ -313,7 +320,7 @@ fn modeOf(u: *const Undo, x: *const Item) !void {
 }
 
 fn setMode(u: *const Undo, at: At, mode: u16) !void {
-    if (builtin.os.tag != .windows and mode != 0) try at.d.setFilePermissions(u.io, at.name, .fromMode(mode), .{});
+    if (builtin.os.tag != .windows and mode != 0) try at.d.setFilePermissions(u.io, at.name, .fromMode(mode), .{ .follow_symlinks = false });
 }
 
 fn rename(u: *Undo, old: []const u8, new: []const u8, mode: u16) !void {
