@@ -4,6 +4,7 @@
 const std = @import("std");
 const text = @import("text.zig");
 const cells = @import("cells.zig");
+const Renderer = @import("render.zig").Renderer;
 const Allocator = std.mem.Allocator;
 
 /// (No line wraps by itself: a character that is wider there than here cannot push its row into the next.)
@@ -14,6 +15,12 @@ pub const leave = "\x1b[?1002l\x1b[?1006l\x1b[r\x1b[?7h\x1b[?1049l";
 /// 4). Each screen of the terminal has its own setting: it comes after `enter`, and goes before `leave`.
 pub const keys_on = "\x1b[>5u";
 pub const keys_off = "\x1b[<u";
+
+/// Columns of prose and tables: past about 100 the eye loses its line.
+pub const read_width = 100;
+
+/// A table or a rule: where it stands in the text, and what it was drawn from.
+const Block = struct { at: usize, to: usize = 0, margin: usize, src: []u8 };
 
 const Row = struct { line: u32, from: u32, to: u32 }; // offsets in `b`: where its line begins, and its own part
 
@@ -59,12 +66,18 @@ pub const Screen = struct {
     high: usize = 0, // the window's rows when it was drawn (0: nothing of it stands)
     at: isize = 0, // the row that stands in its first one (less than 0: free rows over the text)
     tmp: std.ArrayList(u8) = .empty,
+    blocks: std.ArrayList(Block) = .empty,
+
+    /// Before a block, with its margin and its source, and alone behind it (render.zig).
+    pub const block = "\x1b]z";
 
     pub fn deinit(s: *Screen) void {
         for ([_]*std.ArrayList(u8){ &s.b, &s.style, &s.tmp }) |l| l.deinit(s.gpa);
         s.rows.deinit(s.gpa);
         for (s.drawn.items) |*x| x.s.deinit(s.gpa);
         s.drawn.deinit(s.gpa);
+        for (s.blocks.items) |x| s.gpa.free(x.src);
+        s.blocks.deinit(s.gpa);
     }
 
     /// More text, whole characters and sequences. What is for the terminal itself (a picture's
@@ -79,6 +92,10 @@ pub const Screen = struct {
                     i += seq(t[i..]);
                     const e = t[j..i];
                     if (e.len < 3) continue;
+                    if (std.mem.startsWith(u8, e, block)) {
+                        try s.noted(e[block.len .. e.len - 1]);
+                        continue;
+                    }
                     if (e[1] == ']' or e[1] == '_') try past.appendSlice(s.gpa, e);
                     if (e[1] != '[') continue;
                     if (e[e.len - 1] == 'z') try s.b.appendSlice(s.gpa, e);
@@ -107,6 +124,45 @@ pub const Screen = struct {
         }
         try s.wrap(from);
         if (s.b.items.len > s.max) try s.shorten();
+    }
+
+    fn noted(s: *Screen, t: []const u8) !void {
+        if (t.len == 0) {
+            if (s.blocks.items.len > 0) s.blocks.items[s.blocks.items.len - 1].to = s.b.items.len;
+            return;
+        }
+        const semi = std.mem.indexOfScalarPos(u8, t, 1, ';') orelse return;
+        const src = try s.gpa.dupe(u8, t[semi + 1 ..]);
+        errdefer s.gpa.free(src);
+        try s.blocks.append(s.gpa, .{ .at = s.b.items.len, .margin = std.fmt.parseInt(usize, t[1..semi], 10) catch 0, .src = src });
+    }
+
+    /// The blocks as they are in a window of this width. `keep`: a place in the text, moved along.
+    fn redraw(s: *Screen, keep: *?u32) !void {
+        var i = s.blocks.items.len;
+        while (i > 0) {
+            i -= 1;
+            const x = &s.blocks.items[i];
+            if (x.to <= x.at) continue; // (its end is still to come)
+            var out: std.Io.Writer.Allocating = .init(s.gpa);
+            defer out.deinit();
+            var r: Renderer = .{ .out = &out.writer, .width = @min(s.width -| 1, read_width + x.margin), .margin = x.margin, .flows = true, .redrawn = true, .gpa = s.gpa };
+            r.feed(x.src) catch continue;
+            r.finish() catch continue;
+            const was = x.to;
+            try s.b.replaceRange(s.gpa, x.at, was - x.at, out.written());
+            x.to = x.at + out.written().len;
+            const moved = struct {
+                fn f(n: usize, from: usize, to: usize) usize {
+                    return n + to - from;
+                }
+            }.f;
+            for (s.blocks.items[i + 1 ..]) |*y| {
+                y.at = moved(y.at, was, x.to);
+                if (y.to > 0) y.to = moved(y.to, was, x.to);
+            }
+            if (keep.*) |k| keep.* = if (k >= was) @intCast(moved(k, was, x.to)) else @min(k, @as(u32, @intCast(x.at)));
+        }
     }
 
     /// The colours that go on over the end of a line.
@@ -200,6 +256,17 @@ pub const Screen = struct {
             if (r.line >= cut) break i;
         } else s.rows.items.len;
         s.b.replaceRangeAssumeCapacity(0, cut, "");
+        var gone: usize = 0;
+        for (s.blocks.items) |*x| {
+            if (x.at < cut) {
+                s.gpa.free(x.src);
+                gone += 1;
+            } else {
+                x.at -= cut;
+                x.to -|= cut;
+            }
+        }
+        s.blocks.replaceRangeAssumeCapacity(0, gone, &.{});
         s.rows.replaceRangeAssumeCapacity(0, n, &.{});
         for (s.rows.items) |*r| r.* = .{ .line = r.line - @as(u32, @intCast(cut)), .from = r.from - @as(u32, @intCast(cut)), .to = r.to - @as(u32, @intCast(cut)) };
         if (s.top) |t| s.top = t -| n;
@@ -209,8 +276,9 @@ pub const Screen = struct {
 
     /// Another width; the rows shown stay about where they are.
     pub fn resize(s: *Screen, width: usize) !void {
-        const keep: ?u32 = if (s.top) |t| (if (t < s.rows.items.len) s.rows.items[t].from else null) else null;
+        var keep: ?u32 = if (s.top) |t| (if (t < s.rows.items.len) s.rows.items[t].from else null) else null;
         s.width = @max(width, 2);
+        try s.redraw(&keep);
         try s.wrap(0);
         s.top = if (keep) |k| for (s.rows.items, 0..) |r, i| {
             if (r.to >= k) break i;
@@ -533,6 +601,61 @@ test "screen: lines are wrapped by what they are, again in another window, and c
     try f.feed(o.items);
     for (0..2) |y| for (f.row(y)) |c| try std.testing.expect(c.style.bg != 0);
     try std.testing.expectEqualStrings("  six", try f.line(1));
+}
+
+test "screen: in a window of another size a chat looks as if it had been written there" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const T = struct {
+        fn fresh(y: Allocator, width: usize) !Screen {
+            var s: Screen = .{ .gpa = std.testing.allocator, .width = width };
+            errdefer s.deinit();
+            var out: std.Io.Writer.Allocating = .init(y);
+            var r: Renderer = .{ .out = &out.writer, .width = @min(width - 1, read_width + 2), .margin = 2, .flows = true, .gpa = y };
+            const doc = "# A title\nSome words of prose that are longer than a narrow window is wide, with `code` and ⚠️ a sign.\n\n" ++
+                "| file | what it does | rows |\n|---|---|---:|\n| `a.zig` | reads the **whole** file and gives it back in one piece | 12 |\n| b | x | 3 |\n\n" ++
+                "- one that goes on and on until it does not fit any more\n  - two\n\n---\n\n> said by somebody who had a lot to say about it\n\n```sh\nmake --one=1 --two=2 --three=3 --four=4 --five=5\n```\n" ++
+                "| a | b |\n|---|---|\n| c | d |\nend\n";
+            for (doc) |c| try r.feed(&.{c});
+            try r.finish();
+            var past: std.ArrayList(u8) = .empty;
+            try s.add(out.written(), &past);
+            try std.testing.expectEqual(@as(usize, 0), past.items.len);
+            return s;
+        }
+        fn text_(s: *Screen, y: Allocator) ![]const u8 {
+            var all: std.ArrayList(u8) = .empty;
+            for (0..s.rows.items.len) |i| {
+                s.tmp.clearRetainingCapacity();
+                try s.put(i);
+                try all.print(y, "{s}\n", .{s.tmp.items});
+            }
+            return all.items;
+        }
+    };
+    var s = try T.fresh(a, 100);
+    defer s.deinit();
+    for ([_]usize{ 60, 30, 18, 41, 160, 100 }) |w| {
+        try s.resize(w);
+        var f = try T.fresh(a, w);
+        defer f.deinit();
+        try std.testing.expectEqualStrings(try T.text_(&f, a), try T.text_(&s, a));
+    }
+    // read somewhere in the middle: that place stays in sight
+    s.scroll(-2, 6);
+    const lineOf = struct {
+        fn f(x: *Screen) []const u8 {
+            const from = x.rows.items[x.top.?].line;
+            return x.b.items[from..std.mem.indexOfScalarPos(u8, x.b.items, from, '\n').?];
+        }
+    }.f;
+    const was = try a.dupe(u8, lineOf(&s));
+    try std.testing.expect(std.mem.indexOf(u8, was, "make") != null);
+    for ([_]usize{ 37, 20, 90 }) |w| {
+        try s.resize(w);
+        try std.testing.expectEqualStrings(was, lineOf(&s));
+    }
 }
 
 test "screen: marked text comes back as it was written" {

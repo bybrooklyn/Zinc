@@ -7,6 +7,7 @@ const text = @import("text.zig");
 const code = @import("highlight.zig");
 const theme = @import("theme.zig");
 const Flow = @import("screen.zig").Flow;
+const Screen = @import("screen.zig").Screen;
 
 const reset = theme.reset;
 const dim = theme.dim;
@@ -37,6 +38,7 @@ pub const Renderer = struct {
     cell: bool = false,
     /// lines go out whole, each with how it goes on: the chat's own screen wraps them (screen.zig)
     flows: bool = false,
+    redrawn: bool = false, // ... and this is one of its tables, for a window of another size
     base: []const u8 = "",
     th: *const theme.Theme = &no_tones,
     after_h: bool = false, // the block before was a heading
@@ -257,10 +259,12 @@ pub const Renderer = struct {
                 if (!complete) return;
                 r.hn = 0;
                 try r.space(true);
+                try r.blockBegins("---");
                 try r.out.splatByteAll(' ', r.margin);
                 try r.out.writeAll(dim);
                 try r.out.splatBytesAll("─", r.room());
                 try r.out.writeAll(reset ++ "\n");
+                try r.blockEnds();
                 r.gap = true;
                 return;
             }
@@ -306,6 +310,16 @@ pub const Renderer = struct {
             else => {},
         }
         return r.start(h, 0, "", "", 0);
+    }
+
+    /// What is drawn for one width alone goes with its source, so that the screen can have it
+    /// drawn for another.
+    fn blockBegins(r: *Renderer, src: []const u8) !void {
+        if (r.flows and !r.redrawn) try r.out.print(Screen.block ++ ";{d};{s}\x07", .{ r.margin, src });
+    }
+
+    fn blockEnds(r: *Renderer) !void {
+        if (r.flows and !r.redrawn) try r.out.writeAll(Screen.block ++ "\x07");
     }
 
     const bar_s = dim ++ "│" ++ reset ++ " ";
@@ -453,13 +467,16 @@ pub const Renderer = struct {
         }
         try r.space(true);
         r.gap = true;
+        try r.blockBegins(src);
+        const flow: Flow = .{ .own = r.margin, .hang = r.margin, .cut = true };
         if (sum > avail) { // more columns than there is width for: as it came
             for (rows.items) |row| {
+                if (r.flows) try r.out.print("{f}", .{flow});
                 try r.out.splatByteAll(' ', r.margin);
                 for (row[0..cols], 0..) |c, i| try r.out.print("{s}{s}", .{ if (i > 0) " | " else "", c });
                 try r.out.writeAll("\n");
             }
-            return;
+            return r.blockEnds();
         }
         var tall = false;
         const drawn = try a.alloc([max_cols][]const []const u8, rows.items.len);
@@ -472,6 +489,7 @@ pub const Renderer = struct {
             var high: usize = 1;
             for (d[0..cols]) |x| high = @max(high, x.len);
             for (0..high) |y| {
+                if (r.flows) try r.out.print("{f}", .{flow});
                 try r.out.splatByteAll(' ', r.margin);
                 var owed: usize = 0; // spaces, once something stands after them
                 for (d[0..cols], w[0..cols], right[0..cols]) |x, cw, rt| {
@@ -487,6 +505,7 @@ pub const Renderer = struct {
                 try r.out.writeAll("\n");
             }
             if (header and k == 0) {
+                if (r.flows) try r.out.print("{f}", .{flow});
                 try r.out.splatByteAll(' ', r.margin);
                 try r.out.writeAll(dim);
                 for (w[0..cols], 0..) |cw, i| {
@@ -496,6 +515,7 @@ pub const Renderer = struct {
                 try r.out.writeAll(reset ++ "\n");
             }
         }
+        try r.blockEnds();
     }
 
     /// The cells of "| a | b |"; "\|" and a bar in backticks are text. What is more than there are

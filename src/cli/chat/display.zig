@@ -22,7 +22,7 @@ const Picture = @import("../../tools/picture.zig").Picture;
 /// A thought shorter than this (seconds) leaves no line.
 const shown_after = if (@import("builtin").is_test) 0 else 8;
 
-const read_width = 100;
+const read_width = @import("screen.zig").read_width;
 
 pub const Display = struct {
     out: *std.Io.Writer,
