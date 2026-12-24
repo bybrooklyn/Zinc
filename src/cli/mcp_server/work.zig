@@ -200,6 +200,7 @@ const Work = struct {
         const io = w.env.io;
         const gpa = w.env.gpa;
         var r = Remote.init(gpa, a, t.port, t.key) catch |e| return w.no("Zinc's server at port {d} does not answer ({s}).", .{ t.port, @errorName(e) });
+        r.patience_ms = 90_000;
         r.web = true; // what the program sends can come from anywhere
         var sunk: std.Io.Writer.Discarding = .init(&.{});
         var log: std.Io.Writer.Allocating = .init(a);
@@ -288,7 +289,7 @@ const Work = struct {
     // what the chat calls while it runs; its subagents do from threads of their own
 
     fn sink(w: *Work) Sink {
-        return .{ .ctx = w, .thinking = piece, .text = piece, .stop = over, .progress = progress, .tool_start = begins, .tool = ends, .denied = denied, .ran = ran };
+        return .{ .ctx = w, .thinking = piece, .text = piece, .stop = over, .again = @import("../chat/turn.zig").unseen, .progress = progress, .tool_start = begins, .tool = ends, .denied = denied, .ran = ran };
     }
 
     fn of(ctx: *anyopaque) *Work {

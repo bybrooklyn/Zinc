@@ -116,7 +116,7 @@ fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
     defer c.gpa.free(text);
     const show = c.sink();
     if (show.tool_start) |f| try f(show.ctx, "Making room in the conversation");
-    const quiet: turn.Sink = if (until) |u| .{ .ctx = u.ctx, .thinking = silent, .text = silent, .stop = u.f } else .{ .ctx = show.ctx, .thinking = silent, .text = silent, .stop = show.stop, .progress = show.progress };
+    const quiet: turn.Sink = if (until) |u| .{ .ctx = u.ctx, .thinking = silent, .text = silent, .again = turn.unseen, .stop = u.f } else .{ .ctx = show.ctx, .thinking = silent, .text = silent, .again = turn.unseen, .stop = show.stop, .progress = show.progress };
     try c.convo.add(.{ .role = .user, .content = text, .aside = true });
     r.no_calls = true;
     var got = trim.reply(c, quiet);

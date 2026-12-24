@@ -572,6 +572,7 @@ pub const Ctx = struct {
     /// The server's Remote, or an empty one for a chat without it; who else can answer stands in it.
     fn link(x: Ctx, t: running.Target, server_up: bool, root: []const u8) !Remote {
         var r: Remote = if (server_up) try .init(x.gpa, x.arena, t.port, t.key) else .{ .gpa = x.gpa, .port = 0 };
+        r.patience_ms = 90_000;
         const w = x.who orelse return r;
         w.root = root;
         if (server_up) w.found(&r, try modelLabel(x.arena, t.port, r.model_path));

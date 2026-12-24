@@ -243,6 +243,7 @@ const Quiet = struct {
             .ctx = q,
             .thinking = piece,
             .text = piece,
+            .again = turn.unseen,
             .stop = stop,
             .tool_start = start,
             .tool = done,

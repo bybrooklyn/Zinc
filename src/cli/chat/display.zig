@@ -276,10 +276,17 @@ pub const Display = struct {
     }
 
     pub fn sink(d: *Display) Sink {
-        return .{ .ctx = d, .thinking = onThinking, .text = onText, .stop = onStop, .progress = onProgress, .writing = onWriting, .tool_start = onToolStart, .tool_all = onToolAll, .pictures = onPictures, .diff = onDiff, .tool = onTool, .approve = if (d.ask != null or d.panel != null) onApproveDecision else null, .questions = if (d.panel != null) onQuestions else null };
+        return .{ .ctx = d, .thinking = onThinking, .text = onText, .stop = onStop, .again = onAgain, .progress = onProgress, .writing = onWriting, .tool_start = onToolStart, .tool_all = onToolAll, .pictures = onPictures, .diff = onDiff, .tool = onTool, .approve = if (d.ask != null or d.panel != null) onApproveDecision else null, .questions = if (d.panel != null) onQuestions else null };
     }
 
     /// The live line shows what is running (State.setTool), kept until the tool ends.
+    fn onAgain(ctx: *anyopaque) anyerror!void {
+        const d = cast(ctx);
+        try d.end();
+        try d.gap(.note);
+        try d.out.print("{s}{s}The server went away in the middle of that. Asking again.{s}\n", .{ if (d.docked) "  " else "", if (d.color) "\x1b[2m" else "", if (d.color) "\x1b[0m" else "" });
+        d.begin();
+    }
     fn onToolStart(ctx: *anyopaque, line: []const u8) anyerror!void {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);

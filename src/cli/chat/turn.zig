@@ -26,6 +26,9 @@ pub const Sink = struct {
     text: *const fn (*anyopaque, []const u8) anyerror!void,
     /// true: stop at this token (Ctrl+C)
     stop: *const fn (*anyopaque) bool,
+    /// the reply broke off and is asked for again: what it said so far does not count. Null: one
+    /// that had begun is not asked for again.
+    again: ?*const fn (*anyopaque) anyerror!void = null,
     /// true once when "answer now" is pressed (Ctrl+A, or /now typed during the reply):
     /// close the thinking at the next token (the thinking budget's bridge).
     answer_now: ?*const fn (*anyopaque) bool = null,
@@ -56,6 +59,9 @@ pub const Sink = struct {
     /// the model's own questions to the user (ask.zig)
     questions: ?@import("ask.zig").Asker = null,
 };
+
+/// `again` where nothing of a reply shows before its end.
+pub fn unseen(_: *anyopaque) anyerror!void {}
 
 pub const Stats = struct {
     prompt: usize = 0,

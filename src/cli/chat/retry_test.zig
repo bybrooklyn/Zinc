@@ -108,3 +108,89 @@ test "retry: an exchange that broke off in a chat before this one goes on, and n
     try testing.expectEqualStrings("1", try g.file("a"));
     try has(g.s.seen.items[2], "\"go on\"");
 }
+
+const Seen = struct {
+    text: [64]u8 = undefined,
+    n: usize = 0,
+    fresh: usize = 0,
+
+    fn put(ctx: *anyopaque, b: []const u8) anyerror!void {
+        const s: *Seen = @ptrCast(@alignCast(ctx));
+        @memcpy(s.text[s.n..][0..b.len], b);
+        s.n += b.len;
+    }
+    fn nothing(_: *anyopaque, _: []const u8) anyerror!void {}
+    fn no(_: *anyopaque) bool {
+        return false;
+    }
+    fn again(ctx: *anyopaque) anyerror!void {
+        const s: *Seen = @ptrCast(@alignCast(ctx));
+        s.n = 0;
+        s.fresh += 1;
+    }
+    fn sink(s: *Seen) @import("turn.zig").Sink {
+        return .{ .ctx = s, .thinking = nothing, .text = put, .stop = no, .again = again };
+    }
+};
+const half = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Now I\"}}]}\n\n";
+const tool = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: zinc\ndata: {\"type\":\"tool_start\",\"id\":\"t\",\"name\":\"web_search\",\"summary\":\"x\"}\n\n";
+
+test "retry: a dropped request is asked again by itself, twice at most, and never once a tool of it ran" {
+    for ([_]struct { []const []const u8, ?[]const u8, usize }{
+        .{ &.{ "gone", half, says("here") }, "here", 3 },
+        .{ &.{ "gone", "gone", "gone", says("too late") }, null, 3 },
+        .{ &.{ tool, says("twice") }, null, 1 },
+        .{ &.{ refused, says("twice") }, null, 1 },
+    }) |x| {
+        var g: Rig = undefined;
+        try start(&g, x[0]);
+        defer g.deinit();
+        g.r.patience_ms = 1000;
+        try g.c.convo.add(.{ .role = .user, .content = "hi" });
+        var s: Seen = .{};
+        if (g.r.reply(&g.c.convo, s.sink())) |r_| {
+            var r = r_;
+            defer r.deinit(testing.allocator);
+            try testing.expectEqualStrings(x[1].?, r.text);
+            try testing.expectEqualStrings(x[1].?, s.text[0..s.n]);
+            try testing.expectEqual(@as(usize, 1), s.fresh);
+        } else |e| try testing.expect(e == error.Server and x[1] == null);
+        try testing.expectEqual(x[2], g.s.seen.items.len);
+    }
+}
+
+test "retry: a server that restarts is waited for, one that was never there is not" {
+    if (win) return error.SkipZigTest;
+    const libc = @import("../../sys/pc.zig").c;
+    const Remote = @import("remote.zig").Remote;
+    const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    defer _ = libc.close(fd);
+    var sa: libc.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+    try testing.expectEqual(0, libc.bind(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))));
+    var len: libc.socklen_t = @sizeOf(@TypeOf(sa));
+    try testing.expectEqual(0, libc.getsockname(fd, @ptrCast(&sa), &len)); // nobody listens there yet
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    var c: @import("convo.zig").Convo = .init(testing.allocator);
+    defer c.deinit();
+    try c.add(.{ .role = .user, .content = "hi" });
+    var r: Remote = .{ .gpa = testing.allocator, .port = std.mem.bigToNative(u16, sa.port), .patience_ms = 5000 };
+    var s: Seen = .{};
+    const t0 = @import("term.zig").nowMs();
+    try testing.expectError(error.Server, r.reply(&c, s.sink()));
+    try testing.expect(@import("term.zig").nowMs() - t0 < 1000);
+    r.last.prompt = 10; // it has answered before
+    var script: rig.Script = .{ .fd = fd, .port = r.port, .replies = &.{says("back")}, .a = ar.allocator() };
+    const T = struct {
+        fn later(x: *rig.Script) void {
+            std.Io.sleep(io, .fromMilliseconds(500), .awake) catch {};
+            _ = libc.listen(x.fd, 4);
+            x.serve();
+        }
+    };
+    const th = try std.Thread.spawn(.{}, T.later, .{&script});
+    defer th.join();
+    var got = try r.reply(&c, s.sink());
+    defer got.deinit(testing.allocator);
+    try testing.expectEqualStrings("back", got.text);
+}

@@ -50,6 +50,11 @@ pub const Remote = struct {
     err_msg: []const u8 = "",
     lost: bool = false, // it was no answer: the server did not get the request, or went away over it
     full: bool = false, // the server refused it: the conversation is longer than its context
+    refused: bool = false, // `lost`: nobody took the request
+    begun: bool = false, // words of the reply were shown
+    ran: bool = false, // the server ran a tool of its own for it: that is not done twice
+    /// How long a server that was there a moment ago is waited for (a restart loads the model).
+    patience_ms: usize = 0,
     /// Stable per-process conversation id sent as zinc_conversation: without
     /// it every harness turn names a fresh workspace/shell and "always"
     /// approvals last one turn. Set lazily by ensureConvId (body() calls it).
@@ -288,7 +293,7 @@ pub const Remote = struct {
         if (r.far()) |c| return r.elsewhere(c, convo, sink);
         if (r.port == 0) return r.fail("nobody answers here yet: /providers connects a model, zn serve starts Zinc's own", .{});
         r.settle(180_000, sink);
-        return r.replyOnce(convo, sink) catch |e| {
+        return r.insist(convo, sink) catch |e| {
             // (with the terminal's own tools it is the chat that is too long, and that has a remedy: trim.zig)
             if (!r.full or !r.tools or r.project.len > 0) return e;
             // only this turn goes without tools: the next one tries them again
@@ -300,6 +305,32 @@ pub const Remote = struct {
         };
     }
 
+    /// A reply that got lost on its way is asked for again, twice at most, and a server that
+    /// restarts is waited for. A long task does not end over it.
+    fn insist(r: *Remote, convo: *const Convo, sink: turn.Sink) !turn.Reply {
+        var there = r.last.prompt > 0; // it has answered in this chat
+        var drops: usize = 0;
+        var left = r.patience_ms;
+        while (true) return r.replyOnce(convo, sink) catch |e| {
+            if (e != error.Server or !r.lost or r.patience_ms == 0) return e;
+            if (r.refused) {
+                if (!there or left == 0) return e;
+                if (left == r.patience_ms) if (sink.tool_start) |f| try f(sink.ctx, "Waiting for the server to come back");
+                const nap: usize = 200;
+                left -|= nap;
+                const ts: libc.timespec = .{ .sec = 0, .nsec = nap * std.time.ns_per_ms };
+                _ = libc.nanosleep(&ts, null);
+                if (sink.stop(sink.ctx)) return e;
+                continue;
+            }
+            there = true;
+            drops += 1;
+            if (drops > 2 or r.ran or sink.stop(sink.ctx) or (r.begun and sink.again == null)) return e;
+            if (r.begun) try sink.again.?(sink.ctx);
+            continue;
+        };
+    }
+
     fn replyOnce(r: *Remote, convo: *const Convo, sink: turn.Sink) !turn.Reply {
         var arena_state = std.heap.ArenaAllocator.init(r.gpa);
         defer arena_state.deinit();
@@ -307,7 +338,13 @@ pub const Remote = struct {
         r.err_msg = "";
         r.lost = false;
         r.full = false;
-        const fd = hc.connect(r.port, 600) orelse return r.drop("the server does not answer; /retry asks again, `zn status` says how it is", .{});
+        r.begun = false;
+        r.ran = false;
+        r.refused = false;
+        const fd = hc.connect(r.port, 600) orelse {
+            r.refused = true;
+            return r.drop("the server does not answer; /retry asks again, `zn status` says how it is", .{});
+        };
         defer _ = libc.close(fd);
         wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo) catch |e| {
             if (e != error.WriteFailed) return e;
@@ -490,11 +527,13 @@ const Stream = struct {
             const delta = c.get("delta") orelse continue;
             if (delta != .object) continue;
             if (str(delta.object.get("reasoning_content"))) |t| {
+                s.r.begun = true;
                 try s.think.appendSlice(s.r.gpa, t);
                 try s.sink.thinking(s.sink.ctx, t);
             }
             if (delta.object.get("tool_calls")) |t| if (t == .array) for (t.array.items) |x| try s.addCall(x);
             if (str(delta.object.get("content"))) |t| {
+                s.r.begun = true;
                 try s.out.appendSlice(s.r.gpa, t);
                 try s.sink.text(s.sink.ctx, t);
             }
@@ -518,6 +557,7 @@ const Stream = struct {
             return;
         }
         if (std.mem.eql(u8, typ, "tool_start")) { // live line shows what runs; tool_end clears it
+            s.r.ran = true;
             if (str(o.get("name"))) |n| if (!std.mem.eql(u8, n, "tool_search")) {
                 s.r.web = true;
             };

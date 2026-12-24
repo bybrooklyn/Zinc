@@ -377,8 +377,10 @@ terminal's process, not in the server.
 - `/undo` takes the last exchange back, with everything it did to files (see below), and `/redo`
   brings it back until the next message. `/retry` starts again from the files as they were; when
   nothing answers, the old exchange and its files come back.
-- When a request breaks (the server went away, the reply was cut off), what was done stays, and
-  `/retry` asks again from there. A message that was refused leaves the chat, so that it is not in the
+- A request that breaks (the server went away, the reply was cut off) is asked again by itself, twice
+  at most and never after the server ran a tool for it. A server that restarts is waited for, 90
+  seconds; Esc ends that. In stream-json a line of the type `again` says that the reply begins anew.
+- When that does not help, what was done stays, and `/retry` asks again from there. A message that was refused leaves the chat, so that it is not in the
   way of the next one; `/retry` sends it once more, `/undo` drops it.
 - The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
   file and code tools do not: they work in the sandbox's folder.

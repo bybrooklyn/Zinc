@@ -366,7 +366,7 @@ test "mcp server: a task whose time is up says so, with its files, and is no suc
 test "mcp server: a model that does not answer is a failure" {
     if (win) return error.SkipZigTest;
     var g: Rig = undefined;
-    try g.init(&.{ props, "gone" }, 60);
+    try g.init(&.{ props, "gone", "gone", "gone" }, 60); // (it is asked twice more, remote.zig)
     defer g.deinit();
     try g.task(1, "task", "x");
     const r = try g.result();

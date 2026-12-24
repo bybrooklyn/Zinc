@@ -96,6 +96,9 @@ pub const Headless = struct {
             fn text(ctx: *anyopaque, s: []const u8) !void {
                 if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "text_delta", .text = s });
             }
+            fn again(ctx: *anyopaque) !void {
+                if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "again" });
+            }
             fn tool(ctx: *anyopaque, call: []const u8, sum: []const u8, preview: []const u8, ok: bool, ms: i64) !void {
                 const x = of(ctx);
                 if (x.fmt != .stream_json) return;
@@ -106,7 +109,7 @@ pub const Headless = struct {
                 try x.line(.{ .type = "tool_result", .name = c.name, .arguments = c.arguments, .ok = ok, .summary = sum, .preview = preview, .ms = @intCast(@max(ms, 0)) });
             }
         };
-        return .{ .ctx = d, .thinking = F.thinking, .text = F.text, .stop = ChatStop.over, .tool = F.tool };
+        return .{ .ctx = d, .thinking = F.thinking, .text = F.text, .stop = ChatStop.over, .tool = F.tool, .again = F.again };
     }
 
     fn onEvent(ctx: *anyopaque, ev: loop.Event) anyerror!void {
