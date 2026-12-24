@@ -1,0 +1,137 @@
+//! A provider for the tests, on 127.0.0.1: canned answers in their order (or by path), and
+//! what was asked is kept.
+const std = @import("std");
+const pc = @import("../../sys/pc.zig");
+const libc = pc.c;
+
+pub const Answer = struct {
+    path: []const u8 = "", // only for a request that ends in this; "": for any
+    status: []const u8 = "200 OK",
+    extra: []const u8 = "", // headers, each with its \r\n
+    kind: []const u8 = "text/event-stream",
+    body: []const u8 = "",
+    pieces: usize = 0, // sent in pieces of so many bytes
+    cut: bool = false, // the connection ends without the rest of what was promised
+    hang: bool = false, // after the body it stays silent
+    stays: bool = false, // it answers every time
+};
+
+pub const Fake = struct {
+    a: std.mem.Allocator, // an arena
+    answers: []const Answer,
+    used: [32]bool = @splat(false),
+    seen: std.ArrayList(Seen) = .empty,
+    sock: libc.fd_t = -1,
+    port: u16 = 0,
+    th: ?std.Thread = null,
+    quit: std.atomic.Value(bool) = .init(false),
+
+    pub const Seen = struct { head: []const u8, body: []const u8 };
+
+    pub fn start(f: *Fake) !void {
+        f.sock = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+        var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+        if (libc.bind(f.sock, @ptrCast(&addr), @sizeOf(libc.sockaddr.in)) != 0) return error.BindFailed;
+        if (libc.listen(f.sock, 16) != 0) return error.ListenFailed;
+        var len: libc.socklen_t = @sizeOf(libc.sockaddr.in);
+        _ = libc.getsockname(f.sock, @ptrCast(&addr), &len);
+        f.port = std.mem.bigToNative(u16, addr.port);
+        f.th = try std.Thread.spawn(.{}, loop, .{f});
+    }
+
+    pub fn stop(f: *Fake) void {
+        f.quit.store(true, .release);
+        pc.closeListener(f.sock, f.port, f.th);
+    }
+
+    pub fn url(f: *const Fake, path: []const u8) []const u8 {
+        return std.fmt.allocPrint(f.a, "http://127.0.0.1:{d}{s}", .{ f.port, path }) catch unreachable;
+    }
+
+    fn loop(f: *Fake) void {
+        while (!f.quit.load(.acquire)) {
+            const c = libc.accept(f.sock, null, null);
+            if (c < 0) return;
+            defer _ = libc.close(c);
+            f.one(c) catch {};
+        }
+    }
+
+    fn one(f: *Fake, c: libc.fd_t) !void {
+        var got: std.ArrayList(u8) = .empty;
+        var b: [16384]u8 = undefined;
+        const e = while (true) {
+            if (std.mem.indexOf(u8, got.items, "\r\n\r\n")) |e| {
+                const at = std.ascii.findIgnoreCase(got.items[0..e], "content-length: ") orelse break e;
+                const len = try std.fmt.parseInt(usize, std.mem.sliceTo(got.items[at + 16 .. e + 1], '\r'), 10);
+                if (got.items.len >= e + 4 + len) break e;
+            }
+            const n = libc.read(c, &b, b.len);
+            if (n <= 0) return;
+            try got.appendSlice(f.a, b[0..@intCast(n)]);
+        };
+        const head = got.items[0..e];
+        try f.seen.append(f.a, .{ .head = head, .body = got.items[e + 4 ..] });
+        var words = std.mem.splitScalar(u8, head, ' ');
+        _ = words.next();
+        const path = words.next() orelse "";
+        for (f.answers, 0..) |*x, i| {
+            if ((f.used[i] and !x.stays) or !std.mem.endsWith(u8, std.mem.sliceTo(path, '?'), x.path)) continue;
+            f.used[i] = true;
+            const h = try std.fmt.allocPrint(f.a, "HTTP/1.1 {s}\r\n{s}Content-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ x.status, x.extra, x.kind, x.body.len + @as(usize, if (x.cut or x.hang) 1000 else 0) });
+            _ = libc.write(c, h.ptr, h.len);
+            var k: usize = 0;
+            while (k < x.body.len) {
+                const n = if (x.pieces == 0) x.body.len else @min(x.pieces, x.body.len - k);
+                if (libc.write(c, x.body[k..].ptr, n) < 0) return;
+                k += n;
+                if (x.pieces > 0) nap(1);
+            }
+            while (x.hang and !f.quit.load(.acquire)) {
+                var p = [1]libc.pollfd{.{ .fd = c, .events = libc.POLL.IN, .revents = 0 }};
+                if (libc.poll(&p, 1, 20) > 0) return; // the other side gave up
+            }
+            return;
+        }
+        const no = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        _ = libc.write(c, no, no.len);
+    }
+};
+
+pub fn nap(ms: u32) void {
+    const ts: libc.timespec = .{ .sec = 0, .nsec = @as(c_long, ms) * std.time.ns_per_ms };
+    _ = libc.nanosleep(&ts, null);
+}
+
+/// What a reply showed, and a stop after so many bytes of it.
+pub const Screen = struct {
+    a: std.mem.Allocator,
+    text: std.ArrayList(u8) = .empty,
+    think: std.ArrayList(u8) = .empty,
+    said: std.ArrayList(u8) = .empty,
+    stop_at: usize = std.math.maxInt(usize),
+    stopped: std.atomic.Value(bool) = .init(false),
+
+    pub fn sink(s: *Screen) @import("../chat/turn.zig").Sink {
+        return .{ .ctx = s, .thinking = onThink, .text = onText, .stop = onStop, .tool_start = onStart };
+    }
+    fn of(ctx: *anyopaque) *Screen {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn onText(ctx: *anyopaque, t: []const u8) anyerror!void {
+        const s = of(ctx);
+        try s.text.appendSlice(s.a, t);
+        if (s.text.items.len >= s.stop_at) s.stopped.store(true, .release);
+    }
+    fn onThink(ctx: *anyopaque, t: []const u8) anyerror!void {
+        const s = of(ctx);
+        try s.think.appendSlice(s.a, t);
+    }
+    fn onStart(ctx: *anyopaque, t: []const u8) anyerror!void {
+        const s = of(ctx);
+        try s.said.print(s.a, "{s}\n", .{t});
+    }
+    fn onStop(ctx: *anyopaque) bool {
+        return of(ctx).stopped.load(.acquire);
+    }
+};

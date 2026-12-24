@@ -1,0 +1,264 @@
+//! Which models a provider has: its own list, in any of the shapes they come in. What the
+//! list does not say (prices, sizes, how it can be told to think) is taken from models.dev, a
+//! public catalogue: its file is read once a week, whole, and nothing is sent along.
+const std = @import("std");
+const got = @import("got.zig");
+const Obj = got.Obj;
+const model = @import("model.zig");
+const Model = model.Model;
+const Effort = model.Effort;
+const table = @import("table.zig");
+const wire = @import("wire.zig");
+const Allocator = std.mem.Allocator;
+const eql = std.mem.eql;
+
+pub const catalogue = "https://models.dev/api.json";
+const fresh_ns = 7 * std.time.ns_per_day;
+
+/// The list in an answer from /models; `facts`: models.dev's part for this provider.
+pub fn read(a: Allocator, body: []const u8, facts: ?Obj) ![]const Model {
+    const v = std.json.parseFromSliceLeaky(std.json.Value, a, body, .{}) catch return error.BadList;
+    const l = switch (v) {
+        .array => |x| x.items,
+        .object => |o| if (o.get("data") != null) got.list(o, "data") else got.list(o, "models"),
+        else => return error.BadList,
+    };
+    var out: std.ArrayList(Model) = .empty;
+    for (l) |x| if (x == .object) if (try one(a, x.object, facts)) |m| try out.append(a, m);
+    return out.items;
+}
+
+fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
+    var id = got.str(o, "id");
+    if (id.len == 0) id = got.str(o, "slug");
+    if (id.len == 0) id = got.str(o, "name");
+    if (std.mem.startsWith(u8, id, "models/")) id = id[7..];
+    if (id.len == 0) return null;
+    const known = if (facts) |f| got.obj(f, id) else null;
+    if (!talks(id, o, known)) return null;
+    var m: Model = .{ .id = id, .name = got.str(o, "display_name") };
+    if (m.name.len == 0 and !eql(u8, got.str(o, "name"), id)) m.name = got.str(o, "name");
+    if (std.mem.indexOf(u8, m.name, ": ")) |i| m.name = m.name[i + 2 ..]; // "Maker: Model"
+    m.ctx = size(o, &.{ "context_length", "context_window", "max_context_length", "loaded_context_length", "max_model_len", "max_input_tokens" });
+    m.out = size(o, &.{ "max_completion_tokens", "max_output_tokens", "max_output_length", "max_tokens" });
+    for ([_][]const u8{ "top_provider", "context_window", "metadata", "meta", "limit" }) |k| if (got.obj(o, k)) |x| {
+        if (m.ctx == 0) m.ctx = size(x, &.{ "context_length", "n_ctx", "n_ctx_train", "context" });
+        if (m.out == 0) m.out = size(x, &.{ "max_completion_tokens", "max_output_tokens", "max_tokens", "output" });
+    };
+    const cap = got.obj(o, "capabilities") orelse Obj.empty;
+    m.eyes = yes(o, "supports_vision") or yes(cap, "vision") or on(cap, "image_input") or has(o, "input_modalities", "image");
+    for ([_][]const u8{ "architecture", "modalities" }) |k| if (got.obj(o, k)) |x| {
+        m.eyes = m.eyes or has(x, "input_modalities", "image") or has(x, "input", "image");
+    };
+    var es: std.ArrayList(Effort) = .empty;
+    if (got.obj(o, "reasoning")) |r| {
+        for (got.list(r, "supported_efforts")) |e| try effort(a, &es, e);
+        m.can_off = r.get("mandatory") != null and !yes(r, "mandatory");
+    }
+    for (got.list(o, "supported_reasoning_levels")) |e| try effort(a, &es, e); // ChatGPT's own list
+    if (got.obj(cap, "effort")) |e| for (std.enums.values(Effort)) |x| if (on(e, @tagName(x))) try es.append(a, x);
+    if (got.obj(cap, "thinking")) |t| if (got.obj(t, "types")) |k| {
+        m.adaptive = on(k, "adaptive");
+        m.budget = on(k, "enabled") and !m.adaptive;
+        m.can_off = on(k, "disabled");
+    };
+    const told = es.items.len > 0 or m.adaptive or m.budget;
+    if (got.obj(o, "pricing")) |p| if (p.get("prompt")) |x| if (x == .string) { // dollars for one token, as text
+        m.price = .{ .in = per(p, "prompt"), .out = per(p, "completion"), .read = per(p, "input_cache_read"), .write = per(p, "input_cache_write") };
+    };
+    if (known) |k| {
+        if (m.name.len == 0) m.name = got.str(k, "name");
+        if (got.obj(k, "limit")) |x| {
+            if (m.ctx == 0) m.ctx = got.int(x, "context") orelse 0;
+            if (m.out == 0) m.out = got.int(x, "output") orelse 0;
+        }
+        if (got.obj(k, "modalities")) |x| m.eyes = m.eyes or has(x, "input", "image");
+        if (m.price == null) if (got.obj(k, "cost")) |c| {
+            m.price = cost(c);
+            for (got.list(c, "tiers")) |t| if (t == .object) if (got.obj(t.object, "tier")) |w| {
+                if (m.over == null) if (got.int(w, "size")) |n| {
+                    m.over = .{ .at = n, .price = cost(t.object) };
+                };
+            };
+        };
+        if (!told) for (got.list(k, "reasoning_options")) |r| if (r == .object) {
+            const t = got.str(r.object, "type");
+            if (eql(u8, t, "toggle")) m.can_off = true;
+            if (eql(u8, t, "budget_tokens")) m.budget = true;
+            if (eql(u8, t, "effort")) {
+                m.adaptive = true;
+                for (got.list(r.object, "values")) |e| try effort(a, &es, e);
+            }
+        };
+        if (m.budget) m.adaptive = false;
+    }
+    m.efforts = es.items;
+    return m;
+}
+
+/// Whether it is one to talk to with tools, and not one for pictures, sound or search.
+fn talks(id: []const u8, o: Obj, known: ?Obj) bool {
+    if (eql(u8, got.str(o, "visibility"), "hide")) return false;
+    if (known) |k| if (k.get("tool_call")) |x| return x == .bool and x.bool;
+    const p = got.list(o, "supported_parameters");
+    if (p.len > 0) return has(o, "supported_parameters", "tools");
+    for ([_][]const u8{ "image", "video", "embedding", "embeddings", "audio", "rerank", "moderation", "transcription", "transcribe", "speech" }) |k| if (eql(u8, got.str(o, "type"), k)) return false;
+    for ([_][]const u8{ "architecture", "modalities" }) |k| if (got.obj(o, k)) |x| {
+        for ([_][]const u8{ "output_modalities", "output" }) |y| if (got.list(x, y).len > 0 and !has(x, y, "text")) return false;
+    };
+    for ([_][]const u8{ "embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "-image", "realtime", "sora", "imagen", "veo-", "lyria", "guard" }) |w| if (std.ascii.findIgnoreCase(id, w) != null) return false;
+    return true;
+}
+
+fn cost(o: Obj) model.Price {
+    return .{ .in = got.num(o, "input") orelse 0, .out = got.num(o, "output") orelse 0, .read = got.num(o, "cache_read") orelse 0, .write = got.num(o, "cache_write") orelse 0 };
+}
+
+fn per(o: Obj, k: []const u8) f64 {
+    return @max(0, got.num(o, k) orelse 0) * 1e6;
+}
+
+fn size(o: Obj, keys: []const []const u8) usize {
+    for (keys) |k| if (got.int(o, k)) |n| if (n > 0) return n;
+    return 0;
+}
+
+fn yes(o: Obj, k: []const u8) bool {
+    const v = o.get(k) orelse return false;
+    return v == .bool and v.bool;
+}
+
+/// {"k":{"supported":true}}
+fn on(o: Obj, k: []const u8) bool {
+    return if (got.obj(o, k)) |x| yes(x, "supported") else false;
+}
+
+fn has(o: Obj, k: []const u8, word: []const u8) bool {
+    for (got.list(o, k)) |x| if (x == .string and eql(u8, x.string, word)) return true;
+    return false;
+}
+
+fn effort(a: Allocator, out: *std.ArrayList(Effort), v: std.json.Value) !void {
+    const s = switch (v) {
+        .string => |s| s,
+        .object => |o| got.str(o, "effort"),
+        else => return,
+    };
+    if (std.meta.stringToEnum(Effort, s)) |e| try out.append(a, e);
+}
+
+/// Ask the provider. error.Refused: it does not take the key.
+pub fn ask(a: Allocator, w: *wire.Wire, e: *const table.Entry, key: []const u8, facts: ?Obj, stop: ?wire.Stop) ![]const Model {
+    const more = if (e.format == .messages) "?limit=1000" else ""; // (its pages are of 20)
+    const r = try w.fetch(a, .{ .method = .GET, .url = try std.mem.concat(a, u8, &.{ e.url, "/models", more }), .headers = try @import("conn.zig").headers(a, e, key), .quiet_ms = 20_000, .connect_ms = 10_000, .stop = stop });
+    return switch (r.status) {
+        200 => read(a, r.body, facts),
+        401, 403 => error.Refused,
+        404, 405 => error.NoList,
+        else => error.BadList,
+    };
+}
+
+/// Whether the provider takes the key; it is asked where that can be seen (table.Entry.check).
+pub fn check(a: Allocator, w: *wire.Wire, e: *const table.Entry, key: []const u8, stop: ?wire.Stop) !void {
+    if (eql(u8, e.check, "/models")) return; // `ask` finds out
+    const r = try w.fetch(a, .{ .method = .GET, .url = try std.mem.concat(a, u8, &.{ e.url, e.check }), .headers = try @import("conn.zig").headers(a, e, key), .quiet_ms = 20_000, .connect_ms = 10_000, .stop = stop });
+    if (r.status == 401 or r.status == 403) return error.Refused;
+}
+
+/// models.dev's part for `dev`: from `dir` when it is of this week, else read anew (and an
+/// old one is better than none). Null: neither, and the list stands alone.
+pub fn about(a: Allocator, io: std.Io, w: *wire.Wire, dir: []const u8, dev: []const u8, from: []const u8, stop: ?wire.Stop) ?Obj {
+    const file = std.fmt.allocPrint(a, "{s}/{s}.json", .{ dir, dev }) catch return null;
+    const old = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(16 << 20)) catch "";
+    if (old.len > 0) if (std.Io.Dir.cwd().statFile(io, file, .{})) |st| {
+        if (std.Io.Clock.real.now(io).nanoseconds - st.mtime.nanoseconds < fresh_ns) return got.parse(a, old);
+    } else |_| {};
+    var ar: std.heap.ArenaAllocator = .init(w.http.allocator); // (seven megabytes, gone at once)
+    defer ar.deinit();
+    const r = w.fetch(ar.allocator(), .{ .method = .GET, .url = from, .quiet_ms = 10_000, .connect_ms = 5_000, .zip = true, .stop = stop }) catch return got.parse(a, old);
+    const mine = if (r.status == 200) part(ar.allocator(), r.body, dev) catch null else null;
+    const s = mine orelse return got.parse(a, old);
+    std.Io.Dir.cwd().createDirPath(io, dir) catch {};
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = s }) catch {};
+    return got.parse(a, s);
+}
+
+/// The text of {"dev":{"models":{...}}} that belongs to `dev`, without reading the rest into memory.
+fn part(a: Allocator, all: []const u8, dev: []const u8) !?[]const u8 {
+    var s: std.json.Scanner = .initCompleteInput(a, all);
+    defer s.deinit();
+    if (try s.next() != .object_begin) return error.BadList;
+    var inside = false;
+    while (true) {
+        const k = switch (try s.nextAlloc(a, .alloc_if_needed)) {
+            .string, .allocated_string => |k| k,
+            else => return null,
+        };
+        if (eql(u8, k, if (inside) "models" else dev)) {
+            if (try s.peekNextTokenType() != .object_begin) return null;
+            if (!inside) {
+                _ = try s.next();
+                inside = true;
+                continue;
+            }
+            const from = s.cursor;
+            try s.skipValue();
+            return std.mem.trimStart(u8, all[from..s.cursor], " \t\r\n:");
+        }
+        try s.skipValue();
+    }
+}
+
+test "a provider's list in the shapes they come in" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    // OpenRouter
+    const o = try read(a,
+        \\{"data":[{"id":"anthropic/c","name":"Anthropic: C 5","context_length":1000000,"architecture":{"input_modalities":["text","image"]},"pricing":{"prompt":"0.000004","completion":"0.00002","input_cache_read":"0.0000002"},"top_provider":{"max_completion_tokens":128000},"supported_parameters":["tools"],"reasoning":{"supported_efforts":["high","low"],"mandatory":false}},
+        \\{"id":"x/notools","supported_parameters":["max_tokens"]}]}
+    , null);
+    try std.testing.expect(o.len == 1 and o[0].ctx == 1_000_000 and o[0].out == 128_000 and o[0].eyes and o[0].can_off and o[0].efforts.len == 2);
+    try std.testing.expectEqualStrings("C 5", o[0].label());
+    try std.testing.expectApproxEqAbs(@as(f64, 4), o[0].price.?.in, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.2), o[0].price.?.read, 1e-9);
+    // OpenAI says no more than the names: the catalogue knows the rest
+    const dev = (try part(a,
+        \\{"aa":{"models":{"gpt-9":{"name":"wrong"}}},"openai":{"id":"openai","models":{"gpt-9":{"id":"gpt-9","name":"GPT-9","tool_call":true,"reasoning_options":[{"type":"effort","values":["none","low"]}],"modalities":{"input":["text","image"]},"limit":{"context":400000,"output":128000},"cost":{"input":2,"output":8,"cache_read":0.2,"tiers":[{"input":4,"output":16,"tier":{"type":"context","size":272000}}]}},"gpt-image":{"tool_call":false}}},"zz":{}}
+    , "openai")).?;
+    const f = got.parse(a, dev).?;
+    const g = try read(a, "{\"object\":\"list\",\"data\":[{\"id\":\"gpt-9\"},{\"id\":\"gpt-image\"},{\"id\":\"whisper-1\"},{\"id\":\"gpt-new\"}]}", f);
+    try std.testing.expect(g.len == 2 and g[0].ctx == 400_000 and g[0].eyes and g[0].efforts.len == 2 and g[0].over.?.at == 272_000 and g[0].price.?.out == 8);
+    try std.testing.expectEqualStrings("gpt-new", g[1].label());
+    // Anthropic
+    const c = try read(a,
+        \\{"data":[{"type":"model","id":"claude-x","display_name":"Claude X","max_input_tokens":1000000,"max_tokens":128000,"capabilities":{"image_input":{"supported":true},"effort":{"supported":true,"low":{"supported":true},"max":{"supported":true},"xhigh":null},"thinking":{"supported":true,"types":{"adaptive":{"supported":true},"enabled":{"supported":true},"disabled":{"supported":false}}}}}],"has_more":false}
+    , null);
+    try std.testing.expect(c[0].adaptive and !c[0].budget and !c[0].can_off and c[0].eyes and c[0].efforts.len == 2 and c[0].out == 128_000 and c[0].ctx == 1_000_000);
+    // ChatGPT's own list, vLLM, a bare list, Google
+    const p = try read(a, "{\"models\":[{\"slug\":\"gpt-9-sol\",\"display_name\":\"GPT-9 Sol\",\"visibility\":\"list\",\"context_window\":272000,\"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"high\"}],\"input_modalities\":[\"text\",\"image\"]},{\"slug\":\"old\",\"visibility\":\"hide\"}]}", null);
+    try std.testing.expect(p.len == 1 and p[0].ctx == 272_000 and p[0].efforts.len == 2 and p[0].eyes);
+    try std.testing.expectEqual(@as(usize, 32768), (try read(a, "{\"data\":[{\"id\":\"q\",\"max_model_len\":32768}]}", null))[0].ctx);
+    try std.testing.expectEqual(@as(usize, 8192), (try read(a, "[{\"id\":\"q\",\"type\":\"chat\",\"context_length\":8192},{\"id\":\"i\",\"type\":\"image\"}]", null))[0].ctx);
+    try std.testing.expectEqualStrings("gemini-4", (try read(a, "{\"data\":[{\"id\":\"models/gemini-4\"}]}", null))[0].id);
+    try std.testing.expectError(error.BadList, read(a, "<html>", null));
+}
+
+test "the catalogue is read once, kept, and does without a network" {
+    const io = std.testing.io;
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "cache" });
+    var f: @import("fake.zig").Fake = .{ .a = a, .answers = &.{.{ .path = "/api.json", .kind = "application/json", .body = "{\"p\":{\"models\":{\"m\":{\"name\":\"M\"}}}}" }} };
+    try f.start();
+    var w: wire.Wire = .init(std.testing.allocator, io);
+    defer w.deinit();
+    for (0..2) |_| try std.testing.expectEqualStrings("M", got.str(got.obj(about(a, io, &w, dir, "p", f.url("/api.json"), null).?, "m").?, "name"));
+    try std.testing.expectEqual(@as(usize, 1), f.seen.items.len);
+    try std.testing.expect(about(a, io, &w, dir, "q", f.url("/api.json"), null) == null);
+    f.stop();
+}

@@ -1,0 +1,97 @@
+//! What is known of a provider's model: its sizes, whether it sees, how it can be told to
+//! think, and what it costs.
+const std = @import("std");
+const Level = @import("../../tok/think_level.zig").Level;
+
+pub const Effort = enum { none, minimal, low, medium, high, xhigh, max };
+
+/// Dollars for a million tokens.
+pub const Price = struct { in: f64 = 0, out: f64 = 0, read: f64 = 0, write: f64 = 0 };
+
+pub const Usage = struct {
+    fresh: usize = 0, // tokens read anew
+    read: usize = 0, // and from its cache
+    write: usize = 0, // and written into it
+    out: usize = 0,
+    cost: ?f64 = null, // dollars, when the provider says so itself
+
+    pub fn all(u: Usage) usize {
+        return u.fresh + u.read + u.write;
+    }
+};
+
+pub const Model = struct {
+    id: []const u8,
+    name: []const u8 = "",
+    ctx: usize = 0, // 0: not known
+    out: usize = 0,
+    eyes: bool = false,
+    efforts: []const Effort = &.{}, // empty: it is not told how much to think
+    can_off: bool = false, // its thinking can be turned off
+    adaptive: bool = false, // Claude that decides itself how much to think
+    budget: bool = false, // older Claude: a number of tokens to think
+    price: ?Price = null,
+    over: ?struct { at: usize, price: Price } = null, // a longer request costs this instead
+
+    pub fn label(m: *const Model) []const u8 {
+        return if (m.name.len > 0) m.name else m.id;
+    }
+
+    pub fn cost(m: *const Model, u: Usage) f64 {
+        if (u.cost) |c| return c;
+        const p = if (m.over != null and u.all() > m.over.?.at) m.over.?.price else m.price orelse return 0;
+        const n = struct {
+            fn f(x: usize) f64 {
+                return @floatFromInt(x);
+            }
+        }.f;
+        return (n(u.fresh) * p.in + n(u.read) * (if (p.read > 0) p.read else p.in) + n(u.write) * (if (p.write > 0) p.write else p.in) + n(u.out) * p.out) / 1e6;
+    }
+
+    fn has(m: *const Model, e: Effort) bool {
+        return std.mem.indexOfScalar(Effort, m.efforts, e) != null;
+    }
+
+    /// The effort for a level of /think; null: nothing is said, and it thinks as its maker
+    /// thinks best.
+    pub fn effort(m: *const Model, l: Level) ?Effort {
+        if (m.efforts.len == 0) return null;
+        const want: Effort = switch (l) {
+            .auto => return null,
+            .off => if (m.has(.none)) return .none else .minimal,
+            .tokens => |n| if (n <= 512) .low else if (n <= 2048) .medium else if (n <= 8192) .high else .xhigh,
+        };
+        // the nearest it has: the next one up, else the highest under it
+        var best: ?Effort = null;
+        for (m.efforts) |e| {
+            if (e == .none) continue;
+            const b = best orelse {
+                best = e;
+                continue;
+            };
+            const up = @backingInt(e) >= @backingInt(want);
+            const bup = @backingInt(b) >= @backingInt(want);
+            if ((up and (!bup or @backingInt(e) < @backingInt(b))) or (!up and !bup and @backingInt(e) > @backingInt(b))) best = e;
+        }
+        return best;
+    }
+};
+
+test "a model's effort for a level of /think" {
+    const m: Model = .{ .id = "x", .efforts = &.{ .low, .high, .max } };
+    try std.testing.expectEqual(@as(?Effort, null), m.effort(.auto));
+    try std.testing.expectEqual(@as(?Effort, .low), m.effort(.off));
+    try std.testing.expectEqual(@as(?Effort, .low), m.effort(.{ .tokens = 512 }));
+    try std.testing.expectEqual(@as(?Effort, .high), m.effort(.{ .tokens = 2048 }));
+    try std.testing.expectEqual(@as(?Effort, .max), m.effort(.{ .tokens = 32768 }));
+    try std.testing.expectEqual(@as(?Effort, .none), (Model{ .id = "x", .efforts = &.{ .high, .none } }).effort(.off));
+    try std.testing.expectEqual(@as(?Effort, null), (Model{ .id = "x" }).effort(.off));
+}
+
+test "what a reply costs" {
+    const m: Model = .{ .id = "x", .price = .{ .in = 4, .out = 20, .read = 0.2, .write = 5 }, .over = .{ .at = 200_000, .price = .{ .in = 8, .out = 30 } } };
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0202), m.cost(.{ .fresh = 1000, .read = 50_000, .write = 1000, .out = 60 }), 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 2.4), m.cost(.{ .fresh = 300_000 }), 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), m.cost(.{ .fresh = 300_000, .cost = 0.5 }), 1e-9);
+    try std.testing.expectEqual(@as(f64, 0), (Model{ .id = "x" }).cost(.{ .fresh = 9 }));
+}
