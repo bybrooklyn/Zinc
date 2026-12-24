@@ -163,11 +163,74 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     var c: Ctx = .{ .a = a, .at = at, .outside = out, .text = text };
     try c.bases.append(a, at.root);
     var v = try script(&c, text);
+    // The parser here is not bash: what bash expands once more (a[$(x)]=1, RANDOM='a[$(x)]', a
+    // backslash before a line's end) got past it. So `run` is for text without any of that.
+    if (out and v == .run and !literal(text)) {
+        v = .judge;
+        c.whole = false;
+    }
     // more rights, somewhere in what it cannot follow
     if (out and v == .judge and !c.whole) for ([_][]const u8{ "sudo", "doas", "pkexec" }) |x| if (hasWord(text, x)) {
         v = .{ .ask = never[0].why };
     };
     return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home };
+}
+
+/// Text that bash takes as it stands: no variable, no command in a command, no assignment, one
+/// line. In single quotes a backslash and a lone $ are letters ('foo$'), but $( ${ $[ and ` are
+/// not even there: test -v, unset, printf -v, let and read expand a name that holds them.
+fn literal(text: []const u8) bool {
+    var start = true; // of a word
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) switch (text[i]) {
+        '\'' => {
+            const end = std.mem.indexOfScalarPos(u8, text, i + 1, '\'') orelse return false;
+            const s = text[i + 1 .. end];
+            if (std.mem.indexOfScalar(u8, s, '`') != null) return false;
+            for (s, 0..) |ch, k| if (ch == '$' and k + 1 < s.len and in("( { [", s[k + 1 ..][0..1])) return false;
+            start = false;
+            i = end;
+        },
+        '"' => {
+            const end = std.mem.indexOfScalarPos(u8, text, i + 1, '"') orelse return false;
+            const s = text[i + 1 .. end];
+            if (std.mem.indexOfAny(u8, s, "`\\") != null) return false;
+            for (s, 0..) |ch, k| if (ch == '$' and !std.mem.startsWith(u8, s[k..], "$?")) return false;
+            start = false;
+            i = end;
+        },
+        '$' => { // $? is a number
+            if (!std.mem.startsWith(u8, text[i..], "$?")) return false;
+            start = false;
+            i += 1;
+        },
+        '`', '\\', '\n', '\r' => return false,
+        '<' => {
+            if (i + 1 < text.len and text[i + 1] == '<') return false;
+            start = true;
+        },
+        ' ', '\t', '|', '&', ';', '(', ')', '>' => start = true,
+        else => |ch| {
+            if (start) if (looksOnly(text[i..])) |n| {
+                i += n - 1;
+                continue;
+            };
+            if (start and (std.ascii.isAlphabetic(ch) or ch == '_')) {
+                var k = i;
+                while (k < text.len and (std.ascii.isAlphanumeric(text[k]) or text[k] == '_')) k += 1;
+                if (k < text.len and (text[k] == '=' or text[k] == '[' or (text[k] == '+' and k + 1 < text.len and text[k + 1] == '='))) return false;
+            }
+            start = false;
+        },
+    };
+    return true;
+}
+
+/// The length of a setting at the start of `s` that is only about looks.
+fn looksOnly(s: []const u8) ?usize {
+    for ([_][]const u8{ "NO_COLOR=1", "GIT_PAGER=cat", "GH_PAGER=cat", "PAGER=cat", "LC_ALL=C" }) |x|
+        if (std.mem.startsWith(u8, s, x) and s.len > x.len and s[x.len] == ' ') return x.len;
+    return null;
 }
 
 fn hasWord(text: []const u8, x: []const u8) bool {
