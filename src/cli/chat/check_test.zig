@@ -202,3 +202,14 @@ test "check: nothing runs in a folder that took the project's place" {
     _ = check.change(&b.k, b.ar.allocator(), plan, quiet) catch {};
     try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "other/ran", .{}));
 }
+
+test "check: the old text goes to a place of its own, not to one that another task has" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var b: Bench = undefined;
+    try b.init();
+    defer b.deinit();
+    try b.put("run.sh", "echo one\n");
+    // (one MCP server does several tasks at once, with one cache and one pid)
+    try b.tmp.dir.createDirPath(io, try std.fmt.allocPrint(b.ar.allocator(), "cache-was-{d}", .{@import("../../sys/pc.zig").c.getpid()}));
+    try testing.expect(std.mem.indexOf(u8, try b.edit("run.sh", "echo one", "if true; then"), "[bash finds 1 error") != null);
+}

@@ -145,6 +145,7 @@ fn later(c: *const Coder, a: Allocator, rel: []const u8, same: bool) bool {
 }
 
 const Said = struct { []const u8, usize };
+var olds: std.atomic.Value(u32) = .init(0); // (one MCP server does several tasks at once)
 
 /// The one file: the errors the old text did not have.
 fn one(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !?Said {
@@ -168,8 +169,8 @@ fn one(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !?Said {
     if (got.len == 0) return null;
     var was: []const errors.Block = &.{};
     if (plan.before) |old| {
-        const at = try std.fmt.allocPrint(a, "{s}-was-{d}", .{ c.cache.?, @import("../../sys/pc.zig").c.getpid() });
-        std.Io.Dir.cwd().writeFile(c.project.io, .{ .sub_path = at, .data = old }) catch return null;
+        const at = try std.fmt.allocPrint(a, "{s}-was-{d}-{d}", .{ c.cache.?, @import("../../sys/pc.zig").c.getpid(), olds.fetchAdd(1, .monotonic) });
+        std.Io.Dir.cwd().writeFile(c.project.io, .{ .sub_path = at, .data = old, .flags = .{ .exclusive = true, .permissions = @import("../../sys/private.zig").file_perm } }) catch return null;
         defer std.Io.Dir.cwd().deleteFile(c.project.io, at) catch {};
         const path = try std.fs.path.join(a, &.{ c.project.root, plan.rel });
         was = (try see(c, a, cmd, .{ .look = true, .limit_s = 3, .over = .{ at, path } }, sink) orelse return null).all;
