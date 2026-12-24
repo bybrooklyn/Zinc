@@ -391,7 +391,7 @@ terminal's process, not in the server.
   `outline.decls` gives name, kind, level and lines the same way for each: what a map of the code needs.
 - Held against real parsers on files over 24 KB (2026-12-24): Zig 27,791 declarations (Zig's own parser),
   Python 96,338, Go 51,401: none missed. TypeScript and JavaScript 5,699: 0.3% missed. Against a reading by
-  brackets: Rust 24,280, 0.1% missed, C and C++ 7,876, 0.2%. A wrong last line: at most 0.6%, in none of the
+  brackets: Rust 24,280, none missed, C and C++ 7,876, 0.3%. A wrong last line: at most 0.6%, in none of the
   Zig files. The other languages have only the small examples in outline_test.zig. An outline is 7 to 11%
   of its file (median) and takes about 1 ms.
 
