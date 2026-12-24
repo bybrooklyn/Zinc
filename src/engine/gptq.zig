@@ -34,7 +34,7 @@ pub fn outErrH(rows: usize, d: usize, w: []const f32, e: []const f32, h: []const
     la.symmetrize(hsym[0 .. d * d], d);
     var res: [2]f64 = .{ 0, 0 };
     var r0: usize = 0;
-    while (r0 < rows) : (r0 += 64) {
+    while (r0 < @min(rows, 64)) : (r0 += 64) { // test: a sample, it is only printed
         const m = @min(64, rows - r0);
         for ([_][]const f32{ w, e }, 0..) |src, k| {
             const y = buf[0 .. m * d];
