@@ -217,6 +217,11 @@ pub const Who = struct {
         if (dollars > 0 and dollars < 1e6) _ = w.nanos.fetchAdd(@intFromFloat(dollars * 1e9), .monotonic);
     }
 
+    /// What this chat has cost: another chat begins at nothing, a stored one at what it had.
+    pub fn owes(w: *Who, dollars: f64) void {
+        w.nanos.store(if (dollars > 0 and dollars < 1e6) @intFromFloat(dollars * 1e9) else 0, .monotonic);
+    }
+
     pub fn spent(w: *const Who) f64 {
         return @as(f64, @floatFromInt(w.nanos.load(.monotonic))) / 1e9;
     }

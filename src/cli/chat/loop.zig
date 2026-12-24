@@ -688,7 +688,9 @@ const Composer = struct {
             w.print("{s}" ++ text.sep, .{info.took(&a, t)}) catch {};
         }
         if (tokens > 0) w.print("{s} tokens" ++ text.sep, .{count(a[0..16], tokens)}) catch {};
-        if (rate >= 1) w.print("{d:.0} tok/s", .{rate}) catch {};
+        // (a provider's speed is not the user's to change, and what it hides of its thinking makes it wrong)
+        const far = b.c.eng == .remote and b.c.eng.remote.far() != null;
+        if (rate >= 1 and !far) w.print("{d:.0} tok/s", .{rate}) catch {};
         return std.mem.trimEnd(u8, w.buffered(), " ");
     }
 

@@ -166,7 +166,7 @@ pub fn stats(r: *Remote, c: *Chat) !void {
     defer arena.deinit();
     if (r.who) |w| if (w.spent() > 0) {
         var m: [24]u8 = undefined;
-        try c.note("paid          {s} since zinc started, by the providers' own prices", .{w.bill(&m)});
+        try c.note("paid          {s} in this chat, by the providers' own prices", .{w.bill(&m)});
     };
     if (r.port == 0) return;
     const h = running.probe(arena.allocator(), r.port) orelse return c.fail("the server at port {d} does not answer", .{r.port});

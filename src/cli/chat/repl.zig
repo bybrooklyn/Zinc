@@ -266,6 +266,7 @@ pub const Chat = struct {
     pub fn newConversation(c: *Chat) void {
         c.back.drop(c.gpa);
         c.reset();
+        if (c.eng == .remote) if (c.eng.remote.who) |w| w.owes(0);
         if (c.coder) |k| k.project.undo.leave();
     }
 

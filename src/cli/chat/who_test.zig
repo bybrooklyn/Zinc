@@ -84,6 +84,10 @@ test "who: a provider's model works in the project, gets nothing of Zinc's own f
     try t.expect(try s.g.c.line("/model big")); // one model has that name: no question
     try t.expectEqualStrings("", s.asked.items);
     try has(s.g.out.written(), "Big One from Friend answers now.");
+    var conv: @import("../../server/conv_store.zig").Store = .{ .io = io, .dir = try std.mem.concat(s.g.ar.allocator(), u8, &.{ try s.g.tmp.dir.realPathFileAlloc(io, ".", s.g.ar.allocator()), "-conv" }) };
+    defer std.Io.Dir.cwd().deleteTree(io, conv.dir) catch {};
+    s.g.c.store = &conv;
+    defer s.g.c.store = null;
     s.g.c.convo.think = .{ .tokens = 8192 };
     s.g.r.project_instructions = true;
     try s.g.c.send("what is in a.txt?");
@@ -100,6 +104,12 @@ test "who: a provider's model works in the project, gets nothing of Zinc's own f
     var b: [24]u8 = undefined;
     try t.expectEqualStrings("$0.20", s.w.bill(&b)); // 10K at $10, 1K at $100 a million
     try t.expect(s.g.c.eng.remote.n_ctx == 100_000);
+    // what the chat has cost stays with it: another begins at nothing, this one goes on where it was
+    const id = try s.g.ar.allocator().dupe(u8, s.g.c.conv_id.?);
+    s.g.c.newConversation();
+    try t.expectEqualStrings("$0.00", s.w.bill(&b));
+    try @import("saved.zig").resumeFrom(s.g.c, id);
+    try t.expectEqualStrings("$0.20", s.w.bill(&b));
     // it is there the next time, and Zinc's own is a word away
     const again: @import("../providers/store.zig").Store = .load(s.g.ar.allocator(), io, s.w.s.file);
     try t.expectEqualStrings("at-x/big", again.d.main.?);
