@@ -226,7 +226,8 @@ const Work = struct {
         var c = x.chat(.{ .remote = &r });
         defer c.deinit(); // before the project's: it still uses that
         c.attached.off = true;
-        c.last_file = ""; // zinc -c goes on with the user's own chat
+        c.by = .agent;
+        c.last_file = "";
         if (c.store) |s| { // (nobody waits for an answer to a key here, and what is said to be done has to be on the drive)
             s.sync = true;
             s.pen = null;

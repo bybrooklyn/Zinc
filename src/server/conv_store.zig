@@ -2,7 +2,8 @@
 //! fsync; `<dir>/index.json` (atomic rewrite) lists them with titles, previews and search
 //! text. Records: {"t":"conv",id,created,title} first, {"t":"msg",msg:{id,role,...}} adds a
 //! message or replaces the one with its id, {"t":"drop",id}, {"t":"title",title}, and the
-//! compaction pair {"t":"compact",rec} and {"t":"uncompact",id,hold_until?}. A torn
+//! compaction pair {"t":"compact",rec} and {"t":"uncompact",id,hold_until?}. The terminal adds
+//! {"t":"place",folder,by}: where the chat works, and who began it. A torn
 //! or bad line is skipped. The index is a cache that only `list` keeps: it rebuilds the entries
 //! whose file size changed. (Each message used to renew its entry, out of the whole conversation.)
 //! A terminal chat gives what it adds to a thread of its own (`Store.pen`).
@@ -13,6 +14,10 @@ const libc = @import("../sys/pc.zig").c;
 const js = @import("../sys/json_fast.zig");
 const Pen = @import("../sys/pen.zig").Pen;
 const Value = std.json.Value;
+
+/// Who began a chat in a terminal: the user, a script of theirs (zinc -p), or another agent over MCP.
+/// It is the user's once they go on with it.
+pub const By = enum { user, script, agent };
 
 pub const Conv = struct {
     arena: std.heap.ArenaAllocator,
@@ -25,6 +30,8 @@ pub const Conv = struct {
     /// Compaction records in order, rewound ones removed (compact.zig). The messages are never changed by one.
     compactions: std.ArrayList(Value) = .empty,
     hold_until: usize = 0,
+    folder: []const u8 = "", // a terminal chat's; "": not known
+    by: By = .user,
 
     pub fn deinit(c: *Conv) void {
         c.arena.deinit();
@@ -44,6 +51,8 @@ pub const Entry = struct {
     /// Lowercased message text (capped) for search; not sent to clients.
     text: []const u8 = "",
     bytes: u64 = 0,
+    folder: []const u8 = "",
+    by: By = .user,
 };
 
 const text_cap = 32 << 10;
@@ -250,6 +259,9 @@ pub const Store = struct {
     pub fn dropMsg(s: *Store, a: std.mem.Allocator, id: []const u8, msg_id: []const u8) !void {
         return s.append(a, id, .{ .t = "drop", .id = msg_id });
     }
+    pub fn place(s: *Store, a: std.mem.Allocator, id: []const u8, folder: []const u8, by: By) !void {
+        return s.append(a, id, .{ .t = "place", .folder = folder, .by = by });
+    }
     pub fn rename(s: *Store, a: std.mem.Allocator, id: []const u8, title: []const u8) !void {
         return s.append(a, id, .{ .t = "title", .title = title });
     }
@@ -429,6 +441,9 @@ pub fn replay(c: *Conv, data: []const u8) !void {
             const mid = str(m.object, "id") orelse continue;
             if (indexOf(c, mid)) |i| c.msgs.items[i] = m else try c.msgs.append(a, m);
             c.updated = @max(c.updated, int(m.object, "time"));
+        } else if (std.mem.eql(u8, t, "place") or std.mem.eql(u8, t, "mcp")) {
+            c.folder = str(o, "folder") orelse c.folder;
+            c.by = if (t[0] == 'm') .agent else std.meta.stringToEnum(By, str(o, "by") orelse "") orelse .user;
         } else if (std.mem.eql(u8, t, "compact")) {
             const r = o.get("rec") orelse continue;
             if (r == .object) try c.compactions.append(a, r);
@@ -465,7 +480,7 @@ fn entryOf(a: std.mem.Allocator, c: *Conv, bytes: u64) !Entry {
         for (part) |ch| text.appendAssumeCapacity(std.ascii.toLower(ch));
         text.appendAssumeCapacity('\n');
     }
-    return .{ .id = try a.dupe(u8, c.id), .title = try a.dupe(u8, c.title), .created = c.created, .updated = c.updated, .messages = c.msgs.items.len, .preview = try a.dupe(u8, preview), .text = text.items, .bytes = bytes };
+    return .{ .id = try a.dupe(u8, c.id), .title = try a.dupe(u8, c.title), .created = c.created, .updated = c.updated, .messages = c.msgs.items.len, .preview = try a.dupe(u8, preview), .text = text.items, .bytes = bytes, .folder = try a.dupe(u8, c.folder), .by = c.by };
 }
 
 /// The longest prefix of `s` within `n` bytes that does not split a character.

@@ -32,7 +32,8 @@ const skills_zig = @import("skills.zig");
 const mcp_zig = @import("mcp.zig");
 const find_zig = @import("find.zig");
 const diag = @import("diag.zig");
-const Store = @import("../../server/conv_store.zig").Store;
+const conv_store = @import("../../server/conv_store.zig");
+const Store = conv_store.Store;
 const think_level = @import("../../tok/think_level.zig");
 const picture = @import("../../tools/picture.zig");
 const setting = @import("setting.zig");
@@ -152,6 +153,8 @@ pub const Chat = struct {
     opened: ?@import("../../server/conv_store.zig").Conv = null, // the stored one that was just read, for replay.zig
     conv_title: []const u8 = "",
     last_file: []const u8 = "", // which conversation each folder had last (last.zig)
+    by: conv_store.By = .user, // who talks here
+    placed: bool = false, // the stored one says so, and this folder
     told_plan: bool = false, // the model was last told that plan mode is on
     step_level: ?think_level.Level = null, // for the next reply only
     owed: bool = false, // the last reply was all thinking: it is asked for its answer
@@ -308,6 +311,7 @@ pub const Chat = struct {
         }
         if (c.conv_title.len > 0) c.gpa.free(c.conv_title);
         c.conv_id = null;
+        c.placed = false;
         c.conv_title = "";
         for (c.saved.items) |x| c.gpa.free(x.id);
         c.saved.clearAndFree(c.gpa);

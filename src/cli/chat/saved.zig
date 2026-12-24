@@ -7,6 +7,8 @@ const Chat = @import("repl.zig").Chat;
 const coder = @import("coder.zig");
 const panel = @import("panel.zig");
 const sent = @import("sent.zig");
+const near = @import("near.zig");
+const last = @import("last.zig");
 const js = @import("../../sys/json_fast.zig");
 const Value = std.json.Value;
 const tl = @import("../../tok/think_level.zig");
@@ -178,7 +180,11 @@ pub fn persist(c: *Chat) !void {
     }
     defer store.settle(c.conv_id.?);
     c.leave.take(c, c.conv_id.?, false) catch {};
-    if (c.coder) |k| if (c.last_file.len > 0 and c.convo.msgs.items.len > 0) @import("last.zig").keep(a, c.io, store.pen, c.last_file, k.project.root, c.conv_id.?) catch {}; // for -c
+    if (c.coder) |k| if (!c.placed) {
+        try store.place(a, c.conv_id.?, k.project.root, c.by);
+        c.placed = true;
+    };
+    if (c.coder) |k| if (c.by == .user and c.last_file.len > 0 and c.convo.msgs.items.len > 0) last.keep(a, c.io, store.pen, c.last_file, k.project.root, c.conv_id.?) catch {}; // for -c
     const id = c.conv_id.?;
     // the store keeps the user's own system text, never the project-instructions block
     // (it is re-read from the files on every start, so an edit or another directory counts)
@@ -371,6 +377,7 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     };
     const until = c.convo.msgs.items.len;
     try c.leave.back(c, conv.id);
+    const origin = try place(c, arena.allocator(), &conv);
     if (c.recovered > 0) c.recovered += c.convo.msgs.items.len - until; // (they are the last ones, replay.zig)
     if (c.coder != null) try c.setSystemText(c.system_user); // also where the stored one had none
     c.conv_id = try c.gpa.dupe(u8, conv.id);
@@ -379,7 +386,8 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     if (c.coder) |k| try k.undoOpen(conv.id);
     c.convo.idle_ms = cs.nowMs() - conv.updated;
     if (back.counted) c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0) else c.weigh();
-    c.returns = try sent.news(c, c.convo.arena.allocator(), back, c.convo.idle_ms);
+    const news = try sent.news(c, arena.allocator(), back, c.convo.idle_ms);
+    c.returns = try std.mem.concat(c.convo.arena.allocator(), u8, &.{ origin, if (origin.len > 0 and news.len > 0) "\n" else "", news });
     if (c.eng == .remote) if (c.eng.remote.who) |w| if (w.now.load(.acquire)) |x| {
         const whole = back.whole and if (c.convo.last()) |m| std.mem.eql(u8, m.by, x.by) else false;
         const hour = if (c.convo.first(x.by)) |f| f.hour else false;
@@ -394,6 +402,25 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, had.items.len });
         if (c.returns.len > 0) try c.note("{s}", .{c.returns});
     }
+}
+
+/// Where the chat is from, for the user and, when that is another folder, for the model: the paths
+/// it knows are from there.
+fn place(c: *Chat, a: std.mem.Allocator, conv: *const cs.Conv) ![]const u8 {
+    const k = c.coder orelse return "";
+    const root = k.project.root;
+    const was = if (conv.folder.len > 0) conv.folder else (try last.Folders.read(a, c.io, c.last_file)).of(conv.id);
+    const other = was.len > 0 and !std.mem.eql(u8, was, root);
+    c.placed = std.mem.eql(u8, conv.folder, root) and (conv.by == .user or c.by != .user);
+    if (other) try c.convo.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ convo_zig.left_mark, "It goes on in another folder: ", root, ". Relative paths are from there now, and commands run there. The files you read and changed before are in ", was, ".]" }) });
+    if (c.by != .user) return ""; // nobody to tell
+    const who = switch (conv.by) {
+        .user => "",
+        .script => "A script began this chat (zinc -p).",
+        .agent => "Another agent began this chat.",
+    };
+    if (!other) return who;
+    return std.fmt.allocPrint(a, "This chat is from {s}, and goes on in {s} now.{s}{s}", .{ try near.short(a, k.home, was), try near.short(a, k.home, root), if (who.len > 0) " " else "", who });
 }
 
 /// The steps of the last exchange, as they are stored.
@@ -447,6 +474,27 @@ fn inSession(c: *Chat, id: []const u8) !void {
     if (c.leave.line.len > 0) try c.note("Typed there and not sent: {s}", .{c.leave.line});
 }
 
+/// This folder's chats first; those of others with their folder, and whose they are if not the user's.
+const Listed = struct { e: cs.Entry, from: []const u8 };
+
+fn listed(c: *Chat, a: std.mem.Allocator, all: []const cs.Entry) ![]Listed {
+    const folders = try last.Folders.read(a, c.io, c.last_file);
+    const root = if (c.coder) |k| k.project.root else "";
+    var out: std.ArrayList(Listed) = .empty;
+    for ([_]bool{ true, false }) |here| for (all) |e| {
+        const was = if (e.folder.len > 0) e.folder else folders.of(e.id);
+        if (std.mem.eql(u8, was, root) != here) continue;
+        const who = switch (e.by) {
+            .user => "",
+            .script => "by a script",
+            .agent => "by another agent",
+        };
+        const at = if (here or was.len == 0) "" else try near.short(a, if (c.coder) |k| k.home else "", was);
+        try out.append(a, .{ .e = e, .from = try std.mem.concat(a, u8, &.{ at, if (at.len > 0 and who.len > 0) ", " else "", who }) });
+    };
+    return out.items;
+}
+
 /// `/history`: choose one of the latest (a list where there is no panel); `/history N` or
 /// `/history <id>` goes on with one.
 pub fn history(c: *Chat, arg: []const u8) !void {
@@ -454,21 +502,22 @@ pub fn history(c: *Chat, arg: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const all = try store.list(a, "");
+    const all = try listed(c, a, try store.list(a, ""));
     if (arg.len > 0) {
         const n = std.fmt.parseInt(usize, arg, 10) catch return inSession(c, arg);
         if (n == 0 or n > all.len) return c.fail("pick 1 to {d}", .{all.len});
-        return inSession(c, all[n - 1].id);
+        return inSession(c, all[n - 1].e.id);
     }
     const now = cs.nowMs();
     if (c.disp.panel) |show| {
         var list: std.ArrayList(panel.Choice) = .empty;
         var ids: std.ArrayList([]const u8) = .empty;
-        for (all) |e| {
+        for (all) |x| {
+            const e = x.e;
             if (list.items.len == panel.max_choices) break;
             if (c.conv_id) |here| if (std.mem.eql(u8, here, e.id)) continue;
             var ab: [16]u8 = undefined;
-            try list.append(a, .{ .label = try std.fmt.allocPrint(a, "{s: >4}  {s}", .{ age(&ab, now - e.updated), titleOf(e.title) }) });
+            try list.append(a, .{ .label = try std.fmt.allocPrint(a, "{s: >4}  {s}{s}{s}", .{ age(&ab, now - e.updated), titleOf(e.title), if (x.from.len > 0) "   " else "", x.from }) });
             try ids.append(a, e.id);
         }
         if (list.items.len == 0) return c.note("There is no other conversation yet.", .{});
@@ -480,9 +529,10 @@ pub fn history(c: *Chat, arg: []const u8) !void {
         return if (p.state == .done) inSession(c, ids.items[p.cur[0]]);
     }
     if (all.len == 0) return c.note("no saved conversations yet", .{});
-    for (all[0..@min(all.len, 20)], 1..) |e, i| {
+    for (all[0..@min(all.len, 20)], 1..) |x, i| {
+        const e = x.e;
         var ab: [16]u8 = undefined;
-        try c.note("{d:>2}. {s: >4}  {s} ({d} messages)", .{ i, age(&ab, now - e.updated), titleOf(e.title), e.messages });
+        try c.note("{d:>2}. {s: >4}  {s} ({d} messages{s}{s})", .{ i, age(&ab, now - e.updated), titleOf(e.title), e.messages, if (x.from.len > 0) ", " else "", x.from });
     }
     try c.note("/history N goes on with one", .{});
 }
@@ -535,11 +585,11 @@ test "saved: the rows of a chat one by one are the rows of all of it" {
     try std.testing.expectEqual(all.len, n);
 }
 
+test {
+    _ = @import("saved_test.zig");
+}
+
 test "how long ago, in few letters" {
     var b: [16]u8 = undefined;
     for ([_]i64{ -5, 59_000, 60_000, 59 * 60_000, 3 * 3_600_000, 47 * 3_600_000, 50 * 3_600_000 }, [_][]const u8{ "now", "now", "1m", "59m", "3h", "47h", "2d" }) |ms, want| try std.testing.expectEqualStrings(want, age(&b, ms));
-}
-
-test {
-    _ = @import("saved_test.zig");
 }

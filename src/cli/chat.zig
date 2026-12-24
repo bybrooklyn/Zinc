@@ -617,6 +617,7 @@ pub const Ctx = struct {
             c.log_color = false;
         }
         c.first = x.o.first orelse "";
+        if (x.o.via_dash_p) c.by = .script;
         c.pasted.note(x.gpa, &.{x.piped}) catch {};
         c.disp.show_thinking = x.o.show_thinking;
         c.disp.width = if (x.out_tty) term.width(1) else 80;

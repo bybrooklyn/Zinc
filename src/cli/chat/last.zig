@@ -19,6 +19,21 @@ pub fn of(a: Allocator, io: std.Io, file: []const u8, folder: []const u8) !?[]co
     return if (v == .string) v.string else null;
 }
 
+/// The folders by the conversation they had last, for chats that do not say theirs themselves
+/// (from before 24 December 2026).
+pub const Folders = struct {
+    all: Value,
+
+    pub fn read(a: Allocator, io: std.Io, file: []const u8) !Folders {
+        return .{ .all = try load(a, io, file) };
+    }
+
+    pub fn of(f: *const Folders, id: []const u8) []const u8 {
+        for (f.all.object.keys(), f.all.object.values()) |k, v| if (v == .string and std.mem.eql(u8, v.string, id)) return k;
+        return "";
+    }
+};
+
 /// `note`, by the thread that writes (sys/pen.zig).
 pub fn keep(a: Allocator, io: std.Io, pen: ?*Pen, file: []const u8, folder: []const u8, id: []const u8) !void {
     const p = pen orelse return note(a, io, file, folder, id);
