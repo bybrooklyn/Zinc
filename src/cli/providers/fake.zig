@@ -99,7 +99,7 @@ pub const Fake = struct {
 };
 
 pub fn nap(ms: u32) void {
-    const ts: libc.timespec = .{ .sec = 0, .nsec = @as(c_long, ms) * std.time.ns_per_ms };
+    const ts: libc.timespec = .{ .sec = 0, .nsec = @intCast(@as(u64, ms) * std.time.ns_per_ms) };
     _ = libc.nanosleep(&ts, null);
 }
 
