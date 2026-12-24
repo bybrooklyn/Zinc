@@ -327,7 +327,11 @@ const Composer = struct {
             defer b.dock.unlock();
             if (n > 0) fed = term.nowMs();
             if (n == 0 and !eof and term.nowMs() - fed >= esc) if (b.ed.parser.timeout()) |k| b.key(k) catch {};
-            for (buf[0..n]) |x| if (b.ed.parser.feed(x)) |k| b.key(k) catch {};
+            var typed = false; // more than the wheel turned
+            for (buf[0..n]) |x| if (b.ed.parser.feed(x)) |k| {
+                typed = typed or k != .mouse;
+                b.key(k) catch {};
+            };
             const end = leaving.seen(eof);
             if (end != .stay and !b.c.leave.now()) b.leave(end);
             if (end == .lost) return; // (nobody sees it, and nothing can be typed)
@@ -345,8 +349,8 @@ const Composer = struct {
             const says = sb.hash(now);
             if (rest and rested and says == said and n == 0 and !resized and b.dock.due() == null) continue;
             rested = false;
-            // (far: words that came ring for the next picture; the figures alone are no reason for one)
-            if (more or (b.far and n == 0 and b.dock.due() != 0 and now - shown < beat)) continue;
+            // (far: new words and the wheel wait for the next picture; the figures alone are no reason for one)
+            if (more or (b.far and !typed and b.dock.due() != 0 and now - shown < beat)) continue;
             b.draw(&sb);
             shown = now;
             rested = rest;
