@@ -513,14 +513,20 @@ test "long rounds over copied text give plain greedy tokens" {
     defer plain.deinit();
     const want = try plain.generate(gpa, &prompt, 90, null, .{});
     defer gpa.free(want);
-    var s = try rig.session(gpa, dev);
-    defer s.deinit();
-    s.lookup = try @import("spec.zig").Lookup.init(gpa, 4, .{});
-    const got = try s.generate(gpa, &prompt, 90, null, .{});
-    defer gpa.free(got);
-    try testing.expectEqualSlices(u32, want, got);
-    try testing.expectEqualSlices(u32, plain.history.items, s.history.items);
-    try testing.expect(s.spec_stats.long_rounds > 0);
+    var mtp: session_zig.TinyMtp = undefined;
+    try mtp.init(gpa, &rig.model);
+    defer mtp.deinit(gpa);
+    for ([_]bool{ false, true }) |head| { // prompt lookup; the MTP head, which takes the round's streams
+        var s = try rig.session(gpa, dev);
+        defer s.deinit();
+        if (head) s.speculative = .{ .drafter = mtp.drafter.drafter(), .max_draft = 3 } else s.lookup = try @import("spec.zig").Lookup.init(gpa, 4, .{});
+        const got = try s.generate(gpa, &prompt, 90, null, .{});
+        defer gpa.free(got);
+        try testing.expectEqualSlices(u32, want, got);
+        try testing.expectEqualSlices(u32, plain.history.items, s.history.items);
+        try testing.expect(s.spec_stats.long_rounds > 0);
+        if (head) try testing.expectEqualSlices(u32, s.history.items, mtp.drafter.seen.items);
+    }
     try testing.expect(!rig.gpu.failed);
 }
 

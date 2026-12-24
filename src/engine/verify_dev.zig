@@ -459,6 +459,12 @@ pub fn head(m: *const Model, d: *Dev, lo: usize, n: usize, out: []f32) !void {
     try d.gpu.get(@ptrCast(v.host_ids[from..][0..k]), v.ids);
 }
 
+/// The long round's first n final streams ([n][H4]), for a drafter that reads them; before keep.
+pub fn streamsTo(d: *Dev, n: usize, out: []f32) !void {
+    std.debug.assert(d.long_round and n <= d.vfw.?.n);
+    try d.gpu.get(out, d.pf.streams);
+}
+
 /// A long round's rows for a walk that takes them in order: head_rows at a time (fewer if
 /// buf holds fewer), and none past the last one asked for's block.
 pub const Rows = struct {

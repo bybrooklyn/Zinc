@@ -57,6 +57,7 @@ pub const Round = struct {
     wide: bool = false, // a long round (spec_copy): its tokens in long, its logits by walkLong
     grew: bool = false, // and it made buffers first
     long: std.ArrayList(u32) = .empty, // [pending | drafts]
+    long_rows: std.ArrayList(f32) = .empty, // the kept tokens' final streams, for an MTP drafter
     lg: []f32 = &.{}, // a grammar masks its rows in place
     rw: []const f32 = &.{},
 
@@ -77,6 +78,7 @@ pub const Round = struct {
         if (r.snap) |*sn| sn.deinit();
         if (r.gdn_rd) |*g| g.deinit();
         r.long.deinit(gpa);
+        r.long_rows.deinit(gpa);
         gpa.free(r.toks.ptr[0..words(r.cap)]);
         gpa.free(r.logits.ptr[0 .. r.logits.len + r.rows.len]);
         gpa.destroy(r);
@@ -760,6 +762,13 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
     // A keep that fails (or cannot run, device gone) loses only the state: the tokens go on
     // into the history and out, then the state is rebuilt from it (replay.zig).
     var lost: ?anyerror = w.lost;
+    if (r.wide and lost == null) if (r.opts) |o| if (o.drafter.accept != null and !o.drafter.taps) {
+        rows = if (longRows(s, r, consumed)) |x| x else |e| blk: {
+            if (!gpuFault(e)) return e;
+            lost = e;
+            break :blk &.{};
+        };
+    };
     if (lost != null) {} else if (r.alt_n > 0) {
         if (s.bd) |*b| b.soloKeep(m, st, @intFromBool(bo > 0), path[0..consumed], consumed) catch |e| {
             lost = e;
@@ -802,7 +811,9 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
         defer s.drafts.leave(t.slot, saved);
         if (o.drafter.taps) { // (a batched or lost round left no taps: it starts again after the next one alone)
             if (r.batched or !r.dev or lost != null) o.drafter.prompt.?(o.drafter.ctx, ss.history.items, false) else o.drafter.accept.?(o.drafter.ctx, path[0..consumed], &.{});
-        } else if (o.drafter.accept) |accept| accept(o.drafter.ctx, path[0..consumed], rows[0 .. consumed * W]);
+        } else if (o.drafter.accept) |accept| {
+            if (rows.len > 0) accept(o.drafter.ctx, path[0..consumed], rows[0 .. consumed * W]) else if (o.drafter.prompt) |f| f(o.drafter.ctx, ss.history.items, false); // (a long round lost its rows)
+        }
         if (!r.wide) recycle(s, r, o);
         if (ss.copy) |*c| if (r.dev and !r.batched and lost == null) {
             const ns = Gpu.now() - r.t0 + r.draft_ns;
@@ -834,6 +845,14 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
         return;
     }
     if (s.emitWatched(t, w.next)) t.next = w.next;
+}
+
+/// The first n final streams of r's long round.
+fn longRows(s: *Scheduler, r: *Round, n: usize) ![]const f32 {
+    const b = if (s.bd) |*b| b else return error.GpuDead;
+    try r.long_rows.resize(s.gpa, n * s.model.cfg.hidden_size * s.model.cfg.hc_count);
+    try verify_dev.streamsTo(b.d, n, r.long_rows.items);
+    return r.long_rows.items;
 }
 
 /// Recycling drafters (Drafter.rows): each verified node and the top token after it.
