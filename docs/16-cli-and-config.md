@@ -229,6 +229,7 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_MTP_WINDOW` | The newest prompt entries the MTP head reads before its first draft (default 256; `0`: all of them, ~0.35 ms each on the CPU). |
 | `ZINC_MTP_HEAD_Q4` | Vulkan only. `0`: the draft vocabulary's rows stay int8 where the trunk is 4-bit. Default: 4-bit too; they only choose drafts, the main model checks each. |
 | `ZINC_MTP_TOP` | Vulkan only. `0`: a draft of the MTP head brings its whole row of logits down and the CPU picks. Default: the GPU picks, and 33 numbers come down. |
+| `ZINC_HC_SLICE` | A prompt chunk's hyper-connections in slices of N tokens (whole 64s), so that they stay in the graphics card's cache; N = 256 gives the same bits as whole on the int8 kernels. Default `0`: whole. |
 | `ZINC_PF_AHEAD` | Vulkan only. `0`: in a prompt, the graphics card waits while a layer's expert picks and new K/V rows come down. Default: it goes on with the experts meanwhile (layers whose experts are all in VRAM). |
 | `ZINC_MTP_XHOST` | Keep the MTP head's routed experts on the CPU (not in VRAM, whatever the plan reserved); otherwise the plan reserves them beside the mirror's first 16K tokens when they fit past the expert cache's floor, and the plan and head lines say when they are on the host instead. |
 | `ZINC_DFLASH_MIX` | With `gen --dflash DIR`: lookup, the DFlash2 drafter and (with `--mtp`) the MTP head as sources; each round takes the one, or the two-branch tree of two, with the most expected tokens a ms (`spec_mix.zig`). |

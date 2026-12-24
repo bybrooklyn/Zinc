@@ -519,6 +519,11 @@ pub fn pfAhead() bool {
     return read("ZINC_PF_AHEAD", bool, notZero);
 }
 
+/// ZINC_HC_SLICE=N: tokens a slice of a prompt chunk's hyper-connections.
+pub fn hcSlice() usize {
+    return read("ZINC_HC_SLICE", usize, integer(usize, 0));
+}
+
 /// ZINC_VK_F16_GEMM=1: a prompt's multiplies on f16 cooperative matrices.
 pub fn vkF16Gemm() bool {
     return read("ZINC_VK_F16_GEMM", bool, switchedOn);

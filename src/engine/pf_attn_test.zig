@@ -660,3 +660,71 @@ test "kvFetchHost: a failed row put leaves AttnState unchanged (no partial commi
     try testing.expect(x.kv_stage != 0);
     _ = hal.Backend.syncStream(gpu.stream) catch {};
 }
+
+test "a prompt's hyper-connections in slices: the same bits as whole" {
+    const gpa = testing.allocator;
+    const mz = @import("model.zig");
+    const pd = @import("prefill_dev.zig");
+    const dt = @import("determinism_test.zig");
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    defer pd.hc_slice_pin = null;
+    pd.pin = 1024;
+    defer pd.pin = null;
+    var w: dt.Wide = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try mz.offload.upload(gpu, &w.model, .{ .reserve = 0 });
+    const dev = try mz.devstep.Dev.init(gpa, gpu, &w.model);
+    defer dev.deinit();
+    var toks: [1500]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(9);
+    for (&toks) |*t| t.* = prng.random().uintLessThan(u32, @intCast(w.model.cfg.vocab_size));
+    var out: [2][]f32 = undefined;
+    for (&out, [_]usize{ 0, 256 }) |*o, slice| {
+        pd.hc_slice_pin = slice;
+        var st = try mz.State.init(gpa, &w.model);
+        defer st.deinit();
+        st.gpu = gpu;
+        st.trunk = dev;
+        st.prefill_chunk = 1024;
+        o.* = try gpa.dupe(f32, (try w.model.prefill(&st, &toks, true, null)).?);
+    }
+    defer for (out) |o| gpa.free(o);
+    try testing.expectEqualSlices(f32, out[0], out[1]);
+    try testing.expect(!gpu.failed);
+}
+
+test "the hyper-connections' int8 multiplies at the real shapes: a slice's floats are the whole chunk's" {
+    const Mat = @import("mat.zig").Mat;
+    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    gpu.act8 = true;
+    var prng = std.Random.DefaultPrng.init(0x51);
+    const r = prng.random();
+    const n = 640; // slices of 256 and 384
+    for ([_][2]usize{ .{ 256, 8192 }, .{ 8192, 256 } }) |rc| {
+        const raw = try a.alloc(u16, rc[0] * rc[1]);
+        for (raw) |*v| v.* = @import("../pack/safetensors.zig").f32ToBf16(r.floatNorm(f32) * 0.02);
+        const m: Mat = .{ .enc = .bf16, .rows = rc[0], .cols = rc[1], .data = std.mem.sliceAsBytes(raw) };
+        try gpu.uploadQ8(m);
+        const x = try a.alloc(f32, n * rc[1]);
+        for (x) |*v| v.* = r.floatNorm(f32);
+        const dx = try gpu.allocF32(x.len);
+        defer gpu.freeDev(dx);
+        const dy = try gpu.allocF32(n * rc[0]);
+        defer gpu.freeDev(dy);
+        try gpu.put(dx, x);
+        var got: [2][]f32 = undefined;
+        for (&got, 0..) |*g, i| {
+            if (i == 0) try gpu.mmDev(m, n, dx, dy) else for ([_][2]usize{ .{ 0, 256 }, .{ 256, 384 } }) |s| try gpu.mmDev(m, s[1], dx + s[0] * rc[1] * 4, dy + s[0] * rc[0] * 4);
+            g.* = try a.alloc(f32, n * rc[0]);
+            try gpu.get(g.*, dy);
+        }
+        try testing.expectEqualSlices(f32, got[0], got[1]);
+    }
+    try testing.expect(!gpu.failed);
+}
