@@ -1082,13 +1082,15 @@ pub const Session = struct {
         const copy = if (d.long and self.st.dev != null) self.longCopy() else null;
         var run: std.ArrayList(u32) = .empty; // a long round's [pending | drafts], room for the next sample
         defer run.deinit(alloc);
+        var run_rows: std.ArrayList(f32) = .empty; // its final streams, for an MTP drafter
+        defer run_rows.deinit(alloc);
         while (produced < budget) {
             const work_start = self.usageNow();
             const round_start = self.st.decodeNow();
             const start_ns = Gpu.now();
             if (copy) |c| if (self.constraint == null or self.constraint.?.forced().len == 0) {
-                if (try self.longRound(alloc, params, stop_id, last, budget - produced - 1, c, &run, logits)) |consumed| {
-                    if (d.accept) |accept| accept(d.ctx, run.items[0..consumed], &.{});
+                if (try self.longRound(alloc, params, stop_id, last, budget - produced - 1, c, &run, logits, if (rows.len > 0) &run_rows else null)) |consumed| {
+                    if (d.accept) |accept| accept(d.ctx, run.items[0..consumed], run_rows.items);
                     if (self.st.decode_profile) |profile| {
                         profile.device_calls += 1;
                         self.spec_stats.draft.rounds += 1;
@@ -1270,7 +1272,7 @@ pub const Session = struct {
     /// Text written again (spec_copy): its next tokens, up to `most`, verified in one round on
     /// the device trunk. run: [last | drafts], the next sample at the count returned, which is
     /// what the state and the history took. Null: no such round pays now.
-    fn longRound(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, last: u32, most: usize, c: *spec.Copy, run: *std.ArrayList(u32), logits: []f32) !?usize {
+    fn longRound(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, last: u32, most: usize, c: *spec.Copy, run: *std.ArrayList(u32), logits: []f32, streams: ?*std.ArrayList(f32)) !?usize {
         const d = self.st.dev.?;
         const t0 = Gpu.now();
         try self.history.append(self.gpa, last);
@@ -1290,6 +1292,10 @@ pub const Session = struct {
         const w = try self.walk(alloc, params, stop_id, run.items, &.{}, null, &rows);
         const consumed = w.position + 1;
         if (self.output == null) try verify_dev.rowTo(d, w.position, self.st.logits);
+        if (streams) |x| {
+            try x.resize(alloc, consumed * self.st.streams.len);
+            try verify_dev.streamsTo(d, consumed, x.items);
+        }
         const cut = self.st.decodeNow();
         try verify_dev.keep(self.model, &self.st, d, 0, run.items, consumed);
         self.spec_stats.device_cutback_ns += self.decodeElapsed(cut);

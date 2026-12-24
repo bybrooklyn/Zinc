@@ -570,7 +570,7 @@ pub const MtpDrafter = struct {
     }
 
     pub fn drafter(self: *MtpDrafter) Drafter {
-        return .{ .ctx = self, .propose = propose, .prompt = prompt, .accept = accept, .mark = mark, .confidence = confidence, .tail = if (self.window > 0) @max(self.window + 1, self.late_min) else 0 };
+        return .{ .ctx = self, .propose = propose, .prompt = prompt, .accept = accept, .mark = mark, .confidence = confidence, .tail = if (self.window > 0) @max(self.window + 1, self.late_min) else 0, .long = true };
     }
 
     fn confidence(ctx: *anyopaque, out: []f32) usize {
