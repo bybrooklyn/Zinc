@@ -4,6 +4,7 @@ const std = @import("std");
 const term = @import("term.zig");
 const notify = @import("notify.zig");
 const btw_zig = @import("btw.zig");
+const beside = @import("beside.zig");
 const shorten = @import("shorten.zig");
 const ed_zig = @import("editor.zig");
 const keys = @import("keys.zig");
@@ -63,6 +64,8 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     term.watchResize();
     leaving.watch();
 
+    var still: beside.Still = .{ .ar = .init(c.gpa) };
+    defer still.ar.deinit();
     var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu }, .waiting = .{ .gpa = c.gpa } };
     defer b.deinit();
     b.far = term.far();
@@ -104,6 +107,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.disp.raw = .{ .ctx = &b, .f = Composer.raw };
     c.steer = .{ .ctx = &b, .f = Composer.take };
     c.away = .{ .ctx = &b, .f = Composer.away };
+    c.still = &still;
     defer {
         c.disp.undock(out);
         c.log = log;
@@ -112,6 +116,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         c.disp.raw = null;
         c.steer = null;
         c.away = null;
+        c.still = null;
         b.dock.stop();
         shutdown.term_end = "";
     }
@@ -630,6 +635,8 @@ const Composer = struct {
                         return x.ask(q, b.c.account);
                     };
                     if (t.len == 0) return b.ed.reset();
+                    if (b.btw) |*x| if (x.made) x.close(); // (it was read)
+                    if (try b.atOnce(t)) return;
                     const l = try b.ed.lift();
                     errdefer l.deinit(gpa);
                     try b.push(.{ .line = l });
@@ -638,6 +645,23 @@ const Composer = struct {
                 else => if (k == .char and k.char.b[0] == ' ' and !b.ed.pasting and !b.ed.searching) try b.pictures(null),
             },
         }
+    }
+
+    /// While Zinc works: what a command has to tell shows now, over the line, and /exit ends the
+    /// chat after this step, as Ctrl+D does. The other commands wait.
+    fn atOnce(b: *Composer, t: []const u8) !bool {
+        const cmd = (if (b.busy) cmds.parse(t) else null) orelse return false;
+        if (cmd == .exit) {
+            b.ed.reset();
+            b.leave(.closed);
+            return true;
+        }
+        const x = if (b.btw) |*x| x else return false;
+        const s = b.c.still orelse return false;
+        if (!beside.tells(cmd) or !s.there.load(.acquire) or b.c.isMessage(t)) return false;
+        b.ed.reset();
+        try x.tell(t, s, .{ .width = b.dock.cols -| 2, .color = b.dock.color, .th = &b.theme });
+        return true;
     }
 
     /// Ctrl+G: the line in the user's editor, its pastes in full. Ctrl+Z has the one before.
@@ -908,7 +932,7 @@ const Composer = struct {
         } else if (b.busy) {
             // (Esc does the nearest thing first: a chat that is scrolled up goes down, a side answer closes)
             const stops = b.dock.below() == 0 and (b.btw == null or b.btw.?.state == .none);
-            v.empty = if (b.eof) "ctrl+c closes it now" else if (b.waiting.lines() > 0) (if (stops) "up edits what waits" ++ text.sep ++ "esc sends it now" else "up edits what waits") else if (stops) "Add a message" ++ text.sep ++ "esc stops it" else "Add a message";
+            v.empty = if (b.eof) "ctrl+c closes it now" else if (b.waiting.lines() > 0) (if (stops) "up changes what waits" ++ text.sep ++ "esc stops the work and sends it" else "up edits what waits") else if (stops) "Add a message" ++ text.sep ++ "esc stops it" else "Add a message";
             v.thought = sb.thought();
             v.spin = b.turn(now);
             const what = if (b.stop.load(.acquire)) "Stopping" else if (b.eof) "Finishing this step, then it closes" else sb.now();
@@ -949,7 +973,7 @@ const Composer = struct {
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
         var aw: std.Io.Writer.Allocating = .init(ar.allocator());
-        if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
+        if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, if (x.made) @max(3, b.dock.rows -| 14) else @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
         v.aside = aw.written();
         var uw: std.Io.Writer.Allocating = .init(ar.allocator());
         b.c.disp.crew.rows(&uw.writer, b.dock.cols, b.dock.color, b.turn(now), now) catch {};
@@ -1304,6 +1328,43 @@ test "chat composer: a line finished during the work is taken; a command and the
     defer x.line.deinit(a);
     try std.testing.expectEqualStrings("/undo", x.line.shown);
     try std.testing.expect(!Composer.stopped(&b));
+}
+
+test "chat composer: while it works a command that tells something is answered at once, /exit ends the chat, the rest waits" {
+    const a = std.testing.allocator;
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
+    var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
+    defer c.deinit();
+    try c.convo.add(.{ .role = .user, .content = "fix the slug" });
+    var still: beside.Still = .{ .ar = .init(a) };
+    defer still.ar.deinit();
+    c.still = &still;
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io, .cols = 100, .rows = 60 }, .ed = .init(a, &hist), .busy = true, .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    b.btw = .{ .gpa = a, .io = c.io, .remote = r };
+    for ("/context\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
+    try std.testing.expectEqual(@as(usize, 1), b.waiting.lines()); // no still of the chat: it waits as before
+    (b.waiting.pop().?).line.deinit(a);
+    still.take(&c);
+    for ([_]struct { []const u8, []const u8 }{ .{ "/context\r", "fix the slug" }, .{ "/help\r", "Shift+Tab" }, .{ "/frob\r", "/frob" } }) |x| {
+        for (x[0]) |ch| if (b.ed.parser.feed(ch)) |k| try b.key(k);
+        b.btw.?.th.?.join();
+        b.btw.?.th = null;
+        var ar: std.heap.ArenaAllocator = .init(a);
+        defer ar.deinit();
+        var w: std.Io.Writer.Allocating = .init(ar.allocator());
+        try b.btw.?.rows(&w.writer, ar.allocator(), 100, 46, false, &b.theme);
+        errdefer std.debug.print("{s}\n", .{w.written()});
+        try std.testing.expect(std.mem.indexOf(u8, w.written(), x[1]) != null);
+        try std.testing.expect(!b.waiting.any() and !Composer.stopped(&b) and b.ed.line().len == 0);
+    }
+    for ("/undo\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
+    try std.testing.expect(b.waiting.lines() == 1 and b.btw.?.state == .none and !b.eof);
+    for ("/exit\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
+    try std.testing.expect(b.eof and b.waiting.lines() == 1 and c.leave.now() and !Composer.stopped(&b)); // the step is finished
 }
 
 test "chat composer: a pasted picture is a word in the line; Backspace takes it whole, history has its path" {

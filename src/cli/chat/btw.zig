@@ -1,6 +1,7 @@
 //! /btw: a quick question beside the work, also while it goes on. It is asked on its own, with
 //! a short account of the chat and no tools; the answer stands over the line until Esc and
-//! never becomes part of the conversation.
+//! never becomes part of the conversation. What a command says while Zinc works stands there too
+//! (beside.zig).
 const std = @import("std");
 const convo = @import("convo.zig");
 const turn = @import("turn.zig");
@@ -8,6 +9,7 @@ const text = @import("text.zig");
 const Remote = @import("remote.zig").Remote;
 const Renderer = @import("render.zig").Renderer;
 const Theme = @import("theme.zig").Theme;
+const beside = @import("beside.zig");
 const Allocator = std.mem.Allocator;
 
 const system =
@@ -55,6 +57,7 @@ pub const Btw = struct {
     answer: std.ArrayList(u8) = .empty,
     state: enum { none, asking, done } = .none,
     stop: std.atomic.Value(bool) = .init(false),
+    made: bool = false, // the answer is a command's, its lines as they will stand
     th: ?std.Thread = null,
 
     pub fn deinit(b: *Btw) void {
@@ -70,6 +73,28 @@ pub const Btw = struct {
         b.question = "";
         b.answer.clearRetainingCapacity();
         b.state = .none;
+        b.made = false;
+    }
+
+    /// The command `line`, answered from a still of the chat.
+    pub fn tell(b: *Btw, line: []const u8, from: *beside.Still, look: beside.Look) !void {
+        b.close();
+        b.question = try b.gpa.dupe(u8, line);
+        b.made = true;
+        b.state = .asking;
+        errdefer b.state = .none;
+        b.th = try std.Thread.spawn(.{}, told, .{ b, from, look });
+    }
+
+    fn told(b: *Btw, from: *beside.Still, look: beside.Look) void {
+        var out: std.Io.Writer.Allocating = .init(b.gpa);
+        defer out.deinit();
+        const cmd = @import("commands.zig").parse(b.question).?;
+        from.say(b.io, cmd, &out.writer, look) catch |e| out.writer.print("{s}\n", .{@errorName(e)}) catch {};
+        b.add(out.written());
+        b.mu.lockUncancelable(b.io);
+        defer b.mu.unlock(b.io);
+        b.state = .done;
     }
 
     /// `acc`: account() of the chat, copied here.
@@ -138,14 +163,19 @@ pub const Btw = struct {
 
     /// Its rows, a '\n' after each: the question, then at most `high` rows of the answer.
     pub fn rows(b: *Btw, w: *std.Io.Writer, a: Allocator, width: usize, high: usize, color: bool, th: *const Theme) !void {
-        if (b.state == .none) return;
+        if (b.state == .none or (b.made and b.state == .asking)) return; // (a command has its words in a moment)
         b.mu.lockUncancelable(b.io);
         defer b.mu.unlock(b.io);
         const off = if (color) "\x1b[0m" else "";
         try w.print("  {s}{f}{s}\n", .{ if (color) "\x1b[1m" else "", text.safe(cut(b.question, width -| 4)), off });
-        const s = std.mem.trim(u8, b.answer.items, " \n");
+        const s = std.mem.trim(u8, b.answer.items, if (b.made) "\n" else " \n");
         if (s.len == 0) return w.print("  {s}{s}{s}\n", .{ if (color) "\x1b[2m" else "", if (b.state == .done) "no answer" else "asking", off });
-        const all = try Renderer.lines(a, text.completePrefix(s), width -| 4, .{ .out = undefined, .color = color, .th = th });
+        const all = if (b.made) blk: {
+            var l: std.ArrayList([]const u8) = .empty;
+            var it = std.mem.splitScalar(u8, s, '\n');
+            while (it.next()) |x| try l.append(a, x);
+            break :blk l.items;
+        } else try Renderer.lines(a, text.completePrefix(s), width -| 4, .{ .out = undefined, .color = color, .th = th });
         for (all[0..@min(all.len, high)]) |l| try w.print("  {s}{s}\n", .{ l, off });
         if (all.len > high) try w.print("  {s}… {d} more rows{s}\n", .{ if (color) "\x1b[2m" else "", all.len - high, off });
         if (b.state == .done) try w.print("  {s}esc closes it{s}\n", .{ if (color) "\x1b[2m" else "", off });

@@ -31,8 +31,13 @@ pub fn command(c: *Chat, arg: []const u8) !void {
     const s = (if (c.coder) |k| k.jobs else null) orelse return c.note("Nothing can run in the background here.", .{});
     var it = std.mem.tokenizeScalar(u8, arg, ' ');
     var word = it.next() orelse {
-        if (s.list.items.len == 0) return c.note("Nothing runs in the background. Ctrl+B sends the running command there.", .{});
-        for (s.list.items) |j| {
+        s.lock(); // (this can be another thread than the one that adds to them: beside.zig)
+        const l = c.gpa.dupe(*@import("../../tools/jobs.zig").Job, s.list.items);
+        s.busy.unlock();
+        const all = try l;
+        defer c.gpa.free(all);
+        if (all.len == 0) return c.note("Nothing runs in the background. Ctrl+B sends the running command there.", .{});
+        for (all) |j| {
             var tb: [16]u8 = undefined;
             const how = if (!j.done.load(.acquire)) "runs" else if (j.got) |r| (if (r.end != .exited) "stopped" else if (r.code == 0) "done" else "failed") else |_| "failed";
             try c.note("job {d}   {s: <8}{s: >8}   {s}", .{ j.id, how, took(&tb, j.ms()), j.name });

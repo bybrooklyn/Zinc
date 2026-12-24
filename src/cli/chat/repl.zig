@@ -183,6 +183,7 @@ pub const Chat = struct {
     /// what was said and done so far, for a side question from the box's thread
     account: []u8 = "",
     account_mu: std.Io.Mutex = .init,
+    still: ?*@import("beside.zig").Still = null, // what commands read while this works
     steer: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?@import("editor.zig").Line } = null,
     /// this exchange: when it began, and the calls it ran
     t0: i96 = 0,
@@ -590,6 +591,8 @@ pub const Chat = struct {
     fn work(c: *Chat, new: ?usize) !void {
         const cuts = c.shortened;
         c.failed = .none;
+        if (c.still) |s| s.take(c);
+        defer if (c.still) |s| s.drop(c.io);
         defer if (!c.leave.mid) journal.done(c);
         c.generate() catch |e| {
             if (c.leave.mid) return e; // its steps are in the journal, for the chat that goes on
@@ -768,12 +771,15 @@ pub const Chat = struct {
     /// was for goes on all the same: a fifth of the context is left.
     fn madeRoom(c: *Chat) !bool {
         c.fresh = trim.since(c.convo.msgs.items, c.counted);
-        if (shorten.due(c)) shorten.run(c, "", null) catch |e| return if (e == error.ReplyFailed) false else e;
+        if (!shorten.due(c)) return true;
+        if (c.still) |s| s.drop(c.io); // another conversation takes this one's place
+        shorten.run(c, "", null) catch |e| return if (e == error.ReplyFailed) false else e;
         return true;
     }
 
     fn tell(c: *Chat) void {
         if (c.away == null) return; // no box
+        if (c.still) |s| s.take(c);
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
         const s = btw.account(arena.allocator(), &c.convo) catch return;
@@ -904,6 +910,7 @@ pub const Chat = struct {
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
         } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .brief = if (r.calls.len > 0 and !paged) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
         if (r.calls.len > 0) {
+            if (c.still) |s| s.take(c); // (the calls can take long)
             if (try c.runCalls(&r)) return true;
             try c.save();
             try c.note("stopped; type a new message to go on", .{});
@@ -983,6 +990,11 @@ pub const Chat = struct {
         const r = if (cmd != null) c.sendSkill(t) else c.send(if (std.mem.startsWith(u8, t, "//")) t[1..] else t);
         r catch |e| if (e != error.ReplyFailed) return e;
         return true;
+    }
+
+    /// "/review", or the name of a skill: a message for the model.
+    pub fn isMessage(c: *const Chat, t: []const u8) bool {
+        return c.asSkill(t) != null or (c.coder != null and cmds.isTask(t));
     }
 
     /// The skill that "/name arguments" runs.
