@@ -11,7 +11,7 @@ pub const Place = enum { keyring, file };
 
 pub const Keys = struct {
     io: std.Io,
-    file: []const u8, // ~/.zinc/keys.json
+    file: []const u8, // ~/.zinc/provider-keys.json (keys.json is the MCP server's)
     /// the keyring's program; "": none (tests use one of their own)
     tool: []const u8 = if (builtin.is_test) "" else switch (builtin.os.tag) {
         .linux, .freebsd, .openbsd, .netbsd => "secret-tool",
@@ -21,6 +21,21 @@ pub const Keys = struct {
     mac: bool = builtin.os.tag == .macos,
     /// a keyring that asks for a password on a screen nobody sees must not hang the chat
     wait_ms: u32 = 60_000,
+
+    /// The keys in `data`, ~/.zinc. For a day this file was called keys.json: one that is ours by
+    /// its shape is taken over, any other is somebody else's and stays as it is.
+    pub fn of(a: Allocator, io: std.Io, data: []const u8) !Keys {
+        const k: Keys = .{ .io = io, .file = try std.fmt.allocPrint(a, "{s}/provider-keys.json", .{data}) };
+        const old = try std.fmt.allocPrint(a, "{s}/keys.json", .{data});
+        if (std.Io.Dir.cwd().access(io, k.file, .{})) |_| return k else |_| {}
+        const s = std.Io.Dir.cwd().readFileAlloc(io, old, a, .limited(1 << 20)) catch return k;
+        const o = got.parse(a, s) orelse return k;
+        if (o.count() == 0) return k;
+        for (o.values()) |v| if (v != .string) return k;
+        writeAtomic(a, io, k.file, s) catch return k;
+        std.Io.Dir.cwd().deleteFile(io, old) catch {};
+        return k;
+    }
 
     /// Keep it, and read it back: a keyring can take a key and not have it.
     pub fn put(k: *const Keys, a: Allocator, id: []const u8, key: []const u8) !Place {
@@ -105,7 +120,7 @@ pub const Keys = struct {
 
     fn load(k: *const Keys, a: Allocator) !?got.Obj {
         const s = std.Io.Dir.cwd().readFileAlloc(k.io, k.file, a, .limited(1 << 20)) catch |e| return if (e == error.FileNotFound) null else e;
-        return got.parse(a, s);
+        return got.parse(a, s) orelse error.BrokenFile; // never written over
     }
 
     fn fileSet(k: *const Keys, a: Allocator, id: []const u8, key: ?[]const u8) !void {
@@ -138,12 +153,12 @@ test "keys: without a keyring in a file for the user alone, and gone again" {
     defer ar.deinit();
     const a = ar.allocator();
     const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const k: Keys = .{ .io = io, .file = try std.fs.path.join(a, &.{ dir, "keys.json" }), .tool = "" };
+    const k: Keys = .{ .io = io, .file = try std.fs.path.join(a, &.{ dir, "provider-keys.json" }), .tool = "" };
     try std.testing.expect(k.get(a, "x") == null);
     try std.testing.expectEqual(Place.file, try k.put(a, "x", "sk-1234"));
     _ = try k.put(a, "y", "sk-5678");
     try std.testing.expectEqualStrings("sk-1234", k.get(a, "x").?);
-    if (builtin.os.tag != .windows) try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast((try tmp.dir.statFile(io, "keys.json", .{})).permissions.toMode())) & 0o777);
+    if (builtin.os.tag != .windows) try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast((try tmp.dir.statFile(io, "provider-keys.json", .{})).permissions.toMode())) & 0o777);
     k.drop(a, "x");
     try std.testing.expect(k.get(a, "x") == null and k.get(a, "y") != null);
     // a keyring's program that is not there, or takes keys and has none: the file
@@ -186,6 +201,37 @@ test "keys: a keyring gets the key through its input, not as an argument" {
     try tmp.dir.writeFile(io, .{ .sub_path = "slow", .data = "#!/bin/sh\nexec sleep 30\n", .flags = .{ .permissions = .fromMode(0o700) } });
     const s: Keys = .{ .io = io, .file = k.file, .tool = try std.fs.path.join(a, &.{ dir, "slow" }), .mac = false, .wait_ms = 100 };
     try std.testing.expectEqual(Place.file, try s.put(a, "x", "sk-1"));
+}
+
+test "keys: the MCP server's keys.json is another's file; our own of that name is taken over" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const theirs = "{\n  \"keys\": [\n    {\n      \"name\": \"laptop\",\n      \"sha256\": \"ab\",\n      \"right\": \"mcp\"\n    }\n  ]\n}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "keys.json", .data = theirs });
+    var k: Keys = try .of(a, io, dir);
+    k.tool = "";
+    _ = try k.put(a, "openrouter", "sk-or-1");
+    try std.testing.expectEqualStrings(theirs, try tmp.dir.readFileAlloc(io, "keys.json", a, .limited(1 << 16)));
+    // and what they write takes none of ours
+    try tmp.dir.writeFile(io, .{ .sub_path = "keys.json", .data = "{\"keys\":[]}" });
+    k = try .of(a, io, dir);
+    k.tool = "";
+    try std.testing.expectEqualStrings("sk-or-1", k.get(a, "openrouter").?);
+    k.drop(a, "openrouter");
+    try std.testing.expectEqualStrings("{\"keys\":[]}", try tmp.dir.readFileAlloc(io, "keys.json", a, .limited(1 << 16)));
+    // ours, from before
+    try tmp.dir.deleteFile(io, "provider-keys.json");
+    try tmp.dir.writeFile(io, .{ .sub_path = "keys.json", .data = "{\"openrouter\":\"sk-or-2\"}" });
+    k = try .of(a, io, dir);
+    k.tool = "";
+    try std.testing.expectEqualStrings("sk-or-2", k.get(a, "openrouter").?);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "keys.json", .{}));
+    if (builtin.os.tag != .windows) try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast((try tmp.dir.statFile(io, "provider-keys.json", .{})).permissions.toMode())) & 0o777);
 }
 
 test "keys: as they are pasted" {

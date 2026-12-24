@@ -133,7 +133,7 @@ pub fn isSecret(path: []const u8) bool {
     var name: []const u8 = "";
     while (it.next()) |x| {
         name = x;
-        for ([_][]const u8{ ".ssh", ".aws", ".gnupg", ".kube", ".azure", ".password-store", ".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".vault-token", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519" }) |s| if (std.ascii.eqlIgnoreCase(x, s)) return true;
+        for ([_][]const u8{ ".ssh", ".aws", ".gnupg", ".kube", ".azure", ".password-store", ".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".vault-token", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "provider-keys.json" }) |s| if (std.ascii.eqlIgnoreCase(x, s)) return true;
     }
     if (std.mem.endsWith(u8, path, "/.git/config")) return true; // a token can be in an address
     if (std.mem.startsWith(u8, name, ".env") and (name.len == 4 or name[4] == '.')) {
@@ -153,7 +153,7 @@ pub fn isSecret(path: []const u8) bool {
 }
 
 test "places: by name and by where links lead" {
-    for ([_][]const u8{ "/h/.ssh/config", "/p/.env", "/p/.env.local", "/p/x.pem", "/p/api_token.txt", "/p/secrets.yml", "/x/.NPMRC", "/x/credentials", "/b/home/.aws/config" }) |s| try std.testing.expect(isSecret(s));
+    for ([_][]const u8{ "/h/.ssh/config", "/p/.env", "/p/.env.local", "/p/x.pem", "/p/api_token.txt", "/p/secrets.yml", "/x/.NPMRC", "/x/credentials", "/b/home/.aws/config", "/h/.zinc/provider-keys.json" }) |s| try std.testing.expect(isSecret(s));
     for ([_][]const u8{ "/p/src/tokenizer.zig", "/p/token.zig", "/p/.env.example", "/p/.envrc", "/etc/passwd", "/p/tokenizer.json", "/p/keys.md" }) |s| try std.testing.expect(!isSecret(s));
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;

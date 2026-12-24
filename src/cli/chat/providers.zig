@@ -180,7 +180,7 @@ fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !void
     list.check(a, &w.wire, &e, key, signin.stopOf(c)) catch |x| if (x == error.Refused) return c.fail("{s} does not take this key", .{e.name});
     const l = models.ask(c, w, &e, key) catch |x| return c.fail("{s}: {s}", .{ e.name, if (x == error.Refused) "it does not take this key" else models.why(x) });
     if (ways[i] == .env) try w.s.connect(.{ .id = e.id, .key = .env }) else {
-        const at = try w.keys.put(a, e.id, key);
+        const at = w.keys.put(a, e.id, key) catch |x| return c.fail("the key could not be kept in {s} ({s})", .{ w.keys.file, @errorName(x) });
         try w.s.connect(.{ .id = e.id, .key = .stored });
         try c.note("{s} is connected. Its key is in {s}{s}.", .{ e.name, if (at == .keyring) "your system's keyring" else w.keys.file, if (at == .keyring) "" else ", which only you can read" });
     }
@@ -214,7 +214,7 @@ fn own(c: *Chat, w: *Who, a: Allocator, show: anytype, url: []const u8) !void {
         else => return c.fail("{s}: {s}", .{ e.name, models.why(x) }),
     } else unreachable;
     if (l.len == 0) return c.fail("{s} has no model to talk to", .{e.name});
-    if (key.len > 0) _ = try w.keys.put(a, e.id, key);
+    if (key.len > 0) _ = w.keys.put(a, e.id, key) catch |x| return c.fail("the key could not be kept in {s} ({s})", .{ w.keys.file, @errorName(x) });
     try w.s.connect(.{ .id = e.id, .name = e.name, .url = e.url, .format = e.format, .key = if (key.len > 0) .stored else .none });
     w.forget(e.id);
     if (!table.here(e.url) and std.mem.startsWith(u8, e.url, "http://")) try c.note("The way to {s} is not encrypted: whoever is between can read along. In your own network that may be fine.", .{e.name});

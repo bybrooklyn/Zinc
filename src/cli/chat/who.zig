@@ -72,7 +72,7 @@ pub const Who = struct {
         w.* = .{ .ar = .init(gpa), .io = io, .data = "", .wire = .init(gpa, io) };
         const a = w.ar.allocator();
         w.data = try a.dupe(u8, data);
-        w.keys = .{ .io = io, .file = try std.fmt.allocPrint(a, "{s}/keys.json", .{data}) };
+        w.keys = try .of(a, io, data);
         w.s = .load(a, io, try std.fmt.allocPrint(a, "{s}/providers.json", .{data}));
     }
 
@@ -276,7 +276,7 @@ pub const Who = struct {
         const qs = [_]Q{.{
             .text = try std.fmt.allocPrint(a, "May Zinc ask {s} for help when it is stuck?", .{who_}),
             .note = "You are asked this once. /providers changes it.",
-            .choices = &.{ .{ .label = yes, .note = "It sends the problem and the pieces of code it picks. Files with logins stay here." }, .{ .label = "No, it works alone" } },
+            .choices = &.{ .{ .label = yes, .note = "It sends the problem and the pieces of code it picks. Logins that Zinc recognizes are taken out." }, .{ .label = "No, it works alone" } },
             .other = "",
         }};
         const got = try f(sink.ctx, a, &qs) orelse return false;
