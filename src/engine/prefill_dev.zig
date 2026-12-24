@@ -18,6 +18,7 @@ const hyper = @import("hyper.zig");
 const attn = @import("attn.zig");
 const moe = @import("moe.zig");
 const xpf = @import("xpf.zig");
+const exact = @import("exact.zig");
 const xc = @import("xpf_cost.zig");
 const PfAttn = @import("pf_attn.zig").PfAttn;
 const PfSel = @import("pf_sel.zig").PfSel;
@@ -1200,6 +1201,7 @@ fn promptMs(xs: ?*const xpf.XPf, c: anytype, n_tok: usize, per: usize, layers: u
 
 /// Whether a chunk of n streams its experts at less modelled time than the CPU takes them.
 fn streamPays(xs: ?*const xpf.XPf, c: anytype, n: usize) bool {
+    if (exact.on()) return true;
     return layerMs(xs, c, n, true) < layerMs(xs, c, n, false);
 }
 
@@ -1246,7 +1248,7 @@ fn resCount(m: *const Model, d: *const Dev) usize {
 fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usize, head: usize) Plan {
     plan_xb = modelExpertBytes(m);
     const can_lend = head > 0 and n_tok >= lend_min;
-    const pinned: ?usize = if (std.c.getenv("ZINC_PREFILL_CHUNK")) |v| @max(1, std.fmt.parseInt(usize, std.mem.span(v), 10) catch per) else pin;
+    const pinned: ?usize = if (std.c.getenv("ZINC_PREFILL_CHUNK")) |v| @max(1, std.fmt.parseInt(usize, std.mem.span(v), 10) catch per) else pin orelse if (exact.on()) exact.chunk else null;
     const hooks = st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts;
     const opts = xpf.Opts.fromEnv();
     const can_stream = !d.xpf_off and !hooks and opts != null;

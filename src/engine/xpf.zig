@@ -144,7 +144,9 @@ pub const Opts = struct {
         var o: Opts = .{};
         if (env("ZINC_XPF_MIN")) |v| o.min_tokens = std.fmt.parseInt(usize, v, 10) catch o.min_tokens;
         if (env("ZINC_XPF_PIECE")) |v| o.piece = @max(1, std.fmt.parseInt(usize, v, 10) catch o.piece);
-        if (env("ZINC_XPF_CPU")) |v| o.cpu = std.math.clamp(std.fmt.parseFloat(f32, v) catch 0, 0, 1);
+        if (env("ZINC_XPF_CPU")) |v| {
+            o.cpu = std.math.clamp(std.fmt.parseFloat(f32, v) catch 0, 0, 1);
+        } else if (@import("exact.zig").on()) o.cpu = 0;
         if (env("ZINC_XPF_PIN")) |v| o.pin = !std.mem.eql(u8, v, "0");
         if (env("ZINC_XPF_MB")) |v| o.mb = std.fmt.parseInt(u64, v, 10) catch null;
         if (std.c.getenv("ZINC_XPF_HOT")) |v| o.hot = std.mem.span(v);

@@ -28,7 +28,8 @@ pub fn ids(a: std.mem.Allocator, cfg: http.ServerConfig) ![]const u32 {
     return all[0 .. all.len - open_turn.len];
 }
 
-fn off() bool {
+pub fn off() bool {
+    if (@import("../engine/exact.zig").on()) return true;
     const v = std.c.getenv("ZINC_WARM") orelse return false;
     return std.mem.eql(u8, std.mem.span(v), "0");
 }

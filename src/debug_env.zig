@@ -39,6 +39,11 @@ fn read(comptime name: [:0]const u8, comptime T: type, comptime parse: fn (?[:0]
     return Cache.value;
 }
 
+fn switchedOn(value: ?[:0]const u8) bool {
+    const v = value orelse return false;
+    return v.len > 0 and !std.mem.eql(u8, v, "0");
+}
+
 fn present(value: ?[:0]const u8) bool {
     return value != null;
 }
@@ -401,6 +406,11 @@ pub fn pfGather() ?bool {
 
 pub fn pfGpuprep() bool {
     return read("ZINC_PF_GPUPREP", bool, notZero);
+}
+
+/// ZINC_EXACT=1: runs that repeat word for word (engine/exact.zig).
+pub fn exact() bool {
+    return read("ZINC_EXACT", bool, switchedOn);
 }
 
 pub fn pfGsel() bool {

@@ -216,13 +216,21 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     }
     const n_layers = debug_env.benchLayers();
     const vocab = debug_env.benchVocab() orelse full_vocab / 4;
-    var model = try build(gpa, n_layers, vocab, null);
+    const rep = args.len > 0 and std.mem.eql(u8, args[0], "repeat");
+    var model = try build(gpa, n_layers, vocab, if (rep) 16 else null); // (other experts give other sums)
     defer model.deinit();
+    if (rep) gpu.spec.model = engine.descr.match(&model.cfg); // the kernels serve takes
     const bf = debug_env.benchBf16(); // trunk in bf16, not int8
     const s = try engine.offload.upload(gpu, &model, .{ .reserve = 0, .q8 = !bf, .classes = false });
     if (s.skipped_bytes > 0) {
         try out.print("zn bench step: {d} MB did not fit in VRAM\n", .{s.skipped_bytes >> 20});
         return 1;
+    }
+    if (rep) {
+        const pool = try engine.Pool.create(gpa, io, debug_env.benchThreads());
+        defer pool.destroy();
+        try @import("step_repeat.zig").run(gpa, &model, gpu, pool, out);
+        return 0;
     }
     const dev = try engine.devstep.Dev.init(gpa, gpu, &model);
     defer dev.deinit();
@@ -242,7 +250,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         const modes = @import("step_modes.zig");
         const r = debug_env.benchSteps() orelse 64;
         if (std.mem.eql(u8, args[0], "defer")) try modes.deferSweep(gpa, &model, &st, dev, r, out) else if (std.mem.eql(u8, args[0], "streams")) try modes.streams(gpa, &model, dev, pool, r, out) else if (std.mem.eql(u8, args[0], "rounds")) try @import("step_rounds.zig").run(gpa, &model, &st, dev, out) else {
-            try out.writeAll("zn bench step [defer|streams|rounds]\n");
+            try out.writeAll("zn bench step [defer|streams|rounds|repeat]\n");
             return 1;
         }
         return 0;

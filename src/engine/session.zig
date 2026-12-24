@@ -248,6 +248,7 @@ pub const Session = struct {
     /// than `have` tokens and reading it beats prefilling the difference.
     /// wiped: a load failed after the state was forgotten (nothing in memory is left).
     fn convRestore(self: *Session, prompt: []const u32, have: usize) enum { no, yes, wiped } {
+        if (@import("exact.zig").on()) return .no;
         const cost: prefix_cache.Cost = if (self.prefixes) |pc| pc.cost else .{};
         const spill = if (self.prefixes) |pc| pc.spill else null;
         var cs: *ConvStore = undefined;
@@ -1010,6 +1011,7 @@ pub const Session = struct {
 
     /// The drafter of long copied runs, made on use (null: switched off).
     pub fn longCopy(self: *Session) ?*spec.Copy {
+        if (@import("exact.zig").on()) return null; // (its length is picked by time)
         if (self.copy == null and debug_env.longLookup()) self.copy = spec.Copy.init(self.gpa);
         return if (self.copy) |*c| c else null;
     }

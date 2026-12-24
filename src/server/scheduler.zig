@@ -1595,6 +1595,7 @@ test {
     _ = @import("stop_sched_test.zig");
     _ = @import("guard_sched_test.zig");
     _ = @import("think_sched_test.zig");
+    _ = @import("exact_test.zig");
     _ = after_sleep;
     _ = @import("disk_sched_test.zig");
     _ = @import("spill_sched_test.zig");

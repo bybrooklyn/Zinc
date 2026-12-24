@@ -20,6 +20,7 @@ pub const TimeCap = struct { seconds: u32 = 0, rate_x10: u32 = 0 };
 
 /// ZINC_THINK_SECONDS (90: about 900 tokens at 10 tok/s), else think_seconds; 0: off.
 pub fn seconds() u32 {
+    if (@import("../engine/exact.zig").on()) return 0;
     const v = std.c.getenv("ZINC_THINK_SECONDS") orelse return think_seconds;
     return std.fmt.parseInt(u32, std.mem.span(v), 10) catch think_seconds;
 }
