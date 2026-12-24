@@ -6,6 +6,7 @@
 
 #define DS2_B 7
 #define DS2_H 2048
+#define DS2_LIST 2052 // target positions a layer reads at most, and one
 
 __device__ __forceinline__ float ds2Sig(float x) { return 1.f / (1.f + __expf(-x)); }
 __device__ __forceinline__ float ds2Silu(float x) { return x * ds2Sig(x); }
@@ -97,8 +98,46 @@ extern "C" __global__ void __launch_bounds__(256) ds2_qk(const float *qin, const
     else k[((size_t)r * 2 + h - 16) * 256 + t] = v;
 }
 
-// The target's K and V rows at lo..hi-1 as bf16, [pos - lo][2][256], from its int8 rows (256 codes, a float
-// scale per 32) or NVFP4 ones (E2M1 codes, an E4M3 scale per 16, the row's float). Grid (2048, 2), 256 threads.
+// The groups of 4 tokens (sel, kb a row, ascending) that rows of the target's attention picked, kept for the
+// drafter: the next layer writes over sel. A block a row, 256 threads.
+extern "C" __global__ void ds2_keep(const unsigned *sel, unsigned *out, unsigned kb) {
+    for (unsigned i = threadIdx.x; i < kb; i += 256) out[blockIdx.x * kb + i] = sel[blockIdx.x * kb + i];
+}
+
+// The target positions each of the 5 layers reads: lst [5][DS2_LIST], cnt [5]. Of a context of at[1] tokens past
+// 2048, the first 384 groups that row at[2] of the target's attention picked before the last 512 tokens, then those
+// tokens (the tail starts at a group). Without picks (at[3] = 0) or in a shorter context: at[0] to the end.
+// kept [5][rows][kb], kb <= 512. A block a layer, 512 threads.
+extern "C" __global__ void __launch_bounds__(512) ds2_pick(const unsigned *kept, const unsigned *at, unsigned kb, unsigned rows,
+                                                          unsigned *lst, unsigned *cnt) {
+    __shared__ unsigned mask[16];
+    const unsigned l = blockIdx.x, t = threadIdx.x, pos = at[1];
+    lst += l * DS2_LIST;
+    if (at[3] == 0 || pos <= 2048) {
+        for (unsigned p = at[0] + t; p < pos; p += 512) lst[p - at[0]] = p;
+        if (t == 0) cnt[l] = pos - at[0];
+        return;
+    }
+    const unsigned tail = (pos - 512) & ~3u, g = t < kb ? kept[((size_t)l * rows + at[2]) * kb + t] : ~0u;
+    const bool ok = g < tail / 4;
+    const unsigned m = __ballot_sync(0xffffffffu, ok);
+    if ((t & 31) == 0) mask[t / 32] = m;
+    __syncthreads();
+    unsigned before = __popc(mask[t / 32] & ((1u << (t & 31)) - 1)), n = 0;
+    for (unsigned w = 0; w < 16; w++) {
+        const unsigned c = __popc(mask[w]);
+        if (w < t / 32) before += c;
+        n += c;
+    }
+    n = min(n, 384u);
+    if (ok && before < n)
+        for (unsigned i = 0; i < 4; i++) lst[before * 4 + i] = g * 4 + i;
+    for (unsigned p = tail + t; p < pos; p += 512) lst[n * 4 + p - tail] = p;
+    if (t == 0) cnt[l] = n * 4 + pos - tail;
+}
+
+// The target's K and V rows at lst's positions as bf16, [i][2][256], from its int8 rows (256 codes, a float
+// scale per 32) or NVFP4 ones (E2M1 codes, an E4M3 scale per 16, the row's float). Grid (DS2_LIST, 2), 256 threads.
 __device__ __forceinline__ unsigned short ds2ToBf(float v) {
     const unsigned u = __float_as_uint(v);
     return (unsigned short)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
@@ -108,30 +147,29 @@ __device__ __forceinline__ float ds2KvAt(const unsigned char *r, unsigned t, boo
     return ad_e2m1f(r[t / 2] >> 4 * (t & 1)) * ad_e4m3f(r[128 + t / 16]) * *(const float *)(r + 144);
 }
 extern "C" __global__ void __launch_bounds__(256) ds2_kv(const unsigned char *K, const unsigned char *V, unsigned short *ok,
-                                                        unsigned short *ov, const unsigned *at, unsigned eight) {
-    const unsigned p = at[0] + blockIdx.x, t = threadIdx.x;
-    if (p >= at[1]) return;
-    const size_t from = ((size_t)p * 2 + blockIdx.y) * (eight ? 288 : 148), to = ((size_t)blockIdx.x * 2 + blockIdx.y) * 256 + t;
+                                                        unsigned short *ov, const unsigned *lst, const unsigned *cnt, unsigned eight) {
+    const unsigned t = threadIdx.x;
+    if (blockIdx.x >= *cnt) return;
+    const size_t from = ((size_t)lst[blockIdx.x] * 2 + blockIdx.y) * (eight ? 288 : 148), to = ((size_t)blockIdx.x * 2 + blockIdx.y) * 256 + t;
     ok[to] = ds2ToBf(ds2KvAt(K + from, t, eight));
     ov[to] = ds2ToBf(ds2KvAt(V + from, t, eight));
 }
 
-// One query head over the target's own keys at positions lo..hi-1 (bf16 [pos][2][256], from lo on if cut), the block's
-// keys 0..row and the learned sink: out [7][16][256] gated, stats [7][32] = the sink's share, then
-// tanh(lse / 10). Grid (16, 7), 256 threads; hi - lo <= 2048.
+// One query head over the target's own keys at lst's cnt positions (bf16 [pos][2][256]; without lst: K's and V's first
+// cnt rows), the block's keys 0..row and the learned sink: out [7][16][256] gated, stats [7][32] = the sink's share,
+// then tanh(lse / 10). Grid (16, 7), 256 threads.
 extern "C" __global__ void __launch_bounds__(256) ds2_attn(const float *q, const float *kb, const float *vb, const float *qin,
                                                           const unsigned short *K, const unsigned short *V, const float *sink,
-                                                          float *out, float *stats, const unsigned *at, unsigned cut) {
-    const unsigned lo = cut ? 0 : at[0], hi = at[1] - (cut ? at[0] : 0);
-    __shared__ float qq[256], sc[2048 + 8], part[8][256];
-    const unsigned r = blockIdx.y, h = blockIdx.x, t = threadIdx.x, g = h / 8, n = hi - lo, nk = n + r + 1;
+                                                          float *out, float *stats, const unsigned *lst, const unsigned *cnt) {
+    __shared__ float qq[256], sc[DS2_LIST + 8], part[8][256];
+    const unsigned r = blockIdx.y, h = blockIdx.x, t = threadIdx.x, g = h / 8, n = *cnt, nk = n + r + 1;
     qq[t] = q[((size_t)r * 16 + h) * 256 + t] * 0.0625f;
     __syncthreads();
     float mx = -INFINITY;
     for (unsigned j = t; j < nk; j += 256) {
         float s = 0.f;
         if (j < n) {
-            const uint4 *k = (const uint4 *)(K + ((size_t)(lo + j) * 2 + g) * 256);
+            const uint4 *k = (const uint4 *)(K + ((size_t)(lst ? lst[j] : j) * 2 + g) * 256);
             for (unsigned i = 0; i < 32; i++) {
                 const uint4 w = k[i];
                 const float *a = qq + i * 8;
@@ -163,7 +201,7 @@ extern "C" __global__ void __launch_bounds__(256) ds2_attn(const float *q, const
     for (unsigned j = sh; j < n; j += 8) {
         const float p = sc[j];
         if (p < 1e-9f) continue;
-        const uint4 w = *(const uint4 *)(V + ((size_t)(lo + j) * 2 + g) * 256 + d8 * 8);
+        const uint4 w = *(const uint4 *)(V + ((size_t)(lst ? lst[j] : j) * 2 + g) * 256 + d8 * 8);
         a[0] += p * __uint_as_float(w.x << 16), a[1] += p * __uint_as_float(w.x & 0xffff0000u);
         a[2] += p * __uint_as_float(w.y << 16), a[3] += p * __uint_as_float(w.y & 0xffff0000u);
         a[4] += p * __uint_as_float(w.z << 16), a[5] += p * __uint_as_float(w.z & 0xffff0000u);
