@@ -131,6 +131,8 @@ pub fn utf8Clean(a: std.mem.Allocator, s: []const u8) ![]const u8 {
 pub fn cpWidth(cp: u21) usize {
     if (cp < 0x20 or cp == 0x7f) return 0;
     if (cp >= 0x300 and cp < 0x370) return 0;
+    if ((cp >= 0x483 and cp <= 0x487) or (cp >= 0x591 and cp <= 0x5bd)) return 0; // marks, too
+    if (cp == 0x10eeee) return 1; // a cell of a picture (pictures.zig), whose marks say which
     if (cp == 0x200b or cp == 0x200c or cp == 0x200d or (cp >= 0xfe00 and cp <= 0xfe0f)) return 0;
     const wide = (cp >= 0x1100 and cp <= 0x115f) or (cp >= 0x2e80 and cp <= 0xa4cf) or
         (cp >= 0xac00 and cp <= 0xd7a3) or (cp >= 0xf900 and cp <= 0xfaff) or
@@ -212,6 +214,7 @@ test "widths and incomplete tails" {
     try std.testing.expectEqual(@as(usize, 6), width("✅⚡❌"));
     try std.testing.expectEqual(@as(usize, 2), width("☺♥")); // text-presentation: narrow
     try std.testing.expectEqual(@as(usize, 1), width("e\u{301}"));
+    try std.testing.expectEqual(@as(usize, 2), width("\u{10eeee}\u{305}\u{36f}\u{10eeee}\u{483}\u{59d}"));
     for (0..256) |c| try std.testing.expectEqual(if (c < 0x80) cpWidth(@intCast(c)) else 1, seqWidth(&.{@intCast(c)}));
     try std.testing.expectEqualStrings("a", completePrefix("a\xe6\x97"));
     try std.testing.expectEqualStrings("a日", completePrefix("a日"));

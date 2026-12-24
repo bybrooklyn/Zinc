@@ -173,3 +173,22 @@ test "pictures: one passes the dock in one piece" {
     try testing.expect(alone.len > 8192); // more than the dock's buffer, and than one piece
     try testing.expect(std.mem.indexOf(u8, got.items, alone) != null);
 }
+
+test "pictures: every mark that names a cell takes no room, so two wide pictures keep their rows" {
+    const a = testing.allocator;
+    var s: @import("screen.zig").Screen = .{ .gpa = a, .width = 100 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    defer past.deinit(a);
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(a);
+    for (0..2) |_| {
+        try line.appendSlice(a, " │");
+        for (pictures.marks) |m| try line.print(a, "\u{10eeee}{u}{u}", .{ pictures.marks[0], m });
+        try line.appendSlice(a, "│");
+    }
+    try testing.expectEqual(2 * (pictures.marks.len + 3), @import("text.zig").width(line.items));
+    try line.append(a, '\n');
+    try s.add(line.items, &past);
+    try testing.expectEqual(@as(usize, 1), s.rows.items.len);
+}
