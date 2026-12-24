@@ -187,4 +187,5 @@ fn adviseChunk(_: void, fd: c_int, off: usize, len: usize) void {
 
 test {
     _ = @import("pf_warm_test.zig");
+    _ = @import("moe_split_test.zig");
 }

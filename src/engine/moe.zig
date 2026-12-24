@@ -791,7 +791,7 @@ fn bpSplit(c: *const Config, pl: *Pool, bp: bpx.Layer, b: *const Batch, n: usize
     const g2 = bpx.actGroups(I);
     for (list[0..na]) |e| for (b.order[b.start[e]..b.start[e + 1]]) |slot| {
         const gu = b.sgu[slot * 2 * I ..][0 .. 2 * I];
-        for (gu[0..I], gu[I..]) |*a, u| a.* = silu(a.*) * u;
+        for (gu[0..I], gu[I..]) |*a, u| a.* = math.siluX(a.*) * u;
         bpx.quantRot(bpx.dnSigns(bp), gu[0..I], b.saq[slot * I ..][0..I], b.ssum[slot * g2 ..][0..g2], b.ssc[slot * g2 ..][0..g2]);
     };
     job.down = true;
