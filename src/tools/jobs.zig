@@ -19,7 +19,7 @@ pub const Job = struct {
     ask_ctx: *anyopaque,
     got: anyerror!shell.Out = error.Unfinished,
     log: shell.Log = .{},
-    over: [2]std.c.fd_t = .{ -1, -1 }, // a byte once it ended
+    over: [2]std.c.fd_t = undefined, // a byte once it ended (never on Windows: `start` refuses there)
     done: Flag = .init(false),
     halt: Flag = .init(false),
     late: bool = false, // halted by its time limit
@@ -35,6 +35,7 @@ pub const Job = struct {
     }
 
     fn work(j: *Job) void {
+        if (comptime win) return;
         j.got = shell.run(j.ar.allocator(), j.io, j.o);
         j.done.store(true, .release);
         _ = std.c.write(j.over[1], "x", 1);
@@ -79,6 +80,7 @@ pub const Job = struct {
 
     /// Ends it and frees it. Its thread sees the wish within 50 ms.
     pub fn drop(j: *Job) void {
+        if (comptime win) return;
         j.halt.store(true, .release);
         j.thread.join();
         for (j.over) |fd| _ = std.c.close(fd);
@@ -115,6 +117,7 @@ pub const Jobs = struct {
     }
 
     pub fn start(s: *Jobs, name: []const u8, o: shell.Options) !*Job {
+        if (comptime win) return error.BwrapMissing;
         var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         errdefer ar.deinit();
         const a = ar.allocator();
@@ -133,7 +136,6 @@ pub const Jobs = struct {
         j.o.stop_ctx = j;
         j.o.timeout_s = 24 * 3600; // `wait` has the limit
         j.o.log = &j.log;
-        if (win) return error.BwrapMissing;
         if (std.c.pipe(&j.over) != 0) return error.SystemResources;
         errdefer for (j.over) |fd| {
             _ = std.c.close(fd);
@@ -145,6 +147,7 @@ pub const Jobs = struct {
 
     /// Until it ends (true: read `got`, then `drop` it) or goes to the background (false).
     pub fn wait(s: *Jobs, j: *Job, w: Wait) !bool {
+        if (comptime win) return true;
         if (w.leave != null) s.key.store(false, .release); // pressed before this one
         s.waits.store(w.leave != null, .release);
         defer s.waits.store(false, .release);
