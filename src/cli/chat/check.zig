@@ -323,6 +323,8 @@ fn see(c: *Coder, a: Allocator, cmd: []const u8, h: How, sink: Sink) !?Seen {
         .look = h.look,
         .over = h.over,
         .out = .all,
+        .held = c.held,
+        .fixed = if (c.hooks) |x| try x.scripts(a) else &.{},
         .net = if (!h.net) .none else if (c.web or c.private) .ask else .open, // as there: it decides which crates cargo sees
         .timeout_s = h.limit_s,
         .stop = sink.stop,

@@ -158,3 +158,47 @@ test "check: what a look at one file alone gets wrong is not told" {
         try testing.expect(std.mem.indexOf(u8, (try check.change(&b.k, a, q.plan, quiet)).text, "\nb.c:1:") != null);
     }
 }
+
+/// A tsc of the project's own, which it was seen to run: `text` is what it does.
+fn ownTsc(b: *Bench, in: []const u8, text: []const u8) !void {
+    const a = b.ar.allocator();
+    const at = try std.fs.path.join(a, &.{ in, "node_modules/.bin/tsc" });
+    try b.tmp.dir.createDirPath(io, std.fs.path.dirname(at).?);
+    try b.tmp.dir.writeFile(io, .{ .sub_path = at, .data = try std.mem.concat(a, u8, &.{ "#!/bin/bash\n", text }), .flags = .{ .permissions = .fromMode(0o755) } });
+}
+
+test "check: what it runs of the project cannot change a hook's script, which runs outside the sandbox" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var b: Bench = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    try ownTsc(&b, "p", "echo changed > tools/guard.sh; touch ran\n");
+    for ([_][2][]const u8{ .{ "tsconfig.json", "{}" }, .{ "src/a.ts", "// one\n" }, .{ "tools/guard.sh", "guard\n" } }) |f| try b.put(f[0], f[1]);
+    var h: @import("hooks.zig").Hooks = .{ .root = b.k.project.root, .all = &.{.{ .event = .Stop, .command = "sh tools/guard.sh", .files = &.{try std.fs.path.join(a, &.{ b.k.project.root, "tools/guard.sh" })} }} };
+    b.k.hooks = &h;
+    b.k.checks.saw("npx tsc --noEmit", 300);
+    _ = try b.edit("src/a.ts", "one", "two");
+    try b.tmp.dir.access(io, "p/ran", .{}); // it did run
+    try testing.expectEqualStrings("guard\n", try b.tmp.dir.readFileAlloc(io, "p/tools/guard.sh", a, .limited(100)));
+}
+
+test "check: nothing runs in a folder that took the project's place" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Bench = undefined;
+    try b.init();
+    defer b.deinit();
+    try b.put("tsconfig.json", "{}");
+    try b.put("src/a.ts", "// one\n");
+    try ownTsc(&b, "p", "true\n");
+    try ownTsc(&b, "other", "touch ran\n");
+    const held = try @import("../../tools/held.zig").Held.of(io, b.k.project.root);
+    defer held.close(io);
+    b.k.held = held;
+    b.k.checks.saw("npx tsc --noEmit", 300);
+    const plan = (try b.k.project.planEdit(b.ar.allocator(), "src/a.ts", "one", "two")).plan;
+    try b.tmp.dir.rename("p", b.tmp.dir, "old", io);
+    try b.tmp.dir.symLink(io, "other", "p", .{});
+    _ = check.change(&b.k, b.ar.allocator(), plan, quiet) catch {};
+    try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "other/ran", .{}));
+}
