@@ -776,10 +776,16 @@ pub const Chat = struct {
         return if (c.lastExchange()) |i| i + 1 else c.convo.msgs.items.len;
     }
 
-    /// The last step failed: it may think longer about the next.
+    /// A command of the last step failed: it may think longer about the next. (A search without
+    /// a hit ends with 1 too, and is none.)
     fn troubled(c: *const Chat) bool {
-        const m = c.convo.last() orelse return false;
-        return m.role == .tool and (std.mem.indexOf(u8, m.content, "\n[exit ") != null and std.mem.indexOf(u8, m.content, "\n[exit 0]") == null);
+        const l = c.convo.msgs.items;
+        var i = l.len;
+        while (i > 0 and l[i - 1].role == .tool) : (i -= 1) {
+            const s = l[i - 1].step orelse continue;
+            if (!s.ok and std.mem.indexOf(u8, l[i - 1].content, "[exit ") != null) return true;
+        }
+        return false;
     }
 
     /// The reply holds a plan: start it, change it, or go on planning.

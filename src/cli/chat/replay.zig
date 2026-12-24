@@ -184,7 +184,7 @@ fn older(a: Allocator, name: []const u8, args: std.json.ObjectMap, got_in: []con
     if (std.mem.eql(u8, name, "run_command")) {
         const nl = std.mem.lastIndexOfScalar(u8, got, '\n');
         const end = got[if (nl) |n| n + 1 else 0..];
-        const ok = std.mem.eql(u8, end, "[exit 0]");
+        const ok = std.mem.startsWith(u8, end, "[exit 0]") or std.mem.startsWith(u8, end, "[exit 0,");
         const body = got[0 .. nl orelse 0];
         const cmd = cs.str(args, "command") orelse "";
         return .{

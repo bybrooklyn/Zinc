@@ -460,8 +460,8 @@ const soft =
 ;
 
 /// Programs that only read what they are given; the paths are looked at too.
-const reads = " cat head tail wc nl tac cut tr rev fold fmt grep egrep fgrep zgrep diff cmp comm cksum md5sum sha1sum sha256sum sha512sum b2sum strings od hexdump column paste join expand rg find fd fdfind sort uniq jq sed awk gawk mawk date ";
-const lists = " ls dir du df stat file tree realpath readlink basename dirname which whereis type test [ echo printf true false : pwd whoami id uname nproc free uptime lscpu lsblk arch groups sleep wait exit unset shift return seq ";
+pub const reads = " cat head tail wc nl tac cut tr rev fold fmt grep egrep fgrep zgrep diff cmp comm cksum md5sum sha1sum sha256sum sha512sum b2sum strings od hexdump column paste join expand rg find fd fdfind sort uniq jq sed awk gawk mawk date ";
+pub const lists = " ls dir du df stat file tree realpath readlink basename dirname which whereis type test [ echo printf true false : pwd whoami id uname nproc free uptime lscpu lsblk arch groups sleep wait exit unset shift return seq ";
 /// ... and these change it.
 const writes = " mv ln install truncate touch mkdir rmdir chmod chown chgrp rsync tar unzip zip gzip gunzip xz unxz zstd bzip2 7z patch tee split csplit mktemp mkfifo rm unlink trash trash-put gio ";
 

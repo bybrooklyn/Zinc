@@ -247,6 +247,8 @@ terminal's process, not in the server.
   last `tail`, or into a last `head` behind a test or a build, is kept beside it (tools/untail.zig). When
   the command failed or was stopped, the result has all of it, up to 32 KB, and says so; of more it names
   the file. One that went well is cut as the model asked. A pipe that does more is left as it is.
+- The exit line says when nothing was printed (`[exit 0, and it printed nothing]`): a test file without a
+  main passes for a test, else. A `grep` or `diff` that ends with 1 is no failure (chat/exit_line.zig).
 - `/tmp` in a command is the chat's own and lasts as long as the chat. A background process ends
   with its command, and the result says so.
 - **On Linux** the project's folders go into the sandbox as open files (tools/binds.zig), so a command that

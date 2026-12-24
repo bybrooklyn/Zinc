@@ -457,6 +457,40 @@ test "coder: a command is waited for two minutes at most, however long the model
     try has(g.s.seen.items[1], "It is still running and goes on in the background as job 1.");
 }
 
+test "coder: how a command ended: nothing printed is said, a search without a hit is no failure, a test that failed is" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const T = struct { []const u8, []const u8, []const u8, []const u8 }; // the command, its end, its room to think after a change, how it stands
+    const all = [_]T{
+        .{ "true", "\"[exit 0, and it printed nothing]\"", "1024", "Ran true" },
+        .{ "echo ===; grep x made", "===\\n[exit 1]", "1024", "Ran grep x made" },
+        .{ "grep x made", "\"[exit 1: no match]\"", "1024", "Ran grep" },
+        .{ "(echo a; echo b; exit 2) | tail -1", "[It failed, so all of it is here and not only the last 1 lines.]\\na\\nb\\n[exit 2]", "4096", "exit 2" },
+    };
+    try g.init(&.{
+        comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"made\\\",\\\"content\\\":\\\"y\\\"}" }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"" ++ all[0][0] ++ "\\\"}" }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"" ++ all[1][0] ++ "\\\"}" }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"" ++ all[2][0] ++ "\\\"}" }}),
+        // the one that failed is not the last of its reply
+        comptime calls(&.{ .{ "run_command", "{\\\"command\\\":\\\"" ++ all[3][0] ++ "\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"made\\\"}" } }),
+        says("ok"),
+    });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    g.c.convo.think = .auto;
+    try g.c.send("go");
+    for (all, 2..) |t, i| {
+        errdefer std.debug.print("{s}\n", .{t[0]});
+        try has(g.s.seen.items[i], t[1]);
+        try has(g.s.seen.items[i], try std.fmt.allocPrint(a, "\"thinking_budget\": {s}", .{t[2]}));
+        try has(g.out.written(), t[3]);
+    }
+}
+
 test "coder: what stands before the next message goes ahead of it, the same bytes, for no token" {
     if (win) return error.SkipZigTest;
     var g: Rig = undefined;

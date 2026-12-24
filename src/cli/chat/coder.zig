@@ -29,6 +29,7 @@ const hooks_zig = @import("hooks.zig");
 const plugins_zig = @import("plugins.zig");
 const places = @import("places.zig");
 const check = @import("check.zig");
+const exit_line = @import("exit_line.zig");
 const settings = @import("../../tools/settings.zig");
 const judge = @import("judge.zig");
 const allowed = @import("allowed.zig");
@@ -772,6 +773,8 @@ pub const Coder = struct {
             } else try c.project.undo.add(.{ .stays = stays.items });
         }
         const r = ran catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+        const no_hit = r.end == .exited and try exit_line.noHit(a, cmd, r.code);
+        const good = r.end == .exited and (r.code == 0 or no_hit);
         const end = switch (r.end) {
             .exited => try std.fmt.allocPrint(a, "exit {d}", .{r.code}),
             .timeout => try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}),
@@ -784,10 +787,10 @@ pub const Coder = struct {
         if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         return .{
-            .ok = r.end == .exited and r.code == 0,
-            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0) ground_zig.hint else "", astray, lost.model }),
+            .ok = good,
+            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0) ground_zig.hint else "", astray, lost.model }),
             .summary = try std.mem.concat(a, u8, &.{ if (outside and !free) "Ran outside the sandbox: " else "Ran ", first }),
-            .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, r.end == .exited and r.code == 0), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
+            .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, good), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
     }
 
@@ -1138,6 +1141,7 @@ pub fn isProject(dir: []const u8, home: []const u8) bool {
 test {
     _ = @import("coder_test.zig");
     _ = @import("own_tmp.zig");
+    _ = exit_line;
     _ = check;
     _ = @import("find_test.zig");
     _ = takeback;
