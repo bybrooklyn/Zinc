@@ -245,7 +245,7 @@ pub const Project = struct {
         };
         const binary = std.mem.indexOfScalar(u8, text[0..@min(text.len, 8192)], 0) != null;
         if (picture.kindOf(text) != null or (binary and pic)) return look(a, rel, text);
-        if (binary) return fail(a, "{s} is a binary file.", .{rel});
+        if (binary) return notText(a, rel, text);
         if (offset == 0 and limit >= std.math.maxInt(u32)) if (p.outline) |g| {
             const shown = if (p.name.len > 0) p.name else rel;
             if (try g.first(p.gpa, a, p.root, shown, text)) |s|
@@ -317,6 +317,7 @@ pub const Project = struct {
             .no => |r| return .{ .no = r },
         };
         const text = before orelse return no(refuse(a, rel, error.FileNotFound));
+        if (wide(text)) return no(notText(a, rel, text));
         if (!std.unicode.utf8ValidateSlice(text)) for (changes) |c| {
             if (std.mem.indexOf(u8, c.old, "\u{fffd}") != null) return no(fail(a, "{s} is not UTF-8 text: \u{fffd} stands for a letter that cannot be shown. Take an old without such letters.", .{rel}));
             for (c.new) |x| if (x > 0x7f) return no(fail(a, "{s} is not UTF-8 text: new may hold only ASCII letters, or the file would mix two encodings.", .{rel}));
@@ -427,7 +428,10 @@ pub const Project = struct {
         const now: ?[]const u8 = p.load(a, c.rel) catch |e| if (e == error.FileNotFound) null else return refuse(a, c.rel, e);
         const same = if (c.before) |b| now != null and std.mem.eql(u8, b, now.?) else now == null;
         if (!same) return fail(a, "{s} changed meanwhile: read it again.", .{c.rel});
-        p.store(a, c.rel, c.before, c.after) catch |e| return refuse(a, c.rel, e);
+        p.store(a, c.rel, c.before, c.after) catch |e| return switch (e) { // where it lies was found to be fine before
+            error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => fail(a, "{s} is read-only for you: the file or its folder is write-protected. Leave it so and tell the user, unless they asked for this change: then chmod u+w first.", .{c.rel}),
+            else => refuse(a, c.rel, e),
+        };
         try p.wrote(c);
         const errors = try hook.finish(a, p.io, abs, p.root, opts);
         return .{ .text = try diagnose.append(a, c.said, errors), .summary = c.said, .preview = c.diff };
@@ -458,6 +462,18 @@ fn hash(s: []const u8) u64 {
 }
 
 const bom = "\xef\xbb\xbf";
+
+/// UTF-16, by the mark at its start.
+fn wide(s: []const u8) bool {
+    return std.mem.startsWith(u8, s, "\xff\xfe") or std.mem.startsWith(u8, s, "\xfe\xff");
+}
+
+/// What to do instead stands in it: a small model tries the same call again otherwise.
+fn notText(a: Allocator, rel: []const u8, s: []const u8) !Result {
+    if (wide(s)) return fail(a, "{s} is UTF-16 text, which the file tools cannot read or change. Use a command: iconv -f UTF-16 -t UTF-8 shows it, and a script that opens it with that encoding changes it.", .{rel});
+    return fail(a, "{s} is a binary file: a command can look into it (file, strings, xxd).", .{rel});
+}
+
 const git_only = "{s}: .git, the files its settings include and links out of the project are read-only.";
 
 /// Any part named .git, or the short name Windows gives it.
@@ -481,7 +497,9 @@ fn refuse(a: Allocator, path: []const u8, e: anyerror) !Result {
         error.FileNotFound => fail(a, "{s}: no such file.", .{path}),
         error.IsDir, error.NotAFile => fail(a, "{s} is not a file.", .{path}),
         error.BadPath, error.AccessDenied => fail(a, "{s}: outside the project, or not allowed.", .{path}),
-        error.TooLarge => fail(a, "{s} is larger than 16 MB.", .{path}),
+        error.TooLarge => fail(a, "{s} is larger than 16 MB, too much for the file tools. Use a command on it: grep, tail, or sed -n '100,200p'.", .{path}),
+        error.NotDir => fail(a, "{s}: a part of this path is a file, not a folder.", .{path}),
+        error.SymLinkLoop => fail(a, "{s} is a link that leads in a circle.", .{path}),
         error.NoSpaceLeft, error.DiskQuota => fail(a, "{s}: the drive is full. Nothing was changed.", .{path}),
         error.PathAlreadyExists => fail(a, "{s} changed meanwhile: read it again.", .{path}),
         error.Torn => fail(a, "{s}: writing it failed half way, and so did putting the old text back. Tell the user: /undo has the old text.", .{path}),

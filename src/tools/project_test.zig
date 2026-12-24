@@ -382,3 +382,28 @@ test "project: what the user saves while a checker runs is not written over" {
     try testing.expectError(error.PathAlreadyExists, @import("whole.zig").put(io, b.p.dir, "a.py", null, "no"));
     try b.expect("a.py", "x = 10\nmine = 2\n");
 }
+
+test "project: a refusal says what to do instead" {
+    if (win) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.a();
+    try b.put("wide.ini", "\xff\xfen\x00=\x001\x00\n\x00");
+    try has((try b.p.read(a, "wide.ini", 1, 10)).text, "wide.ini is UTF-16 text");
+    try has((try b.p.change(a, "wide.ini", "n=1", "n=2")).text, "iconv -f UTF-16");
+    try b.put("bin", "ab\x00c");
+    try has((try b.p.read(a, "bin", 1, 10)).text, "binary file: a command can look into it");
+    try b.put("ro", "keep\n");
+    try b.p.dir.setFilePermissions(io, "ro", .fromMode(0o444), .{});
+    if (std.c.geteuid() != 0) try has((try b.p.change(a, "ro", "keep", "gone")).text, "ro is read-only for you");
+    try b.expect("ro", "keep\n");
+    try has((try b.p.write(a, "ro/x", "x")).text, "a part of this path is a file");
+    try b.p.dir.symLink(io, "l2", "l1", .{});
+    try b.p.dir.symLink(io, "l1", "l2", .{});
+    try has((try b.p.write(a, "l1", "x")).text, "leads in a circle");
+    const f = try b.p.dir.createFile(io, "huge.log", .{});
+    defer f.close(io);
+    try f.setLength(io, 17 << 20);
+    try has((try b.p.read(a, "huge.log", 1, 10)).text, "Use a command on it");
+}
