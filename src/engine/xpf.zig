@@ -254,6 +254,7 @@ pub const XPf = struct {
     /// host copy (tests, bench); the cost model leaves held experts out of the copy
     /// bytes (decide/autoEg via `heldShare`).
     cache: ?CacheSrc = null,
+    near: bool = true, // this chunk takes what the cache holds from there (set before begin)
     reused: u64 = 0, // experts copied from the cache instead of RAM (tests, bench)
     ev_beg: []hal.Event = &.{}, // [layer] timed: routing known (launch)
     ev_end: []hal.Event = &.{}, // [layer] timed: its experts done (finish)
@@ -896,7 +897,7 @@ pub const XPf = struct {
     /// slot layers hold only the experts a slot has landed (occupancy, not quota).
     fn heldShareLayer(x: *const XPf, ix: usize) f32 {
         const cs = x.cache orelse return 0;
-        return cs.held_share(cs.ctx, x.li_of(ix));
+        return if (x.near) cs.held_share(cs.ctx, x.li_of(ix)) else 0;
     }
 
     /// Layer ix's order for chunks of n: hottest first where the model says it pays; with
@@ -1077,6 +1078,7 @@ pub const XPf = struct {
         // keep stale bytes no work item reads
         const sel = x.skip and g >= x.known[0] and g < x.known[1];
         const li = x.li_of(ix);
+        const cache = if (x.near) x.cache else null;
         var ns: usize = 0;
         var p = e0;
         var ready = false;
@@ -1085,14 +1087,14 @@ pub const XPf = struct {
                 p += 1;
                 continue;
             }
-            const held = if (x.cache) |cs| cs.held(cs.ctx, li, ids[p]) else null;
+            const held = if (cache) |cs| cs.held(cs.ctx, li, ids[p]) else null;
             if (held) |hp| { // VRAM cache holds it: device-to-device, no PCIe bytes (B3)
                 // on the main stream, now: after the fills land (ready), before any later
                 // fill, resize or free, and after this ring slot's last reader (queued on
                 // main before the slot came round: ev_free, then cur, then fill)
                 if (!ready) {
                     try x.gpu.segEnd();
-                    try x.cache.?.ready(x.cache.?.ctx);
+                    try cache.?.ready(cache.?.ctx);
                     ready = true;
                 }
                 for (0..4) |i| try B.copy(x.slot(s) + x.off(i) + (p - e0) * x.per[i], hp + x.cache_off(i), x.per[i], x.gpu.stream);
@@ -1101,7 +1103,7 @@ pub const XPf = struct {
                 continue;
             }
             var q = p + 1;
-            while (q < e0 + np and ids[q] == ids[q - 1] + 1 and (!sel or x.used[ids[q]]) and (x.cache == null or !heldAt(x.cache.?, li, ids[q]))) q += 1;
+            while (q < e0 + np and ids[q] == ids[q - 1] + 1 and (!sel or x.used[ids[q]]) and (cache == null or !heldAt(cache.?, li, ids[q]))) q += 1;
             for (0..4) |i| {
                 x.segs[ns] = .{ .src = x.spans[ix][i][ids[p] * x.per[i] ..][0 .. (q - p) * x.per[i]], .dst = x.slot(s) + x.off(i) + (p - e0) * x.per[i] };
                 x.copied += x.segs[ns].src.len;
