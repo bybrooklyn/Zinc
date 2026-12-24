@@ -133,6 +133,7 @@ pub const Scheduler = struct {
         s.cache.spill = slots.settings.conv; // evicted prefixes worth reading back go to disk
         s.cache.saver = &s.saver; // their writes run on the saver's helper, never here
         s.saver.store = slots.settings.conv; // the helper's spill store
+        slots.saver = &s.saver; // chats pushed out of their slot go the same way
         s.saver.on_spill = .{ .ctx = &s.cache.spill_cost, .f = struct {
             fn f(ctx: *anyopaque, bytes: u64, ns: u64) void {
                 const c: *@import("../engine/disk_saver.zig").CostSink = @ptrCast(@alignCast(ctx));
@@ -147,6 +148,7 @@ pub const Scheduler = struct {
 
     pub fn destroy(s: *Scheduler) void {
         s.stop();
+        s.slots.saver = null;
         if (s.warm_ids) |w| s.gpa.free(w);
         if (s.bd) |*b| b.deinit();
         s.saver.deinit();

@@ -141,3 +141,29 @@ test "conv slots: an NVFP4 conversation comes back in a fresh BF16 session" {
     try testing.expectEqualSlices(u32, want, got);
     try testing.expect(store.match(&a, .nvfp4) != null); // kept
 }
+
+test "conv slots: a chat pushed out by another with the same system text is on disk, and comes back" {
+    var ckpt = engine.Checkpoint.init(testing.allocator);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try engine.Model.init(testing.allocator, &ckpt, testdata.config);
+    defer model.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var store = Store.init(testing.io, testing.allocator, try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}), 1, 1 << 40);
+    store.min_tokens = 8;
+    var sl = try Slots.init(testing.allocator, &model, .{ .conv = &store, .turn = 200 }, 1, std.math.maxInt(usize));
+    defer sl.deinit();
+    const chatPrompt = @import("slots_test.zig").chatPrompt;
+    const chat = try chatPrompt(a, 1, 60, 2);
+    const n = chat.len - 2 - 64;
+    testing.allocator.free((try reply(&sl, chat[0..n])).out);
+    testing.allocator.free((try reply(&sl, try chatPrompt(a, 2, 60, 0))).out);
+    try testing.expectEqual(@as(u64, 1), store.saves.load(.monotonic));
+    const got = try reply(&sl, chat);
+    defer testing.allocator.free(got.out);
+    try testing.expectEqual(n, got.restored);
+}

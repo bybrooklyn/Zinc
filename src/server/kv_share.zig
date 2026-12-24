@@ -245,8 +245,7 @@ fn idleSlot(s: *Scheduler, keep: usize, on_disk: bool, upto: usize) ?usize {
         if (i == keep) continue;
         const ss = if (x.*) |*v| v else continue;
         if (s.slots.processing(i) or ownPages(ss, null) == 0) continue;
-        const saved = ss.conv != null and ss.conv_saved > 0 and ss.conv_saved == ss.snap_tokens.items.len;
-        if (saved != on_disk or ss.history.items.len > upto) continue;
+        if (@import("slots.zig").onDisk(ss) != on_disk or ss.history.items.len > upto) continue;
         const key: u64 = if (on_disk) s.slots.stats[i].used else (@as(u64, @intFromBool(parkedHome(s, i))) << 48) | ss.history.items.len;
         if (best == null or key < best_key) {
             best = i;

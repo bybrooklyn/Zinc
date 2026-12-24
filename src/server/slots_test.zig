@@ -216,6 +216,89 @@ test "slots: with no free slot a diverged prompt picks the slot it shares the lo
     try testing.expectEqual(@as(u64, 0), sl.evictions);
 }
 
+/// A chat prompt as the template makes it: the program's system text (90 tokens, the same for all of its
+/// chats), the user's first message, and `more` turns after it. 200 opens a turn, 201 ends it.
+pub fn chatPrompt(a: std.mem.Allocator, salt: u32, words: usize, more: usize) ![]u32 {
+    var p: std.ArrayList(u32) = .empty;
+    try p.appendSlice(a, &.{ 200, 5 });
+    for (0..86) |i| try p.append(a, @intCast(i % 50 + 10));
+    try p.appendSlice(a, &.{ 201, 10 });
+    for (0..1 + more) |t| {
+        try p.appendSlice(a, &.{ 200, if (t % 2 == 0) 6 else 7 });
+        for (0..words) |i| try p.append(a, @intCast((i * 7 + salt * 31 + t) % 90 + 100));
+        try p.appendSlice(a, &.{ 201, 10 });
+    }
+    try p.appendSlice(a, &.{ 200, 7 });
+    return p.toOwnedSlice(a);
+}
+
+fn ask(sl: *Slots, p: []const u32) !struct { slot: usize, reused: usize } {
+    const s = try sl.pick(p, &.{});
+    defer sl.finish();
+    testing.allocator.free(try s.generate(testing.allocator, p, 1, null, .{}));
+    return .{ .slot = sl.active.?, .reused = s.reused_tokens };
+}
+
+test "slots: subagents with the chat's own system text leave the chat its slot" {
+    var t: Tiny = undefined;
+    try t.init();
+    defer t.deinit();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var sl = try Slots.init(testing.allocator, &t.model, .{ .turn = 200 }, 3, std.math.maxInt(usize));
+    defer sl.deinit();
+    const main = try chatPrompt(a, 2, 100, 5);
+    const home = (try ask(&sl, main[0 .. main.len - 2 - 104])).slot; // but for its last turn
+    _ = try ask(&sl, try chatPrompt(a, 1, 30, 0)); // another one, nobody goes on with it
+    const one = try ask(&sl, try chatPrompt(a, 3, 40, 0));
+    // every slot is taken, and the chat is the oldest of all: the short ones make room
+    const two = try ask(&sl, try chatPrompt(a, 4, 40, 0));
+    try testing.expect(one.slot != home and two.slot != home and one.slot != two.slot);
+    const three = try ask(&sl, try chatPrompt(a, 5, 40, 0));
+    try testing.expectEqual(one.slot, three.slot);
+    const again = try ask(&sl, main);
+    try testing.expectEqual(home, again.slot);
+    try testing.expect(again.reused > main.len - 110);
+}
+
+test "slots: two new chats of one program do not push each other out while old ones stand idle" {
+    var t: Tiny = undefined;
+    try t.init();
+    defer t.deinit();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var sl = try Slots.init(testing.allocator, &t.model, .{ .turn = 200 }, 3, std.math.maxInt(usize));
+    defer sl.deinit();
+    for (1..4) |i| _ = try ask(&sl, try chatPrompt(a, @intCast(i), 30, 0));
+    const x = try chatPrompt(a, 8, 30, 3);
+    const y = try chatPrompt(a, 9, 30, 3);
+    const n = x.len - 2 - 34 * 2;
+    const sx = (try ask(&sl, x[0..n])).slot;
+    const sy = (try ask(&sl, y[0..n])).slot;
+    try testing.expect(sx != sy);
+    try testing.expectEqual(n, (try ask(&sl, x)).reused);
+    try testing.expectEqual(n, (try ask(&sl, y)).reused);
+}
+
+test "slots: a chat with a later turn rewritten goes on in its slot" {
+    var t: Tiny = undefined;
+    try t.init();
+    defer t.deinit();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var sl = try Slots.init(testing.allocator, &t.model, .{ .turn = 200 }, 2, std.math.maxInt(usize));
+    defer sl.deinit();
+    const p = try chatPrompt(a, 2, 30, 3);
+    _ = try ask(&sl, try chatPrompt(a, 1, 30, 0));
+    const home = (try ask(&sl, p)).slot;
+    p[p.len - 40] = 99; // the last turn is another one now
+    try testing.expectEqual(home, (try ask(&sl, p)).slot);
+    try testing.expectEqual(@as(u64, 0), sl.evictions);
+}
+
 test "slots: a side question that shares only the first token takes the oldest slot, not the chat's" {
     var t: Tiny = undefined;
     try t.init();

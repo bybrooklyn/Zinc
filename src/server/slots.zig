@@ -15,6 +15,8 @@ const Session = engine.Session;
 const Image = @import("../engine/session.zig").Image;
 const shutdown = @import("../sys/shutdown.zig");
 const max_streams = @import("../engine/batch_dev.zig").max_streams;
+const turnMarks = @import("../engine/prefix_cache.zig").turnMarks;
+const Saver = @import("../engine/disk_saver.zig").Saver;
 
 /// What every slot's Session gets (serve's settings).
 pub const Settings = struct {
@@ -65,6 +67,8 @@ pub const Slots = struct {
     lock: std.atomic.Mutex = .unlocked, // guards stats, retired, evictions
     /// Told when a request starts and ends (the memory governor, gov/governor.zig).
     hook: ?Hook = null,
+    /// Writes the chats that new ones push out, on a thread of its own (the scheduler's; null: here).
+    saver: ?*Saver = null,
 
     pub const Hook = struct {
         ctx: *anyopaque,
@@ -159,10 +163,30 @@ pub const Slots = struct {
         return self.pickWith(prompt, images, true);
     }
 
-    /// Every chat prompt starts with the same few tokens: that is no reason to take over a
-    /// conversation's slot (zn chat's judge took the chat's own that way), a real prefix is.
-    fn worth(shared: usize, prompt: usize) bool {
-        return shared >= 64 or shared * 8 >= prompt;
+    /// Whether a prompt that shares its first `shared` tokens with x's chat is that chat with something
+    /// early in it rewritten. All chats of one program start alike (system text, tools), so it is the
+    /// user's whole first message that tells; or x holds nothing but a first message nobody sent.
+    fn rewritten(self: *const Slots, x: *const Session, prompt: []const u32, shared: usize, spec: bool) bool {
+        const turn = self.settings.turn orelse 0;
+        const first = if (self.settings.turn != null) turnMarks(prompt, turn)[1] else 0;
+        if (first == 0) return shared >= 64 or shared * 8 >= prompt.len or (spec and shared > 0); // not a chat
+        if (shared <= first) return false;
+        if (std.mem.indexOfScalarPos(u32, x.history.items, first + 1, turn) == null) return true;
+        return shared > std.mem.indexOfScalarPos(u32, prompt, first + 1, turn) orelse prompt.len;
+    }
+
+    /// The idle chat that a new one replaces: the one unused for longest. But that may be the chat that
+    /// waits for its subagents: when it is long and not on disk, the oldest at most half as long goes.
+    fn leaving(self: *Slots, lru: ?usize) ?usize {
+        const old = lru orelse return null;
+        const x = &self.sessions[old].?;
+        if (x.history.items.len < side_keep_min_tokens or onDisk(x)) return old;
+        var at: ?usize = null;
+        for (self.sessions, 0..) |*s, i| if (s.*) |*o| {
+            if (self.busy[i] or o.history.items.len * 2 > x.history.items.len) continue;
+            if (at == null or self.stats[i].used < self.stats[at.?].used) at = i;
+        };
+        return at orelse old;
     }
 
     fn pickWith(self: *Slots, prompt: []const u32, images: []const Image, spec: bool) !usize {
@@ -189,16 +213,11 @@ pub const Slots = struct {
                 if (h > 0 and imagesMatch(x, images, h, spans)) h else 0,
                 if (p > 0 and imagesMatch(x, images, p, snap_spans)) p else 0,
             );
-            if (n == 0 and !spec) { // no exact extension: the slot sharing the longest common
-                // prefix (a rewritten early turn) still wins over a free one, so the
-                // periodic prefix cache can restore that shared part instead of
-                // re-prefilling it; drafts keep their home-slot rule below
+            if (n == 0) { // no exact extension: this chat with an early turn rewritten goes on in its
+                // slot, and the prefix cache restores the shared part (a draft: its home slot)
                 const l = @max(Session.lcp(x.history.items, prompt), Session.lcp(x.snap_tokens.items, prompt));
-                if (worth(l, prompt.len) and imagesMatch(x, images, l, spans) and (x.snap == null or imagesMatch(x, images, l, snap_spans)))
+                if (self.rewritten(x, prompt, l, spec) and (spec or imagesMatch(x, images, l, spans) and (x.snap == null or imagesMatch(x, images, l, snap_spans))))
                     n = l;
-            } else if (spec and n == 0) { // a draft's home slot: the one sharing the longest history prefix
-                const l = @max(Session.lcp(x.history.items, prompt), Session.lcp(x.snap_tokens.items, prompt));
-                if (l > 0) n = l;
             }
             if (n > best_len) {
                 best_len = n;
@@ -224,7 +243,7 @@ pub const Slots = struct {
         else if (tight and lru != null)
             lru.?
         else
-            best orelse free orelse lru orelse return error.AllBusy;
+            best orelse free orelse self.leaving(lru) orelse return error.AllBusy;
         if (spec) { // room for the prefill without evicting anyone, in budget and in RAM
             const per = perConversation(self.model, 1) - perConversation(self.model, 0);
             const snap = if (self.sessions[i]) |*x| (if (x.snap == null) stateBytes(x) else 0) else 2 * recurrentBytes(self.model);
@@ -232,7 +251,8 @@ pub const Slots = struct {
             if (self.usedBytes() +| extra > self.budget) return error.NoRoom;
             if (engine.kv_room.avail()) |a| if (a < 2 * extra + engine.kv_room.margin) return error.NoRoom;
         }
-        if (best == null and self.sessions[i] != null) self.evict(i);
+        // another chat's slot: that one goes to disk first
+        if (self.sessions[i] != null and (best == null or best.? != i)) self.pushOut(i, prompt.len);
         if (self.sessions[i] == null) self.sessions[i] = try self.make();
         self.clock += 1;
         self.take();
@@ -316,6 +336,30 @@ pub const Slots = struct {
 
     fn evict(self: *Slots, i: usize) void {
         self.sessions[i].?.saveConv();
+        self.drop(i);
+    }
+
+    /// Evict slot i for a chat of `tokens`. The replies that go on do not stand still for the write:
+    /// the saver's thread does it, where RAM has room for both chats meanwhile.
+    fn pushOut(self: *Slots, i: usize, tokens: usize) void {
+        const x = &self.sessions[i].?;
+        if (self.saver) |sv| if (x.convPending() and self.roomBeside(tokens)) {
+            if (sv.offerSpill(&x.snap.?, x.snap_tokens.items, kvBytes(x) + stateBytes(x), true)) return self.drop(i);
+        };
+        self.evict(i);
+    }
+
+    /// Whether a chat of `tokens` fits beside all that is held now. Under a RAM budget: no, its
+    /// share counts every page, also those that wait for the drive.
+    fn roomBeside(self: *Slots, tokens: usize) bool {
+        if (engine.ram_budget.current != null) return false;
+        const need = perConversation(self.model, tokens);
+        if (self.usedBytes() +| need > self.budget) return false;
+        const free = engine.kv_room.avail() orelse return true;
+        return free >= 2 * need + engine.kv_room.margin;
+    }
+
+    fn drop(self: *Slots, i: usize) void {
         self.sessions[i].?.deinit();
         self.sessions[i] = null;
         self.take();
@@ -459,6 +503,11 @@ pub const Slots = struct {
         return out.toOwnedSlice(alloc);
     }
 };
+
+/// The chat's end-of-prompt state is in the conversation store: only a read to bring it back.
+pub fn onDisk(x: *const Session) bool {
+    return x.conv != null and x.conv_saved > 0 and x.conv_saved == x.snap_tokens.items.len;
+}
 
 fn nowNs() u64 {
     return @intCast(std.Io.Timestamp.now(std.Io.Threaded.global_single_threaded.io(), .awake).nanoseconds);

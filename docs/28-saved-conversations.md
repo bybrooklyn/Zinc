@@ -7,7 +7,9 @@ GDN state, PLE history and ring, its tokens) to `~/.zinc/cache/conv/` when:
 
 - it has had no request for `--conv-idle MIN` minutes (default 5; checked by the scheduler
   when it has nothing to run),
-- its slot is evicted,
+- its slot is evicted. A new chat takes the slot unused for longest, or a shorter one's when that
+  is a long chat not yet on disk (it may be waiting for its subagents). While there is RAM for
+  both, a thread of its own writes the file and no reply waits for it,
 - the server stops on SIGINT/SIGTERM (`src/sys/shutdown.zig`). Streams end at their next
   token and queued requests get 503; once the connections have drained (at most 1.5 s)
   the scheduler and the memory governor stop, then each open conversation is saved.

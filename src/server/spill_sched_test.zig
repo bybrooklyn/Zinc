@@ -85,3 +85,59 @@ test "scheduler: a spilled prefix is written off its thread and survives stop" {
     defer gpa.free(want);
     try testing.expectEqualSlices(u32, want, got);
 }
+
+test "scheduler: a chat pushed out of its slot is written off its thread, and comes back whole" {
+    const gpa = testing.allocator;
+    const room = @import("../engine/kv_room.zig");
+    const Ram = struct {
+        fn plenty() ?u64 {
+            return std.math.maxInt(u64) / 4;
+        }
+    };
+    const was = room.avail;
+    room.avail = Ram.plenty;
+    defer room.avail = was;
+    var rig: sch.Rig = undefined;
+    try rig.init(gpa, false);
+    defer rig.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    var store = ConvStore.init(testing.io, gpa, dir, 1, 1 << 40);
+    store.min_tokens = 256;
+    var set = rig.settings();
+    set.conv = &store;
+    set.prefill_chunk = 256;
+    var slots = try Slots.init(gpa, &rig.model, set, 1, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 512, .prefix_every = 0 });
+    defer s.destroy();
+    Spy.s = s;
+    Spy.saves.store(0, .release);
+    Spy.on_sched.store(false, .release);
+    ConvStore.on_save = Spy.hook;
+    defer ConvStore.on_save = null;
+    try s.start();
+    while (s.tid.load(.acquire) == 0) std.Thread.yield() catch {};
+    var p: [1200]u32 = undefined;
+    for (&p, 0..) |*t, i| t.* = @intCast((i * 13 + 5) % 250);
+    const other = p[37..200];
+    for ([_][]const u32{ p[0..1100], other }) |x| {
+        var one = [_]sch.Client{.{ .prompt = x, .max = 2 }};
+        defer one[0].got.deinit(gpa);
+        try sch.runAll(s, &rig.model, &one);
+        try testing.expectEqual(@as(?anyerror, null), one[0].err);
+    }
+    try testing.expectEqual(@as(u64, 1), slots.evictions);
+    s.saver.wait();
+    try testing.expectEqual(@as(u32, 1), Spy.saves.load(.acquire));
+    try testing.expect(!Spy.on_sched.load(.acquire));
+    var back = [_]sch.Client{.{ .prompt = &p, .max = 3 }};
+    defer back[0].got.deinit(gpa);
+    try sch.runAll(s, &rig.model, &back);
+    try testing.expectEqual(@as(usize, 1100), back[0].reused);
+    const want = try sch.aloneOn(gpa, &rig.model, null, null, &back[0]);
+    defer gpa.free(want);
+    try testing.expectEqualSlices(u32, want, back[0].got.items);
+}
