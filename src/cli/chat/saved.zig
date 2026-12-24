@@ -270,8 +270,10 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     try c.convo.clear();
     try c.convo.setSystem("");
     c.newConversation();
+    var open = false; // the last answer broke off after a step
     for (conv.msgs.items) |m| {
         const o = m.object;
+        open = brokeOff(o);
         const role = cs.str(o, "role") orelse continue;
         const content = cs.str(o, "content") orelse "";
         const mid = cs.str(o, "id") orelse "";
@@ -311,6 +313,9 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     }
     const back = @import("journal.zig").recover(c, conv.id);
     c.recovered = back;
+    if (c.convo.last()) |m| if (m.role != .assistant or open) {
+        c.failed = .here;
+    };
     try c.leave.back(c, conv.id);
     if (c.coder != null) try c.setSystemText(c.system_user); // also where the stored one had none
     c.conv_id = try c.gpa.dupe(u8, conv.id);
@@ -324,6 +329,16 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         c.opened = conv;
         kept = true;
     } else try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, c.convo.msgs.items.len });
+}
+
+/// An answer that ends with a step: nothing was said after it.
+fn brokeOff(o: std.json.ObjectMap) bool {
+    const t = o.get("tools") orelse return false;
+    if (t != .array or t.array.items.len == 0) return false;
+    const x = t.array.items[t.array.items.len - 1];
+    const at = (if (x == .object) x.object.get("at") else null) orelse return false;
+    const text: []const u8 = cs.str(o, "content") orelse "";
+    return at == .integer and at.integer == text.len;
 }
 
 fn ran(o: std.json.ObjectMap, tools: []const []const u8) bool {

@@ -45,6 +45,7 @@ pub const Remote = struct {
     /// the server's message for the last failed reply
     err_buf: [700]u8 = undefined,
     err_msg: []const u8 = "",
+    lost: bool = false, // it was no answer: the server did not get the request, or went away over it
     /// Stable per-process conversation id sent as zinc_conversation: without
     /// it every harness turn names a fresh workspace/shell and "always"
     /// approvals last one turn. Set lazily by ensureConvId (body() calls it).
@@ -143,6 +144,7 @@ pub const Remote = struct {
 
     fn elsewhere(r: *Remote, c: *const conn.Conn, convo: *const Convo, sink: turn.Sink) !turn.Reply {
         r.err_msg = "";
+        r.lost = false;
         r.ensureConvId();
         var said: conn.Said = .{};
         const got = c.reply(r.gpa, convo, .{ .tools = if (r.tools) r.project else "", .level = convo.think, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .chat = r.conv_id, .bare = &r.bare }, sink, &said) catch |e| return if (e == error.Server) r.fail("{s}", .{said.text()}) else e;
@@ -285,9 +287,13 @@ pub const Remote = struct {
         defer arena_state.deinit();
         const a = arena_state.allocator();
         r.err_msg = "";
-        const fd = hc.connect(r.port, 600) orelse return r.fail("the server stopped answering", .{});
+        r.lost = false;
+        const fd = hc.connect(r.port, 600) orelse return r.drop("the server does not answer; /retry asks again, `zn status` says how it is", .{});
         defer _ = libc.close(fd);
-        try wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo);
+        wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo) catch |e| {
+            if (e != error.WriteFailed) return e;
+            _ = libc.shutdown(fd, libc.SHUT.WR); // it stopped reading: it may have said why
+        };
         var s: Stream = .{ .r = r, .sink = sink, .a = a, .ev = .init(r.gpa) };
         defer s.ev.deinit();
         errdefer s.out.deinit(r.gpa);
@@ -309,6 +315,11 @@ pub const Remote = struct {
     fn fail(r: *Remote, comptime fmt: []const u8, args: anytype) error{Server} {
         r.err_msg = std.fmt.bufPrint(&r.err_buf, fmt, args) catch "server error";
         return error.Server;
+    }
+
+    fn drop(r: *Remote, comptime fmt: []const u8, args: anytype) error{Server} {
+        r.lost = true;
+        return r.fail(fmt, args);
     }
 
     /// POST /zinc/tools/approve {conversation,id,decision} (docs/29).
@@ -393,7 +404,7 @@ const Stream = struct {
             var pfd = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
             if (libc.poll(&pfd, 1, 100) == 0) continue;
             const n = libc.read(fd, &buf, buf.len);
-            if (n < 0) return s.r.fail("reading the reply failed (connection error or timeout)", .{});
+            if (n < 0) return s.r.drop("the connection to the server broke; /retry asks again", .{});
             if (n == 0) break;
             try pending.appendSlice(s.a, buf[0..@intCast(n)]);
             if (!s.head) {
@@ -412,9 +423,9 @@ const Stream = struct {
             }
             pending.replaceRangeAssumeCapacity(0, from, &.{});
         }
-        if (!s.head) return s.r.fail("the server went away before it answered; /retry asks again", .{});
+        if (!s.head) return s.r.drop("the server went away before it answered; /retry asks again", .{});
         if (s.status != 200) return s.r.fail("{s}", .{errorText(s.a, pending.items) orelse "the server refused the request"});
-        return s.r.fail("the reply was cut off in the middle; /retry asks again", .{});
+        return s.r.drop("the reply was cut off in the middle; /retry asks again", .{});
     }
 
     /// The end of the event that starts at `from`: an empty line.

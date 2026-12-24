@@ -55,6 +55,10 @@ pub const Script = struct {
                 got.appendSlice(s.a, buf[0..@intCast(n)]) catch return;
             }
             if (std.mem.eql(u8, r, "gone")) continue;
+            if (std.mem.startsWith(u8, r, "HTTP/")) {
+                _ = libc.write(c, r.ptr, r.len);
+                continue;
+            }
             if (std.mem.eql(u8, r, "hang")) {
                 _ = libc.read(c, &buf, buf.len); // until the other side gives up
                 continue;

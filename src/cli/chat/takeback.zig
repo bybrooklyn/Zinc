@@ -113,6 +113,16 @@ fn cutTo(c: *Chat, at: usize) void {
 }
 
 pub fn undo(c: *Chat) !void {
+    const failed = c.failed;
+    c.failed = .none;
+    switch (failed) { // that message is the last thing the user sees, and it is out already
+        .none, .here => {},
+        .held => |t| return c.note("Took back: {s}", .{try head(c.convo.arena.allocator(), &.{ .role = .user, .content = t })}),
+        .out => |m| {
+            if (c.conv_id != null) try c.persist();
+            return c.note("Took back: {s}", .{try head(c.convo.arena.allocator(), &m)});
+        },
+    }
     const at = c.lastExchange() orelse blk: {
         const how = try goBack(c) orelse return c.note("nothing to undo", .{});
         const n = c.convo.msgs.items.len;
@@ -132,15 +142,19 @@ pub fn undo(c: *Chat) !void {
     try c.back.taken.append(c.gpa, .{ .ar = ar, .msgs = msgs, .files = took, .at = at });
 }
 
-/// /retry: the files as they were before the exchange at `at`, whose first message stays.
+/// /retry: the files as they were before the exchange at `at`, whose first message stays. Until
+/// the caller forgets it, `redo` can bring the old one back.
 pub fn again(c: *Chat, at: usize) !void {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
-    defer ar.deinit();
+    errdefer ar.deinit();
+    const a = ar.allocator();
     const row = saved.rowOf(c.convo.msgs.items, at);
-    _ = try files(c, ar.allocator(), row);
+    const msgs = try a.dupe(convo.Msg, c.convo.msgs.items[at..]);
+    const took = try files(c, a, row);
     cutTo(c, at + 1);
     c.back.forget(c.gpa);
     if (c.coder) |k| k.begin(row);
+    try c.back.taken.append(c.gpa, .{ .ar = ar, .msgs = msgs, .files = took, .at = at });
 }
 
 pub fn redo(c: *Chat) !void {
@@ -158,6 +172,7 @@ pub fn redo(c: *Chat) !void {
         try r.items(t.files.back, .{ "Changed again", "Removed again", "Moved again" });
     }
     try c.convo.msgs.appendSlice(c.convo.arena.allocator(), t.msgs); // their text never left
+    if (t.msgs[t.msgs.len - 1].role != .assistant) c.failed = .here; // it had not come to its end
     if (c.conv_id != null) try c.persist();
 }
 
@@ -366,4 +381,5 @@ pub fn elsewhere(a: Allocator, cmd: []const u8, outside: bool, r: Out, out: *std
 
 test {
     _ = @import("takeback_test.zig");
+    _ = @import("retry_test.zig");
 }

@@ -88,6 +88,14 @@ pub const Backend = union(enum) {
     }
 };
 
+/// What /retry asks for again.
+const Failed = union(enum) {
+    none, // the last exchange, from its start: it came to its end, or the user broke in
+    here, // its request broke: the conversation waits for a reply as it stands
+    out: convo_zig.Msg, // the message was refused and left the conversation, or it would be in the way
+    held: []const u8, // a hook of the user's stopped the message
+};
+
 const Knobs = struct { params: *sampler.SampleParams, seed: *?u64, max: *usize };
 
 /// Thinking tokens for a step after the first, when the level is auto. Until a file is changed
@@ -141,6 +149,7 @@ pub const Chat = struct {
     step_level: ?think_level.Level = null, // for the next reply only
     owed: bool = false, // the last reply was all thinking: it is asked for its answer
     recovered: usize = 0, // the last messages came from journal.zig
+    failed: Failed = .none, // (its texts lie with the conversation's)
     leave: Leave = .{}, // the terminal is gone, or it is being closed: the running step is the last
     journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
     live: ?journal.Live = null, // where
@@ -275,6 +284,7 @@ pub const Chat = struct {
         if (c.saved_system) |x| c.gpa.free(x.id);
         c.saved_system = null;
         c.cut = false;
+        c.failed = .none;
         // the next reply names a new server conversation (workspace, approvals)
         if (c.eng == .remote) {
             c.eng.remote.conv_id = "";
@@ -483,6 +493,7 @@ pub const Chat = struct {
         defer arena.deinit();
         const said = try c.hook(arena.allocator(), .UserPromptSubmit, "prompt", .{ .string = msg_ });
         if (said.deny) |why| {
+            c.failed = .{ .held = try c.convo.arena.allocator().dupe(u8, msg_) };
             try c.fail("a hook stopped this message: {s}", .{why});
             return error.ReplyFailed;
         }
@@ -492,7 +503,6 @@ pub const Chat = struct {
         c.nags = 0;
         _ = try c.madeRoom();
         const at = c.convo.msgs.items.len;
-        const cuts = c.shortened;
         try c.addUser(msg, false);
         if (c.coder) |k| k.begin(saved.rowOf(c.convo.msgs.items, at));
         c.back.forget(c.gpa);
@@ -500,13 +510,83 @@ pub const Chat = struct {
         c.tell();
         if (!c.disp.docked) c.disp.last = .none;
         if (c.coder != null) try c.save(); // the message is safe before the work begins
+        try c.work(at);
+    }
+
+    /// Replies until the exchange ends. One that breaks stays as far as it came: the files are
+    /// changed, and the model has to know. /retry goes on from there. `new`: where a message
+    /// stands that goes out for the first time.
+    fn work(c: *Chat, new: ?usize) !void {
+        const cuts = c.shortened;
+        c.failed = .none;
         defer if (!c.leave.mid) journal.done(c);
         c.generate() catch |e| {
             if (c.leave.mid) return e; // its steps are in the journal, for the chat that goes on
-            // once tools ran the exchange stays: the files are changed, and the model has to know
-            if (c.convo.msgs.items.len == at + 1 and c.shortened == cuts) _ = c.convo.pop() else try c.save();
+            const lost = c.eng == .remote and c.eng.remote.lost;
+            if (!lost and new != null and c.convo.msgs.items.len == new.? + 1 and c.shortened == cuts) {
+                c.failed = .{ .out = c.convo.pop().? }; // refused once, it would be with every message after it
+                return e;
+            }
+            c.failed = .here;
+            try c.save();
             return e;
         };
+    }
+
+    /// /retry: what got no answer is asked again as it stands, and nothing that was done goes. An
+    /// exchange that came to its end begins anew, from the files as they were before it.
+    fn retry(c: *Chat) !void {
+        switch (c.failed) {
+            .none => {},
+            .held => |t| {
+                const t_ = try c.gpa.dupe(u8, t);
+                defer c.gpa.free(t_);
+                return c.send(t_);
+            },
+            .out => |m| {
+                const at = c.convo.msgs.items.len;
+                try c.convo.msgs.append(c.convo.arena.allocator(), m);
+                if (c.coder) |k| k.begin(saved.rowOf(c.convo.msgs.items, at));
+                if (c.coder != null) try c.save();
+                c.back.forget(c.gpa);
+                c.began();
+                return c.work(at);
+            },
+            .here => {
+                const last = c.convo.last() orelse return c.fail("nothing to retry", .{});
+                if (last.role == .assistant) { // (a stored exchange that broke off: its steps are in that one)
+                    try c.disp.said("go on");
+                    return c.send("go on");
+                }
+                c.back.forget(c.gpa);
+                c.began();
+                return c.work(null);
+            },
+        }
+        const last = c.convo.last() orelse return c.fail("nothing to retry", .{});
+        if (c.coder == null) {
+            const prev = if (last.role == .assistant) c.convo.pop() else null;
+            c.generate() catch |err| {
+                // the failed retry keeps the old reply, on any error (unless a new one was added)
+                if (prev) |m| if (c.convo.last()) |l| if (l.role != .assistant) try c.convo.add(m);
+                return err;
+            };
+            return;
+        }
+        const at = c.lastExchange() orelse return c.note("The last exchange is in the summary now. /undo goes back to before it was shortened.", .{});
+        const cuts = c.shortened;
+        try takeback.again(c, at);
+        c.began();
+        c.work(null) catch |e| {
+            // nothing came of it: all is as it was, the files too
+            if (!c.leave.mid and c.convo.msgs.items.len == at + 1 and c.shortened == cuts) {
+                _ = c.convo.pop();
+                c.failed = .none;
+                try takeback.redo(c);
+            } else c.back.forget(c.gpa);
+            return e;
+        };
+        c.back.forget(c.gpa);
     }
 
     /// The context's size from the text, until a reply counts it.
@@ -921,29 +1001,7 @@ pub const Chat = struct {
                 try c.note("loaded {d} messages", .{c.convo.msgs.items.len});
             },
             .stats => try c.stats(),
-            .retry => {
-                const last = c.convo.last() orelse {
-                    try c.fail("nothing to retry", .{});
-                    return true;
-                };
-                if (c.coder != null) { // from the user's message on, its file changes taken back
-                    const at = c.lastExchange() orelse {
-                        try c.note("The last exchange is in the summary now. /undo goes back to before it was shortened.", .{});
-                        return true;
-                    };
-                    try takeback.again(c, at);
-                    c.began();
-                    defer if (!c.leave.mid) journal.done(c);
-                    c.generate() catch |err| if (err != error.ReplyFailed) return err;
-                    return true;
-                }
-                const prev = if (last.role == .assistant) c.convo.pop() else null;
-                c.generate() catch |err| {
-                    // the failed retry keeps the old reply, on any error (unless a new one was added)
-                    if (prev) |m| if (c.convo.last()) |l| if (l.role != .assistant) try c.convo.add(m);
-                    if (err != error.ReplyFailed) return err;
-                };
-            },
+            .retry => c.retry() catch |e| if (e != error.ReplyFailed) return e,
             .plan => |what| {
                 const p = c.coder orelse {
                     try c.note("/plan works in a project folder", .{});

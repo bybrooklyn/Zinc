@@ -323,7 +323,11 @@ terminal's process, not in the server.
   under your message, so the start of the prompt stays as it was read. A reply with a "Plan" heading
   brings the question whether to start, in Auto or Manual, or what should be different.
 - `/undo` takes the last exchange back, with everything it did to files (see below), and `/redo`
-  brings it back until the next message. `/retry` starts again from the files as they were.
+  brings it back until the next message. `/retry` starts again from the files as they were; when
+  nothing answers, the old exchange and its files come back.
+- When a request breaks (the server went away, the reply was cut off), what was done stays, and
+  `/retry` asks again from there. A message that was refused leaves the chat, so that it is not in the
+  way of the next one; `/retry` sends it once more, `/undo` drops it.
 - The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
   file and code tools do not: they work in the sandbox's folder.
 - `zn chat -p` has the same tools on a running server. On Manual nobody can be asked, so it only
