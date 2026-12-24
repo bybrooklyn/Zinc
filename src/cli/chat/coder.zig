@@ -22,6 +22,7 @@ const npm = @import("rules_npm.zig");
 const hooks_zig = @import("hooks.zig");
 const plugins_zig = @import("plugins.zig");
 const places = @import("places.zig");
+const check = @import("check.zig");
 const settings = @import("../../tools/settings.zig");
 const judge = @import("judge.zig");
 const allowed = @import("allowed.zig");
@@ -156,6 +157,8 @@ pub const Coder = struct {
     plan_note: []const u8 = @import("convo.zig").plan_on, // what stands under a message in plan mode
     fenced: bool = false, // nothing of the user's outside the project may be read (mcp_server over the network)
     who: ?*@import("who.zig").Who = null, // other models, and what they need here
+    rest: []const Call = &.{}, // the calls of this reply after the one that runs
+    checks: check.State = .{},
 
     var no_skills: Skills = .{};
 
@@ -164,6 +167,7 @@ pub const Coder = struct {
     pub fn deinit(c: *Coder) void {
         if (c.jobs) |s| s.deinit(); // first: their /tmp goes next
         if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
+        c.checks.deinit(c.project.gpa);
         c.project.deinit();
     }
 
@@ -224,7 +228,7 @@ pub const Coder = struct {
         return .{ .text = r.text, .picture = r.picture, .step = .{ .sum = r.summary, .show = r.preview, .ok = r.ok, .ms = ms } };
     }
 
-    fn modeName(c: *const Coder) []const u8 {
+    pub fn modeName(c: *const Coder) []const u8 {
         return if (c.planning) "plan" else if (c.mode == .manual) "default" else "auto";
     }
 
@@ -343,7 +347,7 @@ pub const Coder = struct {
                 } else return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead, or do it another way.", .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) },
             }
         }
-        return c.project.commit(a, plan);
+        return if (settings.errors()) check.change(c, a, plan, sink) else c.project.commit(a, plan);
     }
 
     fn skill(c: *Coder, a: Allocator, o: std.json.ObjectMap) !Result {
@@ -548,6 +552,7 @@ pub const Coder = struct {
         };
         if (sink.ran) |f| try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
         try c.project.printed(r.text);
+        if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         return .{
             .ok = r.end == .exited and r.code == 0,
@@ -635,7 +640,7 @@ pub const Coder = struct {
 
     /// Null: it runs. What always asks has no keys, so "always" is not offered for it, and a
     /// saved one does not help it.
-    fn weigh(c: *Coder, a: Allocator, cmd: []const u8, outside: bool, first: []const u8, sink: Sink) !?Question {
+    pub fn weigh(c: *Coder, a: Allocator, cmd: []const u8, outside: bool, first: []const u8, sink: Sink) !?Question {
         const manual = c.mode == .manual;
         const in = c.where(true);
         const out = c.where(false);
@@ -911,6 +916,7 @@ pub fn isProject(dir: []const u8, home: []const u8) bool {
 
 test {
     _ = @import("coder_test.zig");
+    _ = check;
     _ = @import("find_test.zig");
     _ = takeback;
     _ = rules;

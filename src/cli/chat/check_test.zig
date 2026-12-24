@@ -1,0 +1,131 @@
+//! check.zig in the real sandbox (skipped where bubblewrap does not work).
+const std = @import("std");
+const check = @import("check.zig");
+const Coder = @import("coder.zig").Coder;
+const Project = @import("../../tools/project.zig").Project;
+const Call = @import("convo.zig").Call;
+const Sink = @import("turn.zig").Sink;
+const testing = std.testing;
+const io = testing.io;
+const which = @import("../../tools/sandbox.zig").which;
+
+const Bench = struct {
+    tmp: std.testing.TmpDir,
+    ar: std.heap.ArenaAllocator,
+    k: Coder,
+
+    fn init(b: *Bench) !void {
+        if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+        b.tmp = testing.tmpDir(.{});
+        b.ar = .init(testing.allocator);
+        try b.tmp.dir.createDirPath(io, "p");
+        const top = try b.tmp.dir.realPathFileAlloc(io, ".", b.ar.allocator());
+        b.k = .{ .project = try Project.open(testing.allocator, io, try std.fs.path.join(b.ar.allocator(), &.{ top, "p" })), .mode = .auto };
+        b.k.cache = try std.fs.path.join(b.ar.allocator(), &.{ top, "cache" });
+        b.k.tmp = try std.fs.path.join(b.ar.allocator(), &.{ top, "tmp" });
+    }
+
+    fn deinit(b: *Bench) void {
+        b.k.deinit();
+        b.ar.deinit();
+        b.tmp.cleanup();
+    }
+
+    fn put(b: *Bench, name: []const u8, text: []const u8) !void {
+        const p = try std.fs.path.join(b.ar.allocator(), &.{ "p", name });
+        try b.tmp.dir.createDirPath(io, std.fs.path.dirname(p).?);
+        try b.tmp.dir.writeFile(io, .{ .sub_path = p, .data = text });
+    }
+
+    fn edit(b: *Bench, name: []const u8, old: []const u8, new: []const u8) ![]const u8 {
+        const a = b.ar.allocator();
+        const p = try b.k.project.planEdit(a, name, old, new);
+        return (try check.change(&b.k, a, p.plan, quiet)).text;
+    }
+};
+
+const quiet: Sink = .{ .ctx = undefined, .thinking = none, .text = none, .stop = go };
+fn none(_: *anyopaque, _: []const u8) anyerror!void {}
+fn go(_: *anyopaque) bool {
+    return false;
+}
+
+test "check: a change that breaks its file hears so, an old error is not told again" {
+    var b: Bench = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    if (which(a, io, "bash") == null) return error.SkipZigTest;
+    try b.put("run.sh", "echo one\necho two\n");
+    try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "one", "1"));
+    const bad = try b.edit("run.sh", "echo 1", "if true; then");
+    try testing.expect(std.mem.startsWith(u8, bad, "Changed run.sh at line 1.\n[bash finds 1 error that was not there before]\nrun.sh: line 3: syntax error: unexpected end of file"));
+    try testing.expectEqualStrings("Changed run.sh at line 2.", try b.edit("run.sh", "two", "2")); // it knows
+    // the first of two changes to one file in a reply may leave it broken
+    b.k.rest = &.{.{ .id = "2", .name = "edit_file", .args = "{\"path\":\"run.sh\",\"old\":\"a\",\"new\":\"b\"}" }};
+    try b.put("two.sh", "a\n");
+    try testing.expect(std.mem.indexOf(u8, try b.edit("two.sh", "a", "fi"), "[bash finds") != null);
+    try b.put("run.sh", "a\n");
+    try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "a", "fi"));
+}
+
+test "check: by the rules of run_command: a plugin's no, plan mode and Manual hold" {
+    var b: Bench = undefined;
+    try b.init();
+    defer b.deinit();
+    try b.put("run.sh", "a\n");
+    b.k.plugins.rules = &.{.{ .start = &.{ "bash", "-n" }, .say = "In this project run x instead of bash -n." }};
+    try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "a", "fi"));
+    b.k.plugins.rules = &.{};
+    b.k.mode = .manual;
+    try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "fi", "done"));
+    b.k.mode = .auto;
+    b.k.planning = true;
+    try testing.expectEqualStrings("Changed run.sh at line 1.", try b.edit("run.sh", "done", "then"));
+    // JSON needs no program
+    try b.put("a.json", "{\"a\": 1}\n");
+    const r = try b.edit("a.json", "1", "1,,");
+    try testing.expect(std.mem.startsWith(u8, r, "Changed a.json at line 1.\n[An error that was not there before]\na.json:1:"));
+}
+
+test "check: the project's own once it was seen to be quick, after the last change of a reply" {
+    var b: Bench = undefined;
+    try b.init();
+    defer b.deinit();
+    // a tsc of our own: a line with BAD is an error
+    try b.put("node_modules/.bin/tsc", "#!/bin/bash\ngrep -Hn BAD src/*.ts | sed -E 's/^([^:]*):([0-9]+):.*(BAD.).*/\\1(\\2,1): error TS1005: \\3 is bad./'\n! grep -q BAD src/*.ts\n");
+    try b.tmp.dir.setFilePermissions(io, "p/node_modules/.bin/tsc", .fromMode(0o755), .{});
+    try b.put("tsconfig.json", "{}");
+    try b.put("src/a.ts", "// one\n// two\n");
+    try b.put("src/b.ts", "// BAD1\n");
+    try testing.expectEqualStrings("Changed src/a.ts at line 1.", try b.edit("src/a.ts", "one", "BAD2")); // nobody ran it yet
+    _ = try b.edit("src/a.ts", "BAD2", "one");
+    b.k.checks.saw("npx tsc --noEmit", 9000);
+    try testing.expectEqualStrings("Changed src/a.ts at line 1.", try b.edit("src/a.ts", "one", "1")); // too slow
+    b.k.checks.saw("npx tsc --noEmit | tail -5", 300);
+    b.k.rest = &.{.{ .id = "2", .name = "edit_file", .args = "{\"path\":\"src/b.ts\"}" }};
+    try testing.expectEqualStrings("Changed src/a.ts at line 1.", try b.edit("src/a.ts", "// 1", "// BAD3"));
+    b.k.rest = &.{};
+    try testing.expectEqualStrings("Changed src/a.ts at line 2.\n[tsc finds 1 error that was not there before]\nsrc/a.ts(1,1): error TS1005: BAD3 is bad.\n      1 | // BAD3\n      2 | // 2", try b.edit("src/a.ts", "two", "2"));
+    try testing.expectEqualStrings("Changed src/a.ts at line 2.\n[tsc finds nothing new. 2 errors from before are still there: src/a.ts:1, src/b.ts:1]", try b.edit("src/a.ts", "// 2", "// 3"));
+    _ = try b.edit("src/a.ts", "BAD3", "good");
+    try testing.expectEqualStrings("Changed src/b.ts at line 1.\n[tsc finds no errors. No test has run]", try b.edit("src/b.ts", "BAD1", "good"));
+}
+
+test "check: what a look at one file alone gets wrong is not told" {
+    var b: Bench = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    if (which(a, io, "cc")) |_| {
+        const p = try b.k.project.planWrite(a, "a.c", "#include \"not/here.h\"\nfoo_t x;\n");
+        try testing.expectEqualStrings("Created a.c, 2 lines.", (try check.change(&b.k, a, p.plan, quiet)).text);
+        // a program that was slow twice is left alone
+        for (&b.k.checks.slow) |*n| n.* = 2;
+        const p2 = try b.k.project.planWrite(a, "c.c", "int f(void) { return 1 }\n");
+        try testing.expectEqualStrings("Created c.c, 1 line.", (try check.change(&b.k, a, p2.plan, quiet)).text);
+        for (&b.k.checks.slow) |*n| n.* = 0;
+        const q = try b.k.project.planWrite(a, "b.c", "int f(void) { return 1 }\n");
+        try testing.expect(std.mem.indexOf(u8, (try check.change(&b.k, a, q.plan, quiet)).text, "\nb.c:1:") != null);
+    }
+}

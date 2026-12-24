@@ -30,6 +30,7 @@ pub const Project = struct {
     /// The last commands' outputs: a file whose text stands whole in one was read too (`cat`).
     outputs: [8][]const u8 = @splat(""),
     outputs_n: usize = 0,
+    own_check: bool = true, // after a change, by diagnose.zig; false: chat/check.zig does it
     undo: undo_zig.Undo,
 
     pub fn open(gpa: Allocator, io: std.Io, root: []const u8) !Project {
@@ -347,9 +348,9 @@ pub const Project = struct {
         if (!same) return fail(a, "{s} changed meanwhile: read it again.", .{c.rel});
         const abs = try std.fs.path.join(a, &.{ p.root, c.rel });
         var hook: diagnose.Hook = .{};
-        if (c.before != null) hook.snapshot(a, p.io, abs, p.root, .{});
+        if (c.before != null) hook.snapshot(a, p.io, abs, p.root, .{ .enabled = p.own_check });
         p.store(a, c.rel, c.before, c.after) catch |e| return refuse(a, c.rel, e);
-        const errors = try hook.finish(a, p.io, abs, p.root, .{});
+        const errors = try hook.finish(a, p.io, abs, p.root, .{ .enabled = p.own_check });
         return .{ .text = try diagnose.append(a, c.said, errors), .summary = c.said, .preview = c.diff };
     }
 

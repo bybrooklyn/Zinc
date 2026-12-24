@@ -417,7 +417,7 @@ const Writer = struct {
             if (n + 1 < b.line) continue;
             if (n > b.line + 1) break;
             const s = std.mem.trimEnd(u8, l, " \t\r");
-            try w.out.print(w.a, "  {d: >5} | {s}\n", .{ n, s[0..@min(s.len, 160)] });
+            if (s.len > 0) try w.out.print(w.a, "  {d: >5} | {s}\n", .{ n, s[0..@min(s.len, 160)] });
         }
     }
 };

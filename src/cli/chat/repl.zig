@@ -629,9 +629,11 @@ pub const Chat = struct {
         const sk = c.sink();
         var pics: std.ArrayList(picture.Picture) = .empty; // read one after the other: side by side
         var go = true;
+        defer k.rest = &.{};
         var team: ?[]?coder_zig.Coder.Answer = null; // the subagents' answers, once the first is called
         for (calls, 0..) |x, i| {
             c.steps += 1;
+            k.rest = calls[i + 1 ..];
             if (!std.mem.eql(u8, x.name, "read_file")) try show(sk, &pics);
             if (go and team == null and std.mem.eql(u8, x.name, subagent.name)) team = try subagent.runAll(c, a, calls, sk);
             var r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, x.name, subagent.name)) team.?[i].? else try k.call(a, x, sk);
