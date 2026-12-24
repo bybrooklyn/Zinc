@@ -3806,8 +3806,7 @@ test "a refused scratch grow is logged once and keeps the old scratch working" {
     try testing.expect(hal.growFails("gpu.reserve").n > before); // logged
     try testing.expectEqual(@as(usize, 128), hal.growFails("gpu.reserve").last_bytes / 4);
     // old scratch intact: a refused grow kept dx/dy/cap (alloc-before-free);
-    // the host path serves this call only — a transient GpuOom no longer
-    // latches `failed` (see the transient-refusal test below).
+    // the host path serves this call only: no room is not a broken GPU (the tests below).
     try testing.expect(gpu.dx != 0 and gpu.dy != 0 and gpu.cap >= 64);
     @memset(got, 0);
     mat.matvec(m, x, got);
@@ -3856,42 +3855,51 @@ test "a transient VRAM refusal ends no GPU use: the next matvec runs on the GPU"
     for (want, got) |w, g| try testing.expectApproxEqAbs(w, g, 1e-4 * @max(1.0, @abs(w)));
 }
 
-test "a persistent VRAM refusal is rate-limited, then latched: no retry-per-token" {
+test "a card that stays full: asked for more now and then, small multiplies go on, and all of it once there is room" {
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    defer hal.resetForTest();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var prng = std.Random.DefaultPrng.init(0xbeef);
     const rnd = prng.random();
     const rows: usize = 64;
-    const cols: usize = 128;
-    const raw = try a.alloc(u16, rows * cols);
-    for (raw) |*v| v.* = safetensors.f32ToBf16(rnd.floatNorm(f32));
-    const m: Mat = .{ .enc = .bf16, .rows = rows, .cols = cols, .data = std.mem.sliceAsBytes(raw) };
-    try gpu.upload(m);
-    defer gpu.drop(m);
-    const x = try a.alloc(f32, cols);
+    var ms: [2]Mat = undefined; // 64 columns fit the scratch that is there, 128 need more
+    for (&ms, [_]usize{ 64, 128 }) |*m, cols| {
+        const raw = try a.alloc(u16, rows * cols);
+        for (raw) |*v| v.* = safetensors.f32ToBf16(rnd.floatNorm(f32));
+        m.* = .{ .enc = .bf16, .rows = rows, .cols = cols, .data = std.mem.sliceAsBytes(raw) };
+        try gpu.upload(m.*);
+    }
+    defer for (ms) |m| gpu.drop(m);
+    const x = try a.alloc(f32, 128);
     for (x) |*v| v.* = rnd.floatNorm(f32);
     const got = try a.alloc(f32, rows);
+    const want = try a.alloc(f32, rows);
+    try testing.expect(gpu.matvec(ms[0], x[0..64], got));
     const saved = hal.refuse_above;
     defer hal.refuse_above = saved;
-    hal.refuse_above = 256; // every grow of this matrix's scratch is refused
-    const fails0 = hal.growFails("gpu.reserve").n;
-    // few immediate retries are tolerated (a shrink may free room) ...
-    var latched_at: ?usize = null;
-    for (0..64) |i| {
-        try testing.expect(!gpu.matvec(m, x, got));
-        if (gpu.failed) {
-            latched_at = i;
-            break;
-        }
+    hal.refuse_above = 256;
+    const before = hal.growFails("gpu.reserve").n;
+    for (0..64) |_| {
+        gpu.scr_until = if (gpu.scr_wait > 0) std.math.maxInt(u64) else 0; // (no time passes)
+        try testing.expect(!gpu.matvec(ms[1], x, got)); // the CPU's
+        try testing.expect(gpu.matvec(ms[0], x[0..64], got)); // still ours
     }
-    try testing.expect(latched_at != null); // ... but by 64 calls it must be latched
-    // once latched, further calls return false without another grow attempt
-    const fails_latched = hal.growFails("gpu.reserve").n;
-    for (0..8) |_| try testing.expect(!gpu.matvec(m, x, got));
-    try testing.expectEqual(fails_latched, hal.growFails("gpu.reserve").n);
-    _ = fails0;
+    try testing.expectEqual(before + 1, hal.growFails("gpu.reserve").n);
+    // each refusal waits twice as long as the one before, up to a limit
+    var last: u64 = gpu.scr_wait;
+    for (0..12) |_| {
+        gpu.scr_until = 0;
+        try testing.expect(!gpu.matvec(ms[1], x, got));
+        try testing.expect(gpu.scr_wait >= last and gpu.scr_wait <= 5 * std.time.ns_per_s);
+        last = gpu.scr_wait;
+    }
+    try testing.expect(last == 5 * std.time.ns_per_s and !gpu.failed and !hal.ctxDead());
+    // the game ends
+    hal.refuse_above = saved;
+    gpu.scr_until = 0;
+    try testing.expect(gpu.matvec(ms[1], x, got) and gpu.scr_wait == 0);
+    mat.matvec(ms[1], x, want);
+    for (want, got) |w, g| try testing.expectApproxEqAbs(w, g, 1e-4 * @max(1.0, @abs(w)));
 }
