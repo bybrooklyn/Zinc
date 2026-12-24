@@ -723,3 +723,23 @@ test "undo: when the copies move to a new file, none is looked for at its old pl
     _ = try b.undo(1);
     try b.user("[ $(cat quiet) = quiet ]");
 }
+
+test "undo: attributes stay with a file that is put back, and a second name that keeps the change is told" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.a();
+    try b.user("echo old > x; echo old > one; ln one ../elsewhere; echo old > p; ln p q; echo first > f; echo second > s");
+    const f = try b.p.dir.openFile(io, "x", .{});
+    defer f.close(io);
+    const attrs = std.os.linux.errno(std.os.linux.fsetxattr(f.handle, "user.note", "mine", 4, 0)) == .SUCCESS;
+    for ([_][]const u8{ "x", "one" }) |n| try testing.expect((try b.p.change(a, n, "old", "new")).ok);
+    try b.run("echo new > p; ln -f f s"); // both names of the first are the project's; the second links two files that had nothing to do with each other
+    const items = try b.undo(0);
+    for (items) |x| try testing.expectEqual(std.mem.eql(u8, x.path, "one"), x.twin);
+    try b.user("[ $(cat x one p q f s ../elsewhere | tr '\\n' ' ' | tr -d ' ') = oldoldoldoldfirstsecondnew ]");
+    const g = try b.p.dir.openFile(io, "x", .{});
+    defer g.close(io);
+    var v: [16]u8 = undefined;
+    if (attrs) try testing.expectEqualStrings("mine", v[0..std.os.linux.fgetxattr(g.handle, "user.note", &v, v.len)]);
+}

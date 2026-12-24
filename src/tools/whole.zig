@@ -103,7 +103,7 @@ fn within(io: std.Io, f: File, old: []const u8, new: []const u8) !void {
 }
 
 /// Give `t` what `f` has besides its text, or an error: then `f` itself has to be written.
-fn alike(io: std.Io, f: File, t: File, was: File.Stat) !void {
+pub fn alike(io: std.Io, f: File, t: File, was: File.Stat) !void {
     const a = try owner(f);
     const b = try owner(t);
     if (a[0] != b[0]) return error.NotAlike;

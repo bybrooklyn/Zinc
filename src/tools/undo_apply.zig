@@ -32,6 +32,7 @@ pub const Item = struct {
     } = .waits,
     old: ?*Item = null, // the file is still there under this one's name
     taken: bool = false, // and here it is the other way round
+    twin: bool = false, // it had another name (a hard link), which keeps the change
     err: ?anyerror = null,
 };
 
@@ -134,7 +135,7 @@ pub fn apply(u: *Undo, a: Allocator, items: []Item) ![]Item {
             x.err = e;
         }
     }
-    for (items) |*x| if (x.did == .waits and x.to == .file and x.old == null) run(x, file(u, x));
+    for (items) |*x| if (x.did == .waits and x.to == .file and x.old == null) run(x, file(u, items, x));
     for (items) |*x| if (x.did == .waits and x.to == .link) run(x, link(u, x));
     i = items.len; // modes last: they may shut a folder
     while (i > 0) {
@@ -324,7 +325,7 @@ fn parents(u: *Undo, path: []const u8) !void {
     at.close(u);
 }
 
-fn file(u: *Undo, x: *const Item) !void {
+fn file(u: *Undo, items: []const Item, x: *Item) !void {
     const f = x.to.file;
     try parents(u, x.path);
     const at = try At.of(u, x.path);
@@ -341,6 +342,17 @@ fn file(u: *Undo, x: *const Item) !void {
         const t = try at.d.createFile(u.io, tmp, .{ .exclusive = true, .permissions = @import("../sys/private.zig").file_perm });
         defer t.close(u.io);
         errdefer at.d.deleteFile(u.io, tmp) catch {};
+        if (builtin.os.tag != .windows and x.now == .file) if (at.d.openFile(u.io, at.name, .{ .follow_symlinks = false })) |old| {
+            defer old.close(u.io);
+            const st = try old.stat(u.io);
+            @import("whole.zig").alike(u.io, old, t, st) catch {}; // its ACL and attributes, as far as they go
+            // (another number than before: a command put a link to some other file here)
+            if (!same and st.nlink > 1 and (f.ino == 0 or f.ino == x.now.file.ino)) {
+                var n: u64 = 0;
+                for (items) |*y| n += @intFromBool(y.now == .file and y.now.file.ino == x.now.file.ino and y.to == .file);
+                x.twin = st.nlink > n;
+            }
+        } else |_| {};
         if (same) try t.writeStreamingAll(u.io, s) else try u.give(f, t);
         if (f.hash == 0) { // it is known by its number and time, and gets new ones here
             const st = try t.stat(u.io);

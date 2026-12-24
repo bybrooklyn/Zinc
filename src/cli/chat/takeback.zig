@@ -233,12 +233,14 @@ const Report = struct {
         var changed: Names = .empty;
         var full: Names = .empty;
         var mixed: Names = .empty;
+        var twins: Names = .empty;
         for (list, 0..) |x, i| switch (x.did) {
             .waits, .nothing => {},
             // a folder is named only when nothing in it is
             .back => if (x.to != .dir or !within(list, i, null)) {
                 try back.append(r.a, try name(r.a, x));
                 if (x.mixed) try mixed.append(r.a, x.path);
+                if (x.twin) try twins.append(r.a, x.path);
             },
             .removed => if (x.now != .dir or !within(list, i, null)) try removed.append(r.a, try name(r.a, x)),
             .moved => try moved.append(r.a, try std.fmt.allocPrint(r.a, "{s} to {s}", .{ x.old.?.path, x.path })),
@@ -248,6 +250,7 @@ const Report = struct {
         };
         for (words_, [_]Names{ back, removed, moved }) |w, l| try r.line(w, l);
         try r.line("Somebody else changed these in between, so they are back to that version", mixed);
+        try r.line("These have a second name (a hard link), and what is under that one keeps the change", twins);
         try r.line("Left alone, changed since by somebody else", changed);
         try r.line("Left alone, other files are in it", full);
         for ([_]struct { undo_zig.Why, []const u8 }{
