@@ -200,7 +200,9 @@ const Composer = struct {
     far: bool = false, // the screen is on another computer
     from: ?screen.Spot = null, // where the mouse button went down
     clicks: usize = 0,
-    open_id: u32 = 0, // a step that was clicked opens at `open_at`, if no second click makes a word of it
+    click_x: usize = 0, // twice is twice on the same spot
+    click_y: usize = 0,
+    clicked: ?screen.Spot = null, // it opens what stands there at `open_at`, if no second click makes a word of it
     open_at: i64 = 0,
     click_at: i64 = 0,
     said: [200]u8 = undefined, // under the line until the next key
@@ -361,7 +363,7 @@ const Composer = struct {
             b.dock.lock();
             const due = b.dock.due() orelse long;
             const idle = still.wait(b.atRest(), b.nap(&sb), beat);
-            const soon: i32 = if (b.open_id > 0) @intCast(std.math.clamp(b.open_at - term.nowMs(), 0, 250)) else long;
+            const soon: i32 = if (b.clicked != null) @intCast(std.math.clamp(b.open_at - term.nowMs(), 0, 250)) else long;
             b.dock.unlock();
             const wait: i32 = if (fresh) 0 else @min(due, soon, if (b.patience()) |ms| @min(@as(i32, @intCast(std.math.clamp(fed + ms - term.nowMs(), 0, ms))), if (b.pasting()) idle else due) else idle);
             var n: usize = 0;
@@ -377,8 +379,11 @@ const Composer = struct {
             defer b.dock.unlock();
             const quiet = term.nowMs() - fed;
             if (n > 0) fed = term.nowMs();
-            const typed = !eof and b.heard(buf[0..n], quiet);
-            if (b.open_id > 0 and term.nowMs() >= b.open_at) b.unfold() catch {};
+            var typed = !eof and b.heard(buf[0..n], quiet);
+            if (b.clicked) |at| if (term.nowMs() >= b.open_at) {
+                b.openAt(at) catch {};
+                typed = true; // (it shows, and has something to say)
+            };
             const end = leaving.seen(eof);
             if (end != .stay and !b.c.leave.now()) b.leave(end);
             if (end == .lost) return; // (nobody sees it, and nothing can be typed)
@@ -724,10 +729,43 @@ const Composer = struct {
         return got;
     }
 
+    /// What was clicked in the chat: a web address, or a step.
+    fn openAt(b: *Composer, at: screen.Spot) !void {
+        b.clicked = null;
+        const s = if (b.dock.scr) |*x| x else return;
+        if (try b.link(at)) return;
+        const x = s.stepAt(at);
+        if (x.id > 0) try b.unfold(x.id);
+    }
+
+    /// (With Shift the terminal opens an address itself. Ghostty hands Cmd and Ctrl clicks on to us.)
+    /// What the model writes can come from a page: an address that would carry a key out is not opened
+    /// by a click.
+    fn link(b: *Composer, at: screen.Spot) !bool {
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        const url = (try b.dock.scr.?.linkAt(ar.allocator(), at)) orelse return false;
+        if (@import("../../tools/url_out.zig").carries(url)) {
+            b.say("Not opened: that address may carry a key");
+            return true;
+        }
+        if (!b.far and @import("../providers/oauth.zig").browse(b.c.io, url)) {
+            b.say("Your browser opens it");
+            return true;
+        }
+        var w: std.Io.Writer.Allocating = .init(ar.allocator()); // (over ssh the browser is on the other computer)
+        {
+            b.dock.unlock();
+            defer b.dock.lock();
+            try clip_zig.copy(ar.allocator(), b.c.io, &w.writer, url);
+        }
+        b.dock.raw(w.written());
+        b.say("The address is copied");
+        return true;
+    }
+
     /// A step that was clicked opens where it stands with all that it said, or folds again.
-    fn unfold(b: *Composer) !void {
-        const id = b.open_id;
-        b.open_id = 0;
+    fn unfold(b: *Composer, id: u32) !void {
         const s = if (b.dock.scr) |*x| x else return;
         b.dock.marked();
         if (s.isOpen(id)) return s.fold(id);
@@ -797,10 +835,12 @@ const Composer = struct {
             .down => d.scroll(3),
             .press => {
                 const now = term.nowMs();
-                const again = now - b.click_at < 400;
+                const again = now - b.click_at < 400 and m.y == b.click_y and @max(m.x, b.click_x) - @min(m.x, b.click_x) < 2;
                 b.click_at = now;
+                b.click_x = m.x;
+                b.click_y = m.y;
                 b.clicks = if (again) b.clicks + 1 else 1;
-                b.open_id = 0;
+                b.clicked = null;
                 s.mark = null;
                 b.from = if (m.y < h) s.spot(m.y, m.x) else null;
                 if (b.from) |p| if (b.clicks > 1) s.grow(p, b.clicks > 2);
@@ -818,10 +858,9 @@ const Composer = struct {
                 const at = b.from orelse return;
                 b.from = null;
                 if (s.mark == null) { // a click, and nothing was marked
-                    const x = s.stepAt(at);
-                    if (b.clicks != 1 or x.id == 0) return;
-                    b.open_id = x.id;
-                    b.open_at = if (x.more) 0 else b.click_at + 250;
+                    if (b.clicks != 1) return;
+                    b.clicked = at;
+                    b.open_at = if (s.stepAt(at).more) 0 else b.click_at + 250;
                     return;
                 }
                 var ar: std.heap.ArenaAllocator = .init(b.c.gpa);

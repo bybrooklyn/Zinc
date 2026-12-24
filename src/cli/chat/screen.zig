@@ -192,6 +192,44 @@ pub const Screen = struct {
         return .{};
     }
 
+    /// The web address at a spot, whole also where it goes over several rows; null: there is none.
+    pub fn linkAt(s: *const Screen, a: Allocator, p: Spot) !?[]const u8 {
+        if (p.row >= s.rows.items.len) return null;
+        const r = s.rows.items[p.row];
+        const b = s.b.items;
+        const end = std.mem.indexOfScalarPos(u8, b, r.line, '\n') orelse b.len;
+        var line: std.ArrayList(u8) = .empty; // without colours
+        var at: ?usize = null;
+        var col = s.textAt(r);
+        var k: usize = r.line;
+        while (k < end) {
+            const j = k + if (b[k] == 0x1b) seq(b[k..end]) else text.next(b, k) - k;
+            if (b[k] != 0x1b) {
+                if (k >= r.from and k < r.to) {
+                    if (p.col >= col and p.col < col + text.seqWidth(b[k..j])) at = line.items.len;
+                    col += text.seqWidth(b[k..j]);
+                }
+                try line.appendSlice(a, b[k..j]);
+            }
+            k = j;
+        }
+        const i = at orelse return null;
+        const stop = " \t<>\"'`|{}";
+        if (std.mem.indexOfScalar(u8, stop, line.items[i]) != null) return null;
+        const from = if (std.mem.lastIndexOfAny(u8, line.items[0..i], stop)) |x| x + 1 else 0;
+        const word = line.items[from .. std.mem.indexOfAnyPos(u8, line.items, i, stop) orelse line.items.len];
+        const http = std.mem.indexOf(u8, word, "https://") orelse std.mem.indexOf(u8, word, "http://") orelse return null;
+        if (from + http > i) return null; // (what stands before it: "(see")
+        var url = word[http..];
+        while (url.len > 0) { // the sentence goes on behind it
+            const c = url[url.len - 1];
+            const open_ = std.mem.count(u8, url, "(") >= std.mem.count(u8, url, ")");
+            if (std.mem.indexOfScalar(u8, ".,;:!?", c) == null and !(c == ')' and !open_)) break;
+            url.len -= 1;
+        }
+        return if (url.len > "https://".len) url else null;
+    }
+
     pub fn isOpen(s: *const Screen, id: u32) bool {
         return if (s.step(id)) |i| s.blocks.items[i].open else false;
     }
@@ -810,6 +848,29 @@ test "screen: a step opens where it stands, folds again, and the rows over it st
     try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
     try std.testing.expect(s.top == null);
     try std.testing.expect(!s.isOpen(7) and s.top == null and !try s.open(9, "x"));
+}
+
+test "screen: the address under a click, whole over its rows and without the sentence round it" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var s: Screen = .{ .gpa = std.testing.allocator, .width = 20 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    try s.add(try std.fmt.allocPrint(a, "{f}  see \x1b[2m(https://a.org/one/two/three_(x)?q=1).\x1b[0m And http://b.c, or not\n", .{Flow{ .own = 2, .hang = 2, .most = 90 }}), &past);
+    // "  see", "  (https://a.org/on", "  e/two/three_(x)?q", "  =1). And", "  http://b.c, or", "  not"
+    for ([_]struct { usize, usize, ?[]const u8 }{
+        .{ 0, 3, null },                                  .{ 1, 2, null }, // the bracket before it
+        .{ 1, 5, "https://a.org/one/two/three_(x)?q=1" }, .{ 2, 4, "https://a.org/one/two/three_(x)?q=1" },
+        .{ 3, 2, "https://a.org/one/two/three_(x)?q=1" }, .{ 3, 8, null },
+        .{ 4, 4, "http://b.c" },                          .{ 4, 14, null },
+        .{ 9, 0, null },
+    }) |x| {
+        const got = try s.linkAt(a, .{ .row = x[0], .col = x[1] });
+        errdefer std.debug.print("row {d} col {d}: {s}\n", .{ x[0], x[1], got orelse "none" });
+        try std.testing.expect((got == null) == (x[2] == null));
+        if (got) |g| try std.testing.expectEqualStrings(x[2].?, g);
+    }
 }
 
 test "screen: marked text comes back as it was written" {

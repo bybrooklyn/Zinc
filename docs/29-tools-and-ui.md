@@ -284,7 +284,10 @@ terminal's process, not in the server.
   Dragging marks text and copies it, two clicks take a word, three a line; with Shift held the
   terminal's own selection works. What is copied is the text as it was written: no margin, no bar of a
   code block, no line number of a change, and a line that took several rows in one piece. A click puts
-  the cursor into the line, takes a row of the menu, or marks an answer (Enter takes that). `/config`, "Leaving the chat", puts the chat into the terminal's own
+  the cursor into the line, takes a row of the menu, opens a tab, or marks an answer or a row of a list;
+  a click on the marked one takes it, as Enter does. A click on a step opens it where it stands with all
+  that it said, and folds it again. A click on a web address opens it in the browser; over ssh it is
+  copied, and one that seems to carry a key is not opened. `/config`, "Leaving the chat", puts the chat into the terminal's own
   history instead. Windows always does that.
 - The screen wraps the text itself: each line says how it goes on (`Flow` in screen.zig), and a table or
   a rule comes with its source. So a chat in a window of another size looks as if it had been written
@@ -336,7 +339,7 @@ terminal's process, not in the server.
   8 lines stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
 - The same call three times gets a hint, five times ends the exchange.
 - Under a command stand its last lines, under a new file its first 20. Ctrl+O at the prompt prints all of a step's
-  output or of the file, one of the last 24.
+  output or of the file, one of the last 24. A click opens any of the last 400 steps, up to 4 MB of them.
 - A message typed while it works goes to the model at its next step; a `/` command waits for the
   end. Until then both stand over the line (waiting.zig). Up takes the last one back into the line,
   and those before it; Enter keeps the change, an emptied one is dropped, Esc leaves it as it was.
