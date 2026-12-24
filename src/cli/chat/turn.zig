@@ -97,6 +97,11 @@ pub const Stats = struct {
     /// what ran worse than it could (server/fallbacks.zig)
     worse: @import("../../server/fallbacks.zig").Set = .{},
 
+    /// Something came back: the prompt was read, also when the user broke it off then.
+    pub fn reached(s: Stats) bool {
+        return !s.interrupted or s.decode_ns > 0;
+    }
+
     pub fn tokPerS(s: Stats) f64 {
         if (s.tokens < 2 or s.decode_ns == 0) return 0;
         return @as(f64, @floatFromInt(s.tokens - 1)) * 1e9 / @as(f64, @floatFromInt(s.decode_ns));

@@ -383,16 +383,21 @@ pub fn news(c: *const Chat, a: Allocator, b: Back, idle: i64) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     if (!b.whole) try out.appendSlice(a, "Of the earlier steps the model has only a summary now. It reads again what it needs.");
     if (b.manual) try out.print(a, "{s}It asks before every change and command, as you had set it here.", .{if (out.items.len > 0) "\n" else ""});
-    if (c.eng != .remote) return out.items;
-    const m = c.eng.remote.far() orelse return out.items;
-    if (idle < if (if (c.convo.first(m.by)) |f| f.hour else false) 12 * cached else cached) return out.items;
-    const n = c.eng.remote.last.context;
-    const cost = m.again(n, c.leave.on); // (-p has no pauses)
-    if (n < 200_000 or cost < 0.01) return out.items;
+    const cost = dear(c, idle) orelse return out.items;
     var mb: [24]u8 = undefined;
     var nb: [16]u8 = undefined;
-    try out.print(a, "{s}This chat is long: the next message has {s} tokens read again, for about {s}. /compact makes the ones after it cheaper.", .{ if (out.items.len > 0) "\n" else "", @import("stats.zig").count(&nb, n), @import("who.zig").money(&mb, cost) });
+    try out.print(a, "{s}This chat is long: the next message has {s} tokens read again, for about {s}. /compact makes the ones after it cheaper.", .{ if (out.items.len > 0) "\n" else "", @import("stats.zig").count(&nb, c.eng.remote.last.context), @import("who.zig").money(&mb, cost) });
     return out.items;
+}
+
+/// What the next message costs when the chat is long and its provider has forgotten it; else null.
+pub fn dear(c: *const Chat, idle: i64) ?f64 {
+    if (c.eng != .remote) return null;
+    const m = c.eng.remote.far() orelse return null;
+    if (idle < if (if (c.convo.first(m.by)) |f| f.hour else false) 12 * cached else cached) return null;
+    const n = c.eng.remote.last.context;
+    const cost = m.again(n, c.leave.on); // (-p has no pauses)
+    return if (n < 200_000 or cost < 0.01) null else cost;
 }
 
 /// So long a provider keeps what it has read, at least.

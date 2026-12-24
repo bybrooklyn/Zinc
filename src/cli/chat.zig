@@ -1352,6 +1352,7 @@ test {
     _ = @import("chat/board.zig");
     _ = @import("chat/spend.zig");
     _ = @import("chat/lists.zig");
+    _ = @import("chat/cached.zig");
     _ = @import("chat/web_here.zig");
     _ = @import("chat/providers.zig");
 }

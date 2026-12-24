@@ -65,7 +65,7 @@ pub const Bar = struct {
     since: i64 = 0, // the step that runs
     qb: [1200]u8 = undefined,
     qn: usize = 0,
-    rb: [160]u8 = undefined,
+    rb: [200]u8 = undefined,
     rn: usize = 0,
 
     pub fn fill(b: *Bar, c: *Chat, cols: usize) void {
@@ -83,8 +83,9 @@ pub const Bar = struct {
         const who = if (c.eng == .remote) c.eng.remote.who else null;
         if (d.ctx_limit > 0 and d.ctx_used > 0) w.print("{s} of {s}", .{ count(&u, d.ctx_used), @import("stats.zig").size(&l, d.ctx_limit) }) catch {} else if (d.ctx_used > 0) w.print("{s} tokens", .{count(&u, d.ctx_used)}) catch {};
         if (who) |x| {
-            var m: [24]u8 = undefined;
-            const bill = x.bill(&m);
+            var m: [96]u8 = undefined;
+            const gone = x.forgotten(&m, d.ctx_used, cols);
+            const bill = if (gone.len > 0) gone else x.bill(&m);
             if (bill.len > 0) w.print("{s}{s}", .{ if (w.end > 0 and !std.mem.endsWith(u8, w.buffered(), text.sep)) text.sep else "", bill }) catch {};
         }
         b.rn = w.end;

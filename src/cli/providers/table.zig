@@ -23,6 +23,8 @@ pub const Entry = struct {
     think: enum { effort, openrouter } = .effort, // how much it thinks: reasoning_effort, or reasoning{}
     echo: bool = false, // each reply goes back with its thinking, or it is refused
     beats: bool = false, // its streams are never silent for long, also while the model thinks: silence means that the line is dead
+    holds: u16 = 0, // minutes its cache keeps a chat after the last use, by its own documents (0: they do not say)
+    longer: bool = false, // that is the least: it may keep it longer
     plan: bool = false, // a plan, not credit: no prices, and OpenAI's rules for it
 
     pub fn devId(e: *const Entry) []const u8 {
@@ -92,8 +94,8 @@ test "the table: every line is whole, ids are their own, addresses are https" {
         }
         if (e.sign_in == .key) try std.testing.expect(std.mem.startsWith(u8, e.keys, "https://") and e.env.len > 0);
     }
-    try std.testing.expectEqualStrings("OpenRouter", all[0].name); // these three stand first
-    try std.testing.expect(all[1].plan and all[2].sign_in == .address);
+    try std.testing.expectEqualStrings("OpenRouter", all[0].name); // these stand first and last
+    try std.testing.expect(all[1].plan and all[all.len - 1].sign_in == .address);
 }
 
 test "an address as it is typed" {

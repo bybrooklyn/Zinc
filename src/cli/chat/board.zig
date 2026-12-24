@@ -307,7 +307,7 @@ pub const Board = struct {
         var cut: [400]u8 = undefined;
         const top = (r.kind == .heading or r.kind == .group) and !searching;
         const paint = if (on or top) c.bold else if (r.kind == .fold) c.dim else "";
-        try w.print("{s}{s}{s} ", .{ c.bold, if (on) "›" else " ", c.off });
+        try w.print("{s}{s}{s} ", .{ c.bold, if (on) theme.pick else " ", c.off });
         const from: usize = if (top) 2 else lead;
         if (!top) try w.writeAll("  ");
         // the columns that find room, from the left

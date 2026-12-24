@@ -795,6 +795,10 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
     prices of Opus 5.6) the input and output cost 4.24 dollars that way, 4.03 with the hour from the
     start, 5.04 without it. Over archived sessions both ways cost the same in sum, and a chat of two
     messages is a fifth cheaper this way.
+  - When the time is over (for others than Claude: `holds` in the table, from their own documents)
+    and the chat is large (20K tokens and 5 cents), the status line says what the next message costs
+    in place of what the chat has cost: "cache gone, the next message costs about $0.75"
+    (`cached.zig`). Where a provider does not say how long it keeps a chat, nothing is said.
 - **Advice.** With a helper set, Zinc's model has the tool `advice`: the problem in a few
   sentences and the pieces of code it picks. The first time the user is asked whether Zinc may
   ask other models, and never again; `/model` changes the answer. It covers `task` with

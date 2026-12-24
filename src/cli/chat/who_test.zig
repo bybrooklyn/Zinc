@@ -75,6 +75,44 @@ pub const Two = struct {
 
 const used = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10000,\"completion_tokens\":1000}}\n\n";
 
+const long = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":93000,\"completion_tokens\":1000}}\n\n";
+
+test "who: once the provider has forgotten the chat, the status line has what the next message costs" {
+    if (win) return error.SkipZigTest;
+    const min = std.time.ms_per_min;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{ .{ .body = long ++ comptime says("One.") }, .{ .body = long ++ comptime says("Two.") } });
+    defer s.deinit();
+    try s.w.s.connect(.{ .id = "groq", .url = s.f.url("/v1") });
+    _ = try s.w.s.use("groq", .{ .id = "big", .name = "Big One", .ctx = 200_000, .price = .{ .in = 5, .out = 0 } });
+    try t.expect(try s.g.c.line("/model big"));
+    @constCast(s.w.now.load(.acquire).?).away = true; // (the test's provider is on this computer)
+    var conv: @import("../../server/conv_store.zig").Store = .{ .io = io, .dir = try std.mem.concat(s.g.ar.allocator(), u8, &.{ try s.g.tmp.dir.realPathFileAlloc(io, ".", s.g.ar.allocator()), "-conv" }) };
+    defer std.Io.Dir.cwd().deleteTree(io, conv.dir) catch {};
+    s.g.c.store = &conv;
+    defer s.g.c.store = null;
+    var bar: @import("remote_info.zig").Bar = .{};
+    try s.g.c.send("one");
+    bar.fill(&s.g.c, 140);
+    try has(bar.right(), "$0.47"); // (what it has cost)
+    try t.expect(std.mem.indexOf(u8, bar.right(), "next") == null);
+    const till = &s.w.cached.till[0];
+    till.store(till.load(.acquire) - 121 * min, .release); // two hours later
+    bar.fill(&s.g.c, 140);
+    try t.expect(std.mem.endsWith(u8, bar.right(), "cache gone, the next message costs about $0.47"));
+    try s.g.c.send("two");
+    bar.fill(&s.g.c, 140);
+    try t.expect(std.mem.endsWith(u8, bar.right(), "$0.93") and std.mem.indexOf(u8, bar.right(), "next") == null);
+    // closed and opened again: the provider still has it for the rest of its time
+    const id = try s.g.ar.allocator().dupe(u8, s.g.c.conv_id.?);
+    s.g.c.newConversation();
+    try t.expectEqual(0, till.load(.acquire));
+    try @import("saved.zig").resumeFrom(&s.g.c, id);
+    try t.expectEqualStrings("groq/big", s.g.c.convo.last().?.by);
+    const now = @import("../../server/conv_store.zig").nowMs();
+    try t.expect(till.load(.acquire) > now + 118 * min and till.load(.acquire) < now + 121 * min);
+}
+
 test "who: a provider's model works in the project, gets nothing of Zinc's own fields, and is paid" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
@@ -359,6 +397,26 @@ test "who: a chat that is too long for a provider's model loses old output and i
     try t.expectEqual(@as(usize, 4), s.f.seen.items.len);
     try t.expect(s.f.seen.items[3].body.len < s.f.seen.items[2].body.len);
     try has(s.g.out.written(), "It fits now.");
+}
+
+test "who: an answer that broke off is paid too, once, also where a helper or the check asked" {
+    if (win) return error.SkipZigTest;
+    @import("../providers/conn.zig").pause_ms = 1;
+    const judge = @import("judge.zig");
+    var s: Two = undefined;
+    try s.init(&.{}, &.{.{ .body = used, .cut = true, .stays = true }}); // 20 cents each time
+    defer s.deinit();
+    try s.connect();
+    const c = (try s.w.conn("at-x/big")).?;
+    const a = s.g.ar.allocator();
+    const sink = @import("../providers/got.zig").quiet.sink;
+    try t.expect(try @import("advice.zig").ask(&s.w, c, a, "Help.", "How?", sink) == .no);
+    const n = s.f.seen.items.len;
+    try t.expect(n > 0);
+    try t.expectApproxEqAbs(0.2 * @as(f64, @floatFromInt(n)), s.w.spent(), 1e-6);
+    _ = try judge.ask(a, .{ .port = 0, .via = c, .who = &s.w }, .{ .project = "/p", .said = &.{"push it"}, .command = "git push" }, sink.ctx, sink.stop);
+    try t.expect(s.f.seen.items.len > n);
+    try t.expectApproxEqAbs(0.2 * @as(f64, @floatFromInt(s.f.seen.items.len)), s.w.spent(), 1e-6);
 }
 
 test "who: a broken answer is marked and comes again; the main model hears why a helper stopped" {

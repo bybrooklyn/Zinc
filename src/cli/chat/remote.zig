@@ -238,6 +238,7 @@ pub const Remote = struct {
         };
         r.last = got.stats;
         r.moved = false;
+        if (r.as == null) if (r.who) |w| if (got.stats.reached()) w.cached.filled(c, Who.wall(w.io) - @as(i64, @intCast((got.stats.prefill_ns + got.stats.decode_ns) / std.time.ns_per_ms)), got.stats.hour or r.hour);
         if (r.who) |w| w.paid(c.by, got.stats.cost + said.cost);
         return got;
     }

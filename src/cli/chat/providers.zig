@@ -98,8 +98,21 @@ pub fn another(c: *Chat, w: *Who, show: anytype, say: *std.ArrayList(u8)) !?[]co
         const a = arena.allocator();
         var rows: std.ArrayList(board.Row) = .empty;
         var of: std.ArrayList(?*const table.Entry) = .empty;
-        for (table.all) |*e| if (w.s.d.provider(e.id) == null) {
+        // those people know, the others folded, and what fits everything else at the end
+        for (table.all) |*e| if (e.note.len > 0 and e.sign_in != .address and w.s.d.provider(e.id) == null) {
             try rows.append(a, .{ .name = e.name, .note = e.note, .words = e.id });
+            try of.append(a, e);
+        };
+        const fold = rows.items.len;
+        try rows.append(a, .{ .kind = .fold, .fold = 1 });
+        try of.append(a, null);
+        for (table.all) |*e| if (e.note.len == 0 and w.s.d.provider(e.id) == null) {
+            try rows.append(a, .{ .name = e.name, .words = e.id, .fold = 1 });
+            try of.append(a, e);
+        };
+        rows.items[fold].name = try std.fmt.allocPrint(a, "{d} more, type to search", .{rows.items.len - fold - 1});
+        for (table.all) |*e| if (e.sign_in == .address) {
+            try rows.append(a, .{ .name = e.name, .note = "like OpenAI or Anthropic", .long = e.note, .words = e.id });
             try of.append(a, e);
         };
         var b: board.Board = try .init(c.gpa, "Connect another", rows.items, cur);
@@ -114,7 +127,8 @@ pub fn another(c: *Chat, w: *Who, show: anytype, say: *std.ArrayList(u8)) !?[]co
         };
         cur = i;
         say.clearRetainingCapacity();
-        if (try connect(c, w, a, show, of.items[i].?.*)) |id| return try w.ar.allocator().dupe(u8, id);
+        const e = of.items[i] orelse continue;
+        if (try connect(c, w, a, show, e.*)) |id| return try w.ar.allocator().dupe(u8, id);
     }
 }
 

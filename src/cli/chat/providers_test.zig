@@ -87,7 +87,7 @@ test "models: grouped by who runs them, the newest of each family in front, with
         \\
         \\  Connect another
     );
-    try has(s.asked.items, "OpenRouter, ChatGPT, Ollama and ");
+    try has(s.asked.items, "OpenRouter, ChatGPT, OpenAI and ");
     try has(s.asked.items, "When Qwen gets stuck");
     // an old one is found all the same, and the dot goes with who answers
     s.press = &.{"opus 4\r"};
@@ -143,12 +143,15 @@ test "models: what cannot be is said where it was asked for, and the list stays"
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(s.g.ar.allocator(), &.{ s.w.data, "config.json" }), .data = "{\"port\":1}" }); // no server of somebody else's
     s.w.zinc = false;
     s.w.home.name = "";
-    s.press = &.{ "qwen\r", "connect\r", "other\x1b", "zz\r" };
+    s.press = &.{ "qwen\r", "connect\r", "kimi\x1b", "zz\r" };
     try t.expect(try s.g.c.line("/providers nowhere"));
     try has(s.asked.items, "Zinc does not know nowhere.");
     try has(s.asked.items, "not here yet: a 42 GB download");
     try has(s.asked.items, "Qwen4 35B is not on this computer yet. To get it leave zinc and run zn setup");
     try has(s.asked.items, "Connecting one lets Zinc send it this chat");
+    try has(s.asked.items, " more, type to search");
+    try has(s.asked.items, "Any server that speaks like OpenAI or Anthropic");
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "Moonshot") == null); // (folded, and found all the same)
     try t.expect(std.mem.indexOf(u8, s.asked.items, "When Qwen gets stuck") == null); // it cannot run here
 }
 

@@ -371,6 +371,11 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     c.convo.idle_ms = cs.nowMs() - conv.updated;
     if (back.counted) c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0) else c.weigh();
     c.returns = try sent.news(c, c.convo.arena.allocator(), back, c.convo.idle_ms);
+    if (c.eng == .remote) if (c.eng.remote.who) |w| if (w.now.load(.acquire)) |x| {
+        const whole = back.whole and if (c.convo.last()) |m| std.mem.eql(u8, m.by, x.by) else false;
+        const hour = if (c.convo.first(x.by)) |f| f.hour else false;
+        w.cached.again(if (whole) x else null, conv.updated, hour, c.convo.idle_ms, sent.dear(c, c.convo.idle_ms) != null);
+    };
     const term = @import("term.zig");
     if (term.editable(0) and term.editable(1)) { // it is drawn next (replay.zig): not read a second time
         c.dropOpened();

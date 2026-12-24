@@ -54,6 +54,7 @@ pub const Who = struct {
 
     asked: std.ArrayList(*@import("lists.zig").Asked) = .empty, // providers that are asked for theirs now
     closing: std.atomic.Value(bool) = .init(false),
+    cached: @import("cached.zig").Cached = .{},
 
     const List = struct { id: []const u8, models: []const Model };
     /// A key that is looked up with the first request: the keyring may take its time, or ask
@@ -251,6 +252,7 @@ pub const Who = struct {
 
     /// What this chat has cost: another chat begins at nothing, a stored one at what it had.
     pub fn owes(w: *Who, dollars: f64) void {
+        w.cached.clear();
         w.nanos.store(if (dollars > 0 and dollars < 1e6) @intFromFloat(dollars * 1e9) else 0, .monotonic);
     }
 
@@ -267,6 +269,17 @@ pub const Who = struct {
         const priced = if (w.now.load(.acquire)) |c| c.model.price != null and !c.entry.plan and c.far() else false;
         if (d == 0 and !priced) return "";
         return money(buf, d);
+    }
+
+    /// What the next message costs, when the provider has forgotten the chat (cached.zig).
+    pub fn forgotten(w: *const Who, buf: []u8, tokens: usize, cols: usize) []const u8 {
+        const c = w.now.load(.acquire) orelse return "";
+        return w.cached.notice(buf, c, tokens, wall(w.io), cols);
+    }
+
+    /// ms, also those a laptop has slept.
+    pub fn wall(io: std.Io) i64 {
+        return @intCast(@divTrunc(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_ms));
     }
 
     // ---- tools ----

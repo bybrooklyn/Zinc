@@ -1,23 +1,23 @@
-// The providers /providers offers, the first ones first. A new one is a line here: its id, name,
-// address, where a key comes from, and what its format is when that is not .chat.
+// The providers that can be connected. A new one is a line here: its id, name, address, where a
+// key comes from, and what its format is when that is not .chat. Those with a note stand in front
+// in the list on screen, in this order; the rest folds away, and the last line stays the last.
 .{
-    .{ .id = "openrouter", .beats = true, .name = "OpenRouter", .note = "Models of nearly every maker with one account", .url = "https://openrouter.ai/api/v1", .sign_in = .openrouter, .keys = "https://openrouter.ai/settings/keys", .env = "OPENROUTER_API_KEY", .credit = "https://openrouter.ai/settings/credits", .check = "/key", .think = .openrouter },
-    .{ .id = "chatgpt", .name = "ChatGPT", .note = "Sign in with ChatGPT: it uses your plan, no key", .url = "https://api.openai.com/v1", .format = .responses, .sign_in = .chatgpt, .credit = "https://chatgpt.com/settings/usage", .dev = "openai", .plan = true },
-    .{ .id = "other", .name = "Another address", .note = "Any server that speaks like OpenAI or Anthropic: yours, a friend's", .url = "", .sign_in = .address },
+    .{ .id = "openrouter", .beats = true, .name = "OpenRouter", .note = "Nearly every maker, one key", .url = "https://openrouter.ai/api/v1", .sign_in = .openrouter, .keys = "https://openrouter.ai/settings/keys", .env = "OPENROUTER_API_KEY", .credit = "https://openrouter.ai/settings/credits", .check = "/key", .think = .openrouter },
+    .{ .id = "chatgpt", .name = "ChatGPT", .note = "Your plan, no key", .url = "https://api.openai.com/v1", .format = .responses, .sign_in = .chatgpt, .credit = "https://chatgpt.com/settings/usage", .dev = "openai", .plan = true },
+    .{ .id = "anthropic", .beats = true, .name = "Anthropic", .note = "Claude, with an API key", .url = "https://api.anthropic.com/v1", .format = .messages, .keys = "https://platform.claude.com/settings/keys", .env = "ANTHROPIC_API_KEY", .credit = "https://platform.claude.com/settings/billing", .holds = 5 },
+    .{ .id = "openai", .name = "OpenAI", .note = "GPT, with an API key", .url = "https://api.openai.com/v1", .format = .responses, .keys = "https://platform.openai.com/api-keys", .env = "OPENAI_API_KEY", .credit = "https://platform.openai.com/settings/organization/billing", .holds = 30, .longer = true },
+    .{ .id = "google", .name = "Google Gemini", .note = "With an API key", .url = "https://generativelanguage.googleapis.com/v1beta/openai", .keys = "https://aistudio.google.com/apikey", .env = "GEMINI_API_KEY", .think = .effort },
+    .{ .id = "deepseek", .name = "DeepSeek", .note = "With an API key", .url = "https://api.deepseek.com/v1", .keys = "https://platform.deepseek.com/api_keys", .env = "DEEPSEEK_API_KEY", .credit = "https://platform.deepseek.com/top_up", .echo = true },
     .{ .id = "ollama", .name = "Ollama", .note = "On this computer", .url = "http://localhost:11434/v1", .sign_in = .local },
     .{ .id = "lmstudio", .name = "LM Studio", .note = "On this computer", .url = "http://localhost:1234/v1", .sign_in = .local },
-    .{ .id = "llamacpp", .name = "llama.cpp", .note = "llama-server on this computer", .url = "http://localhost:8081/v1", .sign_in = .local },
+    .{ .id = "llamacpp", .name = "llama.cpp", .note = "On this computer", .url = "http://localhost:8081/v1", .sign_in = .local },
     .{ .id = "vllm", .name = "vLLM", .note = "On this computer", .url = "http://localhost:8000/v1", .sign_in = .local },
-    .{ .id = "anthropic", .beats = true, .name = "Anthropic", .note = "Claude, with an API key", .url = "https://api.anthropic.com/v1", .format = .messages, .keys = "https://platform.claude.com/settings/keys", .env = "ANTHROPIC_API_KEY", .credit = "https://platform.claude.com/settings/billing" },
-    .{ .id = "openai", .name = "OpenAI", .note = "GPT, with an API key", .url = "https://api.openai.com/v1", .format = .responses, .keys = "https://platform.openai.com/api-keys", .env = "OPENAI_API_KEY", .credit = "https://platform.openai.com/settings/organization/billing" },
-    .{ .id = "google", .name = "Google Gemini", .url = "https://generativelanguage.googleapis.com/v1beta/openai", .keys = "https://aistudio.google.com/apikey", .env = "GEMINI_API_KEY", .think = .effort },
-    .{ .id = "deepseek", .name = "DeepSeek", .url = "https://api.deepseek.com/v1", .keys = "https://platform.deepseek.com/api_keys", .env = "DEEPSEEK_API_KEY", .credit = "https://platform.deepseek.com/top_up", .echo = true },
-    .{ .id = "moonshot", .name = "Moonshot (Kimi)", .url = "https://api.moonshot.ai/v1", .keys = "https://platform.kimi.ai/console/api-keys", .env = "MOONSHOT_API_KEY", .dev = "moonshotai", .echo = true },
+    .{ .id = "moonshot", .name = "Moonshot (Kimi)", .url = "https://api.moonshot.ai/v1", .keys = "https://platform.kimi.ai/console/api-keys", .env = "MOONSHOT_API_KEY", .dev = "moonshotai", .echo = true, .holds = 5 },
     .{ .id = "zai", .name = "Z.ai (GLM)", .url = "https://api.z.ai/api/paas/v4", .keys = "https://z.ai/manage-apikey/apikey-list", .env = "ZAI_API_KEY", .echo = true },
     .{ .id = "zai-coding", .name = "Z.ai coding plan", .url = "https://api.z.ai/api/coding/paas/v4", .keys = "https://z.ai/manage-apikey/apikey-list", .env = "ZAI_API_KEY", .dev = "zai-coding-plan", .echo = true },
     .{ .id = "xai", .name = "xAI (Grok)", .url = "https://api.x.ai/v1", .keys = "https://console.x.ai", .env = "XAI_API_KEY" },
     .{ .id = "mistral", .name = "Mistral", .url = "https://api.mistral.ai/v1", .keys = "https://console.mistral.ai/api-keys", .env = "MISTRAL_API_KEY" },
-    .{ .id = "groq", .name = "Groq", .url = "https://api.groq.com/openai/v1", .keys = "https://console.groq.com/keys", .env = "GROQ_API_KEY" },
+    .{ .id = "groq", .name = "Groq", .url = "https://api.groq.com/openai/v1", .keys = "https://console.groq.com/keys", .env = "GROQ_API_KEY", .holds = 120 },
     .{ .id = "cerebras", .name = "Cerebras", .url = "https://api.cerebras.ai/v1", .keys = "https://cloud.cerebras.ai", .env = "CEREBRAS_API_KEY" },
     .{ .id = "together", .name = "Together", .url = "https://api.together.xyz/v1", .keys = "https://api.together.ai/settings/api-keys", .env = "TOGETHER_API_KEY", .dev = "togetherai" },
     .{ .id = "fireworks", .name = "Fireworks", .url = "https://api.fireworks.ai/inference/v1", .keys = "https://app.fireworks.ai/settings/users/api-keys", .env = "FIREWORKS_API_KEY", .dev = "fireworks-ai" },
@@ -39,4 +39,5 @@
     .{ .id = "venice", .name = "Venice", .url = "https://api.venice.ai/api/v1", .keys = "https://venice.ai/settings/api", .env = "VENICE_API_KEY" },
     .{ .id = "requesty", .name = "Requesty", .url = "https://router.requesty.ai/v1", .keys = "https://app.requesty.ai/api-keys", .env = "REQUESTY_API_KEY" },
     .{ .id = "poe", .name = "Poe", .url = "https://api.poe.com/v1", .keys = "https://poe.com/api_key", .env = "POE_API_KEY" },
+    .{ .id = "other", .name = "Another address", .note = "Any server that speaks like OpenAI or Anthropic", .url = "", .sign_in = .address },
 }

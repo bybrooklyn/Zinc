@@ -101,6 +101,7 @@ fn ask(w: *Who, e: table.Entry, key: Key, found: bool) !void {
     const x = try a.create(Asked);
     x.* = .{ .w = w, .e = e, .key = key, .found = found, .ar = try w.keepArena(), .t0 = wire.ms(w.io) };
     x.e.id = try a.dupe(u8, e.id); // (the entry may be of a provider that is removed meanwhile)
+    x.e.url = try a.dupe(u8, e.url);
     try w.asked.append(a, x);
     x.th = std.Thread.spawn(.{}, Asked.run, .{x}) catch null;
     if (x.th == null) x.run();
