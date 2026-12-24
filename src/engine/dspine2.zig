@@ -23,6 +23,7 @@ const State = @import("state.zig").State;
 const KvCodec = @import("state.zig").KvCodec;
 const spec = @import("spec.zig");
 const designs = @import("dspine2_design.zig");
+const mv_spec = @import("mv_spec.zig");
 const Ptr = hal.DevPtr;
 
 const H = 2048;
@@ -348,9 +349,27 @@ pub const DSpine2 = struct {
         return d.raw((d.ckpt.get(n) orelse return error.MissingTensor).data);
     }
 
-    fn up(d: *DSpine2, m: Mat) !Mat {
+    /// ZINC_DS2_Q4 (measuring): 0 all int8, 1 the corrector's matrices in 4-bit, 2 those and the
+    /// layers' matrices too. Only the widths the 4-bit kernels are built for go 4-bit.
+    fn q4Level() u8 {
+        const v = std.c.getenv("ZINC_DS2_Q4") orelse return 0;
+        return std.fmt.parseInt(u8, std.mem.span(v), 10) catch 0;
+    }
+
+    /// The ZINC_DS2_Q4 level a matrix needs: 1 the corrector, 2 the layers, 3 never (bridge, core, ...).
+    fn tierOf(n: []const u8) u8 {
+        if (std.mem.startsWith(u8, n, "tail_corrector.")) return 1;
+        if (std.mem.startsWith(u8, n, "layers.")) return 2;
+        return 3;
+    }
+
+    fn q4Ok(tier: u8, cols: usize) bool {
+        return tier <= q4Level() and mv_spec.choices(.q4q8, cols).len != 0;
+    }
+
+    fn up(d: *DSpine2, m: Mat, tier: u8) !Mat {
         try d.mats.ensureUnusedCapacity(d.gpa, 1);
-        try d.gpu.uploadQ8G(m, if (d.float) 5 else 6, d.float);
+        if (!d.float and q4Ok(tier, m.cols)) try d.gpu.uploadQ4(m) else try d.gpu.uploadQ8G(m, if (d.float) 5 else 6, d.float);
         d.mats.appendAssumeCapacity(m);
         return m;
     }
@@ -358,9 +377,13 @@ pub const DSpine2 = struct {
     /// Matrices of one input, back to back: neighbours run as one.
     fn group(d: *DSpine2, ns: []const []const u8) ![]const Mat {
         const ms = try d.arena.allocator().alloc(Mat, ns.len);
-        for (ms, ns) |*m, n| m.* = try d.matOf(n);
+        var tier: u8 = 0;
+        for (ms, ns) |*m, n| {
+            m.* = try d.matOf(n);
+            tier = @max(tier, tierOf(n));
+        }
         try d.mats.ensureUnusedCapacity(d.gpa, ns.len);
-        try d.gpu.uploadQ8ManyG(ms, if (d.float) 5 else 6, d.float);
+        if (!d.float and q4Ok(tier, ms[0].cols)) try d.gpu.uploadQ4Many(ms) else try d.gpu.uploadQ8ManyG(ms, if (d.float) 5 else 6, d.float);
         d.mats.appendSliceAssumeCapacity(ms);
         return ms;
     }
@@ -371,7 +394,7 @@ pub const DSpine2 = struct {
     }
 
     fn mat(d: *DSpine2, n: []const u8) !Mat {
-        return d.up(try d.matOf(n));
+        return d.up(try d.matOf(n), tierOf(n));
     }
 
     /// The matrices' rows one after another; scale: each row's factor (one: all rows').
@@ -392,7 +415,7 @@ pub const DSpine2 = struct {
                 w += 1;
             }
         }
-        return d.up(.{ .enc = .f32, .rows = rows, .cols = cols, .data = std.mem.sliceAsBytes(x) });
+        return d.up(.{ .enc = .f32, .rows = rows, .cols = cols, .data = std.mem.sliceAsBytes(x) }, if (ns.len > 0) tierOf(ns[0]) else 3);
     }
 
     fn weights(d: *DSpine2, embed: Mat) !void {
@@ -451,7 +474,7 @@ pub const DSpine2 = struct {
             d.lm_head.row(id, cr[i * H ..][0..H]);
             @memcpy(ce[i * H * 2 ..][0 .. H * 2], tb[id * H * 2 ..][0 .. H * 2]);
         }
-        e.core = try d.up(.{ .enc = .f32, .rows = core, .cols = H, .data = std.mem.sliceAsBytes(cr) });
+        e.core = try d.up(.{ .enc = .f32, .rows = core, .cols = H, .data = std.mem.sliceAsBytes(cr) }, 3);
         d.core_emb = try d.raw(ce);
         if (first) {
             const ct = (d.ckpt.get("bridge.cluster_token_ids") orelse return error.MissingTensor).data;
