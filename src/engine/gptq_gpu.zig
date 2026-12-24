@@ -24,6 +24,7 @@ pub const Dev = struct {
     sum: hal.Func,
     copy: hal.Func,
     rowdot: hal.Func,
+    trellis4: hal.Func,
     mutex: std.atomic.Mutex = .unlocked,
     free: std.ArrayList(*Slot) = .empty,
     all: std.ArrayList(*Slot) = .empty,
@@ -43,6 +44,7 @@ pub const Dev = struct {
             .sum = B.getFunc(mod, "gq_sum") catch return null,
             .copy = B.getFunc(mod, "gq_copy") catch return null,
             .rowdot = B.getFunc(mod, "gq_rowdot") catch return null,
+            .trellis4 = B.getFunc(mod, "gq_trellis4") catch return null,
         };
         return d;
     }
@@ -91,6 +93,9 @@ const Name = enum {
     t,
     y,
     dot,
+    v,
+    codes,
+    scales,
     // Experts': a layer's weights, a chunk's inputs, slots, weights, gate_up and down outputs
     gu,
     dn,
@@ -185,6 +190,32 @@ pub const Slot = struct {
         try s.cp(pw + b0 * 4, pt, rows, wd, d, g);
         if (b0 > 0) try s.mm(s.bufs[@backingInt(Name.e)].p, s.bufs[@backingInt(Name.b)].p + b0 * 4, pt, rows, wd, b0, d, d, g, 1, 0);
         try s.down(t[0 .. rows * g], pt);
+    }
+
+    /// The whole solve in the 4-bit trellis file's format (gptq.trellis's bits 14 and 24), the same bits as on the CPU;
+    /// w and e stay resident for outErr.
+    pub fn solveTrellis4(s: *Slot, tries: u32, rows: usize, d: usize, w: []const f32, c: []const f32, v: []const f32, codes: []u8, scales: []f16) !void {
+        const G = 128;
+        const ng = d / G;
+        try s.solveBegin(rows, d, w, c);
+        const pv = try s.up(.v, v[0..d]);
+        const pt = try s.buf(.t, rows * G * 4);
+        const pk = try s.buf(.codes, rows * d);
+        const ps = try s.buf(.scales, rows * ng * 2);
+        const pw = s.bufs[@backingInt(Name.w)].p;
+        const pc = s.bufs[@backingInt(Name.b)].p;
+        const pe = s.bufs[@backingInt(Name.e)].p;
+        for (0..ng) |g| {
+            const b0 = g * G;
+            try s.cp(pw + b0 * 4, pt, rows, G, d, G);
+            if (b0 > 0) try s.mm(pe, pc + b0 * 4, pt, rows, G, b0, d, d, G, 1, 0);
+            var a = .{ pt, pw + b0 * 4, pc + (b0 * d + b0) * 4, pv + b0 * 4, pe + b0 * 4, pk + b0, ps + g * 2, @as(u32, @intCast(d)), @as(u32, @intCast(ng)), tries };
+            var ps_: [a.len]?*anyopaque = undefined;
+            inline for (0..a.len) |i| ps_[i] = &a[i];
+            try B.launch(s.d.trellis4, .{ @intCast(rows), 1, 1 }, .{ 256, 1, 1 }, 0, s.stream, &ps_);
+        }
+        try B.download(std.mem.sliceAsBytes(scales[0 .. rows * ng]), ps, s.stream);
+        try s.down(codes[0 .. rows * d], pk);
     }
 
     /// sum((M H) .* M) row by row, for the resident matrix at pm and symmetric H.

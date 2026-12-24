@@ -3,6 +3,8 @@
 // Built with --fmad=false (mul then add, as the CPU code), so the results are bit-identical.
 //   nvcc -ptx -arch=compute_75 -O3 --fmad=false gptq.cu -o gptq.ptx   (zig build ptx)
 
+#include <cuda_fp16.h>
+
 #define BK 16
 #define KC 256u
 
@@ -121,3 +123,5 @@ extern "C" __global__ void gq_rowdot(const float *__restrict__ Y, const float *_
     for (unsigned j = 0; j < cols; j++) s += (double)Y[(size_t)r * cols + j] * (double)W[(size_t)r * cols + j];
     out[r] = s;
 }
+
+#include "gptq_tcq4.cuh"

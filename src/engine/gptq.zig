@@ -84,6 +84,10 @@ pub fn solveOn(gpu: ?*Slot, bits: ?u8, fmt: Format, rows: usize, d: usize, w: []
     const pc = fmt.paddedCols(d);
     const ng = pc / G;
     const mid: u8 = @intCast((fmt.levels - 1) / 2);
+    if (gpu) |s| if (bits) |b| if (b >= 14) { // (e stays on the card)
+        try s.solveTrellis4(b / 10, rows, d, w, c, vjj2, codes, scales);
+        return 0;
+    };
     var err: f64 = 0;
     var b0: usize = 0;
     var g: usize = 0;

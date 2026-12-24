@@ -420,6 +420,7 @@ pub fn build(b: *std.Build) void {
     // the quantizer's GEMM; no FMA: its sums match the CPU's bit for bit (engine/gptq_gpu.zig)
     const nvccq = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3", "--fmad=false" });
     nvccq.addFileArg(b.path("src/gpu/gptq.cu"));
+    nvccq.addFileInput(b.path("src/gpu/gptq_tcq4.cuh"));
     nvccq.addArgs(&.{ "-o", "src/gpu/gptq.ptx" });
     const ptx = b.step("ptx", "Rebuild src/gpu/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx (nvcc; NVCC=path) and matvec_sm61.ptx (clang++; CLANG, CUDA_PATH)");
     // then pin each file's `.version` (gpu/ptx_pin.zig) and check it with ptxas for every arch it loads on
