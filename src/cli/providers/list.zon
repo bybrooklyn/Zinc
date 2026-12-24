@@ -1,14 +1,14 @@
 // The providers /providers offers, the first ones first. A new one is a line here: its id, name,
 // address, where a key comes from, and what its format is when that is not .chat.
 .{
-    .{ .id = "openrouter", .name = "OpenRouter", .note = "Models of nearly every maker with one account", .url = "https://openrouter.ai/api/v1", .sign_in = .openrouter, .keys = "https://openrouter.ai/settings/keys", .env = "OPENROUTER_API_KEY", .credit = "https://openrouter.ai/settings/credits", .check = "/key", .think = .openrouter },
+    .{ .id = "openrouter", .beats = true, .name = "OpenRouter", .note = "Models of nearly every maker with one account", .url = "https://openrouter.ai/api/v1", .sign_in = .openrouter, .keys = "https://openrouter.ai/settings/keys", .env = "OPENROUTER_API_KEY", .credit = "https://openrouter.ai/settings/credits", .check = "/key", .think = .openrouter },
     .{ .id = "chatgpt", .name = "ChatGPT", .note = "Sign in with ChatGPT: it uses your plan, no key", .url = "https://api.openai.com/v1", .format = .responses, .sign_in = .chatgpt, .credit = "https://chatgpt.com/settings/usage", .dev = "openai", .plan = true },
     .{ .id = "other", .name = "Another address", .note = "Any server that speaks like OpenAI or Anthropic: yours, a friend's", .url = "", .sign_in = .address },
     .{ .id = "ollama", .name = "Ollama", .note = "On this computer", .url = "http://localhost:11434/v1", .sign_in = .local },
     .{ .id = "lmstudio", .name = "LM Studio", .note = "On this computer", .url = "http://localhost:1234/v1", .sign_in = .local },
     .{ .id = "llamacpp", .name = "llama.cpp", .note = "llama-server on this computer", .url = "http://localhost:8081/v1", .sign_in = .local },
     .{ .id = "vllm", .name = "vLLM", .note = "On this computer", .url = "http://localhost:8000/v1", .sign_in = .local },
-    .{ .id = "anthropic", .name = "Anthropic", .note = "Claude, with an API key", .url = "https://api.anthropic.com/v1", .format = .messages, .keys = "https://platform.claude.com/settings/keys", .env = "ANTHROPIC_API_KEY", .credit = "https://platform.claude.com/settings/billing" },
+    .{ .id = "anthropic", .beats = true, .name = "Anthropic", .note = "Claude, with an API key", .url = "https://api.anthropic.com/v1", .format = .messages, .keys = "https://platform.claude.com/settings/keys", .env = "ANTHROPIC_API_KEY", .credit = "https://platform.claude.com/settings/billing" },
     .{ .id = "openai", .name = "OpenAI", .note = "GPT, with an API key", .url = "https://api.openai.com/v1", .format = .responses, .keys = "https://platform.openai.com/api-keys", .env = "OPENAI_API_KEY", .credit = "https://platform.openai.com/settings/organization/billing" },
     .{ .id = "google", .name = "Google Gemini", .url = "https://generativelanguage.googleapis.com/v1beta/openai", .keys = "https://aistudio.google.com/apikey", .env = "GEMINI_API_KEY", .think = .effort },
     .{ .id = "deepseek", .name = "DeepSeek", .url = "https://api.deepseek.com/v1", .keys = "https://platform.deepseek.com/api_keys", .env = "DEEPSEEK_API_KEY", .credit = "https://platform.deepseek.com/top_up", .echo = true },

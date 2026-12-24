@@ -193,6 +193,37 @@ test "in the middle of an answer, each kind in each format: asked again only whe
     try t.expectEqual(@as(usize, 4), s.f.seen.items.len);
 }
 
+test "a dead line is known by its silence where the provider is never silent, and by a sleep of this computer" {
+    const hour = struct {
+        var n: std.atomic.Value(usize) = .init(0);
+        fn f(_: std.Io) i64 {
+            return if (n.fetchAdd(1, .monotonic) < 5) 0 else 3_600_000;
+        }
+    };
+    defer conn.beat_ms = 90_000;
+    defer wire.wake_ms = 15_000;
+    const real = wire.slept;
+    defer wire.slept = real;
+    for ([_]bool{ true, false }) |beats| {
+        var s: Set = undefined;
+        try s.init(&.{ .{ .body = comptime begins(.messages), .hang = true }, .{ .body = comptime whole(.messages) } });
+        defer s.deinit();
+        s.c.away = true;
+        s.c.entry.format = .messages;
+        s.c.entry.beats = beats;
+        if (beats) conn.beat_ms = 100 else {
+            conn.beat_ms = 90_000;
+            wire.wake_ms = 100;
+            wire.slept = hour.f;
+        }
+        const t0 = wire.ms(io);
+        var r = try s.reply();
+        defer r.deinit(t.allocator);
+        try t.expectEqualStrings("Hello", r.text);
+        try t.expect(s.screen.voids == 1 and s.f.seen.items.len == 2 and wire.ms(io) - t0 < 10_000);
+    }
+}
+
 test "in the middle of a beta: an account that may not use it is asked without, from then on" {
     const m = @import("as_messages.zig");
     var s: Set = undefined;

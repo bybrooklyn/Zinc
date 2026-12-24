@@ -29,6 +29,8 @@ pub const Ask = struct {
     kind: []const u8 = "application/json",
     connect_ms: i64 = 20_000,
     quiet_ms: i64 = 600_000, // without a byte: a model can think for minutes before the first
+    beat_ms: i64 = 0, // once its answer has begun something comes this often, if only to say that it lives (0: nobody promises that)
+    far: bool = false, // on another computer: no connection there outlives a sleep of this one
     stop: ?Stop = null,
     zip: bool = false, // the answer may come compressed: for a large file, not for a stream
 };
@@ -57,7 +59,7 @@ pub const Wire = struct {
         if (uri.host == null) return error.BadAddress;
         var req = try w.open(uri, q);
         defer req.deinit();
-        var dog: Dog = .{ .io = io, .fd = pc.fdOf(req.connection.?.stream_reader.stream.socket.handle), .quiet_ms = q.quiet_ms, .stop = q.stop, .last = .init(ms(io)) };
+        var dog: Dog = .{ .io = io, .fd = pc.fdOf(req.connection.?.stream_reader.stream.socket.handle), .quiet_ms = q.quiet_ms, .far = q.far, .stop = q.stop, .last = .init(ms(io)) };
         const th = std.Thread.spawn(.{}, Dog.run, .{&dog}) catch return error.OutOfMemory;
         defer {
             dog.done.set(io);
@@ -66,6 +68,7 @@ pub const Wire = struct {
         w.talk(a, &req, q, &dog, to) catch |e| return switch (dog.why.load(.acquire)) {
             .stopped => error.Interrupted,
             .quiet => error.Timeout,
+            .dead => error.BrokenOff, // (it can be asked again)
             .none => e,
         };
     }
@@ -87,6 +90,7 @@ pub const Wire = struct {
         var none: [1024]u8 = undefined;
         var resp = req.receiveHead(&none) catch return error.BrokenOff;
         dog.bump();
+        dog.beat_ms.store(q.beat_ms, .release);
         var h: Head = .{ .status = @backingInt(resp.head.status) };
         var it = resp.head.iterateHeaders();
         while (it.next()) |x| {
@@ -200,24 +204,44 @@ pub fn ms(io: std.Io) i64 {
     return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
 }
 
+/// Milliseconds this computer has slept since it was started. (Tests have their own.)
+pub var slept: *const fn (std.Io) i64 = asleep;
+pub var wake_ms: i64 = 15_000; // so long a connection may take to show that it outlived one
+
+fn asleep(io: std.Io) i64 {
+    return @as(i64, @intCast(@divTrunc(std.Io.Clock.boot.now(io).nanoseconds, std.time.ns_per_ms))) - ms(io);
+}
+
 /// Shuts the socket when it is over; what waits on it then ends with an error.
 const Dog = struct {
     io: std.Io,
     fd: libc.fd_t,
     quiet_ms: i64,
+    beat_ms: std.atomic.Value(i64) = .init(0),
+    far: bool = false,
     stop: ?Stop,
     last: std.atomic.Value(i64),
     done: std.Io.Event = .unset, // the reply is over: it wakes at once, nobody waits for its next look
-    why: std.atomic.Value(enum(u8) { none, stopped, quiet }) = .init(.none),
+    why: std.atomic.Value(enum(u8) { none, stopped, quiet, dead }) = .init(.none),
 
     fn bump(d: *Dog) void {
         d.last.store(ms(d.io), .release);
     }
 
     fn run(d: *Dog) void {
+        var away = slept(d.io);
+        var woke: i64 = std.math.minInt(i64) / 2;
         while (!d.done.isSet()) {
             if (d.stop) |s| if (s.now()) return d.end(.stopped);
-            if (ms(d.io) - d.last.load(.acquire) > d.quiet_ms) return d.end(.quiet);
+            const now = ms(d.io); // (it stands still while the computer sleeps)
+            const last = d.last.load(.acquire);
+            const beat = d.beat_ms.load(.acquire);
+            if (d.far and slept(d.io) - away > 5000) {
+                away = slept(d.io);
+                woke = now;
+            }
+            if ((beat > 0 and now - last > beat) or (woke >= last and now - woke > wake_ms)) return d.end(.dead);
+            if (now - last > d.quiet_ms) return d.end(.quiet);
             d.done.waitTimeout(d.io, .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } }) catch {};
         }
     }

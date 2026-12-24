@@ -22,6 +22,7 @@ pub const Entry = struct {
     dev: []const u8 = "", // its id in models.dev, when that is another
     think: enum { effort, openrouter } = .effort, // how much it thinks: reasoning_effort, or reasoning{}
     echo: bool = false, // each reply goes back with its thinking, or it is refused
+    beats: bool = false, // its streams are never silent for long, also while the model thinks: silence means that the line is dead
     plan: bool = false, // a plan, not credit: no prices, and OpenAI's rules for it
 
     pub fn devId(e: *const Entry) []const u8 {

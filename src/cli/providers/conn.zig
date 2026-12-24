@@ -87,6 +87,7 @@ pub const Said = struct {
 pub var pause_ms: i64 = 1000; // a second of waiting; tests shorten it
 const tries = 6; // of a provider that is busy
 const cuts = 2; // that often it is asked again after it broke off; once on this computer
+pub var beat_ms: i64 = 90_000; // of a provider whose streams are never silent (table.Entry.beats); tests shorten it
 const longest_wait = 120; // seconds; a limit for hours is told, not waited for
 
 pub const Conn = struct {
@@ -147,6 +148,9 @@ pub const Conn = struct {
                 .headers = try headers(a, &c.entry, key),
                 .fill = .{ .ctx = &sent, .f = Sent.fill },
                 .stop = stop,
+                .beat_ms = if (c.entry.beats) beat_ms else 0,
+                .quiet_ms = if (c.entry.beats) 300_000 else 600_000,
+                .far = c.far(),
             }, &r);
             var f: Fault = .{ .kind = .unended };
             if (res) |_| {
