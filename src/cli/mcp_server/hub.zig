@@ -118,7 +118,7 @@ pub const Hub = struct {
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
         var hit: ?*Call = null;
-        for (h.calls.items) |c| if (wire.same(c.req.id, id) and std.mem.eql(u8, c.who, who) and (ctx == null or c.out.ctx == ctx.?)) {
+        for (h.calls.items) |c| if (!c.done.load(.acquire) and wire.same(c.req.id, id) and std.mem.eql(u8, c.who, who) and (ctx == null or c.out.ctx == ctx.?)) {
             if (hit != null) return;
             hit = c;
         };
@@ -129,11 +129,16 @@ pub const Hub = struct {
     pub fn perform(h: *Hub, c: *Call) void {
         const a = c.ar.allocator();
         const s: ?[]const u8 = if (h.answer(a, c)) |x| x else |e| if (wire.fault(a, .{ .id = c.req.id, .code = .internal, .text = @errorName(e) })) |x| x else |_| null;
+        h.ends(c, s);
+    }
+
+    /// Its answer goes out. Before that it counts as done: who has the answer may use its id again.
+    fn ends(h: *Hub, c: *Call, s: ?[]const u8) void {
         c.mu.lockUncancelable(h.io);
         defer c.mu.unlock(h.io);
         c.over = true;
-        if (s) |x| if (!c.stop.load(.acquire)) c.out.send(c.out.ctx, x);
         c.done.store(true, .release);
+        if (s) |x| if (!c.stop.load(.acquire)) c.out.send(c.out.ctx, x);
     }
 
     fn answer(h: *Hub, a: Allocator, c: *Call) !?[]const u8 {
@@ -230,3 +235,29 @@ pub const Hub = struct {
         return true;
     }
 };
+
+test "mcp server: with its answer a request's id is free, and a cancel means the one that runs now" {
+    const t = std.testing;
+    var h: Hub = .{ .gpa = t.allocator, .io = t.io };
+    defer h.calls.deinit(t.allocator);
+    const Side = struct {
+        h: *Hub,
+        free: bool = false,
+        fn send(ctx: *anyopaque, _: []const u8) void {
+            const x: *@This() = @ptrCast(@alignCast(ctx));
+            x.free = !x.h.runs(ctx, .{ .integer = 1 });
+        }
+    };
+    var side: Side = .{ .h = &h };
+    const out: Out = .{ .ctx = &side, .send = Side.send };
+    const req: wire.Request = .{ .id = .{ .integer = 1 }, .method = "tools/call", .era = .modern };
+    const one = (try h.add(.init(t.allocator), req, undefined, out, .{ .gpa = t.allocator, .io = t.io, .home = "" })).?;
+    try t.expect(h.runs(&side, .{ .integer = 1 }));
+    h.ends(one, "the answer");
+    try t.expect(side.free);
+    const two = (try h.add(.init(t.allocator), req, undefined, out, .{ .gpa = t.allocator, .io = t.io, .home = "" })).?; // the first is not cleared away yet
+    h.cancel(&side, "", .{ .integer = 1 });
+    try t.expect(two.stop.load(.acquire) and !one.stop.load(.acquire));
+    h.remove(one);
+    h.remove(two);
+}
