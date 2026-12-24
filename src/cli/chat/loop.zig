@@ -26,6 +26,7 @@ const info = @import("remote_info.zig");
 const count = @import("stats.zig").count;
 const text = @import("text.zig");
 const attach = @import("attach.zig");
+const outside = @import("outside.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     c.sendSkill(msg) catch |e| {
@@ -65,6 +66,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu }, .waiting = .{ .gpa = c.gpa } };
     defer b.deinit();
     b.far = term.far();
+    b.tty = &raw;
     b.theme = theme.ask(c.gpa, out, &b.early);
     // NO_COLOR: the same chat, with bold and dim and without the colours
     const mono = !c.disp.color;
@@ -186,6 +188,7 @@ const Composer = struct {
     handed: bool = false, // the last key was for a question, or opened one: nothing is being typed
     quit_by: i64 = 0, // a second Ctrl+C until then quits
     menu: Menu,
+    tty: ?*term.Raw = null,
     drawn: Panel.Drawn = .{}, // the question as it stands
     far: bool = false, // the screen is on another computer
     from: ?screen.Spot = null, // where the mouse button went down
@@ -573,6 +576,10 @@ const Composer = struct {
                 _ = try b.ed.apply(k);
             },
             .clear_screen => b.dock.clear(),
+            .edit => if (!b.ed.searching) try b.edit(),
+            .find => if (b.ed.searching or b.ed.cur < b.ed.line().len) {
+                _ = try b.ed.apply(k);
+            } else try b.find(),
             .background => if (b.jobs()) |s| {
                 if (s.waits.load(.acquire)) s.key.store(true, .release) else _ = try b.ed.apply(.left);
             } else {
@@ -624,6 +631,51 @@ const Composer = struct {
                 else => if (k == .char and k.char.b[0] == ' ' and !b.ed.pasting and !b.ed.searching) try b.pictures(null),
             },
         }
+    }
+
+    /// Ctrl+G: the line in the user's editor, its pastes in full. Ctrl+Z has the one before.
+    fn edit(b: *Composer) !void {
+        const gpa = b.c.gpa;
+        const s = try b.ed.full(gpa);
+        defer gpa.free(s);
+        const got = try b.outsider(outside.editor, s, "set EDITOR to the program that should open", "the editor failed: nothing is changed") orelse return;
+        defer gpa.free(got);
+        const t = try outside.clean(gpa, got);
+        defer gpa.free(t);
+        if (std.mem.eql(u8, t, s)) return;
+        try b.ed.clear();
+        try b.ed.insert(t);
+    }
+
+    /// Ctrl+F: the whole chat in a pager.
+    fn find(b: *Composer) !void {
+        const s = if (b.dock.scr) |*x| x else return b.say("the chat is in the terminal's own history: search it there");
+        var all: std.ArrayList(u8) = .empty;
+        defer all.deinit(s.gpa);
+        try s.everything(&all);
+        if (try b.outsider(outside.pager, all.items, "install less, or set PAGER, to search the chat", "the pager failed")) |x| b.c.gpa.free(x);
+    }
+
+    fn outsider(b: *Composer, script: []const u8, s: []const u8, none: []const u8, bad: []const u8) !?[]u8 {
+        const tty = b.tty orelse return null;
+        if (@import("builtin").os.tag == .windows) {
+            b.say("not on Windows yet");
+            return null;
+        }
+        b.dock.lend(true);
+        tty.lend(true);
+        defer {
+            tty.lend(false);
+            b.dock.lend(false);
+        }
+        var code: u8 = 255;
+        const got = blk: { // (the chat goes on meanwhile)
+            b.dock.unlock();
+            defer b.dock.lock();
+            break :blk outside.run(b.c.gpa, b.c.io, std.fs.path.dirname(b.ed.hist.path) orelse ".", script, s, &code) catch null;
+        };
+        if (got == null) b.say(if (code == 127) none else bad);
+        return got;
     }
 
     /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to
@@ -859,9 +911,9 @@ const Composer = struct {
             v.left = std.fmt.bufPrint(&sbuf, "earlier messages with \"{s}\"", .{b.ed.search_query.items[0..@min(b.ed.search_query.items.len, 200)]}) catch "";
             v.right = "ctrl+r older" ++ text.sep ++ "enter takes it" ++ text.sep ++ "esc back";
         } else if (now < b.quit_by) v.left = "ctrl+c again quits" else if (b.said_n > 0) v.left = b.said[0..b.said_n];
-        var below: [64]u8 = undefined;
+        var below: [96]u8 = undefined;
         if (b.dock.below() > 0 and b.said_n == 0) {
-            v.left = std.fmt.bufPrint(&below, "{d} more rows below" ++ text.sep ++ "esc goes there", .{b.dock.below()}) catch "";
+            v.left = std.fmt.bufPrint(&below, "{d} more rows below" ++ text.sep ++ "esc goes there" ++ text.sep ++ "ctrl+f searches", .{b.dock.below()}) catch "";
             v.mode = "";
         }
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);

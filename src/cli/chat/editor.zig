@@ -323,7 +323,7 @@ pub const Editor = struct {
                 if (e.cur < e.buf.items.len) e.drop(e.cur, text.next(e.buf.items, e.cur));
             },
             .left, .background => e.step(text.prev(e.buf.items, e.cur)),
-            .right => e.step(text.next(e.buf.items, e.cur)),
+            .right, .find => e.step(text.next(e.buf.items, e.cur)),
             .home => e.cur = e.lineStart(e.cur),
             .end => e.cur = e.lineEnd(e.cur),
             .word_left => e.step(e.wordLeft()),
@@ -338,7 +338,7 @@ pub const Editor = struct {
             .down => if (!try e.vertical(1)) try e.historyMove(1),
             .tab => return .complete,
             .clear_screen => return .clear_screen,
-            .focus_in, .focus_out, .page_up, .page_down, .mouse, .back_tab, .think_view, .paste => {},
+            .edit, .focus_in, .focus_out, .page_up, .page_down, .mouse, .back_tab, .think_view, .paste => {},
             .history_search => {
                 e.searching = true;
                 e.search_query.clearRetainingCapacity();

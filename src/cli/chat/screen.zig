@@ -390,6 +390,19 @@ pub const Screen = struct {
         }
     }
 
+    /// All of the text with its colours, for a pager.
+    pub fn everything(s: *const Screen, o: *std.ArrayList(u8)) !void {
+        const b = s.b.items;
+        var i: usize = 0;
+        while (i < b.len) {
+            const at = std.mem.indexOfScalarPos(u8, b, i, 0x1b) orelse b.len;
+            try o.appendSlice(s.gpa, b[i..at]);
+            if (at == b.len) return;
+            i = at + seq(b[at..]);
+            if (b[i - 1] == 'm') try o.appendSlice(s.gpa, b[at..i]);
+        }
+    }
+
     // ---- the mouse ----
 
     /// What stands at a place of the window (`y` from 0).
@@ -579,6 +592,10 @@ test "screen: lines are wrapped by what they are, again in another window, and c
     try T.see(&s, a, &.{ "  - the quick brown", "    fox  jumps", "  │ make --one=1 --t", "  │ wo=2", "  日本語日本語日本", "  語", "  12 +xxxxxxxxxxxxxx", "      xx" });
     try std.testing.expectEqualStrings("- the quick brown fox  jumps\nmake --one=1 --two=2\n日本語日本語日本語\nxxxxxxxxxxxxxxxx", try T.copied(&s, a, .{ .row = 0, .col = 0 }, .{ .row = 7, .col = 20 }));
     try std.testing.expectEqualStrings("--two", try T.copied(&s, a, .{ .row = 2, .col = 17 }, .{ .row = 3, .col = 6 }));
+    var whole: std.ArrayList(u8) = .empty;
+    defer whole.deinit(std.testing.allocator);
+    try s.everything(&whole);
+    try std.testing.expectEqualStrings("  - the quick brown fox  jumps\n  \x1b[2m│\x1b[0m make --one=1 --two=2\n  日本語日本語日本語\n  12 +\x1b[32mxxxxxxxxxxxxxxxx", whole.items);
     s.grow(.{ .row = 3, .col = 5 }, true);
     try std.testing.expectEqualStrings("make --one=1 --two=2", try s.taken(a));
     s.mark = null;

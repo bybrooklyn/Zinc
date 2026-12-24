@@ -212,6 +212,23 @@ test "nested shutdown installs retain the handler until the last release" {
     try std.testing.expect(!active());
 }
 
+/// Another program has the terminal for a while: its Ctrl+C is not ours. (Not ignored: a program
+/// started now would inherit that.)
+pub fn deaf(on: bool) void {
+    if (win) return;
+    const nothing = struct {
+        fn f(_: std.c.SIG) callconv(.c) void {}
+    }.f;
+    for ([_]std.c.SIG{ .INT, .QUIT }) |s| {
+        const act: std.c.Sigaction = .{
+            .handler = .{ .handler = if (on) nothing else if (s == .INT and handled.load(.acquire)) onSignal else std.c.SIG.DFL },
+            .mask = std.posix.sigemptyset(),
+            .flags = std.c.SA.RESTART,
+        };
+        _ = std.c.sigaction(s, &act, null);
+    }
+}
+
 var handled: std.atomic.Value(bool) = .init(false);
 
 fn setHandler(h: ?c.Sigaction.handler_fn) void {

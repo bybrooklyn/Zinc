@@ -1,0 +1,80 @@
+//! The terminal lent to a program of the user's: the editor for a long message (Ctrl+G), and the
+//! pager, which searches the chat (Ctrl+F): on a screen of its own the terminal's search cannot.
+const std = @import("std");
+const private = @import("../../sys/private.zig");
+const shutdown = @import("../../sys/shutdown.zig");
+
+/// $VISUAL or $EDITOR, words and all ("code --wait"), or what there is. "$1" is the file.
+pub const editor =
+    \\ed=${VISUAL:-$EDITOR}
+    \\for x in nano vim vi; do [ -n "$ed" ] || ed=$(command -v $x); done
+    \\[ -n "$ed" ] || exit 127
+    \\eval "exec $ed \"\$1\""
+;
+
+/// $PAGER, or less, at the end of the chat and with its colours.
+pub const pager =
+    \\p=${PAGER:-less}
+    \\case $p in cat|more) p=less;; esac
+    \\command -v ${p%% *} >/dev/null || exit 127
+    \\case $p in less*) p="$p -R +G";; esac
+    \\eval "exec $p \"\$1\""
+;
+
+/// Runs `script` on a file that holds `s`, and waits for its end. What the file holds then, or null
+/// with why not in `code` (127: there is no such program). The caller has let go of the terminal.
+pub fn run(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, script: []const u8, s: []const u8, code: *u8) !?[]u8 {
+    var b: [1100]u8 = undefined;
+    const file = try std.fmt.bufPrint(&b, "{s}/message-{d}.md", .{ dir, std.c.getpid() });
+    private.dirPath(io, dir) catch {};
+    try private.write(io, file, s);
+    const cwd = std.Io.Dir.cwd();
+    defer cwd.deleteFile(io, file) catch {};
+    shutdown.deaf(true); // Ctrl+C there is for that program
+    defer shutdown.deaf(false);
+    // (our own stderr goes to a log: what it has to say belongs on the screen)
+    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", script, "zinc", file }, .stderr = .{ .file = .stdout() } });
+    const end = try child.wait(io);
+    code.* = if (end == .exited) end.exited else 255;
+    if (code.* != 0) return null;
+    return try cwd.readFileAlloc(io, file, gpa, .limited(16 << 20));
+}
+
+/// Text from a file for the line: no control bytes, and a tab as a paste has it.
+pub fn clean(gpa: std.mem.Allocator, s: []const u8) ![]u8 {
+    const all = try @import("text.zig").utf8Clean(gpa, s);
+    defer if (all.ptr != s.ptr) gpa.free(all);
+    var o: std.ArrayList(u8) = .empty;
+    errdefer o.deinit(gpa);
+    for (std.mem.trimEnd(u8, all, " \r\n")) |c| switch (c) {
+        '\t' => try o.appendSlice(gpa, "    "),
+        0...8, 11...31, 127 => {},
+        else => try o.append(gpa, c),
+    };
+    return o.toOwnedSlice(gpa);
+}
+
+test "outside: the message comes back as the editor left it, and a missing program is told" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{ .iterate = true });
+    defer t.cleanup();
+    const dir = try t.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    var code: u8 = 9;
+    const got = (try run(a, io, dir, "printf 'and\\ttwo\\r\\n\\n' >> \"$1\"", "one\n", &code)).?;
+    defer a.free(got);
+    const line = try clean(a, got);
+    defer a.free(line);
+    try std.testing.expectEqualStrings("one\nand    two", line);
+    try std.testing.expectEqual(@as(u8, 0), code);
+    try std.testing.expect(try run(a, io, dir, "exit 127", "", &code) == null and code == 127);
+    var it = t.dir.iterate();
+    try std.testing.expect(try it.next(io) == null); // no copy of the message stays
+    const env = "EDITOR='printf %s,%s: --wait' VISUAL=; "; // words in $EDITOR, and a file name in one piece
+    const shown = try std.process.run(a, io, .{ .argv = &.{ "/bin/sh", "-c", env ++ editor, "zinc", "/a b/x.md" } });
+    defer a.free(shown.stdout);
+    defer a.free(shown.stderr);
+    try std.testing.expectEqualStrings("--wait,/a b/x.md:", shown.stdout);
+}

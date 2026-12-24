@@ -84,6 +84,11 @@ pub const Raw = struct {
     fd: libc.fd_t,
     saved: shutdown.TermState,
     out: *std.Io.Writer,
+    raw: shutdown.TermState = undefined,
+
+    // bracketed paste, focus; modifyOtherKeys 1 so Shift+Enter is told from Enter (keys.zig)
+    const on = "\x1b[?2004h\x1b[?1004h\x1b[>4;1m";
+    const off = "\x1b[?2004l\x1b[?1004l\x1b[>4;0m";
 
     pub fn enter(fd: libc.fd_t, out: *std.Io.Writer) !Raw {
         if (win) {
@@ -108,14 +113,21 @@ pub const Raw = struct {
         try shutdown.tcset(fd, t);
         errdefer shutdown.tcset(fd, saved) catch {};
         shutdown.trackTerm(fd, saved); // put back on any exit, a forced one or a panic too
-        // bracketed paste; modifyOtherKeys 1 so Shift+Enter is told from Enter (keys.zig)
-        try out.writeAll("\x1b[?2004h\x1b[?1004h\x1b[>4;1m");
+        try out.writeAll(on);
         try out.flush();
-        return .{ .fd = fd, .saved = saved, .out = out };
+        return .{ .fd = fd, .saved = saved, .out = out, .raw = t };
+    }
+
+    /// The terminal as it was, for another program (`to`), or as it is for the chat again.
+    pub fn lend(r: *Raw, to: bool) void {
+        if (win) return;
+        r.out.writeAll(if (to) off else on) catch {};
+        r.out.flush() catch {};
+        shutdown.tcset(r.fd, if (to) r.saved else r.raw) catch {};
     }
 
     pub fn leave(r: *Raw) void {
-        r.out.writeAll("\x1b[?2004l\x1b[?1004l\x1b[>4;0m") catch {};
+        r.out.writeAll(off) catch {};
         r.out.flush() catch {};
         shutdown.restoreTerm();
     }
@@ -213,6 +225,10 @@ test "raw mode is undone by leave and by the exit path (signal, panic)" {
     var sink: std.Io.Writer.Discarding = .init(&.{});
     for (0..2) |i| {
         var r = try Raw.enter(p.s, &sink.writer);
+        try std.testing.expect(!(try shutdown.tcget(p.s)).lflag.ECHO);
+        r.lend(true);
+        try std.testing.expect((try shutdown.tcget(p.s)).lflag.ECHO);
+        r.lend(false);
         try std.testing.expect(!(try shutdown.tcget(p.s)).lflag.ECHO);
         if (i == 0) r.leave() else shutdown.restoreTerm();
         const t = try shutdown.tcget(p.s);

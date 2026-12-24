@@ -158,6 +158,31 @@ pub const Dock = struct {
         if (d.own_fd >= 0) _ = libc.close(d.own_fd);
     }
 
+    /// Another program has the terminal (`to`), or it is the chat's again. What is written
+    /// meanwhile shows then. The caller holds the lock.
+    pub fn lend(d: *Dock, to: bool) void {
+        if (to and d.scr == null) d.words();
+        d.held = to;
+        d.begin();
+        if (d.keys and to) d.print("{s}", .{screen.keys_off});
+        if (d.scr) |*x| {
+            d.print("\x1b[?25h\x1b[0m{s}", .{if (to) screen.leave else screen.enter});
+            x.forget();
+            d.anew = true;
+        } else if (to) {
+            d.print("\x1b[?25h\x1b8\x1b[0m{s}\x1b7\x1b[r\x1b8\r\x1b[J", .{if (d.fresh) "" else "\n"});
+            d.fresh = true;
+        } else {
+            d.addN('\n', d.h);
+            d.region();
+        }
+        if (d.keys and !to) d.print("{s}", .{screen.keys_on});
+        d.send();
+        d.hidden = false;
+        d.stale = true;
+        d.was.clear();
+    }
+
     pub fn lock(d: *Dock) void {
         d.mu.lockUncancelable(d.io);
     }
