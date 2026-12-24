@@ -19,7 +19,15 @@ const max_account = 12 << 10; // about 3,000 tokens: it has to be quick
 pub fn account(a: Allocator, c: *const convo.Convo) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
-    for (c.msgs.items) |*m| switch (m.role) {
+    // (it is called at every step: of a long chat only the messages that can be in it are looked at)
+    var first: usize = c.msgs.items.len;
+    var least: usize = 0; // so much they write at least
+    while (first > 0 and least <= max_account) {
+        first -= 1;
+        const m = &c.msgs.items[first];
+        least += if (m.role == .tool) 3 else @min(1400, (if (m.words()) m.said() else m.content).len);
+    }
+    for (c.msgs.items[first..]) |*m| switch (m.role) {
         .user => try w.print("User: {s}\n", .{cut(if (m.words()) m.said() else m.content, 1500)}),
         .assistant => {
             if (m.content.len > 0) try w.print("Agent: {s}\n", .{cut(m.content, 2500)});

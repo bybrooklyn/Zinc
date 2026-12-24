@@ -152,7 +152,8 @@ pub const Convo = struct {
 
     pub fn add(c: *Convo, m: Msg) !void {
         var copy = m;
-        copy.content = try c.a().dupe(u8, m.content);
+        copy.wire = .{};
+        copy.content = c.known(m) orelse try c.a().dupe(u8, m.content);
         copy.reasoning = try c.a().dupe(u8, m.reasoning);
         const images_ = try c.a().alloc(Image, m.images.len);
         for (m.images, images_) |x, *y| y.* = .{ .b64 = try c.a().dupe(u8, x.b64), .mime = try c.a().dupe(u8, x.mime) };
@@ -164,6 +165,13 @@ pub const Convo = struct {
         copy.calls = calls;
         try c.msgs.append(c.a(), copy);
         c.shedImages(max_images);
+    }
+
+    /// The same long result from before (a file read again): it is kept once.
+    fn known(c: *const Convo, m: Msg) ?[]const u8 {
+        if (m.role != .tool or m.content.len < 1024) return null;
+        for (c.msgs.items) |x| if (x.role == .tool and x.content.len == m.content.len and std.mem.eql(u8, x.content, m.content)) return x.content;
+        return null;
     }
 
     /// Base64 bytes of pictures in one request: the server takes 16 MiB in all.
@@ -373,6 +381,18 @@ test "save and load round trip, and the body chat.encode reads" {
     try std.testing.expectEqual(@as(usize, 0), d.msgs.items.len);
     try std.testing.expectEqualStrings("Be \"brief\".", d.system);
     try std.testing.expectError(error.InvalidConversation, d.load("[1]"));
+}
+
+test "a file read again is kept once" {
+    var c = Convo.init(std.testing.allocator);
+    defer c.deinit();
+    const text: [2000]u8 = @splat('x');
+    var other = text;
+    other[1999] = 'y';
+    for ([_][]const u8{ &text, &other, &text, "short", "short" }) |s| try c.add(.{ .role = .tool, .content = s, .call_id = "1" });
+    const m = c.msgs.items;
+    try std.testing.expect(m[0].content.ptr == m[2].content.ptr and m[0].content.ptr != m[1].content.ptr and m[3].content.ptr != m[4].content.ptr);
+    try std.testing.expectEqualStrings(&other, m[1].content);
 }
 
 test "a loaded image's mime and payload cannot break out of the JSON string" {
