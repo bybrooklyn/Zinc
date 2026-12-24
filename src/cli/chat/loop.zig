@@ -874,16 +874,20 @@ const Composer = struct {
     }
 
     /// What goes on, without the flashes: a text shows once it has been true for a quarter of a
-    /// second, and the light over it begins anew (dock.zig).
+    /// second, and the light over it begins anew (dock.zig). The line it is at goes on counting in
+    /// the same text: a file is written faster than a quarter of a second for each.
     fn steady(b: *Composer, what: []const u8, now: i64) []const u8 {
-        const h = std.hash.Wyhash.hash(0, what);
+        const h = std.hash.Wyhash.hash(0, what[0 .. std.mem.lastIndexOf(u8, what, ", line ") orelse what.len]);
         if (h != b.next_text) {
             b.next_text = h;
             b.next_at = now;
         }
-        if (h != b.text_is and (b.text_n == 0 or now - b.next_at >= 250 or !b.was_busy)) {
+        const new = h != b.text_is and (b.text_n == 0 or now - b.next_at >= 250 or !b.was_busy);
+        if (new or h == b.text_is) {
             b.text_n = @min(what.len, b.text_b.len);
             @memcpy(b.text_b[0..b.text_n], what[0..b.text_n]);
+        }
+        if (new) {
             b.text_is = h;
             b.lit_at = now;
         }
@@ -1429,6 +1433,11 @@ test "what goes on: a flash does not show, and the light starts again with a new
     try std.testing.expectEqualStrings("Reading", b.steady("Run ls", 1320));
     try std.testing.expectEqualStrings("Run ls", b.steady("Run ls", 1420));
     try std.testing.expectEqual(@as(i64, 1420), b.lit_at);
+    // a file is written, a line each tenth of a second
+    var w: [64]u8 = undefined;
+    for (0..20) |i| _ = b.steady(try std.fmt.bufPrint(&w, "Writing a, line {d}", .{i}), @intCast(1500 + 100 * i));
+    try std.testing.expectEqualStrings("Writing a, line 20", b.steady("Writing a, line 20", 3500));
+    try std.testing.expectEqual(@as(i64, 1800), b.lit_at);
 }
 
 test "chat composer: with nothing going on the chat looks after itself every ten seconds, not twice a second" {
