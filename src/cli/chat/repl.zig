@@ -320,7 +320,7 @@ pub const Chat = struct {
         if (c.log_color) { // dim, word-wrapped to the terminal
             const s = try std.fmt.allocPrint(c.gpa, fmt, args);
             defer c.gpa.free(s);
-            var r: Renderer = .{ .out = w, .width = c.disp.width, .margin = c.disp.margin(), .markdown = false, .base = "\x1b[2m" };
+            var r: Renderer = .{ .out = w, .width = c.disp.width, .margin = c.disp.margin(), .flows = c.disp.flows, .markdown = false, .base = "\x1b[2m" };
             try r.feed(s);
             try r.finish();
         } else {

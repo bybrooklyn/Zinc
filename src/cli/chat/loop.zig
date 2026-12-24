@@ -80,6 +80,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     shutdown.term_end = if (own) @import("screen.zig").leave else "\x1b7\x1b[r\x1b8\x1b[99B\r\n"; // a forced exit gives the terminal back too
     const log = c.log;
     c.disp.dock(&b.dock.w, &b.theme);
+    c.disp.flows = own;
     c.log = &b.dock.w;
     c.disp.poll = .{ .ctx = &b, .f = Composer.stopped };
     c.disp.panel = .{ .ctx = &b, .f = Composer.ask };

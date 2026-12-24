@@ -12,6 +12,7 @@ const wrap = @import("wrap.zig");
 const tools = @import("tools.zig");
 const files = @import("files.zig");
 const theme = @import("theme.zig");
+const Flow = @import("screen.zig").Flow;
 const js = @import("../../sys/json_fast.zig");
 const panel_zig = @import("panel.zig");
 const Panel = panel_zig.Panel;
@@ -36,6 +37,8 @@ pub const Display = struct {
     poll: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool } = null,
     /// the box at the bottom shows what goes on (loop.zig): no live line in the text
     docked: bool = false,
+    /// ... on a screen of its own: it wraps the lines (screen.zig Flow)
+    flows: bool = false,
     th: *const theme.Theme = &.{},
     ctx_used: usize = 0,
     ctx_limit: usize = 0,
@@ -147,12 +150,18 @@ pub const Display = struct {
         d.pics.free(out) catch {};
         d.pics.on = false;
         d.docked = false;
+        d.flows = false;
         d.out = out;
         d.th = &.{};
     }
 
     pub fn margin(d: *const Display) usize {
         return if (d.docked) 2 else 0;
+    }
+
+    /// Before a line whose text begins `in` columns behind the margin; its further rows do too.
+    fn flow(d: *Display, in: usize, cut: bool) !void {
+        if (d.flows) try d.out.print("{f}", .{Flow{ .own = @max(d.margin() + in, 2), .hang = @max(d.margin() + in, 2), .cut = cut }});
     }
 
     fn indent(d: *Display) !void {
@@ -170,7 +179,18 @@ pub const Display = struct {
             d.lock.lockUncancelable(d.io);
             d.done = ""; // it was about the answer above, not about what a command says
             d.lock.unlock(d.io);
+            try d.flow(0, false);
             try d.out.print("\x1b[2m› {f}\x1b[0m\n", .{text.safe(line)});
+            return d.out.flush();
+        }
+        if (d.flows) {
+            const tone = d.th.user.seq();
+            var it = std.mem.splitScalar(u8, line, '\n');
+            while (it.next()) |l| {
+                try d.out.print("{f}", .{Flow{ .own = 2, .hang = 2, .most = read_width }});
+                if (tone.len > 0) try d.out.print("{s}\x1b[{d}X", .{ tone, d.width });
+                try d.out.print("{s} {f}\x1b[0m\n", .{ if (tone.len > 0) " " else "\x1b[2m▌\x1b[0m", text.safe(l) });
+            }
             return d.out.flush();
         }
         var arena = std.heap.ArenaAllocator.init(d.gpa);
@@ -345,10 +365,11 @@ pub const Display = struct {
         try d.gap(.note);
         var it = std.mem.splitScalar(u8, if (cmd.len > 0) cmd else step.what, '\n');
         while (it.next()) |l| {
+            try d.flow(0, false);
             try d.indent();
             try d.out.print("{s}{f}{s}\n", .{ if (d.color) "\x1b[1m" else "", text.safe(l), if (d.color) "\x1b[0m" else "" });
         }
-        if (step.file.len > 0) try tools.renderHunk(d.out, step.file, .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th });
+        if (step.file.len > 0) try tools.renderHunk(d.out, step.file, .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th, .flows = d.flows });
         // (to a new file the model got one line, "Created x", unless a checker found something)
         const more = std.mem.indexOfScalar(u8, std.mem.trimEnd(u8, step.out, "\n"), '\n') != null;
         if (step.out.len > 0 and (step.file.len == 0 or more)) try d.printed(std.mem.trimEnd(u8, step.out, "\n"));
@@ -413,7 +434,7 @@ pub const Display = struct {
             try d.bullet(hue);
             try d.stepLine(s, how, !ok, hue);
         } else if (!ok and how.len > 0) try d.under(how, 1, true);
-        const look: tools.Look = .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th };
+        const look: tools.Look = .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th, .flows = d.flows };
         d.tall = asked;
         if (hunk) {
             d.tall = true;
@@ -449,9 +470,12 @@ pub const Display = struct {
         if (d.color) try d.out.print("{s}\x1b[1m{f}\x1b[0m{f}", .{ hue, text.safe(s[0..verb]), text.safe(std.mem.trimEnd(u8, s[verb..cut], " ")) }) else try d.out.print("{f}", .{text.safe(std.mem.trimEnd(u8, s[0..cut], " "))});
         if (cut < s.len) {
             var b: [400]u8 = undefined;
-            try d.out.writeAll("\n");
-            try d.indent();
-            try d.out.print("  {f}", .{text.safe(wrap.truncate(&b, s[cut..], room -| tail))});
+            if (!d.flows) {
+                try d.out.writeAll("\n");
+                try d.indent();
+                try d.out.writeAll("  ");
+            } else if (s[cut - 1] == ' ') try d.out.writeAll(" ");
+            try d.out.print("{f}", .{text.safe(wrap.truncate(&b, s[cut..], room -| tail))});
         }
         try d.out.print("{s}{s}{f}{s}\n", .{ between, if (!d.color) "" else if (bad) "\x1b[31m" else "\x1b[2m", text.safe(how), if (d.color) "\x1b[0m" else "" });
     }
@@ -473,6 +497,7 @@ pub const Display = struct {
     }
 
     fn bullet(d: *Display, colour: []const u8) !void {
+        try d.flow(2, false);
         try d.indent();
         if (d.color) try d.out.print("{s}●\x1b[0m ", .{colour}) else try d.out.writeAll("● ");
     }
@@ -487,6 +512,7 @@ pub const Display = struct {
         var n: usize = 0;
         while (it.next()) |l| : (n += 1) if (n >= over and (n > 0 or l.len > 0)) {
             if (n == over and over > 0) try d.out.print("  … {d} lines before this\n", .{over});
+            try d.flow(0, true);
             try d.indent();
             try d.out.print("{f}\n", .{text.safe(std.mem.trimEnd(u8, l, "\r"))});
         };
@@ -504,6 +530,7 @@ pub const Display = struct {
             n += 1;
             var b: [400]u8 = undefined;
             const t = wrap.truncate(&b, l[0..@min(l.len, 380)], @max(d.width, 14) - 4 - d.margin());
+            try d.flow(2, true);
             try d.indent();
             try d.out.print("  {s}{f}{s}\n", .{ if (!d.color) "" else if (bad) "\x1b[31m" else "\x1b[2m", text.safe(t), if (d.color) "\x1b[0m" else "" });
         }
@@ -529,18 +556,20 @@ pub const Display = struct {
         if (diff.len > 0) try d.out.print("{s}{s}{s}{s}", .{ text.sep, if (d.color) "\x1b[2m" else "", d.changes(diff), if (d.color) "\x1b[0m" else "" });
         try d.out.writeAll("\n");
         while (it.next()) |l| {
+            try d.flow(6, false);
             try d.indent();
             try d.out.writeAll("      ");
             try d.wrapped(l, 0, 6);
             try d.out.writeAll("\n");
         }
-        if (diff.len > 0) try tools.renderHunk(d.out, diff, .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th });
+        if (diff.len > 0) try tools.renderHunk(d.out, diff, .{ .color = d.color, .margin = d.margin(), .width = d.width -| 1, .th = d.th, .flows = d.flows });
         d.asked = true;
         try d.out.flush();
     }
 
     /// All of `s`, `used` columns into its first row; the rows after it stand `hang` in.
     fn wrapped(d: *Display, s: []const u8, used: usize, hang: usize) !void {
+        if (d.flows) return d.out.print("{f}", .{text.safe(s)});
         const room = @max(d.width, 24) - 1 - d.margin() - hang;
         var left = s;
         var free = room -| used;
@@ -669,7 +698,7 @@ pub const Display = struct {
     pub fn told(d: *Display, s: []const u8) !void {
         if (s.len == 0) return;
         try d.gap(.text);
-        d.md = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .th = d.th, .gpa = d.gpa };
+        d.md = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .th = d.th, .gpa = d.gpa };
         try d.md.feed(s);
         try d.md.finish();
         d.last = .note; // it is closed
@@ -679,8 +708,8 @@ pub const Display = struct {
     pub fn begin(d: *Display) void {
         if (d.tty) d.width = term.width(1);
         // a column short of the edge: a full line leaves the cursor in no pending wrap
-        d.md = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .th = d.th, .gpa = d.gpa };
-        d.dim = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .markdown = false, .base = "\x1b[2;3m" };
+        d.md = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .th = d.th, .gpa = d.gpa };
+        d.dim = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .markdown = false, .base = "\x1b[2;3m" };
         d.think = .none;
         d.think_n = 0;
         d.started = false;

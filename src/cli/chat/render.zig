@@ -6,6 +6,7 @@ const std = @import("std");
 const text = @import("text.zig");
 const code = @import("highlight.zig");
 const theme = @import("theme.zig");
+const Flow = @import("screen.zig").Flow;
 
 const reset = theme.reset;
 const dim = theme.dim;
@@ -34,6 +35,8 @@ pub const Renderer = struct {
     markdown: bool = true,
     /// a table's cell: no blocks, only what stands in a line
     cell: bool = false,
+    /// lines go out whole, each with how it goes on: the chat's own screen wraps them (screen.zig)
+    flows: bool = false,
     base: []const u8 = "",
     th: *const theme.Theme = &no_tones,
     after_h: bool = false, // the block before was a heading
@@ -303,8 +306,10 @@ pub const Renderer = struct {
 
     /// Prose stays short of the full width: long lines are hard to read.
     fn prose(r: *const Renderer) usize {
-        return @min(r.room(), 88);
+        return @min(r.room(), prose_max);
     }
+
+    const prose_max = 88;
 
     /// Write the line's prefix, then the head bytes after the marker as ordinary text.
     fn start(r: *Renderer, h: []const u8, skip: usize, prefix: []const u8, look: []const u8, indent: usize) !void {
@@ -314,6 +319,7 @@ pub const Renderer = struct {
         r.line_start = false;
         r.kind = .para;
         r.line_style = look;
+        if (r.flows) try r.out.print("{f}", .{Flow{ .own = r.margin + @as(usize, if (r.bar) indent else 0), .hang = r.margin + indent, .most = r.margin + prose_max }});
         try r.out.splatByteAll(' ', r.margin);
         try r.out.writeAll(prefix);
         r.col = indent;
@@ -347,6 +353,7 @@ pub const Renderer = struct {
 
     /// The start of a row of the block: a bar.
     fn codeRow(r: *Renderer) !void {
+        if (r.flows) try r.out.print("{f}", .{Flow{ .own = r.margin + 2, .hang = r.margin + 2, .cut = true }});
         try r.out.splatByteAll(' ', r.margin);
         try r.out.writeAll(dim ++ "│" ++ reset ++ " ");
         r.ccol = 0;
@@ -373,7 +380,7 @@ pub const Renderer = struct {
                 const j = text.next(p.s, i);
                 const tab = p.s[i] == '\t';
                 const w = if (tab) 4 - r.ccol.? % 4 else text.seqWidth(p.s[i..j]);
-                if (r.ccol.? + w > wide) {
+                if (!r.flows and r.ccol.? + w > wide) {
                     try r.out.writeAll(reset ++ "\n");
                     try r.codeRow();
                     try r.out.writeAll(p.style);
@@ -739,7 +746,7 @@ pub const Renderer = struct {
 
     fn flushWord(r: *Renderer) std.Io.Writer.Error!void {
         if (r.wn == 0) return;
-        if (r.ww > 0 and r.col > r.hang and r.col + r.spaces + r.ww > r.prose()) {
+        if (!r.flows and r.ww > 0 and r.col > r.hang and r.col + r.spaces + r.ww > r.prose()) {
             try r.out.writeAll(reset ++ "\n");
             try r.out.splatByteAll(' ', r.margin);
             if (r.bar) try r.out.writeAll(bar_s) else try r.out.splatByteAll(' ', r.hang);

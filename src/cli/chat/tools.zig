@@ -4,6 +4,7 @@ const std = @import("std");
 const text = @import("text.zig");
 const wrap = @import("wrap.zig");
 const theme = @import("theme.zig");
+const Flow = @import("screen.zig").Flow;
 const js = @import("../../sys/json_fast.zig");
 
 /// Friendly verb for a tool name; unknown names keep their own.
@@ -185,7 +186,7 @@ pub fn renderDiff(w: *std.Io.Writer, old: []const u8, new: []const u8, color: bo
 }
 
 /// How a change is drawn.
-pub const Look = struct { color: bool = false, margin: usize = 0, width: usize = 80, th: *const theme.Theme = &.{}, most: usize = std.math.maxInt(usize) };
+pub const Look = struct { color: bool = false, margin: usize = 0, width: usize = 80, th: *const theme.Theme = &.{}, most: usize = std.math.maxInt(usize), flows: bool = false };
 
 /// The lines of a new file that show by themselves: Ctrl+O has all of it.
 pub const file_rows = 20;
@@ -221,6 +222,9 @@ pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
         if (sign != '-') new += 1;
         if (sign == ' ' and std.mem.trim(u8, l, " \r").len == 0 and (edge or it.peek() == null)) continue;
         edge = false;
+        // a long line goes on behind its number and sign (which are ours, and are not copied)
+        const gutter = k.margin + @as(usize, if (n > 0) 5 else 0) + 2;
+        if (k.flows) try w.print("{f}", .{Flow{ .own = gutter, .hang = gutter, .cut = true }});
         try w.splatByteAll(' ', k.margin);
         const tone = if (sign == '-') k.th.del.seq() else if (sign == '+') k.th.add.seq() else "";
         if (color and tone.len > 0) try w.print("{s}\x1b[{d}X", .{ tone, k.width -| k.margin });
