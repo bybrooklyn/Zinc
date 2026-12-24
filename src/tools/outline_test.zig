@@ -329,7 +329,8 @@ test "outline: once for a file, then all of it; lines asked for are lines; it do
     try testing.expectEqualStrings("till.zig, the outline of 1753 lines", r.summary);
     try testing.expect((try p.planWrite(a, "till.zig", "x\n")) == .no); // it did not see the text
     try testing.expect(std.mem.startsWith(u8, (try p.read(a, "till.zig", 0, every)).text, "till.zig, lines 1-"));
-    try testing.expect((try p.planWrite(a, "till.zig", "x\n")) == .plan);
+    try testing.expect((try p.planWrite(a, "till.zig", "x\n")) == .no); // only its first part
+    while ((try p.planWrite(a, "till.zig", "x\n")) == .no) try testing.expect((try p.read(a, "till.zig", p.seen.get("till.zig").?.to + 1, every)).ok);
     try t.dir.writeFile(testing.io, .{ .sub_path = "till.zig", .data = try std.mem.concat(a, u8, &.{ text, "// more\n" }) });
     try testing.expect(std.mem.indexOf(u8, (try p.read(a, "till.zig", 0, every)).text, "this is its outline") != null); // another text by now
 }

@@ -26,8 +26,8 @@ pub const Project = struct {
     io: std.Io,
     root: []const u8, // absolute, its links followed
     dir: std.Io.Dir,
-    /// What the model last saw of a file: overwriting one takes having read it as it is now.
-    seen: std.StringHashMapUnmanaged(u64) = .empty,
+    /// What the model last saw of a file: overwriting one takes having read all of it as it is now.
+    seen: std.StringHashMapUnmanaged(Seen) = .empty,
     /// The last commands' outputs: a file whose text stands whole in one was read too (`cat`).
     outputs: [8][]const u8 = @splat(""),
     outputs_n: usize = 0,
@@ -35,6 +35,10 @@ pub const Project = struct {
     name: []const u8 = "", // what the model calls the file it reads, when that is not its path in here
     own_check: bool = true, // after a change, by diagnose.zig; false: chat/check.zig does it
     undo: undo_zig.Undo,
+
+    /// `to`: its lines were shown from the first up to this one. `long`: the next one is too long
+    /// to be shown whole.
+    const Seen = struct { hash: u64, to: usize = 0, long: bool = false, all: bool = true };
 
     pub fn open(gpa: Allocator, io: std.Io, root: []const u8) !Project {
         const dir = try std.Io.Dir.cwd().openDir(io, root, .{});
@@ -117,13 +121,13 @@ pub const Project = struct {
         };
     }
 
-    fn note(p: *Project, rel: []const u8, text: []const u8) !void {
+    fn note(p: *Project, rel: []const u8, x: Seen) !void {
         const g = try p.seen.getOrPut(p.gpa, rel);
         if (!g.found_existing) g.key_ptr.* = p.gpa.dupe(u8, rel) catch |e| {
             p.seen.removeByPtr(g.key_ptr);
             return e;
         };
-        g.value_ptr.* = hash(text);
+        g.value_ptr.* = x;
     }
 
     /// Write `after`; how to take it back is written down first.
@@ -135,7 +139,20 @@ pub const Project = struct {
             if (e == error.Torn) try p.undo.torn(at);
             return e;
         };
-        try p.note(rel, after);
+    }
+
+    /// The model wrote it: all of it, or an edit, which shows no more of the file than it had seen.
+    fn wrote(p: *Project, c: Plan) !void {
+        var x: Seen = .{ .hash = hash(c.after) };
+        if (c.before != null and !c.all) {
+            x.all = false;
+            if (p.seen.get(c.rel)) |s| if (s.hash == hash(c.before.?)) {
+                x.all = s.all;
+                x.long = s.long;
+                x.to = s.to -| (std.mem.count(u8, c.before.?, "\n") -| std.mem.count(u8, c.after, "\n"));
+            };
+        }
+        try p.note(c.rel, x);
     }
 
     /// `rel` without the links in it, also one that leads to nothing yet: the file is written
@@ -182,7 +199,7 @@ pub const Project = struct {
         const back = try undo_apply.apply(&p.undo, a, items);
         for (items) |x| switch (x.did) { // what the model saw is not what it left there
             .back, .moved => if (x.to == .file) if (p.seen.getPtr(x.path)) |h| {
-                h.* = if (p.load(a, x.path)) |t| hash(t) else |_| 0;
+                h.hash = if (p.load(a, x.path)) |t| hash(t) else |_| 0;
             },
             .removed => if (p.seen.fetchRemove(x.path)) |kv| p.gpa.free(kv.key),
             else => {},
@@ -232,14 +249,19 @@ pub const Project = struct {
             if (try g.first(p.gpa, a, p.root, shown, text)) |s|
                 return .{ .text = s, .summary = try std.fmt.allocPrint(a, "{s}, the outline of {d} lines", .{ shown, std.mem.count(u8, text, "\n") }) };
         };
-        try p.note(rel, text);
         const total = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
+        var seen: Seen = .{ .hash = hash(text), .all = total == 0 };
+        if (p.seen.get(rel)) |s| if (s.hash == seen.hash) {
+            seen = s;
+        };
+        if (total == 0) try p.note(rel, seen);
         if (total == 0) return .{ .text = try std.fmt.allocPrint(a, "{s} is empty.", .{rel}), .summary = rel };
         const first = @max(1, offset);
         if (first > total) return fail(a, "{s} has {d} lines.", .{ rel, total });
         var out: std.ArrayList(u8) = .empty;
         var n: usize = 1;
         var last = first - 1;
+        var cut: usize = 0; // how long the line is that was cut
         var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |l| : (n += 1) {
             if (n < first) continue;
@@ -248,10 +270,19 @@ pub const Project = struct {
             try out.appendSlice(a, l[0..@min(l.len, max_bytes)]);
             try out.append(a, '\n');
             last = n;
+            if (l.len > max_bytes) cut = l.len;
         }
+        if (first <= seen.to + 1) {
+            const to = if (cut > 0) last - 1 else last;
+            if (to >= seen.to) seen.long = cut > 0;
+            seen.to = @max(seen.to, to);
+        }
+        seen.all = seen.all or seen.to >= total;
+        try p.note(rel, seen);
         const whole = first == 1 and last == total;
         const head = if (whole) try std.fmt.allocPrint(a, "{s}, {d} line{s}:\n", .{ rel, total, if (total == 1) "" else "s" }) else try std.fmt.allocPrint(a, "{s}, lines {d}-{d} of {d}:\n", .{ rel, first, last, total });
-        const tail = if (last < total) try std.fmt.allocPrint(a, "[more: read_file {s}:{d}-]", .{ if (p.name.len > 0) p.name else rel, last + 1 }) else "";
+        const more = if (last < total) try std.fmt.allocPrint(a, "[more: read_file {s}:{d}-]", .{ if (p.name.len > 0) p.name else rel, last + 1 }) else "";
+        const tail = if (cut > 0) try std.fmt.allocPrint(a, "[line {d} is cut: {d} of its {d} KB are shown]{s}{s}", .{ last, max_bytes >> 10, cut >> 10, if (more.len > 0) "\n" else "", more }) else more;
         return .{ .text = try std.mem.concat(a, u8, &.{ head, out.items, tail }), .summary = std.mem.trimEnd(u8, head, ":\n") };
     }
 
@@ -269,7 +300,7 @@ pub const Project = struct {
     }
 
     /// A change worked out but not made: `diff` can be shown before it is.
-    pub const Plan = struct { rel: []const u8, before: ?[]const u8, after: []const u8, said: []const u8, diff: []const u8 };
+    pub const Plan = struct { rel: []const u8, before: ?[]const u8, after: []const u8, said: []const u8, diff: []const u8, all: bool = false }; // all: the model gave all of `after`
     pub const Planned = union(enum) { plan: Plan, no: Result };
 
     pub fn planEdit(p: *Project, a: Allocator, path: []const u8, old: []const u8, new: []const u8) !Planned {
@@ -342,8 +373,9 @@ pub const Project = struct {
         };
         if (before) |b| {
             const known = p.wasPrinted(b);
-            const was = p.seen.get(rel) orelse if (known) hash(b) else return no(fail(a, "{s} exists, and is not yours. For a script of your own take another name, or /tmp. To change this file use edit_file, or read it first and then write all of it.", .{rel}));
-            if (was != hash(b) and !known) return no(fail(a, "{s} changed since you read it: read it again.", .{rel}));
+            const was = p.seen.get(rel) orelse if (known) Seen{ .hash = 0 } else return no(fail(a, "{s} exists, and is not yours. For a script of your own take another name, or /tmp. To change this file use edit_file, or read it first and then write all of it.", .{rel}));
+            if (was.hash != hash(b) and !known) return no(fail(a, "{s} changed since you read it: read it again.", .{rel}));
+            if (!was.all and !known and b.len > 0) return no(partly(a, rel, was, std.mem.count(u8, b, "\n") + @intFromBool(b[b.len - 1] != '\n')));
             if (!std.unicode.utf8ValidateSlice(b)) return no(fail(a, "{s} is not UTF-8 text, and what you saw of it has \u{fffd} for some letters: written whole it would lose them. Change it with edit_file, which leaves the rest as it is.", .{rel}));
             // a model writes neither of the two, and does not mean to take them away
             if (edit.dos(b) and !edit.dos(text)) {
@@ -355,6 +387,13 @@ pub const Project = struct {
         }
         const lines = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
         return p.planned(a, rel, before, text, try std.fmt.allocPrint(a, "{s} {s}, {d} line{s}{s}.", .{ if (before == null) "Created" else "Wrote", rel, lines, if (lines == 1) "" else "s", kept }));
+    }
+
+    /// Why a file of which the model knows a part is not written whole: the rest would be gone.
+    fn partly(a: Allocator, rel: []const u8, s: Seen, total: usize) !Result {
+        if (s.long) return fail(a, "Line {d} of {s} is too long to be shown whole, so writing all of the file would lose the rest of it. Change it with edit_file, or with a script.", .{ s.to + 1, rel });
+        if (s.to == 0) return fail(a, "You have seen only a part of {s}, and the rest of its {d} lines would be gone. Change it with edit_file, or read all of it first.", .{ rel, total });
+        return fail(a, "You have seen only lines 1-{d} of {s}, and the rest would be gone. Change it with edit_file, or first read {s}:{d}-{d}.", .{ s.to, rel, rel, s.to + 1, total });
     }
 
     /// The file a change is for, and its text now (null: a new file).
@@ -369,7 +408,7 @@ pub const Project = struct {
     }
 
     fn planned(_: *const Project, a: Allocator, rel: []const u8, before: ?[]const u8, after: []const u8, said: []const u8) !Planned {
-        return .{ .plan = .{ .rel = rel, .before = before, .after = after, .said = said, .diff = try edit.diff(a, before orelse "", after, diff_ctx) } };
+        return .{ .plan = .{ .rel = rel, .before = before, .after = after, .said = said, .diff = try edit.diff(a, before orelse "", after, diff_ctx), .all = true } };
     }
 
     fn no(r: anyerror!Result) !Planned {
@@ -385,6 +424,7 @@ pub const Project = struct {
         var hook: diagnose.Hook = .{};
         if (c.before != null) hook.snapshot(a, p.io, abs, p.root, .{ .enabled = p.own_check });
         p.store(a, c.rel, c.before, c.after) catch |e| return refuse(a, c.rel, e);
+        try p.wrote(c);
         const errors = try hook.finish(a, p.io, abs, p.root, .{ .enabled = p.own_check });
         return .{ .text = try diagnose.append(a, c.said, errors), .summary = c.said, .preview = c.diff };
     }

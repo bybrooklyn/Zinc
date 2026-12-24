@@ -310,3 +310,41 @@ test "project: a file written whole keeps its line ends and its byte order mark,
     try testing.expect((try b.p.change(a, "l.txt", "Preis: 5", "Preis: 6")).ok);
     try b.expect("l.txt", "Gr\xfc\xdfe\nPreis: 6\n");
 }
+
+test "project: a file of which the model saw a part is not written whole; the refusal says what is missing" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.a();
+    const long = try std.mem.join(a, "", &@as([5000][]const u8, @splat("x\n")));
+    for ([_][]const u8{ "a", "b", "c", "d" }) |f| try b.put(f, long);
+    _ = try b.p.read(a, "a", 1, 2000);
+    try has((try b.p.write(a, "a", "y\n")).text, "You have seen only lines 1-2000 of a, and the rest would be gone. Change it with edit_file, or first read a:2001-5000.");
+    _ = try b.p.read(a, "a", 2001, 2000);
+    try has((try b.p.write(a, "a", "y\n")).text, "first read a:4001-5000.");
+    try testing.expect((try b.p.change(a, "a", "x\nx\n", "z")).ok == false); // (it stands more than once)
+    _ = try b.p.read(a, "a", 4001, 2000);
+    try testing.expect((try b.p.write(a, "a", "y\n")).ok);
+    try testing.expect((try b.p.write(a, "a", "z\n")).ok); // it knows what it wrote
+    _ = try b.p.read(a, "b", 10, 3); // somewhere in it
+    try has((try b.p.write(a, "b", "y\n")).text, "only a part of b, and the rest of its 5000 lines would be gone");
+    try b.put("c", "one\ntwo\n"); // an edit shows nothing of the rest
+    try testing.expect((try b.p.change(a, "c", "one", "1")).ok);
+    try has((try b.p.write(a, "c", "y\n")).text, "only a part of c");
+    _ = try b.p.read(a, "c", 1, 2000);
+    try testing.expect((try b.p.change(a, "c", "two", "2")).ok);
+    try testing.expect((try b.p.write(a, "c", "y\n")).ok);
+    try b.put("e", "all\n"); // an edit that empties a file leaves nothing to lose
+    try testing.expect((try b.p.change(a, "e", "all\n", "")).ok);
+    try testing.expect((try b.p.write(a, "e", "new\n")).ok);
+    const wide = try a.alloc(u8, 100 << 10);
+    @memset(wide, 'y');
+    try b.put("d", try std.mem.concat(a, u8, &.{ "first\n", wide, "\nlast\n" }));
+    _ = try b.p.read(a, "d", 1, 1);
+    try has((try b.p.read(a, "d", 2, 1)).text, "\n[line 2 is cut: 48 of its 100 KB are shown]\n[more: read_file d:3-]");
+    try has((try b.p.write(a, "d", "y\n")).text, "Line 2 of d is too long to be shown whole");
+    _ = try b.p.read(a, "d", 3, 1);
+    try testing.expect(!(try b.p.write(a, "d", "y\n")).ok);
+    try b.p.printed(try b.p.dir.readFileAlloc(io, "d", a, .limited(1 << 20))); // a command showed all of it
+    try testing.expect((try b.p.write(a, "d", "y\n")).ok);
+}
