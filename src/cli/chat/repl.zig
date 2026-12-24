@@ -1017,7 +1017,9 @@ pub const Chat = struct {
         const root = if (c.coder) |k| k.project.root else try std.process.currentPathAlloc(c.io, a);
         const s = c.sink();
         if (s.tool_start) |f| try f(s.ctx, try std.mem.concat(a, u8, &.{ "Running ", cmd }));
-        const r = shell_zig.run(a, c.io, .{ .root = root, .command = cmd, .cache = "", .outside = true, .timeout_s = 1800, .stop = s.stop, .stop_ctx = s.ctx }) catch |e| return c.fail("{s} did not start ({s})", .{ cmd, @errorName(e) });
+        const ran = shell_zig.run(a, c.io, .{ .root = root, .command = cmd, .cache = "", .outside = true, .timeout_s = 1800, .stop = s.stop, .stop_ctx = s.ctx });
+        c.disp.stopLive(); // (without the box its line has a thread, which the next reply waited for without end)
+        const r = ran catch |e| return c.fail("{s} did not start ({s})", .{ cmd, @errorName(e) });
         const text = std.mem.trimEnd(u8, r.text, " \r\n");
         try c.disp.printed(text);
         const end = switch (r.end) {
