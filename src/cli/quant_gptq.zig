@@ -13,11 +13,14 @@ pub const usage =
     \\       zn quant --probe LAYER [--rotate] [--formats] --model DIR --text FILE... [--samples N] [--down-bits 4,6,8] [options]
     \\  options: [--tokens N] [--threads N] [--gpu auto|off|N] [--damp X] [--prior X] [--min-tokens N]
     \\           [--refine] [--refine-passes N] [--scale-tune] [--gptaq] [--balance M]
-    \\           [--errors JSON] [--err-samples N (32)]
+    \\           [--errors JSON] [--err-samples N (32)] [--walk-cache DIR]
     \\           [--awq] [--autoround matrix|expert|gptq] [--iters N (200)] [--batch N (256)]
     \\  GPTQ with per-expert Hessians from a teacher-forced layer-major walk over the text
     \\  (each layer's inputs come from the original weights). Never calibrate on the KL text.
     \\  --text FILE:W gives that file W shares of --tokens (default 1 each).
+    \\  --walk-cache DIR keeps each layer's captured inputs (about 24 KiB a token a layer):
+    \\  a later run over the same model, text and tokens skips the walk, whatever its --alloc.
+    \\  Delete the files after a change of binary.
     \\  --probe compares imatrix rounding with GPTQ on one layer (held-out output error);
     \\  --formats adds GPTQ on Lloyd-Max LUT levels and the 3-bit trellis (docs/30; down 4-bit).
     \\  --refine: after GPTQ, move codes by a level and refit scales where that lowers the
@@ -164,6 +167,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             errors = v;
         } else if (eq(a, "--stream")) {
             stream_dir_arg = v;
+        } else if (eq(a, "--walk-cache")) {
+            o.walk_cache = v;
         } else if (eq(a, "--err-samples")) {
             o.err_samples = @max(1, std.fmt.parseInt(usize, v, 10) catch return bad(out));
         } else return badFlag(out, a);
@@ -272,6 +277,9 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             break :blk d;
         };
         o.stream_dir = sdir;
+    } else if (o.walk_cache != null) {
+        try out.writeAll("zn quant: --walk-cache needs a streamed run (no --layers, --errors, --probe, --gptaq, --awq, --autoround or tcq3)\n");
+        return fail(out);
     }
     const ram_stream = streamRam(c, threads);
     var table: engine.xerr.Table = .{ .layers = lay.layers, .experts = lay.experts, .hidden = lay.hidden, .inter = lay.inter, .rotated = o.rot_seed != null, .samples = o.err_samples, .per_expert = try arena.alloc(engine.xerr.PerExpert, lay.layers * lay.experts), .rows = try arena.alloc(engine.xerr.Row, lay.layers) };
