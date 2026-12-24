@@ -114,6 +114,9 @@ test "request checks: previous_response_id, parameters on every API, and a requi
         .{ "/v1/chat/completions", "{\"temperature\":\"hot\",\"messages\":[{\"role\":\"user\",\"content\":\"abc\"}]}" },
         .{ "/v1/messages", "{\"top_p\":\"x\",\"messages\":[{\"role\":\"user\",\"content\":\"abc\"}]}" },
         .{ "/v1/responses", "{\"temperature\":\"hot\",\"input\":\"abc\"}" },
+        .{ "/v1/messages", "{\"presence_penalty\":\"x\",\"messages\":[{\"role\":\"user\",\"content\":\"abc\"}]}" },
+        .{ "/v1/chat/completions", "{\"seed\":\"x\",\"messages\":[{\"role\":\"user\",\"content\":\"abc\"}]}" },
+        .{ "/v1/chat/completions", "{\"top_k\":1.5,\"messages\":[{\"role\":\"user\",\"content\":\"abc\"}]}" },
     };
     for (bad) |c| {
         const req = try std.fmt.allocPrint(a, "POST {s} HTTP/1.1\r\nHost: localhost\r\n\r\n{s}", .{ c[0], c[1] });
@@ -126,7 +129,21 @@ test "request checks: previous_response_id, parameters on every API, and a requi
         try testing.expect(!has(r.body, "context_length_exceeded"));
         if (has(c[1], "\"temperature\":\"hot\"")) try testing.expect(has(r.body, "temperature must be a number"));
         if (has(c[1], "\"top_p\":\"x\"")) try testing.expect(has(r.body, "top_p must be a number"));
+        // the message names the field that is wrong, not always the temperature
+        for ([_][]const u8{ "presence_penalty must be a number", "seed must be a whole number", "top_k must be a whole number" }) |m| {
+            const field = std.mem.sliceTo(m, ' ');
+            try testing.expectEqual(has(c[1], field), has(r.body, m));
+        }
     }
+    // top_k -1 is how vLLM's clients say "off"; a seed may fill all 64 bits
+    for ([_][]const u8{ "\"top_k\":-1", "\"seed\":18446744073709551615" }) |x| {
+        const req = try std.fmt.allocPrint(a, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n\r\n{{{s},\"messages\":[{{\"role\":\"user\",\"content\":\"abc\"}}]}}", .{x});
+        defer a.free(req);
+        const r = try http.handleRequest(a, cfg, req);
+        defer a.free(r.body);
+        try testing.expectEqualStrings("200 OK", r.status);
+    }
+    try testing.expectEqual(@as(u32, 0), http.parseGenParams(a, "{\"top_k\":-1}", 9, .{ .top_k = 20 }).sample.top_k);
     // B7: no conversation is a 400 on chat completions and messages.
     const no_conv = [_][2][]const u8{
         .{ "/v1/chat/completions", "{}" },

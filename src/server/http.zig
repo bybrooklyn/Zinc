@@ -1099,7 +1099,7 @@ pub const ReqGenParams = struct {
 };
 
 /// Chat options this server cannot honor: n above 1, max_tokens of 0 or less
-/// (-1 is llama.cpp's "no limit"), and non-number temperature / top_p.
+/// (-1 is llama.cpp's "no limit"), and sampling fields that are no numbers.
 fn paramError(root: ?std.json.ObjectMap) ?anyerror {
     const obj = root orelse return null;
     if (obj.get("n")) |n| if (n != .null and !(n == .integer and n.integer == 1)) return error.UnsupportedN;
@@ -1108,26 +1108,31 @@ fn paramError(root: ?std.json.ObjectMap) ?anyerror {
             if (v != .integer or !(v.integer == -1 or v.integer >= 1)) return error.InvalidMaxTokens;
         };
     }
-    for ([_][]const u8{ "temperature", "top_p" }) |k| {
-        if (obj.get(k)) |v| if (v != .null and v != .integer and v != .float) {
-            sampling_top_p = std.mem.eql(u8, k, "top_p");
-            return error.InvalidSampling;
-        };
+    // a client that meant to set one must not be served the default without a word
+    inline for (.{ "temperature", "top_p", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty" }) |k| {
+        if (obj.get(k)) |v| if (v != .null and v != .integer and v != .float) return badSampling(k ++ " must be a number");
     }
-    // the rest of the sampling fields are silently ignored when mistyped, then
-    // served with defaults: reject instead (a client that meant to set them
-    // would never know its value was dropped)
-    for ([_][]const u8{ "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty" }) |k| {
-        if (obj.get(k)) |v| if (v != .null and v != .integer and v != .float) return error.InvalidSampling;
-    }
-    if (obj.get("top_k")) |v| if (v != .null and !(v == .integer and v.integer >= 0)) return error.InvalidSampling;
-    if (obj.get("seed")) |v| if (v != .null and v != .integer) return error.InvalidSampling;
+    // (top_k -1 is "off" for many clients; a seed past 63 bits comes as a number_string)
+    if (obj.get("top_k")) |v| if (v != .null and v != .integer) return badSampling("top_k must be a whole number");
+    if (obj.get("seed")) |v| if (v != .null and seedOf(v) == null) return badSampling("seed must be a whole number");
     return null;
 }
 
-/// Which field the last InvalidSampling named (set by paramError, read by ChatFailure on
-/// the same request thread).
-threadlocal var sampling_top_p: bool = false;
+fn seedOf(v: std.json.Value) ?u64 {
+    return switch (v) {
+        .integer => |i| @bitCast(i),
+        .number_string => |n| std.fmt.parseInt(u64, n, 10) catch null,
+        else => null,
+    };
+}
+
+/// What the last InvalidSampling is about (read by ChatFailure on the same request thread).
+threadlocal var sampling_fault: []const u8 = "a sampling field is not a number";
+
+fn badSampling(comptime what: []const u8) anyerror {
+    sampling_fault = what;
+    return error.InvalidSampling;
+}
 
 /// Sampling for one request by turn mode (turn_mode.zig): harness turns fill
 /// unset fields from generation_config over the Qwen mode defaults; API turns
@@ -1233,12 +1238,10 @@ pub fn genParams(root: ?std.json.ObjectMap, default_max: usize, default_sample: 
         out.sample.repetition_penalty = std.math.clamp(f, 0.0, 2.0);
         out.sample.given |= sampler.SampleParams.given_repetition;
     };
-    if (obj.get("seed")) |sd| {
-        if (sd == .integer) out.seed = @bitCast(sd.integer);
-    }
+    if (obj.get("seed")) |sd| out.seed = seedOf(sd);
     if (obj.get("top_k")) |tk| {
-        if (tk == .integer and tk.integer >= 0) {
-            out.sample.top_k = @intCast(@min(tk.integer, 1 << 20));
+        if (tk == .integer) {
+            out.sample.top_k = @intCast(std.math.clamp(tk.integer, 0, 1 << 20)); // 0 and less: off
             out.sample.given |= sampler.SampleParams.given_top_k;
         }
     }
@@ -1774,6 +1777,13 @@ const ChatFailure = struct {
         return init(api, "503 Service Unavailable", "server_shutting_down", "overloaded_error", "the server is shutting down (Ctrl+C): retry in a moment, or start it again with `zn serve`");
     }
 
+    /// A 400 with a message known at run time (a plain invalid_request_error).
+    fn invalid(api: chat.Api, msg: []const u8) ChatFailure {
+        const head = if (api == .anthropic) "{\"type\":\"error\",\"error\"" else "{\"error\"";
+        const body = std.fmt.bufPrint(&refusal_body_buf, "{s}:{{\"type\":\"invalid_request_error\",\"message\":\"{s}\"}}}}", .{ head, msg }) catch unreachable; // (all short)
+        return .{ .status = "400 Bad Request", .body = body };
+    }
+
     fn fromError(api: chat.Api, err: anyerror, fit: ?usize) ChatFailure {
         return fromErrorMode(api, err, fit, .api);
     }
@@ -1809,11 +1819,8 @@ const ChatFailure = struct {
             error.UnsupportedN => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "n above 1 is not supported: one choice per request"),
             error.InvalidMaxTokens => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "max_tokens must be a positive integer"),
             error.TooManyStops => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "at most 8 stop strings"),
-            // a plain invalid_request_error: not initRt, whose body says context_length_exceeded
-            error.InvalidSampling => if (sampling_top_p)
-                init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "top_p must be a number")
-            else
-                init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "temperature must be a number"),
+            // a plain invalid_request_error: not tooLong, whose body says context_length_exceeded
+            error.InvalidSampling => invalid(api, sampling_fault),
             error.ShuttingDown => shuttingDown(api),
             error.RequestCancelled => init(api, "499 Client Closed Request", "cancelled", "cancelled", "request cancelled"),
             // waited past the queue timeout for KV room other requests held (kv_share.zig)
