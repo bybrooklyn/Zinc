@@ -82,6 +82,7 @@ pub fn pick(gpa: Allocator, show: anytype, ask: []const u8, all: []const panel.C
     var p: panel.Panel = .init(gpa, "", &f.q);
     defer p.deinit();
     p.finder = &f;
+    p.own = true;
     show.f(show.ctx, &p);
     return f.chosen(&p);
 }

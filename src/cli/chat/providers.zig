@@ -112,6 +112,7 @@ fn add(c: *Chat, w: *Who, a: Allocator, show: anytype, arg: []const u8) !void {
 fn typed(c: *Chat, a: Allocator, show: anytype, ask: []const u8, note: []const u8, other: []const u8, secret: bool) !?[]u8 {
     const q = [_]panel.Question{.{ .text = ask, .note = note, .choices = &.{}, .other = other, .secret = secret }};
     var p: panel.Panel = .init(c.gpa, "", &q);
+    p.own = true;
     defer p.deinit();
     show.f(show.ctx, &p);
     if (p.state != .done or p.words(0).len == 0) return null;

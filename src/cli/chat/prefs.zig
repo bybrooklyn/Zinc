@@ -121,6 +121,7 @@ fn ask(c: *Chat, a: std.mem.Allocator, r: *const @import("remote.zig").Remote, m
 pub fn pick(c: *Chat, show: anytype, q: panel.Question) !?usize {
     const qs = [_]panel.Question{q};
     var p: panel.Panel = .init(c.gpa, "", &qs);
+    p.own = true;
     defer p.deinit();
     show.f(show.ctx, &p);
     if (p.state != .done) return null;

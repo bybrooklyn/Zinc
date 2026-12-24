@@ -163,6 +163,7 @@ const Composer = struct {
     looks: ?bool = null, // the window has the keyboard (null: this terminal does not say)
     /// before this, keys belong to the line, not to a question
     typing: i64 = 0,
+    handed: bool = false, // the last key was for a question, or opened one: nothing is being typed
     quit_by: i64 = 0, // a second Ctrl+C until then quits
     menu: Menu,
     far: bool = false, // the screen is on another computer
@@ -272,13 +273,13 @@ const Composer = struct {
         const b = of(ctx);
         b.dock.lock();
         defer b.dock.unlock();
-        if (b.c.notify and p.qs.len > 0 and away(ctx)) {
+        if (b.c.notify and !p.own and p.qs.len > 0 and away(ctx)) {
             b.dock.unlock();
             defer b.dock.lock();
             notify.send(b.c.io, b.c.gpa, "Zinc has a question", p.qs[0].text);
         }
         const now = term.nowMs();
-        b.typing = if (now - b.last_key < 700) b.last_key + 700 else now + 200;
+        b.typing = if (p.own and b.handed) now else if (now - b.last_key < 700) b.last_key + 700 else now + 200;
         b.panel = p;
         defer {
             b.panel = null;
@@ -465,12 +466,14 @@ const Composer = struct {
         if (!b.busy and b.last_key != 0 and now - b.last_key > 60_000) try b.push(.wake);
         defer b.last_key = now;
         b.said_n = 0;
+        b.handed = false;
         if (b.panel) |p| if (p.state == .open) { // (answered: what comes now is for the line)
             // in the middle of a word: it is for the line, and the question waits for a pause
             if ((now < b.typing or b.ed.pasting) and k != .interrupt and k != .escape) {
                 b.typing = now + 700;
                 if (k == .enter and !b.ed.pasting) return;
             } else {
+                b.handed = true;
                 try p.key(k);
                 if (k == .interrupt) b.stop.store(true, .release);
                 if (p.state != .open) b.cond.signal(b.c.io);
@@ -533,7 +536,10 @@ const Composer = struct {
             .back_tab => if (b.c.coder) |x| {
                 b.say(x.nextMode());
             },
-            .expand_last => try b.push(.expand),
+            .expand_last => {
+                try b.push(.expand);
+                b.handed = true;
+            },
             .think_view => b.c.disp.show_thinking = !b.c.disp.show_thinking,
             .paste => if (!b.ed.searching) try b.clip(),
             .backspace => {
@@ -568,6 +574,7 @@ const Composer = struct {
                     const l = try b.ed.lift();
                     errdefer l.deinit(gpa);
                     try b.push(.{ .line = l });
+                    b.handed = true;
                 },
                 else => if (k == .char and k.char.b[0] == ' ' and !b.ed.pasting and !b.ed.searching) try b.pictures(null),
             },
@@ -1005,6 +1012,52 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
         var buf: [32]u8 = undefined;
         try std.testing.expectEqualStrings(x[2], p.answer(&buf, 0));
         try std.testing.expect(std.mem.startsWith(u8, b.ed.line(), "yes, and tests"));
+    }
+}
+
+test "chat composer: a list that the user opened stands at once; the model's question waits for a pause" {
+    const a = std.testing.allocator;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.leave = .{};
+    c.notify = false;
+    c.attached = .{ .gpa = a, .io = c.io };
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    const T = struct {
+        fn later(x: *Composer) void {
+            while (true) {
+                x.dock.lock();
+                defer x.dock.unlock();
+                if (x.panel) |p| {
+                    _ = x.heard("2", 0);
+                    if (p.state == .open) p.state = .closed;
+                    return x.cond.signal(x.c.io);
+                }
+            }
+        }
+    };
+    const q = [_]panel_zig.Question{.{ .text = "Which?", .choices = &.{ .{ .label = "One" }, .{ .label = "Two" } }, .other = "" }};
+    for ([_]struct { []const u8, bool, []const u8, []const u8 }{
+        .{ "/config\r", true, "Two", "" }, .{ "\x0f", true, "Two", "" },
+        .{ "/config\rnext", true, "(no answer)", "next2" }, // something was typed since
+        .{ "go on\r", false, "(no answer)", "2" }, // it can be the y of a yes that was meant for the line
+    }) |x| {
+        b.ed.reset();
+        _ = b.heard(x[0], 0);
+        const th = try std.Thread.spawn(.{}, T.later, .{&b});
+        var p: Panel = .init(a, "", &q);
+        defer p.deinit();
+        p.own = x[1];
+        Composer.ask(&b, &p);
+        th.join();
+        var buf: [32]u8 = undefined;
+        try std.testing.expectEqualStrings(x[2], p.answer(&buf, 0));
+        try std.testing.expectEqualStrings(x[3], b.ed.line());
     }
 }
 

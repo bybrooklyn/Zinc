@@ -1099,6 +1099,7 @@ pub const Chat = struct {
             for (cs[1..], blocks[0 .. cs.len - 1]) |*x, b| x.* = .{ .label = try std.fmt.allocPrint(a, "{s}, {d} line{s}: {s}", .{ if (b.lang.len > 0) b.lang else "code", b.lines, if (b.lines == 1) "" else "s", b.first }) };
             const q = [_]panel.Question{.{ .text = "Copy what?", .choices = cs, .other = "", .at = if (blocks.len == 1) 1 else 0 }};
             var box: panel.Panel = .init(c.gpa, "", &q);
+            box.own = true;
             defer box.deinit();
             p.f(p.ctx, &box);
             if (box.state != .done) return;

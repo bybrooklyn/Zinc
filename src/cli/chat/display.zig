@@ -328,6 +328,7 @@ pub const Display = struct {
             for (d.steps.items, cs[0..n]) |s, *x| x.* = .{ .label = s.what };
             const q = [_]panel_zig.Question{.{ .text = "Which step?", .choices = cs[0..n], .other = "", .at = at }};
             var box: Panel = .init(d.gpa, "", &q);
+            box.own = true;
             defer box.deinit();
             p.f(p.ctx, &box);
             if (box.state != .done) return;

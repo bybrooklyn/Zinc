@@ -38,6 +38,7 @@ pub const Panel = struct {
     state: enum { open, done, closed } = .open,
     pasting: bool = false,
     finder: ?*@import("finder.zig").Finder = null, // a long list to search (then `qs` is its own)
+    own: bool = false, // the user opened it: it stands at once
     gone: ?*std.atomic.Value(bool) = null, // true: what it waited for came another way (loop.zig)
 
     pub fn init(gpa: std.mem.Allocator, title: []const u8, qs: []const Question) Panel {

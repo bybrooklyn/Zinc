@@ -52,6 +52,7 @@ fn visit(c: *Chat, a: Allocator, show: anytype, v: Visit) !?[]const u8 {
     }
     const q = [_]panel.Question{.{ .text = try std.fmt.allocPrint(a, "Waiting for {s}", .{v.name}), .note = "Allow it in the browser.", .choices = &.{.{ .label = "Cancel" }}, .other = v.paste, .at = 1 }};
     var box: panel.Panel = .init(c.gpa, "", &q);
+    box.own = true;
     defer box.deinit();
     if (th != null) box.gone = &p.came;
     show.f(show.ctx, &box);

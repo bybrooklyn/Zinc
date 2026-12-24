@@ -430,6 +430,7 @@ pub fn history(c: *Chat, arg: []const u8) !void {
         if (list.items.len == 0) return c.note("There is no other conversation yet.", .{});
         const qs = [_]panel.Question{.{ .text = "Which conversation should go on?", .choices = list.items, .other = "" }};
         var p: panel.Panel = .init(c.gpa, "", &qs);
+        p.own = true;
         defer p.deinit();
         show.f(show.ctx, &p);
         return if (p.state == .done) inSession(c, ids.items[p.cur[0]]);
