@@ -67,7 +67,7 @@ test "gemv and gemm of every table and format equal the oracle bit for bit" {
     const a = arena.allocator();
     var prng = std.Random.DefaultPrng.init(32);
     const rnd = prng.random();
-    const T = 5;
+    const T = 10; // past one AVX2 pass of 8
     const max_cols = 4096 + 128; // one past the batched kernels' 32 groups
     const aq = try a.alignedAlloc(i8, .@"64", T * max_cols);
     const na = max_cols / 64;
@@ -112,7 +112,7 @@ test "gemv and gemm of every table and format equal the oracle bit for bit" {
                         return e;
                     };
                 }
-                for ([_]usize{ 1, 2, 3, T }) |n| {
+                for ([_]usize{ 1, 2, 3, 5, 8, 9, T }) |n| {
                     @memset(std.mem.sliceAsBytes(&got), 0xff);
                     for (0..n) |i| yp[i] = &got[i];
                     if (!gemm(k, &m, n, &ap, &sp, &cp, &yp)) break;
@@ -232,7 +232,7 @@ test "audit-bp3: AVX2 BP2/BP3 gemv at the last tile reads no past-end byte" {
 
 // (CPU audit 12-11) the table kernels' hard inputs: alternating +-127, all +127 and all
 // -127 with every code at its top, partial last tiles; nothing is written past the rows.
-test "bp2 and bp3 of every table: extreme inputs and partial tiles equal the oracle, nothing past the rows" {
+test "bp2, bp3 and q4 of every table: extreme inputs and partial tiles equal the oracle, nothing past the rows" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -259,7 +259,7 @@ test "bp2 and bp3 of every table: extreme inputs and partial tiles equal the ora
                 for (aq[g * 64 ..][0..64]) |v| s.* += v;
                 c.* = 0.01 + 0.001 * @as(f32, @floatFromInt(g));
             }
-            for ([_]Kind{ .bp2, .bp3 }) |kd| {
+            for ([_]Kind{ .bp2, .bp3, .q4 }) |kd| {
                 const nrt = (rows + 7) / 8;
                 const data = try a.alignedAlloc(u8, .@"64", nrt * (cols / 128) * kd.tileBytes() + 64);
                 if (case == 1 or case == 2) @memset(data, 0xff) else rnd.bytes(data);
@@ -276,6 +276,17 @@ test "bp2 and bp3 of every table: extreme inputs and partial tiles equal the ora
                         return e;
                     };
                     for (got[rows..]) |g| try t.expectEqual(guard, g);
+                    // two tokens at once: the batched kernels' epi16 sums at their largest
+                    var two: [2][72]u32 = @splat(@splat(guard));
+                    const n2: [2][*]f32 = .{ @ptrCast(&two[0]), @ptrCast(&two[1]) };
+                    if (!gemm(k, &m, 2, &.{ aq.ptr, aq.ptr }, &.{ sum.ptr, sum.ptr }, &.{ sc.ptr, sc.ptr }, &n2)) continue;
+                    for (&two) |*g2| {
+                        same(want[0..rows], @ptrCast(g2[0..rows])) catch |e| {
+                            std.debug.print("gemm {s} {s} {d}x{d} case {d}\n", .{ @tagName(k.isa), @tagName(kd), rows, cols, case });
+                            return e;
+                        };
+                        for (g2[rows..]) |g| try t.expectEqual(guard, g);
+                    }
                 }
             }
         }
