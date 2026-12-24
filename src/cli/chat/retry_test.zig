@@ -133,12 +133,15 @@ const Seen = struct {
     }
 };
 const half = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Now I\"}}]}\n\n";
+const stopping = "{\"error\":{\"type\":\"server_shutting_down\",\"code\":\"server_shutting_down\",\"message\":\"the server is shutting down\"}}";
 const tool = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: zinc\ndata: {\"type\":\"tool_start\",\"id\":\"t\",\"name\":\"web_search\",\"summary\":\"x\"}\n\n";
 
 test "retry: a dropped request is asked again by itself, twice at most, and never once a tool of it ran" {
     for ([_]struct { []const []const u8, ?[]const u8, usize }{
         .{ &.{ "gone", half, says("here") }, "here", 3 },
         .{ &.{ "gone", "gone", "gone", says("too late") }, null, 3 },
+        // the server stops in the middle, says so to the next request, and is there again
+        .{ &.{ half ++ "data: " ++ stopping ++ "\n\ndata: [DONE]\n\n", "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\r\n" ++ stopping, says("here") }, "here", 3 },
         .{ &.{ tool, says("twice") }, null, 1 },
         .{ &.{ refused, says("twice") }, null, 1 },
     }) |x| {

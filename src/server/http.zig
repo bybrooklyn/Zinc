@@ -1513,7 +1513,7 @@ fn generateBuffered(fd: ?libc.fd_t, lm: *engine.Session, alloc: std.mem.Allocato
         ids: std.ArrayList(u32) = .empty,
 
         fn onToken(self: *@This(), id: u32) !void {
-            if (shutdown.requested()) return error.StopSequence; // a clean, short reply
+            if (shutdown.requested()) return error.ShuttingDown; // broken off, not a short reply
             if (self.fd) |f| {
                 try tickJson(f);
                 try checkConnection(f);
@@ -2349,7 +2349,7 @@ fn streamLiveResponses(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Sess
             if (self.end_think) |e| {
                 if (id == e) self.end_think = null else self.reasoning += 1;
             }
-            if (shutdown.requested()) return error.StopSequence;
+            if (shutdown.requested()) return error.ShuttingDown;
             var tmp: std.ArrayList(u8) = .empty;
             defer tmp.deinit(self.em.alloc);
             try self.tok.appendDecodedTokenMarked(self.em.alloc, &tmp, id);
@@ -2537,7 +2537,7 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
             if (self.end_think) |e| {
                 if (id == e) self.end_think = null else self.reasoning += 1;
             }
-            if (shutdown.requested()) return error.StopSequence;
+            if (shutdown.requested()) return error.ShuttingDown;
             var tmp: std.ArrayList(u8) = .empty;
             defer tmp.deinit(self.alloc);
             try self.tok.appendDecodedTokenMarked(self.alloc, &tmp, id);
@@ -2693,7 +2693,7 @@ fn streamLiveAnthropic(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Sess
             }
         }
         fn onToken(self: *@This(), id: u32) !void {
-            if (shutdown.requested()) return error.StopSequence;
+            if (shutdown.requested()) return error.ShuttingDown;
             var tmp: std.ArrayList(u8) = .empty;
             defer tmp.deinit(self.alloc);
             try self.tok.appendDecodedTokenMarked(self.alloc, &tmp, id);
@@ -4606,7 +4606,7 @@ test "streamed turns of one conversation come back to its slot" {
     try std.testing.expectEqual(@as(u64, 0), sl.evictions);
 }
 
-test "Ctrl+C mid-stream: each API's stream gets its normal end" {
+test "Ctrl+C mid-stream: each API's stream says that it broke off" {
     var previous: libc.Sigaction = undefined;
     try ignoreSigpipe(&previous);
     defer _ = libc.sigaction(.PIPE, &previous, null);
@@ -4636,8 +4636,8 @@ test "Ctrl+C mid-stream: each API's stream gets its normal end" {
     };
     var ids = [_]u32{ 11, 22, 33, 44, 55 };
     const gp: ReqGenParams = .{ .max_tokens = 4000, .sample = .{} };
-    const ends = [_][]const u8{ "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", "\"status\":\"completed\"" };
-    inline for (.{ streamLiveAnthropic, streamLiveResponsesNoNs }, ends) |stream, end| {
+    // before 12-24 they got their normal end, and a client took half an answer for a whole one
+    inline for (.{ streamLiveOpenAi, streamLiveAnthropic, streamLiveResponsesNoNs }, .{ .openai, .anthropic, .responses }, .{ "finish_reason\":\"stop", "message_stop", "completed" }, .{ "server_shutting_down", "event: error", "response.failed" }) |stream, api, end, broke| {
         defer shutdown.reset();
         var fds: [2]libc.fd_t = undefined;
         try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
@@ -4646,12 +4646,14 @@ test "Ctrl+C mid-stream: each API's stream gets its normal end" {
         const peer = try std.Thread.spawn(.{}, Peer.run, .{ fds[1], &got });
         const before = session.tokens_generated;
         const result = stream(fds[0], alloc, &session, &tok, .{ .ids = &ids, .thinking = false }, gp);
+        result catch |e| reportChatFailure(fds[0], api, e, true, null); // (as serveRequestInner)
         _ = libc.close(fds[0]);
         peer.join();
         _ = libc.close(fds[1]);
-        try result;
+        try std.testing.expectError(error.ShuttingDown, result);
         try std.testing.expect(session.tokens_generated - before < gp.max_tokens);
-        try std.testing.expect(std.mem.indexOf(u8, got.items, end) != null);
+        try std.testing.expect(std.mem.indexOf(u8, got.items, end) == null);
+        try std.testing.expect(std.mem.indexOf(u8, got.items, broke) != null);
     }
 }
 
@@ -5551,6 +5553,7 @@ test {
     _ = @import("agent_api.zig");
     _ = @import("tools_http.zig");
     _ = @import("agent_http_test.zig");
+    _ = @import("halt_test.zig");
     _ = @import("grammar_http_test.zig");
     _ = @import("api_guard_test.zig");
     _ = @import("guard_skip_test.zig");

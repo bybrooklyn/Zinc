@@ -1430,8 +1430,10 @@ pub const Scheduler = struct {
             if (t.ended) s.spec_runs += 1 else s.spec_cut += 1;
             s.spec_tokens += t.fed - t.start;
         }
+        // a stop ended it, not its client: nobody may take it for a finished reply
+        const broke = t.cancel.load(.acquire) and shutdown.requested();
         s.retire(t);
-        s.done(t, null);
+        s.done(t, if (broke) error.ShuttingDown else null);
     }
 
     pub fn fail(s: *Scheduler, t: *Ticket, e: anyerror) void {

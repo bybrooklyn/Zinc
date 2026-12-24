@@ -675,12 +675,13 @@ const Gen = struct {
         _ = lm.generateStream(a, prompt, g.gp.max_tokens, im_end, g.gp.sample, &live, Live.onToken) catch |e| {
             g.fit = lm.last_fit;
             http.noteFrontFit(lm.last_fit);
-            if (e != error.StopSequence) return e;
+            // (at a server stop the web UI's turn keeps what came: its sink is stopped then)
+            if (e != error.StopSequence and !(e == error.ShuttingDown and sink.isStopped())) return e;
         };
         http.noteRate(usage);
         try live.dec.feed(live.filt.rest(), &live, Live.onEvent);
         try live.dec.flush(&live, Live.onEvent);
-        if (live.filt.hit != null or live.stopped) live.calls.clearRetainingCapacity(); // a stop string ends the turn
+        if (live.filt.hit != null) live.calls.clearRetainingCapacity(); // a stop string ends the turn
         const asked = if (think) |b| b.asked else false;
         if (asked) live.calls.clearRetainingCapacity(); // the bridge closed the thinking: this reply is the answer
         const reused_out = lm.reused_tokens -| g.stream_fed;
@@ -719,7 +720,6 @@ const Live = struct {
     safe: std.ArrayList(u8) = .empty,
     end_think: ?u32 = null,
     reasoning: usize = 0,
-    stopped: bool = false, // the server is shutting down
     call_n: usize = 0, // tokens of the call being written
 
     fn ping(ctx: *anyopaque) anyerror!void {
@@ -745,12 +745,8 @@ const Live = struct {
             l.call_n += 1;
         } else l.call_n = 0;
         if (l.filt.hit != null) return error.StopSequence;
-        if (shutdown.requested()) { // a clean, short reply; no further steps
-            l.calls.clearRetainingCapacity();
-            l.stopped = true;
-            return error.StopSequence;
-        }
         if (l.sink.isStopped()) return error.StopSequence; // /stop: the loop cancels what follows
+        if (shutdown.requested()) return error.ShuttingDown; // broken off: no client may take the half for the whole
         if (l.fd) |f| try http.checkConnection(f);
     }
 

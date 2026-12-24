@@ -522,6 +522,10 @@ const Stream = struct {
             pending.replaceRangeAssumeCapacity(0, from, &.{});
         }
         if (!s.head) return s.r.drop("the server went away before it answered; /retry asks again", .{});
+        if (s.status == 503 and std.mem.indexOf(u8, pending.items, halting) != null) { // it has yet to be gone
+            s.r.refused = true;
+            return s.r.drop("the server is shutting down; /retry asks again, `zn status` says how it is", .{});
+        }
         if (s.status != 200) {
             const why = errorText(s.a, pending.items) orelse "the server refused the request";
             for ([_][]const u8{ "context limit", "longer than the context", "KV cache for this conversation" }) |t| s.r.full = s.r.full or std.mem.indexOf(u8, why, t) != null; // (friendly_err.zig)
@@ -558,7 +562,7 @@ const Stream = struct {
             if (std.mem.eql(u8, d, "[DONE]")) return true;
             const v = js.view(s.ev.allocator(), d) catch continue;
             if (v != .object) continue;
-            if (errorIn(v)) |m| return s.r.fail("{s}", .{m});
+            if (errorIn(v)) |m| return if (std.mem.indexOf(u8, d, halting) != null) s.r.drop("the server stopped in the middle of the reply; /retry asks again", .{}) else s.r.fail("{s}", .{m});
             if (v.object.get("timings")) |t| if (t == .object) s.timings(t.object);
             const ch = v.object.get("choices") orelse continue;
             if (ch != .array or ch.array.items.len == 0 or ch.array.items[0] != .object) continue;
@@ -701,6 +705,9 @@ fn mcpOf(a: std.mem.Allocator, o: std.json.ObjectMap) ?[]const u8 {
 fn errorText(a: std.mem.Allocator, json: []const u8) ?[]const u8 {
     return errorIn(js.parse(a, json) catch return null);
 }
+
+/// The error of a server that stops (server/http.zig, shuttingDown): the same request goes to the next one.
+const halting = "\"type\":\"server_shutting_down\"";
 
 fn errorIn(v: std.json.Value) ?[]const u8 {
     if (v != .object) return null;

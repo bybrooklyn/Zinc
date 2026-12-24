@@ -10,8 +10,10 @@ GDN state, PLE history and ring, its tokens) to `~/.zinc/cache/conv/` when:
 - its slot is evicted. A new chat takes the slot unused for longest, or a shorter one's when that
   is a long chat not yet on disk (it may be waiting for its subagents). While there is RAM for
   both, a thread of its own writes the file and no reply waits for it,
-- the server stops on SIGINT/SIGTERM (`src/sys/shutdown.zig`). Streams end at their next
-  token and queued requests get 503; once the connections have drained (at most 1.5 s)
+- the server stops on SIGINT/SIGTERM (`src/sys/shutdown.zig`). Replies break off at
+  their next token and say so (a stream ends with an error, a whole reply and queued requests get 503), so
+  that no client takes half an answer for all of it; `zn chat` asks again once the server is back. A turn
+  of the web UI keeps what came, marked as stopped. Once the connections have drained (at most 1.5 s)
   the scheduler and the memory governor stop, then each open conversation is saved.
   Saves start and write only until 4 s after the signal: one cut short leaves no file
   and the log says how many were not saved. The watchdog forces the exit at 5 s, and a

@@ -1435,7 +1435,7 @@ test "scheduler: a stop ends decoding and prefilling streams at the next tick, r
     shutdown.request();
     for (ts) |t| t.join();
     try testing.expect(cs[0].got.items.len < 4000);
-    for (&cs) |*c| try testing.expectEqual(@as(?anyerror, null), c.err);
+    for (&cs) |*c| try testing.expectEqual(@as(?anyerror, error.ShuttingDown), c.err); // not finished: broken off
     try testing.expectEqual(@as(usize, 0), cs[1].got.items.len + cs[2].got.items.len);
     for (slots.busy) |b| try testing.expect(!b);
     // one that comes after the stop is refused
