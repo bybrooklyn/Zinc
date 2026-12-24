@@ -29,6 +29,7 @@ pub const Options = struct {
     look: bool = false, // the project is read-only too (plan mode)
     tmp: ?[]const u8 = null, // /tmp inside, kept between runs; null: a new one for each
     ro: []const []const u8 = &.{}, // folders it may read besides (loaded skills)
+    fixed: []const []const u8 = &.{}, // of the project, and yet only to read: what runs outside the sandbox later (hooks)
     named: []const []const u8 = &.{}, // the user's files and folders elsewhere that the command names: to read
     net: enum { none, ask, open } = .none, // ask: `may` is asked when the command first connects to a host
     may: ?*const fn (ctx: *anyopaque, host: []const u8) bool = null,
@@ -41,16 +42,25 @@ pub const Options = struct {
     log: ?*Log = null,
 };
 
+/// A new file in the sandbox's /tmp, written from out here: a command may have put a link in its
+/// place that leads to a file of the user's, and that is not followed.
+pub fn into(io: std.Io, tmp: []const u8, name: []const u8) !std.Io.File {
+    const d = try std.Io.Dir.cwd().openDir(io, tmp, .{});
+    defer d.close(io);
+    return @import("beneath.zig").create(io, d, name);
+}
+
 /// A file with the output as it comes, from the moment somebody wants one: what came before goes first.
 pub const Log = struct {
     want: std.atomic.Value(bool) = .init(false),
-    path: []const u8 = "", // set before `want`
+    dir: []const u8 = "", // the sandbox's /tmp as it is out here; set before `want`
+    name: []const u8 = "",
     file: ?std.Io.File = null,
 
     fn follow(l: *Log, io: std.Io, so_far: []const u8, new: []const u8) void {
         if (!l.want.load(.acquire)) return;
         const first = l.file == null;
-        if (first) l.file = std.Io.Dir.cwd().createFile(io, l.path, .{}) catch return;
+        if (first) l.file = into(io, l.dir, l.name) catch return;
         l.file.?.writeStreamingAll(io, if (first) so_far else new) catch {};
     }
 
@@ -232,6 +242,15 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
     for (o.named) |p| try showNamed(a, io, &v, p, home, o.root);
     try v.appendSlice(a, &.{ if (o.look) "--ro-bind" else "--bind", o.root, o.root });
     if (o.over) |x| try v.appendSlice(a, &.{ "--ro-bind", x[0], x[1] });
+    // settings that make programs run outside, and the scripts these name
+    if (!o.look) {
+        for ([_][]const u8{ ".claude", ".zinc" }) |n| {
+            const p = try std.fs.path.join(a, &.{ o.root, n });
+            const st = std.Io.Dir.cwd().statFile(io, p, .{ .follow_symlinks = false }) catch continue;
+            if (st.kind == .directory or st.kind == .file) try v.appendSlice(a, &.{ "--ro-bind", p, p });
+        }
+        for (o.fixed) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
+    }
     if (!o.look) try v.appendSlice(a, box.args.items); // after the folder's own bind, so that these win
     try v.appendSlice(a, &.{ "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", o.root, "--clearenv" });
     const set = [_][2][]const u8{ .{ "PATH", path.items }, .{ "HOME", guest_home }, .{ "LANG", "C.UTF-8" }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
@@ -411,8 +430,9 @@ const Kept = struct {
         const dir = tmp orelse return "";
         if (k.cut == 0) return "";
         const name = try std.fmt.allocPrint(a, "out-{d}.txt", .{spills.fetchAdd(1, .monotonic) + 1});
-        const path = try std.fs.path.join(a, &.{ dir, name });
-        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try tidy(a, k.all.items) }) catch return "";
+        const f = into(io, dir, name) catch return "";
+        defer f.close(io);
+        f.writeStreamingAll(io, try tidy(a, k.all.items)) catch return "";
         return std.fmt.allocPrint(a, "/tmp/{s}", .{name});
     }
 

@@ -47,7 +47,7 @@ pub fn command(c: *Chat, arg: []const u8) !void {
         j.halt.store(true, .release);
         return c.note("Job {d} is being stopped.", .{j.id});
     }
-    const all = std.Io.Dir.cwd().readFileAlloc(c.io, j.log.path, c.gpa, .limited(64 << 20)) catch "";
+    const all = printed(c, j.log.dir, j.log.name) catch "";
     defer if (all.len > 0) c.gpa.free(all);
     const t = std.mem.trimEnd(u8, all, "\r\n ");
     var from = t.len;
@@ -56,6 +56,17 @@ pub fn command(c: *Chat, arg: []const u8) !void {
         break;
     };
     try c.note("{s}", .{if (t.len == 0) "It has printed nothing so far." else std.mem.trimStart(u8, t[from..], "\n")});
+}
+
+/// (No link is followed: the file lies where commands can write.)
+fn printed(c: *Chat, dir: []const u8, name: []const u8) ![]u8 {
+    const d = try std.Io.Dir.cwd().openDir(c.io, dir, .{});
+    defer d.close(c.io);
+    const f = try @import("../../tools/beneath.zig").openRead(c.io, d, name);
+    defer f.close(c.io);
+    var buf: [4096]u8 = undefined;
+    var r = f.reader(c.io, &buf);
+    return r.interface.allocRemaining(c.gpa, .limited(64 << 20));
 }
 
 test "tasks: a row for each that runs, within the width" {

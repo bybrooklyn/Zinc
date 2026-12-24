@@ -181,3 +181,43 @@ test "shell: another file can stand in the place of one of the project's" {
     try testing.expectEqualStrings("old\n", r.text);
     try testing.expectEqualStrings("new\n", (try b.run("cat a.txt")).text);
 }
+
+test "shell: a link planted in /tmp leads none of our own files out (audit of 2026-12-24)" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    const top = std.fs.path.dirname(b.root).?;
+    const victim = try std.fs.path.join(a, &.{ top, "victim" });
+    try b.tmp.dir.writeFile(io, .{ .sub_path = "victim", .data = "the user's own\n" });
+    const tmp = try std.fs.path.join(a, &.{ top, "tmp/1" });
+    var o: shell.Options = .{ .root = b.root, .cache = b.cache, .tmp = tmp, .command = "" };
+    o.command = try std.fmt.allocPrint(a, "for i in $(seq 1 400); do ln -s {s} /tmp/out-$i.txt; ln -s {s} /tmp/job-$i.txt; done; ln -s {s} /tmp/deleted; yes '# filler filler filler' | head -c 60000", .{ victim, victim, top });
+    _ = try shell.run(a, io, o);
+    try testing.expectError(error.AccessDenied, shell.into(io, tmp, "job-1.txt"));
+    try testing.expectError(error.AccessDenied, shell.into(io, tmp, "deleted/new.txt"));
+    try testing.expectEqualStrings("the user's own\n", try b.tmp.dir.readFileAlloc(io, "victim", a, .limited(100)));
+    try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "new.txt", .{}));
+    const f = try shell.into(io, tmp, "sub/fine.txt"); // where nothing was planted it works
+    f.close(io);
+}
+
+test "shell: settings that run programs, and hook scripts, are read-only inside (audit of 2026-12-24)" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    for ([_][]const u8{ "p/.claude/hooks/x.sh", "p/.zinc/plugins/y", "p/tools/guard.sh", "p/tools/free.sh" }) |f| {
+        try b.tmp.dir.createDirPath(io, std.fs.path.dirname(f).?);
+        try b.tmp.dir.writeFile(io, .{ .sub_path = f, .data = try std.fmt.allocPrint(a, "was {s}\n", .{f}) });
+    }
+    const r = try shell.run(a, io, .{
+        .root = b.root,
+        .cache = b.cache,
+        .fixed = &.{try std.fs.path.join(a, &.{ b.root, "tools/guard.sh" })},
+        .command = "for f in .claude/hooks/x.sh .claude/new .zinc/plugins/y tools/guard.sh tools/free.sh; do (echo now > $f) 2>/dev/null; done; mv .claude gone 2>/dev/null; rm -f tools/guard.sh 2>/dev/null; cat .claude/hooks/x.sh .zinc/plugins/y tools/guard.sh tools/free.sh; ls .claude",
+    });
+    try testing.expectEqualStrings("was p/.claude/hooks/x.sh\nwas p/.zinc/plugins/y\nwas p/tools/guard.sh\nnow\nhooks\n", r.text);
+}
