@@ -447,7 +447,8 @@ pub const Project = struct {
         const same = if (c.before) |b| now != null and std.mem.eql(u8, b, now.?) else now == null;
         if (!same) return fail(a, "{s} changed meanwhile: read it again.", .{c.rel});
         p.store(a, c) catch |e| return switch (e) { // where it lies was found to be fine before
-            error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => fail(a, "{s} is read-only for you: the file or its folder is write-protected. Leave it so and tell the user, unless they asked for this change: then chmod u+w first.", .{c.rel}),
+            // (a link put there in the last moment is refused with the same word)
+            error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => if (!std.mem.eql(u8, p.plain(a, c.rel) catch "", c.at)) refuse(a, c.rel, error.PathAlreadyExists) else fail(a, "{s} is read-only for you: the file or its folder is write-protected. Leave it so and tell the user, unless they asked for this change: then chmod u+w first.", .{c.rel}),
             else => refuse(a, c.rel, e),
         };
         try p.wrote(c);

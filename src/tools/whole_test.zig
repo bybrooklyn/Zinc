@@ -202,6 +202,7 @@ test "whole: a folder that becomes a link between the check and the write leads 
                 std.debug.print("{s} by {s}: {s}\n", .{ path, to, r.text });
                 return e;
             };
+            try testing.expect(std.mem.indexOf(u8, r.text, if (to[0] == '.' and to[1] == '.') "outside the project" else "changed meanwhile") != null);
             try b.expect("# x\n# x\n# x\n# x\n", "cat away/f .git/hooks/f inc/f ../out/f");
             try b.expect("", "ls -d .git/hooks/in inc/in ../out/in 2>/dev/null || true");
             _ = try b.sh("rm d; rm -rf away inc .git ../out");

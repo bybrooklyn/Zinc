@@ -197,6 +197,8 @@ terminal's process, not in the server.
   that fails; so is every file on Windows. It costs the wait for the drive: about 3 ms,
   more while something else writes much. Only on ext4 with its default options does that wait come after
   the answer: ext4 writes the new text before the rename counts. btrfs and APFS do not promise that.
+  A drive that breaks while it writes shows there only after the answer, and Zinc does not hear of it;
+  /undo has the old text.
 - **Auto**, the default (settings.json `tools.mode`), changes files and runs commands in the sandbox
   without a question. A command outside it goes through three steps:
   1. Rules in code (chat/rules*.zig over a parser, chat/words.zig). A few things always ask:
