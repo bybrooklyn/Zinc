@@ -296,4 +296,5 @@ test "leaving: what a chat says as it goes on is one line" {
 
 test {
     _ = @import("leaving_test.zig");
+    _ = @import("midway_test.zig");
 }

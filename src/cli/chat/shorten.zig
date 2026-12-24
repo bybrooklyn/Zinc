@@ -8,6 +8,7 @@ const count = @import("stats.zig").count;
 const Chat = @import("repl.zig").Chat;
 const saved = @import("saved.zig");
 const takeback = @import("takeback.zig");
+const journal = @import("journal.zig");
 
 const task =
     \\This conversation is about to be cut to make room. Write down what you need to go on without it. You will keep my messages, but nothing else.
@@ -66,6 +67,7 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     const from = if (mid) c.lastExchange() orelse msgs.len else msgs.len; // it goes on in the new one
     const sum = try ask(c, focus, until);
     defer c.gpa.free(sum);
+    if (c.leave.now()) return error.ReplyFailed; // another terminal may be waiting for this very one
 
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
@@ -85,13 +87,15 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     std.mem.reverse(convo.Msg, kept.items);
     const text = try std.mem.concat(a, u8, &.{ convo.sum_mark, sum });
     c.shortened += 1;
-    if (mid) try c.persist();
+    // (what is in the store needs no journal; where that failed the journal stays)
+    if (mid) if (saved.persist(c)) |_| journal.done(c) else |e| try c.fail("not saved: {s}", .{@errorName(e)});
     try takeback.setAside(c, .compact, from); // the full one stays as it was saved
     const before = if (mid and kept.items.len > 0) kept.items.len - 1 else kept.items.len;
     for (kept.items[0..before]) |m| try c.convo.add(m);
     try c.convo.add(.{ .role = .user, .content = text, .aside = true });
     for (kept.items[before..]) |m| try c.convo.add(m);
     if (c.coder) |k| k.project.undo.renumber(saved.rowOf(c.convo.msgs.items, c.lastExchange() orelse 0));
+    try c.persist(); // from here on the work is in this one: it needs a name for its journal and its lock
     var bytes: usize = c.convo.system.len + r.project.len;
     for (c.convo.msgs.items) |m| bytes += m.content.len;
     r.last.context = bytes / 4; // until the next reply counts it

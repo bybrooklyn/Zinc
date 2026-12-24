@@ -49,8 +49,8 @@ fn write(c: *Chat, from: usize) !void {
     defer ar.deinit();
     const a = ar.allocator();
     const p = try path(c, a, id) orelse return;
-    // (room was made in the middle, shorten.zig: all until then is in the store, under another name)
-    if (c.live) |l| if (!std.mem.eql(u8, l.p, p)) l.end(c);
+    // (room was made in the middle, and all until then could not be stored: that file stays)
+    if (c.live) |l| if (!std.mem.eql(u8, l.p, p)) l.leave(c);
     const first = c.live == null or c.journaled < from or c.journaled > c.convo.msgs.items.len; // of this exchange
     const at = if (first) from else c.journaled;
     if (c.live == null) {
@@ -86,13 +86,17 @@ pub fn done(c: *Chat) void {
     std.Io.Dir.cwd().deleteFile(c.io, p) catch {};
 }
 
+/// What the store has of the last exchange: how many steps, and the first one's id.
+pub const Had = struct { steps: usize = 0, first: []const u8 = "" };
+
 /// What a killed chat had done in its last exchange, onto the conversation. The user's message
-/// that began it is in the store. How many messages came back.
-pub fn recover(c: *Chat, id: []const u8) usize {
-    return read(c, id) catch 0;
+/// that began it is in the store, and with a broken request the steps until then as well: they
+/// are in both. How many messages came back.
+pub fn recover(c: *Chat, id: []const u8, had: Had) usize {
+    return read(c, id, had) catch 0;
 }
 
-fn read(c: *Chat, id: []const u8) !usize {
+fn read(c: *Chat, id: []const u8, had: Had) !usize {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
@@ -132,6 +136,16 @@ fn read(c: *Chat, id: []const u8) !usize {
             break;
         }
     } else {} else open = end;
+    var steps: usize = 0;
+    var first: []const u8 = "";
+    for (m[0..open]) |x| {
+        if (steps == 0 and x.calls.len > 0) first = x.calls[0].id;
+        steps += x.calls.len;
+    }
+    if (had.steps > 0 and std.mem.eql(u8, had.first, first)) {
+        if (had.steps >= steps) return 0;
+        c.convo.msgs.shrinkRetainingCapacity((c.lastExchange() orelse return 0) + 1); // here they are whole
+    }
     for (m[0..open]) |x| try c.convo.add(x);
     return open;
 }

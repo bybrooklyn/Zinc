@@ -300,6 +300,8 @@ terminal's process, not in the server.
   (replay.zig), also after a crash: each step is written down as it ends (journal.zig,
   `~/.zinc/conversations/ID.live`) until the exchange is saved. The file is locked while it runs: a
   second window with the same chat leaves it alone.
+- When room is made in the middle of a task, the work goes on in a new conversation, which is saved at
+  once: a chat that ends after that comes back with every step, and the old one stays as it was.
 - **When the connection is lost** or the window is closed (leaving.zig), the step that runs is finished
   and saved, and nothing is begun after it. Then the chat ends: over ssh after two minutes, on this
   computer at once. Ctrl+D in the middle of a task ends it after the step as well, and Ctrl+C then at

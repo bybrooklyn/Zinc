@@ -610,14 +610,12 @@ pub const Chat = struct {
         var n: usize = 1;
         var room = true;
         defer c.step_level = null;
-        const from = c.convo.msgs.items.len;
+        var from = c.begins();
+        var cuts = c.shortened;
         c.owed = false;
         while (try c.reply(false)) : (n += 1) {
             if (c.coder != null) journal.step(c, from);
-            if (c.leave.now()) {
-                c.leave.mid = true;
-                return error.ReplyFailed;
-            }
+            if (c.leave.now()) return c.leaves();
             if (c.owed) {
                 c.step_level = .off; // the thinking is done; only the answer is missing
                 continue;
@@ -630,9 +628,25 @@ pub const Chat = struct {
                 return c.note("stopped after {d} replies (--max-turns)", .{n});
             }
             if (room) room = try c.madeRoom(); // (once it failed, not at every step again)
+            if (c.leave.now()) return c.leaves();
+            if (cuts != c.shortened) { // it goes on in another conversation
+                cuts = c.shortened;
+                from = c.begins();
+            }
             try c.steered();
         } else while (!c.leave.now() and try c.heldBack()) while (try c.reply(false)) if (c.coder != null) journal.step(c, from);
         try c.startPlan();
+    }
+
+    /// The chat ends in the middle of the exchange, which is in the journal.
+    fn leaves(c: *Chat) error{ReplyFailed} {
+        c.leave.mid = true;
+        return error.ReplyFailed;
+    }
+
+    /// Where the replies of the running exchange begin.
+    fn begins(c: *const Chat) usize {
+        return if (c.lastExchange()) |i| i + 1 else c.convo.msgs.items.len;
     }
 
     /// The last step failed: it may think longer about the next.

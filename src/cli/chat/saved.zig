@@ -75,7 +75,7 @@ fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
                     try r.tools.?.append(.{ .object = s });
                 }
             },
-            .tool => if (top) |t| if (t.tools) |*l| for (l.items) |*s| if (std.mem.eql(u8, s.object.get("id").?.string, m.call_id)) {
+            .tool => if (top) |t| if (t.tools) |*l| for (l.items) |*s| if (std.mem.eql(u8, s.object.get("id").?.string, m.call_id) and !s.object.contains("summary")) { // (some providers count the calls of each reply from 0)
                 const line = m.content[0 .. std.mem.indexOfScalar(u8, m.content, '\n') orelse m.content.len];
                 try s.object.put(a, "summary", .{ .string = if (m.step) |x| x.sum else line });
                 if (m.step) |x| {
@@ -84,6 +84,7 @@ fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
                     try s.object.put(a, "ms", .{ .integer = x.ms });
                 }
                 try s.object.put(a, "preview", .{ .string = m.content });
+                break;
             },
         }
     }
@@ -311,7 +312,7 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         errdefer c.gpa.free(mid_own);
         try c.saved.append(c.gpa, .{ .id = mid_own, .hash = hashOf(role, msg.content, msg.reasoning) });
     }
-    const back = @import("journal.zig").recover(c, conv.id);
+    const back = @import("journal.zig").recover(c, conv.id, stepsIn(conv.msgs.items));
     c.recovered = back;
     if (c.convo.last()) |m| if (m.role != .assistant or open) {
         c.failed = .here;
@@ -329,6 +330,22 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         c.opened = conv;
         kept = true;
     } else try c.note("resumed \"{s}\": {d} messages", .{ if (conv.title.len > 0) conv.title else conv.id, c.convo.msgs.items.len });
+}
+
+/// The steps of the last exchange, as they are stored.
+fn stepsIn(msgs: []const Value) @import("journal.zig").Had {
+    var had: @import("journal.zig").Had = .{};
+    var i = msgs.len;
+    while (i > 0) {
+        i -= 1;
+        const o = msgs[i].object;
+        if (std.mem.eql(u8, cs.str(o, "role") orelse "", "user") and o.get("aside") == null) break;
+        const t = o.get("tools") orelse continue;
+        if (t != .array or t.array.items.len == 0) continue;
+        had.steps += t.array.items.len;
+        if (t.array.items[0] == .object) had.first = cs.str(t.array.items[0].object, "id") orelse "";
+    }
+    return had;
 }
 
 /// An answer that ends with a step: nothing was said after it.
