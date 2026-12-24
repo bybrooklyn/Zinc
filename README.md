@@ -55,7 +55,7 @@ zinc                         # or: zinc "fix the failing test"
 - Skills, MCP servers and Claude Code's command hooks work as they are.
 - Ctrl+B sends a long command to the background. Zinc is told when it ends.
 - A project can bring its own tools and rules in `.zinc/plugins`.
-- `/providers` connects other models: OpenRouter, your ChatGPT plan, Ollama, any compatible server. One can answer in place of Qwen4, or help it when it is stuck. Files with logins are not sent to them.
+- `/providers` connects other models: OpenRouter, your ChatGPT plan, Ollama, any compatible server. One can answer in place of Qwen4, or help it when it is stuck. Logins that Zinc recognizes are taken out of what they get.
 - `zinc -c` goes on with the last chat in the folder.
 
 A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX 3070 Ti below with the DSpine2 drafter: 92 in short chats, 64 at 80,000 tokens.

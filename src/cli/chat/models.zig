@@ -74,7 +74,7 @@ pub fn choose(c: *Chat, w: *Who, x: Found) !void {
     try c.note("{s} from {s} answers now.{s}{s}", .{
         w.label(),
         e.name,
-        if (table.here(e.url)) "" else " This chat goes to it, and what it reads of the project; files with logins do not.",
+        if (table.here(e.url)) "" else " This chat goes to it, and what it reads of the project. Logins that Zinc recognizes are taken out.",
         if (e.plan) " It uses your ChatGPT plan: https://chatgpt.com/settings/usage shows and limits that." else "",
     });
 }

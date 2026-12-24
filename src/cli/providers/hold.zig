@@ -1,45 +1,120 @@
 //! What is held back from a provider: logins. Three ways, each for what the others miss: a
 //! result of a call that names such a file (.env, a key) is not sent at all; the values in the
-//! project's own .env files are taken out wherever they show up; and so is text that has the
-//! look of a key. The chat itself keeps all of it, for Zinc's own model.
+//! project's own files of that kind, in all its folders, are taken out wherever they show up,
+//! whatever command printed them; and so is text that has the look of a key. The chat itself
+//! keeps all of it, for Zinc's own model.
 const std = @import("std");
 const isSecret = @import("../chat/places.zig").isSecret;
 const Allocator = std.mem.Allocator;
 
 pub const mark = "[held back: a login]";
+const max_file = 256 << 10;
+const max_entries = 200_000; // of a project's files; the folders nearest to its top come first
 
 pub const Hold = struct {
     values: []const []const u8 = &.{},
 
-    /// The values worth hiding in the .env files of `root`.
+    /// The values worth hiding in the files of `root` that hold logins, the longest first.
     pub fn of(a: Allocator, io: std.Io, root: []const u8) Hold {
         var out: std.ArrayList([]const u8) = .empty;
-        var d = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return .{};
-        defer d.close(io);
-        var it = d.iterate();
-        while (it.next(io) catch null) |e| {
-            if (e.kind != .file and e.kind != .sym_link) continue;
-            if (!std.mem.startsWith(u8, e.name, ".env") or !isSecret(e.name)) continue;
-            const s = d.readFileAlloc(io, e.name, a, .limited(256 << 10)) catch continue;
-            read(a, s, &out) catch break;
-        }
+        walk(a, io, root, &out) catch {};
+        std.mem.sort([]const u8, out.items, {}, struct {
+            fn longer(_: void, x: []const u8, y: []const u8) bool {
+                return x.len > y.len;
+            }
+        }.longer);
         return .{ .values = out.items };
     }
 
+    fn walk(a: Allocator, io: std.Io, root: []const u8, out: *std.ArrayList([]const u8)) !void {
+        var dirs: std.ArrayList([]const u8) = .empty; // still to be looked through
+        try dirs.append(a, root);
+        var left: usize = max_entries;
+        var i: usize = 0;
+        while (i < dirs.items.len) : (i += 1) {
+            const dir = dirs.items[i];
+            var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true, .follow_symlinks = i == 0 }) catch continue;
+            defer d.close(io);
+            var it = d.iterate();
+            while (it.next(io) catch null) |e| {
+                if (left == 0) return;
+                left -= 1;
+                if (e.kind == .directory) {
+                    // (what installs and builds put there is made of the rest)
+                    for ([_][]const u8{ ".git", "node_modules", ".zig-cache", "zig-cache", "target", "__pycache__", ".venv", "venv" }) |n| {
+                        if (std.mem.eql(u8, e.name, n)) break;
+                    } else try dirs.append(a, try std.fs.path.join(a, &.{ dir, e.name }));
+                } else if (holds(e.name)) {
+                    const s = d.readFileAlloc(io, e.name, a, .limited(max_file)) catch continue;
+                    if (std.mem.indexOfScalar(u8, s, 0) == null) try read(a, s, out);
+                }
+            }
+        }
+    }
+
+    /// A file of names and values, logins among them.
+    fn holds(name: []const u8) bool {
+        if (std.mem.startsWith(u8, name, ".env") or std.mem.endsWith(u8, name, ".env")) {
+            for ([_][]const u8{ ".example", ".sample", ".template", ".dist" }) |x| if (std.mem.endsWith(u8, name, x)) return false;
+            return true;
+        }
+        return isSecret(name);
+    }
+
+    /// "NAME=value", "name: value" and `"name": "value",`, a line each.
     fn read(a: Allocator, s: []const u8, out: *std.ArrayList([]const u8)) !void {
         var lines = std.mem.splitScalar(u8, s, '\n');
         while (lines.next()) |raw| {
-            var l = std.mem.trim(u8, raw, " \t\r");
+            var l = std.mem.trim(u8, raw, " \t\r,{}");
             if (std.mem.startsWith(u8, l, "export ")) l = l[7..];
-            const eq = std.mem.indexOfScalar(u8, l, '=') orelse continue;
-            if (l[0] == '#') continue;
+            if (std.mem.startsWith(u8, l, "- ")) l = l[2..];
+            if (l.len == 0 or l[0] == '#' or l[0] == ';' or std.mem.startsWith(u8, l, "// ")) continue;
+            const eq = sign: {
+                if (std.mem.indexOfScalar(u8, l, '=')) |i| if (std.mem.indexOfAny(u8, std.mem.trimEnd(u8, l[0..i], " \t"), " \t\"'") == null) break :sign i;
+                break :sign std.mem.indexOfScalar(u8, l, ':') orelse continue;
+            };
             var v = std.mem.trim(u8, l[eq + 1 ..], " \t");
             if (v.len > 1 and (v[0] == '"' or v[0] == '\'')) {
                 v = v[1 .. std.mem.indexOfScalarPos(u8, v, 1, v[0]) orelse v.len];
             } else if (std.mem.indexOf(u8, v, " #")) |i| v = std.mem.trimEnd(u8, v[0..i], " \t");
-            if (v.len < 6) continue;
-            if (telling(l[0..eq]) or std.mem.indexOfScalar(u8, v, '@') != null and std.mem.indexOf(u8, v, "://") != null) try out.append(a, v);
+            const address = std.mem.indexOfScalar(u8, v, '@') != null and std.mem.indexOf(u8, v, "://") != null;
+            if (address) if (password(v)) |p| try out.append(a, p);
+            if ((telling(l[0..eq]) and !plain(l[0..eq], v)) or (address and v.len >= 12) or random(v)) try out.append(a, v);
         }
+    }
+
+    /// Of "scheme://name:password@host".
+    fn password(v: []const u8) ?[]const u8 {
+        const at_ = std.mem.lastIndexOfScalar(u8, v, '@') orelse return null;
+        const from = (std.mem.indexOf(u8, v, "://") orelse return null) + 3;
+        if (from >= at_) return null;
+        const colon = std.mem.indexOfScalarPos(u8, v, from, ':') orelse return null;
+        return if (colon < at_ and at_ - colon > 6) v[colon + 1 .. at_] else null;
+    }
+
+    /// No login, whatever its name says ("AUTH_PROVIDER=google", "SSL_KEY=/etc/x.key"): it
+    /// would be taken out of half of the code there is.
+    fn plain(name: []const u8, v: []const u8) bool {
+        if (v.len < 6 or v[0] == '$') return true;
+        for (v) |c| {
+            if (!std.ascii.isAlphabetic(c)) break;
+        } else if (v.len < 8) return true;
+        for ([_][]const u8{ "/", "./", "~/" }) |p| if (std.mem.startsWith(u8, v, p)) return true;
+        // an address is none by itself, but a webhook's is
+        if (std.mem.indexOf(u8, v, "://") != null) return std.ascii.findIgnoreCase(name, "webhook") == null and std.ascii.findIgnoreCase(name, "dsn") == null;
+        for ([_][]const u8{ "required", "optional", "changeme", "disabled", "password", "localhost", "production", "development" }) |w| if (std.ascii.eqlIgnoreCase(v, w)) return true;
+        return false;
+    }
+
+    /// A value made by a machine, under a name that does not say what it is.
+    fn random(v: []const u8) bool {
+        if (v.len < 16) return false;
+        var turns: usize = 0;
+        for (v, 0..) |c, i| {
+            if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "-_+/=", c) == null) return false;
+            if (i > 0) turns += @intFromBool(std.ascii.isDigit(c) != std.ascii.isDigit(v[i - 1]));
+        }
+        return turns >= 4;
     }
 
     /// A name whose value is a login.
@@ -81,12 +156,52 @@ fn lineless(p: []const u8) []const u8 {
 pub fn inCommand(cmd: []const u8) ?[]const u8 {
     var it = std.mem.tokenizeAny(u8, cmd, " \t\r\n\"'`;|&<>(){}=,@:$");
     while (it.next()) |w| {
+        if (globbed(w)) return w;
         if (w.len < 3 or w[0] == '-') continue;
         // (a word alone, "token" or "password", is far more often a word than a file)
         if (std.mem.indexOfAny(u8, w, "./_") == null and !std.mem.startsWith(u8, w, "id_")) continue;
         if (isSecret(w)) return w;
     }
     return null;
+}
+
+/// A pattern that such a file fits: "deploy/.e*", "*.pem". (A star alone does not take the
+/// files that begin with a dot, and what it prints is looked through like all the rest.)
+fn globbed(w: []const u8) bool {
+    const base = w[if (std.mem.lastIndexOfScalar(u8, w, '/')) |i| i + 1 else 0..];
+    if (std.mem.indexOfAny(u8, base, "*?[") == null) return false;
+    var letters: usize = 0; // too few, and it is a regex: ".*", ".[a-z]*"
+    var in = false;
+    for (base) |c| {
+        if (c == '[') in = true;
+        letters += @intFromBool(!in and c != '*' and c != '?');
+        if (c == ']') in = false;
+    }
+    if (letters < @as(usize, if (base[0] == '.') 2 else 3)) return false;
+    for ([_][]const u8{ ".env", ".env.local", ".env.production", ".netrc", ".npmrc", ".pgpass", "id_rsa", "id_ed25519", "x.pem", "x.key", "credentials" }) |n| if ((n[0] != '.' or base[0] == '.') and fits(base, n)) return true;
+    return false;
+}
+
+/// "[ab]" stands for any one letter: it is only a guess at what the shell would take.
+fn fits(p: []const u8, s: []const u8) bool {
+    var i: usize = 0;
+    var k: usize = 0;
+    var star: ?[2]usize = null; // where to go on when what follows it does not fit
+    while (k < s.len) {
+        const one = if (i >= p.len) 0 else if (p[i] == '[') (std.mem.indexOfScalarPos(u8, p, i, ']') orelse return false) + 1 - i else @as(usize, @intFromBool(p[i] == '?' or p[i] == s[k]));
+        if (i < p.len and p[i] == '*') {
+            i += 1;
+            star = .{ i, k };
+        } else if (one > 0) {
+            i += one;
+            k += 1;
+        } else if (star) |*x| {
+            x[1] += 1;
+            i = x[0];
+            k = x[1];
+        } else return false;
+    }
+    return std.mem.indexOfNone(u8, p[i..], "*") == null;
 }
 
 /// Lines of a search that come from such a file. A file's name stands alone over its lines, or
@@ -202,28 +317,52 @@ test "hold: calls that name a file with logins" {
         .{ "run_command", "{\"command\":\"cat .env | grep KEY\"}" },
         .{ "run_command", "{\"command\":\"source ./.env && ./run\"}" },
         .{ "run_command", "{\"command\":\"cat ~/.ssh/config\"}" },
+        .{ "run_command", "{\"command\":\"cat deploy/.e*\"}" },
+        .{ "run_command", "{\"command\":\"head certs/*.pem\"}" },
+        .{ "run_command", "{\"command\":\"cat .en[v] .??v\"}" },
     }) |x| try std.testing.expect(try named(a, x[0], x[1]) != null);
     for ([_][2][]const u8{
         .{ "read_file", "{\"path\":\"src/token.zig\"}" },
         .{ "read_file", "{\"path\":\".env.example\"}" },
         .{ "run_command", "{\"command\":\"grep -rn password src\"}" },
         .{ "run_command", "{\"command\":\"zig build test\"}" },
+        .{ "run_command", "{\"command\":\"wc -l src/*.zig docs/*\"}" },
+        .{ "run_command", "{\"command\":\"grep -rn 'fn .*(' src | sed 's/.*://' && grep '.[a-z]*' x\"}" },
+        .{ "run_command", "{\"command\":\"cat .github/workflows/*.yml *.json *.local\"}" },
+        .{ "run_command", "{\"command\":\"echo .**********************************************************q\"}" },
         .{ "search", "{\"pattern\":\"token\"}" },
     }) |x| try std.testing.expect(try named(a, x[0], x[1]) == null);
     try std.testing.expectEqualStrings("src/a.zig\n12: x\n[2 more]", try search(a, "src/a.zig\n12: x\n.env\n1: KEY=1\n[2 more]"));
     try std.testing.expectEqualStrings("src/a.zig:12: x", try search(a, "src/a.zig:12: x\n.env:1: KEY=1"));
 }
 
-test "hold: the values of the project's .env files" {
+test "hold: the values of the project's files with logins, in every folder and however printed" {
     const io = std.testing.io;
     var t = std.testing.tmpDir(.{});
     defer t.cleanup();
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
-    try t.dir.writeFile(io, .{ .sub_path = ".env", .data = "# API_KEY=commented\nPORT=3000\nexport API_KEY=\"abc def 123\" # x\nMODE=development\nDB=mysql://u:p@h/db\nX_TOKEN=tok_9 # c\n" });
-    try t.dir.writeFile(io, .{ .sub_path = ".env.example", .data = "API_KEY=your-key-here\n" });
+    try t.dir.createDirPath(io, "deploy/prod");
+    try t.dir.createDirPath(io, "node_modules/x");
+    for ([_][2][]const u8{
+        .{ ".env", "# API_KEY=commented\nPORT=3000\nexport API_KEY=\"abc def 123\" # x\nMODE=development\nDB=mysql://u:pass-9@h/db\nX_TOKEN=tok_9 # c\nSECRET=changeme\nAUTH_PROVIDER=google\nAUTH_URL=http://localhost:3000\nSSL_KEY=/etc/ssl/x\n" },
+        .{ ".npmrc", "//registry.npmjs.org/:_authToken=from-the-npmrc\n" },
+        .{ ".env.example", "API_KEY=your-key-here\n" },
+        .{ "deploy/.env", "DB_PASSWORD=correcthorsebattery\nSTRIPE=a1b2c3d4e5f6a7b8\nIMAGE=registry/app:1.2.3\n" },
+        .{ "deploy/prod/prod.env", "SMTP_PASS=in-a-subfolder\n" },
+        .{ "deploy/secrets.yml", "db:\n  password: from-the-yaml\n" },
+        .{ "deploy/credentials.json", "{\n  \"client_secret\": \"from-the-json\",\n  \"type\": \"service_account\"\n}\n" },
+        .{ "node_modules/x/.env", "A_KEY=somebody-elses\n" },
+    }) |f| try t.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
     const h: Hold = .of(a, io, try t.dir.realPathFileAlloc(io, ".", a));
-    try std.testing.expectEqual(@as(usize, 2), h.values.len); // (tok_9 is too short to look for)
-    try std.testing.expectEqualStrings("say " ++ mark ++ " in development", try h.clean(a, "say abc def 123 in development"));
+    for ([_][2][]const u8{
+        .{ "say abc def 123 in development on 3000", "say " ++ mark ++ " in development on 3000" }, // (tok_9 is too short to look for)
+        .{ "DB_PASSWORD=correcthorsebattery", "DB_PASSWORD=" ++ mark }, // cat deploy/.e*, grep -rn . deploy, docker compose config
+        .{ "stripe a1b2c3d4e5f6a7b8, registry/app:1.2.3", "stripe " ++ mark ++ ", registry/app:1.2.3" },
+        .{ "mysql -ppass-9", "mysql -p" ++ mark },
+        .{ "google http://localhost:3000 /etc/ssl/x from-the-npmrc", "google http://localhost:3000 /etc/ssl/x " ++ mark },
+        .{ "in-a-subfolder from-the-yaml from-the-json service_account", mark ++ " " ++ mark ++ " " ++ mark ++ " service_account" },
+        .{ "changeme your-key-here somebody-elses", "changeme your-key-here somebody-elses" },
+    }) |x| try std.testing.expectEqualStrings(x[1], try h.clean(a, x[0]));
 }
