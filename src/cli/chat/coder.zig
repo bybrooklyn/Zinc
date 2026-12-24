@@ -19,6 +19,7 @@ const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const rules = @import("rules.zig");
 const hooks_zig = @import("hooks.zig");
+const plugins_zig = @import("plugins.zig");
 const places = @import("places.zig");
 const judge = @import("judge.zig");
 const allowed = @import("allowed.zig");
@@ -43,6 +44,9 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
     };
     return all[@as(u3, @bitCast(with))];
 }
+
+/// Names a plugin's tool cannot have.
+pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search" };
 
 const skill_json =
     \\{"type":"function","function":{"name":"skill","description":"Load a skill: its instructions, and leave to read its folder.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
@@ -140,6 +144,7 @@ pub const Coder = struct {
     ahead: bool = false, // undo has looked through the project once
     waited: i96 = 0, // for the user's answer, in this call
     skills: *Skills = &no_skills,
+    plugins: plugins_zig.Plugins = .{},
     jobs: ?*Jobs = null, // commands that may outlive their call; null: each is waited for
 
     var no_skills: Skills = .{};
@@ -271,7 +276,10 @@ pub const Coder = struct {
         const v = std.json.parseFromSliceLeaky(std.json.Value, a, x.args, .{}) catch std.json.Value.null;
         if (v != .object) return bad(a, x.name, "its arguments are not a JSON object");
         const o = v.object;
-        if (std.mem.eql(u8, x.name, "run_command")) return c.shell(a, o, sink);
+        if (std.mem.eql(u8, x.name, "run_command")) {
+            if (try c.plugins.refuses(a, tool.str(o, "command") orelse "")) |why| return .{ .ok = false, .text = why, .summary = "Not run", .preview = why };
+            return c.shell(a, o, sink);
+        }
         if (std.mem.eql(u8, x.name, "background")) return c.background(a, o, sink);
         if (std.mem.eql(u8, x.name, ask_zig.name)) {
             const f = sink.questions orelse return bad(a, x.name, "nobody is here to answer: decide yourself and say what you chose");
@@ -282,6 +290,18 @@ pub const Coder = struct {
         if (std.mem.eql(u8, x.name, "skill")) return c.skill(a, o);
         if (std.mem.eql(u8, x.name, "search")) return @import("../../tools/search_out.zig").call(a, &c.project, o, .{ .f = sink.stop, .ctx = sink.ctx });
         if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
+        if (c.plugins.tool(x.name)) |t| {
+            const cmd = switch (try plugins_zig.line(a, t, o)) {
+                .cmd => |s| s,
+                .no => |w| return bad(a, x.name, w),
+            };
+            var q: std.json.ObjectMap = .empty;
+            try q.put(a, "command", .{ .string = cmd });
+            try q.put(a, "outside", .{ .bool = t.outside });
+            try q.put(a, "background", .{ .bool = t.background });
+            try q.put(a, "timeout", .{ .integer = @intCast(t.timeout_s) });
+            return c.shell(a, q, sink);
+        }
         const path = tool.str(o, "path") orelse return bad(a, x.name, "path is missing");
         if (c.planning and (std.mem.eql(u8, x.name, "edit_file") or std.mem.eql(u8, x.name, "write_file")))
             return .{ .ok = false, .text = "Plan mode is on: no file is changed. Put this change into the plan.", .summary = try std.fmt.allocPrint(a, "Left {s} alone while planning", .{path}) };

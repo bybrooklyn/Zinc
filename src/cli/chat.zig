@@ -533,6 +533,8 @@ const Ctx = struct {
                 const jobs = try x.arena.create(@import("../tools/jobs.zig").Jobs);
                 jobs.* = .{ .gpa = x.gpa, .io = x.io };
                 k.jobs = jobs;
+                const own = try std.fmt.allocPrint(x.arena, "{s}/{s}/plugins", .{ x.home, config.dataDirName(x.io, x.home) });
+                k.plugins = @import("chat/plugins.zig").find(x.arena, x.io, own, k.project.root, k.allow_file, &coder_zig.taken) catch .{};
             }
             return true;
         }

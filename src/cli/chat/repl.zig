@@ -173,7 +173,14 @@ pub const Chat = struct {
         c.coder = k;
         c.coder_text = rules;
         k.skills = &c.skills;
-        c.eng.remote.project = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0 });
+        c.setTools();
+    }
+
+    fn setTools(c: *Chat) void {
+        const k = c.coder.?;
+        const zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0 });
+        // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
+        c.eng.remote.project = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
     }
 
     /// The system prompt as sent: the user's part, the project tools' rules, the skills, the project instructions.
@@ -300,6 +307,8 @@ pub const Chat = struct {
         });
         try mcp_zig.offer(c);
         try c.offerHooks();
+        if (c.coder) |k| for (k.plugins.faults) |f| try c.fail("{s}", .{f});
+        try c.offerPlugins();
     }
 
     /// A message of the user's, with the pictures it names (attach.zig); they show under it.
@@ -347,6 +356,32 @@ pub const Chat = struct {
         const said = try c.hooks.fire(a, c.io, e, if (e == .SessionStart or e == .SessionEnd) value.string else "", more, if (c.coder) |k| (if (k.planning) "plan" else if (k.mode == .manual) "default" else "auto") else "default");
         if (said.warn.len > 0) try c.note("{s}", .{said.warn});
         return said;
+    }
+
+    /// "/plugins": what they add; "/plugins add": the project's too, from the next message on.
+    fn showPlugins(c: *Chat, arg: []const u8) !void {
+        const k = c.coder orelse return c.note("Plugins work in a project folder.", .{});
+        const p = &k.plugins;
+        if (std.mem.eql(u8, arg, "add")) {
+            if (p.offered.len == 0) return c.note("This project has no plugins that wait.", .{});
+            try @import("allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = p.key, .outside = true });
+            return c.note("They are there the next time zinc starts here (zinc -c goes on with this chat). A change to them asks again.", .{});
+        }
+        for (p.faults) |f| try c.fail("{s}", .{f});
+        if (p.names.len == 0 and p.offered.len == 0) return c.note("No plugins. One is a folder with a plugin.toml, in .zinc/plugins here or in ~/.zinc/plugins.", .{});
+        for (p.names) |n| try c.note("{s}", .{n});
+        for (p.tools) |t| try c.note("  {s: <14} {s}", .{ t.name, t.about });
+        for (p.rules) |r| try c.note("  {s}", .{r.say});
+        try c.offerPlugins();
+    }
+
+    /// A project's plugins are commands from a repository: named, and used after a yes.
+    pub fn offerPlugins(c: *Chat) !void {
+        const k = c.coder orelse return;
+        if (k.plugins.offered.len == 0) return;
+        const l = try std.mem.join(c.gpa, ", ", k.plugins.offered);
+        defer c.gpa.free(l);
+        try c.note("This project has plugins in .zinc/plugins: {s}. Read them, then /plugins add lets Zinc use them.", .{l});
     }
 
     /// "/hooks": which run; "/hooks add": the project's too.
@@ -872,6 +907,7 @@ pub const Chat = struct {
             .skills => try skills_zig.show(c),
             .mcp => |arg| try mcp_zig.run(c, arg),
             .hooks => |arg| try c.showHooks(arg),
+            .plugins => |arg| try c.showPlugins(arg),
             .tasks => |arg| try @import("tasks.zig").command(c, arg),
             .find => |text| try find_zig.run(c, text),
         }
