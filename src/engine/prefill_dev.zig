@@ -334,6 +334,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // decode's attention mirror is rebuilt from the host after every prefill (push marks it
     // stale): a long prompt takes its VRAM meanwhile (~300 MB at 11K tokens)
     if (tokens.len >= 1024) if (d.ad) |a| a.dropMirror();
+    if (tokens.len >= 512) @import("verify_dev.zig").dropLong(d);
     if (tokens.len >= keep_mirror_below) _ = @import("attn_dev.zig").dropIdle();
     // unmap empty or barely-populated decode cache slabs during prefill so chunkPlan gets 4K chunks without lending lm_head
     var xc_slabs: usize = 0;

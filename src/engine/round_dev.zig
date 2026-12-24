@@ -110,7 +110,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     const ch = &v.ch;
     const p0 = st.pos;
     try b.ensure(d, c, n);
-    if (d.xc) |x| try x.reserveRows(n);
+    if (d.xc) |x| try x.reserveRows(@min(n, xcache.max_route_rows)); // (round_x routes more in blocks)
     if (d.dfr) |f| try f.beginRows(d, m, st, n);
     errdefer if (d.dfr) |f| f.abort();
     // the mirror before any launch (building syncs): rows from earlier rounds go up first
@@ -124,7 +124,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     errdefer if (ga) |a| {
         a.stale = true;
     };
-    const bank = if (segs.len == 1) chainBank(n) else treeBank(segs[0], segs[1]);
+    const bank = if (v.long) null else if (segs.len == 1) chainBank(n) else treeBank(segs[0], segs[1]);
     gpu.stepBeginAt(bank orelse 0);
     const graphs = gpu.graphs_on;
     if (bank == null) gpu.graphs_on = false;
@@ -152,7 +152,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     for (m.layers, st.layers) |*layer, *ls| { // n-gram rows: read ahead (ple.round_ahead)
         if (layer.ple) |*p| @import("ple.zig").prefetchRound(c, p, &ls.ple.?, tokens, segs);
     }
-    if (st.taps) |tp| try tp.ensureDev(gpu, n, c.hc_count);
+    if (st.taps) |tp| try tp.ensureRound(gpu, n, c.hc_count);
     if (ga) |a| try a.beginRound(st, segs);
     const q_dim = c.num_heads * c.head_dim;
     const kv_dim = c.num_kv_heads * c.head_dim;
@@ -181,6 +181,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
                 const g = &layer.gdn.?;
                 const sv = v.gdn[li].?;
                 try gpu.mmDevEach(&.{ g.qkv, g.z, g.a, g.b }, n, b.x, &.{ sv.raw, sv.z, sv.a, sv.b });
+                if (v.long) try gpu.copy(sv.x, b.x, n * H); // (sv.raw is the next layer's too)
                 if (v.tree != null) {
                     try v.gdnTree(d, c, li, b.o, b.qkv); // every node, the state untouched
                 } else for (0..segs.len) |si| { // each branch from the round's starting state
@@ -253,6 +254,15 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     try prefill_dev.preAdd(d, b, c, &m.mixer, d.mixer_norm, n, false, pending);
     if (st.taps) |tp| try tp.capture(gpu, d.k.mix, m.layers.len, n, c.hc_count, b.normed, b.gate, b.streams);
     if (d.qd) |q| if (qch.enabled()) try q.apply(gpu, b.x, n);
+    if (v.long) { // the rows' logits as the walk asks for them (verify_dev.head)
+        if (ga) |a| try a.sendRound(n);
+        if (st.taps) |tp| try tp.land(gpu, n);
+        try gpu.segEnd();
+        try hal.Backend.syncStream(gpu.stream); // (a fill may write a slot the round reads)
+        if (d.xc) |x| try x.flushFills();
+        st.pos = if (ga == null) p0 + n else p0;
+        return;
+    }
     try gpu.mmDev(m.lm_head, n, b.x, v.logits);
     if (d.greedy_rounds) try argmax(d, v.logits, V, n, v.am_part, v.ids); // the rows stay (verify_dev.rowTo)
     if (xr) |r| try r.drain();

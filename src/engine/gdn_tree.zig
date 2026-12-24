@@ -9,7 +9,7 @@ const devstep = @import("devstep.zig");
 const Dev = devstep.Dev;
 const Ptr = hal.DevPtr;
 
-/// Most rows and branches a round can have (tree's bytes).
+/// Most rows and branches a round of several can have (tree's bytes); a chain has no limit.
 pub const max_rows = 255;
 pub const max_segs = 9;
 
@@ -23,7 +23,7 @@ pub fn word(segs: []const usize) !u64 {
         if (i > 0) w |= @as(u64, o) << @intCast(8 * (i - 1));
         o += l;
     }
-    if (o > max_rows) return error.TreeUnsupported;
+    if (o > max_rows and segs.len > 1) return error.TreeUnsupported;
     return w;
 }
 
@@ -132,5 +132,6 @@ test "the tree word: each branch's first row a byte" {
     try std.testing.expectEqual(@as(u64, 3), try word(&.{ 3, 3 }));
     try std.testing.expectEqual(@as(u64, 4 | 5 << 8 | 7 << 16), try word(&.{ 4, 1, 2, 3 }));
     try std.testing.expectError(error.TreeUnsupported, word(&.{ 200, 100 }));
+    try std.testing.expectEqual(@as(u64, 0), try word(&.{900})); // a chain has no other branch
     try std.testing.expectError(error.TreeUnsupported, word(&.{}));
 }

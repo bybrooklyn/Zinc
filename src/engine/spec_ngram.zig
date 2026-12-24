@@ -235,7 +235,7 @@ pub const Lookup = struct {
 
     pub fn specOptions(self: *Lookup) spec.Options {
         return .{
-            .drafter = .{ .ctx = self, .propose = propose, .prompt = prompt, .observe = observe, .rows = if (self.recycle) rows else null },
+            .drafter = .{ .ctx = self, .propose = propose, .prompt = prompt, .observe = observe, .rows = if (self.recycle) rows else null, .long = true },
             .max_draft = self.depth.max_depth,
             .min_accept = 0.4,
             .adapt = self.adapt orelse spec.adaptDefault(),

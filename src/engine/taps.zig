@@ -51,7 +51,7 @@ pub const Taps = struct {
         t.* = .{ .gpa = t.gpa, .layers = t.layers, .hidden = t.hidden, .mean = t.mean, .tail = t.tail, .stay = t.stay };
     }
 
-    pub const whole = 16; // no round is longer
+    pub const whole = 16; // no short round is longer
 
     fn begin(t: *Taps, n: usize) usize {
         t.on_dev = false;
@@ -131,6 +131,14 @@ pub const Taps = struct {
         t.ones = ones;
         t.stage = stg;
         t.dev_cap = n;
+    }
+
+    /// ensureDev for a verify round of any length: every row stays, as the cut may be at any.
+    pub fn ensureRound(t: *Taps, gpu: anytype, tokens: usize, hc: usize) !void {
+        const tail = t.tail;
+        t.tail = 0;
+        defer t.tail = tail;
+        try t.ensureDev(gpu, tokens, hc);
     }
 
     /// The taps of layer li's input for n tokens on the device (k_mix, launched again into

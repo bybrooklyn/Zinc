@@ -89,6 +89,7 @@ pub const Session = struct {
     /// equals plain decoding.
     speculative: ?spec.Options = null,
     lookup: ?spec.Lookup = null,
+    copy: ?spec.Copy = null, // long rounds over text written again (longCopy)
     spec_stats: spec.Stats = .{},
     spec_depth: spec.Depth = .{}, // the conversation's (Options.adapt)
     spec_sel: ?*spec_sel.Sel = null, // drafts chosen by expert cost (with adapt, or opt-in)
@@ -186,6 +187,7 @@ pub const Session = struct {
         if (self.gdn_rd) |*r| r.deinit();
         self.snap_tokens.deinit(self.gpa);
         if (self.lookup) |*lookup| lookup.deinit();
+        if (self.copy) |*c| c.deinit();
         if (self.spec_sel) |s| s.destroy();
         if (self.sel_fixed) |s| s.destroy();
         self.history.deinit(self.gpa);
@@ -969,6 +971,12 @@ pub const Session = struct {
         return if (self.lookup) |*lookup| lookup.specOptions() else null;
     }
 
+    /// The drafter of long copied runs, made on use (null: switched off).
+    pub fn longCopy(self: *Session) ?*spec.Copy {
+        if (self.copy == null and debug_env.longLookup()) self.copy = spec.Copy.init(self.gpa);
+        return if (self.copy) |*c| c else null;
+    }
+
     fn isStop(self: *const Session, token: u32, stop_id: ?u32) bool {
         return token == self.model.cfg.eos_token_id or token == stop_id;
     }
@@ -1071,9 +1079,27 @@ pub const Session = struct {
         var produced: usize = 1;
         self.st.decode_profile = self.decode_profile;
         var gate: Gate = .{};
+        const copy = if (d.long and self.st.dev != null) self.longCopy() else null;
+        var run: std.ArrayList(u32) = .empty; // a long round's [pending | drafts], room for the next sample
+        defer run.deinit(alloc);
         while (produced < budget) {
             const work_start = self.usageNow();
             const round_start = self.st.decodeNow();
+            const start_ns = Gpu.now();
+            if (copy) |c| if (self.constraint == null or self.constraint.?.forced().len == 0) {
+                if (try self.longRound(alloc, params, stop_id, last, budget - produced - 1, c, &run, logits)) |consumed| {
+                    if (d.accept) |accept| accept(d.ctx, run.items[0..consumed], &.{});
+                    if (self.st.decode_profile) |profile| {
+                        profile.device_calls += 1;
+                        self.spec_stats.draft.rounds += 1;
+                        self.spec_stats.draft.total_ns += self.decodeElapsed(round_start);
+                    }
+                    self.spec_stats.rounds += 1;
+                    if (self.generation_usage) |usage| usage.work_ns += self.generationNow() - work_start;
+                    if (try self.emitRound(run.items[1 .. consumed + 1], stop_id, &produced, &last, ctx, on_token)) return produced;
+                    continue;
+                }
+            };
             const out = tokens[1..][0..@min(cap, budget - produced - 1)];
             const history_len = self.history.items.len;
             try self.history.ensureUnusedCapacity(self.gpa, out.len + 1);
@@ -1179,8 +1205,6 @@ pub const Session = struct {
                 if (options.alt.?.observe) |observe| observe(options.alt.?.ctx, alt_accepted, alt_v);
                 if (options.adapt and round.verified_draft) self.spec_depth.observeAlt(alt_accepted, alt_v);
             }
-            // All output IDs from one verification round become available together.
-            const generated_at = if (self.generation_usage != null) self.generationNow() else 0;
             self.history.appendSliceAssumeCapacity(tokens[0..round.consumed]);
             if (self.st.ptrace and rows.len > 0) predict_trace.headRows(self.gpa, rows[0 .. round.consumed * self.st.streams.len], round.consumed);
             const feed_start = Gpu.now();
@@ -1212,26 +1236,73 @@ pub const Session = struct {
                 }
             }
             if (self.generation_usage) |usage| usage.work_ns += self.generationNow() - work_start;
-            for (tokens[1 .. round.consumed + 1]) |token| {
-                if (self.isStop(token, stop_id)) return produced;
-                if (self.guard) |g| {
-                    if (try g.feed(self.gpa, token)) {
-                        self.looping = true;
-                        return produced;
-                    }
-                }
-                if (self.generation_usage) |usage| usage.record(generated_at);
-                on_token(ctx, token) catch |e| {
-                    if (e == error.StopSequence) return produced;
-                    return e;
-                };
-                produced += 1;
-                self.tokens_generated += 1;
-                self.spec_stats.tokens += 1;
-                last = token;
-            }
+            if (copy) |c| c.usual(round.consumed, Gpu.now() - start_ns);
+            if (try self.emitRound(tokens[1 .. round.consumed + 1], stop_id, &produced, &last, ctx, on_token)) return produced;
         }
         return produced;
+    }
+
+    /// A round's tokens handed over, the last one pending. True: the reply ends in them.
+    fn emitRound(self: *Session, toks: []const u32, stop_id: ?u32, produced: *usize, last: *u32, ctx: anytype, comptime on_token: fn (@TypeOf(ctx), u32) anyerror!void) !bool {
+        // All output IDs from one verification round become available together.
+        const generated_at = if (self.generation_usage != null) self.generationNow() else 0;
+        for (toks) |token| {
+            if (self.isStop(token, stop_id)) return true;
+            if (self.guard) |g| {
+                if (try g.feed(self.gpa, token)) {
+                    self.looping = true;
+                    return true;
+                }
+            }
+            if (self.generation_usage) |usage| usage.record(generated_at);
+            on_token(ctx, token) catch |e| {
+                if (e == error.StopSequence) return true;
+                return e;
+            };
+            produced.* += 1;
+            self.tokens_generated += 1;
+            self.spec_stats.tokens += 1;
+            last.* = token;
+        }
+        return false;
+    }
+
+    /// Text written again (spec_copy): its next tokens, up to `most`, verified in one round on
+    /// the device trunk. run: [last | drafts], the next sample at the count returned, which is
+    /// what the state and the history took. Null: no such round pays now.
+    fn longRound(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, last: u32, most: usize, c: *spec.Copy, run: *std.ArrayList(u32), logits: []f32) !?usize {
+        const d = self.st.dev.?;
+        const t0 = Gpu.now();
+        try self.history.append(self.gpa, last);
+        const want = c.propose(self.history.items, most, run) catch 0;
+        _ = self.history.pop();
+        if (want == 0) return null;
+        const had = d.vfw;
+        const n = verify_dev.longRows(self.model, &self.st, d, want + 1) -| 1;
+        if (n < spec.copy_least) return null;
+        run.shrinkRetainingCapacity(n);
+        for (run.items) |t| if (t >= self.model.cfg.vocab_size) return null;
+        try run.insert(alloc, 0, last);
+        const start = self.st.decodeNow();
+        try verify_dev.runLong(self.model, &self.st, d, run.items);
+        self.spec_stats.device_verify_ns += self.decodeElapsed(start);
+        var rows: verify_dev.Rows = .{ .m = self.model, .d = d, .n = n + 1, .buf = if (self.greedyRounds(params)) &.{} else logits };
+        const w = try self.walk(alloc, params, stop_id, run.items, &.{}, null, &rows);
+        const consumed = w.position + 1;
+        if (self.output == null) try verify_dev.rowTo(d, w.position, self.st.logits);
+        const cut = self.st.decodeNow();
+        try verify_dev.keep(self.model, &self.st, d, 0, run.items, consumed);
+        self.spec_stats.device_cutback_ns += self.decodeElapsed(cut);
+        try self.history.appendSlice(self.gpa, run.items[0..consumed]);
+        try run.resize(alloc, consumed + 1);
+        run.items[consumed] = w.next;
+        c.observe(n + 1, w.accepted, Gpu.now() - t0, d.vfw != had);
+        self.spec_stats.long_rounds += 1;
+        self.spec_stats.long_drafted += n;
+        self.spec_stats.long_accepted += w.accepted;
+        self.spec_stats.drafted += n;
+        self.spec_stats.accepted += w.accepted;
+        return consumed;
     }
 
     /// Drafters that recycle (Drafter.rows) get each verified node and the top token after it.
@@ -1307,16 +1378,19 @@ pub const Session = struct {
         return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and !debug_env.hostArgmax() and debug_env.logitsOut() == null;
     }
 
-    /// walk, where ids (if set) are the rows' argmaxes (what greedy sampling picks).
-    fn walk(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, path: []const u32, lg: []f32, ids: ?[]const u32) !Walk {
+    /// walk, where ids (if set) are the rows' argmaxes (what greedy sampling picks); long: a
+    /// long round's rows, in place of lg and ids.
+    fn walk(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, path: []const u32, lg: []f32, ids: ?[]const u32, long: ?*verify_dev.Rows) !Walk {
         const V = self.model.cfg.vocab_size;
         var w: Walk = .{ .position = 0, .accepted = 0, .next = 0, .ns = 0 };
         w.next = while (true) : (w.position += 1) {
             const draft = if (w.position + 1 < path.len) path[w.position + 1] else null;
             const start = self.st.decodeNow();
-            const row = lg[w.position * V ..][0..V];
+            if (long) |r| try r.fetch(w.position);
+            const top: ?u32 = if (ids) |g| g[w.position] else if (long) |r| (if (r.buf.len == 0) r.id(w.position) else null) else null;
+            const row: []f32 = if (long) |r| (if (r.buf.len > 0) r.row(w.position) else &.{}) else lg[w.position * V ..][0..V];
             if (self.constraint) |c| if (c.apply(row, null) == 0) break stop_id orelse self.model.cfg.eos_token_id;
-            const chosen = if (ids) |g| g[w.position] else try self.sampleVerified(alloc, row, params, draft);
+            const chosen = top orelse try self.sampleVerified(alloc, row, params, draft);
             if (self.counts) |ct| try ct.add(self.gpa, chosen);
             if (self.constraint) |c| c.advance(chosen);
             w.ns += self.decodeElapsed(start);
@@ -1469,7 +1543,7 @@ pub const Session = struct {
         }
 
         const gids = if (dev != null and k > 0 and self.greedyRounds(params)) verify_dev.ids(dev.?) else null;
-        const w = try self.walk(alloc, params, stop_id, tokens[0 .. k + 1], logits, gids);
+        const w = try self.walk(alloc, params, stop_id, tokens[0 .. k + 1], logits, gids, null);
         const accepted = w.accepted;
         const position = w.position;
         const sample_ns = w.ns;

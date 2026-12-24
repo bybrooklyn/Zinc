@@ -495,6 +495,10 @@ pub fn mtpChain() bool {
     return read("ZINC_MTP_CHAIN", bool, notZero);
 }
 
+pub fn longLookup() bool {
+    return read("ZINC_LONG_LOOKUP", bool, notZero);
+}
+
 pub fn specRouteStats() bool {
     return read("ZINC_SPEC_ROUTE_STATS", bool, equals("1"));
 }

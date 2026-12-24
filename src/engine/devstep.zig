@@ -139,6 +139,10 @@ pub const Dev = struct {
     logits_dst: Ptr = 0, // where the next logits step writes its row (0: d.logits)
     bank: usize = 0, // graph banks of its steps (Gpu.stepBeginAt): bank, bank + 1
     vf: ?*@import("verify_dev.zig").Verify = null, // speculative verify buffers, made on use
+    vfw: ?*@import("verify_dev.zig").Verify = null, // a long round's (verify_dev.runLong)
+    long_round: bool = false, // the last round was one
+    long_idle: u32 = 0, // short rounds since
+    long_most: usize = std.math.maxInt(usize), // rows VRAM was refused past
     dfr: ?*Defer = null, // expert deferral (defer.zig), ZINC_DEFER
     greedy_rounds: bool = false, // rounds bring back each row's argmax, not the rows (session)
     k_argmax: ?[2]hal.Func = null,
@@ -239,6 +243,10 @@ pub const Dev = struct {
         d.want_streams = false;
         d.bank = 0;
         d.vf = null;
+        d.vfw = null;
+        d.long_round = false;
+        d.long_idle = 0;
+        d.long_most = std.math.maxInt(usize);
         d.dfr = null;
         d.greedy_rounds = false;
         d.k_argmax = null;
@@ -409,6 +417,7 @@ pub const Dev = struct {
         if (d.pfs) |x| x.deinit();
         if (d.ad) |a| a.deinit();
         if (d.vf) |v| v.deinit(d);
+        if (d.vfw) |v| v.deinit(d);
         if (d.xr) |r| r.deinit(d.gpu);
         if (d.xrr) |r| r.deinit(d.gpu);
         // int8 slots are found by buffer address: none may outlive the buffers freed here
