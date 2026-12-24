@@ -34,6 +34,7 @@ const tap_layers = [_]usize{ 19, 23, 27, 31, 35, 33, 37, 39 };
 const cand = 1024; // tokens a row the corrector scores
 const core = 8192; // tokens the bridge always scores
 const max_ctx = 2048; // target positions a layer reads
+const list = 2568; // ... at most (dspine2.cuh DS2_LIST)
 const eps: f32 = 1e-6;
 const theta: f32 = 1e7;
 const mix_min: f32 = 1e-4; // bridge probabilities under this are left out of the predicted embedding
@@ -112,6 +113,8 @@ const Kernels = struct {
     slots: hal.Func,
     qk: hal.Func,
     kv: hal.Func,
+    keep: hal.Func,
+    pick: hal.Func,
     attn: hal.Func,
     gdn: hal.Func,
     lat: hal.Func,
@@ -127,7 +130,7 @@ const Kernels = struct {
     tail_attn: hal.Func,
     argmax: hal.Func,
 };
-const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "attn", "ds2_attn" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" } };
+const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn", "ds2_attn" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" } };
 
 /// What a pass reads of the target (all in VRAM but the token).
 const early = 3; // tokens before a look at their probabilities
@@ -151,6 +154,9 @@ pub const Input = struct {
     v: [layers]Ptr,
     state: [2]Ptr, // the GDN states of layers 34 and 38 after pos - 1
     codec: KvCodec = .bf16, // k's and v's
+    kept: Ptr = 0, // the groups the target's attention picked at its last rows (AttnDev.kept_sel)
+    row: u32 = 0, // the last token's among them
+    mode: u32 = 0, // ds2_pick's
 };
 
 pub const DSpine2 = struct {
@@ -186,8 +192,12 @@ pub const DSpine2 = struct {
     look: ?spec.Lookup = null, // drafts when the target's keys are not all on the card
     looked: bool = false, // the last draft was its
     misses: u32 = 0, // rounds in a row without input; at 8 it says so (one alone is a chat just resumed)
+    going: bool = false, // a round has run since the prompt
+    row: ?u32 = null, // the last token's in the last round
+    held: [B + 1][B + 1]u32 = @splat(@splat(0)), // rounds by drafts checked and accepted since the prompt (measuring)
+    picked: u32 = 0, // drafts that read the target's own picks (measuring)
 
-    const Bufs = struct { at: Ptr, taps: Ptr, bnd: Ptr, ea: Ptr, tmp: Ptr, cat: Ptr, md: Ptr, lat: Ptr, c5: Ptr, cx: Ptr, h: Ptr, hn: Ptr, hc: Ptr, hq: Ptr, dyn: Ptr, qi: Ptr, q: Ptr, ki: Ptr, k: Ptr, v: Ptr, ao: Ptr, st: Ptr, o: Ptr, g: Ptr, u: Ptr, gq: Ptr, gk: Ptr, gb: [3]Ptr, go: Ptr, steer: Ptr, r: Ptr, lc: Ptr, cl: Ptr, ids: Ptr, ld: Ptr, ix: Ptr, pr: Ptr, cnt: Ptr, ep: Ptr, en: Ptr, hs: Ptr, sp: Ptr, um: Ptr, si: Ptr, lg: Ptr, ci: Ptr, tin: Ptr, ks: Ptr, vs: Ptr, sc: Ptr, out: Ptr, wk: Ptr, wv: Ptr };
+    const Bufs = struct { at: Ptr, lst: Ptr, cnt5: Ptr, taps: Ptr, bnd: Ptr, ea: Ptr, tmp: Ptr, cat: Ptr, md: Ptr, lat: Ptr, c5: Ptr, cx: Ptr, h: Ptr, hn: Ptr, hc: Ptr, hq: Ptr, dyn: Ptr, qi: Ptr, q: Ptr, ki: Ptr, k: Ptr, v: Ptr, ao: Ptr, st: Ptr, o: Ptr, g: Ptr, u: Ptr, gq: Ptr, gk: Ptr, gb: [3]Ptr, go: Ptr, steer: Ptr, r: Ptr, lc: Ptr, cl: Ptr, ids: Ptr, ld: Ptr, ix: Ptr, pr: Ptr, cnt: Ptr, ep: Ptr, en: Ptr, hs: Ptr, sp: Ptr, um: Ptr, si: Ptr, lg: Ptr, ci: Ptr, tin: Ptr, ks: Ptr, vs: Ptr, sc: Ptr, out: Ptr, wk: Ptr, wv: Ptr };
 
     pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embed: Mat, lm_head: Mat, target_layers: usize) !*DSpine2 {
         if (embed.cols != H or lm_head.cols != H or target_layers != 40 or embed.rows < lm_head.rows) return error.DFlashTargetMismatch;
@@ -218,8 +228,8 @@ pub const DSpine2 = struct {
             .{ "ep", B * H },      .{ "en", B * 2560 },  .{ "hs", B * 1536 },         .{ "sp", B * 512 },
             .{ "um", B * 512 },    .{ "si", B * 1024 },  .{ "lg", B * lm_head.rows }, .{ "ci", B * cand },
             .{ "tin", 2560 },      .{ "ks", B * H },     .{ "vs", B * H },            .{ "sc", cand },
-            .{ "out", 2 * B + 2 }, .{ "at", 2 },
-            .{ "wk", max_ctx * 256 }, .{ "wv", max_ctx * 256 }, // K and V unpacked to bf16, a layer at a time
+            .{ "out", 2 * B + 2 }, .{ "at", 4 },         .{ "lst", layers * list },   .{ "cnt5", layers * 2 },
+            .{ "wk", list * 256 }, .{ "wv", list * 256 }, // K and V unpacked to bf16, a layer at a time
         }) |x| @field(d.b, x[0]) = try d.alloc(x[1]);
         for (&d.b.gb, [_]usize{ H, 4 * H, 4 * H }) |*p, n| p.* = try d.alloc(3 * n);
         return d;
@@ -243,6 +253,8 @@ pub const DSpine2 = struct {
         v.st = null;
         v.look = null;
         v.misses = 0;
+        v.going = false;
+        v.row = null;
         errdefer v.deinit();
         v.b.taps = try v.alloc(6 * H);
         v.b.bnd = try v.alloc(6 * H);
@@ -606,7 +618,8 @@ pub const DSpine2 = struct {
         try gpu.put(b.ea, x);
         try gpu.put(b.ep, x);
         const pos: u32 = @intCast(in.pos);
-        try gpu.put(b.at, &.{ @bitCast(pos -| max_ctx), @bitCast(pos) });
+        try gpu.put(b.at, &.{ @bitCast(pos -| max_ctx), @bitCast(pos), @bitCast(in.row), @bitCast(in.mode) });
+        try d.go(d.kn.pick, .{ layers, 1, 1 }, 512, .{ in.kept, b.at, @as(u32, max_ctx / 4), @as(u32, @import("attn_dev.zig").AttnDev.keep_rows), b.lst, b.cnt5 });
         try gpu.put(b.out, &.{@bitCast(in.anchor)});
         const hp = at(in.taps, 5 * H);
         try d.norm(in.taps, e.aux_norm, b.tmp, 5, H, 5);
@@ -679,9 +692,13 @@ pub const DSpine2 = struct {
         try gpu.mmDev(l.q, B, qx, b.qi);
         try gpu.mmDevEach(&.{ l.k, l.v }, B, kx, &.{ b.ki, b.v });
         try d.go(d.kn.qk, .{ 18, B, 1 }, 256, .{ b.qi, b.ki, l.q_norm, l.q_scale, l.k_norm, b.q, b.k, b.at, @as(f32, @log(theta)) });
-        const cut = in.codec != .bf16;
-        if (cut) try d.go(d.kn.kv, .{ max_ctx, 2, 1 }, 256, .{ in.k[i], in.v[i], b.wk, b.wv, b.at, @as(u32, @intFromBool(in.codec == .int8)) });
-        try d.go(d.kn.attn, .{ 16, B, 1 }, 256, .{ b.q, b.k, b.v, b.qi, if (cut) b.wk else in.k[i], if (cut) b.wv else in.v[i], l.sink, b.ao, b.st, b.at, @as(u32, @intFromBool(cut)) });
+        const n = at(b.cnt5, 2 * i);
+        try d.go(d.kn.kv, .{ list, 2, 1 }, 256, .{ in.k[i], in.v[i], b.wk, b.wv, at(b.lst, i * list), n, @as(u32, switch (in.codec) {
+            .bf16 => 2,
+            .int8 => 1,
+            else => 0,
+        }) });
+        try d.go(d.kn.attn, .{ 16, B, 1 }, 256, .{ b.q, b.k, b.v, b.qi, b.wk, b.wv, l.sink, b.ao, b.st, n, @as(u32, 1) });
         try gpu.mmDev(l.o, B, b.ao, b.o);
         try gpu.mmDev(l.ad_down, B, b.o, b.lat);
         try d.silu(b.lat, B * 256);
@@ -760,14 +777,39 @@ pub const DSpine2 = struct {
         try d.go(d.kn.argmax, .{ 1, 1, 1 }, 256, .{ b.sc, ids, @as(u32, cand), at(b.out, s + 1), at(b.out, 1 + B + s) });
     }
 
+    /// ZINC_DS2_SEL (measuring): 0 the last 2048 tokens, 1 to 3 as ds2_pick.
+    fn pickMode() u32 {
+        const v = std.c.getenv("ZINC_DS2_SEL") orelse return 1;
+        return std.fmt.parseInt(u32, std.mem.span(v), 10) catch 1;
+    }
+
     // ---- the drafter ----
 
     pub fn drafter(d: *DSpine2) spec.Drafter {
         return .{ .ctx = d, .propose = propose, .prompt = prompt, .accept = accept, .observe = observe, .taps = true, .tail = 1, .confidence = confidence, .long = true };
     }
 
+    /// Measuring: the last reply's rounds, `drafts checked:accepted:rounds`.
+    fn tell(d: *DSpine2) void {
+        var n: u32 = 0;
+        for (d.held) |r| for (r) |c| {
+            n += c;
+        };
+        if (n == 0) return;
+        std.debug.print("ds2 at {d}: {d} rounds, {d} by the target's picks, {d:.2} ms a draft;", .{ d.seen.items.len, n, d.picked, @as(f64, @floatFromInt(d.draft_ns)) / 1e6 / @as(f64, @floatFromInt(@max(1, d.drafts))) });
+        for (d.held, 0..) |r, k| for (r, 0..) |c, a| if (c > 0) std.debug.print(" {d}:{d}:{d}", .{ k, a, c });
+        std.debug.print("\n", .{});
+        d.held = @splat(@splat(0));
+        d.picked = 0;
+        d.drafts = 0;
+        d.draft_ns = 0;
+    }
+
     fn prompt(ctx: *anyopaque, prefix: []const u32, kept: bool) void {
         const d: *DSpine2 = @ptrCast(@alignCast(ctx));
+        d.tell();
+        d.going = false;
+        d.row = null;
         if (d.look) |*l| { // (it compares the tokens itself)
             const o = l.specOptions().drafter;
             o.prompt.?(o.ctx, prefix, true);
@@ -785,6 +827,7 @@ pub const DSpine2 = struct {
     fn accept(ctx: *anyopaque, tokens: []const u32, _: []const f32) void {
         const d: *DSpine2 = @ptrCast(@alignCast(ctx));
         if (!d.ready or tokens.len == 0) return;
+        d.row = if (d.going) @intCast(tokens.len - 1) else null;
         d.seen.appendSlice(d.gpa, tokens) catch {
             d.ready = false;
             return;
@@ -830,7 +873,10 @@ pub const DSpine2 = struct {
 
     fn observe(ctx: *anyopaque, accepted: usize, drafted: usize) void {
         const d: *DSpine2 = @ptrCast(@alignCast(ctx));
-        if (!d.looked) return;
+        if (!d.looked) {
+            d.held[@min(B, drafted)][@min(B, accepted)] += 1;
+            return;
+        }
         const o = d.look.?.specOptions().drafter;
         o.observe.?(o.ctx, accepted, drafted);
     }
@@ -839,6 +885,7 @@ pub const DSpine2 = struct {
         const d: *DSpine2 = @ptrCast(@alignCast(ctx));
         d.n_conf = 0;
         d.looked = false;
+        d.going = true;
         if (out.len == 0) return 0;
         if (!d.ready or d.nb == 0 or history.len != d.seen.items.len + 1) return d.lookup(history, out);
         const t0 = Gpu.now();
@@ -881,6 +928,17 @@ pub const DSpine2 = struct {
             v.* = x.v;
         }
         for ([_]usize{ 34, 38 }, &in.state) |li, *s| s.* = (dev.gdn[li] orelse return null).s;
+        if (a.kept_sel == 0) {
+            a.kept_sel = try d.gpu.allocF32(layers * @TypeOf(a.*).keep_rows * a.m.kb);
+            a.keep_f = d.kn.keep;
+            a.watch = &qsa;
+        }
+        in.kept = a.kept_sel;
+        if (d.row) |r| if (r < a.kept_n and in.pos > max_ctx) {
+            in.row = r;
+            in.mode = pickMode();
+            d.picked += @intFromBool(in.mode != 0);
+        };
         return in;
     }
 };

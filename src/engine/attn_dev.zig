@@ -273,6 +273,12 @@ pub const AttnDev = struct {
     // Batched speculative-round kernels: prep_n, score_n, topk_n, attend_gqa_n, attend4_gqa_n, attend8_gqa_n, combine_n
     batch_k: [7]hal.Func = @splat(null),
     cs: Ptr = 0, // the two-level top-k's candidates: scores, then indices
+    // the groups that the last step's or round's rows picked, for a drafter that reads the same ones (dspine2.zig)
+    watch: []const usize = &.{}, // at these model layers
+    kept_sel: Ptr = 0, // [watch][keep_rows][kb]
+    kept_n: usize = 0, // rows it holds
+    keep_f: hal.Func = null,
+    row: usize = 0, // the row layerAt runs
     kst: Ptr = 0, // a page of f32 keys on the way to FP8
     stale: bool = true,
     off: bool = false, // building failed (out of VRAM): the CPU core until the next push
@@ -306,6 +312,21 @@ pub const AttnDev = struct {
     rsel: Ptr = 0,
     rpart: Ptr = 0,
     rscores: Ptr = 0,
+
+    pub const keep_rows = 16;
+
+    /// Rows t0 .. t0 + n of layer li's picks, before the next layer writes over sel.
+    fn keepSel(a: *AttnDev, li: usize, sel: Ptr, t0: usize, n: usize) !void {
+        const k = std.mem.indexOfScalar(usize, a.watch, li) orelse return;
+        a.kept_n = 0;
+        if (t0 + n > keep_rows) return; // (a long round)
+        var s = sel;
+        var o = a.kept_sel + (k * keep_rows + t0) * a.m.kb * 4;
+        var kb: u32 = @intCast(a.m.kb);
+        var p = [_]?*anyopaque{ &s, &o, &kb };
+        try a.gpu.launch(a.keep_f, .{ @intCast(n), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+        a.kept_n = t0 + n;
+    }
 
     pub fn init(gpa: std.mem.Allocator, gpu: *Gpu, m: Dims, n_layers: usize) !*AttnDev {
         if (!m.ok()) return error.UnsupportedShape;
@@ -377,7 +398,7 @@ pub const AttnDev = struct {
             if (x.tail0 != 0) B.free(x.tail0);
         };
         a.gpa.free(a.layers);
-        for ([_]Ptr{ a.meta, a.sel, a.q, a.iqd, a.part, a.stage, a.kst, a.cs }) |p| if (p != 0) B.free(p);
+        for ([_]Ptr{ a.meta, a.sel, a.q, a.iqd, a.part, a.stage, a.kst, a.cs, a.kept_sel }) |p| if (p != 0) B.free(p);
         a.gpa.free(a.host_meta);
         a.freeRound();
         if (a.ring.host_ptr != null) B.freeHostRing(&a.ring) else a.gpa.free(a.host_stage);
@@ -765,6 +786,7 @@ pub const AttnDev = struct {
         try a.prep(x, li, proj);
         const iq = proj + 4 * (2 * a.m.nh * a.m.hd + 2 * a.m.kvd());
         try a.select(x.g, iq);
+        try a.keepSel(li, a.sel, a.row, 1);
         try a.attendWithQuant(x.k, x.v, proj, out, quant);
     }
 
@@ -1044,7 +1066,9 @@ pub const AttnDev = struct {
         defer {
             a.meta = meta;
             a.stage = stage;
+            a.row = 0;
         }
+        a.row = t;
         a.meta = a.metas + t * a.metaWords() * 4;
         a.stage = a.stages + t * a.layers.len * a.m.stageWords() * 4;
         try a.layer(li, proj, out);
@@ -1194,6 +1218,7 @@ pub const AttnDev = struct {
         var se = a.r_sel;
         var p_topk = [_]?*anyopaque{ &sc, &me, &se, &u[6], &kb, &mwu, &sc_stride };
         try a.gpu.launch(a.batch_k[2], .{ nu, 1, 1 }, .{ 1024, 1, 1 }, 0, &p_topk);
+        try a.keepSel(li, se, t0, n);
 
         var pa = a.r_part;
         var ch: u32 = @intCast(a.chunk);
