@@ -39,6 +39,26 @@ From source: [quickstart](docs/quickstart.md). More in [docs/27](docs/27-status.
 
 **Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD or Intel GPU with 8 GB, 30 GB of RAM (16 GB with `--lite`), and 45 GB of disk. Workspace file tools need Linux 5.6 or newer. CUDA on Windows is not validated yet. [macOS](docs/32-apple-silicon.md) is a preview.
 
+## The coding agent
+
+```sh
+cd your-project
+zinc                         # or: zinc "fix the failing test"
+```
+
+`zinc` is a coding agent in the terminal, made for this one model. It reads, searches and edits the project's files and runs its commands. It uses the running server and starts one when there is none.
+
+- On Linux, commands run in a sandbox. They can change the project and use the web. They cannot reach your logins. Pushing, publishing and deleting for good ask you first. macOS and Windows have no sandbox yet, so it runs no commands there.
+- `/undo` takes back a message and what it did to your files, including what its commands did.
+- Shift+Tab switches to plan mode, where nothing can be changed.
+- Subagents take a piece of the work and bring back the answer.
+- Skills, MCP servers and Claude Code hooks work as they are.
+- `zinc -c` goes on with the last chat in the folder.
+
+A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX 3070 Ti below with the DSpine2 drafter: 92 in short chats, 64 at 80,000 tokens.
+
+[How it works](docs/29-tools-and-ui.md)
+
 ## Speed
 
 Zinc 1.1.1 on an RTX 3070 Ti 8 GB and a Ryzen 9700X, 16 December 2026, Discord closed.
@@ -53,7 +73,7 @@ Prefill was measured on 22 December on 1.1.2, as the time to the first word from
 
 ## What it does
 
-- A coding agent for the terminal, made for this one model: it reads and edits your files and runs commands in a sandbox (Linux), asks before what cannot be undone, and `/undo` takes a step back.
+- [The coding agent](#the-coding-agent), `zinc`.
 - Chat UI (a fork of llama.cpp's) and OpenAI, Anthropic and Responses APIs.
 - Images, tool calls, web search, files, a code sandbox (not on Windows), JSON output.
 - Up to 1M tokens of context, as far as your RAM allows. The longest prompt run so far is 325K.
