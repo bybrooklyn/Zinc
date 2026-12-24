@@ -445,6 +445,7 @@ fn expertsFile(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, r: *Rep
     var model = load.model(io, gpa, a, dir, &ckpt, r.out) catch return r.line(.block, "fingerprint", "cannot load the model to compare", .{});
     defer ckpt.deinit();
     defer model.deinit();
+    if (ckpt.absent.len > 0) return r.line(.info, "fingerprint", "not checked: {d} files of {s} are not there (they hold only routed experts)", .{ ckpt.absent.len, dir });
     const want = engine.xfile.fingerprint(&model);
     if (chk.headerFingerprint(head[0..got]) == want) {
         try r.line(.ok, "fingerprint", "{x:0>16}: made from these weights", .{want});

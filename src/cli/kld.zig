@@ -672,7 +672,6 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     var model = load.model(io, gpa, arena, o.model.?, &ckpt, out) catch return fail(out);
     defer ckpt.deinit();
     defer model.deinit();
-    const fp = engine.xfile.fingerprint(&model);
     // Paired mode never combines with --baseline/--xsens, and pairs one kind of switch.
     if (paired_mode and (o.baseline != null or o.xsens != null or o.text != null or o.save != null)) return bad(out);
     if (o.bf16_layer != null and (!paired_mode or !parseLayerList(o.bf16_layer.?))) return bad(out);
@@ -703,7 +702,10 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     // a package brings its experts; reference logits need the original trunk weights
     if (comparing and o.experts == null and o.experts_from == null and !load.isPackage(&ckpt)) return bad(out);
     if (o.xsens != null and (!comparing or load.isPackage(&ckpt))) return bad(out); // needs the BF16 experts
-    if (saving) load.needRaw(&ckpt, "kld --save", out) catch return fail(out);
+    // (experts from a file need no BF16 ones, whose files may be missing)
+    const bf16_too = o.xsens != null or o.bf16_layer != null or isNone(o.experts) or isNone(o.experts_a) or isNone(o.experts_b);
+    if (saving and (o.experts == null or ckpt.absent.len == 0)) load.needRaw(&ckpt, "kld --save", out) catch return fail(out);
+    if (ckpt.absent.len > 0 and bf16_too) load.needRaw(&ckpt, "kld with the original experts", out) catch return fail(out);
     if (saving and !std.mem.eql(u8, @import("gate.zig").pleCodec(&model), "bf16")) {
         try out.print("zn kld: the reference needs BF16 PLE rows (unset ZINC_PLE_CODEC)\n", .{});
         return fail(out);
@@ -726,6 +728,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     if (o.experts_from) |list| {
         xbytes = load.mixExperts(io, arena, &ckpt, &model, list, o.alloc.?, out) catch return fail(out);
     } else if (comparing or o.experts != null or (paired_mode and o.env_a != null)) xbytes = load.useExperts(io, arena, &ckpt, &model, o.experts, out) catch return fail(out);
+    const fp = engine.xfile.fingerprint(&model); // with the experts on: without their BF16 files it is what the experts file says
     // Paired mode attaches both candidates up front (mapped, not copied/locked/tiered:
     // swapping tiers between passes is what attach() below cannot do safely).
     var paired_qchs: [2]?engine.qch_mod.Qch = .{ null, null };
@@ -1011,6 +1014,10 @@ fn printHist(out: *std.Io.Writer, h: []u32, layers: usize, experts: usize) !void
     }
     const L: f64 = @floatFromInt(layers);
     try out.print("  mean: {d:.0}% / {d:.0}%, {d:.1} unused a layer (uniform would be 10% / 25%)\n", .{ 100 * tot10 / L, 100 * tot25 / L, @as(f64, @floatFromInt(unused)) / L });
+}
+
+fn isNone(s: ?[]const u8) bool {
+    return s != null and std.mem.eql(u8, s.?, "none");
 }
 
 test "save accepts an experts file" {
