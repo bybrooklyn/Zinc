@@ -131,6 +131,43 @@ pub const Pty = struct {
     }
 };
 
+test "a crash gives the terminal back, and is still a crash" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pty
+    for ([_]bool{ false, true }) |sent| {
+        const p = Pty.open() orelse return error.SkipZigTest;
+        defer p.close();
+        const saved = try sd.tcget(p.s);
+        const pid = c.fork();
+        if (pid == 0) {
+            _ = std.c.setrlimit(.CORE, &.{ .cur = 0, .max = 0 }); // (no core file of a test)
+            const plain: std.c.Sigaction = .{ .handler = .{ .handler = std.c.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+            for ([_]std.c.SIG{ .SEGV, .ABRT }) |s| _ = std.c.sigaction(s, &plain, null); // (not the test runner's)
+            var raw = saved;
+            raw.lflag.ECHO = false;
+            raw.lflag.ICANON = false;
+            sd.tcset(p.s, raw) catch c._exit(2);
+            sd.trackTerm(p.s, saved);
+            sd.term_end = "LEFT";
+            sd.guard();
+            if (sent) {
+                _ = c.kill(c.getpid(), .ABRT);
+            } else {
+                var at: usize = 8;
+                std.mem.doNotOptimizeAway(&at);
+                std.mem.doNotOptimizeAway(@as(*const volatile u32, @ptrFromInt(at)).*);
+            }
+            sleepMs(2000);
+            c._exit(7);
+        }
+        try std.testing.expectEqual(@as(?u8, 255), waitExit(pid, 4000)); // by the signal
+        const after = try sd.tcget(p.s);
+        try std.testing.expect(after.lflag.ECHO and after.lflag.ICANON);
+        var buf: [64]u8 = undefined;
+        const n = c.read(p.m, &buf, buf.len);
+        try std.testing.expect(n > 0 and std.mem.endsWith(u8, buf[0..@intCast(n)], "LEFT"));
+    }
+}
+
 test "restoreTerm puts back the settings from before raw mode" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pty
     const p = Pty.open() orelse return error.SkipZigTest;

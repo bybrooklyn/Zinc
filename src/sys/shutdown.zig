@@ -314,8 +314,29 @@ var term_saved: TermState = undefined;
 pub const TermState = if (win) u32 else std.posix.termios;
 
 pub fn trackTerm(tfd: c.fd_t, saved: TermState) void {
+    if (!@import("builtin").is_test) guard();
     term_saved = saved;
     term_fd.store(tfd, .release);
+}
+
+// A crash: the terminal comes back first, or its message lands on a screen that is gone with the
+// program, in a shell that shows no typed letter. Then it goes the way it would have gone.
+const crashes = if (win) [0]std.c.SIG{} else [_]std.c.SIG{ .SEGV, .BUS, .ILL, .FPE, .ABRT };
+var crash_was: [crashes.len]std.c.Sigaction = undefined;
+var guarded: std.atomic.Value(bool) = .init(false);
+
+pub fn guard() void {
+    if (win or guarded.swap(true, .acq_rel)) return;
+    const act: std.c.Sigaction = .{ .handler = .{ .sigaction = onCrash }, .mask = std.posix.sigemptyset(), .flags = std.c.SA.SIGINFO | std.c.SA.ONSTACK };
+    for (crashes, &crash_was) |s, *was| _ = std.c.sigaction(s, &act, was);
+}
+
+fn onCrash(sig: std.c.SIG, info: *const std.c.siginfo_t, _: ?*anyopaque) callconv(.c) void {
+    restoreTerm();
+    for (crashes, &crash_was) |s, *was| if (s == sig) {
+        _ = std.c.sigaction(s, was, null); // sys/guard.zig's, the trace of a debug build, or the default
+    };
+    if (info.code <= 0) _ = std.c.raise(sig); // sent, not a fault: that comes again by itself
 }
 
 /// Written then too: what else a screen in use has to undo (static text).
@@ -326,7 +347,7 @@ pub var term_end: []const u8 = "";
 pub fn restoreTerm() void {
     const tfd = term_fd.swap(-1, .acq_rel);
     if (tfd < 0) return;
-    const off = "\x1b[?2004l\x1b[?25h";
+    const off = "\x1b[?2004l\x1b[?1004l\x1b[>4;0m\x1b[?25h";
     _ = c.write(tfd, off, off.len);
     if (term_end.len > 0) _ = c.write(tfd, term_end.ptr, term_end.len);
     if (win) _ = con.setMode(tfd, term_saved) else tcset(tfd, term_saved) catch {};
