@@ -113,3 +113,6 @@ float zinc_tcq4_encode(const float *t, const float *w, const float *c, size_t d,
     for (int r = 0; r < 16; r++) s += best[r];
     return s;
 }
+
+void zinc_tcq4_unpack(const uint8_t *tile, size_t r, uint8_t *out);
+void zinc_tcq4_unpack(const uint8_t *tile, size_t r, uint8_t *out) { zinc_tcq4_row(tile, r, out); }

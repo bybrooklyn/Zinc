@@ -21,6 +21,9 @@ pub const usage =
     \\  --walk-cache DIR keeps each layer's captured inputs (about 24 KiB a token a layer):
     \\  a later run over the same model, text and tokens skips the walk, whatever its --alloc.
     \\  Delete the files after a change of binary.
+    \\  --measurements DIR keeps each layer's Hessians (about 2.3 GB) and raw inputs (4 KiB a token): later
+    \\  runs over the same model, text and tokens skip the walk, for any format. Without --out it only
+    \\  records them; so does --walk-cache.
     \\  --probe compares imatrix rounding with GPTQ on one layer (held-out output error);
     \\  --formats adds GPTQ on Lloyd-Max LUT levels and the 3-bit trellis (docs/30; down 4-bit).
     \\  --refine: after GPTQ, move codes by a level and refit scales where that lowers the
@@ -179,13 +182,17 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             stream_dir_arg = v;
         } else if (eq(a, "--walk-cache")) {
             o.walk_cache = v;
+        } else if (eq(a, "--measurements")) {
+            o.measurements = v;
         } else if (eq(a, "--err-samples")) {
             o.err_samples = @max(1, std.fmt.parseInt(usize, v, 10) catch return bad(out));
         } else return badFlag(out, a);
     }
     const errs_only = errors != null and path == null and probe == null;
-    if (i != argv.len or dir == null or texts.items.len == 0 or (!errs_only and (path == null) == (probe == null))) return bad(out);
-    if (o.layers != null and (path == null or probe != null or errors != null)) return bad(out);
+    o.record_only = path == null and probe == null and errors == null and (o.measurements != null or o.walk_cache != null);
+    if (o.measurements != null and (!bitplane or !stream_on or probe != null or errors != null or o.gptaq or gl.whole(o))) return bad(out);
+    if (i != argv.len or dir == null or texts.items.len == 0 or (!errs_only and !o.record_only and (path == null) == (probe == null))) return bad(out);
+    if (o.layers != null and ((path == null and !o.record_only) or probe != null or errors != null)) return bad(out);
     if ((alloc != null or errors != null) and (!bitplane or probe != null)) return bad(out);
     if (path != null and !bitplane and (gu == null or dn == null)) return bad(out);
     if (o.rot_seed != null and !bitplane and probe == null) return bad(out);
@@ -290,18 +297,32 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // RAM: streams, the layer's routed inputs and activations, its output, 8 expert workers
     const ram = n * c.hidden_size * c.hc_count * 4 + n * (c.top_k * (c.hidden_size + c.moe_inter) + c.hidden_size) * 4;
     // a --layers chunk keeps the in-memory walk: the streamed one writes every layer and the header
-    const use_stream = stream_on and (o.layers == null or o.trellis > 0) and probe == null and errors == null and !o.gptaq and !gl.whole(o) and !lay.plan.trellis(model.cfg.numLayers(), c.num_experts); // tcq3 needs the in-memory collector
+    const use_stream = stream_on and (o.layers == null or o.trellis > 0 or o.record_only) and probe == null and errors == null and !o.gptaq and !gl.whole(o) and !lay.plan.trellis(model.cfg.numLayers(), c.num_experts); // tcq3 needs the in-memory collector
     if (use_stream) {
         const sdir = stream_dir_arg orelse blk: {
-            const d = try std.fmt.allocPrint(arena, "{s}.gptq-stream", .{path.?});
+            const d = if (o.record_only) try std.fmt.allocPrint(arena, "{s}/tmp", .{o.measurements orelse o.walk_cache.?}) else try std.fmt.allocPrint(arena, "{s}.gptq-stream", .{path.?});
             break :blk d;
         };
         o.stream_dir = sdir;
-    } else if (o.walk_cache != null) {
-        try out.writeAll("zn quant: --walk-cache needs a streamed run (no --layers, --errors, --probe, --gptaq, --awq, --autoround or tcq3)\n");
+    } else if (o.walk_cache != null or o.measurements != null) {
+        try out.writeAll("zn quant: --walk-cache and --measurements need a streamed run (no --layers, --errors, --probe, --gptaq, --awq, --autoround or tcq3)\n");
         return fail(out);
     }
     const ram_stream = streamRam(c, threads);
+    if (o.record_only) {
+        if (o.layers == null) o.layers = .{ 0, model.layers.len };
+        try out.print("zn quant: recording layers {d}-{d} over {d} tokens -> {s}\n", .{ o.layers.?[0], o.layers.?[1] - 1, n, o.measurements orelse o.walk_cache.? });
+        try out.flush();
+        var none: struct {
+            pub fn put(_: *@This(), _: usize, _: []const u8) !void {}
+        } = .{};
+        try shutdown.install();
+        defer shutdown.uninstall();
+        _ = try gl.fill(gpa, pool, &model, &st, ids, o, target, &none, out);
+        try out.print("recorded in {d:.0}s\n", .{secs(io, t0)});
+        try out.flush();
+        return 0;
+    }
     var table: engine.xerr.Table = .{ .layers = lay.layers, .experts = lay.experts, .hidden = lay.hidden, .inter = lay.inter, .rotated = o.rot_seed != null, .samples = o.err_samples, .per_expert = try arena.alloc(engine.xerr.PerExpert, lay.layers * lay.experts), .rows = try arena.alloc(engine.xerr.Row, lay.layers) };
     if (errors != null) o.errors = &table;
     if (errs_only) {

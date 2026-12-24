@@ -13,6 +13,7 @@ const Format = qmat.Format;
 const gptq = @import("gptq.zig");
 const gq = @import("gptq_gpu.zig");
 const wc = @import("gptq_cache.zig");
+const gs = @import("gptq_store.zig");
 const bpx = @import("bpx.zig");
 const rot = @import("rot.zig");
 const refine = @import("refine.zig");
@@ -71,6 +72,10 @@ pub const Options = struct {
     /// Streamed runs: keep the walk's captured rows here and skip the walk when they are
     /// all there (gptq_cache.zig).
     walk_cache: ?[]const u8 = null,
+    /// Streamed runs: each layer's Grams are kept here and read back in later runs (gptq_store.zig).
+    measurements: ?[]const u8 = null,
+    /// Only record (measurements or walk_cache): nothing is quantized.
+    record_only: bool = false,
     /// Test (streamed, q8s for all): every expert on the 4-bit trellis, stored as q8s codes (1),
     /// and from the same Hessians a second file on the 3-bit one (2). The second goes to the
     /// sink from offset fileBytes on, each layer before the first file's. 0: off.
@@ -831,7 +836,7 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
                 const scales = try j.gpa.alloc(f16, rows * pc / fmt.group);
                 defer j.gpa.free(scales);
                 for (0..rows) |r| mat.row(r, w[r * d ..][0..d]);
-                if (k == 0 and j.xt.len > 0) avg[1] = try downAvg(j.gpa, w[0 .. rows * d], j.xt, j.xt.len / d, d, j.sh.I, if (j.rot) |r| r.dn else null);
+                if (k == 0 and j.o.trellis > 0 and j.xt.len > 0) avg[1] = try downAvg(j.gpa, w[0 .. rows * d], j.xt, j.xt.len / d, d, j.sh.I, if (j.rot) |r| r.dn else null);
                 if (j.rot) |r| rot.rotateRows(if (k == 0) r.gu else r.dn, w[0 .. rows * d]);
                 const hsum = hs[k];
                 if (j.o.trellis > 0) {
@@ -1066,7 +1071,7 @@ pub fn rotateInputs(gpa: std.mem.Allocator, pool: ?*Pool, col: *Collector, seed:
 /// with `trellis` the streamed one, without checkpoints (the caller keeps the finished layers).
 pub fn fill(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *State, ids: []const u32, o: Options, target: Target, sink: anytype, log: ?*std.Io.Writer) !Totals {
     if (!tableFits(target)) return error.KindTableTooLarge;
-    const streamed = o.stream_dir != null and (o.layers == null or o.trellis > 0) and o.write and o.errors == null and !whole(o) and !o.gptaq;
+    const streamed = o.stream_dir != null and (o.layers == null or o.trellis > 0 or o.record_only) and o.write and o.errors == null and !whole(o) and !o.gptaq;
     if (streamed and target == .bpx and target.bpx.plan.trellis(m.cfg.numLayers(), m.cfg.num_experts)) return error.TcqNeedsCollector;
     if (o.trellis > 0) {
         if (o.trellis > 2 or !streamed or !gptq.trellis_ok or o.refine > 0 or o.scale_tune or target != .bpx) return error.BadTrellisRun;
@@ -1130,7 +1135,7 @@ pub fn fill(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *State, i
         }
         if (log) |w| {
             if (o.errors) |t| try logErrs(w, li, &t.rows[li]);
-            if (o.write) try w.print("layer {d}/{d}: relative output error on the calibration tokens: gate_up {e:.3}, down {e:.3}\n", .{ li + 1, m.layers.len, lt.gate_up.rel(), lt.down.rel() });
+            if (o.write) try w.print("layer {d}/{d}: relative output error on the calibration tokens: gate_up {e:.6}, down {e:.6}\n", .{ li + 1, m.layers.len, lt.gate_up.rel(), lt.down.rel() });
             if (lt.rtn > 0) try w.print("  {d} experts under {d} tokens: imatrix rounding\n", .{ lt.rtn, o.min_tokens });
             try w.flush();
         }
@@ -1197,8 +1202,14 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
     var cache: ?wc.Cache = if (o.walk_cache) |dir| try wc.Cache.init(gpa, io, dir, m, ids, &.{ o.window, o.chunk, @intFromBool(o.dev != null) }) else null;
     defer if (cache) |*c| c.deinit();
     const cached = if (cache) |*c| c.has(m.layers.len) else false;
+    var store: ?gs.Store = if (o.measurements) |dir| try .init(gpa, io, dir, m, ids, &.{ o.window, o.chunk, @intFromBool(o.dev != null), o.cap, o.rot_seed orelse 0 }) else null;
+    var stored = store != null;
+    for (lo..hi) |l| stored = stored and store.?.has(l);
+    if (stored and o.record_only) return .{};
+    if (store) |*s| if (o.record_only) try s.saveIds(ids);
+    if (store != null and !stored and !o.record_only) return error.MeasurementsMissing; // another text, model or setting: never a silent second walk
     // spill under the stream dir (with the checkpoints), never TMPDIR/RAM-disk
-    var walk: ?Walk = if (cached) null else try Walk.initCap(gpa, m, st, ids, o.window, o.chunk, 65536, o.stream_dir.?);
+    var walk: ?Walk = if (cached or stored) null else try Walk.initCap(gpa, m, st, ids, o.window, o.chunk, 65536, o.stream_dir.?);
     defer if (walk) |*w| w.deinit();
     if (walk) |*w| w.dev = o.dev;
     if (cached) if (log) |w| {
@@ -1221,7 +1232,7 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
         try w.print("zn quant: the walk's experts run on the {s}\n", .{if (fwd != null) "GPU" else "CPU"});
         try w.flush();
     };
-    if (o.trellis > 0) sh.sample_every = (ids.len + down_sample - 1) / down_sample;
+    if (o.trellis > 0 or store != null) sh.sample_every = (ids.len + down_sample - 1) / down_sample;
     const files: usize = @max(o.trellis, 1);
     const buf = try gpa.alloc(u8, files * target.maxLayerBytes());
     defer gpa.free(buf);
@@ -1280,13 +1291,34 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
         defer if (rr) |r| r.deinit(gpa);
         if (sw) |*x| x.turnBy(rr); // (full blocks flush during the walk)
         const t0 = now();
-        if (walk) |*wk| {
+        if (o.record_only and store == null) { // the held-out rows
+            if (walk) |*wk| {
+                cache.?.inner = null;
+                st.collect = cache.?.hook();
+                try wk.layer(l);
+                st.collect = null;
+                try cache.?.save(l);
+            }
+            continue;
+        }
+        const have = if (store) |*s| s.has(l) else false;
+        if (have) {
+            st.collect = null;
+            if (walk) |*wk| try wk.layer(l);
+            if (o.record_only) continue;
+            try store.?.load(l, &sh);
+        } else if (walk) |*wk| {
             st.collect = sh.hook();
             if (cache) |*c| {
                 c.inner = st.collect;
                 st.collect = c.hook();
             }
+            var rows: ?gs.Rows = if (store) |*s| try .init(s, l, m, st.collect.?) else null;
+            defer if (rows) |*r| r.deinit();
+            if (rows) |*r| st.collect = r.hook();
             try wk.layer(l);
+            st.collect = null;
+            if (rows) |*r| try r.finish(l);
             if (cache) |*c| try c.save(l);
         } else try cache.?.replay(l, sh.hook());
         const t1 = now();
@@ -1299,6 +1331,18 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
             continue;
         }
         try sh.flushAll();
+        if (store) |*s| {
+            if (!have) try s.save(l, &sh);
+            if (log) |w| {
+                try w.print("layer {d}: measurements {s}, {d} tokens, {d:.1}s\n", .{ l + 1, if (have) "loaded" else "saved", sh.iall_n, @as(f64, @floatFromInt(now() - t0)) / 1e9 });
+                if (@import("../sys/pc.zig").c.getenv("ZINC_GPTQ_CHECK")) |file| {
+                    const e = try gs.check(s, std.mem.span(file), m, l, &sh, rr);
+                    try w.print("layer {d}: the packed file's relative output error: gate_up {e:.6}, down {e:.6}\n", .{ l + 1, e[0], e[1] });
+                }
+                try w.flush();
+            }
+        }
+        if (o.record_only) continue;
         const lb = buf[0 .. files * target.layerBytes(l)];
         @memset(lb, 0);
         const lt = try quantLayerH(gpa, pool, m, l, &sh, ids.len, o, target, lb);
@@ -1314,7 +1358,7 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
             m.layers[l].moe.down.dontNeed();
         }
         if (log) |w| {
-            try w.print("layer {d}/{d}: relative output error on the calibration tokens: gate_up {e:.3}, down {e:.3}\n", .{ l + 1, m.layers.len, lt.gate_up.rel(), lt.down.rel() });
+            try w.print("layer {d}/{d}: relative output error on the calibration tokens: gate_up {e:.6}, down {e:.6}\n", .{ l + 1, m.layers.len, lt.gate_up.rel(), lt.down.rel() });
             if (o.trellis == 2) try w.print("  3-bit file: gate_up {e:.3}, down {e:.3}\n", .{ lt.gate_up3.rel(), lt.down3.rel() });
             if (lt.rtn > 0) try w.print("  {d} experts under {d} tokens: imatrix rounding\n", .{ lt.rtn, o.min_tokens });
             try w.flush();
