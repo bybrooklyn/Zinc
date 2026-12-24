@@ -364,7 +364,7 @@ pub var term_end: []const u8 = "";
 pub fn restoreTerm() void {
     const tfd = term_fd.swap(-1, .acq_rel);
     if (tfd < 0) return;
-    const off = "\x1b[?2004l\x1b[?1004l\x1b[>4;0m\x1b[?25h";
+    const off = "\x1b[?2004l\x1b[?1004l\x1b[?2031l\x1b[>4;0m\x1b[?25h";
     _ = c.write(tfd, off, off.len);
     if (term_end.len > 0) _ = c.write(tfd, term_end.ptr, term_end.len);
     if (win) _ = con.setMode(tfd, term_saved) else tcset(tfd, term_saved) catch {};
@@ -394,9 +394,9 @@ test "restoreTerm shows the cursor again" {
     defer _ = c.close(p[1]);
     trackTerm(p[1], std.mem.zeroes(std.posix.termios));
     restoreTerm();
-    var buf: [32]u8 = undefined;
+    var buf: [128]u8 = undefined;
     const n = c.read(p[0], &buf, buf.len);
-    try std.testing.expect(n > 0 and std.mem.indexOf(u8, buf[0..@intCast(n)], "\x1b[?25h") != null);
+    for ([_][]const u8{ "\x1b[?25h", "\x1b[?2031l" }) |x| try std.testing.expect(n > 0 and std.mem.indexOf(u8, buf[0..@intCast(n)], x) != null);
 }
 
 test "request, check and reset" {

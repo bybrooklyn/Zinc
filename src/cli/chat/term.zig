@@ -86,9 +86,10 @@ pub const Raw = struct {
     out: *std.Io.Writer,
     raw: shutdown.TermState = undefined,
 
-    // bracketed paste, focus; modifyOtherKeys 1 so Shift+Enter is told from Enter (keys.zig)
-    const on = "\x1b[?2004h\x1b[?1004h\x1b[>4;1m";
-    const off = "\x1b[?2004l\x1b[?1004l\x1b[>4;0m";
+    // bracketed paste, focus; a word when the colours go from dark to light (2031); modifyOtherKeys 1
+    // so Shift+Enter is told from Enter (keys.zig)
+    const on = "\x1b[?2004h\x1b[?1004h\x1b[?2031h\x1b[>4;1m";
+    const off = "\x1b[?2004l\x1b[?1004l\x1b[?2031l\x1b[>4;0m";
 
     pub fn enter(fd: libc.fd_t, out: *std.Io.Writer) !Raw {
         if (win) {

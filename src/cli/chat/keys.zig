@@ -1,6 +1,7 @@
 //! Terminal bytes -> key events: a pure state machine (escape sequences, UTF-8, paste marks).
 const std = @import("std");
 const text = @import("text.zig");
+const theme = @import("theme.zig");
 
 pub const Key = union(enum) {
     char: struct { b: [4]u8, n: u3 },
@@ -38,6 +39,8 @@ pub const Key = union(enum) {
     paste, // Ctrl+V: a picture in the clipboard comes by no other key
     focus_in, // the window has the keyboard, or not
     focus_out,
+    scheme, // the terminal went from dark to light, or back: its background has to be asked anew
+    tone: [3]u8, // its answer
     paste_begin,
     paste_end,
     page_up,
@@ -80,6 +83,8 @@ pub const Parser = struct {
     u: [4]u8 = undefined,
     un: u3 = 0,
     uneed: u3 = 0,
+    said: [40]u8 = undefined, // an answer of the terminal's, as far as it matters
+    said_n: usize = 0,
 
     /// One byte in; a key out once a sequence completes.
     pub fn feed(p: *Parser, b: u8) ?Key {
@@ -113,6 +118,9 @@ pub const Parser = struct {
                     },
                     ']', '_', 'P', 'X', '^' => blk: { // the terminal's own answer, late
                         p.state = .osc;
+                        p.said_n = 0;
+                        p.keep(0x1b);
+                        p.keep(b);
                         break :blk null;
                     },
                     0x1b => blk: {
@@ -123,9 +131,12 @@ pub const Parser = struct {
                 };
             },
             .osc => {
-                if (b == 7) p.state = .ground;
-                if (b == 0x1b) p.state = .esc; // its end, ESC \\
-                return null;
+                if (b != 7 and b != 0x1b) {
+                    p.keep(b);
+                    return null;
+                }
+                p.state = if (b == 7) .ground else .esc; // its end is BEL, or ESC \\
+                return if (theme.parse(p.said[0..p.said_n])) |c| .{ .tone = c } else null;
             },
             .ss3 => {
                 p.state = .ground;
@@ -149,6 +160,12 @@ pub const Parser = struct {
                 return final(b, p.params[0..p.np]);
             },
         }
+    }
+
+    fn keep(p: *Parser, b: u8) void {
+        if (p.said_n == p.said.len) return; // (a picture's answer, or a long one that is none of ours)
+        p.said[p.said_n] = b;
+        p.said_n += 1;
     }
 
     /// A lone ESC in time: the Escape key.
@@ -175,7 +192,7 @@ pub const Parser = struct {
         if (!pause) return false;
         if (s.len == 1 and (s[0] < 0x20 or s[0] == 0x7f)) return true;
         if (p.pending() and s[0] != 0x1b) return false; // (no sequence goes on with an ESC)
-        return k != .paste_end and k != .mouse and k != .focus_in and k != .focus_out;
+        return k != .paste_end and k != .mouse and k != .focus_in and k != .focus_out and k != .scheme and k != .tone;
     }
 
     pub fn pending(p: *const Parser) bool {
@@ -227,6 +244,7 @@ pub const Parser = struct {
 
     fn final(b: u8, params: []const u8) ?Key {
         if (params.len > 1 and params[0] == '<') return if (b == 'M' or b == 'm') mouse(params, b == 'm') else null;
+        if (b == 'n' and (std.mem.eql(u8, params, "?997;1") or std.mem.eql(u8, params, "?997;2"))) return .scheme;
         if (params.len > 0 and params[0] >= '<') return null; // "?1u": an answer
         var it = std.mem.splitScalar(u8, params, ';');
         const first = it.next() orelse "";
@@ -413,6 +431,24 @@ test "a late answer of the terminal is not typed, and a cut sequence does not ea
     try std.testing.expectEqualStrings("b", ks[1].bytes());
     const cut = keysOf("\x1b[1;5\r\x1b[20\x1b[A", &buf);
     try std.testing.expect(cut.len == 2 and cut[0] == .enter and cut[1] == .up);
+}
+
+test "the terminal turns dark or light: it says so, and its answer comes as one, never as typed text" {
+    var buf: [16]Key = undefined;
+    const st = "\x1b]11;rgb:ffff/fefe/fdfd";
+    const ks = keysOf("\x1b[?997;2na" ++ st ++ "\x1b\\b" ++ st ++ "\x07c\x1b[?997;1n\x1b[?997;3n\x1b]11;rgb:zz\x07\x1b]12;rgb:1/1/1\x07\x1b_Gi=1;" ++ @as([200]u8, @splat('x')) ++ "\x1b\\d", &buf);
+    const want = [_]std.meta.Tag(Key){ .scheme, .char, .tone, .char, .tone, .char, .scheme, .char };
+    try std.testing.expectEqual(want.len, ks.len);
+    for (want, ks) |w, k| try std.testing.expectEqual(w, std.meta.activeTag(k));
+    for ([_]usize{ 2, 4 }) |i| try std.testing.expectEqual([3]u8{ 255, 254, 253 }, ks[i].tone);
+    // in two parts, as it can come over ssh
+    var p: Parser = .{};
+    for (st[0..9]) |b| try std.testing.expect(p.feed(b) == null);
+    try std.testing.expect(p.pending());
+    for (st[9..]) |b| try std.testing.expect(p.feed(b) == null);
+    try std.testing.expect(p.feed(7).? == .tone and !p.pending());
+    // it is no key of the user's
+    for ([_][]const u8{ st ++ "\x07", st ++ "\x1b\\", "\x1b[?997;1n" }) |x| try std.testing.expect(!(Parser{}).alone(x, true));
 }
 
 test "one key by itself is told from the rest of a paste" {

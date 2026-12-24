@@ -520,6 +520,10 @@ const Composer = struct {
     }
 
     fn key(b: *Composer, k: keys.Key) !void {
+        if (k == .tone) return b.turned(k.tone);
+        // the terminal went from dark to light, or did so unseen while another window was in front
+        if ((k == .scheme or k == .focus_in) and b.theme.bg != null) b.dock.raw("\x1b]11;?\x1b\\");
+        if (k == .scheme) return;
         if (k == .focus_in or k == .focus_out) {
             b.looks = k == .focus_in;
             b.came = term.nowMs();
@@ -1497,6 +1501,55 @@ test "chat composer: a paste whose end comes in two parts, or never, does not ho
     b.busy = true;
     _ = b.heard("\x03", 5);
     try std.testing.expect(!b.ed.pasting and Composer.stopped(&b));
+}
+
+test "chat composer: the terminal went from dark to light: it is asked for its background, and only a new one counts" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const cells = @import("cells.zig");
+    const was = .{ cells.grey, cells.live, cells.hot };
+    defer cells.grey, cells.live, cells.hot = was;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.disp.lock = .init;
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var p: [2]std.c.fd_t = undefined;
+    try std.testing.expect(std.c.pipe(&p) == 0);
+    defer for (p) |fd| {
+        _ = std.c.close(fd);
+    };
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io, .fd = p[1] }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a }, .theme = theme.from(.{ 20, 20, 24 }, true) };
+    defer b.deinit();
+    defer b.dock.o.deinit(a);
+    b.dock.lock();
+    defer b.dock.unlock();
+    const question = "\x1b]11;?\x1b\\";
+    const white = "\x1b]11;rgb:ffff/ffff/ffff";
+    const Said = struct {
+        fn since(fd: std.c.fd_t, buf: []u8) []const u8 {
+            var fds = [_]std.c.pollfd{.{ .fd = fd, .events = std.c.POLL.IN, .revents = 0 }};
+            if (std.c.poll(&fds, 1, 0) <= 0) return "";
+            return buf[0..@intCast(@max(0, std.c.read(fd, buf.ptr, buf.len)))];
+        }
+    };
+    var buf: [8192]u8 = undefined;
+    _ = b.heard("\x1b[?997;2n", 0); // it says so
+    try std.testing.expectEqualStrings(question, Said.since(p[0], &buf));
+    _ = b.heard(white[0..9], 0); // (in two parts, as over ssh)
+    _ = b.heard(white[9..] ++ "\x1b\\", 5);
+    try std.testing.expectEqual([3]u8{ 255, 255, 255 }, b.theme.bg.?);
+    try std.testing.expect(Said.since(p[0], &buf).len > 0); // drawn anew
+    _ = b.heard("\x1b[I", 0); // or it changed while another window was in front
+    try std.testing.expectEqualStrings(question, Said.since(p[0], &buf));
+    _ = b.heard(white ++ "\x07", 0);
+    try std.testing.expectEqualStrings("", Said.since(p[0], &buf)); // the same: nothing to do
+    try std.testing.expectEqualStrings("", b.ed.line());
+    b.theme.bg = null; // a terminal that never answered is not asked again
+    _ = b.heard("\x1b[I", 0);
+    try std.testing.expectEqualStrings("", Said.since(p[0], &buf));
 }
 
 test "chat composer: a line finished during the work is taken; a command and the rest wait" {
