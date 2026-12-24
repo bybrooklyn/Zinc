@@ -69,6 +69,17 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     try std.testing.expect(std.mem.indexOf(u8, odd, "ab") != null and std.mem.indexOf(u8, odd, "\x1b]") == null and std.mem.indexOf(u8, odd, "\x1b[2J") == null);
     T.draw(&d, "x", &.{});
     _ = Master.read(p.m, &buf);
+    d.lock();
+    d.clear(); // Ctrl+L: what is on screen goes up into the scrollback first
+    d.unlock();
+    const gone = Master.read(p.m, &buf);
+    try std.testing.expect(std.mem.count(u8, gone, "\n") == 14 and std.mem.indexOf(u8, gone, "\n\x1b[2J") != null);
+    d.lock();
+    d.clear(); // nothing new: no rows of blanks
+    d.unlock();
+    try std.testing.expect(std.mem.indexOf(u8, Master.read(p.m, &buf), "\n") == null);
+    T.draw(&d, "x", &.{});
+    _ = Master.read(p.m, &buf);
     d.rows = 9; // a low window: a menu leaves the line in sight, and shows the chosen one
     var menu: [9]Row = undefined;
     for (&menu, 0..) |*m, i| m.* = .{ .name = ([_][]const u8{ "/m0", "/m1", "/m2", "/m3", "/m4", "/m5", "/m6", "/m7", "/m8" })[i], .on = i == 5 };

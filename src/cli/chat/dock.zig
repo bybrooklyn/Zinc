@@ -87,6 +87,7 @@ pub const Dock = struct {
     at_row: usize = 1, // the cursor in the box
     at_col: usize = 0,
     hidden: bool = false, // the cursor
+    empty: bool = false, // nothing was written since Ctrl+L
     fresh: bool = true, // the text's place is at the start of a row
     scr: ?screen.Screen = null, // the conversation, when it has a screen of its own
     held: bool = false, // much is on its way: drawn once it is all there (`hold`)
@@ -227,6 +228,7 @@ pub const Dock = struct {
             x.draw(&d.o, &d.pen, d.rows - d.h) catch {};
         } else if (whole(d.pend.items) > 0) {
             const n = whole(d.pend.items);
+            d.empty = false;
             d.print("\x1b8", .{});
             if (d.mono) Style.plainOf(d.gpa, &d.o, d.pend.items[0..n]) catch {} else d.print("{s}", .{d.pend.items[0..n]});
             d.print("\x1b7", .{});
@@ -302,7 +304,11 @@ pub const Dock = struct {
             d.anew = true;
         } else {
             d.begin();
-            d.print("\x1b[m\x1b[2J", .{});
+            d.words();
+            d.print("\x1b[m\x1b[{d};1H", .{d.rows - d.h});
+            if (!d.empty) d.addN('\n', d.rows - d.h); // up into the scrollback, not away
+            d.empty = true;
+            d.print("\x1b[2J", .{});
             d.region();
             d.send();
         }
