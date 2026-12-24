@@ -17,6 +17,12 @@ GDN state, PLE history and ring, its tokens) to `~/.zinc/cache/conv/` when:
   and the log says how many were not saved. The watchdog forces the exit at 5 s, and a
   second signal at once (exit 130).
 
+A request may say that nobody goes on with its chat (`"zinc_once": true`: `zn chat` sends it for its
+subagents, the check of a command and `/btw`; the server sets it for titles and summaries). Such a chat
+is over with its first reply that ends by itself and calls no tool. It is then never written, nor are
+the restore points it left past its system text, and its slot is the first that a new chat takes.
+Between its tool calls it is kept as any other. Asked inside a chat that is held, it changes nothing.
+
 `zn chat` saves its conversation at exit.
 
 A file is named `<hash of its tokens>-<count>.conv`. Any later prompt that extends a saved

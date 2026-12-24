@@ -195,6 +195,7 @@ test "judge: the server takes the request and can only give one of the answers" 
     defer ar.deinit();
     const a = ar.allocator();
     const body = try judge.request(a, .{ .project = "/p", .said = &.{"push it"}, .command = "git push" });
+    try testing.expect(std.mem.indexOf(u8, body, "\"zinc_once\":true") != null); // nobody asks on after it
     const req = try std.fmt.allocPrint(a, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });
     const r = try http.handleRequest(gpa, .{ .loaded_model = &session, .tokenizer = &tok, .max_tokens = 300 }, req);
     defer gpa.free(r.body);

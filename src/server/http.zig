@@ -1093,6 +1093,7 @@ pub const ReqGenParams = struct {
     raw_reasoning: bool = false,
     no_tools: bool = false, // tool_choice none: no call reaches the client
     single_call: bool = false, // parallel_tool_calls:false / disable_parallel_tool_use:true
+    once: bool = false, // zinc_once: nobody goes on with this chat once it is answered (docs/28)
 };
 
 /// Chat options this server cannot honor: n above 1, max_tokens of 0 or less
@@ -1201,6 +1202,7 @@ pub fn genParams(root: ?std.json.ObjectMap, default_max: usize, default_sample: 
     // repetition guards (OpenAI's presence/frequency, HF's multiplicative repetition):
     // accepted on every API (OpenAI, Anthropic, Responses) as extension fields; signals
     // other than temperature/top_p/top_k (Anthropic's own sampling) stay off here.
+    if (obj.get("zinc_once")) |v| out.once = v == .bool and v.bool;
     if (obj.get("zinc_no_dash")) |v| out.sample.no_dash = v == .bool and v.bool; // tok/dash.zig
     if (obj.get("presence_penalty")) |v| if (v != .null) {
         const f: f32 = switch (v) {
@@ -2164,6 +2166,8 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
             const stop_id = tok.special_to_id.get("<|im_end|>");
             lm.generation_usage = &measurements;
             defer lm.generation_usage = null;
+            lm.once = gp.once;
+            defer lm.once = false;
             lm.guard_repeat = feats.repeat_guard;
             lm.guard_skip = repeat_guard.toolSpan(tok);
             defer lm.guard_repeat = false;
@@ -3445,6 +3449,8 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
         };
         lm.think = if (think) |*b| b else null;
         defer lm.think = null;
+        lm.once = gp.once;
+        defer lm.once = false;
         lm.guard_repeat = feats.repeat_guard; // a looping reply ends with finish length
         lm.guard_skip = repeat_guard.toolSpan(tok); // a tool call's body is never cut
         defer lm.guard_repeat = false;
@@ -4367,6 +4373,8 @@ test "sampling settings do not carry over between requests" {
     try std.testing.expectEqual(@as(u32, 0), c.sample.given);
     // /v1 rule through the real call site (applySample): any sampling field sent
     // -> no injected penalties/mode defaults; none sent -> default_sample over modes
+    for ([_][]const u8{ "{}", "{\"zinc_once\":false}", "{\"zinc_once\":\"yes\"}", "{\"zinc_once\":true}" }, 0..) |x, i|
+        try std.testing.expectEqual(i == 3, parseGenParams(alloc, x, 256, defaults).once);
     const d0 = parseGenParams(alloc, "{\"temperature\":0.3}", 256, defaults);
     const d = applySample(d0.sample, defaults, true, false, turn_mode.features(.{ .mode = .api }));
     try std.testing.expectEqual(@as(f32, 0.3), d.temperature);

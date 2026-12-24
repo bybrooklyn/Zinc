@@ -96,6 +96,7 @@ pub fn request(a: Allocator, x: Case) ![]u8 {
     return std.json.Stringify.valueAlloc(a, .{
         .messages = [_]M{ .{ .role = "system", .content = system }, .{ .role = "user", .content = text } },
         .stream = false,
+        .zinc_once = true,
         .temperature = 0,
         .max_tokens = 24,
         .chat_template_kwargs = .{ .enable_thinking = false },

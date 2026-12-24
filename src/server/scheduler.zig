@@ -653,6 +653,8 @@ pub const Scheduler = struct {
 
     pub fn begin(s: *Scheduler, t: *Ticket, slot: usize) !void {
         const ss = s.sessionOf(slot);
+        // asked once, in a slot of its own (one that goes on in another chat's slot is that chat's)
+        if (!t.once) ss.aside = .no else if (ss.aside != .no or (ss.history.items.len == 0 and ss.snap == null)) ss.aside = .going;
         if (ss.disk) |*d| d.saver = &s.saver;
         ss.st.dev = null; // decode steps go through batch_dev
         @import("../engine/prefill_dev.zig").endBufs(&ss.st); // another prompt's, between its slices: room for this one
@@ -1473,8 +1475,20 @@ pub const Scheduler = struct {
             t.grow.deinit(s.gpa);
             t.owned.deinit(s.gpa);
         }
-        if (!t.slot_released) s.slots.release(t.slot); // parked: already free
+        if (!t.slot_released) {
+            const ss = s.sessionOf(t.slot);
+            if (ss.aside == .going and answered(t, ss)) ss.aside = .over;
+            s.slots.release(t.slot);
+        } // (parked: already free)
         t.slot_released = false;
+    }
+
+    /// Whether t's reply came to its own end and asks for no tool: a chat asked once is over then. (Not
+    /// one that was cut: at a thinking cap the same reply goes on in another ticket.)
+    fn answered(t: *const Ticket, ss: *const Session) bool {
+        if (!t.ended or t.truncated or t.cancel.load(.acquire) or ss.history.items.len < t.prompt.len) return false;
+        const k = t.guard_skip orelse return true;
+        return std.mem.indexOfScalar(u32, ss.history.items[t.prompt.len..], k.open) == null;
     }
 
     /// The last touch of t: its connection may free it once done is set. A refusal keeps
@@ -1506,6 +1520,7 @@ fn now(io: std.Io) u64 {
 test {
     _ = @import("scheduler_test.zig");
     _ = @import("defer_sched_test.zig");
+    _ = @import("once_sched_test.zig");
     _ = @import("stop_sched_test.zig");
     _ = @import("guard_sched_test.zig");
     _ = @import("think_sched_test.zig");

@@ -581,6 +581,8 @@ test "coder: a subagent works in a conversation of its own, and only its answer 
     try has(s[1], s[0][from..to]);
     try has(s[2], "the secret line");
     try has(s[2], "A subagent has no subagents");
+    // the server need not keep it; the chat it does
+    for (s, 0..) |x, i| try testing.expectEqual(i == 1 or i == 2, std.mem.indexOf(u8, x, "\"zinc_once\":true") != null);
     try has(s[3], "It is 41, a.txt:2.");
     try testing.expect(std.mem.indexOf(u8, s[3], "the secret line") == null);
     try testing.expectEqual(@as(usize, 4), g.c.convo.msgs.items.len);

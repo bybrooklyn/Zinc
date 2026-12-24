@@ -638,6 +638,8 @@ const Gen = struct {
         defer lm.think = null;
         var live: Live = .{ .a = a, .tok = g.tok, .dec = .initWithThinking(a, g.thinking), .sink = sink, .fd = g.fd, .filt = .{ .stops = g.gp.stops }, .end_think = if (g.thinking) g.tok.special_to_id.get("</think>") else null };
         // the repeat guard may end a looping reply (harness and API turns, turn_mode)
+        lm.once = g.gp.once;
+        defer lm.once = false;
         lm.guard_repeat = g.guard_repeat;
         lm.guard_skip = repeat_guard.toolSpan(g.tok); // a tool call's body is never cut
         defer lm.guard_repeat = false;

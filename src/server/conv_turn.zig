@@ -834,6 +834,8 @@ fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, 
     const lm = try http.sessionFor(cfg, prompt.ids, &.{});
     defer http.doneWith(cfg);
     if (prompt.ids.len + 12 >= lm.max_context) return error.ContextTooLong;
+    lm.once = true;
+    defer lm.once = false;
     const ids = try lm.generate(a, prompt.ids, 12, tok.special_to_id.get("<|im_end|>"), .{ .temperature = 0 });
     demote(cfg, prompt.ids);
     return clean(try tok.decode(a, afterThink(tok, ids))) orelse fallbackTitle(msgs);

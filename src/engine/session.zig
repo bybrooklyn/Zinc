@@ -151,6 +151,12 @@ pub const Session = struct {
     /// With guard_repeat: the tool-call span the guard skips (repeat_guard.toolSpan); it
     /// does nothing without guard_repeat, so callers leave it set.
     guard_skip: ?repeat_guard.Skip = null,
+    /// The request says that nobody goes on with its chat once it is answered ("zinc_once":
+    /// a subagent, a check). The scheduler's slot sessions hold `aside` instead.
+    once: bool = false,
+    /// The chat held was asked so: `going` between its tool calls, `over` once it has its
+    /// answer. Then its state is in no one's way and is never filed.
+    aside: enum { no, going, over } = .no,
     /// Repetition guard (tok/repeat_guard.zig): a looping reply ends cleanly with
     /// `looping` set. Owned by the session while generating.
     guard: ?*repeat_guard.Guard = null,
@@ -222,6 +228,7 @@ pub const Session = struct {
     /// Whether saveConv has a state to file.
     pub fn convPending(self: *const Session) bool {
         const cs = self.conv orelse return false;
+        if (self.aside == .over) return false;
         const sn = if (self.snap) |*x| x else return false;
         const n = self.snap_tokens.items.len;
         return n >= cs.min_tokens and n != self.conv_saved and n == sn.pos and sn.spans_len == 0 and !sn.kv_f32;
@@ -398,7 +405,10 @@ pub const Session = struct {
 
         fn put(p: *anyopaque, snap: Snapshot) void {
             const x: *Inside = @ptrCast(@alignCast(p));
-            x.ss.prefixes.?.adopt(snap, x.prompt[0..snap.pos], .periodic) catch {};
+            const pc = x.ss.prefixes.?;
+            pc.aside = x.ss.asideAt(x.prompt, snap.pos);
+            defer pc.aside = false;
+            pc.adopt(snap, x.prompt[0..snap.pos], .periodic) catch {};
         }
     };
 
@@ -461,7 +471,18 @@ pub const Session = struct {
 
     /// File the state as the end of prompt[0..pos] (not one kv_room switched to NVFP4).
     pub fn share(self: *Session, prompt: []const u32, kind: prefix_cache.Kind) void {
-        if (self.st.kv_codec == self.kv_base) self.prefixes.?.putKind(&self.st, prompt[0..self.st.pos], kind) catch {};
+        if (self.st.kv_codec != self.kv_base) return;
+        const pc = self.prefixes.?;
+        pc.aside = self.asideAt(prompt, self.st.pos);
+        defer pc.aside = false;
+        pc.putKind(&self.st, prompt[0..self.st.pos], kind) catch {};
+    }
+
+    /// Whether prompt[0..pos] is of no use to another chat: past the system text of one that
+    /// nobody goes on with.
+    fn asideAt(self: *const Session, prompt: []const u32, pos: usize) bool {
+        if (self.aside == .no) return false;
+        return pos > if (self.turn) |t| prefix_cache.turnMarks(prompt, t)[1] else 0;
     }
 
     pub const Warmed = enum { held, disk, prefilled };

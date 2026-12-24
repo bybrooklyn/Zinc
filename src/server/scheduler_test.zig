@@ -56,6 +56,9 @@ pub const Client = struct {
     stops: @FieldType(Session, "stops") = .{}, // its stop strings, as serve's filter sees them
     watch: @import("stops.zig").Watch = .{},
     guard_repeat: bool = false,
+    once: bool = false, // zinc_once
+    calls: ?u32 = null, // the token that opens a tool call
+    stop_id: ?u32 = null,
     // results
     got: std.ArrayList(u32) = .empty,
     err: ?anyerror = null,
@@ -82,6 +85,8 @@ pub const Client = struct {
         f.images = c.images;
         f.stops = c.stops;
         f.guard_repeat = c.guard_repeat;
+        f.once = c.once;
+        if (c.calls) |o| f.guard_skip = .{ .open = o, .close = o };
         c.watch = .{ .tok = c.stops.tok, .filt = .{ .stops = c.stops.list } };
         defer c.watch.deinit(testing.allocator);
         f.limit = c.limit;
@@ -93,7 +98,7 @@ pub const Client = struct {
             }
         };
         f.st.chunk_hook = .{ .ctx = c, .f = Gone.hook };
-        _ = f.generateStream(testing.allocator, c.prompt, c.max, null, c.params, c, onToken) catch |e| {
+        _ = f.generateStream(testing.allocator, c.prompt, c.max, c.stop_id, c.params, c, onToken) catch |e| {
             c.err = e;
         };
         c.truncated = f.truncated;

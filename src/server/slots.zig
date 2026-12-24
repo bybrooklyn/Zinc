@@ -175,9 +175,11 @@ pub const Slots = struct {
         return shared > std.mem.indexOfScalarPos(u32, prompt, first + 1, turn) orelse prompt.len;
     }
 
-    /// The idle chat that a new one replaces: the one unused for longest. But that may be the chat that
-    /// waits for its subagents: when it is long and not on disk, the oldest at most half as long goes.
+    /// The idle chat that a new one replaces: one that is over, else the one unused for longest. But that
+    /// may be the chat that waits for its subagents: when it is long and not on disk, the oldest at most
+    /// half as long goes.
     fn leaving(self: *Slots, lru: ?usize) ?usize {
+        if (self.ended()) |i| return i;
         const old = lru orelse return null;
         const x = &self.sessions[old].?;
         if (x.history.items.len < side_keep_min_tokens or onDisk(x)) return old;
@@ -187,6 +189,15 @@ pub const Slots = struct {
             if (at == null or self.stats[i].used < self.stats[at.?].used) at = i;
         };
         return at orelse old;
+    }
+
+    /// The idle slot, unused for longest, whose chat has its answer and that nobody goes on with.
+    fn ended(self: *Slots) ?usize {
+        var at: ?usize = null;
+        for (self.sessions, 0..) |*s, i| if (s.*) |*x| {
+            if (!self.busy[i] and x.aside == .over and (at == null or self.stats[i].used < self.stats[at.?].used)) at = i;
+        };
+        return at;
     }
 
     fn pickWith(self: *Slots, prompt: []const u32, images: []const Image, spec: bool) !usize {
@@ -237,11 +248,11 @@ pub const Slots = struct {
         // victim is taken instead, exactly as before this pick existed.
         const per0 = if (lcp_only) engine.kv_room.startCost(self.model) else 0;
         const snap0 = if (lcp_only) (if (self.sessions[best.?]) |*x| (if (x.snap == null) stateBytes(x) else 0) else 0) else 0;
-        const tight = lcp_only and free == null and self.usedBytes() +| (prompt.len - best_len) * per0 +| snap0 > self.budget;
+        const tight = lcp_only and self.sessions[best.?].?.aside != .over and free == null and self.usedBytes() +| (prompt.len - best_len) * per0 +| snap0 > self.budget;
         const i = if (lcp_only and free != null)
             free.?
         else if (tight and lru != null)
-            lru.?
+            self.ended() orelse lru.?
         else
             best orelse free orelse self.leaving(lru) orelse return error.AllBusy;
         if (spec) { // room for the prefill without evicting anyone, in budget and in RAM
@@ -449,14 +460,20 @@ pub const Slots = struct {
         while (self.usedBytes() +| extra > self.budget) {
             var victim: ?usize = null;
             var short: ?usize = null;
+            var over: ?usize = null; // a chat nobody goes on with
             var idle: usize = 0;
             for (self.sessions, 0..) |s, i| {
                 if (s == null or i == keep or self.busy[i]) continue;
                 idle += 1;
+                if (s.?.aside == .over) over = i;
                 if (victim == null or self.stats[i].used < self.stats[victim.?].used) victim = i;
                 if (self.stats[i].tokens < side_keep_min_tokens and (short == null or self.stats[i].used < self.stats[short.?].used)) short = i;
             }
             const v = victim orelse return;
+            if (over) |x| {
+                self.evict(x);
+                continue;
+            }
             if (side) {
                 if (short) |sv| {
                     self.evict(sv);
@@ -504,9 +521,10 @@ pub const Slots = struct {
     }
 };
 
-/// The chat's end-of-prompt state is in the conversation store: only a read to bring it back.
+/// The chat's end-of-prompt state is in the conversation store: only a read to bring it back. Or
+/// nobody goes on with it.
 pub fn onDisk(x: *const Session) bool {
-    return x.conv != null and x.conv_saved > 0 and x.conv_saved == x.snap_tokens.items.len;
+    return x.aside == .over or x.conv != null and x.conv_saved > 0 and x.conv_saved == x.snap_tokens.items.len;
 }
 
 fn nowNs() u64 {

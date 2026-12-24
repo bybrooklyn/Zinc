@@ -100,6 +100,7 @@ pub const Btw = struct {
         r.conv_id = "";
         r.resumed_conv_id = null;
         r.ahead = null;
+        r.once = true;
         r.max_tokens = 500;
         var c: convo.Convo = .init(b.gpa);
         defer c.deinit();

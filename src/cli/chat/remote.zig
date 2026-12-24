@@ -64,6 +64,8 @@ pub const Remote = struct {
 
     /// this reply may call no tool (shorten.zig)
     no_calls: bool = false,
+    /// nobody goes on with this conversation once it is answered: the server need not keep it
+    once: bool = false,
 
     /// Who answers when it is not this server but a provider's model; `as`: this one, for a
     /// subagent, whatever the chat uses. `bare`: conn.Opts.
@@ -255,6 +257,7 @@ pub const Remote = struct {
             };
             try w.writeAll("],");
         };
+        if (r.once) try w.writeAll("\"zinc_once\":true,");
         if (r.no_calls) try w.writeAll("\"tool_choice\":\"none\",");
         try w.writeAll("\"zinc_no_dash\":true,");
         if (r.seed) |s| try w.print("\"seed\":{d},", .{@as(i64, @bitCast(s))});
@@ -626,6 +629,11 @@ test "the request carries the settings and the conversation" {
         c.think = t;
         try std.testing.expect(std.mem.endsWith(u8, try r.body(a, &c), (try c.toJson(a))[3..]));
     }
+    // a subagent's conversation ends with its answer
+    try std.testing.expect(v.object.get("zinc_once") == null);
+    r.once = true;
+    try std.testing.expect((try std.json.parseFromSliceLeaky(std.json.Value, a, try r.body(a, &c), .{})).object.get("zinc_once").?.bool);
+    r.once = false;
     // the opt-in is on by default and off once the context proved too small for it
     try std.testing.expect(v.object.get("zinc_tools").?.bool);
     r.tools = false;

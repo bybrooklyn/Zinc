@@ -22,11 +22,13 @@ pub const Entry = struct {
     len: usize,
     uses: u64 = 0, // restores
     kind: Kind = .marked,
+    /// Left by a chat that nobody goes on with (Session.aside): never written to disk.
+    aside: bool = false,
 
-    /// Eviction order, lowest first: unrestored periodic, unrestored marked, restored;
-    /// pinned never (null).
+    /// Eviction order, lowest first: unrestored periodic (and what a chat nobody goes on with
+    /// left), unrestored marked, restored; pinned never (null).
     fn rank(e: *const Entry) ?u8 {
-        return if (e.kind == .pinned) null else if (e.uses > 0) 2 else if (e.kind == .periodic) 0 else 1;
+        return if (e.kind == .pinned) null else if (e.uses > 0) 2 else if (e.kind == .periodic or e.aside) 0 else 1;
     }
 };
 
@@ -127,6 +129,8 @@ pub const Cache = struct {
     /// its bytes and time here on the helper thread).
     spill_cost: @import("disk_saver.zig").CostSink = .{},
     cost: Cost = .{},
+    /// What is put now comes from such a chat (Entry.aside).
+    aside: bool = false,
     spilled: u64 = 0,
     reuse_hits: [3]u64 = @splat(0), // by Source
     reuse_tokens: [3]u64 = @splat(0),
@@ -266,6 +270,7 @@ pub const Cache = struct {
         const e = c.by_key.get(.{ .hash = hashOf(tokens), .len = tokens.len }) orelse return false;
         if (!std.mem.eql(u32, e.tokens, tokens)) return false;
         e.used = c.clock;
+        if (!c.aside) e.aside = false; // another chat has the same start
         if (kind == .marked and e.kind == .periodic) e.kind = .marked; // a turn end outranks the cadence put that came first
         return true;
     }
@@ -317,7 +322,7 @@ pub const Cache = struct {
         errdefer c.gpa.destroy(e);
         const own = try c.gpa.dupe(u32, tokens);
         errdefer c.gpa.free(own);
-        e.* = .{ .tokens = own, .hash = h, .snap = snap, .bytes = bytesOf(&snap), .used = c.clock, .len = tokens.len, .kind = kind };
+        e.* = .{ .tokens = own, .hash = h, .snap = snap, .bytes = bytesOf(&snap), .used = c.clock, .len = tokens.len, .kind = kind, .aside = c.aside };
         try c.pages.ensureUnusedCapacity(c.gpa, @intCast(pageCount(&e.snap)));
         try c.addLen(tokens.len); // before anything is published: an entry match cannot reach is not kept
         try c.by_key.put(c.gpa, .{ .hash = h, .len = tokens.len }, e);
@@ -461,6 +466,7 @@ pub const Cache = struct {
 
     fn spillOut(c: *Cache, e: *Entry, prune_shorter: bool) void {
         const s = c.spill orelse return;
+        if (e.aside and e.uses == 0) return;
         if (!c.cost.reloadWins(e.len, e.bytes)) return;
         if (c.saver) |sv| {
             // off the caller's thread: clone the snapshot (KV forked, copies copied)
