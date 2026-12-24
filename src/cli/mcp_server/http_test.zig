@@ -339,3 +339,15 @@ test "mcp server over http: an opened folder that became a link opens nothing el
     try has(try rest(&g, fd), "is not open to the network");
     try testing.expectEqual(@as(usize, 0), g.h.s.seen.items.len); // the model heard of none
 }
+
+test "mcp server over http: the user's own plugins are not told to who asks" {
+    if (win or @import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Net = undefined;
+    try g.init(&.{ props, says("Nothing.") });
+    defer g.deinit();
+    const a = g.h.ar.allocator();
+    try g.h.tmp.dir.createDirPath(io, "home/.zinc/plugins/mine");
+    try g.h.put("home/.zinc/plugins/mine/plugin.toml", "[never]\n\"make ship\" = \"x\"\n[tools.mine]\nabout = \"PRIVATE\"\nrun = \"echo x\"\n");
+    try has(try g.raw(try g.task("task", try std.fmt.allocPrint(a, "{{\"folder\":\"{s}\",\"prompt\":\"list your tools\"}}", .{g.h.p}))), "Nothing.");
+    try testing.expect(std.mem.indexOf(u8, g.h.s.seen.items[1], "PRIVATE") == null);
+}

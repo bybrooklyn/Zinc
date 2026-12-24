@@ -541,7 +541,7 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
   for: one made here opens nothing else. `key remove NAME` takes it back at once and stops its task.
 - Only folders that were opened, with all in them, by their real path: one that becomes a link opens
   nothing else. `folder remove` stops the tasks in it. The agent reads nothing outside the project then,
-  has none of the user's skills or own instructions, and a sandbox HOME of its own. A key sees only
+  has none of the user's skills, plugin tools or own instructions, and a sandbox HOME of its own. A key sees only
   the sessions it began.
 - `Host` has to be this computer's own name or address, a foreign `Origin` or a proxy's header is
   refused (403). Limits: 1 MiB a message, 16 KB of headers, 24 connections, 120 requests a minute, 3

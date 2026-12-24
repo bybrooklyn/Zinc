@@ -216,6 +216,11 @@ const Work = struct {
         if (w.env.net != null) {
             k.fenced = true;
             if (k.cache) |p| k.cache = try std.fmt.allocPrint(a, "{s}-net", .{p}); // none of what the user's own builds left
+            // the user's own plugins only say no here: their tools are not told to who asks
+            if (k.plugins.tools.len > 0) {
+                const p: @TypeOf(k.plugins) = @import("../chat/plugins.zig").find(a, io, "", w.root, k.allow_file, &coder.taken) catch .{};
+                k.plugins.tools = p.tools;
+            }
         }
         var c = x.chat(.{ .remote = &r });
         defer c.deinit(); // before the project's: it still uses that
