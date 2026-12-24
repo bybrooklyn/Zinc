@@ -365,6 +365,7 @@ pub const Chat = struct {
             defer c.gpa.free(said);
             if (said.len > 0) try c.note("{s}", .{said});
         }
+        if (c.coder) |k| if (k.no_run.len > 0) try c.note("{s}.", .{k.no_run});
         try mcp_zig.offer(c);
         try c.offerHooks();
         if (c.coder) |k| for (k.plugins.faults) |f| try c.fail("{s}", .{f});

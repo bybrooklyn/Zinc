@@ -51,6 +51,8 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
     return all[@as(u3, @bitCast(with))];
 }
 
+const mac = @import("builtin").os.tag == .macos;
+const win = @import("builtin").os.tag == .windows;
 const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
@@ -60,8 +62,12 @@ const skill_json =
     \\{"type":"function","function":{"name":"skill","description":"Load a skill: its instructions, and leave to read its folder.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
 ;
 
-const run_json =
+const run_json = if (win) win_json else
     \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: build, test, git, installs, downloads, anything search cannot do. A sandbox: the web works and other folders can be read when the command names them; this computer's services, the local network and the user's logins do not. Processes left behind end with the command. Over 32 KB of output keeps its start and end, and says where all of it is saved: read_file it. Paths show without the project's folder.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins: git push, gh, changing another folder, a program with a window or its own data"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"},"timeout":{"type":"integer","description":"seconds to wait for it, 120 if not given; then it goes on in the background"}},"required":["command"]}}}
+;
+
+const win_json =
+    \\{"type":"function","function":{"name":"run_command","description":"Run a PowerShell command in the project's folder: build, test, git, anything search cannot do. A sandbox: no network, and nothing of the user's outside the project. Processes left behind end with the command. Over 32 KB of output keeps its start and end, and says where all of it is saved: read_file it. Paths show without the project's folder.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins and network: git push, gh, installs, downloads, changing another folder"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"},"timeout":{"type":"integer","description":"seconds to wait for it, 120 if not given; then it goes on in the background"}},"required":["command"]}}}
 ;
 
 const background_json =
@@ -116,7 +122,6 @@ pub fn system(a: Allocator, root: []const u8, with_run: bool, with_user: bool) !
     , .{ root, if (with_user) ask_part else "", if (with_run) run_how else "", if (with_run) run_part else "" });
 }
 
-const mac = @import("builtin").os.tag == .macos;
 const ask_part = " When the request can mean different things, or before a big change that could go more than one way, ask with ask_user: one round of good questions beats a wrong guess.";
 
 const run_how =
@@ -136,6 +141,10 @@ const run_part =
     \\
     \\
     \\This is macOS: sed, date, stat and find are BSD's, not GNU's. In a command /tmp is shut. Your own folder for scratch files is $TMPDIR there, and /tmp to read_file. A server of yours may use the usual ports of development servers and any that stands in the command, but not port 0.
+else if (win)
+    \\
+    \\
+    \\This is Windows, and commands are PowerShell's, not bash's: Get-Content x -Tail 40, $env:NAME, ; between commands. They have no network: what needs it runs with outside set. Your own folder for scratch files is $env:TEMP in a command, and /tmp to read_file.
 else
     "");
 
@@ -143,6 +152,7 @@ pub const Coder = struct {
     project: Project,
     cache: ?[]const u8 = null, // the sandbox's HOME (shell.zig); null: no run_command
     tmp: ?[]const u8 = null, // its /tmp, for this chat
+    no_run: []const u8 = "", // why there are no commands: said once at the start
     user: bool = false, // somebody sits at the box, to be asked
     end_ns: ?i64 = null, // -p's time limit, on the awake clock
     mode: Mode = .manual,
@@ -424,7 +434,7 @@ pub const Coder = struct {
     }
 
     fn readOne(c: *Coder, a: Allocator, path_: []const u8, from: usize, lines: usize) !Result {
-        const path = if (mac) try c.ofTmp(a, path_) else path_;
+        const path = if (mac or win) try c.ofTmp(a, path_) else path_;
         const in = try c.ofSkill(a, path);
         var folder = if (in) |s| blk: {
             const k = c.skills.all[s.i];
@@ -437,7 +447,7 @@ pub const Coder = struct {
         return r;
     }
 
-    /// macOS: a command's folder for scratch files by the names it has there, as /tmp.
+    /// Not on Linux: a command's folder for scratch files by the names it has there, as /tmp.
     fn ofTmp(c: *const Coder, a: Allocator, path: []const u8) ![]const u8 {
         for ([_][]const u8{ shell_zig.own_tmp, "${TMPDIR}", c.tmp orelse return path }) |n|
             if (places.within(path, n)) return std.mem.concat(a, u8, &.{ "/tmp", path[n.len..] });
@@ -668,6 +678,8 @@ pub const Coder = struct {
     /// Null: it runs. What always asks has no keys, so "always" is not offered for it, and a
     /// saved one does not help it.
     pub fn weigh(c: *Coder, a: Allocator, cmd: []const u8, outside: bool, first: []const u8, sink: Sink) !?Question {
+        // (nothing here reads PowerShell, and /undo does not see there what a command did)
+        if (comptime win) return .{ .why = "On Windows Zinc asks before each command: /undo cannot take back what one does." };
         const manual = c.mode == .manual;
         const in = c.where(true);
         const out = c.where(false);
@@ -928,8 +940,8 @@ pub fn ownTmp(a: Allocator, io: std.Io, dir: []const u8) ![]const u8 {
         var it = d.iterate();
         while (it.next(io) catch null) |e| {
             const pid = std.fmt.parseInt(u31, e.name, 10) catch continue;
-            if (mac) {
-                if (!@import("../../tools/undo.zig").alive(pid)) d.deleteTree(io, e.name) catch {};
+            if (mac or win) {
+                if (!(if (win) @import("../../sys/win_proc.zig").isZn(pid) else @import("../../tools/undo.zig").alive(pid))) d.deleteTree(io, e.name) catch {};
                 continue;
             }
             var b: [32]u8 = undefined; // (Linux has /proc)

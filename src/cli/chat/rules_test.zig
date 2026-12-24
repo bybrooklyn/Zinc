@@ -177,6 +177,9 @@ test "rules: outside the sandbox" {
     bad += try g.all(true, run, &.{ "ls src/*", "git log -- src/*" });
     // a repository the agent can have made, whose settings start a program
     try g.tmp.dir.writeFile(io, .{ .sub_path = "h/p/sub/.git/config", .data = "[core] fsmonitor = ./x\n" });
+    // macOS' own ways to change the computer
+    bad += try g.all(true, ask, &.{ "diskutil eraseDisk APFS x disk2", "csrutil disable", "tccutil reset All", "dscl . -create /Users/x" });
+    bad += try g.all(true, judge, &.{ "launchctl kickstart gui/501/x", "softwareupdate -i -a", "brew install x", "networksetup -setdnsservers Wi-Fi 1.1.1.1" });
     bad += try g.all(true, ask, &.{ "git -C sub status", "cd sub && git log", "git add -A" });
     bad += try g.all(true, run, &.{"git status"});
     // what it cannot follow, and what reaches further: read by the judge

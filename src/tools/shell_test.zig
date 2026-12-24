@@ -61,6 +61,7 @@ test "shell: with `tmp`, /tmp is kept between runs; without, each has its own" {
 }
 
 test "shell: a command gets none of our open files, inside or outside" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var b: Box = undefined;
     try b.init();
     defer b.deinit();

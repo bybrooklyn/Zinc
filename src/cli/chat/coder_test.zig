@@ -127,9 +127,7 @@ pub const Rig = struct {
     }
 
     pub fn deinit(g: *Rig) void {
-        _ = libc.shutdown(g.s.fd, libc.SHUT.RDWR);
-        g.t.join();
-        _ = libc.close(g.s.fd);
+        @import("../../sys/pc.zig").closeListener(g.s.fd, g.s.port, g.t);
         g.c.deinit();
         g.out.deinit();
         g.k.deinit();

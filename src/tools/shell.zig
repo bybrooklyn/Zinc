@@ -2,7 +2,7 @@
 //! folder is writable at its own path, git works but for what could start a program outside
 //! (gitbox.zig), the web is there but nothing nearer (sandbox_net.zig), and of HOME only the
 //! programs on PATH are visible. Builds keep their caches in a HOME of their own. That is Linux;
-//! shell_mac.zig keeps the same rules with macOS's own sandbox.
+//! shell_mac.zig keeps the same rules with macOS's own sandbox, shell_win.zig with Windows'.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const sandbox = @import("sandbox.zig");
@@ -23,11 +23,11 @@ const tail_max = 24 << 10; // and this much of the end, where the errors are
 const whole_max = 4 << 20; // and this much of all of it is saved for `read_file`
 var spills: std.atomic.Value(u32) = .init(0);
 pub const guest_home = "/zn-home";
-pub const own_tmp = if (mac) "$TMPDIR" else "/tmp"; // what a command calls its own folder for scratch files
+pub const own_tmp = if (mac) "$TMPDIR" else if (win) "$env:TEMP" else "/tmp"; // what a command calls its own folder for scratch files
 
 /// Null when commands run in a sandbox here, else why not. Without one there are no commands.
 pub fn check(gpa: Allocator, io: std.Io) ?[]const u8 {
-    return if (comptime mac) @import("shell_mac.zig").check(gpa, io) else sandbox.check(gpa, io);
+    return if (comptime mac) @import("shell_mac.zig").check(gpa, io) else if (comptime win) @import("shell_win.zig").check(gpa, io) else sandbox.check(gpa, io);
 }
 
 pub const Options = struct {
@@ -92,8 +92,8 @@ pub const run_line = "set -o pipefail; exec 2>&1; eval \"$1\"; c=$?; [ $c = 141 
 pub const left_behind = "[A background process was still running and has been ended with this command: start and use it in one command.]";
 
 pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
-    if (win) return error.BwrapMissing;
     if (o.command.len > 100 << 10) return error.TooLarge; // one argument holds 128 KiB
+    if (comptime win) return @import("shell_win.zig").run(a, io, o);
     if (comptime mac) return @import("shell_mac.zig").run(a, io, o);
     if (o.outside) return runOutside(a, io, o);
     const bwrap = sandbox.which(a, io, "bwrap") orelse return error.BwrapMissing;
@@ -553,6 +553,9 @@ test {
     _ = @import("shell_test.zig");
     _ = @import("seatbelt.zig");
     _ = @import("mac_xcrun.zig");
+    _ = @import("psec.zig");
+    _ = @import("win_run.zig");
+    _ = @import("sandbox_try.zig");
     _ = @import("shell_mac_test.zig");
     _ = @import("jobs.zig");
     _ = @import("squeeze.zig");

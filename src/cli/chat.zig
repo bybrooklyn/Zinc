@@ -620,7 +620,9 @@ pub const Ctx = struct {
             @import("../tools/undo.zig").sweep(x.gpa, x.io, undo.base, Store.defaultDir(x.arena, x.io, x.home) catch "", std.Io.Clock.real.now(x.io).nanoseconds) catch {};
             k.allow_file = try std.fmt.allocPrint(x.arena, "{s}/{s}/allowed.json", .{ x.home, config.dataDirName(x.io, x.home) });
             // commands only in the sandbox; their HOME (build caches) is kept beside zn's own data
-            if (@import("../tools/shell.zig").check(x.gpa, x.io) == null) {
+            const why = @import("../tools/shell.zig").check(x.gpa, x.io);
+            if (@import("builtin").os.tag != .linux) k.no_run = why orelse "";
+            if (why == null) {
                 const dir = try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) });
                 k.cache = try std.fmt.allocPrint(x.arena, "{s}/run-home", .{dir});
                 k.tmp = try coder_zig.ownTmp(x.arena, x.io, try std.fmt.allocPrint(x.arena, "{s}/run-tmp", .{dir}));

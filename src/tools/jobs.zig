@@ -22,7 +22,7 @@ pub const Job = struct {
     ask_ctx: *anyopaque,
     got: anyerror!shell.Out = error.Unfinished,
     log: shell.Log = .{},
-    over: [2]std.c.fd_t = undefined, // a byte once it ended (never on Windows: `start` refuses there)
+    over: if (win) void else [2]std.c.fd_t = undefined, // a byte once it ended (Windows looks at `done`)
     done: Flag = .init(false),
     halt: Flag = .init(false),
     late: bool = false, // halted by its time limit
@@ -38,11 +38,10 @@ pub const Job = struct {
     }
 
     fn work(j: *Job) void {
-        if (comptime win) return;
         j.got = shell.run(j.ar.allocator(), j.io, j.o);
         j.done.store(true, .release);
         const ring = on_end;
-        _ = std.c.write(j.over[1], "x", 1);
+        if (comptime !win) _ = std.c.write(j.over[1], "x", 1);
         if (ring) |f| f(); // (`j` can be gone by now)
     }
 
@@ -85,10 +84,11 @@ pub const Job = struct {
 
     /// Ends it and frees it. Its thread sees the wish within 50 ms.
     pub fn drop(j: *Job) void {
-        if (comptime win) return;
         j.halt.store(true, .release);
         j.thread.join();
-        for (j.over) |fd| _ = std.c.close(fd);
+        if (comptime !win) for (j.over) |fd| {
+            _ = std.c.close(fd);
+        };
         var ar = j.ar;
         ar.deinit();
     }
@@ -122,7 +122,6 @@ pub const Jobs = struct {
     }
 
     pub fn start(s: *Jobs, name: []const u8, o: shell.Options) !*Job {
-        if (comptime win) return error.BwrapMissing;
         var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         errdefer ar.deinit();
         const a = ar.allocator();
@@ -142,8 +141,8 @@ pub const Jobs = struct {
         j.o.stop_ctx = j;
         j.o.timeout_s = 24 * 3600; // `wait` has the limit
         j.o.log = &j.log;
-        if (std.c.pipe(&j.over) != 0) return error.SystemResources;
-        errdefer for (j.over) |fd| {
+        if (comptime !win) if (std.c.pipe(&j.over) != 0) return error.SystemResources;
+        errdefer if (comptime !win) for (j.over) |fd| {
             _ = std.c.close(fd);
         };
         j.ar = ar;
@@ -153,15 +152,16 @@ pub const Jobs = struct {
 
     /// Until it ends (true: read `got`, then `drop` it) or goes to the background (false).
     pub fn wait(s: *Jobs, j: *Job, w: Wait) !bool {
-        if (comptime win) return true;
         if (w.leave != null) s.key.store(false, .release); // pressed before this one
         s.waits.store(w.leave != null, .release);
         defer s.waits.store(false, .release);
         var end = clock(s.io) + @as(i64, w.limit_s) * 1000;
         var was = clock(s.io);
         while (!j.done.load(.acquire)) {
-            var fds = [_]std.posix.pollfd{.{ .fd = j.over[0], .events = std.posix.POLL.IN, .revents = 0 }};
-            _ = std.c.poll(&fds, fds.len, 50);
+            if (comptime win) std.Io.sleep(s.io, .fromMilliseconds(15), .awake) catch {} else {
+                var fds = [_]std.posix.pollfd{.{ .fd = j.over[0], .events = std.posix.POLL.IN, .revents = 0 }};
+                _ = std.c.poll(&fds, fds.len, 50);
+            }
             const now = clock(s.io);
             defer was = now;
             j.lock();
