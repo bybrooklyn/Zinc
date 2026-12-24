@@ -949,6 +949,80 @@ test "gptq trellis pair: one walk gives a 4-bit and a 3-bit file; layer chunks g
     }
 }
 
+test "the walk's BF16 experts on the GPU match the CPU (random weights)" {
+    const a = testing.allocator;
+    const gpu = mz.Gpu.init(a, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    const gq = @import("gptq_gpu.zig");
+    const moe = @import("moe.zig");
+    const dev = gq.Dev.init(a) orelse return error.SkipZigTest;
+    defer dev.deinit();
+    var ckpt = mz.Checkpoint.init(a);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(mz.testdata.model);
+    var model = try mz.Model.init(a, &ckpt, mz.testdata.config);
+    defer model.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    // the real expert's shape, over tile edges (64 rows) and with an unused expert
+    const H = 2048;
+    const I = 512;
+    const E = 5;
+    const n = 150;
+    const k = 2;
+    var c = model.cfg;
+    c.hidden_size = H;
+    c.moe_inter = I;
+    c.num_experts = E;
+    c.top_k = k;
+    var prng = std.Random.DefaultPrng.init(2412);
+    const rnd = prng.random();
+    const w = try al.alloc(u16, E * 3 * I * H);
+    for (w) |*v| v.* = @intCast(@as(u32, @bitCast(rnd.floatNorm(f32) * 0.02)) >> 16);
+    const bytes = std.mem.sliceAsBytes(w);
+    var m = model.layers[0].moe;
+    m.bp = null;
+    m.q_gate_up = null;
+    m.q_down = null;
+    m.gate_up = .{ .enc = .bf16, .rows = E * 2 * I, .cols = H, .data = bytes[0 .. E * 4 * I * H] };
+    m.down = .{ .enc = .bf16, .rows = E * H, .cols = I, .data = bytes[E * 4 * I * H ..] };
+    var b = try moe.Batch.init(al, &c, n);
+    for (0..n) |t| {
+        b.sel[t * k] = @intCast(t % 3); // expert 4 stays unused
+        b.sel[t * k + 1] = 3;
+        b.wts[t * k] = rnd.float(f32);
+        b.wts[t * k + 1] = if (t % 10 == 0) 0 else rnd.float(f32);
+    }
+    const x = try al.alloc(f32, n * H);
+    for (x) |*v| v.* = rnd.floatNorm(f32);
+    var st = try mz.State.init(a, &model);
+    defer st.deinit();
+    st.bf16_experts = true;
+    var fwd = gq.Experts.init(a, dev, bytes.len) orelse return error.SkipZigTest;
+    defer fwd.deinit();
+    var base: usize = 0;
+    var out: [2][]f32 = undefined;
+    var cols: [2]gl.Collector = undefined;
+    for (&out, &cols, 0..) |*o, *col, i| {
+        o.* = try al.alloc(f32, n * H);
+        col.* = try gl.Collector.init(al, &model, &base);
+        col.k = k;
+        col.H = H;
+        col.I = I;
+        st.collect = col.hook();
+        st.xfwd = if (i == 1) &fwd else null;
+        moe.batchChosen(&c, &st, &m, 0, &b, n, x, o.*);
+    }
+    try testing.expect(!fwd.off and fwd.layer == 0);
+    for (out[0], out[1]) |p, q| try testing.expectApproxEqAbs(p, q, 1e-4 * (1 + @abs(p)));
+    for (0..E) |e| {
+        try testing.expectEqualSlices(u32, cols[0].tok[e].items, cols[1].tok[e].items);
+        try testing.expectEqualSlices(f32, cols[0].xs[e].items, cols[1].xs[e].items);
+        for (cols[0].act[e].items, cols[1].act[e].items) |p, q| try testing.expectApproxEqAbs(p, q, 1e-4 * (1 + @abs(p)));
+    }
+}
+
 test "a per-expert plan whose kind table outgrows the header buffer is refused, not written past it" {
     const a = testing.allocator;
     var arena = std.heap.ArenaAllocator.init(a);

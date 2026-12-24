@@ -479,6 +479,20 @@ fn chosen(c: *const Config, st: *State, m: *const Moe, li: usize, b: *const Batc
         }
     }
 
+    if (st.xfwd) |g| if (st.bf16_experts and st.calib == null and st.weight_probe == null) {
+        const t0 = Gpu.now();
+        if (g.run(li, m.gate_up, m.down, b.start[0 .. E + 1], b.order[0..b.start[E]], b.wts[0 .. n * k], x[0 .. n * H], out_.?[0 .. n * H])) |act| {
+            if (st.collect) |h| for (0..E) |e| {
+                const slots = b.order[b.start[e]..b.start[e + 1]];
+                if (slots.len == 0) continue;
+                for (slots, 0..) |slot, j| @memcpy(b.xs[j * H ..][0..H], x[(slot / k) * H ..][0..H]);
+                h.expert(h.ctx, e, slots, b.xs[0 .. slots.len * H], act[b.start[e] * I ..][0 .. slots.len * I]);
+            };
+            st.expert_ns += Gpu.now() - t0;
+            return;
+        }
+    };
+
     const q = !st.bf16_experts and !layerIsBf16(li) and m.q_gate_up != null;
     const W = matmat.W;
     const wgu: W = if (q) .{ .q = m.q_gate_up.? } else .{ .m = m.gate_up };

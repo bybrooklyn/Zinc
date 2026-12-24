@@ -4,6 +4,7 @@
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
+const Mat = @import("mat.zig").Mat;
 
 const ptx: [:0]const u8 = @embedFile("../gpu/gptq.ptx");
 
@@ -11,11 +12,16 @@ const trans_a: u32 = 1;
 const trans_b: u32 = 2;
 const lower: u32 = 4;
 const zero: u32 = 8;
+const bf16: u32 = 16; // B is BF16 (another kernel)
 
 pub const Dev = struct {
     gpa: std.mem.Allocator,
     mod: hal.Module,
     gemm: hal.Func,
+    gemm16: hal.Func,
+    rows: hal.Func,
+    act: hal.Func,
+    sum: hal.Func,
     copy: hal.Func,
     rowdot: hal.Func,
     mutex: std.atomic.Mutex = .unlocked,
@@ -31,6 +37,10 @@ pub const Dev = struct {
             .gpa = gpa,
             .mod = mod,
             .gemm = B.getFunc(mod, "gq_gemm") catch return null,
+            .gemm16 = B.getFunc(mod, "gq_gemm16") catch return null,
+            .rows = B.getFunc(mod, "gq_rows") catch return null,
+            .act = B.getFunc(mod, "gq_act") catch return null,
+            .sum = B.getFunc(mod, "gq_sum") catch return null,
             .copy = B.getFunc(mod, "gq_copy") catch return null,
             .rowdot = B.getFunc(mod, "gq_rowdot") catch return null,
         };
@@ -72,7 +82,28 @@ pub const Dev = struct {
     }
 };
 
-const Name = enum { a, b, c, w, e, t, y, dot };
+const Name = enum {
+    a,
+    b,
+    c,
+    w,
+    e,
+    t,
+    y,
+    dot,
+    // Experts': a layer's weights, a chunk's inputs, slots, weights, gate_up and down outputs
+    gu,
+    dn,
+    x,
+    xs,
+    order,
+    wts,
+    at,
+    ygu,
+    act,
+    ydn,
+    out,
+};
 
 pub const Slot = struct {
     d: *Dev,
@@ -90,9 +121,10 @@ pub const Slot = struct {
         return b.p;
     }
 
-    fn up(s: *Slot, name: Name, data: []const f32) !hal.DevPtr {
-        const p = try s.buf(name, data.len * 4);
-        try B.upload(p, std.mem.sliceAsBytes(data), s.stream);
+    fn up(s: *Slot, name: Name, data: anytype) !hal.DevPtr {
+        const bytes = std.mem.sliceAsBytes(data);
+        const p = try s.buf(name, bytes.len);
+        try B.upload(p, bytes, s.stream);
         return p;
     }
 
@@ -105,7 +137,7 @@ pub const Slot = struct {
         var v = .{ a, b, c, @as(u32, @intCast(m)), @as(u32, @intCast(n)), @as(u32, @intCast(k)), @as(u32, @intCast(lda)), @as(u32, @intCast(ldb)), @as(u32, @intCast(ldc)), alpha, flags };
         var ps: [11]?*anyopaque = undefined;
         inline for (0..11) |i| ps[i] = &v[i];
-        try B.launch(s.d.gemm, .{ @intCast((n + 63) / 64), @intCast((m + 63) / 64), 1 }, .{ 256, 1, 1 }, 0, s.stream, &ps);
+        try B.launch(if (flags & bf16 != 0) s.d.gemm16 else s.d.gemm, .{ @intCast((n + 63) / 64), @intCast((m + 63) / 64), 1 }, .{ 256, 1, 1 }, 0, s.stream, &ps);
     }
 
     fn cp(s: *Slot, src: hal.DevPtr, dst: hal.DevPtr, rows: usize, cols: usize, sstride: usize, dstride: usize) !void {
@@ -113,6 +145,14 @@ pub const Slot = struct {
         var ps: [6]?*anyopaque = undefined;
         inline for (0..6) |i| ps[i] = &v[i];
         try B.launch(s.d.copy, .{ @intCast((rows * cols + 255) / 256), 1, 1 }, .{ 256, 1, 1 }, 0, s.stream, &ps);
+    }
+
+    /// A kernel with one thread per element.
+    fn flat(s: *Slot, f: hal.Func, n: usize, args: anytype) !void {
+        var v = args;
+        var ps: [args.len]?*anyopaque = undefined;
+        inline for (0..args.len) |i| ps[i] = &v[i];
+        try B.launch(f, .{ @intCast((n + 255) / 256), 1, 1 }, .{ 256, 1, 1 }, 0, s.stream, &ps);
     }
 
     /// h += X^T X (lower, as linalg.gemmLower) for x [n x d].
@@ -171,3 +211,109 @@ pub const Slot = struct {
         return .{ try s.trace(pw, ph, rows, d, out), try s.trace(pe, ph, rows, d, out) };
     }
 };
+
+/// The calibration walk's routed BF16 experts on the card (moe.chosen), one layer's weights
+/// in VRAM at a time. The sums run in another order than the CPU's: equal within rounding.
+pub const Experts = struct {
+    gpa: std.mem.Allocator,
+    s: *Slot,
+    layer: ?usize = null,
+    at: []u32 = &.{},
+    act: []f32 = &.{},
+    /// A GPU call failed: the CPU does the rest.
+    off: bool = false,
+
+    /// Room left for the Grams' slots, and for a chunk's rows.
+    const spare = 5 << 30;
+
+    /// Null when a layer's weights (`bytes`) leave too little VRAM: the CPU then.
+    pub fn init(gpa: std.mem.Allocator, d: *Dev, bytes: usize) ?Experts {
+        const m = B.memInfo() orelse return null;
+        if (m.free < bytes + spare) return null;
+        return .{ .gpa = gpa, .s = d.acquire() catch return null };
+    }
+
+    /// The slot stays the Dev's.
+    pub fn deinit(x: *Experts) void {
+        x.drop();
+        x.gpa.free(x.at);
+        x.gpa.free(x.act);
+    }
+
+    fn drop(x: *Experts) void {
+        B.syncStream(x.s.stream) catch {};
+        for (&x.s.bufs) |*b| {
+            if (b.p != 0) B.free(b.p);
+            b.* = .{};
+        }
+        x.off = true;
+    }
+
+    /// out [n x H] = the routed sums of xin [n x H] for layer li, and each routed slot's
+    /// silu(gate) * up in `order`'s order; null: nothing done, the caller's CPU path runs.
+    /// start, order, wts: moe.Batch's.
+    pub fn run(x: *Experts, li: usize, gu: Mat, dn: Mat, start: []const u32, order: []const u32, wts: []const f32, xin: []const f32, out: []f32) ?[]const f32 {
+        if (x.off or gu.enc != .bf16 or dn.enc != .bf16) return null;
+        return x.go(li, gu, dn, start, order, wts, xin, out) catch {
+            x.drop();
+            return null;
+        };
+    }
+
+    fn go(x: *Experts, li: usize, gu: Mat, dn: Mat, start: []const u32, order: []const u32, wts: []const f32, xin: []const f32, out: []f32) ![]const f32 {
+        const s = x.s;
+        const H = gu.cols;
+        const I = dn.cols;
+        const n = xin.len / H;
+        const k = wts.len / n;
+        const ns = order.len;
+        if (x.act.len < ns * I) x.act = try x.gpa.realloc(x.act, wts.len * I);
+        if (x.at.len < wts.len) x.at = try x.gpa.realloc(x.at, wts.len);
+        const at = x.at[0..wts.len];
+        @memset(at, std.math.maxInt(u32));
+        for (order, 0..) |slot, r| {
+            var i = slot / k * k;
+            while (at[i] != std.math.maxInt(u32)) i += 1;
+            at[i] = @intCast(r);
+        }
+        if (ns == 0) {
+            @memset(out, 0);
+            return x.act[0..0];
+        }
+        if (x.layer != li) {
+            x.layer = null;
+            gu.willNeed();
+            dn.willNeed();
+            _ = try s.up(.gu, gu.data);
+            _ = try s.up(.dn, dn.data);
+            x.layer = li;
+        }
+        const pgu = s.bufs[@backingInt(Name.gu)].p;
+        const pdn = s.bufs[@backingInt(Name.dn)].p;
+        const px = try s.up(.x, xin);
+        const po = try s.up(.order, order);
+        const pw = try s.up(.wts, wts);
+        const pat = try s.up(.at, at);
+        const xs = try s.buf(.xs, ns * H * 4);
+        const ygu = try s.buf(.ygu, ns * 2 * I * 4);
+        const act = try s.buf(.act, ns * I * 4);
+        const ydn = try s.buf(.ydn, ns * H * 4);
+        const po2 = try s.buf(.out, n * H * 4);
+        try s.flat(s.d.rows, ns * H, .{ px, po, xs, num(ns), num(k), num(H) });
+        for (start[0 .. start.len - 1], start[1..], 0..) |a, b, e| {
+            if (b > a) try s.mm(xs + a * H * 4, pgu + e * 2 * I * H * 2, ygu + a * 2 * I * 4, b - a, 2 * I, H, H, H, 2 * I, 1, trans_b | zero | bf16);
+        }
+        try s.flat(s.d.act, ns * I, .{ ygu, act, num(ns), num(I) });
+        for (start[0 .. start.len - 1], start[1..], 0..) |a, b, e| {
+            if (b > a) try s.mm(act + a * I * 4, pdn + e * H * I * 2, ydn + a * H * 4, b - a, H, I, I, I, H, 1, trans_b | zero | bf16);
+        }
+        try s.flat(s.d.sum, n * H, .{ ydn, pw, po, pat, po2, num(n), num(k), num(H) });
+        try B.download(std.mem.sliceAsBytes(x.act[0 .. ns * I]), act, s.stream);
+        try s.down(out, po2);
+        return x.act[0 .. ns * I];
+    }
+};
+
+fn num(v: usize) u32 {
+    return @intCast(v);
+}

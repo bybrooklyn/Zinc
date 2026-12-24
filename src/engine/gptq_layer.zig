@@ -1188,6 +1188,16 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
     const gpu = if (st.gpu != null) gq.Dev.init(gpa) else null;
     defer if (gpu) |g| g.deinit();
     sh.gpu = gpu;
+    // the walk's routed experts on the card too, when a layer of them fits
+    const xb = m.layers[0].moe.gate_up.data.len + m.layers[0].moe.down.data.len;
+    var fwd: ?gq.Experts = if (walk != null and gpu != null) gq.Experts.init(gpa, gpu.?, xb) else null;
+    defer if (fwd) |*x| x.deinit();
+    st.xfwd = if (fwd) |*x| x else null;
+    defer st.xfwd = null;
+    if (walk != null) if (log) |w| {
+        try w.print("zn quant: the walk's experts run on the {s}\n", .{if (fwd != null) "GPU" else "CPU"});
+        try w.flush();
+    };
     if (o.trellis > 0) sh.sample_every = (ids.len + down_sample - 1) / down_sample;
     const files: usize = @max(o.trellis, 1);
     const buf = try gpa.alloc(u8, files * target.maxLayerBytes());

@@ -133,6 +133,8 @@ pub const State = struct {
     calib: ?*Calib = null,
     /// Gets every routed expert's inputs during prefill (GPTQ Hessians; bf16 experts only).
     collect: ?Collect = null,
+    /// The routed BF16 experts on the card (zn quant --gptq's walk), else the CPU.
+    xfwd: ?*@import("gptq_gpu.zig").Experts = null,
     /// One layer's VRAM-resident experts for ZINC_ROUTE_BIAS (moe.routeSel): the caller
     /// (devstep) sets route_resident+bias_li just before routing that layer; routeSel
     /// consumes it. bias_swaps counts this state's near-tie swaps.
