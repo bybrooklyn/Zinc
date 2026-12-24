@@ -673,10 +673,14 @@ test "an answer asked for again has the end of the notes, whole characters only"
 /// What the model is given back of the text it wrote with a step, when that was long: the
 /// findings, at most two sentences, without its plans and doubts. It writes on in the style of
 /// what it sees of itself (46 characters a step instead of 360, on a real chat, 2026-12-24).
-/// Null: it is short enough.
-pub fn gist(a: std.mem.Allocator, text: []const u8) !?[]const u8 {
+/// Null: it is short enough; or its calls are long, a whole file say: with other words before
+/// them the server would have to read them again.
+pub fn gist(a: std.mem.Allocator, text: []const u8, calls: []const Call) !?[]const u8 {
     const t = std.mem.trim(u8, text, " \r\n\t");
     if (t.len <= 120) return null;
+    var long: usize = 0;
+    for (calls) |x| long += x.args.len;
+    if (long > 2000) return null; // about 550 tokens
     var out: std.ArrayList(u8) = .empty;
     var from: usize = 0;
     var kept: usize = 0;
@@ -706,9 +710,11 @@ test "gist: the findings stay, plans and doubts go" {
     var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
-    try std.testing.expect(try gist(a, "The parent class breaks it, not our patch.") == null);
-    try std.testing.expectEqualStrings("The boot works again. The bug is in `character_selector.gd`.", (try gist(a, "The boot works again. Let me look at the full log. Actually, the game runs fine normally.\n\nThe bug is in `character_selector.gd`. Is it ours? Wait, let me check git: the old version may tell.")).?);
-    try std.testing.expectEqualStrings("", (try gist(a, "Let me check whether the game uses this class anywhere else before I change the patch, and then let me run the whole thing again with a print in it to see")).?);
+    try std.testing.expect(try gist(a, "The parent class breaks it, not our patch.", &.{}) == null);
+    const file: [2100]u8 = @splat('x');
+    try std.testing.expect(try gist(a, "Let me look at this again, with all that stands around it, and then change what has to change there. It is the parser, and what reads it.", &.{.{ .id = "1", .name = "write_file", .args = &file }}) == null);
+    try std.testing.expectEqualStrings("The boot works again. The bug is in `character_selector.gd`.", (try gist(a, "The boot works again. Let me look at the full log. Actually, the game runs fine normally.\n\nThe bug is in `character_selector.gd`. Is it ours? Wait, let me check git: the old version may tell.", &.{})).?);
+    try std.testing.expectEqualStrings("", (try gist(a, "Let me check whether the game uses this class anywhere else before I change the patch, and then let me run the whole thing again with a print in it to see", &.{})).?);
 }
 
 test "changedSince: reading is no change, and an earlier exchange does not count" {

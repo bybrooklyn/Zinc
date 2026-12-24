@@ -821,7 +821,7 @@ pub const Chat = struct {
             defer c.gpa.free(rs);
             _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
-        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text) else null });
+        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
         if (r.calls.len > 0) {
             if (try c.runCalls(r.calls)) return true;
             try c.save();
