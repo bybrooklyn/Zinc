@@ -67,7 +67,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.theme = theme.ask(c.gpa, out, &b.early);
     // NO_COLOR: the same chat, with bold and dim and without the colours
     const mono = !c.disp.color;
-    if (mono) b.theme = .{ .sync = b.theme.sync };
+    if (mono) b.theme = .{ .sync = b.theme.sync, .keys = b.theme.keys };
     b.dock.mono = mono;
     b.dock.color = true;
     c.disp.color = true;
@@ -78,6 +78,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     };
     b.dock.far = b.far;
     b.dock.sync = b.theme.sync;
+    b.dock.keys = b.theme.keys;
     const typed = &@import("loading.zig").typed; // while the model loaded
     b.early.insertSlice(c.gpa, 0, typed.items) catch {};
     if (c.leave.line.len > 0) { // it was typed when the chat was left
@@ -88,7 +89,9 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     const own = c.own_screen and @import("builtin").os.tag != .windows;
     if (own) b.dock.scr = .{ .gpa = c.gpa };
     b.dock.start();
-    shutdown.term_end = if (own) @import("screen.zig").leave else "\x1b7\x1b[r\x1b8\x1b[99B\r\n"; // a forced exit gives the terminal back too
+    // a forced exit gives the terminal back too
+    const back = "\x1b7\x1b[r\x1b8\x1b[99B\r\n";
+    shutdown.term_end = if (b.theme.keys) (if (own) screen.keys_off ++ screen.leave else screen.keys_off ++ back) else if (own) screen.leave else back;
     const log = c.log;
     c.disp.dock(&b.dock.w, &b.theme);
     c.disp.flows = own;

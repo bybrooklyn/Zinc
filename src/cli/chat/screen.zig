@@ -10,6 +10,11 @@ const Allocator = std.mem.Allocator;
 pub const enter = "\x1b[?1049h\x1b[?7l\x1b[H\x1b[2J\x1b[?1002h\x1b[?1006h";
 pub const leave = "\x1b[?1002l\x1b[?1006l\x1b[r\x1b[?7h\x1b[?1049l";
 
+/// Keys are told apart from now on, and named by a US keyboard too (kitty's protocol, flags 1 and
+/// 4). Each screen of the terminal has its own setting: it comes after `enter`, and goes before `leave`.
+pub const keys_on = "\x1b[>5u";
+pub const keys_off = "\x1b[<u";
+
 const Row = struct { line: u32, from: u32, to: u32 }; // offsets in `b`: where its line begins, and its own part
 
 /// How a line goes on in further rows of the window. It is written before the line (render.zig,

@@ -22,6 +22,7 @@ pub const Theme = struct {
     del: Tone = .{},
     bg: ?[3]u8 = null,
     pictures: bool = false, // the terminal draws them (pictures.zig)
+    keys: bool = false, // it can tell Shift+Enter from Enter, and more (kitty's keyboard protocol)
     sync: bool = false, // it can hold a picture back until all of it is there (mode 2026)
 
     pub const Tone = struct {
@@ -91,7 +92,7 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     const pics = !pictures.wrapped();
     if (pics) out.writeAll(pictures.ask) catch return .{};
     // (a terminal that does not know such a question may print its last letter)
-    out.writeAll("\x1b[?2026$p\r\x1b[K" ++ "\x1b[c") catch return .{};
+    out.writeAll("\x1b[?u" ++ "\x1b[?2026$p\r\x1b[K" ++ "\x1b[c") catch return .{};
     out.flush() catch return .{};
     var buf: [1024]u8 = undefined;
     var n: usize = 0;
@@ -109,6 +110,7 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     var t: Theme = if (bg) |c| from(c, full) else .{};
     t.bg = bg;
     t.sync = synced(s);
+    t.keys = tellsKeys(s);
     t.pictures = pics and pictures.answered(s, pictures.known_name());
     return t;
 }
@@ -135,6 +137,16 @@ fn synced(s: []const u8) bool {
     const key = "\x1b[?2026;";
     const at = (std.mem.indexOf(u8, s, key) orelse return false) + key.len;
     return at < s.len and s[at] >= '1' and s[at] <= '3';
+}
+
+/// "ESC [ ? 0 u": it answers with the keys it tells apart already, so it knows the protocol.
+fn tellsKeys(s: []const u8) bool {
+    var i: usize = 0;
+    while (private(s, i)) |x| {
+        i = @intFromPtr(x.ptr) - @intFromPtr(s.ptr) + x.len;
+        if (x[x.len - 1] == 'u') return true;
+    }
+    return false;
 }
 
 /// `s` without the answers.
@@ -165,11 +177,12 @@ test "chat theme: the terminal's answer is read, and typed keys around it are ke
     rest(a, s, &keys);
     try std.testing.expectEqualStrings("help", keys.items);
     keys.clearRetainingCapacity();
-    const all = "a\x1b]11;rgb:1/1/1\x1b\\\x1b_Gi=31;OK\x1b\\b\x1b_Gi=32,e=T,U=1;OK\x1b\\\x1b[?2026;2$yc\x1b[?62cd";
+    const all = "a\x1b]11;rgb:1/1/1\x1b\\\x1b_Gi=31;OK\x1b\\b\x1b_Gi=32,e=T,U=1;OK\x1b\\\x1b[?2026;2$yc\x1b[?0u\x1b[?62cd";
     rest(a, all, &keys);
     try std.testing.expectEqualStrings("abcd", keys.items);
     try std.testing.expectEqual(all.len - 1, deviceEnd(all).?);
     try std.testing.expect(deviceEnd("\x1b[?2026;2$yc") == null);
+    try std.testing.expect(tellsKeys(all) and !tellsKeys("\x1b[?62;4c\x1b[?2026;2$y"));
     try std.testing.expect(synced(all) and !synced("\x1b[?2026;0$y") and !synced("\x1b[?62c"));
 }
 

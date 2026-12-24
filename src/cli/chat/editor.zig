@@ -287,7 +287,7 @@ pub const Editor = struct {
         };
         const typed = k == .char;
         switch (k) {
-            .char, .backspace, .delete, .kill_end, .kill_start, .kill_word, .yank, .newline, .newline_ctrl, .paste_begin => if (!e.pasting and !(typed and e.typing)) try e.keepWas(),
+            .char, .backspace, .delete, .kill_end, .kill_start, .kill_word, .kill_next, .yank, .newline, .newline_ctrl, .paste_begin => if (!e.pasting and !(typed and e.typing)) try e.keepWas(),
             else => {},
         }
         e.typing = typed and k.char.b[0] != ' ';
@@ -325,6 +325,7 @@ pub const Editor = struct {
             .kill_end => try e.take(e.cur, e.lineEnd(e.cur)),
             .kill_start => try e.take(e.lineStart(e.cur), e.cur),
             .kill_word => try e.take(e.wordLeft(), e.cur),
+            .kill_next => try e.take(e.cur, e.wordRight()),
             .yank => try e.insert(e.cut.items),
             .undo => try e.undo(),
             .up => if (!try e.vertical(-1)) try e.historyMove(-1),
@@ -515,6 +516,8 @@ test "editing keys move the cursor and change the buffer" {
     _ = try e.feedAll("\x1b[F\x17"); // End, Ctrl+W
     try std.testing.expectEqualStrings("", e.line());
     _ = try e.feedAll("ab\x1b[D\x1b[DX\x0b"); // Left Left X Ctrl+K
+    try std.testing.expectEqualStrings("X", e.line());
+    _ = try e.feedAll(" two three\x01\x1b[C\x1b[3;5~\x1bd"); // Ctrl+Delete, Alt+D
     try std.testing.expectEqualStrings("X", e.line());
     try std.testing.expectEqual(Action.cancel, try e.feedAll("\x03"));
     try std.testing.expectEqualStrings("", e.line());

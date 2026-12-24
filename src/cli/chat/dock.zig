@@ -76,6 +76,7 @@ pub const Dock = struct {
     fd: libc.fd_t = 1,
     own_fd: libc.fd_t = -1, // far: writes to it do not wait (term.reopen)
     color: bool = true,
+    keys: bool = false, // the terminal tells all keys apart (keys.zig)
     mono: bool = false, // NO_COLOR: everything as it is, only without the colours
     /// guards everything here; the composer's own state too (loop.zig)
     mu: std.Io.Mutex = .init,
@@ -132,6 +133,7 @@ pub const Dock = struct {
             d.addN('\n', d.h);
             d.region();
         }
+        if (d.keys) d.print("{s}", .{screen.keys_on});
         d.send();
     }
 
@@ -142,6 +144,7 @@ pub const Dock = struct {
         d.held = false;
         if (d.far and !term.takes(d.fd, 500)) term.discard(d.fd);
         if (d.scr == null) d.words();
+        if (d.keys) d.print("{s}", .{screen.keys_off});
         if (d.scr) |*x| {
             d.print("\x1b[?25h\x1b[0m{s}", .{screen.leave});
             x.deinit();

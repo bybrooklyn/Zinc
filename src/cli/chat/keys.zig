@@ -19,6 +19,7 @@ pub const Key = union(enum) {
     kill_end, // Ctrl+K
     kill_start, // Ctrl+U
     kill_word, // Ctrl+W, Alt+Backspace
+    kill_next, // Alt+D, Ctrl+Delete
     clear_screen, // Ctrl+L
     tab,
     back_tab, // Shift+Tab
@@ -112,15 +113,11 @@ pub const Parser = struct {
                         p.state = .osc;
                         break :blk null;
                     },
-                    '\r', '\n' => .newline,
-                    'b', 'B' => .word_left,
-                    'f', 'F' => .word_right,
-                    0x7f, 0x08 => .kill_word,
                     0x1b => blk: {
                         p.state = .esc;
                         break :blk null;
                     },
-                    else => null,
+                    else => withAlt(b),
                 };
             },
             .osc => {
@@ -130,7 +127,7 @@ pub const Parser = struct {
             },
             .ss3 => {
                 p.state = .ground;
-                return final(b, "");
+                return if (b == 'M') .enter else final(b, ""); // (Enter of the number pad)
             },
             .csi => {
                 if (b >= 0x30 and b <= 0x3f) {
@@ -168,13 +165,14 @@ pub const Parser = struct {
     /// Whether `s`, read in one piece, is one key that the user pressed, and not a part of a paste
     /// or the rest of a sequence. A letter can be both: it is one after a pause.
     pub fn alone(p: *const Parser, s: []const u8, pause: bool) bool {
-        if (s.len == 1 and s[0] == 0x03) return true; // Ctrl+C, always
-        if (!pause or s.len == 0) return false;
-        if (s.len == 1 and s[0] != 0x1b and (s[0] < 0x20 or s[0] == 0x7f)) return true;
-        if (p.pending() and s[0] != 0x1b) return false; // (no sequence goes on with an ESC)
+        if (s.len == 0) return false;
         var q: Parser = .{};
         for (s[0 .. s.len - 1]) |b| if (q.feed(b) != null) return false;
         const k = q.feed(s[s.len - 1]) orelse return false;
+        if (k == .interrupt) return true; // Ctrl+C, always
+        if (!pause) return false;
+        if (s.len == 1 and (s[0] < 0x20 or s[0] == 0x7f)) return true;
+        if (p.pending() and s[0] != 0x1b) return false; // (no sequence goes on with an ESC)
         return k != .paste_end and k != .mouse and k != .focus_in and k != .focus_out;
     }
 
@@ -226,35 +224,108 @@ pub const Parser = struct {
 
     fn final(b: u8, params: []const u8) ?Key {
         if (params.len > 1 and params[0] == '<') return if (b == 'M' or b == 'm') mouse(params, b == 'm') else null;
-        // a modifier (";5" Ctrl, ";3" Alt) turns arrows into word jumps
-        const mod = std.mem.indexOfScalar(u8, params, ';') != null and
-            (std.mem.endsWith(u8, params, "5") or std.mem.endsWith(u8, params, "3"));
-        // Shift/Ctrl+Enter: CSI 13;2u (kitty, foot, wezterm), CSI 27;2;13~ (xterm modifyOtherKeys)
-        if (b == 'u' and std.mem.startsWith(u8, params, "13;")) return .newline;
-        if (b == '~' and std.mem.startsWith(u8, params, "27;") and std.mem.endsWith(u8, params, ";13")) return .newline;
+        if (params.len > 0 and params[0] >= '<') return null; // "?1u": an answer
+        var it = std.mem.splitScalar(u8, params, ';');
+        const first = it.next() orelse "";
+        const second = it.next() orelse "";
+        if (std.mem.endsWith(u8, second, ":3")) return null; // it was let go
+        const m = held(second);
+        const jump = m & (ctrl | alt) != 0; // turns arrows into word jumps
         return switch (b) {
             'A' => .up,
             'B' => .down,
-            'C' => if (mod) .word_right else .right,
-            'D' => if (mod) .word_left else .left,
+            'C' => if (m & cmd != 0) .end else if (jump) .word_right else .right,
+            'D' => if (m & cmd != 0) .home else if (jump) .word_left else .left,
             'I' => if (params.len == 0) .focus_in else null,
             'O' => if (params.len == 0) .focus_out else null,
             'Z' => .back_tab,
             'H' => .home,
             'F' => .end,
-            '~' => blk: {
-                const n = std.fmt.parseInt(u16, params[0 .. std.mem.indexOfScalar(u8, params, ';') orelse params.len], 10) catch break :blk null;
-                break :blk switch (n) {
-                    1, 7 => .home,
-                    4, 8 => .end,
-                    3 => .delete,
-                    5 => .page_up,
-                    6 => .page_down,
-                    200 => .paste_begin,
-                    201 => .paste_end,
-                    else => null,
-                };
+            'u' => coded(first, m),
+            '~' => switch (number(first) orelse return null) {
+                1, 7 => .home,
+                4, 8 => .end,
+                3 => if (jump) .kill_next else .delete,
+                5 => .page_up,
+                6 => .page_down,
+                27 => coded(it.next() orelse "", m),
+                200 => .paste_begin,
+                201 => .paste_end,
+                else => null,
             },
+            else => null,
+        };
+    }
+
+    const shift = 1;
+    const alt = 2;
+    const ctrl = 4;
+    const cmd = 8;
+
+    /// What is held with a key: "5" is Ctrl, 1 and then the bits. Caps Lock and Num Lock do not count.
+    fn held(s: []const u8) u32 {
+        return ((number(s) orelse 1) -| 1) & 63;
+    }
+
+    /// "5:1" is 5.
+    fn number(s: []const u8) ?u32 {
+        return std.fmt.parseInt(u32, s[0 .. std.mem.indexOfScalar(u8, s, ':') orelse s.len], 10) catch null;
+    }
+
+    /// A key by its letter: "13;2u" is Shift+Enter (kitty's keyboard protocol, which Ghostty,
+    /// foot, Alacritty and others speak too), "27;2;13~" the same from xterm and tmux. "1089::99"
+    /// is the key that has a c on it in another alphabet.
+    fn coded(s: []const u8, m: u32) ?Key {
+        var it = std.mem.splitScalar(u8, s, ':');
+        var c = number(it.next() orelse "") orelse return null;
+        if (c > 0x7f and m & (ctrl | alt) != 0) {
+            _ = it.next();
+            c = number(it.next() orelse "") orelse c;
+        }
+        const jump = m & (ctrl | alt) != 0;
+        switch (c) {
+            13, 57414 => return if (m & (shift | alt | ctrl) != 0) .newline else .enter,
+            27 => return .escape,
+            9 => return if (m & shift != 0) .back_tab else if (m == 0) .tab else null,
+            8, 127 => return if (m & cmd != 0) .kill_start else if (jump) .kill_word else .backspace,
+            // the number pad
+            57399...57408 => c = '0' + (c - 57399),
+            57409...57413 => c = "./*-+"[c - 57409],
+            57415 => c = '=',
+            57417 => return if (jump) .word_left else .left,
+            57418 => return if (jump) .word_right else .right,
+            57419 => return .up,
+            57420 => return .down,
+            57421 => return .page_up,
+            57422 => return .page_down,
+            57423 => return .home,
+            57424 => return .end,
+            57426 => return if (jump) .kill_next else .delete,
+            57344...57398, 57416, 57425, 57427...63743 => return null, // F13, volume and the like
+            else => {},
+        }
+        if (m & cmd != 0) return null;
+        if (m & ctrl != 0) {
+            if (c == '-' or c == '_' or c == '/') return .undo;
+            if (c == '[') return .escape;
+            if (m & shift != 0 or c < 'a' or c > 'z') return null; // (Ctrl+Shift+C is the terminal's own)
+            var p: Parser = .{};
+            return p.ground(@intCast(c & 0x1f));
+        }
+        if (m & alt != 0) return if (c < 0x80) withAlt(@intCast(c)) else null;
+        if (c < 0x20) return null;
+        var k: Key = .{ .char = .{ .b = undefined, .n = 0 } };
+        k.char.n = @intCast(std.unicode.utf8Encode(std.math.cast(u21, c) orelse return null, &k.char.b) catch return null);
+        return k;
+    }
+
+    fn withAlt(b: u8) ?Key {
+        return switch (b) {
+            '\r', '\n' => .newline,
+            'b', 'B' => .word_left,
+            'f', 'F' => .word_right,
+            'd', 'D' => .kill_next,
+            0x7f, 0x08 => .kill_word,
             else => null,
         };
     }
@@ -299,6 +370,36 @@ test "escape sequences, UTF-8 and paste marks" {
     try std.testing.expect(extra[0] == .newline_ctrl and extra[1] == .history_search and extra[2] == .expand_last);
     const late = keysOf("a\x1b_Gi=31;OK\x1b\\b\x16", &buf);
     try std.testing.expect(late.len == 3 and late[1].bytes()[0] == 'b' and late[2] == .paste);
+}
+
+test "every key means the same in the old encoding, in kitty's and in xterm's" {
+    var b1: [4]Key = undefined;
+    var b2: [4]Key = undefined;
+    // as kitty 0.51 encodes them, without and with its protocol (flags 1 and 4)
+    for ([_][2][]const u8{
+        .{ "\r", "\x1b[57414u" },        .{ "\x1b\r", "\x1b[13;3u" },     .{ "\x1b\r", "\x1b[13;2u" },    .{ "\x1b\r", "\x1b[13;5u" },    .{ "\x1b\r", "\x1b[27;2;13~" },
+        .{ "\x1b[Z", "\x1b[9;2u" },      .{ "\x7f", "\x1b[127;2u" },      .{ "\x1b\x7f", "\x1b[127;3u" }, .{ "\x1b\x7f", "\x1b[127;5u" }, .{ "\x1b[A", "\x1b[1;129A" },
+        .{ "\x1b[1;5D", "\x1b[1;133D" }, .{ "\x1b[1;3C", "\x1b[1;5C" },   .{ "\x1b[D", "\x1b[57417u" },   .{ "\x1b[H", "\x1b[57423u" },   .{ "\x1b[3~", "\x1b[57426u" },
+        .{ "\x03", "\x1b[99;5u" },       .{ "\x03", "\x1b[1089::99;5u" }, .{ "\x03", "\x1b[99;69u" },     .{ "\x03", "\x1b[27;5;99~" },   .{ "\x04", "\x1b[100;5u" },
+        .{ "\x12", "\x1b[114;5u" },      .{ "\x15", "\x1b[117;5u" },      .{ "\x0f", "\x1b[111;5u" },     .{ "\x1a", "\x1b[122;5u" },     .{ "\x1f", "\x1b[45:95;6u" },
+        .{ "\x1f", "\x1b[47;5u" },       .{ "\x16", "\x1b[118;5u" },      .{ "\x14", "\x1b[116;5u" },     .{ "\x0c", "\x1b[108;5u" },     .{ "\n", "\x1b[106;5u" },
+        .{ "\x0b", "\x1b[107;5u" },      .{ "\x17", "\x1b[119;5u" },      .{ "\x01", "\x1b[97;5u" },      .{ "\x05", "\x1b[101;5u" },     .{ "\x02", "\x1b[98;5u" },
+        .{ "\x19", "\x1b[121;5u" },      .{ "\x10", "\x1b[112;5u" },      .{ "\x0e", "\x1b[110;5u" },     .{ "\x1bb", "\x1b[98;3u" },     .{ "\x1bF", "\x1b[102:70;4u" },
+        .{ "\x1bd", "\x1b[100;3u" },     .{ "\x1b[3;5~", "\x1b[3;133~" }, .{ "5", "\x1b[57404;129u" },    .{ "+", "\x1b[57413u" },        .{ "\x1b[5~", "\x1b[5;2~" },
+        .{ "é", "\x1b[233u" },
+    }) |x| {
+        errdefer std.debug.print("{f} {f}\n", .{ std.ascii.hexEscape(x[0], .lower), std.ascii.hexEscape(x[1], .lower) });
+        const old = keysOf(x[0], &b1);
+        const new = keysOf(x[1], &b2);
+        try std.testing.expect(old.len == 1 and new.len == 1);
+        try std.testing.expectEqual(std.meta.activeTag(old[0]), std.meta.activeTag(new[0]));
+        if (old[0] == .char) try std.testing.expectEqualStrings(old[0].bytes(), new[0].bytes());
+    }
+    try std.testing.expect(keysOf("\x1b[27u", &b1)[0] == .escape and keysOf("\x1b[127;9u", &b2)[0] == .kill_start);
+    // not ours: Ctrl+Shift+C, Cmd+C, Ctrl+Space, a key that was let go, F13, volume
+    try std.testing.expectEqual(@as(usize, 0), keysOf("\x1b[99:67;6u\x1b[99;9u\x1b[32;5u\x1b[97;5:3u\x1b[57376u\x1b[57439u", &b1).len);
+    var p: Parser = .{};
+    try std.testing.expect(p.alone("\x1b[99;5u", false) and p.alone("\x1b[27u", true));
 }
 
 test "a late answer of the terminal is not typed, and a cut sequence does not eat the next key" {
