@@ -277,3 +277,137 @@ test "read ahead: all before the next message's words is read, and the message g
     try testing.expectEqual(n[0][0] + n[0][1], n[1][1]); // all of it, and no more
     try testing.expect(n[1][0] > 0 and n[1][2] > 0);
 }
+
+/// zn chat's own client against this server, over a socket. The tiny model calls no tool by
+/// itself: the first request is made to ask for one on its way.
+const Between = struct {
+    cfg: http.ServerConfig,
+    fd: libc.fd_t,
+    n: usize,
+    bodies: [2][]const u8 = @splat(""), // as they came to the server
+    a: std.mem.Allocator, // for them
+
+    fn serve(b: *Between) void {
+        for (0..b.n) |i| {
+            const c = libc.accept(b.fd, null, null);
+            if (c < 0) return;
+            defer _ = libc.close(c);
+            b.one(c, i) catch return;
+        }
+    }
+
+    fn one(b: *Between, c: libc.fd_t, i: usize) !void {
+        const a = testing.allocator;
+        var got: std.ArrayList(u8) = .empty;
+        defer got.deinit(a);
+        var buf: [4096]u8 = undefined;
+        const at = while (true) {
+            const n = libc.read(c, &buf, buf.len);
+            if (n <= 0) return error.Gone;
+            try got.appendSlice(a, buf[0..@intCast(n)]);
+            const e = (std.mem.indexOf(u8, got.items, "\r\n\r\n") orelse continue) + 4;
+            const l = (std.ascii.findIgnoreCase(got.items[0..e], "content-length: ") orelse return error.NoLength) + 16;
+            if (got.items.len - e >= try std.fmt.parseInt(usize, std.mem.sliceTo(got.items[l..e], '\r'), 10)) break e;
+        };
+        const body = try std.mem.concat(a, u8, &.{ "{\"seed\":3,", if (i == 0) "\"tool_choice\":\"required\"," else "", got.items[at + 1 ..] });
+        defer a.free(body);
+        b.bodies[i] = try b.a.dupe(u8, body);
+        const req = try request(a, "/v1/chat/completions", "X-Zinc-Mode: harness\r\n", body);
+        defer a.free(req);
+        const back = try exchange(b.cfg, req, {}, ignore);
+        defer a.free(back);
+        var sent: usize = 0;
+        while (sent < back.len) {
+            const n = libc.write(c, back[sent..].ptr, back.len - sent);
+            if (n <= 0) return;
+            sent += @intCast(n);
+        }
+    }
+};
+
+const many = blk: {
+    @setEvalBranchQuota(20_000);
+    var s: []const u8 = "";
+    for (0..150) |_| s = s ++ "and more of the page, ";
+    break :blk s;
+};
+const long_page = "[1] The port is 4711. " ++ many;
+
+fn pageCall(_: *const tools.tool.Tool, c: *tools.tool.Ctx, _: std.json.ObjectMap) anyerror!tools.tool.Result {
+    return .{ .text = try c.arena.dupe(u8, long_page), .summary = "Read a" };
+}
+
+test "rounds: zn chat's next request has what a tool here read, and all of it is read already" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const alloc = testing.allocator;
+    var tok = try fixture.tokenizerOf(alloc, &.{});
+    defer tok.deinit();
+    var ckpt = engine.Checkpoint.init(alloc);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(engine.testdata.model);
+    var model = try engine.Model.init(alloc, &ckpt, engine.testdata.config);
+    defer model.deinit();
+    // as `zn serve` runs it: slots and a scheduler, which keep where each prompt ended
+    var slots = try @import("slots.zig").Slots.init(alloc, &model, .{ .max_context = 20000 }, 2, std.math.maxInt(usize));
+    defer slots.deinit();
+    const sched = try @import("scheduler.zig").Scheduler.create(alloc, testing.io, &slots, .{});
+    defer sched.destroy();
+    try sched.start();
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = try files_test.tmpStore(arena.allocator(), &tmp);
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = alloc }, .max_steps = 2, .env = .{ .store = &store } };
+    defer rt.reg.deinit();
+    try rt.reg.add(.{ .name = "read_file", .description = "Read a file", .schema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"enum\":[\"a\"]}},\"required\":[\"path\"]}", .verb = "Reading", .subject = "path", .untrusted = true, .call = pageCall });
+    var b: Between = .{ .cfg = .{ .io = testing.io, .slots = &slots, .scheduler = sched, .tokenizer = &tok, .max_tokens = 400, .tools = &rt, .queue_timeout_ms = 30_000 }, .fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0), .n = 2, .a = arena.allocator() };
+    defer _ = libc.close(b.fd);
+    var sa: libc.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+    try testing.expect(libc.bind(b.fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))) == 0 and libc.listen(b.fd, 4) == 0);
+    var len: libc.socklen_t = @sizeOf(@TypeOf(sa));
+    try testing.expectEqual(0, libc.getsockname(b.fd, @ptrCast(&sa), &len));
+    const th = try std.Thread.spawn(.{}, Between.serve, .{&b});
+    defer {
+        _ = libc.shutdown(b.fd, libc.SHUT.RDWR);
+        th.join();
+    }
+
+    const turn = @import("../cli/chat/turn.zig");
+    const N = struct {
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+        fn no(_: *anyopaque) bool {
+            return false;
+        }
+    };
+    var none: u8 = 0;
+    const sink: turn.Sink = .{ .ctx = &none, .thinking = N.put, .text = N.put, .stop = N.no };
+    var cv: @import("../cli/chat/convo.zig").Convo = .init(alloc);
+    defer cv.deinit();
+    cv.think = .off;
+    var r: @import("../cli/chat/remote.zig").Remote = .{ .gpa = alloc, .port = std.mem.bigToNative(u16, sa.port), .keep = &cv, .max_tokens = 400 };
+    r.params.temperature = 0; // the same turn each time
+    r.params.given |= @import("../tok/sampler.zig").SampleParams.given_temperature;
+    try cv.add(.{ .role = .user, .content = "hi" });
+    var one = try r.reply(&cv, sink);
+    defer one.deinit(alloc);
+    try testing.expectEqual(@as(usize, 3), cv.msgs.items.len); // the call and its result came in
+    try testing.expectEqualStrings("read_file", cv.msgs.items[1].calls[0].name);
+    try testing.expectEqualStrings(long_page, cv.msgs.items[2].content);
+    // The chat goes on behind the result, as after a step of the terminal's. (The answer is noise of
+    // a model without training: not all of its tokens have a text, so it stays out.)
+    var two = try r.reply(&cv, sink);
+    defer two.deinit(alloc);
+    // the same two requests again, to look at their tokens: what the second one asks to be read is
+    // what the first turn had read when its tool was done, to the last token
+    var ids: [2][]const u32 = undefined;
+    for (b.bodies, &ids, 0..) |body, *x, n| {
+        var log: agent_test.Log = .{};
+        defer log.log.deinit(alloc);
+        var o = try @import("agent.zig").chatTurn(alloc, b.cfg, .{ .body = body, .conversation = "t-rounds", .mode = .harness }, log.sink());
+        defer o.deinit();
+        x.* = try arena.allocator().dupe(u32, o.ids[0..o.gens[1 - n].prompt]);
+    }
+    try testing.expect(ids[0].len > 1000);
+    try testing.expectEqualSlices(u32, ids[0], ids[1]);
+}

@@ -53,6 +53,10 @@ pub const Remote = struct {
     refused: bool = false, // `lost`: nobody took the request
     begun: bool = false, // words of the reply were shown
     ran: bool = false, // the server ran a tool of its own for it: that is not done twice
+    /// The conversation a reply belongs to: what the server's own tools read for it goes in there
+    /// step by step, as ordinary calls and results ("zinc_rounds"). Null: that is not wanted.
+    keep: ?*Convo = null,
+    sources: usize = 0, // the highest number a page has in this chat
     /// How long a server that was there a moment ago is waited for (a restart loads the model).
     patience_ms: usize = 0,
     /// and what went wrong at a provider (its `kind` is null: nothing did)
@@ -125,6 +129,8 @@ pub const Remote = struct {
         errdefer _ = libc.close(fd);
         try convo.add(.{ .role = .user, .content = "." });
         defer _ = convo.pop();
+        r.keep = convo; // (the same request as the next one, but for the words)
+        defer r.keep = null;
         const before = try r.fields(a, convo);
         try wire.send(a, fd, r.port, r.key, try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", before[1..] }), convo);
         r.ahead = .{ .fd = fd };
@@ -273,6 +279,7 @@ pub const Remote = struct {
         };
         if (r.once) try w.writeAll("\"zinc_once\":true,");
         if (r.no_calls) try w.writeAll("\"tool_choice\":\"none\",");
+        if (r.keep != null and r.tools) try w.print("\"zinc_rounds\":true,\"zinc_next_source\":{d},", .{r.sources + 1});
         try w.writeAll("\"zinc_no_dash\":true,");
         if (r.seed) |s| try w.print("\"seed\":{d},", .{@as(i64, @bitCast(s))});
         // send only the sampling fields the user set (given bits): per-turn defaults are the server's
@@ -373,7 +380,8 @@ pub const Remote = struct {
         r.last.max = r.answer();
         const owned_text = try s.out.toOwnedSlice(r.gpa);
         errdefer r.gpa.free(owned_text);
-        return .{ .text = owned_text, .reasoning = try s.think.toOwnedSlice(r.gpa), .stats = r.last, .calls = calls };
+        const done: []const convo_zig.Msg = if (r.keep != null and calls.len > 0) try r.keep.?.arena.allocator().dupe(convo_zig.Msg, s.beside.items) else &.{};
+        return .{ .text = owned_text, .reasoning = try s.think.toOwnedSlice(r.gpa), .stats = r.last, .calls = calls, .done = done };
     }
 
     fn fail(r: *Remote, comptime fmt: []const u8, args: anytype) error{Server} {
@@ -416,19 +424,33 @@ const Stream = struct {
     think: std.ArrayList(u8) = .empty,
     stats: turn.Stats = .{},
     calls: std.ArrayList(Part) = .empty,
+    ends: std.ArrayList(End) = .empty, // the server's own steps of this round, as they were shown
+    beside: std.ArrayList(convo_zig.Msg) = .empty, // results of such calls that stand among `calls`
     head: bool = false,
     status: u16 = 0,
 
     /// A call as its pieces arrive.
-    const Part = struct { id: []const u8 = "", name: []const u8 = "", args: std.ArrayList(u8) = .empty };
+    const Part = struct { id: []const u8 = "", name: []const u8 = "", args: std.ArrayList(u8) = .empty, here: bool = false };
+    const End = struct { id: []const u8, step: convo_zig.Step };
     const max_calls = 64;
+
+    /// The place of the terminal's call `i`: those that the server ran have theirs.
+    fn slot(s: *Stream, i: usize) !*Part {
+        var n: usize = 0;
+        var k: usize = 0;
+        while (true) : (k += 1) {
+            if (k == s.calls.items.len) try s.calls.append(s.a, .{});
+            if (s.calls.items[k].here) continue;
+            if (n == i) return &s.calls.items[k];
+            n += 1;
+        }
+    }
 
     fn addCall(s: *Stream, v: std.json.Value) !void {
         if (v != .object) return;
         const i: usize = @intCast(int(v.object.get("index")) orelse s.calls.items.len);
         if (i >= max_calls) return;
-        while (s.calls.items.len <= i) try s.calls.append(s.a, .{});
-        const p = &s.calls.items[i];
+        const p = try s.slot(i);
         if (str(v.object.get("id"))) |x| p.id = try s.a.dupe(u8, x);
         const f = v.object.get("function") orelse return;
         if (f != .object) return;
@@ -577,9 +599,15 @@ const Stream = struct {
             const ok = if (o.get("ok")) |b| b == .bool and b.bool else true;
             const ms: i64 = if (o.get("ms")) |m| if (m == .integer) m.integer else 0 else 0;
             const sum = if (mcpOf(a, o)) |m| try steps.mcpDone(a, m, o.get("args") orelse .null) else str(o.get("summary")) orelse "";
-            if (s.sink.tool) |f| try f(s.sink.ctx, json, sum, str(o.get("preview")) orelse "", ok, ms);
+            const show = str(o.get("preview")) orelse "";
+            if (s.sink.tool) |f| try f(s.sink.ctx, json, sum, show, ok, ms);
+            if (o.get("sources")) |l| if (l == .array) for (l.array.items) |x| if (x == .object) {
+                s.r.sources = @max(s.r.sources, @min(int(x.object.get("n")) orelse 0, 1 << 20));
+            };
+            if (s.r.keep != null) try s.ends.append(s.a, .{ .id = try s.a.dupe(u8, str(o.get("id")) orelse ""), .step = .{ .sum = try s.a.dupe(u8, sum), .show = try s.a.dupe(u8, show), .ok = ok, .ms = ms } });
             return;
         }
+        if (std.mem.eql(u8, typ, "round")) return s.round(o);
         if (std.mem.eql(u8, typ, "context_full")) { // the stats line says why the turn was cut
             s.stats.context_full = true;
             s.stats.truncated = true;
@@ -598,6 +626,47 @@ const Stream = struct {
             };
             try s.r.approve(id, conv, decision);
         }
+    }
+
+    /// The server ran calls of the model's, and this is all that they gave. The words since the last
+    /// round came with them; what follows is the next reply. `beside`: they stand in the same reply
+    /// as calls that are for the terminal, which come after this.
+    fn round(s: *Stream, o: std.json.ObjectMap) !void {
+        const cv = s.r.keep orelse return;
+        const list = o.get("calls") orelse return;
+        if (list != .array or list.array.items.len == 0) return;
+        const beside = if (o.get("beside")) |v| v == .bool and v.bool else false;
+        const a = if (beside) cv.arena.allocator() else s.a; // (else they are copied as they go in)
+        var calls: std.ArrayList(Call) = .empty;
+        var results: std.ArrayList(convo_zig.Msg) = .empty;
+        for (list.array.items, 0..) |x, i| {
+            if (x != .object) continue;
+            const id = try std.fmt.allocPrint(a, "zinc_{d}_{d}", .{ cv.msgs.items.len, i });
+            const name = try s.a.dupe(u8, str(x.object.get("name")) orelse continue);
+            const args = try s.a.dupe(u8, @import("../../sys/json_deep.zig").arguments(str(x.object.get("arguments")) orelse "{}"));
+            const was = str(x.object.get("id")) orelse "";
+            const step: ?convo_zig.Step = for (s.ends.items) |e| {
+                if (std.mem.eql(u8, e.id, was)) break .{ .sum = try a.dupe(u8, e.step.sum), .show = try a.dupe(u8, e.step.show), .ok = e.step.ok, .ms = e.step.ms };
+            } else null;
+            try results.append(a, .{ .role = .tool, .content = try a.dupe(u8, str(x.object.get("text")) orelse ""), .call_id = id, .step = step });
+            if (!beside) {
+                try calls.append(a, .{ .id = id, .name = name, .args = args });
+                continue;
+            }
+            // its place in the reply is kept free: the terminal's own calls go round it
+            const at: usize = @intCast(@min(int(x.object.get("at")) orelse 0, max_calls - 1));
+            while (s.calls.items.len <= at) try s.calls.append(s.a, .{});
+            s.calls.items[at] = .{ .id = id, .name = name, .here = true };
+            try s.calls.items[at].args.appendSlice(s.a, args);
+        }
+        s.ends.clearRetainingCapacity();
+        s.r.ran = false; // it need not run again: its result is here
+        if (beside) return s.beside.appendSlice(s.a, results.items);
+        try cv.add(.{ .role = .assistant, .content = s.out.items, .reasoning = s.think.items, .calls = calls.items });
+        for (results.items) |m| try cv.add(m);
+        s.out.clearRetainingCapacity();
+        s.think.clearRetainingCapacity();
+        s.r.begun = false;
     }
 
     fn timings(s: *Stream, t: std.json.ObjectMap) void {

@@ -377,7 +377,7 @@ terminal's process, not in the server.
 - Plan mode (Shift+Tab, or `/plan what to plan`): it reads, searches, asks and writes a plan, and
   changes nothing. The file tools refuse, a command in the sandbox sees the project read-only, and
   outside it only commands that just read run. MCP tools do run. The model learns of it from a note
-  under your message, so the start of the prompt stays as it was read. A reply with a "Plan" heading
+  under your message, so the start of the prompt stays as it was read. `zinc -c` goes on planning. A reply with a "Plan" heading
   brings the question whether to start, in Auto or Manual, or what should be different.
 - `/undo` takes the last exchange back, with everything it did to files (see below), and `/redo`
   brings it back until the next message. `/retry` starts again from the files as they were; when
@@ -394,7 +394,18 @@ terminal's process, not in the server.
   `tool_result` line for each step. Under `--timeout` one command gets at most half of the time that
   is left.
 - To the model, a resumed chat has the text of an exchange and a line for each step, not their full
-  results.
+  results. Of a page or an MCP result, which may not come back a second time, the first 6 KB are there
+  (14 KB in one answer, the newest first).
+- **What the server's own tools read stays in the chat.** The terminal asks for it with
+  `"zinc_rounds": true`. After the calls of a step ran, the server sends one more zinc event,
+  `{"type":"round","beside":false,"calls":[{"id","name","arguments","at","text"}]}`, with the whole
+  results; the terminal keeps the words since the last such event, the calls and the results as
+  ordinary messages. So the next request is what the server has read already, and saving, trimming and
+  /compact treat a page like a file. `beside`: the same reply also calls the terminal's tools, `at` is a
+  call's place in it; without `zinc_rounds` the server leaves its own calls undone then. An address the
+  user pasted is opened as a first step, and not put into their message. `zinc_next_source`: the number
+  the next page gets. A server that does not know the field, and a client that does not send it, work
+  as before.
 
 ### Errors (off; `ZINC_ERRORS=1` turns both parts on, to compare them with today's way)
 

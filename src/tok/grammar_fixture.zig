@@ -9,6 +9,12 @@ const words = [_][]const u8{ "function", "parameter", "path", "read_file", "limi
 const specials = [_][]const u8{ "<|im_end|>", "<tool_call>", "</tool_call>", "<think>", "</think>" };
 
 pub fn tokenizer(gpa: std.mem.Allocator) !bpe.Tokenizer {
+    return tokenizerOf(gpa, &words);
+}
+
+/// With a token for each of `list` beside the letters. With none a text has one spelling only: what
+/// a model without training writes is cut into the same tokens again.
+pub fn tokenizerOf(gpa: std.mem.Allocator, list: []const []const u8) !bpe.Tokenizer {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -17,7 +23,7 @@ pub fn tokenizer(gpa: std.mem.Allocator) !bpe.Tokenizer {
     try vocab.append(a, "\n");
     try vocab.insert(a, 7, "<|endoftext|>");
     var merges: std.ArrayList(u8) = .empty;
-    for (words) |w| for (2..w.len + 1) |k| {
+    for (list) |w| for (2..w.len + 1) |k| {
         if (!has(vocab.items, w[0..k])) try vocab.append(a, w[0..k]);
         if (merges.items.len > 0) try merges.append(a, ',');
         try pyjson.string(a, &merges, try std.fmt.allocPrint(a, "{s} {s}", .{ w[0 .. k - 1], w[k - 1 .. k] }));

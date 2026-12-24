@@ -6,6 +6,10 @@ const text = @import("text.zig");
 const Allocator = std.mem.Allocator;
 
 const max = 12_000; // bytes, the newest steps first
+/// A file is read again in a moment. A page or what an MCP server said may cost a search, be
+/// gone, or have done something: the start of it stays, of the newest ones.
+const page_max = 6_000;
+const pages_max = 14_000;
 
 /// `content` and the list; null: the answer had no steps.
 pub fn of(a: Allocator, content: []const u8, tools: std.json.Value, root: []const u8) !?[]const u8 {
@@ -13,14 +17,15 @@ pub fn of(a: Allocator, content: []const u8, tools: std.json.Value, root: []cons
     const all = tools.array.items;
     var lines: std.ArrayList([]const u8) = .empty;
     var size: usize = 0;
+    var pages: usize = pages_max;
     var i = all.len;
     while (i > 0) {
-        const l = try line(a, all[i - 1], root) orelse {
+        const l = try line(a, all[i - 1], root, &pages) orelse {
             i -= 1;
             continue;
         };
-        if (size + l.len > max) break;
-        size += l.len;
+        if (size + l.len > max and !fromServer(all[i - 1])) break;
+        if (!fromServer(all[i - 1])) size += l.len;
         try lines.append(a, l);
         i -= 1;
     }
@@ -31,7 +36,14 @@ pub fn of(a: Allocator, content: []const u8, tools: std.json.Value, root: []cons
     });
 }
 
-fn line(a: Allocator, x: std.json.Value, root: []const u8) !?[]const u8 {
+/// A step of a tool that Zinc's server ran: the web's, or an MCP server's.
+fn fromServer(x: std.json.Value) bool {
+    if (x != .object) return false;
+    const n = cs.str(x.object, "name") orelse return false;
+    return std.mem.eql(u8, n, "web_search") or std.mem.eql(u8, n, "fetch_url") or std.mem.startsWith(u8, n, "mcp__");
+}
+
+fn line(a: Allocator, x: std.json.Value, root: []const u8, pages: *usize) !?[]const u8 {
     if (x != .object) return null;
     const o = x.object;
     const name = cs.str(o, "name") orelse return null;
@@ -49,6 +61,13 @@ fn line(a: Allocator, x: std.json.Value, root: []const u8) !?[]const u8 {
     if (std.mem.eql(u8, name, "read_file")) return try std.fmt.allocPrint(a, "- read {s}\n", .{own(cs.str(args, "path") orelse "", root)});
     if (std.mem.eql(u8, name, "ask_user")) return try std.fmt.allocPrint(a, "- asked: {s}\n", .{try short(a, got, 600)});
     if (std.mem.eql(u8, name, "skill")) return try std.fmt.allocPrint(a, "- loaded the skill {s} (load it again to go on by it)\n", .{cs.str(args, "name") orelse ""});
+    if (fromServer(x)) {
+        const args_ = try short(a, try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = args }, .{}), 200);
+        const n = @min(got.len, page_max, pages.*);
+        if (n < 200 and n < got.len) return try std.fmt.allocPrint(a, "- {s} {s}\n", .{ name, args_ });
+        pages.* -= n;
+        return try std.fmt.allocPrint(a, "- {s} {s} gave:\n{s}{s}\n", .{ name, args_, text.completePrefix(got[0..n]), if (n < got.len) "\n(its start; the rest is not here)" else "" });
+    }
     return try std.fmt.allocPrint(a, "- {s}: {s}\n", .{ name, try short(a, got, 160) });
 }
 

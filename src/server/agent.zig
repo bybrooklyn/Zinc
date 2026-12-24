@@ -134,6 +134,14 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     var list: []Value = undefined;
     if (req.api == .openai) {
         // harness only: an API turn renders exactly what the client sent (no prefetch)
+        if (req.mode == .harness) {
+            if (root.get("zinc_rounds")) |v| env.rounds = v == .bool and v.bool;
+            // the pages the client keeps have their numbers already
+            if (root.get("zinc_next_source")) |v| if (v == .integer and v.integer > 0 and v.integer < 1 << 20) {
+                o.cites.base = @intCast(v.integer);
+                o.next_source = o.cites.base;
+            };
+        }
         if (req.mode == .harness) try prefetch.input(a, env, &o, &root, conv, req.attachments, sink);
         const sub = try a.create(tools.tool.Registry);
         sub.* = .{ .gpa = a };
@@ -224,10 +232,30 @@ fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.
         if (root.get("zinc_tools_only")) |only| if (!named(only, name)) continue;
         if (hasTool(list.items, name)) continue;
         if (!t.unlisted) try list.append(a, b);
-        if (added) |r| try r.add(t);
+        if (added) |r| {
+            try r.add(t);
+            if (t.deferred and try hasDefinition(a, root, name)) r.list.items[r.list.items.len - 1].loaded = true;
+        }
     };
     try root.put(a, "tools", .{ .array = std.json.Array.fromOwnedSlice(a, list.items) });
     return list.items;
+}
+
+/// Whether a tool_search earlier in this very chat gave the definition of `name` (a client that
+/// keeps the rounds sends its results along): its arguments are typed by it then.
+fn hasDefinition(a: std.mem.Allocator, root: *const std.json.ObjectMap, name: []const u8) !bool {
+    const msgs = root.get("messages") orelse return false;
+    if (msgs != .array) return false;
+    const want = try std.fmt.allocPrint(a, "\n{s} - ", .{name}); // (builtins.zig, toolSearch)
+    var ids: std.ArrayList([]const u8) = .empty;
+    for (msgs.array.items) |m| if (m == .object) {
+        if (m.object.get("tool_calls")) |l| if (l == .array) for (l.array.items) |x| if (x == .object) if (x.object.get("function")) |f| if (f == .object) if (f.object.get("name")) |n| if (n == .string and std.mem.eql(u8, n.string, "tool_search")) if (x.object.get("id")) |id| if (id == .string) try ids.append(a, id.string);
+        const id = m.object.get("tool_call_id") orelse continue;
+        const text = m.object.get("content") orelse continue;
+        if (id != .string or text != .string) continue;
+        for (ids.items) |x| if (std.mem.eql(u8, x, id.string) and std.mem.indexOf(u8, text.string, want) != null) return true;
+    };
+    return false;
 }
 
 /// "zinc_tools_only" leaves built-ins out and never adds one: names, `mcp__*` for a prefix.

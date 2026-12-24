@@ -174,10 +174,12 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     var fresh: usize = 0;
     const size: trim.Of = .{ .r = &r, .cv = &cv, .fresh = &fresh };
     r.last.context = 0;
+    r.keep = &cv;
     var asked = false; // for an answer it did not write
     for (0..max_replies) |_| {
         crew.doing(j.row, "Thinking");
         if (c.convo.think == .auto and !asked and r.far() == null) cv.think = .{ .tokens = @max(think_after, @min(think, left)) };
+        const had = cv.msgs.items.len;
         var rep = size.reply(q.sink()) catch |e| return .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) (if (r.wrong.kind != null) try r.wrong.told(a) else r.err_msg) else @errorName(e)}) };
         defer rep.deinit(c.gpa);
         left -|= rep.reasoning.len / 4;
@@ -198,9 +200,14 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             try cv.add(.{ .role = .user, .content = try convo.answerNow(a, rep.reasoning) });
             continue;
         }
+        const paged = cv.msgs.items.len > had; // (as in repl.zig)
         const counted = cv.msgs.items.len + 1;
-        try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls, .by = rep.by, .proof = rep.proof, .brief = try convo.gist(cv.arena.allocator(), rep.text, rep.calls) });
+        try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls, .by = rep.by, .proof = rep.proof, .brief = if (paged) null else try convo.gist(cv.arena.allocator(), rep.text, rep.calls) });
         for (rep.calls, 1..) |y, n| {
+            if (rep.doneFor(y.id)) |m| {
+                try cv.add(m);
+                continue;
+            }
             k.rest = rep.calls[n..];
             var arena = std.heap.ArenaAllocator.init(c.gpa);
             defer arena.deinit();

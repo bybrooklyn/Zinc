@@ -392,4 +392,5 @@ pub fn elsewhere(a: Allocator, cmd: []const u8, outside: bool, r: Out, out: *std
 test {
     _ = @import("takeback_test.zig");
     _ = @import("retry_test.zig");
+    _ = @import("rounds_test.zig");
 }

@@ -793,7 +793,8 @@ pub const Chat = struct {
 
     /// Run the calls the last reply made; their results are the next messages.
     /// False: the user broke in, or the model is stuck.
-    fn runCalls(c: *Chat, calls: []const convo_zig.Call) !bool {
+    fn runCalls(c: *Chat, rep: *const turn.Reply) !bool {
+        const calls = rep.calls;
         const k = c.coder orelse return false;
         const r0 = c.eng.remote;
         k.web = k.web or r0.web;
@@ -808,6 +809,10 @@ pub const Chat = struct {
         defer k.rest = &.{};
         var team: ?[]?coder_zig.Coder.Answer = null; // the subagents' answers, once the first is called
         for (calls, 0..) |x, i| {
+            if (rep.doneFor(x.id)) |m| {
+                try c.convo.add(m);
+                continue;
+            }
             c.steps += 1;
             k.rest = calls[i + 1 ..];
             if (!std.mem.eql(u8, x.name, "read_file")) try show(sk, &pics);
@@ -834,6 +839,10 @@ pub const Chat = struct {
         if (c.eng == .remote) c.eng.remote.resumed_conv_id = c.conv_id;
         if (c.eng == .remote) c.eng.remote.foreign = @import("web_here.zig").foreign(c);
         if (c.eng == .remote) c.eng.remote.own = .{ .pasted = &c.pasted };
+        if (c.eng == .remote) c.eng.remote.keep = &c.convo; // (what its own tools read goes in as they end)
+        defer if (c.eng == .remote) {
+            c.eng.remote.keep = null;
+        };
         c.cut = false;
         // seed the status-line context meter from the last reply's usage
         c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);
@@ -844,6 +853,7 @@ pub const Chat = struct {
             c.convo.think = l;
         };
         if (c.tee) |t| try t.begin(c.info.model);
+        const before = c.convo.msgs.items.len;
         const got = if (more) c.eng.local.cont(c.sink()) else if (c.eng == .remote) trim.reply(c, c.sink()) else c.eng.reply(&c.convo, c.sink());
         c.convo.think = level;
         var r = got catch |e| {
@@ -864,6 +874,9 @@ pub const Chat = struct {
             return error.ReplyFailed;
         };
         defer r.deinit(c.gpa);
+        // (the server read pages for it: it has no place to go back to behind them, so a reply that
+        // comes back with other words would have it read them again)
+        const paged = c.convo.msgs.items.len > before;
         if (c.tee) |t| try t.end(r.calls, r.stats.tokens, r.stats.truncated);
         try c.disp.end();
         c.disp.counted(r.stats.tokens);
@@ -881,9 +894,9 @@ pub const Chat = struct {
             defer c.gpa.free(rs);
             _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
-        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
+        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .brief = if (r.calls.len > 0 and !paged) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
         if (r.calls.len > 0) {
-            if (try c.runCalls(r.calls)) return true;
+            if (try c.runCalls(&r)) return true;
             try c.save();
             try c.note("stopped; type a new message to go on", .{});
             return false;

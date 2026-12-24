@@ -166,6 +166,9 @@ pub const Env = struct {
     /// (counted + logged) instead of ending the turn as a client call. Set from
     /// turn_mode.features().harness; API turns keep routing to the client.
     harness: bool = false,
+    /// The client keeps the conversation and wants what the tools here gave: a `round` event after
+    /// each step's calls (zn chat, "zinc_rounds"). Its next request then has all this turn read.
+    rounds: bool = false,
 };
 
 pub const Turn = struct {
@@ -501,6 +504,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
         // repeat still gets a tool turn, so the ids answer every call they hold)
         var repeat: std.ArrayList(bool) = .empty;
         var client: std.ArrayList(Call) = .empty;
+        var places: std.ArrayList(usize) = .empty; // where in the reply each built-in call stood
         // Argument typing sees the registry's current tail too (a deferred tool
         // loaded by tool_search in an earlier step has its real schema there).
         var offered_tools = turn.tools;
@@ -512,7 +516,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 offered_tools = .{ .array = std.json.Array.fromOwnedSlice(a, merged.items) };
             }
         } else |_| {}
-        for (r.calls) |raw| {
+        for (r.calls, 0..) |raw, place| {
             // (the last step was not asked for calls: one it wrote anyway may not parse;
             // check() never rejects a body, only on allocation, as parse did)
             const chk: tool_call.Check = tool_call.check(a, raw, offered_tools) catch |e| if (cut == .limit or cut == .stop) .{ .call = .{ .name = "unknown_tool", .arguments = try a.dupe(u8, "{}") } } else return e;
@@ -525,6 +529,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                     break;
                 };
                 if (dup) {
+                    try places.append(a, place);
                     try builtin.append(a, p);
                     try repeat.append(a, true);
                     continue;
@@ -556,6 +561,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             }
             // (the step limit's/stop's calls all stay here, as steps that did not run)
             if (cut == .limit or cut == .stop or is_builtin) {
+                try places.append(a, place);
                 try builtin.append(a, p);
                 try repeat.append(a, false);
             } else try client.append(a, .{ .name = p.name, .arguments = p.arguments });
@@ -621,6 +627,17 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                     dropped_text = c.arguments;
                 };
             }
+            // a client that keeps the rounds gets these done beside its own: nothing is dropped
+            if (env.rounds and builtin.items.len > 0 and cut == null and !r.truncated) {
+                const done = try runRound(o, env, turn.conversation, builtin.items, sink, null);
+                for (done) |x| {
+                    var step = x.step;
+                    step.round = n;
+                    try steps.append(a, step);
+                    try sink.send(.{ .step = step });
+                }
+                try sendRound(a, sink, builtin.items, places.items, done, true);
+            }
             var real: std.ArrayList(Call) = .empty;
             for (client.items) |c| if (!std.mem.eql(u8, c.name, "__tool_error__")) try real.append(a, c);
             for (real.items) |c| try out.send(.{ .client_call = .{ .name = c.name, .arguments = c.arguments } });
@@ -669,6 +686,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
         // a stop inside a parallel round cancelled its calls there: the round ends the turn
         if (!serial and cut == null and sink.isStopped()) cut = .stop;
         var doomed = false;
+        var ran: usize = if (serial) 0 else builtin.items.len; // of `called`, those that are filled in
         for (builtin.items, 0..) |p, ci| {
             if (serial and cut == null and sink.isStopped()) cut = .stop; // this call and the rest are not run
             if (serial and cut == null and sink.answer_now != null and sink.answer_now.?.load(.acquire)) {
@@ -684,10 +702,12 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 continue;
             }
             const s = if (serial) blk: {
+                defer ran += 1;
                 const c = try callOneFlag(o, env, turn.conversation, p.name, p.arguments, true, sink, cut, if (streamable) .{ .history = history, .pending = &pending } else null);
                 if (pending) |cur| {
                     if (!cur.began()) streamable = false;
                 }
+                called[ci] = c;
                 break :blk c;
             } else called[ci];
             var step = s.step;
@@ -745,6 +765,8 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 break;
             }
         }
+        // (a repeat in a cut reply has no result of its own: that reply is the last one anyway)
+        if (env.rounds and !any_repeat) try sendRound(a, sink, builtin.items[0..ran], places.items[0..ran], called[0..ran], false);
         if (doomed) {
             // the same clean end as a stop: every call answered, an empty answer, then the note
             try segs.append(a, .{ .text = if (turn.thinking) "<|im_start|>assistant\n<think>" else "<|im_start|>assistant\n<think></think>", .special = true });
@@ -1661,6 +1683,15 @@ fn been(o: *Outcome, conversation: []const u8, t: *const tool.Tool, obj: std.jso
     if (!t.untrusted) return;
     o.tainted = true;
     o.foreign = true;
+}
+
+/// The calls of a step that ran here and all that each gave, for a client that keeps the
+/// conversation itself. `beside`: the same reply also calls tools of the client's.
+pub fn sendRound(a: std.mem.Allocator, sink: Sink, calls: []const tool_call.Parsed, places: []const usize, called: []const Called, beside: bool) !void {
+    const One = struct { id: []const u8, name: []const u8, arguments: []const u8, at: usize, text: []const u8 };
+    const list = try a.alloc(One, calls.len);
+    for (calls, places, called, list) |c, at, r, *x| x.* = .{ .id = r.step.id, .name = c.name, .arguments = c.arguments, .at = at, .text = try @import("../cli/chat/text.zig").utf8Clean(a, r.text) };
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "round", .beside = beside, .calls = list }, .{}) });
 }
 
 fn sendEnd(a: std.mem.Allocator, sink: Sink, s: Step) !void {

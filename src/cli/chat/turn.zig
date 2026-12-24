@@ -102,9 +102,16 @@ pub const Reply = struct {
     stats: Stats,
     /// calls to the terminal's own tools: the exchange goes on with their results
     calls: []const convo_zig.Call = &.{},
+    /// what the server gave for those of them that it ran itself (in the conversation's arena)
+    done: []const convo_zig.Msg = &.{},
     /// a provider's: who it is, and what it wants back with this reply (convo.Msg)
     by: []const u8 = "",
     proof: []u8 = &.{},
+
+    pub fn doneFor(r: *const Reply, id: []const u8) ?convo_zig.Msg {
+        for (r.done) |m| if (std.mem.eql(u8, m.call_id, id)) return m;
+        return null;
+    }
 
     pub fn deinit(r: *Reply, gpa: std.mem.Allocator) void {
         gpa.free(r.proof);
