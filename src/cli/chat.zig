@@ -210,6 +210,19 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
     return o;
 }
 
+/// Whether to read stdin to its end. With a task given (`told`), a program that started us may
+/// have left its own socket open there, and never close it: that one is not waited for. A pipe
+/// is, since `make | zinc -p "..."` can be quiet for long, but the user hears about it.
+fn pipedIn(io: std.Io, told: bool, stderr: *std.Io.Writer) !bool {
+    if (!told) return true;
+    const kind = if (std.Io.File.stdin().stat(io)) |st| st.kind else |_| return true;
+    if (kind == .unix_domain_socket) return term.arrives(0, 1000);
+    if (term.arrives(0, 3000)) return true;
+    try stderr.writeAll("zinc: waiting for the piped input to end (nothing to pipe? add </dev/null)\n");
+    try stderr.flush();
+    return true;
+}
+
 /// Where a `zn chat` invocation goes. `-p` is the headless task: with a server
 /// running it uses the server as a harness turn (one model in RAM, not two;
 /// the conversations API is harness-mode, see server/turn_mode.zig), without
@@ -291,7 +304,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     filt.init(if (one_shot) stderr else stdout, if (one_shot) 2 else 1, &filt_buf);
     const log = filt.writer();
     var message: []const u8 = o.prompt orelse o.first orelse "";
-    if (!in_tty and !std.mem.eql(u8, message, "-")) { // -p -: stdin is the prompt (headless reads it)
+    if (!in_tty and !std.mem.eql(u8, message, "-") and try pipedIn(io, message.len > 0, stderr)) { // -p -: stdin is the prompt (headless reads it)
         var buf: [4096]u8 = undefined;
         var r = std.Io.File.stdin().reader(io, &buf);
         const piped = try r.interface.allocRemaining(arena, .limited(64 << 20));
