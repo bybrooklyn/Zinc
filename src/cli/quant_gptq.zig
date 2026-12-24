@@ -48,7 +48,8 @@ pub const usage =
     \\  --damp-tokens N: damping x (1 + N / the expert's tokens) (default 0: the same for all).
     \\  --trellis: a test: every expert on a 4-bit trellis, stored as q8s; --out3 FILE: also on a
     \\  3-bit one, from the same walk and Hessians. A rerun goes on after the last finished layer,
-    \\  as --layers does (with the same options). Streamed, AVX-512 only.
+    \\  as --layers does; other options or another text are refused. Streamed, AVX-512 only.
+    \\  down's --prior is the average over 4096 tokens of the layer through the expert's own gate_up.
     \\  --gptaq/--awq/--autoround/--errors/--probe always use the in-memory walk.
     \\
 ;
@@ -324,6 +325,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const last = if (o.layers) |r| r[1] else model.layers.len;
     var progress: ?Progress = null;
     var head: [gl.header_max]u8 = undefined;
+    var plan: []const u8 = ""; // what the record names: `want`, with --trellis also the options and the tokens
     var want: []const u8 = ""; // this run's header: the plan a record names, the file's once finished
     var tmp: ?[]const u8 = null;
     var f: std.Io.File = undefined;
@@ -331,6 +333,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     defer if (f3) |g| g.close(io);
     if (chunked) {
         want = gl.header(o, target, engine.xfile.fingerprint(&model), &head);
+        plan = if (o.trellis > 0) try std.mem.concat(arena, u8, &.{ want, std.mem.asBytes(&gl.ckptSeed(&model, ids, o, target)) }) else want;
         // a chunk writes into the file itself (the checkpoint), not a temp renamed at the end
         var made = false;
         f = cwd.openFile(io, path.?, .{ .mode = .read_write }) catch |err| switch (err) {
@@ -360,7 +363,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             }
         }
         const ppath = try std.fmt.allocPrint(arena, "{s}.progress", .{path.?});
-        progress = .{ .path = ppath, .gpa = gpa, .plan = want, .done = try arena.alloc(bool, model.layers.len) };
+        progress = .{ .path = ppath, .gpa = gpa, .plan = plan, .done = try arena.alloc(bool, model.layers.len) };
         const p = &progress.?;
         @memset(p.done, false);
         if (made) {
@@ -369,9 +372,9 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             try p.save(io);
         } else {
             // the record says which layers are on disk and the plan they were written with
-            if (!std.mem.eql(u8, try readProgress(io, arena, ppath, p.done), want)) {
+            if (!std.mem.eql(u8, try readProgress(io, arena, ppath, p.done), plan)) {
                 f.close(io);
-                try out.writeAll("zn quant: --out has no .progress file naming this plan (missing, another --alloc plan or rotation, or an older build); remove it and its .progress file\n");
+                try out.writeAll("zn quant: --out has no .progress file naming this plan (missing, another --alloc plan or rotation, with --trellis another option or text, or an older build); remove it and its .progress file\n");
                 return fail(out);
             }
             if (finished and !p.allDone()) {
