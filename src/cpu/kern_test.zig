@@ -44,6 +44,7 @@ fn gemv(k: *const kern.Table, m: *const xmat.XMat, aq: [*]const i8, s: [*]const 
         .q8 => k.q8(&m.asQ8(), aq, s, c, y),
         .tcq3 => k.tcq3(&m.asTcq(), aq, s, c, y),
         .tcq4 => k.tcq4(&m.asTcq4(), aq, s, c, y),
+        .tcq3r => k.tcq3r(&m.asTcq3r(), aq, s, c, y),
         .q6, .q8s => @panic("kern_test: q6 and q8s have no table kernel (xmat.gemvSplit)"),
     }
 }
@@ -56,6 +57,7 @@ fn gemm(k: *const kern.Table, m: *const xmat.XMat, n: usize, aq: [*]const [*]con
         .q8 => (k.mm_q8 orelse return false)(&m.asQ8(), n, aq, s, c, y),
         .tcq3 => (k.mm_tcq3 orelse return false)(&m.asTcq(), n, aq, s, c, y),
         .tcq4 => (k.mm_tcq4 orelse return false)(&m.asTcq4(), n, aq, s, c, y),
+        .tcq3r => (k.mm_tcq3r orelse return false)(&m.asTcq3r(), n, aq, s, c, y),
         .q6, .q8s => @panic("kern_test: q6 and q8s have no table kernel (xmat.gemvSplit)"),
     }
     return true;
@@ -89,13 +91,13 @@ test "gemv and gemm of every table and format equal the oracle bit for bit" {
     const tables = kern.available(&buf);
     for ([_][2]usize{ .{ 37, 256 }, .{ 16, 2048 }, .{ 24, max_cols } }) |shape| {
         const rows, const cols = shape;
-        for (Kind.all ++ [_]Kind{ .tcq3, .tcq4 }) |kd| {
+        for (Kind.all ++ [_]Kind{ .tcq3, .tcq4, .tcq3r }) |kd| {
             const nrt = (rows + 7) / 8;
             const ng = cols / 128;
             const data = try a.alignedAlloc(u8, .@"64", nrt * ng * kd.tileBytes() + 64); // BP3 reads past
             rnd.bytes(data);
             const scl = try a.alloc(u16, nrt * ng * 8);
-            for (scl) |*s| s.* = @bitCast(@as(f16, @floatCast((rnd.float(f32) - 0.3) * 0.03)));
+            for (scl) |*s| s.* = @bitCast(@as(f16, @floatCast((rnd.float(f32) - 0.3) * 0.03))); // tcq3r: any start state
             var m = xmat.XMat.init(kd, rows, cols, data.ptr, scl.ptr);
             var table: xmat.TcqTable = undefined;
             rnd.bytes(&table);
@@ -147,7 +149,7 @@ test "negative control: flipping one packed weight bit breaks the oracle compari
     }
     var buf: [5]*const kern.Table = undefined;
     const tables = kern.available(&buf);
-    for (Kind.all ++ [_]Kind{ .tcq3, .tcq4 }) |kd| {
+    for (Kind.all ++ [_]Kind{ .tcq3, .tcq4, .tcq3r }) |kd| {
         const nrt = (rows + 7) / 8;
         const ng = cols / 128;
         const data = try a.alignedAlloc(u8, .@"64", nrt * ng * kd.tileBytes() + 64); // BP3 reads past

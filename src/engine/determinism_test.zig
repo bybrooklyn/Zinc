@@ -106,7 +106,7 @@ pub fn widen(a: std.mem.Allocator) ![]u8 {
 
 const n_tok = 96;
 var bf16_experts = false;
-var all_resident = false; // every layer's experts in VRAM instead of slots
+pub var all_resident = false; // every layer's experts in VRAM instead of slots
 pub var cache_opts: @import("xslots.zig").Opts = .{};
 pub var resident_mask: u64 = 0; // these layers' experts in VRAM (defer_test.zig)
 /// The last run's deferral counts: layers kicked, sums landed, landed wrong (defer_test.zig).
@@ -164,13 +164,16 @@ pub fn runN(w: *Wide, gpu: ?*Gpu, pool: ?*Pool, slots: usize, stats: ?*[2]u64, n
         if (resident_mask != 0) {
             if (d.xc) |x| x.deinit();
             d.xc = try xcache.XCache.init(gpa, g, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, 0, c.top_k, .{});
+            try d.xc.?.takeModel(m.layers);
             for (m.layers, 0..) |*l, li| if (li < 64 and resident_mask >> @intCast(li) & 1 != 0) try d.xc.?.makeResident(li, l.moe.bp.?, .experts);
         }
         if (all_resident) {
             if (d.xc) |x| x.deinit();
             d.xc = try xcache.XCache.init(gpa, g, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, 0, c.top_k, .{});
+            try d.xc.?.takeModel(m.layers);
             for (m.layers, 0..) |*l, li| if (bpx.cacheable(l.moe.bp.?)) try d.xc.?.makeResident(li, l.moe.bp.?, .experts);
         }
+        if (d.xc) |x| if (!all_resident and resident_mask == 0) try x.takeModel(m.layers);
         if (d.xc) |x| if (m.layers[0].moe.bp.?.rot != null) {
             x.rot = try @import("xrot.zig").XRot.init(gpa, g, c.hidden_size, c.moe_inter) orelse return error.SkipZigTest;
         };

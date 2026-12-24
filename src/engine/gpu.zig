@@ -163,6 +163,11 @@ pub const Gpu = struct {
     mod: hal.Module,
     mod80: hal.Module = null, // ptx80, on cc >= 8.0 beside the sm_75 kernels
     mod120: hal.Module = null, // ptx120, on cc >= 12.0 beside the sm_80 kernels
+    mod_mix: hal.Module = null, // gpu_mix.zig's, on first use
+    mod_mix80: hal.Module = null,
+    mix_tried: bool = false,
+    mix80_tried: bool = false,
+    src_mix: [:0]const u8 = "",
     src: [:0]const u8 = ptx, // the module's PTX (ptxParams)
     src80: [:0]const u8 = ptx80,
     src120: [:0]const u8 = ptx120,
@@ -486,6 +491,18 @@ pub const Gpu = struct {
         prof.name(f, name);
         const g = try self.params.getOrPut(self.gpa, f);
         if (!g.found_existing) g.value_ptr.* = ptxParams(self.src80, std.mem.span(name)) orelse {
+            self.params.removeByPtr(g.key_ptr);
+            return error.PtxParams;
+        };
+        return f;
+    }
+
+    /// Kernel `name` of module mod, whose PTX is src.
+    pub fn funcOf(self: *Gpu, mod: hal.Module, src: [:0]const u8, name: [*:0]const u8) !hal.Func {
+        const f = try B.getFunc(mod, name);
+        prof.name(f, name);
+        const g = try self.params.getOrPut(self.gpa, f);
+        if (!g.found_existing) g.value_ptr.* = ptxParams(src, std.mem.span(name)) orelse {
             self.params.removeByPtr(g.key_ptr);
             return error.PtxParams;
         };
@@ -1065,6 +1082,8 @@ pub const Gpu = struct {
         for (self.side) |s| B.destroyStream(s);
         for (self.ev) |e| B.destroyEvent(e);
         B.unloadModule(self.mod);
+        if (self.mod_mix != null) B.unloadModule(self.mod_mix);
+        if (self.mod_mix80 != null) B.unloadModule(self.mod_mix80);
         if (self.mod120 != null) B.unloadModule(self.mod120);
         if (self.mod80 != null) B.unloadModule(self.mod80);
         printVram();

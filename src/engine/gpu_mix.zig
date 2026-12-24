@@ -1,0 +1,39 @@
+//! matvec_mix.cu's kernels (layers with tcq3r experts): a CUDA module beside the main one, loaded the first time a cache
+//! asks for it, so a model without such experts pays nothing. The sm_61 build of it serves the cards the sm_61 module does.
+const std = @import("std");
+const hal = @import("../gpu/hal.zig");
+const B = hal.Backend;
+const Gpu = @import("gpu.zig").Gpu;
+
+const ptx: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix.ptx");
+const ptx80: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix80.ptx");
+const ptx61: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix_sm61.ptx");
+
+/// Kernel `name` of the module, or null: not CUDA, or the driver refused it.
+pub fn func(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
+    if (hal.metal or hal.hip or hal.vulkan()) return null;
+    if (gpu.mod_mix == null) {
+        if (gpu.mix_tried) return null;
+        gpu.mix_tried = true;
+        gpu.src_mix = if (gpu.mma_ok) ptx else ptx61; // (mma_ok: the sm_75 kernels run)
+        gpu.mod_mix = B.loadPtx(gpu.src_mix) catch {
+            std.debug.print("zn: the driver rejected the tcq3r kernels (CUDA error {d}); those experts stay on the CPU\n", .{hal.loadErr()});
+            return null;
+        };
+    }
+    return try gpu.funcOf(gpu.mod_mix, gpu.src_mix, name);
+}
+
+/// Kernel `name` of matvec_mix80.cu (prefill on the tensor cores), or null: below compute 8.0, or refused.
+pub fn func80(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
+    if (gpu.mod80 == null) return null; // (its checks: compute 8.0, ZINC_PTX)
+    if (gpu.mod_mix80 == null) {
+        if (gpu.mix80_tried) return null;
+        gpu.mix80_tried = true;
+        gpu.mod_mix80 = B.loadPtx(ptx80) catch {
+            std.debug.print("zn: the driver rejected the tcq3r prefill kernels (CUDA error {d}); prompts run those experts on the CPU\n", .{hal.loadErr()});
+            return null;
+        };
+    }
+    return try gpu.funcOf(gpu.mod_mix80, ptx80, name);
+}

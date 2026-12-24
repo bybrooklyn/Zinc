@@ -353,7 +353,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         return @backingInt(config.ExitCode.pack_invalid);
     }) orelse &.{};
     if (model.layers.len > 0) if (model.layers[0].moe.bp) |b| {
-        engine.placement.want.slots_only = b.gu[0].kind == .tcq4;
+        engine.placement.want.slots_only = b.gu[0].kind.rowTrellis();
     };
     sp.mark("experts");
     // the RAM budget is split now: without --ctx the context is what its KV share holds, so

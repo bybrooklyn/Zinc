@@ -31,6 +31,7 @@ pub const Table = struct {
     q8: Gemv(Q8Matrix),
     tcq4: Gemv(xmat.Tcq4Matrix) = xmat.zinc_gemv_tcq4_oracle,
     tcq3: Gemv(xmat.TcqMatrix) = xmat.zinc_gemv_tcq3_oracle, // the oracle on aarch64
+    tcq3r: Gemv(xmat.Tcq3rMatrix) = xmat.zinc_gemv_tcq3r_oracle,
     // null: one gemv a token
     mm_bp2: Gemm(bp2.Bp2Matrix) = null,
     mm_bp3: Gemm(bp3.Bp3Matrix) = null,
@@ -38,6 +39,7 @@ pub const Table = struct {
     mm_q8: Gemm(Q8Matrix) = null,
     mm_tcq3: Gemm(xmat.TcqMatrix) = null,
     mm_tcq4: Gemm(xmat.Tcq4Matrix) = null,
+    mm_tcq3r: Gemm(xmat.Tcq3rMatrix) = null,
     // q6/q8s split tiles: (data, scales, rows, n_groups, n_row_tiles, q8s, n, aq, sum, scale, y)
     mm_split: ?*const fn ([*]const u8, [*]const u16, usize, usize, usize, c_int, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) callconv(.c) void = null,
     act: Act = q4.zinc_quantize_act_g64,
@@ -53,6 +55,11 @@ pub const x86 = struct {
     extern "c" fn zinc_gemm_q4(*const q4.Q4Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     extern "c" fn zinc_gemm_tcq4(*const xmat.Tcq4Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     extern "c" fn zinc_gemm_tcq3(*const xmat.TcqMatrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
+    // gemv_tcq3r.c: AVX-512 VBMI2, else AVX2, else the oracle
+    extern "c" fn zinc_gemv_tcq3r_avx512(*const xmat.Tcq3rMatrix, [*]const i8, [*]const i32, [*]const f32, [*]f32) void;
+    extern "c" fn zinc_gemv_tcq3r_avx2(*const xmat.Tcq3rMatrix, [*]const i8, [*]const i32, [*]const f32, [*]f32) void;
+    extern "c" fn zinc_gemm_tcq3r_avx512(*const xmat.Tcq3rMatrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
+    extern "c" fn zinc_gemm_tcq3r_avx2(*const xmat.Tcq3rMatrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     extern "c" fn zinc_gemv_tcq4_avx2(*const xmat.Tcq4Matrix, [*]const i8, [*]const i32, [*]const f32, [*]f32) void;
     extern "c" fn zinc_gemm_tcq4_avx2(*const xmat.Tcq4Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     // Zen 5 .S (gemv_q4_zen5.S, gemm_zen5.S); the C above stays their oracle
@@ -111,6 +118,8 @@ pub const x86 = struct {
         .q4 = zinc_gemv_q4_avx2,
         .q8 = zinc_gemv_q8_avx2,
         .tcq3 = xmat.zinc_gemv_tcq3_oracle,
+        .tcq3r = zinc_gemv_tcq3r_avx2,
+        .mm_tcq3r = zinc_gemm_tcq3r_avx2,
         .tcq4 = zinc_gemv_tcq4_avx2,
         .mm_tcq4 = zinc_gemm_tcq4_avx2,
         .mm_bp2 = zinc_gemm_bp2g_avx2,
@@ -127,6 +136,8 @@ pub const x86 = struct {
         .q8 = zinc_gemv_q8_avx512,
         .tcq4 = xmat.zinc_gemv_tcq4_avx512,
         .tcq3 = xmat.zinc_gemv_tcq3_avx512, // the oracle without AVX-512 VBMI
+        .tcq3r = zinc_gemv_tcq3r_avx512,
+        .mm_tcq3r = zinc_gemm_tcq3r_avx512,
         .mm_bp2 = if (zen5) zinc_gemm_bp2_zen5 else null,
         .mm_bp3 = if (zen5) zinc_gemm_bp3_zen5 else if (gemm_ok) zinc_gemm_bp3 else null,
         .mm_q4 = if (zen5) zinc_gemm_q4_zen5 else if (gemm_ok) zinc_gemm_q4 else null,
@@ -148,6 +159,8 @@ pub const x86 = struct {
         .mm_q4 = zinc_gemm_q4_zen5,
         .tcq4 = xmat.zinc_gemv_tcq4_avx512,
         .tcq3 = xmat.zinc_gemv_tcq3_avx512,
+        .tcq3r = zinc_gemv_tcq3r_avx512,
+        .mm_tcq3r = zinc_gemm_tcq3r_avx512,
         .mm_tcq3 = zinc_gemm_tcq3,
         .mm_tcq4 = zinc_gemm_tcq4,
         .mm_q8 = zinc_gemm_q8,
@@ -246,6 +259,13 @@ pub fn label(t: *const Table) []const u8 {
         .i8mm => "NEON i8mm",
         .scalar => "scalar",
     };
+}
+
+/// Whether t runs kind k on the scalar oracle while its other formats have real kernels (a line at load says so).
+pub fn slowKind(t: *const Table, k: xmat.Kind) bool {
+    if (k == .tcq3) return tcq3Slow(t);
+    if (std.mem.eql(u8, label(t), "scalar")) return false;
+    return (k == .tcq3r and t.tcq3r == xmat.zinc_gemv_tcq3r_oracle) or (k == .tcq4 and t.tcq4 == xmat.zinc_gemv_tcq4_oracle);
 }
 
 /// Whether t runs tcq3 on the scalar oracle while its other formats have real kernels:

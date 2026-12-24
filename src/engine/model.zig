@@ -636,6 +636,8 @@ test {
     _ = @import("xmat.zig");
     _ = @import("xlayout.zig");
     _ = @import("xmixed_test.zig");
+    _ = @import("xmix_test.zig");
+    _ = @import("xsizes.zig");
     _ = @import("xalloc.zig");
     _ = @import("xerr.zig");
     _ = @import("rot.zig");

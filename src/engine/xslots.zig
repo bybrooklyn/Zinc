@@ -38,6 +38,10 @@ pub const Slots = struct {
     experts: usize,
     o: Opts,
     base: []u32, // [L + 1]
+    /// Experts of two sizes (xsizes.zig): cls [L][E] is 1 for the larger ones, whose slots are a layer's last,
+    /// [mid[l], base[l + 1]). Empty and base[l + 1]: one size.
+    cls: []const u8 = &.{},
+    mid: []u32,
     slot_of: []i32, // [L][E] slot or -1
     owner: []i32, // [slots] expert or -1
     used: []u64, // [slots] lru2: last use
@@ -45,9 +49,9 @@ pub const Slots = struct {
     cnt: []f32, // [L][E] lfu: count at `at`
     at: []u32, // [L][E] lfu: token of the count
     cand: []u32, // lfu: this token's misses, li * E + e
-    vic: []u32, // [L] lfu: the layer's weakest slot ...
-    vsc: []f32, // [L] ... its score
-    vok: []bool, // [L] ... known this pick
+    vic: []u32, // [L][2] lfu: the layer's weakest slot of each size ...
+    vsc: []f32, // [L][2] ... its score
+    vok: []bool, // [L][2] ... known this pick
     n_cand: usize = 0,
     clock: u64 = 0,
     token: u32 = 0,
@@ -65,13 +69,14 @@ pub const Slots = struct {
         const L = quota.len;
         var oo = o;
         if (!(oo.half > 0)) oo.half = 64; // 0/-1/NaN would NaN every score (inf: no decay, kept)
-        var s: Slots = .{ .layers = L, .experts = experts, .o = oo, .base = &.{}, .slot_of = &.{}, .owner = &.{}, .used = &.{}, .misses = &.{}, .cnt = &.{}, .at = &.{}, .cand = &.{}, .vic = &.{}, .vsc = &.{}, .vok = &.{} };
+        var s: Slots = .{ .layers = L, .experts = experts, .o = oo, .base = &.{}, .mid = &.{}, .slot_of = &.{}, .owner = &.{}, .used = &.{}, .misses = &.{}, .cnt = &.{}, .at = &.{}, .cand = &.{}, .vic = &.{}, .vsc = &.{}, .vok = &.{} };
         s.o.fills = @min(o.fills, max_fills);
         s.fills_left = s.o.fills;
         errdefer s.deinit(gpa);
         s.base = try gpa.alloc(u32, L + 1);
         s.base[0] = 0;
         for (quota, 0..) |q, l| s.base[l + 1] = s.base[l] + @as(u32, @intCast(@min(q, experts)));
+        s.mid = try gpa.dupe(u32, s.base[1..]);
         const n = s.base[L];
         s.slot_of = try gpa.alloc(i32, L * experts);
         s.owner = try gpa.alloc(i32, n);
@@ -80,9 +85,9 @@ pub const Slots = struct {
         s.cnt = try gpa.alloc(f32, L * experts);
         s.at = try gpa.alloc(u32, L * experts);
         s.cand = try gpa.alloc(u32, max_cand);
-        s.vic = try gpa.alloc(u32, L);
-        s.vsc = try gpa.alloc(f32, L);
-        s.vok = try gpa.alloc(bool, L);
+        s.vic = try gpa.alloc(u32, 2 * L);
+        s.vsc = try gpa.alloc(f32, 2 * L);
+        s.vok = try gpa.alloc(bool, 2 * L);
         @memset(s.slot_of, -1);
         @memset(s.owner, -1);
         @memset(s.used, 0);
@@ -93,7 +98,7 @@ pub const Slots = struct {
     }
 
     pub fn deinit(s: *Slots, gpa: std.mem.Allocator) void {
-        for ([_][]u32{ s.base, s.at, s.cand, s.vic }) |b| gpa.free(b);
+        for ([_][]u32{ s.base, s.mid, s.at, s.cand, s.vic }) |b| gpa.free(b);
         gpa.free(s.vsc);
         gpa.free(s.vok);
         for ([_][]i32{ s.slot_of, s.owner }) |b| gpa.free(b);
@@ -104,6 +109,16 @@ pub const Slots = struct {
 
     pub fn total(s: *const Slots) usize {
         return s.base[s.layers];
+    }
+
+    /// The size class of expert i = li * experts + e.
+    pub fn classOf(s: *const Slots, i: usize) u1 {
+        return if (s.cls.len == 0) 0 else @intCast(s.cls[i]);
+    }
+
+    /// Layer li's slots for a class: [from, to).
+    pub fn range(s: *const Slots, li: usize, c: u1) [2]u32 {
+        return if (c == 0) .{ s.base[li], s.mid[li] } else .{ s.mid[li], s.base[li + 1] };
     }
 
     /// The expert's count now.
@@ -170,10 +185,12 @@ pub const Slots = struct {
             s.misses[i] += 1;
             return null;
         }
+        const r = s.range(li, s.classOf(i));
+        if (r[0] == r[1]) return null;
         s.misses[i] = 0;
         s.fills_left -= 1;
-        var victim: usize = s.base[li];
-        for (s.base[li]..s.base[li + 1]) |sl| {
+        var victim: usize = r[0];
+        for (r[0]..r[1]) |sl| {
             if (s.used[sl] < s.used[victim]) victim = sl;
         }
         return s.take(li, e, victim);
@@ -196,11 +213,12 @@ pub const Slots = struct {
         return f;
     }
 
-    /// The layer's weakest slot (an empty one first; not one being filled) and its score.
-    fn weakest(s: *const Slots, li: usize) struct { u32, f32 } {
-        var v: u32 = s.base[li];
+    /// The layer's weakest slot of a class (an empty one first; not one being filled) and its score (inf: no slot).
+    fn weakest(s: *const Slots, li: usize, c: u1) struct { u32, f32 } {
+        const r = s.range(li, c);
+        var v: u32 = r[0];
         var vs: f32 = std.math.inf(f32);
-        for (s.base[li]..s.base[li + 1]) |sl| {
+        for (r[0]..r[1]) |sl| {
             const o = s.owner[sl];
             if (o == busy) continue;
             const sc: f32 = if (o < 0) -1 else s.score(li * s.experts + @as(usize, @intCast(o)));
@@ -227,15 +245,15 @@ pub const Slots = struct {
             for (s.cand[0..s.n_cand], 0..) |i, ci| {
                 if (s.slot_of[i] != -1) continue; // cached, or picked already
                 if (s.o.min_count > 0 and s.score(i) < s.o.min_count) continue;
-                const li = i / s.experts;
-                if (!s.vok[li]) {
-                    s.vic[li], s.vsc[li] = s.weakest(li);
-                    s.vok[li] = true;
+                const w = 2 * (i / s.experts) + @as(usize, s.classOf(i));
+                if (!s.vok[w]) {
+                    s.vic[w], s.vsc[w] = s.weakest(w / 2, @intCast(w % 2));
+                    s.vok[w] = true;
                 }
-                const is_empty = s.vsc[li] < 0;
+                const is_empty = s.vsc[w] < 0;
                 if (!is_empty and s.fills_left == 0) continue;
                 if (empty_left == 0) continue; // total cap: every pick spends empty_left
-                const g = s.score(i) - s.vsc[li];
+                const g = s.score(i) - s.vsc[w];
                 if (g > gain) {
                     best = ci;
                     best_empty = is_empty;
@@ -243,15 +261,15 @@ pub const Slots = struct {
                 }
             }
             const i = s.cand[best orelse break];
-            const li = i / s.experts;
+            const w = 2 * (i / s.experts) + @as(usize, s.classOf(i));
             // empty_left is also the total cap (rowbuf is sized cap_empty slots): every pick
             // spends it, but only evictions spend fills_left. The PR also spent fills_left on
             // empty picks, so a burst into empty slots starved evictions in full layers.
             empty_left -= 1;
             if (!best_empty) s.fills_left -= 1;
-            _ = s.take(li, i % s.experts, s.vic[li]);
+            _ = s.take(w / 2, i % s.experts, s.vic[w]);
             s.slot_of[i] = busy; // not a candidate again until it lands
-            s.vok[li] = false;
+            s.vok[w] = false;
         }
     }
 
@@ -286,10 +304,15 @@ pub const Slots = struct {
     /// count, lru2: recency), the rest are evicted; pending fills are dropped. Returns, for
     /// each new slot, the old slot it took over or -1 (empty); the caller frees it.
     pub fn resize(s: *Slots, gpa: std.mem.Allocator, quota: []const usize) ![]i32 {
-        std.debug.assert(quota.len == s.layers and s.n_flying == 0);
+        return s.resizeTwo(gpa, quota, null);
+    }
+
+    /// resize with each layer's slots of class 0 and of class 1 (null: one size; quota is then all of them).
+    pub fn resizeTwo(s: *Slots, gpa: std.mem.Allocator, quota: []const usize, quota1: ?[]const usize) ![]i32 {
+        std.debug.assert(quota.len == s.layers and s.n_flying == 0 and (quota1 != null) == (s.cls.len > 0));
         s.drop();
         var n: usize = 0;
-        for (quota) |q| n += @min(q, s.experts);
+        for (quota, 0..) |q, l| n += @min(q, s.experts) + if (quota1) |q1| @min(q1[l], s.experts) else 0;
         const from = try gpa.alloc(i32, n);
         errdefer gpa.free(from);
         const owner = try gpa.alloc(i32, n);
@@ -303,30 +326,34 @@ pub const Slots = struct {
         @memset(used, 0);
         var at: u32 = 0;
         for (0..s.layers) |l| {
-            var m: usize = 0;
-            for (s.base[l]..s.base[l + 1]) |sl| if (s.owner[sl] >= 0) {
-                const i = l * s.experts + @as(usize, @intCast(s.owner[sl]));
-                keys[m] = .{ .k = if (s.o.policy == .lfu) s.score(i) else @floatFromInt(s.used[sl]), .sl = @intCast(sl) };
-                m += 1;
-            };
-            const Key = @TypeOf(keys[0]);
-            std.mem.sort(Key, keys[0..m], {}, struct {
-                fn f(_: void, a: Key, b: Key) bool {
-                    return a.k > b.k;
-                }
-            }.f);
-            const q: u32 = @intCast(@min(quota[l], s.experts));
-            for (keys[0..m], 0..) |kv, j| {
-                const e: usize = @intCast(s.owner[kv.sl]);
-                if (j < q) {
-                    from[at + j] = @intCast(kv.sl);
-                    owner[at + j] = @intCast(e);
-                    used[at + j] = s.used[kv.sl];
-                    s.slot_of[l * s.experts + e] = @intCast(at + j);
-                } else s.slot_of[l * s.experts + e] = -1;
-            }
+            const old = [2][2]u32{ s.range(l, 0), s.range(l, 1) }; // (base[l + 1] is still the old one)
             s.base[l] = at;
-            at += q;
+            for (old, 0..) |r, c| {
+                var m: usize = 0;
+                for (r[0]..r[1]) |sl| if (s.owner[sl] >= 0) {
+                    const i = l * s.experts + @as(usize, @intCast(s.owner[sl]));
+                    keys[m] = .{ .k = if (s.o.policy == .lfu) s.score(i) else @floatFromInt(s.used[sl]), .sl = @intCast(sl) };
+                    m += 1;
+                };
+                const Key = @TypeOf(keys[0]);
+                std.mem.sort(Key, keys[0..m], {}, struct {
+                    fn f(_: void, x: Key, y: Key) bool {
+                        return x.k > y.k;
+                    }
+                }.f);
+                const q: u32 = @intCast(@min(if (c == 0) quota[l] else if (quota1) |q1| q1[l] else 0, s.experts));
+                for (keys[0..m], 0..) |kv, j| {
+                    const e: usize = @intCast(s.owner[kv.sl]);
+                    if (j < q) {
+                        from[at + j] = @intCast(kv.sl);
+                        owner[at + j] = @intCast(e);
+                        used[at + j] = s.used[kv.sl];
+                        s.slot_of[l * s.experts + e] = @intCast(at + j);
+                    } else s.slot_of[l * s.experts + e] = -1;
+                }
+                at += q;
+                if (c == 0) s.mid[l] = at;
+            }
         }
         s.base[s.layers] = at;
         gpa.free(s.owner);
@@ -386,6 +413,32 @@ test "empty_fills: burst into empty slots does not starve evictions in full laye
     }
     try std.testing.expectEqual(@as(usize, 4), l0); // all empty slots burst-filled
     try std.testing.expectEqual(@as(usize, 3), l1); // evictions still get the full fills budget
+}
+
+test "two sizes: a candidate takes a slot of its own class only, and resizing keeps each class's strongest" {
+    const gpa = std.testing.allocator;
+    var s = try Slots.init(gpa, 8, &.{ 0, 0 }, .{ .fills = 16, .half = std.math.inf(f32) });
+    defer s.deinit(gpa);
+    const cls = [16]u8{ 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1 };
+    s.cls = &cls;
+    gpa.free(try s.resizeTwo(gpa, &.{ 2, 3 }, &.{ 1, 0 }));
+    try std.testing.expectEqualSlices(u32, &.{ 0, 3, 6 }, s.base);
+    try std.testing.expectEqualSlices(u32, &.{ 2, 6 }, s.mid);
+    s.beginToken();
+    for (0..2) |l| for (0..8) |e| {
+        for (0..e + 1) |_| _ = s.lookup(l, e); // the higher, the hotter
+        _ = s.missed(l, e);
+    };
+    s.endToken();
+    s.land();
+    // layer 0: its hottest of class 1 (7) and the two hottest of class 0 (6, 4); layer 1 has no slot for 6 and 7
+    for (0..8) |e| try std.testing.expectEqual(e == 7 or e == 6 or e == 4, s.slot_of[e] >= 0);
+    for (0..8) |e| try std.testing.expectEqual(e == 5 or e == 4 or e == 3, s.slot_of[8 + e] >= 0);
+    try std.testing.expect(s.slot_of[7] == 2 and s.slot_of[6] < 2);
+    const from = try s.resizeTwo(gpa, &.{ 1, 1 }, &.{ 2, 1 });
+    defer gpa.free(from);
+    try std.testing.expect(s.slot_of[6] == 0 and s.slot_of[4] == -1 and s.slot_of[7] == 1 and s.slot_of[8 + 5] == 3);
+    try std.testing.expect(from[1] == 2 and from[2] == -1 and from[4] == -1);
 }
 
 test "init: a half that is not > 0 becomes the default (inf keeps: no decay)" {

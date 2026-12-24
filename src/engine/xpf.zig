@@ -21,6 +21,7 @@ const xhot = @import("xhot.zig");
 const xcost = @import("xpf_cost.zig");
 const diag = @import("diag.zig");
 const xl = @import("xlayout.zig");
+const gpu_mix = @import("gpu_mix.zig");
 const pp = @import("pf_prof.zig");
 
 const Ptr = hal.DevPtr;
@@ -171,12 +172,36 @@ const fmt_base: Fmt = .{ .bp3, .q4 };
 
 fn fmtOf(l: bpx.Layer, q46: bool) ?Fmt {
     if (l.gu.len == 0 or l.dn.len == 0) return null;
+    if (l.mix_) return if (q46 and rowTrellis(l)) fmtMix(&.{l}).? else null; // (one layer's: init takes every layer's)
     const f: Fmt = .{ l.gu[0].kind, l.dn[0].kind };
     if (std.meta.eql(f, fmt_base)) return f;
     if (!q46) return null;
     const gu_ok = f[0] == .bp3 or f[0] == .q4 or f[0] == .q6 or f[0] == .tcq4;
     const dn_ok = f[1] == .q4 or f[1] == .q6 or f[1] == .tcq4;
     return if (gu_ok and dn_ok) f else null;
+}
+
+/// Every expert of the layer in the row trellises (tcq3r, tcq4): matvec_mix80.cu's kernels take it.
+fn rowTrellis(l: bpx.Layer) bool {
+    for (l.gu, l.dn) |g, d| if (!g.kind.rowTrellis() or !d.kind.rowTrellis()) return false;
+    return l.gu.len > 0;
+}
+
+/// With a layer that has tcq3r experts (bpx.Layer.mix_), the streamer takes every row trellis layer, each expert in its own
+/// format, and this is the larger format of each half: the VRAM cache's slot (XPf.mix). Else null.
+fn fmtMix(layers: []const ?bpx.Layer) ?Fmt {
+    var any = false;
+    var f: Fmt = .{ .tcq3r, .tcq3r };
+    for (layers) |ol| {
+        const l = ol orelse continue;
+        if (!rowTrellis(l)) continue;
+        any = any or l.mix_;
+        for (l.gu, l.dn) |g, d| {
+            if (g.kind == .tcq4) f[0] = .tcq4;
+            if (d.kind == .tcq4) f[1] = .tcq4;
+        }
+    }
+    return if (any) f else null;
 }
 
 /// Bytes an expert in each span: gate_up tiles and scales, down tiles and scales.
@@ -193,6 +218,11 @@ fn q46On() bool {
 pub fn expertBytesOf(layers: []const ?bpx.Layer, E: usize, H: usize, I: usize) ?usize {
     const q46 = q46On();
     if (!q46) return null;
+    if (fmtMix(layers)) |f| {
+        var n: usize = 0;
+        for (perOf(f, H, I)) |p| n += p;
+        return n;
+    }
     for (layers) |l| if (layerEligibleAs(l, E, H, I, null, q46)) {
         if (std.meta.eql(fmtOf(l.?, q46).?, fmt_base)) return null;
         var n: usize = 0;
@@ -215,6 +245,12 @@ pub const CacheSrc = struct {
     held: *const fn (ctx: *anyopaque, li: usize, e: usize) ?Ptr,
     held_share: *const fn (ctx: *anyopaque, li: usize) f32,
     ready: *const fn (ctx: *anyopaque) anyerror!void,
+    /// Whether layer li's held experts lie in slots of their own size (two slot sizes): their pieces back to back.
+    tight: *const fn (ctx: *anyopaque, li: usize) bool = never,
+
+    fn never(_: *anyopaque, _: usize) bool {
+        return false;
+    }
 };
 
 pub const XPf = struct {
@@ -271,7 +307,13 @@ pub const XPf = struct {
     pe: usize, // experts a piece
     ppl: usize, // pieces a layer
     R: usize, // ring slots
-    per: [4]usize, // bytes an expert in each span
+    per: [4]usize, // bytes an expert in each span (mix: at most, its tiles; off a piece's span is this times pe)
+    mix: bool = false, // fmtMix: experts of two sizes, back to back in the file and in a piece
+    toff: []u32 = &.{}, // mix: [layer][2][E + 1] where an expert's gate_up and down tiles start, in 128-byte units
+    ppos: []u32 = &.{}, // mix: [2][pe + 1] a piece's places, in the same units (places)
+    xb: usize = 0, // bytes an expert, on average
+    tcq4_bytes: [2]usize = .{ 0, 0 }, // a tcq4 expert's gate_up and down tiles
+    res_four: []u8 = &.{}, // mix: [model layer][E] a resident expert's formats: bit 0 gate_up is tcq4, bit 1 down is
     slot_bytes: usize,
     lix: []i32, // model layer -> streamed layer, or -1
     spans: []Spans,
@@ -349,7 +391,8 @@ pub const XPf = struct {
         const P = cap * k;
         if (P == 0 or P > 65535 or H % 128 != 0 or I % 128 != 0) return refuse("chunk or expert shape out of range");
         // the streamer's formats: the first eligible layer's; layers in others stay on the CPU
-        const fmt: Fmt = for (layers) |l| {
+        const mixed = if (o.q46) fmtMix(layers) else null;
+        const fmt: Fmt = mixed orelse for (layers) |l| {
             if (layerEligibleAs(l, E, H, I, null, o.q46)) break fmtOf(l.?, o.q46).?;
         } else fmt_base;
         const base_fmt = std.meta.eql(fmt, fmt_base);
@@ -372,6 +415,16 @@ pub const XPf = struct {
         const x = try gpa.create(XPf);
         x.* = .{ .gpa = gpa, .gpu = gpu, .E = E, .H = H, .I = I, .k = k, .eg = eg, .auto = o.cpu == null, .pe = pe, .ppl = ppl, .R = 0, .per = per, .slot_bytes = slot_bytes, .lix = &.{}, .spans = &.{}, .seeds = &.{}, .cap = cap, .host = &.{}, .wstart = &.{}, .wmax = wmax, .act = act, .min_r = min_r, .want_r = want_r, .mb = o.mb };
         errdefer x.deinit();
+        x.mix = mixed != null;
+        x.ppos = try gpa.alloc(u32, if (x.mix) 2 * (pe + 1) else 0);
+        x.tcq4_bytes = .{ perOf(.{ .tcq4, .tcq4 }, H, I)[0], perOf(.{ .tcq4, .tcq4 }, H, I)[2] };
+        if (x.mix) {
+            x.res_four = try gpa.alloc(u8, layers.len * E);
+            @memset(x.res_four, 0);
+            for (layers, 0..) |ol, li| if (ol) |l| if (l.gu.len == E and l.dn.len == E) for (l.gu, l.dn, x.res_four[li * E ..][0..E]) |g, d, *v| {
+                v.* = @as(u8, @intFromBool(g.kind == .tcq4)) | @as(u8, @intFromBool(d.kind == .tcq4)) << 1;
+            };
+        }
         x.lix = try gpa.alloc(i32, layers.len);
         x.res = try gpa.alloc(Ptr, layers.len);
         @memset(x.res, 0);
@@ -383,7 +436,7 @@ pub const XPf = struct {
         var n: usize = 0;
         for (layers, x.lix, 0..) |l, *ix, li| {
             ix.* = -1;
-            if (layerEligibleAs(l, E, H, I, fmt, o.q46)) {
+            if (if (x.mix) mixEligible(l, E, H, I) else layerEligibleAs(l, E, H, I, fmt, o.q46)) {
                 x.res_elig[li] = true;
                 if (can_res and li < res.?.ptrs.len and res.?.ptrs[li] != 0) {
                     x.res[li] = res.?.ptrs[li];
@@ -420,6 +473,8 @@ pub const XPf = struct {
             x.res_off = res.?.off;
             if (use_tc120) {
                 x.k_res = x.res_tc120_pair.?;
+            } else if (x.mix) {
+                x.k_res = .{ try gpu_mix.func80(gpu, "k_xpf_gu_mix80") orelse return refuseX(x), try gpu_mix.func80(gpu, "k_xpf_dn_mix80") orelse return refuseX(x) };
             } else if (!base_fmt) {
                 x.k_res = .{ (try gpu.func80(fmtName(fmt, 0, true))).?, (try gpu.func80(fmtName(fmt, 1, true))).? };
             } else if (use_tc) {
@@ -436,8 +491,17 @@ pub const XPf = struct {
         }
         x.spans = try gpa.alloc(Spans, n);
         x.seeds = try gpa.alloc(?[2]u32, n);
+        x.toff = try gpa.alloc(u32, if (x.mix) n * 2 * (E + 1) else 0);
+        for (per) |p| x.xb += p;
+        if (x.mix and n > 0) {
+            var sum: u64 = 0;
+            for (layers, x.lix) |l, ix| if (ix >= 0) {
+                sum += tileStarts(l.?, x.toff[@as(usize, @intCast(ix)) * 2 * (E + 1) ..][0 .. 2 * (E + 1)]) / E;
+            };
+            x.xb = @intCast(sum / n + per[1] + per[3]);
+        }
         for (layers, x.lix) |l, ix| if (ix >= 0) {
-            x.spans[@intCast(ix)] = spansOf(l.?, E, H, I, fmt).?;
+            x.spans[@intCast(ix)] = if (x.mix) mixSpans(l.?, x.toff[@as(usize, @intCast(ix)) * 2 * (E + 1) ..][0 .. 2 * (E + 1)]) else spansOf(l.?, E, H, I, fmt).?;
             x.seeds[@intCast(ix)] = if (l.?.rot) |r| .{ r.gu_seed, r.dn_seed } else null;
         };
         x.rank = try gpa.alloc(u16, n * E);
@@ -489,6 +553,9 @@ pub const XPf = struct {
             x.k_[5] = x.tc120_pair.?[1];
             x.tn = 64;
             x.xpf_smem = 47616;
+        } else if (x.mix) {
+            x.k_[2] = try gpu_mix.func80(gpu, "k_xpf_gu_mix80") orelse return refuseX(x);
+            x.k_[5] = try gpu_mix.func80(gpu, "k_xpf_dn_mix80") orelse return refuseX(x);
         } else if (!base_fmt) {
             x.k_[2] = (try gpu.func80(fmtName(fmt, 0, false))).?;
             x.k_[5] = (try gpu.func80(fmtName(fmt, 1, false))).?;
@@ -708,6 +775,9 @@ pub const XPf = struct {
         x.gpa.free(x.res_elig);
         x.gpa.free(x.res_seeds);
         x.gpa.free(x.spans);
+        x.gpa.free(x.toff);
+        x.gpa.free(x.ppos);
+        x.gpa.free(x.res_four);
         x.gpa.free(x.seeds);
         x.gpa.free(x.host);
         x.gpa.free(x.wstart);
@@ -958,9 +1028,7 @@ pub const XPf = struct {
     }
 
     fn shape(x: *const XPf) xcost.Shape {
-        var xb: usize = 0;
-        for (x.per) |p| xb += p;
-        return xcost.Shape.of(x.E, x.k, x.H, x.I, xb);
+        return xcost.Shape.of(x.E, x.k, x.H, x.I, if (x.xb > 0) x.xb else x.per[0] + x.per[1] + x.per[2] + x.per[3]);
     }
 
     /// Model layer li's experts on the GPU (ascending), then the CPU's.
@@ -1067,6 +1135,33 @@ pub const XPf = struct {
         return cs.held(cs.ctx, li, e) != null;
     }
 
+    /// mix: whether half h of expert e is tcq4 (else tcq3r: three quarters of its tiles).
+    fn is4(x: *const XPf, ix: usize, h: usize, e: usize) bool {
+        return x.srcOf(ix, 2 * h, e)[1] == x.tcq4_bytes[h];
+    }
+
+    /// Expert e's bytes in span i of streamed layer ix, and where they start there.
+    fn srcOf(x: *const XPf, ix: usize, i: usize, e: usize) [2]usize {
+        if (!x.mix or i & 1 != 0) return .{ e * x.per[i], x.per[i] };
+        const o = x.toff[(ix * 2 + i / 2) * (x.E + 1) ..];
+        return .{ @as(usize, o[e]) * 128, @as(usize, o[e + 1] - o[e]) * 128 };
+    }
+
+    /// mix: where the tiles of the piece's np places from e0 on lie in it (ppos); both issue and launch lay them out so.
+    fn places(x: *XPf, ix: usize, e0: usize, np: usize) void {
+        if (!x.mix) return;
+        for (0..2) |h| {
+            const pos = x.ppos[h * (x.pe + 1) ..][0 .. x.pe + 1];
+            pos[0] = 0;
+            for (x.ids[ix * x.E + e0 ..][0..np], 0..) |e, j| pos[j + 1] = pos[j] + @as(u32, @intCast(x.srcOf(ix, 2 * h, e)[1] / 128));
+        }
+    }
+
+    /// Where place j of a piece starts in its span i (after `places`).
+    fn dstOf(x: *const XPf, i: usize, j: usize) usize {
+        return if (x.mix and i & 1 == 0) @as(usize, x.ppos[i / 2 * (x.pe + 1) + j]) * 128 else j * x.per[i];
+    }
+
     /// Queue piece g's copy into its slot (the bench calls it alone, to time copies).
     pub fn issue(x: *XPf, g: u64) !void {
         const ix = (g / x.ppl) % x.spans.len;
@@ -1079,6 +1174,7 @@ pub const XPf = struct {
         const sel = x.skip and g >= x.known[0] and g < x.known[1];
         const li = x.li_of(ix);
         const cache = if (x.near) x.cache else null;
+        x.places(ix, e0, np);
         var ns: usize = 0;
         var p = e0;
         var ready = false;
@@ -1097,7 +1193,13 @@ pub const XPf = struct {
                     try cache.?.ready(cache.?.ctx);
                     ready = true;
                 }
-                for (0..4) |i| try B.copy(x.slot(s) + x.off(i) + (p - e0) * x.per[i], hp + x.cache_off(i), x.per[i], x.gpu.stream);
+                const tight = cache.?.tight(cache.?.ctx, li);
+                var at: usize = 0;
+                for (0..4) |i| {
+                    const n = x.srcOf(ix, i, ids[p])[1];
+                    try B.copy(x.slot(s) + x.off(i) + x.dstOf(i, p - e0), hp + if (tight) at else x.cache_off(i), n, x.gpu.stream);
+                    at += n;
+                }
                 x.reused += 1;
                 p += 1;
                 continue;
@@ -1105,7 +1207,8 @@ pub const XPf = struct {
             var q = p + 1;
             while (q < e0 + np and ids[q] == ids[q - 1] + 1 and (!sel or x.used[ids[q]]) and (cache == null or !heldAt(cache.?, li, ids[q]))) q += 1;
             for (0..4) |i| {
-                x.segs[ns] = .{ .src = x.spans[ix][i][ids[p] * x.per[i] ..][0 .. (q - p) * x.per[i]], .dst = x.slot(s) + x.off(i) + (p - e0) * x.per[i] };
+                const last = x.srcOf(ix, i, ids[q - 1]);
+                x.segs[ns] = .{ .src = x.spans[ix][i][x.srcOf(ix, i, ids[p])[0]..][0 .. last[0] + last[1] - x.srcOf(ix, i, ids[p])[0]], .dst = x.slot(s) + x.off(i) + x.dstOf(i, p - e0) };
                 x.copied += x.segs[ns].src.len;
                 ns += 1;
             }
@@ -1165,10 +1268,12 @@ pub const XPf = struct {
         for (0..x.ppl) |j| {
             x.wstart[j] = nw;
             const e0 = j * x.pe;
+            x.places(ix, e0, @min(x.eg, e0 + x.pe) - e0);
             for (e0..@min(x.eg, e0 + x.pe)) |p| {
                 var t = pst[p];
                 while (t < pst[p + 1]) : (t += @intCast(x.tn)) {
-                    work[4 * nw ..][0..4].* = .{ @intCast(p - e0), t, @intCast(@min(x.tn, pst[p + 1] - t)), 0 };
+                    const cnt: u32 = @intCast(@min(x.tn, pst[p + 1] - t));
+                    work[4 * nw ..][0..4].* = if (x.mix) mixItem(p - e0, x.is4(ix, 0, ids[p]), x.is4(ix, 1, ids[p]), t, cnt, x.ppos[p - e0], x.ppos[x.pe + 1 + p - e0]) else .{ @intCast(p - e0), t, cnt, 0 };
                     nw += 1;
                 }
             }
@@ -1221,8 +1326,9 @@ pub const XPf = struct {
                 var out = if (x.aliasGu()) x.yk + p0 * (4 * H - 8 * I) else x.gu;
                 var rows: u32 = @intCast(2 * I);
                 var cols: u32 = @intCast(H);
-                var p1 = [_]?*anyopaque{ &w, &sc, &wk, &pq, &ps, &ord, &kk, &out, &rows, &cols };
-                try gpu.launch(x.k_[2], .{ rows / 64, nwj, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p1);
+                var scs = [2]u64{ x.per[1], x.per[3] }; // (mix's kernels: from one place's scales to the next)
+                var p1 = [_]?*anyopaque{ &w, &sc, &wk, &pq, &ps, &ord, &kk, &out, &rows, &cols, &scs[0] };
+                try gpu.launch(x.k_[2], .{ rows / 64, nwj, 1 }, .{ 256, 1, 1 }, x.xpf_smem, p1[0..if (x.mix) 11 else 10]);
                 var g = if (x.aliasGu()) x.yk + p0 * 4 * H else x.gu + p0 * 8 * I;
                 var all = x.all;
                 var a = x.aq + p0 * I;
@@ -1243,8 +1349,8 @@ pub const XPf = struct {
                 var yk = x.yk;
                 var rows2: u32 = @intCast(H);
                 var cols2: u32 = @intCast(I);
-                var p3 = [_]?*anyopaque{ &wd, &sd2, &wk, &aq, &asd, &yk, &rows2, &cols2 };
-                try gpu.launch(x.k_[5], .{ rows2 / 64, nwj, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p3);
+                var p3 = [_]?*anyopaque{ &wd, &sd2, &wk, &aq, &asd, &yk, &rows2, &cols2, &scs[1] };
+                try gpu.launch(x.k_[5], .{ rows2 / 64, nwj, 1 }, .{ 256, 1, 1 }, x.xpf_smem, p3[0..if (x.mix) 9 else 8]);
             }
             try gpu.segEnd();
             try B.recordEvent(x.ev_free[s], gpu.stream);
@@ -1277,8 +1383,10 @@ pub const XPf = struct {
         for (0..x.E) |e| {
             var t = b.start[e];
             const end = b.start[e + 1];
+            const at: u32 = if (x.mix) @intCast(e * x.res_stride / 128) else 0; // both halves' tiles a slot apart
             while (t < end) : (t += @intCast(x.tn)) {
-                work[4 * nw ..][0..4].* = .{ @intCast(e), t, @intCast(@min(x.tn, end - t)), 0 };
+                const cnt: u32 = @intCast(@min(x.tn, end - t));
+                work[4 * nw ..][0..4].* = if (x.mix) mixItem(e, x.res_four[li * x.E + e] & 1 != 0, x.res_four[li * x.E + e] & 2 != 0, t, cnt, at, at) else .{ @intCast(e), t, cnt, 0 };
                 nw += 1;
             }
         }
@@ -1388,6 +1496,16 @@ pub const XPf = struct {
     }
 };
 
+/// A work item of matvec_mix80.cu: place, formats, slots, and where the halves' tiles start (128-byte units).
+fn mixItem(place: usize, gu4: bool, dn4: bool, first: u32, cnt: u32, gu_at: u32, dn_at: u32) [4]u32 {
+    return .{ @as(u32, @intCast(place)) | @as(u32, @intFromBool(gu4)) << 31 | @as(u32, @intFromBool(dn4)) << 30, first, cnt | dn_at << 8, gu_at };
+}
+
+fn refuseX(x: *XPf) ?*XPf {
+    x.deinit();
+    return refuse("tcq3r experts need the sm_80 tensor-core kernels (this GPU has none)");
+}
+
 fn refuse(why: []const u8) ?*XPf {
     diag.set("{s}", .{why});
     return null;
@@ -1402,8 +1520,49 @@ pub fn layerEligible(l: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
 fn layerEligibleAs(l: ?bpx.Layer, E: usize, H: usize, I: usize, want: ?Fmt, q46: bool) bool {
     const ly = l orelse return false;
     const f = fmtOf(ly, q46) orelse return false;
+    if (ly.mix_) return want == null and mixEligible(ly, E, H, I);
     if (want) |w| if (!std.meta.eql(f, w)) return false;
     return spansOf(ly, E, H, I, f) != null and (ly.rot == null or (H <= rot_max and I <= rot_max));
+}
+
+/// Whether the mixed streamer takes the layer: row trellises only, its matrices back to back in the file.
+fn mixEligible(ol: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
+    const l = ol orelse return false;
+    if (l.gu.len != E or l.dn.len != E or !rowTrellis(l) or !(l.rot == null or (H <= rot_max and I <= rot_max))) return false;
+    var at = [4][*]const u8{ l.gu[0].data, @ptrCast(l.gu[0].scales), l.dn[0].data, @ptrCast(l.dn[0].scales) };
+    for (l.gu, l.dn) |g, d| {
+        if (g.rows != 2 * I or g.cols != H or g.n_groups != H / 128 or g.n_row_tiles != 2 * I / 8) return false;
+        if (d.rows != H or d.cols != I or d.n_groups != I / 128 or d.n_row_tiles != H / 8) return false;
+        const here = [4][*]const u8{ g.data, @ptrCast(g.scales), d.data, @ptrCast(d.scales) };
+        for (&at, here, perOf(.{ g.kind, d.kind }, H, I)) |*a, p, sz| {
+            if (a.* != p) return false;
+            a.* += sz;
+        }
+    }
+    return true;
+}
+
+/// [2][E + 1] where each expert's gate_up and down tiles start in their spans (128-byte units); the tiles' bytes in all.
+fn tileStarts(l: bpx.Layer, out: []u32) u64 {
+    var n: u64 = 0;
+    for ([_][]const bpx.XMat{ l.gu, l.dn }, 0..) |ms, h| {
+        const o = out[h * (ms.len + 1) ..][0 .. ms.len + 1];
+        o[0] = 0;
+        for (ms, 0..) |*m, e| o[e + 1] = o[e] + @as(u32, @intCast(m.n_row_tiles * m.n_groups * m.kind.tileBytes() / 128));
+        n += @as(u64, o[ms.len]) * 128;
+    }
+    return n;
+}
+
+fn mixSpans(l: bpx.Layer, starts: []const u32) Spans {
+    const E = l.gu.len;
+    const sb = [2]usize{ l.gu[0].rows * l.gu[0].n_groups * 2, l.dn[0].rows * l.dn[0].n_groups * 2 };
+    return .{
+        l.gu[0].data[0 .. @as(usize, starts[E]) * 128],
+        @as([*]const u8, @ptrCast(l.gu[0].scales))[0 .. E * sb[0]],
+        l.dn[0].data[0 .. @as(usize, starts[2 * E + 1]) * 128],
+        @as([*]const u8, @ptrCast(l.dn[0].scales))[0 .. E * sb[1]],
+    };
 }
 
 /// The sm_80 kernel of a non-BP3/Q4 pair: gate_up (i 0) or down (1), resident or streamed.
