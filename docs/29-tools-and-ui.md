@@ -422,7 +422,8 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
   one can publish too).
 - The request stands in the chat as another program's (`convo.from_program`): `said()` is empty for
   it, so the judge never takes it for a yes, also when the user goes on with that chat in a
-  terminal. The chat counts as one with web text from its first word.
+  terminal. And what the user allowed there does not count for the program's next request: the
+  judge is not asked at all then. The chat counts as one with web text from its first word.
 - An answer has Zinc's own words, and below them what the program itself saw: files changed,
   commands with their exit codes, what was refused and why, the session, how to undo (`zinc
   --resume ID` in that folder, then `/undo`). It is an error for the client unless Zinc ended with

@@ -68,7 +68,7 @@ fn text(a: Allocator, r: *const Report) Allocator.Error![]const u8 {
     if (r.commands.len > 0) try s.appendSlice(a, "Commands:\n");
     for (r.commands) |x| try s.print(a, "- {s}: {s}\n", .{ x.command, x.ended });
     if (r.more_commands > 0) try s.print(a, "- and {d} more\n", .{r.more_commands});
-    if (r.refused.len > 0) try s.appendSlice(a, "Refused, only the user can do it:\n");
+    if (r.refused.len > 0) try s.appendSlice(a, "Refused, this needs the user:\n");
     for (r.refused) |x| try s.print(a, "- {s}: {s}\n", .{ x.what, x.why });
     if (r.earlier.len > 0) try s.print(a, "{s}\n", .{r.earlier});
     try s.print(a, "Session: {s}\n", .{r.session});

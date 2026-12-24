@@ -63,15 +63,15 @@ pub const Call = struct {
             c.fresh = true;
         }
         const now = c.hub.now();
-        if (c.over or now - c.sent < @as(i64, if (c.fresh) quick else slow)) return;
+        if (c.over or c.stop.load(.acquire) or now - c.sent < @as(i64, if (c.fresh) quick else slow)) return;
         c.sent = now;
+        c.fresh = false;
         const token = c.req.progress orelse return if (c.out.beat) |f| f(c.out.ctx);
         c.sent_n += 1;
         var ar: std.heap.ArenaAllocator = .init(c.hub.gpa);
         defer ar.deinit();
         const what = if (c.doing_n > 0) c.doing[0..c.doing_n] else "Thinking";
         const s = std.fmt.allocPrint(ar.allocator(), "{s} ({d} s)", .{ report.short(ar.allocator(), what, 200) catch return, @divTrunc(now - c.from, std.time.ns_per_s) }) catch return;
-        c.fresh = false;
         c.out.send(c.out.ctx, wire.note(ar.allocator(), token, c.sent_n, s) catch return);
     }
 };

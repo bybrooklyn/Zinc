@@ -657,12 +657,14 @@ pub const Coder = struct {
     fn judged(c: *Coder, a: Allocator, cmd: []const u8, host: ?[]const u8, first: []const u8, sink: Sink) !judge.Answer {
         const x = c.chat orelse return .{ .why = "The check did not answer." };
         var said: std.ArrayList([]const u8) = .empty;
+        var program = false; // it began the exchange that goes on: an earlier yes of the user's was not for it
         for (x.convo.msgs.items) |*m| {
+            if (m.words() and !m.aside) program = m.ofProgram();
             const own = m.said();
             if (own.len > 0) try said.append(a, try x.pasted.without(a, own));
         }
-        // another program's chat (mcp_server): there is no wish of the user's to weigh this against
-        if (said.items.len == 0) return .{ .allow = host != null and @import("../../tools/url_out.zig").onlyGives(host.?), .why = "You did not ask for this." };
+        // (mcp_server) there is no wish of the user's to weigh this against
+        if (program or said.items.len == 0) return .{ .allow = host != null and @import("../../tools/url_out.zig").onlyGives(host.?), .why = "You did not ask for this." };
         if (x.slots == 1) return .{ .why = "This server holds one chat at a time, so nothing checked this." }; // the check would push this one out
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Checking ", first }));
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;

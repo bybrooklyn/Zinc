@@ -124,7 +124,7 @@ pub fn undo(c: *Chat) !void {
     const a = ar.allocator();
     const row = saved.rowOf(c.convo.msgs.items, at);
     const msgs = try a.dupe(convo.Msg, c.convo.msgs.items[at..]);
-    try c.note("Took back: {s}", .{try head(a, msgs[0].content)});
+    try c.note("Took back: {s}", .{try head(a, &msgs[0])});
     const took = try files(c, a, row);
     cutTo(c, at);
     c.cut = false;
@@ -151,7 +151,7 @@ pub fn redo(c: *Chat) !void {
         return c.note("nothing to redo: the conversation went on since", .{});
     }
     const a = t.ar.allocator();
-    try c.note("Brought back: {s}", .{try head(a, t.msgs[0].content)});
+    try c.note("Brought back: {s}", .{try head(a, &t.msgs[0])});
     if (c.coder) |k| {
         try k.project.bringBack(a, t.files);
         var r: Report = .{ .c = c, .a = a };
@@ -162,8 +162,8 @@ pub fn redo(c: *Chat) !void {
 }
 
 /// A message in a few words.
-fn head(a: Allocator, s_in: []const u8) ![]const u8 {
-    const s = std.mem.trim(u8, std.mem.sliceTo(s_in, '\n'), " \t\r");
+fn head(a: Allocator, m: *const convo.Msg) ![]const u8 {
+    const s = std.mem.trim(u8, std.mem.sliceTo(if (m.words()) m.request() else m.content, '\n'), " \t\r");
     const n = @import("../../server/conv_store.zig").utf8Cut(s, 60);
     return std.fmt.allocPrint(a, "\"{s}{s}\"", .{ s[0..n], if (n < s.len) "…" else "" });
 }
