@@ -763,7 +763,7 @@ pub const DSpine2 = struct {
     // ---- the drafter ----
 
     pub fn drafter(d: *DSpine2) spec.Drafter {
-        return .{ .ctx = d, .propose = propose, .prompt = prompt, .accept = accept, .observe = observe, .taps = true, .tail = 1, .confidence = confidence };
+        return .{ .ctx = d, .propose = propose, .prompt = prompt, .accept = accept, .observe = observe, .taps = true, .tail = 1, .confidence = confidence, .long = true };
     }
 
     fn prompt(ctx: *anyopaque, prefix: []const u32, kept: bool) void {

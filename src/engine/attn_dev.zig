@@ -968,7 +968,7 @@ pub const AttnDev = struct {
             if (a.batch_k[0] != null) {
                 a.r_q = a.gpu.allocFor(.scratch, n * a.m.nh * a.m.hd) catch 0;
                 a.r_sel = a.gpu.allocFor(.scratch, n * a.m.kb) catch 0;
-                a.r_part = a.gpu.allocFor(.scratch, n * a.m.nh * a.splits * (a.m.hd + 2)) catch 0;
+                a.r_part = a.gpu.allocFor(.scratch, @min(n, part_rows) * a.m.nh * a.splits * (a.m.hd + 2)) catch 0;
                 a.r_scores = a.gpu.allocFor(.scratch, n * ng) catch 0;
                 if (a.r_scores != 0) a.r_scores_cap = n * ng;
             }
@@ -987,6 +987,15 @@ pub const AttnDev = struct {
             a.r_scores = a.gpu.allocFor(.scratch, a.rcap * ng) catch 0;
             a.r_scores_cap = if (a.r_scores != 0) a.rcap * ng else 0;
         }
+    }
+
+    /// Rows a layer attends at once in a round (half a MB of partials each).
+    const part_rows = 32;
+
+    /// VRAM roundBufs(n) takes, about.
+    pub fn roundBytes(a: *const AttnDev, n: usize) u64 {
+        const m = a.m;
+        return 4 * (n * (a.metaWords() + a.layers.len * m.stageWords() + m.nh * m.hd + m.kb + a.cap / m.gsz) + @min(n, part_rows) * m.nh * a.splits * (m.hd + 2));
     }
 
     /// A round of n tokens from st.pos: their positions and rope tables go up (one copy).
@@ -1189,18 +1198,27 @@ pub const AttnDev = struct {
         var pa = a.r_part;
         var ch: u32 = @intCast(a.chunk);
         var scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(m.hd)));
-        if (a.nv4 or a.i8) {
-            var p_att = [_]?*anyopaque{ &q, &k, &v, &se, &me, &pa, &u[0], &u[1], &u[2], &u[6], &kb, &ch, &scale, &rb, &mwu };
-            try a.gpu.launch(a.batch_k[if (a.i8) 5 else 4], .{ @intCast(m.nh / qh), @intCast(a.splits), nu }, .{ 128, 1, 1 }, 0, &p_att);
-        } else {
-            var p_att = [_]?*anyopaque{ &q, &k, &v, &se, &me, &pa, &u[0], &u[1], &u[2], &u[6], &kb, &ch, &scale, &mwu };
-            try a.gpu.launch(a.batch_k[3], .{ @intCast(m.nh / qh), @intCast(a.splits), nu }, .{ 128, 1, 1 }, 0, &p_att);
-        }
-
         var o = out0;
         var sp: u32 = @intCast(a.splits);
-        var p_comb = [_]?*anyopaque{ &pa, &pr, &o, &sp, &u[0], &u[2], &pwu };
-        try a.gpu.launch(a.batch_k[6], .{ @intCast(m.nh), nu, 1 }, .{ @intCast(m.hd), 1, 1 }, 0, &p_comb);
+        var r0: usize = 0;
+        while (r0 < n) : (r0 += part_rows) { // (one pass but in a long round)
+            const rows: u32 = @intCast(@min(part_rows, n - r0));
+            const grid = [3]u32{ @intCast(m.nh / qh), @intCast(a.splits), rows };
+            if (a.nv4 or a.i8) {
+                var p_att = [_]?*anyopaque{ &q, &k, &v, &se, &me, &pa, &u[0], &u[1], &u[2], &u[6], &kb, &ch, &scale, &rb, &mwu };
+                try a.gpu.launch(a.batch_k[if (a.i8) 5 else 4], grid, .{ 128, 1, 1 }, 0, &p_att);
+            } else {
+                var p_att = [_]?*anyopaque{ &q, &k, &v, &se, &me, &pa, &u[0], &u[1], &u[2], &u[6], &kb, &ch, &scale, &mwu };
+                try a.gpu.launch(a.batch_k[3], grid, .{ 128, 1, 1 }, 0, &p_att);
+            }
+            var p_comb = [_]?*anyopaque{ &pa, &pr, &o, &sp, &u[0], &u[2], &pwu };
+            try a.gpu.launch(a.batch_k[6], .{ @intCast(m.nh), rows, 1 }, .{ @intCast(m.hd), 1, 1 }, 0, &p_comb);
+            q += part_rows * q_dim * 4;
+            se += part_rows * m.kb * 4;
+            me += part_rows * mw * 4;
+            pr += part_rows * pw * 4;
+            o += part_rows * q_dim * 4;
+        }
     }
 
     /// Queue the round's n staged row sets down (land with the next download).

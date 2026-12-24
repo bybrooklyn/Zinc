@@ -500,6 +500,30 @@ pub const BatchDev = struct {
         try verify_dev.run(m, st, b.d, tokens, segs, logits, streams);
     }
 
+    /// How many of `want` rows a long round of st alone can take (verify_dev.longRows).
+    pub fn longRows(b: *BatchDev, m: *const Model, st: *State, want: usize) usize {
+        if (b.find(st) == null) return 0;
+        const s = b.makeResident(st) catch return 0;
+        _ = b.mirror(m, s);
+        const saved = b.d.ad;
+        b.d.ad = s.ad;
+        defer b.d.ad = saved;
+        return verify_dev.longRows(m, st, b.d, want);
+    }
+
+    /// st's long round alone (verify_dev.runLong); then its rows (verify_dev.Rows) and soloKeep.
+    pub fn longRound(b: *BatchDev, m: *const Model, st: *State, tokens: []const u32) !void {
+        const s = try b.makeResident(st);
+        _ = b.mirror(m, s);
+        const saved = b.d.ad;
+        b.d.ad = s.ad;
+        defer {
+            s.ad = b.d.ad;
+            b.d.ad = saved;
+        }
+        try verify_dev.runLong(m, st, b.d, tokens);
+    }
+
     /// After soloRound: keep n nodes of path si.
     pub fn soloKeep(b: *BatchDev, m: *const Model, st: *State, si: usize, tokens: []const u32, n: usize) !void {
         const s = b.find(st).?;
@@ -662,6 +686,7 @@ pub const BatchDev = struct {
         const swap = try b.gpa.dupe(?GdnDev, s.gdn);
         defer b.gpa.free(swap);
         d.vf = &v;
+        d.long_round = false;
         d.ad = s.ga;
         d.gdn = swap;
         const graphs = d.gpu.graphs_on;

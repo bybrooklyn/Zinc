@@ -494,7 +494,85 @@ test "indexed lookup gives plain greedy tokens on the device trunk" {
         try testing.expectEqualSlices(u32, plain.history.items, s.history.items);
         try testing.expect(s.spec_stats.drafted > 0);
         try testing.expect(s.spec_stats.accepted > 0);
-        try testing.expect(dev.vf != null);
+        try testing.expect(dev.vf != null or dev.vfw != null);
+    }
+    try testing.expect(!rig.gpu.failed);
+}
+
+test "long rounds over copied text give plain greedy tokens" {
+    const gpa = testing.allocator;
+    var rig: Rig = undefined;
+    try rig.init(gpa);
+    defer rig.deinit();
+    defer devstep.gpu_attn = false;
+    devstep.gpu_attn = true;
+    const dev = try devstep.Dev.init(gpa, rig.gpu, &rig.model);
+    defer dev.deinit();
+    const prompt: [60]u32 = @splat(305); // (goes on with 305, as above)
+    var plain = try rig.session(gpa, dev);
+    defer plain.deinit();
+    const want = try plain.generate(gpa, &prompt, 90, null, .{});
+    defer gpa.free(want);
+    var s = try rig.session(gpa, dev);
+    defer s.deinit();
+    s.lookup = try @import("spec.zig").Lookup.init(gpa, 4, .{});
+    const got = try s.generate(gpa, &prompt, 90, null, .{});
+    defer gpa.free(got);
+    try testing.expectEqualSlices(u32, want, got);
+    try testing.expectEqualSlices(u32, plain.history.items, s.history.items);
+    try testing.expect(s.spec_stats.long_rounds > 0);
+    try testing.expect(!rig.gpu.failed);
+}
+
+test "a long round cut back at any row leaves the state of short rounds of the kept tokens" {
+    const gpa = testing.allocator;
+    var rig: Rig = undefined;
+    try rig.init(gpa);
+    defer rig.deinit();
+    defer devstep.gpu_attn = false;
+    devstep.gpu_attn = true;
+    const m = &rig.model;
+    const V = m.cfg.vocab_size;
+    var toks: [70]u32 = undefined;
+    for (&toks, 0..) |*t, i| t.* = @intCast((17 + 29 * i) % 300);
+    for ([_]usize{ 1, 9, 16, 33, 70 }) |kept| { // one attention pass and several, whole and cut
+        var devs: [2]*devstep.Dev = undefined;
+        var sts: [2]model_zig.State = undefined;
+        for (&devs, &sts) |*d, *st| {
+            d.* = try devstep.Dev.init(gpa, rig.gpu, m);
+            st.* = try model_zig.State.init(gpa, m);
+            st.gpu = rig.gpu;
+            st.trunk = d.*;
+            st.prefill_chunk = 4;
+            _ = try m.prefill(st, &.{ 31, 38, 45, 52, 59, 66, 73, 80, 87 }, false, null);
+            try d.*.push(st);
+            st.dev = d.*;
+            _ = try m.step(st, 5, false); // builds the attention mirror
+        }
+        defer for (&devs, &sts) |d, *st| {
+            st.deinit();
+            d.deinit();
+        };
+        try testing.expectEqual(toks.len, verify_dev.longRows(m, &sts[0], devs[0], toks.len));
+        try verify_dev.runLong(m, &sts[0], devs[0], &toks);
+        var long: [320]f32 = undefined;
+        var short: [16 * 320]f32 = undefined;
+        try verify_dev.head(m, devs[0], kept - 1, 1, long[0..V]);
+        try verify_dev.keep(m, &sts[0], devs[0], 0, &toks, kept);
+        const step = verify_dev.Verify.maxTokens(&sts[1]);
+        var i: usize = 0;
+        var n: usize = 0;
+        while (i < kept) : (i += n) {
+            n = @min(step, kept - i);
+            try verify_dev.run(m, &sts[1], devs[1], toks[i..][0..n], &.{n}, short[0 .. n * V], null);
+            try verify_dev.keep(m, &sts[1], devs[1], 0, toks[i..][0..n], n);
+        }
+        try near(long[0..V], short[(n - 1) * V ..][0..V], false);
+        try expectSameState(&sts[0], &sts[1], devs, false);
+        try expectMirror(&sts[0], devs[0]);
+        const la = try gpa.dupe(f32, (try m.step(&sts[0], 9, true)).?);
+        defer gpa.free(la);
+        try near(la, (try m.step(&sts[1], 9, true)).?, false);
     }
     try testing.expect(!rig.gpu.failed);
 }

@@ -108,7 +108,7 @@ pub fn begin(d: *Dev, c: *const Config, st: *const State, mo: anytype, li: usize
     // ch.mb.logits and ch.xs are page-locked when they are the Verify's (verify_dev):
     // the gets then skip the pre-sync, and x waits properly (an async download into
     // pageable memory was read back without a wait on this path)
-    const vf = d.vf;
+    const vf = if (d.long_round) d.vfw else d.vf;
     const xs_ring = vf != null and vf.?.pinned[1].host_ptr != null and ch.xs.ptr == vf.?.ch.xs.ptr;
     const lg_ring = vf != null and vf.?.pinned[2].host_ptr != null and ch.mb.logits.ptr == vf.?.ch.mb.logits.ptr;
     try d.gpu.getWithPinned(ch.mb.logits[0 .. n * c.num_experts], bf.logits, lg_ring);
@@ -154,15 +154,21 @@ pub fn end(d: *Dev, m: *const Model, st: *State, li: usize, n: usize, ch: *prefi
             return cnt;
         }
         if (xcache.rowsBatched()) {
-            try x.routeRows(bf.logits, E, k, c.norm_topk_prob, n);
-            if (n >= 2 and n <= rx.b_cap and x.canBatchRows(bp.rot != null)) {
-                try x.quantRows(bf.x, rx.xq, rx.xs, n, if (bp.rot) |rt| rt.gu_seed else null);
-                try x.runRoutedRowsBatch(li, n, k, rx.xq, rx.xs, rx.b_gu, rx.b_aq, rx.b_as, rx.b_grp, rx.yk, bf.y, if (bp.rot) |rt| rt.dn_seed else null);
-            } else {
-                try quant(d, rx, bp, H, n);
-                for (0..n) |r| {
-                    const q = try rowX(d, x, rx, bp, H, r);
-                    try x.runRoutedRow(li, r, k, q[0], q[1], off(bf.y, r * H));
+            const batched = rx.b_cap >= 2 and x.canBatchRows(bp.rot != null);
+            const step = if (batched) rx.b_cap else xcache.max_route_rows;
+            var r0: usize = 0;
+            while (r0 < n) : (r0 += step) {
+                const nr = @min(step, n - r0);
+                try x.routeRows(off(bf.logits, r0 * E), E, k, c.norm_topk_prob, nr);
+                if (nr >= 2 and batched) {
+                    try x.quantRows(off(bf.x, r0 * H), rx.xq, rx.xs, nr, if (bp.rot) |rt| rt.gu_seed else null);
+                    try x.runRoutedRowsBatch(li, nr, k, rx.xq, rx.xs, rx.b_gu, rx.b_aq, rx.b_as, rx.b_grp, rx.yk, off(bf.y, r0 * H), if (bp.rot) |rt| rt.dn_seed else null);
+                } else {
+                    try quant(d, rx, bp, H, n);
+                    for (0..nr) |r| {
+                        const q = try rowX(d, x, rx, bp, H, r0 + r);
+                        try x.runRoutedRow(li, r, k, q[0], q[1], off(bf.y, (r0 + r) * H));
+                    }
                 }
             }
         } else {

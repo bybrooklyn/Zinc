@@ -9,6 +9,7 @@ const spec = engine.spec;
 const batch = @import("../engine/batch.zig");
 const batch_dev = @import("../engine/batch_dev.zig");
 const Snapshot = @import("../engine/snapshot.zig").Snapshot;
+const verify_dev = @import("../engine/verify_dev.zig");
 const gdn_round = @import("../engine/gdn_round.zig");
 const sampler = @import("../tok/sampler.zig");
 const lane = @import("lane.zig");
@@ -53,6 +54,9 @@ pub const Round = struct {
     o: usize = 0, // rows in a batched round
     batched: bool = false,
     dev: bool = false, // this round ran on the device trunk (finish keeps on it)
+    wide: bool = false, // a long round (spec_copy): its tokens in long, its logits by walkLong
+    grew: bool = false, // and it made buffers first
+    long: std.ArrayList(u32) = .empty, // [pending | drafts]
     lg: []f32 = &.{}, // a grammar masks its rows in place
     rw: []const f32 = &.{},
 
@@ -72,9 +76,15 @@ pub const Round = struct {
     pub fn deinit(r: *Round, gpa: std.mem.Allocator) void {
         if (r.snap) |*sn| sn.deinit();
         if (r.gdn_rd) |*g| g.deinit();
+        r.long.deinit(gpa);
         gpa.free(r.toks.ptr[0..words(r.cap)]);
         gpa.free(r.logits.ptr[0 .. r.logits.len + r.rows.len]);
         gpa.destroy(r);
+    }
+
+    /// The round's tokens (its first branch's).
+    fn path(r: *Round) []u32 {
+        return if (r.wide) r.long.items else r.toks[0..r.len];
     }
 
     /// toks, alt, own, nodes.
@@ -102,6 +112,7 @@ pub fn tick(s: *Scheduler) void {
     if (n == 0) return;
     const ts = all[0..n];
     for (ts) |t| propose(s, t, n == 1) catch { // no drafts this round
+        t.rd.?.wide = false;
         t.rd.?.len = 1;
         t.rd.?.k = 0;
         t.rd.?.alt_n = 0;
@@ -254,6 +265,7 @@ pub fn gpuFault(e: anyerror) bool {
 /// Drop t's drafts this round (no room to verify them): not scored as rejected.
 fn undraft(s: *Scheduler, r: *Round) void {
     if (r.len > 1) s.undrafted += 1;
+    r.wide = false;
     r.len = 1;
     r.k = 0;
     r.alt_n = 0;
@@ -271,6 +283,7 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     const r = t.rd.?;
     r.snap_live = false;
     r.dev = false; // set again by a device round (a stale flag misroutes a host round)
+    r.wide = false;
     r.len = 1;
     r.k = 0;
     r.proposed = 0;
@@ -280,6 +293,7 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     r.distinct = null;
     r.n_conf = 0;
     r.toks[0] = t.next;
+    r.draft_ns = 0;
     const o = r.opts orelse return;
     const room = t.budget - t.produced; // the pending token is handed over already
     const ss = s.sessionOf(t.slot);
@@ -301,6 +315,7 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
         r.len = n + 1;
         return;
     }
+    if (alone and o.drafter.long and try proposeLong(s, t, room -| 1)) return;
     const saved = s.drafts.enter(t.slot);
     defer s.drafts.leave(t.slot, saved);
     if (!paused) {
@@ -357,6 +372,32 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     };
     r.k = k;
     r.len = k + 1;
+}
+
+/// Text t writes again: up to `most` of its next tokens as one long round, when that pays
+/// (spec_copy). Only for a stream alone: in a batch the others would wait for it.
+fn proposeLong(s: *Scheduler, t: *Ticket, most: usize) !bool {
+    const r = t.rd.?;
+    const ss = s.sessionOf(t.slot);
+    if (!devSlotted(s, &ss.st)) return false;
+    const c = ss.longCopy() orelse return false;
+    const b = &s.bd.?;
+    const t0 = Gpu.now();
+    const want = try c.propose(ss.history.items, most, &r.long);
+    if (want == 0) return false;
+    const had = b.d.vfw;
+    const n = @min(want + 1, b.longRows(s.model, &ss.st, want + 1)) -| 1;
+    if (n < spec.copy_least) return false;
+    r.long.shrinkRetainingCapacity(n);
+    for (r.long.items) |x| if (x >= s.model.cfg.vocab_size) return false;
+    try r.long.insert(s.gpa, 0, t.next);
+    r.draft_ns = Gpu.now() - t0;
+    r.grew = b.d.vfw != had;
+    r.drafted = 0; // (not the drafter's)
+    r.k = n;
+    r.len = n + 1;
+    r.wide = true;
+    return true;
 }
 
 /// Before an adapted round alone: its rows' routing logged (spec_sel).
@@ -570,6 +611,11 @@ fn solo(s: *Scheduler, b: *batch_dev.BatchDev, t: *Ticket) !void {
     const r = t.rd.?;
     const st = &s.sessionOf(t.slot).st;
     const fed = streamFed(&.{t});
+    if (r.wide) {
+        r.lg = &.{};
+        r.rw = &.{};
+        return b.longRound(m, st, r.long.items);
+    }
     selBegin(r, st);
     defer selEnd(s, t);
     if (r.len > 1 and r.alt_n > 0) { // two branches
@@ -620,7 +666,31 @@ fn hostRound(s: *Scheduler, t: *Ticket) !void {
     r.rw = if (fed) r.rows[0 .. r.len * W] else st.streams;
 }
 
-const Walk = struct { pos: usize, accepted: usize, next: u32 };
+const Walk = struct { pos: usize, accepted: usize, next: u32, lost: ?anyerror = null };
+
+/// walk for a long round, whose rows come 16 at a time. A fault on the way (lost) ends it at
+/// the last token chosen, which is then the pending one; null: none was.
+fn walkLong(s: *Scheduler, t: *Ticket, path: []const u32) !?Walk {
+    const b = if (s.bd) |*b| b else return null;
+    const p = t.params;
+    const greedy = p.temperature <= 0 and !p.hasPenalties() and t.constraint == null and s.slots.settings.output == null;
+    var rows: verify_dev.Rows = .{ .m = s.model, .d = b.d, .n = path.len, .buf = if (greedy) &.{} else t.rd.?.logits };
+    var w: Walk = .{ .pos = 0, .accepted = 0, .next = 0 };
+    w.next = while (true) : (w.pos += 1) {
+        const draft = if (w.pos + 1 < path.len) path[w.pos + 1] else null;
+        if (rows.fetch(w.pos)) |_| {} else |e| {
+            if (!gpuFault(e)) return e;
+            if (w.pos == 0) return null;
+            return .{ .pos = w.pos - 1, .accepted = w.accepted - 1, .next = path[w.pos], .lost = e };
+        }
+        const chosen = if (greedy) rows.id(w.pos) else try s.verify(t, rows.row(w.pos), draft);
+        if (greedy) try t.counts.add(s.gpa, chosen);
+        if (chosen != draft) break chosen;
+        w.accepted += 1;
+        if (chosen == s.model.cfg.eos_token_id or chosen == t.stop_id) break chosen;
+    };
+    return w;
+}
 
 /// Verify path's drafts against its rows of logits (Session.walk).
 fn walk(s: *Scheduler, t: *Ticket, path: []const u32, lg: []f32) !Walk {
@@ -666,7 +736,7 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
     const ss = s.sessionOf(t.slot);
     const st = &ss.st;
     defer st.gdn_round = null; // a chain begun for this round must not leak into prefill
-    var path: []u32 = r.toks[0..r.len];
+    var path = r.path();
     var w: Walk = undefined;
     var rows = r.rw;
     var bo: usize = 0; // the kept branch's first node
@@ -675,6 +745,8 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
         w = tw.w;
         if (tw.b) bo = r.len;
         path = r.nodes[bo..][0 .. w.pos + 1];
+    } else if (r.wide) {
+        w = try walkLong(s, t, path) orelse return deviceFault(s, &.{t}, error.GpuSyncFailed, r.len);
     } else w = try walk(s, t, path, r.lg);
     // a stop string in the accepted drafts: the stream ends there, nothing past it kept
     var cut: ?usize = null;
@@ -687,8 +759,8 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
     // The walk spent the sampler (rng, counts, grammar, stop watch): the round is committed.
     // A keep that fails (or cannot run, device gone) loses only the state: the tokens go on
     // into the history and out, then the state is rebuilt from it (replay.zig).
-    var lost: ?anyerror = null;
-    if (r.alt_n > 0) {
+    var lost: ?anyerror = w.lost;
+    if (lost != null) {} else if (r.alt_n > 0) {
         if (s.bd) |*b| b.soloKeep(m, st, @intFromBool(bo > 0), path[0..consumed], consumed) catch |e| {
             lost = e;
         };
@@ -731,7 +803,16 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
         if (o.drafter.taps) { // (a batched or lost round left no taps: it starts again after the next one alone)
             if (r.batched or !r.dev or lost != null) o.drafter.prompt.?(o.drafter.ctx, ss.history.items, false) else o.drafter.accept.?(o.drafter.ctx, path[0..consumed], &.{});
         } else if (o.drafter.accept) |accept| accept(o.drafter.ctx, path[0..consumed], rows[0 .. consumed * W]);
-        recycle(s, r, o);
+        if (!r.wide) recycle(s, r, o);
+        if (ss.copy) |*c| if (r.dev and !r.batched and lost == null) {
+            const ns = Gpu.now() - r.t0 + r.draft_ns;
+            if (r.wide) c.observe(r.len, consumed - 1, ns, r.grew) else c.usual(consumed, ns);
+        };
+        if (r.wide) {
+            s.long_rounds += 1;
+            s.drafted += r.k;
+            s.accepted += consumed - 1;
+        }
         // (the head's feed counts in the round's time)
         if (r.adapted and !r.batched) ss.spec_depth.timed(r.len + if (r.alt_n > 0) r.alt_n + 1 else 0, Gpu.now() - r.t0, r.draft_ns, r.proposed, r.distinct);
         if (r.drafted > 0) {

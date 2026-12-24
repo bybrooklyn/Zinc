@@ -342,6 +342,9 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         if (ss.device_verify_ns > 0) try out.print("  device drafts: save + verify (combined) {d} ns ({d} snapshot bytes saved), cutback (host elapsed) {d} ns ({d} snapshot bytes restored)\n", .{
             ss.device_verify_ns, decode.device_save_bytes, ss.device_cutback_ns, decode.device_restore_bytes,
         });
+        if (ss.long_rounds > 0) try out.print("  long rounds of copied text: {d}, {d:.1} drafts each, {d} of {d} accepted; now {d:.1} ms at 64 rows, {d:.1} at 200\n", .{
+            ss.long_rounds, @as(f64, @floatFromInt(ss.long_drafted)) / @as(f64, @floatFromInt(ss.long_rounds)), ss.long_accepted, ss.long_drafted, session.copy.?.roundMs(64), session.copy.?.roundMs(200),
+        });
         if (st.dev) |d| if (d.vf) |v| {
             const p = v.prof;
             const r: f64 = @floatFromInt(@max(p.rounds, 1));

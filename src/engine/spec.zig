@@ -25,6 +25,8 @@ pub const Drafter = struct {
     /// The last proposal's confidences (each draft's probability under the drafter), one
     /// a draft; the count written (spec_pick cuts low ones).
     confidence: ?*const fn (ctx: *anyopaque, out: []f32) usize = null,
+    /// Long rounds (spec_copy) may stand in for this drafter's: accept takes any number of tokens.
+    long: bool = false,
     /// After a round: each verified node and the model's top token after it (recycling).
     rows: ?*const fn (ctx: *anyopaque, nodes: []const u32, top: []const u32) void = null,
 };
@@ -494,6 +496,10 @@ pub const Stats = struct {
     head_trips: u64 = 0,
     /// Rounds where spec_sel (fixed-depth/mix opt-in) verified fewer drafts than proposed.
     sel_trimmed: u64 = 0,
+    /// Rounds of a long copied run (spec_copy), their drafts, those accepted (in the sums too).
+    long_rounds: u64 = 0,
+    long_drafted: u64 = 0,
+    long_accepted: u64 = 0,
 
     pub fn tokensPerRound(self: Stats) f64 {
         if (self.rounds == 0) return 0;
@@ -504,6 +510,8 @@ pub const Stats = struct {
 pub const default_lookup_depth: usize = 8;
 
 pub const Lookup = @import("spec_ngram.zig").Lookup;
+pub const Copy = @import("spec_copy.zig").Copy;
+pub const copy_least = @import("spec_copy.zig").least;
 
 /// Greedy MTP drafts, chained: the head reads the main model's streams for the last
 /// consumed position and the pending sample, then its own streams for each further draft.
