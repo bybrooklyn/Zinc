@@ -79,12 +79,15 @@ pub fn current(io: std.Io, a: std.mem.Allocator) Env {
 
 /// Best effort: errors are dropped.
 pub fn send(io: std.Io, a: std.mem.Allocator, title: []const u8, body: []const u8) void {
+    const desktop = @import("../../sys/desktop.zig");
+    var b: [desktop.most][]const u8 = undefined;
+    if (desktop.may(&b, &.{}) == null) return; // (nor to the terminal the tests were started in)
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const x = arena.allocator();
     switch (plan(x, current(io, x), title, body) catch return) {
         .argv => |argv| {
-            var child = std.process.spawn(io, .{ .argv = &argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
+            var child = std.process.spawn(io, .{ .argv = desktop.may(&b, &argv) orelse return, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
             _ = child.wait(io) catch {};
         },
         .osc => |seq| {

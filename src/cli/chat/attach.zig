@@ -300,7 +300,9 @@ pub fn without(far: bool, wayland: bool) []const u8 {
 }
 
 fn said(a: Allocator, io: std.Io, argv: []const []const u8) ![]const u8 {
-    const r = try std.process.run(a, io, .{ .argv = argv, .stdout_limit = .limited(picture.max_file), .stderr_limit = .limited(1 << 16), .timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } } });
+    const desktop = @import("../../sys/desktop.zig");
+    var b: [desktop.most][]const u8 = undefined;
+    const r = try std.process.run(a, io, .{ .argv = desktop.may(&b, argv) orelse return error.FileNotFound, .stdout_limit = .limited(picture.max_file), .stderr_limit = .limited(1 << 16), .timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } } });
     return if (r.term.success()) r.stdout else error.Failed;
 }
 

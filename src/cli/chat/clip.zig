@@ -3,6 +3,7 @@
 //! the clipboard wanted is the one of the computer in front of the user, not this one's. tmux
 //! drops such a sequence unless its settings allow it, so it is asked by its own command too.
 const std = @import("std");
+const desktop = @import("../../sys/desktop.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Block = struct { lang: []const u8, text: []const u8, first: []const u8, lines: usize };
@@ -69,7 +70,8 @@ fn set(name: [*:0]const u8) bool {
 
 /// `s` into a program's input. False: it is not there, or it failed.
 fn feed(io: std.Io, argv: []const []const u8, s: []const u8) bool {
-    var child = std.process.spawn(io, .{ .argv = argv, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore }) catch return false;
+    var b: [desktop.most][]const u8 = undefined;
+    var child = std.process.spawn(io, .{ .argv = desktop.may(&b, argv) orelse return false, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore }) catch return false;
     var ok = true;
     child.stdin.?.writeStreamingAll(io, s) catch {
         ok = false;

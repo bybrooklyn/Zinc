@@ -125,14 +125,15 @@ pub const Door = struct {
 
 /// Whether a browser was started (that it shows the page nobody can tell).
 pub fn browse(io: std.Io, url: []const u8) bool {
-    if (builtin.is_test) return false;
+    const desktop = @import("../../sys/desktop.zig");
+    var b: [desktop.most][]const u8 = undefined;
     const argv: []const []const u8 = switch (builtin.os.tag) {
         .macos => &.{ "open", url },
         .windows => &.{ "rundll32", "url.dll,FileProtocolHandler", url },
         else => &.{ "xdg-open", url },
     };
     if (builtin.os.tag == .linux and libc.getenv("DISPLAY") == null and libc.getenv("WAYLAND_DISPLAY") == null) return false;
-    var p = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
+    var p = std.process.spawn(io, .{ .argv = desktop.may(&b, argv) orelse return false, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
     const t = std.Thread.spawn(.{}, reap, .{ io, p }) catch {
         _ = p.wait(io) catch {};
         return true;

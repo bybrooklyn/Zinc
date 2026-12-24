@@ -7,6 +7,7 @@ pub const private = @import("sys/private.zig");
 pub const guard = @import("sys/guard.zig");
 pub const heap = @import("sys/heap.zig");
 pub const child = @import("sys/child.zig");
+pub const desktop = @import("sys/desktop.zig");
 pub const cgroup = @import("sys/cgroup.zig");
 pub const resid = @import("sys/resid.zig");
 pub const scope = @import("sys/scope.zig");

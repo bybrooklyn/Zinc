@@ -23,8 +23,10 @@ pub const script =
 ;
 
 pub fn read(a: Allocator, io: std.Io) Clip {
+    const desktop = @import("../../sys/desktop.zig");
+    var b: [desktop.most][]const u8 = undefined;
     const r = std.process.run(a, io, .{
-        .argv = &.{ "/usr/bin/osascript", "-l", "JavaScript", "-e", script },
+        .argv = desktop.may(&b, &.{ "/usr/bin/osascript", "-l", "JavaScript", "-e", script }) orelse return failed,
         .stdout_limit = .limited(picture.max_file / 3 * 4 + 64),
         .stderr_limit = .limited(1 << 16),
         .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },

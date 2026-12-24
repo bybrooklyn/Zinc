@@ -27,9 +27,11 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     try out.print("zn setup: open {s} to set up in the browser (Ctrl-C stops)\n", .{url});
     try out.flush();
     // best effort: a desktop opens the page; a server without one just prints the URL
-    if (std.process.spawn(io, .{ .argv = &.{ "xdg-open", url }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore })) |child| {
+    const desktop = @import("../sys/desktop.zig");
+    var b: [desktop.most][]const u8 = undefined;
+    if (desktop.may(&b, &.{ "xdg-open", url })) |argv| if (std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore })) |child| {
         _ = child;
-    } else |_| {}
+    } else |_| {};
     _ = try http.serve(gpa, .{ .port = port, .io = io, .ui_bundle = bundle, .ui_dir = ui_dir }, out);
     return 0;
 }
