@@ -111,3 +111,9 @@ test "attach: the clipboard's picture, and names that would break a line" {
     for (0..40) |i| _ = try b.x.add(a, try std.fmt.allocPrint(a, "{d}.png", .{i}), png, false); // it does not grow for ever
     try testing.expectEqual(@as(usize, 32), b.x.items.items.len);
 }
+
+test "attach: over ssh nobody is told to install something for a clipboard that is elsewhere" {
+    const w = @import("attach.zig").without;
+    try std.testing.expect(std.mem.indexOf(u8, w(true, false), "installed") == null and std.mem.indexOf(u8, w(true, false), "@") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w(false, false), "xclip") != null and std.mem.indexOf(u8, w(true, true), "wl-clipboard") != null);
+}

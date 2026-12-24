@@ -309,7 +309,7 @@ terminal's process, not in the server.
 - **Pictures** (pictures.zig, attach.zig, src/tools/picture.zig): what `read_file` opens the model
   sees, in the tool's result, and you see as a thumbnail with its path. So with your own: paste or
   drop a file's path, write `@file.png`, use `/image`, or press Ctrl+V with a picture in the
-  clipboard (wl-paste or xclip). It stands in the line as `[file.png]`, and Backspace takes it out.
+  clipboard (wl-paste, xclip, or osascript on a Mac). It stands in the line as `[file.png]`, and Backspace takes it out.
   Ghostty and kitty draw them (Kitty graphics protocol, Unicode placeholders: ordinary text to the
   scroll region). Any other terminal, tmux, `NO_COLOR` or a pipe gets the name, pixels and KB.
   `/clear` and the end of the chat free them.

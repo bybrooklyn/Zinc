@@ -277,7 +277,8 @@ pub const Clip = union(enum) { picture: []const u8, text: []const u8, no: []cons
 /// What the clipboard holds, a picture first. A terminal cannot say it; wl-paste and xclip can.
 pub fn clipboard(a: Allocator, io: std.Io) Clip {
     const wayland = libc.getenv("WAYLAND_DISPLAY") != null;
-    const missing: Clip = .{ .no = if (wayland) "Ctrl+V takes a picture from the clipboard when wl-clipboard is installed" else "Ctrl+V takes a picture from the clipboard when xclip is installed" };
+    const missing: Clip = .{ .no = without(@import("term.zig").far(), wayland) };
+    if (@import("builtin").os.tag == .macos) return if (@import("term.zig").far()) missing else @import("mac_clip.zig").read(a, io);
     if (!wayland and libc.getenv("DISPLAY") == null) return missing;
     const kinds = said(a, io, if (wayland) &.{ "wl-paste", "--list-types" } else &.{ "xclip", "-selection", "clipboard", "-o", "-t", "TARGETS" }) catch |e| return if (e == error.FileNotFound) missing else .{ .no = "the clipboard is empty" };
     for (std.enums.values(picture.Kind)) |k| {
@@ -291,6 +292,13 @@ pub fn clipboard(a: Allocator, io: std.Io) Clip {
     return if (t.len > 0) .{ .text = t } else .{ .no = "no picture and no text in the clipboard" };
 }
 
+/// Why there is no clipboard to look into. Over ssh it is the one of another computer.
+pub fn without(far: bool, wayland: bool) []const u8 {
+    if (wayland) return "Ctrl+V takes a picture from the clipboard when wl-clipboard is installed";
+    if (far) return "ssh does not bring the clipboard's picture along: copy the file to this computer and name it with @";
+    return "Ctrl+V takes a picture from the clipboard when xclip is installed";
+}
+
 fn said(a: Allocator, io: std.Io, argv: []const []const u8) ![]const u8 {
     const r = try std.process.run(a, io, .{ .argv = argv, .stdout_limit = .limited(picture.max_file), .stderr_limit = .limited(1 << 16), .timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } } });
     return if (r.term.success()) r.stdout else error.Failed;
@@ -298,4 +306,5 @@ fn said(a: Allocator, io: std.Io, argv: []const []const u8) ![]const u8 {
 
 test {
     _ = @import("attach_test.zig");
+    _ = @import("mac_clip.zig");
 }
