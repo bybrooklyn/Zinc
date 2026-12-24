@@ -32,7 +32,7 @@ pub const Project = struct {
     outputs: [8][]const u8 = @splat(""),
     outputs_n: usize = 0,
     outline: ?*@import("outline.zig").Given = null, // a long file asked for without lines: its outline first
-    name: []const u8 = "", // what the model calls the file, when that is not its path in here
+    name: []const u8 = "", // what the model calls the file it reads, when that is not its path in here
     own_check: bool = true, // after a change, by diagnose.zig; false: chat/check.zig does it
     undo: undo_zig.Undo,
 
@@ -251,7 +251,7 @@ pub const Project = struct {
         }
         const whole = first == 1 and last == total;
         const head = if (whole) try std.fmt.allocPrint(a, "{s}, {d} line{s}:\n", .{ rel, total, if (total == 1) "" else "s" }) else try std.fmt.allocPrint(a, "{s}, lines {d}-{d} of {d}:\n", .{ rel, first, last, total });
-        const tail = if (last < total) try std.fmt.allocPrint(a, "[more: offset {d}]", .{last + 1}) else "";
+        const tail = if (last < total) try std.fmt.allocPrint(a, "[more: read_file {s}:{d}-]", .{ if (p.name.len > 0) p.name else rel, last + 1 }) else "";
         return .{ .text = try std.mem.concat(a, u8, &.{ head, out.items, tail }), .summary = std.mem.trimEnd(u8, head, ":\n") };
     }
 

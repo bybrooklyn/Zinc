@@ -443,6 +443,7 @@ pub const Coder = struct {
             break :blk Project.open(a, c.project.io, k.dir) catch |e| return bad(a, "read_file", @errorName(e));
         } else null;
         defer if (folder) |*f| f.deinit();
+        if (folder) |*f| f.name = path;
         var r = if (folder) |*f| try f.read(a, in.?.rel, from, lines) else try c.readFile(a, path, from, lines);
         if (r.ok) r.summary = try std.mem.concat(a, u8, &.{ "Read ", if (in) |s| c.skills.all[s.i].name else "", if (in != null) "/" else "", r.summary });
         return r;

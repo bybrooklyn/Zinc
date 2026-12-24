@@ -58,7 +58,7 @@ test "project: read by lines, edit, write, undo in order" {
     const a = b.a();
     try b.put("src/a.txt", "one\ntwo\nthree\n");
     try testing.expectEqualStrings("src/a.txt, 3 lines:\none\ntwo\nthree\n", (try b.p.read(a, "src/a.txt", 1, 2000)).text);
-    try testing.expectEqualStrings("src/a.txt, lines 2-2 of 3:\ntwo\n[more: offset 3]", (try b.p.read(a, "./src/a.txt", 2, 1)).text);
+    try testing.expectEqualStrings("src/a.txt, lines 2-2 of 3:\ntwo\n[more: read_file src/a.txt:3-]", (try b.p.read(a, "./src/a.txt", 2, 1)).text);
     const e = try b.p.change(a, "src/a.txt", "two", "2");
     try testing.expect(e.ok);
     try testing.expectEqualStrings("Changed src/a.txt at line 2.", e.text);
@@ -214,7 +214,7 @@ test "project: long files are cut by lines and bytes, binary ones refused" {
     defer b.deinit();
     const a = b.a();
     try b.put("long.txt", try std.mem.join(a, "", &@as([3000][]const u8, @splat("x\n"))));
-    try has((try b.p.read(a, "long.txt", 1, 9999)).text, "[more: offset 2001]");
+    try has((try b.p.read(a, "long.txt", 1, 9999)).text, "[more: read_file long.txt:2001-]");
     const wide = try a.alloc(u8, 100 << 10);
     @memset(wide, 'y');
     try b.put("wide.txt", wide);
