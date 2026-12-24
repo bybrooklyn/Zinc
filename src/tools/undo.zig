@@ -15,6 +15,8 @@ const cwd = std.Io.Dir.cwd;
 pub const max_file = 16 << 20; // one file, copied
 pub const max_large = 256 << 20; // one that git holds
 const max_all = 512 << 20;
+const max_clones = 4 << 30; // cloned files of one conversation; they hold what the user deleted
+const max_clones_all = 8 << 30;
 const max_age = 14 * std.time.ns_per_day;
 
 /// A file: what is in it by its hash (0: not read), else by its size, time and number.
@@ -25,8 +27,14 @@ pub const File = struct {
     ino: u64 = 0,
     hash: u64 = 0,
     at: ?u64 = null, // its contents in the pack
+    big: u64 = 0, // or the name of its clone beside it (undo_copies.zig); it has no hash then
     oid: ?[]const u8 = null, // or git's name for them
     no: Why = .none,
+
+    /// There is a copy here.
+    pub fn kept(f: File) bool {
+        return f.at != null or f.big != 0;
+    }
 
     pub fn sameBytes(x: File, y: File) bool {
         if (x.size != y.size) return false;
@@ -123,7 +131,10 @@ pub const Undo = struct {
     pack: ?std.Io.File = null,
     end: u64 = 0,
     copies: @import("undo_copies.zig").Copies = .{},
-    max_pack: u64 = 128 << 20, // the old contents of one conversation
+    max_pack: u64 = 256 << 20, // the old contents of one conversation: twice what one command may leave
+    max_big: u64 = max_clones,
+    /// A file known by its number and time that was put back has others now: what they stand for.
+    put_back: std.AutoHashMapUnmanaged([2]u64, [2]u64) = .empty,
     look: listing.Limits = .{}, // how much of a project is looked through
     first: std.StringHashMapUnmanaged(bool) = .empty, // each path a step names: whether it was there before the first
 
@@ -133,7 +144,8 @@ pub const Undo = struct {
 
     pub fn deinit(u: *Undo) void {
         u.leave();
-        u.copies.deinit(u.gpa, u.io);
+        u.copies.deinit(u, u.gpa, u.io);
+        u.put_back.deinit(u.gpa);
         var it = u.first.keyIterator();
         while (it.next()) |k| u.gpa.free(k.*);
         u.first.deinit(u.gpa);
@@ -210,6 +222,91 @@ pub const Undo = struct {
         try u.pack.?.writePositionalAll(u.io, bytes, at);
         u.end += bytes.len;
         return at;
+    }
+
+    fn bigPath(u: *const Undo, b: []u8, n: u64) ![]const u8 {
+        return std.fmt.bufPrint(b, "{s}/{s}/big-{x}", .{ u.base, u.name, n });
+    }
+
+    /// The file at `from`, one of our own of `size` bytes, goes to the conversation: its name there.
+    pub fn keepFile(u: *Undo, from: []const u8, size: u64) !u64 {
+        try u.start();
+        try u.makeRoom(size);
+        var n: u64 = undefined;
+        u.io.random(std.mem.asBytes(&n));
+        n |= 1;
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        try cwd().rename(from, cwd(), try u.bigPath(&b, n), u.io);
+        return n;
+    }
+
+    /// A clone of the file `name` in `d`, for the way back.
+    pub fn keepClone(u: *Undo, d: std.Io.Dir, name: []const u8, size: u64) !u64 {
+        try u.start();
+        if (size + try u.bigs(null) > 2 * u.max_big) return error.NotKept;
+        const f = try d.openFile(u.io, name, .{ .follow_symlinks = false });
+        defer f.close(u.io);
+        var n: u64 = undefined;
+        u.io.random(std.mem.asBytes(&n));
+        n |= 1;
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        const p = try u.bigPath(&b, n);
+        const t = try cwd().createFile(u.io, p, .{ .permissions = private.file_perm });
+        const got = @import("clone.zig").clone(f.handle, t.handle);
+        t.close(u.io);
+        if (got == .yes) return n;
+        cwd().deleteFile(u.io, p) catch {};
+        return error.NotKept;
+    }
+
+    /// Clones that no step names go (a /redo that is over), then the oldest, until one of `size`
+    /// bytes fits.
+    fn makeRoom(u: *Undo, size: u64) !void {
+        if (size > u.max_big) return error.NotKept;
+        var sum = size + try u.bigs(null);
+        if (sum <= u.max_big) return;
+        var named_ones: std.AutoHashMapUnmanaged(u64, void) = .empty;
+        defer named_ones.deinit(u.gpa);
+        for (u.steps.items) |s| for (s.changes) |c| for ([_]State{ c.was, c.now }) |x| if (x == .file and x.file.big != 0) try named_ones.put(u.gpa, x.file.big, {});
+        sum = size + try u.bigs(&named_ones);
+        for (u.steps.items) |*s| for (@constCast(s.changes)) |*c| for ([_]*State{ &c.was, &c.now }) |x| if (sum > u.max_big and x.* == .file and x.file.big != 0) {
+            var b: [std.fs.max_path_bytes]u8 = undefined;
+            cwd().deleteFile(u.io, try u.bigPath(&b, x.file.big)) catch {};
+            sum -|= x.file.size;
+            x.file.big = 0;
+            x.file.no = .old;
+        };
+    }
+
+    /// How much the clones here are together; with `only`: the others are deleted.
+    fn bigs(u: *Undo, only: ?*const std.AutoHashMapUnmanaged(u64, void)) !u64 {
+        var d = try cwd().openDir(u.io, try u.path(""), .{ .iterate = true });
+        defer d.close(u.io);
+        var sum: u64 = 0;
+        var it = d.iterate();
+        while (try it.next(u.io)) |e| if (std.mem.startsWith(u8, e.name, "big-")) {
+            const n = std.fmt.parseInt(u64, e.name[4..], 16) catch continue;
+            if (only) |o| if (!o.contains(n)) {
+                d.deleteFile(u.io, e.name) catch {};
+                continue;
+            };
+            sum += (d.statFile(u.io, e.name, .{}) catch continue).size;
+        };
+        return sum;
+    }
+
+    /// The contents of a file kept here, into `to`.
+    pub fn give(u: *Undo, f: File, to: std.Io.File) !void {
+        if (f.big != 0) {
+            var b: [std.fs.max_path_bytes]u8 = undefined;
+            const from = cwd().openFile(u.io, try u.bigPath(&b, f.big), .{}) catch return error.NotKept;
+            defer from.close(u.io);
+            if (try from.length(u.io) != f.size) return error.NotKept;
+            return @import("clone.zig").all(u.io, from, to, f.size);
+        }
+        const s = try u.text(u.gpa, f);
+        defer u.gpa.free(s);
+        try to.writeStreamingAll(u.io, s);
     }
 
     /// How long git's names are here: 20 bytes, or 32 with SHA-256.
@@ -304,6 +401,20 @@ pub const Undo = struct {
                 if (y.was != .none) try out.append(a, x); // its first change in this chat says where it came from
                 continue :next;
             };
+        };
+        return out.items;
+    }
+
+    /// Files that were there before this chat, whose old contents the steps from `since` on
+    /// changed without a copy.
+    pub fn overwritten(u: *const Undo, a: Allocator, since: usize) ![]const Change {
+        var out: std.ArrayList(Change) = .empty;
+        for (u.steps.items[@min(since, u.steps.items.len)..]) |s| next: for (s.changes) |x| {
+            if (x.was != .file or x.now == .none or x.was.file.kept() or x.was.file.oid != null or x.was.file.no == .none) continue;
+            if (x.now == .file and x.was.file.sameBytes(x.now.file)) continue; // only its mode
+            if (!(u.first.get(x.path) orelse false)) continue;
+            for (s.changes) |y| if (x.was.same(y.now)) continue :next; // it only moved
+            try out.append(a, x);
         };
         return out.items;
     }
@@ -442,6 +553,11 @@ pub const Undo = struct {
         var i = u.steps.items.len;
         while (i > 0 and u.steps.items[i - 1].row >= link.row) i -= 1;
         for (u.steps.items[i..]) |s| try over.append(a, try copied(a, s));
+        var aside: [std.fs.max_path_bytes]u8 = undefined; // their clones wait here while the folders change
+        for (over.items) |s| for (s.changes) |c| for ([_]State{ c.was, c.now }) |st| if (st == .file and st.file.big != 0) {
+            var b: [std.fs.max_path_bytes]u8 = undefined;
+            cwd().rename(try u.bigPath(&b, st.file.big), cwd(), try u.passing(&aside, st.file.big), u.io) catch {};
+        };
         const pack = if (over.items.len > 0) u.pack else null;
         if (pack != null) u.pack = null; // still read below
         defer if (pack) |p| p.close(u.io);
@@ -451,7 +567,10 @@ pub const Undo = struct {
         const own = u.arena.allocator();
         u.link = .{ .from = try own.dupe(u8, kept.from), .how = kept.how, .row = kept.row };
         for (over.items) |*s| {
-            for (@constCast(s.changes)) |*c| for ([_]*State{ &c.was, &c.now }) |st| if (st.* == .file) if (st.file.at) |at| {
+            for (@constCast(s.changes)) |*c| for ([_]*State{ &c.was, &c.now }) |st| if (st.* == .file and st.file.big != 0) {
+                st.file.big = u.keepFile(try u.passing(&aside, st.file.big), st.file.size) catch 0;
+                if (st.file.big == 0) st.file.no = .lost;
+            } else if (st.* == .file) if (st.file.at) |at| {
                 st.file.at = null;
                 const p = pack orelse continue;
                 const b = try u.gpa.alloc(u8, @intCast(st.file.size));
@@ -461,6 +580,10 @@ pub const Undo = struct {
             };
             try u.add(s.*);
         }
+    }
+
+    fn passing(u: *const Undo, b: []u8, n: u64) ![]const u8 {
+        return std.fmt.bufPrint(b, "{s}/pass-{x}", .{ u.base, n });
     }
 
     /// The exchange that goes on stands at another place now.
@@ -546,12 +669,12 @@ pub fn sweep(gpa: Allocator, io: std.Io, base: []const u8, chats: []const u8, no
     const a = ar.allocator();
     var d = cwd().openDir(io, base, .{ .iterate = true }) catch return;
     defer d.close(io);
-    const One = struct { name: []const u8, at: i96, size: u64 };
+    const One = struct { name: []const u8, at: i96, size: u64, big: u64 = 0, bigs: []const []const u8 = &.{} };
     var all: std.ArrayList(One) = .empty;
     var it = d.iterate();
     while (it.next(io) catch null) |e| {
         const name = try a.dupe(u8, e.name);
-        if (e.kind != .directory) { // who works where (undo_lanes.zig)
+        if (e.kind != .directory) { // who works where (undo_lanes.zig), or a clone that did not arrive (cut)
             const st = d.statFile(io, name, .{}) catch continue;
             if (st.size > 1 << 20 or now - st.mtime.nanoseconds > std.time.ns_per_day) d.deleteFile(io, name) catch {};
             continue;
@@ -571,7 +694,18 @@ pub fn sweep(gpa: Allocator, io: std.Io, base: []const u8, chats: []const u8, no
             continue;
         }
         const pack = d.statFile(io, try std.fs.path.join(a, &.{ name, "pack" }), .{}) catch continue;
-        try all.append(a, .{ .name = name, .at = log.mtime.nanoseconds, .size = pack.size });
+        var one: One = .{ .name = name, .at = log.mtime.nanoseconds, .size = pack.size };
+        var bigs: std.ArrayList([]const u8) = .empty;
+        var own = d.openDir(io, name, .{ .iterate = true }) catch continue;
+        defer own.close(io);
+        var o = own.iterate();
+        while (o.next(io) catch null) |x| if (std.mem.startsWith(u8, x.name, "big-")) {
+            const p = try std.fs.path.join(a, &.{ name, x.name });
+            one.big += (d.statFile(io, p, .{}) catch continue).size;
+            try bigs.append(a, p);
+        };
+        one.bigs = bigs.items;
+        try all.append(a, one);
     }
     std.mem.sort(One, all.items, {}, struct {
         fn newer(_: void, x: One, y: One) bool {
@@ -579,9 +713,11 @@ pub fn sweep(gpa: Allocator, io: std.Io, base: []const u8, chats: []const u8, no
         }
     }.newer);
     var sum: u64 = 0;
+    var big: u64 = 0;
     for (all.items) |x| {
         sum += x.size;
-        if (sum > max_all) d.deleteTree(io, x.name) catch {};
+        big += x.big;
+        if (sum > max_all) d.deleteTree(io, x.name) catch {} else if (big > max_clones_all) for (x.bigs) |p| d.deleteFile(io, p) catch {};
     }
 }
 

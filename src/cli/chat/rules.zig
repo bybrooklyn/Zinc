@@ -287,7 +287,7 @@ fn one(c: *Ctx, x: Cmd) !Verdict {
         for (x.sets) |s| v = v.worse(setting(s, x.words.len > 0));
         for (x.files) |f| v = v.worse(try file(c, f));
         if (v != .run) c.whole = false;
-    }
+    } else for (x.files) |f| if (f.write and !f.add) if (try over(c, f.to)) |why| return .{ .ask = why };
     if (x.words.len == 0) return v;
     return v.worse(try words(c, x.words));
 }
@@ -563,8 +563,41 @@ fn gone(c: *Ctx, w: []const Word, n: []const u8) !?[]const u8 {
         return deletes(c, .{ .text = try std.mem.concat(c.a, u8, &.{ w[1].text, "/*" }), .glob = true, .unknown = w[1].unknown });
     }
     if (in("mv rmdir", n)) for (w[1..]) |x| if (inGit(x.text)) return "It takes part of the repository away.";
+    return if (c.outside) null else overwrites(c, w, n);
+}
+
+/// What a command of the sandbox writes over by its name.
+fn overwrites(c: *Ctx, w: []const Word, n: []const u8) !?[]const u8 {
+    if (eql(u8, n, "dd")) for (w[1..]) |x| if (std.mem.startsWith(u8, x.text, "of=")) return over(c, .{ .text = x.text[3..], .unknown = x.unknown, .glob = x.glob });
+    if (!in("mv cp install tee truncate", n) or anyFlag(w, "-n", "--no-clobber") or (eql(u8, n, "tee") and anyFlag(w, "-a", "--append"))) return null;
+    var l: std.ArrayList(Word) = .empty;
+    for (w[1..]) |x| if (x.text.len > 0 and x.text[0] != '-') try l.append(c.a, x);
+    if (in("tee truncate", n)) {
+        for (l.items) |x| if (try over(c, x)) |why| return why;
+        return null;
+    }
+    if (l.items.len < 2) return null;
+    const to = l.pop().?;
+    if (try over(c, to)) |why| return why;
+    for (l.items) |x| if (!x.unknown and !x.glob and !to.unknown) if (try over(c, .{ .text = try std.fs.path.join(c.a, &.{ to.text, std.fs.path.basename(x.text) }), .glob = to.glob })) |why| return why; // into a folder
     return null;
 }
+
+/// Writing over a file so large that perhaps nobody has a copy.
+fn over(c: *Ctx, x: Word) !?[]const u8 {
+    if (x.unknown or x.glob or x.text.len == 0) return null;
+    for (c.bases.items) |b| {
+        const r = try c.at.real(c.a, b, x.text) orelse continue;
+        if (!places.within(r, c.at.root)) continue;
+        const st = std.Io.Dir.cwd().statFile(c.at.io, r, .{ .follow_symlinks = false }) catch continue;
+        if (st.kind != .file or st.size <= @import("../../tools/undo.zig").max_file or !try c.at.old(c.a, r)) continue;
+        const u = c.at.undo orelse return large;
+        if (!(u.covers(r, null) catch false)) return large;
+    }
+    return null;
+}
+
+const large = "It writes over a large file, and /undo could not bring the old one back.";
 
 const lost = "It deletes files that were here before this chat.";
 

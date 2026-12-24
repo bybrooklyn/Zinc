@@ -1,17 +1,27 @@
 //! The files git does not hold, copied before a command can change them (undo_watch.zig): once,
 //! and again when they have changed. One file without a name holds them all and goes with this
-//! process. 5,000 files take about 15 ms, so there is no need for reflinks (58 ms).
+//! process. 5,000 files take about 15 ms, less than clones would (58 ms). Those of 1 MB and more
+//! are cloned where the drive can do that (clone.zig), each into a file of its own; elsewhere the
+//! ones over 16 MB have no copy.
 const std = @import("std");
 const linux = std.os.linux;
 const libc = @import("../sys/pc.zig").c;
 const listing = @import("listing.zig");
 const Undo = @import("undo.zig").Undo;
+const clone = @import("clone.zig");
 const Entry = listing.Entry;
 const Allocator = std.mem.Allocator;
 
 const max_file = @import("undo.zig").max_file;
-const max_copies = 128 << 20; // of files before a command: 10,000 of source code
+pub const max_copies = 128 << 20; // of files before a command: 10,000 of source code
 const min_free = 1 << 30; // of the drive, or nothing is copied
+const min_clone = 1 << 20;
+const max_clones = 20_000;
+const max_fresh = 64 << 20; // a clone waits until its file is on the drive: not for more than this
+const fresh_s = 40; // Linux writes out what is older than 30 s
+
+/// For tests: as on a drive without clones.
+pub var no_clones = false;
 
 /// The files git does not hold, as they last were.
 pub const Copies = struct {
@@ -22,12 +32,21 @@ pub const Copies = struct {
     ahead: ?std.Thread = null, // copies while the model writes (readAhead)
     stop: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
+    /// ms a command waits until all is copied. Most need a few, once. More than 100 come together in
+    /// a folder without git that is large, on a computer that is busy, as it is with a model on it.
+    wait: usize = 1000,
+    can: bool = true, // clone, as far as it is known
+    clones: u32 = 0, // the last one's number
+    dir: bool = false, // their folder is there
+    round: u32 = 0,
 
-    const At = struct { at: u64, size: u64, ino: u64, mtime: i64, ctime: i64 };
+    const At = struct { at: u64, clone: u32 = 0, round: u32 = 0, size: u64, ino: u64, mtime: i64, ctime: i64 };
 
-    pub fn deinit(c: *Copies, gpa: Allocator, io: std.Io) void {
+    pub fn deinit(c: *Copies, u: *const Undo, gpa: Allocator, io: std.Io) void {
         _ = c.settle(io, 0);
         c.empty(gpa);
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        if (c.dir) if (clonePath(u, &b, 0)) |p| std.Io.Dir.cwd().deleteTree(io, p) catch {} else |_| {};
         c.map.deinit(gpa);
         if (c.file) |f| f.close(io);
         c.* = .{};
@@ -53,27 +72,75 @@ pub const Copies = struct {
         c.end = 0;
     }
 
+    /// Where clone `n` lies; 0: the folder they are in. undo.zig `sweep` knows it by its name when
+    /// this process is gone.
+    pub fn clonePath(u: *const Undo, b: []u8, n: u32) ![]const u8 {
+        return if (n == 0) std.fmt.bufPrint(b, "{s}/new-{d}-clones", .{ u.base, libc.getpid() }) else std.fmt.bufPrint(b, "{s}/new-{d}-clones/{d}", .{ u.base, libc.getpid(), n });
+    }
+
+    /// Clone one file: false when that cannot be.
+    fn cloned(c: *Copies, u: *Undo, e: *Entry) !bool {
+        if (!c.can or no_clones or c.map.count() > max_clones) return false;
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        if (!c.dir) try @import("../sys/private.zig").dirPath(u.io, try clonePath(u, &b, 0));
+        c.dir = true;
+        const fd = listing.openIn(u.dir.handle, e.path, .{ .NONBLOCK = true, .NOFOLLOW = true, .CLOEXEC = true }) catch return false;
+        defer _ = linux.close(fd);
+        const p = try clonePath(u, &b, c.clones + 1);
+        const cwd = std.Io.Dir.cwd();
+        const to = try cwd.createFile(u.io, p, .{ .permissions = @import("../sys/private.zig").file_perm });
+        const got = clone.clone(fd, to.handle);
+        to.close(u.io);
+        const now = listing.stat(fd, "");
+        if (got != .yes or now == null or now.?.mtime != e.mtime or now.?.size != e.size) {
+            cwd.deleteFile(u.io, p) catch {};
+            if (got == .never) c.can = false;
+            return false;
+        }
+        c.clones += 1;
+        e.clone = c.clones;
+        return true;
+    }
+
+    /// It went into the conversation's folder, or its file is another now.
+    pub fn forget(c: *Copies, gpa: Allocator, path: []const u8) void {
+        if (c.map.fetchRemove(path)) |kv| gpa.free(kv.key);
+    }
+
+    /// Clones of files that changed or went hold room that the user means to be free.
+    fn letGo(c: *Copies, u: *Undo, a: Allocator) !void {
+        var gone: std.ArrayList([]const u8) = .empty;
+        var it = c.map.iterator();
+        while (it.next()) |x| if (x.value_ptr.clone != 0 and x.value_ptr.round != c.round) {
+            var b: [std.fs.max_path_bytes]u8 = undefined;
+            std.Io.Dir.cwd().deleteFile(u.io, try clonePath(u, &b, x.value_ptr.clone)) catch {};
+            try gone.append(a, x.key_ptr.*);
+        };
+        for (gone.items) |p| c.forget(u.gpa, p);
+    }
+
     /// A copy of every file in `list` that git does not hold: `at`, or `no` says why not.
     /// `ms`: what it may take, or null.
     pub fn fill(c: *Copies, u: *Undo, a: Allocator, list: []Entry, ms: ?i64) !void {
         c.short = false;
+        c.round +%= 1;
         var need: std.ArrayList(*Entry) = .empty;
         var sum: u64 = 0;
         var used: u64 = 0;
         for (list) |*e| {
             if (e.kind != .file or e.out != .no or (e.oid.len == u.idLen() and !e.racy)) continue;
-            if (c.map.get(e.path)) |x| if (x.size == e.size and x.ino == e.ino and x.mtime == e.mtime and x.ctime == e.ctime) {
-                e.at = x.at;
-                used += e.size;
+            if (c.map.getPtr(e.path)) |x| if (x.size == e.size and x.ino == e.ino and x.mtime == e.mtime and x.ctime == e.ctime) {
+                x.round = c.round;
+                if (x.clone != 0) e.clone = x.clone else {
+                    e.at = x.at;
+                    used += e.size;
+                }
                 continue;
             };
-            if (e.size > max_file) {
-                e.no = .large;
-                continue;
-            }
-            sum += e.size;
+            if (e.size <= max_file) sum += e.size;
             try need.append(a, e);
         }
+        try c.letGo(u, a);
         if (need.items.len == 0) return;
         if (c.file == null or (c.end - used > max_copies / 2 and c.end + sum > max_copies)) try c.new(u, a, list, &need); // mostly old ones
         if (c.end + sum > max_copies) std.mem.sort(*Entry, need.items, {}, struct { // most files, then: the small ones
@@ -81,12 +148,23 @@ pub const Copies = struct {
                 return x.size < y.size;
             }
         }.less);
-        const full = free(c.file.?) < min_free + sum;
+        const room = free(c.file.?);
+        const full = room < min_free + sum;
+        const clock = listing.clock(.REALTIME_COARSE);
         const until = if (ms) |x| listing.clock(.MONOTONIC) + x * std.time.ns_per_ms else std.math.maxInt(i64);
         const buf = try a.alloc(u8, 1 << 20);
         var have: usize = 0;
         for (need.items) |e| {
             if (!c.short and (c.stop.load(.acquire) or listing.clock(.MONOTONIC) > until)) c.short = true;
+            const fresh = e.size > max_fresh and clock - e.mtime < fresh_s * std.time.ns_per_s;
+            if (e.size >= min_clone and !c.short and !fresh and room > min_free and try c.cloned(u, e)) {
+                try c.put(u.gpa, e, .{ .at = 0, .clone = e.clone, .round = c.round, .size = e.size, .ino = e.ino, .mtime = e.mtime, .ctime = settled(e) });
+                continue;
+            }
+            if (e.size > max_file) {
+                e.no = if (c.short) .much else if (fresh and c.can and !no_clones) .fresh else .large;
+                continue;
+            }
             if (full or c.short or c.end + have + e.size > max_copies) {
                 e.no = if (full) .full else .much;
                 continue;
@@ -98,17 +176,24 @@ pub const Copies = struct {
                 continue;
             }
             e.at = at;
-            // what may still change within the same tick is read again next time
-            const settled = e.ctime < listing.clock(.REALTIME_COARSE) - listing.tick;
-            const g = try c.map.getOrPut(u.gpa, e.path);
-            if (!g.found_existing) g.key_ptr.* = u.gpa.dupe(u8, e.path) catch |x| {
-                c.map.removeByPtr(g.key_ptr);
-                return x;
-            };
-            g.value_ptr.* = .{ .at = at, .size = e.size, .ino = e.ino, .mtime = e.mtime, .ctime = if (settled) e.ctime else 0 };
+            try c.put(u.gpa, e, .{ .at = at, .round = c.round, .size = e.size, .ino = e.ino, .mtime = e.mtime, .ctime = settled(e) });
         }
         try c.file.?.writePositionalAll(u.io, buf[0..have], c.end);
         c.end += have;
+    }
+
+    /// What may still change within the same tick is read again next time.
+    fn settled(e: *const Entry) i64 {
+        return if (e.ctime < listing.clock(.REALTIME_COARSE) - listing.tick) e.ctime else 0;
+    }
+
+    fn put(c: *Copies, gpa: Allocator, e: *const Entry, x: At) !void {
+        const g = try c.map.getOrPut(gpa, e.path);
+        if (!g.found_existing) g.key_ptr.* = gpa.dupe(u8, e.path) catch |err| {
+            c.map.removeByPtr(g.key_ptr);
+            return err;
+        };
+        g.value_ptr.* = x;
     }
 
     /// Read one file into `buf` (emptied into the copies when it is full): its bytes. What it is
@@ -148,7 +233,11 @@ pub const Copies = struct {
         };
         if (c.file) |old| old.close(u.io);
         c.file = f;
-        c.empty(u.gpa);
+        c.end = 0;
+        var old_ones: std.ArrayList([]const u8) = .empty; // their places are in the file that went
+        var it = c.map.iterator();
+        while (it.next()) |x| if (x.value_ptr.clone == 0) try old_ones.append(a, x.key_ptr.*);
+        for (old_ones.items) |p| c.forget(u.gpa, p);
         for (list) |*e| if (e.at != null) {
             e.at = null;
             try need.append(a, e);

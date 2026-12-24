@@ -28,6 +28,7 @@ pub const Why = enum {
     full, // the drive has no room
     lost, // it went away while it was read, or git has it no more
     old, // so many copies came after it that this one had to go
+    fresh, // large, and not on the drive yet: a copy would have waited for that
 };
 
 pub const Entry = struct {
@@ -43,7 +44,8 @@ pub const Entry = struct {
     to: []const u8 = "", // where a link leads
     oid: []const u8 = "", // git's name for what is in it
     racy: bool = false, // it changed in the moment the index was written: `oid` may be the one before
-    at: ?u64 = null, // its copy (undo_watch.zig)
+    at: ?u64 = null, // its copy (undo_copies.zig)
+    clone: u32 = 0, // or the number of its clone
     no: Why = .none,
 
     pub fn why(x: *const Entry) @FieldType(@import("undo.zig").Left, "why") {

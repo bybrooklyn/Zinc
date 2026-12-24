@@ -373,6 +373,34 @@ test "coder: a command that deletes a file of the user's is told so, with a copy
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, last, "This deleted files"));
 }
 
+test "coder: what a command took away for good is named, to the model and to the user" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    @import("../../tools/undo_copies.zig").no_clones = true;
+    defer @import("../../tools/undo_copies.zig").no_clones = false;
+    var g: Rig = undefined;
+    const one = "{\\\"command\\\":\\\"eval 'rm video.mp4 small.txt; : > film.mp4'\\\"}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", one }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    for ([_]struct { []const u8, u64 }{ .{ "video.mp4", 17 << 20 }, .{ "film.mp4", 17 << 20 }, .{ "small.txt", 5 } }) |x| {
+        const f = try g.tmp.dir.createFile(io, x[0], .{});
+        defer f.close(io);
+        try f.setLength(io, x[1]);
+    }
+    try g.c.send("go");
+    const got = g.s.seen.items[1];
+    errdefer std.debug.print("{s}\n", .{got[got.len -| 1500..]});
+    try has(got, "deleted files that were here before you: small.txt, video.mp4.");
+    try has(got, "copies of small.txt are in /tmp/deleted. Either way");
+    try has(got, "Nothing has a copy of video.mp4, not even /undo: gone for good.");
+    try has(got, "This changed film.mp4, and nothing has a copy of what was in there before");
+    try testing.expect(std.mem.indexOf(u8, got, "git restore") == null); // there is no repository
+    try has(g.out.written(), "Gone for good, /undo has no copy: video.mp4, film.mp4");
+}
+
 test "coder: a command meant for the background gives the turn back, and its end comes with a later result" {
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     var g: Rig = undefined;

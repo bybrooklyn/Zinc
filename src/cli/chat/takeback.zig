@@ -250,6 +250,7 @@ const Report = struct {
             .{ .full, "Left alone, the drive had no room for a copy" },
             .{ .lost, "Left alone, no copy could be made" },
             .{ .old, "Left alone, its copy made room for newer ones" },
+            .{ .fresh, "Left alone, it was large and still on its way to the drive, so there is no copy" },
         }) |w| {
             var l: Names = .empty;
             for (list) |x| if (x.did == .no_copy and x.to.file.no == w[0]) try l.append(r.a, if (w[0] != .large) x.path else try std.fmt.allocPrint(r.a, "{s} ({d} MB)", .{ x.path, x.to.file.size >> 20 }));
@@ -345,7 +346,7 @@ fn reason(e: ?anyerror) []const u8 {
         error.AccessDenied, error.PermissionDenied => "no permission",
         error.NoSpaceLeft, error.DiskQuota => "the drive is full",
         error.ReadOnlyFileSystem => "it is read-only there",
-        error.NotKept => "its copy is damaged",
+        error.NotKept => "its copy is damaged, or made room for newer ones",
         else => |x| @errorName(x),
     };
 }

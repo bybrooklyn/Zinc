@@ -14,7 +14,7 @@ pub const Word = struct {
     env: bool = false, // a named variable is in it: a login can be in one
 };
 pub const Set = struct { name: []const u8, value: Word };
-pub const File = struct { write: bool, to: Word };
+pub const File = struct { write: bool, to: Word, add: bool = false }; // add: what is in it stays
 pub const Cmd = struct {
     words: []const Word,
     sets: []const Set = &.{}, // X=1 before it, or alone
@@ -216,7 +216,7 @@ const Parser = struct {
             if (std.mem.eql(u8, op, "<<<")) return;
             if (std.mem.startsWith(u8, op, "<<")) return p.docs.append(p.a, .{ .end = w.text, .plain = !w.quoted, .tabs = op.len == 3 });
             if (both and std.mem.trimEnd(u8, w.text, "0123456789-").len == 0) return; // 2>&1
-            return c.files.append(p.a, .{ .write = write or op.len == 2, .to = w });
+            return c.files.append(p.a, .{ .write = write or op.len == 2, .to = w, .add = std.mem.eql(u8, op, ">>") or std.mem.eql(u8, op, "<>") });
         };
     }
 

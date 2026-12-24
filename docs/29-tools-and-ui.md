@@ -406,13 +406,17 @@ the project's folder, and says what became of each file. Twice goes back two exc
 - Where git holds a file as it is, only git's name for the contents is kept, and /undo asks git for
   them. Every other file (changed, new, or no repository) is copied once before a command: into one
   file without a name, up to 128 MB, the small ones first. Copying 5,000 files takes about 15 ms.
-  It begins with the chat's first tool call, while the model writes.
+  Files of 1 MB and more are cloned instead where the drive can do that (btrfs, XFS: tools/clone.zig),
+  at any size, in a third of a millisecond each and without taking room. What a command then deletes
+  or changes stays in the clone: up to 4 GB for a conversation and 8 GB in all, the oldest go first.
+  It begins with the chat's first tool call, while the model writes; a command waits up to 1 s for
+  it, which only a large folder without git needs, once.
 - A file that git ignores counts like any other up to 64 KB: git could not bring a `.env` back. So
   a second copy of it can lie in the folder below. Left out are ignored folders and larger ignored
   files, and folders a build makes again: `node_modules`, `.zig-cache` and the like by their name;
   `out`, `build`, `dist`, `target`, `coverage` and `venv`, where people keep work too, only when git
-  ignores them or a build left its mark there (`CACHEDIR.TAG`, `pyvenv.cfg`, `CMakeCache.txt`). Files over 16 MB that git does not hold have no copy
-  either, but one that was only moved goes back. In a folder of more than
+  ignores them or a build left its mark there (`CACHEDIR.TAG`, `pyvenv.cfg`, `CMakeCache.txt`). On a drive without clones files over 16 MB
+  that git does not hold have no copy either, but one that was only moved goes back. In a folder of more than
   100,000 files only the tools' own changes come back. /undo names what it leaves alone.
 - A file that is not as this chat left it was changed by somebody else, and stays. Two chats in one
   project write down when their commands ran (`at-*`): a file changed while both ran belongs to the
@@ -424,11 +428,15 @@ the project's folder, and says what became of each file. Twice goes back two exc
   whole conversation, from before it was shortened.
 - It is kept in `~/.zinc/undo/<conversation>`: `log`, a line of JSON for each step, and `pack`, the
   old contents. Only you can read it. It goes with the conversation, after 14 days, or when a
-  conversation has more than 128 MB or all of them 512 MB (the oldest first).
+  conversation has more than 256 MB or all of them 512 MB (the oldest first), clones aside.
 - Files are written beside their place and then put there, so a crash leaves whole files; `/undo`
   once more goes on where it stopped. A put-back file has the time of now, so a build sees it.
 - In Auto a command in the sandbox may delete files that were here before the chat when /undo has
   all of them (undo_cover.zig makes the copies first); for anything else you are asked.
+  So does writing over a file of more than 16 MB by its name (`mv`, `cp`, `>`, `tee`, `truncate`, `dd`).
+- What a program does that these rules cannot see (a script that deletes) is told right after it
+  (chat/missing.zig): the model hears which files of yours went, where copies are, and which nothing
+  has a copy of; those are named to you, too.
 - What a command does outside the project is not undone. One outside the sandbox is named.
 
 ### Skills (src/cli/chat/skills.zig, skill_file.zig)

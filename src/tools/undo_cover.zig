@@ -7,7 +7,7 @@ const undo_zig = @import("undo.zig");
 const Undo = undo_zig.Undo;
 
 const max_wait = 3000; // ms for the copies; then the user is asked
-const max_sum = 64 << 20; // what one command may leave in the pack (undo_watch.zig)
+const max_sum = @import("undo_copies.zig").max_copies; // what one command may leave in the pack (undo_watch.zig)
 
 /// All of `path`, an absolute one; `like`: only what that pattern names in the folder `path`.
 pub fn covers(u: *Undo, path: []const u8, like: ?[]const u8) !bool {
@@ -23,6 +23,7 @@ pub fn covers(u: *Undo, path: []const u8, like: ?[]const u8) !bool {
     if (l.over or l.shut.items.len > 0) return false;
     try u.copies.fill(u, a, l.all.items, max_wait);
     var sum: u64 = 0;
+    var big: u64 = 0; // of clones
     if (like == null and try repo(u, a, rel)) return false;
     for (l.all.items) |*e| {
         if (!within(e.path, rel)) {
@@ -37,6 +38,11 @@ pub fn covers(u: *Undo, path: []const u8, like: ?[]const u8) !bool {
         if (e.out == .ignored) return false;
         if (e.kind == .dir and try repo(u, a, e.path)) return false;
         if (e.kind != .file or (e.oid.len == u.idLen() and !e.racy)) continue;
+        if (e.clone != 0) {
+            big += e.size;
+            if (big > u.max_big) return false;
+            continue;
+        }
         sum += e.size;
         if (e.at == null or sum > max_sum) return false;
     }

@@ -4,6 +4,7 @@ const Project = @import("project.zig").Project;
 const undo_zig = @import("undo.zig");
 const watch = @import("undo_watch.zig");
 const listing = @import("listing.zig");
+const copies = @import("undo_copies.zig");
 const Item = @import("undo_apply.zig").Item;
 const shell = @import("shell.zig");
 const testing = std.testing;
@@ -27,6 +28,7 @@ const Box = struct {
     fn open(b: *Box) !Project {
         var p = try Project.open(testing.allocator, io, try b.tmp.dir.realPathFileAlloc(io, "p", b.a()));
         p.undo.base = b.base;
+        p.undo.copies.wait = 30_000; // the computer may be busy
         return p;
     }
 
@@ -180,6 +182,8 @@ test "undo: tools and commands one after the other on one file" {
 }
 
 test "undo: too large, not to be read, no file at all: named, and nothing else suffers" {
+    copies.no_clones = true;
+    defer copies.no_clones = false;
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
@@ -577,6 +581,8 @@ test "undo: a small file that git ignores comes back; a folder or a large one st
 }
 
 test "undo: it says beforehand whether all of a delete comes back" {
+    copies.no_clones = true;
+    defer copies.no_clones = false;
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
@@ -621,4 +627,93 @@ test "undo: a folder called out or build is the user's, unless git ignores it or
         try b.user("[ $(cat out/r.csv build/scripts/release.sh coverage/c | tr -d '\\n') = daysminec ]; [ ! -e target ]; [ ! -e venv ]; [ ! -e x.o ]");
         try b.user(if (repo.len > 0) "[ ! -e dist ]" else "[ $(cat dist/a given.a | tr -d '\\n') = al ]");
     }
+}
+
+test "undo: all that was copied before a command comes back after it, with clones and without" {
+    for ([_]bool{ true, false }) |no| {
+        copies.no_clones = no;
+        defer copies.no_clones = false;
+        var b: Box = undefined;
+        try b.init();
+        defer b.deinit();
+        try b.user("mkdir photos; for i in $(seq 40); do truncate -s 2300000 photos/$i; echo $i | dd of=photos/$i conv=notrunc status=none; done"); // 92 MB, all holes but for a block each
+        const before = try b.all();
+        try b.run("eval 'rm -r photos'");
+        for (try b.undo(0)) |x| testing.expect(x.did == .back) catch |e| {
+            std.debug.print("{s}: {s}\n", .{ x.path, if (x.did == .no_copy) @tagName(x.to.file.no) else @tagName(x.did) });
+            return e;
+        };
+        try testing.expectEqualStrings(before, try b.all());
+    }
+}
+
+/// A file of 20 MB that says `$1` at both its ends.
+const big = "big() { truncate -s 20000000 $1; echo start $1 | dd of=$1 conv=notrunc status=none; echo end $1 >> $1; }; ";
+
+test "undo: large files come back where the drive can clone: deleted, emptied, written over; again after /redo and a restart" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.a();
+    try b.p.undo.named("c1");
+    try b.user(big ++ "big gone; big emptied; big over; big moved; big mode; big same; echo small > small; chmod 640 gone");
+    const before = try b.all();
+    try testing.expect(try b.p.undo.covers(b.p.root, "small"));
+    if (!b.p.undo.copies.can) return error.SkipZigTest; // ext4
+    try testing.expect(try b.p.undo.covers(try std.fs.path.join(a, &.{ b.p.root, "gone" }), null));
+    try b.run("eval 'rm gone; : > emptied; mv small over; mv moved there; chmod 600 mode; cp -p same x; mv x same; head -c 20000000 /dev/zero > made'");
+    const after = try b.all();
+    for (0..2) |_| {
+        const t = try b.p.takeBack(a, 0);
+        for ([_][2][]const u8{ .{ "gone", "back" }, .{ "emptied", "back" }, .{ "over", "back" }, .{ "moved", "moved" }, .{ "mode", "back" }, .{ "made", "removed" } }) |w| testing.expectEqualStrings(w[1], did(t.items, w[0])) catch |e| {
+            std.debug.print("{s}\n", .{w[0]});
+            return e;
+        };
+        try testing.expectEqualStrings(before, try b.all());
+        try b.p.bringBack(a, t);
+        try testing.expectEqualStrings(after, try b.all());
+    }
+    b.p.deinit();
+    b.p = try b.open();
+    try b.p.undo.open("c1");
+    b.p.undo.row = 1;
+    try b.run("rm there");
+    _ = try b.undo(1);
+    try testing.expectEqualStrings(after, try b.all());
+    try b.user("[ $(ls ../undo | grep -c clones) = 1 ]"); // of the one that is open
+}
+
+test "undo: clones have a limit, the oldest go first, and what is gone from the project holds no room" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    b.p.undo.max_big = 45_000_000;
+    try b.p.undo.named("c1");
+    try b.user(big ++ "for i in 1 2 3 4; do big b$i; done; echo x > x");
+    for (1..4) |i| {
+        b.p.undo.row = i;
+        try b.run(try std.fmt.allocPrint(b.a(), "eval 'rm b{d}'", .{i}));
+    }
+    if (!b.p.undo.copies.can) return error.SkipZigTest;
+    try b.user("[ $(ls ../undo/c1 | grep -c big-) = 2 ]");
+    const items = try b.undo(0);
+    for ([_][2][]const u8{ .{ "b1", "old" }, .{ "b2", "back" }, .{ "b3", "back" } }) |w| try testing.expectEqualStrings(w[1], did(items, w[0]));
+    try b.user("rm b2 b3 b4"); // the user makes room
+    b.p.undo.row = 5;
+    try b.run("echo y > x");
+    try b.user("[ $(ls ../undo/new-*-clones | wc -l) = 0 ]");
+}
+
+test "undo: when the copies move to a new file, none is looked for at its old place" {
+    copies.no_clones = true;
+    defer copies.no_clones = false;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    try b.user("echo quiet > quiet; head -c 15000000 /dev/zero | tr '\\0' a > loud");
+    for ("bcdefghijk") |c| try b.run(try std.fmt.allocPrint(b.a(), "head -c 15000000 /dev/zero | tr '\\0' {c} > loud", .{c}));
+    b.p.undo.row = 1;
+    try b.run("eval 'rm quiet'");
+    _ = try b.undo(1);
+    try b.user("[ $(cat quiet) = quiet ]");
 }

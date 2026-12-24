@@ -227,6 +227,21 @@ test "rules: folders a build makes again go without a question, but not one that
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
+test "rules: writing over a large file of the user's asks where /undo has no copy" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    for ([_][]const u8{ "h/p/film", "h/p/docs/film" }) |p| {
+        const f = try g.tmp.dir.createFile(io, p, .{});
+        defer f.close(io);
+        try f.setLength(io, 17 << 20);
+    }
+    g.at.since = std.Io.Clock.real.now(io).nanoseconds + std.time.ns_per_s;
+    const bad = try g.all(false, ask, &.{ "echo x > film", "mv src/a.zig film", "cp -f run.sh docs/film", "mv film docs", "cp film docs/", "ls | tee film", "truncate -s 0 film", "dd if=run.sh of=film", "cd docs; true >| film", "env X=1 cp run.sh film" }) +
+        try g.all(false, run, &.{ "echo x >> film", "echo x > run.sh", "mv film src/film", "cp -n run.sh film", "ls | tee -a film", "cp film /tmp/x", "cat film > /dev/null", "mv run.sh src", "cat < film" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
 test "rules: what always would cover, by the parsed command" {
     var g: Rig = undefined;
     try g.init();

@@ -77,7 +77,7 @@ pub fn apply(u: *Undo, a: Allocator, items: []Item) ![]Item {
             if (x.now.file.hash != 0) try goes.put(a, ~x.now.file.hash, x);
         }
     }
-    for (items) |*x| if (x.did == .waits and x.to == .file and x.to.file.at == null and !(x.now == .file and x.now.file.sameBytes(x.to.file))) {
+    for (items) |*x| if (x.did == .waits and x.to == .file and !x.to.file.kept() and !(x.now == .file and x.now.file.sameBytes(x.to.file))) {
         const there = for ([_]u64{ x.to.file.ino, ~x.to.file.hash }) |k| {
             const y = goes.get(k) orelse continue;
             if (!y.now.file.sameBytes(x.to.file) or (x.to.file.oid != null and y.now.file.ino != x.to.file.ino)) continue; // (git has the contents: a copy of it is no move)
@@ -88,7 +88,7 @@ pub fn apply(u: *Undo, a: Allocator, items: []Item) ![]Item {
             const f = there.?.now.file; // no old self, just the same bytes: its other names are not ours to change
             if (x.now == .dir or there.?.to == .dir or (f.ino != x.to.file.ino and f.mode != x.to.file.mode)) { // or it lies in the folder that goes first, or where one comes
                 x.to.file = saved(u, there.?.path, x.to.file);
-                if (x.to.file.at == null) x.did = .no_copy;
+                if (!x.to.file.kept()) x.did = .no_copy;
             } else {
                 x.old = there;
                 there.?.taken = true;
@@ -96,10 +96,11 @@ pub fn apply(u: *Undo, a: Allocator, items: []Item) ![]Item {
         } else {
             if (x.to.file.oid == null) if (copyOf(u, x.to.file)) |f| {
                 x.to.file.at = f.at;
+                x.to.file.big = f.big;
                 x.to.file.oid = f.oid;
                 x.to.file.hash = f.hash;
             };
-            if (x.to.file.at != null) continue;
+            if (x.to.file.kept()) continue;
             if (x.to.file.oid != null) {
                 try git.append(a, x);
                 continue;
@@ -177,7 +178,7 @@ fn renames(u: *Undo, items: []Item) void {
         x.to.file = saved(u, x.old.?.path, x.to.file);
         x.old.?.taken = false;
         x.old = null;
-        if (x.to.file.at == null) x.did = .no_copy;
+        if (!x.to.file.kept()) x.did = .no_copy;
     }
 }
 
@@ -195,7 +196,7 @@ fn run(x: *Item, r: anyerror!void) void {
 /// The same contents in another step: a file moved or got another mode, and was changed later.
 fn copyOf(u: *const Undo, f: File) ?File {
     for (u.steps.items) |s| for (s.changes) |c| for ([_]State{ c.was, c.now }) |x|
-        if (x == .file and (x.file.at != null or x.file.oid != null) and x.file.sameBytes(f)) return x.file;
+        if (x == .file and (x.file.kept() or x.file.oid != null) and x.file.sameBytes(f)) return x.file;
     return null;
 }
 
@@ -203,7 +204,13 @@ fn copyOf(u: *const Undo, f: File) ?File {
 fn saved(u: *Undo, path: []const u8, f: File) File {
     var x = f;
     x.no = .large;
-    if (f.size > undo_zig.max_file) return x;
+    if (f.size > undo_zig.max_file) {
+        const at = At.of(u, path) catch return x;
+        defer at.close(u);
+        x.big = u.keepClone(at.d, at.name, f.size) catch return x;
+        x.no = .none;
+        return x;
+    }
     x.no = .lost;
     const s = bytesOf(u, path) orelse return x;
     defer u.gpa.free(s);
@@ -247,6 +254,10 @@ pub fn look(u: *Undo, a: Allocator, path: []const u8, deep: bool) State {
         },
         .file => {
             var f: File = .{ .size = st.size, .mode = mode, .mtime = @intCast(st.mtime.nanoseconds), .ino = @intCast(st.inode) };
+            if (u.put_back.get(.{ f.ino, @bitCast(f.mtime) })) |x| {
+                f.ino = x[0];
+                f.mtime = @bitCast(x[1]);
+            }
             if (deep and st.size <= undo_zig.max_file) if (bytesOf(u, path)) |s| {
                 f.hash = u.hash(s);
                 u.gpa.free(s);
@@ -321,8 +332,8 @@ fn file(u: *Undo, x: *const Item) !void {
     // its time stays now: a build has to see that it changed
     const same = x.now == .file and x.now.file.sameBytes(f);
     if (same and (try at.d.statFile(u.io, at.name, .{ .follow_symlinks = false })).nlink < 2) return setMode(u, at, f.mode);
-    const s = if (same) bytesOf(u, x.path) orelse return error.NotKept else try u.text(u.gpa, f); // (another name of the file keeps its mode)
-    defer u.gpa.free(s);
+    const s = if (same) bytesOf(u, x.path) orelse return error.NotKept else ""; // (another name of the file keeps its mode)
+    defer if (same) u.gpa.free(s);
     var b: [32]u8 = undefined;
     const tmp = try std.fmt.bufPrint(&b, ".zn-undo-{x}", .{u.hash(x.path)});
     {
@@ -330,7 +341,11 @@ fn file(u: *Undo, x: *const Item) !void {
         const t = try at.d.createFile(u.io, tmp, .{ .exclusive = true, .permissions = @import("../sys/private.zig").file_perm });
         defer t.close(u.io);
         errdefer at.d.deleteFile(u.io, tmp) catch {};
-        try t.writeStreamingAll(u.io, s);
+        if (same) try t.writeStreamingAll(u.io, s) else try u.give(f, t);
+        if (f.hash == 0) { // it is known by its number and time, and gets new ones here
+            const st = try t.stat(u.io);
+            try u.put_back.put(u.gpa, .{ @intCast(st.inode), @bitCast(@as(i64, @intCast(st.mtime.nanoseconds))) }, .{ f.ino, @bitCast(f.mtime) });
+        }
         if (builtin.os.tag != .windows) try t.setPermissions(u.io, .fromMode(if (f.mode == 0) 0o644 else f.mode));
     }
     errdefer at.d.deleteFile(u.io, tmp) catch {};

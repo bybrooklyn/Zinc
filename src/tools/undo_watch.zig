@@ -20,8 +20,7 @@ const Allocator = std.mem.Allocator;
 const is_linux = @import("builtin").os.tag == .linux;
 
 const max_file = undo_zig.max_file;
-const max_wait = 100; // ms a command waits for the copies
-const max_step = 64 << 20; // old contents one command leaves in the pack
+const max_step = copies.max_copies; // old contents one command leaves in the pack: all that were copied
 const max_made = 8 << 20; // new files that are read: past that one is known by its number, size and time
 const tick = listing.tick;
 
@@ -38,7 +37,7 @@ pub const Watch = struct {
 pub fn begin(u: *Undo) !?*Watch {
     if (comptime !is_linux) return null;
     if (u.base.len == 0) return null;
-    const wait = u.copies.settle(u.io, max_wait);
+    const wait = u.copies.settle(u.io, u.copies.wait);
     var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     errdefer ar.deinit();
     const w = try ar.allocator().create(Watch);
@@ -227,7 +226,14 @@ fn contents(u: *Undo, a: Allocator, pairs: []Pair) !void {
             p.same = p.old.same(p.new);
             continue;
         }
-        if (b.size > max_file) p.old.file.no = .large;
+        if (b.clone != 0) {
+            cloned(u, p) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                p.old.file.no = .full;
+            };
+            continue;
+        }
+        if (b.size > max_file and p.old.file.no == .none) p.old.file.no = .large;
         if (p.old.file.no != .none) { // its number, size and time have to do
             p.same = p.old.same(p.new);
             continue;
@@ -247,6 +253,28 @@ fn contents(u: *Undo, a: Allocator, pairs: []Pair) !void {
         const n = u.copies.file.?.readPositionalAll(u.io, buf.items, at) catch 0;
         settle(u, p, if (n == b.size) buf.items else null);
     }
+}
+
+/// A file of which there is a clone: it goes to the conversation when the file changed or went.
+fn cloned(u: *Undo, p: *Pair) !void {
+    const b = p.was.?;
+    const f = &p.old.file;
+    p.same = p.old.same(p.new); // by number, size and time
+    if (p.same or (p.new == .file and f.sameBytes(p.new.file))) return;
+    if (p.moved) |m| if (m.new.file.ino == f.ino and m.new.file.mtime == f.mtime and m.new.file.size == f.size) return;
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    const from = try copies.Copies.clonePath(u, &path, b.clone);
+    if (p.new == .file and p.new.file.size == b.size and p.new.file.hash != 0) { // touched, or written anew with the same
+        const s = try std.Io.Dir.cwd().readFileAlloc(u.io, from, u.gpa, .limited(max_file + 1));
+        defer u.gpa.free(s);
+        if (u.hash(s) == p.new.file.hash) {
+            f.hash = p.new.file.hash;
+            p.same = p.old.same(p.new);
+            return;
+        }
+    }
+    f.big = try u.keepFile(from, b.size);
+    u.copies.forget(u.gpa, b.path);
 }
 
 /// The old contents of `p`, or that they are not to be had. The same size and time prove

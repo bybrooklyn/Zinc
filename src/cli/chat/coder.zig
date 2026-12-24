@@ -587,39 +587,16 @@ pub const Coder = struct {
             .stopped => if (late) try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}) else if (r.code == 126) "stopped" else "stopped by the user",
         };
         if (sink.ran) |f| try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
+        const lost = try @import("missing.zig").tell(a, &c.project.undo, c.tmp, since);
         try c.project.printed(r.text);
         if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         return .{
             .ok = r.end == .exited and r.code == 0,
-            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else "", try c.missing(a, since) }),
+            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else "", lost.model }),
             .summary = try std.mem.concat(a, u8, &.{ if (outside) "Ran outside the sandbox: " else "Ran ", first }),
-            .preview = if (r.end == .exited and r.code == 0) try ending(a, "", r.text, 3) else try ending(a, end, r.text, 4),
+            .preview = try std.mem.concat(a, u8, &.{ if (r.end == .exited and r.code == 0) try ending(a, "", r.text, 3) else try ending(a, end, r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
-    }
-
-    /// What the model hears when a command deleted files of the user's; copies lie in its /tmp.
-    /// It has done that to a test file whose name it wanted for a script of its own.
-    fn missing(c: *Coder, a: Allocator, since: usize) ![]const u8 {
-        const l = try c.project.undo.lost(a, since);
-        if (l.len == 0) return "";
-        var out: std.ArrayList(u8) = .empty;
-        try out.appendSlice(a, "\n[This deleted files that were here before you:");
-        var kept: usize = 0;
-        for (l, 0..) |x, i| {
-            if (i == 10) {
-                try out.print(a, " and {d} more", .{l.len - i});
-                break;
-            }
-            try out.print(a, "{s} {s}", .{ if (i == 0) "" else ",", x.path });
-            const s = c.project.undo.text(a, x.was.file) catch continue;
-            const f = shell_zig.into(c.project.io, c.tmp orelse continue, try std.fs.path.join(a, &.{ "deleted", x.path })) catch continue;
-            defer f.close(c.project.io);
-            f.writeStreamingAll(c.project.io, s) catch continue;
-            kept += 1;
-        }
-        try out.print(a, ". Unless the user asked for that, bring them back now{s}. Either way say in your answer that they were deleted or restored.]", .{if (kept == l.len) ": copies are in /tmp/deleted" else if (kept > 0) ": copies are in /tmp/deleted, and git restore has the others" else ": git restore has them"});
-        return out.items;
     }
 
     /// What the model hears of a command that goes on without it.
