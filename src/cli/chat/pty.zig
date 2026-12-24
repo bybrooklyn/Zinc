@@ -69,6 +69,16 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     try std.testing.expect(std.mem.indexOf(u8, odd, "ab") != null and std.mem.indexOf(u8, odd, "\x1b]") == null and std.mem.indexOf(u8, odd, "\x1b[2J") == null);
     T.draw(&d, "x", &.{});
     _ = Master.read(p.m, &buf);
+    d.rows = 9; // a low window: a menu leaves the line in sight, and shows the chosen one
+    var menu: [9]Row = undefined;
+    for (&menu, 0..) |*m, i| m.* = .{ .name = ([_][]const u8{ "/m0", "/m1", "/m2", "/m3", "/m4", "/m5", "/m6", "/m7", "/m8" })[i], .on = i == 5 };
+    T.draw(&d, "/lin", &menu);
+    const low = Master.read(p.m, &buf);
+    try Master.has(low, &.{ "/lin", "/m2", "/m5" });
+    try std.testing.expect(std.mem.indexOf(u8, low, "/m1") == null and std.mem.indexOf(u8, low, "/m6") == null);
+    d.rows = 20;
+    T.draw(&d, "x", &.{});
+    _ = Master.read(p.m, &buf);
     ws.col = 30; // each of the box's rows is two now
     _ = std.c.ioctl(p.s, @bitCast(@as(c_uint, set)), &ws);
     d.lock();

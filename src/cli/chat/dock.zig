@@ -433,7 +433,7 @@ pub const Dock = struct {
             r.end();
         }
         d.rule(v.asks);
-        if (v.menu.len > 0) d.list(v.menu) else {
+        if (v.menu.len > 0) d.list(v.menu, (d.rows - 2) -| (seen + 2)) else {
             d.place(v.left, v.mode, v.right);
             r.end();
             d.crewRows(v.under);
@@ -584,7 +584,14 @@ pub const Dock = struct {
         return if (d.color) theme.dim else "";
     }
 
-    fn list(d: *Dock, menu: []const Row) void {
+    /// The menu, in at most `room` rows: in a low window the line it is for stays in sight, and so
+    /// does the chosen one.
+    fn list(d: *Dock, all: []const Row, room: usize) void {
+        const on = for (all, 0..) |m, i| {
+            if (m.on) break i;
+        } else 0;
+        const n = @min(all.len, @max(room, 1));
+        const menu = all[@min(on -| (n - 1), all.len - n)..][0..n];
         const dim = if (d.color) theme.dim else "";
         const off = if (d.color) theme.reset else "";
         const have = d.cols - 3;
