@@ -186,6 +186,7 @@ pub const Coder = struct {
     skills: *Skills = &no_skills,
     plugins: plugins_zig.Plugins = .{},
     jobs: ?*Jobs = null, // commands that may outlive their call; null: each is waited for
+    waits_s: usize = 120, // for a command, whatever the model asks: it took 300 to 1,800 s for the slow version of a program
     plan_note: []const u8 = @import("convo.zig").plan_on, // what stands under a message in plan mode
     held: ?Held = null, // the project's folder, held open: nothing goes on once its path leads elsewhere
     fenced: bool = false, // nothing of the user's outside the project may be read (mcp_server over the network)
@@ -714,7 +715,8 @@ pub const Coder = struct {
         // its own `| tail -20` hides what failed: all of it is kept beside the pipe
         const cut = if (win or outside or c.tmp == null) null else try untail.of(a, cmd, try std.fmt.allocPrint(a, "all-{d}.txt", .{shell_zig.spills.fetchAdd(1, .monotonic) + 1}));
         const asked = if (o.get("background")) |v| v == .bool and v.bool else false;
-        const limit_s = c.limit(count(o, "timeout", 120));
+        // (whoever sits there waits no longer: after this it goes on in the background)
+        const limit_s = c.limit(@min(count(o, "timeout", c.waits_s), if (c.jobs != null and c.tmp != null) c.waits_s else 1800));
         var opts: shell_zig.Options = .{
             .root = c.stands(),
             .ground = bare_,

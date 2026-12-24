@@ -440,6 +440,23 @@ test "coder: a command meant for the background gives the turn back, and its end
     try has(g.s.seen.items[3], "there is no job 2");
 }
 
+test "coder: a command is waited for two minutes at most, however long the model would wait" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"echo begun; sleep 30\\\",\\\"timeout\\\":900}" }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try testing.expectEqual(@as(usize, 120), g.k.waits_s);
+    g.k.waits_s = 1;
+    try g.c.send("go");
+    try has(g.s.seen.items[1], "It is still running and goes on in the background as job 1.");
+}
+
 test "coder: what stands before the next message goes ahead of it, the same bytes, for no token" {
     if (win) return error.SkipZigTest;
     var g: Rig = undefined;
