@@ -71,3 +71,55 @@ test "a prompt that is fed while a tool runs leaves every restore point" {
         try testing.expectEqualSlices(usize, &.{ 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560 }, got);
     }
 }
+
+test "another reply behind a fed result goes on from the result's end, also where points are 4096 apart" {
+    const gpa = testing.allocator;
+    var rig: sch.Rig = undefined;
+    try rig.init(gpa, false);
+    defer rig.deinit();
+    var set = rig.settings();
+    set.max_context = 16384;
+    set.prefill_chunk = 512;
+    var slots = try Slots.init(gpa, &rig.model, set, 2, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 256, .prefix_budget = 1 << 40 });
+    defer s.destroy();
+    try s.start();
+    // a chat of 9,000 tokens, a page of 2,500 that is read while its tool runs, and the reply's start
+    const p = try gpa.alloc(u32, 11_500);
+    defer gpa.free(p);
+    for (p, 0..) |*t, i| t.* = @intCast((i * 13 + i / 250) % 250);
+    var one = [_]sch.Client{.{ .prompt = p[0..9000], .room = 16384, .max = 0 }};
+    try sch.runAll(s, &rig.model, &one);
+    const t = try gpa.create(lane.Ticket);
+    defer gpa.destroy(t);
+    const owned0 = try gpa.dupe(u32, p[0..9010]);
+    defer gpa.free(owned0);
+    t.* = .{ .prompt = owned0, .images = &.{}, .max_tokens = 0, .stop_id = null, .params = .{}, .prng = .init(0), .grow_mode = true };
+    s.queue.submit(s.queue.ctx, t);
+    while (!t.admitted.load(.acquire)) std.Thread.yield() catch {};
+    t.take();
+    try t.grow.appendSlice(gpa, p[9010..11_490]);
+    t.grow_done = true;
+    t.lock.unlock();
+    while (true) {
+        t.take();
+        const d = t.done;
+        t.lock.unlock();
+        if (d) break;
+        std.Thread.yield() catch {};
+    }
+    t.out.deinit(gpa);
+    var said = [_]sch.Client{.{ .prompt = p, .room = 16384, .max = 30 }}; // its reply
+    defer said[0].got.deinit(gpa);
+    try sch.runAll(s, &rig.model, &said);
+    try testing.expectEqual(@as(usize, 11_490), said[0].reused);
+    // the next turn has that reply in other words
+    const next = try std.mem.concat(gpa, u32, &.{ p, &.{ 3, 1, 4, 1, 5, 9, 2, 6 } });
+    defer gpa.free(next);
+    try testing.expect(next[p.len] != said[0].got.items[0]);
+    var on = [_]sch.Client{.{ .prompt = next, .room = 16384, .max = 4 }};
+    defer on[0].got.deinit(gpa);
+    try sch.runAll(s, &rig.model, &on);
+    try testing.expectEqual(p.len, on[0].reused); // not the point at 8192
+}

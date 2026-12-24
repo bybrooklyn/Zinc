@@ -46,6 +46,7 @@ pub const Rig = struct {
 pub const Client = struct {
     prompt: []const u32,
     max: usize = 12,
+    room: usize = 4096, // the context
     params: sampler.SampleParams = .{},
     seed: u64 = 1,
     cancel_after: ?usize = null,
@@ -68,6 +69,7 @@ pub const Client = struct {
     seen: std.atomic.Value(u64) = .init(0), // tokens delivered so far
     pings: std.atomic.Value(u64) = .init(0), // keep-alives lane.run handed its hook
     cut: ?engine.gen_limit.Why = null,
+    over: bool = false, // run is
 
     fn onToken(c: *Client, id: u32) !void {
         if (c.cancel_after) |k| if (c.got.items.len == k) return error.ClientDisconnected;
@@ -80,7 +82,7 @@ pub const Client = struct {
     }
 
     pub fn run(c: *Client, s: *Scheduler, m: *const engine.Model) void {
-        var f = Session.front(testing.allocator, m, s.runner(), 4096);
+        var f = Session.front(testing.allocator, m, s.runner(), c.room);
         f.prng = .init(c.seed);
         f.images = c.images;
         f.stops = c.stops;
@@ -104,6 +106,7 @@ pub const Client = struct {
         c.truncated = f.truncated;
         c.looping = f.looping;
         c.cut = f.limit.cut;
+        defer @atomicStore(bool, &c.over, true, .release);
         c.reused = f.reused_tokens;
     }
 };
@@ -135,8 +138,16 @@ pub fn runAll(s: *Scheduler, m: *const engine.Model, cs: []Client) !void {
     s.pause(); // waits out a tick already running
     s.unpause();
     for (cs, 0..) |*c, i| {
+        c.over = false;
         ts[i] = try std.Thread.spawn(.{}, Client.run, .{ c, s, m });
-        while (s.waiting() < i + 1) std.Thread.yield() catch {};
+        while (s.waiting() < i + 1) {
+            for (cs[0 .. i + 1]) |*x| if (@atomicLoad(bool, &x.over, .acquire)) { // (it would wait here for ever)
+                s.hold.store(false, .release);
+                for (ts[0 .. i + 1]) |t| t.join();
+                return x.err orelse error.RefusedBeforeTheQueue;
+            };
+            std.Thread.yield() catch {};
+        }
     }
     s.hold.store(false, .release);
     for (ts[0..cs.len]) |t| t.join();
