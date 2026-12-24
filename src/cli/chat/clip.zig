@@ -7,20 +7,22 @@ const Allocator = std.mem.Allocator;
 
 pub const Block = struct { lang: []const u8, text: []const u8, first: []const u8, lines: usize };
 
-/// The ``` blocks of a Markdown text, their indentation taken off.
+/// The ``` and ~~~ blocks of a Markdown text, their indentation taken off.
 pub fn codeBlocks(a: Allocator, s: []const u8) ![]const Block {
     var out: std.ArrayList(Block) = .empty;
     var it = std.mem.splitScalar(u8, s, '\n');
     var fence: usize = 0;
+    var sign: []const u8 = "`";
     var in: usize = 0; // the fence's own indentation
     var lang: []const u8 = "";
     var b: std.ArrayList(u8) = .empty;
     while (it.next()) |raw| {
         const l = std.mem.trimEnd(u8, raw, "\r");
         const t = std.mem.trimStart(u8, l, " ");
-        const n = std.mem.indexOfNone(u8, t, "`") orelse t.len;
+        if (fence == 0) sign = if (std.mem.startsWith(u8, t, "~")) "~" else "`";
+        const n = std.mem.indexOfNone(u8, t, sign) orelse t.len;
         if (fence == 0) {
-            if (n < 3) continue;
+            if (n < 3 or (sign[0] == '`' and std.mem.indexOfScalar(u8, t[n..], '`') != null)) continue;
             fence = n;
             in = l.len - t.len;
             const w = std.mem.trim(u8, t[n..], " ");
@@ -104,8 +106,9 @@ test "copy: the bytes for the terminal, long texts whole, and tmux's envelope" {
 test "code blocks: the text as it was written, without the fence's indentation" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
-    const l = try codeBlocks(ar.allocator(), "Do this:\n\n```python\ndef f():\n    return 1\n```\n1. then\n   ```sh\n   ls\n     -l\n   ```\n````\n```\n````\n");
-    try std.testing.expectEqual(@as(usize, 3), l.len);
+    const l = try codeBlocks(ar.allocator(), "Do this:\n\n```python\ndef f():\n    return 1\n```\n1. then\n   ```sh\n   ls\n     -l\n   ```\n````\n```\n````\n```ls``` in a line\n~~~\n```\n~~~\n");
+    try std.testing.expectEqual(@as(usize, 4), l.len);
+    try std.testing.expectEqualStrings("```", l[3].text);
     try std.testing.expectEqualStrings("def f():\n    return 1", l[0].text);
     try std.testing.expect(std.mem.eql(u8, l[0].lang, "python") and l[0].lines == 2 and std.mem.eql(u8, l[0].first, "def f():"));
     try std.testing.expectEqualStrings("ls\n  -l", l[1].text);

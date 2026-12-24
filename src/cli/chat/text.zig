@@ -18,6 +18,12 @@ pub fn c1(b: u8) bool {
     return b >= 0x80 and b <= 0x9f;
 }
 
+/// A bidi override or isolate, U+202A-U+202E and U+2066-U+2069: it makes a text read differently.
+pub fn turns(s: []const u8) bool {
+    if (s.len != 3 or s[0] != 0xe2) return false;
+    return (s[1] == 0x80 and s[2] >= 0xaa and s[2] <= 0xae) or (s[1] == 0x81 and s[2] >= 0xa6 and s[2] <= 0xa9);
+}
+
 /// Text from the model, a tool or a web page, printed as `{f}`: whole escape sequences
 /// (CSI such as colours and cursor moves, OSC such as the clipboard and title, DCS and the
 /// like), the other C0 controls but \n and \t, DEL, the C1 controls, bidi overrides and
@@ -51,7 +57,7 @@ pub const Safe = struct {
                     } else if (c == 0x9d) {
                         keep = false;
                         n += stringLen(s, i + n);
-                    } else keep = !((c >= 0x80 and c <= 0x9f) or (c >= 0x202a and c <= 0x202e) or (c >= 0x2066 and c <= 0x2069));
+                    } else keep = !((c >= 0x80 and c <= 0x9f) or turns(s[i..][0..n]));
                 } else {
                     keep = false;
                     n = 1;

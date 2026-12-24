@@ -54,7 +54,9 @@ pub const Renderer = struct {
     any: bool = false,
     gap: bool = false,
 
-    fence: usize = 0, // its backticks; 0: no code block
+    fence: usize = 0, // its backticks, or tildes (`fence_c`); 0: no code block
+    fence_c: u8 = '`',
+    skip: bool = false, // the rest of the fence's own line
     fence_sp: usize = 0,
     lang: [32]u8 = undefined,
     langn: usize = 0,
@@ -99,7 +101,7 @@ pub const Renderer = struct {
             if (r.un >= text.seqLen(r.u[0])) {
                 const n = r.un;
                 r.un = 0;
-                if (n == 2 and r.u[0] == 0xc2 and text.c1(r.u[1])) continue;
+                if ((n == 2 and r.u[0] == 0xc2 and text.c1(r.u[1])) or text.turns(r.u[0..n])) continue;
                 try r.cp(r.u[0..n]);
             }
         }
@@ -154,6 +156,10 @@ pub const Renderer = struct {
     }
 
     fn cp(r: *Renderer, s: []const u8) !void {
+        if (r.skip) {
+            r.skip = s[0] != '\n';
+            return;
+        }
         if (r.line_start) {
             if (s[0] == '\n') {
                 if (r.hn > 0) {
@@ -166,8 +172,10 @@ pub const Renderer = struct {
                 return;
             }
             if (r.hn + s.len > r.head.len) { // undecided this long: plain text
+                const was = r.fence;
                 try r.decide(true);
-                if (r.line_start) try r.start(r.head[0..r.hn], 0, "", "", 0);
+                r.skip = r.fence != was;
+                if (r.line_start and !r.skip) try r.start(r.head[0..r.hn], 0, "", "", 0);
                 return r.cp(s);
             }
             @memcpy(r.head[r.hn..][0..s.len], s);
@@ -197,7 +205,7 @@ pub const Renderer = struct {
         const rest = h[sp..];
         if (!r.markdown or r.cell) return r.start(h, 0, "", "", 0);
         if (r.fence > 0) {
-            const n = std.mem.indexOfNone(u8, rest, "`") orelse rest.len;
+            const n = std.mem.indexOfNone(u8, rest, &.{r.fence_c}) orelse rest.len;
             if (n == rest.len and !complete and (n > 0 or sp < 4)) return; // maybe its end
             if (n >= r.fence) {
                 if (std.mem.trim(u8, rest[n..], " \t").len == 0) {
@@ -229,14 +237,15 @@ pub const Renderer = struct {
             return r.table.appendSlice(r.gpa, rest);
         }
         try r.drawTable();
-        if (!complete and std.mem.startsWith(u8, "```", rest)) return;
-        if (std.mem.startsWith(u8, rest, "```")) {
+        if (!complete and (std.mem.startsWith(u8, "```", rest) or std.mem.startsWith(u8, "~~~", rest))) return;
+        if ((std.mem.startsWith(u8, rest, "```") and std.mem.indexOfScalar(u8, std.mem.trimStart(u8, rest, "`"), '`') == null) or std.mem.startsWith(u8, rest, "~~~")) {
             if (!complete) return;
-            const n = std.mem.indexOfNone(u8, rest, "`") orelse rest.len;
+            const n = std.mem.indexOfNone(u8, rest, rest[0..1]) orelse rest.len;
             const l = std.mem.trim(u8, rest[n..], " \t");
             r.langn = @min(std.mem.indexOfAny(u8, l, " {,") orelse l.len, r.lang.len);
             @memcpy(r.lang[0..r.langn], l[0..r.langn]);
             r.fence = n;
+            r.fence_c = rest[0];
             r.fence_sp = sp;
             r.hn = 0;
             return r.openFence();
@@ -400,7 +409,7 @@ pub const Renderer = struct {
 
     // ---- tables ----
 
-    const max_cols = 16;
+    const max_cols = 40;
 
     /// The rows read, in columns as wide as they need; the widest give way to the width,
     /// their text wrapped.
@@ -489,7 +498,8 @@ pub const Renderer = struct {
         }
     }
 
-    /// The cells of "| a | b |"; "\|" and a bar in backticks are text.
+    /// The cells of "| a | b |"; "\|" and a bar in backticks are text. What is more than there are
+    /// columns for stands in the last one.
     fn split(l: []const u8, row: *[max_cols][]const u8) usize {
         var n: usize = 0;
         var from: usize = 1;
@@ -503,14 +513,14 @@ pub const Renderer = struct {
             if (n < row.len) {
                 row[n] = c;
                 n += 1;
-            }
+            } else row[n - 1] = l[@intFromPtr(row[n - 1].ptr) - @intFromPtr(l.ptr) .. i];
             from = i + 1;
         }
         return n;
     }
 
     fn rule(cells: []const []const u8) bool {
-        for (cells) |c| if (c.len == 0 or std.mem.indexOfNone(u8, c, "-:") != null) return false;
+        for (cells) |c| if (c.len == 0 or std.mem.indexOfNone(u8, c, "-:| ") != null) return false;
         return cells.len > 0;
     }
 
@@ -936,6 +946,28 @@ test "long words break at the width; list items wrap with a hanging indent" {
         "- a list item that is\n  long enough to wrap\n  - two\n", "see " ++ "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" ++ " ok\n- a list item that is long enough to wrap\n  - two\n", 24);
 }
 
+test "code between tildes is code, a fence's long line goes with it, and code in one line is no fence" {
+    try expectSeen("a\n\n│ # no heading\n│ ```\n\nb\n", "a\n~~~python\n# no heading\n```\n~~~\nb\n", 40);
+    try expectSeen("│ x\n", "```python title=\"a name of a file that is longer than what is looked at.py\"\nx\n```\n", 40);
+    try expectSeen("ls -l and no\n", "```ls -l``` and ~~no~~\n", 40);
+}
+
+test "a table of many columns loses none" {
+    const a = std.testing.allocator;
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(a);
+    for (0..3) |row| {
+        for (0..50) |i| try if (row == 1) src.appendSlice(a, "|-") else src.print(a, "|{d}", .{i});
+        try src.appendSlice(a, "|\n");
+    }
+    const got = try seen(a, src.items, 400);
+    defer a.free(got);
+    for (0..50) |i| {
+        var b: [8]u8 = undefined;
+        try std.testing.expect(std.mem.indexOf(u8, got, try std.fmt.bufPrint(&b, "{d}", .{i})) != null);
+    }
+}
+
 test "one blank line between blocks, none at the top or the end; the margin holds" {
     const a = std.testing.allocator;
     const out = try renderAs(a, "\n\nintro\n# Head\ntext\n\n\n\nmore\n```\ncode\n```\nend\n\n\n", 4, .{ .out = undefined, .width = 40, .margin = 2 });
@@ -1017,6 +1049,14 @@ test "terminal controls in model text are dropped, with color or without" {
         try std.testing.expect(std.mem.indexOfAny(u8, out, "\x07\r\x7f") == null);
         if (!color) try std.testing.expect(std.mem.indexOfScalar(u8, out, 0x1b) == null);
     }
+}
+
+test "signs that turn the reading direction are dropped: a command must read as what it runs" {
+    const a = std.testing.allocator;
+    const out = try renderChunks(a, "rm \u{202e}txt.sh \u{2066}x\u{2069} שלום\u{200f}\n", 1, true);
+    defer a.free(out);
+    for ([_][]const u8{ "\u{202e}", "\u{2066}", "\u{2069}" }) |x| try std.testing.expect(std.mem.indexOf(u8, out, x) == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "שלום\u{200f}") != null);
 }
 
 test "C1 controls in UTF-8 (OSC, CSI as U+009D, U+009B) are dropped, at any split" {

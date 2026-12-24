@@ -53,7 +53,7 @@ fn subject(a: std.mem.Allocator, args: []const u8) []const u8 {
 
 /// One line of plain text: the model's own text (a path or command with a newline or an
 /// escape in it) must not forge a second line of an approval question or a summary.
-fn flat(a: std.mem.Allocator, s: []const u8) []const u8 {
+pub fn flat(a: std.mem.Allocator, s: []const u8) []const u8 {
     const o = a.dupe(u8, s) catch return "";
     for (o) |*b| if (b.* < 0x20 or b.* == 0x7f) {
         b.* = ' ';

@@ -3,6 +3,7 @@
 const std = @import("std");
 const panel = @import("panel.zig");
 const project = @import("../../tools/project.zig");
+const tools = @import("tools.zig");
 const Allocator = std.mem.Allocator;
 
 pub const name = "ask_user";
@@ -36,12 +37,12 @@ fn parse(a: Allocator, o: std.json.ObjectMap) ![]const panel.Question {
         if (x != .object) return error.Bad;
         var cs: std.ArrayList(panel.Choice) = .empty;
         if (x.object.get("options")) |l| if (l == .array) for (l.array.items[0..@min(l.array.items.len, 9)]) |c| switch (c) {
-            .string => |s| try cs.append(a, .{ .label = s }),
-            .object => |p| try cs.append(a, .{ .label = str(p, "label") orelse continue, .note = str(p, "description") orelse "" }),
+            .string => |s| try cs.append(a, .{ .label = tools.flat(a, s) }),
+            .object => |p| try cs.append(a, .{ .label = tools.flat(a, str(p, "label") orelse continue), .note = tools.flat(a, str(p, "description") orelse "") }),
             else => {},
         };
         const many = if (x.object.get("multi_select")) |m| m == .bool and m.bool else false;
-        try qs.append(a, .{ .text = str(x.object, "question") orelse return error.Bad, .head = str(x.object, "header") orelse "", .choices = cs.items, .many = many and cs.items.len > 1 });
+        try qs.append(a, .{ .text = str(x.object, "question") orelse return error.Bad, .head = tools.flat(a, str(x.object, "header") orelse ""), .choices = cs.items, .many = many and cs.items.len > 1 });
     }
     return qs.items;
 }
@@ -77,5 +78,8 @@ test "chat ask_user: questions in, answers out; what is no question says how" {
     for ([_][]const u8{ "{}", "{\"questions\":[]}", "{\"questions\":[{}]}", "{\"questions\":\"no\"}" }) |s| try std.testing.expect(!(try run(a, try T.of(a, s), &x, T.first)).ok);
     const t = try T.of(a, "{\"questions\":\"[{\\\"question\\\":\\\"Q?\\\",\\\"options\\\":[\\\"A\\\"]}]\"}");
     try std.testing.expect((try run(a, t, &x, T.first)).ok);
+    // a line break in an answer would put the rows under it, and the cursor, in the wrong place
+    const odd = try parse(a, try T.of(a, "{\"questions\":[{\"question\":\"Q?\",\"header\":\"a\\nb\",\"options\":[{\"label\":\"Ask\\nfirst\",\"description\":\"x\\ty\"}]}]}"));
+    try std.testing.expectEqualStrings("Ask first|x y|a b", try std.mem.join(a, "|", &.{ odd[0].choices[0].label, odd[0].choices[0].note, odd[0].head }));
     _ = try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{}); // a sound schema
 }
