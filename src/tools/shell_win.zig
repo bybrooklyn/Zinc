@@ -54,7 +54,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const tmp = try cwd().realPathFileAlloc(io, tmp_dir, a);
     const script = try scripts(a, io, tmp, o.command);
     defer for (script) |p| cwd().deleteFile(io, p) catch {};
-    var box = try gitbox.plan(a, io, o.root);
+    var box = try gitbox.plan(a, io, o.root, &.{});
     for ([_][]const u8{ ".claude", ".zinc" }) |n| try fixed(a, io, &box, try join(a, &.{ o.root, n }));
 
     for (o.fixed) |p| try fixed(a, io, &box, p);

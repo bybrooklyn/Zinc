@@ -103,7 +103,10 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     };
     try std.Io.Dir.cwd().createDirPath(io, o.cache);
     if (o.tmp) |t| try std.Io.Dir.cwd().createDirPath(io, t);
-    var box = try gitbox.plan(a, io, o.root);
+    var keep: std.ArrayList([]const u8) = .empty; // settings that make programs run outside, and the scripts these name
+    for ([_][]const u8{ ".claude", ".zinc" }) |n| try keep.append(a, try std.fs.path.join(a, &.{ o.root, n }));
+    try keep.appendSlice(a, o.fixed);
+    var box = try gitbox.plan(a, io, o.root, keep.items);
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (what git has there was looked up by its path)
     box.held = o.held;
     const join: ?net_zig.Join = if (o.net == .none) null else .init();
@@ -239,6 +242,7 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = hosts, .data = "127.0.0.1 localhost\n::1 localhost\n" }) catch {};
     try v.appendSlice(a, &.{ "--ro-bind-try", hosts, "/etc/hosts" });
     var path: std.ArrayList(u8) = .empty;
+    var seen: std.ArrayList([]const u8) = .empty;
     const home = std.mem.trimEnd(u8, std.mem.span(libc.getenv("HOME") orelse ""), "/");
     var it = std.mem.tokenizeScalar(u8, std.mem.span(libc.getenv("PATH") orelse "/usr/bin"), ':');
     while (it.next()) |x| {
@@ -247,14 +251,21 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
         const d = std.Io.Dir.cwd().realPathFileAlloc(io, x, a) catch continue;
         if (path.items.len > 0) try path.append(a, ':');
         try path.appendSlice(a, d);
-        if (under(d, home)) if (programs(d, home)) |p| try show(a, io, &v, p, home);
+        if (under(d, home)) if (programs(d, home)) |p| try seen.append(a, p);
     }
     try v.appendSlice(a, &.{ "--bind", o.cache, guest_home });
     if (home.len > 0) {
         const rust = try std.mem.concat(a, u8, &.{ home, "/.rustup" });
         try v.appendSlice(a, &.{ "--ro-bind-try", rust, rust });
         // what a venv, or a link on PATH, leads to
-        for ([_][]const u8{ "/.local/share/uv", "/.local/share/mise", "/.local/share/fnm", "/.nvm", "/.pyenv", "/.volta" }) |s| try show(a, io, &v, try std.mem.concat(a, u8, &.{ home, s }), home);
+        for ([_][]const u8{ "/.local/share/uv", "/.local/share/mise", "/.local/share/fnm", "/.nvm", "/.pyenv", "/.volta" }) |s| try seen.append(a, try std.mem.concat(a, u8, &.{ home, s }));
+        // the outer ones first: bound after an inner one they would show again what is hidden in it
+        std.mem.sort([]const u8, seen.items, {}, shorter);
+        for (seen.items, 0..) |p, i| {
+            if (i > 0 and std.mem.eql(u8, p, seen.items[i - 1])) continue;
+            // the project's own are there with it, and what is hidden in it could not be renamed
+            if (!std.mem.eql(u8, p, o.root) and !under(p, o.root)) try show(a, io, &v, p, home);
+        }
         const crates = "/.cargo/registry"; // with a network cargo fills its own
         if (join == null) try v.appendSlice(a, &.{ "--ro-bind-try", try std.mem.concat(a, u8, &.{ home, crates }), guest_home ++ crates });
     }
@@ -265,15 +276,6 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
         try v.appendSlice(a, &.{ if (o.look) "--ro-bind-fd" else "--bind-fd", try std.fmt.allocPrint(a, "{d}", .{o.held.?.dir.handle}), o.root });
     } else try v.appendSlice(a, &.{ if (o.look) "--ro-bind" else "--bind", o.root, o.root });
     if (o.over) |x| try v.appendSlice(a, &.{ "--ro-bind", x[0], x[1] });
-    // settings that make programs run outside, and the scripts these name
-    if (!o.look) {
-        for ([_][]const u8{ ".claude", ".zinc" }) |n| {
-            const p = try std.fs.path.join(a, &.{ o.root, n });
-            const st = std.Io.Dir.cwd().statFile(io, p, .{ .follow_symlinks = false }) catch continue;
-            if (st.kind == .directory or st.kind == .file) try v.appendSlice(a, &.{ "--ro-bind", p, p });
-        }
-        for (o.fixed) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
-    }
     if (!o.look) try v.appendSlice(a, box.args.items); // after the folder's own bind, so that these win
     for (o.hide) |p| try v.appendSlice(a, &.{ "--ro-bind", "/dev/null", p });
     try v.appendSlice(a, &.{ "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", o.root, "--clearenv" });
@@ -386,6 +388,10 @@ test "shell: a folder of programs comes without the secrets beside them" {
     const all = try std.mem.join(a, " ", v.items);
     for ([_]struct { []const u8, []const u8, bool }{ .{ "/dev/null", "x/.env", true }, .{ "--tmpfs", "x/.git", true }, .{ "/dev/null", ".fly/config.yml", true }, .{ "--tmpfs", ".fly/sessions", true }, .{ "/dev/null", "x/lib.js", false }, .{ "--tmpfs", "x/bin", false } }) |x|
         try std.testing.expectEqual(x[2], std.mem.indexOf(u8, all, try std.fmt.allocPrint(a, "{s} {s}/{s}", .{ x[0], home, x[1] })) != null);
+}
+
+fn shorter(_: void, x: []const u8, y: []const u8) bool {
+    return if (x.len != y.len) x.len < y.len else std.mem.lessThan(u8, x, y);
 }
 
 pub fn under(p: []const u8, dir: []const u8) bool {

@@ -171,7 +171,7 @@ test "gitbox: hooks kept in the project, and files the settings include, are rea
     _ = try r.ok("echo y > tools/other && echo y > new.conf");
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ar.deinit();
-    try testing.expect((try gitbox.plan(ar.allocator(), io, r.b.root)).hooks_inside);
+    try testing.expect((try gitbox.plan(ar.allocator(), io, r.b.root, &.{})).hooks_inside);
 }
 
 test "gitbox: a repository in the project that starts programs is found before git runs outside" {
@@ -197,4 +197,54 @@ test "gitbox: a repository in the project that starts programs is found before g
     // a submodule keeps its settings in the project's own .git, where nothing here can write
     try r.host("git rm -q -f --cached sub && mv sub ../up && rm ../up/.git/hooks/post-index-change && git -c protocol.file.allow=always submodule --quiet add ../up own && git -C own config core.fsmonitor ./x");
     try testing.expect(!try is(root, root, a, true));
+}
+
+/// Each of these must fail, and leave the file as it was.
+fn shut(r: *Repo, file: []const u8, cmds: []const []const u8) !void {
+    const a = r.b.ar.allocator();
+    const was = try r.b.tmp.dir.readFileAlloc(io, file, a, .limited(1 << 16));
+    var bad = false;
+    for (cmds) |cmd| {
+        const x = try r.b.run(cmd);
+        const now = r.b.tmp.dir.readFileAlloc(io, file, a, .limited(1 << 16)) catch "gone";
+        if (std.mem.eql(u8, was, now) and (x.code != 0 or refused(x.text))) continue;
+        std.debug.print("went through: {s} ({s})\n", .{ cmd, file });
+        bad = true;
+    }
+    if (bad) return error.TestUnexpectedResult;
+}
+
+test "gitbox: protecting one file does not open the next: submodules, included files, .claude" {
+    var r: Repo = undefined;
+    try r.init();
+    defer r.b.deinit();
+    try r.host("mkdir conf && echo '[alias]' | tee conf/a > conf/b && git config --add include.path ../conf/a && git config --add include.path ../conf/b");
+    try shut(&r, "p/conf/a", &.{ "echo y > conf/a", "mv conf c && mkdir conf && echo y > conf/a" });
+    try shut(&r, "p/conf/b", &.{"echo y > conf/b"});
+    for ([_][]const u8{ "a", "b" }) |n| try r.host(try std.fmt.allocPrint(r.b.ar.allocator(), "git init -q -b main ../{s} && (cd ../{s} && git -c user.name=x -c user.email=x@example.org commit -q --allow-empty -m x) && git -c protocol.file.allow=always submodule --quiet add ../{s} vendor/{s}", .{ n, n, n, n }));
+    try shut(&r, "p/vendor/a/.git", &.{ "echo y > vendor/a/.git", "mv vendor/a z && mkdir vendor/a && echo y > vendor/a/.git" });
+    try shut(&r, "p/vendor/b/.git", &.{"echo y > vendor/b/.git"});
+    try r.host("mkdir -p .claude/git && echo x > .claude/git/pre-push && echo x > .claude/settings.json && git config core.hooksPath .claude/git");
+    try shut(&r, "p/.claude/settings.json", &.{ "echo y > .claude/settings.json", "mv .claude c && mkdir .claude && echo y > .claude/settings.json" });
+}
+
+test "gitbox: worktrees kept inside the bare repository: a command in one does not write the others" {
+    var r: Repo = undefined;
+    try r.init();
+    defer r.b.deinit();
+    try r.host("git clone -q --bare . ../all.git && cd ../all.git && git config user.name 'Test Name' && git config user.email t@example.org && git worktree add -q one -b one main && git worktree add -q two -b two main");
+    const a = r.b.ar.allocator();
+    r.b.root = try std.fs.path.join(a, &.{ std.fs.path.dirname(r.b.root).?, "all.git/one" });
+    _ = try r.ok("echo b > a && git commit -qam second && git log --oneline | wc -l");
+    try shut(&r, "all.git/two/a", &.{"echo y > ../two/a"});
+    try shut(&r, "all.git/two/.git", &.{ "echo y > ../two/.git", "mv ../two ../three && mkdir ../two && echo y > ../two/.git" });
+    try shut(&r, "all.git/one/.git", &.{ "echo y > .git", "mv ../one ../three && mkdir ../one && echo y > ../one/.git" });
+}
+
+test "gitbox: git's folder kept elsewhere in the project: its settings stay as they are" {
+    var r: Repo = undefined;
+    try r.init();
+    defer r.b.deinit();
+    try r.host("mkdir meta && git init -q --separate-git-dir=meta/git .");
+    try shut(&r, "p/meta/git/config", &.{ "echo y > meta/git/config", "mv meta m && mkdir -p meta/git && echo y > meta/git/config" });
 }

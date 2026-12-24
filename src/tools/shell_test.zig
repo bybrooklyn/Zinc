@@ -260,3 +260,50 @@ test "shell: a folder that is replaced while a command runs: nothing there is de
     try b.tmp.dir.access(io, "other/.git/hooks/post-commit", .{});
     if (r) |x| try testing.expect(std.mem.indexOf(u8, x.text, "SECRET") == null) else |e| try testing.expectEqual(error.FolderMoved, e);
 }
+
+test "shell: a hook's script stays though git keeps its hooks beside it, or its folder is renamed" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    try b.tmp.dir.createDirPath(io, "p/tools/hooks");
+    try b.tmp.dir.writeFile(io, .{ .sub_path = "p/tools/guard.sh", .data = "was\n" });
+    try b.tmp.dir.writeFile(io, .{ .sub_path = "p/tools/hooks/pre-push", .data = "x" });
+    for ([_][]const u8{ "", "[core]\n\thooksPath = tools/hooks\n" }) |conf| {
+        try b.tmp.dir.writeFile(io, .{ .sub_path = "p/.git/config", .data = conf });
+        try b.tmp.dir.writeFile(io, .{ .sub_path = "p/.git/HEAD", .data = "ref: refs/heads/main\n" });
+        try b.tmp.dir.createDirPath(io, "p/.git/objects");
+        try b.tmp.dir.createDirPath(io, "p/.git/refs");
+        const r = try shell.run(a, io, .{
+            .root = b.root,
+            .cache = b.cache,
+            .fixed = &.{try std.fs.path.join(a, &.{ b.root, "tools/guard.sh" })},
+            .command = "(echo now > tools/guard.sh; mv tools t && mkdir tools && echo now > tools/guard.sh) 2>/dev/null; echo free > tools/new; cat tools/guard.sh tools/new",
+        });
+        try testing.expectEqualStrings("was\nfree\n", r.text);
+    }
+}
+
+test "shell: what is hidden beside programs stays hidden when PATH names a folder around them, and the project's own stays the project's" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const libc = std.c;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    const top = std.fs.path.dirname(b.root).?;
+    for ([_][]const u8{ "x/y/bin", "x/bin", "p/bin" }) |d| try b.tmp.dir.createDirPath(io, d);
+    for ([_][]const u8{ "x/.env", "x/y/.env", "x/y/fine", "p/.env" }) |f| try b.tmp.dir.writeFile(io, .{ .sub_path = f, .data = f });
+    var was: [2][:0]const u8 = undefined;
+    for ([_][:0]const u8{ "HOME", "PATH" }, &was) |k, *w| w.* = try a.dupeSentinel(u8, std.mem.span(libc.getenv(k) orelse ""), 0);
+    defer for ([_][:0]const u8{ "HOME", "PATH" }, was) |k, w| {
+        _ = setenv(k, w, 1);
+    };
+    _ = setenv("HOME", try a.dupeSentinel(u8, top, 0), 1);
+    _ = setenv("PATH", try std.fmt.allocPrintSentinel(a, "{s}/x/y/bin:{s}/x/bin:{s}/p/bin:{s}", .{ top, top, top, was[1] }, 0), 1);
+    const r = try b.run("cat ../x/y/fine ../x/.env ../x/y/.env 2>/dev/null; echo; cat .env && mv .env gone && echo \" moved\"");
+    try testing.expectEqualStrings("x/y/fine\np/.env moved\n", r.text);
+}
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;

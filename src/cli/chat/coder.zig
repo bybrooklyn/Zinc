@@ -712,7 +712,7 @@ pub const Coder = struct {
         if (c.web) { // hooks are not in the command, and the agent can have changed them
             var git = false;
             for (r.keys) |k| git = git or std.mem.startsWith(u8, k, "git ");
-            if (git and (try @import("../../tools/gitbox.zig").plan(a, c.project.io, c.project.root)).hooks_inside)
+            if (git and (try @import("../../tools/gitbox.zig").plan(a, c.project.io, c.project.root, &.{})).hooks_inside)
                 return .{ .why = "Git runs hooks from this project, and text from the web is in this chat.", .keys = &.{} };
         }
         const j = try c.judged(a, cmd, null, first, sink);

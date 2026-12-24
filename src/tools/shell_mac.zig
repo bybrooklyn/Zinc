@@ -34,7 +34,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const tmp = try cwd().realPathFileAlloc(io, tmp_dir, a);
     xcrun.carry(a, io, cache, tmp);
     defer xcrun.carry(a, io, tmp, cache);
-    var box = try gitbox.plan(a, io, o.root);
+    var box = try gitbox.plan(a, io, o.root, &.{});
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (the sandbox goes by paths, and so by what stands there now)
     box.held = o.held;
     const net: ?*net_zig.Net = if (o.net == .none) null else net_zig.listen(o.net == .open);

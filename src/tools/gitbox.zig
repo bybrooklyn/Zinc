@@ -21,6 +21,8 @@ pub const Box = struct {
     dir: ?[]const u8 = null, // this checkout's git folder
     was: Kind = .none, // .git, before the command
     args: std.ArrayList([]const u8) = .empty, // for bwrap, after the project's own bind
+    up: std.ArrayList([]const u8) = .empty, // folders bound so that they stay where they are,
+    pins: std.ArrayList([]const u8) = .empty, // and what is held in them
     env: std.ArrayList([2][]const u8) = .empty,
     absent: std.ArrayList([]const u8) = .empty, // must not appear while a command runs
     links: []const []const u8 = &.{}, // folders git takes for submodules
@@ -83,8 +85,22 @@ pub const Box = struct {
         const real = cwd().realPathFileAlloc(b.io, p, a) catch return;
         if (!eql(u8, real, p)) return; // through a link: no place to hold
         var i = b.root.len + 1;
-        while (std.mem.indexOfScalarPos(u8, p, i, '/')) |e| : (i = e + 1) try b.args.appendSlice(a, &.{ "--bind", p[0..e], p[0..e] });
-        try b.ro(a, p);
+        while (std.mem.indexOfScalarPos(u8, p, i, '/')) |e| : (i = e + 1) try once(a, &b.up, p[0..e]);
+        try once(a, &b.pins, p);
+    }
+
+    /// A folder bound a second time shows what was read-only in it as it is outside. So the
+    /// folders come first, then git's own, and what is held in the project last.
+    fn order(b: *Box, a: Allocator, around: bool) !void {
+        var l: std.ArrayList([]const u8) = .empty;
+        if (around) { // the project lies in git's folder, which was bound over it
+            try l.appendSlice(a, b.args.items);
+            try l.appendSlice(a, &.{ "--bind", b.root, b.root });
+        }
+        for (b.up.items) |p| try l.appendSlice(a, &.{ "--bind", p, p });
+        if (!around) try l.appendSlice(a, b.args.items);
+        for (b.pins.items) |p| try l.appendSlice(a, &.{ "--ro-bind", p, p });
+        b.args = l;
     }
 
     /// A git folder: writable but for these.
@@ -100,9 +116,23 @@ pub const Box = struct {
             if (kind(b.io, p) == .none) try b.absent.append(a, p) else try b.ro(a, p);
         }
     }
+
+    /// Worktrees kept inside a bare repository's folder: the other ones are no part of this project.
+    fn others(b: *Box, a: Allocator, shared: []const u8) !void {
+        var d = cwd().openDir(b.io, try join(a, &.{ shared, "worktrees" }), .{ .iterate = true }) catch return;
+        defer d.close(b.io);
+        var it = d.iterate();
+        while (it.next(b.io) catch null) |e| {
+            const at = try join(a, &.{ shared, "worktrees", e.name });
+            const t = read(a, b.io, try join(a, &.{ at, "gitdir" })) orelse continue;
+            const p = cwd().realPathFileAlloc(b.io, std.fs.path.dirname(try std.fs.path.resolve(a, &.{ at, trim(t) })) orelse continue, a) catch continue;
+            if (inside(p, shared) and p.len > shared.len and !eql(u8, p, b.root) and kind(b.io, p) == .dir) try b.ro(a, p);
+        }
+    }
 };
 
-pub fn plan(a: Allocator, io: std.Io, root: []const u8) !Box {
+/// `keep`: more of the project that is only to read, where it is there.
+pub fn plan(a: Allocator, io: std.Io, root: []const u8, keep: []const []const u8) !Box {
     var b: Box = .{ .io = io, .root = root };
     const dot = try join(a, &.{ root, ".git" });
     b.was = kind(io, dot);
@@ -111,22 +141,28 @@ pub fn plan(a: Allocator, io: std.Io, root: []const u8) !Box {
         .dir => dot,
         .file => try elsewhere(a, io, root, dot),
     };
+    for (keep) |p| if (kind(io, p) != .none) try b.pin(a, p);
     var shared = dir; // a worktree's settings are the main checkout's
     if (dir) |d| {
         if (read(a, io, try join(a, &.{ d, "commondir" }))) |t| shared = try std.fs.path.resolve(a, &.{ d, trim(t) });
         for ([_][]const u8{ "hooks", "config", "modules", "worktrees", "remotes", "branches" }) |n| if (kind(io, try join(a, &.{ shared.?, n })) == .other) { // a link can be replaced: nothing is writable then
             try b.args.appendSlice(a, &.{ "--ro-bind", dot, dot, "--ro-bind-try", shared.?, shared.? });
+            try b.order(a, inside(root, shared.?));
             return b;
         };
         // (remotes and branches: a file there is a remote, where a push goes)
         try b.open(a, shared.?, &.{ "hooks", "modules", "worktrees", "remotes", "branches" });
+        try b.others(a, shared.?);
         if (!eql(u8, d, shared.?)) try b.open(a, d, &.{});
         b.dir = d;
         b.config = try join(a, &.{ shared.?, "config" });
         b.config_hash = hashOf(a, io, b.config.?);
         b.index = stamp(io, try join(a, &.{ d, "index" }));
     }
-    if (b.was == .file) try b.ro(a, dot);
+    if (b.was == .file) {
+        try b.pin(a, dot);
+        if (dir == null) if (target(a, io, root, dot)) |d| try b.pin(a, d); // git's folder in the project (--separate-git-dir)
+    }
     // without a .git a HEAD here, with a config beside it, is a repository to git
     const head = try join(a, &.{ root, "HEAD" });
     if (b.was == .none and kind(io, head) == .none) try b.absent.append(a, head);
@@ -135,15 +171,26 @@ pub fn plan(a: Allocator, io: std.Io, root: []const u8) !Box {
         b.links = try links(a, io, d, b.hash);
         for (b.links) |p| try b.pin(a, try join(a, &.{ root, p, ".git" }));
     }
+    try b.order(a, if (shared) |d| inside(root, d) else false);
     return b;
+}
+
+/// The folder a .git file names.
+fn target(a: Allocator, io: std.Io, root: []const u8, dot: []const u8) ?[]const u8 {
+    const t = read(a, io, dot) orelse return null;
+    if (!std.mem.startsWith(u8, t, "gitdir:")) return null;
+    return cwd().realPathFileAlloc(io, std.fs.path.resolve(a, &.{ root, trim(t[7..]) }) catch return null, a) catch null;
+}
+
+fn once(a: Allocator, l: *std.ArrayList([]const u8), p: []const u8) !void {
+    for (l.items) |x| if (eql(u8, x, p)) return;
+    try l.append(a, p);
 }
 
 /// The folder a .git file names, if that folder names this checkout too: the file alone is no
 /// proof, a command may have written it.
 fn elsewhere(a: Allocator, io: std.Io, root: []const u8, dot: []const u8) !?[]const u8 {
-    const t = read(a, io, dot) orelse return null;
-    if (!std.mem.startsWith(u8, t, "gitdir:")) return null;
-    const d = cwd().realPathFileAlloc(io, try std.fs.path.resolve(a, &.{ root, trim(t[7..]) }), a) catch return null;
+    const d = target(a, io, root, dot) orelse return null;
     if (read(a, io, try join(a, &.{ d, "gitdir" }))) |back| { // a worktree
         return if (eql(u8, trim(back), dot)) d else null;
     }
