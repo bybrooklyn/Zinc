@@ -37,6 +37,8 @@ pub const Got = struct {
     /// what goes back to the provider with this reply, as JSON; its format knows how
     proof: std.Io.Writer.Allocating,
     use: Usage = .{},
+    thought: usize = 0, // tokens of its thinking, where the provider tells them on the way
+    raw: bool = false, // `think` is all of its thinking, not titles or a summary of it
     end: End = .none,
     done: bool = false, // the stream came to its proper end
     fault: ?Fault = null,
@@ -53,6 +55,17 @@ pub const Got = struct {
         return g.text.items.len + g.think.items.len + g.parts.items.len + g.tag.items.len > 0;
     }
 
+    /// Tokens it has written so far, about. A reply that breaks off has no other count.
+    pub fn wrote(g: *const Got) usize {
+        var n = g.text.items.len + if (g.raw and g.thought == 0) g.think.items.len else 0;
+        for (g.parts.items) |*p| n += p.args.items.len;
+        return g.thought + n / 4;
+    }
+
+    pub fn count(g: *const Got) void {
+        if (g.sink.wrote) |f| f(g.sink.ctx, g.wrote());
+    }
+
     /// It has begun to think, and may show nothing of it for a while.
     pub fn thinks(g: *Got) !void {
         try g.sink.thinking(g.sink.ctx, "");
@@ -62,6 +75,7 @@ pub const Got = struct {
         if (s.len == 0) return;
         try g.think.appendSlice(g.a, s);
         try g.sink.thinking(g.sink.ctx, s);
+        g.count();
     }
 
     pub fn say(g: *Got, s: []const u8) anyerror!void {
@@ -103,6 +117,7 @@ pub const Got = struct {
         if (s.len == 0) return;
         try g.text.appendSlice(g.a, s);
         try g.sink.text(g.sink.ctx, s);
+        g.count();
     }
 
     /// What was held back for a tag, at the end.
@@ -128,6 +143,7 @@ pub const Got = struct {
     pub fn write(g: *Got, p: *Part, s: []const u8) !void {
         try p.args.appendSlice(g.a, s);
         if (g.sink.writing) |f| f(g.sink.ctx, p.name, p.file(), std.mem.count(u8, p.args.items, "\\n") + 1, p.args.items.len / 4);
+        g.count();
     }
 
     /// An error that stands inside of the reply.

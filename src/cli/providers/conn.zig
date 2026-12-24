@@ -143,6 +143,7 @@ pub const Conn = struct {
             r.ev = .init(gpa);
             defer r.ev.deinit();
             r.g.ev = r.ev.allocator();
+            r.g.raw = c.entry.format == .chat; // (as far as one can tell: some send a summary here, too)
             const sent: Sent = .{ .a = a, .want = &want };
             const res = c.wire.go(a, .{
                 .url = try std.mem.concat(a, u8, &.{ c.entry.url, switch (c.entry.format) {
@@ -171,6 +172,7 @@ pub const Conn = struct {
                 else => return e,
             }
             // it said no, or gave up on the way
+            if (r.g.begun()) r.g.use.out = @max(r.g.use.out, r.g.wrote()); // (it counts what it wrote at the end only, and takes money for all of it)
             if (!c.entry.plan) said.cost += c.model.cost(r.g.use);
             const begun = r.g.begun();
             if (!begun and f.status == 400 and @import("as_messages.zig").untitled(&c.entry, f.say)) continue;
@@ -210,6 +212,7 @@ pub const Conn = struct {
     fn whole(c: *const Conn, gpa: Allocator, r: *Run, t0: i96, broken: bool) !turn.Reply {
         const g = &r.g;
         try g.flush();
+        if (!g.done) g.use.out = @max(g.use.out, g.wrote()); // (as above)
         const now = std.Io.Clock.awake.now(c.io).nanoseconds;
         const first = if (r.first == 0) now else r.first;
         const cut = broken or g.end == .length or g.end == .full;
@@ -359,7 +362,7 @@ pub fn headers(a: Allocator, e: *const table.Entry, key: []const u8) ![]const st
     var out: std.ArrayList(std.http.Header) = .empty;
     if (e.format == .messages) {
         try out.append(a, .{ .name = "anthropic-version", .value = @import("as_messages.zig").version });
-        if (@import("as_messages.zig").own(e)) try out.append(a, .{ .name = "anthropic-beta", .value = @import("as_messages.zig").titles });
+        if (@import("as_messages.zig").own(e)) try out.append(a, .{ .name = "anthropic-beta", .value = @import("as_messages.zig").titles ++ "," ++ @import("as_messages.zig").counts });
         if (key.len > 0) try out.append(a, .{ .name = "x-api-key", .value = key });
     } else if (key.len > 0) try out.append(a, .{ .name = "Authorization", .value = try std.mem.concat(a, u8, &.{ "Bearer ", key }) });
     try out.append(a, .{ .name = "Accept", .value = "text/event-stream, application/json" });

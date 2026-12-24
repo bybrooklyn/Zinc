@@ -112,11 +112,15 @@ pub const Screen = struct {
     think: std.ArrayList(u8) = .empty,
     said: std.ArrayList(u8) = .empty,
     voids: usize = 0, // how often what came was taken back
+    wrote: std.atomic.Value(usize) = .init(0), // tokens, as they are told on the way
     stop_at: usize = std.math.maxInt(usize),
     stopped: std.atomic.Value(bool) = .init(false),
 
     pub fn sink(s: *Screen) @import("../chat/turn.zig").Sink {
-        return .{ .ctx = s, .thinking = onThink, .text = onText, .stop = onStop, .tool_start = onStart, .again = onAgain };
+        return .{ .ctx = s, .thinking = onThink, .text = onText, .stop = onStop, .tool_start = onStart, .again = onAgain, .wrote = onWrote };
+    }
+    fn onWrote(ctx: *anyopaque, n: usize) void {
+        of(ctx).wrote.store(n, .release);
     }
     fn of(ctx: *anyopaque) *Screen {
         return @ptrCast(@alignCast(ctx));

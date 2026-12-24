@@ -12,6 +12,8 @@ pub const version = "2026-10-21";
 /// Short lines that say what it thinks about while it does. (A summary comes only when the
 /// thinking is over with the newest models: a long wait with nothing to see.)
 pub const titles = "thinking-display-titles-2026-12-01";
+/// How much it has thought so far, about: else that is known only when the reply is whole.
+pub const counts = "thinking-token-count-2026-05-13";
 pub var home: []const u8 = "https://api.anthropic.com/"; // (a test has its own)
 var no_titles: std.atomic.Value(bool) = .init(false);
 
@@ -23,7 +25,7 @@ pub fn own(e: *const @import("table.zig").Entry) bool {
 /// This account may not use the beta: it goes without from now on. False: that is not what is wrong.
 pub fn untitled(e: *const @import("table.zig").Entry, say: []const u8) bool {
     if (e.format != .messages or !own(e)) return false;
-    for ([_][]const u8{ "anthropic-beta", "thinking-display-titles", "display" }) |w| {
+    for ([_][]const u8{ "anthropic-beta", "thinking-display-titles", "thinking-token-count", "display" }) |w| {
         if (std.ascii.findIgnoreCase(say, w) != null) break;
     } else return false;
     no_titles.store(true, .release);
@@ -197,7 +199,9 @@ pub const Reader = struct {
             }
             if (std.mem.eql(u8, k, "thinking_delta")) {
                 try b.text.appendSlice(g.a, got.str(d, "thinking"));
+                g.thought += got.int(d, "estimated_tokens") orelse 0;
                 try g.ponder(got.str(d, "thinking"));
+                g.count();
             }
             if (std.mem.eql(u8, k, "signature_delta")) try b.sign.appendSlice(g.a, got.str(d, "signature"));
             if (std.mem.eql(u8, k, "input_json_delta") and b.kind == .call) try g.write(&g.parts.items[b.part], got.str(d, "partial_json"));

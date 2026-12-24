@@ -36,6 +36,8 @@ pub const Sink = struct {
     progress: ?*const fn (*anyopaque, usize, usize) void = null,
     /// a call as far as the model has written it: the tool, its file or the like, lines, tokens
     writing: ?*const fn (*anyopaque, []const u8, []const u8, usize, usize) void = null,
+    /// tokens this reply has so far, as well as they are known: a provider's events are no tokens
+    wrote: ?*const fn (*anyopaque, usize) void = null,
     /// a tool call started (remote `tool_start`): display shows it in the live line.
     tool_start: ?*const fn (*anyopaque, []const u8) anyerror!void = null,
     /// a finished remote tool call (`tool_end`): display prints the one-line summary

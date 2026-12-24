@@ -110,6 +110,7 @@ pub const Tee = struct {
             .answer_now = if (s.answer_now != null) answerNow else null,
             .progress = if (s.progress != null) progress else null,
             .writing = if (s.writing != null) writing else null,
+            .wrote = if (s.wrote != null) wrote else null,
             .tool_start = toolStart,
             .tool = tool,
             .tool_all = if (s.tool_all != null) toolAll else null,
@@ -184,6 +185,11 @@ pub const Tee = struct {
     fn progress(ctx: *anyopaque, n: usize, all: usize) void {
         const t = of(ctx);
         t.to.progress.?(t.to.ctx, n, all);
+    }
+
+    fn wrote(ctx: *anyopaque, tokens: usize) void {
+        const t = of(ctx);
+        t.to.wrote.?(t.to.ctx, tokens);
     }
 
     fn writing(ctx: *anyopaque, name: []const u8, what: []const u8, lines: usize, tokens: usize) void {

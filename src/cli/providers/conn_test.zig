@@ -321,6 +321,36 @@ test "a stop keeps what came and hangs up; a stream that breaks says so" {
     try s.fails("broke off in the middle");
 }
 
+test "a reply that is stopped or breaks off costs what it had written, thinking that nobody saw too" {
+    // Claude says 3 when it begins, and the whole count only at the end
+    const begin = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1000,\"output_tokens\":3}}}\n\n" ++
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n" ++
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Looking.\\n\"}}\n\n" ++
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\",\"estimated_tokens\":1500}}\n\n" ++
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\",\"estimated_tokens\":null}}\n\n" ++
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\",\"estimated_tokens\":500}}\n\n";
+    const T = struct {
+        fn later(x: *Screen) void {
+            while (x.wrote.load(.acquire) < 2000) fake.nap(5);
+            x.stopped.store(true, .release);
+        }
+    };
+    var s: Set = undefined;
+    try s.init(&.{ .{ .body = begin, .hang = true }, .{ .body = begin, .cut = true }, .{ .body = begin, .cut = true } });
+    defer s.deinit();
+    s.c.entry.format = .messages;
+    s.c.model.price = .{ .in = 10, .out = 100 };
+    const th = try std.Thread.spawn(.{}, T.later, .{&s.screen});
+    var r = try s.reply();
+    defer r.deinit(t.allocator);
+    th.join();
+    try t.expect(r.stats.interrupted and r.stats.tokens == 2000 and r.stats.prompt == 1000);
+    try t.expectApproxEqAbs(@as(f64, 0.21), r.stats.cost, 1e-9);
+    s.screen.stopped.store(false, .release);
+    try s.fails("broke off in the middle");
+    try t.expectApproxEqAbs(@as(f64, 0.42), s.said.cost, 1e-9);
+}
+
 test "a stop ends a wait, too" {
     var s: Set = undefined;
     try s.init(&.{.{ .status = "503 Service Unavailable", .extra = "Retry-After: 100\r\n" }});

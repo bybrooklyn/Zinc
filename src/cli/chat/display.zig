@@ -276,7 +276,7 @@ pub const Display = struct {
     }
 
     pub fn sink(d: *Display) Sink {
-        return .{ .ctx = d, .thinking = onThinking, .text = onText, .stop = onStop, .again = onAgain, .progress = onProgress, .writing = onWriting, .tool_start = onToolStart, .tool_all = onToolAll, .pictures = onPictures, .diff = onDiff, .tool = onTool, .approve = if (d.ask != null or d.panel != null) onApproveDecision else null, .questions = if (d.panel != null) onQuestions else null };
+        return .{ .ctx = d, .thinking = onThinking, .text = onText, .stop = onStop, .again = onAgain, .progress = onProgress, .writing = onWriting, .wrote = onWrote, .tool_start = onToolStart, .tool_all = onToolAll, .pictures = onPictures, .diff = onDiff, .tool = onTool, .approve = if (d.ask != null or d.panel != null) onApproveDecision else null, .questions = if (d.panel != null) onQuestions else null };
     }
 
     /// The answer above is not finished, and comes once more from its beginning.
@@ -859,6 +859,14 @@ pub const Display = struct {
         else
             std.fmt.bufPrint(&b, "{s}", .{if (cmd) "Writing a command" else "Choosing the next step"});
         d.st.setTool(s catch "Writing");
+    }
+
+    /// Counted by who reads the reply, instead of an event a token.
+    fn onWrote(ctx: *anyopaque, tokens: usize) void {
+        const d = cast(ctx);
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        d.chunks = tokens;
     }
 
     fn onThinking(ctx: *anyopaque, bytes: []const u8) !void {
