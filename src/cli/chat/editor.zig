@@ -229,6 +229,17 @@ pub const Editor = struct {
         e.cur = s.len;
     }
 
+    /// The line goes away; Ctrl+Z brings it back, until the next message is sent.
+    pub fn clear(e: *Editor) !void {
+        if (e.buf.items.len > 0) try e.keepWas();
+        try e.setLine("");
+        e.hist_pos = null;
+        e.pasting = false;
+        e.typing = false;
+        e.searching = false;
+        e.search_query.clearRetainingCapacity();
+    }
+
     pub fn insert(e: *Editor, s: []const u8) !void {
         try e.buf.insertSlice(e.gpa, e.cur, s);
         e.cur += s.len;
@@ -310,7 +321,7 @@ pub const Editor = struct {
             .expand_last => return .expand,
             .escape => return .escape,
             .interrupt => {
-                e.reset();
+                try e.clear();
                 return .cancel;
             },
         }
@@ -592,6 +603,26 @@ test "Ctrl+Z takes back a change, Ctrl+Y puts back what was cut" {
     _ = try e.feedAll("\x1a");
     try std.testing.expectEqualStrings("one ", e.line());
     _ = try e.feedAll("\x1a\x1a\x1a\x1a");
+    try std.testing.expectEqualStrings("", e.line());
+}
+
+test "a draft that Ctrl+C took away comes back with Ctrl+Z, its paste too, and is gone once a message is sent" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const e = &t.ed;
+    const long: [20][4]u8 = @splat("row\r".*);
+    for ([_][]const u8{ "see \x1b[200~", @ptrCast(&long), "\x1b[201~ ok" }) |x| _ = try e.feedAll(x);
+    try std.testing.expectEqual(Action.cancel, try e.feedAll("\x03"));
+    try std.testing.expectEqualStrings("", e.line());
+    _ = try e.feedAll("\x1a");
+    try std.testing.expectEqualStrings("see [pasted 1: 20 lines] ok", e.line());
+    const all = try e.full(std.testing.allocator);
+    defer std.testing.allocator.free(all);
+    try std.testing.expectEqual(@as(usize, 4 + 80 + 3), all.len);
+    const l = try e.lift(); // sent
+    defer l.deinit(std.testing.allocator);
+    _ = try e.feedAll("\x1a");
     try std.testing.expectEqualStrings("", e.line());
 }
 

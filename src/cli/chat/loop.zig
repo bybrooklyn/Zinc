@@ -539,7 +539,7 @@ const Composer = struct {
                     }
                     b.quit_by = now + 2000;
                 }
-                _ = try b.ed.apply(k);
+                if (b.ed.searching) _ = try b.ed.apply(k) else try b.wipe();
             },
             .up, .down => {
                 const free = !b.ed.searching and !b.ed.pasting and b.ed.hist_pos == null and try b.ed.atEdge(k == .up);
@@ -548,7 +548,7 @@ const Composer = struct {
             },
             .escape => if (b.ed.searching) {
                 _ = try b.ed.apply(k);
-            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.stop.store(true, .release) else try b.ed.setLine(""),
+            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.stop.store(true, .release) else try b.wipe(),
             .eof => if (b.ed.line().len == 0) {
                 if (b.busy) return b.leave(.closed);
                 b.eof = true;
@@ -608,6 +608,12 @@ const Composer = struct {
                 else => if (k == .char and k.char.b[0] == ' ' and !b.ed.pasting and !b.ed.searching) try b.pictures(null),
             },
         }
+    }
+
+    /// A draft goes away, and the user is told that it is not lost.
+    fn wipe(b: *Composer) !void {
+        if (b.ed.line().len > 0) b.say("ctrl+z brings it back");
+        try b.ed.clear();
     }
 
     /// The wheel scrolls; the button marks, and what is marked is copied when it comes up. Two
