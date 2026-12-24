@@ -195,6 +195,8 @@ const Quiet = struct {
             .tool = done,
             .diff = if (to.diff != null) diff else null,
             .approve = if (to.approve != null) approve else null,
+            .denied = if (to.denied != null) denied else null,
+            .ran = if (to.ran != null) ran else null,
             .questions = if (to.questions != null) questions else null,
         };
     }
@@ -221,6 +223,14 @@ const Quiet = struct {
         if (q.held) return; // counted with its call
         q.j.steps += 1;
         q.t.c.disp.crew.step(q.j.row);
+    }
+    fn denied(ctx: *anyopaque, what: []const u8, why: []const u8) anyerror!void {
+        const to = &of(ctx).t.to;
+        return to.denied.?(to.ctx, what, why);
+    }
+    fn ran(ctx: *anyopaque, cmd: []const u8, how: []const u8, code: ?i32) anyerror!void {
+        const to = &of(ctx).t.to;
+        return to.ran.?(to.ctx, cmd, how, code);
     }
     fn diff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
         const q = of(ctx);

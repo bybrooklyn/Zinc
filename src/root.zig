@@ -83,6 +83,7 @@ pub const vram_users = @import("cli/vram_users.zig");
 pub const metal_check = @import("cli/metal_check.zig");
 pub const service = @import("cli/service.zig");
 pub const mcp_cmd = @import("cli/mcp.zig");
+pub const mcp_server = @import("cli/mcp_server/run.zig");
 pub const running = @import("cli/running.zig");
 pub const ctl = @import("cli/ctl.zig");
 pub const hclient = @import("cli/hclient.zig");

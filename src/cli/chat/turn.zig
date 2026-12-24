@@ -49,6 +49,10 @@ pub const Sink = struct {
     /// (a call named `once` is asked about each time: "always" is no answer to it)
     /// "deny: words" is a no with what to do instead.
     approve: ?*const fn (*anyopaque, []const u8, []const u8, []const u8) anyerror![]const u8 = null,
+    /// refused, since there is no `approve`: what, and why (cli/mcp_server/work.zig)
+    denied: ?*const fn (*anyopaque, []const u8, []const u8) anyerror!void = null,
+    /// a command ended: the command, how, its exit code
+    ran: ?*const fn (*anyopaque, []const u8, []const u8, ?i32) anyerror!void = null,
     /// the model's own questions to the user (ask.zig)
     questions: ?@import("ask.zig").Asker = null,
 };

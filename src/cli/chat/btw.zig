@@ -25,10 +25,10 @@ pub fn account(a: Allocator, c: *const convo.Convo) ![]u8 {
     while (first > 0 and least <= max_account) {
         first -= 1;
         const m = &c.msgs.items[first];
-        least += if (m.role == .tool) 3 else @min(1400, (if (m.words()) m.said() else m.content).len);
+        least += if (m.role == .tool) 3 else @min(1400, (if (m.words()) m.request() else m.content).len);
     }
     for (c.msgs.items[first..]) |*m| switch (m.role) {
-        .user => try w.print("User: {s}\n", .{cut(if (m.words()) m.said() else m.content, 1500)}),
+        .user => try w.print("User: {s}\n", .{cut(if (m.words()) m.request() else m.content, 1500)}),
         .assistant => {
             if (m.content.len > 0) try w.print("Agent: {s}\n", .{cut(m.content, 2500)});
             for (m.calls) |x| try w.print("Agent ran {s} {s}\n", .{ x.name, cut(x.args, 200) });

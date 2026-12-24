@@ -235,13 +235,14 @@ fn firstWords(cv: convo_zig.Convo) []const u8 {
         var end: usize = 0;
         var n: usize = 0;
         // under "/name arguments" stands the skill's text (repl.zig, sendSkill)
-        const text = if (std.mem.startsWith(u8, m.content, "/")) std.mem.sliceTo(m.content, '\n') else m.content;
+        const all = m.request();
+        const text = if (std.mem.startsWith(u8, all, "/")) std.mem.sliceTo(all, '\n') else all;
         var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
         while (it.next()) |w| : (n += 1) {
             if (n == 6) break;
-            end = @intFromPtr(w.ptr) - @intFromPtr(m.content.ptr) + w.len;
+            end = @intFromPtr(w.ptr) - @intFromPtr(all.ptr) + w.len;
         }
-        return m.content[0..cs.utf8Cut(m.content[0..end], 80)];
+        return all[0..cs.utf8Cut(all[0..end], 80)];
     };
     return "";
 }

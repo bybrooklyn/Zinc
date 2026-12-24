@@ -481,6 +481,7 @@ const Stream = struct {
             const args = if (o.get("args")) |a2| try std.json.Stringify.valueAlloc(a, a2, .{}) else "{}";
             const decision: []const u8 = blk: { // allow / deny / always, as answered
                 if (s.sink.approve) |f| break :blk try f(s.sink.ctx, str(o.get("name")) orelse "tool", args, conv);
+                if (s.sink.denied) |f| try f(s.sink.ctx, try std.fmt.allocPrint(s.a, "{s} {s}", .{ str(o.get("name")) orelse "tool", args[0..@min(args.len, 300)] }), "It could carry something out, and nobody is here to allow it.");
                 break :blk "deny";
             };
             try s.r.approve(id, conv, decision);

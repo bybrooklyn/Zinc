@@ -398,6 +398,49 @@ line of the text), `disable-model-invocation` and `user-invocable`, and passes o
   loads what it needs with that. Schemas are copied without `$schema`, `title`, `examples` and
   `additionalProperties:false` (mcp_slim.zig); a result over the limit is cut and saved whole.
 
+### Zinc as an MCP server (src/cli/mcp_server/)
+
+    claude mcp add --scope user zinc -- zinc mcp-server
+
+For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one minute):
+
+    [mcp_servers.zinc]
+    command = "zinc"
+    args = ["mcp-server"]
+    tool_timeout_sec = 3600
+
+- The other direction of `zn mcp`: another program starts Zinc and gives it work, for the local
+  model to do. Three tools: `task {folder, prompt}` does a task in a project folder, `look
+  {folder, prompt}` answers and changes nothing (the project is read-only then, as in plan mode),
+  `reply {session, prompt, change?}` goes on with a session of theirs, always in its own folder.
+  Only sessions that began over MCP can be continued; the user's own chats cannot.
+- The agent is the one of `zinc -p`, with nobody there to ask. What `zinc` would ask the user about
+  is refused: anything outside the sandbox, so every push, login and publishing; what the rules
+  call hard to undo; web addresses that could carry data out. In Manual all changes are refused.
+  No argument and no option changes that. A command in the sandbox reaches only the hosts that
+  packages come from and that take nothing in (url_out.zig `onlyGives`; not npm's registry, where
+  one can publish too).
+- The request stands in the chat as another program's (`convo.from_program`): `said()` is empty for
+  it, so the judge never takes it for a yes, also when the user goes on with that chat in a
+  terminal. The chat counts as one with web text from its first word.
+- An answer has Zinc's own words, and below them what the program itself saw: files changed,
+  commands with their exit codes, what was refused and why, the session, how to undo (`zinc
+  --resume ID` in that folder, then `/undo`). It is an error for the client unless Zinc ended with
+  an answer. The same stands in `structuredContent`.
+- Progress comes when the client sends a token: each step, else a sign of life every 15 s.
+  Cancelling stops the running step and leaves the files as they are; the protocol wants no answer
+  then, so the next answer from that folder names them. A task may take 45 minutes
+  (`--time-limit MIN`).
+- `folder` is a full path to a project by the rule above. Folders that hold logins or settings
+  (`~/.ssh`, `~/.config/...`) are refused too, since here a program names the folder. A task has its
+  folder alone, also against tasks of other programs (locked files in `~/.zinc/mcp`); those that
+  only look share it.
+- It speaks 2026-07-28 (no greeting, `server/discover`) and, with `initialize`, 2025-11-25,
+  2025-06-18, 2025-03-26 and 2024-11-05. Not the tasks extension: a call is answered when it is
+  done.
+- Zinc's server is started when it does not run, on the first call. The user's hooks run around the
+  tools as in a chat. Conversations are in `/history`. Not on Windows yet.
+
 ## Streaming events
 On `/zinc/conversations/:id/messages` (and on `/v1/chat/completions` when built-in tools are on),
 the usual deltas plus `event: zinc` SSE events whose data is one of:

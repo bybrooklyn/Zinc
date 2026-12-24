@@ -63,7 +63,7 @@ pub const usage_text =
     \\
 ;
 
-const Opts = struct {
+pub const Opts = struct {
     dir: ?[]const u8 = null,
     experts: ?[]const u8 = null,
     gpu: gpu_opt.Spec = .{},
@@ -476,7 +476,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
 }
 
 /// What the local and the remote chat share.
-const Ctx = struct {
+pub const Ctx = struct {
     io: std.Io,
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
@@ -488,7 +488,7 @@ const Ctx = struct {
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
 
-    fn chat(x: Ctx, b: repl.Backend) repl.Chat {
+    pub fn chat(x: Ctx, b: repl.Backend) repl.Chat {
         var c = repl.Chat.init(x.gpa, x.io, b, x.stdout, !x.o.no_color and term.fancy(1));
         if (x.one_shot) { // only the reply on stdout
             c.log = x.stderr;
@@ -515,7 +515,7 @@ const Ctx = struct {
 
     /// The folder to work in (--cwd, else where zn was started) as a project, or false: HOME
     /// and what is above it are not one, and the saved switch for tools counts here too.
-    fn openProject(x: Ctx, k: *coder_zig.Coder) !bool {
+    pub fn openProject(x: Ctx, k: *coder_zig.Coder) !bool {
         if (!headless_zig.useSavedTools(x.io, x.home)) return false;
         k.* = .{ .project = Project.open(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
         if (coder_zig.isProject(k.project.root, x.home)) {
@@ -544,7 +544,7 @@ const Ctx = struct {
 
     /// Load the project instructions (AGENTS.md/CLAUDE.md, instructions.zig) for this
     /// session: --cwd or the process cwd, from the git root to it, plus the user's own.
-    fn loadInstructions(x: Ctx, c: *repl.Chat) !void {
+    pub fn loadInstructions(x: Ctx, c: *repl.Chat) !void {
         const cwd = x.o.cwd orelse blk: {
             var buf: [4096]u8 = undefined;
             _ = libc.getcwd(&buf, buf.len) orelse return;

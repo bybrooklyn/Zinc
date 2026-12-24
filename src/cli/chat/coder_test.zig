@@ -34,7 +34,7 @@ pub const Script = struct {
     a: std.mem.Allocator,
     seen: std.ArrayList([]const u8) = .empty,
 
-    fn serve(s: *Script) void {
+    pub fn serve(s: *Script) void {
         for (s.replies) |r| {
             const c = libc.accept(s.fd, null, null);
             if (c < 0) return;

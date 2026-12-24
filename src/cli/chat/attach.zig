@@ -26,6 +26,7 @@ pub const Attached = struct {
     /// The box's thread adds, the chat's takes.
     mu: std.Io.Mutex = .init,
     items: std.ArrayList(Item) = .empty,
+    off: bool = false, // "@picture" in a message stays a word: it is not the user's (mcp_server)
 
     const Item = struct {
         word: []u8, // [name.png]
@@ -126,6 +127,7 @@ pub const Attached = struct {
     /// The @paths of pictures in a line become words.
     pub fn mentioned(x: *Attached, a: Allocator, s: []const u8, vision: bool) !Changed {
         var r: Changed = .{};
+        if (x.off) return r;
         var o: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         while (i < s.len) {

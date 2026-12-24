@@ -348,7 +348,7 @@ pub const Chat = struct {
         const images = try a.alloc(convo_zig.Image, got.pics.len);
         for (got.pics, images) |p, *i| i.* = try imageOf(a, p);
         const planning = if (c.coder) |k| k.planning else false;
-        const note_: []const u8 = if (planning) convo_zig.plan_on else if (c.told_plan) convo_zig.plan_off else "";
+        const note_: []const u8 = if (planning) c.coder.?.plan_note else if (c.told_plan) convo_zig.plan_off else "";
         try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, note_ }), .images = images, .aside = aside });
         c.told_plan = planning;
         if (c.to != null or try c.disp.pictures(got.pics)) return;

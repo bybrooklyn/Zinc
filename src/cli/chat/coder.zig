@@ -46,6 +46,8 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
     return all[@as(u3, @bitCast(with))];
 }
 
+const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
+
 /// Names a plugin's tool cannot have.
 pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search" };
 
@@ -149,6 +151,8 @@ pub const Coder = struct {
     skills: *Skills = &no_skills,
     plugins: plugins_zig.Plugins = .{},
     jobs: ?*Jobs = null, // commands that may outlive their call; null: each is waited for
+    plan_note: []const u8 = @import("convo.zig").plan_on, // what stands under a message in plan mode
+    fenced: bool = false, // nothing of the user's outside the project may be read (mcp_server over the network)
 
     var no_skills: Skills = .{};
 
@@ -240,6 +244,7 @@ pub const Coder = struct {
             const sum = try std.fmt.allocPrint(a, "A hook stopped {s}", .{name});
             const json = try std.json.Stringify.valueAlloc(a, .{ .name = x.name, .arguments = x.args }, .{});
             if (sink.tool) |f| try f(sink.ctx, json, sum, why, false, 0);
+            if (sink.denied) |f| try f(sink.ctx, sum, why);
             return .{ .text = try std.fmt.allocPrint(a, "Not run: a hook of the user's stopped it: {s}", .{why}), .step = .{ .sum = sum, .show = why, .ok = false, .ms = 0 } };
         }
         if (s.command) |cmd| if (std.mem.eql(u8, x.name, "run_command")) {
@@ -328,7 +333,10 @@ pub const Coder = struct {
             switch (try c.question(a, x.name, .{ .path = plan.rel, .always = "changes to files in this project" }, sink)) {
                 .yes => {},
                 .always => c.always = true,
-                .no => |w| return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead, or do it another way.", .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) },
+                .no => |w| if (sink.approve == null) {
+                    if (sink.denied) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (plan.before == null) "create " else "change ", plan.rel }), "Zinc is set to Manual: it asks before each change.");
+                    return .{ .ok = false, .text = nobody, .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) };
+                } else return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead, or do it another way.", .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) },
             }
         }
         return c.project.commit(a, plan);
@@ -397,7 +405,7 @@ pub const Coder = struct {
     fn readFile(c: *Coder, a: Allocator, path: []const u8, offset: usize, lines: usize) !Result {
         const p = std.mem.trimEnd(u8, std.mem.trim(u8, path, " \t\r\n"), "/");
         const out = places.within(p, "/tmp") or std.mem.startsWith(u8, p, "~/") or std.mem.startsWith(u8, p, "..") or (std.fs.path.isAbsolute(p) and !places.within(p, c.project.root));
-        if (!out) return c.project.read(a, path, offset, lines);
+        if (!out or (c.fenced and !places.within(p, "/tmp"))) return c.project.read(a, path, offset, lines);
         var dir: []const u8 = undefined;
         var rel: []const u8 = undefined;
         if (places.within(p, "/tmp") and !places.within(c.project.root, "/tmp")) {
@@ -432,8 +440,13 @@ pub const Coder = struct {
         if (cmd.len == 0) return bad(a, "run_command", "command is missing");
         const outside = if (o.get("outside")) |v| v == .bool and v.bool else false;
         const first = headline(cmd, c.project.root);
-        const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
-        if (outside and sink.approve == null) return .{ .ok = false, .text = nobody, .summary = "Not run" };
+        if (outside and sink.approve == null) {
+            if (sink.denied) |f| {
+                const v = (try rules.outside(a, &c.where(false), cmd)).v;
+                try f(sink.ctx, first, if (v == .ask) v.ask else "It would leave the sandbox, with the user's logins.");
+            }
+            return .{ .ok = false, .text = nobody, .summary = "Not run" };
+        }
         const look = c.planning;
         if (look and outside) {
             const out = c.where(false);
@@ -443,7 +456,10 @@ pub const Coder = struct {
         // (in the sandbox the project is read-only then: nothing to ask about)
         const q = if (look) null else try c.weigh(a, cmd, outside, first, sink);
         if (q) |x| {
-            if (sink.approve == null) return .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ x.why, if (x.why.len > 0) " " else "", nobody }), .summary = "Not run" };
+            if (sink.approve == null) {
+                if (sink.denied) |f| try f(sink.ctx, first, if (x.why.len > 0) x.why else "Zinc is set to Manual: it asks before each command.");
+                return .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ x.why, if (x.why.len > 0) " " else "", nobody }), .summary = "Not run" };
+            }
             // all of it, however long, above the question
             if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", cmd }), "");
             switch (try c.question(a, "run_command", .{ .why = x.why, .always = try std.mem.join(a, ", ", x.keys), .logins = outside }, sink)) {
@@ -458,7 +474,7 @@ pub const Coder = struct {
         const at = c.where(!outside);
         const reads = look or (try rules.outside(a, &at, cmd)).v == .run; // then nothing can come of it
         // what it names of the user's elsewhere it can read in there
-        const shown: []const []const u8 = if (outside) &.{} else try rules.elsewhere(a, &c.where(false), cmd);
+        const shown: []const []const u8 = if (outside or c.fenced) &.{} else try rules.elsewhere(a, &c.where(false), cmd);
         for (shown) |p| c.private = c.private or places.within(p, c.home);
         var stays: std.ArrayList(Stay) = .empty;
         const since = c.project.undo.steps.items.len;
@@ -517,6 +533,7 @@ pub const Coder = struct {
             .timeout => try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}),
             .stopped => if (late) try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}) else if (r.code == 126) "stopped" else "stopped by the user",
         };
+        if (sink.ran) |f| try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
         try c.project.printed(r.text);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         return .{
@@ -639,13 +656,15 @@ pub const Coder = struct {
 
     fn judged(c: *Coder, a: Allocator, cmd: []const u8, host: ?[]const u8, first: []const u8, sink: Sink) !judge.Answer {
         const x = c.chat orelse return .{ .why = "The check did not answer." };
-        if (x.slots == 1) return .{ .why = "This server holds one chat at a time, so nothing checked this." }; // the check would push this one out
-        if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Checking ", first }));
         var said: std.ArrayList([]const u8) = .empty;
         for (x.convo.msgs.items) |*m| {
             const own = m.said();
             if (own.len > 0) try said.append(a, try x.pasted.without(a, own));
         }
+        // another program's chat (mcp_server): there is no wish of the user's to weigh this against
+        if (said.items.len == 0) return .{ .allow = host != null and @import("../../tools/url_out.zig").onlyGives(host.?), .why = "You did not ask for this." };
+        if (x.slots == 1) return .{ .why = "This server holds one chat at a time, so nothing checked this." }; // the check would push this one out
+        if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Checking ", first }));
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
         defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
         return judge.ask(a, x.server, .{ .project = c.project.root, .said = said.items, .command = cmd, .host = host, .web = c.web }, sink.ctx, sink.stop);
@@ -671,6 +690,7 @@ pub const Coder = struct {
                 if (g.sink.diff) |f| try f(g.sink.ctx, try std.fmt.allocPrint(g.a, "Let this command reach {s}, after {s}:\n{s}", .{ host, if (g.c.web) "text from the web came into this chat" else "files from outside the project were read", g.cmd }), "");
                 yes = try g.c.question(g.a, "run_command", .{ .why = j.why, .always = "" }, g.sink) != .no;
             }
+            if (!yes and g.sink.approve == null) if (g.sink.denied) |f| try f(g.sink.ctx, headline(g.cmd, g.c.project.root), try std.fmt.allocPrint(g.a, "It may not reach {s}: something could be sent there.", .{host}));
             if (g.sink.tool_start) |f| try f(g.sink.ctx, g.doing);
             return yes;
         }

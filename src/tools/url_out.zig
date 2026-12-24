@@ -6,6 +6,15 @@ const std = @import("std");
 /// Sites that hand nobody else what is asked of them.
 const known = [_][]const u8{ "github.com", "githubusercontent.com", "gitlab.com", "codeberg.org", "sr.ht", "wikipedia.org", "stackoverflow.com", "stackexchange.com", "mozilla.org", "python.org", "pypi.org", "npmjs.com", "crates.io", "docs.rs", "rust-lang.org", "ziglang.org", "go.dev", "kernel.org", "archlinux.org", "debian.org", "nvidia.com", "amd.com", "intel.com", "microsoft.com", "apple.com", "godotengine.org", "huggingface.co", "arxiv.org" };
 
+/// Hosts that packages come from and that take nothing in: what is published goes to another
+/// one (upload.pypi.org, crates.io). Not npm's, which takes both.
+const gives = [_][]const u8{ "pypi.org", "files.pythonhosted.org", "index.crates.io", "static.crates.io", "repo.maven.apache.org", "repo1.maven.org" };
+
+pub fn onlyGives(host: []const u8) bool {
+    for (gives) |g| if (std.ascii.eqlIgnoreCase(host, g)) return true;
+    return false;
+}
+
 const long_query = 120;
 const long_url = 300;
 const key_len = 20;

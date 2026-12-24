@@ -31,7 +31,7 @@ pub fn all(c: *Chat) !void {
         const role = cs.str(o, "role") orelse continue;
         const content = cs.str(o, "content") orelse "";
         if (std.mem.eql(u8, role, "user")) {
-            const said = (convo.Msg{ .role = .user, .content = content }).said();
+            const said = (convo.Msg{ .role = .user, .content = content }).request();
             if (said.len > 0) try c.disp.said(said);
         } else if (std.mem.eql(u8, role, "assistant")) try answer(c, ar.allocator(), content, o.get("tools") orelse .null);
     }
@@ -42,7 +42,7 @@ pub fn all(c: *Chat) !void {
         _ = ar.reset(.retain_capacity);
         const a = ar.allocator();
         switch (m.role) {
-            .user => if (m.words()) try c.disp.said(m.said()),
+            .user => if (m.words()) try c.disp.said(m.request()),
             .assistant => {
                 calls = m.calls;
                 try c.disp.told(m.content);

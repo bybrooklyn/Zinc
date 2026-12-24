@@ -152,7 +152,7 @@ pub const Undo = struct {
         _ = u.arena.reset(.free_all);
     }
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined; // the chat's own thread alone comes here
+    threadlocal var path_buf: [std.fs.max_path_bytes]u8 = undefined;
 
     fn path(u: *const Undo, file: []const u8) ![]const u8 {
         return std.fmt.bufPrint(&path_buf, "{s}/{s}{s}{s}", .{ u.base, u.name, if (file.len > 0) "/" else "", file });
