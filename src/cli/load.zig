@@ -78,6 +78,10 @@ pub fn modelFile(io: std.Io, alloc: std.mem.Allocator, dir: []const u8, ckpt: *c
 
 /// For commands that read the BF16 experts (quant, calib, mtp-accept).
 pub fn needRaw(ckpt: *const engine.Checkpoint, what: []const u8, out: *std.Io.Writer) !void {
+    if (ckpt.absent.len > 0) {
+        try out.print("zn {s}: needs every file of the checkpoint; {d} are not there, the first is '{s}'\n", .{ what, ckpt.absent.len, ckpt.absent[0] });
+        return error.NeedsRawCheckpoint;
+    }
     if (!isPackage(ckpt)) return;
     try out.print("zn {s}: needs the raw checkpoint (BF16 experts), not a ZIR package\n", .{what});
     return error.NeedsRawCheckpoint;
@@ -87,7 +91,7 @@ pub fn needRaw(ckpt: *const engine.Checkpoint, what: []const u8, out: *std.Io.Wr
 /// A missing model points at `zn pull` (the ready-made package), not only at `zn setup`.
 pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: []const u8, ckpt: *engine.Checkpoint, out: *std.Io.Writer) !engine.Model {
     ckpt.* = open(io, gpa, dir) catch |e| {
-        const absent = !mount.isPackage(io, dir);
+        const absent = e != error.MissingModelFile and !mount.isPackage(io, dir);
         try out.print("zn: cannot open the checkpoint in '{s}' ({s}) {s}\n", .{ dir, @errorName(e), engine.diag.last });
         if (absent) try out.print("zn: no model there: `zn pull` downloads the ready-made package (no 104 GiB checkpoint or quant run needed), or `zn setup` for the raw checkpoint\n", .{});
         return e;
@@ -273,8 +277,36 @@ pub fn useExperts(io: std.Io, arena: std.mem.Allocator, ckpt: *engine.Checkpoint
         }
         return try experts(io, ckpt, m, f, out);
     }
-    const path = expertsPath(io, arena, flag) orelse return null;
-    return try experts(io, ckpt, m, path, out);
+    const path = expertsPath(io, arena, flag);
+    if (ckpt.absent.len > 0) try absentExperts(ckpt.absent, flag, path, out);
+    return try experts(io, ckpt, m, path orelse return null, out);
+}
+
+/// Files of the checkpoint that hold only routed experts are missing: fine with an experts file, but zn cannot compare
+/// it with weights it does not have, so only one the user names will do (the default file may be another model's).
+fn absentExperts(absent: []const []const u8, flag: ?[]const u8, path: ?[]const u8, out: *std.Io.Writer) !void {
+    const n = absent.len;
+    if (path == null) {
+        try out.print("zn: {d} files of the model are not there, the first is '{s}'. They hold only routed experts: name an experts file with --experts FILE, or download them\n", .{ n, absent[0] });
+        return error.ExpertsMissing;
+    }
+    if (flag == null) {
+        try out.print("zn: {d} files of the model are not there, the first is '{s}'. They hold only routed experts, so an experts file can replace them, but zn cannot check that '{s}' was made from this model. If it was, name it: --experts '{s}'\n", .{ n, absent[0], path.?, path.? });
+        return error.ExpertsUnchecked;
+    }
+    try out.print("zn: {d} files of the model are not there. They hold only routed experts, which come from '{s}'; zn cannot check that it was made from this model\n", .{ n, path.? });
+}
+
+test "missing expert files: the experts file must be named, and the lines say why" {
+    var ob: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&ob);
+    const gone = [_][]const u8{ "model-00003-of-00033.safetensors", "model-00007-of-00033.safetensors" };
+    try std.testing.expectError(error.ExpertsMissing, absentExperts(&gone, "none", null, &w));
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "2 files of the model are not there, the first is 'model-00003-of-00033.safetensors'") != null);
+    try std.testing.expectError(error.ExpertsUnchecked, absentExperts(&gone, null, "/h/experts.q4x", &w));
+    w = .fixed(&ob);
+    try absentExperts(&gone, "/x/e.q4x", "/x/e.q4x", &w);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "come from '/x/e.q4x'; zn cannot check") != null);
 }
 
 /// Map an experts file from `zn quant` and use it for every layer.

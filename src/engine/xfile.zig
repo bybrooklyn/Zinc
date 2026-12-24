@@ -110,6 +110,7 @@ pub fn attach(model: *Model, bytes: []const u8) !Layout {
         diag.set("experts file does not match this model's shape", .{});
         return bad;
     }
+    if (model.experts_absent and model.experts_fp == null) model.experts_fp = h.fingerprint;
     if (h.fingerprint != fingerprint(model)) {
         diag.set("experts file was made from different weights", .{});
         return bad;
