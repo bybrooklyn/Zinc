@@ -236,7 +236,7 @@ Expected gain: 5–10% KL, for two minutes.
 
 ### S4 — Out of scope
 
-Domain LoRA / fine-tuning is explicitly **not** part of `ZInC`. This is an inference engine, not a fine-tuning framework.
+Domain LoRA / fine-tuning is explicitly **not** part of `Zinc`. This is an inference engine, not a fine-tuning framework.
 
 ## The gates — and they are the point
 

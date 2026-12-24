@@ -57,7 +57,7 @@ Raw results of the expert quantization runs: [handoff](reports/handoff/).
 | 41 | [Expert-prediction lab](research/41-predictor-lab.md) |
 | 43 | [Quantization correction head](research/43-qch.md) |
 | 44 | [Old experiments, December 2026](research/44-old-experiments.md) |
-|  | [OpenUI and generative UI, for ZInC's rich answers](research/openui-2026-12.md) |
+|  | [OpenUI and generative UI, for Zinc's rich answers](research/openui-2026-12.md) |
 |  | [Web search and page reading for the model, December 2026](research/web-search-2026-12.md) |
 
 ## Archive: the first plans

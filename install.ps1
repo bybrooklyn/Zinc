@@ -18,7 +18,6 @@ $DataDir = Join-Path $env:LOCALAPPDATA "zinc"
 $BinDir = if ($env:ZINC_BIN_DIR) { $env:ZINC_BIN_DIR } else { Join-Path $DataDir "bin" }
 $ReleaseUrl = if ($env:ZINC_RELEASE_URL) { $env:ZINC_RELEASE_URL } else { "https://github.com/bybrooklyn/Zinc/releases/latest/download" }
 $ZigVer = "0.17.1"
-$ModelRepo = "OBLITERATUS/Qwen4-35B-A3B-OBLITERATED"
 $Zn = Join-Path $BinDir "zn.exe"
 
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
@@ -171,6 +170,13 @@ if (-not $env:ZINC_FROM_SOURCE -and (Install-Release "v3")) {
     Build-Source
 }
 
+# one program, two names: `zinc` opens the coding agent, `zn` is the rest
+$Zinc = Join-Path $BinDir "zinc.exe"
+try {
+    Remove-Item $Zinc -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType HardLink -Path $Zinc -Target $Zn -ErrorAction Stop | Out-Null
+} catch { Copy-Item $Zn $Zinc -Force }
+
 # zn on the user's PATH
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (($userPath -split ";") -notcontains $BinDir) {
@@ -194,10 +200,8 @@ if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
     Write-Host @"
 
 No console to ask questions on; run the setup later with:  zn setup   (or zn setup --yes)
-It downloads the signed model package via `zn pull` (~29-39 GB on first setup; see
-`zn pull --help`), or $ModelRepo (~104 GiB) plus the experts build, picks devices
-and context and runs a smoke test.
-Then:  zn chat   or   zn serve
+It downloads the model (42 GB; `zn pull --help` has a smaller one), picks the devices and the
+context, and tries it once. Then:  zinc   for the coding agent, or   zn serve   for the web page
 "@
 }
 Write-Host "`nZinc install complete." -ForegroundColor Green

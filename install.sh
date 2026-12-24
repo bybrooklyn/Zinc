@@ -279,12 +279,12 @@ EOF
   else
     build_source
   fi
-  # the command was `zinc` (and `q4z` before it): drop the old q4z, keep `zinc` as a link for this release
+  # one program, two names: `zinc` opens the coding agent, `zn` is the rest (`q4z` was a name once)
   rm -f "$ZINC_BIN_DIR/q4z"
   if [ -L "$ZINC_BIN_DIR/zinc" ]; then
     if [ "$(readlink "$ZINC_BIN_DIR/zinc" 2>/dev/null || true)" = "zn" ]; then
       ln -sfn zn "$ZINC_BIN_DIR/zinc" || echo "warning: cannot link $ZINC_BIN_DIR/zinc -> zn" >&2
-      echo "Linked: $ZINC_BIN_DIR/zinc -> zn (the old name; it goes away next release)"
+      echo "Linked: $ZINC_BIN_DIR/zinc -> zn (zinc opens the coding agent)"
     else
       echo "zinc exists and is not our symlink to zn: leaving it alone" >&2
     fi
@@ -293,7 +293,7 @@ EOF
   else
     ln -sfn zn "$ZINC_BIN_DIR/zinc" ||
       echo "warning: cannot link $ZINC_BIN_DIR/zinc -> zn" >&2
-    echo "Linked: $ZINC_BIN_DIR/zinc -> zn (the old name; it goes away next release)"
+    echo "Linked: $ZINC_BIN_DIR/zinc -> zn (zinc opens the coding agent)"
   fi
 
   step "2/3 Checking this machine (zn doctor)"
@@ -312,9 +312,9 @@ EOF
     cat <<EOF
 
 No terminal to ask questions on; run the setup later with:  zn setup   (or zn setup --yes)
-It downloads the signed model package via \`zn pull\` (~29-39 GB on first setup; see
-\`zn pull --help\`), or the raw checkpoint (~104 GiB) plus the experts build, picks devices
-and context and runs a smoke test. Then:  zn chat   or   zn serve   (zn service install keeps it running)
+It downloads the model (42 GB; \`zn pull --help\` has a smaller one), picks the devices and the
+context, and tries it once. Then:  zinc   for the coding agent, or   zn serve   for the web page
+(zn service install starts it with the PC)
 
 EOF
   fi

@@ -130,7 +130,7 @@ own tools. Names the model sees (JSON schema args), executed by zn:
 Tool calls are grammar-constrained (valid JSON, known names). Client-supplied OpenAI/Anthropic
 `tools` still work as before: those calls go back to the client; only built-ins and MCP run in zn.
 
-Defaults: tools on in ZInC's own chats (/zinc/conversations turns and `zn chat` through the
+Defaults: tools on in Zinc's own chats (/zinc/conversations turns and `zn chat` through the
 store follow `/zinc/settings` tools.enabled, default true); mode `auto` (run everything) or
 `manual` (each call waits for approval, with "always allow" per tool name in that conversation).
 
@@ -170,6 +170,10 @@ guard prompt, no URL fetching. Opt-ins:
 `--no-tools` turns the built-ins off everywhere, /zinc included.
 
 ## A project in `zn chat` (src/cli/chat/coder.zig, src/tools/project.zig, shell.zig)
+
+`zinc` is the same as `zn chat` (src/cli/names.zig: one program, the installers link the second
+name). `zinc "fix the tests"` sends a first message, `zinc -c` and `zinc -p` are the chat's flags,
+and a command's name (`zinc serve`) is still that command.
 
 `zn chat` started in a folder works on that folder: any but HOME, a folder above it, or the
 root. `--no-tools` turns this off, and `zn chat --local` does not have it. The tools run in the
