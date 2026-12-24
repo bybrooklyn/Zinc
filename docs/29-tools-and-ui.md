@@ -459,6 +459,35 @@ terminal's process, not in the server.
   Zig files. The other languages have only the small examples in outline_test.zig. An outline is 7 to 11%
   of its file (median) and takes about 1 ms.
 
+### In a folder that is no project (src/cli/chat/ground.zig, near.zig)
+
+`zinc` works in every folder. In the home folder, one above it, a folder with projects in it, `/`,
+`/etc` or the top of a drive nothing counts as the project's: the home as a project would open
+every login in it to every tool, and /undo would have to list all of it around each command. An
+empty folder, Downloads or any other plain folder stays a project of its own.
+
+- At the start the git projects below are looked up: names only, two folders deep, at most 2,000
+  names and 50 ms, nothing hidden, no links, and on macOS none of the folders it asks about first
+  (Desktop, Documents, Downloads, Pictures, Movies, Music, Library). The first screen names a few,
+  the system text at most 20, the last used first.
+- `read_file` opens ordinary files anywhere and lists a folder's names. Logins, keys and programs'
+  own folders stay shut as in a project. `search` wants a path; without one it says which projects
+  there are.
+- In the sandbox a command sees only what it names, to read. One that only reads runs outside at
+  once, as in a project. What reads all of the home asks.
+- A command that begins with `cd ~/x` makes the project x the one that is worked in: relative
+  paths are from there, its sandbox, `/undo` and folder are its own, and its AGENTS.md or
+  CLAUDE.md goes under that step's result (not into the system text: the prefix stays). `cd ~`
+  leads back. edit_file and write_file work in any project below without that. Its own hooks,
+  plugins and skills do not run: for those start zinc in it.
+- The first change in a project that the user has not named asks once, for this chat. In `-p`,
+  where nobody can say yes, it is refused.
+- Files of two projects in one chat, or some that are in none, count as private: from then on each
+  host that a command wants to reach is checked.
+- `/undo` and `/redo` reach every project the chat worked in, each with an account of its own
+  (`~/.zinc/undo/<conversation>@<hash of the folder>`).
+- `zinc mcp-server` still takes no home folder, nor one above it.
+
 ### Undo (src/tools/undo*.zig, src/cli/chat/takeback.zig)
 
 `/undo` puts back what the tools and the commands of an exchange changed, made, moved or deleted in

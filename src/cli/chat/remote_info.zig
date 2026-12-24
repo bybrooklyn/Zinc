@@ -10,6 +10,7 @@ const count = @import("stats.zig").count;
 /// "~/code/app": a path under HOME said shorter.
 fn short(buf: []u8, path: []const u8) []const u8 {
     const home = std.mem.span(std.c.getenv("HOME") orelse "");
+    if (home.len > 1 and std.mem.eql(u8, path, home)) return "~";
     const in = home.len > 1 and std.mem.startsWith(u8, path, home) and path.len > home.len and path[home.len] == '/';
     return if (in) std.fmt.bufPrint(buf, "~{s}", .{path[home.len..]}) catch path else path;
 }
@@ -38,6 +39,10 @@ pub fn banner(c: *Chat) !void {
     const k = c.coder orelse return c.note("No project here, so only talk: start zinc in a project's folder to work on it.", .{});
     var b: [600]u8 = undefined;
     var g: [80]u8 = undefined;
+    if (k.ground) |x| {
+        var l: [400]u8 = undefined;
+        return c.note("{s}, {s}", .{ short(&b, k.project.root), x.line(&l) });
+    }
     const on = files.branch(c.io, k.project.root, &g);
     const rules = c.instructions.labels;
     try c.note("{s}{s}{s}{s}{s}", .{
@@ -84,9 +89,9 @@ pub const Bar = struct {
             const at = @import("term.zig").nowMs();
             if (at - b.g_at > 2000) {
                 b.g_at = at;
-                b.gn = files.branch(c.io, k.project.root, &b.gb).len;
+                b.gn = files.branch(c.io, k.here(), &b.gb).len;
             }
-            b.ln = len(std.fmt.bufPrint(&b.lb, "{s}{s}{s}", .{ short(&p, k.project.root), if (b.gn > 0) text.sep else "", b.gb[0..b.gn] }));
+            b.ln = len(std.fmt.bufPrint(&b.lb, "{s}{s}{s}", .{ short(&p, k.here()), if (b.gn > 0) text.sep else "", b.gb[0..b.gn] }));
         } else b.ln = len(std.fmt.bufPrint(&b.lb, "{s}", .{model_}));
         var u: [16]u8 = undefined;
         var l: [16]u8 = undefined;

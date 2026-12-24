@@ -153,7 +153,7 @@ pub fn persist(c: *Chat) !void {
     const a = arena.allocator();
     if (c.conv_id == null) {
         c.conv_id = try store.create(c.gpa, firstWords(c.convo));
-        if (c.coder) |k| k.project.undo.named(c.conv_id.?) catch {}; // /undo then ends with this chat
+        if (c.coder) |k| k.undoNamed(c.conv_id.?) catch {}; // /undo then ends with this chat
     }
     defer store.settle(c.conv_id.?);
     c.leave.take(c, c.conv_id.?, false) catch {};
@@ -349,7 +349,7 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
     c.conv_id = try c.gpa.dupe(u8, conv.id);
     c.conv_title = try c.gpa.dupe(u8, conv.title);
     if (c.convo.system.len == 0) try c.setSystemText(c.system_user); // the rules and instructions of this chat
-    if (c.coder) |k| try k.project.undo.open(conv.id);
+    if (c.coder) |k| try k.undoOpen(conv.id);
     c.weigh();
     const term = @import("term.zig");
     if (term.editable(0) and term.editable(1)) { // it is drawn next (replay.zig): not read a second time

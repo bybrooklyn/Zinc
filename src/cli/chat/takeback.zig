@@ -12,6 +12,7 @@ const Out = @import("../../tools/shell.zig").Out;
 const Project = @import("../../tools/project.zig").Project;
 const Chat = @import("repl.zig").Chat;
 const Allocator = std.mem.Allocator;
+const Part = @import("coder.zig").Coder.Own;
 const Stay = undo_zig.Stay;
 const How = @FieldType(undo_zig.Link, "how");
 
@@ -29,7 +30,9 @@ const Past = struct {
     private: bool,
 };
 
-const Taken = struct { ar: std.heap.ArenaAllocator, msgs: []convo.Msg, files: Project.Taken, at: usize };
+const Taken = struct { ar: std.heap.ArenaAllocator, msgs: []convo.Msg, files: []const Files, at: usize };
+/// What was taken out of the files of one project.
+const Files = struct { part: Part, t: Project.Taken };
 
 pub const Back = struct {
     past: ?Past = null,
@@ -69,7 +72,7 @@ pub fn setAside(c: *Chat, how: How, at: usize) !void {
     c.saved = .empty;
     c.saved_system = null;
     if (how == .compact) c.storeAnew() else c.reset();
-    if (c.coder) |k| try k.project.undo.cut(.{ .from = c.back.past.?.id orelse "", .how = how, .row = row });
+    if (c.coder) |k| try k.undoCut(.{ .from = c.back.past.?.id orelse "", .how = how, .row = row });
 }
 
 /// /clear in a conversation with nothing in it: the one it came from stays one /undo away.
@@ -77,7 +80,7 @@ pub fn empty(c: *Chat) !void {
     c.back.forget(c.gpa);
     c.reset();
     const k = c.coder orelse return;
-    if (c.back.past) |p| try k.project.undo.cut(.{ .from = p.id orelse "", .how = p.how, .row = p.row }) else k.project.undo.leave();
+    if (c.back.past) |p| try k.undoCut(.{ .from = p.id orelse "", .how = p.how, .row = p.row }) else k.undoLeave();
 }
 
 /// Back into the conversation this one came from. Null: there is none.
@@ -93,7 +96,7 @@ fn goBack(c: *Chat) !?How {
         c.saved_system = p.system;
         if (c.eng == .remote) c.eng.remote.web = p.web;
         if (c.coder) |k| k.private = p.private;
-        if (p.id) |id| if (c.coder) |k| try k.project.undo.open(id);
+        if (p.id) |id| if (c.coder) |k| try k.undoOpen(id);
         if (p.how == .compact) cutTo(c, p.at);
         c.weigh();
         return p.how;
@@ -187,10 +190,10 @@ pub fn redo(c: *Chat) !void {
     }
     const a = t.ar.allocator();
     try c.note("Brought back: {s}", .{try head(a, &t.msgs[0])});
-    if (c.coder) |k| {
-        try k.project.bringBack(a, t.files);
-        var r: Report = .{ .c = c, .a = a };
-        try r.items(t.files.back, .{ "Changed again", "Removed again", "Moved again" });
+    for (t.files) |f| {
+        try f.part.p.bringBack(a, f.t);
+        var r: Report = .{ .c = c, .a = a, .part = f.part };
+        try r.items(f.t.back, .{ "Changed again", "Removed again", "Moved again" });
     }
     try c.convo.msgs.appendSlice(c.convo.arena.allocator(), t.msgs); // their text never left
     if (t.msgs[t.msgs.len - 1].role != .assistant) c.failed = .here; // it had not come to its end
@@ -206,31 +209,46 @@ fn head(a: Allocator, m: *const convo.Msg) ![]const u8 {
 }
 
 /// Take the exchanges from `row` on out of the files, and say what came of each.
-fn files(c: *Chat, a: Allocator, row: usize) !Project.Taken {
-    const none: Project.Taken = .{ .items = &.{}, .back = &.{}, .steps = 0 };
-    const k = c.coder orelse return none;
-    var steps: std.ArrayList(undo_zig.Step) = .empty;
-    for (k.project.undo.steps.items) |s| if (s.row >= row) try steps.append(a, s);
-    const t = k.project.takeBack(a, row) catch |e| {
-        if (e == error.OutOfMemory) return e;
-        try c.fail("the files could not be put back: {s}", .{@errorName(e)});
-        return none;
+fn files(c: *Chat, a: Allocator, row: usize) ![]const Files {
+    const k = c.coder orelse return &.{};
+    var out: std.ArrayList(Files) = .empty;
+    const parts = try k.parts(a);
+    // (on a ground the chat's own account is mostly empty, and so not there)
+    var lacks = k.project.undo.lacks;
+    for (parts[1..]) |p| if (p.p.undo.lacks == .busy) {
+        lacks = .busy;
+    } else if (p.p.undo.steps.items.len > 0 and lacks == .all) {
+        lacks = .nothing;
     };
-    var r: Report = .{ .c = c, .a = a };
-    const lacks = k.project.undo.lacks;
     if (lacks != .nothing) for (c.convo.msgs.items, 0..) |*m, i| if (m.acted and saved.rowOf(c.convo.msgs.items, i) >= row) {
         try c.note("{s}", .{if (lacks == .busy) "What it did to files stays: this conversation is open in another chat, and only that one can undo it." else "What it did to files stays: the old contents are kept for 14 days."});
         break;
     };
-    try r.items(t.items, .{ "Put back", "Removed", "Moved back" });
-    try r.left(steps.items);
-    try r.stays(steps.items);
-    return t;
+    for (parts) |p| {
+        var steps: std.ArrayList(undo_zig.Step) = .empty;
+        for (p.p.undo.steps.items) |s| if (s.row >= row) try steps.append(a, s);
+        const t = p.p.takeBack(a, row) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            try c.fail("the files could not be put back: {s}", .{@errorName(e)});
+            continue;
+        };
+        var r: Report = .{ .c = c, .a = a, .part = p };
+        try r.items(t.items, .{ "Put back", "Removed", "Moved back" });
+        try r.left(steps.items);
+        try r.stays(steps.items);
+        try out.append(a, .{ .part = p, .t = t });
+    }
+    return out.items;
 }
 
 const Report = struct {
     c: *Chat,
     a: Allocator,
+    part: Part,
+
+    fn path(r: *const Report, p: []const u8) ![]const u8 {
+        return if (r.part.name.len > 0) std.mem.concat(r.a, u8, &.{ r.part.name, p }) else p;
+    }
 
     const Names = std.ArrayList([]const u8);
 
@@ -254,14 +272,14 @@ const Report = struct {
             .waits, .nothing => {},
             // a folder is named only when nothing in it is
             .back => if (x.to != .dir or !within(list, i, null)) {
-                try back.append(r.a, try name(r.a, x));
-                if (x.mixed) try mixed.append(r.a, x.path);
-                if (x.twin) try twins.append(r.a, x.path);
+                try back.append(r.a, try r.name(x));
+                if (x.mixed) try mixed.append(r.a, try r.path(x.path));
+                if (x.twin) try twins.append(r.a, try r.path(x.path));
             },
-            .removed => if (x.now != .dir or !within(list, i, null)) try removed.append(r.a, try name(r.a, x)),
-            .moved => try moved.append(r.a, try std.fmt.allocPrint(r.a, "{s} to {s}", .{ x.old.?.path, x.path })),
-            .changed => try changed.append(r.a, x.path),
-            .full => if (!within(list, i, .full)) try full.append(r.a, try name(r.a, x)),
+            .removed => if (x.now != .dir or !within(list, i, null)) try removed.append(r.a, try r.name(x)),
+            .moved => try moved.append(r.a, try std.fmt.allocPrint(r.a, "{s} to {s}", .{ try r.path(x.old.?.path), try r.path(x.path) })),
+            .changed => try changed.append(r.a, try r.path(x.path)),
+            .full => if (!within(list, i, .full)) try full.append(r.a, try r.name(x)),
             .no_copy, .failed => {},
         };
         for (words_, [_]Names{ back, removed, moved }) |w, l| try r.line(w, l);
@@ -278,14 +296,15 @@ const Report = struct {
             .{ .fresh, "Left alone, it was large and still on its way to the drive, so there is no copy" },
         }) |w| {
             var l: Names = .empty;
-            for (list) |x| if (x.did == .no_copy and x.to.file.no == w[0]) try l.append(r.a, if (w[0] != .large) x.path else try std.fmt.allocPrint(r.a, "{s} ({d} MB)", .{ x.path, x.to.file.size >> 20 }));
+            for (list) |x| if (x.did == .no_copy and x.to.file.no == w[0]) try l.append(r.a, if (w[0] != .large) try r.path(x.path) else try std.fmt.allocPrint(r.a, "{s} ({d} MB)", .{ try r.path(x.path), x.to.file.size >> 20 }));
             try r.line(w[1], l);
         }
-        for (list) |x| if (x.did == .failed) try r.c.fail("{s} could not be put back: {s}", .{ x.path, reason(x.err) });
+        for (list) |x| if (x.did == .failed) try r.c.fail("{s} could not be put back: {s}", .{ try r.path(x.path), reason(x.err) });
     }
 
-    fn name(a: Allocator, x: Item) ![]const u8 {
-        return if (x.to == .dir or x.now == .dir and x.to == .none) std.mem.concat(a, u8, &.{ x.path, "/" }) else x.path;
+    fn name(r: *const Report, x: Item) ![]const u8 {
+        const p = try r.path(x.path);
+        return if (x.to == .dir or x.now == .dir and x.to == .none) std.mem.concat(r.a, u8, &.{ p, "/" }) else p;
     }
 
     /// Whether something in the folder at `i` is in the list (which is sorted), or fared like this.
@@ -299,7 +318,7 @@ const Report = struct {
     }
 
     fn left(r: *Report, steps: []const undo_zig.Step) !void {
-        const u = &r.c.coder.?.project.undo;
+        const u = &r.part.p.undo;
         var seen: std.StringHashMapUnmanaged(void) = .empty;
         const Why = @FieldType(undo_zig.Left, "why");
         for ([_]struct { Why, []const u8 }{
@@ -313,7 +332,7 @@ const Report = struct {
                 if (x.why != w[0] or (try seen.getOrPut(r.a, x.path)).found_existing) continue;
                 const there = if (u.dir.statFile(u.io, x.path, .{ .follow_symlinks = false })) |st| st else |_| null;
                 if (there == null and x.how == .made) continue; // it went again by itself
-                try l.append(r.a, try std.mem.concat(r.a, u8, &.{ x.path, if (there == null) " (gone)" else if (there.?.kind == .directory) "/" else "" }));
+                try l.append(r.a, try std.mem.concat(r.a, u8, &.{ try r.path(x.path), if (there == null) " (gone)" else if (there.?.kind == .directory) "/" else "" }));
             };
             try r.line(w[1], l);
         }

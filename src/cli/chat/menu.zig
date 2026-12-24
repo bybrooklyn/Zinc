@@ -26,6 +26,7 @@ pub const Menu = struct {
     from: usize = 0,
     shut: bool = false, // Esc, until the word changes
     listing: []const u8 = "", // the project's files, read when an "@" begins
+    flat: bool = false, // in no project (ground.zig): only the names in this folder, nothing is walked through
     window: [shown + 1]Row = undefined,
     where: [40]u8 = undefined, // "1-8 of 31"
 
@@ -81,7 +82,7 @@ pub const Menu = struct {
 
     fn read(m: *Menu) void {
         m.gpa.free(m.listing);
-        m.listing = files.gitFiles(m.io, m.gpa, ".") orelse files.listDir(m.io, m.gpa, ".") catch "";
+        m.listing = (if (m.flat) null else files.gitFiles(m.io, m.gpa, ".")) orelse files.listDir(m.io, m.gpa, ".") catch "";
     }
 
     fn find(m: *Menu, line: []const u8, word: []const u8) !void {

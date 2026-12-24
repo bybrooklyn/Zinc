@@ -35,6 +35,7 @@ pub const Options = struct {
     root: []const u8, // absolute, its links followed
     command: []const u8,
     cache: []const u8, // HOME inside, kept between runs
+    ground: bool = false, // `root` is no project: it is only where the command stands, and nothing in it shows but what `named` has
     outside: bool = false, // no sandbox: as the user, with network and logins (coder.zig asks each time)
     look: bool = false, // the project is read-only too (plan mode)
     tmp: ?[]const u8 = null, // /tmp inside, kept between runs; null: a new one for each
@@ -108,7 +109,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     var keep: std.ArrayList([]const u8) = .empty; // settings that make programs run outside, and the scripts these name
     for ([_][]const u8{ ".claude", ".zinc" }) |n| try keep.append(a, try std.fs.path.join(a, &.{ o.root, n }));
     try keep.appendSlice(a, o.fixed);
-    var box = try gitbox.plan(a, io, o.root, keep.items);
+    var box: gitbox.Box = if (o.ground) .{ .io = io, .root = o.root, .off = true } else try gitbox.plan(a, io, o.root, keep.items);
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (what git has there was looked up by its path)
     box.held = o.held;
     const join: ?net_zig.Join = if (o.net == .none) null else .init();
@@ -327,8 +328,10 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
     }
     // before the folder's own bind: one that holds it must not make it read-only
     for (o.ro) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
-    for (o.named) |p| try showNamed(a, io, &v, p, home, o.root);
-    if (o.held != null and held_zig.binds(a, io, bwrap)) {
+    for (o.named) |p| try showNamed(a, io, &v, p, home, if (o.ground) "" else o.root);
+    if (o.ground) {
+        try v.appendSlice(a, &.{ "--dir", o.root });
+    } else if (o.held != null and held_zig.binds(a, io, bwrap)) {
         try v.appendSlice(a, &.{ if (o.look) "--ro-bind-fd" else "--bind-fd", try std.fmt.allocPrint(a, "{d}", .{o.held.?.dir.handle}), o.root });
     } else try v.appendSlice(a, &.{ if (o.look) "--ro-bind" else "--bind", o.root, o.root });
     if (o.over) |x| try v.appendSlice(a, &.{ "--ro-bind", x[0], x[1] });

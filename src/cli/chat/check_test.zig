@@ -20,7 +20,7 @@ const Bench = struct {
         b.ar = .init(testing.allocator);
         try b.tmp.dir.createDirPath(io, "p");
         const top = try b.tmp.dir.realPathFileAlloc(io, ".", b.ar.allocator());
-        b.k = .{ .project = try Project.open(testing.allocator, io, try std.fs.path.join(b.ar.allocator(), &.{ top, "p" })), .mode = .auto };
+        b.k = .{ .project = try Project.onHeap(testing.allocator, io, try std.fs.path.join(b.ar.allocator(), &.{ top, "p" })), .mode = .auto };
         b.k.cache = try std.fs.path.join(b.ar.allocator(), &.{ top, "cache" });
         b.k.tmp = try std.fs.path.join(b.ar.allocator(), &.{ top, "tmp" });
     }

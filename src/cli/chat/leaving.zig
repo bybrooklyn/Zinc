@@ -200,7 +200,7 @@ pub const Leave = struct {
             s.deinit();
             s.list = .empty;
         };
-        if (c.coder) |k| k.project.undo.leave(); // (it has a lock too)
+        if (c.coder) |k| k.undoLeave(); // (it has a lock too)
         // and so has the running exchange (journal.zig): the next chat reads it once this one let go
         if (@hasField(Chat, "live")) if (c.live) |x| x.leave(c);
         l.drop(c);

@@ -32,17 +32,18 @@ pub fn change(c: *Coder, a: Allocator, name: []const u8, path: []const u8, o: st
         .plan => |x| try q.commit(a, x),
         .no => |x| x,
     };
-    for ([_]*[]const u8{ &r.text, &r.summary }) |s| s.* = try named(a, s.*, rel);
+    for ([_]*[]const u8{ &r.text, &r.summary }) |s| s.* = try named(a, s.*, rel, "/tmp/");
     return r;
 }
 
-/// The model reads the name it gave: `rel`, where it stands as a word for the first time.
-fn named(a: Allocator, s: []const u8, rel: []const u8) ![]const u8 {
+/// The model reads the name it gave: `rel`, where it stands as a word for the first time, gets `dir`
+/// before it.
+pub fn named(a: Allocator, s: []const u8, rel: []const u8, dir: []const u8) ![]const u8 {
     var from: usize = 0;
     while (std.mem.indexOfPos(u8, s, from, rel)) |i| : (from = i + 1) {
         const e = i + rel.len;
         if ((i == 0 or s[i - 1] == ' ') and (e == s.len or std.mem.indexOfScalar(u8, " ,:.", s[e]) != null))
-            return std.mem.concat(a, u8, &.{ s[0..i], "/tmp/", s[i..] });
+            return std.mem.concat(a, u8, &.{ s[0..i], dir, s[i..] });
     }
     return s;
 }
@@ -51,6 +52,6 @@ test "own_tmp: the file's name, not a letter that is the same" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
-    try std.testing.expectEqualStrings("Changed /tmp/a at line 2.", try named(a, "Changed a at line 2.", "a"));
-    try std.testing.expectEqualStrings("/tmp/t/x.sh: no such file.", try named(a, "t/x.sh: no such file.", "t/x.sh"));
+    try std.testing.expectEqualStrings("Changed /tmp/a at line 2.", try named(a, "Changed a at line 2.", "a", "/tmp/"));
+    try std.testing.expectEqualStrings("/tmp/t/x.sh: no such file.", try named(a, "t/x.sh: no such file.", "t/x.sh", "/tmp/"));
 }

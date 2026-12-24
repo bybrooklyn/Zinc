@@ -713,7 +713,7 @@ pub fn sweep(gpa: Allocator, io: std.Io, base: []const u8, chats: []const u8, no
             d.deleteTree(io, name) catch {};
             continue;
         };
-        const gone = if (chats.len == 0) false else if (cwd().access(io, try std.fmt.allocPrint(a, "{s}/{s}.jsonl", .{ chats, name }), .{})) false else |x| x == error.FileNotFound;
+        const gone = if (chats.len == 0) false else if (cwd().access(io, try std.fmt.allocPrint(a, "{s}/{s}.jsonl", .{ chats, std.mem.sliceTo(name, '@') }), .{})) false else |x| x == error.FileNotFound;
         if (gone or now - log.mtime.nanoseconds > max_age) {
             d.deleteTree(io, name) catch {};
             continue;

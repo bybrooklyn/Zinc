@@ -655,7 +655,7 @@ pub const Display = struct {
             }
             try d.out.flush();
         }
-        const Say = struct { why: []const u8 = "", always: []const u8 = "", path: []const u8 = "", logins: bool = false };
+        const Say = struct { ask: []const u8 = "", why: []const u8 = "", always: []const u8 = "", path: []const u8 = "", logins: bool = false };
         const say = std.json.parseFromSliceLeaky(Say, a, args, .{ .ignore_unknown_fields = true }) catch Say{};
         var cs: [3]panel_zig.Choice = undefined;
         var n: usize = 1;
@@ -666,7 +666,7 @@ pub const Display = struct {
         }
         cs[n] = .{ .label = "No", .letter = 'n' };
         const q = [_]panel_zig.Question{.{
-            .text = if (say.logins) "Run this outside the sandbox?" else if (command) "Run this?" else if (change) try std.fmt.allocPrint(a, "Change {s}?", .{if (say.path.len > 0) say.path else "this file"}) else if (page != null) "Open this page?" else try std.fmt.allocPrint(a, "Use {s}?", .{name}),
+            .text = if (say.ask.len > 0) say.ask else if (say.logins) "Run this outside the sandbox?" else if (command) "Run this?" else if (change) try std.fmt.allocPrint(a, "Change {s}?", .{if (say.path.len > 0) say.path else "this file"}) else if (page != null) "Open this page?" else try std.fmt.allocPrint(a, "Use {s}?", .{name}),
             .note = if (page == null) say.why else if (@import("../../tools/url_out.zig").carries(page.?)) "Its address holds something that looks like a key. Nothing of yours should go out in it." else "You have not named this site. A yes holds for it in this chat.",
             .choices = cs[0 .. n + 1],
             .other = "No, and say what to do instead",

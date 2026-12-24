@@ -421,7 +421,7 @@ test "undo: what is kept has an end: by age, by size, and with the conversation"
     const top = std.fs.path.dirname(b.base).?;
     const dead = try std.fmt.allocPrint(a, "new-{d}-1", .{2147483646});
     const live = try std.fmt.allocPrint(a, "new-{d}-1", .{std.c.getppid()});
-    for ([_]struct { []const u8, i64, u64 }{ .{ "c1", 1, 300 << 20 }, .{ "c2", 13, 100 << 20 }, .{ "c3", 14, 200 << 20 }, .{ "c4", 15, 1 }, .{ "gone", 1, 1 }, .{ dead, 1, 1 }, .{ live, 1, 1 } }) |x| {
+    for ([_]struct { []const u8, i64, u64 }{ .{ "c1", 1, 300 << 20 }, .{ "c2", 13, 100 << 20 }, .{ "c3", 14, 200 << 20 }, .{ "c4", 15, 1 }, .{ "gone", 1, 1 }, .{ "c1@5", 1, 1 }, .{ "gone@5", 1, 1 }, .{ dead, 1, 1 }, .{ live, 1, 1 } }) |x| {
         const d = try std.fs.path.join(a, &.{ b.base, x[0] });
         try std.Io.Dir.cwd().createDirPath(io, d);
         for ([_][]const u8{ "log", "pack" }) |n| {
@@ -438,7 +438,7 @@ test "undo: what is kept has an end: by age, by size, and with the conversation"
     try undo_zig.sweep(testing.allocator, io, b.base, try std.fs.path.join(a, &.{ top, "chats" }), now);
     var d = try std.Io.Dir.cwd().openDir(io, b.base, .{});
     defer d.close(io);
-    for ([_]struct { []const u8, bool }{ .{ "c1", true }, .{ "c2", true }, .{ "c3", false }, .{ "c4", false }, .{ "gone", false }, .{ dead, false }, .{ live, true } }) |x| {
+    for ([_]struct { []const u8, bool }{ .{ "c1", true }, .{ "c2", true }, .{ "c3", false }, .{ "c4", false }, .{ "gone", false }, .{ "c1@5", true }, .{ "gone@5", false }, .{ dead, false }, .{ live, true } }) |x| {
         errdefer std.debug.print("{s}\n", .{x[0]});
         try testing.expectEqual(x[1], if (d.access(io, x[0], .{})) true else |_| false);
     }

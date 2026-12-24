@@ -444,6 +444,16 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     if (eql(u8, n, "gh")) return v.worse(try args(c, w[1..], .other)).worse(net.gh(w));
     if (in("curl wget aria2c", n)) return v.worse(try args(c, w[1..], .write)).worse(net.fetch(w, n));
     if (in(shells ++ interpreters, n)) return v.worse(try args(c, w[1..], .other)).worse(interpreter(w, n));
+    if (c.at.ground and (eql(u8, n, "rg") or (in("grep egrep fgrep zgrep", n) and (anyFlag(w, "-rR", "--recursive") or anyFlag(w, "-r", "--dereference-recursive"))))) {
+        // no project's folder: without a path it reads all there is
+        var words_: usize = 0;
+        var last: []const u8 = "";
+        for (w[1..]) |x| if (x.text.len > 0 and x.text[0] != '-') {
+            words_ += 1;
+            last = x.text;
+        };
+        if (words_ < 2 or !try c.there(last)) v = v.worse(try onePath(c, ".", false, .read));
+    }
     if (in(reads, n)) return v.worse(try args(c, w[1..], if (in("find fd fdfind", n) and reader(w, n) == .run) .list else .read)).worse(reader(w, n)); // (find -exec asks in reader)
     if (in(lists, n)) return v.worse(try args(c, w[1..], .list)).worse(if (eql(u8, n, "tree") and anyFlag(w, "-o", "--output")) .judge else .run);
     if (eql(u8, n, "set")) {
@@ -630,7 +640,7 @@ fn deletes(c: *Ctx, x: Word) !?[]const u8 {
     }
     for (c.bases.items) |b| {
         const r = try c.at.real(c.a, b, t) orelse return lost;
-        if (places.within(c.at.root, r) and !x.glob) return "It deletes the whole project.";
+        if (places.within(c.at.root, r) and !x.glob) return if (c.at.ground) "It deletes this whole folder." else "It deletes the whole project.";
         if (!try c.at.old(c.a, r)) continue;
         const u = c.at.undo orelse return lost;
         if (!(u.covers(r, like) catch false)) return "It deletes files that /undo cannot bring back.";

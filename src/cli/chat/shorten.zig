@@ -96,7 +96,8 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     for (kept.items[0..before]) |m| try c.convo.add(m);
     try c.convo.add(.{ .role = .user, .content = text, .aside = true });
     for (kept.items[before..]) |m| try c.convo.add(m);
-    if (c.coder) |k| k.project.undo.renumber(saved.rowOf(c.convo.msgs.items, c.lastExchange() orelse 0));
+    if (c.coder) |k| if (k.ground) |g| g.retell();
+    if (c.coder) |k| k.undoRenumber(saved.rowOf(c.convo.msgs.items, c.lastExchange() orelse 0));
     try c.persist(); // from here on the work is in this one: it needs a name for its journal and its lock
     var bytes: usize = c.convo.system.len + r.project.len;
     for (c.convo.msgs.items) |m| bytes += m.content.len;

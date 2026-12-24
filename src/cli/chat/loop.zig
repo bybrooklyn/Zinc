@@ -66,7 +66,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
 
     var still: beside.Still = .{ .ar = .init(c.gpa) };
     defer still.ar.deinit();
-    var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu }, .waiting = .{ .gpa = c.gpa } };
+    var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu, .flat = if (c.coder) |k| k.ground != null else false }, .waiting = .{ .gpa = c.gpa } };
     defer b.deinit();
     b.far = term.far();
     b.tty = &raw;

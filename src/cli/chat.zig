@@ -566,6 +566,7 @@ pub const Ctx = struct {
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
     who: ?*Who = null,
+    grounds: bool = true, // tools also in a folder that is no project (chat/ground.zig); never for another program
     input: ?std.Io.File = null, // instead of stdin (tests)
 
     /// -p's task; `-p -`: all of the input.
@@ -578,6 +579,11 @@ pub const Ctx = struct {
 
     const no_task = "zinc: there is no task: the input is empty\n";
 
+    /// The rules for the model in this folder.
+    fn rules(x: Ctx, k: *const coder_zig.Coder) ![]const u8 {
+        return if (k.ground) |g| coder_zig.systemOn(x.arena, g, k.home, k.cache != null, k.user) else coder_zig.system(x.arena, k.project.root, k.cache != null, k.user);
+    }
+
     /// A provider's model answers (and Zinc's server, when it runs, is there to change to).
     fn elsewhere(x: Ctx, t: running.Target, server_up: bool, name: []const u8) !u8 {
         defer x.stderr.flush() catch {}; // (what it says before it gives up)
@@ -585,7 +591,7 @@ pub const Ctx = struct {
         if (!x.o.via_dash_p) return remote(x, t, server_up);
         var k: coder_zig.Coder = undefined;
         if (!try x.openProject(&k)) {
-            try x.stderr.writeAll("zinc: -p with a provider's model works in a project folder only (cd into one, or --cwd DIR)\n");
+            try x.stderr.writeAll("zinc: -p with a provider's model needs Zinc's tools. They are switched off in the settings, or the folder cannot be opened.\n");
             return @backingInt(config.ExitCode.usage);
         }
         defer k.deinit();
@@ -634,10 +640,15 @@ pub const Ctx = struct {
     /// and what is above it are not one, and the saved switch for tools counts here too.
     pub fn openProject(x: Ctx, k: *coder_zig.Coder) !bool {
         if (!headless_zig.useSavedTools(x.io, x.home) and !(x.o.via_dash_p and x.o.allowed_tools != null)) return false;
-        k.* = .{ .project = Project.open(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
-        if (coder_zig.isProject(k.project.root, x.home)) {
-            k.held = @import("../tools/held.zig").Held.from(x.io, k.project.dir, k.project.root); // a chat in a folder above can put a link in its place
-            k.home = std.Io.Dir.cwd().realPathFileAlloc(x.io, x.home, x.arena) catch x.home;
+        k.* = .{ .project = Project.onHeap(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
+        k.home = std.Io.Dir.cwd().realPathFileAlloc(x.io, x.home, x.arena) catch x.home;
+        const stand = if (x.grounds) try @import("chat/near.zig").look(x.arena, x.io, k.project.root, k.home) else @import("chat/near.zig").Stand{ .ground = false };
+        if (stand.ground) {
+            k.ground = try x.arena.create(@import("chat/ground.zig").Ground);
+            k.ground.?.* = .init(x.gpa, k.project.root, stand);
+        }
+        if (stand.ground or coder_zig.isProject(k.project.root, x.home)) {
+            if (!stand.ground) k.held = @import("../tools/held.zig").Held.from(x.io, k.project.dir, k.project.root); // a chat in a folder above can put a link in its place
             const undo = &k.project.undo;
             undo.base = try std.fmt.allocPrint(x.arena, "{s}/{s}/undo", .{ x.home, config.dataDirName(x.io, x.home) });
             undo.home = x.home;
@@ -658,7 +669,7 @@ pub const Ctx = struct {
             }
             return true;
         }
-        k.project.deinit();
+        k.project.free();
         return false;
     }
 
@@ -830,7 +841,7 @@ fn remote(x: Ctx, t: running.Target, server_up: bool) !u8 {
     c.info = .{ .model = if (x.who) |w| w.label() else try modelLabel(x.arena, t.port, r.model_path) };
     if (on) {
         k.user = @import("chat/term.zig").editable(0) and @import("chat/term.zig").editable(1);
-        c.useProject(&k, try coder_zig.system(x.arena, k.project.root, k.cache != null, k.user));
+        c.useProject(&k, try x.rules(&k));
         c.mcp = @import("chat/mcp.zig").look(x.arena, x.io, x.home, k.project.root) catch .{};
         try x.findHooks(&c, &k);
     }
@@ -1016,7 +1027,7 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     if (k.mode == .manual) try x.stderr.writeAll("zn chat: tools are on Manual, and -p has nobody to ask: files can be read, changes and commands are refused\n");
     var c = x.chat(.{ .remote = &r });
     defer c.deinit();
-    c.useProject(k, try coder_zig.system(x.arena, k.project.root, k.cache != null, false));
+    c.useProject(k, try x.rules(k));
     var hl: headless_zig.Headless = .{ .fmt = x.o.out_format, .out = x.stdout, .gpa = x.gpa, .names = x.arena };
     defer hl.refused.deinit(x.gpa);
     var stop: headless_zig.ChatStop = .{ .h = &hl, .d = .init(x.io, x.o.timeout_s), .io = x.io };
@@ -1380,7 +1391,7 @@ test "-p runs the user's hooks: a guard that says no in the chat says it here to
     var err: std.Io.Writer.Allocating = .init(a);
     const root = try std.fs.path.join(a, &.{ top, "p" });
     const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = try std.fs.path.join(a, &.{ top, "h" }), .o = .{ .via_dash_p = true, .cwd = root }, .one_shot = true, .out_tty = false, .message = "make a", .stdout = &out.writer, .stderr = &err.writer };
-    var k: coder_zig.Coder = .{ .project = try Project.open(std.testing.allocator, io, root), .mode = .auto };
+    var k: coder_zig.Coder = .{ .project = try Project.onHeap(std.testing.allocator, io, root), .mode = .auto };
     defer k.deinit();
     try std.testing.expectEqual(@as(u8, 0), try projectHeadless(x, .{ .port = g.s.port, .data = "", .unit = "" }, &k, true));
     try std.testing.expectError(error.FileNotFound, t.dir.access(io, "p/a", .{}));
@@ -1422,7 +1433,7 @@ fn projectRun(g: *@import("chat/coder_test.zig").Rig, a: std.mem.Allocator, o: O
     o_.via_dash_p = true;
     o_.cwd = root;
     const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = root, .o = o_, .one_shot = true, .out_tty = false, .message = msg, .input = input, .stdout = &out.writer, .stderr = &err.interface };
-    var k: coder_zig.Coder = .{ .project = try Project.open(std.testing.allocator, io, root), .mode = mode };
+    var k: coder_zig.Coder = .{ .project = try Project.onHeap(std.testing.allocator, io, root), .mode = mode };
     defer k.deinit();
     const code = try projectHeadless(x, .{ .port = g.s.port, .data = "", .unit = "" }, &k, true);
     return .{ .code = code, .out = out.written(), .err = try t.dir.readFileAlloc(io, "err", a, .unlimited) };

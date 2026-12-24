@@ -204,7 +204,7 @@ const Work = struct {
         r.web = true; // what the program sends can come from anywhere
         var sunk: std.Io.Writer.Discarding = .init(&.{});
         var log: std.Io.Writer.Allocating = .init(a);
-        var x: chat.Ctx = .{ .io = io, .gpa = gpa, .arena = a, .home = w.env.home, .o = .{ .cwd = w.root, .via_dash_p = true, .no_color = true }, .one_shot = true, .out_tty = false, .message = "", .stdout = &sunk.writer, .stderr = &log.writer };
+        var x: chat.Ctx = .{ .io = io, .gpa = gpa, .arena = a, .home = w.env.home, .o = .{ .cwd = w.root, .via_dash_p = true, .no_color = true }, .one_shot = true, .out_tty = false, .message = "", .stdout = &sunk.writer, .stderr = &log.writer, .grounds = false };
         var k: coder.Coder = undefined;
         if (!try x.openProject(&k)) return w.no("Zinc's tools are switched off in its settings, so it can do nothing in a folder.", .{});
         defer k.deinit();

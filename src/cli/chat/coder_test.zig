@@ -108,7 +108,7 @@ pub const Rig = struct {
         g.s = .{ .fd = fd, .port = std.mem.bigToNative(u16, sa.port), .replies = replies, .a = a };
         g.t = try std.Thread.spawn(.{}, Script.serve, .{&g.s});
         const root = try g.tmp.dir.realPathFileAlloc(io, ".", a);
-        g.k = .{ .project = try Project.open(testing.allocator, io, root) };
+        g.k = .{ .project = try Project.onHeap(testing.allocator, io, root) };
         g.undo_dir = try std.mem.concat(a, u8, &.{ root, "-undo" });
         g.k.project.undo.base = g.undo_dir;
         g.r = .{ .gpa = testing.allocator, .port = g.s.port };
@@ -750,8 +750,8 @@ test "coder: read_file opens the chat's /tmp and ordinary files elsewhere, no lo
     for ([_][]const u8{ "h/other/a.txt", "h/.config/x", "h/other/.env", "tmp/log", "h/p/in" }) |f| try g.tmp.dir.writeFile(io, .{ .sub_path = f, .data = "text\n" });
     try g.tmp.dir.symLink(io, "../.config", "h/p/link", .{});
     try g.tmp.dir.symLink(io, "../h/.config", "tmp/link", .{});
-    g.k.project.deinit();
-    g.k.project = try Project.open(testing.allocator, io, try std.fs.path.join(a, &.{ top, "h/p" }));
+    g.k.project.free();
+    g.k.project = try Project.onHeap(testing.allocator, io, try std.fs.path.join(a, &.{ top, "h/p" }));
     g.k.home = try std.fs.path.join(a, &.{ top, "h" });
     g.k.tmp = try std.fs.path.join(a, &.{ top, "tmp" });
     var x: u8 = 0;

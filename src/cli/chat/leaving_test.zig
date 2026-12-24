@@ -74,7 +74,7 @@ test "leaving: that web text came into the chat, and what was pasted, is known w
     g.c.leave.finish(&g.c);
 
     var r: @import("remote.zig").Remote = .{ .gpa = testing.allocator, .port = g.s.port };
-    var k: @import("coder.zig").Coder = .{ .project = try @import("../../tools/project.zig").Project.open(testing.allocator, io, g.k.project.root) };
+    var k: @import("coder.zig").Coder = .{ .project = try @import("../../tools/project.zig").Project.onHeap(testing.allocator, io, g.k.project.root) };
     defer k.deinit();
     var c = Chat.init(testing.allocator, io, .{ .remote = &r }, &g.out.writer, false);
     defer c.deinit();

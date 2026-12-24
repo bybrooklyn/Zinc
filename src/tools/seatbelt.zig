@@ -76,6 +76,12 @@ pub const Profile = struct {
         try p.read.print(p.a, "(allow file-read-metadata file-test-existence (path-ancestors {s}))\n(allow file-read* file-test-existence file-map-executable (subpath {s}))\n", .{ s, s });
     }
 
+    /// A folder's own names, and nothing of what is in the files or folders there.
+    pub fn names(p: *Profile, d: []const u8) !void {
+        const s = try quoted(p.a, d);
+        try p.read.print(p.a, "(allow file-read-metadata file-test-existence (path-ancestors {s}))\n(allow file-read* file-test-existence (literal {s}))\n", .{ s, s });
+    }
+
     /// The user's HOME: not even whether a file of some name is there. (Not for all paths: what is
     /// not there is judged by the path as it was typed, before links, and /var and /etc are links.)
     pub fn home(p: *Profile, d: []const u8) !void {

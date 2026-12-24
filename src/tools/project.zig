@@ -51,6 +51,20 @@ pub const Project = struct {
         return .{ .gpa = gpa, .io = io, .root = own, .dir = dir, .undo = .init(gpa, io, own, dir) };
     }
 
+    /// On the heap: a chat can change between several (chat/ground.zig), and their undo has threads.
+    pub fn onHeap(gpa: Allocator, io: std.Io, root: []const u8) !*Project {
+        const p = try gpa.create(Project);
+        errdefer gpa.destroy(p);
+        p.* = try open(gpa, io, root);
+        return p;
+    }
+
+    pub fn free(p: *Project) void {
+        const gpa = p.gpa;
+        p.deinit();
+        gpa.destroy(p);
+    }
+
     pub fn deinit(p: *Project) void {
         var it = p.seen.keyIterator();
         while (it.next()) |k| p.gpa.free(k.*);

@@ -40,6 +40,7 @@ pub const Places = struct {
     io: std.Io,
     root: []const u8, // absolute, links followed
     home: []const u8,
+    ground: bool = false, // `root` is no project (ground.zig): nothing in it counts as inside
     since: i96 = 0, // when the chat began, on the real clock
     undo: ?*@import("../../tools/undo.zig").Undo = null, // of a command in the sandbox: what it deletes may come back
     chat: ?*const @import("../../tools/undo.zig").Undo = null, // it knows which files this chat found here
@@ -78,7 +79,7 @@ pub const Places = struct {
     pub fn of(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!Place {
         const r = try p.real(a, base, path) orelse return .unclear;
         if (isSecret(r)) return .secret;
-        if (within(r, p.root) or within(r, if (mac) "/private/tmp" else "/tmp")) return .inside;
+        if ((!p.ground and within(r, p.root)) or within(r, if (mac) "/private/tmp" else "/tmp")) return .inside;
         if (p.home.len > 0 and within(r, p.home)) {
             if (r.len == p.home.len) return .above;
             const top = r[p.home.len + 1 ..];
@@ -103,7 +104,7 @@ pub const Places = struct {
     /// Whether deleting `path` takes something that was there before this chat, or that this
     /// cannot tell. Build folders do not count: they are made again.
     pub fn old(p: *const Places, a: Allocator, path: []const u8) Allocator.Error!bool {
-        const rel = if (within(path, p.root)) std.mem.trim(u8, path[p.root.len..], "/") else "";
+        const rel = if (!p.ground and within(path, p.root)) std.mem.trim(u8, path[p.root.len..], "/") else "";
         var at: usize = 0;
         while (at < rel.len) : (at += 1) {
             at = std.mem.indexOfScalarPos(u8, rel, at, '/') orelse rel.len;

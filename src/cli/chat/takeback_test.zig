@@ -59,8 +59,8 @@ const Rig = struct {
         const root = try a.dupe(u8, g.k.project.root);
         g.c.newConversation();
         try g.c.convo.clear();
-        g.k.project.deinit();
-        g.k.project = try Project.open(testing.allocator, io, root);
+        g.k.project.free();
+        g.k.project = try Project.onHeap(testing.allocator, io, root);
         g.k.project.undo.base = base;
         try saved.resumeFrom(&g.c, id);
     }
@@ -79,6 +79,44 @@ const write = struct {
 
 fn needsSandbox(r: *const Rig) !void {
     if (r.g.k.cache == null) return error.SkipZigTest;
+}
+
+test "takeback: in the home folder /undo reaches the projects below, after a restart too" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("utils/a", "1"), says("one"), comptime write("utils/a", "2"), comptime write("site/b", "3"), says("two") });
+    defer r.deinit();
+    if (!linux) return error.SkipZigTest;
+    const g = &r.g;
+    const a = g.ar.allocator();
+    try r.sh("mkdir -p utils/.git site/.git");
+    const near = @import("near.zig");
+    const Ground = @import("ground.zig").Ground;
+    const root = try a.dupe(u8, g.k.project.root);
+    var ground: Ground = .init(testing.allocator, root, try near.look(a, io, root, root));
+    g.k.home = root;
+    g.k.ground = &ground;
+    try g.c.send("write into utils");
+    try g.c.send("and into my utils and the site");
+    try testing.expectEqualStrings("2", try g.file("utils/a"));
+    try testing.expectEqualStrings("3", try g.file("site/b"));
+    try testing.expect(try g.c.line("/undo"));
+    try has(r.said(), "Put back: ~/utils/a\n");
+    try has(r.said(), "Removed: ~/site/b\n");
+    try testing.expectEqualStrings("1", try g.file("utils/a"));
+    try testing.expectError(error.FileNotFound, g.file("site/b"));
+    try testing.expect(try g.c.line("/redo"));
+    try has(r.said(), "Changed again: ~/utils/a\n");
+    try testing.expectEqualStrings("2", try g.file("utils/a"));
+    // another process goes on with it, and knows of no room yet
+    ground.deinit();
+    ground = .init(testing.allocator, root, try near.look(a, io, root, root));
+    try r.again();
+    try testing.expectEqual(@as(usize, 2), ground.rooms.items.len);
+    const from = r.said().len;
+    try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
+    try testing.expectError(error.FileNotFound, g.file("utils/a"));
+    try testing.expectError(error.FileNotFound, g.file("site/b"));
+    try testing.expect(std.mem.indexOf(u8, r.said()[from..], "stays") == null);
 }
 
 test "takeback: twice goes back two exchanges, and /redo comes forward again" {

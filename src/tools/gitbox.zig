@@ -17,6 +17,7 @@ pub const git_file = "/zn-gitignore"; // the user's list of files to pass over, 
 pub const Box = struct {
     io: std.Io,
     root: []const u8,
+    off: bool = false, // `root` is no project: there is nothing to guard, and nothing is ever deleted
     held: ?Held = null, // that folder: nothing is deleted once `root` leads elsewhere
     dir: ?[]const u8 = null, // this checkout's git folder
     was: Kind = .none, // .git, before the command
@@ -46,6 +47,7 @@ pub const Box = struct {
     /// After a command. A repository inside the project is not taken into git here: git runs
     /// what the settings of such a one say. The paths to take out again.
     pub fn after(b: *Box, a: Allocator) !struct { gone: ?[]const u8 = null, links: []const []const u8 = &.{} } {
+        if (b.off) return .{};
         const dot = try join(a, &.{ b.root, ".git" });
         if (b.was == .none or (b.was == .other and kind(b.io, dot) != .other)) {
             switch (kind(b.io, dot)) {

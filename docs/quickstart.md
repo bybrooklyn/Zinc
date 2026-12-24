@@ -3,7 +3,7 @@
 ## Use Zinc
 
 1. Install it: see [the README](../README.md#install). `install.sh` also runs `zn doctor` and `zn setup`, which downloads the model (45 GB of disk).
-2. Start it: `zn serve`, then open <http://127.0.0.1:8080>. For the coding agent, run `zinc` in a project folder. `zn` controls everything else: `zn help` lists it.
+2. Start it: `zn serve`, then open <http://127.0.0.1:8080>. For the coding agent, run `zinc` in a project folder, or in your home folder to work on any project below it. `zn` controls everything else: `zn help` lists it.
 3. Something wrong? `zn doctor` checks this machine and says what to fix.
 
 ## Work on Zinc

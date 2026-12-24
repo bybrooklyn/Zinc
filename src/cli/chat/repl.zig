@@ -277,7 +277,7 @@ pub const Chat = struct {
         c.back.drop(c.gpa);
         c.reset();
         if (c.eng == .remote) if (c.eng.remote.who) |w| w.owes(0);
-        if (c.coder) |k| k.project.undo.leave();
+        if (c.coder) |k| k.undoLeave();
     }
 
     /// The next save starts a new stored conversation. The chat goes on (shorten.zig): what came
@@ -386,12 +386,13 @@ pub const Chat = struct {
         var n: usize = 0;
         var more = false; // of what commands did there is no whole account
         var seen: std.StringHashMapUnmanaged(void) = .empty;
-        for (k.project.undo.steps.items) |s| if (s.row >= row) {
+        for (try k.parts(a)) |p| for (p.p.undo.steps.items) |s| if (s.row >= row) {
             more = more or s.left.len > 0 or s.stays.len > 0;
             for (s.changes) |x| {
-                if ((try seen.getOrPut(a, x.path)).found_existing) continue;
+                const path = try std.mem.concat(a, u8, &.{ p.name, x.path });
+                if ((try seen.getOrPut(a, path)).found_existing) continue;
                 n += 1;
-                if (n <= 3) try out.print(a, "{s}{s}", .{ if (n > 1) ", " else "", x.path });
+                if (n <= 3) try out.print(a, "{s}{s}", .{ if (n > 1) ", " else "", path });
             }
         };
         if (n == 0) return if (more) "What commands did before stays. " else "No file was changed. ";

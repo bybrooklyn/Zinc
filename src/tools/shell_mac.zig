@@ -34,7 +34,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const tmp = try cwd().realPathFileAlloc(io, tmp_dir, a);
     xcrun.carry(a, io, cache, tmp);
     defer xcrun.carry(a, io, tmp, cache);
-    var box = try gitbox.plan(a, io, o.root, &.{});
+    var box: gitbox.Box = if (o.ground) .{ .io = io, .root = o.root, .off = true } else try gitbox.plan(a, io, o.root, &.{});
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (the sandbox goes by paths, and so by what stands there now)
     box.held = o.held;
     const net: ?*net_zig.Net = if (o.net == .none) null else net_zig.listen(o.net == .open);
@@ -134,12 +134,12 @@ fn profile(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, at: Pla
     }
     for (o.ro) |x| try words.appendSlice(a, &.{ "--ro-bind-try", x, x });
     var named: std.ArrayList([]const u8) = .empty;
-    for (o.named) |x| try shell.showNamed(a, io, &named, x, home, o.root);
+    for (o.named) |x| try shell.showNamed(a, io, &named, x, home, if (o.ground) "" else o.root);
     try links(a, io, &words, named.items, at.cache, home);
     try p.bwrap(words.items);
     try p.writable(at.cache);
     try p.writable(at.tmp);
-    if (o.look) try p.reads(o.root) else {
+    if (o.ground) try p.names(o.root) else if (o.look) try p.reads(o.root) else {
         try p.writable(o.root);
         try p.bwrap(box.args.items);
         for (box.absent.items) |x| try p.never(x);

@@ -165,6 +165,31 @@ pub fn call(a: Allocator, p: *const Project, o: std.json.ObjectMap, stop: ?searc
     return .{ .text = if (n > 0 and r.hits.len > 0) try textOf(a, r, try around(a, p, r, n)) else try text(a, r), .summary = try summary(a, r) };
 }
 
+/// A search in `p`, a folder that the model calls `name`: so do the hits. What holds a login by its
+/// name is left out.
+pub fn within(a: Allocator, p: *const Project, o: std.json.ObjectMap, stop: ?search.Stop, name: []const u8) !Result {
+    const pat = tool.str(o, "pattern") orelse "";
+    const glob = tool.str(o, "glob") orelse "";
+    if (pat.len == 0 and glob.len == 0) return fail(a, "Give a pattern, or a glob to list files.");
+    var r = search.run(a, p.io, p.dir, p.root, .{ .pattern = pat, .path = tool.str(o, "path") orelse "", .glob = glob, .stop = stop }) catch |e| return switch (e) {
+        error.OutOfMemory => e,
+        else => fail(a, "No such file or folder."),
+    };
+    const secret = @import("../cli/chat/places.zig").isSecret;
+    var hits: std.ArrayList(search.Hit) = .empty;
+    for (r.hits) |h| if (!secret(try std.fs.path.join(a, &.{ p.root, h.path }))) try hits.append(a, h);
+    r.total -= r.hits.len - hits.items.len;
+    r.hits = hits.items;
+    const n: usize = @intCast(std.math.clamp(tool.int(o, "around") orelse 0, 0, max_around));
+    const body = if (n > 0 and r.hits.len > 0) try around(a, p, r, n) else null;
+    for (hits.items) |*h| h.path = try std.fs.path.join(a, &.{ name, h.path });
+    var names: std.ArrayList([]const u8) = .empty;
+    for (r.names) |x| if (!secret(try std.fs.path.join(a, &.{ p.root, x }))) try names.append(a, try std.fs.path.join(a, &.{ name, x }));
+    r.names = names.items;
+    const said = try textOf(a, r, body);
+    return .{ .text = if (body != null) try std.fmt.allocPrint(a, "In {s}:\n{s}", .{ name, said }) else said, .summary = try std.fmt.allocPrint(a, "{s} in {s}", .{ try summary(a, r), name }) };
+}
+
 fn fail(a: Allocator, s: []const u8) !Result {
     return .{ .ok = false, .text = try a.dupe(u8, s), .summary = try a.dupe(u8, s) };
 }

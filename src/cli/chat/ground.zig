@@ -1,0 +1,579 @@
+//! A chat on a ground that is no project (near.zig): the home folder, one above projects, a system
+//! folder. Nothing in it counts as the project's, so all of it goes by the rules for places
+//! elsewhere (places.zig), and nothing here ever walks through it.
+//! A project below is a room: opened by the first step in it, with a sandbox, /undo and rules of
+//! its own. `cd ~/x` at the start of a command makes it the one that paths without a start are
+//! from. While a step runs in a room, that room's things stand in the Coder.
+const std = @import("std");
+const builtin = @import("builtin");
+const coder = @import("coder.zig");
+const near = @import("near.zig");
+const places = @import("places.zig");
+const rules = @import("rules.zig");
+const js = @import("../../sys/json_fast.zig");
+const tool = @import("../../tools/tool.zig");
+const Project = @import("../../tools/project.zig").Project;
+const Held = @import("../../tools/held.zig").Held;
+const Coder = coder.Coder;
+const Call = @import("convo.zig").Call;
+const Sink = @import("turn.zig").Sink;
+const Result = tool.Result;
+const Allocator = std.mem.Allocator;
+
+const max_rooms = 32;
+const max_rules = 12 << 10;
+
+/// Under a command that failed in the sandbox of a ground.
+pub const hint = "\n[In no project the sandbox shows only the folders and files that stand in the command, to read. cd ~/x at its start works in the project x. What has to change something elsewhere runs with outside.]";
+
+pub const Room = struct {
+    project: *Project,
+    held: ?Held = null,
+    ahead: bool = false,
+    always: bool = false,
+    checks: @import("check.zig").State = .{},
+    name: []const u8 = "", // "~/utils"
+    told: bool = false, // the model has its rules
+    yes: bool = false, // the user named it, or said yes to changes in it
+};
+
+pub const Ground = struct {
+    gpa: Allocator,
+    ar: std.heap.ArenaAllocator,
+    stand: near.Stand,
+    root: []const u8, // the ground's own folder
+    rooms: std.ArrayList(*Room) = .empty,
+    now: ?*Room = null, // where `cd` led
+    in: ?*Room = null, // the one the running call works in
+    spot: ?[]const u8 = null, // the folder in no project that its command stands in
+    lost: bool = false, // the model may think it is in a room still
+    first: []const u8 = "", // the project whose files were read first
+    own: Room = undefined, // the ground's things, meanwhile
+
+    pub fn init(gpa: Allocator, root: []const u8, stand: near.Stand) Ground {
+        return .{ .gpa = gpa, .ar = .init(gpa), .root = root, .stand = stand };
+    }
+
+    pub fn deinit(g: *Ground) void {
+        for (g.rooms.items) |r| {
+            r.checks.deinit(g.gpa);
+            r.project.free();
+            g.gpa.destroy(r);
+        }
+        g.rooms.deinit(g.gpa);
+        g.ar.deinit();
+    }
+
+    /// Another chat, or another mode: no "always" goes on.
+    pub fn quiet(g: *Ground) void {
+        g.own.always = false;
+        for (g.rooms.items) |r| r.always = false;
+    }
+
+    /// Another chat: it has heard nothing yet, and nothing was allowed in it.
+    pub fn forget(g: *Ground) void {
+        g.quiet();
+        g.now = null;
+        g.first = "";
+        for (g.rooms.items) |r| {
+            r.told = false;
+            r.yes = false;
+        }
+    }
+
+    /// The chat was shortened: the rooms' rules are gone from it.
+    pub fn retell(g: *Ground) void {
+        for (g.rooms.items) |r| r.told = false;
+    }
+
+    const mine = .{ "project", "held", "ahead", "always", "checks" }; // what a Coder and a Room both have
+
+    fn swap(c: *Coder, out: *Room, in: *const Room) void {
+        inline for (mine) |f| {
+            @field(out, f) = @field(c, f);
+            @field(c, f) = @field(in, f);
+        }
+    }
+
+    /// Where the running call works: null on the ground itself.
+    const Aim = struct { room: ?*Room = null, moved: bool = false };
+
+    pub fn call(g: *Ground, c: *Coder, a: Allocator, x_: Call, sink: Sink) !Coder.Answer {
+        var x = x_;
+        defer g.spot = null;
+        const to = try g.aim(c, a, &x);
+        const r = to.room orelse {
+            var ans = try c.callHere(a, x, sink);
+            if (to.moved or g.lost) ans.text = try std.fmt.allocPrint(a, "{s}{s}[You are in {s} again: relative paths are from there.]", .{ ans.text, end(ans.text), try near.short(a, c.home, g.root) });
+            g.lost = false;
+            return ans;
+        };
+        swap(c, &g.own, r);
+        g.in = r;
+        try g.from(c, r.project.root);
+        defer {
+            swap(c, r, &g.own);
+            g.in = null;
+        }
+        g.lost = false;
+        var ans = try c.callHere(a, x, sink);
+        if (!r.told or to.moved) ans.text = try g.tell(a, c.project.io, r, ans.text, to.moved);
+        return ans;
+    }
+
+    fn end(s: []const u8) []const u8 {
+        return if (s.len > 0 and s[s.len - 1] != '\n') "\n" else "";
+    }
+
+    /// Under the first result from a room: where it is, and its AGENTS.md or CLAUDE.md. (Not in the
+    /// system text: that would change what stands before the whole chat.)
+    fn tell(g: *Ground, a: Allocator, io: std.Io, r: *Room, text: []const u8, moved: bool) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "{s}{s}", .{ text, end(text) });
+        if (moved or (!r.told and g.now == r)) try out.print(a, "[You are in the project {s} now: relative paths are from there, and commands run there. A command that begins with cd ~ leads back.]\n", .{r.name});
+        if (r.told) return out.items;
+        r.told = true;
+        const got = @import("instructions.zig").load(a, io, "/dev/null/none", r.project.root) catch return out.items;
+        if (got.text.len == 0) return out.items;
+        const n = @import("text.zig").completePrefix(got.text[0..@min(got.text.len, max_rules)]).len;
+        try out.print(a, "[The rules of {s}, for your work in it:]\n{s}{s}\n", .{ r.name, got.text[0..n], if (n < got.text.len) "\n[cut here: read_file has the rest]" else "" });
+        return out.items;
+    }
+
+    // which place a call means
+
+    fn aim(g: *Ground, c: *Coder, a: Allocator, x: *Call) !Aim {
+        const eql = std.mem.eql;
+        const stay: Aim = .{ .room = g.now };
+        const run = eql(u8, x.name, "run_command");
+        const changes = eql(u8, x.name, "edit_file") or eql(u8, x.name, "write_file");
+        const look = eql(u8, x.name, "read_file") or eql(u8, x.name, "search");
+        if (!run and !changes and !look) return if (c.plugins.tool(x.name) != null) stay else .{};
+        const v = js.parse(a, x.args) catch return stay;
+        if (v != .object) return stay;
+        var o = v.object;
+        if (run) {
+            const cmd = tool.str(o, "command") orelse return stay;
+            const l = try lead(a, cmd, c.home) orelse return stay;
+            const full_ = try g.full(c, a, l.to) orelse return stay;
+            if (try c.special(a, l.to) or !isDir(c, full_)) return stay;
+            if (g.now) |r| if (places.within(full_, r.project.root)) return stay;
+            const top = places.within(g.root, full_);
+            const to = if (top) null else try g.room(c, a, full_);
+            if (to == null) g.spot = full_;
+            // (in the sandbox ~ is another folder)
+            try o.put(a, "command", .{ .string = try std.fmt.allocPrint(a, "cd '{s}'{s}", .{ try std.mem.replaceOwned(u8, a, full_, "'", "'\\''"), cmd[l.end..] }) });
+            x.args = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = o }, .{});
+            const moved = (top or to != null) and to != g.now;
+            if (moved) g.now = to;
+            return .{ .room = to, .moved = moved };
+        }
+        if (o.get("paths")) |l| if (l == .array and l.array.items.len > 0) {
+            // together: where the first one is, when the others are there too
+            const out = try a.alloc(std.json.Value, l.array.items.len);
+            var all: ?*Room = null;
+            for (l.array.items, out, 0..) |p, *q, i| {
+                q.* = p;
+                if (p != .string) continue;
+                const r, const s = try g.place(c, a, p.string, false);
+                q.* = .{ .string = s };
+                if (i == 0) all = r else if (all != r) all = null;
+            }
+            if (all) |r| {
+                for (out) |*q| if (q.* == .string) {
+                    q.* = .{ .string = inRoom(r, q.string) };
+                };
+            }
+            try o.put(a, "paths", .{ .array = .fromOwnedSlice(a, out) });
+            x.args = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = o }, .{});
+            return .{ .room = all };
+        };
+        const p = tool.str(o, "path") orelse return stay;
+        if (p.len == 0) return stay;
+        const r, const s = try g.place(c, a, p, changes);
+        try o.put(a, "path", .{ .string = if (r) |y| inRoom(y, s) else s });
+        x.args = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = o }, .{});
+        return .{ .room = r };
+    }
+
+    fn inRoom(r: *const Room, path: []const u8) []const u8 {
+        if (!places.within(path, r.project.root)) return path;
+        const s = std.mem.trimStart(u8, path[r.project.root.len..], "/");
+        return if (s.len > 0) s else ".";
+    }
+
+    /// The room a path is in, and the path in full. Reading in another room than the current one
+    /// opens nothing: those are ordinary files elsewhere.
+    fn place(g: *Ground, c: *Coder, a: Allocator, p: []const u8, change_: bool) !struct { ?*Room, []const u8 } {
+        const s = std.mem.trim(u8, p, " \t\r\n");
+        if (try c.special(a, s)) return .{ g.now, p }; // /tmp, a skill's folder
+        const f = try g.full(c, a, s) orelse return .{ null, p };
+        if (g.now) |r| if (places.within(f, r.project.root)) return .{ r, f };
+        const r = if (change_) try g.room(c, a, std.fs.path.dirname(f) orelse "/") else null;
+        return .{ r, if (r != null) f else try near.short(a, c.home, f) };
+    }
+
+    /// A path as the model says it, in full, its links followed. One without a start is from the
+    /// current room; or from the ground, when only that has such a file (it said ~/utils/x before,
+    /// and says utils/x now). Null: it cannot be told.
+    fn full(g: *Ground, c: *Coder, a: Allocator, p: []const u8) !?[]const u8 {
+        const at = c.where(false);
+        if (p.len > 0 and p[0] == '~' and (p.len == 1 or p[1] == '/')) return at.real(a, "/", try std.mem.concat(a, u8, &.{ c.home, p[1..] }));
+        if (std.fs.path.isAbsolute(p)) return at.real(a, "/", p);
+        if (g.now) |r| {
+            const first = std.mem.sliceTo(p, '/');
+            if (try at.exists(a, &.{ r.project.root, first }) or !try at.exists(a, &.{ g.root, first })) return at.real(a, r.project.root, p);
+        }
+        return at.real(a, g.root, p);
+    }
+
+    fn isDir(c: *Coder, p: []const u8) bool {
+        return if (std.Io.Dir.cwd().statFile(c.project.io, p, .{})) |st| st.kind == .directory else |_| false;
+    }
+
+    /// The project that the folder `dir` is in, opened when it was not yet. Null: it is in none, or
+    /// in one that lies where programs keep their own things.
+    fn room(g: *Ground, c: *Coder, a: Allocator, dir_: []const u8) !?*Room {
+        const io = c.project.io;
+        var dir = dir_;
+        while (!isDir(c, dir)) dir = std.fs.path.dirname(dir) orelse return null; // it may be made yet
+        const top = try near.projectOf(a, io, dir, g.root, c.home) orelse return null;
+        for (g.rooms.items) |r| if (std.mem.eql(u8, r.project.root, top)) return r;
+        const at: places.Places = .{ .io = io, .root = "/dev/null/none", .home = c.home };
+        if (try at.of(a, "/", top) != .plain or g.rooms.items.len == max_rooms) return null;
+        const p = Project.onHeap(g.gpa, io, top) catch return null;
+        errdefer p.free();
+        if (!std.mem.eql(u8, p.root, top)) {
+            p.free();
+            return null; // it became a link meanwhile
+        }
+        const r = try g.gpa.create(Room);
+        errdefer g.gpa.destroy(r);
+        r.* = .{ .project = p, .held = Held.from(io, p.dir, p.root), .name = try near.short(g.ar.allocator(), c.home, try g.ar.allocator().dupe(u8, top)) };
+        const mine_ = &(if (g.in != null) g.own.project else c.project).undo;
+        p.undo.base = mine_.base;
+        p.undo.home = mine_.home;
+        p.undo.row = mine_.row;
+        try g.rooms.append(g.gpa, r);
+        if (mine_.named_) g.named(r, mine_.name) catch {};
+        return r;
+    }
+
+    // /undo in the rooms: an account for each, beside the chat's own ("ID@hash of its folder")
+
+    fn account(b: []u8, r: *const Room, id: []const u8) ![]const u8 {
+        return std.fmt.bufPrint(b, "{s}@{x}", .{ id, std.hash.Wyhash.hash(0, r.project.root) });
+    }
+
+    pub fn named(_: *Ground, r: *Room, id: []const u8) !void {
+        var b: [300]u8 = undefined;
+        try r.project.undo.named(try account(&b, r, id));
+    }
+
+    /// A stored conversation goes on: the rooms it had, with what it changed in them. (Under a room
+    /// that is gone nothing can be put back.)
+    pub fn reopen(g: *Ground, c: *Coder, id: []const u8) !void {
+        var ar: std.heap.ArenaAllocator = .init(g.gpa);
+        defer ar.deinit();
+        const a = ar.allocator();
+        const io = c.project.io;
+        const base = c.project.undo.base;
+        if (std.Io.Dir.cwd().openDir(io, base, .{ .iterate = true })) |d_| {
+            var d = d_;
+            defer d.close(io);
+            var it = d.iterate();
+            while (it.next(io) catch null) |e| {
+                if (e.kind != .directory or !std.mem.startsWith(u8, e.name, id) or e.name.len <= id.len or e.name[id.len] != '@') continue;
+                const f = d.openFile(io, try std.fs.path.join(a, &.{ e.name, "log" }), .{}) catch continue;
+                defer f.close(io);
+                var b: [std.fs.max_path_bytes + 200]u8 = undefined; // a line at its start names the folder
+                var lines = std.mem.splitScalar(u8, b[0 .. f.readPositionalAll(io, &b, 0) catch continue], '\n');
+                while (lines.next()) |l| {
+                    const x = std.json.parseFromSliceLeaky(struct { root: []const u8 }, a, l, .{ .ignore_unknown_fields = true }) catch continue;
+                    if (isDir(c, x.root)) if (try g.room(c, a, x.root)) |_| {
+                        g.lost = true;
+                    };
+                    break;
+                }
+            }
+        } else |_| {}
+        for (g.rooms.items) |r| {
+            var b: [300]u8 = undefined;
+            const u = &r.project.undo;
+            try u.open(try account(&b, r, id));
+            if (u.lacks == .all) u.lacks = .nothing; // it was only never worked in
+        }
+    }
+
+    /// A file changed in another room than the current one is called by its whole name.
+    pub fn rename(g: *const Ground, a: Allocator, x: Call, r: *Result) !void {
+        const in = g.in orelse return;
+        if (in == g.now or !(std.mem.eql(u8, x.name, "edit_file") or std.mem.eql(u8, x.name, "write_file"))) return;
+        const v = js.parse(a, x.args) catch return;
+        const p = if (v == .object) tool.str(v.object, "path") orelse return else return;
+        const dir = try std.mem.concat(a, u8, &.{ in.name, "/" });
+        for ([_]*[]const u8{ &r.text, &r.summary }) |s| s.* = try @import("own_tmp.zig").named(a, s.*, p, dir);
+    }
+
+    /// Files of a second project are in the chat now, or some that are in none: from here on what a
+    /// command sends out is looked at (Coder.private).
+    pub fn reads(g: *Ground, c: *Coder, a: Allocator, path: []const u8) !void {
+        const top = if (isDir(c, path)) path else std.fs.path.dirname(path) orelse "/";
+        const in = try near.projectOf(a, c.project.io, top, g.root, c.home) orelse {
+            c.private = true;
+            return;
+        };
+        try g.from(c, in);
+    }
+
+    fn from(g: *Ground, c: *Coder, top: []const u8) !void {
+        if (g.first.len == 0) g.first = try g.ar.allocator().dupe(u8, top);
+        c.private = c.private or !std.mem.eql(u8, g.first, top);
+    }
+
+    /// Before the first change in a room: null when it may go on. The user named the project, or is
+    /// asked once.
+    pub fn may(g: *Ground, c: *Coder, a: Allocator, sink: Sink) !?Result {
+        const r = g.in orelse return null;
+        if (r.yes) return null;
+        if (try saidSo(c, a, std.fs.path.basename(r.project.root))) {
+            r.yes = true;
+            return null;
+        }
+        if (c.mode == .manual and !c.always) return null; // each step is asked about there
+        const what = try std.fmt.allocPrint(a, "Work in {s}: change its files and run its commands", .{r.name});
+        const not = "You have not named this project.";
+        if (sink.approve == null) {
+            if (sink.denied) |f| try f(sink.ctx, what, not);
+            return .{ .ok = false, .text = try std.fmt.allocPrint(a, "The user has not named {s}, and nobody is here to say yes to changes there. Reading works. Say what they have to run.", .{r.name}), .summary = try std.fmt.allocPrint(a, "Nothing changed in {s}", .{r.name}) };
+        }
+        if (sink.diff) |f| try f(sink.ctx, what, "");
+        switch (try c.question(a, "", .{ .ask = try std.fmt.allocPrint(a, "Work in {s}?", .{r.name}), .why = not ++ " A yes holds for it in this chat.", .always = "" }, sink)) {
+            .yes, .always => r.yes = true,
+            .no => |w| return .{ .ok = false, .text = w orelse try std.fmt.allocPrint(a, "The user said no to changes in {s}. Ask which project they mean.", .{r.name}), .summary = try std.fmt.allocPrint(a, "Nothing changed in {s}", .{r.name}) },
+        }
+        return null;
+    }
+
+    fn saidSo(c: *Coder, a: Allocator, name: []const u8) !bool {
+        const x = c.chat orelse return false;
+        for (x.convo.msgs.items) |*m| {
+            const own = m.said();
+            if (own.len > 0 and try spoken(a, try x.pasted.without(a, own), name)) return true;
+        }
+        return false;
+    }
+
+    // what is different on the ground itself
+
+    /// What the sandbox shows of it to a command.
+    pub fn shows(g: *Ground, c: *Coder, a: Allocator, cmd: []const u8) ![]const []const u8 {
+        const at = c.where(false);
+        const l = try rules.elsewhere(a, &at, cmd);
+        const s = g.spot orelse return l;
+        return if (try at.of(a, "/", s) == .plain) std.mem.concat(a, []const u8, &.{ l, &.{s} }) else l;
+    }
+
+    /// read_file there. A folder's names give nothing away, and what is in an ordinary file may be
+    /// read (null: go on); the rest is shut.
+    pub fn names(_: *Ground, c: *Coder, a: Allocator, path: []const u8) !?Result {
+        const at = c.where(false);
+        const kind = try at.of(a, at.root, path);
+        if (kind == .plain) return null;
+        const real = try at.real(a, at.root, path) orelse return try shut(a, c.home, path);
+        if (kind == .secret or kind == .unclear or !isDir(c, real)) return try shut(a, c.home, path);
+        var d = Project.open(c.project.gpa, c.project.io, real) catch return try coder.bad(a, "read_file", "it cannot be opened");
+        defer d.deinit();
+        var r = try d.read(a, ".", 0, 0);
+        const name = try near.short(a, c.home, real);
+        for ([_]*[]const u8{ &r.text, &r.summary }) |s| if (std.mem.startsWith(u8, s.*, ".,")) {
+            s.* = try std.mem.concat(a, u8, &.{ name, s.*[1..] });
+        };
+        return r;
+    }
+
+    /// edit_file and write_file there.
+    pub fn change(g: *Ground, c: *Coder, a: Allocator, path: []const u8) !Result {
+        return .{
+            .ok = false,
+            .text = try std.fmt.allocPrint(a, "{s} is in no project, so this tool does not change it. When the user asked for just that, change it with a command and outside set. {s}", .{ path, try g.list(a, c.home) }),
+            .summary = try std.fmt.allocPrint(a, "Not changed: {s} is in no project", .{path}),
+        };
+    }
+
+    /// `search` there: it needs a place, and says which there are.
+    pub fn search(g: *Ground, c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
+        const out = @import("../../tools/search_out.zig");
+        const said = std.mem.trim(u8, tool.str(o, "path") orelse "", " ");
+        const at = c.where(false);
+        const path = if (said.len == 0) "" else try g.full(c, a, said) orelse return shut(a, c.home, said);
+        if (path.len == 0 or places.within(g.root, path)) return .{
+            .ok = false,
+            .text = try std.fmt.allocPrint(a, "{s} is too much to search whole. Give the folder in path. {s}", .{ try near.short(a, c.home, g.root), try g.list(a, c.home) }),
+            .summary = "Not searched: it needs a folder here",
+        };
+        if (!try rules.readable(a, &at, path)) return shut(a, c.home, path);
+        const file = !isDir(c, path);
+        const dir = if (file) std.fs.path.dirname(path) orelse "/" else path;
+        const p = Project.onHeap(g.gpa, c.project.io, dir) catch return .{ .ok = false, .text = "No such file or folder.", .summary = "No such file or folder." };
+        defer p.free();
+        if (places.within(path, c.home)) try g.reads(c, a, path);
+        var q = o;
+        try q.put(a, "path", .{ .string = if (file) std.fs.path.basename(path) else "" });
+        return out.within(a, p, q, .{ .f = sink.stop, .ctx = sink.ctx }, try near.short(a, c.home, dir));
+    }
+
+    /// `path` as the model gave it, or in full.
+    fn shut(a: Allocator, home: []const u8, path: []const u8) !Result {
+        const s = try std.fmt.allocPrint(a, "{s} is not opened: programs keep logins or settings there.", .{try near.short(a, home, path)});
+        return .{ .ok = false, .text = s, .summary = s };
+    }
+
+    /// Where the model is, for the system text. (It stays the same for the whole chat.)
+    pub fn about(g: *const Ground, a: Allocator, home: []const u8, with_run: bool) ![]const u8 {
+        const first = if (g.stand.below.len > 0) g.stand.below[0].path else "project";
+        const one = try near.short(a, home, try std.fs.path.join(a, &.{ g.root, first }));
+        return std.fmt.allocPrint(a,
+            \\You are in {s}, {s}. That is no project of its own. {s}
+            \\
+            \\Here every tool works, and these are the differences:
+            \\- The user says "my utils repo" or "the site": find it among those names. Ask only when two fit.
+            \\{s}- edit_file and write_file change files in those projects, wherever you are. Give the path from ~ or in full.
+            \\- read_file opens ordinary files anywhere, and lists a folder. Places of logins, keys and programs' own data are shut: leave them alone.
+            \\- search wants a path here, the folder to look in.
+        , .{
+            g.root,
+            try std.mem.replaceOwned(u8, a, g.stand.what, "your", "the user's"),
+            try g.list(a, home),
+            if (with_run) try std.fmt.allocPrint(a, "- To work in one, begin a command with a cd to it: cd {s} && git status. From then on you are in that project: relative paths are from there, its files can be changed, its commands run. cd ~ alone leads back.\n", .{one}) else "",
+        });
+    }
+
+    /// Where the chat is, in a line for the user.
+    pub fn line(g: *const Ground, b: []u8) []const u8 {
+        const s = &g.stand;
+        var w: std.Io.Writer = .fixed(b);
+        w.print("{s}", .{s.what}) catch {};
+        if (s.below.len == 0) return w.buffered();
+        const n = s.below.len + s.more;
+        w.print(" with {d}{s} project{s} in it: ", .{ n, if (s.whole) "" else " or more", if (n == 1 and s.whole) "" else "s" }) catch {};
+        const some = @min(s.below.len, @as(usize, if (n <= 6) 6 else 5));
+        for (s.below[0..some], 0..) |x, i| {
+            const at = w.end;
+            w.print("{s}{s}", .{ if (i > 0) ", " else "", x.path }) catch {
+                w.end = at;
+                break;
+            };
+        }
+        if (n > some) w.writeAll(", ...") catch {};
+        return w.buffered();
+    }
+
+    /// The projects below, for the model.
+    pub fn list(g: *const Ground, a: Allocator, home: []const u8) ![]const u8 {
+        const s = &g.stand;
+        if (s.below.len == 0) return if (s.whole) "There is no git project in it, two folders deep." else "";
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "The projects below it, the last used first: ");
+        for (s.below, 0..) |n, i| try out.print(a, "{s}{s}", .{ if (i > 0) ", " else "", try near.short(a, home, try std.fs.path.join(a, &.{ g.root, n.path })) });
+        if (s.more > 0) try out.print(a, ", and {d} more", .{s.more});
+        try out.append(a, '.');
+        return out.items;
+    }
+};
+
+/// Whether a text of the user's names the project: "my utils repo", "in dot files" for dotfiles.
+fn spoken(a: Allocator, text: []const u8, name: []const u8) !bool {
+    var i: usize = 0;
+    while (std.ascii.findIgnoreCasePos(text, i, name)) |at| : (i = at + 1) {
+        const e = at + name.len;
+        if ((at == 0 or !std.ascii.isAlphanumeric(text[at - 1])) and (e == text.len or !std.ascii.isAlphanumeric(text[e]))) return true;
+    }
+    if (name.len < 5) return false;
+    return std.ascii.findIgnoreCase(try letters(a, text), try letters(a, name)) != null;
+}
+
+fn letters(a: Allocator, s: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (s) |ch| if (std.mem.indexOfScalar(u8, " -_.", ch) == null) try out.append(a, ch);
+    return out.items;
+}
+
+test "ground: whether the user named a project" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const T = struct { []const u8, []const u8, bool };
+    for ([_]T{
+        .{ "set up my dot files from my Utils repo", "utils", true },
+        .{ "set up my dot files", "dotfiles", true },
+        .{ "did you update lealand", "lealand", true },
+        .{ "build it", "ui", false },
+        .{ "fix the ui", "ui", true },
+        .{ "the utility", "util", false },
+        .{ "fix my-site", "my_site", true },
+        .{ "", "x", false },
+    }) |t| try std.testing.expectEqual(t[2], try spoken(ar.allocator(), t[0], t[1]));
+}
+
+/// A `cd` that a command begins with: where to, and where the rest of the command starts.
+pub fn lead(a: Allocator, cmd: []const u8, home: []const u8) !?struct { to: []const u8, end: usize } {
+    var i = cmd.len - std.mem.trimStart(u8, cmd, " \t\n").len;
+    if (!std.mem.startsWith(u8, cmd[i..], "cd") or (i + 2 < cmd.len and std.mem.indexOfScalar(u8, " \t;&\n", cmd[i + 2]) == null)) return null;
+    i += 2;
+    while (i < cmd.len and cmd[i] == ' ') i += 1;
+    if (std.mem.startsWith(u8, cmd[i..], "-- ")) i += 3;
+    const q: u8 = if (i < cmd.len and (cmd[i] == '"' or cmd[i] == '\'')) cmd[i] else 0;
+    const from = i + @intFromBool(q != 0);
+    i = from;
+    while (i < cmd.len and if (q != 0) cmd[i] != q else std.mem.indexOfScalar(u8, " \t\n;&|<>()", cmd[i]) == null) i += 1;
+    if (q != 0 and i >= cmd.len) return null;
+    var to = cmd[from..i];
+    i += @intFromBool(q != 0);
+    const rest = std.mem.trimStart(u8, cmd[i..], " \t");
+    // (`cd x || y`, `cd x | y`, `cd x &`: no plain way there)
+    if (rest.len > 0 and rest[0] != ';' and rest[0] != '\n' and !std.mem.startsWith(u8, rest, "&&")) return null;
+    if (to.len == 0) return if (q == 0) .{ .to = home, .end = i } else null;
+    if (q != '\'') for ([_][]const u8{ "$HOME", "${HOME}" }) |h| if (std.mem.startsWith(u8, to, h) and (to.len == h.len or to[h.len] == '/')) {
+        to = try std.mem.concat(a, u8, &.{ home, to[h.len..] });
+    };
+    if (q != 0 and to[0] == '~') return null; // a folder of that name
+    if (to[0] == '-' or std.mem.indexOfAny(u8, to, if (q == '\'') "\x00" else "$`\\*?[{\x00") != null) return null;
+    return .{ .to = to, .end = i };
+}
+
+test "ground: the cd that a command begins with" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const T = struct { []const u8, ?[]const u8, []const u8 };
+    for ([_]T{
+        .{ "cd ~/utils && make", "~/utils", " && make" },
+        .{ " cd \"$HOME/my notes\"; ls", "/h/my notes", "; ls" },
+        .{ "cd 'a b'\nls", "a b", "\nls" },
+        .{ "cd", "/h", "" },
+        .{ "cd ~", "~", "" },
+        .{ "cd ${HOME}/x&&ls", "/h/x", "&&ls" },
+        .{ "cd x || ls", null, "" },
+        .{ "cd x | ls", null, "" },
+        .{ "cd $X && ls", null, "" },
+        .{ "cd '$X' && ls", "$X", " && ls" },
+        .{ "cd -", null, "" },
+        .{ "cd \"~/x\" && ls", null, "" },
+        .{ "cd a b && ls", null, "" },
+        .{ "cdx && ls", null, "" },
+        .{ "ls; cd x", null, "" },
+        .{ "cd *", null, "" },
+    }) |t| {
+        const l = try lead(a, t[0], "/h");
+        errdefer std.debug.print("{s}\n", .{t[0]});
+        try std.testing.expectEqual(t[1] == null, l == null);
+        if (l) |x| {
+            try std.testing.expectEqualStrings(t[1].?, x.to);
+            try std.testing.expectEqualStrings(t[2], t[0][x.end..]);
+        }
+    }
+}
+
+test {
+    _ = @import("ground_test.zig");
+}
