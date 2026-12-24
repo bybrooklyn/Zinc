@@ -556,6 +556,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     defer prefixes.deinit();
     settings.turn = tok.special_to_id.get("<|im_start|>");
     prefixes.spill = settings.conv;
+    if (settings.conv) |cv| cv.turn = settings.turn;
     const prefix_every: ?usize = if (std.c.getenv("ZINC_PREFIX_EVERY")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch null else null;
     if (prefix_every) |n| prefixes.every = n;
     // ZINC_PREFIX_WIDE=N: marks every 4096 past N tokens (default 8192; 0: every ZINC_PREFIX_EVERY throughout)

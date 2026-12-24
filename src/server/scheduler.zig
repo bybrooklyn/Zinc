@@ -138,7 +138,7 @@ pub const Scheduler = struct {
         }
         s.cache.spill = slots.settings.conv; // evicted prefixes worth reading back go to disk
         s.cache.saver = &s.saver; // their writes run on the saver's helper, never here
-        s.cache.held_whole = .{ .ctx = s, .f = heldWhole };
+        s.cache.chats = .{ .ctx = s, .held = heldWhole, .idle = worthIdle };
         s.saver.store = slots.settings.conv; // the helper's spill store
         slots.saver = &s.saver; // chats pushed out of their slot go the same way
         s.saver.on_spill = .{ .ctx = &s.cache.spill_cost, .f = struct {
@@ -170,8 +170,32 @@ pub const Scheduler = struct {
 
     fn within(s: *const Scheduler, e: *const prefix_cache.Entry, chat: []const u32, min: usize) bool {
         if (chat.len < min or e.len > chat.len or !std.mem.eql(u32, e.tokens, chat[0..e.len])) return false;
-        const turn = s.slots.settings.turn orelse return e.kind == .periodic; // (no telling where the system text ends)
-        return e.len > prefix_cache.turnMarks(chat, turn)[1];
+        return if (s.slots.settings.turn == null) e.kind == .periodic else !e.base; // (null: no telling the system text)
+    }
+
+    /// Whether the idle release writes a restore point beside the chats themselves, which are filed by now:
+    /// the end of a system text; the last one before what a person wrote last, for that is what gets edited;
+    /// and the longest of a chat that has no file of its own (pictures).
+    fn worthIdle(ctx: *anyopaque, e: *const prefix_cache.Entry) bool {
+        const s: *Scheduler = @ptrCast(@alignCast(ctx));
+        const turn = s.slots.settings.turn orelse return true;
+        if (e.base) return true;
+        if (e.aside) return false;
+        for (s.slots.sessions) |*x| if (x.*) |*ss| {
+            const chat = ss.history.items;
+            if (ss.aside != .no or e.len > chat.len or !std.mem.eql(u32, e.tokens, chat[0..e.len])) continue;
+            if (ss.st.spans.items.len > 0) return !s.cache.extended(e);
+            const said = prefix_cache.lastSaid(chat, turn);
+            if (e.len > said) continue;
+            for (s.cache.entries.items) |y| {
+                if (y.len > e.len and y.len <= said and std.mem.eql(u32, y.tokens, chat[0..y.len])) break;
+            } else {
+                // the chat's file from the last pause often ends as far on: then that one serves
+                const f = s.cache.spill.?.match(chat[0..@min(said + 1, chat.len)], e.snap.codec) orelse return true;
+                return f.n + 256 <= e.len;
+            }
+        };
+        return false;
     }
 
     pub fn destroy(s: *Scheduler) void {

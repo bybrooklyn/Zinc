@@ -35,6 +35,9 @@ pub const Store = struct {
     budget: u64,
     /// Shorter conversations are cheap to prefill again (each file has ~60 MB of fixed state).
     min_tokens: usize = 2048,
+    /// Starts a turn (<|im_start|>). Known: of the shorter files that a chat's new one covers, two stay, that
+    /// of its system text (new chats start from it) and the last before what a person wrote last (they edit it).
+    turn: ?u32 = null,
     /// The budget follows the disk (autoBudget), looked at again at each save.
     auto: bool = false,
     lock: std.atomic.Mutex = .unlocked, // one budget pass at a time
@@ -169,6 +172,10 @@ pub const Store = struct {
         defer list.deinit(self.gpa);
         var it = d.iterate();
         var buf: [64]u8 = undefined;
+        const pc = @import("prefix_cache.zig");
+        const base = if (self.turn) |t| pc.turnMarks(tokens, t)[1] else 0;
+        const said = if (self.turn) |t| pc.lastSaid(tokens, t) else 0;
+        var last: ?Entry = null;
         while (try it.next(self.io)) |f| {
             const st = d.statFile(self.io, f.name, .{}) catch continue;
             var x = parseName(f.name) orelse {
@@ -177,15 +184,21 @@ pub const Store = struct {
                 if (std.mem.endsWith(u8, f.name, ".tmp") and age > std.time.ns_per_hour) d.deleteFile(self.io, f.name) catch {};
                 continue;
             };
+            x.size = st.size;
+            x.mtime = st.mtime.nanoseconds;
             // a shorter state of this conversation: the new file covers it
-            if (prune_shorter and x.n < keep.n and keyHash(self.seed(codec), tokens[0..@intCast(x.n)]) == x.hash) {
+            if (prune_shorter and x.n < keep.n and x.n != base and keyHash(self.seed(codec), tokens[0..@intCast(x.n)]) == x.hash) {
+                const was = last;
+                if (x.n <= said and (was == null or x.n > was.?.n)) {
+                    last = x;
+                    x = was orelse continue;
+                }
                 d.deleteFile(self.io, nameOf(&buf, x)) catch {};
                 continue;
             }
-            x.size = st.size;
-            x.mtime = st.mtime.nanoseconds;
             try list.append(self.gpa, x);
         }
+        if (last) |x| try list.append(self.gpa, x);
         const gone = try victims(self.gpa, list.items, self.budget, keep);
         defer self.gpa.free(gone);
         for (gone) |x| d.deleteFile(self.io, nameOf(&buf, x)) catch {};

@@ -192,3 +192,112 @@ test "scheduler: a restore point is not written while its chat sits in a slot, n
         try testing.expectEqual(x.written, s.cache.spilled > 0);
     }
 }
+
+/// How many tokens the files of the store hold, ascending.
+fn files(gpa: std.mem.Allocator, dir: []const u8) ![]u64 {
+    var out: std.ArrayList(u64) = .empty;
+    errdefer out.deinit(gpa);
+    var d = try std.Io.Dir.cwd().openDir(testing.io, dir, .{ .iterate = true });
+    defer d.close(testing.io);
+    var it = d.iterate();
+    while (try it.next(testing.io)) |f| if (@import("../engine/conv_store.zig").parseName(f.name)) |e| try out.append(gpa, e.n);
+    std.mem.sort(u64, out.items, {}, std.sort.asc(u64));
+    return out.toOwnedSlice(gpa);
+}
+
+test "scheduler: an idle chat leaves its own file, its system text's and the point before the last message" {
+    const gpa = testing.allocator;
+    var rig: sch.Rig = undefined;
+    try rig.init(gpa, false);
+    defer rig.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    var store = ConvStore.init(testing.io, gpa, dir, 1, 1 << 40);
+    store.min_tokens = 256;
+    store.turn = 251;
+    var set = rig.settings();
+    set.conv = &store;
+    set.prefill_chunk = 256;
+    set.max_context = 8192;
+    set.turn = 251;
+    var slots = try Slots.init(gpa, &rig.model, set, 2, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 512, .prefix_budget = 1 << 40, .prefix_every = 256 });
+    defer s.destroy();
+    try s.start();
+    // turns of [251, role]: 245 the system text, 246 a person, 247 the model, 248 a tool
+    var chat: std.ArrayList(u32) = .empty;
+    defer chat.deinit(gpa);
+    const Turn = struct {
+        fn add(to: *std.ArrayList(u32), role: u32, n: usize) !void {
+            try to.appendSlice(testing.allocator, &.{ 251, role });
+            for (2..n) |i| try to.append(testing.allocator, @intCast((i * 13 + to.items.len * 7) % 240 + 1));
+        }
+    };
+    try Turn.add(&chat, 245, 300);
+    var said: usize = 0;
+    var last: usize = 0; // the chat's file from the pause before
+    // three pauses: after one message, two more, one more
+    for ([_][]const u32{ &.{ 246, 248 }, &.{ 246, 248, 246, 248 }, &.{246} }, 0..) |stage, k| {
+        s.pause();
+        s.opts.conv_idle_ns = std.math.maxInt(u64) / 4;
+        s.unpause();
+        for (stage) |role| {
+            if (role == 246) said = chat.items.len;
+            try Turn.add(&chat, role, 330);
+            try chat.appendSlice(gpa, &.{ 251, 247 });
+            var one = [_]sch.Client{.{ .prompt = chat.items, .max = 2 }};
+            defer one[0].got.deinit(gpa);
+            try sch.runAll(s, &rig.model, &one);
+            try testing.expectEqual(@as(?anyerror, null), one[0].err);
+            try chat.appendSlice(gpa, one[0].got.items);
+        }
+        const filed = chat.items.len - 2; // (the end of the prompt)
+        s.pause();
+        var before: usize = 0; // the last point before what the person wrote last
+        for (s.cache.entries.items) |e| if (e.len <= said) {
+            before = @max(before, e.len);
+        };
+        const points = s.cache.entries.items.len;
+        s.opts.conv_idle_ns = 0;
+        s.unpause();
+        for (0..20_000) |_| {
+            s.pause();
+            const left = s.cache.entries.items.len;
+            s.unpause();
+            if (left == 0) break;
+            std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
+        } else return error.NotReleased;
+        s.saver.wait();
+        const got = try files(gpa, dir);
+        defer gpa.free(got);
+        if (k == 1) try testing.expect(points > 3 and before > last);
+        try testing.expectEqualSlices(u64, switch (k) {
+            0 => &.{ 300, filed },
+            1 => &.{ 300, last, before, filed }, // (the older one goes at the next pause)
+            else => &.{ 300, last, filed },
+        }, got);
+        last = filed;
+    }
+    s.stop();
+    // another question to the same system text, and the last message written anew
+    for ([_]usize{ 300, said }, [_]bool{ true, false }) |keep, first| {
+        var p: std.ArrayList(u32) = .empty;
+        defer p.deinit(gpa);
+        try p.appendSlice(gpa, chat.items[0..keep]);
+        try p.appendSlice(gpa, &.{ 251, 246, 99, 98, 97, 251, 247 });
+        var b = try Session.init(gpa, &rig.model, null);
+        defer b.deinit();
+        b.conv = &store;
+        const got = try b.generate(gpa, p.items, 3, null, .{});
+        defer gpa.free(got);
+        try testing.expect(if (first) b.reused_tokens == 300 else b.reused_tokens > 300);
+        var fresh = try Session.init(gpa, &rig.model, null);
+        defer fresh.deinit();
+        const want = try fresh.generate(gpa, p.items, 3, null, .{});
+        defer gpa.free(want);
+        try testing.expectEqualSlices(u32, want, got);
+    }
+}

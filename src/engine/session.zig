@@ -406,8 +406,8 @@ pub const Session = struct {
         fn put(p: *anyopaque, snap: Snapshot) void {
             const x: *Inside = @ptrCast(@alignCast(p));
             const pc = x.ss.prefixes.?;
-            pc.aside = x.ss.asideAt(x.prompt, snap.pos);
-            defer pc.aside = false;
+            x.ss.say(pc, x.prompt, snap.pos);
+            defer pc.aside, pc.base = .{ false, false };
             pc.adopt(snap, x.prompt[0..snap.pos], .periodic) catch {};
         }
     };
@@ -473,16 +473,17 @@ pub const Session = struct {
     pub fn share(self: *Session, prompt: []const u32, kind: prefix_cache.Kind) void {
         if (self.st.kv_codec != self.kv_base) return;
         const pc = self.prefixes.?;
-        pc.aside = self.asideAt(prompt, self.st.pos);
-        defer pc.aside = false;
+        self.say(pc, prompt, self.st.pos);
+        defer pc.aside, pc.base = .{ false, false };
         pc.putKind(&self.st, prompt[0..self.st.pos], kind) catch {};
     }
 
-    /// Whether prompt[0..pos] is of no use to another chat: past the system text of one that
-    /// nobody goes on with.
-    fn asideAt(self: *const Session, prompt: []const u32, pos: usize) bool {
-        if (self.aside == .no) return false;
-        return pos > if (self.turn) |t| prefix_cache.turnMarks(prompt, t)[1] else 0;
+    /// Tell the cache what prompt[0..pos] is, put next: the end of the system text, or of no use to
+    /// another chat (past it, in one that nobody goes on with).
+    fn say(self: *const Session, pc: *prefix_cache.Cache, prompt: []const u32, pos: usize) void {
+        const sys = if (self.turn) |t| prefix_cache.turnMarks(prompt, t)[1] else 0;
+        pc.base = pos == sys;
+        pc.aside = self.aside != .no and pos > sys;
     }
 
     pub const Warmed = enum { held, disk, prefilled };

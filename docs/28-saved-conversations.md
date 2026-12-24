@@ -29,7 +29,7 @@ A file is named `<hash of its tokens>-<count>.conv`. Any later prompt that exten
 one (web UI, `zn chat` after `/load`, agents, after a restart) restores the longest match
 instead of prefilling. That happens when the match holds at least 256 more tokens than
 what is in memory. Saving a longer state of the same conversation deletes the shorter
-file. `--conv-budget GB` (default: 10% of the free space on the disk holding the cache, within 2 and 20 GB, re-read at each save; 0 turns it off) keeps the newest files. A restore
+ones but two (Spill, below). `--conv-budget GB` (default: 10% of the free space on the disk holding the cache, within 2 and 20 GB, re-read at each save; 0 turns it off) keeps the newest files. A restore
 refreshes its file's mtime, so this works on `noatime` mounts. Conversations under 2048
 tokens are not saved, because each file carries about 66 MB of fixed state.
 
@@ -134,12 +134,18 @@ any prefix; read-ahead while typing uses it through `Session.share` too.
 - **Spill.** An evicted entry goes to the conversation store (same file format, same
   budget, LRU by mtime) when reading it back is estimated to beat prefill:
   `tokens / prefill_tps > 1.25 * bytes / disk_bps`, both figures running averages of what
-  was measured. Spilled files keep the shorter files of the same tokens (an edit resumes
-  from them); a later saved conversation that extends them supersedes them. A restore
+  was measured. A saved conversation supersedes the shorter files of the same tokens, all but two: the
+  one that ends with its system text, and the longest that ends before the message a person wrote
+  last. A restore
   (`Session.convRestore`) applies the same test to the tokens it would gain. An entry pushed out
   while its chat sits in a slot is not written: the chat is filed whole when it leaves. The end of a
-  system text is, and so are the points of a chat with pictures, which is not filed itself. Idle for
-  `--conv-idle` minutes, the scheduler spills the whole cache and frees its RAM.
+  system text is, and so are the points of a chat with pictures, which is not filed itself.
+- **Idle.** After `--conv-idle` minutes without a request the whole cache is freed. Beside each chat
+  only the end of its system text and the last point before the message that a person wrote last are
+  written (of a chat with pictures its longest point). Each file is a whole state (66 MB and about
+  13 KB a token), and one for every point was several times the chat's own. What it costs: to go on
+  with a chat after the pause, or to write its last message anew, is as fast as before; to edit an
+  earlier message, the chat is read again from the end of its system text on.
 - **Budget.** The default `--conv-budget` is 10% of the free space where `~/.zinc/cache`
   lives, within 2 to 20 GB, recomputed at each save; the startup line logs it. The spill
   shares this one budget with saved conversations.

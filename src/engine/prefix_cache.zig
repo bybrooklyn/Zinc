@@ -24,6 +24,10 @@ pub const Entry = struct {
     kind: Kind = .marked,
     /// Left by a chat that nobody goes on with (Session.aside): never written to disk.
     aside: bool = false,
+    /// The end of a chat's system text: new chats start from it.
+    base: bool = false,
+    /// The idle release has dealt with its file.
+    filed: bool = false,
 
     /// Eviction order, lowest first: unrestored periodic (and what a chat nobody goes on with
     /// left), unrestored marked, restored; pinned never (null).
@@ -50,6 +54,14 @@ pub fn turnMarks(prompt: []const u32, turn: u32) [2]usize {
         i = at + 1;
     }
     return m;
+}
+
+/// Where the turn starts that a person wrote last (0: none). The first turn after the system text is
+/// theirs, so it shows their role's token; the tools and the model have others.
+pub fn lastSaid(chat: []const u32, turn: u32) usize {
+    const first = turnMarks(chat, turn)[1];
+    if (first == 0 or first + 1 >= chat.len) return 0;
+    return std.mem.lastIndexOf(u32, chat, &.{ turn, chat[first + 1] }) orelse 0;
 }
 
 /// What a reload from disk costs against prefilling again (both measured as they happen).
@@ -125,15 +137,22 @@ pub const Cache = struct {
     /// Off-thread spill writer (engine/disk_saver.zig): spillOut only forks the entry
     /// there; null in tests and ZINC_SERIAL (synchronous, as before).
     saver: ?*Saver = null,
-    /// Whether an entry's chat is held whole elsewhere, and filed itself when it goes (the
-    /// scheduler's slots): then a routine eviction does not write the entry.
-    held_whole: ?struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, e: *const Entry) bool } = null,
+    /// What the chats in the scheduler's slots say of an entry (null: every entry is worth its file).
+    chats: ?struct {
+        ctx: *anyopaque,
+        /// Its chat is held whole, and filed itself when it goes: a routine eviction does not write it.
+        held: *const fn (ctx: *anyopaque, e: *const Entry) bool,
+        /// The idle release writes it.
+        idle: *const fn (ctx: *anyopaque, e: *const Entry) bool,
+    } = null,
     /// Cost figures learned from finished spills, off-thread (a finished spill notes
     /// its bytes and time here on the helper thread).
     spill_cost: @import("disk_saver.zig").CostSink = .{},
     cost: Cost = .{},
     /// What is put now comes from such a chat (Entry.aside).
     aside: bool = false,
+    /// What is put now is the end of a system text (Entry.base).
+    base: bool = false,
     spilled: u64 = 0,
     reuse_hits: [3]u64 = @splat(0), // by Source
     reuse_tokens: [3]u64 = @splat(0),
@@ -274,6 +293,7 @@ pub const Cache = struct {
         if (!std.mem.eql(u32, e.tokens, tokens)) return false;
         e.used = c.clock;
         if (!c.aside) e.aside = false; // another chat has the same start
+        if (c.base) e.base = true;
         if (kind == .marked and e.kind == .periodic) e.kind = .marked; // a turn end outranks the cadence put that came first
         return true;
     }
@@ -325,7 +345,7 @@ pub const Cache = struct {
         errdefer c.gpa.destroy(e);
         const own = try c.gpa.dupe(u32, tokens);
         errdefer c.gpa.free(own);
-        e.* = .{ .tokens = own, .hash = h, .snap = snap, .bytes = bytesOf(&snap), .used = c.clock, .len = tokens.len, .kind = kind, .aside = c.aside };
+        e.* = .{ .tokens = own, .hash = h, .snap = snap, .bytes = bytesOf(&snap), .used = c.clock, .len = tokens.len, .kind = kind, .aside = c.aside, .base = c.base };
         try c.pages.ensureUnusedCapacity(c.gpa, @intCast(pageCount(&e.snap)));
         try c.addLen(tokens.len); // before anything is published: an entry match cannot reach is not kept
         try c.by_key.put(c.gpa, .{ .hash = h, .len = tokens.len }, e);
@@ -432,13 +452,13 @@ pub const Cache = struct {
     /// would only prune the file again. Nor is a point of a chat that sits in its slot.
     fn removeAt(c: *Cache, at: usize, prune: bool) void {
         const e = c.entries.items[at];
-        const whole = prune and if (c.held_whole) |h| h.f(h.ctx, e) else false;
+        const whole = prune and if (c.chats) |h| h.held(h.ctx, e) else false;
         if (!whole and !(prune and e.kind == .periodic and c.extended(e))) c.spillOut(e, prune);
         c.evictions += 1;
         c.remove(at);
     }
 
-    fn extended(c: *const Cache, e: *const Entry) bool {
+    pub fn extended(c: *const Cache, e: *const Entry) bool {
         for (c.entries.items) |x| if (x.len > e.len and std.mem.eql(u32, x.tokens[0..e.len], e.tokens)) return true;
         return false;
     }
@@ -491,14 +511,23 @@ pub const Cache = struct {
         c.spilled += 1;
     }
 
-    /// The idle release: every entry but the pinned one goes, the worthwhile ones to disk.
-    /// With a saver only as many as its queue takes now: the rest go at a later sweep
-    /// (shrinkTo(0) would drop those past the queue's bound unwritten).
+    /// The idle release: every entry but the pinned one goes. To disk only the few that `chats` asks for: each
+    /// file is a whole state, and one for every point was eight times the chat's own (12-24). With a saver
+    /// as many as its queue takes now: the rest at a later sweep, before anything is dropped.
     pub fn releaseIdle(c: *Cache) void {
-        while (c.entries.items.len > 0) {
-            if (c.saver) |sv| if (sv.full()) return;
-            if (!c.evict(null, false)) return; // an explicit release keeps every checkpoint
+        for (c.entries.items) |e| {
+            if (e.filed or e.kind == .pinned) continue;
+            if (if (c.chats) |h| h.idle(h.ctx, e) else true) {
+                if (c.saver) |sv| if (sv.full()) return;
+                c.spillOut(e, false);
+            }
+            e.filed = true;
         }
+        while (c.lowest(null)) |at| {
+            c.evictions += 1;
+            c.remove(at);
+        }
+        for (c.entries.items) |e| e.filed = false;
     }
 
     /// Free memory down to `budget` bytes (the governor, lite mode, idle release), spilling
