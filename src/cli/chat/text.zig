@@ -6,6 +6,7 @@ const std = @import("std");
 pub const sep = "   ";
 
 pub fn seqLen(b: u8) usize {
+    if (b < 0x80) return 1;
     return std.unicode.utf8ByteSequenceLength(b) catch 1;
 }
 
@@ -158,6 +159,7 @@ fn emoji(cp: u21) bool {
 
 /// Width of one UTF-8 sequence (invalid bytes count as 1).
 pub fn seqWidth(s: []const u8) usize {
+    if (s.len == 1 and s[0] < 0x80) return @intFromBool(s[0] >= 0x20 and s[0] != 0x7f); // most of all text
     const cp = std.unicode.utf8Decode(s) catch return 1;
     return cpWidth(cp);
 }
@@ -210,6 +212,7 @@ test "widths and incomplete tails" {
     try std.testing.expectEqual(@as(usize, 6), width("✅⚡❌"));
     try std.testing.expectEqual(@as(usize, 2), width("☺♥")); // text-presentation: narrow
     try std.testing.expectEqual(@as(usize, 1), width("e\u{301}"));
+    for (0..256) |c| try std.testing.expectEqual(if (c < 0x80) cpWidth(@intCast(c)) else 1, seqWidth(&.{@intCast(c)}));
     try std.testing.expectEqualStrings("a", completePrefix("a\xe6\x97"));
     try std.testing.expectEqualStrings("a日", completePrefix("a日"));
     try std.testing.expectEqual(@as(usize, 1), prev("a日", 4));
