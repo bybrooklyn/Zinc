@@ -21,14 +21,20 @@ fn stop(c: u8) bool {
     return c == '"' or c == '\\' or c < 0x20;
 }
 
-/// The escape of a byte: its length, and its text.
-const Esc = struct { n: u8, t: [6]u8 };
-const escapes = blk: {
-    var e: [256]Esc = @splat(.{ .n = 0, .t = @splat(0) });
+/// The escape of each byte that needs one: its text, and how long that is.
+const esc: struct { text: [256][8]u8, len: [256]u8 } = blk: {
+    var t: [256][8]u8 = @splat(@splat(0));
+    var n: [256]u8 = @splat(0);
     const hex = "0123456789abcdef";
-    for (0..0x20) |c| e[c] = .{ .n = 6, .t = "\\u00".* ++ [2]u8{ hex[c >> 4], hex[c & 15] } };
-    for ([_][2]u8{ .{ '"', '"' }, .{ '\\', '\\' }, .{ 8, 'b' }, .{ 12, 'f' }, .{ '\n', 'n' }, .{ '\r', 'r' }, .{ '\t', 't' } }) |x| e[x[0]] = .{ .n = 2, .t = [2]u8{ '\\', x[1] } ++ "    ".* };
-    break :blk e;
+    for (0..0x20) |c| {
+        t[c] = "\\u00".* ++ [4]u8{ hex[c >> 4], hex[c & 15], 0, 0 };
+        n[c] = 6;
+    }
+    for ([_][2]u8{ .{ '"', '"' }, .{ '\\', '\\' }, .{ 8, 'b' }, .{ 12, 'f' }, .{ '\n', 'n' }, .{ '\r', 'r' }, .{ '\t', 't' } }) |x| {
+        t[x[0]] = [2]u8{ '\\', x[1] } ++ @as([6]u8, @splat(0));
+        n[x[0]] = 2;
+    }
+    break :blk .{ .text = t, .len = n };
 };
 
 /// The buffer that a writer has to have here, or grow.
@@ -39,34 +45,31 @@ pub fn chars(w: *Writer, s: []const u8) Writer.Error!void {
     var i: usize = 0;
     while (i < s.len) {
         const out = try w.writableSliceGreedy(min_buffer);
-        const end = out.len - (N + 6); // a vector and an escape fit behind every place before it
         var o: usize = 0;
-        while (o <= end and i + N <= s.len) {
+        // whole vectors are copied, also where only a part of one counts: what follows writes over the rest
+        while (i + 2 * N <= s.len and out.len - o >= min_buffer) : (i += N) {
             const v: V = s[i..][0..N].*;
-            out[o..][0..N].* = v;
-            const m = stops(v);
-            if (m == 0) {
-                i += N;
-                o += N;
-                continue;
+            var m = stops(v);
+            var at: usize = 0;
+            while (m != 0) : (m &= m - 1) {
+                const k = @ctz(m);
+                out[o..][0..N].* = s[i + at ..][0..N].*;
+                o += k - at;
+                const c = s[i + k];
+                out[o..][0..8].* = esc.text[c];
+                o += esc.len[c];
+                at = k + 1;
             }
-            const k = @ctz(m);
-            i += k;
-            o += k;
-            // (a line's end and the tabs of the next come together)
-            while (i < s.len and stop(s[i]) and o + 6 <= out.len) : (i += 1) {
-                const e = &escapes[s[i]];
-                out[o..][0..6].* = e.t;
-                o += e.n;
-            }
+            out[o..][0..N].* = s[i + at ..][0..N].*;
+            o += N - at;
         }
-        if (i + N > s.len) while (i < s.len and o + 6 <= out.len) : (i += 1) {
-            if (stop(s[i])) {
-                const e = &escapes[s[i]];
-                out[o..][0..6].* = e.t;
-                o += e.n;
+        if (i + 2 * N > s.len) while (i < s.len and out.len - o >= 8) : (i += 1) {
+            const c = s[i];
+            if (stop(c)) {
+                out[o..][0..8].* = esc.text[c];
+                o += esc.len[c];
             } else {
-                out[o] = s[i];
+                out[o] = c;
                 o += 1;
             }
         };
@@ -116,7 +119,16 @@ pub fn text(a: std.mem.Allocator, v: Value) error{OutOfMemory}![]const u8 {
 
 /// What std.json.parseFromSliceLeaky(Value, a, s, .{}) gives: nothing of it points into `s`.
 pub fn parse(a: std.mem.Allocator, s: []const u8) !Value {
-    var p: Parser = .{ .a = a, .s = s };
+    return read(a, s, false);
+}
+
+/// The same for as long as `s` stands: strings without escapes are parts of it.
+pub fn view(a: std.mem.Allocator, s: []const u8) !Value {
+    return read(a, s, true);
+}
+
+fn read(a: std.mem.Allocator, s: []const u8, lent: bool) !Value {
+    var p: Parser = .{ .a = a, .s = s, .lent = lent };
     if (p.all()) |v| return v else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
     return std.json.parseFromSliceLeaky(Value, a, s, .{});
 }
@@ -125,6 +137,7 @@ pub fn parse(a: std.mem.Allocator, s: []const u8) !Value {
 const Parser = struct {
     a: std.mem.Allocator,
     s: []const u8,
+    lent: bool = false, // strings may point into `s`
     i: usize = 0,
     depth: usize = 0,
 
@@ -249,7 +262,8 @@ const Parser = struct {
         if (i == p.s.len) return error.Other;
         if (p.s[i] == '"') {
             p.i = i + 1;
-            return p.a.dupe(u8, try whole(p.s[from..i]));
+            const t = try whole(p.s[from..i]);
+            return if (p.lent) t else p.a.dupe(u8, t);
         }
         // with escapes: it does not get longer than it stands here
         var end = i;
@@ -350,6 +364,7 @@ fn both(a: std.mem.Allocator, s: []const u8) !void {
     } else |_| {}
     const v = parse(a, s) catch |e| return std.testing.expectError(e, want);
     try same(v, try want);
+    try same(try view(a, s), v);
     var out: Writer.Allocating = .init(a); // and written again
     try value(&out.writer, v);
     try std.testing.expectEqualStrings(try std.json.Stringify.valueAlloc(a, v, .{}), out.written());

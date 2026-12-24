@@ -413,7 +413,7 @@ const Stream = struct {
             if (!std.mem.startsWith(u8, l, "data: ")) continue; // keep-alives
             const d = l[6..];
             if (std.mem.eql(u8, d, "[DONE]")) return true;
-            const v = js.parse(s.ev.allocator(), d) catch continue;
+            const v = js.view(s.ev.allocator(), d) catch continue;
             if (v != .object) continue;
             if (errorIn(v)) |m| return s.r.fail("{s}", .{m});
             if (v.object.get("timings")) |t| if (t == .object) s.timings(t.object);
@@ -441,7 +441,7 @@ const Stream = struct {
     /// A zinc event: reading and writing -> how far it is; tool_start -> live line; tool_end -> summary; tool_approval -> prompt + POST.
     fn zincEvent(s: *Stream, json: []const u8) !void {
         const a = s.ev.allocator();
-        const v = js.parse(a, json) catch return;
+        const v = js.view(a, json) catch return;
         if (v != .object) return;
         const o = v.object;
         const typ = str(o.get("type")) orelse return;

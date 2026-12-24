@@ -265,7 +265,7 @@ pub const Convo = struct {
             try j.objectField("role");
             try j.write("system");
             try j.objectField("content");
-            try quoted(j, c.system);
+            try quoted(j, c.system, false);
             try j.endObject();
         }
         for (c.msgs.items) |*m| try writeInto(j, m, false);
@@ -456,16 +456,19 @@ pub fn writeMsg(w: *std.Io.Writer, m: *const Msg, whole: bool) !void {
     try writeInto(&j, m, whole);
 }
 
-/// `j.write` of a text, many bytes at a time.
-fn quoted(j: *std.json.Stringify, s: []const u8) !void {
-    if (!std.unicode.utf8ValidateSlice(s)) return j.write(s);
+/// `j.write` of a text, many bytes at a time. `sure`: it is UTF-8.
+fn quoted(j: *std.json.Stringify, s: []const u8, sure: bool) !void {
+    if (!sure and !std.unicode.utf8ValidateSlice(s)) return j.write(s);
     try j.beginWriteRaw();
-    try js.string(j.writer, s);
+    try j.writer.writeByte('"');
+    try js.chars(j.writer, s);
+    try j.writer.writeByte('"');
     j.endWriteRaw();
 }
 
 pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
     const w = j.writer;
+    const sure = !whole and @import("wire.zig").sure(m);
     const said_ = if (whole) m.content else m.sent();
     try j.beginObject();
     try j.objectField("role");
@@ -494,7 +497,7 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
         try j.objectField("type");
         try j.write("text");
         try j.objectField("text");
-        try quoted(j, said_);
+        try quoted(j, said_, sure);
         try j.endObject();
         try j.endArray();
     } else if (m.shed) {
@@ -503,10 +506,10 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
         if (std.unicode.utf8ValidateSlice(said_)) try js.chars(w, said_) else try std.json.Stringify.encodeJsonStringChars(said_, .{}, w);
         try w.writeAll("\\n[Its picture is no longer in this chat.]\"");
         j.endWriteRaw();
-    } else try quoted(j, said_);
+    } else try quoted(j, said_, sure);
     if (m.role == .assistant and m.reasoning.len > 0 and (whole or !m.mute)) {
         try j.objectField("reasoning_content");
-        try quoted(j, m.reasoning);
+        try quoted(j, m.reasoning, sure);
     }
     if (m.calls.len > 0) {
         try j.objectField("tool_calls");
@@ -522,7 +525,7 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
             try j.objectField("name");
             try j.write(x.name);
             try j.objectField("arguments");
-            try quoted(j, x.args);
+            try quoted(j, x.args, sure);
             try j.endObject();
             try j.endObject();
         }
@@ -538,7 +541,7 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
         try j.objectField("sum");
         try j.write(x.sum);
         try j.objectField("show");
-        try quoted(j, x.show);
+        try quoted(j, x.show, false);
         try j.objectField("ok");
         try j.write(x.ok);
         try j.objectField("ms");

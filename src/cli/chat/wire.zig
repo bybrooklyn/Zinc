@@ -10,7 +10,12 @@ const Msg = convo.Msg;
 const Writer = std.Io.Writer;
 
 /// What a message takes in a request, and for which of its texts that was counted.
-pub const Len = struct { of: u64 = 0, n: usize = 0 };
+pub const Len = struct { of: u64 = 0, n: usize = 0, utf8: bool = false };
+
+/// Its texts are UTF-8: that was seen when it was counted.
+pub fn sure(m: *const Msg) bool {
+    return m.wire.utf8 and m.wire.of == key(m);
+}
 
 /// Its texts are never changed in place, only others put there: where they lie says enough.
 fn key(m: *const Msg) u64 {
@@ -30,7 +35,9 @@ fn lenOf(m: *Msg) usize {
         j.beginArray() catch unreachable; // it takes everything
         const before = d.fullCount();
         convo.writeInto(&j, m, false) catch unreachable;
-        m.wire = .{ .of = k, .n = @intCast(d.fullCount() - before) };
+        var good = std.unicode.utf8ValidateSlice(m.sent()) and std.unicode.utf8ValidateSlice(m.reasoning);
+        for (m.calls) |x| good = good and std.unicode.utf8ValidateSlice(x.args);
+        m.wire = .{ .of = k, .n = @intCast(d.fullCount() - before), .utf8 = good };
     }
     return m.wire.n;
 }
