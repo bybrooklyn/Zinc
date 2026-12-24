@@ -12,6 +12,7 @@ pub const S = struct {
     pub const IFDIR = 0o040000;
 };
 pub const DT = c.DT;
+pub const F_OK = 0;
 pub const X_OK = 1;
 pub const POLL = c.POLL;
 pub const SHUT = c.SHUT;
