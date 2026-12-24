@@ -7,6 +7,7 @@ const State = @import("state.zig").State;
 const KvCodec = @import("state.zig").KvCodec;
 const Snapshot = @import("snapshot.zig").Snapshot;
 const conv_file = @import("conv_file.zig");
+const conv_store = @import("conv_store.zig");
 const shutdown = @import("../sys/shutdown.zig");
 
 const key_tokens = 512;
@@ -65,13 +66,14 @@ pub fn write(io: std.Io, a: std.mem.Allocator, dir: []const u8, snap: *const Sna
     return size;
 }
 
-/// Keep the newest `keep` states; each is a few hundred MB.
+/// Keep the newest `keep` states, and of those what fits a tenth of the free space (the newest always).
+/// Serve counts them into the budget of the saved chats, too (conv_store.zig, trim).
 const keep = 8;
 
 fn prune(io: std.Io, a: std.mem.Allocator, dir: []const u8) !void {
     var d = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
     defer d.close(io);
-    const F = struct { name: []u8, t: i96 };
+    const F = struct { name: []u8, t: i96, size: u64 };
     var files: std.ArrayList(F) = .empty;
     defer {
         for (files.items) |f| a.free(f.name);
@@ -86,15 +88,19 @@ fn prune(io: std.Io, a: std.mem.Allocator, dir: []const u8) !void {
         const tmp = std.mem.indexOf(u8, e.name, ".state.") != null and std.mem.endsWith(u8, e.name, ".new");
         if (tmp and now - st.mtime.nanoseconds > std.time.ns_per_hour) d.deleteFile(io, e.name) catch {};
         if (!std.mem.endsWith(u8, e.name, ".state")) continue;
-        try files.append(a, .{ .name = try a.dupe(u8, e.name), .t = st.mtime.nanoseconds });
+        try files.append(a, .{ .name = try a.dupe(u8, e.name), .t = st.mtime.nanoseconds, .size = st.size });
     }
-    if (files.items.len <= keep) return;
     std.mem.sort(F, files.items, {}, struct {
         fn newer(_: void, x: F, y: F) bool {
             return x.t > y.t;
         }
     }.newer);
-    for (files.items[keep..]) |f| d.deleteFile(io, f.name) catch {};
+    var held: u64 = 0;
+    const most = conv_store.autoBudget(conv_store.freeBytes(dir));
+    for (files.items, 0..) |f, i| {
+        held += f.size;
+        if (i >= keep or (i > 0 and held > most)) d.deleteFile(io, f.name) catch {};
+    }
 }
 
 /// If a saved state's tokens start `prompt`, load it into `st` (freshly reset), whose KV then has
@@ -104,7 +110,9 @@ pub fn load(io: std.Io, a: std.mem.Allocator, dir: []const u8, st: *State, promp
     if (st.kv_f32 or prompt.len <= key_tokens) return null;
     const p = try path(a, dir, prompt, variant);
     defer a.free(p);
-    return conv_file.loadAny(io, a, p, st, prompt, variant) catch null;
+    const n = conv_file.loadAny(io, a, p, st, prompt, variant) catch null;
+    if (n != null) conv_store.touch(io, p); // used: not the oldest any more
+    return n;
 }
 
 /// `groups` whole index groups and `tail_n` more tokens must make `n` tokens for one group
@@ -204,6 +212,36 @@ test "disk cache: save then load through the file, in each KV codec" {
         try std.testing.expectError(error.FileNotFound, d.access(io, "a.state.1f.new", .{}));
         try d.access(io, "b.qpk.new", .{});
         try d.deleteFile(io, "b.qpk.new");
+    }
+    { // a few large ones are limited in bytes, too: 2 GiB here (files with nothing in them)
+        const was = conv_store.freeBytes;
+        defer conv_store.freeBytes = was;
+        conv_store.freeBytes = struct {
+            fn none(_: []const u8) u64 {
+                return 0;
+            }
+        }.none;
+        var d = try std.Io.Dir.cwd().openDir(io, dir, .{});
+        defer d.close(io);
+        for ([_][]const u8{ "a.state", "b.state", "c.state" }, 1..) |name, t| {
+            const f = try d.createFile(io, name, .{});
+            defer f.close(io);
+            try f.setLength(io, 3 << 29);
+            try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = @as(i96, @intCast(t)) * std.time.ns_per_s } } });
+        }
+        try save(io, gpa, dir, &st, prompt[0..n], 2);
+        try d.access(io, "c.state", .{}); // 1.5 GiB, the newest of them
+        for ([_][]const u8{ "a.state", "b.state" }) |name| try std.testing.expectError(error.FileNotFound, d.access(io, name, .{}));
+        var dst = try State.init(gpa, &model);
+        defer dst.deinit();
+        // one that is used is not the oldest any more
+        const p = try path(gpa, dir, &prompt, 2);
+        defer gpa.free(p);
+        const f = try std.Io.Dir.cwd().openFile(io, p, .{ .mode = .read_write });
+        try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = 1 } } });
+        f.close(io);
+        try std.testing.expectEqual(@as(?usize, n), try load(io, gpa, dir, &dst, &prompt, 2));
+        try std.testing.expect((try std.Io.Dir.cwd().statFile(io, p, .{})).mtime.nanoseconds > std.time.ns_per_hour);
     }
 }
 

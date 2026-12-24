@@ -191,6 +191,7 @@ pub const Session = struct {
     }
 
     pub fn deinit(self: *Session) void {
+        self.unfile();
         if (self.snap) |*sn| sn.deinit();
         if (self.gdn_rd) |*r| r.deinit();
         self.snap_tokens.deinit(self.gpa);
@@ -212,6 +213,12 @@ pub const Session = struct {
         if (self.snap) |*sn| sn.release(); // and its KV pages with them
         self.img_hashes.clearRetainingCapacity();
         self.reused_tokens = 0;
+        self.unfile();
+    }
+
+    /// The state filed is no longer the one held.
+    fn unfile(self: *Session) void {
+        if (self.conv_saved > 0) if (self.conv) |cs| cs.hold(self, null);
         self.conv_saved = 0;
     }
 
@@ -223,6 +230,7 @@ pub const Session = struct {
         // failed: not tried again for this state (cut short by a stop: still pending)
         self.conv.?.save(&self.snap.?, self.snap_tokens.items) catch |e| if (e == error.Interrupted) return;
         self.conv_saved = n;
+        self.conv.?.hold(self, self.conv.?.entryOf(self.snap.?.codec, self.snap_tokens.items));
     }
 
     /// Whether saveConv has a state to file.
@@ -612,7 +620,7 @@ pub const Session = struct {
         try self.snap.?.save(&self.st);
         self.snap_tokens.clearRetainingCapacity();
         try self.snap_tokens.appendSlice(self.gpa, prompt);
-        self.conv_saved = 0;
+        self.unfile();
         // only after real work: a routine turn that added a little should not rewrite 300 MB
         if (self.disk) |d| if (prompt.len - start >= 1024) {
             if (d.saver) |sv| sv.offer(&self.st, prompt, d.dir, d.variant) else disk_cache.save(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch {};

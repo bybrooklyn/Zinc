@@ -485,6 +485,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     settings.disk = .{ .io = io, .dir = try std.fmt.allocPrint(arena, "{s}/{s}/cache", .{ home, config.dataDirName(io, home) }), .variant = variant };
     settings.conv = try conv_setup.store(io, arena, gpa, home, variant, conv_gb);
     if (settings.conv) |cv| try out.print("zn serve: saved conversations and spilled prefixes: {d} GB budget ({s}, {s})\n", .{ cv.budget >> 30, cv.dir, if (cv.auto) "10% of the disk's free space, 2-20 GB" else "--conv-budget" });
+    if (settings.conv) |cv| cv.trim(); // what an older version left, or a disk that has filled since
     settings.gpu = gpu;
     // adaptive VRAM (docs/26 §11): a cache with no slots yet still made, to grow later
     const adapt_on = gpu != null and adaptOn();

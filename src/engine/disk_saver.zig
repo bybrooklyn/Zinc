@@ -206,6 +206,7 @@ pub const Saver = struct {
                 s.mutex.unlock(s.io);
                 if (disk_cache.write(s.io, s.gpa, j.dir, &j.snap, j.tokens, j.variant)) |_| {
                     _ = s.saves.fetchAdd(1, .monotonic);
+                    if (s.store) |st| st.trim(); // one budget with the chats' files
                 } else |_| _ = s.failed.fetchAdd(1, .monotonic);
                 s.free(&j);
                 s.mutex.lockUncancelable(s.io);

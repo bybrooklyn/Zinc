@@ -116,12 +116,12 @@ test "conv: victims go oldest first, never the file just saved while others rema
         .{ .hash = 3, .n = 1, .size = 10, .mtime = 5 }, // just saved (an old clock)
         .{ .hash = 4, .n = 1, .size = 10, .mtime = 20 },
     };
-    const v = try store_zig.victims(testing.allocator, &files, 20, files[2]);
+    const v = try store_zig.victims(testing.allocator, &files, 20, files[2], &.{});
     defer testing.allocator.free(v);
     try testing.expectEqual(@as(usize, 2), v.len);
     try testing.expectEqual(@as(u64, 2), v[0].hash);
     try testing.expectEqual(@as(u64, 4), v[1].hash);
-    const none = try store_zig.victims(testing.allocator, &files, 40, files[0]);
+    const none = try store_zig.victims(testing.allocator, &files, 40, files[0], &.{});
     defer testing.allocator.free(none);
     try testing.expectEqual(@as(usize, 0), none.len);
     try testing.expectEqual(@as(?Entry, null), store_zig.parseName("0123-4.conv"));
@@ -347,4 +347,48 @@ test "conv: a saved file is readable by its owner only" {
     const e = (try it.next(testing.io)).?;
     const mode = (try d.statFile(testing.io, e.name, .{})).permissions.toMode();
     try testing.expectEqual(@as(u32, 0), @as(u32, @intCast(mode)) & 0o077);
+}
+
+/// A file of `size` bytes (a hole, no blocks) last used at `t` seconds.
+fn hole(d: std.Io.Dir, name: []const u8, size: u64, t: i96) !void {
+    const io = testing.io;
+    const f = try d.createFile(io, name, .{});
+    defer f.close(io);
+    try f.setLength(io, size);
+    try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = t * std.time.ns_per_s } } });
+}
+
+fn there(d: std.Io.Dir, name: []const u8) bool {
+    _ = d.statFile(testing.io, name, .{}) catch return false;
+    return true;
+}
+
+test "conv: one budget for the chats' files and the long prompts' states, never an open chat's or the last" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "conv");
+    var conv = try tmp.dir.openDir(io, "conv", .{});
+    defer conv.close(io);
+    const dir = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/conv", .{tmp.sub_path});
+    defer testing.allocator.free(dir);
+    var s = Store.init(io, testing.allocator, dir, 1, 250);
+    const open = "00000000000000c0-7.conv";
+    const old = [_][]const u8{ "00000000000000a0.state", "00000000000000d0.state" };
+    const chats = [_][]const u8{ "00000000000000b0-9.conv", "00000000000000e0-9.conv" };
+    try hole(conv, open, 100, 5);
+    try hole(tmp.dir, old[0], 100, 10);
+    try hole(conv, chats[0], 100, 20);
+    try hole(conv, chats[1], 100, 30);
+    try hole(tmp.dir, old[1], 100, 40);
+    try hole(tmp.dir, "00000000000000f0.stat", 100, 1); // not ours
+    var who: u8 = 0;
+    s.hold(&who, store_zig.parseName(open).?);
+    s.trim(); // 500 bytes for 250: the three oldest that may go
+    try testing.expect(there(conv, open) and there(tmp.dir, old[1]) and there(tmp.dir, "00000000000000f0.stat"));
+    try testing.expect(!there(tmp.dir, old[0]) and !there(conv, chats[0]) and !there(conv, chats[1]));
+    s.hold(&who, null); // that chat has moved on
+    s.budget = 0;
+    s.trim();
+    try testing.expect(!there(conv, open) and there(tmp.dir, old[1]));
 }

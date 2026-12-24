@@ -25,6 +25,7 @@ fn realFree(path: []const u8) u64 {
     return if (fs.stat(fs.existing(path))) |s| s.free else auto_max * 10;
 }
 
+/// A file: its tokens' hash and count. n 0: a long prompt's state (disk_cache.zig), one directory up.
 pub const Entry = struct { hash: u64, n: u64, size: u64 = 0, mtime: i96 = 0 };
 
 pub const Store = struct {
@@ -40,9 +41,39 @@ pub const Store = struct {
     turn: ?u32 = null,
     /// The budget follows the disk (autoBudget), looked at again at each save.
     auto: bool = false,
-    lock: std.atomic.Mutex = .unlocked, // one budget pass at a time
+    lock: std.atomic.Mutex = .unlocked, // one budget pass at a time; guards open
+    /// The files of the chats that are open: the budget never takes them.
+    open: [32]?Open = @splat(null),
     saves: std.atomic.Value(u64) = .init(0),
     loads: std.atomic.Value(u64) = .init(0),
+
+    const Open = struct { who: *const anyopaque, e: Entry };
+
+    /// `who` (a slot's session) has the state of the file `e`; null: no longer.
+    pub fn hold(self: *Store, who: *const anyopaque, e: ?Entry) void {
+        while (!self.lock.tryLock()) std.atomic.spinLoopHint();
+        defer self.lock.unlock();
+        for (&self.open) |*x| if (x.* != null and x.*.?.who == who) {
+            x.* = null;
+        };
+        const f = e orelse return;
+        for (&self.open) |*x| if (x.* == null) {
+            x.* = .{ .who = who, .e = f };
+            return;
+        };
+    }
+
+    pub fn entryOf(self: *const Store, codec: KvCodec, tokens: []const u32) Entry {
+        return .{ .hash = keyHash(self.seed(codec), tokens), .n = tokens.len };
+    }
+
+    /// Keep the budget now: at serve's start, and after a long prompt's state was written.
+    pub fn trim(self: *Store) void {
+        while (!self.lock.tryLock()) std.atomic.spinLoopHint();
+        defer self.lock.unlock();
+        if (self.auto) self.budget = autoBudget(freeBytes(self.dir));
+        self.prune(&.{}, null, .bf16, false) catch {};
+    }
 
     /// Tests: called after each finished save, on the thread that wrote it, with the
     /// file's bytes and the save's wall time (like disk_cache.on_save).
@@ -131,7 +162,7 @@ pub const Store = struct {
 
     fn saveWith(self: *Store, snap: *const Snapshot, tokens: []const u32, prune_shorter: bool) !bool {
         const t0 = std.Io.Timestamp.now(self.io, .awake).nanoseconds;
-        const e: Entry = .{ .hash = keyHash(self.seed(snap.codec), tokens), .n = tokens.len };
+        const e = self.entryOf(snap.codec, tokens);
         var buf: [64]u8 = undefined;
         const final = try std.fmt.allocPrint(self.gpa, "{s}/{s}", .{ self.dir, nameOf(&buf, e) });
         defer self.gpa.free(final);
@@ -165,7 +196,8 @@ pub const Store = struct {
         return true;
     }
 
-    fn prune(self: *Store, tokens: []const u32, keep: Entry, codec: KvCodec, prune_shorter: bool) !void {
+    /// `keep`: just written, the state after `tokens` (null: none was).
+    fn prune(self: *Store, tokens: []const u32, keep: ?Entry, codec: KvCodec, prune_shorter: bool) !void {
         var d = try std.Io.Dir.cwd().openDir(self.io, self.dir, .{ .iterate = true });
         defer d.close(self.io);
         var list: std.ArrayList(Entry) = .empty;
@@ -187,7 +219,7 @@ pub const Store = struct {
             x.size = st.size;
             x.mtime = st.mtime.nanoseconds;
             // a shorter state of this conversation: the new file covers it
-            if (prune_shorter and x.n < keep.n and x.n != base and keyHash(self.seed(codec), tokens[0..@intCast(x.n)]) == x.hash) {
+            if (prune_shorter and x.n < tokens.len and x.n != base and keyHash(self.seed(codec), tokens[0..@intCast(x.n)]) == x.hash) {
                 const was = last;
                 if (x.n <= said and (was == null or x.n > was.?.n)) {
                     last = x;
@@ -199,30 +231,54 @@ pub const Store = struct {
             try list.append(self.gpa, x);
         }
         if (last) |x| try list.append(self.gpa, x);
-        const gone = try victims(self.gpa, list.items, self.budget, keep);
+        var up = if (std.mem.eql(u8, std.fs.path.basename(self.dir), "conv")) std.Io.Dir.cwd().openDir(self.io, std.fs.path.dirname(self.dir) orelse ".", .{ .iterate = true }) catch null else null;
+        defer if (up) |*u| u.close(self.io);
+        if (up) |u| try states(self.io, self.gpa, u, &list);
+        var safe: [32]Entry = undefined;
+        var n: usize = 0;
+        for (self.open) |o| if (o) |x| {
+            safe[n] = x.e;
+            n += 1;
+        };
+        const gone = try victims(self.gpa, list.items, self.budget, keep, safe[0..n]);
         defer self.gpa.free(gone);
-        for (gone) |x| d.deleteFile(self.io, nameOf(&buf, x)) catch {};
+        for (gone) |x| (if (x.n == 0) up.? else d).deleteFile(self.io, nameOf(&buf, x)) catch {};
     }
 };
 
-/// Oldest first, the files to delete so the rest fit `budget`; `keep` (just saved) goes last.
-pub fn victims(a: std.mem.Allocator, files: []Entry, budget: u64, keep: Entry) ![]Entry {
-    const Ctx = struct {
-        keep: Entry,
-        fn older(c: @This(), x: Entry, y: Entry) bool {
-            const xk = x.hash == c.keep.hash and x.n == c.keep.n;
-            const yk = y.hash == c.keep.hash and y.n == c.keep.n;
-            if (xk != yk) return yk;
+/// The long prompts' states in `d`.
+fn states(io: std.Io, a: std.mem.Allocator, d: std.Io.Dir, list: *std.ArrayList(Entry)) !void {
+    var it = d.iterate();
+    while (try it.next(io)) |f| {
+        if (f.name.len != 22 or !std.mem.endsWith(u8, f.name, ".state")) continue;
+        const hash = std.fmt.parseInt(u64, f.name[0..16], 16) catch continue;
+        const st = d.statFile(io, f.name, .{}) catch continue;
+        try list.append(a, .{ .hash = hash, .n = 0, .size = st.size, .mtime = st.mtime.nanoseconds });
+    }
+}
+
+fn same(x: Entry, y: Entry) bool {
+    return x.hash == y.hash and x.n == y.n;
+}
+
+/// Oldest first, the files to delete so the rest fit `budget`. Never `keep` (just saved; null: the
+/// one used last), nor those of `open` chats, also where they alone are more than the budget.
+pub fn victims(a: std.mem.Allocator, files: []Entry, budget: u64, keep: ?Entry, open: []const Entry) ![]Entry {
+    std.mem.sort(Entry, files, {}, struct {
+        fn older(_: void, x: Entry, y: Entry) bool {
             return x.mtime < y.mtime;
         }
-    };
-    std.mem.sort(Entry, files, Ctx{ .keep = keep }, Ctx.older);
+    }.older);
+    const last = keep orelse if (files.len > 0) files[files.len - 1] else return &.{};
     var total: u64 = 0;
     for (files) |f| total += f.size;
     var out: std.ArrayList(Entry) = .empty;
     errdefer out.deinit(a);
     for (files) |f| {
         if (total <= budget) break;
+        if (same(f, last) or for (open) |o| {
+            if (same(f, o)) break true;
+        } else false) continue;
         try out.append(a, f);
         total -= f.size;
     }
@@ -234,7 +290,7 @@ pub fn keyHash(seed: u64, tokens: []const u32) u64 {
 }
 
 pub fn nameOf(buf: *[64]u8, e: Entry) []const u8 {
-    return std.fmt.bufPrint(buf, "{x:0>16}-{d}.conv", .{ e.hash, e.n }) catch unreachable;
+    return (if (e.n == 0) std.fmt.bufPrint(buf, "{x:0>16}.state", .{e.hash}) else std.fmt.bufPrint(buf, "{x:0>16}-{d}.conv", .{ e.hash, e.n })) catch unreachable;
 }
 
 pub fn parseName(name: []const u8) ?Entry {
@@ -244,7 +300,7 @@ pub fn parseName(name: []const u8) ?Entry {
     return .{ .hash = hash, .n = n };
 }
 
-fn touch(io: std.Io, path: []const u8) void {
+pub fn touch(io: std.Io, path: []const u8) void {
     const f = std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write }) catch return;
     defer f.close(io);
     f.setTimestampsNow(io) catch {};

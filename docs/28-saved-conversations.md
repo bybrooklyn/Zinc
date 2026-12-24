@@ -150,7 +150,10 @@ any prefix; read-ahead while typing uses it through `Session.share` too.
   earlier message, the chat is read again from the end of its system text on.
 - **Budget.** The default `--conv-budget` is 10% of the free space where `~/.zinc/cache`
   lives, within 2 to 20 GB, recomputed at each save; the startup line logs it. The spill
-  shares this one budget with saved conversations.
+  shares this one budget with saved conversations, and so do the states of long prompts beside them
+  (`~/.zinc/cache/*.state`, 8 at most). The file unused for longest goes first, at a save and at the
+  server's start, never that of a chat that is open or the one used last. A chat whose file is gone
+  has lost nothing: when you go on with it, it is read again once.
 - **Stats.** `/health` `prefix_cache`: entries, bytes, budget, hits, puts, evictions,
   spilled, misses, and `reuse` by source (`slot`, `shared`, `disk`) with hits and tokens.
   The request log line ends with `from slot|shared|disk` when a prefix was reused.
