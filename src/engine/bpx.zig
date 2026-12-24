@@ -42,6 +42,8 @@ pub const Layer = struct {
     /// Null only for hand-built test/bench layers, where cacheable() computes it on
     /// the spot; attach (layerAt) always sets it.
     cacheable_: ?bool = null,
+    /// Needs matvec_mix.cu's kernels (mixedKernels), set with cacheable_.
+    mix_: bool = false,
 };
 
 /// A checked bitplane file: its layout (its own expert plan) and rotation seed, if rotated.
@@ -101,6 +103,7 @@ pub fn attachMix(model: *Model, files: []const []const u8, want: Plan) !void {
         }
         var lay: Layer = .{ .gu = gu, .dn = dn, .rot = if (cs[0].seed) |sd| try rot.Rot.init(a, sd, li, cs[0].l.hidden, cs[0].l.inter) else null };
         lay.cacheable_ = computeCacheable(lay);
+        lay.mix_ = mixedKernels(lay);
         layer.moe.bp = lay;
     }
 }
@@ -121,6 +124,7 @@ pub fn layerAt(a: std.mem.Allocator, bytes: []const u8, l: Layout, li: usize, se
     const m = try layerMats(a, l, li, bytes);
     var lay: Layer = .{ .gu = m[0], .dn = m[1], .rot = if (seed) |sd| try rot.Rot.init(a, sd, li, l.hidden, l.inter) else null };
     lay.cacheable_ = computeCacheable(lay);
+    lay.mix_ = mixedKernels(lay);
     return lay;
 }
 
@@ -128,13 +132,13 @@ pub fn layerAt(a: std.mem.Allocator, bytes: []const u8, l: Layout, li: usize, se
 fn cpuOnly(k: Kind) bool {
     return switch (k) {
         .q8, .tcq3 => true,
-        .bp2, .bp3, .q4, .q6, .q8s, .tcq4 => false,
+        .bp2, .bp3, .q4, .q6, .q8s, .tcq4, .tcq3r => false,
     };
 }
 
 /// Formats only the CUDA kernels (xexact.cuh) decode: Vulkan (moe.comp), HIP and Metal do not.
 fn cudaOnly(k: Kind) bool {
-    return k == .q6 or k == .q8s or k == .tcq4;
+    return k == .q6 or k == .q8s or k == .tcq4 or k == .tcq3r;
 }
 
 /// Whether the backend in use decodes q6 and q8s: CUDA, or not chosen yet (plan sizing runs
@@ -145,11 +149,27 @@ fn wideBackend() bool {
 
 fn computeCacheable(l: Layer) bool {
     if (l.gu.len == 0) return false;
+    var uniform = true;
+    var pairs = true; // every expert wholly tcq3r or wholly tcq4: the mixed kernels take both in one launch
     for (l.gu, l.dn) |g, d| {
-        if (g.kind != l.gu[0].kind or d.kind != l.dn[0].kind) return false;
+        if (g.kind != l.gu[0].kind or d.kind != l.dn[0].kind) uniform = false;
+        if (!g.kind.rowTrellis() or d.kind != g.kind) pairs = false;
         if (cpuOnly(g.kind) or cpuOnly(d.kind)) return false;
     }
-    return true;
+    if (l.gu[0].kind == .tcq3r or l.dn[0].kind == .tcq3r) uniform = uniform and l.gu[0].kind.rowTrellis() and l.dn[0].kind.rowTrellis();
+    return uniform or pairs;
+}
+
+/// Whether the VRAM cache runs the layer on matvec_mix.cu's kernels: it has a tcq3r matrix, or experts of two formats.
+/// (tcq3r beside another format than tcq4 stays on the CPU: computeCacheable's caller asks this for cacheable layers.)
+pub fn mixedKernels(l: Layer) bool {
+    for (l.gu, l.dn) |g, d| if (g.kind == .tcq3r or d.kind == .tcq3r or g.kind != l.gu[0].kind or d.kind != l.dn[0].kind) return true;
+    return false;
+}
+
+/// Which of a mixed layer's two formats expert e has: 1 tcq4 beside tcq3r experts, else 0 (a uniform layer).
+pub fn slotClass(l: Layer, e: usize) u1 {
+    return @intFromBool(l.mix_ and l.gu[e].kind == .tcq4);
 }
 
 /// Layer li's matrices in `bytes` (a whole file of layout l; tcq3 reads its table from the header).
@@ -167,11 +187,11 @@ pub fn layerMats(a: std.mem.Allocator, l: Layout, li: usize, bytes: []const u8) 
 
 /// Whether the VRAM cache can serve the layer exactly as stored. The GPU slots hold the
 /// layer's widest codes and the cache's kernels run one layer's formats for every expert,
-/// so a layer mixing formats between experts (or carrying q8/tcq3) stays on the CPU;
-/// q6 and q8s are cached on CUDA only.
+/// so a layer mixing formats between experts (or carrying q8/tcq3) stays on the CPU, but for
+/// tcq3r and tcq4 experts side by side; q6, q8s and the row trellises are cached on CUDA only.
 pub fn cacheable(l: Layer) bool {
     if (!(l.cacheable_ orelse computeCacheable(l))) return false;
-    // (a cacheable layer is uniform in kind) q6 and q8s only where the backend decodes them
+    // q6, q8s and the row trellises only where the backend decodes them (experts of two formats are both row trellises)
     return wideBackend() or !(cudaOnly(l.gu[0].kind) or cudaOnly(l.dn[0].kind));
 }
 
@@ -284,6 +304,7 @@ pub fn fillPlan(gpa: std.mem.Allocator, pool: ?*Pool, model: *const Model, cal_i
     var l = Layout.forModel(model);
     l.plan = plan.*;
     if (l.plan.trellis(l.layers, l.experts)) return bad("tcq3 is quantized by GPTQ only (zn quant --gptq --bitplane)");
+    for (0..l.layers) |li| for (0..l.experts) |e| if (l.guKind(li, e).rowTrellis() or l.dnKind(li, e).rowTrellis()) return bad("tcq3r and tcq4 are quantized by GPTQ only");
     const cal = if (seed != null) null else cal_in;
     const I2 = 2 * l.inter;
     const gu_d = try gpa.alloc(u8, l.guTiles() * (l.hidden / G) * Kind.q8.tileBytes());

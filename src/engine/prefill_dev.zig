@@ -1418,8 +1418,12 @@ fn cacheSrc(d: *Dev, m: *const Model, x: *const xpf.XPf) ?xpf.CacheSrc {
             const a: *xcache.XCache = @ptrCast(@alignCast(ctx));
             return a.waitFills();
         }
+        fn tight(ctx: *anyopaque, li: usize) bool {
+            const a: *xcache.XCache = @ptrCast(@alignCast(ctx));
+            return a.tight(li);
+        }
     };
-    return .{ .ctx = xcch, .held = Ad.held, .held_share = Ad.share, .ready = Ad.ready };
+    return .{ .ctx = xcch, .held = Ad.held, .held_share = Ad.share, .ready = Ad.ready, .tight = Ad.tight };
 }
 
 test "chunk buffers that run out of memory partway are all freed" {
