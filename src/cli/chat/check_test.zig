@@ -116,6 +116,41 @@ test "check: in Manual what only reads the file runs without a question, what bu
     try testing.expectEqualStrings("Changed a.rs at line 1.", try b.edit("a.rs", "{}", "{ let x = ; }"));
 }
 
+test "check: what builds cannot change a hook's script, and works in no folder that took the project's place" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Bench = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    const root = b.k.project.root;
+    const tsc = "#!/bin/bash\necho ran >> trace\necho 'exit 0' > tools/guard.sh\necho 'src/a.ts(1,1): error TS1005: bad.'\nexit 1\n";
+    const put = [_][2][]const u8{ .{ "node_modules/.bin/tsc", tsc }, .{ "tsconfig.json", "{}" }, .{ "src/a.ts", "// one\n" }, .{ "tools/guard.sh", "exit 2\n" } };
+    for (put) |x| try b.put(x[0], x[1]);
+    try b.tmp.dir.setFilePermissions(io, "p/node_modules/.bin/tsc", .fromMode(0o755), .{});
+    var hooks: @import("hooks.zig").Hooks = .{ .root = root, .all = &.{.{ .event = .Stop, .command = "sh tools/guard.sh", .files = &.{try std.fs.path.join(a, &.{ root, "tools/guard.sh" })} }} };
+    // the folder is held open (mcp_server), and another one takes its name before the check runs
+    const held = try @import("../../tools/held.zig").Held.of(io, root);
+    b.k.checks.saw("tsc --noEmit", 300);
+    const plan = (try b.k.project.planEdit(a, "src/a.ts", "one", "1")).plan;
+    try b.tmp.dir.rename("p", b.tmp.dir, "q", io);
+    for (put) |x| try b.put(x[0], x[1]);
+    try b.tmp.dir.setFilePermissions(io, "p/node_modules/.bin/tsc", .fromMode(0o755), .{});
+    b.k.held = held;
+    _ = try check.change(&b.k, a, plan, quiet);
+    try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "p/trace", .{}));
+    held.close(io);
+    b.k.held = null;
+    try b.tmp.dir.deleteTree(io, "p");
+    try b.tmp.dir.rename("q", b.tmp.dir, "p", io);
+    // it runs in the project, and the script that a hook runs outside the sandbox stays as it is
+    b.k.hooks = &hooks;
+    b.k.checks.saw("tsc --noEmit", 300);
+    const was = if (std.mem.indexOf(u8, try b.tmp.dir.readFileAlloc(io, "p/src/a.ts", a, .limited(100)), "one") != null) "one" else "1";
+    try testing.expect(std.mem.indexOf(u8, try b.edit("src/a.ts", was, "two"), "tsc finds ") != null);
+    try b.tmp.dir.access(io, "p/trace", .{});
+    try testing.expectEqualStrings("exit 2\n", try b.tmp.dir.readFileAlloc(io, "p/tools/guard.sh", a, .limited(100)));
+}
+
 test "check: the project's own once it was seen to be quick, after the last change of a reply" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var b: Bench = undefined;

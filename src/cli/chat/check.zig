@@ -345,6 +345,8 @@ fn see(c: *Coder, a: Allocator, cmd: []const u8, h: How, sink: Sink) !?Seen {
         .tmp = c.tmp,
         .look = h.look,
         .over = h.over,
+        .fixed = if (c.hooks) |k| try k.scripts(a) else &.{}, // as in run_command: a build may run the project's own code
+        .held = c.held,
         .out = .all,
         .held = c.held,
         .fixed = if (c.hooks) |x| try x.scripts(a) else &.{},
