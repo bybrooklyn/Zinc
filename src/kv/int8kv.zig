@@ -44,6 +44,38 @@ pub fn decodeRow(row: []const u8, out: []f32) void {
     }
 }
 
+/// decodeRow's values, rounded to BF16 (to even).
+pub fn toBf16Row(row: []const u8, out: []u16) void {
+    const n = out.len;
+    std.debug.assert(row.len == rowBytes(n) and n % blk == 0);
+    for (0..n / blk) |g| {
+        const c: @Vector(blk, i8) = @bitCast(row[g * blk ..][0..blk].*);
+        const f = @as(@Vector(blk, f32), @floatFromInt(c)) * @as(@Vector(blk, f32), @splat(scaleAt(row, n, g)));
+        const u: @Vector(blk, u32) = @bitCast(f);
+        const S = @Vector(blk, u5);
+        const odd = (u >> @as(S, @splat(16))) & @as(@Vector(blk, u32), @splat(1));
+        const up = (u + @as(@Vector(blk, u32), @splat(0x7fff)) + odd) >> @as(S, @splat(16));
+        out[g * blk ..][0..blk].* = @as(@Vector(blk, u16), @truncate(up));
+    }
+}
+
+test "int8 rows to BF16: decodeRow, rounded as f32ToBf16 rounds" {
+    const f32ToBf16 = @import("../pack/safetensors.zig").f32ToBf16;
+    var prng = std.Random.DefaultPrng.init(5);
+    var x: [256]f32 = undefined;
+    var row: [rowBytes(256)]u8 = undefined;
+    var f: [256]f32 = undefined;
+    var got: [256]u16 = undefined;
+    for (0..500) |i| {
+        for (&x) |*v| v.* = prng.random().floatNorm(f32) * std.math.pow(f32, 10, @as(f32, @floatFromInt(i % 12)) - 6);
+        if (i % 7 == 0) @memset(x[32..64], 0);
+        encodeRow(&x, &row);
+        decodeRow(&row, &f);
+        toBf16Row(&row, &got);
+        for (f, got) |v, g| try std.testing.expectEqual(f32ToBf16(v), g);
+    }
+}
+
 pub fn dotRow(a: []const f32, row: []const u8) f32 {
     const n = a.len;
     var sum: f32 = 0;

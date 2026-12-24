@@ -33,7 +33,7 @@ pub fn childEnv(a: std.mem.Allocator, env: []const rpc.KV) !std.process.Environ.
     return map;
 }
 
-pub fn spawn(a: std.mem.Allocator, io: std.Io, cmd: []const u8, args: []const []const u8, env: []const rpc.KV) !Stdio {
+pub fn spawn(a: std.mem.Allocator, io: std.Io, cmd: []const u8, args: []const []const u8, env: []const rpc.KV, cwd: ?[]const u8) !Stdio {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(a);
     try argv.append(a, cmd);
@@ -43,6 +43,7 @@ pub fn spawn(a: std.mem.Allocator, io: std.Io, cmd: []const u8, args: []const []
     const child = try std.process.spawn(io, .{
         .argv = argv.items,
         .environ_map = &map,
+        .cwd = if (cwd) |d| .{ .path = d } else .inherit,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .pipe,

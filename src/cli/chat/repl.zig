@@ -14,9 +14,24 @@ const stats_line = @import("stats.zig");
 const Renderer = @import("render.zig").Renderer;
 const Convo = convo_zig.Convo;
 const saved = @import("saved.zig");
+const shorten = @import("shorten.zig");
+const takeback = @import("takeback.zig");
+const btw = @import("btw.zig");
+const trim = @import("trim.zig");
+const journal = @import("journal.zig");
+const clip = @import("clip.zig");
+const panel = @import("panel.zig");
+const helper = @import("helper.zig");
+const coder_zig = @import("coder.zig");
+const shell_zig = @import("../../tools/shell.zig");
+const skills_zig = @import("skills.zig");
+const mcp_zig = @import("mcp.zig");
+const find_zig = @import("find.zig");
 const diag = @import("diag.zig");
 const Store = @import("../../server/conv_store.zig").Store;
 const think_level = @import("../../tok/think_level.zig");
+const picture = @import("../../tools/picture.zig");
+const Attached = @import("attach.zig").Attached;
 
 pub const Info = struct {
     model: []const u8 = "",
@@ -47,7 +62,7 @@ pub const Backend = union(enum) {
             inline else => |e| e.limit(),
         };
     }
-    fn vision(b: Backend) bool {
+    pub fn vision(b: Backend) bool {
         return switch (b) {
             inline else => |e| e.hasVision(),
         };
@@ -73,6 +88,9 @@ pub const Backend = union(enum) {
 
 const Knobs = struct { params: *sampler.SampleParams, seed: *?u64, max: *usize };
 
+/// Thinking tokens for a step after the first, when the level is auto.
+const step_think = 512;
+
 pub const Chat = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -86,18 +104,27 @@ pub const Chat = struct {
     /// The user-set part of the system prompt (--system / /system); the instructions
     /// are appended to it by setSystemText, so /clear keeps both without doubling.
     system_user: []const u8 = "",
-    image: ?struct { b64: []u8, mime: []const u8 } = null,
+    /// the pictures of the messages to come
+    attached: Attached,
     /// notes, errors and the status line (stderr for one-shot replies)
     log: *std.Io.Writer,
     log_color: bool,
     /// no "ok" after settings (applying command-line flags)
     quiet: bool = false,
     /// a desktop notification after replies over notify.min_ns
+    own_screen: bool = true, // the conversation on a screen that is gone when it ends (screen.zig)
     notify: bool = false,
     /// The conversation store (saved.zig); null: nothing is saved.
     store: ?*Store = null,
     conv_id: ?[]u8 = null,
     conv_title: []const u8 = "",
+    last_file: []const u8 = "", // which conversation each folder had last (last.zig)
+    told_plan: bool = false, // the model was last told that plan mode is on
+    step_level: ?think_level.Level = null, // for the next reply only
+    recovered: usize = 0, // the last messages came from journal.zig
+    journaled: usize = 0, // messages of the running exchange that are on disk (journal.zig)
+    shortened: usize = 0, // how often room was made: places in the conversation from before mean nothing then
+    pasted: convo_zig.Pasted = .{}, // in this session, for the judge
     /// What the store holds of convo.msgs (by position) and of the system prompt.
     saved: std.ArrayList(saved.Saved) = .empty,
     saved_system: ?saved.Saved = null,
@@ -108,32 +135,81 @@ pub const Chat = struct {
     /// headless -p: the Headless collector textSink records refused steps into (null off -p)
     headless_refused: ?*@import("headless.zig").Headless = null,
 
-    /// The system prompt as sent: the user's part, then the project instructions.
+    /// The project's tools (coder.zig); null: a plain chat.
+    coder: ?*coder_zig.Coder = null,
+    coder_text: []const u8 = "",
+    skills: skills_zig.Skills = .{},
+    mcp: mcp_zig.Here = .{},
+    /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
+    to: ?turn.Sink = null,
+    /// A message the user finished while the exchange ran (loop.zig), owned by the caller.
+    /// nobody looks at the window (loop.zig)
+    away: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool } = null,
+    /// what was said and done so far, for a side question from the box's thread
+    account: []u8 = "",
+    account_mu: std.Io.Mutex = .init,
+    steer: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?@import("editor.zig").Line } = null,
+    /// this exchange: when it began, and the calls it ran
+    t0: i96 = 0,
+    steps: usize = 0,
+    /// -p --max-turns: replies an exchange may take (0: no limit).
+    max_replies: usize = 0,
+    /// what /undo and /redo go back to besides the files
+    back: takeback.Back = .{},
+
+    pub fn sink(c: *Chat) turn.Sink {
+        return c.to orelse c.disp.sink();
+    }
+
+    /// Work in this folder: its tools join the server's, their rules the system prompt.
+    pub fn useProject(c: *Chat, k: *coder_zig.Coder, rules: []const u8) void {
+        c.coder = k;
+        c.coder_text = rules;
+        k.skills = &c.skills;
+        c.eng.remote.project = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0 });
+    }
+
+    /// The system prompt as sent: the user's part, the project tools' rules, the skills, the project instructions.
     pub fn setSystemText(c: *Chat, user: []const u8) !void {
         const duped = try c.gpa.dupe(u8, user);
         c.gpa.free(c.system_user);
         c.system_user = duped;
         const u = std.mem.trim(u8, c.system_user, " \t\r\n");
         const p = std.mem.trim(u8, c.instructions.text, " \t\r\n");
-        const joined = if (u.len == 0) p else if (p.len == 0 or std.mem.indexOf(u8, u, p) != null) u else try std.mem.concat(c.gpa, u8, &.{ u, "\n\n", p });
-        defer if (joined.ptr != u.ptr and joined.ptr != p.ptr) c.gpa.free(joined);
-        try c.convo.setSystem(joined);
+        const parts = [_][]const u8{ u, c.coder_text, if (c.coder != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p };
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(c.gpa);
+        for (parts) |x| if (x.len > 0) {
+            if (joined.items.len > 0) try joined.appendSlice(c.gpa, "\n\n");
+            try joined.appendSlice(c.gpa, x);
+        };
+        try c.convo.setSystem(joined.items);
     }
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, eng: Backend, out: *std.Io.Writer, color: bool) Chat {
-        return .{ .gpa = gpa, .io = io, .eng = eng, .convo = .init(gpa), .disp = .{ .out = out, .io = io, .color = color, .gpa = gpa }, .log = out, .log_color = color };
+        return .{ .gpa = gpa, .io = io, .eng = eng, .attached = .{ .gpa = gpa, .io = io }, .convo = .init(gpa), .disp = .{ .out = out, .io = io, .color = color, .gpa = gpa }, .log = out, .log_color = color };
     }
 
     pub fn deinit(c: *Chat) void {
+        c.gpa.free(c.account);
         c.gpa.free(c.system_user);
-        if (c.image) |img| c.gpa.free(img.b64);
+        c.attached.deinit();
         c.disp.deinit();
         c.convo.deinit();
         c.newConversation();
+        c.pasted.clear(c.gpa);
     }
 
-    /// The next save starts a new stored conversation.
+    /// The next save starts a new stored conversation, and nothing leads back to this one.
     pub fn newConversation(c: *Chat) void {
+        c.back.drop(c.gpa);
+        c.reset();
+        if (c.coder) |k| k.project.undo.leave();
+    }
+
+    /// The next save starts a new stored conversation. The chat goes on (shorten.zig): what came
+    /// into it, what the user allowed and the loaded skills stay.
+    pub fn storeAnew(c: *Chat) void {
         if (c.conv_id) |id| c.gpa.free(id);
         if (c.conv_title.len > 0) c.gpa.free(c.conv_title);
         c.conv_id = null;
@@ -150,6 +226,16 @@ pub const Chat = struct {
         }
     }
 
+    /// Another chat.
+    pub fn reset(c: *Chat) void {
+        c.storeAnew();
+        if (c.eng == .remote) c.eng.remote.web = false;
+        c.told_plan = false;
+        if (c.coder) |k| k.forget();
+        c.skills.forget();
+        c.disp.dropPictures();
+    }
+
     fn save(c: *Chat) !void {
         saved.persist(c) catch |e| try c.fail("not saved: {s}", .{@errorName(e)});
     }
@@ -161,10 +247,11 @@ pub const Chat = struct {
 
     pub fn note(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
         const w = c.log;
+        if (c.disp.docked) try c.disp.gap(.note);
         if (c.log_color) { // dim, word-wrapped to the terminal
             const s = try std.fmt.allocPrint(c.gpa, fmt, args);
             defer c.gpa.free(s);
-            var r: Renderer = .{ .out = w, .width = c.disp.width, .markdown = false, .base = "\x1b[2m" };
+            var r: Renderer = .{ .out = w, .width = c.disp.width, .margin = c.disp.margin(), .markdown = false, .base = "\x1b[2m" };
             try r.feed(s);
             try r.finish();
         } else {
@@ -177,6 +264,10 @@ pub const Chat = struct {
 
     pub fn fail(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
         const w = c.log;
+        if (c.disp.docked) {
+            try c.disp.gap(.note);
+            try w.splatByteAll(' ', c.disp.margin());
+        }
         try w.writeAll(if (c.log_color) "\x1b[31merror:\x1b[0m " else "error: ");
         const s = try std.fmt.allocPrint(c.gpa, fmt, args);
         defer c.gpa.free(s);
@@ -186,45 +277,219 @@ pub const Chat = struct {
 
     pub fn banner(c: *Chat) !void {
         const w = c.log;
-        try w.print("{s}ZInC chat{s} · {f}\n", .{ if (c.disp.color) "\x1b[1;36m" else "", if (c.disp.color) "\x1b[0m" else "", text_mod.safe(c.info.model) });
-        if (c.eng == .remote) try info.banner(c.eng.remote, c) else try c.note("experts {s} · trunk {s} · context {d} · images {s}{s}", .{
-            c.info.experts, c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off",
-            if (c.info.mtp) " · MTP drafts" else "",
+        try w.splatByteAll(' ', c.disp.margin());
+        try w.print("{s}Zinc{s} {f}\n", .{ if (c.disp.color) "\x1b[1m" else "", if (c.disp.color) "\x1b[0m" else "", text_mod.safe(c.info.model) });
+        c.disp.last = .note;
+        if (c.eng == .remote) try info.banner(c) else try c.note("experts {s}, trunk {s}, context {d}, images {s}{s}", .{
+            c.info.experts,                         c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off",
+            if (c.info.mtp) ", MTP drafts" else "",
         });
-        try c.note("/help for commands, Ctrl+D to quit", .{});
+        try mcp_zig.offer(c);
     }
 
-    /// A user message: send it with any attached image, stream the reply.
-    pub fn send(c: *Chat, msg: []const u8) !void {
-        var m: convo_zig.Msg = .{ .role = .user, .content = msg };
-        if (c.image) |img| {
-            m.image = img.b64;
-            m.mime = img.mime;
+    /// A message of the user's, with the pictures it names (attach.zig); they show under it.
+    pub fn addUser(c: *Chat, msg: []const u8, aside: bool) !void {
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const new = try c.attached.mentioned(a, msg, c.eng.vision());
+        if (new.no) |why| try c.note("{s}", .{why});
+        const got = try c.attached.take(a, new.text orelse msg, if (c.coder) |k| k.project.root else null);
+        const images = try a.alloc(convo_zig.Image, got.pics.len);
+        for (got.pics, images) |p, *i| i.* = try imageOf(a, p);
+        const planning = if (c.coder) |k| k.planning else false;
+        const note_: []const u8 = if (planning) convo_zig.plan_on else if (c.told_plan) convo_zig.plan_off else "";
+        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, note_ }), .images = images, .aside = aside });
+        c.told_plan = planning;
+        if (c.to != null or try c.disp.pictures(got.pics)) return;
+        var b: [64]u8 = undefined;
+        for (got.pics[got.noted..]) |p| try c.note("{s}, {s}", .{ p.path, p.facts(&b) });
+    }
+
+    /// A call's result as the model gets it, a picture it read with it.
+    pub fn resultOf(c: *Chat, a: std.mem.Allocator, id: []const u8, r: coder_zig.Coder.Answer) !convo_zig.Msg {
+        var m: convo_zig.Msg = .{ .role = .tool, .content = r.text, .call_id = id, .step = r.step };
+        if (r.picture) |p| {
+            if (c.eng.vision()) m.images = try a.dupe(convo_zig.Image, &.{try imageOf(a, p)}) else m.content = try std.mem.concat(a, u8, &.{ r.text, " You cannot see it: this model has no vision. The user sees it." });
         }
-        try c.convo.add(m);
-        if (c.image) |img| c.gpa.free(img.b64);
-        c.image = null;
+        return m;
+    }
+
+    fn imageOf(a: std.mem.Allocator, p: picture.Picture) !convo_zig.Image {
+        const s = try picture.send(a, p);
+        return .{ .b64 = s.b64, .mime = s.mime };
+    }
+
+    /// A user message: send it, stream the reply.
+    pub fn send(c: *Chat, msg: []const u8) !void {
+        _ = try c.madeRoom();
+        const at = c.convo.msgs.items.len;
+        const cuts = c.shortened;
+        try c.addUser(msg, false);
+        if (c.coder) |k| k.begin(saved.rowOf(c.convo.msgs.items, at));
+        c.back.forget(c.gpa);
+        c.began();
+        c.tell();
+        if (!c.disp.docked) c.disp.last = .none;
+        if (c.coder != null) try c.save(); // the message is safe before the work begins
+        defer journal.done(c);
         c.generate() catch |e| {
-            _ = c.convo.pop();
+            // once tools ran the exchange stays: the files are changed, and the model has to know
+            if (c.convo.msgs.items.len == at + 1 and c.shortened == cuts) _ = c.convo.pop() else try c.save();
             return e;
         };
     }
 
-    /// Reply to the conversation as it stands (it ends with a user message).
-    fn generate(c: *Chat) !void {
-        return c.reply(false);
+    /// The context's size from the text, until a reply counts it.
+    pub fn weigh(c: *Chat) void {
+        if (c.eng != .remote) return;
+        const r = c.eng.remote;
+        var bytes: usize = c.convo.system.len + r.project.len;
+        for (c.convo.msgs.items) |*m| bytes += m.sent().len + if (m.mute) 0 else m.reasoning.len;
+        r.last.context = bytes * 10 / 36;
+        c.disp.seedMeters(r.last.context, r.n_ctx, 0);
     }
 
-    fn reply(c: *Chat, more: bool) !void {
+    fn began(c: *Chat) void {
+        c.t0 = std.Io.Clock.awake.now(c.io).nanoseconds;
+        c.steps = 0;
+        c.disp.began();
+    }
+
+    /// Replies, and the terminal's own tools between them, until one ends without a call.
+    fn generate(c: *Chat) !void {
+        var n: usize = 1;
+        var room = true;
+        defer c.step_level = null;
+        const from = c.convo.msgs.items.len;
+        while (try c.reply(false)) : (n += 1) {
+            if (c.coder != null) journal.step(c, from);
+            // auto: the plan gets its thinking, a step after it a short look at the result
+            if (c.convo.think == .auto) c.step_level = .{ .tokens = if (c.troubled()) step_think * 3 else step_think };
+            if (try trim.run(c, trim.full(c))) try c.note("Old output set aside to stay fast: about {d}K tokens now.", .{c.eng.last().context / 1024});
+            if (n == c.max_replies) {
+                c.cut = true;
+                try c.save();
+                return c.note("stopped after {d} replies (--max-turns)", .{n});
+            }
+            if (room) room = try c.madeRoom(); // (once it failed, not at every step again)
+            try c.steered();
+        }
+        try c.startPlan();
+    }
+
+    /// The last step failed: it may think longer about the next.
+    fn troubled(c: *const Chat) bool {
+        const m = c.convo.last() orelse return false;
+        return m.role == .tool and (std.mem.indexOf(u8, m.content, "\n[exit ") != null and std.mem.indexOf(u8, m.content, "\n[exit 0]") == null);
+    }
+
+    /// The reply holds a plan: start it, change it, or go on planning.
+    fn startPlan(c: *Chat) anyerror!void {
+        const k = c.coder orelse return;
+        const ask_ = c.disp.panel orelse return;
+        const last = c.convo.last() orelse return;
+        if (!k.planning or !last.plans()) return;
+        const q = [_]panel.Question{.{ .text = "Start with this plan?", .choices = &.{
+            .{ .label = "Start in Auto", .note = "It works by itself." },
+            .{ .label = "Start in Manual", .note = "It asks before every change and command." },
+            .{ .label = "Keep planning" },
+        }, .other = "Say what should be different" }};
+        var box: panel.Panel = .init(c.gpa, "", &q);
+        defer box.deinit();
+        ask_.f(ask_.ctx, &box);
+        if (box.state != .done or box.chose(0, 2)) return;
+        const typed = try c.gpa.dupe(u8, box.words(0));
+        defer c.gpa.free(typed);
+        if (typed.len == 0) {
+            k.planning = false;
+            k.mode = if (box.chose(0, 1)) .manual else .auto;
+        }
+        const go = if (typed.len > 0) typed else "Go ahead with the plan.";
+        try c.disp.said(go);
+        try c.send(go);
+    }
+
+    /// False: there had to be room and there is none (it was said). The message or the step it
+    /// was for goes on all the same: a fifth of the context is left.
+    fn madeRoom(c: *Chat) !bool {
+        if (shorten.due(c)) shorten.run(c, "", null) catch |e| return if (e == error.ReplyFailed) false else e;
+        return true;
+    }
+
+    fn tell(c: *Chat) void {
+        if (c.away == null) return; // no box
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const s = btw.account(arena.allocator(), &c.convo) catch return;
+        const copy_ = c.gpa.dupe(u8, s) catch return;
+        c.account_mu.lockUncancelable(c.io);
+        defer c.account_mu.unlock(c.io);
+        c.gpa.free(c.account);
+        c.account = copy_;
+    }
+
+    /// What the user typed meanwhile, for the next reply to see.
+    fn steered(c: *Chat) !void {
+        c.tell();
+        const s = c.steer orelse return;
+        while (s.f(s.ctx)) |l| {
+            defer l.deinit(c.gpa);
+            const t = try l.full(c.gpa);
+            defer c.gpa.free(t);
+            try c.disp.said(l.shown);
+            try c.addUser(t, true);
+        }
+    }
+
+    /// Run the calls the last reply made; their results are the next messages.
+    /// False: the user broke in, or the model is stuck.
+    fn runCalls(c: *Chat, calls: []const convo_zig.Call) !bool {
+        const k = c.coder orelse return false;
+        const r0 = c.eng.remote;
+        k.web = k.web or r0.web;
+        for (c.convo.msgs.items) |*m| k.web = k.web or std.mem.startsWith(u8, m.content, convo_zig.ran_mark);
+        k.chat = .{ .convo = &c.convo, .server = .{ .port = r0.port, .key = r0.key }, .slots = r0.slots, .pasted = &c.pasted };
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const sk = c.sink();
+        var pics: std.ArrayList(picture.Picture) = .empty; // read one after the other: side by side
+        var go = true;
+        for (calls) |x| {
+            c.steps += 1;
+            if (!std.mem.eql(u8, x.name, "read_file")) try show(sk, &pics);
+            const r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, x.name, helper.name)) try helper.run(c, a, x, sk) else try k.call(a, x, sk);
+            if (r.picture) |p| try pics.append(a, p);
+            try c.convo.add(try c.resultOf(a, x.id, r));
+            if (r.stop or sk.stop(sk.ctx)) go = false;
+            r0.web = r0.web or k.web; // kept with the chat (saved.zig)
+        }
+        try show(sk, &pics);
+        return go;
+    }
+
+    fn show(sk: turn.Sink, pics: *std.ArrayList(picture.Picture)) !void {
+        if (pics.items.len > 0) if (sk.pictures) |f| try f(sk.ctx, pics.items);
+        pics.clearRetainingCapacity();
+    }
+
+    /// Reply to the conversation as it stands (it ends with a user message or tool results).
+    /// True: the reply called tools, they ran, and it goes on.
+    fn reply(c: *Chat, more: bool) !bool {
         if (c.eng == .remote) c.eng.remote.resumed_conv_id = c.conv_id;
         c.cut = false;
         // seed the status-line context meter from the last reply's usage
-        c.disp.seedMeters(c.eng.last().context, c.eng.limit());
+        c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);
         c.disp.begin();
-        var r = (if (more) c.eng.local.cont(c.disp.sink()) else c.eng.reply(&c.convo, c.disp.sink())) catch |e| {
+        const level = c.convo.think;
+        if (c.step_level) |l| c.convo.think = l;
+        const got = if (more) c.eng.local.cont(c.sink()) else c.eng.reply(&c.convo, c.sink());
+        c.convo.think = level;
+        var r = got catch |e| {
             c.disp.end() catch {};
             switch (e) {
-                error.ContextTooLong => try c.fail("this conversation is longer than the context ({d} tokens): /undo or /clear, or restart with {s}", .{ c.eng.limit(), if (@import("../../server/friendly_err.zig").ctx_from_ram) "more RAM (--ram N; the context is what the RAM budget holds)" else "a larger --ctx" }),
+                error.ContextTooLong => try c.fail("this conversation is longer than the context ({d} tokens): /compact, /undo or /clear, or restart with {s}", .{ c.eng.limit(), if (@import("../../server/friendly_err.zig").ctx_from_ram) "more RAM (--ram N; the context is what the RAM budget holds)" else "a larger --ctx" }),
                 error.Server => try c.fail("{s}", .{c.eng.remote.err_msg}),
                 error.ContextTooLargeForMemory => {
                     var buf: [512]u8 = undefined;
@@ -233,13 +498,15 @@ pub const Chat = struct {
                 error.OutOfMemory => try c.fail("not enough memory: free some RAM (close other apps), or try `zn chat --lite`; `zn doctor` shows what this machine can hold", .{}),
                 error.NoVision => try c.fail("this model has no vision encoder; images are refused", .{}),
                 else => try c.fail("{s}", .{@errorName(e)}),
-                error.InvalidImage => try c.fail("the image could not be read (PNG or JPEG only)", .{}),
+                error.InvalidImage => try c.fail("the image could not be read (PNG, JPEG or WebP only)", .{}),
                 error.Interrupted => try c.note("interrupted; type a new message to continue", .{}),
             }
             return error.ReplyFailed;
         };
         defer r.deinit(c.gpa);
         try c.disp.end();
+        c.disp.counted(r.stats.tokens);
+        c.disp.seedMeters(r.stats.context, c.eng.limit(), r.stats.tokPerS());
         defer c.diag.flush(c.gpa, c.log, c.log_color);
         if (more) { // onto the reply it continues
             const was = c.convo.last().?;
@@ -249,19 +516,36 @@ pub const Chat = struct {
             defer c.gpa.free(rs);
             _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
-        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning });
+        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls });
+        if (r.calls.len > 0) {
+            if (try c.runCalls(r.calls)) return true;
+            try c.save();
+            try c.note("stopped; type a new message to go on", .{});
+            return false;
+        }
         try c.save();
-        try c.status(r.stats);
+        if (c.disp.docked) {
+            c.disp.finished(stats_line.brief(&c.disp.done_buf, c.steps, @intCast(@divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - c.t0, std.time.ns_per_ms)), r.stats));
+        } else try c.status(r.stats);
         if (r.stats.truncated) {
             c.cut = true;
             try c.note("reply cut at {d} tokens — /max to raise, or type 'continue'", .{r.stats.max});
         }
-        const took = r.stats.prefill_ns + r.stats.decode_ns;
-        if (c.notify and took > notify.min_ns) {
-            var b: [96]u8 = undefined;
-            const body = std.fmt.bufPrint(&b, "reply ready: {d} tokens in {d:.0} s (prefill {d:.0} s)", .{ r.stats.tokens, @as(f64, @floatFromInt(took)) / 1e9, @as(f64, @floatFromInt(r.stats.prefill_ns)) / 1e9 }) catch "reply ready";
-            notify.send(c.io, c.gpa, "zn chat", body);
+        c.tell();
+        const took: u64 = @intCast(@max(0, std.Io.Clock.awake.now(c.io).nanoseconds - c.t0));
+        if (c.notify and took > notify.min_ns and (c.away == null or c.away.?.f(c.away.?.ctx))) {
+            const t = std.mem.trim(u8, r.text, " #*\n");
+            const one = t[0 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len];
+            notify.send(c.io, c.gpa, "Zinc is done", if (one.len > 0) text_mod.completePrefix(one[0..@min(one.len, 160)]) else "It has an answer.");
         }
+        return false;
+    }
+
+    /// Where the last exchange starts: its user message.
+    pub fn lastExchange(c: *const Chat) ?usize {
+        var i = c.convo.msgs.items.len;
+        while (i > 0) : (i -= 1) if (c.convo.msgs.items[i - 1].role == .user and !c.convo.msgs.items[i - 1].aside) return i - 1;
+        return null;
     }
 
     pub fn status(c: *Chat, s: turn.Stats) !void {
@@ -269,26 +553,87 @@ pub const Chat = struct {
         try c.note("{s}", .{stats_line.line(&buf, s, c.disp.width -| 1)});
     }
 
+    /// "!git status": the user's own command, as they would type it in their shell. What it
+    /// says stands in the chat for the next reply to see.
+    fn own(c: *Chat, cmd: []const u8) !void {
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const root = if (c.coder) |k| k.project.root else try std.process.currentPathAlloc(c.io, a);
+        const s = c.sink();
+        if (s.tool_start) |f| try f(s.ctx, try std.mem.concat(a, u8, &.{ "Running ", cmd }));
+        const r = shell_zig.run(a, c.io, .{ .root = root, .command = cmd, .cache = "", .outside = true, .timeout_s = 1800, .stop = s.stop, .stop_ctx = s.ctx }) catch |e| return c.fail("{s} did not start ({s})", .{ cmd, @errorName(e) });
+        const text = std.mem.trimEnd(u8, r.text, " \r\n");
+        try c.disp.printed(text);
+        const end = switch (r.end) {
+            .exited => if (r.code == 0) "" else try std.fmt.allocPrint(a, "exit {d}", .{r.code}),
+            .timeout => "stopped after half an hour",
+            .stopped => "stopped",
+        };
+        if (end.len > 0) try c.note("{s}", .{end});
+        try c.convo.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ convo_zig.ran_mark, "$ ", cmd, "\n", text, if (end.len > 0) "\n[" else "", end, if (end.len > 0) "]" else "" }) });
+    }
+
     /// A line typed at the prompt. False: quit.
     pub fn line(c: *Chat, text: []const u8) !bool {
-        if (cmds.parse(text)) |cmd| return c.run(cmd);
         const t = std.mem.trim(u8, text, " \t\r\n");
         if (t.len == 0) return true;
+        const cmd = cmds.parse(text);
+        if (cmd) |x| if (!cmds.isUnknown(x)) return c.run(x);
+        if (cmds.own(t)) |x| {
+            try c.own(x);
+            return true;
+        }
+        if (cmd) |x| if (c.asSkill(t) == null and (c.coder == null or !cmds.isTask(t))) return c.run(x); // it says so
         if (c.cut and std.ascii.eqlIgnoreCase(t, "continue")) return c.run(.cont);
-        c.send(if (std.mem.startsWith(u8, t, "//")) t[1..] else t) catch |e| if (e != error.ReplyFailed) return e;
+        const r = if (cmd != null) c.sendSkill(t) else c.send(if (std.mem.startsWith(u8, t, "//")) t[1..] else t);
+        r catch |e| if (e != error.ReplyFailed) return e;
         return true;
+    }
+
+    /// The skill that "/name arguments" runs.
+    fn asSkill(c: *const Chat, t: []const u8) ?usize {
+        if (t.len < 2 or t[0] != '/') return null;
+        const i = c.skills.find(t[1 .. std.mem.indexOfAny(u8, t, " \t\n") orelse t.len]) orelse return null;
+        return if (c.skills.all[i].user) i else null;
+    }
+
+    /// Send "/name arguments": the line as typed, then the skill's text. No skill: a task's
+    /// message (/review), or the line as it is.
+    pub fn sendSkill(c: *Chat, t: []const u8) !void {
+        const i = c.asSkill(t) orelse {
+            const task = if (c.coder != null) try cmds.taskOf(c.gpa, t) else null;
+            defer if (task) |x| c.gpa.free(x);
+            return c.send(task orelse t);
+        };
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const args = std.mem.trim(u8, t[1 + c.skills.all[i].name.len ..], " \t\n");
+        const body = c.skills.load(arena.allocator(), i, args) catch |e| {
+            try c.fail("{s}/SKILL.md cannot be read ({s})", .{ c.skills.all[i].dir, @errorName(e) });
+            return error.ReplyFailed;
+        };
+        try c.send(try std.mem.concat(arena.allocator(), u8, &.{ t, convo_zig.skill_mark, body }));
     }
 
     pub fn run(c: *Chat, cmd: cmds.Cmd) !bool {
         const k = c.eng.knobs();
         switch (cmd) {
-            .help => try c.log.writeAll(cmds.help),
+            .help => {
+                if (c.disp.docked) try c.disp.gap(.note);
+                try c.log.writeAll(cmds.help);
+                try c.log.flush();
+            },
             .exit => return false,
             .bad => |msg| try c.fail("{s}", .{msg}),
             .clear => {
-                try c.convo.clear();
-                c.newConversation();
-                try c.note("new conversation", .{});
+                if (c.convo.msgs.items.len > 0) {
+                    try takeback.setAside(c, .clear, c.convo.msgs.items.len);
+                    try c.note("new conversation; /undo brings the last one back", .{});
+                } else {
+                    try takeback.empty(c);
+                    try c.note("new conversation", .{});
+                }
             },
             .system => |s| {
                 if (s.len == 0) {
@@ -312,10 +657,9 @@ pub const Chat = struct {
                     return true;
                 }
                 // a server has the reply as text only: ask it to go on
-                const r = if (c.eng == .remote) c.send("go on from exactly where you stopped") else c.reply(true);
+                const r = if (c.eng == .remote) c.send("go on from exactly where you stopped") else if (c.reply(true)) |_| {} else |e| e;
                 r catch |err| if (err != error.ReplyFailed) return err;
             },
-            .now => try c.fail("nothing is running (during a reply: Ctrl+A, or type /now and Enter)", .{}),
             .temp => |v| {
                 k.params.temperature = v;
                 k.params.given |= sampler.SampleParams.given_temperature;
@@ -355,7 +699,7 @@ pub const Chat = struct {
                 try c.note("max {s} tokens for the answer (the thinking has its own budget: /think)", .{if (k.max.* == 0) "auto (131072, within the context left)" else std.fmt.bufPrint(&mb, "{d}", .{k.max.*}) catch "?"});
                 return true;
             },
-            .image => |path| try c.attach(path),
+            .image => |path| _ = try c.attach(path),
             .save => |path| {
                 const json = try c.convo.toJson(c.gpa);
                 defer c.gpa.free(json);
@@ -376,6 +720,7 @@ pub const Chat = struct {
                     return true;
                 };
                 c.newConversation();
+                if (c.eng == .remote) c.eng.remote.web = true; // whose words these are, a file cannot say
                 try c.note("loaded {d} messages", .{c.convo.msgs.items.len});
             },
             .stats => try c.stats(),
@@ -384,6 +729,16 @@ pub const Chat = struct {
                     try c.fail("nothing to retry", .{});
                     return true;
                 };
+                if (c.coder != null) { // from the user's message on, its file changes taken back
+                    const at = c.lastExchange() orelse {
+                        try c.note("The last exchange is in the summary now. /undo goes back to before it was shortened.", .{});
+                        return true;
+                    };
+                    try takeback.again(c, at);
+                    c.began();
+                    c.generate() catch |err| if (err != error.ReplyFailed) return err;
+                    return true;
+                }
                 const prev = if (last.role == .assistant) c.convo.pop() else null;
                 c.generate() catch |err| {
                     // the failed retry keeps the old reply, on any error (unless a new one was added)
@@ -391,23 +746,34 @@ pub const Chat = struct {
                     if (err != error.ReplyFailed) return err;
                 };
             },
-            .undo => {
-                var dropped: usize = 0;
-                while (c.convo.pop()) |m| {
-                    dropped += 1;
-                    if (m.role == .user) break;
+            .plan => |what| {
+                const p = c.coder orelse {
+                    try c.note("/plan works in a project folder", .{});
+                    return true;
+                };
+                if (what.len == 0) {
+                    p.planning = !p.planning;
+                    try c.note("{s}", .{if (p.planning) "Plan mode is on: it looks, asks and plans, and changes nothing. /plan or Shift+Tab ends it." else "Plan mode is off."});
+                    return true;
                 }
-                c.cut = false;
-                if (dropped > 0 and c.conv_id != null) try c.save();
-                try c.note("{s}", .{if (dropped > 0) "dropped the last exchange" else "nothing to undo"});
+                p.planning = true;
+                c.send(what) catch |e| if (e != error.ReplyFailed) return e;
             },
+            .undo => try takeback.undo(c),
+            .redo => try takeback.redo(c),
             .model => try c.model(),
+            .compact => |focus| shorten.run(c, focus, null) catch |e| if (e != error.ReplyFailed) return e,
+            .copy => try c.copy(),
+            .config => try @import("prefs.zig").run(c),
             .history => |arg| try saved.history(c, arg),
             .instructions => {
                 try c.note("project instructions ({d} file(s)):", .{c.instructions.labels.len});
                 for (c.instructions.labels) |l| try c.note("  {s}  ({d} bytes{s})", .{ l.path, l.bytes, if (l.truncated) ", cut at the cap" else "" });
                 if (c.instructions.labels.len == 0) try c.note("  (none found: AGENTS.md or CLAUDE.md from the git root to the cwd, plus ~/.config/zinc/AGENTS.md and ~/.claude/CLAUDE.md)", .{});
             },
+            .skills => try skills_zig.show(c),
+            .mcp => |arg| try mcp_zig.run(c, arg),
+            .find => |text| try find_zig.run(c, text),
         }
         const setting = cmd == .temp or cmd == .top_p or cmd == .top_k or cmd == .presence or cmd == .frequency or cmd == .repetition or cmd == .seed or (cmd == .max and cmd.max != null) or (cmd == .think and cmd.think != null);
         if (setting and !c.quiet)
@@ -415,18 +781,46 @@ pub const Chat = struct {
         return true;
     }
 
-    pub fn attach(c: *Chat, path: []const u8) !void {
-        if (!c.eng.vision()) return c.fail("this model has no vision encoder; images are refused", .{});
-        const raw = std.Io.Dir.cwd().readFileAlloc(c.io, path, c.gpa, .limited(64 << 20)) catch |err|
-            return c.fail("cannot read {s} ({s})", .{ path, @errorName(err) });
-        defer c.gpa.free(raw);
-        const mime = convo_zig.imageMime(raw) orelse return c.fail("{s} is not a PNG or JPEG", .{path});
-        const enc = std.base64.standard.Encoder;
-        const b64 = try c.gpa.alloc(u8, enc.calcSize(raw.len));
-        _ = enc.encode(b64, raw);
-        if (c.image) |img| c.gpa.free(img.b64);
-        c.image = .{ .b64 = b64, .mime = mime };
-        try c.note("attached {s} ({d} KiB); it goes with the next message", .{ path, raw.len >> 10 });
+    /// /image and --image: false when it was refused, and it was said why.
+    pub fn attach(c: *Chat, path: []const u8) !bool {
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const why = if (!c.eng.vision()) "this model has no vision encoder; images are refused" else switch (try c.attached.file(a, path, true) orelse Attached.Added{ .no = try std.fmt.allocPrint(a, "cannot read {s}", .{path}) }) {
+            .no => |why| why,
+            .ok => |k| {
+                try c.note("attached {s} ({s}); it goes with the next message", .{ path, k.facts });
+                return true;
+            },
+        };
+        try c.fail("{s}", .{why});
+        return false;
+    }
+
+    /// The last answer, or one of its code blocks, as it was written: no margin, no wrapping.
+    fn copy(c: *Chat) !void {
+        const all = for (0..c.convo.msgs.items.len) |i| {
+            const m = c.convo.msgs.items[c.convo.msgs.items.len - 1 - i];
+            if (m.role == .assistant and std.mem.trim(u8, m.content, " \n").len > 0) break std.mem.trim(u8, m.content, " \n");
+        } else return c.note("there is no answer to copy yet", .{});
+        var arena = std.heap.ArenaAllocator.init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const blocks = try clip.codeBlocks(a, all);
+        var what = all;
+        if (blocks.len > 0) if (c.disp.panel) |p| {
+            const cs = try a.alloc(panel.Choice, @min(blocks.len, panel.max_choices - 1) + 1);
+            cs[0] = .{ .label = "The whole answer" };
+            for (cs[1..], blocks[0 .. cs.len - 1]) |*x, b| x.* = .{ .label = try std.fmt.allocPrint(a, "{s}, {d} line{s}: {s}", .{ if (b.lang.len > 0) b.lang else "code", b.lines, if (b.lines == 1) "" else "s", b.first }) };
+            const q = [_]panel.Question{.{ .text = "Copy what?", .choices = cs, .other = "", .at = if (blocks.len == 1) 1 else 0 }};
+            var box: panel.Panel = .init(c.gpa, "", &q);
+            defer box.deinit();
+            p.f(p.ctx, &box);
+            if (box.state != .done) return;
+            if (box.cur[0] > 0) what = blocks[box.cur[0] - 1].text;
+        };
+        try clip.copy(c.gpa, c.io, c.disp.out, what);
+        try c.note("copied {d} line{s}", .{ std.mem.count(u8, what, "\n") + 1, if (std.mem.indexOfScalar(u8, what, '\n') == null) "" else "s" });
     }
 
     fn stats(c: *Chat) !void {
@@ -453,7 +847,7 @@ pub const Chat = struct {
         if (c.eng == .remote) return info.model(c.eng.remote, c);
         const m = c.eng.local.session.model;
         try c.note("model {s}: {d} layers, {d} experts ({d} a token), vocab {d}", .{ c.info.model, m.cfg.numLayers(), m.cfg.num_experts, m.cfg.top_k, m.cfg.vocab_size });
-        try c.note("experts {s} · trunk {s} · context {d} · images {s} · MTP {s}", .{
+        try c.note("experts {s}, trunk {s}, context {d}, images {s}, MTP {s}", .{
             c.info.experts, c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off", if (c.info.mtp) "on" else "off",
         });
     }

@@ -216,6 +216,27 @@ test "slots: with no free slot a diverged prompt picks the slot it shares the lo
     try testing.expectEqual(@as(u64, 0), sl.evictions);
 }
 
+test "slots: a side question that shares only the first token takes the oldest slot, not the chat's" {
+    var t: Tiny = undefined;
+    try t.init();
+    defer t.deinit();
+    var sl = try Slots.init(testing.allocator, &t.model, .{}, 2, std.math.maxInt(usize));
+    defer sl.deinit();
+    var chat = try conv(&.{ 11, 22, 33, 44, 55 });
+    defer chat.deinit();
+    var other = try conv(&.{ 11, 141, 59, 26, 5, 35 });
+    defer other.deinit();
+    _ = try chat.turn(&sl, .{}); // slot 0, the first in line
+    _ = try other.turn(&sl, .{});
+    _ = try chat.turn(&sl, .{});
+    const was = chat.slot.?;
+    var judge = try conv(&.{ 11, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70 });
+    defer judge.deinit();
+    _ = try judge.turn(&sl, .{});
+    try testing.expect(judge.slot.? != was);
+    try testing.expect(try chat.turn(&sl, .{}) > 0);
+}
+
 test "slots: a diverged prompt under a tight budget evicts the LRU slot, not the LCP one" {
     // The LCP pick must not break the kv-budget invariant: room for one conversation,
     // the LCP slot is the most recently used, a different slot is least recently used.

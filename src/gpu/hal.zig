@@ -379,6 +379,7 @@ fn sleepNs(ns: u64) void {
 }
 
 fn writeJitMsg() void {
+    @import("../engine/loading.zig").kernels.store(true, .release);
     if (jit_sink) |w| {
         w.writeAll(jit_msg) catch {};
     } else std.debug.print(jit_msg, .{});

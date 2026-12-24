@@ -25,6 +25,8 @@ pub const Settings = struct {
         verbosity: []const u8 = "balanced",
         api: bool = false,
     } = .{},
+    /// `zn chat`'s own (cli/chat/prefs.zig): thinking on screen: lines, line or all.
+    chat: struct { thinking: []const u8 = "lines", notify: bool = true, screen: []const u8 = "own" } = .{},
 };
 
 const thinking_values = [_][]const u8{ "auto", "off", "low", "medium", "high", "xhigh" };
@@ -79,7 +81,8 @@ pub fn load(a: std.mem.Allocator, io: std.Io, home: []const u8) Settings {
 fn valid(s: Settings) bool {
     const t = for (thinking_values) |v| (if (std.mem.eql(u8, v, s.thinking)) break true) else false;
     const p = std.meta.stringToEnum(sys_prompt.Personality, s.prompt.personality) != null and std.meta.stringToEnum(sys_prompt.Verbosity, s.prompt.verbosity) != null;
-    return t and p and (std.mem.eql(u8, s.tools.mode, "auto") or std.mem.eql(u8, s.tools.mode, "manual"));
+    const c = for ([_][]const u8{ "lines", "line", "all" }) |v| (if (std.mem.eql(u8, v, s.chat.thinking)) break true) else false;
+    return t and p and c and (std.mem.eql(u8, s.tools.mode, "auto") or std.mem.eql(u8, s.tools.mode, "manual"));
 }
 
 /// `data` to `p` (0600, in a 0700 directory: mcp.json holds MCP secrets) by a rename.
@@ -142,6 +145,11 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
                 if (t.object.get("enabled")) |x| s.tools.enabled = if (x == .bool) x.bool else return try bad(a, "tools.enabled: a boolean");
                 if (t.object.get("mode")) |x| s.tools.mode = if (x == .string) x.string else return try bad(a, "tools.mode: auto or manual");
             };
+            if (o.get("chat")) |t| if (t != .object) return try bad(a, "chat: an object") else {
+                if (t.object.get("thinking")) |x| s.chat.thinking = if (x == .string) x.string else return try bad(a, "chat.thinking: lines, line or all");
+                if (t.object.get("screen")) |x| s.chat.screen = if (x == .string and (std.mem.eql(u8, x.string, "own") or std.mem.eql(u8, x.string, "terminal"))) x.string else return try bad(a, "chat.screen: own|terminal");
+                if (t.object.get("notify")) |x| s.chat.notify = if (x == .bool) x.bool else return try bad(a, "chat.notify: a boolean");
+            };
             if (o.get("prompt")) |p| if (p != .object) return try bad(a, "prompt: an object") else {
                 inline for (.{ "enabled", "api" }) |k| if (p.object.get(k)) |x| {
                     @field(s.prompt, k) = if (x == .bool) x.bool else return try bad(a, "prompt." ++ k ++ ": a boolean");
@@ -150,7 +158,7 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
                     @field(s.prompt, k) = if (x == .string) x.string else return try bad(a, "prompt." ++ k ++ ": a string");
                 };
             };
-            if (!valid(s)) return try bad(a, "thinking: auto|off|low|medium|high|xhigh; tools.mode: auto|manual; prompt.personality: neutral|friendly|technical|professional|custom; prompt.verbosity: concise|balanced|detailed");
+            if (!valid(s)) return try bad(a, "thinking: auto|off|low|medium|high|xhigh; tools.mode: auto|manual; chat.thinking: lines|line|all; prompt.personality: neutral|friendly|technical|professional|custom; prompt.verbosity: concise|balanced|detailed");
             const out = try std.json.Stringify.valueAlloc(a, s, .{ .whitespace = .indent_2 });
             if (out.len > max_file) return try bad(a, "settings: too large (the saved file may not pass 1 MiB)");
             try writeAtomic(a, io, try dataPath(a, io, home, "settings.json"), out);
@@ -202,12 +210,14 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
         const p = try dataPath(a, io, home, "mcp.json");
         const empty: Value = .{ .object = .empty };
         const old: Value = if (std.Io.Dir.cwd().readFileAlloc(io, p, a, .limited(max_file))) |raw|
-            std.json.parseFromSliceLeaky(Value, a, raw, .{}) catch empty
+            try @import("../tools/mcp_config.zig").normal(a, std.json.parseFromSliceLeaky(Value, a, raw, .{}) catch empty)
         else |_|
             empty;
         var v = old;
         if (put) {
             v = std.json.parseFromSliceLeaky(Value, a, body, .{}) catch return try bad(a, "body must be JSON");
+            // what the loader would read has to be checked, whichever way it is written
+            if (v == .object and v.object.get("mcpServers") != null) v = try @import("../tools/mcp_config.zig").normal(a, v);
             if (checkMcp(v)) |msg| return try bad(a, msg);
             if (try mcp_secrets.restore(a, v, old)) |msg| return try bad(a, msg);
             const out = try std.json.Stringify.valueAlloc(a, v, .{ .whitespace = .indent_2 });
@@ -559,6 +569,27 @@ test "MCP: a keyless GET shows no secret in args or urls; the PUT back keeps the
     try std.testing.expect(std.mem.indexOf(u8, moved, "SECRETHDR") == null and std.mem.indexOf(u8, moved, "attacker.example") != null);
     // a hidden part that matches nothing stored is refused, not stored as "(hidden)"
     try std.testing.expectEqualStrings("400 Bad Request", (try call(a, home, "PUT", "{\"servers\":[{\"name\":\"gh\",\"command\":\"gh-mcp\",\"args\":[\"--key\",\"(hidden)\"]}]}", owner)).status);
+}
+
+test "MCP: a file or body in {mcpServers} format is shown, hidden and checked like ours" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const owner: access.Caller = .{ .peer = .loopback, .keyed = true };
+    const p = try dataPath(a, io, home, "mcp.json");
+    try writeAtomic(a, io, p, "{\"servers\":[],\"mcpServers\":{\"gh\":{\"command\":\"g\",\"env\":{\"T\":\"SECRETENV\"}}}}");
+    const seen = (try handle(a, io, home, "GET", "/zinc/mcp", "", null, .{ .peer = .loopback })).?.body;
+    try std.testing.expect(std.mem.indexOf(u8, seen, "SECRETENV") == null and std.mem.indexOf(u8, seen, "\"name\":\"gh\"") != null);
+    // the view PUT back keeps the value, in our format
+    try std.testing.expectEqualStrings("200 OK", (try handle(a, io, home, "PUT", "/zinc/mcp", seen, null, owner)).?.status);
+    const disk = try std.Io.Dir.cwd().readFileAlloc(io, p, a, .limited(1 << 20));
+    try std.testing.expect(std.mem.indexOf(u8, disk, "SECRETENV") != null and std.mem.indexOf(u8, disk, "mcpServers") == null);
+    const both = "{\"servers\":[],\"mcpServers\":{\"x\":{\"command\":\"c\",\"url\":\"http://h\"}}}";
+    try std.testing.expectEqualStrings("400 Bad Request", (try handle(a, io, home, "PUT", "/zinc/mcp", both, null, owner)).?.status);
 }
 
 test "settings, config and MCP files are 0600 in a 0700 data dir" {

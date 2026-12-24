@@ -72,7 +72,7 @@ pub fn build(b: *std.Build) void {
     lib.addCSourceFile(.{ .file = b.path("src/gpu/intel_hal.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/gpu/metal_hal.c"), .flags = native_flags }); // empty off Apple
     lib.addCSourceFile(.{ .file = b.path("src/gpu/vulkan_hal.c"), .flags = native_flags }); // empty on Apple
-    // Wuffs PNG/JPEG decoder (vendored): its own flags, not -Werror
+    // Wuffs PNG/JPEG/WebP decoder (vendored): its own flags, not -Werror
     lib.addCSourceFile(.{ .file = b.path("src/third_party/wuffs_image.c"), .flags = &.{ "-std=c99", "-O2" } });
     if (target.result.cpu.arch == .x86_64 and target.result.os.tag != .windows) { // SysV asm
         lib.addAssemblyFile(b.path("src/cpu/gemv_bp2_zen5.S"));

@@ -60,7 +60,7 @@ pub const Out = struct {
                 o.started = true;
             },
             .answer_now => {},
-            .zinc_progress => {},
+            .zinc_progress, .reading, .writing => {},
             .step => |s| {
                 if (!o.started) try o.em.webStart();
                 o.started = false;

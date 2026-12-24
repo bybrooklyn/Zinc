@@ -7,6 +7,7 @@ const std = @import("std");
 const loop = @import("../../tools/loop.zig");
 const turn = @import("turn.zig");
 const text_mod = @import("text.zig");
+const shutdown = @import("../../sys/shutdown.zig");
 const agent_turn = @import("agent_turn.zig");
 const tools_mod = @import("../../tools/tools.zig");
 const vocab_zig = @import("../../tok/grammar_vocab.zig");
@@ -40,6 +41,18 @@ pub const Deadline = struct {
     }
 };
 
+/// The time limit, and a signal, as a chat's stop.
+pub const ChatStop = struct {
+    h: *Headless,
+    d: Deadline,
+    io: std.Io,
+
+    pub fn over(ctx: *anyopaque) bool {
+        const s: *ChatStop = @ptrCast(@alignCast(ctx));
+        return s.d.expired(s.io) or shutdown.requested();
+    }
+};
+
 /// Why a headless run ended the way it did, for the exit code (0 final answer,
 /// non-zero error/timeout; chat.zig maps it).
 pub const Outcome = enum { ok, error_reply, timeout, truncated };
@@ -70,6 +83,32 @@ pub const Headless = struct {
         return .{ .ctx = h, .f = onEvent, .can_ask = false }; // headless: nobody can approve
     }
 
+    /// The same events from a chat with a project (coder.zig): its replies and tool steps.
+    /// `stop` is the time limit's; the other formats print the answer whole at the end.
+    pub fn chatSink(d: *ChatStop) turn.Sink {
+        const F = struct {
+            fn of(ctx: *anyopaque) *Headless {
+                return @as(*ChatStop, @ptrCast(@alignCast(ctx))).h;
+            }
+            fn thinking(ctx: *anyopaque, s: []const u8) !void {
+                if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "reasoning_delta", .text = s });
+            }
+            fn text(ctx: *anyopaque, s: []const u8) !void {
+                if (of(ctx).fmt == .stream_json) try of(ctx).line(.{ .type = "text_delta", .text = s });
+            }
+            fn tool(ctx: *anyopaque, call: []const u8, sum: []const u8, preview: []const u8, ok: bool, ms: i64) !void {
+                const x = of(ctx);
+                if (x.fmt != .stream_json) return;
+                var ar: std.heap.ArenaAllocator = .init(x.gpa);
+                defer ar.deinit();
+                const C = struct { name: []const u8 = "tool", arguments: []const u8 = "" };
+                const c = std.json.parseFromSliceLeaky(C, ar.allocator(), call, .{ .ignore_unknown_fields = true }) catch C{};
+                try x.line(.{ .type = "tool_result", .name = c.name, .arguments = c.arguments, .ok = ok, .summary = sum, .preview = preview, .ms = @intCast(@max(ms, 0)) });
+            }
+        };
+        return .{ .ctx = d, .thinking = F.thinking, .text = F.text, .stop = ChatStop.over, .tool = F.tool };
+    }
+
     fn onEvent(ctx: *anyopaque, ev: loop.Event) anyerror!void {
         const h: *Headless = @ptrCast(@alignCast(ctx));
         if (ev == .step) {
@@ -83,7 +122,7 @@ pub const Headless = struct {
             .zinc => |z| try h.zinc(z),
             .client_call => |c| try h.line(.{ .type = "tool_call", .name = c.name, .arguments = c.arguments }),
             .step => |s| try h.line(.{ .type = "tool_result", .name = s.name, .ok = s.ok, .summary = s.summary, .preview = s.preview, .ms = s.ms }),
-            .round_start, .round_end, .answer_now, .zinc_progress => {},
+            .round_start, .round_end, .answer_now, .zinc_progress, .reading, .writing => {},
         }
     }
 
@@ -266,15 +305,7 @@ pub fn run(x: anytype, c: anytype, eng: *turn.Engine) !u8 {
         try x.stderr.writeAll("zn chat: empty message\n");
         return @backingInt(config.ExitCode.usage);
     }
-    // the user turn (with any attached image), as Chat.send does
-    var m: @import("convo.zig").Msg = .{ .role = .user, .content = msg };
-    if (c.image) |img| {
-        m.image = img.b64;
-        m.mime = img.mime;
-    }
-    try c.convo.add(m);
-    if (c.image) |img| gpa.free(img.b64);
-    c.image = null;
+    try c.addUser(msg, false);
 
     var agent: agent_turn.Agent = .{
         .gpa = gpa,
@@ -349,7 +380,7 @@ fn textSink(ctx: *anyopaque, ev: loop.Event) anyerror!void {
                 if (!s.ok) _ = collectRefused(h, s.name, s.summary);
             }
         },
-        .zinc, .client_call, .round_start, .round_end, .answer_now, .zinc_progress => {}, // tool chatter belongs on stderr; the status line covers it
+        .zinc, .client_call, .round_start, .round_end, .answer_now, .zinc_progress, .reading, .writing => {}, // tool chatter belongs on stderr; the status line covers it
     }
 }
 

@@ -69,6 +69,9 @@ pub fn startup(model: *const engine.Model, free_vram: ?u64, out: *std.Io.Writer)
     // the same process (tests) must not inherit a plan's caps.
     if (p.vram != null) {
         attn_dev.max_cap = p.attn_cap;
+        const kv_room = @import("../engine/kv_room.zig");
+        kv_room.card_fit = p.attn_cap;
+        kv_room.fastEnv();
         attn_dev.plan_grant = @intCast(p.attn_bytes);
         // the lazy long grant only when asked for (ZINC_LONG_KEYS=1; off by default, unmeasured).
         // --long-reserve needs none: its keys are in plan_grant, so needLong stays false.

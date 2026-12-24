@@ -1,5 +1,6 @@
 //! `<data>/mcp.json` (written by PUT /zinc/mcp): {"servers":[{name, command|url, args, env,
-//! headers, enabled, timeout_ms}]}. Bad entries are skipped; a missing file means no servers.
+//! headers, enabled, timeout_ms, cwd}]}, or as others write it, {"mcpServers":{name: {...}}}.
+//! Bad entries are skipped; a missing file means no servers.
 const std = @import("std");
 const mcp = @import("mcp.zig");
 const Value = std.json.Value;
@@ -7,7 +8,7 @@ const Value = std.json.Value;
 fn kvs(a: std.mem.Allocator, v: ?Value) ![]const mcp.KV {
     const o = if (v) |x| (if (x == .object) x.object else return &.{}) else return &.{};
     var out: std.ArrayList(mcp.KV) = .empty;
-    for (o.keys(), o.values()) |k, x| if (x == .string) try out.append(a, .{ .name = k, .value = x.string });
+    for (o.keys(), o.values()) |k, x| if (x == .string) try out.append(a, .{ .name = k, .value = try filled(a, x.string) });
     return out.items;
 }
 
@@ -37,6 +38,75 @@ fn str(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
     return if (v == .string) v.string else null;
 }
 
+/// `v` as {"servers":[...]}: the maps by name of other programs ("mcpServers", VS Code's
+/// "servers") become entries of the list. One in the list already wins.
+pub fn normal(a: std.mem.Allocator, v: Value) !Value {
+    if (v != .object) return v;
+    var top = try v.object.clone(a);
+    const had = top.get("servers") orelse Value.null;
+    var list: std.json.Array = if (had == .array) had.array else .init(a);
+    for ([_]Value{ had, top.get("mcpServers") orelse .null }) |m| if (m == .object) next: for (m.object.keys(), m.object.values()) |name, s| {
+        if (s != .object) continue;
+        for (list.items) |x| if (x == .object) if (str(x.object, "name")) |n| if (std.mem.eql(u8, n, name)) continue :next;
+        var o: std.json.ObjectMap = .empty;
+        try o.put(a, "name", .{ .string = name });
+        try o.put(a, "enabled", .{ .bool = true });
+        for (s.object.keys(), s.object.values()) |k, x| {
+            if (std.mem.eql(u8, k, "disabled")) {
+                if (x == .bool) try o.put(a, "enabled", .{ .bool = !x.bool });
+            } else if (!std.mem.eql(u8, k, "type") and !std.mem.eql(u8, k, "name")) try o.put(a, k, x);
+        }
+        try list.append(.{ .object = o });
+    };
+    _ = top.orderedRemove("mcpServers");
+    try top.put(a, "servers", .{ .array = list });
+    return .{ .object = top };
+}
+
+/// ${NAME} and ${NAME:-default} from the environment, as others' files use them; one that is
+/// not set and has no default stays as it is.
+fn filled(a: std.mem.Allocator, s: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, s, i, "${")) |at| {
+        const end = std.mem.indexOfScalarPos(u8, s, at, '}') orelse break;
+        const in = s[at + 2 .. end];
+        const sep = std.mem.indexOf(u8, in, ":-");
+        const v: ?[]const u8 = if (std.c.getenv(try a.dupeSentinel(u8, in[0 .. sep orelse in.len], 0))) |x| std.mem.span(x) else if (sep) |p| in[p + 2 ..] else null;
+        try out.appendSlice(a, s[i..at]);
+        try out.appendSlice(a, v orelse s[at .. end + 1]);
+        i = end + 1;
+    }
+    if (i == 0) return s;
+    try out.appendSlice(a, s[i..]);
+    return out.items;
+}
+
+fn filledStr(a: std.mem.Allocator, o: std.json.ObjectMap, k: []const u8) !?[]const u8 {
+    return if (str(o, k)) |s| try filled(a, s) else null;
+}
+
+/// One entry of the list; it has a name.
+pub fn one(a: std.mem.Allocator, o: std.json.ObjectMap) !mcp.Config {
+    var args: std.ArrayList([]const u8) = .empty;
+    if (o.get("args")) |x| if (x == .array) for (x.array.items) |e| if (e == .string) try args.append(a, try filled(a, e.string));
+    const en = o.get("enabled");
+    const to = o.get("timeout_ms");
+    const ex = str(o, "exposure");
+    return .{
+        .name = str(o, "name") orelse "",
+        .command = try filledStr(a, o, "command"),
+        .url = try filledStr(a, o, "url"),
+        .args = args.items,
+        .env = try envKvs(a, o.get("env")),
+        .cwd = try filledStr(a, o, "cwd"),
+        .headers = try headerKvs(a, o.get("headers")),
+        .enabled = if (en) |x| (x == .bool and x.bool) else true, // present but not a boolean: off
+        .timeout_ms = if (to != null and to.? == .integer and to.?.integer > 0) @intCast(@min(to.?.integer, 600_000)) else 60_000,
+        .exposure = if (ex != null and std.mem.eql(u8, ex.?, "direct")) .direct else .deferred,
+    };
+}
+
 /// The servers in `raw`; strings live in `a` (an arena).
 pub fn parse(a: std.mem.Allocator, raw: []const u8) ![]mcp.Config {
     const v = std.json.parseFromSliceLeaky(Value, a, raw, .{ .allocate = .alloc_always }) catch |e| {
@@ -44,30 +114,11 @@ pub fn parse(a: std.mem.Allocator, raw: []const u8) ![]mcp.Config {
         if (std.mem.trim(u8, raw, " \t\r\n").len > 0) std.debug.print("zn: mcp.json is not valid JSON ({s}): no MCP servers loaded\n", .{@errorName(e)});
         return &.{};
     };
-    const list = if (v == .object) v.object.get("servers") else null;
-    if (list == null or list.? != .array) return &.{};
+    const n = try normal(a, v);
+    if (n != .object) return &.{};
     var out: std.ArrayList(mcp.Config) = .empty;
-    for (list.?.array.items) |s| {
-        if (s != .object) continue;
-        const o = s.object;
-        const name = str(o, "name") orelse continue;
-        var args: std.ArrayList([]const u8) = .empty;
-        if (o.get("args")) |x| if (x == .array) for (x.array.items) |e| if (e == .string) try args.append(a, e.string);
-        const en = o.get("enabled");
-        const to = o.get("timeout_ms");
-        const ex = str(o, "exposure");
-
-        try out.append(a, .{
-            .name = name,
-            .command = str(o, "command"),
-            .url = str(o, "url"),
-            .args = args.items,
-            .env = try envKvs(a, o.get("env")),
-            .headers = try headerKvs(a, o.get("headers")),
-            .enabled = if (en) |x| (x == .bool and x.bool) else true, // present but not a boolean: off
-            .timeout_ms = if (to != null and to.? == .integer and to.?.integer > 0) @intCast(@min(to.?.integer, 600_000)) else 60_000,
-            .exposure = if (ex != null and std.mem.eql(u8, ex.?, "direct")) .direct else .deferred,
-        });
+    for (n.object.get("servers").?.array.items) |s| {
+        if (s == .object and str(s.object, "name") != null) try out.append(a, try one(a, s.object));
     }
     return out.items;
 }
@@ -151,6 +202,31 @@ test "mcp.json: servers parsed, bad entries skipped" {
     try std.testing.expectEqual(@as(usize, 1), e[0].env.len);
     try std.testing.expectEqualStrings("OK", e[0].env[0].name);
     try std.testing.expect(!e[0].enabled);
+}
+
+test "mcp.json: other programs' format, and variables in it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cs = try parse(a,
+        \\{"servers":[{"name":"both","command":"ours"}],
+        \\ "mcpServers":{"fs":{"type":"stdio","command":"npx","args":["-y","x","${HOME}/d"],"env":{"T":"${ZINC_NOT_SET:-dflt}"},"cwd":"/w"},
+        \\  "both":{"command":"theirs"},"off":{"command":"x","disabled":true},"bad":7,
+        \\  "web":{"type":"http","url":"https://h/${ZINC_NOT_SET}","headers":{"A":"b${"}}}}
+    );
+    try std.testing.expectEqual(@as(usize, 4), cs.len);
+    try std.testing.expectEqualStrings("ours", cs[0].command.?);
+    try std.testing.expectEqualStrings("fs", cs[1].name);
+    const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else "${HOME}"; // (Windows has none)
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/d", .{home}), cs[1].args[2]);
+    try std.testing.expectEqualStrings("dflt", cs[1].env[0].value);
+    try std.testing.expectEqualStrings("/w", cs[1].cwd.?);
+    try std.testing.expect(cs[1].enabled and !cs[2].enabled);
+    try std.testing.expectEqualStrings("https://h/${ZINC_NOT_SET}", cs[3].url.?);
+    try std.testing.expectEqualStrings("b${", cs[3].headers[0].value);
+    // VS Code's: a map under "servers"
+    try std.testing.expectEqualStrings("m", (try parse(a, "{\"servers\":{\"m\":{\"command\":\"c\"}}}"))[0].name);
+    for ([_][]const u8{ "{}", "[]", "7", "{\"mcpServers\":[]}", "{\"servers\":null}" }) |s| try std.testing.expectEqual(@as(usize, 0), (try parse(a, s)).len);
 }
 
 test "withProject: only keys present in the project file override" {

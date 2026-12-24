@@ -1,0 +1,406 @@
+//! A question in place of the line: ready answers to choose from, and one to type. Several
+//! questions stand behind tabs, with what was answered at the end. A state machine over
+//! keys, and the rows to draw; loop.zig shows it, for the allow prompt, the model's own
+//! questions (ask.zig) and /config.
+const std = @import("std");
+const keys = @import("keys.zig");
+const text = @import("text.zig");
+const wrap = @import("wrap.zig");
+const sep = text.sep;
+const theme = @import("theme.zig");
+
+pub const Choice = struct { label: []const u8, note: []const u8 = "", letter: u8 = 0 };
+
+pub const Question = struct {
+    head: []const u8 = "", // its tab
+    text: []const u8,
+    note: []const u8 = "", // dim, under the text
+    choices: []const Choice,
+    many: bool = false,
+    other: []const u8 = "Type something else", // the answer to type; "": none
+    at: usize = 0, // the choice the mark starts on
+};
+
+pub const max_questions = 4;
+pub const max_choices = 24;
+const max_typed = 2000;
+
+pub const Panel = struct {
+    gpa: std.mem.Allocator,
+    title: []const u8 = "Ask",
+    qs: []const Question,
+    tab: usize = 0, // qs.len: the last one, "Submit"
+    cur: [max_questions]usize = @splat(0),
+    picked: [max_questions]u32 = @splat(0),
+    typed: [max_questions]std.ArrayList(u8) = @splat(.empty),
+    state: enum { open, done, closed } = .open,
+
+    pub fn init(gpa: std.mem.Allocator, title: []const u8, qs: []const Question) Panel {
+        var p: Panel = .{ .gpa = gpa, .title = title, .qs = qs[0..@min(qs.len, max_questions)] };
+        for (p.qs, 0..) |q, i| p.cur[i] = @min(q.at, count(q) -| 1);
+        return p;
+    }
+
+    pub fn deinit(p: *Panel) void {
+        for (&p.typed) |*t| t.deinit(p.gpa);
+    }
+
+    /// Rows to choose from: the choices and the one to type.
+    fn count(q: Question) usize {
+        return @min(q.choices.len, max_choices) + @intFromBool(q.other.len > 0);
+    }
+
+    /// One question with one answer needs no "Submit": the choice is it.
+    fn alone(p: *const Panel) bool {
+        return p.qs.len == 1 and !p.qs[0].many;
+    }
+
+    fn onOther(p: *const Panel) bool {
+        return p.tab < p.qs.len and p.qs[p.tab].other.len > 0 and p.cur[p.tab] + 1 == count(p.qs[p.tab]);
+    }
+
+    pub fn answered(p: *const Panel, i: usize) bool {
+        return p.picked[i] != 0;
+    }
+
+    pub fn chose(p: *const Panel, i: usize, c: usize) bool {
+        return p.picked[i] >> @intCast(c) & 1 == 1;
+    }
+
+    /// What was typed for question `i`, when that is (part of) its answer.
+    pub fn words(p: *const Panel, i: usize) []const u8 {
+        const q = p.qs[i];
+        return if (q.other.len > 0 and p.chose(i, count(q) - 1)) std.mem.trim(u8, p.typed[i].items, " \n") else "";
+    }
+
+    pub fn key(p: *Panel, k: keys.Key) !void {
+        if (k == .escape or k == .interrupt) {
+            p.state = .closed;
+            return;
+        }
+        if (p.tab == p.qs.len) switch (k) {
+            .left, .back_tab => p.tab -= 1,
+            .enter => p.state = .done,
+            else => {},
+        } else {
+            const i = p.tab;
+            const q = p.qs[i];
+            const n = count(q);
+            const line = &p.typed[i];
+            switch (k) {
+                .up => p.cur[i] = (p.cur[i] + n - 1) % n,
+                .down => p.cur[i] = (p.cur[i] + 1) % n,
+                .left, .back_tab => if (!(p.onOther() and line.items.len > 0)) {
+                    p.tab -|= 1;
+                },
+                .right, .tab => if (!p.alone()) {
+                    p.tab += 1;
+                },
+                .enter => try p.take(p.cur[i], q.many and !p.onOther()),
+                .backspace => if (p.onOther()) {
+                    line.items.len = text.prev(line.items, line.items.len);
+                },
+                .kill_start, .kill_word => if (p.onOther()) line.clearRetainingCapacity(),
+                .char => if (p.onOther()) {
+                    if (line.items.len < max_typed) try line.appendSlice(p.gpa, k.bytes());
+                } else if (k.char.n == 1) {
+                    const c = k.char.b[0];
+                    if (c == ' ' and q.many) return p.take(p.cur[i], true);
+                    if (c >= '1' and c <= '9' and c - '1' < n) {
+                        p.cur[i] = c - '1';
+                        if (!p.onOther()) try p.take(p.cur[i], q.many);
+                        return;
+                    }
+                    for (q.choices, 0..) |x, j| if (x.letter != 0 and x.letter == std.ascii.toLower(c)) return p.take(j, q.many);
+                },
+                else => {},
+            }
+        }
+    }
+
+    /// Choose row `c`. `toggle`: one of several, and the question stays.
+    fn take(p: *Panel, c: usize, toggle: bool) !void {
+        const i = p.tab;
+        const q = p.qs[i];
+        const bit = @as(u32, 1) << @intCast(c);
+        p.cur[i] = c;
+        const own = q.other.len > 0 and c + 1 == count(q);
+        if (own and std.mem.trim(u8, p.typed[i].items, " ").len == 0) { // nothing typed yet
+            if (q.many) p.next();
+            return;
+        }
+        if (toggle) {
+            p.picked[i] ^= bit;
+            return;
+        }
+        p.picked[i] = if (q.many) p.picked[i] | bit else bit;
+        p.next();
+    }
+
+    fn next(p: *Panel) void {
+        if (p.alone()) p.state = .done else p.tab += 1;
+    }
+
+    // ---- drawing ----
+
+    pub const Drawn = struct { cursor: ?struct { row: usize, col: usize } = null };
+
+    /// The rows, a '\n' after each, at most `width` columns and `high` rows.
+    pub fn draw(p: *const Panel, w: *std.Io.Writer, width: usize, high: usize, color: bool) !Drawn {
+        var out: Drawn = .{};
+        const dim = if (color) theme.dim else "";
+        const strong = if (color) theme.strong else "";
+        const bold = if (color) "\x1b[1m" else "";
+        const off = if (color) theme.reset else "";
+        var row: usize = 0;
+        if (!p.alone()) {
+            try p.tabs(w, width, color);
+            try w.writeAll("\n");
+            row += 2;
+        }
+        var cut: [600]u8 = undefined;
+        if (p.tab == p.qs.len) {
+            var missing = false;
+            for (p.qs, 0..) |q, i| {
+                try w.print("  {f}\n", .{text.safe(wrap.truncate(&cut, q.text, width - 3))});
+                missing = missing or !p.answered(i);
+                try w.print("    {s}", .{if (p.answered(i)) bold else dim});
+                var b: [400]u8 = undefined;
+                try w.print("{f}{s}\n", .{ text.safe(wrap.truncate(&cut, p.answer(&b, i), width - 5)), off });
+            }
+            try w.print("\n  {s}enter {s}" ++ sep ++ "← back" ++ sep ++ "esc cancels{s}\n", .{ dim, if (missing) "sends it as it is" else "sends these answers", off });
+            return out;
+        }
+        const i = p.tab;
+        const q = p.qs[i];
+        const n = count(q);
+        var lines: [6][]const u8 = undefined;
+        for (lines[0..@min(6, wrap.tail(q.text, width - 3, &lines))]) |l| {
+            try w.print("  {s}{f}{s}\n", .{ if (color) "\x1b[1m" else "", text.safe(l), off });
+            row += 1;
+        }
+        if (q.note.len > 0) {
+            try w.print("  {s}{f}{s}\n", .{ dim, text.safe(wrap.truncate(&cut, q.note, width - 3)), off });
+            row += 1;
+        }
+        if (high > row + n + 3) { // room before the answers
+            try w.writeAll("\n");
+            row += 1;
+        }
+        // as many as fit, the marked one among them; without their notes when it is tight
+        const room = high -| (row + 2);
+        var notes: usize = 0;
+        var rows2: [2][]const u8 = undefined;
+        const lead_max: usize = 5 + @as(usize, if (q.many) 4 else 0);
+        for (q.choices[0..@min(q.choices.len, max_choices)]) |c| notes += @min(2, wrap.tail(c.note, width -| (lead_max + 1), &rows2));
+        const with_notes = n + notes <= room;
+        const show = @min(n, @max(1, room));
+        const first = @min(p.cur[i] -| (show - 1), n - show);
+        for (first..first + show) |c| {
+            const on = c == p.cur[i];
+            const own = q.other.len > 0 and c + 1 == n;
+            try w.print("{s}{s}{s} {s}{d}. {s}", .{ strong, if (on) "›" else " ", off, if (on) strong else "", c + 1, if (!q.many) "" else if (p.chose(i, c)) "[x] " else "[ ] " });
+            const lead: usize = 2 + digits(c + 1) + 2 + @as(usize, if (q.many) 4 else 0);
+            const have = width -| (lead + 1);
+            if (own) {
+                const t = p.typed[i].items;
+                if (t.len > 0) { // its end shows
+                    var from: usize = 0;
+                    while (text.width(t[from..]) > have -| 1) from = text.next(t, from);
+                    try w.print("{f}{s}", .{ text.safe(t[from..]), off });
+                    if (on) out.cursor = .{ .row = row, .col = lead + text.width(t[from..]) };
+                } else {
+                    try w.print("{s}{s}{s}{s}", .{ off, dim, wrap.truncate(&cut, q.other, have), off });
+                    if (on) out.cursor = .{ .row = row, .col = lead };
+                }
+            } else {
+                const x = q.choices[c];
+                try w.print("{f}{s}", .{ text.safe(wrap.truncate(&cut, x.label, have)), off });
+                if (with_notes) {
+                    // two rows at most, the second cut
+                    var from: usize = 0;
+                    for (0..2) |k| {
+                        const rest = std.mem.trimStart(u8, x.note[from..], " ");
+                        if (rest.len == 0) break;
+                        const l = if (k == 0) firstRow(rest, have) else wrap.truncate(&cut, rest, have);
+                        try w.print("\n{s}", .{dim});
+                        try w.splatByteAll(' ', lead);
+                        try w.print("{f}{s}", .{ text.safe(l), off });
+                        row += 1;
+                        from = x.note.len - rest.len + l.len;
+                    }
+                }
+            }
+            try w.writeAll("\n");
+            row += 1;
+        }
+        const hint = if (p.onOther()) "enter takes what you typed" ++ sep ++ "↑↓ choose" ++ sep ++ "esc cancels" else if (q.many) "↑↓ choose" ++ sep ++ "space marks" ++ sep ++ "→ goes on" ++ sep ++ "esc cancels" else if (p.alone()) "↑↓ choose" ++ sep ++ "enter takes it" ++ sep ++ "esc leaves" else "↑↓ choose" ++ sep ++ "←→ switch" ++ sep ++ "enter takes it" ++ sep ++ "esc cancels";
+        try w.print("\n  {s}{s}{s}\n", .{ dim, wrap.truncate(&cut, hint, width - 3), off });
+        return out;
+    }
+
+    /// As many words of `s` as fit in `width`.
+    fn firstRow(s: []const u8, width: usize) []const u8 {
+        if (text.width(s) <= width) return s;
+        var i: usize = 0;
+        var end: usize = 0;
+        while (i < s.len and text.width(s[0..text.next(s, i)]) <= width) {
+            i = text.next(s, i);
+            if (i < s.len and s[i] == ' ') end = i;
+        }
+        return s[0..if (end > 0) end else i];
+    }
+
+    fn digits(n: usize) usize {
+        return if (n < 10) 1 else 2;
+    }
+
+    fn tabs(p: *const Panel, w: *std.Io.Writer, width: usize, color: bool) !void {
+        const bold = if (color) "\x1b[1m" else "";
+        const off = if (color) theme.reset else "";
+        var used = text.width(p.title) + 3;
+        try w.print("  {s}{f}{s} ", .{ bold, text.safe(p.title), off });
+        // from the tab that lets the open one fit
+        var from: usize = 0;
+        while (from < p.tab) : (from += 1) {
+            var need = used;
+            for (from..p.tab + 1) |i| need += text.width(p.tabName(i)) + 5;
+            if (need <= width) break;
+        }
+        for (from..p.qs.len + 1) |i| {
+            const name = p.tabName(i);
+            used += text.width(name) + 5;
+            if (used > width) break;
+            const done = i < p.qs.len and p.answered(i);
+            if (i == p.tab) {
+                try w.print("{s} {f} {s}", .{ if (color) "\x1b[7;1m" else "[", text.safe(name), if (color) off else "]" });
+            } else try w.print(" {s}{f}{s} ", .{ "", text.safe(name), off });
+            try w.writeAll(if (done) "✓ " else "  ");
+        }
+        try w.writeAll("\n");
+    }
+
+    fn tabName(p: *const Panel, i: usize) []const u8 {
+        if (i == p.qs.len) return "Submit";
+        const h = p.qs[i].head;
+        return if (h.len > 0 and h.len <= 24) h else ([_][]const u8{ "First", "Second", "Third", "Fourth" })[i];
+    }
+
+    /// The answer to question `i` in words.
+    pub fn answer(p: *const Panel, buf: []u8, i: usize) []const u8 {
+        var w: std.Io.Writer = .fixed(buf);
+        const q = p.qs[i];
+        for (q.choices[0..@min(q.choices.len, max_choices)], 0..) |c, j| if (p.chose(i, j)) {
+            w.print("{s}{s}", .{ if (w.end > 0) ", " else "", c.label }) catch break;
+        };
+        const t = p.words(i);
+        if (t.len > 0) w.print("{s}{s}", .{ if (w.end > 0) ", " else "", t }) catch {};
+        return if (w.end > 0) text.completePrefix(w.buffered()) else "(no answer)";
+    }
+};
+
+fn press(p: *Panel, s: []const u8) !void {
+    var ps: keys.Parser = .{};
+    for (s) |b| if (ps.feed(b)) |k| try p.key(k);
+}
+
+const two = [_]Question{
+    .{ .head = "Start mode", .text = "Which mode should it start in?", .choices = &.{ .{ .label = "Auto", .note = "It just works." }, .{ .label = "Ask first" } } },
+    .{ .head = "Extras", .text = "Which of these?", .many = true, .choices = &.{ .{ .label = "Tests" }, .{ .label = "Docs" }, .{ .label = "Types" } } },
+};
+
+test "a panel: one question is answered by its choice, its number, its letter or by typing" {
+    const a = std.testing.allocator;
+    const q = [_]Question{.{ .text = "Allow this?", .other = "No, do this instead", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "Always" }, .{ .label = "No", .letter = 'n' } } }};
+    for ([_]struct { []const u8, []const u8 }{ .{ "\r", "Yes" }, .{ "\x1b[B\r", "Always" }, .{ "3", "No" }, .{ "n", "No" }, .{ "Y", "Yes" }, .{ "\x1b[Ause make\x7f\x7fx\r", "use max" }, .{ "4then go\r", "then go" } }) |x| {
+        var p: Panel = .init(a, "Ask", &q);
+        defer p.deinit();
+        try press(&p, x[0]);
+        var b: [64]u8 = undefined;
+        try std.testing.expect(p.state == .done);
+        try std.testing.expectEqualStrings(x[1], p.answer(&b, 0));
+    }
+    var p: Panel = .init(a, "Ask", &q);
+    defer p.deinit();
+    try press(&p, "4\rz"); // nothing typed: no answer yet
+    try std.testing.expect(p.state == .open);
+    try p.key(.escape);
+    try std.testing.expect(p.state == .closed);
+}
+
+test "a panel: several questions go tab by tab, some with several answers, and end at Submit" {
+    const a = std.testing.allocator;
+    var p: Panel = .init(a, "Ask", &two);
+    defer p.deinit();
+    try press(&p, "\r"); // Auto, and on
+    try std.testing.expectEqual(@as(usize, 1), p.tab);
+    try press(&p, "1 \x1b[B\r3"); // Tests on and off, Docs, Types
+    try std.testing.expect(!p.chose(1, 0) and p.chose(1, 1) and p.chose(1, 2));
+    try press(&p, "\x1b[C");
+    try std.testing.expect(p.tab == 2 and p.state == .open);
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    _ = try p.draw(&out.writer, 60, 30, false);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Docs, Types") != null);
+    try press(&p, "\x1b[D");
+    try std.testing.expectEqual(@as(usize, 1), p.tab);
+    try press(&p, "\x1b[C\r");
+    try std.testing.expect(p.state == .done);
+}
+
+test "a panel: what it draws, and that it keeps to the window" {
+    const a = std.testing.allocator;
+    var p: Panel = .init(a, "Ask", &two);
+    defer p.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    _ = try p.draw(&out.writer, 70, 30, false);
+    try std.testing.expectEqualStrings(
+        \\  Ask [ Start mode ]   Extras    Submit   
+        \\
+        \\  Which mode should it start in?
+        \\
+        \\› 1. Auto
+        \\     It just works.
+        \\  2. Ask first
+        \\  3. Type something else
+        \\
+        \\  ↑↓ choose   ←→ switch   enter takes it   esc cancels
+        \\
+    , out.written());
+    const long = [_]Question{.{ .text = "Which?", .choices = &.{.{ .label = "Auto", .note = "Edits and sandboxed commands just run, risky ones ask you." }}, .other = "" }};
+    var lp: Panel = .init(a, "", &long);
+    defer lp.deinit();
+    out.clearRetainingCapacity();
+    _ = try lp.draw(&out.writer, 44, 30, false);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\n     Edits and sandboxed commands just run,\n     risky ones ask you.\n") != null);
+    try press(&p, "\x1b[Ahello wörld");
+    for ([_]usize{ 70, 30, 20 }) |w| for ([_]usize{ 30, 8, 5 }) |h| {
+        out.clearRetainingCapacity();
+        const d = try p.draw(&out.writer, w, h, false);
+        var it = std.mem.splitScalar(u8, out.written(), '\n');
+        while (it.next()) |l| try std.testing.expect(text.width(l) <= w);
+        try std.testing.expect(d.cursor.?.col < w and std.mem.indexOf(u8, out.written(), "wörld") != null);
+        var row = std.mem.splitScalar(u8, out.written(), '\n');
+        for (0..d.cursor.?.row) |_| _ = row.next();
+        try std.testing.expect(std.mem.endsWith(u8, row.next().?, "wörld"));
+    };
+}
+
+test "a panel: there is room between the question and its answers, where the window has it" {
+    const a = std.testing.allocator;
+    const q = [_]Question{.{ .text = "Run this?", .note = "It deletes files.", .other = "No, do this instead", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } } }};
+    var p: Panel = .init(a, "", &q);
+    defer p.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    _ = try p.draw(&out.writer, 60, 20, false);
+    try std.testing.expect(std.mem.startsWith(u8, out.written(), "  Run this?\n  It deletes files.\n\n› 1. Yes\n  2. No\n  3. No, do this instead\n\n"));
+    out.clearRetainingCapacity();
+    _ = try p.draw(&out.writer, 60, 7, false);
+    try std.testing.expect(std.mem.startsWith(u8, out.written(), "  Run this?\n  It deletes files.\n› 1. Yes\n"));
+    try press(&p, "\x1b[Ause b\r");
+    var b: [32]u8 = undefined;
+    try std.testing.expect(p.state == .done);
+    try std.testing.expectEqualStrings("use b", p.answer(&b, 0));
+}

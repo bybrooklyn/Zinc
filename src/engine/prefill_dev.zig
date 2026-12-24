@@ -481,7 +481,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         for (c.layer_kinds) |k| n_attn += @intFromBool(k == .indexed_attention);
         const n = @min(tokens.len, per);
         const sel = if (st.kv_f32 or st.trace != null) null else PfSel.takeBytes(d.pfs, st, gpu, c, n_attn, total, n);
-        const kv = if (PfAttn.force_gather or st.kv_f32 or (st.kv_codec != .bf16 and st.kv_codec != .nvfp4)) null else PfAttn.takeBytes(d.pfa, st, gpu, c, n_attn, total, n);
+        const kv = if (PfAttn.force_gather or st.kv_f32) null else PfAttn.takeBytes(d.pfa, st, gpu, c, n_attn, total, n);
         // (the reserve whenever either makes a new copy, even one smaller than the old)
         const want = (kv orelse 0) + (sel orelse 0) + leave + (if (kv != null or sel != null) @as(u64, 300 << 20) else 0);
         const free = @import("placement.zig").avail(gpu);
@@ -492,15 +492,15 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     const pfs = if (st.kv_f32 or st.trace != null or tokens.len + ahead < PfAttn.min_tokens) null else PfSel.take(&d.pfs, st.allocator, gpu, c, st, total, @min(tokens.len, per)) catch null;
     defer if (ahead == 0 or pfs == null) dropSel(st);
     errdefer dropSel(st);
-    const no_pfa = PfAttn.force_gather or st.kv_f32 or (st.kv_codec != .bf16 and st.kv_codec != .nvfp4) or tokens.len + ahead < PfAttn.min_tokens;
+    const no_pfa = PfAttn.force_gather or st.kv_f32 or tokens.len + ahead < PfAttn.min_tokens;
     const pfa = if (no_pfa) null else (PfAttn.take(&d.pfa, st.allocator, gpu, c, st, st.layers, st.pos, total, @min(tokens.len, per), leave) catch null) orelse
         if (pfs != null) PfAttn.takeOne(&d.pfa, st.allocator, gpu, c, st, total, @min(tokens.len, per)) catch null else null;
     // kept for the prompt's next slice, else its VRAM back to decode
     defer if (ahead == 0 or pfa == null) dropKept(st);
     errdefer dropKept(st);
     // the context's K/V does not fit (or is NVFP4): each layer gathers what its groups need
-    // (gathered K/V reads BF16 or NVFP4 rows: an int8 or f32 KV takes the CPU's attend)
-    const gather_ok = !st.kv_f32 and (st.kv_codec == .bf16 or st.kv_codec == .nvfp4);
+    // (gathered K/V reads coded rows: an f32 KV takes the CPU's attend)
+    const gather_ok = !st.kv_f32;
     const pfg = if (pfa == null and pfs != null and gather_ok) PfAttn.initGather(st.allocator, gpu, c, total, @min(tokens.len, per)) catch null else null;
     defer if (pfg) |x| x.deinit();
     laps.mark("kv");
@@ -618,7 +618,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
                                 try pfa.?.attendDev(li, p0, n, pfs.?.rows(0), b.o, 0);
                             } else try attnParts(c, st, pfa.?, &ls.attn.?, li, p0, n, ch.iq[0 .. n * idn], psel, b.o, stage != null);
                         } else if (gsel) { // the GPU's groups; gathered K/V on the GPU, else the CPU
-                            var gb: GatherBy = .{ .s = pfs.?, .x = pfg, .out = b.o, .nv4 = st.kv_codec == .nvfp4, .pool = st.pool };
+                            var gb: GatherBy = .{ .s = pfs.?, .x = pfg, .out = b.o, .codec = st.kv_codec, .pool = st.pool };
                             if (!try attn.chunkBy(c, st, a, &ls.attn.?, li, p0, n, ch.qg[0 .. n * 2 * q_dim], ch.kk[0 .. n * kv_dim], ch.vv[0 .. n * kv_dim], ch.iq[0 .. n * idn], ch.o[0 .. n * q_dim], &gb))
                                 try gpu.put(b.o, ch.o[0 .. n * q_dim]);
                         } else {
@@ -992,7 +992,7 @@ const GatherBy = struct {
     s: *PfSel,
     x: ?*PfAttn,
     out: Ptr,
-    nv4: bool,
+    codec: @import("state.zig").KvCodec,
     pool: ?*@import("pool.zig").Pool = null,
     pub fn chunkSel(g: *GatherBy, li: usize, groups: anytype, p0: usize, n: usize, iq: []const f32, sel: []u32) !void {
         return g.s.chunkSel(li, groups, p0, n, iq, sel);
@@ -1000,7 +1000,7 @@ const GatherBy = struct {
     pub fn attend(g: *GatherBy, li: usize, as: *const attn.AttnState, p0: usize, n: usize, q: []const f32, sel: []const u32) !bool {
         _ = li;
         const x = g.x orelse return false;
-        return x.gatherAttendPool(g.pool, as, g.nv4, p0, n, q, sel, g.out);
+        return x.gatherAttendPool(g.pool, as, g.codec, p0, n, q, sel, g.out);
     }
 };
 

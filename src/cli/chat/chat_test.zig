@@ -212,20 +212,19 @@ test "answer now during thinking closes it and the reply answers (tiny model)" {
     var c = Chat.init(gpa, std.testing.io, .{ .local = &eng }, &out.writer, false);
     defer c.deinit();
     try std.testing.expect(try c.line("/think 400"));
-    // press "answer now" after a couple of tokens, as Ctrl+A would
-    var now_calls: usize = 0;
+    // press "answer now" after a couple of tokens, as the web page's button does
     const Now = struct {
-        calls: *usize,
-        fn f(ctx: *anyopaque) bool {
-            const s: *@This() = @ptrCast(@alignCast(ctx));
-            s.calls.* += 1;
-            return s.calls.* >= 3;
+        var calls: usize = 0;
+        fn f(_: *anyopaque) bool {
+            calls += 1;
+            return calls >= 3;
         }
     };
-    var now: Now = .{ .calls = &now_calls };
-    c.disp.poll_now = .{ .ctx = &now, .f = Now.f };
+    var sk = c.disp.sink();
+    sk.answer_now = Now.f;
+    c.to = sk;
     try std.testing.expect(try c.line("tell me a story"));
-    c.disp.poll_now = null;
+    c.to = null;
     const r = eng.last;
     try std.testing.expect(r.answered_now);
     try std.testing.expect(r.think_cut or r.answered_now);

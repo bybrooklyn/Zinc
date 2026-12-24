@@ -1,0 +1,491 @@
+//! A command in the project's folder for `zn chat`, in run_code's bubblewrap sandbox: the
+//! folder is writable at its own path, git works but for what could start a program outside
+//! (gitbox.zig), the web is there but nothing nearer (sandbox_net.zig), and of HOME only the
+//! programs on PATH are visible. Builds keep their caches in a HOME of their own. Linux only.
+const std = @import("std");
+const libc = @import("../sys/pc.zig").c;
+const sandbox = @import("sandbox.zig");
+const seccomp = @import("seccomp.zig");
+const gitbox = @import("gitbox.zig");
+const net_zig = @import("sandbox_net.zig");
+const linux = std.os.linux;
+const win = @import("builtin").os.tag == .windows;
+const Allocator = std.mem.Allocator;
+
+const squeeze = @import("squeeze.zig").squeeze;
+
+const head_max = 8 << 10; // of a long output the model sees this much of the start,
+const tail_max = 24 << 10; // and this much of the end, where the errors are
+const whole_max = 4 << 20; // and this much of all of it is saved for `read_file`
+var spills: std.atomic.Value(u32) = .init(0);
+pub const guest_home = "/zn-home";
+
+pub const Options = struct {
+    root: []const u8, // absolute, its links followed
+    command: []const u8,
+    cache: []const u8, // HOME inside, kept between runs
+    outside: bool = false, // no sandbox: as the user, with network and logins (coder.zig asks each time)
+    look: bool = false, // the project is read-only too (plan mode)
+    tmp: ?[]const u8 = null, // /tmp inside, kept between runs; null: a new one for each
+    ro: []const []const u8 = &.{}, // folders it may read besides (loaded skills)
+    named: []const []const u8 = &.{}, // the user's files and folders elsewhere that the command names: to read
+    net: enum { none, ask, open } = .none, // ask: `may` is asked when the command first connects to a host
+    may: ?*const fn (ctx: *anyopaque, host: []const u8) bool = null,
+    may_ctx: *anyopaque = &.{},
+    timeout_s: u32 = 120,
+    stop: ?*const fn (*anyopaque) bool = null, // asked every 50 ms: true ends the command
+    stop_ctx: *anyopaque = &.{},
+};
+
+pub const End = enum { exited, timeout, stopped };
+pub const Out = struct { text: []const u8, code: i32, end: End, ms: u64, connected: bool = false };
+
+/// A pipe fails when any part does (`test | tail` would hide a failed test); a writer cut
+/// off by `head` (141, SIGPIPE) is no failure. A job left in the background is named, or the
+/// model waits for it in the next command.
+const run_line = "set -o pipefail; exec 2>&1; eval \"$1\"; c=$?; [ $c = 141 ] && c=0; " ++
+    "[ -n \"$(jobs -pr)\" ] && printf '\\n%s\\n' '" ++ left_behind ++ "'; exit $c";
+pub const left_behind = "[A background process was still running and has been ended with this command: start and use it in one command.]";
+
+pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
+    if (win) return error.BwrapMissing;
+    if (o.command.len > 100 << 10) return error.TooLarge; // one argument holds 128 KiB
+    if (o.outside) return runOutside(a, io, o);
+    const bwrap = sandbox.which(a, io, "bwrap") orelse return error.BwrapMissing;
+    const filter = try seccomp.memfd(a);
+    defer if (filter >= 0) {
+        _ = libc.close(filter);
+    };
+    try std.Io.Dir.cwd().createDirPath(io, o.cache);
+    if (o.tmp) |t| try std.Io.Dir.cwd().createDirPath(io, t);
+    var box = try gitbox.plan(a, io, o.root);
+    const join: ?net_zig.Join = if (o.net == .none) null else .init();
+    var argv: std.ArrayList([]const u8) = .empty;
+    const scope = sandbox.scoped(a, io);
+    if (scope) try argv.appendSlice(a, try sandbox.scopeArgv(a, io, .{ .scope_mem_bytes = @max(4 << 30, available(io) / 2), .scope_tasks = 1024, .scope_cpu_pct = @intCast(100 * (std.Thread.getCpuCount() catch 4)) }));
+    try argv.appendSlice(a, try args(a, io, bwrap, filter, o, &box, join));
+    var env = std.process.Environ.Map.init(a); // /proc/1/environ is readable inside
+    try env.put("PATH", "/usr/bin:/bin");
+    if (scope) for ([_][:0]const u8{ "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS" }) |k| if (libc.getenv(k)) |v| try env.put(k, std.mem.span(v));
+    var pass: std.ArrayList(std.Io.File) = .empty;
+    for ([_]i32{ filter, if (join) |j| j.info[1] else -1, if (join) |j| j.block[0] else -1 }) |fd| if (fd >= 0) try pass.append(a, .{ .handle = fd, .flags = .{ .nonblocking = false } });
+    const t0 = ms(io);
+    keepOwn();
+    var child = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore, .inherit_files = pass.items }) catch |e| {
+        if (join) |j| j.drop();
+        return e;
+    };
+    const net = if (join) |j| j.start(o.net == .open) else null;
+    var out: Kept = .{};
+    var said: ?[]const u8 = null; // why it was ended here
+    const end = pump(a, io, &child, &out, t0, o, .{ .net = net, .box = &box, .said = &said }) catch |e| {
+        child.kill(io);
+        if (net) |n| _ = n.stop(a) catch {};
+        return e;
+    };
+    var code: i32 = 128 + 9;
+    if (end != .exited) child.kill(io) else switch (try child.wait(io)) {
+        .exited => |c| code = c,
+        .signal => |s| code = 128 + @as(i32, @intCast(@backingInt(s))),
+        else => {},
+    }
+    const connected = if (net) |n| n.used.load(.acquire) else false;
+    const lost: ?[]const u8 = if (net) |n| try n.stop(a) else if (join != null) "The sandbox has no network on this system" else null;
+    if (box.broken()) |w| said = w;
+    const left = try box.after(a);
+    if (left.links.len > 0) { // the command's own text has to come first
+        var fix: std.ArrayList(u8) = .empty;
+        try fix.appendSlice(a, "git update-index --force-remove --");
+        for (left.links) |l| try fix.print(a, " '{s}'", .{try std.mem.replaceOwned(u8, a, l, "'", "'\\''")});
+        _ = try run(a, io, .{ .root = o.root, .command = fix.items, .cache = o.cache });
+    }
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, try out.text(a, o.root, try out.save(a, io, o.tmp)));
+    if (said) |w| try note(a, &text, "Stopped: {s}.", .{w});
+    if (left.gone) |w| try note(a, &text, "{s}.", .{w});
+    for (left.links) |l| try note(a, &text, "{s} is a repository of its own, so it was taken out of git's index again.", .{l});
+    if (lost) |w| if (code != 0 or net != null) try note(a, &text, "{s}.", .{w});
+    return .{ .text = text.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(ms(io) - t0), .connected = connected };
+}
+
+fn note(a: Allocator, text: *std.ArrayList(u8), comptime fmt: []const u8, v: anytype) !void {
+    if (text.items.len > 0 and text.items[text.items.len - 1] != '\n') try text.append(a, '\n');
+    try text.print(a, "[" ++ fmt ++ "]\n", v);
+}
+
+/// In a session of its own: nothing it starts can ask on the chat's terminal, and all of
+/// it ends together.
+fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
+    const setsid = sandbox.which(a, io, "setsid") orelse return error.SetsidMissing;
+    var env = std.process.Environ.Map.init(a);
+    var it = std.c.environ;
+    while (it[0]) |kv| : (it += 1) {
+        const s = std.mem.span(kv);
+        const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
+        try env.put(s[0..eq], s[eq + 1 ..]);
+    }
+    const set = [_][2][]const u8{ .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GH_PAGER", "cat" }, .{ "GIT_TERMINAL_PROMPT", "0" }, .{ "GH_PROMPT_DISABLED", "1" }, .{ "GIT_EDITOR", "true" } };
+    for (set) |s| try env.put(s[0], s[1]);
+    const t0 = ms(io);
+    keepOwn();
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ setsid, "/usr/bin/bash", "-c", run_line, "bash", o.command },
+        .environ_map = &env,
+        .cwd = .{ .path = o.root },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    const pid = child.id.?;
+    var out: Kept = .{};
+    const end = pump(a, io, &child, &out, t0, o, .{ .group = pid }) catch |e| {
+        _ = libc.kill(-pid, .KILL);
+        child.kill(io);
+        return e;
+    };
+    var code: i32 = 128 + 9;
+    if (end != .exited) {
+        _ = libc.kill(-pid, .KILL); // its session: this child's own pid
+        child.kill(io);
+    } else switch (try child.wait(io)) {
+        .exited => |c| code = c,
+        .signal => |s| code = 128 + @as(i32, @intCast(@backingInt(s))),
+        else => {},
+    }
+    return .{ .text = try out.text(a, o.root, try out.save(a, io, o.tmp)), .code = code, .end = end, .ms = @intCast(ms(io) - t0) };
+}
+
+/// None of our open files go to a command: a socket of ours leads out of the sandbox, and the
+/// terminal takes keys and shows anything.
+fn keepOwn() void {
+    _ = linux.close_range(3, std.math.maxInt(i32), .{ .UNSHARE = false, .CLOEXEC = true });
+}
+
+/// RAM free now: a big build may have half of it (and goes first when it runs out).
+fn available(io: std.Io) u64 {
+    var buf: [256]u8 = undefined;
+    const s = std.Io.Dir.cwd().readFile(io, "/proc/meminfo", &buf) catch return 0;
+    const at = (std.mem.indexOf(u8, s, "MemAvailable:") orelse return 0) + 13;
+    return 1024 * (std.fmt.parseInt(u64, std.mem.trim(u8, std.mem.sliceTo(s[at..], 'k'), " "), 10) catch 0);
+}
+
+fn ms(io: std.Io) i64 {
+    return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
+}
+
+fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, box: *const gitbox.Box, join: ?net_zig.Join) ![]const []const u8 {
+    var v: std.ArrayList([]const u8) = .empty;
+    try v.appendSlice(a, try sandbox.baseArgv(a, bwrap, filter, .{ .tmp_bytes = 512 << 20 }));
+    if (join) |j| try v.appendSlice(a, &.{ "--info-fd", try std.fmt.allocPrint(a, "{d}", .{j.info[1]}), "--block-fd", try std.fmt.allocPrint(a, "{d}", .{j.block[0]}) });
+    if (o.tmp) |t| try v.appendSlice(a, &.{ "--bind", t, "/tmp" }); // over the empty one
+    // programs outside /usr, and what TLS needs
+    for ([_][]const u8{ "/etc/passwd", "/etc/group", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/gitconfig", "/etc/fonts", "/opt" }) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
+    const hosts = try std.mem.concat(a, u8, &.{ o.cache, "-hosts" }); // the computer's own names stay out
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = hosts, .data = "127.0.0.1 localhost\n::1 localhost\n" }) catch {};
+    try v.appendSlice(a, &.{ "--ro-bind-try", hosts, "/etc/hosts" });
+    var path: std.ArrayList(u8) = .empty;
+    const home = std.mem.trimEnd(u8, std.mem.span(libc.getenv("HOME") orelse ""), "/");
+    var it = std.mem.tokenizeScalar(u8, std.mem.span(libc.getenv("PATH") orelse "/usr/bin"), ':');
+    while (it.next()) |x| {
+        if (!std.fs.path.isAbsolute(x)) continue;
+        // where it really is: fnm's lies behind a link in /run
+        const d = std.Io.Dir.cwd().realPathFileAlloc(io, x, a) catch continue;
+        if (path.items.len > 0) try path.append(a, ':');
+        try path.appendSlice(a, d);
+        if (under(d, home)) if (programs(d, home)) |p| try show(a, io, &v, p, home);
+    }
+    try v.appendSlice(a, &.{ "--bind", o.cache, guest_home });
+    if (home.len > 0) {
+        const rust = try std.mem.concat(a, u8, &.{ home, "/.rustup" });
+        try v.appendSlice(a, &.{ "--ro-bind-try", rust, rust });
+        // what a venv, or a link on PATH, leads to
+        for ([_][]const u8{ "/.local/share/uv", "/.local/share/mise", "/.local/share/fnm", "/.nvm", "/.pyenv", "/.volta" }) |s| try show(a, io, &v, try std.mem.concat(a, u8, &.{ home, s }), home);
+        const crates = "/.cargo/registry"; // with a network cargo fills its own
+        if (join == null) try v.appendSlice(a, &.{ "--ro-bind-try", try std.mem.concat(a, u8, &.{ home, crates }), guest_home ++ crates });
+    }
+    // before the folder's own bind: one that holds it must not make it read-only
+    for (o.ro) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
+    for (o.named) |p| try showNamed(a, io, &v, p, home, o.root);
+    try v.appendSlice(a, &.{ if (o.look) "--ro-bind" else "--bind", o.root, o.root });
+    if (!o.look) try v.appendSlice(a, box.args.items); // after the folder's own bind, so that these win
+    try v.appendSlice(a, &.{ "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", o.root, "--clearenv" });
+    const set = [_][2][]const u8{ .{ "PATH", path.items }, .{ "HOME", guest_home }, .{ "LANG", "C.UTF-8" }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
+    for (set) |s| try v.appendSlice(a, &.{ "--setenv", s[0], s[1] });
+    if (o.look) try v.appendSlice(a, &.{ "--setenv", "GIT_OPTIONAL_LOCKS", "0" });
+    if (home.len > 0) try v.appendSlice(a, &.{ "--setenv", "RUSTUP_HOME", try std.mem.concat(a, u8, &.{ home, "/.rustup" }) });
+    for (box.env.items) |s| try v.appendSlice(a, &.{ "--setenv", s[0], s[1] });
+    if (join != null) {
+        for ([_][]const u8{ "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY" }) |k| try v.appendSlice(a, &.{ "--setenv", k, net_zig.url });
+        for ([_][]const u8{ "no_proxy", "NO_PROXY" }) |k| try v.appendSlice(a, &.{ "--setenv", k, "localhost,127.0.0.1,::1" });
+        try v.appendSlice(a, &.{ "--setenv", "NODE_USE_ENV_PROXY", "1" });
+    }
+    // one pipe for both streams keeps their lines in order
+    try v.appendSlice(a, &.{ "--", "/usr/bin/bash", "-c", run_line, "bash", o.command });
+    return v.items;
+}
+
+/// A folder of programs, read-only. Installers like to keep a login beside their bin
+/// (~/.fly/config.yml): of a hidden folder's own files only the programs show, and of another
+/// folder none of the hidden ones.
+fn show(a: Allocator, io: std.Io, v: *std.ArrayList([]const u8), p: []const u8, home: []const u8) !void {
+    var d = std.Io.Dir.cwd().openDir(io, p, .{ .iterate = true }) catch return;
+    defer d.close(io);
+    try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
+    const hidden = std.mem.indexOf(u8, p[home.len..], "/.") != null;
+    var it = d.iterate();
+    while (it.next(io) catch null) |e| {
+        const at = try std.fs.path.join(a, &.{ p, e.name });
+        if (!hidden) { // of ~/x, for its bin: not its .env, .git or .npmrc
+            if (e.name[0] == '.') try v.appendSlice(a, if (e.kind == .directory) &.{ "--tmpfs", at } else if (e.kind == .file) &.{ "--ro-bind", "/dev/null", at } else &.{});
+            continue;
+        }
+        if (e.kind == .file) {
+            const st = d.statFile(io, e.name, .{}) catch continue;
+            if (st.permissions.toMode() & 0o111 == 0) try v.appendSlice(a, &.{ "--ro-bind", "/dev/null", at });
+        } else if (e.kind == .directory) for ([_][]const u8{ "cred", "auth", "token", "secret", "session", "config" }) |s| if (std.ascii.findIgnoreCase(e.name, s) != null) {
+            try v.appendSlice(a, &.{ "--tmpfs", at });
+            break;
+        };
+    }
+}
+
+/// A file or folder the command names, where it is and as ~ and $HOME lead to it inside. The
+/// logins in it stay out by their names; a folder too big to look through does not show.
+fn showNamed(a: Allocator, io: std.Io, v: *std.ArrayList([]const u8), p: []const u8, home: []const u8, root: []const u8) !void {
+    for ([_][]const u8{ "/usr", "/opt", "/tmp", "/dev", "/proc", "/etc" }) |d| if (std.mem.eql(u8, p, d) or under(p, d)) return; // there as far as it may be
+    if (p.len < 2 or std.mem.eql(u8, p, root) or under(root, p) or under(p, root)) return;
+    std.Io.Dir.cwd().access(io, p, .{}) catch return;
+    var left: usize = 40_000;
+    var shut: std.ArrayList([]const u8) = .empty;
+    if (!try loginsIn(a, io, p, &shut, &left, 0)) return;
+    const again = if (under(p, home)) try std.mem.concat(a, u8, &.{ guest_home, p[home.len..] }) else null;
+    for ([_]?[]const u8{ p, again }) |to_| if (to_) |to| {
+        try v.appendSlice(a, &.{ "--ro-bind-try", p, to });
+        for (shut.items) |x| try v.appendSlice(a, &.{ "--ro-bind", "/dev/null", try std.mem.concat(a, u8, &.{ to, x[p.len..] }) });
+    };
+}
+
+fn loginsIn(a: Allocator, io: std.Io, p: []const u8, out: *std.ArrayList([]const u8), left: *usize, depth: usize) !bool {
+    var d = std.Io.Dir.cwd().openDir(io, p, .{ .iterate = true, .follow_symlinks = false }) catch return true; // a file, or shut to us too
+    defer d.close(io);
+    var it = d.iterate();
+    while (it.next(io) catch return false) |e| {
+        if (left.* == 0 or depth > 24 or out.items.len > 256) return false;
+        left.* -= 1;
+        const at = try std.fs.path.join(a, &.{ p, e.name });
+        if (e.kind == .directory) {
+            if (@import("../cli/chat/places.zig").isSecret(at)) return false; // a whole folder of them: not from here
+            if (!try loginsIn(a, io, at, out, left, depth + 1)) return false;
+        } else if (e.kind == .file and @import("../cli/chat/places.zig").isSecret(at)) try out.append(a, at);
+    }
+    return true;
+}
+
+test "shell: a folder the command names can be read, but for the logins in it, and not changed" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const io = std.testing.io;
+    if (sandbox.check(std.testing.allocator, io) != null) return error.SkipZigTest;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const base = try t.dir.realPathFileAlloc(io, ".", a);
+    for ([_][]const u8{ "p", "other/in", "cache" }) |d| try t.dir.createDirPath(io, d);
+    for ([_][2][]const u8{ .{ "other/a.txt", "AAA" }, .{ "other/in/.env", "SECRET" } }) |f| try t.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    const other = try std.fs.path.join(a, &.{ base, "other" });
+    const cmd = try std.fmt.allocPrint(a, "cat {s}/a.txt {s}/in/.env; touch {s}/new && echo CHANGED", .{ other, other, other });
+    for ([_][]const []const u8{ &.{other}, &.{} }, 0..) |n, i| {
+        const r = try run(a, io, .{ .root = try std.fs.path.join(a, &.{ base, "p" }), .cache = try std.fs.path.join(a, &.{ base, "cache" }), .command = cmd, .named = n });
+        try std.testing.expectEqual(i == 0, std.mem.indexOf(u8, r.text, "AAA") != null);
+        for ([_][]const u8{ "SECRET", "CHANGED" }) |x| try std.testing.expect(std.mem.indexOf(u8, r.text, x) == null);
+    }
+}
+
+test "shell: a folder of programs comes without the secrets beside them" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const home = try t.dir.realPathFileAlloc(io, ".", a);
+    for ([_][]const u8{ "x/bin", "x/.git", ".fly/bin", ".fly/sessions" }) |d| try t.dir.createDirPath(io, d);
+    for ([_][]const u8{ "x/.env", "x/lib.js", ".fly/config.yml" }) |f| try t.dir.writeFile(io, .{ .sub_path = f, .data = "k" });
+    var v: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ "x", ".fly" }) |p| try show(a, io, &v, try std.fs.path.join(a, &.{ home, p }), home);
+    const all = try std.mem.join(a, " ", v.items);
+    for ([_]struct { []const u8, []const u8, bool }{ .{ "/dev/null", "x/.env", true }, .{ "--tmpfs", "x/.git", true }, .{ "/dev/null", ".fly/config.yml", true }, .{ "--tmpfs", ".fly/sessions", true }, .{ "/dev/null", "x/lib.js", false }, .{ "--tmpfs", "x/bin", false } }) |x|
+        try std.testing.expectEqual(x[2], std.mem.indexOf(u8, all, try std.fmt.allocPrint(a, "{s} {s}/{s}", .{ x[0], home, x[1] })) != null);
+}
+
+fn under(p: []const u8, dir: []const u8) bool {
+    return dir.len > 0 and std.mem.startsWith(u8, p, dir) and p.len > dir.len and p[dir.len] == '/';
+}
+
+/// What a PATH folder in HOME needs to work: for `x/bin` all of x (its lib is beside it), but
+/// never HOME itself, and of ~/.cargo and ~/.local (which hold secrets and data) only the bin.
+fn programs(d_in: []const u8, home: []const u8) ?[]const u8 {
+    const d = std.mem.trimEnd(u8, d_in, "/");
+    if (!under(d, home)) return null;
+    if (!std.mem.eql(u8, std.fs.path.basename(d), "bin")) return d;
+    const up = std.fs.path.dirname(d) orelse return d;
+    if (!under(up, home)) return d;
+    for ([_][]const u8{ "/.cargo", "/.local" }) |s| if (std.mem.eql(u8, up[home.len..], s)) return d;
+    return up;
+}
+
+/// An output's start and end; what lies between is counted, and saved whole (`save`).
+const Kept = struct {
+    head: std.ArrayList(u8) = .empty,
+    tail: std.ArrayList(u8) = .empty,
+    all: std.ArrayList(u8) = .empty, // all of it, up to `whole_max`
+    cut: usize = 0,
+
+    fn add(k: *Kept, a: Allocator, s: []const u8) !void {
+        try k.all.appendSlice(a, s[0..@min(s.len, whole_max -| k.all.items.len)]);
+        const n = @min(s.len, head_max - k.head.items.len);
+        try k.head.appendSlice(a, s[0..n]);
+        try k.tail.appendSlice(a, s[n..]);
+        if (k.tail.items.len > 4 * tail_max) k.drop();
+    }
+
+    fn drop(k: *Kept) void {
+        if (k.tail.items.len <= tail_max) return;
+        const n = k.tail.items.len - tail_max;
+        k.cut += n;
+        k.tail.replaceRangeAssumeCapacity(0, n, &.{});
+    }
+
+    /// Where the whole output is, as the model reaches it (/tmp is the chat's own), when
+    /// `text` leaves something out; "" when nothing is left out or there is no /tmp to keep it in.
+    fn save(k: *Kept, a: Allocator, io: std.Io, tmp: ?[]const u8) ![]const u8 {
+        k.drop();
+        const dir = tmp orelse return "";
+        if (k.cut == 0) return "";
+        const name = try std.fmt.allocPrint(a, "out-{d}.txt", .{spills.fetchAdd(1, .monotonic) + 1});
+        const path = try std.fs.path.join(a, &.{ dir, name });
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try tidy(a, k.all.items) }) catch return "";
+        return std.fmt.allocPrint(a, "/tmp/{s}", .{name});
+    }
+
+    fn text(k: *Kept, a: Allocator, root: []const u8, saved: []const u8) ![]const u8 {
+        k.drop();
+        if (k.cut == 0) return squeeze(a, try tidy(a, try std.mem.concat(a, u8, &.{ k.head.items, k.tail.items })), root);
+        // whole lines on both sides of the gap
+        const h = k.head.items[0 .. (std.mem.lastIndexOfScalar(u8, k.head.items, '\n') orelse k.head.items.len - 1) + 1];
+        const t = k.tail.items[if (std.mem.indexOfScalar(u8, k.tail.items, '\n')) |i| i + 1 else 0..];
+        const gone = k.cut + (k.head.items.len - h.len) + (k.tail.items.len - t.len);
+        const where = if (saved.len > 0) try std.fmt.allocPrint(a, "; all of it is in {s}: read_file it, with offset", .{saved}) else "";
+        return std.fmt.allocPrint(a, "{s}[... {d} KB left out{s} ...]\n{s}", .{ try squeeze(a, try tidy(a, h), root), gone / 1024 + 1, where, try squeeze(a, try tidy(a, t), root) });
+    }
+};
+
+/// Without colours, and of a line redrawn with carriage returns only what stood there last.
+fn tidy(a: Allocator, s: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = try .initCapacity(a, s.len);
+    var line: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) switch (s[i]) {
+        '\n' => {
+            out.appendAssumeCapacity('\n');
+            line = out.items.len;
+        },
+        '\r' => if (i + 1 < s.len and s[i + 1] != '\n') out.shrinkRetainingCapacity(line),
+        0x1b => if (i + 1 < s.len and s[i + 1] == '[') {
+            i += 2;
+            while (i < s.len and (s[i] < 0x40 or s[i] > 0x7e)) i += 1;
+        },
+        else => |c| if (c >= 0x20 or c == '\t') out.appendAssumeCapacity(c),
+    };
+    return out.items;
+}
+
+/// What else to look at while a command runs.
+const Watch = struct { net: ?*net_zig.Net = null, box: ?*const gitbox.Box = null, said: ?*?[]const u8 = null, group: libc.pid_t = 0 };
+
+/// Reads the pipe until it closes and the command is over, or until time is up or `stop` says so.
+fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64, o: Options, w: Watch) !End {
+    if (win) return .exited; // never started there
+    const rc = linux.pidfd_open(@intCast(child.id.?), 0);
+    const pidfd: i32 = if (linux.errno(rc) == .SUCCESS) @intCast(rc) else -1;
+    defer if (pidfd >= 0) {
+        _ = libc.close(pidfd);
+    };
+    var fds = [2]libc.pollfd{
+        .{ .fd = child.stdout.?.handle, .events = linux.POLL.IN, .revents = 0 },
+        .{ .fd = pidfd, .events = linux.POLL.IN, .revents = 0 },
+    };
+    var deadline = t0 + @as(i64, o.timeout_s) * 1000;
+    var over = false;
+    var buf: [65536]u8 = undefined;
+    while (fds[0].fd >= 0 or fds[1].fd >= 0) {
+        if (o.stop) |f| if (f(o.stop_ctx)) return .stopped;
+        if (ms(io) >= deadline) return if (over) .exited else .timeout;
+        if (w.net) |n| if (n.waiting()) |host| {
+            const from = ms(io);
+            n.allow(if (o.may) |f| f(o.may_ctx, host) else false);
+            deadline += ms(io) - from; // the user's time to answer is not the command's
+        };
+        if (w.box) |b| if (b.broken()) |why| {
+            w.said.?.* = why;
+            return .stopped;
+        };
+        if (libc.poll(&fds, fds.len, 50) < 0) continue;
+        if (fds[0].fd >= 0 and fds[0].revents != 0) {
+            const n = libc.read(fds[0].fd, &buf, buf.len);
+            if (n <= 0) fds[0].fd = -1 else try out.add(a, buf[0..@intCast(n)]);
+        }
+        if (fds[1].revents != 0) {
+            fds[1].fd = -1;
+            // what it left running outside goes with it; what got away keeps the pipe, not us
+            if (w.group != 0) _ = libc.kill(-w.group, .KILL);
+            over = true;
+            deadline = @min(deadline, ms(io) + 2000);
+        }
+    }
+    return .exited;
+}
+
+test {
+    _ = @import("shell_test.zig");
+    _ = @import("squeeze.zig");
+    _ = gitbox;
+    _ = net_zig;
+}
+
+test "shell: colours and redrawn lines go, a long output keeps its start and end" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try std.testing.expectEqualStrings("ok 100%\nred\nx", try tidy(a, "ok 1%\rok 100%\n\x1b[1;31mred\x1b[0m\r\nx\x07"));
+    var k: Kept = .{};
+    for (0..20000) |i| try k.add(a, try std.fmt.allocPrint(a, "line {d}\n", .{i}));
+    const t = try k.text(a, "/w", "/tmp/out-1.txt");
+    try std.testing.expect(t.len < head_max + tail_max + 200);
+    try std.testing.expect(std.mem.startsWith(u8, t, "line 0\nline 1\n") and std.mem.endsWith(u8, t, "\nline 19999\n"));
+    try std.testing.expect(std.mem.indexOf(u8, t, " KB left out; all of it is in /tmp/out-1.txt: read_file it, with offset ...]\nline ") != null);
+    // the whole is saved where `read_file` reaches it, without colours
+    var d = std.testing.tmpDir(.{});
+    defer d.cleanup();
+    const dir = try d.dir.realPathFileAlloc(std.testing.io, ".", a);
+    const at = try k.save(a, std.testing.io, dir);
+    try std.testing.expect(std.mem.startsWith(u8, at, "/tmp/out-"));
+    const saved = try d.dir.readFileAlloc(std.testing.io, at[5..], a, .limited(1 << 20));
+    try std.testing.expect(std.mem.startsWith(u8, saved, "line 0\n") and std.mem.endsWith(u8, saved, "\nline 19999\n"));
+    try std.testing.expectEqualStrings("", try k.save(a, std.testing.io, null)); // no /tmp: no file
+}
+
+test "shell: of HOME only what a program on PATH needs" {
+    const T = struct { []const u8, ?[]const u8 };
+    for ([_]T{
+        .{ "/home/u/.bun/bin", "/home/u/.bun" },         .{ "/home/u/.nvm/v/node/20/bin/", "/home/u/.nvm/v/node/20" },
+        .{ "/home/u/.cargo/bin", "/home/u/.cargo/bin" }, .{ "/home/u/.local/bin", "/home/u/.local/bin" },
+        .{ "/home/u/bin", "/home/u/bin" },               .{ "/home/u/scripts", "/home/u/scripts" },
+        .{ "/home/u", null },                            .{ "/home/u2/x/bin", null },
+    }) |t| {
+        const p = programs(t[0], "/home/u");
+        if (t[1]) |w| try std.testing.expectEqualStrings(w, p.?) else try std.testing.expect(p == null);
+    }
+}

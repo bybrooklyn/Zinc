@@ -159,6 +159,12 @@ pub const Slots = struct {
         return self.pickWith(prompt, images, true);
     }
 
+    /// Every chat prompt starts with the same few tokens: that is no reason to take over a
+    /// conversation's slot (zn chat's judge took the chat's own that way), a real prefix is.
+    fn worth(shared: usize, prompt: usize) bool {
+        return shared >= 64 or shared * 8 >= prompt;
+    }
+
     fn pickWith(self: *Slots, prompt: []const u32, images: []const Image, spec: bool) !usize {
         if (prompt.len == 0) return error.EmptyPrompt;
         if (prompt.len >= self.settings.max_context) return error.ContextTooLong;
@@ -188,7 +194,7 @@ pub const Slots = struct {
                 // periodic prefix cache can restore that shared part instead of
                 // re-prefilling it; drafts keep their home-slot rule below
                 const l = @max(Session.lcp(x.history.items, prompt), Session.lcp(x.snap_tokens.items, prompt));
-                if (l > 0 and imagesMatch(x, images, l, spans) and (x.snap == null or imagesMatch(x, images, l, snap_spans)))
+                if (worth(l, prompt.len) and imagesMatch(x, images, l, spans) and (x.snap == null or imagesMatch(x, images, l, snap_spans)))
                     n = l;
             } else if (spec and n == 0) { // a draft's home slot: the one sharing the longest history prefix
                 const l = @max(Session.lcp(x.history.items, prompt), Session.lcp(x.snap_tokens.items, prompt));

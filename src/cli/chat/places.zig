@@ -1,0 +1,176 @@
+//! Where a path leads, for rules.zig: into the project, to a place that holds logins, or
+//! elsewhere. Links are followed: a link in the project can point anywhere.
+const std = @import("std");
+const builtin = @import("builtin");
+const linux = std.os.linux;
+const Allocator = std.mem.Allocator;
+
+pub const Place = enum {
+    inside, // the project, /tmp, /dev/null
+    plain, // an ordinary file or folder elsewhere
+    hidden, // in a hidden folder of HOME: a program's own files, perhaps logins; the names alone give nothing away
+    login, // such a folder that is known to hold a login: its names are only names, too
+    above, // HOME itself or a folder over it: reading all of it reads the logins too
+    secret, // hidden in HOME, a known name for a login, the system's own
+    unclear,
+};
+
+/// Folders and files in HOME that hold logins, private messages or what was typed and visited.
+const logins = [_][]const u8{
+    ".config/gh",              ".config/hub",           ".config/glab-cli",             ".config/gcloud",              ".config/rclone",         ".config/op",                ".config/sops",        ".config/github-copilot",
+    ".config/google-chrome",   ".config/chromium",      ".config/BraveSoftware",        ".config/vivaldi",             ".config/microsoft-edge", ".config/discord",           ".config/Signal",      ".config/Slack",
+    ".config/Element",         ".config/Bitwarden",     ".config/1Password",            ".mozilla",                    ".zen",                   ".thunderbird",              ".docker",             ".terraform.d",
+    ".local/share/keyrings",   ".local/share/kwalletd", ".local/share/TelegramDesktop", ".claude",                     ".codex",                 ".gemini",                   ".pi",                 ".bash_history",
+    ".zsh_history",            ".local/share/fish",     ".python_history",              ".node_repl_history",          ".psql_history",          ".local/share/Steam/config", ".zinc/conversations", ".q4z/conversations",
+    ".cargo/credentials.toml", ".gem/credentials",      ".config/configstore",          ".config/fish/fish_variables",
+};
+
+pub const Places = struct {
+    io: std.Io,
+    root: []const u8, // absolute, links followed
+    home: []const u8,
+    since: i96 = 0, // when the chat began, on the real clock
+    undo: ?*@import("../../tools/undo.zig").Undo = null, // of a command in the sandbox: what it deletes may come back
+    build: []const []const u8 = &@import("../../tools/listing.zig").build_dirs,
+
+    /// The real path behind `path` as seen from `base`; null: it cannot be told.
+    pub fn real(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!?[]const u8 {
+        var at: []const u8 = if (std.fs.path.isAbsolute(path)) "/" else base;
+        var there = true; // `at` exists
+        var it = std.mem.tokenizeScalar(u8, path, '/');
+        while (it.next()) |x| {
+            if (std.mem.eql(u8, x, ".")) continue;
+            if (std.mem.eql(u8, x, "..")) {
+                if (!there) return null; // a link made meanwhile would lead elsewhere
+                at = std.fs.path.dirname(at) orelse "/";
+                continue;
+            }
+            const next = try std.fs.path.join(a, &.{ at, x });
+            if (!there) {
+                at = next;
+                continue;
+            }
+            at = std.Io.Dir.realPathFileAbsoluteAlloc(p.io, next, a) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.FileNotFound => blk: {
+                    var b: [16]u8 = undefined;
+                    if (std.Io.Dir.cwd().readLink(p.io, next, &b)) |_| return null else |l| if (l == error.NameTooLong) return null; // a link to nothing yet
+                    there = false;
+                    break :blk next;
+                },
+                else => return null,
+            };
+        }
+        return at;
+    }
+
+    pub fn of(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!Place {
+        const r = try p.real(a, base, path) orelse return .unclear;
+        if (isSecret(r)) return .secret;
+        if (within(r, p.root) or within(r, "/tmp")) return .inside;
+        if (p.home.len > 0 and within(r, p.home)) {
+            if (r.len == p.home.len) return .above;
+            const top = r[p.home.len + 1 ..];
+            for ([_][]const u8{ ".local/share/Steam/steamapps", ".local/bin", ".local/lib", ".cargo/bin", ".cargo/registry", ".rustup/toolchains", ".nvm/versions", ".pyenv/versions" }) |d| if (within(top, d)) return .plain; // programs, not their settings
+            for (logins) |d| if (within(top, d) or within(d, top)) return .login; // (or a folder over one)
+            for ([_][]const u8{ "snap", "Library", "AppData" }) |d| if (within(top, d)) return .hidden; // programs' own data
+            return if (top[0] == '.') .hidden else .plain;
+        }
+        if (within(p.home, r)) return .above;
+        for ([_][]const u8{ "/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/zero" }) |d| if (std.mem.eql(u8, r, d)) return .inside;
+        for ([_][]const u8{ "/dev", "/proc", "/run", "/var/run", "/root", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/ssh", "/etc/NetworkManager" }) |d| if (within(r, d)) return .secret;
+        return .plain;
+    }
+
+    pub fn exists(p: *const Places, a: Allocator, parts: []const []const u8) Allocator.Error!bool {
+        std.Io.Dir.cwd().access(p.io, try std.fs.path.join(a, parts), .{}) catch return false;
+        return true;
+    }
+
+    /// Whether deleting `path` takes something that was there before this chat, or that this
+    /// cannot tell. Build folders do not count: they are made again.
+    pub fn old(p: *const Places, a: Allocator, path: []const u8) Allocator.Error!bool {
+        var it = std.mem.tokenizeScalar(u8, if (within(path, p.root)) path[p.root.len..] else "", '/');
+        while (it.next()) |x| for (p.build) |b| if (std.mem.eql(u8, x, b)) return false;
+        var left: usize = 5000;
+        return p.anyOld(a, path, &left);
+    }
+
+    fn anyOld(p: *const Places, a: Allocator, path: []const u8, left: *usize) Allocator.Error!bool {
+        if (left.* == 0) return true;
+        left.* -= 1;
+        const t = born(try a.dupeSentinel(u8, path, 0)) orelse return true;
+        if (t == 0) return false; // nothing there
+        if (t < p.since - 20 * std.time.ns_per_ms) return true;
+        var d = std.Io.Dir.cwd().openDir(p.io, path, .{ .iterate = true, .follow_symlinks = false }) catch return false;
+        defer d.close(p.io);
+        var it = d.iterate();
+        while (it.next(p.io) catch return true) |e| if (try p.anyOld(a, try std.fs.path.join(a, &.{ path, e.name }), left)) return true;
+        return false;
+    }
+};
+
+/// When a file was made (0: there is none; null: unknown).
+fn born(path: [:0]const u8) ?i96 {
+    if (comptime builtin.os.tag != .linux) return null;
+    var st: linux.Statx = undefined;
+    const rc = linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .BTIME = true }, &st);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => if (st.mask.BTIME) @as(i96, st.btime.sec) * std.time.ns_per_s + st.btime.nsec else null,
+        .NOENT, .NOTDIR => 0,
+        else => null,
+    };
+}
+
+pub fn within(p: []const u8, dir: []const u8) bool {
+    const d = if (dir.len > 1) std.mem.trimEnd(u8, dir, "/") else dir;
+    return std.mem.startsWith(u8, p, d) and (p.len == d.len or p[d.len] == '/' or std.mem.eql(u8, d, "/"));
+}
+
+/// Names that hold a login wherever they are.
+pub fn isSecret(path: []const u8) bool {
+    var it = std.mem.tokenizeScalar(u8, path, '/');
+    var name: []const u8 = "";
+    while (it.next()) |x| {
+        name = x;
+        for ([_][]const u8{ ".ssh", ".aws", ".gnupg", ".kube", ".azure", ".password-store", ".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".vault-token", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519" }) |s| if (std.ascii.eqlIgnoreCase(x, s)) return true;
+    }
+    if (std.mem.endsWith(u8, path, "/.git/config")) return true; // a token can be in an address
+    if (std.mem.startsWith(u8, name, ".env") and (name.len == 4 or name[4] == '.')) {
+        for ([_][]const u8{ ".example", ".sample", ".template", ".dist" }) |s| if (std.mem.endsWith(u8, name, s)) return false;
+        return true;
+    }
+    for ([_][]const u8{ ".pem", ".key", ".p12", ".pfx", ".kdbx", ".jks", ".keystore", ".ovpn" }) |s| if (std.ascii.endsWithIgnoreCase(name, s)) return true;
+    // api_token, secrets.json: by the words in the name, but not a source file about them
+    const bare = std.mem.trimStart(u8, name, ".");
+    const dot = std.mem.indexOfScalar(u8, bare, '.') orelse bare.len;
+    if (dot < bare.len) for ([_][]const u8{ ".txt", ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".env", ".gpg", ".enc", ".bak" }) |s| {
+        if (std.ascii.eqlIgnoreCase(bare[dot..], s)) break;
+    } else return false;
+    var words = std.mem.tokenizeAny(u8, bare[0..dot], "-_ ");
+    while (words.next()) |x| for ([_][]const u8{ "token", "tokens", "secret", "secrets", "credential", "credentials", "password", "passwords", "passwd", "apikey", "netrc" }) |s| if (std.ascii.eqlIgnoreCase(x, s)) return !std.mem.eql(u8, path, "/etc/passwd");
+    return false;
+}
+
+test "places: by name and by where links lead" {
+    for ([_][]const u8{ "/h/.ssh/config", "/p/.env", "/p/.env.local", "/p/x.pem", "/p/api_token.txt", "/p/secrets.yml", "/x/.NPMRC", "/x/credentials", "/b/home/.aws/config" }) |s| try std.testing.expect(isSecret(s));
+    for ([_][]const u8{ "/p/src/tokenizer.zig", "/p/token.zig", "/p/.env.example", "/p/.envrc", "/etc/passwd", "/p/tokenizer.json", "/p/keys.md" }) |s| try std.testing.expect(!isSecret(s));
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const u8{ "h/p/src", "h/.ssh", "h/data/other", "h/data/deep/er" }) |d| try t.dir.createDirPath(io, d);
+    for ([_][2][]const u8{ .{ "../.ssh", "h/p/keys" }, .{ "../data/deep/er", "h/p/far" }, .{ "../.ssh/new", "h/p/soon" } }) |l| try t.dir.symLink(io, l[0], l[1], .{});
+    const h = try std.fs.path.join(a, &.{ try t.dir.realPathFileAlloc(io, ".", a), "h" });
+    const root = try std.fs.path.join(a, &.{ h, "p" });
+    const p: Places = .{ .io = io, .root = root, .home = h };
+    const T = struct { []const u8, Place };
+    for ([_]T{ .{ "src/x", .inside }, .{ "keys/id", .secret }, .{ "far/x", .plain }, .{ "far/../x", .plain }, .{ "soon", .unclear }, .{ "new/../x", .unclear }, .{ "../data/other", .plain }, .{ "..", .above }, .{ "/", .above }, .{ "../.zinc/x", .hidden }, .{ "/dev/null", .inside }, .{ "/proc/self/environ", .secret }, .{ "/usr/share/x", .plain }, .{ "/tmp/x", .inside } }) |x|
+        std.testing.expectEqual(x[1], try p.of(a, root, x[0])) catch |e| {
+            std.debug.print("{s}\n", .{x[0]});
+            return e;
+        };
+}

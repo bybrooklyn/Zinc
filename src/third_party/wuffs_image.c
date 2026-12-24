@@ -1,5 +1,6 @@
-/* PNG/JPEG from memory to 8-bit RGB through Wuffs (wuffs-v0.4.c, see README). Alpha is
- * dropped, not composited (as stb_image did with 3 channels requested). */
+/* PNG/JPEG/WebP from memory to 8-bit RGB through Wuffs (wuffs-v0.4.c, see README). `over`:
+ * the colour a see-through picture stands on; NULL: alpha is dropped, not composited (as
+ * stb_image did with 3 channels requested). */
 #define WUFFS_IMPLEMENTATION
 #define WUFFS_CONFIG__STATIC_FUNCTIONS
 #define WUFFS_CONFIG__MODULES
@@ -10,6 +11,8 @@
 #define WUFFS_CONFIG__MODULE__ZLIB
 #define WUFFS_CONFIG__MODULE__PNG
 #define WUFFS_CONFIG__MODULE__JPEG
+#define WUFFS_CONFIG__MODULE__VP8
+#define WUFFS_CONFIG__MODULE__WEBP
 #include "wuffs-v0.4.c"
 
 /* Return codes (mirrored in image.zig). */
@@ -21,8 +24,8 @@ enum { ZINC_IMG_OK, ZINC_IMG_FORMAT, ZINC_IMG_HEADER, ZINC_IMG_TOO_LARGE, ZINC_I
 
 void zinc_image_free(uint8_t *rgb) { free(rgb); }
 
-int zinc_image_decode(const uint8_t *data, size_t len, uint32_t max_dim, uint64_t max_area, uint8_t **rgb,
-                     uint32_t *w_out, uint32_t *h_out) {
+int zinc_image_decode(const uint8_t *data, size_t len, uint32_t max_dim, uint64_t max_area,
+                      const uint8_t *over, uint8_t **rgb, uint32_t *w_out, uint32_t *h_out) {
   *rgb = NULL;
   *w_out = *h_out = 0;
   if (!data || len == 0) return ZINC_IMG_FORMAT;
@@ -33,6 +36,8 @@ int zinc_image_decode(const uint8_t *data, size_t len, uint32_t max_dim, uint64_
     dec = wuffs_png__decoder__alloc_as__wuffs_base__image_decoder();
   else if (cc == WUFFS_BASE__FOURCC__JPEG)
     dec = wuffs_jpeg__decoder__alloc_as__wuffs_base__image_decoder();
+  else if (cc == WUFFS_BASE__FOURCC__WEBP)
+    dec = wuffs_webp__decoder__alloc_as__wuffs_base__image_decoder();
   else
     return ZINC_IMG_FORMAT;
   if (!dec) return ZINC_IMG_ALLOC;
@@ -71,9 +76,9 @@ int zinc_image_decode(const uint8_t *data, size_t len, uint32_t max_dim, uint64_
   if (!wuffs_base__status__is_ok(&st)) goto out;
 
   for (uint64_t i = 0; i < n; i++) { /* RGBA -> RGB in place */
-    px[i * 3] = px[i * 4];
-    px[i * 3 + 1] = px[i * 4 + 1];
-    px[i * 3 + 2] = px[i * 4 + 2];
+    unsigned a = over ? px[i * 4 + 3] : 255;
+    for (int c = 0; c < 3; c++)
+      px[i * 3 + c] = a == 255 ? px[i * 4 + c] : (px[i * 4 + c] * a + over[c] * (255 - a) + 127) / 255;
   }
   *rgb = px;
   px = NULL;

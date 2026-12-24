@@ -53,11 +53,24 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: runni
     serve_args[1] = dir;
     // Straight to `out`: live progress, and no fixed buffer to overflow
     // (a WriteFailed mid-launch would skip killing a timed-out server).
+    var screen = if (o.exe_override == null) @import("chat/loading.zig").Screen.start(out) else null;
+    defer if (screen) |*s| s.stop();
+    const t0 = std.Io.Clock.awake.now(io);
     const ok = try launch.ensureServerOpts(io, a, home, t.port, serve_args, out, .{
         .exe_override = o.exe_override,
         .timeout_s = o.timeout_s,
-        .poll_ms = o.poll_ms,
+        .poll_ms = if (screen != null) 100 else o.poll_ms,
+        .show = if (screen) |*s| s else null,
     });
+    // it answers before all of the model is in RAM: the first reply would be a slow one
+    if (ok) if (screen) |*s| for (0..1200) |_| {
+        const w = (running.probe(a, t.port) orelse break).get("warming") orelse break;
+        if (w != .object) break;
+        const st: @import("../engine/loading.zig").State = .{ .done = whole(w.object.get("done_bytes")), .total = whole(w.object.get("total_bytes")) };
+        const ns: f64 = @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds);
+        s.show(st, ns / std.time.ns_per_s);
+        std.Io.sleep(io, .fromMilliseconds(100), .awake) catch break;
+    };
     try out.flush();
     if (ok) return true;
     const logp = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, @import("../config.zig").dataDirName(io, home) });
@@ -65,6 +78,10 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: runni
     try friendly.startupFailure(err_out, io, a, dir, t.port, error.ServerDidNotStart, tail);
     try err_out.flush();
     return false;
+}
+
+fn whole(v: ?std.json.Value) u64 {
+    return if (v) |x| if (x == .integer) @intCast(@max(0, x.integer)) else 0 else 0;
 }
 
 test "progress line names the ready seconds" {

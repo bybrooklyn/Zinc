@@ -233,7 +233,7 @@ test "mcp manager: a second server of the same name is refused; tool_search leav
 test "mcp stdio: a server that ignores SIGTERM is killed after the grace, not waited for forever (tools2 #6)" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const Stdio = @import("mcp_stdio.zig");
-    var s = try Stdio.spawn(a, t.io, "/bin/sh", &.{ "-c", "trap '' TERM; while :; do sleep 1; done" }, &.{});
+    var s = try Stdio.spawn(a, t.io, "/bin/sh", &.{ "-c", "trap '' TERM; while :; do sleep 1; done" }, &.{}, null);
     const t0 = std.Io.Clock.awake.now(t.io).nanoseconds;
     s.deinit();
     try t.expect(std.Io.Clock.awake.now(t.io).nanoseconds - t0 < 10 * std.time.ns_per_s);

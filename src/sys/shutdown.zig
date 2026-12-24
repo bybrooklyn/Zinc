@@ -318,6 +318,9 @@ pub fn trackTerm(tfd: c.fd_t, saved: TermState) void {
     term_fd.store(tfd, .release);
 }
 
+/// Written then too: what else a screen in use has to undo (static text).
+pub var term_end: []const u8 = "";
+
 /// Put the terminal back (idempotent): bracketed paste off, the cursor shown (a reply
 /// hides it), the saved settings.
 pub fn restoreTerm() void {
@@ -325,6 +328,7 @@ pub fn restoreTerm() void {
     if (tfd < 0) return;
     const off = "\x1b[?2004l\x1b[?25h";
     _ = c.write(tfd, off, off.len);
+    if (term_end.len > 0) _ = c.write(tfd, term_end.ptr, term_end.len);
     if (win) _ = con.setMode(tfd, term_saved) else tcset(tfd, term_saved) catch {};
 }
 

@@ -1,0 +1,299 @@
+//! Pictures the user puts into a message: a pasted or dropped path, @file.png, /image, or the
+//! clipboard's (Ctrl+V). In the line such a picture is a word, [file.png]; it is sent if that
+//! word is still there.
+const std = @import("std");
+const libc = @import("../../sys/pc.zig").c;
+const picture = @import("../../tools/picture.zig");
+const text = @import("text.zig");
+const Picture = picture.Picture;
+const Allocator = std.mem.Allocator;
+const win = @import("builtin").os.tag == .windows;
+
+const max_items = 32;
+
+pub const blind = "this model cannot look at pictures";
+
+/// Whether a line can name a picture at all.
+pub fn maybe(s: []const u8) bool {
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, s, i, '.')) |d| : (i = d + 1) for ([_][]const u8{ ".png", ".jpg", ".jpeg", ".webp" }) |x| if (std.ascii.startsWithIgnoreCase(s[d..], x)) return true;
+    return false;
+}
+
+pub const Attached = struct {
+    gpa: Allocator,
+    io: std.Io,
+    /// The box's thread adds, the chat's takes.
+    mu: std.Io.Mutex = .init,
+    items: std.ArrayList(Item) = .empty,
+
+    const Item = struct {
+        word: []u8, // [name.png]
+        pic: Picture, // path "": the clipboard's
+        loose: bool, // /image: sent with the next message, whatever its text
+
+        fn deinit(x: Item, gpa: Allocator) void {
+            gpa.free(x.word);
+            gpa.free(x.pic.path);
+            gpa.free(x.pic.bytes);
+        }
+    };
+
+    pub fn deinit(x: *Attached) void {
+        for (x.items.items) |i| i.deinit(x.gpa);
+        x.items.deinit(x.gpa);
+    }
+
+    pub const Added = union(enum) { ok: struct { word: []const u8, facts: []const u8 }, no: []const u8 };
+
+    /// Keep a picture; its word, or why not (a sentence).
+    pub fn add(x: *Attached, a: Allocator, path: []const u8, bytes: []const u8, loose: bool) !Added {
+        const pic = switch (picture.open(path, bytes)) {
+            .ok => |p| p,
+            .no => |why| return .{ .no = try std.fmt.allocPrint(a, "{s} {s}", .{ if (path.len > 0) std.fs.path.basename(path) else "the clipboard's picture", why }) },
+        };
+        x.mu.lockUncancelable(x.io);
+        defer x.mu.unlock(x.io);
+        const gpa = x.gpa;
+        for (x.items.items, 0..) |i, n| if (path.len > 0 and std.mem.eql(u8, i.pic.path, path)) {
+            x.items.orderedRemove(n).deinit(gpa); // the same file again, as it is now
+            break;
+        };
+        if (x.items.items.len == max_items) x.items.orderedRemove(0).deinit(gpa);
+        try x.items.ensureUnusedCapacity(gpa, 1);
+        const word = try x.newWord(if (path.len > 0) std.fs.path.basename(path) else "clipboard.png");
+        errdefer gpa.free(word);
+        const own_path = try gpa.dupe(u8, path);
+        errdefer gpa.free(own_path);
+        var own = pic;
+        own.path = own_path;
+        own.bytes = try gpa.dupe(u8, bytes);
+        x.items.appendAssumeCapacity(.{ .word = word, .pic = own, .loose = loose });
+        var b: [64]u8 = undefined;
+        return .{ .ok = .{ .word = try a.dupe(u8, word), .facts = try a.dupe(u8, pic.facts(&b)) } };
+    }
+
+    /// "[name.png]", or "[name-2.png]" where that is taken.
+    fn newWord(x: *Attached, name: []const u8) ![]u8 {
+        var b: [80]u8 = undefined;
+        const ext = std.fs.path.extension(name);
+        var stem = name[0 .. name.len - ext.len];
+        while (stem.len > 48) stem = stem[text.next(stem, 0)..];
+        var n: usize = 1;
+        while (true) : (n += 1) {
+            const s = (if (n == 1) std.fmt.bufPrint(&b, "[{s}{s}]", .{ stem, ext }) else std.fmt.bufPrint(&b, "[{s}-{d}{s}]", .{ stem, n, ext })) catch return x.gpa.dupe(u8, "[picture]");
+            for (s[1 .. s.len - 1]) |*c| if (c.* < 0x20 or c.* == 0x7f or c.* == '[' or c.* == ']') {
+                c.* = '_';
+            };
+            for (x.items.items) |i| {
+                if (std.mem.eql(u8, i.word, s)) break;
+            } else return x.gpa.dupe(u8, s);
+        }
+    }
+
+    /// Read the file and keep it. Null: it is no file that can be read.
+    pub fn file(x: *Attached, a: Allocator, path: []const u8, loose: bool) !?Added {
+        const bytes = std.Io.Dir.cwd().readFileAlloc(x.io, path, a, .limited(picture.max_file + 1)) catch |e| return switch (e) {
+            error.OutOfMemory => e,
+            error.StreamTooLong => .{ .no = try std.fmt.allocPrint(a, "{s} {s}", .{ std.fs.path.basename(path), picture.too_big }) },
+            else => null,
+        };
+        defer a.free(bytes);
+        return try x.add(a, path, bytes, loose);
+    }
+
+    /// `text`: the line with its pictures as words, null when it names none.
+    pub const Changed = struct { text: ?[]const u8 = null, no: ?[]const u8 = null };
+
+    /// What was pasted: paths of pictures and nothing else become words.
+    pub fn pasted(x: *Attached, a: Allocator, s: []const u8, vision: bool) !Changed {
+        const t = std.mem.trim(u8, s, " \t\r\n");
+        if (t.len == 0 or t.len > 16 << 10) return .{};
+        // a path with spaces in it, as it is, or one or more as a shell would have them
+        const whole = [1][]const u8{try plain(a, t)};
+        const paths = if (x.is(whole[0])) &whole else try split(a, t);
+        if (paths.len == 0) return .{};
+        for (paths) |p| if (!x.is(p)) return .{};
+        if (!vision) return .{ .no = blind };
+        var o: std.ArrayList(u8) = .empty;
+        for (paths) |p| switch (try x.file(a, p, false) orelse return .{}) {
+            .ok => |k| try o.print(a, "{s} ", .{k.word}),
+            .no => |why| return .{ .no = why },
+        };
+        return .{ .text = o.items };
+    }
+
+    /// The @paths of pictures in a line become words.
+    pub fn mentioned(x: *Attached, a: Allocator, s: []const u8, vision: bool) !Changed {
+        var r: Changed = .{};
+        var o: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        while (i < s.len) {
+            if (s[i] == '@' and (i == 0 or std.mem.indexOfScalar(u8, " \t\n(", s[i - 1]) != null)) if (try at(a, s[i + 1 ..])) |m| if (x.is(m.path)) {
+                const got: Added = if (vision) try x.file(a, m.path, false) orelse .{ .no = "" } else .{ .no = blind };
+                switch (got) {
+                    .ok => |k| {
+                        try o.appendSlice(a, k.word);
+                        i += 1 + m.len;
+                        r.text = "";
+                        continue;
+                    },
+                    .no => |why| if (why.len > 0) {
+                        r.no = why;
+                    },
+                }
+            };
+            try o.append(a, s[i]);
+            i += 1;
+        }
+        if (r.text != null) r.text = o.items;
+        return r;
+    }
+
+    /// Named like a picture, and there.
+    fn is(x: *Attached, path: []const u8) bool {
+        if (!picture.named(path)) return false;
+        const st = std.Io.Dir.cwd().statFile(x.io, path, .{}) catch return false;
+        return st.kind == .file;
+    }
+
+    /// The length of a picture's word that ends `s`: Backspace takes it whole.
+    pub fn wordBefore(x: *Attached, s: []const u8) ?usize {
+        x.mu.lockUncancelable(x.io);
+        defer x.mu.unlock(x.io);
+        for (x.items.items) |i| if (std.mem.endsWith(u8, s, i.word)) return i.word.len;
+        return null;
+    }
+
+    /// `s` with the paths again (@path): what the history keeps works another time.
+    pub fn spelled(x: *Attached, a: Allocator, s: []const u8) ![]const u8 {
+        x.mu.lockUncancelable(x.io);
+        defer x.mu.unlock(x.io);
+        var t = s;
+        for (x.items.items) |i| if (i.pic.path.len > 0) {
+            const quote = if (std.mem.indexOfAny(u8, i.pic.path, " \t(),;!?") != null) "\"" else "";
+            t = try std.mem.replaceOwned(u8, a, t, i.word, try std.mem.concat(a, u8, &.{ "@", quote, i.pic.path, quote }));
+        };
+        return t;
+    }
+
+    pub const Taken = struct { text: []const u8, pics: []const Picture, noted: usize };
+
+    /// The message for the model, and its pictures. `root`: the project; the words then say
+    /// where each file is, so that the tools can use it. `noted`: how many /image told of.
+    pub fn take(x: *Attached, a: Allocator, s: []const u8, root: ?[]const u8) !Taken {
+        x.mu.lockUncancelable(x.io);
+        defer x.mu.unlock(x.io);
+        var t = s;
+        var pics: std.ArrayList(Picture) = .empty;
+        var noted: usize = 0;
+        for ([_]bool{ true, false }) |loose| {
+            var n: usize = 0;
+            while (n < x.items.items.len) {
+                const i = x.items.items[n];
+                const there = std.mem.indexOf(u8, s, i.word) != null;
+                if (i.loose != loose or !(loose or there)) {
+                    n += 1;
+                    continue;
+                }
+                var pic = i.pic;
+                pic.bytes = try a.dupe(u8, pic.bytes);
+                pic.path = try a.dupe(u8, if (pic.path.len > 0) under(pic.path, root orelse "") else i.word[1 .. i.word.len - 1]);
+                try pics.append(a, pic);
+                if (root != null) {
+                    const w = try std.fmt.allocPrint(a, "[{s}]", .{pic.path});
+                    for (w) |*c| if (c.* < 0x20) {
+                        c.* = ' ';
+                    };
+                    t = if (there) try std.mem.replaceOwned(u8, a, t, i.word, w) else try std.fmt.allocPrint(a, "{s}\n{s}", .{ t, w });
+                }
+                noted += @intFromBool(loose);
+                x.items.orderedRemove(n).deinit(x.gpa);
+            }
+        }
+        return .{ .text = t, .pics = pics.items, .noted = noted };
+    }
+};
+
+/// The path as the tools name it: from the project's folder on.
+fn under(path: []const u8, root: []const u8) []const u8 {
+    if (root.len == 0 or !std.mem.startsWith(u8, path, root) or path.len <= root.len + 1 or !std.fs.path.isSep(path[root.len])) return path;
+    return path[root.len + 1 ..];
+}
+
+/// The path after an "@", and its length there: to a space, less the punctuation behind it,
+/// or in quotes.
+fn at(a: Allocator, s: []const u8) !?struct { path: []const u8, len: usize } {
+    if (s.len > 0 and s[0] == '"') {
+        const end = std.mem.indexOfScalarPos(u8, s, 1, '"') orelse return null;
+        return .{ .path = try plain(a, s[1..end]), .len = end + 1 };
+    }
+    const w = std.mem.trimEnd(u8, s[0 .. std.mem.indexOfAny(u8, s, " \t\n") orelse s.len], ".,;:!?)'\"");
+    return if (w.len == 0) null else .{ .path = try plain(a, w), .len = w.len };
+}
+
+/// A file:// address or ~/path as a path.
+fn plain(a: Allocator, s: []const u8) ![]const u8 {
+    if (std.mem.startsWith(u8, s, "file://")) {
+        const rest = s["file://".len..];
+        const from = std.mem.indexOfScalar(u8, rest, '/') orelse return s; // past a host's name
+        const p = std.Uri.percentDecodeInPlace(try a.dupe(u8, rest[from..]));
+        return if (win and p.len > 2 and p[2] == ':') p[1..] else p;
+    }
+    if (std.mem.startsWith(u8, s, "~/")) if (libc.getenv("HOME")) |h| return std.mem.concat(a, u8, &.{ std.mem.span(h), s[1..] });
+    return s;
+}
+
+/// Words as a shell reads them: '…', "…" and \ keep a space in a path. None: a quote stays open.
+fn split(a: Allocator, s: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var w: std.ArrayList(u8) = .empty;
+    var quote: u8 = 0;
+    var any = false;
+    var i: usize = 0;
+    while (i <= s.len) : (i += 1) {
+        const c = if (i < s.len) s[i] else '\n';
+        if (i == s.len and quote != 0) return &.{};
+        if (quote != 0 and c == quote) {
+            quote = 0;
+        } else if (quote == 0 and (c == '\'' or c == '"')) {
+            quote = c;
+            any = true;
+        } else if (!win and c == '\\' and quote != '\'' and i + 1 < s.len) {
+            i += 1;
+            try w.append(a, s[i]);
+        } else if (quote == 0 and std.ascii.isWhitespace(c)) {
+            if (w.items.len > 0 or any) try out.append(a, try plain(a, try w.toOwnedSlice(a)));
+            any = false;
+        } else try w.append(a, c);
+    }
+    return out.items;
+}
+
+pub const Clip = union(enum) { picture: []const u8, text: []const u8, no: []const u8 };
+
+/// What the clipboard holds, a picture first. A terminal cannot say it; wl-paste and xclip can.
+pub fn clipboard(a: Allocator, io: std.Io) Clip {
+    const wayland = libc.getenv("WAYLAND_DISPLAY") != null;
+    const missing: Clip = .{ .no = if (wayland) "Ctrl+V takes a picture from the clipboard when wl-clipboard is installed" else "Ctrl+V takes a picture from the clipboard when xclip is installed" };
+    if (!wayland and libc.getenv("DISPLAY") == null) return missing;
+    const kinds = said(a, io, if (wayland) &.{ "wl-paste", "--list-types" } else &.{ "xclip", "-selection", "clipboard", "-o", "-t", "TARGETS" }) catch |e| return if (e == error.FileNotFound) missing else .{ .no = "the clipboard is empty" };
+    for (std.enums.values(picture.Kind)) |k| {
+        var it = std.mem.tokenizeAny(u8, kinds, "\r\n");
+        while (it.next()) |l| if (std.mem.eql(u8, l, k.mime())) {
+            const b = said(a, io, if (wayland) &.{ "wl-paste", "--no-newline", "--type", k.mime() } else &.{ "xclip", "-selection", "clipboard", "-o", "-t", k.mime() }) catch break;
+            return .{ .picture = b };
+        };
+    }
+    const t = said(a, io, if (wayland) &.{ "wl-paste", "--no-newline", "--type", "text" } else &.{ "xclip", "-selection", "clipboard", "-o" }) catch "";
+    return if (t.len > 0) .{ .text = t } else .{ .no = "no picture and no text in the clipboard" };
+}
+
+fn said(a: Allocator, io: std.Io, argv: []const []const u8) ![]const u8 {
+    const r = try std.process.run(a, io, .{ .argv = argv, .stdout_limit = .limited(picture.max_file), .stderr_limit = .limited(1 << 16), .timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } } });
+    return if (r.term.success()) r.stdout else error.Failed;
+}
+
+test {
+    _ = @import("attach_test.zig");
+}

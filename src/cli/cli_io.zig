@@ -9,7 +9,7 @@ const config = @import("../config.zig");
 pub const help_text =
     \\usage: zn <command> [options]   (zn <command> --help shows that command's usage)
     \\  serve [--ram N | --lite]      chat [--ram N | --lite]      gen [--ram N | --lite]      plan [--ram N | --lite]      bench model [--ram N | --lite]
-    \\  setup | wizard | devices | doctor | service | pull | pack | pause | resume | telemetry | tokenize | tune | vision-check | version (--version)
+    \\  setup | wizard | devices | doctor | service | mcp | pull | pack | pause | resume | telemetry | tokenize | tune | vision-check | version (--version)
     \\  quant | zir | kld | expert-ladder | alloc | sensitivity | gate | calib | calib-gen | compile | mtp-accept | draft-dump | mtp-tune | qch-train
     \\  preflight | perf | eval | metal-check | inspect <pack.qpk> | ple-extract | status | stop | bench
     \\  claude | codex | pi | hermes | opencode
@@ -155,7 +155,7 @@ test "badFlag --help writes only usage and returns 0; help lists every command" 
     defer out.deinit();
     try testing.expectEqual(@as(u8, 0), try badFlag(&out.writer, "x", "--help", "usage: x\n"));
     try testing.expectEqualStrings("usage: x\n", out.written());
-    for ([_][]const u8{ "setup", "wizard", "devices", "doctor", "service", "pull", "pack", "pause", "resume", "telemetry", "tokenize", "tune", "vision-check", "version", "serve", "chat", "gen", "plan", "bench" }) |c|
+    for ([_][]const u8{ "setup", "wizard", "devices", "doctor", "service", "mcp", "pull", "pack", "pause", "resume", "telemetry", "tokenize", "tune", "vision-check", "version", "serve", "chat", "gen", "plan", "bench" }) |c|
         try testing.expect(std.mem.indexOf(u8, help_text, c) != null);
     try testing.expect(std.mem.indexOf(u8, help_text, "--ram N") != null);
     try testing.expect(std.mem.indexOf(u8, help_text, "--lite") != null);

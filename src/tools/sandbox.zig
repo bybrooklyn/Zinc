@@ -331,6 +331,19 @@ pub const ScriptBind = struct { host: []const u8, guest: []const u8 };
 /// env. `script` null: no script bind (a persistent interpreter reads its stdin).
 pub fn bwrapArgv(ar: std.mem.Allocator, bwrap: []const u8, work: []const u8, filter: i32, L: Limits, script: ?ScriptBind) ![]const []const u8 {
     var v: std.ArrayList([]const u8) = .empty;
+    try v.appendSlice(ar, try baseArgv(ar, bwrap, filter, L));
+    try v.appendSlice(ar, &.{ "--bind", work, "/work" });
+    if (script) |s| try v.appendSlice(ar, &.{ "--ro-bind", s.host, s.guest });
+    try v.appendSlice(ar, &.{
+        "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", "/work", "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8", "--setenv", "PYTHONDONTWRITEBYTECODE", "1", "--setenv", "MPLBACKEND", "Agg", "--",
+    });
+    return v.items;
+}
+
+/// What every sandbox here starts with: new namespaces, no capabilities, the system's
+/// programs read-only, empty /tmp and /dev/shm (shell.zig adds the project's folder).
+pub fn baseArgv(ar: std.mem.Allocator, bwrap: []const u8, filter: i32, L: Limits) ![]const []const u8 {
+    var v: std.ArrayList([]const u8) = .empty;
     // If the whole box runs out of memory, the kernel must pick the tool run, not zn: zn holds
     // most of a 16 GiB box. choom (util-linux) raises the score with no privilege, then execs.
     if (choomPath()) |c| try v.appendSlice(ar, &.{ c, "-n", "1000", "--" });
@@ -347,11 +360,7 @@ pub fn bwrapArgv(ar: std.mem.Allocator, bwrap: []const u8, work: []const u8, fil
     for ([_][]const u8{ "/etc/ld.so.cache", "/etc/localtime", "/etc/alternatives" }) |p|
         try v.appendSlice(ar, &.{ "--ro-bind-try", p, p });
     const tmp = try std.fmt.allocPrint(ar, "{d}", .{L.tmp_bytes});
-    try v.appendSlice(ar, &.{ "--proc", "/proc", "--dev", "/dev", "--size", tmp, "--tmpfs", "/dev/shm", "--size", tmp, "--tmpfs", "/tmp", "--bind", work, "/work" });
-    if (script) |s| try v.appendSlice(ar, &.{ "--ro-bind", s.host, s.guest });
-    try v.appendSlice(ar, &.{
-        "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", "/work", "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8", "--setenv", "PYTHONDONTWRITEBYTECODE", "1", "--setenv", "MPLBACKEND", "Agg", "--",
-    });
+    try v.appendSlice(ar, &.{ "--proc", "/proc", "--dev", "/dev", "--size", tmp, "--tmpfs", "/dev/shm", "--size", tmp, "--tmpfs", "/tmp" });
     return v.items;
 }
 

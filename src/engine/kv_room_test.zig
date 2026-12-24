@@ -84,8 +84,11 @@ test "kv room: an int8 state is costed at int8 bytes, not NVFP4" {
     // NVFP4 cost for an int8 state admits a request that does not fit.
     var n: kv_room.Need = .{ .held = 0, .total = 1000, .codec = .int8, .bf16_tok = 2048, .nv_tok = 592, .i8_tok = 1152, .key_tok = 0, .avail = 1000 * 1152, .after = 500, .margin = 0 };
     try testing.expectEqual(kv_room.Choice.keep, try kv_room.decide(n));
-    n.avail = 1000 * 1152 - 1; // fits only at the (wrong, smaller) NVFP4 cost
+    n.avail = 1000 * 1152 - 1; // a byte short: past `after` it goes on in NVFP4, below it is refused
+    try testing.expectEqual(kv_room.Choice.nvfp4, try kv_room.decide(n));
+    n.after = 1000;
     try testing.expectError(error.ContextTooLargeForMemory, kv_room.decide(n));
+    n.after = 500;
     // untracked (i8_tok = 0) keeps the old NVFP4 fallback for old callers
     n.i8_tok = 0;
     n.avail = 1000 * 592;
@@ -95,7 +98,7 @@ test "kv room: an int8 state is costed at int8 bytes, not NVFP4" {
     try testing.expectEqual(@as(?KvCodec, .int8), kv_room.codecOf("int8"));
 }
 
-test "kv room: BF16 KV re-encoded mid-conversation keeps logits close" {
+fn reencoded(from: KvCodec) !void {
     const gpa = testing.allocator;
     var t: Tiny = undefined;
     try t.init();
@@ -105,6 +108,7 @@ test "kv room: BF16 KV re-encoded mid-conversation keeps logits close" {
     defer ref.deinit();
     var got = try model_zig.State.init(gpa, m);
     defer got.deinit();
+    got.kv_codec = from;
     var prng = std.Random.DefaultPrng.init(9);
     var toks: [300]u32 = undefined;
     for (&toks) |*x| x.* = prng.random().uintLessThan(u32, @intCast(m.cfg.vocab_size));
@@ -119,7 +123,7 @@ test "kv room: BF16 KV re-encoded mid-conversation keeps logits close" {
     try kv_room.toNvfp4(&got, m);
     try testing.expectEqual(KvCodec.nvfp4, got.kv_codec);
     for (got.layers) |ls| if (ls.attn) |as| {
-        try testing.expect(as.k.len == 0 and as.k4.len == half and as.v4.len == half);
+        try testing.expect(as.k.len == 0 and as.k8.len == 0 and as.k4.len == half and as.v4.len == half);
     };
     var sum: f64 = 0;
     var worst: f64 = 0;
@@ -139,7 +143,15 @@ test "kv room: BF16 KV re-encoded mid-conversation keeps logits close" {
     try testing.expect(mean < 2.5e-3 and worst < 0.1 and same * 10 >= n * 9);
     // a snapshot from before the switch puts BF16 back
     try snap.restore(&got);
-    try testing.expectEqual(KvCodec.bf16, got.kv_codec);
+    try testing.expectEqual(from, got.kv_codec);
+}
+
+test "kv room: BF16 KV re-encoded mid-conversation keeps logits close" {
+    try reencoded(.bf16);
+}
+
+test "kv room: int8 KV re-encoded mid-conversation keeps logits close" {
+    try reencoded(.int8);
 }
 
 test "kv room: a session switches at the edge, refuses past it, and starts over in BF16" {

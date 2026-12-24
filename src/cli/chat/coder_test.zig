@@ -1,0 +1,675 @@
+//! `zn chat` with a project against a scripted server: calls run here, results go back.
+const std = @import("std");
+const libc = @import("../../sys/pc.zig").c;
+const win = @import("builtin").os.tag == .windows;
+const coder = @import("coder.zig");
+const Project = @import("../../tools/project.zig").Project;
+const Remote = @import("remote.zig").Remote;
+const Chat = @import("repl.zig").Chat;
+const testing = std.testing;
+const io = testing.io;
+const convo = @import("convo.zig");
+
+test "coder: HOME, what is above it and a root are no project" {
+    try testing.expect(coder.isProject("/home/u/data/x", "/home/u"));
+    try testing.expect(coder.isProject("/home/u2", "/home/u"));
+    for ([_][]const u8{ "/", "/home", "/home/u", "/home/u/", "C:\\", "" }) |d| try testing.expect(!coder.isProject(d, "/home/u"));
+}
+
+test "coder: the tools are valid JSON and name what run() knows" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), coder.toolsJson(.{ .run = true, .user = true, .skill = true }), .{});
+    const names = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "skill", "ask_user" };
+    try testing.expectEqual(names.len - 3, (try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), coder.toolsJson(.{}), .{})).array.items.len);
+    try testing.expectEqual(names.len, v.array.items.len);
+    for (v.array.items, names) |t, n| try testing.expectEqualStrings(n, t.object.get("function").?.object.get("name").?.string);
+}
+
+/// One canned SSE reply per request; the requests' bodies are kept.
+pub const Script = struct {
+    fd: libc.fd_t,
+    port: u16,
+    replies: []const []const u8,
+    a: std.mem.Allocator,
+    seen: std.ArrayList([]const u8) = .empty,
+
+    fn serve(s: *Script) void {
+        for (s.replies) |r| {
+            const c = libc.accept(s.fd, null, null);
+            if (c < 0) return;
+            defer _ = libc.close(c);
+            var got: std.ArrayList(u8) = .empty;
+            var buf: [16384]u8 = undefined;
+            while (true) {
+                if (std.mem.indexOf(u8, got.items, "\r\n\r\n")) |e| {
+                    const at = std.ascii.findIgnoreCase(got.items[0..e], "content-length: ") orelse return;
+                    const len = std.fmt.parseInt(usize, std.mem.sliceTo(got.items[at + 16 .. e + 1], '\r'), 10) catch return;
+                    if (got.items.len >= e + 4 + len) {
+                        s.seen.append(s.a, got.items[e + 4 ..]) catch return;
+                        break;
+                    }
+                }
+                const n = libc.read(c, &buf, buf.len);
+                if (n <= 0) return;
+                got.appendSlice(s.a, buf[0..@intCast(n)]) catch return;
+            }
+            if (std.mem.eql(u8, r, "gone")) continue;
+            if (std.mem.eql(u8, r, "hang")) {
+                _ = libc.read(c, &buf, buf.len); // until the other side gives up
+                continue;
+            }
+            const head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+            _ = libc.write(c, head, head.len);
+            _ = libc.write(c, r.ptr, r.len);
+        }
+    }
+};
+
+pub fn calls(comptime list: []const [2][]const u8) []const u8 {
+    comptime var out: []const u8 = "";
+    inline for (list, 0..) |c, i| {
+        const n = std.fmt.comptimePrint("{d}", .{i});
+        out = out ++ "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":" ++ n ++ ",\"id\":\"c" ++ n ++ "\",\"type\":\"function\",\"function\":{\"name\":\"" ++ c[0] ++ "\",\"arguments\":\"" ++ c[1] ++ "\"}}]},\"finish_reason\":null}]}\n\n";
+    }
+    return out ++ "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+}
+
+pub fn says(comptime text: []const u8) []const u8 {
+    return "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" ++ text ++ "\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+}
+
+pub const Rig = struct {
+    tmp: std.testing.TmpDir,
+    ar: std.heap.ArenaAllocator,
+    s: Script,
+    t: std.Thread,
+    r: Remote,
+    k: coder.Coder,
+    out: std.Io.Writer.Allocating,
+    c: Chat,
+    answers: []const []const u8 = &.{},
+    undo_dir: []const u8, // beside the project, not in it
+
+    pub fn init(g: *Rig, replies: []const []const u8) !void {
+        g.tmp = testing.tmpDir(.{});
+        g.ar = .init(std.heap.page_allocator);
+        const a = g.ar.allocator();
+        g.answers = &.{};
+        const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+        var sa: libc.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+        try testing.expect(libc.bind(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))) == 0 and libc.listen(fd, 8) == 0);
+        var len: libc.socklen_t = @sizeOf(@TypeOf(sa));
+        try testing.expect(libc.getsockname(fd, @ptrCast(&sa), &len) == 0);
+        g.s = .{ .fd = fd, .port = std.mem.bigToNative(u16, sa.port), .replies = replies, .a = a };
+        g.t = try std.Thread.spawn(.{}, Script.serve, .{&g.s});
+        const root = try g.tmp.dir.realPathFileAlloc(io, ".", a);
+        g.k = .{ .project = try Project.open(testing.allocator, io, root) };
+        g.undo_dir = try std.mem.concat(a, u8, &.{ root, "-undo" });
+        g.k.project.undo.base = g.undo_dir;
+        g.r = .{ .gpa = testing.allocator, .port = g.s.port };
+        g.out = .init(testing.allocator);
+        g.c = Chat.init(testing.allocator, io, .{ .remote = &g.r }, &g.out.writer, false);
+        g.c.disp.ask = .{ .ctx = g, .f = answer };
+        g.c.useProject(&g.k, "RULES");
+        try g.c.setSystemText("");
+    }
+
+    fn answer(ctx: *anyopaque, _: ?*std.Io.Writer) anyerror![]const u8 {
+        const g: *Rig = @ptrCast(@alignCast(ctx));
+        if (g.answers.len == 0) return error.NoApproval;
+        defer g.answers = g.answers[1..];
+        return g.answers[0];
+    }
+
+    pub fn deinit(g: *Rig) void {
+        _ = libc.shutdown(g.s.fd, libc.SHUT.RDWR);
+        g.t.join();
+        _ = libc.close(g.s.fd);
+        g.c.deinit();
+        g.out.deinit();
+        g.k.deinit();
+        std.Io.Dir.cwd().deleteTree(io, g.undo_dir) catch {};
+        g.ar.deinit();
+        g.tmp.cleanup();
+    }
+
+    pub fn file(g: *Rig, name: []const u8) ![]const u8 {
+        return g.tmp.dir.readFileAlloc(io, name, g.ar.allocator(), .limited(1 << 20));
+    }
+};
+
+pub fn has(s: []const u8, part: []const u8) !void {
+    if (std.mem.indexOf(u8, s, part) == null) {
+        std.debug.print("no \"{s}\" in: {s}\n", .{ part, s });
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "coder: read, edit after a yes, answer; /undo puts the file back" {
+    if (win) return error.SkipZigTest; // the scripted server is POSIX sockets
+    var g: Rig = undefined;
+    try g.init(&.{
+        calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }}),
+        calls(&.{ .{ "edit_file", "{\\\"path\\\":\\\"a.txt\\\",\\\"old\\\":\\\"two\\\",\\\"new\\\":\\\"2\\\"}" }, .{ "edit_file", "{\\\"path\\\":\\\"a.txt\\\",\\\"old\\\":\\\"one\\\",\\\"new\\\":\\\"1\\\"}" } }),
+        says("done"),
+    });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\ntwo\n" });
+    g.answers = &.{ "y", "n" };
+    try g.c.send("fix it");
+    try testing.expectEqualStrings("one\n2\n", try g.file("a.txt")); // the first was allowed, the second not
+    try testing.expectEqual(@as(usize, 7), g.c.convo.msgs.items.len);
+    // the first request: the terminal's tools, the server's narrowed, the rules, tainted
+    for ([_][]const u8{ "\"name\":\"edit_file\"", "\"zinc_tools\":true", "\"zinc_tools_only\":[", "RULES", "\"zinc_project_instructions\":true" }) |p| try has(g.s.seen.items[0], p);
+    // the last: both calls, both results under their ids
+    const last = g.s.seen.items[2];
+    for ([_][]const u8{ "a.txt, 2 lines:", "Changed a.txt at line 2.", "The user said no", "\"tool_call_id\": \"c1\"" }) |p| try has(last, p);
+    // what a request starts with is the next one's start too: the prefix cache holds
+    const cut = std.mem.indexOf(u8, g.s.seen.items[1], "\"messages\"").?;
+    try testing.expectEqualStrings(g.s.seen.items[1][0..cut], last[0..cut]);
+    try has(g.out.written(), "-two");
+    _ = try g.c.run(.undo);
+    try testing.expectEqualStrings("one\ntwo\n", try g.file("a.txt"));
+    try testing.expectEqual(@as(usize, 0), g.c.convo.msgs.items.len);
+}
+
+test "coder: pictures that are read go to the model and stand side by side; without vision it is told" {
+    if (win) return error.SkipZigTest;
+    const read = comptime calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"a.png\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"b.jpg\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"cut.jpg\\\"}" } });
+    const png = @embedFile("../../engine/testdata/noise16.png");
+    const jpg = @embedFile("../../engine/testdata/grad16.jpg");
+    for ([_]bool{ true, false }) |eyes| {
+        var g: Rig = undefined;
+        try g.init(&.{ read, says("two pictures") });
+        defer g.deinit();
+        g.r.vision = eyes;
+        g.c.disp.pics = .{ .on = eyes, .first = 0x111111 };
+        try g.tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = png });
+        try g.tmp.dir.writeFile(io, .{ .sub_path = "b.jpg", .data = jpg });
+        try g.tmp.dir.writeFile(io, .{ .sub_path = "cut.jpg", .data = jpg[0..99] });
+        try g.c.send(if (eyes) "look at @a.zig" else "look");
+        const enc = std.base64.standard.Encoder;
+        var b: [2048]u8 = undefined;
+        const sent = g.s.seen.items[1];
+        try testing.expectEqual(eyes, std.mem.indexOf(u8, sent, enc.encode(&b, png)) != null);
+        try testing.expectEqual(eyes, std.mem.indexOf(u8, sent, enc.encode(&b, jpg)) != null);
+        for ([_][]const u8{ "a.png: a picture, 16x16 pixels.", "cut.jpg is damaged." }) |p| try has(sent, p);
+        if (!eyes) try has(sent, "You cannot see it");
+        const out = g.out.written();
+        for ([_][]const u8{ "● Read a.png, 16×16, 1 KB\n", "● Read b.jpg, 16×16, 1 KB\n", "● cut.jpg is damaged   failed\n" }) |p| try has(out, p);
+        try testing.expectEqual(eyes, std.mem.indexOf(u8, out, "╮\x1b[0m \x1b[2m╭") != null);
+        try testing.expectEqual(eyes, std.mem.indexOf(u8, out, "\u{10eeee}") != null);
+        if (eyes) { // a new chat takes them out of the terminal
+            _ = try g.c.run(.clear);
+            try has(g.out.written(), "\x1b_Ga=d,d=I,q=2,i=1118482\x1b\\");
+        }
+    }
+}
+
+test "coder: a picture the user names goes with the message, from the first request on" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{says("nice")});
+    defer g.deinit();
+    g.r.vision = true;
+    try g.tmp.dir.createDirPath(io, "art");
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "art/a.png", .data = @embedFile("../../engine/testdata/noise16.png") });
+    const msg = try std.fmt.allocPrint(g.ar.allocator(), "what is @{s}/art/a.png?", .{g.k.project.root});
+    try g.c.send(msg);
+    try has(g.s.seen.items[0], "data:image/png;base64,");
+    try has(g.s.seen.items[0], "\"what is [art/a.png]?\"");
+    try has(g.out.written(), "art/a.png, 16×16, 1 KB\n"); // this terminal draws none
+}
+
+test "coder: an exchange is stored as one reply with its tool steps, and resumes as text" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }}), says("made it") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    var store: @import("../../server/conv_store.zig").Store = .{ .io = io, .dir = try g.tmp.dir.realPathFileAlloc(io, ".", a) };
+    g.c.store = &store;
+    g.k.mode = .auto;
+    try g.c.send("make a");
+    var v = try store.load(testing.allocator, g.c.conv_id.?);
+    defer v.deinit();
+    const last = v.msgs.items[v.msgs.items.len - 1].object;
+    try testing.expectEqual(@as(usize, 2), v.msgs.items.len); // user, one reply
+    try testing.expectEqualStrings("made it", last.get("content").?.string);
+    const step = last.get("tools").?.array.items[0].object;
+    try testing.expectEqualStrings("write_file", step.get("name").?.string);
+    try testing.expectEqualStrings("Created a, 1 line.", step.get("summary").?.string);
+    // the project's rules stand once in the prompt again, also where nothing is stored of them
+    for ([_][]const u8{ "", coder.opening ++ " Old rules." }) |old| {
+        const id = try a.dupe(u8, g.c.conv_id.?);
+        if (old.len > 0) try store.putMsg(a, id, try @import("../../server/conv_store.zig").message(a, "m1", "system", old));
+        try @import("saved.zig").resumeFrom(&g.c, id);
+        try testing.expectEqualStrings("RULES", g.c.convo.system);
+        try testing.expect(!g.r.web);
+    }
+}
+
+test "coder: a command runs in the project after a yes; its result has the exit code" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const cmd = "{\\\"command\\\":\\\"echo hi > made; echo out; exit 4\\\"}";
+    try g.init(&.{ comptime calls(&.{ .{ "run_command", cmd }, .{ "run_command", cmd } }), says("ok") });
+    defer g.deinit();
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
+    g.answers = &.{ "n", "y" };
+    try g.c.send("go");
+    try testing.expectEqualStrings("hi\n", try g.file("made"));
+    try has(g.s.seen.items[1], "The user said no to this command.");
+    try has(g.s.seen.items[1], "out\\n[exit 4]");
+    try has(g.out.written(), "echo hi > made; echo out; exit 4"); // all of it, before the question
+}
+
+test "coder: what stands before the next message goes ahead of it, the same bytes, for no token" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ says(""), says("ok"), says(""), says("more") });
+    defer g.deinit();
+    const head = "{\"n_predict\":0,\"zinc_read_ahead\":true,";
+    for ([_][]const u8{ "go", "on" }, 0..) |words, i| {
+        try g.r.early(&g.c.convo);
+        try testing.expectEqual(2 * i, g.c.convo.msgs.items.len);
+        try g.c.send(words);
+        try testing.expect(g.r.ahead == null);
+        const x = g.s.seen.items[2 * i];
+        try testing.expect(std.mem.startsWith(u8, x, head));
+        const end = std.mem.lastIndexOf(u8, x, "\"user\"").?;
+        try testing.expectEqualStrings(x[head.len..end], g.s.seen.items[2 * i + 1][1..][0 .. end - head.len]);
+    }
+}
+
+test "coder: a chat near its limit is cut to the user's words and the model's own account, and goes on" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const account = "a.txt has two lines; line 2 is still to be changed to say 2, then run the test.";
+    const full = "data: {\"choices\":[],\"timings\":{\"prompt_n\":890,\"predicted_n\":10}}\n\n"; // of 1,000
+    try g.init(&.{ says("hello"), full ++ comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }}), says(account), says("done") });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\ntwo\n" });
+    try g.c.send("never push");
+    g.r.n_ctx = 1000;
+    g.r.web = true; // what came in, and what was allowed, is so after it too
+    g.k.always = true;
+    try g.c.send("fix line two");
+    try testing.expectEqual(@as(usize, 4), g.s.seen.items.len);
+    try has(g.s.seen.items[2], "about to be cut");
+    try has(g.s.seen.items[2], "\"tool_choice\":\"none\"");
+    const last = g.s.seen.items[3];
+    for ([_][]const u8{ "never push", convo.sum_mark[0..30], account, "fix line two" }) |p| try has(last, p);
+    try testing.expect(std.mem.indexOf(u8, last, "two lines:") == null and std.mem.indexOf(u8, last, "about to be cut") == null);
+    try testing.expect(std.mem.lastIndexOf(u8, last, "fix line two").? > std.mem.indexOf(u8, last, account).?);
+    const m = g.c.convo.msgs.items;
+    try testing.expectEqual(@as(usize, 4), m.len);
+    try testing.expect(m[0].words() and !m[1].words() and m[2].words());
+    try has(g.out.written(), "made room");
+    try testing.expect(g.r.web and g.k.web and g.k.always);
+}
+
+test "coder: when the server cannot make room the message still goes, and the exchange goes on" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const full = "data: {\"choices\":[],\"timings\":{\"prompt_n\":890,\"predicted_n\":10}}\n\n"; // of 1,000
+    const read = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }});
+    const again = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"b.txt\\\"}" }});
+    try g.init(&.{ full ++ comptime says("hello"), says("short"), full ++ read, "gone", full ++ again, says("done") });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    try g.c.send("one");
+    g.r.n_ctx = 1000;
+    try testing.expect(try g.c.line("two"));
+    try testing.expectEqual(@as(usize, 6), g.s.seen.items.len);
+    try has(g.s.seen.items[5], "\"two\"");
+    try testing.expectEqualStrings("done", g.c.convo.last().?.content);
+}
+
+test "coder: a reply that fails after room was made leaves the message; /retry says where the old exchange is" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const full = "data: {\"choices\":[],\"timings\":{\"prompt_n\":890,\"predicted_n\":10}}\n\n"; // of 1,000
+    const account = "They greeted me first, then asked for the second thing; a.txt has one line.";
+    try g.init(&.{ says("hello"), full ++ comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }}), says(account), "gone", says("fine"), says(account) });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    try g.c.send("one");
+    g.r.n_ctx = 1000;
+    try testing.expect(try g.c.line("two"));
+    // [one, the summary, two] is as long as [one, hello, two] was
+    try testing.expectEqual(@as(usize, 3), g.c.convo.msgs.items.len);
+    try testing.expectEqualStrings("two", g.c.convo.last().?.content);
+    g.r.n_ctx = 65536;
+    try testing.expect(try g.c.line("three") and try g.c.line("/compact") and try g.c.line("/retry"));
+    try has(g.out.written(), "The last exchange is in the summary now.");
+    try testing.expectEqual(@as(usize, 6), g.s.seen.items.len); // nothing was asked again
+}
+
+test "coder: plan mode looks and changes nothing; the plan is started from the panel" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const plan = "I looked.\\n\\n## Plan\\n1. Change a.txt";
+    try g.init(&.{
+        comptime calls(&.{
+            .{ "write_file", "{\\\"path\\\":\\\"b.txt\\\",\\\"content\\\":\\\"x\\\"}" },
+            .{ "run_command", "{\\\"command\\\":\\\"cat a.txt; echo two >> a.txt\\\"}" },
+            .{ "run_command", "{\\\"command\\\":\\\"touch ../never\\\",\\\"outside\\\":true}" },
+        }),
+        says(plan),
+        says(plan),
+        comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b.txt\\\",\\\"content\\\":\\\"x\\\"}" }}),
+        says("done"),
+    });
+    defer g.deinit();
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
+    g.k.mode = .auto;
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    const P = struct {
+        n: usize = 0,
+        fn f(ctx: *anyopaque, p: *@import("panel.zig").Panel) void {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.n += 1;
+            if (s.n == 1) { // the first time something else is wanted
+                for ([_]@import("keys.zig").Key{ .up, .{ .char = .{ .b = "b!??".*, .n = 2 } }, .enter }) |k| p.key(k) catch {};
+            } else p.key(.enter) catch {}; // Start in Auto
+        }
+    };
+    var seen: P = .{};
+    g.c.disp.panel = .{ .ctx = &seen, .f = P.f };
+    try testing.expect(try g.c.line("/plan add b"));
+    const s = g.s.seen.items;
+    try testing.expectEqual(@as(usize, 5), s.len);
+    try has(s[0], "add b\\n\\n[Plan mode is on.");
+    try has(s[1], "no file is changed");
+    try has(s[1], "one\\n");
+    try has(s[1], "[Plan mode is on: the project is read-only.]");
+    try has(s[1], "outside the sandbox only commands that just read");
+    try has(s[2], "b!\\n\\n[Plan mode is on.");
+    try has(s[3], "Go ahead with the plan.\\n\\n[Plan mode is off");
+    try testing.expectEqual(@as(usize, 2), seen.n);
+    try testing.expect(!g.k.planning and g.k.mode == .auto);
+    try testing.expectEqualStrings("one\n", try g.file("a.txt"));
+    try testing.expectEqualStrings("x", try g.file("b.txt"));
+    const from = std.mem.indexOf(u8, s[0], "\"messages\"").?; // the start of the prompt is the same in every mode
+    try has(s[4], s[0][from..std.mem.indexOf(u8, s[0], "\"user\"").?]);
+}
+
+test "coder: Shift+Tab goes Auto, Plan, Manual" {
+    var k: coder.Coder = .{ .project = undefined, .mode = .auto };
+    _ = k.nextMode();
+    try testing.expect(k.planning and k.mode == .auto);
+    _ = k.nextMode();
+    try testing.expect(!k.planning and k.mode == .manual);
+    _ = k.nextMode();
+    try testing.expect(!k.planning and k.mode == .auto);
+}
+
+test "coder: a helper works in a conversation of its own, and only its answer comes back" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        calls(&.{.{ "task", "{\\\"title\\\":\\\"find the number\\\",\\\"prompt\\\":\\\"Which number is in a.txt?\\\"}" }}),
+        calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }, .{ "task", "{\\\"title\\\":\\\"x\\\",\\\"prompt\\\":\\\"y\\\"}" } }),
+        says("It is 41, a.txt:2."),
+        says("41"),
+    });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "the secret line\n41\n" });
+    try g.c.send("which number?");
+    const s = g.s.seen.items;
+    try testing.expectEqual(@as(usize, 4), s.len);
+    try has(s[1], "Which number is in a.txt?");
+    try testing.expect(std.mem.indexOf(u8, s[1], "which number?") == null);
+    const from = std.mem.indexOf(u8, s[0], "\"messages\"").?; // the same system text and tools
+    const to = std.mem.indexOf(u8, s[0], "\"user\"").?;
+    try has(s[1], s[0][from..to]);
+    try has(s[2], "the secret line");
+    try has(s[2], "A helper has no helpers");
+    try has(s[3], "It is 41, a.txt:2.");
+    try testing.expect(std.mem.indexOf(u8, s[3], "the secret line") == null);
+    try testing.expectEqual(@as(usize, 4), g.c.convo.msgs.items.len);
+    try has(g.out.written(), "Helper: find the number, 2 steps");
+}
+
+test "coder: outside the sandbox a command has the user's own HOME, and is asked for each time" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const cmd = "{\\\"command\\\":\\\"echo at=$HOME; echo $TERM; sleep 60 & exit 3\\\",\\\"outside\\\":true}";
+    const in = "{\\\"command\\\":\\\"echo in=$HOME\\\"}";
+    try g.init(&.{ comptime calls(&.{ .{ "run_command", in }, .{ "run_command", cmd }, .{ "run_command", cmd } }), says("ok"), comptime calls(&.{.{ "run_command", cmd }}), says("no") });
+    defer g.deinit();
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
+    g.answers = &.{ "always", "y", "n" };
+    const t0 = std.Io.Clock.awake.now(io).nanoseconds;
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 0), g.answers.len); // "always" was for the sandbox
+    const home = std.mem.span(std.c.getenv("HOME").?);
+    try has(g.s.seen.items[1], "in=/zn-home");
+    try has(g.s.seen.items[1], try std.fmt.allocPrint(g.ar.allocator(), "at={s}\\ndumb\\n", .{home}));
+    try has(g.s.seen.items[1], "[exit 3]");
+    try has(g.s.seen.items[1], "The user said no to this command.");
+    try has(g.out.written(), "Run outside the sandbox, with your network and logins:\n      echo at=");
+    try testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < 20 * std.time.ns_per_s); // not for the sleep
+}
+
+test "coder: read_file opens the chat's /tmp and ordinary files elsewhere, no login and no way round" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    const top = try a.dupe(u8, g.k.project.root);
+    for ([_][]const u8{ "h/p", "h/other", "h/.config", "tmp" }) |d| try g.tmp.dir.createDirPath(io, d);
+    for ([_][]const u8{ "h/other/a.txt", "h/.config/x", "h/other/.env", "tmp/log", "h/p/in" }) |f| try g.tmp.dir.writeFile(io, .{ .sub_path = f, .data = "text\n" });
+    try g.tmp.dir.symLink(io, "../.config", "h/p/link", .{});
+    try g.tmp.dir.symLink(io, "../h/.config", "tmp/link", .{});
+    g.k.project.deinit();
+    g.k.project = try Project.open(testing.allocator, io, try std.fs.path.join(a, &.{ top, "h/p" }));
+    g.k.home = try std.fs.path.join(a, &.{ top, "h" });
+    g.k.tmp = try std.fs.path.join(a, &.{ top, "tmp" });
+    var x: u8 = 0;
+    const S = struct {
+        fn quiet(_: *anyopaque, _: []const u8) !void {}
+        fn never(_: *anyopaque) bool {
+            return false;
+        }
+    };
+    const T = struct { []const u8, ?[]const u8 };
+    for ([_]T{ .{ "in", "in, 1 line:\ntext" }, .{ "../other/a.txt", "../other/a.txt, 1 line:\ntext" }, .{ "~/other/a.txt", "~/other/a.txt, 1 line:\ntext" }, .{ "~/other", "~/other, a folder with 2 entries" }, .{ "/tmp/log", "/tmp/log, 1 line:\ntext" }, .{ "~/.config/x", null }, .{ "../.config/x", null }, .{ "link/x", null }, .{ "../p/link/x", null }, .{ "~/other/.env", null }, .{ "/tmp/link/x", null }, .{ "/tmp/../etc/shadow", null }, .{ "~", null }, .{ "/proc/self/environ", null } }) |t| {
+        g.k.private = false;
+        const r = try g.k.call(a, .{ .id = "1", .name = "read_file", .args = try std.fmt.allocPrint(a, "{{\"path\":\"{s}\"}}", .{t[0]}) }, .{ .ctx = &x, .thinking = S.quiet, .text = S.quiet, .stop = S.never });
+        // from then on each host a sandboxed command wants is checked
+        if (t[1] != null) try testing.expectEqual(t[0][0] == '~' or std.mem.startsWith(u8, t[0], ".."), g.k.private);
+        errdefer std.debug.print("{s}: {s}\n", .{ t[0], r.text });
+        if (t[1]) |w| try testing.expect(std.mem.startsWith(u8, r.text, w)) else try testing.expect(std.mem.indexOf(u8, r.text, "text\n") == null and std.mem.indexOf(u8, r.text, "folder with") == null);
+    }
+}
+
+test "coder: a step's line has no cd to the project; -p's time limit leaves time after a command" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.k.project.root});
+    g.k.mode = .auto;
+    const S = struct {
+        var line: []const u8 = "";
+        fn tool(_: *anyopaque, _: []const u8, sum: []const u8, _: []const u8, _: bool, _: i64) !void {
+            line = sum;
+        }
+        fn quiet(_: *anyopaque, _: []const u8) !void {}
+        fn never(_: *anyopaque) bool {
+            return false;
+        }
+    };
+    var x: u8 = 0;
+    const sink: @TypeOf(g.c.to.?) = .{ .ctx = &x, .thinking = S.quiet, .text = S.quiet, .stop = S.never, .tool = S.tool };
+    const now: i64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
+    g.k.end_ns = now + 4 * std.time.ns_per_s;
+    const args = try std.fmt.allocPrint(a, "{{\"command\":\"cd {s} && echo a; sleep 30\"}}", .{g.k.project.root});
+    const r = try g.k.call(a, .{ .id = "1", .name = "run_command", .args = args }, sink);
+    try testing.expectEqualStrings("Ran sleep 30", S.line); // (nor a heading)
+    try has(r.text, "a\n[stopped after ");
+    try testing.expect(std.Io.Clock.awake.now(io).nanoseconds < now + 3500 * std.time.ns_per_ms);
+}
+
+test "coder: a crashed chat's /tmp goes, a running one's stays" {
+    var t = testing.tmpDir(.{});
+    defer t.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const parent = try std.fmt.allocPrint(a, "{d}/x", .{std.os.linux.getppid()});
+    for ([_][]const u8{ "2147483646/x", parent, "notes" }) |p| try t.dir.createDirPath(io, p);
+    const own = try coder.ownTmp(a, io, try t.dir.realPathFileAlloc(io, ".", a));
+    try testing.expect(std.mem.endsWith(u8, own, try std.fmt.allocPrint(a, "/{d}", .{libc.getpid()})));
+    try testing.expectError(error.FileNotFound, t.dir.access(io, "2147483646", .{}));
+    try t.dir.access(io, parent, .{});
+    try t.dir.access(io, "notes", .{});
+}
+
+test "coder: auto changes files without a question, after web text too; manual with nobody there does not" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }}),
+        "event: zinc\ndata: {\"type\":\"tool_start\",\"id\":\"t1\",\"name\":\"fetch_url\",\"summary\":\"Reading\"}\n\n" ++ comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b\\\",\\\"content\\\":\\\"x\\\"}" }}),
+        says("ok"),
+        calls(&.{.{ "write_file", "{\\\"path\\\":\\\"d\\\",\\\"content\\\":\\\"x\\\"}" }}),
+        says("no"),
+    });
+    defer g.deinit();
+    g.k.mode = .auto;
+    g.answers = &.{"y"};
+    try g.c.send("go");
+    for ([_][]const u8{ "a", "b" }) |n| try testing.expectEqualStrings("x", try g.file(n));
+    try testing.expect(g.k.web and g.answers.len == 1); // nobody was asked
+    g.c.disp.ask = null;
+    g.k.mode = .manual;
+    g.c.send("again") catch {};
+    try testing.expectError(error.FileNotFound, g.file("d"));
+}
+
+test "coder: -p's stream-json has the tool steps; --max-turns ends the exchange" {
+    if (win) return error.SkipZigTest;
+    const headless = @import("headless.zig");
+    var g: Rig = undefined;
+    const w = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }});
+    try g.init(&.{ w, comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a\\\"}" }}), says("no") });
+    defer g.deinit();
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var hl: headless.Headless = .{ .fmt = .stream_json, .out = &out.writer, .gpa = testing.allocator };
+    var stop: headless.ChatStop = .{ .h = &hl, .d = .{}, .io = io };
+    g.c.to = headless.Headless.chatSink(&stop);
+    g.c.max_replies = 2;
+    g.k.mode = .auto;
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 2), g.s.seen.items.len);
+    try testing.expect(g.c.cut);
+    try has(out.written(), "{\"type\":\"tool_result\",\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"");
+    try has(out.written(), "a, 1 line");
+}
+
+test "coder: the question shows every line of a command, also one that looks like a diff" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var d: @import("display.zig").Display = .{ .out = &out.writer, .io = io, .color = false, .gpa = testing.allocator };
+    defer d.deinit();
+    const s = d.sink();
+    try s.diff.?(s.ctx, "Run ls\n@@ -1,1 +1,1 @@; rm -rf x\n\n+ y", "");
+    try testing.expectEqualStrings("● Run ls\n      @@ -1,1 +1,1 @@; rm -rf x\n      \n      + y\n", out.written());
+}
+
+test "coder: a message typed while it works reaches the next step; undo takes the whole exchange back" {
+    var g: Rig = undefined;
+    const w = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }});
+    try g.init(&.{ w, says("ok") });
+    defer g.deinit();
+    g.k.mode = .auto;
+    const Typed = struct {
+        n: usize = 0,
+        fn f(ctx: *anyopaque) ?@import("editor.zig").Line {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            defer s.n += 1;
+            return if (s.n == 0) .{ .shown = testing.allocator.dupe(u8, "call it b instead") catch return null } else null;
+        }
+    };
+    var t: Typed = .{};
+    g.c.steer = .{ .ctx = &t, .f = Typed.f };
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 2), g.s.seen.items.len);
+    try testing.expect(std.mem.indexOf(u8, g.s.seen.items[0], "call it b") == null);
+    const body = g.s.seen.items[1];
+    try testing.expect(std.mem.indexOf(u8, body, "call it b instead").? > std.mem.indexOf(u8, body, "Created a").?);
+    try has(g.out.written(), "> call it b instead");
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectEqual(@as(usize, 0), g.c.convo.msgs.items.len);
+    try testing.expectError(error.FileNotFound, g.file("a"));
+}
+
+test "coder: a long output shows its end; Ctrl+O has all of it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"seq 101 140\\\"}" }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fs.path.join(a, &.{ g.k.project.root, "cache" });
+    try g.c.send("go");
+    try has(g.out.written(), "… 37 more lines (Ctrl+O)");
+    try testing.expect(std.mem.indexOf(u8, g.out.written(), "120") == null);
+    try g.c.disp.expandLast();
+    try has(g.out.written(), "\n120\n");
+}
+
+test "coder: /review is its message at the prompt and with -p" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ says("a"), says("b") });
+    defer g.deinit();
+    try testing.expect(try g.c.line("/review the tests"));
+    try g.c.sendSkill("/review the tests"); // -p
+    for (g.s.seen.items) |b| try has(b, "Review the changes in this project");
+    try testing.expectEqual(@as(usize, 2), g.s.seen.items.len);
+}
+
+test "coder: the same call over and over ends the exchange" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const same = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"none\\\"}" }});
+    try g.init(&.{ same, same, same, same, same });
+    defer g.deinit();
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 5), g.s.seen.items.len);
+    try has(g.s.seen.items[3], "same call three times");
+    try has(g.out.written(), "stopped");
+}
+
+test "coder: edit_file takes old and new, or edits, not both" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const Case = struct { []const u8, ?usize, ?[]const u8 };
+    for ([_]Case{
+        .{ "{\"path\":\"f\",\"old\":\"a\",\"new\":\"b\"}", 1, null },
+        .{ "{\"path\":\"f\",\"old\":\"a\",\"new\":\"b\",\"until\":\"end of it\"}", 1, null },
+        .{ "{\"path\":\"f\",\"edits\":[{\"old\":\"a\",\"new\":\"b\"},{\"old\":\"c\",\"new\":\"d\"}]}", 2, null },
+        .{ "{\"path\":\"f\",\"edits\":\"[{\\\"old\\\":\\\"a\\\",\\\"new\\\":\\\"b\\\"}]\"}", 1, null }, // the list as text
+        .{ "{\"path\":\"f\",\"old\":\"a\",\"edits\":[{\"old\":\"a\",\"new\":\"b\"}]}", null, "give old and new, or edits, not both" },
+        .{ "{\"path\":\"f\",\"edits\":[]}", null, "edits is not a list" },
+        .{ "{\"path\":\"f\",\"edits\":[{\"old\":\"a\"}]}", null, "an edit has no new" },
+        .{ "{\"path\":\"f\",\"old\":\"a\"}", null, "new is missing" },
+    }) |c| {
+        const o = (try std.json.parseFromSliceLeaky(std.json.Value, a, c[0], .{})).object;
+        switch (try coder.changes(a, o)) {
+            .ok => |l| try testing.expectEqual(c[1].?, l.len),
+            .no => |w| try testing.expectEqualStrings(c[2].?, w),
+        }
+    }
+}

@@ -1,0 +1,300 @@
+//! /undo and /redo against a scripted server (coder_test.zig), with real commands.
+const std = @import("std");
+const linux = @import("builtin").os.tag == .linux;
+const win = @import("builtin").os.tag == .windows;
+const t_ = @import("coder_test.zig");
+const Store = @import("../../server/conv_store.zig").Store;
+const Project = @import("../../tools/project.zig").Project;
+const saved = @import("saved.zig");
+const calls = t_.calls;
+const says = t_.says;
+const has = t_.has;
+const testing = std.testing;
+const io = testing.io;
+
+/// The rig with a store and a place for the undo outside the project.
+const Rig = struct {
+    g: t_.Rig,
+    out: std.testing.TmpDir,
+    store: Store,
+
+    fn init(r: *Rig, replies: []const []const u8) !void {
+        if (win) return error.SkipZigTest;
+        try r.g.init(replies);
+        const g = &r.g;
+        r.out = testing.tmpDir(.{});
+        const a = g.ar.allocator();
+        const top = try r.out.dir.realPathFileAlloc(io, ".", a);
+        r.store = .{ .io = io, .dir = try std.fs.path.join(a, &.{ top, "conversations" }) };
+        g.c.store = &r.store;
+        g.k.project.undo.base = try std.fs.path.join(a, &.{ top, "undo" });
+        g.k.mode = .auto;
+        if (linux and @import("../../tools/sandbox.zig").check(testing.allocator, io) == null) g.k.cache = try std.fs.path.join(a, &.{ top, "home" });
+    }
+
+    fn deinit(r: *Rig) void {
+        r.g.deinit();
+        r.out.cleanup();
+    }
+
+    fn said(r: *Rig) []const u8 {
+        return r.g.out.written();
+    }
+
+    fn sh(r: *Rig, cmd: []const u8) !void {
+        const x = try std.process.run(r.g.ar.allocator(), io, .{ .argv = &.{ "bash", "-ec", cmd }, .cwd = .{ .dir = r.g.tmp.dir } });
+        try testing.expect(x.term.success());
+    }
+
+    fn msgs(r: *Rig) usize {
+        return r.g.c.convo.msgs.items.len;
+    }
+
+    /// The chat ends and another process goes on with it.
+    fn again(r: *Rig) !void {
+        const g = &r.g;
+        const a = g.ar.allocator();
+        const id = try a.dupe(u8, g.c.conv_id.?);
+        const base = g.k.project.undo.base;
+        const root = try a.dupe(u8, g.k.project.root);
+        g.c.newConversation();
+        try g.c.convo.clear();
+        g.k.project.deinit();
+        g.k.project = try Project.open(testing.allocator, io, root);
+        g.k.project.undo.base = base;
+        try saved.resumeFrom(&g.c, id);
+    }
+};
+
+const run = struct {
+    fn f(comptime cmd: []const u8) []const u8 {
+        return calls(&.{.{ "run_command", "{\\\"command\\\":\\\"" ++ cmd ++ "\\\"}" }});
+    }
+}.f;
+const write = struct {
+    fn f(comptime path: []const u8, comptime text: []const u8) []const u8 {
+        return calls(&.{.{ "write_file", "{\\\"path\\\":\\\"" ++ path ++ "\\\",\\\"content\\\":\\\"" ++ text ++ "\\\"}" }});
+    }
+}.f;
+
+fn needsSandbox(r: *const Rig) !void {
+    if (r.g.k.cache == null) return error.SkipZigTest;
+}
+
+test "takeback: twice goes back two exchanges, and /redo comes forward again" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("one"), comptime run("echo 2 > a; echo n > b"), says("two") });
+    defer r.deinit();
+    try needsSandbox(&r);
+    const g = &r.g;
+    try g.c.send("make a");
+    try g.c.send("change a\nand more");
+    try testing.expectEqualStrings("2\n", try g.file("a"));
+    try testing.expect(try g.c.line("/undo"));
+    try has(r.said(), "Took back: \"change a\"\nPut back: a\nRemoved: b\n");
+    try testing.expectEqualStrings("1", try g.file("a"));
+    try testing.expectEqual(@as(usize, 4), r.msgs());
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectError(error.FileNotFound, g.file("a"));
+    try testing.expectEqual(@as(usize, 0), r.msgs());
+    try testing.expect(try g.c.line("/redo") and try g.c.line("/redo"));
+    try has(r.said(), "Brought back: \"change a\"\nChanged again: a, b\n");
+    try testing.expectEqualStrings("2\n", try g.file("a"));
+    try testing.expectEqual(@as(usize, 8), r.msgs());
+    try testing.expect(try g.c.line("/redo"));
+    try has(r.said(), "nothing to redo");
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectEqualStrings("1", try g.file("a"));
+}
+
+test "takeback: after a restart too, and only this user can read what is kept" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "new"), says("one"), comptime run("rm b"), says("two") });
+    defer r.deinit();
+    try needsSandbox(&r);
+    const g = &r.g;
+    try r.sh("echo old > a; echo keep > b");
+    _ = try g.k.project.read(g.ar.allocator(), "a", 1, 100);
+    g.k.mode = .manual; // `rm` of an old file asks
+    g.answers = &.{ "y", "y" };
+    try g.c.send("one");
+    try g.c.send("two");
+    try r.again();
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectEqualStrings("keep\n", try g.file("b"));
+    try testing.expectEqualStrings("new", try g.file("a"));
+    try r.again();
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectEqualStrings("old\n", try g.file("a"));
+    if (win) return;
+    const p = try std.fmt.allocPrint(g.ar.allocator(), "undo/{s}/pack", .{g.c.conv_id.?});
+    try testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast((try r.out.dir.statFile(io, p, .{})).permissions.toMode() & 0o777)));
+}
+
+test "takeback: /clear is undone, then the exchange before it" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("one"), says("other") });
+    defer r.deinit();
+    const g = &r.g;
+    try g.c.send("make a");
+    try testing.expect(try g.c.line("/clear"));
+    try testing.expectEqual(@as(usize, 0), r.msgs());
+    try g.c.send("something else");
+    try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
+    try has(r.said(), "The conversation from before /clear is back, 4 messages.");
+    try testing.expectEqualStrings("Created a, 1 line.", g.c.convo.msgs.items[2].content); // with what the tools said
+    try testing.expectEqualStrings("1", try g.file("a"));
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectError(error.FileNotFound, g.file("a"));
+    try testing.expect(try g.c.line("/undo"));
+    try has(r.said(), "nothing to undo");
+}
+
+const account = "a holds 1 and b holds 2; what is left is to write c and then to say so in a line.";
+const full = "data: {\"choices\":[],\"timings\":{\"prompt_n\":890,\"predicted_n\":10}}\n\n"; // of 1,000
+
+test "takeback: a conversation cut in the middle of an exchange: all of the exchange goes, then the one before" {
+    for ([_]bool{ false, true }) |restart| {
+        var r: Rig = undefined;
+        try r.init(&.{ comptime write("a", "1"), says("one"), full ++ comptime write("b", "2"), says(account), comptime write("c", "3"), says("done") });
+        defer r.deinit();
+        const g = &r.g;
+        try g.c.send("make a");
+        g.r.n_ctx = 1000;
+        try g.c.send("make b and c");
+        try has(r.said(), "made room");
+        try testing.expectEqualStrings("3", try g.file("c"));
+        if (restart) try r.again();
+        try testing.expect(try g.c.line("/undo"));
+        for ([_][]const u8{ "b", "c" }) |f| try testing.expectError(error.FileNotFound, g.file(f));
+        try testing.expectEqualStrings("1", try g.file("a"));
+        if (restart) try r.again();
+        try testing.expect(try g.c.line("/undo"));
+        try testing.expectError(error.FileNotFound, g.file("a"));
+        try testing.expectEqual(@as(usize, 0), r.msgs());
+    }
+}
+
+test "takeback: what stays is named: a commit, a push, a command outside, what git ignores" {
+    var r: Rig = undefined;
+    try r.init(&.{
+        comptime run("echo 2 > a; echo x > .env; mkdir hid; echo x > hid/x; mkdir -p zig-out; echo o > zig-out/o; git commit -qam 'Say two'"),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"git push -q\\\",\\\"outside\\\":true}" }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"touch ../made-by-test && rm ../made-by-test\\\",\\\"outside\\\":true}" }}),
+        says("ok"),
+    });
+    defer r.deinit();
+    try needsSandbox(&r);
+    const g = &r.g;
+    try r.sh("git init -q -b main; git config user.name t; git config commit.gpgsign false; git config user.email t@t; echo 1 > a; printf '.env\\nhid/\\n' > .gitignore; git add -A; git commit -qm a");
+    try r.sh(try std.fmt.allocPrint(g.ar.allocator(), "git init -q --bare '{s}/../far'; git remote add origin '{s}/../far'; git push -qu origin main", .{ r.store.dir, r.store.dir }));
+    g.k.mode = .manual; // else the push goes to the judge
+    g.answers = &.{ "y", "y", "y" };
+    try g.c.send("go");
+    try testing.expect(try g.c.line("/undo"));
+    errdefer std.debug.print("{s}\n", .{r.said()});
+    try testing.expectEqualStrings("1\n", try g.file("a"));
+    for ([_][]const u8{ "Put back: a\n", "Removed: .env\n", "git ignores it and no copy is kept: hid/\n", "a build makes it again: zig-out/\n", "It also committed ", " \"Say two\"; that stays.\n", "It also pushed to origin; that stays.\n", "It also ran outside the sandbox: touch ../made-by-test && rm ../made-by-test. What" }) |w| try has(r.said(), w);
+    try testing.expect(std.mem.indexOf(u8, r.said(), "It also ran outside the sandbox: git") == null);
+}
+
+test "takeback: /retry starts from the files as they were" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("one"), comptime write("b", "2"), says("two") });
+    defer r.deinit();
+    const g = &r.g;
+    try g.c.send("make it");
+    try testing.expect(try g.c.line("/retry"));
+    try testing.expectError(error.FileNotFound, g.file("a"));
+    try testing.expectEqualStrings("2", try g.file("b"));
+    try testing.expectEqual(@as(usize, 4), r.msgs());
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectError(error.FileNotFound, g.file("b"));
+}
+
+test "takeback: an account that is gone, or open in another chat, is said, not passed over" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("one"), comptime write("a", "2"), says("two") });
+    defer r.deinit();
+    const g = &r.g;
+    try g.c.send("one");
+    try g.c.send("two");
+    const id = try g.ar.allocator().dupe(u8, g.c.conv_id.?);
+    const dir = try std.fs.path.join(g.ar.allocator(), &.{ g.k.project.undo.base, id });
+    var other = try Project.open(testing.allocator, io, g.k.project.root); // the other chat
+    defer other.deinit();
+    other.undo.base = g.k.project.undo.base;
+    g.k.project.undo.leave();
+    try other.undo.open(id);
+    try r.again();
+    try testing.expect(try g.c.line("/undo"));
+    try has(r.said(), "open in another chat");
+    try testing.expectEqualStrings("2", try g.file("a"));
+    other.undo.leave();
+    try std.Io.Dir.cwd().deleteTree(io, dir);
+    try r.again();
+    try testing.expect(try g.c.line("/undo"));
+    try has(r.said(), "kept for 14 days");
+}
+
+test "takeback: /clear twice, and a chat undone to nothing before it" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("one"), comptime write("b", "1"), says("two"), comptime write("c", "1"), says("three") });
+    defer r.deinit();
+    const g = &r.g;
+    try g.c.send("make a");
+    try testing.expect(try g.c.line("/clear"));
+    try g.c.send("make b");
+    try testing.expect(try g.c.line("/undo") and try g.c.line("/clear") and try g.c.line("/clear"));
+    try g.c.send("make c"); // its account is its own
+    try r.again();
+    try testing.expect(try g.c.line("/undo"));
+    for ([_][]const u8{ "b", "c" }) |f| try testing.expectError(error.FileNotFound, g.file(f));
+    try testing.expect(try g.c.line("/undo"));
+    try has(r.said(), "The conversation from before /clear is back, 2 messages.");
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectError(error.FileNotFound, g.file("a"));
+}
+
+test "takeback: Auto deletes without a question what /undo brings back, and asks for the rest" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime run("rm old.txt .env"), says("ok"), comptime run("rm -r hid"), says("no") });
+    defer r.deinit();
+    try needsSandbox(&r);
+    const g = &r.g;
+    try r.sh("git init -q -b main; git config user.name t; git config commit.gpgsign false; git config user.email t@t; printf '.env\\nhid/\\n' > .gitignore; echo 1 > old.txt; echo K > .env; mkdir hid; echo 1 > hid/x; sleep 0.1");
+    g.k.mode = .auto;
+    g.answers = &.{"n"};
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 1), g.answers.len); // nobody was asked
+    try testing.expectError(error.FileNotFound, g.file("old.txt"));
+    try g.c.send("and the other");
+    try testing.expectEqual(@as(usize, 0), g.answers.len);
+    try testing.expectEqualStrings("1\n", try g.file("hid/x"));
+    try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
+    errdefer std.debug.print("{s}\n", .{r.said()});
+    try testing.expectEqualStrings("1\n", try g.file("old.txt"));
+    try testing.expectEqualStrings("K\n", try g.file(".env"));
+}
+
+test "takeback: a chat that goes on shows where it was, knows its steps, and takes the next message" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("Wrote a."), says("ok") });
+    defer r.deinit();
+    const g = &r.g;
+    try g.c.send("make a");
+    const id = try testing.allocator.dupe(u8, g.c.conv_id.?);
+    defer testing.allocator.free(id);
+    try @import("saved.zig").resumeFrom(&g.c, id);
+    g.c.disp.color = true;
+    const was = g.out.written().len;
+    try @import("replay.zig").all(&g.c);
+    const again = g.out.written()[was..];
+    for ([_][]const u8{ "make a", "Created", "Wrote a." }) |p| try testing.expect(std.mem.indexOf(u8, again, p) != null);
+    try testing.expect(std.mem.indexOf(u8, again, "Created").? < std.mem.indexOf(u8, again, "Wrote a.").?);
+    try testing.expect(try g.c.line("go on"));
+    const last = g.s.seen.items[g.s.seen.items.len - 1];
+    try testing.expect(std.mem.indexOf(u8, last, "My steps in this answer") != null and std.mem.indexOf(u8, last, "- write_file: ") != null);
+    try testing.expectEqualStrings("ok", g.c.convo.last().?.content);
+    try testing.expectEqualStrings("Wrote a.", g.c.convo.msgs.items[1].content); // what is saved has no list in it
+}

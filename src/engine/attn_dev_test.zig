@@ -295,6 +295,41 @@ test "decode with NVFP4 KV on the GPU matches the CPU NVFP4 step on the tiny mod
     try testing.expect(!t.gpu.failed);
 }
 
+test "the mirror is counted in the rows' codec: int8 and NVFP4 fit whole where BF16 does not, and ask for no more" {
+    if (hal.vulkan() or hal.metal) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var t: Tiny = undefined;
+    try t.init();
+    defer t.deinit();
+    defer model_zig.devstep.gpu_attn = false;
+    defer attn_dev.budget = null;
+    defer attn_dev.grant = null;
+    const S = struct {
+        var asked: u64 = 0;
+        fn grant(bytes: u64, _: u64) void {
+            asked = bytes;
+        }
+    };
+    const got = try gpa.alloc(f32, 40 * t.model.cfg.vocab_size);
+    defer gpa.free(got);
+    const m = attn_dev.Dims.of(&t.model.cfg);
+    attn_dev.budget = m.shapeI8(false).bytes(2, 1056) + 64; // both layers, in int8
+    attn_dev.keys_mode = false;
+    defer attn_dev.keys_mode = true;
+    attn_dev.grant = S.grant;
+    var ask: [3]u64 = undefined;
+    for ([_]@import("state.zig").KvCodec{ .int8, .nvfp4, .bf16 }, &ask) |codec, *x| {
+        if (t.dev.ad) |ad| ad.dropMirror();
+        var st = try t.run(codec, true, got);
+        defer st.deinit();
+        const n = layerCount(t.dev.ad.?);
+        try testing.expectEqual(@as(usize, if (codec == .bf16) 1 else 2), n[0]);
+        x.* = S.asked;
+    }
+    try testing.expect(ask[1] < ask[0] and ask[0] < ask[2]);
+    try testing.expect(!t.gpu.failed);
+}
+
 test "GPU attention without room: index keys alone, some layers on the CPU, or all, the same logits" {
     const gpa = testing.allocator;
     var t: Tiny = undefined;

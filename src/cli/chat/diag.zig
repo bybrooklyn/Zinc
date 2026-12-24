@@ -12,13 +12,15 @@ pub const Capture = struct {
     seen: u64 = 0,
     /// hashes of the lines shown (one a session)
     shown: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// what each line starts with
+    lead: []const u8 = "",
 
     pub fn start(c: *Capture, path: [:0]const u8) void {
         if (win) return; // dup2'ing stderr under the CRT is not it (chat's caller knows)
         if (c.fd >= 0) return;
         const fd = libc.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, @as(libc.mode_t, 0o600));
         if (fd < 0) return;
-        const saved = libc.dup(2);
+        const saved = libc.fcntl(2, libc.F.DUPFD_CLOEXEC, @as(c_int, 3)); // the terminal: no command gets it
         if (saved < 0 or libc.dup2(fd, 2) < 0) {
             _ = libc.close(fd);
             if (saved >= 0) _ = libc.close(saved);
@@ -85,7 +87,7 @@ pub const Capture = struct {
         const h = std.hash.Wyhash.hash(0, line);
         const e = c.shown.getOrPut(gpa, h) catch return;
         if (e.found_existing) return;
-        w.print("{s}· {s}{s}\n", .{ if (color) "\x1b[2m" else "", line, if (color) "\x1b[0m" else "" }) catch {};
+        w.print("{s}{s}· {s}{s}\n", .{ c.lead, if (color) "\x1b[2m" else "", line, if (color) "\x1b[0m" else "" }) catch {};
     }
 };
 

@@ -13,12 +13,12 @@ pub const default_url = "https://zinc-stats.bybrooklyn.dev/v1/report";
 /// argv[1] values a report may carry verbatim: zn's real subcommands (mirrors the
 /// dispatch in main.zig — keep in step; anything else is reported as "other").
 pub const known_commands = [_][]const u8{
-    "--help",   "--version", "-V",          "-h",           "alloc",   "bench",       "calib",      "calib-gen",     "chat",
-    "claude",   "codex",     "compile",     "devices",      "doctor",  "draft-dump",  "eval",       "expert-ladder", "gate",
-    "gen",      "help",      "hermes",      "inspect",      "kld",     "metal-check", "mtp-accept", "mtp-tune",      "opencode",
-    "pack",     "pause",     "perf",        "pi",           "plan",    "ple-extract", "preflight",  "pull",          "qch-train",
-    "quant",    "resume",    "sensitivity", "serve",        "service", "setup",       "status",     "stop",          "telemetry",
-    "tokenize", "tune",      "version",     "vision-check", "wizard",  "zir",
+    "--help",    "--version", "-V",      "-h",          "alloc",        "bench",      "calib",       "calib-gen",     "chat",
+    "claude",    "codex",     "compile", "devices",     "doctor",       "draft-dump", "eval",        "expert-ladder", "gate",
+    "gen",       "help",      "hermes",  "inspect",     "kld",          "mcp",        "metal-check", "mtp-accept",    "mtp-tune",
+    "opencode",  "pack",      "pause",   "perf",        "pi",           "plan",       "ple-extract", "preflight",     "pull",
+    "qch-train", "quant",     "resume",  "sensitivity", "serve",        "service",    "setup",       "status",        "stop",
+    "telemetry", "tokenize",  "tune",    "version",     "vision-check", "wizard",     "zir",
     // synthetic (previewBody's sample; never a real argv[1])
             "preview",
 };

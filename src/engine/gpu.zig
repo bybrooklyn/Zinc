@@ -30,6 +30,21 @@ const hip_headers = [_]hal.Header{
     .{ .name = "mm_skinny.cuh", .text = @embedFile("../gpu/mm_skinny.cuh") },
     .{ .name = "gdn_tree.cuh", .text = @embedFile("../gpu/gdn_tree.cuh") },
     .{ .name = "xexact.cuh", .text = @embedFile("../gpu/xexact.cuh") },
+    .{ .name = "tcq4.cuh", .text = tcq4_hip },
+    .{ .name = "dspine2.cuh", .text = "// DSpine2 drafts on CUDA only (dspine2.zig)\n" },
+};
+/// tcq4.cuh for AMD: prmt.b32 is NVIDIA's, so its byte picks are written out (a selector's bit 3: the byte's sign).
+const tcq4_hip = blk: {
+    @setEvalBranchQuota(1_000_000);
+    const text = @embedFile("../gpu/tcq4.cuh");
+    const nv = "    asm(\"prmt.b32 %0, %1, %2, %3;\" : \"=r\"(r) : \"r\"(a), \"r\"(b), \"r\"(sel));\n";
+    const at = std.mem.indexOf(u8, text, nv) orelse @compileError("tcq4.cuh: its prmt has changed, and so must AMD's");
+    break :blk text[0..at] ++
+        "    unsigned long long v = ((unsigned long long)b << 32) | a;\n    r = 0;\n" ++
+        "    for (int i = 0; i < 4; i++) {\n" ++
+        "        unsigned n = (sel >> (4 * i)) & 15u, c = (unsigned)(v >> (8 * (n & 7u))) & 255u;\n" ++
+        "        r |= ((n & 8u) ? ((c & 128u) ? 255u : 0u) : c) << (8 * i);\n    }\n" ++
+        text[at + nv.len ..];
 };
 /// Below this many rows, a block per row keeps the card busy; above, a warp per row.
 const warp_rows_min = 1024;

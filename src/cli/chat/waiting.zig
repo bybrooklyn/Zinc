@@ -1,0 +1,266 @@
+//! What was typed while Zinc works waits here for its turn, in sight over the line, and can
+//! still be changed. Up goes from the line into the last one, and on to those before it; Down
+//! comes back. Enter keeps the change, an emptied one is gone, Esc leaves it as it was. The
+//! one being changed is not sent meanwhile; the others are.
+const std = @import("std");
+const cmds = @import("commands.zig");
+const ed_zig = @import("editor.zig");
+const Editor = ed_zig.Editor;
+const Line = ed_zig.Line;
+const Row = @import("menu.zig").Row;
+
+pub const Waiting = struct {
+    gpa: std.mem.Allocator,
+    items: std.ArrayList(Item) = .empty,
+    /// the one that stands in the line, and what stood there before
+    open: ?u32 = null,
+    draft: ?Line = null,
+    last_id: u32 = 0,
+
+    pub const What = union(enum) { line: Line, expand, wake };
+    const Item = struct { id: u32, what: What };
+
+    pub fn deinit(w: *Waiting) void {
+        for (w.items.items) |x| if (x.what == .line) x.what.line.deinit(w.gpa);
+        w.items.deinit(w.gpa);
+        if (w.draft) |d| d.deinit(w.gpa);
+    }
+
+    pub fn push(w: *Waiting, x: What) !void {
+        w.last_id += 1;
+        try w.items.append(w.gpa, .{ .id = w.last_id, .what = x });
+    }
+
+    /// Messages and commands, not the keys' own work.
+    pub fn lines(w: *const Waiting) usize {
+        var n: usize = 0;
+        for (w.items.items) |x| n += @intFromBool(x.what == .line);
+        return n;
+    }
+
+    fn free(w: *const Waiting, x: Item) bool {
+        return w.open == null or x.id != w.open.?;
+    }
+
+    pub fn any(w: *const Waiting) bool {
+        for (w.items.items) |x| if (w.free(x)) return true;
+        return false;
+    }
+
+    /// The next one, when nothing is going on.
+    pub fn pop(w: *Waiting) ?What {
+        for (w.items.items, 0..) |x, i| if (w.free(x)) return w.items.orderedRemove(i).what;
+        return null;
+    }
+
+    /// The next message for a step of what is going on. A command waits for its end, and what
+    /// was typed after it too.
+    pub fn take(w: *Waiting) ?Line {
+        for (w.items.items, 0..) |x, i| if (x.what == .line) {
+            if (cmds.parse(x.what.line.shown) != null or cmds.own(x.what.line.shown) != null) return null;
+            if (w.free(x)) return w.items.orderedRemove(i).what.line;
+        };
+        return null;
+    }
+
+    fn at(w: *const Waiting, id: u32) ?usize {
+        for (w.items.items, 0..) |x, i| if (x.id == id) return i;
+        return null;
+    }
+
+    /// Up at the line's first row. False: nothing waits, and the key means what it always does.
+    pub fn up(w: *Waiting, ed: *Editor) !bool {
+        const from = if (w.open) |id| w.at(id).? else w.items.items.len;
+        var i = from;
+        while (i > 0) {
+            i -= 1;
+            if (w.items.items[i].what == .line) {
+                try w.leave(ed);
+                try w.enter(ed, w.items.items[i].id);
+                return true;
+            }
+        }
+        return w.open != null; // the first one already
+    }
+
+    /// Down at its last row.
+    pub fn down(w: *Waiting, ed: *Editor) !bool {
+        const id = w.open orelse return false;
+        const from = w.at(id).? + 1;
+        const next = for (w.items.items[from..]) |x| {
+            if (x.what == .line) break x.id;
+        } else null;
+        try w.leave(ed);
+        if (next) |n| try w.enter(ed, n) else w.back(ed);
+        return true;
+    }
+
+    /// Enter: the change is kept. True: there was one open.
+    pub fn keep(w: *Waiting, ed: *Editor) !bool {
+        if (w.open == null) return false;
+        try w.leave(ed);
+        w.back(ed);
+        return true;
+    }
+
+    /// Esc: as it was before.
+    pub fn undo(w: *Waiting, ed: *Editor) bool {
+        if (w.open == null) return false;
+        ed.reset();
+        w.open = null;
+        w.back(ed);
+        return true;
+    }
+
+    /// The line goes back to its place; an empty one leaves it.
+    fn leave(w: *Waiting, ed: *Editor) !void {
+        if (w.open) |id| {
+            const i = w.at(id).?;
+            const gone = std.mem.trim(u8, ed.line(), " \t\r\n").len == 0;
+            const new = try ed.lift();
+            w.open = null;
+            w.items.items[i].what.line.deinit(w.gpa);
+            if (gone) {
+                new.deinit(w.gpa);
+                _ = w.items.orderedRemove(i);
+            } else w.items.items[i].what.line = new;
+        } else if (w.draft == null) w.draft = try ed.lift();
+    }
+
+    fn enter(w: *Waiting, ed: *Editor, id: u32) !void {
+        const l = try w.items.items[w.at(id).?].what.line.copy(w.gpa);
+        ed.lay(l);
+        w.open = id;
+    }
+
+    fn back(w: *Waiting, ed: *Editor) void {
+        if (w.draft) |d| ed.lay(d);
+        w.draft = null;
+    }
+
+    pub const shown = 5;
+
+    /// The last ones, for the rows over the line; `on`: in the line now.
+    pub fn rows(w: *const Waiting, buf: *[shown]Row) []const Row {
+        var n = w.lines();
+        var skip = n -| shown;
+        n = 0;
+        for (w.items.items) |x| if (x.what == .line) {
+            if (skip > 0) {
+                skip -= 1;
+                continue;
+            }
+            buf[n] = .{ .name = x.what.line.shown, .on = !w.free(x) };
+            n += 1;
+        };
+        return buf[0..n];
+    }
+};
+
+const T = struct {
+    hist: ed_zig.History,
+    ed: Editor,
+    w: Waiting,
+
+    fn init(t: *T) void {
+        const a = std.testing.allocator;
+        t.hist = .init(a, 10);
+        t.ed = .init(a, &t.hist);
+        t.w = .{ .gpa = a };
+    }
+    fn deinit(t: *T) void {
+        t.w.deinit();
+        t.ed.deinit();
+        t.hist.deinit();
+    }
+    fn add(t: *T, s: []const u8) !void {
+        try t.ed.setLine(s);
+        try t.w.push(.{ .line = try t.ed.lift() });
+    }
+    fn all(t: *T, b: *[256]u8) []const u8 {
+        var r: [Waiting.shown]Row = undefined;
+        var n: usize = 0;
+        for (t.w.rows(&r)) |x| n += (std.fmt.bufPrint(b[n..], "{s}{s}|", .{ if (x.on) ">" else "", x.name }) catch unreachable).len;
+        return b[0..n];
+    }
+};
+
+test "waiting: Up goes back through them, Enter keeps a change, an emptied one is gone, Esc undoes" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    var b: [256]u8 = undefined;
+    const eq = std.testing.expectEqualStrings;
+    try std.testing.expect(!try t.w.up(&t.ed)); // nothing waits
+    try t.add("one");
+    try t.add("two");
+    try t.ed.setLine("half a th");
+    try std.testing.expect(try t.w.up(&t.ed));
+    try eq("two", t.ed.line());
+    try eq("one|>two|", t.all(&b));
+    try t.ed.insert("!");
+    try std.testing.expect(try t.w.up(&t.ed));
+    try eq("one", t.ed.line());
+    try eq(">one|two!|", t.all(&b));
+    try std.testing.expect(try t.w.up(&t.ed)); // the first: it stays
+    try eq("one", t.ed.line());
+    try std.testing.expect(try t.w.down(&t.ed) and try t.w.down(&t.ed));
+    try eq("half a th", t.ed.line());
+    try std.testing.expect(!try t.w.down(&t.ed));
+    _ = try t.w.up(&t.ed);
+    try t.ed.setLine("  ");
+    try std.testing.expect(try t.w.keep(&t.ed));
+    try eq("one|", t.all(&b));
+    try eq("half a th", t.ed.line());
+    _ = try t.w.up(&t.ed);
+    try t.ed.setLine("nonsense");
+    try std.testing.expect(t.w.undo(&t.ed));
+    try eq("one|", t.all(&b));
+    try eq("half a th", t.ed.line());
+    try std.testing.expect(!try t.w.keep(&t.ed) and !t.w.undo(&t.ed));
+}
+
+test "waiting: the one being changed is not sent, the others are; a command holds what follows" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const a = std.testing.allocator;
+    try t.add("one");
+    try t.add("two");
+    try t.add("/undo");
+    try t.add("three");
+    _ = try t.w.up(&t.ed);
+    _ = try t.w.up(&t.ed);
+    _ = try t.w.up(&t.ed); // two
+    const x = t.w.take().?;
+    defer x.deinit(a);
+    try std.testing.expectEqualStrings("one", x.shown);
+    try std.testing.expect(t.w.take() == null); // two is open, and then comes a command
+    try std.testing.expect(t.w.any());
+    const y = t.w.pop().?.line;
+    defer y.deinit(a);
+    try std.testing.expectEqualStrings("/undo", y.shown);
+    _ = try t.w.keep(&t.ed);
+    const z = t.w.take().?;
+    defer z.deinit(a);
+    try std.testing.expectEqualStrings("two", z.shown);
+}
+
+test "waiting: a long paste comes back into the line as its mark" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const a = std.testing.allocator;
+    const long: [20][4]u8 = @splat("row\r".*);
+    for ([_][]const u8{ "see \x1b[200~", @ptrCast(&long), "\x1b[201~" }) |s| _ = try t.ed.feedAll(s);
+    try t.w.push(.{ .line = try t.ed.lift() });
+    _ = try t.w.up(&t.ed);
+    try std.testing.expectEqualStrings("see [pasted 1: 20 lines]", t.ed.line());
+    try t.ed.insert(" please");
+    _ = try t.w.keep(&t.ed);
+    const x = t.w.take().?;
+    defer x.deinit(a);
+    const full = try x.full(a);
+    defer a.free(full);
+    try std.testing.expect(std.mem.startsWith(u8, full, "see row\nrow\n") and std.mem.endsWith(u8, full, "row\n please"));
+}

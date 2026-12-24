@@ -67,6 +67,11 @@ pub const Store = struct {
     io: std.Io,
     dir: []const u8,
     lock: std.Io.Mutex = .init,
+    /// Each write waits until the drive has it. A terminal chat must not stand still for that
+    /// on a busy drive: it writes without, and calls `settle` after.
+    sync: bool = true,
+    settling: std.atomic.Value(bool) = .init(false),
+    born: ?i64 = null, // when a new conversation starts, for tests: the prompt has the time in it
 
     /// `<home>/<data dir>/conversations`.
     pub fn defaultDir(a: std.mem.Allocator, io: std.Io, home: []const u8) ![]u8 {
@@ -82,7 +87,7 @@ pub const Store = struct {
     pub fn create(s: *Store, a: std.mem.Allocator, title: []const u8) ![]u8 {
         const id = try newId(a, s.io, 'c');
         errdefer a.free(id);
-        const line = try std.json.Stringify.valueAlloc(a, .{ .t = "conv", .id = id, .created = nowMs(), .title = title }, .{});
+        const line = try std.json.Stringify.valueAlloc(a, .{ .t = "conv", .id = id, .created = s.born orelse nowMs(), .title = title }, .{});
         defer a.free(line);
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
@@ -92,6 +97,23 @@ pub const Store = struct {
         defer c.deinit();
         try s.indexPut(a, &c);
         return id;
+    }
+
+    /// Bring what was written of `id` to the drive, on a thread of its own; one at a time.
+    pub fn settle(s: *Store, id: []const u8) void {
+        if (s.sync or s.settling.swap(true, .acq_rel)) return;
+        const W = struct {
+            fn run(st: *Store, p: [1024]u8, n: usize) void {
+                defer st.settling.store(false, .release);
+                const f = std.Io.Dir.cwd().openFile(st.io, p[0..n], .{ .mode = .read_write }) catch return;
+                defer f.close(st.io);
+                f.sync(st.io) catch {};
+            }
+        };
+        var pb: [1024]u8 = undefined;
+        const p = s.path(&pb, id, ".jsonl") catch return s.settling.store(false, .release);
+        const t = std.Thread.spawn(.{}, W.run, .{ s, pb, p.len }) catch return s.settling.store(false, .release);
+        t.detach();
     }
 
     /// Append one record (a JSON object without newline).
@@ -114,7 +136,7 @@ pub const Store = struct {
         }
         try f.writePositionalAll(s.io, line, end);
         try f.writePositionalAll(s.io, "\n", end + line.len);
-        try f.sync(s.io);
+        if (s.sync) try f.sync(s.io);
     }
 
     /// Append a record and refresh the index entry.
@@ -227,7 +249,7 @@ pub const Store = struct {
         {
             defer f.close(s.io);
             try f.writePositionalAll(s.io, data, 0);
-            try f.sync(s.io);
+            if (s.sync) try f.sync(s.io); // (the list is made again from the conversations if it is lost)
         }
         try std.Io.Dir.cwd().rename(tmp, std.Io.Dir.cwd(), p, s.io);
     }
@@ -559,4 +581,24 @@ test "store: two stores appending to one conversation lose no record (#238)" {
         n += 1;
     }
     try std.testing.expectEqual(@as(usize, 120), n);
+}
+
+test "a store that does not wait for the drive writes the same, and settles after" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    var s: Store = .{ .io = io, .dir = dir, .sync = false };
+    const id = try s.create(gpa, "a chat");
+    defer gpa.free(id);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    try s.putMsg(arena.allocator(), id, try message(arena.allocator(), "m1", "user", "hello"));
+    s.settle(id);
+    while (s.settling.load(.acquire)) std.Thread.yield() catch {};
+    var c = try s.load(gpa, id);
+    defer c.deinit();
+    try std.testing.expectEqual(@as(usize, 1), c.msgs.items.len);
 }

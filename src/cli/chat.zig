@@ -24,9 +24,13 @@ const friendly = @import("friendly.zig");
 const conv_setup = @import("conv_setup.zig");
 const Store = @import("../server/conv_store.zig").Store;
 const instructions_zig = @import("chat/instructions.zig");
+const skills_zig = @import("chat/skills.zig");
 const headless_zig = @import("chat/headless.zig");
 const hc = @import("hclient.zig");
 const tools_mod = @import("../tools/tools.zig");
+const Project = tools_mod.project.Project;
+const coder_zig = @import("chat/coder.zig");
+const text_mod = @import("chat/text.zig");
 
 pub const usage_text =
     \\usage: zn chat [--local] [--model DIR] [--experts FILE|none] [--gpu auto|off|N] [--threads N]
@@ -34,7 +38,7 @@ pub const usage_text =
     \\               [--mtp FILE [--spec N]] [--system TEXT] [--think auto|off|low|medium|high|xhigh|N]
     \\               [--temp T] [--top-p P] [--top-k K] [--presence P] [--frequency P] [--repetition R] [--seed N] [--max-tokens N]
     \\               [--prompt TEXT [--image FILE]] [--show-thinking] [--no-color] [--ascii-only] [--verbose]
-    \\               [--resume [ID]]
+    \\               [--continue | -c] [--resume [ID]]
     \\  Headless (harness-only, never on /v1 turns): -p TEXT runs one task and exits
     \\  (exit 0 on a final answer, non-zero on error/timeout); -p - reads the prompt
     \\  from stdin. With a `zn serve` running, -p uses it as a harness turn (one model
@@ -46,6 +50,7 @@ pub const usage_text =
     \\  appended to --prompt. Otherwise an interactive session: /help lists the commands.
     \\  A running `zn serve` answers if there is one (its port: ZINC_PORT or the config);
     \\  --local, or any engine flag (--model ... --spec), loads the model here instead.
+    \\  -c (--continue) goes on with the last conversation in this folder.
     \\  Conversations are saved with the server's (~/.zinc/conversations); --resume continues
     \\  the latest or ID, /history lists them. /instructions lists the AGENTS.md/CLAUDE.md
     \\  files loaded at start, which join the system prompt after Zinc's own (docs/16).
@@ -80,6 +85,7 @@ const Opts = struct {
     local: bool = false,
     /// --resume [ID]: continue a saved conversation ("": the latest)
     resume_id: ?[]const u8 = null,
+    go_on: bool = false, // -c: this folder's last conversation
     /// Headless (harness-only): --output-format text|json|stream-json.
     out_format: headless_zig.Format = .text,
     /// --max-turns N (0: the loop default, 8 steps)
@@ -125,6 +131,10 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             hit = true;
         }
         if (hit) continue;
+        if (std.mem.eql(u8, a, "-c") or std.mem.eql(u8, a, "--continue")) {
+            o.go_on = true;
+            continue;
+        }
         if (std.mem.eql(u8, a, "--resume")) { // its ID is optional
             const has_id = i + 1 < args.len and !std.mem.startsWith(u8, args[i + 1], "--");
             o.resume_id = if (has_id) args[i + 1] else "";
@@ -307,6 +317,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
 
     const model_dir = o.dir orelse try load.defaultModelDir(io, arena, home);
     engine.placement.want.ctx = o.ctx;
+    engine.kv_room.pickStart(o.gpu.mode != .off);
     if (engine.kv_room.start_codec) |sc| engine.placement.want.kv = switch (sc) {
         .bf16 => .bf16,
         .nvfp4 => .nvfp4,
@@ -449,13 +460,43 @@ const Ctx = struct {
         c.disp.show_thinking = x.o.show_thinking;
         c.disp.width = if (x.out_tty) term.width(1) else 80;
         c.disp.tty = x.out_tty;
-        c.notify = true;
+        const s = @import("../server/settings_api.zig").load(x.arena, x.io, x.home);
+        c.notify = s.chat.notify;
+        c.own_screen = !std.mem.eql(u8, s.chat.screen, "terminal");
+        if (!x.one_shot and std.mem.eql(u8, s.chat.thinking, "all")) c.disp.show_thinking = true;
+        if (std.mem.eql(u8, s.chat.thinking, "line")) c.disp.rows_shown = 0;
+        c.skills = skills_zig.find(x.arena, x.io, x.home, x.o.cwd orelse ".") catch .{};
         // saved with the server's conversations (not plain one-shot replies)
-        if (!x.one_shot or x.o.resume_id != null) if (x.arena.create(Store)) |st| {
-            st.* = .{ .io = x.io, .dir = Store.defaultDir(x.arena, x.io, x.home) catch return c };
+        if (!x.one_shot or x.o.resume_id != null or x.o.go_on or (x.o.via_dash_p and b == .remote)) if (x.arena.create(Store)) |st| {
+            st.* = .{ .io = x.io, .dir = Store.defaultDir(x.arena, x.io, x.home) catch return c, .sync = false };
             c.store = st;
+            c.last_file = std.fmt.allocPrint(x.arena, "{s}/{s}/last.json", .{ x.home, config.dataDirName(x.io, x.home) }) catch "";
         } else |_| {};
         return c;
+    }
+
+    /// The folder to work in (--cwd, else where zn was started) as a project, or false: HOME
+    /// and what is above it are not one, and the saved switch for tools counts here too.
+    fn openProject(x: Ctx, k: *coder_zig.Coder) !bool {
+        if (!headless_zig.useSavedTools(x.io, x.home)) return false;
+        k.* = .{ .project = Project.open(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
+        if (coder_zig.isProject(k.project.root, x.home)) {
+            k.home = std.Io.Dir.cwd().realPathFileAlloc(x.io, x.home, x.arena) catch x.home;
+            const undo = &k.project.undo;
+            undo.base = try std.fmt.allocPrint(x.arena, "{s}/{s}/undo", .{ x.home, config.dataDirName(x.io, x.home) });
+            undo.home = x.home;
+            @import("../tools/undo.zig").sweep(x.gpa, x.io, undo.base, Store.defaultDir(x.arena, x.io, x.home) catch "", std.Io.Clock.real.now(x.io).nanoseconds) catch {};
+            k.allow_file = try std.fmt.allocPrint(x.arena, "{s}/{s}/allowed.json", .{ x.home, config.dataDirName(x.io, x.home) });
+            // commands only in the sandbox; their HOME (build caches) is kept beside zn's own data
+            if (tools_mod.builtins.sandbox.check(x.gpa, x.io) == null) {
+                const dir = try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) });
+                k.cache = try std.fmt.allocPrint(x.arena, "{s}/run-home", .{dir});
+                k.tmp = try coder_zig.ownTmp(x.arena, x.io, try std.fmt.allocPrint(x.arena, "{s}/run-tmp", .{dir}));
+            }
+            return true;
+        }
+        k.project.deinit();
+        return false;
     }
 
     /// Load the project instructions (AGENTS.md/CLAUDE.md, instructions.zig) for this
@@ -469,7 +510,7 @@ const Ctx = struct {
         const got = try instructions_zig.load(x.arena, x.io, x.home, cwd);
         c.instructions = .{ .labels = got.labels, .text = got.text };
         // a server cannot tell repo files from the user's own system text: say so
-        if (c.eng == .remote) c.eng.remote.project_instructions = instructions_zig.fromProject(got.labels);
+        if (c.eng == .remote) c.eng.remote.project_instructions = instructions_zig.fromProject(got.labels) or c.skills.fromProject();
         try c.setSystemText(c.system_user);
     }
 
@@ -482,8 +523,7 @@ const Ctx = struct {
         if (try x.applyFlagSettings(c)) |code| return code;
         try x.loadInstructions(c);
         if (x.o.image) |path| {
-            try c.attach(path);
-            if (c.image == null) return @backingInt(config.ExitCode.usage);
+            if (!try c.attach(path)) return @backingInt(config.ExitCode.usage);
         }
         return headless_zig.run(x, c, eng);
     }
@@ -503,10 +543,23 @@ const Ctx = struct {
             _ = try c.run(cmd);
         };
         c.quiet = false;
-        if (x.o.resume_id) |id| @import("chat/saved.zig").resumeFrom(c, id) catch |e| {
+        const id: ?[]const u8 = x.o.resume_id orelse if (x.o.go_on) try x.lastHere(c) else null;
+        if (id) |i| @import("chat/saved.zig").resumeFrom(c, i) catch |e| {
+            if (e == error.NoConversation and x.o.resume_id == null) return null; // it was deleted: said already
             if (e == error.NoConversation) return @backingInt(config.ExitCode.usage); // not a fresh chat under another name
             return e;
         };
+        return null;
+    }
+
+    /// This folder's last conversation; without one, a new chat says so.
+    fn lastHere(x: Ctx, c: *repl.Chat) !?[]const u8 {
+        const k = c.coder orelse {
+            try c.note("-c works in a project folder; this is a new chat", .{});
+            return null;
+        };
+        if (try @import("chat/last.zig").of(x.arena, x.io, c.last_file, k.project.root)) |id| return id;
+        try c.note("There is no earlier chat in this folder, so this is a new one.", .{});
         return null;
     }
 
@@ -516,29 +569,51 @@ const Ctx = struct {
         try x.loadInstructions(c);
         if (x.one_shot) {
             if (x.o.image) |path| {
-                try c.attach(path);
-                if (c.image == null) return @backingInt(config.ExitCode.usage);
+                if (!try c.attach(path)) return @backingInt(config.ExitCode.usage);
             }
             return loop.oneShot(c, x.message);
         }
-        try c.banner();
         const hist_path = try std.fmt.allocPrint(x.arena, "{s}/{s}/chat_history", .{ x.home, config.dataDirName(x.io, x.home) });
         try loop.interactive(c, hist_path);
         return 0;
     }
 };
 
+fn whyNot(e: anyerror) []const u8 {
+    return switch (e) {
+        error.Unauthorized => "wants its key: set ZINC_API_KEY",
+        error.ConnectionRefused => "is not there any more",
+        error.BadReply => "does not answer as a Zinc server does",
+        else => @errorName(e),
+    };
+}
+
 /// A client of the running server: its model, slots and prefix cache.
 fn remote(x: Ctx, t: running.Target) !u8 {
     var r = Remote.init(x.gpa, x.arena, t.port, t.key) catch |e| {
-        try x.stderr.print("zn chat: the server at port {d} refused: {s}{s}; run `zn doctor` to see what to fix\n", .{ t.port, @errorName(e), if (e == error.Unauthorized) " (set ZINC_API_KEY)" else "" });
+        try x.stderr.print("zn chat: the server at port {d} {s}; `zn doctor` says what to fix\n", .{ t.port, whyNot(e) });
         try x.stderr.flush();
         return 1;
     };
+    var k: coder_zig.Coder = undefined;
+    const on = !x.one_shot and !x.o.no_tools and try x.openProject(&k);
+    defer if (on) k.deinit();
     var c = x.chat(.{ .remote = &r });
-    defer c.deinit();
-    c.info = .{ .model = if (r.model_path.len > 0) r.model_path else "(server)" };
+    defer c.deinit(); // before the project's: it still uses that
+    c.info = .{ .model = try modelLabel(x.arena, t.port, r.model_path) };
+    if (on) {
+        k.user = @import("chat/term.zig").editable(0) and @import("chat/term.zig").editable(1);
+        c.useProject(&k, try coder_zig.system(x.arena, k.project.root, k.cache != null, k.user));
+        c.mcp = @import("chat/mcp.zig").look(x.arena, x.io, x.home, k.project.root) catch .{};
+    }
     return x.drive(&c);
+}
+
+/// The model's name for people: the server's id, else its folder's name.
+fn modelLabel(a: std.mem.Allocator, port: u16, path: []const u8) ![]const u8 {
+    if (running.probe(a, port)) |h| if (h.get("model")) |v| if (v == .string and v.string.len > 0)
+        return @import("chat/remote_info.zig").modelName(try a.alloc(u8, v.string.len), v.string);
+    return if (path.len > 0) std.fs.path.basename(path) else "a server";
 }
 
 /// -p restrictions a running server cannot honour: dropping them would run with more
@@ -567,6 +642,11 @@ fn remoteIgnored(o: Opts, buf: []u8) []const u8 {
 /// server's own tool approval mode decides; --allowed-tools and --max-turns are
 /// refused for a remote turn.
 fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
+    var k: coder_zig.Coder = undefined;
+    if (!x.o.no_tools and x.o.allowed_tools == null and try x.openProject(&k)) {
+        defer k.deinit();
+        return projectHeadless(x, t, &k);
+    }
     const a = x.arena;
     const io = x.io;
     const deadline = headless_zig.Deadline.init(io, x.o.timeout_s);
@@ -686,6 +766,47 @@ fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
     if (hl.refused.items.len > 0) try hl.noteRefused(x.stderr);
     if (acc.err_msg.len > 0) try x.stderr.print("zn chat: {s}\n", .{acc.err_msg});
     if (x.o.out_format != .text) try hl.finish(acc.text.items, acc.reasoning.items, usage, oc) else try printAnswer(x.stdout, acc.text.items);
+    return if (oc == .ok) 0 else 1;
+}
+
+/// -p in a project: the chat's own loop with the terminal's tools (coder.zig) on the
+/// running server, in -p's output formats. Nobody can be asked, so Manual changes nothing.
+fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder) !u8 {
+    const msg = std.mem.trim(u8, x.message, " \t\r\n");
+    if (msg.len == 0) {
+        try x.stderr.writeAll("zn chat: empty message\n");
+        return @backingInt(config.ExitCode.usage);
+    }
+    var r = Remote.init(x.gpa, x.arena, t.port, t.key) catch |e| {
+        try x.stderr.print("zn chat: the server at port {d} {s}\n", .{ t.port, whyNot(e) });
+        return 1;
+    };
+    if (k.mode == .manual) try x.stderr.writeAll("zn chat: tools are on Manual, and -p has nobody to ask: files can be read, changes and commands are refused\n");
+    var c = x.chat(.{ .remote = &r });
+    defer c.deinit();
+    c.useProject(k, try coder_zig.system(x.arena, k.project.root, k.cache != null, false));
+    var hl: headless_zig.Headless = .{ .fmt = x.o.out_format, .out = x.stdout, .gpa = x.gpa };
+    defer hl.refused.deinit(x.gpa);
+    var stop: headless_zig.ChatStop = .{ .h = &hl, .d = .init(x.io, x.o.timeout_s), .io = x.io };
+    k.end_ns = stop.d.end_ns;
+    c.to = headless_zig.Headless.chatSink(&stop);
+    c.max_replies = x.o.max_turns;
+    c.notify = false;
+    if (try x.applyFlagSettings(&c)) |code| return code;
+    try x.loadInstructions(&c);
+    if (x.o.image) |path| {
+        if (!try c.attach(path)) return @backingInt(config.ExitCode.usage);
+    }
+    var failed = false;
+    c.sendSkill(msg) catch |e| if (e == error.ReplyFailed) {
+        failed = true;
+    } else return e;
+    const last: @import("chat/convo.zig").Msg = c.convo.last() orelse .{ .role = .assistant, .content = "" };
+    const text = if (last.role == .assistant) last.content else "";
+    const oc: headless_zig.Outcome = if (stop.d.expired(x.io)) .timeout else if (failed) .error_reply else if (c.cut or last.role != .assistant) .truncated else .ok;
+    const s = r.last;
+    if (x.o.out_format == .text) try printAnswer(x.stdout, text) else try hl.finish(try text_mod.utf8Clean(x.arena, text), try text_mod.utf8Clean(x.arena, last.reasoning), .{ .prompt = s.prompt, .reused = s.reused, .tokens = s.tokens, .prefill_ns = s.prefill_ns, .decode_ns = s.decode_ns, .truncated = s.truncated }, oc);
+    if (oc == .timeout) try x.stderr.writeAll("zn chat: timeout\n");
     return if (oc == .ok) 0 else 1;
 }
 
@@ -923,7 +1044,10 @@ test {
     _ = @import("chat/term.zig");
     _ = @import("chat/editor.zig");
     _ = @import("chat/history.zig");
-    _ = @import("chat/view.zig");
+    _ = @import("chat/dock.zig");
+    _ = @import("chat/loop.zig");
+    _ = @import("chat/theme.zig");
+    _ = @import("chat/highlight.zig");
     _ = @import("chat/render.zig");
     _ = @import("chat/wrap.zig");
     _ = @import("chat/stats.zig");
@@ -940,10 +1064,22 @@ test {
     _ = @import("hclient.zig");
     _ = @import("chat/notify.zig");
     _ = @import("chat/instructions.zig");
+    _ = skills_zig;
+    _ = @import("chat/mcp.zig");
     _ = @import("chat/headless.zig");
     _ = @import("chat/agent_turn.zig");
+    _ = coder_zig;
     _ = @import("chat/tools.zig");
     _ = @import("chat/files.zig");
+    _ = @import("chat/menu.zig");
+    _ = @import("chat/panel.zig");
+    _ = @import("chat/waiting.zig");
+    _ = @import("chat/btw.zig");
+    _ = @import("chat/clip.zig");
+    _ = @import("chat/ask.zig");
+    _ = @import("chat/prefs.zig");
+    _ = @import("chat/shorten.zig");
+    _ = @import("chat/helper.zig");
     _ = @import("chat/pty.zig");
 }
 

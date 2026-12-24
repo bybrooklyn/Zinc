@@ -1196,6 +1196,7 @@ pub fn genParams(root: ?std.json.ObjectMap, default_max: usize, default_sample: 
     // repetition guards (OpenAI's presence/frequency, HF's multiplicative repetition):
     // accepted on every API (OpenAI, Anthropic, Responses) as extension fields; signals
     // other than temperature/top_p/top_k (Anthropic's own sampling) stay off here.
+    if (obj.get("zinc_no_dash")) |v| out.sample.no_dash = v == .bool and v.bool; // tok/dash.zig
     if (obj.get("presence_penalty")) |v| if (v != .null) {
         const f: f32 = switch (v) {
             .float => @floatCast(v.float),
@@ -1611,6 +1612,7 @@ fn props(alloc: std.mem.Allocator, cfg: ServerConfig, full_path: bool) !Response
         .total_slots = if (cfg.slots) |sl| sl.sessions.len else @as(usize, @intFromBool(cfg.loaded_model != null)),
         .default_generation_settings = .{
             .n_ctx = contextSize(cfg),
+            .card_ctx = @import("../engine/kv_room.zig").cardCtx(), // tokens at full speed (0: not known)
             .params = .{
                 .n_predict = cfg.max_tokens,
                 .temperature = real.temperature,
@@ -1742,7 +1744,7 @@ const ChatFailure = struct {
             error.UnsupportedContent => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "unsupported content: images must be base64 data (no remote URLs); no audio or files"),
             error.PreviousResponseUnsupported => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "previous_response_id is not supported: Zinc keeps no response state; send the whole conversation in input"),
             error.NoVision => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "this server was started without the vision encoder"),
-            error.InvalidImage, error.BadImage => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "the image could not be decoded (PNG or JPEG, base64)"),
+            error.InvalidImage, error.BadImage => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "the image could not be decoded (PNG, JPEG or WebP, base64)"),
             error.ImageTooLarge => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "the image is too large (at most 8192 pixels a side, 16.7 million in all)"),
             error.InvalidToolArguments => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "tool call arguments must be a JSON object"),
             error.UnsupportedRole => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "unsupported message role"),

@@ -2,6 +2,9 @@
 const std = @import("std");
 
 /// Bytes in the UTF-8 sequence that starts with `b` (1 for a stray continuation byte).
+/// Between the parts of a row of facts: room, and no sign.
+pub const sep = "   ";
+
 pub fn seqLen(b: u8) usize {
     return std.unicode.utf8ByteSequenceLength(b) catch 1;
 }

@@ -134,6 +134,7 @@ pub fn run(ctx: *anyopaque, s: *Session, alloc: std.mem.Allocator, prompt: []con
     if (prompt.len == 0) return error.EmptyPrompt;
     if (prompt.len >= s.max_context) return error.ContextTooLong;
     const hook = s.st.chunk_hook;
+    s.read_at = 0;
     var t: Ticket = .{ .prompt = prompt, .images = s.images, .max_tokens = max_tokens, .stop_id = stop_id, .params = params, .prng = s.prng, .constraint = s.constraint, .watch = .{ .tok = s.stops.tok, .filt = .{ .stops = s.stops.list } }, .guard_repeat = s.guard_repeat and s.constraint == null, .guard_skip = s.guard_skip };
     defer t.out.deinit(q.gpa);
     q.submit(q.ctx, &t);
@@ -161,6 +162,7 @@ pub fn run(ctx: *anyopaque, s: *Session, alloc: std.mem.Allocator, prompt: []con
         http.noteAdmitted(t.admitted.load(.acquire));
         if (s.granted == null and t.admitted.load(.acquire)) s.granted = t.grant; // think_budget's cap
         if (failure == null) {
+            if (pings > 0) s.read_at = @atomicLoad(usize, &t.fed, .monotonic);
             for (0..pings) |_| if (hook) |h| h.f(h.ctx) catch |e| {
                 failure = e;
                 break;

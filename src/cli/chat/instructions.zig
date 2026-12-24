@@ -99,7 +99,7 @@ fn samePath(a: []const u8, b: []const u8) bool {
     return true;
 }
 
-fn beneath(root: []const u8, path: []const u8) bool {
+pub fn beneath(root: []const u8, path: []const u8) bool {
     if (samePath(root, path)) return true;
     if (path.len <= root.len or !samePath(path[0..root.len], root)) return false;
     return (root.len > 0 and isSep(root[root.len - 1])) or isSep(path[root.len]);
@@ -129,7 +129,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, home: []const u8, cwd: []const u8)
 }
 
 /// The real path of a directory (for the containment roots); null when it does not resolve.
-fn realDir(a: std.mem.Allocator, io: std.Io, dir: []const u8) ?[]const u8 {
+pub fn realDir(a: std.mem.Allocator, io: std.Io, dir: []const u8) ?[]const u8 {
     var b: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const n = std.Io.Dir.cwd().realPathFile(io, dir, &b) catch return null;
     return a.dupe(u8, b[0..n]) catch null;
@@ -153,7 +153,7 @@ fn hasEntry(io: std.Io, path: []const u8) bool {
 
 /// `cwd` and each parent up to (and including) the first directory holding a `.git`
 /// entry, farthest first; without one, just `cwd` (never up to '/').
-fn chain(a: std.mem.Allocator, io: std.Io, cwd: []const u8) ![][]const u8 {
+pub fn chain(a: std.mem.Allocator, io: std.Io, cwd: []const u8) ![][]const u8 {
     var up: std.ArrayList([]const u8) = .empty;
     var dir: []const u8 = cwd;
     var has_git = false;

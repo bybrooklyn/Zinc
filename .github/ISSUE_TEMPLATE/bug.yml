@@ -1,0 +1,33 @@
+name: Something is broken
+description: A crash, an error or a wrong result.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you get? Paste error messages as they are.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `zn version` prints.
+      placeholder: "1.1.3"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: zn doctor
+      description: Run `zn doctor` and paste what it prints. It names your hardware, your folders and the programs that use the graphics card. Take out what you don't want to share.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: If the server stopped or crashed, the last lines it printed. Check them for keys and private text first.
+      render: text

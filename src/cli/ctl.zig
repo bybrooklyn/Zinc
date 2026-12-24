@@ -44,6 +44,7 @@ pub fn commands(io: std.Io, a: std.mem.Allocator, home: []const u8, out: *std.Io
         \\  zn stop          stop the server (`zn serve` or `zn service`)
         \\  zn pause|resume  free the server's RAM and VRAM caches now / bring them back
         \\  zn doctor        check this machine
+        \\  zn mcp           add tools from MCP servers
         \\  zn claude|codex  run Claude Code or Codex on the local model
         \\  zn compile       build the model package
         \\  zn bench model   measure speed and quality here

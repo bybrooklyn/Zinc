@@ -8,12 +8,16 @@ const bpe = @import("../../tok/bpe.zig");
 const chat = @import("../../tok/chat.zig");
 const sampler = @import("../../tok/sampler.zig");
 const sd = @import("../../tok/stream_decoder.zig");
-const Convo = @import("convo.zig").Convo;
+const convo_zig = @import("convo.zig");
+const Convo = convo_zig.Convo;
 const text = @import("text.zig");
 const shutdown = @import("../../sys/shutdown.zig");
 const think_level = @import("../../tok/think_level.zig");
 const think_budget = @import("../../engine/think_budget.zig");
 const repeat_guard = @import("../../tok/repeat_guard.zig");
+const Picture = @import("../../tools/picture.zig").Picture;
+
+pub const once = "run_command outside";
 
 /// Where the reply goes as it arrives.
 pub const Sink = struct {
@@ -27,14 +31,26 @@ pub const Sink = struct {
     answer_now: ?*const fn (*anyopaque) bool = null,
     /// prompt tokens read so far, of the total
     progress: ?*const fn (*anyopaque, usize, usize) void = null,
+    /// a call as far as the model has written it: the tool, its file or the like, lines, tokens
+    writing: ?*const fn (*anyopaque, []const u8, []const u8, usize, usize) void = null,
     /// a tool call started (remote `tool_start`): display shows it in the live line.
     tool_start: ?*const fn (*anyopaque, []const u8) anyerror!void = null,
     /// a finished remote tool call (`tool_end`): display prints the one-line summary
     /// and keeps the full text for Ctrl+O. A local reply has no tools to run, so its
     /// <tool_call> text goes through `text` only (never here, never ok/0ms).
     tool: ?*const fn (*anyopaque, []const u8, []const u8, []const u8, bool, i64) anyerror!void = null,
+    /// All a terminal tool gave the model, after `tool` showed its end (Ctrl+O).
+    tool_all: ?*const fn (ctx: *anyopaque, text: []const u8) anyerror!void = null,
+    /// the pictures those calls read
+    pictures: ?*const fn (ctx: *anyopaque, list: []const Picture) anyerror!void = null,
+    /// a change to a file, before it is approved: its name and unified diff
+    diff: ?*const fn (*anyopaque, []const u8, []const u8) anyerror!void = null,
     /// a remote call needs approval: the answer (allow/deny/always) is POSTed back.
+    /// (a call named `once` is asked about each time: "always" is no answer to it)
+    /// "deny: words" is a no with what to do instead.
     approve: ?*const fn (*anyopaque, []const u8, []const u8, []const u8) anyerror![]const u8 = null,
+    /// the model's own questions to the user (ask.zig)
+    questions: ?@import("ask.zig").Asker = null,
 };
 
 pub const Stats = struct {
@@ -70,8 +86,12 @@ pub const Reply = struct {
     text: []u8,
     reasoning: []u8,
     stats: Stats,
+    /// calls to the terminal's own tools: the exchange goes on with their results
+    calls: []const convo_zig.Call = &.{},
 
     pub fn deinit(r: *Reply, gpa: std.mem.Allocator) void {
+        for (r.calls) |c| for ([_][]const u8{ c.id, c.name, c.args }) |s| gpa.free(s);
+        gpa.free(r.calls);
         gpa.free(r.text);
         gpa.free(r.reasoning);
     }

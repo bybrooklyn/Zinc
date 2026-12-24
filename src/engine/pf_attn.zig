@@ -10,6 +10,8 @@
 //! than the CPU's attention.
 const debug_env = @import("debug_env");
 const std = @import("std");
+const int8kv = @import("../kv/int8kv.zig");
+const KvCodec = @import("state.zig").KvCodec;
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
 const Gpu = @import("gpu.zig").Gpu;
@@ -46,6 +48,7 @@ pub const PfAttn = struct {
     fq: hal.Func = null, // k_pf_qprep
     fkv: hal.Func = null, // k_pf_kvprep
     nv4: bool = false, // device K/V sourced from NVFP4 host rows (as.k4/as.v4)
+    i8: bool = false, // ... from int8 ones (as.k8/as.v8), unpacked here to BF16
     nv4_buf: Ptr = 0, // device staging for raw NVFP4 upload chunks
     nv4_cap: usize = 0,
     kv_stage: Ptr = 0, // compact K+V staging for GPU kvprep -> host AttnState download
@@ -229,11 +232,11 @@ pub const PfAttn = struct {
     /// Layer li's attention for n tokens from p0 from the union of their groups (sel, host)
     /// and the chunk's recent rows, gathered from as; q holds the queries then the gates.
     /// false: the union does not fit (the caller attends).
-    pub fn gatherAttend(x: *PfAttn, as: *const AttnState, nv4: bool, p0: usize, n: usize, q: []const f32, sel: []const u32, out: Ptr) !bool {
-        return x.gatherAttendPool(null, as, nv4, p0, n, q, sel, out);
+    pub fn gatherAttend(x: *PfAttn, as: *const AttnState, codec: KvCodec, p0: usize, n: usize, q: []const f32, sel: []const u32, out: Ptr) !bool {
+        return x.gatherAttendPool(null, as, codec, p0, n, q, sel, out);
     }
 
-    pub fn gatherAttendPool(x: *PfAttn, pool: ?*@import("pool.zig").Pool, as: *const AttnState, nv4: bool, p0: usize, n: usize, q: []const f32, sel: []const u32, out: Ptr) !bool {
+    pub fn gatherAttendPool(x: *PfAttn, pool: ?*@import("pool.zig").Pool, as: *const AttnState, codec: KvCodec, p0: usize, n: usize, q: []const f32, sel: []const u32, out: Ptr) !bool {
         const gsz: usize = x.gsz;
         const kb: usize = x.kb;
         const g0 = p0 / gsz; // groups before the chunk's recent rows
@@ -258,7 +261,7 @@ pub const PfAttn = struct {
         gathered += 1;
         const kvd: usize = x.nkv * x.hd;
         const gpu = x.gpu;
-        if (nv4 and x.fnv4 != null) {
+        if (codec == .nvfp4 and x.fnv4 != null) {
             const rb = as.k4.row_bytes;
             if (x.gnv4.len < 2 * rows * rb) {
                 const was = x.gnv4.len;
@@ -307,7 +310,7 @@ pub const PfAttn = struct {
                 const Job = struct {
                     x: *const PfAttn,
                     as: *const AttnState,
-                    nv4: bool,
+                    codec: KvCodec,
                     src: []const u32,
                     sk: []u16,
                     sv: []u16,
@@ -318,19 +321,19 @@ pub const PfAttn = struct {
                         const j: *@This() = @ptrCast(@alignCast(ptr));
                         const r0 = ti * j.rows / j.tasks;
                         const r1 = (ti + 1) * j.rows / j.tasks;
-                        for (r0..r1) |ri| j.x.stageRow(j.as, j.nv4, j.src[ri], j.sk[ri * j.kvd ..][0..j.kvd], j.sv[ri * j.kvd ..][0..j.kvd]);
+                        for (r0..r1) |ri| j.x.stageRow(j.as, j.codec, j.src[ri], j.sk[ri * j.kvd ..][0..j.kvd], j.sv[ri * j.kvd ..][0..j.kvd]);
                     }
                 };
-                var job: Job = .{ .x = x, .as = as, .nv4 = nv4, .src = src, .sk = sk, .sv = sv, .rows = rows, .tasks = tasks, .kvd = kvd };
+                var job: Job = .{ .x = x, .as = as, .codec = codec, .src = src, .sk = sk, .sv = sv, .rows = rows, .tasks = tasks, .kvd = kvd };
                 pool.?.run(tasks, &job, Job.work);
             } else {
                 var r: usize = 0;
                 for (map, 0..) |m, g| if (m != none) {
-                    for (0..gsz) |i| x.stageRow(as, nv4, g * gsz + i, sk[(r + i) * kvd ..][0..kvd], sv[(r + i) * kvd ..][0..kvd]);
+                    for (0..gsz) |i| x.stageRow(as, codec, g * gsz + i, sk[(r + i) * kvd ..][0..kvd], sv[(r + i) * kvd ..][0..kvd]);
                     r += gsz;
                 };
                 for (tail0..p0 + n) |t| {
-                    x.stageRow(as, nv4, t, sk[r * kvd ..][0..kvd], sv[r * kvd ..][0..kvd]);
+                    x.stageRow(as, codec, t, sk[r * kvd ..][0..kvd], sv[r * kvd ..][0..kvd]);
                     r += 1;
                 }
             }
@@ -357,9 +360,15 @@ pub const PfAttn = struct {
         return true; // (pageable uploads return once staged: gk may change now)
     }
 
-    /// Token t's K and V rows in BF16 (decoded from NVFP4 when nv4).
-    fn stageRow(x: *const PfAttn, as: *const AttnState, nv4: bool, t: usize, k: []u16, v: []u16) void {
-        if (!nv4) {
+    /// Token t's K and V rows in BF16, unpacked from the codec they are kept in.
+    fn stageRow(x: *const PfAttn, as: *const AttnState, codec: KvCodec, t: usize, k: []u16, v: []u16) void {
+        if (codec == .int8) {
+            const rb8 = int8kv.rowBytes(x.hd);
+            for ([_][]const u8{ as.k8.row(t), as.v8.row(t) }, [_][]u16{ k, v }) |src, dst|
+                for (0..x.nkv) |h| int8kv.toBf16Row(src[h * rb8 ..][0..rb8], dst[h * x.hd ..][0..x.hd]);
+            return;
+        }
+        if (codec == .bf16) {
             @memcpy(std.mem.sliceAsBytes(k), as.k.row(t));
             @memcpy(std.mem.sliceAsBytes(v), as.v.row(t));
             return;
@@ -408,10 +417,10 @@ pub const PfAttn = struct {
     pub fn take(slot: *?*PfAttn, gpa: std.mem.Allocator, gpu: *Gpu, c: *const Config, st: *const anyopaque, layers: anytype, p0: usize, cap: usize, n: usize, leave: u64) !?*PfAttn {
         const sstate: *const State = @ptrCast(@alignCast(st));
         const nv4 = sstate.kv_codec == .nvfp4;
-        if (sstate.kv_f32 or (sstate.kv_codec != .bf16 and !nv4)) return null;
+        if (sstate.kv_f32 or (sstate.kv_codec == .int8 and c.head_dim % int8kv.blk != 0)) return null;
         if (nv4 and (gpu.func("k_nv4_to_16") catch null) == null) return null;
         if (slot.*) |x| {
-            if (x.serves(st, nv4, gpu, cap, n)) {
+            if (x.serves(st, sstate.kv_codec, gpu, cap, n)) {
                 x.check(layers, p0);
                 kept += 1;
                 return x;
@@ -421,6 +430,7 @@ pub const PfAttn = struct {
         }
         const x = try initLeaving(gpa, gpu, c, cap, n, leave) orelse return null;
         x.nv4 = nv4;
+        x.i8 = sstate.kv_codec == .int8;
         x.owner = st;
         slot.* = x;
         return x;
@@ -430,13 +440,13 @@ pub const PfAttn = struct {
     /// larger chunks are planned in, and they are allocated first.
     pub fn dropStale(slot: *?*PfAttn, st: *const State, gpu: *const Gpu, cap: usize, n: usize) void {
         const x = slot.* orelse return;
-        if (x.serves(st, st.kv_codec == .nvfp4, gpu, cap, n)) return;
+        if (x.serves(st, st.kv_codec, gpu, cap, n)) return;
         x.deinit();
         slot.* = null;
     }
 
-    fn serves(x: *const PfAttn, st: *const anyopaque, nv4: bool, gpu: *const Gpu, cap: usize, n: usize) bool {
-        return x.owner == st and x.nv4 == nv4 and x.cap >= cap and x.n_cap >= n and x.gpu == gpu;
+    fn serves(x: *const PfAttn, st: *const anyopaque, codec: KvCodec, gpu: *const Gpu, cap: usize, n: usize) bool {
+        return x.owner == st and x.nv4 == (codec == .nvfp4) and x.i8 == (codec == .int8) and x.cap >= cap and x.n_cap >= n and x.gpu == gpu;
     }
 
     /// VRAM take() has yet to get (every layer's K/V asked for): null when slot's copy
@@ -444,10 +454,9 @@ pub const PfAttn = struct {
     /// was larger: a new one is still made, its slots sized by the reserve).
     pub fn takeBytes(slot: ?*const PfAttn, st: *const anyopaque, gpu: *const Gpu, c: *const Config, n_attn: usize, cap: usize, n: usize) ?u64 {
         const sstate: *const State = @ptrCast(@alignCast(st));
-        const nv4 = sstate.kv_codec == .nvfp4;
         const new = slotBytes(c, n_attn, n_attn, cap, n);
         const x = slot orelse return new;
-        return if (x.serves(st, nv4, gpu, cap, n)) null else new -| slotBytes(c, x.slots, n_attn, x.cap, x.n_cap);
+        return if (x.serves(st, sstate.kv_codec, gpu, cap, n)) null else new -| slotBytes(c, x.slots, n_attn, x.cap, x.n_cap);
     }
 
     fn check(x: *PfAttn, layers: anytype, p0: usize) void {
@@ -458,8 +467,8 @@ pub const PfAttn = struct {
             const h = x.have[s];
             if (h == 0) continue;
             const as = &layers[li].attn.?;
-            const rk = if (x.nv4) &as.k4 else &as.k;
-            const rv = if (x.nv4) &as.v4 else &as.v;
+            const rk = if (x.nv4) &as.k4 else if (x.i8) &as.k8 else &as.k;
+            const rv = if (x.nv4) &as.v4 else if (x.i8) &as.v8 else &as.v;
             const rb = rk.row_bytes;
             const keep = h <= p0 and h <= rk.len and
                 std.mem.eql(u8, rk.row(h - 1), x.last[2 * ix * rb ..][0..rb]) and
@@ -508,19 +517,44 @@ pub const PfAttn = struct {
             @memcpy(x.last[(2 * ix + 1) * rb ..][0..rb], as.v4.row(p0 + n - 1));
             return;
         }
-        try up(x.gpu, x.kv[2 * s], &as.k, from, p0 + n);
-        try up(x.gpu, x.kv[2 * s + 1], &as.v, from, p0 + n);
+        const row16 = @as(usize, x.nkv) * x.hd * 2;
+        if (x.i8) try x.uploadI8Rows(x.kv[2 * s], x.kv[2 * s + 1], as, from, p0 + n) else {
+            try up(x.gpu, x.kv[2 * s], &as.k, from, p0 + n);
+            try up(x.gpu, x.kv[2 * s + 1], &as.v, from, p0 + n);
+        }
         x.have[s] = p0 + n;
         if (x.cvt != null) for ([_]Ptr{ x.kv[2 * s], x.kv[2 * s + 1] }) |d| { // F16 for the TC attend
-            var p = d + from * as.k.row_bytes;
-            var cnt: u64 = (p0 + n - from) * as.k.row_bytes / 2;
+            var p = d + from * row16;
+            var cnt: u64 = (p0 + n - from) * row16 / 2;
             var pa = [_]?*anyopaque{ &p, &cnt };
             const gx: u32 = if (hal.vulkan()) @intCast(@min((cnt + 2047) / 2048, 65535)) else @intCast((cnt + 255) / 256);
             try x.gpu.launch(x.cvt, .{ @max(1, gx), 1, 1 }, .{ 256, 1, 1 }, 0, &pa);
         };
-        const rb = as.k.row_bytes;
-        @memcpy(x.last[2 * ix * rb ..][0..rb], as.k.row(p0 + n - 1));
-        @memcpy(x.last[(2 * ix + 1) * rb ..][0..rb], as.v.row(p0 + n - 1));
+        const rk = if (x.i8) &as.k8 else &as.k;
+        const rv = if (x.i8) &as.v8 else &as.v;
+        const rb = rk.row_bytes;
+        @memcpy(x.last[2 * ix * rb ..][0..rb], rk.row(p0 + n - 1));
+        @memcpy(x.last[(2 * ix + 1) * rb ..][0..rb], rv.row(p0 + n - 1));
+    }
+
+    /// Int8 rows of K and V up as BF16, some at a time through the staging `gk`.
+    fn uploadI8Rows(x: *PfAttn, dk: Ptr, dv: Ptr, as: *const AttnState, from: usize, to: usize) !void {
+        const kvd: usize = @as(usize, x.nkv) * x.hd;
+        var t0 = from;
+        while (t0 < to) {
+            const m: usize = @min(to - t0, 4096); // (untyped it is a u13, and 2 * m wraps)
+            if (x.gk.len < 2 * m * kvd) {
+                const was = x.gk.len * 2;
+                x.gk = try x.gpa.realloc(x.gk, 2 * m * kvd);
+                mem.ram.getPtr(.gather).resize(was, x.gk.len * 2);
+            }
+            const k = x.gk[0 .. m * kvd];
+            const v = x.gk[m * kvd ..][0 .. m * kvd];
+            for (0..m) |i| x.stageRow(as, .int8, t0 + i, k[i * kvd ..][0..kvd], v[i * kvd ..][0..kvd]);
+            try B.upload(dk + t0 * kvd * 2, std.mem.sliceAsBytes(k), x.gpu.stream); // (pageable: staged when it returns)
+            try B.upload(dv + t0 * kvd * 2, std.mem.sliceAsBytes(v), x.gpu.stream);
+            t0 += m;
+        }
     }
 
     fn ensureNv4Buf(x: *PfAttn, rows: usize, rb: usize) !void {

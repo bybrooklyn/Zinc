@@ -22,6 +22,7 @@ pub const Config = struct {
     command: ?[]const u8 = null,
     args: []const []const u8 = &.{},
     env: []const KV = &.{},
+    cwd: ?[]const u8 = null, // where the command runs; null: where Zinc does
     url: ?[]const u8 = null,
     headers: []const KV = &.{}, // HTTP only, e.g. Authorization
     enabled: bool = true,
@@ -68,8 +69,9 @@ const Reply = struct {
     result: std.json.Value,
 };
 
-/// Why a server did not start: the last of its stderr.
+/// Why a server did not start: the last of its stderr, or its HTTP status.
 pub const Why = struct {
+    status: u16 = 0,
     buf: [4096]u8 = undefined,
     len: usize = 0,
 
@@ -100,14 +102,15 @@ pub const Client = struct {
         errdefer a.destroy(c);
         c.* = .{ .a = a, .io = io, .cfg = cfg, .t = undefined };
         if (cfg.command) |cmd| {
-            c.t = .{ .stdio = try Stdio.spawn(a, io, cmd, cfg.args, cfg.env) };
+            c.t = .{ .stdio = try Stdio.spawn(a, io, cmd, cfg.args, cfg.env, cfg.cwd) };
         } else if (cfg.url) |u| {
             c.t = .{ .http = try Http.init(a, io, u, cfg.headers) };
         } else return error.NoTransport;
         errdefer c.close();
         c.initialize() catch |e| {
-            if (why) |w| if (c.t == .stdio) {
-                w.len = c.t.stdio.stderrTail(&w.buf).len;
+            if (why) |w| switch (c.t) {
+                .stdio => |*s| w.len = s.stderrTail(&w.buf).len,
+                .http => |h| w.status = h.status,
             };
             return e;
         };
@@ -231,7 +234,7 @@ pub const Client = struct {
                 const def: ToolDef = .{
                     .name = try c.a.dupe(u8, name.string),
                     .description = try c.a.dupe(u8, if (d != null and d.? == .string) d.?.string else ""),
-                    .schema_json = try std.fmt.allocPrint(c.a, "{f}", .{std.json.fmt(schema, .{})}),
+                    .schema_json = try @import("mcp_slim.zig").slim(c.a, schema),
                 };
                 try out.append(c.a, def);
             }
@@ -299,5 +302,6 @@ fn summarize(a: std.mem.Allocator, res: std.json.ObjectMap) ![]u8 {
 test {
     _ = jr;
     _ = config;
+    _ = @import("mcp_slim.zig");
     _ = @import("mcp_test.zig");
 }

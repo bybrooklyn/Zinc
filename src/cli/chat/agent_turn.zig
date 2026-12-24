@@ -94,7 +94,7 @@ pub const Agent = struct {
         if (root != .object) return error.InvalidRequest;
         if (tools.len > 0) {
             try root.object.put(arena, "tools", .{ .array = std.json.Array.fromOwnedSlice(arena, try arena.dupe(std.json.Value, tools)) });
-            try guard.inject(arena, &root.object);
+            try guard.inject(arena, &root.object, guard.text);
         }
         const body = try std.json.Stringify.valueAlloc(arena, root, .{});
         const p = try chat_mod.encode(arena, .openai, body, .{ .ascii_only = a.eng.ascii_only, .stable_effort = true });
@@ -172,7 +172,7 @@ pub const Agent = struct {
     pub fn offered(a: Agent, arena: std.mem.Allocator) ![]std.json.Value {
         const all = try a.reg.values(arena);
         var list: std.ArrayList(std.json.Value) = .empty;
-        for (all, a.reg.list.items) |v, t| if (a.allowedName(t.name)) try list.append(arena, v);
+        for (all, a.reg.list.items) |v, t| if (a.allowedName(t.name) and !t.unlisted) try list.append(arena, v);
         return list.items;
     }
 };

@@ -118,7 +118,7 @@ const Tap = struct {
                 };
                 now_save = true;
             },
-            .client_call, .answer_now => {}, // conversations send no client tools
+            .client_call, .answer_now, .reading, .writing => {}, // conversations send no client tools
         }
         // the store only appends, and every snapshot holds all the steps so far (up to 32
         // KiB each): text is saved on a clock that slows with them (2 s a step), and only

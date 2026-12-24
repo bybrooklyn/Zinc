@@ -34,7 +34,7 @@ pub const Fixture = struct {
         const tok = try a.create(@import("../tok/bpe.zig").Tokenizer);
         tok.* = try tiny(a);
         const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{f.tmp.sub_path});
-        f.store = .{ .io = std.testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}) };
+        f.store = .{ .io = std.testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}), .born = 1_766_000_000_000 };
         f.cfg = .{ .io = std.testing.io, .loaded_model = &f.session, .tokenizer = tok, .max_tokens = 8, .read_timeout_ms = 5000, .conv_store = &f.store, .home = home };
         try http.ignoreSigpipe(null);
     }

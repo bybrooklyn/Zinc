@@ -1,0 +1,365 @@
+//! /undo and /redo in a chat: the exchange leaves the conversation, its changes leave the files
+//! (tools/undo.zig), and what stays is named. After /clear, /undo brings the conversation back;
+//! past the place where one was shortened it goes on in the whole one.
+const std = @import("std");
+const convo = @import("convo.zig");
+const saved = @import("saved.zig");
+const rules = @import("rules.zig");
+const words = @import("words.zig");
+const undo_zig = @import("../../tools/undo.zig");
+const Item = @import("../../tools/undo_apply.zig").Item;
+const Out = @import("../../tools/shell.zig").Out;
+const Project = @import("../../tools/project.zig").Project;
+const Chat = @import("repl.zig").Chat;
+const Allocator = std.mem.Allocator;
+const Stay = undo_zig.Stay;
+const How = @FieldType(undo_zig.Link, "how");
+
+/// The conversation before this one, whole: a stored one has lost what the tools said.
+const Past = struct {
+    how: How,
+    at: usize, // the messages from here on went over into this one
+    row: usize, // the same place in the stored one
+    convo: convo.Convo,
+    id: ?[]u8,
+    title: []const u8,
+    saved: std.ArrayList(saved.Saved),
+    system: ?saved.Saved,
+    web: bool,
+    private: bool,
+};
+
+const Taken = struct { ar: std.heap.ArenaAllocator, msgs: []convo.Msg, files: Project.Taken, at: usize };
+
+pub const Back = struct {
+    past: ?Past = null,
+    taken: std.ArrayList(Taken) = .empty, // the last one undone comes last
+
+    /// The conversation goes on: /redo has nothing any more.
+    pub fn forget(b: *Back, gpa: Allocator) void {
+        for (b.taken.items) |*t| t.ar.deinit();
+        b.taken.clearAndFree(gpa);
+    }
+
+    pub fn drop(b: *Back, gpa: Allocator) void {
+        b.forget(gpa);
+        const p = if (b.past) |*p| p else return;
+        p.convo.deinit();
+        if (p.id) |x| gpa.free(x);
+        if (p.title.len > 0) gpa.free(p.title);
+        for (p.saved.items) |x| gpa.free(x.id);
+        p.saved.deinit(gpa);
+        if (p.system) |x| gpa.free(x.id);
+        b.past = null;
+    }
+};
+
+/// Start a new conversation from this one; its messages from `at` on are to go over.
+pub fn setAside(c: *Chat, how: How, at: usize) !void {
+    var new: convo.Convo = .init(c.gpa);
+    errdefer new.deinit();
+    new.think = c.convo.think;
+    try new.setSystem(c.convo.system);
+    const row = saved.rowOf(c.convo.msgs.items, at);
+    c.back.drop(c.gpa);
+    c.back.past = .{ .how = how, .at = at, .row = row, .convo = c.convo, .id = c.conv_id, .title = c.conv_title, .saved = c.saved, .system = c.saved_system, .web = c.eng == .remote and c.eng.remote.web, .private = if (c.coder) |k| k.private else false };
+    c.convo = new;
+    c.conv_id = null;
+    c.conv_title = "";
+    c.saved = .empty;
+    c.saved_system = null;
+    if (how == .compact) c.storeAnew() else c.reset();
+    if (c.coder) |k| try k.project.undo.cut(.{ .from = c.back.past.?.id orelse "", .how = how, .row = row });
+}
+
+/// /clear in a conversation with nothing in it: the one it came from stays one /undo away.
+pub fn empty(c: *Chat) !void {
+    c.back.forget(c.gpa);
+    c.reset();
+    const k = c.coder orelse return;
+    if (c.back.past) |p| try k.project.undo.cut(.{ .from = p.id orelse "", .how = p.how, .row = p.row }) else k.project.undo.leave();
+}
+
+/// Back into the conversation this one came from. Null: there is none.
+fn goBack(c: *Chat) !?How {
+    if (c.back.past) |p| {
+        c.back.past = null;
+        c.convo.deinit();
+        c.newConversation();
+        c.convo = p.convo;
+        c.conv_id = p.id;
+        c.conv_title = p.title;
+        c.saved = p.saved;
+        c.saved_system = p.system;
+        if (c.eng == .remote) c.eng.remote.web = p.web;
+        if (c.coder) |k| k.private = p.private;
+        if (p.id) |id| if (c.coder) |k| try k.project.undo.open(id);
+        if (p.how == .compact) cutTo(c, p.at);
+        return p.how;
+    }
+    const l = (if (c.coder) |k| k.project.undo.link else null) orelse return null;
+    if (l.from.len == 0) return null;
+    const from = try c.gpa.dupe(u8, l.from);
+    defer c.gpa.free(from);
+    const row = l.row; // (what is resumed has a message for each row)
+    const how = l.how;
+    saved.resumeFrom(c, from) catch |e| return if (e == error.NoConversation) null else e;
+    if (how == .compact) cutTo(c, row);
+    return how;
+}
+
+fn cutTo(c: *Chat, at: usize) void {
+    c.convo.msgs.shrinkRetainingCapacity(@min(at, c.convo.msgs.items.len));
+}
+
+pub fn undo(c: *Chat) !void {
+    const at = c.lastExchange() orelse blk: {
+        const how = try goBack(c) orelse return c.note("nothing to undo", .{});
+        const n = c.convo.msgs.items.len;
+        if (how == .clear) return c.note("The conversation from before /clear is back, {d} message{s}.", .{ n, if (n == 1) "" else "s" });
+        break :blk c.lastExchange() orelse return c.note("The conversation from before it was shortened is back.", .{});
+    };
+    var ar: std.heap.ArenaAllocator = .init(c.gpa);
+    errdefer ar.deinit();
+    const a = ar.allocator();
+    const row = saved.rowOf(c.convo.msgs.items, at);
+    const msgs = try a.dupe(convo.Msg, c.convo.msgs.items[at..]);
+    try c.note("Took back: {s}", .{try head(a, msgs[0].content)});
+    const took = try files(c, a, row);
+    cutTo(c, at);
+    c.cut = false;
+    if (c.conv_id != null) try c.persist();
+    try c.back.taken.append(c.gpa, .{ .ar = ar, .msgs = msgs, .files = took, .at = at });
+}
+
+/// /retry: the files as they were before the exchange at `at`, whose first message stays.
+pub fn again(c: *Chat, at: usize) !void {
+    var ar: std.heap.ArenaAllocator = .init(c.gpa);
+    defer ar.deinit();
+    const row = saved.rowOf(c.convo.msgs.items, at);
+    _ = try files(c, ar.allocator(), row);
+    cutTo(c, at + 1);
+    c.back.forget(c.gpa);
+    if (c.coder) |k| k.begin(row);
+}
+
+pub fn redo(c: *Chat) !void {
+    var t = c.back.taken.pop() orelse return c.note("nothing to redo", .{});
+    defer t.ar.deinit();
+    if (c.convo.msgs.items.len != t.at) {
+        c.back.forget(c.gpa);
+        return c.note("nothing to redo: the conversation went on since", .{});
+    }
+    const a = t.ar.allocator();
+    try c.note("Brought back: {s}", .{try head(a, t.msgs[0].content)});
+    if (c.coder) |k| {
+        try k.project.bringBack(a, t.files);
+        var r: Report = .{ .c = c, .a = a };
+        try r.items(t.files.back, .{ "Changed again", "Removed again", "Moved again" });
+    }
+    try c.convo.msgs.appendSlice(c.convo.arena.allocator(), t.msgs); // their text never left
+    if (c.conv_id != null) try c.persist();
+}
+
+/// A message in a few words.
+fn head(a: Allocator, s_in: []const u8) ![]const u8 {
+    const s = std.mem.trim(u8, std.mem.sliceTo(s_in, '\n'), " \t\r");
+    const n = @import("../../server/conv_store.zig").utf8Cut(s, 60);
+    return std.fmt.allocPrint(a, "\"{s}{s}\"", .{ s[0..n], if (n < s.len) "…" else "" });
+}
+
+/// Take the exchanges from `row` on out of the files, and say what came of each.
+fn files(c: *Chat, a: Allocator, row: usize) !Project.Taken {
+    const none: Project.Taken = .{ .items = &.{}, .back = &.{}, .steps = 0 };
+    const k = c.coder orelse return none;
+    var steps: std.ArrayList(undo_zig.Step) = .empty;
+    for (k.project.undo.steps.items) |s| if (s.row >= row) try steps.append(a, s);
+    const t = k.project.takeBack(a, row) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        try c.fail("the files could not be put back: {s}", .{@errorName(e)});
+        return none;
+    };
+    var r: Report = .{ .c = c, .a = a };
+    const lacks = k.project.undo.lacks;
+    if (lacks != .nothing) for (c.convo.msgs.items, 0..) |*m, i| if (m.acted and saved.rowOf(c.convo.msgs.items, i) >= row) {
+        try c.note("{s}", .{if (lacks == .busy) "What it did to files stays: this conversation is open in another chat, and only that one can undo it." else "What it did to files stays: the old contents are kept for 14 days."});
+        break;
+    };
+    try r.items(t.items, .{ "Put back", "Removed", "Moved back" });
+    try r.left(steps.items);
+    try r.stays(steps.items);
+    return t;
+}
+
+const Report = struct {
+    c: *Chat,
+    a: Allocator,
+
+    const Names = std.ArrayList([]const u8);
+
+    fn line(r: *Report, what: []const u8, l: Names) !void {
+        if (l.items.len == 0) return;
+        const max = 12;
+        const n = if (l.items.len > max + 1) max else l.items.len;
+        const more = if (n < l.items.len) try std.fmt.allocPrint(r.a, " and {d} more", .{l.items.len - n}) else "";
+        try r.c.note("{s}: {s}{s}", .{ what, try std.mem.join(r.a, ", ", l.items[0..n]), more });
+    }
+
+    fn items(r: *Report, list: []const Item, words_: [3][]const u8) !void {
+        var back: Names = .empty;
+        var removed: Names = .empty;
+        var moved: Names = .empty;
+        var changed: Names = .empty;
+        var full: Names = .empty;
+        var mixed: Names = .empty;
+        for (list, 0..) |x, i| switch (x.did) {
+            .waits, .nothing => {},
+            // a folder is named only when nothing in it is
+            .back => if (x.to != .dir or !within(list, i, null)) {
+                try back.append(r.a, try name(r.a, x));
+                if (x.mixed) try mixed.append(r.a, x.path);
+            },
+            .removed => if (x.now != .dir or !within(list, i, null)) try removed.append(r.a, try name(r.a, x)),
+            .moved => try moved.append(r.a, try std.fmt.allocPrint(r.a, "{s} to {s}", .{ x.old.?.path, x.path })),
+            .changed => try changed.append(r.a, x.path),
+            .full => if (!within(list, i, .full)) try full.append(r.a, try name(r.a, x)),
+            .no_copy, .failed => {},
+        };
+        for (words_, [_]Names{ back, removed, moved }) |w, l| try r.line(w, l);
+        try r.line("Somebody else changed these in between, so they are back to that version", mixed);
+        try r.line("Left alone, changed since by somebody else", changed);
+        try r.line("Left alone, other files are in it", full);
+        for ([_]struct { undo_zig.Why, []const u8 }{
+            .{ .large, "Left alone, too large to keep a copy of" },
+            .{ .much, "Left alone, too much here to keep a copy of everything" },
+            .{ .full, "Left alone, the drive had no room for a copy" },
+            .{ .lost, "Left alone, no copy could be made" },
+            .{ .old, "Left alone, its copy made room for newer ones" },
+        }) |w| {
+            var l: Names = .empty;
+            for (list) |x| if (x.did == .no_copy and x.to.file.no == w[0]) try l.append(r.a, if (w[0] != .large) x.path else try std.fmt.allocPrint(r.a, "{s} ({d} MB)", .{ x.path, x.to.file.size >> 20 }));
+            try r.line(w[1], l);
+        }
+        for (list) |x| if (x.did == .failed) try r.c.fail("{s} could not be put back: {s}", .{ x.path, reason(x.err) });
+    }
+
+    fn name(a: Allocator, x: Item) ![]const u8 {
+        return if (x.to == .dir or x.now == .dir and x.to == .none) std.mem.concat(a, u8, &.{ x.path, "/" }) else x.path;
+    }
+
+    /// Whether something in the folder at `i` is in the list (which is sorted), or fared like this.
+    fn within(list: []const Item, i: usize, did: ?@FieldType(Item, "did")) bool {
+        const d = list[i].path;
+        for (list[i + 1 ..]) |y| {
+            if (!std.mem.startsWith(u8, y.path, d)) return false;
+            if (y.path.len > d.len and y.path[d.len] == '/' and (did == null or y.did == did.?)) return true;
+        }
+        return false;
+    }
+
+    fn left(r: *Report, steps: []const undo_zig.Step) !void {
+        const u = &r.c.coder.?.project.undo;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        const Why = @FieldType(undo_zig.Left, "why");
+        for ([_]struct { Why, []const u8 }{
+            .{ .ignored, "Left alone, git ignores it and no copy is kept" },
+            .{ .build, "Left alone, a build makes it again" },
+            .{ .from_there, "Left alone, it came from a folder without copies" },
+            .{ .other_chat, "Left alone, another chat was at it at the same time" },
+        }) |w| {
+            var l: Names = .empty;
+            for (steps) |s| if (s.root == null) for (s.left) |x| {
+                if (x.why != w[0] or (try seen.getOrPut(r.a, x.path)).found_existing) continue;
+                const there = if (u.dir.statFile(u.io, x.path, .{ .follow_symlinks = false })) |st| st else |_| null;
+                if (there == null and x.how == .made) continue; // it went again by itself
+                try l.append(r.a, try std.mem.concat(r.a, u8, &.{ x.path, if (there == null) " (gone)" else if (there.?.kind == .directory) "/" else "" }));
+            };
+            try r.line(w[1], l);
+        }
+    }
+
+    fn stays(r: *Report, steps: []const undo_zig.Step) !void {
+        const c = r.c;
+        var commits: usize = 0;
+        var last: Stay = undefined;
+        var said: std.StringHashMapUnmanaged(void) = .empty;
+        for (steps) |s| for (s.stays) |x| if (x == .commit) {
+            commits += 1;
+            last = x;
+        };
+        if (commits == 1) try c.note("It also committed {s} \"{s}\"; that stays.", .{ last.commit.id, last.commit.what });
+        if (commits > 1) try c.note("It also made {d} commits, the last {s} \"{s}\"; they stay.", .{ commits, last.commit.id, last.commit.what });
+        for (steps, 0..) |s, i| {
+            if (s.root) |d| if (!(try said.getOrPut(r.a, d)).found_existing) try c.note("What it changed in {s} stays: /undo works in the folder the chat runs in.", .{d});
+            for (s.stays) |x| {
+                const l = switch (x) {
+                    .commit => continue,
+                    .git => |g| try git(r.a, g.what, g.files),
+                    .stash => "It also stashed changes in git; the stash stays.",
+                    .staged => if (committed(steps[i + 1 ..])) continue else "What it staged in git stays staged.",
+                    .init => "It also made a git repository here; that stays.",
+                    .push => |to| try std.fmt.allocPrint(r.a, "It also pushed to {s}; that stays.", .{to}),
+                    .outside => |cmd| try std.fmt.allocPrint(r.a, "It also ran outside the sandbox: {s}. What that did elsewhere stays.", .{cmd}),
+                    .not_kept => |w| if (w == .over) "What its commands did to files stays: there are too many here to look through each time." else "What its commands did to files stays: nothing could be written to ~/.zinc/undo.",
+                };
+                if (!(try said.getOrPut(r.a, l)).found_existing) try c.note("{s}", .{l});
+            }
+        }
+    }
+};
+
+fn committed(steps: []const undo_zig.Step) bool {
+    for (steps) |s| for (s.stays) |x| if (x == .commit) return true;
+    return false;
+}
+
+/// "checkout: moving from main to fix", "pull: Fast-forward": git's own words for a move.
+fn git(a: Allocator, what: []const u8, n: usize) ![]const u8 {
+    const with = if (n == 0) "" else try std.fmt.allocPrint(a, ", with the {d} file{s} that changed with it", .{ n, if (n == 1) "" else "s" });
+    const p = "checkout: moving from ";
+    if (std.mem.startsWith(u8, what, p)) return std.fmt.allocPrint(a, "It also switched git from {s}; that stays{s}.", .{ what[p.len..], with });
+    return std.fmt.allocPrint(a, "It also moved git to other commits ({s}); that stays{s}.", .{ what, with });
+}
+
+fn reason(e: ?anyerror) []const u8 {
+    return switch (e orelse return "it is in the way of itself") {
+        error.AccessDenied, error.PermissionDenied => "no permission",
+        error.NoSpaceLeft, error.DiskQuota => "the drive is full",
+        error.ReadOnlyFileSystem => "it is read-only there",
+        error.NotKept => "its copy is damaged",
+        else => |x| @errorName(x),
+    };
+}
+
+/// What a command did where no listing of the project shows it.
+pub fn elsewhere(a: Allocator, cmd: []const u8, outside: bool, r: Out, out: *std.ArrayList(Stay)) !void {
+    const s = try words.parse(a, cmd, "");
+    var other = s.odd != null; // more than git, whose doings are looked up in the repository
+    for (s.cmds) |x| {
+        if (x.words.len == 0) continue;
+        const n = rules.name(x.words[0]);
+        if (!std.mem.eql(u8, n, "git")) {
+            other = other or !rules.in("cd echo printf true test [ ls cat pwd sleep head tail grep", n);
+            continue;
+        }
+        const w = @import("rules_git.zig").sub(x.words);
+        if (w.len == 0 or !std.mem.eql(u8, w[0].text, "push") or r.code != 0 or std.mem.indexOf(u8, r.text, "fatal: ") != null or std.mem.indexOf(u8, r.text, "error: failed to push") != null) continue;
+        var to: []const u8 = "origin";
+        for (w[1..]) |y| {
+            if (rules.short(y.text, "n") or rules.long(y.text, "--dry-run")) break;
+            if (y.text.len == 0 or y.text[0] == '-') continue;
+            to = y.text;
+            if (std.mem.indexOf(u8, to, "://")) |i| { // the host alone: a login can stand before it
+                to = std.mem.sliceTo(to[i + 3 ..], '/');
+                if (std.mem.lastIndexOfScalar(u8, to, '@')) |e| to = to[e + 1 ..];
+            }
+            try out.append(a, .{ .push = to });
+            break;
+        } else try out.append(a, .{ .push = to });
+    }
+    if (outside and other) try out.append(a, .{ .outside = std.mem.sliceTo(cmd, '\n') });
+}
+
+test {
+    _ = @import("takeback_test.zig");
+}

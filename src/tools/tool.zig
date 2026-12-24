@@ -22,6 +22,8 @@ pub const Result = struct {
     preview: []const u8 = "",
     /// web_search's query, recorded in the turn's table when the result is merged.
     search: []const u8 = "",
+    /// A picture that was read: the model gets it with the text, the user sees it.
+    picture: ?@import("picture.zig").Picture = null,
 };
 
 /// What every call can reach.
@@ -122,6 +124,8 @@ pub const Tool = struct {
     /// Runs one at a time even in a parallel round: shared workspace or server state
     /// (run_code, MCP calls). See loop.runRound.
     serial: bool = false,
+    /// Deferred, and named only in tool_search's description: too many to list.
+    unlisted: bool = false,
     ctx: ?*anyopaque = null,
     call: *const fn (t: *const Tool, c: *Ctx, args: std.json.ObjectMap) anyerror!Result,
 };

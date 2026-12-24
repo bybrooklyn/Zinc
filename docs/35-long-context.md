@@ -102,6 +102,37 @@ attends with the GPU's groups. The union's size on real text is not measured.
 - NVFP4: CPU attend 1.5 -> 0.31 ms a layer (SIMD block decode); the switch at
   `--kv-nvfp4-after` 15.5 s -> 1.9 s at 131072 tokens (pages over the pool).
 
+## K/V format and speed in a long chat (real model, 2026-12-23)
+
+RTX 3070 Ti 8 GB with a desktop on it, 9700X, 30 GB RAM. One chat as an agent has it: at each
+size six steps of ~600 new tokens and up to 260 written, median decode of the last five
+(tok/s), the MTP head drafting.
+
+| context | BF16 | int8 | NVFP4 from 16K |
+|---|---|---|---|
+| 17K | 81 | 84 | 86 |
+| 32K | 72 | 82 | 90 |
+| 48K | 50 | 79 | 72 |
+| 64K | 50 | 74 | 75 |
+| 96K | out of RAM at 89K | 68 | 78 |
+| 123K | | 55 | |
+
+BF16 and NVFP4 as they ran before the changes below, int8 after them. KL against the reference
+(same experts, exact table, bf16 trunk) over 1,023 positions after 32,768 tokens:
+
+| | BF16 | int8 | NVFP4 |
+|---|---|---|---|
+| code | 0.0111 | 0.0109 | 0.0195 |
+| prose | 0.0185 | 0.0190 | 0.0284 |
+
+So int8 is the default on CUDA (`kv_room.pickStart`). What it took:
+- Prompts read on the GPU with int8 rows too (`pf_attn.uploadI8Rows`, unpacked to BF16 on the
+  way up); the CPU's attention had read them at 143 tok/s.
+- **Every attention layer stays on the card** while the expert cache can make room
+  (`attn_dev.build`). One layer on the CPU costs a token ~9 ms here, not the 0.6 ms that
+  `attn_fit.cost` counts. Past the plan's 40,960 tokens layers used to go one by one.
+- The room to grow is 1/16 of a long context, not 1/4: a prompt over 16K drops the mirror anyway.
+
 ## 1M tokens on the owner's box (30 GB RAM, 8 GB card)
 
 RAM a request needs (`kv_room`): NVFP4 KV 5,920 B + f32 index keys 1,280 B a token = 7.0

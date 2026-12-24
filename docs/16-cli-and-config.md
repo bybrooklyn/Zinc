@@ -45,7 +45,8 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_PIN` | Default on: pool worker i on physical core i (both SMT siblings), core 0 left to the step thread. `0`: off; `cpu`: the first sibling only. |
 | `ZINC_SERIAL_SHARED`, `ZINC_OLD_GDN_HEAD` | A/B switches: shared expert after the routed ones; two-pass GDN head kernel. |
 | `ZINC_ROUTE_HIST` | `kld` only: routing histogram. |
-| `ZINC_KV` | `nvfp4`: NVFP4 KV cache (opt-in, `05`); default BF16. Tests ignore it. |
+| `ZINC_KV` | The K/V format: `int8` (the default on CUDA), `bf16` (the default elsewhere) or `nvfp4`. Tests ignore it. |
+| `ZINC_KV_FAST` | With `ZINC_KV=bf16`: a chat past this many tokens goes on in NVFP4 (`card`: where the card is full). Off. |
 | `ZINC_QCH` | `0`: ignore a correction head `<experts>.qch` beside the experts file (docs/43). Tests ignore it. |
 | `ZINC_NO_GEMM` | Prefill uses the old batched int8 kernel (float activations), not the tiled int8 GEMM. |
 | `ZINC_NO_GROUP` | Matrices uploaded together still run one launch each. |

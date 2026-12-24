@@ -3,9 +3,50 @@
 const std = @import("std");
 const keys = @import("keys.zig");
 const text = @import("text.zig");
+const wrap = @import("wrap.zig");
 pub const History = @import("history.zig").History;
 
 pub const Action = enum { none, submit, eof, cancel, complete, clear_screen, search, expand, escape };
+
+/// A line as it was typed: what it shows, and the pastes that stand in it as marks.
+pub const Line = struct {
+    shown: []u8,
+    pastes: [][]u8 = &.{},
+
+    pub fn deinit(l: Line, gpa: std.mem.Allocator) void {
+        gpa.free(l.shown);
+        for (l.pastes) |p| gpa.free(p);
+        gpa.free(l.pastes);
+    }
+
+    pub fn full(l: Line, a: std.mem.Allocator) ![]u8 {
+        return unfold(a, l.shown, l.pastes);
+    }
+
+    pub fn copy(l: Line, gpa: std.mem.Allocator) !Line {
+        const s = try gpa.dupe(u8, l.shown);
+        errdefer gpa.free(s);
+        const p = try gpa.alloc([]u8, l.pastes.len);
+        errdefer gpa.free(p);
+        for (l.pastes, p, 0..) |x, *y, i| y.* = gpa.dupe(u8, x) catch |e| {
+            for (p[0..i]) |z| gpa.free(z);
+            return e;
+        };
+        return .{ .shown = s, .pastes = p };
+    }
+};
+
+fn unfold(a: std.mem.Allocator, shown: []const u8, pastes: []const []u8) ![]u8 {
+    var out: []u8 = try a.dupe(u8, shown);
+    errdefer a.free(out);
+    for (pastes, 1..) |p, i| {
+        var b: [64]u8 = undefined;
+        const next = try std.mem.replaceOwned(u8, a, out, Editor.mark(&b, i, p), p);
+        a.free(out);
+        out = next;
+    }
+    return out;
+}
 
 pub const Editor = struct {
     gpa: std.mem.Allocator,
@@ -21,6 +62,19 @@ pub const Editor = struct {
     search_saved: std.ArrayList(u8) = .empty,
     search_idx: usize = 0, // history index to search below (older matches)
     parser: keys.Parser = .{},
+    /// columns of a row on screen: Up and Down go by those rows
+    width: usize = 80,
+    /// what Ctrl+U, K or W cut last
+    cut: std.ArrayList(u8) = .empty,
+    /// the line before each change, for Ctrl+Z; letters typed in a row are one
+    past: std.ArrayList(Was) = .empty,
+    typing: bool = false,
+    /// long pastes: a short mark stands for each in the line
+    pastes: std.ArrayList([]u8) = .empty,
+    paste_at: usize = 0,
+
+    const Was = struct { s: []u8, cur: usize };
+    const max_past = 100;
 
     pub fn init(gpa: std.mem.Allocator, hist: *History) Editor {
         return .{ .gpa = gpa, .hist = hist };
@@ -31,6 +85,111 @@ pub const Editor = struct {
         e.stash.deinit(e.gpa);
         e.search_query.deinit(e.gpa);
         e.search_saved.deinit(e.gpa);
+        e.cut.deinit(e.gpa);
+        e.forget();
+        e.past.deinit(e.gpa);
+        e.pastes.deinit(e.gpa);
+    }
+
+    fn forget(e: *Editor) void {
+        for (e.past.items) |w| e.gpa.free(w.s);
+        e.past.clearRetainingCapacity();
+        for (e.pastes.items) |p| e.gpa.free(p);
+        e.pastes.clearRetainingCapacity();
+    }
+
+    fn keepWas(e: *Editor) !void {
+        if (e.past.items.len == max_past) e.gpa.free(e.past.orderedRemove(0).s);
+        const s = try e.gpa.dupe(u8, e.buf.items);
+        errdefer e.gpa.free(s);
+        try e.past.append(e.gpa, .{ .s = s, .cur = e.cur });
+    }
+
+    fn undo(e: *Editor) !void {
+        const w = e.past.pop() orelse return;
+        defer e.gpa.free(w.s);
+        try e.setLine(w.s);
+        e.cur = w.cur;
+    }
+
+    /// "[pasted 1: 42 lines]" in place of a long paste that has just ended.
+    fn fold(e: *Editor) !void {
+        const from = @min(e.paste_at, e.cur);
+        const s = e.buf.items[from..e.cur];
+        const rows = std.mem.count(u8, s, "\n") + 1;
+        if (rows <= 8 and s.len <= 1200) return;
+        const own = try e.gpa.dupe(u8, s);
+        e.pastes.append(e.gpa, own) catch |err| {
+            e.gpa.free(own);
+            return err;
+        };
+        e.remove(from, e.cur);
+        e.cur = from;
+        var b: [64]u8 = undefined;
+        try e.insert(mark(&b, e.pastes.items.len, own));
+    }
+
+    fn mark(b: []u8, n: usize, s: []const u8) []const u8 {
+        return std.fmt.bufPrint(b, "[pasted {d}: {d} lines]", .{ n, std.mem.count(u8, std.mem.trimEnd(u8, s, "\n"), "\n") + 1 }) catch unreachable;
+    }
+
+    /// The line with its pastes in full.
+    pub fn full(e: *const Editor, a: std.mem.Allocator) ![]u8 {
+        return unfold(a, e.buf.items, e.pastes.items);
+    }
+
+    /// Take the line out, its pastes with it.
+    pub fn lift(e: *Editor) !Line {
+        const s = try e.buf.toOwnedSlice(e.gpa);
+        errdefer e.gpa.free(s);
+        const p = try e.pastes.toOwnedSlice(e.gpa);
+        e.reset();
+        return .{ .shown = s, .pastes = p };
+    }
+
+    /// Put one in, the cursor at its end.
+    pub fn lay(e: *Editor, l: Line) void {
+        e.reset();
+        e.buf.deinit(e.gpa);
+        e.buf = .fromOwnedSlice(l.shown);
+        e.pastes.deinit(e.gpa);
+        e.pastes = .fromOwnedSlice(l.pastes);
+        e.cur = l.shown.len;
+    }
+
+    /// Whether Up, or Down, would leave the line's rows.
+    pub fn atEdge(e: *const Editor, up: bool) !bool {
+        var rows: std.ArrayList(usize) = .empty;
+        defer rows.deinit(e.gpa);
+        try wrap.starts(e.gpa, &rows, e.buf.items, e.width);
+        const at = wrap.rowOf(rows.items, e.cur);
+        return if (up) at == 0 else at + 1 == rows.items.len;
+    }
+
+    /// Where a paste's mark that ends at the cursor begins: Backspace takes it whole.
+    fn markBefore(e: *const Editor) ?usize {
+        for (e.pastes.items, 1..) |p, i| {
+            var b: [64]u8 = undefined;
+            const m = mark(&b, i, p);
+            if (std.mem.endsWith(u8, e.buf.items[0..e.cur], m)) return e.cur - m.len;
+        }
+        return null;
+    }
+
+    /// `from` to the cursor becomes `s`; Ctrl+Z takes it back.
+    pub fn put(e: *Editor, from: usize, s: []const u8) !void {
+        try e.keepWas();
+        try e.buf.replaceRange(e.gpa, from, e.cur - from, s);
+        e.cur = from + s.len;
+    }
+
+    /// Cut `from..to`, for Ctrl+Y.
+    fn take(e: *Editor, from: usize, to: usize) !void {
+        if (to <= from) return;
+        e.cut.clearRetainingCapacity();
+        try e.cut.appendSlice(e.gpa, e.buf.items[from..to]);
+        e.remove(from, to);
+        e.cur = from;
     }
 
     pub fn line(e: *const Editor) []const u8 {
@@ -44,7 +203,9 @@ pub const Editor = struct {
         e.hist_pos = null;
         e.pasting = false;
         e.searching = false;
+        e.typing = false;
         e.search_query.clearRetainingCapacity();
+        e.forget();
     }
 
     pub fn feed(e: *Editor, b: u8) !Action {
@@ -87,10 +248,22 @@ pub const Editor = struct {
             .char, .paste_end => {},
             else => return .none, // control keys pasted as text are not commands
         };
+        const typed = k == .char;
+        switch (k) {
+            .char, .backspace, .delete, .kill_end, .kill_start, .kill_word, .yank, .newline, .newline_ctrl, .paste_begin => if (!e.pasting and !(typed and e.typing)) try e.keepWas(),
+            else => {},
+        }
+        e.typing = typed and k.char.b[0] != ' ';
         switch (k) {
             .char => try e.insert(k.bytes()),
-            .paste_begin => e.pasting = true,
-            .paste_end => e.pasting = false,
+            .paste_begin => {
+                e.pasting = true;
+                e.paste_at = e.cur;
+            },
+            .paste_end => if (e.pasting) {
+                e.pasting = false;
+                try e.fold();
+            },
             .newline, .newline_ctrl => try e.insert("\n"),
             .enter => {
                 // a trailing backslash continues the message on a new line
@@ -101,7 +274,7 @@ pub const Editor = struct {
                 return .submit;
             },
             .backspace => if (e.cur > 0) {
-                const p = text.prev(e.buf.items, e.cur);
+                const p = e.markBefore() orelse text.prev(e.buf.items, e.cur);
                 e.remove(p, e.cur);
                 e.cur = p;
             },
@@ -116,21 +289,16 @@ pub const Editor = struct {
             .end => e.cur = e.lineEnd(e.cur),
             .word_left => e.cur = e.wordLeft(),
             .word_right => e.cur = e.wordRight(),
-            .kill_end => e.remove(e.cur, e.lineEnd(e.cur)),
-            .kill_start => {
-                const s = e.lineStart(e.cur);
-                e.remove(s, e.cur);
-                e.cur = s;
-            },
-            .kill_word => {
-                const s = e.wordLeft();
-                e.remove(s, e.cur);
-                e.cur = s;
-            },
-            .up => if (!e.vertical(-1)) try e.historyMove(-1),
-            .down => if (!e.vertical(1)) try e.historyMove(1),
+            .kill_end => try e.take(e.cur, e.lineEnd(e.cur)),
+            .kill_start => try e.take(e.lineStart(e.cur), e.cur),
+            .kill_word => try e.take(e.wordLeft(), e.cur),
+            .yank => try e.insert(e.cut.items),
+            .undo => try e.undo(),
+            .up => if (!try e.vertical(-1)) try e.historyMove(-1),
+            .down => if (!try e.vertical(1)) try e.historyMove(1),
             .tab => return .complete,
             .clear_screen => return .clear_screen,
+            .focus_in, .focus_out, .page_up, .page_down, .mouse, .back_tab, .think_view, .paste => {},
             .history_search => {
                 e.searching = true;
                 e.search_query.clearRetainingCapacity();
@@ -235,21 +403,20 @@ pub const Editor = struct {
         return i;
     }
 
-    /// Up/Down inside a multi-line buffer; false at its first/last line.
-    fn vertical(e: *Editor, dir: i2) bool {
-        const s = e.lineStart(e.cur);
-        const col = text.width(e.buf.items[s..e.cur]);
-        const target = if (dir < 0) blk: {
-            if (s == 0) return false;
-            break :blk e.lineStart(s - 1);
-        } else blk: {
-            const end = e.lineEnd(e.cur);
-            if (end == e.buf.items.len) return false;
-            break :blk end + 1;
-        };
-        const tend = e.lineEnd(target);
-        var i = target;
-        while (i < tend and text.width(e.buf.items[target..text.next(e.buf.items, i)]) <= col) i = text.next(e.buf.items, i);
+    /// Up/Down over the rows as they are on screen; false at the first or last.
+    fn vertical(e: *Editor, dir: i2) !bool {
+        var rows: std.ArrayList(usize) = .empty;
+        defer rows.deinit(e.gpa);
+        const s = e.buf.items;
+        try wrap.starts(e.gpa, &rows, s, e.width);
+        const at = wrap.rowOf(rows.items, e.cur);
+        if (if (dir < 0) at == 0 else at + 1 == rows.items.len) return false;
+        const col = text.width(s[rows.items[at]..e.cur]);
+        const to = if (dir < 0) at - 1 else at + 1;
+        // a row's last place is before its line break, or before the next row's first letter
+        const end = if (to + 1 < rows.items.len) text.prev(s, rows.items[to + 1]) else s.len;
+        var i = rows.items[to];
+        while (i < end and text.width(s[rows.items[to]..text.next(s, i)]) <= col) i = text.next(s, i);
         e.cur = i;
         return true;
     }
@@ -400,6 +567,56 @@ test "Backspace on an empty search query keeps the match" {
     try std.testing.expectEqualStrings("a", e.line());
     _ = try e.feedAll("\x7f");
     try std.testing.expectEqualStrings("a", e.line());
+}
+
+test "Ctrl+Z takes back a change, Ctrl+Y puts back what was cut" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const e = &t.ed;
+    _ = try e.feedAll("one two");
+    _ = try e.feedAll("\x17"); // Ctrl+W
+    try std.testing.expectEqualStrings("one ", e.line());
+    _ = try e.feedAll("\x19\x19");
+    try std.testing.expectEqualStrings("one twotwo", e.line());
+    _ = try e.feedAll("\x1a\x1a\x1a");
+    try std.testing.expectEqualStrings("one two", e.line());
+    _ = try e.feedAll("\x1a");
+    try std.testing.expectEqualStrings("one ", e.line());
+    _ = try e.feedAll("\x1a\x1a\x1a\x1a");
+    try std.testing.expectEqualStrings("", e.line());
+}
+
+test "a long paste is a short mark in the line, whole when sent, and one Backspace away" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const e = &t.ed;
+    const long: [20][4]u8 = @splat("row\r".*);
+    for ([_][]const u8{ "see \x1b[200~", @ptrCast(&long), "\x1b[201~ ok" }) |x| _ = try e.feedAll(x);
+    try std.testing.expectEqualStrings("see [pasted 1: 20 lines] ok", e.line());
+    const all = try e.full(std.testing.allocator);
+    defer std.testing.allocator.free(all);
+    try std.testing.expect(std.mem.startsWith(u8, all, "see row\nrow\n") and std.mem.endsWith(u8, all, "row\n ok") and all.len == 4 + 80 + 3);
+    _ = try e.feedAll("\x7f\x7f\x7f\x7f");
+    try std.testing.expectEqualStrings("see ", e.line());
+    _ = try e.feedAll("\x1a");
+    try std.testing.expectEqualStrings("see [pasted 1: 20 lines]", e.line());
+}
+
+test "Up and Down go by the rows on screen" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const e = &t.ed;
+    e.width = 10;
+    _ = try e.feedAll("fix the slug test now"); // "fix the " "slug test " "now"
+    _ = try e.feedAll("\x1b[A");
+    try std.testing.expectEqual(@as(usize, 11), e.cur);
+    _ = try e.feedAll("\x1b[A");
+    try std.testing.expectEqual(@as(usize, 3), e.cur);
+    _ = try e.feedAll("\x1b[B\x1b[B");
+    try std.testing.expectEqual(@as(usize, 21), e.cur);
 }
 
 test "reverse search: Down goes to the next newer match" {
