@@ -612,6 +612,7 @@ pub const Ctx = struct {
         if (!headless_zig.useSavedTools(x.io, x.home)) return false;
         k.* = .{ .project = Project.open(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
         if (coder_zig.isProject(k.project.root, x.home)) {
+            k.held = @import("../tools/held.zig").Held.from(x.io, k.project.dir, k.project.root); // a chat in a folder above can put a link in its place
             k.home = std.Io.Dir.cwd().realPathFileAlloc(x.io, x.home, x.arena) catch x.home;
             const undo = &k.project.undo;
             undo.base = try std.fmt.allocPrint(x.arena, "{s}/{s}/undo", .{ x.home, config.dataDirName(x.io, x.home) });

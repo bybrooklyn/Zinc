@@ -20,6 +20,13 @@ pub const Held = struct {
         return .{ .dir = d, .id = try idOf(io, d) };
     }
 
+    /// The folder that is open as `d`, for as long as that is. Null where it cannot be told.
+    pub fn from(io: std.Io, d: Dir, path: []const u8) ?Held {
+        if (comptime !is_linux) return null;
+        const h: Held = .{ .dir = d, .id = idOf(io, d) catch return null };
+        return if (h.still(io, path)) h else null;
+    }
+
     fn open(io: std.Io, path: []const u8) !Dir {
         if (!std.fs.path.isAbsolute(path)) return error.NotThere;
         if (comptime is_linux) {

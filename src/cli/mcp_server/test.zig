@@ -485,3 +485,28 @@ test "mcp server: garbage and huge input get an error each, and it goes on" {
     try g.send("\r\n\n{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}}\r", .{});
     try testing.expectEqual(@as(i64, 5), (try g.next()).get("id").?.integer);
 }
+
+test "mcp server: a terminal chat, too, does not follow its folder when another one takes its place" {
+    if (@import("builtin").os.tag != .linux or !sandbox()) return error.SkipZigTest;
+    var h: Home = undefined;
+    try h.init(&.{});
+    defer h.deinit();
+    const a = h.ar.allocator();
+    try h.tmp.dir.createDirPath(io, "home/other");
+    try h.put("home/other/a", "SECRET");
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    const x: @import("../chat.zig").Ctx = .{ .io = io, .gpa = testing.allocator, .arena = a, .home = h.home, .o = .{ .cwd = h.p }, .one_shot = false, .out_tty = false, .message = "", .stdout = &none.writer, .stderr = &none.writer };
+    var k: @import("../chat/coder.zig").Coder = undefined;
+    try testing.expect(try x.openProject(&k));
+    defer k.deinit();
+    k.mode = .auto;
+    const quiet = @import("../providers/got.zig").quiet.sink;
+    const cat: @import("../chat/convo.zig").Call = .{ .id = "1", .name = "run_command", .args = "{\"command\":\"cat a; touch b\"}" };
+    try h.put("home/p/a", "mine");
+    try has((try k.call(a, cat, quiet)).text, "mine");
+    // a command of a chat in the folder above can do this
+    try h.tmp.dir.rename("home/p", h.tmp.dir, "home/old", io);
+    try h.tmp.dir.symLink(io, "other", "home/p", .{});
+    try testing.expect(std.mem.indexOf(u8, (try k.call(a, cat, quiet)).text, "SECRET") == null);
+    try testing.expect(!h.there("home/other/b"));
+}
