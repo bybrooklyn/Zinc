@@ -53,6 +53,8 @@ pub const x86 = struct {
     extern "c" fn zinc_gemm_q4(*const q4.Q4Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     extern "c" fn zinc_gemm_tcq4(*const xmat.Tcq4Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     extern "c" fn zinc_gemm_tcq3(*const xmat.TcqMatrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
+    extern "c" fn zinc_gemv_tcq4_avx2(*const xmat.Tcq4Matrix, [*]const i8, [*]const i32, [*]const f32, [*]f32) void;
+    extern "c" fn zinc_gemm_tcq4_avx2(*const xmat.Tcq4Matrix, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
     // Zen 5 .S (gemv_q4_zen5.S, gemm_zen5.S); the C above stays their oracle
     pub extern "c" fn zinc_gemv_q4_zen5(*const q4.Q4Matrix, [*]const i8, [*]const i32, [*]const f32, [*]f32) void;
     pub extern "c" fn zinc_gemm_split_avx512([*]const u8, [*]const u16, usize, usize, usize, c_int, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) void;
@@ -109,6 +111,8 @@ pub const x86 = struct {
         .q4 = zinc_gemv_q4_avx2,
         .q8 = zinc_gemv_q8_avx2,
         .tcq3 = xmat.zinc_gemv_tcq3_oracle,
+        .tcq4 = zinc_gemv_tcq4_avx2,
+        .mm_tcq4 = zinc_gemm_tcq4_avx2,
         .mm_bp2 = zinc_gemm_bp2g_avx2,
         .mm_bp3 = zinc_gemm_bp3_avx2,
         .mm_q4 = zinc_gemm_q4_avx2,
