@@ -127,11 +127,11 @@ pub fn undo(c: *Chat) !void {
             return c.note("Took back: {s}", .{try head(c.convo.arena.allocator(), &m)});
         },
     }
-    const at = c.lastExchange() orelse blk: {
+    const at = c.lastAsked() orelse blk: {
         const how = try goBack(c) orelse return c.note("nothing to undo", .{});
         const n = c.convo.msgs.items.len;
         if (how == .clear) return c.note("The conversation from before /clear is back, {d} message{s}.", .{ n, if (n == 1) "" else "s" });
-        break :blk c.lastExchange() orelse return c.note("The conversation from before it was shortened is back.", .{});
+        break :blk c.lastAsked() orelse return c.note("The conversation from before it was shortened is back.", .{});
     };
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     errdefer ar.deinit();
@@ -184,6 +184,7 @@ pub fn redo(c: *Chat) !void {
 
 /// A message in a few words.
 fn head(a: Allocator, m: *const convo.Msg) ![]const u8 {
+    if (std.mem.startsWith(u8, m.content, convo.job_mark)) return std.fmt.allocPrint(a, "what followed when a job ended ({s})", .{convo.jobLine(m.content)});
     const s = std.mem.trim(u8, std.mem.sliceTo(if (m.words()) m.request() else m.content, '\n'), " \t\r");
     const n = @import("../../server/conv_store.zig").utf8Cut(s, 60);
     return std.fmt.allocPrint(a, "\"{s}{s}\"", .{ s[0..n], if (n < s.len) "…" else "" });

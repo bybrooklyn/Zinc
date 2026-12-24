@@ -21,6 +21,11 @@ pub const hook_mark = "\n\n[From the user's hooks]\n";
 pub const left_mark = "[Zinc was closed in between.\n";
 /// How the notice of a finished command in the background begins: a program's words.
 pub const job_mark = "[Job ";
+
+/// "[Job 1 ended, exit 0 after 2 s: make. All it printed: ...]" as the user reads it.
+pub fn jobLine(s: []const u8) []const u8 {
+    return s[1 .. std.mem.indexOf(u8, s, ". All it printed") orelse s.len - 1];
+}
 pub const notes_mark = "[Your notes so far]\n";
 
 /// Between a "/name" the user typed and the skill's text, which is not their words.

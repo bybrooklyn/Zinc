@@ -253,7 +253,7 @@ const Composer = struct {
         const t = try k.news(ar.allocator());
         if (t.len == 0) return;
         try c.pasted.note(c.gpa, &.{t}); // a program's words, not the user's
-        try c.note("{s}", .{t[1 .. std.mem.indexOf(u8, t, ". All it printed") orelse t.len - 1]});
+        try c.note("{s}", .{@import("convo.zig").jobLine(t)});
         _ = try oneLine(c, t);
         c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
         b.room();

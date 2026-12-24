@@ -298,3 +298,19 @@ test "takeback: a chat that goes on shows where it was, knows its steps, and tak
     try testing.expectEqualStrings("ok", g.c.convo.last().?.content);
     try testing.expectEqualStrings("Wrote a.", g.c.convo.msgs.items[1].content); // what is saved has no list in it
 }
+
+test "takeback: what followed from a job that ended goes with the user's message, by its words" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("It runs."), comptime write("b", "2"), says("It is done."), comptime write("c", "3"), says("yes") });
+    defer r.deinit();
+    const g = &r.g;
+    try g.c.send("start the server");
+    try g.c.send("[Job 1 ended, exit 0 after 2 s: make. All it printed: read_file /tmp/job-1.txt.]");
+    try testing.expect(try g.c.line("/undo"));
+    try has(r.said(), "Took back: \"start the server\"");
+    for ([_][]const u8{ "a", "b" }) |f| try testing.expectError(error.FileNotFound, g.file(f));
+    try testing.expectEqual(@as(usize, 0), r.msgs());
+    try testing.expect(try g.c.line("/redo"));
+    for ([_][]const u8{ "a", "b" }, [_][]const u8{ "1", "2" }) |f, t| try testing.expectEqualStrings(t, try g.file(f));
+    try testing.expectEqual(@as(usize, 8), r.msgs());
+}

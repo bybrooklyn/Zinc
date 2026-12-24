@@ -654,7 +654,7 @@ pub const Chat = struct {
             };
             return;
         }
-        const at = c.lastExchange() orelse return c.note("The last exchange is in the summary now. /undo goes back to before it was shortened.", .{});
+        const at = c.lastAsked() orelse return c.note("The last exchange is in the summary now. /undo goes back to before it was shortened.", .{});
         const cuts = c.shortened;
         try takeback.again(c, at);
         c.began();
@@ -952,6 +952,18 @@ pub const Chat = struct {
     pub fn status(c: *Chat, s: turn.Stats) !void {
         var buf: [256]u8 = undefined;
         try c.note("{s}", .{stats_line.line(&buf, s, c.disp.width -| 1)});
+    }
+
+    /// Where the user's last message stands, for /undo and /retry. The end of a job in the
+    /// background is an exchange of its own, and what followed from it goes with the message that
+    /// began the job. Null: all of the user's are in the summary.
+    pub fn lastAsked(c: *const Chat) ?usize {
+        var i = c.convo.msgs.items.len;
+        while (i > 0) : (i -= 1) {
+            const m = &c.convo.msgs.items[i - 1];
+            if (m.role == .user and !m.aside and !std.mem.startsWith(u8, m.content, convo_zig.job_mark)) return i - 1;
+        }
+        return c.lastExchange();
     }
 
     /// "!git status": the user's own command, as they would type it in their shell. What it
