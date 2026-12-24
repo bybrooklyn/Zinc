@@ -65,6 +65,24 @@ test "shell mac: logins and other folders cannot be read, by no name and through
     try testing.expectEqualStrings("SECRET", (try shell.run(a, io, .{ .root = b.root, .command = "cat key", .cache = "", .outside = true })).text);
 }
 
+test "shell mac: what is shut in HOME is not there: node runs a script, and git says that there is no repository" {
+    if (!mac) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    try b.tmp.dir.writeFile(io, .{ .sub_path = "package.json", .data = "SECRET" });
+    const was = try a.dupeSentinel(u8, std.mem.span(c.getenv("HOME") orelse ""), 0);
+    const pc = @import("../sys/pc.zig");
+    _ = pc.setenv("HOME", try a.dupeSentinel(u8, std.fs.path.dirname(b.root).?, 0), 1);
+    defer _ = pc.setenv("HOME", was, 1);
+    const r = try b.run("cat ../package.json ../nothing; ls ..; git status; PATH=$PATH:/opt/homebrew/bin; echo 'console.log(\"ran\")' > a.js; if command -v node > /dev/null; then node a.js; else echo ran; fi");
+    errdefer std.debug.print("{s}\n", .{r.text});
+    try testing.expect(std.mem.indexOf(u8, r.text, "SECRET") == null and std.mem.indexOf(u8, r.text, "not permitted") == null);
+    try testing.expect(std.mem.startsWith(u8, r.text, "cat: ../package.json: No such file or directory\ncat: ../nothing: No such file or directory\nls: ..: No such file or directory\n"));
+    try testing.expect(std.mem.indexOf(u8, r.text, "not a git repository") != null and std.mem.endsWith(u8, r.text, "ran\n"));
+}
+
 test "shell mac: nothing is written outside, and no link planted anywhere helps" {
     if (!mac) return error.SkipZigTest;
     var b: Box = undefined;
@@ -300,7 +318,7 @@ test "shell mac: a folder with quotes, brackets and other letters in its name" {
     try b.tmp.dir.createDirPath(io, name);
     b.root = try b.tmp.dir.realPathFileAlloc(io, name, a);
     const r = try b.run("echo x > made; cat made; mkdir .zinc; cat ../secret; pwd");
-    try testing.expect(std.mem.startsWith(u8, r.text, "x\nmkdir: .zinc: Operation not permitted\ncat: ../secret: Operation not permitted\n"));
+    try testing.expect(std.mem.startsWith(u8, r.text, "x\nmkdir: .zinc: Operation not permitted\ncat: ../secret: "));
     try testing.expect(std.mem.indexOf(u8, r.text, b.root) != null);
 }
 

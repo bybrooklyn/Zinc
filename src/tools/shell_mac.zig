@@ -334,7 +334,7 @@ var trying: std.atomic.Mutex = .unlocked;
 pub fn check(gpa: Allocator, io: std.Io) ?[]const u8 {
     while (!trying.tryLock()) std.Thread.yield() catch {};
     defer trying.unlock();
-    if (works.load(.acquire) == 0) works.store(if (tried(gpa, io) catch false) 1 else 2, .release);
+    if (works.load(.acquire) == 0) works.store(if (triedBoth(gpa, io)) 1 else 2, .release);
     return if (works.load(.acquire) == 1) null else said_no[0..said_n];
 }
 
@@ -347,6 +347,13 @@ fn say(what: []const u8, text: []const u8) void {
     }
 }
 
+/// With what is shut in HOME "not there"; where macOS does not know how to say that, "not permitted".
+fn triedBoth(gpa: Allocator, io: std.Io) bool {
+    if (tried(gpa, io) catch false) return true;
+    seatbelt.absent = false;
+    return tried(gpa, io) catch false;
+}
+
 fn tried(gpa: Allocator, io: std.Io) !bool {
     var ar: std.heap.ArenaAllocator = .init(gpa);
     defer ar.deinit();
@@ -357,7 +364,7 @@ fn tried(gpa: Allocator, io: std.Io) !bool {
     try cwd().createDirPath(io, try std.fs.path.join(a, &.{ top, "p" }));
     defer cwd().deleteTree(io, top) catch {};
     const at = try cwd().realPathFileAlloc(io, top, a);
-    try cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ at, "secret" }), .data = "s" });
+    try cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ at, "secret" }), .data = "SECRET" });
     const o: Options = .{
         .root = try std.fs.path.join(a, &.{ at, "p" }),
         .cache = try std.fs.path.join(a, &.{ at, "home" }),
@@ -369,5 +376,5 @@ fn tried(gpa: Allocator, io: std.Io) !bool {
     say("Commands are off: macOS did not run one in its sandbox as it should: ", x.text);
     const in = cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ o.root, "made" }), a, .limited(16)) catch return false;
     if (cwd().access(io, try std.fs.path.join(a, &.{ at, "made" }), .{})) |_| return false else |_| {}
-    return x.code == 0 and std.mem.eql(u8, in, "in\n") and std.mem.endsWith(u8, x.text, "done\n") and std.mem.count(u8, x.text, "not permitted") == 2;
+    return x.code == 0 and std.mem.eql(u8, in, "in\n") and std.mem.endsWith(u8, x.text, "done\n") and std.mem.indexOf(u8, x.text, "SECRET") == null and std.mem.indexOf(u8, x.text, "../made: Operation not permitted") != null;
 }

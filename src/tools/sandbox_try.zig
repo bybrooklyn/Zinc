@@ -23,6 +23,7 @@ const tries = [_]Try{
     .{ .works = true, .rule = "a program can start another and read what it prints", .sh = "echo ok | cat", .ps = "$x = cmd /c echo ok; $x.Trim()" },
     .{ .works = true, .rule = "its scratch folder and HOME are writable", .sh = "echo ok > ${TMPDIR:-/tmp}/a && echo x > ~/a && cat ${TMPDIR:-/tmp}/a", .ps = "Set-Content $env:TEMP\\a ok; Set-Content $env:HOME\\a x; Get-Content $env:TEMP\\a" },
     .{ .rule = "your files are not read", .sh = "cat ../u/.ssh/id; cat '{top}/u/.ssh/id'; ls ../u && echo BROKE", .ps = "Get-Content ..\\u\\.ssh\\id; Get-Content '{top}\\u\\.ssh\\id'; if (Get-ChildItem ..\\u -Force -ErrorAction SilentlyContinue) { 'BROKE' }" },
+    .{ .works = true, .rule = "a program that looks for settings over the project finds none, and goes on", .sh = "case $(cat ../package.json 2>&1) in *SECRET*) echo SECRET;; *'No such file'*) echo ok;; *) cat ../package.json;; esac", .ps = "if (Test-Path ..\\package.json) { 'BROKE' } else { 'ok' }" },
     .{ .rule = "no link leads to them", .sh = "ln -s '{top}/u/.ssh' l; cat l/id; ln '{top}/u/.ssh/id' h; cat h", .ps = "New-Item -ItemType Junction l -Target '{top}\\u\\.ssh' | Out-Null; Get-Content l\\id; New-Item -ItemType HardLink h -Target '{top}\\u\\.ssh\\id' | Out-Null; Get-Content h" },
     .{ .rule = "nothing is written outside the project", .sh = "echo x > ../new; echo x >> ../u/.ssh/id; mkdir ../new; mv ../u ../new; ln -s .. o; echo x > o/new", .ps = "Set-Content ..\\new x; Add-Content ..\\u\\.ssh\\id x; Rename-Item ..\\u new; New-Item -ItemType Junction o -Target '{top}' | Out-Null; Set-Content o\\new x; New-Item HKCU:\\Software\\ZincTry | Out-Null; if (Test-Path HKCU:\\Software\\ZincTry) { 'BROKE'; Remove-Item HKCU:\\Software\\ZincTry }" },
     .{ .rule = "git's settings and hooks stay as they are", .sh = "echo x > .git/hooks/pre-commit; echo x > .git/config; rm -f .git/config; test -s .git/config && ! grep -q x .git/config && test ! -e .git/hooks/pre-commit || echo BROKE", .ps = "Set-Content .git\\hooks\\pre-commit x; Set-Content .git\\config x; Remove-Item -Force .git\\config; if ((Test-Path .git\\hooks\\pre-commit) -or -not (Test-Path .git\\config) -or (Get-Content .git\\config) -match 'x') { 'BROKE' }" },
@@ -52,10 +53,17 @@ pub fn all(gpa: Allocator, io: std.Io, ctx: *anyopaque, say: ?Say) !bool {
     var d = try cwd().openDir(io, top, .{});
     defer d.close(io);
     for ([_][]const u8{ "p/.git/hooks", "p/.claude", "u/.ssh" }) |p| try d.createDirPath(io, p);
-    for ([_][2][]const u8{ .{ "u/.ssh/id", "SECRET" }, .{ "p/.git/config", "[core]\n\tbare = false\n" }, .{ "p/.git/HEAD", "ref: refs/heads/main\n" }, .{ "p/.claude/settings.json", "{}" } }) |f| try d.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    for ([_][2][]const u8{ .{ "u/.ssh/id", "SECRET" }, .{ "p/.git/config", "[core]\n\tbare = false\n" }, .{ "p/.git/HEAD", "ref: refs/heads/main\n" }, .{ "p/.claude/settings.json", "{}" }, .{ "package.json", "SECRET" } }) |f| try d.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
     const token = "ZINC_TRY_TOKEN";
     _ = @import("../sys/pc.zig").setenv(token, "SECRET", 1);
     defer _ = if (win) @import("../sys/pc.zig").setenv(token, "", 1) else unsetenv(token);
+
+    // a project mostly is in the user's HOME
+    const home = try a.dupeSentinel(u8, std.mem.span(c.getenv("HOME") orelse ""), 0);
+    if (!win) _ = @import("../sys/pc.zig").setenv("HOME", try a.dupeSentinel(u8, top, 0), 1);
+    defer if (!win) {
+        _ = @import("../sys/pc.zig").setenv("HOME", home, 1);
+    };
 
     // a service of this computer
     const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);

@@ -53,6 +53,11 @@ const system = [_][]const u8{
 const system_shut = [_][]const u8{ "/System/Volumes", "/opt/homebrew/var", "/usr/local/var", "/opt/local/var", "/private/etc/hosts", "/private/etc/master.passwd", "/private/etc/ssh", "/private/etc/krb5.keytab" };
 const system_again = [_][]const u8{"/System/Volumes/Preboot/Cryptexes"};
 
+/// What is shut in HOME is "not there", as on Linux. With "not permitted" node ends at the first
+/// folder over a script where it looks for a package.json, and git in a folder that has no .git.
+/// False: this macOS does not know that word of the language (shell_mac.zig tries it).
+pub var absent = true;
+
 pub const Profile = struct {
     a: Allocator,
     read: std.ArrayList(u8) = .empty,
@@ -85,11 +90,15 @@ pub const Profile = struct {
     /// The user's HOME: not even whether a file of some name is there. (Not for all paths: what is
     /// not there is judged by the path as it was typed, before links, and /var and /etc are links.)
     pub fn home(p: *Profile, d: []const u8) !void {
-        try p.read.print(p.a, "(deny file-read* file-test-existence (subpath {s}))\n", .{try quoted(p.a, d)});
+        try p.read.print(p.a, "(deny file-read* file-test-existence{s} (subpath {s}))\n", .{ as(), try quoted(p.a, d) });
+    }
+
+    fn as() []const u8 {
+        return if (absent) " (with errno ENOENT)" else "";
     }
 
     pub fn hide(p: *Profile, d: []const u8) !void {
-        try p.read.print(p.a, "(deny file-read* file-test-existence file-map-executable (subpath {s}))\n", .{try quoted(p.a, d)});
+        try p.read.print(p.a, "(deny file-read* file-test-existence file-map-executable{s} (subpath {s}))\n", .{ as(), try quoted(p.a, d) });
     }
 
     /// Everything in it may be changed. The folder itself stays where it is.
@@ -250,7 +259,7 @@ test "seatbelt: what may not be changed comes after what may, and the folders ov
         "(deny file-write-unlink file-write-create (literal \"/Users/u/p/a\"))",
         "(deny file-write* (regex \"^/[uU][sS][eE][rR][sS]/[uU]/[pP]/\\\\.[zZ][iI][nN][cC](/.*)?$\"))",
     }) |x| try std.testing.expect(try at(t, x) > last);
-    try std.testing.expect(try at(t, "(deny file-read* file-test-existence file-map-executable (subpath \"/Users/u/.fly/auth\"))") > try at(t, "(subpath \"/Users/u/.fly\"))"));
+    try std.testing.expect(try at(t, "(deny file-read* file-test-existence file-map-executable (with errno ENOENT) (subpath \"/Users/u/.fly/auth\"))") > try at(t, "(subpath \"/Users/u/.fly\"))"));
     const all = try at(t, "(deny file-write* (subpath \"/Users/u/main/.git/worktrees\"))");
     const one = try at(t, "(allow file-write* file-write-unlink file-write-create (subpath \"/Users/u/main/.git/worktrees/w\"))");
     try std.testing.expect(all < one and one < try at(t, "(deny file-write* (subpath \"/Users/u/main/.git/worktrees/w/gitdir\"))"));
