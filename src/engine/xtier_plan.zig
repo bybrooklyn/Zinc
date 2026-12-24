@@ -49,9 +49,8 @@ pub fn table(vram: u64, gpu: bool, out: *std.Io.Writer) !void {
         if (ram >= z) {
             try out.print("all {d:.2} GiB in RAM\n", .{@as(f64, @floatFromInt(z)) / GiB});
         } else if (ram > 0) {
-            // an expert the card holds leaves RAM for one it does not (xtier counts CPU uses only)
-            const ssd = z -| ram -| vram;
-            try out.print("{d:.0}% in RAM ({d:.2} GiB), {d:.0}% on the card, {d:.0}% (the least used) read from the SSD\n", .{ pct(ram, z), @as(f64, @floatFromInt(ram)) / GiB, pct(@min(vram, z - ram), z), pct(ssd, z) });
+            // (up to: what the card holds may sit in RAM too, until the tier lets it go)
+            try out.print("the busiest {d:.0}% in RAM ({d:.2} GiB), up to {d:.0}% more on the card, the rest read from the SSD\n", .{ pct(ram, z), @as(f64, @floatFromInt(ram)) / GiB, pct(@min(vram, z - ram), z) });
         } else try out.writeAll("read from the file as needed (page cache only)\n");
     }
 }
@@ -75,6 +74,6 @@ test "tiers: 16 GB keeps part, 24 and 32 GB all" {
     var buf: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try table(2 * GiB, true, &w);
-    try t.expect(std.mem.indexOf(u8, w.buffered(), "16 GB of RAM: 72% in RAM (9.38 GiB), 15% on the card, 12% (the least used) read from the SSD\n") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "16 GB of RAM: the busiest 72% in RAM (9.38 GiB), up to 15% more on the card, the rest read from the SSD\n") != null);
     try t.expect(std.mem.indexOf(u8, w.buffered(), "32 GB of RAM: all 12.97 GiB in RAM\n") != null);
 }
