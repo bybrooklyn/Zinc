@@ -18,7 +18,8 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     try w.writeAll("\"store\":false,\"stream\":true,");
     if (!plan) { // the plan's route refuses these
         try w.writeAll("\"include\":[\"reasoning.encrypted_content\"],");
-        if (x.max > 0 and x.model.efforts.len == 0) try want.field(w, "max_output_tokens", x.max);
+        // (it takes no fewer than 16)
+        if (x.max > 0 and (x.whole or x.model.efforts.len == 0)) try want.field(w, "max_output_tokens", @max(16, if (x.model.out > 0) @min(x.max, x.model.out) else x.max));
         if (x.params.given != 0 and x.model.efforts.len == 0) try want.sampling(w, &.{ .model = x.model, .entry = x.entry, .talk = x.talk, .params = .{ .temperature = x.params.temperature, .top_p = x.params.top_p, .given = x.params.given & 3 } });
         if (x.chat.len > 0) try want.field(w, "prompt_cache_key", x.chat);
     }

@@ -1278,6 +1278,12 @@ pub const Chat = struct {
             .max => |v| if (v) |n| {
                 k.max.* = n;
             } else {
+                if (c.eng == .remote) if (c.eng.remote.far()) |x| {
+                    var ar: std.heap.ArenaAllocator = .init(c.gpa);
+                    defer ar.deinit();
+                    try c.note("Now: {s}. /max N changes it.", .{try setting.longest(ar.allocator(), x, k.max.*)});
+                    return true;
+                };
                 var mb: [24]u8 = undefined;
                 try c.note("max {s} tokens for the answer (the thinking has its own budget: /think)", .{if (k.max.* == 0) "auto (131072, within the context left)" else std.fmt.bufPrint(&mb, "{d}", .{k.max.*}) catch "?"});
                 return true;

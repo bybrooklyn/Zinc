@@ -945,6 +945,9 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   is known: Claude tells its thinking's tokens on the way (a beta), of the rest the length says it, at
   as many bytes a token as this model's whole replies have shown in this program (`ratio.zig`: Claude
   begins at 2.7, the others at 3.5). The count beside the time uses the same.
+- **How long an answer gets.** `/max N` and `--max-tokens N` are a limit with a provider's model too, up
+  to the most that it writes. There it holds for the thinking as well, which costs the same: with a
+  small number a hard question can end in the middle of its thinking. Without it Zinc asks for the most.
 - **The cache.** A provider keeps what it has read of a chat, and Claude reads it again at a
   twentieth of the price. The newest ones (Opus, Sonnet and Haiku from 5.5 on, Fable from 5.1 on) also
   tie their thinking to all that stood before it, and can answer 400 when that changed. So a chat's requests go on from each other, and nothing that is

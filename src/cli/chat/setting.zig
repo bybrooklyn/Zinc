@@ -23,14 +23,22 @@ pub fn said(a: Allocator, c: *const Chat, cmd: cmds.Cmd) !?[]const u8 {
         .frequency => |v| .{ .frequency, try std.fmt.allocPrint(a, "frequency penalty {d}", .{v}) },
         .repetition => |v| .{ .repetition, try std.fmt.allocPrint(a, "repetition penalty {d}", .{v}) },
         .seed => |v| .{ .seed, if (v) |n| try std.fmt.allocPrint(a, "seed {d}", .{n}) else "a new seed for each answer" },
-        .max => |v| .{ .max, switch (v orelse return null) {
-            0 => "answers as long as the context allows",
-            else => |n| try std.fmt.allocPrint(a, "answers up to {d} tokens", .{n}),
-        } },
+        .max => |v| .{ .max, try longest(a, far, v orelse return null) },
         else => return null,
     };
     if (far) |f| if (!takes.takes(&f.entry, &f.model, set)) return try std.fmt.allocPrint(a, "{s} does not take this. Zinc's own model does.", .{f.model.label()});
     return try std.mem.concat(a, u8, &.{ "Set: ", text });
+}
+
+/// How long an answer can get with /max at `n` (0: it is not set).
+pub fn longest(a: Allocator, far: ?*const Conn, n: usize) ![]const u8 {
+    const f = far orelse return if (n == 0) "answers as long as the context allows" else std.fmt.allocPrint(a, "answers up to {d} tokens", .{n});
+    const m = &f.model;
+    const most = takes.longest(&f.entry, m);
+    if (n == 0 and most == 0) return std.fmt.allocPrint(a, "answers as long as {s} makes them", .{m.label()});
+    if (most > 0 and (n == 0 or n > most)) return std.fmt.allocPrint(a, "answers up to {d} tokens, the most that {s} writes", .{ most, m.label() });
+    const thinks = m.adaptive or m.budget or m.efforts.len > 0;
+    return std.fmt.allocPrint(a, "answers up to {d} tokens{s}", .{ n, if (thinks) ", its thinking included" else "" });
 }
 
 /// How much who answers thinks at this level.
@@ -80,7 +88,16 @@ test "a setting says what it does, and when a provider's model does not take it"
     try eq("Thinking: high", (try said(a, &c, cmds.parse("/think 3000").?)).?);
     try eq("Set: temperature 0.5", (try said(a, &c, cmds.parse("/temp 0.5").?)).?);
     try eq("Big Model does not take this. Zinc's own model does.", (try said(a, &c, cmds.parse("/top_k 5").?)).?);
+    f.model.out = 64_000;
+    for ([_][2][]const u8{
+        .{ "/max 4000", "Set: answers up to 4000 tokens, its thinking included" },
+        .{ "/max 90000", "Set: answers up to 64000 tokens, the most that Big Model writes" },
+        .{ "/max auto", "Set: answers up to 64000 tokens, the most that Big Model writes" },
+    }) |x| try eq(x[1], (try said(a, &c, cmds.parse(x[0]).?)).?);
+    f.model.out = 0;
+    try eq("answers as long as Big Model makes them", try longest(a, &f, 0));
     f.model.efforts = &.{};
+    try eq("answers up to 90000 tokens", try longest(a, &f, 90_000));
     try eq("Big Model has no thinking levels. Nothing changed.", (try said(a, &c, cmds.parse("/think high").?)).?);
     const high = cmds.parse("/think high").?.think.?.level;
     try eq("Big Model has no thinking levels.", try thinking(a, &f, high)); // (asked, not set)

@@ -189,6 +189,27 @@ test "Messages: the request" {
     try t.expect(at(off, "max_tokens").integer == 500);
 }
 
+test "the user's limit for an answer holds for its thinking too, in each format; another one leaves that room" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var c = try chat(a);
+    const talk = try prep.talk(a, &c, .{ .by = "x/m" });
+    const thinks: Model = .{ .id = "m", .out = 64_000, .efforts = &.{ .low, .high }, .adaptive = true };
+    const old: Model = .{ .id = "m", .out = 64_000, .budget = true };
+    inline for (.{ as_chat, as_messages, as_responses }, .{ "max_tokens", "max_tokens", "max_output_tokens" }) |F, key| {
+        const e: Entry = .{ .id = "x", .name = "X", .url = "", .format = if (F == as_chat) .chat else if (F == as_messages) .messages else .responses };
+        for ([_][2]usize{ .{ 4000, 4000 }, .{ 90_000, 64_000 }, .{ 20, 20 } }) |n|
+            try t.expectEqual(@as(i64, @intCast(n[1])), at(try sent(a, F, &.{ .model = &thinks, .entry = &e, .talk = talk, .max = n[0], .whole = true }), key).integer);
+        const free = at(try sent(a, F, &.{ .model = &thinks, .entry = &e, .talk = talk, .max = 20 }), key);
+        try t.expect(free == .null or free.integer > 16_000);
+        if (F == as_messages) for ([_]struct { usize, i64 }{ .{ 4000, 2000 }, .{ 500, 0 } }) |n| {
+            const v = at(try sent(a, F, &.{ .model = &old, .entry = &e, .talk = talk, .max = n[0], .whole = true }), "thinking.budget_tokens");
+            try t.expectEqual(n[1], if (v == .null) 0 else v.integer);
+        };
+    }
+}
+
 test "Messages: a request that wants no calls begins as the one before it, or the cache of the chat is lost" {
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();

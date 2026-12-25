@@ -37,6 +37,7 @@ pub const Opts = struct {
     began: ?[]const u8 = null, // Want's
     held: ?Held = null, // null: what the project has now holds for all of the chat
     max: usize = 0,
+    whole: bool = false, // Want's
     params: SampleParams = .{},
     seed: ?u64 = null,
     no_calls: bool = false,
@@ -249,7 +250,7 @@ pub const Conn = struct {
         var gone: u64 = 0; // seconds since there was a way to it
         while (true) {
             const t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .held = o.held, .eyes = c.model.eyes });
-            const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .hour = o.hour, .chat = o.chat };
+            const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .whole = o.whole, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .hour = o.hour, .chat = o.chat };
             const key = if (c.keyer) |k| k.f(k.ctx, a, stale, stop) catch |e| return switch (e) {
                 error.Interrupted => stopped(gpa),
                 error.SignIn => said.set(.key, "{s} wants you to sign in again: /providers", .{c.entry.name}),

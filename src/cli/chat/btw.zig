@@ -129,6 +129,7 @@ pub const Btw = struct {
         r.once = true;
         r.keep = null;
         r.max_tokens = 500;
+        r.whole = false;
         var c: convo.Convo = .init(b.gpa);
         defer c.deinit();
         try c.setSystem(system);
