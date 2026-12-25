@@ -366,9 +366,10 @@ pub fn restoreTerm() void {
     const tfd = term_fd.swap(-1, .acq_rel);
     if (tfd < 0) return;
     const off = "\x1b[?2004l\x1b[?1004l\x1b[?2031l\x1b[>4;0m\x1b[?25h";
+    const out: c.fd_t = if (win) 1 else tfd; // (what keys come from takes no text on Windows)
     if (win or writable(tfd, 500)) {
-        _ = c.write(tfd, off, off.len);
-        if (term_end.len > 0) _ = c.write(tfd, term_end.ptr, term_end.len);
+        _ = c.write(out, off, off.len);
+        if (term_end.len > 0) _ = c.write(out, term_end.ptr, term_end.len);
     }
     if (win) _ = con.setMode(tfd, term_saved) else tcset(tfd, term_saved) catch {};
 }
