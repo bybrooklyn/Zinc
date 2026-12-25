@@ -127,6 +127,34 @@ template <class T> static inline T simd_shuffle_up(T v, ushort d, SITE) {
 static inline bool simd_any(bool v, SITE) { return simd_or(uint(v), site) != 0; }
 static inline bool simd_all(bool v, SITE) { return simd_and(uint(v), site) != 0; }
 
+// ---- simdgroup matrices: every lane holds the whole of one (each does all of the work) ----
+template <class T> struct sim_mat { T v[8][8]; }; // [row][column], as they lie in memory
+typedef sim_mat<half> simdgroup_half8x8;
+typedef sim_mat<float> simdgroup_float8x8;
+template <class T, int C, int R> static inline sim_mat<T> make_filled_simdgroup_matrix(T f) {
+    static_assert(C == 8 && R == 8, "8 x 8 only");
+    sim_mat<T> m;
+    for (int i = 0; i < 64; i++) m.v[i / 8][i % 8] = f;
+    return m;
+}
+template <class T> static inline void simdgroup_load(sim_mat<T> &m, const threadgroup T *p, ulong stride, ulong = 0, bool turned = false) {
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 8; j++) (turned ? m.v[j][i] : m.v[i][j]) = p[i * stride + j];
+}
+template <class T> static inline void simdgroup_store(const sim_mat<T> &m, threadgroup T *p, ulong stride) {
+    for (int i = 0; i < 64; i++) p[i / 8 * stride + i % 8] = m.v[i / 8][i % 8];
+}
+template <class T> static inline void simdgroup_store(const sim_mat<T> &m, device T *p, ulong stride) {
+    for (int i = 0; i < 64; i++) p[i / 8 * stride + i % 8] = m.v[i / 8][i % 8];
+}
+template <class A, class B> static inline void simdgroup_multiply_accumulate(sim_mat<float> &d, const sim_mat<A> &a, const sim_mat<B> &b, const sim_mat<float> &c) {
+    sim_mat<float> r = c;
+    for (int i = 0; i < 8; i++)
+        for (int k = 0; k < 8; k++)
+            for (int j = 0; j < 8; j++) r.v[i][j] += float(a.v[i][k]) * float(b.v[k][j]);
+    d = r;
+}
+
 // ---- atomics: fibers switch only at simdgroup functions and barriers ----
 enum memory_order { memory_order_relaxed };
 enum class atomic_uint : uint {}; // (no plain reads or writes, as on the Mac)

@@ -13,7 +13,7 @@ const Func = hal.Func;
 /// Every MSL kernel, one library.
 pub const source: [:0]const u8 = @embedFile("metal/common.metal") ++ @embedFile("metal/matvec.metal") ++
     @embedFile("metal/trunk.metal") ++ @embedFile("metal/fused.metal") ++ @embedFile("metal/gdn.metal") ++
-    @embedFile("metal/experts.metal") ++ @embedFile("metal/slots.metal") ++
+    @embedFile("metal/experts.metal") ++ @embedFile("metal/slots.metal") ++ @embedFile("metal/gemm.metal") ++
     @embedFile("metal/attn_kv.metal") ++ @embedFile("metal/attn.metal") ++ @embedFile("metal/pf_attn.metal");
 
 extern "c" fn zinc_mtl_init(ordinal: c_int) bool;
