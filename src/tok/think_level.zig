@@ -42,6 +42,20 @@ pub fn name(buf: []u8, l: Level) []const u8 {
     };
 }
 
+/// The level as the server's settings name it (settings_api.zig): of a count, the first that holds it.
+pub fn setting(l: Level) []const u8 {
+    return switch (l) {
+        .auto => "auto",
+        .off => "off",
+        .tokens => |n| if (n <= low) "low" else if (n <= medium) "medium" else if (n <= high) "high" else "xhigh",
+    };
+}
+
+test "a level keeps its own name in the settings, a count gets the first that holds it" {
+    for ([_][]const u8{ "auto", "off", "low", "medium", "high", "xhigh" }) |s| try std.testing.expectEqualStrings(s, setting(parse(s).?));
+    for ([_][2][]const u8{ .{ "100", "low" }, .{ "513", "medium" }, .{ "8000", "high" }, .{ "max", "xhigh" } }) |x| try std.testing.expectEqualStrings(x[1], setting(parse(x[0]).?));
+}
+
 /// The cap for a reply to `msg`; null: no thinking.
 pub fn budget(l: Level, msg: []const u8) ?usize {
     return switch (l) {
