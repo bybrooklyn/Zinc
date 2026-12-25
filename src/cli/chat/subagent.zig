@@ -43,7 +43,7 @@ pub fn withModels(a: Allocator, tools: []const u8, names: []const []const u8, sc
     return std.mem.replaceOwned(u8, a, tools, end, more);
 }
 
-const rules = "\n\nYou are a subagent for this one task: nobody sees your steps, only your last message. Look at everything the task names before you answer, and think as long as it needs. Your last message is the answer itself: every finding with file:line, the most important first, each in as few words as are still clear. Say what you did not look at or could not find.";
+const rules = "\n\nYou are a subagent for this one task: nobody sees your steps, only your last message. Look at everything the task names before you answer, and think as long as it needs. Your last message is the answer itself: every finding with file:line, or with the address of the page it is from, the most important first, each in as few words as are still clear. Say what you did not look at or could not find.";
 const max_replies = 80;
 const max_answer = 24 << 10;
 // where the chat's own level is auto: tokens a reply, and of all its replies; then short looks
@@ -197,6 +197,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     defer cv.deinit();
     cv.system = system;
     cv.think = c.convo.think;
+    cv.search = if (r.far()) |x| (if (c.convo.first(x.by)) |f| f.search else c.convo.search) else false;
     var left: usize = think_all;
     try cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, rules, if (told) "" else "\n\n", if (told) "" else self }) });
     var fresh: usize = 0;
@@ -224,7 +225,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
         c.disp.counted(rep.stats.tokens);
         if (rep.calls.len == 0) {
             const s = std.mem.trim(u8, rep.text, " \r\n\t");
-            if (s.len > 0) return .{ .text = try a.dupe(u8, text.completePrefix(s[0..@min(s.len, max_answer)])) };
+            if (s.len > 0) return .{ .text = try @import("cited.zig").under(a, try a.dupe(u8, text.completePrefix(s[0..@min(s.len, max_answer)])), cv.msgs.items) };
             if (k.time.closing(c.io)) return too_late;
             if (asked) return .{ .ok = false, .text = "The subagent ended without an answer." };
             asked = true; // it is all in its thinking, which ran to its limit
@@ -233,7 +234,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             continue;
         }
         const counted = cv.msgs.items.len + 1;
-        try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls, .by = rep.by, .proof = rep.proof, .brief = try convo.gist(cv.arena.allocator(), rep.text, rep.calls) });
+        try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls, .by = rep.by, .proof = rep.proof, .searched = rep.searched, .brief = try convo.gist(cv.arena.allocator(), rep.text, rep.calls) });
         for (rep.calls, 1..) |y, n| {
             if (rep.doneFor(y.id)) |m| {
                 try cv.add(m);
