@@ -3,6 +3,7 @@
 //! addresses (unified memory), so transfers are memcpy after the queue drains.
 const std = @import("std");
 const hal = @import("hal.zig");
+const tape = @import("metal_tape.zig");
 const DevPtr = hal.DevPtr;
 const Stream = hal.Stream;
 const Event = hal.Event;
@@ -206,7 +207,9 @@ pub const Backend = struct {
     }
     pub fn getFunc(m: Module, name: [*:0]const u8) !Func {
         if (missing) |x| if (std.mem.eql(u8, x, std.mem.span(name))) return error.PtxFuncNotFound;
-        return zinc_mtl_get_func(m, name) orelse error.PtxFuncNotFound;
+        const f = zinc_mtl_get_func(m, name) orelse return error.PtxFuncNotFound;
+        if (tape.mode != .off) tape.named(f, std.mem.span(name));
+        return f;
     }
     /// Byte sizes of f's parameters, as gpu.zig's ptxParams reads them from PTX.
     pub fn paramSizes(f: Func, out: *[24]u8) ?usize {
@@ -229,6 +232,10 @@ pub const Backend = struct {
     pub fn noBarrier(_: Stream) void {}
     pub fn onGraphInvalidate(_: *const fn () void) void {}
     pub fn launch(f: Func, grid: [3]u32, block: [3]u32, smem: u32, s: Stream, params: []?*anyopaque) !void {
+        if (tape.mode != .off) if (tape.nameOf(f)) |name| return tape.launch(f, name, grid, block, smem, s, params);
+        return launchNow(f, grid, block, smem, s, params);
+    }
+    pub fn launchNow(f: Func, grid: [3]u32, block: [3]u32, smem: u32, s: Stream, params: []?*anyopaque) !void {
         if (!zinc_mtl_launch(f, grid[0], grid[1], grid[2], block[0], block[1], block[2], smem, s, params.ptr)) return error.GpuLaunchFailed;
     }
 };
