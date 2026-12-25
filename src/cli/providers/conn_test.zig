@@ -299,7 +299,7 @@ test "ollama: what its server answers for a model of the cloud, in words that sa
 
 test "a reply of which nothing comes says who is waited for, and one that comes does not" {
     conn.silent_ms = 60;
-    defer conn.silent_ms = 2000;
+    defer conn.silent_ms = 700;
     for ([_]bool{ true, false }) |mute| {
         var s: Set = undefined;
         try s.init(&.{if (mute) .{ .hang = true } else .{ .body = hello }});

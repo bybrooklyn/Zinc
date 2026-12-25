@@ -172,6 +172,8 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (c.asks) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, "/model zinc") } }); // (it asks before it starts anything)
     for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, s) } });
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
+    // what is asked of a provider first is which logins are in the project: known before the first message is written
+    if (!@import("builtin").is_test and c.eng == .remote) if (c.eng.remote.far()) |x| if (x.root.len > 0) @import("../providers/hold.zig").ahead(c.io, x.root);
     b.ahead();
     jobs_zig.on_end = term.ring; // a command that ends in the background is told at once
     defer if (c.eng == .remote) c.eng.remote.settle(0, null);
@@ -267,6 +269,7 @@ const Composer = struct {
     clicked: ?screen.Spot = null, // it opens what stands there at `open_at`, if no second click makes a word of it
     open_at: i64 = 0,
     esc_at: i64 = 0, // at rest, with nothing in the line
+    halted_at: i64 = 0, // Esc or Ctrl+C ended the work; pressed on and on, they do nothing more
     click_at: i64 = 0,
     said: [200]u8 = undefined, // under the line until the next key
     said_n: usize = 0,
@@ -795,7 +798,7 @@ const Composer = struct {
             if (b.ed.recalled()) b.menu.follow("", 0) else b.menu.follow(b.ed.line(), b.ed.cur);
         };
         switch (k) {
-            .interrupt => if (b.busy) b.halt() else {
+            .interrupt => if (b.busy) b.halt() else if (b.spammed(now)) return else {
                 if (b.ed.line().len == 0 and !b.ed.searching) {
                     if (now < b.quit_by) {
                         b.eof = true;
@@ -813,7 +816,7 @@ const Composer = struct {
             },
             .escape => if (b.ed.searching) {
                 _ = try b.ed.apply(k);
-            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.halt() else if (b.ed.line().len > 0) try b.wipe() else if (now - b.esc_at < 800) {
+            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.halt() else if (b.spammed(now)) return else if (b.ed.line().len > 0) try b.wipe() else if (now - b.esc_at < 800) {
                 b.esc_at = 0;
                 try b.push(.{ .line = .{ .shown = try b.c.gpa.dupe(u8, "/rewind") } });
                 b.handed = true;
@@ -1102,6 +1105,19 @@ const Composer = struct {
     fn halt(b: *Composer) void {
         if (b.c.whole.load(.acquire)) return b.say("putting files back: it ends by itself");
         b.stop.store(true, .release);
+        b.halted_at = term.nowMs();
+    }
+
+    /// The user has stopped the work: for them it is over now, also while a program still ends behind it.
+    fn ending(b: *const Composer, now: i64) bool {
+        return b.stop.load(.acquire) and !b.eof and now - b.halted_at < 1500;
+    }
+
+    /// Still the same burst of Esc or Ctrl+C that ended the work.
+    fn spammed(b: *Composer, now: i64) bool {
+        if (b.halted_at == 0 or now - b.halted_at > 700) return false;
+        b.halted_at = now;
+        return true;
     }
 
     /// Ctrl+G: the line in the user's editor, its pastes in full. Ctrl+Z has the one before.
@@ -1599,7 +1615,7 @@ const Composer = struct {
                 v.now = if (b.slip) "The question has only just come up" else "A question is next";
                 v.hint = if (b.slip) "answer once more" else "when you stop typing";
             }
-        } else if (b.busy) {
+        } else if (b.busy and !b.ending(now)) {
             // (Esc does the nearest thing first: a chat that is scrolled up goes down, a side answer closes)
             const stops = !b.c.whole.load(.acquire) and b.dock.below() == 0 and b.under.on == null and (b.btw == null or b.btw.?.state == .none);
             const waits = b.waiting.lines() > 0;
@@ -1607,7 +1623,7 @@ const Composer = struct {
             v.thought = sb.thought();
             v.tail = sb.tail();
             v.spin = b.turn(now);
-            const what = if (b.stop.load(.acquire)) "Stopping" else if (b.eof) "Finishing this step, then it closes" else sb.now();
+            const what = if (b.stop.load(.acquire)) "Ending the step" else if (b.eof) "Finishing this step, then it closes" else sb.now();
             v.now = b.steady(what, now);
             if (std.mem.eql(u8, v.now, what)) {
                 v.read = sb.read;
@@ -2428,6 +2444,19 @@ test "chat composer: ? shows the keys and is no message; Esc twice at rest goes 
     b.esc_at -= 5000;
     try b.key(.escape);
     try std.testing.expect(!b.waiting.any());
+    // pressed on and on they stop the work, on the screen at once, and nothing else: no way back, no way out
+    b.esc_at = 0;
+    b.quit_by = 0;
+    for ([_]@import("keys.zig").Key{ .escape, .interrupt }) |k| {
+        b.stop.store(false, .release);
+        b.busy = true;
+        try b.key(k);
+        try std.testing.expect(b.stop.load(.acquire) and b.ending(term.nowMs()));
+        b.busy = false;
+        for (0..6) |_| try b.key(k);
+        try std.testing.expect(!b.waiting.any() and b.esc_at == 0 and b.quit_by == 0 and !b.eof);
+    }
+    b.stop.store(false, .release);
     c.refill = try a.dupe(u8, "make b"); // what /rewind gives back
     try b.push(.wake);
     _ = b.next();

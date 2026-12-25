@@ -72,11 +72,16 @@ pub const Who = struct {
         key: ?[]const u8 = null,
         mu: std.Io.Mutex = .init,
 
-        fn give(ctx: *anyopaque, _: Allocator, _: bool, _: ?wire.Stop) anyerror![]const u8 {
+        fn give(ctx: *anyopaque, _: Allocator, _: bool, stop: ?wire.Stop) anyerror![]const u8 {
             const l: *Late = @ptrCast(@alignCast(ctx));
             l.mu.lockUncancelable(l.w.io);
             defer l.mu.unlock(l.w.io);
-            if (l.key == null) l.key = l.w.keys.get(l.w.ar.allocator(), l.id) orelse "";
+            if (l.key) |k| return k;
+            var keys = l.w.keys;
+            keys.stop = stop;
+            const k = keys.get(l.w.ar.allocator(), l.id);
+            if (k == null) if (stop) |s| if (s.now()) return error.Interrupted; // (it was not looked up to the end)
+            l.key = k orelse "";
             return l.key.?;
         }
     };

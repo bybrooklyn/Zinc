@@ -97,7 +97,7 @@ pub var pause_ms: i64 = 1000; // a second of waiting; tests shorten it
 const tries = 6; // of a provider that is busy
 const cuts = 2; // that often it is asked again after it broke off; once on this computer
 const patience = 300; // seconds without a way to it, before a task ends for that: the Wi-Fi changes, a train is in a tunnel
-pub var silent_ms: i64 = 2000; // then the user reads who is waited for; tests shorten it
+pub var silent_ms: i64 = 700; // then the user reads who is waited for; tests shorten it
 pub var beat_ms: i64 = 90_000; // of a provider whose streams are never silent (table.Entry.beats); tests shorten it
 const longest_wait = 120; // seconds; a limit for hours is told, not waited for
 
@@ -224,8 +224,8 @@ pub const Conn = struct {
     }
 
     /// The logins in the project's files, which are not to leave this computer.
-    pub fn logins(c: *const Conn, a: Allocator) Hold {
-        return if (c.far() and c.root.len > 0) .of(a, c.io, c.root) else .{};
+    pub fn logins(c: *const Conn, a: Allocator, stop: ?wire.Stop) error{ Interrupted, OutOfMemory }!Hold {
+        return if (c.far() and c.root.len > 0) @import("hold.zig").inProject(a, c.io, c.root, stop) else .{};
     }
 
     /// It has a sign-in that can be renewed, not a key.
@@ -240,8 +240,8 @@ pub const Conn = struct {
         said.* = .{};
         try c.passes(a, .{ .ctx = sink.ctx, .f = sink.stop }, said);
         try c.fits(a, convo, o.tools.len, sink, .{ .ctx = sink.ctx, .f = sink.stop }, said);
-        const hold: Hold = if (!c.far()) .{} else if (o.held) |h| try .these(a, h.all) else c.logins(a);
         const stop: wire.Stop = .{ .ctx = sink.ctx, .f = sink.stop };
+        const hold: Hold = if (!c.far()) .{} else if (o.held) |h| try .these(a, h.all) else c.logins(a, stop) catch |e| return if (e == error.Interrupted) stopped(gpa) else e;
         var stale = false;
         var fresh_key = false;
         var busy: usize = 0; // how often it was asked again for each
@@ -490,7 +490,8 @@ fn carries(t: prep.Talk) bool {
     return false;
 }
 
-fn stopped(gpa: Allocator) !turn.Reply {
+/// The user broke in before anything was sent.
+pub fn stopped(gpa: Allocator) !turn.Reply {
     return .{ .text = try gpa.dupe(u8, ""), .reasoning = try gpa.dupe(u8, ""), .stats = .{ .interrupted = true } };
 }
 
