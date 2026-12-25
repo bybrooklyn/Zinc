@@ -1198,6 +1198,26 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   server runs for its own model, run in the terminal for a provider's (`web_here.zig`, same code
   and `search.json`). MCP servers work with Zinc's own model only. Without a server the check of
   a command outside the sandbox (`judge.zig`) goes to the model that answers.
+- **Claude's web search** (`own_search.zig`, `searches.zig`) is Anthropic's own, `web_search_20260318`,
+  one cent a search: search engines block a program at home sooner or later. `/config` has Zinc's own
+  instead. It is settled for a model when it comes into a chat (`Convo.First.search`), as its cache
+  begins with the tools. Which model has it says the list of models (`server_tools`, `code_execution`).
+  - Newer Claudes search from code at Anthropic and read only what the code prints. Three searches put
+    3,500 tokens into a chat that way and 26,400 without (Haiku 5.5, the same question). It costs 3,300
+    tokens at the start of each chat, and the model has a second computer: `own_search.rule` tells it
+    that the project is not there. A command it runs there is a step that says where it ran.
+  - What Anthropic's tools did goes back block for block, also after `-c` (`Msg.proof`). A search beside a
+    call of Zinc's runs with the next request, if that holds nothing but results: when the user said
+    something meanwhile it is left out, or Anthropic answers 400 (`sent_back.zig`). `pause_turn`
+    goes on by itself (`pause.zig`). Another model gets the text with its sources.
+  - Each search is a step, its pages behind it have the numbers that Zinc's search would give
+    (`Msg.searched`). Claude's citations become such numbers, with title and address under the answer. From
+    code there are no citations: there it is told to write links. A subagent's answer brings the
+    title and address of every number in it (`cited.zig`).
+  - `web_search_zinc` is Zinc's own search beside it, for when Anthropic's gives an error. Where the account
+    has it switched off, Zinc's takes its place. Both are said once.
+  - Pages are opened with Zinc's `fetch_url`: it asks before a chat with private text in it opens an
+    address that nobody gave it, reads pages on this computer, and brings 1,500 tokens of a page.
 - **When something goes wrong** (`fault.zig`; `conn.zig` acts on it). Every format's errors, in an
   answer's status, inside of a stream or as the word a reply ended with, become one type: a kind,
   the provider's own word and sentence, how long to wait. The user gets one line in plain words
