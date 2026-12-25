@@ -204,6 +204,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     r.last.context = 0;
     r.keep = &cv;
     var asked = false; // for an answer it did not write
+    var same: Same = .{};
     for (0..max_replies) |_| {
         if (c.convo.think == .auto and !asked and r.far() == null) cv.think = .{ .tokens = @max(think_after, @min(think, left)) };
         if (j.pane()) |p| p.disp.begin();
@@ -245,6 +246,8 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             const s = q.sink();
             k.helper = true; // (under the team's lock)
             defer k.helper = false;
+            same.swap(k);
+            defer same.swap(k);
             const ans: Answer = if (std.mem.eql(u8, y.name, name)) .{ .text = "A subagent has no subagents: do it yourself." } else try k.call(arena.allocator(), y, s);
             try cv.add(try c.resultOf(arena.allocator(), y.id, ans));
             if (k.time.closing(c.io)) return too_late;
@@ -258,6 +261,18 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     }
     return .{ .ok = false, .text = "The subagent used up its steps without an answer. Give it a smaller piece, or do it here." };
 }
+
+/// How often its last call came in a row. Several that begin alike are not one that is stuck, and the
+/// chat's own count goes on behind them.
+const Same = struct {
+    last: u64 = 0,
+    again: usize = 0,
+
+    fn swap(s: *Same, k: *coder.Coder) void {
+        std.mem.swap(u64, &s.last, &k.last);
+        std.mem.swap(usize, &s.again, &k.again);
+    }
+};
 
 const too_late: Got = .{ .ok = false, .text = "The time for this run is nearly over, so the subagent was ended before it had an answer." };
 
