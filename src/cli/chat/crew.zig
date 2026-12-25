@@ -20,6 +20,11 @@ pub const One = struct {
     from: i64 = 0,
     ms: i64 = 0, // once it ended
     is: enum { waits, works, done, failed } = .waits,
+    owed: bool = false, // it failed, and the model has not said yet what it does about that
+    asks: bool = false, // you
+    why: [64]u8 = undefined, // it failed: "no connection"
+    why_n: usize = 0,
+    line: u32 = 0, // the step that its line in the chat is, until its answer is in it
     pane: ?*Pane = null,
 };
 
@@ -125,6 +130,14 @@ pub const Crew = struct {
         c.lock();
         defer c.busy.unlock();
         c.live = false;
+        for (c.all.items) |x| x.owed = x.batch == c.batch and x.is == .failed;
+    }
+
+    /// The model has gone on with what they brought it: none that is over is in its way any more.
+    pub fn settle(c: *Crew) void {
+        c.lock();
+        defer c.busy.unlock();
+        for (c.all.items) |x| x.owed = false;
     }
 
     /// Null: no memory for it, it works unseen.
@@ -168,6 +181,29 @@ pub const Crew = struct {
         x.tokens = n orelse x.tokens + 1;
     }
 
+    pub fn asks(c: *Crew, x_: ?*One, yes: bool) void {
+        const x = x_ orelse return;
+        c.lock();
+        defer c.busy.unlock();
+        x.asks = yes;
+    }
+
+    /// The line in the chat of one that is called so; 0: it has none.
+    pub fn lineOf(c: *Crew, title: []const u8) u32 {
+        c.lock();
+        defer c.busy.unlock();
+        var i = c.all.items.len;
+        while (i > 0) {
+            i -= 1;
+            const x = c.all.items[i];
+            if (x.batch != c.batch) return 0;
+            if (x.line == 0 or !std.mem.eql(u8, x.title[0..x.title_n], title[0..@min(title.len, x.title_n)])) continue;
+            defer x.line = 0;
+            return x.line;
+        }
+        return 0;
+    }
+
     pub fn end(c: *Crew, x_: ?*One, ok: bool) void {
         const x = x_ orelse return;
         c.lock();
@@ -209,7 +245,8 @@ pub const Crew = struct {
         return if (n == 0) "" else (if (n == of) std.fmt.bufPrint(buf, "{d} subagent{s} at work", .{ n, s }) else std.fmt.bufPrint(buf, "{d} of {d} subagents at work", .{ n, of })) catch "";
     }
 
-    /// Those at work, or (`old`) those of earlier turns, the newest first.
+    /// Those of the reply that runs and those that failed just now, or (`old`) the others of this chat,
+    /// the newest first.
     pub fn list(c: *Crew, a: std.mem.Allocator, out: *std.ArrayList(Item), old: bool) !void {
         c.lock();
         defer c.busy.unlock();
@@ -218,14 +255,14 @@ pub const Crew = struct {
             const b = c.all.items[end_ - 1].batch;
             var i = end_;
             while (i > 0 and c.all.items[i - 1].batch == b) i -= 1;
-            if (old != (c.live and b == c.batch)) for (c.all.items[i..end_]) |x| try out.append(a, .{
+            for (c.all.items[i..end_]) |x| if (old != (x.owed or (c.live and b == c.batch and x.is != .done))) try out.append(a, .{
                 .key = .{ .id = x.id },
                 .name = try a.dupe(u8, x.title[0..x.title_n]),
-                .what = if (x.is == .waits) "waits" else try a.dupe(u8, x.does[0..x.does_n]),
+                .what = if (x.is != .failed) "" else if (x.why_n == 0) "failed" else try std.mem.concat(a, u8, &.{ "failed: ", text.completePrefix(x.why[0..x.why_n]) }),
                 .ms = if (x.is == .done or x.is == .failed) x.ms else null,
                 .from = x.from,
                 .is = switch (x.is) {
-                    .waits, .works => .works,
+                    .waits, .works => if (x.asks) .asks else .works,
                     .done => .done,
                     .failed => .failed,
                 },
@@ -242,7 +279,7 @@ fn put(b: []u8, s: []const u8) usize {
     return n;
 }
 
-test "crew: those at work first, the last step stands, and those of before stay" {
+test "crew: those at work first, and those of before stay" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
@@ -266,20 +303,66 @@ test "crew: those at work first, the last step stands, and those of before stay"
     try std.testing.expectEqual(@as(usize, 0), l.items.len);
     try c.list(a, &l, false);
     try std.testing.expectEqualStrings("Audit site", l.items[0].name);
-    try std.testing.expectEqualStrings("reads a.ts", l.items[0].what);
+    try std.testing.expect(l.items[0].what.len == 0 and l.items[0].from > 0 and l.items[0].is == .works);
+    c.asks(x, true);
+    try c.list(a, &l, false);
+    try std.testing.expect(l.items[2].is == .asks);
+    c.asks(x, false);
+    try std.testing.expectEqualStrings("failed", l.items[1].what);
     try std.testing.expect(l.items[0].ms == null and l.items[1].is == .failed and l.items[1].ms != null);
     c.end(x, true);
     c.over();
+    c.settle();
     c.start(); // the next turn's
     _ = c.add("third");
     l.clearRetainingCapacity();
     try c.list(a, &l, false);
     try c.list(a, &l, true);
     try std.testing.expectEqualStrings("third", l.items[0].name);
-    try std.testing.expectEqualStrings("waits", l.items[0].what);
-    try std.testing.expectEqualStrings("Audit site", l.items[1].name);
+    try std.testing.expect(l.items[0].from == 0); // it waits
+    try std.testing.expect(std.mem.eql(u8, l.items[1].name, "Audit site") and l.items[1].is == .done);
     try std.testing.expectEqual(@as(usize, 3), l.items.len);
     c.over();
     c.clear();
     try std.testing.expectEqual(@as(usize, 0), c.all.items.len);
+}
+
+test "crew: one that is done leaves the list, one that failed once the model has gone on; all are kept" {
+    const a = std.testing.allocator;
+    var c: Crew = .{ .gpa = a };
+    defer c.deinit();
+    const T = struct {
+        fn shows(x: *Crew, old: bool) ![]const u8 {
+            var l: std.ArrayList(Item) = .empty;
+            var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+            defer ar.deinit();
+            try x.list(ar.allocator(), &l, old);
+            const S = struct {
+                var b: [16]u8 = undefined;
+            };
+            for (l.items, 0..) |i, n| S.b[n] = i.name[0];
+            return S.b[0..l.items.len];
+        }
+    };
+    const eq = std.testing.expectEqualStrings;
+    c.start();
+    var x: [3]?*One = undefined;
+    for (&x, [_][]const u8{ "a", "b", "c" }) |*o, n| {
+        o.* = c.add(n);
+        c.begin(o.*);
+    }
+    c.end(x[0], true);
+    c.end(x[1], false);
+    try eq("bc", try T.shows(&c, false)); // (one that is done has its line in the chat)
+    try eq("a", try T.shows(&c, true));
+    c.end(x[2], true);
+    c.over();
+    try eq("b", try T.shows(&c, false));
+    try eq("ac", try T.shows(&c, true));
+    c.settle(); // it has said what it does about it
+    try eq("", try T.shows(&c, false));
+    try eq("abc", try T.shows(&c, true));
+    c.start(); // the next ones, and nothing of the others
+    c.begin(c.add("d"));
+    try eq("d", try T.shows(&c, false));
 }

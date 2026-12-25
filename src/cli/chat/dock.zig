@@ -192,6 +192,8 @@ pub const Dock = struct {
     footed: bool = false,
     menu_rows: usize = 0, // so many it had since it opened,
     menu_wide: usize = 0, // and so many columns the names
+    under_rows: usize = 0, // the most that the list of those at work had
+    was_listed: bool = false,
     parks: bool = false, // the cursor's place changed in this picture
     moved: bool = false, // by the user's own hand (the wheel, a mark)
     anew: bool = false, // nothing on the screen is counted on: all of it at once
@@ -757,8 +759,14 @@ pub const Dock = struct {
             d.hit.under = r.n;
             d.lines(v.under);
             d.hit.under_n = r.n - d.hit.under;
+            // (rows of it go, and the line does not move for each of them; what the user looked up goes at once)
+            if (!v.listed) d.under_rows = if (d.was_listed) d.hit.under_n else @max(d.under_rows, d.hit.under_n);
+            const own = d.hit.under_n -| d.under_rows;
+            for (d.hit.under_n..@max(d.under_rows, d.hit.under_n)) |_| r.end();
             r.end();
-        }
+            soft += if (d.under_rows == 0) r.n - d.hit.under else own;
+        } else d.under_rows = 0;
+        d.was_listed = v.listed;
         d.hit.place = r.n; // always the last row
         d.place(v);
         r.end();
@@ -1401,6 +1409,14 @@ test "chat dock: text goes up for what comes, and never down when something ends
     d.scroll(-@as(isize, @intCast(n)));
     try std.testing.expect(d.below() == 2);
     try eq(before[0] - 2 - @as(isize, @intCast(n)), T.stands(&d, .{})[0]);
+    // subagents: a row that goes does not move the line; what the user looked up goes with its rows
+    d.scr.?.top = null;
+    const four = T.stands(&d, .{ .now = "Reading", .under = "  a\n  b\n  c\n  d\n" });
+    try eq(four, T.stands(&d, .{ .now = "Reading", .under = "  b\n" }));
+    try eq(@as(?usize, null), d.inUnder(d.hit.under + 1));
+    try eq(four[1] - 2, T.stands(&d, .{ .now = "Reading", .listed = true, .under = "  a\n  b\n  c\n  d\n  e\n  f\n" })[1]);
+    try eq(four[1] + 3, T.stands(&d, .{ .now = "Reading", .under = "  b\n" })[1]);
+    try eq(four[1] + 5, T.stands(&d, .{})[1]);
     // a window of another size begins anew
     d.scr.?.top = null;
     try d.scr.?.resize(50);
