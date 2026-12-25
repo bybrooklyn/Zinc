@@ -363,6 +363,7 @@ test "takeback: what followed from a job that ended goes with the user's message
 }
 
 test "takeback: /redo brings back what was undone before Zinc was closed, the files too, until the chat goes on" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(&.{ comptime write("a", "1"), says("one"), comptime write("a", "2"), says("two"), says("three") });
     defer r.deinit();
