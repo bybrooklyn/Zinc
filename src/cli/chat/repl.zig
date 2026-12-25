@@ -1042,6 +1042,9 @@ pub const Chat = struct {
         c.unfit = false;
         // seed the status-line context meter from the last reply's usage
         c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);
+        c.disp.fresh = for (c.convo.msgs.items) |*m| {
+            if (m.role == .assistant) break false;
+        } else true;
         c.disp.begin();
         const level = c.convo.think;
         // (a provider's model has one level for a whole exchange, or its cache is lost)

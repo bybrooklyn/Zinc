@@ -62,6 +62,7 @@ pub const State = struct {
     tool_line: [192]u8 = undefined,
     tool_len: usize = 0,
     command: bool = false, // it is a command: what it prints shows
+    first: bool = false, // nothing was answered in this chat yet: Zinc's own instructions are read with the message
     who: [64]u8 = undefined, // who is waited for
     who_n: usize = 0,
     heard: i64 = 0, // when something last came of the reply (term.nowMs)
@@ -149,7 +150,7 @@ fn labelAt(buf: []u8, st: *State, width: usize, now: i64) []const u8 {
     const hush = if (st.heard > 0 and who.len > 0) now - st.heard else 0;
     var s: []const u8 = switch (st.phase) {
         .writing => "Writing",
-        .prompt => if (st.total > 0 or who.len == 0) "Reading" else if (hush < long_ms) std.fmt.bufPrint(&wb, "Waiting for {s}", .{who}) catch "Reading" else std.fmt.bufPrint(&wb, "Waiting for {s}. Some models think for minutes before the first word", .{who}) catch "Reading",
+        .prompt => if (st.total > 0 or who.len == 0) (if (st.first and who.len == 0 and (st.total == 0 or st.total > 1500)) "Reading Zinc's instructions" else "Reading") else if (hush < long_ms) std.fmt.bufPrint(&wb, "Waiting for {s}", .{who}) catch "Reading" else std.fmt.bufPrint(&wb, "Waiting for {s}. Some models think for minutes before the first word", .{who}) catch "Reading",
         .tool => st.tool_line[0..st.tool_len],
         .thinking => "Thinking", // its last lines stand above (a title made of them reads badly)
     };
@@ -251,6 +252,15 @@ test "live: it says who is waited for, and for how long nothing came of a reply 
     st.who_n = 12;
     try eq("Waiting for Ollama Cloud", labelAt(&b, &st, 100, 1000));
     try eq("Waiting for Ollama Cloud. Some models think for minutes before the first word", labelAt(&b, &st, 100, 31_000));
+    st.who_n = 0; // the first message to Qwen4: thousands of tokens before it, a minute on a small Mac
+    st.first = true;
+    try eq("Reading Zinc's instructions", labelAt(&b, &st, 100, 1000));
+    st.total = 4800;
+    try eq("Reading Zinc's instructions", labelAt(&b, &st, 100, 1000));
+    st.total = 300; // (kept from before)
+    try eq("Reading", labelAt(&b, &st, 100, 1000));
+    st.first = false;
+    st.who_n = 12;
     st.total = 100; // Zinc's own server says how far it is
     try eq("Reading", labelAt(&b, &st, 100, 1000));
     st.phase = .thinking;
