@@ -76,15 +76,17 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     const a = arena.allocator();
     var kept: std.ArrayList(convo.Msg) = .empty;
     var room: usize = keepIn(r.n_ctx);
+    var before: usize = 0; // of them stand before the summary
     var i = c.convo.msgs.items.len;
     while (i > 0) {
         i -= 1;
         const m = c.convo.msgs.items[i];
-        if (!m.words()) continue;
-        if (m.content.len > room and kept.items.len > 0) break;
+        const open = i == from; // the one being worked on, with its picture: a job that ended can be it
+        if (!open and !m.words()) continue;
+        if (!open and m.content.len > room and kept.items.len > 0) if (i > from) continue else break;
         room -|= m.content.len;
-        const open = mid and kept.items.len == 0; // the one being worked on, with its picture
         try kept.append(a, .{ .role = .user, .content = try a.dupe(u8, m.content), .aside = !open, .images = if (open) try own(a, m.images) else &.{} });
+        before += @intFromBool(i < from);
     }
     std.mem.reverse(convo.Msg, kept.items);
     const text = try std.mem.concat(a, u8, &.{ convo.sum_mark, sum });
@@ -92,7 +94,6 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     // (what is in the store needs no journal; where that failed the journal stays)
     if (mid) if (saved.persist(c)) |_| journal.done(c) else |e| try c.fail("Not saved: {s}", .{@errorName(e)});
     try takeback.setAside(c, .compact, from); // the full one stays as it was saved
-    const before = if (mid and kept.items.len > 0) kept.items.len - 1 else kept.items.len;
     for (kept.items[0..before]) |m| try c.convo.add(m);
     try c.convo.add(.{ .role = .user, .content = text, .aside = true });
     for (kept.items[before..]) |m| try c.convo.add(m);
