@@ -1269,3 +1269,29 @@ test "coder: a command that was refused says that it did not run" {
     try has(g.out.written(), "Run rm a.txt");
     try has(g.out.written(), "1 command not run");
 }
+
+test "coder: while a job works in the project, what only reads there runs beside it, not outside" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const cat = "{\\\"command\\\":\\\"cat a.txt\\\",\\\"outside\\\":true}";
+    try g.init(&.{
+        comptime calls(&.{.{ "run_command", cat }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"sleep 60\\\",\\\"background\\\":true}" }}),
+        comptime calls(&.{ .{ "run_command", cat }, .{ "run_command", "{\\\"command\\\":\\\"git tag; cat a.txt\\\",\\\"outside\\\":true}" } }),
+        says("ok"),
+    });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "AAA\n" });
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    try has(g.out.written(), "Ran outside the sandbox: cat a.txt");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, g.out.written(), "Ran outside the sandbox"));
+    const last = g.s.seen.items[3];
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "AAA\\n[exit 0]"));
+    try has(last, "A job is still running in the project");
+}

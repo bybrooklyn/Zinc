@@ -596,7 +596,16 @@ pub const Coder = struct {
         // one that writes into the home goes the way of `outside`: in the sandbox ~ is another folder, and
         // it would say "done" with nothing done
         const lifted = into.len > 0 and !asked_out and !free;
-        const outside = asked_out or free or lifted;
+        var outside = asked_out or free or lifted;
+        // what still runs in the sandbox can put a link or a repository in the place of what is looked
+        // at here before it is read: in there it leads nowhere, and what only reads finds the same
+        if (outside and !win and (if (c.jobs) |s| s.running() > 0 else false)) {
+            const x = try rules.outside(a, &c.where(false), cmd);
+            if (x.v == .run and x.mine) {
+                if (x.far) return .{ .ok = false, .text = "A job is still running in the project, so nothing that reads its files runs outside the sandbox now together with something else. Give the part that reads files as a command of its own.", .summary = "Not run: a job still works in the project" };
+                outside = false;
+            }
+        }
         if (win and bare_ and !outside) return bad(a, "run_command", "in no project a command runs outside the sandbox only: set outside, or begin with a cd to the project");
         const line = try plainly.of(a, headline(cmd, c.project.root));
         const first = if (c.ground != null) try std.mem.replaceOwned(u8, a, line, c.home, "~") else line;

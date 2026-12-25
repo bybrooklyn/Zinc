@@ -73,7 +73,7 @@ pub fn undoes(c: *Ctx, all: []const Word) !?[]const u8 {
     return null;
 }
 
-const reads = "status log diff show shortlog describe rev-parse rev-list ls-files ls-tree blame annotate cat-file name-rev merge-base cherry range-diff whatchanged grep count-objects show-ref for-each-ref show-branch diff-tree diff-index diff-files check-ignore check-attr verify-commit verify-tag version";
+pub const reads = "status log diff show shortlog describe rev-parse rev-list ls-files ls-tree blame annotate cat-file name-rev merge-base cherry range-diff whatchanged grep count-objects show-ref for-each-ref show-branch diff-tree diff-index diff-files check-ignore check-attr verify-commit verify-tag version";
 const known = "add commit push pull merge checkout switch branch tag stash cherry-pick revert restore reset clone init mv rm apply am format-patch archive bundle worktree submodule sparse-checkout notes bisect lfs fsck ls-remote stage config remote fetch reflog var rerere help";
 
 /// Outside the sandbox; what undoes() found is asked about already.

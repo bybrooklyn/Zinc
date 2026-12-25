@@ -169,3 +169,23 @@ test "tricks: a reason to ask does not stand for the rest of the command" {
         try testing.expectEqual(t[1], (try rules.outside(a, &g.at, t[0])).more);
     }
 }
+
+test "tricks: whether a command that runs without a question reads the project, and whether it needs to be outside" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const a = g.ar.allocator();
+    for ([_]struct { []const u8, bool, bool }{
+        .{ "cat run.sh", true, false },       .{ "cat ../data/other/a.txt run.sh", true, false }, .{ "git status", true, false },
+        .{ "rg x", true, false },             .{ "head -3 < run.sh", true, false },               .{ "cat src/*", true, false },
+        .{ "git fetch", false, true },        .{ "gh pr list; cat run.sh", true, true },          .{ "gh pr list", false, true },
+        .{ "ls ~/.config; ls", false, true }, .{ "ls src", false, false },                        .{ "cat ../data/other/a.txt", false, false },
+        .{ "cat /tmp/x run.sh", true, true }, .{ "timeout 5 cat run.sh", true, false },
+    }) |t| {
+        errdefer std.debug.print("{s}\n", .{t[0]});
+        const x = try rules.outside(a, &g.at, t[0]);
+        try testing.expect(x.v == .run);
+        try testing.expectEqual(t[1], x.mine);
+        try testing.expectEqual(t[2], x.far);
+    }
+}
