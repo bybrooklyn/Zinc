@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 
 pub const Text = struct {
     text: []const u8,
+    as: []const u8 = "", // how it stands on the screen where that is something else: a long paste is a mark there
     mine: bool = false, // the user's
     when: i64 = 0, // ms since 1970; 0: from an earlier chat, which does not say
     name: []const u8 = "", // who answered
@@ -66,7 +67,7 @@ pub const Texts = struct {
     fn drop(t: *Texts, gpa: Allocator) void {
         const x = t.l.orderedRemove(0);
         t.bytes -= x.text.len;
-        for ([_][]const u8{ x.text, x.name, x.cost }) |s| gpa.free(s);
+        for ([_][]const u8{ x.text, x.as, x.name, x.cost }) |s| gpa.free(s);
     }
 
     /// Takes a copy of `x`. (Without memory it is not there, and the screen's own text has to do.)
@@ -74,10 +75,11 @@ pub const Texts = struct {
         if (std.mem.trim(u8, x.text, " \r\n\t").len == 0 or x.text.len > most / 2) return;
         var y = x;
         y.text = gpa.dupe(u8, std.mem.trim(u8, x.text, "\r\n")) catch return;
+        y.as = if (std.mem.eql(u8, x.as, x.text)) "" else gpa.dupe(u8, x.as) catch "";
         y.name = gpa.dupe(u8, x.name) catch "";
         y.cost = gpa.dupe(u8, x.cost) catch "";
         t.l.append(gpa, y) catch {
-            for ([_][]const u8{ y.text, y.name, y.cost }) |s| gpa.free(s);
+            for ([_][]const u8{ y.text, y.as, y.name, y.cost }) |s| gpa.free(s);
             return;
         };
         t.bytes += y.text.len;
@@ -91,7 +93,7 @@ pub const Texts = struct {
         while (i > 0) {
             i -= 1;
             const x = &t.l.items[i];
-            if (x.mine != mine or !same(shown, x.text)) continue;
+            if (x.mine != mine or !same(shown, if (x.as.len > 0) x.as else x.text)) continue;
             if (left == 0) return x;
             left -= 1;
         }
@@ -144,6 +146,8 @@ test "an answer on the screen is found as it was written, the right one of two t
     try std.testing.expect(t.find("Done.", false, 2) == null and t.find("Done. And more", false, 0) == null and t.find("", false, 0) == null and t.find("●", false, 0) == null);
     try std.testing.expect(t.find("Done.", true, 0).?.mine);
     try std.testing.expectEqual(@as(usize, 9), t.find("Größe: 夜 «x»", false, 0).?.tokens);
+    t.add(gpa, .{ .text = "why?\n1\n2\n3", .as = "why? [3 lines]", .mine = true });
+    try std.testing.expectEqualStrings("why?\n1\n2\n3", t.find("why? [3 lines]", true, 0).?.text);
     var b: [120]u8 = undefined;
     const x = t.find("How\n\nIt is late:\n\n  def a():\n\n a   b\n───────\n 1   2", false, 0).?;
     try std.testing.expectEqualStrings("Qwen4   1m 26s   412 tokens   41 tok/s", x.facts(&b, 0));

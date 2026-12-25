@@ -162,6 +162,7 @@ pub fn key(b: anytype, k: keys.Key) !bool {
 
 /// Ctrl+X: the same for the last thing in the window that has something to copy.
 pub fn byKey(b: anytype) !void {
+    if (b.dock.front() == null) return b.say("/copy copies the last answer"); // (the text is the terminal's)
     const h = b.dock.rows - b.dock.h;
     var y = h;
     while (y > 0) {
@@ -234,10 +235,11 @@ fn what(b: anytype, a: Allocator, spot: Spot) !?Target {
     const from = if (b.pane()) |p| &p.disp else &b.c.disp;
     const id = s.stepAt(spot).id;
     if (id > 0) {
+        const line = try plain(s, a, spot.row, spot.row + 1);
         // (the chat's thread holds that lock while it writes here)
         b.dock.unlock();
         defer b.dock.lock();
-        return try step(from, a, id);
+        return try step(from, a, id, line);
     }
     const k = around(s, spot.row) orelse return null;
     const shown = try plain(s, a, k.from, k.to);
@@ -247,7 +249,7 @@ fn what(b: anytype, a: Allocator, spot: Spot) !?Target {
     var i = k.to;
     while (i < s.rows.items.len) : (i += 1) if (begins(s, i) == @as(Begins, if (k.mine) .mine else .words)) {
         const x = around(s, i) orelse continue;
-        if (texts.same(try plain(s, a, x.from, x.to), shown)) later += 1;
+        if (texts.same(try plain(s, a, x.from, @min(x.to, x.from + 12)), shown)) later += 1; // (its beginning is enough)
         i = x.to - 1;
     };
     const c = codeAt(s, spot.row, k.from, k.to);
@@ -298,12 +300,11 @@ fn size(a: Allocator, n: u64) ![]const u8 {
 }
 
 /// A line of work: its command or commands, else the files, else what the line says.
-fn step(d: anytype, a: Allocator, id: u32) !Target {
+fn step(d: anytype, a: Allocator, id: u32, line: []const u8) !Target {
     d.lock.lockUncancelable(d.io);
     defer d.lock.unlock(d.io);
     var cmds: std.ArrayList([]const u8) = .empty;
     var paths: std.ArrayList([]const u8) = .empty;
-    var says: []const u8 = "";
     var how: []const u8 = "";
     var out: []const u8 = "";
     var ms: i64 = 0;
@@ -311,7 +312,6 @@ fn step(d: anytype, a: Allocator, id: u32) !Target {
     for (d.steps.items) |*x| if (x.id == id or (x.group == id and x.group > 0)) {
         n += 1;
         ms += x.ms;
-        says = x.what;
         out = std.mem.trim(u8, x.out, "\n");
         how = if (x.ok) "done" else "failed";
         const end = if (std.mem.lastIndexOfScalar(u8, out, '\n')) |i| i + 1 else 0; // "[exit 0]"
@@ -333,13 +333,13 @@ fn step(d: anytype, a: Allocator, id: u32) !Target {
         t.copy = try std.mem.join(a, "\n", all);
         t.said = if (all.len == 1) try std.fmt.allocPrint(a, "Copied the {s}", .{kind}) else try std.fmt.allocPrint(a, "Copied {d} {s}s", .{ all.len, kind });
     } else {
-        t.copy = try a.dupe(u8, says);
+        t.copy = line;
         t.said = "Copied the line";
     }
     var tb: [24]u8 = undefined;
     const took = @import("remote_info.zig").took(&tb, ms);
     const lines = if (out.len == 0) 0 else std.mem.count(u8, out, "\n") + 1;
-    if (n > 1) t.info = try std.fmt.allocPrint(a, "{d} steps" ++ text.sep ++ "{s}", .{ n, took }) else if (cmds.items.len == 1) t.info = try std.fmt.allocPrint(a, "{s}" ++ text.sep ++ "{s}" ++ text.sep ++ "{d} line{s}", .{ how, took, lines, if (lines == 1) "" else "s" });
+    if (n > 1) t.info = try std.fmt.allocPrint(a, "{d} steps" ++ text.sep ++ "{s}", .{ n, took }) else if (cmds.items.len == 1) t.info = try std.fmt.allocPrint(a, "{s}" ++ text.sep ++ "{s}" ++ text.sep ++ "{d} line{s}", .{ how, took, lines, if (lines == 1) "" else "s" }) else if (ms >= 100) t.info = try std.fmt.allocPrint(a, "{s}" ++ text.sep ++ "{s}", .{ how, took });
     return t;
 }
 
@@ -348,12 +348,12 @@ const Begins = enum { mine, words, no };
 /// What begins in this row: a message of the user's, words of the model's, or nothing.
 fn begins(s: *const Screen, i: usize) Begins {
     const r = s.rows.items[i];
-    if (r.from != r.line or s.stepAt(.{ .row = i, .col = 0 }).id > 0) return .no;
+    if (r.from != r.line) return .no;
     const t = s.b.items[r.from..r.to];
     var k: usize = 0;
     while (k < t.len and t[k] == 0x1b) k += screen.seq(t[k..]);
     if (std.mem.startsWith(u8, t[k..], theme.pick ++ "\x1b")) return .mine;
-    return if (std.mem.startsWith(u8, t[k..], theme.dot)) .words else .no;
+    return if (std.mem.startsWith(u8, t[k..], theme.dot) and s.stepAt(.{ .row = i, .col = 0 }).id == 0) .words else .no;
 }
 
 /// The rows of the message or the answer that row `i` is in.
