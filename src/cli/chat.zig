@@ -447,7 +447,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                     var why: []const u8 = "";
                     var b: [256]u8 = undefined;
                     var none: std.Io.Writer.Discarding = .init(&b); // (a chat says it itself, where it stays in sight)
-                    if (try autostart.ensureServer(io, arena, home, target, md, log, if (one_shot) stderr else &none.writer, .{ .bar = bar, .why = &why })) {
+                    if (try autostart.ensureServer(io, arena, home, target, md, if (one_shot and !ui.verbose_flag) &none.writer else log, if (one_shot) stderr else &none.writer, .{ .bar = bar, .why = &why })) {
                         if (running.probe(arena, target.port) != null) return if (headless) remoteHeadless(ctx, target) else remote(ctx, target, true);
                     } else {
                         who.why = try friendly.notStarted(arena, who.ownName(), why);

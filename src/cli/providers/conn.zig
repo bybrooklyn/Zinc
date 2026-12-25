@@ -256,6 +256,7 @@ pub const Conn = struct {
         try c.fits(a, convo, o.tools.len, sink, .{ .ctx = sink.ctx, .f = sink.stop }, said);
         const stop: wire.Stop = .{ .ctx = sink.ctx, .f = sink.stop };
         const hold: Hold = if (!c.far()) .{} else if (o.held) |h| try .these(a, h.all) else c.logins(a, stop) catch |e| return if (e == error.Interrupted) stopped(gpa) else e;
+        var way: wire.Way = .silent;
         var stale = false;
         var fresh_key = false;
         var busy: usize = 0; // how often it was asked again for each
@@ -284,6 +285,7 @@ pub const Conn = struct {
             r.g.ratio = &c.ratio;
             r.g.raw = c.entry.format == .chat; // (as far as one can tell: some send a summary here, too)
             const sent: Sent = .{ .a = a, .want = &want };
+            way = .silent;
             const res = c.wire.go(a, .{
                 .url = try std.mem.concat(a, u8, &.{ c.entry.url, switch (c.entry.format) {
                     inline else => |f| Form(f).path,
@@ -294,6 +296,7 @@ pub const Conn = struct {
                 .beat_ms = if (c.entry.beats) beat_ms else 0,
                 .quiet_ms = if (c.entry.beats) 300_000 else 600_000,
                 .far = c.distant(),
+                .way = &way,
             }, &r);
             var f: Fault = .{ .kind = .unended };
             if (res) |_| {
@@ -346,12 +349,16 @@ pub const Conn = struct {
                 try c.wait(a, sink, switch (f.kind) {
                     .often => "wants a pause",
                     .busy => "is busy",
-                    .line => "does not answer",
+                    .line => switch (way) {
+                        .network => "cannot be reached: there is no network",
+                        .name => "is not found. Is there a network?",
+                        .silent, .refused => "does not answer",
+                    },
                     else => if (begun) "broke off" else "sent nothing",
                 }, @max(1, s));
                 continue;
             }
-            return c.tell(a, said, f, key, begun, &hold, busy + cut + lost);
+            return c.tell(a, said, f, way, key, begun, &hold, busy + cut + lost);
         }
     }
 
@@ -421,7 +428,7 @@ pub const Conn = struct {
         while (wire.ms(c.io) < end) {
             if (sink.stop(sink.ctx)) return error.Interrupted;
             const left = if (said == 0) @as(i64, @intCast(s)) else @divTrunc(end - wire.ms(c.io) + pause_ms - 1, pause_ms);
-            if (left != said) if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "{s} {s}. Trying again in {d} s", .{ c.speaker(), why, left }));
+            if (left != said) if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "{s} {s}{s} Trying again in {d} s", .{ c.speaker(), why, if (std.mem.endsWith(u8, why, "?")) "" else ".", left }));
             said = left;
             std.Io.sleep(c.io, .fromMilliseconds(@min(50, @max(1, end - wire.ms(c.io)))), .awake) catch return error.Interrupted;
         }
@@ -429,7 +436,7 @@ pub const Conn = struct {
     }
 
     /// What the user reads of it, and what they can do.
-    fn tell(c: *const Conn, a: Allocator, said: *Said, f: Fault, key: []const u8, begun: bool, hold: *const Hold, asked: usize) error{ Server, OutOfMemory } {
+    fn tell(c: *const Conn, a: Allocator, said: *Said, f: Fault, way: wire.Way, key: []const u8, begun: bool, hold: *const Hold, asked: usize) error{ Server, OutOfMemory } {
         const who = c.speaker();
         const what = c.model.label();
         const credit = if (c.entry.credit.len > 0) c.entry.credit else table.host(c.entry.url);
@@ -475,7 +482,7 @@ pub const Conn = struct {
             .long => return said.set(.long, "This chat is longer than {s} takes. /compact makes room, /clear starts a new one.", .{what}),
             .model => return said.set(.model, "{s} has no {s}, or not for you. /model picks another one.", .{ who, what }),
             .input => return said.set(.input, "{s} does not take something in this request. /model picks another model.", .{who}),
-            .line => return said.set(.line, "{s} does not answer{s}{s}{s}", .{ who, if (c.entry.sign_in == .address) "" else " at ", if (c.entry.sign_in == .address) "" else table.host(c.entry.url), if (!c.distant()) ". Is it running?" else if (f.final) ". Is there a network? /retry asks again." else ", for five minutes now. Is there a network? /retry goes on." }),
+            .line => return if (c.distant() and (way == .network or way == .name)) said.set(.line, "{s} {s}{s}. /retry goes on.", .{ who, if (way == .network) "cannot be reached: there is no network" else "is not found: either there is no network, or its address is wrong: ", if (way == .network) "" else table.host(c.entry.url) }) else said.set(.line, "{s} does not answer{s}{s}{s}", .{ who, if (c.entry.sign_in == .address) "" else " at ", if (c.entry.sign_in == .address) "" else table.host(c.entry.url), if (!c.distant()) ". Is it running?" else if (f.final) ". Is there a network? /retry asks again." else ", for five minutes now. Is there a network? /retry goes on." }),
             .unended => return if (begun) said.set(.unended, "The answer broke off in the middle{s}: it is not finished. /retry asks again.", .{try times(a, asked)}) else said.set(.unended, "{s} sent no answer{s}. /retry asks again.", .{ who, try times(a, asked) }),
             .page => {
                 const change = if (c.entry.sign_in == .address) " /providers changes the address." else "";

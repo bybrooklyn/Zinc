@@ -38,8 +38,22 @@ pub const Ask = struct {
     beat_ms: i64 = 0, // once its answer has begun something comes this often, if only to say that it lives (0: nobody promises that)
     far: bool = false, // on another computer: no connection there outlives a sleep of this one
     stop: ?Stop = null,
+    way: ?*Way = null, // error.Unreachable: what was in the way
     zip: bool = false, // the answer may come compressed: for a large file, not for a stream
 };
+
+/// Why there is no connection: nobody answers there; nobody listens; the name leads nowhere (also when
+/// there is no network, on some systems); there is no network.
+pub const Way = enum { silent, refused, name, network };
+
+fn wayOf(e: anyerror) Way {
+    return switch (e) {
+        error.ConnectionRefused => .refused,
+        error.UnknownHostName, error.NoAddressReturned => .name,
+        error.NameServerFailure, error.DetectingNetworkConfigurationFailed, error.ResolvConfParseFailed, error.NetworkUnreachable, error.HostUnreachable, error.NetworkDown, error.AddressUnavailable => .network,
+        else => .silent,
+    };
+}
 
 /// `again`: whether it says that asking again can help.
 pub const Head = struct { status: u16 = 0, retry_s: ?u64 = null, again: ?bool = null };
@@ -257,7 +271,10 @@ pub const Wire = struct {
                 error.OutOfMemory => error.OutOfMemory,
                 error.TlsInitializationFailed, error.CertificateBundleLoadFailure => error.NotSafe,
                 error.UnsupportedUriScheme, error.UriMissingHost, error.InvalidHostName => error.BadAddress,
-                else => error.Unreachable,
+                else => {
+                    if (q.way) |x| x.* = wayOf(e);
+                    return error.Unreachable;
+                },
             },
             .tick => return if (q.stop != null and q.stop.?.now()) error.Interrupted else error.Unreachable,
         }
@@ -351,6 +368,12 @@ pub const Events = struct {
         return false;
     }
 };
+
+test "no connection: what is in the way" {
+    const T = struct { anyerror, Way };
+    for ([_]T{ .{ error.UnknownHostName, .name }, .{ error.NameServerFailure, .network }, .{ error.NetworkUnreachable, .network }, .{ error.ConnectionRefused, .refused }, .{ error.Timeout, .silent }, .{ error.SystemResources, .silent } }) |x|
+        try std.testing.expectEqual(x[1], wayOf(x[0]));
+}
 
 test "events: pieces of any size, both line ends, comments left out" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
