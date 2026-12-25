@@ -73,7 +73,8 @@ test "a layer of tcq3r and tcq4 experts: a version 4 file, 3 bits a tcq3r tile, 
     const m = r.layers;
     try t.expect(m[0].?.cacheable_.? and m[0].?.mix_ and bpx.slotClass(m[0].?, 1) == 1 and bpx.slotClass(m[0].?, 0) == 0);
     try t.expect(m[1].?.cacheable_.? and m[1].?.mix_ and bpx.slotClass(m[1].?, 1) == 0);
-    try t.expect(m[2].?.cacheable_.? and !m[2].?.mix_ and bpx.slotClass(m[2].?, 1) == 0); // the plain kernels'
+    try t.expect(m[2].?.cacheable_.? and !m[2].?.mix_); // the plain kernels' on CUDA; Vulkan has the mixed ones for all trellises
+    try t.expect(bpx.onMix(m[2].?) == hal.vulkan() and bpx.slotClass(m[2].?, 1) == @intFromBool(hal.vulkan()));
     try t.expect(m[3].?.cacheable_.? and m[3].?.mix_);
     try t.expect(!m[4].?.cacheable_.?); // no kernel pairs tcq3r with q4
     // a version 2 file for a whole model of tcq3r
