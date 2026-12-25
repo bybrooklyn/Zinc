@@ -50,7 +50,7 @@ fn wayOf(e: anyerror) Way {
     return switch (e) {
         error.ConnectionRefused => .refused,
         error.UnknownHostName, error.NoAddressReturned => .name,
-        error.NameServerFailure, error.DetectingNetworkConfigurationFailed, error.ResolvConfParseFailed, error.NetworkUnreachable, error.HostUnreachable, error.NetworkDown, error.AddressUnavailable => .network,
+        error.NameServerFailure, error.DetectingNetworkConfigurationFailed, error.ResolvConfParseFailed, error.NetworkUnreachable, error.NetworkDown, error.AddressUnavailable => .network,
         else => .silent,
     };
 }
@@ -371,7 +371,7 @@ pub const Events = struct {
 
 test "no connection: what is in the way" {
     const T = struct { anyerror, Way };
-    for ([_]T{ .{ error.UnknownHostName, .name }, .{ error.NameServerFailure, .network }, .{ error.NetworkUnreachable, .network }, .{ error.ConnectionRefused, .refused }, .{ error.Timeout, .silent }, .{ error.SystemResources, .silent } }) |x|
+    for ([_]T{ .{ error.UnknownHostName, .name }, .{ error.NameServerFailure, .network }, .{ error.NetworkUnreachable, .network }, .{ error.ConnectionRefused, .refused }, .{ error.Timeout, .silent }, .{ error.HostUnreachable, .silent }, .{ error.SystemResources, .silent } }) |x|
         try std.testing.expectEqual(x[1], wayOf(x[0]));
 }
 
