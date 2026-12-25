@@ -16,8 +16,7 @@ pub const reserve: u64 = 3 * GiB / 2;
 /// Experts read for one use and given back soon after (xpaged.zig), a part of the experts' share.
 pub const window: u64 = 512 * MiB;
 const gpu_scratch: u64 = 256 * MiB;
-/// ram_budget's shares on a Mac: the int8 trunk and the runtime (stacks, tokenizer, prompt buffers;
-/// not measured on a Mac yet).
+/// ram_budget's shares on a Mac: the trunk and the runtime (stacks, tokenizer, prompt buffers).
 pub const params: rb.Params = .{ .fixed = rb.mac_fixed };
 
 pub const Mac = struct {
@@ -59,7 +58,7 @@ pub fn tierNow(share: u64, free: u64, trunk: u64, pressure: c_int) u64 {
 
 pub const Plan = struct {
     keep: u64,
-    trunk: u64, // int8, pages of the file
+    trunk: u64, // pages of the file
     runtime: u64,
     b: rb.Budget,
     fits: bool, // the budget holds the smallest runnable shares
@@ -89,7 +88,7 @@ pub fn plan(z: Sizes, m: Mac, ctx: usize, wish: ?u64) Plan {
     const n = limit(m.ram, wish);
     const least = rb.minimum(z, params);
     const b = rb.split(z, @max(n, least), ctx, params) catch unreachable; // (at least the minimum)
-    return .{ .keep = keep, .trunk = z.trunk[0], .runtime = params.fixed - z.trunk[0], .b = b, .fits = n >= least, .working_set = m.working_set };
+    return .{ .keep = keep, .trunk = rb.mac_trunk, .runtime = params.fixed - rb.mac_trunk, .b = b, .fits = n >= least, .working_set = m.working_set };
 }
 
 fn gib(b: u64) f64 {
@@ -135,8 +134,8 @@ test "8, 16, 24 and 48 GB: macOS and the programs keep 5 GB, and what is asked a
 
 test "16 GB: half of the experts stay, and little of it could be swapped" {
     const p = plan(placement.qwen4, .{ .ram = 16 * GiB, .working_set = 0 }, 1 << 20, null);
-    try t.expectApproxEqAbs(@as(f64, 6.76), gib(p.b.experts), 0.02);
-    try t.expect(p.b.hot_per_layer >= 130 and p.b.hot_per_layer < 140);
+    try t.expectApproxEqAbs(@as(f64, 6.42), gib(p.b.experts), 0.02);
+    try t.expect(p.b.hot_per_layer >= 120 and p.b.hot_per_layer < 130);
     try t.expect(p.dirty() < 9 * GiB / 4 and p.clean() > 8 * GiB);
     try t.expect(p.wired() < 4 * GiB); // under any Metal working set of 16 GB
     // 24 GB and up: all of them
@@ -162,18 +161,18 @@ test "a Mac whose memory others hold: no start, in one plain sentence" {
     var buf: [512]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try refuse(s, "Firefox 3.1 GB", &w);
-    try t.expectEqualStrings("zn: not started, so that your Mac does not have to swap: 4.0 GB of memory is free and Qwen4 needs 5.0. Close some programs and try again (the biggest: Firefox 3.1 GB)\n", w.buffered());
+    try t.expectEqualStrings("zn: not started, so that your Mac does not have to swap: 4.0 GB of memory is free and Qwen4 needs 5.4. Close some programs and try again (the biggest: Firefox 3.1 GB)\n", w.buffered());
     w = .fixed(&buf);
     try refuse(start(8 * GiB, 6 * GiB, null), "", &w);
-    try t.expectEqualStrings("zn: Qwen4 does not fit on this Mac: it has 8 GB of memory, the model needs 3.5 and macOS and your programs keep 5. Zinc works here with a provider's model: zinc, then /providers\n", w.buffered());
+    try t.expectEqualStrings("zn: Qwen4 does not fit on this Mac: it has 8 GB of memory, the model needs 3.9 and macOS and your programs keep 5. Zinc works here with a provider's model: zinc, then /providers\n", w.buffered());
 }
 
 test "the experts' share follows what other programs leave" {
-    const trunk = placement.qwen4.trunk[0];
+    const trunk = rb.mac_trunk;
     const share = plan(placement.qwen4, .{ .ram = 16 * GiB, .working_set = 0 }, 1 << 20, null).b.experts;
     try t.expectEqual(share, tierNow(share, 12 * GiB, trunk, 1));
     const some = tierNow(share, 8 * GiB, trunk, 1);
-    try t.expect(some > 4 * GiB and some < share); // others took 4 GB more: the tier gives them up
+    try t.expect(some > 7 * GiB / 2 and some < share); // others took 4 GB more: the tier gives them up
     try t.expectEqual(8 * GiB - trunk - reserve, some);
     try t.expectEqual(some / 2, tierNow(share, 8 * GiB, trunk, 2));
     try t.expectEqual(@as(u64, 0), tierNow(share, 8 * GiB, trunk, 4));
@@ -187,7 +186,7 @@ test "zn plan on a Mac: the shares, or why not" {
     const m: Mac = .{ .ram = 16 * GiB, .working_set = 118 * GiB / 10 };
     try format(plan(placement.qwen4, m, 1 << 20, null), m, &w);
     try t.expect(std.mem.indexOf(u8, w.buffered(), "a Mac with 16 GB: Zinc takes at most 11.0, macOS and your programs keep 5.0\n") != null);
-    try t.expect(std.mem.indexOf(u8, w.buffered(), "experts 6.7") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "experts 6.4") != null);
     w = .fixed(&buf);
     const s: Mac = .{ .ram = 8 * GiB, .working_set = 0 };
     try format(plan(placement.qwen4, s, 1 << 20, null), s, &w);

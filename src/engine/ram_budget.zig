@@ -27,8 +27,12 @@ pub fn autoLite(total: u64) ?u64 {
     return if (total > 0 and total < auto_lite_ram) @min(auto_lite_budget, total -| others) else null;
 }
 
-/// `fixed` on a Mac (placement_mac.zig): the int8 trunk and half a GiB for the rest.
-pub const mac_fixed: u64 = placement.qwen4.trunk[0] + 512 * MiB;
+/// The trunk as a processor reads it from a package, measured there (memory table of `zn serve`):
+/// more than on the card, for the package keeps the hyper-connections in BF16.
+pub const mac_trunk: u64 = 2611 * MiB;
+/// `fixed` on a Mac (placement_mac.zig): the trunk and half a GiB for the rest (0.25 measured after a
+/// load on Linux).
+pub const mac_fixed: u64 = mac_trunk + 512 * MiB;
 
 pub const Params = struct {
     fixed: u64 = if (@import("builtin").os.tag.isDarwin()) mac_fixed else 5 * GiB / 2, // int8 trunk 2.2 GiB, runtime, buffers (modelled, not measured)
