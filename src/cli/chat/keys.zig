@@ -349,6 +349,7 @@ pub const Parser = struct {
             'f', 'F' => .word_right,
             'd', 'D' => .kill_next,
             0x7f, 0x08 => .kill_word,
+            'v', 'V' => if (@import("builtin").os.tag == .windows) .paste else null, // (Windows Terminal keeps Ctrl+V, and brings only text by it)
             else => null,
         };
     }
