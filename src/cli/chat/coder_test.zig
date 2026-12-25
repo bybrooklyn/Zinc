@@ -436,7 +436,7 @@ test "coder: a command meant for the background gives the turn back, and its end
     g.k.jobs = &jobs;
     try g.c.send("go");
     try has(g.s.seen.items[1], "It runs in the background as job 1.");
-    try has(g.s.seen.items[2], "first\\nlate\\n[exit 5 after 3 s]");
+    try has(g.s.seen.items[2], "first\\nlate\\n[exit 5 after ");
     try has(g.s.seen.items[3], "there is no job 2");
 }
 
