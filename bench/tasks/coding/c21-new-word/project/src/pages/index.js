@@ -1,0 +1,22 @@
+export * as home from "./home.js";
+export * as basket from "./basket.js";
+export * as search from "./search.js";
+export * as product from "./product.js";
+export * as account from "./account.js";
+export * as orders from "./orders.js";
+export * as checkout from "./checkout.js";
+export * as payment from "./payment.js";
+export * as delivery from "./delivery.js";
+export * as gifts from "./gifts.js";
+export * as wishlist from "./wishlist.js";
+export * as compare from "./compare.js";
+export * as stores from "./stores.js";
+export * as returns from "./returns.js";
+export * as help from "./help.js";
+export * as contact from "./contact.js";
+export * as news from "./news.js";
+export * as sale from "./sale.js";
+export * as recent from "./recent.js";
+export * as print from "./print.js";
+export * as share from "./share.js";
+// Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

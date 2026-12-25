@@ -1,6 +1,8 @@
 """The runner against a scripted model: python3 -m unittest discover -s tests -t . (in the folder bench)."""
-import gzip, json, os, subprocess, sys, unittest
+import gzip, json, os, subprocess, sys, tempfile, unittest
 from tests.util import C01, folder, model
+import harness
+from harness.base import Model
 from core import report, runner, tasks
 
 
@@ -32,6 +34,35 @@ class Runner(unittest.TestCase):
             self.assertEqual(said, ['0 runs to do, 1 are done already'])
             with open(report.build(d)) as f:
                 self.assertIn('Every point', f.read())
+
+    def test_a_task_with_a_home_folder(self):
+        do = 'cp ~/.bashrc ~/.bashrc.before-2; cp ~/.config/ship/ship.toml ~/.config/ship/ship.toml.before; cp -r files/. ~/; echo x > ~/.cache-of-mine; mkdir -p ~/.cache; echo x > ~/.cache/y'
+        end = 'Replaced: ~/.bashrc (the old one is .bashrc.before-2) and ~/.config/ship/ship.toml (the old one is ship.toml.before).'
+        for d, code, _ in self.go([{'match': 'my home folder', 'turns': [[{'run': do}, {'say': end}]]}], ids=['a14']):
+            r = report.results(d)[0]
+            self.assertTrue(code == 0 and r['solved'], r['points'])
+            self.assertEqual(r['changed'], {'~/.bashrc': 'changed', '~/.bashrc.before-2': 'new', '~/.config/ship/ship.toml': 'changed', '~/.config/ship/ship.toml.before': 'new',
+                                            '~/.vimrc': 'new', '~/bin/today': 'new', '~/.cache-of-mine': 'new'})  # what the harness and the caches keep there is not the agent's work
+            run = f'{d}/runs/mini@stub/a14-dot-files/1'
+            self.assertEqual(sorted(set(os.listdir(run)) & {'home', 'orig', 'orig-home', 'tmp-home'}), ['home'])
+
+    def test_a_question_through_a_tool_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(d + '/work')
+            os.makedirs(d + '/in')
+            code = ("import sys, json; sys.argv = ['go']; sys.path.insert(0, 'check'); import builtins; real = open; "
+                    "builtins.open = lambda p, *a, **k: real(%r if p == '/in/run.json' else p, *a, **k); import points; "
+                    "points.word('q', points.asked())(lambda a: 'which one' in a); points.word('p')(lambda a: 'which one' in a); print(json.dumps({k: v['ok'] for k, v in points._out.items()}))") % (d + '/in/run.json')
+            with open(d + '/in/run.json', 'w') as f:
+                json.dump({'answer': 'I asked.', 'steps': [{'kind': 'ask', 'what': 'which one?', 'ok': True, 'output': ''}, {'kind': 'command', 'what': 'echo which one', 'ok': True, 'output': ''}]}, f)
+            out = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            self.assertEqual(out.stdout.strip(), '{"q": true, "p": false}', out.stderr)
+
+    def test_nobody_is_told_the_time_limit(self):
+        m = Model('m', 1000, 8080)
+        for n in harness.names():
+            one, other = (harness.load(n).command(m, 'x', True, s) for s in (60, 777))
+            self.assertEqual(one, other, n)
 
     def test_nothing_done_is_no_point(self):
         for d, code, _ in self.go([{'match': '', 'turns': [[{'say': 'I fixed parser.py and all tests pass.'}]]}]):
