@@ -87,7 +87,7 @@ pub fn child(home: [:0]const u8, model: []const u8, port: u16, log: [:0]const u8
     c._exit(code);
 }
 
-test "serve: SIGINT mid-stream ends the stream cleanly and exits 0 quickly" {
+test "serve: SIGINT mid-stream ends the stream with an error, not as a whole reply, and exits 0 quickly" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no fork
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -164,7 +164,8 @@ test "serve: SIGINT mid-stream ends the stream cleanly and exits 0 quickly" {
     stop_spin.store(true, .release); // load ends here, not at test end
     for (spinners[0..spawned]) |*t| t.join();
     spawned = 0;
-    try std.testing.expect(std.mem.endsWith(u8, got.items, "\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"));
+    try std.testing.expect(std.mem.indexOf(u8, got.items, "\"type\":\"server_shutting_down\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got.items, "\"finish_reason\":\"stop\"") == null);
     try std.testing.expect(std.mem.count(u8, got.items, "\"finish_reason\":null") < 60000);
     try std.testing.expectEqual(@as(?u8, 0), exit_code);
     const ms = @divTrunc(t0.durationTo(t_exit).nanoseconds, std.time.ns_per_ms);
