@@ -25,6 +25,7 @@ const prompt_weight = 0.1;
 /// By how much of a use a newcomer must lead the one it replaces.
 const lead = 0.5;
 
+const Leaving = struct { v: f32, s: u32 }; // a slot in use, by its expert's score
 const State = enum(u8) { free, filling, filled, in };
 
 pub const Own = struct {
@@ -50,6 +51,8 @@ pub const Own = struct {
     coming: []std.atomic.Value(u8), // [expert] 1: on its way into a slot
 
     score: []f32, // uses, each worth `unit` when it happened: older ones fade against it
+    leaving: []Leaving, // send's own, as is `wanted`: nothing is allocated between tokens
+    wanted: []u32,
     unit: f32 = 1,
     token: u64 = 0,
     uses: f32, // of one token
@@ -83,7 +86,7 @@ pub const Own = struct {
         }
         const o = try gpa.create(Own);
         errdefer gpa.destroy(o);
-        const cap = @min(max_chunks * slots_per_chunk, std.mem.alignForward(usize, n, slots_per_chunk));
+        const cap = @min(max_chunks, (n + slots_per_chunk - 1) / slots_per_chunk) * slots_per_chunk;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
         const a = arena.allocator();
@@ -106,6 +109,8 @@ pub const Own = struct {
             .since = try a.alloc(u64, cap),
             .coming = try a.alloc(std.atomic.Value(u8), n),
             .score = try a.alloc(f32, n),
+            .leaving = try a.alloc(Leaving, cap),
+            .wanted = try a.alloc(u32, n),
             .uses = @floatFromInt(t.layers.len * top_k),
         };
         @memset(o.slot_of, .init(-1));
@@ -267,20 +272,16 @@ pub const Own = struct {
             fn more(s: []const f32, x: u32, y: u32) bool {
                 return s[x] > s[y];
             }
-            fn less(s: []const f32, x: Slot, y: Slot) bool {
+            fn less(s: []const f32, x: Leaving, y: Leaving) bool {
                 _ = s;
                 return x.v < y.v;
             }
-            const Slot = struct { v: f32, s: u32 };
         };
-        var arena = std.heap.stackFallback(64 << 10, o.gpa);
-        const gpa = arena.get();
         // the candidates
         var bar: f32 = 0;
         var free: usize = 0;
         for (o.state[0..n]) |*st| free += @intFromBool(st.load(.monotonic) == .free);
-        var in = gpa.alloc(Q.Slot, n) catch return;
-        defer gpa.free(in);
+        const in = o.leaving[0..n];
         var k: usize = 0;
         for (o.state[0..n], o.owner[0..n], 0..) |*st, i, s| if (st.load(.monotonic) == .in) {
             in[k] = .{ .v = o.score[i], .s = @intCast(s) };
@@ -292,8 +293,7 @@ pub const Own = struct {
             for (in[0..k]) |x| bar = @min(bar, x.v);
             bar += lead * o.unit;
         }
-        var c = gpa.alloc(u32, o.score.len) catch return;
-        defer gpa.free(c);
+        const c = o.wanted;
         var nc: usize = 0;
         for (o.score, o.slot_of, o.coming, 0..) |s, *at, *w, i| {
             if (s <= bar or at.load(.monotonic) >= 0 or w.load(.monotonic) != 0) continue;
@@ -302,7 +302,7 @@ pub const Own = struct {
         }
         if (nc == 0) return;
         std.mem.sort(u32, c[0..nc], @as([]const f32, o.score), Q.more);
-        std.mem.sort(Q.Slot, in[0..k], @as([]const f32, o.score), Q.less);
+        std.mem.sort(Leaving, in[0..k], @as([]const f32, o.score), Q.less);
         var sent: usize = 0;
         var s: usize = 0; // the next empty slot to look at
         var v: usize = 0; // the next victim
