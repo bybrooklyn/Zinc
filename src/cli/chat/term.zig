@@ -72,6 +72,20 @@ pub fn watchResize() void {
     openBell();
     const act: libc.Sigaction = .{ .handler = .{ .handler = onWinch }, .mask = posix.sigemptyset(), .flags = libc.SA.RESTART };
     _ = libc.sigaction(@fromBackingInt(@intCast(28)), &act, null);
+    const cont: libc.Sigaction = .{ .handler = .{ .handler = onCont }, .mask = posix.sigemptyset(), .flags = libc.SA.RESTART };
+    _ = libc.sigaction(.CONT, &cont, null);
+}
+
+var cont_: std.atomic.Value(bool) = .init(false);
+
+fn onCont(_: if (win) libc.SIGNAL else std.c.SIG) callconv(.c) void {
+    cont_.store(true, .release);
+    ring();
+}
+
+/// The program was stopped and goes on (`fg`): a shell had the terminal, and set it up for itself.
+pub fn continued() bool {
+    return cont_.swap(false, .acq_rel);
 }
 
 /// The terminal changed size since the last call.

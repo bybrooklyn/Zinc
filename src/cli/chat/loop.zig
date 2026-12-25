@@ -573,6 +573,7 @@ const Composer = struct {
                 b.cond.signal(b.c.io);
                 return;
             }
+            if (term.continued()) b.resumed();
             const resized = b.dock.resize();
             const filled = b.menu.fill() or b.start.take(b.c.io);
             if (b.panel) |p| if (p.gone) |g| if (g.load(.acquire) and p.state == .open) {
@@ -1135,6 +1136,7 @@ const Composer = struct {
         b.dock.lend(true);
         tty.lend(true);
         defer {
+            _ = term.continued(); // (Ctrl+Z there and `fg`: that program saw to it)
             tty.lend(false);
             b.dock.lend(false);
             b.title.lost();
@@ -1148,6 +1150,16 @@ const Composer = struct {
         };
         if (got == null) b.say(if (code == 127) none else bad);
         return got;
+    }
+
+    /// After a stop: the terminal is set up as at the start, and all of it is drawn anew.
+    fn resumed(b: *Composer) void {
+        const tty = b.tty orelse return;
+        tty.lend(false);
+        b.dock.lend(true);
+        b.dock.lend(false);
+        b.title.lost();
+        b.titled();
     }
 
     /// The terminal has another background: every tone follows it, also in what stands there already.
@@ -2901,6 +2913,34 @@ test "chat composer: clicks on a job whose text shows already open it anew, and 
     for (0..4) |_| for ([_]@FieldType(keys.Mouse, "what"){ .press, .release }) |w| try x.b.mouse(.{ .what = w, .x = 5, .y = @intCast(y) });
     try std.testing.expect(x.b.view != null and x.b.view.?.key.job);
     x.b.closeView();
+}
+
+test "chat composer: stopped and brought back with fg, the terminal is the chat's again" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const p = @import("../../sys/shutdown_test.zig").Pty.open() orelse return error.SkipZigTest;
+    defer p.close();
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const c = std.c;
+    var was: c.Sigaction = undefined;
+    _ = c.sigaction(.CONT, null, &was);
+    defer _ = c.sigaction(.CONT, &was, null);
+    term.watchResize();
+    _ = term.continued();
+    var raw = try term.Raw.enter(p.s, &x.none.writer);
+    defer raw.leave();
+    x.b.tty = &raw;
+    try shutdown.tcset(p.s, raw.saved); // as a shell leaves it
+    _ = c.kill(c.getpid(), .CONT);
+    for (0..200) |_| {
+        if (term.continued()) break;
+        try std.Io.sleep(x.c.io, .fromMilliseconds(5), .awake);
+    } else return error.NotHeard;
+    x.b.dock.lock();
+    x.b.resumed();
+    x.b.dock.unlock();
+    try std.testing.expect(!(try shutdown.tcget(p.s)).lflag.ECHO and x.b.dock.anew);
 }
 
 test "chat composer: a waiting message that is being changed is there once when the chat ends, and so is the draft before it" {
