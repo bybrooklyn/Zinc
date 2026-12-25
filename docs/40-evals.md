@@ -27,6 +27,7 @@ prefix of that order, so it is a random subset of the full run too.
 | bfcl_simple | gorilla@6ea5797, BFCL v4 simple_python | 200 of 400 | 10 | AST match of the tool call |
 | bfcl_multiple | same, multiple | all 200 | 10 | AST match |
 | bfcl_parallel | same, parallel | all 200 | 10 | AST match, calls in any order |
+| agent | our own, `evals/gen/agent_set.py` | all 397 | 40 | the right tool, its arguments or the file as wanted, the answer |
 | ruler_4k .. ruler_64k | generated from the manifest seed | 30 / 15 / 10 / 6 a task at 4K / 16K / 32K / 64K | 2 a task at 4K and 16K | every expected string in the reply |
 
 What each one measures, and how it is scored:
@@ -57,6 +58,11 @@ What each one measures, and how it is scored:
   compared lowercased without ` ,./-_*^`, an int accepted for a float parameter. Nested
   types are strict: `[1, 3]` is not a list of floats, exactly as in BFCL. Parallel
   calls match in any order; multiple means one call to the right function.
+- **agent** (`evals/agent`, `src/eval/agent.zig`): the calls a coding agent makes: change a
+  file it has read, write one, read, search, run a command, wait for a job, or need no tool at
+  all. How often each comes and what goes wrong follows Zinc's own runs of its test tasks; the
+  projects, names and texts are invented by the generator. A change is applied to the file as
+  the agent applies it, and the file must then be what was asked for, to the letter.
 - **RULER**: long-context retrieval, generated from RULER's recipes with the seed:
   `niah_single` (niah_single_1: a 7-digit number for a word key, in the repeated
   "The grass is green..." noise), `niah_multikey` (niah_multikey_3: a uuid for a uuid

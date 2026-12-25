@@ -72,9 +72,9 @@ test "ngram: checked-in eval texts share nothing with the built-in calibration t
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const files = [_][]const u8{ "docs/04-quality-pipeline.md", "tools/gate/code.txt", "tools/gate/math.txt", "tools/gate/prose.txt", "tools/gate/tools.txt", "evals/coding/humaneval.jsonl", "evals/coding/original.jsonl", "evals/math/gsm8k.jsonl", "evals/math/hard.jsonl", "evals/tools/scenarios.jsonl" };
+    const files = [_][]const u8{ "docs/04-quality-pipeline.md", "tools/gate/code.txt", "tools/gate/math.txt", "tools/gate/prose.txt", "tools/gate/tools.txt", "evals/coding/humaneval.jsonl", "evals/coding/original.jsonl", "evals/math/gsm8k.jsonl", "evals/math/hard.jsonl", "evals/tools/scenarios.jsonl", "evals/agent/items.jsonl" };
     // known: gate/code.txt quotes a kld print format that other source repeats (3 of 1050)
-    const allow = [_]usize{ 0, 3, 0, 0, 0, 0, 0, 0, 0, 0 };
+    const allow = [_]usize{ 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     for (files, allow) |f, ok| {
         const body = std.Io.Dir.cwd().readFileAlloc(t.io, f, a, .limited(64 << 20)) catch |e| switch (e) {
             error.FileNotFound => return error.SkipZigTest,
@@ -91,7 +91,7 @@ test "ngram: the balanced calibration mix (calib/mix) shares nothing with the ch
     defer arena.deinit();
     const a = arena.allocator();
     const cwd = std.Io.Dir.cwd();
-    const held = [_][]const u8{ "docs/04-quality-pipeline.md", "tools/gate/code.txt", "tools/gate/math.txt", "tools/gate/prose.txt", "tools/gate/tools.txt", "evals/coding/humaneval.jsonl", "evals/coding/original.jsonl", "evals/math/gsm8k.jsonl", "evals/math/hard.jsonl", "evals/tools/scenarios.jsonl" };
+    const held = [_][]const u8{ "docs/04-quality-pipeline.md", "tools/gate/code.txt", "tools/gate/math.txt", "tools/gate/prose.txt", "tools/gate/tools.txt", "evals/coding/humaneval.jsonl", "evals/coding/original.jsonl", "evals/math/gsm8k.jsonl", "evals/math/hard.jsonl", "evals/tools/scenarios.jsonl", "evals/agent/items.jsonl" };
     for ([_][]const u8{ "prose", "chat", "code", "math", "tools", "multi" }) |m| {
         const path = try std.fmt.allocPrint(a, "calib/mix/{s}.txt", .{m});
         const text = cwd.readFileAlloc(t.io, path, a, .limited(1 << 20)) catch |e| switch (e) {

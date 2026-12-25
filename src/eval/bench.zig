@@ -9,6 +9,7 @@ const heplus = @import("heplus.zig");
 const lcb = @import("lcb.zig");
 const bfcl = @import("bfcl.zig");
 const ruler = @import("ruler.zig");
+const tools = @import("tools.zig");
 const judge = @import("judge.zig");
 const stats = @import("stats.zig");
 const Tally = @import("run.zig").Tally;
@@ -46,6 +47,7 @@ pub fn Ctx(comptime C: type) type {
         c: *C,
         m: man.Manifest,
         dir: []const u8, // ~/.zinc/evals: data/ and work/ under it
+        src: []const u8 = "evals", // the sets that come with the source
         o: Opts,
         out: *std.Io.Writer,
         n_ctx: usize,
@@ -158,6 +160,27 @@ pub fn Ctx(comptime C: type) type {
             return t.done(x);
         }
 
+        /// The coding agent's own calls (evals/agent): sub: the right tool, right arguments
+        /// or the file as wanted, the answer.
+        pub fn agent(x: *Self) !Cat {
+            var t = Tally.init(x, "agent");
+            const s = try agentSet(x.io, x.a, x.src);
+            const n = if (x.o.limit > 0) x.o.limit else if (x.o.quick) 40 else s.items.len;
+            var sub: [3]usize = @splat(0);
+            for (s.items[0..@min(n, s.items.len)]) |it| {
+                var log: std.ArrayList(u8) = .empty;
+                const r = tools.run(x.a, x.c, s.schemas, it, x.o.think_tools, x.o.tool_tokens, &log) catch |e| {
+                    try t.failed(x, it.id, e);
+                    continue;
+                };
+                for ([3]bool{ r.choice, r.args, r.answer }, &sub) |ok, *k| k.* += @intFromBool(ok);
+                try t.item(x, it.id, r.choice and r.args and r.answer, .{ .tokens = r.tokens }, log.items);
+            }
+            var c = t.done(x);
+            c.sub = try x.a.dupe(@import("record.zig").Sub, &.{ .{ .name = "choice", .pass = sub[0] }, .{ .name = "args", .pass = sub[1] }, .{ .name = "answer", .pass = sub[2] } });
+            return c;
+        }
+
         /// One Cat a length: every task's samples at it (sub: passes per task).
         pub fn rulerCat(x: *Self, len: usize, per_task: usize) !Cat {
             var t = Tally.init(x, try std.fmt.allocPrint(x.a, "ruler_{d}k", .{len / 1024}));
@@ -195,6 +218,7 @@ pub fn Ctx(comptime C: type) type {
             if (x.o.wants("humanevalplus")) try l.append(x.a, try x.humanevalplus());
             if (x.o.wants("livecodebench")) try l.append(x.a, try x.livecodebench());
             for ([_]bfcl.Kind{ .simple, .multiple, .parallel }) |k| if (x.o.wants(try std.fmt.allocPrint(x.a, "bfcl_{s}", .{@tagName(k)}))) try l.append(x.a, try x.bfclCat(k));
+            if (x.o.wants("agent")) try l.append(x.a, try x.agent());
             if (x.o.wants("ruler")) {
                 const s = x.m.suite("ruler") orelse return error.BadManifest;
                 for (s.lengths, 0..) |len, i| {
@@ -208,6 +232,25 @@ pub fn Ctx(comptime C: type) type {
             return l.items;
         }
     };
+}
+
+pub const AgentSet = struct { items: []tools.Item, schemas: std.json.Value, hash: u64 };
+
+/// evals/agent: its items with what they leave out (all tools, the agent's system text).
+pub fn agentSet(io: std.Io, a: std.mem.Allocator, src: []const u8) !AgentSet {
+    var bodies: [2][]const u8 = undefined;
+    var h: std.hash.Wyhash = .init(0);
+    for (&bodies, [_][]const u8{ "tools.json", "items.jsonl" }) |*b, f| {
+        b.* = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ src, "agent", f }), a, .limited(16 << 20));
+        h.update(b.*);
+    }
+    const schemas = try std.json.parseFromSliceLeaky(std.json.Value, a, bodies[0], .{});
+    const items = try loadJsonl(tools.Item, a, bodies[1]);
+    for (items) |*it| {
+        it.system = @import("agent.zig").system;
+        if (it.tools.len == 0) it.tools = schemas.object.keys();
+    }
+    return .{ .items = items, .schemas = schemas, .hash = h.final() };
 }
 
 fn quickCount(q: std.json.Value, i: usize) usize {

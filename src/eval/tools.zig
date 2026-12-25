@@ -2,12 +2,14 @@
 //! valid arguments (schema + expected values) and the final answer.
 const std = @import("std");
 const client = @import("client.zig");
+const File = @import("agent.zig").File;
 const Value = std.json.Value;
 
 /// An expected argument "~text" matches a string containing text (any case);
 /// anything else must be equal (strings in any case).
 pub const Step = struct { tool: []const u8, args: Value, result: []const u8 };
-pub const Item = struct { id: []const u8, tools: []const []const u8, user: []const u8, steps: []const Step, answer: []const []const u8 };
+/// `file`: the scenario is a change to it; its edits are judged by what comes of them.
+pub const Item = struct { id: []const u8, tools: []const []const u8 = &.{}, system: []const u8 = system, file: ?File = null, user: []const u8, steps: []const Step = &.{}, answer: []const []const u8 = &.{} };
 
 pub const Score = struct { choice: bool, args: bool, answer: bool, tokens: usize = 0 };
 
@@ -33,7 +35,25 @@ pub fn argsOk(a: std.mem.Allocator, schema: Value, args: []const u8, want: Value
     }
     if (want == .object) {
         var w = want.object.iterator();
-        while (w.next()) |e| if (!matches(v.object.get(e.key_ptr.*) orelse return false, e.value_ptr.*)) return false;
+        while (w.next()) |e| if (e.value_ptr.* == .array) {
+            if (!allOf(a, v.object, e.value_ptr.array.items)) return false;
+        } else if (!matches(v.object.get(e.key_ptr.*) orelse return false, e.value_ptr.*)) return false;
+    }
+    return true;
+}
+
+/// read_file's `paths`, wanted in any order: a single one may as well stand in `path`.
+fn allOf(a: std.mem.Allocator, got: std.json.ObjectMap, want: []const Value) bool {
+    var have: std.ArrayList(Value) = .empty;
+    for ([_][]const u8{ "path", "paths" }) |k| switch (got.get(k) orelse continue) {
+        .array => |l| have.appendSlice(a, l.items) catch return false,
+        else => |one| have.append(a, one) catch return false,
+    };
+    if (have.items.len != want.len) return false;
+    for (want) |w| {
+        for (have.items) |h| {
+            if (matches(h, w)) break;
+        } else return false;
     }
     return true;
 }
@@ -108,7 +128,10 @@ pub fn run(a: std.mem.Allocator, c: anytype, schemas: Value, it: Item, think: bo
     var tools: std.json.Array = .init(a);
     for (it.tools) |n| try tools.append(schemas.object.get(n) orelse return error.BadDataset);
     var msgs: std.ArrayList(client.Msg) = .empty;
-    try msgs.appendSlice(a, &.{ .{ .role = "system", .content = system }, .{ .role = "user", .content = it.user } });
+    try msgs.append(a, .{ .role = "system", .content = it.system });
+    var file = it.file;
+    if (file) |f| try f.read(a, &msgs);
+    try msgs.append(a, .{ .role = "user", .content = it.user });
     var s: Score = .{ .choice = true, .args = true, .answer = false };
     const used = try a.alloc(bool, it.steps.len);
     @memset(used, false);
@@ -128,6 +151,12 @@ pub fn run(a: std.mem.Allocator, c: anytype, schemas: Value, it: Item, think: bo
             const id = if (call.id.len > 0) call.id else try std.fmt.allocPrint(a, "call_{d}_{d}", .{ turn, i });
             out[i] = .{ .id = id, .function = .{ .name = call.name, .arguments = call.arguments } };
             var res: []const u8 = "{\"error\":\"no such tool or not expected here\"}";
+            if (file != null and (std.mem.eql(u8, call.name, "edit_file") or std.mem.eql(u8, call.name, "write_file"))) {
+                const ok = try file.?.change(a, call);
+                if (!ok) s.args = false;
+                results[i] = .{ .role = "tool", .tool_call_id = id, .content = if (ok) "Done." else "Nothing was changed: the text to replace is not in that file once." };
+                continue;
+            }
             var pick: ?usize = null;
             var fits = false;
             for (it.steps, used, 0..) |st, u, k| {
@@ -145,6 +174,8 @@ pub fn run(a: std.mem.Allocator, c: anytype, schemas: Value, it: Item, think: bo
                 res = it.steps[k].result;
             } else if (earlier(it.steps, used, call.name)) |st| {
                 res = st.result;
+            } else if (file != null and std.mem.eql(u8, call.name, "read_file")) {
+                res = file.?.text; // a second look harms nothing
             } else s.choice = false;
             results[i] = .{ .role = "tool", .tool_call_id = id, .content = res };
         }
@@ -153,6 +184,9 @@ pub fn run(a: std.mem.Allocator, c: anytype, schemas: Value, it: Item, think: bo
     }
     for (used) |u| if (!u) {
         s.choice = false;
+    };
+    if (file) |f| if (!f.isDone()) {
+        s.args = false;
     };
     return s;
 }
