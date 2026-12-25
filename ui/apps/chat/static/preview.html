@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8" />
+<!-- ZInC: DialogCodePreview's frame. zn sends this page with a policy of its own (static_ui.zig):
+     the HTML a model wrote may run its scripts here, on no origin and without the network. -->
+<script>
+	addEventListener('message', (e) => {
+		if (parent === window || e.source !== parent) return;
+		document.open();
+		document.write(e.data);
+		document.close();
+	});
+	parent.postMessage('preview-ready', '*');
+</script>

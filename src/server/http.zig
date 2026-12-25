@@ -3340,14 +3340,15 @@ fn serveDisk(alloc: std.mem.Allocator, io: std.Io, root: std.Io.Dir, relative: [
 
     var rewritten: ?[]u8 = null;
     defer if (rewritten) |html| alloc.free(html);
-    if (asset.index and asset.size <= 128 * 1024) {
+    if (asset.index and asset.size <= 16 << 20) {
         rewritten = rootSpaIndex(alloc, io, asset) catch return;
     }
 
-    var header_buf: [1024]u8 = undefined;
+    var guard_buf: [static_ui.headers_max]u8 = undefined;
+    var header_buf: [static_ui.headers_max + 1024]u8 = undefined;
     const size = if (rewritten) |html| html.len else asset.size;
     const header = std.fmt.bufPrint(&header_buf, "HTTP/1.1 200 OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}{s}Connection: close\r\n\r\n", .{
-        asset.mime, size, static_ui.headers, static_ui.cacheControl(if (asset.index) "index.html" else relative),
+        asset.mime, size, static_ui.headersFor(&guard_buf, relative, rewritten), static_ui.cacheControl(if (asset.index) "index.html" else relative),
     }) catch return;
     writeAll(fd, header) catch return;
     if (head) return;
@@ -3372,11 +3373,14 @@ fn serveEmbedded(alloc: std.mem.Allocator, bundle: *const ui_embed.Bundle, req: 
         return;
     };
     const gz = e.gzipped and ui_embed.acceptsGzip(req);
-    var header_buf: [1024]u8 = undefined;
+    const html: ?[]u8 = if (std.mem.eql(u8, e.path, "index.html")) ui_embed.plain(e, alloc) catch return else null;
+    defer if (html) |h| alloc.free(h);
+    var guard_buf: [static_ui.headers_max]u8 = undefined;
+    var header_buf: [static_ui.headers_max + 1024]u8 = undefined;
     const header = std.fmt.bufPrint(&header_buf, "HTTP/1.1 200 OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}{s}{s}{s}Connection: close\r\n\r\n", .{
-        e.mime,                                       if (gz) e.bytes.len else e.size,
-        if (gz) "Content-Encoding: gzip\r\n" else "", if (e.gzipped) "Vary: Accept-Encoding\r\n" else "",
-        static_ui.headers,                            static_ui.cacheControl(e.path),
+        e.mime,                                         if (gz) e.bytes.len else e.size,
+        if (gz) "Content-Encoding: gzip\r\n" else "",   if (e.gzipped) "Vary: Accept-Encoding\r\n" else "",
+        static_ui.headersFor(&guard_buf, e.path, html), static_ui.cacheControl(e.path),
     }) catch return;
     writeAll(fd, header) catch return;
     if (head) return;
@@ -3485,11 +3489,11 @@ fn serveFileDownload(alloc: std.mem.Allocator, cfg: ServerConfig, req: []const u
 
 const static_api_names = access.api_roots;
 
-fn rootSpaIndex(alloc: std.mem.Allocator, io: std.Io, asset: static_ui.Asset) !?[]u8 {
+fn rootSpaIndex(alloc: std.mem.Allocator, io: std.Io, asset: static_ui.Asset) ![]u8 {
     const data = try alloc.alloc(u8, @intCast(asset.size));
     defer alloc.free(data);
     const n = try asset.file.readPositionalAll(io, data, 0);
-    return static_ui.rootIndex(alloc, data[0..n]);
+    return try static_ui.rootIndex(alloc, data[0..n]) orelse try alloc.dupe(u8, data[0..n]);
 }
 
 fn serveRequest(alloc: std.mem.Allocator, cfg: ServerConfig, req: []const u8, fd: libc.fd_t) void {
@@ -5324,6 +5328,9 @@ test "external UI serves assets and SPA fallback without exposing paths or bypas
         .{ "GET /", "200", "Cross-Origin-Embedder-Policy: require-corp" },
         .{ "GET /", "200", "Content-Security-Policy: default-src 'self'" },
         .{ "GET /", "200", "img-src 'self' data: blob:" },
+        .{ "GET /", "200", "script-src 'self' 'sha256-OZs6Qf+sET2M/ahS8LgYYRSsX9fZx3gKROsAJUAdHlQ='; " }, // the script as it is sent, rooted
+        .{ "GET /chat/saved", "200", "script-src 'self' 'sha256-OZs6Qf+sET2M/ahS8LgYYRSsX9fZx3gKROsAJUAdHlQ='; " },
+        .{ "GET /app.js", "200", "script-src 'self'; " },
         .{ "GET /missing.js", "404", "" },
         .{ "GET /../outside.js", "400", "" },
         .{ "GET /%2e%2e/outside.js", "400", "" },
@@ -5420,6 +5427,7 @@ test "embedded UI: gzip when accepted, inflated otherwise, SPA fallback, caching
         .{ "GET /", "200", "<base href=\"/\">" },
         .{ "GET /", "200", "Content-Security-Policy: default-src 'self'" },
         .{ "GET /", "200", "img-src 'self' data: blob:" },
+        .{ "GET /", "200", "script-src 'self' 'sha256-d2IjYtT3DHR7eB3Lvbx8gx256pOW68piX1bcVK05Mfg='; " },
         .{ "GET /chat/abc?x=1", "200", "Cache-Control: no-cache" },
         .{ "GET /licenses/llama-ui.txt", "200", "MIT License" },
         .{ "HEAD /licenses/llama-ui.txt", "200", "Content-Length: 24\r\n" },

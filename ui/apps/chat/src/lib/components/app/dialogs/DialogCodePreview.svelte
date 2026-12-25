@@ -13,13 +13,17 @@
 
 	let iframeRef = $state<HTMLIFrameElement | null>(null);
 
+	// ZInC: not srcdoc, which takes over this page's policy (no inline scripts); preview.html has its own
 	$effect(() => {
-		if (!iframeRef) return;
-		if (open) {
-			iframeRef.srcdoc = code;
-		} else {
-			iframeRef.srcdoc = '';
-		}
+		const frame = iframeRef;
+		const html = code;
+		if (!frame || !open) return;
+		const send = (e: MessageEvent) => {
+			if (e.source === frame.contentWindow && e.data === 'preview-ready') frame.contentWindow?.postMessage(html, '*');
+		};
+		addEventListener('message', send);
+		frame.src = './preview.html';
+		return () => removeEventListener('message', send);
 	});
 
 	function handleOpenChange(nextOpen: boolean) {
