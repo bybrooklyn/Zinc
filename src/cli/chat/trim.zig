@@ -156,6 +156,11 @@ pub fn reply(c: *Chat, sink: turn.Sink) !turn.Reply {
     defer ar.deinit();
     var look: Looking = .{ .sink = sink, .io = c.io, .t0 = wire.ms(c.io) };
     const held = x.logins(ar.allocator(), .{ .ctx = &look, .f = Looking.stop }) catch |e| return if (e == error.Interrupted) @import("../providers/conn.zig").stopped(c.gpa) else e;
+    // (in a folder that is no project the chat works in several: their logins are known from when it went in)
+    if (c.coder) |k| if (k.ground) |g| for (g.rooms.items) |r| {
+        const in = @import("../providers/hold.zig").inProject(ar.allocator(), c.io, r.project.root, .{ .ctx = &look, .f = Looking.stop }) catch |e| return if (e == error.Interrupted) @import("../providers/conn.zig").stopped(c.gpa) else e;
+        if (x.far()) try c.convo.know(in.values);
+    };
     if (look.told) if (sink.waits) |f| f(sink.ctx, "");
     try c.convo.know(held.values);
     try c.convo.meet(x.by, c.eng.remote.project, x.effort(c.convo.think), x.usual());
