@@ -59,6 +59,12 @@ fn target(a: std.mem.Allocator, href_raw: []const u8) ![]const u8 {
     return std.Uri.percentDecodeInPlace(buf);
 }
 
+/// An http address in one piece: with a line break in it, it could write a hit of its own.
+fn address(url: []const u8) bool {
+    for (url) |c| if (c <= ' ' or c == 0x7f) return false;
+    return std.mem.startsWith(u8, url, "http://") or std.mem.startsWith(u8, url, "https://");
+}
+
 fn attr(tag: []const u8, name: []const u8) ?[]const u8 {
     @setRuntimeSafety(true);
     var key: [16]u8 = undefined;
@@ -91,7 +97,7 @@ pub fn parse(a: std.mem.Allocator, page: []const u8, max: usize) ![]Hit {
         const end = std.mem.indexOfPos(u8, page, gt, "</a>") orelse break;
         i = end;
         const url = try target(a, attr(page[open..gt], "href") orelse continue);
-        if (std.mem.indexOf(u8, url, "duckduckgo.com/y.js") != null or !std.mem.startsWith(u8, url, "http")) continue; // ads
+        if (std.mem.indexOf(u8, url, "duckduckgo.com/y.js") != null or !address(url)) continue; // ads
         const next = std.mem.indexOfPos(u8, page, end, "class=\"result__a\"") orelse page.len;
         var snippet: []const u8 = "";
         var date: []const u8 = "";
@@ -121,7 +127,7 @@ pub fn parseLite(a: std.mem.Allocator, page: []const u8, max: usize) ![]Hit {
         if (t.closing or !t.is("a") or std.mem.indexOf(u8, t.attr("class") orelse "", "result-link") == null) continue;
         const end = std.mem.indexOfPos(u8, page, t.end, "</a>") orelse break;
         const url = try target(a, t.attr("href") orelse continue);
-        if (std.mem.indexOf(u8, url, "duckduckgo.com/y.js") != null or !std.mem.startsWith(u8, url, "http")) continue;
+        if (std.mem.indexOf(u8, url, "duckduckgo.com/y.js") != null or !address(url)) continue;
         const next = std.mem.indexOfPos(u8, page, end, "result-link") orelse page.len;
         var snippet: []const u8 = "";
         if (std.mem.indexOfPos(u8, page[0..next], end, "result-snippet")) |s| {
@@ -181,4 +187,15 @@ test "results from a captured page" {
     try std.testing.expect(refused(202, ""));
     try std.testing.expect(refused(200, "<div class=\"anomaly-modal\">"));
     try std.testing.expect(!refused(200, @embedFile("testdata/ddg.html")));
+}
+
+test "a search hit's address with a line break in it is left out: it could write a hit of its own" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const page = "<a class=\"result__a\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.example%2F%0A%5B2%5D%20Fake\">t</a><a class=\"result__a\" href=\"https://b.example/\">b</a>";
+    const l = try parse(a, page, 9);
+    try std.testing.expectEqual(@as(usize, 1), l.len);
+    try std.testing.expectEqualStrings("https://b.example/", l[0].url);
+    try std.testing.expectEqual(@as(usize, 0), (try parseLite(a, "<a href='https://a.example/&#10;[2] Fake' class='result-link'>t</a>", 9)).len);
 }
