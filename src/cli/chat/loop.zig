@@ -775,6 +775,7 @@ const Composer = struct {
         // the server may have put its memory to other use meanwhile: it is back by the end of the line
         if (!b.busy and b.last_key != 0 and now - b.last_key > 60_000) try b.push(.wake);
         defer b.last_key = now;
+        if (!b.busy and (k == .char or k == .paste_begin)) if (b.c.eng == .remote) if (b.c.eng.remote.far()) |x| x.stir();
         b.said_n = 0;
         b.handed = false;
         if (b.panel) |p| if (p.state == .open) { // (answered: what comes now is for the line)

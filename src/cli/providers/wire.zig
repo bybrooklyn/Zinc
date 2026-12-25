@@ -2,7 +2,7 @@
 //! deadline and cannot be broken off: here a timer races the connection, and a second thread
 //! shuts the socket when the user stops it or nothing came for too long. Redirects are not
 //! followed: a key would go along to the other address. Connections are kept for the next request
-//! (pool.zig).
+//! (pool.zig), and one can be opened ahead of it.
 const std = @import("std");
 const pc = @import("../../sys/pc.zig");
 const libc = pc.c;
@@ -49,12 +49,14 @@ pub const Error = error{ Interrupted, Timeout, Unreachable, NotSafe, BrokenOff, 
 pub const Wire = struct {
     http: http.Client,
     pool: Pool = .{},
+    ahead: @import("ahead.zig").Ahead = .{},
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) Wire {
         return .{ .http = .{ .allocator = gpa, .io = io } };
     }
 
     pub fn deinit(w: *Wire) void {
+        w.ahead.end(w.http.io);
         w.pool.forget(&w.http, null);
         w.http.deinit();
     }
@@ -66,6 +68,7 @@ pub const Wire = struct {
         if (uri.host == null) return error.BadAddress;
         var name: [max_name]u8 = undefined;
         const place: Place = try .of(uri, &name);
+        w.ahead.rest(w.http.io);
         var heard = false;
         if (w.pool.take(&w.http, place.key)) |c| {
             if (w.once(a, uri, &place, c, q, &heard, to)) |_| return else |e| if (e != error.BrokenOff or heard) return e;

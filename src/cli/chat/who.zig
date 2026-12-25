@@ -74,7 +74,10 @@ pub const Who = struct {
 
         fn give(ctx: *anyopaque, _: Allocator, _: bool, stop: ?wire.Stop) anyerror![]const u8 {
             const l: *Late = @ptrCast(@alignCast(ctx));
-            l.mu.lockUncancelable(l.w.io);
+            while (!l.mu.tryLock()) { // (it is being looked up while the user writes, and may wait for them)
+                if (stop) |s| if (s.now()) return error.Interrupted;
+                l.w.io.sleep(.fromMilliseconds(10), .awake) catch return error.Interrupted;
+            }
             defer l.mu.unlock(l.w.io);
             if (l.key) |k| return k;
             var keys = l.w.keys;
