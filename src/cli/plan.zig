@@ -112,7 +112,7 @@ fn dryPlan(io: std.Io, gpa: std.mem.Allocator, w: placement.Want, vram: ?u64, ra
     if (shared.chip != null) try out.writeAll("zn: this graphics chip uses the PC's memory: its part and the RAM below are one and the same\n");
     try placement.format(p, out);
     try longLine(p, out);
-    try @import("../engine/xtier_plan.zig").table((p.xcache_mb << 20) + p.xres_bytes, v != null, out);
+    if (shared.chip != null) try shared.table(out) else try @import("../engine/xtier_plan.zig").table((p.xcache_mb << 20) + p.xres_bytes, v != null, out);
     if (engine.ram_budget.effective()) |n| {
         const pp: engine.ram_budget.Params = .{ .trunk_on_gpu = gpu };
         if (engine.ram_budget.split(placement.qwen4, n, w.ctx, pp)) |b| try engine.ram_budget.format(b, engine.ram_budget.fitAt(b, placement.qwen4.conv_tok + placement.qwen4.keys_tok), out) else |_| try engine.ram_budget.refusal(placement.qwen4, n, pp, out);

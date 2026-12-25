@@ -29,13 +29,7 @@ pub fn look(on: bool, ordinal: c_int) void {
     chip = null;
     hal.ram_left = null;
     if (hal.metal or !on or hal.Backend.deviceCount() <= 0 or !hal.vulkan()) return;
-    const V = @import("../gpu/vulkan.zig").Backend;
-    const at = if (ordinal >= 0) ordinal else blk: {
-        var buf: [16]hal.Cand = undefined;
-        const cs = V.candidatesInto(&buf);
-        break :blk cs[hal.pickVulkan(cs).idx orelse return].ordinal;
-    };
-    const f = vk.of(at) orelse return;
+    const f = vk.of(hal.vulkanOrdinal(ordinal) orelse return) orelse return;
     if (!f.sharesRam()) return;
     chip = .{ .carved = carvedOut(&f) };
     hal.ram_left = left;
@@ -98,12 +92,34 @@ pub fn plan(z: Sizes, c: Chip, gpu_free: u64, ram: u64, w: Want) Plan {
     return p;
 }
 
-const t = std.testing;
 const q = placement.qwen4;
 
+/// Experts the chip holds.
 fn onGpu(p: Plan) usize {
     return p.xres_layers * q.experts + p.xcache_total;
 }
+
+/// The share of the experts (percent) a PC with `total` GB of RAM holds on such a chip: about 3 GiB
+/// taken by the system, half of the RAM open to the GPU (Linux's default), or all of it.
+fn share(total: u64, all: bool) usize {
+    const ram = total * GiB -| 3 * GiB;
+    const p = plan(q, .{ .carved = GiB / 2 }, if (all) total * GiB else total * GiB / 2, ram, .{});
+    return if (p.trunk_fits) onGpu(p) * 100 / (q.layers * q.experts) else 0;
+}
+
+/// zn plan: PCs by their RAM, as xtier_plan.table for a card with memory of its own.
+pub fn table(out: *std.Io.Writer) !void {
+    try out.writeAll("how many of the experts such a chip holds, where it may use half of the RAM (Linux's default) or more, on a PC with\n");
+    for ([_]u64{ 16, 24, 32, 64 }) |n| {
+        const half = share(n, false);
+        const all = share(n, true);
+        try out.print("  {d} GB of RAM: {d}%", .{ n, half });
+        if (all > half) try out.print(", with more of the RAM open to it {d}%", .{all});
+        try out.writeAll(if (half < 100 and all < 100) "; the rest is read from the file\n" else "\n");
+    }
+}
+
+const t = std.testing;
 
 test "a chip with room for the whole model holds every expert, and nothing of it twice" {
     const w: Want = .{ .ctx = 1 << 20, .sessions = 3 };
@@ -148,6 +164,19 @@ test "what the chip may still take: the BIOS's part first, then what the RAM has
     try t.expectEqual(8 * GiB - reserve, freeOf(GiB / 2, 3 * GiB, 8 * GiB)); // (what it took is not in `avail` any more)
     try t.expectEqual(@as(u64, 0), freeOf(0, 3 * GiB, GiB)); // programs took the rest: nothing, no wrap
     try t.expectEqual(90 * GiB, freeOf(96 * GiB, 6 * GiB, GiB));
+}
+
+test "zn plan's table: more RAM never holds less, 64 GB holds all" {
+    var buf: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try table(&w);
+    var last: usize = 0;
+    for ([_]u64{ 16, 24, 32, 64, 128 }) |n| {
+        try t.expect(share(n, false) >= last and share(n, true) >= share(n, false));
+        last = share(n, false);
+    }
+    try t.expect(share(64, false) == 100 and share(32, false) < 100);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "64 GB of RAM: 100%\n") != null);
 }
 
 test "what is asked for by name still holds" {
