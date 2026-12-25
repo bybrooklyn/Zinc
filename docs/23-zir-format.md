@@ -84,6 +84,9 @@ read it, because its chat format is built in (`src/tok/chat.zig`). `verify` igno
 | `arch.qwen4_moe`, `experts.q4zb1`, `codec.*` | as in stage 1 |
 | `experts.rot1` | the experts' inputs are Hadamard-rotated (`rot.zig`); the entry's `q4zb.rot_seed` (16 hex) is the header's seed. The GPTQ+rotation file (today's `experts-mix128k.q4x`) needs it |
 | `experts.plan1` | per-layer formats (a version 2 header); `q4zb.plan` lists each layer's `"gate_up/down"` (`bp2 bp3 q4 q8`) and the layout's size follows it |
+| `experts.each1` | formats that differ inside a layer (a version 4 header), never together with `plan`; `q4zb.each` has a string for each layer with a character for each expert, both of its halves alike: `3` tcq3r, `4` tcq4. `zir verify` compares it with the table behind the experts file's header. tcq3 files, and any other formats side by side in a layer, are refused by `zir build` |
+| `experts.tcq3r`, `experts.tcq4` | experts in a 3-bit or 4-bit trellis along a row |
+| `a newer zn, this one is too old` | no feature: it stands first in a package with trellis experts, because zn 1.1 stops at the first name it does not know and prints it |
 | `ple.hot1` | PLE row tables hold marked hot rows (`rowq.markHot`) that point into BF16 side rows |
 
 A new expert format (the trellis `tcqs7`, not on main yet) gets its own capability in
