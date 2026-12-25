@@ -94,6 +94,7 @@ pub fn report() void {
     if (routed[1] > 0) std.debug.print(" (streamed experts routed {d} of {d}, {d:.2} GB copied)", .{ routed[0], routed[1], @as(f64, @floatFromInt(routed[2])) / 1e9 });
     std.debug.print("\n", .{});
     @import("pool_prof.zig").report("the prompt");
+    if (@import("xtier.zig").current) |t| @import("xpaged_look.zig").report(t);
     t0 = 0;
 }
 

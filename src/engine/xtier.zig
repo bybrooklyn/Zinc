@@ -13,6 +13,7 @@ const wn_mod = @import("willneed.zig");
 const warm = @import("warm.zig");
 const xpaged = @import("xpaged.zig");
 const os = @import("../sys/os.zig");
+pub const look = @import("xpaged_look.zig");
 
 pub const Tiers = struct {
     layers: []const bpx.Layer,
@@ -154,7 +155,9 @@ pub const Tiers = struct {
         const ne = t.layers[0].gu.len;
         for (sel) |e| if (e < ne) {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);
-            if (t.passing(li * ne + e) and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
+            const first = t.passing(li * ne + e);
+            if (t.paged != null) look.count(@atomicLoad(bool, &t.hot[li * ne + e], .monotonic), first);
+            if (first and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
         };
         if (t.ahead) |a| a.wake();
     }
@@ -581,6 +584,7 @@ pub fn stop() void {
     const t = current orelse return;
     while (!t.mu.tryLock()) std.Thread.yield() catch {};
     t.mu.unlock();
+    look.report(t);
     if (t.ahead) |a| a.stop(); // (it reads the file by its own handle, and the list of layers)
     t.ahead = null;
 }
