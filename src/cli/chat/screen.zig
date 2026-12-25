@@ -72,6 +72,10 @@ pub const Screen = struct {
     owed: bool = false, // ... which the new line has not got yet
     top: ?usize = null, // the first row shown; null: the newest rows
     low: bool = false, // few rows stand right above the box, not at the top of the window
+    /// While the newest rows show: the first one of them never lies before this one. What went up does
+    /// not come down again when the box takes fewer rows; the text goes on into those.
+    base: usize = 0,
+    floor: usize = 0, // the same for a moment (dock.zig)
     mark: ?[2]Spot = null, // from where the button went down to where it is
     drawn: std.ArrayList(Shown) = .empty,
     high: usize = 0, // the window's rows when it was drawn (0: nothing of it stands)
@@ -375,6 +379,7 @@ pub const Screen = struct {
         const top = for (s.rows.items, 0..) |r, k| {
             if (r.to >= keep orelse 0) break k;
         } else 0;
+        s.base = @min(s.base, top);
         s.top = if (top >= s.total() -| s.high) null else top;
     }
 
@@ -518,6 +523,8 @@ pub const Screen = struct {
         for (s.rows.items) |*r| r.* = .{ .line = r.line - @as(u32, @intCast(cut)), .from = r.from - @as(u32, @intCast(cut)), .to = r.to - @as(u32, @intCast(cut)) };
         if (s.top) |t| s.top = t -| n;
         s.mark = null;
+        s.base -|= n;
+        s.floor = 0;
         s.at -= @intCast(n);
     }
 
@@ -530,6 +537,8 @@ pub const Screen = struct {
         s.top = if (keep) |k| for (s.rows.items, 0..) |r, i| {
             if (r.to >= k) break i;
         } else null else null;
+        s.base = 0;
+        s.floor = 0;
         s.mark = null;
         s.forget();
     }
@@ -540,14 +549,21 @@ pub const Screen = struct {
         s.high = 0;
     }
 
-    /// Rows, with the empty one where the next line will go.
+    /// Rows, with an empty one behind them, also while the last line is still being written: what
+    /// stands under the text does not move when that ends.
     pub fn total(s: *const Screen) usize {
-        return s.rows.items.len + @intFromBool(s.b.items.len == 0 or s.b.items[s.b.items.len - 1] == '\n');
+        return s.rows.items.len + 1;
+    }
+
+    /// The first row of a window of `h` rows that shows the newest.
+    pub fn topmost(s: *const Screen, h: usize) usize {
+        const n = s.total();
+        return @max(@min(@max(s.base, s.floor), n - 1), n -| h);
     }
 
     pub fn scroll(s: *Screen, by: isize, h: usize) void {
         const end = s.total() -| h;
-        const to = @as(isize, @intCast(@min(s.top orelse end, end))) + by;
+        const to = @as(isize, @intCast(@min(s.top orelse s.topmost(h), end))) + by;
         s.top = if (to >= end) null else @intCast(@max(to, 0));
     }
 
@@ -564,7 +580,7 @@ pub const Screen = struct {
             s.top = null; // (the box took fewer rows: the newest shows, and what comes is followed)
         };
         // (few rows stand at the top of the window, or, `low`, right above the box)
-        const at = @as(isize, @intCast(@min(s.top orelse end, end))) - @as(isize, @intCast(if (s.low) h -| n else 0));
+        const at = if (s.low) @as(isize, @intCast(@min(s.top orelse end, end))) - @as(isize, @intCast(h -| n)) else @as(isize, @intCast(s.top orelse s.topmost(h)));
         const all = @max(s.high, h);
         while (s.drawn.items.len < all) try s.drawn.append(s.gpa, .{});
         const d = s.drawn.items;
@@ -822,12 +838,12 @@ test "screen: lines are wrapped by what they are, again in another window, and c
     var past: std.ArrayList(u8) = .empty;
     const T = struct {
         fn see(x: *Screen, y: Allocator, want: []const []const u8) !void {
-            var f: cells.Fake = try .init(y, x.width, want.len);
+            var f: cells.Fake = try .init(y, x.width, want.len + 1); // (an empty row stands under them)
             var o: std.ArrayList(u8) = .empty;
             defer o.deinit(std.testing.allocator);
             var pen: cells.Pen = .{};
             x.forget();
-            try x.draw(&o, &pen, want.len);
+            try x.draw(&o, &pen, want.len + 1);
             try f.feed(o.items);
             for (want, 0..) |w, i| try std.testing.expectEqualStrings(w, try f.line(i));
         }

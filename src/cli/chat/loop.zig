@@ -173,6 +173,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (c.asks) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, "/model zinc") } }); // (it asks before it starts anything)
     for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, s) } });
     if (c.own_start == .now) try begin.first(c, .now); // (it asks nothing: the bar is in the first picture)
+    b.dock.shared = @import("builtin").os.tag != .windows; // (nothing wakes the thread there)
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
     // what is asked of a provider first is which logins are in the project: known before the first message is written
     if (!@import("builtin").is_test and c.eng == .remote) if (c.eng.remote.far()) |x| if (x.root.len > 0) @import("../providers/hold.zig").ahead(c.io, x.root);
@@ -244,6 +245,8 @@ const Composer = struct {
     shine: theme.Shine = .{},
     cond: std.Io.Condition = .init,
     busy: bool = false,
+    asked: bool = false, // ... with a message, no command,
+    quiet: i64 = 0, // and since then with nothing that is worth a word
     pace: Pace = .{},
     since: i64 = 0, // when the exchange began
     glide: Glide = .{}, // Zinc's own model on its way (begin.zig)
@@ -423,6 +426,8 @@ const Composer = struct {
                 if (x == .line) b.reads = false;
                 b.busy = true;
                 b.since = term.nowMs();
+                b.quiet = b.since;
+                b.asked = x == .line and cmds.parse(x.line.shown) == null;
                 return x;
             }
             if (b.eof) return null;
@@ -468,8 +473,11 @@ const Composer = struct {
         b.asked_for = p.own and b.handed;
         b.typing = if (b.asked_for) now else if (now - b.last_key < 700) b.last_key + 700 else now + 200;
         b.panel = p;
+        term.ring(); // (it stands there at once)
         defer {
             b.panel = null;
+            b.quiet = term.nowMs();
+            term.ring(); // (the line is back at once)
             if (p.pasting) { // the rest of it comes yet: text for the line, no keys
                 b.ed.pasting = true;
                 b.ed.paste_at = b.ed.cur;
@@ -501,6 +509,8 @@ const Composer = struct {
             return b.titled();
         }
         if (s == .done and b.waiting.any()) return; // the next message is taken at once
+        b.asked = false;
+        b.quiet = now;
         const long_one = b.turn_at > 0 and now - b.turn_at > notify.min_ms;
         b.turn_at = 0;
         const halted = b.stop.load(.acquire); // (the user did that)
@@ -548,14 +558,18 @@ const Composer = struct {
         var buf: [4096]u8 = undefined;
         var sb: info.Bar = .{};
         var fresh = true; // nothing is drawn yet: no waiting for a key
+        defer {
+            b.dock.lock();
+            b.dock.shared = false;
+            b.dock.unlock();
+        }
         var fed: i64 = 0; // the last byte
         var shown: i64 = 0; // the last picture
         var still: Still = .{};
         while (!b.quit.load(.acquire)) {
             var eof = false;
             b.dock.lock();
-            // between two pictures, while nothing is typed: the bar moves in more of them
-            const beat: i32 = if (b.far) 125 else if (b.glide.on) 40 else 80;
+            const beat = b.rhythm();
             const due = b.dock.due() orelse long;
             const idle = still.wait(b.atRest(), b.nap(), beat);
             const soon: i32 = if (b.clicked != null) @intCast(std.math.clamp(b.open_at - term.nowMs(), 0, 250)) else long;
@@ -622,8 +636,9 @@ const Composer = struct {
             const rest = b.atRest() and (if (b.jobs()) |s| s.running() == 0 else true);
             const says = sb.hash();
             if (still.holds(rest, says, n > 0 or typed or resized or filled or b.dock.due() != null)) continue;
-            // (far: new words and the wheel wait for the next picture; the figures alone are no reason for one)
-            if (more or (b.pasting() and now - shown < 500) or (b.far and !typed and b.dock.due() != 0 and now - shown < beat)) continue;
+            // (new words wait for the next picture; far away the wheel does too, and the figures alone are no reason for one)
+            const later = if (b.far) b.dock.due() != 0 and now - shown < beat else b.dock.soon() and now - shown < beat;
+            if (more or (b.pasting() and now - shown < 500) or (!typed and !resized and !filled and later)) continue;
             b.draw(&sb);
             shown = now;
             still.drawn(rest, says);
@@ -694,6 +709,16 @@ const Composer = struct {
     }
 
     const long = 10_000; // ms
+
+    /// Something goes on that is worth a word. Most commands are over before one could read it.
+    fn works(b: *const Composer, now: i64) bool {
+        return b.busy and (b.asked or b.turn_at != 0 or now - b.quiet > 300);
+    }
+
+    /// ms between two pictures while nothing is typed and no words come. The bar moves in more of them.
+    fn rhythm(b: *const Composer) i32 {
+        return if (b.far) 125 else if (b.glide.on) 40 else 80;
+    }
 
     /// Nothing goes on that shows.
     fn atRest(b: *const Composer) bool {
@@ -1092,6 +1117,7 @@ const Composer = struct {
         if (try b.atOnce(t)) return true;
         const l = try b.ed.lift();
         errdefer l.deinit(gpa);
+        b.dock.still();
         try b.push(.{ .line = l });
         b.handed = true;
         return true;
@@ -1718,6 +1744,7 @@ const Composer = struct {
         const held = b.heldBack(&hw.writer, &v);
         v.sent = hw.written();
         if (b.panel) |p| {
+            v.own = p.own;
             if (now >= b.typing) {
                 const d = p.draw(&pb.writer, b.dock.cols, b.dock.rows -| 6, b.dock.color) catch return;
                 v.panel = pb.written();
@@ -1728,13 +1755,14 @@ const Composer = struct {
                 v.now = if (b.slip) "The question has only just come up" else "A question is next";
                 v.hint = if (b.slip) "answer once more" else "when you stop typing";
             }
-        } else if (b.busy and !b.ending(now)) {
+        } else if (b.works(now) and !b.ending(now)) {
             // (Esc does the nearest thing first: a chat that is scrolled up goes down, a side answer closes)
             const stops = !b.c.whole.load(.acquire) and b.dock.below() == 0 and b.under.on == null and (b.btw == null or b.btw.?.state == .none);
             const waits = b.waiting.lines() > 0;
             v.empty = if (b.eof) "ctrl+c closes it now" else if (waits) (if (stops) "up changes what waits" ++ text.sep ++ "esc stops the work and sends it" else "up edits what waits") else "Add a message";
             v.thought = sb.thought();
             v.tail = sb.tail();
+            v.deep = if (b.dock.rows < 20) 0 else 3;
             v.spin = b.turn(now);
             const what = if (b.stop.load(.acquire)) "Ending the step" else if (b.eof) "Finishing this step, then it closes" else sb.now();
             v.now = b.steady(what, now);
@@ -1763,6 +1791,8 @@ const Composer = struct {
         } else {
             b.was_busy = false;
             // a message that is not taken up at once never stands there without a word
+            // (and one that is does not stand there first as if it had to wait)
+            if (!held and b.waiting.any() and (b.held_at == 0 or now - b.held_at < 150)) v.waiting = &.{};
             if (held) {
                 if (b.held_at == 0) b.held_at = now;
                 v.spin = b.turn(now);
@@ -2913,6 +2943,32 @@ const Typed = struct {
         return x.b.ed.line();
     }
 };
+
+test "chat composer: a message that is taken at once does not wait first, and a command that is over at once is no work" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    try x.keys_("hello\r");
+    try std.testing.expect(!x.shows("queued") and b.waiting.any());
+    b.held_at = term.nowMs() - 500; // nobody takes it
+    try std.testing.expect(x.shows("queued"));
+    const m = b.next().?;
+    defer m.line.deinit(b.c.gpa);
+    try std.testing.expect(b.busy and x.shows("Add a message"));
+    b.busy = false;
+    b.held_at = 0;
+    try x.keys_("/usage\r");
+    const c = b.next().?;
+    defer c.line.deinit(b.c.gpa);
+    try std.testing.expect(b.busy and !x.shows("Add a message") and x.shows("Ask for a change"));
+    b.quiet -= 1000; // it takes long
+    try std.testing.expect(x.shows("Add a message"));
+    b.quiet = term.nowMs();
+    b.turn_at = 1; // or a model works
+    try std.testing.expect(x.shows("Add a message"));
+    b.turn_at = 0;
+}
 
 test "chat composer: at the start Tab goes into the chats over the line, Enter opens one; what is typed is always for the line" {
     var x: Typed = undefined;
