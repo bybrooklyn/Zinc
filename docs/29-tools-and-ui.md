@@ -532,7 +532,9 @@ terminal's process, not in the server.
   a still of the chat, taken at each step), and `/exit` ends the chat after the step. The other commands
   wait for the end. What waits stands over the line (waiting.zig). Up takes the last one back into the line,
   and those before it; Enter keeps the change, an emptied one is dropped, Esc leaves it as it was.
-  The one being changed is not sent. Esc on an empty line stops the work and sends what waits.
+  The one being changed is not sent. Esc on an empty line stops the work and sends what waits. When a
+  message gets no answer, what waited behind it is not sent into that: it stands in the line, as one
+  message, until you send it, and a command among it, with what comes after, waits for your next one.
 - `/clear` leaves a job in the background running. Its end is a dim line in the new chat, whose model hears
   nothing of it; the model of the old one does when `/undo` brings that back.
 - `/btw question` asks something beside the work, also while it goes on (btw.zig): a request of its
@@ -579,6 +581,13 @@ terminal's process, not in the server.
 - While the server it started loads the model, `zn chat` shows how far that is, and keeps what is typed.
 - The model cannot write an em or en dash in its answers: their tokens are left out while it samples
   (tok/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.
+- Whatever a turn waits for has its words in the live line, and Esc ends the wait: who is asked
+  ("Waiting for Anthropic"), a hook of yours, the look at the project for `/undo`, a page, the seconds
+  until a busy provider is asked again. When nothing more comes of an answer that had begun it says for
+  how long. While nothing comes from Zinc's own server it is asked beside it how it is (pulse.zig): it
+  works for another chat first, the model is still coming into memory, or it does not answer, and after 90
+  seconds of that the turn ends with what to do. A web page where an answer belongs, from a proxy, a
+  firewall or the sign-in of a Wi-Fi, is told as that.
 - `/copy` puts the last answer or one of its code blocks on the clipboard, without margin or line
   breaks of ours (clip.zig). Over ssh it is the clipboard of the computer you sit at: the terminal sets it
   (OSC 52). In tmux, `tmux load-buffer -w` and the wrapped sequence go along: one of `set-clipboard`
@@ -600,8 +609,8 @@ terminal's process, not in the server.
 - A request that breaks (the server went away, the reply was cut off) is asked again by itself, twice
   at most and never after the server ran a tool for it. A server that restarts is waited for, 90
   seconds; Esc ends that. In stream-json a line of the type `again` says that the reply begins anew.
-- When that does not help, what was done stays, and `/retry` asks again from there. A message that was refused leaves the chat, so that it is not in the
-  way of the next one; `/retry` sends it once more, `/undo` drops it. Both stay so after `/compact`, and when `/undo` takes a
+- When that does not help, what was done stays, and `/retry` asks again from there; without it the next message goes out with the one that got no answer. A
+  message that was refused for what is in it leaves the chat, so that it is not in the way of the next one; `/retry` sends it once more, `/undo` drops it. Both stay so after `/compact`, and when `/undo` takes a
   `/clear` back.
 - The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
   file and code tools do not: they work in the sandbox's folder.

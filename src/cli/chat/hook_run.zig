@@ -15,7 +15,7 @@ pub const Ask = struct {
     sink: ?turn.Sink = null, // null: nobody looks, and nobody breaks in
 };
 
-pub var told_ms: i64 = 250; // one that is quicker is not told
+pub var told_ms: i64 = 100; // one that is quicker is not told (the box waits a moment more, for flashes)
 
 const most_out = 1 << 20;
 const most_err = 1 << 16;

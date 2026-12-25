@@ -851,7 +851,7 @@ pub const Coder = struct {
 
         fn stop(ctx: *anyopaque) bool {
             const l: *Looks = @ptrCast(@alignCast(ctx));
-            if (!l.told and @import("term.zig").nowMs() - l.t0 > 300) {
+            if (!l.told and @import("term.zig").nowMs() - l.t0 > 100) {
                 l.told = true;
                 if (l.sink.tool_start) |f| f(l.sink.ctx, "Noting what the files are now, for /undo") catch {};
             }
