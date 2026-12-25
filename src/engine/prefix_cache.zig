@@ -99,6 +99,9 @@ pub const Cost = struct {
     }
 };
 
+/// The end of a system text goes to the disk as soon as it is read (serve, on a Mac's processor).
+pub var base_at_once = false;
+
 /// Where a reused prefix came from.
 pub const Source = enum { slot, shared, disk };
 
@@ -279,6 +282,13 @@ pub const Cache = struct {
         };
         std.debug.assert(bytesOf(&snap) == bytes);
         try c.insert(snap, tokens, kind);
+        c.keepBase(tokens);
+    }
+
+    /// Written at once, not only at a stop, where reading a system text takes a minute.
+    fn keepBase(c: *Cache, tokens: []const u32) void {
+        if (!base_at_once or !c.base) return;
+        if (c.find(tokens)) |e| c.spillOut(e, false);
     }
 
     /// putKind of a snapshot made already (a point inside a prefill chunk): taken, kept or not.
@@ -291,6 +301,7 @@ pub const Cache = struct {
             return e;
         };
         try c.insert(snap, tokens, kind);
+        c.keepBase(tokens);
     }
 
     /// Nothing to put: too short, or held already (its kind raised if this one outranks it).
@@ -413,10 +424,15 @@ pub const Cache = struct {
         return true;
     }
 
-    /// The pinned entry to the spill store, kept in memory (serve's stop: a restart reads it
-    /// back). Saving a conversation that extends it later supersedes the file.
+    /// What new chats start with to the spill store, kept in memory (serve's stop: a restart reads it
+    /// back): the pinned entry, and the end of the system text used last (zinc's own is another than
+    /// the pinned one). Saving a conversation that extends it later supersedes the file.
     pub fn spillPinned(c: *Cache) void {
-        for (c.entries.items) |e| if (e.kind == .pinned) c.spillOut(e, false);
+        var last: ?*Entry = null;
+        for (c.entries.items) |e| if (e.kind == .pinned) c.spillOut(e, false) else if (e.base and (last == null or e.used > last.?.used)) {
+            last = e;
+        };
+        if (last) |e| c.spillOut(e, false);
     }
 
     /// Chat `chat` goes on over these: what `prompt` starts with is its now.

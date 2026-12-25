@@ -707,6 +707,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     if (sched != null) @import("../server/warm_prompt.zig").kick(scfg) else @import("../server/warm_prompt.zig").now(scfg);
     loading.done();
     @import("gpu_back.zig").start(io, engine.offload.needed(&model) / 2 + (1 << 30), gpu != null, @import("running.zig").isOff(io, arena, home, "ZINC_GPU_RESTART", "gpu_restart"), if (scfg.restart == null) null else restartWhole);
+    @import("../engine/prefix_cache.zig").base_at_once = @import("../server/warm_prompt.zig").slow();
     const clean = try http.serve(gpa, scfg, out);
     // stopped (sys/shutdown.zig): streams ended at their next token, the queue got 503s;
     // the scheduler and the governor stop, then conversations are saved until a second
