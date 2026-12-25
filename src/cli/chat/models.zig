@@ -443,9 +443,15 @@ fn ready(c: *Chat, w: *Who) !bool {
         try c.note("{s} is not on this computer yet. To get it leave zinc and run zn setup, a 42 GB download.{s}", .{ w.ownName(), if (w.small) " This computer has little memory for it: it would run, but slowly." else "" });
         return false;
     }
-    var ar: std.heap.ArenaAllocator = .init(c.gpa);
-    defer ar.deinit();
-    if (try begin.pick(c, w, ar.allocator())) |no| try c.note("{s}", .{no});
+    switch (try @import("own_start.zig").run(c, w)) {
+        .up => if (try w.look(c.eng.remote)) return true,
+        .left => {
+            try c.note("{s} goes on starting. Pick it again in a moment.", .{w.ownName()});
+            return false;
+        },
+        .failed => {},
+    }
+    try c.note("{s}", .{if (w.why.len > 0) w.why else try std.fmt.allocPrint(w.ar.allocator(), "{s} runs, but does not answer. zn doctor looks for the reason.", .{w.ownName()})});
     return false;
 }
 

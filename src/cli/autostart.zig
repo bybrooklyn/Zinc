@@ -176,3 +176,41 @@ test "auto-start failure names the missing model dir, not the data dir" {
     try std.testing.expect(std.mem.indexOf(u8, said, "no-model-here") != null);
     try std.testing.expect(std.mem.indexOf(u8, said, "zn setup") != null);
 }
+
+test "auto-start: a port that another program has is told at once, and nothing is started" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (as above)
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const libc = @import("../sys/pc.zig").c;
+    const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    var sa: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    try std.testing.expect(libc.bind(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))) == 0 and libc.listen(fd, 16) == 0);
+    var len: libc.socklen_t = @sizeOf(@TypeOf(sa));
+    try std.testing.expectEqual(0, libc.getsockname(fd, @ptrCast(&sa), &len));
+    const T = struct {
+        var over: std.atomic.Value(bool) = .init(false);
+        fn hangsUp(x: libc.fd_t) void { // (some other program: it says nothing that is Zinc's)
+            while (!over.load(.acquire)) {
+                const c = libc.accept(x, null, null);
+                if (c < 0) return;
+                _ = libc.close(c);
+            }
+        }
+    };
+    T.over.store(false, .release);
+    const port = std.mem.bigToNative(u16, sa.port);
+    const th = try std.Thread.spawn(.{}, T.hangsUp, .{fd});
+    defer @import("../sys/pc.zig").closeListener(fd, port, th);
+    defer T.over.store(true, .release);
+    var outw: std.Io.Writer.Allocating = .init(a);
+    var errw: std.Io.Writer.Allocating = .init(a);
+    var why: []const u8 = "";
+    try std.testing.expect(!try ensureServer(io, a, root, .{ .data = try std.fmt.allocPrint(a, "{s}/.zinc", .{root}), .unit = "/nonexistent", .port = port }, root, &outw.writer, &errw.writer, .{ .exe_override = "/bin/false", .timeout_s = 10, .poll_ms = 100, .why = &why }));
+    try std.testing.expect(std.mem.indexOf(u8, why, "is taken by") != null and std.mem.indexOf(u8, why, "ZINC_PORT=") != null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".zinc/serve.log", .{}));
+}
