@@ -221,7 +221,7 @@ const days = [_][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursda
 const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
 /// "today 14:02", "yesterday 20:59", "Wednesday", "12 Nov", by the clock on the wall.
-fn onDay(a: Allocator, ms: i64, now: i64) ![]const u8 {
+pub fn onDay(a: Allocator, ms: i64, now: i64) ![]const u8 {
     const t = local(ms) orelse return "";
     const n = local(now) orelse return "";
     const ago = day(n) - day(t);

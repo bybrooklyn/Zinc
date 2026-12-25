@@ -49,6 +49,7 @@ pub const Key = union(enum) {
     page_up,
     page_down,
     mouse: Mouse, // on a screen of its own (screen.zig)
+    look, // Ctrl+X: the row that a right click opens (at_mouse.zig)
     clip, // a packet of the terminal's clipboard is whole (far_clip.zig)
 
     pub fn bytes(k: *const Key) []const u8 {
@@ -56,7 +57,7 @@ pub const Key = union(enum) {
     }
 };
 
-pub const Mouse = struct { what: enum { up, down, press, drag, release, move }, x: u16, y: u16 }; // up, down: the wheel; from 0
+pub const Mouse = struct { what: enum { up, down, press, drag, release, move, menu }, x: u16, y: u16 }; // up, down: the wheel; from 0
 
 /// "<0;12;5" and M or m: the left button and the wheel.
 fn mouse(p: []const u8, low: bool) ?Key {
@@ -68,7 +69,7 @@ fn mouse(p: []const u8, low: bool) ?Key {
         .mouse = .{
             .x = n[1] - 1,
             .y = n[2] - 1,
-            .what = switch (n[0] & ~@as(u16, 28)) { // (28: Shift, Alt, Ctrl)
+            .what = if ((n[0] == 2 or n[0] == 16) and !low) .menu else switch (n[0] & ~@as(u16, 28)) { // (28: Shift, Alt, Ctrl)
                 64 => .up,
                 65 => .down,
                 0 => if (low) .release else .press,
@@ -152,11 +153,11 @@ pub const Parser = struct {
                 if (x != null) return .clip;
                 return if (theme.parse(p.said[0..p.said_n])) |c| .{ .tone = c } else null;
             },
-            .ss3 => {
             .st => { // (that ESC was no key, also when the rest of it comes late)
                 p.state = if (b == '\\') .ground else .esc;
                 return if (b == '\\') null else p.feed(b);
             },
+            .ss3 => {
                 p.state = .ground;
                 return if (b == 'M') .enter else final(b, ""); // (Enter of the number pad)
             },
@@ -252,7 +253,8 @@ pub const Parser = struct {
             0x03 => .interrupt,
             0x04 => .eof,
             0x16 => .paste,
-            0x00, 0x11, 0x18, 0x1c...0x1e => null,
+            0x18 => .look,
+            0x00, 0x11, 0x1c...0x1e => null,
             0x20...0x7e => .{ .char = .{ .b = .{ b, 0, 0, 0 }, .n = 1 } },
             else => blk: {
                 const need = text.seqLen(b);

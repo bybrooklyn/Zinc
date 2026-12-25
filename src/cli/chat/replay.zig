@@ -118,7 +118,8 @@ fn user(c: *Chat, s: []const u8) !void {
     if (words.len > 0) {
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
-        return c.disp.said(try folded(c, ar.allocator(), words));
+        try c.disp.said(try folded(c, ar.allocator(), words));
+        return c.disp.keep(.{ .text = words, .mine = true });
     }
     if (std.mem.startsWith(u8, s, convo.job_mark)) return c.note("{s}", .{convo.jobLine(s)});
     if (!std.mem.startsWith(u8, s, convo.ran_mark ++ "$ ")) return;

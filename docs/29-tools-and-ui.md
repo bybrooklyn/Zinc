@@ -478,6 +478,18 @@ terminal's process, not in the server.
     cell the mouse goes over (mode 1003).
   - *Its clipboard* (far_clip.zig, OSC 5522): Ghostty 1.4 and kitty 0.45, also over ssh, where it is the one of
     the computer you sit at. See Ctrl+V below.
+- **A right click opens one row at the mouse** (at_mouse.zig), or ctrl+click: Copy, Info, Open. Copy takes what
+  is under it: what is marked, a link, the path of a file, the command of a line of work, a block of code, else
+  the answer or your message as it was written, with its Markdown (texts.zig keeps the last 512 KB for that).
+  The last row says which it was. Info is one row with the few figures that are known: who answered, how long
+  it took, tokens, speed or price; how a command went, how long, how many lines; size and day of a file. Open
+  does what a click does. A click takes a word, so do Left, Right and Enter; Esc or any other key closes it.
+  What it is about is found when it opens. Ctrl+X opens it for the last answer, where a terminal keeps the right
+  button for itself. Not in the terminal's own history, where it has the mouse.
+  - Ghostty hands the right button to a program that asked for the mouse, on a Mac and on Linux, and ctrl+click
+    on a Mac as ctrl and the left one; Shift and the right button open Ghostty's own menu. kitty and WezTerm hand
+    it over too, with Shift as the way past. tmux with its mouse mode on hands it to a program that asked for
+    the mouse. GNOME's terminals show their own menu beside it.
 - With nothing going on the chat sleeps: a key, the window's size, the end of a command in the background
   or another terminal wakes it at once, and by itself it looks only every ten seconds (for the branch).
 - **Over ssh** (`SSH_CONNECTION` or `SSH_TTY`) the words of an answer are drawn 30 times a second at
@@ -743,7 +755,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 | What is loaded | `/config`, `/skills`, `/memory`, `/mcp`, `/hooks`, `/plugins`, `/instructions` |
 | Stop and steer | Esc stops the work, Shift+Tab goes through Auto, Plan and Manual, Ctrl+B sends a running command to the background, Down goes into the subagents and jobs |
 | Look | Ctrl+O opens the last line of work, Ctrl+T the thinking, Ctrl+F the chat in your pager |
-| The line | Shift+Enter or Ctrl+J a new line, Ctrl+R search what you typed, Ctrl+G your editor, Ctrl+S put a draft away, Ctrl+V a picture, Ctrl+Z take an edit back, `@` a file, `!` a command of yours, `//` for a message that begins with `/` |
+| The line | Shift+Enter or Ctrl+J a new line, Ctrl+R search what you typed, Ctrl+G your editor, Ctrl+S put a draft away, Ctrl+V a picture, Ctrl+X copy or info of the last answer, Ctrl+Z take an edit back, `@` a file, `!` a command of yours, `//` for a message that begins with `/` |
 
 ### Errors (off; `ZINC_ERRORS=1` turns both parts on, to compare them with today's way)
 

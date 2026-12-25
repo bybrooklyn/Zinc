@@ -45,7 +45,7 @@ pub const Flow = struct {
     }
 
     /// The one that stands before a line. Without: as a terminal does it.
-    fn of(line: []const u8) Flow {
+    pub fn of(line: []const u8) Flow {
         var f: Flow = .{ .cut = true };
         if (!std.mem.startsWith(u8, line, "\x1b[")) return f;
         const n = seq(line);
@@ -57,6 +57,8 @@ pub const Flow = struct {
     }
 };
 pub const Spot = struct { row: usize, col: usize };
+/// Words that lie over the text, in one row of the window (at_mouse.zig).
+pub const Lay = struct { y: usize, x: usize, w: usize, s: []const u8 };
 const Shown = struct { s: std.ArrayList(u8) = .empty, known: bool = false }; // what stands in a row of the window
 
 pub const Screen = struct {
@@ -85,6 +87,7 @@ pub const Screen = struct {
     foot_n: usize = 0,
     over: [2]bool = .{ false, false }, // whether they stood there in the last picture
     more: bool = false, // text came since it was scrolled up
+    lay: ?Lay = null,
     drawn: std.ArrayList(Shown) = .empty,
     high: usize = 0, // the window's rows when it was drawn (0: nothing of it stands)
     at: isize = 0, // the row that stands in its first one
@@ -258,6 +261,58 @@ pub const Screen = struct {
     }
 
     /// The step that stands at a spot (0: none), and whether its row says that there is more.
+    /// `l` over the row in `tmp`. The colours of the text go on behind it.
+    fn laid(s: *Screen, l: Lay) !void {
+        const gpa = s.gpa;
+        var o: std.ArrayList(u8) = .empty;
+        defer o.deinit(gpa);
+        var on: std.ArrayList(u8) = .empty; // the colours at a place
+        defer on.deinit(gpa);
+        const t = s.tmp.items;
+        var col: usize = 0;
+        var k: usize = 0;
+        while (k < t.len) { // what stays before it
+            if (t[k] == 0x1b) {
+                const e = t[k..][0..seq(t[k..])];
+                try colour(gpa, &on, e);
+                try o.appendSlice(gpa, e);
+                k += e.len;
+                continue;
+            }
+            const j = text.next(t, k);
+            const w = text.seqWidth(t[k..j]);
+            if (col + w > l.x) break;
+            try o.appendSlice(gpa, t[k..j]);
+            col += w;
+            k = j;
+        }
+        try o.appendSlice(gpa, theme.reset);
+        try o.appendNTimes(gpa, ' ', l.x - col);
+        try o.print(gpa, "{s}{s}", .{ l.s, theme.reset });
+        while (k < t.len and col < l.x + l.w) { // what lies under it
+            if (t[k] == 0x1b) {
+                const e = t[k..][0..seq(t[k..])];
+                try colour(gpa, &on, e);
+                if (e[e.len - 1] != 'm') try o.appendSlice(gpa, e);
+                k += e.len;
+                continue;
+            }
+            const j = text.next(t, k);
+            col += text.seqWidth(t[k..j]);
+            k = j;
+        }
+        try o.appendNTimes(gpa, ' ', col -| (l.x + l.w)); // (half a wide letter)
+        try o.appendSlice(gpa, on.items);
+        try o.appendSlice(gpa, t[k..]);
+        s.tmp.clearRetainingCapacity();
+        try s.tmp.appendSlice(gpa, o.items);
+    }
+
+    fn colour(gpa: Allocator, on: *std.ArrayList(u8), e: []const u8) !void {
+        if (e[e.len - 1] != 'm') return;
+        if (std.mem.eql(u8, e, theme.reset)) on.clearRetainingCapacity() else try on.appendSlice(gpa, e);
+    }
+
     /// Whether it shows that a click there takes something: a file (they are blue), a link, the first line
     /// of a step or the one that says there is more of it.
     pub fn takes(s: *const Screen, a: Allocator, p: Spot) bool {
@@ -704,6 +759,7 @@ pub const Screen = struct {
             if (y == 0 and over[0]) try s.putAsked(head.?) else if (y + 1 == h and over[1]) {
                 try s.tmp.appendSlice(s.gpa, s.foot[0..s.foot_n]);
             } else if (i >= 0 and i < shown) try s.put(@intCast(i));
+            if (s.lay) |l| if (l.y == y) try s.laid(l);
             if (x.known and std.mem.eql(u8, x.s.items, s.tmp.items)) continue;
             try pen.row(s.gpa, o, y + 1, if (x.known) x.s.items else null, s.tmp.items, s.width);
             std.mem.swap(std.ArrayList(u8), &x.s, &s.tmp);
@@ -868,7 +924,7 @@ pub const Screen = struct {
     }
 
     /// The columns of row `i` that are marked.
-    fn marked(s: *const Screen, i: usize) ?[2]usize {
+    pub fn marked(s: *const Screen, i: usize) ?[2]usize {
         const m = s.mark orelse return null;
         const back = m[1].row < m[0].row or (m[1].row == m[0].row and m[1].col < m[0].col);
         const a, const z = if (back) .{ m[1], m[0] } else .{ m[0], m[1] };
@@ -927,7 +983,7 @@ pub const Screen = struct {
 };
 
 /// How long the escape sequence at the start of `s` is.
-fn seq(s: []const u8) usize {
+pub fn seq(s: []const u8) usize {
     if (s.len < 2) return s.len;
     if (s[1] == '[') {
         for (s[2..], 3..) |c, n| if (c >= 0x40 and c <= 0x7e) return n;
@@ -1262,6 +1318,39 @@ test "screen: a step opens where it stands, folds again, and the rows over it st
     try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
     try std.testing.expect(s.top == null);
     try std.testing.expect(!s.isOpen(7) and s.top == null and !try s.open(9, "x", false));
+}
+
+test "screen: words lie over one row; what stands beside them keeps its colours and its place" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var s: Screen = .{ .gpa = std.testing.allocator, .width = 20 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    try s.add("\x1b[1m0123\x1b[31m4567890\x1b[0mab\nshort\n夜夜夜夜夜夜\n", &past);
+    for ([_]struct { Lay, []const u8 }{
+        .{ .{ .y = 0, .x = 2, .w = 4, .s = "[ab]" }, "01[ab]67890ab|short|夜夜夜夜夜夜" },
+        .{ .{ .y = 0, .x = 0, .w = 3, .s = "[a]" }, "[a]34567890ab|short|夜夜夜夜夜夜" },
+        .{ .{ .y = 1, .x = 8, .w = 3, .s = "[a]" }, "01234567890ab|short   [a]|夜夜夜夜夜夜" },
+        .{ .{ .y = 1, .x = 3, .w = 4, .s = "[ab]" }, "01234567890ab|sho[ab]|夜夜夜夜夜夜" },
+        .{ .{ .y = 2, .x = 3, .w = 4, .s = "[ab]" }, "01234567890ab|short|夜 [ab] 夜夜" },
+    }) |x| {
+        s.lay = x[0];
+        s.forget();
+        var o: std.ArrayList(u8) = .empty;
+        defer o.deinit(std.testing.allocator);
+        var pen: cells.Pen = .{};
+        try s.draw(&o, &pen, 4);
+        var f: cells.Fake = try .init(a, 20, 4);
+        try f.feed(o.items);
+        try std.testing.expectEqualStrings(x[1], try std.mem.join(a, "|", &.{ try f.line(0), try f.line(1), try f.line(2) }));
+        if (x[0].x == 2) { // bold and red go on
+            s.tmp.clearRetainingCapacity();
+            try s.put(0);
+            try s.laid(x[0]);
+            try std.testing.expect(std.mem.indexOf(u8, s.tmp.items, "[ab]" ++ theme.reset ++ "\x1b[1m\x1b[31m67890") != null);
+        }
+    }
 }
 
 test "screen: the pointer is a hand over a file and a link, and over nothing else in the text" {

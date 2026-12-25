@@ -153,6 +153,7 @@ pub const Theme = struct {
     /// backgrounds, as SGR sequences ("" on an unknown terminal)
     panel: Tone = .{},
     user: Tone = .{},
+    lit: Tone = .{}, // what is chosen on that one
     add: Tone = .{},
     del: Tone = .{},
     add_word: Tone = .{}, // the words that changed
@@ -211,7 +212,7 @@ pub fn from(bg: Rgb, full: bool) Theme {
     const light = @as(u32, bg[0]) * 3 + @as(u32, bg[1]) * 6 + bg[2] > 1280;
     // (yours: well off a black ground, less off a grey one, or the grey on it cannot be read)
     const user: u32 = if (light) 7 else @max(8, 19 -| @max(bg[0], bg[1], bg[2]) / 5);
-    var t: Theme = .{ .bg = bg, .full = full, .panel = tone(bg, light, 6, full), .user = tone(bg, light, user, full) };
+    var t: Theme = .{ .bg = bg, .full = full, .panel = tone(bg, light, 6, full), .user = tone(bg, light, user, full), .lit = tone(bg, light, user + if (light) @as(u32, 9) else 14, full) };
     const green: Rgb, const red: Rgb = if (light) .{ .{ 0, 170, 40 }, .{ 225, 40, 40 } } else .{ .{ 40, 200, 90 }, .{ 232, 60, 58 } };
     t.add = mix(bg, green, if (light) 13 else 16, full);
     t.del = mix(bg, red, if (light) 13 else 18, full);
