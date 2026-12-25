@@ -1,5 +1,6 @@
 //! What /retry and /undo do after a request that broke (repl.zig, `Failed`).
 const std = @import("std");
+const win = @import("builtin").os.tag == .windows;
 const Store = @import("../../server/conv_store.zig").Store;
 const saved = @import("saved.zig");
 const rig = @import("coder_test.zig");
