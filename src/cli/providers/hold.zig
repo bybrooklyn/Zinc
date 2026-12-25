@@ -5,6 +5,7 @@
 //! keeps all of it, for Zinc's own model.
 const std = @import("std");
 const isSecret = @import("../chat/places.zig").isSecret;
+const reads = @import("reads.zig");
 const Allocator = std.mem.Allocator;
 
 pub const mark = "[held back: a login]";
@@ -146,7 +147,7 @@ pub fn named(a: Allocator, tool: []const u8, args: []const u8) Allocator.Error!?
     const v = std.json.parseFromSliceLeaky(std.json.Value, a, args, .{}) catch return null;
     if (v != .object) return null;
     const o = v.object;
-    if (std.mem.eql(u8, tool, "run_command")) return if (o.get("command")) |c| (if (c == .string) inCommand(c.string) else null) else null;
+    if (std.mem.eql(u8, tool, "run_command")) return if (o.get("command")) |c| (if (c == .string) try reads.inCommand(a, c.string) else null) else null;
     for ([_][]const u8{ "path", "file", "name" }) |k| if (o.get(k)) |p| if (p == .string and isSecret(lineless(p.string))) return lineless(p.string);
     if (o.get("paths")) |l| if (l == .array) for (l.array.items) |p| if (p == .string and isSecret(lineless(p.string))) return lineless(p.string);
     return null;
@@ -160,22 +161,9 @@ fn lineless(p: []const u8) []const u8 {
     return t[0..i];
 }
 
-/// A word of a command that is such a file.
-pub fn inCommand(cmd: []const u8) ?[]const u8 {
-    var it = std.mem.tokenizeAny(u8, cmd, " \t\r\n\"'`;|&<>(){}=,@:$");
-    while (it.next()) |w| {
-        if (globbed(w)) return w;
-        if (w.len < 3 or w[0] == '-') continue;
-        // (a word alone, "token" or "password", is far more often a word than a file)
-        if (std.mem.indexOfAny(u8, w, "./_") == null and !std.mem.startsWith(u8, w, "id_")) continue;
-        if (isSecret(w)) return w;
-    }
-    return null;
-}
-
 /// A pattern that such a file fits: "deploy/.e*", "*.pem". (A star alone does not take the
 /// files that begin with a dot, and what it prints is looked through like all the rest.)
-fn globbed(w: []const u8) bool {
+pub fn globbed(w: []const u8) bool {
     const base = w[if (std.mem.lastIndexOfScalar(u8, w, '/')) |i| i + 1 else 0..];
     if (std.mem.indexOfAny(u8, base, "*?[") == null) return false;
     var letters: usize = 0; // too few, and it is a regex: ".*", ".[a-z]*"
