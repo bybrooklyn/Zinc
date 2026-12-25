@@ -173,3 +173,51 @@ test "attachBlock again keeps the agent's edit, rewrites only a missing copy" {
     _ = try s.attachBlock(a, null, "c1", img2.id);
     try testing.expectEqualStrings("two", try s.readWorkspace(a, "c1", "p.png", 100));
 }
+
+/// From here on openat2 is unknown to the kernel, for this thread alone: as before Linux 5.6.
+fn oldKernel() !void {
+    const linux = std.os.linux;
+    const Insn = @import("seccomp.zig").Insn;
+    const prog = [_]Insn{
+        .{ .code = 0x20, .jt = 0, .jf = 0, .k = 0 }, // the call's number
+        .{ .code = 0x15, .jt = 0, .jf = 1, .k = @intCast(@backingInt(linux.SYS.openat2)) },
+        .{ .code = 0x06, .jt = 0, .jf = 0, .k = 0x00050000 | 38 }, // ENOSYS
+        .{ .code = 0x06, .jt = 0, .jf = 0, .k = 0x7fff0000 }, // any other: allowed
+    };
+    const fprog: extern struct { len: u16, filter: [*]const Insn } = .{ .len = prog.len, .filter = &prog };
+    if (linux.errno(linux.prctl(@backingInt(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) != .SUCCESS) return error.SkipZigTest;
+    if (linux.errno(linux.syscall3(.seccomp, 1, 0, @intFromPtr(&fprog))) != .SUCCESS) return error.SkipZigTest; // SECCOMP_SET_MODE_FILTER
+}
+
+test "a kernel without openat2 is named, never worked around" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const s = try tmpStore(a, &tmp);
+    try s.writeWorkspace(a, "c1", "a.txt", "x");
+    const beneath = @import("beneath.zig");
+    const T = struct {
+        store: *const files.Store,
+        a: std.mem.Allocator,
+        got: anyerror!void = error.TestUnexpectedResult,
+
+        fn run(x: *@This()) void {
+            x.got = x.all();
+        }
+        fn all(x: *@This()) !void {
+            try testing.expect(beneath.works());
+            try oldKernel();
+            try testing.expect(!beneath.works()); // what zn doctor asks
+            try testing.expectError(error.NeedsLinux5_6, x.store.readWorkspace(x.a, "c1", "a.txt", 100));
+            try testing.expectError(error.NeedsLinux5_6, x.store.writeWorkspace(x.a, "c1", "b.txt", "y"));
+        }
+    };
+    var x: T = .{ .store = &s, .a = a };
+    const th = try std.Thread.spawn(.{}, T.run, .{&x});
+    th.join();
+    try x.got;
+    try testing.expectEqualStrings("x", try s.readWorkspace(a, "c1", "a.txt", 100)); // the others' kernel is as it was
+}
