@@ -71,6 +71,7 @@ fn filePages(io: std.Io, layers: []const engine.bpx.Layer, bytes: []const u8, ou
     // (nothing is copied, so a lead of one use is enough: with more, what a long prompt touched
     // stayed in for the next 200 words)
     t.hyst = 0;
+    t.half_uses /= 2; // 64 tokens: each text has experts of its own (3.5 GiB of them make up 90 % of a chat's uses)
     xtier.current = t;
     xtier.startDriver(2000);
     try out.print("zn: experts: up to {d:.2} GiB of {d:.2} stay in memory as pages of the model file, less when other programs need it{s}\n", .{ gib(@min(b.experts, bytes.len)), gib(bytes.len), if (b.experts < bytes.len) "; the rest is read when needed" else "" });
