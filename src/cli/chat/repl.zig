@@ -562,7 +562,7 @@ pub const Chat = struct {
         var more: std.json.ObjectMap = .empty;
         if (key.len > 0) try more.put(a, key, value);
         if (e == .Stop) try more.put(a, "stop_hook_active", .{ .bool = c.nags > 0 });
-        const said = c.hooks.fire(a, c.io, e, if (e == .SessionStart or e == .SessionEnd) value.string else "", more, if (c.coder) |k| (if (k.planning) "plan" else if (k.mode == .manual) "default" else "auto") else "default", if (c.to != null or c.disp.docked) (if (e == .SessionEnd) null else c.sink()) else if (c.log_color) startSink(c) else null) catch |err| {
+        const said = c.hooks.fire(a, c.io, e, if (e == .SessionStart or e == .SessionEnd) value.string else "", more, if (c.coder) |k| (if (k.planning) "plan" else if (k.mode == .manual) "default" else "auto") else "default", if (c.to != null or c.disp.docked) (if (e == .SessionEnd) null else c.sink()) else if (c.log_color or c.aloud != null) startSink(c) else null) catch |err| {
             if (err != error.Interrupted) return err;
             if (e == .SessionStart) return .{};
             if (e != .Stop) try c.note("Stopped.", .{});
@@ -579,8 +579,9 @@ pub const Chat = struct {
         const S = struct {
             fn say(ctx: *anyopaque, line_: []const u8) anyerror!void {
                 const x: *Chat = @ptrCast(@alignCast(ctx));
-                try x.note("{s}", .{line_});
-                try x.log.flush();
+                const w = x.aloud orelse x.disp.out; // (`log` is kept back until the box stands)
+                try w.print("  " ++ theme_zig.dim ++ "{f}" ++ theme_zig.reset ++ "\n", .{text_mod.safe(line_)});
+                try w.flush();
             }
             fn put(_: *anyopaque, _: []const u8) anyerror!void {}
             fn no(_: *anyopaque) bool {
