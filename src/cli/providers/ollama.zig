@@ -9,6 +9,8 @@ const got = @import("got.zig");
 const table = @import("table.zig");
 const wire = @import("wire.zig");
 const Model = @import("model.zig").Model;
+const Effort = @import("model.zig").Effort;
+const list = @import("models.zig");
 const Fault = @import("fault.zig").Fault;
 const Kind = @import("fault.zig").Kind;
 
@@ -97,7 +99,7 @@ pub fn mark(a: Allocator, w: *wire.Wire, e: *const table.Entry, l: []const Model
             m.disk = if (m.host.len > 0) 0 else got.int(t, "size") orelse 0;
         }
         const left = end - wire.ms(w.http.io); // (a list with less in it is better than none)
-        if (left > 0) if (ask(a, w, e, "/api/show", try std.json.Stringify.valueAlloc(a, .{ .model = m.id }, .{}), stop, left)) |o| if (!shown(&m, o, passed(e, &m).len > 0)) continue;
+        if (left > 0) if (ask(a, w, e, "/api/show", try std.json.Stringify.valueAlloc(a, .{ .model = m.id }, .{}), stop, left)) |o| if (!shown(a, &m, o, passed(e, &m).len > 0)) continue;
         // (one that is loaded has the context that it has)
         if (live) |o| if (find(got.list(o, "models"), m.id)) |x| {
             m.ctx = got.int(x, "context_length") orelse m.ctx;
@@ -108,10 +110,11 @@ pub fn mark(a: Allocator, w: *wire.Wire, e: *const table.Entry, l: []const Model
 }
 
 /// What /api/show has for `m`. False: it is not one to talk to.
-fn shown(m: *Model, o: got.Obj, cloudy: bool) bool {
+fn shown(a: Allocator, m: *Model, o: got.Obj, cloudy: bool) bool {
     const can = got.list(o, "capabilities");
     if (can.len > 0 and !holds(can, "completion")) return false;
     m.eyes = m.eyes or holds(can, "vision");
+    if (got.obj(o, "thinking")) |x| m.efforts = levels(a, got.list(x, "values")) catch m.efforts;
     const info = got.obj(o, "model_info") orelse return true;
     var b: [120]u8 = undefined;
     m.most = got.int(info, std.fmt.bufPrint(&b, "{s}.context_length", .{got.str(info, "general.architecture")}) catch return true) orelse 0;
@@ -119,6 +122,44 @@ fn shown(m: *Model, o: got.Obj, cloudy: bool) bool {
     // and says how much only when that is set by hand, or once it runs.
     m.ctx = if (cloudy) m.most else got.int(o, "serving_context_length") orelse m.ctx;
     return true;
+}
+
+/// How a model can be told to think: names of levels, or only on and off.
+fn levels(a: Allocator, l: []const std.json.Value) ![]const Effort {
+    var out: std.ArrayList(Effort) = .empty;
+    var on = false;
+    for (l) |x| switch (x) {
+        .bool => |b| if (b) {
+            on = true;
+        } else try out.append(a, .none),
+        .string => |s| if (std.meta.stringToEnum(Effort, s)) |e| try out.append(a, e),
+        else => {},
+    };
+    const named_ = for (out.items) |e| {
+        if (e != .none) break true;
+    } else false;
+    // (its OpenAI side takes any level as "on")
+    if (!named_) if (on) try out.append(a, .medium) else out.clearRetainingCapacity();
+    return out.items;
+}
+
+/// What the catalogue has of the models that run in its cloud, under their names there.
+pub fn known(a: Allocator, l: []const Model, facts: got.Obj) ![]const Model {
+    const out = try a.dupe(Model, l);
+    for (out) |*m| if (m.host.len > 0 or named(m.id)) {
+        const k = got.obj(facts, stem(m.id)) orelse continue;
+        try list.enrich(a, m, k);
+        if (m.can_off and std.mem.indexOfScalar(Effort, m.efforts, .none) == null) {
+            m.efforts = try std.mem.concat(a, Effort, &.{ &.{.none}, if (m.efforts.len > 0) m.efforts else &.{.medium} });
+        }
+    };
+    return out;
+}
+
+/// "gemma4:31b-cloud" -> "gemma4:31b", "glm-5.2:cloud" -> "glm-5.2"
+fn stem(id: []const u8) []const u8 {
+    for ([_][]const u8{ ":cloud", "-cloud" }) |x| if (std.ascii.endsWithIgnoreCase(id, x)) return id[0 .. id.len - x.len];
+    return id;
 }
 
 fn holds(l: []const std.json.Value, w: []const u8) bool {
@@ -187,4 +228,23 @@ test "ollama: which of its models leave this computer, by its own word and its o
     try t.expectEqualStrings("", remote(find(all, "gemma4:31b").?));
     try t.expectEqualStrings("ollama.com", remote(find(all, "odd:1b").?));
     try t.expect(find(all, "gemma4") == null and find(all, "min") == null);
+}
+
+test "ollama: the levels of thinking, and what the catalogue knows of a model of the cloud" {
+    const t = std.testing;
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_]struct { []const u8, []const Effort }{
+        .{ "[false,true]", &.{ .none, .medium } },                        .{ "[false]", &.{} },
+        .{ "[\"low\",\"medium\",\"high\"]", &.{ .low, .medium, .high } }, .{ "[false,\"high\",\"max\"]", &.{ .none, .high, .max } },
+    }) |x| try t.expectEqualSlices(Effort, x[1], try levels(a, (try std.json.parseFromSliceLeaky(std.json.Value, a, x[0], .{})).array.items));
+    const f = got.parse(a,
+        \\{"glm-5.2":{"name":"GLM-5.2","description":"Open flagship GLM for long coding","family":"glm","limit":{"context":976000},"cost":{"input":1.4,"output":4.4},
+        \\"reasoning_options":[{"type":"toggle"},{"type":"effort","values":["high","max"]}],"modalities":{"input":["text"]}}}
+    ).?;
+    const l = try known(a, &.{ .{ .id = "glm-5.2:cloud" }, .{ .id = "glm-5.2" }, .{ .id = "gemma4:31b-cloud" } }, f);
+    try t.expect(l[0].ctx == 976_000 and l[0].price == null and l[0].name.len == 0 and l[0].about.len > 0);
+    try t.expectEqualSlices(Effort, &.{ .none, .high, .max }, l[0].efforts);
+    try t.expect(l[1].ctx == 0 and l[2].ctx == 0); // one that runs here is not that one
 }

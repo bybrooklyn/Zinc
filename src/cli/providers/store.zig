@@ -25,6 +25,7 @@ pub const Provider = struct {
 };
 
 pub const Pick = struct { provider: []const u8, model: Model };
+pub const Set = struct { by: []const u8, think: []const u8 }; // "anthropic/claude-x", "high"
 
 pub const most = 12; // models remembered
 
@@ -35,11 +36,36 @@ pub const Data = struct {
     helper: ?[]const u8 = null,
     scout: ?[]const u8 = null, // a smaller one, for subagents that only search
     advice: enum { unasked, yes, no } = .unasked,
+    favorites: []const Pick = &.{}, // in the order they were made
+    levels: []const Set = &.{}, // how hard a model thinks, where the user has set it for that model
     host: []const u8 = "", // this computer's name at OpenAI (chatgpt.zig), random
     gpt: ?@import("chatgpt.zig").Known = null, // Zinc's registration there
 
     pub fn provider(d: *const Data, id: []const u8) ?*const Provider {
         for (d.providers) |*p| if (eql(u8, p.id, id)) return p;
+        return null;
+    }
+
+    pub fn favorite(d: *const Data, name: []const u8) bool {
+        for (d.favorites) |*p| if (named(p, name)) return true;
+        return false;
+    }
+
+    /// The favorite after `name`, round to the first; the first when `name` is none. Null: there is no other.
+    pub fn after(d: *const Data, name: []const u8) ?*const Pick {
+        const n = d.favorites.len;
+        const at = for (d.favorites, 0..) |*p, i| {
+            if (named(p, name)) break i + 1;
+        } else 0;
+        for (0..n) |k| {
+            const p = &d.favorites[(at + k) % n];
+            if (!named(p, name) and d.provider(p.provider) != null) return p;
+        }
+        return null;
+    }
+
+    pub fn level(d: *const Data, name: []const u8) ?[]const u8 {
+        for (d.levels) |x| if (eql(u8, x.by, name)) return x.think;
         return null;
     }
 
@@ -95,6 +121,30 @@ pub const Store = struct {
         if (s.d.pick(s.d.main) == null) s.d.main = null;
         if (s.d.pick(s.d.helper) == null) s.d.helper = null;
         if (s.d.pick(s.d.scout) == null) s.d.scout = null;
+        var f: std.ArrayList(Pick) = .empty;
+        for (s.d.favorites) |x| if (!eql(u8, x.provider, id)) try f.append(s.a, x);
+        s.d.favorites = f.items;
+        try s.save();
+    }
+
+    /// Make a model a favorite, or none any more. True: it is one now.
+    pub fn favor(s: *Store, provider: []const u8, m: Model) !bool {
+        const name = try std.fmt.allocPrint(s.a, "{s}/{s}", .{ provider, m.id });
+        const was = s.d.favorite(name);
+        var l: std.ArrayList(Pick) = .empty;
+        for (s.d.favorites) |*x| if (!named(x, name)) try l.append(s.a, x.*);
+        if (!was) try l.append(s.a, .{ .provider = try s.a.dupe(u8, provider), .model = m });
+        s.d.favorites = l.items;
+        try s.save();
+        return !was;
+    }
+
+    /// How hard `name` thinks from now on, in every chat.
+    pub fn think(s: *Store, name: []const u8, l: []const u8) !void {
+        var all: std.ArrayList(Set) = .empty;
+        for (s.d.levels) |x| if (!eql(u8, x.by, name)) try all.append(s.a, x);
+        try all.append(s.a, .{ .by = try s.a.dupe(u8, name), .think = try s.a.dupe(u8, l) });
+        s.d.levels = all.items;
         try s.save();
     }
 
@@ -154,4 +204,30 @@ test "the store: connected, chosen, remembered, removed; no key in the file" {
     try tmp.dir.writeFile(io, .{ .sub_path = "providers.json", .data = "{\"providers\":[{\"id\":\"openrouter\",\"url\":\"ftp://x\"}]}" });
     r = .load(a, io, file);
     try std.testing.expectEqual(@as(usize, 0), r.d.providers.len);
+}
+
+test "the store: favorites in their order, round to the first; a level for one model" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const file = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "providers.json" });
+    var s: Store = .load(a, io, file);
+    try s.connect(.{ .id = "anthropic" });
+    try s.connect(.{ .id = "openai" });
+    try std.testing.expect(s.d.after("anthropic/a") == null);
+    for ([_][2][]const u8{ .{ "anthropic", "a" }, .{ "openai", "b" }, .{ "anthropic", "c" } }) |x| try std.testing.expect(try s.favor(x[0], .{ .id = x[1] }));
+    try s.think("anthropic/a", "high");
+    try s.think("anthropic/a", "max");
+    var r: Store = .load(a, io, file);
+    try std.testing.expectEqualStrings("max", r.d.level("anthropic/a").?);
+    try std.testing.expect(r.d.level("openai/b") == null and r.d.levels.len == 1);
+    try std.testing.expectEqualStrings("b", r.d.after("anthropic/a").?.model.id);
+    try std.testing.expectEqualStrings("a", r.d.after("anthropic/c").?.model.id);
+    try std.testing.expectEqualStrings("a", r.d.after("x/y").?.model.id);
+    try std.testing.expect(!try r.favor("openai", .{ .id = "b" }) and r.d.favorites.len == 2);
+    try r.remove("anthropic");
+    try std.testing.expect(r.d.favorites.len == 0 and r.d.after("openai/b") == null);
 }

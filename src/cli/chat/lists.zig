@@ -73,7 +73,13 @@ fn closing(ctx: *anyopaque) bool {
 pub fn fetch(w: *Who, a: Allocator, e: *const table.Entry, key: []const u8, ms: i64, stop: ?wire.Stop) ![]const Model {
     const in_table = table.find(e.id) != null and e.sign_in != .local and e.sign_in != .openrouter; // (OpenRouter says it all itself)
     const facts = if (in_table) list.about(a, w.io, &w.wire, try std.fmt.allocPrint(a, "{s}/cache/models.dev", .{w.data}), e.devId(), w.catalogue, stop) else null;
-    return ollama.mark(a, &w.wire, e, try list.askWithin(a, &w.wire, e, key, facts, stop, ms), stop, ms);
+    const l = try ollama.mark(a, &w.wire, e, try list.askWithin(a, &w.wire, e, key, facts, stop, ms), stop, ms);
+    for (l) |*m| if (ollama.passed(e, m).len > 0) {
+        // (the catalogue is asked only where a model runs elsewhere anyway)
+        const f = list.about(a, w.io, &w.wire, try std.fmt.allocPrint(a, "{s}/cache/models.dev", .{w.data}), "ollama-cloud", w.catalogue, stop) orelse break;
+        return ollama.known(a, l, f);
+    };
+    return l;
 }
 
 /// Ask everybody whose list this session does not have, and look for servers on this computer.

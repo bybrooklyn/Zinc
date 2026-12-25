@@ -11,6 +11,7 @@ pub const low = 512;
 pub const medium = 2048;
 pub const high = 8192;
 pub const xhigh = 32768;
+pub const max = 65536; // (a provider's model has a step of that name over xhigh)
 
 /// "auto", "off", "low", "medium", "high", "xhigh" (and synonyms) or a token count.
 pub fn parse(s: []const u8) ?Level {
@@ -18,7 +19,7 @@ pub fn parse(s: []const u8) ?Level {
         .{ "auto", Level.auto },                .{ "adaptive", Level.auto },            .{ "on", Level.auto },
         .{ "off", Level.off },                  .{ "none", Level.off },                 .{ "disabled", Level.off },
         .{ "minimal", Level{ .tokens = 256 } }, .{ "low", Level{ .tokens = low } },     .{ "medium", Level{ .tokens = medium } },
-        .{ "high", Level{ .tokens = high } },   .{ "xhigh", Level{ .tokens = xhigh } }, .{ "max", Level{ .tokens = xhigh } },
+        .{ "high", Level{ .tokens = high } },   .{ "xhigh", Level{ .tokens = xhigh } }, .{ "max", Level{ .tokens = max } },
     });
     if (map.get(s)) |l| return l;
     const n = std.fmt.parseInt(usize, s, 10) catch return null;
@@ -35,6 +36,7 @@ pub fn name(buf: []u8, l: Level) []const u8 {
             medium => "medium",
             high => "high",
             xhigh => "xhigh",
+            max => "max",
             else => std.fmt.bufPrint(buf, "{d}", .{n}) catch "?",
         },
     };
@@ -107,7 +109,8 @@ pub fn fromRequest(root: Obj) Level {
     const effort = str(root, "reasoning_effort") orelse (if (kw) |k| str(k, "reasoning_effort") else null) orelse
         (if (obj(root, "reasoning")) |r| str(r, "effort") else null) orelse
         (if (obj(root, "output_config")) |o| str(o, "effort") else null) orelse return .auto;
-    return parse(effort) orelse .auto;
+    const l = parse(effort) orelse .auto;
+    return if (l == .tokens and l.tokens == max) .{ .tokens = xhigh } else l; // (over the API both have always been one)
 }
 
 /// The text of the request's last user message (OpenAI, Anthropic or Responses shapes):

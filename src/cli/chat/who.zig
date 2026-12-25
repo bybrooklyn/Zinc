@@ -57,6 +57,7 @@ pub const Who = struct {
     asked: std.ArrayList(*@import("lists.zig").Asked) = .empty, // providers that are asked for theirs now
     closing: std.atomic.Value(bool) = .init(false),
     cached: @import("cached.zig").Cached = .{},
+    general: ?@import("../../tok/think_level.zig").Level = null, // how hard the chat thinks, while a model with a setting of its own has it (thinks.zig)
 
     const List = struct { id: []const u8, models: []const Model };
     /// A key that is looked up with the first request: the keyring may take its time, or ask
@@ -257,11 +258,11 @@ pub const Who = struct {
     // ---- money ----
 
     /// `by`: "anthropic/claude-x".
-    pub fn paid(w: *Who, by: []const u8, dollars: f64) void {
+    pub fn paid(w: *Who, by: []const u8, chat: []const u8, dollars: f64) void {
         if (!(dollars > 0 and dollars < 1e6)) return;
         _ = w.nanos.fetchAdd(@intFromFloat(dollars * 1e9), .monotonic);
         const spend = @import("spend.zig");
-        spend.add(w.ar.child_allocator, w.io, w.pen, w.data, by, dollars, spend.today()) catch {}; // (only a sum less on the Models screen)
+        spend.add(w.ar.child_allocator, w.io, w.pen, w.data, by, chat, dollars, spend.today()) catch {}; // (only a sum less on the Models screen)
     }
 
     /// What this chat has cost: another chat begins at nothing, a stored one at what it had.
@@ -382,4 +383,5 @@ test {
     _ = @import("who_test.zig");
     _ = @import("keep_test.zig");
     _ = @import("ollama_test.zig");
+    _ = @import("facts_test.zig");
 }

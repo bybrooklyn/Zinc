@@ -752,6 +752,7 @@ pub const Ctx = struct {
     /// The --system/--think/... settings, as drive does (shared by both paths).
     fn applyFlagSettings(x: Ctx, c: *repl.Chat) !?u8 {
         if (try x.flags(c, true)) |code| return code;
+        if (x.o.think == null) if (x.who) |w| @import("chat/thinks.zig").follow(w, &c.convo);
         c.leave.on = !x.one_shot;
         const id: ?[]const u8 = x.o.resume_id orelse if (x.o.go_on) try x.lastHere(c) else null;
         if (id) |i| {

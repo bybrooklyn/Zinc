@@ -69,40 +69,58 @@ fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
     if (got.obj(o, "pricing")) |p| if (p.get("prompt")) |x| if (x == .string) { // dollars for one token, as text
         m.price = .{ .in = per(p, "prompt"), .out = per(p, "completion"), .read = per(p, "input_cache_read"), .write = per(p, "input_cache_write") };
     };
-    if (known) |k| {
-        if (m.name.len == 0) m.name = got.str(k, "name");
-        m.family = got.str(k, "family");
-        if (day(got.str(k, "release_date")) > 0) m.made = day(got.str(k, "release_date")); // (a list can say when it was added there)
-        if (got.obj(k, "limit")) |x| {
-            if (m.ctx == 0) m.ctx = got.int(x, "context") orelse 0;
-            if (m.out == 0) m.out = got.int(x, "output") orelse 0;
-        }
-        if (got.obj(k, "modalities")) |x| m.eyes = m.eyes or has(x, "input", "image");
-        if (m.price == null) if (got.obj(k, "cost")) |c| {
-            m.price = cost(c);
-            for (got.list(c, "tiers")) |t| if (t == .object) if (got.obj(t.object, "tier")) |w| {
-                if (m.over == null) if (got.int(w, "size")) |n| {
-                    m.over = .{ .at = n, .price = cost(t.object) };
-                };
-            };
-        };
-        if (!told) for (got.list(k, "reasoning_options")) |r| if (r == .object) {
-            const t = got.str(r.object, "type");
-            if (eql(u8, t, "toggle")) m.can_off = true;
-            if (eql(u8, t, "budget_tokens")) m.budget = true;
-            if (eql(u8, t, "effort")) {
-                m.adaptive = true;
-                for (got.list(r.object, "values")) |e| try effort(a, &es, e);
-            }
-        };
-        if (m.budget) m.adaptive = false;
-    }
+    if (known) |k| try learn(a, &m, k, &es, told);
     m.efforts = es.items;
+    if (m.about.len == 0) m.about = got.str(o, "description"); // OpenRouter's own
     // a server of one's own mostly says nothing but the name
     if (known == null and o.get("architecture") == null and !m.eyes) for ([_][]const u8{ "-vl", "vision", "llava", "gemma-3", "gemma3", "gemma-4", "gemma4", "qwen4", "pixtral", "omni" }) |x| {
         m.eyes = m.eyes or std.ascii.findIgnoreCase(id, x) != null;
     };
     return m;
+}
+
+/// What the catalogue has of `m`, where nobody said it nearer. `told`: how it can think is known.
+fn learn(a: Allocator, m: *Model, k: Obj, es: *std.ArrayList(Effort), told: bool) !void {
+    m.about = got.str(k, "description");
+    if (m.name.len == 0) m.name = got.str(k, "name");
+    m.family = got.str(k, "family");
+    if (day(got.str(k, "release_date")) > 0) m.made = day(got.str(k, "release_date")); // (a list can say when it was added there)
+    if (got.obj(k, "limit")) |x| {
+        if (m.ctx == 0) m.ctx = got.int(x, "context") orelse 0;
+        if (m.out == 0) m.out = got.int(x, "output") orelse 0;
+    }
+    if (got.obj(k, "modalities")) |x| m.eyes = m.eyes or has(x, "input", "image");
+    if (m.price == null) if (got.obj(k, "cost")) |c| {
+        m.price = cost(c);
+        for (got.list(c, "tiers")) |t| if (t == .object) if (got.obj(t.object, "tier")) |w| {
+            if (m.over == null) if (got.int(w, "size")) |n| {
+                m.over = .{ .at = n, .price = cost(t.object) };
+            };
+        };
+    };
+    if (!told) for (got.list(k, "reasoning_options")) |r| if (r == .object) {
+        const t = got.str(r.object, "type");
+        if (eql(u8, t, "toggle")) m.can_off = true;
+        if (eql(u8, t, "budget_tokens")) m.budget = true;
+        if (eql(u8, t, "effort")) {
+            m.adaptive = true;
+            for (got.list(r.object, "values")) |e| try effort(a, es, e);
+        }
+    };
+    if (m.budget) m.adaptive = false;
+}
+
+/// The same for a model of a list that has only names: Ollama's.
+pub fn enrich(a: Allocator, m: *Model, known: Obj) !void {
+    var es: std.ArrayList(Effort) = .empty;
+    try es.appendSlice(a, m.efforts);
+    const own = m.*;
+    try learn(a, m, known, &es, m.efforts.len > 0 or m.can_off);
+    m.efforts = es.items;
+    m.name = own.name; // (it is known by the name it has there)
+    m.price = own.price; // (an account at Ollama is no price for each token)
+    m.over = own.over;
+    if (own.efforts.len > 0) m.adaptive = own.adaptive;
 }
 
 /// Whether it is one to talk to with tools, and not one for pictures, sound or search.

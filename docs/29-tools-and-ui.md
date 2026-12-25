@@ -848,6 +848,14 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   `/api/ps` for one that is loaded). Ollama cuts a longer chat without a word, so the model is loaded
   and asked for that before the first message. Zinc makes room in time, sends nothing that would be
   cut, and says it once when the context is under 16K tokens.
+- **What is known of a model** (`facts.zig`): context, prices, levels of thinking and pictures come
+  from the provider's list, and from models.dev where the list is silent; for Ollama from its own
+  API. What it is good for is a line of our own for the families that many people use
+  (`providers/says.zon`), else a part of models.dev's sentence that stays true when it is cut, else
+  nothing. No choice goes by that line. What the last chats with a model cost is Zinc's own count: a
+  line in `~/.zinc/spent/` has the day, the provider, dollars, the model and the chat.
+- **How hard a model thinks** can belong to that model (`thinks.zig`, `levels` in `providers.json`).
+  It holds in every chat it has, and the next model gets what the chat had. `/think` is for one chat.
 - **The table** is `src/cli/providers/list.zon`: a provider is one line (name, address, format,
   how to sign in, where a key comes from). Any other address works, too: `/providers
   http://box:8000/v1`. Three formats: OpenAI's chat completions, Anthropic's Messages, OpenAI's

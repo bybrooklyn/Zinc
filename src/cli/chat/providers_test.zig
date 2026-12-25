@@ -74,7 +74,7 @@ test "models: grouped by who runs them, the newest of each family in front, with
     try s.init(&.{}, &.{.{ .kind = "application/json", .body = claudes }});
     defer s.deinit();
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
-    s.w.paid("anthropic/claude-opus-5-6", 1.21);
+    s.w.paid("anthropic/claude-opus-5-6", "", 1.21);
     try t.expect(try s.g.c.line("/model"));
     try has(s.asked.items,
         \\  On this computer

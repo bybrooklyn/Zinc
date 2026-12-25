@@ -231,7 +231,7 @@ pub const Remote = struct {
             began = f.effort;
         }
         const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
-            if (r.who) |w| w.paid(c.by, said.cost);
+            if (r.who) |w| w.paid(c.by, r.kept_buf[0..r.kept_n], said.cost);
             r.n_ctx = c.room();
             r.lost = if (said.kind) |k| k.passes() else false;
             r.full = said.kind == .long; // (trim.zig makes room and asks again)
@@ -241,7 +241,7 @@ pub const Remote = struct {
         r.n_ctx = c.room();
         r.moved = false;
         if (r.as == null) if (r.who) |w| if (got.stats.reached()) w.cached.filled(c, Who.wall(w.io) - @as(i64, @intCast((got.stats.prefill_ns + got.stats.decode_ns) / std.time.ns_per_ms)), got.stats.hour or r.hour);
-        if (r.who) |w| w.paid(c.by, got.stats.cost + said.cost);
+        if (r.who) |w| w.paid(c.by, r.kept_buf[0..r.kept_n], got.stats.cost + said.cost);
         return got;
     }
 

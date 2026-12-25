@@ -35,6 +35,7 @@ pub const Model = struct {
     over: ?struct { at: usize, price: Price } = null, // a longer request costs this instead
     family: []const u8 = "", // "claude-opus": what its maker goes on with under new numbers
     made: u32 = 0, // the day it came out, 20261224; 0: not known
+    about: []const u8 = "", // what models.dev says of it, one sentence (says.zig)
     most: usize = 0, // the longest context it can have, where its server may give it less (Ollama)
     disk: u64 = 0, // bytes on this computer
     host: []const u8 = "", // who runs it, when the server only passes it on: "ollama.com" (ollama.zig)
@@ -72,7 +73,7 @@ pub const Model = struct {
         const want: Effort = switch (l) {
             .auto => return null,
             .off => if (m.has(.none)) return .none else .minimal,
-            .tokens => |n| if (n <= 512) .low else if (n <= 2048) .medium else if (n <= 8192) .high else .xhigh,
+            .tokens => |n| if (n <= 256) .minimal else if (n <= 512) .low else if (n <= 2048) .medium else if (n <= 8192) .high else if (n <= 32768) .xhigh else .max,
         };
         // the nearest it has: the next one up, else the highest under it
         var best: ?Effort = null;

@@ -8,6 +8,7 @@ const board = @import("board.zig");
 const Row = board.Row;
 const size = @import("stats.zig").size;
 const lists = @import("lists.zig");
+const thinks = @import("thinks.zig");
 const Group = lists.Group;
 const who_zig = @import("who.zig");
 const Who = who_zig.Who;
@@ -441,6 +442,7 @@ fn scouts(c: *Chat, w: *Who, show: anytype) !void {
 fn own(c: *Chat, w: *Who) !void {
     if (!try ready(c, w)) return;
     try w.use(c.eng.remote, null);
+    thinks.follow(w, &c.convo);
     try c.changed();
     c.beyond = 0; // (another model's own rules)
     c.disp.rate = 0; // nor its speed
@@ -474,6 +476,7 @@ pub fn choose(c: *Chat, w: *Who, x: Found) !void {
     const name = try w.s.use(x.provider, x.model);
     w.forget(x.provider);
     try w.use(c.eng.remote, name);
+    thinks.follow(w, &c.convo);
     try c.changed();
     c.beyond = 0; // (another model's own rules)
     c.disp.rate = 0; // nor its speed
