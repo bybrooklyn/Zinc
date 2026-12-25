@@ -213,6 +213,7 @@ fn group(gpu: *Gpu, model: *const Model, opts: Options, s: *Summary, allow_raw: 
         defer i = j;
         const run = ms[i..j];
         if (run.len < 2 or (k == .raw and !opts.q8 and !allow_raw)) continue;
+        if (k == .q8 and @import("trunk_wrap.zig").fits(run[0])) continue; // read in place, one by one
         var size: usize = 0;
         for (run) |m| size += sizeOf(m, k);
         if (gpu.freeVram() < size + opts.reserve) continue;
