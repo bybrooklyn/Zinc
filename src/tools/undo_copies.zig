@@ -51,6 +51,7 @@ pub const Copies = struct {
     dir: bool = false, // their folder is there
     held: u64 = 0, // bytes of files with a clone
     round: u32 = 0,
+    halt: ?listing.Halt = null, // while a command waits for them
 
     const At = struct { at: u64, clone: u32 = 0, round: u32 = 0, size: u64, ino: u64, mtime: i64, ctime: i64 };
 
@@ -68,7 +69,7 @@ pub const Copies = struct {
     pub fn settle(c: *Copies, io: std.Io, ms: usize) usize {
         const t = c.ahead orelse return ms;
         var left = ms;
-        while (left > 0 and !c.done.load(.acquire)) : (left -= 1) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch break;
+        while (left > 0 and !c.done.load(.acquire) and !listing.Halt.now(c.halt)) : (left -= 1) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch break;
         c.stop.store(true, .release);
         t.join();
         c.ahead = null;
@@ -174,7 +175,7 @@ pub const Copies = struct {
         const buf = try a.alloc(u8, 1 << 20);
         var have: usize = 0;
         for (need.items) |e| {
-            if (!c.short and (c.stop.load(.acquire) or listing.clock(.MONOTONIC) > until)) c.short = true;
+            if (!c.short and (c.stop.load(.acquire) or listing.Halt.now(c.halt) or listing.clock(.MONOTONIC) > until)) c.short = true;
             const fresh = e.size > max_fresh and clock - e.mtime < fresh_s * std.time.ns_per_s;
             if (e.size >= min_clone and !c.short and !fresh and !tight and try c.cloned(u, e)) {
                 try c.put(u.gpa, e, .{ .at = 0, .clone = e.clone, .round = c.round, .size = e.size, .ino = e.ino, .mtime = e.mtime, .ctime = settled(e) });
