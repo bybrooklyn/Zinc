@@ -593,7 +593,7 @@ const Stream = struct {
         }
         if (s.status != 200) {
             const why = errorText(s.a, pending.items) orelse "the server refused the request";
-            for ([_][]const u8{ "context limit", "longer than the context", "KV cache for this conversation" }) |t| s.r.full = s.r.full or std.mem.indexOf(u8, why, t) != null; // (friendly_err.zig)
+            s.r.full = std.mem.indexOf(u8, pending.items, too_long) != null;
             return s.r.fail("{s}", .{why});
         }
         return s.r.drop("the reply was cut off in the middle; /retry asks again", .{});
@@ -773,6 +773,8 @@ fn errorText(a: std.mem.Allocator, json: []const u8) ?[]const u8 {
 
 /// The error of a server that stops (server/http.zig, shuttingDown): the same request goes to the next one.
 const halting = "\"type\":\"server_shutting_down\"";
+/// The code of a chat that does not fit (server/http.zig, tooLong), whatever its message says.
+const too_long = "\"context_length_exceeded\"";
 
 fn errorIn(v: std.json.Value) ?[]const u8 {
     if (v != .object) return null;
@@ -1090,7 +1092,7 @@ test "a context-limit refusal drops the tools for that turn only" {
     const Srv = struct {
         seen: [3]bool = .{ false, false, false },
         fn run(s: *@This(), fd: libc.fd_t) void {
-            const err = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"context limit exceeded\"}}";
+            const err = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"param\":\"messages\",\"message\":\"in other words\"}}";
             const ok = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
             for (0..3) |i| {
                 const c = libc.accept(fd, null, null);
