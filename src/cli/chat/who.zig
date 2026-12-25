@@ -369,9 +369,10 @@ pub fn banner(a: Allocator, r: *const Remote) ![]const u8 {
     return std.fmt.allocPrint(a, "Zinc's own model is not on this computer (zn setup brings it), so {s} answers.{s}{s}", .{ c.model.label(), if (plan.len > 0) " " else "", plan });
 }
 
-/// Dollars as people write them, small sums with one more digit.
+/// Dollars as people write them, small sums with as many digits as it takes to see something.
 pub fn money(buf: []u8, d: f64) []const u8 {
-    return (if (d > 0 and d < 0.1) std.fmt.bufPrint(buf, "${d:.3}", .{d}) else std.fmt.bufPrint(buf, "${d:.2}", .{d})) catch "";
+    if (d > 0 and d < 0.00005) return "under $0.0001";
+    return (if (d > 0 and d < 0.001) std.fmt.bufPrint(buf, "${d:.4}", .{d}) else if (d > 0 and d < 0.1) std.fmt.bufPrint(buf, "${d:.3}", .{d}) else std.fmt.bufPrint(buf, "${d:.2}", .{d})) catch "";
 }
 
 test {

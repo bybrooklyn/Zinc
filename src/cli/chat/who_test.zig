@@ -471,7 +471,7 @@ test "who: a broken answer is marked and comes again; the main model hears why a
 test "who: money, and a chat where nobody answers" {
     var b: [24]u8 = undefined;
     const money = @import("who.zig").money;
-    for ([_]struct { f64, []const u8 }{ .{ 0, "$0.00" }, .{ 0.0042, "$0.004" }, .{ 0.42, "$0.42" }, .{ 12.345, "$12.35" } }) |x| try t.expectEqualStrings(x[1], money(&b, x[0]));
+    for ([_]struct { f64, []const u8 }{ .{ 0, "$0.00" }, .{ 0.0042, "$0.004" }, .{ 0.00042, "$0.0004" }, .{ 0.000001, "under $0.0001" }, .{ 0.42, "$0.42" }, .{ 12.345, "$12.35" } }) |x| try t.expectEqualStrings(x[1], money(&b, x[0]));
     var r: @import("remote.zig").Remote = .{ .gpa = t.allocator, .port = 0 };
     var w: Who = undefined;
     try w.init(t.allocator, io, "/nonexistent/.zinc");
