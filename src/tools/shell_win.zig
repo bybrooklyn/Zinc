@@ -171,11 +171,12 @@ fn line(a: Allocator, io: std.Io, script: []const u8) ![]const u8 {
 /// What Windows' programs need of ours, and nothing else: no token gets in.
 fn environment(a: Allocator, io: std.Io, cache: []const u8, tmp: []const u8, box: *const gitbox.Box) !std.process.Environ.Map {
     var env = std.process.Environ.Map.init(a);
-    for ([_][:0]const u8{ "PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "ALLUSERSPROFILE", "PUBLIC", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "USERNAME", "USERDOMAIN", "COMPUTERNAME" }) |n|
+    for ([_][:0]const u8{ "PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "ALLUSERSPROFILE", "PUBLIC", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "USERNAME", "USERDOMAIN", "COMPUTERNAME" }) |n|
         if (c.getenv(n)) |v| try env.put(n, std.mem.span(v));
     const roaming = try join(a, &.{ cache, "AppData", "Roaming" });
-    try cwd().createDirPath(io, roaming);
-    const set = [_][2][]const u8{ .{ "HOME", cache }, .{ "USERPROFILE", cache }, .{ "APPDATA", roaming }, .{ "TEMP", tmp }, .{ "TMP", tmp }, .{ "TMPDIR", tmp }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
+    const local = try join(a, &.{ cache, "AppData", "Local" }); // (npm, go, NuGet and PowerShell itself keep a cache there; the user's cannot be read)
+    for ([_][]const u8{ roaming, local }) |d| try cwd().createDirPath(io, d);
+    const set = [_][2][]const u8{ .{ "HOME", cache }, .{ "USERPROFILE", cache }, .{ "APPDATA", roaming }, .{ "LOCALAPPDATA", local }, .{ "TEMP", tmp }, .{ "TMP", tmp }, .{ "TMPDIR", tmp }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
     for (set) |s| try env.put(s[0], s[1]);
     for (box.env.items) |s| try env.put(s[0], if (std.mem.eql(u8, s[1], gitbox.git_file)) "" else s[1]);
     return env;
@@ -233,12 +234,42 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     return .{ .text = try out.said(a, io, o, code != 0), .code = code, .end = end, .ms = @intCast(shell.ms(io) - t0) };
 }
 
+/// Whether every rule holds here. Trying them takes PowerShell some seconds, so what held is
+/// remembered for as long as Windows' part of it and this program are the same files.
+fn keeps(gpa: Allocator, io: std.Io) bool {
+    var ar: std.heap.ArenaAllocator = .init(gpa);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const now = both(a, io) catch "";
+    const file = join(a, &.{ std.mem.span(c.getenv("LOCALAPPDATA") orelse ""), "zinc", "cache", "sandbox-held" }) catch "";
+    if (now.len > 0) if (cwd().readFileAlloc(io, file, a, .limited(4096))) |was| {
+        if (std.mem.eql(u8, was, now)) return true;
+    } else |_| {};
+    if (!@import("sandbox_try.zig").holds(gpa, io)) return false;
+    if (now.len > 0) {
+        cwd().createDirPath(io, std.fs.path.dirname(file).?) catch {};
+        @import("../sys/private.zig").write(io, file, now) catch {};
+    }
+    return true;
+}
+
+/// Size and time of the two files.
+fn both(a: Allocator, io: std.Io) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    const dll = try join(a, &.{ std.mem.span(c.getenv("SystemRoot") orelse return error.NoRoot), "System32", "processmodel.dll" });
+    for ([_][]const u8{ dll, try std.process.executablePathAlloc(io, a) }) |p| {
+        const st = try cwd().statFile(io, p, .{});
+        try out.print(a, "{d} {d}\n", .{ st.size, st.mtime.nanoseconds });
+    }
+    return out.items;
+}
+
 var works: std.atomic.Value(u8) = .init(0); // 0 not tried, 1 yes, 2 no, 3 too old
 
 /// Null when the sandbox holds here, else why there are no commands.
 pub fn check(gpa: Allocator, io: std.Io) ?[]const u8 {
     if (!std.mem.eql(u8, std.mem.span(c.getenv(switch_name) orelse ""), "1")) return off;
-    if (works.load(.acquire) == 0) works.store(if (Api.load() == null) 3 else if (@import("sandbox_try.zig").holds(gpa, io)) 1 else 2, .release);
+    if (works.load(.acquire) == 0) works.store(if (Api.load() == null) 3 else if (keeps(gpa, io)) 1 else 2, .release);
     return switch (works.load(.acquire)) {
         1 => null,
         3 => too_old,
