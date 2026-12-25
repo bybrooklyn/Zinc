@@ -197,6 +197,7 @@ const Tiny = struct {
 };
 
 test "decode on the GPU with the PLE core there matches the CPU round trip over 16 tokens" {
+    if (@import("../gpu/hal.zig").metal) return error.SkipZigTest; // (no k_ple_core there: the CPU has this layer)
     const gpa = testing.allocator;
     var t: Tiny = undefined;
     try t.init();
