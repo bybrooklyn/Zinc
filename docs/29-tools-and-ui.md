@@ -389,6 +389,20 @@ terminal's process, not in the server.
   source says otherwise. Where columns would get narrower than their words it is a list: the first
   column, and under it name and value. What models get wrong is put right: no line under the head or one
   of long dashes, an empty line between the rows, a row without its end, a cell too many or too few.
+- **A ```mermaid block is a picture** (`charts/`): Zinc draws it itself, in line and block characters, for
+  every model writes Mermaid already. Known are flowchart and graph with their groups, stateDiagram,
+  sequenceDiagram, xychart, pie, gantt, timeline and mindmap; any other stays the code that it is.
+  graph.zig reads a flowchart forgivingly (a bracket or quote without its end, arrows that Mermaid does
+  not know), layout.zig puts it in layers (places.zig, ways.zig: every line has its own way), frames.zig
+  draws the groups.
+  What is too wide is turned (from left to right becomes down), then its words wrap more, then it is a list
+  ("A → B   yes"). So nothing is ever shown in half: mermaid_test.zig reads pictures of made-up graphs back
+  and compares the edges. Limits: 32 KB of source, 120 boxes, 240 arrows; the slowest found took 0.14 s.
+  - Until the block ends one grey line says what is coming; then the picture is there at once.
+    One without an end, since the reply was stopped or the model forgot it, says so under the picture.
+  - A window of another size has it drawn again. Marked and copied, over more than one row, it gives its
+    source with the fence: that can be pasted into GitHub or an editor, and it is a picture there too.
+  - Grey lines, the terminal's own colour for words, and the blue of the message line for bars and curves.
 - A character is as wide as Ghostty and kitty draw it (text.zig, widths.zig from
   scripts/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
   wraps by itself, and what follows an emoji is placed by its column, so an older terminal that draws

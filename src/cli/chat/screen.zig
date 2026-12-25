@@ -845,13 +845,31 @@ pub const Screen = struct {
         return .{ if (i == a.row) a.col else 0, if (i == z.row) z.col else std.math.maxInt(usize) };
     }
 
+    /// The picture that this row and the next are part of, when both are marked.
+    fn picture(s: *const Screen, i: usize) ?*const Block {
+        if (i + 1 >= s.rows.items.len or s.marked(i + 1) == null) return null;
+        const r = s.rows.items[i];
+        for (s.blocks.items) |*x| {
+            if (r.line >= x.at and r.line < x.to and x.id == 0 and std.mem.startsWith(u8, x.src, "```")) return if (s.rows.items[i + 1].line < x.to) x else null;
+        }
+        return null;
+    }
+
     /// The marked text as it was written: no colours, nothing of ours, and a line that takes
     /// several rows here in one piece.
     pub fn taken(s: *const Screen, a: Allocator) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         const b = s.b.items;
+        var past: usize = 0; // a picture whose source was taken
         for (s.rows.items, 0..) |r, i| {
             const m = s.marked(i) orelse continue;
+            if (r.line < past) continue;
+            if (s.picture(i)) |x| { // more than a row of one: its source, which can be drawn again elsewhere
+                try out.appendSlice(a, x.src);
+                try out.append(a, '\n');
+                past = x.to;
+                continue;
+            }
             const f = Flow.of(b[r.line..r.to]);
             var k: usize = r.from;
             var col = s.textAt(r);
@@ -1022,6 +1040,7 @@ test "screen: in a window of another size a chat looks as if it had been written
             var r: Renderer = .{ .out = &out.writer, .width = edge(width), .margin = 2, .flows = true, .gpa = y };
             const doc = "# A title\nSome words of prose that are longer than a narrow window is wide, with `code` and ⚠️ a sign.\n\n" ++
                 "| file | what it does | rows |\n|---|---|---:|\n| `a.zig` | reads the **whole** file and gives it back in one piece | 12 |\n| b | x | 3 |\n\n" ++
+                "```mermaid\nflowchart LR\nA[one step] --> B[another step] -->|yes| C[the last]\n```\n\n" ++
                 "- one that goes on and on until it does not fit any more\n  - two\n\n---\n\n> said by somebody who had a lot to say about it\n\n```sh\nmake --one=1 --two=2 --three=3 --four=4 --five=5\n```\n" ++
                 "| a | b |\n|---|---|\n| c | d |\nend\n";
             for (doc) |c| try r.feed(&.{c});
@@ -1334,6 +1353,43 @@ test "screen: marked text comes back as it was written" {
     try std.testing.expectEqualStrings("indent", try s.taken(ar.allocator()));
     s.grow(s.spot(1, 1), true);
     try std.testing.expectEqualStrings("see src/a.zig now", try s.taken(ar.allocator()));
+}
+
+test "screen: a picture says that it is coming, is there at once, and its source is what one copies" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var s: Screen = .{ .gpa = std.testing.allocator, .width = 60 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    var out: std.Io.Writer.Allocating = .init(a);
+    var r: Renderer = .{ .out = &out.writer, .width = 60, .margin = 2, .flows = true, .gpa = a };
+    const src = "```mermaid\npie title Time\n\"Read\" : 3\n\"Write\" : 1\n```";
+    var last: usize = 0;
+    for ("So:\n" ++ src ++ "\nend\n", 0..) |c, i| {
+        try r.feed(&.{c});
+        if (c == '\n') {
+            const new = try a.dupe(u8, out.written());
+            out.clearRetainingCapacity();
+            try s.add(new, &past);
+            const coming = std.mem.indexOf(u8, s.b.items, "Drawing a chart") != null;
+            const there = std.mem.indexOf(u8, s.b.items, "75%") != null;
+            const n = i + 1 - "So:\n".len;
+            try std.testing.expectEqual(n >= "```mermaid\npie title Time\n".len and n < src.len + 1, coming);
+            try std.testing.expectEqual(n >= src.len + 1, there);
+            try std.testing.expect(s.rows.items.len >= last); // nothing moves up
+            last = s.rows.items.len;
+        }
+    }
+    const title = for (s.rows.items, 0..) |x, i| {
+        if (std.mem.indexOf(u8, s.b.items[x.from..x.to], "Time") != null) break i;
+    } else return error.NoPicture;
+    s.mark = .{ .{ .row = title, .col = 0 }, .{ .row = title + 2, .col = 10 } };
+    try std.testing.expectEqualStrings(src, try s.taken(a));
+    s.mark = .{ .{ .row = 0, .col = 0 }, .{ .row = s.rows.items.len - 1, .col = 10 } };
+    try std.testing.expectEqualStrings("So:\n\n" ++ src ++ "\n\nend", try s.taken(a));
+    s.mark = .{ .{ .row = title, .col = 2 }, .{ .row = title, .col = 6 } }; // a word of it
+    try std.testing.expectEqualStrings("Time", try s.taken(a));
 }
 
 test "screen: a long chat keeps its newest part, and the rows shown stay" {
