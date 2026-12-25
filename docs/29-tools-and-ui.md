@@ -348,6 +348,17 @@ terminal's process, not in the server.
   was named or chosen with the arrows. A word that only stands in a description is shown and not run, and
   where several names begin so, one that changes something is written into the line first. `?` alone
   shows the keys, `/help` the ten commands to begin with, `/help all` the rest.
+- The best match comes first: the start of a name, a word's start in it, letters somewhere in it, its
+  letters in order, one slip of the hand (guess.zig: /cmpact, /modle), and last what a description says.
+  Among those that fit as well, what this user runs most: `~/.zinc/commands.json` has a number beside
+  each name (uses.zig) and never leaves this computer. The rest of the marked name stands grey behind
+  the cursor; Tab or Right takes it. A name typed with a slip is only written into the line: it runs with
+  a second Enter.
+- What may come after a command shows under it (offers.zig): the models used so far after `/model`, the
+  levels that differ for the present model after `/think`, the files that changed after `/diff`, the
+  earlier chats with their age after `/resume` (which takes a title, too), and what a skill says of its
+  arguments (`argument-hint`). Nothing is marked before a letter of it is typed, so Enter still opens the
+  screen of `/model`. A part of a path is an answer itself: `/diff src` stays as it is.
 - `!command` runs in your own shell, and Zinc sees what it said.
 - `/config` changes the start mode, the thinking, the notifications and what stays in the terminal
   (prefs.zig), in the server's settings.json. Its page "This project" (brings.zig) has the instructions,

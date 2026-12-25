@@ -22,6 +22,7 @@ const max_rules = 3600;
 pub const Skill = struct {
     name: []const u8,
     about: []const u8,
+    hint: []const u8 = "", // its arguments, as it names them
     dir: []const u8, // its links followed
     at: []const u8, // as it was found
     project: bool, // the repository's, not the user's own
@@ -113,7 +114,7 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Skills
         }
     }.lt);
     var menu: std.ArrayList(cmds.Named) = .empty;
-    for (list.items) |k| if (k.user and !cmds.taken(k.name)) try menu.append(a, .{ .name = try std.mem.concat(a, u8, &.{ "/", k.name }), .desc = try cut(a, k.about, 100), .arg = .optional });
+    for (list.items) |k| if (k.user and !cmds.taken(k.name)) try menu.append(a, .{ .name = try std.mem.concat(a, u8, &.{ "/", k.name }), .desc = try cut(a, k.about, 100), .arg = .optional, .hint = try cut(a, k.hint, 100) });
     const open = try a.alloc(bool, list.items.len);
     @memset(open, false);
     return .{ .io = io, .home = home, .all = list.items, .open = open, .menu = menu.items, .rules = try rules(a, list.items, try fit.project(a, io, up[0])) };
@@ -142,7 +143,7 @@ fn scan(a: Allocator, io: std.Io, at: []const u8, root: ?[]const u8, list: *std.
         const name = try plain(a, if (k.name.len > 0) k.name else n);
         if (name.len == 0) continue;
         for (list.items) |x| if (std.mem.eql(u8, x.name, name) or std.mem.eql(u8, x.dir, real)) continue :next;
-        try list.append(a, .{ .name = name, .about = k.about, .dir = real, .at = path, .project = root != null, .model = k.model, .user = k.user, .broken = k.broken });
+        try list.append(a, .{ .name = name, .about = k.about, .hint = k.hint, .dir = real, .at = path, .project = root != null, .model = k.model, .user = k.user, .broken = k.broken });
     }
 }
 

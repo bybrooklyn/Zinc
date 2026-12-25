@@ -494,11 +494,23 @@ fn inSession(c: *Chat, id: []const u8) !void {
 }
 
 /// This folder's chats first; those of others with their folder, and whose they are if not the user's.
-const Listed = struct { e: cs.Entry, from: []const u8 };
+pub const Listed = struct { e: cs.Entry, from: []const u8 };
 
-fn listed(c: *Chat, a: std.mem.Allocator, all: []const cs.Entry) ![]Listed {
-    const folders = try last.Folders.read(a, c.io, c.last_file);
-    const root = if (c.coder) |k| k.project.root else "";
+/// Where the chat that asks for them stands.
+pub const Place = struct {
+    io: std.Io,
+    last_file: []const u8,
+    root: []const u8 = "",
+    home: []const u8 = "",
+
+    pub fn of(c: *const Chat) Place {
+        return .{ .io = c.io, .last_file = c.last_file, .root = if (c.coder) |k| k.project.root else "", .home = if (c.coder) |k| k.home else "" };
+    }
+};
+
+pub fn listed(p: Place, a: std.mem.Allocator, all: []const cs.Entry) ![]Listed {
+    const folders = try last.Folders.read(a, p.io, p.last_file);
+    const root = p.root;
     var out: std.ArrayList(Listed) = .empty;
     for ([_]bool{ true, false }) |here| for (all) |e| {
         const was = if (e.folder.len > 0) e.folder else folders.of(e.id);
@@ -508,7 +520,7 @@ fn listed(c: *Chat, a: std.mem.Allocator, all: []const cs.Entry) ![]Listed {
             .script => "by a script",
             .agent => "by another agent",
         };
-        const at = if (here or was.len == 0) "" else try near.short(a, if (c.coder) |k| k.home else "", was);
+        const at = if (here or was.len == 0) "" else try near.short(a, p.home, was);
         try out.append(a, .{ .e = e, .from = try std.mem.concat(a, u8, &.{ at, if (at.len > 0 and who.len > 0) ", " else "", who }) });
     };
     return out.items;
@@ -521,9 +533,9 @@ pub fn history(c: *Chat, arg: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const all = try listed(c, a, try store.list(a, ""));
+    const all = try listed(.of(c), a, try store.list(a, ""));
     if (arg.len > 0) {
-        const n = std.fmt.parseInt(usize, arg, 10) catch return inSession(c, arg);
+        const n = std.fmt.parseInt(usize, arg, 10) catch return inSession(c, byTitle(all, arg, c.conv_id orelse "") orelse arg);
         if (all.len == 0) return c.note("No earlier chat.", .{});
         if (n == 0 or n > all.len) return c.note("{d} earlier chats: /resume 1 to /resume {d}.", .{ all.len, all.len });
         return inSession(c, all[n - 1].e.id);
@@ -557,12 +569,24 @@ pub fn history(c: *Chat, arg: []const u8) !void {
     try c.note("/resume N goes on with one", .{});
 }
 
+/// The id of the first chat with that title, but not `here`.
+pub fn byTitle(all: []const Listed, title: []const u8, here: []const u8) ?[]const u8 {
+    for (all) |x| if (std.ascii.eqlIgnoreCase(x.e.title, title) and !std.mem.eql(u8, x.e.id, here)) return x.e.id;
+    return null;
+}
+
+/// Whether "/resume TITLE" can name it: a number is a place in the list, and the line is one row.
+pub fn callable(title: []const u8) bool {
+    if (title.len == 0 or std.mem.trim(u8, title, " \t").len < title.len or std.mem.indexOfAny(u8, title, "\r\n\t") != null) return false;
+    return if (std.fmt.parseInt(usize, title, 10)) |_| false else |e| e == error.InvalidCharacter;
+}
+
 fn titleOf(t: []const u8) []const u8 {
     return if (t.len > 0) t else "(no title)";
 }
 
 /// "now", "5m", "3h", "12d".
-fn age(b: []u8, ms: i64) []const u8 {
+pub fn age(b: []u8, ms: i64) []const u8 {
     const mins = @divTrunc(@max(0, ms), 60_000);
     if (mins == 0) return "now";
     const n, const unit: u8 = if (mins < 60) .{ mins, 'm' } else if (mins < 48 * 60) .{ @divTrunc(mins, 60), 'h' } else .{ @divTrunc(mins, 1440), 'd' };

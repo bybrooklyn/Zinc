@@ -82,6 +82,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         b.uses = .init(c.gpa, c.io, p, if (c.store) |s| s.pen else null);
         b.menu.uses = &b.uses;
     } else |_| {};
+    if (c.store) |s| b.menu.chats = .{ .from = .of(c), .dir = s.dir };
     b.theme = theme.ask(c.gpa, out, &b.early);
     // NO_COLOR: the same chat, with bold and dim and without the colours
     const mono = !c.disp.color;
@@ -173,7 +174,10 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         b.quit.store(true, .release);
         term.ring(); // (its thread waits for a key)
     }
-    work: while (b.next()) |item| switch (item) {
+    work: while (blk: {
+        b.offer();
+        break :blk b.next();
+    }) |item| switch (item) {
         .expand => c.disp.expandLast() catch |e| try c.fail("{s}", .{@errorName(e)}),
         .line => |line| {
             defer line.deinit(c.gpa);
@@ -361,6 +365,14 @@ const Composer = struct {
         b.dock.lock();
         defer b.dock.unlock();
         return b.eof or b.waiting.any();
+    }
+
+    /// What may come after a command by now, for the menu.
+    fn offer(b: *Composer) void {
+        const new = @import("offers.zig").Offers.of(b.c);
+        b.dock.lock();
+        defer b.dock.unlock();
+        b.menu.offer(new);
     }
 
     /// The next line; null: the user is done.
@@ -637,7 +649,7 @@ const Composer = struct {
 
     /// Nothing goes on that shows.
     fn atRest(b: *const Composer) bool {
-        return !b.busy and !b.tidy and (b.view == null or b.view.?.job == null or b.view.?.ended) and b.menu.lister.on == null and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
+        return !b.busy and !b.tidy and (b.view == null or b.view.?.job == null or b.view.?.ended) and b.menu.lister.on == null and b.menu.chats.on == null and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
     }
 
     /// The running step is the last one here (leaving.zig).
@@ -722,7 +734,7 @@ const Composer = struct {
             b.menu.shut = true;
             return;
         }
-        if (b.menu.open() and !b.ed.pasting and !b.ed.searching) switch (k) {
+        if (b.menu.open() and b.menu.kind != .hint and !b.ed.pasting and !b.ed.searching) switch (k) {
             .up => return b.menu.move(-1),
             .down => return b.menu.move(1),
             .escape => {
@@ -730,7 +742,7 @@ const Composer = struct {
                 return b.menu.follow(b.ed.line(), b.ed.cur);
             },
             .tab, .right => if (k == .tab or b.ghost().len > 0) {
-                _ = try b.menu.take(&b.ed);
+                try b.menu.tab(&b.ed);
                 try b.pictures(null);
                 return b.menu.follow(b.ed.line(), b.ed.cur);
             },
@@ -811,36 +823,7 @@ const Composer = struct {
                 _ = try b.ed.apply(k);
             },
             else => switch (try b.ed.apply(k)) {
-                .submit => {
-                    const gpa = b.c.gpa;
-                    b.ed.cur = b.ed.line().len;
-                    if (cmds.parse(b.ed.line()) == null and cmds.own(b.ed.line()) == null) try b.pictures(null);
-                    const all = try b.ed.full(gpa);
-                    defer gpa.free(all);
-                    const t = std.mem.trim(u8, all, " \t\r\n");
-                    if (t.len > 0) {
-                        var ar: std.heap.ArenaAllocator = .init(gpa);
-                        defer ar.deinit();
-                        try b.ed.hist.add(try b.c.attached.spelled(ar.allocator(), t));
-                    }
-                    if (try b.waiting.keep(&b.ed)) return b.cond.signal(b.c.io);
-                    b.menu.ran(t);
-                    if (btw_zig.of(t)) |q| if (b.btw) |*x| {
-                        b.ed.reset();
-                        b.c.account_mu.lockUncancelable(b.c.io);
-                        defer b.c.account_mu.unlock(b.c.io);
-                        x.close(); // (its thread reads the remote)
-                        x.remote.keptAs(b.c.conv_id);
-                        return x.ask(q, b.c.account);
-                    };
-                    if (t.len == 0) return b.ed.reset();
-                    if (b.btw) |*x| if (x.made) x.close(); // (it was read)
-                    if (try b.atOnce(t)) return;
-                    const l = try b.ed.lift();
-                    errdefer l.deinit(gpa);
-                    try b.push(.{ .line = l });
-                    b.handed = true;
-                },
+                .submit => _ = try b.submit(),
                 else => if (k == .char and k.char.b[0] == ' ' and !b.ed.pasting and !b.ed.searching) try b.pictures(null),
             },
         }
@@ -972,6 +955,46 @@ const Composer = struct {
                 return false;
             },
         }
+    }
+
+    /// Enter: the line goes to the chat. False: it held nothing, or was a message that waits already.
+    fn submit(b: *Composer) !bool {
+        const gpa = b.c.gpa;
+        b.ed.cur = b.ed.line().len;
+        if (cmds.parse(b.ed.line()) == null and cmds.own(b.ed.line()) == null) try b.pictures(null);
+        const all = try b.ed.full(gpa);
+        defer gpa.free(all);
+        const t = std.mem.trim(u8, all, " \t\r\n");
+        if (t.len > 0) {
+            var ar: std.heap.ArenaAllocator = .init(gpa);
+            defer ar.deinit();
+            try b.ed.hist.add(try b.c.attached.spelled(ar.allocator(), t));
+        }
+        if (try b.waiting.keep(&b.ed)) {
+            b.cond.signal(b.c.io);
+            return false;
+        }
+        b.menu.ran(t);
+        if (btw_zig.of(t)) |q| if (b.btw) |*x| {
+            b.ed.reset();
+            b.c.account_mu.lockUncancelable(b.c.io);
+            defer b.c.account_mu.unlock(b.c.io);
+            x.close(); // (its thread reads the remote)
+            x.remote.keptAs(b.c.conv_id);
+            try x.ask(q, b.c.account);
+            return true;
+        };
+        if (t.len == 0) {
+            b.ed.reset();
+            return false;
+        }
+        if (b.btw) |*x| if (x.made) x.close(); // (it was read)
+        if (try b.atOnce(t)) return true;
+        const l = try b.ed.lift();
+        errdefer l.deinit(gpa);
+        try b.push(.{ .line = l });
+        b.handed = true;
+        return true;
     }
 
     /// While Zinc works: what a command has to tell shows now, over the line, and /exit ends the
@@ -1222,7 +1245,7 @@ const Composer = struct {
             b.ed.place(i);
         } else if (b.dock.inMenu(y)) |row| {
             if (!b.menu.choose(row)) return;
-            _ = try b.menu.take(&b.ed);
+            try b.menu.tab(&b.ed);
             try b.pictures(null);
         } else return;
         b.menu.follow(b.ed.line(), b.ed.cur);

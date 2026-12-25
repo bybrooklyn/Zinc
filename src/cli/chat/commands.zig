@@ -54,7 +54,8 @@ pub const Cmd = union(enum) {
 pub const Arg = enum { none, optional, needed };
 /// `skills.zig` lists its own in this shape too. `acts`: it changes the chat, the files or git, or
 /// sets the model to work; the menu wants it named (menu.zig).
-pub const Named = struct { name: []const u8, desc: []const u8, arg: Arg = .none, acts: bool = false };
+/// `hint`: what a skill says of its arguments.
+pub const Named = struct { name: []const u8, desc: []const u8, arg: Arg = .none, acts: bool = false, hint: []const u8 = "" };
 
 /// What a "/" shows (menu.zig), the most used first; `tasks` come after the first four.
 pub const list = [_]Named{
@@ -111,7 +112,16 @@ pub const rest = [_]Named{
     .{ .name = "/quit", .desc = "the same as /exit", .acts = true },
 };
 
-const Value = struct { name: []const u8, note: []const u8 };
+/// What may follow a command. `put`: what stands in the line for it, when that is not its name.
+pub const Value = struct {
+    name: []const u8,
+    note: []const u8 = "",
+    put: []const u8 = "",
+
+    pub fn text(v: *const Value) []const u8 {
+        return if (v.put.len > 0) v.put else v.name;
+    }
+};
 
 /// Commands that are a message: the task, with what was typed after it.
 pub const tasks = [_]struct { name: []const u8, desc: []const u8, text: []const u8 }{
@@ -147,7 +157,7 @@ test "a task command is its message, with what follows it" {
     try std.testing.expect(try taskOf(a, "/reviews") == null and try taskOf(a, "review") == null);
 }
 
-/// What may follow a command, for the menu.
+/// What may follow a command, whatever the model and the project are (offers.zig has the rest).
 pub fn values(name: []const u8) []const Value {
     if (std.mem.eql(u8, name, "/think")) return &.{
         .{ .name = "auto", .note = "by the message" },

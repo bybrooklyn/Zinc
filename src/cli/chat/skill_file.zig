@@ -7,14 +7,15 @@ const Allocator = std.mem.Allocator;
 pub const Skill = struct {
     name: []const u8 = "", // empty: the folder's
     about: []const u8 = "", // what it is for, in one line
+    hint: []const u8 = "", // its arguments, as it names them
     model: bool = true, // the model may load it
     user: bool = true, // the user may run it as /name
     broken: bool = false, // the header has no end: what it said is not known
     body: []const u8 = "",
 };
 
-/// The header's name, description, disable-model-invocation and user-invocable; other keys
-/// are passed over. No description: the text's first line.
+/// The header's name, description, argument-hint, disable-model-invocation and user-invocable; other
+/// keys are passed over. No description: the text's first line.
 pub fn parse(a: Allocator, raw: []const u8) !Skill {
     var s = try text_mod.utf8Clean(a, raw);
     if (std.mem.startsWith(u8, s, "\u{feff}")) s = s[3..];
@@ -47,6 +48,8 @@ pub fn parse(a: Allocator, raw: []const u8) !Skill {
                 k.name = try oneLine(a, beforeComment(try unquoted(a, v.items)));
             } else if (eql(key, "description")) {
                 k.about = try oneLine(a, try unquoted(a, v.items));
+            } else if (eql(key, "argument-hint")) {
+                k.hint = try oneLine(a, beforeComment(try unquoted(a, v.items)));
             } else if (eql(key, "disable-model-invocation")) {
                 k.model = !yes(v.items, false);
             } else if (eql(key, "user-invocable")) k.user = yes(v.items, true);

@@ -9,6 +9,7 @@ const cmds = @import("commands.zig");
 const files = @import("files.zig");
 const guess = @import("guess.zig");
 const Uses = @import("uses.zig").Uses;
+const offers = @import("offers.zig");
 const Editor = @import("editor.zig").Editor;
 
 pub const Row = struct { name: []const u8, note: []const u8 = "", on: bool = false };
@@ -21,7 +22,11 @@ pub const Menu = struct {
     skills: []const cmds.Named = &.{}, // skills.zig: fixed for the chat
     jobs: bool = false, // there is one in the background
     uses: ?*Uses = null,
-    kind: enum { none, command, value, file, keys } = .none,
+    kind: enum { none, command, value, file, keys, hint } = .none, // hint: what a skill says of its arguments
+    offers: offers.Offers = .{}, // what may come after a command
+    chats: offers.Chats = .{},
+    of: [40]u8 = undefined, // the command that a value is for
+    of_n: usize = 0,
     hits: std.ArrayList(Hit) = .empty,
     sel: usize = 0,
     moved: bool = false, // the user chose the row: arrows, wheel or a click
@@ -38,35 +43,97 @@ pub const Menu = struct {
 
     /// What of a command the word met: its description, letters of its name, or the name's start.
     const How = enum { words, name, start };
-    const Hit = struct { name: []const u8, note: []const u8 = "", arg: cmds.Arg = .none, score: i32 = 0, uses: u32 = 0, at: usize = 0, how: How = .start, acts: bool = false };
+    const Hit = struct {
+        name: []const u8,
+        put: []const u8 = "",
+        note: []const u8 = "",
+        arg: cmds.Arg = .none,
+        score: i32 = 0,
+        uses: u32 = 0,
+        at: usize = 0,
+        how: How = .start,
+        acts: bool = false,
+
+        fn text(h: *const Hit) []const u8 {
+            return if (h.put.len > 0) h.put else h.name;
+        }
+    };
 
     pub fn deinit(m: *Menu) void {
         m.hits.deinit(m.gpa);
         m.word.deinit(m.gpa);
         m.lister.end(m.io, m.gpa);
         m.gpa.free(m.listing);
+        m.offers.deinit();
+        m.chats.deinit(m.io);
     }
 
     pub fn open(m: *const Menu) bool {
         return m.hits.items.len > 0 and !m.shut;
     }
 
-    /// The files are not here yet, and there are none of before: only a row says so.
+    /// The files, or the earlier chats, are not here yet, and there are none of before: only a row
+    /// says so.
     pub fn waits(m: *const Menu) bool {
-        return m.kind == .file and !m.known and !m.shut and m.lister.on != null;
+        if (m.shut) return false;
+        return if (m.kind == .file) !m.known and m.lister.on != null else m.chatty() and !m.chats.known and m.chats.on != null;
+    }
+
+    /// It shows the earlier chats.
+    fn chatty(m: *const Menu) bool {
+        return m.kind == .value and past(m.of[0..m.of_n]);
+    }
+
+    fn past(name: []const u8) bool {
+        return std.mem.eql(u8, name, "/resume") or std.mem.eql(u8, name, "/history");
+    }
+
+    /// Nothing in it can be chosen.
+    pub fn read(m: *const Menu) bool {
+        return m.kind == .keys or m.kind == .hint;
+    }
+
+    /// What may come after the command `name`; null: it takes nothing, or words of the user's own.
+    fn after(m: *const Menu, name: []const u8) ?offers.List {
+        if (past(name)) return if (m.chats.from != null) .{ .all = m.chats.all, .acts = true } else null;
+        return m.offers.after(name);
+    }
+
+    /// Whether something shows once a space stands behind it.
+    fn goesOn(m: *const Menu, name: []const u8) bool {
+        if (m.hintOf(name) != null) return true;
+        const l = m.after(name) orelse return false;
+        return l.all.len > 0 or (past(name) and !m.chats.known);
+    }
+
+    fn hintOf(m: *const Menu, name: []const u8) ?cmds.Named {
+        for (m.skills) |k| if (k.hint.len > 0 and std.mem.eql(u8, k.name, name)) return k;
+        return null;
     }
 
     /// The hits for what stands before the cursor.
     pub fn follow(m: *Menu, line: []const u8, cur: usize) void {
         const was = m.kind;
+        const chats = m.chatty();
+        var other = false; // values of another command than before
         m.kind = .none;
         var word: []const u8 = "";
         const head = line[0..@min(cur, line.len)];
         if (head.len > 0 and line[0] == '/' and std.mem.indexOfAny(u8, line, "\n") == null) {
             if (std.mem.indexOfScalar(u8, head, ' ')) |sp| {
-                if (cmds.values(head[0..sp]).len > 0 and std.mem.indexOfScalarPos(u8, line, sp + 1, ' ') == null) {
+                const name = head[0..sp];
+                m.from = sp + 1;
+                if (head.len < line.len or sp > m.of.len) {
+                    // in the middle of the line
+                } else if (m.after(name) != null) {
                     m.kind = .value;
-                    m.from = sp + 1;
+                    other = !std.mem.eql(u8, name, m.of[0..m.of_n]);
+                } else if (line.len == sp + 1 and m.hintOf(name) != null) {
+                    m.kind = .hint;
+                }
+                if (m.kind != .none) {
+                    @memcpy(m.of[0..sp], name);
+                    m.of_n = sp;
                 }
             } else if (std.mem.indexOfAny(u8, line[1..], "/ ") == null) { // "/home/me" is no command
                 m.kind = .command;
@@ -85,36 +152,64 @@ pub const Menu = struct {
             return;
         }
         word = head[m.from..];
-        if (was == m.kind and std.mem.eql(u8, word, m.word.items)) return;
+        if (was == m.kind and !other and std.mem.eql(u8, word, m.word.items)) return;
         if (m.kind == .file and was != .file) m.lister.ask(m.io, m.gpa, m.flat);
+        if (m.chatty() and !chats) m.chats.ask(m.io, m.gpa, m.offers.here);
         m.shut = false;
         m.sel = 0;
         m.moved = false;
         m.word.clearRetainingCapacity();
         m.word.appendSlice(m.gpa, word) catch {};
-        m.find(line, word) catch {};
+        m.find(word) catch {};
     }
 
-    /// Takes in the files that were asked for, once they are here. True: what shows is another.
+    /// Takes in the files and chats that were asked for, once they are here. True: what shows is
+    /// another.
     pub fn fill(m: *Menu) bool {
-        const new = m.lister.take(m.io) orelse return false;
-        const old = m.listing;
-        defer m.gpa.free(old);
-        m.listing = new;
-        m.known = true;
-        if (m.kind != .file) return false; // (the hits are of something else)
-        const chosen: ?[]const u8 = if (m.moved and m.sel < m.hits.items.len) m.hits.items[m.sel].name else null;
-        m.find("", m.word.items) catch {};
+        var new = false;
+        if (m.lister.take(m.io)) |x| {
+            const old = m.listing;
+            defer m.gpa.free(old);
+            m.listing = x;
+            m.known = true;
+            if (m.kind == .file) { // (else the hits are of something else)
+                m.anew();
+                new = true;
+            }
+        }
+        var old: ?std.heap.ArenaAllocator = null;
+        if (m.chats.take(m.io, &old)) {
+            if (m.chatty()) {
+                m.anew();
+                new = true;
+            }
+            if (old) |*x| x.deinit();
+        }
+        return new;
+    }
+
+    /// From the chat, at rest: what may come after a command by now.
+    pub fn offer(m: *Menu, new: offers.Offers) void {
+        var old = m.offers;
+        m.offers = new;
+        if (m.kind == .value) m.anew();
+        old.deinit();
+    }
+
+    /// The hits for the same word, once there is more to choose from. What was chosen stays chosen; the
+    /// names of before are still there.
+    fn anew(m: *Menu) void {
+        const chosen: ?Hit = if (m.moved and m.sel < m.hits.items.len) m.hits.items[m.sel] else null;
+        m.find(m.word.items) catch {};
         m.sel = 0;
         m.moved = false;
-        if (chosen) |c| for (m.hits.items, 0..) |h, i| if (std.mem.eql(u8, h.name, c)) {
+        if (chosen) |c| for (m.hits.items, 0..) |h, i| if (std.mem.eql(u8, h.name, c.name) and std.mem.eql(u8, h.put, c.put)) {
             m.sel = i;
             m.moved = true;
         };
-        return true;
     }
 
-    fn find(m: *Menu, line: []const u8, word: []const u8) !void {
+    fn find(m: *Menu, word: []const u8) !void {
         m.hits.clearRetainingCapacity();
         switch (m.kind) {
             .none => {},
@@ -125,8 +220,16 @@ pub const Menu = struct {
                     if (h.how != .words) break;
                 } else try m.commands(word, true); // no name has it: it is typed with a slip
             },
-            .value => for (cmds.values(line[0 .. m.from - 1])) |v| if (guess.score(v.name, word)) |s|
-                try m.hits.append(m.gpa, .{ .name = v.name, .note = v.note, .score = s, .at = m.hits.items.len, .how = if (word.len == 0) .words else if (std.ascii.startsWithIgnoreCase(v.name, word)) .start else .name }),
+            .hint => if (m.hintOf(m.of[0..m.of_n])) |k| try m.hits.append(m.gpa, .{ .name = k.hint, .note = k.desc, .how = .words }),
+            .value => {
+                const l = m.after(m.of[0..m.of_n]) orelse return;
+                for (l.all) |*v| {
+                    const s = @max(guess.alike(v.name, word) orelse -1, guess.alike(v.text(), word) orelse -1);
+                    if (s < 0 or (word.len > 0 and s <= 300 and v.name.len > 20)) continue; // (a long title has the letters of any word in it)
+                    const begun = word.len > 0 and std.ascii.startsWithIgnoreCase(v.text(), word);
+                    try m.hits.append(m.gpa, .{ .name = v.name, .put = v.put, .note = v.note, .score = s, .at = m.hits.items.len, .acts = l.acts, .how = if (word.len == 0 or l.free) .words else if (begun) .start else .name });
+                }
+            },
             .file => {
                 var it = std.mem.tokenizeAny(u8, m.listing, "\r\n");
                 while (it.next()) |p| {
@@ -144,7 +247,8 @@ pub const Menu = struct {
         }.less);
         if (m.hits.items.len > 200) m.hits.shrinkRetainingCapacity(200);
         // the word is whole already: nothing left to choose
-        if (m.kind != .command and m.hits.items.len > 0 and std.mem.eql(u8, m.hits.items[0].name, word)) m.hits.clearRetainingCapacity();
+        if (m.kind == .file and m.hits.items.len > 0 and std.mem.eql(u8, m.hits.items[0].name, word)) m.hits.clearRetainingCapacity();
+        if (m.kind == .value) for (m.hits.items) |h| if (std.ascii.eqlIgnoreCase(h.text(), word)) return m.hits.clearRetainingCapacity();
     }
 
     /// (The lists have what most people use first; that decides where nothing else does.)
@@ -190,14 +294,13 @@ pub const Menu = struct {
     pub fn ghost(m: *const Menu) []const u8 {
         const w = m.word.items;
         if (!m.open() or !(m.kind == .command or m.kind == .value) or w.len < 1 + @as(usize, @intFromBool(m.kind == .command)) or !m.marked()) return "";
-        const s = m.hits.items[m.sel].name;
+        const s = m.hits.items[m.sel].text();
         return if (std.ascii.startsWithIgnoreCase(s, w)) s[w.len..] else "";
     }
 
     /// Whether a row is chosen: by the user, or by what was typed. Else Enter is for the line as it is.
     pub fn marked(m: *const Menu) bool {
-        if (m.kind == .keys) return false; // only to be read
-        return m.moved or m.hits.items[0].how != .words;
+        return m.moved or (!m.read() and m.hits.items[0].how != .words);
     }
 
     /// Enter may run it at once: the user chose it, or began its name. Where other names begin so
@@ -205,9 +308,10 @@ pub const Menu = struct {
     fn sure(m: *const Menu, h: Hit) bool {
         if (m.moved) return true;
         if (h.how != .start) return false;
-        if (m.kind != .command) return true;
         if (!h.acts or h.name.len == m.word.items.len) return true;
-        return m.hits.items.len < 2 or m.hits.items[1].how != .start;
+        var n: usize = 0;
+        for (m.hits.items) |x| n += @intFromBool(x.how == .start);
+        return n < 2;
     }
 
     /// `line` is run now, and may begin with a command: it counts.
@@ -220,7 +324,7 @@ pub const Menu = struct {
 
     pub fn move(m: *Menu, by: isize) void {
         const n: isize = @intCast(m.hits.items.len);
-        if (n == 0 or m.kind == .keys) return;
+        if (n == 0 or m.read()) return;
         const from: isize = if (m.marked()) @intCast(m.sel) else if (by > 0) -1 else 0;
         m.sel = @intCast(@mod(from + by, n));
         m.moved = true;
@@ -228,7 +332,7 @@ pub const Menu = struct {
 
     /// The wheel over it: as `move`, but it stops at the ends.
     pub fn turn(m: *Menu, by: isize) void {
-        if (m.hits.items.len == 0 or m.kind == .keys) return;
+        if (m.hits.items.len == 0 or m.read()) return;
         m.sel = @intCast(std.math.clamp(@as(isize, @intCast(m.sel)) + by, 0, @as(isize, @intCast(m.hits.items.len - 1))));
         m.moved = true;
     }
@@ -236,7 +340,7 @@ pub const Menu = struct {
     /// The rows in view, the chosen one marked.
     pub fn rows(m: *Menu) []const Row {
         if (m.waits()) {
-            m.window[0] = .{ .name = "", .note = "reading the files" };
+            m.window[0] = .{ .name = "", .note = if (m.kind == .file) "reading the files" else "reading the chats" };
             return m.window[0..1];
         }
         if (!m.open()) return &.{};
@@ -252,7 +356,7 @@ pub const Menu = struct {
     /// The row of `rows` that was clicked becomes the chosen one. False: it is none of them.
     pub fn choose(m: *Menu, row: usize) bool {
         const n = @min(m.hits.items.len, shown);
-        if (!m.open() or row >= n or m.kind == .keys) return false;
+        if (!m.open() or row >= n or m.read()) return false;
         m.sel = @min(m.sel -| (n - 1), m.hits.items.len - n) + row;
         m.moved = true;
         return true;
@@ -260,15 +364,25 @@ pub const Menu = struct {
 
     /// Put the chosen one into the line. True: the line is a whole command, and may be run.
     pub fn take(m: *Menu, ed: *Editor) !bool {
+        return m.lay(ed, false);
+    }
+
+    /// The same for Tab, which runs nothing: where something can come after the command, that shows next.
+    pub fn tab(m: *Menu, ed: *Editor) !void {
+        _ = try m.lay(ed, true);
+    }
+
+    fn lay(m: *Menu, ed: *Editor, on: bool) !bool {
+        if (m.read()) return false;
         const h = m.hits.items[m.sel];
         const line = ed.line();
         const end = @min(ed.cur, line.len);
-        const more = h.arg == .needed or m.kind == .file;
+        const more = h.arg == .needed or m.kind == .file or (on and m.kind == .command and m.goesOn(h.name));
         const run = !more and m.sure(h);
         const space = more and (end == line.len or line[end] != ' ');
-        const s = try std.fmt.allocPrint(m.gpa, "{s}{s}{s}{s}", .{ line[0..m.from], h.name, if (space) " " else "", line[end..] });
+        const s = try std.fmt.allocPrint(m.gpa, "{s}{s}{s}{s}", .{ line[0..m.from], h.text(), if (space) " " else "", line[end..] });
         defer m.gpa.free(s);
-        const cur = m.from + h.name.len + @intFromBool(more);
+        const cur = m.from + h.text().len + @intFromBool(more);
         try ed.setLine(s);
         ed.cur = @min(cur, s.len);
         m.hits.clearRetainingCapacity();
@@ -486,4 +600,53 @@ test "files: the list opens at once and fills in, those of before show until the
     Held.go.store(false, .release);
     _ = T.names(&m, "", &b);
     try std.testing.expectEqualStrings(">new.md", T.names(&m, "@", &b));
+}
+
+test "what comes after a command shows under it: Tab goes on to it, and a word that begins one names it" {
+    const a = std.testing.allocator;
+    var hist = @import("history.zig").History.init(a, 4);
+    defer hist.deinit();
+    var ed = Editor.init(a, &hist);
+    defer ed.deinit();
+    const skills = [_]cmds.Named{ .{ .name = "/ticket", .desc = "work on one", .arg = .optional, .hint = "[number]" }, .{ .name = "/tidy", .desc = "a skill", .arg = .optional } };
+    var m: Menu = .{ .gpa = a, .io = std.testing.io, .skills = &skills };
+    defer m.deinit();
+    var b: [256]u8 = undefined;
+    const eq = std.testing.expectEqualStrings;
+    const models = [_]cmds.Value{ .{ .name = "Qwen4", .put = "zinc", .note = "on this computer" }, .{ .name = "Claude Opus 5.6" }, .{ .name = "Claude Sonnet 5.6" }, .{ .name = "Claude Opus 5.6", .put = "x/opus" } };
+    m.offers.models = &models;
+    m.offers.files = &.{ .{ .name = "src/a.zig" }, .{ .name = "src/b.zig" } };
+    try ed.setLine("/mo");
+    m.follow(ed.line(), ed.cur);
+    try m.tab(&ed);
+    try eq("/model ", ed.line());
+    try eq("Qwen4 Claude Opus 5.6 Claude Sonnet 5.6 Claude Opus 5.6", T.names(&m, ed.line(), &b));
+    try std.testing.expect(!m.marked()); // Enter opens the screen, as it does without the space
+    m.move(1);
+    try std.testing.expect(try m.take(&ed));
+    try eq("/model zinc", ed.line());
+    // begun so far that only one can be meant, it runs; else it is written into the line
+    for ([_]struct { []const u8, []const u8, bool, []const u8 }{ .{ "/model claude s", "/model Claude Sonnet 5.6", true, "onnet 5.6" }, .{ "/model claude", "/model Claude Opus 5.6", false, " Opus 5.6" }, .{ "/think hi", "/think high", true, "gh" } }) |x| {
+        try ed.setLine(x[0]);
+        m.follow(ed.line(), ed.cur);
+        errdefer std.debug.print("{s}\n", .{x[0]});
+        try eq(x[3], m.ghost());
+        try std.testing.expect(m.marked());
+        try std.testing.expectEqual(x[2], try m.take(&ed));
+        try eq(x[1], ed.line());
+        m.follow(ed.line(), ed.cur);
+        try std.testing.expect(!m.open()); // all of it stands there
+    }
+    // a part of a path is an answer itself
+    try eq("src/a.zig src/b.zig", T.names(&m, "/diff src", &b));
+    try std.testing.expect(!m.marked() and m.ghost().len == 0);
+    // what a skill says of its arguments is only to be read, until they are typed
+    try eq("[number]", T.names(&m, "/ticket ", &b));
+    m.move(1);
+    try std.testing.expect(m.kind == .hint and !m.marked() and !m.choose(0) and std.mem.eql(u8, m.rows()[0].note, "work on one"));
+    for ([_][]const u8{ "/ticket 1", "/tidy ", "/plan ", "/resume " }) |l| try eq("", T.names(&m, l, &b));
+    try ed.setLine("/tick");
+    m.follow(ed.line(), ed.cur);
+    try m.tab(&ed);
+    try eq("/ticket ", ed.line());
 }
