@@ -249,6 +249,7 @@ const Composer = struct {
     menu: Menu,
     under: under_zig.List = .{}, // the subagents and jobs under the line
     view: ?Look = null, // the one that shows in the chat's place
+    kept: ?ed_zig.Line = null, // a draft that is put away (stash)
     uses: @import("uses.zig").Uses = .{ .ar = .init(std.heap.page_allocator) },
     tty: ?*term.Raw = null,
     drawn: Panel.Drawn = .{}, // the question as it stands
@@ -305,6 +306,7 @@ const Composer = struct {
         if (b.btw) |*x| x.deinit();
         b.menu.deinit();
         b.uses.deinit();
+        if (b.kept) |l| l.deinit(b.c.gpa);
         b.early.deinit(b.c.gpa);
         b.ed.deinit();
     }
@@ -383,6 +385,7 @@ const Composer = struct {
         defer b.dock.unlock();
         b.busy = false;
         if (b.c.refill) |s| { // a message to be changed and sent again
+            if (b.ed.line().len > 0 and b.kept == null) b.kept = b.ed.lift() catch null; // (a draft that has just come back)
             if (b.ed.line().len == 0) b.ed.setLine(s) catch {};
             b.c.gpa.free(s);
             b.c.refill = null;
@@ -670,6 +673,7 @@ const Composer = struct {
         const a = ar.allocator();
         var all: std.ArrayList([]const u8) = .empty;
         for (b.waiting.items.items) |x| if (x.what == .line) all.append(a, x.what.line.full(a) catch continue) catch return;
+        if (b.kept) |l| all.append(a, l.full(a) catch "") catch return;
         const s = b.ed.full(a) catch "";
         if (s.len > 0) all.append(a, s) catch return;
         const l = &b.c.leave;
@@ -799,6 +803,7 @@ const Composer = struct {
             },
             .clear_screen => b.dock.clear(),
             .edit => if (!b.ed.searching) try b.edit(),
+            .stash => if (!b.ed.searching) try b.stash(),
             .find => if (b.ed.searching or b.ed.cur < b.ed.line().len) {
                 _ = try b.ed.apply(k);
             } else try b.find(),
@@ -825,7 +830,7 @@ const Composer = struct {
                 _ = try b.ed.apply(k);
             },
             else => switch (try b.ed.apply(k)) {
-                .submit => _ = try b.submit(),
+                .submit => if (try b.submit()) b.unstash(),
                 else => if (k == .char and k.char.b[0] == ' ' and !b.ed.pasting and !b.ed.searching) try b.pictures(null),
             },
         }
@@ -997,6 +1002,22 @@ const Composer = struct {
         try b.push(.{ .line = l });
         b.handed = true;
         return true;
+    }
+
+    /// Ctrl+S: what is typed is put away with its pastes and pictures, until the next message is sent or
+    /// the key is pressed with nothing typed. Over a line it changes the two, so that none is lost.
+    fn stash(b: *Composer) !void {
+        if (b.waiting.open != null) return b.say("first enter or esc: this message waits already");
+        const old = b.kept;
+        b.kept = if (b.ed.line().len > 0) try b.ed.lift() else null;
+        if (old) |l| b.ed.lay(l);
+    }
+
+    /// Something was sent: what was put away is in the line again.
+    fn unstash(b: *Composer) void {
+        if (b.ed.line().len > 0) return;
+        b.ed.lay(b.kept orelse return);
+        b.kept = null;
     }
 
     /// While Zinc works: what a command has to tell shows now, over the line, and /exit ends the
@@ -1550,6 +1571,7 @@ const Composer = struct {
         v.under = uw.written();
         v.listed = b.under.on != null;
         if (v.listed and v.left.len == 0) v.left = "enter looks inside" ++ text.sep ++ "esc goes back";
+        if (v.left.len == 0 and b.kept != null) v.left = "draft kept, ctrl+s";
         b.dock.show(v);
     }
 };
@@ -2496,10 +2518,7 @@ const Typed = struct {
     }
 
     fn deinit(x: *Typed) void {
-        const d = &x.b.dock;
-        d.scr.?.deinit();
-        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
-        d.starts.deinit(d.gpa);
+        x.b.dock.free();
         x.b.deinit();
         x.hist.deinit();
         x.c.deinit();
@@ -2612,4 +2631,48 @@ test "chat composer: a skill can be begun anywhere in a message; a path, a word 
     try std.testing.expectEqual(@as(usize, 2), x.b.waiting.lines());
     try x.keys_("a\nuse /h\t");
     try eq("a\nuse /homework ", x.line());
+}
+
+test "chat composer: Ctrl+S puts a draft away with its paste; it comes back after what is sent next, or at once" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const long: [20][4]u8 = @splat("row\r".*);
+    const draft = "why [pasted 1: 20 lines] here";
+    for ([_][]const u8{ "why \x1b[200~", @ptrCast(&long), "\x1b[201~ here" }) |s| try x.keys_(s);
+    try eq(draft, x.line());
+    try std.testing.expect(!x.shows("draft kept"));
+    for ([_][]const u8{ "first this\r", "/help\r", "\x13" }, [_]usize{ 1, 2, 2 }) |next, n| {
+        try x.keys_("\x13");
+        try eq("", x.line());
+        try std.testing.expect(x.shows("draft kept, ctrl+s"));
+        try x.keys_(next);
+        try eq(draft, x.line());
+        try std.testing.expect(x.b.waiting.lines() == n and !x.shows("draft kept"));
+    }
+    const all = try x.b.ed.full(a);
+    defer a.free(all);
+    try std.testing.expect(std.mem.count(u8, all, "row\n") == 20 and std.mem.endsWith(u8, all, " here"));
+    // over another line the two change places: none is lost, also when the chat is left now
+    try x.keys_("\x13another\x13");
+    try eq(draft, x.line());
+    x.b.unsent();
+    try std.testing.expect(std.mem.startsWith(u8, x.c.leave.line, "another\nwhy row") or std.mem.indexOf(u8, x.c.leave.line, "\nanother\nwhy row") != null);
+    try x.keys_("\x13");
+    try eq("another", x.line());
+    // a message to be changed takes the line, and the draft that came back goes away again for it
+    x.b.ed.reset();
+    try x.keys_("\x13");
+    x.c.refill = try a.dupe(u8, "the old message");
+    const next = x.b.next().?;
+    next.line.deinit(a);
+    try eq("the old message", x.line());
+    try std.testing.expect(x.shows("draft kept"));
+    x.b.waiting.open = 1;
+    defer x.b.waiting.open = null;
+    try x.keys_("\x13");
+    try eq("the old message", x.line());
 }

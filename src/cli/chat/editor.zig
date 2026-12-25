@@ -338,7 +338,7 @@ pub const Editor = struct {
             .down => if (!try e.vertical(1)) try e.historyMove(1),
             .tab => return .complete,
             .clear_screen => return .clear_screen,
-            .edit, .focus_in, .focus_out, .scheme, .tone, .page_up, .page_down, .mouse, .back_tab, .think_view, .paste => {},
+            .edit, .stash, .focus_in, .focus_out, .scheme, .tone, .page_up, .page_down, .mouse, .back_tab, .think_view, .paste => {},
             .history_search => {
                 e.searching = true;
                 e.search_query.clearRetainingCapacity();

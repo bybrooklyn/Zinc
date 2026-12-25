@@ -362,6 +362,8 @@ terminal's process, not in the server.
 - In a message a skill can be named after any space: "fix this with /tdd". Its text goes along as if it
   had been called with the message (skills.zig, `named`), but not when a long paste or a script names it.
   A path or "and/or" opens nothing, and a command is one only at the start.
+- `Ctrl+S` puts away what is typed, with its pastes and pictures; the row below says "draft kept". It comes
+  back after whatever is sent next, or with `Ctrl+S` in an empty line. A chat that is left keeps it.
 - `!command` runs in your own shell, and Zinc sees what it said.
 - `/config` changes the start mode, the thinking, the notifications and what stays in the terminal
   (prefs.zig), in the server's settings.json. Its page "This project" (brings.zig) has the instructions,

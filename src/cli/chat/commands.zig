@@ -301,6 +301,7 @@ pub const keys = [_]Named{
     .{ .name = "Ctrl+G", .desc = "write the message in your editor" },
     .{ .name = "Ctrl+V", .desc = "paste, also a picture" },
     .{ .name = "Ctrl+Z", .desc = "bring back what was in the line" },
+    .{ .name = "Ctrl+S", .desc = "put away what is typed until the next message is sent, or bring it back" },
     .{ .name = "@file  !command", .desc = "name a file; run a command yourself, and Zinc sees what it said" },
 };
 

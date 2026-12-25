@@ -28,6 +28,7 @@ pub const Key = union(enum) {
     background, // Ctrl+B: the running command goes on without the chat; with none, one to the left
     history_search, // Ctrl+R
     find, // Ctrl+F: search the chat; in the middle of a line one to the right
+    stash, // Ctrl+S: what is typed is put away, or comes back
     edit, // Ctrl+G: the line in the user's editor
     expand_last, // Ctrl+O
     think_view, // Ctrl+T
@@ -213,6 +214,7 @@ pub const Parser = struct {
             0x02 => .background, // Ctrl+B
             0x06 => .find,
             0x07 => .edit,
+            0x13 => .stash,
             0x10 => .up,
             0x0e => .down,
             0x0b => .kill_end,
@@ -228,7 +230,7 @@ pub const Parser = struct {
             0x03 => .interrupt,
             0x04 => .eof,
             0x16 => .paste,
-            0x00, 0x11, 0x13, 0x18, 0x1c...0x1e => null,
+            0x00, 0x11, 0x18, 0x1c...0x1e => null,
             0x20...0x7e => .{ .char = .{ .b = .{ b, 0, 0, 0 }, .n = 1 } },
             else => blk: {
                 const need = text.seqLen(b);
