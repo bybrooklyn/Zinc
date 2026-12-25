@@ -17,8 +17,9 @@ pub const usage =
     \\  GSM8K, HumanEval+, LiveCodeBench, BFCL and RULER from evals/manifest.json (`zn eval fetch`
     \\  first). quick: a prefix of every suite (~20 min on the real model); full: all (overnight);
     \\  dry: two items a suite, short replies, for the tiny model. Accuracy with 95% Wilson
-    \\  intervals per suite and pooled. --baseline: exit 3 when a suite falls below the
-    \\  baseline's lower bound. --think-tools: BFCL thinks (no budget, 16K tokens a reply).
+    \\  intervals per suite and pooled. --baseline: exit 3 when the same items went wrong
+    \\  more often than chance explains (a paired test), and how large a loss can still hide.
+    \\  --think-tools: BFCL thinks (no budget, 16K tokens a reply).
     \\  Exit: 0 ok, 2 invalid, 3 regression, 4 no server or data.
     \\
 ;
