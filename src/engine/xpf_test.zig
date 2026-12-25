@@ -688,6 +688,7 @@ test "the CPU's share by chunk at the real shape: half at 256, 3/8 at 512, a qua
     x.rank = &.{};
     x.order = .auto;
     x.eg = 0; // (no current share to keep)
+    x.xb = 0; // (the bytes an expert from `per`)
     x.cost = .{};
     x.cpu_k = 1;
     x.cache = null; // (partial streamer: no VRAM cache attached)

@@ -1,5 +1,5 @@
 //! Chained verify rounds on the wide tiny model, with partial acceptance (1..k kept) and
-//! two-branch trees, give the logits host steps give (to the GPU's 0.005): no drift between rounds.
+//! two-branch trees, give the logits of host steps: no drift between rounds.
 const std = @import("std");
 const testing = std.testing;
 const Gpu = @import("gpu.zig").Gpu;
@@ -11,12 +11,14 @@ const gdn_round = @import("gdn_round.zig");
 const dt = @import("determinism_test.zig");
 
 /// The first `n` tokens' logits: device steps (chunk 1) or rounds of `chunk`, all kept.
-fn run(w: *dt.Wide, pool: *Pool, gpu: ?*Gpu, chunk: usize, n: usize, tree: bool) ![]f32 {
+/// `float`: BF16 experts instead of the quantized ones.
+fn run(w: *dt.Wide, pool: *Pool, gpu: ?*Gpu, chunk: usize, n: usize, tree: bool, float: bool) ![]f32 {
     const gpa = testing.allocator;
     const m = &w.model;
     const V = m.cfg.vocab_size;
     var st = try model.State.init(gpa, m);
     st.pool = pool;
+    st.bf16_experts = float;
     defer st.deinit();
     const toks = dt.tokens();
     const out = try gpa.alloc(f32, n * V);
@@ -80,36 +82,43 @@ test "chained rounds, cut back and tree, give the logits of steps" {
     defer pool.destroy();
     const V = w.model.cfg.vocab_size;
     const n = 96;
-    const base = try run(&w, pool, null, 1, n, false);
-    defer gpa.free(base);
-    var failed = false; // a round/tree mode disagreeing with the CPU (any backend)
-    var failed_step = false; // the single-token device step (chunk 1)
+    const cpu = try run(&w, pool, null, 1, n, false, true);
+    defer gpa.free(cpu);
     defer gdn_round.snap = null;
     defer model.devstep.gpu_attn = false;
-    for ([_]bool{ false, true }) |ga| for ([_]bool{ false, true }) |old| for ([_]usize{ 1, 4, 4, 3, 2 }, [_]bool{ false, false, true, true, true }) |chunk, tree| {
-        if (tree and !ga) continue; // trees need the attention mirror
+    // Float experts, against the CPU: every row. (Quantized ones are not: where an 8-bit input
+    // code of an expert sits on a rounding edge, two GPUs take different codes for the same sum.)
+    // Quantized experts, against the same GPU's steps.
+    for ([_]bool{ true, false }) |float| for ([_]bool{ false, true }) |ga| {
         model.devstep.gpu_attn = ga;
-        gdn_round.snap = old;
-        const got = try run(&w, pool, gpu, chunk, n, tree);
-        defer gpa.free(got);
-        var worst: f32 = 0;
-        var bad: usize = 0;
-        for (0..n) |row| {
-            var dr: f32 = 0;
-            for (base[row * V ..][0..V], got[row * V ..][0..V]) |x, y| dr = @max(dr, @abs(x - y));
-            worst = @max(worst, dr);
-            if (dr >= 0.01) {
-                bad += 1;
-            }
-        }
-        // The batched rows and the single-token step round differently; at a near-tie in the
-        // router that picks another expert and the rows after it differ until the state settles
-        // (every round mode alike, 14 of 96 rows by up to 0.7 in a full run, none in a filtered
-        // one). Most rows must agree; a lost accepted token or cut would break far more.
-        if (bad > n / 5 or !std.math.isFinite(worst)) {
-            if (chunk == 1) failed_step = true else failed = true;
-        }
+        const step = try run(&w, pool, gpu, 1, n, false, float);
+        defer gpa.free(step);
+        if (float) try testing.expectEqual(0, apart(cpu, step, V));
+        for ([_]bool{ false, true }) |old| for ([_]usize{ 4, 4, 3, 2 }, [_]bool{ false, true, true, true }) |chunk, tree| {
+            if (tree and !ga) continue; // trees need the attention mirror
+            if (old and float) continue;
+            gdn_round.snap = old;
+            defer gdn_round.snap = null;
+            const got = try run(&w, pool, gpu, chunk, n, tree, float);
+            defer gpa.free(got);
+            // The batched rows and the step may round differently, and with quantized experts one
+            // other code moves the rows after it: most rows must agree. A lost accepted token or
+            // cut would break far more.
+            const bad = apart(if (float) cpu else step, got, V);
+            const most: usize = if (float) 0 else n / 5;
+            try testing.expect(bad <= most);
+        };
     };
-    try testing.expect(!failed);
-    try testing.expect(!failed_step);
+}
+
+/// Rows with a logit 0.01 or more apart (or not a number).
+fn apart(a: []const f32, b: []const f32, V: usize) usize {
+    var bad: usize = 0;
+    for (0..a.len / V) |row| {
+        for (a[row * V ..][0..V], b[row * V ..][0..V]) |x, y| if (!(@abs(x - y) < 0.01)) {
+            bad += 1;
+            break;
+        };
+    }
+    return bad;
 }
