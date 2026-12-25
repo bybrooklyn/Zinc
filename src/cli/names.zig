@@ -20,7 +20,7 @@ pub fn asZn(a: std.mem.Allocator, args: []const [:0]const u8) ![]const [:0]const
 pub fn isAgent(argv0: []const u8) bool {
     const name = std.fs.path.basename(argv0);
     const n = if (std.ascii.endsWithIgnoreCase(name, ".exe")) name.len - 4 else name.len;
-    return std.mem.eql(u8, name[0..n], "zinc");
+    return std.ascii.eqlIgnoreCase(name[0..n], "zinc"); // (Windows starts it as "Zinc" and "ZINC.EXE" too)
 }
 
 /// Words to say, not a command or a flag.
@@ -34,6 +34,7 @@ test "zinc is the chat, zn is the commands" {
     const Case = struct { in: []const [:0]const u8, out: []const [:0]const u8 };
     for ([_]Case{
         .{ .in = &.{"zinc"}, .out = &.{ "zinc", "chat" } },
+        .{ .in = &.{"Zinc.EXE"}, .out = &.{ "Zinc.EXE", "chat" } },
         .{ .in = &.{ "/usr/bin/zinc", "-c" }, .out = &.{ "/usr/bin/zinc", "chat", "-c" } },
         .{ .in = &.{ "zinc.exe", "fix the tests" }, .out = &.{ "zinc.exe", "chat", "fix the tests" } },
         .{ .in = &.{ "zinc", "--help" }, .out = &.{ "zinc", "chat", "--help" } },
