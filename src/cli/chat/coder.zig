@@ -564,8 +564,9 @@ pub const Coder = struct {
 
     fn shell(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
         const cache = c.cache orelse return bad(a, "run_command", "there is no sandbox for commands on this system");
-        const cmd = std.mem.trim(u8, tool.str(o, "command") orelse "", " \t\r\n");
-        if (cmd.len == 0) return bad(a, "run_command", "command is missing");
+        const typed = std.mem.trim(u8, tool.str(o, "command") orelse "", " \t\r\n");
+        if (typed.len == 0) return bad(a, "run_command", "command is missing");
+        const cmd = if (win) typed else try ground_zig.straight(a, typed, c.home);
         const bare_ = c.bare();
         const asked_out = tool.yes(o, "outside");
         const into = if (c.ground != null) (try rules.outside(a, &c.where(false), cmd)).into else "";
@@ -721,13 +722,14 @@ pub const Coder = struct {
         };
         if (sink.ran) |f| try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
         const astray = if (outside or look or (bare_ and r.code != 0)) "" else try @import("own_home.zig").tell(a, c.project.io, cmd, cache, c.home, shown, began);
+        const veil = if (outside or win or c.fenced) "" else try ground_zig.veil(a, &c.where(false), cmd);
         const lost = try @import("missing.zig").tell(a, &c.project.undo, c.tmp, since);
         try c.project.printed(r.text);
         if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         return .{
             .ok = good,
-            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0) ground_zig.hint else "", astray, lost.model }),
+            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model }),
             .summary = try std.mem.concat(a, u8, &.{ if (outside and !free) "Ran outside the sandbox: " else "Ran ", first }),
             .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, good), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };

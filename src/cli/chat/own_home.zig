@@ -6,7 +6,7 @@ const places = @import("places.zig");
 const Allocator = std.mem.Allocator;
 
 /// Programs keep these for themselves: that they are in there is as it should be.
-const caches = [_][]const u8{ ".cache", ".npm", ".cargo", ".rustup", ".local", ".bun", ".pnpm-store", ".gradle", ".m2", ".nuget", ".deno", "go", "Library/Caches" };
+pub const caches = [_][]const u8{ ".cache", ".npm", ".cargo", ".rustup", ".local", ".bun", ".pnpm-store", ".gradle", ".m2", ".nuget", ".deno", "go", "Library/Caches" };
 
 /// `dir`: that home, as it is out here. `shown`: what the command names of the user's own; the sandbox
 /// shows it there when it exists.

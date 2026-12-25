@@ -662,6 +662,45 @@ pub fn lead(a: Allocator, cmd: []const u8, home: []const u8) !?struct { to: []co
     return .{ .to = to, .end = i };
 }
 
+/// The command with the folder it begins with written out: in the sandbox ~ is another one, and the
+/// `cd ~/x` that worked outside, or a step before, found nothing there.
+pub fn straight(a: Allocator, cmd: []const u8, home: []const u8) ![]const u8 {
+    const l = try lead(a, cmd, home) orelse return cmd;
+    const said = cmd[0..l.end];
+    if (home.len < 2 or (std.mem.indexOfScalar(u8, said, '~') == null and std.mem.indexOf(u8, said, "HOME") == null)) return cmd;
+    const to = if (l.to[0] != '~') l.to else if (l.to.len == 1 or l.to[1] == '/') try std.mem.concat(a, u8, &.{ home, l.to[1..] }) else return cmd;
+    return std.fmt.allocPrint(a, "cd '{s}'{s}", .{ try std.mem.replaceOwned(u8, a, to, "'", "'\\''"), cmd[l.end..] });
+}
+
+test "a command that begins with a cd into the home has the folder's whole path" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    for ([_][2][]const u8{
+        .{ "cd ~/utils && make", "cd '/h/utils' && make" },
+        .{ "cd \"$HOME/my notes\"; ls ~", "cd '/h/my notes'; ls ~" },
+        .{ "cd ~", "cd '/h'" },
+        .{ "cd /h/utils && ls", "cd /h/utils && ls" },
+        .{ "cd src && ls ~/x", "cd src && ls ~/x" },
+        .{ "cd ~other/x && ls", "cd ~other/x && ls" },
+        .{ "cd && ls", "cd && ls" },
+        .{ "ls ~/x", "ls ~/x" },
+    }) |t| try std.testing.expectEqualStrings(t[1], try straight(ar.allocator(), t[0], "/h"));
+}
+
+/// Under a command in the sandbox: what it names of the home is there, whatever the command said.
+pub fn veil(a: Allocator, at: *const places.Places, cmd: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var n: usize = 0;
+    next: for (try rules.veiled(a, at, cmd)) |x| {
+        const rel = std.mem.trimStart(u8, x[at.home.len..], "/");
+        for (@import("own_home.zig").caches) |c| if (rel.len > 0 and places.within(rel, c)) continue :next; // the sandbox has its own
+        n += 1;
+        if (n <= 6) try out.print(a, "{s}{s}", .{ if (n > 1) ", " else "", if (rel.len == 0) "~ as a whole" else try near.short(a, at.home, x) });
+    }
+    if (n == 0) return "";
+    return std.fmt.allocPrint(a, "\n[The user has this, and the sandbox does not show it, so for the command it was not there: {s}{s}. read_file opens it, or run the command with outside set.]", .{ out.items, if (n > 6) " and more" else "" });
+}
+
 test "ground: the cd that a command begins with" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
