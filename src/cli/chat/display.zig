@@ -643,14 +643,21 @@ pub const Display = struct {
         return out[0..n];
     }
 
-    /// An exchange ended: "41s   $0.09" is its last line.
+    /// An exchange ended. `s`: its last line, "took 41s   $0.09", or "": there is none.
     pub fn finished(d: *Display, s: []const u8) !void {
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         try d.turnOverLocked();
-        try d.gap(.end);
-        try d.flow(0, false);
-        try d.out.print("{s}{s}{f}{s}\n", .{ d.dotted(true), if (d.color) theme.dim else "", text.safe(s), if (d.color) theme.reset else "" });
+        if (s.len > 0) {
+            try d.gap(.end);
+            try d.flow(0, false);
+            try d.out.print("  {s}{f}{s}\n", .{ if (d.color) theme.dim else "", text.safe(s), if (d.color) theme.reset else "" });
+        } else { // (what comes next is no part of it)
+            try d.unhold();
+            try d.closeText();
+            if (d.last != .none) d.last = .end;
+            d.under = null;
+        }
         try d.out.flush();
         d.crew.settle();
     }
@@ -1712,7 +1719,7 @@ test "chat display: the words are the thread, the work between them is one line 
     d.begin();
     try s.text(s.ctx, "\nDone.\n\n");
     try d.end();
-    try d.finished("41s   $0.09");
+    try d.finished("took 41s   $0.09");
     try d.said("/stats");
     const vis = try a.alloc(u8, out.written().len);
     defer a.free(vis);
@@ -1739,7 +1746,7 @@ test "chat display: the words are the thread, the work between them is one line 
         \\
         \\● Done.
         \\
-        \\● 41s   $0.09
+        \\  took 41s   $0.09
         \\
         \\› /stats
         \\
@@ -1778,7 +1785,7 @@ test "a command and what comes of it are one thing, several of them too, and one
     const vis = try a.alloc(u8, out.written().len);
     defer a.free(vis);
     try std.testing.expectEqualStrings(
-        \\● 41s   $0.09
+        \\  41s   $0.09
         \\
         \\› /model
         \\  Haiku answers now.
@@ -2007,7 +2014,26 @@ test "in the terminal's own history too the work stands between the words it was
     }
     try d.finished("4s");
     var b: [1024]u8 = undefined;
-    try std.testing.expectEqualStrings("● First.\n  Ran 1 command\n\n● Second.\n  Ran 1 command\n\n● 4s\n", live.strip(&b, out.written()));
+    try std.testing.expectEqualStrings("● First.\n  Ran 1 command\n\n● Second.\n  Ran 1 command\n\n  4s\n", live.strip(&b, out.written()));
+}
+
+test "a quick answer ends without a word, and what comes after it is no part of it" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = true, .gpa = a, .width = 60, .docked = true };
+    defer d.deinit();
+    const s = d.sink();
+    for (0..2) |_| {
+        d.begin();
+        try s.text(s.ctx, "Hello.\n");
+        try d.end();
+        try d.finished("");
+    }
+    try s.tool.?(s.ctx, "{\"name\":\"run_command\",\"arguments\":{\"command\":\"make\"}}", "Ran make", "", true, 1);
+    try d.finished("stopped");
+    var b: [1024]u8 = undefined;
+    try std.testing.expectEqualStrings("● Hello.\n\n● Hello.\n\n● Ran 1 command\n\n  stopped\n", live.strip(&b, out.written()));
 }
 
 test "a failure is grey while the reply runs; what is broken still as it ends turns red where it stands" {

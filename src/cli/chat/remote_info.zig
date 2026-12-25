@@ -151,7 +151,9 @@ pub fn cost(r: *Remote, c: *Chat) !void {
     const w = r.who orelse return;
     if (w.spent() == 0) return;
     var m: [24]u8 = undefined;
-    try c.note("cost          {s}, by the providers' own prices", .{w.bill(&m)});
+    var l: [24]u8 = undefined;
+    const last = if (c.times.paid > 0) w.price(&l, c.times.paid) else "";
+    try c.note("cost          {s}, by the providers' own prices{s}{s}", .{ w.bill(&m), if (last.len > 0) "; the last answer " else "", last });
 }
 
 /// The server's counters from /health.
