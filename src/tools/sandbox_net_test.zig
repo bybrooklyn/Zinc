@@ -131,3 +131,25 @@ test "sandbox net: a request goes through, plain and by tunnel; nothing else doe
     try testing.expectEqualStrings("127.0.0.1", x.host[0..x.len]);
     try testing.expectEqual(@as(usize, 7), w.n);
 }
+
+test "sandbox net: a host's name with a 0 or other odd letters in it is refused before anybody is asked" {
+    if (@import("builtin").os.tag != .linux and @import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    var w: Web = undefined;
+    try w.start();
+    defer w.stop();
+    net.local_ok = true;
+    defer net.local_ok = false;
+    const a = b.ar.allocator();
+    var x: Asked = .{ .yes = true };
+    for ([_][]const u8{ "localhost\\0.github.com", "localhost\\302\\235.github.com", "localhost\\011" }) |host| {
+        const cmd = try std.fmt.allocPrint(a, "exec 3<>/dev/tcp/127.0.0.1/${{https_proxy##*:}}; printf 'CONNECT {s}:{d} HTTP/1.1\\r\\n\\r\\n' >&3; head -1 <&3", .{ host, w.port });
+        const r = try shell.run(a, io, .{ .root = b.root, .cache = b.cache, .net = .ask, .may = Asked.may, .may_ctx = &x, .command = cmd });
+        errdefer std.debug.print("{s}: {s}\n", .{ host, r.text });
+        try testing.expect(std.mem.indexOf(u8, r.text, "403") != null);
+    }
+    try testing.expectEqual(@as(usize, 0), x.n);
+    try testing.expectEqual(@as(usize, 0), w.n);
+}

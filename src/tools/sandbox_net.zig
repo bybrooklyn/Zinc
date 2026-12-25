@@ -284,6 +284,8 @@ pub const Net = struct {
         var lower: [254]u8 = undefined;
         const host = std.fmt.bufPrintSentinel(&lower, "{s}", .{std.mem.trim(u8, at[0 .. colon orelse cut], "[]")}, 0) catch return;
         for (host) |*ch| ch.* = std.ascii.toLower(ch.*);
+        // (a 0 in it would end the name for the lookup, and not for who is asked)
+        if (host.len == 0 or std.mem.indexOfNone(u8, host, "abcdefghijklmnopqrstuvwxyz0123456789.-_:") != null) return n.refuse(fd, "a name that is no host's", "it holds other letters than a host's name has");
         if (to != 80 and to != 443 and !local_ok) return n.refuse(fd, at[0..cut], "only the web's ports, 80 and 443, are open");
         if (!n.may(host)) return n.refuse(fd, host, "it was not allowed");
         const up = n.dial(host, to) catch |e| return n.refuse(fd, host, if (e == error.PrivateAddress) "it is on this computer or its local network" else @errorName(e));
