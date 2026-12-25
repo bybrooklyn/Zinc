@@ -143,6 +143,35 @@ pub fn topRss(a: std.mem.Allocator, io: std.Io, n: usize) []Proc {
     return biggest(all.items, n);
 }
 
+/// The `n` programs with the most memory, all processes of one name together.
+pub fn topApps(a: std.mem.Allocator, io: std.Io, n: usize) []Proc {
+    return biggest(together(topRss(a, io, std.math.maxInt(usize))), n);
+}
+
+/// In place: one entry a name.
+fn together(all: []Proc) []Proc {
+    var n: usize = 0;
+    for (all) |p| {
+        for (all[0..n]) |*q| {
+            if (!std.mem.eql(u8, q.name, p.name)) continue;
+            q.rss_mib += p.rss_mib;
+            break;
+        } else {
+            all[n] = p;
+            n += 1;
+        }
+    }
+    return all[0..n];
+}
+
+test "topApps: the processes of one program count together" {
+    var all = [_]Proc{ .{ .name = "Zen", .pid = 1, .rss_mib = 300 }, .{ .name = "claude", .pid = 2, .rss_mib = 500 }, .{ .name = "Zen", .pid = 3, .rss_mib = 600 } };
+    const top = biggest(together(&all), 3);
+    try std.testing.expectEqual(@as(usize, 2), top.len);
+    try std.testing.expectEqualStrings("Zen", top[0].name);
+    try std.testing.expectEqual(@as(u64, 900), top[0].rss_mib);
+}
+
 fn biggest(all: []Proc, n: usize) []Proc {
     std.mem.sort(Proc, all, {}, struct {
         fn gt(_: void, x: Proc, y: Proc) bool {

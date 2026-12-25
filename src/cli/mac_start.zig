@@ -45,10 +45,10 @@ fn decide(cmd: []const u8, args: []const []const u8, total: u64, avail: u64) ?pm
     return s;
 }
 
-/// "Firefox 3.1 GB, Slack 1.2 GB": what could be closed.
+/// "Firefox 3.1 GB, Slack 1.2 GB": what could be closed, each with all of its processes.
 fn biggest(a: std.mem.Allocator, io: std.Io) ![]const u8 {
     var w: std.Io.Writer.Allocating = .init(a);
-    for (@import("perf_env.zig").topRss(a, io, 3), 0..) |p, i| try w.writer.print("{s}{s} {d:.1} GB", .{ if (i > 0) ", " else "", p.name, @as(f64, @floatFromInt(p.rss_mib)) / 1024 });
+    for (@import("perf_env.zig").topApps(a, io, 3), 0..) |p, i| try w.writer.print("{s}{s} {d:.1} GB", .{ if (i > 0) ", " else "", p.name, @as(f64, @floatFromInt(p.rss_mib)) / 1024 });
     return w.written();
 }
 
