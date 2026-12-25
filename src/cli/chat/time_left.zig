@@ -59,7 +59,9 @@ pub fn noAnswer(a: Allocator, k: *const Coder, timeout_s: f64) ![]const u8 {
             if (std.mem.eql(u8, y, n)) break;
         } else try names.append(a, n);
     };
-    return std.fmt.allocPrint(a, "No answer: the time limit of {d:.0} s ended this run first. {s}{s}. Whether that is complete or checked is not known.", .{ timeout_s, if (names.items.len > 0) "Changed until then: " else "No file was changed with the file tools", try std.mem.join(a, ", ", names.items) });
+    const first = try std.fmt.allocPrint(a, "No answer: the time limit of {d:.0} s ended this run first. ", .{timeout_s});
+    if (names.items.len == 0) return std.mem.concat(a, u8, &.{ first, "No file was changed with the file tools." });
+    return std.mem.concat(a, u8, &.{ first, "Changed until then: ", try std.mem.join(a, ", ", names.items), ". Whether that is complete or checked is not known." });
 }
 
 test "time: tools get half of what is left, never the last part, and no ever smaller slices" {

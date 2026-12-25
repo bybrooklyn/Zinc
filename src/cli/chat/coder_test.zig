@@ -926,6 +926,7 @@ test "coder: in the last part of a run no tool starts, no subagent either, and t
     g.k.mode = .auto;
     const now: i64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
     g.k.time = .of(now + 300 * std.time.ns_per_s, 600);
+    try testing.expectEqualStrings("No answer: the time limit of 600 s ended this run first. No file was changed with the file tools.", try @import("time_left.zig").noAnswer(g.ar.allocator(), &g.k, 600));
     try g.c.send("go"); // there is time
     try testing.expectEqualStrings("x", try g.file("b"));
     try testing.expect(std.mem.indexOf(u8, g.s.seen.items[1], "\"tool_choice\":\"none\"") == null);
