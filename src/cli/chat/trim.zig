@@ -8,6 +8,7 @@ const convo = @import("convo.zig");
 const turn = @import("turn.zig");
 const Remote = @import("remote.zig").Remote;
 const Chat = @import("repl.zig").Chat;
+const wire = @import("../providers/wire.zig");
 
 /// Tokens of context at which a running exchange is trimmed: where the server says it gets slow,
 /// but a chat of a sensible size is left alone.
@@ -131,12 +132,32 @@ pub fn fit(c: *Chat) !bool {
     return c.eng == .remote and try Of.chat(c).fit();
 }
 
+/// The first look through a big project takes its time, and says so.
+const Looking = struct {
+    sink: turn.Sink,
+    io: std.Io,
+    t0: i64,
+    told: bool = false,
+
+    fn stop(ctx: *anyopaque) bool {
+        const l: *Looking = @ptrCast(@alignCast(ctx));
+        if (!l.told and wire.ms(l.io) - l.t0 > 300) {
+            l.told = true;
+            if (l.sink.tool_start) |f| f(l.sink.ctx, "Looking for logins in this folder, to keep them here") catch {};
+        }
+        return l.sink.stop(l.sink.ctx);
+    }
+};
+
 pub fn reply(c: *Chat, sink: turn.Sink) !turn.Reply {
     c.fresh = since(c, c.counted);
     const x = c.eng.remote.far() orelse return Of.chat(c).reply(sink);
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
-    try c.convo.know(x.logins(ar.allocator()).values);
+    var look: Looking = .{ .sink = sink, .io = c.io, .t0 = wire.ms(c.io) };
+    const held = x.logins(ar.allocator(), .{ .ctx = &look, .f = Looking.stop }) catch |e| return if (e == error.Interrupted) @import("../providers/conn.zig").stopped(c.gpa) else e;
+    if (look.told) if (sink.waits) |f| f(sink.ctx, "");
+    try c.convo.know(held.values);
     try c.convo.meet(x.by, c.eng.remote.project, x.effort(c.convo.think), x.usual());
     const t0 = std.Io.Clock.boot.now(c.io).toMilliseconds();
     c.eng.remote.hour = c.convo.hours(x.by, t0, c.eng.remote.no_calls) and c.disp.docked; // (-p has no pauses)

@@ -21,6 +21,7 @@ pub const Keys = struct {
     mac: bool = builtin.os.tag == .macos,
     /// a keyring that asks for a password on a screen nobody sees must not hang the chat
     wait_ms: u32 = 60_000,
+    stop: ?@import("wire.zig").Stop = null, // the user breaks in: the keyring's program is ended
 
     /// The keys in `data`, ~/.zinc. For a day this file was called keys.json: one that is ours by
     /// its shape is taken over, any other is somebody else's and stays as it is.
@@ -159,7 +160,7 @@ pub const Keys = struct {
 
     fn run(k: *const Keys, a: Allocator, argv: []const []const u8, in: []const u8) !Ran {
         var p = try std.process.spawn(k.io, .{ .argv = argv, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
-        var dog: Dog = .{ .io = k.io, .p = &p, .ms = k.wait_ms };
+        var dog: Dog = .{ .io = k.io, .p = &p, .ms = k.wait_ms, .stop = k.stop };
         const th = std.Thread.spawn(.{}, Dog.run, .{&dog}) catch null;
         defer if (th) |t| t.join();
         defer dog.done.store(true, .release);
@@ -180,6 +181,7 @@ pub const Keys = struct {
         io: std.Io,
         p: *std.process.Child,
         ms: u32,
+        stop: ?@import("wire.zig").Stop = null,
         done: std.atomic.Value(bool) = .init(false),
         lock: std.Io.Mutex = .init,
 
@@ -187,6 +189,7 @@ pub const Keys = struct {
             var t: u32 = 0;
             while (t < d.ms) : (t += 20) {
                 if (d.done.load(.acquire)) return;
+                if (d.stop) |s| if (s.now()) break;
                 std.Io.sleep(d.io, .fromMilliseconds(20), .awake) catch return;
             }
             d.lock.lockUncancelable(d.io);

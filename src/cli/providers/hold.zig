@@ -4,6 +4,7 @@
 //! whatever command printed them; and so is text that has the look of a key. The chat itself
 //! keeps all of it, for Zinc's own model.
 const std = @import("std");
+const Stop = @import("wire.zig").Stop;
 const isSecret = @import("../chat/places.zig").isSecret;
 const reads = @import("reads.zig");
 const Allocator = std.mem.Allocator;
@@ -17,9 +18,8 @@ pub const Hold = struct {
 
     /// The values worth hiding in the files of `root` that hold logins, the longest first.
     pub fn of(a: Allocator, io: std.Io, root: []const u8) Hold {
-        var out: std.ArrayList([]const u8) = .empty;
-        walk(a, io, root, &out) catch {};
-        return sorted(out.items);
+        var f: Folder = .{ .gpa = a };
+        return f.look(a, io, root, null) catch .{};
     }
 
     pub fn these(a: Allocator, values: []const []const u8) !Hold {
@@ -33,32 +33,6 @@ pub const Hold = struct {
             }
         }.longer);
         return .{ .values = l };
-    }
-
-    fn walk(a: Allocator, io: std.Io, root: []const u8, out: *std.ArrayList([]const u8)) !void {
-        var dirs: std.ArrayList([]const u8) = .empty; // still to be looked through
-        try dirs.append(a, root);
-        var left: usize = max_entries;
-        var i: usize = 0;
-        while (i < dirs.items.len) : (i += 1) {
-            const dir = dirs.items[i];
-            var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true, .follow_symlinks = i == 0 }) catch continue;
-            defer d.close(io);
-            var it = d.iterate();
-            while (it.next(io) catch null) |e| {
-                if (left == 0) return;
-                left -= 1;
-                if (e.kind == .directory) {
-                    // (what installs and builds put there is made of the rest)
-                    for ([_][]const u8{ ".git", "node_modules", ".zig-cache", "zig-cache", "target", "__pycache__", ".venv", "venv" }) |n| {
-                        if (std.mem.eql(u8, e.name, n)) break;
-                    } else try dirs.append(a, try std.fs.path.join(a, &.{ dir, e.name }));
-                } else if (holds(e.name)) {
-                    const s = d.readFileAlloc(io, e.name, a, .limited(max_file)) catch continue;
-                    if (std.mem.indexOfScalar(u8, s, 0) == null) try read(a, s, out);
-                }
-            }
-        }
     }
 
     /// A file of names and values, logins among them.
@@ -141,6 +115,124 @@ pub const Hold = struct {
         return shapes(a, t);
     }
 };
+
+/// A project as it was looked through last. Every request asks for its logins, and a project with
+/// its builds in it can have 100,000 folders: one is read again only when something came into it or
+/// left it, which its time tells.
+pub const Folder = struct {
+    gpa: Allocator,
+    mu: std.Io.Mutex = .init,
+    root: []const u8 = "",
+    seen: std.StringHashMapUnmanaged(Seen) = .empty,
+
+    const Seen = struct { at: i96, dirs: []const []const u8 = &.{}, files: []const []const u8 = &.{} };
+    /// A change in the same instant as the last look would not show in the time of a folder.
+    const fresh_ns = 2 * std.time.ns_per_s;
+    /// What installs and builds put there is made of the rest.
+    const made = [_][]const u8{ ".git", "node_modules", ".zig-cache", "zig-cache", "zig-out", "target", "__pycache__", ".venv", "venv", ".build", "DerivedData", "Pods", "Carthage", ".gradle", ".next", ".turbo", ".tox", ".mypy_cache", ".pytest_cache" };
+    const made_ends = [_][]const u8{ ".xcassets", ".framework", ".xcframework", ".app", ".xcarchive" };
+
+    /// The logins that are there now. Two at once wait for each other; `stop` ends both the waiting and the looking.
+    pub fn look(f: *Folder, a: Allocator, io: std.Io, root: []const u8, stop: ?Stop) error{ Interrupted, OutOfMemory }!Hold {
+        while (!f.mu.tryLock()) {
+            if (stop) |s| if (s.now()) return error.Interrupted;
+            std.Io.sleep(io, .fromMilliseconds(5), .awake) catch return error.Interrupted;
+        }
+        defer f.mu.unlock(io);
+        if (!std.mem.eql(u8, f.root, root)) {
+            f.seen = .empty;
+            f.root = try f.gpa.dupe(u8, root);
+        }
+        const now = std.Io.Clock.real.now(io).nanoseconds;
+        var out: std.ArrayList([]const u8) = .empty;
+        var dirs: std.ArrayList([]const u8) = .empty; // still to be looked through
+        try dirs.append(a, f.root);
+        var left: usize = max_entries;
+        var i: usize = 0;
+        while (i < dirs.items.len and left > 0) : (i += 1) {
+            if (i % 32 == 0) if (stop) |s| if (s.now()) return error.Interrupted;
+            const s = try f.one(io, dirs.items[i], i == 0, now) orelse continue;
+            left -|= s.dirs.len + s.files.len + 1;
+            try dirs.appendSlice(a, s.dirs);
+            for (s.files) |p| {
+                const t = std.Io.Dir.cwd().readFileAlloc(io, p, a, .limited(max_file)) catch continue;
+                if (std.mem.indexOfScalar(u8, t, 0) == null) try Hold.read(a, t, &out);
+            }
+        }
+        return Hold.sorted(out.items);
+    }
+
+    fn one(f: *Folder, io: std.Io, dir: []const u8, top: bool, now: i96) !?Seen {
+        const st = std.Io.Dir.cwd().statFile(io, dir, .{ .follow_symlinks = top }) catch return null;
+        const time = st.mtime.nanoseconds;
+        if (f.seen.get(dir)) |s| if (s.at == time) return s;
+        var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true, .follow_symlinks = top }) catch return null;
+        defer d.close(io);
+        var ds: std.ArrayList([]const u8) = .empty;
+        var fs: std.ArrayList([]const u8) = .empty;
+        var it = d.iterate();
+        next: while (it.next(io) catch null) |e| {
+            if (e.kind == .directory) {
+                for (made) |n| if (std.mem.eql(u8, e.name, n)) continue :next;
+                for (made_ends) |n| if (std.mem.endsWith(u8, e.name, n)) continue :next;
+                try ds.append(f.gpa, try std.fs.path.join(f.gpa, &.{ dir, e.name }));
+            } else if (Hold.holds(e.name)) try fs.append(f.gpa, try std.fs.path.join(f.gpa, &.{ dir, e.name }));
+        }
+        const s: Seen = .{ .at = if (now - time > fresh_ns) time else 0, .dirs = ds.items, .files = fs.items };
+        try f.seen.put(f.gpa, dir, s);
+        return s;
+    }
+};
+
+/// The project of this program: looked through once before the first message is written (`ahead`).
+var here_ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+var here: Folder = .{ .gpa = here_ar.allocator() };
+
+pub fn inProject(a: Allocator, io: std.Io, root: []const u8, stop: ?Stop) error{ Interrupted, OutOfMemory }!Hold {
+    return here.look(a, io, root, stop);
+}
+
+/// Look through it now, beside the chat, on memory of its own: it may outlive the chat.
+pub fn ahead(io: std.Io, root: []const u8) void {
+    const T = struct {
+        fn run(io_: std.Io, r: []const u8) void {
+            var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer ar.deinit();
+            _ = here.look(ar.allocator(), io_, r, null) catch {};
+        }
+    };
+    const r = std.heap.page_allocator.dupe(u8, root) catch return;
+    (std.Thread.spawn(.{}, T.run, .{ io, r }) catch return).detach();
+}
+
+test "hold: a folder is read again only when something came into it, and a new login is found; stop ends it" {
+    const t = std.testing;
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    for ([_][]const u8{ "src/deep", ".build/x", "Art.xcassets/y" }) |d| try tmp.dir.createDirPath(t.io, d);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/.env", .data = "API_KEY=first-secret-1\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = ".build/x/.env", .data = "API_KEY=copied-secret-2\n" });
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    var f: Folder = .{ .gpa = a };
+    try t.expectEqual(@as(usize, 1), (try f.look(a, t.io, root, null)).values.len);
+    try t.expectEqual(@as(usize, 3), f.seen.count()); // the project, src and src/deep: nothing of what was built
+    // a changed value, and a new file far down
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/.env", .data = "API_KEY=other-secret-3\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/deep/.env.local", .data = "DB_PASSWORD=deep-secret-4444\n" });
+    const v = (try f.look(a, t.io, root, null)).values;
+    try t.expectEqual(@as(usize, 2), v.len);
+    try t.expectEqualStrings("deep-secret-4444", v[0]);
+    try t.expectEqualStrings("other-secret-3", v[1]);
+    const S = struct {
+        fn yes(_: *anyopaque) bool {
+            return true;
+        }
+    };
+    try t.expectError(error.Interrupted, f.look(a, t.io, root, .{ .ctx = &f, .f = S.yes }));
+}
 
 /// The files with logins that a call names; null: none.
 pub fn named(a: Allocator, tool: []const u8, args: []const u8) Allocator.Error!?[]const u8 {
