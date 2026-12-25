@@ -96,6 +96,18 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     try std.testing.expect(d.resize() and !d.resize());
     d.unlock();
     try Master.has(Master.read(p.m, &buf), &.{"\x1b[6A\r\x1b[J"});
+    // text that waits as the window changes is written once the old rows are gone
+    T.draw(&d, "x", &.{});
+    _ = Master.read(p.m, &buf);
+    const long: [5000]u8 = @splat('w'); // more than its buffer holds: taken in, and not drawn yet
+    try d.w.writeAll(&long);
+    ws.col = 40;
+    _ = std.c.ioctl(p.s, @bitCast(@as(c_uint, set)), &ws);
+    d.lock();
+    try std.testing.expect(d.resize());
+    d.unlock();
+    const late = Master.read(p.m, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, late, "\x1b[J").? < std.mem.indexOf(u8, late, "ww").? and !d.fresh and !d.ended);
     d.stop();
     try Master.has(Master.read(p.m, &buf), &.{"\x1b7\x1b[r\x1b8\r\x1b[J"});
 }
@@ -203,4 +215,25 @@ test "chat pty: far away the words wait for the picture, a typed letter does not
     const still = try T.shown(&d, "hi", p.m, &buf);
     try std.testing.expect(std.mem.startsWith(u8, still, "\x1b[?25l") and std.mem.endsWith(u8, still, "\x1b[?25h") and std.mem.indexOf(u8, still, "\x1b[2J") == null);
     d.stop();
+}
+
+test "chat pty: a long text that waits while the box is held comes whole, and each piece of it costs only itself" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pty
+    const a = std.testing.allocator;
+    var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1 };
+    d.start();
+    defer d.free();
+    d.hold(true);
+    const t0 = term.nowMs();
+    for (0..400_000) |i| { // 3 MB, a word at a time; a character and a colour come in two pieces
+        try d.w.writeAll(if (i % 1000 == 7) "\x1b[1" else if (i % 1000 == 8) "mbold" else if (i % 1000 == 9) "\xe6\x97" else if (i % 1000 == 10) "\xa5 day" else "eight... ");
+        try d.w.flush();
+        if (term.nowMs() - t0 > 60_000) return error.TooSlow;
+    }
+    try d.w.writeAll("\nend\n");
+    try d.w.flush();
+    d.lock();
+    defer d.unlock();
+    try std.testing.expect(d.fresh and d.seen == d.pend.items.len and d.pend.items.len > 3_000_000);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(d.pend.items) and std.mem.endsWith(u8, d.pend.items, "eight... \nend\n"));
 }
