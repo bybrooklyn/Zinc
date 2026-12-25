@@ -145,47 +145,59 @@ test "warm: limits hold (no network, no host files, quota)" {
     try t.expect((try w.tmp.dir.statFile(t.io, "big", .{})).size <= 1 << 20);
 }
 
-test "warm: the spare is used and refilled; idle shells are reaped" {
+/// Until `live` shells are there, 6 s at most.
+fn until(pool: *warm.Pool, live: usize) !void {
+    for (0..600) |_| {
+        if (pool.stats().live == live) return;
+        std.Io.sleep(t.io, .fromMilliseconds(10), .awake) catch {};
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "warm: a conversation gets one shell, also when its command comes before the shell is there" {
     var w: Ws = undefined;
     try w.init();
     defer w.tmp.cleanup();
     var pool = warm.Pool.init(t.allocator, t.io);
     defer pool.deinit();
 
+    pool.prepare("c1", w.path, .{}); // a turn begins: the shell starts on the pool's thread
     pool.prepare("c1", w.path, .{});
-    // prepare is async now (the spawner thread): give it a moment, bounded
-    for (0..600) |_| {
-        const s0 = pool.stats();
-        if (s0.live == 1 and s0.spare) break;
-        std.Io.sleep(t.io, .fromMilliseconds(10), .awake) catch {};
-    }
-    var st = pool.stats();
-    std.debug.print("warm after prepare: live {d} spare {} spawns {d}\n", .{ st.live, st.spare, st.spawns });
-    try t.expectEqual(@as(usize, 1), st.live);
-    try t.expect(st.spare);
-
-    var r = try pool.run(t.allocator, "c1", w.path, .bash, "true", .{});
+    var r = try pool.run(t.allocator, "c1", w.path, .bash, "x=1", .{});
     defer r.deinit(t.allocator);
-    st = pool.stats();
-    try t.expect(st.spare); // refilled after the turn's first use was prepared
+    var st = pool.stats();
+    try t.expectEqual(@as(usize, 1), st.live);
+    try t.expectEqual(@as(u64, 1), st.spawns);
 
-    // a second conversation takes the spare (same workspace bound), then it refills
-    pool.prepare("c2", w.path, .{});
-    for (0..600) |_| {
-        const s0 = pool.stats();
-        if (s0.live == 2 and s0.spare) break;
-        std.Io.sleep(t.io, .fromMilliseconds(10), .awake) catch {};
-    }
+    // the next turn finds it: nothing starts beside it
+    pool.prepare("c1", w.path, .{});
+    std.Io.sleep(t.io, .fromMilliseconds(300), .awake) catch {};
+    var r2 = try pool.run(t.allocator, "c1", w.path, .bash, "echo $x", .{});
+    defer r2.deinit(t.allocator);
+    try t.expectEqualStrings("1\n", r2.stdout);
+    try t.expectEqual(@as(u64, 1), pool.stats().spawns);
+    try t.expectEqual(st.hits + 1, pool.stats().hits);
+
+    // a command ends the shell: the one that comes for it serves the next command
+    var r3 = try pool.run(t.allocator, "c1", w.path, .bash, "exit 3", .{});
+    defer r3.deinit(t.allocator);
+    try t.expectEqual(@as(i32, 3), r3.exit_code);
+    var r4 = try pool.run(t.allocator, "c1", w.path, .bash, "echo ${x-none}", .{});
+    defer r4.deinit(t.allocator);
+    try t.expectEqualStrings("none\n", r4.stdout);
     st = pool.stats();
-    std.debug.print("warm after prepare c2: live {d} spare {} spawns {d}\n", .{ st.live, st.spare, st.spawns });
-    try t.expectEqual(@as(usize, 2), st.live);
-    try t.expect(st.spare); // refilled for the next conversation
-    try t.expect(st.spawns >= 3);
+    try t.expectEqual(@as(usize, 1), st.live);
+    try t.expectEqual(@as(u64, 2), st.spawns);
+
+    // another conversation has its own
+    pool.prepare("c2", w.path, .{});
+    try until(&pool, 2);
+    var r5 = try pool.run(t.allocator, "c2", w.path, .bash, "echo ${x-none}", .{});
+    defer r5.deinit(t.allocator);
+    try t.expectEqualStrings("none\n", r5.stdout);
 
     pool.reapIdleAt(@as(i64, @intCast(@divTrunc(std.Io.Clock.awake.now(t.io).nanoseconds, std.time.ns_per_ms))) + warm.idle_ms + 1);
-    st = pool.stats();
-    try t.expectEqual(@as(usize, 0), st.live);
-    try t.expect(!st.spare);
+    try t.expectEqual(@as(usize, 0), pool.stats().live);
 }
 
 test "warm: a warm `true` is fast (measured, printed); cold pays the spawn" {
@@ -353,7 +365,6 @@ test "warm: prepare reaps idle shells past pool.idle_ms, others stay (C5)" {
     pool.mutex.lockUncancelable(t.io);
     defer pool.mutex.unlock(t.io);
     for (pool.shells.items) |s| try t.expect(!std.mem.eql(u8, s.key, "c1"));
-    try t.expect(pool.spare == null or !std.mem.eql(u8, pool.spare.?.key, "c1"));
 }
 
 test "warm: a bash shell at quota may delete, then write again (C4)" {
@@ -446,24 +457,19 @@ test "warm review: idle CPU baseline does not renew on every use (C2)" {
     try t.expect(pool.stats().spawns > spawns0);
 }
 
-test "warm review: ttl reap spares busy spare under lock (C5)" {
+test "warm review: the idle close leaves a shell that is at work (C5)" {
     var w: Ws = undefined;
     try w.init();
     defer w.tmp.cleanup();
     var pool = warm.Pool.init(t.allocator, t.io);
     defer pool.deinit();
     pool.prepare("c1", w.path, .{});
-    for (0..600) |_| {
-        if (pool.stats().live == 1 and pool.stats().spare) break;
-        std.Io.sleep(t.io, .fromMilliseconds(10), .awake) catch {};
-    }
-    try t.expect(pool.stats().spare);
-    // mark the spare busy behind the lock, then reap far past idle
+    try until(&pool, 1);
     pool.mutex.lockUncancelable(t.io);
-    pool.spare.?.busy = true;
+    pool.shells.items[0].busy = true;
     pool.mutex.unlock(t.io);
     pool.reapIdleAt(warm.idle_ms * 1000);
-    try t.expect(pool.stats().spare);
+    try t.expectEqual(@as(usize, 1), pool.stats().live);
 }
 
 test "warm review: many forked leftovers do not survive (C2)" {
@@ -634,29 +640,6 @@ test "warm: output past the cap still finds the marker" {
     var n = try pool.run(t.allocator, "c1", w.path, .bash, "echo next", L);
     defer n.deinit(t.allocator);
     try t.expectEqualStrings("next\n", n.stdout);
-}
-
-test "warm: spare refill is guarded (no spawn-and-destroy per turn)" {
-    var w: Ws = undefined;
-    try w.init();
-    defer w.tmp.cleanup();
-    var pool = warm.Pool.init(t.allocator, t.io);
-    defer pool.deinit();
-    pool.prepare("c1", w.path, .{});
-    for (0..600) |_| {
-        const s0 = pool.stats();
-        if (s0.live == 1 and s0.spare) break;
-        std.Io.sleep(t.io, .fromMilliseconds(10), .awake) catch {};
-    }
-    const spawns0 = pool.stats().spawns;
-    // repeated prepares with a spare already ready must not queue more spawns
-    pool.prepare("c1", w.path, .{});
-    pool.prepare("c1", w.path, .{});
-    pool.prepare("c2", w.path, .{});
-    std.Io.sleep(t.io, .fromMilliseconds(300), .awake) catch {};
-    const st = pool.stats();
-    try t.expect(st.spawns == spawns0 or st.spare);
-    try t.expect(st.live <= warm.max_live);
 }
 
 test "warm: pool evicts the least-recently-used shell when full" {
