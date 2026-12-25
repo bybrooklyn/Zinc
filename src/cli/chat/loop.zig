@@ -211,7 +211,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             defer c.gpa.free(full);
             try c.pasted.note(c.gpa, line.pastes);
             try c.disp.sent(line.shown);
-            c.disp.keep(.{ .text = full, .mine = true, .when = std.Io.Clock.real.now(c.io).toMilliseconds() });
+            c.disp.keep(.{ .text = full, .as = line.shown, .mine = true, .when = std.Io.Clock.real.now(c.io).toMilliseconds() });
             b.title.heard(line.shown);
             c.broke = false;
             if (!try oneLine(c, full)) break :work;
