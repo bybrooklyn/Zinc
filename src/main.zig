@@ -189,6 +189,16 @@ fn run(init: std.process.Init) !u8 {
         try stdout.flush();
         return 0;
     }
+    if (std.mem.eql(u8, cmd, "pull") and args.len > 2 and std.mem.eql(u8, args[2], "--drafter")) {
+        zinc.pull_drafter.run(io, arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, zinc.config.dataDirName(io, home) }), stdout) catch |e| {
+            try stdout.flush();
+            try stderr.print("zn pull --drafter: {s}; run it again to go on\n", .{@errorName(e)});
+            try stderr.flush();
+            return @backingInt(zinc.config.ExitCode.refused_resource);
+        };
+        try stdout.flush();
+        return 0;
+    }
     if (std.mem.eql(u8, cmd, "pull") and zinc.zir_pull.wanted(args[2..])) return zinc.zir_pull.run(io, init.gpa, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "pull")) {
         var repo: []const u8 = zinc.pull.default_repo;

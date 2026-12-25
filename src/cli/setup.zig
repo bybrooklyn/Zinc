@@ -5,6 +5,7 @@ const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const pull = @import("pull.zig");
 const steps = @import("setup_steps.zig");
+const drafter_file = @import("pull_drafter.zig");
 const theme = @import("chat/theme.zig");
 
 pub var bold: []const u8 = theme.bold;
@@ -222,7 +223,7 @@ fn mark(ok: bool) []const u8 {
 const kv_bytes_per_token = 10 * 2 * 2 * 256 * 2;
 
 /// Walk the setup; returns the chosen context length.
-pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_dir: []const u8, ram_gib: f64, out: *std.Io.Writer) !usize {
+pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_dir: []const u8, ram_gib: f64, drafts: bool, out: *std.Io.Writer) !usize {
     const p = try Paths.init(a, data_dir);
     const free = freeDiskGib(home);
 
@@ -277,7 +278,15 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
             if (!runSelf(io, a, &args, out)) try out.writeAll("zn: compiling the experts file failed; `zn setup` resumes it\n");
         }
     }
-    if (model_ok and !exists(io, p.mtp) and try ask.download(out, "Download the MTP head (1.7 GB, only its tensors)?")) {
+    // not a question: it is part of a model that is here, and small beside it
+    var drafter = try drafter_file.find(io, a, data_dir);
+    if (drafts and drafter == null and (have_pkg or model_ok) and (ask.tty or ask.auto)) {
+        try out.writeAll("  the drafter, DSpine2 by Tencent (1.2 GB): with it this card writes faster\n");
+        if (!runSelf(io, a, &.{ "pull", "--drafter" }, out)) try out.writeAll("zn: that download stopped; Zinc works without it, and `zn pull --drafter` goes on with it\n");
+        drafter = try drafter_file.find(io, a, data_dir);
+    }
+    if (drafter) |d| try out.print("  {s}drafter         {s}\n", .{ mark(true), d });
+    if (model_ok and drafter == null and !exists(io, p.mtp) and try ask.download(out, "Download the MTP head (1.7 GB, only its tensors)?")) {
         if (!runSelf(io, a, &.{ "pull", "--mtp" }, out)) try out.writeAll("zn: the MTP download failed; `zn setup` retries it\n");
     }
 
@@ -487,7 +496,7 @@ test "setup with no terminal and no model: no downloads, not ready" {
     const fd = libc.open("/dev/null", .{ .ACCMODE = .RDONLY });
     defer _ = libc.close(fd);
     var log: std.Io.Writer.Allocating = .init(a);
-    const ctx = try run(io, a, .{ .fd = fd }, dir, dir, 32, &log.writer);
+    const ctx = try run(io, a, .{ .fd = fd }, dir, dir, 32, false, &log.writer);
     try std.testing.expectEqual(@as(usize, 1 << 20), ctx); // the default: 1M
     try std.testing.expect(!try smokeTest(io, a, dir, &log.writer));
     const t = log.written();
@@ -506,7 +515,7 @@ test "setup --yes: a package download that stops does not start the checkpoint's
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = buf[0..try tmp.dir.realPath(io, &buf)];
     var log: std.Io.Writer.Allocating = .init(a);
-    _ = try run(io, a, .{ .fd = -1, .auto = true }, dir, dir, 32, &log.writer); // runSelf fails in a test build
+    _ = try run(io, a, .{ .fd = -1, .auto = true }, dir, dir, 32, false, &log.writer); // runSelf fails in a test build
     const t = log.written();
     try std.testing.expect(std.mem.indexOf(u8, t, "Download the ready-made model") != null);
     try std.testing.expect(std.mem.indexOf(u8, t, "the download stopped") != null);

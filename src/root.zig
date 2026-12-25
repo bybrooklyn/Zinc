@@ -75,6 +75,7 @@ pub const autostart = @import("cli/autostart.zig");
 pub const friendly_err = @import("server/friendly_err.zig");
 pub const pull = @import("cli/pull.zig");
 pub const pull_mtp = @import("cli/pull_mtp.zig");
+pub const pull_drafter = @import("cli/pull_drafter.zig");
 pub const zir_pull = @import("cli/zir_pull.zig");
 pub const wizard = @import("cli/wizard.zig");
 pub const mac_start = @import("cli/mac_start.zig");

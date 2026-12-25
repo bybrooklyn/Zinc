@@ -383,7 +383,10 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
     // model files, memory, context and agents
     const data_dir = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ home, config.dataDirName(io, home) });
     defer alloc.free(data_dir);
-    cfg.ctx = try setup.run(io, alloc, ask, home, data_dir, ram_gib, out);
+    const drafts = !cfg.cpu_only and for (gpus) |g| {
+        if (g.vendor == .nvidia_cuda and (cfg.n_ordinals == 0 or std.mem.indexOfScalar(c_int, cfg.gpus(), @intCast(g.ordinal)) != null) and @import("pull_drafter.zig").pays(g.vram_total, g.nv_gen)) break true;
+    } else false;
+    cfg.ctx = try setup.run(io, alloc, ask, home, data_dir, ram_gib, drafts, out);
     keepServeChoices(&cfg, loadDeviceConfig(io, home));
     cfg.tailscale = try tailscaleAsk(ask, out, cfg.tailscale);
     try showPlan(io, alloc, cfg, gpus, data_dir, out);
