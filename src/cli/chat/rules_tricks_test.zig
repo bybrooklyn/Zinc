@@ -49,3 +49,12 @@ test "tricks: a program that only tells of files prints the lines of one that ha
         try all(&g, run, &.{ "file -f run.sh", "file src/a.zig", "file ~/data/other/a.txt", "du -sh ~/data", "ls ~/.config/gh", "tree -L 2 src", "find ~/.config -name '*.yml'" });
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+test "tricks: a list of files to read, or of options, in a file asks: the command does not say what it reads" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const bad = try all(&g, ask, &.{ "sort --files0-from=run.sh", "sort --files0-f run.sh", "strings @run.sh", "strings -a '@run.sh'" }) +
+        try all(&g, run, &.{ "sort run.sh", "strings run.sh", "wc --files0-from=run.sh" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
