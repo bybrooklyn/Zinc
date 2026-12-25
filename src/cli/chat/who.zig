@@ -384,7 +384,7 @@ pub fn banner(a: Allocator, r: *const Remote) ![]const u8 {
     const w = r.who orelse return "";
     const c = r.far() orelse return if (r.port == 0 and other_pc.on(w)) other_pc.trouble(a, w) else a.dupe(u8, if (r.port == 0) "Nobody answers yet: /model connects one." else "");
     const plan = if (c.entry.plan) "It uses your ChatGPT plan: https://chatgpt.com/settings/usage" else "";
-    if (!w.steps_in) return a.dupe(u8, plan);
+    if (!w.steps_in or w.installed) return a.dupe(u8, plan); // (it is here and did not start: that is said with its reason)
     return std.fmt.allocPrint(a, "Zinc's own model is not on this computer (zn setup brings it), so {s} answers.{s}{s}", .{ c.model.label(), if (plan.len > 0) " " else "", plan });
 }
 
