@@ -195,6 +195,27 @@ pub const Profile = struct {
     }
 };
 
+/// Under a command that wanted a server on any free port, as tests do. The language above knows no
+/// range of ports, and with all of them open a command could stand in front of a local database
+/// (tried 2026-12-24), so there is no rule for it.
+pub const no_port = "A program in this sandbox cannot open a server on just any free port (port 0), as many tests do. Nothing is wrong with the code: run the command again with outside.";
+
+/// Node's words for it; no file limit was reached.
+pub const watch_error = "EMFILE: too many open files, watch";
+pub const no_watch = "Programs in this sandbox cannot be told of changed files, and node calls that too many open files. Start it without watching, or run it with outside.";
+
+/// Whether that is what went wrong: Go, node, Python and others say it each in their own way.
+pub fn noPort(text: []const u8) bool {
+    for ([_][]const u8{ "operation not permitted", "eperm", "permissiondenied" }) |w| {
+        var i: usize = 0;
+        while (std.ascii.findIgnoreCasePos(text, i, w)) |at| : (i = at + w.len) {
+            const near = text[at -| 300..@min(text.len, at + 100)]; // (Python names the call some lines before)
+            for ([_][]const u8{ "bind:", "bind(", "listen eperm", "failed to listen", "failed to bind" }) |x| if (std.ascii.findIgnoreCase(near, x) != null) return true;
+        }
+    }
+    return false;
+}
+
 fn eql(x: []const u8, y: []const u8) bool {
     return std.mem.eql(u8, x, y);
 }
@@ -268,4 +289,23 @@ test "seatbelt: what may not be changed comes after what may, and the folders ov
     for ([_][]const u8{ "SecurityServer", "appleevent", "lsopen", "job-creation", "launchservices", "cfprefsd", "trustd", "pasteboard" }) |x| try std.testing.expect(std.mem.indexOf(u8, t, x) == null);
     try std.testing.expectEqualStrings("\"/a \\\"b\\\\c\"", try quoted(a, "/a \"b\\c"));
     try std.testing.expectError(error.NameTooLong, quoted(a, &@as([1001]u8, @splat('x'))));
+}
+
+test "seatbelt: a server on any free port is told from other refusals" {
+    for ([_][]const u8{
+        "panic: httptest: failed to listen on a port: listen tcp6 [::1]:0: bind: operation not permitted [recovered]",
+        "Error: listen EPERM: operation not permitted 127.0.0.1\n    at Server.setupListenHandle",
+        "    self.socket.bind(self.server_address)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 1] Operation not permitted",
+        "Failed to bind: Os { code: 1, kind: PermissionDenied, message: \"Operation not permitted\" }",
+    }) |s| try std.testing.expect(noPort(s));
+    for ([_][]const u8{
+        "bash: ../made: Operation not permitted",
+        "bash: /bin/ps: Operation not permitted",
+        "mkdir: .zinc: Operation not permitted\nbinding.gyp was found, 3 files listen for changes",
+        "ok   bind: 3 tests, listen: 2 tests",
+        "",
+    }) |s| try std.testing.expect(!noPort(s));
+    // where a program can show it first and fail much later, the place counts and not the rest
+    const far: [2000]u8 = @splat('.');
+    try std.testing.expect(!noPort("bind: ok\n" ++ far ++ "rm: x: Operation not permitted"));
 }

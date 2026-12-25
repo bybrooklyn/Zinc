@@ -257,7 +257,11 @@ terminal's process, not in the server.
   - The network is the computer's own. A command reaches zn's proxy, and of the local ports those a
     development server likes (3000, 5173, 8000, 8080 and the like) and any that stands in the command,
     as long as nothing else listens there when it starts. Tests that take any free port (port 0) do
-    not work in it: they run with `outside`.
+    not work in it: they run with `outside`, and the result of the one that failed says so. (The profile
+    language has no ranges of ports, and with all of them open a command could stand in front of a
+    local database: tried on 2026-12-24.)
+  - Programs cannot be told of changed files (FSEvents is a service). Vite, webpack, Next.js and tsc get the
+    settings that make them look themselves; `node --watch` and others run with `outside`, and are told so.
   - It has no way to launchd (mac_procs.zig), and so to no service: no keychain, clipboard, AppleScript,
     `open`, `launchctl`, notifications or windows. As in a container its user has a number and no name:
     `id -un` says 501. `sudo`, `ps`, `crontab` and `at` do not start in a sandbox at all.

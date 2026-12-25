@@ -84,7 +84,11 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     if (lost) |w| if (code != 0 or net != null) try shell.note(a, &all, "{s}.", .{w});
     if (!all_gone) try shell.note(a, &all, "{s}.", .{"Some of its processes did not end"});
     if (net != null and roots.refused(all.items)) try shell.note(a, &all, "{s}.", .{roots.hint});
-    if (code != 0 and said == null and (std.mem.indexOf(u8, all.items, "sandbox_apply: Operation not permitted") != null or std.mem.indexOf(u8, all.items, "error: permissionDenied") != null)) {
+    if (said == null and std.mem.indexOf(u8, all.items, seatbelt.watch_error) != null) {
+        try shell.note(a, &all, "{s}", .{seatbelt.no_watch});
+    } else if (said == null and seatbelt.noPort(all.items)) {
+        try shell.note(a, &all, "{s}", .{seatbelt.no_port});
+    } else if (code != 0 and said == null and (std.mem.indexOf(u8, all.items, "sandbox_apply: Operation not permitted") != null or std.mem.indexOf(u8, all.items, "error: permissionDenied") != null)) {
         try shell.note(a, &all, "{s}", .{"No sandbox starts inside this one: swift build and swift test work with --disable-sandbox --build-system native, others run with outside."});
     } else if (code != 0 and said == null and refused(all.items)) try shell.note(a, &all, "{s}", .{hint});
     return .{ .text = all.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(shell.ms(io) - t0), .connected = connected };
@@ -155,6 +159,9 @@ fn profile(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, at: Pla
         .{ "USER", user() },     .{ "LOGNAME", user() }, .{ "SHELL", "/bin/bash" },          .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" }, .{ "RUSTUP_HOME", try std.mem.concat(a, u8, &.{ home, "/.rustup" }) },
     };
     for (set) |s| try env.put(s[0], s[1]);
+    // macOS tells of changed files through a service that a command cannot reach. These look themselves
+    // then: chokidar (Vite and many more), watchpack (webpack, Next.js) and tsc.
+    for ([_][2][]const u8{ .{ "CHOKIDAR_USEPOLLING", "1" }, .{ "WATCHPACK_POLLING", "true" }, .{ "TSC_WATCHFILE", "DynamicPriorityPolling" }, .{ "TSC_WATCHDIRECTORY", "RecursiveDirectoryUsingDynamicPriorityPolling" } }) |s| try env.put(s[0], s[1]);
     const ignore = for (box.args.items, 0..) |x, i| { // (Linux gives that file a place of its own)
         if (std.mem.eql(u8, x, gitbox.git_file)) break box.args.items[i - 1];
     } else "";

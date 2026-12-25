@@ -332,6 +332,26 @@ test "shell mac: a command that is refused hears where it may write" {
     try testing.expectEqualStrings("", (try b.run("echo x > $TMPDIR/f && mktemp > f && test -s f")).text);
 }
 
+test "shell mac: a server on any free port is refused, and that is said with the way out" {
+    if (!mac) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const r = try b.run("perl -MIO::Socket::INET -e 'IO::Socket::INET->new(Listen => 1, LocalAddr => q(127.0.0.1), LocalPort => 0) or die qq(bind: $!)' || true");
+    errdefer std.debug.print("{s}\n", .{r.text});
+    try testing.expect(std.mem.indexOf(u8, r.text, "with outside") != null and std.mem.indexOf(u8, r.text, "in $TMPDIR") == null);
+}
+
+test "shell mac: a program that watches files is told to look itself, and node's own watching is explained" {
+    if (!mac) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    try testing.expectEqualStrings("1 true\n", (try b.run("echo $CHOKIDAR_USEPOLLING $WATCHPACK_POLLING")).text);
+    const r = try b.run("echo 'Error: EMFILE: too many open files, watch'; exit 1");
+    try testing.expect(std.mem.indexOf(u8, r.text, "with outside") != null);
+}
+
 test "shell mac: the usual tools work in it" {
     if (!mac) return error.SkipZigTest;
     var b: Box = undefined;
