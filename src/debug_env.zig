@@ -431,6 +431,11 @@ pub fn pfEven() bool {
     return read("ZINC_PF_EVEN", bool, switchedOn);
 }
 
+/// Drafted rounds bring down each row's best tokens, not the rows (server/round_top.zig).
+pub fn roundTopk() bool {
+    return read("ZINC_ROUND_TOPK", bool, switchedOn);
+}
+
 pub fn pfGsel() bool {
     return read("ZINC_PF_GSEL", bool, notZero);
 }
