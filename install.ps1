@@ -18,6 +18,8 @@ $DataDir = Join-Path $env:LOCALAPPDATA "zinc"
 $BinDir = if ($env:ZINC_BIN_DIR) { $env:ZINC_BIN_DIR } else { Join-Path $DataDir "bin" }
 $ReleaseUrl = if ($env:ZINC_RELEASE_URL) { $env:ZINC_RELEASE_URL } else { "https://github.com/bybrooklyn/Zinc/releases/latest/download" }
 $ZigVer = "0.17.1"
+# what ziglang.org/download/index.json says for the x86_64-windows zip of $ZigVer (not read at install time)
+$ZigSha = "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e"
 $Zn = Join-Path $BinDir "zn.exe"
 
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
@@ -130,10 +132,7 @@ function Build-Source {
             $file = "zig-x86_64-windows-$ZigVer.zip"
             Write-Host "Downloading Zig $ZigVer ..."
             Invoke-WebRequest -UseBasicParsing -Uri "https://ziglang.org/download/$ZigVer/$file" -OutFile $zip
-            $index = Invoke-RestMethod -UseBasicParsing -Uri "https://ziglang.org/download/index.json"
-            $sum = $index.$ZigVer.'x86_64-windows'.shasum
-            if (-not $sum) { throw "zn: no checksum for Zig $ZigVer in the download index: not using it" }
-            if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne $sum) { throw "zn: the Zig download's checksum is wrong: not using it" }
+            if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne $ZigSha) { throw "zn: the Zig download's checksum is wrong: not using it" }
             Expand-Archive -Path $zip -DestinationPath (Join-Path $DataDir "toolchain") -Force
             Remove-Item $zip -Force
         }

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # CI-free tests for the release/installer hardening. Run: bash tools/release_test.sh
 # Exercises: tag vs build.zig.zon check, expected-asset check, binary --version vs tag,
-# the .name = .zinc trust check in install.sh, fail-closed Zig checksum greps in
-# install.sh/install.ps1, and the release-tag clone in both installers.
+# the .name = .zinc trust check in install.sh, the pinned Zig sums, and the release-tag
+# clone in both installers.
 # Nothing here pushes, tags, publishes or downloads.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -98,9 +98,11 @@ if grep -q 'pull --ff-only' install.sh install.ps1; then bad "an installer still
   [ "$(git -C "$tmp/src" rev-parse HEAD)" = "$(git -C "$o" rev-parse v1.0.1^{commit})" ]
 ) && ok "sync_src: tag clone, a re-run moves to the next tag (not main), same tag again is fine" || bad "sync_src cannot clone, move to the next tag, or re-run the same tag"
 
-# --- 2: Zig checksum fails closed (a missing/empty sum must abort, not skip)
-if grep -q 'if \[ -z "\$EXPECTED_SHA" \]; then.*die' install.sh; then ok "install.sh dies on a missing Zig checksum"; else bad "install.sh does not fail closed on missing Zig checksum"; fi
-if grep -q 'if (-not \$sum)' install.ps1; then ok "install.ps1 throws on a missing Zig checksum"; else bad "install.ps1 does not fail closed on missing Zig checksum"; fi
+# --- 2: Zig is checked against sums in the installers, not against a file beside the download (#116)
+if ! grep -q 'ziglang.org/download/index.json' <(grep -v '^ *#\|^#' install.sh install.ps1 .github/workflows/release.yml | grep -v ':#'); then ok "no Zig sum comes from the place Zig comes from"; else bad "a Zig sum is read from ziglang.org"; fi
+[ "$(grep -cE '^ZIG_SHA_(x86_64_linux|aarch64_linux|aarch64_macos)="[0-9a-f]{64}"$' install.sh)" = 3 ] && grep -qE '^\$ZigSha = "[0-9a-f]{64}"$' install.ps1 && ok "every platform's Zig sum is pinned" || bad "a pinned Zig sum is missing"
+sum="$(sed -n 's/^ZIG_SHA_x86_64_linux="\([0-9a-f]\{64\}\)"$/\1/p' install.sh)"
+[ -n "$sum" ] && grep -Fq "sed -n 's/^ZIG_SHA_x86_64_linux=" .github/workflows/release.yml && ok "release.yml takes the pin of install.sh" || bad "release.yml does not find the pin of install.sh"
 
 # --- 3: .bak / zinc symlink must not clobber a user file without asking.
 if grep -q 'zinc exists and is not our symlink to zn: leaving it alone' install.sh; then ok "install.sh guards a foreign zinc symlink target"; else bad "install.sh lacks the zinc guard"; fi

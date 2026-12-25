@@ -38,7 +38,7 @@ jobs:
         run: |
           f="zig-x86_64-linux-$ZIG_VER.tar.xz"
           curl -fsSL "https://ziglang.org/download/$ZIG_VER/$f" -o "$f"
-          sum="$(curl -fsSL https://ziglang.org/download/index.json | grep -A3 "\"$f\"\|/$f\"" | grep '"shasum"' | head -n1 | cut -d'"' -f4)"
+          sum="$(sed -n 's/^ZIG_SHA_x86_64_linux="\([0-9a-f]\{64\}\)"$/\1/p' install.sh)" # one pin for all
           test -n "$sum"
           echo "$sum  $f" | sha256sum -c -
           tar -xJf "$f"
