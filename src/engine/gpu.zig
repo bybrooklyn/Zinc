@@ -3451,7 +3451,8 @@ test "every kernel gpu.zig asks for by name is in the Metal library, or listed a
         "k_hc_up_mix4",     "k_hc_up_mix4_q6",  "k_mv_silu_q4_512_r2", "k_mv_silu_q6_512_r2", "k_mv_silu_q8_512_r2", "k_q4_unpack",
         "k_q6_unpack",      "k_rows_scatter",   "mm_hc_up_mix",        "mm_hc_up_mix_tc",     "mm_q4q8_tc",          "mm_q4q8_tc64",
         "mm_q6q8_tc",       "mm_q6q8_tc64",     "mm_q8q8",             "mm_q8q8_tc",          "mm_q8q8_tc64",        "mv_block_q4q8_r2",
-        "mv_block_q6q8_r2", "mv_block_q8q8_r2", "mv_warp_q4q8_r2",     "mv_warp_q6q8_r2",     "mv_warp_q8q8_r2",
+        "mv_block_q6q8_r2", "mv_block_q8q8_r2", "mv_warp_q4q8_r2",     "mv_warp_q6q8_r2",     "mv_warp_q8q8_r2",     "mm_q8q8_tck",
+        "k_ksum",
     };
     const src = @embedFile("gpu.zig");
     const pre = "self.func(\"";
