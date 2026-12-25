@@ -436,6 +436,11 @@ pub fn roundTopk() bool {
     return read("ZINC_ROUND_TOPK", bool, switchedOn);
 }
 
+/// The pending token's n-gram rows read while its drafts are made (server/decode.zig).
+pub fn plePending() bool {
+    return read("ZINC_PLE_PENDING", bool, switchedOn);
+}
+
 pub fn pfGsel() bool {
     return read("ZINC_PF_GSEL", bool, notZero);
 }
