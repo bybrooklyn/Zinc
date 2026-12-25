@@ -162,6 +162,11 @@ pub const Tiers = struct {
     /// uses, which advance the decay clock in fold().
     pub fn note(t: *Tiers, l: bpx.Layer, sel: []const u32) void {
         const li = t.layerOf(l) orelse return if (t.ahead) |a| a.askOther(l, sel);
+        t.noteAt(t.layerOf(l) orelse return, sel);
+    }
+
+    /// The same by the layer's number.
+    pub fn noteAt(t: *Tiers, li: usize, sel: []const u32) void {
         const ne = t.layers[0].gu.len;
         for (sel) |e| if (e < ne) {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);

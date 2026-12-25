@@ -46,7 +46,7 @@ const Slotted = struct {
     /// A token that uses `sel` of layer 0, and nothing else.
     fn token(s: *Slotted, sel: []const u32) !void {
         s.o.passed();
-        s.f.t.note(s.f.model.layers[0].moe.bp.?, sel);
+        if (s.o.grace > 0) s.o.note(0, sel) else s.f.t.note(s.f.model.layers[0].moe.bp.?, sel);
         s.o.done();
         try s.settle();
     }
@@ -75,7 +75,16 @@ test "slots: an expert that is used gets one with the file's bytes, and the mode
         try testing.expectEqualSlices(u8, w, g);
     }
     // a pause: no step runs, all of it is given back, and the model reads the file again
+    var gone: usize = 0;
+    s.o.dropChunk = .{ .ctx = @ptrCast(&gone), .f = struct {
+        fn f(ctx: *anyopaque, i: usize) void {
+            const n: *usize = @ptrCast(@alignCast(ctx));
+            n.* += i + 1;
+        }
+    }.f };
     t.setBudget(0);
+    s.o.dropChunk = null;
+    try testing.expectEqual(@as(usize, 1), gone); // chunk 0, once
     try testing.expectEqual(@as(usize, 0), s.o.ready.load(.acquire));
     try testing.expectEqual(from, l.gu[3].data);
     try testing.expect(!t.hot[3] and s.o.slot_of[3].load(.acquire) == -1);
