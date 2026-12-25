@@ -203,9 +203,8 @@ where all is in memory, and 45 to 70 ms at 16 GB with the SSD's part: 14 to 22 a
 
 How often the SSD is read: 8 to 15 experts a token by the use counts of real chats on the PC with the best
 possible choice, 21 to 46 in a replay of two synthetic traces with this tier's policy (their tail is fatter than the
-model's). The trunk's own speed on the M4's processor is not measured and may be the slowest part. A long prompt
-is slower than the table says: each chunk of it uses nearly every expert, so the 6 GB that are not kept are read again for every
-chunk. For 3,000 new tokens on 16 GB that makes about half a minute (derived: experts 7 s, trunk 9 s, SSD
+model's). A long prompt costs more than its arithmetic: each chunk of it uses nearly every expert, so the 6.5 GB that are not kept
+are read again for every chunk. For 3,000 new tokens on 16 GB that makes about half a minute (derived: experts 7 s, trunk 9 s, SSD
 10 s). It is paid once for an agent's instructions: serve keeps the state after them on the disk (`28`), on a Mac's
 processor as soon as they are read. In the run on Linux above, 4 threads and an SSD of 0.75 GB/s, 2,966 tokens took 101 to 140 s.
 
