@@ -3,13 +3,14 @@
 //! all of its .git. (`git config --list` itself starts nothing.)
 const std = @import("std");
 const on_path = @import("on_path.zig");
+const apart = @import("../sys/apart.zig");
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const join = std.fs.path.join;
 
 /// The setting or hook in the repository that the folder `at` is in; null: there is none.
 pub fn what(a: Allocator, io: std.Io, at: []const u8) Allocator.Error!?[]const u8 {
-    const r = std.process.run(a, io, .{ .argv = &.{ on_path.sure(a, "git"), "-C", at, "config", "--null", "--list", "--local", "--includes" }, .stdout_limit = .limited(4 << 20), .stderr_limit = .limited(1 << 16) }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null; // no git, or none that reads this
+    const r = std.process.run(a, io, .{ .argv = apart.argv(a, &.{ on_path.sure(a, "git"), "-C", at, "config", "--null", "--list", "--local", "--includes" }) catch return error.OutOfMemory, .stdout_limit = .limited(4 << 20), .stderr_limit = .limited(1 << 16) }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null; // no git, or none that reads this
     var hooks: ?[]const u8 = null;
     var it = std.mem.splitScalar(u8, r.stdout, 0);
     while (it.next()) |kv| {
@@ -18,7 +19,7 @@ pub fn what(a: Allocator, io: std.Io, at: []const u8) Allocator.Error!?[]const u
         const v = std.mem.trim(u8, kv[nl + 1 ..], " \t");
         if (eql(u8, k, "core.hookspath")) hooks = v else if (starts(k, v)) return try a.dupe(u8, k);
     }
-    const top = std.mem.trim(u8, (std.process.run(a, io, .{ .argv = &.{ on_path.sure(a, "git"), "-C", at, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel" }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) }) catch return null).stdout, "\n");
+    const top = std.mem.trim(u8, (std.process.run(a, io, .{ .argv = apart.argv(a, &.{ on_path.sure(a, "git"), "-C", at, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel" }) catch return error.OutOfMemory, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) }) catch return null).stdout, "\n");
     var lines = std.mem.splitScalar(u8, top, '\n');
     const git = lines.first();
     if (git.len == 0) return null;
