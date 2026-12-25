@@ -9,6 +9,7 @@
 #   $env:ZINC_SKIP_SETUP=1    install zn, run `zn doctor`, do not run `zn setup`
 # The data directory is %LOCALAPPDATA%\zinc (models, config, conversations).
 # No admin rights are used; only the user's own PATH is changed.
+& { # a scope of its own: iex runs this in the user's own session, which must stay as it was
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue" # Invoke-WebRequest is slow with a progress bar
 # GitHub needs TLS 1.2, which Windows PowerShell 5.1 does not always enable by itself
@@ -82,6 +83,22 @@ if ([Environment]::Is64BitOperatingSystem -eq $false -or $env:PROCESSOR_ARCHITEC
 }
 New-Item -ItemType Directory -Force -Path $BinDir, (Join-Path $DataDir "toolchain"), (Join-Path $DataDir "models") | Out-Null
 
+# Windows does not replace a program while it runs
+$running = @(Get-Process zn, zinc -ErrorAction SilentlyContinue | Where-Object { $_.Path -and (Split-Path $_.Path) -eq $BinDir })
+if ($running.Count -gt 0) { throw "zn: Zinc is running: close it (`"zn stop`" ends a server), then run this again" }
+
+# Download $name of the release into $dir. $false: the release has no such file. A network
+# that fails stops the install: it is no reason to compile for minutes.
+function Get-Asset($name, $dir) {
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/$name" -OutFile (Join-Path $dir $name)
+        return $true
+    } catch {
+        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { return $false }
+        throw "zn: cannot download $ReleaseUrl/${name}: $($_.Exception.Message) Check the network and run this again"
+    }
+}
+
 # Download zn-x86_64-windows-$variant.exe, check it against SHA256SUMS, install it as zn.exe.
 # $false: no release to use (fall back to source); a wrong or missing checksum stops the install.
 function Install-Release($variant) {
@@ -89,10 +106,7 @@ function Install-Release($variant) {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("zinc-" + [Guid]::NewGuid())
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
-        try {
-            Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/$name" -OutFile (Join-Path $tmp $name)
-            Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/SHA256SUMS" -OutFile (Join-Path $tmp "SHA256SUMS")
-        } catch {
+        if (-not ((Get-Asset $name $tmp) -and (Get-Asset "SHA256SUMS" $tmp))) {
             Write-Host "no release binary at ${ReleaseUrl}: building from source"
             return $false
         }
@@ -115,11 +129,12 @@ function Install-Release($variant) {
 function Wants-Avx512 {
     $ErrorActionPreference = "Continue" # PowerShell 5.1 turns redirected stderr into errors
     $out = & $Zn preflight --no-bench 2>&1 | Out-String
-    if ($LASTEXITCODE -eq -1073741795) { throw "zn: this CPU lacks AVX2 (illegal instruction): build from source with ZINC_FROM_SOURCE=1" }
+    if ($LASTEXITCODE -eq -1073741795) { throw "zn: this CPU lacks AVX2 (illegal instruction): build from source: type `$env:ZINC_FROM_SOURCE=1 and run this again" }
     return $out -match "F:1 BW:1 VNNI:1 GFNI:1"
 }
 
 function Build-Source {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw "zn: git is required to build from source: install it and run this again" }
     Step "Checking Zig $ZigVer (bundles Zig, Clang and the linker)"
     $zig = Get-Command zig -ErrorAction SilentlyContinue
     if ($zig -and (& $zig.Source version) -eq $ZigVer) {
@@ -144,7 +159,7 @@ function Build-Source {
     if (-not ($env:ZINC_FROM_SOURCE -and (Test-ZincCheckout $src))) {
         $src = Join-Path $DataDir "src"
         $tag = Get-ReleaseTag
-        if (-not $tag) { throw "zn: no release tag to clone (set ZINC_RELEASE_TAG or ZINC_RELEASE_URL to a tagged release)" }
+        if (-not $tag) { throw "zn: no release tag to clone (set `$env:ZINC_RELEASE_TAG, such as v1.1.3)" }
         Write-Host "Fetching Zinc $tag (the release this install fell back from) ..."
         Sync-Src $src $tag "https://github.com/bybrooklyn/Zinc.git"
     }
@@ -192,9 +207,11 @@ if ($env:ZINC_SKIP_SETUP) {
     return
 }
 
+$done = "Zinc install complete."
 Step "3/3 Setup: model, experts, MTP head, devices, context (zn setup)"
 if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
     & $Zn setup
+    if ($LASTEXITCODE -ne 0) { $done = "zn is installed, but its setup did not finish. To go on:  zn setup" }
 } else {
     Write-Host @"
 
@@ -203,4 +220,5 @@ It downloads the model (42 GB; `zn pull --help` has a smaller one), picks the de
 context, and tries it once. Then:  zinc   for the coding agent, or   zn serve   for the web page
 "@
 }
-Write-Host "`nZinc install complete." -ForegroundColor Green
+Write-Host "`n$done" -ForegroundColor Green
+}
