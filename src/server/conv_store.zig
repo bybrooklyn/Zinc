@@ -9,11 +9,11 @@
 //! whose file size changed. (Each message used to renew its entry, out of the whole conversation.)
 //! A terminal chat gives what it adds to a thread of its own (`Store.pen`).
 const std = @import("std");
-const builtin = @import("builtin");
 const private = @import("../sys/private.zig");
 const libc = @import("../sys/pc.zig").c;
 const js = @import("../sys/json_fast.zig");
 const Pen = @import("../sys/pen.zig").Pen;
+const turn_lock = @import("../sys/turn_lock.zig");
 const Value = std.json.Value;
 
 /// Who began a chat in a terminal: the user, a script of theirs (zinc -p), or another agent over MCP.
@@ -181,11 +181,15 @@ pub const Store = struct {
     fn put(io: std.Io, name: []const u8, line: []const u8, sync: bool) !void {
         const f = try std.Io.Dir.cwd().createFile(io, name, .{ .truncate = false, .read = true, .permissions = private.file_perm });
         defer f.close(io);
-        // another process on this conversation (zn chat beside serve) must not take the same end
-        // offset; this lock is per open file, and the length is read after it. Windows locks
-        // reads too, so there it stays as it was.
-        const locked = builtin.os.tag != .windows and if (f.lock(io, .exclusive)) true else |_| false;
-        defer if (locked) f.unlock(io);
+        try addLine(io, f, line);
+        if (sync) try f.sync(io); // (nobody waits for our turn meanwhile)
+    }
+
+    fn addLine(io: std.Io, f: std.Io.File, line: []const u8) !void {
+        // another process on this conversation (zinc beside serve) must not take the same end
+        // offset; this lock is per open file, and the length is read after it
+        const locked = turn_lock.take(io, f);
+        defer if (locked) turn_lock.drop(io, f);
         var end = try f.length(io);
         if (end > 0) { // after a torn line: start a fresh one
             var last: [1]u8 = undefined;
@@ -196,7 +200,6 @@ pub const Store = struct {
         }
         try f.writePositionalAll(io, line, end);
         try f.writePositionalAll(io, "\n", end + line.len);
-        if (sync) try f.sync(io);
     }
 
     /// Append a record.
@@ -631,7 +634,6 @@ test "Fail: one line per run of failures, re-armed by a success (#146)" {
 }
 
 test "store: two stores appending to one conversation lose no record (#238)" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

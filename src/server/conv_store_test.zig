@@ -2,6 +2,7 @@
 //! of older versions.
 const std = @import("std");
 const cs = @import("conv_store.zig");
+const turn_lock = @import("../sys/turn_lock.zig");
 const Store = cs.Store;
 const Value = std.json.Value;
 const t = std.testing;
@@ -164,4 +165,48 @@ test "store: the drive is full in the middle of a save: what was stored stays, a
     try t.expectEqual(@as(usize, 3), c.msgs.items.len);
     try t.expectEqualStrings("second try", said(&c, 1));
     try t.expectEqualStrings("three", said(&c, 2));
+}
+
+test "store: an append waits for a program of 1.1.2 or later that writes the same chat, and who reads does not" {
+    var d: Dir = try .init();
+    defer d.deinit();
+    const a = d.ar.allocator();
+    const id = try d.s.create(a, "a chat");
+    try d.s.putMsg(a, id, try cs.message(a, "m1", "user", "one"));
+    const p = try d.file(id);
+    const before = (try std.Io.Dir.cwd().statFile(t.io, p, .{})).size;
+    // the other program: it has read where the file ends, and has not written there yet
+    const f = try std.Io.Dir.cwd().openFile(t.io, p, .{ .mode = .read_write });
+    defer f.close(t.io);
+    const windows = @import("builtin").os.tag == .windows;
+    if (windows) try t.expect(turn_lock.take(t.io, f)) else try f.lock(t.io, .exclusive); // (as those versions take it)
+    const W = struct {
+        fn run(dir: []const u8, chat: []const u8, ok: *bool) void {
+            var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer ar.deinit();
+            var s: Store = .{ .io = t.io, .dir = dir };
+            const m = cs.message(ar.allocator(), "m2", "assistant", "two") catch return;
+            s.putMsg(ar.allocator(), chat, m) catch return;
+            ok.* = true;
+        }
+    };
+    var ok = false;
+    const th = try std.Thread.spawn(.{}, W.run, .{ d.s.dir, id, &ok });
+    std.Io.sleep(t.io, .fromMilliseconds(100), .awake) catch {};
+    const waits = (try std.Io.Dir.cwd().statFile(t.io, p, .{})).size == before;
+    const read = if (d.s.load(t.allocator, id)) |c0| blk: {
+        var c = c0;
+        defer c.deinit();
+        break :blk c.msgs.items.len;
+    } else |_| 0;
+    const line = "{\"t\":\"title\",\"title\":\"theirs\"}\n";
+    try f.writePositionalAll(t.io, line, before);
+    if (windows) turn_lock.drop(t.io, f) else f.unlock(t.io);
+    th.join();
+    try t.expect(ok and waits);
+    try t.expectEqual(@as(usize, 1), read);
+    var c = try d.s.load(t.allocator, id);
+    defer c.deinit();
+    try t.expectEqualStrings("theirs", c.title);
+    try t.expectEqual(@as(usize, 2), c.msgs.items.len);
 }
