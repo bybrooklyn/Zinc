@@ -145,7 +145,7 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 
 | Variable | Effect |
 |---|---|
-| `ZINC_PORT` | The port, for `serve` and for whoever looks for it. |
+| `ZINC_PORT` | The port, for `serve` and for whoever looks for it. When another program has 8080: `ZINC_PORT=8081 zinc`. |
 | `ZINC_API_KEY` | The API key: `serve` asks callers for it (as `--api-key`, but out of the process list), and `zinc`, `zn status` and `zn stop` send it. |
 | `ZINC_GPU` | `cuda`, `vulkan`, or `cpu` for no card. Default: CUDA when an NVIDIA driver answers, else Vulkan. `metal` on a Mac ([docs/32](32-apple-silicon.md)). |
 | `ZINC_HIP` | `1`: ROCm in place of Vulkan on AMD ([docs/37](37-hip.md)). |
