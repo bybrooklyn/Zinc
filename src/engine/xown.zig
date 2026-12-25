@@ -189,6 +189,12 @@ pub const Own = struct {
         o.send(o.count());
     }
 
+    /// Metal's: the experts `sel` of layer `li` that a written token used. Counted at the next
+    /// `passed`; those without a slot are read into the file cache from now on.
+    pub fn note(o: *Own, li: usize, sel: []const u32) void {
+        o.t.noteAt(li, sel);
+    }
+
     pub fn done(o: *Own) void {
         _ = o.busy.fetchSub(1, .acq_rel);
     }
