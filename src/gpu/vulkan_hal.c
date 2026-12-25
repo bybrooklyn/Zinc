@@ -112,13 +112,27 @@ static void dev_props(VkPhysicalDevice p, VkPhysicalDeviceProperties2 *o) {
     vkGetPhysicalDeviceProperties2(p, o);
 }
 
+#include "vulkan_facts.c"
+
+/* Why there is no device (zn doctor): the loader is not there, it found no driver, or it has only
+ * devices older than Vulkan 1.2, whose facts are kept to name them. */
+enum { TROUBLE_NONE = 0, TROUBLE_NO_LOADER = 1, TROUBLE_NO_DRIVER = 2, TROUBLE_OLD = 3 };
+static int trouble;
+static VkFacts too_old;
+static PFN_vkVoid (*fake_loader)(VkInstance, const char *); /* tests: a made-up driver (vulkan_fake.c) */
+
 static bool open_instance(void) {
     if (inst) return true;
-    if (getenv("ZINC_GPU") && !strcmp(getenv("ZINC_GPU"), "cpu")) return false;
-    void *lib = lib_open();
-    if (!lib) return false;
-    getInstanceProcAddr = (PFN_vkVoid(*)(VkInstance, const char *))lib_sym(lib, "vkGetInstanceProcAddr");
-    if (!getInstanceProcAddr) return false;
+    if (!fake_loader && getenv("ZINC_GPU") && !strcmp(getenv("ZINC_GPU"), "cpu")) return false;
+    trouble = TROUBLE_NO_LOADER;
+    if (fake_loader) getInstanceProcAddr = fake_loader;
+    else {
+        void *lib = lib_open();
+        if (!lib) return false;
+        getInstanceProcAddr = (PFN_vkVoid(*)(VkInstance, const char *))lib_sym(lib, "vkGetInstanceProcAddr");
+        if (!getInstanceProcAddr) return false;
+    }
+    trouble = TROUBLE_NO_DRIVER;
     createInstance = (VkResult(*)(const VkInstanceCreateInfo *, const void *, VkInstance *))getInstanceProcAddr(NULL, "vkCreateInstance");
     VkApplicationInfo app = { ST_APPLICATION_INFO, NULL, "zn", 1, "Zinc", 1, VK_API(1, 3) };
     const char *layer = "VK_LAYER_KHRONOS_validation";
@@ -136,8 +150,11 @@ static bool open_instance(void) {
             dev_props(all[i], &p);
             uint32_t t = p.properties.deviceType;
             int k = t == DEVICE_DISCRETE ? 0 : t == DEVICE_INTEGRATED ? 1 : 2;
-            if (k == pass && p.properties.apiVersion >= VK_API(1, 2)) pds[npd++] = all[i];
+            if (k != pass || t == DEVICE_CPU) continue; /* (Mesa's llvmpipe is the processor in a card's clothes) */
+            if (p.properties.apiVersion >= VK_API(1, 2)) pds[npd++] = all[i];
+            else if (!too_old.api) read_facts(all[i], &too_old);
         }
+    trouble = npd > 0 ? TROUBLE_NONE : too_old.api ? TROUBLE_OLD : TROUBLE_NO_DRIVER;
     const char *want = getenv("ZINC_VK_DEVICE");
     if (want && *want) { /* move the named device to the front */
         int hit = -1;
@@ -166,8 +183,8 @@ int zinc_vk_device_count(void) {
 }
 
 /* Per-device facts for one enumerated device (zn doctor + auto-pick): the
- * largest device-local heap and its budget, the type class (0 discrete,
- * 1 integrated, 2 other), API version. No logical device is created. */
+ * memory that counts (count_mem) and what is free of it, the type class (0
+ * discrete, 1 integrated, 2 other), API version. No logical device is created. */
 typedef struct {
     char name[128];
     uint64_t vram_total, vram_free;
@@ -179,30 +196,37 @@ bool zinc_vk_device_info(int ordinal, VkDevInfo *o) {
     lock(&mu);
     bool ok = false;
     if (open_instance() && o && ordinal >= 0 && ordinal < npd) {
+        VkFacts f;
+        read_facts(pds[ordinal], &f);
         memset(o, 0, sizeof *o);
-        VkPhysicalDeviceProperties2 p;
-        dev_props(pds[ordinal], &p);
-        snprintf(o->name, sizeof o->name, "%s", p.properties.deviceName);
-        o->cc_major = (int)(p.properties.apiVersion >> 22);
-        o->cc_minor = (int)(p.properties.apiVersion >> 12 & 0x3ff);
-        uint32_t t = p.properties.deviceType;
-        o->rank = t == DEVICE_DISCRETE ? 0 : t == DEVICE_INTEGRATED ? 1 : 2;
-        VkPhysicalDeviceMemoryBudgetPropertiesEXT b = { ST_MEMORY_BUDGET_PROPERTIES, NULL, {0}, {0} };
-        bool budget = has_ext(pds[ordinal], "VK_EXT_memory_budget");
-        VkPhysicalDeviceMemoryProperties2 m = { ST_MEMORY_PROPERTIES_2, budget ? &b : NULL, {0} };
-        vkGetPhysicalDeviceMemoryProperties2(pds[ordinal], &m);
-        for (uint32_t i = 0; i < m.memoryProperties.memoryHeapCount; i++) {
-            if (!(m.memoryProperties.memoryHeaps[i].flags & HEAP_DEVICE_LOCAL)) continue;
-            uint64_t sz = m.memoryProperties.memoryHeaps[i].size;
-            if (sz <= o->vram_total) continue;
-            o->vram_total = sz;
-            o->vram_free = budget && b.heapBudget[i] > b.heapUsage[i] ? b.heapBudget[i] - b.heapUsage[i] : sz;
-        }
-        o->usable = p.properties.apiVersion >= VK_API(1, 2);
+        snprintf(o->name, sizeof o->name, "%.127s", f.name);
+        o->cc_major = (int)(f.api >> 22), o->cc_minor = (int)(f.api >> 12 & 0x3ff);
+        o->rank = f.type == DEVICE_DISCRETE ? 0 : f.type == DEVICE_INTEGRATED ? 1 : 2;
+        count_mem(&f, 0, &o->vram_free, &o->vram_total);
+        o->usable = f.api >= VK_API(1, 2);
         ok = true;
     }
     unlock(&mu);
     return ok;
+}
+
+/* all a device says about itself; -1: the one that is in use */
+bool zinc_vk_facts(int ordinal, VkFacts *o) {
+    lock(&mu);
+    bool ok = open_instance() && o && (ordinal >= 0 ? ordinal < npd : dev != NULL);
+    if (ok) read_facts(ordinal >= 0 ? pds[ordinal] : pd, o);
+    unlock(&mu);
+    return ok;
+}
+
+/* TROUBLE_*, and the device that is too old */
+int zinc_vk_trouble(VkFacts *old) {
+    lock(&mu);
+    open_instance();
+    if (old) *old = too_old;
+    int t = trouble;
+    unlock(&mu);
+    return t;
 }
 
 static uint32_t pick_type(uint32_t bits, uint32_t want, uint32_t prefer) {
@@ -342,7 +366,7 @@ static bool make_device(void) {
 /* ---- device ---- */
 /* tear down Vulkan device and instance before libc unloads driver DSOs so background compiler threads join cleanly */
 static void vk_atexit(void) {
-    if (!dev) return;
+    if (!dev || lost) return; /* (a hung device never gets idle) */
     lock(&mu);
     if (dev) {
         idle_locked();
@@ -408,18 +432,9 @@ typedef struct {
 
 bool zinc_vk_mem_info(uint64_t *free_, uint64_t *total) {
     if (!dev) return false;
-    VkPhysicalDeviceMemoryBudgetPropertiesEXT b = { ST_MEMORY_BUDGET_PROPERTIES, NULL, {0}, {0} };
-    VkPhysicalDeviceMemoryProperties2 m = { ST_MEMORY_PROPERTIES_2, has_budget ? &b : NULL, {0} };
-    vkGetPhysicalDeviceMemoryProperties2(pd, &m);
-    uint64_t t = 0, f = 0;
-    for (uint32_t i = 0; i < m.memoryProperties.memoryHeapCount; i++) {
-        if (!(m.memoryProperties.memoryHeaps[i].flags & HEAP_DEVICE_LOCAL)) continue;
-        uint64_t sz = m.memoryProperties.memoryHeaps[i].size;
-        if (sz <= t) continue; /* the largest device-local heap (not a small BAR window) */
-        t = sz;
-        f = has_budget ? (b.heapBudget[i] > b.heapUsage[i] ? b.heapBudget[i] - b.heapUsage[i] : 0) : (sz > used_bytes ? sz - used_bytes : 0);
-    }
-    *total = t, *free_ = f;
+    VkFacts f = { .type = props.properties.deviceType };
+    read_memory(pd, has_budget, &f);
+    count_mem(&f, used_bytes, free_, total);
     return true;
 }
 
@@ -447,4 +462,6 @@ void zinc_vk_describe(char *out, size_t n) {
              sg_min, sg_max, sg32 ? " (32 required)" : "", has_dot ? "yes" : "no", cm, has_bf16 ? "yes" : "no",
              l->maxComputeSharedMemorySize >> 10, l->maxPushConstantsSize);
 }
+
+#include "vulkan_fake.c"
 #endif

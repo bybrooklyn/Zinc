@@ -4,6 +4,16 @@ typedef struct { uint64_t addr, size; VkBuffer buf; VkDeviceMemory mem; void *ma
 static Buf *bufs;
 static size_t nbufs, capbufs;
 static uint64_t used_bytes;
+/* The device is gone: the driver said so, or it did not answer in time. Nothing on it finishes any
+ * more, so every wait after that ends at once (each buffer's release would wait the full time). */
+static volatile bool lost;
+
+static bool lose(const char *why) {
+    if (!lost) fprintf(stderr, "zn: the graphics card is lost: %s\n", why);
+    lost = true;
+    return false;
+}
+bool zinc_vk_lost(void) { return lost; }
 
 static Buf *find(uint64_t p) {
     size_t lo = 0, hi = nbufs;
@@ -33,11 +43,24 @@ static bool make_buf(uint64_t bytes, bool host, Buf *o) {
     if (vkCreateBuffer(dev, &bi, NULL, &o->buf) != 0) return false;
     VkMemoryRequirements rq;
     vkGetBufferMemoryRequirements(dev, o->buf, &rq);
-    uint32_t t = host ? pick_type(rq.memoryTypeBits, MEM_HOST_VISIBLE | MEM_HOST_COHERENT, MEM_HOST_CACHED)
-                      : pick_type(rq.memoryTypeBits, MEM_DEVICE_LOCAL, 0);
+    uint32_t ts[8];
+    int nt = 0;
+    if (host) {
+        ts[0] = pick_type(rq.memoryTypeBits, MEM_HOST_VISIBLE | MEM_HOST_COHERENT, MEM_HOST_CACHED);
+        nt = ts[0] != UINT32_MAX;
+    } else {
+        VkFacts f = { .type = props.properties.deviceType };
+        read_memory(pd, has_budget, &f);
+        nt = buffer_types(&f, &memp.memoryProperties, rq.memoryTypeBits, rq.size, ts);
+    }
     VkMemoryAllocateFlagsInfo fl = { ST_MEMORY_ALLOCATE_FLAGS_INFO, NULL, ALLOC_DEVICE_ADDRESS, 0 };
-    VkMemoryAllocateInfo ai = { ST_MEMORY_ALLOCATE_INFO, &fl, rq.size, t };
-    if (t == UINT32_MAX || vkAllocateMemory(dev, &ai, NULL, &o->mem) != 0) {
+    int r = -2; /* (out of device memory) */
+    for (int i = 0; i < nt && r != 0 && !lost; i++) {
+        VkMemoryAllocateInfo ai = { ST_MEMORY_ALLOCATE_INFO, &fl, rq.size, ts[i] };
+        r = vkAllocateMemory(dev, &ai, NULL, &o->mem);
+        if (r == DEVICE_LOST) lose("the driver reset it");
+    }
+    if (r != 0) {
         vkDestroyBuffer(dev, o->buf, NULL);
         uint32_t lim = props.properties.limits.maxMemoryAllocationCount; /* one allocation a buffer; some drivers allow more */
         if (nbufs >= lim) fprintf(stderr, "zn: Vulkan: allocation failed with %zu buffers; the driver promises only %u\n", nbufs, lim);
@@ -148,15 +171,17 @@ static bool wait_sem(VkSemaphore s, uint64_t v) {
     double t0 = mono_s();
     for (unsigned spins = 0;; spins++) {
         uint64_t got = 0;
-        if (sem_value(s, &got) != 0) return false;
+        if (lost) return false;
+        if (sem_value(s, &got) != 0) return lose("the driver reset it");
         if (got >= v) return true;
         if (spins % 16) continue;
         double t = mono_s() - t0;
         if (t < 2e-3) continue;
         nap();
         if (t > wait_limit_s()) {
-            fprintf(stderr, "zn: Vulkan wait timed out\n");
-            return false;
+            char why[80];
+            snprintf(why, sizeof why, "no answer within %.0f s (ZINC_GPU_TIMEOUT_S)", wait_limit_s());
+            return lose(why);
         }
     }
 }
@@ -291,6 +316,7 @@ static VkCommandBuffer cmd(Stream *s) {
 }
 
 static bool submit_cb(Stream *s, VkCommandBuffer cb, bool on_xfer, uint64_t *out_val) {
+    if (lost) return false;
     /* preserve in-stream order across compute <-> dedicated DMA queue switches */
     VkSemaphore wsem[NWAIT + 1];
     uint64_t wval[NWAIT + 1];
@@ -307,7 +333,8 @@ static bool submit_cb(Stream *s, VkCommandBuffer cb, bool on_xfer, uint64_t *out
     VkResult r = vkQueueSubmit(on_xfer ? xfer_queue : queue, 1, &si, (uint64_t)0);
     s->nw = 0;
     if (r != 0) { /* nothing will signal v: no wait may hang on it */
-        fprintf(stderr, "zn: Vulkan submit failed (%d)%s\n", r, r == -4 ? ": the device is lost (a kernel fault or hang)" : "");
+        if (r == DEVICE_LOST) lose("the driver reset it after a fault or a job that took too long");
+        else fprintf(stderr, "zn: Vulkan submit failed (%d)\n", r);
         s->submitted--;
         return false;
     }
