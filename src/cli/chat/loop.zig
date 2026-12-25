@@ -7,6 +7,7 @@ const crew_zig = @import("crew.zig");
 const tasks = @import("tasks.zig");
 const Pane = @import("pane.zig").Pane;
 const under_zig = @import("under.zig");
+const title_zig = @import("title.zig");
 const btw_zig = @import("btw.zig");
 const beside = @import("beside.zig");
 const shorten = @import("shorten.zig");
@@ -106,9 +107,19 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     const own = c.own_screen and @import("builtin").os.tag != .windows;
     if (own) b.dock.scr = .{ .gpa = c.gpa, .th = &b.theme };
     b.dock.start();
+    if (c.coder) |k| {
+        var fb: [600]u8 = undefined;
+        const at = info.short(&fb, k.project.root);
+        b.title.in(if (at.len > 1) std.fs.path.basename(at) else at);
+    }
+    b.title.about(c.conv_title);
+    b.dock.raw(title_zig.enter);
+    b.title.on = true;
+    b.titled();
     // a forced exit gives the terminal back too
-    const back = "\x1b7\x1b[r\x1b8\x1b[99B\r\n";
-    shutdown.term_end = if (b.theme.keys) (if (own) screen.keys_off ++ screen.leave else screen.keys_off ++ back) else if (own) screen.leave else back;
+    const back = title_zig.leave ++ "\x1b7\x1b[r\x1b8\x1b[99B\r\n";
+    const own_back = title_zig.leave ++ screen.leave;
+    shutdown.term_end = if (b.theme.keys) (if (own) screen.keys_off ++ own_back else screen.keys_off ++ back) else if (own) own_back else back;
     const log = c.log;
     c.disp.dock(&b.dock.w, &b.theme);
     c.disp.flows = own;
@@ -118,7 +129,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.disp.raw = .{ .ctx = &b, .f = Composer.raw };
     if (own) c.disp.turn = .{ .ctx = &b, .f = Composer.leaf, .hold = Composer.hold };
     c.steer = .{ .ctx = &b, .f = Composer.take };
-    c.away = .{ .ctx = &b, .f = Composer.away };
+    c.told = .{ .ctx = &b, .f = Composer.told };
     c.still = &still;
     if (own) c.disp.crew.dock = &b.dock;
     defer {
@@ -133,8 +144,9 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         c.disp.panel = null;
         c.disp.raw = null;
         c.steer = null;
-        c.away = null;
+        c.told = null;
         c.still = null;
+        b.dock.raw(title_zig.leave);
         b.dock.stop();
         shutdown.term_end = "";
     }
@@ -162,7 +174,10 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             defer c.gpa.free(full);
             try c.pasted.note(c.gpa, line.pastes);
             try c.disp.sent(line.shown);
+            b.title.heard(line.shown);
             if (!try oneLine(c, full)) break :work;
+            b.title.heard(""); // (a command: what begins next is not about it)
+            if (c.convo.msgs.items.len == 0) b.cleared();
             try c.unsaved();
             c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
             b.room();
@@ -201,6 +216,8 @@ const Composer = struct {
     busy: bool = false,
     pace: Pace = .{},
     since: i64 = 0, // when the exchange began
+    title: title_zig.Title = .{},
+    turn_at: i64 = 0, // since when it works; 0: it does not
     eof: bool = false,
     stop: std.atomic.Value(bool) = .init(false),
     quit: std.atomic.Value(bool) = .init(false),
@@ -378,11 +395,16 @@ const Composer = struct {
         const b = of(ctx);
         b.dock.lock();
         defer b.dock.unlock();
-        if (b.c.notify and !p.own and p.qs.len > 0 and away(ctx)) {
-            b.dock.unlock();
-            defer b.dock.lock();
-            notify.send(b.c.io, b.c.gpa, "Zinc has a question", p.qs[0].text);
+        const was = b.title.state;
+        if (!p.own) {
+            b.title.to(.waiting);
+            b.titled();
+            if (p.qs.len > 0) b.notice("Zinc has a question", p.qs[0].text);
         }
+        defer if (!p.own) {
+            b.title.state = was;
+            b.titled();
+        };
         const working = b.c.awake.pause(); // (while it waits for the user the computer may sleep)
         defer if (working) b.c.awake.hold();
         const now = term.nowMs();
@@ -412,10 +434,58 @@ const Composer = struct {
         b.dock.raw(s);
     }
 
-    /// Nobody seems to be looking: worth a word on the desktop.
-    fn away(ctx: *anyopaque) bool {
+    /// What goes on: for the title of the window, and at the end of a long turn for the desktop.
+    fn told(ctx: *anyopaque, s: title_zig.State, answer: []const u8) void {
         const b = of(ctx);
-        return if (b.looks) |l| !l else term.nowMs() - b.last_key > 20_000;
+        if (b.c.leave.now()) return; // (nobody sees either)
+        b.dock.lock();
+        defer b.dock.unlock();
+        const now = term.nowMs();
+        if (s == .working) {
+            if (b.turn_at == 0) b.turn_at = now;
+            b.title.to(s);
+            return b.titled();
+        }
+        if (s == .done and b.waiting.any()) return; // the next message is taken at once
+        const long_one = b.turn_at > 0 and now - b.turn_at > notify.min_ms;
+        b.turn_at = 0;
+        const halted = b.stop.load(.acquire); // (the user did that)
+        b.title.to(if (halted) .stopped else s);
+        b.titled();
+        if (!long_one or halted) return;
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        const said = notify.words(ar.allocator(), answer) catch "";
+        if (s == .done) b.notice("Zinc is done", if (said.len > 0) said else "It has an answer.") else b.notice("Zinc stopped", "Something went wrong. The chat says what.");
+    }
+
+    /// With the dock's lock held.
+    fn titled(b: *Composer) void {
+        var buf: [420]u8 = undefined;
+        if (b.title.news(&buf)) |s| b.dock.raw(s);
+    }
+
+    /// /clear: nothing goes on, and it is about nothing yet.
+    fn cleared(b: *Composer) void {
+        b.dock.lock();
+        defer b.dock.unlock();
+        b.title.over();
+        b.titled();
+    }
+
+    /// A word on the desktop, when nobody seems to be looking. With the dock's lock held.
+    fn notice(b: *Composer, head: []const u8, body: []const u8) void {
+        if (!b.c.notify or !(if (b.looks) |l| !l else term.nowMs() - b.last_key > 20_000)) return;
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        const a = ar.allocator();
+        const title = std.fmt.allocPrint(a, "{s}{s}{s}", .{ head, if (b.title.what().len > 0) ": " else "", b.title.what() }) catch return;
+        const seq = blk: {
+            b.dock.unlock();
+            defer b.dock.lock();
+            break :blk notify.say(b.c.io, a, title, body);
+        };
+        if (seq) |s| b.dock.raw(s);
     }
 
     // ---- the box's own thread ----
@@ -951,6 +1021,8 @@ const Composer = struct {
         defer {
             tty.lend(false);
             b.dock.lend(false);
+            b.title.lost();
+            b.titled();
         }
         var code: u8 = 255;
         const got = blk: { // (the chat goes on meanwhile)
@@ -1631,6 +1703,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
     c.io = std.testing.io;
     c.coder = null;
     c.leave = .{};
+    c.notify = false;
     c.awake = .{ .ask = Power.ask, .give = Power.give };
     c.awake.hold(); // as in a turn
     c.whole = .init(false);
@@ -1719,6 +1792,7 @@ test "chat composer: a list that the user opened stands at once; the model's que
     c.io = std.testing.io;
     c.coder = null;
     c.leave = .{};
+    c.notify = false;
     c.awake = .{};
     c.whole = .init(false);
     c.refill = null;
@@ -1845,6 +1919,64 @@ test "chat composer: the terminal went from dark to light: it is asked for its b
     b.theme.bg = null; // a terminal that never answered is not asked again
     _ = b.heard("\x1b[I", 0);
     try std.testing.expectEqualStrings("", Said.since(p[0], &buf));
+}
+
+test "chat composer: the title says what goes on, and only a long turn that nobody watched is told on the desktop" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    notify.pretend = .{ .term = "xterm-ghostty" };
+    defer notify.pretend = null;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.leave = .{};
+    c.awake = .{};
+    c.notify = true;
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var p: [2]std.c.fd_t = undefined;
+    try std.testing.expect(std.c.pipe(&p) == 0);
+    defer for (p) |fd| {
+        _ = std.c.close(fd);
+    };
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io, .fd = p[1] }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    defer b.dock.o.deinit(a);
+    const Said = struct {
+        fn since(fd: std.c.fd_t, buf: []u8) []const u8 {
+            var fds = [_]std.c.pollfd{.{ .fd = fd, .events = std.c.POLL.IN, .revents = 0 }};
+            if (std.c.poll(&fds, 1, 0) <= 0) return "";
+            return buf[0..@intCast(@max(0, std.c.read(fd, buf.ptr, buf.len)))];
+        }
+    };
+    var buf: [4096]u8 = undefined;
+    const is = std.testing.expectEqualStrings;
+    b.title.on = true;
+    const answer = "\n**Two links** are dead; see below.\n\nmore";
+    b.title.heard("audit the website");
+    Composer.told(&b, .working, "");
+    Composer.told(&b, .working, "");
+    try is("\x1b]2;working: audit the website\x07", Said.since(p[0], &buf));
+    b.looks = false;
+    Composer.told(&b, .done, answer); // it was quick
+    try is("\x1b]2;done: audit the website\x07", Said.since(p[0], &buf));
+    const notice_ = "\x1b]777;notify;Zinc is done: audit the website;Two links are dead, see below.\x1b\\";
+    for ([_]struct { ?bool, bool, bool, []const u8 }{ .{ false, true, false, notice_ }, .{ true, true, false, "" }, .{ false, false, false, "" }, .{ false, true, true, "" } }) |x| {
+        Composer.told(&b, .working, "");
+        _ = Said.since(p[0], &buf);
+        b.looks = x[0];
+        c.notify = x[1];
+        b.stop.store(x[2], .release); // Esc
+        b.turn_at = term.nowMs() - notify.min_ms - 1;
+        Composer.told(&b, .done, answer);
+        const got = Said.since(p[0], &buf);
+        try is(x[3], got[std.mem.indexOfScalar(u8, got, 7).? + 1 ..]);
+        try std.testing.expect(std.mem.startsWith(u8, got, if (x[2]) "\x1b]2;stopped: " else "\x1b]2;done: "));
+        Composer.told(&b, .done, answer); // (a turn in a turn: said once)
+        try std.testing.expect(std.mem.indexOf(u8, Said.since(p[0], &buf), "notify") == null);
+        b.stop.store(false, .release);
+    }
 }
 
 test "chat composer: a line finished during the work is taken; a command and the rest wait" {

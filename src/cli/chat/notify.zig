@@ -1,41 +1,47 @@
-//! A desktop notification when a reply took long (the terminal is likely in the
-//! background): notify-send on a desktop session, else the terminal's own escape
-//! (OSC 777 for foot and rxvt, OSC 9 elsewhere; wrapped for tmux).
+//! A word on the desktop when a long reply is there, or a question waits, and the window is not in
+//! front: notify-send on a desktop session, osascript in macOS' own Terminal (it knows no other way),
+//! else the terminal's own escape. With a title of its own (OSC 777) where it is known to have one,
+//! else OSC 9; wrapped for tmux. The caller writes that one between its pictures: a terminal takes
+//! what two writers send at once in pieces (macOS 1 KB at a time), and the notice was lost in it.
 const std = @import("std");
+const text = @import("text.zig");
 const libc = @import("../../sys/pc.zig").c;
 
 /// Replies quicker than this notify nobody.
-pub const min_ns = 10 * std.time.ns_per_s;
+pub const min_ms = 30_000;
 
 pub const Env = struct {
     notify_send: ?[]const u8 = null, // its path, if on PATH
     desktop: bool = false, // DISPLAY or WAYLAND_DISPLAY set
     term: []const u8 = "",
+    program: []const u8 = "", // TERM_PROGRAM
     tmux: bool = false,
 };
 
 pub const Plan = union(enum) {
-    argv: [5][]const u8,
+    argv: []const []const u8,
     osc: []u8,
 };
 
-/// What to run or print for `title` and `body` (owned by `a` with the escape).
+/// The script gets both as words, never as a part of itself.
+const mac_script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run";
+
+/// What to run or print for `title` and `body` (owned by `a`, an arena).
 pub fn plan(a: std.mem.Allocator, env: Env, title: []const u8, body: []const u8) !Plan {
-    if (env.notify_send) |p| if (env.desktop) return .{ .argv = .{ p, "--app-name=zn", "--", title, body } };
     const t = try clean(a, title);
-    defer a.free(t);
     const b = try clean(a, body);
-    defer a.free(b);
-    const seven = std.mem.indexOf(u8, env.term, "foot") != null or std.mem.indexOf(u8, env.term, "rxvt") != null;
+    if (env.notify_send) |p| if (env.desktop) return .{ .argv = try a.dupe([]const u8, &.{ p, "--app-name=Zinc", "--", t, b }) };
+    if (env.desktop and std.mem.eql(u8, env.program, "Apple_Terminal")) return .{ .argv = try a.dupe([]const u8, &.{ "/usr/bin/osascript", "-e", mac_script, "--", t, b }) };
+    const seven = for ([_][]const u8{ "ghostty", "foot", "rxvt" }) |x| {
+        if (std.mem.indexOf(u8, env.term, x) != null or std.mem.eql(u8, env.program, x)) break true;
+    } else false;
     const seq = if (seven)
         try std.fmt.allocPrint(a, "\x1b]777;notify;{s};{s}\x1b\\", .{ t, b })
     else
-        try std.fmt.allocPrint(a, "\x1b]9;{s}: {s}\x1b\\", .{ t, b });
+        try std.fmt.allocPrint(a, "\x1b]9;{s}. {s}\x1b\\", .{ t, b });
     if (!env.tmux) return .{ .osc = seq };
-    defer a.free(seq);
     // tmux passes a DCS through with its escapes doubled
     var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(a);
     try out.appendSlice(a, "\x1bPtmux;");
     for (seq) |c| {
         if (c == 0x1b) try out.append(a, 0x1b);
@@ -45,27 +51,44 @@ pub fn plan(a: std.mem.Allocator, env: Env, title: []const u8, body: []const u8)
     return .{ .osc = try out.toOwnedSlice(a) };
 }
 
-/// Text safe inside an escape: no control bytes, no field separator.
+/// Text safe inside an escape: one line, no control bytes, no field separator.
 fn clean(a: std.mem.Allocator, s: []const u8) ![]u8 {
-    const out = try a.dupe(u8, s);
-    for (out) |*c| {
-        if (c.* < 0x20 or c.* == 0x7f) c.* = ' ' else if (c.* == ';') c.* = ',';
-    }
+    const b = try a.alloc(u8, 1024);
+    const out = b[0..@import("title.zig").clean(b, s, 160).len];
+    std.mem.replaceScalar(u8, out, ';', ',');
     return out;
+}
+
+/// The first line of an answer that says something, without Markdown's marks.
+pub fn words(a: std.mem.Allocator, s: []const u8) ![]const u8 {
+    var it = std.mem.tokenizeAny(u8, s, "\r\n");
+    while (it.next()) |l| {
+        var o: std.ArrayList(u8) = .empty;
+        for (std.mem.trimStart(u8, l, " \t#>-*")) |c| if (c != '*' and c != '`') try o.append(a, c);
+        if (std.mem.startsWith(u8, std.mem.trim(u8, l, " "), "```")) continue;
+        for (o.items) |c| if (std.ascii.isAlphanumeric(c) or c >= 0x80) return text.completePrefix(o.items[0..@min(o.items.len, 300)]);
+    }
+    return "";
 }
 
 fn getenv(name: [*:0]const u8) ?[]const u8 {
     return if (libc.getenv(name)) |v| std.mem.span(v) else null;
 }
 
+/// (tests) What `current` finds.
+pub var pretend: if (@import("builtin").is_test) ?Env else void = if (@import("builtin").is_test) null else {};
+
 /// The environment as it is (notify-send looked up on PATH).
 pub fn current(io: std.Io, a: std.mem.Allocator) Env {
+    if (@import("builtin").is_test) if (pretend) |e| return e;
     var env: Env = .{
         // (over ssh the user sits at another computer than this one's desktop)
-        .desktop = !@import("term.zig").far() and (getenv("DISPLAY") != null or getenv("WAYLAND_DISPLAY") != null),
+        .desktop = !@import("term.zig").far() and (@import("builtin").os.tag == .macos or getenv("DISPLAY") != null or getenv("WAYLAND_DISPLAY") != null),
         .term = getenv("TERM") orelse "",
+        .program = getenv("TERM_PROGRAM") orelse "",
         .tmux = getenv("TMUX") != null,
     };
+    if (@import("builtin").os.tag == .macos) return env; // (a notify-send there is somebody's own)
     var it = std.mem.tokenizeScalar(u8, getenv("PATH") orelse "", ':');
     while (it.next()) |dir| {
         const p = std.fmt.allocPrint(a, "{s}/notify-send", .{dir}) catch break;
@@ -77,41 +100,35 @@ pub fn current(io: std.Io, a: std.mem.Allocator) Env {
     return env;
 }
 
-/// Best effort: errors are dropped.
-pub fn send(io: std.Io, a: std.mem.Allocator, title: []const u8, body: []const u8) void {
+/// Tells the desktop. What it returns is for the terminal, for whoever writes to that (null: done,
+/// or there is no way). `a`: an arena.
+pub fn say(io: std.Io, a: std.mem.Allocator, title: []const u8, body: []const u8) ?[]const u8 {
+    const argv = switch (plan(a, current(io, a), title, body) catch return null) {
+        .osc => |seq| return seq,
+        .argv => |x| x,
+    };
     const desktop = @import("../../sys/desktop.zig");
     var b: [desktop.most][]const u8 = undefined;
-    if (desktop.may(&b, &.{}) == null) return; // (nor to the terminal the tests were started in)
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const x = arena.allocator();
-    switch (plan(x, current(io, x), title, body) catch return) {
-        .argv => |argv| {
-            var child = std.process.spawn(io, .{ .argv = desktop.may(&b, &argv) orelse return, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
-            _ = child.wait(io) catch {};
-        },
-        .osc => |seq| {
-            const tty = std.Io.Dir.cwd().openFile(io, "/dev/tty", .{ .mode = .write_only }) catch return;
-            defer tty.close(io);
-            tty.writeStreamingAll(io, seq) catch {};
-        },
-    }
+    var child = std.process.spawn(io, .{ .argv = desktop.may(&b, argv) orelse return null, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return null;
+    _ = child.wait(io) catch {};
+    return null;
 }
 
-test "notify: notify-send on a desktop, else the terminal's escape, cleaned" {
-    const a = std.testing.allocator;
-    const ns: Env = .{ .notify_send = "/usr/bin/notify-send", .desktop = true };
-    const p = try plan(a, ns, "zn chat", "-rf; done");
-    try std.testing.expectEqualStrings("--", p.argv[2]);
-    try std.testing.expectEqualStrings("-rf; done", p.argv[4]); // after --: never an option
-    // no desktop (ssh): the escape, with separators and controls gone
-    const o = try plan(a, .{ .notify_send = "/usr/bin/notify-send", .term = "xterm-256color" }, "zn", "a;b\x07c\x1b");
-    defer a.free(o.osc);
-    try std.testing.expectEqualStrings("\x1b]9;zn: a,b c \x1b\\", o.osc);
-    const f = try plan(a, .{ .term = "foot" }, "zn", "ok");
-    defer a.free(f.osc);
-    try std.testing.expectEqualStrings("\x1b]777;notify;zn;ok\x1b\\", f.osc);
-    const t = try plan(a, .{ .term = "screen", .tmux = true }, "zn", "ok");
-    defer a.free(t.osc);
-    try std.testing.expectEqualStrings("\x1bPtmux;\x1b\x1b]9;zn: ok\x1b\x1b\\\x1b\\", t.osc);
+test "notify: notify-send on a desktop, osascript in Apple's Terminal, else the terminal's escape, cleaned" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const p = (try plan(a, .{ .notify_send = "/usr/bin/notify-send", .desktop = true }, "Zinc is done", "-rf, done")).argv;
+    for ([_][]const u8{ "--", "Zinc is done", "-rf, done" }, p[2..]) |w, x| try std.testing.expectEqualStrings(w, x); // after --: never an option
+    const m = (try plan(a, .{ .desktop = true, .term = "xterm-256color", .program = "Apple_Terminal" }, "t", "\" & do shell script \"x\"")).argv;
+    try std.testing.expect(std.mem.eql(u8, m[2], mac_script) and std.mem.eql(u8, m[3], "--") and std.mem.eql(u8, m[5], "\" & do shell script \"x\""));
+    // no desktop (ssh), or a terminal that can do it: the escape, with separators and controls gone
+    for ([_]struct { Env, []const u8 }{
+        .{ .{ .notify_send = "/usr/bin/notify-send", .term = "xterm-256color" }, "\x1b]9;Zinc is done. a,b c\x1b\\" },
+        .{ .{ .desktop = true, .term = "xterm-ghostty", .program = "ghostty" }, "\x1b]777;notify;Zinc is done;a,b c\x1b\\" },
+        .{ .{ .term = "xterm-ghostty" }, "\x1b]777;notify;Zinc is done;a,b c\x1b\\" }, // (over ssh)
+        .{ .{ .term = "foot" }, "\x1b]777;notify;Zinc is done;a,b c\x1b\\" },
+        .{ .{ .term = "tmux-256color", .program = "tmux", .tmux = true }, "\x1bPtmux;\x1b\x1b]9;Zinc is done. a,b c\x1b\x1b\\\x1b\\" },
+    }) |x| try std.testing.expectEqualStrings(x[1], (try plan(a, x[0], "Zinc is done", "a;b\nc\x1b]52;c;eA==\x07")).osc);
+    for ([_][2][]const u8{ .{ "\n## Two links are **dead**\n\nmore", "Two links are dead" }, .{ "```\n- `a.py` is fixed", "a.py is fixed" }, .{ "---\n\n", "" }, .{ "", "" } }) |x| try std.testing.expectEqualStrings(x[1], try words(a, x[0]));
 }

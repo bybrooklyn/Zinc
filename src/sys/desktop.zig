@@ -49,7 +49,7 @@ test "a test touches no clipboard, opens no browser and sends no notice, but for
     try testing.expectEqualStrings("\x1b]52;c;aGVsbG8=\x07", out.written()); // the terminal's way: no program took it
     try testing.expect(attach.clipboard(a, io) == .no);
     try testing.expect(!oauth.browse(io, "https://example.org/"));
-    notify.send(io, a, "Zinc", "done");
+    try testing.expect(notify.say(io, a, "Zinc", "done") == null);
 
     var t = testing.tmpDir(.{});
     defer t.cleanup();

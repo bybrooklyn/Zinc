@@ -3,13 +3,13 @@
 const std = @import("std");
 const cmds = @import("commands.zig");
 const text_mod = @import("text.zig");
+const Title = @import("title.zig");
 const convo_zig = @import("convo.zig");
 const turn = @import("turn.zig");
 const sampler = @import("../../tok/sampler.zig");
 const Remote = @import("remote.zig").Remote;
 const info = @import("remote_info.zig");
 const theme_zig = @import("theme.zig");
-const notify = @import("notify.zig");
 const Display = @import("display.zig").Display;
 const stats_line = @import("stats.zig");
 const Renderer = @import("render.zig").Renderer;
@@ -146,8 +146,8 @@ pub const Chat = struct {
     nags: usize = 0, // how often a Stop hook kept this exchange going
     /// no "ok" after settings (applying command-line flags)
     quiet: bool = false,
-    /// a desktop notification after replies over notify.min_ns
     own_screen: bool = true, // the conversation on a screen that is gone when it ends (screen.zig)
+    /// a word on the desktop after a long turn, and when a question waits (notify.zig)
     notify: bool = false,
     awake: @import("awake.zig").Awake = .{}, // the computer does not go to sleep in a turn
     /// The conversation store (saved.zig); null: nothing is saved.
@@ -194,14 +194,15 @@ pub const Chat = struct {
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
     to: ?turn.Sink = null,
     tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends
-    /// A message the user finished while the exchange ran (loop.zig), owned by the caller.
-    /// nobody looks at the window (loop.zig)
-    away: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool } = null,
+    /// Hears where a turn begins, and how it ends, with its answer (loop.zig: the window's title, a
+    /// word on the desktop). Null: there is no box.
+    told: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, Title.State, []const u8) void } = null,
     /// what was said and done so far, for a side question from the box's thread
     account: []u8 = "",
     account_mu: std.Io.Mutex = .init,
     still: ?*@import("beside.zig").Still = null, // what commands read while this works
     notes_to: ?*std.ArrayList(u8) = null, // a screen that stands says them itself (models.zig)
+    /// A message the user finished while the exchange ran (loop.zig), owned by the caller.
     steer: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?@import("editor.zig").Line } = null,
     /// this exchange: when it began, and the calls it ran
     t0: i96 = 0,
@@ -766,6 +767,9 @@ pub const Chat = struct {
         defer c.step_level = null;
         c.awake.hold();
         defer c.awake.let();
+        var end: Title.State = .failed;
+        c.tells(.working);
+        defer c.tells(end);
         var from = c.begins();
         var cuts = c.shortened;
         c.owed = false;
@@ -788,6 +792,7 @@ pub const Chat = struct {
             if (n == c.max_replies) {
                 c.cut = true;
                 try c.save();
+                end = .stopped;
                 return c.note("Stopped after {d} step{s} (--max-turns).", .{ n, if (n == 1) "" else "s" });
             }
             if (room) room = try c.madeRoom(); // (once it failed, not at every step again)
@@ -798,7 +803,14 @@ pub const Chat = struct {
             }
             try c.steered();
         }
+        end = .done;
         try c.startPlan();
+    }
+
+    fn tells(c: *Chat, s: Title.State) void {
+        const t = c.told orelse return;
+        const l = c.convo.last();
+        t.f(t.ctx, s, if (l != null and l.?.role == .assistant) l.?.content else "");
     }
 
     /// The last part of a run with a time limit: an answer, no tool and no more thinking.
@@ -870,7 +882,7 @@ pub const Chat = struct {
     }
 
     fn tell(c: *Chat) void {
-        if (c.away == null) return; // no box
+        if (c.told == null) return; // no box
         if (c.still) |s| s.take(c);
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
@@ -1038,12 +1050,6 @@ pub const Chat = struct {
             try c.note("Cut off after {d} tokens{s}", .{ r.stats.tokens, more_ });
         }
         c.tell();
-        const took: u64 = @intCast(@max(0, std.Io.Clock.awake.now(c.io).nanoseconds - c.t0));
-        if (c.notify and took > notify.min_ns and (c.away == null or c.away.?.f(c.away.?.ctx))) {
-            const t = std.mem.trim(u8, r.text, " #*\n");
-            const one = t[0 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len];
-            notify.send(c.io, c.gpa, "Zinc is done", if (one.len > 0) text_mod.completePrefix(one[0..@min(one.len, 160)]) else "It has an answer.");
-        }
         return false;
     }
 

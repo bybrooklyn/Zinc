@@ -36,7 +36,7 @@ const prefs = [_]Pref{
         .{ .is = "own", .label = "Nothing", .note = "The terminal is as it was before. zinc -c brings the chat back." },
         .{ .is = "terminal", .label = "The whole chat", .note = "It is written into the terminal's own history, from the next start on." },
     } },
-    .{ .name = "Notifications", .text = "Tell you on the desktop when a long answer is ready?", .get = notify, .put = "{\"chat\":{\"notify\":$}}", .values = &.{
+    .{ .name = "Notifications", .text = "Tell you on the desktop when a long answer is ready, or a question waits?", .get = notify, .put = "{\"chat\":{\"notify\":$}}", .values = &.{
         .{ .is = "true", .label = "Yes" },
         .{ .is = "false", .label = "No" },
     } },

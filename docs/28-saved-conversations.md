@@ -82,10 +82,18 @@ template, with thinking on or off (`src/tok/chat_resume_test.zig`).
 
 ## Notifications
 
-`zn chat` sends a desktop notification when a reply, prefill included, took more than
-10 s. It uses `notify-send` on a desktop session (DISPLAY or WAYLAND_DISPLAY set), else
-the terminal's OSC 777 (foot, rxvt) or OSC 9, wrapped for tmux. Text is passed after `--`,
-with control bytes and `;` removed. Code: `src/cli/chat/notify.zig`.
+`zinc` sends a desktop notification when a turn took more than 30 s, and when a question waits, and
+only while its window is not in front (the terminal says so; where it does not, after 20 s without a
+key). The title is what the window's title says it is about, the text the first words of the answer. It
+uses `notify-send` on a desktop session (DISPLAY or WAYLAND_DISPLAY set), `osascript` in macOS' own
+Terminal, else the terminal's OSC 777 (Ghostty, foot, rxvt) or OSC 9, wrapped for tmux. The terminal has
+to be allowed to: on a Mac in System Settings, Notifications. Control bytes and `;` are removed. "Notifications"
+in `/config` switches it off. Code: `src/cli/chat/notify.zig`.
+
+The window's title says what goes on and what it is about: "zinc: website", "working: audit the
+website", "waiting for you: ...", "done: ...", also "stopped" and "failed". It is written when that
+changes, cleaned like all else that goes to a terminal, and the old title comes back at the end (OSC 2,
+XTWINOPS 22 and 23). In tmux it is the pane's. Code: `src/cli/chat/title.zig`.
 
 ### For the web UI (ui/ fork)
 
