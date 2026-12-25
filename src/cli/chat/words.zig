@@ -22,14 +22,16 @@ pub const Cmd = struct {
     fed: bool = false, // its input is a pipe, a file or text
     texts: []const []const u8 = &.{}, // the here-documents and <<< texts among that
 };
-pub const Script = struct { cmds: []const Cmd, odd: ?[]const u8 };
+pub const Script = struct { cmds: []const Cmd, odd: ?[]const u8, hidden: bool = false }; // hidden: letters that do not show
 
 pub fn parse(a: Allocator, s: []const u8, home: []const u8) Allocator.Error!Script {
     var out: std.ArrayList(Cmd) = .empty;
     var p: Parser = .{ .a = a, .s = s, .home = home, .out = &out };
-    for (s) |ch| if ((ch < 0x20 and ch != '\n' and ch != '\t') or ch == 0x7f) return .{ .cmds = &.{}, .odd = "It holds characters that do not show." };
-    try p.list(0);
-    return .{ .cmds = out.items, .odd = p.odd };
+    const hidden = for (s, 0..) |ch, i| {
+        if ((ch < 0x20 and ch != '\n' and ch != '\t') or ch == 0x7f or (ch == 0xc2 and i + 1 < s.len and @import("text.zig").c1(s[i + 1]))) break true;
+    } else false;
+    try p.list(0); // (to bash they are letters like others)
+    return .{ .cmds = out.items, .odd = if (hidden) "It holds characters that do not show." else p.odd, .hidden = hidden };
 }
 
 const block = "It has a loop, a condition or a block, which this check does not follow.";

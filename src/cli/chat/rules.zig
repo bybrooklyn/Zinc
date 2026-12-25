@@ -337,7 +337,7 @@ fn script(c: *Ctx, text: []const u8) Allocator.Error!Verdict {
     if (fetches and starts) v = v.worse(.{ .ask = "It downloads something and runs it." });
     if (v == .ask) return v;
     const o = s.odd orelse return v;
-    return if (s.cmds.len == 0) .{ .ask = o } else c.dim(); // no commands: letters that do not show
+    return if (s.hidden) .{ .ask = o } else c.dim();
 }
 
 fn one(c: *Ctx, x: Cmd) !Verdict {
@@ -1047,5 +1047,6 @@ test {
     _ = @import("rules_test.zig");
     _ = @import("rules_tricks_test.zig");
     _ = @import("../../tools/git_starts.zig");
+    _ = @import("plainly.zig");
     _ = @import("rules_npm.zig");
 }
