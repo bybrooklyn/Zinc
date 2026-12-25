@@ -389,4 +389,5 @@ test "ps rules: whose text comes in" {
 
 test {
     _ = ps;
+    _ = @import("win_test.zig");
 }

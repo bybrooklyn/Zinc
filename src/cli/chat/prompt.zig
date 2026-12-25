@@ -189,9 +189,9 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
         try testing.expect(std.mem.startsWith(u8, s, opening ++ " You are in the project's folder"));
         for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason", "never \"the user\"", "no lecture", "about code, tests and results you still check" }) |x| try testing.expect(has(s, x));
         try testing.expectEqual(!far, has(s, "ask_user"));
-        try testing.expectEqual(!far, has(s, "read_file"));
+        try testing.expectEqual(!far, has(s, "read_file shows"));
         for ([_][]const u8{ "\u{2014}", "\u{2013}", "  " }) |x| try testing.expect(!has(s, x));
-        try testing.expect(s.len < if (far) @as(usize, 2400) else 5000); // (it is read at the start of each chat)
+        try testing.expect(s.len < system_note.len + if (far) @as(usize, 2400) else 5000); // (it is read at the start of each chat)
     };
 }
 

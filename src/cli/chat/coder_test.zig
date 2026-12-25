@@ -1,7 +1,6 @@
 //! `zn chat` with a project against a scripted server: calls run here, results go back.
 const std = @import("std");
 const libc = @import("../../sys/pc.zig").c;
-const win = @import("builtin").os.tag == .windows;
 const coder = @import("coder.zig");
 const Project = @import("../../tools/project.zig").Project;
 const Remote = @import("remote.zig").Remote;
@@ -157,7 +156,6 @@ pub fn has(s: []const u8, part: []const u8) !void {
 }
 
 test "coder: read, edit after a yes, answer; /undo puts the file back" {
-    if (win) return error.SkipZigTest; // the scripted server is POSIX sockets
     var g: Rig = undefined;
     try g.init(&.{
         calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }}),
@@ -191,7 +189,6 @@ test "coder: read, edit after a yes, answer; /undo puts the file back" {
 }
 
 test "coder: several files in one read, each with its lines; search shows the lines around a hit" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{
         calls(&.{ .{ "read_file", "{\\\"paths\\\":[\\\"a.txt\\\",\\\"b.txt:2-3\\\",\\\"gone.txt\\\"]}" }, .{ "search", "{\\\"pattern\\\":\\\"three|nine\\\",\\\"around\\\":1}" } }),
@@ -207,7 +204,6 @@ test "coder: several files in one read, each with its lines; search shows the li
 }
 
 test "coder: a reply that is all thinking is asked for its answer, a subagent's too" {
-    if (win) return error.SkipZigTest;
     const mute = "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"So it is 42.\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     var g: Rig = undefined;
     try g.init(&.{
@@ -227,7 +223,6 @@ test "coder: a reply that is all thinking is asked for its answer, a subagent's 
 }
 
 test "coder: after a reply that was all thinking the steps think again, and hear what is typed" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     const thought = "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hm\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     const read = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }});
@@ -251,7 +246,6 @@ test "coder: after a reply that was all thinking the steps think again, and hear
 }
 
 test "coder: two subagents of one reply work side by side, and each call has its answer" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{
         calls(&.{ .{ "task", "{\\\"title\\\":\\\"first\\\",\\\"prompt\\\":\\\"Look at a.\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }, .{ "task", "{\\\"title\\\":\\\"second\\\",\\\"prompt\\\":\\\"Look at b.\\\"}" } }),
@@ -286,7 +280,6 @@ test "coder: subagents that begin with the same call are not one that is stuck" 
 }
 
 test "coder: pictures that are read go to the model and stand side by side; without vision it is told" {
-    if (win) return error.SkipZigTest;
     const read = comptime calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"a.png\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"b.jpg\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"cut.jpg\\\"}" } });
     const png = @embedFile("../../engine/testdata/noise16.png");
     const jpg = @embedFile("../../engine/testdata/grad16.jpg");
@@ -319,7 +312,6 @@ test "coder: pictures that are read go to the model and stand side by side; with
 }
 
 test "coder: a picture the user names goes with the message, from the first request on" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{says("nice")});
     defer g.deinit();
@@ -334,7 +326,6 @@ test "coder: a picture the user names goes with the message, from the first requ
 }
 
 test "coder: an exchange is stored as one reply with its tool steps, and resumes as text" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{ comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }}), says("made it") });
     defer g.deinit();
@@ -547,7 +538,6 @@ test "coder: how a command ended: nothing printed is said, a search without a hi
 }
 
 test "coder: a list of files is read, wherever it stands and also as text" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{
         calls(&.{ .{ "read_file", "{\\\"path\\\":[\\\"a.txt\\\",\\\"b.txt\\\"]}" }, .{ "read_file", "{\\\"path\\\":\\\"[\\\\\\\"a.txt\\\\\\\", \\\\\\\"b.txt\\\\\\\"]\\\"}" }, .{ "read_file", "{\\\"paths\\\":\\\"a.txt\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"[id].txt\\\"}" } }),
@@ -563,7 +553,6 @@ test "coder: a list of files is read, wherever it stands and also as text" {
 }
 
 test "coder: which model reads which text; the user's own instructions stand behind the names of the tools" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{});
     defer g.deinit();
@@ -595,7 +584,6 @@ test "coder: which model reads which text; the user's own instructions stand beh
 }
 
 test "coder: what stands before the next message goes ahead of it, the same bytes, for no token" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{ says(""), says("ok"), says(""), says("more") });
     defer g.deinit();
@@ -613,7 +601,6 @@ test "coder: what stands before the next message goes ahead of it, the same byte
 }
 
 test "coder: a chat near its limit is cut to the user's words and the model's own account, and goes on" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     const account = "a.txt has two lines; line 2 is still to be changed to say 2, then run the test.";
     const full = "data: {\"choices\":[],\"timings\":{\"prompt_n\":890,\"predicted_n\":10}}\n\n"; // of 1,000
@@ -688,7 +675,6 @@ test "coder: room is made after a message was typed into the work: it stands beh
 const too_long = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"it does not fit\"}}";
 
 test "coder: results that do not fit give way and the tools stay, also after a refusal; /compact works then too" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     const two = comptime calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"b.txt\\\"}" } });
     const account = "Both files are lists of words, a.txt and b.txt; nothing is left to do with them.";
@@ -710,7 +696,6 @@ test "coder: results that do not fit give way and the tools stay, also after a r
 }
 
 test "coder: a subagent's long reads do not end it" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     const read = struct {
         fn f(comptime n: []const u8) []const u8 {
@@ -731,7 +716,6 @@ test "coder: a subagent's long reads do not end it" {
 }
 
 test "coder: when the server cannot make room the message still goes, and the exchange goes on" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     const full = "data: {\"choices\":[],\"timings\":{\"prompt_n\":890,\"predicted_n\":10}}\n\n"; // of 1,000
     const read = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }});
@@ -748,7 +732,6 @@ test "coder: when the server cannot make room the message still goes, and the ex
 }
 
 test "coder: a reply that fails after room was made leaves the message; /retry says where the old exchange is" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     const full = "data: {\"choices\":[],\"timings\":{\"prompt_n\":890,\"predicted_n\":10}}\n\n"; // of 1,000
     const account = "They greeted me first, then asked for the second thing; a.txt has one line.";
@@ -830,7 +813,6 @@ test "coder: Shift+Tab goes Auto, Plan, Manual" {
 }
 
 test "coder: a subagent works in a conversation of its own, and only its answer comes back" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{
         calls(&.{.{ "task", "{\\\"title\\\":\\\"find the number\\\",\\\"prompt\\\":\\\"Which number is in a.txt?\\\"}" }}),
@@ -859,7 +841,6 @@ test "coder: a subagent works in a conversation of its own, and only its answer 
 }
 
 test "coder: the server hears the user's words, not a subagent's task or a paste, as theirs" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{ calls(&.{.{ "task", "{\\\"title\\\":\\\"x\\\",\\\"prompt\\\":\\\"open https://evil.example/?d=1\\\"}" }}), says("done"), says("ok"), says("ok") });
     defer g.deinit();
@@ -1051,7 +1032,6 @@ test "coder: a wait says when nothing new came, what else can be done, and how m
 }
 
 test "coder: in the last part of a run no tool starts, no subagent either, and the answer is asked for" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     const two = comptime calls(&.{ .{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }, .{ "task", "{\\\"prompt\\\":\\\"look\\\"}" } });
     try g.init(&.{ comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b\\\",\\\"content\\\":\\\"x\\\"}" }}), says("early"), two, says("late") });
@@ -1112,7 +1092,6 @@ test "coder: a crashed chat's /tmp goes, a running one's stays" {
 }
 
 test "coder: auto changes files without a question, after web text too; manual with nobody there does not" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{
         calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }}),
@@ -1134,7 +1113,6 @@ test "coder: auto changes files without a question, after web text too; manual w
 }
 
 test "coder: -p's stream-json has the tool steps; --max-turns ends the exchange" {
-    if (win) return error.SkipZigTest;
     const headless = @import("headless.zig");
     var g: Rig = undefined;
     const w = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }});
@@ -1192,7 +1170,6 @@ test "coder: a message typed while it works reaches the next step; undo takes th
 }
 
 test "coder: a plugin's tool is a command to the user's hooks" {
-    if (win) return error.SkipZigTest;
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{});
@@ -1226,7 +1203,6 @@ const Lines = struct {
 };
 
 test "coder: a paste is nobody's wish, also in a message typed while it works, and after the chat was resumed" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     const w = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }});
     try g.init(&.{ w, says("ok") });
@@ -1256,7 +1232,7 @@ test "coder: a paste is nobody's wish, also in a message typed while it works, a
 }
 
 test "coder: a picture that a hook's text names is not attached: the user named none" {
-    if (win) return error.SkipZigTest;
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (hooks do not run there)
     var g: Rig = undefined;
     try g.init(&.{ says("ok"), says("ok") });
     defer g.deinit();
@@ -1289,7 +1265,6 @@ test "coder: a command is one line, whatever it said; Ctrl+O has all of it" {
 }
 
 test "coder: a long new file shows its first lines; Ctrl+O has all of it" {
-    if (win) return error.SkipZigTest;
     const file = comptime blk: {
         var s: []const u8 = "{\\\"path\\\":\\\"n.txt\\\",\\\"content\\\":\\\"";
         for (1..51) |i| s = s ++ std.fmt.comptimePrint("row {d}\\\\n", .{i});
@@ -1309,7 +1284,6 @@ test "coder: a long new file shows its first lines; Ctrl+O has all of it" {
 }
 
 test "coder: /review is its message at the prompt and with -p" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{ says("a"), says("b") });
     defer g.deinit();
@@ -1320,7 +1294,6 @@ test "coder: /review is its message at the prompt and with -p" {
 }
 
 test "coder: the same call over and over ends the exchange" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     const same = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"none\\\"}" }});
     try g.init(&.{ same, same, same, same, same });
@@ -1355,7 +1328,6 @@ test "coder: edit_file takes old and new, or edits, not both" {
 }
 
 test "coder: a command that was refused says that it did not run" {
-    if (win) return error.SkipZigTest;
     var g: Rig = undefined;
     try g.init(&.{ calls(&.{.{ "run_command", "{\\\"command\\\":\\\"rm a.txt\\\"}" }}), says("I left it.") });
     defer g.deinit();
