@@ -12,14 +12,15 @@ const gate = @import("../eval/gate.zig");
 
 pub const usage =
     \\usage: zn eval --suite quick|full|dry [--port 8080] [--key KEY] [--local MODEL_DIR [--serve "ARGS"]]
-    \\         [--only gsm8k,humanevalplus,livecodebench,bfcl,ruler] [--limit N] [--think | --no-think] [--think-tools]
+    \\         [--only gsm8k,humanevalplus,livecodebench,bfcl,agent,ruler] [--limit N] [--think | --no-think] [--think-tools]
     \\         [--ruler 4096,16384] [--baseline FILE] [--save-baseline FILE] [--json FILE] [--data DIR]
     \\  GSM8K, HumanEval+, LiveCodeBench, BFCL and RULER from evals/manifest.json (`zn eval fetch`
-    \\  first). quick: a prefix of every suite (~20 min on the real model); full: all (overnight);
+    \\  first), and evals/agent, the calls a coding agent makes. quick: a prefix of every
+    \\  suite (~20 min on the real model); full: all (overnight);
     \\  dry: two items a suite, short replies, for the tiny model. Accuracy with 95% Wilson
     \\  intervals per suite and pooled. --baseline: exit 3 when the same items went wrong
     \\  more often than chance explains (a paired test), and how large a loss can still hide.
-    \\  --think-tools: BFCL thinks (no budget, 16K tokens a reply).
+    \\  --think-tools: BFCL and agent think (no budget, 16K tokens a reply).
     \\  Exit: 0 ok, 2 invalid, 3 regression, 4 no server or data.
     \\
 ;
@@ -131,10 +132,11 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
     try ev.waitWarm(io, a, &c, out);
 
     const t0 = std.Io.Timestamp.now(io, .awake);
-    var x: bench.Ctx(client.Client) = .{ .io = io, .a = a, .c = &c, .m = m, .dir = dir, .o = o.b, .out = out, .n_ctx = r.n_ctx };
+    var x: bench.Ctx(client.Client) = .{ .io = io, .a = a, .c = &c, .m = m, .dir = dir, .src = src, .o = o.b, .out = out, .n_ctx = r.n_ctx };
     r.cats = try x.every();
     r.secs = @as(f64, @floatFromInt(t0.durationTo(std.Io.Timestamp.now(io, .awake)).nanoseconds)) / 1e9;
     r.data = try std.fmt.allocPrint(a, "manifest {x:0>16} v{d}", .{ m.hash, scorer_version });
+    if (o.b.wants("agent")) r.data = try std.fmt.allocPrint(a, "{s} agent {x:0>16}", .{ r.data, (try bench.agentSet(io, a, src)).hash });
     r.config = try std.fmt.allocPrint(a, "think{d}{s} m{d} c{d} l{d} t{d} limit{d} only[{s}] ruler{any}", .{ @intFromBool(o.b.think_math), if (o.b.think_tools) "+tools" else "", o.b.math_tokens, o.b.code_tokens, o.b.lcb_tokens, o.b.tool_tokens, o.b.limit, o.b.only, o.b.ruler_lengths });
     r.key = try std.fmt.allocPrint(a, "{s}|{s}|{s}|{s}", .{ r.suite, std.fs.path.basename(r.model), r.config, r.data });
     const stamp = try std.fmt.allocPrint(a, "{d}-{s}", .{ r.time, o.suite });

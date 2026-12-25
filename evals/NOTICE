@@ -5,6 +5,7 @@ coding/humaneval.jsonl: every third problem of HumanEval (55 of 164),
 math/gsm8k.jsonl: every 13th problem of the GSM8K test split (100 of 1319),
   https://github.com/openai/grade-school-math, MIT licence (below), ASCII-folded.
 coding/original.jsonl, math/hard.jsonl, tools/*: written for ZInC (answers computed by gen/).
+agent/*: written for Zinc by gen/agent_set.py; its projects, names and texts are invented.
 Long-context haystacks are generated at run time (src/eval/recall.zig).
 
 --- HumanEval: Copyright (c) OpenAI (https://openai.com) ---
