@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 
 pub const mark = "[held back: a login]";
 const max_file = 256 << 10;
+const max_deep = 64; // folders in each other
 const max_entries = 200_000; // of a project's files; the folders nearest to its top come first
 
 pub const Hold = struct {
@@ -19,7 +20,7 @@ pub const Hold = struct {
     /// The values worth hiding in the files of `root` that hold logins, the longest first.
     pub fn of(a: Allocator, io: std.Io, root: []const u8) Hold {
         var f: Folder = .{ .gpa = a };
-        return f.look(a, io, root, null) catch .{};
+        return f.look(a, io, root, max_deep, null) catch .{};
     }
 
     pub fn these(a: Allocator, values: []const []const u8) !Hold {
@@ -122,7 +123,6 @@ pub const Hold = struct {
 pub const Folder = struct {
     gpa: Allocator,
     mu: std.Io.Mutex = .init,
-    root: []const u8 = "",
     seen: std.StringHashMapUnmanaged(Seen) = .empty,
 
     const Seen = struct { at: i96, dirs: []const []const u8 = &.{}, files: []const []const u8 = &.{} };
@@ -132,28 +132,31 @@ pub const Folder = struct {
     const made = [_][]const u8{ ".git", "node_modules", ".zig-cache", "zig-cache", "zig-out", "target", "__pycache__", ".venv", "venv", ".build", "DerivedData", "Pods", "Carthage", ".gradle", ".next", ".turbo", ".tox", ".mypy_cache", ".pytest_cache" };
     const made_ends = [_][]const u8{ ".xcassets", ".framework", ".xcframework", ".app", ".xcarchive" };
 
-    /// The logins that are there now. Two at once wait for each other; `stop` ends both the waiting and the looking.
-    pub fn look(f: *Folder, a: Allocator, io: std.Io, root: []const u8, stop: ?Stop) error{ Interrupted, OutOfMemory }!Hold {
+    /// The logins that are there now, down to `deep` folders below `root`. Two at once wait for each
+    /// other; `stop` ends both the waiting and the looking.
+    pub fn look(f: *Folder, a: Allocator, io: std.Io, root: []const u8, deep: usize, stop: ?Stop) error{ Interrupted, OutOfMemory }!Hold {
         while (!f.mu.tryLock()) {
             if (stop) |s| if (s.now()) return error.Interrupted;
             std.Io.sleep(io, .fromMilliseconds(5), .awake) catch return error.Interrupted;
         }
         defer f.mu.unlock(io);
-        if (!std.mem.eql(u8, f.root, root)) {
-            f.seen = .empty;
-            f.root = try f.gpa.dupe(u8, root);
-        }
         const now = std.Io.Clock.real.now(io).nanoseconds;
         var out: std.ArrayList([]const u8) = .empty;
         var dirs: std.ArrayList([]const u8) = .empty; // still to be looked through
-        try dirs.append(a, f.root);
+        try dirs.append(a, root);
         var left: usize = max_entries;
         var i: usize = 0;
+        var level: usize = 0;
+        var next: usize = 1; // where the folders one level down begin
         while (i < dirs.items.len and left > 0) : (i += 1) {
+            if (i == next) {
+                level += 1;
+                next = dirs.items.len;
+            }
             if (i % 32 == 0) if (stop) |s| if (s.now()) return error.Interrupted;
             const s = try f.one(io, dirs.items[i], i == 0, now) orelse continue;
             left -|= s.dirs.len + s.files.len + 1;
-            try dirs.appendSlice(a, s.dirs);
+            if (level < deep) try dirs.appendSlice(a, s.dirs);
             for (s.files) |p| {
                 const t = std.Io.Dir.cwd().readFileAlloc(io, p, a, .limited(max_file)) catch continue;
                 if (std.mem.indexOfScalar(u8, t, 0) == null) try Hold.read(a, t, &out);
@@ -179,7 +182,7 @@ pub const Folder = struct {
             } else if (Hold.holds(e.name)) try fs.append(f.gpa, try std.fs.path.join(f.gpa, &.{ dir, e.name }));
         }
         const s: Seen = .{ .at = if (now - time > fresh_ns) time else 0, .dirs = ds.items, .files = fs.items };
-        try f.seen.put(f.gpa, dir, s);
+        try f.seen.put(f.gpa, f.seen.getKey(dir) orelse try f.gpa.dupe(u8, dir), s);
         return s;
     }
 };
@@ -188,8 +191,16 @@ pub const Folder = struct {
 var here_ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
 var here: Folder = .{ .gpa = here_ar.allocator() };
 
+/// Of a home, or what stands above it, only its own files: it holds all of the user's life, not a project, and
+/// a Mac asks them for each of Documents, Desktop and Downloads. (The projects that a chat goes into from
+/// there are looked through whole.)
 pub fn inProject(a: Allocator, io: std.Io, root: []const u8, stop: ?Stop) error{ Interrupted, OutOfMemory }!Hold {
-    return here.look(a, io, root, stop);
+    return here.look(a, io, root, if (holdsHome(root, @import("../../config.zig").homeDir())) 0 else max_deep, stop);
+}
+
+fn holdsHome(root: []const u8, home: []const u8) bool {
+    const r = std.mem.trimEnd(u8, root, "/");
+    return std.mem.startsWith(u8, home, r) and (home.len == r.len or home[r.len] == '/');
 }
 
 /// Look through it now, beside the chat, on memory of its own: it may outlive the chat.
@@ -198,7 +209,7 @@ pub fn ahead(io: std.Io, root: []const u8) void {
         fn run(io_: std.Io, r: []const u8) void {
             var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
             defer ar.deinit();
-            _ = here.look(ar.allocator(), io_, r, null) catch {};
+            _ = inProject(ar.allocator(), io_, r, null) catch {};
         }
     };
     const r = std.heap.page_allocator.dupe(u8, root) catch return;
@@ -217,12 +228,12 @@ test "hold: a folder is read again only when something came into it, and a new l
     try tmp.dir.writeFile(t.io, .{ .sub_path = ".build/x/.env", .data = "API_KEY=copied-secret-2\n" });
     const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     var f: Folder = .{ .gpa = a };
-    try t.expectEqual(@as(usize, 1), (try f.look(a, t.io, root, null)).values.len);
+    try t.expectEqual(@as(usize, 1), (try f.look(a, t.io, root, max_deep, null)).values.len);
     try t.expectEqual(@as(usize, 3), f.seen.count()); // the project, src and src/deep: nothing of what was built
     // a changed value, and a new file far down
     try tmp.dir.writeFile(t.io, .{ .sub_path = "src/.env", .data = "API_KEY=other-secret-3\n" });
     try tmp.dir.writeFile(t.io, .{ .sub_path = "src/deep/.env.local", .data = "DB_PASSWORD=deep-secret-4444\n" });
-    const v = (try f.look(a, t.io, root, null)).values;
+    const v = (try f.look(a, t.io, root, max_deep, null)).values;
     try t.expectEqual(@as(usize, 2), v.len);
     try t.expectEqualStrings("deep-secret-4444", v[0]);
     try t.expectEqualStrings("other-secret-3", v[1]);
@@ -231,7 +242,11 @@ test "hold: a folder is read again only when something came into it, and a new l
             return true;
         }
     };
-    try t.expectError(error.Interrupted, f.look(a, t.io, root, .{ .ctx = &f, .f = S.yes }));
+    // one folder down and no further
+    try t.expectEqual(@as(usize, 1), (try f.look(a, t.io, root, 1, null)).values.len);
+    try t.expect(holdsHome("/home/x", "/home/x") and holdsHome("/home/", "/home/x") and holdsHome("/", "/home/x"));
+    try t.expect(!holdsHome("/home/x/data", "/home/x") and !holdsHome("/home/xy", "/home/x") and !holdsHome("/ho", "/home/x"));
+    try t.expectError(error.Interrupted, f.look(a, t.io, root, max_deep, .{ .ctx = &f, .f = S.yes }));
 }
 
 /// The files with logins that a call names; null: none.
