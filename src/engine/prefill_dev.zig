@@ -281,7 +281,9 @@ pub fn finishPending(d: *Dev, b: *Bufs, c: anytype, n: usize, pj: PendingInj) !v
         var pa = [_]?*anyopaque{ &y, &shy, &sc, &Hu, &nn };
         try d.gpu.launch(d.k.add_sig, grid(H * n), .{ 256, 1, 1 }, 0, &pa);
     }
-    try inject(d, b, c, n);
+    var s = b.*;
+    s.y = pj.y; // (a slice's own rows)
+    try inject(d, &s, c, n);
 }
 
 fn preAfterNorm(d: *Dev, b: *Bufs, c: anytype, h: *const Hyper, n: usize, with_inject: bool) !void {
