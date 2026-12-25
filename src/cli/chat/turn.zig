@@ -125,6 +125,7 @@ pub const Reply = struct {
     /// a provider's: who it is, and what it wants back with this reply (convo.Msg)
     by: []const u8 = "",
     proof: []u8 = &.{},
+    searched: []u8 = &.{},
 
     pub fn doneFor(r: *const Reply, id: []const u8) ?convo_zig.Msg {
         for (r.done) |m| if (std.mem.eql(u8, m.call_id, id)) return m;
@@ -133,6 +134,7 @@ pub const Reply = struct {
 
     pub fn deinit(r: *Reply, gpa: std.mem.Allocator) void {
         gpa.free(r.proof);
+        gpa.free(r.searched);
         for (r.calls) |c| for ([_][]const u8{ c.id, c.name, c.args }) |s| gpa.free(s);
         gpa.free(r.calls);
         gpa.free(r.text);

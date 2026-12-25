@@ -26,7 +26,8 @@ pub const Part = struct {
     }
 };
 
-pub const End = enum { none, stop, length, full };
+/// `pause`: the provider's own tools took long. It goes on when the reply so far is sent back.
+pub const End = enum { none, stop, length, full, pause };
 
 pub const Got = struct {
     a: Allocator, // for the whole reply
@@ -38,6 +39,8 @@ pub const Got = struct {
     /// what goes back to the provider with this reply, as JSON; its format knows how
     proof: std.Io.Writer.Allocating,
     use: Usage = .{},
+    search: @import("searches.zig").Searches = .{}, // with a tool of the provider's own
+    had: usize = 0, // of a reply that goes on after a pause: `size` when it did
     thought: usize = 0, // tokens of its thinking, where the provider tells them on the way
     ratio: *const Ratio = &@import("ratio.zig").any, // how long its tokens are
     raw: bool = false, // `think` is all of its thinking, not titles or a summary of it
@@ -54,12 +57,16 @@ pub const Got = struct {
 
     /// Something reached the user: the request cannot be made again behind their back.
     pub fn begun(g: *const Got) bool {
-        return g.text.items.len + g.think.items.len + g.parts.items.len + g.tag.items.len > 0;
+        return g.size() > g.had;
+    }
+
+    pub fn size(g: *const Got) usize {
+        return g.text.items.len + g.think.items.len + g.parts.items.len + g.tag.items.len + g.search.list.items.len;
     }
 
     /// Tokens it has written so far, about. A reply that breaks off has no other count.
     pub fn wrote(g: *const Got) usize {
-        var n = g.text.items.len + if (g.raw and g.thought == 0) g.think.items.len else 0;
+        var n = g.text.items.len + g.search.written + if (g.raw and g.thought == 0) g.think.items.len else 0;
         for (g.parts.items) |*p| n += p.args.items.len;
         return g.thought + g.ratio.tokens(n);
     }
@@ -67,7 +74,7 @@ pub const Got = struct {
     /// A whole reply shows how long this model's tokens are.
     pub fn teach(g: *const Got, ratio: *Ratio) void {
         // (it thought, and nobody says how much of it that was)
-        if (g.use.thought == null and g.thought + g.think.items.len > 0) return;
+        if (g.search.written > 0 or (g.use.thought == null and g.thought + g.think.items.len > 0)) return;
         var n = g.text.items.len;
         for (g.parts.items) |*p| n += p.args.items.len;
         ratio.learn(n, g.parts.items.len, g.use.out -| (g.use.thought orelse 0));

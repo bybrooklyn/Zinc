@@ -260,7 +260,8 @@ pub const Remote = struct {
             tools = f.tools;
             began = f.effort;
         }
-        const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = if (r.no_calls) 0 else r.max_tokens, .whole = r.whole, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
+        const search = if (convo.first(c.by)) |f| f.search else convo.search;
+        const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = if (r.no_calls) 0 else r.max_tokens, .whole = r.whole, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .search = search, .sources = if (r.who) |w| &w.web.sources else null, .bare = &r.bare }, sink, said) catch |e| {
             if (r.who) |w| w.paid(c.by, r.kept_buf[0..r.kept_n], said.cost);
             r.n_ctx = c.room();
             r.lost = if (said.kind) |k| k.passes() else false;
@@ -269,6 +270,10 @@ pub const Remote = struct {
             return if (e == error.Server) r.fail("{s}", .{said.text()}) else e;
         };
         r.last = got.stats;
+        if (got.searched.len > 0) {
+            r.web = true;
+            @import("web_here.zig").took(r.gpa, got.searched);
+        }
         r.n_ctx = c.room();
         r.moved = false;
         if (r.as == null) if (r.who) |w| if (got.stats.reached()) w.cached.filled(c, Who.wall(w.io) - @as(i64, @intCast((got.stats.prefill_ns + got.stats.decode_ns) / std.time.ns_per_ms)), got.stats.hour or r.hour);

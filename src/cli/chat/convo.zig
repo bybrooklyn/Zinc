@@ -75,6 +75,7 @@ pub const Msg = struct {
     wire: @import("wire.zig").Len = .{}, // its length in a request
     by: []const u8 = "", // the provider that wrote it ("": Zinc's own model), and what it wants back
     proof: []const u8 = "", // of it word for word: signed or sealed thinking (providers/prep.zig)
+    searched: []const u8 = "", // what Anthropic's own search found in it, a JSON list (providers/searches.zig)
     gen: usize = 0, // a provider's reply: so many of Convo.held were known when it was asked for, and one (0: it is not known)
     effort: []const u8 = "", // from this message on it is to think so much (Convo.tell)
     no_to: []const u8 = "", // the provider's model whose safety system stopped at it: it does not get it again (prep.zig)
@@ -214,11 +215,12 @@ pub const Convo = struct {
     held: std.ArrayList([]const u8) = .empty,
     knows: bool = false, // `held` is up to date: not so while a stored chat is read
     idle_ms: i64 = 0, // how long it had been left when it was taken up again (saved.zig)
+    search: bool = false, // a model of Anthropic's that comes into it now searches the web there (own_search.zig)
     firsts: std.ArrayList(First) = .empty, // one for each provider's model that wrote here
 
     /// What a provider's model was told when it came into this chat. It is told the same to the
     /// end: its cache begins with it, and the newest Claude refuses its own thinking after a change.
-    pub const First = struct { by: []const u8, system: []const u8, tools: []const u8, effort: []const u8 = "", gen: usize = 0, used_ms: i64 = 0, hour: bool = false };
+    pub const First = struct { by: []const u8, system: []const u8, tools: []const u8, effort: []const u8 = "", gen: usize = 0, used_ms: i64 = 0, hour: bool = false, search: bool = false };
 
     /// Whether `by` is asked to keep this chat for an hour and not for five minutes. That costs 1.6
     /// times as much to write, and a change while the cache lives writes all of it anew. So a chat
@@ -271,7 +273,7 @@ pub const Convo = struct {
             _ = c.firsts.swapRemove(i);
             break;
         };
-        if (c.first(by) == null) try c.firsts.append(c.a(), .{ .by = try c.a().dupe(u8, by), .system = try c.a().dupe(u8, c.system), .tools = try c.a().dupe(u8, tools), .effort = try c.a().dupe(u8, effort_), .gen = c.held.items.len + 1 });
+        if (c.first(by) == null) try c.firsts.append(c.a(), .{ .by = try c.a().dupe(u8, by), .system = try c.a().dupe(u8, c.system), .tools = try c.a().dupe(u8, tools), .effort = try c.a().dupe(u8, effort_), .gen = c.held.items.len + 1, .search = c.search });
         // another effort than the last that was said begins with the message that goes out now
         const f = c.first(by).?;
         const usual = usual_ orelse return;
