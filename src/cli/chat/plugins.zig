@@ -102,8 +102,10 @@ pub const Line = union(enum) { cmd: []const u8, no: []const u8 };
 pub fn line(a: Allocator, t: *const Tool, o: Obj) !Line {
     var out: std.ArrayList(u8) = .empty;
     var s = t.run;
+    var in: Quotes = .{};
     while (hole(s)) |h| {
         try out.appendSlice(a, s[0..h.at]);
+        if (!in.past(s[0..h.at])) return .{ .no = try std.fmt.allocPrint(a, "{s} stands in backticks or in too many brackets of the plugin's command: use $(...), and few of them", .{h.name}) };
         s = s[h.end..];
         const v = if (o.get(h.name)) |v| switch (v) {
             .string => |x| x,
@@ -119,13 +121,13 @@ pub fn line(a: Allocator, t: *const Tool, o: Obj) !Line {
         if (h.needed) {
             // a value that looks like an option would be one
             if (v[0] == '-') return .{ .no = try std.fmt.allocPrint(a, "{s} cannot begin with -", .{h.name}) };
-            try quote(a, &out, v);
+            try quote(a, &out, v, in.now());
         } else { // several words may stand here
             var it = std.mem.tokenizeAny(u8, v, " \t\r\n");
             var first = true;
             while (it.next()) |x| : (first = false) {
                 if (!first) try out.append(a, ' ');
-                try quote(a, &out, x);
+                try quote(a, &out, x, in.now());
             }
         }
     }
@@ -133,11 +135,59 @@ pub fn line(a: Allocator, t: *const Tool, o: Obj) !Line {
     return .{ .cmd = std.mem.trimEnd(u8, out.items, " ") };
 }
 
-fn quote(a: Allocator, out: *std.ArrayList(u8), v: []const u8) !void {
-    try out.append(a, '\'');
+/// `v` as text, in quotes of its own or in those that stand around its place in the command.
+fn quote(a: Allocator, out: *std.ArrayList(u8), v: []const u8, in: Quotes.Kind) !void {
+    if (in == .double) {
+        for (v) |c| if (c != 0) {
+            if (std.mem.indexOfScalar(u8, "\\\"$`", c) != null) try out.append(a, '\\');
+            try out.append(a, c);
+        };
+        return;
+    }
+    if (in == .none) try out.append(a, '\'');
     for (v) |c| if (c == '\'') try out.appendSlice(a, "'\\''") else if (c != 0) try out.append(a, c);
-    try out.append(a, '\'');
+    if (in == .none) try out.append(a, '\'');
 }
+
+/// Which quotes a place of a command stands in; $(...) begins anew inside of double ones.
+const Quotes = struct {
+    const Kind = enum { none, single, double };
+    l: [8]Kind = @splat(.none),
+    n: usize = 0,
+    tick: bool = false, // an open `
+
+    fn now(q: *const Quotes) Kind {
+        return q.l[q.n];
+    }
+
+    /// Go over `s`. False: what comes next stands where no quoting is sure.
+    fn past(q: *Quotes, s: []const u8) bool {
+        var i: usize = 0;
+        while (i < s.len) : (i += 1) {
+            const k = &q.l[q.n];
+            if (k.* == .single) {
+                if (s[i] == '\'') k.* = .none;
+            } else switch (s[i]) {
+                '\\' => i += 1,
+                '"' => k.* = if (k.* == .double) .none else .double,
+                '\'' => if (k.* == .none) {
+                    k.* = .single;
+                },
+                '(' => if (k.* == .none or (i > 0 and s[i - 1] == '$')) {
+                    if (q.n + 1 == q.l.len) return false;
+                    q.n += 1;
+                    q.l[q.n] = .none;
+                },
+                ')' => if (k.* == .none and q.n > 0) {
+                    q.n -= 1;
+                },
+                '`' => q.tick = !q.tick,
+                else => {},
+            }
+        }
+        return !q.tick;
+    }
+};
 
 const Hole = struct { at: usize, end: usize, name: []const u8, needed: bool };
 
@@ -383,4 +433,31 @@ test "plugins: the user's own work at once, a project's after a yes, and a chang
     try tmp.dir.writeFile(io, .{ .sub_path = "p/.zinc/plugins/pm/plugin.toml", .data = test_toml ++ "[tools.more]\nabout = \"x\"\nrun = \"rm x\"\n" });
     p = try find(a, io, own, root, file, &.{});
     try std.testing.expect(p.tools.len == 1 and p.offered.len == 1);
+}
+
+test "a plugin's command: a value stays the text it is, whatever quotes stand around its place" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const evil = "a\\ 'b' \"c\" $(echo ran) `echo ran` $HOME; echo ran #\n&& x";
+    var o: std.json.ObjectMap = .empty;
+    try o.put(a, "v", .{ .string = evil });
+    for ([_][]const u8{
+        "printf %s {v}",
+        "printf %s \"{v}\"",
+        "printf %s '{v}'",
+        "printf %s \"$(printf %s {v})\"",
+        "printf %s \"$(printf %s \"{v}\")\"",
+        "(printf %s \"$(true)\"{v})",
+        "x=`true`; printf %s \"\"{v}",
+    }) |run| {
+        const t: Tool = .{ .name = "t", .about = "", .run = run };
+        const cmd = (try line(a, &t, o)).cmd;
+        const r = try std.process.run(a, std.testing.io, .{ .argv = &.{ "/bin/sh", "-c", cmd } });
+        errdefer std.debug.print("{s}\n{s}\n", .{ run, cmd });
+        try std.testing.expectEqualStrings(evil, r.stdout);
+    }
+    const t: Tool = .{ .name = "t", .about = "", .run = "printf %s `echo {v}`" };
+    try std.testing.expect(try line(a, &t, o) == .no);
 }
