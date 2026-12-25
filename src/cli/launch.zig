@@ -275,6 +275,7 @@ fn scopeBusFailure(tail: []const u8) bool {
 
 /// Take the start lock (`<home>/.zinc/serve-start.lock`, held while its holder
 /// starts the server and waits for /health). -1 when unavailable: start anyway.
+/// `lock_busy`: another launcher has it.
 fn startLock(io: std.Io, a: std.mem.Allocator, home: []const u8) c_int {
     if (@import("builtin").os.tag == .windows) return -1;
     const raw = std.fmt.allocPrint(a, "{s}/{s}/serve-start.lock", .{ home, config.dataDirName(io, home) }) catch return -1;
@@ -283,12 +284,37 @@ fn startLock(io: std.Io, a: std.mem.Allocator, home: []const u8) c_int {
     defer a.free(raw);
     const fd = std.c.open(path.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true }, @as(std.c.mode_t, 0o600));
     if (fd < 0) return -1;
-    // flock(fd, LOCK_EX): blocks until the other launcher is done starting
-    if (flock(fd, 2) != 0) {
+    if (flock(fd, 2 | 4) != 0) { // LOCK_EX | LOCK_NB
+        const busy = std.c._errno().* == @backingInt(std.c.E.AGAIN);
         _ = std.c.close(fd);
-        return -1;
+        return if (busy) lock_busy else -1;
     }
     return fd;
+}
+
+const lock_busy = -2;
+
+/// The start lock, once the other launcher is done; null: a server answers by now. (One whose
+/// launcher was stopped with Ctrl+C has the lock for as long as it runs: it is looked for, too.)
+fn lockOrServer(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16, o: EnsureOpts) !?c_int {
+    const loading = try std.fmt.allocPrint(a, "{s}/{s}/serve.loading", .{ home, config.dataDirName(io, home) });
+    const t0 = std.Io.Clock.awake.now(io);
+    while (true) {
+        const fd = startLock(io, a, home);
+        if (fd != lock_busy) return fd;
+        if (serverAlive(a, port)) return null;
+        if (o.show) |s| s.show(loadingState(io, a, loading), sinceS(io, t0)); // (it reads the keys, too: Ctrl+C)
+        std.Io.sleep(io, .fromMilliseconds(@intCast(o.poll_ms)), .awake) catch {};
+    }
+}
+
+fn loadingState(io: std.Io, a: std.mem.Allocator, path: []const u8) @import("../engine/loading.zig").State {
+    const t = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(256)) catch return .{};
+    return @import("../engine/loading.zig").parse(t) orelse .{};
+}
+
+fn sinceS(io: std.Io, t0: anytype) f64 {
+    return @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds)) / std.time.ns_per_s;
 }
 
 fn startUnlock(fd: c_int) void {
@@ -321,7 +347,7 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
     // two launchers racing a dead server would both spawn `zn serve`, and both
     // load the model before one of them fails to bind: serialize the start and
     // re-probe once the lock is ours (the other one may have brought it up).
-    const lock = startLock(io, a, home);
+    const lock = try lockOrServer(io, a, home, port, o) orelse return true;
     defer startUnlock(lock);
     if (serverAlive(a, port)) return true;
     var attempt: u8 = 0;
@@ -378,11 +404,7 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
                 try out.flush();
                 return false;
             }
-            if (o.show) |s| {
-                const st = if (std.Io.Dir.cwd().readFileAlloc(io, loading, a, .limited(256))) |t| @import("../engine/loading.zig").parse(t) else |_| null;
-                const ns: f64 = @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds);
-                s.show(st orelse .{}, ns / std.time.ns_per_s);
-            } else if (elapsed_s >= next_report) {
+            if (o.show) |s| s.show(loadingState(io, a, loading), sinceS(io, t0)) else if (elapsed_s >= next_report) {
                 next_report = elapsed_s + 5;
                 try out.print("\rzn: starting Zinc… {d} s (log {s})\x1b[K", .{ elapsed_s, log_path });
                 try out.flush();
@@ -808,6 +830,47 @@ test "start lock excludes a second holder until released" {
     startUnlock(fd1);
     try std.testing.expect(flock(fd2, 2 | 4) == 0);
     _ = flock(fd2, 8);
+}
+
+test "who comes while another start has the lock goes on as soon as a server answers: a start that was stopped leaves the lock to its server" {
+    if (win) return error.SkipZigTest;
+    const t = std.testing;
+    const io = t.io;
+    const Health = struct {
+        fn run(fd: libc.fd_t) void {
+            while (true) {
+                const c = libc.accept(fd, null, null);
+                if (c < 0) return;
+                defer _ = libc.close(c);
+                var b: [1024]u8 = undefined;
+                _ = libc.read(c, &b, b.len);
+                const s = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"engine\":\"zinc\"}";
+                _ = libc.write(c, s, s.len);
+            }
+        }
+    };
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, ".zinc");
+    const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    var sa: libc.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+    try t.expect(libc.bind(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))) == 0 and libc.listen(fd, 8) == 0);
+    var len: libc.socklen_t = @sizeOf(@TypeOf(sa));
+    try t.expect(libc.getsockname(fd, @ptrCast(&sa), &len) == 0);
+    const port = std.mem.bigToNative(u16, sa.port);
+    const th = try std.Thread.spawn(.{}, Health.run, .{fd});
+    defer @import("../sys/pc.zig").closeListener(fd, port, th);
+    const held = startLock(io, a, root);
+    try t.expect(held >= 0);
+    try t.expect(try lockOrServer(io, a, root, port, .{ .poll_ms = 5 }) == null);
+    startUnlock(held);
+    const mine = (try lockOrServer(io, a, root, port, .{ .poll_ms = 5 })).?;
+    try t.expect(mine >= 0);
+    startUnlock(mine);
 }
 
 test "zn pi --persist keeps the user's other providers" {
