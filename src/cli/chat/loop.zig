@@ -245,6 +245,7 @@ const Composer = struct {
         b.dock.unlock();
         if (!go) return;
         b.c.eng.remote.keptAs(b.c.conv_id); // (/clear and /history change it between two replies)
+        if (b.c.convo.msgs.items.len == 0) b.c.setSystemText(b.c.system_user) catch return; // (as the first message will have it, after /think and /model too)
         b.c.eng.remote.early(&b.c.convo) catch {};
     }
 

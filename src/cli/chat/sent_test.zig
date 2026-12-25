@@ -571,3 +571,44 @@ test "sent: over a restart an effort goes along, and a login stays as it was sen
         try t.expectEqualStrings(now[0 .. now.len - 2], next[0 .. now.len - 2]);
     }
 }
+
+test "sent: what a model was told of itself stays through a resume, also after /think and /model" {
+    if (win) return error.SkipZigTest;
+    for ([_]bool{ false, true }) |far| {
+        var s: Two = undefined;
+        const y: fake.Answer = .{ .body = comptime says("Yes.") };
+        try s.init(&.{ says("Yes."), says("Yes."), says("Yes."), says("Yes.") }, &.{ y, y, y, y });
+        defer s.deinit();
+        const g = &s.g;
+        var k: Kept = undefined;
+        try k.init(g);
+        defer k.deinit();
+        try s.connect();
+        const c = &g.c;
+        _ = try c.line("/think low");
+        try c.send("one");
+        if (far) try t.expect(try c.line("/model at-x/big"));
+        _ = try c.line("/think high");
+        try c.send("two");
+        var dead: Kept = undefined;
+        try k.copy(&dead, g.ar.allocator());
+        defer dead.deinit();
+        try c.send("three");
+        var n: Next = undefined;
+        try n.init(g, &dead.st, c.conv_id.?);
+        defer n.deinit();
+        if (far) s.w.answers(&n.r, s.w.now.load(.acquire));
+        try n.c.changed();
+        try n.c.send("three");
+        if (far) {
+            const l = s.f.seen.items;
+            try t.expectEqualStrings(l[l.len - 2].body, l[l.len - 1].body);
+            continue;
+        }
+        const l = g.s.seen.items;
+        try t.expectEqualStrings(l[l.len - 2], l[l.len - 1]);
+        try has(l[l.len - 1], "RULES\\n\\nYou run on Qwen4, on this computer, and your thinking is set to low");
+        try has(l[l.len - 1], "two\\n\\n[From here on you run on Qwen4, on this computer, and your thinking is set to high");
+        try has(l[l.len - 1], "three\"");
+    }
+}

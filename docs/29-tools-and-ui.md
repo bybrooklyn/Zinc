@@ -195,6 +195,11 @@ terminal's process, not in the server.
   costs a provider's model its cache, and Claude Opus 5.6 refuses its own signed thinking then. Where no command can run, that is the second sentence, with the
   reason, and that no build or test can be claimed. Ahead of instruction files and skills stands which of
   Claude Code's tool names is which here.
+- A model is told which one it is, whose, where it runs and how much it is set to think, in one line of the
+  system text (chat/self.zig): "You run on Claude Haiku 5.5 from Anthropic, and your thinking is set to low."
+  The line stays as it was when the model came into the chat, also through `zinc -c`. After `/model` or
+  `/think` the next message ends with "[From here on you run on ...]", so nothing that was sent changes. A
+  subagent is told of itself. The setting in the request is what counts.
 - Paths stay in the folder, also through links, and never reach `.git`. All three file tools also work
   in the chat's own `/tmp` (chat/own_tmp.zig; nothing there is asked about or undone). `read_file` also
   opens ordinary files elsewhere (not hidden ones in HOME, no known login names).

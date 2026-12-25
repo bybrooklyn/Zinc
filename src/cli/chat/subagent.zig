@@ -14,6 +14,7 @@ const Crew = @import("crew.zig").Crew;
 const Chat = @import("repl.zig").Chat;
 const who = @import("who.zig");
 const trim = @import("trim.zig");
+const self_zig = @import("self.zig");
 const Allocator = std.mem.Allocator;
 const Answer = coder.Coder.Answer;
 
@@ -170,17 +171,18 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
         if (own and !w.zinc) return .{ .ok = false, .text = "Zinc's own model does not run here." };
         if (own) r.who = null else r.as = m;
         w.fit(&r, m);
-        if ((r.far() != null) != (c.eng.remote.far() != null)) {
-            r.project = try w.tools(a, !own);
-            system = try c.systemFor(a, !own);
-        }
+        if ((r.far() != null) != (c.eng.remote.far() != null)) r.project = try w.tools(a, !own);
     };
+    const self = try self_zig.line(a, self_zig.ownName(c), r.far(), c.convo.think);
+    if (j.model.len > 0) system = try c.systemFor(a, r.far() != null, self);
+    // (else behind its task: what the chat's own model has read already stays as it is)
+    const told = std.mem.eql(u8, self_zig.in(system), self);
     var cv: convo.Convo = .init(c.gpa);
     defer cv.deinit();
     cv.system = system;
     cv.think = c.convo.think;
     var left: usize = think_all;
-    try cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, rules }) });
+    try cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, rules, if (told) "" else "\n\n", if (told) "" else self }) });
     var fresh: usize = 0;
     const size: trim.Of = .{ .r = &r, .cv = &cv, .fresh = &fresh };
     r.last.context = 0;

@@ -41,6 +41,7 @@ const State = struct {
     bare: usize = 0, // providers/conn.zig
     sources: usize = 0, // the highest number a page has in it: the next one gets another
     by: []const u8 = "", // whose model answers; "": Zinc's own
+    own: []const u8 = "", // what Zinc's own was told of itself at its start (Convo.own)
     context: usize = 0, // what it has read
     counted: usize = 0, // messages in that
 };
@@ -231,7 +232,7 @@ fn mark(m: *const convo.Msg) u64 {
 }
 
 fn stateOf(c: *const Chat) State {
-    var x: State = .{ .think = c.convo.think, .context = c.eng.last().context, .counted = c.counted };
+    var x: State = .{ .think = c.convo.think, .own = c.convo.own, .context = c.eng.last().context, .counted = c.counted };
     switch (c.eng) {
         inline else => |e| {
             x.params = e.params;
@@ -423,6 +424,7 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     c.convo = next;
     c.recovered = next.msgs.items.len - old;
     if (r.state.len > 0) restore(c, &st);
+    c.convo.own = try c.convo.arena.allocator().dupe(u8, st.own);
     if (counted) {
         c.eng.remote.last.context = st.context;
         c.counted = st.counted;

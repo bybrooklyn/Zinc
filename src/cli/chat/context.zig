@@ -167,6 +167,7 @@ fn system(l: *List, c: *Chat) !void {
         .{ .own, "your system prompt", c.system_user },
         .{ .zinc, "Zinc's instructions", c.coder_text },
         .{ .zinc, "Zinc's instructions", c.coder_far }, // (one of the two is in it)
+        .{ .zinc, "which model it is", @import("self.zig").in(all) },
         .{ .skills, "the list of skills", c.skills.rules },
     };
     for (ours) |x| {
@@ -204,12 +205,12 @@ fn user(l: *List, m: *const convo.Msg, far: bool, new: bool) !void {
     if (std.mem.startsWith(u8, s, convo.notes_mark)) return l.add(.thinking, "thinking", s, new);
     if (@hasDecl(convo, "left_mark")) if (std.mem.startsWith(u8, s, convo.left_mark)) return l.add(.zinc, "Zinc's instructions", s, new);
     var at: usize = s.len;
-    for ([_][]const u8{ convo.skill_mark, convo.hook_mark, convo.plan_mark }) |k| at = @min(at, std.mem.indexOf(u8, s, k) orelse s.len);
+    for ([_][]const u8{ convo.skill_mark, convo.hook_mark, convo.self_mark, convo.plan_mark }) |k| at = @min(at, std.mem.indexOf(u8, s, k) orelse s.len);
     try l.add(.messages, try std.mem.concat(l.a, u8, &.{ "message: ", try line(l.a, s[0..at]) }), s[0..at], new);
     while (at < s.len) {
         const here = s[at..];
         var end = here.len;
-        for ([_][]const u8{ convo.hook_mark, convo.plan_mark }) |k| end = @min(end, std.mem.indexOfPos(u8, here, 1, k) orelse here.len);
+        for ([_][]const u8{ convo.hook_mark, convo.self_mark, convo.plan_mark }) |k| end = @min(end, std.mem.indexOfPos(u8, here, 1, k) orelse here.len);
         if (std.mem.startsWith(u8, here, convo.skill_mark)) {
             const word = s[0 .. std.mem.indexOfAny(u8, s, " \t\n") orelse s.len];
             try l.add(.skills, try std.mem.concat(l.a, u8, &.{ "skill ", std.mem.trimStart(u8, word, "/") }), here[0..end], new);

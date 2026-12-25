@@ -37,6 +37,7 @@ const Store = conv_store.Store;
 const think_level = @import("../../tok/think_level.zig");
 const picture = @import("../../tools/picture.zig");
 const setting = @import("setting.zig");
+const self_zig = @import("self.zig");
 const Attached = @import("attach.zig").Attached;
 
 pub const Info = struct {
@@ -254,20 +255,22 @@ pub const Chat = struct {
         const duped = try c.gpa.dupe(u8, user);
         c.gpa.free(c.system_user);
         c.system_user = duped;
-        const s = try c.systemFor(c.gpa, c.eng == .remote and c.eng.remote.far() != null);
-        defer c.gpa.free(s);
-        try c.convo.setSystem(s);
+        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+        defer ar.deinit();
+        const a = ar.allocator();
+        try c.convo.setSystem(try c.systemFor(a, c.eng == .remote and c.eng.remote.far() != null, if (c.coder != null) try self_zig.inText(c, a) else ""));
     }
 
     /// The same for Zinc's own model or for a provider's (`far`): a subagent may be the other one.
-    pub fn systemFor(c: *const Chat, a: std.mem.Allocator, far: bool) ![]u8 {
+    /// `self`: what it is told of itself (self.zig).
+    pub fn systemFor(c: *const Chat, a: std.mem.Allocator, far: bool, self: []const u8) ![]u8 {
         const u = std.mem.trim(u8, c.system_user, " \t\r\n");
         const p = std.mem.trim(u8, c.instructions.text, " \t\r\n");
         const k = c.coder;
         const own_ = if (far and c.coder_far.len > 0) c.coder_far else c.coder_text;
         const names = if (k != null and (c.skills.rules.len > 0 or p.len > 0 or k.?.ground != null)) @import("prompt.zig").names(k.?.runs()) else "";
         // (Zinc's server adds the guard itself)
-        const parts = [_][]const u8{ u, own_, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p };
+        const parts = [_][]const u8{ u, own_, self, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p };
         var joined: std.ArrayList(u8) = .empty;
         errdefer joined.deinit(a);
         for (parts) |x| if (x.len > 0) {
@@ -510,7 +513,7 @@ pub const Chat = struct {
         for (got.pics, images) |p, *i| i.* = try imageOf(a, p);
         const planning = if (c.coder) |k| k.planning else false;
         const note_: []const u8 = if (planning) c.coder.?.plan_note else if (c.told_plan) convo_zig.plan_off else "";
-        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, note_ }), .images = images, .aside = aside });
+        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
         c.told_plan = planning;
         if (c.to != null or try c.disp.pictures(got.pics)) return;
         var b: [64]u8 = undefined;

@@ -168,3 +168,92 @@ test "keep: a login that is new in the project does not change what went out bef
         try t.expect(std.mem.indexOf(u8, s.f.seen.items[k].body, "lion") == null);
     }
 }
+
+/// Two requests of one chat, in any format: the same text and tools, and `next` goes on from `last`.
+fn begins(a: std.mem.Allocator, last: []const u8, next: []const u8) !void {
+    const x = (try std.json.parseFromSliceLeaky(std.json.Value, a, last, .{})).object;
+    const y = (try std.json.parseFromSliceLeaky(std.json.Value, a, next, .{})).object;
+    for ([_][]const u8{ "system", "instructions", "tools" }) |k| try t.expectEqualStrings(try std.json.Stringify.valueAlloc(a, x.get(k) orelse .null, .{}), try std.json.Stringify.valueAlloc(a, y.get(k) orelse .null, .{}));
+    const key = if (x.get("input") != null) "input" else "messages";
+    const m = x.get(key).?.array.items;
+    const n = y.get(key).?.array.items;
+    try t.expect(n.len > m.len);
+    for (m, n[0..m.len]) |p, q| try t.expectEqualStrings(try std.json.Stringify.valueAlloc(a, p, .{}), try std.json.Stringify.valueAlloc(a, q, .{}));
+}
+
+const theirs = struct {
+    const chat = says("Yes.");
+    const messages = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3}}}\n\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"Yes.\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+    const responses = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Yes.\"}\n\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Yes.\"}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":4}}}\n\n";
+};
+
+test "keep: a model knows which one it is and how it is set to think; /think and /model change nothing that was sent" {
+    if (win) return error.SkipZigTest;
+    inline for (.{ "chat", "messages", "responses" }) |f| {
+        const yes: @import("../providers/fake.zig").Answer = .{ .body = @field(theirs, f) };
+        var s: Two = undefined;
+        try s.init(&.{ says("One."), says("Two."), says("Three."), says("Four.") }, &.{ yes, yes, yes, yes, yes });
+        defer s.deinit();
+        const a = s.g.ar.allocator();
+        const c = &s.g.c;
+        const f_ = &s.f.seen;
+        const own = &s.g.s.seen;
+        try s.w.s.connect(.{ .id = "at-x", .name = "Friend", .url = s.f.url("/v1"), .key = .none, .format = @field(@import("../providers/table.zig").Format, f) });
+        _ = try s.w.s.use("at-x", .{ .id = "big", .name = "Big One", .ctx = 100_000, .efforts = &.{ .low, .high }, .adaptive = true });
+        _ = try s.w.s.use("at-x", .{ .id = "new", .name = "New One", .ctx = 100_000 });
+        // Zinc's own: set before the first message, it stands in the text; later behind a message
+        _ = try c.line("/think low");
+        try c.send("one");
+        try has(own.items[0], "You run on Qwen4, on this computer, and your thinking is set to low, 512 tokens at most.");
+        try t.expect(std.mem.indexOf(u8, own.items[0], "From here on") == null);
+        _ = try c.line("/think auto");
+        try c.send("two");
+        try begins(a, own.items[0], own.items[1]);
+        try has(own.items[1], "two\\n\\n[From here on you run on Qwen4, on this computer, and your thinking is set to auto, by the message.]\"");
+        try c.send("three");
+        try begins(a, own.items[1], own.items[2]);
+        try has(own.items[2], "three\""); // (once is enough)
+        // a provider's: in its text, and behind the message, for the chat above is another's
+        try t.expect(try c.line("/model at-x/big"));
+        try c.send("four");
+        try t.expectEqual(@as(usize, 2), std.mem.count(u8, f_.items[0].body, "ou run on Big One, on this computer, and your thinking is set to auto, by the message."));
+        _ = try c.line("/think high");
+        try c.send("five");
+        try begins(a, f_.items[0].body, f_.items[1].body);
+        try has(f_.items[1].body, "five\\n\\n[From here on you run on Big One, on this computer, and your thinking is set to high.]");
+        try t.expect(try c.line("/model at-x/new"));
+        try c.send("six");
+        try has(f_.items[2].body, "six\\n\\n[From here on you run on New One, on this computer.]"); // (it cannot be told how much to think)
+        // each comes back to what it had
+        try t.expect(try c.line("/model at-x/big"));
+        try c.send("seven");
+        try begins(a, f_.items[1].body, f_.items[3].body);
+        try has(f_.items[3].body, "seven\\n\\n[From here on you run on Big One, ");
+        try t.expect(try c.line("/model zinc"));
+        try c.send("eight");
+        try begins(a, own.items[2], own.items[3]);
+        try has(own.items[3], "eight\\n\\n[From here on you run on Qwen4, on this computer, and your thinking is set to high, 8192 tokens at most.]");
+    }
+}
+
+test "keep: a subagent is told of itself, not of the chat's model" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    const other = comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"t\\\",\\\"prompt\\\":\\\"look\\\",\\\"model\\\":\\\"at-x/big\\\"}" }});
+    const same = comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"t\\\",\\\"prompt\\\":\\\"look\\\"}" }});
+    try s.init(&.{ other, says("ok"), same, says("found"), says("ok") }, &.{.{ .body = comptime says("found") }});
+    defer s.deinit();
+    try s.connect();
+    try s.g.c.changed();
+    s.press = &.{"\r"};
+    try s.g.c.send("one");
+    const its = s.f.seen.items[0].body;
+    try has(its, "You run on Big One, on this computer.");
+    try t.expect(std.mem.indexOf(u8, its, "ou run on Qwen4") == null);
+    _ = try s.g.c.line("/think low");
+    try s.g.c.send("two");
+    // the same model: the chat's text, which it has read, and behind the task what holds now
+    const own = s.g.s.seen.items;
+    try has(own[3], "RULES\\n\\nYou run on Qwen4, on this computer, and your thinking is set to auto, by the message.");
+    try has(own[3], "You run on Qwen4, on this computer, and your thinking is set to low, 512 tokens at most.\"");
+}

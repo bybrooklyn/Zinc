@@ -331,7 +331,7 @@ test "coder: an exchange is stored as one reply with its tool steps, and resumes
         const id = try a.dupe(u8, g.c.conv_id.?);
         if (old.len > 0) try store.putMsg(a, id, try @import("../../server/conv_store.zig").message(a, "m1", "system", old));
         try @import("saved.zig").resumeFrom(&g.c, id);
-        try testing.expectEqualStrings("RULES", g.c.convo.system);
+        try testing.expectEqualStrings("RULES\n\nYou run on Zinc's own model, on this computer, and your thinking is set to auto, by the message.", g.c.convo.system);
         try testing.expect(!g.r.web);
     }
 }
@@ -514,23 +514,24 @@ test "coder: which model reads which text; the user's own instructions stand beh
     defer g.deinit();
     const a = g.ar.allocator();
     const prompt = @import("prompt.zig");
-    try testing.expectEqualStrings("RULES", g.c.convo.system); // nothing to translate yet
+    const self = "\n\nYou run on Zinc's own model, on this computer, and your thinking is set to auto, by the message.";
+    try testing.expectEqualStrings("RULES" ++ self, g.c.convo.system); // nothing to translate yet
     g.c.coder_far = "SHORT";
     g.c.instructions = .{ .labels = &.{}, .text = "Test it with Bash." };
     try g.c.setSystemText("");
-    try testing.expectEqualStrings("RULES\n\n" ++ comptime prompt.names(false) ++ "\n\nTest it with Bash.", g.c.convo.system); // (no sandbox was set up here)
+    try testing.expectEqualStrings("RULES" ++ self ++ "\n\n" ++ comptime prompt.names(false) ++ "\n\nTest it with Bash.", g.c.convo.system); // (no sandbox was set up here)
     g.k.cache = "/x";
-    const far = try g.c.systemFor(a, true);
+    const far = try g.c.systemFor(a, true, "");
     try testing.expect(std.mem.startsWith(u8, far, "SHORT\n\nCite what you take from the web") and std.mem.indexOf(u8, far, "RULES") == null);
     try testing.expect(std.mem.endsWith(u8, far, "\n\n" ++ comptime prompt.names(true) ++ "\n\nTest it with Bash."));
-    try testing.expectEqualStrings(far, try g.c.systemFor(a, true)); // the same bytes for all of the chat
+    try testing.expectEqualStrings(far, try g.c.systemFor(a, true, "")); // the same bytes for all of the chat
     // the tools: a subagent of Zinc's own saves no time, and a provider's do run side by side
     const own_, const other = .{ coder.toolsJson(.{ .run = true }), coder.toolsJson(.{ .run = true, .far = true }) };
     try has(own_, "It saves room in this chat, not time.");
     // -p --allowed-tools without run_command
     g.k.only = &.{ "read_file", "edit_file" };
     try testing.expect(!g.k.runs());
-    try has(try g.c.systemFor(a, true), "For Bash there is nothing in this chat.");
+    try has(try g.c.systemFor(a, true, ""), "For Bash there is nothing in this chat.");
     try has(other, "work side by side");
     for ([_][]const u8{ own_, other }) |t| {
         try testing.expect(std.mem.indexOf(u8, t, "seconds to wait for it") == null);

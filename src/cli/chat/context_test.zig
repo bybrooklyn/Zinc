@@ -145,8 +145,8 @@ test "context: the server counts all texts in one request; without it their leng
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();
     const a = ar.allocator();
-    var g: Rig = undefined; // (its rules and tools are the first two texts)
-    try g.init(&.{ "{\"counts\":[1,2,3,4]}", "{\"counts\":[7]}", "{\"error\":{}}" });
+    var g: Rig = undefined; // (its rules, which model it is and the tools are the first three texts)
+    try g.init(&.{ "{\"counts\":[1,0,2,3,4]}", "{\"counts\":[7]}", "{\"error\":{}}" });
     defer g.deinit();
     try g.c.convo.add(.{ .role = .user, .content = "one \"two\"" });
     try g.c.convo.add(.{ .role = .assistant, .content = "three" });
@@ -155,12 +155,13 @@ test "context: the server counts all texts in one request; without it their leng
     try t.expectEqual(@as(usize, 10), v.used);
     for (v.rows, [_][]const u8{ "Zinc's answers", "Your messages", "The tools", "Zinc's instructions" }) |r, n| try t.expectEqualStrings(n, r.name);
     try t.expectEqual(@as(usize, 1), g.s.seen.items.len);
-    try t.expect(std.mem.startsWith(u8, g.s.seen.items[0], "{\"texts\":[\"RULES\",") and std.mem.endsWith(u8, g.s.seen.items[0], ",\"one \\\"two\\\"\",\"three\"]}"));
+    try t.expect(std.mem.startsWith(u8, g.s.seen.items[0], "{\"texts\":[\"RULES\",\"You run on Zinc's own model") and std.mem.endsWith(u8, g.s.seen.items[0], ",\"one \\\"two\\\"\",\"three\"]}"));
+    const self = @import("self.zig").in(g.c.convo.system);
     // an answer with too few counts, one without any, and nobody there
     for (0..3) |i| {
         if (i == 2) g.r.port = 1;
         const w = try context.view(a, &g.c);
-        try t.expect(!w.exact and w.used == context.about(5) + context.about(g.r.project.len) + context.about(9) + context.about(5));
+        try t.expect(!w.exact and w.used == context.about(5) + context.about(self.len) + context.about(g.r.project.len) + context.about(9) + context.about(5));
     }
 }
 
