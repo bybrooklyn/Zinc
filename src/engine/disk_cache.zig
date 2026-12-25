@@ -104,13 +104,16 @@ fn prune(io: std.Io, a: std.mem.Allocator, dir: []const u8) !void {
 }
 
 /// If a saved state's tokens start `prompt`, load it into `st` (freshly reset), whose KV then has
-/// the file's codec, and return how many tokens it covers; null if there is none. A damaged file
-/// is ignored; the caller resets `st` then.
+/// the file's codec, and return how many tokens it covers; null if there is none, or it is damaged:
+/// it is deleted then, not read whole again for each prompt like it. The caller resets `st`.
 pub fn load(io: std.Io, a: std.mem.Allocator, dir: []const u8, st: *State, prompt: []const u32, variant: u64) !?usize {
     if (st.kv_f32 or prompt.len <= key_tokens) return null;
     const p = try path(a, dir, prompt, variant);
     defer a.free(p);
-    const n = conv_file.loadAny(io, a, p, st, prompt, variant) catch null;
+    const n = conv_file.loadAny(io, a, p, st, prompt, variant) catch |e| {
+        if (e == error.BadState) std.Io.Dir.cwd().deleteFile(io, p) catch {}; // not where a read failed
+        return null;
+    };
     if (n != null) conv_store.touch(io, p); // used: not the oldest any more
     return n;
 }
@@ -188,6 +191,27 @@ test "disk cache: save then load through the file, in each KV codec" {
     var st = try State.init(gpa, &model);
     defer st.deinit();
     try testShape(&st, &model.cfg, n);
+    { // one bit lost on the drive, or a block that a power cut left empty: no state, and no file for the next prompt
+        const p = try path(gpa, dir, &prompt, 5);
+        defer gpa.free(p);
+        for ([_]usize{ 1, 4096 }) |bytes| {
+            try save(io, gpa, dir, &st, prompt[0..n], 5);
+            const f = try std.Io.Dir.cwd().openFile(io, p, .{ .mode = .read_write });
+            var b: [4096]u8 = @splat(0);
+            var at: u64 = 0;
+            while (std.mem.allEqual(u8, &b, 0)) { // the first block behind the tokens that has something in it
+                at += b.len;
+                try std.testing.expectEqual(b.len, try f.readPositionalAll(io, &b, at));
+            }
+            if (bytes == 1) b[0] ^= 1 else @memset(&b, 0);
+            try f.writePositionalAll(io, b[0..bytes], at);
+            f.close(io);
+            var dst = try State.init(gpa, &model);
+            defer dst.deinit();
+            try std.testing.expectEqual(@as(?usize, null), try load(io, gpa, dir, &dst, &prompt, 5));
+            try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, p, .{}));
+        }
+    }
     { // Ctrl+C mid-save leaves no file behind
         shutdown.request();
         defer shutdown.reset();
