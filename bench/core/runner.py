@@ -5,7 +5,7 @@
     OUT/void/                      runs that the model or the machine interrupted; they have no score
 
 A system is HARNESS@MODEL."""
-import json, os, shutil, sys, time
+import hashlib, json, os, shutil, sys, time
 import harness
 from harness.base import Model
 from . import VERSION, answered, box, cloud, load, machine, meter, read, work
@@ -151,7 +151,9 @@ def start(out, systems, note):
     path = f'{out}/setup.json'
     old = load(path) if os.path.exists(path) else {'bench': VERSION, 'systems': {}, 'sessions': []}
     for s in systems:
-        new = {'harness': s.h.name, 'version': s.version(f'{out}/tmp'), 'model': s.info}
+        with open(s.h.path, 'rb') as f:  # two builds can call themselves the same version
+            sha = hashlib.file_digest(f, 'sha256').hexdigest()[:16]
+        new = {'harness': s.h.name, 'version': s.version(f'{out}/tmp'), 'program': sha, 'model': s.info}
         if old['systems'].setdefault(s.name, new) != new:
             raise Stop(f'{s.name} was {old["systems"][s.name]} in this folder and is {new} now: take a new folder')
     n = len(old['sessions']) + 1
