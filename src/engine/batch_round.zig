@@ -84,6 +84,7 @@ pub fn run(b: *BatchDev, m: *const Model, items: []const Item, logits: []f32, st
     for (m.layers, 0..) |*layer, li| { // n-gram rows: read ahead (ple.round_ahead)
         if (layer.ple) |*p| ple.prefetchBatch(c, p, li, items);
     }
+    for (items, ss) |it, s| if (it.st.taps) |tp| try tp.ensureRound(gpu, s.len, c.hc_count); // (it may allocate too)
     const pp = batch_pp.split(b, m, items); // before any launch (it may allocate)
     gpu.stepBeginAt(if (pp != null) batch_pp.bank + n else bank + n);
     const graphs = gpu.graphs_on;
@@ -127,9 +128,11 @@ pub fn run(b: *BatchDev, m: *const Model, items: []const Item, logits: []f32, st
         }
     }
     try prefill_dev.preAdd(d, bf, c, &m.mixer, d.mixer_norm, n, false, pending);
+    try capture(d, c, all, m.layers.len);
     if (d.qd) |q| try q.apply(gpu, bf.x, n);
     try gpu.mmDev(m.lm_head, n, bf.x, b.logits);
     for (ss) |s| if (s.ga) |a| try a.sendRound(s.len);
+    for (items, ss) |it, s| if (it.st.taps) |tp| try tp.land(gpu, s.len);
     try gpu.get(ch.streams[0 .. n * H4], bf.streams);
     try hal.Backend.download(std.mem.sliceAsBytes(logits[0 .. n * V]), b.logits, gpu.stream);
     if (streams) |out| @memcpy(out[0 .. n * H4], ch.streams[0 .. n * H4]);
@@ -162,6 +165,14 @@ pub fn view(bf: *const prefill_dev.Bufs, c: anytype, r0: usize) prefill_dev.Bufs
     return v;
 }
 
+/// Each stream's taps at layer li's input (taps.zig), from its own rows.
+fn capture(d: *Dev, c: anytype, p: Part, li: usize) !void {
+    for (p.items, p.ss) |it, s| if (it.st.taps) |tp| {
+        const v = view(&d.pf, c, s.o);
+        try tp.capture(d.gpu, d.k.mix, li, s.len, c.hc_count, v.normed, v.gate, v.streams);
+    };
+}
+
 /// Part p's layer li up to its router logits: hyper-connections, the mixer (GDN on each
 /// stream's VRAM state, attention on its mirror or the CPU core), the router.
 pub fn trunk(b: *BatchDev, m: *const Model, p: Part, li: usize, swap: []?GdnDev, saved: []const ?GdnDev, pending_in: ?prefill_dev.PendingInj) !void {
@@ -188,6 +199,7 @@ pub fn trunk(b: *BatchDev, m: *const Model, p: Part, li: usize, swap: []?GdnDev,
         try plePart(b, c, p, pl, li); // (a wait: no overlap in this layer)
     }
     try prefill_dev.preAdd(d, &v, c, &layer.attn_hc, d.attn_norm[li], n, true, pending);
+    try capture(d, c, p, li);
     switch (layer.kind) {
         .linear_attention => {
             const g = &layer.gdn.?;

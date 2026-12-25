@@ -429,6 +429,27 @@ pub const BatchDev = struct {
         b.d.ad = saved;
     }
 
+    /// What lend put aside.
+    pub const Lent = struct { ad: ?*AttnDev, gdn: []?GdnDev };
+
+    /// st's mirror and GDN states as Dev's, for a drafter that only reads them: hold without
+    /// moving the states. Null: they are not in VRAM.
+    pub fn lend(b: *BatchDev, m: *const Model, st: *const State) ?Lent {
+        const s = b.find(st) orelse return null;
+        if (s.where == .host) return null;
+        const a = b.mirror(m, s) orelse return null;
+        const was: Lent = .{ .ad = b.d.ad, .gdn = b.d.gdn };
+        b.d.ad = a;
+        if (s.where == .slot) b.d.gdn = s.gdn;
+        return was;
+    }
+
+    pub fn giveBack(b: *BatchDev, st: *const State, was: Lent) void {
+        b.find(st).?.ad = b.d.ad;
+        b.d.ad = was.ad;
+        b.d.gdn = was.gdn;
+    }
+
     /// s's mirror (made on first use), its budget the plan's less the other mirrors'.
     pub fn mirror(b: *BatchDev, m: *const Model, s: *Slot) ?*AttnDev {
         if (!devstep.gpu_attn or b.d.ad_failed) return null;

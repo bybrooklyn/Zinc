@@ -113,7 +113,7 @@ pub fn tick(s: *Scheduler) void {
     };
     if (n == 0) return;
     const ts = all[0..n];
-    for (ts) |t| propose(s, t, n == 1) catch { // no drafts this round
+    for (ts) |t| propose(s, t, n) catch { // no drafts this round
         t.rd.?.wide = false;
         t.rd.?.len = 1;
         t.rd.?.k = 0;
@@ -280,8 +280,15 @@ fn devSlotted(s: *Scheduler, st: *engine.State) bool {
     return false;
 }
 
-/// t's drafts for this round into its buffers (the second branch too when it is alone).
-fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
+/// Rows a shared round takes in all: past them it runs without graphs and grouped experts.
+const shared_rows = 16;
+/// In a shared round a draft is worth its row while it holds at least this often.
+const shared_min_p: f32 = 0.45;
+
+/// t's drafts for this round of `chats` streams into its buffers (the second branch too when
+/// it is alone).
+fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
+    const alone = chats == 1;
     const r = t.rd.?;
     r.snap_live = false;
     r.dev = false; // set again by a device round (a stale flag misroutes a host round)
@@ -302,7 +309,8 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     const ss = s.sessionOf(t.slot);
     // a rejected token's PLE ring slot must not overwrite a kept one's (as Session)
     const most = if (s.bd != null) @import("../engine/verify_dev.zig").Verify.maxTokens(&ss.st) - 1 else r.cap;
-    const out = r.toks[1..][0..@min(r.cap, room -| 1, most)];
+    const share = if (alone) r.cap else @max(2, shared_rows / chats) - 1;
+    const out = r.toks[1..][0..@min(r.cap, room -| 1, most, share)];
     if (out.len == 0) return;
     const paused = r.paused > 0;
     r.paused -|= 1;
@@ -336,8 +344,12 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
         const t0 = Gpu.now();
         var held: ?*@import("../engine/attn_dev.zig").AttnDev = null;
         // a taps drafter reads the stream's own state and keys on the card
-        const at_card = if (want > 0 and o.drafter.taps) alone and s.bd != null and try s.bd.?.hold(s.model, &ss.st, &held) else true;
-        defer if (o.drafter.taps and at_card and want > 0) s.bd.?.unhold(&ss.st, held);
+        var lent: ?batch_dev.BatchDev.Lent = null;
+        const at_card = if (want == 0 or !o.drafter.taps) true else if (s.bd == null) false else if (alone) try s.bd.?.hold(s.model, &ss.st, &held) else blk: {
+            if (s.drafts.views[t.slot] != null) lent = s.bd.?.lend(s.model, &ss.st); // (a drafter of its own)
+            break :blk lent != null;
+        };
+        defer if (lent) |l| s.bd.?.giveBack(&ss.st, l) else if (o.drafter.taps and at_card and want > 0) s.bd.?.unhold(&ss.st, held);
         if (want > 0) r.proposed = if (at_card) o.drafter.propose(o.drafter.ctx, ss.history.items, out[0..want]) else if (s.drafts.views[t.slot]) |v| v.lookup(ss.history.items, out[0..want]) else 0;
         r.draft_ns = Gpu.now() - t0;
         if (r.proposed > want) return error.InvalidDraftCount;
@@ -347,6 +359,18 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     }
     var k: usize = 0;
     while (k < r.proposed and out[k] < V) k += 1; // up to an invalid ID
+    if (!alone and r.n_conf > 0) {
+        var p: f32 = 1;
+        for (r.conf[0..@min(k, r.n_conf)], 0..) |x, i| {
+            p *= x;
+            if (p < shared_min_p) {
+                k = i;
+                break;
+            }
+        }
+        r.proposed = k;
+        r.n_conf = @min(r.n_conf, k);
+    }
     @memcpy(r.own[0..k], out[0..k]);
     // a second branch: alone, on the device trunk (Session's two-branch rounds); a grammar
     // advances while walking, so one path only. Only a slotted stream's branch the
@@ -820,8 +844,8 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
     if (r.opts) |o| {
         const saved = s.drafts.enter(t.slot);
         defer s.drafts.leave(t.slot, saved);
-        if (o.drafter.taps) { // (a batched or lost round left no taps: it starts again after the next one alone)
-            if (r.batched or !r.dev or lost != null) o.drafter.prompt.?(o.drafter.ctx, ss.history.items, false) else o.drafter.accept.?(o.drafter.ctx, path[0..consumed], &.{});
+        if (o.drafter.taps) { // (a host or lost round left no taps: it starts again after the next one; nor a shared drafter's batched one)
+            if ((r.batched and s.drafts.views[t.slot] == null) or !r.dev or lost != null) o.drafter.prompt.?(o.drafter.ctx, ss.history.items, false) else o.drafter.accept.?(o.drafter.ctx, path[0..consumed], &.{});
         } else if (o.drafter.accept) |accept| {
             if (rows.len > 0) accept(o.drafter.ctx, path[0..consumed], rows[0 .. consumed * W]) else if (o.drafter.prompt) |f| f(o.drafter.ctx, ss.history.items, false); // (a long round lost its rows)
         }
