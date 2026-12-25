@@ -372,7 +372,8 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "zinc", .module = lib }, .{ .name = "zn_exe", .module = exe_path.createModule() }, .{ .name = "debug_env", .module = debug_env } },
     }) });
-    const T = Tests{ .b = b, .lib = tests, .e2e = e2e, .ui = uipack_tests, .vram = &b.addRunArtifact(vram_tests).step, .report = b.addExecutable(.{
+    const parts = @max(1, b.option(usize, "test-parts", "Unit tests in so many processes beside each other, about 0.7 GB of memory each (default 1)") orelse 1);
+    const T = Tests{ .b = b, .parts = parts, .lib = tests, .e2e = e2e, .ui = uipack_tests, .vram = &b.addRunArtifact(vram_tests).step, .report = b.addExecutable(.{
         .name = "test-report",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/test_runner/report.zig"),
@@ -495,6 +496,7 @@ pub fn build(b: *std.Build) void {
 /// prints the skips and the slowest tests (tools/test_runner/report.zig).
 const Tests = struct {
     b: *std.Build,
+    parts: usize,
     lib: *std.Build.Step.Compile,
     e2e: *std.Build.Step.Compile,
     ui: *std.Build.Step,
@@ -505,8 +507,18 @@ const Tests = struct {
         const b = t.b;
         const rep = b.addRunArtifact(t.report);
         var prev: *std.Build.Step = t.ui;
-        for (tiers) |x| prev = t.run(name, t.lib, x, prev, rep);
-        if (with_e2e) prev = t.run(name, t.e2e, "all", prev, rep);
+        for (tiers) |x| {
+            const all = std.mem.eql(u8, x, "all");
+            if (t.parts == 1 or !(all or std.mem.eql(u8, x, "unit"))) {
+                prev = t.run(name, t.lib, x, prev, rep, null);
+                continue;
+            }
+            for (1..t.parts + 1) |k| rep.step.dependOn(t.run(name, t.lib, "unit", t.ui, rep, b.fmt("{d}/{d}", .{ k, t.parts })));
+            if (all) for ([_][]const u8{ "gpu", "e2e" }) |y| { // one after another beside them: one user of the GPU at a time
+                prev = t.run(name, t.lib, y, prev, rep, null);
+            };
+        }
+        if (with_e2e) prev = t.run(name, t.e2e, "all", prev, rep, null);
         rep.step.dependOn(prev);
         b.step(name, desc).dependOn(&rep.step);
     }
@@ -514,19 +526,21 @@ const Tests = struct {
     /// `c` for one tier after `after`. ZINC_PTX, ZINC_REQUIRE_GPU, ZINC_TEST_VRAM_MIB, ZINC_TEST_RUN,
     /// ZINC_METAL, ZINC_ISA, ZINC_KERN_LIST, ZINC_GPU and the ZINC_VK_* switches pass through (and key the cache);
     /// temp files go under the zig cache (on disk: /tmp may be a ramdisk).
-    fn run(t: Tests, tier_name: []const u8, c: *std.Build.Step.Compile, x: []const u8, after: *std.Build.Step, rep: *std.Build.Step.Run) *std.Build.Step {
+    fn run(t: Tests, tier_name: []const u8, c: *std.Build.Step.Compile, x: []const u8, after: *std.Build.Step, rep: *std.Build.Step.Run, part: ?[]const u8) *std.Build.Step {
         const b = t.b;
         const r = b.addRunArtifact(c);
-        r.setName(b.fmt("test {s} ({s})", .{ c.name, x }));
+        r.setName(if (part) |p| b.fmt("test {s} ({s} {s})", .{ c.name, x, p }) else b.fmt("test {s} ({s})", .{ c.name, x }));
         r.step.dependOn(after);
         r.setEnvironmentVariable("ZINC_TEST_TIER", x);
+        if (part) |p| r.setEnvironmentVariable("ZINC_TEST_PART", p);
         for ([_][]const u8{ "ZINC_PTX", "ZINC_REQUIRE_GPU", "ZINC_TEST_VRAM_MIB", "ZINC_TEST_RUN", "ZINC_METAL", "ZINC_ISA", "ZINC_KERN_LIST", "ZINC_GPU", "ZINC_VK_DEVICE", "ZINC_VK_VALIDATE", "ZINC_VK_NO_DOT", "ZINC_VK_NO_COOP", "ZINC_VK_NO_IMPORT", "ZINC_VK_EAGER", "ZINC_VK_TRACE", "ZINC_VK_PROF", "ZINC_VK_PROF_SKIP", "ZINC_VK_ISA" }) |k|
             if (b.graph.environ_map.get(k)) |v| r.setEnvironmentVariable(k, v);
         const root = b.root.toString(b.allocator) catch ".";
         const tmp = b.fmt("{s}/.zig-cache/tmp", .{if (root.len == 0) "." else root});
         std.Io.Dir.cwd().createDirPath(b.graph.io, tmp) catch |e| std.debug.panic("cannot create test TMPDIR {s}: {t}", .{ tmp, e });
         r.setEnvironmentVariable("TMPDIR", tmp);
-        const tsv = b.fmt("{s}/test-{s}-{s}-{s}.tsv", .{ tmp, tier_name, c.name, x });
+        const of = if (part) |p| b.fmt("-{s}", .{p[0..std.mem.indexOfScalar(u8, p, '/').?]}) else "";
+        const tsv = b.fmt("{s}/test-{s}-{s}-{s}{s}.tsv", .{ tmp, tier_name, c.name, x, of });
         r.setEnvironmentVariable("ZINC_TEST_REPORT", tsv);
         rep.addArg(tsv);
         return &r.step;

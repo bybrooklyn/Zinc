@@ -240,6 +240,15 @@ fn selected() []u32 {
     var out: std.ArrayList(u32) = .empty;
     for (builtin.test_functions, 0..) |t, i|
         if (tier == .all or tiers.of(t.name) == tier) out.append(gpa, @intCast(i)) catch @panic("oom");
+    // every n-th test: the slow ones of a file spread over the parts
+    if (debug_env.testPart()) |p| {
+        var n: usize = 0;
+        for (out.items, 0..) |x, i| if (i % p[1] == p[0]) {
+            out.items[n] = x;
+            n += 1;
+        };
+        out.items.len = n;
+    }
     if (debug_env.testShuffle()) |seed| {
         var prng = std.Random.DefaultPrng.init(seed);
         const rnd = prng.random();
