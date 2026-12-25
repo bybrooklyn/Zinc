@@ -46,7 +46,7 @@ fn run(init: std.process.Init) !u8 {
     defer zinc.sys_pc.leaveConsole();
     const arena = init.arena.allocator();
     const args = try zinc.names.asZn(arena, try init.minimal.args.toSlice(arena));
-    const io = init.io;
+    const io = zinc.win_spawn.guard(init.io);
     // zn doctor's GPU probe (cli/doctor_gpu.zig): a child that only asks one driver
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-probe")) return zinc.doctor_gpu.child(args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-trial")) return zinc.gpu_trial.child(init.gpa, args[2]);
