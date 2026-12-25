@@ -78,7 +78,7 @@ What Zinc notes by itself from chat to chat lies in `~/.zinc/memory`; `/memory` 
 
 An experts file replaces the checkpoint's own routed experts, so the checkpoint's files that hold nothing else need not be there (9 of the 33 files of the normal Qwen4-35B-A3B, 29.5 GB). `zn` then takes only an experts file named with `--experts` or in `config.json`, says that it cannot check which model it was made from, and still refuses files of another shape. A missing file with any other tensor in it is an error that names both. `quant`, `calib` and `kld` with the original experts need every file.
 
-A DSpine2 drafter is not part of the package. It is Tencent's, 1.2 GB, Apache-2.0. `zn setup` downloads it by itself on an NVIDIA card with 8 GB or more (RTX 20-series or newer); `zn pull --drafter` does the same by hand. Both take the version that was measured here, by its commit and its SHA-256.
+A DSpine2 drafter is not part of the package. It is Tencent's, 1.2 GB, Apache-2.0. `zn setup` downloads it by itself on an NVIDIA card with 8 GB or more (RTX 20-series or newer); `zn pull --drafter` does the same by hand. Both take the version that was measured here, by its commit and its SHA-256. Tencent has since published a second design under the same name; `--dflash DIR` runs that one too, its `config.json` says which it is.
 
 What runs worse than it could (the card lost, a picture read on the CPU, a chat gone to 4 bits, experts read from the disk) is said in one line each by `zinc` when it begins and by `zn status`, and stands under `fallbacks` in `/health`. A server that lost the card starts itself again to get it back, when nothing has run for 10 s and the card has room, at most once in 30 minutes (Linux).
 
