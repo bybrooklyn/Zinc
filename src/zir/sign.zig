@@ -14,7 +14,8 @@ const diag = @import("../engine/diag.zig");
 pub const sig_name = "manifest.json.sig";
 const context = "zinc zir manifest v1\x00";
 
-/// Public keys whose signatures `zn pull` and `zn zir verify` accept.
+/// Public keys whose signatures `zn pull` and `zn zir verify` accept, until a list signed by
+/// a root key says otherwise (trust.zig).
 /// Never a key with a known seed.
 pub const trusted = [_][32]u8{
     // Zinc's release key, public half
@@ -23,16 +24,17 @@ pub const trusted = [_][32]u8{
 
 pub const Error = error{ Unsigned, BadSignature, UntrustedKey, BadKeyFile };
 
-fn message(manifest: []const u8) [context.len + 32]u8 {
-    var m: [context.len + 32]u8 = undefined;
-    @memcpy(m[0..context.len], context);
-    std.crypto.hash.sha2.Sha256.hash(manifest, m[context.len..][0..32], .{});
+/// What a key signs: the context says what for (a signature for one thing is none for another).
+pub fn message(comptime what: []const u8, data: []const u8) [what.len + 32]u8 {
+    var m: [what.len + 32]u8 = undefined;
+    @memcpy(m[0..what.len], what);
+    std.crypto.hash.sha2.Sha256.hash(data, m[what.len..][0..32], .{});
     return m;
 }
 
 /// The signature file's text for `manifest` (deterministic: no noise).
 pub fn sign(a: std.mem.Allocator, kp: Ed.KeyPair, manifest: []const u8) ![]u8 {
-    const s = try kp.sign(&message(manifest), null);
+    const s = try kp.sign(&message(context, manifest), null);
     return std.fmt.allocPrint(a, "zir-sig 1\nkey {x}\nsig {x}\n", .{ kp.public_key.toBytes(), s.toBytes() });
 }
 
@@ -60,9 +62,9 @@ pub fn check(manifest: []const u8, sig_text: ?[]const u8, keys: []const [32]u8) 
     for (keys) |k| {
         if (!std.mem.eql(u8, &k, &pk)) continue;
         const key = Ed.PublicKey.fromBytes(pk) catch break;
-        Ed.Signature.fromBytes(sb).verify(&message(manifest), key) catch break;
+        Ed.Signature.fromBytes(sb).verify(&message(context, manifest), key) catch break;
         return pk;
-    } else return fail(Error.UntrustedKey, "signed by key {x}, which this build does not trust", .{pk});
+    } else return fail(Error.UntrustedKey, "signed by key {x}, which this zn does not trust: update zn, and if it still says so, do not use the package", .{pk});
     return fail(Error.BadSignature, "the signature does not match the manifest", .{});
 }
 
