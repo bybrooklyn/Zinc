@@ -570,6 +570,57 @@ test "StreamH flushes exactly 256 rows regardless of hook chunk sizes" {
     try testing.expectEqualSlices(f32, href2, sh2.iall);
 }
 
+test "StreamH past the cap: every part of the text weighs the same, whatever the chunks" {
+    const a = testing.allocator;
+    var ckpt = mz.Checkpoint.init(a);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(mz.testdata.model);
+    var model = try mz.Model.init(a, &ckpt, mz.testdata.config);
+    defer model.deinit();
+    const H = model.cfg.hidden_size;
+    const I = model.cfg.moe_inter;
+    const cap: usize = 64;
+    const parts = 10; // row t is the unit vector of its tenth of the text
+    const total = parts * cap;
+    const xs = try a.alloc(f32, total * H);
+    defer a.free(xs);
+    const act = try a.alloc(f32, total * I);
+    defer a.free(act);
+    @memset(xs, 0);
+    @memset(act, 0);
+    for (0..total) |t| {
+        xs[t * H + t / cap] = 1;
+        act[t * I + t / cap] = 1;
+    }
+    var sh: [3]gl.StreamH = undefined;
+    for (&sh, [_]usize{ cap, cap, 0 }) |*s, c| s.* = try gl.StreamH.init(a, &model, c);
+    defer for (&sh) |*s| s.deinit();
+    // expert 0: one bite; the same rows one by one and in uneven bites
+    try sh[0].add(0, xs, act);
+    var fed: usize = 0;
+    var bite: usize = 1;
+    while (fed < total) : (bite = bite % 7 + 3) {
+        const n = @min(bite, total - fed);
+        try sh[1].add(0, xs[fed * H ..][0 .. n * H], act[fed * I ..][0 .. n * I]);
+        fed += n;
+    }
+    // expert 1 only just fits: as without a cap
+    for ([_]usize{ 0, 2 }) |i| try sh[i].add(1, xs[0 .. cap * H], act[0 .. cap * I]);
+    for (&sh) |*s| try s.flushAll();
+    const n = sh[0].counts[0];
+    try testing.expect(n <= cap and n >= cap / 2);
+    for (0..parts) |p| {
+        const share = 1 / @as(f32, parts);
+        try testing.expectApproxEqAbs(share, sh[0].hgu[p * H + p] / @as(f32, @floatFromInt(n)), 0.03);
+        try testing.expectApproxEqAbs(share, sh[0].hdn[p * I + p] / @as(f32, @floatFromInt(n)), 0.03);
+    }
+    try testing.expectEqualSlices(usize, sh[0].counts[0..1], sh[1].counts[0..1]);
+    try testing.expectEqualSlices(f32, sh[0].hgu[0 .. H * H], sh[1].hgu[0 .. H * H]);
+    try testing.expectEqual(cap, sh[0].counts[1]);
+    try testing.expectEqualSlices(f32, sh[2].hgu[H * H ..][0 .. H * H], sh[0].hgu[H * H ..][0 .. H * H]);
+    try testing.expectEqualSlices(f32, sh[2].hdn[I * I ..][0 .. I * I], sh[0].hdn[I * I ..][0 .. I * I]);
+}
+
 test "streamed averages are in the rotated basis (StreamH rotates rows on arrival)" {
     const a = testing.allocator;
     var arena = std.heap.ArenaAllocator.init(a);
