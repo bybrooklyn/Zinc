@@ -101,6 +101,7 @@ pub const StepOut = struct {
     /// "Answer now" closed the thinking (the bridge went in): this reply already answers,
     /// so its calls (none can follow </think> in that reply) are not run.
     answered_now: bool = false,
+    looped: bool = false, // the repeat guard ended it
     stop: ?[]const u8 = null, // the request stop string that ended the reply
     /// A call the decoder dropped this step ("truncated"/"in_thinking", stream_decoder);
     /// the harness loop feeds it back as a tool error instead of ending silently.
@@ -485,6 +486,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
         o.ids = history;
         o.truncated = r.truncated;
         o.stop = r.stop;
+        if (r.looped and env.harness) try sink.send(.{ .zinc = "{\"type\":\"looped\"}" });
         if (r.answered_now) o.answered_now = true; // its thinking was closed: an answer, not a tool round
         // a stop in the generation ended it at a token: its calls are cancelled below
         if (sink.isStopped()) o.stopped = true;

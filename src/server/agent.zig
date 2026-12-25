@@ -691,7 +691,18 @@ const Gen = struct {
         if (asked) live.calls.clearRetainingCapacity(); // the bridge closed the thinking: this reply is the answer
         const reused_out = lm.reused_tokens -| g.stream_fed;
         g.stream_fed = 0;
-        return .{ .ids = live.ids.items, .reasoning = live.reasoning, .calls = live.calls.items, .truncated = lm.truncated or live.dec.cut_tool or (lm.looping and g.turn.mode == .api), .dropped_call = live.dec.tool_in_think, .answered_now = asked, .stop = live.filt.hit, .reused = reused_out, .prompt_ns = usage.prompt_ns, .work_ns = usage.work_ns, .ttft_ns = usage.ttftNs() };
+        return .{ .ids = live.ids.items, .reasoning = live.reasoning, .calls = live.calls.items, .truncated = lm.truncated or live.dec.cut_tool or (lm.looping and g.turn.mode == .api), .dropped_call = live.dec.tool_in_think, .answered_now = asked, .looped = lm.looping, .stop = live.filt.hit, .reused = reused_out, .prompt_ns = usage.prompt_ns, .work_ns = usage.work_ns, .ttft_ns = usage.ttftNs() };
+    }
+};
+
+/// Between the layers that read a picture: a keep-alive, and the end when the client left.
+const Looking = struct {
+    sink: loop.Sink,
+
+    fn layer(ctx: *anyopaque) anyerror!void {
+        const l: *Looking = @ptrCast(@alignCast(ctx));
+        try @import("../sys/shutdown.zig").chunkCheck(ctx);
+        try l.sink.tick.?(l.sink.ctx);
     }
 };
 
