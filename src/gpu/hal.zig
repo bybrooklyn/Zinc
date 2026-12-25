@@ -488,7 +488,8 @@ pub const ledger = struct {
 };
 
 /// Apple GPUs run the Metal HAL (metal.zig); elsewhere CUDA or Vulkan, picked at init.
-pub const metal = @import("builtin").os.tag.isDarwin();
+/// -Dmetal-sim: that HAL on Linux too, over a simulator (metal/sim).
+pub const metal = @import("builtin").os.tag.isDarwin() or @import("debug_env").metal_sim;
 /// CUresult of the last CUDA loadPtx (0 elsewhere or after a success); 222 = PTX newer than the driver.
 pub fn loadErr() c_int {
     return if (metal or hip or vulkan()) 0 else zinc_cuda_load_err();
