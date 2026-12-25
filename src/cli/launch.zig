@@ -175,7 +175,8 @@ fn spawnDetached(io: std.Io, a: std.mem.Allocator, argv: []const []const u8, log
         defer f.close(io);
         _ = wp.writeLogHeader(io, &f, argv);
         const child = try a.create(std.process.Child); // outlives this frame: pollChild and kill use it
-        child.* = std.process.spawn(io, .{ .argv = argv, .stdout = .{ .file = f }, .stderr = .{ .file = f } }) catch return error.SpawnFailed;
+        // a console of its own that nobody sees: Ctrl+C here, or this window closed, is not for the server
+        child.* = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .{ .file = f }, .stderr = .{ .file = f }, .create_no_window = true }) catch return error.SpawnFailed;
         return .{ .child = child };
     }
     const forked = std.c.fork();
