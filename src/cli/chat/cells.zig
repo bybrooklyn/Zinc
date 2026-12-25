@@ -331,6 +331,7 @@ pub const Fake = struct {
     y: usize = 0,
     st: Style = .{},
     low: usize,
+    high: usize = 0, // the first row that scrolls
 
     pub fn init(a: Allocator, cols: usize, rows: usize) !Fake {
         const g = try a.alloc(Seen, cols * rows);
@@ -392,17 +393,18 @@ pub const Fake = struct {
                 'X' => f.wipe(f.x, @min(f.x + n, f.cols)),
                 'J' => @memset(f.g, .{}),
                 'r' => {
+                    f.high = if (p.len == 0) 0 else n - 1;
                     f.low = if (p.len == 0) rows else m;
                     f.x = 0;
                     f.y = 0;
                 },
                 'S' => for (0..n) |_| {
-                    std.mem.copyForwards(Seen, f.g[0 .. (f.low - 1) * f.cols], f.g[f.cols .. f.low * f.cols]);
+                    std.mem.copyForwards(Seen, f.g[f.high * f.cols .. (f.low - 1) * f.cols], f.g[(f.high + 1) * f.cols .. f.low * f.cols]);
                     @memset(f.row(f.low - 1), .{ .style = .{ .bg = f.st.bg } });
                 },
                 'T' => for (0..n) |_| {
-                    std.mem.copyBackwards(Seen, f.g[f.cols .. f.low * f.cols], f.g[0 .. (f.low - 1) * f.cols]);
-                    @memset(f.row(0), .{ .style = .{ .bg = f.st.bg } });
+                    std.mem.copyBackwards(Seen, f.g[(f.high + 1) * f.cols .. f.low * f.cols], f.g[f.high * f.cols .. (f.low - 1) * f.cols]);
+                    @memset(f.row(f.high), .{ .style = .{ .bg = f.st.bg } });
                 },
                 'h', 'l' => {},
                 else => return error.Unknown,

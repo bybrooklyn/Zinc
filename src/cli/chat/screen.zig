@@ -79,6 +79,12 @@ pub const Screen = struct {
     lit: ?usize = null, // the model's words come up letter by letter: so much of `b` shows (stream.zig)
     cuts: usize = 0, // so often text before the end was changed
     mark: ?[2]Spot = null, // from where the button went down to where it is
+    /// Over the text of a window that is scrolled up: in its first row the message of the user's that this
+    /// is the answer to, in its last one the way back (dock.zig; "": it stands elsewhere).
+    foot: [160]u8 = undefined,
+    foot_n: usize = 0,
+    over: [2]bool = .{ false, false }, // whether they stood there in the last picture
+    more: bool = false, // text came since it was scrolled up
     drawn: std.ArrayList(Shown) = .empty,
     high: usize = 0, // the window's rows when it was drawn (0: nothing of it stands)
     at: isize = 0, // the row that stands in its first one
@@ -152,7 +158,9 @@ pub const Screen = struct {
                 },
             }
         }
+        const n = s.rows.items.len;
         if (open_ != null and s.from == line) try s.wrapOn(open_.?) else try s.wrap(s.from);
+        if (s.top != null and s.rows.items.len > n) s.more = true;
         if (s.b.items.len > s.max + s.held) try s.shorten();
     }
 
@@ -632,6 +640,9 @@ pub const Screen = struct {
         };
         // (few rows stand at the top of the window, or, `low`, right above the box)
         const at = if (s.low) @as(isize, @intCast(@min(s.top orelse end, end))) - @as(isize, @intCast(h -| n)) else @as(isize, @intCast(s.top orelse s.topmost(h)));
+        if (s.top == null) s.more = false;
+        const head = s.asked();
+        const over = [2]bool{ head != null, s.top != null and s.foot_n > 0 };
         const all = @max(s.high, h);
         while (s.drawn.items.len < all) try s.drawn.append(s.gpa, .{});
         const d = s.drawn.items;
@@ -639,28 +650,80 @@ pub const Screen = struct {
         // the terminal moves what only moves
         const by = at - s.at;
         const k: usize = @intCast(@abs(by));
-        if (s.high > 0 and k > 0 and k < all) {
+        // (but those two, which stay)
+        const a: usize = @intFromBool(over[0] and s.over[0]);
+        const z = all - @as(usize, @intFromBool(over[1] and s.over[1] and s.high == h));
+        if (s.high > 0 and k > 0 and a + k < z) {
             try pen.off(s.gpa, o);
-            try o.print(s.gpa, "\x1b[1;{d}r\x1b[{d}{s}\x1b[r", .{ all, k, if (by > 0) "S" else "T" });
+            try o.print(s.gpa, "\x1b[{d};{d}r\x1b[{d}{s}\x1b[r", .{ a + 1, z, k, if (by > 0) "S" else "T" });
             pen.at = null;
-            std.mem.rotate(Shown, d[0..all], if (by > 0) k else all - k);
-            for (if (by > 0) d[all - k .. all] else d[0..k]) |*x| {
+            std.mem.rotate(Shown, d[a..z], if (by > 0) k else z - a - k);
+            for (if (by > 0) d[z - k .. z] else d[a..][0..k]) |*x| {
                 x.known = true;
                 x.s.clearRetainingCapacity();
             }
         }
         s.high = h;
         s.at = at;
+        s.over = over;
         const shown = s.up();
         for (d[0..h], 0..) |*x, y| {
             const i = at + @as(isize, @intCast(y));
             s.tmp.clearRetainingCapacity();
-            if (i >= 0 and i < shown) try s.put(@intCast(i));
+            if (y == 0 and over[0]) try s.putAsked(head.?) else if (y + 1 == h and over[1]) {
+                try s.tmp.appendSlice(s.gpa, s.foot[0..s.foot_n]);
+            } else if (i >= 0 and i < shown) try s.put(@intCast(i));
             if (x.known and std.mem.eql(u8, x.s.items, s.tmp.items)) continue;
             try pen.row(s.gpa, o, y + 1, if (x.known) x.s.items else null, s.tmp.items, s.width);
             std.mem.swap(std.ArrayList(u8), &x.s, &s.tmp);
             x.known = true;
         }
+    }
+
+    /// The row where the message begins that the window's first row belongs to, when that has gone out
+    /// of the window; null: nothing is scrolled up, or it stands there.
+    pub fn asked(s: *const Screen) ?usize {
+        var i = s.top orelse return null;
+        if (i >= s.rows.items.len) return null;
+        const from = i;
+        while (true) : (i -= 1) {
+            const r = s.rows.items[i];
+            if (r.from == r.line and s.sent(r)) return if (i == from) null else i;
+            if (i == 0) return null;
+        }
+    }
+
+    /// Whether a message of the user's begins there: its mark stands in the margin, and alone has its
+    /// colour (a command is all of one).
+    fn sent(s: *const Screen, r: Row) bool {
+        const t = s.b.items[r.from..r.to];
+        var i: usize = 0;
+        while (i < t.len and t[i] == 0x1b) i += seq(t[i..]);
+        return std.mem.startsWith(u8, t[i..], theme.pick ++ "\x1b");
+    }
+
+    /// The message that begins in row `i`, as one dim row.
+    fn putAsked(s: *Screen, i: usize) !void {
+        const b = s.b.items;
+        const line = s.rows.items[i].line;
+        const end = std.mem.indexOfScalarPos(u8, b, line, '\n') orelse b.len;
+        const most = edge(s.width) -| 1;
+        try s.tmp.appendSlice(s.gpa, theme.dim);
+        var w: usize = 0;
+        var k: usize = line;
+        while (k < end) {
+            const j = k + if (b[k] == 0x1b) seq(b[k..end]) else text.next(b, k) - k;
+            if (b[k] != 0x1b) {
+                w += text.seqWidth(b[k..j]);
+                if (w > most) {
+                    try s.tmp.appendSlice(s.gpa, "…");
+                    break;
+                }
+                try s.tmp.appendSlice(s.gpa, b[k..j]);
+            }
+            k = j;
+        }
+        try s.tmp.appendSlice(s.gpa, theme.reset);
     }
 
     /// Row `i` into `tmp`, with the colours its line has there and what is marked.
@@ -1000,6 +1063,70 @@ test "screen: in a window of another size a chat looks as if it had been written
         try s.resize(w);
         try std.testing.expectEqualStrings(was, lineOf(&s));
     }
+}
+
+test "screen: scrolled up, the message stands on the first row and the way back on the last, and no other row moves for them" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var s: Screen = .{ .gpa = std.testing.allocator, .width = 40 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    const T = struct {
+        fn message(x: *Screen, y: Allocator, t: []const u8, p: *std.ArrayList(u8)) !void {
+            try x.add(try std.fmt.allocPrint(y, "{f}\x1b[48;5;236m\x1b[40X" ++ theme.dim ++ theme.pick ++ theme.reset ++ "\x1b[48;5;236m {s}" ++ theme.reset ++ "\n", .{ Flow{ .own = 2, .hang = 2 }, t }), p);
+        }
+        fn line(f: *cells.Fake, i: usize) ![]const u8 {
+            return std.mem.trimEnd(u8, try f.line(i), " ");
+        }
+    };
+    const eq = std.testing.expectEqualStrings;
+    for ([_][]const u8{ "first", "the second one, which is longer than a row of the window" }, 0..) |m, k| {
+        try T.message(&s, a, m, &past);
+        for (0..20) |i| try s.add(try std.fmt.allocPrint(a, "  row {d}.{d}\n", .{ k, i }), &past);
+    }
+    try s.add(theme.dim ++ theme.pick ++ " /usage" ++ theme.reset ++ "\n  a command is no message\n", &past);
+    const h = 8;
+    var seen: cells.Fake = try .init(a, 40, h);
+    var pen: cells.Pen = .{};
+    s.foot_n = (try std.fmt.bufPrint(&s.foot, "    back", .{})).len;
+    // whatever way it went there, it looks as if it were drawn anew; the terminal moves all but those two
+    var r: std.Random.DefaultPrng = .init(7);
+    for (0..300) |n| {
+        s.scroll(if (n == 0) -5 else r.random().intRangeAtMost(isize, -6, 6), h);
+        var o: std.ArrayList(u8) = .empty;
+        defer o.deinit(std.testing.allocator);
+        try s.draw(&o, &pen, h);
+        try seen.feed(o.items);
+        const at: usize = @intCast(s.at);
+        for (0..h) |i| {
+            errdefer std.debug.print("{d}: row {d} of {d}\n", .{ n, i, at });
+            const over = if (i == 0) s.asked() != null else i + 1 == h and s.top != null;
+            if (i + 1 == h and over) try eq("    back", try T.line(&seen, i));
+            if (over) continue;
+            var f: cells.Fake = try .init(a, 40, h);
+            s.tmp.clearRetainingCapacity();
+            if (at + i < s.up()) try s.put(at + i);
+            var one: std.ArrayList(u8) = .empty;
+            defer one.deinit(std.testing.allocator);
+            var p2: cells.Pen = .{};
+            try p2.row(s.gpa, &one, 1, null, s.tmp.items, s.width);
+            try f.feed(one.items);
+            try eq(try T.line(&f, 0), try T.line(&seen, i));
+        }
+        if (at > 0 and at <= 20 and s.top != null) try eq("› first", try T.line(&seen, 0));
+        if (at == 0 or at == 21) try std.testing.expect(s.asked() == null); // it stands there itself
+        if (at > 22) if (s.top != null) try std.testing.expect(std.mem.startsWith(u8, try T.line(&seen, 0), "› the second one, which") and std.mem.endsWith(u8, try T.line(&seen, 0), "…"));
+    }
+    // what comes meanwhile is told, and forgotten at the end
+    s.top = 3;
+    try s.add("  new\n", &past);
+    try std.testing.expect(s.more);
+    s.scroll(999, h);
+    var o: std.ArrayList(u8) = .empty;
+    defer o.deinit(std.testing.allocator);
+    try s.draw(&o, &pen, h);
+    try std.testing.expect(!s.more and s.asked() == null);
 }
 
 test "screen: words come up letter by letter, each where it will stay, and all of them once other text comes" {
