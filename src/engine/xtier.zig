@@ -104,7 +104,7 @@ pub const Tiers = struct {
     /// /proc/self/maps (12 ms at 60K mappings) is skipped when the limit is far above all
     /// the tier could add.
     fn mapRoom(t: *const Tiers) isize {
-        if (t.paged != null) return std.math.maxInt(isize); // (nothing is mapped anew)
+        if (!os.linux or t.paged != null) return std.math.maxInt(isize); // (nothing is mapped anew)
         const lim = if (t.map_max > 0) t.map_max else sysMaxMaps();
         if (t.map_max == 0 and lim >= maps_per_expert * t.hot.len + (64 << 10)) return std.math.maxInt(isize);
         const now = mapCount() orelse return min_room;
@@ -112,6 +112,7 @@ pub const Tiers = struct {
     }
 
     fn capped(t: *Tiers) void {
+        if (!os.linux) return;
         if (t.map_capped) return;
         @atomicStore(bool, &t.map_capped, true, .monotonic); // json() reads it unlocked
         var nh: usize = 0;
