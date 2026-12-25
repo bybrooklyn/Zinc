@@ -85,6 +85,7 @@ pub const Display = struct {
     think: enum { none, live, shown, done } = .none,
     think_start: std.Io.Timestamp = undefined,
     started: bool = false,
+    fresh: bool = false, // nothing was answered in this chat yet (repl.zig)
 
     // the live area: drawn by the ticker thread; `lock` guards it and `out` while it runs
     st: live.State = .{},
@@ -1121,7 +1122,7 @@ pub const Display = struct {
         if (d.docked) {
             d.lock.lockUncancelable(d.io);
             defer d.lock.unlock(d.io);
-            d.st = .{};
+            d.st = .{ .first = d.fresh };
             d.st.enter(1);
             d.st.hear();
             d.t0 = std.Io.Timestamp.now(d.io, .awake);
@@ -1129,7 +1130,7 @@ pub const Display = struct {
         }
         if (!d.color) return;
         d.stopLive(); // one that nobody ended (a command of the user's, /compact) would never end by itself
-        d.st = .{};
+        d.st = .{ .first = d.fresh };
         d.st.ctx_used = d.ctx_used;
         d.st.ctx_limit = d.ctx_limit;
         d.t0 = std.Io.Timestamp.now(d.io, .awake);

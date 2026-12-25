@@ -227,6 +227,21 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
 
 /// What the user types, all the time: its own thread edits the line, shows what goes on
 /// and hands finished lines over. `dock.mu` guards all of it but the atomics.
+/// How long the rest of a prompt takes, in fives, once enough of it is read to tell; null: soon over.
+fn left(ms: i64, read: [2]usize) ?u64 {
+    if (ms < 3000 or read[0] == 0 or read[0] >= read[1]) return null;
+    const rest = @as(u64, @intCast(ms)) * (read[1] - read[0]) / read[0] / 1000;
+    return if (rest < 5) null else (rest + 4) / 5 * 5;
+}
+
+test "the time left of a long prompt" {
+    const t = std.testing;
+    try t.expectEqual(@as(?u64, 65), left(60_000, .{ 2300, 4800 }));
+    try t.expectEqual(@as(?u64, null), left(60_000, .{ 4700, 4800 }));
+    try t.expectEqual(@as(?u64, null), left(60_000, .{ 0, 4800 }));
+    try t.expectEqual(@as(?u64, null), left(1000, .{ 100, 4800 }));
+}
+
 const Composer = struct {
     c: *Chat,
     dock: Dock,
@@ -1849,6 +1864,7 @@ const Composer = struct {
             var cb: [16]u8 = undefined;
             var w: std.Io.Writer = .fixed(&rb);
             if (sb.read[1] > 0) w.print("{s} of {s}" ++ text.sep, .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch {};
+            if (left(now - sb.since, sb.read)) |secs| w.print("about {d}s left" ++ text.sep, .{secs}) catch {};
             if (stops and !waits and !b.eof) w.writeAll("esc stops it") catch {};
             if (sb.read[1] == 0 and !b.c.disp.crew.live) if (b.jobs()) |s| if (s.waits.load(.acquire) and now - b.lit_at > 2000) {
                 w.writeAll(text.sep ++ "ctrl+b to the background") catch {};
