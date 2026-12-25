@@ -469,6 +469,12 @@ pub const Editor = struct {
         return true;
     }
 
+    /// The line is one from before, as it was sent.
+    pub fn recalled(e: *const Editor) bool {
+        const p = e.hist_pos orelse return false;
+        return p < e.hist.items.items.len and std.mem.eql(u8, e.buf.items, e.hist.items.items[p]);
+    }
+
     fn historyMove(e: *Editor, dir: i2) !void {
         const n = e.hist.items.items.len;
         if (n == 0) return;

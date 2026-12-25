@@ -599,7 +599,10 @@ const Composer = struct {
             },
             else => {},
         };
-        defer if (!b.ed.pasting and !b.ed.searching) b.menu.follow(b.ed.line(), b.ed.cur);
+        defer if (!b.ed.pasting and !b.ed.searching) {
+            // (a command that Up brought back opens no list: the next Up goes on through what was sent)
+            if (b.ed.recalled()) b.menu.follow("", 0) else b.menu.follow(b.ed.line(), b.ed.cur);
+        };
         switch (k) {
             .interrupt => if (b.busy) b.halt() else {
                 if (b.ed.line().len == 0 and !b.ed.searching) {
@@ -1735,6 +1738,37 @@ test "chat composer: ? shows the keys and is no message; Esc twice at rest goes 
     try b.push(.wake);
     _ = b.next();
     try std.testing.expectEqualStrings("make b", b.ed.line());
+}
+
+test "chat composer: Up goes on through what was sent, over commands too; one that is changed has its list again" {
+    const a = std.testing.allocator;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.leave = .{};
+    c.whole = .init(false);
+    c.refill = null;
+    c.attached = .{ .gpa = a, .io = c.io };
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    const sent = [_][]const u8{ "fix it", "/model", "?", "see @src", "/clear" };
+    for (sent) |s| try hist.add(s);
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    var i: usize = sent.len;
+    while (i > 0) {
+        i -= 1;
+        try b.key(.up);
+        try std.testing.expectEqualStrings(sent[i], b.ed.line());
+        try std.testing.expect(!b.menu.open());
+    }
+    try b.key(.down);
+    try std.testing.expectEqualStrings("/model", b.ed.line());
+    try b.key(.backspace);
+    try std.testing.expect(b.menu.open()); // it is being typed now
+    try b.key(.enter);
+    b.ed.reset();
 }
 
 test "chat composer: a pasted picture is a word in the line; Backspace takes it whole, history has its path" {
