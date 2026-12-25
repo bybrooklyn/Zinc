@@ -688,6 +688,17 @@ const PerToken = struct {
 };
 
 fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: usize, x: []const f32, out_: ?[]f32, e_lo: usize, e_hi: usize, ids: ?[]const u16) void {
+    if (!b.prefill) { // a round: all its experts of this layer are named before the first runs, so the file is asked for them at once
+        var sel: [1024]u32 = undefined;
+        var ns: usize = 0;
+        for (0..e_hi - e_lo) |i| {
+            const e = if (ids) |d| d[i] else e_lo + i;
+            if (b.start[e + 1] == b.start[e]) continue;
+            sel[ns] = @intCast(e);
+            ns += 1;
+        }
+        @import("xtier.zig").note(bp, sel[0..ns]);
+    }
     var per: PerToken = .{ .c = c, .bp = bp, .b = b, .n = n, .x = x, .e_lo = e_lo, .e_hi = e_hi };
     per.run(st, PerToken.quant);
     const Job = struct {
@@ -709,7 +720,6 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
             var sc: [N][*]const f32 = undefined;
             var yp: [N][*]f32 = undefined;
             var slots = j.b.order[j.b.start[e]..j.b.start[e + 1]];
-            if (slots.len > 0 and !j.pf) @import("xtier.zig").noteDecode(j.bp, @intCast(e));
             while (slots.len > 0) {
                 const nt = @min(slots.len, N);
                 for (slots[0..nt], 0..) |slot, s| {
@@ -719,13 +729,14 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
                     sc[s] = j.b.scx[t * g ..].ptr;
                     yp[s] = j.b.slot_y[slot * HH ..].ptr;
                 }
-                bpx.expertTokens(j.bp, e, ap[0..nt], sp[0..nt], sc[0..nt], j.c.moe_inter, yp[0..nt], if (j.pf) .prefill else .decode);
+                bpx.expertTokens(j.bp, e, ap[0..nt], sp[0..nt], sc[0..nt], j.c.moe_inter, yp[0..nt], if (j.pf) .prefill else .noted);
                 slots = slots[nt..];
             }
         }
     };
     var job: Job = .{ .c = c, .bp = bp, .b = b, .e_lo = e_lo, .ids = ids, .pf = b.prefill };
-    const split = ids == null and (if (st.pool) |pl| bpSplit(c, pl, bp, b, n, e_lo, e_hi) else false);
+    const whole = ids == null and e_lo == 0 and e_hi == c.num_experts;
+    const split = ids == null and (if (st.pool) |pl| (whole and !b.prefill and @import("moe_round.zig").run(c, pl, bp, b, n)) or bpSplit(c, pl, bp, b, n, e_lo, e_hi) else false);
     if (!split) if (st.pool) |pl| pl.run(e_hi - e_lo, &job, Job.work) else for (0..e_hi - e_lo) |i| Job.work(&job, i);
     per.out = out_ orelse return; // the caller sums slot_y
     var mine: [1024]bool = undefined;
@@ -777,9 +788,7 @@ fn bpSplit(c: *const Config, pl: *Pool, bp: bpx.Layer, b: *const Batch, n: usize
             const t0 = m.n_row_tiles * part / j.per;
             const t1 = m.n_row_tiles * (part + 1) / j.per;
             if (t0 == t1) return;
-            if (!j.down and part == 0) {
-                if (j.pf) @import("xtier.zig").notePrefill(j.bp, @as(u32, e)) else @import("xtier.zig").noteDecode(j.bp, @as(u32, e));
-            }
+            if (!j.down and part == 0 and j.pf) @import("xtier.zig").notePrefill(j.bp, @as(u32, e));
             const sub = m.tiles(t0, t1);
             const g = bpx.actGroups(HH);
             const g2 = bpx.actGroups(II);

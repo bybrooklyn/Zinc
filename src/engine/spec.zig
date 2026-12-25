@@ -483,6 +483,7 @@ pub const Stats = struct {
     verify_ns: u64 = 0,
     restore_ns: u64 = 0,
     replay_ns: u64 = 0,
+    cut_back: u64 = 0, // host rounds cut back without running their kept rows again (host_keep.zig)
     plain_ns: u64 = 0,
     device_verify_ns: u64 = 0,
     device_cutback_ns: u64 = 0,

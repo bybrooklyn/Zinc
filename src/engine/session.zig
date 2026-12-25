@@ -7,6 +7,7 @@ const spec = @import("spec.zig");
 const sampler = @import("../tok/sampler.zig");
 const Snapshot = @import("snapshot.zig").Snapshot;
 const gdn_round = @import("gdn_round.zig");
+const host_keep = @import("host_keep.zig");
 const ttft = @import("ttft.zig");
 const disk_cache = @import("disk_cache.zig");
 const disk_saver = @import("disk_saver.zig");
@@ -1604,6 +1605,10 @@ pub const Session = struct {
                 try verify_dev.keep(self.model, &self.st, d, 0, tokens[0 .. k + 1], consumed);
                 self.spec_stats.device_cutback_ns += self.decodeElapsed(start);
             }
+        } else if (consumed < k + 1 and self.gdn_rd != null and !self.st.ptrace and
+            host_keep.keep(self.model, &self.st, &snapshot.*.?, &self.gdn_rd.?, tokens[0 .. k + 1], consumed))
+        {
+            self.spec_stats.cut_back += 1;
         } else if (consumed < k + 1) {
             const restore_start = self.st.decodeNow();
             try snapshot.*.?.restore(&self.st);

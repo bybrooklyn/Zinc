@@ -435,19 +435,23 @@ pub fn gemmDown(m: *const q4.Q4Matrix, aq: []const [*]const i8, sum: []const [*]
 
 /// Tokens per expertTokens call, and the count from which it uses the batched kernels.
 pub const max_tokens = 64;
-const max_inter = xl.max_inter; // bounds expertTokens' stack buffers (~600 KB)
+pub const max_inter = xl.max_inter; // bounds expertTokens' stack buffers (~600 KB)
 const ng2 = max_inter / ag;
 pub var gemm_min: usize = 2; // zn bench experts: batched wins from 2 tokens
 
 /// Expert e over up to max_tokens tokens (int8 inputs aq/sum/scale, outputs y[t][H]):
 /// y = down(silu(gate) * up)(x), one gemv a token below gemm_min tokens, batched from it.
-pub const TokUse = enum { prefill, decode };
+pub const TokUse = enum { prefill, decode, noted }; // noted: the caller told xtier already
 
 pub fn expertTokens(l: Layer, e: usize, aq: []const [*]const i8, sum: []const [*]const i32, scale: []const [*]const f32, inter: usize, y: []const [*]f32, kind: TokUse) void {
     const nt = aq.len;
     std.debug.assert(nt <= max_tokens and inter <= max_inter);
     const xt = @import("xtier.zig");
-    if (kind == .prefill) xt.notePrefill(l, @intCast(e)) else xt.noteDecode(l, @intCast(e)); // caller classifies (moe.Batch.prefill)
+    switch (kind) { // caller classifies (moe.Batch.prefill)
+        .prefill => xt.notePrefill(l, @intCast(e)),
+        .decode => xt.noteDecode(l, @intCast(e)),
+        .noted => {},
+    }
     const silu = @import("math.zig").siluX;
     var gu: [max_tokens * 2 * max_inter]f32 align(64) = undefined;
     var aq2: [max_tokens * max_inter]i8 align(64) = undefined;
