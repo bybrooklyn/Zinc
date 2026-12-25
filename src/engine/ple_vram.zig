@@ -8,7 +8,12 @@ const rowq = @import("../quant/rowq.zig");
 const ple = @import("ple.zig");
 const Config = @import("config.zig").Config;
 const Pool = @import("pool.zig").Pool;
-const B = hal.Backend;
+const B = if (hal.metal) struct { // (a Mac's memory is shared already, and its backend has no such buffers)
+    fn allocBar(_: anytype, _: usize) !hal.HostRing {
+        return error.Unsupported;
+    }
+    fn freeBar(_: *hal.HostRing) void {}
+} else hal.Backend;
 
 const block_max: usize = 1 << 30; // a buffer holds whole shards up to this
 const chunk: usize = 8 << 20; // a copy task
