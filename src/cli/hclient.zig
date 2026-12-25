@@ -59,6 +59,32 @@ pub fn writeAll(fd: libc.fd_t, bytes: []const u8) !void {
     }
 }
 
+/// Asked while the other end takes nothing: true gives up.
+pub const Stop = struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool };
+
+/// `writeAll` that the user can break off: a server that hangs does not read.
+pub fn writeUntil(fd: libc.fd_t, bytes: []const u8, stop: Stop) !void {
+    if (os == .windows) return writeAll(fd, bytes);
+    var off: usize = 0;
+    while (off < bytes.len) {
+        const n = std.c.send(fd, bytes[off..].ptr, bytes.len - off, std.c.MSG.DONTWAIT);
+        if (n > 0) {
+            off += @intCast(n);
+            continue;
+        }
+        if (n == 0) return error.WriteFailed;
+        switch (libc.errno(n)) {
+            .INTR => {},
+            .AGAIN => {
+                if (stop.f(stop.ctx)) return error.Stopped;
+                var p = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.OUT, .revents = 0 }};
+                _ = libc.poll(&p, 1, 50);
+            },
+            else => return error.WriteFailed,
+        }
+    }
+}
+
 /// Send one request; the reply is read from fd.
 pub fn send(a: std.mem.Allocator, fd: libc.fd_t, method: []const u8, port: u16, path: []const u8, key: ?[]const u8, body: []const u8) !void {
     try sendHead(a, fd, method, port, path, key, "", body);
