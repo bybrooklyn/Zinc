@@ -9,7 +9,7 @@ Contributions are welcome: code, kernels, docs, tests, bug reports and benchmark
 
 ## Branches
 
-- **`main`** is the stable version. It only gets finished work from `dev`, usually for a release.
+- **`main`** is the stable version. Each state of `dev` that has passed the whole check goes there. Releases are its tags.
 - **`dev`** is where work comes together. Start here, and open pull requests against it.
 - **Your branch** starts from `dev` and does one bounded thing, such as `fix/slow-first-run`. Merge it into `dev` when every check passes, then delete it. Look at `test-windows` too: a run can be green while that job failed.
 - **Tags** are for releases only. An idea goes in [TODO.md](TODO.md). A result goes in `docs/reports/` or `docs/research/`, also when it did not work.
