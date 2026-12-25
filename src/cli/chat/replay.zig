@@ -196,18 +196,9 @@ fn older(a: Allocator, name: []const u8, args: std.json.ObjectMap, got_in: []con
     if (std.mem.eql(u8, name, "read_file")) return .{ .sum = try std.mem.concat(a, u8, &.{ "Read ", std.mem.trimEnd(u8, first, ":") }) };
     if (std.mem.eql(u8, name, "edit_file") and std.mem.startsWith(u8, first, "Changed ")) if (cs.str(args, "old")) |x| if (cs.str(args, "new")) |y| {
         const line = if (std.mem.lastIndexOf(u8, first, "at line ")) |i| std.fmt.parseInt(usize, std.mem.trimEnd(u8, first[i + 8 ..], "."), 10) catch 1 else 1;
-        return .{ .sum = first, .show = try moved(a, try edit.diff(a, x, y, 0), line -| 1) };
+        return .{ .sum = first, .show = try edit.moved(a, try edit.diff(a, x, y, 0), line -| 1) };
     };
     return .{ .sum = first, .ok = !std.mem.startsWith(u8, first, name) };
-}
-
-/// A hunk "@@ -a,b +c,d @@" of a piece of the file, `by` lines further down.
-fn moved(a: Allocator, hunk: []const u8, by: usize) ![]const u8 {
-    if (!std.mem.startsWith(u8, hunk, "@@ -")) return hunk;
-    var it = std.mem.tokenizeAny(u8, hunk[4 .. std.mem.indexOfPos(u8, hunk, 4, " @@") orelse return hunk], ", +");
-    var n: [4]usize = undefined;
-    for (&n) |*x| x.* = std.fmt.parseInt(usize, it.next() orelse return hunk, 10) catch return hunk;
-    return std.fmt.allocPrint(a, "@@ -{d},{d} +{d},{d}{s}", .{ n[0] + by, n[1], n[2] + by, n[3], hunk[std.mem.indexOfPos(u8, hunk, 4, " @@").?..] });
 }
 
 test {

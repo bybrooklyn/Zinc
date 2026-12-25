@@ -4,6 +4,7 @@
 //! replaces only the matched bytes: every other byte of the file stays as it was. The third
 //! looks for whole lines, their indentation aside, and gives the new ones the file's own.
 const std = @import("std");
+const line_diff = @import("line_diff.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Edited = struct {
@@ -267,24 +268,30 @@ fn hint(text: []const u8, old: []const u8) ?usize {
     return null;
 }
 
-/// The change as one unified hunk with `ctx` lines around it; "" when nothing changed.
+/// The change as unified hunks with `ctx` lines around each (line_diff.zig), one behind the other; ""
+/// when nothing changed but the ends of lines.
 pub fn diff(a: Allocator, before: []const u8, after: []const u8, ctx: usize) ![]const u8 {
-    const b = try split(a, before);
-    const c = try split(a, after);
-    const least = @min(b.len, c.len);
-    var top: usize = 0;
-    while (top < least and std.mem.eql(u8, b[top], c[top])) top += 1;
-    if (top == b.len and top == c.len) return "";
-    var end: usize = 0;
-    while (end < least - top and std.mem.eql(u8, b[b.len - 1 - end], c[c.len - 1 - end])) end += 1;
-    const lo = top -| ctx;
-    const tail = @min(ctx, end);
+    const d = try line_diff.between(a, try split(a, before), try split(a, after), ctx);
+    return std.mem.concat(a, u8, d.hunks);
+}
+
+/// The hunks of a piece of a file: `by` lines further down, or (null) nobody knows where.
+pub fn moved(a: Allocator, hunks: []const u8, by: ?usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    try out.print(a, "@@ -{d},{d} +{d},{d} @@\n", .{ lo + 1, b.len - end + tail - lo, lo + 1, c.len - end + tail - lo });
-    for (b[lo..top]) |l| try out.print(a, " {s}\n", .{l});
-    for (b[top .. b.len - end]) |l| try out.print(a, "-{s}\n", .{l});
-    for (c[top .. c.len - end]) |l| try out.print(a, "+{s}\n", .{l});
-    for (c[c.len - end ..][0..tail]) |l| try out.print(a, " {s}\n", .{l});
+    var it = std.mem.splitScalar(u8, hunks, '\n');
+    while (it.next()) |l| {
+        const last = it.peek() == null;
+        const at = if (std.mem.startsWith(u8, l, "@@ -")) std.mem.indexOfPos(u8, l, 4, " @@") else null;
+        var n: [4]usize = @splat(0);
+        if (at) |e| if (by) |k| {
+            var ns = std.mem.tokenizeAny(u8, l[4..e], ", +");
+            for (&n) |*x| x.* = std.fmt.parseInt(usize, ns.next() orelse "", 10) catch 0;
+            n[0] += k;
+            n[2] += k;
+        };
+        if (at) |e| try out.print(a, "@@ -{d},{d} +{d},{d}{s}", .{ n[0], n[1], n[2], n[3], l[e..] }) else try out.appendSlice(a, l);
+        if (!last) try out.append(a, '\n');
+    }
     return out.items;
 }
 
@@ -335,13 +342,18 @@ test "edit: not found, found twice, empty and unchanged each say so" {
     try testing.expectEqual(Outcome.same, try apply(a, "x\ny", "y", "y"));
 }
 
-test "edit: diff is one hunk with its context" {
+test "edit: diff has hunks with their context" {
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
     try testing.expectEqualStrings("@@ -2,3 +2,4 @@\n b\n-c\n+x\n+y\n d\n", try diff(a, "a\nb\nc\nd\ne\n", "a\nb\nx\ny\nd\ne\n", 1));
     try testing.expectEqualStrings("@@ -1,0 +1,1 @@\n+a\n", try diff(a, "", "a\n", 3));
     try testing.expectEqualStrings("", try diff(a, "a\r\n", "a\n", 3));
+    // two that are far from each other are two, and each says where it stands
+    const two = try diff(a, "a\nb\nc\nd\ne\nf\n", "A\nx\nb\nc\nd\ne\nF\n", 1);
+    try testing.expectEqualStrings("@@ -1,2 +1,3 @@\n-a\n+A\n+x\n b\n@@ -5,2 +6,2 @@\n e\n-f\n+F\n", two);
+    try testing.expectEqualStrings("@@ -41,2 +41,3 @@\n-a\n+A\n+x\n b\n@@ -45,2 +46,2 @@\n e\n-f\n+F\n", try moved(a, two, 40));
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, try moved(a, two, null), "@@ -0,0 +0,0 @@\n"));
 }
 
 test "edit: random files, one spot changed: only that spot differs" {

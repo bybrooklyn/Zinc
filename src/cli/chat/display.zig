@@ -707,8 +707,8 @@ pub const Display = struct {
         var buf: [384]u8 = undefined;
         const what = tools.oneLine(a, &buf, call.name, args, sum);
         if (ok and edits) if (tools.editDiff(got)) |e| { // (another server's: both texts, and not where they stand)
-            const h = try @import("../../tools/edit.zig").diff(a, e.old, e.new, 3);
-            got = try std.mem.concat(a, u8, &.{ "@@ -0,0 +0,0 @@\n", h[if (std.mem.indexOfScalar(u8, h, '\n')) |i| i + 1 else h.len..] });
+            const own = @import("../../tools/edit.zig");
+            got = try own.moved(a, try own.diff(a, e.old, e.new, 3), null);
         };
         const hunk = ok and std.mem.startsWith(u8, got, "@@ ");
         if (hunk or (ok and edits)) {
@@ -738,9 +738,11 @@ pub const Display = struct {
         try d.out.flush();
     }
 
-    /// "Changed a.zig at line 3", "Created b.zig, 50 lines": the change has the numbers.
+    /// "Changed a.zig at line 3", "at lines 3, 9", "a.zig: lines 3-5 replaced", "Created b.zig, 50
+    /// lines": the change has the numbers.
     fn bareName(s: []const u8) []const u8 {
-        if (std.mem.lastIndexOf(u8, s, " at line ")) |i| return s[0..i];
+        for ([_][]const u8{ " at line ", " at lines " }) |x| if (std.mem.lastIndexOf(u8, s, x)) |i| return s[0..i];
+        if (std.mem.endsWith(u8, s, " replaced")) if (std.mem.lastIndexOf(u8, s, ": lines ")) |i| return s[0..i];
         const i = std.mem.lastIndexOf(u8, s, ", ") orelse return s;
         return if (std.mem.endsWith(u8, s, " lines") or std.mem.endsWith(u8, s, " line")) s[0..i] else s;
     }
@@ -1724,4 +1726,8 @@ test "a step begins anew with what runs, not with its words: the same command tw
         try s.tool.?(s.ctx, "{\"name\":\"run_command\"}", "Ran make", "", true, 5);
         _ = T.anew(&d);
     }
+}
+
+test "a change's title leaves out what its lines say themselves" {
+    for ([_][2][]const u8{ .{ "Changed a.py at line 3", "Changed a.py" }, .{ "Changed a.py at lines 48, 1", "Changed a.py" }, .{ "Changed a.py: lines 3-5 replaced", "Changed a.py" }, .{ "Created b.py, 50 lines", "Created b.py" }, .{ "Wrote b.py", "Wrote b.py" } }) |x| try std.testing.expectEqualStrings(x[1], Display.bareName(x[0]));
 }

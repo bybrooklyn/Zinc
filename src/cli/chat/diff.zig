@@ -97,7 +97,7 @@ pub fn run(c: *Chat, name: []const u8) !void {
             try tools.renderHunk(w, h, c.disp.looks(x.path));
         };
     }
-    if (whole and list.len > 1) try w.writeByte('\n');
+    if (whole and list.len > 1 and !c.disp.docked) try w.writeByte('\n'); // (else the gap before the sum is one)
     try w.flush();
     if (list.len > 1) try c.note("{d} files, +{d} -{d} since this chat began", .{ list.len, add, del });
     if (!whole) try c.note("/diff NAME shows the lines of one of them.", .{});

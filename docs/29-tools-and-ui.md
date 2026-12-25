@@ -378,7 +378,8 @@ terminal's process, not in the server.
   is_late, ran python3 -m unittest   1 of 4 failed   test_late: False is not true". One thing is named,
   several are counted, what went wrong is in the same line. The line grows where it stands. A change of a
   file has a line of its own with its diff, the words that changed brighter (change.zig): up to 12 lines,
-  then "+N more lines", and the same for a new file. What once stands does not shrink later. An exchange ends with its time and, at a provider, its price.
+  then "+N more lines", and the same for a new file. Its lines are the fewest that can go and come
+  (src/tools/line_diff.zig, Myers, as `git diff --minimal`), also of several edits to one file and in /diff. What once stands does not shrink later. An exchange ends with its time and, at a provider, its price.
 - How a command went is read from what it printed (src/tools/outcome.zig): unittest, pytest, cargo, zig,
   go, node, jest, vitest, bun and ctest give "12 passed" or "1 of 15 failed" with the first test that
   failed and its reason; all others "exit 1" and the first error. The model gets the output as before.

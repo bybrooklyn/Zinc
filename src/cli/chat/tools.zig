@@ -125,41 +125,67 @@ pub fn longer(hunk: []const u8) bool {
     return std.mem.count(u8, std.mem.trimEnd(u8, hunk, "\n"), "\n") > first_rows + 1;
 }
 
-/// A unified diff (project.zig's), its header left out: numbers and signs, what went and what
-/// came each on a tone of its colour where the background is known, the words that changed
-/// brighter; the rest dim.
+/// Unified hunks (tools/line_diff.zig), an empty row for the head of each further one: numbers and
+/// signs, what went and what came each on a tone of its colour where the background is known, the
+/// words that changed brighter; the rest dim.
 pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
     var ar = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer ar.deinit();
     const a = ar.allocator();
     var ls: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, hunk, "\n"), '\n');
-    var old: usize = 0;
-    var new: usize = 0;
-    while (it.next()) |l| if (ls.items.len == 0 and old == 0 and std.mem.startsWith(u8, l, "@@ -")) { // "@@ -4,3 +4,3 @@": where both sides start
-        old = std.fmt.parseInt(usize, l[4 .. std.mem.indexOfScalarPos(u8, l, 4, ',') orelse l.len], 10) catch 0;
-        new = old;
-        if (std.mem.indexOf(u8, l, " +")) |p| new = std.fmt.parseInt(usize, l[p + 2 .. std.mem.indexOfScalarPos(u8, l, p, ',') orelse l.len], 10) catch old; // (after another change it is further on)
-    } else try ls.append(a, l);
+    while (it.next()) |l| {
+        if (isHead(l) and ls.items.len > 0 and ls.items[ls.items.len - 1].len == 0) _ = ls.pop(); // (as they were stored until 2026-12-24)
+        try ls.append(a, l);
+    }
     const lines = ls.items;
     const marks = try a.alloc([]const change.Range, lines.len);
     @memset(marks, &.{});
     if (k.color and k.th.add_word.n > 0) try words(a, lines, marks);
-    const numbers = old > 0; // (a piece of a file whose place nobody said has none)
-    var edge = true; // blank lines around the change say nothing
+    var old: usize = 0;
+    var new: usize = 0;
+    var numbers = false; // (a piece of a file whose place nobody said has none)
+    var edge = true; // blank lines around a hunk say nothing
+    const first = @intFromBool(lines.len > 0 and isHead(lines[0]));
     for (lines, marks, 0..) |l, m, i| {
-        if (i == k.most) {
+        if (i >= first and i - first == k.most) {
+            var rest: usize = 0;
+            for (lines[i..]) |x| rest += @intFromBool(!isHead(x));
             try w.splatByteAll(' ', k.margin + 2);
-            return w.print("{s}… +{d} more lines (Ctrl+O){s}\n", .{ if (k.color) theme.dim else "", lines.len - i, if (k.color) theme.reset else "" });
+            return w.print("{s}… +{d} more lines (Ctrl+O){s}\n", .{ if (k.color) theme.dim else "", rest, if (k.color) theme.reset else "" });
+        }
+        if (isHead(l)) { // "@@ -4,3 +4,3 @@": where both sides start
+            old = std.fmt.parseInt(usize, l[4 .. std.mem.indexOfScalarPos(u8, l, 4, ',') orelse l.len], 10) catch 0;
+            new = old;
+            if (std.mem.indexOf(u8, l, " +")) |p| new = std.fmt.parseInt(usize, l[p + 2 .. std.mem.indexOfScalarPos(u8, l, p, ',') orelse l.len], 10) catch old; // (after another change it is further on)
+            numbers = old > 0;
+            edge = true;
+            if (i > 0) try w.writeByte('\n');
+            continue;
         }
         const sign = if (l.len > 0) l[0] else ' ';
         const n = if (sign == '-') old else new;
         if (sign != '+') old += 1;
         if (sign != '-') new += 1;
-        if (sign == ' ' and std.mem.trim(u8, l, " \r").len == 0 and (edge or i + 1 == lines.len)) continue;
+        if (edge and isBlank(l)) continue;
+        if (isBlank(l)) {
+            const next = for (lines[i..], i..) |x, j| {
+                if (!isBlank(x)) break j;
+            } else lines.len;
+            if (next == lines.len or isHead(lines[next])) continue;
+        }
         edge = false;
         try hunkLine(w, l, if (numbers) n else 0, sign, m, k);
     }
+}
+
+fn isHead(l: []const u8) bool {
+    return std.mem.startsWith(u8, l, "@@ -");
+}
+
+/// An empty line that stays.
+fn isBlank(l: []const u8) bool {
+    return std.mem.trim(u8, l, " \r").len == 0;
 }
 
 /// The parts of its lines that changed: what went is compared with what came in its place.
@@ -296,6 +322,20 @@ test "a change on its tone: the words that changed are brighter, keywords bold, 
     out.clearRetainingCapacity(); // no tones: signs and numbers have the colour
     try renderHunk(&out.writer, "@@ -3,1 +3,1 @@\n-x\n+y\n", .{ .color = true, .margin = 2, .width = 40 });
     try std.testing.expectEqualStrings("  \x1b[31m   3 - x\x1b[0m\n  \x1b[32m   3 + y\x1b[0m\n", out.written());
+}
+
+test "several hunks: an empty row between two, their own numbers, and one count of what is left" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const two = "@@ -1,2 +1,3 @@\n-a\n+A\n+x\n b\n@@ -5,5 +6,5 @@\n \n e\n-f\n+F\n \n \n";
+    try renderHunk(&out.writer, two, .{});
+    try std.testing.expectEqualStrings("   1 - a\n   1 + A\n   2 + x\n   3   b\n\n   7   e\n   7 - f\n   8 + F\n", out.written());
+    out.clearRetainingCapacity();
+    try renderHunk(&out.writer, two, .{ .most = 2 });
+    try std.testing.expectEqualStrings("   1 - a\n   1 + A\n  … +8 more lines (Ctrl+O)\n", out.written());
+    out.clearRetainingCapacity(); // as one of a list of changes was stored before
+    try renderHunk(&out.writer, "@@ -1,1 +1,1 @@\n-a\n+b\n\n@@ -9,1 +9,1 @@\n-c\n+d\n", .{});
+    try std.testing.expectEqualStrings("   1 - a\n   1 + b\n\n   9 - c\n   9 + d\n", out.written());
 }
 
 test "a long change shows its first rows, and how many are left" {

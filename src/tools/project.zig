@@ -342,15 +342,12 @@ pub const Project = struct {
         };
         var cur = text;
         var said: std.ArrayList(u8) = .empty;
-        var shown: std.ArrayList(u8) = .empty;
         for (changes, 1..) |c, i| {
             const out = if (c.until) |u| try edits.between(a, cur, c.old, u, c.new) else try edit.apply(a, cur, c.old, c.new);
             const e = switch (out) {
                 .ok => |e| e,
                 else => return no(refusal(a, rel, cur, c, out, if (changes.len > 1) .{ i, changes.len } else null)),
             };
-            if (shown.items.len > 0) try shown.append(a, '\n');
-            try shown.appendSlice(a, try edit.diff(a, cur, e.text, diff_ctx));
             if (said.items.len > 0) try said.appendSlice(a, ", ");
             if (e.gone > 1 and c.until != null) try said.print(a, "{d}-{d}", .{ e.line, e.line + e.gone - 1 }) else try said.print(a, "{d}", .{e.line});
             cur = e.text;
@@ -359,7 +356,7 @@ pub const Project = struct {
             try std.fmt.allocPrint(a, "Changed {s}: lines {s} replaced.", .{ rel, said.items })
         else
             try std.fmt.allocPrint(a, "Changed {s} at line{s} {s}.", .{ rel, if (changes.len > 1) "s" else "", said.items });
-        return .{ .plan = .{ .rel = rel, .at = at, .before = text, .after = cur, .said = lead, .diff = shown.items } };
+        return .{ .plan = .{ .rel = rel, .at = at, .before = text, .after = cur, .said = lead, .diff = try edit.diff(a, text, cur, diff_ctx) } };
     }
 
     /// Why a change cannot be made, to the model: the nearest text when it is not found, so that
