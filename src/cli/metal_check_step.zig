@@ -25,14 +25,16 @@ pub const Way = enum {
 
 const Out = struct { logits: []f32, ms: f64 };
 
-/// `n` steps fed `ids`; every step's logits, and the time a step took after the first `skip`.
-fn steps(io: std.Io, a: std.mem.Allocator, m: *const engine.Model, way: Way, q8: bool, ids: []const u32, skip: usize) !Out {
+/// Steps fed `ids`: every step's logits, and the time a step took after the first `skip`. q8: the
+/// GPU's trunk in int8, else the checkpoint's weights; plain: the experts' too, on the CPU.
+fn steps(io: std.Io, a: std.mem.Allocator, m: *const engine.Model, way: Way, q8: bool, plain: bool, ids: []const u32, skip: usize) !Out {
     const V = m.cfg.vocab_size;
     var st = try engine.State.init(a, m);
     defer st.deinit();
     const pool = try engine.Pool.create(a, io, os.defaultThreads());
     defer pool.destroy();
     st.pool = pool;
+    st.bf16_experts = plain;
     _ = @import("../sys/pc.zig").setenv("ZINC_METAL", "1", 1); // this command is the asking
     const gpu: ?*engine.Gpu = if (way == .cpu) null else try engine.Gpu.init(a, 0);
     defer if (gpu) |g| g.deinit();
@@ -58,23 +60,31 @@ fn steps(io: std.Io, a: std.mem.Allocator, m: *const engine.Model, way: Way, q8:
     return .{ .logits = all, .ms = @as(f64, @floatFromInt(os.monoNs() - t0)) / 1e6 / @as(f64, @floatFromInt(ids.len - skip)) };
 }
 
-/// The tolerances: with the checkpoint's own weights on the GPU only sums' order differs from the
-/// CPU; int8 weights and activations are what every GPU of ours runs, and differ more.
+/// With the checkpoint's own weights only the order of sums and the last bits of exp differ from
+/// the CPU: the strict line. The experts take int8 activations, where a last bit can tip a code
+/// over a rounding edge (one of 128 moves an expert's output by about 2e-3), so theirs is loose;
+/// an int8 trunk, which every GPU of ours runs, looser. Which side runs the experts changes nothing.
 pub fn check(io: std.Io, c: *mc.Ctx) !void {
     for ([_]?u64{ null, 7 }) |rotate| {
         var made: mm.Made = undefined;
         try made.init(c.a, null, .{}, rotate);
         defer made.deinit();
+        const m = &made.model;
         var ids: [16]u32 = undefined;
-        for (&ids) |*x| x.* = c.rnd.uintLessThan(u32, @intCast(made.model.cfg.vocab_size));
-        const want = try steps(io, c.a, &made.model, .cpu, false, &ids, 0);
+        for (&ids) |*x| x.* = c.rnd.uintLessThan(u32, @intCast(m.cfg.vocab_size));
+        if (rotate == null) {
+            const w = try steps(io, c.a, m, .cpu, false, true, &ids, 0);
+            const g = try steps(io, c.a, m, .beside, false, true, &ids, 0);
+            try c.report("16 steps, no int8", w.logits, g.logits, 1e-4);
+        }
+        const want = try steps(io, c.a, m, .cpu, false, false, &ids, 0);
         for ([_]bool{ false, true }) |q8| {
-            const beside = try steps(io, c.a, &made.model, .beside, q8, &ids, 0);
-            const in_place = try steps(io, c.a, &made.model, .in_place, q8, &ids, 0);
+            const beside = try steps(io, c.a, m, .beside, q8, false, &ids, 0);
+            const in_place = try steps(io, c.a, m, .in_place, q8, false, &ids, 0);
             var name: [64]u8 = undefined;
             const what = if (rotate != null) "rotated " else "";
-            try c.report(try std.fmt.bufPrint(&name, "16 {s}steps {s}", .{ what, if (q8) "int8" else "bf16" }), want.logits, in_place.logits, if (q8) 0.2 else 1e-3);
-            try c.report(try std.fmt.bufPrint(&name, "  experts by the CPU", .{}), in_place.logits, beside.logits, 0);
+            try c.report(try std.fmt.bufPrint(&name, "16 {s}steps {s}", .{ what, if (q8) "int8" else "bf16" }), want.logits, in_place.logits, if (q8) 0.2 else 0.02);
+            try c.report("  experts by the CPU", in_place.logits, beside.logits, 0);
         }
     }
 }
@@ -92,7 +102,7 @@ pub fn bench(io: std.Io, a: std.mem.Allocator, out: *std.Io.Writer) !void {
     var ids: [120]u32 = undefined;
     for (&ids, 0..) |*x, i| x.* = @intCast((i * 37 + 11) % made.model.cfg.vocab_size);
     for ([_]Way{ .cpu, .beside, .in_place }) |way| {
-        const o = try steps(io, a, &made.model, way, true, &ids, 20);
+        const o = try steps(io, a, &made.model, way, true, false, &ids, 20);
         try out.print("  {s: <24}: {d:>6.2} ms a step (x10, forty layers: {d:.1} ms and the lm_head's 0.5 GB)\n", .{ way.words(), o.ms, o.ms * 10 });
         try out.flush();
     }
