@@ -355,7 +355,9 @@ test "stats JSON: cpu on the second call, last timings, nulls left out" {
     try std.testing.expect(o.get("memory").?.object.get("process_rss").?.integer > 0);
     const led = o.get("memory").?.object.get("ledger").?.object;
     try std.testing.expect(std.mem.startsWith(u8, led.get("table").?.string, "pool  account   held      plan      note\n"));
-    try std.testing.expectEqualStrings("trunk", led.get("accounts").?.array.items[1].object.get("account").?.string);
+    try std.testing.expect(for (led.get("accounts").?.array.items) |x| { // (where: a card in use has a line of its own before it)
+        if (std.mem.eql(u8, x.object.get("account").?.string, "trunk")) break true;
+    } else false);
     const e = o.get("engine").?.object;
     try std.testing.expectEqual(@as(f64, 0.75), num(e.get("expert_cache").?.object.get("hit_rate").?));
     try std.testing.expectEqual(@as(f64, 2000), num(e.get("last").?.object.get("prefill_tok_s").?));
