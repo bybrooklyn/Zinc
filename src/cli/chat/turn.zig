@@ -18,6 +18,9 @@ const repeat_guard = @import("../../tok/repeat_guard.zig");
 const Picture = @import("../../tools/picture.zig").Picture;
 
 pub const once = "run_command outside";
+/// In place of a conversation: the arguments are Zinc's own words about its question (asks.zig), and no
+/// call of the model's.
+pub const ours = "\x01ours";
 
 /// Where the reply goes as it arrives.
 pub const Sink = struct {

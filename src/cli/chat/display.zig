@@ -106,6 +106,7 @@ pub const Display = struct {
 
     /// the last step has more than its one line
     tall: bool = false,
+    about: []u8 = &.{}, // what the question that comes next is about
     held: []u8 = &.{}, // a command of the user's that nothing came of yet (command)
     under: ?usize = null, // so many notes stand under the last command
     pics: Pictures.Pictures = .{},
@@ -871,7 +872,7 @@ pub const Display = struct {
             const from = for ([_][]const u8{ q, head }) |x| {
                 if (x.len > 0 and std.mem.startsWith(u8, l, x) and std.mem.startsWith(u8, l[x.len..], ": ")) break x.len + 2;
             } else if (at > 0) at + 2 else 0;
-            if (q.len == 0) q = l[0..at];
+            q = if (q.len == 0) l[0..at] else @import("ask.zig").short(q, "")[0];
             const answer = if (std.mem.endsWith(u8, l, " (Recommended)")) l[from .. l.len - " (Recommended)".len] else l[from..];
             try d.flow(0, false);
             try d.out.print("{s}{s}{f}{s}  {f}\n", .{ d.dotted(d.alone and i == 0), if (d.color) theme.dim else "", text.safe(q), if (d.color) theme.reset else "", text.safe(answer) });
@@ -927,6 +928,12 @@ pub const Display = struct {
         d.st.tool_len = 0;
         d.stopLiveLocked();
         try d.closeThinkingLocked();
+        if (d.panel != null and diff.len == 0) { // it stands in the question itself
+            d.gpa.free(d.about);
+            d.about = &.{};
+            d.about = try d.gpa.dupe(u8, what);
+            return d.out.flush();
+        }
         try d.askBegins(diff);
         d.started = true;
         var it = std.mem.splitScalar(u8, what, '\n');
@@ -969,9 +976,8 @@ pub const Display = struct {
     }
 
     fn onApproveDecision(ctx: *anyopaque, name: []const u8, args: []const u8, conv: []const u8) ![]const u8 {
-        _ = conv;
         const d = cast(ctx);
-        if (d.panel) |p| return d.allow(p, name, args);
+        if (d.panel) |p| return d.allow(p, name, args, std.mem.eql(u8, conv, @import("turn.zig").ours));
         const ask = d.ask orelse return error.NoApproval;
         {
             d.lock.lockUncancelable(d.io);
@@ -985,47 +991,26 @@ pub const Display = struct {
         return sinkDecision(try ask.f(ask.ctx, d.out));
     }
 
-    /// The allow prompt, in the box; what it is about stands above it already, or is put
-    /// there. `args` may say why it asks and what an "always" would cover.
-    fn allow(d: *Display, p: anytype, name: []const u8, args: []const u8) ![]const u8 {
+    /// The allow prompt, in the box (asks.zig); what it is about stands in it, a change of a file above
+    /// it. `own`: `args` are Zinc's own words about it.
+    fn allow(d: *Display, p: anytype, name: []const u8, args: []const u8, own: bool) ![]const u8 {
         var arena = std.heap.ArenaAllocator.init(d.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const eq = std.mem.eql;
-        const once = eq(u8, name, @import("turn.zig").once);
-        const command = once or eq(u8, name, "run_command");
-        const change = eq(u8, name, "edit_file") or eq(u8, name, "write_file");
-        const page = if (eq(u8, name, "fetch_url")) tools.address(a, args) else null; // whole: what would go out shows
+        defer {
+            d.gpa.free(d.about);
+            d.about = &.{};
+        }
         {
             d.lock.lockUncancelable(d.io);
             defer d.lock.unlock(d.io);
             d.stopLiveLocked();
-            if (!d.asked) { // a server tool: the whole call
-                try d.closeThinkingLocked();
-                try d.askBegins("");
-                try d.bullet(theme.live);
-                try d.out.print("{s}{f}{s} {f}\n", .{ if (d.color) theme.bold else "", text.safe(if (page != null) "Open" else name), if (d.color) theme.reset else "", text.safe(page orelse args) });
-                if (d.flows) try d.askEnds();
-            }
+            try d.closeThinkingLocked();
             try d.out.flush();
         }
-        const Say = struct { ask: []const u8 = "", yes: []const u8 = "Yes", why: []const u8 = "", always: []const u8 = "", path: []const u8 = "", logins: bool = false };
-        const say = std.json.parseFromSliceLeaky(Say, a, args, .{ .ignore_unknown_fields = true }) catch Say{};
-        var cs: [3]panel_zig.Choice = undefined;
-        var n: usize = 1;
-        cs[0] = .{ .label = say.yes, .letter = 'y' };
-        if (page == null and (say.always.len > 0 or !once)) {
-            cs[n] = .{ .label = if (command and say.always.len > 0) try std.fmt.allocPrint(a, "Yes, and always for {s}", .{say.always}) else if (change) "Yes, and all other changes in this chat" else "Yes, always in this chat", .letter = 'a' };
-            n += 1;
-        }
-        cs[n] = .{ .label = "No", .letter = 'n' };
-        const q = [_]panel_zig.Question{.{
-            .text = if (say.ask.len > 0) say.ask else if (say.logins) "Run this outside the sandbox?" else if (command) "Run this?" else if (change) try std.fmt.allocPrint(a, "Change {s}?", .{if (say.path.len > 0) say.path else "this file"}) else if (page != null) "Open this page?" else try std.fmt.allocPrint(a, "Use {s}?", .{name}),
-            .note = if (page == null) say.why else if (@import("../../tools/url_out.zig").carries(page.?)) "Its address holds something that looks like a key. Nothing of yours should go out in it." else "You have not named this site. A yes holds for it in this chat.",
-            .choices = cs[0 .. n + 1],
-            .other = "No, and say what to do instead",
-        }};
-        var box: Panel = .init(d.gpa, "", &q);
+        const x = try @import("asks.zig").of(a, name, args, own, d.about);
+        const qs = [_]panel_zig.Question{x.q};
+        var box: Panel = .init(d.gpa, "", &qs);
         defer box.deinit();
         p.f(p.ctx, &box);
         if (box.state != .done) return "deny";
@@ -1035,7 +1020,7 @@ pub const Display = struct {
             try d.words.print(d.gpa, "deny: {s}", .{w});
             return d.words.items;
         }
-        return if (box.chose(0, 0)) "allow" else if (box.chose(0, n)) "deny" else "always";
+        return if (box.chose(0, 0)) "allow" else if (x.always) |n| (if (box.chose(0, n)) "always" else "deny") else "deny";
     }
 
     fn onQuestions(ctx: *anyopaque, a: std.mem.Allocator, qs: []const panel_zig.Question) anyerror!?[]const []const u8 {
@@ -1131,6 +1116,8 @@ pub const Display = struct {
         d.stopLive();
         d.gpa.free(d.held);
         d.held = &.{};
+        d.gpa.free(d.about);
+        d.about = &.{};
         d.words.deinit(d.gpa);
         while (d.steps.items.len > 0) d.dropStep();
         d.steps.deinit(d.gpa);
@@ -1546,19 +1533,28 @@ test "the question speaks of logins only for a command that has them" {
     defer d.deinit();
     const Seen = struct {
         text: []const u8 = "",
+        block: bool = false,
         fn f(ctx: *anyopaque, p: *Panel) void {
             const s: *@This() = @ptrCast(@alignCast(ctx));
             s.text = p.qs[0].text;
+            s.block = std.mem.eql(u8, p.qs[0].block, "make\nclean");
         }
     };
     var seen: Seen = .{};
     d.panel = .{ .ctx = &seen, .f = Seen.f };
     const s = d.sink();
     const once = @import("turn.zig").once;
-    _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", "");
+    const ours = @import("turn.zig").ours;
+    _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", ours);
     try std.testing.expectEqualStrings("Run this?", seen.text);
-    _ = try s.approve.?(s.ctx, "run_command", "{\"why\":\"x\",\"always\":\"git push\",\"logins\":true}", "");
+    _ = try s.approve.?(s.ctx, "run_command", "{\"why\":\"x\",\"always\":\"git push\",\"logins\":true}", ours);
     try std.testing.expectEqualStrings("Run this outside the sandbox?", seen.text);
+    // what it is about stands in the question and not above it, once
+    try s.diff.?(s.ctx, "make\nclean", "");
+    _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", ours);
+    try std.testing.expect(seen.block and out.written().len == 0);
+    _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", ours);
+    try std.testing.expect(!seen.block);
 }
 
 test "chat display: the words are the thread, the work between them is one line right under them" {

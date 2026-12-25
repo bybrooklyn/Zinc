@@ -23,6 +23,7 @@ const ground_zig = @import("ground.zig");
 const dots_zig = @import("dots.zig");
 const rules = @import("rules.zig");
 const npm = @import("rules_npm.zig");
+const hot = @import("hot.zig");
 const NpmBox = @import("npm_box.zig").Box;
 const Held = @import("../../tools/held.zig").Held;
 const hooks_zig = @import("hooks.zig");
@@ -643,9 +644,11 @@ pub const Coder = struct {
                 if (sink.denied) |f| try f(sink.ctx, first, if (x.why.len > 0) x.why else "Zinc is set to Manual: it asks before each command.");
                 return .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ x.why, if (x.why.len > 0) " " else "", nobody }), .summary = "Not run" };
             }
-            // all of it, however long, above the question
-            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", try plainly.of(a, cmd) }), "");
-            switch (try c.question(a, "run_command", .{ .why = x.why, .always = try std.mem.join(a, ", ", x.keys), .logins = outside }, sink)) {
+            // all of it, however long, with the question; letters that do not show are written out, and then no word is bold
+            const shown = try plainly.of(a, cmd);
+            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", shown }), "");
+            const h: hot.Hot = if (x.why.len > 0 and shown.ptr == cmd.ptr) try hot.find(a, &c.where(!outside), cmd, outside) else .{};
+            switch (try c.question(a, "run_command", .{ .ask = h.title, .why = if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else x.why, .always = try std.mem.join(a, ", ", x.keys), .logins = outside, .cmd = shown, .hot = h.words }, sink)) {
                 .yes => {},
                 .always => for (x.keys) |k| if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch {},
                 .no => |w| return .{ .ok = false, .text = w orelse "The user said no to this command. Ask what they want instead, or do it another way.", .summary = "Not run" },
@@ -910,8 +913,12 @@ pub const Coder = struct {
             const j: judge.Answer = if (g.installs and npm.registry(host)) .{ .allow = true } else try g.c.judged(g.a, g.cmd, host, g.doing, g.sink);
             var yes = j.allow;
             if (!yes and g.sink.approve != null) {
-                if (g.sink.diff) |f| try f(g.sink.ctx, try std.fmt.allocPrint(g.a, "Let this command reach {s}, after {s}:\n{s}", .{ try plainly.of(g.a, host), if (g.c.web) "text from the web came into this chat" else "files from outside the project were read", try plainly.of(g.a, g.cmd) }), "");
-                yes = try g.c.question(g.a, "run_command", .{ .why = j.why, .always = "" }, g.sink) != .no;
+                const shown = try plainly.of(g.a, g.cmd);
+                const to = try plainly.of(g.a, host);
+                if (g.sink.diff) |f| try f(g.sink.ctx, try std.fmt.allocPrint(g.a, "Let this command reach {s}, after {s}:\n{s}", .{ to, if (g.c.web) "text from the web came into this chat" else "files from outside the project were read", shown }), "");
+                const from: []const u8 = if (g.c.web) "Text from the web came into this chat. " else "It read files from outside the project. ";
+                const at = if (std.mem.indexOf(u8, shown, to)) |i| [2]u32{ @intCast(i), @intCast(i + to.len) } else [2]u32{ 0, 0 };
+                yes = try g.c.question(g.a, "run_command", .{ .ask = try std.fmt.allocPrint(g.a, "Let this command reach {s}?", .{to}), .why = try std.mem.concat(g.a, u8, &.{ from, j.why }), .yes = "Let it", .no = "Do not let it", .always = "", .cmd = shown, .hot = &[_][2]u32{at} }, g.sink) != .no;
             }
             g.shut = g.shut or (!yes and g.c.forProgram() and npm.registry(host));
             if (!yes and g.sink.approve == null) if (g.sink.denied) |f| try f(g.sink.ctx, headline(g.cmd, g.c.project.root), try std.fmt.allocPrint(g.a, "It may not reach {s}: something could be sent there.", .{host}));
@@ -927,11 +934,11 @@ pub const Coder = struct {
 
     const Said = union(enum) { yes, always, no: ?[]const u8 }; // no: in the user's words
 
-    /// `args`: why, what "always" covers ("": it is not offered), and whether it is for outside.
+    /// `args`: an asks.zig `Say`: why, what "always" covers ("": it is not offered), the command, ...
     pub fn question(c: *Coder, a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
         const f = sink.approve orelse return .{ .no = null }; // nobody there to ask
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
-        const d = try f(sink.ctx, if (args.always.len == 0) once else name, try std.json.Stringify.valueAlloc(a, args, .{}), "");
+        const d = try f(sink.ctx, if (args.always.len == 0) once else name, try std.json.Stringify.valueAlloc(a, args, .{}), @import("turn.zig").ours);
         c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
         if (std.mem.eql(u8, d, "allow")) return .yes;
         if (std.mem.eql(u8, d, "always")) return if (args.always.len > 0) .always else .yes;
@@ -1138,6 +1145,9 @@ test {
     _ = judge;
     _ = ground_zig;
     _ = @import("near.zig");
+    _ = hot;
+    _ = @import("asks.zig");
+    _ = @import("block.zig");
     _ = dots_zig;
     _ = @import("own_home.zig");
     _ = allowed;
