@@ -466,6 +466,17 @@ pub fn dropLong(d: *Dev) void {
 /// run for one chain of any length longRows gave. Its logits stay as the final mix: head
 /// makes them, before keep.
 pub fn runLong(m: *const Model, st: *State, d: *Dev, tokens: []const u32) !void {
+    return runWide(m, st, d, tokens, false);
+}
+
+/// runLong for tokens that all stay (a prompt's): the GDN states advance on the way, with the
+/// kernels of a prompt's chunk, so keep has no second pass to run. After an error they are half
+/// advanced: the host's are the ones to go on from.
+pub fn runSure(m: *const Model, st: *State, d: *Dev, tokens: []const u32) !void {
+    return runWide(m, st, d, tokens, true);
+}
+
+fn runWide(m: *const Model, st: *State, d: *Dev, tokens: []const u32, sure: bool) !void {
     for (tokens) |t| if (t >= m.cfg.vocab_size) return error.TokenOutOfRange;
     const v = d.vfw orelse return error.RoundTooLong;
     if (tokens.len > v.cap or tokens.len < 2) return error.RoundTooLong;
@@ -474,6 +485,7 @@ pub fn runLong(m: *const Model, st: *State, d: *Dev, tokens: []const u32) !void 
     v.n = tokens.len;
     v.head_lo = 0;
     try v.save(d, st, try gdn_tree.word(&.{tokens.len}));
+    if (sure) v.tree = null;
     const profile = st.decode_profile;
     st.decode_profile = null;
     defer st.decode_profile = profile;
@@ -553,6 +565,7 @@ pub fn keep(m: *const Model, st: *State, d: *Dev, si: usize, tokens: []const u32
     defer if (hal.metal) hal.Backend.atWork(false);
     const v = cur(d);
     std.debug.assert(si < v.n_segs and n >= 1 and n <= v.seg_len[si]);
+    std.debug.assert(!v.long or v.tree != null or n == v.n); // (runSure: all of it)
     const c = &m.cfg;
     const P = v.p0 + n;
     const gsz = c.idx_group;

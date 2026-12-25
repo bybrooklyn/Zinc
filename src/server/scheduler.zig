@@ -866,9 +866,11 @@ pub const Scheduler = struct {
         const t_pf = now(s.io);
         // an exact retry (fed == the whole prompt): the head over the restored state
         // samples the first token; no prefill runs and no chunk mark is left
-        const fed: @TypeOf(s.model.prefillFed(&ss.st, t.prompt[t.fed..end], last, null, sink)) =
+        const fed: anyerror!?[]const f32 =
             if (t.exact and t.fed == t.prompt.len)
                 s.model.headLogits(&ss.st, null)
+            else if (alone and last)
+                @import("short_read.zig").feed(s, t, t.prompt[t.fed..end], sink)
             else
                 s.model.prefillFed(&ss.st, t.prompt[t.fed..end], last, null, sink);
         if (alone) s.cache.cost.noteTps(end - t.fed, now(s.io) -% t_pf);
@@ -1603,6 +1605,7 @@ fn now(io: std.Io) u64 {
 test {
     _ = @import("scheduler_test.zig");
     _ = @import("defer_sched_test.zig");
+    _ = @import("short_read_test.zig");
     _ = @import("once_sched_test.zig");
     _ = @import("grow_points_test.zig");
     _ = @import("stop_sched_test.zig");

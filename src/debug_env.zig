@@ -416,6 +416,11 @@ pub fn exact() bool {
     return read("ZINC_EXACT", bool, switchedOn);
 }
 
+/// Short reads as one round of decode, up to so many tokens (server/short_read.zig).
+pub fn shortRead() usize {
+    return read("ZINC_SHORT_READ", usize, integer(usize, 0));
+}
+
 pub fn pfGsel() bool {
     return read("ZINC_PF_GSEL", bool, notZero);
 }
