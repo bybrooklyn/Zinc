@@ -281,6 +281,7 @@ pub fn persist(c: *Chat) !void {
     }
     sent.sync(c);
     if (wrong) |e| return e;
+    if (c.recovered > 0) @import("journal.zig").taken(c);
 }
 
 fn firstWords(cv: convo_zig.Convo) []const u8 {

@@ -952,6 +952,36 @@ test "journal: a window that opens a chat in the middle of another's exchange le
     try std.testing.expectEqual(@as(usize, 0), f.recovered); // once
 }
 
+test "journal: what a killed chat left comes back once, also when the next one is killed before its first step" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const saved = @import("saved.zig");
+    const journal = @import("journal.zig");
+    var b: Bare = undefined;
+    try b.init();
+    defer b.deinit();
+    var c = b.chat();
+    defer c.deinit();
+    try Bare.say(&c, .user, "one");
+    try c.persist();
+    const id = try b.ar.allocator().dupe(u8, c.conv_id.?);
+    try Bare.say(&c, .assistant, "a step");
+    journal.step(&c, 1);
+    c.live.?.leave(&c); // killed
+    c.journaled = 0;
+    var d = b.chat();
+    defer d.deinit();
+    try saved.resumeFrom(&d, id);
+    try std.testing.expectEqual(@as(usize, 1), d.recovered);
+    try Bare.say(&d, .user, "go on");
+    try d.persist(); // and killed while it waits for the answer
+    var e = b.chat();
+    defer e.deinit();
+    try saved.resumeFrom(&e, id);
+    try std.testing.expectEqual(@as(usize, 0), e.recovered);
+    try e.persist();
+    try std.testing.expectEqualStrings("one\na step\ngo on\n", try b.stored(id));
+}
+
 test "text from a pipe beside the task is not the user's wish" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
