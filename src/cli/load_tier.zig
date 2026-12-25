@@ -16,7 +16,10 @@ pub fn setup(io: std.Io, m: *const engine.Model, bytes: []const u8, out: *std.Io
     if (std.c.getenv("ZINC_XTIER")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return;
     const layers = try std.heap.page_allocator.alloc(engine.bpx.Layer, m.layers.len);
     for (layers, m.layers) |*d, l| d.* = l.moe.bp orelse return;
-    if (paged) return filePages(io, layers, bytes, out);
+    if (paged) {
+        xtier.look.start(m);
+        return filePages(io, layers, bytes, out);
+    }
     const mapped = std.mem.eql(u8, load.experts_mode, "mapped");
     const copied = std.mem.eql(u8, load.experts_mode, "ram") and engine.warm.total_bytes == bytes.len; // in place
     if (!mapped and !copied) return;

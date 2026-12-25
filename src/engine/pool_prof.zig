@@ -76,7 +76,7 @@ pub fn report(what: []const u8) void {
         });
         r.* = .{ .func = r.func };
     }
-    since = t;
+    since = os.monoNs();
 }
 
 fn ms(ns: u64) f64 {
