@@ -64,7 +64,8 @@ if grep -qE "$pred" build.zig.zon; then ok "predicate accepts this repo's build.
 # --- 2: a folder that names itself .zinc is built only when the user asks (#117)
 # (the whole install.sh in a throwaway HOME; curl, git, zig and bun are stubs, no network)
 mkdir -p "$tmp/stub" "$tmp/zinc/scripts"
-printf '#!/bin/sh\nexit 1\n' | tee "$tmp/stub/curl" "$tmp/stub/git" "$tmp/stub/bun" >/dev/null
+printf '#!/bin/sh\nexit 1\n' | tee "$tmp/stub/git" "$tmp/stub/bun" >/dev/null
+printf '#!/bin/sh\nprintf 404\nexit 22\n' > "$tmp/stub/curl" # no release: on to the source build
 printf '#!/bin/sh\n[ "$1" = version ] && echo 0.17.1 && exit 0\npwd >> "$BUILT"\nmkdir -p zig-out/bin && printf "#!/bin/sh\\n" > zig-out/bin/zn\n' > "$tmp/stub/zig"
 printf '#!/bin/sh\npwd >> "$BUILT"\n' > "$tmp/zinc/scripts/get-ui.sh"
 chmod +x "$tmp"/stub/* "$tmp/zinc/scripts/get-ui.sh"
@@ -139,6 +140,9 @@ awk '/^  build:/{b=1} /^  install-test:/{b=0} b' .github/workflows/release.yml |
 [ "$(grep -c "installed \"\$out\"" .github/workflows/release.yml)" -ge 2 ] && ok "install-test checks both curl | bash runs" || bad "install-test checks only one curl | bash run"
 grep -q '^permissions:' .github/workflows/ci.yml && ok "ci.yml sets workflow-level permissions" || bad "ci.yml lacks workflow permissions"
 grep -A1 '^permissions:' .github/workflows/ci.yml | grep -q 'contents: read' && ok "ci.yml permissions are contents: read" || bad "ci.yml permissions are not contents: read"
+
+# --- the whole installer against a made-up release
+bash tools/install_test.sh || failures=$((failures + 1))
 
 echo
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)" >&2; exit 1; fi
