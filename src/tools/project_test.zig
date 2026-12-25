@@ -410,3 +410,16 @@ test "project: a refusal says what to do instead" {
     try f.setLength(io, 17 << 20);
     try has((try b.p.read(a, "huge.log", 1, 10)).text, "Use a command on it");
 }
+
+test "project: on Windows a path of the project in full counts, with either slash and in any case" {
+    if (!win) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.a();
+    try b.put("src/a.txt", "one\n");
+    const slash = try std.mem.replaceOwned(u8, a, b.p.root, "\\", "/");
+    for ([_][]const u8{ "src\\a.txt", try std.mem.concat(a, u8, &.{ slash, "/SRC/a.txt" }), try std.mem.concat(a, u8, &.{ try std.ascii.allocLowerString(a, b.p.root), "\\src\\a.txt" }) }) |p| try has((try b.p.read(a, p, 0, 100)).text, "one");
+    for ([_][]const u8{ slash, ".\\" }) |p| try has((try b.p.read(a, p, 0, 100)).text, "src/");
+    for ([_][]const u8{ "C:\\Windows\\win.ini", "\\\\box\\share\\x", "src\\a.txt::$DATA", "..\\x" }) |p| try testing.expect(!(try b.p.read(a, p, 0, 100)).ok);
+}

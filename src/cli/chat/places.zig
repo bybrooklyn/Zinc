@@ -35,6 +35,8 @@ const mac_logins = [_][]const u8{
     "Library/Application Support/gcloud",   "Library/Group Containers",
 };
 const mac = builtin.os.tag == .macos;
+const win = builtin.os.tag == .windows;
+const on_win = @import("places_win.zig");
 
 pub const Places = struct {
     io: std.Io,
@@ -49,6 +51,7 @@ pub const Places = struct {
 
     /// The real path behind `path` as seen from `base`; null: it cannot be told.
     pub fn real(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!?[]const u8 {
+        if (win) return on_win.real(p.io, a, base, path);
         var at: []const u8 = if (std.fs.path.isAbsolute(path)) "/" else base;
         var there = true; // `at` exists
         var rest: std.ArrayList([]const u8) = .empty; // the last one is next
@@ -102,14 +105,18 @@ pub const Places = struct {
     }
 
     pub fn of(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!Place {
+        if (win and std.ascii.eqlIgnoreCase(path, "nul")) return .inside;
         const r = plainName(try p.real(a, base, path) orelse return .unclear) orelse return .secret;
+        if (win and on_win.shut(r)) return .secret;
         if (isSecret(r)) return .secret;
         if ((!p.ground and within(r, p.root)) or within(r, if (mac) "/private/tmp" else "/tmp")) return .inside;
         if (p.home.len > 0 and within(r, p.home)) {
             if (r.len == p.home.len) return .above;
             const top = r[p.home.len + 1 ..];
             for ([_][]const u8{ ".local/share/Steam/steamapps", ".local/bin", ".local/lib", ".cargo/bin", ".cargo/registry", ".rustup/toolchains", ".nvm/versions", ".pyenv/versions" }) |d| if (within(top, d)) return .plain; // programs, not their settings
+            if (win) for (on_win.programs) |d| if (within(top, d)) return .plain;
             for (logins) |d| if (within(top, d) or within(d, top)) return .login; // (or a folder over one)
+            if (win) for (on_win.logins) |d| if (within(top, d)) return .login;
             if (mac) for (mac_logins) |d| if (within(top, d) or within(d, top)) return .login;
             for ([_][]const u8{ "snap", "Library", "AppData" }) |d| if (within(top, d)) return .hidden; // programs' own data
             return if (top[0] == '.') .hidden else .plain;
@@ -183,21 +190,27 @@ test "places: macOS' other names for a file" {
 }
 
 pub fn within(p: []const u8, dir: []const u8) bool {
+    if (win) return on_win.within(p, dir);
     const d = if (dir.len > 1) std.mem.trimEnd(u8, dir, "/") else dir;
     return std.mem.startsWith(u8, p, d) and (p.len == d.len or p[d.len] == '/' or std.mem.eql(u8, d, "/"));
 }
 
+/// A folder of Windows itself. (Those of the others are known by their names, near.zig.)
+pub fn ofSystem(p: []const u8) bool {
+    return win and on_win.ofSystem(p);
+}
+
 /// Names that hold a login wherever they are.
 pub fn isSecret(path: []const u8) bool {
-    var it = std.mem.tokenizeScalar(u8, path, '/');
+    var it = std.mem.tokenizeAny(u8, path, if (win) "/\\" else "/");
     var name: []const u8 = "";
     while (it.next()) |x| {
         name = x;
         for ([_][]const u8{ ".ssh", ".aws", ".gnupg", ".kube", ".azure", ".password-store", ".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".vault-token", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "provider-keys.json" }) |s| if (std.ascii.eqlIgnoreCase(x, s)) return true;
     }
-    if (std.mem.endsWith(u8, path, "/.git/config")) return true; // a token can be in an address
-    if (std.mem.startsWith(u8, name, ".env") and (name.len == 4 or name[4] == '.')) {
-        for ([_][]const u8{ ".example", ".sample", ".template", ".dist" }) |s| if (std.mem.endsWith(u8, name, s)) return false;
+    if (std.mem.endsWith(u8, path, "/.git/config") or (win and std.mem.endsWith(u8, path, "\\.git\\config"))) return true; // a token can be in an address
+    if (std.ascii.startsWithIgnoreCase(name, ".env") and (name.len == 4 or name[4] == '.')) {
+        for ([_][]const u8{ ".example", ".sample", ".template", ".dist" }) |s| if (std.ascii.endsWithIgnoreCase(name, s)) return false;
         return true;
     }
     for ([_][]const u8{ ".pem", ".key", ".p12", ".pfx", ".kdbx", ".jks", ".keystore", ".ovpn" }) |s| if (std.ascii.endsWithIgnoreCase(name, s)) return true;
@@ -210,6 +223,10 @@ pub fn isSecret(path: []const u8) bool {
     var words = std.mem.tokenizeAny(u8, bare[0..dot], "-_ ");
     while (words.next()) |x| for ([_][]const u8{ "token", "tokens", "secret", "secrets", "credential", "credentials", "password", "passwords", "passwd", "apikey", "netrc" }) |s| if (std.ascii.eqlIgnoreCase(x, s)) return !std.mem.eql(u8, path, if (mac) "/private/etc/passwd" else "/etc/passwd") and !std.mem.eql(u8, path, "/etc/passwd");
     return false;
+}
+
+test {
+    _ = on_win;
 }
 
 test "places: by name and by where links lead" {

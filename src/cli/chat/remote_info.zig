@@ -8,9 +8,9 @@ const count = @import("stats.zig").count;
 
 /// "~/code/app": a path under HOME said shorter.
 pub fn short(buf: []u8, path: []const u8) []const u8 {
-    const home = std.mem.span(std.c.getenv("HOME") orelse "");
+    const home = @import("../../config.zig").userHome(std.mem.span(@import("../../sys/pc.zig").c.getenv("HOME") orelse ""));
     if (home.len > 1 and std.mem.eql(u8, path, home)) return "~";
-    const in = home.len > 1 and std.mem.startsWith(u8, path, home) and path.len > home.len and path[home.len] == '/';
+    const in = home.len > 1 and std.mem.startsWith(u8, path, home) and path.len > home.len and std.fs.path.isSep(path[home.len]);
     return if (in) std.fmt.bufPrint(buf, "~{s}", .{path[home.len..]}) catch path else path;
 }
 

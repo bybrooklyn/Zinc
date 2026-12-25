@@ -111,7 +111,8 @@ const Walk = struct {
     fn start(w: *Walk, root: Dir, root_path: []const u8, path: []const u8) !void {
         var rel = std.mem.trim(u8, path, " \t\r\n");
         if (std.fs.path.isAbsolute(rel)) {
-            if (!std.mem.startsWith(u8, rel, root_path)) return error.BadPath;
+            const in = if (@import("builtin").os.tag == .windows) @import("../cli/chat/places_win.zig").within(rel, root_path) else std.mem.startsWith(u8, rel, root_path);
+            if (!in) return error.BadPath;
             rel = std.mem.trimStart(u8, rel[root_path.len..], "/\\");
         }
         rel = std.mem.trimEnd(u8, rel, "/\\");

@@ -21,6 +21,10 @@ const Sink = @import("turn.zig").Sink;
 const Result = tool.Result;
 const Allocator = std.mem.Allocator;
 
+const win = builtin.os.tag == .windows;
+const slashes = if (win) "/\\" else "/";
+const quote = if (win) "''" else "'\\''"; // a ' in '...', as the shell there takes it
+
 const max_rooms = 32;
 const max_rules = 12 << 10;
 
@@ -167,7 +171,7 @@ pub const Ground = struct {
             const to = if (top) null else try g.room(c, a, full_);
             if (to == null) g.spot = full_;
             // (in the sandbox ~ is another folder)
-            try o.put(a, "command", .{ .string = try std.fmt.allocPrint(a, "cd '{s}'{s}", .{ try std.mem.replaceOwned(u8, a, full_, "'", "'\\''"), cmd[l.end..] }) });
+            try o.put(a, "command", .{ .string = try std.fmt.allocPrint(a, "cd '{s}'{s}", .{ try std.mem.replaceOwned(u8, a, full_, "'", quote), cmd[l.end..] }) });
             x.args = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = o }, .{});
             const moved = (top or to != null) and to != g.now;
             if (moved) g.now = to;
@@ -203,7 +207,7 @@ pub const Ground = struct {
 
     fn inRoom(r: *const Room, path: []const u8) []const u8 {
         if (!places.within(path, r.project.root)) return path;
-        const s = std.mem.trimStart(u8, path[r.project.root.len..], "/");
+        const s = std.mem.trimStart(u8, path[r.project.root.len..], slashes);
         return if (s.len > 0) s else ".";
     }
 
@@ -223,10 +227,10 @@ pub const Ground = struct {
     /// and says utils/x now). Null: it cannot be told.
     fn full(g: *Ground, c: *Coder, a: Allocator, p: []const u8) !?[]const u8 {
         const at = c.where(false);
-        if (p.len > 0 and p[0] == '~' and (p.len == 1 or p[1] == '/')) return at.real(a, "/", try std.mem.concat(a, u8, &.{ c.home, p[1..] }));
+        if (p.len > 0 and p[0] == '~' and (p.len == 1 or std.fs.path.isSep(p[1]))) return at.real(a, "/", try std.mem.concat(a, u8, &.{ c.home, p[1..] }));
         if (std.fs.path.isAbsolute(p)) return at.real(a, "/", p);
         if (g.now) |r| {
-            const first = std.mem.sliceTo(p, '/');
+            const first = p[0 .. std.mem.indexOfAny(u8, p, slashes) orelse p.len];
             if (try at.exists(a, &.{ r.project.root, first }) or !try at.exists(a, &.{ g.root, first })) return at.real(a, r.project.root, p);
         }
         return at.real(a, g.root, p);
@@ -427,7 +431,7 @@ pub const Ground = struct {
         if (!places.within(f, g.root) or f.len == g.root.len) return try g.refuse(c, a, f);
         const at = c.where(false);
         const kind = try at.of(a, "/", f);
-        path.* = std.mem.trimStart(u8, f[g.root.len..], "/");
+        path.* = std.mem.trimStart(u8, f[g.root.len..], slashes);
         if (kind == .plain) return g.other(c, a, f, sink);
         if (kind != .secret) switch (dots_zig.own(c.home, f)) {
             .no => {},
@@ -635,11 +639,11 @@ pub fn lead(a: Allocator, cmd: []const u8, home: []const u8) !?struct { to: []co
     // (`cd x || y`, `cd x | y`, `cd x &`: no plain way there)
     if (rest.len > 0 and rest[0] != ';' and rest[0] != '\n' and !std.mem.startsWith(u8, rest, "&&")) return null;
     if (to.len == 0) return if (q == 0) .{ .to = home, .end = i } else null;
-    if (q != '\'') for ([_][]const u8{ "$HOME", "${HOME}" }) |h| if (std.mem.startsWith(u8, to, h) and (to.len == h.len or to[h.len] == '/')) {
+    if (q != '\'') for ([_][]const u8{ "$HOME", "${HOME}" }) |h| if (std.mem.startsWith(u8, to, h) and (to.len == h.len or std.fs.path.isSep(to[h.len]))) {
         to = try std.mem.concat(a, u8, &.{ home, to[h.len..] });
     };
     if (q != 0 and to[0] == '~') return null; // a folder of that name
-    if (to[0] == '-' or std.mem.indexOfAny(u8, to, if (q == '\'') "\x00" else "$`\\*?[{\x00") != null) return null;
+    if (to[0] == '-' or std.mem.indexOfAny(u8, to, if (q == '\'') "\x00" else if (win) "$`*?[{\x00" else "$`\\*?[{\x00") != null) return null;
     return .{ .to = to, .end = i };
 }
 
@@ -649,8 +653,8 @@ pub fn straight(a: Allocator, cmd: []const u8, home: []const u8) ![]const u8 {
     const l = try lead(a, cmd, home) orelse return cmd;
     const said = cmd[0..l.end];
     if (home.len < 2 or (std.mem.indexOfScalar(u8, said, '~') == null and std.mem.indexOf(u8, said, "HOME") == null)) return cmd;
-    const to = if (l.to[0] != '~') l.to else if (l.to.len == 1 or l.to[1] == '/') try std.mem.concat(a, u8, &.{ home, l.to[1..] }) else return cmd;
-    return std.fmt.allocPrint(a, "cd '{s}'{s}", .{ try std.mem.replaceOwned(u8, a, to, "'", "'\\''"), cmd[l.end..] });
+    const to = if (l.to[0] != '~') l.to else if (l.to.len == 1 or std.fs.path.isSep(l.to[1])) try std.mem.concat(a, u8, &.{ home, l.to[1..] }) else return cmd;
+    return std.fmt.allocPrint(a, "cd '{s}'{s}", .{ try std.mem.replaceOwned(u8, a, to, "'", quote), cmd[l.end..] });
 }
 
 test "a command that begins with a cd into the home has the folder's whole path" {
@@ -673,7 +677,7 @@ pub fn veil(a: Allocator, at: *const places.Places, cmd: []const u8) ![]const u8
     var out: std.ArrayList(u8) = .empty;
     var n: usize = 0;
     next: for (try rules.veiled(a, at, cmd)) |x| {
-        const rel = std.mem.trimStart(u8, x[at.home.len..], "/");
+        const rel = std.mem.trimStart(u8, x[at.home.len..], slashes);
         for (@import("own_home.zig").caches) |c| if (rel.len > 0 and places.within(rel, c)) continue :next; // the sandbox has its own
         n += 1;
         if (n <= 6) try out.print(a, "{s}{s}", .{ if (n > 1) ", " else "", if (rel.len == 0) "~ as a whole" else try near.short(a, at.home, x) });

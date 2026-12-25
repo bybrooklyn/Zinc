@@ -281,7 +281,7 @@ fn plain(a: Allocator, s: []const u8) ![]const u8 {
         const p = std.Uri.percentDecodeInPlace(try a.dupe(u8, rest[from..]));
         return if (win and p.len > 2 and p[2] == ':') p[1..] else p;
     }
-    if (std.mem.startsWith(u8, s, "~/")) if (libc.getenv("HOME")) |h| return std.mem.concat(a, u8, &.{ std.mem.span(h), s[1..] });
+    if (s.len > 1 and s[0] == '~' and std.fs.path.isSep(s[1])) if (libc.getenv("HOME")) |h| return std.mem.concat(a, u8, &.{ @import("../../config.zig").userHome(std.mem.span(h)), s[1..] });
     return s;
 }
 
