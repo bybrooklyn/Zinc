@@ -10,14 +10,14 @@ const xtier = @import("xtier.zig");
 const all = std.math.maxInt(u64);
 
 /// An empty tier over the experts file (5 layers x 8 experts).
-const Fix = struct {
+pub const Fix = struct { // (xpaged_test.zig too)
     arena: std.heap.ArenaAllocator,
     ck: mz.Checkpoint,
     model: mz.Model,
     tmp: testing.TmpDir,
     t: *xtier.Tiers,
 
-    fn init(f: *Fix) !void {
+    pub fn init(f: *Fix) !void {
         const gpa = testing.allocator;
         const rt = @import("rot_test.zig");
         f.arena = .init(gpa);
@@ -44,7 +44,7 @@ const Fix = struct {
         f.t.max_hot = f.t.counts.len;
     }
 
-    fn deinit(f: *Fix) void {
+    pub fn deinit(f: *Fix) void {
         f.t.setBudget(0); // the file mapping back before the checkpoint unmaps it
         f.t.destroy(testing.allocator);
         f.model.deinit();
@@ -74,11 +74,11 @@ const Fix = struct {
         return error.NoFourAlike;
     }
 
-    fn route(f: *Fix, i: usize, uses: u32) void {
+    pub fn route(f: *Fix, i: usize, uses: u32) void {
         f.t.counts[i].store(uses, .monotonic);
     }
 
-    fn nhot(f: *Fix) usize {
+    pub fn nhot(f: *Fix) usize {
         var k: usize = 0;
         for (f.t.hot) |h| k += @intFromBool(h);
         return k;

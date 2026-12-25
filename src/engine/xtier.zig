@@ -2,7 +2,8 @@
 //! anonymous memory in place (warm.moveChunk), the rest stay file-mapped and fault in from
 //! the SSD when routed (the prefetcher, ZINC_PREFETCH=1, reads them ahead). Every address
 //! stays valid and reads the same bytes, so outputs are unchanged. setBudget(0) gives all
-//! the copied RAM back (idle, pause); a larger budget brings the hottest back. Linux only.
+//! the copied RAM back (idle, pause); a larger budget brings the hottest back. Linux only; where
+//! CPU and GPU share one memory the same tier holds file pages instead of copies (xpaged.zig).
 const std = @import("std");
 const linux = std.os.linux;
 const bpx = @import("bpx.zig");
@@ -10,6 +11,7 @@ const prefetch = @import("prefetch.zig");
 const filemap = @import("filemap.zig");
 const wn_mod = @import("willneed.zig");
 const warm = @import("warm.zig");
+const xpaged = @import("xpaged.zig");
 const os = @import("../sys/os.zig");
 
 pub const Tiers = struct {
@@ -52,6 +54,8 @@ pub const Tiers = struct {
     /// Routed uses over which a score halves: a clock of uses, not of time, so an idle
     /// server keeps its history (half_per_expert uses an expert).
     half_uses: f64 = 1,
+    /// Set: no copies, the tier is the file's own pages (a Mac).
+    paged: ?*xpaged.Paged = null,
 
     pub fn create(gpa: std.mem.Allocator, layers: []const bpx.Layer, span: []const u8, budget: u64, all_hot: bool) !*Tiers {
         const ne = layers[0].gu.len;
@@ -100,6 +104,7 @@ pub const Tiers = struct {
     /// /proc/self/maps (12 ms at 60K mappings) is skipped when the limit is far above all
     /// the tier could add.
     fn mapRoom(t: *const Tiers) isize {
+        if (t.paged != null) return std.math.maxInt(isize); // (nothing is mapped anew)
         const lim = if (t.map_max > 0) t.map_max else sysMaxMaps();
         if (t.map_max == 0 and lim >= maps_per_expert * t.hot.len + (64 << 10)) return std.math.maxInt(isize);
         const now = mapCount() orelse return min_room;
@@ -123,6 +128,7 @@ pub const Tiers = struct {
         gpa.free(t.in_vram);
         gpa.free(t.expert_bytes);
         gpa.free(t.wn_cache);
+        if (t.paged) |p| p.destroy(gpa);
         if (t.wn_owned) if (t.willneed_shards) |s| std.heap.page_allocator.free(s);
         gpa.destroy(t);
     }
@@ -144,6 +150,7 @@ pub const Tiers = struct {
         const ne = t.layers[0].gu.len;
         for (sel) |e| if (e < ne) {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);
+            t.passing(li * ne + e);
             if (t.willneed and !@atomicLoad(bool, &t.hot[li * ne + e], .monotonic) and t.wnAllowed(li, e)) t.willNeed(li, e);
         };
     }
@@ -156,13 +163,20 @@ pub const Tiers = struct {
         const ne = t.layers[0].gu.len;
         if (e >= ne) return;
         _ = t.pfcounts[li * ne + e].fetchAdd(1, .monotonic);
+        t.passing(li * ne + e);
         // the cold read still starts at route time (coldread_bench measures it here)
         if (t.willneed and !@atomicLoad(bool, &t.hot[li * ne + e], .monotonic) and t.wnAllowed(li, e)) t.willNeed(li, e);
+    }
+
+    /// Expert i is read from the file for this use: its pages go back later (xpaged).
+    fn passing(t: *Tiers, i: usize) void {
+        if (t.paged) |p| if (!@atomicLoad(bool, &t.hot[i], .monotonic)) p.touch(i, t.expert_bytes[i]);
     }
 
     /// Whether route-time WILLNEED may read expert `e` of layer `li`: its file pieces'
     /// verdicts (willneed.zig), probed once per piece and cached per expert.
     fn wnAllowed(t: *Tiers, li: usize, e: u32) bool {
+        if (os.darwin) return true; // (its madvise never waits for the read)
         const ix = li * t.layers[0].gu.len + e;
         if (t.willneed_shards) |s| return ix < s.len and s[ix];
         if (ix >= t.wn_cache.len) return true;
@@ -240,7 +254,7 @@ pub const Tiers = struct {
     pub fn setBudget(t: *Tiers, budget: u64) void {
         _ = warm.moving.fetchAdd(1, .acq_rel); // no page-lock may start over pages moving
         defer _ = warm.moving.fetchSub(1, .acq_rel);
-        t.budget.store(budget, .release);
+        t.budget.store(if (t.paged) |p| p.ask(budget) else budget, .release);
         while (!t.mu.tryLock()) std.Thread.yield() catch {};
         defer t.mu.unlock();
         if (t.span.len > 0 and budget == 0) return t.whole(false);
@@ -260,6 +274,7 @@ pub const Tiers = struct {
     }
 
     fn whole(t: *Tiers, hot: bool) void {
+        if (t.paged) |p| return xpaged.whole(t, p, hot);
         const lo, const hi = interior(t.span);
         const ok = if (hot) warm.swapIn(t.span) else hi <= lo or unmove(lo, hi - lo);
         if (!ok) { // cut short: what moved goes back, or it would stay in RAM uncounted
@@ -308,7 +323,7 @@ pub const Tiers = struct {
 
     /// round, copying only until the monotonic clock reads `until`.
     fn roundUntil(t: *Tiers, max_move: u64, until: u64) void {
-        if (!os.linux) return;
+        if (!os.linux and t.paged == null) return;
         // A whole copy shrinks by dropping its coldest, which reads nothing. Only where the
         // holes would pass the mapping limit does it start from none: every expert kept is
         // then read from the file again, 18 s for half the model on a slow SSD.
@@ -394,6 +409,7 @@ pub const Tiers = struct {
     }
 
     fn apply(t: *Tiers, i: usize, hot: bool) bool {
+        if (t.paged) |p| return xpaged.apply(t, p, i, hot);
         if (!os.linux) return false;
         const ne = t.layers[0].gu.len;
         var rs: [4][]const u8 = undefined;
@@ -424,7 +440,9 @@ pub const Tiers = struct {
     pub fn json(t: *const Tiers, w: *std.Io.Writer) !void {
         var nh: usize = 0;
         for (t.hot) |*h| nh += @intFromBool(@atomicLoad(bool, h, .monotonic)); // unlocked
-        try w.print("{{\"resident_mb\":{d},\"budget_mb\":{d},\"hot\":{d},\"experts\":{d},\"max_hot\":{d},\"map_capped\":{},\"moves\":{d},\"drops\":{d}}}", .{ t.resident.load(.acquire) >> 20, t.budget.load(.acquire) >> 20, nh, t.hot.len, t.max_hot, @atomicLoad(bool, &t.map_capped, .monotonic), @atomicLoad(u64, &t.moves, .monotonic), @atomicLoad(u64, &t.drops, .monotonic) });
+        try w.print("{{\"resident_mb\":{d},\"budget_mb\":{d},\"hot\":{d},\"experts\":{d},\"max_hot\":{d},\"map_capped\":{},\"moves\":{d},\"drops\":{d}", .{ t.resident.load(.acquire) >> 20, t.budget.load(.acquire) >> 20, nh, t.hot.len, t.max_hot, @atomicLoad(bool, &t.map_capped, .monotonic), @atomicLoad(u64, &t.moves, .monotonic), @atomicLoad(u64, &t.drops, .monotonic) });
+        if (t.paged) |p| try w.print(",\"file_pages\":true,\"passing_mb\":{d}", .{p.cold.load(.monotonic) >> 20});
+        try w.writeAll("}");
     }
 };
 
@@ -546,18 +564,28 @@ pub fn stop() void {
     t.mu.unlock();
 }
 
+/// A paged tier's window is over its size: the driver does not wait out its period.
+fn passed() bool {
+    const t = current orelse return false;
+    return if (t.paged) |p| p.over() else false;
+}
+
 fn drive(period_ms: u64) void {
     _ = @import("../gov/prio.zig").set(.helper);
     while (!stopping.load(.acquire)) {
         // slice the sleep: stop() joins this thread and must not wait out the period
         var slept: u64 = 0;
-        while (slept < period_ms and !stopping.load(.acquire)) {
+        while (slept < period_ms and !stopping.load(.acquire) and (slept == 0 or !passed())) {
             const step = @min(period_ms - slept, 20);
             var ts: std.c.timespec = .{ .sec = 0, .nsec = @intCast(step * @as(u64, 1_000_000)) };
             _ = std.c.nanosleep(&ts, &ts);
             slept += step;
         }
         const t = current orelse continue;
+        if (t.paged) |p| {
+            xpaged.tick(t, p, slept >= period_ms);
+            continue;
+        }
         if (warm.busy()) continue;
         t.rebalance(round_bytes); // cheap with nothing to do: no route since, or no room
     }
@@ -582,6 +610,7 @@ pub fn noteDecode(l: bpx.Layer, e: u32) void {
 test {
     _ = @import("xtier_test.zig");
     _ = @import("xtier_round_test.zig");
+    _ = xpaged;
     _ = @import("xhome.zig");
 }
 

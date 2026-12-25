@@ -1,5 +1,5 @@
 //! `zn doctor`'s machine section on macOS: the chip, the kernels it runs, unified memory,
-//! the Metal device, and the experts budget that fits (placement_mac.zig).
+//! the Metal device, and what of the memory Zinc may take (placement_mac.zig).
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const os = @import("../sys/os.zig");
@@ -45,8 +45,15 @@ pub fn machine(r: anytype) !void {
         try r.line(.ok, "GPU", "{s} (Apple family {d}), Metal working set {d:.1} GiB, largest buffer {d:.1} GiB", .{ d.nameSlice(), d.cc_major, gib(ws), gib(lim.max_buffer) });
         if (!hal.metalWanted()) try r.fix("the Metal backend is experimental and off: ZINC_GPU=metal (or ZINC_METAL=1) turns it on; `zn metal-check` tests it", .{});
     } else try r.line(.warn, "GPU", "no Metal device: everything runs on the CPU", .{});
-    const pl = pm.plan(qwen4, pm.qwen4_weights, .{ .ram = m.total, .working_set = ws }, 8192);
-    try r.line(if (pl.cpu_budget >= pl.min_file) .ok else .warn, "experts", "{d:.1} GiB fits beside the int8 trunk ({d:.1}), 8K context and the PLE cache; smallest file {d:.1} GiB", .{ gib(pl.cpu_budget), gib(pl.trunk), gib(pl.min_file) });
-    try r.fix("to make a file that fits: zn compile --budget-gib {d:.1} on a computer with more RAM (docs/32)", .{@min(gib(pl.cpu_budget), 15)});
-    if (ws > 0 and pl.gpu_budget < pl.min_file) try r.fix("for experts on the GPU: sudo sysctl iogpu.wired_limit_mb=12288 raises Metal's working set", .{});
+    const pl = pm.plan(qwen4, .{ .ram = m.total, .working_set = ws }, 1 << 20, null);
+    if (!pl.fits) {
+        try r.line(.warn, "model", "Qwen4 needs {d:.1} GiB beside the {d:.0} that macOS and your programs keep: it does not fit here", .{ gib(pl.b.total), gib(pl.keep) });
+        try r.fix("Zinc works on this Mac with a provider's model: zinc, then /providers", .{});
+        return;
+    }
+    try r.line(.ok, "model", "Zinc takes at most {d:.1} GiB: {d:.1} are pages of the model file ({d:.1} of {d:.1} GiB of experts, the trunk), {d:.1} its own", .{ gib(pl.b.total), gib(pl.clean()), gib(pl.b.experts), gib(pl.b.experts_file), gib(pl.dirty()) });
+    switch (pm.start(m.total, m.avail, null)) {
+        .busy => |x| try r.line(.warn, "now", "{d:.1} GiB free, {d:.1} needed to start: close some programs", .{ gib(x.free), gib(x.need) }),
+        else => {},
+    }
 }

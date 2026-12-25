@@ -127,7 +127,7 @@ fn macDry(ctx: usize, gpu: bool, out: *std.Io.Writer) !void {
     const ram = if (os.macMem()) |m| m.total else 0;
     const ws = if (gpu and hal.metal and hal.Backend.init(0)) hal.Backend.info().?.vram_total else 0;
     const m: pm.Mac = .{ .ram = ram, .working_set = ws };
-    try pm.format(pm.plan(placement.qwen4, pm.qwen4_weights, m, ctx), m, ctx, out);
+    try pm.format(pm.plan(placement.qwen4, m, ctx, engine.ram_budget.request), m, out);
     try out.flush();
 }
 
@@ -162,7 +162,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     var vram: ?u64 = null;
     var ram: ?u64 = null;
     var gpu = true;
-    var ctx_set = false;
     var kv_set = libc.getenv("ZINC_KV") != null;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -187,7 +186,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
             kv_set = true;
         } else if (std.mem.eql(u8, a, "--vram-free")) vram = placement.parseSize(v) orelse return badFlag(out, a) else if (std.mem.eql(u8, a, "--ram-free")) ram = placement.parseSize(v) orelse return badFlag(out, a) else if (std.mem.eql(u8, a, "--ple")) w.ple = placement.parseSize(v) orelse return badFlag(out, a) else if (std.mem.eql(u8, a, "--ctx")) {
             w.ctx = std.fmt.parseInt(usize, v, 10) catch return badFlag(out, a);
-            ctx_set = true;
         } else if (std.mem.eql(u8, a, "--sessions")) w.sessions = std.fmt.parseInt(usize, v, 10) catch return badFlag(out, a) else if (std.mem.eql(u8, a, "--vram-keep")) {
             knobs.keep = vram_knobs.parse(v) orelse return usage(out);
         } else if (std.mem.eql(u8, a, "--expert-cache-max")) knobs.cache_max = vram_knobs.parse(v) orelse return usage(out) else return badFlag(out, a);
@@ -197,7 +195,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     w.keep = k.keep;
     w.xcache_max = k.cache_max;
     if (gpu) servesAs(&w, kv_set, vram != null or @import("../gpu/hal.zig").Backend.deviceCount() > 0);
-    if (os.darwin and !ctx_set) w.ctx = 8192; // 1M tokens of KV do not fit beside the model in 16-24 GB
     if (try dryPlan(io, gpa, w, vram, ram, gpu, out)) |p| try ledger(p, out);
     return 0;
 }

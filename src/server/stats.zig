@@ -224,7 +224,7 @@ pub fn json(alloc: std.mem.Allocator, eng: Engine) ![]u8 {
             .generating = eng.generating,
             .context = .{ .used = eng.context_used, .limit = eng.context_limit },
             .experts = if (eng.experts.len > 0) eng.experts else null,
-            .experts_warning = if (std.mem.eql(u8, eng.experts, "mapped")) @as(?[]const u8, @import("../engine/placement.zig").not_resident) else null,
+            .experts_warning = if (std.mem.eql(u8, eng.experts, "mapped") and !os.darwin) @as(?[]const u8, @import("../engine/placement.zig").not_resident) else null,
             .expert_cache = if (cache) |c| @as(?CacheOut, .{
                 .hits = c.hits,
                 .lookups = c.lookups,

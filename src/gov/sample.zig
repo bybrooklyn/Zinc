@@ -44,7 +44,8 @@ pub const Reader = struct {
         if (r.root.len == 0) if (@import("../sys/os.zig").macMem()) |m| {
             out.mem = .{ .total = m.total, .avail = m.avail, .swap_total = m.swap_total, .swap_free = m.swap_total -| m.swap_used };
             out.vm = .{ .pswpin = m.swapins, .pswpout = m.swapouts, .majflt = m.pageins };
-            return out; // no PSI or cgroup on macOS
+            if (@import("../sys/os.zig").darwin) out.p = pressurePsi(m.pressure); // no PSI or cgroup there, but three levels
+            return out;
         };
         out.mem = psi.meminfo(r.read("/proc/meminfo", &buf) orelse return null) orelse return null;
         if (r.read("/proc/pressure/memory", &buf)) |t| if (psi.psi(t)) |p| {
@@ -59,6 +60,25 @@ pub const Reader = struct {
         return out;
     }
 };
+
+/// macOS's memory pressure level (1 normal, 2 warning, 4 critical) as the stalls the ladder acts on.
+fn pressurePsi(level: c_int) psi.Psi {
+    const c: @import("ladder.zig").Config = .{};
+    return switch (level) {
+        2 => .{ .some10 = 2 * c.tight_some },
+        4 => .{ .some10 = 2 * c.tight_some, .full10 = 2 * c.crit_full },
+        else => .{},
+    };
+}
+
+test "macOS's pressure levels: a warning is tight, critical is critical" {
+    const l = @import("ladder.zig");
+    const t = std.testing;
+    for ([_]struct { c_int, u2 }{ .{ 0, 0 }, .{ 1, 0 }, .{ 2, 2 }, .{ 4, 3 } }) |x| {
+        const p = pressurePsi(x[0]);
+        try t.expectEqual(x[1], l.raw(.{}, .{ .now_ms = 0, .avail = 10 << 30, .some10 = p.some10, .full10 = p.full10 }));
+    }
+}
 
 /// Per-second rates and event counts from `prev` to `cur`.
 pub fn rates(prev: Reading, cur: Reading) Rates {

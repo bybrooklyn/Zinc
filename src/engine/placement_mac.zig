@@ -1,93 +1,195 @@
-//! Placement on a unified-memory Mac (docs/32): CPU and GPU share one pool of RAM, so
-//! there is no VRAM tier and no copy. The budget is what macOS leaves us, and what Metal's
-//! working set allows for buffers the GPU touches. The experts budget is what is left after
-//! the int8 trunk, the KV for the context, the PLE row cache and scratch; `zn compile
-//! --budget-gib` builds a file of that size.
+//! What Zinc may take of a Mac's memory (docs/32). CPU and GPU share one pool and macOS swaps
+//! other programs out before it refuses anyone, so the plan leaves `keep` to them whatever is
+//! asked, and everything the model file holds stays a clean page of that file: macOS drops such
+//! a page, it never swaps it. Only the shares in `dirty` can end up in swap.
 const std = @import("std");
-const Sizes = @import("placement.zig").Sizes;
+const placement = @import("placement.zig");
+const rb = @import("ram_budget.zig");
+const Sizes = placement.Sizes;
 const GiB = 1 << 30;
 const MiB = 1 << 20;
+
+/// For macOS and the user's programs, at every size.
+pub const keep: u64 = 5 * GiB;
+/// Of what is free now, this much stays free: the experts' share gives way first.
+pub const reserve: u64 = 3 * GiB / 2;
+/// Experts read for one use and given back soon after (xpaged.zig), a part of the experts' share.
+pub const window: u64 = 512 * MiB;
+const gpu_scratch: u64 = 256 * MiB;
+/// ram_budget's shares on a Mac: the int8 trunk and the runtime (stacks, tokenizer, prompt buffers;
+/// not measured on a Mac yet).
+pub const params: rb.Params = .{ .fixed = rb.mac_fixed };
 
 pub const Mac = struct {
     ram: u64, // hw.memsize
     working_set: u64, // MTLDevice.recommendedMaxWorkingSetSize (0: no Metal)
 };
 
-pub const Plan = struct {
-    os: u64, // left to macOS and apps
-    trunk: u64, // int8
-    kv: u64, // the context's KV and recurrent state
-    ple: u64, // engram rows cached from the SSD
-    scratch: u64,
-    cpu_budget: u64, // experts that fit in RAM (run on the CPU)
-    gpu_budget: u64, // experts that also fit Metal's working set (run on the GPU)
-    min_file: u64, // gate_up BP2, down BP3: the smallest `zn compile` file
-    bp2_file: u64, // everything BP2
+/// The most Zinc takes of `total` bytes; a wish (--ram N) above it is lowered to it.
+pub fn limit(total: u64, wish: ?u64) u64 {
+    return @min(wish orelse std.math.maxInt(u64), total -| keep);
+}
+
+pub const Start = union(enum) {
+    ok: u64, // the budget
+    small: struct { total: u64, need: u64 }, // no closed program would help
+    busy: struct { free: u64, need: u64 }, // other programs hold the memory now
 };
 
-/// Bits a weight (with its f16 scale per 128) of each format: BP2, BP3, Q4.
-const bits = [_]f64{ 2.125, 3.125, 4.125 };
-
-/// Bytes of an experts file with gate_up (2/3 of the weights) at format g, down at d.
-pub fn fileBytes(weights: u64, g: usize, d: usize) u64 {
-    const w: f64 = @floatFromInt(weights);
-    return @intFromFloat(w * (2 * bits[g] + bits[d]) / 3 / 8);
+/// Whether a model may start: `free` is what macOS can hand out without swapping.
+pub fn start(total: u64, free: u64, wish: ?u64) Start {
+    const n = limit(total, wish);
+    const need = rb.minimum(placement.qwen4, params);
+    if (total -| keep < need) return .{ .small = .{ .total = total, .need = need } };
+    if (free < need + reserve) return .{ .busy = .{ .free = free, .need = need + reserve } };
+    return .{ .ok = n }; // (a wish below the minimum: ram_budget refuses it with its own words)
 }
 
-/// Qwen4-35B-A3B's routed expert weights: 40 layers x 256 x 3 x 2048 x 512.
-pub const qwen4_weights: u64 = 40 * 256 * 3 * 2048 * 512;
-
-pub fn plan(z: Sizes, weights: u64, m: Mac, ctx: usize) Plan {
-    var p: Plan = .{
-        .os = @max(3 * GiB, m.ram / 5), // a guess: macOS and a browser on 16 GB
-        .trunk = z.trunk[0],
-        .kv = z.conv_tok * ctx + z.conv_fixed,
-        .ple = 512 * MiB,
-        .scratch = 256 * MiB,
-        .cpu_budget = 0,
-        .gpu_budget = 0,
-        .min_file = fileBytes(weights, 0, 1),
-        .bp2_file = fileBytes(weights, 0, 0),
+/// The experts' share right now. `free` counts the pages of the model file that are in memory
+/// (macOS can take them), so what the trunk needs and the reserve come off it. Half of it under
+/// the kernel's memory warning (level 2), none at its critical level (4).
+pub fn tierNow(share: u64, free: u64, trunk: u64, pressure: c_int) u64 {
+    const b = @min(share, free -| trunk -| reserve);
+    return switch (pressure) {
+        2 => b / 2,
+        4 => 0,
+        else => b,
     };
-    const fixed = p.trunk + p.kv + p.ple + p.scratch;
-    p.cpu_budget = (m.ram -| p.os) -| fixed;
-    // the GPU's buffers: trunk, KV, scratch and the experts it reads
-    p.gpu_budget = @min(p.cpu_budget, m.working_set -| (p.trunk + p.kv + p.scratch));
-    return p;
 }
 
-/// `zn plan` on a Mac: one pool of RAM, not VRAM + RAM.
-pub fn format(p: Plan, m: Mac, ctx: usize, out: *std.Io.Writer) !void {
-    const g = struct {
-        fn f(b: u64) f64 {
-            return @as(f64, @floatFromInt(b)) / GiB;
-        }
-    }.f;
-    try out.print("zn: plan (unified memory): RAM {d:.1} GiB, macOS and apps {d:.1}, int8 trunk {d:.2}, {d}K context {d:.2}, PLE cache {d:.2}, scratch {d:.2}: experts up to {d:.1} GiB on the CPU", .{ g(m.ram), g(p.os), g(p.trunk), ctx / 1024, g(p.kv), g(p.ple), g(p.scratch), g(p.cpu_budget) });
-    if (m.working_set > 0) try out.print(", {d:.1} on the GPU (Metal working set {d:.1})", .{ g(p.gpu_budget), g(m.working_set) });
-    try out.print("; smallest experts file {d:.1} GiB, all BP2 {d:.1}\n", .{ g(p.min_file), g(p.bp2_file) });
+pub const Plan = struct {
+    keep: u64,
+    trunk: u64, // int8, pages of the file
+    runtime: u64,
+    b: rb.Budget,
+    fits: bool, // the budget holds the smallest runnable shares
+    working_set: u64,
+
+    /// Pages of the model file: dropped under pressure, never swapped.
+    pub fn clean(p: Plan) u64 {
+        return p.trunk + p.b.experts;
+    }
+    /// What macOS could only swap.
+    pub fn dirty(p: Plan) u64 {
+        return p.runtime + p.b.ple + p.b.kv + p.b.sessions;
+    }
+    /// What the GPU wires while it works, without experts: the trunk's buffers, the K/V, scratch.
+    pub fn wired(p: Plan) u64 {
+        return p.trunk + p.b.kv + gpu_scratch;
+    }
+    /// Bytes of experts the GPU may read where the file is mapped. Metal wires the whole of a buffer it
+    /// reads from, so a layer there is all in memory, its cold experts too, and macOS cannot take it
+    /// back: only where the plan holds every expert anyway. Below that they run on the CPU.
+    pub fn gpuExperts(p: Plan) u64 {
+        return if (p.b.experts < p.b.experts_file) 0 else @min(p.b.experts_file, p.working_set -| p.wired());
+    }
+};
+
+pub fn plan(z: Sizes, m: Mac, ctx: usize, wish: ?u64) Plan {
+    const n = limit(m.ram, wish);
+    const least = rb.minimum(z, params);
+    const b = rb.split(z, @max(n, least), ctx, params) catch unreachable; // (at least the minimum)
+    return .{ .keep = keep, .trunk = z.trunk[0], .runtime = params.fixed - z.trunk[0], .b = b, .fits = n >= least, .working_set = m.working_set };
 }
 
-test "a 16 GB M4: the smallest file fits beside the trunk; Metal's default working set does not hold it" {
-    const z = @import("placement.zig").qwen4;
-    // the default file (gate_up BP3, down Q4) is the 12.97 GiB the engine measures
-    const def = fileBytes(qwen4_weights, 1, 2);
-    try std.testing.expectApproxEqAbs(@as(f64, 12.97), @as(f64, @floatFromInt(def)) / GiB, 0.01);
-    // 16 GiB, Metal's working set two thirds of it (a guess until measured on the Mac)
-    const p = plan(z, qwen4_weights, .{ .ram = 16 * GiB, .working_set = 16 * GiB / 3 * 2 }, 8192);
-    const g = struct {
-        fn f(b: u64) f64 {
-            return @as(f64, @floatFromInt(b)) / GiB;
+fn gib(b: u64) f64 {
+    return @as(f64, @floatFromInt(b)) / GiB;
+}
+
+/// `zn plan` on a Mac.
+pub fn format(p: Plan, m: Mac, out: *std.Io.Writer) !void {
+    if (!p.fits) return refuse(.{ .small = .{ .total = m.ram, .need = p.b.total } }, "", out);
+    try out.print("zn: plan for a Mac with {d:.0} GB: Zinc takes at most {d:.1}, macOS and your programs keep {d:.1}\n", .{ gib(m.ram), gib(p.b.total), gib(m.ram - p.b.total) });
+    try out.print("  from the model file, dropped when memory is short (never swapped): {d:.1} GB\n", .{gib(p.clean())});
+    try out.print("    trunk {d:.2}, experts {d:.2} of {d:.2} ({d} of 256 a layer; the rest is read from the SSD when needed)\n", .{ gib(p.trunk), gib(p.b.experts), gib(p.b.experts_file), p.b.hot_per_layer });
+    try out.print("  Zinc's own: {d:.1} GB\n", .{gib(p.dirty())});
+    try out.print("    this chat {d:.2}, other chats {d:.2}, n-gram rows {d:.2}, the program {d:.2}\n", .{ gib(p.b.kv), gib(p.b.sessions), gib(p.b.ple), gib(p.runtime) });
+    if (m.working_set > 0) try out.print("  the GPU (off, experimental) would hold {d:.1} GB of it, Metal allows {d:.1}\n", .{ gib(p.wired() + p.gpuExperts()), gib(m.working_set) });
+}
+
+/// One plain sentence on why the model does not start. `big`: the largest programs, or "".
+pub fn refuse(s: Start, big: []const u8, out: *std.Io.Writer) !void {
+    switch (s) {
+        .ok => {},
+        .small => |x| try out.print("zn: Qwen4 does not fit on this Mac: it has {d:.0} GB of memory, the model needs {d:.1} and macOS and your programs keep {d:.0}. Zinc works here with a provider's model: zinc, then /providers\n", .{ gib(x.total), gib(x.need), gib(keep) }),
+        .busy => |x| try out.print("zn: not started, so that your Mac does not have to swap: {d:.1} GB of memory is free and Qwen4 needs {d:.1}. Close some programs and try again{s}{s}{s}\n", .{ gib(x.free), gib(x.need), if (big.len > 0) " (the biggest: " else "", big, if (big.len > 0) ")" else "" }),
+    }
+}
+
+const t = std.testing;
+
+test "8, 16, 24 and 48 GB: macOS and the programs keep 5 GB, and what is asked above that is lowered" {
+    for ([_]u64{ 16, 24, 48 }) |g| {
+        const p = plan(placement.qwen4, .{ .ram = g * GiB, .working_set = 0 }, 1 << 20, null);
+        try t.expect(p.fits);
+        try t.expect(p.clean() + p.dirty() <= g * GiB - keep);
+        try t.expectEqual(g * GiB - keep, limit(g * GiB, null));
+        try t.expectEqual(g * GiB - keep, limit(g * GiB, (g - 1) * GiB));
+        try t.expectEqual(@as(u64, 6 * GiB), limit(g * GiB, 6 * GiB)); // a smaller wish holds
+        try t.expectEqual(Start{ .ok = g * GiB - keep }, start(g * GiB, (g - 5) * GiB, null));
+    }
+    try t.expect(start(8 * GiB, 8 * GiB, null) == .small);
+    try t.expect(start(8 * GiB, 8 * GiB, 8 * GiB) == .small);
+    try t.expect(!plan(placement.qwen4, .{ .ram = 8 * GiB, .working_set = 0 }, 1 << 20, null).fits);
+}
+
+test "16 GB: half of the experts stay, and little of it could be swapped" {
+    const p = plan(placement.qwen4, .{ .ram = 16 * GiB, .working_set = 0 }, 1 << 20, null);
+    try t.expectApproxEqAbs(@as(f64, 6.76), gib(p.b.experts), 0.02);
+    try t.expect(p.b.hot_per_layer >= 130 and p.b.hot_per_layer < 140);
+    try t.expect(p.dirty() < 9 * GiB / 4 and p.clean() > 8 * GiB);
+    try t.expect(p.wired() < 4 * GiB); // under any Metal working set of 16 GB
+    // 24 GB and up: all of them
+    for ([_]u64{ 24, 48 }) |g| try t.expectEqual(placement.qwen4.experts_file, plan(placement.qwen4, .{ .ram = g * GiB, .working_set = 0 }, 1 << 20, null).b.experts);
+}
+
+test "experts read where the file is mapped: none on a 16 GB Mac, all on a 48 GB one, what Metal allows between" {
+    const at = struct {
+        fn f(ram: u64, ws: u64) u64 {
+            return plan(placement.qwen4, .{ .ram = ram * GiB, .working_set = ws * GiB }, 1 << 20, null).gpuExperts();
         }
     }.f;
-    try std.testing.expectApproxEqAbs(@as(f64, 9.22), g(p.min_file), 0.01);
-    try std.testing.expectApproxEqAbs(@as(f64, 7.97), g(p.bp2_file), 0.01);
-    try std.testing.expect(p.cpu_budget > p.min_file and g(p.cpu_budget) < 9.8);
-    try std.testing.expect(p.gpu_budget < p.bp2_file);
-    // iogpu.wired_limit_mb=12288 lifts the working set: the smallest file then fits on the GPU
-    const w = plan(z, qwen4_weights, .{ .ram = 16 * GiB, .working_set = 12 * GiB }, 8192);
-    try std.testing.expect(w.gpu_budget > w.min_file);
-    // 24 GiB: the default file fits on the CPU side
-    const q = plan(z, qwen4_weights, .{ .ram = 24 * GiB, .working_set = 16 * GiB }, 32768);
-    try std.testing.expect(q.cpu_budget > def);
+    try t.expectEqual(@as(u64, 0), at(16, 12));
+    try t.expectEqual(@as(u64, 0), at(48, 0)); // no Metal
+    try t.expect(at(24, 16) > 12 * GiB and at(24, 16) < placement.qwen4.experts_file);
+    try t.expectEqual(placement.qwen4.experts_file, at(48, 36));
+}
+
+test "a Mac whose memory others hold: no start, in one plain sentence" {
+    try t.expect(start(16 * GiB, 9 * GiB, null) == .ok);
+    const s = start(16 * GiB, 4 * GiB, null);
+    try t.expect(s == .busy);
+    var buf: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try refuse(s, "Firefox 3.1 GB", &w);
+    try t.expectEqualStrings("zn: not started, so that your Mac does not have to swap: 4.0 GB of memory is free and Qwen4 needs 5.0. Close some programs and try again (the biggest: Firefox 3.1 GB)\n", w.buffered());
+    w = .fixed(&buf);
+    try refuse(start(8 * GiB, 6 * GiB, null), "", &w);
+    try t.expectEqualStrings("zn: Qwen4 does not fit on this Mac: it has 8 GB of memory, the model needs 3.5 and macOS and your programs keep 5. Zinc works here with a provider's model: zinc, then /providers\n", w.buffered());
+}
+
+test "the experts' share follows what other programs leave" {
+    const trunk = placement.qwen4.trunk[0];
+    const share = plan(placement.qwen4, .{ .ram = 16 * GiB, .working_set = 0 }, 1 << 20, null).b.experts;
+    try t.expectEqual(share, tierNow(share, 12 * GiB, trunk, 1));
+    const some = tierNow(share, 8 * GiB, trunk, 1);
+    try t.expect(some > 4 * GiB and some < share); // others took 4 GB more: the tier gives them up
+    try t.expectEqual(8 * GiB - trunk - reserve, some);
+    try t.expectEqual(some / 2, tierNow(share, 8 * GiB, trunk, 2));
+    try t.expectEqual(@as(u64, 0), tierNow(share, 8 * GiB, trunk, 4));
+    try t.expectEqual(@as(u64, 0), tierNow(share, 2 * GiB, trunk, 1)); // no underflow
+    try t.expectEqual(share, tierNow(share, 40 * GiB, trunk, 0)); // a level that could not be read
+}
+
+test "zn plan on a Mac: the shares, or why not" {
+    var buf: [1500]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    const m: Mac = .{ .ram = 16 * GiB, .working_set = 118 * GiB / 10 };
+    try format(plan(placement.qwen4, m, 1 << 20, null), m, &w);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "a Mac with 16 GB: Zinc takes at most 11.0, macOS and your programs keep 5.0\n") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "experts 6.7") != null);
+    w = .fixed(&buf);
+    const s: Mac = .{ .ram = 8 * GiB, .working_set = 0 };
+    try format(plan(placement.qwen4, s, 1 << 20, null), s, &w);
+    try t.expect(std.mem.startsWith(u8, w.buffered(), "zn: Qwen4 does not fit on this Mac: it has 8 GB"));
 }

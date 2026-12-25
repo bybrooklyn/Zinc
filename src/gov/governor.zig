@@ -118,6 +118,8 @@ pub const Governor = struct {
         if (@import("../engine/ram_budget.zig").current != null) {
             g.cfg.target = @import("../engine/ram_budget.zig").ladder_target;
             g.cfg.green = @import("../engine/ram_budget.zig").ladder_target;
+            // on a Mac the experts' file pages take what is free down to their own reserve
+            if (@import("../sys/os.zig").darwin) g.cfg.green = 256 << 20;
         }
         if (o.experts) |e| g.xl = .{ .bytes = e, .cg = o.floor_cg, .floor = o.floor };
         if (libc.getenv("ZINC_GOV_IDLE_MIN")) |v| if (std.fmt.parseInt(u64, std.mem.span(v), 10)) |m| {
@@ -278,7 +280,7 @@ pub const Governor = struct {
         const unlocked = if (g.xl) |*l| !l.locked.load(.acquire) else false;
         // unlocked or floored experts count as available, but a request needs them,
         // and the warm start's experts copy will take its share
-        const held = (if (unlocked or (g.xl != null and g.o.floor_cg != null)) g.xl.?.bytes.len else 0) + @import("../engine/warm.zig").pendingBytes();
+        const held = (if (unlocked or (g.xl != null and g.o.floor_cg != null)) g.xl.?.bytes.len else 0) + @import("../engine/warm.zig").pendingBytes() + @import("../sys/os.zig").macClean();
         const s: ladder.Sample = .{ .now_ms = now, .avail = r.mem.avail -| held, .some10 = r.p.some10, .full10 = r.p.full10, .trigger = trigger, .swapin = x.swapin, .cg_high = x.cg_high, .cg_max = x.cg_max, .exact = g.xl != null or g.o.copied, .regrow = g.regrow() };
         const a = g.lad.step(g.cfg, s);
         g.level.store(@backingInt(g.lad.level), .monotonic);

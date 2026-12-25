@@ -2153,7 +2153,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
         var pre_buf: [512]u8 = undefined;
         const st = started_s.load(.monotonic);
         const r = last_rate.load(.monotonic);
-        const mapped = std.mem.eql(u8, cfg.experts_mode, "mapped");
+        const mapped = std.mem.eql(u8, cfg.experts_mode, "mapped") and !@import("../sys/os.zig").darwin;
         var mode_buf: [48]u8 = undefined;
         // how the experts stay in RAM: locked, cgroup, ram or mapped
         const mode = if (cfg.experts_mode.len == 0) "" else try std.fmt.bufPrint(&mode_buf, "\"experts\":\"{s}\",", .{cfg.experts_mode});

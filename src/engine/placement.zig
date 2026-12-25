@@ -129,7 +129,7 @@ pub const Want = struct {
     pub fn fromEnv(w: Want) Want {
         var o = w;
         if (o.keep == null) o.keep = envMiB("ZINC_VRAM_KEEP_MB");
-        if (o.xcache_max == null) o.xcache_max = envMiB("ZINC_XCACHE_MAX_MB");
+        if (o.xcache_max == null) o.xcache_max = envMiB("ZINC_XCACHE_MAX_MB") orelse shared_max;
         if (env("ZINC_GPU_WEIGHTS")) |v| o.trunk = if (std.mem.eql(u8, v, "bf16")) .bf16 else if (std.mem.eql(u8, v, "q8")) .q8 else .auto else if (@import("exact.zig").on()) o.trunk = .q8;
         if (env("ZINC_XCACHE_MB")) |v| o.xcache_mb = std.fmt.parseInt(u64, v, 10) catch o.xcache_mb;
         if (env("ZINC_XRES_LAYERS")) |v| o.xres_layers = std.fmt.parseInt(usize, v, 10) catch o.xres_layers;
@@ -178,10 +178,14 @@ pub fn avail(gpu: *const @import("gpu.zig").Gpu) u64 {
     return gpu.freeVram() -| keepBytes();
 }
 
+/// On a Mac the card's memory is the computer's own: a cache of experts there would be a second copy
+/// of file pages, and one macOS cannot drop (placement_mac.zig). None, unless asked for.
+const shared_max: ?u64 = if (@import("builtin").os.tag.isDarwin()) 0 else null;
+
 /// Most VRAM the routed experts may hold, the cache's slots and resident layers together
 /// (--expert-cache-max, ZINC_XCACHE_MAX_MB, config's expert_cache_max_mib), null: no cap.
 pub fn cacheMax() ?u64 {
-    return want.xcache_max orelse envMiB("ZINC_XCACHE_MAX_MB");
+    return want.xcache_max orelse envMiB("ZINC_XCACHE_MAX_MB") orelse shared_max;
 }
 
 pub const Plan = struct {
