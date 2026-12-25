@@ -189,6 +189,7 @@ pub const Chat = struct {
     coder: ?*coder_zig.Coder = null,
     coder_text: []const u8 = "",
     coder_far: []const u8 = "", // the same for a provider's model (prompt.zig)
+    names_skills: bool = false, // the user types here: a skill's /name counts anywhere in a message, not only at its start
     skills: skills_zig.Skills = .{},
     mcp: mcp_zig.Here = .{},
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
@@ -518,7 +519,8 @@ pub const Chat = struct {
         for (got.pics, images) |p, *i| i.* = try imageOf(a, p);
         const planning = if (c.coder) |k| k.planning else false;
         const note_: []const u8 = if (planning) c.coder.?.plan_note else if (c.told_plan) convo_zig.plan_off else "";
-        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
+        const skill = if (c.names_skills) try skills_zig.named(c, a, try c.pasted.without(a, msg[0..own_])) else ""; // (not what a pasted text names)
+        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, if (skill.len > 0) convo_zig.skill_mark else "", skill, try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
         c.told_plan = planning;
         if (c.to != null or try c.disp.pictures(got.pics)) return;
         var b: [64]u8 = undefined;

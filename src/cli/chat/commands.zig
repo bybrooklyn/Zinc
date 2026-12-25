@@ -475,7 +475,7 @@ test "every command that a text of the chat names is one" {
             if (e - i < 3 or std.mem.count(u8, s[from..k], "\"") % 2 == 0 or std.mem.indexOf(u8, s[from..k], "//") != null) continue; // only in a text
             if (e < s.len and (s[e] == '/' or s[e] == '-' or std.ascii.isUpper(s[e]))) continue; // a path
             const name = s[i..e];
-            if (std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "tmp")) continue;
+            if (std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "tmp") or std.mem.eql(u8, name, "tdd") or std.mem.eql(u8, name, "homework") or std.mem.eql(u8, name, "usr")) continue; // (the last ones are skills and a folder in tests)
             errdefer std.debug.print("{s}: /{s}\n", .{ f, name });
             try std.testing.expect(parse(s[k + 1 .. e]).? != .unknown or isTask(s[k + 1 .. e]));
         }

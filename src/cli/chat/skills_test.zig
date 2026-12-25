@@ -235,3 +235,37 @@ test "skills: /name arguments sends the typed line and the text; commands come f
     _ = try g.c.line("//fix it"); // a message that starts with a slash
     try testing.expectEqualStrings("/fix it", g.c.convo.msgs.items[0].content);
 }
+
+test "skills: one that is named in the middle of a message goes along, once, and a path, a pasted text or a command names none" {
+    if (win) return error.SkipZigTest;
+    var p: Place = undefined;
+    try p.init();
+    defer p.deinit();
+    try p.put("home/.claude/skills/tdd/SKILL.md", "---\ndescription: tests first\nargument-hint: [what]  # free\n---\nWrite the test first.");
+    try p.put("home/.claude/skills/fix/SKILL.md", "Fix this: $ARGUMENTS");
+    try p.put("home/.claude/skills/quiet/SKILL.md", "---\nuser-invocable: false\n---\nnot yours");
+    var g: rig.Rig = undefined;
+    const one = comptime rig.says("done");
+    try g.init(&.{ one, one, one, one });
+    defer g.deinit();
+    g.c.skills = try p.find("repo");
+    try testing.expectEqualStrings("[what]", g.c.skills.menu[1].hint);
+    g.c.names_skills = true;
+    const ask = "the cart is off, use /tdd and /fix, /tdd!";
+    try testing.expect(try g.c.line(ask));
+    const m = g.c.convo.msgs.items[0];
+    try testing.expectEqualStrings(ask, m.request());
+    try testing.expectEqualStrings(ask, m.said());
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, m.content, "Write the test first."));
+    try rig.has(m.content, "Fix this: the cart is off, use /tdd and , /tdd!");
+    try testing.expect(std.mem.indexOf(u8, m.content, "ARGUMENTS: ") == null); // the message stands over it
+    const pasted = "a log: /tdd failed";
+    try g.c.pasted.note(testing.allocator, &.{pasted});
+    for ([_][]const u8{ "look into /tdd/x and and/tdd and /home /quiet /diff", "why? " ++ pasted }) |l| {
+        try testing.expect(try g.c.line(l));
+        try testing.expectEqualStrings(l, g.c.convo.msgs.items[g.c.convo.msgs.items.len - 2].content);
+    }
+    g.c.names_skills = false; // a script's message is taken as it is
+    try testing.expect(try g.c.line("now with /tdd"));
+    try testing.expectEqualStrings("now with /tdd", g.c.convo.msgs.items[g.c.convo.msgs.items.len - 2].content);
+}

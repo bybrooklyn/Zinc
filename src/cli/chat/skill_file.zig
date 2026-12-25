@@ -116,6 +116,11 @@ fn oneLine(a: Allocator, raw: []const u8) ![]const u8 {
 /// of them from 0, split as a shell does. A backslash before one keeps it as text. When none
 /// took them they follow at the end. ${CLAUDE_SKILL_DIR} is the skill's folder.
 pub fn fill(a: Allocator, body: []const u8, args: []const u8, dir: []const u8) ![]const u8 {
+    return fillIn(a, body, args, dir, true);
+}
+
+/// `end`: whether they follow at the end, or stand in the message anyway.
+pub fn fillIn(a: Allocator, body: []const u8, args: []const u8, dir: []const u8, end: bool) ![]const u8 {
     const list = try split(a, args);
     var out: std.ArrayList(u8) = .empty;
     var used = false;
@@ -143,7 +148,7 @@ pub fn fill(a: Allocator, body: []const u8, args: []const u8, dir: []const u8) !
         }
         i += p.len;
     }
-    if (args.len > 0 and !used) try out.print(a, "\n\nARGUMENTS: {s}", .{args});
+    if (end and args.len > 0 and !used) try out.print(a, "\n\nARGUMENTS: {s}", .{args});
     return out.items;
 }
 

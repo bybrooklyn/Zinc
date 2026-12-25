@@ -138,6 +138,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (own) c.disp.turn = .{ .ctx = &b, .f = Composer.leaf, .hold = Composer.hold };
     c.steer = .{ .ctx = &b, .f = Composer.take };
     c.told = .{ .ctx = &b, .f = Composer.told };
+    c.names_skills = true;
     c.still = &still;
     if (own) c.disp.crew.dock = &b.dock;
     defer {
@@ -153,6 +154,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         c.disp.raw = null;
         c.steer = null;
         c.told = null;
+        c.names_skills = false;
         c.still = null;
         b.dock.raw(title_zig.leave);
         b.dock.stop();
@@ -2581,4 +2583,33 @@ test "chat composer: what is run most comes first, after what fits best; a slip 
         try x.keys_("\r");
         try std.testing.expectEqual(n + 1, x.b.waiting.lines());
     }
+}
+
+test "chat composer: a skill can be begun anywhere in a message; a path, a word with a slash and a command open nothing" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    x.b.menu.skills = &.{ .{ .name = "/tdd", .desc = "tests first", .arg = .optional, .acts = true }, .{ .name = "/homework", .desc = "home", .arg = .optional, .acts = true } };
+    try x.keys_("fix it with /td");
+    try std.testing.expect(x.b.menu.rows().len == 1 and x.shows("tests first") and x.b.ghost().len == 0);
+    try x.keys_("\r"); // into the message, which is not sent yet
+    try eq("fix it with /tdd ", x.line());
+    try std.testing.expect(!x.b.waiting.any() and !x.b.menu.open());
+    try x.keys_("please\r");
+    try std.testing.expectEqual(@as(usize, 1), x.b.waiting.lines());
+    for ([_][]const u8{ "look in /home/me", "and/td", "see /di", "see /usr", "a//td", "/plan it, /di" }) |l| {
+        x.b.ed.reset();
+        try x.keys_(l);
+        errdefer std.debug.print("{s}\n", .{l});
+        try std.testing.expect(!x.b.menu.open());
+    }
+    x.b.ed.reset();
+    try x.keys_("yes /"); // they show, and Enter still sends
+    try std.testing.expect(x.b.menu.rows().len == 2 and !x.b.menu.marked());
+    try x.keys_("\r");
+    try std.testing.expectEqual(@as(usize, 2), x.b.waiting.lines());
+    try x.keys_("a\nuse /h\t");
+    try eq("a\nuse /homework ", x.line());
 }

@@ -10,6 +10,7 @@ const files = @import("files.zig");
 const guess = @import("guess.zig");
 const Uses = @import("uses.zig").Uses;
 const offers = @import("offers.zig");
+const skills_zig = @import("skills.zig");
 const Editor = @import("editor.zig").Editor;
 
 pub const Row = struct { name: []const u8, note: []const u8 = "", on: bool = false };
@@ -22,7 +23,7 @@ pub const Menu = struct {
     skills: []const cmds.Named = &.{}, // skills.zig: fixed for the chat
     jobs: bool = false, // there is one in the background
     uses: ?*Uses = null,
-    kind: enum { none, command, value, file, keys, hint } = .none, // hint: what a skill says of its arguments
+    kind: enum { none, command, skill, value, file, keys, hint } = .none, // skill: named within a message; hint: what one says of its arguments
     offers: offers.Offers = .{}, // what may come after a command
     chats: offers.Chats = .{},
     of: [40]u8 = undefined, // the command that a value is for
@@ -146,6 +147,10 @@ pub const Menu = struct {
             m.kind = .file;
             m.from = aw.start + 1;
         }
+        if (m.kind == .none) if (slash(line, cur)) |at| {
+            m.kind = .skill;
+            m.from = at;
+        };
         if (m.kind == .none) {
             m.hits.clearRetainingCapacity();
             m.shut = false;
@@ -220,6 +225,8 @@ pub const Menu = struct {
                     if (h.how != .words) break;
                 } else try m.commands(word, true); // no name has it: it is typed with a slip
             },
+            .skill => for (m.skills) |c| if (std.ascii.startsWithIgnoreCase(c.name, word))
+                try m.hits.append(m.gpa, .{ .name = c.name, .note = c.desc, .uses = if (m.uses) |u| u.of(c.name) else 0, .at = m.hits.items.len, .how = if (word.len > 1) .start else .words }),
             .hint => if (m.hintOf(m.of[0..m.of_n])) |k| try m.hits.append(m.gpa, .{ .name = k.hint, .note = k.desc, .how = .words }),
             .value => {
                 const l = m.after(m.of[0..m.of_n]) orelse return;
@@ -248,7 +255,7 @@ pub const Menu = struct {
         if (m.hits.items.len > 200) m.hits.shrinkRetainingCapacity(200);
         // the word is whole already: nothing left to choose
         if (m.kind == .file and m.hits.items.len > 0 and std.mem.eql(u8, m.hits.items[0].name, word)) m.hits.clearRetainingCapacity();
-        if (m.kind == .value) for (m.hits.items) |h| if (std.ascii.eqlIgnoreCase(h.text(), word)) return m.hits.clearRetainingCapacity();
+        if (m.kind == .value or m.kind == .skill) for (m.hits.items) |h| if (std.ascii.eqlIgnoreCase(h.text(), word)) return m.hits.clearRetainingCapacity();
     }
 
     /// (The lists have what most people use first; that decides where nothing else does.)
@@ -377,7 +384,7 @@ pub const Menu = struct {
         const h = m.hits.items[m.sel];
         const line = ed.line();
         const end = @min(ed.cur, line.len);
-        const more = h.arg == .needed or m.kind == .file or (on and m.kind == .command and m.goesOn(h.name));
+        const more = h.arg == .needed or m.kind == .file or m.kind == .skill or (on and m.kind == .command and m.goesOn(h.name));
         const run = !more and m.sure(h);
         const space = more and (end == line.len or line[end] != ' ');
         const s = try std.fmt.allocPrint(m.gpa, "{s}{s}{s}{s}", .{ line[0..m.from], h.text(), if (space) " " else "", line[end..] });
@@ -389,6 +396,19 @@ pub const Menu = struct {
         return run;
     }
 };
+
+/// Where a name begins that the cursor stands behind: a "/" after a space, somewhere in a message. A
+/// path is none, and neither is "and/or".
+fn slash(line: []const u8, cur: usize) ?usize {
+    if (cur > line.len or (cur < line.len and !skills_zig.space(line[cur]))) return null;
+    var i = cur;
+    while (i > 0) {
+        i -= 1;
+        if (line[i] == '/') return if (i > 0 and skills_zig.space(line[i - 1])) i else null;
+        if (!skills_zig.letter(line[i])) return null;
+    }
+    return null;
+}
 
 /// What a tool makes again: named only when nothing else fits.
 fn made(path: []const u8) bool {

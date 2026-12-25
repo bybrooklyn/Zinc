@@ -59,12 +59,16 @@ pub const Skills = struct {
 
     /// Its text, with `args` in it, after a line that says where it is from.
     pub fn load(s: *Skills, a: Allocator, i: usize, args: []const u8) ![]const u8 {
+        return s.loadIn(a, i, args, true);
+    }
+
+    fn loadIn(s: *Skills, a: Allocator, i: usize, args: []const u8, end: bool) ![]const u8 {
         const k = s.all[i];
         const dir = try std.Io.Dir.cwd().openDir(s.io, k.dir, .{ .iterate = true });
         defer dir.close(s.io);
         const got = try file.parse(a, try readAll(a, s.io, dir, k.project));
         s.open[i] = true;
-        var body = try file.fill(a, got.body, args, k.dir);
+        var body = try file.fillIn(a, got.body, args, k.dir, end);
         if (body.len > max_text) body = try std.fmt.allocPrint(a, "{s}\n[cut here: the rest is in {s}/SKILL.md]", .{ text_mod.completePrefix(body[0..max_text]), k.dir });
         const more = if (hasMore(s.io, dir)) " The files it names are in that folder: give read_file and run_command their full path." else "";
         return std.fmt.allocPrint(a, "The skill \"{s}\", from {s}.{s}\n\n{s}", .{ k.name, k.dir, more, body });
@@ -89,6 +93,45 @@ pub const Skills = struct {
         return out.items;
     }
 };
+
+/// Whether `b` can stand in a skill's name.
+pub fn letter(b: u8) bool {
+    return std.ascii.isAlphanumeric(b) or b == '_' or b == '-';
+}
+
+pub fn space(b: u8) bool {
+    return b == ' ' or b == '\n' or b == '\t';
+}
+
+/// The texts of the skills that the message `t` names after its first word ("fix this with /tdd"), each
+/// as if it had been called with the message; "": it names none. A path is no name.
+pub fn named(c: *Chat, a: Allocator, t: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var had: [most_named]usize = undefined;
+    var n: usize = 0;
+    var i: usize = 0;
+    next: while (std.mem.indexOfScalarPos(u8, t, i, '/')) |at| {
+        i = at + 1;
+        if (at == 0 or !space(t[at - 1])) continue;
+        var e = i;
+        while (e < t.len and letter(t[e])) e += 1;
+        if (e < t.len and !space(t[e]) and std.mem.indexOfScalar(u8, ",.;:!?)", t[e]) == null) continue;
+        const k = c.skills.find(t[i..e]) orelse continue;
+        if (!c.skills.all[k].user or cmds.taken(t[i..e])) continue;
+        for (had[0..n]) |x| if (x == k) continue :next;
+        if (n == most_named) break;
+        had[n] = k;
+        n += 1;
+        const args = std.mem.trim(u8, try std.mem.concat(a, u8, &.{ t[0..at], std.mem.trimStart(u8, t[e..], " ") }), " \t\n");
+        const body = c.skills.loadIn(a, k, args, false) catch |err| {
+            try c.fail("{s}/SKILL.md cannot be read ({s})", .{ c.skills.all[k].dir, @errorName(err) });
+            continue;
+        };
+        try out.print(a, "{s}{s}", .{ if (out.items.len > 0) "\n\n" else "", body });
+    }
+    return out.items;
+}
+const most_named = 4; // in one message: each can be long
 
 /// The skills of the project (`cwd`, and up to its git root: the nearest wins) and the
 /// user's own. The project's wins when two have one name.

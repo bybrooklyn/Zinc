@@ -359,6 +359,9 @@ terminal's process, not in the server.
   earlier chats with their age after `/resume` (which takes a title, too), and what a skill says of its
   arguments (`argument-hint`). Nothing is marked before a letter of it is typed, so Enter still opens the
   screen of `/model`. A part of a path is an answer itself: `/diff src` stays as it is.
+- In a message a skill can be named after any space: "fix this with /tdd". Its text goes along as if it
+  had been called with the message (skills.zig, `named`), but not when a long paste or a script names it.
+  A path or "and/or" opens nothing, and a command is one only at the start.
 - `!command` runs in your own shell, and Zinc sees what it said.
 - `/config` changes the start mode, the thinking, the notifications and what stays in the terminal
   (prefs.zig), in the server's settings.json. Its page "This project" (brings.zig) has the instructions,
