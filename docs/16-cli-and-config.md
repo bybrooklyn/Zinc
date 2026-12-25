@@ -1,19 +1,183 @@
 # 16 — CLI and configuration
 
-One binary, `quarry`, no daemon, no network, no plugin system. Every command either measures something or refuses to.
+One program with two names. `zinc` opens the coding agent, `zn` is every other command. `zn help` lists them, and `zn COMMAND --help` says what one takes.
 
-**Superseded 2026-12-06; status 2026-12-07.** The binary is `zn` and its commands are `gen`, `chat`, `serve`, `quant`, `calib`, `kld`, `sensitivity`, `gate`, `zir build` / `zir verify` (docs/23), `tokenize`, `preflight`, `pull`, `pull --mtp` (the base model's MTP head only), `mtp-accept`, `vision-check`, `pack`/`inspect` (old `.qpk`, unused by the engine), `bench` (also `bench gpu`: int8 matvec and prefill GEMM on random matrices; `bench experts`: the expert phase without a model, decode and prefill), `setup` (= `wizard`; `--yes` takes every default: on btrfs `chattr +m` on `~/.zinc/models`, `pull --run`, GPTQ experts from the built-in calibration text `src/cli/calib.txt` (docs and source, not the KL or gate texts; `tools/calib/make.py`), `pull --mtp`, devices, context, a 10-token smoke test stamped in `~/.zinc/smoke.ok`; rerunning skips what is done)/`devices`, `status`, `service install|uninstall|status|print` (a systemd user unit for `zn serve`: `--port`, `--model`, `--sessions` flags, `Restart=on-failure` except exit 1 and 4, journal logs, optional `~/.zinc/serve.env` for `ZINC_API_KEY`; hints `loginctl enable-linger`), `doctor` (checks CPU features, RAM, memlock, GPU and driver, btrfs compression, disk, the model files and the experts file; exit 2 on a blocker; `--deep` checks the experts fingerprint), and agent launchers `claude`, `codex`, `pi`, `hermes`, `opencode` (start `zn serve` detached in a 22G scope when it is not up, wait for /health; `pi` always registers `providers.zinc` and passes `--model zinc/qwen4-35b-a3b` unless given; `claude` maps its model env to the served model; `--serve-args ...` feeds the auto-started serve, `--dry-run` prints the plan). `gen`, `serve`, `kld` and `gate` take `--model` as a checkpoint directory or a verified ZIR package. Options are flags and environment variables (`ZINC_*`); `zn wizard` saves devices, ASCII mode and context length in `~/.zinc/config.json` (JSON, schema 2), not `quarry.toml`. `serve` and `pull` exist despite §5. Of the commands below, `preflight`, `inspect`, a `.qpk`-writing `pack` and a `gate` were built; `zn gate` takes a model and reference logits, not a pack, and exits 3 on a hard fail. The exit-code table matches `src/config.zig`. Kept as the original spec.
+## Commands
 
-## 0. What is built: environment variables and request options (2026-12-07)
+| Command | What it does |
+|---|---|
+| `zinc` | The coding agent in this folder. `zinc "fix the tests"` sends a first message, `zinc -c` goes on with the last chat here, `zinc --resume` with the latest anywhere or, with an ID, with that one. [docs/29](29-tools-and-ui.md) |
+| `zinc -p "TASK"` | One task without the screen, for scripts ([below](#zinc--p)). |
+| `zinc --prompt TEXT [--image FILE]` | One plain answer without tools. Piped text is added to it. |
+| `zn serve` | The server: web page, OpenAI, Anthropic and Responses APIs. |
+| `zn status`, `zn stop` | Is it running, with which model, speed and memory. End it. |
+| `zn pause`, `zn resume` | Give its RAM and VRAM back for a while; take them again. |
+| `zn service install` | Start it with the computer (systemd, so Linux only). Also `uninstall`, `status`, `print`. |
+| `zn claude`, `codex`, `pi`, `hermes`, `opencode` | Run that agent on the local model. Starts the server when there is none. What stands behind `--serve-args` goes to that server. `--dry-run` only prints what would run. |
+| `zn setup` | Get a working model, step by step. `--web`: in the browser. `--yes`: ask nothing. |
+| `zn pull` | Download the model (resumable, checked against its signature). `--variant lite`: 31 GB instead of 42, with the n-gram table in 4 bits and no vision. `--run`: the raw 112 GB checkpoint. `--mtp`: the MTP head only. |
+| `zn doctor` | Check this computer and say what to fix. `zn devices` lists the graphics cards. |
+| `zn plan` | Where the model's parts would go, without loading anything. |
+| `zn sandbox-check` | Try to break each rule of the sandbox that `zinc`'s commands run in, and say what held. |
+| `zn mcp` | Add tools from MCP servers ([docs/29](29-tools-and-ui.md)). |
+| `zn mcp-server` | Let Claude Code, Codex and others give Zinc work ([docs/29](29-tools-and-ui.md)). |
+| `zn telemetry` | `on`, `off`, `status`, `preview`. Off unless you turn it on ([telemetry](telemetry.md)). |
+| `zn bench model`, `zn bench --share` | Measure speed and quality here; one table to paste ([benchmarks](benchmarks.md)). |
+| `zn gen` | One answer in this terminal, no server. |
+
+The rest is for work on Zinc itself: `compile`, `quant`, `calib`, `calib-gen`, `alloc`, `sensitivity`, `expert-ladder`, `zir`, `ple-extract`, `kld`, `gate`, `eval`, `mtp-accept`, `mtp-tune`, `draft-dump`, `qch-train`, `tune`, `tokenize`, `vision-check`, `metal-check`, `preflight`, and `pack` / `inspect` (an old format that the engine does not load). `just --list` has the common ones as recipes.
+
+## `zinc -p`
+
+With a server running it uses that; else it loads the model itself. A connected provider's model answers where Zinc's own is not on the computer. It has the tools of the chat and nobody to ask, so what would ask is refused and named at the end.
+
+| Flag | Effect |
+|---|---|
+| `-p -` | The task comes from the input. |
+| `--output-format text\|json\|stream-json` | The answer; one object `{answer, reasoning, usage, truncated, outcome, refused}`; or an event a line: `reasoning_delta`, `text_delta`, `again` (what came of the answer is void and comes anew), `tool_call`, `tool_result`, `context_full`, and `final` with `text`, `usage`, `outcome` and `refused`. |
+| `--allowed-tools a,b` | Only these tools, without a question. The sandbox stays. `--no-tools`: none. |
+| `--cwd DIR` | Work in another folder. |
+| `--timeout SEC`, `--max-turns N` | An end after so long, or so many steps. |
+
+`outcome` is `ok`, `error_reply`, `timeout` or `truncated`. The exit code is 0 for `ok` and never 0 for the rest.
+
+## Instruction files
+
+At its start `zinc` reads `~/.config/zinc/AGENTS.md`, `~/.claude/CLAUDE.md`, and AGENTS.md and CLAUDE.md in each folder from the git root down to this one. The nearest comes last and wins. A line `@file` takes that file in, one level deep. A project's file may not lead out of the project. At most 32 KB a file and 128 KB in all; `/instructions` lists them and says what was cut. API clients get none of it.
+
+## `zn serve`
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--port N`, `--host IP` | 8080, 127.0.0.1 | Where it listens. Who may use it: [docs/29](29-tools-and-ui.md). |
+| `--api-key KEY` | none | Callers need it, except programs on this computer. |
+| `--model DIR`, `--experts FILE` | what `zn setup` made | A package or a checkpoint folder, and its experts file. |
+| `--mtp FILE`, `--dflash DIR` | what is there | Draft with the MTP head, or with a DSpine2 or DFlash2 model (CUDA only). Without a flag it takes a DSpine2 drafter from `~/.zinc/models/drafters`, else the head in the package or at `~/.zinc/models/mtp.safetensors` when all of it fits in VRAM. The DSpine2 drafter works for one conversation at a time. Prompt lookup drafts where neither does. |
+| `--spec N` | adapts | At most N drafted tokens a round; `0`: no drafting. |
+| `--ram N`, `--lite` | no limit | A limit in GiB for the whole engine; `--lite` is 8. Under 20 GiB of RAM Zinc sets one itself: 12 GiB, or 4 less than there is. `ZINC_NO_LITE=1` stops that. [docs/42](42-low-ram-and-idle.md) |
+| `--ctx N` | 1M | The longest conversation in tokens. A cap: nothing is reserved for it. |
+| `--kv bf16\|int8\|nvfp4` | int8 on NVIDIA, else bf16 | How a conversation is kept. [docs/35](35-long-context.md) |
+| `--kv-nvfp4-after N\|never` | 131072 | Past N tokens it may go over to 4 bits, when RAM would not hold it else. |
+| `--sessions N` | 3 | Conversations held at once, 1 to 64. |
+| `--gpu auto\|off\|N`, `--threads N` | auto, half the logical CPUs | |
+| `--vram-keep MIB` | 256, or 512 with a display on the card | VRAM left to other programs. |
+| `--expert-cache-max MIB` | no cap | The most VRAM the experts may take; `0`: none. |
+| `--image-max-pixels N` | 4,194,304 | Larger pictures are made smaller. 1,048,576 where the CPU reads them. |
+| `--compact-at N` | 131072 | Where a stored conversation is shortened, less under `--ram`; `0`: never. [docs/28](28-saved-conversations.md) |
+| `--conv-budget GB`, `--conv-idle MIN` | a tenth of the free disk within 2 and 20 GB, 5 | Saved conversations on disk, and after how long a quiet one is written. |
+| `--gen-timeout SECS`, `--gen-idle SECS` | 3600, 300 | A reply ends after so long from its first token, or so long without progress; `0`: off. |
+| `--read-timeout SECS`, `--queue-timeout SECS` | 60, 600 | For the request to arrive (then 408), and for the model to be free (then 503, Anthropic 529). |
+| `--no-tools` | | No built-in tools anywhere. |
+| `--no-grammar`, `--tool-grammar` | | Do not enforce `response_format`, tool schemas and `tool_choice`; or enforce them for `tool_choice: auto` too. |
+| `--ui DIR` | the built-in page | Another build of the web page. |
+| `--embed-model DIR`, `--rag-dir DIR` | none | A model for `/v1/embeddings`; a folder to search in. |
+| `--ascii-only`, `--ascii-output` | off | Reduce what clients send, or what the model writes, to ASCII. |
+| `--verbose` | off | Every line of the start. |
+
+What runs worse than it could (the card lost, a picture read on the CPU, a chat gone to 4 bits, experts read from the disk) is said in one line each by `zinc` when it begins and by `zn status`, and stands under `fallbacks` in `/health`. A server that lost the card starts itself again to get it back, when nothing has run for 10 s and the card has room, at most once in 30 minutes (Linux).
+
+Switching drafting on or off can change the sampled text for a fixed seed: batched verification and single steps round logits differently, which decides close choices.
+
+## What a request may ask for
+
+- **Length.** `max_tokens` (also `max_completion_tokens`, `max_output_tokens`), 131072 without it. Thinking and answer share it. A reply that says the same again and again is ended as at this limit.
+- **Sampling.** `temperature`, `top_p`, `top_k`, `min_p`, `seed`, up to 8 `stop` strings. A request with none of them gets the model's own defaults. One with some gets those and nothing else.
+- **Thinking.** `reasoning_effort` or `thinking_budget` (OpenAI), `thinking` and `output_config.effort` (Anthropic), `reasoning.effort` (Responses). A level is a cap in tokens: `minimal` 256, `low` 512, `medium` 2K, `high` 8K, `xhigh` 32K. At the cap a closing sentence goes in and the answer follows. With no ask it is `high`, and about 90 s at most (`ZINC_THINK_SECONDS`).
+- **Pictures.** PNG, JPEG or WebP as base64 data, up to 8,192 pixels a side and 16 million in all. Web addresses are refused. A request holds 16 MiB.
+- **Zinc's own tools.** Off unless asked for: [docs/29](29-tools-and-ui.md).
+
+`zinc` and the web page think by the message (`auto`, or `X-Zinc-Think: auto` from another client): 512 tokens for a greeting, 1K for a short question or a story, 2K for a longer one, 4K for code, math and long text, 8K for a long message about code. `/think` and `/config` change it.
+
+## Files
+
+Zinc keeps everything in `~/.zinc` (`%LOCALAPPDATA%\zinc` on Windows; an old `~/.q4z` goes on being used).
+
+| File | What is in it |
+|---|---|
+| `config.json` | What `zn setup` saved, and the keys below. |
+| `serve.env` | Variables for the service, one `NAME=value` a line. `zn setup` puts `ZINC_API_KEY` here, and `zn serve` and `zinc` read it from here, too. |
+| `settings.json` | What the web page and `/config` change. |
+| `mcp.json`, `search.json` | MCP servers; a search engine of your own ([docs/29](29-tools-and-ui.md)). |
+| `providers.json`, `provider-keys.json` | Connected providers; their keys where the system has no keyring. |
+| `allowed.json` | Commands you allowed for good, by project. |
+| `keys.json` | Keys for `zn mcp-server --http`, as hashes. |
+| `conversations/`, `undo/`, `workspaces/` | Chats, what `/undo` needs, and the folders of the server's own tools. |
+| `chat_history`, `commands.json`, `spent/` | What you typed, how often you run which command, what providers cost. |
+| `models/`, `cache/` | The model, and what can be made again. |
+| `serve.log`, `chat_diag.log` | Logs of a server that was started for you, and of the chat. |
+
+### `config.json`
+
+A flag goes before a variable, and a variable before this file. Unknown keys are kept.
+
+| Key | Default | Effect |
+|---|---|---|
+| `port`, `host`, `api_key` | 8080, `"127.0.0.1"`, none | As the flags. `ZINC_PORT` and `ZINC_API_KEY` go before. |
+| `tailscale` | `false` | Also listen on this computer's Tailscale address. |
+| `device_mode`, `gpu_ordinals` | `"auto"`, `"all"` | `"cpu"`: no graphics card. `[1]`: the second one. |
+| `ctx` | `0` | As `--ctx`; `0`: the default. |
+| `experts`, `mtp` | `""`, `"auto"` | An experts file; the MTP head `"on"` or `"off"`. |
+| `ram_mib`, `vram_mib` | `0` | Plan with no more than this. `0`: with what is free. |
+| `vram_keep_mib`, `expert_cache_max_mib` | `null` | As `--vram-keep` and `--expert-cache-max`. |
+| `gen_timeout`, `gen_idle` | 3600, 300 | As the flags. |
+| `gpu_restart` | `true` | `false`: a server that lost the card does not start itself again. |
+| `embed_model`, `rag_dir` | none | As the flags. |
+| `ascii_only` | `false` | As `--ascii-only`. |
+| `telemetry` | `"off"` | `zn telemetry` changes it. |
+
+## Exit codes
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | It worked | |
+| 1 | Wrong command line, or an error it names | |
+| 2 | Not enough memory or disk, or a download that failed | Free some, or `--ram N`, `--lite` |
+| 3 | A quality gate or a comparison failed | |
+| 4 | A model file is damaged or cannot be used | `zn doctor`, or `zn pull` again |
+
+5 to 10 belong to parts that report them inside of Zinc (`src/config.zig`).
+
+## Variables
 
 | Variable | Effect |
 |---|---|
-| `ZINC_EXPERTS_RAM` | `0`: keep the experts file mapped; `1`: copy it into anonymous RAM even on a small machine. Default: copy when `mlock` fails and available RAM (cgroup limit included) >= file + 4 GB. |
+| `ZINC_PORT` | The port, for `serve` and for whoever looks for it. |
+| `ZINC_API_KEY` | The API key: `serve` asks callers for it (as `--api-key`, but out of the process list), and `zinc`, `zn status` and `zn stop` send it. |
+| `ZINC_GPU` | `cuda`, `vulkan`, or `cpu` for no card. Default: CUDA when an NVIDIA driver answers, else Vulkan. `metal` on a Mac ([docs/32](32-apple-silicon.md)). |
+| `ZINC_HIP` | `1`: ROCm in place of Vulkan on AMD ([docs/37](37-hip.md)). |
+| `ZINC_VK_DEVICE` | Which Vulkan device: its number, or a part of its name. |
+| `ZINC_GPU_TIMEOUT_S` | How long queued work on the card may take before Zinc gives it up. Default 30; `0`: no end. |
+| `ZINC_NO_LITE` | `1`: no RAM limit of Zinc's own on a computer with under 20 GiB. |
+| `ZINC_VRAM_KEEP_MB` | VRAM (MiB, or `3G`) zn leaves free for other programs, as `serve --vram-keep`. Default: 256 MiB with no display on the GPU, 512 with one. Set, the startup plan, the trunk upload and its retry, the cache's first size, the attention mirror and the MTP head's experts all leave it free (docs/26 §11.1). |
+| `ZINC_XCACHE_MAX_MB` | The most VRAM (MiB, or `3G`) the routed experts may hold, the cache's slots and resident layers together, as `serve --expert-cache-max`; `0`: no VRAM expert cache. Default: no cap. It also bounds `ZINC_XCACHE_MB`. |
+| `ZINC_PLE_CACHE_MB` | PLE n-gram rows kept in RAM (as stored, 256 B a BF16 row); `0` off. Default 8% of total RAM, at most 4096 (512 if the total is unknown). Decode's read-ahead threads come with it. |
+| `ZINC_IDLE_RELEASE_MIN` | After so many minutes without a request the caches in RAM and VRAM are let go. Default 15; `0`: never ([docs/42](42-low-ram-and-idle.md)). |
+| `ZINC_GPU_RESTART` | `0`: as `gpu_restart: false`. |
+| `ZINC_WARM` | `0`: do not read the start of every new chat ahead when the server starts. |
+| `ZINC_KV` | The K/V format: `int8` (the default on CUDA), `bf16` (the default elsewhere) or `nvfp4`. Tests ignore it. |
+| `ZINC_GEN_TIMEOUT`, `ZINC_GEN_IDLE` | As the flags. |
+| `ZINC_THINK_SECONDS` | `serve`: seconds of thinking an API turn with no budget or effort gets, at the last measured decode rate. Default `90` (~900 tokens at 10 tok/s) since the 12-12 eval A/B (docs/40: same tool-call and coding scores, ~30% less coding time); `0` turns it off (the level's tokens only). |
 | `ZINC_EARLY_200` | `1`: a slow buffered (non-stream) reply sends its 200 headers early (after 15 s) plus whitespace keep-alives, so a proxy's idle timeout does not abort it. Trade-off: a failure after that point arrives as a 200 with an error body, which SDKs like openai-python return as an empty reply instead of raising/retrying. Default off (unset/`0`): real status codes. Once admitted only; a request queued for memory keeps its 503/529 + Retry-After either way. |
+| `ZINC_SUBAGENTS` | How many subagents of one reply work side by side. |
+| `ZINC_WIN_COMMANDS` | `1`: `zinc` runs commands on Windows, for trial ([docs/34](34-windows.md)). |
+| `ZINC_DIAG` | `0`: no check of a file after an edit. |
+| `ZINC_ERRORS`, `ZINC_OUTLINE` | Two trials of the agent's tools, off ([docs/29](29-tools-and-ui.md)). |
+| `ZINC_TELEMETRY` | `0`: off, whatever is saved. |
+| `ZINC_NO_SCOPE`, `ZINC_NO_FLOOR` | Set: do not start again inside a `systemd-run --user` scope; no memory floor for the experts. |
+| `ZINC_VERBOSE` | `1` (or `--verbose` on `serve` and `chat`): the startup log as every `zn: ...` line the loaders print. Default: a header, one aligned row a stage, warnings marked `!`, a ready line. One line per generating request goes to stderr either way (time, route, client, prompt tokens and cached, tokens out, tok/s, tools, finish). Color and the check mark only on a terminal; `NO_COLOR`, pipes, `--no-color` and `--ascii-only` give plain ASCII. |
+| `ZINC_PLAN_DRY` | `serve`/`gen` print the plan for the real model's sizes and exit, loading nothing (also `zn plan [--vram-free 12G --ram-free 50G --ctx N --mtp]`). |
+
+### For work on Zinc
+
+Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to `0`.
+
+| Variable | Effect |
+|---|---|
+| `ZINC_EXPERTS_RAM` | `0`: keep the experts file mapped; anything else: copy it into anonymous RAM even on a small machine. Default: copy when `mlock` fails and the file plus 2 GiB fit in available RAM (cgroup limit included) and a little swap (at most an eighth of RAM). |
 | `ZINC_NO_MLOCK` | Do not try to lock the experts in RAM. |
 | `ZINC_NO_XREG` | Off switch: do not register (page-lock with the GPU driver) the experts' RAM at load. By default the cache's fills copy straight from the registered RAM (four uploads a slot) instead of staging through a pinned buffer; if the driver refuses, one `zn: experts not registered for fills` line is printed and the staging copy is used. While the experts still move into RAM (`zn serve` at start) the same line is printed, and the next prompt that streams experts asks again. |
 | `ZINC_GPU_WEIGHTS` | `bf16` or `q8` for the trunk in VRAM; default int8. `q8` keeps hyper+GDN bf16 when they fit. |
-| `ZINC_GPU_EXACT` | With int8 weights, classes kept bf16 (default `gdn_ab,mixer`: the GDN a/b gates and the HC mixer; the hyper-connections are int8 (+5.8% MTP speed, KL +0.0013, recall unchanged); `hyper,gdn_ab,mixer` keeps them bf16 as before; `none` turns it off; the tiered plan adds `gdn` and keeps `mixer`). These classes go up raw, so the 6-bit/4-bit trunk packing does not apply to them. Classes: `lm_head mixer hyper_down hyper_up hyper_inj gdn_ab gdn_qkv gdn_z gdn_out attn shared ple`, groups `hyper gdn gdn_rest`. |
+| `ZINC_GPU_EXACT` | With int8 weights, classes kept bf16 (default `gdn_ab,mixer`: the GDN a/b gates and the HC mixer; the hyper-connections are int8 (+5.8% MTP speed, KL +0.0013, recall unchanged); `hyper,gdn_ab,mixer` keeps them bf16 as before; `none` turns it off; the tiered plan takes `hyper,gdn,mixer`). These classes go up raw, so the 6-bit/4-bit trunk packing does not apply to them. Classes: `lm_head mixer hyper_down hyper_up hyper_inj gdn_ab gdn_qkv gdn_z gdn_out attn shared ple`, groups `hyper gdn gdn_rest`. |
 | `ZINC_GPU_FINE` | Classes as int8 with a scale per `ZINC_GPU_FINE_GROUP` (16, 32 default, 64) and float activations (default `none`). |
 | `ZINC_GPU_SIZES` | Print each class's VRAM bytes as int8, fine int8 and bf16. |
 | `ZINC_GPU_ACT8` | `0`: float activations into the int8 matvecs (default int8, per 64). |
@@ -23,11 +187,9 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_NO_DEVPREFILL` | Prefill on the host path. |
 | `ZINC_NO_GRAPHS` | No CUDA graphs. |
 | `ZINC_XCACHE_MB` | VRAM expert cache size; `0` off. Default: the plan's (what is left after the trunk, the attention mirror and the MTP head, 700 MB kept; none under 8 experts a layer). |
-| `ZINC_XCACHE_POLICY` | `lfu` (default: use counts halved every 64 tokens, the token's best 3 misses filled after it) or `lru2` (the old cache: LRU, second-miss admission, 2 fills a token). `ZINC_XCACHE_FILLS`, `ZINC_XCACHE_HALF`, `ZINC_XCACHE_WEIGHTED=1` (count router weight) tune `lfu`. `ZINC_XCACHE_STRATA=N`: Strata's batched swaps (every 2 tokens, gain 1.5, count 2, x0.92, N fills a round). `ZINC_XCACHE_REBAL=N`: per-layer quotas follow the counts every N tokens (`ZINC_XCACHE_FLOOR`, default 2 a layer). All opt-in: the replay finds them within ~1 point of the default (docs/26 §12). |
+| `ZINC_XCACHE_POLICY` | `lfu` (default: use counts halved every 64 tokens, the token's best 3 misses filled after it, up to 32 more into empty slots) or `lru2` (the old cache: LRU, second-miss admission, 2 fills a token). `ZINC_XCACHE_FILLS`, `ZINC_XCACHE_HALF`, `ZINC_XCACHE_WEIGHTED=1` (count router weight) tune `lfu`. `ZINC_XCACHE_REBAL=N`: per-layer quotas follow the counts every N tokens (default 128, `0` off; `ZINC_XCACHE_FLOOR`, default 2 a layer). `ZINC_XCACHE_STRATA=N`: Strata's batched swaps (every 2 tokens, gain 1.5, count 2, x0.92, N fills a round), opt-in: the replay finds them within ~1 point of the default (docs/26 §12). |
 | `ZINC_XRES_LAYERS` | Layers whose 256 experts all sit in VRAM (the file's tiles: ~332 MiB a layer at BP3/Q4, 396 at Q4), run there with no CPU experts. Default: the plan's (only past 96 cache slots a layer; a layer if there is no room for 8). |
 | `ZINC_VRAM_ADAPT` | `0`: serve sizes the expert cache and resident layers once at startup. Default on: they follow free VRAM (docs/26 §11); `ZINC_XCACHE_MB` / `ZINC_XRES_LAYERS` pin their part. |
-| `ZINC_VRAM_KEEP_MB` | VRAM (MiB, or `3G`) zn leaves free for other programs, as `serve --vram-keep`. Default: 256 MiB with no display on the GPU, 512 with one. Set, the startup plan, the trunk upload and its retry, the cache's first size, the attention mirror and the MTP head's experts all leave it free (docs/26 §11.1). |
-| `ZINC_XCACHE_MAX_MB` | The most VRAM (MiB, or `3G`) the routed experts may hold, the cache's slots and resident layers together, as `serve --expert-cache-max`; `0`: no VRAM expert cache. Default: no cap. It also bounds `ZINC_XCACHE_MB`. |
 | `ZINC_NO_VMM` | The cache's slots in one plain allocation (no CUDA virtual memory): it cannot resize. |
 | `ZINC_ROUTE_TRACE` | File: every routing choice, for `zn bench xcache --trace FILE` (`--slots N`, `--conv-us 0` raw-copy fills, `--seed-from TRACE` a saved profile). |
 | `ZINC_XCACHE_SEED` | `0`: no saved counts; `1`: saved counts in every command. Default: `zn serve` writes the cache's counts to `~/.zinc/cache/xfreq-VARIANT.bin` (per weights and experts file) at exit and fills the slots from them at start; other commands start cold, so their outputs do not depend on the last session. |
@@ -36,8 +198,6 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_DEFER_THREADS` | Threads of deferral's own (default 2, so the pool never waits for them); `0`: the pool's idle workers (steadier on a busy box, but a pool job in the GPU phase, PLE or CPU attention, waits for them first). |
 | `ZINC_CPU_ROUTE` | `1`: resident layers route on the CPU (router logits come back) instead of the GPU's k_route; same logits either way. |
 | `ZINC_XROUTE` | Decode routes cached layers on the GPU (`engine/xroute.zig`; off until measured on the real model): k_xroute picks the experts and finds the cached ones, the hits start at once, x comes down only for a miss, and the host runs a layer behind. `2` (any value but `0` or `1`): on, as designed; `1`: on, each flag taken at once (no layer behind); `0` or unset: the CPU routes. Same logits, hits and fills in all three. lfu only; tracing, deferral and prefetch keep the CPU routing; batched and verify rounds are unchanged (their hit lists are one row's). `ZINC_BENCH_HITS=5,38,85 zn bench step` compares them at set hit rates (`ZINC_BENCH_ALLHIT`, `ZINC_BENCH_ROUNDS`). |
-| `ZINC_PLAN_DRY` | `serve`/`gen` print the plan for the real model's sizes and exit, loading nothing (also `zn plan [--vram-free 12G --ram-free 50G --ctx N --mtp]`). |
-| `ZINC_VERBOSE` | `1` (or `--verbose` on `serve` and `chat`): the startup log as every `zn: ...` line the loaders print. Default: a header, one aligned row a stage, warnings marked `!`, a ready line. One line per generating request goes to stderr either way (time, route, client, prompt tokens and cached, tokens out, tok/s, tools, finish). Color and the check mark only on a terminal; `NO_COLOR`, pipes, `--no-color` and `--ascii-only` give plain ASCII. |
 | `ZINC_GPU_PROF` | `1`: time every kernel (graphs off), print totals per kernel and matrix shape. |
 | `ZINC_VK_PROF` | Vulkan only. `1`: GPU time per kernel at exit (a timestamp around each dispatch, summed by kernel name, most first). `2`: matrix kernels (`mm*`, `mmw_*`, `mmb_*`) split by shape (`rows x cols`). The window is 131072 dispatches. `ZINC_VK_PROF_SKIP=N`: start the window N dispatches in; with a skip it prints at the next host sync once the window fills, so it works in a long-running server. |
 | `ZINC_VK_ISA` | Vulkan only. A directory: per pipeline, the driver's statistics (register count, binary size, stack and local memory as reported) to stderr as `zn vk isa:`, and the ISA text to `<dir>/<kernel>.<block>.txt`. Needs `VK_KHR_pipeline_executable_properties`; skipped cleanly when the driver does not offer it. |
@@ -45,13 +205,10 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_PIN` | Default on: pool worker i on physical core i (both SMT siblings), core 0 left to the step thread. `0`: off; `cpu`: the first sibling only. |
 | `ZINC_SERIAL_SHARED`, `ZINC_OLD_GDN_HEAD` | A/B switches: shared expert after the routed ones; two-pass GDN head kernel. |
 | `ZINC_ROUTE_HIST` | `kld` only: routing histogram. |
-| `ZINC_KV` | The K/V format: `int8` (the default on CUDA), `bf16` (the default elsewhere) or `nvfp4`. Tests ignore it. |
 | `ZINC_KV_FAST` | With `ZINC_KV=bf16`: a chat past this many tokens goes on in NVFP4 (`card`: where the card is full). Off. |
 | `ZINC_QCH` | `0`: ignore a correction head `<experts>.qch` beside the experts file (docs/43). Tests ignore it. |
 | `ZINC_NO_GEMM` | Prefill uses the old batched int8 kernel (float activations), not the tiled int8 GEMM. |
 | `ZINC_NO_GROUP` | Matrices uploaded together still run one launch each. |
-| `ZINC_PLE_CACHE_MB` | PLE n-gram rows kept in RAM (as stored, 256 B a BF16 row); `0` off. Default 8% of total RAM, at most 4096 (512 if the total is unknown). Decode's read-ahead threads come with it. |
-| `ZINC_API_KEY` | `serve`: the API key, as `--api-key` (kept out of the process list). |
 | `ZINC_GPU_ATTN` | `0`: decode attention on the CPU. Default: on the GPU. |
 | `ZINC_NO_FUSE` | A/B switch: no fused decode kernels. |
 | `ZINC_BF16_DOWN` | With a qmat experts file, keep `down` BF16. |
@@ -69,217 +226,12 @@ One binary, `quarry`, no daemon, no network, no plugin system. Every command eit
 | `ZINC_SPEC_FIXED` | `1`: always draft `--spec N` (MTP default 2) with the acceptance gate, instead of the adaptive depth (`spec.Depth`: per-position acceptance and measured round times, 0 when plain steps win; MTP up to `--spec N`, else 4). |
 | `ZINC_SPEC_EVICT` | `0`: verify every draft, as before. Default (with the adaptive depth): `spec_pick` keeps the prefixes of both branches with the most tokens per ms, each draft priced by the distinct CPU experts it is guessed to add (a token's last routing; resident and cached experts free). |
 | `ZINC_LONG_LOOKUP` | `0`: no long lookup rounds. Default: when the last tokens occur earlier (a file written again), one round checks as many copied tokens as pay (`spec_copy.zig`), for a chat alone on the device trunk, with prompt lookup, DSpine2 or the MTP head. |
-| `ZINC_SPEC_PRIOR` | `1`: the adaptive depth starts each position's MTP acceptance at the head's measured chat rates (`spec.mtp_prior`: 0.69 / 0.65 / 0.63 / 0.58) instead of 0.5. `gen` only; off by default. |
+| `ZINC_SPEC_PRIOR` | `0`: the adaptive depth starts each position's MTP acceptance at 0.5. Default: at the head's measured chat rates (`spec.mtp_prior`: 0.69 / 0.65 / 0.63 / 0.58). `gen` only. |
 | `ZINC_SPEC_RECYCLE` | `1`: prompt lookup with no match drafts a chain of the model's last top token after each token (token recycling, arXiv 2408.08696; every verified row's argmax is kept). Default off. `zn bench recycle TOKENIZER FILE...`: lookup with and without it on recorded text, no model. |
 | `ZINC_SPEC_ROUTE_KEY`, `ZINC_SPEC_ROUTE_STATS` | `pair`: guess a draft's experts by (previous, token) instead of token. `1`: print the guesses' recall and how many rounds were cut, at exit. |
 | `ZINC_BENCH_PROF`, `ZINC_BENCH_VRAM`, `ZINC_BENCH_DRAFT_US` | `bench round`: kernel times of a 1- and 9-row round; the model's VRAM share of expert uses (%, default 20) and draft cost. |
 | `ZINC_COMMIT` | `gate`: the commit recorded in the report. |
-| `ZINC_THINK_SECONDS` | `serve`: seconds of thinking an API turn with no budget or effort gets, at the last measured decode rate. Default `90` (~900 tokens at 10 tok/s) since the 12-12 eval A/B (docs/40: same tool-call and coding scores, ~30% less coding time); `0` turns it off (the level's tokens only). |
 | `ZINC_BENCH_TOKENS` | `bench gpu`: tokens in the prefill GEMM (default 32). |
 | `ZINC_GDN_BENCH`, `ZINC_FUSE_BENCH`, `ZINC_ATTN_BENCH`, `ZINC_NO_THP` | Tests and benchmark programs only. |
 
-Thinking budget (2026-12-07; `src/tok/think_level.zig`, `src/engine/think_budget.zig`): a level is a cap on thinking tokens, never a template change. `low` 512, `medium` 2K, `high` 8K, `xhigh` 32K, a number, `off`, or `auto` (the default in `zn chat` and the web UI; an API client gets it only on the `X-Zinc-Think: auto` opt-in, below: by word matching on the user's last typed words, no model call. A greeting or short chat 512, a story, poem or joke 1K, a plain question 1K-2K, code, maths, proofs, debugging 4K (about a minute at 70 tok/s), 8K when the message is long; a tool-result turn is judged on the typed ask before it, 2K when there is none). Under one shared cap (a server's `max_tokens`) a quarter of it, 256 at least, stays for the answer. At the cap a closing sentence (Qwen's: "Considering the limited time by the user, I have to give the solution based on the thinking directly now.") and `</think>` go in and the answer follows. In `serve` that is one reply: the scheduler puts them in place of the next sampled tokens (`src/engine/think_cap.zig`), so nothing is read again and the restart point at the prompt's end stays. A session alone (`gen`) does it in two legs, the history a prefix of the second (`Session.mid_reply`). The system turn's effort line says `high` for every level but `xhigh` (`chat.Options.stable_effort`, set by `serve`, `chat` and `gen`), so changing levels keeps every cached prefix. API fields: OpenAI `reasoning_effort` (`none`, `minimal` 256, `low`, `medium`, `high`, `xhigh`), `thinking_budget` (top level or `chat_template_kwargs`), `enable_thinking: false`; Anthropic `thinking: {type: enabled, budget_tokens}` / `disabled` / `adaptive` and `output_config.effort` (an API turn honours the client's explicit `budget_tokens`/effort exactly (no ask: `high`); Zinc Auto applies only on the client's opt-in (`X-Zinc-Think: auto`, which `zn claude` sends via `ANTHROPIC_CUSTOM_HEADERS`; docs/29); with no explicit ask, Auto included, `ZINC_THINK_SECONDS` (default 90, `0` off) also stops the thinking after about 90 s at the last measured decode rate: about 900 tokens at 10 tok/s, the level's cap from about 91 tok/s, no time cap until a reply has been measured; it closes as at a token cap); ``thinking: {type: adaptive}`` takes `output_config.effort` when given (``max`` -> xhigh), else Auto; returned thinking blocks carry a signature, and an assistant turn's history is rendered verbatim, so each tool round's prompt extends the last byte for byte (no trimmed preamble, no repeated greeting); a Claude Code `memory_*` entry is a client-executed tool, kept as sent (its built-in schema supplied when none); Responses `reasoning.effort`. `max_tokens` / `max_completion_tokens` / `max_output_tokens` cap thinking and answer together. `zn gen --user` takes `--think`. In `zn chat` the thinking and the answer have separate budgets: `/think auto|off|low|medium|high|xhigh|N`, `/max N|auto`; a reply cut at `/max` says so and `continue` (or `/continue`) carries on from its own tokens.
-
-`serve` (OpenAI chat, Anthropic messages, Responses): `max_tokens` (default 131072, at most 1M; the context caps it; thinking and answer share it, the thinking has its own cap; a reply the repeat guard stops, a span of 16 tokens seen 3 times, ends as at `max_tokens`: `finish_reason: length`, Anthropic `max_tokens`, Responses `incomplete`; it never watches a tool call's body or a reply under a grammar, `response_format` or `tool_choice` constraint), `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop` / `stop_sequences` (up to 8; the stop text is not sent; Anthropic reports `stop_reason: stop_sequence`), tools, reasoning effort. Image parts (2026-12-07) in all three APIs as base64 data: OpenAI `image_url` data URLs, Anthropic `image` with a base64 source, Responses `input_image`; remote URLs are refused; PNG and JPEG, resized within a 2048x2048 pixel budget.
-
-For `gen` and `serve`, indexed prompt lookup drafts up to 8 tokens per round by default. Use `--spec N` to set the depth or `--spec 0` to disable speculative decoding. With `--mtp FILE`, the MTP head drafts at depth 2 unless you set `--spec`. `serve` does so by itself on CUDA when the head is in the package or at `~/.zinc/models/mtp.safetensors` (`zn pull --mtp`), the plan has room for all of it in VRAM, and neither `--spec` nor the `mtp` setting says otherwise. The main model verifies drafts with greedy argmax or the usual filtered sampling distribution. Switching speculation on or off can change the sampled sequence for a fixed seed. Batched verification and single-token decoding can round logits differently, which can affect close greedy choices.
-
-`serve` flags besides `--model`, `--port`, `--threads`, `--ctx`, `--gpu`, `--experts`: `--spec N`, `--mtp FILE`, `--dflash DIR` (a DSpine2 checkpoint, instead of the MTP head; CUDA only; one in `~/.zinc/models/drafters` is used without the flag, unless `--mtp`, `--spec` or the config's `mtp` says otherwise; it drafts for one conversation at a time, and prompt lookup drafts when several run or a chat's keys do not all fit in VRAM), `--read-timeout SECS` (whole request, default 60, then 408), `--queue-timeout SECS` (wait for the model, default 600, then 503, Anthropic 529, with Retry-After), `--gen-timeout SECS` / `--gen-idle SECS` (each generation's time caps, issue #73: default 3600 from the first generated token (prefill does not count), and 300 with no progress, 0 off; a tool loop's every step is a generation of its own; else `ZINC_GEN_TIMEOUT` / `ZINC_GEN_IDLE`, e.g. in `~/.zinc/serve.env` for `zn service`, else `"gen_timeout"` / `"gen_idle"` in `~/.zinc/config.json`; progress is a token, a prefill chunk, or the model's work for a request this one waits behind; a cut reply ends as at `max_tokens`: `finish_reason: length`, Anthropic `max_tokens`, Responses `incomplete`, a clean end of stream and one log line; checked between tokens and chunks, so a step that hangs ends after it), `--api-key KEY` (needed by peers other than loopback on every route, and by Tailscale peers for anything but chat; docs/29), `--tool-grammar` (also constrain tool calls under `tool_choice` auto; off by default), `--compact-at N` (tokens at which a stored conversation is compacted, default 131072, provisional; 0 off; docs/28), `--no-grammar` (do not enforce `response_format`, tool schemas or `tool_choice`, `docs/24`), `--no-tools` (no built-in tools anywhere, /zinc conversations included; on `/v1` they run only when a request opts in with `"zinc_tools": true` or a web_search server-tool entry, `docs/29`), `--host IP` (bind address), `--sessions N` (client state slots, 1-64, default 3), `--conv-budget GB` / `--conv-idle MIN` (saved conversations and spilled prefixes: default budget 10% of the free space where `~/.zinc/cache` lives, within 2 and 20 GB, re-read at each save so a filling disk lowers it; an explicit GB wins, 0 is off; idle default 5 min; docs/28), `--ascii-only` / `--no-ascii-only` / `--ascii-output`, `--ui DIR`, `--ram N` / `--lite` (a resident-RAM budget in GB for the whole engine, also on `chat`, `gen`, `plan` and `bench model`; `--lite` = `--ram 8`; refused below the minimum; context stays up to 1M; docs/42 "Lite mode"), `--vram-keep MIB` (VRAM left free for other programs, at start and while it runs; default 256 MiB, 512 with a display on the GPU) and `--expert-cache-max MIB` (the most VRAM the routed experts hold; `0` none; default no cap), for a card shared with another server (docs/26 §11.1; each also from `ZINC_VRAM_KEEP_MB` / `ZINC_XCACHE_MAX_MB`, else `"vram_keep_mib"` / `"expert_cache_max_mib"` in `~/.zinc/config.json` or the admin API's `vram_keep` / `expert_cache_max`; flag over variable over file, so the admin API shows the value in force and refuses a change a flag or variable would override; `zn plan` takes the same two flags). The chat UI at `/` comes from `--ui DIR`, else the copy compiled in (`zig build -Dui=auto|on|off`, from `build/ui`), else `~/.zinc/ui` (`~/.q4z/ui` if that is the data directory), else a built-in page; hashed assets under `/_app/immutable/` are sent `immutable`, embedded files gzipped when the client accepts it, and its MIT license is at `/licenses/llama-ui.txt`. Keyless peers must send a local (or this machine's Tailscale) Host and Origin (a loopback Origin must also be on the Host's own port); at most 64 connections, the last 16 for loopback (503 past that). Every request reseeds sampling from its `seed`, else fresh entropy. `--image-max-pixels N` (images are resized to at most N pixels; unset, up to the model's 4194304 (2048 x 2048, 4096 image tokens) where the GPU can take the picture, the expert cache lending what VRAM is missing, else 1048576 for the CPU; when a chat's pictures do not fit its context together all go down a step (2048, 1024, 512, 256, 128, 64 tokens), and a chat keeps the sizes it has; a photo is turned as its EXIF says; the vision tower runs on the GPU when its VRAM allows, else the CPU; streams send `prompt_progress` or keep-alives while it runs). What runs worse than it could (the card lost, a picture made smaller or read on the CPU, a chat's memory gone to 4 bits, experts read from the disk) is said in one plain line each: `fallbacks` in `/health`, `zn status`, and in `zinc` when it begins; a reply's `timings.fallbacks` has their names (`src/server/fallbacks.zig`). A server that lost the card starts itself again to get it back, chats saved, with the same arguments: when no request and no agent's turn has run for 10 s and a child process finds the card with room for the model, at most once in 30 minutes (`src/cli/gpu_back.zig`; `ZINC_GPU_RESTART=0` or `"gpu_restart": false` in `~/.zinc/config.json` turns it off; not on Windows and macOS).
-
-`just` wraps the common tasks (`just --list`): `setup`, `ui`, `build`, `test`, `ci`, `serve`, `gen`, `quant` (GPTQ bitplane, rotated, over `ZINC_CALIB_TEXT`), `kld`, `gate`, `gate-refs`, `bench [gpu|experts|mtp]`, `ptx`, `install` (to `ZINC_BIN_DIR`, default `~/.local/bin`), `clean`.
-
 `zn ple-extract [--model DIR] [--format q8|bf16|q8g128|q4] [--from FILE.bf16] [--hot N] [--hot-text FILE]`: writes the PLE n-gram table once, uncompressed (btrfs `FS_NOCOMP_FL`), to `~/.zinc/cache/ple/ple-<fingerprint>.<codec>`: 41 GB BF16, 21.8 GB q8 (`q8g32`, the default: int8 in 32-value groups, least-squares scales, 0.47% row error), 20.8 GB q8g128, 11.5 GB q4g32. In q8 the `--hot N` rows (default 1% of the table) that `--hot-text` (default `~/.zinc/calib.txt`) reads most stay BF16 in a side table (+256 B each). `--from` converts a BF16 extract instead of reading the checkpoint (the model dir is still read for the hot rows: config, tokenizer, hash vectors). A stopped run resumes. The loader takes the q8 extract, else the BF16 one; `ZINC_PLE_CODEC=bf16` (or a codec) picks one. Cold random rows: 4x faster than the zstd-compressed checkpoint.
-
-`chat` (2026-12-07): an interactive REPL on one `Session` (`src/cli/chat.zig`, `src/cli/chat/`). Flags as `serve` (`--model`, `--experts`, `--gpu`, `--threads`, `--ctx`, `--spec`, `--mtp`, `--ascii-only`) plus `--system`, `--think`, `--temp`, `--top-p`, `--top-k`, `--seed`, `--max-tokens` (the answer's budget: default 128K within the context left: Qwen advises 32K, 80K for hard problems, and the thinking is capped by `/think`, not by this; `/max` alone prints it), `--prompt TEXT` and `--image FILE` (one reply and exit; piped stdin is appended), `--show-thinking`, `--no-color`. Sampling defaults come from `generation_config.json`. Each turn renders the whole conversation through the chat template; the session reuses the prefix. After each reply chat keeps the end-of-prompt snapshot (`ZINC_CHAT_MARKS`, default 3, `0` off), so `/retry` and `/undo` restart from the previous prompt's end instead of prefilling everything again. The snapshots copy the recurrent state and share KV pages; `/stats` shows their size. Ctrl+C is read as a byte between tokens, so it cannot cut a prefill short. Input history: `<data dir>/chat_history`, 1000 entries. Terminal (2026-12-08): Enter echoes and starts the spinner before any tokenizing; the live area redraws as one synchronized update and re-flows on a narrower terminal; thinking (`/think show`) wraps dim at word boundaries a column short of the edge, re-reading the width as it streams; a `∴ thought 4.2s · 380 tok` line follows it; while it thinks the live line is one clean line, a headline read off the thinking stream (`src/tok/headline.zig`, no model pass: "Sketching the characters…") and a timer, cut by display width, with fences, block art and markup left out; engine diagnostics (stderr) go to `<data dir>/chat_diag.log` and each new line shows once above the prompt (`diag.zig`); Shift+Enter (CSI u or modifyOtherKeys), Alt+Enter or a trailing `\` add a line; SIGWINCH redraws the prompt; two Ctrl+C at an empty prompt quit; `NO_COLOR` keeps the line editor (TERM=dumb or a pipe gets plain lines of any length).
-
-Project instructions and headless mode (2026-12-09, harness-only; never on /v1 turns; code in `src/cli/chat/instructions.zig`, `headless.zig`, `agent_turn.zig`): at session start `zn chat` loads AGENTS.md and CLAUDE.md — `~/.config/zinc/AGENTS.md` and `~/.claude/CLAUDE.md` first, then both files in each directory from the git root (first ancestor with `.git`) down to the cwd (`--cwd DIR` in headless mode), farthest first so the nearest wins on conflict, each headed `[Instructions from <path>]`. A line `@file` (or `@/abs/file`) imports that file too, one level deep only (imports of imports stay literal text). Containment: each file is opened once and read from that handle, checked by the opened file's real path. A project file (and its `@import`s) must lie under the project root (the git root, or the cwd when there is no `.git`); the two home files are allowed by exact path only, and only their own imports may use home — a project `@import` into home (even when home is the repo's parent) is refused, as is a symlink escaping either root; without a `.git` the walk stops at the cwd. Caps: 32 KiB a file (with imports) and 128 KiB for the block; a cut is noted in the block and in `/instructions`. The block joins the system prompt after Zinc's own text (and after `--system`/`/system`'s text; `/system -` drops only the user's part; `/clear` keeps both, once). `/instructions` lists the files loaded (path, bytes, cut note), or says none was found.
-
-Headless: `zn chat -p "task"` (`-p -` reads the prompt from stdin) runs one task non-interactively and exits — 0 on a final answer, non-zero on error or `--timeout SEC` expiry. With a `zn serve` running, `-p` uses it as a harness turn through the conversations API (one model in RAM, not two; `--output-format` honored, local instructions folded into the turn's settings); with no server it loads the model locally as before. `--local` forces the local engine. `--prompt TEXT` (not `-p`) stays a plain one-shot with no tools, and piped stdin appends to it as before. Options: `--output-format text|json|stream-json` (text: the reply through the usual display; json: one object `{answer, reasoning, usage{prompt_tokens, cached_tokens, completion_tokens, total_tokens}, truncated, outcome}`; stream-json: one JSON event per line — `reasoning_delta`, `text_delta`, `again` (the answer broke off: what came of it is void and comes anew), `tool_start`/`tool_call`/`tool_result` (zinc events verbatim), and a final `{type:final, text, usage, outcome}`), `--max-turns N` (tool-loop steps; 0 = the loop default, 8), `--allowed-tools a,b` (only these built-ins/MCP tools are offered; `--no-tools` or `--allowed-tools ""` offers none), `--cwd DIR`, `--timeout SEC` (fraction allowed; 0 = none; checked between tokens, after each prefill chunk, and between loop steps after a tool call, so a runaway sandbox call still finishes). Headless runs zn's built-in tools and MCP servers through the same loop as the server (docs/29), honouring the user's tool approval setting; `--allowed-tools` is the explicit approval list for `-p` (a named tool runs, others are not offered). Tool calls are grammar-constrained only when the auto grammar is switched on (off by default). A call that would need approval is an error, not a wait. The reply is saved to the conversation store like a one-shot chat.
-
-`chat` smooth inline (2026-12-09, owner: "smooth and simple, inline like Claude Code, no extra animation"): output stays in the terminal scrollback with the prompt and one status line at the bottom. Streaming redraws only the growing block (DEC 2026 synchronized output where supported, cursor hidden while drawing, ~30 fps ticker, no full-screen redraw per token); markdown renders as it streams (headings, lists, quotes, pipe tables, fenced code highlighted by language with restrained colours: keywords cyan, strings amber, comments dim). One status line while working: a single spinner character (no braille animation), the live thinking headline, elapsed, and a context meter (% used); nothing else moves. Tool calls print as one-line summaries (`Read src/x.zig · 120 lines`, `Bash zig build test · ok 3.2s`, `Edit a.py · +3 -1`) with output collapsed; Ctrl+O shows the last call in full, edits show a plain coloured diff, errors show their first lines. Remote (`zn serve`) tool events arrive as zinc SSE events (`zinc_tools:true` in the request) and approvals are an inline `y / n / always` prompt answered via `POST /zinc/tools/approve`. Input: multi-line (Ctrl+J, Shift/Alt+Enter, trailing `\`), history (Up, Ctrl+R reverse search), slash commands with Tab completion and one-line descriptions, `@file` completion over `git ls-files`, Esc or Ctrl+C interrupts, typing while it works queues the message. `NO_COLOR`, narrow terminals, light/dark backgrounds and non-TTY output all stay plain/safe. Demo: `python3 scripts/chat-demo.py [cast]` drives `zn chat` against a fake model server in a pty and writes an asciinema cast (no real model).
-
-## 1. Commands
-
-```
-quarry preflight [--json]
-quarry pack   --teacher <dir> --out <pack> [--tokens 1M] [--tier auto|L0|L1|L2] [--qat auto|off|force]
-quarry inspect <pack> [--tensors] [--profile]
-quarry gate   <pack> --corpus <dir> [--scope fast|full]
-quarry replay <trace> --pack <pack> [--cache-bytes N] [--slots-per-layer N] [--write-profile]
-quarry recert <pack>
-quarry run    --pack <pack> [--ctx 1m] [--snapshot auto|off] [--stats] [--trace-out <file>]
-quarry snap   ls | rm <id> | gc [--dry-run]
-```
-
-### `preflight`
-
-Measures and prints. Never writes anything except the profile it is asked to write.
-
-What it prints on **this** machine as of 2026-12-04 — i.e. it refuses today:
-
-```
-RAM          30 GiB total, 18 in use, 11 available   ✗
-SWAP         30 GiB zram, 16 in use                  ✗  refuse (failure matrix cond. 2)
-VRAM         8.0 GiB total, 3.31 in use, 4.69 free
-DDR5 triad   -- not measured yet
-PCIe H2D     -- not measured yet
-NVMe         -- not measured yet, 241 GiB free
-Huge pages   2 MiB: available
-
-tier: none
-quarry: cannot start. L0 needs 28.3 GiB free; 11 GiB is available (shortfall 17.3 GiB).
-        16 GiB of swap is already in use — resolve that first.
-        Close applications, or run with --tier L2 for a lower-quality pack.
-```
-
-A healthy run on an L0 box would look like this instead:
-
-```
-RAM          30.6 GiB usable, 3.2 in use, 27.4 available   ✓
-DDR5 triad   68.4 GB/s (8 threads, 1 GiB)
-PCIe H2D     23.9 GB/s (pinned, 256 MiB)
-VRAM         8.0 GiB total, 2.14 in use, 5.86 free
-NVMe         4.7 GB/s (4 MiB qd32), 241 GiB free
-Huge pages   2 MiB: available (MADV_COLLAPSE ok)
-
-tier: L0
-  pack          16.1 GiB  (3-bit hot experts, 4-bit down_proj)
-  context       5.7 GiB   (4-bit KV + indexer + window + GDN state)
-  engram cache  3.0 GiB
-  expert cache  2.2 GiB VRAM  -> slots_per_layer 40
-  decode        51 tok/s uncached, ~76 at 55% hit (unmeasured — see `07`)
-```
-
-Exit 0 if any tier fits, **2 if none does**, with the reservation printed. Note the two independent refusals in the sample above: low free RAM *and* live swap. Either alone stops the run.
-
-That message is the whole point of the command. Refusing with a number beats swapping for an hour.
-
-### `pack`
-
-Translation. Streams the teacher block-wise, quantizes, writes the pack, then the profile. Prints S0–S4 (`04`).
-
-`--qat auto` runs translation, evaluates the fast gate, and escalates only if the gate fails. `force` always trains; `off` never does.
-
-**Exit:** 0 pack written and fast gate passed; 3 pack written but gate failed (pack is kept, `--qat force` is the next step); 2 insufficient disk or RAM; 4 teacher hash mismatch.
-
-### `gate`
-
-`--scope fast` is the in-run KLD check (~90 s). `--scope full` adds the needle sweep and the agentic trace (~15 min).
-
-Output is a table, never a single word:
-
-```
-mean KLD      0.0381   (limit 0.040)   pass
-p99 KLD       0.3812   (limit 0.500)   pass
-top-5 agree   99.71%   (limit 99.60%)  pass
-needle@1M     0.99     (limit 0.98)    pass
-agentic 20/20 17 pass  (limit 16)      pass
-```
-
-**Exit 3 on any failure.** The pack stays on disk so the escalation can reuse it.
-
-### `run`
-
-The interactive path. Loads pack and profile, restores the newest matching snapshot, then reads prompts from stdin.
-
-```
-quarry> explain the scheduler in src/sched/scheduler.zig
-[snapshot] hit 41,728 tokens, restored in 31 ms
-[decode] 71.4 tok/s, 1M ctx, hit 58%, p99 9.1 ms
-```
-
-`--stats` prints a per-token line to stderr; `--trace-out` records routing for replay.
-
-### `recert`
-
-Re-runs every autotune measurement and rewrites the profile. Required after a CPU, driver or kernel change. ~4 minutes.
-
-## 2. `quarry.toml`
-
-Searched in `./quarry.toml`, then `$QUARRY_HOME/quarry.toml`. Every key has a defensible default; the file exists to override, not to configure from scratch.
-
-```toml
-[general]
-home = "~/.local/share/quarry"
-log_keep = 20
-threads = 8
-affinity = [0,1,2,3,4,5,6,7]      # physical cores on Ryzen 7 9700X (siblings 8..15 left for indexer/OS; auto-discovered from sysfs)
-
-[context]
-max_tokens = 1048576
-kv_bits = 4                        # 2 is an experiment behind a flag
-recent_window = 4096               # fp16 tail, always exact
-snapshot = "auto"                  # auto | off
-snapshot_dir = "~/.local/share/quarry/snap"
-
-[cache]
-mode = "auto"                      # auto | off | fixed
-bytes = 0                          # 0 = let preflight decide
-slots_per_layer = 0                # 0 = derive from bytes
-admission = "two_hit"              # lru | two_hit
-shrink_floor_bytes = 1610612736    # never smaller than this
-
-[decode]
-mtp = true
-mtp_depth = 1
-mtp_window = 64                    # hysteresis window, tokens
-mtp_enable_net = 0.12              # enable above this net benefit
-mtp_disable_net = 0.04             # disable below this (separate threshold)
-
-[prefill]
-chunk_tokens = 16384
-graph_replay = true
-
-[correctness]
-fast_math = false                  # never true on a path that feeds a metric
-deterministic = false              # true disables MTP and fixes reduction order (−25%)
-router_on_cpu = true
-router_oracle_check = true         # diff top-8 against GPU once per 100K tokens
-
-[trace]
-enabled = true
-max_bytes = 524288000              # the 500 MB ring
-include_mtp = false
-
-[gate]
-mean_kld = 0.040
-p99_kld = 0.500
-top5 = 0.996
-needle_1m = 0.98
-agentic_pass = 16
-```
-
-Two keys worth calling out. **`fast_math = false` by default** because the gate must see the same arithmetic every run (`08`). **`deterministic = false`** because MTP speculation and nondeterministic reductions are worth ~25% and the user asked for speed; flipping it is a one-line way to get reproducible output for diffing agent behaviour.
-
-## 3. Exit codes
-
-| Code | Meaning | What the caller should do |
-|---|---|---|
-| 0 | Success | — |
-| 1 | Usage error | Fix the command line |
-| 2 | **Refused: resources** (also: a failed download) | Free memory, pick a lower tier, or accept the printed reservation |
-| 3 | Gate failed | Pack is usable-but-unproven; escalate with `--qat force` |
-| 4 | Pack invalid | Checksum, magic, or version mismatch; re-run `pack` |
-| 5 | Device mismatch | Profile is for another machine; run `recert` |
-| 6 | Snapshot store corrupt | `quarry snap gc --dry-run`, then `gc`; the pack is unaffected |
-| 7 | GPU reset / driver loss | KV pages flushed; restart after GPU recovers (`18`) |
-| 8 | Engram NVMe read failure | Hardware/disk error after 2 retries; check NVMe health (`18`) |
-| 9 | Router oracle divergence | Stop-the-line correctness bug; inspect dumped routes (`18`) |
-| 10 | NaN or Inf in hidden state | Stop-the-line correctness bug; inspect reported layer (`18`) |
-
-Code 2 is the one that matters. Nothing in this system is allowed to degrade silently except the expert cache, and even that must print one line when it shrinks.
-
-## 4. The refusal contract
-
-Three rules, because a memory-hungry tool that lies about its footprint is worse than one that will not start:
-
-1. **Reserve before allocate.** A component asks the broker for bytes and either gets them or fails; there is no "allocate and check after". Same discipline TQF adopted, and it is what makes the preflight numbers enforceable.
-2. **Never touch swap.** If the pack would page, refuse at startup rather than during decode. Paging a 16 GB weight set turns 7 ms into seconds and looks like a kernel bug.
-3. **Say the number.** Every refusal names what was needed, what was available, and which tier would fit. "Out of memory" is not an error message.
-
-## 5. What there is deliberately no command for
-
-- ~~**No `serve`.**~~ Built: `zn serve` (OpenAI chat, Anthropic messages, Responses), one request generating at a time; agents need it.
-- ~~**No `download`.**~~ Built: `zn pull --run` (resumable download from Hugging Face; without `--run` it only prints the plan; compiled, not yet exercised).
-- **No `export`.** The pack is the format. If another tool wants the weights, it can read the spec.
-- **No `convert`.** No GGUF in either direction (D1).
