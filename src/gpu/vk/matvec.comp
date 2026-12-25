@@ -116,77 +116,83 @@ void main() {
 }
 #endif
 
-// batch: a warp per row and NT tokens (grid.y covers the batch); X [n][cols], Y [n][rows]
+// batch: 8 rows and 8 tokens a workgroup (grid.y covers the batch); X [n][cols], Y [n][rows]. A warp takes
+// NR of the rows times NT of the tokens: a row by all 8 tokens read the tokens anew for each row, more
+// than a cache holds. Each sum is the one-row kernel's: a lane every 32nd step, then warpSum.
 #ifdef MM
-#define NT 8
+#define NR 4
+#define NT 2
 #ifdef Q8G
 PC { ptr w, x, y; uint rows, cols, n, gl; } p;
 #else
 PC { ptr w, x, y; uint rows, cols, n; } p;
 #endif
 void main() {
-    uint row = GIDX / 32, ln = TID.x & 31, t0 = BID.y * NT;
-    if (row >= p.rows || t0 >= p.n) return;
-    uint nt = min(NT, p.n - t0), cols = p.cols;
-    uint64_t xt = p.x + uint64_t(t0) * cols * 4;
-    precise float acc[NT];
-    for (int k = 0; k < NT; k++) acc[k] = 0.f;
+    uint wv = TID.x >> 5, ln = TID.x & 31, r0 = BID.x * 8 + NR * (wv & 1u), t0 = BID.y * 8 + NT * (wv >> 1), cols = p.cols;
+    if (r0 >= p.rows || t0 >= p.n) return;
+    uint nr = min(NR, p.rows - r0), nt = min(NT, p.n - t0);
+    uint64_t xt[NT];
+    precise float acc[NR][NT];
+    [[unroll]] for (uint k = 0; k < NT; k++) {
+        xt[k] = p.x + uint64_t(t0 + min(k, nt - 1u)) * cols * 4; // (past the end: computed, not written)
+        [[unroll]] for (uint r = 0; r < NR; r++) acc[r][k] = 0.f;
+    }
 #if defined(Q8) || defined(Q8G)
 #ifdef Q8
     const uint gl = 6;
 #else
     uint gl = p.gl;
 #endif
-    uint64_t r = p.w + uint64_t(row) * q8gRowBytes(cols, gl);
-    I32x4 rv = I32x4(r);
-    F16 sc = F16(r + cols);
+    uint64_t rb = q8gRowBytes(cols, gl), rw[NR];
+    [[unroll]] for (uint r = 0; r < NR; r++) rw[r] = p.w + uint64_t(r0 + min(r, nr - 1u)) * rb;
     for (uint j = ln; j < cols / 16; j += 32) {
-        ivec4 v = rv.v[j];
-        float s = float(sc.v[(j << 4) >> gl]);
-        for (uint k = 0; k < NT; k++)
-            if (k < nt) {
-                F32x4 xx = F32x4(xt + uint64_t(k) * cols * 4);
-                acc[k] += s * (dot4i8(v.x, xx.v[4 * j]) + dot4i8(v.y, xx.v[4 * j + 1]) + dot4i8(v.z, xx.v[4 * j + 2]) + dot4i8(v.w, xx.v[4 * j + 3]));
-            }
+        vec4 x[NT][4];
+        [[unroll]] for (uint k = 0; k < NT; k++) [[unroll]] for (uint e = 0; e < 4; e++) x[k][e] = F32x4(xt[k]).v[4 * j + e];
+        [[unroll]] for (uint r = 0; r < NR; r++) {
+            ivec4 v = I32x4(rw[r]).v[j];
+            float s = float(F16(rw[r] + cols).v[(j << 4) >> gl]);
+            [[unroll]] for (uint k = 0; k < NT; k++)
+                acc[r][k] += s * (dot4i8(v.x, x[k][0]) + dot4i8(v.y, x[k][1]) + dot4i8(v.z, x[k][2]) + dot4i8(v.w, x[k][3]));
+        }
     }
 #else
-    uint64_t base = uint64_t(row) * cols;
 #if E != 2
     if ((cols & 7) == 0) {
-        U32x4 rr = U32x4(p.w + base * 2);
         for (uint j = ln; j < cols / 8; j += 32) {
-            uvec4 v = rr.v[j];
-            float f[8];
-            uint u[4] = uint[4](v.x, v.y, v.z, v.w);
-            for (int i = 0; i < 4; i++) {
+            vec4 xa[NT], xb[NT];
+            [[unroll]] for (uint k = 0; k < NT; k++) xa[k] = F32x4(xt[k]).v[2 * j], xb[k] = F32x4(xt[k]).v[2 * j + 1];
+            [[unroll]] for (uint r = 0; r < NR; r++) {
+                uvec4 v = U32x4(p.w + uint64_t(r0 + min(r, nr - 1u)) * cols * 2).v[j];
+                float f[8];
+                [[unroll]] for (int i = 0; i < 4; i++) {
 #if E == 0
-                f[2 * i] = bf(u[i] & 0xffffu), f[2 * i + 1] = uintBitsToFloat(u[i] & 0xffff0000u);
+                    f[2 * i] = bf(v[i] & 0xffffu), f[2 * i + 1] = uintBitsToFloat(v[i] & 0xffff0000u);
 #else
-                vec2 h = unpackHalf2x16(u[i]);
-                f[2 * i] = h.x, f[2 * i + 1] = h.y;
+                    vec2 h = unpackHalf2x16(v[i]);
+                    f[2 * i] = h.x, f[2 * i + 1] = h.y;
 #endif
-            }
-            for (uint k = 0; k < NT; k++)
-                if (k < nt) {
-                    F32x4 xr = F32x4(xt + uint64_t(k) * cols * 4);
-                    vec4 a = xr.v[2 * j], b = xr.v[2 * j + 1];
-                    acc[k] += f[0] * a.x + f[1] * a.y + f[2] * a.z + f[3] * a.w + f[4] * b.x + f[5] * b.y + f[6] * b.z + f[7] * b.w;
                 }
+                [[unroll]] for (uint k = 0; k < NT; k++) {
+                    vec4 a = xa[k], b = xb[k];
+                    acc[r][k] += f[0] * a.x + f[1] * a.y + f[2] * a.z + f[3] * a.w + f[4] * b.x + f[5] * b.y + f[6] * b.z + f[7] * b.w;
+                }
+            }
         }
     } else
 #endif
     {
-        for (uint j = ln; j < cols; j += 32) {
-            float wv = elem(p.w, base + j);
-            for (uint k = 0; k < NT; k++)
-                if (k < nt) acc[k] += wv * F32(xt + uint64_t(k) * cols * 4).v[j];
-        }
+        for (uint j = ln; j < cols; j += 32)
+            [[unroll]] for (uint r = 0; r < NR; r++) {
+                float wv = elem(p.w, uint64_t(r0 + min(r, nr - 1u)) * cols + j);
+                [[unroll]] for (uint k = 0; k < NT; k++) acc[r][k] += wv * F32(xt[k]).v[j];
+            }
     }
 #endif
-    for (uint k = 0; k < NT; k++) {
-        float s = warpSum(acc[k]);
-        if (ln == 0 && k < nt) F32(p.y + (uint64_t(t0 + k) * p.rows + row) * 4).v[0] = s;
-    }
+    [[unroll]] for (uint r = 0; r < NR; r++)
+        [[unroll]] for (uint k = 0; k < NT; k++) {
+            float s = warpSum(acc[r][k]);
+            if (ln == 0 && r < nr && k < nt) F32(p.y + (uint64_t(t0 + k) * p.rows + r0 + r) * 4).v[0] = s;
+        }
 }
 #endif
 
