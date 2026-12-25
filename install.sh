@@ -36,6 +36,10 @@ BUN_SHA_x64="36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913"
 BUN_SHA_aarch64="54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda7"
 BUN_SHA_darwin_aarch64="90987a3a16d7db556d886ac3d551e7b6d3edf0a1cf43acaed622e8676be1d12f"
 
+# Who signs a release: SSH public keys, one a line (two while a key is being replaced).
+# Empty: releases are not signed yet and only checked against SHA256SUMS.
+RELEASE_KEYS=""
+
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { echo "zn: $*" >&2; exit 1; }
@@ -137,6 +141,28 @@ fetch_asset() {
   die "cannot download $ZINC_RELEASE_URL/$1 (curl error $rc): check the network and run this again"
 }
 
+# Whether $1.sig is a signature of $1 by one of $RELEASE_KEYS. 2: this computer cannot tell.
+signed_ok() {
+  command -v ssh-keygen >/dev/null 2>&1 || return 2
+  # OpenSSH before 8.1 has no -Y and complains about the option
+  case "$(ssh-keygen -Y verify 2>&1 </dev/null || true)" in *option*) return 2 ;; esac
+  printf '%s\n' "$RELEASE_KEYS" | sed -n 's/^ssh-/zinc namespaces="zinc-release" &/p' >"$1.keys"
+  ssh-keygen -Y verify -f "$1.keys" -I zinc -n zinc-release -s "$1.sig" <"$1" >/dev/null 2>&1 || return 1
+}
+
+check_signature() {
+  local rc=0
+  [ -n "$RELEASE_KEYS" ] || return 0
+  fetch_asset SHA256SUMS.sig "$1.sig" ||
+    die "this release has no signature: not installing it. Releases from before Zinc signed them can be built from source: ZINC_FROM_SOURCE=1 and ZINC_RELEASE_TAG=v..."
+  signed_ok "$1" || rc=$?
+  case "$rc" in
+    0) echo "Signature: made with Zinc's release key" ;;
+    2) echo "Signature: not checked (that needs ssh-keygen from OpenSSH 8.1 or newer); the checksums fit" ;;
+    *) die "the signature of this release is wrong: somebody may have changed the files. Nothing was installed. Please report it: https://github.com/bybrooklyn/Zinc/security" ;;
+  esac
+}
+
 # Put the binary $1 in place as zn, the older one kept as zn.bak. One that does not start
 # on this system stops the install, and the zn that was there stays.
 place_zn() {
@@ -151,9 +177,9 @@ $([ "$OS" != linux ] || echo "    It needs glibc 2.28 or newer (Alpine and other
   mv -f "$new" "$ZINC_BIN_DIR/zn" || die "cannot install zn to $ZINC_BIN_DIR/zn"
 }
 
-# Download the release binary for this machine and verify it against SHA256SUMS.
-# Returns 1 when there is no usable release (fall back to source); a wrong or missing
-# checksum stops the install (exit 1).
+# Download the release binary for this machine and verify it against SHA256SUMS, and that
+# file against its signature. Returns 1 when there is no usable release (fall back to
+# source); a wrong or missing checksum or signature stops the install (exit 1).
 install_release() {
   local name="$1" want
   if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
@@ -162,6 +188,7 @@ install_release() {
   if ! fetch_asset "$name" "$TMP_DIR/$name" || ! fetch_asset SHA256SUMS "$TMP_DIR/SHA256SUMS"; then
     echo "no release binary at $ZINC_RELEASE_URL: building from source"; return 1
   fi
+  check_signature "$TMP_DIR/SHA256SUMS"
   want="$(grep -E "^[0-9a-f]{64}  $name\$" "$TMP_DIR/SHA256SUMS" | head -n1 | cut -d' ' -f1)"
   if [ -z "$want" ] || ! sha256_ok "$TMP_DIR/$name" "$want"; then
     die "checksum of $name missing or wrong: not installing it"

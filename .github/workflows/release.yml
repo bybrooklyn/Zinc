@@ -15,15 +15,20 @@ name: release
 on:
   push:
     tags: ["v*"]
+  release: # a signed release is published by hand (scripts/sign-release.sh): install it then
+    types: [published]
 permissions:
   contents: read # the build job alone writes (the release); install-test only reads
 env:
   ZIG_VER: "0.17.1"
 jobs:
   build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - name: Checkout (SHA-256 repo; actions/checkout cannot fetch it)
         run: |
@@ -90,15 +95,24 @@ jobs:
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --draft
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+      # with a key in install.sh the draft waits for its signature; the key is never on GitHub
       - name: Publish release (last step, only after every check above passed)
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false
+        run: |
+          signed="$(bash scripts/release-verify.sh wants-signature install.sh)"
+          if [ "$signed" = yes ]; then
+            echo "draft: scripts/sign-release.sh $GITHUB_REF_NAME KEYFILE signs and publishes it"; exit 0
+          fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+          echo "published=1" >> "$GITHUB_OUTPUT"
   # After the upload: install the published release the way users do, on real Windows, macOS (Apple
   # Silicon) and Linux runners, with the installers from this commit. Reports only: nothing here can
   # change or hold back the release.
   install-test:
     needs: build
+    if: ${{ !cancelled() && (github.event_name == 'release' || needs.build.outputs.published == '1') }}
     strategy:
       fail-fast: false
       matrix:
