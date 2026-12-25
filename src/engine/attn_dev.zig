@@ -50,9 +50,15 @@ pub const Dims = struct {
         return 4 * (64 * (m.D + 1) + m.ih * (m.D + 64));
     }
 
+    /// Metal's k_attn_score reads the keys from memory: only the queries and the heads' dots (32 KiB there).
+    fn scoreSmemMetal(m: Dims) usize {
+        return 4 * m.ih * (m.D + 64);
+    }
+
     /// k_attn_score's block and dynamic shared bytes: a thread a query and group; Vulkan's a thread a group.
     pub fn scoreBlock(m: Dims) struct { threads: u32, smem: u32 } {
-        return if (hal.vulkan()) .{ .threads = 64, .smem = 0 } else .{ .threads = @intCast(64 * m.ih), .smem = @intCast(m.scoreSmem()) };
+        if (hal.vulkan()) return .{ .threads = 64, .smem = 0 };
+        return .{ .threads = @intCast(64 * m.ih), .smem = @intCast(if (hal.metal) m.scoreSmemMetal() else m.scoreSmem()) };
     }
 
     fn kvd(m: Dims) usize {
@@ -361,6 +367,18 @@ pub var max_cap: usize = std.math.maxInt(usize);
 /// The plan's VRAM for the mirror (placement.attn_bytes; with --long-reserve the index keys
 /// at --ctx too); the larger of this and max_cap's rows is the budget.
 pub var plan_grant: usize = 0;
+/// GPU and CPU share the RAM (unified): the plan's share is all the mirror gets, however much the
+/// GPU says is free.
+pub var ram_shared = false;
+
+/// On a Mac the mirror is a second copy of the K/V in the same memory, so it gets half of the `kv`
+/// bytes the plan gives a chat (placement_mac.plan); the host's pages are the other half.
+pub fn unified(kv: u64) void {
+    ram_shared = true;
+    plan_grant = @intCast(kv / 2);
+    max_cap = @intFromBool(plan_grant > 0); // (counts as rows beside the grant: next to none; 0 is no mirror)
+}
+
 /// Past this many tokens the mirror takes long_keys of VRAM on demand (the adaptive
 /// planner frees cache for it: xpf.planner) and gives it back when context is short again.
 pub var long_from: usize = @import("placement.zig").working;
@@ -440,7 +458,7 @@ pub const AttnDev = struct {
     f: [10]hal.Func,
     combine_q: hal.Func,
     nv4: bool = false, // the mirror's K/V are NVFP4 (the host's codec at build)
-    i8: bool = false, // the mirror's K/V are int8 (not on Metal: the CPU core runs)
+    i8: bool = false, // the mirror's K/V are int8
     f8: bool = false, // its index keys are FP8
     f8_cfg: bool = false, // asked for (else FP8 only when f32 keys do not fit)
     iqd: Ptr = 0, // a keys-only layer's index queries (pick)
@@ -527,21 +545,11 @@ pub const AttnDev = struct {
         errdefer a.free();
         a.layers = try gpa.alloc(?Layer, n_layers);
         @memset(a.layers, null);
-        // Metal has no k_attn_attend8: null there; int8 readiness refuses it, so it is never launched.
-        const i8_ok = !hal.metal;
-        for (&a.f, [_][*:0]const u8{ "k_attn_prep", "k_attn_score", "k_attn_topk", "k_attn_attend", "k_attn_combine", "k_attn_prepq", "k_attn_score8", "k_attn_attend4", "k_attn_key8", "k_attn_attend8" }) |*f, n| f.* = gpu.func(n) catch |e| if (!i8_ok and std.mem.eql(u8, std.mem.span(n), "k_attn_attend8")) null else return e;
+        for (&a.f, [_][*:0]const u8{ "k_attn_prep", "k_attn_score", "k_attn_topk", "k_attn_attend", "k_attn_combine", "k_attn_prepq", "k_attn_score8", "k_attn_attend4", "k_attn_key8", "k_attn_attend8" }) |*f, n| f.* = try gpu.func(n);
         a.combine_q = try gpu.func("k_attn_combine_q");
         for (&a.g2, [_][*:0]const u8{ "k_attn_score2", "k_attn_score2_8", "k_attn_topl", "k_attn_topf" }) |*f, n| f.* = gpu.func(n) catch null;
-        if (!hal.metal) {
-            for (&a.gqa, [_][*:0]const u8{ "k_attn_attend_gqa", "k_attn_attend4_gqa", "k_attn_attend8_gqa" }, 0..) |*f, n, idx| {
-                if (idx == 2 and !i8_ok) continue;
-                f.* = gpu.func(n) catch null;
-            }
-            for (&a.batch_k, [_][*:0]const u8{ "k_attn_prep_n", "k_attn_score_n", "k_attn_topk_n", "k_attn_attend_gqa_n", "k_attn_attend4_gqa_n", "k_attn_attend8_gqa_n", "k_attn_combine_n" }, 0..) |*f, n, idx| {
-                if (idx == 5 and !i8_ok) continue;
-                f.* = gpu.func(n) catch null;
-            }
-        }
+        for (&a.gqa, [_][*:0]const u8{ "k_attn_attend_gqa", "k_attn_attend4_gqa", "k_attn_attend8_gqa" }) |*f, n| f.* = gpu.func(n) catch null;
+        for (&a.batch_k, [_][*:0]const u8{ "k_attn_prep_n", "k_attn_score_n", "k_attn_topk_n", "k_attn_attend_gqa_n", "k_attn_attend4_gqa_n", "k_attn_attend8_gqa_n", "k_attn_combine_n" }) |*f, n| f.* = gpu.func(n) catch null;
         a.meta = try gpu.allocFor(.mirror, 4 + 2 * m.rot);
         a.sel = try gpu.allocFor(.mirror, m.kb);
         a.q = try gpu.allocFor(.mirror, m.nh * m.hd);
@@ -671,7 +679,7 @@ pub const AttnDev = struct {
         const nv4 = st.kv_codec == .nvfp4;
         const is_i8 = st.kv_codec == .int8;
         if (nv4 and a.m.hd % nvfp4.blk != 0) return false;
-        if (is_i8 and (a.m.hd % int8kv.blk != 0 or hal.metal or a.f[9] == null)) return false;
+        if (is_i8 and (a.m.hd % int8kv.blk != 0 or a.f[9] == null)) return false;
         if (!a.stale and a.st == st and a.pos == st.pos and st.pos + n <= a.cap and a.nv4 == nv4 and a.i8 == is_i8 and !a.needLong(st.pos + n)) return true;
         a.build(st, n) catch |e| {
             a.dropMirror();
@@ -788,7 +796,7 @@ pub const AttnDev = struct {
                 }
             };
             var bud = budget orelse @min(share, a.limit);
-            if (budget == null and a.own_cap == null and whole > share and whole <= a.limit and n < a.not_whole) {
+            if (budget == null and !ram_shared and a.own_cap == null and whole > share and whole <= a.limit and n < a.not_whole) {
                 if (grant) |g| g(whole, keep);
                 if (vram.past(keep) >= whole) bud = whole else a.not_whole = n; // no use asking again past this length
             } else if (grant) |g| g(@min(bud, whole), keep);
