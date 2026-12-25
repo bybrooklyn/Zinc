@@ -384,8 +384,7 @@ pub fn banner(a: Allocator, r: *const Remote) ![]const u8 {
     const w = r.who orelse return "";
     const c = r.far() orelse return if (r.port == 0 and other_pc.on(w)) other_pc.trouble(a, w) else if (r.port == 0 and w.installed and w.why.len > 0) std.mem.concat(a, u8, &.{ w.why, " /model tries again, or connects another model." }) else a.dupe(u8, if (r.port == 0) "Nobody answers yet: /model connects one." else "");
     const plan = if (c.entry.plan) "It uses your ChatGPT plan: https://chatgpt.com/settings/usage" else "";
-    if (!w.steps_in) return a.dupe(u8, plan);
-    if (w.installed and w.why.len > 0) return std.fmt.allocPrint(a, "{s} {s} answers.{s}{s}", .{ w.why, c.model.label(), if (plan.len > 0) " " else "", plan });
+    if (!w.steps_in or w.installed) return a.dupe(u8, plan); // (why its own model does not answer is said by chat.zig then)
     return std.fmt.allocPrint(a, "Zinc's own model is not on this computer (zn setup brings it), so {s} answers.{s}{s}", .{ c.model.label(), if (plan.len > 0) " " else "", plan });
 }
 

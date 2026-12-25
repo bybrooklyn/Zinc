@@ -439,25 +439,23 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                 }
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);
                 if (model_dir_auto) |md| {
-                    const bar: ?*std.Io.Writer = if (!one_shot) stdout else if (term.isTty(2)) stderr else null;
-                    if (one_shot and have_model) {
+                    if (have_model) {
                         try stderr.writeAll("zinc: starting Zinc's server. It stays for the next task; zn stop ends it.\n");
                         try stderr.flush();
                     }
                     var why: []const u8 = "";
                     var b: [256]u8 = undefined;
-                    var none: std.Io.Writer.Discarding = .init(&b); // (a chat says it itself, where it stays in sight)
-                    if (try autostart.ensureServer(io, arena, home, target, md, if (one_shot and !ui.verbose_flag) &none.writer else log, if (one_shot) stderr else &none.writer, .{ .bar = bar, .why = &why })) {
+                    var none: std.Io.Writer.Discarding = .init(&b); // (the reason is said, not the end of a log)
+                    if (try autostart.ensureServer(io, arena, home, target, md, if (ui.verbose_flag) log else &none.writer, stderr, .{ .why = &why })) {
                         if (running.probe(arena, target.port) != null) return if (headless) remoteHeadless(ctx, target) else remote(ctx, target, true);
                     } else {
-                        who.why = try friendly.notStarted(arena, who.ownName(), why);
+                        who.why = try @import("chat/own_start.zig").sentence(arena, who.ownName(), why);
                         if (who.fallback()) |n| { // somebody else can answer
                             who.steps_in = true;
-                            const own_start = @import("chat/own_start.zig");
-                            ctx.unwell = try own_start.sentence(arena, who.ownName(), own_start.why(arena, &who));
+                            ctx.unwell = who.why;
                             return ctx.elsewhere(target, false, n);
                         }
-                        return if (one_shot) @backingInt(config.ExitCode.refused_resource) else remote(ctx, target, false); // (/model connects another, or tries again)
+                        return @backingInt(config.ExitCode.refused_resource);
                     }
                 }
                 try log.writeAll("zinc: no server running; loading the model in this process\n");

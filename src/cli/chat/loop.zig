@@ -202,7 +202,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             b.title.heard(line.shown);
             c.broke = false;
             if (!try oneLine(c, full)) break :work;
-            if (c.broke) try b.giveBack();
+            if (c.broke) try b.giveBack(false);
             b.title.heard(""); // (a command: what begins next is not about it)
             if (c.convo.msgs.items.len == 0) b.cleared();
             try c.unsaved();
@@ -213,7 +213,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         .wake => b.ahead(),
         .job => try b.job(),
         .stands => {
-            if (try begin.over(c) == .back) b.giveBack() else b.ahead();
+            if (try begin.over(c) == .back) try b.giveBack(true) else b.ahead();
             b.dock.lock();
             b.reads = c.convo.msgs.items.len == 0;
             b.dock.unlock();
@@ -414,14 +414,6 @@ const Composer = struct {
         b.dock.lock();
         defer b.dock.unlock();
         b.menu.offer(new);
-    }
-
-    /// The message before them failed: what waits is not sent into that.
-    fn giveBack(b: *Composer) !void {
-        b.dock.lock();
-        defer b.dock.unlock();
-        if (b.waiting.lines() == 0) return;
-        b.say(if (try b.waiting.giveBack(&b.ed)) "not sent, the message before it failed" ++ text.sep ++ "enter sends it" ++ text.sep ++ "ctrl+s puts it aside" else "what waits was not sent, the message before it failed: it goes behind your next one");
     }
 
     /// The next line; null: the user is done.
@@ -1235,16 +1227,17 @@ const Composer = struct {
         return b.waiting.takeBack(&b.ed);
     }
 
-    /// The model will not come: the first message that waited for it is in the line. (Up has the others.)
-    fn giveBack(b: *Composer) void {
+    /// What waits is not sent: the message before it got no answer, or (`gone`) the model will not
+    /// come. It stands in the line; a draft there stays, and then it is held, or is put away.
+    fn giveBack(b: *Composer, gone: bool) !void {
         b.dock.lock();
         defer b.dock.unlock();
-        _ = b.waiting.keep(&b.ed) catch false;
-        var mb: [Waiting.shown][]const u8 = undefined;
-        if (b.waiting.messages(&mb).len == 0) return;
-        if (b.ed.line().len > 0 and b.kept == null) b.kept = b.ed.lift() catch null;
-        while (b.waiting.takeBack(&b.ed)) {}
+        _ = try b.waiting.keep(&b.ed);
+        if (b.waiting.lines() == 0) return;
+        if (gone and b.ed.line().len > 0 and b.kept == null) b.kept = b.ed.lift() catch null;
+        const there = try b.waiting.giveBack(&b.ed);
         b.held_at = 0;
+        if (!gone) b.say(if (there) "not sent, the message before it failed" ++ text.sep ++ "enter sends it" ++ text.sep ++ "ctrl+s puts it aside" else "what waits was not sent, the message before it failed: it goes behind your next one");
     }
 
     /// Esc or Ctrl+C while something goes on.
@@ -2092,10 +2085,10 @@ test "chat composer: while Qwen4 loads the bar stands in the last row; a message
     const y = b.waiting.popBut(begin.holds(&c)).?;
     defer y.line.deinit(a);
     try std.testing.expectEqualStrings("fix the cart now", y.line.shown);
-    // or it will not come: the first message is in the line, and what was being typed is kept
+    // or it will not come: the messages are in the line, and what was being typed is kept
     for ([_][]const u8{ "one", "two" }) |m| try b.waiting.push(.{ .line = .{ .shown = try a.dupe(u8, m) } });
-    b.giveBack();
-    try std.testing.expectEqualStrings("one", b.ed.line());
+    try b.giveBack(true);
+    try std.testing.expectEqualStrings("one\ntwo", b.ed.line());
     try std.testing.expectEqualStrings("half", b.kept.?.shown);
     try std.testing.expect(!b.waiting.any());
 }
