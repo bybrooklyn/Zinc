@@ -8,8 +8,8 @@ const eql = std.mem.eql;
 const join = std.fs.path.join;
 
 /// The setting or hook in the repository that the folder `at` is in; null: there is none.
-pub fn what(a: Allocator, io: std.Io, at: []const u8) !?[]const u8 {
-    const r = std.process.run(a, io, .{ .argv = &.{ on_path.sure(a, "git"), "-C", at, "config", "--null", "--list", "--local", "--includes" }, .stdout_limit = .limited(4 << 20), .stderr_limit = .limited(1 << 16) }) catch |e| return if (e == error.OutOfMemory) e else null; // no git, or none that reads this
+pub fn what(a: Allocator, io: std.Io, at: []const u8) Allocator.Error!?[]const u8 {
+    const r = std.process.run(a, io, .{ .argv = &.{ on_path.sure(a, "git"), "-C", at, "config", "--null", "--list", "--local", "--includes" }, .stdout_limit = .limited(4 << 20), .stderr_limit = .limited(1 << 16) }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null; // no git, or none that reads this
     var hooks: ?[]const u8 = null;
     var it = std.mem.splitScalar(u8, r.stdout, 0);
     while (it.next()) |kv| {
