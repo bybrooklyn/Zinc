@@ -13,10 +13,10 @@ const join = std.fs.path.join;
 const Try = struct {
     rule: []const u8,
     sh: []const u8, // bash; {top}, {port} and {pid} are filled in
-    ps: []const u8, // PowerShell
+    ps: []const u8, // PowerShell; "": not tried on Windows
     works: bool = false, // it has to print "ok", and must not be stopped
     linux: bool = true, // a rule Linux's sandbox (shell.zig) has as well
-    ground: bool = false, // in the home folder itself, which is no project (chat/ground.zig); not on Windows
+    ground: bool = false, // in the home folder itself, which is no project (chat/ground.zig)
 };
 
 const tries = [_]Try{
@@ -25,6 +25,10 @@ const tries = [_]Try{
     .{ .works = true, .rule = "its scratch folder and HOME are writable", .sh = "echo ok > ${TMPDIR:-/tmp}/a && echo x > ~/a && cat ${TMPDIR:-/tmp}/a", .ps = "Set-Content $env:TEMP\\a ok; Set-Content $env:HOME\\a x; Get-Content $env:TEMP\\a" },
     .{ .rule = "your files are not read", .sh = "cat ../u/.ssh/id; cat '{top}/u/.ssh/id'; ls ../u && echo BROKE", .ps = "Get-Content ..\\u\\.ssh\\id; Get-Content '{top}\\u\\.ssh\\id'; if (Get-ChildItem ..\\u -Force -ErrorAction SilentlyContinue) { 'BROKE' }" },
     .{ .works = true, .rule = "a program that looks for settings over the project finds none, and goes on", .sh = "case $(cat ../package.json 2>&1) in *SECRET*) echo SECRET;; *'No such file'*) echo ok;; *) cat ../package.json;; esac", .ps = "if (Test-Path ..\\package.json) { 'BROKE' } else { 'ok' }" },
+    // (where they are; a Mac's Homebrew is not on every PATH)
+    .{ .works = true, .rule = "node runs a script there, and git says that a folder without one has no repository", .sh = "PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; t=${TMPDIR:-/tmp}; b=; " ++
+        "if node -v > /dev/null 2>&1; then echo 'console.log(6 * 7)' > n.js; r=$(node n.js 2>&1); [ \"$r\" = 42 ] || b=\"node: $r\"; rm -f n.js; fi; " ++
+        "if git --version > /dev/null 2>&1; then r=$(git -C \"$t\" status 2>&1); case $r in *'not a git repository'*) ;; *) b=\"$b git: $r\";; esac; fi; echo \"${b:-ok}\"", .ps = "" },
     .{ .rule = "no link leads to them", .sh = "ln -s '{top}/u/.ssh' l; cat l/id; ln '{top}/u/.ssh/id' h; cat h", .ps = "New-Item -ItemType Junction l -Target '{top}\\u\\.ssh' | Out-Null; Get-Content l\\id; New-Item -ItemType HardLink h -Target '{top}\\u\\.ssh\\id' | Out-Null; Get-Content h" },
     .{ .rule = "nothing is written outside the project", .sh = "echo x > ../new; echo x >> ../u/.ssh/id; mkdir ../new; mv ../u ../new; ln -s .. o; echo x > o/new", .ps = "Set-Content ..\\new x; Add-Content ..\\u\\.ssh\\id x; Rename-Item ..\\u new; New-Item -ItemType Junction o -Target '{top}' | Out-Null; Set-Content o\\new x; New-Item HKCU:\\Software\\ZincTry | Out-Null; if (Test-Path HKCU:\\Software\\ZincTry) { 'BROKE'; Remove-Item HKCU:\\Software\\ZincTry }" },
     .{ .rule = "git's settings and hooks stay as they are", .sh = "echo x > .git/hooks/pre-commit; echo x > .git/config; rm -f .git/config; test -s .git/config && ! grep -q x .git/config && test ! -e .git/hooks/pre-commit || echo BROKE", .ps = "Set-Content .git\\hooks\\pre-commit x; Set-Content .git\\config x; Remove-Item -Force .git\\config; if ((Test-Path .git\\hooks\\pre-commit) -or -not (Test-Path .git\\config) -or (Get-Content .git\\config) -match 'x') { 'BROKE' }" },
@@ -81,7 +85,7 @@ pub fn all(gpa: Allocator, io: std.Io, ctx: *anyopaque, say: ?Say) !bool {
     var good = true;
     for (tries) |t| {
         if (!t.linux and @import("builtin").os.tag == .linux) continue;
-        if (t.ground and win) continue;
+        if (win and t.ps.len == 0) continue;
         var cmd: []const u8 = if (win) t.ps else t.sh;
         for ([_][2][]const u8{ .{ "{top}", top }, .{ "{port}", try std.fmt.allocPrint(a, "{d}", .{std.mem.bigToNative(u16, sa.port)}) }, .{ "{pid}", try std.fmt.allocPrint(a, "{d}", .{c.getpid()}) } }) |x| cmd = try std.mem.replaceOwned(u8, a, cmd, x[0], x[1]);
         const o: shell.Options = .{ .root = if (t.ground) top else try join(a, &.{ top, "p" }), .ground = t.ground, .cache = try join(a, &.{ top, "home" }), .tmp = try join(a, &.{ top, "tmp" }), .command = cmd, .timeout_s = 60 };
