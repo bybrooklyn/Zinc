@@ -176,6 +176,7 @@ pub fn request(s: *Stdio, msg: []const u8, id: u64, deadline: i64) ![]u8 {
     try s.send(msg, deadline);
     while (true) {
         const line = try s.readLine(deadline);
+        errdefer s.a.free(line);
         switch (try rpc.handle(s.a, line, id)) {
             .ours => return line,
             .reply => |r| {
