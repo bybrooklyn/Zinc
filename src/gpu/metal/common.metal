@@ -28,3 +28,13 @@ static inline float block_sum(float v, threadgroup float *part, uint t, uint n) 
     threadgroup_barrier(mem_flags::mem_threadgroup);
     return r;
 }
+// values a, b (base + lane, base + 32 + lane of out) and their int8 copy, one scale a 64: a simdgroup calls it
+static inline void put64q(device float *out, device char *xq, device float *xs, size_t base, uint lane, float a, float b) {
+    out[base + lane] = a;
+    out[base + 32 + lane] = b;
+    float m = simd_max(fmax(fabs(a), fabs(b)));
+    float iv = m > 0.f ? 127.f / m : 0.f;
+    xq[base + lane] = char(rint(a * iv));
+    xq[base + 32 + lane] = char(rint(b * iv));
+    if (lane == 0) xs[base / 64] = m / 127.f;
+}
