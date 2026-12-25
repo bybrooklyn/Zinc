@@ -4,7 +4,8 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{
         .default_target = .{ .cpu_model = .native },
     });
-    const optimize = b.standardOptimizeOption(.{
+    // --release=safe is what it says: with a preferred mode alone it would give ReleaseFast too
+    const optimize = if (b.graph.release_mode == .safe) .safe else b.standardOptimizeOption(.{
         .preferred_optimize_mode = .ReleaseFast, // parsers of outside bytes turn their checks on: @setRuntimeSafety(true)
     });
     const strip = b.option(bool, "strip", "Strip debug symbols and skip debug compression for faster local builds") orelse false;
