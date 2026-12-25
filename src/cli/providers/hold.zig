@@ -246,7 +246,8 @@ fn shapes(a: Allocator, s: []const u8) Allocator.Error![]const u8 {
             i += 1;
             continue;
         };
-        try out.appendSlice(a, s[from..end[0]]);
+        // (the name before a password can be the login itself: "https://ghp_...:x-oauth-basic@github.com")
+        try out.appendSlice(a, if (end[0] > i) try shapes(a, s[from..end[0]]) else s[from..end[0]]);
         try out.appendSlice(a, mark);
         from = end[1];
         i = end[1];
@@ -296,6 +297,7 @@ test "hold: keys go, code and words stay" {
         .{ "postgres://me:s3cret@db/x", "postgres://me:" ++ mark ++ "@db/x" },
         .{ "a\n-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\nb", "a\n" ++ mark ++ "\nb" },
         .{ "id AKIA" ++ "IOSFODNN7EXAMPLE and", "id " ++ mark ++ " and" },
+        .{ "git clone https://ghp_" ++ "0123456789abcdefghijABCDEFGHIJ:x-oauth-basic@github.com/a/b", "git clone https://" ++ mark ++ ":" ++ mark ++ "@github.com/a/b" },
     }) |x| try std.testing.expectEqualStrings(x[1], try h.clean(a, x[0]));
     for ([_][]const u8{ "pip install sk-learn-contrib-something-long", "https://user@host/x", "git@github.com:a/b.git", "postgres://$U:${PW}@db", "const eyJ = 1;", "-----BEGIN CERTIFICATE-----\nabc", "http://localhost:8080/a@b" }) |x|
         try std.testing.expect((try h.clean(a, x)).ptr == x.ptr);
