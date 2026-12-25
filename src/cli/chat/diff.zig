@@ -88,7 +88,7 @@ pub fn run(c: *Chat, name: []const u8) !void {
     }
     const whole = rows <= most_rows or list.len == 1;
     const w = c.log;
-    if (c.disp.docked) try c.disp.gap(.note);
+    if (c.disp.docked) try c.disp.gap(.page);
     for (list, 0..) |x, n| {
         if (whole and n > 0) try w.writeByte('\n');
         try c.disp.file(w, x.how, x.path, x.d.add, x.d.del, x.said);

@@ -428,7 +428,7 @@ pub fn run(c: *Chat) !void {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const v = try view(ar.allocator(), c);
-    if (c.disp.docked) try c.disp.gap(.note);
+    if (c.disp.docked) try c.disp.gap(.page);
     try view_zig.draw(ar.allocator(), c.log, v, .{
         .color = c.log_color,
         .margin = c.disp.margin(),

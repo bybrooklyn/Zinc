@@ -100,6 +100,8 @@ pub const Display = struct {
 
     /// the last step has more than its one line
     tall: bool = false,
+    held: []u8 = &.{}, // a command of the user's that nothing came of yet (command)
+    under: ?usize = null, // so many notes stand under the last command
     pics: Pictures.Pictures = .{},
 
     /// `group`: the line it stands in; `change`: its hunk, all of it.
@@ -215,13 +217,21 @@ pub const Display = struct {
         return if (x == .string) x.string else "";
     }
 
-    pub const Kind = enum { none, said, thought, step, deeds, answer, text, note, end };
+    pub const Kind = enum { none, said, command, thought, step, deeds, answer, text, note, page, end };
 
     /// A blank line where another kind of thing begins. The work stands right under the words it
-    /// belongs to, a change right under another, unless rows of its own are in between.
+    /// belongs to, a change right under another, unless rows of its own are in between. A command and
+    /// its few words are one thing, and so are several of them.
     pub fn gap(d: *Display, next: Kind) Error!void {
         if (next != .deeds) try d.settle();
+        try d.unhold();
         const was = d.last;
+        const few = if (d.under) |n| n <= 2 else false;
+        d.under = switch (next) {
+            .command => 0,
+            .note => if (d.under) |n| n + 1 else null,
+            else => null,
+        };
         const tall = d.tall;
         d.last = next;
         d.tall = false;
@@ -230,7 +240,9 @@ pub const Display = struct {
         const near = !tall and switch (next) {
             .deeds, .answer => was == .text or was == .step or was == .answer or was == .deeds,
             .step => was == .step,
-            .note, .thought => was == next,
+            .note => was == .note or was == .command,
+            .command => was == .command or (was == .note and few),
+            .thought => was == .thought,
             else => false,
         };
         if (!near) try d.out.writeAll("\n");
@@ -357,9 +369,35 @@ pub const Display = struct {
         try d.out.splatByteAll(' ', d.margin());
     }
 
+    /// What the user sent through the box. A command stands there with the first thing that comes of
+    /// it, and not at all when nothing does (a panel that was only looked at).
+    pub fn sent(d: *Display, line: []const u8) !void {
+        if (!d.docked or !isCommand(line)) return d.said(line);
+        try d.settle();
+        const l = try d.gpa.dupe(u8, line);
+        d.gpa.free(d.held);
+        d.held = l;
+    }
+
+    fn unhold(d: *Display) Error!void {
+        const l = d.held;
+        if (l.len == 0) return;
+        d.held = &.{};
+        defer d.gpa.free(l);
+        try d.said(l);
+    }
+
+    fn isCommand(l: []const u8) bool {
+        return l.len > 1 and l[0] == '/' and l[1] != '/' and std.mem.indexOfScalar(u8, l, '\n') == null;
+    }
+
     /// What the user sent, set off from everything else.
-    pub fn said(d: *Display, line: []const u8) !void {
-        try d.gap(.said);
+    pub fn said(d: *Display, line: []const u8) Error!void {
+        if (d.held.len > 0) { // nothing came of that one
+            d.gpa.free(d.held);
+            d.held = &.{};
+        }
+        try d.gap(if (d.docked and isCommand(line)) .command else .said);
         if (!d.color) {
             try d.out.print("> {f}\n", .{text.safe(line)});
             return d.out.flush();
@@ -465,6 +503,7 @@ pub const Display = struct {
 
     /// A message was sent: its tokens count from zero.
     pub fn began(d: *Display) void {
+        d.unhold() catch {}; // (a command that starts work, "/commit": it stands there at once)
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         d.wrote = 0;
@@ -1003,6 +1042,8 @@ pub const Display = struct {
     /// Free the kept last tool call (Ctrl+O copy).
     pub fn deinit(d: *Display) void {
         d.stopLive();
+        d.gpa.free(d.held);
+        d.held = &.{};
         d.words.deinit(d.gpa);
         while (d.steps.items.len > 0) d.dropStep();
         d.steps.deinit(d.gpa);
@@ -1459,6 +1500,63 @@ test "chat display: the words are the thread, the work between them is one line 
         \\  41s   $0.09
         \\
         \\› /stats
+        \\
+    , live.strip(vis, out.written()));
+}
+
+test "a command and what comes of it are one thing, several of them too, and one that nothing came of is not there" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = true, .gpa = a, .width = 60, .docked = true };
+    defer d.deinit();
+    const note = struct {
+        fn f(x: *Display, s: []const u8) !void {
+            try x.gap(.note);
+            try x.out.print("  {s}\n", .{s});
+        }
+    }.f;
+    try d.finished("41s   $0.09");
+    try d.sent("/config"); // looked at, and closed again
+    try d.sent("/model");
+    try note(&d, "Haiku answers now.");
+    try d.sent("/providers");
+    try d.sent("/clear");
+    try note(&d, "New chat.");
+    try d.sent("hello");
+    try note(&d, "Stopped.");
+    try d.sent("/usage");
+    for ([_][]const u8{ "one", "two", "three" }) |x| try note(&d, x);
+    try d.sent("/help");
+    try d.gap(.page);
+    try d.out.writeAll("  a page of its own\n");
+    try d.sent("/commit");
+    d.began();
+    try d.sent("/config");
+    const vis = try a.alloc(u8, out.written().len);
+    defer a.free(vis);
+    try std.testing.expectEqualStrings(
+        \\  41s   $0.09
+        \\
+        \\› /model
+        \\  Haiku answers now.
+        \\› /clear
+        \\  New chat.
+        \\
+        \\› hello
+        \\
+        \\  Stopped.
+        \\
+        \\› /usage
+        \\  one
+        \\  two
+        \\  three
+        \\
+        \\› /help
+        \\
+        \\  a page of its own
+        \\
+        \\› /commit
         \\
     , live.strip(vis, out.written()));
 }

@@ -1134,7 +1134,7 @@ pub const Chat = struct {
         const k = c.eng.knobs();
         switch (cmd) {
             .help => |what| {
-                if (c.disp.docked) try c.disp.gap(.note);
+                if (c.disp.docked) try c.disp.gap(.page);
                 try cmds.writeHelp(c.log, cmds.help, c.log_color, c.disp.width);
                 if (std.mem.eql(u8, what, "all")) {
                     try c.log.writeByte('\n');
