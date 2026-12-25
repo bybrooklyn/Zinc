@@ -642,6 +642,9 @@ pub const Ctx = struct {
         c.disp.width = if (x.out_tty) term.width(1) else 80;
         c.disp.tty = x.out_tty;
         const s = @import("../server/settings_api.zig").load(x.arena, x.io, x.home);
+        if (!x.one_shot) if (@import("../tok/think_level.zig").parse(s.thinking)) |l| {
+            c.convo.think = l;
+        };
         c.notify = s.chat.notify;
         c.awake.wanted = s.chat.awake;
         c.opens_in = .of(s.chat.editor);
@@ -821,6 +824,7 @@ pub const Ctx = struct {
         }
         errdefer log.writeAll(said.written()) catch {};
         const code = blk: {
+            if (@import("../server/settings_api.zig").damaged(x.arena, x.io, x.home)) try c.fail("{s}", .{@import("../server/settings_api.zig").damaged_text});
             if (try x.applyFlagSettings(c)) |code| break :blk code;
             try x.loadInstructions(c);
             try x.startHooks(c);
@@ -1554,6 +1558,29 @@ test "what is said before the chat has its screen is said again on it; a mistake
     x.o = .{ .resume_id = "nope", .cwd = root };
     try std.testing.expect(try x.quietly(&g.c) != null);
     try std.testing.expect(std.mem.indexOf(u8, g.out.written(), "error: ") != null);
+}
+
+test "a chat begins with what /config has set, and a settings file that cannot be read is said" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const home = try t.dir.realPathFileAlloc(io, ".", a);
+    try t.dir.createDirPath(io, ".zinc");
+    var out: std.Io.Writer.Allocating = .init(a);
+    var r: Remote = .{ .gpa = std.testing.allocator, .port = 0 };
+    const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = home, .o = .{ .cwd = home }, .one_shot = false, .out_tty = false, .message = "", .stdout = &out.writer, .stderr = &out.writer };
+    for ([_][]const u8{ "{\"thinking\":\"off\"}", "{\"thinking\":\"off\",}" }, [_]bool{ false, true }) |s, broken| {
+        try t.dir.writeFile(io, .{ .sub_path = ".zinc/settings.json", .data = s });
+        var c = x.chat(.{ .remote = &r });
+        defer c.deinit();
+        try std.testing.expectEqual(!broken, c.convo.think == .off);
+        try std.testing.expectEqual(@as(?u8, null), try x.quietly(&c));
+        try std.testing.expectEqual(broken, std.mem.indexOf(u8, c.before, "settings.json cannot be read") != null);
+    }
 }
 
 /// projectHeadless in a folder of its own, for the tests of -p.
