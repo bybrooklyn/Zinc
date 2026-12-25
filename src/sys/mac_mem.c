@@ -92,6 +92,19 @@ long zinc_mac_proc_args(int pid, char *out, size_t cap) {
 }
 
 /* up to cap processes we may inspect: pid, resident bytes, name (32 bytes each); returns the count */
+/* the app that a program is part of ("Zen" for /Applications/Zen.app/.../plugin-container), else its own name */
+static void app_name(int pid, char out[32]) {
+    char p[PROC_PIDPATHINFO_MAXSIZE];
+    char *e = proc_pidpath(pid, p, sizeof p) > 0 ? strstr(p, ".app/") : 0;
+    if (e) {
+        *e = 0;
+        const char *s = strrchr(p, '/');
+        strlcpy(out, s ? s + 1 : p, 32);
+        if (out[0]) return;
+    }
+    if (proc_name(pid, out, 32) <= 0) strlcpy(out, "?", 32);
+}
+
 int zinc_mac_procs(int *pid, uint64_t *rss, char (*name)[32], int cap) {
     int n = proc_listallpids(0, 0);
     if (n <= 0) return 0;
@@ -105,7 +118,10 @@ int zinc_mac_procs(int *pid, uint64_t *rss, char (*name)[32], int cap) {
         if (proc_pidinfo(all[i], PROC_PIDTASKINFO, 0, &ti, sizeof ti) != (int)sizeof ti) continue;
         pid[k] = all[i];
         rss[k] = ti.pti_resident_size;
-        if (proc_name(all[i], name[k], 32) <= 0) strcpy(name[k], "?");
+        /* what is squeezed or swapped out is taken all the same: Activity Monitor's "Memory" */
+        struct rusage_info_v2 ru;
+        if (proc_pid_rusage(all[i], RUSAGE_INFO_V2, (rusage_info_t *)&ru) == 0 && ru.ri_phys_footprint > rss[k]) rss[k] = ru.ri_phys_footprint;
+        app_name(all[i], name[k]);
         k++;
     }
     free(all);
