@@ -152,7 +152,7 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             continue;
         }
         if (std.mem.eql(u8, a, "--resume")) { // its ID is optional
-            const has_id = i + 1 < args.len and !std.mem.startsWith(u8, args[i + 1], "--");
+            const has_id = i + 1 < args.len and !std.mem.startsWith(u8, args[i + 1], "-") and !@import("names.zig").sentence(args[i + 1]);
             o.resume_id = if (has_id) args[i + 1] else "";
             i += @intFromBool(has_id);
             continue;
@@ -1419,6 +1419,12 @@ test "chat parseArgs: -p, --resume and engine flags set the expected Opts" {
     o = parseArgs(io, home, &.{ "--resume", "--verbose", "--prompt", "hi" }).?;
     try std.testing.expectEqualStrings("", o.resume_id.?);
     try std.testing.expectEqualStrings("hi", o.prompt.?);
+    // what follows is no ID when it is another flag, or a message
+    o = parseArgs(io, home, &.{ "--resume", "-p", "go on" }).?;
+    try std.testing.expect(o.resume_id.?.len == 0 and o.via_dash_p);
+    o = parseArgs(io, home, &.{ "--resume", "go on" }).?;
+    try std.testing.expectEqualStrings("", o.resume_id.?);
+    try std.testing.expectEqualStrings("go on", o.first.?);
     // engine flags load the model locally; plain string flags do not
     o = parseArgs(io, home, &.{ "--model", "m" }).?;
     try std.testing.expect(o.local);
