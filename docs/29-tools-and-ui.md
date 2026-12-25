@@ -1212,7 +1212,7 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
     goes on by itself (`pause.zig`). Another model gets the text with its sources.
   - Each search is a step, its pages behind it have the numbers that Zinc's search would give
     (`Msg.searched`). Claude's citations become such numbers, with title and address under the answer. From
-    code there are no citations: there it is told to write links. A subagent's answer brings the
+    code there are no citations: there it is told to write links, and elsewhere to write no numbers itself. A subagent's answer brings the
     title and address of every number in it (`cited.zig`).
   - `web_search_zinc` is Zinc's own search beside it, for when Anthropic's gives an error. Where the account
     has it switched off, Zinc's takes its place. Both are said once.
