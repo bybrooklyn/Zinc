@@ -70,6 +70,7 @@ fn planned(z: placement.Sizes, vram: ?u64, ram: ?u64, w: placement.Want) placeme
 /// Plan this run (free VRAM now, RAM before loading), set the hooks, print the line.
 pub fn startup(model: *const engine.Model, free_vram: ?u64, out: *std.Io.Writer) !placement.Plan {
     const p = planned(sizesOf(model, placement.experts_file), free_vram, placement.ram_free, placement.want.fromEnv());
+    if (shared.chip != null and p.xres_layers >= model.layers.len) load.experts_mode = "chip"; // all in memory: no warning
     if (shared.chip != null and p.xcache_max != null) placement.want.xcache_max = p.xcache_max; // (xadapt grows no further)
     placement.current = p;
     placement.mtp_pending = p.mtp_bytes + p.dflash_bytes;
