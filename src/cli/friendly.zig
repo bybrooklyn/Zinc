@@ -142,21 +142,6 @@ fn ownerName(a: std.mem.Allocator, inode: []const u8) ?[]const u8 {
     return null;
 }
 
-/// "Qwen4 did not start: ..." as a sentence, from a server's last word (launch.zig).
-pub fn notStarted(a: std.mem.Allocator, who: []const u8, why: []const u8) ![]const u8 {
-    const s = std.mem.trimEnd(u8, why, ". \n");
-    const no = "not started, "; // (mac_start.zig's)
-    if (s.len == 0) return std.fmt.allocPrint(a, "{s} did not start. zn doctor looks for the reason.", .{who});
-    return if (std.mem.startsWith(u8, s, no)) std.fmt.allocPrint(a, "{s} did not start, {s}.", .{ who, s[no.len..] }) else std.fmt.allocPrint(a, "{s} did not start: {s}.", .{ who, s });
-}
-
-test "why Zinc's model did not start is one sentence" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    for ([_][2][]const u8{ .{ "", "Q did not start. zn doctor looks for the reason." }, .{ "no room.", "Q did not start: no room." }, .{ "not started, so that your Mac does not swap", "Q did not start, so that your Mac does not swap." } }) |x|
-        try std.testing.expectEqualStrings(x[1], try notStarted(ar.allocator(), "Q", x[0]));
-}
-
 /// What to type when something else listens where Zinc's server belongs; null: the port is free.
 pub fn portTaken(a: std.mem.Allocator, port: u16) ?[]const u8 {
     const who = portOwner(a, port) orelse blk: {
@@ -194,7 +179,7 @@ pub fn startupFailure(out: *std.Io.Writer, io: std.Io, a: std.mem.Allocator, dir
     } else if (portTaken(a, port)) |s| {
         try out.print("zinc: {s}\n", .{s});
     } else if (err == error.ServerDidNotStart) {
-        try out.print("zinc: {s}\n", .{try notStarted(a, "Zinc's server", detail)});
+        try out.print("zinc: {s}\n", .{try @import("chat/own_start.zig").sentence(a, "Zinc's server", detail)});
     } else if (err == error.OutOfMemory) {
         try out.print("zinc: could not start (not enough RAM){s}: close other apps or try `zinc --lite`; `zn doctor` shows what fits\n", .{detail});
     } else {

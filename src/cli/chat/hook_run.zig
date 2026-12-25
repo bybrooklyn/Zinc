@@ -3,6 +3,7 @@
 const std = @import("std");
 const turn = @import("turn.zig");
 const libc = @import("../../sys/pc.zig").c;
+const apart = @import("../../sys/apart.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Out = struct { code: u32 = 0, out: []const u8 = "", err: []const u8 = "", end: enum { ended, late, stopped } = .ended };
@@ -21,7 +22,10 @@ const most_out = 1 << 20;
 const most_err = 1 << 16;
 
 pub fn run(a: Allocator, io: std.Io, q: Ask) !Out {
-    const child = try std.process.spawn(io, .{ .argv = q.argv, .cwd = .{ .path = q.cwd }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe, .pgid = 0 });
+    // a group of its own, to be ended as one; or a session of its own while sudo's ticket is here (what
+    // leads a group cannot begin one: setsid would start it a second time, and its answer were lost)
+    const leaves = apart.on();
+    const child = try std.process.spawn(io, .{ .argv = if (leaves) try apart.always(a, q.argv) else q.argv, .cwd = .{ .path = q.cwd }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe, .pgid = if (leaves) null else 0 });
     const pid = child.id.?;
     var reaped = false;
     defer {
@@ -140,6 +144,14 @@ test "a hook's command: what it says, its limit, and that the user can break in"
             return x.dupe([]const u8, &.{ "/bin/sh", "-c", cmd });
         }
     }.f;
+    if (apart.can()) { // the answer of a hook counts then, too, and Esc ends it
+        apart.active.store(true, .release);
+        defer apart.active.store(false, .release);
+        const r = try run(a, io, .{ .argv = try sh(a, "echo no >&2; exit 2"), .cwd = "/", .limit_s = 5, .says = "x" });
+        try std.testing.expect(r.end == .ended and r.code == 2 and std.mem.eql(u8, r.err, "no\n"));
+        const t0 = ms(io);
+        try std.testing.expect((try run(a, io, .{ .argv = try sh(a, "sleep 20"), .cwd = "/", .limit_s = 1, .says = "x" })).end == .late and ms(io) - t0 < 4000);
+    }
     const quick = try run(a, io, .{ .argv = try sh(a, "echo out; echo err >&2; exit 3"), .cwd = "/", .limit_s = 5, .says = "x" });
     try std.testing.expect(quick.end == .ended and quick.code == 3);
     try std.testing.expectEqualStrings("out\n", quick.out);

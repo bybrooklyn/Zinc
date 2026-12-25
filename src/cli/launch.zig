@@ -337,8 +337,8 @@ pub const EnsureOpts = struct {
     exe_override: ?[]const u8 = null,
     timeout_s: u64 = start_timeout_s,
     poll_ms: u64 = 250,
-    /// Shows how far it is, in place of the lines here (chat/loading.zig).
-    show: ?*@import("chat/loading.zig").Screen = null,
+    /// Is told how far it is, in place of the lines here, and can end it (chat/loading.zig).
+    load: ?*@import("chat/loading.zig").Load = null,
     /// Why it did not come up, ready to stand behind "did not start: "; for who tells it himself.
     why: ?*[]const u8 = null,
 
@@ -348,7 +348,7 @@ pub const EnsureOpts = struct {
 };
 
 /// The server's last word in its log, without its own mark: what to do about it stands indented under it.
-fn lastWord(log: []const u8) []const u8 {
+pub fn lastWord(log: []const u8) []const u8 {
     var last: []const u8 = "";
     var it = std.mem.tokenizeAny(u8, log, "\r\n");
     while (it.next()) |l| {
@@ -376,7 +376,6 @@ test "why a start failed is the server's last word, and not the hints under it; 
 }
 
 pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16, serve_args: []const []const u8, out: *std.Io.Writer, o: EnsureOpts) !bool {
-    if (o.show) |s| s.show(.{}, 0); // (whoever has the port may take his time to say who he is)
     const dir0 = try std.fmt.allocPrint(a, "{s}/{s}", .{ home, config.dataDirName(io, home) });
     std.Io.Dir.cwd().createDirPath(io, dir0) catch {};
     // two launchers racing a dead server would both spawn `zn serve`, and both
@@ -411,7 +410,7 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
         } else try out.print("zn: starting Zinc", .{});
         defer std.Io.Dir.cwd().deleteFile(io, loading) catch {};
         try out.flush();
-        const detached = spawnDetached(io, a, argv, log_path) catch {
+        const detached = spawnDetached(io, a, argv, log_path, if (o.load != null) loading else null) catch {
             o.because("its program could not be run");
             try out.print("\nzn: could not start `zn serve` (see {s})\n", .{log_path});
             try out.flush();
@@ -436,7 +435,8 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
                 try out.flush();
                 return false;
             }
-            if (elapsed_s >= o.timeout_s) {
+            const quit = if (o.load) |l| l.quit.load(.acquire) else false;
+            if (quit or elapsed_s >= o.timeout_s) {
                 o.because(try std.fmt.allocPrint(a, "it was not ready after {d} minutes", .{o.timeout_s / 60}));
                 const reaped = pollChild(detached) != null; // reap state is final now either way
                 if (!reaped) switch (detached) { // kill first: a failing write below must not leave it loading

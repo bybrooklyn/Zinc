@@ -139,7 +139,7 @@ fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
     for (0..tries) |i| {
         var x = trim.reply(c, quiet) catch |e| {
             if (e == error.Interrupted) return stopped(c, until);
-            if (until == null) try c.fail("Could not shorten the chat: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}); // (it stays as it was)
+            if (until == null) try c.fail("Could not shorten the chat: {s}", .{if (e == error.Server) std.mem.trimEnd(u8, if (std.mem.indexOf(u8, r.err_msg, "/retry")) |at_| r.err_msg[0..at_] else r.err_msg, " ;") else @errorName(e)}); // (it stays as it was, and it goes on by itself)
             return error.ReplyFailed;
         };
         defer x.deinit(c.gpa);

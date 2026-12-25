@@ -34,6 +34,7 @@ pub const Begin = struct {
     always: bool, // it goes on after this chat
     picked: bool, // another model answers until it stands
     state: std.atomic.Value(enum(u8) { loads, up, failed }) = .init(.loads),
+    why: []const u8 = "", // it failed: launch.zig's
     told: bool = false, // the chat's thread knows (the composer's)
 
     fn run(g: *Begin) void {
@@ -41,7 +42,9 @@ pub const Begin = struct {
         defer ar.deinit();
         var b: [256]u8 = undefined;
         var none: std.Io.Writer.Discarding = .init(&b); // (its words are for a start without a chat)
-        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, &.{}, &none.writer, .{ .exe_override = exe, .poll_ms = 100, .load = &g.load }) catch false;
+        var why: []const u8 = "";
+        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, &.{}, &none.writer, .{ .exe_override = exe, .poll_ms = 100, .load = &g.load, .why = &why }) catch false;
+        g.why = std.heap.page_allocator.dupe(u8, why) catch "";
         if (ok) g.warm(&ar);
         g.state.store(if (ok and !g.load.quit.load(.acquire)) .up else .failed, .release);
         term.ring();
@@ -104,7 +107,7 @@ pub fn room(a: Allocator, io: std.Io) !Room {
         const s = pm.start(m.total, free, null);
         var w: std.Io.Writer.Allocating = .init(a);
         try pm.refuse(s, if (s == .busy) @import("../mac_start.zig").biggest(a, io) catch "" else "", &w.writer);
-        return .{ .takes = p.trunk + p.runtime + p.b.experts + p.b.ple + p.b.kv, .free = free, .no = std.mem.trim(u8, own_start.reason(w.written()), " ") };
+        return .{ .takes = p.trunk + p.runtime + p.b.experts + p.b.ple + p.b.kv, .free = free, .no = std.mem.trim(u8, launch.lastWord(w.written()), " ") };
     };
     const p: rb.Params = .{};
     const free = free_now orelse @import("../load.zig").availableRam(io);
@@ -158,6 +161,7 @@ pub fn first(c: *Chat, how: How) !void {
     const else_ = other(w);
     if (r.no.len > 0) {
         const said = try own_start.sentence(a, w.ownName(), r.no);
+        w.why = try w.ar.allocator().dupe(u8, said); // (a message that nobody answers says it again)
         if (else_) |by| {
             try give(c, w, by);
             return c.note("{s}. {s} answers here until then; /model starts it again.", .{ std.mem.trimEnd(u8, said, "."), labelOf(w, by) });
@@ -226,7 +230,8 @@ pub fn over(c: *Chat) !End {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
-    const said = std.mem.trimEnd(u8, try own_start.sentence(a, w.ownName(), own_start.why(a, w)), ".");
+    w.why = try own_start.sentence(w.ar.allocator(), w.ownName(), g.why); // (a message that nobody answers says it again)
+    const said = std.mem.trimEnd(u8, w.why, ".");
     if (r.far() != null) {
         try c.note("{s}.", .{said});
         return .stands;
@@ -265,11 +270,12 @@ pub fn plainly(c: *Chat, how: How) !void {
     defer ar.deinit();
     const a = ar.allocator();
     const home = std.fs.path.dirname(w.data) orelse return;
-    if (try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, &.{}, c.disp.out, .{ .exe_override = exe }) and try w.look(r)) {
+    var why: []const u8 = "";
+    if (try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, &.{}, c.disp.out, .{ .exe_override = exe, .why = &why }) and try w.look(r)) {
         w.fit(r, null);
         return c.changed();
     }
-    const said = std.mem.trimEnd(u8, try own_start.sentence(a, w.ownName(), own_start.why(a, w)), ".");
+    const said = std.mem.trimEnd(u8, try own_start.sentence(a, w.ownName(), why), ".");
     if (other(w)) |by| {
         try give(c, w, by);
         try c.note("{s}. {s} answers here until then; /model starts it again.", .{ said, labelOf(w, by) });

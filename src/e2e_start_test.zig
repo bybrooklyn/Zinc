@@ -144,18 +144,6 @@ const Term = struct {
     }
 };
 
-test "start: how far the model is stands on the screen while it loads" {
-    if (win) return error.SkipZigTest; // (no pty)
-    var b: Box = undefined;
-    try b.init(true);
-    defer b.deinit();
-    const a = b.ar.allocator();
-    var x = try Term.open(&b, &.{});
-    defer x.close(a);
-    try x.waits(a, "Loading the model", 60);
-    for (0..600) |_| if (b.up()) break else try std.Io.sleep(t.io, .fromMilliseconds(100), .awake);
-}
-
 test "start: a chat opens when the server cannot start, and says why" {
     if (win) return error.SkipZigTest; // (as above)
     var b: Box = undefined;
@@ -166,5 +154,5 @@ test "start: a chat opens when the server cannot start, and says why" {
     const a = b.ar.allocator();
     var x = try Term.open(&b, &.{});
     defer x.close(a);
-    try x.waits(a, "did not start", 30); // (for the port, or before that for a computer with too little memory)
+    try x.waits(a, "/model", 30); // (behind the reason: the port, or before that too little memory. One word: the screen moves the cursor between them)
 }

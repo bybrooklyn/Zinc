@@ -14,9 +14,6 @@ pub const Opts = struct {
     exe_override: ?[]const u8 = null,
     timeout_s: u64 = launch.start_timeout_s,
     poll_ms: u64 = 250,
-    /// The terminal itself, to draw on how far it is: `out` can be the log's filter (startup_ui.zig),
-    /// which passes whole lines only.
-    bar: ?*std.Io.Writer = null,
     why: ?*[]const u8 = null, // it did not come up: launch.zig's
 };
 
@@ -49,20 +46,15 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: runni
     serve_args[1] = dir;
     // Straight to `out`: live progress, and no fixed buffer to overflow
     // (a WriteFailed mid-launch would skip killing a timed-out server).
-    var screen = if (o.exe_override == null) @import("chat/loading.zig").Screen.start(o.bar orelse out) else null;
-    defer if (screen) |*s| s.stop();
-    const t0 = std.Io.Clock.awake.now(io);
     var why: []const u8 = "";
     const ok = try launch.ensureServerOpts(io, a, home, t.port, serve_args, out, .{
         .exe_override = o.exe_override,
         .timeout_s = o.timeout_s,
-        .poll_ms = if (screen != null) 100 else o.poll_ms,
-        .show = if (screen) |*s| s else null,
+        .poll_ms = o.poll_ms,
         .why = &why,
     });
     try out.flush();
     if (ok) return true;
-    if (screen) |*s| s.stop(); // (before the first line of it)
     if (o.why) |p| p.* = why;
     try friendly.startupFailure(err_out, io, a, dir, t.port, error.ServerDidNotStart, why);
     try err_out.flush();
