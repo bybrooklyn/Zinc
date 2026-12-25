@@ -16,6 +16,7 @@ client: std.http.Client,
 session: ?[]u8 = null,
 status: u16 = 0, // the last answer's
 version: ?[]const u8 = null, // sent as MCP-Protocol-Version once negotiated
+changed: bool = false, // it said that its tools are others now (mcp.Client.listTools clears it)
 
 pub fn init(a: std.mem.Allocator, io: std.Io, url: []const u8, headers: []const rpc.KV) !Http {
     _ = try std.Uri.parse(url);
@@ -185,6 +186,7 @@ fn take(h: *Http, msg: []const u8, want: u64) !bool {
             defer h.a.free(r);
             h.answer(r);
         },
+        .changed => h.changed = true,
         .skip => {},
     }
     return false;

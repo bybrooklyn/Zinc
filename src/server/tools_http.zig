@@ -111,7 +111,7 @@ fn mcpTools(alloc: std.mem.Allocator, cfg: http.ServerConfig) !http.Response {
     const a = arena.allocator();
     const T = struct { server: []const u8, name: []const u8, description: []const u8, schema: std.json.Value };
     var list: std.ArrayList(T) = .empty;
-    if (cfg.tools) |rt| for (rt.reg.list.items) |t| {
+    if (cfg.tools) |rt| for (rt.tools().list.items) |t| {
         if (!std.mem.startsWith(u8, t.name, "mcp__")) continue;
         const rest = t.name[5..];
         const sep = std.mem.indexOf(u8, rest, "__") orelse continue;

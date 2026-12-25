@@ -27,7 +27,7 @@ pub fn forChat(a: std.mem.Allocator, cfg: http.ServerConfig, o: sys_prompt.Optio
 fn builtins(a: std.mem.Allocator, cfg: http.ServerConfig) ![]const []const u8 {
     const rt = cfg.tools orelse return &.{};
     var out: std.ArrayList([]const u8) = .empty;
-    for (rt.reg.list.items) |t| try out.append(a, t.name);
+    for (rt.tools().list.items) |t| try out.append(a, t.name);
     return out.items;
 }
 

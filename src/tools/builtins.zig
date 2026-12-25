@@ -332,9 +332,13 @@ fn toolSearch(t: *const Tool, c: *Ctx, args: Obj) anyerror!tool.Result {
         const rg: *tool.Registry = @constCast(r);
         for (hits) |h| _ = rg.markLoadedInto(c.arena, h.name) catch {};
     }
+    var here: usize = 0; // a server that came up during this turn has tools that the turn does not
+    for (hits) |h| here += @intFromBool(c.reg == null or c.reg.?.find(h.name) != null);
     var w: std.Io.Writer.Allocating = .init(c.arena);
-    try w.writer.print("Loaded {d} tool(s). You may now call them:\n", .{hits.len});
-    for (hits) |h| try w.writer.print("\n{s} - {s}\n{s}", .{ h.name, h.description, h.schema_json });
+    try w.writer.print("Loaded {d} tool(s). You may now call them:\n", .{here});
+    for (hits) |h| if (c.reg == null or c.reg.?.find(h.name) != null) try w.writer.print("\n{s} - {s}\n{s}", .{ h.name, h.description, h.schema_json });
+    if (here < hits.len) try w.writer.writeAll("\nThese match too, but can only be called from the user's next message on:");
+    for (hits) |h| if (c.reg != null and c.reg.?.find(h.name) == null) try w.writer.print(" {s}", .{h.name});
     if (hits.len == 0) {
         try w.writer.writeAll("No matching tools found. Try a broader query.");
         const loaded = m.loadedNames(c.arena) catch &.{};

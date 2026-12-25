@@ -1,4 +1,5 @@
 //! zn's own tools (docs/29): the loop, the built-ins, the files store.
+const std = @import("std");
 pub const tool = @import("tool.zig");
 pub const loop = @import("loop.zig");
 pub const settings = @import("settings.zig");
@@ -12,6 +13,7 @@ pub const html = @import("html.zig");
 pub const zipr = @import("zipr.zig");
 pub const guard = @import("guard.zig");
 pub const builtins = @import("builtins.zig");
+pub const mcp_late = @import("mcp_late.zig");
 pub const project = @import("project.zig");
 pub const search = @import("search.zig");
 pub const shell = @import("shell.zig");
@@ -44,9 +46,16 @@ pub const Runtime = struct {
     env: tool.Env = .{},
     max_steps: usize = 8,
     max_rounds: usize = 64, // for zinc, which keeps each step as it ends and shows it: Esc stops it, and the work behind them is not over
+    /// The list that took the place of `reg`, once an MCP server's tools came or changed (mcp_late.zig).
+    now: std.atomic.Value(?*const tool.Registry) = .init(null),
+
+    /// The tools as they are now. A turn asks once and keeps what it got.
+    pub fn tools(rt: *const Runtime) *const tool.Registry {
+        return rt.now.load(.acquire) orelse &rt.reg;
+    }
 };
 
 test {
-    @import("std").testing.refAllDecls(@This());
+    std.testing.refAllDecls(@This());
     _ = @import("toml.zig");
 }

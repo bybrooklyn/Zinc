@@ -66,6 +66,15 @@ test "lazy: 40 tools render as stubs plus tool_search; searching loads; head byt
     const r2 = try ts.call(ts, &c, args2.object);
     try testing.expect(std.mem.indexOf(u8, r2.text, "No matching tools found") != null);
     try testing.expect(std.mem.indexOf(u8, r2.text, "mcp__big__tool7") != null);
+    // one that came during the turn is named, not offered: a call of it would find no such tool
+    var few: tool.Registry = .{ .gpa = testing.allocator };
+    defer few.deinit();
+    try few.add(ts.*);
+    try few.add(reg.find("mcp__big__tool7").?.*);
+    c.reg = &few;
+    const r3 = try ts.call(ts, &c, (try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"query\":\"zebra7 zebra8\"}", .{})).object);
+    try testing.expect(std.mem.indexOf(u8, r3.text, "Loaded 1 tool(s)") != null and std.mem.indexOf(u8, r3.text, "\"q7\"") != null);
+    try testing.expect(std.mem.endsWith(u8, r3.text, "next message on: mcp__big__tool8") and std.mem.indexOf(u8, r3.text, "\"q8\"") == null);
     // loaded flag is on this registry only
     var reg2: tool.Registry = .{ .gpa = testing.allocator };
     defer reg2.deinit();

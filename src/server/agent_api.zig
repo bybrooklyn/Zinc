@@ -50,7 +50,7 @@ pub fn prepare(a: std.mem.Allocator, api: chat.Api, rt: *const tools.Runtime, ro
     opt_sr.* = try srv_tools.parse(a, api, root.*);
     if (opt_sr.refused) return error.UnsupportedServerTool;
     const reg = try a.create(tools.tool.Registry);
-    reg.* = try srv_tools.registry(a, &rt.reg, opt_sr);
+    reg.* = try srv_tools.registry(a, rt.tools(), opt_sr);
     try guard(a, api, root);
     var kept: std.ArrayList(Value) = .empty;
     if (root.get("tools")) |t| if (t == .array) for (t.array.items) |x| if (srv_tools.kindOf(api, x) == null) try kept.append(a, x);

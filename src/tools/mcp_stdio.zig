@@ -15,6 +15,7 @@ io: std.Io,
 child: std.process.Child,
 buf: std.ArrayList(u8) = .empty, // bytes read but not yet a whole line
 dead: bool = false,
+changed: bool = false, // it said that its tools are others now (mcp.Client.listTools clears it)
 drain: ?*Drain = null, // the server's stderr, last 4 KiB; null if the thread could not start
 
 /// The server sees our environment (it needs PATH, HOME...) minus the secrets Zinc itself reads, with `env` on top.
@@ -181,6 +182,7 @@ pub fn request(s: *Stdio, msg: []const u8, id: u64, deadline: i64) ![]u8 {
                 defer s.a.free(r);
                 s.send(r, deadline) catch {};
             },
+            .changed => s.changed = true,
             .skip => {},
         }
         s.a.free(line);

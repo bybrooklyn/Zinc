@@ -43,6 +43,14 @@ pub const ToolDef = struct {
     description: []u8,
     schema_json: []u8,
 
+    pub fn dupe(t: ToolDef, a: std.mem.Allocator) !ToolDef {
+        const name = try a.dupe(u8, t.name);
+        errdefer a.free(name);
+        const description = try a.dupe(u8, t.description);
+        errdefer a.free(description);
+        return .{ .name = name, .description = description, .schema_json = try a.dupe(u8, t.schema_json) };
+    }
+
     pub fn deinit(t: ToolDef, a: std.mem.Allocator) void {
         a.free(t.name);
         a.free(t.description);
@@ -121,6 +129,13 @@ pub const Client = struct {
     /// failed (version is only null then: start() needs initialize): the manager restarts it.
     pub fn dead(c: *const Client) bool {
         return (c.t == .stdio and c.t.stdio.dead) or (c.t == .http and c.t.http.version == null);
+    }
+
+    /// Whether the server said, beside an answer, that its tools are others now.
+    pub fn changed(c: *Client) *bool {
+        return switch (c.t) {
+            inline else => |*t| &t.changed,
+        };
     }
 
     /// The server's message from the last JSON-RPC error.
@@ -215,6 +230,7 @@ pub const Client = struct {
             for (out.items) |t| t.deinit(c.a);
             out.deinit(c.a);
         }
+        c.changed().* = false;
         var cursor: ?[]u8 = null;
         defer if (cursor) |s| c.a.free(s);
         for (0..1000) |_| {

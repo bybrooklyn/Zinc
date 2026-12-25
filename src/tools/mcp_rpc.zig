@@ -11,6 +11,7 @@ pub fn now(io: std.Io) i64 {
 pub const Action = union(enum) {
     ours, // the response to `want`
     reply: []u8, // a server request: send this back (owned)
+    changed, // the server says that its tools are others now
     skip, // a notification, a stale response or garbage
 };
 
@@ -20,8 +21,9 @@ pub fn handle(a: std.mem.Allocator, msg: []const u8, want: u64) !Action {
     const v = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), msg, .{}) catch return .skip;
     if (v != .object) return .skip;
     const o = v.object;
-    const id = o.get("id") orelse return .skip;
-    if (o.get("method")) |m| {
+    const method = o.get("method");
+    const id = o.get("id") orelse return if (method != null and method.? == .string and std.mem.eql(u8, method.?.string, "notifications/tools/list_changed")) .changed else .skip;
+    if (method) |m| {
         const ping = m == .string and std.mem.eql(u8, m.string, "ping");
         return .{ .reply = try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{f},{s}}}", .{
             std.json.fmt(id, .{}),
@@ -37,6 +39,7 @@ test "handle: ours, stale, ping, other requests, notifications" {
     try std.testing.expect(try handle(a, "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}", 3) == .ours);
     try std.testing.expect(try handle(a, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}", 3) == .skip);
     try std.testing.expect(try handle(a, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"}", 3) == .skip);
+    try std.testing.expect(try handle(a, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}", 3) == .changed);
     try std.testing.expect(try handle(a, "not json", 3) == .skip);
     const p = try handle(a, "{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"method\":\"ping\"}", 3);
     defer a.free(p.reply);
