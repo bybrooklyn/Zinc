@@ -504,6 +504,23 @@ pub const Display = struct {
         try d.out.flush();
     }
 
+    /// The same rows for the box, `width` columns: a message that waits for the model (loop.zig).
+    pub fn asSaid(d: *const Display, w: *std.Io.Writer, line: []const u8, width: usize) !void {
+        var arena = std.heap.ArenaAllocator.init(d.gpa);
+        defer arena.deinit();
+        const tone = if (d.color) d.th.user.seq() else "";
+        const dim, const off = if (d.color) .{ theme.dim, theme.reset } else .{ "", "" };
+        const wide = @max(width, 12);
+        for (try Renderer.lines(arena.allocator(), line, wide - 3, .{ .out = undefined, .cell = true, .markdown = false, .base = tone }), 0..) |l, i| {
+            var b: [2048]u8 = undefined;
+            const n = text.width(@import("live.zig").strip(&b, l));
+            try w.print("{s}{s}{s}{s}{s} {s}", .{ tone, dim, if (i == 0) theme.pick else " ", off, tone, l });
+            if (tone.len > 0) try w.writeAll(tone);
+            try w.splatByteAll(' ', wide -| (n + 2));
+            try w.print("{s}\n", .{off});
+        }
+    }
+
     pub const Now = struct {
         what: []const u8,
         tokens: usize,

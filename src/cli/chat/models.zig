@@ -18,6 +18,7 @@ const ollama = @import("../providers/ollama.zig");
 const Model = @import("../providers/model.zig").Model;
 const providers = @import("providers.zig");
 const other_pc = @import("other_pc.zig");
+const begin = @import("begin.zig");
 
 pub const Found = struct { provider: []const u8, model: Model };
 
@@ -348,9 +349,12 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, came: []con
                 try met(w, x.provider);
                 return choose(c, w, x);
             },
-            .own => if (try ready(c, w)) {
-                c.notes_to = null;
-                return own(c, w);
+            .own => {
+                const stands_ = try ready(c, w);
+                if (stands_ or begin.now.load(.acquire) != null) {
+                    c.notes_to = null;
+                    return if (stands_) answersNow(c, w) else begin.say(c, w);
+                }
             },
             .connect => if (try providers.screen(c, w, show, &say)) |id| {
                 if (std.mem.eql(u8, id, other_pc.id)) {
@@ -408,9 +412,13 @@ pub fn dollars(a: Allocator, d: f64) ![]const u8 {
 
 // ---- who answers ----
 
-/// Zinc's own model again.
+/// Zinc's own model again, now or as soon as it stands (begin.zig).
 fn own(c: *Chat, w: *Who) !void {
-    if (!try ready(c, w)) return;
+    if (try ready(c, w)) return answersNow(c, w);
+    if (begin.now.load(.acquire) != null) try begin.say(c, w);
+}
+
+pub fn answersNow(c: *Chat, w: *Who) !void {
     try w.use(c.eng.remote, null);
     thinks.follow(w, &c.convo);
     try c.changed();
@@ -420,7 +428,7 @@ fn own(c: *Chat, w: *Who) !void {
     try c.note("{s} answers now, on {s}.", .{ w.label(), other_pc.place(w) });
 }
 
-/// Zinc's server runs, started now if need be. False: it was said why not.
+/// Zinc's server runs. False: it is being started behind the chat, or it was said why not.
 fn ready(c: *Chat, w: *Who) !bool {
     if (other_pc.on(w)) return other_pc.ready(c, w);
     // (it may have been started meanwhile, when the chat began without it; or have gone while another model answered)
@@ -435,18 +443,9 @@ fn ready(c: *Chat, w: *Who) !bool {
         try c.note("{s} is not on this computer yet. To get it leave zinc and run zn setup, a 42 GB download.{s}", .{ w.ownName(), if (w.small) " This computer has little memory for it: it would run, but slowly." else "" });
         return false;
     }
-    switch (try @import("own_start.zig").run(c, w)) {
-        .up => if (try w.look(c.eng.remote)) return true,
-        .left => {
-            try c.note("{s} goes on starting. Pick it again in a moment.", .{w.ownName()});
-            return false;
-        },
-        .failed => {},
-    }
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
-    const own_start = @import("own_start.zig");
-    try c.note("{s}", .{try own_start.sentence(ar.allocator(), w.ownName(), own_start.why(ar.allocator(), w))});
+    if (try begin.pick(c, w, ar.allocator())) |no| try c.note("{s}", .{no});
     return false;
 }
 
@@ -464,6 +463,7 @@ pub fn choose(c: *Chat, w: *Who, x: Found) !void {
     const name = try w.s.use(x.provider, x.model);
     w.forget(x.provider);
     try w.use(c.eng.remote, name);
+    begin.turned(c);
     thinks.follow(w, &c.convo);
     try c.changed();
     c.beyond = 0; // (another model's own rules)

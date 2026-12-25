@@ -35,6 +35,8 @@ const count = @import("stats.zig").count;
 const text = @import("text.zig");
 const attach = @import("attach.zig");
 const outside = @import("outside.zig");
+const begin = @import("begin.zig");
+const Glide = @import("loading.zig").Glide;
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     c.sendSkill(msg) catch |e| {
@@ -105,15 +107,12 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     @import("cells.zig").grey = b.theme.grey; // (0 with NO_COLOR)
     @import("cells.zig").live = b.theme.warm;
     @import("cells.zig").hot = b.theme.glow;
-    const typed = &@import("loading.zig").typed; // while the model loaded
-    b.early.insertSlice(c.gpa, 0, typed.items) catch {};
     if (c.leave.line.len > 0) { // it was typed when the chat was left
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
         const line = c.attached.restored(ar.allocator(), c.leave.line, c.eng.vision()) catch c.leave.line;
         for ([_][]const u8{ "\x1b[201~", line, "\x1b[200~" }) |s| b.early.insertSlice(c.gpa, 0, s) catch {};
     }
-    typed.clearAndFree(std.heap.page_allocator);
     if (c.eng == .remote) b.btw = .{ .gpa = c.gpa, .io = c.io, .remote = c.eng.remote.* };
     const own = c.own_screen and @import("builtin").os.tag != .windows;
     if (own) b.dock.scr = .{ .gpa = c.gpa, .th = &b.theme };
@@ -173,6 +172,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.dock.hold(false);
     if (c.asks) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, "/model zinc") } }); // (it asks before it starts anything)
     for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, s) } });
+    if (c.own_start == .now) try begin.first(c, .now); // (it asks nothing: the bar is in the first picture)
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
     // what is asked of a provider first is which logins are in the project: known before the first message is written
     if (!@import("builtin").is_test and c.eng == .remote) if (c.eng.remote.far()) |x| if (x.root.len > 0) @import("../providers/hold.zig").ahead(c.io, x.root);
@@ -184,6 +184,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         b.quit.store(true, .release);
         term.ring(); // (its thread waits for a key)
     }
+    if (c.own_start == .ask) try begin.first(c, .ask);
     work: while (blk: {
         b.offer();
         break :blk b.next();
@@ -206,9 +207,16 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         },
         .wake => b.ahead(),
         .job => try b.job(),
+        .stands => {
+            if (try begin.over(c) == .back) b.giveBack() else b.ahead();
+            b.dock.lock();
+            b.reads = c.convo.msgs.items.len == 0;
+            b.dock.unlock();
+        },
     };
     b.unsent();
     c.leave.linger(b.far);
+    if (c.leave.why.load(.acquire) != .moved) begin.leave(); // (else the chat goes on in another terminal, with it)
     c.leave.finish(c);
 }
 
@@ -238,6 +246,9 @@ const Composer = struct {
     busy: bool = false,
     pace: Pace = .{},
     since: i64 = 0, // when the exchange began
+    glide: Glide = .{}, // Zinc's own model on its way (begin.zig)
+    reads: bool = false, // it stands, and reads its instructions before the first message
+    reads_at: i64 = 0,
     title: title_zig.Title = .{},
     turn_at: i64 = 0, // since when it works; 0: it does not
     eof: bool = false,
@@ -408,7 +419,8 @@ const Composer = struct {
         }
         b.stop.store(shutdown.requested(), .release);
         while (!b.c.leave.now()) {
-            if (b.waiting.pop()) |x| {
+            if (b.waiting.popBut(begin.holds(b.c))) |x| {
+                if (x == .line) b.reads = false;
                 b.busy = true;
                 b.since = term.nowMs();
                 return x;
@@ -536,13 +548,14 @@ const Composer = struct {
         var buf: [4096]u8 = undefined;
         var sb: info.Bar = .{};
         var fresh = true; // nothing is drawn yet: no waiting for a key
-        const beat: i32 = if (b.far) 125 else 80; // between two pictures, while nothing is typed
         var fed: i64 = 0; // the last byte
         var shown: i64 = 0; // the last picture
         var still: Still = .{};
         while (!b.quit.load(.acquire)) {
             var eof = false;
             b.dock.lock();
+            // between two pictures, while nothing is typed: the bar moves in more of them
+            const beat: i32 = if (b.far) 125 else if (b.glide.on) 40 else 80;
             const due = b.dock.due() orelse long;
             const idle = still.wait(b.atRest(), b.nap(), beat);
             const soon: i32 = if (b.clicked != null) @intCast(std.math.clamp(b.open_at - term.nowMs(), 0, 250)) else long;
@@ -600,6 +613,12 @@ const Composer = struct {
             }
             // nothing goes on and nothing changed: the same picture is not even put together again
             const now = term.nowMs();
+            const on_way = begin.now.load(.acquire);
+            b.glide.go(now, if (on_way) |g| (if (g.state.load(.acquire) == .loads) &g.load else null) else null);
+            if (on_way) |g| if (!g.told and g.state.load(.acquire) != .loads) {
+                g.told = true;
+                b.push(.stands) catch {};
+            };
             const rest = b.atRest() and (if (b.jobs()) |s| s.running() == 0 else true);
             const says = sb.hash();
             if (still.holds(rest, says, n > 0 or typed or resized or filled or b.dock.due() != null)) continue;
@@ -678,7 +697,7 @@ const Composer = struct {
 
     /// Nothing goes on that shows.
     fn atRest(b: *const Composer) bool {
-        return !b.busy and !b.tidy and (b.view == null or b.view.?.job == null or b.view.?.ended) and b.menu.lister.on == null and b.menu.chats.on == null and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
+        return !b.busy and !b.tidy and !b.glide.on and !b.reads and begin.now.load(.acquire) == null and (b.view == null or b.view.?.job == null or b.view.?.ended) and b.menu.lister.on == null and b.menu.chats.on == null and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
     }
 
     /// The running step is the last one here (leaving.zig).
@@ -807,7 +826,7 @@ const Composer = struct {
             if (b.ed.recalled()) b.menu.follow("", 0) else b.menu.follow(b.ed.line(), b.ed.cur);
         };
         switch (k) {
-            .interrupt => if (b.busy) b.halt() else if (b.spammed(now)) return else {
+            .interrupt => if (b.busy) b.halt() else if (b.spammed(now)) return else if (b.takeBack()) return else {
                 if (b.ed.line().len == 0 and !b.ed.searching) {
                     if (now < b.quit_by) {
                         b.eof = true;
@@ -825,7 +844,7 @@ const Composer = struct {
             },
             .escape => if (b.ed.searching) {
                 _ = try b.ed.apply(k);
-            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.halt() else if (b.spammed(now)) return else if (b.ed.line().len > 0) try b.wipe() else if (now - b.esc_at < 800) {
+            } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (!b.busy and b.takeBack()) {} else if (b.busy) b.halt() else if (b.spammed(now)) return else if (b.ed.line().len > 0) try b.wipe() else if (now - b.esc_at < 800) {
                 b.esc_at = 0;
                 try b.push(.{ .line = .{ .shown = try b.c.gpa.dupe(u8, "/rewind") } });
                 b.handed = true;
@@ -1108,6 +1127,31 @@ const Composer = struct {
         b.ed.reset();
         try x.tell(t, s, .{ .width = b.dock.cols -| 2, .color = b.dock.color, .th = &b.theme });
         return true;
+    }
+
+    /// A message that waits for the model is in the line again, and what stood there is put away.
+    fn takeBack(b: *Composer) bool {
+        if (!begin.holds(b.c) or b.waiting.open != null) return false;
+        var mb: [Waiting.shown][]const u8 = undefined;
+        if (b.waiting.messages(&mb).len == 0) return false;
+        if (b.ed.line().len > 0) {
+            if (b.kept != null) return false;
+            b.kept = b.ed.lift() catch return false;
+        }
+        b.held_at = 0;
+        return b.waiting.takeBack(&b.ed);
+    }
+
+    /// The model will not come: the first message that waited for it is in the line. (Up has the others.)
+    fn giveBack(b: *Composer) void {
+        b.dock.lock();
+        defer b.dock.unlock();
+        _ = b.waiting.keep(&b.ed) catch false;
+        var mb: [Waiting.shown][]const u8 = undefined;
+        if (b.waiting.messages(&mb).len == 0) return;
+        if (b.ed.line().len > 0 and b.kept == null) b.kept = b.ed.lift() catch null;
+        while (b.waiting.takeBack(&b.ed)) {}
+        b.held_at = 0;
     }
 
     /// Esc or Ctrl+C while something goes on.
@@ -1606,6 +1650,44 @@ const Composer = struct {
         b.dock.show(v);
     }
 
+    /// Zinc's own model in the last row, while it loads and while it reads its instructions.
+    fn coming(b: *Composer, v: *Dock.View, now: i64, buf: *[96]u8) void {
+        if (!b.glide.on and !b.reads) return;
+        const own = b.c.eng == .remote and b.c.eng.remote.far() == null;
+        if (b.glide.on) {
+            v.load = &b.glide;
+            if (own) { // it stands where the name will
+                v.right = std.mem.trimStart(u8, v.right[v.who..], " ");
+                v.who = 0;
+            }
+        }
+        const r = @import("remote.zig").reading();
+        if (!r.on or !own) b.reads = false;
+        if (!b.reads or r.of == 0 or r.at >= r.of) {
+            b.reads_at = 0;
+            return;
+        }
+        if (b.reads_at == 0) b.reads_at = now;
+        if (now - b.reads_at < 600) return; // (on a graphics card it is over by then)
+        var x: [16]u8 = undefined;
+        var y: [16]u8 = undefined;
+        v.stage = std.fmt.bufPrint(buf, "Reading its instructions, {s} of {s}", .{ count(&x, r.at), count(&y, r.of) }) catch "";
+    }
+
+    /// The messages that wait for the model, as they will stand in the text. False: there are none.
+    fn heldBack(b: *Composer, w: *std.Io.Writer, v: *Dock.View) bool {
+        if (!begin.holds(b.c) or b.waiting.open != null) return false;
+        var mb: [Waiting.shown][]const u8 = undefined;
+        const all = b.waiting.messages(&mb);
+        if (all.len == 0) return false;
+        for (all, 0..) |s, i| {
+            if (i > 0) w.writeAll("\n") catch return false;
+            b.c.disp.asSaid(w, s, b.dock.wide()) catch return false;
+        }
+        v.waiting = &.{};
+        return true;
+    }
+
     fn draw(b: *Composer, sb: *info.Bar) void {
         const now = term.nowMs();
         if (b.panel != null and now >= b.typing) b.stand(now);
@@ -1631,6 +1713,13 @@ const Composer = struct {
         var rb: [64]u8 = undefined;
         var pb: std.Io.Writer.Allocating = .init(b.c.gpa);
         defer pb.deinit();
+        var hw: std.Io.Writer.Allocating = .init(b.c.gpa);
+        defer hw.deinit();
+        var gb: [96]u8 = undefined;
+        var mb: [96]u8 = undefined;
+        b.coming(&v, now, &mb);
+        const held = b.heldBack(&hw.writer, &v);
+        v.sent = hw.written();
         if (b.panel) |p| {
             if (now >= b.typing) {
                 const d = p.draw(&pb.writer, b.dock.cols, b.dock.rows -| 6, b.dock.color) catch return;
@@ -1677,13 +1766,21 @@ const Composer = struct {
         } else {
             b.was_busy = false;
             // a message that is not taken up at once never stands there without a word
-            if (!b.waiting.any()) b.held_at = 0 else if (b.held_at == 0) b.held_at = now else if (now - b.held_at > 700) {
+            if (held) {
+                if (b.held_at == 0) b.held_at = now;
+                v.spin = b.turn(now);
+                v.now = b.glide.words(&gb, begin.name);
+                b.warm(&v, now, now - b.held_at);
+                v.figures = figures(&nb, now - b.held_at, 0);
+                v.hint = "esc takes it back";
+                v.empty = "Add a message";
+            } else if (!b.waiting.any()) b.held_at = 0 else if (b.held_at == 0) b.held_at = now else if (now - b.held_at > 700) {
                 v.spin = b.turn(now);
                 v.now = "Getting ready";
                 b.warm(&v, now, now - b.held_at);
                 v.figures = figures(&nb, now - b.held_at, 0);
             }
-            v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
+            if (!held) v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         }
         if (b.waiting.open != null) v.left = "enter keeps the change" ++ text.sep ++ "empty it to drop the message" ++ text.sep ++ "esc leaves it as it was" else if (cmds.own(v.line) != null) v.left = "enter runs it in your shell, and Zinc sees what it says";
         if (b.ed.searching) {
@@ -1844,6 +1941,66 @@ test "chat composer: the live line heats up with the step that runs, its figures
     }
 }
 
+test "chat composer: while Qwen4 loads the bar stands in the last row; a message stands as sent and waits, Esc has it back, a command runs" {
+    const a = std.testing.allocator;
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0 };
+    var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
+    defer c.deinit();
+    c.disp.docked = true;
+    var hist = History.init(a, 4);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io, .fd = -1, .cols = 100, .scr = .{ .gpa = a } }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    defer b.dock.free();
+    const T = struct {
+        fn row(x: *Composer, part: []const u8) !usize {
+            var sb: info.Bar = .{};
+            x.draw(&sb);
+            for (0..x.dock.was.n) |i| {
+                var p: [1200]u8 = undefined;
+                if (std.mem.indexOf(u8, @import("live.zig").strip(&p, x.dock.was.get(i)), part) != null) return i;
+            }
+            return error.TestNotThere;
+        }
+    };
+    var g: begin.Begin = .{ .io = c.io, .home = "", .port = 0, .always = false, .picked = false };
+    g.load.set(.{ .done = 6 << 30, .total = 13 << 30 });
+    begin.now.store(&g, .release);
+    defer begin.now.store(null, .release);
+    b.glide.go(0, &g.load);
+    for (1..40) |i| b.glide.go(@intCast(i * 100), &g.load);
+    try std.testing.expect(!b.atRest());
+    const last = try T.row(&b, "Qwen4  ━━━");
+    try std.testing.expectEqual(b.dock.was.n - 1, last);
+    _ = try T.row(&b, "6.0 of 13 GB");
+    for ("fix the cart\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
+    const at = try T.row(&b, "› fix the cart");
+    try std.testing.expect(at < try T.row(&b, "Qwen4 is still loading, 6.0 of 13 GB"));
+    try std.testing.expectError(error.TestNotThere, T.row(&b, "queued"));
+    try std.testing.expect(b.waiting.popBut(begin.holds(&c)) == null);
+    // Esc: it is in the line again, and the loading goes on
+    b.esc_at = 0;
+    try b.key(.escape);
+    try std.testing.expectEqualStrings("fix the cart", b.ed.line());
+    try std.testing.expect(!b.waiting.any() and !Composer.stopped(&b) and begin.now.load(.acquire) == &g);
+    for (" now\r/model\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
+    const x = b.waiting.popBut(begin.holds(&c)).?;
+    defer x.line.deinit(a);
+    try std.testing.expectEqualStrings("/model", x.line.shown);
+    for ("half") |ch| if (b.ed.parser.feed(ch)) |k| try b.key(k);
+    begin.now.store(null, .release); // it stands
+    const y = b.waiting.popBut(begin.holds(&c)).?;
+    defer y.line.deinit(a);
+    try std.testing.expectEqualStrings("fix the cart now", y.line.shown);
+    // or it will not come: the first message is in the line, and what was being typed is kept
+    for ([_][]const u8{ "one", "two" }) |m| try b.waiting.push(.{ .line = .{ .shown = try a.dupe(u8, m) } });
+    b.giveBack();
+    try std.testing.expectEqualStrings("one", b.ed.line());
+    try std.testing.expectEqualStrings("half", b.kept.?.shown);
+    try std.testing.expect(!b.waiting.any());
+}
+
 test "chat composer: another background turns the theme, and what the terminal can do stays" {
     const a = std.testing.allocator;
     const cells = @import("cells.zig");
@@ -1930,6 +2087,7 @@ fn cooked(c: *Chat, hist: *History) !void {
     c.disp.poll = .{ .ctx = c, .f = Halt.f };
     defer c.disp.poll = null;
     try saidBefore(c);
+    try begin.plainly(c, c.own_start);
     for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0 and !try oneLine(c, s)) return;
     while (true) {
         try out.writeAll(if (msg.items.len == 0) "> " else ". ");

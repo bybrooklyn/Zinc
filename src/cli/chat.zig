@@ -418,17 +418,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         },
         .server, .start => {},
     };
-    // little RAM: with nobody else to answer the model runs in here, within its budget
-    if (!o.local and !server_up and engine.ram_budget.picked) {
-        if (o.dir == null and !one_shot and !o.via_dash_p) switch (try @import("first_start.zig").run(io, arena, home, ctx.who, stdout)) {
-            .ready => {},
-            .code => |code| return code,
-            .models => {
-                ctx.o.then = o.first;
-                ctx.o.first = "/providers";
-                return remote(ctx, target, false);
-            },
-        };
+    // little RAM: with nobody else to answer one task runs in here, within its budget (a chat starts a server)
+    if (!o.local and !server_up and engine.ram_budget.picked and (one_shot or o.via_dash_p)) {
         const n = engine.ram_budget.request.?;
         if (engine.ram_budget.split(engine.placement.qwen4, n, 1 << 20, .{})) |_| {} else |_| {
             try engine.ram_budget.refusal(engine.placement.qwen4, n, .{}, stderr);
@@ -463,6 +454,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                         return remote(ctx, target, false);
                     },
                 };
+                if (!one_shot) { // the chat stands at once, and the model comes up behind it
+                    ctx.own_start = if (own_first) .ask else .now;
+                    return remote(ctx, target, false);
+                }
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);
                 if (model_dir_auto) |md| {
                     if (try autostart.ensureServer(io, arena, home, target, md, log, stderr, .{})) {
@@ -624,6 +619,7 @@ pub const Ctx = struct {
     who: ?*Who = null,
     unwell: []const u8 = "", // why Zinc's own model did not start, and somebody else answers
     asks: bool = false, // whether Zinc's server is started on the user's other computer, first of all
+    own_start: @import("chat/begin.zig").How = .no,
     grounds: bool = true, // tools also in a folder that is no project (chat/ground.zig); never for another program
     input: ?std.Io.File = null, // instead of stdin (tests)
 
@@ -675,6 +671,7 @@ pub const Ctx = struct {
         c.first = x.o.first orelse "";
         c.then = x.o.then orelse "";
         c.asks = x.asks;
+        c.own_start = x.own_start;
         if (x.o.via_dash_p) c.by = .script;
         c.pasted.note(x.gpa, &.{x.piped}) catch {};
         c.disp.show_thinking = x.o.show_thinking;
@@ -688,6 +685,7 @@ pub const Ctx = struct {
         c.awake.wanted = s.chat.awake;
         c.opens_in = .of(s.chat.editor);
         c.own_screen = !std.mem.eql(u8, s.chat.screen, "terminal");
+        c.own_always = std.mem.eql(u8, s.chat.own, "always");
         if (!x.one_shot and std.mem.eql(u8, s.chat.thinking, "all")) c.disp.show_thinking = true;
         if (std.mem.eql(u8, s.chat.thinking, "line")) c.disp.rows_shown = 0;
         c.skills = skills_zig.find(x.arena, x.io, x.home, x.o.cwd orelse ".") catch .{};

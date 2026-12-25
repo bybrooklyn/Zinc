@@ -17,7 +17,7 @@ pub const Waiting = struct {
     draft: ?Line = null,
     last_id: u32 = 0,
 
-    pub const What = union(enum) { line: Line, expand, wake, job }; // job: one in the background ended
+    pub const What = union(enum) { line: Line, expand, wake, job, stands }; // job: one in the background ended; stands: Zinc's own model does (or will not)
     const Item = struct { id: u32, what: What };
 
     pub fn deinit(w: *Waiting) void {
@@ -49,8 +49,40 @@ pub const Waiting = struct {
 
     /// The next one, when nothing is going on.
     pub fn pop(w: *Waiting) ?What {
-        for (w.items.items, 0..) |x, i| if (w.free(x)) return w.items.orderedRemove(i).what;
+        return w.popBut(false);
+    }
+
+    /// `held`: there is no model yet that a message could go to. Commands go on.
+    pub fn popBut(w: *Waiting, held: bool) ?What {
+        for (w.items.items, 0..) |x, i| if (w.free(x) and !(held and message(x.what))) return w.items.orderedRemove(i).what;
         return null;
+    }
+
+    fn message(x: What) bool {
+        return x == .line and cmds.parse(x.line.shown) == null and cmds.own(x.line.shown) == null;
+    }
+
+    /// The last message goes back into the line. False: there is none.
+    pub fn takeBack(w: *Waiting, ed: *Editor) bool {
+        if (w.open != null) return false;
+        var i = w.items.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (!message(w.items.items[i].what)) continue;
+            ed.lay(w.items.orderedRemove(i).what.line);
+            return true;
+        }
+        return false;
+    }
+
+    /// The messages, the first one first.
+    pub fn messages(w: *const Waiting, buf: *[shown][]const u8) []const []const u8 {
+        var n: usize = 0;
+        for (w.items.items) |x| if (n < buf.len and message(x.what)) {
+            buf[n] = x.what.line.shown;
+            n += 1;
+        };
+        return buf[0..n];
     }
 
     /// The next message for a step of what is going on. A command waits for its end, and what
@@ -244,6 +276,26 @@ test "waiting: the one being changed is not sent, the others are; a command hold
     const z = t.w.take().?;
     defer z.deinit(a);
     try std.testing.expectEqualStrings("two", z.shown);
+}
+
+test "waiting: while no model stands messages stay and commands go on; Esc has the last message in the line again" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "fix it", "/model", "and the test" }) |s| try t.add(s);
+    var b: [Waiting.shown][]const u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 2), t.w.messages(&b).len);
+    const x = t.w.popBut(true).?.line;
+    defer x.deinit(a);
+    try std.testing.expectEqualStrings("/model", x.shown);
+    try std.testing.expect(t.w.popBut(true) == null and t.w.any());
+    try std.testing.expect(t.w.takeBack(&t.ed));
+    try std.testing.expectEqualStrings("and the test", t.ed.line());
+    const y = t.w.popBut(false).?.line;
+    defer y.deinit(a);
+    try std.testing.expectEqualStrings("fix it", y.shown);
+    try std.testing.expect(!t.w.takeBack(&t.ed));
 }
 
 test "waiting: a long paste comes back into the line as its mark" {

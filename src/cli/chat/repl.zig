@@ -139,6 +139,8 @@ pub const Chat = struct {
     first: []const u8 = "", // sent as soon as the chat stands
     then: []const u8 = "", // and this one after it
     asks: bool = false, // and before that: whether Zinc's server is to be started (other_pc.zig)
+    own_start: @import("begin.zig").How = .no, // or how it comes up behind the chat
+    own_always: bool = false, // the user said: each time, and it goes on when the chat ends
     refill: ?[]u8 = null, // a message for the line again, to be changed (takeback.zig)
     before: []const u8 = "", // what there was to say before that: a line each
     aloud: ?*std.Io.Writer = null, // while the rest waits for `before`: for what the user has to see now
@@ -482,7 +484,7 @@ pub const Chat = struct {
     pub fn banner(c: *Chat) !void {
         try c.head();
         if (c.eng == .remote) {
-            const said = try @import("who.zig").banner(c.gpa, c.eng.remote);
+            const said = if (c.own_start != .no) "" else try @import("who.zig").banner(c.gpa, c.eng.remote);
             defer c.gpa.free(said);
             if (said.len > 0) try c.note("{s}", .{said});
         }
