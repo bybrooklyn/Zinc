@@ -60,13 +60,20 @@ const Watch = struct {
 
 fn runUntil(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, script: []const u8, s: []const u8, code: *u8, ends: *const fn () bool) !?[]u8 {
     var b: [1100]u8 = undefined;
-    const file = try std.fmt.bufPrint(&b, "{s}/message-{d}.md", .{ dir, std.c.getpid() });
+    const file = try std.fmt.bufPrint(&b, "{s}/message-{d}.md", .{ dir, @import("../../sys/pc.zig").c.getpid() });
     private.dirPath(io, dir) catch {};
     try private.write(io, file, s);
     const cwd = std.Io.Dir.cwd();
     defer cwd.deleteFile(io, file) catch {};
+    var ar: std.heap.ArenaAllocator = .init(gpa);
+    defer ar.deinit();
+    const argv: []const []const u8 = if (win) try onWindows(ar.allocator(), &.{ "VISUAL", "EDITOR" }, file) else &.{ "/bin/sh", "-c", script, "zinc", file };
     // (our own stderr goes to a log: what it has to say belongs on the screen)
-    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", script, "zinc", file }, .stderr = .{ .file = .stdout() } });
+    var child = std.process.spawn(io, .{ .argv = argv, .stderr = .{ .file = .stdout() } }) catch |e| {
+        if (e != error.FileNotFound) return e;
+        code.* = 127;
+        return null;
+    };
     var w: Watch = undefined;
     const th = if (win) null else th: {
         w = .{ .pid = child.id.?, .ends = ends };
@@ -82,6 +89,17 @@ fn runUntil(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, script: []const
     code.* = if (end == .exited) end.exited else 255;
     if (code.* != 0) return null;
     return try cwd.readFileAlloc(io, file, gpa, .limited(16 << 20));
+}
+
+/// There is no sh there, and no pager is asked for: only the editor. The first of `names` that is
+/// set, words and all, or the Notepad.
+fn onWindows(a: std.mem.Allocator, names: []const [*:0]const u8, file: []const u8) ![]const []const u8 {
+    for (names) |n| {
+        const v = std.mem.span(@import("../../sys/pc.zig").c.getenv(n) orelse continue);
+        const words = try @import("attach.zig").split(a, v);
+        if (words.len > 0) return std.mem.concat(a, []const u8, &.{ words, &.{file} });
+    }
+    return a.dupe([]const u8, &.{ "notepad.exe", file });
 }
 
 /// Text from a file for the line: no control bytes, and a tab as a paste has it.
@@ -118,7 +136,17 @@ test "outside: a program left open ends when the chat has to" {
 }
 
 test "outside: the message comes back as the editor left it, and a missing program is told" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (win) {
+        var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer ar.deinit();
+        const pc = @import("../../sys/pc.zig");
+        defer _ = pc.unsetenv("ZINC_TRY_EDITOR");
+        for ([_][2][:0]const u8{ .{ "\"C:\\a b\\code.cmd\" --wait", "C:\\a b\\code.cmd|--wait|C:\\x y.md" }, .{ "", "notepad.exe|C:\\x y.md" } }) |t| {
+            _ = pc.setenv("ZINC_TRY_EDITOR", t[0], 1);
+            try std.testing.expectEqualStrings(t[1], try std.mem.join(ar.allocator(), "|", try onWindows(ar.allocator(), &.{"ZINC_TRY_EDITOR"}, "C:\\x y.md")));
+        }
+        return;
+    }
     const a = std.testing.allocator;
     const io = std.testing.io;
     var t = std.testing.tmpDir(.{ .iterate = true });

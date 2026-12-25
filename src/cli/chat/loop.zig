@@ -1216,10 +1216,6 @@ const Composer = struct {
 
     fn outsider(b: *Composer, script: []const u8, s: []const u8, none: []const u8, bad: []const u8) !?[]u8 {
         const tty = b.tty orelse return null;
-        if (@import("builtin").os.tag == .windows) {
-            b.say("not on Windows yet");
-            return null;
-        }
         if (b.c.coder) |k| k.sudo.lay();
         b.dock.lend(true);
         tty.lend(true);
