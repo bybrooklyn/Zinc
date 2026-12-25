@@ -631,6 +631,52 @@ test "coder: a chat near its limit is cut to the user's words and the model's ow
     try testing.expect(g.r.web and g.k.web and g.k.always);
 }
 
+test "coder: room is made while the end of a job is worked on: that stays open, not what the user asked before" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const full = "data: {\"choices\":[],\"timings\":{\"prompt_n\":890,\"predicted_n\":10}}\n\n"; // of 1,000
+    try g.init(&.{ says("it runs"), full ++ comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }}), says("The build was started, and it is over; what it printed is still to be told."), says("It went well.") });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    try g.c.send("delete the logs, then start the build");
+    g.r.n_ctx = 1000;
+    try g.c.send("[Job 1 ended, exit 0 after 2 s: make. All it printed: read_file /tmp/job-1.txt. The end of it:\nok]\n");
+    const m = g.c.convo.msgs.items;
+    try testing.expectEqual(@as(usize, 4), m.len);
+    try testing.expect(m[0].aside and std.mem.eql(u8, m[0].said(), "delete the logs, then start the build"));
+    try testing.expect(m[1].aside and std.mem.startsWith(u8, m[1].content, convo.sum_mark));
+    try testing.expect(!m[2].aside and std.mem.startsWith(u8, m[2].content, convo.job_mark));
+}
+
+test "coder: room is made after a message was typed into the work: it stands behind the one that is worked on" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const full = "data: {\"choices\":[],\"timings\":{\"prompt_n\":890,\"predicted_n\":10}}\n\n"; // of 1,000
+    const read = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }});
+    try g.init(&.{ says("hello"), read, full ++ comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"b.txt\\\"}" }}), says("They greeted me; a.txt has one line, b.txt too. Both are still to be changed."), says("done") });
+    defer g.deinit();
+    for ([_][]const u8{ "a.txt", "b.txt" }) |n| try g.tmp.dir.writeFile(io, .{ .sub_path = n, .data = "one\n" });
+    const Typed = struct {
+        n: usize = 0,
+        fn f(ctx: *anyopaque) ?@import("editor.zig").Line {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            defer s.n += 1;
+            return if (s.n == 0) .{ .shown = testing.allocator.dupe(u8, "b too") catch return null } else null;
+        }
+    };
+    var typed: Typed = .{};
+    try g.c.send("hi");
+    g.c.steer = .{ .ctx = &typed, .f = Typed.f };
+    g.r.n_ctx = 1000;
+    try g.c.send("change a");
+    const m = g.c.convo.msgs.items;
+    try testing.expectEqual(@as(usize, 5), m.len);
+    for ([_][]const u8{ "hi", convo.sum_mark, "change a", "b too", "done" }, [_]bool{ true, true, false, true, false }, m) |s, aside, x| {
+        try testing.expect(std.mem.startsWith(u8, x.content, s));
+        try testing.expectEqual(aside, x.aside);
+    }
+}
+
 const too_long = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\":{\"message\":\"this conversation is longer than the context limit: shorten it\"}}";
 
 test "coder: results that do not fit give way and the tools stay, also after a refusal; /compact works then too" {
