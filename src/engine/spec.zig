@@ -692,7 +692,7 @@ pub const MtpDrafter = struct {
     /// The best draft but `best` of the last draft's logits (as a token id).
     fn runnerUp(self: *MtpDrafter, best: u32) ?u32 {
         const m = self.mtp;
-        const lg = m.state.logits[0..m.decoder.lm_head.rows];
+        const lg = m.state.logits[0..m.logitRows()];
         var j: ?usize = null;
         for (lg, 0..) |v, i| {
             const t: u32 = if (m.vocab) |vv| vv[i] else @intCast(i);

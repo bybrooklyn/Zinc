@@ -11,6 +11,8 @@ const qmat = @import("qmat.zig");
 const quantize = @import("quantize.zig");
 const trunk_cache = @import("trunk_cache.zig");
 const mtp_x = @import("mtp_x.zig");
+const mtp_file = @import("mtp_file.zig");
+const trunk8 = @import("trunk8.zig");
 const lowrank = @import("lowrank_head.zig");
 const predict_trace = @import("predict_trace.zig");
 const mem = @import("../mem/mem.zig");
@@ -37,6 +39,8 @@ pub const Mtp = struct {
     /// The draft vocabulary (draft_vocab.zig): decoder.lm_head is then its rows as int8, and
     /// logits index into it. null: the whole vocabulary (the main model's lm_head).
     vocab: ?[]const u32 = null,
+    /// The draft vocabulary's rows are read in main_head (setVocabInPlace); decoder.lm_head is all of it.
+    in_place: bool = false,
     main_head: Mat,
     /// The routed experts as bitplane rows for VRAM (bitplaneExperts; mtp_x.zig), and when
     /// to hold them there; slots' copies share both (the base head owns them). moe.bp is
@@ -78,6 +82,9 @@ pub const Mtp = struct {
         const a = decoder.arena.allocator();
         const fc_embedding = try checkpoint.mat("mtp.fc_embedding.weight", &.{ h, h });
         const fc_hidden = try checkpoint.mat("mtp.fc_hidden.weight", &.{ h, h });
+        // a small file (mtp_file.zig): its experts are bitplane rows only, used where they are mapped
+        const m = &decoder.layers[0].moe;
+        if (m.gate_up.rows == 0) m.bp = try mtp_file.layer(a, checkpoint, c);
         const embedding_norm = try checkpoint.vecF32(a, "mtp.pre_fc_norm_embedding.weight", &.{h});
         const hidden_norm = try checkpoint.vecF32(a, "mtp.pre_fc_norm_hidden.weight", &.{h * c.hc_count});
         for (embedding_norm) |*w| w.* += 1;
@@ -91,6 +98,7 @@ pub const Mtp = struct {
             .embedding_norm = embedding_norm,
             .hidden_norm = hidden_norm,
             .main_head = model.lm_head,
+            .bp = decoder.layers[0].moe.bp,
         };
     }
 
@@ -157,7 +165,12 @@ pub const Mtp = struct {
         if (gpu.find(self.fc_embedding) == null or gpu.find(self.fc_hidden) == null or !engine.devstep.allResident(gpu, &self.decoder)) return;
         // (moe.bp is null here: not the main model's expert cache plan)
         self.host_why = "its device step did not start";
-        const d = engine.devstep.Dev.init(self.state.allocator, gpu, &self.decoder) catch return;
+        const m0 = &self.decoder.layers[0].moe;
+        const own = m0.bp;
+        m0.bp = null;
+        const got = engine.devstep.Dev.init(self.state.allocator, gpu, &self.decoder);
+        m0.bp = own;
+        const d = got catch return;
         self.host_why = null;
         // its mirror: the working context the plan gave it, past the main mirror's cap
         if (engine.placement.current) |p| if (p.mtp_cap > 0) {
@@ -268,7 +281,8 @@ pub const Mtp = struct {
 
     pub fn giveExperts(self: *Mtp) void {
         if (self.dev) |d| mtp_x.give(d);
-        self.decoder.layers[0].moe.bp = null;
+        const m = &self.decoder.layers[0].moe;
+        if (m.gate_up.rows != 0) m.bp = null; // (a small file has no other rows)
         engine.placement.mtp_want.store(0, .monotonic);
     }
 
@@ -301,6 +315,20 @@ pub const Mtp = struct {
         }
         self.decoder.lm_head = m;
         self.vocab = ids;
+    }
+
+    /// setVocab without the copy of its rows: they are read where the main model has them. For host
+    /// drafts, when the main lm_head is int8 that this processor's kernels take; false: not done.
+    pub fn setVocabInPlace(self: *Mtp, ids: []const u32) bool {
+        if (self.state.gpu != null or self.state.pool == null or trunk8.takes(self.main_head) == null) return false;
+        self.vocab = ids;
+        self.in_place = true;
+        return true;
+    }
+
+    /// Logits a draft has: one for each id of the draft vocabulary, or the whole vocabulary's.
+    pub fn logitRows(self: *const Mtp) usize {
+        return if (self.in_place) self.vocab.?.len else self.decoder.lm_head.rows;
     }
 
     /// The head's routed experts as 4-bit rows (group 64) in RAM: ~0.4 GB read 8 experts a
@@ -582,9 +610,14 @@ pub const Mtp = struct {
         const st = &self.state;
         const lm = self.decoder.lm_head;
         const x = st.x[0..lm.cols];
-        const lg = st.logits[0..lm.rows];
+        const lg = st.logits[0..self.logitRows()];
         const t0 = engine.Gpu.now();
         self.host_drafts += 1;
+        if (self.in_place) {
+            st.pool.?.matvecGather(lm, x, self.vocab.?, lg);
+            self.head_ns += engine.Gpu.now() - t0;
+            return lg;
+        }
         const l = &(self.lr orelse {
             st.matvec(lm, x, lg);
             self.head_ns += engine.Gpu.now() - t0;

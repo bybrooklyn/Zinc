@@ -31,6 +31,7 @@ pub const State = state.State;
 pub const DecodeProfile = state.DecodeProfile;
 pub const Mtp = @import("mtp.zig").Mtp;
 pub const draft_vocab = @import("draft_vocab.zig");
+pub const mtp_file = @import("mtp_file.zig");
 pub const mtp_x = @import("mtp_x.zig");
 pub const ple_vram = @import("ple_vram.zig");
 pub const lowrank_head = @import("lowrank_head.zig");
