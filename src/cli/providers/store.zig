@@ -40,6 +40,8 @@ pub const Data = struct {
     levels: []const Set = &.{}, // how hard a model thinks, where the user has set it for that model
     host: []const u8 = "", // this computer's name at OpenAI (chatgpt.zig), random
     gpt: ?@import("chatgpt.zig").Known = null, // Zinc's registration there
+    ssh: []const u8 = "", // the user's computer that has Zinc's own model, as ssh takes it (over_ssh/); "": this one
+    ssh_port: u16 = 0, // its server's, as it was the last time
 
     pub fn provider(d: *const Data, id: []const u8) ?*const Provider {
         for (d.providers) |*p| if (eql(u8, p.id, id)) return p;

@@ -186,7 +186,8 @@ pub fn run(c: *Chat) !void {
 fn ask(c: *Chat, a: std.mem.Allocator, r: *const @import("remote.zig").Remote, method: []const u8, put: []const u8) !hc.Resp {
     const path = "/zinc/settings";
     const w = r.who;
-    if (r.port != 0 or w == null) return hc.fetch(a, method, r.port, path, r.key, put, 10);
+    // (the settings of a chat are this computer's, also when the model runs on another one)
+    if (w == null or (r.port != 0 and !@import("other_pc.zig").on(w.?))) return hc.fetch(a, method, r.port, path, r.key, put, 10);
     const got = try settings.handle(a, c.io, std.fs.path.dirname(w.?.data) orelse "", method, path, put, null, .{ .peer = .loopback, .keyed = true }) orelse return error.BadReply;
     return .{ .status = if (std.mem.startsWith(u8, got.status, "200")) 200 else 400, .body = got.body };
 }

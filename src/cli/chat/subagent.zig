@@ -189,7 +189,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
         w.fit(&r, m);
         if ((r.far() != null) != (c.eng.remote.far() != null)) r.project = try w.tools(a, !own);
     };
-    const self = try self_zig.line(a, self_zig.ownName(c), r.far(), c.convo.think);
+    const self = try self_zig.line(a, self_zig.ownName(c), self_zig.where(c), r.far(), c.convo.think);
     if (j.model.len > 0) system = try c.systemFor(a, r.far() != null, self);
     // (else behind its task: what the chat's own model has read already stays as it is)
     const told = std.mem.eql(u8, self_zig.in(system), self);

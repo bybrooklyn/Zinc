@@ -21,6 +21,7 @@ const Remote = @import("chat/remote.zig").Remote;
 const Who = @import("chat/who.zig").Who;
 const running = @import("running.zig");
 const autostart = @import("autostart.zig");
+const other_pc = @import("chat/other_pc.zig");
 const friendly = @import("friendly.zig");
 const conv_setup = @import("conv_setup.zig");
 const Store = @import("../server/conv_store.zig").Store;
@@ -359,8 +360,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     var ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = arena, .home = home, .o = o, .one_shot = one_shot, .out_tty = out_tty, .message = message, .piped = piped_in, .stdout = stdout, .stderr = stderr };
     // the route decides (route() above): -p never auto-starts a server (uses a
     // running one as a harness turn, else loads locally); --prompt may.
-    const target = running.target(io, arena, home);
-    const server_up = !o.local and running.probe(arena, target.port) != null;
+    var target = running.target(io, arena, home);
+    var server_up = !o.local and running.probe(arena, target.port) != null;
     // the models of others that the user connected (/providers)
     var who: Who = undefined;
     if (!o.local) {
@@ -372,6 +373,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     const have_model = o.dir != null or friendly.modelPresent(io, load.defaultModelDir(io, arena, home) catch "");
     if (!o.local) {
         who.installed = have_model;
+        who.local = have_model;
         who.small = engine.ram_budget.picked;
     }
     // a chat that goes on has a model of its own
@@ -382,6 +384,28 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         if (try @import("chat/own_model.zig").asked(arena, io, &st, try std.fmt.allocPrint(arena, "{s}/last.json", .{data}), o.resume_id, o.cwd orelse ".")) |by| {
             if (by.len == 0) main = null else if (who.s.d.pick(by) != null) main = by;
         }
+    }
+    if (!o.local and other_pc.on(&who)) {
+        // Zinc's own model is on another computer: that way is opened when it is the one that answers
+        who.installed = true;
+        server_up = false;
+        if (main == null) switch (try other_pc.begin(&who, if (term.isTty(2)) stderr else null, one_shot)) {
+            .up => {
+                target.port = who.tunnel.?.here;
+                target.key = null;
+                server_up = true;
+            },
+            else => |e| {
+                if (@import("../sys/shutdown.zig").requested()) return 130;
+                if (one_shot) {
+                    try stderr.print("zinc: {s}{s}\n", .{ who.why, if (e == .stopped) " Start it there with zn serve." else "" });
+                    try stderr.flush();
+                    return @backingInt(config.ExitCode.refused_resource);
+                }
+                ctx.asks = e == .stopped;
+                return remote(ctx, target, false);
+            },
+        };
     }
     if (!o.local) switch (starts(main != null, who.fallback() != null, server_up, have_model)) {
         .provider => return ctx.elsewhere(target, server_up, main.?),
@@ -593,6 +617,7 @@ pub const Ctx = struct {
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
     who: ?*Who = null,
+    asks: bool = false, // whether Zinc's server is started on the user's other computer, first of all
     grounds: bool = true, // tools also in a folder that is no project (chat/ground.zig); never for another program
     input: ?std.Io.File = null, // instead of stdin (tests)
 
@@ -622,12 +647,15 @@ pub const Ctx = struct {
 
     /// The server's Remote, or an empty one for a chat without it; who else can answer stands in it.
     fn link(x: Ctx, t: running.Target, server_up: bool, root: []const u8) !Remote {
-        var r: Remote = if (server_up) try .init(x.gpa, x.arena, t.port, t.key) else .{ .gpa = x.gpa, .port = 0 };
+        const pc = if (x.who) |w| other_pc.on(w) else false;
+        var r: Remote = if (server_up and !pc) try .init(x.gpa, x.arena, t.port, t.key) else .{ .gpa = x.gpa, .port = 0 };
         r.patience_ms = 90_000;
         const w = x.who orelse return r;
         w.root = root;
-        if (server_up) w.found(&r, try modelLabel(x.arena, t.port, r.model_path));
+        if (server_up and !pc) w.found(&r, try modelLabel(x.arena, t.port, r.model_path));
         r.who = w;
+        other_pc.suit(w, &r);
+        if (pc) _ = try other_pc.adopt(w, &r);
         if (w.begin) |n| w.answers(&r, try w.conn(n));
         return r;
     }
@@ -640,6 +668,7 @@ pub const Ctx = struct {
         }
         c.first = x.o.first orelse "";
         c.then = x.o.then orelse "";
+        c.asks = x.asks;
         if (x.o.via_dash_p) c.by = .script;
         c.pasted.note(x.gpa, &.{x.piped}) catch {};
         c.disp.show_thinking = x.o.show_thinking;
@@ -885,7 +914,7 @@ fn remote(x: Ctx, t: running.Target, server_up: bool) !u8 {
     if (on) {
         k.user = @import("chat/term.zig").editable(0) and @import("chat/term.zig").editable(1);
         try x.tellRules(&c, &k);
-        c.mcp = @import("chat/mcp.zig").look(x.arena, x.io, x.home, k.project.root) catch .{};
+        if (x.who == null or !other_pc.on(x.who.?)) c.mcp = @import("chat/mcp.zig").look(x.arena, x.io, x.home, k.project.root) catch .{};
         try x.findHooks(&c, &k);
     }
     return x.drive(&c);

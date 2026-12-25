@@ -6,7 +6,8 @@ const std = @import("std");
 pub const Format = enum { chat, messages, responses };
 /// key: one is pasted. openrouter: in the browser, or one is pasted. chatgpt: in the browser.
 /// local: a program on this computer, no key. address: the user types where it is.
-pub const SignIn = enum { key, openrouter, chatgpt, local, address };
+/// ssh: Zinc's own server on another computer of the user's (over_ssh/).
+pub const SignIn = enum { key, openrouter, chatgpt, local, address, ssh };
 
 pub const Entry = struct {
     id: []const u8,
@@ -89,7 +90,7 @@ test "the table: every line is whole, ids are their own, addresses are https" {
         for (all[0..i]) |x| try std.testing.expect(!std.mem.eql(u8, x.id, e.id));
         switch (e.sign_in) {
             .local => try std.testing.expect(here(e.url)),
-            .address => try std.testing.expectEqualStrings("", e.url),
+            .address, .ssh => try std.testing.expectEqualStrings("", e.url),
             else => try std.testing.expect(std.mem.startsWith(u8, e.url, "https://") and !here(e.url) and e.url[e.url.len - 1] != '/'),
         }
         if (e.sign_in == .key) try std.testing.expect(std.mem.startsWith(u8, e.keys, "https://") and e.env.len > 0);
