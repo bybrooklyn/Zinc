@@ -170,10 +170,12 @@ test "ways: a terminal like Ghostty has the bar, the hand and its clipboard in t
     try x.says("\x15");
     try x.until(gone);
     // the terminal pastes: the words are asked for with the word that came along, and none of them is a command
-    try x.says("\x1b]5522;type=read:status=OK:pw=b25jZQ==\x1b\\\x1b]5522;type=read:status=DATA:mime=Lg==;dGV4dC9wbGFpbiBpbWFnZS9wbmc=\x1b\\\x1b]5522;type=read:status=DONE\x1b\\");
+    try x.says("\x1b]55");
+    try std.Io.sleep(t.io, .fromMilliseconds(150), .awake);
+    try x.says("22;type=read:status=OK:pw=b25jZQ==\x1b\\\x1b]5522;type=read:status=DATA:mime=Lg==;dGV4dC9wbGFpbiBpbWFnZS9wbmc=\x1b\\\x1b]5522;type=read:status=DONE\x1b\\");
     try x.until("\x1b]5522;type=read:id=z2:pw=b25jZQ==:name=UGFzdGUgZXZlbnQ=;dGV4dC9wbGFpbg==\x1b\\");
     // ("pasted\r/exit\r", over a line that stands still at the worst places)
-    for ([_][]const u8{ "\x1b]5522;type=read:status=OK:id=z2\x1b", "\\\x1b", "]55", "22;type=read:status=DATA:id=z2:mime=dGV4dC9wbGFpbg==;cGFzdGVk", "DS9leGl0DQ==\x1b\\\x1b]5522;type=read:status=DONE:id=z2\x1b", "\\" }) |s| {
+    for ([_][]const u8{ "\x1b", "]5", "522;type=read:status=OK:id=z2\x1b", "\\\x1b", "]55", "22;type=read:status=DATA:id=z2:mime=dGV4dC9wbGFpbg==;cGFzdGVk", "DS9leGl0DQ==\x1b\\\x1b]5522;type=read:status=DONE:id=z2\x1b", "\\" }) |s| {
         try x.says(s);
         try std.Io.sleep(t.io, .fromMilliseconds(150), .awake);
     }
