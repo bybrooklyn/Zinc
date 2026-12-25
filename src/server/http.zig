@@ -31,6 +31,7 @@ const agent = @import("agent.zig");
 const agent_api = @import("agent_api.zig");
 const tools_http = @import("tools_http.zig");
 const access = @import("access.zig");
+const peer_uid = @import("peer_uid.zig");
 const conv_store = @import("conv_store.zig");
 const conv_api = @import("conv_api.zig");
 const conv_turn = @import("conv_turn.zig");
@@ -376,8 +377,12 @@ fn verdict(cfg: ServerConfig, req: []const u8, fd: ?libc.fd_t) access.Verdict {
 }
 
 fn peerOf(cfg: ServerConfig, fd: ?libc.fd_t) access.Peer {
-    return cfg.test_peer orelse if (fd) |f| access.ofFd(f) else .loopback;
+    const p = cfg.test_peer orelse if (fd) |f| access.ofFd(f) else .loopback;
+    return if (p == .loopback and stranger) .neighbour else p;
 }
+
+/// This thread's connection comes from another user of this computer (set by connection()).
+threadlocal var stranger = false;
 
 fn ownerOf(cfg: ServerConfig, req: []const u8, fd: ?libc.fd_t) access.Owner {
     const addr = cfg.test_peer_addr orelse if (fd) |f| access.addrOfFd(f) else @as([16]u8, @splat(0));
@@ -390,7 +395,7 @@ fn isEmbedPost(req: []const u8) bool {
     return std.mem.startsWith(u8, req_line, "POST ") and std.mem.eql(u8, requestPath(req_line), "/v1/embeddings");
 }
 
-const no_key_body = "{\"error\":{\"type\":\"no_api_key\",\"message\":\"this needs an API key (MCP edits, restarts, and from a Tailscale device anything but chat), and none is set: add ZINC_API_KEY=... to ~/.zinc/serve.env (zn setup makes one) and restart zn serve\"}}";
+const no_key_body = "{\"error\":{\"type\":\"no_api_key\",\"message\":\"this needs an API key (MCP edits, restarts, and from a Tailscale device or another user of this computer anything but chat), and none is set: add ZINC_API_KEY=... to ~/.zinc/serve.env (zn setup makes one) and restart zn serve\"}}";
 
 /// The status and body for a refused request (`v` is not .ok).
 fn refusal(v: access.Verdict, req: []const u8) struct { status: []const u8, body: []const u8 } {
@@ -2991,6 +2996,7 @@ fn connectionThread(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t)
 pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) void {
     @setRuntimeSafety(true);
     defer _ = libc.close(cfd);
+    stranger = peer_uid.of(cfd) == .stranger; // now: once the client closes, nobody can say
     const max_req_bytes: usize = 16 * 1024 * 1024;
     const max_header_bytes: usize = 64 * 1024;
     var tmp: [8192]u8 = undefined;
@@ -5074,6 +5080,7 @@ test {
     _ = @import("setup_web.zig");
     _ = @import("zinc_api_test.zig");
     _ = @import("access.zig");
+    _ = @import("peer_uid.zig");
     _ = @import("conv_store.zig");
     _ = @import("conv_io.zig");
     _ = @import("settings_api.zig");
