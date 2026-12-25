@@ -1713,11 +1713,11 @@ const Composer = struct {
         b.cond.signal(b.c.io);
     }
 
-    /// "12s   1.2K tokens"
+    /// "12s   1.2K tokens": whole seconds, tenths would never stand still.
     fn figures(buf: []u8, ms: i64, tokens: usize) []const u8 {
         var w: std.Io.Writer = .fixed(buf);
         var a: [24]u8 = undefined;
-        w.print("{s}", .{info.took(&a, ms)}) catch {};
+        w.print("{s}", .{under_zig.List.whole(&a, ms)}) catch {};
         if (tokens > 0) w.print(text.sep ++ "{s} tokens", .{count(a[0..16], tokens)}) catch {};
         return w.buffered();
     }
@@ -1893,7 +1893,7 @@ const Composer = struct {
                 w.writeAll(text.sep ++ "ctrl+b to the background") catch {};
             };
             v.hint = w.buffered();
-            b.pace.see(sb.tokens);
+            b.pace.see(sb.tokens, now);
             v.figures = figures(&nb, now - b.since, if (b.c.whole.load(.acquire)) 0 else b.pace.shown); // (no model is at work there)
         } else if (b.tidy) {
             b.was_busy = false;
@@ -2002,12 +2002,16 @@ test "the box sleeps long only on a picture that a second look found true" {
     try std.testing.expectEqual(@as(i32, 80), s.wait(at_rest, 10_000, 80));
 }
 
-/// The tokens as they are shown: they run up to the true count.
+/// The tokens as they are shown: another count once a second, with the time beside it. A number that
+/// runs all the while draws the eye away from the text.
 const Pace = struct {
     shown: usize = 0,
+    at: i64 = 0,
 
-    fn see(p: *Pace, tokens: usize) void {
-        p.shown = if (tokens > p.shown) p.shown + (tokens - p.shown + 2) / 3 else tokens;
+    fn see(p: *Pace, tokens: usize, now: i64) void {
+        if (tokens > p.shown and p.shown > 0 and now - p.at < 1000) return;
+        if (tokens != p.shown) p.at = now;
+        p.shown = tokens;
     }
 };
 
@@ -2173,14 +2177,21 @@ test "chat composer: another background turns the theme, and what the terminal c
     try std.testing.expect(b.theme.bg.?[0] == 255);
 }
 
-test "the shown tokens run up to the count, and begin anew with the next exchange" {
+test "the shown tokens change once a second, and begin anew with the next exchange" {
     var p: Pace = .{};
-    for (1..31) |i| p.see(i * 8);
-    try std.testing.expect(p.shown <= 240 and p.shown > 220);
-    for (0..20) |_| p.see(240);
-    try std.testing.expectEqual(@as(usize, 240), p.shown);
-    p.see(3);
+    var was: usize = 0;
+    var n: usize = 0;
+    for (0..300) |i| { // ten seconds, 30 pictures in each
+        p.see(1 + i * 4, @intCast(1000 + i * 33));
+        n += @intFromBool(p.shown != was);
+        was = p.shown;
+    }
+    try std.testing.expect(n >= 9 and n <= 11 and p.shown > 1000);
+    p.see(3, 11_000);
     try std.testing.expectEqual(@as(usize, 3), p.shown);
+    var b: [48]u8 = undefined;
+    try std.testing.expectEqualStrings("2s" ++ text.sep ++ "1.2K tokens", Composer.figures(&b, 2900, 1200));
+    try std.testing.expectEqualStrings("1m 05s", Composer.figures(&b, 65_900, 0));
 }
 
 /// One thing going wrong does not end the chat. False: the user is done.
