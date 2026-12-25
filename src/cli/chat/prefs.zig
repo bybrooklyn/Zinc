@@ -49,6 +49,7 @@ const prefs = [_]Pref{
         const l_ = l;
         break :blk &l_;
     } },
+    memory,
     .{ .name = "Qwen4 with zn chat", .text = "What should zn chat do when Qwen4 does not run yet?", .get = ownStart, .put = "{\"chat\":{\"own\":\"$\"}}", .values = &.{
         .{ .is = "ask", .label = "Ask first", .note = "When another model could answer, too." },
         .{ .is = "always", .label = "Start it", .note = "It loads behind the chat, and goes on when you leave." },
@@ -60,6 +61,14 @@ const stay: Pref = .{ .name = "Stays awake", .text = "Keep this Mac awake while 
     .{ .is = "false", .label = "No", .note = "It may fall asleep in the middle of a task." },
 } };
 
+pub const memory: Pref = .{ .name = "Memory", .text = "Should Zinc note for later chats what it learns of you and your projects?", .get = remembers, .put = "{\"chat\":{\"memory\":$}}", .values = &.{
+    .{ .is = "true", .label = "Yes", .note = "The notes stay on this computer, and whichever model answers reads them. /memory shows them." },
+    .{ .is = "false", .label = "No", .note = "From now on nothing is noted, and no new chat reads what is there." },
+} };
+
+fn remembers(s: settings.Settings) []const u8 {
+    return if (s.chat.memory) "true" else "false";
+}
 fn ownStart(s: settings.Settings) []const u8 {
     return s.chat.own;
 }
@@ -122,6 +131,7 @@ pub fn apply(c: *Chat, p: *const Pref, s: settings.Settings) void {
     c.opens_in = .of(s.chat.editor);
     c.own_screen = !eql(u8, s.chat.screen, "terminal");
     c.own_always = eql(u8, s.chat.own, "always");
+    c.memory.on = s.chat.memory;
 }
 
 const gone = "Zinc's server does not answer, and it keeps the settings. zn serve starts it.";
@@ -186,6 +196,7 @@ pub fn run(c: *Chat) !void {
         const resp = ask(c, a, r, "PUT", try body(a, p, p.values[j].is)) catch return c.fail("{s}", .{gone});
         if (resp.status != 200) return c.fail("Not saved: {s}", .{why(a, resp.body)});
         apply(c, &p, parse(a, resp.body));
+        if (p.get == remembers and c.convo.msgs.items.len == 0) try c.remember();
         try c.note("{s}: {s}", .{ p.name, p.values[j].label });
     }
 }

@@ -57,6 +57,11 @@ pub const Two = struct {
     }
     fn show(ctx: *anyopaque, p: *panel.Panel) void {
         const s: *Two = @ptrCast(@alignCast(ctx));
+        if (p.aside) |x| {
+            x.f(x.ctx);
+            p.state = .done;
+            return;
+        }
         var b: std.Io.Writer.Allocating = .init(t.allocator);
         defer b.deinit();
         if (!s.slow) for (s.w.asked.items) |x| while (!x.over.load(.acquire)) fake.nap(1);

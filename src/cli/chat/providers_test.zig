@@ -185,9 +185,8 @@ test "/config: who helps Qwen when it gets stuck, and a smaller model for subage
     try t.expect(try s.g.c.line("/config"));
     try t.expect(std.mem.indexOf(u8, s.asked.items, "stuck") == null and std.mem.indexOf(u8, s.asked.items, "Subagents") == null);
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
-    const row = comptime for (0..9) |i| {
-        if (i == 6 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos)) + 1) break &[_]u8{'1' + i};
-    } else unreachable;
+    const down = "\x1b[B";
+    const row = down ++ down ++ down ++ down ++ down ++ down ++ down ++ down ++ (if (@import("builtin").os.tag == .macos) down else "") ++ "\r"; // (behind what stands there always)
     s.press = &.{ row, "3", "haiku 5\r" };
     try t.expect(try s.g.c.line("/config"));
     try has(s.asked.items, "When Qwen gets stuck   Nobody helps yet");
@@ -200,14 +199,14 @@ test "/config: who helps Qwen when it gets stuck, and a smaller model for subage
     try t.expect(std.mem.indexOf(u8, s.asked.items, "Subagents") == null);
     try t.expect(try s.g.c.line("/model Claude Opus 5.6"));
     s.asked.clearRetainingCapacity();
-    s.press = &.{ &.{row[0] + 1}, "2" };
+    s.press = &.{ down ++ row, "2" };
     try t.expect(try s.g.c.line("/config"));
     try has(s.asked.items, "Subagents that search  Claude Opus 5.6");
     try has(s.asked.items, "A smaller one costs less and may find less. Claude Opus 5.6 still decides what it gets.");
     try has(s.asked.items, "$0.10 in and $0.50 out for a million");
     try has(s.g.out.written(), "Subagents that only search go to Claude Haiku 5.5 now.");
     try t.expect(std.mem.eql(u8, s.w.s.d.scout.?, "anthropic/claude-haiku-5-5") and std.mem.eql(u8, s.w.s.d.main.?, "anthropic/claude-opus-5-6"));
-    s.press = &.{ &.{row[0] + 1}, "1" };
+    s.press = &.{ down ++ row, "1" };
     try t.expect(try s.g.c.line("/config"));
     try t.expect(s.w.s.d.scout == null);
 }

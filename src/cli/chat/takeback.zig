@@ -96,6 +96,7 @@ pub fn setAside(c: *Chat, how: How, at: usize) !void {
     c.saved = .empty;
     c.saved_system = null;
     if (how == .compact) c.storeAnew() else c.reset();
+    try c.remember();
     if (c.coder) |k| try k.undoCut(.{ .from = c.back.past.?.id orelse "", .how = how, .row = row });
 }
 
@@ -107,6 +108,7 @@ pub fn empty(c: *Chat) !void {
         gone.drop();
     }
     c.reset();
+    try c.remember();
     const k = c.coder orelse return;
     if (c.back.past) |p| try k.undoCut(.{ .from = p.id orelse "", .how = p.how, .row = p.row }) else k.undoLeave();
 }
@@ -289,7 +291,7 @@ pub fn redo(c: *Chat) !void {
     for (t.files) |f| {
         try f.part.p.bringBack(a, f.t);
         var r: Report = .{ .c = c, .a = a, .part = f.part };
-        try r.items(f.t.back, .{ "Changed again", "Removed again", "Moved again" });
+        try r.items(f.t.back, if (f.part.notes) .{ "Remembers as before", "Forgot again", "Moved again" } else .{ "Changed again", "Removed again", "Moved again" });
     }
     if (t.read) {
         for (t.msgs) |m| try c.convo.add(m); // from its file: their text goes with `t`
@@ -345,7 +347,7 @@ fn files(c: *Chat, a: Allocator, row: usize) ![]const Files {
             continue;
         };
         var r: Report = .{ .c = c, .a = a, .part = p };
-        try r.items(t.items, .{ "Put back", "Removed", "Moved back" });
+        try r.items(t.items, if (p.notes) .{ "Remembers as before", "Forgot again", "Moved back" } else .{ "Put back", "Removed", "Moved back" });
         try r.left(steps.items);
         try r.stays(steps.items);
         try out.append(a, .{ .part = p, .t = t });
@@ -359,6 +361,7 @@ const Report = struct {
     part: Part,
 
     fn path(r: *const Report, p: []const u8) ![]const u8 {
+        if (r.part.notes) return std.fs.path.stem(p);
         return if (r.part.name.len > 0) std.mem.concat(r.a, u8, &.{ r.part.name, p }) else p;
     }
 

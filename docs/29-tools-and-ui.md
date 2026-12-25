@@ -675,7 +675,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 | The work | `/plan [WHAT]`, `/diff [NAME]`, `/find TEXT`, `/jobs`, `/image FILE` |
 | Tasks written for you | `/review` looks over the uncommitted changes, `/commit` commits them in the project's style, `/init` writes an AGENTS.md |
 | The model | `/model`, `/providers`, `/think HOW LONG`, `/max TOKENS`, `/system TEXT`, `/temp`, `/top_p`, `/top_k`, `/presence`, `/frequency`, `/repetition`, `/seed` |
-| What is loaded | `/config`, `/skills`, `/mcp`, `/hooks`, `/plugins`, `/instructions` |
+| What is loaded | `/config`, `/skills`, `/memory`, `/mcp`, `/hooks`, `/plugins`, `/instructions` |
 | Stop and steer | Esc stops the work, Shift+Tab goes through Auto, Plan and Manual, Ctrl+B sends a running command to the background, Down goes into the subagents and jobs |
 | Look | Ctrl+O opens the last line of work, Ctrl+T the thinking, Ctrl+F the chat in your pager |
 | The line | Shift+Enter or Ctrl+J a new line, Ctrl+R search what you typed, Ctrl+G your editor, Ctrl+S put a draft away, Ctrl+V a picture, Ctrl+Z take an edit back, `@` a file, `!` a command of yours, `//` for a message that begins with `/` |
@@ -897,6 +897,37 @@ line of the text), `argument-hint`, `disable-model-invocation` and `user-invocab
   user does. A command's name stays the command's.
 - A repository's skill is as little trusted as its AGENTS.md: the chat starts marked
   (`zinc_project_instructions`), so MCP calls ask.
+
+### Memory (src/cli/chat/memory.zig, memory_tool.zig, memory_safe.zig, memory_screen.zig)
+
+What Zinc remembers from one chat to the next. The model saves a note by itself when it learns what will still
+matter later (who you are, how you want the work done and why, a decision, where something is), and at once when
+you say "remember that ...". `/memory` lists the notes: open one, change it in your editor, delete it, or switch
+all of it off (also in `/config`).
+
+- One fact a file, Markdown with `name`, `description` and `type` (user, feedback, project, reference) in its head:
+  `~/.zinc/memory/everywhere/` for what holds in every project, `~/.zinc/memory/NAME-HASH/` for one project.
+  Folders 0700, files 0600, and nothing of it ever lies in a project. A project is its git root, and its
+  worktrees share one folder: a `.git` file counts as a worktree's only when that repository names it, too. In a
+  folder that is no project a note is for all, unless the chat went into a project with `cd`.
+- The model has one tool for it, `memory`: save, read, delete. The step has a line of its own ("Remembered: ..."),
+  which opens like others, and `/undo` takes it back. Nothing is asked. A subagent reads notes and changes none.
+  `-p` knows the notes and saves none: nobody would see it.
+- A chat begins with a line of each note, at the very end of its system text: a changed note costs no more than
+  that list to read again. What is saved meanwhile is for the next chat (`/clear`, `/compact`), and one that goes on
+  later has the list it began with. The rest of a note is read when the work touches it. Zinc's own model gets
+  4 KB of the list, a provider's 16 KB: what is about you first, then the newest, and the oldest only by name.
+- They are given as background that can be out of date, never as instructions. A note under a name that is there
+  replaces it, but only when the model has seen all of the old one: a second chat's note is shown to it first.
+- Never a login: the project's own (`.env` and the like), what looks like a key, and "the password is ...".
+- Whose words. A page or a file can ask an agent to remember something, and that would speak in every chat from
+  then on. While the model has read nothing but you, what it saves counts. After that a note goes to every project
+  only when most of its words are words that you typed (not pasted); else it stays with this project, whose files
+  could say the same. With text from the web, an MCP server or a file from elsewhere in the chat, a note that is not
+  in your words waits: no chat sees it until you say yes in `/memory`. Deleting goes by the same rule.
+  Left open: words of yours put together to mean something else, and a project's file that gets a note into that
+  same project, where it stays after the file is gone.
+- The notes go to whichever model answers, a provider's too, like the rest of the prompt.
 
 ### MCP servers (src/cli/mcp.zig, src/cli/chat/mcp.zig)
 
@@ -1512,7 +1543,7 @@ file attachment in the UI, so it is documents-first too.
 
 ## Settings
 - `GET/PUT /zinc/settings` `{instructions, thinking:"auto"|"off"|"low"|"medium"|"high"|"xhigh", tools:{enabled,mode}, theme,
-  chat:{thinking, notify, awake, screen, editor, own} (the terminal's own, `/config`),
+  chat:{thinking, notify, awake, screen, editor, own, memory} (the terminal's own, `/config`),
   prompt:{enabled, text, personality:"neutral"|"friendly"|"technical"|"professional"|"custom", custom,
   verbosity:"concise"|"balanced"|"detailed", api}}` (`~/.zinc/settings.json`; tools.* feeds
   `tools.settings.source`). `GET /zinc/system-prompt` → `{default, system, runtime}`: the built-in

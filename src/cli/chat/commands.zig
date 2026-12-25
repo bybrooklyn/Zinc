@@ -31,6 +31,7 @@ pub const Cmd = union(enum) {
     providers: []const u8, // empty: list; else one to add
     history: []const u8, // empty: list; N or an id: continue it
     instructions,
+    memory,
     config,
     copy,
     plan: []const u8, // empty: on or off; else on, and this is what to plan
@@ -74,6 +75,7 @@ pub const list = [_]Named{
     .{ .name = "/sudo", .desc = "let Zinc run commands as root in this chat", .arg = .optional },
     .{ .name = "/config", .desc = "settings, and what this project brings" },
     .{ .name = "/skills", .desc = "the skills Zinc can load, or you run as /name" },
+    .{ .name = "/memory", .desc = "what Zinc remembers for later chats" },
     .{ .name = jobs, .desc = "what runs in the background", .arg = .optional },
     .{ .name = "/help", .desc = "the commands and keys" },
     .{ .name = "/exit", .desc = "leave; zinc -c comes back", .acts = true },
@@ -106,7 +108,6 @@ pub const rest = [_]Named{
     .{ .name = "/status", .desc = "the same as /usage" },
     .{ .name = "/tasks", .desc = "the same as /jobs", .arg = .optional },
     .{ .name = "/continue", .desc = "the same as /retry, for an answer that was cut off", .acts = true },
-    .{ .name = "/memory", .desc = "the same as /instructions" },
     .{ .name = "/permissions", .desc = "the same as /config" },
     .{ .name = "/settings", .desc = "the same as /config" },
     .{ .name = "/export", .desc = "the same as /save", .arg = .needed },
@@ -179,7 +180,7 @@ pub fn values(name: []const u8) []const Value {
 }
 
 /// Names from other agents, since 2026-12-24: a skill that is called so goes before.
-const lent = [_][]const u8{ "diff", "resume", "usage", "cost", "status", "jobs", "rewind", "memory", "permissions", "export" };
+const lent = [_][]const u8{ "diff", "resume", "usage", "cost", "status", "jobs", "rewind", "permissions", "export" };
 
 /// Whether /name is a command here: a skill of that name cannot be run with it.
 pub fn taken(name: []const u8) bool {
@@ -276,6 +277,7 @@ pub const help_more =
     \\    /find <text>             search the files (a regex; without capitals, case does not matter)
     \\    /jobs                    what runs in the background (/jobs 1: what it printed, /jobs stop 1)
     \\    /instructions            the AGENTS.md and CLAUDE.md files Zinc follows
+    \\    /memory                  what Zinc remembers for later chats: read it, change it, delete it
     \\    /skills                  what Zinc can load, and you can run as /name
     \\    /mcp  /hooks  /plugins   tool servers; your Claude Code hooks; tools and rules of your own
     \\                             (with add: the ones this project brings, too)
@@ -427,7 +429,8 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "model") or eq(name, "models")) return .{ .model = arg };
     if (eq(name, "providers") or eq(name, "connect") or eq(name, "login")) return .{ .providers = arg };
     if (eq(name, "resume") or eq(name, "history")) return .{ .history = arg };
-    if (eq(name, "instructions") or eq(name, "memory")) return .instructions;
+    if (eq(name, "instructions")) return .instructions;
+    if (eq(name, "memory") or eq(name, "memories")) return .memory;
     if (eq(name, "copy")) return .copy;
     if (eq(name, "btw")) return .{ .bad = "/btw <question>, in a chat with a server" }; // the box takes it before this
     if (eq(name, "compact")) return .{ .compact = arg };

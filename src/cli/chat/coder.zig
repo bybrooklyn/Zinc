@@ -67,7 +67,7 @@ const win = @import("builtin").os.tag == .windows;
 pub const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
-pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice" };
+pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice", "memory" };
 
 const skill_json =
     \\{"type":"function","function":{"name":"skill","description":"Load a skill: its instructions, and leave to read its folder.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
@@ -143,6 +143,7 @@ pub const Coder = struct {
     by_plugin: bool = false, // a plugin's tool runs
     quiet: quiet.Quiet = .{}, // auto mode: what was said yes to in this chat
     ground: ?*ground_zig.Ground = null, // the chat is in no project, but above some
+    memory: ?*@import("memory.zig").Memory = null,
 
     var no_skills: Skills = .{};
 
@@ -168,6 +169,7 @@ pub const Coder = struct {
             x.project.undo.row = row;
         };
         c.quiet.no = .{};
+        if (c.notes()) |p| p.undo.row = row;
         if (c.since == 0) c.since = std.Io.Clock.real.now(c.project.io).nanoseconds;
         c.again = 0;
         c.last = 0;
@@ -209,13 +211,18 @@ pub const Coder = struct {
 
     /// A project whose files this chat changes, with its account for /undo; `name` stands before its
     /// paths for the user ("~/utils/").
-    pub const Own = struct { p: *Project, name: []const u8 = "" };
+    pub const Own = struct { p: *Project, name: []const u8 = "", notes: bool = false }; // notes: what it remembers
+
+    fn notes(c: *const Coder) ?*Project {
+        return if (c.memory) |m| m.p else null;
+    }
 
     /// The chat's project, and on a ground each one below that it worked in.
     pub fn parts(c: *const Coder, a: Allocator) ![]const Own {
         var out: std.ArrayList(Own) = .empty;
         try out.append(a, .{ .p = c.project, .name = if (c.ground) |g| (if (std.mem.eql(u8, g.root, c.home)) "~/" else try std.mem.concat(a, u8, &.{ std.mem.trimEnd(u8, g.root, "/"), "/" })) else "" });
         if (c.ground) |g| for (g.rooms.items) |x| try out.append(a, .{ .p = x.project, .name = try std.mem.concat(a, u8, &.{ x.name, "/" }) });
+        if (c.notes()) |p| try out.append(a, .{ .p = p, .notes = true });
         return out.items;
     }
 
@@ -226,26 +233,31 @@ pub const Coder = struct {
         c.behind.forget();
         c.project.undo.leave();
         if (c.ground) |g| for (g.rooms.items) |x| x.project.undo.leave();
+        if (c.notes()) |p| p.undo.leave();
     }
 
     pub fn undoNamed(c: *Coder, id: []const u8) !void {
         try c.project.undo.named(id);
         if (c.ground) |g| for (g.rooms.items) |x| try g.named(x, id);
+        if (c.notes()) |p| try @import("memory.zig").Memory.named(p, id);
     }
 
     pub fn undoCut(c: *Coder, l: @import("../../tools/undo.zig").Link) !void {
         try c.project.undo.cut(l);
         if (c.ground) |g| for (g.rooms.items) |x| try x.project.undo.cut(l);
+        if (c.notes()) |p| try p.undo.cut(l);
     }
 
     pub fn undoRenumber(c: *Coder, row: usize) void {
         c.project.undo.renumber(row);
         if (c.ground) |g| for (g.rooms.items) |x| x.project.undo.renumber(row);
+        if (c.notes()) |p| p.undo.renumber(row);
     }
 
     pub fn undoOpen(c: *Coder, id: []const u8) !void {
         try c.project.undo.open(id);
         if (c.ground) |g| try g.reopen(c, id);
+        if (c.memory) |m| try m.reopen(c.project, id);
     }
 
     /// The folder the chat is in, for the user: also the project that `cd` led to.
@@ -418,6 +430,7 @@ pub const Coder = struct {
             return ask_zig.run(a, o, sink.ctx, f);
         }
         if (std.mem.eql(u8, x.name, "skill")) return c.skill(a, o);
+        if (std.mem.eql(u8, x.name, "memory")) return @import("memory_tool.zig").call(c, a, o, sink);
         if (std.mem.eql(u8, x.name, "search")) return if (c.bare()) c.ground.?.search(c, a, o, sink) else @import("../../tools/search_out.zig").call(a, c.project, o, .{ .f = sink.stop, .ctx = sink.ctx });
         if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
         if (c.plugins.tool(x.name)) |t| {
@@ -1315,6 +1328,7 @@ pub fn isProject(dir: []const u8, home: []const u8) bool {
 test {
     _ = @import("coder_test.zig");
     _ = @import("own_tmp.zig");
+    _ = @import("memory_tool.zig");
     _ = exit_line;
     _ = check;
     _ = @import("find_test.zig");
