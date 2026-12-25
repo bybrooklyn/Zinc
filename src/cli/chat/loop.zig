@@ -3,6 +3,7 @@
 const std = @import("std");
 const term = @import("term.zig");
 const notify = @import("notify.zig");
+const under_zig = @import("under.zig");
 const btw_zig = @import("btw.zig");
 const beside = @import("beside.zig");
 const shorten = @import("shorten.zig");
@@ -209,6 +210,7 @@ const Composer = struct {
     handed: bool = false, // the last key was for a question, or opened one: nothing is being typed
     quit_by: i64 = 0, // a second Ctrl+C until then quits
     menu: Menu,
+    under: under_zig.List = .{}, // the subagents and jobs under the line
     tty: ?*term.Raw = null,
     drawn: Panel.Drawn = .{}, // the question as it stands
     far: bool = false, // the screen is on another computer
@@ -554,6 +556,12 @@ const Composer = struct {
             },
         }
         const now = term.nowMs();
+        if (b.under.on != null and !b.asking() and try b.listKey(k)) {
+            b.last_key = now;
+            b.said_n = 0;
+            b.handed = true; // (nothing is being typed)
+            return;
+        }
         // the server may have put its memory to other use meanwhile: it is back by the end of the line
         if (!b.busy and b.last_key != 0 and now - b.last_key > 60_000) try b.push(.wake);
         defer b.last_key = now;
@@ -621,6 +629,7 @@ const Composer = struct {
             .up, .down => {
                 const free = !b.ed.searching and !b.ed.pasting and b.ed.hist_pos == null and try b.ed.atEdge(k == .up);
                 if (free and try if (k == .up) b.waiting.up(&b.ed) else b.waiting.down(&b.ed)) return b.cond.signal(b.c.io);
+                if (free and k == .down and try b.enterList()) return;
                 _ = try b.ed.apply(k);
             },
             .escape => if (b.ed.searching) {
@@ -701,6 +710,48 @@ const Composer = struct {
                     b.handed = true;
                 },
                 else => if (k == .char and k.char.b[0] == ' ' and !b.ed.pasting and !b.ed.searching) try b.pictures(null),
+            },
+        }
+    }
+
+    /// The subagents and jobs, those at work first. `old`: also the subagents of earlier turns.
+    fn listed(b: *Composer, a: std.mem.Allocator, old: bool) ![]under_zig.Item {
+        var all: std.ArrayList(under_zig.Item) = .empty;
+        const crew = &b.c.disp.crew;
+        try crew.list(a, &all, false);
+        if (b.jobs()) |s| try @import("tasks.zig").list(s, a, &all);
+        if (old) try crew.list(a, &all, true);
+        return all.items;
+    }
+
+    /// Down from the last row of the line. False: there is no list.
+    fn enterList(b: *Composer) !bool {
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        const all = try b.listed(ar.allocator(), true);
+        if (all.len == 0) return false;
+        b.under.go(all, 0);
+        b.handed = true;
+        return true;
+    }
+
+    /// A key while the user is in the list. False: it is for the line, and the list is left.
+    fn listKey(b: *Composer, k: keys.Key) !bool {
+        switch (k) {
+            .up, .down => {
+                var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+                defer ar.deinit();
+                if (!b.under.move(try b.listed(ar.allocator(), true), k == .up)) b.under.on = null;
+                return true;
+            },
+            .escape => {
+                b.under.on = null;
+                return true;
+            },
+            .enter => return true,
+            else => {
+                b.under.on = null;
+                return false;
             },
         }
     }
@@ -887,7 +938,16 @@ const Composer = struct {
             return;
         }
         if (b.ed.pasting or b.ed.searching) return;
+        if (b.dock.inUnder(y)) |row| {
+            var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+            defer ar.deinit();
+            const all = try b.listed(ar.allocator(), true);
+            const i = b.under.first + row;
+            if (i < all.len) b.under.go(all, i);
+            return;
+        }
         if (b.dock.inLine(b.ed.line(), y, x)) |i| {
+            b.under.on = null;
             b.ed.place(i);
         } else if (b.dock.inMenu(y)) |row| {
             if (!b.menu.choose(row)) return;
@@ -1100,7 +1160,7 @@ const Composer = struct {
             }
         } else if (b.busy) {
             // (Esc does the nearest thing first: a chat that is scrolled up goes down, a side answer closes)
-            const stops = !b.c.whole.load(.acquire) and b.dock.below() == 0 and (b.btw == null or b.btw.?.state == .none);
+            const stops = !b.c.whole.load(.acquire) and b.dock.below() == 0 and b.under.on == null and (b.btw == null or b.btw.?.state == .none);
             const waits = b.waiting.lines() > 0;
             v.empty = if (b.eof) "ctrl+c closes it now" else if (waits) (if (stops) "up changes what waits" ++ text.sep ++ "esc stops the work and sends it" else "up edits what waits") else "Add a message";
             v.thought = sb.thought();
@@ -1118,7 +1178,7 @@ const Composer = struct {
             var w: std.Io.Writer = .fixed(&rb);
             if (sb.read[1] > 0) w.print("{s} of {s}" ++ text.sep, .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch {};
             if (stops and !waits and !b.eof) w.writeAll("esc stops it") catch {};
-            if (sb.read[1] == 0) if (b.jobs()) |s| if (s.waits.load(.acquire) and now - b.lit_at > 2000) {
+            if (sb.read[1] == 0 and !b.c.disp.crew.live) if (b.jobs()) |s| if (s.waits.load(.acquire) and now - b.lit_at > 2000) {
                 w.writeAll(text.sep ++ "ctrl+b to the background") catch {};
             };
             v.hint = w.buffered();
@@ -1154,9 +1214,12 @@ const Composer = struct {
         if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, if (x.made) @max(3, b.dock.rows -| 14) else @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
         v.aside = aw.written();
         var uw: std.Io.Writer.Allocating = .init(ar.allocator());
-        b.c.disp.crew.rows(&uw.writer, b.dock.wide() - 1, b.dock.color, b.turn(now), now) catch {};
-        if (b.jobs()) |s| @import("tasks.zig").rows(s, &uw.writer, b.dock.wide() - 1, b.dock.color, b.turn(now)) catch {};
+        const all = b.listed(ar.allocator(), b.under.on != null) catch &.{};
+        b.under.follow(all);
+        if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color) catch {};
         v.under = uw.written();
+        v.listed = b.under.on != null;
+        if (v.listed and v.left.len == 0) v.left = "esc goes back";
         b.dock.show(v);
     }
 };
@@ -1867,4 +1930,71 @@ test "chat composer: with nothing going on the chat looks after itself every ten
     const b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = std.testing.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = std.testing.io }, .waiting = .{ .gpa = a } };
     const far_off: i32 = if (@import("builtin").os.tag == .windows) 500 else 10_000;
     try std.testing.expectEqual(far_off, b.nap());
+}
+
+test "chat composer: Down goes into the list under the line, Up and Esc back, and a letter is for the line" {
+    const a = std.testing.allocator;
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
+    var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
+    defer c.deinit();
+    c.disp.docked = true;
+    var hist = History.init(a, 4);
+    defer hist.deinit();
+    try hist.add("an earlier one");
+    var b: Composer = .{ .c = &c, .busy = true, .dock = .{ .gpa = a, .io = c.io, .fd = -1, .cols = 80, .rows = 30, .scr = .{ .gpa = a } }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    defer {
+        b.dock.scr.?.deinit();
+        for ([_]*std.ArrayList(u8){ &b.dock.pend, &b.dock.past, &b.dock.o, &b.dock.new.b, &b.dock.was.b, &b.dock.of }) |l| l.deinit(a);
+        b.dock.starts.deinit(a);
+    }
+    const T = struct {
+        /// The keys, a picture, and the row that has the mark; "": none.
+        fn mark(x: *Composer, ks: []const keys.Key) ![]const u8 {
+            for (ks) |k| try x.key(k);
+            var sb: info.Bar = .{};
+            x.draw(&sb);
+            for (x.dock.hit.under..x.dock.hit.under + x.dock.hit.under_n) |i| if (std.mem.indexOf(u8, x.dock.was.get(i), theme.picked ++ theme.pick) != null) return x.dock.was.get(i);
+            return "";
+        }
+    };
+    const eq = std.testing.expectEqualStrings;
+    const has = std.mem.indexOf;
+    try eq("", try T.mark(&b, &.{ .up, .down })); // with no list these two are the history's
+    try std.testing.expect(b.ed.line().len == 0 and b.under.on == null);
+    c.disp.crew.start();
+    const one = c.disp.crew.add("Audit site");
+    c.disp.crew.begin(one);
+    c.disp.crew.doing(one, "reads a.ts");
+    c.disp.crew.begin(c.disp.crew.add("Audit codecs"));
+    try eq("", try T.mark(&b, &.{}));
+    try std.testing.expect(!b.dock.hidden and b.dock.hit.under_n == 2);
+    try eq("", try T.mark(&b, &.{.up})); // the history: Down comes back from it first
+    try eq("an earlier one", b.ed.line());
+    try eq("", try T.mark(&b, &.{.down}));
+    try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site   ") != null and b.dock.hidden);
+    try std.testing.expect(has(u8, try T.mark(&b, &.{ .down, .down }), "Audit codecs") != null);
+    try std.testing.expect(has(u8, try T.mark(&b, &.{.up}), "Audit site   ") != null);
+    try eq("", try T.mark(&b, &.{.up})); // up from the first one
+    try std.testing.expect(!b.dock.hidden);
+    try eq("", try T.mark(&b, &.{ .down, .escape }));
+    try std.testing.expect(!b.stop.load(.acquire)); // it only left the list
+    try eq("", try T.mark(&b, &.{ .down, .{ .char = .{ .b = .{ 'x', 0, 0, 0 }, .n = 1 } } }));
+    try eq("x", b.ed.line());
+    // a click marks a row, a click in the line goes back
+    const h = b.dock.hit.under;
+    try b.click(h + 1, 5);
+    try std.testing.expect(has(u8, try T.mark(&b, &.{}), "Audit codecs") != null);
+    try b.click(b.dock.hit.line, 5);
+    try eq("", try T.mark(&b, &.{}));
+    // once they are done the list is gone, and Down shows it again
+    c.disp.crew.end(one, true);
+    c.disp.crew.over();
+    try eq("", try T.mark(&b, &.{}));
+    try std.testing.expect(b.dock.hit.under_n == 0);
+    try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site     done") != null and b.dock.hit.under_n == 2);
+    c.disp.crew.clear(); // another chat
+    try eq("", try T.mark(&b, &.{}));
+    try std.testing.expect(b.under.on == null and !b.dock.hidden);
 }

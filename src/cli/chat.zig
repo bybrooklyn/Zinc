@@ -1382,6 +1382,8 @@ test {
     _ = @import("chat/shorten.zig");
     _ = @import("chat/subagent.zig");
     _ = @import("chat/crew.zig");
+    _ = @import("chat/under.zig");
+    _ = @import("chat/does.zig");
     _ = @import("chat/hooks.zig");
     _ = @import("chat/pty.zig");
     _ = @import("providers/conn.zig");

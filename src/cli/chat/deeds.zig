@@ -26,6 +26,14 @@ pub const Deed = struct {
 pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8, show: []const u8, ok: bool) !Deed {
     const sum = std.mem.trimEnd(u8, tools.flat(a, sum_), ".");
     var d: Deed = .{ .line = sum, .bad = !ok, .ran = ok };
+    if (is(tool, @import("subagent.zig").name)) {
+        const from = std.mem.indexOf(u8, sum, ": ") orelse return d; // "Subagent: Audit codecs, 3 steps"
+        d.kind = .sent;
+        d.ran = true;
+        d.name = sum[from + 2 .. std.mem.lastIndexOf(u8, sum, ", ") orelse sum.len];
+        if (!ok) d.how = "no answer";
+        return d;
+    }
     if (!ok and !is(tool, "run_command")) {
         const at = std.mem.indexOf(u8, sum, ": ") orelse {
             d.why = tools.flat(a, show[0 .. std.mem.indexOfScalar(u8, show, '\n') orelse show.len]);
@@ -77,9 +85,6 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
         if (pat.len == 0) return d;
         d.kind = .searched;
         d.name = tools.flat(a, pat);
-    } else if (is(tool, @import("subagent.zig").name)) {
-        d.kind = .sent;
-        d.name = sum;
     } else if (is(tool, "web_search")) {
         d.kind = .web;
         d.name = tools.flat(a, arg(args, "query") orelse return d);
@@ -113,7 +118,7 @@ pub fn write(w: *std.Io.Writer, all: []const Deed, color: bool) !void {
     var good: []const u8 = "";
     var runs: usize = 0;
     for (all, 0..) |x, i| {
-        runs += @intFromBool(x.kind == .ran);
+        runs += @intFromBool(x.kind == .ran or x.kind == .sent);
         if (!x.bad) {
             if (x.how.len > 0) good = x.how;
         } else if (!mended(all[i + 1 ..], x)) {
@@ -128,9 +133,10 @@ pub fn write(w: *std.Io.Writer, all: []const Deed, color: bool) !void {
     }
     const red = if (color) theme.bad else "";
     var b: [200]u8 = undefined;
-    if (bad > 1) try w.print("{s}{s}{d} failed{s}", .{ between, red, bad, off });
-    if (bad > 1 or (last.kind == .ran and runs > 1)) { // which of them
-        if (bad > 1) try w.print("{s}{s}", .{ text.sep, dim }) else try w.print("{s}{s}", .{ between, red });
+    const many = bad > 1 or (last.kind == .sent and runs > 1);
+    if (many) try w.print("{s}{s}{d} failed{s}", .{ between, red, bad, off });
+    if (many or (last.kind == .ran and runs > 1)) { // which of them
+        if (many) try w.print("{s}{s}", .{ text.sep, dim }) else try w.print("{s}{s}", .{ between, red });
         const n = if (last.name.len > 0) last.name else last.line;
         try w.print("{f}{s}{f}{s}", .{ text.safe(wrap.truncate(&b, n, 40)), if (last.how.len > 0 and last.name.len > 0) ": " else "", text.safe(if (last.name.len > 0) last.how else ""), off });
     } else try w.print("{s}{s}{f}{s}", .{ between, red, text.safe(if (last.how.len > 0) last.how else last.line), off });
@@ -153,7 +159,7 @@ fn phrase(w: *std.Io.Writer, x: Deed, n: usize, first: bool) !void {
         .ran => .{ "ran", "commands" },
         .started => .{ "started", "jobs" },
         .sent, .other => {
-            if (n > 1) return w.print("{s} {d} subagents", .{ if (first) "Asked" else "asked", n });
+            if (n > 1) return w.print("{s} {d} subagents", .{ if (first) "Ran" else "ran", n });
             var c: [1]u8 = .{if (first or x.line.len < 2 or std.ascii.isUpper(x.line[1])) (if (x.line.len > 0) x.line[0] else ' ') else std.ascii.toLower(x.line[0])};
             return w.print("{s}{f}", .{ &c, text.safe(if (x.line.len > 0) x.line[1..] else "") });
         },
@@ -212,7 +218,9 @@ test "deeds: one by its name, several counted, what failed in the same line" {
         .{ &.{ read1, .{ "skill", "{}", "Loaded the skill x", "", true }, .{ "run_command", "{}", "In the background, job 1: make: all", "", true } }, "Read shelf/store.py, loaded the skill x, started make: all in the background" },
         .{ &.{.{ "mcp__a__b", "{}", "Called a b Fix it", "no such repo\nx", false }}, "Called a b Fix it   no such repo" },
         .{ &.{ read1, .{ "task", "{}", "Subagent: first, 2 steps", "", true } }, "Read shelf/store.py, subagent: first, 2 steps" },
-        .{ &.{ .{ "task", "{}", "Subagent: first, 2 steps", "", true }, .{ "task", "{}", "Subagent: second, 1 step", "", true } }, "Asked 2 subagents" },
+        .{ &.{ .{ "task", "{}", "Subagent: first, 2 steps", "", true }, .{ "task", "{}", "Subagent: second, 1 step", "", true } }, "Ran 2 subagents" },
+        .{ &.{ .{ "task", "{}", "Subagent: first, 2 steps", "all good", true }, .{ "task", "{}", "Subagent: the second, or so, 1 step", "It stopped.", false } }, "Ran 2 subagents   1 failed   the second, or so: no answer" },
+        .{ &.{.{ "task", "{}", "Subagent: first, 2 steps", "It stopped.", false }}, "Subagent: first, 2 steps   no answer" },
         .{ &.{.{ "x", "{}", "a\x1b[31mb\nc", "", true }}, "a [31mb c" }, // nothing of it is the terminal's
     }) |c| {
         const l = try a.alloc(Deed, c[0].len);

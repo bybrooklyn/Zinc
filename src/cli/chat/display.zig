@@ -93,7 +93,7 @@ pub const Display = struct {
     wrote: usize = 0,
     chunks: usize = 0,
     call_n: usize = 0, // of them, in the call being written
-    crew: @import("crew.zig").Crew = .{}, // the subagents at work
+    crew: @import("crew.zig").Crew = .{}, // its subagents
     done_buf: [96]u8 = undefined,
     t0: std.Io.Timestamp = undefined,
     lock: std.Io.Mutex = .init,
@@ -470,9 +470,11 @@ pub const Display = struct {
                 n += s.len;
             }
         }
+        const team = d.crew.now(buf); // (a question of one of them ends the step, and the others go on)
+        if (team.len > 0) return .{ .what = team, .tokens = d.wrote + d.chunks + d.crew.tokens(), .thought = "", .read = .{ 0, 0 }, .tail = "", .since = d.crew.from };
         return .{
             .what = live.label(buf, &d.st, 80),
-            .tokens = d.wrote + d.chunks + d.crew.tokens(),
+            .tokens = d.wrote + d.chunks,
             .thought = thought[0..n],
             .read = if (d.st.phase == .prompt) .{ d.st.done, d.st.total } else .{ 0, 0 },
             .tail = if (d.st.phase == .tool and d.st.command) d.printing(tail) else "",
@@ -665,11 +667,11 @@ pub const Display = struct {
         try d.out.flush();
     }
 
-    const Called = struct {
+    pub const Called = struct {
         name: []const u8 = "tool",
         arguments: std.json.Value = .null,
 
-        fn of(a: std.mem.Allocator, json: []const u8) !Called {
+        pub fn of(a: std.mem.Allocator, json: []const u8) !Called {
             var c: Called = .{};
             const v = js.parse(a, json) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else c;
             if (v != .object) return c;
@@ -1073,6 +1075,7 @@ pub const Display = struct {
         d.deeds_ar = .init(std.heap.page_allocator);
         d.gpa.free(d.question.diff);
         d.question = .{};
+        d.crew.deinit();
     }
 
     /// The ticker: wakes every 10 ms (so stopping is quick), redraws every 80 ms.

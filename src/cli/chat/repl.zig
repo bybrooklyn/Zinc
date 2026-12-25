@@ -281,7 +281,7 @@ pub const Chat = struct {
     }
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, eng: Backend, out: *std.Io.Writer, color: bool) Chat {
-        return .{ .gpa = gpa, .io = io, .eng = eng, .attached = .{ .gpa = gpa, .io = io }, .convo = .init(gpa), .disp = .{ .out = out, .io = io, .color = color, .gpa = gpa }, .log = out, .log_color = color };
+        return .{ .gpa = gpa, .io = io, .eng = eng, .attached = .{ .gpa = gpa, .io = io }, .convo = .init(gpa), .disp = .{ .out = out, .io = io, .color = color, .gpa = gpa, .crew = .{ .gpa = gpa } }, .log = out, .log_color = color };
     }
 
     pub fn dropOpened(c: *Chat) void {
@@ -360,6 +360,7 @@ pub const Chat = struct {
         if (c.coder) |k| k.forget();
         c.skills.forget();
         c.disp.dropPictures();
+        c.disp.crew.clear();
     }
 
     /// What the drive refused meanwhile is said now, not with the next message, and given once more.

@@ -41,7 +41,8 @@ const View_ = struct {
     left: []const u8 = "",
     right: []const u8 = "",
     menu: []const Row = &.{},
-    under: []const u8 = "", // and below that, the subagents (crew.zig): rows, a '\n' after each
+    under: []const u8 = "", // over that, the subagents and jobs (under.zig): rows, a '\n' after each
+    listed: bool = false, // the user is in that list, not in the line
     /// a question instead of the line and what stands over it: rows, a '\n' after each
     panel: []const u8 = "",
     panel_cur: ?[2]usize = null, // where in it is typed; null: no cursor
@@ -94,11 +95,13 @@ const Hit = struct {
     menu: usize = 0,
     menu_first: usize = 0,
     menu_n: usize = 0,
+    under: usize = 0,
+    under_n: usize = 0,
     panel: usize = 0,
     place: usize = 0,
 
     fn move(h: *Hit, by: isize) void {
-        for ([_]*usize{ &h.line, &h.menu, &h.panel, &h.place }) |x| if (x.* > 0) {
+        for ([_]*usize{ &h.line, &h.menu, &h.under, &h.panel, &h.place }) |x| if (x.* > 0) {
             x.* = @intCast(@as(isize, @intCast(x.*)) + by);
         };
     }
@@ -552,22 +555,22 @@ pub const Dock = struct {
         d.rule();
         d.hit = .{ .line = top + 1, .first = first, .seen = seen, .menu = r.n };
         if (v.menu.len > 0) d.list(v.menu, (d.rows - 2) -| (seen + 2)) else {
-            d.hit.place = r.n;
+            if (v.under.len > 0) {
+                d.hit.under = r.n;
+                var it = std.mem.splitScalar(u8, v.under[0 .. v.under.len - 1], '\n');
+                while (it.next()) |l| {
+                    r.b.appendSlice(d.gpa, l) catch {};
+                    r.end();
+                }
+                d.hit.under_n = r.n - d.hit.under;
+                r.end();
+            }
+            d.hit.place = r.n; // always the last row
             d.place(v);
             r.end();
-            d.crewRows(v.under);
         }
 
-        d.put_rows(d.fill(low) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), true);
-    }
-
-    fn crewRows(d: *Dock, rows: []const u8) void {
-        if (rows.len == 0) return;
-        var it = std.mem.splitScalar(u8, rows[0 .. rows.len - 1], '\n');
-        while (it.next()) |l| {
-            d.new.b.appendSlice(d.gpa, l) catch {};
-            d.new.end();
-        }
+        d.put_rows(d.fill(low) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
     }
 
     fn asking(d: *Dock, v: View) void {
@@ -753,6 +756,12 @@ pub const Dock = struct {
     pub fn inMenu(d: *const Dock, y: usize) ?usize {
         const at = (y + d.cut) -% d.hit.menu;
         return if (at < d.hit.menu_n) d.hit.menu_first + at else null;
+    }
+
+    /// The row of the list of subagents and jobs under a click.
+    pub fn inUnder(d: *const Dock, y: usize) ?usize {
+        const at = (y + d.cut) -% d.hit.under;
+        return if (at < d.hit.under_n) at else null;
     }
 
     /// Whether that is the row that says where you are.
@@ -957,6 +966,18 @@ test "chat dock: the text begins at the top, and what stands under the free rows
         try std.testing.expectEqual(@as(?usize, 3), d.inPanel(yes + 1));
         if (i < 10) try std.testing.expectEqual(@as(?usize, null), d.inPanel(0)); // an empty row over it
     }
+    // the subagents stand right under the line, then an empty row, and where you are is the last one
+    d.stale = true;
+    d.show(.{ .line = "typed", .cur = 5, .mode = "auto", .under = "  one\n  two\n" });
+    try std.testing.expect(!d.hidden and d.inPlace(d.h - 1) and d.was.get(d.h - 2).len == 0);
+    try std.testing.expectEqual(@as(?usize, 1), d.inUnder(d.h - 3));
+    try std.testing.expectEqual(@as(?usize, 0), d.inUnder(try T.at(&d, "one")));
+    try std.testing.expect(d.inUnder(d.h - 2) == null and d.inUnder(d.h - 5) == null);
+    try std.testing.expect(std.mem.indexOf(u8, d.was.get(d.h - 5), "────") != null);
+    d.show(.{ .line = "typed", .cur = 5, .mode = "auto", .under = "  one\n  two\n", .listed = true });
+    try std.testing.expect(d.hidden); // the user is in the list
+    d.show(.{ .line = "typed", .cur = 5, .mode = "auto" });
+    try std.testing.expect(!d.hidden and d.inUnder(d.h - 3) == null);
     // the text takes free rows by itself, between two pictures of the box
     d.scr.?.b.clearRetainingCapacity();
     d.scr.?.rows.clearRetainingCapacity();

@@ -386,8 +386,13 @@ terminal's process, not in the server.
 - While a command runs, its last three lines stand under the live line.
 - **The live line heats up** (`heat` in theme.zig): grey when a step begins, the terminal's yellow after 10
   seconds, orange after a minute, never red. The time is that of the step that runs, not of the exchange.
-  Only its mark and words have the colour. Subagents and jobs do the same by their own time. With 16
-  colours it stays yellow.
+  Only its mark and words have the colour. With 16 colours it stays yellow.
+- **Subagents and jobs** stand in a list right under the line you type in (under.zig), where you are in
+  the last row below it. A row says what that one does now or did last ("reads src/build.ts", does.zig),
+  never "Thinking"; nothing in the list moves. One that is over has a green dot and its time, one without
+  an answer a red one. Down from the last row of the line goes into the list, Up from its first row, Esc
+  or a letter back; a click marks a row. When all are done the list goes away, and Down brings it back:
+  the subagents of a chat stay for as long as it is open.
 - `Ctrl+O` opens the last line of work in sight, a click any of the last 400 steps (up to 4 MB of them): a
   line for several steps opens into those, and each of them into all that it said. Again folds it. In the
   terminal's own history `Ctrl+O` asks which step, and prints it.

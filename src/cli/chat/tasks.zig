@@ -1,29 +1,20 @@
-//! The commands in the background as the user sees them: rows under the composer, and /tasks.
+//! The commands in the background as the user sees them: in the list under the composer, and /jobs.
 const std = @import("std");
 const Jobs = @import("../../tools/jobs.zig").Jobs;
 const Chat = @import("repl.zig").Chat;
-const text = @import("text.zig");
-const wrap = @import("wrap.zig");
-const theme = @import("theme.zig");
+const Item = @import("under.zig").Item;
 const took = @import("remote_info.zig").took;
 
-/// Those that run, a '\n' after each: "⠹ job 1   cargo build --release      4m 12s".
-pub fn rows(s: *Jobs, w: *std.Io.Writer, cols: usize, color: bool, spin: []const u8) !void {
+/// Those that run, for the list (under.zig).
+pub fn list(s: *Jobs, a: std.mem.Allocator, out: *std.ArrayList(Item)) !void {
     s.lock();
     defer s.busy.unlock();
-    for (s.list.items) |j| {
-        if (j.done.load(.acquire)) continue;
-        var tb: [16]u8 = undefined;
-        var nb: [300]u8 = undefined;
-        const time = took(&tb, j.ms());
-        const id = std.math.log10_int(j.id) + 1;
-        const room = (cols -| 1) -| (2 + 4 + id + 3 + 2 + text.width(time));
-        if (room < 8) continue;
-        const name = wrap.truncate(&nb, j.name, room);
-        try w.print("{s}{s}{s} {s}job {d}   {f}", .{ if (color) theme.heat(j.ms()) else "", spin, if (color) theme.reset else "", if (color) theme.dim else "", j.id, text.safe(name) });
-        try w.splatByteAll(' ', room - text.width(name) + 2);
-        try w.print("{s}{s}\n", .{ time, if (color) theme.reset else "" });
-    }
+    for (s.list.items) |j| if (!j.done.load(.acquire)) try out.append(a, .{
+        .key = .{ .job = true, .id = j.id },
+        .name = try std.fmt.allocPrint(a, "job {d}", .{j.id}),
+        .what = try std.mem.concat(a, u8, &.{ "runs ", j.name }),
+        .ms = j.ms(),
+    });
 }
 
 /// "/tasks": all of them; "/tasks 2": what it printed last; "/tasks stop 2".
@@ -77,24 +68,24 @@ fn printed(c: *Chat, dir: []const u8, name: []const u8) ![]u8 {
     return r.interface.allocRemaining(c.gpa, .limited(64 << 20));
 }
 
-test "tasks: a row for each that runs, within the width" {
+test "tasks: those that run are in the list, with their time so far" {
     var out = [_]@import("../../tools/jobs.zig").Job{ undefined, undefined };
     for (&out, 1..) |*j, i| {
         j.id = @intCast(i * 7);
         j.io = std.testing.io;
-        j.name = "cargo build --release --workspace --all-features && cargo test --workspace -- --nocapture";
+        j.name = "cargo build --release";
         j.done = .init(i == 2);
         j.from = @intCast(@divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds, std.time.ns_per_ms));
     }
     var l = [_]*@import("../../tools/jobs.zig").Job{ &out[0], &out[1] };
     var s: Jobs = .{ .gpa = std.testing.allocator, .io = std.testing.io, .list = .initBuffer(&l) };
     s.list.items.len = 2;
-    for ([_]usize{ 12, 50, 160 }) |cols| {
-        var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
-        defer w.deinit();
-        try rows(&s, &w.writer, cols, false, "*");
-        try std.testing.expectEqual(@as(usize, if (cols == 12) 0 else 1), std.mem.count(u8, w.written(), "\n"));
-        try std.testing.expect(text.width(std.mem.trimEnd(u8, w.written(), "\n")) < cols);
-        if (cols > 12) try std.testing.expect(std.mem.startsWith(u8, w.written(), "* job 7   cargo build"));
-    }
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    var all: std.ArrayList(Item) = .empty;
+    try list(&s, ar.allocator(), &all);
+    try std.testing.expectEqual(@as(usize, 1), all.items.len);
+    try std.testing.expectEqualStrings("job 7", all.items[0].name);
+    try std.testing.expectEqualStrings("runs cargo build --release", all.items[0].what);
+    try std.testing.expect(all.items[0].key.job and all.items[0].ms.? < 60_000);
 }

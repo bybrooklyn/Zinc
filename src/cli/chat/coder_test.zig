@@ -256,8 +256,11 @@ test "coder: two subagents of one reply work side by side, and each call has its
     const last = g.s.seen.items[3];
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "\"Nothing wrong there.\""));
     for ([_][]const u8{ "\"tool_call_id\": \"c0\"", "a.txt, 1 line:", "\"tool_call_id\": \"c2\"" }) |p| try has(last, p);
-    for ([_][]const u8{ "Asked 2 subagents, read a.txt", "Both are fine." }) |p| try has(g.out.written(), p);
-    try testing.expectEqual(@as(usize, 0), g.c.disp.crew.n); // their rows are gone
+    for ([_][]const u8{ "Ran 2 subagents, read a.txt", "Both are fine." }) |p| try has(g.out.written(), p);
+    var b: [64]u8 = undefined;
+    try testing.expectEqualStrings("", g.c.disp.crew.now(&b)); // none is at work,
+    try testing.expectEqual(@as(usize, 2), g.c.disp.crew.all.items.len); // and both can be read
+    try testing.expect(g.c.disp.crew.all.items[1].is == .done);
 }
 
 test "coder: pictures that are read go to the model and stand side by side; without vision it is told" {
