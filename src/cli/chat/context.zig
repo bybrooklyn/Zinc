@@ -142,7 +142,7 @@ pub fn pieces(a: Allocator, c: *Chat) ![]Piece {
                 try l.add(.answers, try std.mem.concat(a, u8, &.{ "answer: ", try plain(a, s) }), s, new);
                 if (thinks(m, by)) {
                     try l.add(.thinking, "thinking", m.reasoning, new);
-                    if (@hasField(convo.Msg, "proof") and by != null) try l.add(.thinking, "thinking", m.proof, new);
+                    if (@hasField(convo.Msg, "proof") and by != null) try l.add(if (m.searched.len > 0) .results else .thinking, if (m.searched.len > 0) "Anthropic's web search" else "thinking", m.proof, new);
                 }
                 for (m.calls) |x| {
                     const w = try what(a, c, x);

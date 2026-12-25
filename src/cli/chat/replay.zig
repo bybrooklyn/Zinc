@@ -39,6 +39,7 @@ pub fn all(c: *Chat) !void {
             },
             .assistant => {
                 calls = m.calls;
+                for (@import("../providers/searches.zig").read(a, m.searched)) |*x| if (x.id.len == 0) try x.show(a, c.disp.sink());
                 try c.disp.thinks(m.reasoning);
                 try c.disp.told(m.content);
             },
