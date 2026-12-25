@@ -10,8 +10,10 @@ const batch = @import("../engine/batch.zig");
 const batch_dev = @import("../engine/batch_dev.zig");
 const Snapshot = @import("../engine/snapshot.zig").Snapshot;
 const verify_dev = @import("../engine/verify_dev.zig");
+const ple = @import("../engine/ple.zig");
 const rprof = @import("../engine/round_prof.zig");
 const round_top = @import("round_top.zig");
+const debug_env = @import("debug_env");
 const gdn_round = @import("../engine/gdn_round.zig");
 const sampler = @import("../tok/sampler.zig");
 const lane = @import("lane.zig");
@@ -331,6 +333,10 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
         return;
     }
     if (alone and o.drafter.long and try proposeLong(s, t, room -| 1)) return;
+    // the pending token's n-gram rows start in while its drafts are made
+    if (alone and debug_env.plePending()) for (s.model.layers, ss.st.layers) |*layer, *ls| {
+        if (layer.ple) |*p| ple.postAhead(p, &ls.ple.?, t.next);
+    };
     const saved = s.drafts.enter(t.slot);
     defer s.drafts.leave(t.slot, saved);
     if (!paused) {

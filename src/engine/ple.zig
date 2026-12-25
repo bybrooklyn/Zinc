@@ -294,6 +294,12 @@ pub fn prefetch(c: *const Config, p: *const Ple, ps: *const PleState, token: u32
     }
 }
 
+/// prefetch on p's read-ahead threads only (no madvise fallback): nothing without them.
+pub fn postAhead(p: *const Ple, ps: *const PleState, token: u32) void {
+    const a = p.ahead orelse return;
+    if (a.p == p and cacheOf(p) != null) a.post(ps.hist, token);
+}
+
 /// Verify rounds read their rows ahead (docs/36 §8); false (tests) leaves
 /// them to the PLE layer. On: a real round's rows read serially took
 /// 16-17 ms of it, 2-3 ms read ahead.

@@ -418,6 +418,11 @@ pub fn roundTopk() bool {
     return read("ZINC_ROUND_TOPK", bool, switchedOn);
 }
 
+/// The pending token's n-gram rows read while its drafts are made (server/decode.zig).
+pub fn plePending() bool {
+    return read("ZINC_PLE_PENDING", bool, switchedOn);
+}
+
 /// 1: a line a reply on where its rounds' time went; 2: the card's side too (engine/round_prof.zig).
 pub fn roundProf() u8 {
     return read("ZINC_ROUND_PROF", u8, integer(u8, 0));

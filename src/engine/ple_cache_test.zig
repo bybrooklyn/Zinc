@@ -108,6 +108,22 @@ test "decode read-ahead fills the cache before the gather" {
     while (it.next()) |r| while (!p.cache.?.has(r)) std.Thread.yield() catch {};
 }
 
+test "the pending token's rows are read by the helpers, and not at all without them" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const p = f.ple0();
+    const c = &f.model.cfg;
+    var h: [2]u32 = .{ 3, 5 };
+    const s: ple.PleState = .{ .hist = &h, .ring = &.{} };
+    ple.postAhead(p, &s, 11); // no cache, no helpers: nothing to do
+    try ple.attachCache(testing.io, c, p, 1 << 20);
+    defer ple.release(p);
+    ple.postAhead(p, &s, 11);
+    var it = ple.RowIds.init(c, p, &h, 11);
+    while (it.next()) |r| while (!p.cache.?.has(r)) std.Thread.yield() catch {};
+}
+
 test "round read-ahead: every node's rows on each branch's path, only when switched on" {
     var f: Fixture = undefined;
     try f.init();
