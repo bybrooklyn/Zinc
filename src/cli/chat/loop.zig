@@ -1044,6 +1044,7 @@ const Composer = struct {
             b.c.account_mu.lockUncancelable(b.c.io);
             defer b.c.account_mu.unlock(b.c.io);
             x.close(); // (its thread reads the remote)
+            if (b.c.eng == .remote) x.remote.port, x.remote.key = .{ b.c.eng.remote.port, b.c.eng.remote.key }; // (/model can have started it)
             x.remote.keptAs(b.c.conv_id);
             try x.ask(q, b.c.account);
             return true;
@@ -2289,6 +2290,24 @@ test "chat composer: while it works a command that tells something is answered a
     try std.testing.expect(b.waiting.lines() == 1 and b.btw.?.state == .none and !b.eof);
     for ("/exit\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
     try std.testing.expect(b.eof and b.waiting.lines() == 1 and c.leave.now() and !Composer.stopped(&b)); // the step is finished
+}
+
+test "chat composer: /btw asks Zinc's server also when that was started after the chat began" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("coder_test.zig");
+    var g: rig.Rig = undefined;
+    try g.init(&.{rig.says("A short name.")});
+    defer g.deinit();
+    const a = std.testing.allocator;
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &g.c, .dock = .{ .gpa = a, .io = g.c.io, .cols = 100, .rows = 60 }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = g.c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    b.btw = .{ .gpa = a, .io = g.c.io, .remote = .{ .gpa = a, .port = 0 } };
+    for ("/btw what is a slug?\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
+    b.btw.?.th.?.join();
+    b.btw.?.th = null;
+    try std.testing.expectEqualStrings("A short name.", b.btw.?.answer.items);
 }
 
 test "chat composer: Enter does not wait for the history's file, nor any key after it; files that are put back are not stopped half way" {
