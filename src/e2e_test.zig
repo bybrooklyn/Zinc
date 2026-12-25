@@ -164,10 +164,12 @@ test "zn chat uses a running server; zn status and zn stop" {
     try t.expect(try c.line("and again"));
     try t.expect(r.last.reused >= first.prompt);
     try t.expectEqual(@as(usize, 4), c.convo.msgs.items.len);
-    try t.expect(try c.line("/retry"));
-    try t.expectEqual(@as(usize, 4), c.convo.msgs.items.len);
-    try t.expect(try c.line("/undo"));
-    try t.expectEqual(@as(usize, 2), c.convo.msgs.items.len);
+    try t.expect(try c.line("/retry")); // the answer was cut at its length: it goes on
+    try t.expectEqual(@as(usize, 6), c.convo.msgs.items.len);
+    for ([_]usize{ 4, 2 }) |left| {
+        try t.expect(try c.line("/undo"));
+        try t.expectEqual(left, c.convo.msgs.items.len);
+    }
     try t.expect(try c.line("/stats"));
     try t.expect(std.mem.indexOf(u8, out.written(), "tokens written since it started") != null);
     // after /undo: about what the server counted for the first message, its own rules and tools too
