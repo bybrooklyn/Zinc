@@ -497,7 +497,11 @@ pub const Chat = struct {
         if (c.disp.flows) try w.writeAll("\n"); // (at the top of the window)
         try w.splatByteAll(' ', c.disp.margin());
         var v: [48]u8 = undefined;
-        try w.print("{s}Zinc{s} {s}{s}{s}   {f}\n", .{ bold, off, dim, info.build(&v, @import("build_info").version, @import("build_info").commit), off, text_mod.safe(c.info.model) });
+        try w.print("{s}Zinc{s} {s}{s}{s}", .{ bold, off, dim, info.build(&v, @import("build_info").version, @import("build_info").commit), off });
+        if (!c.disp.docked and c.info.model.len > 0) try w.print(text_mod.sep ++ "{f}", .{text_mod.safe(c.info.model)}); // (else it stands under the line)
+        var b: [600]u8 = undefined;
+        if (c.coder) |k| try w.print(text_mod.sep ++ "{f}", .{text_mod.safe(info.short(&b, k.project.root))});
+        try w.writeAll("\n");
         c.disp.last = .note;
         if (c.eng == .remote) try info.banner(c) else try c.note("experts {s}, trunk {s}, context {d}, images {s}{s}", .{
             c.info.experts,                         c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off",

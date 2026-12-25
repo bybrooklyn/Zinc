@@ -39,17 +39,27 @@ const View_ = struct {
     tone: []const u8 = "", // the background the user's messages have
     alone: bool = false, // no line to type in: another text than the chat's shows, and `whose` it is
     whose: []const u8 = "",
-    /// under the line: the mode, `loose` when it is not the usual one, and what there is to say
+    /// under the line, one row from the left: the mode, `loose` when it is not the usual one, root's
+    /// rights while there are any, who answers with its figures, and what there is to say
     mode: []const u8 = "",
     loose: bool = false,
-    left: []const u8 = "",
+    root: []const u8 = "",
     right: []const u8 = "",
+    who: usize = 0, // so many bytes of `right` say who answers
+    left: []const u8 = "",
     menu: []const Row = &.{},
     under: []const u8 = "", // over that, the subagents and jobs (under.zig): rows, a '\n' after each
     listed: bool = false, // the user is in that list, not in the line
     /// a question instead of the line and what stands over it: rows, a '\n' after each
     panel: []const u8 = "",
     panel_cur: ?[2]usize = null, // where in it is typed; null: no cursor
+
+    /// The mode as the coder has it: "auto", or "auto   sudo" while there are root's rights.
+    pub fn says(v: *View_, s: []const u8) void {
+        const i = std.mem.indexOf(u8, s, text.sep) orelse s.len;
+        v.mode = s[0..i];
+        v.root = std.mem.trimStart(u8, s[i..], " ");
+    }
 };
 
 /// The rows as they are drawn, to write only what changed.
@@ -602,10 +612,12 @@ pub const Dock = struct {
         const seen = @min(all.len, @max(1, @min(10, d.rows / 3)));
         const first = @min(at -| (seen - 1), all.len - seen); // the cursor's row shows
         for (first..first + seen) |i| {
-            d.put(&r.b, "{s}{s}{s} ", .{ dimOn(d), if (i == 0) theme.pick else " ", off });
-            if (v.line.len == 0) {
+            // (in a list the mark is there, and this one steps back)
+            const mark = if (!d.color) "" else if (v.root.len > 0) theme.live else if (v.listed) dim else d.th.blue.seq();
+            d.put(&r.b, "{s}{s}{s}{s} ", .{ mark, if (d.color and !v.listed) theme.bold else "", if (i > 0) " " else if (v.root.len > 0) "#" else theme.pick, off });
+            if (v.line.len == 0) { // the words stand behind the cursor: nothing is typed yet
                 var cut: [200]u8 = undefined;
-                d.put(&r.b, "{s}{s}{s}", .{ dim, wrap.truncate(&cut, v.empty, inner), off });
+                d.put(&r.b, "  {s}{s}{s}", .{ dim, wrap.truncate(&cut, v.empty, inner -| 2), off });
             } else {
                 const from = r.b.items.len;
                 d.put(&r.b, "{f}", .{text.safe(clip(d.row(v.line, i), inner))}); // (what is typed is clean; a line can come from a file too)
@@ -615,24 +627,32 @@ pub const Dock = struct {
             r.end();
         }
         d.rule();
-        d.hit = .{ .line = top + 1, .first = first, .seen = seen, .menu = r.n };
-        if (v.menu.len > 0) d.list(v.menu, (d.rows - 2) -| (seen + 2)) else {
-            if (v.under.len > 0) {
-                d.hit.under = r.n;
-                var it = std.mem.splitScalar(u8, v.under[0 .. v.under.len - 1], '\n');
-                while (it.next()) |l| {
-                    r.b.appendSlice(d.gpa, l) catch {};
-                    r.end();
-                }
-                d.hit.under_n = r.n - d.hit.under;
-                r.end();
-            }
-            d.hit.place = r.n; // always the last row
-            d.place(v);
+        d.hit = .{ .line = top + 1, .first = first, .seen = seen };
+        if (v.menu.len > 0) {
+            d.hit.menu = r.n;
+            const low_ = d.rows < 14; // no room for an empty row
+            d.list(v.menu, (d.rows - 2) -| (seen + 3 + @as(usize, @intFromBool(!low_))));
+            if (!low_) r.end();
+        } else if (v.under.len > 0) {
+            d.hit.under = r.n;
+            d.lines(v.under);
+            d.hit.under_n = r.n - d.hit.under;
             r.end();
         }
+        d.hit.place = r.n; // always the last row
+        d.place(v);
+        r.end();
 
         d.put_rows(d.fill(low) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
+    }
+
+    /// Rows that are drawn already, a '\n' after each.
+    fn lines(d: *Dock, s: []const u8) void {
+        var it = std.mem.splitScalar(u8, s[0 .. s.len - 1], '\n');
+        while (it.next()) |l| {
+            d.new.b.appendSlice(d.gpa, l) catch {};
+            d.new.end();
+        }
     }
 
     fn asking(d: *Dock, v: View) void {
@@ -775,33 +795,53 @@ pub const Dock = struct {
 
     fn rule(d: *Dock) void {
         const b = &d.new.b;
-        if (d.color) b.appendSlice(d.gpa, d.th.rule.seq()) catch {};
+        if (d.color) b.appendSlice(d.gpa, d.th.line.seq()) catch {};
         for (0..d.wide()) |_| b.appendSlice(d.gpa, "─") catch {};
         if (d.color) b.appendSlice(d.gpa, theme.reset) catch {};
         d.new.end();
     }
 
-    /// The mode and what there is to say at the left, the figures at the right as far as there is room.
+    /// "auto mode   Qwen4-35B-A3B   117 tok/s   14K of 64K   Copied": the mode always shows, and what
+    /// there is to say. Of the rest goes what does not fit.
     fn place(d: *Dock, v: View) void {
         const b = &d.new.b;
         const dim = if (d.color) theme.dim else "";
         const off = if (d.color) theme.reset else "";
+        const live = if (d.color) theme.live else "";
+        const have = d.wide() - 4;
         var lb: [300]u8 = undefined;
         if (v.alone) {
             const name = wrap.truncate(&lb, v.whose, d.wide() * 3 / 5);
             const w = text.width(name);
-            const more = w + text.sep.len + text.width(v.left) < d.wide() - 4;
+            const more = w + text.sep.len + text.width(v.left) < have;
             d.put(b, "  {f}{s}{s}{f}", .{ text.safe(name), dim, if (more) text.sep else "", text.safe(if (more) v.left else "") });
             d.right(if (more) w + text.sep.len + text.width(v.left) else w, v.right);
             b.appendSlice(d.gpa, off) catch {};
             return;
         }
-        const m = text.width(v.mode);
-        const between = if (m > 0 and v.left.len > 0) text.sep else "";
-        const l = wrap.truncate(&lb, v.left, (d.wide() - 4) -| (m + between.len));
-        d.put(b, "  {s}{f}{s}{s}{s}{f}", .{ if (!d.color) "" else if (v.loose) theme.live else dim, text.safe(v.mode), off, dim, between, text.safe(l) });
-        d.right(m + between.len + text.width(l), v.right);
-        b.appendSlice(d.gpa, off) catch {};
+        const say = wrap.truncate(&lb, v.left, have -| (text.width(v.mode) + text.sep.len));
+        var need: usize = 0;
+        for ([_][]const u8{ v.mode, v.root, say }) |s| need += if (s.len > 0) text.sep.len + text.width(s) else 0;
+        need -|= text.sep.len;
+        var fb: [400]u8 = undefined;
+        const word = if (v.mode.len > 0) " mode" else "";
+        const whole_ = need + word.len + (if (v.right.len > 0) text.sep.len + text.width(v.right) else 0) <= have;
+        const rest = fitting(&fb, v.right, have -| (need + text.sep.len));
+        const root = need <= have or v.root.len == 0; // (a very narrow window)
+        const blue = if (d.color) d.th.blue.seq() else "";
+        const odd = v.loose or v.root.len > 0;
+        d.put(b, "  {s}{s}{f}{s}{s}", .{ if (odd) live else blue, if (d.color) theme.bold else "", text.safe(v.mode), if (whole_) word else "", off });
+        var any = v.mode.len > 0;
+        if (v.root.len > 0 and root) {
+            d.put(b, "{s}{s}{f}{s}", .{ if (any) text.sep else "", live, text.safe(v.root), off });
+            any = true;
+        }
+        if (rest.len > 0) {
+            const n = if (v.who <= rest.len and std.mem.startsWith(u8, v.right, rest[0..v.who])) v.who else 0;
+            d.put(b, "{s}{s}{f}{s}{s}{f}{s}", .{ if (any) text.sep else "", if (n > 0) blue else "", text.safe(rest[0..n]), if (n > 0) off else "", if (n < rest.len) dim else "", text.safe(rest[n..]), if (n < rest.len) off else "" });
+            any = true;
+        }
+        if (say.len > 0) d.put(b, "{s}{f}", .{ if (any) text.sep else "", text.safe(say) });
     }
 
     fn dimOn(d: *const Dock) []const u8 {
@@ -981,6 +1021,24 @@ pub const Dock = struct {
     }
 };
 
+/// As many of the parts of `s` as fit in `width`: the speed goes first, then those from the left on,
+/// so that how full the chat is and what it cost stay the longest.
+fn fitting(b: []u8, s: []const u8, width: usize) []const u8 {
+    if (s.len > b.len) return "";
+    var r = b[0..s.len];
+    @memcpy(r, s);
+    if (text.width(r) <= width) return r;
+    if (std.mem.indexOf(u8, r, " tok/s")) |i| {
+        const from = if (std.mem.lastIndexOf(u8, r[0..i], text.sep)) |k| k + text.sep.len else 0;
+        const to = @min(r.len, i + " tok/s".len + text.sep.len);
+        std.mem.copyForwards(u8, r[from..], r[to..]);
+        r = r[0 .. r.len - (to - from)];
+        if (std.mem.endsWith(u8, r, text.sep)) r = r[0 .. r.len - text.sep.len];
+    }
+    while (text.width(r) > width) r = if (std.mem.indexOf(u8, r, text.sep)) |i| r[i + text.sep.len ..] else r[0..0];
+    return r;
+}
+
 /// `s` without the spaces that stand past `width`.
 fn clip(s: []const u8, width: usize) []const u8 {
     var n = s.len;
@@ -1084,6 +1142,62 @@ test "chat dock: the text begins at the top, and what stands under the free rows
     try std.testing.expect(d.was.free == free - 2 and d.h == h - 2 and d.inPlace(d.h - 1));
     try std.testing.expectEqual(d.h - 1, try T.at(&d, "auto"));
     try std.testing.expectEqual(@as(usize, 0), past.items.len);
+}
+
+test "chat dock: one row says the mode and who answers; what does not fit goes, the speed first, and the mode never" {
+    const a = std.testing.allocator;
+    const all = "Claude Sonnet 5.6   88 tok/s   17K of 1M   $0.42";
+    for ([_]struct { usize, View_, []const u8 }{
+        .{ 148, .{ .mode = "auto", .right = all }, "  auto mode   " ++ all },
+        .{ 66, .{ .mode = "auto", .right = all }, "  auto mode   " ++ all },
+        .{ 62, .{ .mode = "auto", .right = all }, "  auto   " ++ all },
+        .{ 58, .{ .mode = "auto", .right = all }, "  auto   Claude Sonnet 5.6   17K of 1M   $0.42" },
+        .{ 40, .{ .mode = "auto", .right = all }, "  auto   17K of 1M   $0.42" },
+        .{ 16, .{ .mode = "auto", .right = all }, "  auto   $0.42" },
+        .{ 148, .{ .mode = "plan", .loose = true, .right = "Qwen4", .left = "Copied" }, "  plan mode   Qwen4   Copied" },
+        .{ 148, .{ .mode = "auto", .root = "sudo", .right = "Qwen4" }, "  auto mode   sudo   Qwen4" },
+        .{ 40, .{ .mode = "auto", .right = all, .left = "ctrl+c again quits" }, "  auto   $0.42   ctrl+c again quits" },
+        .{ 30, .{ .mode = "auto", .right = all, .left = "enter opens it   esc goes back" }, "  auto   enter opens it…" },
+        .{ 148, .{ .right = "Qwen4" }, "  Qwen4" },
+    }) |x| for ([_]bool{ true, false }) |color| {
+        var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = x[0], .rows = 20, .color = color, .scr = .{ .gpa = a, .width = x[0] } };
+        defer d.free();
+        // it stays while the menu is open, an empty row under that
+        for ([_][]const Row{ &.{}, &.{.{ .name = "/commit", .note = "commit the changes", .on = true }} }) |menu| {
+            var v = x[1];
+            v.menu = menu;
+            d.show(v);
+            var b: [600]u8 = undefined;
+            const row_ = d.was.get(d.was.n - 1);
+            try std.testing.expectEqualStrings(x[2], @import("live.zig").strip(&b, row_));
+            try std.testing.expect(d.inPlace(d.h - 1) and text.width(x[2]) <= x[0]);
+            if (menu.len > 0) try std.testing.expect(d.was.get(d.was.n - 2).len == 0 and d.inMenu(d.h - 3) == @as(?usize, 0) and d.inMenu(d.h - 2) == null);
+            if (color) try std.testing.expect(std.mem.indexOf(u8, row_, theme.live) == null or v.loose or v.root.len > 0);
+        }
+    };
+}
+
+test "chat dock: the mark, the mode and who answers are blue, the cursor stands before the words of an empty line, and # while Zinc has root" {
+    const a = std.testing.allocator;
+    var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 80, .rows = 20, .scr = .{ .gpa = a, .width = 80 } };
+    defer d.free();
+    const th = theme.from(.{ 0, 0, 0 }, true);
+    d.th = &th;
+    d.show(.{ .empty = "Ask", .mode = "auto", .right = "Qwen4   9 tok/s", .who = 5 });
+    const blue = "\x1b[38;2;97;133;204m";
+    try std.testing.expectEqualStrings(blue ++ theme.bold ++ theme.pick ++ theme.reset ++ "   " ++ theme.dim ++ "Ask" ++ theme.reset, d.was.get(d.was.n - 3));
+    try std.testing.expectEqualStrings("  " ++ blue ++ theme.bold ++ "auto mode" ++ theme.reset ++ "   " ++ blue ++ "Qwen4" ++ theme.reset ++ theme.dim ++ "   9 tok/s" ++ theme.reset, d.was.get(d.was.n - 1));
+    for ([_]usize{ 2, 4 }) |k| try std.testing.expect(std.mem.startsWith(u8, d.was.get(d.was.n - k), "\x1b[38;2;46;63;97m─"));
+    try std.testing.expect(d.at_col == 2);
+    var v: Dock.View = .{ .line = "make", .cur = 4 };
+    v.says("auto");
+    try std.testing.expect(v.root.len == 0 and std.mem.eql(u8, v.mode, "auto"));
+    v.says("auto   sudo");
+    d.show(v);
+    try std.testing.expectEqualStrings("  " ++ theme.live ++ theme.bold ++ "auto mode" ++ theme.reset ++ "   " ++ theme.live ++ "sudo" ++ theme.reset, d.was.get(d.was.n - 1));
+    try std.testing.expectEqualStrings(theme.live ++ theme.bold ++ "#" ++ theme.reset ++ " make", d.was.get(d.was.n - 3));
+    d.show(.{ .line = "make", .cur = 4, .mode = "auto", .under = "  one\n", .listed = true });
+    try std.testing.expect(std.mem.startsWith(u8, d.was.get(d.was.n - 5), theme.dim ++ theme.pick)); // the mark is in the list
 }
 
 test "chat dock: a chunk is written up to its last whole character and sequence" {

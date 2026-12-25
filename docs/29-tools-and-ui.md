@@ -345,7 +345,14 @@ terminal's process, not in the server.
   `\` at the end work everywhere.
 - `NO_COLOR` keeps the chat as it is, bold and dim too, without the colours.
 - The bottom rows stay in place (dock.zig): over the line the latest thinking and what goes on,
-  with the time and the tokens so far; under it the folder, mode, context and speed.
+  with the time and the tokens so far. In the empty line the cursor stands before the hint.
+- Under the line one row reads from the left: the mode, who answers, its speed, how full the chat is and
+  what it cost, then what there is to say ("Copied"). It is the last row, also under the command menu. Where
+  it is too long the word "mode" goes, then the speed, then the model; the mode always shows. With root's
+  rights the mark before the line is a yellow `#`, and the row says so after the mode.
+- The two lines are a quiet blue, mixed from the terminal's own background (`from` in theme.zig); the mark,
+  the mode and who answers have the blue itself, paler on a grey background so that it can be read. With
+  16 colours they are the terminal's two blues. A file in the text is a brighter one.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.

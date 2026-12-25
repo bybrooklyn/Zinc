@@ -158,6 +158,8 @@ pub const Theme = struct {
     glow: u32 = 0, // and `hot`; 0: it stays yellow
     few: bool = false, // the terminal has only 16 colours
     rule: Tone = .{ .b = [_]u8{ 0x1b, '[', '2', 'm' } ++ @as([36]u8, @splat(0)), .n = 4 }, // lines across
+    line: Tone = .of("\x1b[34m"), // the two around the line you type in: quiet,
+    blue: Tone = .of("\x1b[94m"), // and the words there: its mark, the mode and who answers
     bg: ?[3]u8 = null,
     full: bool = false, // 24-bit colour
     pictures: bool = false, // the terminal draws them (pictures.zig)
@@ -169,7 +171,7 @@ pub const Theme = struct {
         n: usize = 0,
 
         pub fn of(s: []const u8) Tone {
-            var t: Tone = .{ .n = s.len };
+            var t: Tone = .{ .b = @splat(0), .n = s.len };
             @memcpy(t.b[0..s.len], s);
             return t;
         }
@@ -178,6 +180,14 @@ pub const Theme = struct {
             return t.b[0..t.n];
         }
     };
+
+    /// With 16 colours the live line stays yellow, and the blues are the terminal's own.
+    pub fn limit(t: *Theme, few: bool) void {
+        t.few = few;
+        if (!few) return;
+        t.glow = 0;
+        t.line, t.blue = if (t.warm != 0) .{ .of("\x1b[94m"), .of("\x1b[34m") } else .{ .of("\x1b[34m"), .of("\x1b[94m") };
+    }
 
     /// What stands here for a tone of `old`, the theme before; null: `e` is none of its tones.
     pub fn now(t: *const Theme, old: *const Theme, e: []const u8) ?[]const u8 {
@@ -209,6 +219,10 @@ pub fn from(bg: Rgb, full: bool) Theme {
     if (light) t.warm = if (full) 3 << 24 | 0x884900 else 2 << 24 | 94;
     var b: [40]u8 = undefined;
     t.rule = .of(if (full) std.fmt.bufPrint(&b, "\x1b[38;2;{d};{d};{d}m", .{ l, l, l }) catch unreachable else if (light) "\x1b[38;5;248m" else "\x1b[38;5;242m");
+    // the blue around the line: paler on a grey ground, or it cannot be read there; the lines half of it
+    const blue: Rgb = if (light) .{ 0x2f, 0x5f, 0xb0 } else towards(.{ 0x61, 0x85, 0xcc }, @splat(255), @as(u32, @max(bg[0], bg[1], bg[2])) / 3);
+    t.blue = if (full) ink(blue) else .of(if (light) "\x1b[38;5;25m" else "\x1b[38;5;68m");
+    t.line = if (full) ink(towards(bg, blue, 48)) else .of(if (light) "\x1b[38;5;110m" else "\x1b[38;5;60m");
     return t;
 }
 
@@ -217,9 +231,19 @@ fn tone(bg: Rgb, light: bool, pct: u32, full: bool) Theme.Tone {
     return mix(bg, if (light) .{ 0, 0, 0 } else .{ 255, 255, 255 }, pct, full);
 }
 
-fn mix(bg: Rgb, to: Rgb, pct: u32, full: bool) Theme.Tone {
+fn towards(from_: Rgb, to: Rgb, pct: u32) Rgb {
     var c: Rgb = undefined;
-    for (bg, to, &c) |v, x, *o| o.* = @intCast((@as(u32, v) * (100 - pct) + @as(u32, x) * pct) / 100);
+    for (from_, to, &c) |v, x, *o| o.* = @intCast((@as(u32, v) * (100 - pct) + @as(u32, x) * pct) / 100);
+    return c;
+}
+
+fn ink(c: Rgb) Theme.Tone {
+    var b: [40]u8 = undefined;
+    return .of(std.fmt.bufPrint(&b, "\x1b[38;2;{d};{d};{d}m", .{ c[0], c[1], c[2] }) catch unreachable);
+}
+
+fn mix(bg: Rgb, to: Rgb, pct: u32, full: bool) Theme.Tone {
+    const c = towards(bg, to, pct);
     var b: [40]u8 = undefined;
     if (!full and !(to[0] == to[1] and to[1] == to[2])) return .{}; // no such tone in 256 colours
     const s = if (full)
@@ -268,8 +292,7 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     rest(gpa, s, keys);
     const full = fullColour(env("COLORTERM"), env("TERM"));
     var t: Theme = if (bg) |c| from(c, full) else .{};
-    t.few = !full and std.mem.indexOf(u8, env("TERM"), "256") == null;
-    if (t.few) t.glow = 0;
+    t.limit(!full and std.mem.indexOf(u8, env("TERM"), "256") == null);
     t.sync = synced(s);
     t.keys = tellsKeys(s);
     t.pictures = pics and pictures.answered(s, pictures.known_name());
@@ -384,9 +407,24 @@ test "chat theme: grey can be read on every background, 4.5 to 1" {
         const g: [3]u8 = @splat(@truncate(t.grey));
         try std.testing.expect(T.contrast(g, bg) >= 4.5);
         if (t.warm != 0) try std.testing.expect(T.contrast(.{ @truncate(t.warm >> 16), @truncate(t.warm >> 8), @truncate(t.warm) }, bg) >= 4.5);
+        const line = T.contrast(try T.rgb(t.line.seq()), bg);
+        try std.testing.expect(T.contrast(try T.rgb(t.blue.seq()), bg) >= 4.5 and line > 1.7 and line < 2.6); // the lines are quiet
         try std.testing.expect(T.contrast(g, try T.rgb(t.user.seq())) >= 4.0); // the mark before your own words
         try std.testing.expect(T.contrast(.{ @truncate(t.glow >> 16), @truncate(t.glow >> 8), @truncate(t.glow) }, bg) >= 4.5);
     }
+}
+
+test "chat theme: the line you type in is blue, by the terminal's own background, and with 16 colours the terminal's blue" {
+    const t = from(.{ 0, 0, 0 }, true);
+    try std.testing.expectEqualStrings("\x1b[38;2;97;133;204m", t.blue.seq());
+    try std.testing.expectEqualStrings("\x1b[38;2;46;63;97m", t.line.seq());
+    try std.testing.expectEqualStrings("\x1b[38;2;47;95;176m", from(@splat(255), true).blue.seq());
+    var few = from(.{ 0, 0, 0 }, false);
+    try std.testing.expectEqualStrings("\x1b[38;5;68m", few.blue.seq());
+    few.limit(true);
+    try std.testing.expect(few.few and few.glow == 0);
+    try std.testing.expectEqualStrings("\x1b[94m", few.blue.seq());
+    try std.testing.expectEqualStrings("\x1b[34m", few.line.seq());
 }
 
 fn env(k: [*:0]const u8) []const u8 {
