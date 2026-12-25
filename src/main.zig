@@ -150,6 +150,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "service")) return zinc.service.run(io, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "metal-check")) return zinc.metal_check.run(io, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "doctor")) return zinc.doctor.run(io, init.gpa, arena, args[2..], stdout);
+    if (std.mem.eql(u8, cmd, "__pc-check")) return zinc.pc_check.run(io, init.gpa, @ptrCast(args[2..]), stdout);
     if (std.mem.eql(u8, cmd, "sandbox-check")) return zinc.sandbox_check.run(io, init.gpa, @ptrCast(args[2..]), stdout);
     if (std.mem.eql(u8, cmd, "status")) return zinc.ctl.runStatus(io, arena, zinc.running.target(io, arena, home), args[2..], stdout);
     if (std.mem.eql(u8, cmd, "over-ssh")) {

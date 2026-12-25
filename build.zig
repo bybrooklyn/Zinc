@@ -361,6 +361,8 @@ pub fn build(b: *std.Build) void {
     // tiers (tools/test_runner/tiers.zig, docs/TESTING.md): one binary, the runner picks the tests
     const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server };
     const tests = b.addTest(.{ .root_module = lib, .filters = filters, .test_runner = runner });
+    // for a computer without Zig (tools/win-check-kit.sh)
+    b.step("test-exe", "The unit tests as a program: zig-out/bin/zn-tests").dependOn(&b.addInstallArtifact(tests, .{ .dest_sub_path = if (target.result.os.tag == .windows) "zn-tests.exe" else "zn-tests" }).step);
     // some tests keep MiBs on the stack (as Linux's main thread allows); Windows reserves 1 MiB
     if (target.result.os.tag == .windows) {
         tests.stack_size = 64 << 20;

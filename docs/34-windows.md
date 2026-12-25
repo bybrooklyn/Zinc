@@ -20,8 +20,12 @@ commands yet (below), and `/undo` has what the file tools changed.
 | PSI trigger | /proc/pressure/memory | low-memory resource notification (`win_mem.waitLow`) |
 | cores, L3 groups, pinning | sysfs, sched_setaffinity | GetLogicalProcessorInformationEx, SetThreadGroupAffinity (`win_topo.zig`, `hw_probe_win.c`) |
 | Ctrl+C / SIGTERM | sigaction + self-pipe | SetConsoleCtrlHandler; the self-pipe is a socket pair |
-| terminal | termios, poll | console modes (VT output, VT input, raw), waits on the console handle (`win_con.zig`) |
-| data dir | `~/.zinc` | `%LOCALAPPDATA%\zinc` (`getenv("HOME")` returns `%LOCALAPPDATA%`) |
+| terminal | termios, poll | console modes (VT output, VT input, raw); keys are read as the console's own records, in UTF-16 (`win_con.zig`): through the CRT, Enter waited for the next key, Ctrl+Z ended the input and `ü` came in the old code page |
+| text of narrow calls | UTF-8 | UTF-8 too, by the manifest (`src/zn.manifest`): else the folder of a user with an `ü` in the name is not found |
+| data dir | `~/.zinc` | `%LOCALAPPDATA%\zinc` (`getenv("HOME")` returns `%LOCALAPPDATA%`); the user's own folder, with their projects and `.claude`, is `config.userHome` |
+| OneDrive | | its files can show as reparse points, which are taken for links; `win_proc.plainFiles` has Windows show them as files |
+| clipboard | wl-copy, xclip, OSC 52 | Windows' own calls (`cli/chat/win_clip.zig`); Alt+V takes a picture, for Windows Terminal keeps Ctrl+V |
+| full speed | | the server says that it is no background program while it works on a reply (`qos.zig`); on battery Windows decides |
 | GPU driver | libcuda.so.1, libnvidia-ml.so.1 | nvcuda.dll, nvml.dll (`sys/dl.h`, `win_c.dlopen`) |
 | file access under a dir | openat2 RESOLVE_BENEATH | component by component without following reparse points (`beneath_win.zig`) |
 
@@ -53,7 +57,7 @@ The hand-written Zen 5 asm is SysV-only and left out; the C AVX-512 kernels take
 | The end of all it started | A job object with kill-on-close, 1,024 processes, half of the free RAM | |
 | Windows, clipboard | The job's UI limits | A program can still open a window of its own |
 | Shell | PowerShell (7 where it is installed for all users, else 5.1). A model writes bash better, but Git Bash crashes in this sandbox at its start (mxc issue 1061) | Hooks and scripts that need `sh` do not run |
-| /undo | Not for commands: the listing is for Linux and macOS. So zinc asks before each command | |
+| /undo | Not for commands: the listing is for Linux and macOS. So zinc asks before each command, but for those that plainly read in the project (`cli/chat/ps_rules.zig`, by a list, only when nothing in the text is for PowerShell to work out first). For the dangerous ones the question says why: they delete, format, change the registry or a service, run hidden text | A command that is not on a list is asked about without a reason of its own |
 
 Known to fail in it by Microsoft's issue tracker, and not tried by us: `cargo` starting `rustc` (issue
 2015), deleting and renaming in a writable folder on some builds (1676).
@@ -63,9 +67,14 @@ programs' data at that level can be written), a user account of its own with fir
 sandbox-runtime do: it needs an administrator once, and changes rights on the project's files), and a
 plain AppContainer (it needs changed rights on each folder).
 
-To try it on a real PC: `powershell -ExecutionPolicy Bypass -File tools\win-sandbox-check.ps1 zn.exe`.
-It runs `zn sandbox-check` and writes what held into `zinc-sandbox-check.txt`, with the Windows
-version and nothing else of yours.
+## To try all of it on a real PC
+
+`tools/win-check-kit.sh` builds a folder and a zip here: `zn.exe`, Zinc's unit tests as a program, a toy
+model and `START.cmd`. On the PC: unpack, double-click `START.cmd`, answer what it asks. In about five
+minutes it tries the sandbox's rules, which programs run in it, the file tools in odd places (long
+paths, OneDrive, a file that another program holds), the unit tests, the clipboard, the keys, and
+`zinc` itself with the toy model. All it writes goes into one folder that is deleted at the end; what it
+found goes into `zinc-check.txt`, without names or paths of the user's.
 
 An AMD card on Windows: [docs/45](45-amd.md).
 
@@ -80,8 +89,7 @@ An AMD card on Windows: [docs/45](45-amd.md).
   the low-memory notification.
 - `zn service` (systemd) has no Windows counterpart.
 - In `zinc`: one chat in one terminal (`zinc -c` does not take a chat over from another window), what a
-  closed window left behind, the chat's own screen (it stands in the terminal's history), Claude Code's hooks,
-  a picture from the clipboard.
+  closed window left behind, the chat's own screen (it stands in the terminal's history), Claude Code's hooks.
 
 ## Tested
 
