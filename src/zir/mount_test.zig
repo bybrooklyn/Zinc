@@ -824,6 +824,66 @@ fn residentPages(ptr: [*]const u8, len: usize) ?usize {
     return n;
 }
 
+/// A total split() accepts whose experts share is below a file of `len` bytes: down 1 MiB at a time
+/// from where the room (n - fixed - ple - kv) is safely positive.
+fn cappingBudget(len: usize) !u64 {
+    var z = engine.placement.qwen4;
+    z.experts_file = len;
+    const p = engine.ram_budget.Params{};
+    const ctx = engine.placement.want.ctx;
+    const base: u64 = p.fixed + p.ple_max + z.conv_fixed + @min(ctx, engine.placement.working) * z.conv_tok + 2 * len;
+    var probe: u64 = base + base / 31; // covers sess0 = n/32 at the result
+    while ((try engine.ram_budget.split(z, probe, ctx, p)).experts >= len) probe -= 1 << 20;
+    return probe;
+}
+
+test "zir load: a tier of file pages holds the budget and gives the checkpoint's logits" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const xtier = @import("../engine/xtier.zig");
+    const env = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    if (std.c.getenv("ZINC_XTIER") != null) return error.SkipZigTest;
+    _ = env.setenv("ZINC_XTIER", "paged", 1); // (what a Mac does by itself)
+    defer _ = env.unsetenv("ZINC_XTIER");
+    var f = try fixture();
+    defer f.deinit();
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const a = f.arena.allocator();
+    const o = opts(&f, "ppaged", false);
+    _ = try zb.build(io, gpa, &o, null);
+    _ = try zv.verify(io, gpa, o.out_dir, null);
+    var sink: std.Io.Writer.Allocating = .init(a);
+    var ck: Checkpoint = undefined;
+    var model = try load.model(io, gpa, a, o.out_dir, &ck, &sink.writer);
+    defer ck.deinit();
+    defer model.deinit();
+    const rb = engine.ram_budget;
+    const saved = .{ rb.request, rb.current };
+    defer rb.request, rb.current = saved;
+    rb.current = null;
+    rb.request = try cappingBudget(ck.experts.?.bytes.len);
+    _ = try load.useExperts(io, a, &ck, &model, null, &sink.writer);
+    const t = xtier.current orelse return error.NoTier;
+    defer {
+        xtier.stop();
+        t.destroy(std.heap.page_allocator);
+        xtier.current = null;
+    }
+    try testing.expect(t.paged != null);
+    try testing.expect(std.mem.indexOf(u8, sink.written(), "stay in memory as pages of the model file") != null);
+    var raw = Checkpoint.init(gpa);
+    defer raw.deinit();
+    try raw.addSafetensors(f.st);
+    const want = try rawLogits(&f, &raw);
+    try testing.expectEqualSlices(f32, want, try logits(a, &model));
+    try testing.expect(t.resident.load(.acquire) <= t.budget.load(.acquire));
+    t.setBudget(0); // everything given back: read from the file again, the same
+    try testing.expectEqualSlices(f32, want, try logits(a, &model));
+}
+
 test "zir load: experts stay demand-faulted under a small --ram budget" {
     var f = try fixture();
     defer f.deinit();
@@ -855,29 +915,10 @@ test "zir load: experts stay demand-faulted under a small --ram budget" {
     const rb = engine.ram_budget;
     const saved = .{ rb.request, rb.current };
     defer rb.request, rb.current = saved;
-    // Smallest budget ram_budget.split accepts for this file (Params.minimum with
-    // the real placement sizes, via a probe split), then use it: its experts share
-    // is below the file. 4 GiB was larger than the tiny file and capped nothing.
+    // 4 GiB was larger than the tiny file and capped nothing.
     rb.request = null;
     rb.current = null;
-    var z = engine.placement.qwen4;
-    z.experts_file = w.len;
-    const p = engine.ram_budget.Params{};
-    // Find a total split() accepts whose experts share is below this file, by
-    // stepping down 1 MiB from a start where room (n - fixed - ple - kv) is
-    // safely positive (else split underflows); the share drops below the file
-    // while room is still > sess0, above the underflow region. The old 4 GiB
-    // request was larger than the whole tiny file and capped nothing.
-    const kv_top: u64 = z.conv_fixed + @min(engine.placement.want.ctx, engine.placement.working) * z.conv_tok;
-    const base: u64 = p.fixed + p.ple_max + kv_top + 2 * w.len;
-    var probe: u64 = base + base / 31; // covers sess0 = n/32 at the result
-    var at_min = try engine.ram_budget.split(z, probe, engine.placement.want.ctx, p);
-    while (at_min.experts >= w.len) {
-        probe -= 1 << 20;
-        at_min = try engine.ram_budget.split(z, probe, engine.placement.want.ctx, p);
-    }
-    try testing.expect(at_min.experts < w.len);
-    rb.request = probe;
+    rb.request = try cappingBudget(w.len);
     rb.current = null;
     _ = try load.useExperts(io, f.arena.allocator(), &ck, &model, null, &sink.writer);
     try testing.expect(rb.current != null);

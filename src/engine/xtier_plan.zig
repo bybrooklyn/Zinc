@@ -67,6 +67,7 @@ test "tiers: 16 GB keeps part, 24 and 32 GB all" {
     try t.expect(!p16.experts_ram and p16.experts_tier > 4 * GiB and p16.experts_tier < z);
     try t.expect(placement.plan(placement.qwen4, null, 29 * GiB, .{}).experts_ram);
     try t.expectEqual(@as(u64, 0), tierBytes(z, 3 * GiB, 1 * GiB));
+    if (@import("builtin").os.tag.isDarwin()) return; // one pool there: placement_mac.zig
     // the budget such a machine gets by itself, not the plan without one
     try t.expectEqual((try rb.split(placement.qwen4, rb.autoLite(16 * GiB).?, placement.working, .{ .trunk_on_gpu = true })).experts, inRam(16 * GiB, true));
     try t.expect(inRam(16 * GiB, true) > inRam(16 * GiB, false));

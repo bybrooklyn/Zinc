@@ -17,16 +17,21 @@ pub const auto_lite_ram: u64 = 20 * GiB;
 /// The budget automatic lite uses on such a machine: most of a 16 GiB box, leaving the
 /// desktop its share (the split itself refuses anything below `minimum`).
 pub const auto_lite_budget: u64 = 12 * GiB;
+/// What of a small machine stays with everything else (a Mac: placement_mac.keep).
+const others: u64 = if (@import("builtin").os.tag.isDarwin()) 5 * GiB else 4 * GiB;
 
 /// Automatic lite for `total` GiB of RAM: the budget, or null on a machine with room.
 pub fn autoLite(total: u64) ?u64 {
     if (std.c.getenv("ZINC_NO_LITE")) |v| if (v[0] != 0 and !std.mem.eql(u8, std.mem.span(v), "0")) return null; // 0 or empty: not set
-    // below 4 GiB the budget is 0 (refused downstream), never an underflowed huge number
-    return if (total > 0 and total < auto_lite_ram) @min(auto_lite_budget, total -| 4 * GiB) else null;
+    // below `others` the budget is 0 (refused downstream), never an underflowed huge number
+    return if (total > 0 and total < auto_lite_ram) @min(auto_lite_budget, total -| others) else null;
 }
 
+/// `fixed` on a Mac (placement_mac.zig): the int8 trunk and half a GiB for the rest.
+pub const mac_fixed: u64 = placement.qwen4.trunk[0] + 512 * MiB;
+
 pub const Params = struct {
-    fixed: u64 = 5 * GiB / 2, // int8 trunk 2.2 GiB, runtime, buffers (modelled, not measured)
+    fixed: u64 = if (@import("builtin").os.tag.isDarwin()) mac_fixed else 5 * GiB / 2, // int8 trunk 2.2 GiB, runtime, buffers (modelled, not measured)
     /// Trunk uploaded to the GPU (gpu_opt.setup, release_host): its host pages are
     /// released by offload's dontNeed after the upload, so they no longer count.
     trunk_on_gpu: bool = false,
@@ -101,13 +106,13 @@ test "split: a tiny experts file just above the minimum does not underflow" {
 }
 
 test "auto lite: small RAM takes the budget, big RAM and ZINC_NO_LITE do not" {
-    try t.expectEqual(@as(?u64, auto_lite_budget), autoLite(16 * GiB));
+    try t.expectEqual(@as(?u64, @min(auto_lite_budget, 16 * GiB - others)), autoLite(16 * GiB));
     try t.expectEqual(@as(?u64, null), autoLite(24 * GiB));
     try t.expectEqual(@as(?u64, null), autoLite(0));
     // below 4 GiB: no underflow, and no absurd huge budget
     try t.expectEqual(@as(?u64, 0), autoLite(2 * GiB));
     try t.expectEqual(@as(?u64, 0), autoLite(1));
-    try t.expectEqual(@as(?u64, 1 * GiB), autoLite(5 * GiB));
+    try t.expectEqual(@as(?u64, 1 * GiB), autoLite(1 * GiB + others));
     const pc = @import("../sys/pc.zig");
     const un = struct {
         extern "c" fn unsetenv(name: [*:0]const u8) c_int;
@@ -116,9 +121,9 @@ test "auto lite: small RAM takes the budget, big RAM and ZINC_NO_LITE do not" {
     _ = pc.setenv("ZINC_NO_LITE", "1", 1);
     try t.expectEqual(@as(?u64, null), autoLite(16 * GiB));
     _ = pc.setenv("ZINC_NO_LITE", "0", 1);
-    try t.expectEqual(@as(?u64, auto_lite_budget), autoLite(16 * GiB));
+    try t.expectEqual(@as(?u64, @min(auto_lite_budget, 16 * GiB - others)), autoLite(16 * GiB));
     _ = pc.setenv("ZINC_NO_LITE", "", 1);
-    try t.expectEqual(@as(?u64, auto_lite_budget), autoLite(16 * GiB));
+    try t.expectEqual(@as(?u64, @min(auto_lite_budget, 16 * GiB - others)), autoLite(16 * GiB));
 }
 
 fn gib(b: u64) f64 {
@@ -138,7 +143,11 @@ pub fn fitAt(b: Budget, per_tok: u64) usize {
     return @intCast(@min((b.kv +| b.sessions) / @max(1, per_tok), std.math.maxInt(usize)));
 }
 
+/// Why no budget would do on this machine, a whole line (mac_start.zig); "": the figures below say it.
+pub var says: []const u8 = "";
+
 pub fn refusal(z: placement.Sizes, n: u64, p: Params, out: *std.Io.Writer) !void {
+    if (says.len > 0) return out.writeAll(says);
     try out.print("zn: --ram {d:.1} GB is below the {d:.1} GB the engine needs to run (fixed {d:.1}, PLE {d:.2}, KV for {d} tokens, 0.5 GB of experts); use --ram {d:.0} or more\n", .{ gib(n), gib(minimum(z, p)), gib(fixedOf(z, p)), gib(p.ple_min), p.min_ctx, @ceil(gib(minimum(z, p))) });
 }
 
@@ -245,7 +254,7 @@ test "budget: trunk on GPU frees its host bytes to experts; CPU split unchanged"
     const z = placement.qwen4;
     const cpu = try split(z, 12 * GiB, 1 << 20, .{});
     const gp = try split(z, 12 * GiB, 1 << 20, .{ .trunk_on_gpu = true });
-    try t.expectEqual(@as(u64, 5 * GiB / 2), cpu.fixed);
+    try t.expectEqual((Params{}).fixed, cpu.fixed);
     const freed = cpu.fixed - gp.fixed; // the trunk, less what the runtime floor keeps
     try t.expectEqual(runtime_floor, gp.fixed);
     try t.expectEqual(cpu.experts + freed, gp.experts);
@@ -261,6 +270,12 @@ test "budget: trunk on GPU frees its host bytes to experts; CPU split unchanged"
     var w: std.Io.Writer = .fixed(&buf);
     try format(gp, null, &w);
     try t.expect(std.mem.indexOf(u8, w.buffered(), "fixed 1.00 GB") != null);
+}
+
+test "a Mac's keep is one number" {
+    const pm = @import("placement_mac.zig");
+    try t.expectEqual(pm.keep, 5 * GiB);
+    try t.expectEqual(mac_fixed, pm.params.fixed);
 }
 
 test "budget: lite is a real plan; strip and parse" {

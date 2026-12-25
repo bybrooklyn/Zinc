@@ -1,0 +1,152 @@
+//! The tier of file pages: what stays, what goes back and when, and the same tokens as without it.
+const std = @import("std");
+const testing = std.testing;
+const mz = @import("model.zig");
+const xtier = @import("xtier.zig");
+const xpaged = @import("xpaged.zig");
+const filemap = @import("filemap.zig");
+const Fix = @import("xtier_round_test.zig").Fix;
+
+const windows = @import("builtin").os.tag == .windows;
+
+/// Notes which experts are given back, in order.
+const Rec = struct {
+    var t: *const xtier.Tiers = undefined;
+    var got: [64]usize = undefined;
+    var n: usize = 0;
+    fn give(b: []const u8) void {
+        const ne = t.layers[0].gu.len;
+        for (t.layers, 0..) |l, li| for (l.gu, 0..) |g, e| if (g.data == b.ptr and n < got.len) {
+            got[n] = li * ne + e;
+            n += 1;
+        };
+    }
+};
+
+fn paged(f: *Fix, share: u64) !*xpaged.Paged {
+    try f.init();
+    errdefer f.deinit();
+    try xpaged.Paged.attach(f.t, testing.allocator, share);
+    f.t.budget.store(share, .release);
+    const p = f.t.paged.?;
+    Rec.t = f.t;
+    Rec.n = 0;
+    return p;
+}
+
+test "paged tier: the longest unused goes back first, the tier's own never" {
+    if (windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    const one = t.expert_bytes[0];
+    p.give = Rec.give;
+    for (0..3) |i| p.touch(i, t.expert_bytes[i]);
+    p.touch(1, one); // again: counted once
+    try testing.expectEqual(3 * one, p.cold.load(.monotonic));
+    p.cap = 2 * one;
+    try testing.expect(p.over());
+    xpaged.sweep(t, p, p.cap);
+    try testing.expectEqualSlices(usize, &.{0}, Rec.got[0..Rec.n]);
+    try testing.expect(!p.over());
+    p.touch(1, one); // used since the hand passed: 2 goes before it
+    p.touch(3, t.expert_bytes[3]);
+    xpaged.sweep(t, p, p.cap);
+    try testing.expectEqualSlices(usize, &.{ 0, 2 }, Rec.got[0..Rec.n]);
+    // 1 joins the tier: out of the window, and a late touch does not send it back
+    try testing.expect(xpaged.apply(t, p, 1, true));
+    try testing.expectEqual(t.expert_bytes[3], p.cold.load(.monotonic));
+    p.touch(1, one);
+    xpaged.sweep(t, p, 0);
+    try testing.expectEqualSlices(usize, &.{ 0, 2, 3 }, Rec.got[0..Rec.n]);
+    try testing.expectEqual(@as(u64, 0), p.cold.load(.monotonic));
+    // it leaves the tier: its pages go at once
+    try testing.expect(xpaged.apply(t, p, 1, false));
+    try testing.expectEqualSlices(usize, &.{ 0, 2, 3, 1 }, Rec.got[0..Rec.n]);
+    try testing.expectEqual(@as(u64, 0), t.resident.load(.acquire));
+}
+
+test "paged tier: its budget follows what other programs leave, and idle stays idle" {
+    if (windows) return error.SkipZigTest;
+    const Now = struct {
+        var room: u64 = 0;
+        fn f(share: u64) u64 {
+            return @min(share, room);
+        }
+    };
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    const one = t.expert_bytes[0];
+    p.give = Rec.give;
+    p.room = Now.f;
+    p.cap = one;
+    Now.room = 6 * one;
+    t.setBudget(4 * one);
+    for (0..8) |i| {
+        f.route(i, @intCast(20 - i));
+        p.touch(i, one);
+    }
+    xpaged.tick(t, p, true);
+    try testing.expectEqual(@as(usize, 4), f.nhot()); // the share, not all that is free
+    try testing.expect(t.hot[0] and t.hot[3] and !t.hot[4]);
+    try testing.expect(p.cold.load(.monotonic) <= p.cap); // the rest went back
+    Now.room = 2 * one; // another program takes memory: the coldest of the tier go
+    xpaged.tick(t, p, true);
+    try testing.expectEqual(@as(usize, 2), f.nhot());
+    try testing.expect(t.hot[0] and t.hot[1]);
+    Now.room = 6 * one; // it is free again
+    xpaged.tick(t, p, true);
+    try testing.expectEqual(@as(usize, 4), f.nhot());
+    t.setBudget(0); // idle release and pause
+    xpaged.tick(t, p, true);
+    try testing.expectEqual(@as(usize, 0), f.nhot());
+    try testing.expectEqual(@as(u64, 0), t.budget.load(.acquire));
+}
+
+test "paged tier: tokens as without it, and what it gave back is out of memory" {
+    if (windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    var pb: [160]u8 = undefined; // on the disk, or no page of it can be dropped
+    const fd = std.c.open(try std.fmt.bufPrintSentinel(&pb, ".zig-cache/tmp/{s}/x.q4x", .{f.tmp.sub_path}, 0), .{ .ACCMODE = .RDONLY });
+    try testing.expect(fd >= 0);
+    _ = std.c.fsync(fd);
+    _ = std.c.close(fd);
+    xtier.current = null;
+    var want: [12]u32 = undefined;
+    try greedy(&f.model, &want, null);
+    xtier.current = t;
+    defer xtier.current = null;
+    p.cap = 2 * t.expert_bytes[0];
+    t.setBudget(t.total / 3);
+    var got: [12]u32 = undefined;
+    try greedy(&f.model, &got, p);
+    try testing.expectEqualSlices(u32, &want, &got);
+    try testing.expect(f.nhot() > 0 and t.drops + t.moves > 0);
+    try testing.expect(t.resident.load(.acquire) <= t.total / 3);
+    t.setBudget(0);
+    const left = filemap.inMemory(testing.allocator, t.span) orelse return;
+    try testing.expect(left * 4 < t.span.len / std.heap.pageSize());
+    try greedy(&f.model, &got, p);
+    try testing.expectEqualSlices(u32, &want, &got);
+}
+
+/// Greedy tokens; with a tier, the driver's tick after each.
+fn greedy(m: *const mz.Model, out: []u32, p: ?*xpaged.Paged) !void {
+    var st = try mz.State.init(testing.allocator, m);
+    defer st.deinit();
+    var tok: u32 = 7;
+    for (out) |*o| {
+        tok = @intCast(std.mem.indexOfMax(f32, (try m.step(&st, tok, true)).?));
+        o.* = tok;
+        if (p) |x| {
+            xpaged.tick(xtier.current.?, x, true);
+            try testing.expect(!x.over());
+        }
+    }
+}

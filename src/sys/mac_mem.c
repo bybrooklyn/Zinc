@@ -14,6 +14,7 @@ typedef struct {
 #if defined(__APPLE__)
 #include <libproc.h>
 #include <mach/mach.h>
+#include <pthread/qos.h>
 #include <sys/sysctl.h>
 
 bool zinc_mac_mem(ZincMacMem *o) {
@@ -27,8 +28,10 @@ bool zinc_mac_mem(ZincMacMem *o) {
     mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
     if (host_statistics64(h, HOST_VM_INFO64, (host_info64_t)&v, &cnt) != KERN_SUCCESS) return false;
     o->page_size = ps;
-    /* what the kernel can hand out without swapping: free, clean inactive, purgeable */
-    o->avail = ((uint64_t)v.free_count + v.inactive_count + v.purgeable_count + v.speculative_count) * ps;
+    /* what the kernel can hand out without compressing or swapping: free, file pages, purgeable. Not
+     * the inactive ones: other programs' own memory is among them. Speculative pages are in the free
+     * count and in the file count. */
+    o->avail = ((uint64_t)v.free_count - (v.speculative_count < v.free_count ? v.speculative_count : v.free_count) + v.external_page_count + v.purgeable_count) * ps;
     o->swapins = v.swapins;
     o->swapouts = v.swapouts;
     o->pageins = v.pageins;
@@ -116,6 +119,25 @@ uint64_t zinc_mac_rss(void) {
     return task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&ti, &c) == KERN_SUCCESS ? ti.resident_size : 0;
 }
 
+/* of it, the file pages (the model's): resident less what the process owns. 0 if unknown */
+uint64_t zinc_mac_clean(void) {
+    task_vm_info_data_t ti;
+    mach_msg_type_number_t c = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&ti, &c) != KERN_SUCCESS || c < TASK_VM_INFO_REV1_COUNT) return 0;
+    return ti.resident_size > ti.phys_footprint ? ti.resident_size - ti.phys_footprint : 0;
+}
+
+/* the calling thread's place among all others (gov/prio.zig): 0 a reply is waited for: the fast cores,
+ * but behind what the user touches; 1 its helpers, 2 what can wait: the slow cores will do */
+bool zinc_mac_role(int role) {
+    qos_class_t q = role == 0 ? QOS_CLASS_USER_INITIATED : role == 1 ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
+    return pthread_set_qos_class_self_np(q, 0) == 0;
+}
+int zinc_mac_role_now(void) {
+    qos_class_t q = qos_class_self();
+    return q == QOS_CLASS_USER_INITIATED ? 0 : q == QOS_CLASS_DEFAULT ? 1 : q == QOS_CLASS_UTILITY ? 2 : -1;
+}
+
 /* a sysctl string (machdep.cpu.brand_string, ...) or an int as text */
 bool zinc_sysctl_str(const char *name, char *out, size_t cap) {
     size_t n = cap;
@@ -138,6 +160,9 @@ long long zinc_sysctl_int(const char *name) {
 bool zinc_mac_mem(ZincMacMem *o) { memset(o, 0, sizeof *o); return false; }
 int zinc_mac_cpu_ticks(uint64_t *busy, uint64_t *total, int cap) { (void)busy, (void)total, (void)cap; return 0; }
 uint64_t zinc_mac_rss(void) { return 0; }
+uint64_t zinc_mac_clean(void) { return 0; }
+bool zinc_mac_role(int role) { (void)role; return false; }
+int zinc_mac_role_now(void) { return -1; }
 int zinc_mac_procs(int *pid, uint64_t *rss, char (*name)[32], int cap) { (void)pid, (void)rss, (void)name, (void)cap; return 0; }
 long zinc_mac_proc_args(int pid, char *out, size_t cap) { (void)pid, (void)out, (void)cap; return -1; }
 bool zinc_sysctl_str(const char *name, char *out, size_t cap) { (void)name, (void)out, (void)cap; return false; }

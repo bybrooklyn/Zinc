@@ -442,6 +442,7 @@ fn expertsHeld() @import("../mem/mem.zig").Held {
     const moved = w.done_bytes.load(.acquire);
     if (engine.xtier.current) |t| {
         const r = t.resident.load(.acquire);
+        if (t.paged != null) return .{ .bytes = r, .anon = false, .note = "pages of the model file" };
         return .{ .bytes = if (copying) @min(r, moved) else r, .note = "RAM tier" };
     }
     if (std.mem.eql(u8, experts_mode, "ram")) return .{ .bytes = if (copying) moved else experts_bytes.len, .note = "copied" };
@@ -523,7 +524,8 @@ fn attach(io: std.Io, ckpt: *engine.Checkpoint, m: *engine.Model, mapped: []cons
     experts_bytes = bytes;
     @import("../mem/mem.zig").probe.set(.experts, expertsHeld);
     try out.print("zn: experts residency: {s}\n", .{experts_mode});
-    if (std.mem.eql(u8, experts_mode, "mapped")) try out.print("\n{s}\n\n", .{engine.placement.not_resident});
+    // (on a Mac file pages are the plan, not a fallback: load_tier says what stays)
+    if (std.mem.eql(u8, experts_mode, "mapped") and !onMac()) try out.print("\n{s}\n\n", .{engine.placement.not_resident});
     if (bytes.len >= 4 and std.mem.eql(u8, bytes[0..4], "Q4ZB")) {
         engine.bpx.attach(m, bytes) catch |e| {
             try out.print("zn: cannot use '{s}': {s}\n", .{ path, engine.diag.last });
@@ -776,6 +778,8 @@ test "--ram: the PLE share keeps the plan made for the attached experts file" {
 
 /// Whether the plan copies an experts file of `len` bytes into RAM (else it says why).
 fn wantRam(io: std.Io, len: usize, out: *std.Io.Writer) bool {
+    if (onMac()) return envIs("ZINC_EXPERTS_RAM", "1"); // a copy is memory macOS can only swap
+    if (pagedTier()) return false;
     if (engine.ram_budget.current) |b| return b.experts >= len;
     var z = std.mem.zeroes(engine.placement.Sizes);
     z.experts_file = len;
@@ -826,6 +830,15 @@ fn floorHere(len: usize, out: *std.Io.Writer) !bool {
 
 fn builtinLinux() bool {
     return @import("builtin").os.tag == .linux;
+}
+
+fn onMac() bool {
+    return @import("../sys/os.zig").darwin;
+}
+
+/// ZINC_XTIER=paged: a Mac's tier (load_tier.zig), which needs the experts file-mapped.
+fn pagedTier() bool {
+    return builtinLinux() and envIs("ZINC_XTIER", "paged");
 }
 
 fn envIs(key: [*:0]const u8, v: []const u8) bool {

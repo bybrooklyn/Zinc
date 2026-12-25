@@ -5,13 +5,18 @@ const std = @import("std");
 const engine = @import("../engine/model.zig");
 const xtier = @import("../engine/xtier.zig");
 const load = @import("load.zig");
+const os = @import("../sys/os.zig");
+const xpaged = @import("../engine/xpaged.zig");
 
 pub fn setup(io: std.Io, m: *const engine.Model, bytes: []const u8, out: *std.Io.Writer) !void {
-    if (@import("builtin").os.tag != .linux) return;
+    // where macOS would have to swap a copy, the tier is the file's own pages (xpaged.zig)
+    const paged = os.darwin or (os.linux and pagedAsked());
+    if (!os.linux and !paged) return;
     if (xtier.current != null) return;
     if (std.c.getenv("ZINC_XTIER")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return;
     const layers = try std.heap.page_allocator.alloc(engine.bpx.Layer, m.layers.len);
     for (layers, m.layers) |*d, l| d.* = l.moe.bp orelse return;
+    if (paged) return filePages(layers, bytes, out);
     const mapped = std.mem.eql(u8, load.experts_mode, "mapped");
     const copied = std.mem.eql(u8, load.experts_mode, "ram") and engine.warm.total_bytes == bytes.len; // in place
     if (!mapped and !copied) return;
@@ -36,6 +41,25 @@ pub fn setup(io: std.Io, m: *const engine.Model, bytes: []const u8, out: *std.Io
         xtier.startDriver(2000);
         try out.print("zn: experts tiered: the hottest {d:.2} GiB of {d:.2} move into RAM as they are used, the rest read from the file{s}\n", .{ gib(budget), gib(bytes.len), if (t.willneed) " (read ahead when routed)" else "" });
     }
+}
+
+fn pagedAsked() bool {
+    return if (std.c.getenv("ZINC_XTIER")) |v| std.mem.eql(u8, std.mem.span(v), "paged") else false;
+}
+
+/// The tier of a Mac: as many experts as the budget holds stay in memory as pages of the file.
+fn filePages(layers: []const engine.bpx.Layer, bytes: []const u8, out: *std.Io.Writer) !void {
+    const b = engine.ram_budget.current orelse return;
+    if (!std.mem.eql(u8, load.experts_mode, "mapped")) return;
+    const gpa = std.heap.page_allocator;
+    const t = try xtier.Tiers.create(gpa, layers, bytes, b.experts, false);
+    try xpaged.Paged.attach(t, gpa, b.experts);
+    if (os.darwin) t.paged.?.room = xpaged.macRoom;
+    t.willneed = willneedOn();
+    t.hyst = xtier.hyst_default;
+    xtier.current = t;
+    xtier.startDriver(2000);
+    try out.print("zn: experts: up to {d:.2} GiB of {d:.2} stay in memory as pages of the model file, less when other programs need it{s}\n", .{ gib(@min(b.experts, bytes.len)), gib(bytes.len), if (b.experts < bytes.len) "; the rest is read when needed" else "" });
 }
 
 /// Route-time WILLNEED's master switch: ZINC_XTIER_WILLNEED=0 turns it off, any other

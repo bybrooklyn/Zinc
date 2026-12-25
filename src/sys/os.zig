@@ -144,6 +144,13 @@ pub fn macRss() ?u64 {
     return if (darwin) zinc_mac_rss() else null;
 }
 
+extern "c" fn zinc_mac_clean() u64;
+
+/// Of this process's memory, the file pages macOS could take without swapping; 0 elsewhere.
+pub fn macClean() u64 {
+    return if (darwin) zinc_mac_clean() else 0;
+}
+
 extern "c" fn zinc_mac_procs(pid: [*]c_int, rss: [*]u64, name: [*][32]u8, cap: c_int) c_int;
 
 /// macOS: the processes we may inspect (pid, resident bytes, NUL-padded name); 0 elsewhere.
@@ -233,4 +240,8 @@ test "procArgs reads our own argv on macOS" {
     var c: [64 << 10]u8 = undefined;
     const want = cmdline(&c).?;
     try std.testing.expectEqualStrings(want[0..@min(want.len, got.len)], got);
+}
+
+test {
+    _ = @import("mac_mem_test.zig");
 }

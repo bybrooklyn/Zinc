@@ -77,6 +77,7 @@ pub const pull = @import("cli/pull.zig");
 pub const pull_mtp = @import("cli/pull_mtp.zig");
 pub const zir_pull = @import("cli/zir_pull.zig");
 pub const wizard = @import("cli/wizard.zig");
+pub const mac_start = @import("cli/mac_start.zig");
 pub const telemetry = @import("cli/telemetry.zig");
 pub const doctor = @import("cli/doctor.zig");
 pub const doctor_gpu = @import("cli/doctor_gpu.zig");
