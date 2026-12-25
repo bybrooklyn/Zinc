@@ -389,7 +389,7 @@ fn mainServer(init: std.process.Init.Minimal) !void {
 
 // terminal-mode debugging aids (docs/TESTING.md): ZINC_TEST_BAIL=1 stops at the first
 // failure, ZINC_TEST_HANG_S=N exits naming a test that runs past N s, ZINC_TEST_FROM=text
-// starts at the first test whose name contains it
+// starts at the first test whose name contains it, ZINC_TEST_FROM=">name" behind it
 var running = std.atomic.Value(u32).init(std.math.maxInt(u32));
 var running_since = std.atomic.Value(u64).init(0);
 
@@ -415,6 +415,10 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
     var fails: usize = 0;
     for (selected()) |i| {
         const name = builtin.test_functions[i].name;
+        if (!started and from[0] == '>') {
+            started = std.mem.eql(u8, name, from[1..]);
+            continue;
+        }
         if (!started and std.mem.indexOf(u8, name, from) == null) continue;
         started = true;
         running_since.store(now(), .release);

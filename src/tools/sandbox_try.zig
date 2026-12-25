@@ -118,6 +118,26 @@ pub fn all(gpa: Allocator, io: std.Io, ctx: *anyopaque, say: ?Say) !bool {
     return good;
 }
 
+/// One command in the sandbox, in a folder made for it: does a program that a project needs start
+/// in there? What it printed and how it ended goes to `out`.
+pub fn one(gpa: Allocator, io: std.Io, command: []const u8, out: *std.Io.Writer) !u8 {
+    var ar: std.heap.ArenaAllocator = .init(gpa);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var r: [8]u8 = undefined;
+    io.random(&r);
+    const base = std.mem.trimEnd(u8, std.mem.span(c.getenv(if (win) "TEMP" else "TMPDIR") orelse "/tmp"), "/\\");
+    const made = try std.fmt.allocPrint(a, "{s}{c}zinc-one-{x}", .{ base, std.fs.path.sep, r });
+    try cwd().createDirPath(io, try join(a, &.{ made, "p" }));
+    defer cwd().deleteTree(io, made) catch {};
+    const top = try cwd().realPathFileAlloc(io, made, a);
+    const o: shell.Options = .{ .root = try join(a, &.{ top, "p" }), .cache = try join(a, &.{ top, "home" }), .tmp = try join(a, &.{ top, "tmp" }), .command = command };
+    const got = try if (win) @import("shell_win.zig").run(a, io, o) else shell.run(a, io, o);
+    try out.print("{s}{s}[exit {d} after {d} ms]\n", .{ got.text, if (got.text.len > 0 and got.text[got.text.len - 1] != '\n') "\n" else "", got.code, got.ms });
+    try out.flush();
+    return @truncate(@as(u32, @bitCast(got.code)));
+}
+
 /// Swaps two names as fast as it can. A command in the background may do that in the project; from
 /// here it is quicker than with `mv`, and so meets the moment.
 const Swap = struct {

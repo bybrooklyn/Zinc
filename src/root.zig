@@ -92,6 +92,7 @@ pub const mcp_cmd = @import("cli/mcp.zig");
 pub const mcp_server = @import("cli/mcp_server/run.zig");
 pub const sandbox_check = @import("cli/sandbox_check.zig");
 pub const win_spawn = @import("sys/win_spawn.zig");
+pub const pc_check = @import("cli/pc_check.zig");
 pub const running = @import("cli/running.zig");
 pub const ctl = @import("cli/ctl.zig");
 pub const hclient = @import("cli/hclient.zig");
