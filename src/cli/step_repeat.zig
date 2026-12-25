@@ -6,12 +6,13 @@ const repeat = @import("../engine/repeat.zig");
 const Way = repeat.Way;
 
 const np = 1536;
+const np_long = 5020; // more than one slice of a prompt
 const all = std.math.maxInt(usize);
 
 pub fn run(gpa: std.mem.Allocator, model: *const engine.Model, gpu: *engine.Gpu, pool: *engine.Pool, out: *std.Io.Writer) !void {
     const V = model.cfg.vocab_size;
     const n = 66;
-    var toks: [np + n + 128]u32 = undefined;
+    var toks: [np_long + n + 128]u32 = undefined;
     var prng = std.Random.DefaultPrng.init(7);
     for (&toks) |*t| t.* = prng.random().uintLessThan(u32, @intCast(V));
     const two: []const [2]usize = &.{.{ 2, 2 }};
@@ -43,13 +44,15 @@ pub fn run(gpa: std.mem.Allocator, model: *const engine.Model, gpu: *engine.Gpu,
         .{ .{ .name = "prompt whole: experts on the card / half on the CPU", .x = card }, .{ .x = .{ .cpu = 0.5 } } },
         .{ .{ .name = "prompt whole: experts on the card / all on the CPU", .x = card }, .{ .x = none } },
         .{ .{ .name = "prompt whole: attention on the card / on the CPU", .x = card }, .{ .x = card, .attn = false } },
+        .{ .{ .name = "5,020 tokens as 4,096 + 924 / 2,560 + 2,460 (ZINC_PF_EVEN)", .x = card }, .{ .chunk = 2560, .x = card } },
     }) |pair| {
+        const prompt: usize = if (pair[1].chunk == 2560) np_long else np;
         var rows: [2][]f32 = undefined;
         for (&rows) |*r| r.* = try gpa.alloc(f32, n * V);
         defer for (rows) |r| gpa.free(r);
         var parts: [2]repeat.Parts = .{ .{ .a = gpa }, .{ .a = gpa } };
         defer for (&parts) |*p| p.deinit();
-        for (pair, rows, &parts) |w, r, *p| try repeat.feed(gpa, model, gpu, pool, &toks, np, w, if (w.n > 0) r else null, p);
+        for (pair, rows, &parts) |w, r, *p| try repeat.feed(gpa, model, gpu, pool, &toks, prompt, w, if (w.n > 0) r else null, p);
         try out.print("{s}:\n    ", .{pair[0].name});
         const k = pair[0].n * V;
         if (k > 0) {
