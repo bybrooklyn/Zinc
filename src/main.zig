@@ -143,6 +143,11 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "doctor")) return zinc.doctor.run(io, init.gpa, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "sandbox-check")) return zinc.sandbox_check.run(io, init.gpa, @ptrCast(args[2..]), stdout);
     if (std.mem.eql(u8, cmd, "status")) return zinc.ctl.runStatus(io, arena, zinc.running.target(io, arena, home), args[2..], stdout);
+    if (std.mem.eql(u8, cmd, "over-ssh")) {
+        var in_buf: [256]u8 = undefined;
+        var in = std.Io.File.stdin().readerStreaming(io, &in_buf);
+        return zinc.over_ssh.run(io, init.gpa, home, &in.interface, stdout, .{});
+    }
     if (std.mem.eql(u8, cmd, "stop")) return zinc.ctl.runStop(io, arena, zinc.running.target(io, arena, home), args[2..], stdout);
     if (std.mem.eql(u8, cmd, "pause") or std.mem.eql(u8, cmd, "resume")) return zinc.ctl.runPower(arena, zinc.running.target(io, arena, home), cmd[0] == 'p', args[2..], stdout);
 
