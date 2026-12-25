@@ -138,6 +138,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
         // harness only: an API turn renders exactly what the client sent (no prefetch)
         if (req.mode == .harness) {
             if (root.get("zinc_rounds")) |v| env.rounds = v == .bool and v.bool;
+            if (env.rounds) env.max_steps = rt.max_rounds;
             // the pages the client keeps have their numbers already
             if (root.get("zinc_next_source")) |v| if (v == .integer and v.integer > 0 and v.integer < 1 << 20) {
                 o.cites.base = @intCast(v.integer);

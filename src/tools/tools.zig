@@ -43,6 +43,7 @@ pub const Runtime = struct {
     reg: tool.Registry,
     env: tool.Env = .{},
     max_steps: usize = 8,
+    max_rounds: usize = 64, // for zinc, which keeps each step as it ends and shows it: Esc stops it, and the work behind them is not over
 };
 
 test {
