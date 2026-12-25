@@ -683,6 +683,7 @@ const Composer = struct {
         defer ar.deinit();
         const a = ar.allocator();
         var all: std.ArrayList([]const u8) = .empty;
+        _ = b.waiting.keep(&b.ed) catch false; // (one that is being changed: once, as it is now, and the draft it stands over)
         for (b.waiting.items.items) |x| if (x.what == .line) all.append(a, x.what.line.full(a) catch continue) catch return;
         if (b.kept) |l| all.append(a, l.full(a) catch "") catch return;
         const s = b.ed.full(a) catch "";
@@ -2900,4 +2901,18 @@ test "chat composer: clicks on a job whose text shows already open it anew, and 
     for (0..4) |_| for ([_]@FieldType(keys.Mouse, "what"){ .press, .release }) |w| try x.b.mouse(.{ .what = w, .x = 5, .y = @intCast(y) });
     try std.testing.expect(x.b.view != null and x.b.view.?.key.job);
     x.b.closeView();
+}
+
+test "chat composer: a waiting message that is being changed is there once when the chat ends, and so is the draft before it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    x.b.busy = true;
+    try x.keys_("first\r");
+    try x.keys_("half a draft");
+    try x.keys_("\x1b[A changed"); // Up: into the one that waits
+    try std.testing.expectEqualStrings("first changed", x.line());
+    x.b.unsent();
+    try std.testing.expectEqualStrings("first changed\nhalf a draft", x.c.leave.line);
 }
