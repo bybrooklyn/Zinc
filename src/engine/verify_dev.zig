@@ -155,6 +155,8 @@ pub const Verify = struct {
     /// The most tokens a round can verify: a rejected token's PLE ring slot must not
     /// have overwritten a kept one's.
     pub fn maxTokens(st: *const State) usize {
+        // the rounds' kernels have no MSL twins: a Mac decodes a token a step (tests skip at the kernel)
+        if (hal.metal and !@import("builtin").is_test) return 1;
         var n: usize = std.math.maxInt(usize);
         for (st.layers) |*ls| if (ls.ple) |ps| {
             n = @min(n, ps.ring.len / st.streams.len);
