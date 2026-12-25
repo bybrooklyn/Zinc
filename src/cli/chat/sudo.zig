@@ -269,13 +269,13 @@ pub const Live = struct {
         l.touched.store(shell_zig.ms(l.io), .release);
     }
 
-    /// sudo with these words, without a sound. `alone`: from a session of its own.
-    fn quiet(l: *const Live, words: []const []const u8, alone: bool) bool {
+    /// sudo with these words, without a sound. `by_itself`: from a session of its own.
+    fn quiet(l: *const Live, words: []const []const u8, by_itself: bool) bool {
         var ar: std.heap.ArenaAllocator = .init(l.gpa);
         defer ar.deinit();
         const a = ar.allocator();
         const own = std.mem.concat(a, []const u8, &.{ &.{l.real}, words }) catch return false;
-        const argv = if (alone) apart.always(a, own) catch return false else own;
+        const argv = if (by_itself) apart.always(a, own) catch return false else own;
         var child = std.process.spawn(l.io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
         const t = child.wait(l.io) catch return false;
         return t == .exited and t.exited == 0;
@@ -285,11 +285,8 @@ pub const Live = struct {
         return l.quiet(&.{ "-n", "-v" }, false);
     }
 
-    /// sudo asks for the password on the terminal, which is lent to it.
+    /// sudo asks for the password on the terminal, which is lent to it (Ctrl+C there is for sudo).
     pub fn prompt(l: *Live) bool {
-        const shutdown = @import("../../sys/shutdown.zig");
-        shutdown.deaf(true); // Ctrl+C there is for sudo
-        defer shutdown.deaf(false);
         const said = "\r\nsudo asks for your password now. Zinc does not see it. Ctrl+C leaves it.\r\n";
         const t_ = builtin.is_test; // (there the terminal is the pipe on which the test runner speaks)
         if (!t_) _ = c.write(1, said, said.len);
@@ -569,7 +566,8 @@ fn line(a: Allocator, io: std.Io, pid: i32) ![]const i32 {
 }
 
 fn status(a: Allocator, io: std.Io, pid: i32) !?struct { name: []const u8, parent: i32 } {
-    const s = std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "/proc/{d}/stat", .{pid}), a, .limited(4096)) catch return null;
+    var b: [1024]u8 = undefined;
+    const s = try a.dupe(u8, std.Io.Dir.cwd().readFile(io, try std.fmt.allocPrint(a, "/proc/{d}/stat", .{pid}), &b) catch return null);
     const from = (std.mem.indexOfScalar(u8, s, '(') orelse return null) + 1;
     const to = std.mem.lastIndexOfScalar(u8, s, ')') orelse return null;
     var it = std.mem.tokenizeScalar(u8, s[to + 1 ..], ' ');
