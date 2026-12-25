@@ -51,7 +51,8 @@ const Rig = struct {
     }
 
     fn command(r: *Rig, seen: *const sudo.Seen) sudo.Run {
-        return .{ .s = &r.h.k.sudo, .c = &r.h.k, .a = r.h.ar.allocator(), .sink = r.h.sink(), .door = undefined, .known = seen.known.items, .web = seen.web, .alone = !seen.on };
+        const known: []const []const []const u8 = if (seen.known) |k| k.items else &.{};
+        return .{ .s = &r.h.k.sudo, .c = &r.h.k, .a = r.h.ar.allocator(), .sink = r.h.sink(), .door = undefined, .known = known, .web = seen.web, .alone = !seen.on };
     }
 
     /// What `sudo` with these words gets back: its exit code, what Zinc says, what the program wrote.
@@ -96,7 +97,7 @@ test "sudo: what is free runs from the system's folders, the rest asks, and a no
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
-    var seen: sudo.Seen = .{ .a = r.h.ar.allocator() };
+    const seen: sudo.Seen = .{ .a = r.h.ar.allocator() };
     var x = r.command(&seen);
     const id = try r.ask(&x, &.{"id"});
     try testing.expectEqual(@as(u8, 3), id[0]); // its own exit code
@@ -131,8 +132,9 @@ test "sudo: words that were decided on before the command began are not asked ag
     try r.init();
     defer r.deinit();
     const a = r.h.ar.allocator();
-    var seen: sudo.Seen = .{ .a = a };
-    try seen.known.append(a, &.{ "systemctl", "stop", "x" });
+    var known: std.ArrayList([]const []const u8) = .empty;
+    const seen: sudo.Seen = .{ .a = a, .known = &known };
+    try known.append(a, &.{ "systemctl", "stop", "x" });
     var x = r.command(&seen);
     // a script that says the same first has not been decided on, and its no is not the command's
     _ = try r.from(&x, &.{ "systemctl", "stop", "x" }, false, r.h.tmp.dir.handle);
@@ -265,8 +267,9 @@ test "sudo: with /sudo off the yes is for the command, not for what a program of
     try r.init();
     defer r.deinit();
     const a = r.h.ar.allocator();
-    var seen: sudo.Seen = .{ .a = a, .on = false };
-    try seen.known.append(a, &.{ "tee", "x" });
+    var known: std.ArrayList([]const []const u8) = .empty;
+    const seen: sudo.Seen = .{ .a = a, .on = false, .known = &known };
+    try known.append(a, &.{ "tee", "x" });
     var x = r.command(&seen);
     _ = try r.ask(&x, &.{ "tee", "x" });
     _ = try r.ask(&x, &.{"id"}); // (its words were not to be seen before; it is of the free ones)

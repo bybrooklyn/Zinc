@@ -684,15 +684,12 @@ pub const Coder = struct {
             const plain = std.mem.startsWith(u8, x.why, sudo_zig.alone) or std.mem.startsWith(u8, x.why, sudo_zig.later);
             const reason = if (root.any and plain and root.why.len > 0) root.why else x.why;
             var hot_at = c.where(!outside);
-            var other = root; // (it is asked about other commands: what those have in them is not this one's)
-            if (hot_at.sudo != null) {
-                other.known = .empty;
-                hot_at.sudo = &other;
-            }
+            var other = root; // (it asks about other commands: what those have in them is not this one's)
+            if (hot_at.sudo != null) hot_at.sudo = &other;
             const h: hot.Hot = if (x.why.len > 0 and shown.ptr == cmd.ptr) try hot.find(a, &hot_at, cmd, outside) else .{};
             switch (try c.question(a, "run_command", .{
                 .ask = if (root.any) "Run this as root?" else h.title,
-                .why = if (h.why.len > 0 and !root.any) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason,
+                .why = if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason,
                 .yes = if (root.any) "Yes" else "",
                 .no = if (root.any) "No" else "",
                 .then = if (once_root) "sudo asks for your password then" else "",
@@ -763,10 +760,11 @@ pub const Coder = struct {
         // here, and a package manager is not cut off after two minutes
         const rooting = rooted and outside and c.sudo.on != null;
         const run_: ?*sudo_zig.Run = if (rooting) blk: {
-            root.known = .empty; // only of this command, and only what has been decided on by now
+            var decided: std.ArrayList([]const []const u8) = .empty; // what has been, by now
+            root.known = &decided;
             _ = try rules.outside(a, &c.where(false), cmd);
             c.root = null;
-            const x = sudo_zig.Run.open(&c.sudo, c, a, sink, &root) catch |e| return bad(a, "run_command", @errorName(e));
+            const x = sudo_zig.Run.open(&c.sudo, c, a, sink, &root, decided.items) catch |e| return bad(a, "run_command", @errorName(e));
             opts.aid = x.aid() catch |e| {
                 _ = x.close() catch "";
                 return e;

@@ -340,7 +340,7 @@ pub const Run = struct {
 
     const Root = struct { req: door_zig.Request, pid: std.c.pid_t, name: []const u8, hurt: u8 = 0, since: i64 = 0 };
 
-    pub fn open(s: *Sudo, k: *Coder, a: Allocator, sink: Sink, seen: *const rules_sudo.Seen) !*Run {
+    pub fn open(s: *Sudo, k: *Coder, a: Allocator, sink: Sink, seen: *const rules_sudo.Seen, known: []const []const []const u8) !*Run {
         if (win) return error.Unsupported;
         const io = k.project.io;
         var r: [8]u8 = undefined;
@@ -350,7 +350,7 @@ pub const Run = struct {
         // (never the program of the tests: as `sudo` it would run them all)
         const self = if (builtin.is_test) standIn() orelse return error.Unsupported else os.selfExe(&b) orelse return error.FileNotFound;
         const x = try a.create(Run);
-        x.* = .{ .s = s, .c = k, .a = a, .sink = sink, .known = seen.known.items, .web = seen.web, .alone = !seen.on, .door = undefined };
+        x.* = .{ .s = s, .c = k, .a = a, .sink = sink, .known = known, .web = seen.web, .alone = !seen.on, .door = undefined };
         const name = try std.fmt.allocPrint(a, "zinc-sudo-{x}", .{r});
         x.door = door_zig.Door.open(a, io, try std.fs.path.join(a, &.{ top, name }), self) catch try door_zig.Door.open(a, io, try std.fs.path.join(a, &.{ "/tmp", name }), self);
         return x;

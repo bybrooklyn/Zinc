@@ -33,7 +33,7 @@ pub const Seen = struct {
     any: bool = false, // there is a sudo in it
     never: []const u8 = "", // why one of them cannot run
     why: []const u8 = "", // the first reason to ask that it would have with /sudo on, too
-    known: std.ArrayList([]const []const u8) = .empty, // the ones whose words stand there as they are
+    known: ?*std.ArrayList([]const []const u8) = null, // the ones whose words stand there as they are (in the arena of the check)
 };
 
 pub const off = "It runs with the rights of root.";
@@ -328,7 +328,7 @@ pub fn verdict(c: *rules.Ctx, w: []const Word) Allocator.Error!rules.Verdict {
             return .{ .ask = x };
         },
         .nothing => return if (s.on) .run else .{ .ask = alone },
-        .free, .ask => try s.known.append(c.a, argv.items),
+        .free, .ask => if (s.known) |k| try k.append(c.a, argv.items),
     }
     if (try asks(c.a, p.kind, s.web)) |x| {
         if (s.why.len == 0) s.why = x;
