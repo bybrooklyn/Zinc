@@ -50,17 +50,19 @@ const Allocator = std.mem.Allocator;
 
 /// Sent with every request, byte for byte the same: the prompt's start stays cached.
 /// `run`: where the sandbox works (shell.zig); `user`: somebody is there to ask (ask.zig);
-/// `skill`: there are skills to load; `far`: a provider's model reads them.
-pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false }) []const u8 {
+/// `skill`: there are skills to load; `far`: a provider's model reads them; `symbol`: the user has a
+/// language server for this project (servers.zig).
+pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false, symbol: bool = false }) []const u8 {
     const all = comptime blk: {
-        var out: [16][]const u8 = undefined;
+        @setEvalBranchQuota(20_000);
+        var out: [32][]const u8 = undefined;
         for (&out, 0..) |*o, i| {
-            const w: @TypeOf(with) = @bitCast(@as(u4, i));
-            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("subagent.zig").json_far else @import("subagent.zig").json) ++ (if (w.run) "," ++ run_json ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
+            const w: @TypeOf(with) = @bitCast(@as(u5, i));
+            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("subagent.zig").json_far else @import("subagent.zig").json) ++ (if (w.run) "," ++ run_json ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.symbol) "," ++ servers.json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
         }
         break :blk out;
     };
-    return all[@as(u4, @bitCast(with))];
+    return all[@as(u5, @bitCast(with))];
 }
 
 const mac = @import("builtin").os.tag == .macos;
@@ -68,7 +70,7 @@ const win = @import("builtin").os.tag == .windows;
 pub const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
-pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice", "memory" };
+pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice", "memory", "symbol" };
 
 const skill_json =
     \\{"type":"function","function":{"name":"skill","description":"Load a skill: its instructions, and leave to read its folder.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
@@ -135,6 +137,8 @@ pub const Coder = struct {
     rest: []const Call = &.{}, // the calls of this reply after the one that runs
     checks: check.State = .{},
     servers: servers.Pool = .{},
+    lsp: bool = false, // /config lets them look
+    symbol: ?bool = null, // whether their tool is offered: that does not change in a chat, the prompt begins with it
     behind: Behind = .{}, // what commands in the background do to files, for /undo
     peek: shell_zig.Peek = .{}, // what the command that runs prints (display.zig)
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
@@ -438,6 +442,7 @@ pub const Coder = struct {
         if (std.mem.eql(u8, x.name, "memory")) return @import("memory_tool.zig").call(c, a, o, sink);
         if (std.mem.eql(u8, x.name, "search")) return if (c.bare()) c.ground.?.search(c, a, o, sink) else @import("../../tools/search_out.zig").call(a, c.project, o, .{ .f = sink.stop, .ctx = sink.ctx });
         if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
+        if (std.mem.eql(u8, x.name, servers.name)) return servers.ask(c, a, o, sink);
         if (c.plugins.tool(x.name)) |t| {
             return switch (try ofPlugin(a, t, o)) {
                 .run => |q| {

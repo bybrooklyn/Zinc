@@ -33,7 +33,7 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
     const sum = std.mem.trimEnd(u8, tools.flat(a, sum_), ".");
     var d: Deed = .{ .line = sum, .bad = !ok, .ran = ok };
     const edits = is(tool, "edit_file") or is(tool, "write_file");
-    for ([_]struct { []const u8, Kind }{ .{ "read_file", .read }, .{ "search", .searched }, .{ "web_search", .web }, .{ "fetch_url", .opened }, .{ "background", .waited }, .{ "skill", .skill }, .{ "memory", .noted }, .{ "ask_user", .asked }, .{ @import("advice.zig").name, .advice }, .{ "run_command", .refused } }) |k| {
+    for ([_]struct { []const u8, Kind }{ .{ "read_file", .read }, .{ "search", .searched }, .{ "symbol", .searched }, .{ "web_search", .web }, .{ "fetch_url", .opened }, .{ "background", .waited }, .{ "skill", .skill }, .{ "memory", .noted }, .{ "ask_user", .asked }, .{ @import("advice.zig").name, .advice }, .{ "run_command", .refused } }) |k| {
         if (is(tool, k[0])) d.kind = k[1];
     }
     if (d.kind == .asked and args == .object) if (args.object.get("questions")) |q| if (q == .array) {

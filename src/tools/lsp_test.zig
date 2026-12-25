@@ -56,6 +56,25 @@ pub const script =
     \\    elif me == 'textDocument/didClose': files.pop(p['textDocument']['uri'], None)
     \\    elif me is None and m.get('id') == 'q1' and m.get('result') != [None, None]: sys.exit(4)
     \\    elif me is None and m.get('id') == 9 and m['result']['applied']: sys.exit(5)
+    \\    elif me in ('workspace/symbol', 'textDocument/definition', 'textDocument/references', 'textDocument/hover', 'textDocument/rename', 'textDocument/documentSymbol'):
+    \\        import re, glob
+    \\        def spots(n):
+    \\            return [('file://' + f, i, x.start(), l) for f in sorted(glob.glob(root + '/*.[ch]')) for i, l in enumerate(open(f).read().split('\n')) for x in re.finditer(r'\b' + re.escape(n) + r'\b', l)]
+    \\        def at(s, n): return {'uri': s[0], 'range': {'start': {'line': s[1], 'character': s[2]}, 'end': {'line': s[1], 'character': s[2] + len(n)}}}
+    \\        r = None
+    \\        if me == 'workspace/symbol': n = p['query']; r = [{'name': n + '()', 'kind': 12, 'location': at(s, n)} for s in spots(n) if s[3].startswith('int ')][:1]
+    \\        elif me == 'textDocument/documentSymbol': r = [{'name': m2.group(1), 'kind': 12, 'range': {'start': {'line': i, 'character': 0}, 'end': {'line': i, 'character': 9}}} for i, l in enumerate(files[p['textDocument']['uri']].split('\n')) for m2 in [re.match(r'int (\w+)', l)] if m2]
+    \\        else:
+    \\            u, q = p['textDocument']['uri'], p['position']; l = open(u[7:]).read().split('\n')[q['line']]; n = re.match(r'\w+', l[q['character']:]).group(0)
+    \\            if me == 'textDocument/definition': r = at(spots(n)[0], n)
+    \\            elif me == 'textDocument/references': r = [at(s, n) for s in spots(n)]
+    \\            elif me == 'textDocument/hover': r = {'contents': {'kind': 'plaintext', 'value': 'int ' + n + '()'}}
+    \\            elif n == 'fixed': say({'jsonrpc': '2.0', 'id': m['id'], 'error': {'code': -32602, 'message': 'Cannot rename: it is fixed'}}); continue
+    \\            else:
+    \\                c = {}
+    \\                for s in spots(n): c.setdefault(s[0], []).append({'range': at(s, n)['range'], 'newText': p['newName']})
+    \\                r = {'changes': c}
+    \\        say({'jsonrpc': '2.0', 'id': m['id'], 'result': r})
     \\    elif me == 'shutdown': say({'jsonrpc': '2.0', 'id': m['id'], 'result': None})
     \\    elif me == 'exit': sys.exit(0)
     \\
@@ -192,4 +211,31 @@ test "lsp: a server that nobody needs any more ends by itself" {
     _ = try r.news(try r.change("a.c", "int a;\n"));
     for (0..600) |_| if (!r.k.done.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
     try testing.expect(r.k.done.load(.acquire) and r.k.idle and r.k.why.len == 0);
+}
+
+test "lsp: a name is found, and asked about by its place" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init("", 60_000);
+    defer r.deinit();
+    const a = r.ar.allocator();
+    const T = struct { @import("lsp_ask.zig").Ask, bool, []const u8 };
+    for ([_]T{
+        .{ .{ .do = .definition, .name = "two" }, true, "main.c:2-2\nint x = two();" }, // (the stand-in takes the first there is)
+        .{ .{ .do = .references, .name = "shop::two()" }, true, "2 lines in 2 files\nmain.c:2: int x = two();\nshop.h:2: int two();" },
+        .{ .{ .do = .hover, .name = "two", .path = try r.at("shop.h") }, true, "shop.h:2\nint two()" },
+        .{ .{ .do = .symbols, .name = "", .path = try r.at("shop.h") }, true, "1-1 function one\n2-2 function two" },
+        .{ .{ .do = .symbols, .name = "one" }, true, "shop.h:1: function one()" },
+        .{ .{ .do = .hover, .name = "nothing" }, false, "The language server knows no nothing. search finds it as text." },
+    }) |t| {
+        const got = (try r.k.question(a, t[0], 20_000, null, undefined)).?;
+        try testing.expectEqualStrings(t[2], got.text);
+        try testing.expectEqual(t[1], got.ok);
+    }
+    const n = (try r.k.question(a, .{ .do = .rename, .name = "two", .to = "three" }, 20_000, null, undefined)).?;
+    try testing.expect(n.ok and n.edits.len == 2);
+    try testing.expectEqualStrings("int one();\nint three();\n", n.edits[1].after);
+    // a question that nobody waits for, and one to a server that is gone
+    try testing.expect(try r.k.question(a, .{ .do = .hover, .name = "two" }, 0, null, undefined) == null);
+    try testing.expect((try r.k.question(a, .{ .do = .hover, .name = "one" }, 20_000, null, undefined)).?.ok);
 }

@@ -733,7 +733,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   without a question, but for Godot, which opens the whole project. In Manual `cargo`, `go` and `tsc` run
   only when that command is allowed for good. One that was slow twice is left alone.
 
-### Language servers (off; `ZINC_LSP=1` turns them on, to compare)
+### Language servers (off; `/config` or `ZINC_LSP=1` turns them on)
 
 - With the first change to a file of its language the user's own server starts (tools/lsp.zig, chat/servers.zig):
   rust-analyzer, clangd, zls, gopls, tsgo or typescript-language-server, basedpyright, pyright or ty,
@@ -761,6 +761,14 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   and its first `cargo check` some 900 MB more. So for Rust it reckons with 600 MB and 8 for each crate in
   Cargo.lock, and starts without the compiler when that does not fit too: then it finds no borrowing errors.
   The step says once why one did not start. (On a Mac nothing enforces the limit.)
+- `symbol` is a tool of the model's: where a name is declared, every use of it, its type and comment, what a
+  file declares, and a rename (tools/lsp_ask.zig). It takes names, as a model has no column numbers. It is offered from
+  a chat's start when the user has a server for a language of the project, and costs 150 tokens. clangd and zls know
+  the uses of a name only in files that they were shown, so up to 40 files that have it in their text are shown to them
+  first. A rename goes the way of `edit_file`: `/undo` takes it back, Manual asks once with all the changes, and
+  the answer names the files where the word still stands.
+- `/config` has them under "Language servers": which are found, and for each other language how to get one.
+  `ZINC_LSP=0` and `1` weigh more than that. The tool comes with the next chat, the look at changes at once.
 - One per language and root (the outermost folder with a `Cargo.toml`, `compile_commands.json`, ...), three at
   the most. It ends after ten minutes without a change and with the chat. One that falls over is started once
   more, one that ran out of memory is not.
