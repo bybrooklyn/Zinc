@@ -130,14 +130,9 @@ test "paged tier: what is about to be used is read by other threads, once, and i
     _ = xpaged.apply(t, p, t.layers[0].gu.len + 5, true);
     t.soon(t.layers[1]);
     try done(t.ahead.?, t.layers[0].gu.len * size);
-    // guesses: only what is not there, once, and its use then finds it there
-    t.ahead.?.guess(&.{ @intCast(t.layers[0].gu.len + 5), 3, 4 });
-    try done(t.ahead.?, (t.layers[0].gu.len + 2) * size);
-    try testing.expectEqual(@as(u64, 2), t.ahead.?.guessed.load(.monotonic));
-    t.note(t.layers[0], &.{ 3, 4 });
     for (0..2) |_| t.soon(t.layers[1]);
     t.note(t.layers[0], &.{1});
-    try done(t.ahead.?, (t.layers[0].gu.len + 3) * size);
+    try done(t.ahead.?, (t.layers[0].gu.len + 1) * size);
 }
 
 test "paged tier: a prompt's experts are taken in memory first, and the result is the same" {
@@ -254,8 +249,6 @@ test "paged tier: tokens as without it, and what it gave back is out of memory" 
     xtier.current = t;
     defer xtier.current = null;
     t.ahead = @import("xahead.zig").Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
-    @import("xguess.zig").n = 2;
-    defer @import("xguess.zig").n = null;
     p.cap = 2 * t.expert_bytes[0];
     t.setBudget(t.total / 3);
     var got: [12]u32 = undefined;
