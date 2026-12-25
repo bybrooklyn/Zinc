@@ -1,8 +1,9 @@
 //! Warm run_code shells (docs/29): per conversation one persistent bash (and lazily one
 //! python) inside a single bwrap, so cwd/env/vars survive between calls and a call costs
 //! a pipe round-trip, not a fresh scope+bwrap+interpreter. Each command ends with a
-//! random sentinel line carrying its exit code. One spare bash is kept ready (bound to a
-//! workspace at launch, so prepare() during a turn's generation is what hides the spawn).
+//! random sentinel line carrying its exit code. prepare() starts the bash while the turn is
+//! still being generated, which hides the spawn. None is kept in reserve: a shell is bound to
+//! its workspace at launch, so it could only ever serve the conversation that has one already.
 //! Every shell gets its own scope (`systemd-run --user --scope` with the one-shot limits:
 //! bwrap is the scope leader, so the shell starts INSIDE the cgroup — no post-spawn join
 //! can fail open. A shell whose scope cannot be proven fails to the one-shot run.)
@@ -10,7 +11,7 @@
 //! charged per command from the cgroup's cpu.stat; leftover children are killed after each
 //! command. A command that times out, blows its charge or kills its shell: the shell dies
 //! whole (its namespace goes with bwrap) and is replaced. Shells idle 10 min, and shells
-//! past the cap (4 live + 1 spare), are closed.
+//! past the cap (4), are closed.
 //!
 //! bwrap's --die-with-parent fires when the spawning THREAD dies, and turns run on
 //! detached connection threads, so every shell is spawned by one long-lived pool thread:
@@ -30,7 +31,6 @@ pub const max_live = 4;
 pub const idle_ms: i64 = 10 * 60 * 1000; // Pool.idle_ms default (kept for callers/tests)
 pub const Stats = struct {
     live: usize = 0,
-    spare: bool = false,
     spawns: u64 = 0,
     runs: u64 = 0,
     hits: u64 = 0, // runs a running shell served (no spawn inside the call)
@@ -59,7 +59,7 @@ const Shell = struct {
     /// that left the shell clean, paired with `idle_since_ms`: growth since then
     /// means something worked while idle (C2). Not refreshed by a use that
     /// found the shell already over budget, nor by a shell with no sample yet
-    /// (spare / just-spawned): see execShell and idleCpuGrew.
+    /// (just spawned): see execShell and idleCpuGrew.
     idle_cpu0: ?u64 = null,
     /// `nowMs` when `idle_cpu0` was sampled (end of last command, or last
     /// idle observation). Gap CPU is accumulated in `idle_cpu_accum` across
@@ -72,7 +72,7 @@ const Shell = struct {
 /// One spawn queued on the pool's spawner thread. `key`/`work` are the pool's dupes;
 /// ownership: a sync waiter frees the whole request after `done`, the spawner frees
 /// everything for an async one.
-const Mode = enum { sync_live, async_live, async_spare };
+const Mode = enum { sync_live, async_live };
 const SpawnReq = struct {
     mode: Mode,
     key: []u8,
@@ -88,8 +88,6 @@ pub const Pool = struct {
     mutex: std.Io.Mutex = .init,
     cond: std.Io.Condition = .init,
     shells: std.ArrayList(*Shell) = .empty,
-    spare: ?*Shell = null,
-    spare_queued: bool = false,
     spawns: u64 = 0,
     runs: u64 = 0,
     hits: u64 = 0,
@@ -97,6 +95,7 @@ pub const Pool = struct {
     // the spawner thread (spawns every shell; see the header)
     spawn_thread: ?std.Thread = null,
     spawn_queue: std.ArrayList(*SpawnReq) = .empty,
+    spawning: ?*SpawnReq = null, // the one it works on, without the lock
     spawner_stop: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) Pool {
@@ -124,26 +123,18 @@ pub const Pool = struct {
             }
             if (p.spawn_queue.items.len == 0) break; // stop requested
             const req = p.spawn_queue.swapRemove(0);
+            p.spawning = req;
             p.mutex.unlock(p.io);
-            if (p.doSpawn(req)) |s| {
-                p.mutex.lockUncancelable(p.io);
-                if (req.mode == .async_spare) {
-                    p.spare_queued = false;
-                    if (p.spare == null) p.spare = s else destroyShell(p, s);
-                } else p.shells.append(p.gpa, s) catch destroyShell(p, s);
-                req.done = true;
-                p.cond.broadcast(p.io);
-            } else |_| {
-                p.mutex.lockUncancelable(p.io);
-                if (req.mode == .async_spare) p.spare_queued = false;
-                req.done = true;
-                p.cond.broadcast(p.io);
-            }
+            const made: ?*Shell = p.doSpawn(req) catch null;
+            p.mutex.lockUncancelable(p.io);
+            if (made) |s| p.shells.append(p.gpa, s) catch destroyShell(p, s);
+            p.spawning = null;
+            req.done = true;
+            p.cond.broadcast(p.io);
             if (req.mode != .sync_live) freeSpawnReq(p, req);
         }
         // stop: fail anything still queued without spawning it
         for (p.spawn_queue.items) |req| {
-            if (req.mode == .async_spare) p.spare_queued = false;
             req.done = true;
             if (req.mode != .sync_live) freeSpawnReq(p, req);
         }
@@ -158,7 +149,7 @@ pub const Pool = struct {
     }
 
     /// Queue a spawn on the spawner thread. Sync: waits for it (still queueing our own
-    /// run_code). Async (the spare): returns at once.
+    /// run_code). Async: returns at once.
     fn requestSpawn(p: *Pool, mode: Mode, key: []const u8, work: []const u8, kind: Kind, limits: Limits) ?*SpawnReq {
         if (!p.ensureSpawner()) return null;
         const req = p.gpa.create(SpawnReq) catch return null;
@@ -190,7 +181,6 @@ pub const Pool = struct {
         p.mutex.lockUncancelable(p.io);
         for (p.shells.items) |s| destroyShell(p, s);
         p.shells.deinit(p.gpa);
-        if (p.spare) |s| destroyShell(p, s);
         p.spawn_queue.deinit(p.gpa);
         p.mutex.unlock(p.io);
     }
@@ -203,13 +193,12 @@ pub const Pool = struct {
         p.mutex.lockUncancelable(p.io);
         defer p.mutex.unlock(p.io);
         for (p.shells.items) |s| stopShellScope(p, s);
-        if (p.spare) |s| stopShellScope(p, s);
     }
 
     pub fn stats(p: *Pool) Stats {
         p.mutex.lockUncancelable(p.io);
         defer p.mutex.unlock(p.io);
-        return .{ .live = p.shells.items.len, .spare = p.spare != null, .spawns = p.spawns, .runs = p.runs, .hits = p.hits };
+        return .{ .live = p.shells.items.len, .spawns = p.spawns, .runs = p.runs, .hits = p.hits };
     }
 
     fn nowMs(p: *Pool) i64 {
@@ -219,6 +208,14 @@ pub const Pool = struct {
     fn find(p: *Pool, key: []const u8, kind: Kind) ?*Shell {
         for (p.shells.items) |s| if (s.kind == kind and std.mem.eql(u8, s.key, key)) return s;
         return null;
+    }
+
+    /// Whether one for `key` was asked for and is not there yet (lock held). Who needs it waits for
+    /// it: a second one would only take a place, and close another conversation's shell.
+    fn coming(p: *Pool, key: []const u8, kind: Kind) bool {
+        if (p.spawning) |q| if (q.kind == kind and std.mem.eql(u8, q.key, key)) return true;
+        for (p.spawn_queue.items) |q| if (q.kind == kind and std.mem.eql(u8, q.key, key)) return true;
+        return false;
     }
 
     /// A shell whose bwrap is dead (pidfd readable): the connection thread that spawned
@@ -243,11 +240,6 @@ pub const Pool = struct {
             }
             i += 1;
         }
-        if (p.spare) |s| if (!p.shellAlive(s)) {
-            destroyShell(p, s);
-            p.spare = null;
-            dropped += 1;
-        };
         return dropped;
     }
 
@@ -258,28 +250,6 @@ pub const Pool = struct {
         defer freeSpawnReq(p, req);
         for (p.shells.items) |s| if (std.mem.eql(u8, s.key, key) and s.kind == kind) return s;
         return null;
-    }
-
-    /// Async spare (lock held): queue it; the spawner fills `spare` when done. Guarded:
-    /// at most one spare, and only under the live cap. (Unguarded, every harness tool
-    /// turn spawned and destroyed a spare.)
-    fn refillSpareLocked(p: *Pool, key: []const u8, work: []const u8, limits: Limits) void {
-        if (p.spare != null or p.liveCount() >= max_live + 1 or p.spare_queued) return;
-        p.spare_queued = true;
-        if (p.requestSpawn(.async_spare, key, work, .bash, limits) == null) p.spare_queued = false; // not queued: allow the next try
-    }
-
-    /// The shell's stored workspace is its realpath (bound at launch); compare likewise.
-    fn sameWork(p: *Pool, work: []const u8, stored: []const u8) bool {
-        if (std.mem.eql(u8, work, stored)) return true;
-        var arena = std.heap.ArenaAllocator.init(p.gpa);
-        defer arena.deinit();
-        const real = std.Io.Dir.cwd().realPathFileAlloc(p.io, work, arena.allocator()) catch return false;
-        return std.mem.eql(u8, real, stored);
-    }
-
-    fn liveCount(p: *Pool) usize {
-        return p.shells.items.len + @intFromBool(p.spare != null);
     }
 
     /// Evict the least-recently-used idle shell (lock held); false: none idle.
@@ -300,7 +270,7 @@ pub const Pool = struct {
         s.last_used_ms = p.nowMs();
     }
 
-    /// Close shells idle past `p.idle_ms` as of `now` (the spare too) and dead shells.
+    /// Close shells idle past `p.idle_ms` as of `now` and dead shells.
     /// Lock held.
     fn reapIdleLocked(p: *Pool, now: i64) void {
         _ = p.dropDeadLocked();
@@ -314,10 +284,6 @@ pub const Pool = struct {
             }
             i += 1;
         }
-        if (p.spare) |s| if (!s.busy and (now - s.last_used_ms > p.idle_ms or p.idleCpuGrew(s))) {
-            destroyShell(p, s);
-            p.spare = null;
-        };
     }
 
     pub fn reapIdleAt(p: *Pool, now: i64) void {
@@ -334,27 +300,9 @@ pub const Pool = struct {
         p.mutex.lockUncancelable(p.io);
         defer p.mutex.unlock(p.io);
         _ = p.dropDeadLocked();
-        if (p.find(key, .bash) != null) {
-            p.refillSpareLocked(key, work, limits);
-            return;
-        }
-        var promoted = false;
-        if (p.shells.items.len < max_live) {
-            if (p.spare) |sp| if (!sp.busy and p.shellAlive(sp) and !p.idleCpuGrew(sp) and p.sameWork(work, sp.work)) {
-                p.spare = null;
-                p.shells.append(p.gpa, sp) catch {
-                    p.spare = sp;
-                    return;
-                };
-                promoted = true;
-            };
-            if (!promoted) _ = p.requestSpawn(.async_live, key, work, .bash, limits);
-        } else {
-            // pool full: evict the least-recently-used idle shell for this key's
-            _ = p.evictLruLocked();
-            if (p.shells.items.len < max_live) _ = p.requestSpawn(.async_live, key, work, .bash, limits);
-        }
-        p.refillSpareLocked(key, work, limits);
+        if (p.find(key, .bash) != null or p.coming(key, .bash)) return;
+        if (p.shells.items.len >= max_live) _ = p.evictLruLocked(); // the longest unused gives way
+        if (p.shells.items.len < max_live) _ = p.requestSpawn(.async_live, key, work, .bash, limits);
     }
 
     /// Run `code` in `key`'s warm shell at `work`; falls back to a one-shot sandbox run
@@ -388,7 +336,6 @@ pub const Pool = struct {
     fn runOnce(p: *Pool, a: std.mem.Allocator, key: []const u8, work: []const u8, kind: Kind, code: []const u8, limits: Limits, emit: ?Emit, emit_cap: usize) ?ExecOut {
         p.reapIdleAt(p.nowMs());
         var sh: ?*Shell = null;
-        var promoted = false;
         p.mutex.lockUncancelable(p.io);
         _ = p.dropDeadLocked();
         if (p.find(key, kind)) |s| if (!s.busy and p.idleCpuGrew(s)) {
@@ -396,6 +343,8 @@ pub const Pool = struct {
             destroyShell(p, s);
             _ = p.dropDeadLocked();
         };
+        const waited = p.find(key, kind) == null and p.coming(key, kind);
+        if (waited) while (p.coming(key, kind)) p.cond.waitUncancelable(p.io, &p.mutex);
         const listed = p.find(key, kind) != null;
         if (p.find(key, kind)) |s| if (!s.busy) {
             sh = s;
@@ -404,20 +353,7 @@ pub const Pool = struct {
             p.mutex.unlock(p.io);
             return null;
         }
-        if (sh == null and kind == .bash and p.spare != null and !p.spare.?.busy and p.shells.items.len < max_live) {
-            const sp = p.spare.?;
-            if (p.shellAlive(sp) and !p.idleCpuGrew(sp) and p.sameWork(work, sp.work)) {
-                p.spare = null;
-                p.shells.append(p.gpa, sp) catch {
-                    p.spare = sp;
-                };
-                if (p.spare == null) {
-                    sh = sp;
-                    promoted = true;
-                }
-            }
-        }
-        const fresh = sh == null; // spawned inside this call: not a hit
+        const fresh = waited or sh == null; // spawned inside this call: not a hit
         if (sh == null and p.shells.items.len >= max_live) _ = p.evictLruLocked();
         if (sh == null and p.shells.items.len < max_live) {
             sh = p.spawnSyncLocked(key, work, kind, limits);
@@ -434,7 +370,6 @@ pub const Pool = struct {
         p.touch(shell);
         p.runs += 1;
         if (!fresh) p.hits += 1;
-        if (promoted) p.refillSpareLocked(key, work, limits);
         p.mutex.unlock(p.io);
         const alive = p.shellAlive(shell);
         const out = if (alive) execShell(p, shell, a, code, limits, emit, emit_cap) else failed(a);

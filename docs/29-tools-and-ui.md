@@ -105,9 +105,9 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   persistent warm shell (bash; python lazily) in a single bwrap (src/tools/warm.zig):
   cwd, env and variables persist between calls, each command ends at a random sentinel
   with its exit code, and a timed-out or dead shell is killed and replaced. Calls cost a
-  pipe round-trip (~2 ms), not a fresh scope+bwrap+interpreter. One spare warm bash is
-  kept ready (prepared at a harness turn's start, refilled after use); shells idle
-  10 min or past the cap (4 live + 1 spare) are closed, evicting the
+  pipe round-trip (~2 ms), not a fresh scope+bwrap+interpreter. The bash is
+  started at a harness turn's start, while the model still writes, one for a
+  conversation; shells idle 10 min or past the cap (4) are closed, evicting the
   least-recently-used when full. Warm shells serve harness turns only (turn_mode
   .harness); /v1 API turns and no-conversation calls take the one-shot path.
   Each shell gets its own `systemd-run --user --scope` (the one-shot limits:
@@ -129,8 +129,10 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   process_vm_*, kexec, modules, userfaultfd and the like; clone3 gets ENOSYS (glibc falls back
   to clone); other ABIs (x32, i386) are killed. Workspace quota 1 GiB: a run may write files up
   to what is left (RLIMIT_FSIZE per file); once the workspace is at the quota, runs get
-  RLIMIT_FSIZE 0 (deleting still works) and the result says so. A single run can still go past
-  it with many files (checked after the run); uploads are not counted against it.
+  RLIMIT_FSIZE 0 (deleting still works) and the result says so. A run that goes past
+  it with many files is stopped: the workspace is measured while it runs, every 50 ms, or
+  less often where that takes long (8 times what it took, 2 s at most); past 100,000 files
+  the disk's free space is the measure. Uploads are not counted against it.
 - `read_file {name, offset?, limit?}`: an attached file or a workspace file, by lines/pages.
 - `search_files {query}`: only when attached documents are too large for the context (RAG).
 - `run_code`, `fetch_url`, `read_file` and `search_files` also take an optional `description`
