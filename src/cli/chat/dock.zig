@@ -163,7 +163,8 @@ pub const Dock = struct {
     at_col: usize = 0,
     hidden: bool = false, // the cursor
     empty: bool = false, // nothing was written since Ctrl+L
-    fresh: bool = true, // the text's place is at the start of a row
+    fresh: bool = true, // the text's place is at the start of a row, once all that waits is written
+    ended: bool = true, // and as it stands now
     scr: ?screen.Screen = null, // the conversation, when it has a screen of its own
     over: ?*Sheet = null, // what shows instead of it: a subagent's work (pane.zig)
     held: bool = false, // much is on its way: drawn once it is all there (`hold`)
@@ -177,6 +178,7 @@ pub const Dock = struct {
     anew: bool = false, // nothing on the screen is counted on: all of it at once
     drawn_at: i64 = 0, // the text, the last time
     pend: std.ArrayList(u8) = .empty,
+    seen: usize = 0, // of `pend`: whole, and looked at. While a chat is opened megabytes can wait there
     past: std.ArrayList(u8) = .empty, // for the terminal itself: a picture's data
     o: std.ArrayList(u8) = .empty,
     pen: Pen = .{},
@@ -252,6 +254,7 @@ pub const Dock = struct {
         } else if (to) {
             d.print("\x1b[?25h\x1b8\x1b[0m{s}\x1b7\x1b[r\x1b8\r\x1b[J", .{if (d.fresh) "" else "\n"});
             d.fresh = true;
+            d.ended = true;
         } else {
             d.addN('\n', d.h);
             d.region();
@@ -308,15 +311,21 @@ pub const Dock = struct {
 
     /// Take what came, up to its last whole character and escape sequence.
     fn take(d: *Dock) void {
-        const n = whole(d.pend.items);
-        if (n == 0) return;
-        if (lastShown(d.pend.items[0..n])) |b| d.fresh = b == '\n';
+        const n = whole(d.pend.items[d.seen..]) + d.seen;
+        if (n == d.seen) return;
+        if (lastShown(d.pend.items[d.seen..n])) |b| d.fresh = b == '\n';
+        d.seen = n;
         if (d.scr) |*x| {
             x.add(d.pend.items[0..n], &d.past) catch {};
-            d.pend.replaceRangeAssumeCapacity(0, n, &.{});
+            d.took(n);
         }
         if (d.far and !d.stale) term.ring();
         d.stale = true;
+    }
+
+    fn took(d: *Dock, n: usize) void {
+        d.pend.replaceRangeAssumeCapacity(0, n, &.{});
+        d.seen -|= n;
     }
 
     /// What came for another text than the conversation. The caller holds the lock.
@@ -374,7 +383,8 @@ pub const Dock = struct {
             d.print("\x1b8", .{});
             if (d.mono) Style.plainOf(d.gpa, &d.o, d.pend.items[0..n]) catch {} else d.print("{s}", .{d.pend.items[0..n]});
             d.print("\x1b7", .{});
-            d.pend.replaceRangeAssumeCapacity(0, n, &.{});
+            d.took(n);
+            d.ended = d.fresh;
             d.pen = .{ .mono = d.mono };
         }
         d.close(at, from, false);
@@ -419,6 +429,7 @@ pub const Dock = struct {
         d.w.end = 0;
         d.take();
         d.pend.clearRetainingCapacity();
+        d.seen = 0;
         const now = if (d.scr) |*s| s else return null;
         var new = x orelse screen.Screen{ .gpa = d.gpa, .th = now.th, .max = now.max };
         if (x != null) new.old.appendSlice(d.gpa, now.old.items) catch {}; // (the themes since then)
@@ -991,17 +1002,18 @@ pub const Dock = struct {
         // a narrower terminal has wrapped each of the box's rows
         const each = (d.cols + cols - 1) / cols;
         d.begin();
-        d.words();
         d.print("\x1b[?2026h\x1b[{d}A\r\x1b[J\x1b7\x1b[r\x1b8", .{d.at_row * each + d.at_col / cols});
         d.cols = cols;
         d.rows = rows;
         d.h = @min(d.h, rows - 2);
-        d.addN('\n', d.h - @intFromBool(d.fresh));
+        d.addN('\n', d.h - @intFromBool(d.ended));
         d.region();
         d.print("\x1b[?2026l", .{});
+        d.ended = true;
+        if (d.seen == 0) d.fresh = true;
+        d.words(); // (not before: it would go over the box's old rows, and they stayed in the history)
         d.send();
         d.was.clear();
-        d.fresh = true;
         return true;
     }
 
