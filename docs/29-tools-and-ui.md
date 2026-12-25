@@ -1106,6 +1106,7 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   knows into an address.
   - Always: an address that looks like it holds a key (letters and digits mixed as in a key,
     also with dashes, cut into a path or in the host's name; the name of a login; a long query).
+    So does a search on Zinc's server with such words in it (`wordsCarry`), unless the user wrote them.
   - Once foreign text or a private file is in the chat (`Outcome.foreign`: as `tainted`, but the
     project's own AGENTS.md does not count; zn chat says so with `"zinc_foreign_text":true`):
     also a host that nobody named. Free are hosts that the user's own words name or that were

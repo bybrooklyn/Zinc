@@ -856,6 +856,8 @@ fn gateAsks(a: std.mem.Allocator, name: []const u8, mode: @import("settings.zig"
     const url = if (std.mem.eql(u8, name, "fetch_url")) "https://example.org/new" else "https://example.org/new?k=sk4f9a8b7c6d5e4f3a2b1c0d";
     const call = if (std.mem.startsWith(u8, name, "fetch_"))
         try std.fmt.allocPrint(aa, "<tool_call>\n<function=fetch_url>\n<parameter=url>\n{s}\n</parameter>\n</function>\n</tool_call>", .{url})
+    else if (std.mem.eql(u8, name, "search_key"))
+        "<tool_call>\n<function=web_search>\n<parameter=query>\ndocs for sk4f9a8b7c6d5e4f3a2b1c0d\n</parameter>\n</function>\n</tool_call>"
     else
         try std.fmt.allocPrint(aa, "<tool_call>\n<function={s}>\n</function>\n</tool_call>", .{name});
     var s: Script = .{ .tok = &tok, .replies = &.{ call, "done" } };
@@ -881,8 +883,8 @@ fn asks(name: []const u8, mode: @import("settings.zig").Mode, tainted: bool) !us
 }
 
 test "approvals per tool per mode: the taint gate asks for new fetches and MCP in every mode" {
-    // an address that looks like it holds a key asks in every mode, whatever came before
-    for ([_]bool{ false, true }) |t| for ([_]@import("settings.zig").Mode{ .auto, .manual }) |m| try testing.expectEqual(@as(usize, 1), try asks("fetch_key", m, t));
+    // an address or a search that looks like it holds a key asks in every mode, whatever came before
+    for ([_][]const u8{ "fetch_key", "search_key" }) |n| for ([_]bool{ false, true }) |t| for ([_]@import("settings.zig").Mode{ .auto, .manual }) |m| try testing.expectEqual(@as(usize, 1), try asks(n, m, t));
     // untainted: exactly as before (search/fetch free; the rest follow the mode)
     for ([_][]const u8{ "web_search", "fetch_url" }) |n| {
         try testing.expectEqual(@as(usize, 0), try asks(n, .manual, false));
@@ -953,6 +955,9 @@ test "taint gate: a client that cannot ask is refused with the reason, nothing r
     const ri = try gateAsks(a, "fetch_key", .auto, false, false, null, false, false);
     try testing.expect(!ri.ok and ri.starts == 0);
     try testing.expect(std.mem.indexOf(u8, ri.text, "blocked: the address looks like it holds a key; fetch_url to example.org") != null);
+    const rs = try gateAsks(a, "search_key", .auto, false, false, null, false, false);
+    try testing.expect(!rs.ok and rs.starts == 0);
+    try testing.expectEqualStrings("blocked: the search looks like it holds a key; web_search needs approval", rs.text);
     // untainted + no-ask client in auto: unchanged, the fetch runs
     const ru = try gateAsks(a, "fetch_url", .auto, false, false, null, false, false);
     try testing.expect(ru.ok and ru.starts == 1);
@@ -1309,6 +1314,17 @@ test "search while thinking: a matching call uses the prefetch, a different one 
         defer p.join();
         try testing.expectEqual(@as(usize, 1), p.fired); // fired once for the thought query
         try testing.expect(o.steps.len == 1); // the real call still ran (chain, no network in test)
+    }
+    // a thought with a key in it sends nothing: only the call does, which asks first
+    {
+        var p: prefetch.Prefetch = .{ .search_fn = fakeSearch };
+        const tenv = mk(&p, false);
+        var s: SearchScript = .{ .tok = &tok, .replies = &.{ "I should search for \x00\"docs for sk4f9a8b7c6d5e4f3a2b1c0d\".", "done" } };
+        var ev: Events = .{ .a = a };
+        var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &s, .step = SearchScript.step }, .reg = &reg, .tenv = &tenv }, .{ .prompt = try tok.encode(a, "hi"), .thinking = true }, .{ .ctx = &ev, .f = Events.f });
+        defer o.deinit();
+        defer p.join();
+        try testing.expectEqual(@as(usize, 0), p.fired);
     }
     // off switch: search_off means the detector never fires
     {

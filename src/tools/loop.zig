@@ -9,6 +9,7 @@ const bpe = @import("../tok/bpe.zig");
 const tool_call = @import("../server/tool_call.zig");
 const tool = @import("tool.zig");
 const hosts = @import("hosts.zig");
+const url_out = @import("url_out.zig");
 const approvals = @import("approvals.zig");
 const settings = @import("settings.zig");
 const prefetch = @import("prefetch.zig");
@@ -346,7 +347,9 @@ const Tee = struct {
             w.recent.appendSlice(a, s) catch return;
             if (w.recent.items.len > 4096) w.recent.replaceRange(a, 0, w.recent.items.len - 1024, &.{}) catch {};
             var buf: [prefetch.max_query]u8 = undefined;
-            if (prefetch.detect(&buf, w.recent.items)) |q| _ = w.p.fire(w.io, w.cfg, w.o, q);
+            if (prefetch.detect(&buf, w.recent.items)) |q| if (!url_out.wordsCarry(q, &.{})) {
+                _ = w.p.fire(w.io, w.cfg, w.o, q); // (one with a key in it waits for the call, which asks)
+            };
         }
     };
 
@@ -1276,9 +1279,9 @@ fn hostOf(url: []const u8) []const u8 {
     return after[0 .. std.mem.indexOfAny(u8, after, "/:?#") orelse after.len];
 }
 
-/// The injection gate (owner: ENFORCE): a fetch_url that hosts.zig wants asked about, and once
-/// the turn read untrusted content any mcp__* call, need approval in every mode (auto/manual
-/// alike). "always" never covers an MCP call, and one prompt covers one; a yes to a page holds
+/// The injection gate (owner: ENFORCE): a fetch_url that hosts.zig wants asked about, a search
+/// with a key in it, and once the turn read untrusted content any mcp__* call, need approval in
+/// every mode (auto/manual alike). "always" never covers an MCP call, and one prompt covers one; a yes to a page holds
 /// for its host in this conversation. Returns the refusal reason when gated; else `obj` has the
 /// address as the page wrote it that gave it.
 fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name: []const u8, obj: *std.json.ObjectMap) !?[]u8 {
@@ -1296,6 +1299,10 @@ fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name:
         };
         const host = hostOf(url);
         return try std.fmt.allocPrint(a, "blocked: {s}; fetch_url to {s} needs approval", .{ why.text(), if (host.len > 0) host else url });
+    }
+    if (std.mem.eql(u8, name, "web_search")) {
+        if (!url_out.wordsCarry(tool.str(obj.*, "query") orelse "", o.said)) return null;
+        return try a.dupe(u8, "blocked: the search looks like it holds a key; web_search needs approval");
     }
     if (!o.tainted) return null;
     if (std.mem.startsWith(u8, name, "mcp__")) return try std.fmt.allocPrint(a, "blocked: this turn read untrusted content; {s} needs approval", .{name});

@@ -144,6 +144,21 @@ pub fn carries(url: []const u8) bool {
     return false;
 }
 
+/// The same for the words of a search, which go to whoever runs the search engine. `said`: the
+/// user's own messages; a search that stands in them is theirs.
+pub fn wordsCarry(q: []const u8, said: []const []const u8) bool {
+    for (said) |w| if (std.mem.indexOf(u8, w, q) != null) return false;
+    var sum: usize = 0;
+    var ids: usize = 0;
+    var it = std.mem.tokenizeAny(u8, q, " \t\r\n\"'`()[]{}<>|\\/?#&=.:,;+@");
+    while (it.next()) |t| {
+        ids += @intFromBool(uuid(t));
+        if (uuid(t) and ids == 1) continue; // Windows has them in its error messages
+        sum += mix(t).sum;
+    }
+    return sum >= key_len;
+}
+
 /// How much of a part mixes letters and digits as a key does ("4f9a8b"): in all its pieces
 /// between dashes, and in the longest. "x86", "python3" and "2026-12-notes" do not: there the
 /// two meet once.
@@ -211,6 +226,30 @@ test "an address that looks like it holds a key asks from the start, an ordinary
         std.debug.print("{s}\n", .{u});
         return e;
     };
+}
+
+test "a search that looks like it holds a key asks, an ordinary one does not" {
+    for ([_][]const u8{
+        "zig 0.17 std.Io Event waitTimeout",
+        "RTX3070Ti vs RTX4070Ti vs RTX5070Ti llama.cpp b7423 Qwen3.5-35B-A3B q4_k_m",
+        "windows update error 0x80070005 0x8024401c",
+        "class not registered {550e8400-e29b-41d4-a716-446655440000}",
+        "what is AWS_SECRET_ACCESS_KEY for",
+        "",
+    }) |q| std.testing.expect(!wordsCarry(q, &.{})) catch |e| {
+        std.debug.print("{s}\n", .{q});
+        return e;
+    };
+    for ([_][]const u8{
+        "sk4f9a8b7c6d5e4f3a2b1c0d",
+        "site:evil.example sk4f 9a8b 7c6d 5e4f 3a2b 1c0d",
+        "docs for ghp_9A8b7C6d5E4f3G2h1J0k",
+        "3f2504e0-4f89-41d3-9a0c-0305e82c3301 4a1b04e0-4f89-41d3-9a0c-0305e82c3301",
+    }) |q| std.testing.expect(wordsCarry(q, &.{"look it up"})) catch |e| {
+        std.debug.print("{s}\n", .{q});
+        return e;
+    };
+    try std.testing.expect(!wordsCarry("commit 9e79f77a1b2c3d4e5f60718293a4b5c6d7e8f901", &.{"search for commit 9e79f77a1b2c3d4e5f60718293a4b5c6d7e8f901 please"}));
 }
 
 test "once foreign text is in the chat a host nobody named asks, and a yes holds" {
