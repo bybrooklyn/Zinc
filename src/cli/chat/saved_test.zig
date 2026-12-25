@@ -66,6 +66,27 @@ test "saved: a chat from another folder says so, to the user once and to the mod
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, s.g.s.seen.items[2], "another folder"));
 }
 
+test "saved: a chat that searched its own files has no text from the web when it goes on; one that opened a page has" {
+    if (win) return error.SkipZigTest;
+    var s: Set = undefined;
+    try s.init(&.{ comptime rig.calls(&.{.{ "search", "{\\\"pattern\\\":\\\"one\\\"}" }}), says("there") });
+    defer s.deinit();
+    const c = &s.g.c;
+    const a = s.g.ar.allocator();
+    try s.g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    try c.send("where is one?");
+    try t.expect(!s.g.r.web and !s.g.k.web);
+    try saved.resumeFrom(c, try a.dupe(u8, c.conv_id.?));
+    try t.expect(!s.g.r.web and !s.g.k.web);
+    // (as an older Zinc stored it: the tool's name alone says so)
+    for ([_][]const u8{ "fetch_url", "mcp__x__y" }) |n| {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, a, try std.fmt.allocPrint(a, "{{\"id\":\"m9\",\"role\":\"assistant\",\"content\":\"x\",\"tools\":[{{\"name\":\"{s}\"}}]}}", .{n}), .{});
+        try s.st.putMsg(a, c.conv_id.?, v);
+        try saved.resumeFrom(c, try a.dupe(u8, c.conv_id.?));
+        try t.expect(s.g.r.web);
+    }
+}
+
 test "saved: a script's chat is not the folder's last one; /history has it, this folder's chats first" {
     if (win) return error.SkipZigTest;
     var s: Set = undefined;
