@@ -411,6 +411,16 @@ test "project: a refusal says what to do instead" {
     try has((try b.p.read(a, "huge.log", 1, 10)).text, "Use a command on it");
 }
 
+test "project: a new batch file gets the line ends that cmd needs, another one what the model wrote" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    try testing.expect((try b.p.write(b.a(), "run.CMD", "@echo off\n:x\n")).ok);
+    try b.expect("run.CMD", "@echo off\r\n:x\r\n");
+    try testing.expect((try b.p.write(b.a(), "run.sh", "true\n")).ok);
+    try b.expect("run.sh", "true\n");
+}
+
 test "project: on Windows a path of the project in full counts, with either slash and in any case" {
     if (!win) return error.SkipZigTest;
     var b: Box = undefined;
