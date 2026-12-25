@@ -30,7 +30,9 @@ that talks to the API below. Change this file together with what it describes.
   `127.0.0.1`, `[::1]`, this machine's Tailscale address, and for Tailscale peers this machine's
   MagicDNS name (`box` or `box.tailnet.ts.net`, asked of tailscaled's LocalAPI once at start;
   without it, the address only). A loopback Origin must also carry the Host's port (another
-  local page, e.g. a dev server on :3000, is refused); the dev UI's proxy sends no Origin.
+  local page, e.g. a dev server on :3000, is refused); the dev UI's proxy sends no Origin. A GET
+  from a page of another site carries no Origin, only `Sec-Fetch-Site`: with `cross-site` or
+  `same-site` there, only the UI's files answer (a link to the page opens), never the API.
 - Except `PUT /zinc/mcp` (it names commands zn runs) and `POST /zinc/admin/restart`: these need
   the key from every peer, loopback and Tailscale included: 401
   without it; with no key set, 403 `{"error":{"type":"no_api_key",...}}` saying how to set one.

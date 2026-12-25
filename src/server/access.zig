@@ -1,8 +1,8 @@
 //! Who may use the server (docs/29). Loopback peers need no key. Tailscale peers and other
 //! users of this computer need none to chat (/v1 chat routes, /v1/models, /health, the UI's
 //! files) and the key for the rest. Any other peer, and any request a proxy forwarded, needs
-//! the key. Host/Origin are checked for keyless peers (a DNS-rebinding guard for browsers);
-//! MCP edits and restarts need the key from every peer.
+//! the key. Host, Origin and Sec-Fetch-Site are checked for keyless peers (a guard against
+//! DNS rebinding and pages of other sites); MCP edits and restarts need the key from every peer.
 const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../sys/pc.zig").c;
@@ -178,7 +178,12 @@ pub fn tailnetFree(req: []const u8) bool {
     }
     // /props: the web UI needs it to chat (a tailnet browser chats without the key too)
     if (get and (std.mem.eql(u8, r.path, "/health") or std.mem.eql(u8, r.path, "/props") or std.mem.eql(u8, r.path, "/v1/models") or std.mem.startsWith(u8, r.path, "/v1/models/"))) return true;
-    if (!get and !std.mem.eql(u8, r.method, "HEAD")) return false;
+    return uiFile(r);
+}
+
+/// GET or HEAD of one of the UI's files.
+fn uiFile(r: Route) bool {
+    if (!std.mem.eql(u8, r.method, "GET") and !std.mem.eql(u8, r.method, "HEAD")) return false;
     if (!std.mem.startsWith(u8, r.path, "/")) return false;
     return !api_roots.has(std.mem.sliceTo(std.mem.trimStart(u8, r.path, "/"), '/'));
 }
@@ -302,6 +307,7 @@ fn hostsOk(peer: Peer, req: []const u8) bool {
     var origins: usize = 0;
     var host: []const u8 = "";
     var origin: ?[]const u8 = null;
+    var elsewhere = false;
     var it = headers(req);
     while (it.next()) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "Host")) {
@@ -312,8 +318,14 @@ fn hostsOk(peer: Peer, req: []const u8) bool {
             origins += 1;
             const rest = if (std.mem.startsWith(u8, h.val, "http://")) h.val[7..] else if (std.mem.startsWith(u8, h.val, "https://")) h.val[8..] else return false;
             origin = rest;
+        } else if (std.ascii.eqlIgnoreCase(h.name, "Sec-Fetch-Site")) {
+            elsewhere = elsewhere or !(std.mem.eql(u8, h.val, "same-origin") or std.mem.eql(u8, h.val, "none"));
         }
     }
+    // an <img> or a link on another site's page sends no Origin, only Sec-Fetch-Site: that page
+    // cannot read the answer, but it can cause the work and time it (?q= searches the chats).
+    // A link to the UI itself still opens
+    if (elsewhere and !uiFile(route(req) orelse return false)) return false;
     // a page of this origin (or loopback to loopback on the same port): any *.ts.net (anyone's Funnel
     // site) could otherwise POST here (simple requests need no preflight)
     if (origin) |o| if (!std.ascii.eqlIgnoreCase(o, host) and !(loopName(o) and loopName(host) and std.mem.eql(u8, portOf(o), portOf(host)))) return false;
@@ -569,6 +581,31 @@ test "another user of this computer chats without the key, and needs it for the 
     try std.testing.expectEqual(Verdict.ok, toolsVerdict("k", .loopback, chat));
     // nor may one cancel the owner's replies
     try std.testing.expect(!owner("k", .neighbour, @splat(0), chat).eql(owner("k", .loopback, @splat(0), chat)));
+}
+
+test "a page of another site: no request reaches the API, not even a GET without an Origin" {
+    const T = struct { req: []const u8, site: []const u8, want: Verdict };
+    for ([_]T{
+        // <img src="http://127.0.0.1:8080/zinc/conversations?q=...">, on any site or another local port
+        .{ .req = "GET /zinc/conversations?q=secret", .site = "cross-site", .want = .forbidden },
+        .{ .req = "GET /zinc/conversations?q=secret", .site = "same-site", .want = .forbidden },
+        .{ .req = "GET /zinc/conversations/c1/export", .site = "cross-site", .want = .forbidden },
+        .{ .req = "GET /v1/models", .site = "cross-site", .want = .forbidden },
+        .{ .req = "HEAD /health", .site = "cross-site", .want = .forbidden },
+        .{ .req = "POST /v1/chat/completions", .site = "cross-site", .want = .forbidden },
+        .{ .req = "POST /", .site = "cross-site", .want = .forbidden },
+        // the UI, and an address typed into the bar
+        .{ .req = "GET /zinc/conversations?q=secret", .site = "same-origin", .want = .ok },
+        .{ .req = "GET /health", .site = "none", .want = .ok },
+        // a link to the UI on another page
+        .{ .req = "GET /", .site = "cross-site", .want = .ok },
+    }) |t| for ([_]Peer{ .loopback, .neighbour }) |p| {
+        const req = try std.mem.concat(std.testing.allocator, u8, &.{ t.req, " HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nSec-Fetch-Site: ", t.site, "\r\nx-api-key: k\r\n\r\n" });
+        defer std.testing.allocator.free(req);
+        try std.testing.expectEqual(t.want, check("k", p, req));
+    };
+    // a rebound name is stopped by the Host, whatever the page says about itself
+    try std.testing.expectEqual(Verdict.forbidden, check(null, .loopback, "GET /zinc/conversations HTTP/1.1\r\nHost: evil.example:8080\r\nSec-Fetch-Site: same-origin\r\n\r\n"));
 }
 
 test "a Tailscale peer's Host is this machine's own address or MagicDNS name" {
