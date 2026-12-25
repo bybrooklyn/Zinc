@@ -437,14 +437,16 @@ pub const Mtp = struct {
             self.ckpt = engine.Checkpoint.init(gpa);
             try self.ckpt.?.addFile(io, path);
         }
+        const small = !pkg and try engine.mtp_file.mount(&self.ckpt.?);
         self.head = try engine.Mtp.init(gpa, model, &self.ckpt.?);
         self.head.?.setPool(pool);
         const V = model.cfg.vocab_size;
         const side = if (pkg) try std.fmt.allocPrint(gpa, "{s}/mtp", .{path}) else try gpa.dupe(u8, path);
         defer gpa.free(side);
-        self.vocab = if (pkg) try mount.draftVocab(gpa, &self.ckpt.?, V) else null;
+        self.vocab = if (pkg or small) try mount.draftVocab(gpa, &self.ckpt.?, V) else null;
         if (self.vocab == null) self.vocab = try vocabFor(io, gpa, side, V, tok);
-        if (self.vocab) |v| try self.head.?.setVocab(v);
+        const low = libc.getenv("ZINC_MTP_LOWRANK") != null; // (it factors a copy of the rows)
+        if (self.vocab) |v| if (gpu != null or low or !self.head.?.setVocabInPlace(v)) try self.head.?.setVocab(v);
         // 4-bit routed experts in RAM, and as bitplane rows for VRAM while drafting
         // (mtp_x.zig; ZINC_MTP_BF16=1: the mapped BF16 ones)
         // (made once: later starts read them from ~/.zinc/cache/gpu)
@@ -476,7 +478,7 @@ pub const Mtp = struct {
         try h.where(out);
         if (h.host_drafts > 0) {
             try out.print("  host head: {d:.3} ms a draft ({d} drafts), ", .{ ms(h.head_ns) / @as(f64, @floatFromInt(h.host_drafts)), h.host_drafts });
-            if (h.lr) |l| try out.print("low-rank rank {d}, {d} x {d} candidates", .{ l.r, h.lr_k, h.lr_shards }) else try out.print("exact over {d} rows", .{h.decoder.lm_head.rows});
+            if (h.lr) |l| try out.print("low-rank rank {d}, {d} x {d} candidates", .{ l.r, h.lr_k, h.lr_shards }) else try out.print("exact over {d} rows", .{h.logitRows()});
             if (h.lr_seen > 0) try out.print("; top-1 = the exact head's {d}/{d} ({d:.2}%)", .{ h.lr_agree, h.lr_seen, 100 * @as(f64, @floatFromInt(h.lr_agree)) / @as(f64, @floatFromInt(h.lr_seen)) });
             try out.writeAll("\n");
         }
