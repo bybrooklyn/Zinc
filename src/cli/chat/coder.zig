@@ -33,6 +33,7 @@ const hooks_zig = @import("hooks.zig");
 const plugins_zig = @import("plugins.zig");
 const places = @import("places.zig");
 const check = @import("check.zig");
+const servers = @import("servers.zig");
 const exit_line = @import("exit_line.zig");
 const settings = @import("../../tools/settings.zig");
 const judge = @import("judge.zig");
@@ -133,6 +134,7 @@ pub const Coder = struct {
     who: ?*@import("who.zig").Who = null, // other models, and what they need here
     rest: []const Call = &.{}, // the calls of this reply after the one that runs
     checks: check.State = .{},
+    servers: servers.Pool = .{},
     behind: Behind = .{}, // what commands in the background do to files, for /undo
     peek: shell_zig.Peek = .{}, // what the command that runs prints (display.zig)
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
@@ -156,6 +158,7 @@ pub const Coder = struct {
         c.behind.deinit(c.project.gpa);
         if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
         c.checks.deinit(c.project.gpa);
+        c.servers.deinit(c.project.gpa);
         c.outlines.deinit(c.project.gpa);
         c.quiet.deinit(c.project.gpa);
         if (c.ground) |g| g.deinit();
@@ -305,6 +308,8 @@ pub const Coder = struct {
         const json = try std.mem.concat(a, u8, &.{ "{\"name\":", try js.text(a, .{ .string = x.name }), ",\"arguments\":", try js.text(a, .{ .string = x.args }), "}" });
         if (sink.tool) |f| try f(sink.ctx, json, r.summary, if (shown) "" else r.preview, r.ok, ms);
         r.text = try c.after(a, x, r.text, r.ok, sink);
+        const late = try servers.news(c, a);
+        if (late.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", late });
         const more = if (c.helper) "" else try c.news(a);
         if (more.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", more });
         if (sink.tool_all) |f| try f(sink.ctx, r.text);
@@ -477,6 +482,10 @@ pub const Coder = struct {
                 } else return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead, or do it another way.", .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) },
             }
         }
+        return if (servers.on(c)) servers.change(c, a, plan, sink, make) else make(c, a, plan, sink);
+    }
+
+    fn make(c: *Coder, a: Allocator, plan: Project.Plan, sink: Sink) !Result {
         return if (settings.errors() and !c.bare()) check.change(c, a, plan, sink) else c.project.commit(a, plan);
     }
 
@@ -1343,6 +1352,7 @@ test {
     _ = dots_zig;
     _ = @import("own_home.zig");
     _ = sudo_zig;
+    _ = servers;
     _ = @import("sudo_panel.zig");
     _ = allowed;
     _ = @import("npm_box_test.zig");

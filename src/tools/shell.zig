@@ -83,6 +83,8 @@ pub const Options = struct {
     aid: ?Aid = null, // `outside` alone: its `sudo` (chat/sudo.zig)
     held: ?held_zig.Held = null, // `root`, held open: this folder is worked in, whatever its path leads to by now
     hide: []const []const u8 = &.{}, // programs that cannot be started inside, by where they really are
+    mem_mb: u32 = 0, // what all of it may take together; 0: half of what is free
+    cores: u32 = 0, // 0: all
 };
 
 /// A new file in the sandbox's /tmp, written from out here: a command may have put a link in its
@@ -218,7 +220,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const leaves = apart.on();
     if (leaves) try argv.append(a, apart.setsid() orelse return error.SetsidMissing);
     const scope = sandbox.scoped(a, io);
-    if (scope) try argv.appendSlice(a, try sandbox.scopeArgv(a, io, .{ .scope_mem_bytes = @max(4 << 30, available(io) / 2), .scope_tasks = 1024, .scope_cpu_pct = @intCast(100 * (std.Thread.getCpuCount() catch 4)) }));
+    if (scope) try argv.appendSlice(a, try sandbox.scopeArgv(a, io, .{ .scope_mem_bytes = if (o.mem_mb > 0) @as(u64, o.mem_mb) << 20 else @max(4 << 30, available(io) / 2), .scope_tasks = 1024, .scope_cpu_pct = @intCast(100 * if (o.cores > 0) o.cores else std.Thread.getCpuCount() catch 4) }));
     try argv.appendSlice(a, args(a, io, bwrap, filter, o, &box, if (by_fd) &open else null, on, join) catch |e| {
         if (join) |j| j.drop();
         return e;
@@ -404,7 +406,7 @@ pub fn keepOwn() void {
 }
 
 /// RAM free now: a big build may have half of it (and goes first when it runs out).
-fn available(io: std.Io) u64 {
+pub fn available(io: std.Io) u64 {
     var buf: [256]u8 = undefined;
     const s = std.Io.Dir.cwd().readFile(io, "/proc/meminfo", &buf) catch return 0;
     const at = (std.mem.indexOf(u8, s, "MemAvailable:") orelse return 0) + 13;
@@ -818,6 +820,7 @@ test {
     _ = apart;
     _ = @import("shell_test.zig");
     _ = @import("on_path.zig");
+    _ = @import("lsp.zig");
     _ = @import("seatbelt.zig");
     _ = @import("mac_xcrun.zig");
     _ = @import("mac_roots.zig");
