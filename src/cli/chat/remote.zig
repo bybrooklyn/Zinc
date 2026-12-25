@@ -207,9 +207,16 @@ pub const Remote = struct {
     pub fn settle(r: *Remote, ms: usize, sink: ?turn.Sink) void {
         const x = r.ahead orelse return;
         var t: usize = 0;
+        var hush: ?pulse.Hush = if (sink != null and other_pc.through(r) == null) .{ .port = r.port, .name = r.name(), .sink = sink.? } else null;
+        defer if (hush) |*h| h.over();
+        var was: usize = 0;
         while (t < ms and !x.done.load(.acquire)) : (t += 5) {
             if (sink) |s| {
                 if (s.stop(s.ctx)) break;
+                if (hush) |*h| {
+                    if (x.at.load(.monotonic) != was) h.heard() else if (h.tick(false) catch false) break; // (it hangs: the message will say so)
+                    was = x.at.load(.monotonic);
+                }
                 if (s.progress) |f| if (x.of.load(.monotonic) > 0) f(s.ctx, x.at.load(.monotonic), x.of.load(.monotonic));
             }
             const ts: libc.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
@@ -414,6 +421,7 @@ pub const Remote = struct {
         if (pc) |t| t.wake(.{ .ctx = sink.ctx, .f = sink.stop });
         if (r.port == 0) if (r.who) |w| if (w.installed and w.why.len > 0) return r.fail("{s} /model tries again, or connects another model.", .{w.why});
         if (r.port == 0) return r.fail("nobody answers here yet: /providers connects a model, zn serve starts Zinc's own", .{});
+        if (sink.waits) |f| f(sink.ctx, r.name());
         // (one that is still on its way would hold up the message, and takes the same line)
         r.settle(if (pc != null and r.ahead != null and r.ahead.?.of.load(.monotonic) == 0) 0 else 180_000, sink);
         return r.insist(convo, sink) catch |e| {
@@ -681,7 +689,8 @@ const Stream = struct {
             s.r.full = std.mem.indexOf(u8, pending.items, too_long) != null;
             s.r.bad = s.r.full or s.status == 400 or s.status == 413 or s.status == 422;
             if (s.status == 401 or s.status == 403) return s.r.fail("Zinc's server does not let this chat in{s}{s}. Its key goes into \"api_key\" in ~/.zinc/config.json, or into ZINC_API_KEY.", .{ if (why != null) ": " else "", std.mem.trimEnd(u8, why orelse "", ".") });
-            return if (why) |x| s.r.fail("{s}", .{x}) else s.r.fail("Zinc's server refused this and does not say why ({d}). /retry asks again, !zn status shows how it is.", .{s.status});
+            const again = if (why) |x| s.status >= 500 and std.mem.indexOf(u8, x, "retry") == null else false;
+            return if (why) |x| s.r.fail("{s}{s}", .{ if (again) std.mem.trimEnd(u8, x, ".") else x, if (again) ". /retry asks again." else "" }) else s.r.fail("Zinc's server refused this and does not say why ({d}). /retry asks again, !zn status shows how it is.", .{s.status});
         }
         return s.r.drop("the reply was cut off in the middle; /retry asks again", .{});
     }
