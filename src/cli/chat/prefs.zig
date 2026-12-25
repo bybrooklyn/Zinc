@@ -148,15 +148,16 @@ pub fn run(c: *Chat) !void {
         const got = ask(c, a, r, "GET", "") catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
         const there = try opens.installed(a, c.io);
-        var list: [prefs.len + 4]panel.Choice = undefined;
+        var list: [prefs.len + 5]panel.Choice = undefined;
         for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else if (p.get == editor and opens.Choice.of(s.chat.editor) == .auto) try std.fmt.allocPrint(a, "Automatic: {s}", .{try opens.automatic(a, there)}) else label(p, p.get(s)) }) };
         const rules: []const allowed.Rule = if (c.coder) |k| allowed.list(a, c.io, k.allow_file, k.project.root) catch &.{} else &.{};
         const project = c.coder != null;
         const w = r.who;
         const stuck = if (w) |x| try helpers.stuckRow(a, x) else null;
         const scout = if (w) |x| try helpers.scoutRow(a, x) else null;
+        const web = if (w) |x| helpers.webRow(x) else null;
         var last = prefs.len;
-        for ([_][]const u8{ "When Qwen gets stuck", "Subagents that search" }, [_]?[]const u8{ stuck, scout }) |name, x| if (x) |is| {
+        for ([_][]const u8{ "When Qwen gets stuck", "Subagents that search", "Claude's web search" }, [_]?[]const u8{ stuck, scout, web }) |name, x| if (x) |is| {
             list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ name, is }) };
             last += 1;
         };
@@ -169,7 +170,7 @@ pub fn run(c: *Chat) !void {
         const i = try pick(c, show, .{ .text = "Settings", .choices = list[0 .. last + @intFromBool(rules.len > 0)], .other = "", .at = at }) orelse return;
         at = i;
         if (i >= prefs.len and i < mine) {
-            if (stuck != null and i == prefs.len) try helpers.stuck(c, w.?, show) else try helpers.scout(c, a, w.?, show);
+            if (stuck != null and i == prefs.len) try helpers.stuck(c, w.?, show) else if (web != null and i + 1 == mine) try helpers.web(c, w.?, show) else try helpers.scout(c, a, w.?, show);
             continue;
         }
         if (project and i == mine) {
