@@ -747,6 +747,9 @@ Nothing is written to sudoers, and nothing of it stays.
   small sh on a pipe of ours takes the ticket back when the pipe closes, also when Zinc is killed.
 - The ticket is renewed each minute while Zinc works and for 15 minutes after. When a sudo command
   comes later than that, sudo asks for the password again.
+- What else Zinc starts while it is on (the sandbox, git, hooks, the browser) leaves the session
+  first, through the system's own `setsid`: one planted on PATH would have had the ticket. Before the
+  editor or the pager gets the terminal the ticket goes back, and sudo asks again when it is needed.
 - Subagents, plugins, hooks, background jobs, `-p` and `zinc mcp-server` have none. With one ticket for
   all terminals (`timestamp_type=global`) or none at all (`timestamp_timeout=0`) it stays off and says
   why. pkexec, doas and su are as before. On Windows there is none.

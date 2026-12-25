@@ -12,8 +12,8 @@ const builtin = @import("builtin");
 const rules_sudo = @import("rules_sudo.zig");
 const door_zig = @import("../../tools/sudo_door.zig");
 const shell_zig = @import("../../tools/shell.zig");
-const sandbox = @import("../../tools/sandbox.zig");
 const os = @import("../../sys/os.zig");
+const apart = @import("../../sys/apart.zig");
 pub const Seen = rules_sudo.Seen;
 const Coder = @import("coder.zig").Coder;
 const Sink = @import("turn.zig").Sink;
@@ -60,9 +60,6 @@ fn find(a: Allocator, io: std.Io, name: []const u8) !?[]const u8 {
 
 pub const Span = enum { turn, chat };
 
-/// While it is on: what else Zinc starts (hooks, the browser, a notice) leaves our session first.
-pub var active: std.atomic.Value(bool) = .init(false);
-
 pub const Sudo = struct {
     on: ?Span = null,
     every: bool = false, // the user wants to be asked for each one
@@ -84,7 +81,7 @@ pub const Sudo = struct {
         s.on = span;
         s.every = every;
         s.lit.store(true, .release);
-        active.store(true, .release);
+        // (from `make` on: what else Zinc starts leaves our session first)
         return "";
     }
 
@@ -96,7 +93,6 @@ pub const Sudo = struct {
         s.live = null;
         s.on = null;
         s.lit.store(false, .release);
-        active.store(false, .release);
     }
 
     /// The user said /sudo off, or something ended it: from any thread, also while a command runs.
@@ -111,6 +107,14 @@ pub const Sudo = struct {
             break :blk !l.busy.load(.acquire);
         };
         if (rest) s.end();
+    }
+
+    /// Before a program of the user's gets the terminal (their editor, with whatever plugins it has):
+    /// it would have the ticket as well. It stays on; sudo asks again when it is needed.
+    pub fn lay(s: *Sudo) void {
+        s.hold();
+        defer s.mu.unlock();
+        if (s.live) |l| _ = l.quiet(&.{"-k"}, false);
     }
 
     fn hold(s: *Sudo) void {
@@ -180,7 +184,7 @@ pub const Live = struct {
 
     /// First who takes it back, then what is taken back: the keeper is there before there is a ticket.
     pub fn make(gpa: Allocator, io: std.Io, sudo_path: []const u8) !*Live {
-        if (win) return error.Unsupported;
+        if (win or !apart.can()) return error.Unsupported;
         const real = try gpa.dupe(u8, sudo_path);
         errdefer gpa.free(real);
         const l = try gpa.create(Live);
@@ -192,6 +196,7 @@ pub const Live = struct {
             .stderr = .ignore,
             .pgid = 0,
         }) };
+        apart.active.store(true, .release); // before there is a ticket
         return l;
     }
 
@@ -222,6 +227,7 @@ pub const Live = struct {
         l.keeper.stdin = null;
         if (l.keeper.id != null) if (l.keeper.wait(l.io)) |_| {} else |_| {};
         _ = l.quiet(&.{"-k"}, false); // (should the keeper be gone)
+        apart.active.store(false, .release);
         l.gpa.free(l.real);
         l.gpa.destroy(l);
     }
@@ -232,18 +238,12 @@ pub const Live = struct {
 
     /// sudo with these words, without a sound. `alone`: from a session of its own.
     fn quiet(l: *const Live, words: []const []const u8, alone: bool) bool {
-        var b: [8][]const u8 = undefined;
-        var n: usize = 0;
         var ar: std.heap.ArenaAllocator = .init(l.gpa);
         defer ar.deinit();
-        if (alone) for (leave(ar.allocator(), l.io) catch return false) |x| {
-            b[n] = x;
-            n += 1;
-        };
-        b[n] = l.real;
-        for (words, n + 1..) |x, i| b[i] = x;
-        const k = n + 1 + words.len;
-        var child = std.process.spawn(l.io, .{ .argv = b[0..k], .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
+        const a = ar.allocator();
+        const own = std.mem.concat(a, []const u8, &.{ &.{l.real}, words }) catch return false;
+        const argv = if (alone) apart.always(a, own) catch return false else own;
+        var child = std.process.spawn(l.io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
         const t = child.wait(l.io) catch return false;
         return t == .exited and t.exited == 0;
     }
@@ -293,30 +293,6 @@ fn gone(pid: std.c.pid_t) bool {
     return std.mem.readInt(i32, b[if (mac) 12 else 16..][0..4], .native) == pid;
 }
 extern "c" fn waitid(kind: c_int, id: u32, info: *[128]u8, options: c_int) c_int;
-
-/// What comes before a program so that it runs in a session of its own, without our terminal.
-pub fn leave(a: Allocator, io: std.Io) ![]const []const u8 {
-    if (mac) {
-        var b: [1024]u8 = undefined;
-        return a.dupe([]const u8, &.{ try a.dupe(u8, os.selfExe(&b) orelse return error.FileNotFound), apart_name });
-    }
-    return a.dupe([]const u8, &.{sandbox.which(a, io, "setsid") orelse return error.FileNotFound});
-}
-pub const apart_name = "__apart";
-
-/// (main.zig) `zn __apart PROGRAM ...`
-pub fn apart(args: []const [:0]const u8) u8 {
-    if (win or args.len == 0) return 127;
-    const impl = struct {
-        extern "c" fn setsid() std.c.pid_t;
-        extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
-    };
-    _ = impl.setsid();
-    const v = std.heap.page_allocator.allocSentinel(?[*:0]const u8, args.len, null) catch return 127;
-    for (v, args) |*x, s| x.* = s.ptr;
-    _ = impl.execvp(args[0].ptr, v.ptr);
-    return 127;
-}
 
 /// One command of the chat while the mode is on: what it asks `sudo` for.
 pub const Run = struct {

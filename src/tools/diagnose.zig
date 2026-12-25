@@ -177,7 +177,9 @@ fn normalizePath(a: std.mem.Allocator, p: []const u8) ![]const u8 {
 
 fn realRun(_: ?*anyopaque, a: std.mem.Allocator, io: std.Io, argv: []const []const u8, cwd: ?[]const u8, timeout_ms: u32) anyerror!RunOutput {
     // copy argv: `plan` may hand us a comptime array whose backing is gone by now.
-    const argv_copy = try a.dupe([]const u8, argv);
+    const apart = @import("../sys/apart.zig");
+    const own = apart.on(); // (then it is the first of a group of its own anyhow)
+    const argv_copy = if (own) try apart.always(a, argv) else try a.dupe([]const u8, argv);
     defer a.free(argv_copy);
     if (builtin.os.tag == .windows) {
         // No process-group kill on Windows here; the std timeout still applies.
@@ -208,7 +210,7 @@ fn realRun(_: ?*anyopaque, a: std.mem.Allocator, io: std.Io, argv: []const []con
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .pipe,
-        .pgid = 0,
+        .pgid = if (own) null else 0,
     }) catch |e| return e;
     // Poll-pump like sandbox.zig: the deadline is checked here every iteration, so
     // arriving output (or a misbehaving poll) can never extend the run past it.

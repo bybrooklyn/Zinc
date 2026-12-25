@@ -1172,6 +1172,7 @@ const Composer = struct {
             b.say("not on Windows yet");
             return null;
         }
+        if (b.c.coder) |k| k.sudo.lay();
         b.dock.lend(true);
         tty.lend(true);
         defer {

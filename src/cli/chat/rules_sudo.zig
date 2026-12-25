@@ -160,11 +160,13 @@ fn plain(w: []const []const u8, flags: []const u8, with: []const u8) bool {
     return true;
 }
 
-/// A package by its name: not a file, an address, or an option.
-fn package(s: []const u8) bool {
-    if (s.len == 0 or s.len > 200 or !(std.ascii.isAlphanumeric(s[0]) or s[0] == '@')) return false;
-    for (s) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "@._+-/:=", ch) == null) return false;
-    if (std.mem.indexOf(u8, s, "//") != null or std.mem.indexOf(u8, s, "..") != null or std.mem.count(u8, s, "/") > 1) return false;
+/// A package by its name: not a file, an address, or an option. `more`: letters beside the usual that
+/// this manager has in names and that mean nothing else to it (`port install file:x` is a folder of
+/// somebody's, `port install x configure.cmd=y` a program).
+fn package(s: []const u8, more: []const u8) bool {
+    if (s.len == 0 or s.len > 200 or !(std.ascii.isAlphanumeric(s[0]) or (s[0] == '@' and in("@", more)))) return false;
+    for (s[1..]) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "._+-", ch) == null and std.mem.indexOfScalar(u8, more, ch) == null) return false;
+    if (std.mem.count(u8, s, "/") > 1 or std.mem.indexOf(u8, s, "..") != null) return false;
     for ([_][]const u8{ ".deb", ".rpm", ".apk", ".xbps", ".zst", ".xz", ".gz", ".pkg", ".tar", ".flatpakref" }) |e| if (std.ascii.endsWithIgnoreCase(s, e)) return false;
     return s[s.len - 1] != '-' and s[s.len - 1] != '/'; // (`apt install x-` removes x)
 }
@@ -177,6 +179,7 @@ const Manager = struct {
     gone: []const u8, // and these take something away
     flags: []const u8, // what may stand beside it without a question
     with: []const u8 = "", // of those the ones that take the next word
+    more: []const u8 = "", // letters of its names (package)
 
     fn look(m: *const Manager, w: []const []const u8) Kind {
         var verb: []const u8 = "";
@@ -191,7 +194,7 @@ const Manager = struct {
             if (x[0] == '-') {
                 if (!in(m.flags, x)) bad = option;
                 skip = in(m.with, x);
-            } else if (verb.len == 0) verb = x else if (!package(x)) bad = bad orelse foreign;
+            } else if (verb.len == 0) verb = x else if (!package(x, m.more)) bad = bad orelse foreign;
         }
         if (in(m.gone, verb)) return .{ .ask = removes };
         if (!in(m.does, verb) and !in(m.looks, verb)) return .{ .ask = dark };
@@ -206,6 +209,7 @@ const managers = [_]Manager{
         .looks = "list show search policy depends rdepends showpkg",
         .gone = "remove purge autoremove autopurge clean autoclean dist-upgrade full-upgrade",
         .flags = "-y --yes --assume-yes -q -qq --quiet --no-install-recommends --install-recommends --only-upgrade --reinstall --fix-missing --no-remove -s --simulate --dry-run --upgradable --installed -a",
+        .more = ":=",
     },
     .{
         .names = "dnf dnf5 yum microdnf",
@@ -213,6 +217,7 @@ const managers = [_]Manager{
         .looks = "check-update list info search provides repoquery repolist",
         .gone = "remove erase autoremove clean",
         .flags = "-y --assumeyes -q --quiet --refresh -v --verbose --best --nobest --skip-broken --skip-unavailable --security",
+        .more = "@",
     },
     .{
         .names = "zypper",
@@ -227,6 +232,7 @@ const managers = [_]Manager{
         .looks = "info search list policy",
         .gone = "del purge",
         .flags = "-q -U --update-cache --no-cache -u --upgrade -l --latest",
+        .more = "=",
     },
     .{
         .names = "port",
@@ -258,7 +264,7 @@ fn pacman(w: []const []const u8) Kind {
                 },
                 else => bad = option,
             };
-        } else if (op == 'S' and !package(x)) bad = bad orelse foreign;
+        } else if (op == 'S' and !package(x, "/")) bad = bad orelse foreign;
     }
     if (op == 0) return .{ .ask = dark };
     return if (bad) |b| .{ .ask = b } else .free;
@@ -275,7 +281,7 @@ fn letters(w: []const []const u8, may: []const u8, needs: []const u8, long: []co
                 if (std.mem.indexOfScalar(u8, may, ch) == null) return .{ .ask = option };
                 did = did or std.mem.indexOfScalar(u8, needs, ch) != null;
             }
-        } else if (!package(x)) return .{ .ask = foreign } else did = true;
+        } else if (!package(x, "")) return .{ .ask = foreign } else did = true;
     }
     return if (did) .free else .{ .ask = dark };
 }
@@ -340,19 +346,22 @@ test "sudo rules: installing and updating is free, all else asks" {
             .ask,
             &.{
                 // takes away
-                "pacman -Rns zsh",           "pacman -Scc",           "apt-get autoremove -y",       "apt-get dist-upgrade -y",     "dnf remove x",                    "rm -rf /var/log/x",                              "apt-get install -y zsh-",
+                "pacman -Rns zsh",           "pacman -Scc",           "apt-get autoremove -y",       "apt-get dist-upgrade -y",         "dnf remove x",                    "rm -rf /var/log/x",                              "apt-get install -y zsh-",
                 // from elsewhere, or with a way to run something
-                "pacman -U ./x.pkg.tar.zst", "pacman -S https://e/x", "apt install ./x.deb",         "dnf install https://e/x.rpm", "dnf install -y x --nogpgcheck",   "apt-get -o APT::Update::Pre-Invoke::=sh update", "pacman --config ./c -Syu",
-                "pacman -S x --overwrite *", "pacman -Sdd x",         "zypper --no-gpg-checks in x", "apk add --allow-untrusted x", "dnf config-manager --add-repo x", "snap install x",                                 "./pacman -S x",
+                "pacman -U ./x.pkg.tar.zst", "pacman -S https://e/x", "apt install ./x.deb",         "dnf install https://e/x.rpm",     "dnf install -y x --nogpgcheck",   "apt-get -o APT::Update::Pre-Invoke::=sh update", "pacman --config ./c -Syu",
+                "pacman -S x --overwrite *", "pacman -Sdd x",         "zypper --no-gpg-checks in x", "apk add --allow-untrusted x",     "dnf config-manager --add-repo x", "port install file:tmp/evil",                     "port install x configure.cmd=evil",
+                "dnf install file:tmp/x",    "apt-get install tmp/x", "snap install x",              "./pacman -S x",
                 // a shell, by whatever name
-                "-s",                        "-i",                    "-si",                         "bash -c id",                  "su",                              "su - x",                                         "env X=1 pacman -Syu",
-                "python3 x.py",              "make install",          "npm i -g x",                  "docker run x",                "find / -delete",                  "vim /etc/hosts",                                 "systemd-run x",
+                                  "-s",                              "-i",                                             "-si",
+                "bash -c id",                "su",                    "su - x",                      "env X=1 pacman -Syu",             "python3 x.py",                    "make install",                                   "npm i -g x",
+                "docker run x",              "find / -delete",        "vim /etc/hosts",              "systemd-run x",
                 // files, disks, people, boot, services
-                "tee /etc/hosts",            "cp x /etc/y",           "sed -i s/a/b/ /etc/x",        "dd if=x of=/dev/sda",         "mkfs.ext4 /dev/sda1",             "usermod -aG docker x",                           "passwd x",
-                "mkinitcpio -P",             "reboot",                "systemctl enable nginx",      "systemctl restart nginx",     "systemctl reboot",                "crontab -e",                                     "kill 1",
+                                  "tee /etc/hosts",                  "cp x /etc/y",                                    "sed -i s/a/b/ /etc/x",
+                "dd if=x of=/dev/sda",       "mkfs.ext4 /dev/sda1",   "usermod -aG docker x",        "passwd x",                        "mkinitcpio -P",                   "reboot",                                         "systemctl enable nginx",
+                "systemctl restart nginx",   "systemctl reboot",      "crontab -e",                  "kill 1",
                 // as somebody else, with more, or not known at all
-                "-u postgres psql",          "-E pacman -Syu",        "LD_PRELOAD=./x pacman -Syu",  "/home/x/pacman -S x",         "whatever",                        "journalctl --vacuum-size=1",                     "journalctl --cursor-file=/etc/x",
-                "id --version; x",           "dmesg -C",
+                                         "-u postgres psql",                "-E pacman -Syu",                                 "LD_PRELOAD=./x pacman -Syu",
+                "/home/x/pacman -S x",       "whatever",              "journalctl --vacuum-size=1",  "journalctl --cursor-file=/etc/x", "id --version; x",                 "dmesg -C",
             },
         },
         .{ .never, &.{ "-S pacman -Syu", "-nS id", "-A id", "-b sleep 9", "-e /etc/hosts", "-l", "-v id", "-k id", "-p x id", "--askpass id", "", "-n", "X=1", "-u", "-D /x id", "-" } },

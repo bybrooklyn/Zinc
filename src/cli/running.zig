@@ -232,7 +232,7 @@ pub fn systemctl(io: std.Io, a: std.mem.Allocator, args: []const []const u8) boo
     argv[0] = "systemctl";
     argv[1] = "--user";
     @memcpy(argv[2..], args);
-    var child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
+    var child = std.process.spawn(io, .{ .argv = @import("../sys/apart.zig").argv(a, argv) catch return false, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
     const term = child.wait(io) catch return false;
     return term.success();
 }

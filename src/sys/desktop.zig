@@ -13,13 +13,16 @@ pub const most = 12; // words of a command, the stand-in's among them
 /// `argv` as it may be started; null: this is a test, and nothing is.
 pub fn may(buf: *[most][]const u8, argv: []const []const u8) ?[]const []const u8 {
     if (!builtin.is_test) {
-        // while /sudo is on nothing else of ours stays in this session, where sudo's ticket is
-        const by: usize = if (builtin.os.tag == .linux and @import("../cli/chat/sudo.zig").active.load(.acquire)) 1 else 0;
-        if (argv.len + by > most) return if (by == 0) argv else null;
-        if (by == 1) buf[0] = "setsid";
-        buf[by] = @import("../tools/on_path.zig").sure(std.heap.smp_allocator, argv[0]); // (a few short names)
-        @memcpy(buf[by + 1 ..][0 .. argv.len - 1], argv[1..]);
-        return buf[0 .. by + argv.len];
+        if (argv.len > most) return argv;
+        var b: [4096]u8 = undefined;
+        var fixed: std.heap.FixedBufferAllocator = .init(&b);
+        // (one of a project's own programs is not the user's, and while /sudo is on none stays in this session)
+        buf[0] = @import("../tools/on_path.zig").sure(std.heap.smp_allocator, argv[0]); // (a few short names)
+        @memcpy(buf[1..argv.len], argv[1..]);
+        const all = @import("apart.zig").argv(fixed.allocator(), buf[0..argv.len]) catch return null;
+        if (all.len > most) return null;
+        std.mem.copyBackwards([]const u8, buf[0..all.len], all);
+        return buf[0..all.len];
     }
     const p = stand_in orelse return null;
     if (argv.len + 1 > most) return null;

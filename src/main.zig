@@ -35,7 +35,7 @@ fn run(init: std.process.Init) !u8 {
         // as the `sudo` of a command (tools/sudo_door.zig), and as what lets a program leave our session
         const args = try init.minimal.args.toSlice(init.arena.allocator());
         if (args.len > 0 and zinc.sudo_door.wanted(args[0])) return zinc.sudo_door.knock(args);
-        if (args.len > 2 and std.mem.eql(u8, args[1], zinc.sudo.apart_name)) return zinc.sudo.apart(args[2..]);
+        if (args.len > 2 and std.mem.eql(u8, args[1], zinc.apart.name)) return zinc.apart.run(args[2..]);
     }
     // Before any AVX2/AVX-512 code can run: name a missing CPU feature
     // instead of dying with a bare SIGILL (sys/guard.zig). First thing.

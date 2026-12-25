@@ -8,6 +8,7 @@ const libc = @import("../sys/pc.zig").c;
 const sandbox = @import("sandbox.zig");
 const seccomp = @import("seccomp.zig");
 const gitbox = @import("gitbox.zig");
+const apart = @import("../sys/apart.zig");
 const net_zig = @import("sandbox_net.zig");
 const held_zig = @import("held.zig");
 const binds_zig = @import("binds.zig");
@@ -205,6 +206,8 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     defer turn.done();
     const join: ?net_zig.Join = if (o.net == .none) null else .init();
     var argv: std.ArrayList([]const u8) = .empty;
+    const leaves = apart.on();
+    if (leaves) try argv.append(a, apart.setsid() orelse return error.SetsidMissing);
     const scope = sandbox.scoped(a, io);
     if (scope) try argv.appendSlice(a, try sandbox.scopeArgv(a, io, .{ .scope_mem_bytes = @max(4 << 30, available(io) / 2), .scope_tasks = 1024, .scope_cpu_pct = @intCast(100 * (std.Thread.getCpuCount() catch 4)) }));
     try argv.appendSlice(a, args(a, io, bwrap, filter, o, &box, if (by_fd) &open else null, on, join) catch |e| {
@@ -220,7 +223,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const t0 = ms(io);
     keepOwn();
     // (a group of its own: a terminal that goes away ends the group in front of it, the step goes on)
-    var child = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore, .inherit_files = pass.items, .pgid = 0 }) catch |e| {
+    var child = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore, .inherit_files = pass.items, .pgid = if (leaves) null else 0 }) catch |e| {
         if (join) |j| j.drop();
         return e;
     };
@@ -280,7 +283,7 @@ pub fn note(a: Allocator, text: *std.ArrayList(u8), comptime fmt: []const u8, v:
 /// In a session of its own: nothing it starts can ask on the chat's terminal, and all of
 /// it ends together.
 fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
-    const setsid = sandbox.which(a, io, "setsid") orelse return error.SetsidMissing;
+    const setsid = apart.setsid() orelse sandbox.which(a, io, "setsid") orelse return error.SetsidMissing; // (the system's own: it still runs in our session)
     var env = try outsideEnv(a, o);
     if (o.aid) |*x| try x.put(a, &env);
     const t0 = ms(io);
@@ -803,6 +806,7 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
 }
 
 test {
+    _ = apart;
     _ = @import("shell_test.zig");
     _ = @import("on_path.zig");
     _ = @import("seatbelt.zig");

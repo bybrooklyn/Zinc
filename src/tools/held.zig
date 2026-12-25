@@ -71,7 +71,7 @@ pub var can: std.atomic.Value(u8) = .init(0); // 0: not known yet
 /// Whether this bwrap can bind a folder that is open here (0.10 and later), not only a path.
 pub fn binds(a: Allocator, io: std.Io, bwrap: []const u8) bool {
     if (can.load(.acquire) == 0) {
-        const r = std.process.run(a, io, .{ .argv = &.{ bwrap, "--help" }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) }) catch return false;
+        const r = std.process.run(a, io, .{ .argv = @import("../sys/apart.zig").argv(a, &.{ bwrap, "--help" }) catch return false, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) }) catch return false;
         can.store(if (std.mem.indexOf(u8, r.stdout, "--bind-fd") != null or std.mem.indexOf(u8, r.stderr, "--bind-fd") != null) 1 else 2, .release);
     }
     return can.load(.acquire) == 1;

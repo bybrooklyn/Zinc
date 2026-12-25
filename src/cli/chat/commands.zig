@@ -266,6 +266,7 @@ pub const help_more =
     \\    /redo                    bring back what /undo or /rewind took
     \\    /context                 what fills the chat, and how much room is left
     \\    /copy                    copy the last answer, or a code block of it
+    \\    /sudo  /sudo off         let Zinc run commands as root, for one message or this chat; end it
     \\    /image <file>            attach a picture (also Ctrl+V, @file.png, or its path pasted)
     \\    /save  /load <file>      the chat to a file and back
     \\    //text                   a message that begins with /
