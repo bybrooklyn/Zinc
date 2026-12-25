@@ -3,6 +3,7 @@
 // qwen4/tail_and_commit.py; Apache License 2.0, Copyright Tencent), one request at a time.
 // Seven rows (the anchor and six slots) of 2048; float rows between launches. The matrix products,
 // the RMS norms (k_group_rms) and the grouped convs (k_df_conv) are the engine's own kernels.
+// Both designs (dspine2_design.zig) run on these; the last section is the second one's alone.
 
 #define DS2_B 7
 #define DS2_H 2048
@@ -387,18 +388,15 @@ extern "C" __global__ void __launch_bounds__(1024) ds2_embmix(const unsigned *id
     for (unsigned d = threadIdx.x; d < DS2_H; d += 1024) out[(size_t)r * DS2_H + d] = part[0][d] + part[1][d] + part[2][d] + part[3][d];
 }
 
-// The bridge's causal attention over the predicted embeddings (8 heads of 64, distance penalty per
-// head) and its recurrent gate. hn [7][1536: q, gate, ctx]; en [7][2560: k, v, adj, gate, steer].
-// u [7][512] in place (prev: it holds the last hop's). um = u (1 + tanh ctx); st = [steer, u]. Grid 7.
-extern "C" __global__ void __launch_bounds__(512) ds2_spine(const float *hn, const float *en, float *u, const float *gb, const float *rb,
-                                                           float *um, float *st, unsigned prev) {
+// The bridge's causal attention (8 heads of 64, distance penalty per head): what row i's query q hears from rows
+// 0 .. i of k and v (rows `stride` floats apart), thread t's of 512.
+__device__ __forceinline__ float ds2Hear(const float *q, const float *k, const float *v, unsigned stride) {
     __shared__ float w[16];
     const unsigned i = blockIdx.x, t = threadIdx.x, h = t / 64;
     const float slope = 0.25f * exp2f((float)h / 7.f);
-    const float *x = hn + (size_t)i * 1536, *y = en + (size_t)i * 2560;
     float sc[DS2_B], m = -INFINITY;
     for (unsigned j = 0; j <= i; j++) {
-        float s = x[t] * en[(size_t)j * 2560 + t];
+        float s = q[t] * k[(size_t)j * stride + t];
         for (int o = 16; o > 0; o >>= 1) s += __shfl_down_sync(0xffffffffu, s, o);
         if ((t & 31) == 0) w[t / 32] = s;
         __syncthreads();
@@ -410,9 +408,20 @@ extern "C" __global__ void __launch_bounds__(512) ds2_spine(const float *hn, con
     for (unsigned j = 0; j <= i; j++) {
         const float p = __expf(sc[j] - m);
         sum += p;
-        a += p * en[(size_t)j * 2560 + 512 + t];
+        a += p * v[(size_t)j * stride + t];
     }
-    float v = ds2Sig(x[512 + t] + y[1536 + t] + gb[t]) * (a / sum + y[1024 + t]);
+    return a / sum;
+}
+
+// That attention over the predicted embeddings and the bridge's recurrent gate. hn [7][1536: q, gate, ctx];
+// en [7][2560: k, v, adj, gate, steer]. u [7][512] in place (prev: it holds the last hop's).
+// um = u (1 + tanh ctx); st = [steer, u]. Grid 7.
+extern "C" __global__ void __launch_bounds__(512) ds2_spine(const float *hn, const float *en, float *u, const float *gb, const float *rb,
+                                                           float *um, float *st, unsigned prev) {
+    const unsigned i = blockIdx.x, t = threadIdx.x;
+    const float *x = hn + (size_t)i * 1536, *y = en + (size_t)i * 2560;
+    const float a = ds2Hear(x, en, en + 512, 2560);
+    float v = ds2Sig(x[512 + t] + y[1536 + t] + gb[t]) * (a + y[1024 + t]);
     if (prev) v += ds2Sig(rb[t]) * u[i * 512 + t];
     u[i * 512 + t] = v;
     um[i * 512 + t] = v * (1.f + tanhf(x[1024 + t]));
@@ -530,4 +539,63 @@ extern "C" __global__ void __launch_bounds__(256) ds2_argmax(const float *x, con
         if (ids[j] >= 0) s += __expf(x[j] - m);
     s = ds2Sum(s);
     if (t == 0) *tok = (unsigned)bi[0], *conf = 1.f / s;
+}
+
+// ---- the second design ----
+
+// Each of 6 rows' 16 best of its 8192 core logits, their softmax at inverse temperature beta, as ds2_softmax
+// leaves its entries (idx, prob [6][8704], cnt [6]). Of equal logits the lower index. Grid 6, 256 threads.
+extern "C" __global__ void __launch_bounds__(256) ds2_top16(const float *x, float beta, unsigned *idx, float *prob, unsigned *cnt) {
+    __shared__ float bv[8];
+    __shared__ unsigned bi[8];
+    const unsigned r = blockIdx.x, t = threadIdx.x;
+    x += (size_t)r * 8192, idx += (size_t)r * 8704, prob += (size_t)r * 8704;
+    float v[32], top = 0.f, sum = 0.f, mine = 0.f;
+    for (unsigned j = 0; j < 32; j++) v[j] = x[j * 256 + t];
+    for (unsigned k = 0; k < 16; k++) {
+        float m = -INFINITY;
+        unsigned b = ~0u;
+        for (unsigned j = 0; j < 32; j++)
+            if (v[j] > m) m = v[j], b = j * 256 + t;
+        for (int o = 16; o > 0; o >>= 1) {
+            const float w = __shfl_down_sync(0xffffffffu, m, o);
+            const unsigned c = __shfl_down_sync(0xffffffffu, b, o);
+            if (w > m || (w == m && c < b)) m = w, b = c;
+        }
+        if ((t & 31) == 0) bv[t / 32] = m, bi[t / 32] = b;
+        __syncthreads();
+        m = bv[0], b = bi[0];
+        for (unsigned w = 1; w < 8; w++)
+            if (bv[w] > m || (bv[w] == m && bi[w] < b)) m = bv[w], b = bi[w];
+        __syncthreads();
+        b &= 8191; // (in range whatever the logits: NaN ones have no best)
+        if (k == 0) top = m;
+        const float e = __expf((m - top) * beta);
+        sum += e;
+        if (t == k) mine = e, idx[k] = b;
+        if (b % 256 == t) v[b / 256] = -INFINITY;
+    }
+    if (t < 16) prob[t] = mine / sum;
+    if (t == 0) cnt[r] = 16;
+}
+
+// The bridge without gates: u [7][512] = what each row's query hn [7][512] hears of the keys and values
+// en [7][1024: k, v]. Grid 7, 512 threads.
+extern "C" __global__ void __launch_bounds__(512) ds2_hear(const float *hn, const float *en, float *u) {
+    u[blockIdx.x * 512 + threadIdx.x] = ds2Hear(hn + (size_t)blockIdx.x * 512, en, en + 512, 1024);
+}
+
+// One token of the tail, before its first product: cat [4096] = the row's normed state h, then the normed
+// embedding of *tok. 512 threads.
+extern "C" __global__ void __launch_bounds__(512) ds2_tail_e(const unsigned *tok, const float *h, const unsigned short *e, const float *enw, float *cat) {
+    const unsigned t = threadIdx.x;
+    const unsigned short *er = e + (size_t)*tok * DS2_H;
+    float x[4], s = 0.f;
+    for (unsigned i = 0; i < 4; i++) x[i] = ds2Bf(er[t + i * 512]), s += x[i] * x[i];
+    s = rsqrtf(ds2Sum(s) / DS2_H + 1e-6f);
+    for (unsigned i = 0; i < 4; i++) {
+        const unsigned d = t + i * 512;
+        cat[d] = h[d];
+        cat[DS2_H + d] = x[i] * s * enw[d];
+    }
 }
