@@ -158,7 +158,7 @@ pub const Theme = struct {
     glow: u32 = 0, // and `hot`; 0: it stays yellow
     few: bool = false, // the terminal has only 16 colours
     rule: Tone = .{ .b = [_]u8{ 0x1b, '[', '2', 'm' } ++ @as([36]u8, @splat(0)), .n = 4 }, // lines across
-    line: Tone = .of("\x1b[34m"), // the two around the line you type in: quiet,
+    line: Tone = .of("\x1b[2;34m"), // the two around the line you type in: quiet (dim with NO_COLOR),
     blue: Tone = .of("\x1b[94m"), // and the words there: its mark, the mode and who answers
     bg: ?[3]u8 = null,
     full: bool = false, // 24-bit colour
@@ -419,6 +419,7 @@ test "chat theme: the line you type in is blue, by the terminal's own background
     try std.testing.expectEqualStrings("\x1b[38;2;97;133;204m", t.blue.seq());
     try std.testing.expectEqualStrings("\x1b[38;2;46;63;97m", t.line.seq());
     try std.testing.expectEqualStrings("\x1b[38;2;47;95;176m", from(@splat(255), true).blue.seq());
+    try std.testing.expectEqualStrings("\x1b[2;34m", (Theme{}).line.seq());
     var few = from(.{ 0, 0, 0 }, false);
     try std.testing.expectEqualStrings("\x1b[38;5;68m", few.blue.seq());
     few.limit(true);
