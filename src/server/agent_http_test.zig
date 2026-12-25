@@ -195,6 +195,8 @@ test "keepalive: a slow tool-loop turn has one status line, stream and not" {
     defer http.test_interval_ms = null;
     http.test_early200 = true; // ZINC_EARLY_200=1: the early 200 is what this test exercises
     defer http.test_early200 = null;
+    @import("fallbacks.zig").experts("mapped");
+    defer @import("fallbacks.zig").experts("");
     const on = "{\"zinc_tools\":true," ++ agent_test.body[1..];
     // not streamed: early headers, whitespace, then the JSON body, one status line
     const req = try request(alloc, "/v1/chat/completions", "", on);
@@ -206,6 +208,7 @@ test "keepalive: a slow tool-loop turn has one status line, stream and not" {
     const v = try std.json.parseFromSlice(std.json.Value, alloc, std.mem.trim(u8, plain[at..], " \r\n\t"), .{});
     defer v.deinit();
     try testing.expect(v.value.object.get("choices") != null);
+    try testing.expectEqualStrings("experts_on_disk", v.value.object.get("timings").?.object.get("fallbacks").?.array.items[0].string); // (zinc tells the user)
     // streamed: SSE headers only, and no line of the stream starts with a space
     const sreq = try request(alloc, "/v1/chat/completions", "", "{\"stream\":true," ++ on[1..]);
     defer alloc.free(sreq);
