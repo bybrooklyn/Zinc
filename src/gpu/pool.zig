@@ -1,7 +1,10 @@
 const std = @import("std");
 const hal = @import("hal.zig");
+const facts = @import("vk_facts.zig");
 
-pub const Vendor = enum { nvidia_cuda, amd_rocm, intel_ze };
+/// How zn reaches a card. AMD and Intel cards run through Vulkan; ROCm and Level Zero are listed only
+/// where Vulkan does not show the card, to say what is missing.
+pub const Vendor = enum { nvidia_cuda, vulkan, amd_rocm, intel_ze };
 
 pub const NvidiaGen = enum {
     pascal_sm61, // GTX 1060 / 1070 / 1080 / 1080 Ti (DP4A INT8, FP32 acc)
@@ -84,10 +87,20 @@ pub const GpuDevice = struct {
     vram_free: u64,
     nv_gen: NvidiaGen = .legacy,
     cc: c_int = 0,
+    shares_ram: bool = false, // a chip in the processor: its memory is the PC's
+    driver: [96]u8 = @splat(0), // Vulkan: the driver in words
 
-    /// A CUDA card zn can run kernels on (compute 6.1+); other vendors: true.
+    /// A card zn can run kernels on: CUDA compute 6.1+, or Vulkan.
     pub fn usable(self: *const GpuDevice) bool {
-        return self.vendor != .nvidia_cuda or self.cc >= hal.min_cc;
+        return switch (self.vendor) {
+            .nvidia_cuda => self.cc >= hal.min_cc,
+            .vulkan => true,
+            .amd_rocm, .intel_ze => false,
+        };
+    }
+
+    pub fn driverSlice(self: *const GpuDevice) []const u8 {
+        return std.mem.sliceTo(&self.driver, 0);
     }
 
     pub fn nameSlice(self: *const GpuDevice) []const u8 {
@@ -102,12 +115,38 @@ pub const LayerRange = struct {
     holds_lm_head: bool,
 };
 
-/// Discover all available GPUs across NVIDIA CUDA, AMD ROCm HIP, and Intel Level Zero.
+/// Vulkan's cards into `list`: cards before chips that share the RAM (the HAL's order, whose place is
+/// the ordinal). NVIDIA's are left out where CUDA already gave them.
+fn vulkanCards(alloc: std.mem.Allocator, list: *std.ArrayList(GpuDevice), cuda: bool) !void {
+    const V = @import("vulkan.zig").Backend;
+    const n = V.deviceCount();
+    var i: c_int = 0;
+    while (i < n) : (i += 1) {
+        const f = facts.of(i) orelse continue;
+        if (cuda and f.vendor == 0x10de) continue;
+        const m = f.memory();
+        var d: GpuDevice = .{ .vendor = .vulkan, .ordinal = @intCast(i), .name = @splat(0), .vram_total = m.total, .vram_free = m.free, .shares_ram = f.sharesRam() };
+        var nb: [128]u8 = undefined;
+        const name = facts.niceName(&nb, f.rawName());
+        @memcpy(d.name[0..@min(name.len, 127)], name[0..@min(name.len, 127)]);
+        var db: [512]u8 = undefined;
+        const dt = facts.driverText(&db, &f);
+        @memcpy(d.driver[0..@min(dt.len, 95)], dt[0..@min(dt.len, 95)]);
+        try list.append(alloc, d);
+    }
+}
+
+fn has(list: []const GpuDevice, word: []const u8) bool {
+    for (list) |*d| if (d.vendor == .vulkan and std.mem.indexOf(u8, d.nameSlice(), word) != null) return true;
+    return false;
+}
+
+/// Every graphics card: CUDA's, then Vulkan's, then what only ROCm or Level Zero shows.
 pub fn discoverAll(alloc: std.mem.Allocator) ![]GpuDevice {
     var list: std.ArrayList(GpuDevice) = .empty;
     errdefer list.deinit(alloc);
 
-    // 1. NVIDIA CUDA devices: enumerate without a context per card (hal).
+    // NVIDIA's CUDA: enumerate without a context per card (hal).
     if (!hal.metal) {
         var buf: [16]hal.Cand = undefined;
         const cs = hal.Backend.candidates(&buf); // (this is what picks the backend)
@@ -126,8 +165,10 @@ pub fn discoverAll(alloc: std.mem.Allocator) ![]GpuDevice {
         }
     }
 
-    // 2. AMD ROCm HIP devices
-    const n_rocm = watch.run(.other, zinc_rocm_device_count, .{});
+    if (comptime !hal.metal) try vulkanCards(alloc, &list, list.items.len > 0);
+
+    // AMD's ROCm
+    const n_rocm = if (has(list.items, "AMD")) 0 else watch.run(.other, zinc_rocm_device_count, .{});
     var r: c_int = 0;
     while (r < n_rocm) : (r += 1) {
         var rd: RocmDev = undefined;
@@ -142,8 +183,8 @@ pub fn discoverAll(alloc: std.mem.Allocator) ![]GpuDevice {
         }
     }
 
-    // 3. Intel Level Zero devices
-    const n_intel = watch.run(.other, zinc_intel_device_count, .{});
+    // Intel's Level Zero
+    const n_intel = if (has(list.items, "Intel")) 0 else watch.run(.other, zinc_intel_device_count, .{});
     var ii: c_int = 0;
     while (ii < n_intel) : (ii += 1) {
         var id: IntelDev = undefined;

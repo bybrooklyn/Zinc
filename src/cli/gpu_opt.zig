@@ -20,6 +20,12 @@ pub var test_before_upload: ?*const fn () void = null;
 pub const Spec = struct {
     mode: enum { auto, off, on } = .auto,
     ordinal: c_int = 0,
+    pinned: bool = false, // auto, but this card (gpu_saved.zig): without it, the CPU
+
+    /// The card's number, or hal.auto_ordinal.
+    pub fn wanted(s: Spec) c_int {
+        return if (s.mode == .auto and !s.pinned) hal.auto_ordinal else s.ordinal;
+    }
 
     pub fn parse(s: []const u8) ?Spec {
         if (std.mem.eql(u8, s, "auto")) return .{};
@@ -65,7 +71,7 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
         _ = try plan.startup(model, null, out);
         return null;
     }
-    const want: c_int = if (spec.mode == .auto) hal.auto_ordinal else spec.ordinal;
+    const want = spec.wanted();
     const gpu = engine.Gpu.init(gpa, want) catch |e| {
         try out.print("zn: no GPU ({s}{s}): {s}\n", .{ engine.diag.last, if (spec.mode == .auto) "" else "; --gpu asked for one, so this is fatal", @import("../server/friendly_err.zig").gpu_fallback });
         try out.flush();

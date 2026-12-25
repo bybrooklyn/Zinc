@@ -19,6 +19,8 @@ const ecfg = @import("../engine/config.zig");
 const bpx = @import("../engine/bpx.zig");
 const sandbox = @import("../tools/sandbox.zig");
 const dg = @import("doctor_gpu.zig");
+const vkf = @import("../gpu/vk_facts.zig");
+const help = @import("gpu_help.zig");
 const monoNs = @import("../sys/os.zig").monoNs;
 const watch = @import("../gpu/init_watch.zig");
 
@@ -223,9 +225,22 @@ fn gpu(io: std.Io, a: std.mem.Allocator, r: *Report, pf: *preflight.Result, cu: 
     var vb: [16]u8 = undefined;
     const drv = chk.cudaVersion(&vb, pf.cuda.driver_version);
     const vk_on = try vulkan(r, if (vk == .ok) &vk.ok else null, pf.cuda.gpu_available or cu == .timeout);
+    if (vk_on and !pf.cuda.gpu_available) { // what would make the card better
+        var ab: [1024]u8 = undefined;
+        var ls: [3]help.Line = undefined;
+        for (help.advise(&ab, .read(io, "", pf.ram_total), &vk.ok.vk_facts, &ls)) |l| {
+            try r.line(if (l.warn) .warn else .info, "Vulkan", "{s}", .{l.what});
+            try r.fix("{s}", .{l.fix});
+        }
+    }
     if (cu == .timeout) return; // no nvidia-smi below: it can hang on the same driver
     if (!pf.cuda.gpu_available) {
         if (vk_on or vk == .timeout) return;
+        var hb: [512]u8 = undefined;
+        if (vk == .ok) if (help.noCard(&hb, .read(io, "", pf.ram_total), @fromBackingInt(@intCast(vk.ok.vk_trouble)), &vk.ok.vk_old)) |l| {
+            try r.line(.warn, "GPU", "{s}: the whole model runs on the CPU, much slower", .{l.what});
+            return r.fix("{s}", .{l.fix});
+        };
         try r.line(.warn, "GPU", "no CUDA or Vulkan GPU found (driver {s}): the whole model runs on the CPU, much slower", .{drv});
         try r.fix("an NVIDIA GPU with compute 6.1+ and its driver ({s}), or an AMD or Intel GPU with a Vulkan 1.2 driver, speeds up decode and prefill", .{if (@import("builtin").os.tag == .windows) "nvcuda.dll" else "libcuda.so.1"});
         return;
@@ -301,18 +316,23 @@ fn vulkan(r: *Report, p: ?*const dg.Probe, cuda: bool) !bool {
     const used = if (std.c.getenv("ZINC_GPU")) |e| std.mem.eql(u8, std.mem.span(e), "vulkan") else !cuda;
     if (!used and !r.all) return v.vk;
     if (v.vk) {
-        try r.line(.ok, "Vulkan", "{s}; {d:.1} of {d:.1} GiB free{s}", .{ std.mem.sliceTo(&v.vk_desc, 0), gib(v.vk_free), gib(v.vk_total), if (used) " (in use)" else " (ZINC_GPU=vulkan uses it)" });
+        const f = &v.vk_facts;
+        var nb: [128]u8 = undefined;
+        var db: [256]u8 = undefined;
+        try r.line(.ok, "Vulkan", "{s}, {s}: {d:.1} of {d:.1} GiB {s}{s}", .{ vkf.niceName(&nb, f.rawName()), vkf.driverText(&db, f), gib(v.vk_free), gib(v.vk_total), if (f.sharesRam()) "of the PC's memory free for it" else "free", if (used) " (in use)" else " (ZINC_GPU=vulkan uses it)" });
+        if (r.all) try r.line(.info, "Vulkan", "{s}", .{std.mem.sliceTo(&v.vk_desc, 0)});
+        if (r.all and !f.sharesRam() and v.vk_total > 0) try r.line(.info, "Vulkan", "resizable BAR {s} (Zinc does not need it)", .{if (f.mapped() >= v.vk_total / 10 * 9) "on" else "off"});
         if (v.vk_info and !v.vk_int8) try r.line(.warn, "Vulkan", "no int8 dot product: the int8 kernels take the slower path", .{});
     }
     // every Vulkan device: type, VRAM, whether zn can use it
     if (v.vk_count > 1) {
-        const kinds = [_][]const u8{ "discrete", "integrated", "other" };
+        const kinds = [_][]const u8{ "a card", "in the processor", "other" };
         var j: c_int = 0;
         while (j < v.vk_count and j < 16) : (j += 1) {
             const d = &v.vk_devs[@intCast(j)];
             const nm = std.mem.sliceTo(&d.name, 0);
             const kind = kinds[@intCast(@min(@max(d.rank, 0), 2))];
-            try r.line(if (d.usable) .info else .warn, "Vulkan", "device {d}: {s} ({s}, Vulkan {d}.{d}), {d:.1} of {d:.1} GiB VRAM free: {s}", .{ j, nm, kind, d.cc_major, d.cc_minor, gib(d.vram_free), gib(d.vram_total), if (d.usable) "zn can use it" else "zn cannot use it (need Vulkan 1.2+)" });
+            try r.line(if (d.usable) .info else .warn, "Vulkan", "device {d}: {s} ({s}, Vulkan {d}.{d}), {d:.1} of {d:.1} GiB free: {s}", .{ j, nm, kind, d.cc_major, d.cc_minor, gib(d.vram_free), gib(d.vram_total), if (d.usable) "zn can use it" else "zn cannot use it (need Vulkan 1.2+)" });
         }
     }
     return v.vk;

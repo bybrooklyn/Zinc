@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const libc = @import("../sys/pc.zig").c;
 const config = @import("../config.zig");
 const pool = @import("../gpu/pool.zig");
@@ -39,6 +40,11 @@ pub const SavedConfig = struct {
     cpu_only: bool = false,
     /// The GPU a one-device run uses: the first chosen, else 0.
     gpu_ordinal: c_int = 0,
+    /// Whose numbers the chosen GPUs have, and the first one's name (Vulkan's numbers move when a card
+    /// comes or goes: gpu_saved.zig looks for the name).
+    gpu_api: enum { cuda, vulkan } = .cuda,
+    gpu_name_buf: [128]u8 = undefined,
+    gpu_name_len: u8 = 0,
     /// Filter prompt text before tokenizing (off by default).
     ascii_only: bool = false,
     /// Context length chosen in the wizard (0: none saved).
@@ -74,6 +80,15 @@ pub const SavedConfig = struct {
 
     pub fn gpus(self: *const SavedConfig) []const c_int {
         return self.ordinals[0..self.n_ordinals];
+    }
+
+    pub fn gpuName(self: *const SavedConfig) []const u8 {
+        return self.gpu_name_buf[0..self.gpu_name_len];
+    }
+
+    pub fn setGpuName(self: *SavedConfig, name: []const u8) void {
+        self.gpu_name_len = @intCast(@min(name.len, self.gpu_name_buf.len));
+        @memcpy(self.gpu_name_buf[0..self.gpu_name_len], name[0..self.gpu_name_len]);
     }
 };
 
@@ -133,6 +148,10 @@ pub fn parseConfig(raw: []const u8) SavedConfig {
         },
         else => {},
     };
+    if (o.get("gpu_api")) |x| if (x == .string) {
+        cfg.gpu_api = std.meta.stringToEnum(@TypeOf(cfg.gpu_api), x.string) orelse .cuda;
+    };
+    if (o.get("gpu_name")) |x| if (x == .string) cfg.setGpuName(x.string);
     if (o.get("host")) |x| if (x == .string) {
         if (@import("../server/access.zig").parse4(x.string)) |h| cfg.host = h;
     };
@@ -171,6 +190,11 @@ pub fn formatConfig(buf: []u8, cfg: SavedConfig) ![]u8 {
         for (cfg.gpus(), 0..) |g, i| try w.print("{s}{d}", .{ if (i > 0) ", " else "", g });
         try w.writeByte(']');
     }
+    // (null: a merge drops the old value)
+    if (cfg.n_ordinals > 0) {
+        try w.print(",\n  \"gpu_api\": \"{t}\",\n  \"gpu_name\": ", .{cfg.gpu_api});
+        try std.json.Stringify.value(cfg.gpuName(), .{}, &w);
+    } else try w.writeAll(",\n  \"gpu_api\": null,\n  \"gpu_name\": null");
     try w.print(",\n  \"ascii_only\": {},\n  \"ctx\": {d},\n  \"host\": \"{d}.{d}.{d}.{d}\",\n  \"tailscale\": {},\n  \"experts\": ", .{ cfg.ascii_only, cfg.ctx, cfg.host[0], cfg.host[1], cfg.host[2], cfg.host[3], cfg.tailscale });
     try std.json.Stringify.value(cfg.experts(), .{}, &w);
     try w.print(",\n  \"mtp\": \"{t}\",\n  \"ram_mib\": {d},\n  \"vram_mib\": {d},\n", .{ cfg.mtp, cfg.ram_mib, cfg.vram_mib });
@@ -322,27 +346,19 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
     if (!list_only and try setup.whereAsk(ask, out)) try setup.execWeb(out);
     try out.print("{s}Hardware{s}\n", .{ setup.bold, setup.reset });
     try out.print("  RAM:  {d:.1} GiB\n", .{ram_gib});
-    try out.print("  nvcc: {s}\n", .{nvcc orelse "not found (using built-in per-gen CUDA PTX via libcuda.so.1)"});
+    var cuda: usize = 0;
+    for (gpus) |*g| cuda += @intFromBool(g.vendor == .nvidia_cuda);
+    if (cuda > 0) try out.print("  nvcc: {s}\n", .{nvcc orelse "not found (using built-in per-gen CUDA PTX via libcuda.so.1)"});
     try out.print("  GPUs: {d} detected\n", .{gpus.len});
+    for (gpus, 0..) |*g, i| try gpuLine(out, g, i);
+    try gpuHelp(io, gpus, ram_gib, out);
 
-    var total_vram: u64 = 0;
-    for (gpus, 0..) |*g, i| {
-        total_vram += g.vram_free;
-        const tot_gib = @as(f64, @floatFromInt(g.vram_total)) / (1024.0 * 1024.0 * 1024.0);
-        const free_gib = @as(f64, @floatFromInt(g.vram_free)) / (1024.0 * 1024.0 * 1024.0);
-        const tag = switch (g.vendor) {
-            .nvidia_cuda => g.nv_gen.label(),
-            .amd_rocm => "AMD ROCm HIP",
-            .intel_ze => "Intel Level Zero",
-        };
-        try out.print("    [{d}] {s} ({s}), {d:.1} of {d:.1} GiB free\n", .{ i, g.nameSlice(), tag, free_gib, tot_gib });
-    }
-
-    if (gpus.len > 1) {
-        const split = try pool.planMultiGpuSplit(alloc, gpus, 40);
+    if (cuda > 1) {
+        const split = try pool.planMultiGpuSplit(alloc, gpus[0..cuda], 40);
         defer alloc.free(split);
-        const sum_gib = @as(f64, @floatFromInt(total_vram)) / (1024.0 * 1024.0 * 1024.0);
-        try out.print("    [a] All {d} GPUs ({d:.1} GiB free combined; decode uses the first one until multi-GPU is built). Planned split:\n", .{ gpus.len, sum_gib });
+        var free: u64 = 0;
+        for (gpus[0..cuda]) |*g| free += g.vram_free;
+        try out.print("    [a] All {d} NVIDIA cards ({d:.1} GiB free combined; decode uses the first one until multi-GPU is built). Planned split:\n", .{ cuda, gibOf(free) });
         for (split) |s| {
             try out.print("        GPU {d} -> layers {d}..{d}{s}\n", .{
                 s.gpu_index, s.layer_start, s.layer_end - 1, if (s.holds_lm_head) " + lm_head" else "",
@@ -355,7 +371,7 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
     if (list_only) return;
 
     try out.writeAll("\nWhere should it run? Enter: choose for me");
-    if (gpus.len > 0) try out.writeAll(if (gpus.len == 1) ", 0: that card" else ", a number: that card, a: all of them");
+    if (gpus.len > 0) try out.writeAll(if (gpus.len == 1) ", 0: that card" else if (cuda > 1) ", a number: that card, a: all of them" else ", a number: that card");
     try out.writeAll(", c: CPU only: ");
     try out.flush();
 
@@ -368,7 +384,7 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
     };
 
     if (!driverOrdinals(&cfg, gpus)) {
-        try out.print("zn: '{s}' is not a CUDA card: the saved GPU is a CUDA driver ordinal, so only NVIDIA cards can be picked; nothing saved\n", .{raw});
+        try out.print("zn: '{s}' cannot be used: pick one card, or several NVIDIA cards; a card without a Vulkan or CUDA driver cannot be picked. Nothing saved\n", .{raw});
         try out.flush();
         return;
     }
@@ -425,13 +441,52 @@ fn keepServeChoices(cfg: *SavedConfig, old: SavedConfig) void {
     cfg.telemetry_asked = old.telemetry_asked;
 }
 
-/// The wizard's picks are list indexes; the config holds CUDA driver ordinals (they differ
-/// when an earlier card did not probe). False: a pick is not an NVIDIA card.
+fn gibOf(x: u64) f64 {
+    return @as(f64, @floatFromInt(x)) / (1024.0 * 1024.0 * 1024.0);
+}
+
+/// "[1] AMD Radeon RX 7800 XT (Vulkan: RADV, Mesa 26.3.2), 15.1 of 16.0 GiB free"
+fn gpuLine(out: *std.Io.Writer, g: *const pool.GpuDevice, i: usize) !void {
+    try out.print("    [{d}] {s} ({s}{s}), ", .{ i, g.nameSlice(), switch (g.vendor) {
+        .nvidia_cuda => g.nv_gen.label(),
+        .vulkan => "Vulkan: ",
+        .amd_rocm => "ROCm; zn needs a Vulkan driver for it",
+        .intel_ze => "Level Zero; zn needs a Vulkan driver for it",
+    }, g.driverSlice() });
+    if (g.shares_ram) return out.print("may use {d:.1} GiB of the PC's memory\n", .{gibOf(g.vram_total)});
+    try out.print("{d:.1} of {d:.1} GiB free\n", .{ gibOf(g.vram_free), gibOf(g.vram_total) });
+}
+
+/// What keeps a card from being found, or would make it better (gpu_help.zig, as zn doctor says it).
+fn gpuHelp(io: std.Io, gpus: []const pool.GpuDevice, ram_gib: f64, out: *std.Io.Writer) !void {
+    const help = @import("gpu_help.zig");
+    const vk = @import("../gpu/vk_facts.zig");
+    if (builtin.os.tag.isDarwin()) return;
+    const host: help.Host = .read(io, "", @intFromFloat(ram_gib * (1 << 30)));
+    var b: [1024]u8 = undefined;
+    for (gpus) |*g| if (g.vendor == .vulkan) {
+        const f = vk.of(@intCast(g.ordinal)) orelse continue;
+        var ls: [3]help.Line = undefined;
+        for (help.advise(&b, host, &f, &ls)) |l| if (l.warn) try out.print("    note: {s}\n      fix: {s}\n", .{ l.what, l.fix });
+        return; // (the first card is the one that runs)
+    };
+    for (gpus) |*g| if (g.vendor == .nvidia_cuda) return;
+    var old: vk.Facts = undefined;
+    if (help.noCard(&b, host, vk.trouble(&old), &old)) |l| try out.print("    {s}\n      fix: {s}\n", .{ l.what, l.fix });
+}
+
+/// The wizard's picks are list indexes; the config holds the driver's numbers (they differ when an
+/// earlier card did not probe), whose numbers they are, and the first card's name. False: a card zn
+/// cannot run on, or several that are not all NVIDIA's.
 fn driverOrdinals(cfg: *SavedConfig, gpus: []const pool.GpuDevice) bool {
-    for (cfg.ordinals[0..cfg.n_ordinals]) |*o| {
-        const g = gpus[@intCast(o.*)];
-        if (g.vendor != .nvidia_cuda) return false;
-        o.* = @intCast(g.ordinal);
+    for (cfg.ordinals[0..cfg.n_ordinals], 0..) |*o, i| {
+        const d = &gpus[@intCast(o.*)];
+        if (d.vendor != .nvidia_cuda and (d.vendor != .vulkan or cfg.n_ordinals > 1)) return false;
+        if (i == 0) {
+            cfg.gpu_api = if (d.vendor == .vulkan) .vulkan else .cuda;
+            cfg.setGpuName(d.nameSlice());
+        }
+        o.* = @intCast(d.ordinal);
     }
     if (cfg.n_ordinals > 0) cfg.gpu_ordinal = cfg.ordinals[0];
     return true;
@@ -448,8 +503,10 @@ fn tailscaleAsk(ask: setup.Ask, out: *std.Io.Writer, current: bool) !bool {
 
 /// Where the model's parts would go with these choices (serve's defaults: 3 sessions).
 fn showPlan(io: std.Io, alloc: std.mem.Allocator, cfg: SavedConfig, gpus: []const pool.GpuDevice, data_dir: []const u8, out: *std.Io.Writer) !void {
-    const vram: ?u64 = if (cfg.cpu_only) null else for (gpus) |g| {
-        if (g.vendor == .nvidia_cuda and g.ordinal == cfg.gpu_ordinal) break g.vram_free;
+    // the card that was picked, else the one zn picks itself (the list's order: NVIDIA, cards, chips)
+    const vram: ?u64 = if (cfg.cpu_only) null else for (gpus) |*g| {
+        if (!g.usable()) continue;
+        if (cfg.n_ordinals == 0 or (g.ordinal == cfg.gpu_ordinal and (g.vendor == .vulkan) == (cfg.gpu_api == .vulkan))) break g.vram_free;
     } else null;
     const mtp_path = try std.fmt.allocPrint(alloc, "{s}/models/mtp.safetensors", .{data_dir});
     const mtp = if (std.Io.Dir.cwd().statFile(io, mtp_path, .{})) |_| true else |_| false;
@@ -459,6 +516,7 @@ fn showPlan(io: std.Io, alloc: std.mem.Allocator, cfg: SavedConfig, gpus: []cons
 }
 
 test {
+    _ = @import("gpu_saved.zig");
     // tests of CLI files root.zig does not export
     _ = setup;
     _ = @import("setup_steps.zig");
@@ -499,18 +557,33 @@ test "save: a config we cannot read or from a newer zinc is refused, not replace
     try std.testing.expect(std.mem.indexOf(u8, m, "api_key") != null);
 }
 
-test "wizard picks become driver ordinals; non-CUDA picks are refused" {
+test "wizard picks become the driver's numbers, with whose they are; a card without a driver is refused" {
     const dev = struct {
         fn of(v: pool.Vendor, o: u32) pool.GpuDevice {
             return .{ .vendor = v, .ordinal = o, .name = @splat(0), .vram_total = 0, .vram_free = 0 };
         }
     }.of;
-    const gpus = [_]pool.GpuDevice{ dev(.nvidia_cuda, 0), dev(.nvidia_cuda, 2), dev(.amd_rocm, 0) };
+    var gpus = [_]pool.GpuDevice{ dev(.nvidia_cuda, 0), dev(.nvidia_cuda, 2), dev(.amd_rocm, 0), dev(.vulkan, 1) };
+    @memcpy(gpus[3].name[0..13], "AMD RX 7800XT");
     var c = parseChoice("1", 3).?;
     try std.testing.expect(driverOrdinals(&c, &gpus));
     try std.testing.expectEqual(@as(c_int, 2), c.gpu_ordinal);
     var r = parseChoice("2", 3).?;
     try std.testing.expect(!driverOrdinals(&r, &gpus));
+    var v = parseChoice("3", 4).?;
+    try std.testing.expect(driverOrdinals(&v, &gpus));
+    try std.testing.expect(v.gpu_ordinal == 1 and v.gpu_api == .vulkan);
+    try std.testing.expectEqualStrings("AMD RX 7800XT", v.gpuName());
+    var buf: [2048]u8 = undefined;
+    const back = parseConfig(try formatConfig(&buf, v));
+    try std.testing.expect(back.gpu_ordinal == 1 and back.gpu_api == .vulkan);
+    try std.testing.expectEqualStrings("AMD RX 7800XT", back.gpuName());
+    var both = parseChoice("0,3", 4).?; // two drivers at once: no
+    try std.testing.expect(!driverOrdinals(&both, &gpus));
+    // "choose for me" forgets the card
+    var auto = v;
+    auto.n_ordinals = 0;
+    try std.testing.expect(std.mem.indexOf(u8, try formatConfig(&buf, auto), "\"gpu_name\": null") != null);
 }
 
 test "config: current format round trip" {
