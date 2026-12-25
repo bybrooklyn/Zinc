@@ -40,6 +40,7 @@ const begin = @import("begin.zig");
 const Glide = @import("loading.zig").Glide;
 const progress = @import("progress.zig");
 const hand_zig = @import("hand.zig");
+const far_clip = @import("far_clip.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     c.sendSkill(msg) catch |e| {
@@ -94,7 +95,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.theme = theme.ask(c.gpa, out, &b.early);
     // NO_COLOR: the same chat, with bold and dim and without the colours
     const mono = !c.disp.color;
-    if (mono) b.theme = .{ .sync = b.theme.sync, .keys = b.theme.keys, .kind = b.theme.kind };
+    if (mono) b.theme = .{ .sync = b.theme.sync, .keys = b.theme.keys, .clip = b.theme.clip, .kind = b.theme.kind };
     b.dock.mono = mono;
     b.dock.color = true;
     c.disp.color = true;
@@ -131,6 +132,9 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.title.on = true;
     b.bar.on = b.theme.kind.bar();
     b.hand.on = own and !b.far and b.theme.kind.pointer();
+    b.clips = .{ .gpa = c.gpa, .on = b.theme.clip, .events = b.theme.clip };
+    c.io.random(&b.clips.secret);
+    b.ed.parser.clips = &b.clips;
     b.extra(false);
     // a forced exit gives the terminal back too
     const back = title_zig.leave ++ "\x1b7\x1b[r\x1b8\x1b[99B\r\n";
@@ -283,6 +287,7 @@ const Composer = struct {
     title: title_zig.Title = .{},
     bar: progress.Bar = .{}, // the terminal's own
     hand: hand_zig.Hand = .{},
+    clips: far_clip.Clips = .{ .gpa = undefined }, // the terminal's clipboard
     turn_at: i64 = 0, // since when it works; 0: it does not
     eof: bool = false,
     stop: std.atomic.Value(bool) = .init(false),
@@ -367,6 +372,7 @@ const Composer = struct {
         b.uses.deinit();
         if (b.kept) |l| l.deinit(b.c.gpa);
         b.early.deinit(b.c.gpa);
+        if (b.clips.on) b.clips.deinit();
         b.ed.deinit();
     }
 
@@ -574,9 +580,10 @@ const Composer = struct {
 
     /// What only some terminals do, on or off.
     fn extras(b: *const Composer, buf: *[96]u8, on: bool) []const u8 {
-        return std.fmt.bufPrint(buf, "{s}{s}", .{
+        return std.fmt.bufPrint(buf, "{s}{s}{s}", .{
             if (b.bar.on and !on) progress.leave else "",
             if (!b.hand.on) "" else if (on) hand_zig.on else hand_zig.off,
+            if (!b.clips.on) "" else if (on and b.clips.events) far_clip.events_on else far_clip.events_off,
         }) catch unreachable;
     }
 
@@ -659,6 +666,10 @@ const Composer = struct {
                 typed = true; // (it shows, and has something to say)
             };
             if (b.slid()) typed = true;
+            if (b.clips.late(term.nowMs())) |why| {
+                b.clipped(.{ .no = why }) catch {};
+                typed = true;
+            }
             if (b.hand.to) |m| {
                 b.hand.to = null;
                 if (b.hand.news(b.takes(m.y, m.x))) |s| b.dock.raw(s);
@@ -735,7 +746,7 @@ const Composer = struct {
                 continue;
             }
             b.hand.only = false;
-            typed = typed or k != .mouse;
+            typed = typed or (k != .mouse and k != .clip);
             b.key(k) catch {};
         };
         return typed;
@@ -766,6 +777,7 @@ const Composer = struct {
     /// a sequence (it can come in two packets; after this it was the Escape key).
     fn patience(b: *const Composer) ?i64 {
         if (b.pasting()) return if (b.far) 10_000 else 3_000;
+        if (b.ed.parser.packet() != null) return 15_000; // (nobody types those)
         return if (!b.ed.parser.pending()) null else if (b.far) 100 else 40;
     }
 
@@ -779,6 +791,7 @@ const Composer = struct {
     fn nap(b: *const Composer) i32 {
         if (@import("builtin").os.tag == .windows) return 500; // (no signal there when the window changes its size)
         if (b.jobs()) |s| if (s.running() > 0 or s.news() != null) return 500;
+        if (b.clips.state != .idle) return 500;
         return long;
     }
 
@@ -881,6 +894,10 @@ const Composer = struct {
 
     fn key(b: *Composer, k: keys.Key) !void {
         if (k == .tone) return b.turned(k.tone);
+        if (k == .clip) {
+            b.clips.sees = b.c.eng.vision();
+            return b.clipped(b.clips.take(term.nowMs()));
+        }
         // the terminal went from dark to light, or did so unseen while another window was in front
         if ((k == .scheme or k == .focus_in) and b.theme.bg != null) b.dock.raw("\x1b]11;?\x1b\\");
         if (k == .scheme) return;
@@ -1750,6 +1767,7 @@ const Composer = struct {
 
     /// Ctrl+V: the picture in the clipboard, or its text.
     fn clip(b: *Composer) anyerror!void {
+        if (b.far and b.clips.on) return b.askClip();
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
         const got = blk: {
@@ -1759,17 +1777,55 @@ const Composer = struct {
         };
         switch (got) {
             .no => |why| b.say(why),
-            .text => |t| {
-                try b.key(.paste_begin);
-                for (t) |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
-                try b.key(.paste_end);
+            .out_of_reach => |why| if (b.clips.on) b.askClip() else b.say(why),
+            .text => |t| try b.pasteText(t),
+            .picture => |x| try b.pastePicture(ar.allocator(), x),
+        }
+    }
+
+    /// The terminal can say what is in the clipboard of the computer the user sits at.
+    fn askClip(b: *Composer) void {
+        b.dock.raw(b.clips.look(term.nowMs()));
+        b.say("Reading the clipboard");
+    }
+
+    /// What came of it, or of a paste of the terminal's own (far_clip.zig).
+    fn clipped(b: *Composer, got: far_clip.Got) !void {
+        switch (got) {
+            .nothing => return,
+            .send => |s| {
+                b.dock.raw(s);
+                if (!b.clips.pasted) b.say("Reading the clipboard. Your terminal may ask you first");
+                return;
             },
-            .picture => |x| switch (if (b.c.eng.vision()) try b.c.attached.add(ar.allocator(), "", x, false) else attach.Attached.Added{ .no = attach.blind }) {
-                .no => |why| b.say(why),
-                .ok => |k| {
-                    try b.ed.put(b.ed.cur, k.word);
-                    try b.ed.insert(" ");
-                },
+            .no => |why| {
+                b.say(why);
+                if (b.clips.on and !b.clips.events) b.dock.raw(far_clip.events_off);
+            },
+            .text => |t| try b.pasteText(t),
+            .picture => |x| {
+                var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+                defer ar.deinit();
+                b.said_n = 0;
+                try b.pastePicture(ar.allocator(), x);
+            },
+        }
+        b.clips.clear();
+    }
+
+    fn pasteText(b: *Composer, t: []const u8) !void {
+        try b.key(.paste_begin);
+        var p: keys.Parser = .{}; // (ours can stand in the middle of a sequence)
+        for (t) |x| if ((x >= 0x20 and x != 0x7f) or x == '\n' or x == '\r' or x == '\t') if (p.feed(x)) |k| try b.key(k); // (no byte of it is a command)
+        try b.key(.paste_end);
+    }
+
+    fn pastePicture(b: *Composer, a: std.mem.Allocator, x: []const u8) !void {
+        switch (if (b.c.eng.vision()) try b.c.attached.add(a, "", x, false) else attach.Attached.Added{ .no = attach.blind }) {
+            .no => |why| b.say(why),
+            .ok => |k| {
+                try b.ed.put(b.ed.cur, k.word);
+                try b.ed.insert(" ");
             },
         }
     }

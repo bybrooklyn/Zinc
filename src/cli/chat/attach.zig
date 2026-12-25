@@ -311,12 +311,12 @@ pub fn split(a: Allocator, s: []const u8) ![]const []const u8 {
     return out.items;
 }
 
-pub const Clip = union(enum) { picture: []const u8, text: []const u8, no: []const u8 };
+pub const Clip = union(enum) { picture: []const u8, text: []const u8, no: []const u8, out_of_reach: []const u8 };
 
 /// What the clipboard holds, a picture first. A terminal cannot say it; wl-paste and xclip can.
 pub fn clipboard(a: Allocator, io: std.Io) Clip {
     const wayland = libc.getenv("WAYLAND_DISPLAY") != null;
-    const missing: Clip = .{ .no = without(@import("term.zig").far(), wayland) };
+    const missing: Clip = .{ .out_of_reach = without(@import("term.zig").far(), wayland) };
     if (win) return if (@import("term.zig").far()) missing else @import("win_clip.zig").read(a);
     if (@import("builtin").os.tag == .macos) return if (@import("term.zig").far()) missing else @import("mac_clip.zig").read(a, io);
     if (!wayland and libc.getenv("DISPLAY") == null) return missing;

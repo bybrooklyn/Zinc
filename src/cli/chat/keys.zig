@@ -2,6 +2,8 @@
 const std = @import("std");
 const text = @import("text.zig");
 const theme = @import("theme.zig");
+const far_clip = @import("far_clip.zig");
+const Clips = far_clip.Clips;
 
 pub const Key = union(enum) {
     char: struct { b: [4]u8, n: u3 },
@@ -47,6 +49,7 @@ pub const Key = union(enum) {
     page_up,
     page_down,
     mouse: Mouse, // on a screen of its own (screen.zig)
+    clip, // a packet of the terminal's clipboard is whole (far_clip.zig)
 
     pub fn bytes(k: *const Key) []const u8 {
         return k.char.b[0..k.char.n];
@@ -87,6 +90,7 @@ pub const Parser = struct {
     uneed: u3 = 0,
     said: [40]u8 = undefined, // an answer of the terminal's, as far as it matters
     said_n: usize = 0,
+    clips: ?*Clips = null, // who takes the packets of the clipboard
 
     /// One byte in; a key out once a sequence completes.
     pub fn feed(p: *Parser, b: u8) ?Key {
@@ -133,11 +137,19 @@ pub const Parser = struct {
                 };
             },
             .osc => {
+                const x = p.packet();
                 if (b != 7 and b != 0x1b) {
+                    if (x) |c| {
+                        if (b > 0x20 and b < 0x7f) c.byte(b) else { // (its end was lost: this is a key)
+                            p.state = .ground;
+                            return p.ground(b);
+                        }
+                    }
                     p.keep(b);
                     return null;
                 }
                 p.state = if (b == 7) .ground else .esc; // its end is BEL, or ESC \\
+                if (x != null) return .clip;
                 return if (theme.parse(p.said[0..p.said_n])) |c| .{ .tone = c } else null;
             },
             .ss3 => {
@@ -162,6 +174,11 @@ pub const Parser = struct {
                 return final(b, p.params[0..p.np]);
             },
         }
+    }
+
+    /// In a packet of the clipboard, which has more bytes than `said` keeps.
+    pub fn packet(p: *const Parser) ?*Clips {
+        return if (p.state == .osc and std.mem.startsWith(u8, p.said[0..p.said_n], far_clip.start)) p.clips else null;
     }
 
     fn keep(p: *Parser, b: u8) void {
@@ -194,7 +211,7 @@ pub const Parser = struct {
         if (!pause) return false;
         if (s.len == 1 and (s[0] < 0x20 or s[0] == 0x7f)) return true;
         if (p.pending() and s[0] != 0x1b) return false; // (no sequence goes on with an ESC)
-        return k != .paste_end and k != .mouse and k != .focus_in and k != .focus_out and k != .scheme and k != .tone;
+        return k != .paste_end and k != .mouse and k != .focus_in and k != .focus_out and k != .scheme and k != .tone and k != .clip;
     }
 
     pub fn pending(p: *const Parser) bool {
