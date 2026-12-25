@@ -38,8 +38,14 @@ pub const getentropy = if (windows) c.getentropy else posix_c.getentropy;
 pub fn initConsole() void {
     if (!windows) return;
     const con = @import("win_con.zig");
+    con.keepCodePage();
     _ = con.enableVt(1);
     _ = con.enableVt(2);
+}
+
+/// The console as it was before `initConsole`, for the programs that come after.
+pub fn leaveConsole() void {
+    if (windows) @import("win_con.zig").giveCodePage();
 }
 
 /// Wake the stopped accept loop and join it before closing its loopback listener.
