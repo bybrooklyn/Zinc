@@ -53,6 +53,8 @@ fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
     for ([_][]const u8{ "architecture", "modalities" }) |k| if (got.obj(o, k)) |x| {
         m.eyes = m.eyes or has(x, "input_modalities", "image") or has(x, "input", "image");
     };
+    if (got.obj(cap, "server_tools")) |t| m.search = on(t, "web_search");
+    if (got.obj(cap, "code_execution") != null) m.sorts = on(cap, "code_execution");
     var es: std.ArrayList(Effort) = .empty;
     if (got.obj(o, "reasoning")) |r| {
         for (got.list(r, "supported_efforts")) |e| try effort(a, &es, e);

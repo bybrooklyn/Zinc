@@ -32,6 +32,13 @@ pub fn foreign(c: *const Chat) bool {
     return false;
 }
 
+/// Anthropic's own search found these (providers/searches.zig): they may be opened, as what Zinc's found.
+pub fn took(gpa: Allocator, searched: []const u8) void {
+    var ar: std.heap.ArenaAllocator = .init(gpa);
+    defer ar.deinit();
+    for (@import("../providers/searches.zig").read(ar.allocator(), searched)) |x| for (x.s) |p| hosts.found(here, p.u);
+}
+
 /// Both, as they stand in a request.
 pub fn json(a: Allocator) ![]const u8 {
     const T = struct { type: []const u8 = "function", function: struct { name: []const u8, description: []const u8, parameters: std.json.Value } };
@@ -70,11 +77,11 @@ pub const Web = struct {
         if (w.cfg == null) w.cfg = tools.engines.load(who.ar.allocator(), who.io, try std.fmt.allocPrint(a, "{s}/search.json", .{who.data}));
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (search) "Searching the web for " else "Reading ", short }));
         const env: tools.tool.Env = .{ .io = who.io, .search = w.cfg.?, .web = .{ .halt = .{ .ctx = sink.ctx, .f = sink.stop } } };
-        var ctx: tools.tool.Ctx = .{ .arena = a, .env = &env, .conversation = "", .first_source = w.sources + 1 };
+        var ctx: tools.tool.Ctx = .{ .arena = a, .env = &env, .conversation = "", .first_source = @atomicLoad(usize, &w.sources, .monotonic) + 1 };
         const none: tools.tool.Tool = .{ .name = name, .description = "", .schema = "", .call = undefined };
         var r = (if (search) webtools.webSearch(&none, &ctx, args) else webtools.fetchUrl(&none, &ctx, args)) catch |e| Result{ .ok = false, .text = if (sink.stop(sink.ctx)) "Not finished: the user broke in." else try std.fmt.allocPrint(a, "It did not work: {s}.", .{@errorName(e)}) };
         for (r.sources) |x| {
-            w.sources = @max(w.sources, x.n);
+            _ = @atomicRmw(usize, &w.sources, .Max, x.n, .monotonic); // (a subagent's reply counts on it meanwhile)
             if (search) hosts.found(here, x.url);
         }
         if (!search) {
