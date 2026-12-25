@@ -12,7 +12,7 @@ pub fn setup(io: std.Io, m: *const engine.Model, bytes: []const u8, out: *std.Io
     // where macOS would have to swap a copy, the tier is the file's own pages (xpaged.zig)
     const paged = os.darwin or (os.linux and pagedAsked());
     if (!os.linux and !paged) return;
-    if (xtier.current != null) return;
+    if (xtier.current != null or engine.placement_shared.chip != null) return; // (the chip's part is in the same RAM)
     if (std.c.getenv("ZINC_XTIER")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return;
     const layers = try std.heap.page_allocator.alloc(engine.bpx.Layer, m.layers.len);
     for (layers, m.layers) |*d, l| d.* = l.moe.bp orelse return;
