@@ -3,6 +3,7 @@
 const std = @import("std");
 const libc = @import("../../sys/pc.zig").c;
 const term = @import("term.zig");
+const kind_zig = @import("kind.zig");
 const pictures = @import("pictures.zig");
 const shutdown = @import("../../sys/shutdown.zig");
 const win = @import("builtin").os.tag == .windows;
@@ -167,6 +168,7 @@ pub const Theme = struct {
     pictures: bool = false, // the terminal draws them (pictures.zig)
     keys: bool = false, // it can tell Shift+Enter from Enter, and more (kitty's keyboard protocol)
     sync: bool = false, // it can hold a picture back until all of it is there (mode 2026)
+    kind: kind_zig.Kind = .{}, // what else it is known to do
 
     pub const Tone = struct {
         b: [40]u8 = undefined,
@@ -279,7 +281,7 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     const pics = !pictures.wrapped();
     if (pics) out.writeAll(pictures.ask) catch return .{};
     // (a terminal that does not know such a question may print its last letter)
-    out.writeAll("\x1b[?u" ++ "\x1b[?2026$p\r\x1b[K" ++ "\x1b[c") catch return .{};
+    out.writeAll("\x1b[?u" ++ "\x1b[?2026$p" ++ kind_zig.ask ++ "\r\x1b[K" ++ "\x1b[c") catch return .{};
     out.flush() catch return .{};
     var buf: [1024]u8 = undefined;
     var n: usize = 0;
@@ -304,7 +306,8 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     const full = fullColour(env("COLORTERM"), env("TERM"));
     var t: Theme = if (bg) |c| from(c, full) else .{};
     t.limit(!full and std.mem.indexOf(u8, env("TERM"), "256") == null);
-    t.sync = synced(s);
+    t.sync = knows(s, "\x1b[?2026;");
+    t.kind = kind_zig.of(s, kind_zig.env);
     t.keys = tellsKeys(s);
     t.pictures = pics and pictures.answered(s, pictures.known_name());
     return t;
@@ -328,8 +331,7 @@ fn deviceEnd(s: []const u8) ?usize {
 }
 
 /// "ESC [ ? 2026 ; 2 $ y": it knows mode 2026 (0: it does not, 4: it never holds back).
-fn synced(s: []const u8) bool {
-    const key = "\x1b[?2026;";
+fn knows(s: []const u8, key: []const u8) bool {
     const at = (std.mem.indexOf(u8, s, key) orelse return false) + key.len;
     return at < s.len and s[at] >= '1' and s[at] <= '3';
 }
@@ -348,7 +350,7 @@ fn tellsKeys(s: []const u8) bool {
 fn rest(gpa: std.mem.Allocator, s: []const u8, keys: *std.ArrayList(u8)) void {
     var i: usize = 0;
     while (i < s.len) {
-        if (std.mem.startsWith(u8, s[i..], "\x1b]11;") or std.mem.startsWith(u8, s[i..], "\x1b_G")) {
+        if (std.mem.startsWith(u8, s[i..], "\x1b]11;") or std.mem.startsWith(u8, s[i..], "\x1b_G") or std.mem.startsWith(u8, s[i..], "\x1bP>|")) {
             const bel = std.mem.indexOfScalarPos(u8, s, i, 7) orelse s.len;
             const st = std.mem.indexOfPos(u8, s, i, "\x1b\\") orelse s.len;
             i = if (st < bel) st + 2 else @min(bel + 1, s.len);
@@ -378,7 +380,10 @@ test "chat theme: the terminal's answer is read, and typed keys around it are ke
     try std.testing.expectEqual(all.len - 1, deviceEnd(all).?);
     try std.testing.expect(deviceEnd("\x1b[?2026;2$yc") == null);
     try std.testing.expect(tellsKeys(all) and !tellsKeys("\x1b[?62;4c\x1b[?2026;2$y"));
-    try std.testing.expect(synced(all) and !synced("\x1b[?2026;0$y") and !synced("\x1b[?62c"));
+    try std.testing.expect(knows(all, "\x1b[?2026;") and !knows("\x1b[?2026;0$y", "\x1b[?2026;") and !knows("\x1b[?62c", "\x1b[?2026;"));
+    keys.clearRetainingCapacity();
+    rest(a, "a\x1bP>|kitty(0.51.1)\x1b\\bc\x1b[?62c", &keys);
+    try std.testing.expectEqualStrings("abc", keys.items);
 }
 
 test "chat theme: tones move off the background, to both sides, in both colour depths" {

@@ -38,6 +38,7 @@ const attach = @import("attach.zig");
 const outside = @import("outside.zig");
 const begin = @import("begin.zig");
 const Glide = @import("loading.zig").Glide;
+const progress = @import("progress.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     c.sendSkill(msg) catch |e| {
@@ -92,7 +93,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.theme = theme.ask(c.gpa, out, &b.early);
     // NO_COLOR: the same chat, with bold and dim and without the colours
     const mono = !c.disp.color;
-    if (mono) b.theme = .{ .sync = b.theme.sync, .keys = b.theme.keys };
+    if (mono) b.theme = .{ .sync = b.theme.sync, .keys = b.theme.keys, .kind = b.theme.kind };
     b.dock.mono = mono;
     b.dock.color = true;
     c.disp.color = true;
@@ -127,11 +128,14 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.title.about(c.conv_title);
     b.dock.raw(title_zig.enter);
     b.title.on = true;
-    b.titled();
+    b.bar.on = b.theme.kind.bar();
+    b.extra(false);
     // a forced exit gives the terminal back too
     const back = title_zig.leave ++ "\x1b7\x1b[r\x1b8\x1b[99B\r\n";
     const own_back = title_zig.leave ++ screen.leave;
-    shutdown.term_end = if (b.theme.keys) (if (own) screen.keys_off ++ own_back else screen.keys_off ++ back) else if (own) own_back else back;
+    var more: [96]u8 = undefined;
+    var ends: [256]u8 = undefined; // (till `interactive` is over)
+    shutdown.term_end = std.fmt.bufPrint(&ends, "{s}{s}{s}", .{ b.extras(&more, false), if (b.theme.keys) screen.keys_off else "", if (own) own_back else back }) catch unreachable;
     const log = c.log;
     c.disp.dock(&b.dock.w, &b.theme);
     c.disp.flows = own;
@@ -162,6 +166,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         c.told = null;
         c.names_skills = false;
         c.still = null;
+        b.extra(true);
         b.dock.raw(title_zig.leave);
         b.dock.stop();
         shutdown.term_end = "";
@@ -213,8 +218,10 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         .wake => b.ahead(),
         .job => try b.job(),
         .stands => {
-            if (try begin.over(c) == .back) try b.giveBack(true) else b.ahead();
+            const back_ = try begin.over(c) == .back;
+            if (back_) try b.giveBack(true) else b.ahead();
             b.dock.lock();
+            if (back_) b.bar.trouble = term.nowMs() - b.last_key > 1000; // (else the user just said so)
             b.reads = c.convo.msgs.items.len == 0;
             b.dock.unlock();
         },
@@ -272,6 +279,7 @@ const Composer = struct {
     reads: bool = false, // it stands, and reads its instructions before the first message
     reads_at: i64 = 0,
     title: title_zig.Title = .{},
+    bar: progress.Bar = .{}, // the terminal's own
     turn_at: i64 = 0, // since when it works; 0: it does not
     eof: bool = false,
     stop: std.atomic.Value(bool) = .init(false),
@@ -536,6 +544,7 @@ const Composer = struct {
         const long_one = b.turn_at > 0 and now - b.turn_at > notify.min_ms;
         b.turn_at = 0;
         const halted = b.stop.load(.acquire); // (the user did that)
+        b.bar.trouble = s == .failed and !halted;
         b.title.to(if (halted) .stopped else s);
         b.titled();
         if (!long_one or halted) return;
@@ -549,6 +558,30 @@ const Composer = struct {
     fn titled(b: *Composer) void {
         var buf: [420]u8 = undefined;
         if (b.title.news(&buf)) |s| b.dock.raw(s);
+        b.barred(term.nowMs());
+    }
+
+    /// The terminal's own bar, with the dock's lock held.
+    fn barred(b: *Composer, now: i64) void {
+        const g = &b.glide;
+        const look: progress.Look = if (b.title.state == .waiting) .waits else if (g.on) (if (g.of > 0 and g.stage.len == 0) .{ .share = @intFromFloat(std.math.clamp(100 * g.at / g.of, 0, 100)) } else .moves) else if (b.title.state == .working) .moves else if (b.bar.trouble) .failed else .none;
+        var buf: [32]u8 = undefined;
+        if (b.bar.news(&buf, look, now)) |s| b.dock.raw(s);
+    }
+
+    /// What only some terminals do, on or off.
+    fn extras(b: *const Composer, buf: *[96]u8, on: bool) []const u8 {
+        return std.fmt.bufPrint(buf, "{s}", .{if (b.bar.on and !on) progress.leave else ""}) catch unreachable;
+    }
+
+    /// Another program has the terminal (`to`), or we have it again. With the dock's lock held.
+    fn extra(b: *Composer, to: bool) void {
+        var buf: [96]u8 = undefined;
+        b.dock.raw(b.extras(&buf, !to));
+        b.bar.lost();
+        if (to) return;
+        b.title.lost();
+        b.titled();
     }
 
     /// /clear: nothing goes on, and it is about nothing yet.
@@ -656,6 +689,7 @@ const Composer = struct {
                 g.told = true;
                 b.push(.stands) catch {};
             };
+            b.barred(now);
             const rest = b.atRest() and (if (b.jobs()) |s| s.running() == 0 else true);
             const says = sb.hash();
             if (still.holds(rest, says, n > 0 or typed or resized or filled or b.dock.due() != null)) continue;
@@ -838,6 +872,7 @@ const Composer = struct {
             b.came = term.nowMs();
             return;
         }
+        if (k != .mouse) b.bar.trouble = false; // (the user is there)
         if (b.pasting()) switch (k) { // what is pasted is text, whatever bytes are in it
             .char, .enter, .newline, .newline_ctrl, .tab, .paste_end, .mouse => {},
             else => return,
@@ -1329,14 +1364,14 @@ const Composer = struct {
     /// The terminal is lent while `x` runs: to sudo, which asks for the password itself.
     fn lent(b: *Composer, x: anytype) void {
         const tty = b.tty orelse return;
+        b.extra(true);
         b.dock.lend(true);
         tty.lend(true);
         defer {
             _ = term.continued(); // (as in `outsider`)
             tty.lend(false);
             b.dock.lend(false);
-            b.title.lost();
-            b.titled();
+            b.extra(false);
         }
         b.dock.unlock();
         defer b.dock.lock();
@@ -1346,14 +1381,14 @@ const Composer = struct {
     fn outsider(b: *Composer, script: []const u8, s: []const u8, none: []const u8, bad: []const u8) !?[]u8 {
         const tty = b.tty orelse return null;
         if (b.c.coder) |k| k.sudo.lay();
+        b.extra(true);
         b.dock.lend(true);
         tty.lend(true);
         defer {
             _ = term.continued(); // (Ctrl+Z there and `fg`: that program saw to it)
             tty.lend(false);
             b.dock.lend(false);
-            b.title.lost();
-            b.titled();
+            b.extra(false);
         }
         var code: u8 = 255;
         const got = blk: { // (the chat goes on meanwhile)
@@ -1371,8 +1406,7 @@ const Composer = struct {
         tty.lend(false);
         b.dock.lend(true);
         b.dock.lend(false);
-        b.title.lost();
-        b.titled();
+        b.extra(false);
     }
 
     /// The terminal has another background: every tone follows it, also in what stands there already.
