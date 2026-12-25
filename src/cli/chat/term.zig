@@ -48,10 +48,13 @@ fn onWinch(_: if (win) libc.SIGNAL else std.c.SIG) callconv(.c) void {
     ring();
 }
 
+var rung: std.atomic.Value(bool) = .init(false); // Windows' bell
+
 /// A byte in it ends readSome's wait: the window changed, or there is something to draw.
 var bell: [2]libc.fd_t = .{ -1, -1 };
 
 pub fn ring() void {
+    if (win) rung.store(true, .release);
     if (!win and bell[1] >= 0) _ = libc.write(bell[1], "x", 1);
 }
 
@@ -68,7 +71,7 @@ pub fn openBell() void {
 
 /// SIGWINCH sets a flag. Other calls restart; poll never does, so readSome returns.
 pub fn watchResize() void {
-    if (win) return; // no SIGWINCH on Windows
+    if (win) return; // the console says it among the keys (win_con.zig)
     openBell();
     const act: libc.Sigaction = .{ .handler = .{ .handler = onWinch }, .mask = posix.sigemptyset(), .flags = libc.SA.RESTART };
     _ = libc.sigaction(@fromBackingInt(@intCast(28)), &act, null);
@@ -90,7 +93,7 @@ pub fn continued() bool {
 
 /// The terminal changed size since the last call.
 pub fn resized() bool {
-    return winch.swap(false, .acq_rel);
+    return (if (win) con.sized else winch).swap(false, .acq_rel);
 }
 
 /// Raw input (no echo, no line buffering, Ctrl+C as a byte); output still maps \n to \r\n.
@@ -135,7 +138,12 @@ pub const Raw = struct {
 
     /// The terminal as it was, for another program (`to`), or as it is for the chat again.
     pub fn lend(r: *Raw, to: bool) void {
-        if (win) return;
+        if (win) {
+            r.out.writeAll(if (to) "\x1b[?2004l" else "\x1b[?2004h") catch {};
+            r.out.flush() catch {};
+            if (to) _ = con.setMode(0, r.saved) else _ = con.rawIn();
+            return;
+        }
         // ours again before a word is written: a Ctrl+S typed over there has stopped the terminal, and
         // only our settings let it go on
         if (!to) shutdown.tcset(r.fd, r.raw) catch {};
@@ -214,16 +222,18 @@ pub fn readSome(fd: libc.fd_t, buf: []u8, ms: i32, eof: *bool) usize {
     return got;
 }
 
-// the console has no poll: wait for a key in slices so a stop is seen
+// the console has no poll: wait for a key in slices so a stop or a bell is seen
 fn readSomeWin(fd: libc.fd_t, buf: []u8, ms: i32, eof: *bool) usize {
     var left = ms;
     while (!shutdown.requested()) {
         const slice: i32 = if (left < 0) 100 else @min(left, 100);
         if (con.waitKey(slice)) {
+            if (con.mode(0) != null) return con.readKeys(buf);
             const got = libc.read(fd, buf.ptr, buf.len);
             if (got <= 0) eof.* = true;
             return if (got > 0) @intCast(got) else 0;
         }
+        if (con.sized.load(.acquire) or rung.swap(false, .acq_rel)) return 0;
         if (left >= 0) {
             left -= slice;
             if (left <= 0) return 0;
