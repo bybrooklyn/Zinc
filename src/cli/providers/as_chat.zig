@@ -221,7 +221,7 @@ pub const Reader = struct {
         const d = got.obj(u, "prompt_tokens_details");
         const read = (if (d) |x| got.int(x, "cached_tokens") else null) orelse got.int(u, "prompt_cache_hit_tokens") orelse 0;
         const write = (if (d) |x| got.int(x, "cache_write_tokens") else null) orelse 0;
-        g.use = .{ .fresh = in -| (read + write), .read = read, .write = write, .out = got.int(u, "completion_tokens") orelse 0, .cost = got.num(u, "cost") };
+        g.use = .{ .fresh = in -| (read + write), .read = read, .write = write, .out = got.int(u, "completion_tokens") orelse 0, .thought = if (got.obj(u, "completion_tokens_details")) |x| got.int(x, "reasoning_tokens") else null, .cost = got.num(u, "cost") };
     }
 
     pub fn finish(r: *Reader, g: *Got) !void {

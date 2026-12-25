@@ -14,6 +14,7 @@ pub const Usage = struct {
     write: usize = 0, // and written into it
     hour: usize = 0, // so many of those for an hour, the others for five minutes
     out: usize = 0,
+    thought: ?usize = null, // so many of those were thinking, when the provider says it
     cost: ?f64 = null, // dollars, when the provider says so itself
 
     pub fn all(u: Usage) usize {

@@ -3,6 +3,7 @@
 //! used and how it ended.
 const std = @import("std");
 const turn = @import("../chat/turn.zig");
+const Ratio = @import("ratio.zig").Ratio;
 const Usage = @import("model.zig").Usage;
 const Allocator = std.mem.Allocator;
 const deep = @import("../../sys/json_deep.zig");
@@ -38,6 +39,7 @@ pub const Got = struct {
     proof: std.Io.Writer.Allocating,
     use: Usage = .{},
     thought: usize = 0, // tokens of its thinking, where the provider tells them on the way
+    ratio: *const Ratio = &@import("ratio.zig").any, // how long its tokens are
     raw: bool = false, // `think` is all of its thinking, not titles or a summary of it
     end: End = .none,
     done: bool = false, // the stream came to its proper end
@@ -59,7 +61,16 @@ pub const Got = struct {
     pub fn wrote(g: *const Got) usize {
         var n = g.text.items.len + if (g.raw and g.thought == 0) g.think.items.len else 0;
         for (g.parts.items) |*p| n += p.args.items.len;
-        return g.thought + n / 4;
+        return g.thought + g.ratio.tokens(n);
+    }
+
+    /// A whole reply shows how long this model's tokens are.
+    pub fn teach(g: *const Got, ratio: *Ratio) void {
+        // (it thought, and nobody says how much of it that was)
+        if (g.use.thought == null and g.thought + g.think.items.len > 0) return;
+        var n = g.text.items.len;
+        for (g.parts.items) |*p| n += p.args.items.len;
+        ratio.learn(n, g.parts.items.len, g.use.out -| (g.use.thought orelse 0));
     }
 
     pub fn count(g: *const Got) void {
@@ -142,7 +153,7 @@ pub const Got = struct {
 
     pub fn write(g: *Got, p: *Part, s: []const u8) !void {
         try p.args.appendSlice(g.a, s);
-        if (g.sink.writing) |f| f(g.sink.ctx, p.name, p.file(), std.mem.count(u8, p.args.items, "\\n") + 1, p.args.items.len / 4);
+        if (g.sink.writing) |f| f(g.sink.ctx, p.name, p.file(), std.mem.count(u8, p.args.items, "\\n") + 1, g.ratio.tokens(p.args.items.len));
         g.count();
     }
 

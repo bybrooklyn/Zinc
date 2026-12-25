@@ -16,6 +16,7 @@ const fault_zig = @import("fault.zig");
 const Fault = fault_zig.Fault;
 const Want = @import("want.zig").Want;
 const Model = @import("model.zig").Model;
+const Ratio = @import("ratio.zig").Ratio;
 const SampleParams = @import("../../tok/sampler.zig").SampleParams;
 const Level = @import("../../tok/think_level.zig").Level;
 const Allocator = std.mem.Allocator;
@@ -114,6 +115,7 @@ pub const Conn = struct {
     given: std.atomic.Value(usize) = .init(0), // the context that Ollama really gives it here (0: not known)
     measured: std.atomic.Value(bool) = .init(false), // it was asked
     told: std.atomic.Value(bool) = .init(false), // the user knows that this is little
+    ratio: Ratio = .of(""), // how long its tokens are, by what it wrote here
 
     /// Whether what is asked leaves this computer.
     pub fn far(c: *const Conn) bool {
@@ -263,6 +265,7 @@ pub const Conn = struct {
             r.ev = .init(gpa);
             defer r.ev.deinit();
             r.g.ev = r.ev.allocator();
+            r.g.ratio = &c.ratio;
             r.g.raw = c.entry.format == .chat; // (as far as one can tell: some send a summary here, too)
             const sent: Sent = .{ .a = a, .want = &want };
             var silence: Silence = .{ .c = c, .sink = sink, .t0 = wire.ms(c.io) };
@@ -336,7 +339,8 @@ pub const Conn = struct {
     fn whole(c: *const Conn, gpa: Allocator, r: *Run, t0: i96, broken: bool) !turn.Reply {
         const g = &r.g;
         try g.flush();
-        if (!g.done) g.use.out = @max(g.use.out, g.wrote()); // (as above)
+        if (!g.done) g.use.out = @max(g.use.out, g.wrote()) // (as above)
+        else if (!broken and g.use.out > 0) g.teach(@constCast(&c.ratio));
         const now = std.Io.Clock.awake.now(c.io).nanoseconds;
         const first = if (r.first == 0) now else r.first;
         const cut = broken or g.end == .length or g.end == .full;
@@ -345,7 +349,7 @@ pub const Conn = struct {
             .reused = g.use.read,
             .written = g.use.write,
             .hour = g.use.hour > 0,
-            .tokens = if (g.use.out > 0) g.use.out else (g.text.items.len + g.think.items.len) / 4,
+            .tokens = if (g.use.out > 0) g.use.out else g.wrote(),
             .prefill_ns = @intCast(@max(0, first - t0)),
             .ttft_ns = @intCast(@max(0, first - t0)),
             .decode_ns = @intCast(@max(0, now - first)),
