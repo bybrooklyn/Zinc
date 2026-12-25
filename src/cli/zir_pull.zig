@@ -64,7 +64,8 @@ const usage =
     \\  every shard checked against the signed manifest. Default --out ~/.zinc/models/zir.
     \\  With several variants: --variant NAME (default|lite), else the best the RAM and disk allow
     \\    (never lite by itself: 31 GB instead of 42, the n-gram table in 4 bits, no vision).
-    \\  zn pull --run: the raw BF16 checkpoint instead; zn pull --mtp: the MTP head only.
+    \\  zn pull --run: the raw BF16 checkpoint instead; zn pull --mtp: the MTP head only;
+    \\  zn pull --drafter: DSpine2, which makes an NVIDIA card write faster (1.2 GB, by Tencent).
     \\
 ;
 
@@ -72,7 +73,7 @@ const usage =
 pub fn wanted(args: []const []const u8) bool {
     if (args.len == 0) return official_repo.len > 0;
     for (args) |a| {
-        if (std.mem.eql(u8, a, "--run") or std.mem.eql(u8, a, "--repo") or std.mem.eql(u8, a, "--mtp")) return false;
+        if (std.mem.eql(u8, a, "--run") or std.mem.eql(u8, a, "--repo") or std.mem.eql(u8, a, "--mtp") or std.mem.eql(u8, a, "--drafter")) return false;
     }
     return true;
 }

@@ -15,7 +15,7 @@ One program with two names. `zinc` opens the coding agent, `zn` is every other c
 | `zn service install` | Start it with the computer (systemd, so Linux only). Also `uninstall`, `status`, `print`. |
 | `zn claude`, `codex`, `pi`, `hermes`, `opencode` | Run that agent on the local model. Starts the server when there is none. What stands behind `--serve-args` goes to that server. `--dry-run` only prints what would run. |
 | `zn setup` | Get a working model, step by step. `--web`: in the browser. `--yes`: ask nothing. |
-| `zn pull` | Download the model (resumable, checked against its signature). `--variant lite`: 31 GB instead of 42, with the n-gram table in 4 bits and no vision. `--run`: the raw 112 GB checkpoint. `--mtp`: the MTP head only. |
+| `zn pull` | Download the model (resumable, checked against its signature). `--variant lite`: 31 GB instead of 42, with the n-gram table in 4 bits and no vision. `--run`: the raw 112 GB checkpoint. `--mtp`: the MTP head only. `--drafter`: the DSpine2 drafter only. |
 | `zn doctor` | Check this computer and say what to fix. `zn devices` lists the graphics cards. |
 | `zn plan` | Where the model's parts would go, without loading anything. |
 | `zn sandbox-check` | Try to break each rule of the sandbox that `zinc`'s commands run in, and say what held. |
@@ -76,11 +76,7 @@ At its start `zinc` reads `~/.config/zinc/AGENTS.md`, `~/.claude/CLAUDE.md`, and
 
 An experts file replaces the checkpoint's own routed experts, so the checkpoint's files that hold nothing else need not be there (9 of the 33 files of the normal Qwen4-35B-A3B, 29.5 GB). `zn` then takes only an experts file named with `--experts` or in `config.json`, says that it cannot check which model it was made from, and still refuses files of another shape. A missing file with any other tensor in it is an error that names both. `quant`, `calib` and `kld` with the original experts need every file.
 
-A DSpine2 drafter is not part of the package. It is Tencent's, 1.2 GB, Apache-2.0:
-
-```sh
-hf download tencent/Qwen4-35B-A3B-DSpine2-b8 --local-dir ~/.zinc/models/drafters/Qwen4-35B-A3B-DSpine2-b8
-```
+A DSpine2 drafter is not part of the package. It is Tencent's, 1.2 GB, Apache-2.0. `zn setup` downloads it by itself on an NVIDIA card with 8 GB or more (RTX 20-series or newer); `zn pull --drafter` does the same by hand. Both take the version that was measured here, by its commit and its SHA-256.
 
 What runs worse than it could (the card lost, a picture read on the CPU, a chat gone to 4 bits, experts read from the disk) is said in one line each by `zinc` when it begins and by `zn status`, and stands under `fallbacks` in `/health`. A server that lost the card starts itself again to get it back, when nothing has run for 10 s and the card has room, at most once in 30 minutes (Linux).
 
