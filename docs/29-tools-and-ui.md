@@ -311,7 +311,11 @@ terminal's process, not in the server.
   the cursor into the line, takes a row of the menu, opens a tab, or marks an answer or a row of a list;
   a click on the marked one takes it, as Enter does. A click on a step opens it where it stands with all
   that it said, and folds it again. A click on a web address opens it in the browser; over ssh it is
-  copied, and one that seems to carry a key is not opened. `/config`, "Leaving the chat", puts the chat into the terminal's own
+  copied, and one that seems to carry a key is not opened. A click on a file's name, also with a line
+  ("shelf/store.py:25"), opens it there in `$VISUAL` or `$EDITOR` when that is a program with a window
+  (code, cursor, zed, subl and others, opens.zig), else in what the system has for it; an editor of the
+  terminal is not started over the chat. The file has to be there, in the project or where Zinc may read
+  without a question. One that the system would run shows only its folder. Over ssh the path is copied. `/config`, "Leaving the chat", puts the chat into the terminal's own
   history instead. Windows always does that.
 - The screen wraps the text itself: each line says how it goes on (`Flow` in screen.zig), and a table or
   a rule comes with its source. So a chat in a window of another size looks as if it had been written

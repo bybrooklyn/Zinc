@@ -244,8 +244,8 @@ pub const Screen = struct {
         return .{};
     }
 
-    /// The web address at a spot, whole also where it goes over several rows; null: there is none.
-    pub fn linkAt(s: *const Screen, a: Allocator, p: Spot) !?[]const u8 {
+    /// The whole line under a spot, over all its rows and without its colours, and where in it that is.
+    pub fn under(s: *const Screen, a: Allocator, p: Spot) !?struct { line: []const u8, at: usize } {
         if (p.row >= s.rows.items.len) return null;
         const r = s.rows.items[p.row];
         const b = s.b.items;
@@ -265,11 +265,18 @@ pub const Screen = struct {
             }
             k = j;
         }
-        const i = at orelse return null;
+        return .{ .line = line.items, .at = at orelse return null };
+    }
+
+    /// The web address at a spot, whole also where it goes over several rows; null: there is none.
+    pub fn linkAt(s: *const Screen, a: Allocator, p: Spot) !?[]const u8 {
+        const u = try s.under(a, p) orelse return null;
+        const line = u.line;
+        const i = u.at;
         const stop = " \t<>\"'`|{}";
-        if (std.mem.indexOfScalar(u8, stop, line.items[i]) != null) return null;
-        const from = if (std.mem.lastIndexOfAny(u8, line.items[0..i], stop)) |x| x + 1 else 0;
-        const word = line.items[from .. std.mem.indexOfAnyPos(u8, line.items, i, stop) orelse line.items.len];
+        if (std.mem.indexOfScalar(u8, stop, line[i]) != null) return null;
+        const from = if (std.mem.lastIndexOfAny(u8, line[0..i], stop)) |x| x + 1 else 0;
+        const word = line[from .. std.mem.indexOfAnyPos(u8, line, i, stop) orelse line.len];
         const http = std.mem.indexOf(u8, word, "https://") orelse std.mem.indexOf(u8, word, "http://") orelse return null;
         if (from + http > i) return null; // (what stands before it: "(see")
         var url = word[http..];

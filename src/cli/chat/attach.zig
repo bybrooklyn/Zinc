@@ -286,7 +286,7 @@ fn plain(a: Allocator, s: []const u8) ![]const u8 {
 }
 
 /// Words as a shell reads them: '…', "…" and \ keep a space in a path. None: a quote stays open.
-fn split(a: Allocator, s: []const u8) ![]const []const u8 {
+pub fn split(a: Allocator, s: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     var w: std.ArrayList(u8) = .empty;
     var quote: u8 = 0;

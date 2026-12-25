@@ -8,6 +8,7 @@ const tasks = @import("tasks.zig");
 const Pane = @import("pane.zig").Pane;
 const under_zig = @import("under.zig");
 const title_zig = @import("title.zig");
+const opens = @import("opens.zig");
 const btw_zig = @import("btw.zig");
 const beside = @import("beside.zig");
 const shorten = @import("shorten.zig");
@@ -1093,11 +1094,11 @@ const Composer = struct {
         term.ring();
     }
 
-    /// What was clicked in the chat: a web address, or a step.
+    /// What was clicked in the chat: a web address, the name of a file, or a step.
     fn openAt(b: *Composer, at: screen.Spot) !void {
         b.clicked = null;
         const s = b.dock.front() orelse return;
-        if (try b.link(at)) return;
+        if (try b.link(at) or try b.file(at)) return;
         const x = s.stepAt(at);
         if (x.id > 0) try b.unfold(x.id);
     }
@@ -1125,6 +1126,40 @@ const Composer = struct {
         }
         b.dock.raw(w.written());
         b.say("The address is copied");
+        return true;
+    }
+
+    /// The name of a file: it opens in the user's own editor, at the line that stands behind it.
+    fn file(b: *Composer, at: screen.Spot) !bool {
+        const k = b.c.coder orelse return false;
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        const a = ar.allocator();
+        const u = (try (b.dock.front() orelse return false).under(a, at)) orelse return false;
+        const where: @import("places.zig").Places = .{ .io = b.c.io, .root = k.project.root, .home = k.home };
+        var copy: std.Io.Writer.Allocating = .init(a);
+        const f, const how: opens.How = blk: { // (a slow drive does not hold the box)
+            b.dock.unlock();
+            defer b.dock.lock();
+            const f = try opens.named(a, &where, u.line, u.at) orelse return false;
+            if (!b.far) break :blk .{ f, try opens.open(a, b.c.io, f) };
+            // (over ssh the editor is on the other computer)
+            try clip_zig.copy(a, b.c.io, &copy.writer, if (f.line > 0) try std.fmt.allocPrint(a, "{s}:{d}", .{ f.path, f.line }) else f.path);
+            break :blk .{ f, .none };
+        };
+        if (b.far) {
+            b.dock.raw(copy.written());
+            b.say("The path is copied");
+            return true;
+        }
+        var t: [160]u8 = undefined;
+        const name = title_zig.clean(&t, std.fs.path.basename(f.path), 60);
+        var s: [200]u8 = undefined;
+        b.say(switch (how) {
+            .opened => std.fmt.bufPrint(&s, "Opened {s}", .{name}) catch "Opened",
+            .folder => "Its folder is open: the file itself would run",
+            .none => "Nothing here opens files. Set EDITOR to a program with a window",
+        });
         return true;
     }
 
@@ -1977,6 +2012,48 @@ test "chat composer: the title says what goes on, and only a long turn that nobo
         try std.testing.expect(std.mem.indexOf(u8, Said.since(p[0], &buf), "notify") == null);
         b.stop.store(false, .release);
     }
+}
+
+test "chat composer: a click on a file's name opens the file, and one beside it does not" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const desktop = @import("../../sys/desktop.zig");
+    const io = std.testing.io;
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const top = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, "p/shelf");
+    try tmp.dir.writeFile(io, .{ .sub_path = "p/shelf/store.py", .data = "x\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "stand-in", .data = try std.fmt.allocPrint(a, "#!/bin/sh\necho \"$@\" >> '{s}/log.new'\nmv '{s}/log.new' '{s}/log'\n", .{ top, top, top }), .flags = .{ .permissions = .fromMode(0o755) } });
+    desktop.stand_in = try std.fs.path.join(a, &.{ top, "stand-in" });
+    defer desktop.stand_in = null;
+    var pr: @import("../../tools/project.zig").Project = undefined;
+    pr.root = try std.fs.path.join(a, &.{ top, "p" });
+    var k: @import("coder.zig").Coder = undefined;
+    k.project = &pr;
+    k.home = "/nonexistent/home";
+    var c: Chat = undefined;
+    c.gpa = std.testing.allocator;
+    c.io = io;
+    c.coder = &k;
+    var hist = History.init(c.gpa, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = c.gpa, .io = io, .fd = -1, .scr = .{ .gpa = c.gpa, .width = 60 } }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = io }, .waiting = .{ .gpa = c.gpa } };
+    defer b.deinit();
+    defer b.dock.scr.?.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    try b.dock.scr.?.add("  The bug is in shelf/store.py:25, not in shelf/gone.py:3\n", &past);
+    b.dock.lock();
+    defer b.dock.unlock();
+    for ([_]usize{ 4, 45 }) |col| try std.testing.expect(!try b.file(.{ .row = 0, .col = col })); // a word, and a file that is not there
+    try std.testing.expect(try b.file(.{ .row = 0, .col = 20 }));
+    try std.testing.expectEqualStrings("Opened store.py", b.said[0..b.said_n]);
+    const log = for (0..200) |_| {
+        if (tmp.dir.readFileAlloc(io, "log", a, .limited(4096))) |x| break x else |_| std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
+    } else return error.NotOpened;
+    try std.testing.expect(std.mem.indexOf(u8, log, "p/shelf/store.py") != null);
 }
 
 test "chat composer: a line finished during the work is taken; a command and the rest wait" {
