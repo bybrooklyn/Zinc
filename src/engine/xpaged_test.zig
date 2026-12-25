@@ -86,11 +86,11 @@ test "paged tier: the kernel is asked for an expert when it comes from the file,
     defer t.advise_hook = null;
     Asked.n = 0;
     for (0..3) |_| t.note(t.layers[0], &.{ 1, 2 });
-    t.notePrefill(t.layers[0], 2);
+    t.notePrefill(t.layers[0], 2, 1);
     try testing.expectEqual(@as(usize, 2 * 4), Asked.n); // (four pieces an expert)
     p.cap = 0;
     xpaged.sweep(t, p, 0); // given back: the next use reads it again
-    t.notePrefill(t.layers[0], 2);
+    t.notePrefill(t.layers[0], 2, 1);
     try testing.expectEqual(@as(usize, 3 * 4), Asked.n);
     // into the tier: from its use nothing is to be read; without one (last session's), once
     _ = xpaged.apply(t, p, 2, true);

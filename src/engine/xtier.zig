@@ -175,14 +175,15 @@ pub const Tiers = struct {
         a.wake();
     }
 
-    /// One prefill use of expert `e` of layer `l`: counted apart from decode, and fold()
-    /// adds at most one use per expert per round without advancing the decay clock, so a
-    /// short prompt cannot halve a long decode history (~40K near-flat uses: bpx/moe).
-    pub fn notePrefill(t: *Tiers, l: bpx.Layer, e: u32) void {
+    /// `n` tokens of a prompt go through expert `e` of layer `l`: counted apart from decode, and
+    /// fold() adds at most one use per expert per round without advancing the decay clock, so a
+    /// short prompt cannot halve a long decode history (~40K near-flat uses: bpx/moe). A tier of
+    /// file pages counts each of them, but as a tenth of a written one (fold).
+    pub fn notePrefill(t: *Tiers, l: bpx.Layer, e: u32, n: usize) void {
         const li = t.layerOf(l) orelse return;
         const ne = t.layers[0].gu.len;
         if (e >= ne) return;
-        _ = t.pfcounts[li * ne + e].fetchAdd(1, .monotonic);
+        _ = t.pfcounts[li * ne + e].fetchAdd(@intCast(n), .monotonic);
         // the cold read still starts at route time (coldread_bench measures it here)
         if (!t.passing(li * ne + e) or !t.willneed or !t.wnAllowed(li, e)) return;
         t.willNeed(li, e);
@@ -426,13 +427,20 @@ pub const Tiers = struct {
     pub fn fold(t: *Tiers) void {
         var used: u64 = 0;
         for (t.counts) |*c| used += c.load(.monotonic);
-        const f: f32 = @floatCast(std.math.exp2(-@as(f64, @floatFromInt(used)) / t.half_uses));
+        // file pages cost nothing to swap, so there a prompt has a say in what comes next: in weight and
+        // in time as a tenth of so many written tokens (more hurt a chat behind long instructions)
+        const pf_weight = 0.1;
+        var pf_used: u64 = 0;
+        if (t.paged != null) for (t.pfcounts) |*c| {
+            pf_used += c.load(.monotonic);
+        };
+        const f: f32 = @floatCast(std.math.exp2(-(@as(f64, @floatFromInt(used)) + pf_weight * @as(f64, @floatFromInt(pf_used))) / t.half_uses));
         const keep = @import("xtier_keep.zig");
         const slow: f32 = @floatCast(std.math.exp2(-@as(f64, @floatFromInt(used)) / (keep.slow * t.half_uses)));
         for (t.counts, t.pfcounts, t.score, 0..) |*c, *pc, *sc, i| {
             const pf = pc.swap(0, .monotonic);
             const n: f32 = @floatFromInt(c.swap(0, .monotonic));
-            sc.* = sc.* * f + n + @as(f32, @floatFromInt(@min(pf, 1)));
+            sc.* = sc.* * f + n + if (t.paged != null) pf_weight * @as(f32, @floatFromInt(pf)) else @as(f32, @floatFromInt(@min(pf, 1)));
             if (t.long.len > 0) t.long[i] = t.long[i] * slow + n;
         }
     }
@@ -636,8 +644,8 @@ pub fn note(l: bpx.Layer, sel: []const u32) void {
 
 /// A prefill use (only batches whose caller set moe.Batch.prefill: prefill.run,
 /// prefill_dev.run, coldread_bench): capped in fold(), off the decode decay clock.
-pub fn notePrefill(l: bpx.Layer, e: u32) void {
-    if (current) |t| t.notePrefill(l, e);
+pub fn notePrefill(l: bpx.Layer, e: u32, n: usize) void {
+    if (current) |t| t.notePrefill(l, e, n);
 }
 
 /// The experts of layer l that have work (start[e] < start[e + 1]) in the order to take them in:

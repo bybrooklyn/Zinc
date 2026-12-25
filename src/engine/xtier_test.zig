@@ -459,7 +459,7 @@ test "fold: a prefill batch does not advance the decay clock" {
     const before = t.score[0];
     try testing.expectApproxEqAbs(@as(f32, 1000), before, 1);
     // a short prefill: 200 tokens routing every expert, one prefill note per expert
-    for (layers) |lay| for (0..ne) |e| t.notePrefill(lay, @intCast(e));
+    for (layers) |lay| for (0..ne) |e| t.notePrefill(lay, @intCast(e), 1);
     t.fold();
     // the hot set barely moved: no half-life of decay, at most one use each
     try testing.expect(before - t.score[0] <= 2);
@@ -577,7 +577,7 @@ test "willneed: an expert in no registered file is never advised, and note() ret
     t.advise_hook = AdvRec.hook;
     AdvRec.n.store(0, .monotonic);
     t.note(layer, &.{ 0, 1 });
-    t.notePrefill(layer, 0);
+    t.notePrefill(layer, 0, 1);
     try testing.expectEqual(@as(usize, 0), AdvRec.n.load(.monotonic));
     // derived verdicts agree: unregistered bytes deny, as spanOk did for the whole span
     try t.deriveWillneed(@import("willneed.zig").decide, @import("willneed.zig").probe);

@@ -781,7 +781,7 @@ fn bpSplit(c: *const Config, pl: *Pool, bp: bpx.Layer, b: *const Batch, n: usize
             const t1 = m.n_row_tiles * (part + 1) / j.per;
             if (t0 == t1) return;
             if (!j.down and part == 0) {
-                if (j.pf) @import("xtier.zig").notePrefill(j.bp, @as(u32, e)) else @import("xtier.zig").noteDecode(j.bp, @as(u32, e));
+                if (j.pf) @import("xtier.zig").notePrefill(j.bp, @as(u32, e), j.b.start[e + 1] - j.b.start[e]) else @import("xtier.zig").noteDecode(j.bp, @as(u32, e));
             }
             const sub = m.tiles(t0, t1);
             const g = bpx.actGroups(HH);

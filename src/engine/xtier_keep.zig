@@ -10,7 +10,7 @@ const Tiers = xtier.Tiers;
 
 const magic = "ZXT1";
 /// Uses over which these counts halve, in half-lives of the tier's own.
-pub const slow = 16;
+pub const slow = 32;
 /// Not worth a write before so many uses an expert, on average.
 const least = 1;
 const every_ns: u64 = 120 * std.time.ns_per_s;
@@ -35,8 +35,8 @@ pub fn start(t: *Tiers) void {
     adopt(t, long);
 }
 
-/// t.long = long (t's from now on), and the tier's scores from it: as much as 64 tokens' uses, so
-/// that a chat of another kind soon has its own way.
+/// t.long = long (t's from now on), and the tier's scores from it: as much as 32 tokens' uses, so
+/// that a text of another kind, which has other experts, soon has its own way.
 fn adopt(t: *Tiers, long: []f32) void {
     var sum: f64 = 0;
     for (long) |v| sum += v;
@@ -47,7 +47,7 @@ fn adopt(t: *Tiers, long: []f32) void {
     const gpa = std.heap.page_allocator;
     const prior = gpa.alloc(f32, long.len) catch return;
     defer gpa.free(prior);
-    const f: f32 = @floatCast(2 * @as(f64, @floatFromInt(long.len)) / sum);
+    const f: f32 = @floatCast(@as(f64, @floatFromInt(long.len)) / sum);
     for (prior, long) |*p, v| p.* = v * f;
     t.seed(prior);
 }
@@ -119,7 +119,7 @@ test "kept counts: what written tokens used fills the tier of the next start, a 
             adopt(t, long);
             try testing.expect(try encode(testing.allocator, t) == null); // nothing yet
             for (0..40) |_| t.note(t.layers[1], &.{ 2, 5 });
-            for (0..200) |_| t.notePrefill(t.layers[0], 1);
+            for (0..200) |_| t.notePrefill(t.layers[0], 1, 1);
             for (0..t.score.len) |i| t.note(t.layers[i / ne], &.{@intCast(i % ne)});
             t.fold();
             saved = (try encode(testing.allocator, t)).?;

@@ -438,7 +438,7 @@ pub fn expertTokens(l: Layer, e: usize, aq: []const [*]const i8, sum: []const [*
     const nt = aq.len;
     std.debug.assert(nt <= max_tokens and inter <= max_inter);
     const xt = @import("xtier.zig");
-    if (kind == .prefill) xt.notePrefill(l, @intCast(e)) else xt.noteDecode(l, @intCast(e)); // caller classifies (moe.Batch.prefill)
+    if (kind == .prefill) xt.notePrefill(l, @intCast(e), nt) else xt.noteDecode(l, @intCast(e)); // caller classifies (moe.Batch.prefill)
     const silu = @import("math.zig").siluX;
     var gu: [max_tokens * 2 * max_inter]f32 align(64) = undefined;
     var aq2: [max_tokens * max_inter]i8 align(64) = undefined;
