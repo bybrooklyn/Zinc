@@ -36,8 +36,13 @@ pub const Script = struct {
 
     pub fn serve(s: *Script) void {
         for (s.replies) |r| {
-            const c = libc.accept(s.fd, null, null);
-            if (c < 0) return;
+            var first: [1]u8 = undefined;
+            const c = while (true) {
+                const c = libc.accept(s.fd, null, null);
+                if (c < 0) return;
+                if (libc.recv(c, &first, 1, libc.MSG.PEEK) > 0) break c;
+                _ = libc.close(c); // (it only knocked: models.zig)
+            };
             defer _ = libc.close(c);
             var got: std.ArrayList(u8) = .empty;
             var buf: [16384]u8 = undefined;
