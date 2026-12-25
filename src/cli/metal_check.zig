@@ -97,12 +97,14 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
     };
     if (bench) {
         try @import("metal_bench.zig").run(io, a, mod, out);
+        try @import("metal_bench_attn.zig").run(a, mod, out);
         return 0;
     }
     var prng = std.Random.DefaultPrng.init(1);
     var c: Ctx = .{ .out = out, .mod = mod, .a = a, .rnd = prng.random() };
     const trunk = @import("metal_check_trunk.zig");
-    inline for (.{ matvecs, q8s, glue, experts, trunk.hc, trunk.gdnToken }, .{ "matvecs", "q8", "glue", "experts", "hyper-connections", "gdn" }) |f, name| f(&c) catch |e| {
+    const attn = @import("metal_check_attn.zig");
+    inline for (.{ matvecs, q8s, glue, experts, trunk.hc, trunk.gdnToken, attn.encoders, attn.decode, @import("metal_check_prompt.zig").prompt }, .{ "matvecs", "q8", "glue", "experts", "hyper-connections", "gdn", "k/v rows", "attention", "prompt attention" }) |f, name| f(&c) catch |e| {
         c.fails += 1;
         try out.print("FAIL {s}: {s}\n", .{ name, @errorName(e) });
     };
@@ -322,6 +324,10 @@ fn experts(c: *Ctx) !void {
         kern.scalar.bp3(&m.asBp3(), aq.ptr, &sum, &sc, want[i * rows ..].ptr);
     }
     try c.report("k_mx_sel (no-copy)", &want, try c.down(f32, dy, 2 * rows), 1e-5);
+}
+
+test {
+    _ = @import("metal_check_attn.zig"); // (run names it on a Mac only)
 }
 
 test "report: pass within tolerance, fail beyond it and on NaN" {
