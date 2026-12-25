@@ -1,5 +1,6 @@
 //! JSON-RPC 2.0 pieces shared by the MCP transports.
 const std = @import("std");
+const deep = @import("../sys/json_deep.zig");
 
 pub const KV = struct { name: []const u8, value: []const u8 };
 
@@ -16,6 +17,7 @@ pub const Action = union(enum) {
 };
 
 pub fn handle(a: std.mem.Allocator, msg: []const u8, want: u64) !Action {
+    if (deep.tooDeep(msg)) return error.BadResponse; // parts of it are written again, and std's writer ends the program there
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const v = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), msg, .{}) catch return .skip;
@@ -47,4 +49,16 @@ test "handle: ours, stale, ping, other requests, notifications" {
     const r = try handle(a, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"roots/list\"}", 3);
     defer a.free(r.reply);
     try std.testing.expect(std.mem.indexOf(u8, r.reply, "-32601") != null);
+}
+
+test "an MCP message nested deeper than anybody means it is refused: std's writer ends the program at it" {
+    const gpa = std.testing.allocator;
+    const open: [200_000]u8 = @splat('[');
+    const close: [200_000]u8 = @splat(']');
+    const Say = struct { []const u8, []const u8 };
+    for ([_]Say{ .{ "{\"id\":", ",\"method\":\"ping\"}" }, .{ "{\"id\":1,\"result\":{\"tools\":", "}}" } }) |x| {
+        const m = try std.mem.concat(gpa, u8, &.{ x[0], &open, &close, x[1] });
+        defer gpa.free(m);
+        try std.testing.expectError(error.BadResponse, handle(gpa, m, 1));
+    }
 }
