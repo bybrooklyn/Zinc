@@ -32,6 +32,7 @@ const check = @import("check.zig");
 const exit_line = @import("exit_line.zig");
 const settings = @import("../../tools/settings.zig");
 const judge = @import("judge.zig");
+const plainly = @import("plainly.zig");
 const allowed = @import("allowed.zig");
 const Convo = @import("convo.zig").Convo;
 const undo_watch = @import("../../tools/undo_watch.zig");
@@ -597,7 +598,7 @@ pub const Coder = struct {
         const lifted = into.len > 0 and !asked_out and !free;
         const outside = asked_out or free or lifted;
         if (win and bare_ and !outside) return bad(a, "run_command", "in no project a command runs outside the sandbox only: set outside, or begin with a cd to the project");
-        const line = headline(cmd, c.project.root);
+        const line = try plainly.of(a, headline(cmd, c.project.root));
         const first = if (c.ground != null) try std.mem.replaceOwned(u8, a, line, c.home, "~") else line;
         if (outside and sink.approve == null) {
             if (sink.denied) |f| {
@@ -627,7 +628,7 @@ pub const Coder = struct {
                 return .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ x.why, if (x.why.len > 0) " " else "", nobody }), .summary = "Not run" };
             }
             // all of it, however long, above the question
-            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", cmd }), "");
+            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", try plainly.of(a, cmd) }), "");
             switch (try c.question(a, "run_command", .{ .why = x.why, .always = try std.mem.join(a, ", ", x.keys), .logins = outside }, sink)) {
                 .yes => {},
                 .always => for (x.keys) |k| if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch {},
@@ -888,7 +889,7 @@ pub const Coder = struct {
             const j: judge.Answer = if (g.installs and npm.registry(host)) .{ .allow = true } else try g.c.judged(g.a, g.cmd, host, g.doing, g.sink);
             var yes = j.allow;
             if (!yes and g.sink.approve != null) {
-                if (g.sink.diff) |f| try f(g.sink.ctx, try std.fmt.allocPrint(g.a, "Let this command reach {s}, after {s}:\n{s}", .{ host, if (g.c.web) "text from the web came into this chat" else "files from outside the project were read", g.cmd }), "");
+                if (g.sink.diff) |f| try f(g.sink.ctx, try std.fmt.allocPrint(g.a, "Let this command reach {s}, after {s}:\n{s}", .{ try plainly.of(g.a, host), if (g.c.web) "text from the web came into this chat" else "files from outside the project were read", try plainly.of(g.a, g.cmd) }), "");
                 yes = try g.c.question(g.a, "run_command", .{ .why = j.why, .always = "" }, g.sink) != .no;
             }
             g.shut = g.shut or (!yes and g.c.forProgram() and npm.registry(host));

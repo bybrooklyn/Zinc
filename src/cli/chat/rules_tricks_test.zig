@@ -143,3 +143,14 @@ test "tricks: a repository elsewhere whose settings or hooks start a program ask
         try all(&g, run, &.{ "git -C ../data/own status", "cd ../data/own && git log -3", "git status" });
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+test "tricks: letters that do not show ask outside, and hide no command from the rules inside" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const bad = try all(&g, ask, &.{ "ls \u{9d}; ls src", "ls \u{9b}1m", "ls\x1b]0;x" }) +
+        try g.all(false, ask, &.{ "rm -rf src # \x01", "rm -rf .git \u{9d}", "echo \x07; git reset --hard" }) +
+        try g.all(false, run, &.{ "echo \x07", "rm -rf new # \r" }) +
+        try all(&g, run, &.{ "ls 'größer'", "cat 'Â'" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
