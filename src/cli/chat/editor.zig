@@ -23,6 +23,21 @@ pub const Line = struct {
         return unfold(a, l.shown, l.pastes);
     }
 
+    /// What shows of it, when so many long pastes stand before it in one line.
+    pub fn renumbered(l: Line, gpa: std.mem.Allocator, before: usize) ![]u8 {
+        var out: []u8 = try gpa.dupe(u8, l.shown);
+        errdefer gpa.free(out);
+        var i = if (before == 0) 0 else l.pastes.len;
+        while (i > 0) : (i -= 1) {
+            var b: [2][64]u8 = undefined;
+            const p = l.pastes[i - 1];
+            const next = try std.mem.replaceOwned(u8, gpa, out, Editor.mark(&b[0], i, p), Editor.mark(&b[1], before + i, p));
+            gpa.free(out);
+            out = next;
+        }
+        return out;
+    }
+
     pub fn copy(l: Line, gpa: std.mem.Allocator) !Line {
         const s = try gpa.dupe(u8, l.shown);
         errdefer gpa.free(s);
@@ -112,12 +127,16 @@ pub const Editor = struct {
         e.cur = w.cur;
     }
 
+    /// So much is not shown whole, only its mark.
+    pub fn long(s: []const u8) bool {
+        return s.len > 1200 or std.mem.count(u8, s, "\n") >= 8;
+    }
+
     /// "[pasted 1: 42 lines]" in place of a long paste that has just ended.
     fn fold(e: *Editor) !void {
         const from = @min(e.paste_at, e.cur);
         const s = e.buf.items[from..e.cur];
-        const rows = std.mem.count(u8, s, "\n") + 1;
-        if (rows <= 8 and s.len <= 1200) return;
+        if (!long(s)) return;
         const own = try e.gpa.dupe(u8, s);
         e.pastes.append(e.gpa, own) catch |err| {
             e.gpa.free(own);
@@ -129,7 +148,7 @@ pub const Editor = struct {
         try e.insert(mark(&b, e.pastes.items.len, own));
     }
 
-    fn mark(b: []u8, n: usize, s: []const u8) []const u8 {
+    pub fn mark(b: []u8, n: usize, s: []const u8) []const u8 {
         return std.fmt.bufPrint(b, "[pasted {d}: {d} lines]", .{ n, std.mem.count(u8, std.mem.trimEnd(u8, s, "\n"), "\n") + 1 }) catch unreachable;
     }
 
