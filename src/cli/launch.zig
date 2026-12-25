@@ -337,12 +337,46 @@ pub const EnsureOpts = struct {
     exe_override: ?[]const u8 = null,
     timeout_s: u64 = start_timeout_s,
     poll_ms: u64 = 250,
-    /// Is told how far it is, in place of the lines here, and can end it (chat/loading.zig).
-    load: ?*@import("chat/loading.zig").Load = null,
+    /// Shows how far it is, in place of the lines here (chat/loading.zig).
+    show: ?*@import("chat/loading.zig").Screen = null,
+    /// Why it did not come up, ready to stand behind "did not start: "; for who tells it himself.
+    why: ?*[]const u8 = null,
+
+    fn because(o: EnsureOpts, s: []const u8) void {
+        if (o.why) |p| p.* = s;
+    }
 };
 
+/// The server's last word in its log, without its own mark: what to do about it stands indented under it.
+fn lastWord(log: []const u8) []const u8 {
+    var last: []const u8 = "";
+    var it = std.mem.tokenizeAny(u8, log, "\r\n");
+    while (it.next()) |l| {
+        const s = std.mem.trim(u8, l, " \t");
+        if (s.len > 0 and l[0] != ' ' and l[0] != '\t' and !std.mem.startsWith(u8, s, "zn-serve: starting")) last = s;
+    }
+    for ([_][]const u8{ "zn serve: ", "zn: ", "error: " }) |x| if (std.mem.startsWith(u8, last, x)) {
+        last = last[x.len..];
+    };
+    return last;
+}
+
+fn endWhy(end: ChildEnd, log: []const u8) []const u8 {
+    if (end == .signaled and end.signaled == 9) return "the system ended it while it loaded, most likely because memory ran out";
+    return lastWord(log);
+}
+
+test "why a start failed is the server's last word, and not the hints under it; a kill has none" {
+    const t = std.testing;
+    try t.expectEqualStrings("not started, so that your Mac does not have to swap: 3.7 GB of memory is free", lastWord("zn-serve: starting /x/zn [serve] [--port] [8080]\nzn: not started, so that your Mac does not have to swap: 3.7 GB of memory is free\n\n"));
+    try t.expectEqualStrings("package '/m' is not verified", lastWord("zn-serve: starting /x/zn\nzn serve: package '/m' is not verified\n  zn doctor   check\n"));
+    try t.expectEqualStrings("", lastWord("zn-serve: starting /x/zn [serve]\n"));
+    try t.expect(std.mem.indexOf(u8, endWhy(.{ .signaled = 9 }, "zn: copying weights to GPU\n"), "memory ran out") != null);
+    try t.expectEqualStrings("no model", endWhy(.{ .exited = 1 }, "zn: no model\n"));
+}
+
 pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16, serve_args: []const []const u8, out: *std.Io.Writer, o: EnsureOpts) !bool {
-    if (serverAlive(a, port)) return true;
+    if (o.show) |s| s.show(.{}, 0); // (whoever has the port may take his time to say who he is)
     const dir0 = try std.fmt.allocPrint(a, "{s}/{s}", .{ home, config.dataDirName(io, home) });
     std.Io.Dir.cwd().createDirPath(io, dir0) catch {};
     // two launchers racing a dead server would both spawn `zn serve`, and both
@@ -351,6 +385,13 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
     const lock = try lockOrServer(io, a, home, port, o) orelse return true;
     defer startUnlock(lock);
     if (serverAlive(a, port)) return true;
+    // (else it is found out only when all of the model is loaded)
+    if (@import("friendly.zig").portTaken(a, port)) |s| {
+        o.because(s);
+        try out.print("zn: {s}\n", .{s});
+        try out.flush();
+        return false;
+    }
     var attempt: u8 = 0;
     while (attempt < 2) : (attempt += 1) {
         // attempt 0: as decided (scoped when usable); attempt 1: plain retry
@@ -370,7 +411,8 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
         } else try out.print("zn: starting Zinc", .{});
         defer std.Io.Dir.cwd().deleteFile(io, loading) catch {};
         try out.flush();
-        const detached = spawnDetached(io, a, argv, log_path, if (o.load != null) loading else null) catch {
+        const detached = spawnDetached(io, a, argv, log_path) catch {
+            o.because("its program could not be run");
             try out.print("\nzn: could not start `zn serve` (see {s})\n", .{log_path});
             try out.flush();
             return false;
@@ -389,12 +431,13 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
             if (pollChild(detached)) |end| {
                 const tail = logTail(io, a, log_path, 2048);
                 if (scoped and scopeBusFailure(tail)) break; // -> plain retry
+                o.because(endWhy(end, tail));
                 try out.print("\nzn: Zinc did not come up on 127.0.0.1:{d} ({s}). Last lines of {s}:\n{s}\n", .{ port, childEndText(end), log_path, tail });
                 try out.flush();
                 return false;
             }
-            const quit = if (o.load) |l| l.quit.load(.acquire) else false;
-            if (quit or elapsed_s >= o.timeout_s) {
+            if (elapsed_s >= o.timeout_s) {
+                o.because(try std.fmt.allocPrint(a, "it was not ready after {d} minutes", .{o.timeout_s / 60}));
                 const reaped = pollChild(detached) != null; // reap state is final now either way
                 if (!reaped) switch (detached) { // kill first: a failing write below must not leave it loading
                     // comptime: a Debug Windows build keeps the call, and its CRT has no kill

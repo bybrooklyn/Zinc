@@ -406,6 +406,7 @@ pub const Remote = struct {
         if (r.port == 0) if (r.who) |w| if (other_pc.on(w) and !try other_pc.join(w, r, sink)) return r.fail("{s} /model zinc tries again.", .{w.why});
         const pc = other_pc.through(r);
         if (pc) |t| t.wake(.{ .ctx = sink.ctx, .f = sink.stop });
+        if (r.port == 0) if (r.who) |w| if (w.installed and w.why.len > 0) return r.fail("{s} /model tries again, or connects another model.", .{w.why});
         if (r.port == 0) return r.fail("nobody answers here yet: /providers connects a model, zn serve starts Zinc's own", .{});
         // (one that is still on its way would hold up the message, and takes the same line)
         r.settle(if (pc != null and r.ahead != null and r.ahead.?.of.load(.monotonic) == 0) 0 else 180_000, sink);
