@@ -368,11 +368,12 @@ fn fakeFree(_: []const u8) u64 {
     return fake_free;
 }
 
-test "conv budget: a tenth of the free space, within 2 and 20 GiB, followed as the disk fills" {
+test "conv budget: a tenth of the free space, within 0.5 and 20 GiB, followed as the disk fills" {
     const cs = @import("conv_store.zig");
     const g: u64 = 1 << 30;
-    try testing.expectEqual(2 * g, cs.autoBudget(0));
-    try testing.expectEqual(2 * g, cs.autoBudget(10 * g)); // 1 GiB: raised to the floor
+    try testing.expectEqual(g / 2, cs.autoBudget(0));
+    try testing.expectEqual(g / 2, cs.autoBudget(3 * g)); // raised to the floor
+    try testing.expectEqual(g, cs.autoBudget(10 * g)); // (a nearly full disk is not filled up with chats)
     try testing.expectEqual(5 * g, cs.autoBudget(50 * g));
     try testing.expectEqual(20 * g, cs.autoBudget(200 * g));
     try testing.expectEqual(20 * g, cs.autoBudget(10_000 * g)); // capped

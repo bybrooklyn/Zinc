@@ -493,7 +493,9 @@ pub const Session = struct {
     /// another chat (past it, in one that nobody goes on with).
     fn say(self: *const Session, pc: *prefix_cache.Cache, prompt: []const u32, pos: usize) void {
         const ends = if (self.turn) |t| prefix_cache.bases(prompt, t) else [2]usize{ 0, 0 };
-        pc.base = pos > 0 and (pos == ends[0] or pos == ends[1]);
+        // (the folder's own part of it, when it is quicker read again than worth a file of 125 MB)
+        const short = ends[1] > 0 and ends[0] - ends[1] < 80;
+        pc.base = pos > 0 and (pos == ends[1] or (pos == ends[0] and !short));
         pc.aside = self.aside != .no and pos > ends[0];
     }
 

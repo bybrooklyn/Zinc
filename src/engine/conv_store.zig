@@ -9,10 +9,10 @@ const KvCodec = @import("state.zig").KvCodec;
 const Snapshot = @import("snapshot.zig").Snapshot;
 const shutdown = @import("../sys/shutdown.zig");
 
-pub const auto_min: u64 = 2 << 30;
+pub const auto_min: u64 = 1 << 29;
 pub const auto_max: u64 = 20 << 30;
 
-/// The default budget: a tenth of the filesystem's free space, within 2 and 20 GiB.
+/// The default budget: a tenth of the filesystem's free space, within 0.5 and 20 GiB (a chat takes about 130 MB).
 pub fn autoBudget(free: u64) u64 {
     return std.math.clamp(free / 10, auto_min, auto_max);
 }
