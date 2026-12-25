@@ -21,6 +21,7 @@ const AttnDev = @import("attn_dev.zig").AttnDev;
 const State = @import("state.zig").State;
 const KvCodec = @import("state.zig").KvCodec;
 const spec = @import("spec.zig");
+const sampler = @import("../tok/sampler.zig");
 const Ptr = hal.DevPtr;
 
 const H = 2048;
@@ -137,6 +138,9 @@ const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }
 /// What a pass reads of the target (all in VRAM but the token).
 const early = 3; // tokens before a look at their probabilities
 const min_p = 0.35; // the chance that all of them hold, to go on
+/// The graphs of a pass that draws its guesses (its launches are split by the draws), this far
+/// past the other's banks.
+const dice_bank = 200;
 // Ids past `common` are other scripts and the special tokens (`special` .. + 127): nearly none of
 // English text or code (0.1%). recent: tokens without one before they are left out.
 const common = 96000;
@@ -188,6 +192,10 @@ pub const DSpine2 = struct {
     ready: bool = false,
     conf: [B]f32 = undefined,
     n_conf: usize = 0,
+    dice: spec.Dice = .{},
+    ids: [B * cand]i32 = undefined, // the rows' candidates, for a draw
+    q_ids: [B][cand]u32 = undefined, // each draw's q (dice.drawn points here)
+    q_w: [B][cand]f32 = undefined,
     drafts: u64 = 0,
     draft_ns: u64 = 0,
     look: ?spec.Lookup = null, // drafts when the target's keys are not all on the card
@@ -248,6 +256,7 @@ pub const DSpine2 = struct {
         v.nb = 0;
         v.ready = false;
         v.n_conf = 0;
+        v.dice = .{};
         v.st = null;
         v.look = null;
         v.row = null;
@@ -603,7 +612,9 @@ pub const DSpine2 = struct {
     pub fn draft(d: *DSpine2, in: Input, wide: bool, out: *[B]u32, conf: *[B]f32) !usize {
         const gpu = d.gpu;
         gpu.segEnd() catch {};
-        gpu.stepBeginAt(d.bank + @intFromBool(wide)); // one graph: what changes a call is in at and out
+        const ask = d.dice.ask;
+        d.dice.made = 0;
+        gpu.stepBeginAt(d.bank + @intFromBool(wide) + if (ask != null) @as(usize, dice_bank) else 0); // one graph: what changes a call is in at and out
         errdefer gpu.segAbort();
         const b = &d.b;
         const e = &d.e;
@@ -654,19 +665,21 @@ pub const DSpine2 = struct {
         try gpu.mmDev(head, B, b.hn, b.lg);
         try d.go(d.kn.topk, .{ B, 1, 1 }, 1024, .{ b.lg, V, @as(u32, cand), @as(f32, 32), b.ci, @as(i32, if (wide) 0 else special) });
         var got: [2 * B + 2]f32 = undefined;
-        for (0..early) |s| try d.tail(s);
+        if (ask != null) try gpu.get(@as([*]f32, @ptrCast(&d.ids))[0 .. B * cand], b.ci);
+        for (0..early) |s| try d.guess(s);
         try gpu.get(&got, b.out);
         var p: f32 = 1;
         for (got[1 + B ..][0..early]) |c| p *= c;
         const n: usize = if (p < min_p) early else B;
         if (n > early) {
-            for (early..B) |s| try d.tail(s);
+            for (early..B) |s| try d.guess(s);
             try gpu.get(&got, b.out);
         }
         for (out, conf, 0..) |*o, *c, i| {
             o.* = @bitCast(got[1 + i]);
             c.* = got[1 + B + i];
         }
+        if (ask != null) d.dice.made = n;
         return n;
     }
 
@@ -772,10 +785,21 @@ pub const DSpine2 = struct {
         try d.go(d.kn.argmax, .{ 1, 1, 1 }, 256, .{ b.sc, ids, @as(u32, cand), at(b.out, s + 1), at(b.out, 1 + B + s) });
     }
 
+    /// Token s: the likeliest, or for a request that samples one drawn from the candidates'
+    /// scores, put where row s + 1 reads it. The confidence stays the likeliest's (tail).
+    fn guess(d: *DSpine2, s: usize) !void {
+        try d.tail(s);
+        const ask = d.dice.ask orelse return;
+        var sc: [cand]f32 = undefined;
+        try d.gpu.get(&sc, d.b.sc);
+        d.dice.drawn[s] = try sampler.drawOwn(d.gpa, &sc, d.ids[s * cand ..][0..cand], ask.params, ask.rnd, &d.q_ids[s], &d.q_w[s]);
+        if (d.dice.drawn[s]) |x| try d.gpu.put(at(d.b.out, s + 1), &.{@bitCast(x.x)});
+    }
+
     // ---- the drafter ----
 
     pub fn drafter(d: *DSpine2) spec.Drafter {
-        return .{ .ctx = d, .propose = propose, .prompt = prompt, .accept = accept, .observe = observe, .taps = true, .tail = 1, .confidence = confidence, .long = true };
+        return .{ .ctx = d, .propose = propose, .prompt = prompt, .accept = accept, .observe = observe, .taps = true, .tail = 1, .confidence = confidence, .dice = &d.dice, .long = true };
     }
 
     fn prompt(ctx: *anyopaque, prefix: []const u32, kept: bool) void {
@@ -836,6 +860,7 @@ pub const DSpine2 = struct {
     /// Prompt lookup's draft, for a round DSpine2 has no input for.
     pub fn lookup(d: *DSpine2, history: []const u32, out: []u32) usize {
         d.n_conf = 0;
+        d.dice.made = 0;
         if (d.look == null) d.look = spec.Lookup.init(d.gpa, B, .{}) catch return 0;
         const o = d.look.?.specOptions().drafter;
         d.looked = true;
@@ -852,6 +877,7 @@ pub const DSpine2 = struct {
     fn propose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
         const d: *DSpine2 = @ptrCast(@alignCast(ctx));
         d.n_conf = 0;
+        d.dice.made = 0;
         d.looked = false;
         if (out.len == 0) return 0;
         if (!d.ready or d.nb == 0 or history.len != d.seen.items.len + 1) return d.lookup(history, out);
