@@ -75,7 +75,8 @@ VRAM-resident layers and the VRAM cache leave fewer CPU uses than the model's 32
 
 ## 3. KV spill store (`kv/spill.zig`)
 
-Built and tested on its own; not wired into `kv/pages.zig` (the long-context work owns it).
+**Not in use:** no server spills a conversation. The store is built and tested on its own, not wired into
+`kv/pages.zig`, and only `bench-lowram` runs it.
 Pages go to an unlinked `O_DIRECT` file in whole 4 KiB slots; a token's selected groups come
 back with parallel reads of only the pages under each group; `coldest` picks pages not
 selected within `keep` steps. `bench-lowram spill 2` (512 KiB pages, 8 KiB groups): 256

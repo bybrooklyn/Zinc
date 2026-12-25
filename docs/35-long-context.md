@@ -150,7 +150,8 @@ pf_sel's 1.25 GiB of keys + 64 MB of scores fit just; if not, the CPU selects (n
 fallback yet). The gathered K/V takes its share (`placement.gather_bytes`) and as much
 pageable RAM for staging, which kv_room counts as taken past 32K.
 
-Spilling KV to disk (not built): random 4 KiB O_DIRECT reads on this NVMe are 68 us on one
+Spilling KV to disk: no server does it. The store for it is written (`src/kv/spill.zig`), and only its
+benchmark uses it (`zig build bench-lowram -- spill 2`, docs/42 §3). Random 4 KiB O_DIRECT reads on this NVMe are 68 us on one
 thread, 4.4 us with eight; a token whose 5120 selected groups all came from disk would wait
 23 ms (and 350 ms on one thread). Only worth it if few selected groups are cold.
 
