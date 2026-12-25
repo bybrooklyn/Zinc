@@ -66,7 +66,7 @@ What Zinc notes by itself from chat to chat lies in `~/.zinc/memory`; `/memory` 
 | `--expert-cache-max MIB` | no cap | The most VRAM the experts may take; `0`: none. |
 | `--image-max-pixels N` | 4,194,304 | Larger pictures are made smaller. 1,048,576 where the CPU reads them. |
 | `--compact-at N` | 131072 | Where a stored conversation is shortened, less under `--ram`; `0`: never. [docs/28](28-saved-conversations.md) |
-| `--conv-budget GB`, `--conv-idle MIN` | a tenth of the free disk within 2 and 20 GB, 5 | Saved conversations on disk, and after how long a quiet one is written. |
+| `--conv-budget GB`, `--conv-idle MIN` | a tenth of the free disk within 0.5 and 20 GB, 5 | Saved conversations on disk, and after how long a quiet one is written. |
 | `--gen-timeout SECS`, `--gen-idle SECS` | 3600, 300 | A reply ends after so long from its first token, or so long without progress; `0`: off. |
 | `--read-timeout SECS`, `--queue-timeout SECS` | 60, 600 | For the request to arrive (then 408), and for the model to be free (then 503, Anthropic 529). |
 | `--no-tools` | | No built-in tools anywhere. |

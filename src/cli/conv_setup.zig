@@ -58,7 +58,7 @@ pub fn variant(ckpt: *const engine.Checkpoint, model: *const engine.Model, xbyte
 }
 
 /// The store with a budget of `gb` GiB (0: none; null: a tenth of the disk's free space,
-/// 2 to 20 GiB, kept up to date). The prefix cache spills into the same store and budget.
+/// 0.5 to 20 GiB, kept up to date). The prefix cache spills into the same store and budget.
 pub fn store(io: std.Io, arena: std.mem.Allocator, gpa: std.mem.Allocator, home: []const u8, v: u64, gb: ?u64) !?*Store {
     if (gb != null and gb.? == 0) return null;
     const dir = try std.fmt.allocPrint(arena, "{s}/{s}/cache/conv", .{ home, config.dataDirName(io, home) });
