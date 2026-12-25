@@ -479,9 +479,10 @@ fn readWeb(o: std.json.ObjectMap) bool {
     if (o.get("web") != null) return true;
     const t = o.get("tools") orelse return false;
     if (t == .array) for (t.array.items) |x| if (x == .object) if (cs.str(x.object, "name")) |n| {
-        for ([_][]const u8{ "read_file", "edit_file", "write_file", "run_command", "search_files", "run_code", "tool_search", "ask_user", "skill", "task" }) |own| {
+        for (coder.taken ++ [_][]const u8{ "search_files", "run_code" }) |own| {
             if (std.mem.eql(u8, n, own)) break;
         } else return true;
+        if (std.mem.eql(u8, n, "web_search") or std.mem.eql(u8, n, "fetch_url")) return true;
     };
     return false;
 }
