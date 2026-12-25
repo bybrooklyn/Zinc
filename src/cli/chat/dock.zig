@@ -338,6 +338,31 @@ pub const Dock = struct {
 
     const pause = 33; // ms: 30 pictures a second are smooth, and a line can carry them
 
+    /// Another text (null: an empty one) for the one over the box, which it gives; null: there is no
+    /// screen of its own. For the thread that writes the text; it holds the lock.
+    pub fn swap(d: *Dock, x: ?screen.Screen) ?screen.Screen {
+        d.keep(d.w.buffered()); // that is still of the old one
+        d.w.end = 0;
+        d.take();
+        d.pend.clearRetainingCapacity();
+        const now = if (d.scr) |*s| s else return null;
+        var new = x orelse screen.Screen{ .gpa = d.gpa, .th = now.th, .max = now.max };
+        if (x != null) new.old.appendSlice(d.gpa, now.old.items) catch {}; // (the themes since then)
+        now.top = null;
+        now.mark = null;
+        if (new.width != d.cols) new.resize(d.cols) catch {};
+        // what the window shows is known: only what differs is written
+        std.mem.swap(@TypeOf(new.drawn), &new.drawn, &now.drawn);
+        std.mem.swap(usize, &new.high, &now.high);
+        new.at = @intCast(new.total() -| (d.rows - d.h));
+        const old = now.*;
+        d.scr = new;
+        d.fresh = new.b.items.len == 0 or new.b.items[new.b.items.len - 1] == '\n';
+        d.stale = true;
+        if (d.far) term.ring() else if (x != null) d.paint();
+        return old;
+    }
+
     /// Nothing is drawn until it is let go: an old chat comes back in one piece.
     pub fn hold(d: *Dock, on: bool) void {
         d.lock();

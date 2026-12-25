@@ -112,10 +112,13 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.disp.poll = .{ .ctx = &b, .f = Composer.stopped };
     c.disp.panel = .{ .ctx = &b, .f = Composer.ask };
     c.disp.raw = .{ .ctx = &b, .f = Composer.raw };
+    if (own) c.disp.turn = .{ .ctx = &b, .f = Composer.leaf };
     c.steer = .{ .ctx = &b, .f = Composer.take };
     c.away = .{ .ctx = &b, .f = Composer.away };
     c.still = &still;
     defer {
+        c.back.unpage();
+        c.disp.turn = null;
         c.disp.undock(out);
         c.log = log;
         c.disp.poll = null;
@@ -792,6 +795,16 @@ const Composer = struct {
         @import("cells.zig").live = new.warm;
         @import("cells.zig").hot = new.glow;
         b.dock.clear();
+    }
+
+    /// Another text over the box (page.zig).
+    fn leaf(ctx: *anyopaque, x: ?screen.Screen) ?screen.Screen {
+        const b = of(ctx);
+        b.dock.lock();
+        defer b.dock.unlock();
+        b.clicked = null; // (places in the old one)
+        b.from = null;
+        return b.dock.swap(x);
     }
 
     /// What was clicked in the chat: a web address, or a step.

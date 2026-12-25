@@ -68,6 +68,7 @@ pub const Display = struct {
     group: u32 = 0,
     question: struct { id: u32 = 0, last: Kind = .none, tall: bool = false, diff: []u8 = &.{} } = .{}, // what stands over a question goes once it is answered
     peek: ?*@import("../../tools/shell.zig").Peek = null, // what the running command prints
+    turn: ?@import("page.zig").Turn = null, // another text over the box
     /// the last steps in full, for Ctrl+O
     steps: std.ArrayList(Step) = .empty,
     steps_bytes: usize = 0,
@@ -134,6 +135,12 @@ pub const Display = struct {
         const s = d.steps.orderedRemove(0);
         d.steps_bytes -= size(&s);
         for ([_][]u8{ s.call, s.what, s.out, s.how, s.change }) |x| d.gpa.free(x);
+    }
+
+    pub fn dropSteps(d: *Display, l: *std.ArrayList(Step)) void {
+        for (l.items) |s| for ([_][]u8{ s.call, s.what, s.out, s.how, s.change }) |x| d.gpa.free(x);
+        l.deinit(d.gpa);
+        l.* = .empty;
     }
 
     pub const Whole = enum { gone, under, all };
@@ -385,6 +392,16 @@ pub const Display = struct {
         d.held = &.{};
         defer d.gpa.free(l);
         try d.said(l);
+    }
+
+    /// All that was written stands there; a command that nothing came of does not.
+    pub fn settled(d: *Display) !void {
+        try d.settle();
+        try d.closeText();
+        d.gpa.free(d.held);
+        d.held = &.{};
+        d.under = null;
+        try d.out.flush();
     }
 
     fn isCommand(l: []const u8) bool {

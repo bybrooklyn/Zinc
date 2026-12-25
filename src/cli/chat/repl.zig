@@ -350,6 +350,7 @@ pub const Chat = struct {
         if (c.eng == .remote) {
             c.eng.remote.web = false;
             c.eng.remote.last.context = 0; // that was the other one's
+            c.disp.seedMeters(0, c.eng.remote.n_ctx, 0);
         }
         @import("web_here.zig").forget();
         c.told_plan = false;
@@ -467,6 +468,21 @@ pub const Chat = struct {
     }
 
     pub fn banner(c: *Chat) !void {
+        try c.head();
+        if (c.eng == .remote) {
+            const said = try @import("who.zig").banner(c.gpa, c.eng.remote);
+            defer c.gpa.free(said);
+            if (said.len > 0) try c.note("{s}", .{said});
+        }
+        if (c.coder) |k| if (k.no_run.len > 0) try c.note("{s}.", .{k.no_run});
+        try mcp_zig.offer(c);
+        try c.offerHooks();
+        if (c.coder) |k| for (k.plugins.faults) |f| try c.fail("{s}", .{f});
+        try c.offerPlugins();
+    }
+
+    /// The first lines of a chat: who answers, and where.
+    fn head(c: *Chat) !void {
         const w = c.log;
         const bold, const dim, const off = if (c.disp.color) .{ theme_zig.bold, theme_zig.dim, theme_zig.reset } else .{ "", "", "" };
         if (c.disp.flows) try w.writeAll("\n"); // (at the top of the window)
@@ -478,16 +494,6 @@ pub const Chat = struct {
             c.info.experts,                         c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off",
             if (c.info.mtp) ", MTP drafts" else "",
         });
-        if (c.eng == .remote) {
-            const said = try @import("who.zig").banner(c.gpa, c.eng.remote);
-            defer c.gpa.free(said);
-            if (said.len > 0) try c.note("{s}", .{said});
-        }
-        if (c.coder) |k| if (k.no_run.len > 0) try c.note("{s}.", .{k.no_run});
-        try mcp_zig.offer(c);
-        try c.offerHooks();
-        if (c.coder) |k| for (k.plugins.faults) |f| try c.fail("{s}", .{f});
-        try c.offerPlugins();
     }
 
     /// A message of the user's, with the pictures it names (attach.zig); they show under it.
@@ -1163,13 +1169,10 @@ pub const Chat = struct {
                 } else if (cmds.near(name, c.skills.menu)) |x| try c.note("No /{s}. Did you mean {s}?", .{ name, x }) else try c.note("No /{s}. / shows all commands.", .{name});
             },
             .clear => {
-                if (c.convo.msgs.items.len > 0) {
-                    try takeback.setAside(c, .clear, c.convo.msgs.items.len);
-                    try c.note("New chat. /undo brings the last one back.", .{});
-                } else {
-                    try takeback.empty(c);
-                    try c.note("New chat.", .{});
-                }
+                const n = c.convo.msgs.items.len;
+                if (n > 0) try takeback.setAside(c, .clear, n) else try takeback.empty(c);
+                if (c.disp.turn != null) try c.head();
+                try c.note("New chat.{s}", .{if (n > 0 or (c.disp.turn != null and if (c.back.past) |*p| p.how == .clear else false)) " /undo brings the last one back." else ""});
             },
             .system => |s| {
                 if (s.len == 0) {

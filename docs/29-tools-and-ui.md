@@ -351,7 +351,7 @@ terminal's process, not in the server.
   clipboard (wl-paste, xclip, or osascript on a Mac). It stands in the line as `[file.png]`, and Backspace takes it out.
   Ghostty and kitty draw them (Kitty graphics protocol, Unicode placeholders: ordinary text to the
   scroll region). Any other terminal, tmux, `NO_COLOR` or a pipe gets the name, pixels and KB.
-  `/clear` and the end of the chat free them.
+  The end of the chat frees them, and so does `/clear`, once /undo cannot bring them back.
 - A picture may have 8,192 pixels a side, 16 million in all and 64 MB. One over 2 MB goes to the
   model as a smaller PNG: a request holds 16 MiB, and each one carries all of the chat's pictures.
   Past 11 MiB of them the oldest are left out.
@@ -638,7 +638,9 @@ the project's folder, and says what became of each file. Twice goes back two exc
   `/redo` has it.
 - Nothing in `.git` is written: no index, stash or branch. A commit, a stash or a push stays and is
   named. After a switch to another branch the files that came with it stay too.
-- `/clear` is undone as well: the conversation comes back. After `/compact`, /undo goes on in the
+- `/clear` empties the screen too: the two lines of the start stay, and that /undo brings the last chat
+  back. It does, as it stood there, scrolled to its end (page.zig keeps the one before; in the terminal's own
+  history nothing is emptied). After `/compact`, /undo goes on in the
   whole conversation, from before it was shortened.
 - It is kept in `~/.zinc/undo/<conversation>`: `log`, a line of JSON for each step, and `pack`, the
   old contents. Only you can read it. It goes with the conversation, after 14 days, or when a

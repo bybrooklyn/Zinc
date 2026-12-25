@@ -12,6 +12,7 @@ const Item = @import("../../tools/undo_apply.zig").Item;
 const Out = @import("../../tools/shell.zig").Out;
 const Project = @import("../../tools/project.zig").Project;
 const panel = @import("panel.zig");
+const Page = @import("page.zig").Page;
 const Chat = @import("repl.zig").Chat;
 const Allocator = std.mem.Allocator;
 const Part = @import("coder.zig").Coder.Own;
@@ -30,6 +31,8 @@ const Past = struct {
     system: ?saved.Saved,
     web: bool,
     private: bool,
+    page: ?Page = null, // what stood on the screen, when /clear emptied that
+    full: [4]usize = @splat(0), // how full it was: context, and what of it was counted (repl.zig)
 };
 
 const Taken = struct { ar: std.heap.ArenaAllocator, msgs: []convo.Msg, files: []const Files, at: usize, read: bool = false };
@@ -50,6 +53,7 @@ pub const Back = struct {
     pub fn drop(b: *Back, gpa: Allocator) void {
         b.forget(gpa);
         b.kept = false; // (what is on disk stays with that conversation)
+        b.unpage();
         const p = if (b.past) |*p| p else return;
         p.convo.deinit();
         if (p.id) |x| gpa.free(x);
@@ -58,6 +62,12 @@ pub const Back = struct {
         p.saved.deinit(gpa);
         if (p.system) |x| gpa.free(x.id);
         b.past = null;
+    }
+
+    pub fn unpage(b: *Back) void {
+        const p = if (b.past) |*p| p else return;
+        if (p.page) |*x| x.drop();
+        p.page = null;
     }
 };
 
@@ -75,7 +85,8 @@ pub fn setAside(c: *Chat, how: How, at: usize) !void {
     try new.setSystem(c.convo.system);
     const row = saved.rowOf(c.convo.msgs.items, at);
     c.back.drop(c.gpa);
-    c.back.past = .{ .how = how, .at = at, .row = row, .convo = c.convo, .id = c.conv_id, .title = c.conv_title, .saved = c.saved, .system = c.saved_system, .web = c.eng == .remote and c.eng.remote.web, .private = if (c.coder) |k| k.private else false };
+    const page = if (how == .clear) try Page.aside(&c.disp) else null;
+    c.back.past = .{ .page = page, .full = if (c.eng == .remote) .{ c.eng.remote.last.context, c.counted, c.fresh, c.beyond } else @splat(0), .how = how, .at = at, .row = row, .convo = c.convo, .id = c.conv_id, .title = c.conv_title, .saved = c.saved, .system = c.saved_system, .web = c.eng == .remote and c.eng.remote.web, .private = if (c.coder) |k| k.private else false };
     c.convo = new;
     c.conv_id = null;
     c.conv_title = "";
@@ -88,14 +99,20 @@ pub fn setAside(c: *Chat, how: How, at: usize) !void {
 /// /clear in a conversation with nothing in it: the one it came from stays one /undo away.
 pub fn empty(c: *Chat) !void {
     forget(c);
+    if (try Page.aside(&c.disp)) |x| {
+        var gone = x;
+        gone.drop();
+    }
     c.reset();
     const k = c.coder orelse return;
     if (c.back.past) |p| try k.undoCut(.{ .from = p.id orelse "", .how = p.how, .row = p.row }) else k.undoLeave();
 }
 
-/// Back into the conversation this one came from. Null: there is none.
-fn goBack(c: *Chat) !?How {
-    if (c.back.past) |p| {
+/// Back into the conversation this one came from. Null: there is none. `shown`: it stands on the
+/// screen again.
+fn goBack(c: *Chat, shown: *bool) !?How {
+    if (c.back.past) |past| {
+        var p = past;
         c.back.past = null;
         c.convo.deinit();
         c.newConversation();
@@ -108,7 +125,14 @@ fn goBack(c: *Chat) !?How {
         if (c.coder) |k| k.private = p.private;
         if (p.id) |id| if (c.coder) |k| try k.undoOpen(id);
         if (p.how == .compact) cutTo(c, p.at);
-        c.weigh();
+        if (p.how == .clear and c.eng == .remote) { // (as it was, not reckoned anew)
+            c.eng.remote.last.context, c.counted, c.fresh, c.beyond = p.full;
+            c.disp.seedMeters(p.full[0], c.eng.remote.n_ctx, 0);
+        } else c.weigh();
+        if (p.page) |*x| {
+            try x.back();
+            shown.* = true;
+        }
         return p.how;
     }
     const l = (if (c.coder) |k| k.project.undo.link else null) orelse return null;
@@ -154,7 +178,9 @@ pub fn undo(c: *Chat) !void {
         },
     }
     const at = c.lastAsked() orelse blk: {
-        const how = try goBack(c) orelse return c.note("Nothing to undo.", .{});
+        var shown = false;
+        const how = try goBack(c, &shown) orelse return c.note("Nothing to undo.", .{});
+        if (shown) return; // (all of it, as it was)
         const n = saved.rowOf(c.convo.msgs.items, c.convo.msgs.items.len); // (an answer with its steps is one)
         if (how == .clear) return c.note("The last chat is back: {d} message{s}.", .{ n, if (n == 1) "" else "s" });
         break :blk c.lastAsked() orelse return c.note("The full chat is back.", .{});
