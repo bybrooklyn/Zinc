@@ -279,6 +279,20 @@ test "retry: an answer that was cut goes on, and the old name does so too" {
     try testing.expectEqualStrings("it.", g.c.convo.last().?.content);
 }
 
+test "a chat read with /load follows the rules of this folder" {
+    var g: Rig = undefined;
+    try start(&g, &.{ says("hello"), says("yes") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "old.json", .data = "{\"messages\":[{\"role\":\"system\",\"content\":\"OTHER\"},{\"role\":\"user\",\"content\":\"before\"},{\"role\":\"assistant\",\"content\":\"was\"}]}" });
+    try testing.expect(try g.c.line(try std.fmt.allocPrint(a, "/load {s}/old.json", .{g.k.project.root})));
+    try testing.expect(try g.c.line("go on"));
+    const b = g.s.seen.items[0];
+    try has(b, "RULES");
+    try has(b, "before");
+    try testing.expect(std.mem.indexOf(u8, b, "OTHER") == null);
+}
+
 test "a command that is none says what was meant" {
     var g: Rig = undefined;
     try start(&g, &.{});

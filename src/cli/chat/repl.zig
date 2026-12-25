@@ -1313,6 +1313,7 @@ pub const Chat = struct {
                     return true;
                 };
                 c.newConversation();
+                if (c.coder != null) try c.setSystemText(c.system_user); // (its own is another folder's, or none)
                 if (c.eng == .remote) c.eng.remote.web = true; // whose words these are, a file cannot say
                 try c.note("Read {d} messages.", .{c.convo.msgs.items.len});
             },
