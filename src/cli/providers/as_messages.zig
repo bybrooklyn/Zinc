@@ -5,7 +5,10 @@ const want = @import("want.zig");
 const got = @import("got.zig");
 const Got = got.Got;
 const Allocator = std.mem.Allocator;
+const Value = std.json.Value;
 const fast = @import("../../sys/json_fast.zig");
+const own_search = @import("own_search.zig");
+const sent_back = @import("sent_back.zig");
 
 pub const path = "/messages";
 pub const version = "2026-10-21";
@@ -35,7 +38,7 @@ pub fn usual(id: []const u8) []const u8 {
 }
 
 /// "claude-opus-5-6" -> 506; "claude-opus-5" -> 500.
-fn version_(id: []const u8) ?usize {
+pub fn version_(id: []const u8) ?usize {
     var it = std.mem.splitScalar(u8, id, '-');
     if (!std.mem.eql(u8, it.next().?, "claude")) return null;
     _ = it.next() orelse return null;
@@ -90,6 +93,9 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
         };
         try w.print("\"thinking\":{{\"type\":\"enabled\",\"budget_tokens\":{d}}},", .{std.math.clamp(n, 1024, most / 2)});
     }
+    const search: own_search.Way = if (x.tools.len > 0) own_search.way(x.entry, m, x.search) else .none;
+    const place = sent_back.place(x.talk.items);
+    if (place.len > 0) try want.field(w, "container", place);
     if (x.tools.len > 0) {
         try w.writeAll("\"tools\":[");
         var it: want.Tools = try .of(a, x.tools);
@@ -97,9 +103,14 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
         while (it.next()) |t| {
             if (!first) try w.writeByte(',');
             first = false;
+            const name, const about = own_search.about(t.name, search, t.about);
+            if (!std.mem.eql(u8, name, t.name)) {
+                try own_search.tool(w, search);
+                try w.writeByte(',');
+            }
             try w.writeByte('{');
-            try want.field(w, "name", t.name);
-            try want.field(w, "description", t.about);
+            try want.field(w, "name", name);
+            try want.field(w, "description", about);
             // (else a file comes in one piece when all of it is written: a minute with nothing to see)
             if (its(x.entry)) try w.writeAll("\"eager_input_streaming\":true,");
             try w.writeAll("\"input_schema\":");
@@ -110,7 +121,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     }
     if (x.talk.system.len > 0 and its(x.entry)) { // (marked: a new chat and every subagent begin with the same tools and text)
         try w.writeAll("\"system\":[{\"type\":\"text\",\"text\":");
-        try fast.string(w, x.talk.system);
+        try fast.string(w, if (search == .sorts) try std.mem.concat(a, u8, &.{ x.talk.system, own_search.rule }) else x.talk.system);
         try w.print(",{s}}}],", .{keep});
     } else if (x.talk.system.len > 0) try want.field(w, "system", x.talk.system);
     try w.writeAll("\"messages\":[");
@@ -129,8 +140,9 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
             },
             .model => |r| {
                 try w.writeAll("{\"role\":\"assistant\",\"content\":");
-                if (r.proof.len > 2) { // word for word, or its thinking does not count
-                    try w.writeAll(r.proof);
+                const proof = if (r.proof.len > 2) try sent_back.blocks(a, x.talk.items, i) else "";
+                if (proof.len > 0) { // word for word, or its thinking does not count
+                    try w.writeAll(proof);
                     try w.writeByte('}');
                     continue;
                 }
@@ -189,12 +201,18 @@ fn picture(w: *std.Io.Writer, p: @import("../chat/convo.zig").Image) !void {
 
 pub const Reader = struct {
     kinds: std.ArrayList(Block) = .empty, // by the index of the content block
+    from: usize = 0, // of a reply that goes on after a pause: so many came before it
+    place: []const u8 = "", // the container of Anthropic's code
+    read: usize = 0, // from the cache, before its own tools ran
 
     const Block = struct {
-        kind: enum { other, text, thinking, sealed, call } = .other,
+        /// `own`: a call of a tool that runs at Anthropic, or what it gave
+        kind: enum { other, text, thinking, sealed, call, own } = .other,
         part: usize = 0,
         text: std.ArrayList(u8) = .empty,
         sign: std.ArrayList(u8) = .empty,
+        start: ?Value = null, // an own one, as it began; of a call who made it
+        cites: std.ArrayList(Value) = .empty, // of a text: where it is from
     };
 
     pub fn event(r: *Reader, g: *Got, data: []const u8) !bool {
@@ -202,12 +220,14 @@ pub const Reader = struct {
         const t = got.str(o, "type");
         if (std.mem.eql(u8, t, "message_start")) {
             if (got.obj(o, "message")) |m| if (got.obj(m, "usage")) |u| use(g, u);
+            r.read = g.use.read;
         } else if (std.mem.eql(u8, t, "content_block_start")) {
             const c = got.obj(o, "content_block") orelse return false;
             const b = try r.block(g, o) orelse return false;
             const k = got.str(c, "type");
             if (std.mem.eql(u8, k, "tool_use")) {
                 b.kind = .call;
+                if (c.get("caller")) |x| b.start = try got.own(g.a, x);
                 b.part = g.parts.items.len;
                 const p = try g.part(b.part);
                 p.id = try g.a.dupe(u8, got.str(c, "id"));
@@ -227,8 +247,21 @@ pub const Reader = struct {
             } else if (std.mem.eql(u8, k, "text")) {
                 b.kind = .text;
                 try b.text.appendSlice(g.a, got.str(c, "text"));
+                for (got.list(c, "citations")) |x| try b.cites.append(g.a, try got.own(g.a, x));
                 try g.say(got.str(c, "text"));
+            } else if (std.mem.eql(u8, k, "server_tool_use") or std.mem.endsWith(u8, k, "_tool_result")) {
+                b.kind = .own;
+                b.start = try got.own(g.a, .{ .object = c });
+                if (std.mem.eql(u8, k, "server_tool_use")) try g.search.starts(g, got.str(c, "name"));
+                if (std.mem.endsWith(u8, k, "_tool_result")) try g.search.ends(g, got.str(c, "tool_use_id"), c.get("content") orelse .null);
             }
+        } else if (std.mem.eql(u8, t, "content_block_stop")) {
+            const b = try r.block(g, o) orelse return false;
+            if (b.kind == .text and b.cites.items.len > 0) try g.search.cites(g, b.cites.items);
+            if (b.kind == .own) if (b.start) |*v| if (std.mem.eql(u8, got.str(v.object, "type"), "server_tool_use")) {
+                const in = if (b.text.items.len > 0) b.text.items else try std.json.Stringify.valueAlloc(g.a, v.object.get("input") orelse .null, .{});
+                try g.search.begins(g, got.str(v.object, "name"), got.str(v.object, "id"), in);
+            };
         } else if (std.mem.eql(u8, t, "content_block_delta")) {
             const d = got.obj(o, "delta") orelse return false;
             const b = try r.block(g, o) orelse return false;
@@ -245,15 +278,23 @@ pub const Reader = struct {
             }
             if (std.mem.eql(u8, k, "signature_delta")) try b.sign.appendSlice(g.a, got.str(d, "signature"));
             if (std.mem.eql(u8, k, "input_json_delta") and b.kind == .call) try g.write(&g.parts.items[b.part], got.str(d, "partial_json"));
+            if (std.mem.eql(u8, k, "input_json_delta") and b.kind == .own) {
+                try b.text.appendSlice(g.a, got.str(d, "partial_json"));
+                g.search.written += got.str(d, "partial_json").len;
+                g.count();
+            }
+            if (std.mem.eql(u8, k, "citations_delta")) if (d.get("citation")) |x| try b.cites.append(g.a, try got.own(g.a, x));
         } else if (std.mem.eql(u8, t, "message_delta")) {
             if (got.obj(o, "usage")) |u| use(g, u);
+            if (g.search.list.items.len > 0 or g.search.written > 0) g.use.again = g.use.read -| r.read;
             const d = got.obj(o, "delta") orelse return false;
             const s = got.str(d, "stop_reason");
+            if (got.obj(d, "container")) |x| r.place = try g.a.dupe(u8, got.str(x, "id"));
             if (std.mem.eql(u8, s, "refusal")) {
                 const why = got.obj(d, "stop_details");
                 try g.broke(.refused, s, if (why) |w| got.str(w, "category") else "", if (why) |w| got.str(w, "explanation") else "");
             }
-            if (s.len > 0) g.end = if (std.mem.eql(u8, s, "max_tokens")) .length else if (std.mem.eql(u8, s, "model_context_window_exceeded")) .full else .stop;
+            if (s.len > 0) g.end = if (std.mem.eql(u8, s, "max_tokens")) .length else if (std.mem.eql(u8, s, "model_context_window_exceeded")) .full else if (std.mem.eql(u8, s, "pause_turn")) .pause else .stop;
         } else if (std.mem.eql(u8, t, "message_stop")) {
             g.done = true;
             return true;
@@ -265,7 +306,7 @@ pub const Reader = struct {
     }
 
     fn block(r: *Reader, g: *Got, o: got.Obj) !?*Block {
-        const i = got.int(o, "index") orelse return null;
+        const i = r.from + (got.int(o, "index") orelse return null);
         if (i > 4096) return null;
         while (r.kinds.items.len <= i) try r.kinds.append(g.a, .{});
         return &r.kinds.items[i];
@@ -281,12 +322,16 @@ pub const Reader = struct {
         if (got.int(u, "output_tokens")) |n| s.out = n;
         if (got.obj(u, "output_tokens_details")) |x| s.thought = got.int(x, "thinking_tokens");
         if (got.num(u, "cost")) |n| s.cost = n;
+        if (got.obj(u, "server_tool_use")) |x| s.searches = got.int(x, "web_search_requests") orelse 0;
     }
 
-    /// A reply with thinking goes back exactly as it came: every block, in its order.
+    /// A reply with thinking or with what Anthropic's tools gave goes back exactly as it came: every
+    /// block, in its order.
     pub fn finish(r: *Reader, g: *Got) !void {
+        if (g.end != .pause and g.parts.items.len == 0) try g.search.close(g);
         for (r.kinds.items) |*b| {
-            if (b.kind == .sealed or (b.kind == .thinking and b.sign.items.len > 0)) break;
+            if (b.kind == .sealed or b.kind == .own or b.cites.items.len > 0 or (b.kind == .thinking and b.sign.items.len > 0)) break;
+            if (b.kind == .call and std.mem.eql(u8, g.parts.items[b.part].name, own_search.spare)) break; // (conn.zig gives it the usual name)
         } else return;
         const w = &g.proof.writer;
         var n: usize = 0;
@@ -296,9 +341,21 @@ pub const Reader = struct {
             n += 1;
             switch (b.kind) {
                 .other => unreachable,
-                .text => {
-                    try words(w, b.text.items);
+                .own => {
+                    var v = b.start.?;
+                    if (b.text.items.len > 0) try v.object.put(g.a, "input", if (got.parse(g.a, b.text.items)) |in| .{ .object = in } else .{ .object = .empty });
+                    try std.json.Stringify.value(v, .{}, w);
                     continue;
+                },
+                .text => {
+                    if (b.cites.items.len == 0) {
+                        try words(w, b.text.items);
+                        continue;
+                    }
+                    try w.writeAll("{\"type\":\"text\",");
+                    try want.field(w, "text", b.text.items);
+                    try w.writeAll("\"citations\":");
+                    try std.json.Stringify.value(b.cites.items, .{}, w);
                 },
                 .sealed => {
                     try w.writeAll("{\"type\":\"redacted_thinking\",\"data\":");
@@ -317,14 +374,18 @@ pub const Reader = struct {
                     try want.field(w, "name", p.name);
                     const args = if (got.parse(g.a, p.args.items) != null) p.args.items else "{}";
                     try w.print("\"input\":{s}", .{args});
+                    if (b.start) |x| try w.print(",\"caller\":{f}", .{std.json.fmt(x, .{})});
                 },
             }
             try w.writeByte('}');
         }
         if (n > 0) try w.writeByte(']');
+        if (n > 0 and r.place.len > 0 and std.mem.indexOfScalar(u8, r.place, '\n') == null) try w.print("\n{s}", .{r.place});
     }
 };
 
 test {
     _ = @import("formats_test.zig");
+    _ = @import("own_search_test.zig");
+    _ = sent_back;
 }

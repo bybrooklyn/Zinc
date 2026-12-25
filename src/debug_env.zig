@@ -518,6 +518,33 @@ pub fn longLookup() bool {
     return read("ZINC_LONG_LOOKUP", bool, notZero);
 }
 
+pub fn pfAhead() bool {
+    return read("ZINC_PF_AHEAD", bool, notZero);
+}
+
+/// ZINC_HC_SLICE=N: tokens a slice of a prompt chunk's hyper-connections.
+pub fn hcSlice() usize {
+    return read("ZINC_HC_SLICE", usize, integer(usize, 0));
+}
+
+/// ZINC_VK_F16_GEMM=1: a prompt's multiplies on f16 cooperative matrices.
+pub fn vkF16Gemm() bool {
+    return read("ZINC_VK_F16_GEMM", bool, switchedOn);
+}
+
+/// ZINC_PLE_ROUND_GPU=1: a drafted round's PLE step on the GPU.
+pub fn pleRoundGpu() bool {
+    return read("ZINC_PLE_ROUND_GPU", bool, switchedOn);
+}
+
+pub fn mtpHeadQ4() bool {
+    return read("ZINC_MTP_HEAD_Q4", bool, notZero);
+}
+
+pub fn mtpTop() bool {
+    return read("ZINC_MTP_TOP", bool, notZero);
+}
+
 pub fn specRouteStats() bool {
     return read("ZINC_SPEC_ROUTE_STATS", bool, equals("1"));
 }

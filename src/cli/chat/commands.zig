@@ -45,6 +45,7 @@ pub const Cmd = union(enum) {
     mcp: []const u8, // empty: list; NAME: its tools; add [NAME]: the project's
     find: []const u8, // search the project's files for it
     exit,
+    subagents, // the box shows them (loop.zig)
     /// carry on with a reply cut at its budget
     cont,
     /// a malformed command, with what to say
@@ -107,6 +108,7 @@ pub const rest = [_]Named{
     .{ .name = "/cost", .desc = "the same as /usage" },
     .{ .name = "/status", .desc = "the same as /usage" },
     .{ .name = "/tasks", .desc = "the same as /jobs", .arg = .optional },
+    .{ .name = "/subagents", .desc = "all subagents of this chat, also those that are done" },
     .{ .name = "/continue", .desc = "the same as /retry, for an answer that was cut off", .acts = true },
     .{ .name = "/permissions", .desc = "the same as /config" },
     .{ .name = "/settings", .desc = "the same as /config" },
@@ -276,6 +278,7 @@ pub const help_more =
     \\    /review  /commit  /init  look over the changes; commit them; write an AGENTS.md
     \\    /find <text>             search the files (a regex; without capitals, case does not matter)
     \\    /jobs                    what runs in the background (/jobs 1: what it printed, /jobs stop 1)
+    \\    /subagents               all subagents of this chat, also those that are done; Enter looks inside
     \\    /instructions            the AGENTS.md and CLAUDE.md files Zinc follows
     \\    /memory                  what Zinc remembers for later chats: read it, change it, delete it
     \\    /skills                  what Zinc can load, and you can run as /name
@@ -442,6 +445,7 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "plugins")) return .{ .plugins = arg };
     if (eq(name, "jobs") or eq(name, "tasks")) return .{ .tasks = arg };
     if (eq(name, "find")) return if (arg.len > 0) .{ .find = arg } else .{ .bad = "/find TEXT" };
+    if (eq(name, "subagents") or eq(name, "agents")) return .subagents;
     if (eq(name, "exit") or eq(name, "quit") or eq(name, "q")) return .exit;
     return .{ .unknown = name };
 }

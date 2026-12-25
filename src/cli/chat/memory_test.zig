@@ -63,7 +63,7 @@ test "memory: saved without a question, told on the screen, and in the next chat
     try t.expectEqualStrings("---\nname: short-answers\ndescription: Wants answers short.\ntype: feedback\n---\n\nThey read them on a phone.\n", try note(g, true, "short-answers"));
     for ([_]struct { []const u8, u32 }{ .{ "", 0o700 }, .{ "/everywhere", 0o700 }, .{ "/everywhere/short-answers.md", 0o600 } }) |x| {
         const st = try std.Io.Dir.cwd().statFile(io, try std.mem.concat(a, u8, &.{ g.c.memory.base, x[0] }), .{});
-        try t.expectEqual(x[1], @as(u32, @intCast(st.permissions.toMode())) & 0o777);
+        if (@import("builtin").os.tag != .windows) try t.expectEqual(x[1], @as(u32, @intCast(st.permissions.toMode())) & 0o777);
     }
     // the running chat keeps its words, or all of it would be read again
     try g.c.send("go on");

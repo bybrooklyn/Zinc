@@ -13,6 +13,7 @@ const wn_mod = @import("willneed.zig");
 const warm = @import("warm.zig");
 const xpaged = @import("xpaged.zig");
 const os = @import("../sys/os.zig");
+pub const look = @import("xpaged_look.zig");
 
 pub const Tiers = struct {
     layers: []const bpx.Layer,
@@ -20,6 +21,8 @@ pub const Tiers = struct {
     pfcounts: []std.atomic.Value(u32), // prefill uses since the last round (fold adds at most 1 each)
     score: []f32, // the uses before, decayed: round's order (written under mu only, so the
     // sort's keys hold still; sorting live counts crashed std.mem.sort, #70)
+    /// The written tokens' uses over chats and restarts, slowly fading (xtier_keep.zig); empty: not kept.
+    long: []f32 = &.{},
     hot: []bool, // resident (anonymous); written under mu, read unlocked: atomic bytes
     in_vram: []bool = &.{}, // its slot serves it (xhome.zig): a copy here is worth a quarter; atomic bytes
     expert_bytes: []u64, // page-interior bytes a move covers, per expert
@@ -56,6 +59,8 @@ pub const Tiers = struct {
     half_uses: f64 = 1,
     /// Set: no copies, the tier is the file's own pages (a Mac).
     paged: ?*xpaged.Paged = null,
+    /// Set: threads that read what is about to be used, in place of asking the kernel at the use.
+    ahead: ?*@import("xahead.zig").Ahead = null,
 
     pub fn create(gpa: std.mem.Allocator, layers: []const bpx.Layer, span: []const u8, budget: u64, all_hot: bool) !*Tiers {
         const ne = layers[0].gu.len;
@@ -125,10 +130,12 @@ pub const Tiers = struct {
         gpa.free(t.counts);
         gpa.free(t.pfcounts);
         gpa.free(t.score);
+        if (t.long.len > 0) std.heap.page_allocator.free(t.long);
         gpa.free(t.hot);
         gpa.free(t.in_vram);
         gpa.free(t.expert_bytes);
         gpa.free(t.wn_cache);
+        if (t.ahead) |a| a.stop();
         if (t.paged) |p| p.destroy(gpa);
         if (t.wn_owned) if (t.willneed_shards) |s| std.heap.page_allocator.free(s);
         gpa.destroy(t);
@@ -151,9 +158,21 @@ pub const Tiers = struct {
         const ne = t.layers[0].gu.len;
         for (sel) |e| if (e < ne) {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);
-            t.passing(li * ne + e);
-            if (t.willneed and !@atomicLoad(bool, &t.hot[li * ne + e], .monotonic) and t.wnAllowed(li, e)) t.willNeed(li, e);
+            const first = t.passing(li * ne + e);
+            if (t.paged != null) look.count(@atomicLoad(bool, &t.hot[li * ne + e], .monotonic), first);
+            if (first and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
         };
+        if (t.ahead) |a| a.wake();
+    }
+
+    /// A long piece of a prompt comes to layer l next, and uses nearly all of its experts: those not
+    /// in memory are read from now on, while the layer's other half is computed.
+    pub fn soon(t: *Tiers, l: bpx.Layer) void {
+        const a = t.ahead orelse return;
+        const li = t.layerOf(l) orelse return;
+        const ne = t.layers[0].gu.len;
+        for (li * ne..(li + 1) * ne) |i| if (t.passing(i)) a.ask(i);
+        a.wake();
     }
 
     /// One prefill use of expert `e` of layer `l`: counted apart from decode, and fold()
@@ -164,14 +183,18 @@ pub const Tiers = struct {
         const ne = t.layers[0].gu.len;
         if (e >= ne) return;
         _ = t.pfcounts[li * ne + e].fetchAdd(1, .monotonic);
-        t.passing(li * ne + e);
         // the cold read still starts at route time (coldread_bench measures it here)
-        if (t.willneed and !@atomicLoad(bool, &t.hot[li * ne + e], .monotonic) and t.wnAllowed(li, e)) t.willNeed(li, e);
+        if (!t.passing(li * ne + e) or !t.willneed or !t.wnAllowed(li, e)) return;
+        t.willNeed(li, e);
+        if (t.ahead) |a| a.wake();
     }
 
-    /// Expert i is read from the file for this use: its pages go back later (xpaged).
-    fn passing(t: *Tiers, i: usize) void {
-        if (t.paged) |p| if (!@atomicLoad(bool, &t.hot[i], .monotonic)) p.touch(i, t.expert_bytes[i]);
+    /// Expert i is used now; whether its pages have to come from the file first. (xpaged: those of
+    /// one outside the tier go back later.)
+    fn passing(t: *Tiers, i: usize) bool {
+        const hot = @atomicLoad(bool, &t.hot[i], .monotonic);
+        const p = t.paged orelse return !hot;
+        return if (hot) p.first(i) else p.touch(i, t.expert_bytes[i]);
     }
 
     /// Whether route-time WILLNEED may read expert `e` of layer `li`: its file pieces'
@@ -244,6 +267,7 @@ pub const Tiers = struct {
     /// Start reading a cold expert's pages (async readahead): a layer's misses then load
     /// together (bench-lowram experts: 8 in flight 2.6 GB/s vs 0.3 one fault at a time).
     fn willNeed(t: *Tiers, li: usize, e: u32) void {
+        if (t.ahead) |a| return a.ask(li * t.layers[0].gu.len + e);
         var rs: [4][]const u8 = undefined;
         _ = prefetch.ranges(t.layers[li], &.{e}, &rs);
         for (rs) |r| (t.advise_hook orelse &filemap.advise)(r);
@@ -403,9 +427,13 @@ pub const Tiers = struct {
         var used: u64 = 0;
         for (t.counts) |*c| used += c.load(.monotonic);
         const f: f32 = @floatCast(std.math.exp2(-@as(f64, @floatFromInt(used)) / t.half_uses));
-        for (t.counts, t.pfcounts, t.score) |*c, *pc, *sc| {
+        const keep = @import("xtier_keep.zig");
+        const slow: f32 = @floatCast(std.math.exp2(-@as(f64, @floatFromInt(used)) / (keep.slow * t.half_uses)));
+        for (t.counts, t.pfcounts, t.score, 0..) |*c, *pc, *sc, i| {
             const pf = pc.swap(0, .monotonic);
-            sc.* = sc.* * f + @as(f32, @floatFromInt(c.swap(0, .monotonic))) + @as(f32, @floatFromInt(@min(pf, 1)));
+            const n: f32 = @floatFromInt(c.swap(0, .monotonic));
+            sc.* = sc.* * f + n + @as(f32, @floatFromInt(@min(pf, 1)));
+            if (t.long.len > 0) t.long[i] = t.long[i] * slow + n;
         }
     }
 
@@ -563,6 +591,10 @@ pub fn stop() void {
     const t = current orelse return;
     while (!t.mu.tryLock()) std.Thread.yield() catch {};
     t.mu.unlock();
+    look.report(t);
+    @import("xtier_keep.zig").save(t);
+    if (t.ahead) |a| a.stop(); // (it reads the file by its own handle, and the list of layers)
+    t.ahead = null;
 }
 
 /// A paged tier's window is over its size: the driver does not wait out its period.
@@ -585,6 +617,7 @@ fn drive(period_ms: u64) void {
         const t = current orelse continue;
         if (t.paged) |p| {
             xpaged.tick(t, p, slept >= period_ms);
+            @import("xtier_keep.zig").tick(t);
             continue;
         }
         if (warm.busy()) continue;
@@ -602,6 +635,11 @@ pub fn notePrefill(l: bpx.Layer, e: u32) void {
     if (current) |t| t.notePrefill(l, e);
 }
 
+/// Tiers.soon for a piece of `n` tokens with k experts each.
+pub fn soon(l: bpx.Layer, n: usize, k: usize) void {
+    if (current) |t| if (n * k >= 8 * l.gu.len) t.soon(l);
+}
+
 /// One decode use (the batched CPU paths on decode: moe.bpBatchOf/bpSplit via
 /// batchSlots/batchChosen/moe.batch, and expertTokens with .decode).
 pub fn noteDecode(l: bpx.Layer, e: u32) void {
@@ -613,6 +651,7 @@ test {
     _ = @import("xtier_round_test.zig");
     _ = xpaged;
     _ = @import("xhome.zig");
+    _ = @import("xtier_keep.zig");
 }
 
 test "hysteresis: a resident expert gives way only to a clear lead" {

@@ -1,0 +1,150 @@
+#version 460
+// The VRAM cache's matvec over trellis experts (matvec_mix.cu, bit for bit the CPU's experts): 3-bit row trellis (13,
+// tcq3r.cuh) and 4-bit (14, tcq4.cuh) ones, of one layer too, as each expert's format goes with its slot number.
+// 128 invocations: a warp takes one 8-row tile of an expert over all columns.
+#include "common.glsl"
+
+#include "trellis.glsl"
+
+#ifdef K_k_xm_mv
+#define NP 1u
+#else
+#define NP 2u
+#endif
+shared uvec4 sA[NP][128];
+shared float sSc[NP][32], sSum[NP][32];
+// a token's x [cols] i8 into shared memory: its words, its scales and sums per 64
+void prep(uint u, ptr a8, ptr as_, uint cols) {
+    uint nq = cols / 16u;
+    for (uint i = TID.x; i < ((nq + 31u) & ~31u); i += BDIM.x) {
+        bool ok = i < nq;
+        ivec4 v = ok ? I32x4(a8).v[i] : ivec4(0);
+        int s = dp4a(0x01010101, v.x, dp4a(0x01010101, v.y, dp4a(0x01010101, v.z, dp4a(0x01010101, v.w, 0))));
+        s = subgroupClusteredAdd(s, 4u);
+        if (!ok) continue;
+        sA[u][i] = uvec4(v);
+        if ((i & 3u) == 0u) sSc[u][i / 4u] = F32(as_).v[i / 4u], sSum[u][i / 4u] = float(s);
+    }
+}
+
+uint ln, base_id; // this invocation's lane, and lane 0 of its 32 among the subgroup's
+#define CH 4u     // tiles loaded at a time (fewer where the matrix has fewer)
+
+void run3(ptr tiles, ptr scales, uint ng, uint rt, uint np, inout float acc[NP]) {
+    uint r = ln & 7u, U = ln >> 3;
+    ptr tb = tiles + uint64_t(rt) * ng * 384ul + (24u * U + r) * 4u, sb = scales + (uint64_t(rt) * ng * 8ul + r) * 2ul;
+    for (uint g0 = 0u; g0 < ng; g0 += CH) {
+        uint P[CH], N[CH], B[CH], S[CH];
+        [[unroll]] for (uint i = 0u; i < CH; i++) if (g0 + i < ng) {
+            U32 q = U32(tb + uint64_t(g0 + i) * 384ul);
+            P[i] = q.v[0], N[i] = q.v[8], B[i] = q.v[16], S[i] = uint(U16(sb).v[8u * (g0 + i)]);
+        }
+        [[unroll]] for (uint i = 0u; i < CH; i++) if (g0 + i < ng) {
+            uint g = g0 + i, up = subgroupShuffle(P[i], base_id + ((ln + 24u) & 31u)), w[8];
+            dec3(P[i], N[i], B[i], U != 0u ? up : start3(S[i]), w);
+            float ws = hf(S[i] & 0x7FE0u);
+            uint t = 2u * g + (U >> 1);
+            [[unroll]] for (uint u = 0u; u < NP; u++) if (u < np) {
+                ivec4 a0 = ivec4(sA[u][8u * g + 2u * U]), a1 = ivec4(sA[u][8u * g + 2u * U + 1u]);
+                int d = dp4a(int(w[0]), a0.x, 0);
+                d = dp4a(int(w[1]), a0.y, d), d = dp4a(int(w[2]), a0.z, d), d = dp4a(int(w[3]), a0.w, d);
+                d = dp4a(int(w[4]), a1.x, d), d = dp4a(int(w[5]), a1.y, d), d = dp4a(int(w[6]), a1.z, d), d = dp4a(int(w[7]), a1.w, d);
+                d += subgroupShuffleXor(d, 8u);
+                precise float gs = sSc[u][t] * ws, off = -0.5f * sSum[u][t], tm = gs * (float(d) - off);
+                acc[u] = acc[u] + tm;
+            }
+        }
+    }
+}
+
+// lane 16 h + 2 j + q reads step j of half h for rows 4 q .. 4 q + 3
+void run4(ptr tiles, ptr scales, uint ng, uint rt, uint np, inout float acc[NP]) {
+    uint h = ln >> 4, j = (ln >> 1) & 7u, b3 = (ln >> 3) & 1u, b2 = (ln >> 2) & 1u, R = 4u * (ln & 1u) + 2u * b3 + b2;
+    ptr tb = tiles + uint64_t(rt) * ng * 512ul + 16u * ln, sb = scales + (uint64_t(rt) * ng * 8ul + R) * 2ul;
+    for (uint g0 = 0u; g0 < ng; g0 += CH) {
+        uvec4 W[CH];
+        uint S[CH];
+        [[unroll]] for (uint i = 0u; i < CH; i++) if (g0 + i < ng) W[i] = U32x4(tb + uint64_t(g0 + i) * 512ul).v[0], S[i] = uint(U16(sb).v[8u * (g0 + i)]);
+        [[unroll]] for (uint i = 0u; i < CH; i++) if (g0 + i < ng) {
+            uvec4 pv = subgroupShuffle(W[i], base_id + ((ln + 30u) & 31u));
+            uint lo[4], hi[4];
+            [[unroll]] for (int k = 0; k < 4; k++) dec4(W[i][k], pv[k], lo[k], hi[k]);
+            float ws = hf(S[i]);
+            uint t = 2u * (g0 + i) + h;
+            [[unroll]] for (uint u = 0u; u < NP; u++) if (u < np) {
+                uvec4 q = sA[u][4u * t + (j >> 1)];
+                ivec2 a = ivec2((j & 1u) == 0u ? q.xy : q.zw);
+                int d[4];
+                [[unroll]] for (int k = 0; k < 4; k++) d[k] = dp4a(int(hi[k]), a.y, dp4a(int(lo[k]), a.x, 0));
+                int k0 = b3 != 0u ? d[2] : d[0], k1 = b3 != 0u ? d[3] : d[1];
+                k0 += subgroupShuffleXor(b3 != 0u ? d[0] : d[2], 8u);
+                k1 += subgroupShuffleXor(b3 != 0u ? d[1] : d[3], 8u);
+                int s = b2 != 0u ? k1 : k0;
+                s += subgroupShuffleXor(b2 != 0u ? k0 : k1, 4u);
+                s += subgroupShuffleXor(s, 2u);
+                precise float gs = sSc[u][t] * ws, tm = gs * float(s);
+                acc[u] = acc[u] + tm;
+            }
+        }
+    }
+}
+
+// a matrix (cols a multiple of 128, at most 2048) on np <= NP tokens in shared memory; o: each token's rows
+void tile(ptr tl, ptr sc, uint fmt, uint rows, uint cols, uint np, ptr o[NP]) {
+    uint rt = BID.x * 4u + TID.x / 32u;
+    if (rt * 8u >= rows) return;
+    precise float acc[NP];
+    [[unroll]] for (uint u = 0u; u < NP; u++) acc[u] = 0.f;
+    if (fmt == 13u) run3(tl, sc, cols / 128u, rt, np, acc); else run4(tl, sc, cols / 128u, rt, np, acc);
+    bool mine = fmt == 13u ? ln < 8u : ln < 16u && (ln & 2u) == 0u;
+    uint R = fmt == 13u ? ln : 4u * (ln & 1u) + 2u * ((ln >> 3) & 1u) + ((ln >> 2) & 1u);
+    [[unroll]] for (uint u = 0u; u < NP; u++) if (u < np) {
+        precise float s = acc[u] + subgroupShuffleXor(acc[u], 16u);
+        if (mine) F32(o[u]).v[rt * 8u + R] = s;
+    }
+}
+
+#define XM_IDX 0x3FFFFFFFu // a slot number's bits; bit 30: the expert's class (format f0 or f1, tiles at m0 or m1)
+uint classOf(uint id, ptr cls) { return cls != 0ul ? uint(U8(cls).v[id]) : id >> 30 & 1u; }
+
+#ifdef K_k_xm_mv
+PC { ptr pool, slots, count; uint64_t stride, m0, s0, m1, s1; ptr xq, xs; uint64_t xstride; ptr out_; uint rows, cols, f0, f1; ptr cls; } p;
+void main() {
+    uint i = BID.y;
+    if (i >= U32(p.count).v[0]) return;
+    ln = TID.x & 31u, base_id = gl_SubgroupInvocationID - (gl_SubgroupInvocationID & 31u);
+    uint id = U32(p.slots).v[i], c = classOf(id, p.cls), fmt = c != 0u ? p.f1 : p.f0;
+    makeLut(fmt);
+    prep(0u, p.xq + uint64_t(i) * p.xstride, p.xs + uint64_t(i) * (p.xstride / 64ul) * 4ul, p.cols);
+    barrier();
+    ptr m = p.pool + uint64_t(id & XM_IDX) * p.stride, o[1] = ptr[1](p.out_ + uint64_t(i) * p.rows * 4ul);
+    tile(m + (c != 0u ? p.m1 : p.m0), m + (c != 0u ? p.s1 : p.s0), fmt, p.rows, p.cols, 1u, o);
+}
+#endif
+
+// the groups of k_xe_group_rows (grid.y), an expert's tokens two at a time
+#ifdef K_k_xm_mv_grp
+PC { ptr pool, grp; uint64_t stride, m0, s0, m1, s1; ptr xq, xs; uint64_t xrow, xhit; ptr out_; uint out_row, rows, cols, f0, f1; ptr cls; } p;
+void main() {
+    uint g = BID.y;
+    if (g >= U32(p.grp).v[0]) return;
+    ln = TID.x & 31u, base_id = gl_SubgroupInvocationID - (gl_SubgroupInvocationID & 31u);
+    U32 gd = U32(p.grp + (1ul + uint64_t(g) * 18ul) * 4ul);
+    uint id = gd.v[0], cnt = gd.v[1], c = classOf(id, p.cls), fmt = c != 0u ? p.f1 : p.f0;
+    makeLut(fmt);
+    ptr m = p.pool + uint64_t(id & XM_IDX) * p.stride;
+    for (uint p0 = 0u; p0 < cnt; p0 += 2u) {
+        uint np = min(2u, cnt - p0);
+        ptr o[2] = ptr[2](0ul, 0ul);
+        [[unroll]] for (uint u = 0u; u < 2u; u++) if (u < np) {
+            uint pair = gd.v[2u + p0 + u], r = pair >> 4, hi = pair & 15u;
+            uint64_t x = uint64_t(r) * p.xrow + uint64_t(hi) * p.xhit;
+            prep(u, p.xq + x, p.xs + (x / 64ul) * 4ul, p.cols);
+            o[u] = p.out_ + (uint64_t(r) * p.out_row + uint64_t(hi) * p.rows) * 4ul;
+        }
+        barrier();
+        tile(m + (c != 0u ? p.m1 : p.m0), m + (c != 0u ? p.s1 : p.s0), fmt, p.rows, p.cols, np, o);
+        barrier();
+    }
+}
+#endif

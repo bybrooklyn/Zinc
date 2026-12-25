@@ -163,6 +163,7 @@ pub fn reply(c: *Chat, sink: turn.Sink) !turn.Reply {
     };
     if (look.told) if (sink.waits) |f| f(sink.ctx, "");
     try c.convo.know(held.values);
+    if (c.eng.remote.who) |w| c.convo.search = w.s.d.search == .anthropic;
     try c.convo.meet(x.by, c.eng.remote.project, x.effort(c.convo.think), x.usual());
     const t0 = std.Io.Clock.boot.now(c.io).toMilliseconds();
     c.eng.remote.hour = c.convo.hours(x.by, t0, c.eng.remote.no_calls) and c.disp.docked; // (-p has no pauses)

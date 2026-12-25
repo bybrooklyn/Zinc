@@ -75,8 +75,8 @@ const around = " about after again always asked asks because been before being b
 /// They turn a sentence round: one of them takes one of the user's.
 const nots = " cannot can't dont don't mustn't never not kein keine nicht nie ";
 
-/// Whether `s` is what the user said in this chat: most of its words are words that they typed. (What
-/// they pasted is somebody else's.)
+/// Whether `s` is what the user said in this chat: enough of its words are words that they typed, for
+/// the note is not a copy. (What they pasted is somebody else's.)
 pub fn mine(c: *const Coder, a: Allocator, s: []const u8) !bool {
     const x = c.chat orelse return false;
     var said: std.StringHashMapUnmanaged(void) = .empty;
@@ -103,7 +103,7 @@ fn part(a: Allocator, said: *const std.StringHashMapUnmanaged(void), s: []const 
         all += 1;
         hit += @intFromBool(said.contains(stem(w)));
     }
-    return hit > 0 and hit * 10 >= all * 6;
+    return hit > 0 and hit * 10 >= all * 4; // (it says it in its own words)
 }
 
 const Words = struct {

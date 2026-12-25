@@ -38,6 +38,7 @@ pub const Room = struct {
     ahead: bool = false,
     always: bool = false,
     checks: @import("check.zig").State = .{},
+    servers: @import("servers.zig").Pool = .{},
     name: []const u8 = "", // "~/utils"
     told: bool = false, // the model has its rules
     yes: bool = false, // the user named it
@@ -65,6 +66,7 @@ pub const Ground = struct {
     pub fn deinit(g: *Ground) void {
         for (g.rooms.items) |r| {
             r.checks.deinit(g.gpa);
+            r.servers.deinit(g.gpa);
             r.project.free();
             g.gpa.destroy(r);
         }
@@ -96,7 +98,7 @@ pub const Ground = struct {
         for (g.rooms.items) |r| r.told = false;
     }
 
-    const mine = .{ "project", "held", "ahead", "always", "checks" }; // what a Coder and a Room both have
+    const mine = .{ "project", "held", "ahead", "always", "checks", "servers" }; // what a Coder and a Room both have
 
     fn swap(c: *Coder, out: *Room, in: *const Room) void {
         inline for (mine) |f| {

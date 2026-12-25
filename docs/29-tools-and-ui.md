@@ -384,6 +384,25 @@ terminal's process, not in the server.
   a rule comes with its source. So a chat in a window of another size looks as if it had been written
   there. `Ctrl+F` opens all of it in `$PAGER` (or less) to search it, which the terminal's own search
   cannot do on another screen, and `Ctrl+G` opens the message in `$VISUAL` or `$EDITOR` (outside.zig).
+- **A table** (table.zig) has one line under its head, and an empty row only beside one that wraps. Its
+  columns are as wide as the fewest rows ask for, a column of numbers stands to the right unless the
+  source says otherwise. Where columns would get narrower than their words it is a list: the first
+  column, and under it name and value. What models get wrong is put right: no line under the head or one
+  of long dashes, an empty line between the rows, a row without its end, a cell too many or too few.
+- **A ```mermaid block is a picture** (`charts/`): Zinc draws it itself, in line and block characters, for
+  every model writes Mermaid already. Known are flowchart and graph with their groups, stateDiagram,
+  sequenceDiagram, xychart, pie, gantt, timeline and mindmap; any other stays the code that it is.
+  graph.zig reads a flowchart forgivingly (a bracket or quote without its end, arrows that Mermaid does
+  not know), layout.zig puts it in layers (places.zig, ways.zig: every line has its own way), frames.zig
+  draws the groups.
+  What is too wide is turned (from left to right becomes down), then its words wrap more, then it is a list
+  ("A → B   yes"). So nothing is ever shown in half: mermaid_test.zig reads pictures of made-up graphs back
+  and compares the edges. Limits: 32 KB of source, 120 boxes, 240 arrows; the slowest found took 0.14 s.
+  - Until the block ends one grey line says what is coming; then the picture is there at once.
+    One without an end, since the reply was stopped or the model forgot it, says so under the picture.
+  - A window of another size has it drawn again. Marked and copied, over more than one row, it gives its
+    source with the fence: that can be pasted into GitHub or an editor, and it is a picture there too.
+  - Grey lines, the terminal's own colour for words, and the blue of the message line for bars and curves.
 - A character is as wide as Ghostty and kitty draw it (text.zig, widths.zig from
   scripts/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
   wraps by itself, and what follows an emoji is placed by its column, so an older terminal that draws
@@ -522,12 +541,14 @@ terminal's process, not in the server.
   over other words. Only its mark and words have the colour. All that needs 24-bit colour and a known
   background; elsewhere there are the three fixed steps (`heat`), with 16 colours no orange, with NO_COLOR
   nothing.
-- **Subagents and jobs** stand in a list right under the line you type in (under.zig), where you are in
-  the last row below it. A row says what that one does now or did last ("reads src/build.ts", does.zig),
-  never "Thinking"; nothing in the list moves. One that is over has a green dot and its time, one without
-  an answer a red one. Down from the last row of the line goes into the list, Up from its first row, Esc
-  or a letter back; a click marks a row. When all are done the list goes away, and Down brings it back:
-  the subagents of a chat stay for as long as it is open, and /undo after /clear brings them back too.
+- **Subagents and jobs** stand in a list right under the line you type in (under.zig): a name, and at the
+  right how long it is at it ("waits" before its turn). A word stands only where one asks something, with a
+  yellow dot, or has failed, with a red one and why. One that is done leaves the list at once and one line in
+  the chat, `Finished "Audit codecs"   31s`, that a click opens with its answer; one that failed stays until
+  the model has gone on. The line does not move while rows go, only when the list is empty. Down from the
+  last row of the line goes into the list, and from its last row on to those of this chat that are over;
+  `/subagents` shows all of them at once. Up from its first row, Esc or a letter goes back; a click marks a
+  row. The subagents of a chat stay for as long as it is open, and /undo after /clear brings them back too.
 - Enter on a row, or a second click, shows that one in the chat's place (pane.zig): a subagent's whole task,
   then its words, steps and changes as the chat draws them, live and also when it is over; of a job its
   command and what it prints. The last row says whose it is. Left and Right go to the others, Esc back to
@@ -589,8 +610,8 @@ terminal's process, not in the server.
   once: a chat that ends after that comes back with every step, and the old one stays as it was.
 - **When the connection is lost** or the window is closed (leaving.zig), the step that runs is finished
   and saved, and nothing is begun after it. Then the chat ends: over ssh after two minutes, on this
-  computer at once. Ctrl+D in the middle of a task ends it after the step as well, and Ctrl+C then at
-  once. `zinc -c` says in a line what happened, with the commands in the background that ended with it,
+  computer at once. Ctrl+D in the middle of a task stops the step and ends the chat at
+  once; /exit lets the step finish first. `zinc -c` says in a line what happened, with the commands in the background that ended with it,
   and has the half typed line again, with its pictures, and what waited behind the work; a command among
   that is named and not run. "go on" carries on with the task. A question nobody could answer
   is no "no": the model hears that, and asks again.
@@ -713,6 +734,64 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   a hook. The checks of one file see the project read-only and have no network; they run in Manual too,
   without a question, but for Godot, which opens the whole project. In Manual `cargo`, `go` and `tsc` run
   only when that command is allowed for good. One that was slow twice is left alone.
+
+### Commands that went well (off; `ZINC_TERSE=1` turns it on, to compare)
+
+- Of an output over 1,500 bytes the lines that only say what is being built, fetched, unpacked or passed are
+  counted, five or more in a row: "[73 compiled, 182 checked]" (tools/terse.zig: cargo, go, pip, apt, docker, xcodebuild and
+  swift, ninja and CMake, tests that passed). Everything else stays as it came, warnings too.
+- What `gh api` answers comes an entry a line, without empty fields, node ids and the addresses that stand in
+  every entry; a person is a name. `html_url` stays. What was asked for with `--json` or `--jq` stays as it is.
+- `gh run view --log` comes with a head for each step instead of its name and the time before each line, without
+  what sets the runner up. Of a long step what failed, read as in "Errors", or its last lines.
+- The first line says what went and where all of it is saved. It happens only when it takes off a third.
+- Qwen4's tokens, today and with it: 30 issues from `gh api` 9,640 and 5,073; a workflow's log 15,289 and 1,614
+  (today only its start and end reach the model); `cargo check` from nothing with 250 crates 3,651 and 488; `cargo test`
+  with 120 tests 1,901 and 245; `docker pull` 1,121 and 117; `xcodebuild` with 20 files 5,641 and 114. The last two and the
+  issues were made up after their documentation.
+- In the archive of 266,761 tool results it changes three. The models there ask with `--jq` or cut with `tail`
+  themselves. git's outputs, the largest part of what went well (9%), are text that was asked for: trailers, dates and
+  index lines are 1 to 3% of them, so nothing is done there.
+
+### Language servers (off; `/config` or `ZINC_LSP=1` turns them on)
+
+- With the first change to a file of its language the user's own server starts (tools/lsp.zig, chat/servers.zig):
+  rust-analyzer, clangd, zls, gopls, tsgo or typescript-language-server, basedpyright, pyright or ty,
+  sourcekit-lsp (tools/lsp_servers.zig). None is fetched, and one that lies in a project is not taken. Tried
+  with real projects are rust-analyzer and clangd, the others are written from their documentation.
+- What it finds new goes into the change's own result, in other files too: "[clangd finds 1 error that was
+  not there before]", with the place and the code. A server only looks at files that it was shown. So the
+  names of what the file declares are compared before and after (lsp_others.zig), and up to six files that use
+  one that went or changed are shown to it as well. In a file that it sees for the first time only errors
+  that have to do with the change count as new.
+- A change waits 1.5 s for it, half a second while it still reads the project, and not at all after it took
+  longer than that. rust-analyzer's own look takes some 140 ms; what the compiler that it runs finds beyond
+  that (who borrows what) may take longer. What comes later stands under the next result. Of several changes in one reply only the
+  state after the last one counts.
+- It runs in `run_command`'s sandbox (shell.zig), started like a command, with two named pipes to talk over:
+  no network, no logins, and the project read-only. rust-analyzer builds into the sandbox's own cache, and
+  clangd keeps its index in memory. A change that the server wants to make itself is refused. In Manual one
+  that runs the project's code (Rust's build scripts) starts only when it is allowed for good; while planning
+  none does, nor for a subagent.
+- Memory: none starts when less than it needs is free beside the model and 2 GB for other programs, and each
+  has a limit, twice what it should need. The model's file pages count as taken: Linux calls them free, but the
+  model would read them from the drive again (reading 256 KB pieces of a mapped file fell from 130,000 to 18,600
+  a second at the moment when rust-analyzer had taken the last free memory). Measured: clangd 320 to 380 MB on a
+  small C++ project; rust-analyzer 600 MB on a crate alone, 880 MB with 40 others below it, 2.7 GB with 300,
+  and its first `cargo check` some 900 MB more. So for Rust it reckons with 600 MB and 8 for each crate in
+  Cargo.lock, and starts without the compiler when that does not fit too: then it finds no borrowing errors.
+  The step says once why one did not start. (On a Mac nothing enforces the limit.)
+- `symbol` is a tool of the model's: where a name is declared, every use of it, its type and comment, what a
+  file declares, and a rename (tools/lsp_ask.zig). It takes names, as a model has no column numbers. It is offered from
+  a chat's start when the user has a server for a language of the project, and costs 150 tokens. clangd and zls know
+  the uses of a name only in files that they were shown, so up to 40 files that have it in their text are shown to them
+  first. A rename goes the way of `edit_file`: `/undo` takes it back, Manual asks once with all the changes, and
+  the answer names the files where the word still stands.
+- `/config` has them under "Language servers": which are found, and for each other language how to get one.
+  `ZINC_LSP=0` and `1` weigh more than that. The tool comes with the next chat, the look at changes at once.
+- One per language and root (the outermost folder with a `Cargo.toml`, `compile_commands.json`, ...), three at
+  the most. It ends after ten minutes without a change and with the chat. One that falls over is started once
+  more, one that ran out of memory is not.
 
 ### Outlines (off; `ZINC_OUTLINE=1` turns them on for files over 24 KB, `ZINC_OUTLINE=32` over 32 KB)
 
@@ -1179,6 +1258,26 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   server runs for its own model, run in the terminal for a provider's (`web_here.zig`, same code
   and `search.json`). MCP servers work with Zinc's own model only. Without a server the check of
   a command outside the sandbox (`judge.zig`) goes to the model that answers.
+- **Claude's web search** (`own_search.zig`, `searches.zig`) is Anthropic's own, `web_search_20260318`,
+  one cent a search: search engines block a program at home sooner or later. `/config` has Zinc's own
+  instead. It is settled for a model when it comes into a chat (`Convo.First.search`), as its cache
+  begins with the tools. Which model has it says the list of models (`server_tools`, `code_execution`).
+  - Newer Claudes search from code at Anthropic and read only what the code prints. Three searches put
+    3,500 tokens into a chat that way and 26,400 without (Haiku 5.5, the same question). It costs 3,300
+    tokens at the start of each chat, and the model has a second computer: `own_search.rule` tells it
+    that the project is not there. A command it runs there is a step that says where it ran.
+  - What Anthropic's tools did goes back block for block, also after `-c` (`Msg.proof`). A search beside a
+    call of Zinc's runs with the next request, if that holds nothing but results: when the user said
+    something meanwhile it is left out, or Anthropic answers 400 (`sent_back.zig`). `pause_turn`
+    goes on by itself (`pause.zig`). Another model gets the text with its sources.
+  - Each search is a step, its pages behind it have the numbers that Zinc's search would give
+    (`Msg.searched`). Claude's citations become such numbers, with title and address under the answer. From
+    code there are no citations: there it is told to write links, and elsewhere to write no numbers itself. A subagent's answer brings the
+    title and address of every number in it (`cited.zig`).
+  - `web_search_zinc` is Zinc's own search beside it, for when Anthropic's gives an error. Where the account
+    has it switched off, Zinc's takes its place. Both are said once.
+  - Pages are opened with Zinc's `fetch_url`: it asks before a chat with private text in it opens an
+    address that nobody gave it, reads pages on this computer, and brings 1,500 tokens of a page.
 - **When something goes wrong** (`fault.zig`; `conn.zig` acts on it). Every format's errors, in an
   answer's status, inside of a stream or as the word a reply ended with, become one type: a kind,
   the provider's own word and sentence, how long to wait. The user gets one line in plain words

@@ -32,6 +32,7 @@ pub const DecodeProfile = state.DecodeProfile;
 pub const Mtp = @import("mtp.zig").Mtp;
 pub const draft_vocab = @import("draft_vocab.zig");
 pub const mtp_x = @import("mtp_x.zig");
+pub const ple_vram = @import("ple_vram.zig");
 pub const lowrank_head = @import("lowrank_head.zig");
 pub const vision = @import("vision.zig");
 pub const vision_lazy = @import("vision_lazy.zig");
@@ -604,6 +605,7 @@ test {
     _ = @import("dflash_test.zig");
     _ = @import("taps.zig");
     _ = @import("gdn_round.zig");
+    _ = @import("gdn_chunk.zig");
     _ = @import("gdn_tree_test.zig");
     _ = @import("round_x_test.zig");
     _ = @import("pf_xcache_test.zig");
@@ -660,6 +662,7 @@ test {
     _ = @import("ttft_test.zig");
     _ = @import("ple_drop_test.zig");
     _ = @import("ple_gpu_test.zig");
+    _ = @import("ple_vram_test.zig");
     _ = @import("filemap.zig");
     _ = @import("willneed.zig");
     _ = @import("pf_warm.zig");
@@ -686,6 +689,7 @@ test {
     _ = Mtp;
     _ = draft_vocab;
     _ = mtp_x;
+    _ = ple_vram;
     _ = lowrank_head;
     _ = vision;
     _ = vision_lazy;

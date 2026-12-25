@@ -151,6 +151,10 @@ pub const Dev = struct {
     k_argmax: ?[2]hal.Func = null,
     greedy_step: bool = false, // stepFused argmaxes on the device, id only down (stepArgmax)
     step_id: u32 = 0, // that id
+    conf_step: bool = false, // a greedy_step also leaves that id's probability in step_conf (Vulkan)
+    step_conf: f32 = 0,
+    am_conf: Ptr = 0, // k_topconf's: the id, then argmax_split parts of the softmax's sum
+    k_topconf: hal.Func = null,
     am_part: Ptr = 0, // k_argmax stage one for one row: [argmax_split][2]
     am_ids: Ptr = 0, // k_argmax's id for one row (as f32 bits)
     k_mix_qn: ?hal.Func = null, // prefill_dev.pre's k_mix_qn (CUDA only), looked up on use
@@ -300,6 +304,7 @@ pub const Dev = struct {
         d.logits = try A.f(d, c.vocab_size);
         d.am_part = try A.f(d, 2 * @import("round_dev.zig").argmax_split); // k_argmax stage one, one row
         d.am_ids = try A.f(d, 1); // its chosen id (f32 bits)
+        d.am_conf = try A.f(d, 1 + @import("round_dev.zig").argmax_split);
         const q_dim = c.num_heads * c.head_dim;
         const kv_dim = c.num_kv_heads * c.head_dim;
         const idn = (c.idx_heads + 1) * c.idx_head_dim;
@@ -898,7 +903,7 @@ pub const Dev = struct {
             try d.gpu.launch(kc[2], .{ @intCast(nv), nch, 1 }, .{ 256, 1, 1 }, 0, &po);
         } else if (dk == 128 and dv <= 128) { // the state in registers (the real model's shape)
             if (d.k128 == null) d.k128 = try d.gpu.func("k_gdn_head_n128");
-            try d.gpu.launch(d.k128.?, .{ @intCast(nv), 1, 1 }, .{ 128, 1, 1 }, 0, &ph);
+            try d.gpu.launch(d.k128.?, .{ @intCast(nv), 1, 1 }, .{ if (hal.vulkan()) 512 else 128, 1, 1 }, 0, &ph); // (Vulkan: head1n's 512)
         } else try d.gpu.launch(kn[2], .{ @intCast(nv), 1, 1 }, .{ hb, 1, 1 }, @intCast(2 * dk * 4), &ph);
         if (!d.gdn_on_dev) {
             try d.gpu.get(gs.s, gd.s);
@@ -1578,9 +1583,26 @@ pub const Dev = struct {
             // stepArgmax: k_argmax over the row on the device, the id only down
             // (output is null on that path). st.logits stays stale.
             try @import("round_dev.zig").argmax(d, lrow, model.lm_head.rows, 1, d.am_part, d.am_ids);
-            var id_bits: [1]f32 = undefined;
-            try gpu.get(&id_bits, d.am_ids);
-            d.step_id = @as(u32, @bitCast(id_bits[0]));
+            if (d.conf_step) {
+                const parts = @import("round_dev.zig").argmax_split;
+                if (d.k_topconf == null) d.k_topconf = try gpu.func("k_topconf");
+                var xp = lrow;
+                var ip = d.am_ids;
+                var op = d.am_conf;
+                var Vu: u32 = @intCast(model.lm_head.rows);
+                var p = [_]?*anyopaque{ &xp, &ip, &op, &Vu };
+                try gpu.launch(d.k_topconf, .{ parts, 1, 1 }, .{ 1024, 1, 1 }, 0, &p);
+                const got = d.host_xl[0 .. 1 + parts];
+                try gpu.getWithPinned(got, d.am_conf, pinned_xl);
+                d.step_id = @bitCast(got[0]);
+                var s: f32 = 0;
+                for (got[1..]) |v| s += v;
+                d.step_conf = if (s > 0 and std.math.isFinite(s)) 1 / s else 0;
+            } else {
+                var id_bits: [1]f32 = undefined;
+                try gpu.get(&id_bits, d.am_ids);
+                d.step_id = @as(u32, @bitCast(id_bits[0]));
+            }
             try d.streamsOut(st);
             if (ga) |a| try a.land(st, pos);
             try d.fill(st);

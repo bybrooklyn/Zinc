@@ -3,6 +3,7 @@
 //! logits down, their sums up); hyper-connections, GDN, the shared expert and attention
 //! (attn_dev, a token after another) stay in VRAM. Each round size records its own graphs.
 const std = @import("std");
+const debug_env = @import("debug_env");
 const hal = @import("../gpu/hal.zig");
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;
@@ -167,10 +168,13 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
                 try prefill_dev.finishPending(d, b, c, n, pj);
                 pending = null;
             }
-            if (xr) |r| try r.drain();
-            try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null);
-            for (0..segs.len) |si| try v.plePath(c, st, p, li, si, tokens);
-            try gpu.put(b.streams, ch.streams[0 .. n * H4]);
+            // one path: the projections and core on the device, no stream round trip and no wait
+            if (!(segs.len == 1 and pleRoundGpu() and !v.long and st.trace == null and st.weight_probe == null and try v.plePathDev(c, st, d, b, p, li, tokens))) {
+                if (xr) |r| try r.drain();
+                try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null);
+                for (0..segs.len) |si| try v.plePath(c, st, p, li, si, tokens);
+                try gpu.put(b.streams, ch.streams[0 .. n * H4]);
+            }
         }
         try prefill_dev.preAdd(d, b, c, &layer.attn_hc, d.attn_norm[li], n, true, pending);
         pending = null;
@@ -275,6 +279,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     // not optional either way: the async downloads below must stay behind the
     // buffered launches (a get does that; without either they overtake).
     if (streams != null) try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null) else try gpu.segEnd();
+    try v.pleLand(d, st, n);
     if (d.greedy_rounds) {
         try hal.Backend.download(std.mem.sliceAsBytes(v.host_ids[0..n]), v.ids, gpu.stream);
     } else try hal.Backend.download(std.mem.sliceAsBytes(logits[0 .. n * V]), v.logits, gpu.stream);
@@ -286,6 +291,15 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     }
     st.pos = if (ga == null) p0 + n else p0; // the CPU core appended its rows
 }
+
+/// A one-path round's PLE step on the device (Vulkan): no wait for its streams, no round trip.
+/// ZINC_PLE_ROUND_GPU=1; off by default: it rounds otherwise than the host's step.
+fn pleRoundGpu() bool {
+    return hal.vulkan() and (ple_gpu orelse debug_env.pleRoundGpu());
+}
+
+/// pleRoundGpu's answer in tests.
+pub var ple_gpu: ?bool = null;
 
 /// Blocks a row in k_argmax's first stage (at most 32).
 pub const argmax_split = 32;

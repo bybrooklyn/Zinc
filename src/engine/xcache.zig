@@ -235,9 +235,9 @@ pub const XCache = struct {
     pub fn setLayer(x: *XCache, bp: bpx.Layer) void {
         x.layer_zp = bpx.zeroPoints(bp);
         x.kinds = .{ bp.gu[0].kind, bp.dn[0].kind };
-        x.on_mix = bp.mix_;
+        x.on_mix = bpx.onMix(bp);
         x.lcls = @intFromBool(x.kinds[0] == .tcq4);
-        if (!bp.mix_) return;
+        if (!x.on_mix) return;
         x.fm = @splat(x.kinds[0].gpuFmt());
         x.fd = @splat(x.kinds[1].gpuFmt());
         for (bp.gu) |g| if (g.kind != x.kinds[0]) { // two formats: class 0 tcq3r, 1 tcq4, both halves alike
@@ -251,7 +251,7 @@ pub const XCache = struct {
     /// fetches: error.Unsupported without them). Nothing for the other files.
     pub fn takeFormats(x: *XCache, layers: []const ?bpx.Layer) !void {
         for (layers) |l| {
-            if (l != null and l.?.mix_ and bpx.cacheable(l.?)) break;
+            if (l != null and bpx.onMix(l.?) and bpx.cacheable(l.?)) break;
         } else return;
         try x.mixKernels();
         if (x.cls.len == 0) x.cls = try x.gpa.alloc(u8, x.layers * x.experts);

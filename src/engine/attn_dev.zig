@@ -42,7 +42,7 @@ pub const Dims = struct {
     pub fn ok(m: Dims) bool {
         return m.hd % 32 == 0 and m.hd <= 256 and m.nkv > 0 and m.nh % m.nkv == 0 and m.D <= 1024 and
             m.ih > 0 and m.ih <= 16 and m.scoreSmem() <= 48 << 10 and m.rot % 2 == 0 and
-            m.rot <= @min(m.hd, m.D) and m.kb > 0 and m.gsz > 0;
+            m.rot <= @min(m.hd, m.D) and m.kb > 0 and m.gsz > 0 and (!hal.vulkan() or (m.ih <= 8 and m.D % 4 == 0));
     }
 
     /// Shared bytes of k_attn_score: 64 keys, the queries, the heads' dots.
@@ -50,14 +50,15 @@ pub const Dims = struct {
         return 4 * (64 * (m.D + 1) + m.ih * (m.D + 64));
     }
 
-    /// The Vulkan and Metal k_attn_score read keys from memory: only the queries and the heads' dots.
-    fn scoreSmemVk(m: Dims) usize {
+    /// Metal's k_attn_score reads the keys from memory: only the queries and the heads' dots (32 KiB there).
+    fn scoreSmemMetal(m: Dims) usize {
         return 4 * m.ih * (m.D + 64);
     }
 
-    /// What this backend's k_attn_score takes at the launch.
-    fn scoreShared(m: Dims) u32 {
-        return @intCast(if (hal.metal or hal.vulkan()) m.scoreSmemVk() else m.scoreSmem());
+    /// k_attn_score's block and dynamic shared bytes: a thread a query and group; Vulkan's a thread a group.
+    pub fn scoreBlock(m: Dims) struct { threads: u32, smem: u32 } {
+        if (hal.vulkan()) return .{ .threads = 64, .smem = 0 };
+        return .{ .threads = @intCast(64 * m.ih), .smem = @intCast(if (hal.metal) m.scoreSmemMetal() else m.scoreSmem()) };
     }
 
     fn kvd(m: Dims) usize {
@@ -83,7 +84,7 @@ pub const Dims = struct {
         return .{ .nkv = m.nkv, .hd = m.hd, .D = m.D, .gsz = m.gsz, .nv4 = nv4, .i8 = false, .f8 = f8 };
     }
 
-    /// With int8 KV (CUDA's mirror; see AttnDev.i8).
+    /// With int8 KV (AttnDev.i8).
     pub fn shapeI8(m: Dims, f8: bool) fit.Shape {
         return .{ .nkv = m.nkv, .hd = m.hd, .D = m.D, .gsz = m.gsz, .nv4 = false, .i8 = true, .f8 = f8 };
     }
@@ -196,6 +197,8 @@ test "Dims.ok: each kernel shape limit rejects, the boundaries accept" {
     b.ih = 16;
     b.D = 32;
     b.rot = 32; // rot == D; scoreSmem 14592 fits
+    try std.testing.expectEqual(!hal.vulkan(), b.ok()); // (Vulkan's k_attn_score takes 8 index queries)
+    b.ih = 8;
     try std.testing.expect(b.ok());
     b = base;
     b.D = 160; // scoreSmem 44800, just under the limit
@@ -455,7 +458,7 @@ pub const AttnDev = struct {
     f: [10]hal.Func,
     combine_q: hal.Func,
     nv4: bool = false, // the mirror's K/V are NVFP4 (the host's codec at build)
-    i8: bool = false, // the mirror's K/V are int8 (not on Vulkan: the CPU core runs there)
+    i8: bool = false, // the mirror's K/V are int8
     f8: bool = false, // its index keys are FP8
     f8_cfg: bool = false, // asked for (else FP8 only when f32 keys do not fit)
     iqd: Ptr = 0, // a keys-only layer's index queries (pick)
@@ -542,20 +545,11 @@ pub const AttnDev = struct {
         errdefer a.free();
         a.layers = try gpa.alloc(?Layer, n_layers);
         @memset(a.layers, null);
-        // k_attn_attend8 has no Vulkan twin: null there; int8 readiness already refuses
-        // that backend, so it is never launched there.
-        const i8_ok = !hal.vulkan();
-        for (&a.f, [_][*:0]const u8{ "k_attn_prep", "k_attn_score", "k_attn_topk", "k_attn_attend", "k_attn_combine", "k_attn_prepq", "k_attn_score8", "k_attn_attend4", "k_attn_key8", "k_attn_attend8" }) |*f, n| f.* = gpu.func(n) catch |e| if (!i8_ok and std.mem.eql(u8, std.mem.span(n), "k_attn_attend8")) null else return e;
+        for (&a.f, [_][*:0]const u8{ "k_attn_prep", "k_attn_score", "k_attn_topk", "k_attn_attend", "k_attn_combine", "k_attn_prepq", "k_attn_score8", "k_attn_attend4", "k_attn_key8", "k_attn_attend8" }) |*f, n| f.* = try gpu.func(n);
         a.combine_q = try gpu.func("k_attn_combine_q");
         for (&a.g2, [_][*:0]const u8{ "k_attn_score2", "k_attn_score2_8", "k_attn_topl", "k_attn_topf" }) |*f, n| f.* = gpu.func(n) catch null;
-        for (&a.gqa, [_][*:0]const u8{ "k_attn_attend_gqa", "k_attn_attend4_gqa", "k_attn_attend8_gqa" }, 0..) |*f, n, idx| {
-            if (idx == 2 and !i8_ok) continue;
-            f.* = gpu.func(n) catch null;
-        }
-        for (&a.batch_k, [_][*:0]const u8{ "k_attn_prep_n", "k_attn_score_n", "k_attn_topk_n", "k_attn_attend_gqa_n", "k_attn_attend4_gqa_n", "k_attn_attend8_gqa_n", "k_attn_combine_n" }, 0..) |*f, n, idx| {
-            if (idx == 5 and !i8_ok) continue;
-            f.* = gpu.func(n) catch null;
-        }
+        for (&a.gqa, [_][*:0]const u8{ "k_attn_attend_gqa", "k_attn_attend4_gqa", "k_attn_attend8_gqa" }) |*f, n| f.* = gpu.func(n) catch null;
+        for (&a.batch_k, [_][*:0]const u8{ "k_attn_prep_n", "k_attn_score_n", "k_attn_topk_n", "k_attn_attend_gqa_n", "k_attn_attend4_gqa_n", "k_attn_attend8_gqa_n", "k_attn_combine_n" }) |*f, n| f.* = gpu.func(n) catch null;
         a.meta = try gpu.allocFor(.mirror, 4 + 2 * m.rot);
         a.sel = try gpu.allocFor(.mirror, m.kb);
         a.q = try gpu.allocFor(.mirror, m.nh * m.hd);
@@ -685,10 +679,8 @@ pub const AttnDev = struct {
         const nv4 = st.kv_codec == .nvfp4;
         const is_i8 = st.kv_codec == .int8;
         if (nv4 and a.m.hd % nvfp4.blk != 0) return false;
-        if (is_i8 and (a.m.hd % int8kv.blk != 0 or hal.vulkan() or a.f[9] == null)) return false;
+        if (is_i8 and (a.m.hd % int8kv.blk != 0 or a.f[9] == null)) return false;
         if (!a.stale and a.st == st and a.pos == st.pos and st.pos + n <= a.cap and a.nv4 == nv4 and a.i8 == is_i8 and !a.needLong(st.pos + n)) return true;
-        // an int8 mirror on a backend without the kernels: the CPU core, cleanly
-        if (is_i8 and hal.vulkan()) return false;
         a.build(st, n) catch |e| {
             a.dropMirror();
             if (e == error.KvMismatch) return false;
@@ -1029,7 +1021,7 @@ pub const AttnDev = struct {
         const s2 = if (m.ih <= 4 and m.D <= 512 and m.D % 4 == 0 and ng >= score2_from) a.g2[@intFromBool(a.f8)] else null;
         if (s2) |f| {
             try a.gpu.launch(f, .{ @intCast(@max(1, (ng + 255) / 256)), 1, 1 }, .{ 128, 1, 1 }, 0, &p1);
-        } else try a.gpu.launch(a.f[if (a.f8) 6 else 1], .{ @intCast(@max(1, (ng + 63) / 64)), 1, 1 }, .{ @intCast(64 * m.ih), 1, 1 }, m.scoreShared(), &p1);
+        } else try a.gpu.launch(a.f[if (a.f8) 6 else 1], .{ @intCast(@max(1, (ng + 63) / 64)), 1, 1 }, .{ m.scoreBlock().threads, 1, 1 }, m.scoreBlock().smem, &p1);
         if (a.twoLevel()) {
             var cs = a.cs;
             var ci = a.cs + topBlocks(ng) * m.kb * 4;
@@ -1414,7 +1406,7 @@ pub const AttnDev = struct {
         var sc_stride: u32 = @intCast(ng);
         var f8u: u32 = @intFromBool(a.f8);
         var p_score = [_]?*anyopaque{ &g, &pr, &me, &sc, &u[4], &u[5], &u[6], &kb, &inv, &pwu, &iq_off, &mwu, &sc_stride, &f8u };
-        try a.gpu.launch(a.batch_k[1], .{ @intCast(@max(1, (ng + 63) / 64)), nu, 1 }, .{ @intCast(64 * m.ih), 1, 1 }, m.scoreShared(), &p_score);
+        try a.gpu.launch(a.batch_k[1], .{ @intCast(@max(1, (ng + 63) / 64)), nu, 1 }, .{ m.scoreBlock().threads, 1, 1 }, m.scoreBlock().smem, &p_score);
 
         var se = a.r_sel;
         var p_topk = [_]?*anyopaque{ &sc, &me, &se, &u[6], &kb, &mwu, &sc_stride };

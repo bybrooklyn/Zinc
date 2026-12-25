@@ -123,7 +123,9 @@ fn hits(a: std.mem.Allocator, items: []const std.json.Value, snippet: []const u8
 /// SearXNG: {"results":[{"url","title","content","publishedDate"}]}.
 pub fn parseSearxng(a: std.mem.Allocator, body: []const u8) ![]Hit {
     const v = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
-    return hits(a, list(v, "results"), "content", "publishedDate");
+    const hs = try hits(a, list(v, "results"), "content", "publishedDate");
+    // nothing, and engines behind it that refused (a captcha, too many requests): that is no answer, others are asked
+    return if (hs.len == 0 and list(v, "unresponsive_engines").len > 0) error.EnginesBlocked else hs;
 }
 
 /// Brave: {"web":{"results":[{"url","title","description","page_age"}]}}.
@@ -149,6 +151,8 @@ test "backend replies in one shape" {
     );
     try std.testing.expectEqual(@as(usize, 2), s.len);
     try std.testing.expectEqualStrings("A & B", s[0].title);
+    try std.testing.expectError(error.EnginesBlocked, parseSearxng(a, "{\"results\":[],\"unresponsive_engines\":[[\"duckduckgo\",\"CAPTCHA\"]]}"));
+    try std.testing.expectEqual(@as(usize, 0), (try parseSearxng(a, "{\"results\":[],\"unresponsive_engines\":[]}")).len);
     try std.testing.expectEqualStrings("About llm", s[0].snippet);
     try std.testing.expectEqualStrings("2026-12-01", s[0].date);
     try std.testing.expectEqualStrings("", s[1].date);

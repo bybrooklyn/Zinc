@@ -36,6 +36,7 @@ pub const Data = struct {
     helper: ?[]const u8 = null,
     scout: ?[]const u8 = null, // a smaller one, for subagents that only search
     advice: enum { unasked, yes, no } = .unasked,
+    search: enum { anthropic, zinc } = .anthropic, // whose web search Anthropic's models use
     favorites: []const Pick = &.{}, // in the order they were made
     levels: []const Set = &.{}, // how hard a model thinks, where the user has set it for that model
     host: []const u8 = "", // this computer's name at OpenAI (chatgpt.zig), random

@@ -26,7 +26,7 @@ pub const Settings = struct {
         api: bool = false,
     } = .{},
     /// `zn chat`'s own (cli/chat/prefs.zig): thinking on screen: lines, line or all.
-    chat: struct { thinking: []const u8 = "lines", notify: bool = true, awake: bool = true, screen: []const u8 = "own", editor: []const u8 = "auto", own: []const u8 = "ask", memory: bool = true } = .{},
+    chat: struct { thinking: []const u8 = "lines", notify: bool = true, awake: bool = true, screen: []const u8 = "own", editor: []const u8 = "auto", own: []const u8 = "ask", memory: bool = true, lsp: bool = false } = .{},
 };
 
 const thinking_values = [_][]const u8{ "auto", "off", "low", "medium", "high", "xhigh" };
@@ -162,6 +162,7 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
                 if (t.object.get("notify")) |x| s.chat.notify = if (x == .bool) x.bool else return try bad(a, "chat.notify: a boolean");
                 if (t.object.get("awake")) |x| s.chat.awake = if (x == .bool) x.bool else return try bad(a, "chat.awake: a boolean");
                 if (t.object.get("memory")) |x| s.chat.memory = if (x == .bool) x.bool else return try bad(a, "chat.memory: a boolean");
+                if (t.object.get("lsp")) |x| s.chat.lsp = if (x == .bool) x.bool else return try bad(a, "chat.lsp: a boolean");
                 if (t.object.get("own")) |x| s.chat.own = if (x == .string and (std.mem.eql(u8, x.string, "ask") or std.mem.eql(u8, x.string, "always"))) x.string else return try bad(a, "chat.own: ask|always");
                 if (t.object.get("editor")) |x| s.chat.editor = if (x == .string and x.string.len < 32) x.string else return try bad(a, "chat.editor: auto, code, cursor, zed, sublime or system");
             };

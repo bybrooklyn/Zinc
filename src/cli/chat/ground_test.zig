@@ -155,7 +155,9 @@ test "ground: the first screen says nothing of the home folder; what the model i
     try testing.expectEqualStrings("", out.written());
     for ([_]bool{ false, true }) |far| {
         const a = h.ar.allocator();
-        const s = try @import("prompt.zig").system(a, .{ .run = true, .user = true, .far = far, .place = try h.g.about(a, h.home, true) });
+        const prompt = @import("prompt.zig");
+        const w: prompt.With = .{ .run = true, .user = true, .far = far, .place = try h.g.about(a, h.home, true) };
+        const s = if (far) try prompt.system(a, w) else try prompt.place(a, w); // (Zinc's own model gets it behind the text for all folders)
         try has(s, "~/utils");
         try has(s, "That is no project of its own.");
         try has(s, "the user's home folder");

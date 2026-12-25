@@ -339,6 +339,10 @@ fn run(init: std.process.Init) !u8 {
             if (try zinc.cli_io.badBenchNoArgs("rows", args[3..], stdout)) |c| return c;
             return zinc.rows_bench.run(init.gpa, stdout);
         }
+        if (args.len > 2 and std.mem.eql(u8, args[2], "prompt")) {
+            if (try zinc.cli_io.badBenchNoArgs("prompt", args[3..], stdout)) |c| return c;
+            return zinc.prompt_bench.run(io, init.gpa, stdout);
+        }
         if (args.len > 2 and std.mem.eql(u8, args[2], "mix")) {
             if (try zinc.cli_io.badBenchNoArgs("mix", args[3..], stdout)) |c| return c;
             return zinc.mix_bench.run(stdout);

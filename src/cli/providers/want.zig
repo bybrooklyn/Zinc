@@ -20,6 +20,7 @@ pub const Want = struct {
     seed: ?u64 = null,
     hour: bool = false, // its cache is kept for an hour, where that can be asked for
     no_calls: bool = false, // its last message asks for words alone: where it costs nothing the tools are switched off, too
+    search: bool = false, // its own web search in place of Zinc's, where it has one (own_search.zig)
     chat: []const u8 = "", // one name for the whole conversation: its cache is found by it
 };
 

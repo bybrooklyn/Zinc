@@ -58,7 +58,7 @@ What Zinc notes by itself from chat to chat lies in `~/.zinc/memory`; `/memory` 
 | `--spec N` | adapts | At most N drafted tokens a round; `0`: no drafting. |
 | `--ram N`, `--lite` | no limit | A limit in GiB for the whole engine; `--lite` is 8. Under 20 GiB of RAM Zinc sets one itself: 12 GiB, or 4 less than there is. `ZINC_NO_LITE=1` stops that. [docs/42](42-low-ram-and-idle.md) |
 | `--ctx N` | 1M | The longest conversation in tokens. A cap: nothing is reserved for it. |
-| `--kv bf16\|int8\|nvfp4` | int8 on NVIDIA, else bf16 | How a conversation is kept. [docs/35](35-long-context.md) |
+| `--kv bf16\|int8\|nvfp4` | int8 on a graphics card, else bf16 | How a conversation is kept. [docs/35](35-long-context.md) |
 | `--kv-nvfp4-after N\|never` | 131072 | Past N tokens it may go over to 4 bits, when RAM would not hold it else. |
 | `--sessions N` | 3 | Conversations held at once, 1 to 64. |
 | `--gpu auto\|off\|N`, `--threads N` | auto, half the logical CPUs | |
@@ -157,11 +157,12 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 | `ZINC_NO_LITE` | `1`: no RAM limit of Zinc's own on a computer with under 20 GiB. |
 | `ZINC_VRAM_KEEP_MB` | VRAM (MiB, or `3G`) zn leaves free for other programs, as `serve --vram-keep`. Default: 256 MiB with no display on the GPU, 512 with one. Set, the startup plan, the trunk upload and its retry, the cache's first size, the attention mirror and the MTP head's experts all leave it free (docs/26 §11.1). |
 | `ZINC_XCACHE_MAX_MB` | The most VRAM (MiB, or `3G`) the routed experts may hold, the cache's slots and resident layers together, as `serve --expert-cache-max`; `0`: no VRAM expert cache. Default: no cap. It also bounds `ZINC_XCACHE_MB`. |
+| `ZINC_PLE_VRAM` | Vulkan only. `1`: the n-gram table moves at startup to VRAM the CPU can address, where 24 GiB stay free after it (graphics that share a large RAM), so no row waits on the drive. Default: it stays a mapped file. |
 | `ZINC_PLE_CACHE_MB` | PLE n-gram rows kept in RAM (as stored, 256 B a BF16 row); `0` off. Default 8% of total RAM, at most 4096 (512 if the total is unknown). Decode's read-ahead threads come with it. |
 | `ZINC_IDLE_RELEASE_MIN` | After so many minutes without a request the caches in RAM and VRAM are let go. Default 15; `0`: never ([docs/42](42-low-ram-and-idle.md)). |
 | `ZINC_GPU_RESTART` | `0`: as `gpu_restart: false`. |
 | `ZINC_WARM` | `0`: do not read the start of every new chat ahead when the server starts. |
-| `ZINC_KV` | The K/V format: `int8` (the default on CUDA), `bf16` (the default elsewhere) or `nvfp4`. Tests ignore it. |
+| `ZINC_KV` | The K/V format: `int8` (the default on CUDA and Vulkan), `bf16` (the default elsewhere) or `nvfp4`. Tests ignore it. |
 | `ZINC_GEN_TIMEOUT`, `ZINC_GEN_IDLE` | As the flags. |
 | `ZINC_THINK_SECONDS` | `serve`: seconds of thinking an API turn with no budget or effort gets, at the last measured decode rate. Default `90` (~900 tokens at 10 tok/s) since the 12-12 eval A/B (docs/40: same tool-call and coding scores, ~30% less coding time); `0` turns it off (the level's tokens only). |
 | `ZINC_EARLY_200` | `1`: a slow buffered (non-stream) reply sends its 200 headers early (after 15 s) plus whitespace keep-alives, so a proxy's idle timeout does not abort it. Trade-off: a failure after that point arrives as a 200 with an error body, which SDKs like openai-python return as an empty reply instead of raising/retrying. Default off (unset/`0`): real status codes. Once admitted only; a request queued for memory keeps its 503/529 + Retry-After either way. |
@@ -206,8 +207,13 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_CPU_ROUTE` | `1`: resident layers route on the CPU (router logits come back) instead of the GPU's k_route; same logits either way. |
 | `ZINC_XROUTE` | Decode routes cached layers on the GPU (`engine/xroute.zig`; off until measured on the real model): k_xroute picks the experts and finds the cached ones, the hits start at once, x comes down only for a miss, and the host runs a layer behind. `2` (any value but `0` or `1`): on, as designed; `1`: on, each flag taken at once (no layer behind); `0` or unset: the CPU routes. Same logits, hits and fills in all three. lfu only; tracing, deferral and prefetch keep the CPU routing; batched and verify rounds are unchanged (their hit lists are one row's). `ZINC_BENCH_HITS=5,38,85 zn bench step` compares them at set hit rates (`ZINC_BENCH_ALLHIT`, `ZINC_BENCH_ROUNDS`). |
 | `ZINC_GPU_PROF` | `1`: time every kernel (graphs off), print totals per kernel and matrix shape. |
+| `ZINC_EMBED_VRAM` | With `ZINC_PLE_VRAM=1` the token embedding rows move to VRAM the CPU maps too, so a token not lately seen never waits on the drive. `0`: they stay in the mapped file. |
+| `ZINC_PLE_ROUND_GPU` | Vulkan only. `1`: a drafted round's PLE step runs on the GPU (not for two-branch or long rounds). Default: on the CPU, with a round trip. The GPU's rounds in the last bits otherwise, so greedy text can part. |
+| `ZINC_VK_GRAPHS` | Vulkan only. `1` / `0`: replay captured command buffers in decode, or record them again each step. Default: replay, except on AMD's Windows driver, where it is slower, and under `ZINC_VK_PROF`. |
 | `ZINC_VK_PROF` | Vulkan only. `1`: GPU time per kernel at exit (a timestamp around each dispatch, summed by kernel name, most first). `2`: matrix kernels (`mm*`, `mmw_*`, `mmb_*`) split by shape (`rows x cols`). The window is 131072 dispatches. `ZINC_VK_PROF_SKIP=N`: start the window N dispatches in; with a skip it prints at the next host sync once the window fills, so it works in a long-running server. |
+| `ZINC_VK_F16_GEMM` | Vulkan only. `1`: a prompt's matrix products run on f16 cooperative matrices, which round each operand once to f16. Default: the int8 ones, with the int8 kernels' floats bit for bit. |
 | `ZINC_VK_ISA` | Vulkan only. A directory: per pipeline, the driver's statistics (register count, binary size, stack and local memory as reported) to stderr as `zn vk isa:`, and the ISA text to `<dir>/<kernel>.<block>.txt`. Needs `VK_KHR_pipeline_executable_properties`; skipped cleanly when the driver does not offer it. |
+| `ZINC_VK_SPV` | Vulkan only. A directory: `<name>.spv` in it takes the place of the built-in kernel, to try one without a rebuild. |
 | `ZINC_TTFT_PROF` | `1`: break a prompt's time to first token into tokenize, prefix lookup, setup, chunks, finish, head, snapshot and push (host wall time), and inside the chunks: GPU waits, experts, attention, attention prep, GDN, PLE, hyper-connections and the rest. Backend-neutral (CUDA, Vulkan, Metal, CPU prefill). |
 | `ZINC_PIN` | Default on: pool worker i on physical core i (both SMT siblings), core 0 left to the step thread. `0`: off; `cpu`: the first sibling only. |
 | `ZINC_SERIAL_SHARED`, `ZINC_OLD_GDN_HEAD` | A/B switches: shared expert after the routed ones; two-pass GDN head kernel. |
@@ -221,6 +227,10 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_BF16_DOWN` | With a qmat experts file, keep `down` BF16. |
 | `ZINC_MTP_HOST` | Keep the MTP head off the GPU-resident path. |
 | `ZINC_MTP_WINDOW` | The newest prompt entries the MTP head reads before its first draft (default 256; `0`: all of them, ~0.35 ms each on the CPU). |
+| `ZINC_MTP_HEAD_Q4` | Vulkan only. `0`: the draft vocabulary's rows stay int8 where the trunk is 4-bit. Default: 4-bit too; they only choose drafts, the main model checks each. |
+| `ZINC_MTP_TOP` | Vulkan only. `0`: a draft of the MTP head brings its whole row of logits down and the CPU picks. Default: the GPU picks, and 33 numbers come down. |
+| `ZINC_HC_SLICE` | A prompt chunk's hyper-connections in slices of N tokens (whole 64s), so that they stay in the graphics card's cache; N = 256 gives the same bits as whole on the int8 kernels. Default `0`: whole. |
+| `ZINC_PF_AHEAD` | Vulkan only. `0`: in a prompt, the graphics card waits while a layer's expert picks and new K/V rows come down. Default: it goes on with the experts meanwhile (layers whose experts are all in VRAM). |
 | `ZINC_MTP_XHOST` | Keep the MTP head's routed experts on the CPU (not in VRAM, whatever the plan reserved); otherwise the plan reserves them beside the mirror's first 16K tokens when they fit past the expert cache's floor, and the plan and head lines say when they are on the host instead. |
 | `ZINC_DFLASH_MIX` | With `gen --dflash DIR`: lookup, the DFlash2 drafter and (with `--mtp`) the MTP head as sources; each round takes the one, or the two-branch tree of two, with the most expected tokens a ms (`spec_mix.zig`). |
 | `ZINC_DFLASH_BF16` | With `gen --dflash DIR` on a GPU: the drafter's weights. Unset: BF16 when the startup plan has room for them after the trunk, the mirror and the MTP head (and they leave some experts in VRAM), else int8; the plan line says which. `0`: int8. `1`: BF16, or no drafter (`NoVramForDrafter`) if they do not fit. Greedy output is the same either way; only the drafts change. |

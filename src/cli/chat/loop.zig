@@ -227,6 +227,21 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
 
 /// What the user types, all the time: its own thread edits the line, shows what goes on
 /// and hands finished lines over. `dock.mu` guards all of it but the atomics.
+/// How long the rest of a prompt takes, in fives, once enough of it is read to tell; null: soon over.
+fn left(ms: i64, read: [2]usize) ?u64 {
+    if (ms < 3000 or read[0] == 0 or read[0] >= read[1]) return null;
+    const rest = @as(u64, @intCast(ms)) * (read[1] - read[0]) / read[0] / 1000;
+    return if (rest < 5) null else (rest + 4) / 5 * 5;
+}
+
+test "the time left of a long prompt" {
+    const t = std.testing;
+    try t.expectEqual(@as(?u64, 65), left(60_000, .{ 2300, 4800 }));
+    try t.expectEqual(@as(?u64, null), left(60_000, .{ 4700, 4800 }));
+    try t.expectEqual(@as(?u64, null), left(60_000, .{ 0, 4800 }));
+    try t.expectEqual(@as(?u64, null), left(1000, .{ 100, 4800 }));
+}
+
 const Composer = struct {
     c: *Chat,
     dock: Dock,
@@ -942,8 +957,11 @@ const Composer = struct {
                 b.esc_at = now;
                 b.say("esc again: back to an earlier message");
             },
-            .eof => if (b.ed.line().len == 0) {
-                if (b.busy) return b.leave(.closed);
+            .eof => if (b.ed.line().len == 0) { // Ctrl+D
+                if (b.busy) { // it ends now, not after the step: what is done is saved, and -c goes on with it
+                    b.leave(.closed);
+                    return b.halt();
+                }
                 b.eof = true;
                 b.cond.signal(b.c.io);
             } else {
@@ -984,7 +1002,7 @@ const Composer = struct {
         }
     }
 
-    /// The subagents and jobs, those at work first. `old`: also the subagents of earlier turns.
+    /// The subagents and jobs, those at work first. `old`: also those of this chat that are over.
     fn listed(b: *Composer, a: std.mem.Allocator, old: bool) ![]under_zig.Item {
         var all: std.ArrayList(under_zig.Item) = .empty;
         const crew = &b.c.disp.crew;
@@ -1081,11 +1099,21 @@ const Composer = struct {
     fn enterList(b: *Composer) !bool {
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
-        const all = try b.listed(ar.allocator(), true);
+        var all = try b.listed(ar.allocator(), b.under.all);
+        if (all.len == 0) { // (nothing goes on: those that are over)
+            b.under.all = true;
+            all = try b.listed(ar.allocator(), true);
+        }
         if (all.len == 0) return false;
         b.under.go(all, 0);
         b.handed = true;
         return true;
+    }
+
+    /// /subagents: all of this chat, also while they work.
+    fn allOfThem(b: *Composer) !void {
+        b.under.all = true;
+        if (!try b.enterList()) b.say("no subagents or jobs in this chat yet");
     }
 
     /// A key while the user is in the list. False: it is for the line, and the list is left.
@@ -1094,7 +1122,12 @@ const Composer = struct {
             .up, .down => {
                 var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
                 defer ar.deinit();
-                if (!b.under.move(try b.listed(ar.allocator(), true), k == .up)) b.under.on = null;
+                var all = try b.listed(ar.allocator(), b.under.all);
+                if (k == .down and !b.under.all and b.under.at + 1 >= all.len) { // on from the last one: those that are over
+                    b.under.all = true;
+                    all = try b.listed(ar.allocator(), true);
+                }
+                if (!b.under.move(all, k == .up)) b.under.on = null;
                 return true;
             },
             .escape => {
@@ -1204,8 +1237,13 @@ const Composer = struct {
     }
 
     /// While Zinc works: what a command has to tell shows now, over the line, and /exit ends the
-    /// chat after this step, as Ctrl+D does. The other commands wait.
+    /// chat after this step (Ctrl+D at once). The other commands wait.
     fn atOnce(b: *Composer, t: []const u8) !bool {
+        if (cmds.parse(t)) |x| if (x == .subagents) {
+            b.ed.reset();
+            try b.allOfThem();
+            return true;
+        };
         const cmd = (if (b.busy) cmds.parse(t) else null) orelse return false;
         if (cmd == .exit) {
             b.ed.reset();
@@ -1675,11 +1713,11 @@ const Composer = struct {
         b.cond.signal(b.c.io);
     }
 
-    /// "12s   1.2K tokens"
+    /// "12s   1.2K tokens": whole seconds, tenths would never stand still.
     fn figures(buf: []u8, ms: i64, tokens: usize) []const u8 {
         var w: std.Io.Writer = .fixed(buf);
         var a: [24]u8 = undefined;
-        w.print("{s}", .{info.took(&a, ms)}) catch {};
+        w.print("{s}", .{under_zig.List.whole(&a, ms)}) catch {};
         if (tokens > 0) w.print(text.sep ++ "{s} tokens", .{count(a[0..16], tokens)}) catch {};
         return w.buffered();
     }
@@ -1849,12 +1887,13 @@ const Composer = struct {
             var cb: [16]u8 = undefined;
             var w: std.Io.Writer = .fixed(&rb);
             if (sb.read[1] > 0) w.print("{s} of {s}" ++ text.sep, .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch {};
+            if (left(now - sb.since, sb.read)) |secs| w.print("about {d}s left" ++ text.sep, .{secs}) catch {};
             if (stops and !waits and !b.eof) w.writeAll("esc stops it") catch {};
             if (sb.read[1] == 0 and !b.c.disp.crew.live) if (b.jobs()) |s| if (s.waits.load(.acquire) and now - b.lit_at > 2000) {
                 w.writeAll(text.sep ++ "ctrl+b to the background") catch {};
             };
             v.hint = w.buffered();
-            b.pace.see(sb.tokens);
+            b.pace.see(sb.tokens, now);
             v.figures = figures(&nb, now - b.since, if (b.c.whole.load(.acquire)) 0 else b.pace.shown); // (no model is at work there)
         } else if (b.tidy) {
             b.was_busy = false;
@@ -1895,9 +1934,9 @@ const Composer = struct {
         if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, if (x.made) @max(3, b.dock.rows -| 14) else @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
         v.aside = aw.written();
         var uw: std.Io.Writer.Allocating = .init(ar.allocator());
-        const all = b.listed(ar.allocator(), b.under.on != null) catch &.{};
+        const all = b.listed(ar.allocator(), b.under.on != null and b.under.all) catch &.{};
         b.under.follow(all);
-        if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color) catch {};
+        if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color, now) catch {};
         v.under = uw.written();
         v.listed = b.under.on != null;
         if (v.listed and v.left.len == 0) v.left = if (b.dock.scr != null) "enter looks inside" ++ text.sep ++ "esc goes back" else "esc goes back"; // (the terminal's own history has no place for it)
@@ -1963,12 +2002,16 @@ test "the box sleeps long only on a picture that a second look found true" {
     try std.testing.expectEqual(@as(i32, 80), s.wait(at_rest, 10_000, 80));
 }
 
-/// The tokens as they are shown: they run up to the true count.
+/// The tokens as they are shown: another count once a second, with the time beside it. A number that
+/// runs all the while draws the eye away from the text.
 const Pace = struct {
     shown: usize = 0,
+    at: i64 = 0,
 
-    fn see(p: *Pace, tokens: usize) void {
-        p.shown = if (tokens > p.shown) p.shown + (tokens - p.shown + 2) / 3 else tokens;
+    fn see(p: *Pace, tokens: usize, now: i64) void {
+        if (tokens > p.shown and now - p.at < 1000) return; // (the first one too: "1 token" says nothing)
+        if (tokens != p.shown or tokens == 0) p.at = now;
+        p.shown = tokens;
     }
 };
 
@@ -2134,14 +2177,24 @@ test "chat composer: another background turns the theme, and what the terminal c
     try std.testing.expect(b.theme.bg.?[0] == 255);
 }
 
-test "the shown tokens run up to the count, and begin anew with the next exchange" {
+test "the shown tokens change once a second, and begin anew with the next exchange" {
     var p: Pace = .{};
-    for (1..31) |i| p.see(i * 8);
-    try std.testing.expect(p.shown <= 240 and p.shown > 220);
-    for (0..20) |_| p.see(240);
-    try std.testing.expectEqual(@as(usize, 240), p.shown);
-    p.see(3);
+    p.see(0, 900); // (it waits for the first one)
+    p.see(1, 1000);
+    try std.testing.expectEqual(@as(usize, 0), p.shown);
+    var was: usize = 0;
+    var n: usize = 0;
+    for (0..300) |i| { // ten seconds, 30 pictures in each
+        p.see(1 + i * 4, @intCast(1000 + i * 33));
+        n += @intFromBool(p.shown != was);
+        was = p.shown;
+    }
+    try std.testing.expect(n >= 9 and n <= 11 and p.shown > 1000);
+    p.see(3, 11_000);
     try std.testing.expectEqual(@as(usize, 3), p.shown);
+    var b: [48]u8 = undefined;
+    try std.testing.expectEqualStrings("2s" ++ text.sep ++ "1.2K tokens", Composer.figures(&b, 2900, 1200));
+    try std.testing.expectEqualStrings("1m 05s", Composer.figures(&b, 65_900, 0));
 }
 
 /// One thing going wrong does not end the chat. False: the user is done.
@@ -2620,6 +2673,11 @@ test "chat composer: while it works a command that tells something is answered a
     }
     for ("/undo\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
     try std.testing.expect(b.waiting.lines() == 1 and b.btw.?.state == .none and !b.eof);
+    try b.key(.eof); // Ctrl+D: at once, the step is stopped too
+    try std.testing.expect(b.eof and c.leave.now() and b.stop.load(.acquire));
+    b.eof = false;
+    b.stop.store(false, .release);
+    c.leave.why.store(.stay, .release);
     for ("/exit\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
     try std.testing.expect(b.eof and b.waiting.lines() == 1 and c.leave.now() and !Composer.stopped(&b)); // the step is finished
 }
@@ -2910,7 +2968,7 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
     c.disp.crew.over();
     try eq("", try T.mark(&b, &.{}));
     try std.testing.expect(b.dock.hit.under_n == 0);
-    try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site     done") != null and b.dock.hit.under_n == 2);
+    try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site   ") != null and b.dock.hit.under_n == 2);
     try std.testing.expect((try T.mark(&b, &.{.clear_screen})).len > 0); // the same picture anew, and still in the list
     const own = b.dock.scr; // in the terminal's own history there is no place to look inside: that is said
     b.dock.scr = null;
@@ -3167,6 +3225,30 @@ test "chat composer: scrolled up, a button leads back and the first row to its m
     try b.mouse(.{ .what = .press, .y = 0, .x = 30 });
     try std.testing.expectEqual(@as(isize, 0), T.rest(&x) - @as(isize, @intCast(d.scr.?.asked() orelse 0)));
     try std.testing.expect(d.scr.?.asked() == null);
+}
+
+test "chat composer: the list has the subagents at work; Down from the last one, or /subagents, brings those that are done" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const crew = &x.c.disp.crew;
+    for ([_][]const u8{ "Audit the site", "Audit the codecs" }, 0..) |n, i| {
+        crew.start();
+        const one = crew.add(n);
+        crew.begin(one);
+        if (i > 0) break;
+        crew.end(one, true);
+        crew.over();
+    }
+    try std.testing.expect(x.shows("Audit the codecs") and !x.shows("Audit the site"));
+    try x.keys_("\x1b[B");
+    try std.testing.expect(x.b.under.on != null and !x.shows("Audit the site"));
+    try x.keys_("\x1b[B");
+    try std.testing.expect(x.shows(theme.pick ++ " Audit the site") and x.shows("Audit the codecs"));
+    x.b.under.on = null;
+    try std.testing.expect(!x.shows("Audit the site") and !x.b.under.all);
+    try x.keys_("/subagents\r");
+    try std.testing.expect(x.line().len == 0 and !x.b.waiting.any() and x.shows(theme.pick ++ " Audit the codecs") and x.shows("Audit the site"));
 }
 
 test "chat composer: at the start Tab goes into the chats over the line, Enter opens one; what is typed is always for the line" {

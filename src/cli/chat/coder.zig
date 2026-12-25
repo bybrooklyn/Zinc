@@ -33,6 +33,7 @@ const hooks_zig = @import("hooks.zig");
 const plugins_zig = @import("plugins.zig");
 const places = @import("places.zig");
 const check = @import("check.zig");
+const servers = @import("servers.zig");
 const exit_line = @import("exit_line.zig");
 const settings = @import("../../tools/settings.zig");
 const judge = @import("judge.zig");
@@ -49,17 +50,19 @@ const Allocator = std.mem.Allocator;
 
 /// Sent with every request, byte for byte the same: the prompt's start stays cached.
 /// `run`: where the sandbox works (shell.zig); `user`: somebody is there to ask (ask.zig);
-/// `skill`: there are skills to load; `far`: a provider's model reads them.
-pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false }) []const u8 {
+/// `skill`: there are skills to load; `far`: a provider's model reads them; `symbol`: the user has a
+/// language server for this project (servers.zig).
+pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false, symbol: bool = false }) []const u8 {
     const all = comptime blk: {
-        var out: [16][]const u8 = undefined;
+        @setEvalBranchQuota(20_000);
+        var out: [32][]const u8 = undefined;
         for (&out, 0..) |*o, i| {
-            const w: @TypeOf(with) = @bitCast(@as(u4, i));
-            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("subagent.zig").json_far else @import("subagent.zig").json) ++ (if (w.run) "," ++ run_json ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
+            const w: @TypeOf(with) = @bitCast(@as(u5, i));
+            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("subagent.zig").json_far else @import("subagent.zig").json) ++ (if (w.run) "," ++ run_json ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.symbol) "," ++ servers.json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
         }
         break :blk out;
     };
-    return all[@as(u4, @bitCast(with))];
+    return all[@as(u5, @bitCast(with))];
 }
 
 const mac = @import("builtin").os.tag == .macos;
@@ -67,7 +70,7 @@ const win = @import("builtin").os.tag == .windows;
 pub const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
-pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice", "memory" };
+pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice", "memory", "symbol" };
 
 const skill_json =
     \\{"type":"function","function":{"name":"skill","description":"Load a skill: its instructions, and leave to read its folder.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
@@ -133,8 +136,13 @@ pub const Coder = struct {
     who: ?*@import("who.zig").Who = null, // other models, and what they need here
     rest: []const Call = &.{}, // the calls of this reply after the one that runs
     checks: check.State = .{},
+    servers: servers.Pool = .{},
+    lsp: bool = false, // /config lets them look
+    symbol: ?bool = null, // whether their tool is offered: that does not change in a chat, the prompt begins with it
     behind: Behind = .{}, // what commands in the background do to files, for /undo
     peek: shell_zig.Peek = .{}, // what the command that runs prints (display.zig)
+    own: bool = false, // Zinc's own model answers, a small one
+    looks: u32 = 0, // calls for this message that changed nothing (`enough`)
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
     outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
     sink: ?Sink = null, // of the running call
@@ -156,6 +164,7 @@ pub const Coder = struct {
         c.behind.deinit(c.project.gpa);
         if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
         c.checks.deinit(c.project.gpa);
+        c.servers.deinit(c.project.gpa);
         c.outlines.deinit(c.project.gpa);
         c.quiet.deinit(c.project.gpa);
         if (c.ground) |g| g.deinit();
@@ -173,6 +182,22 @@ pub const Coder = struct {
         if (c.since == 0) c.since = std.Io.Clock.real.now(c.project.io).nanoseconds;
         c.again = 0;
         c.last = 0;
+        c.looks = 0;
+    }
+
+    /// Said under a result, once at the fourth and once at the eighth look for one message that changed
+    /// nothing: "my Mac is slow" had Qwen4 measure for half an hour after it knew why. "": nothing to say.
+    fn enough(c: *Coder, name: []const u8) []const u8 {
+        for ([_][]const u8{ "edit_file", "write_file" }) |n| if (std.mem.eql(u8, n, name)) {
+            c.looks = 100; // it is a task
+        };
+        if (!c.own or c.helper or c.planning or c.looks >= 100) return "";
+        c.looks += 1;
+        return switch (c.looks) {
+            4 => "[Was the message a question or a remark? Then answer it now with what you know.]",
+            8 => "[Eight looks for one message and no change yet. If it is no task, stop looking and answer now; say what is not certain.]",
+            else => "",
+        };
     }
 
     /// Shift+Tab: Auto, Plan, Manual. What to say about it.
@@ -305,6 +330,10 @@ pub const Coder = struct {
         const json = try std.mem.concat(a, u8, &.{ "{\"name\":", try js.text(a, .{ .string = x.name }), ",\"arguments\":", try js.text(a, .{ .string = x.args }), "}" });
         if (sink.tool) |f| try f(sink.ctx, json, r.summary, if (shown) "" else r.preview, r.ok, ms);
         r.text = try c.after(a, x, r.text, r.ok, sink);
+        const late = try servers.news(c, a);
+        if (late.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", late });
+        const hint = c.enough(x.name);
+        if (hint.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", hint });
         const more = if (c.helper) "" else try c.news(a);
         if (more.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", more });
         if (sink.tool_all) |f| try f(sink.ctx, r.text);
@@ -433,6 +462,7 @@ pub const Coder = struct {
         if (std.mem.eql(u8, x.name, "memory")) return @import("memory_tool.zig").call(c, a, o, sink);
         if (std.mem.eql(u8, x.name, "search")) return if (c.bare()) c.ground.?.search(c, a, o, sink) else @import("../../tools/search_out.zig").call(a, c.project, o, .{ .f = sink.stop, .ctx = sink.ctx });
         if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
+        if (std.mem.eql(u8, x.name, servers.name)) return servers.ask(c, a, o, sink);
         if (c.plugins.tool(x.name)) |t| {
             return switch (try ofPlugin(a, t, o)) {
                 .run => |q| {
@@ -477,6 +507,10 @@ pub const Coder = struct {
                 } else return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead, or do it another way.", .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) },
             }
         }
+        return if (servers.on(c)) servers.change(c, a, plan, sink, make) else make(c, a, plan, sink);
+    }
+
+    fn make(c: *Coder, a: Allocator, plan: Project.Plan, sink: Sink) !Result {
         return if (settings.errors() and !c.bare()) check.change(c, a, plan, sink) else c.project.commit(a, plan);
     }
 
@@ -807,6 +841,7 @@ pub const Coder = struct {
             .may = Gate.may,
             .may_ctx = &gate,
             .out = if (settings.errors()) .errors else .usual,
+            .terse = settings.terse(),
             .timeout_s = limit_s,
             .stop = sink.stop,
             .stop_ctx = sink.ctx,
@@ -1343,6 +1378,7 @@ test {
     _ = dots_zig;
     _ = @import("own_home.zig");
     _ = sudo_zig;
+    _ = servers;
     _ = @import("sudo_panel.zig");
     _ = allowed;
     _ = @import("npm_box_test.zig");

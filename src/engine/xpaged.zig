@@ -14,6 +14,7 @@ pub const Paged = struct {
     /// Experts outside the tier whose pages may be in memory: 2 used since the hand passed, 1
     /// passed once, 0 none (a clock; written by the step threads and the driver).
     win: []std.atomic.Value(u8),
+    unread: []std.atomic.Value(bool), // in the tier, and nothing has read it yet
     cold: std.atomic.Value(u64) = .init(0), // their bytes
     cap: u64 = pm.window,
     share: std.atomic.Value(u64), // the tier's budget as asked; `room` may allow less of it now
@@ -21,6 +22,8 @@ pub const Paged = struct {
     /// What of `share` fits now (tests; null: all of it).
     room: ?*const fn (share: u64) u64 = null,
     give: *const fn ([]const u8) void = filemap.giveBack,
+    /// ZINC_XLOCK, to measure: the tier's pages are locked in memory, so macOS cannot take them.
+    lock: bool = false,
 
     /// Make `t` (new, nothing in it yet) a tier of file pages.
     pub fn attach(t: *Tiers, gpa: std.mem.Allocator, share: u64) !void {
@@ -28,7 +31,10 @@ pub const Paged = struct {
         errdefer gpa.destroy(p);
         const win = try gpa.alloc(std.atomic.Value(u8), t.hot.len);
         @memset(win, .init(0));
-        p.* = .{ .win = win, .share = .init(share) };
+        errdefer gpa.free(win);
+        const unread = try gpa.alloc(std.atomic.Value(bool), t.hot.len);
+        @memset(unread, .init(false));
+        p.* = .{ .win = win, .unread = unread, .share = .init(share) };
         // whole ranges: a copy leaves the pages at their ends to the file, here they count too
         t.total = 0;
         const ne = t.layers[0].gu.len;
@@ -44,6 +50,7 @@ pub const Paged = struct {
 
     pub fn destroy(p: *Paged, gpa: std.mem.Allocator) void {
         gpa.free(p.win);
+        gpa.free(p.unread);
         gpa.destroy(p);
     }
 
@@ -53,18 +60,29 @@ pub const Paged = struct {
         return if (p.room) |f| f(share) else share;
     }
 
-    /// Expert i, not in the tier, is about to be read (the step threads).
-    pub fn touch(p: *Paged, i: usize, bytes: u64) void {
-        if (p.win[i].swap(2, .monotonic) == 0) _ = p.cold.fetchAdd(bytes, .monotonic);
+    /// Expert i, not in the tier, is about to be read (the step threads). Whether its pages are
+    /// probably not in memory: asking the kernel for pages that are costs as much as reading some.
+    pub fn touch(p: *Paged, i: usize, bytes: u64) bool {
+        if (p.win[i].swap(2, .monotonic) != 0) return false;
+        _ = p.cold.fetchAdd(bytes, .monotonic);
+        return true;
+    }
+
+    /// The same for one in the tier: true the first time after it came in without a use before it
+    /// (last session's hot ones).
+    pub fn first(p: *Paged, i: usize) bool {
+        return p.unread[i].load(.monotonic) and p.unread[i].swap(false, .monotonic);
     }
 
     pub fn over(p: *const Paged) bool {
         return p.cold.load(.monotonic) > p.cap;
     }
 
-    /// Expert i leaves the window (into the tier, or given back).
-    fn leave(p: *Paged, i: usize, bytes: u64) void {
-        if (p.win[i].swap(0, .monotonic) != 0) _ = p.cold.fetchSub(bytes, .monotonic);
+    /// Expert i leaves the window (into the tier, or given back); false: it was not in it.
+    fn leave(p: *Paged, i: usize, bytes: u64) bool {
+        if (p.win[i].swap(0, .monotonic) == 0) return false;
+        _ = p.cold.fetchSub(bytes, .monotonic);
+        return true;
     }
 };
 
@@ -72,8 +90,25 @@ fn giveExpert(t: *const Tiers, p: *const Paged, i: usize) void {
     const ne = t.layers[0].gu.len;
     var rs: [4][]const u8 = undefined;
     _ = prefetch.ranges(t.layers[i / ne], &.{@intCast(i % ne)}, &rs);
+    if (p.lock) for (rs) |r| pin(r, false);
     for (rs) |r| p.give(r);
 }
+
+fn pinExpert(t: *const Tiers, i: usize) void {
+    const ne = t.layers[0].gu.len;
+    var rs: [4][]const u8 = undefined;
+    _ = prefetch.ranges(t.layers[i / ne], &.{@intCast(i % ne)}, &rs);
+    for (rs) |r| pin(r, true);
+}
+
+fn pin(r: []const u8, on: bool) void {
+    if (comptime os.windows) return;
+    const lo = std.mem.alignBackward(usize, @intFromPtr(r.ptr), std.heap.pageSize());
+    const n = @intFromPtr(r.ptr) + r.len - lo;
+    _ = if (on) mlock(@ptrFromInt(lo), n) else munlock(@ptrFromInt(lo), n);
+}
+extern "c" fn mlock(at: *const anyopaque, len: usize) c_int;
+extern "c" fn munlock(at: *const anyopaque, len: usize) c_int;
 
 /// Into the tier or out of it (Tiers.apply; t.mu held). In reads nothing: the pages are there from
 /// the use that counted it, or come with the next one.
@@ -81,9 +116,10 @@ pub fn apply(t: *Tiers, p: *Paged, i: usize, hot: bool) bool {
     const n = t.expert_bytes[i];
     @atomicStore(bool, &t.hot[i], hot, .monotonic);
     if (hot) {
-        p.leave(i, n);
+        p.unread[i].store(!p.leave(i, n), .monotonic);
         _ = t.resident.fetchAdd(n, .acq_rel);
         @atomicStore(u64, &t.moves, t.moves + 1, .monotonic);
+        if (p.lock) pinExpert(t, i);
     } else {
         _ = t.resident.fetchSub(n, .acq_rel);
         giveExpert(t, p, i);
@@ -96,7 +132,7 @@ pub fn apply(t: *Tiers, p: *Paged, i: usize, hot: bool) bool {
 pub fn whole(t: *Tiers, p: *Paged, hot: bool) void {
     for (t.hot, 0..) |*h, i| {
         @atomicStore(bool, h, hot, .monotonic);
-        p.leave(i, t.expert_bytes[i]);
+        p.unread[i].store(!p.leave(i, t.expert_bytes[i]) and hot, .monotonic);
     }
     t.resident.store(if (hot) t.total else 0, .release);
     if (!hot) p.give(t.span);
@@ -113,11 +149,11 @@ pub fn sweep(t: *const Tiers, p: *Paged, to: u64) void {
         const v = p.win[i].load(.monotonic);
         if (v == 0) continue;
         if (@atomicLoad(bool, &t.hot[i], .monotonic)) { // a use that raced with its move into the tier
-            p.leave(i, t.expert_bytes[i]);
+            _ = p.leave(i, t.expert_bytes[i]);
         } else if (v == 2) {
             _ = p.win[i].cmpxchgStrong(2, 1, .monotonic, .monotonic);
         } else {
-            p.leave(i, t.expert_bytes[i]);
+            _ = p.leave(i, t.expert_bytes[i]);
             giveExpert(t, p, i); // (a use at this moment reads the file again)
         }
     }

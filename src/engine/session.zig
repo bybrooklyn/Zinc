@@ -492,9 +492,9 @@ pub const Session = struct {
     /// Tell the cache what prompt[0..pos] is, put next: the end of the system text, or of no use to
     /// another chat (past it, in one that nobody goes on with).
     fn say(self: *const Session, pc: *prefix_cache.Cache, prompt: []const u32, pos: usize) void {
-        const sys = if (self.turn) |t| prefix_cache.turnMarks(prompt, t)[1] else 0;
-        pc.base = pos == sys;
-        pc.aside = self.aside != .no and pos > sys;
+        const ends = if (self.turn) |t| prefix_cache.bases(prompt, t) else [2]usize{ 0, 0 };
+        pc.base = pos > 0 and (pos == ends[0] or pos == ends[1]);
+        pc.aside = self.aside != .no and pos > ends[0];
     }
 
     pub const Warmed = enum { held, disk, prefilled };

@@ -20,6 +20,8 @@ const Ratio = @import("ratio.zig").Ratio;
 const SampleParams = @import("../../tok/sampler.zig").SampleParams;
 const Level = @import("../../tok/think_level.zig").Level;
 const Allocator = std.mem.Allocator;
+const own_search = @import("own_search.zig");
+const pause = @import("pause.zig");
 
 /// The logins a chat knows (Convo.know), and how many it knew when the model came into it, and one (0: that is not known).
 pub const Held = struct { all: []const []const u8, start: usize };
@@ -43,6 +45,8 @@ pub const Opts = struct {
     no_calls: bool = false,
     hour: bool = false, // Want's
     chat: []const u8 = "",
+    search: bool = false, // Want's
+    sources: ?*usize = null, // the numbers that pages have in this chat (searches.zig)
     /// how many messages go without their thinking from now on: it was refused with it once
     bare: *usize,
 };
@@ -159,6 +163,7 @@ pub const Conn = struct {
 
     /// What to say of a context that is too short for work, once; "" when it is long enough.
     pub fn little(c: *const Conn, buf: []u8) []const u8 {
+        if (@import("as_messages.zig").its(&c.entry)) return own_search.told();
         const n = c.given.load(.acquire);
         if (n == 0 or n >= ollama.enough or @constCast(&c.told).swap(true, .acq_rel)) return "";
         return ollama.little(buf, c.model.label(), n);
@@ -264,9 +269,12 @@ pub const Conn = struct {
         var lost: usize = 0;
         var unsafe: usize = 0;
         var gone: u64 = 0; // seconds since there was a way to it
+        var part: ?pause.Part = null; // of the reply, before the provider made a pause in it
+        var halts = false; // it did not go on after one
         while (true) {
-            const t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .held = o.held, .eyes = c.model.eyes });
-            const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .whole = o.whole, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .hour = o.hour, .chat = o.chat };
+            var t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .held = o.held, .eyes = c.model.eyes });
+            if (part) |*x| t.items = try x.behind(a, t.items);
+            const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .whole = o.whole, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .hour = o.hour, .chat = o.chat, .search = o.search };
             const key = if (c.keyer) |k| k.f(k.ctx, a, stale, stop) catch |e| return switch (e) {
                 error.Interrupted => stopped(gpa),
                 error.SignIn => said.set(.key, "{s} wants you to sign in again: /providers", .{c.entry.name}),
@@ -283,6 +291,9 @@ pub const Conn = struct {
             defer r.ev.deinit();
             r.g.ev = r.ev.allocator();
             r.g.ratio = &c.ratio;
+            r.g.search = .{ .convo = convo, .count = o.sources, .io = c.io };
+            if (part) |*x| try x.into(&r.g, &r.read.messages);
+            r.g.ev = r.ev.allocator();
             r.g.raw = c.entry.format == .chat; // (as far as one can tell: some send a summary here, too)
             const sent: Sent = .{ .a = a, .want = &want };
             way = .silent;
@@ -305,9 +316,12 @@ pub const Conn = struct {
                     f = try fault_zig.of(a, r.h.status, r.all.items, .{ .wait_s = r.h.retry_s, .again = r.h.again });
                 } else if (r.g.fault) |x| {
                     f = x;
-                } else if (r.g.done) return c.whole(gpa, &r, t0, false) else if (!r.streamed and fault_zig.page(r.all.items) != null) f = try fault_zig.of(a, 200, r.all.items, .{});
+                } else if (r.g.done and r.g.end == .pause and !halts and (if (part) |*x| x.n else 0) < pause.most) {
+                    part = try .of(part, &r.g, &r.read.messages, if (c.entry.plan) 0 else c.model.cost(r.g.use), t0, r.first);
+                    continue;
+                } else if (r.g.done) return c.whole(gpa, &r, t0, false, part) else if (!r.streamed and fault_zig.page(r.all.items) != null) f = try fault_zig.of(a, 200, r.all.items, .{});
             } else |e| switch (e) {
-                error.Interrupted => return c.whole(gpa, &r, t0, true),
+                error.Interrupted => return c.whole(gpa, &r, t0, true, part),
                 error.BrokenOff, error.Unreachable, error.Timeout => f = r.g.fault orelse .{ .kind = if (r.g.begun()) .unended else .line, .final = e == error.Timeout and !r.g.begun() },
                 error.NotSafe => {
                     // (std says the same of a line that broke in the middle of the handshake: on a Wi-Fi that happens)
@@ -326,6 +340,13 @@ pub const Conn = struct {
             if (!c.entry.plan) said.cost += c.model.cost(r.g.use);
             const begun = r.g.begun();
             if (!begun and f.status == 400 and @import("as_messages.zig").untitled(&c.entry, f.say)) continue;
+            if (!begun and f.status == 400 and own_search.refused(own_search.way(&c.entry, &c.model, o.search), f.say)) continue;
+            if (begun or f.kind.passes() == false) if (part) |x| { // all of it is asked for again, or nothing more is
+                said.cost += x.cost;
+                part = null;
+                halts = f.status == 400;
+                if (halts) continue;
+            };
             if (!begun and f.status == 400 and (f.kind == .input or f.kind == .unknown) and o.bare.* < convo.msgs.items.len and carries(t)) { // perhaps its own thinking, after a change to what came before it
                 o.bare.* = convo.msgs.items.len;
                 continue;
@@ -363,17 +384,18 @@ pub const Conn = struct {
     }
 
     /// The whole reply on the gpa.
-    fn whole(c: *const Conn, gpa: Allocator, r: *Run, t0: i96, broken: bool) !turn.Reply {
+    fn whole(c: *const Conn, gpa: Allocator, r: *Run, t0_: i96, broken: bool, part: ?pause.Part) !turn.Reply {
         const g = &r.g;
         try g.flush();
         if (!g.done) g.use.out = @max(g.use.out, g.wrote()) // (as above)
         else if (!broken and g.use.out > 0) g.teach(@constCast(&c.ratio));
         const now = std.Io.Clock.awake.now(c.io).nanoseconds;
-        const first = if (r.first == 0) now else r.first;
-        const cut = broken or g.end == .length or g.end == .full;
+        const t0 = if (part) |x| x.t0 else t0_;
+        const first = if (part != null and part.?.first != 0) part.?.first else if (r.first == 0) now else r.first;
+        const cut = broken or g.end == .length or g.end == .full or g.end == .pause;
         var s: turn.Stats = .{
-            .prompt = if (g.use.all() > 0) g.use.all() else r.about,
-            .reused = g.use.read,
+            .prompt = if (g.use.all() > 0) g.use.once() else r.about,
+            .reused = g.use.read - @min(g.use.again, g.use.read),
             .written = g.use.write,
             .hour = g.use.hour > 0,
             .tokens = if (g.use.out > 0) g.use.out else g.wrote(),
@@ -388,6 +410,10 @@ pub const Conn = struct {
             .cost = if (c.entry.plan) 0 else c.model.cost(g.use),
         };
         s.context = s.prompt + s.tokens;
+        if (part) |x| {
+            s.tokens += x.out;
+            s.cost += x.cost;
+        }
         const calls = if (cut) &.{} else try own(gpa, g);
         errdefer {
             for (calls) |x| for ([_][]const u8{ x.id, x.name, x.args }) |y| gpa.free(y);
@@ -400,7 +426,9 @@ pub const Conn = struct {
         errdefer gpa.free(text);
         const think = try gpa.dupe(u8, g.think.items);
         errdefer gpa.free(think);
-        return .{ .text = text, .reasoning = think, .stats = s, .calls = calls, .by = c.by, .proof = try gpa.dupe(u8, g.proof.written()) };
+        const proof = try gpa.dupe(u8, g.proof.written());
+        errdefer gpa.free(proof);
+        return .{ .text = text, .reasoning = think, .stats = s, .calls = calls, .by = c.by, .proof = proof, .searched = try g.search.json(gpa) };
     }
 
     fn own(gpa: Allocator, g: *Got) ![]const CallOf {
@@ -414,7 +442,9 @@ pub const Conn = struct {
             try out.ensureUnusedCapacity(gpa, 1);
             const id = if (p.id.len > 0) try gpa.dupe(u8, p.id) else try std.fmt.allocPrint(gpa, "call_{d}", .{i});
             errdefer gpa.free(id);
-            const name = try gpa.dupe(u8, p.name);
+            const spare = std.mem.eql(u8, p.name, own_search.spare);
+            if (spare) own_search.stepsIn();
+            const name = try gpa.dupe(u8, if (spare) "web_search" else p.name);
             errdefer gpa.free(name);
             out.appendAssumeCapacity(.{ .id = id, .name = name, .args = try gpa.dupe(u8, if (p.args.items.len > 0) @import("../../sys/json_deep.zig").arguments(p.args.items) else "{}") });
         }
@@ -612,6 +642,7 @@ test {
     _ = @import("conn_test.zig");
     _ = @import("wire_test.zig");
     _ = @import("pool.zig");
+    _ = @import("own_search_test.zig");
     _ = @import("models.zig");
     _ = @import("ollama.zig");
     _ = @import("../../sys/json_deep.zig");

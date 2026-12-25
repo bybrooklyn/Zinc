@@ -717,6 +717,49 @@ pub fn trunkReleased(out: *std.Io.Writer, m: *const engine.Model) !void {
     }
 }
 
+/// The PLE tables moved to mapped VRAM (ple_vram.zig), until deinit (before the GPU's).
+pub const PleVram = struct {
+    held: std.ArrayList(engine.ple_vram.Held) = .empty,
+    embed: ?engine.ple_vram.Embed = null, // the token embedding rows, moved with them
+    gpa: std.mem.Allocator,
+
+    pub fn deinit(v: *PleVram) void {
+        if (v.embed) |*e| e.deinit();
+        for (v.held.items) |*h| h.deinit();
+        v.held.deinit(v.gpa);
+    }
+};
+
+/// After the weights and the device step have their VRAM (it takes what is spare). A table
+/// that does not go stays a mapped file, as without it.
+pub fn pleVram(gpa: std.mem.Allocator, io: std.Io, pool: *engine.Pool, m: *engine.Model, gpu: ?*engine.Gpu, out: *std.Io.Writer) !PleVram {
+    var v: PleVram = .{ .gpa = gpa };
+    errdefer v.deinit();
+    const g = gpu orelse return v;
+    if (!engine.ple_vram.wanted()) return v;
+    for (m.layers) |*l| if (l.ple) |*p| {
+        try v.held.ensureUnusedCapacity(gpa, 1);
+        const t0 = std.Io.Timestamp.now(io, .awake).nanoseconds;
+        const h = engine.ple_vram.move(gpa, io, pool, &m.cfg, p, g.freeVram()) catch |e| {
+            try out.print("zn: PLE rows stay in the file ({s} moving them to VRAM)\n", .{@errorName(e)});
+            continue;
+        } orelse {
+            try out.print("zn: PLE rows stay in the file (not row-encoded, no row cache, or under {d} GiB of VRAM would be left)\n", .{engine.ple_vram.spare >> 30});
+            continue;
+        };
+        v.held.appendAssumeCapacity(h);
+        const s = @as(f64, @floatFromInt(std.Io.Timestamp.now(io, .awake).nanoseconds - t0)) / 1e9;
+        try out.print("zn: PLE rows in VRAM: {d:.2} GiB in {d:.1} s\n", .{ @as(f64, @floatFromInt(h.bytes)) / (1 << 30), s });
+    };
+    v.embed = engine.ple_vram.moveEmbed(pool, m, g.freeVram()) catch |e| blk: {
+        try out.print("zn: token embeddings stay in the file ({s} moving them to VRAM)\n", .{@errorName(e)});
+        break :blk null;
+    };
+    if (v.embed) |e| try out.print("zn: token embeddings in VRAM: {d:.2} GiB\n", .{@as(f64, @floatFromInt(e.was.data.len)) / (1 << 30)});
+    try out.flush();
+    return v;
+}
+
 /// `--ram`'s PLE share in MB. serve attaches the experts first: their file's plan stays;
 /// gen and chat come here first and plan for the usual file (attach plans again).
 fn plePlanned(out: *std.Io.Writer) !usize {

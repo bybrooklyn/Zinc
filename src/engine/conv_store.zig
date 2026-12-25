@@ -36,8 +36,9 @@ pub const Store = struct {
     budget: u64,
     /// Shorter conversations are cheap to prefill again (each file has ~60 MB of fixed state).
     min_tokens: usize = 2048,
-    /// Starts a turn (<|im_start|>). Known: of the shorter files that a chat's new one covers, two stay, that
-    /// of its system text (new chats start from it) and the last before what a person wrote last (they edit it).
+    /// Starts a turn (<|im_start|>). Known: of the shorter files that a chat's new one covers, these stay: of
+    /// its system text (new chats start from it: all, and the part for every folder), and the last before what a
+    /// person wrote last (they edit it).
     turn: ?u32 = null,
     /// The budget follows the disk (autoBudget), looked at again at each save.
     auto: bool = false,
@@ -243,7 +244,7 @@ pub const Store = struct {
         var it = d.iterate();
         var buf: [64]u8 = undefined;
         const pc = @import("prefix_cache.zig");
-        const base = if (self.turn) |t| pc.turnMarks(tokens, t)[1] else 0;
+        const base = if (self.turn) |t| pc.bases(tokens, t) else [2]usize{ 0, 0 };
         const said = if (self.turn) |t| pc.lastSaid(tokens, t) else 0;
         var last: ?Entry = null;
         while (try it.next(self.io)) |f| {
@@ -257,7 +258,7 @@ pub const Store = struct {
             x.size = st.size;
             x.mtime = st.mtime.nanoseconds;
             // a shorter state of this conversation: the new file covers it
-            if (prune_shorter and x.n < tokens.len and x.n != base and keyHash(self.seed(codec), tokens[0..@intCast(x.n)]) == x.hash) {
+            if (prune_shorter and x.n < tokens.len and x.n != base[0] and x.n != base[1] and keyHash(self.seed(codec), tokens[0..@intCast(x.n)]) == x.hash) {
                 const was = last;
                 if (x.n <= said and (was == null or x.n > was.?.n)) {
                     last = x;

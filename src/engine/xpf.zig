@@ -174,7 +174,7 @@ const fmt_base: Fmt = .{ .bp3, .q4 };
 
 fn fmtOf(l: bpx.Layer, q46: bool) ?Fmt {
     if (l.gu.len == 0 or l.dn.len == 0) return null;
-    if (l.mix_) return if (q46 and rowTrellis(l)) fmtMix(&.{l}).? else null; // (one layer's: init takes every layer's)
+    if (bpx.onMix(l)) return if ((q46 or hal.vulkan()) and rowTrellis(l)) fmtMix(&.{l}).? else null; // (one layer's: init takes every layer's)
     const f: Fmt = .{ l.gu[0].kind, l.dn[0].kind };
     if (std.meta.eql(f, fmt_base)) return f;
     if (!q46) return null;
@@ -189,7 +189,7 @@ fn rowTrellis(l: bpx.Layer) bool {
     return l.gu.len > 0;
 }
 
-/// With a layer that has tcq3r experts (bpx.Layer.mix_), the streamer takes every row trellis layer, each expert in its own
+/// With a layer that has tcq3r experts (on Vulkan any trellis: bpx.onMix), the streamer takes every row trellis layer, each expert in its own
 /// format, and this is the larger format of each half: the VRAM cache's slot (XPf.mix). Else null.
 fn fmtMix(layers: []const ?bpx.Layer) ?Fmt {
     var any = false;
@@ -197,7 +197,7 @@ fn fmtMix(layers: []const ?bpx.Layer) ?Fmt {
     for (layers) |ol| {
         const l = ol orelse continue;
         if (!rowTrellis(l)) continue;
-        any = any or l.mix_;
+        any = any or bpx.onMix(l);
         for (l.gu, l.dn) |g, d| {
             if (g.kind == .tcq4) f[0] = .tcq4;
             if (d.kind == .tcq4) f[1] = .tcq4;
@@ -211,15 +211,16 @@ fn perOf(f: Fmt, H: usize, I: usize) [4]usize {
     return .{ 2 * I / 8 * (H / 128) * f[0].tileBytes(), 2 * I * (H / 128) * 2, H / 8 * (I / 128) * f[1].tileBytes(), H * (I / 128) * 2 };
 }
 
+/// Q4 and Q6 beside BP3/Q4: CUDA's sm_80 kernels only.
 fn q46On() bool {
-    return if (Opts.fromEnv()) |o| o.q46 else false;
+    return if (Opts.fromEnv()) |o| o.q46 and !hal.vulkan() else false;
 }
 
 /// Bytes of one expert of the first layer GPU prefill takes, if its formats are not BP3/Q4
 /// (Opts.q46); else null.
 pub fn expertBytesOf(layers: []const ?bpx.Layer, E: usize, H: usize, I: usize) ?usize {
     const q46 = q46On();
-    if (!q46) return null;
+    if (!q46 and !hal.vulkan()) return null;
     if (fmtMix(layers)) |f| {
         var n: usize = 0;
         for (perOf(f, H, I)) |p| n += p;
@@ -322,7 +323,8 @@ pub const XPf = struct {
     seeds: []?[2]u32,
     res: []Ptr = &.{}, // model layer -> resident VRAM experts (XCache.res), 0 if not resident
     res_live: []const Ptr = &.{}, // live XCache.res slice, checked against xadapt eviction
-    res_elig: []bool = &.{}, // model layer eligible for GPU prefill (spansOf + rot_max)
+    res_elig: []bool = &.{}, // model layer eligible for GPU prefill once resident (resEligible)
+    res_gu4: []bool = &.{}, // model layer runs k_res_gu4 (gu4Resident)
     res_seeds: []?[2]u32 = &.{},
     res_stride: usize = 0,
     res_off: [4]usize = .{ 0, 0, 0, 0 },
@@ -356,10 +358,17 @@ pub const XPf = struct {
     tab: Ptr = 0, // [work uint4 * wmax | order | inv | wts]
     all: Ptr = 0, // a u32 count no slot reaches (k_xc_act's)
     host: []u32,
+    // Vulkan, resident layers: the picks and weights come down here while the shared expert
+    // runs (routeAhead, routeLand); ev_rt is recorded behind the copy, ev_go behind a launch
+    rt_ring: hal.HostRing = .{},
+    ev_rt: hal.Event = null,
+    ev_go: hal.Event = null,
     wmax: usize,
     wstart: []u32, // a launch's first work item of each piece
     k_: [7]hal.Func = undefined, // quant_x, rot_quant_xn, xpf_gu, xc_act, xc_act_rot, xpf_dn, xpf_sum
     k_res: [2]hal.Func = .{ null, null }, // k_xpf_gu_res[_tc], k_xpf_dn_res[_tc]
+    k_res_gu4: hal.Func = null, // k_xpf_gu4_res[_tc, _tcf] (Vulkan)
+    res_rows: [2]u32 = .{ 64, 64 }, // rows a workgroup of k_res_gu4, k_res[1] (the _tcf kernels: 128)
     tc120_pair: ?[2]hal.Func = null, // k_xpf_gu/dn_tc120 when tn=64 (both pairs or neither)
     res_tc120_pair: ?[2]hal.Func = null,
     k_sum_120: ?hal.Func = null, // k_xpf_sum_120 (256-bit streaming sum)
@@ -393,12 +402,13 @@ pub const XPf = struct {
         const P = cap * k;
         if (P == 0 or P > 65535 or H % 128 != 0 or I % 128 != 0) return refuse("chunk or expert shape out of range");
         // the streamer's formats: the first eligible layer's; layers in others stay on the CPU
-        const mixed = if (o.q46) fmtMix(layers) else null;
+        const q46 = o.q46 and !hal.vulkan(); // (Vulkan streams BP3/Q4 and the trellises)
+        const mixed = if (q46 or hal.vulkan()) fmtMix(layers) else null;
         const fmt: Fmt = mixed orelse for (layers) |l| {
-            if (layerEligibleAs(l, E, H, I, null, o.q46)) break fmtOf(l.?, o.q46).?;
+            if (layerEligibleAs(l, E, H, I, null, q46)) break fmtOf(l.?, q46).?;
         } else fmt_base;
         const base_fmt = std.meta.eql(fmt, fmt_base);
-        if (!base_fmt and !(gpu.hasTc() and !@import("gpu.zig").tc_off and gpu.mod80 != null))
+        if (!base_fmt and !(hal.vulkan() and mixed != null) and !(gpu.hasTc() and !@import("gpu.zig").tc_off and gpu.mod80 != null))
             return refuse("Q4/Q6 experts need the sm_80 tensor-core kernels (this GPU has none)");
         const per = perOf(fmt, H, I);
         const eg = E - @as(usize, @intFromFloat(@round((o.cpu orelse 0) * @as(f32, @floatFromInt(E)))));
@@ -432,19 +442,23 @@ pub const XPf = struct {
         @memset(x.res, 0);
         x.res_elig = try gpa.alloc(bool, layers.len);
         @memset(x.res_elig, false);
+        x.res_gu4 = try gpa.alloc(bool, layers.len);
+        @memset(x.res_gu4, false);
         x.res_seeds = try gpa.alloc(?[2]u32, layers.len);
         @memset(x.res_seeds, null);
         const can_res = res != null and !hal.metal;
         var n: usize = 0;
         for (layers, x.lix, 0..) |l, *ix, li| {
             ix.* = -1;
-            if (if (x.mix) mixEligible(l, E, H, I) else layerEligibleAs(l, E, H, I, fmt, o.q46)) {
+            const streams = if (x.mix) mixEligible(l, E, H, I) else layerEligibleAs(l, E, H, I, fmt, q46);
+            if (streams or gu4Resident(l, E, H, I)) {
                 x.res_elig[li] = true;
+                x.res_gu4[li] = gu4Resident(l, E, H, I);
                 if (can_res and li < res.?.ptrs.len and res.?.ptrs[li] != 0) {
                     x.res[li] = res.?.ptrs[li];
                     x.res_seeds[li] = if (l.?.rot) |r| .{ r.gu_seed, r.dn_seed } else null;
                     x.n_res += 1;
-                } else if (eg > 0) {
+                } else if (eg > 0 and streams) {
                     ix.* = @intCast(n);
                     n += 1;
                 }
@@ -452,7 +466,7 @@ pub const XPf = struct {
         }
         if ((n == 0 and x.n_res == 0) or (n > 0 and !o.pin and io == null)) {
             x.deinit();
-            return refuse(if (o.q46) "no layer's experts in the streamable formats" else "no layer's experts in the streamable formats");
+            return refuse("no layer's experts in the streamable formats");
         }
         const use_tc = gpu.hasTc() and !@import("gpu.zig").tc_off;
         var use_tc120 = use_tc and gpu.mod120 != null and base_fmt;
@@ -476,7 +490,7 @@ pub const XPf = struct {
             if (use_tc120) {
                 x.k_res = x.res_tc120_pair.?;
             } else if (x.mix) {
-                x.k_res = .{ try gpu_mix.func80(gpu, "k_xpf_gu_mix80") orelse return refuseX(x), try gpu_mix.func80(gpu, "k_xpf_dn_mix80") orelse return refuseX(x) };
+                x.k_res = try gpu_mix.prompt(gpu) orelse return refuseX(x);
             } else if (!base_fmt) {
                 x.k_res = .{ (try gpu.func80(fmtName(fmt, 0, true))).?, (try gpu.func80(fmtName(fmt, 1, true))).? };
             } else if (use_tc) {
@@ -485,6 +499,19 @@ pub const XPf = struct {
             } else {
                 x.k_res[0] = try gpu.func("k_xpf_gu_res");
                 x.k_res[1] = try gpu.func("k_xpf_dn_res");
+            }
+            if (hal.vulkan()) x.k_res_gu4 = try gpu.func(if (use_tc) "k_xpf_gu4_res_tc" else "k_xpf_gu4_res");
+            if (hal.vulkan() and use_tc and !x.mix and !@import("gpu.zig").tcf_off) f16: { // f16 cooperative matrices, where the device has them
+                const gu = gpu.func("k_xpf_gu4_res_tcf") catch break :f16;
+                const dn = gpu.func("k_xpf_dn_res_tcf") catch break :f16;
+                if (2 * I % 128 == 0) {
+                    x.k_res_gu4 = gu;
+                    x.res_rows[0] = 128;
+                }
+                if (H % 128 == 0) {
+                    x.k_res[1] = dn;
+                    x.res_rows[1] = 128;
+                }
             }
         }
         if (n == 0) {
@@ -556,8 +583,8 @@ pub const XPf = struct {
             x.tn = 64;
             x.xpf_smem = 47616;
         } else if (x.mix) {
-            x.k_[2] = try gpu_mix.func80(gpu, "k_xpf_gu_mix80") orelse return refuseX(x);
-            x.k_[5] = try gpu_mix.func80(gpu, "k_xpf_dn_mix80") orelse return refuseX(x);
+            const km = try gpu_mix.prompt(gpu) orelse return refuseX(x);
+            x.k_[2], x.k_[5] = km;
         } else if (!base_fmt) {
             x.k_[2] = (try gpu.func80(fmtName(fmt, 0, false))).?;
             x.k_[5] = (try gpu.func80(fmtName(fmt, 1, false))).?;
@@ -751,8 +778,43 @@ pub const XPf = struct {
         if (@import("xhost.zig").acquire(r)) x.reg = r;
     }
 
+    /// k_route_n's picks and weights ([n][k] each) on their way to the host, and an event
+    /// behind them: later launches run meanwhile. False: no ring, the caller gets them itself.
+    pub fn routeAhead(x: *XPf, n: usize, rsel: Ptr, rw: Ptr) !bool {
+        const bytes = n * x.k * 4;
+        if (x.rt_ring.host_ptr == null or x.rt_ring.bytes < 2 * bytes) {
+            try B.syncStream(x.gpu.stream); // (a copy into the old one is over)
+            if (x.rt_ring.host_ptr != null) B.freeHostRing(&x.rt_ring);
+            x.rt_ring = .{};
+            x.rt_ring = B.allocHostRing(2 * @max(n, x.cap) * x.k * 4) catch return false;
+        }
+        if (x.ev_rt == null) x.ev_rt = B.createEvent();
+        if (x.ev_go == null) x.ev_go = B.createEvent();
+        if (x.ev_rt == null or x.ev_go == null) return false;
+        try x.gpu.segEnd();
+        try B.copy(x.rt_ring.dev_ptr, rsel, bytes, x.gpu.stream);
+        try B.copy(x.rt_ring.dev_ptr + bytes, rw, bytes, x.gpu.stream);
+        try B.recordEvent(x.ev_rt, x.gpu.stream);
+        return true;
+    }
+
+    /// routeAhead's rows, once they are down (everything launched before them is done too).
+    pub fn routeLand(x: *XPf, sel: []u32, wts: []f32) !void {
+        try x.gpu.segEnd();
+        try B.recordEvent(x.ev_go, x.gpu.stream); // (what was launched since starts now)
+        try B.syncEvent(x.ev_rt);
+        const bytes = sel.len * 4;
+        const from = @as([*]const u8, @ptrCast(x.rt_ring.host_ptr.?));
+        @memcpy(std.mem.sliceAsBytes(sel), from[0..bytes]);
+        @memcpy(std.mem.sliceAsBytes(wts), from[bytes..][0..bytes]);
+        x.gpu.trips += 1;
+    }
+
     pub fn deinit(x: *XPf) void {
         x.release();
+        if (x.rt_ring.host_ptr != null) B.freeHostRing(&x.rt_ring);
+        if (x.ev_rt != null) B.destroyEvent(x.ev_rt);
+        if (x.ev_go != null) B.destroyEvent(x.ev_go);
         if (x.stager) |s| s.deinit();
         if (x.copy != null) {
             B.syncStream(x.copy) catch {};
@@ -775,6 +837,7 @@ pub const XPf = struct {
         x.gpa.free(x.lix);
         x.gpa.free(x.res);
         x.gpa.free(x.res_elig);
+        x.gpa.free(x.res_gu4);
         x.gpa.free(x.res_seeds);
         x.gpa.free(x.spans);
         x.gpa.free(x.toff);
@@ -1419,7 +1482,7 @@ pub const XPf = struct {
             var cols: u32 = @intCast(H);
             var stride: u64 = x.res_stride;
             var p1 = [_]?*anyopaque{ &w, &sc, &wk, &pq, &ps, &ord, &kk, &out, &rows, &cols, &stride };
-            try gpu.launch(x.k_res[0], .{ rows / 64, nw, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p1);
+            try gpu.launch(if (x.res_gu4[li]) x.k_res_gu4 else x.k_res[0], .{ rows / (if (x.res_gu4[li]) x.res_rows[0] else 64), nw, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p1);
             var g = x.gu;
             var all = x.all;
             var a = x.aq;
@@ -1441,7 +1504,7 @@ pub const XPf = struct {
             var rows2: u32 = @intCast(H);
             var cols2: u32 = @intCast(I);
             var p3 = [_]?*anyopaque{ &wd, &sd2, &wk, &aq, &asd, &yk, &rows2, &cols2, &stride };
-            try gpu.launch(x.k_res[1], .{ rows2 / 64, nw, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p3);
+            try gpu.launch(x.k_res[1], .{ rows2 / x.res_rows[1], nw, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p3);
         }
         x.pend = null;
         pp.mark(.xker);
@@ -1505,7 +1568,7 @@ fn mixItem(place: usize, gu4: bool, dn4: bool, first: u32, cnt: u32, gu_at: u32,
 
 fn refuseX(x: *XPf) ?*XPf {
     x.deinit();
-    return refuse("tcq3r experts need the sm_80 tensor-core kernels (this GPU has none)");
+    return refuse("trellis experts need kernels this GPU has not (CUDA: the sm_80 tensor cores)");
 }
 
 fn refuse(why: []const u8) ?*XPf {
@@ -1513,7 +1576,26 @@ fn refuse(why: []const u8) ?*XPf {
     return null;
 }
 
-/// Whether a model layer's experts can run on GPU prefill (streamed or resident).
+/// Whether a model layer's experts can run on GPU prefill from VRAM where the expert cache
+/// holds them all: the streamable formats, and on Vulkan Q4 gate_up too (k_xpf_gu4_res).
+pub fn resEligible(l: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
+    return layerEligible(l, E, H, I) or gu4Resident(l, E, H, I);
+}
+
+/// Vulkan's Q4 gate_up and down, which run resident but never stream (the ring's slots are BP3's).
+fn gu4Resident(l: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
+    const ly = l orelse return false;
+    if (!hal.vulkan() or (ly.rot != null and (H > rot_max or I > rot_max))) return false;
+    if (ly.gu.len != E or ly.dn.len != E) return false;
+    for (ly.gu, ly.dn) |g, d| {
+        if (g.kind != .q4 or d.kind != .q4) return false;
+        if (g.rows != 2 * I or g.cols != H or g.n_groups != H / 128 or g.n_row_tiles != 2 * I / 8) return false;
+        if (d.rows != H or d.cols != I or d.n_groups != I / 128 or d.n_row_tiles != H / 8) return false;
+    }
+    return true;
+}
+
+/// Whether a model layer's experts can stream to GPU prefill (and so also run resident).
 pub fn layerEligible(l: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
     return layerEligibleAs(l, E, H, I, null, q46On());
 }
@@ -1522,7 +1604,7 @@ pub fn layerEligible(l: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
 fn layerEligibleAs(l: ?bpx.Layer, E: usize, H: usize, I: usize, want: ?Fmt, q46: bool) bool {
     const ly = l orelse return false;
     const f = fmtOf(ly, q46) orelse return false;
-    if (ly.mix_) return want == null and mixEligible(ly, E, H, I);
+    if (bpx.onMix(ly)) return want == null and mixEligible(ly, E, H, I);
     if (want) |w| if (!std.meta.eql(f, w)) return false;
     return spansOf(ly, E, H, I, f) != null and (ly.rot == null or (H <= rot_max and I <= rot_max));
 }

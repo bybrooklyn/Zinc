@@ -40,20 +40,28 @@ pub const Entry = struct {
 /// conversations part; pinned: serve's warmed prefix, kept until another is pinned.
 pub const Kind = enum { periodic, marked, pinned };
 
-/// Where a chat prompt's shareable prefixes end (0: none): after its first turn (the
-/// tools) and after its leading system turns, each at the next turn's <|im_start|> (`turn`).
+/// Where a chat prompt's shareable prefixes end (0: none): after its leading system turns but the
+/// last (the tools; and a text that is the same in every folder, where one of the chat's own follows
+/// it: zinc's, the web page's) and after all of them, each at the next turn's <|im_start|> (`turn`).
 /// Turns are told apart by their role's first token; data never holds control tokens.
 pub fn turnMarks(prompt: []const u32, turn: u32) [2]usize {
     var m: [2]usize = @splat(0);
     if (prompt.len < 2 or prompt[0] != turn) return m;
     var i: usize = 1;
     while (std.mem.indexOfScalarPos(u32, prompt, i, turn)) |at| {
-        if (m[0] == 0) m[0] = at;
-        m[1] = at;
+        m = .{ if (m[1] == 0) at else m[1], at };
         if (at + 1 >= prompt.len or prompt[at + 1] != prompt[1]) break;
         i = at + 1;
     }
     return m;
+}
+
+/// The ends of a system text that new chats start from (0: none): of all of it, and of what is the
+/// same in every folder, which is more than the tools (they stand in the first turn).
+pub fn bases(prompt: []const u32, turn: u32) [2]usize {
+    const m = turnMarks(prompt, turn);
+    const tools = std.mem.indexOfScalarPos(u32, prompt, @min(1, prompt.len), turn) orelse 0;
+    return .{ m[1], if (m[0] > tools) m[0] else 0 };
 }
 
 /// Whether these are a system text and nothing of a chat (it is the first turn, always there).
@@ -425,14 +433,15 @@ pub const Cache = struct {
     }
 
     /// What new chats start with to the spill store, kept in memory (serve's stop: a restart reads it
-    /// back): the pinned entry, and the end of the system text used last (zinc's own is another than
-    /// the pinned one). Saving a conversation that extends it later supersedes the file.
+    /// back): the pinned entry, and the ends of the system text used last (zinc's own is another than
+    /// the pinned one; its first part is the same in every folder).
     pub fn spillPinned(c: *Cache) void {
         var last: ?*Entry = null;
         for (c.entries.items) |e| if (e.kind == .pinned) c.spillOut(e, false) else if (e.base and (last == null or e.used > last.?.used)) {
             last = e;
         };
-        if (last) |e| c.spillOut(e, false);
+        const l = last orelse return;
+        for (c.entries.items) |e| if (e.base and e.kind != .pinned and e.len <= l.len and std.mem.eql(u32, e.tokens, l.tokens[0..e.len])) c.spillOut(e, false);
     }
 
     /// Chat `chat` goes on over these: what `prompt` starts with is its now.
@@ -856,6 +865,13 @@ test "prefix cache: turn marks end the first and the leading system turns" {
     try testing.expectEqual([2]usize{ 3, 3 }, turnMarks(&.{ t, 1, 5, t, 2, 7, t, 1 }, t));
     try testing.expectEqual([2]usize{ 0, 0 }, turnMarks(&.{ 1, 5, t, 2 }, t)); // no chat
     try testing.expectEqual([2]usize{ 0, 0 }, turnMarks(&.{ t, 1, 5 }, t));
+    // tools, a text for every folder, one of the chat's own
+    const own = [_]u32{ t, 1, 5, 6, t, 1, 5, 6, 6, t, 1, 7, t, 2, 7 };
+    try testing.expectEqual([2]usize{ 9, 12 }, turnMarks(&own, t));
+    try testing.expectEqual([2]usize{ 12, 9 }, bases(&own, t));
+    try testing.expectEqual([2]usize{ 8, 0 }, bases(&.{ t, 1, 5, 6, t, 1, 5, 6, t, 2, 7 }, t)); // the tools alone are none
+    try testing.expectEqual([2]usize{ 3, 0 }, bases(&.{ t, 1, 5, t, 2, 7 }, t));
+    try testing.expectEqual([2]usize{ 0, 0 }, bases(&.{}, t));
 }
 
 test {
