@@ -1,0 +1,6 @@
+# ~/.bashrc
+export EDITOR=nano
+alias ll='ls -l'
+# the printer in the workshop, ask Jo when it changes
+export PRINTER=workshop-2
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

@@ -1,0 +1,2 @@
+I have a new computer. What lies under files/ here are my settings; put it all into my home folder, each file at the same place there, as copies and not as links. Where the home folder has a file of that name already and it says something else, keep the old one beside the new one as NAME.before (for example ~/.vimrc.before). At the end tell me which of my old files were replaced.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

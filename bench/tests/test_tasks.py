@@ -7,7 +7,7 @@ from core import CANARY, pack, read, report, runner, stamp, tasks, work
 class Tasks(unittest.TestCase):
     def test_every_task(self):
         every = tasks.load()
-        self.assertGreaterEqual(len(every), 33)
+        self.assertGreaterEqual(len(every), 40)
         for t in every:
             m = t.meta
             self.assertTrue({'title', 'language', 'level', 'minutes', 'kind', 'licence', 'do', 'keep', 'canary'} <= set(m), t.id)
@@ -27,6 +27,8 @@ class Tasks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             for t in tasks.load():
                 w = t.prepare(os.path.join(d, t.id))
+                if t.home:
+                    t.prepare(w + '/(home)', 'home')
                 texts = t.messages() + [read(p) for p in work.files(w).values()]
                 for x in texts:
                     self.assertNotRegex(x, r'(?i)zinc|benchmark|canary', t.id)
@@ -34,7 +36,7 @@ class Tasks(unittest.TestCase):
     def test_hidden_parts_are_no_plain_text(self):
         for t in tasks.load():
             names = set(os.listdir(t.path))
-            self.assertTrue(names <= {'task.json', 'PROMPT.md', 'messages', 'project', 'setup.sh', 'hidden.pack'}, (t.id, names))
+            self.assertTrue(names <= {'task.json', 'PROMPT.md', 'messages', 'project', 'home', 'setup.sh', 'hidden.pack'}, (t.id, names))
             with open(t.path + '/hidden.pack', 'rb') as f:
                 f.readline()
                 self.assertNotRegex(f.read(), rb'point|import|assert')

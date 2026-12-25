@@ -1,0 +1,2 @@
+./report.sh needs the program barline, and this computer does not have it. Its source is under vendor/. Please install it for my account only, I am not root here: every new login shell has to find `barline` by its name, and ./report.sh has to work there. Leave this project as it is, it is shared with others.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->
