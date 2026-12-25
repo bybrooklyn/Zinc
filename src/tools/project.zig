@@ -360,7 +360,7 @@ pub const Project = struct {
     }
 
     /// Why a change cannot be made, to the model: the nearest text when it is not found, so that
-    /// it need not read the file again.
+    /// it need not read the file again. The user gets it in a few words, without the names of the call.
     fn refusal(a: Allocator, rel: []const u8, text: []const u8, c: edits.Change, out: edit.Outcome, of: ?struct { usize, usize }) !Result {
         const lead = if (of) |o| try std.fmt.allocPrint(a, "Edit {d} of {d} failed, and none was made. ", .{ o[0], o[1] }) else "";
         const m = switch (out) {
@@ -379,7 +379,16 @@ pub const Project = struct {
             },
             .ok => unreachable,
         };
-        return fail(a, "{s}{s}", .{ lead, m });
+        var r = try fail(a, "{s}{s}", .{ lead, m });
+        r.summary = try std.fmt.allocPrint(a, "Could not change {s}: {s}", .{ rel, switch (out) {
+            .empty => "no text to replace was given",
+            .same => "the new text is the old one",
+            .until_short, .until_missing, .until_many => "where the block ends is not clear",
+            .many => |x| try std.fmt.allocPrint(a, "the text to replace stands in it {d} times", .{x.n}),
+            .missing => "the text to replace is not in it",
+            .ok => unreachable,
+        } });
+        return r;
     }
 
     pub fn planWrite(p: *Project, a: Allocator, path: []const u8, text_: []const u8) !Planned {

@@ -274,6 +274,9 @@ test "project: several edits in one call, all or none, with the nearest text whe
     try b.put("t.txt", "begin\nx\nend of it\ny\nend of it\n");
     const many = try b.p.change2(a, "t.txt", &.{.{ .old = "begin", .until = "end of it", .new = "z" }});
     try has(many.text, "until stands 2 times after old in t.txt (lines 3 and 5)");
+    // the user hears it without the names of the call
+    try testing.expectEqualStrings("Could not change t.txt: where the block ends is not clear", many.summary);
+    try has(bad.summary, ": the text to replace is not in it");
     try b.expect("t.txt", "begin\nx\nend of it\ny\nend of it\n");
     // a single anchored change says which lines it replaced
     const one = try b.p.change2(a, "t.txt", &.{.{ .old = "begin", .until = "y\nend of it", .new = "z" }});
