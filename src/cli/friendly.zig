@@ -203,6 +203,75 @@ test "portOwner names this process for a socket it listens on" {
     try std.testing.expect(std.mem.startsWith(u8, who, mine));
 }
 
+test "explain names the fix for permission, interrupt and other failures" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try explain(&aw.writer, error.AccessDenied, "", "/m");
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "permission denied") != null);
+    aw.clearRetainingCapacity();
+    try explain(&aw.writer, error.IsDir, "", "/m");
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "There is no model in /m") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "zn setup") != null);
+    aw.clearRetainingCapacity();
+    try explain(&aw.writer, error.Interrupted, ": (x)", "/m");
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "interrupted: (x); nothing was loaded yet") != null);
+    aw.clearRetainingCapacity();
+    try explain(&aw.writer, error.AddressInUse, "", "/m");
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "already in use") != null);
+    aw.clearRetainingCapacity();
+    try explain(&aw.writer, error.SomeNewError, ": detail", "/m");
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "could not start: SomeNewError: detail; run `zn doctor`") != null);
+}
+
+test "listenInode handles short ports, lowercase hex and early lines" {
+    const tcp =
+        "  sl  local_address rem_address   st\n" ++
+        "   0: 0100007F:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 777 1\n" ++
+        "   1: 0100007F:1f90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 888 1\n";
+    try std.testing.expectEqualStrings("777", listenInode(tcp, 80).?); // zero-padded to 4 hex digits
+    try std.testing.expect(listenInode(tcp, 8080) == null); // /proc hex is uppercase
+    try std.testing.expect(listenInode("only one short line\n", 8080) == null);
+    try std.testing.expect(listenInode("0100007F:1F90 junk\n", 8080) == null); // no state field
+}
+
+test "freeRam parses MemAvailable and refuses garbage" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const free = freeRam(std.testing.io) orelse return error.SkipZigTest;
+    const gibibytes = gib(free);
+    try std.testing.expect(gibibytes >= 0 and gibibytes < 1e6);
+    try std.testing.expectEqual(@as(f64, 1), gib(Gib));
+    try std.testing.expectEqual(@as(f64, 0), gib(0));
+    try std.testing.expectEqual(@as(f64, 2.5), gib(2 * Gib + Gib / 2));
+}
+
+test "modelPresent accepts either marker file, and only those" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    try std.testing.expect(!modelPresent(io, root));
+    try tmp.dir.writeFile(io, .{ .sub_path = "manifest.json", .data = "{}" });
+    try std.testing.expect(modelPresent(io, root));
+}
+
+test "startupFailure: OOM advice needs a model present" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(std.testing.io, &buf)];
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "{}" });
+    // port 9: nothing listens there (port 0 would substring-match every listener's remote :0000)
+    try startupFailure(&aw.writer, std.testing.io, arena.allocator(), root, 9, error.OutOfMemory, " (12 GiB wanted)");
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "not enough RAM") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "(12 GiB wanted)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "zinc --lite") != null);
+}
+
 test "startupFailure: missing model is named before anything else" {
     var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer aw.deinit();

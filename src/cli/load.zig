@@ -33,6 +33,28 @@ pub fn modelName(dir: []const u8) []const u8 {
 test "model names from a directory" {
     try std.testing.expectEqualStrings("Qwen3.6-35B", modelName("/h/.cache/models--Qwen--Qwen3.6-35B/snapshots/abc123"));
     try std.testing.expectEqualStrings("tiny", modelName("/x/tiny/"));
+    try std.testing.expectEqualStrings("tiny", modelName("tiny"));
+    try std.testing.expectEqualStrings("b", modelName("/a/b//"));
+    try std.testing.expectEqualStrings("M-1", modelName("models--org--M-1"));
+    try std.testing.expectEqualStrings("", modelName("/"));
+}
+
+test "parseFormat: bits, ternary, group sizes, and refusals" {
+    const F = Format;
+    try std.testing.expectEqual(F{ .bits = 2, .levels = 3 }, parseFormat("t").?);
+    try std.testing.expectEqual(F{ .bits = 2, .levels = 4 }, parseFormat("2").?);
+    try std.testing.expectEqual(F{ .bits = 3, .levels = 8 }, parseFormat("3").?);
+    try std.testing.expectEqual(F{ .bits = 4, .levels = 16 }, parseFormat("4").?);
+    try std.testing.expectEqual(@as(u16, 128), parseFormat("4/128").?.group);
+    try std.testing.expectEqual(@as(u16, 256), parseFormat("t/256").?.group);
+    try std.testing.expectEqual(@as(u16, 64), parseFormat("3/64").?.group);
+    for ([_][]const u8{ "", "1", "5", "x", "tb", "4/0", "4/32", "4/512", "4/x", "4/", "/128", "4/128/junk", "4/128/" }) |s| {
+        try std.testing.expect(parseFormat(s) == null);
+    }
+    try std.testing.expectEqualStrings("ternary", name(.{ .bits = 2, .levels = 3 }));
+    try std.testing.expectEqualStrings("2-bit", name(.{ .bits = 2, .levels = 4 }));
+    try std.testing.expectEqualStrings("3-bit", name(.{ .bits = 3, .levels = 8 }));
+    try std.testing.expectEqualStrings("4-bit", name(.{ .bits = 4, .levels = 16 }));
 }
 
 pub fn defaultModelDir(io: std.Io, arena: std.mem.Allocator, home: []const u8) ![]const u8 {
@@ -157,6 +179,7 @@ test extractCodecs {
     ple_exact = true;
     defer ple_exact = false;
     try std.testing.expectEqualSlices(?rowq.Codec, &.{null}, extractCodecs(&b, ""));
+    try std.testing.expectEqualSlices(?rowq.Codec, &.{null}, extractCodecs(&b, "bogus")); // unparseable env: BF16 only, as bf16
 }
 
 /// Where `zn ple-extract` writes: ~/.zinc/cache/ple.
@@ -495,7 +518,10 @@ pub fn parseFormat(s: []const u8) ?Format {
         if (b < 2 or b > 4) return null;
         break :blk .{ .bits = b, .levels = @as(u8, 1) << @intCast(b) };
     };
-    if (it.next()) |g| f.group = std.fmt.parseInt(u16, g, 10) catch return null;
+    if (it.next()) |g| {
+        f.group = std.fmt.parseInt(u16, g, 10) catch return null;
+        if (it.next() != null) return null; // "4/128/junk" is not a format
+    }
     return if (f.valid()) f else null;
 }
 

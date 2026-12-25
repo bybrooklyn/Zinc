@@ -25,3 +25,17 @@ test "diag text carries no control bytes" {
     try std.testing.expect(std.mem.indexOfAny(u8, last, "\x1b\n") == null);
     try std.testing.expect(std.mem.startsWith(u8, last, "bad layer type 'a?[31m?zn serve"));
 }
+
+test "diag set keeps the last message and truncates overlong ones to the buffer" {
+    set("", .{});
+    try std.testing.expectEqualSlices(u8, "", last);
+    set("{s}:{d}", .{ "x", 42 });
+    try std.testing.expectEqualSlices(u8, "x:42", last);
+    // longer than the 256-byte buffer: bufPrint fails and last is the whole buffer
+    const big = try std.testing.allocator.alloc(u8, 300);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'a');
+    set("{s}", .{big});
+    try std.testing.expectEqual(@as(usize, 256), last.len);
+    try std.testing.expectEqual(@as(u8, 'a'), last[255]);
+}

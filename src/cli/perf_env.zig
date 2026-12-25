@@ -72,6 +72,10 @@ pub fn text(a: std.mem.Allocator, body: []const u8, key: []const u8) []const u8 
     var lines = std.mem.splitScalar(u8, body, '\n');
     while (lines.next()) |l| {
         if (!std.mem.startsWith(u8, l, key)) continue;
+        if (l.len > key.len) switch (l[key.len]) {
+            ':', ' ', '\t' => {},
+            else => continue,
+        }; // not a longer key sharing the prefix
         const c = std.mem.indexOfScalar(u8, l, ':') orelse continue;
         return a.dupe(u8, std.mem.trim(u8, l[c + 1 ..], " \t")) catch "";
     }
@@ -221,4 +225,35 @@ test "fields from proc text" {
     const top = topRss(a.allocator(), std.testing.io, 3);
     if (os.darwin) try std.testing.expect(top.len > 0 and top[0].rss_mib > 0 and top[0].name.len > 0);
     populate(try a.allocator().alloc(u8, 3 << 16));
+}
+
+test "field and text: line-start keys, first line wins, unparsable is 0" {
+    const t = "xMemTotal: 5\nMemTotal:\nMemTotal: 7\npswpin\t3\nNameX: nope\nName\t: proc\nmodel name\t: Ryzen 9: 7950X\n";
+    // a key mid-line does not count; the first line-start one does, even with no value
+    try std.testing.expectEqual(@as(u64, 0), field(t, "MemTotal:"));
+    try std.testing.expectEqual(@as(u64, 0), field("MemTotal: lots\nMemTotal: 7", "MemTotal:"));
+    try std.testing.expectEqual(@as(u64, 7), field("MemTotal: 7\nMemTotal: 9", "MemTotal:"));
+    try std.testing.expectEqual(@as(u64, 0), field(t, "SwapFree:"));
+    try std.testing.expectEqual(@as(u64, 0), field("", "MemTotal:"));
+    var a = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer a.deinit();
+    const al = a.allocator();
+    // a longer key sharing the prefix is skipped for the real line
+    try std.testing.expectEqualStrings("proc", text(al, t, "Name"));
+    // only the separator colon is cut: colons in the value stay
+    try std.testing.expectEqualStrings("Ryzen 9: 7950X", text(al, t, "model name"));
+    try std.testing.expectEqualStrings("", text(al, t, "Absent"));
+    try std.testing.expectEqualStrings("", text(al, "no colon here\n", "no"));
+}
+
+test "biggest: most RAM first, truncated to n" {
+    var procs = [_]Proc{ .{ .name = "small", .pid = 1, .rss_mib = 10 }, .{ .name = "big", .pid = 2, .rss_mib = 900 }, .{ .name = "mid", .pid = 3, .rss_mib = 100 } };
+    const top2 = biggest(&procs, 2);
+    try std.testing.expectEqual(@as(usize, 2), top2.len);
+    try std.testing.expectEqual(@as(u32, 2), top2[0].pid);
+    try std.testing.expectEqual(@as(u32, 3), top2[1].pid);
+    try std.testing.expectEqual(@as(usize, 3), biggest(&procs, 99).len); // n past the end: all of them
+    try std.testing.expectEqual(@as(usize, 0), biggest(&procs, 0).len);
+    var none: [0]Proc = .{};
+    try std.testing.expectEqual(@as(usize, 0), biggest(&none, 3).len);
 }

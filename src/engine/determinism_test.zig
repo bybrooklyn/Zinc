@@ -333,6 +333,23 @@ pub fn gap(p: []const f32, q: []const f32) [2]f64 {
     return .{ s / n_tok, w };
 }
 
+test "tokens are the same every run; gap with itself is zero and its worst diff is relative to p" {
+    const a = tokens();
+    try testing.expectEqualSlices(u32, &a, &tokens());
+    for (a) |t| try testing.expect(t < 320);
+    const p = try testing.allocator.alloc(f32, n_tok * 320);
+    defer testing.allocator.free(p);
+    @memset(p, 0);
+    try testing.expectEqual([2]f64{ 0, 0 }, gap(p, p));
+    const q = try testing.allocator.dupe(f32, p);
+    defer testing.allocator.free(q);
+    q[0] = 2;
+    const g = gap(p, q);
+    try testing.expect(g[0] > 0); // one position's distribution moved
+    try testing.expectEqual(@as(f64, 2), g[1]); // |0-2| / (1+|0|)
+    try testing.expect(@abs(gap(q, p)[1] - 2.0 / 3.0) < 1e-6); // |2-0| / (1+|2|), in f32
+}
+
 test "with cached experts decode is no further from the original experts than without" {
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;

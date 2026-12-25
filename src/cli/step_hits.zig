@@ -211,6 +211,114 @@ fn flagLatency(gpu: *Gpu, d: anytype, out: *std.Io.Writer) !void {
     try out.print("  launch to flag (median): handoff {d:.1} us, k_xroute {d:.1} us\n", .{ median(&t[0]), median(&t[1]) });
 }
 
+fn testXc(a: std.mem.Allocator, layers: usize, experts: usize, slot_of: []i32) !engine.xcache.XCache {
+    return .{
+        .gpa = a,
+        .gpu = undefined,
+        .layers = layers,
+        .experts = experts,
+        .hidden = 2048,
+        .inter = 512,
+        .quota = 0,
+        .slot_bytes = 0,
+        .pool = 0,
+        .stride = 0,
+        .region = .{ .gpa = a, .slab = 1 << 20 },
+        .s = .{ .layers = layers, .experts = experts, .o = .{}, .base = &.{}, .slot_of = slot_of, .owner = &.{}, .used = &.{}, .misses = &.{}, .cnt = &.{}, .at = &.{}, .cand = &.{}, .vic = &.{}, .vsc = &.{}, .vok = &.{} },
+        .lbp = &.{},
+        .table = 0,
+        .wts = 0,
+        .gu = 0,
+        .aq = 0,
+        .as = 0,
+        .yk = 0,
+        .yg = 0,
+        .xq = 0,
+        .xs = 0,
+        .mix = 0,
+        .rowbuf = &.{},
+        .k = @splat(null),
+    };
+}
+
+test "trace token at p=0 stamps only misses, at p=1 only hits, counters exact" {
+    const testing = std.testing;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const L = 2;
+    const E = 8;
+    const k = 2;
+    const slot = try a.alloc(i32, L * E);
+    @memset(slot, -1);
+    var xc = try testXc(a, L, E, slot);
+    var prng = std.Random.DefaultPrng.init(0x417);
+    const logits = try a.alloc(f32, L * E);
+    var tr: Trace = .{ .rnd = prng.random(), .logits = logits };
+    tr.token(&xc, k, 0, 0);
+    try testing.expectEqual(@as(u64, L * k), tr.uses);
+    try testing.expectEqual(@as(u64, 0), tr.hit);
+    try testing.expectEqual(@as(u64, L), tr.layers);
+    try testing.expectEqual(@as(u64, 0), tr.all);
+    for (logits) |v| try testing.expect(v <= 2 or v >= 4); // chosen experts are stamped >= 4, the rest stay in (-1, 1)
+    // all cached, p = 1: every pick a hit, every layer all-hit
+    for (slot) |*s| s.* = 0;
+    tr.uses = 0;
+    tr.hit = 0;
+    tr.layers = 0;
+    tr.all = 0;
+    tr.token(&xc, k, 1, 0);
+    try testing.expectEqual(@as(u64, L * k), tr.uses);
+    try testing.expectEqual(@as(u64, L * k), tr.hit);
+    try testing.expectEqual(@as(u64, L), tr.layers);
+    try testing.expectEqual(@as(u64, L), tr.all);
+    // allhit = 1 forces whole all-hit layers even when p = 0
+    for (slot) |*s| s.* = @as(i32, 3);
+    tr.uses = 0;
+    tr.hit = 0;
+    tr.layers = 0;
+    tr.all = 0;
+    tr.token(&xc, k, 0, 1);
+    try testing.expectEqual(@as(u64, L * k), tr.hit);
+    try testing.expectEqual(@as(u64, L), tr.all);
+}
+
+test "trace token: hit layer with mixed cache takes the all-hit share from allhit, counters stay consistent" {
+    const testing = std.testing;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const L = 4;
+    const E = 16;
+    const k = 3;
+    const slot = try a.alloc(i32, L * E);
+    for (slot, 0..) |*s, i| s.* = if (i % 2 == 0) 1 else -1; // half the experts cached
+    var xc = try testXc(a, L, E, slot);
+    var prng = std.Random.DefaultPrng.init(99);
+    const logits = try a.alloc(f32, L * E);
+    var tr: Trace = .{ .rnd = prng.random(), .logits = logits };
+    for (0..50) |_| tr.token(&xc, k, 0.5, 0);
+    try testing.expectEqual(@as(u64, 50 * L * k), tr.uses);
+    try testing.expectEqual(@as(u64, 50 * L), tr.layers);
+    try testing.expect(tr.hit <= tr.uses);
+    try testing.expect(tr.all <= tr.layers);
+    const rate = @as(f64, @floatFromInt(tr.hit)) / @as(f64, @floatFromInt(tr.uses));
+    try testing.expect(rate > 0.3 and rate < 0.7); // ~p, with the 64-try scan fallback absorbing misses
+    // the stamps: picked experts sit at >= 4, everything else in (-1, 1)
+    for (logits) |v| try testing.expect(v <= 2 or v >= 4);
+}
+
+test "hits median takes the middle element and sorts in place" {
+    const testing = std.testing;
+    var x = [_]f64{ 3, 1, 2 };
+    try testing.expectEqual(@as(f64, 2), median(&x));
+    try testing.expectEqualSlices(f64, &.{ 1, 2, 3 }, &x);
+    var y = [_]f64{ 9, 1, 5, 3 };
+    try testing.expectEqual(@as(f64, 5), median(&y)); // the upper middle, as every median here
+    var z = [_]f64{7};
+    try testing.expectEqual(@as(f64, 7), median(&z));
+}
+
 fn hal_sync(gpu: *Gpu) !void {
     try @import("../gpu/hal.zig").Backend.syncStream(gpu.stream);
 }

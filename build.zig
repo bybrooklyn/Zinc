@@ -210,9 +210,12 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
+    const vram_hold_tests = b.addTest(.{ .root_module = vram_hold.root_module, .test_runner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server } });
+    _ = &vram_hold_tests;
     const vram_hold_run = b.addRunArtifact(vram_hold);
     vram_hold_run.addPassthruArgs();
     b.step("vram-hold", "Hold all but N MB of VRAM (deterministic pressure): zig build vram-hold -- <free_mb> [secs]").dependOn(&vram_hold_run.step);
+    b.step("test-vram-hold", "The vram-hold tool's arithmetic tests (no GPU)").dependOn(&b.addRunArtifact(vram_hold_tests).step);
 
     const vram_frag = b.addExecutable(.{
         .name = "vram-frag",
@@ -224,9 +227,12 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
+    const vram_frag_tests = b.addTest(.{ .root_module = vram_frag.root_module, .test_runner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server } });
+    _ = &vram_frag_tests;
     const vram_frag_run = b.addRunArtifact(vram_frag);
     vram_frag_run.addPassthruArgs();
     b.step("vram-frag", "Fragment VRAM into holes, then try a grow: zig build vram-frag -- [hole_mb] [grow_mb] [count]").dependOn(&vram_frag_run.step);
+    b.step("test-vram-frag", "The vram-frag tool's arithmetic tests (no GPU)").dependOn(&b.addRunArtifact(vram_frag_tests).step);
     b.step("bench-vram-frag", "bench-vram-frag: run vram-frag (the GPU-visible alias)").dependOn(&vram_frag_run.step);
 
     const grammar_bench = b.addExecutable(.{
@@ -332,6 +338,20 @@ pub fn build(b: *std.Build) void {
     b.step("bench-weight-error", "Relative weight error of int8, int4, NVFP4 and SQ4 on checkpoint matrices").dependOn(&weight_error_run.step);
 
     const filters = b.option([]const []const u8, "test-filter", "Run only tests whose names contain this") orelse &.{};
+    // the vram tools' tests ride the unit tier too (same names, no GPU touched)
+    const vram_h = b.createModule(.{ .root_source_file = b.path("tools/vram_hold.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
+    const vram_f = b.createModule(.{ .root_source_file = b.path("tools/vram_frag.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
+    const vram_tests = b.addTest(.{ .name = "vram-tools", .filters = filters, .test_runner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server }, .root_module = b.createModule(.{
+        .root_source_file = b.path("src/vram_tools_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "vram_hold", .module = vram_h },
+            .{ .name = "vram_frag", .module = vram_f },
+            .{ .name = "zinc", .module = lib },
+        },
+    }) });
     // tiers (tools/test_runner/tiers.zig, docs/TESTING.md): one binary, the runner picks the tests
     const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server };
     const tests = b.addTest(.{ .root_module = lib, .filters = filters, .test_runner = runner });
@@ -347,7 +367,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "zinc", .module = lib }, .{ .name = "zn_exe", .module = exe_path.createModule() }, .{ .name = "debug_env", .module = debug_env } },
     }) });
-    const T = Tests{ .b = b, .lib = tests, .e2e = e2e, .ui = uipack_tests, .report = b.addExecutable(.{
+    const T = Tests{ .b = b, .lib = tests, .e2e = e2e, .ui = uipack_tests, .vram = &b.addRunArtifact(vram_tests).step, .report = b.addExecutable(.{
         .name = "test-report",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/test_runner/report.zig"),
@@ -458,6 +478,7 @@ const Tests = struct {
     lib: *std.Build.Step.Compile,
     e2e: *std.Build.Step.Compile,
     ui: *std.Build.Step,
+    vram: *std.Build.Step,
     report: *std.Build.Step.Compile,
 
     fn tier(t: Tests, name: []const u8, desc: []const u8, tiers: []const []const u8, with_e2e: bool) void {

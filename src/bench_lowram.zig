@@ -281,3 +281,16 @@ pub fn sleepUs(n: u64) void {
     var ts: std.c.timespec = .{ .sec = @intCast(n / 1_000_000), .nsec = @intCast((n % 1_000_000) * 1000) };
     _ = std.c.nanosleep(&ts, &ts);
 }
+
+test "bench-lowram sleepUs(0) returns at once" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (no nanosleep there)
+    const t0 = os.monoNs();
+    sleepUs(0);
+    // generous bound: it must not wait; a stuck nanosleep would hang the suite instead
+    try std.testing.expect(os.monoNs() - t0 < @as(u64, 1) << 31);
+}
+
+test "bench-lowram residentMiB of an empty mapping is 0" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (no mincore there)
+    try std.testing.expectEqual(@as(u64, 0), residentMiB(&.{}));
+}

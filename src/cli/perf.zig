@@ -270,6 +270,26 @@ test "arguments" {
     try std.testing.expectEqual(@as(usize, 8192), parse(&.{}).?.long);
 }
 
+test "arguments: boundaries, bad values, and --dry preserving explicit choices" {
+    try std.testing.expect(parse(&.{ "--long", "1" }) == null);
+    try std.testing.expectEqual(@as(usize, 2), parse(&.{ "--long", "2" }).?.long);
+    try std.testing.expect(parse(&.{ "--decode", "1" }) == null);
+    try std.testing.expectEqual(@as(usize, 2), parse(&.{ "--decode", "2" }).?.decode);
+    try std.testing.expect(parse(&.{"--model"}) == null); // a value flag with nothing after it
+    try std.testing.expect(parse(&.{ "--gpu", "bogus" }) == null);
+    const g = parse(&.{ "--gpu", "2" }).?;
+    try std.testing.expect(g.gpu.mode == .on and g.gpu.ordinal == 2);
+    try std.testing.expect(parse(&.{ "--max-load", "x" }) == null);
+    try std.testing.expectEqual(@as(f64, 2.5), parse(&.{ "--max-load", "2.5" }).?.limits.max_load);
+    try std.testing.expect(parse(&.{ "--spec", "-1" }) == null);
+    try std.testing.expectEqual(@as(usize, 0), parse(&.{ "--threads", "0" }).?.threads); // 0: the default, filled in later
+    // --dry fixes the defaults it owns (gpu off, experts none, short counts) but explicit values win
+    const d = parse(&.{ "--dry", "--long", "999", "--decode", "7", "--experts", "x.q4x" }).?;
+    try std.testing.expect(d.dry and d.gpu.mode == .off and d.long == 999 and d.decode == 7);
+    try std.testing.expectEqualStrings("x.q4x", d.experts.?);
+    try std.testing.expectEqualStrings("none", parse(&.{"--dry"}).?.experts.?);
+}
+
 test "bench model: an unknown flag names the flag, shows usage, exits nonzero" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();

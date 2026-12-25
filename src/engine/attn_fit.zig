@@ -96,13 +96,13 @@ pub var threads: usize = 16;
 pub fn plan(s: Shape, layers: usize, n: usize, more: usize, room: usize, min_room: usize, budget: usize) Plan {
     const a = 8 * s.gsz;
     const big = std.mem.alignForward(usize, n + more + room, a);
-    if (s.bytes(layers, big) <= budget) return .{ .cap = big, .layers = layers };
+    if (s.bytes(layers, big) <= budget) return .{ .cap = big, .layers = layers, .f8 = s.f8 };
     const cap = std.mem.alignForward(usize, n + more + @min(room, min_room), a);
     const most = std.mem.alignBackward(usize, s.maxTokens(layers, budget), a);
-    if (most >= cap and s.bytes(layers, most) <= budget) return .{ .cap = most, .layers = layers };
+    if (most >= cap and s.bytes(layers, most) <= budget) return .{ .cap = most, .layers = layers, .f8 = s.f8 };
     var l = layers;
     while (l > 0 and s.bytes(l, cap) > budget) l -= 1;
-    return .{ .cap = cap, .layers = l };
+    return .{ .cap = cap, .layers = l, .f8 = s.f8 };
 }
 
 const real: Shape = .{ .nkv = 2, .hd = 256, .D = 128, .gsz = 4 };
@@ -206,4 +206,69 @@ test "max context the mirror fits, 10 attention layers, trunk loaded" {
         std.debug.print("mirror max context, {s} ({d} MiB): bf16 {d}K, nvfp4 {d}K, nvfp4+fp8 keys {d}K tokens\n", .{ cd.name, budget / mib, k[0] / 1000, k[1] / 1000, k[2] / 1000 });
         try std.testing.expect(k[1] > 3 * k[0] and k[2] > k[1]);
     }
+}
+
+test "bytes is keysBytes plus whole-layer KV; plan edges and maxTokens at the fixed cost" {
+    var shapes = [_]Shape{ real, .{ .nkv = 2, .hd = 256, .D = 128, .gsz = 4, .nv4 = true }, .{ .nkv = 2, .hd = 256, .D = 128, .gsz = 4, .nv4 = true, .f8 = true }, .{ .nkv = 2, .hd = 256, .D = 128, .gsz = 4, .i8 = true }, .{ .nkv = 1, .hd = 64, .D = 48, .gsz = 8, .f8 = true } };
+    for (&shapes) |*s| for ([_]usize{ 0, 1, 3, 4, 4097 }) |cap| for ([_]usize{ 0, 1, 3 }) |layers| {
+        // the scores are shared: keysBytes carries them once, whole layers add only KV
+        try std.testing.expectEqual(keysBytes(s.*, layers, cap) + layers * 2 * cap * s.kvRow(), s.bytes(layers, cap));
+    };
+    // no layers: both accounts are the shared scores alone
+    try std.testing.expectEqual(@as(usize, 4096 / 4 * 4), real.bytes(0, 4096));
+    try std.testing.expectEqual(@as(usize, 0), real.bytes(0, 3)); // cap under one group: no scores yet
+    const s = real;
+    // a budget of exactly bytes(layers, big) fits whole, inclusions are <=
+    try std.testing.expectEqual(Plan{ .cap = 8128, .layers = 10 }, plan(s, 10, 4000, 1, 4096, 64, s.bytes(10, 8128)));
+    const under = plan(s, 10, 4000, 1, 4096, 64, s.bytes(10, 8128) - 1);
+    try std.testing.expect(under.cap < 8128 and under.layers == 10);
+    try std.testing.expect(s.bytes(under.layers, under.cap) <= s.bytes(10, 8128) - 1);
+    // nothing anywhere: the aligned minimum cap is still reported, with no layers
+    try std.testing.expectEqual(Plan{ .cap = 160, .layers = 0 }, plan(s, 3, 100, 1, 64, 32, 0));
+    try std.testing.expectEqual(Plan{ .cap = 160, .layers = 0 }, plan(s, 0, 100, 1, 64, 32, 0));
+    try std.testing.expectEqual(Plan{ .cap = 192, .layers = 0 }, plan(s, 0, 100, 1, 64, 32, 1 << 30)); // fits: the big cap
+    // zero tokens and zero room: cap 0, every layer (only their tails are paid for)
+    try std.testing.expectEqual(Plan{ .cap = 0, .layers = 3 }, plan(s, 3, 0, 0, 0, 0, 1 << 20));
+    // maxTokens: at or under the fixed per-layer tails (2 layers * D * 4) nothing fits
+    try std.testing.expectEqual(@as(usize, 0), s.maxTokens(2, 0));
+    try std.testing.expectEqual(@as(usize, 0), s.maxTokens(2, 1023));
+    try std.testing.expectEqual(@as(usize, 0), s.maxTokens(2, 1024));
+    try std.testing.expectEqual(@as(usize, 0), s.maxTokens(3, 3 * 128 * 4 + 100));
+    var prev: usize = 0;
+    for ([_]usize{ 0, 1024, 1536, 2048, 1 << 20, 12345678, 1 << 30 }) |budget| {
+        const mt = s.maxTokens(3, budget);
+        try std.testing.expect(mt >= prev); // monotone in the budget
+        prev = mt;
+        if (3 * 128 * 4 < budget) try std.testing.expect(s.bytes(3, mt) <= budget);
+        try std.testing.expect(s.bytes(3, mt + 8) > budget); // and eight more tokens do not fit
+    }
+}
+
+test "plan and planKeys report the shape's FP8 keys even when whole layers fit; prefer_keys and 0 threads" {
+    var s8 = real;
+    s8.f8 = true;
+    // all layers fit whole in FP8: the plan's keys are FP8, not f32
+    var p = plan(s8, 2, 100, 1, 64, 32, 1 << 30);
+    try std.testing.expect(p.f8 and p.layers == 2 and p.keys == 0 and p.cap == 192);
+    p = planKeys(s8, 2, 100, 1, 64, 32, 1 << 30);
+    try std.testing.expect(p.f8 and p.layers == 2 and p.keys == 0);
+    // a partial plan (one whole layer of two) reports FP8 too
+    p = plan(s8, 2, 100, 1, 64, 32, s8.bytes(1, 160) + 10);
+    try std.testing.expect(p.layers == 1 and p.f8);
+    const s = real;
+    const b48: usize = 850 << 20;
+    const t16 = threads;
+    const pk = prefer_keys;
+    defer threads = t16;
+    defer prefer_keys = pk;
+    threads = 16;
+    prefer_keys = false;
+    try std.testing.expectEqual(@as(usize, 0), planKeys(s, 10, 48 << 10, 1, 12 << 10, 1024, b48).keys);
+    prefer_keys = true; // keys-only layers priced free (tests): they win even at a short scan
+    p = planKeys(s, 10, 48 << 10, 1, 12 << 10, 1024, b48);
+    try std.testing.expect(p.keys > 0 and p.layers > 0 and p.layers + p.keys == 10);
+    prefer_keys = false;
+    threads = 0; // priced as one thread, never a division by zero
+    p = planKeys(s, 10, 48 << 10, 1, 12 << 10, 1024, b48);
+    try std.testing.expect(p.keys > 0 and p.layers + p.keys <= 10);
 }

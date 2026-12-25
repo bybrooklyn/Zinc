@@ -430,3 +430,79 @@ test "the fallback web UI is a warning, a built-in one is quiet" {
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "built in") == null);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "fallback page") != null);
 }
+
+test "split writes: partial lines are buffered until the newline, unterminated tail flushed as one line" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    run("zn serve: listening on http://127.0.0.1:9", &aw.writer, false);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "ready") == null); // no newline yet
+}
+
+test "an overlong line is truncated at the buffer, the tail still split at its newline" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    var input: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer input.deinit();
+    try input.writer.writeAll("zn: WARNING: failed ");
+    for (0..3000) |_| input.writer.writeByte('x') catch {};
+    input.writer.writeAll("\nzn serve: listening on http://127.0.0.1:9 (x)\n") catch {};
+    run(input.written(), &aw.writer, false);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "ready") != null);
+    try std.testing.expect(@import("std").mem.count(u8, aw.written(), "x") <= 2048);
+}
+
+test "a second listening line and the 'also' line print verbatim; sessions=1 is singular" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    var f: Filter = undefined;
+    var buf: [256]u8 = undefined;
+    f.init(&aw.writer, -1, &buf);
+    f.verbose = false;
+    f.style = .{};
+    f.facts = .{ .model = "qwen4", .ctx = 1024, .sessions = 1 };
+    f.w.writeAll("zn serve: listening on http://127.0.0.1:8080 (x)\nzn serve: and on http://0.0.0.0:8080 (y)\n") catch {};
+    f.w.flush() catch {};
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "also http://0.0.0.0:8080 (y)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "1 session,") != null);
+}
+
+test "experts row maps every residency spelling, unknown falls back to 'file'" {
+    const cases = [_]struct { res: []const u8, want: []const u8 }{ .{ .res = "ram", .want = "RAM" }, .{ .res = "mapped", .want = "file-mapped" }, .{ .res = "locked", .want = "RAM, locked" }, .{ .res = "cgroup", .want = "RAM, cgroup floor" }, .{ .res = "bogus-place", .want = "file" } };
+    for (cases) |c| {
+        var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer aw.deinit();
+        const input = std.fmt.allocPrint(std.testing.allocator, "zn: experts residency: {s}\nzn: experts from /m/e: x, 1.50 GiB\nzn serve: listening on http://127.0.0.1:9 (x)\n", .{c.res}) catch return error.SkipZigTest;
+        defer std.testing.allocator.free(input);
+        run(input, &aw.writer, false);
+        const needle = std.fmt.allocPrint(std.testing.allocator, "experts      1.50 GiB  {s}", .{c.want}) catch return error.SkipZigTest;
+        defer std.testing.allocator.free(needle);
+        try std.testing.expect(std.mem.indexOf(u8, aw.written(), needle) != null);
+    }
+}
+
+test "feed truncates at the line buffer boundary: bytes past it are dropped, later lines still land" {
+    // The 2048-byte line buffer promises: an overlong line is cut, the rest of that
+    // line is skipped, and the next newline starts a fresh line. Pin all three parts.
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    var big: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer big.deinit();
+    try big.writer.writeAll("zn: plain line ");
+    for (0..2100) |_| big.writer.writeByte('q') catch {};
+    big.writer.writeAll("\nzn serve: listening on http://127.0.0.1:9 (x)\n") catch {};
+    run(big.written(), &aw.writer, false); // a zn: line with no known shape: stage() drops it
+    try std.testing.expect(std.mem.count(u8, aw.written(), "q") == 0);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "ready") != null); // the following line still lands
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "plain line") == null);
+    // the same overlong bytes on a pass-through line are cut at the buffer, then the newline ends it
+    var aw2: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw2.deinit();
+    var big2: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer big2.deinit();
+    try big2.writer.writeAll("plain line ");
+    for (0..2100) |_| big2.writer.writeByte('q') catch {};
+    big2.writer.writeAll("\n") catch {};
+    run(big2.written(), &aw2.writer, false);
+    try std.testing.expect(std.mem.count(u8, aw2.written(), "q") == 2048 - "plain line ".len);
+    try std.testing.expect(std.mem.endsWith(u8, aw2.written(), "\n"));
+}

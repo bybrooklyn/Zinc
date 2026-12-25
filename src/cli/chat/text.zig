@@ -341,3 +341,40 @@ test "safe drops whole colour, cursor and OSC sequences and bidi controls" {
     try out.writer.print("{f}", .{safe("a\x1b]52;c;never ends")});
     try std.testing.expectEqualStrings("a", out.written());
 }
+
+test "width and navigation at the boundaries" {
+    // empty and invalid bytes: width 0, invalid bytes count 1 each
+    try std.testing.expectEqual(@as(usize, 0), width(""));
+    try std.testing.expectEqual(@as(usize, 2), width("\xff\x80"));
+    try std.testing.expectEqual(@as(usize, 1), seqWidth("\xff"));
+    // sequence lengths, stray continuations and bad leads are 1
+    for ([_]struct { b: u8, n: usize }{ .{ .b = 0x00, .n = 1 }, .{ .b = 0x7f, .n = 1 }, .{ .b = 0xc2, .n = 2 }, .{ .b = 0xe0, .n = 3 }, .{ .b = 0xf0, .n = 4 }, .{ .b = 0x80, .n = 1 }, .{ .b = 0xff, .n = 1 } }) |c|
+        try std.testing.expectEqual(c.n, seqLen(c.b));
+    // C1 second bytes are exactly U+0080..U+009F
+    try std.testing.expect(!c1(0x7f) and c1(0x80) and c1(0x9f) and !c1(0xa0));
+    // codepoint widths at the range edges
+    try std.testing.expectEqual(@as(usize, 0), cpWidth(0x1f));
+    try std.testing.expectEqual(@as(usize, 1), cpWidth(0x20));
+    try std.testing.expectEqual(@as(usize, 0), cpWidth(0x7f));
+    try std.testing.expectEqual(@as(usize, 0), cpWidth(0x300));
+    try std.testing.expectEqual(@as(usize, 0), cpWidth(0x36f));
+    try std.testing.expectEqual(@as(usize, 1), cpWidth(0x370));
+    try std.testing.expectEqual(@as(usize, 0), cpWidth(0x200b));
+    try std.testing.expectEqual(@as(usize, 0), cpWidth(0xfe0f));
+    try std.testing.expectEqual(@as(usize, 2), cpWidth(0x1100));
+    try std.testing.expectEqual(@as(usize, 2), cpWidth(0x115f));
+    try std.testing.expectEqual(@as(usize, 2), cpWidth(0x1f600));
+    try std.testing.expectEqual(@as(usize, 2), cpWidth(0x20000));
+    // incomplete tails: empty, all-incomplete, a complete 4-byte emoji
+    try std.testing.expectEqualStrings("", completePrefix(""));
+    try std.testing.expectEqualStrings("", completePrefix("\xf0\x9f\x99"));
+    try std.testing.expectEqualStrings("ab", completePrefix("ab\xf0\x9f"));
+    try std.testing.expectEqualStrings("ab\xf0\x9f\x99\x82", completePrefix("ab\xf0\x9f\x99\x82"));
+    // prev/next at the ends and mid-sequence
+    try std.testing.expectEqual(@as(usize, 0), prev("abc", 0));
+    try std.testing.expectEqual(@as(usize, 0), prev("", 0));
+    try std.testing.expectEqual(@as(usize, 0), next("", 0));
+    try std.testing.expectEqual(@as(usize, 1), next("a", 1));
+    try std.testing.expectEqual(@as(usize, 1), next("\xffa", 0));
+    try std.testing.expectEqual(@as(usize, 2), prev("\xc3\xa9\xc3\xa9", 3));
+}

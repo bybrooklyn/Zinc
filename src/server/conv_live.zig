@@ -17,6 +17,63 @@ pub const Live = struct {
     fn is(l: *const Live, id: []const u8) bool {
         return l.used and std.mem.eql(u8, l.id[0..l.len], id);
     }
+
+    test "live: claim rejects over-long ids, a second claim waits for finish, all 32 busy is null" {
+        var over: [65]u8 = @splat('x');
+        try std.testing.expect(claim(&over) == null);
+        try std.testing.expect(!running(&over));
+        try std.testing.expect(!stop(&over) and !answerNow(&over));
+        const ids = [_][]const u8{ "L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "LA", "LB", "LC", "LD", "LE", "LF", "LG", "LH", "LI", "LJ", "LK", "LL", "LM", "LN", "LO", "LP", "LQ", "LR", "LS", "LT", "LU", "LV" };
+        for (ids) |id| try std.testing.expect(claim(id) != null);
+        try std.testing.expect(claim("extra") == null); // all 32 slots busy
+        try std.testing.expect(claim("L0") == null); // and L0 is running
+        for (ids) |id| finish(livesById(id));
+        try std.testing.expect(claim("extra") != null);
+        finish(livesById("extra"));
+    }
+
+    fn livesById(id: []const u8) *Live {
+        for (&lives) |*l| if (l.is(id)) return l;
+        unreachable;
+    }
+
+    test "live: follow returns at once when the reader bails, and a reader holds the buffer past finish" {
+        const a = claim("c9").?;
+        defer finish(a);
+        append(a, "data: held\n\n");
+        const Bail = struct {
+            fn w(_: *std.ArrayList(u8), _: []const u8) bool {
+                return false; // the client is gone
+            }
+        };
+        var sink: std.ArrayList(u8) = .empty;
+        defer sink.deinit(std.testing.allocator);
+        // the turn is still running, but the reader stopped reading: follow must not hang
+        try std.testing.expect(follow("c9", &sink, Bail.w));
+        // finish while a reader is attached: the slot (and its buffer) survive until it leaves
+        const R = struct {
+            fn w(out: *std.ArrayList(u8), d: []const u8) bool {
+                out.appendSlice(std.testing.allocator, d) catch return false;
+                return true;
+            }
+            fn run(id: []const u8, out: *std.ArrayList(u8), got_in: *std.atomic.Value(bool)) void {
+                got_in.store(follow(id, out, w), .release);
+            }
+        };
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(std.testing.allocator);
+        var got: std.atomic.Value(bool) = .init(false);
+        const t = try std.Thread.spawn(.{}, R.run, .{ "c9", &out, &got });
+        var ts: libc.timespec = .{ .sec = 0, .nsec = 100 * std.time.ns_per_ms };
+        _ = libc.nanosleep(&ts, null);
+        finish(a);
+        t.join();
+        try std.testing.expect(got.load(.acquire));
+        try std.testing.expectEqualStrings("data: held\n\n", out.items);
+        finish(a); // the reader left: now the slot is freed
+        try std.testing.expect(claim("c9") != null);
+        finish(livesById("c9"));
+    }
 };
 
 const gpa = std.heap.c_allocator;

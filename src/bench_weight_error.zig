@@ -117,3 +117,26 @@ pub fn main(init: std.process.Init) !u8 {
     }
     return 0;
 }
+
+test "bench-weight-error --formats filter selects by name, sq4 by prefix" {
+    const t = std.testing;
+    // Absent filter: every format runs.
+    for (std.enums.values(we.Format)) |f| try t.expect(selected(null, f));
+    // Exact names for the non-sq4 formats; "sq4" is a prefix pick for all SQ4 variants.
+    try t.expect(selected("int8", .int8));
+    try t.expect(!selected("int8", .int4));
+    try t.expect(selected("int4,nvfp4", .int4));
+    try t.expect(selected("int4,nvfp4", .nvfp4));
+    try t.expect(!selected("int4,nvfp4", .int8));
+    for ([_]we.Format{ .sq4_g8a1s1, .sq4_g8a1s1_h512, .sq4_g8a2s2, .sq4_g8a2s2_h512 }) |f| {
+        try t.expect(selected("sq4", f));
+        try t.expect(selected("sq4_g8a1s1", f)); // prefix: still every sq4 variant
+        try t.expect(!selected("int8", f));
+    }
+    // Unknown, empty and near-miss tokens select nothing (no trimming, no substrings).
+    try t.expect(!selected("", .int8));
+    try t.expect(!selected("int", .int8));
+    try t.expect(!selected("int88", .int8));
+    try t.expect(!selected(" int8", .int8));
+    try t.expect(!selected("INT8", .int8));
+}

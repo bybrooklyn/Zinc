@@ -691,3 +691,94 @@ test "a store that does not wait for the drive writes the same, and settles afte
 test {
     _ = @import("conv_store_test.zig");
 }
+
+test "store: validId bounds and utf8Cut never splits a character" {
+    try std.testing.expectEqual(@as(usize, 0), utf8Cut("abc", 0));
+    try std.testing.expectEqual(@as(usize, 0), utf8Cut("", 0));
+    try std.testing.expectEqual(@as(usize, 3), utf8Cut("abc", 99));
+    try std.testing.expectEqual(@as(usize, 2), utf8Cut("abc", 2));
+    const e = "a\u{00e9}z"; // a + 2-byte é + z
+    try std.testing.expectEqual(@as(usize, 1), utf8Cut(e, 2));
+    try std.testing.expectEqual(@as(usize, 3), utf8Cut(e, 3));
+    try std.testing.expectEqual(@as(usize, 4), utf8Cut(e, 4));
+    try std.testing.expect(validId("a"));
+    try std.testing.expect(validId("-_9Zz"));
+    var long: [64]u8 = @splat('a');
+    try std.testing.expect(validId(&long)); // exactly 64 is in
+    var v65: [65]u8 = @splat('a');
+    try std.testing.expect(!validId(&v65));
+    try std.testing.expect(!validId(""));
+    for ([_][]const u8{ "../x", "a/b", "a.b", "a\\b", "a b", "a\x00b" }) |bad|
+        try std.testing.expect(!validId(bad));
+}
+
+test "store: replay skips junk, replaces in place, uncompact keeps the largest hold" {
+    const gpa = std.testing.allocator;
+    var c: Conv = .{ .arena = .init(gpa), .id = "x" };
+    defer c.deinit();
+    const a = c.a();
+    try replay(&c, "{\"t\":\"conv\",\"id\":\"x\",\"created\":10,\"title\":\"First\"}\n" ++
+        "garbage line\n[1,2]\n{\"no_t\":1}\n{\"t\":\"bogus\",\"title\":\"Nope\"}\n" ++
+        "{\"t\":\"msg\",\"msg\":{\"role\":\"user\",\"content\":\"no id\"}}\n" ++
+        "{\"t\":\"msg\",\"msg\":{\"id\":\"m1\",\"role\":\"user\",\"content\":\"one\",\"time\":20}}\n" ++
+        "{\"t\":\"msg\",\"msg\":{\"id\":\"m2\",\"role\":\"user\",\"content\":\"two\"}}\n" ++
+        "{\"t\":\"msg\",\"msg\":{\"id\":\"m1\",\"role\":\"user\",\"content\":\"uno\",\"time\":30}}\n" ++
+        "{\"t\":\"drop\",\"id\":\"ghost\"}\n" ++
+        "{\"t\":\"compact\",\"rec\":{\"id\":\"k1\",\"through\":\"m1\"}}\n" ++
+        "{\"t\":\"compact\",\"rec\":{\"id\":\"k2\",\"through\":\"m2\"}}\n" ++
+        "{\"t\":\"uncompact\",\"id\":\"k1\",\"hold_until\":5000}\n" ++
+        "{\"t\":\"uncompact\",\"id\":\"k2\",\"hold_until\":3000}\n" ++
+        "{\"t\":\"uncompact\",\"id\":\"k2\",\"hold_until\":-7}\n" ++
+        "{\"t\":\"title\"}\n");
+    _ = a;
+    try std.testing.expectEqualStrings("First", c.title); // title record without a title keeps it
+    try std.testing.expectEqual(@as(i64, 10), c.created);
+    try std.testing.expectEqual(@as(i64, 30), c.updated);
+    try std.testing.expectEqual(@as(usize, 2), c.msgs.items.len);
+    try std.testing.expectEqualStrings("uno", str(c.msgs.items[0].object, "content").?); // replaced, order kept
+    try std.testing.expectEqualStrings("two", str(c.msgs.items[1].object, "content").?);
+    try std.testing.expectEqual(@as(usize, 5000), c.hold_until); // max, never lowered
+    try std.testing.expectEqual(@as(usize, 0), c.compactions.items.len);
+}
+
+test "store: putCompaction is a compare-and-set on the active compaction" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = .{ .io = io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/conv", .{tmp.sub_path}) };
+    try std.testing.expectError(error.NotFound, s.putMsg(a, "missing1", try message(a, "m1", "user", "x")));
+    try std.testing.expectError(error.NotFound, s.delete(a, "missing1"));
+    const id = try s.create(a, "t");
+    try s.putMsg(a, id, try message(a, "m1", "user", "one"));
+    try s.putMsg(a, id, try message(a, "m2", "user", "two"));
+    const rec = struct {
+        fn v(al: std.mem.Allocator, json: []const u8) !Value {
+            return std.json.parseFromSliceLeaky(Value, al, json, .{});
+        }
+    };
+    // every malformed shape is Stale, before any file access
+    try std.testing.expectError(error.Stale, s.putCompaction(a, id, .{ .string = "x" }));
+    try std.testing.expectError(error.Stale, s.putCompaction(a, id, try rec.v(a, "{\"through\":\"m1\"}")));
+    try std.testing.expectError(error.Stale, s.putCompaction(a, id, try rec.v(a, "{\"base\":\"\"}")));
+    try std.testing.expectError(error.Stale, s.putCompaction(a, id, try rec.v(a, "{\"base\":\"\",\"through\":\"\"}")));
+    // through must name a stored message
+    try std.testing.expectError(error.Stale, s.putCompaction(a, id, try rec.v(a, "{\"id\":\"k1\",\"base\":\"\",\"through\":\"ghost\"}")));
+    try s.putCompaction(a, id, try rec.v(a, "{\"id\":\"k1\",\"base\":\"\",\"through\":\"m1\"}"));
+    var c = try s.load(gpa, id);
+    defer c.deinit();
+    try std.testing.expectEqual(@as(usize, 1), c.compactions.items.len); // survived the round trip
+    // base "" is stale now that k1 is active; k1 as base goes through
+    try std.testing.expectError(error.Stale, s.putCompaction(a, id, try rec.v(a, "{\"id\":\"k2\",\"base\":\"\",\"through\":\"m2\"}")));
+    try s.putCompaction(a, id, try rec.v(a, "{\"id\":\"k2\",\"base\":\"k1\",\"through\":\"m2\"}"));
+    // rewinding k2 (keeping a hold) re-exposes k1, so base k1 is live again
+    try s.rewindCompactionHold(a, id, "k2", 9000);
+    var d = try s.load(gpa, id);
+    defer d.deinit();
+    try std.testing.expectEqual(@as(usize, 9000), d.hold_until);
+    try std.testing.expectEqual(@as(usize, 1), d.compactions.items.len);
+    try std.testing.expectEqualStrings("k1", str(d.compactions.items[0].object, "id").?);
+}

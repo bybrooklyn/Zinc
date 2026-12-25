@@ -48,3 +48,25 @@ fn willneedOn() bool {
 fn gib(b: u64) f64 {
     return @as(f64, @floatFromInt(b)) / (1 << 30);
 }
+
+test "willneedOn: ZINC_XTIER_WILLNEED=0 is off, any other value on, unset on" {
+    const t = std.testing;
+    const env = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    var prev_buf: [512]u8 = undefined;
+    const prev: ?[:0]const u8 = if (std.c.getenv("ZINC_XTIER_WILLNEED")) |p| std.fmt.bufPrintSentinel(&prev_buf, "{s}", .{std.mem.span(p)}, 0) catch null else null;
+    defer _ = if (prev) |v| env.setenv("ZINC_XTIER_WILLNEED", v.ptr, 1) else env.unsetenv("ZINC_XTIER_WILLNEED");
+    _ = env.unsetenv("ZINC_XTIER_WILLNEED");
+    try t.expect(willneedOn());
+    _ = env.setenv("ZINC_XTIER_WILLNEED", "0", 1);
+    try t.expect(!willneedOn());
+    _ = env.setenv("ZINC_XTIER_WILLNEED", "1", 1);
+    try t.expect(willneedOn());
+    _ = env.setenv("ZINC_XTIER_WILLNEED", "anything", 1);
+    try t.expect(willneedOn());
+    try t.expectEqual(@as(f64, 0), gib(0));
+    try t.expectEqual(@as(f64, 1), gib(1 << 30));
+    try t.expectEqual(@as(f64, 1.5), gib(3 << 29));
+}

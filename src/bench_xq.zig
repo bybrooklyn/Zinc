@@ -95,6 +95,33 @@ fn acts(gpa: std.mem.Allocator, x: []const f32, n: usize, w: []const f32, h: []f
 
 const lm8 = gg.lm8;
 const lm16 = gg.lm16;
+
+test "bench-xq uniform level tables: symmetric, odd counts, unit endpoints" {
+    const t = std.testing;
+    // The RTN uniform grids hold exactly 2^bits levels, symmetric integer steps,
+    // none of them zero (the zero point is the separate asym variant's job).
+    try t.expectEqual(@as(usize, 8), uni8.len);
+    for (uni8, 0..) |v, i| {
+        try t.expectEqual(@as(f32, -@as(f32, @floatFromInt(7 - 2 * @as(i32, @intCast(i))))), v);
+        try t.expect(v != 0);
+    }
+    try t.expectEqual(@as(usize, 16), uni16.len);
+    for (uni16, 0..) |v, i| {
+        try t.expectEqual(@as(f32, -@as(f32, @floatFromInt(15 - 2 * @as(i32, @intCast(i))))), v);
+        try t.expect(v != 0);
+    }
+    // The LUT grids are the other prototype's levels: same counts, sorted, unit max.
+    for ([_][]const f32{ &lm8, &lm16 }) |lv| {
+        try t.expect(lv.len == 8 or lv.len == 16);
+        for (lv[1..], lv[0 .. lv.len - 1]) |a, b| try t.expect(a > b);
+        try t.expect(@abs(lv[lv.len - 1]) > 1); // fitGroup normalizes by this endpoint
+        try t.expectApproxEqAbs(lv[0], -lv[lv.len - 1], 1e-6);
+    }
+    // bpw tables stay aligned with the variant enum they index.
+    try t.expectEqual(nv, labels.len);
+    try t.expectEqual(nv, bpw[0].len);
+    try t.expectEqual(nv, bpw[1].len);
+}
 const uni8 = [_]f32{ -7, -5, -3, -1, 1, 3, 5, 7 };
 const uni16 = [_]f32{ -15, -13, -11, -9, -7, -5, -3, -1, 1, 3, 5, 7, 9, 11, 13, 15 };
 

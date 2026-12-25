@@ -128,6 +128,32 @@ test "dataBytes is the largest lowered projection, not twice it" {
     try std.testing.expectEqual(@as(usize, E * 2 * I * H * 3 / 4), most); // q6 (from q8s): three quarters of a byte a weight
 }
 
+test "lower steps each format down one rung (bp2 has none); done and sample bookkeep a resume" {
+    try std.testing.expectEqual(Kind.bp2, lower(.bp3).?);
+    try std.testing.expectEqual(Kind.bp2, lower(.tcq3).?);
+    try std.testing.expectEqual(Kind.bp3, lower(.q4).?);
+    try std.testing.expectEqual(Kind.q4, lower(.q8).?);
+    try std.testing.expect(lower(.bp2) == null);
+    for (Kind.all) |k| { // every rung in Kind.all is reachable and strictly lower
+        if (lower(k)) |t| try std.testing.expect(t.bits() < k.bits() or (k == .tcq3 and t == .bp2));
+    }
+    var entries = [_]xa.Sens.Entry{.{ .layer = 2, .down = true, .to = .bp2, .kl = 0.1 }};
+    try std.testing.expect(!done(&.{}, 2, true));
+    try std.testing.expect(done(&entries, 2, true));
+    try std.testing.expect(!done(&entries, 2, false));
+    try std.testing.expect(!done(&entries, 3, true));
+    entries[0].layer = 3;
+    try std.testing.expect(done(&entries, 3, true));
+    try std.testing.expectEqual(sample(""), sample(""));
+    try std.testing.expectEqual(sample("short"), sample("short"));
+    try std.testing.expect(sample("short") != sample("shorx"));
+    var a: [8192]u8 = @splat('a');
+    var b = a;
+    b[5000] = 'b'; // inside a 4 KiB span: the sampled hash must move
+    try std.testing.expect(sample(&a) != sample(&b));
+    try std.testing.expect(sample(&a) != sample(a[0..4096]));
+}
+
 /// The header and 64 spans of 4 KiB spread over the file.
 fn sample(b: []const u8) u64 {
     var h = std.hash.Wyhash.init(b.len);

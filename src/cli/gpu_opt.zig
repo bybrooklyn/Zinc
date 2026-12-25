@@ -192,6 +192,27 @@ pub fn retryPending() bool {
     return true;
 }
 
+test "Spec.parse: auto, off, pinned ordinals, and refusals" {
+    try std.testing.expectEqual(Spec{}, Spec.parse("auto").?);
+    try std.testing.expectEqual(Spec{ .mode = .off }, Spec.parse("off").?);
+    try std.testing.expectEqual(Spec{ .mode = .on, .ordinal = 0 }, Spec.parse("0").?);
+    try std.testing.expectEqual(Spec{ .mode = .on, .ordinal = 2 }, Spec.parse("2").?);
+    try std.testing.expect(Spec.parse("bogus") == null);
+    try std.testing.expect(Spec.parse("") == null);
+    try std.testing.expect(Spec.parse("-1") != null); // a negative ordinal parses; Gpu.init refuses it
+    try std.testing.expect(Spec.parse("1x") == null);
+}
+
+test "retryPending with nothing pending reports the trunk resident" {
+    const saved = .{ pending, pending_gpu, pending_model, pending_out };
+    defer pending, pending_gpu, pending_model, pending_out = saved;
+    pending = .{};
+    pending_gpu = null;
+    pending_model = null;
+    pending_out = null;
+    try std.testing.expect(retryPending());
+}
+
 test "trunk released: the budget re-split is wired in setup (no skipped matrices)" {
     const src = @embedFile("gpu_opt.zig");
     try std.testing.expect(std.mem.indexOf(u8, src, "trunkReleased(out, model)") != null);

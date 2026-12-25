@@ -1037,6 +1037,202 @@ test "top5 and the comparison's top-5 counts" {
     try std.testing.expectApproxEqAbs(@as(f64, 0.8), s.top5_overlap, 1e-12);
 }
 
+test "bad usage prints once; run rejects bad numbers and flags before loading" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    try std.testing.expectEqual(@as(u8, 1), try bad(&out.writer));
+    try std.testing.expectEqualStrings(usage, out.written());
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const cases = [_][]const []const u8{
+        &.{ "--tokens", "x" },
+        &.{ "--tokens", "1" },
+        &.{ "--batch", "0" },
+        &.{ "--batch", "257" },
+        &.{ "--window", "1", "--texts", "d", "--save-topk", "o" },
+        &.{"--model"},
+    };
+    for (cases) |args| {
+        out.clearRetainingCapacity();
+        try std.testing.expectEqual(@as(u8, 1), try run(std.testing.io, a, arena.allocator(), args, &out.writer));
+    }
+    out.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(u8, 1), try run(std.testing.io, a, arena.allocator(), &.{ "--bogus", "x" }, &out.writer));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "unknown flag '--bogus'") != null);
+}
+
+test "setEnvPair ignores malformed and oversized specs; empty value unsets" {
+    const a = std.testing.allocator;
+    defer _ = setEnvPair("ZINC_KLD_EDGE=<unset>");
+    setEnvPair("ZINC_KLD_EDGE=first");
+    setEnvPair(null);
+    setEnvPair("NOEQUALS");
+    setEnvPair("=v");
+    try std.testing.expectEqualStrings("first", std.mem.span(std.c.getenv("ZINC_KLD_EDGE").?));
+    // a value with '=' keeps everything after the first one
+    setEnvPair("ZINC_KLD_EDGE=a=b");
+    try std.testing.expectEqualStrings("a=b", std.mem.span(std.c.getenv("ZINC_KLD_EDGE").?));
+    // 512 value bytes do not fit beside the NUL: refused, not truncated and set
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const big = try al.alloc(u8, 512);
+    @memset(big, 'x');
+    setEnvPair(try std.fmt.allocPrint(al, "ZINC_KLD_EDGE={s}", .{big}));
+    try std.testing.expectEqualStrings("a=b", std.mem.span(std.c.getenv("ZINC_KLD_EDGE").?));
+    // a 128-byte name does not fit beside the NUL either
+    const name = try al.alloc(u8, 128);
+    @memset(name, 'Z');
+    setEnvPair(try std.fmt.allocPrint(al, "{s}=v", .{name}));
+    try std.testing.expect(std.c.getenv(try al.dupeSentinel(u8, name, 0)) == null);
+    // both halves at their max-1 fit and set
+    const name127 = name[0..127];
+    setEnvPair(try std.fmt.allocPrint(al, "{s}=v", .{name127}));
+    const unset127 = try std.fmt.allocPrint(al, "{s}=<unset>", .{name127});
+    defer _ = setEnvPair(unset127);
+    try std.testing.expectEqualStrings("v", std.mem.span(std.c.getenv(try al.dupeSentinel(u8, name127, 0)).?));
+    setEnvPair("ZINC_KLD_EDGE=");
+    try std.testing.expect(std.c.getenv("ZINC_KLD_EDGE") == null);
+}
+
+test "refIds rejects short, mismatched, truncated and overflow refs; skip shrinks rows" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    // a valid ref: 4 tokens, vocab 3, three all-zero logit rows (ppl = vocab)
+    const mk = struct {
+        fn f(al2: std.mem.Allocator, tokens: u32, vocab: u32, fp: u64, rows: usize) ![]u8 {
+            var buf = try al2.alloc(u8, @sizeOf(Header) + tokens * 4 + rows * vocab * 4);
+            const h: Header = .{ .tokens = tokens, .vocab = vocab, .fingerprint = fp };
+            @memcpy(buf[0..@sizeOf(Header)], std.mem.asBytes(&h));
+            @memset(buf[@sizeOf(Header) .. @sizeOf(Header) + tokens * 4], 0);
+            @memset(buf[@sizeOf(Header) + tokens * 4 ..], 0);
+            return buf;
+        }
+    }.f;
+    const valid = try mk(al, 4, 3, 7, 3);
+    try std.testing.expectEqual(@as(usize, 4), refIds(valid, 3, 7).?.len);
+    try std.testing.expectApproxEqAbs(@as(f64, 3), refPplOf(valid, 3, 7).?, 1e-12);
+    try std.testing.expect(refIds(valid[0..10], 3, 7) == null);
+    try std.testing.expect(refIds(valid, 4, 7) == null);
+    try std.testing.expect(refIds(valid, 3, 8) == null);
+    try std.testing.expect(refIds(valid[0 .. valid.len - 4], 3, 7) == null);
+    const extra = try al.alloc(u8, valid.len + 1);
+    @memcpy(extra[0..valid.len], valid);
+    extra[valid.len] = 0;
+    try std.testing.expect(refIds(extra, 3, 7) == null);
+    const muts = [_]struct { field: []const u8, val: u64 }{
+        .{ .field = "magic", .val = 'X' },
+        .{ .field = "version", .val = 2 },
+        .{ .field = "tokens", .val = 1 },
+    };
+    for (muts) |m| {
+        const mbuf = try al.dupe(u8, valid);
+        if (std.mem.eql(u8, m.field, "magic")) {
+            mbuf[0] = @intCast(m.val);
+        } else if (std.mem.eql(u8, m.field, "version")) {
+            std.mem.writeInt(u32, mbuf[@offsetOf(Header, "version")..][0..4], @intCast(m.val), .little);
+        } else {
+            std.mem.writeInt(u32, mbuf[@offsetOf(Header, "tokens")..][0..4], @intCast(m.val), .little);
+        }
+        try std.testing.expect(refIds(mbuf, 3, 7) == null);
+    }
+    // a header claiming maxInt tokens in a header-only file: null, no wrap into a match
+    var hb: [@sizeOf(Header)]u8 = undefined;
+    const hh: Header = .{ .tokens = std.math.maxInt(u32), .vocab = 3, .fingerprint = 7 };
+    @memcpy(&hb, std.mem.asBytes(&hh));
+    try std.testing.expect(refIds(&hb, 3, 7) == null);
+    // --skip: only the rows after the skipped context are in the file
+    defer skip = 0;
+    skip = 1;
+    const skipped = try mk(al, 4, 3, 7, 2);
+    try std.testing.expect(refIds(skipped, 3, 7) != null);
+    try std.testing.expectApproxEqAbs(@as(f64, 3), refPplOf(skipped, 3, 7).?, 1e-12);
+    try std.testing.expect(refIds(valid, 3, 7) == null); // full-length file under --skip
+    skip = 3;
+    try std.testing.expect(refIds(skipped, 3, 7) == null); // fewer than skip+2 tokens
+}
+
+test "bucketOf boundaries; Result buckets, nonfinite, empty summaries and merge" {
+    const a = std.testing.allocator;
+    try std.testing.expectEqual(@as(?usize, 0), bucketOf(0));
+    try std.testing.expectEqual(@as(?usize, 0), bucketOf(1023));
+    try std.testing.expectEqual(@as(?usize, 1), bucketOf(1024));
+    try std.testing.expectEqual(@as(?usize, 1), bucketOf(4095));
+    try std.testing.expectEqual(@as(?usize, 2), bucketOf(4096));
+    try std.testing.expectEqual(@as(?usize, 2), bucketOf(16383));
+    try std.testing.expectEqual(@as(?usize, 3), bucketOf(16384));
+    try std.testing.expectEqual(@as(?usize, null), bucketOf(std.math.maxInt(usize)));
+    var empty: Result = .{};
+    defer empty.deinit(a);
+    try std.testing.expectEqual(@as(f64, 0), empty.refPpl());
+    try std.testing.expectEqual(@as(usize, 0), empty.summary().positions);
+    for (empty.bucketSummaries()) |s| try std.testing.expectEqual(@as(usize, 0), s.positions);
+    const x = [_]f32{ 0.1, 5, -1, 3, 9, 2, 7, 4 };
+    var r: Result = .{};
+    defer r.deinit(a);
+    try r.addAt(a, &x, &x, 1, 0);
+    var bad_got = x;
+    bad_got[0] = std.math.nan(f32);
+    try r.addAt(a, &x, &bad_got, 1, 1024);
+    try std.testing.expectEqual(@as(usize, 1), r.nonfinite);
+    const bs = r.bucketSummaries();
+    try std.testing.expectEqual(@as(usize, 1), bs[0].positions);
+    try std.testing.expectApproxEqAbs(@as(f64, 1), bs[0].top1, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), bs[0].kl_mean, 1e-12);
+    try std.testing.expectEqual(@as(usize, 1), bs[1].positions);
+    try std.testing.expectEqual(@as(usize, 0), bs[2].positions);
+    // add() places by first_pos + count (--skip/prefill offset)
+    var off: Result = .{};
+    defer off.deinit(a);
+    off.first_pos = 4096;
+    try off.add(a, &x, &x, 1);
+    try std.testing.expectEqual(@as(usize, 1), off.bucketSummaries()[2].positions);
+    // merge pools positions, top-1 and the nonfinite tally
+    var m: Result = .{};
+    defer m.deinit(a);
+    try m.merge(a, &off);
+    try m.merge(a, &r);
+    try std.testing.expectEqual(@as(usize, 3), m.summary().positions);
+    try std.testing.expectEqual(@as(usize, 1), m.nonfinite);
+}
+
+test "Chunks.init rejects short ids, zero batch, skip past end and vocab overflow" {
+    const a = std.testing.allocator;
+    const ids = [_]u32{ 1, 2, 3 };
+    try std.testing.expectError(error.InvalidBatch, Chunks.init(a, ids[0..1], 1, 8));
+    try std.testing.expectError(error.InvalidBatch, Chunks.init(a, &.{}, 1, 8));
+    try std.testing.expectError(error.InvalidBatch, Chunks.init(a, ids[0..], 0, 8));
+    defer skip = 0;
+    skip = 2;
+    try std.testing.expectError(error.InvalidBatch, Chunks.init(a, ids[0..], 1, 8));
+    skip = 0;
+    try std.testing.expectError(error.Overflow, Chunks.init(a, ids[0..], 2, std.math.maxInt(usize)));
+    const c = try Chunks.init(a, ids[0..], 7, 8);
+    defer a.free(c.logits);
+    try std.testing.expectEqual(@as(usize, 16), c.logits.len);
+    try std.testing.expectEqual(@as(usize, 0), c.first);
+    skip = 1;
+    const cs = try Chunks.init(a, ids[0..], 7, 8);
+    defer a.free(cs.logits);
+    try std.testing.expectEqual(@as(usize, 1), cs.first);
+}
+
+test "layerList returns the parsed layers; parseLayerList rejects overflow and signs" {
+    const a = std.testing.allocator;
+    try std.testing.expect(!parseLayerList("18446744073709551616"));
+    try std.testing.expect(!parseLayerList("-1"));
+    try std.testing.expect(!parseLayerList("1, 2"));
+    const ls = try layerList(a, "0,2,5");
+    defer a.free(ls);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 2, 5 }, ls);
+    const one = try layerList(a, "7");
+    defer a.free(one);
+    try std.testing.expectEqualSlices(usize, &.{7}, one);
+}
+
 test "tiny model batched KL and perplexity match token decode" {
     const a = std.testing.allocator;
     var ckpt = engine.Checkpoint.init(a);

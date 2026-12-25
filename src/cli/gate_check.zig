@@ -123,6 +123,74 @@ pub fn build(arena: std.mem.Allocator, gpa: std.mem.Allocator, names: []const []
     return .{ .sets = sets, .overall = overall, .missing = missing.items, .verdict = v };
 }
 
+test "verdicts: higher-is-better edges, infinity, code kind, NaN fails the set" {
+    const t: Limit = .{ .target = 0.935, .fail = 0.920 };
+    try std.testing.expectEqual(Verdict.pass, judge("t", 0.935, t, true).verdict);
+    try std.testing.expectEqual(Verdict.pass, judge("t", 1.0, t, true).verdict);
+    try std.testing.expectEqual(Verdict.miss, judge("t", 0.92, t, true).verdict);
+    try std.testing.expectEqual(Verdict.fail, judge("t", 0.9199, t, true).verdict);
+    const l: Limit = .{ .target = 0.04, .fail = 0.05 };
+    try std.testing.expectEqual(Verdict.miss, judge("m", 0.05, l, false).verdict);
+    try std.testing.expectEqual(Verdict.fail, judge("m", std.math.inf(f64), l, false).verdict);
+    try std.testing.expectEqual(Kind.code, kindOf("code"));
+    try std.testing.expectEqual(Kind.code, kindOf("code-tools"));
+    try std.testing.expectEqual(Kind.general, kindOf("prose"));
+    try std.testing.expectEqual(Kind.general, kindOf(""));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const th: Thresholds = .{};
+    // a code set is judged by code_mean_kl, and any nonfinite position fails the set
+    const s = try checkSet(a, "code", "r/code.logits", .code, .{ .positions = 10, .kl_mean = 0.045, .kl_p99 = 0.4, .top1 = 0.99, .top5 = 0.999, .nonfinite = 2 }, &th);
+    try std.testing.expectEqualStrings("code_mean_kl", s.checks[0].metric);
+    try std.testing.expectEqual(Verdict.fail, s.checks[4].verdict);
+    try std.testing.expectEqual(Verdict.fail, s.verdict);
+    const ok = try checkSet(a, "prose", "r/prose.logits", .general, .{ .positions = 10, .kl_mean = 0.045, .kl_p99 = 0.4, .top1 = 0.93, .top5 = 0.999 }, &th);
+    try std.testing.expectEqualStrings("mean_kl", ok.checks[0].metric);
+    try std.testing.expectEqual(Verdict.miss, ok.verdict); // mean 0.045 in (0.04, 0.05], top1 0.93 in [0.92, 0.935)
+}
+
+test "build: missing sets fail the gate, an empty run fails, buckets lift the verdict" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const gpa = std.testing.allocator;
+    const th: Thresholds = .{};
+    // no results at all: fail, and every wanted set is missing
+    var no_names: [0][]const u8 = .{};
+    var no_paths: [0][]const u8 = .{};
+    var no_results: [0]kld.Result = .{};
+    const empty = try build(a, gpa, &no_names, &no_paths, &no_results, &th);
+    try std.testing.expectEqual(Verdict.fail, empty.verdict);
+    try std.testing.expectEqual(@as(usize, 4), empty.missing.len);
+    // one good set still fails the gate: the other three are missing
+    var r: kld.Result = .{};
+    defer r.deinit(gpa);
+    try r.rep.kls.append(gpa, 0.01);
+    r.rep.top1_same = 1;
+    r.top5_has = 1;
+    r.top5_shared = 5;
+    r.rep.nll_ref = 2.0;
+    r.rep.nll_got = 2.0;
+    var rr = [_]kld.Result{r};
+    const one = try build(a, gpa, &.{"prose"}, &.{"r/prose.logits"}, &rr, &th);
+    // build consumed (sorted) r; the report's own copy is judged here
+    try std.testing.expectEqual(Verdict.fail, one.verdict);
+    try std.testing.expectEqual(@as(usize, 3), one.missing.len);
+    try std.testing.expectEqual(Verdict.pass, one.sets[0].verdict);
+    try std.testing.expectEqual(@as(f64, @exp(2.0)), one.sets[0].s.ppl_ref);
+}
+
+test "parseThresholds: defaults survive, bad JSON and unknown empty are refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const th = try parseThresholds(arena.allocator(), "{}");
+    try std.testing.expectEqual(@as(f64, 0.04), th.mean_kl.target);
+    try std.testing.expectEqual(@as(f64, 100), th.max_ref_ppl);
+    try std.testing.expectEqual(@as(usize, 4), th.sets.len);
+    try std.testing.expectError(error.SyntaxError, parseThresholds(arena.allocator(), "not json"));
+}
+
 test "verdicts at the limits" {
     const l: Limit = .{ .target = 0.04, .fail = 0.05 };
     try std.testing.expectEqual(Verdict.pass, judge("m", 0.04, l, false).verdict);

@@ -128,3 +128,82 @@ pub fn reset() void {
     var it = tot.valueIterator();
     while (it.next()) |v| v.* = .{};
 }
+
+const testing = std.testing;
+const setenv = @import("../sys/pc.zig").setenv;
+const unsetenv = struct {
+    extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+}.unsetenv;
+
+const ProfGuard = struct {
+    saved_on: bool,
+    saved_segs: bool,
+    fn init() ProfGuard {
+        return .{ .saved_on = on, .saved_segs = segs };
+    }
+    fn restore(self: ProfGuard) void {
+        on = self.saved_on;
+        segs = self.saved_segs;
+    }
+};
+
+fn fakeFunc(tag: usize) hal.Func {
+    return @ptrFromInt(0x7f000000 + tag);
+}
+
+test "prof init: ZINC_GPU_PROF 1/2 select the modes, anything else is off" {
+    defer debug_env.resetForTest();
+    const g = ProfGuard.init();
+    defer g.restore();
+    const saved = if (std.c.getenv("ZINC_GPU_PROF")) |v| try testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (saved) |s| {
+            _ = setenv("ZINC_GPU_PROF", s.ptr, 1);
+            testing.allocator.free(s);
+        } else _ = unsetenv("ZINC_GPU_PROF");
+    }
+    for ([_]struct { ?[:0]const u8, bool, bool }{ .{ "1", true, false }, .{ "2", false, true }, .{ null, false, false }, .{ "", false, false }, .{ "0", false, false }, .{ "3", false, false }, .{ "1 ", false, false } }) |case| {
+        if (case[0]) |v| _ = setenv("ZINC_GPU_PROF", v.ptr, 1) else _ = unsetenv("ZINC_GPU_PROF");
+        debug_env.resetForTest();
+        init();
+        try testing.expect(on == case[1] and segs == case[2]);
+    }
+}
+
+test "prof before: the shape is consumed even when the start event cannot record" {
+    // Without a device the record fails and before() gives null, but next_shape
+    // must still be spent, or the shape would name the launch after next.
+    shape(320, 48);
+    _ = before(fakeFunc(11), .{ 64, 1, 1 }, null);
+    try testing.expect(next_shape == null);
+    shape(1, 2);
+    _ = before(fakeFunc(12), .{ 7, 1, 1 }, null);
+    try testing.expect(next_shape == null);
+    // and with no shape set it stays null
+    _ = before(fakeFunc(13), .{ 1, 1, 1 }, null);
+    try testing.expect(next_shape == null);
+}
+
+test "prof nulls: after/segAfter/report/entries/reset on empty state are safe no-ops" {
+    const g = ProfGuard.init();
+    defer g.restore();
+    // after(null) and segAfter(null) record nothing and must not queue a record
+    const before_pend = pend.items.len;
+    after(null, null);
+    segAfter(null, true, null);
+    segAfter(null, false, null);
+    try testing.expectEqual(before_pend, pend.items.len);
+    // entries on whatever totals exist is a sorted, caller-owned copy; reset zeroes it
+    const rows = try entries(testing.allocator);
+    defer testing.allocator.free(rows);
+    if (rows.len > 1) for (1..rows.len) |i| try testing.expect(rows[i - 1].t.ms >= rows[i].t.ms);
+    collect();
+    report(); // on==false (or empty): prints nothing, must not crash
+    reset();
+    const rows2 = try entries(testing.allocator);
+    defer testing.allocator.free(rows2);
+    for (rows2) |r| try testing.expect(r.t.ms == 0 and r.t.n == 0);
+    on = true;
+    report(); // still no totals (or all zero): with zero total it prints a header only
+    on = false;
+}

@@ -22,6 +22,7 @@ fn cases(a: std.mem.Allocator, m: *const model_zig.Model) ![]Case {
         try out.append(a, .{ .ms = one, .kind = .q8, .gl = 6 });
         try out.append(a, .{ .ms = one, .kind = .q8, .gl = 5 });
         try out.append(a, .{ .ms = one, .kind = .q6, .gl = 6 });
+        try out.append(a, .{ .ms = one, .kind = .q4, .gl = 4 });
     }
     const l = &m.layers[0];
     for ([_][]const Mat{ &.{ l.moe.sh_gate, l.moe.sh_up }, &.{ l.attn_hc.down, l.attn_hc.inject.? } }) |g| {
@@ -38,8 +39,9 @@ fn bytes(a: std.mem.Allocator, c: ?*tc.Cache, k: Case) ![]u8 {
     const b = switch (k.kind) {
         .q8 => try tc.q8Rows(a, c, k.ms, k.gl, Gpu.q8gRowBytes(k.ms[0].cols, k.gl), &hold),
         .q6 => try tc.q6Rows(a, c, k.ms, @import("gpu.zig").q6gRowBytes(k.ms[0].cols, 64), &hold),
+        .q4 => try tc.q4Rows(a, c, k.ms, @import("gpu.zig").q4gRowBytes(k.ms[0].cols, 64), &hold),
         .raw => try tc.rawBytes(a, c, k.ms, &hold),
-        .q4, .bp4 => unreachable,
+        .bp4 => unreachable,
     };
     return a.dupe(u8, b);
 }
@@ -284,6 +286,109 @@ test "trunk cache: a package's q8r64 trunk is used directly, a raw checkpoint's 
     a.free(hold.?);
     hold = null;
     try testing.expect(pkg3.stats.written > 0);
+}
+
+test "trunk cache: q4 entries are kept apart from q8/q6 of the same matrix" {
+    const a = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    var ckpt = model_zig.Checkpoint.init(a);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(tiny.model);
+    var m = try model_zig.Model.init(a, &ckpt, tiny.config);
+    defer m.deinit();
+    var list: std.ArrayList(Mat) = .empty;
+    try model_zig.offload.collect(aa, &list, &m, false);
+    const one = for (list.items) |*x| {
+        if (Gpu.q8Ok(x.*)) break x.*;
+    } else unreachable;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(aa, ".zig-cache/tmp/{s}/gpu", .{tmp.sub_path});
+    const rb4 = @import("gpu.zig").q4gRowBytes(one.cols, 64);
+    const c = try tc.Cache.open(a, testing.io, dir, 1, &.{tiny.model});
+    defer c.deinit();
+    // distinct keys per kind, and has() tracks what was actually put
+    const k4 = c.key(one, .q4, 6).?;
+    try testing.expect(c.key(one, .q8, 6).? != k4 and c.key(one, .q6, 6).? != k4);
+    try testing.expect(!tc.has(c, &.{one}, .q4, 6, @import("gpu.zig").q4gRowBytes(one.cols, 64)));
+    // put q4 bytes through the public path, finish, reopen: has sees it, q8 does not
+    const fresh4 = try bytes(a, null, .{ .ms = &.{one}, .kind = .q4, .gl = 6 });
+    defer a.free(fresh4);
+    var hold: ?[]u8 = null;
+    defer if (hold) |h| a.free(h);
+    _ = try tc.q4Rows(a, c, &.{one}, rb4, &hold);
+    c.finish();
+    const c2 = try tc.Cache.open(a, testing.io, dir, 1, &.{tiny.model});
+    defer c2.deinit();
+    try testing.expect(tc.has(c2, &.{one}, .q4, 6, @import("gpu.zig").q4gRowBytes(one.cols, 64)));
+    try testing.expect(!tc.has(c2, &.{one}, .q8, 6, Gpu.q8gRowBytes(one.cols, 6)));
+    // zero matrices: has is vacuous, qRows of none is empty, nothing stored
+    try testing.expect(tc.has(c2, &.{}, .q4, 6, rb4));
+    try testing.expectEqual(@as(usize, 0), (try tc.q8Rows(a, c2, &.{}, 6, 40, &hold)).len);
+    try testing.expectEqual(@as(usize, 0), (try tc.q6Rows(a, c2, &.{}, 40, &hold)).len);
+    try testing.expectEqual(@as(usize, 0), (try tc.q4Rows(a, c2, &.{}, 40, &hold)).len);
+    try testing.expectEqual(@as(usize, 0), (try tc.rawBytes(a, c2, &.{}, &hold)).len);
+}
+
+test "trunk cache: span refuses a gap or a wrong length, get refuses a wrong length" {
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/gpu", .{tmp.sub_path});
+    defer a.free(dir);
+    const base = try a.alloc(u8, 4096);
+    defer a.free(base);
+    for (base, 0..) |*v, i| v.* = @truncate(i * 13 + 7);
+    const m1: Mat = .{ .enc = .bf16, .rows = 2, .cols = 64, .data = base[0..256] };
+    const m2: Mat = .{ .enc = .bf16, .rows = 2, .cols = 64, .data = base[256..512] };
+    // a cache whose bases are two separate allocations: keys exist, entries are not back to back
+    const c = try tc.Cache.open(a, testing.io, dir, 3, &.{ m1.data, m2.data });
+    defer c.deinit();
+    const k1 = c.key(m1, .raw, 0).?;
+    const k2 = c.key(m2, .raw, 0).?;
+    try testing.expect(k1 != k2);
+    // put both (not back to back in the file: k1 then k2 land adjacent, so use k2,k1 order for the gap)
+    c.put(k2, m2.data);
+    c.put(k1, m1.data);
+    // wrong lengths miss peek, hence get/span/has all refuse
+    try testing.expect(null == c.get(k1, 255));
+    c.finish();
+    const c2 = try tc.Cache.open(a, testing.io, dir, 3, &.{ m1.data, m2.data });
+    defer c2.deinit();
+    try testing.expectEqualSlices(u8, m1.data, c2.get(k1, m1.data.len).?);
+    try testing.expect(null == c2.get(k1, m1.data.len - 1));
+    // entries were written k2 then k1: the pair (k1,k2) is not back to back; (k2,k1) is
+    try testing.expect(null == c2.span(&.{ k1, k2 }, &.{ m1.data.len, m2.data.len }));
+    const sp = c2.span(&.{ k2, k1 }, &.{ m2.data.len, m1.data.len }).?;
+    try testing.expectEqualSlices(u8, m2.data, sp[0..m2.data.len]);
+    try testing.expectEqualSlices(u8, m1.data, sp[m2.data.len..]);
+    try testing.expect(null == c2.span(&.{k1}, &.{m1.data.len - 1}));
+}
+
+test "trunk cache: more than 8 matrices skip the cache (keysOf), still converted" {
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/gpu", .{tmp.sub_path});
+    defer a.free(dir);
+    const w = try a.alloc(u16, 9 * 4 * 64);
+    defer a.free(w);
+    for (w, 0..) |*x, i| x.* = @truncate(0x3f80 + i);
+    const base = std.mem.sliceAsBytes(w);
+    const one: Mat = .{ .enc = .bf16, .rows = 4, .cols = 64, .data = base[0..512] };
+    var many: [9]Mat = undefined;
+    for (&many) |*m| m.* = one;
+    const c = try tc.Cache.open(a, testing.io, dir, 1, &.{base});
+    defer c.deinit();
+    var hold: ?[]u8 = null;
+    defer if (hold) |h| a.free(h);
+    const got = try tc.q8Rows(a, c, &many, 6, Gpu.q8gRowBytes(64, 6), &hold);
+    const fresh = try bytes(a, null, .{ .ms = &many, .kind = .q8, .gl = 6 });
+    defer a.free(fresh);
+    try testing.expectEqualSlices(u8, fresh, got);
+    try testing.expectEqual(@as(u64, 0), c.stats.misses + c.stats.hits);
 }
 
 test "trunk cache: an MTP head's cached 4-bit experts equal freshly made ones" {

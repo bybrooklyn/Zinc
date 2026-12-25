@@ -617,3 +617,46 @@ test "the Agent's stop hook reaches the loop through the sink" {
     defer T.stop = false;
     try std.testing.expect(sk.isStopped());
 }
+
+test "offered keeps registration order and applies the allowed list" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var reg: tools_mod.tool.Registry = .{ .gpa = gpa };
+    defer reg.deinit();
+    const T = struct {
+        fn call(_: *const tools_mod.tool.Tool, _: *tools_mod.tool.Ctx, _: std.json.ObjectMap) anyerror!tools_mod.tool.Result {
+            return .{ .text = "x" };
+        }
+    };
+    // registered out of alphabetical order on purpose
+    try reg.add(.{ .name = "zebra", .description = "z", .schema = "{}", .call = T.call });
+    try reg.add(.{ .name = "apple", .description = "a", .schema = "{}", .call = T.call });
+    try reg.add(.{ .name = "mango", .description = "m", .schema = "{}", .call = T.call });
+    var ag: Agent = .{ .gpa = a, .io = std.testing.io, .eng = undefined, .reg = &reg, .tenv = .{} };
+    const nameOf = struct {
+        fn f(v: std.json.Value) []const u8 {
+            return v.object.get("function").?.object.get("name").?.string;
+        }
+    };
+    // no list: everything, in registration order
+    var v = try ag.offered(a);
+    try std.testing.expectEqual(@as(usize, 3), v.len);
+    try std.testing.expectEqualStrings("zebra", nameOf.f(v[0]));
+    try std.testing.expectEqualStrings("apple", nameOf.f(v[1]));
+    try std.testing.expectEqualStrings("mango", nameOf.f(v[2]));
+    // a list filters but never reorders (order follows the registry, not the list)
+    ag.allowed = &.{ "mango", "zebra" };
+    v = try ag.offered(a);
+    try std.testing.expectEqual(@as(usize, 2), v.len);
+    try std.testing.expectEqualStrings("zebra", nameOf.f(v[0]));
+    try std.testing.expectEqualStrings("mango", nameOf.f(v[1]));
+    // an empty list offers nothing; a list of unknown names offers nothing
+    ag.allowed = &.{};
+    try std.testing.expectEqual(@as(usize, 0), (try ag.offered(a)).len);
+    ag.allowed = &.{"nope"};
+    try std.testing.expectEqual(@as(usize, 0), (try ag.offered(a)).len);
+    // wantStop: no hook means never stopped
+    try std.testing.expect(!ag.wantStop());
+}

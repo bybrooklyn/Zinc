@@ -21,6 +21,38 @@ test "Stage.ensure after a failed one makes every buffer again" {
     try testing.expect(s.sel.len >= 8 and s.row.len >= 8 and s.w.len >= 8);
 }
 
+test "Stage.ensure keeps its buffers when they hold enough, and regrows after deinit" {
+    const Stage = @import("defer_rows.zig").Stage;
+    var s: Stage = .{};
+    defer s.deinit(testing.allocator);
+    // nothing to hold: no allocation at all, even from a failing allocator
+    var fa: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    try s.ensure(fa.allocator(), 0);
+    try testing.expect(s.sel.len == 0 and s.row.len == 0 and s.w.len == 0);
+    try s.ensure(testing.allocator, 8);
+    const ps = s.sel.ptr;
+    const pr = s.row.ptr;
+    const pw = s.w.ptr;
+    try s.ensure(testing.allocator, 4);
+    try s.ensure(testing.allocator, 8);
+    try testing.expect(ps == s.sel.ptr and pr == s.row.ptr and pw == s.w.ptr);
+    try s.ensure(testing.allocator, 16);
+    try testing.expect(s.sel.len >= 16 and s.row.len >= 16 and s.w.len >= 16);
+    s.deinit(testing.allocator);
+    try testing.expect(s.sel.len == 0 and s.row.len == 0 and s.w.len == 0 and s.n == 0);
+    try s.ensure(testing.allocator, 2); // reusable after deinit
+    try testing.expect(s.sel.len >= 2 and s.w.len >= 2);
+    // a failure on the first or last buffer also leaves a retryable stage
+    for ([_]usize{ 0, 2 }) |fi| {
+        var f2: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fi });
+        var t: Stage = .{};
+        defer t.deinit(testing.allocator);
+        try testing.expectError(error.OutOfMemory, t.ensure(f2.allocator(), 8));
+        try t.ensure(testing.allocator, 8);
+        try testing.expect(t.sel.len >= 8 and t.row.len >= 8 and t.w.len >= 8);
+    }
+}
+
 /// cache: 0 none, 1 the first half of the layers resident, 2 two slots a layer.
 const Opt = struct { k: usize = 0, same: bool = false, cache: u8 = 0 };
 const Got = struct { logits: []f32, kicked: u64 = 0, landed: u64 = 0, wrong: u64 = 0, deferred: u64 = 0 };

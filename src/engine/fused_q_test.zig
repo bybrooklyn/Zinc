@@ -965,3 +965,32 @@ test "r75: fused prefill hyper-up mix is off by default (ZINC_HC_PF unset)" {
     try testing.expect(!took);
     try testing.expect(!gpu.failed);
 }
+
+test "hcUpMixPrefill declines bad shapes before touching the device (no GPU needed)" {
+    // A bare Gpu with no module: every guard must return false without a launch,
+    // so this runs in the CPU tier too (the launch-path tests above need a GPU).
+    var gpu: Gpu = .{
+        .gpa = testing.allocator,
+        .mod = null,
+        .warp = undefined,
+        .block = undefined,
+        .batch = undefined,
+        .q8 = undefined,
+        .q8g = undefined,
+        .stream = null,
+        .cur = null,
+    };
+    const good: Mat = .{ .enc = .bf16, .rows = 8192, .cols = 256, .data = &.{} };
+    // n=64, hc=4, cols=256, rows a multiple of 256: all shape guards pass;
+    // hcpf_off (default true, ZINC_HC_PF unset) still declines.
+    try testing.expect(!try gpu.hcUpMixPrefill(good, 64, 0, 0, 0, false, 4, 0.25));
+    try testing.expect(!try gpu.hcUpMixPrefill(good, 63, 0, 0, 0, false, 4, 0.25)); // too few tokens
+    try testing.expect(!try gpu.hcUpMixPrefill(good, 64, 0, 0, 0, false, 3, 0.25)); // hc != 4
+    const narrow: Mat = .{ .enc = .bf16, .rows = 8192, .cols = 255, .data = &.{} };
+    try testing.expect(!try gpu.hcUpMixPrefill(narrow, 64, 0, 0, 0, false, 4, 0.25)); // cols != 256
+    const ragged: Mat = .{ .enc = .bf16, .rows = 8191, .cols = 256, .data = &.{} };
+    try testing.expect(!try gpu.hcUpMixPrefill(ragged, 64, 0, 0, 0, false, 4, 0.25)); // rows % 256 != 0
+    gpu.act8 = true;
+    try testing.expect(!try gpu.hcUpMixPrefill(good, 64, 0, 0, 0, false, 4, 0.25)); // still hcpf_off (or no hit)
+    try testing.expect(!gpu.failed);
+}

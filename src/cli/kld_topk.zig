@@ -27,6 +27,7 @@ pub fn recBytes(k: usize) usize {
 /// The `k` largest of `x` (ids and values, largest first).
 pub fn topk(x: []const f32, ids: []u32, vals: []f32) void {
     const k = ids.len;
+    if (k == 0) return;
     var n: usize = 0;
     for (x, 0..) |v, i| {
         if (n == k and !(v > vals[k - 1])) continue;

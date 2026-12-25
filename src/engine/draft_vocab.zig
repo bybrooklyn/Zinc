@@ -129,3 +129,69 @@ test "draft vocab: added tokens, then by count, then by id; saved and loaded" {
     try tt.expectError(error.BadDraftVocab, load(tt.io, a, p, 9));
     try tt.expectEqual(null, try load(tt.io, a, "/nonexistent/zz.vocab", 10));
 }
+
+test "draft vocab: build keeps the smallest ids on ties; always clamps to n and skips junk" {
+    const a = tt.allocator;
+    const counts = [_]u32{ 5, 5, 5, 0, 9 };
+    const ids = try build(a, 5, 3, &counts, &.{ 4, 4, 999, 2 });
+    defer a.free(ids);
+    try tt.expectEqualSlices(u32, &.{ 0, 2, 4 }, ids); // always {4,2}, then the lowest tied id 0 of the 5s
+    const none = try build(a, 5, 0, null, &.{1});
+    defer a.free(none);
+    try tt.expectEqual(@as(usize, 0), none.len);
+    const empty_vocab = try build(a, 0, 5, null, &.{});
+    defer a.free(empty_vocab);
+    try tt.expectEqual(@as(usize, 0), empty_vocab.len);
+}
+
+test "draft vocab: load refuses short, unsorted and trailing files; index maps ids to positions" {
+    const a = tt.allocator;
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ tt.TmpDir.parent_dir_path, tmp.sub_path });
+    defer a.free(dir);
+    const p = try std.fmt.allocPrint(a, "{s}/v", .{dir});
+    defer a.free(p);
+    const put = struct {
+        fn f(io: std.Io, path: []const u8, magic: []const u8, ids: []const u32, extra: usize) !void {
+            const b = try std.heap.page_allocator.alloc(u8, 8 + 4 * ids.len + extra);
+            defer std.heap.page_allocator.free(b);
+            @memcpy(b[0..4], magic);
+            std.mem.writeInt(u32, b[4..8], @intCast(ids.len), .little);
+            for (ids, 0..) |t, i| std.mem.writeInt(u32, b[8 + 4 * i ..][0..4], t, .little);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = b });
+        }
+    }.f;
+    const cwd = std.Io.Dir.cwd();
+    try put(tt.io, p, "ZDV1", &.{ 1, 3 }, 0);
+    const back = (try load(tt.io, a, p, 4)).?;
+    defer a.free(back);
+    try tt.expectEqualSlices(u32, &.{ 1, 3 }, back);
+    try put(tt.io, p, "ZDV1", &.{ 3, 1 }, 0);
+    try tt.expectError(error.BadDraftVocab, load(tt.io, a, p, 4)); // not ascending
+    try put(tt.io, p, "ZDV1", &.{ 1, 1 }, 0);
+    try tt.expectError(error.BadDraftVocab, load(tt.io, a, p, 4)); // duplicate
+    try put(tt.io, p, "ZDV1", &.{ 1, 4 }, 0);
+    try tt.expectError(error.BadDraftVocab, load(tt.io, a, p, 4)); // id == vocab
+    try put(tt.io, p, "ZZZZ", &.{ 1, 3 }, 0);
+    try tt.expectError(error.BadDraftVocab, load(tt.io, a, p, 4)); // bad magic
+    try put(tt.io, p, "ZDV1", &.{ 1, 3 }, 4);
+    try tt.expectError(error.BadDraftVocab, load(tt.io, a, p, 4)); // trailing bytes
+    try cwd.writeFile(tt.io, .{ .sub_path = p, .data = "ZDV" });
+    try tt.expectError(error.BadDraftVocab, load(tt.io, a, p, 4)); // truncated header
+    try put(tt.io, p, "ZDV1", &.{}, 0);
+    try tt.expectError(error.BadDraftVocab, load(tt.io, a, p, 4)); // n == 0
+    const m = try index(a, 5, &.{ 1, 3 });
+    defer a.free(m);
+    try tt.expectEqual(@as(?u32, null), m[0]);
+    try tt.expectEqual(@as(?u32, 0), m[1]);
+    try tt.expectEqual(@as(?u32, 1), m[3]);
+    try tt.expectEqual(@as(?u32, null), m[4]);
+}
+
+test "draft vocab: count saturates instead of wrapping" {
+    const a = tt.allocator;
+    const c = try count(a, 3, &.{ 0, 9, 0, 2 });
+    defer a.free(c);
+    try tt.expectEqualSlices(u32, &.{ 2, 0, 1 }, c); // id 9 is out of range, skipped
+}

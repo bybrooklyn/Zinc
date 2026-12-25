@@ -91,7 +91,7 @@ class Qwen4Ref:
                 for h in range(hpn):
                     ids[t, col] = mixed % sizes[start + h] + offs[start + h]
                     col += 1
-        return ids[-len(tokens) :]
+        return ids[-len(tokens) :] if len(tokens) else ids[:0]
 
     def ple(self, li, hidden, tokens):
         c, p = self.c, self.p

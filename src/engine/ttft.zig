@@ -11,9 +11,9 @@ pub const Inner = enum { gpu_wait, experts, attn, attn_prep, gdn, ple, hyper };
 pub var enabled: ?bool = null; // (tests set it)
 var t0: u64 = 0;
 pub var acc: [std.enums.values(Phase).len]u64 = @splat(0); // (testkit/test reads)
-var inner: [std.enums.values(Inner).len]u64 = @splat(0);
+pub var inner: [std.enums.values(Inner).len]u64 = @splat(0); // (test reads)
 var routed: [3]u64 = @splat(0); // streamed experts with tokens, of all streamed; bytes copied
-var info: struct { new: usize = 0, reused: usize = 0, chunks: usize = 0, path: []const u8 = "" } = .{};
+pub var info: struct { new: usize = 0, reused: usize = 0, chunks: usize = 0, path: []const u8 = "" } = .{}; // (test reads)
 
 pub fn on() bool {
     if (enabled) |e| return e;

@@ -265,6 +265,53 @@ fn expectMirror(st: *const model_zig.State, d: *devstep.Dev) !void {
     };
 }
 
+test "verify maxTokens is the smallest PLE ring in frames, at least 1" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(tiny.model);
+    var m = try model_zig.Model.init(gpa, &ckpt, tiny.config);
+    defer m.deinit();
+    var st = try model_zig.State.init(gpa, &m);
+    defer st.deinit();
+    const W = st.streams.len;
+    // every PLE layer's ring, in frames of streams.len; 1 when there is none
+    var frames: usize = std.math.maxInt(usize);
+    for (st.layers) |*ls| if (ls.ple) |ps| {
+        frames = @min(frames, ps.ring.len / W);
+    };
+    try testing.expectEqual(@max(frames, 1), verify_dev.Verify.maxTokens(&st));
+    // shrink the ring in place: maxTokens follows (a rejected token must not overwrite a kept slot)
+    for (st.layers) |*ls| if (ls.ple) |*ps| {
+        ps.ring = ps.ring[0 .. 2 * W];
+    };
+    try testing.expectEqual(@as(usize, 2), verify_dev.Verify.maxTokens(&st));
+    // no PLE layer at all: usize max (no cap from this rule)
+    for (st.layers) |*ls| ls.ple = null;
+    try testing.expectEqual(std.math.maxInt(usize), verify_dev.Verify.maxTokens(&st));
+}
+
+test "verify keepTail copies the tail into its token's slot only" {
+    const gpa = testing.allocator;
+    const alloc = gpa;
+    const v = try alloc.create(verify_dev.Verify);
+    defer alloc.destroy(v);
+    const cap = 4;
+    const D = 3;
+    v.* = .{ .arena = .init(alloc), .cap = cap, .gdn = &.{}, .attn = &.{}, .ple = &.{} };
+    defer v.arena.deinit();
+    const aa = v.arena.allocator();
+    v.attn = try aa.alloc(?verify_dev.AttnSave, 2);
+    v.attn[0] = .{ .tails = try aa.alloc(f32, cap * D) };
+    v.attn[1] = null;
+    @memset(v.attn[0].?.tails, 0);
+    const tail = [_]f32{ 9, 8, 7 };
+    v.keepTail(0, 2, &tail);
+    try testing.expectEqualSlices(f32, &tail, v.attn[0].?.tails[2 * D ..][0..D]);
+    for (v.attn[0].?.tails[0 .. 2 * D]) |x| try testing.expectEqual(@as(f32, 0), x);
+    for (v.attn[0].?.tails[3 * D ..]) |x| try testing.expectEqual(@as(f32, 0), x);
+}
+
 test "the MTP head's runner-up as a second branch: two-branch rounds, plain decoding's tokens" {
     const saved = saveEvict();
     defer restoreEvict(saved);

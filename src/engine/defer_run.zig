@@ -427,3 +427,28 @@ test "rows past 64, rotated experts: a row with two jobs rotates once" {
     r.join();
     try std.testing.expectEqualSlices(f32, want, r.ys[0 .. 2 * H]);
 }
+
+test "a kick with no experts is a no-op: inline, threaded and on the pool" {
+    const gpa = std.testing.allocator;
+    const H = 256;
+    const I = 128;
+    // never dereferenced: no expert runs
+    const l: bpx.Layer = .{ .gu = &.{}, .dn = &.{} };
+    var x: [2 * H]f32 = undefined;
+    for (&x, 0..) |*v, i| v.* = @as(f32, @floatFromInt(i)) * 0.25;
+    const pool = try Pool.create(gpa, std.testing.io, 2);
+    defer pool.destroy();
+    for ([_]usize{ 0, 2, 0 }, 0..) |nt, k| {
+        const r = try Runner.create(gpa, std.testing.io, nt, H, I);
+        defer r.destroy();
+        if (k == 2) r.pool = pool;
+        r.join(); // before any kick
+        @memset(r.ys, 7);
+        try r.kickRows(l, &.{}, &.{}, &x);
+        r.join();
+        try std.testing.expectEqual(@as(u32, 0), r.done.load(.monotonic));
+        for (r.ys) |v| try std.testing.expectEqual(@as(f32, 7), v);
+        // x is still copied (and nothing rotated: no job names a row)
+        try std.testing.expectEqualSlices(f32, &x, r.xr[0 .. 2 * H]);
+    }
+}

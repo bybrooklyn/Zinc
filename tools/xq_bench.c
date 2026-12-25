@@ -260,6 +260,35 @@ static Shape shape(int k) {
 }
 static size_t mbytes(int k) { Shape s = shape(k); return (s.data + s.scales + 64 + 4095) & ~(size_t)4095; }
 
+#ifdef XQ_BENCH_SELFTEST
+// Headless checks (no pool, no bench): shape arithmetic and the scalar
+// state functions the kernels are checked against. -DXQ_BENCH_SELFTEST
+// replaces main; exit 0 = pass. The kernels' own check stays in main.
+static int xq_selftest(void) {
+    int ok = 1;
+    // shapes: BP3 1024x2048 at 3 bits + f16 scales/128 group; Q4 2048x512 at 4 bits
+    Shape bp = shape(BP3_C), q4 = shape(Q4);
+    if (bp.rows != 1024 || bp.cols != 2048 || bp.data != 1024 * 2048 * 3 / 8 || bp.scales != 1024 * 2048 / 128 * 2) ok = 0;
+    if (q4.rows != 2048 || q4.cols != 512 || q4.data != 2048 * 512 * 4 / 8 || q4.scales != 2048 * 512 / 128 * 2) ok = 0;
+    if (mbytes(BP3_C) < bp.data + bp.scales || (mbytes(BP3_C) & 4095) != 0) ok = 0;
+    // a zero tile reads state 0, an all-ones tile reads all ones (L8) / 127 (L7)
+    uint8_t z[384] = {0}, o[384];
+    memset(o, 0xFF, sizeof o);
+    for (int r = 0; r < 8; r++) for (int i = 0; i < 128; i++) {
+        if (tcq_state(z, r, i, 1) != 0 || tcq_state(z, r, i, 0) != 0) ok = 0;
+        if (tcq_state(o, r, i, 1) != 255 || tcq_state(o, r, i, 0) != 127) ok = 0;
+    }
+    uint8_t zs[24] = {0}, os[24];
+    memset(os, 0xFF, sizeof os);
+    for (int pos = 0; pos < 64; pos++) {
+        if (tcqs_state(zs, pos, 1) != 0 || tcqs_state(zs, pos, 0) != 0) ok = 0;
+        if (tcqs_state(os, pos, 1) != 255 || tcqs_state(os, pos, 0) != 127) ok = 0;
+    }
+    return ok;
+}
+int main(void) { return xq_selftest() ? 0 : 1; }
+#else
+
 static uint8_t *pool_;
 static size_t pool_bytes;
 static int8_t aq[2048];
@@ -374,3 +403,4 @@ int main(int argc, char **argv) {
     }
     return 0;
 }
+#endif

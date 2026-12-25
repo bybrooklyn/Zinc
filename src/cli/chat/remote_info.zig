@@ -192,6 +192,31 @@ pub fn rate(h: std.json.ObjectMap) f64 {
     };
 }
 
+test "rate and int read only the numeric counters they promise" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const pa = arena.allocator();
+    const obj = struct {
+        fn of(pa2: std.mem.Allocator, js: []const u8) std.json.ObjectMap {
+            const v = std.json.parseFromSliceLeaky(std.json.Value, pa2, js, .{}) catch unreachable;
+            return if (v == .object) v.object else .empty;
+        }
+    };
+    try std.testing.expectEqual(@as(f64, 12.5), rate(obj.of(pa, "{\"last_tok_s\":12.5}")));
+    try std.testing.expectEqual(@as(f64, 7), rate(obj.of(pa, "{\"last_tok_s\":7}")));
+    try std.testing.expectEqual(@as(f64, 0), rate(obj.of(pa, "{}")));
+    try std.testing.expectEqual(@as(f64, 0), rate(obj.of(pa, "{\"last_tok_s\":\"fast\"}")));
+    try std.testing.expectEqual(@as(f64, 0), rate(obj.of(pa, "{\"last_tok_s\":true}")));
+    try std.testing.expectEqual(@as(f64, 0), rate(obj.of(pa, "{\"last_tok_s\":null}")));
+    // int: integers pass (sign included), everything else reads as 0
+    try std.testing.expectEqual(@as(i64, 42), int(obj.of(pa, "{\"n\":42}"), "n"));
+    try std.testing.expectEqual(@as(i64, -3), int(obj.of(pa, "{\"n\":-3}"), "n"));
+    try std.testing.expectEqual(@as(i64, 0), int(obj.of(pa, "{\"n\":1.9}"), "n"));
+    try std.testing.expectEqual(@as(i64, 0), int(obj.of(pa, "{\"n\":\"42\"}"), "n"));
+    try std.testing.expectEqual(@as(i64, 0), int(obj.of(pa, "{}"), "n"));
+}
+
 pub fn model(r: *Remote, c: *Chat) !void {
     var b: [16]u8 = undefined;
     try c.note("model     {s}", .{r.model_path});

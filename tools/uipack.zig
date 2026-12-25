@@ -37,7 +37,7 @@ pub fn main(init: std.process.Init) !void {
             if (try static_ui.rootIndex(gpa, data)) |rooted| data = rooted;
         }
         const gz = try gzip(gpa, data);
-        const packed_gz = gz.len < data.len - data.len / 20; // keep woff2/png raw
+        const packed_gz = packedGz(data.len, gz.len); // keep woff2/png raw
         var name_buf: [16]u8 = undefined;
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{i});
         try out.writeFile(io, .{ .sub_path = name, .data = if (packed_gz) gz else data });
@@ -73,6 +73,11 @@ pub fn gzip(gpa: std.mem.Allocator, data: []const u8) ![]u8 {
     return out.toOwnedSlice();
 }
 
+/// gzip cost decides raw-vs-packed storage (keeps woff2/png raw).
+fn packedGz(data_len: usize, gz_len: usize) bool {
+    return gz_len < data_len - data_len / 20;
+}
+
 test "gzip round trip" {
     const gpa = std.testing.allocator;
     var buf: [5500]u8 = undefined;
@@ -86,4 +91,53 @@ test "gzip round trip" {
     const back = try d.reader.allocRemaining(gpa, .unlimited);
     defer gpa.free(back);
     try std.testing.expectEqualStrings(text, back);
+}
+
+test "gzip empty and incompressible round trip; packedGz threshold" {
+    const gpa = std.testing.allocator;
+    const gz_empty = try gzip(gpa, "");
+    defer gpa.free(gz_empty);
+    var in: std.Io.Reader = .fixed(gz_empty);
+    var d = flate.Decompress.init(&in, .gzip, &.{});
+    const back = try d.reader.allocRemaining(gpa, .unlimited);
+    defer gpa.free(back);
+    try std.testing.expectEqual(@as(usize, 0), back.len);
+    try std.testing.expect(!packedGz(0, gz_empty.len));
+    // incompressible bytes must not win the 5%-smaller test
+    var prng = std.Random.Xoshiro256.init(0x1024);
+    var rnd: [4096]u8 = undefined;
+    prng.random().bytes(&rnd);
+    const gz_rnd = try gzip(gpa, &rnd);
+    defer gpa.free(gz_rnd);
+    try std.testing.expect(!packedGz(rnd.len, gz_rnd.len));
+    // threshold: packed iff gz < len - len/20, strict
+    try std.testing.expect(packedGz(100, 94));
+    try std.testing.expect(!packedGz(100, 95));
+    try std.testing.expect(packedGz(20, 18));
+    try std.testing.expect(!packedGz(20, 19));
+    try std.testing.expect(!packedGz(1, 1));
+}
+
+test "hidden skips dot components, keeps plain paths" {
+    // hidden(dotfile/dir) files are excluded from the bundle table
+    for ([_][]const u8{ ".hidden", ".git/config", "assets/.cache/x", "", "/abs/.x", "a//b", "a/" }) |p|
+        try std.testing.expect(hidden(p));
+    for ([_][]const u8{ "index.html", "a/b.js", "a.png", "..hidden? no: dot-dot is hidden too" }) |p| {
+        if (std.mem.eql(u8, p, "..hidden? no: dot-dot is hidden too")) {
+            try std.testing.expect(hidden(p));
+        } else try std.testing.expect(!hidden(p));
+    }
+}
+
+test "lessThan is the byte order the bundle table is sorted by" {
+    try std.testing.expect(lessThan({}, "a", "b"));
+    try std.testing.expect(!lessThan({}, "b", "a"));
+    try std.testing.expect(!lessThan({}, "a", "a"));
+    try std.testing.expect(lessThan({}, "", "a"));
+    try std.testing.expect(!lessThan({}, "a", ""));
+    try std.testing.expect(lessThan({}, "a/b", "a0")); // '/' (0x2f) < '0'
+    try std.testing.expect(lessThan({}, "Z", "a")); // byte order, not case-insensitive
+    var paths = [_][]const u8{ "b.js", "a/x", "a.js", "Z", "a" };
+    std.mem.sortUnstable([]const u8, &paths, {}, lessThan);
+    try std.testing.expectEqualSlices([]const u8, &.{ "Z", "a", "a.js", "a/x", "b.js" }, &paths);
 }

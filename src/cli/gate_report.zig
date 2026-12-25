@@ -169,3 +169,85 @@ pub fn writeJson(a: std.mem.Allocator, w: *std.Io.Writer, m: *const Meta, th: *c
     try std.json.Stringify.value(doc, .{ .whitespace = .indent_1 }, w);
     try w.writeAll("\n");
 }
+
+test "writeText and writeJson: verdict words, missing sets, NaN becomes null" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const th: check.Thresholds = .{};
+    // a set whose KL mean is NaN (judge fails it), plus a missing set name
+    const s = try check.checkSet(a, "prose", "r/prose.logits", .general, .{ .positions = 3, .kl_mean = std.math.nan(f64), .kl_p99 = 1, .top1 = 0.5, .top5 = 0.5, .ppl_ref = std.math.inf(f64) }, &th);
+    const sets = try a.alloc(check.Set, 1);
+    sets[0] = s;
+    const rep: check.Report = .{ .sets = sets, .overall = s, .missing = &.{"code"}, .verdict = .fail };
+    const meta: Meta = .{
+        .commit = "abc123",
+        .model = "/m",
+        .model_fingerprint = 0xabc,
+        .experts = "none",
+        .experts_fingerprint = null,
+        .kv = "bf16",
+        .ple = "bf16",
+        .act8 = "n/a (cpu)",
+        .gpu_weights = "n/a (cpu)",
+        .gpu = "off",
+        .threads = 2,
+        .thresholds_file = "built-in",
+    };
+    var tw: std.Io.Writer.Allocating = .init(t.allocator);
+    defer tw.deinit();
+    try writeText(&tw.writer, &meta, &rep);
+    const text = tw.written();
+    try t.expect(std.mem.indexOf(u8, text, "missing set 'code': FAIL") != null);
+    try t.expect(std.mem.indexOf(u8, text, "gate FAILED") != null);
+    try t.expect(std.mem.indexOf(u8, text, "nonfinite_positions") != null);
+    var jw: std.Io.Writer.Allocating = .init(t.allocator);
+    defer jw.deinit();
+    try writeJson(a, &jw.writer, &meta, &th, &rep);
+    const json = jw.written();
+    try t.expect(std.mem.indexOf(u8, json, "\"schema\": \"zinc-gate/1\"") != null);
+    try t.expect(std.mem.indexOf(u8, json, "\"verdict\": \"fail\"") != null);
+    try t.expect(std.mem.indexOf(u8, json, "\"kl_mean\": null") != null); // JSON has no NaN
+    try t.expect(std.mem.indexOf(u8, json, "\"ppl_ref\": null") != null); // nor infinity
+    try t.expect(std.mem.indexOf(u8, json, "\"fingerprint\": null") != null); // no experts file
+    try t.expect(std.mem.indexOf(u8, json, "\"missing_sets\"") != null);
+    // and it round-trips as JSON
+    var parsed = try std.json.parseFromSlice(std.json.Value, t.allocator, json, .{});
+    defer parsed.deinit();
+    try t.expectEqualStrings("zinc-gate/1", parsed.value.object.get("schema").?.string);
+}
+
+test "writeText: an empty report says so and fails" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const th: check.Thresholds = .{};
+    const overall = try check.checkSet(a, "overall", "", .general, .{}, &th);
+    const rep: check.Report = .{ .sets = &.{}, .overall = overall, .missing = &.{}, .verdict = .fail };
+    const meta: Meta = .{
+        .commit = "x",
+        .model = "/m",
+        .model_fingerprint = 0,
+        .experts = "none",
+        .experts_fingerprint = 0x1234,
+        .kv = "bf16",
+        .ple = "bf16",
+        .act8 = "off",
+        .gpu_weights = "bf16",
+        .gpu = "auto",
+        .threads = 1,
+        .prefill = 64,
+        .trunk_cpu_bytes = 1 << 30,
+        .route_bias = 0.01,
+        .thresholds_file = "built-in",
+    };
+    var tw: std.Io.Writer.Allocating = .init(t.allocator);
+    defer tw.deinit();
+    try writeText(&tw.writer, &meta, &rep);
+    try t.expect(std.mem.indexOf(u8, tw.written(), "no reference sets: FAIL") != null);
+    try t.expect(std.mem.indexOf(u8, tw.written(), "prefill 64") != null);
+    try t.expect(std.mem.indexOf(u8, tw.written(), "route bias eps") != null);
+    try t.expect(std.mem.indexOf(u8, tw.written(), "(0000000000001234)") != null);
+}

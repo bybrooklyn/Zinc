@@ -64,6 +64,24 @@ test "homeDir is never empty or /tmp" {
     try std.testing.expect(homeDir().len > 0 and !std.mem.eql(u8, homeDir(), "/tmp"));
 }
 
+test "dataDirName: .q4z only when .zinc is absent (install.sh's choice)" {
+    if (@import("builtin").os.tag == .windows) return; // windows: "zinc" under %LOCALAPPDATA%
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try a.dupe(u8, buf[0..try tmp.dir.realPath(io, &buf)]);
+    try std.testing.expectEqualStrings(".zinc", dataDirName(io, root)); // neither exists
+    try tmp.dir.createDir(io, ".q4z", .default_dir);
+    try std.testing.expectEqualStrings(".q4z", dataDirName(io, root)); // legacy only
+    try tmp.dir.createDir(io, ".zinc", .default_dir);
+    try std.testing.expectEqualStrings(".zinc", dataDirName(io, root)); // new name wins
+    try std.testing.expectEqualStrings(".zinc", dataDirName(io, "/no/such/home-xyz")); // unopenable home
+}
+
 pub const ExitCode = enum(u8) {
     ok = 0,
     usage = 1,

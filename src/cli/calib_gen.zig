@@ -226,3 +226,77 @@ test "a seed quoting an excluded text is skipped" {
         \\{"messages":[{"role":"user","content":"Explain how a hash map resolves collisions, with an example."}]}
     , &.{gate_text}));
 }
+
+test "calib-gen arg parsing: missing pairs, bad numbers, unknown flag (exit 1 before IO)" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const cases = [_][]const []const u8{
+        &.{},
+        &.{"--model"},
+        &.{ "--model", "d" },
+        &.{ "--tokens", "12x", "--model", "d", "--out", "f" },
+        &.{ "--turn-tokens", "-3", "--model", "d", "--out", "f" },
+        &.{ "--seed", "1.5", "--model", "d", "--out", "f" },
+        &.{ "--threads", "many", "--model", "d", "--out", "f" },
+        &.{ "--gpu", "turbo", "--model", "d", "--out", "f" },
+        &.{ "--bogus", "1", "--model", "d", "--out", "f" },
+    };
+    for (cases) |args| {
+        out.writer.end = 0;
+        try std.testing.expectEqual(@as(u8, 1), try run(io, std.testing.allocator, a, args, &out.writer));
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn calib-gen") != null);
+    }
+}
+
+test "calib-gen: an unreadable explicit --exclude file fails before any seed IO (exit 4)" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const code = try run(io, std.testing.allocator, a, &.{ "--model", "d", "--out", "f", "--exclude", "/nonexistent-excl-" ++ "tst003.txt" }, &out.writer);
+    try std.testing.expectEqual(@as(u8, 4), code);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "cannot read") != null);
+}
+
+test "calib-gen: every seed quoted or unusable leaves no usable seeds (exit 4)" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try std.fmt.allocPrint(a, "{s}/{s}", .{ std.testing.TmpDir.parent_dir_path, tmp.sub_path });
+    try tmp.dir.writeFile(io, .{ .sub_path = "excl.txt", .data = "The invoice totals are off by a cent sometimes. Can you find out why and fix it?" });
+    // first line quotes the excluded text; second is not a chat request at all
+    try tmp.dir.writeFile(io, .{ .sub_path = "seeds.jsonl", .data = "{\"messages\":[{\"role\":\"user\",\"content\":\"The invoice totals are off by a cent sometimes. Can you find out why and fix it?\"}]}\nnot json at all\n" });
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const excl = try std.fs.path.join(a, &.{ root, "excl.txt" });
+    const seeds = try std.fs.path.join(a, &.{ root, "seeds.jsonl" });
+    const code = try run(io, std.testing.allocator, a, &.{ "--model", "d", "--out", "f", "--exclude", excl, "--seeds", seeds }, &out.writer);
+    try std.testing.expectEqual(@as(u8, 4), code);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "no usable seeds") != null);
+}
+
+test "quotes: only strings over 40 bytes count; broken bodies quote; missing messages do not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const gate_text = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"; // 46 bytes
+    const excl = &.{gate_text};
+    // exactly 40 bytes of gate text does not quote (the > 40 rule)
+    try std.testing.expect(!try quotes(a, "{\"messages\":[{\"role\":\"user\",\"content\":\"0123456789abcdefghijklmnopqrstuvwxyzABCD\"}]}", excl));
+    // 41 bytes quoted verbatim does
+    try std.testing.expect(try quotes(a, "{\"messages\":[{\"role\":\"user\",\"content\":\"0123456789abcdefghijklmnopqrstuvwxyzABCDE\"}]}", excl));
+    // unusable seeds count as quoting (the doc comment) — broken JSON, and no messages array
+    try std.testing.expect(try quotes(a, "not json", excl));
+    try std.testing.expect(try quotes(a, "{}", excl));
+    // a well-formed chat body without the quoted string does not
+    try std.testing.expect(!try quotes(a, "{\"messages\":[{\"role\":\"user\",\"content\":\"something else entirely, long enough to matter\"}]}", excl));
+}

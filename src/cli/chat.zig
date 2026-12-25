@@ -1385,6 +1385,98 @@ test {
     _ = @import("chat/providers.zig");
 }
 
+test "chat parseArgs: -p, --resume and engine flags set the expected Opts" {
+    const io = std.testing.io;
+    const home = "/nonexistent-chat-home-tst003";
+    // -p TEXT
+    var o = parseArgs(io, home, &.{ "-p", "do it" }).?;
+    try std.testing.expect(o.via_dash_p);
+    try std.testing.expectEqualStrings("do it", o.prompt.?);
+    try std.testing.expect(!shouldAutostart(o));
+    // -p - : the dash is the prompt itself, read from stdin later
+    o = parseArgs(io, home, &.{ "-p", "-" }).?;
+    try std.testing.expect(o.via_dash_p and std.mem.eql(u8, o.prompt.?, "-"));
+    // --resume with and without an ID; a following flag is not swallowed as the ID
+    o = parseArgs(io, home, &.{"--resume"}).?;
+    try std.testing.expectEqualStrings("", o.resume_id.?);
+    o = parseArgs(io, home, &.{ "--resume", "abc123" }).?;
+    try std.testing.expectEqualStrings("abc123", o.resume_id.?);
+    o = parseArgs(io, home, &.{ "--resume", "--verbose", "--prompt", "hi" }).?;
+    try std.testing.expectEqualStrings("", o.resume_id.?);
+    try std.testing.expectEqualStrings("hi", o.prompt.?);
+    // engine flags load the model locally; plain string flags do not
+    o = parseArgs(io, home, &.{ "--model", "m" }).?;
+    try std.testing.expect(o.local);
+    o = parseArgs(io, home, &.{ "--prompt", "hi" }).?;
+    try std.testing.expect(!o.local);
+    try std.testing.expect(shouldAutostart(o));
+    // numbers: 0 threads clamps to 1; ctx is marked given
+    o = parseArgs(io, home, &.{ "--threads", "0", "--ctx", "4096", "--max-tokens", "7" }).?;
+    try std.testing.expectEqual(@as(usize, 1), o.threads);
+    try std.testing.expectEqual(@as(usize, 4096), o.ctx);
+    try std.testing.expect(o.ctx_given);
+    try std.testing.expectEqualStrings("7", o.max.?);
+    // headless knobs with a bad value are rejected
+    try std.testing.expect(parseArgs(io, home, &.{ "-p", "x", "--output-format", "ndjson" }) == null);
+    try std.testing.expect(parseArgs(io, home, &.{ "-p", "x", "--max-turns", "many" }) == null);
+    try std.testing.expect(parseArgs(io, home, &.{ "-p", "x", "--timeout", "soon" }) == null);
+    o = parseArgs(io, home, &.{ "-p", "x", "--output-format", "stream-json", "--max-turns", "3", "--timeout", "1.5", "--allowed-tools", "", "--cwd", "/tmp" }).?;
+    try std.testing.expectEqual(headless_zig.Format.stream_json, o.out_format);
+    try std.testing.expectEqual(@as(usize, 3), o.max_turns);
+    try std.testing.expectEqual(@as(f64, 1.5), o.timeout_s);
+    try std.testing.expectEqualStrings("", o.allowed_tools.?);
+    try std.testing.expectEqualStrings("/tmp", o.cwd.?);
+}
+
+test "chat parseArgs: dangling values and bad numbers are rejected (null)" {
+    const io = std.testing.io;
+    const home = "/nonexistent-chat-home-tst003";
+    try std.testing.expect(parseArgs(io, home, &.{"-p"}) == null);
+    try std.testing.expect(parseArgs(io, home, &.{"--model"}) == null);
+    try std.testing.expect(parseArgs(io, home, &.{ "--threads", "many" }) == null);
+    try std.testing.expect(parseArgs(io, home, &.{ "--ctx", "-1" }) == null);
+    try std.testing.expect(parseArgs(io, home, &.{ "--spec", "1.5" }) == null);
+    try std.testing.expect(parseArgs(io, home, &.{ "--gpu", "sideways" }) == null);
+    try std.testing.expect(parseArgs(io, home, &.{ "--bogus", "1" }) == null);
+    try std.testing.expect(parseArgs(io, home, &.{"positional"}) == null);
+}
+
+test "remoteHeadless RemoteAcc: deltas, timings, finish and error events" {
+    var buf: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    var hl: headless_zig.Headless = .{ .fmt = .text, .out = &w, .gpa = std.testing.allocator };
+    defer hl.refused.deinit(std.testing.allocator);
+    var acc: RemoteAcc = .{ .hl = &hl, .deadline = .{}, .io = std.testing.io };
+    acc.a = acc.arena_state.allocator();
+    defer acc.deinit();
+    // a content delta plus a reasoning delta accumulate; text format writes nothing yet
+    try std.testing.expect(!try acc.event("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"why \",\"content\":\"Hel\"}}]}"));
+    try std.testing.expect(!try acc.event("data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"length\"}]}"));
+    try std.testing.expectEqualStrings("Hello", acc.text.items);
+    try std.testing.expectEqualStrings("why ", acc.reasoning.items);
+    try std.testing.expect(acc.truncated); // finish_reason length
+    try std.testing.expect(!acc.failed);
+    // timings: prompt_n + cache_n, predicted_n, ms to ns
+    try std.testing.expect(!try acc.event("data: {\"timings\":{\"prompt_n\":10,\"cache_n\":5,\"predicted_n\":7,\"prompt_ms\":2.5,\"predicted_ms\":1.25}}"));
+    try std.testing.expectEqual(@as(usize, 15), acc.prompt);
+    try std.testing.expectEqual(@as(usize, 5), acc.reused);
+    try std.testing.expectEqual(@as(usize, 7), acc.tokens);
+    try std.testing.expectEqual(@as(u64, 2_500_000), acc.prefill_ns);
+    try std.testing.expectEqual(@as(u64, 1_250_000), acc.decode_ns);
+    // an integer-timings event at zero leaves the counters at zero, not garbage
+    try std.testing.expect(!try acc.event("data: {\"timings\":{}}"));
+    try std.testing.expectEqual(@as(usize, 0), acc.prompt);
+    // an error object marks the reply failed and keeps its message
+    try std.testing.expect(!try acc.event("data: {\"error\":{\"message\":\"boom\"}}"));
+    try std.testing.expect(acc.failed);
+    try std.testing.expectEqualStrings("boom", acc.err_msg);
+    // [DONE] ends the stream
+    try std.testing.expect(try acc.event("data: [DONE]"));
+    // malformed JSON and non-object payloads are skipped, not fatal
+    try std.testing.expect(!try acc.event("data: {not json"));
+    try std.testing.expect(!try acc.event("data: [1,2]"));
+}
+
 test "chat: an unknown flag names the flag, shows usage, exits nonzero" {
     var err: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer err.deinit();

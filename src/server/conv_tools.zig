@@ -152,7 +152,7 @@ pub fn toolProgress(a: std.mem.Allocator, id: []const u8, line: []const u8) ![]c
 
 /// Whether an earlier reply brought untrusted content in (its `tainted` flag).
 pub fn taintedHistory(msgs: []const Value) bool {
-    for (msgs) |m| if (m.object.get("tainted")) |v| if (v == .bool and v.bool) return true;
+    for (msgs) |m| if (m == .object) if (m.object.get("tainted")) |v| if (v == .bool and v.bool) return true;
     return false;
 }
 
@@ -171,6 +171,7 @@ pub fn lastAttachments(a: std.mem.Allocator, msgs: []const Value) ![]const []con
     var i = msgs.len;
     while (i > 0) {
         i -= 1;
+        if (msgs[i] != .object) continue;
         const o = msgs[i].object;
         if (!std.mem.eql(u8, cs.str(o, "role") orelse "", "user")) continue;
         var out: std.ArrayList([]const u8) = .empty;
@@ -414,4 +415,71 @@ test "writeReply: a turn per call round, steps on the last round and before the 
     try std.testing.expectEqual(@as(usize, 1), stepTurns(a, cut.object));
     try std.testing.expectEqual(@as(usize, 1), try mk.count(a, cut, "\"role\":\"tool\""));
     try std.testing.expectEqual(@as(usize, 0), try mk.count(a, cut, "p2"));
+}
+
+test "conversation tools: lastAttachments takes the last user message's ids only" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mk = struct {
+        fn v(al: std.mem.Allocator, json: []const u8) !std.json.Value {
+            return std.json.parseFromSliceLeaky(std.json.Value, al, json, .{});
+        }
+    };
+    try std.testing.expectEqual(@as(usize, 0), (try lastAttachments(a, &.{})).len);
+    const mixed = try mk.v(a, "[{\"role\":\"user\",\"attachments\":[\"old\",{\"id\":\"older\"}]},{\"role\":\"assistant\",\"attachments\":[\"nope\"]},{\"role\":\"user\",\"attachments\":[\"new1\",{\"id\":\"new2\"},42,null,{\"name\":\"noid\"}]}]");
+    const got = try lastAttachments(a, mixed.array.items);
+    try std.testing.expectEqual(@as(usize, 2), got.len); // strings and id objects; junk skipped
+    try std.testing.expectEqualStrings("new1", got[0]);
+    try std.testing.expectEqualStrings("new2", got[1]);
+    const bare = try mk.v(a, "[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":\"ok\",\"attachments\":[\"held\"]}]");
+    try std.testing.expectEqual(@as(usize, 0), (try lastAttachments(a, bare.array.items)).len); // last user has none
+    const notobj = try mk.v(a, "[42,\"s\",null,{\"role\":\"user\",\"attachments\":[\"kept\"]}]");
+    try std.testing.expectEqualStrings("kept", (try lastAttachments(a, notobj.array.items))[0]);
+    try std.testing.expect(!taintedHistory(notobj.array.items));
+    try std.testing.expect(!taintedHistory(&.{}));
+}
+
+test "conversation tools: legacy writeReply (no content_parts) and stepTurns edges" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mk = struct {
+        fn out(al: std.mem.Allocator, m: Value) ![]const u8 {
+            // the caller (conv_turn.requestBodyFiles) writes inside the messages array
+            var w: std.Io.Writer.Allocating = .init(al);
+            var j: std.json.Stringify = .{ .writer = &w.writer };
+            try j.beginArray();
+            try writeReply(&j, al, m);
+            try j.endArray();
+            return w.written();
+        }
+    };
+    const v = struct {
+        fn get(al: std.mem.Allocator, json: []const u8) !Value {
+            return std.json.parseFromSliceLeaky(Value, al, json, .{});
+        }
+    };
+    // legacy: no tools at all, tools not an array, empty, and a non-object step only
+    for ([_][]const u8{ "{}", "{\"tools\":{}}", "{\"tools\":[]}", "{\"tools\":[42]}" }) |json| {
+        const m = try v.get(a, json);
+        try std.testing.expectEqual(@as(usize, 0), stepTurns(a, m.object));
+        try std.testing.expectEqualStrings("[]", try mk.out(a, m)); // no steps: nothing written
+    }
+    // legacy shape: one empty-content assistant turn with the call, then the tool result;
+    // text falls back to preview when there is no text
+    const leg = try v.get(a, "{\"tools\":[{\"id\":\"c1\",\"name\":\"fetch_url\",\"args\":{\"url\":\"u\"},\"preview\":\"short\"},{\"id\":\"c2\",\"name\":\"calc\",\"text\":\"full\"}]}");
+    try std.testing.expectEqual(@as(usize, 1), stepTurns(a, leg.object));
+    const s = try mk.out(a, leg);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, s, "\"role\":\"assistant\""));
+    try std.testing.expect(std.mem.indexOf(u8, s, "\"content\":\"\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s, "\"arguments\":\"{\\\"url\\\":\\\"u\\\"}\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s, "\"content\":\"short\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s, "\"content\":\"full\"") != null);
+    // a step with no round key rides round 0 (clamped); a negative or non-integer round too
+    const neg = try v.get(a, "{\"tools\":[{\"id\":\"c1\",\"name\":\"x\",\"round\":-3},{\"id\":\"c2\",\"name\":\"y\",\"round\":\"r\"}],\"content_parts\":[\"p0\",\"p1\"]}");
+    try std.testing.expectEqual(@as(usize, 1), stepTurns(a, neg.object));
+    const s2 = try mk.out(a, neg);
+    try std.testing.expect(std.mem.indexOf(u8, s2, "\"content\":\"p0\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s2, "\"tool_call_id\":\"c2\"") != null);
 }

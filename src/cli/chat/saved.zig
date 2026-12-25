@@ -637,3 +637,40 @@ test "how long ago, in few letters" {
     var b: [16]u8 = undefined;
     for ([_]i64{ -5, 59_000, 60_000, 59 * 60_000, 3 * 3_600_000, 47 * 3_600_000, 50 * 3_600_000 }, [_][]const u8{ "now", "now", "1m", "59m", "3h", "47h", "2d" }) |ms, want| try std.testing.expectEqualStrings(want, age(&b, ms));
 }
+
+test "stored thinking levels at the boundaries; hashes are unambiguous" {
+    try std.testing.expectEqualStrings("off", storedLevel(.off));
+    try std.testing.expectEqualStrings("high", storedLevel(.auto)); // reads back as auto
+    try std.testing.expectEqualStrings("low", storedLevel(.{ .tokens = 0 }));
+    try std.testing.expectEqualStrings("low", storedLevel(.{ .tokens = tl.low }));
+    try std.testing.expectEqualStrings("high", storedLevel(.{ .tokens = tl.low + 1 }));
+    try std.testing.expectEqualStrings("high", storedLevel(.{ .tokens = tl.xhigh - 1 }));
+    try std.testing.expectEqualStrings("xhigh", storedLevel(.{ .tokens = tl.xhigh }));
+    try std.testing.expectEqualStrings("xhigh", storedLevel(.{ .tokens = tl.xhigh + 1 }));
+    // the NUL separators keep field boundaries unambiguous
+    try std.testing.expect(hashOf("ab", "c", "") != hashOf("a", "bc", ""));
+    try std.testing.expect(hashOf("r", "c", "x") != hashOf("r", "c", "y"));
+    try std.testing.expectEqual(hashOf("user", "hi", ""), hashOf("user", "hi", ""));
+}
+
+test "firstWords: six words, 80 UTF-8-safe bytes, first user message only" {
+    const gpa = std.testing.allocator;
+    var cv = convo_zig.Convo.init(gpa);
+    defer cv.deinit();
+    try std.testing.expectEqualStrings("", firstWords(cv));
+    try cv.add(.{ .role = .assistant, .content = "not user" });
+    try std.testing.expectEqualStrings("", firstWords(cv));
+    try cv.add(.{ .role = .user, .content = "one two\tthree\nfour  five six seven" });
+    try std.testing.expectEqualStrings("one two\tthree\nfour  five six", firstWords(cv));
+    var cv2 = convo_zig.Convo.init(gpa);
+    defer cv2.deinit();
+    try cv2.add(.{ .role = .user, .content = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
+    try std.testing.expectEqual(@as(usize, 80), firstWords(cv2).len);
+    var cv3 = convo_zig.Convo.init(gpa);
+    defer cv3.deinit();
+    // 41 copies of a 2-byte é: the 80-byte cut lands on a boundary (40 copies)
+    const many = "éééééééééé" ++ "éééééééééé" ++ "éééééééééé" ++ "éééééééééé" ++ "é";
+    try cv3.add(.{ .role = .user, .content = many });
+    try std.testing.expectEqual(@as(usize, 80), firstWords(cv3).len);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(firstWords(cv3)));
+}

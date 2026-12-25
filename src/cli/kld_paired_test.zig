@@ -577,3 +577,153 @@ test "paired: ZINC_QCH=0 vs 1 scores the loaded head off and on; no head file: b
     try t.expectApproxEqAbs(vn.pooled.kl_a, v00.pooled.kl_a, 1e-12);
     defer _ = kld.setEnvPair("ZINC_QCH=<unset>");
 }
+
+test "bootstrap edges: empty, single row, zero resamples keep the mean, fixed seed repeats" {
+    const a = t.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const e = try paired.bootstrapMean(al, &.{}, 42, 100);
+    try t.expectEqual(@as(usize, 0), e.n);
+    try t.expectApproxEqAbs(@as(f64, 0), e.mean, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0), e.lo, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0), e.hi, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0), e.sd, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0), e.se, 1e-12);
+    const one = try paired.bootstrapMean(al, &.{3.5}, 42, 100);
+    try t.expectEqual(@as(usize, 1), one.n);
+    try t.expectApproxEqAbs(@as(f64, 3.5), one.mean, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 3.5), one.lo, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 3.5), one.hi, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0), one.sd, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0), one.se, 1e-12);
+    // no resamples: the mean and sd are still the rows', the interval degenerates onto it
+    const xs = [_]f64{ 1, 2, 3, 4 };
+    const z = try paired.bootstrapMean(al, &xs, 42, 0);
+    try t.expectEqual(@as(usize, 4), z.n);
+    try t.expectApproxEqAbs(@as(f64, 2.5), z.mean, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 2.5), z.lo, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 2.5), z.hi, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0), z.se, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 1.2909944487358056), z.sd, 1e-12);
+    const zp = try paired.bootstrapPair(al, &xs, &xs, 42, 0);
+    try t.expectEqual(@as(usize, 4), zp[0].n);
+    try t.expectApproxEqAbs(@as(f64, 2.5), zp[0].mean, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 2.5), zp[0].lo, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 2.5), zp[0].hi, 1e-12);
+    const zb = try paired.bootstrapBlocks(al, &.{ 10, 20 }, &.{ 2, 2 }, 42, 0);
+    try t.expectEqual(@as(usize, 4), zb.n);
+    try t.expectApproxEqAbs(@as(f64, 7.5), zb.mean, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 7.5), zb.lo, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 7.5), zb.hi, 1e-12);
+    // the fixed seed repeats exactly, and a varied sample gives a non-degenerate interval
+    var ramp: [32]f64 = undefined;
+    for (&ramp, 0..) |*x, i| x.* = @floatFromInt(i + 1);
+    const c1 = try paired.bootstrapMean(al, &ramp, 42, 300);
+    const c2 = try paired.bootstrapMean(al, &ramp, 42, 300);
+    try t.expectEqual(c1.lo, c2.lo);
+    try t.expectEqual(c1.hi, c2.hi);
+    try t.expectEqual(c1.se, c2.se);
+    try t.expectApproxEqAbs(@as(f64, 16.5), c1.mean, 1e-12);
+    try t.expect(c1.lo < c1.mean and c1.mean < c1.hi);
+    try t.expect(c1.se > 0);
+}
+
+test "bootstrapBlocks constant blocks collapse; requiredRows floors tiny and negative sd" {
+    const a = t.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    // every row 2.0 (block sums 4 over 2 rows, 6 over 3): any resample means 2.0
+    const c = try paired.bootstrapBlocks(al, &.{ 4, 6 }, &.{ 2, 3 }, 7, 200);
+    try t.expectEqual(@as(usize, 5), c.n);
+    try t.expectApproxEqAbs(@as(f64, 2), c.mean, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 2), c.lo, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 2), c.hi, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0), c.se, 1e-12);
+    const single = try paired.bootstrapBlocks(al, &.{7}, &.{3}, 7, 50);
+    try t.expectEqual(@as(usize, 3), single.n);
+    try t.expectApproxEqAbs(@as(f64, 7) / 3, single.mean, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 7) / 3, single.lo, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 7) / 3, single.hi, 1e-12);
+    const no_rows = try paired.bootstrapBlocks(al, &.{ 1, 2 }, &.{ 0, 0 }, 7, 50);
+    try t.expectEqual(@as(usize, 0), no_rows.n);
+    try t.expectApproxEqAbs(@as(f64, 0), no_rows.mean, 1e-12);
+    const none = try paired.bootstrapBlocks(al, &.{}, &.{}, 7, 50);
+    try t.expectEqual(@as(usize, 0), none.n);
+    try t.expectEqual(@as(usize, 0), paired.requiredRows(-1));
+    try t.expectEqual(@as(usize, 1), paired.requiredRows(1e-9));
+}
+
+test "build weights the pooled row by positions; empty build is zeroed; printReport flags a wide interval" {
+    const a = t.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const mk = struct {
+        fn f(al2: std.mem.Allocator, klv: f64, n: usize) !topk.Rows {
+            var r: topk.Rows = .{};
+            for (0..n) |_| {
+                try r.kl.append(al2, klv);
+                try r.top1.append(al2, 1);
+            }
+            try r.win_sum.append(al2, klv * @as(f64, @floatFromInt(n)));
+            try r.win_top1_sum.append(al2, @floatFromInt(n));
+            try r.win_n.append(al2, n);
+            r.mass = @as(f64, @floatFromInt(n)) * 0.5;
+            return r;
+        }
+    }.f;
+    const a1 = try mk(al, 0, 10);
+    const b1 = try mk(al, 0, 10);
+    const a2 = try mk(al, 1, 30);
+    const b2 = try mk(al, 2, 30);
+    const rep = try paired.build(al, &.{ "small", "big" }, &.{ a1, a2 }, &.{ b1, b2 }, .{ .experts = "a.q4x" }, .{ .experts = "b.q4x", .env = "ZINC_KV=nvfp4" }, 40, 42, 200);
+    try t.expectEqual(@as(usize, 40), rep.pooled.positions);
+    try t.expectApproxEqAbs(@as(f64, 0.75), rep.pooled.kl_a, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 1.5), rep.pooled.kl_b, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0.75), rep.pooled.delta_kl.mean, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0.5), rep.pooled.mass_a, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 0), rep.domains[0].delta_kl.mean, 1e-12);
+    try t.expectApproxEqAbs(@as(f64, 1), rep.domains[1].delta_kl.mean, 1e-12);
+    try t.expectEqual(@as(usize, 10), rep.domains[0].positions);
+    var w: std.Io.Writer.Allocating = .init(a);
+    defer w.deinit();
+    try paired.printReport(&rep, &w.writer);
+    try t.expect(std.mem.indexOf(u8, w.written(), "(ZINC_KV=nvfp4)") != null);
+    // no domains at all: a zeroed pooled row, no crash
+    const erep = try paired.build(al, &.{}, &.{}, &.{}, .{}, .{}, 0, 42, 100);
+    try t.expectEqual(@as(usize, 0), erep.domains.len);
+    try t.expectEqual(@as(usize, 0), erep.pooled.positions);
+    try t.expectApproxEqAbs(@as(f64, 0), erep.pooled.delta_kl.mean, 1e-12);
+    try t.expectEqual(@as(usize, 0), erep.pooled.required_rows);
+    // oscillating deltas: the pooled interval is far wider than the 0.005 target, so the note fires
+    var na: topk.Rows = .{};
+    var nb: topk.Rows = .{};
+    for (0..16) |i| {
+        try na.kl.append(al, 0);
+        try nb.kl.append(al, if (i % 2 == 0) @as(f64, 0) else 2);
+        try na.top1.append(al, 1);
+        try nb.top1.append(al, 1);
+    }
+    try na.win_sum.append(al, 0);
+    try nb.win_sum.append(al, 16);
+    try na.win_top1_sum.append(al, 16);
+    try nb.win_top1_sum.append(al, 16);
+    try na.win_n.append(al, 16);
+    try nb.win_n.append(al, 16);
+    const nrep = try paired.build(al, &.{"noisy"}, &.{na}, &.{nb}, .{ .experts = "a" }, .{ .experts = "b" }, 16, 42, 200);
+    w.clearRetainingCapacity();
+    try paired.printReport(&nrep, &w.writer);
+    try t.expect(std.mem.indexOf(u8, w.written(), "under-powered") != null);
+    // identical candidates: zero-width interval, no note
+    const ia = try mk(al, 0.25, 50);
+    const ib = try mk(al, 0.25, 50);
+    const irep = try paired.build(al, &.{"same"}, &.{ia}, &.{ib}, .{ .experts = "a" }, .{ .experts = "b" }, 50, 42, 200);
+    w.clearRetainingCapacity();
+    try paired.printReport(&irep, &w.writer);
+    try t.expect(std.mem.indexOf(u8, w.written(), "under-powered") == null);
+    try t.expect(std.mem.indexOf(u8, w.written(), "how to read") != null);
+    _ = &ia;
+    _ = &ib;
+}

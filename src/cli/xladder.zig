@@ -763,3 +763,74 @@ test "xladder: a NaN, negative or infinite limit is a usage error" {
         try std.testing.expectEqual(@as(u8, 1), try run(std.testing.io, std.testing.allocator, ar.allocator(), &(base ++ f), &out.writer));
     }
 }
+
+test "expert-ladder: bad stages and values stop at help/badflag, before any IO" {
+    const testing = std.testing;
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const cases = [_]struct { args: []const []const u8, code: u8, needle: []const u8 }{
+        .{ .args = &.{}, .code = 1, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "ref", "--help", "x" }, .code = 0, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "ref", "--bogus", "x" }, .code = 1, .needle = "unknown flag '--bogus'" },
+        .{ .args = &.{ "ref", "--model" }, .code = 1, .needle = "unknown flag '--model'" },
+        .{ .args = &.{ "ref", "--model", "m", "--dir", "d" }, .code = 1, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "quant", "--model", "m", "--dir", "d" }, .code = 1, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "search", "--model", "m", "--dir", "d", "--calib-tag", "t" }, .code = 1, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "bogus", "--model", "m", "--dir", "d", "--calib-tag", "t" }, .code = 1, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "ref", "--model", "m", "--dir", "d", "--corpus", "c", "--tokens", "1" }, .code = 1, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "ref", "--model", "m", "--dir", "d", "--corpus", "c", "--tokens", "abc" }, .code = 1, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "ref", "--model", "m", "--dir", "d", "--corpus", "c", "--chunk", "0" }, .code = 1, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "ref", "--model", "m", "--dir", "d", "--corpus", "c", "--threads", "0" }, .code = 1, .needle = "usage: zn expert-ladder" },
+        .{ .args = &.{ "ref", "--model", "m", "--dir", "d", "--corpus", "c", "--gpu", "bogus" }, .code = 1, .needle = "usage: zn expert-ladder" },
+    };
+    for (cases) |c| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        defer out.deinit();
+        try testing.expectEqual(c.code, try run(testing.io, a, arena.allocator(), c.args, &out.writer));
+        try testing.expect(std.mem.indexOf(u8, out.written(), c.needle) != null);
+    }
+}
+
+test "expert-ladder search helpers: prefixFor bounds, Step order, halfBytes grow with kind" {
+    const testing = std.testing;
+    var s: Search = undefined;
+    var sums5 = [_]usize{ 100, 200, 200, 400, 900 };
+    s.sums = &sums5;
+    for ([_]struct { bytes: usize, want: usize }{
+        .{ .bytes = 0, .want = 0 },
+        .{ .bytes = 99, .want = 0 },
+        .{ .bytes = 100, .want = 0 },
+        .{ .bytes = 199, .want = 0 },
+        .{ .bytes = 200, .want = 2 },
+        .{ .bytes = 899, .want = 3 },
+        .{ .bytes = 900, .want = 4 },
+        .{ .bytes = std.math.maxInt(usize), .want = 4 },
+    }) |c| try testing.expectEqual(c.want, s.prefixFor(c.bytes));
+    var sums1 = [_]usize{5};
+    s.sums = &sums1;
+    try testing.expectEqual(@as(usize, 0), s.prefixFor(0));
+    try testing.expectEqual(@as(usize, 0), s.prefixFor(std.math.maxInt(usize)));
+    const hi: Step = .{ .unit = 9, .to = 3, .bytes = 10, .gain = 2 };
+    const lo: Step = .{ .unit = 0, .to = 0, .bytes = 10, .gain = 1 };
+    try testing.expect(Step.better({}, hi, lo) and !Step.better({}, lo, hi));
+    const tie_unit: Step = .{ .unit = 3, .to = 3, .bytes = 10, .gain = 2 };
+    try testing.expect(Step.better({}, tie_unit, hi) and !Step.better({}, hi, tie_unit));
+    const tie_to: Step = .{ .unit = 9, .to = 1, .bytes = 10, .gain = 2 };
+    try testing.expect(Step.better({}, tie_to, hi) and !Step.better({}, hi, tie_to));
+    try testing.expectApproxEqAbs(@as(f64, 0), gib(0), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 1), gib(1 << 30), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 3), gib(3 << 30), 1e-12);
+    var prev_gu: usize = 0;
+    var prev_dn: usize = 0;
+    for (kinds) |k| {
+        var l: Layout = .{ .layers = 2, .experts = 4, .hidden = 2048, .inter = 512 };
+        l.plan = .uniform(k, k);
+        const gu = halfBytes(l, 0);
+        const dn = halfBytes(l, 1);
+        try testing.expect(gu > 0 and dn > 0);
+        try testing.expect(gu >= prev_gu and dn >= prev_dn);
+        prev_gu = gu;
+        prev_dn = dn;
+    }
+}

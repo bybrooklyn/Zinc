@@ -98,3 +98,54 @@ fn fail(out: *std.Io.Writer) !u8 {
     try out.flush();
     return 4;
 }
+
+test "calib: no args, odd arg count and missing --text are misuse (exit 1)" {
+    const testing = std.testing;
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    var out: std.Io.Writer.Allocating = .init(ar.allocator());
+    defer out.deinit();
+    var used: usize = 0;
+    const cases = [_][]const []const u8{
+        &.{},
+        &.{"--model"},
+        &.{ "--model", "d", "--out", "f" }, // no --text: args pair up but texts is empty
+        &.{ "--model", "d", "--out", "f", "--text" },
+    };
+    for (cases) |args| {
+        _ = &used;
+        out.writer.end = 0;
+        try testing.expectEqual(@as(u8, 1), try run(testing.io, testing.allocator, ar.allocator(), args, &out.writer));
+        try testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn calib") != null);
+    }
+}
+
+test "calib: bad numbers and --gpu spec are misuse before any model load (exit 1)" {
+    const testing = std.testing;
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    var out: std.Io.Writer.Allocating = .init(ar.allocator());
+    defer out.deinit();
+    const cases = [_][]const []const u8{
+        &.{ "--tokens", "many", "--model", "d", "--out", "f", "--text", "t" },
+        &.{ "--threads", "-1", "--model", "d", "--out", "f", "--text", "t" },
+        &.{ "--gpu", "sideways", "--model", "d", "--out", "f", "--text", "t" },
+        &.{ "--bogus", "1", "--model", "d", "--out", "f", "--text", "t" },
+    };
+    for (cases) |args| {
+        out.writer.end = 0;
+        try testing.expectEqual(@as(u8, 1), try run(testing.io, testing.allocator, ar.allocator(), args, &out.writer));
+        try testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn calib") != null);
+    }
+}
+
+test "calib: --threads 0 clamps to 1 and reaches the model load (exit 4 on a missing dir)" {
+    defer load.ple_exact = false; // (it reads the exact rows)
+    const testing = std.testing;
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    var out: std.Io.Writer.Allocating = .init(ar.allocator());
+    defer out.deinit();
+    const code = try run(testing.io, testing.allocator, ar.allocator(), &.{ "--model", "/nonexistent-calib-dir", "--out", "f.bin", "--text", "t.txt", "--threads", "0" }, &out.writer);
+    try testing.expectEqual(@as(u8, 4), code);
+}

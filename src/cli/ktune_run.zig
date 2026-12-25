@@ -42,3 +42,20 @@ test "tune: an unknown flag names the flag, shows usage, exits nonzero" {
     try testing.expect(std.mem.indexOf(u8, out.written(), "zn tune: unknown flag '--bogus'\n") != null);
     try testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn tune") != null);
 }
+
+test "tune: ZINC_TUNE=0 keeps today's choices and exits 0, but a bad flag still errors first" {
+    const testing = std.testing;
+    const env = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    var prev_buf: [512]u8 = undefined;
+    const prev: ?[:0]const u8 = if (libc.getenv("ZINC_TUNE")) |p| std.fmt.bufPrintSentinel(&prev_buf, "{s}", .{std.mem.span(p)}, 0) catch null else null;
+    defer _ = if (prev) |v| env.setenv("ZINC_TUNE", v.ptr, 1) else env.unsetenv("ZINC_TUNE");
+    _ = env.setenv("ZINC_TUNE", "0", 1);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try testing.expectEqual(@as(u8, 0), try run(testing.io, testing.allocator, testing.allocator, &.{}, &out.writer));
+    try testing.expectEqualStrings("zn tune: ZINC_TUNE=0, today's choices kept\n", out.written());
+    try testing.expectEqual(@as(u8, @backingInt(@import("../config.zig").ExitCode.usage)), try run(testing.io, testing.allocator, testing.allocator, &.{"--bogus"}, &out.writer));
+}

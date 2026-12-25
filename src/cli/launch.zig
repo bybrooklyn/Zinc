@@ -726,6 +726,63 @@ fn runAgentAlive(io: std.Io, alloc: std.mem.Allocator, agent: Agent, port: u16, 
     return 127;
 }
 
+test "launch helpers: non-claude env, logTail, and a second --serve-args stays serve args" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]Agent{ .codex, .pi, .hermes, .opencode }) |agent| {
+        const env = try agentEnv(a, agent, 9123, null);
+        try t.expectEqual(@as(usize, 2), env.len);
+        try t.expectEqualStrings("OPENAI_BASE_URL", env[0][0]);
+        try t.expectEqualStrings("http://127.0.0.1:9123/v1", env[0][1]);
+        try t.expectEqualStrings("OPENAI_API_KEY", env[1][0]);
+        try t.expectEqualStrings("zinc", env[1][1]);
+    }
+    const sp = splitServeArgs(&.{ "x", "--serve-args", "--serve-args", "y" });
+    try t.expectEqualStrings("x", sp.rest[0]);
+    try t.expectEqual(@as(usize, 1), sp.rest.len);
+    try t.expectEqualStrings("--serve-args", sp.serve[0]);
+    // logTail: missing file is empty, a short file is whole, a long one resumes at a line start
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    try t.expectEqualStrings("", logTail(io, a, try std.fmt.allocPrint(a, "{s}/missing.log", .{root}), 10));
+    const path = try std.fmt.allocPrint(a, "{s}/serve.log", .{root});
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "aaaa\nbbbb\ncccc\ndddd\n" });
+    try t.expectEqualStrings("aaaa\nbbbb\ncccc\ndddd\n", logTail(io, a, path, 100));
+    try t.expectEqualStrings("aaaa\nbbbb\ncccc\ndddd\n", logTail(io, a, path, 20));
+    try t.expectEqualStrings("dddd\n", logTail(io, a, path, 10));
+    try t.expectEqualStrings("cccc\ndddd\n", logTail(io, a, path, 11));
+}
+
+test "pi config: malformed or non-object JSON refuses and is left untouched; a scalar providers is replaced" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try tmp.dir.createDirPath(io, ".pi/agent");
+    var buf: [256]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".pi/agent/models.json", .data = "not json" });
+    try std.testing.expectError(error.PiConfigNotJson, persistPiConfig(io, home, 9000, null, &w));
+    try std.testing.expectEqualStrings("not json", try tmp.dir.readFileAlloc(io, ".pi/agent/models.json", a, .limited(1 << 16)));
+    try tmp.dir.writeFile(io, .{ .sub_path = ".pi/agent/models.json", .data = "[1,2]" });
+    try std.testing.expectError(error.PiConfigNotJson, persistPiConfig(io, home, 9000, null, &w));
+    try std.testing.expectEqualStrings("[1,2]", try tmp.dir.readFileAlloc(io, ".pi/agent/models.json", a, .limited(1 << 16)));
+    try tmp.dir.writeFile(io, .{ .sub_path = ".pi/agent/models.json", .data = "{\"providers\":5,\"other\":1}" });
+    try persistPiConfig(io, home, 9001, null, &w);
+    const got = try tmp.dir.readFileAlloc(io, ".pi/agent/models.json", a, .limited(1 << 16));
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, got, .{});
+    try std.testing.expect(v.object.get("other") != null);
+    try std.testing.expectEqualStrings("http://127.0.0.1:9001/v1", v.object.get("providers").?.object.get("zinc").?.object.get("baseUrl").?.string);
+}
+
 test "start lock excludes a second holder until released" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;

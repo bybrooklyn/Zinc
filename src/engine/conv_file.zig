@@ -298,6 +298,46 @@ pub fn fill(a: std.mem.Allocator, st: *State, in: *Source, prompt: []const u32, 
     return n;
 }
 
+test "Sink and Source cross a small buffer byte for byte, in odd chunks" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pat: [100]u8 = undefined;
+    for (&pat, 0..) |*v, i| v.* = @intCast((i * 37 + 11) % 256);
+    var b1: [8]u8 = undefined;
+    const f = try tmp.dir.createFile(io, "s.bin", .{});
+    var sk: Sink = .{ .f = f, .io = io, .a = a, .buf = &b1 };
+    try sk.put(pat[0..3]);
+    try sk.put(&.{});
+    try sk.put(pat[3..11]); // fills the buffer exactly: a flush
+    try sk.put(pat[11..61]); // past the buffer: written straight through
+    try sk.put(pat[61..]);
+    try sk.flush();
+    try std.testing.expectEqual(@as(u64, pat.len), sk.at);
+    f.close(io);
+    const rf = try tmp.dir.openFile(io, "s.bin", .{});
+    defer rf.close(io);
+    var b2: [8]u8 = undefined;
+    var src: Source = .{ .f = rf, .io = io, .buf = &b2, .size = pat.len };
+    var off: usize = 0;
+    // buffered reads, a direct read past the buffer, then a buffered tail
+    for ([_]usize{ 1, 7, 9, 0, 64, 2 }) |chunk| {
+        var got: [64]u8 = undefined;
+        try src.get(got[0..chunk]);
+        try std.testing.expectEqualSlices(u8, pat[off..][0..chunk], got[0..chunk]);
+        off += chunk;
+    }
+    // asking for more than is left fails without consuming any of it
+    var big: [18]u8 = undefined;
+    try std.testing.expectError(error.BadState, src.get(&big));
+    try std.testing.expectEqual(@as(u64, off), src.at);
+    var tail: [17]u8 = undefined;
+    try src.get(&tail);
+    try std.testing.expectEqualSlices(u8, pat[off..], &tail);
+    try std.testing.expectError(error.BadState, src.get(tail[0..1]));
+}
+
 test {
     _ = @import("conv_test.zig");
 }

@@ -3017,3 +3017,369 @@ test "walkTree: one sample a position, from the target at temperature > 0" {
     try testing.expectApproxEqAbs(@exp(7.3) / z, seen[0] / trials, 0.03);
     try testing.expectApproxEqAbs(@exp(7.2) / z, seen[1] / trials, 0.03);
 }
+
+test "GenerationUsage: ttft null before begin/first token, decode span from record" {
+    var u: Session.GenerationUsage = .{};
+    try testing.expect(u.ttftNs() == null); // no begin, no tokens
+    u.begin_ns = 1_000;
+    try testing.expect(u.ttftNs() == null); // begun, but nothing recorded yet
+    u.record(1_500);
+    try testing.expectEqual(@as(?u64, 500), u.ttftNs());
+    try testing.expectEqual(@as(u64, 0), u.decodeNs());
+    u.record(2_500);
+    try testing.expectEqual(@as(usize, 2), u.tokens);
+    try testing.expectEqual(@as(u64, 1_000), u.decodeNs());
+    try testing.expectEqual(@as(?u64, 500), u.ttftNs()); // first token's stamp stands
+    u.begin_ns = 0;
+    try testing.expect(u.ttftNs() == null);
+    u.begin_ns = 9_999; // clock behind the first token: saturates, never wraps
+    try testing.expectEqual(@as(?u64, 0), u.ttftNs());
+}
+
+test "Session prefix geometry: lcp, near, marks and nextMark placement" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    var s = try tinySession(gpa, &model);
+    defer s.deinit();
+    // lcp edges: empty, short-prefix, equal, diverged
+    try testing.expectEqual(@as(usize, 0), Session.lcp(&.{}, &.{1}));
+    try testing.expectEqual(@as(usize, 0), Session.lcp(&.{ 1, 2 }, &.{}));
+    try testing.expectEqual(@as(usize, 2), Session.lcp(&.{ 1, 2, 3 }, &.{ 1, 2, 9 }));
+    try testing.expectEqual(@as(usize, 3), Session.lcp(&.{ 1, 2, 3 }, &.{ 1, 2, 3 }));
+    try testing.expectEqual(@as(usize, 2), Session.lcp(&.{ 1, 2 }, &.{ 1, 2, 3 }));
+    // near is the max over history and the snapshot's tokens
+    try s.history.appendSlice(gpa, &.{ 1, 2, 3, 4 });
+    try s.snap_tokens.appendSlice(gpa, &.{ 1, 2, 9, 9, 9 });
+    try testing.expectEqual(@as(usize, 3), s.near(&.{ 1, 2, 9 }));
+    try testing.expectEqual(@as(usize, 4), s.near(&.{ 1, 2, 3, 4, 5 }));
+    try testing.expectEqual(@as(usize, 0), s.near(&.{7}));
+    const prompt = [_]u32{ 9, 1, 5, 9, 1, 6, 9, 2, 7 };
+    // no prefix cache: marks are all zero, nextMark is the first fixed mark past `from`
+    try testing.expectEqual([3]usize{ 0, 0, 0 }, s.marks(&prompt, 0, 5));
+    try testing.expectEqual(@as(usize, 5), s.nextMark(&prompt, 0, .{ 0, 5, 0 }, null));
+    try testing.expectEqual(@as(usize, 3), s.nextMark(&prompt, 0, .{ 7, 3, 0 }, null));
+    try testing.expectEqual(@as(usize, 0), s.nextMark(&prompt, 5, .{ 5, 0, 0 }, null));
+    // with a cache: turn marks at 3 and 6, the parting mark at 5
+    var cache = PrefixCache.init(gpa, std.math.maxInt(usize));
+    defer cache.deinit();
+    cache.min_len = 4;
+    cache.every = 4;
+    s.prefixes = &cache;
+    s.turn = 9;
+    try testing.expectEqual([3]usize{ 0, 5, 6 }, s.marks(&prompt, 0, 5)); // 3 < min_len drops out
+    try testing.expectEqual([3]usize{ 0, 0, 6 }, s.marks(&prompt, 5, 5)); // at/past `from` drops out
+    try testing.expectEqual([3]usize{ 0, 0, 6 }, s.marks(&prompt, 0, 9)); // parting mark past the end drops out
+    s.turn = null;
+    try testing.expectEqual([3]usize{ 0, 0, 4 }, s.marks(&prompt, 0, 4));
+    // a mark at or after the first image's start is not shareable
+    const imgs = [_]Image{.{ .start = 2, .h = 1, .w = 2, .emb = &.{}, .hash = 1 }};
+    s.images = &imgs;
+    try testing.expectEqual([3]usize{ 0, 0, 0 }, s.marks(&prompt, 0, 5));
+    s.images = &.{};
+    // periodic marks at multiples of `every`, short of the end and the first image
+    try testing.expectEqual(@as(usize, 4), s.nextMark(&prompt, 0, .{ 0, 0, 0 }, null));
+    try testing.expectEqual(@as(usize, 8), s.nextMark(&prompt, 4, .{ 0, 0, 0 }, null));
+    try testing.expectEqual(@as(usize, 0), s.nextMark(&prompt, 8, .{ 0, 0, 0 }, null));
+    try testing.expectEqual(@as(usize, 0), s.nextMark(&prompt, 0, .{ 0, 0, 0 }, 3));
+    try testing.expectEqual(@as(usize, 4), s.nextMark(&prompt, 0, .{ 6, 0, 0 }, null));
+}
+
+test "Session spec scoring helpers: leading accepted prefix and the pause gate" {
+    try testing.expectEqual(@as(usize, 0), Session.leading(&.{}, &.{1}));
+    try testing.expectEqual(@as(usize, 0), Session.leading(&.{1}, &.{}));
+    try testing.expectEqual(@as(usize, 2), Session.leading(&.{ 1, 2, 3 }, &.{ 1, 2, 9 }));
+    try testing.expectEqual(@as(usize, 3), Session.leading(&.{ 1, 2, 3 }, &.{ 1, 2, 3 }));
+    try testing.expectEqual(@as(usize, 2), Session.leading(&.{ 1, 2 }, &.{ 1, 2, 3 }));
+    const Noop = struct {
+        fn propose(_: *anyopaque, _: []const u32, _: []u32) usize {
+            return 0;
+        }
+    };
+    var dummy: u32 = 0;
+    const opts: spec.Options = .{ .drafter = .{ .ctx = &dummy, .propose = Noop.propose }, .min_accept = 0.5, .pause = 3 };
+    var gate: Session.Gate = .{};
+    try testing.expectEqual(@as(f32, 1), gate.rate);
+    gate.score(opts, 0, 4); // rate 0.7: above the floor, no pause
+    try testing.expectApproxEqAbs(@as(f32, 0.7), gate.rate, 1e-6);
+    try testing.expectEqual(@as(u32, 0), gate.paused);
+    gate.score(opts, 0, 4); // rate 0.49 < 0.5: pause, and the rate resets to the floor
+    try testing.expectEqual(@as(u32, 3), gate.paused);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), gate.rate, 1e-6);
+    gate.score(opts, 4, 4); // a full round lifts the rate again; the pause count is the caller's to drain
+    try testing.expectApproxEqAbs(@as(f32, 0.65), gate.rate, 1e-6);
+    try testing.expectEqual(@as(u32, 3), gate.paused);
+}
+
+test "Session.specOptions: lookup drafts become alt only when no alt is set" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    var s = try tinySession(gpa, &model);
+    defer s.deinit();
+    try testing.expect(s.specOptions() == null);
+    const Noop = struct {
+        fn propose(_: *anyopaque, _: []const u32, _: []u32) usize {
+            return 0;
+        }
+    };
+    var dummy: u32 = 0;
+    var dummy2: u32 = 0;
+    const main: spec.Drafter = .{ .ctx = &dummy, .propose = Noop.propose };
+    const alt: spec.Drafter = .{ .ctx = &dummy2, .propose = Noop.propose };
+    s.speculative = .{ .drafter = main };
+    try testing.expect(s.specOptions().?.alt == null);
+    s.lookup = try spec.Lookup.init(gpa, 4, .{});
+    // with no alt of its own, the lookup drafter is the second branch
+    var got = s.specOptions().?;
+    try testing.expect(got.alt != null);
+    try testing.expect(got.alt.?.ctx == @as(*anyopaque, &s.lookup.?));
+    // an explicit alt stands (the lookup does not replace it)
+    s.speculative = .{ .drafter = main, .alt = alt };
+    got = s.specOptions().?;
+    try testing.expect(got.alt.?.ctx == @as(*anyopaque, &dummy2));
+    // lookup alone: its options, with no alt inside them
+    s.speculative = null;
+    got = s.specOptions().?;
+    try testing.expect(got.alt == null);
+    try testing.expectEqual(@as(usize, 4), got.max_draft);
+}
+
+var room_fake: ?u64 = null;
+fn roomFakeAvail() ?u64 {
+    return room_fake;
+}
+
+test "Session.room: fits, context cut, saturating arithmetic, refusal below the reply floor" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    const saved = .{ .avail = kv_room.avail, .margin = kv_room.margin, .after = kv_room.nvfp4_after, .horizon = kv_room.reply_horizon };
+    defer {
+        kv_room.avail = saved.avail;
+        kv_room.margin = saved.margin;
+        kv_room.nvfp4_after = saved.after;
+        kv_room.reply_horizon = saved.horizon;
+    }
+    kv_room.avail = roomFakeAvail;
+    kv_room.margin = 0;
+    kv_room.nvfp4_after = std.math.maxInt(usize); // never switch: BF16 or refuse
+    kv_room.reply_horizon = 32768;
+    var s = try tinySession(gpa, &model);
+    defer s.deinit();
+    const per: u64 = kv_room.tokenBytes(&model, .bf16) + kv_room.groupBytes(&model) / model.cfg.idx_group;
+    s.max_context = 60;
+    room_fake = std.math.maxInt(u64) - 1;
+    // ample RAM: the reply is cut to the context (60 - 50), no more
+    try testing.expectEqual(@as(usize, 10), try s.room(50, 100));
+    try testing.expectEqual(@as(usize, 10), s.replyCap(100));
+    try testing.expectEqual(@as(usize, 3), s.replyCap(3));
+    // max_tokens at the ceiling: the horizon addition saturates instead of wrapping
+    try testing.expectEqual(@as(usize, 10), try s.room(50, std.math.maxInt(usize)));
+    // a prompt past the context grants a zero reply (callers refuse it earlier)
+    try testing.expectEqual(@as(usize, 0), try s.room(70, 100));
+    // RAM for 50 tokens but a 100-token reply floor: refused, and last_fit saturates to 0
+    kv_room.last_fit = null;
+    room_fake = 50 * per;
+    try testing.expectError(error.ContextTooLargeForMemory, s.room(10, 100));
+    try testing.expectEqual(@as(?usize, 0), kv_room.last_fit);
+    // RAM for 5010 tokens with a huge reply asked: admitted past the 4096 floor, cut to reach
+    s.max_context = 1 << 20;
+    room_fake = 5010 * per;
+    try testing.expectEqual(@as(usize, 5000), try s.room(10, 100_000));
+    try testing.expectEqual(@as(usize, 5000), s.replyCap(100_000));
+    try testing.expectEqual(@as(?usize, 5000), s.granted);
+}
+
+test "Session.convPending/saveConv: pending until filed, gated by length and snapshot shape" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    var store = ConvStore.init(testing.io, gpa, dir, 1, 1 << 40);
+    store.min_tokens = 8;
+    var s = try tinySession(gpa, &model);
+    defer s.deinit();
+    try testing.expect(!s.convPending()); // no store, no snapshot
+    s.conv = &store;
+    try testing.expect(!s.convPending()); // no snapshot yet
+    const prompt = [_]u32{ 11, 22, 33, 44, 55, 66, 77, 88, 99, 111, 122, 133 };
+    gpa.free(try s.generate(gpa, &prompt, 1, null, .{}));
+    try testing.expect(s.convPending());
+    // a snapshot holding images, or f32 KV, is not filed (conv_store lengths differ)
+    s.snap.?.spans_len = 1;
+    try testing.expect(!s.convPending());
+    s.snap.?.spans_len = 0;
+    s.snap.?.kv_f32 = true;
+    try testing.expect(!s.convPending());
+    s.snap.?.kv_f32 = false;
+    try testing.expect(s.convPending());
+    store.min_tokens = 4096;
+    try testing.expect(!s.convPending());
+    store.min_tokens = 8;
+    s.saveConv();
+    try testing.expectEqual(@as(u64, 1), store.saves.load(.monotonic));
+    try testing.expect(!s.convPending());
+    // a longer prompt's new end-of-prompt snapshot is pending again
+    var longer: [13]u32 = undefined;
+    @memcpy(longer[0..prompt.len], &prompt);
+    longer[prompt.len] = 44;
+    gpa.free(try s.generate(gpa, &longer, 1, null, .{}));
+    try testing.expect(s.convPending());
+    s.saveConv();
+    try testing.expectEqual(@as(u64, 2), store.saves.load(.monotonic));
+    try testing.expect(!s.convPending());
+}
+
+test "Session.imagesMatch: hashes and span starts must line up before the reuse point" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    var s = try tinySession(gpa, &model);
+    defer s.deinit();
+    const imgs = [_]Image{
+        .{ .start = 2, .h = 1, .w = 2, .emb = &.{}, .hash = 1 },
+        .{ .start = 10, .h = 1, .w = 1, .emb = &.{}, .hash = 3 },
+    };
+    s.images = &imgs;
+    try testing.expect(!s.imagesMatch(5)); // the state holds no image yet
+    try s.img_hashes.append(gpa, 1);
+    try s.st.spans.append(gpa, .{ .start = 2, .h = 1, .w = 2 });
+    try testing.expect(s.imagesMatch(5)); // the second image starts past the reuse point
+    try testing.expect(s.imagesMatch(2)); // at its start: not required to match yet
+    try testing.expect(!s.imagesMatch(11)); // past the second image: the state lacks it
+    s.img_hashes.items[0] = 9;
+    try testing.expect(!s.imagesMatch(5)); // a different image at the same tokens
+    s.img_hashes.items[0] = 1;
+    s.st.spans.items[0].start = 3;
+    try testing.expect(!s.imagesMatch(5)); // the same image at the wrong place
+    s.st.spans.items[0].start = 2;
+    try testing.expect(s.imagesMatch(5));
+    // a text-only prompt does not match a state that already fed an image before the point
+    s.images = &.{};
+    try testing.expect(!s.imagesMatch(5));
+    try testing.expect(s.imagesMatch(2));
+}
+
+test "Session stream guards: empty/too-long prompts, feed/end without begin, double begin rolls back" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    var s = try tinySession(gpa, &model);
+    defer s.deinit();
+    try testing.expectError(error.EmptyPrompt, s.beginStream(&.{}));
+    try testing.expectError(error.EmptyPrompt, s.generate(gpa, &.{}, 1, null, .{}));
+    s.max_context = 4;
+    try testing.expectError(error.ContextTooLong, s.beginStream(&.{ 1, 2, 3, 4 }));
+    s.max_context = 1 << 20;
+    try testing.expectError(error.NotStreaming, s.feedStream(&.{1}));
+    try testing.expectError(error.NotStreaming, s.endStream(&.{1}));
+    s.rollbackStream(); // not streaming: a no-op, not a crash
+    try testing.expect(!s.stream.active);
+    _ = try s.beginStream(&.{ 1, 2, 3 });
+    try testing.expect(s.stream.active);
+    try s.feedStream(&.{ 4, 5, 6 });
+    _ = try s.beginStream(&.{ 1, 2, 3 }); // an abandoned stream is rolled back, not stacked
+    try testing.expect(s.stream.active);
+    s.rollbackStream();
+    try testing.expect(!s.stream.active);
+    try testing.expectError(error.NotStreaming, s.feedStream(&.{1}));
+}
+
+test "Session.front: generateStream delegates to the runner, empty prompt included" {
+    const gpa = testing.allocator;
+    const Run = struct {
+        calls: usize = 0,
+        prompt_len: usize = 0,
+        max_tokens: usize = 0,
+        stop: ?u32 = null,
+        hook_null: bool = false,
+        fn f(ctx: *anyopaque, s: *Session, _: std.mem.Allocator, prompt: []const u32, max_tokens: usize, stop_id: ?u32, _: sampler.SampleParams, cb_ctx: *anyopaque, cb: *const fn (*anyopaque, u32) anyerror!void) anyerror!usize {
+            const r: *@This() = @ptrCast(@alignCast(ctx));
+            r.calls += 1;
+            r.prompt_len = prompt.len;
+            r.max_tokens = max_tokens;
+            r.stop = stop_id;
+            r.hook_null = s.st.chunk_hook == null;
+            for ([_]u32{ 11, 22, 33 }) |id| try cb(cb_ctx, id);
+            return 3;
+        }
+    };
+    var rec: Run = .{};
+    var f = Session.front(gpa, undefined, .{ .ctx = &rec, .f = Run.f }, 4096);
+    try testing.expectEqual(@as(usize, 4096), f.max_context);
+    try testing.expect(f.st.chunk_hook == null);
+    const got = try f.generate(gpa, &.{ 5, 6 }, 9, 77, .{});
+    defer gpa.free(got);
+    try testing.expectEqualSlices(u32, &.{ 11, 22, 33 }, got);
+    try testing.expectEqual(@as(usize, 1), rec.calls);
+    try testing.expectEqual(@as(usize, 2), rec.prompt_len);
+    try testing.expectEqual(@as(usize, 9), rec.max_tokens);
+    try testing.expectEqual(@as(?u32, 77), rec.stop);
+    try testing.expect(rec.hook_null);
+    // the runner branch runs before the empty-prompt refusal: a front session delegates anyway
+    const empty = try f.generate(gpa, &.{}, 9, null, .{});
+    defer gpa.free(empty);
+    try testing.expectEqual(@as(usize, 2), rec.calls);
+    try testing.expectEqual(@as(usize, 0), rec.prompt_len);
+}
+
+test "Session verifyRound (host, greedy): accepts the matching draft, cuts back at the mismatch" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    var s = try tinySession(gpa, &model);
+    defer s.deinit();
+    const V = model.cfg.vocab_size;
+    const k = 2;
+    var tokens = try gpa.alloc(u32, k + 2);
+    defer gpa.free(tokens);
+    // the drafts are the reference session's own argmax chain, with the last one wrong:
+    // row 0's argmax accepts it, row 1's argmax rejects the bogus draft
+    var ref = try model_zig.State.init(gpa, &model);
+    defer ref.deinit();
+    _ = try model.step(&ref, 9, true);
+    const first = sampler.argmax(ref.logits);
+    _ = try model.step(&ref, first, true);
+    const second = sampler.argmax(ref.logits);
+    tokens[0] = 9;
+    tokens[1] = first;
+    tokens[2] = if (second == 7) 8 else 7; // a wrong draft (7 is eos, never the argmax here)
+    const lg = try gpa.alloc(f32, (k + 1) * V);
+    defer gpa.free(lg);
+    @memset(lg, 0); // verifyRound fills the rows itself (decodeBatchStreams)
+    var snapshot: ?Snapshot = null;
+    defer if (snapshot) |*sn| sn.deinit();
+    const pos0 = s.st.pos;
+    const round = try s.verifyRound(gpa, .{ .temperature = 0 }, null, tokens, k, lg, &.{}, &snapshot, &.{}, &.{});
+    try testing.expectEqual(@as(usize, 2), round.consumed); // pending + accepted draft
+    try testing.expectEqual(@as(usize, 1), round.accepted);
+    try testing.expect(round.verified_draft);
+    try testing.expectEqual(first, tokens[1]);
+    try testing.expectEqual(second, tokens[2]); // the replacement sample
+    try testing.expectEqual(pos0 + 2, s.st.pos); // cut back, then replayed only what was kept
+}

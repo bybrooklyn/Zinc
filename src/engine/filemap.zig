@@ -362,3 +362,56 @@ test "advise: 128 KiB calls, each piece of a range to its own file (a range may 
     try std.testing.expectEqual(want.len, R.k);
     for (want, R.got[0..R.k]) |w, g| try std.testing.expectEqual(w, g);
 }
+
+test "filemap: lookup/piece boundaries; eachChunk stops at a hole" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const fd = std.c.open("/proc/self/exe", .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    defer _ = std.c.close(fd);
+    const base: usize = 1 << 40;
+    const a: [*]const u8 = @ptrFromInt(base);
+    add(a[0 .. 300 << 10], fd, 4096);
+    defer remove(a[0 .. 300 << 10]);
+    const at = lookup(base + 10).?;
+    try std.testing.expectEqual(@as(usize, 4096 + 10), at.off);
+    try std.testing.expect(at.fd >= 0);
+    try std.testing.expectEqual(@as(usize, 300 << 10), (piece(base + (300 << 10) - 1).?).off - 4096 + 1);
+    try std.testing.expect(piece(base + (300 << 10)) == null); // one past the end
+    try std.testing.expect(lookup(base + (300 << 10)) == null);
+    try std.testing.expect(lookup(base - 1) == null);
+    const R = struct {
+        var k: usize = 0;
+        var last_len: usize = 0;
+        fn rec(_: void, _: c_int, _: usize, len: usize) void {
+            k += 1;
+            last_len = len;
+        }
+    };
+    R.k = 0;
+    eachChunk(base + (290 << 10), base + (400 << 10), {}, R.rec); // runs into the hole at the end
+    try std.testing.expectEqual(@as(usize, 1), R.k);
+    try std.testing.expectEqual(@as(usize, 10 << 10), R.last_len);
+    R.k = 0;
+    eachChunk(base + (300 << 10), base + (400 << 10), {}, R.rec); // starts in the hole
+    try std.testing.expectEqual(@as(usize, 0), R.k);
+}
+
+test "filemap: releasePages hands back interior pages only; drop needs droppable" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const pg = std.heap.pageSize();
+    const m = try std.posix.mmap(null, 4 * pg, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(m);
+    @memset(m, 3);
+    releasePages(m.ptr, 0); // no-op, must not crash
+    releasePages(m.ptr, pg / 2); // no whole interior page
+    try std.testing.expectEqual(@as(u8, 3), m[0]);
+    releasePages(m.ptr + 1, 3 * pg); // pages 1..3 are interior (page 0 shares the offset)
+    try std.testing.expectEqual(@as(u8, 3), m[0]); // edge page kept
+    try std.testing.expectEqual(@as(u8, 0), m[pg]); // interior page zeroed by DONTNEED on anon memory
+    try std.testing.expectEqual(@as(u8, 3), m[3 * pg]); // last partial page kept
+    // drop on an unregistered range is a no-op (bytes stay)
+    drop(m[pg .. 2 * pg]);
+    @memset(m[pg .. 2 * pg], 9);
+    droppable(m[0 .. 4 * pg]); // not a registered mapping: ignored
+    drop(m[pg .. 2 * pg]);
+    try std.testing.expectEqual(@as(u8, 9), m[pg]);
+}

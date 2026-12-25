@@ -96,3 +96,144 @@ test "zn alloc refuses a bad budget and an error table with no layout, saying wh
     try testing.expectEqual(@as(u8, 4), try run(io, testing.allocator, a, &.{ "--errors", odd, "--budget-gib", "1" }, &out.writer));
     try testing.expect(std.mem.indexOf(u8, out.written(), "no valid layout") != null);
 }
+
+fn allocRun(a: std.mem.Allocator, out: *std.Io.Writer.Allocating, args: []const []const u8) !u8 {
+    out.writer.end = 0;
+    return @import("alloc.zig").run(testing.io, testing.allocator, a, args, &out.writer);
+}
+
+test "zn alloc names both --sens and --base-kl as misuse (exit 1, usage)" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    var out: std.Io.Writer.Allocating = .init(ar.allocator());
+    defer out.deinit();
+    const a = ar.allocator();
+    const code = try allocRun(a, &out, &.{ "--errors", "e.json", "--sens", "s.json", "--base-kl", "0.5", "--budget-gib", "1" });
+    try testing.expectEqual(@as(u8, 1), code);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn alloc") != null);
+}
+
+test "zn alloc: --gate-up with an unknown kind is misuse (exit 1)" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    var out: std.Io.Writer.Allocating = .init(ar.allocator());
+    defer out.deinit();
+    const a = ar.allocator();
+    try testing.expectEqual(@as(u8, 1), try allocRun(a, &out, &.{ "--errors", "e.json", "--budget-gib", "1", "--gate-up", "bp3,bogus" }));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn alloc") != null);
+    // numeric bits are kinds too (Kind.parse): --down q4,bp3 parses, the run then reaches file reading
+    try testing.expectEqual(@as(u8, 1), try allocRun(a, &out, &.{ "--errors", "e.json", "--budget-gib", "xyz", "--down", "4,bp3" }));
+}
+
+test "zn alloc: unreadable errors file and garbage JSON fail (exit 4)" {
+    const io = testing.io;
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "junk.json", .data = "not json" });
+    const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ testing.TmpDir.parent_dir_path, tmp.sub_path });
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    try testing.expectEqual(@as(u8, 4), try allocRun(a, &out, &.{
+        "--errors", try std.fs.path.join(a, &.{ dir, "missing.json" }), "--budget-gib", "1",
+    }));
+    const junk = try std.fs.path.join(a, &.{ dir, "junk.json" });
+    try testing.expectEqual(@as(u8, 4), try allocRun(a, &out, &.{ "--errors", junk, "--budget-gib", "1" }));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "is not an error table") != null);
+    // a missing sens file is the same shape: named, exit 4, no propagated error
+    try testing.expectEqual(@as(u8, 4), try allocRun(a, &out, &.{
+        "--errors", junk, "--sens", try std.fs.path.join(a, &.{ dir, "missing-sens.json" }), "--budget-gib", "1",
+    }));
+}
+
+test "zn alloc: a sens file that does not match the error table fails (exit 4)" {
+    const io = testing.io;
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const row = "{\"gate_up\":[1,1,1,1,1],\"down\":[1,1,1,1,1],\"gate_up_rtn\":[1,1,1,1,1],\"down_rtn\":[1,1,1,1,1]}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "ok.json", .data = try std.mem.concat(a, u8, &.{ "{\"layers\":2,\"experts\":4,\"hidden\":128,\"inter\":128,\"rotated\":false,\"samples\":1,\"rows\":[", row, ",", row, "]}" }) });
+    // one base format for 2 layers: rectangular mismatch the predictor rejects
+    try tmp.dir.writeFile(io, .{ .sub_path = "sens.json", .data = "{\"base_kl\":0.1,\"base_gate_up\":[\"bp3\"],\"base_down\":[\"q4\",\"q4\"],\"entries\":[]}" });
+    const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ testing.TmpDir.parent_dir_path, tmp.sub_path });
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const ok = try std.fs.path.join(a, &.{ dir, "ok.json" });
+    const sens = try std.fs.path.join(a, &.{ dir, "sens.json" });
+    try testing.expectEqual(@as(u8, 4), try allocRun(a, &out, &.{ "--errors", ok, "--sens", sens, "--budget-gib", "1" }));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "does not match the error table") != null);
+}
+
+test "zn alloc: --per-expert on a table without per-expert rows is refused (exit 4)" {
+    const io = testing.io;
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const row = "{\"gate_up\":[1,1,1,1,1],\"down\":[1,1,1,1,1],\"gate_up_rtn\":[1,1,1,1,1],\"down_rtn\":[1,1,1,1,1]}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "ok.json", .data = try std.mem.concat(a, u8, &.{ "{\"layers\":2,\"experts\":4,\"hidden\":128,\"inter\":128,\"rotated\":false,\"samples\":1,\"rows\":[", row, ",", row, "]}" }) });
+    const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ testing.TmpDir.parent_dir_path, tmp.sub_path });
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const ok = try std.fs.path.join(a, &.{ dir, "ok.json" });
+    try testing.expectEqual(@as(u8, 4), try allocRun(a, &out, &.{ "--per-expert", "--errors", ok, "--budget-gib", "1" }));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "--per-expert needs routed-token counts") != null);
+}
+
+test "zn alloc workflow: per-expert plan round-trips and fits the budget" {
+    const io = testing.io;
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const row = "{\"gate_up\":[0.9,0.5,0.2,0.1,0.3],\"down\":[0.8,0.4,0.15,0.05,0.25],\"gate_up_rtn\":[1,0.6,0.3,0.2,0.4],\"down_rtn\":[0.9,0.5,0.2,0.1,0.3]}";
+    // 2 layers x 2 experts; expert 1 of layer 0 never routed (count 0)
+    const pe0 = "{\"gate_up\":[0.9,0.5,0.2,0.1,0.3],\"down\":[0.8,0.4,0.15,0.05,0.25],\"count\":10,\"measured\":true}";
+    const pe1 = "{\"gate_up\":[0.9,0.5,0.2,0.1,0.3],\"down\":[0.8,0.4,0.15,0.05,0.25],\"count\":0,\"measured\":true}";
+    const pe2 = "{\"gate_up\":[0.9,0.5,0.2,0.1,0.3],\"down\":[0.8,0.4,0.15,0.05,0.25],\"count\":3,\"measured\":true}";
+    const pe3 = "{\"gate_up\":[0.9,0.5,0.2,0.1,0.3],\"down\":[0.8,0.4,0.15,0.05,0.25],\"count\":7,\"measured\":true}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "pe.json", .data = try std.mem.concat(a, u8, &.{ "{\"layers\":2,\"experts\":2,\"hidden\":128,\"inter\":128,\"rotated\":false,\"samples\":1,\"rows\":[", row, ",", row, "],\"per_expert\":[", pe0, ",", pe1, ",", pe2, ",", pe3, "]}" }) });
+    const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ testing.TmpDir.parent_dir_path, tmp.sub_path });
+    const errs = try std.fs.path.join(a, &.{ dir, "pe.json" });
+    const planp = try std.fs.path.join(a, &.{ dir, "plan.json" });
+    var l: engine.bpx.Layout = .{ .layers = 2, .experts = 2, .hidden = 128, .inter = 128 };
+    l.plan = .uniform(.bp3, .q4);
+    const gib = try std.fmt.allocPrint(a, "{d:.12}", .{@as(f64, @floatFromInt(l.fileBytes())) / (1 << 30)});
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    try testing.expectEqual(@as(u8, 0), try allocRun(a, &out, &.{ "--per-expert", "--errors", errs, "--budget-gib", gib, "--out", planp }));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "experts per format:") != null);
+    const text = try tmp.dir.readFileAlloc(io, "plan.json", a, .limited(1 << 16));
+    const plan = try engine.xalloc.parsePlan(a, text, 2, 2);
+    try testing.expect(plan.perExpert());
+    const budget: usize = @intFromFloat((try std.fmt.parseFloat(f64, gib)) * (1 << 30));
+    l.plan = plan;
+    try testing.expect(l.fileBytes() <= budget);
+    // never-routed experts keep at least bp3/q4 (xalloc item 6): priced inf below it
+    try testing.expectEqual(engine.bpx.Kind.bp3, plan.guKindE(0, 1, 2));
+    try testing.expectEqual(engine.bpx.Kind.q4, plan.dnKindE(0, 1, 2));
+}
+
+test "zn alloc: a budget under the fixed part reports no plan fits (exit 4)" {
+    const io = testing.io;
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const row = "{\"gate_up\":[1,1,1,1,1],\"down\":[1,1,1,1,1],\"gate_up_rtn\":[1,1,1,1,1],\"down_rtn\":[1,1,1,1,1]}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "ok.json", .data = try std.mem.concat(a, u8, &.{ "{\"layers\":2,\"experts\":4,\"hidden\":128,\"inter\":128,\"rotated\":false,\"samples\":1,\"rows\":[", row, ",", row, "]}" }) });
+    const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ testing.TmpDir.parent_dir_path, tmp.sub_path });
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const ok = try std.fs.path.join(a, &.{ dir, "ok.json" });
+    // 1e-6 GiB (~1 KiB) is positive but below the header/scales fixed part
+    try testing.expectEqual(@as(u8, 4), try allocRun(a, &out, &.{ "--errors", ok, "--budget-gib", "0.000001" }));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "no plan fits") != null);
+}

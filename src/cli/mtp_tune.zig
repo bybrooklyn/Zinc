@@ -391,3 +391,42 @@ test "mtp-tune: an unknown flag names the flag, shows usage, exits nonzero" {
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "zn mtp-tune: unknown flag '--bogus'\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn mtp-tune ") != null);
 }
+
+test "mtp-tune parse: the documented defaults, boundaries and bad values" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const o = parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o" }).?;
+    try std.testing.expectEqual(@as(usize, 512), o.window);
+    try std.testing.expectEqual(@as(usize, 64), o.topk);
+    try std.testing.expectEqual(@as(usize, 1500), o.t.steps);
+    try std.testing.expectEqual(@as(usize, 8), o.accept_windows);
+    try std.testing.expectEqual(@as(usize, 0), o.rank);
+    try std.testing.expect(!o.collect_only and o.texts.items.len == 0);
+    try std.testing.expectEqual(@as(usize, std.math.maxInt(usize)), o.tokens);
+    // collection needs no head to tune from
+    const c = parse(a, &.{ "--model", "d", "--out", "o", "--collect-only" }).?;
+    try std.testing.expect(c.collect_only and c.mtp == null);
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--out", "o" }) == null);
+    // window at least 2, topk in 1..256 (either end accepted, one past rejected)
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--window", "1" }) == null);
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--window", "2" }) != null);
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--topk", "0" }) == null);
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--topk", "256" }) != null);
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--topk", "257" }) == null);
+    // bad numbers, a bad gpu spec, a missing value and an unknown flag all fail the parse
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--steps", "x" }) == null);
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--lr", "x" }) == null);
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--minutes", "x" }) == null);
+    try std.testing.expect(parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--gpu", "bogus" }) == null);
+    try std.testing.expect(parse(a, &.{"--model"}) == null);
+    try std.testing.expect(parse(a, &.{ "--bogus", "x" }) == null);
+    // repeated --text collects in order; numeric knobs land where the usage says
+    const m = parse(a, &.{ "--model", "d", "--mtp", "m", "--out", "o", "--text", "a.txt", "--text", "b.txt", "--lora", "4", "--threads", "3", "--tokens", "99" }).?;
+    try std.testing.expectEqual(@as(usize, 2), m.texts.items.len);
+    try std.testing.expectEqualStrings("a.txt", m.texts.items[0]);
+    try std.testing.expectEqualStrings("b.txt", m.texts.items[1]);
+    try std.testing.expectEqual(@as(usize, 4), m.rank);
+    try std.testing.expectEqual(@as(usize, 3), m.threads);
+    try std.testing.expectEqual(@as(usize, 99), m.tokens);
+}

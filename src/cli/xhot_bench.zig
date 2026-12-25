@@ -278,3 +278,53 @@ fn gain(a: std.mem.Allocator, h: *const xhot.Hot, tb: *const rt.Trace, out: *std
     }
     try out.writeAll("(every layer as a GDN layer; attention layers hide more of the copy)\n");
 }
+
+test "bench xhot: arg errors are decided before any file is read" {
+    const testing = std.testing;
+    const cases = [_]struct { args: []const []const u8, code: u8 }{
+        .{ .args = &.{}, .code = 2 },
+        .{ .args = &.{"--bogus"}, .code = 1 },
+        .{ .args = &.{"--window"}, .code = 1 },
+        .{ .args = &.{ "--window", "abc", "--check", "a", "b" }, .code = 2 },
+        .{ .args = &.{ "--check", "only" }, .code = 2 },
+        .{ .args = &.{ "--check", "a", "b", "c" }, .code = 2 },
+        .{ .args = &.{"--gain"}, .code = 2 },
+        .{ .args = &.{ "--gain", "a", "b" }, .code = 2 },
+        .{ .args = &.{ "--out", "dest" }, .code = 2 },
+    };
+    for (cases) |c| {
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try testing.expectEqual(c.code, try run(testing.io, testing.allocator, c.args, &out.writer));
+        try testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn bench xhot") != null);
+    }
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    _ = try run(testing.io, testing.allocator, &.{"--bogus"}, &out.writer);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "unknown flag '--bogus'") != null);
+}
+
+test "xhot streams/countWin: per-layer order, records past the layers and wild experts ignored" {
+    const testing = std.testing;
+    const a = testing.allocator;
+    var recs = [_]rt.Trace.Rec{
+        .{ .li = 0, .rows = 2, .prefill = false, .at = 0 },
+        .{ .li = 1, .rows = 1, .prefill = false, .at = 4 },
+        .{ .li = 7, .rows = 1, .prefill = false, .at = 6 },
+    };
+    var ex = [_]u16{ 1, 999, 2, 1, 3, 1, 0, 0 };
+    const t: rt.Trace = .{ .layers = 2, .experts = 4, .k = 2, .recs = &recs, .ex = &ex, .w = &.{} };
+    // streams() hands back arena-owned list buffers (as in run()), not freeable slices
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const ss = try streams(arena.allocator(), &t);
+    try testing.expectEqualSlices(u16, &.{ 1, 999, 2, 1 }, ss[0]);
+    try testing.expectEqualSlices(u16, &.{ 3, 1 }, ss[1]);
+    var cnt: [4]u32 = undefined;
+    countWin(ss[0], 4, &cnt);
+    try testing.expectEqualSlices(u32, &.{ 0, 2, 1, 0 }, &cnt);
+    countWin(ss[1], 4, &cnt);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 0, 1 }, &cnt);
+    countWin(&.{}, 4, &cnt);
+    try testing.expectEqualSlices(u32, &.{ 0, 0, 0, 0 }, &cnt);
+}

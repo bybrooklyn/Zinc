@@ -21,6 +21,24 @@ fn fileBytes(c: Codec, n: usize) u64 {
     return gdn_layers * gdn_bytes + attn_layers * (2 * n * c.kv_row + n / 4 * group_row);
 }
 
+test "bench-conv fileBytes: GDN base, per-token KV and one index row per 4 tokens" {
+    const t = std.testing;
+    const base: u64 = gdn_layers * gdn_bytes;
+    // Zero tokens: only the (token-independent) GDN state.
+    try t.expectEqual(base, fileBytes(codecs[0], 0));
+    try t.expectEqual(base, fileBytes(codecs[1], 0));
+    // Groups are whole: n/4 truncates, so 1..3 tokens add no index rows yet.
+    try t.expectEqual(fileBytes(codecs[0], 4) - fileBytes(codecs[0], 0), fileBytes(codecs[0], 3) - fileBytes(codecs[0], 0) + attn_layers * (2 * codecs[0].kv_row + group_row));
+    // Each 4-token step adds exactly 4 tokens of K+V and one group row, per attention layer.
+    const step: u64 = attn_layers * (2 * 4 * codecs[0].kv_row + group_row);
+    try t.expectEqual(step, fileBytes(codecs[0], 8192) - fileBytes(codecs[0], 8188));
+    try t.expectEqual(@as(u64, attn_layers) * (2 * 4 * codecs[1].kv_row + group_row), fileBytes(codecs[1], 8192) - fileBytes(codecs[1], 8188));
+    // The nvfp4 row is narrower than bf16, and bigger saves are bigger files.
+    try t.expect(fileBytes(codecs[1], 8192) < fileBytes(codecs[0], 8192));
+    try t.expect(fileBytes(codecs[0], 0) < fileBytes(codecs[0], 8192));
+    try t.expect(fileBytes(codecs[0], 8192) < fileBytes(codecs[0], 131072));
+}
+
 fn write(io: std.Io, a: std.mem.Allocator, path: []const u8, size: u64) !void {
     const f = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
     defer f.close(io);

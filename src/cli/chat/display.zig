@@ -1382,6 +1382,23 @@ test "per-line arena: tool lines do not leak on the GPA" {
     d.deinit();
 }
 
+test "an approval without an ask hook fails, an ask returning deny denies" {
+    const gpa = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .width = 80, .gpa = gpa };
+    // no ask hook (headless): the decision errors rather than approving
+    try std.testing.expectError(error.NoApproval, Display.onApproveDecision(&d, "run_code", "{}", "c"));
+    const No = struct {
+        fn f(_: *anyopaque, _: ?*std.Io.Writer) anyerror![]const u8 {
+            return "n";
+        }
+    };
+    var dummy: u8 = 0;
+    d.ask = .{ .ctx = &dummy, .f = No.f };
+    try std.testing.expectEqualStrings("deny", try Display.onApproveDecision(&d, "run_code", "{}", "c"));
+}
+
 test "plain output is the reply alone; a terminal gets the spinner and its cursor back" {
     for ([_]bool{ false, true }) |color| {
         var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
