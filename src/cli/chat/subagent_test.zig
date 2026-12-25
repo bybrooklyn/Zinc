@@ -2,6 +2,7 @@
 //! off, one that goes on, whose model it is, and two that change the same file.
 const std = @import("std");
 const win = @import("builtin").os.tag == .windows;
+const linux = @import("builtin").os.tag == .linux;
 const rig = @import("coder_test.zig");
 const who_test = @import("who_test.zig");
 const Two = who_test.Two;
@@ -100,10 +101,13 @@ test "subagent: its pages come back as links, not as numbers of a list that only
     const end = "event: zinc\ndata: {\"type\":\"tool_start\",\"id\":\"w1\",\"name\":\"fetch_url\",\"summary\":\"Reading apple.com\"}\n\n" ++
         "event: zinc\ndata: {\"type\":\"tool_end\",\"id\":\"w1\",\"name\":\"fetch_url\",\"ok\":true,\"summary\":\"Read apple.com\",\"preview\":\"\",\"ms\":1,\"sources\":[{\"n\":7,\"title\":\"App Review Guidelines\",\"url\":\"https://apple.com/review\"}]}\n\n";
     var g: rig.Rig = undefined;
-    try g.init(&.{ comptime calls(&.{task("rules", "Read the rules.", "")}), end ++ comptime says("Torture is barred [7], and so is x[7]."), comptime says("ok") });
+    try g.init(&.{ comptime calls(&.{task("rules", "Read the rules.", "")}), end ++ comptime says("Torture is barred [7], and so is x[7]."), comptime says("ok"), comptime calls(&.{task("rules", "Read the rules.", "")}), end ++ comptime says("Barred, says Apple."), comptime says("ok") });
     defer g.deinit();
     try g.c.send("what do they allow?");
-    try has(g.s.seen.items[2], "Torture is barred ([App Review Guidelines](https://apple.com/review)), and so is x[7].");
+    try has(g.s.seen.items[2], "Torture is barred ([App Review Guidelines](https://apple.com/review)), and so is x[7].\\n[Subagent 1.]");
+    // one that does not say where it is from
+    try g.c.send("sure?");
+    try has(g.s.seen.items[5], "Barred, says Apple.\\n[Pages it read: [App Review Guidelines](https://apple.com/review)]\\n[Subagent 2.]");
 }
 
 test "subagent: two that change one file: neither writes over what the other did, and the chat hears of both" {
@@ -274,4 +278,83 @@ test "subagent: while one waits for the web the others work" {
     for (s.f.seen.items) |x| got = got or std.mem.indexOf(u8, x.body, "[1] Zig IO") != null;
     try t.expect(got);
     try has(s.f.seen.items[5].body, "[It changed b.txt]");
+}
+
+test "subagent: a command that takes long holds nobody up, and /undo knows whose file is whose" {
+    if (!linux) return error.SkipZigTest;
+    if (@import("../../tools/sandbox.zig").check(t.allocator, io) != null) return error.SkipZigTest;
+    // it ends once the other one has written its file; held up, that one could not
+    const wait = comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"for i in $(seq 200); do [ -e b.txt ] && break; sleep 0.05; done; ls b.txt; echo x > c.txt\\\"}" }});
+    const write = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b.txt\\\",\\\"content\\\":\\\"x\\\"}" }});
+    var g: rig.Rig = undefined;
+    try g.init(&.{ comptime calls(&.{ task("one", "p", ""), task("two", "p", "") }), wait, write, comptime says("ok"), comptime says("ok"), comptime says("both") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.r.slots = 3;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = t.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    try t.expect(std.mem.indexOf(u8, try all(a, &g), "ls: cannot access") == null);
+    try t.expectEqualStrings("x", try g.file("b.txt"));
+    var n: [2]usize = @splat(0);
+    for (g.k.project.undo.steps.items) |st| for (st.changes) |c| {
+        n[0] += @intFromBool(std.mem.eql(u8, c.path, "b.txt"));
+        n[1] += @intFromBool(std.mem.eql(u8, c.path, "c.txt"));
+    };
+    try t.expectEqualSlices(usize, &.{ 1, 1 }, &n);
+    try t.expect(!g.k.project.writing and g.k.sink == null and !g.k.helper);
+}
+
+test "subagent: commands that write run one after the other" {
+    if (!linux) return error.SkipZigTest;
+    if (@import("../../tools/sandbox.zig").check(t.allocator, io) != null) return error.SkipZigTest;
+    const both = comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"[ -e busy ] && echo TWO-AT-ONCE | rev; touch busy; sleep 0.3; rm busy\\\"}" }});
+    var g: rig.Rig = undefined;
+    try g.init(&.{ comptime calls(&.{ task("one", "p", ""), task("two", "p", "") }), both, both, comptime says("ok"), comptime says("ok"), comptime says("both") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.r.slots = 3;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    try g.c.send("go");
+    try t.expectEqual(@as(usize, 6), g.s.seen.items.len);
+    try hasnt(try all(a, &g), "ECNO-TA-OWT");
+    try t.expect(!g.k.project.writing);
+}
+
+test "subagent: while one waits for the user's answer the others work" {
+    if (win) return error.SkipZigTest;
+    const write = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b.txt\\\",\\\"content\\\":\\\"x\\\"}" }});
+    var g: rig.Rig = undefined;
+    try g.init(&.{ comptime calls(&.{ task("one", "p", ""), task("two", "p", "") }), write, read, comptime says("ok"), comptime says("ok"), comptime says("both") });
+    defer g.deinit();
+    g.r.slots = 3;
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    const Late = struct { // a yes once the other one has gone on with what it read
+        g: *rig.Rig,
+        saw: bool = false,
+        fn f(ctx: *anyopaque, _: ?*std.Io.Writer) anyerror![]const u8 {
+            const x: *@This() = @ptrCast(@alignCast(ctx));
+            for (0..300) |_| {
+                if (x.g.s.seen.items.len >= 4) x.saw = true;
+                if (x.saw) break;
+                @import("../providers/fake.zig").nap(10);
+            }
+            return "y";
+        }
+    };
+    var late: Late = .{ .g = &g };
+    g.c.disp.ask = .{ .ctx = &late, .f = Late.f };
+    try g.c.send("go");
+    try t.expect(late.saw);
+    try t.expectEqualStrings("x", try g.file("b.txt"));
+}
+
+/// Every request the server got.
+fn all(a: std.mem.Allocator, g: *rig.Rig) ![]const u8 {
+    return std.mem.join(a, "\n", g.s.seen.items);
 }

@@ -11,6 +11,7 @@ pub const Pages = struct {
     gpa: Allocator,
     ar: ?std.heap.ArenaAllocator = null,
     all: std.AutoHashMapUnmanaged(usize, Page) = .empty,
+    read: std.ArrayList(Page) = .empty, // those that were opened, not only found
 
     pub fn deinit(p: *Pages) void {
         if (p.ar) |*x| x.deinit();
@@ -25,6 +26,25 @@ pub const Pages = struct {
         if (g.found_existing) return;
         g.value_ptr.* = .{ .title = "", .url = "" };
         g.value_ptr.* = .{ .title = try a.dupe(u8, title), .url = try a.dupe(u8, url) };
+    }
+
+    pub fn opened(p: *Pages, title: []const u8, url: []const u8) !void {
+        for (p.read.items) |x| if (std.mem.eql(u8, x.url, url)) return;
+        if (p.ar == null) p.ar = .init(p.gpa);
+        const a = p.ar.?.allocator();
+        try p.read.append(a, .{ .title = try a.dupe(u8, title), .url = try a.dupe(u8, url) });
+    }
+
+    /// Links to those that were opened and do not stand in `s`; "": it has them all.
+    pub fn missing(p: *const Pages, a: Allocator, s: []const u8) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        var n: usize = 0;
+        for (p.read.items) |x| {
+            if (n == 8 or std.mem.indexOf(u8, s, std.mem.trimEnd(u8, x.url, "/")) != null) continue;
+            try out.print(a, "{s}[{s}]({s})", .{ if (n > 0) ", " else "", if (x.title.len > 0) try plain(a, x.title) else host(x.url), x.url });
+            n += 1;
+        }
+        return out.items;
     }
 
     pub fn get(p: *const Pages, n: usize) ?Page {
@@ -145,4 +165,17 @@ test "pages: a number is the page it stands for, by title and then by host" {
         .{ "l[3] `x [3]` [4] [3](https://a.b) [ ] [x]", "l[3] `x [3]` [4] [3](https://a.b) [ ] [x]" },
         .{ "```\nx = [3]\n```\nand [32]", "```\nx = [3]\n```\nand ([FlipaClip](https://www.apps.apple.com/x))" },
     }) |x| try t.expectEqualStrings(x[1], try linked(a, x[0], &.{ &one, &two }));
+}
+
+test "pages: those that were opened and are not named in a report are told with it" {
+    const t = std.testing;
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var p: Pages = .{ .gpa = t.allocator };
+    defer p.deinit();
+    try t.expectEqualStrings("", try p.missing(a, "x"));
+    for ([_][2][]const u8{ .{ "One", "https://a.example/1/" }, .{ "", "https://www.b.example/2" }, .{ "One", "https://a.example/1/" } }) |x| try p.opened(x[0], x[1]);
+    try t.expectEqualStrings("[One](https://a.example/1/), [b.example](https://www.b.example/2)", try p.missing(a, "nothing of them"));
+    try t.expectEqualStrings("[b.example](https://www.b.example/2)", try p.missing(a, "as (https://a.example/1) says"));
 }

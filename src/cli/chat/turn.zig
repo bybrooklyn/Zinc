@@ -63,9 +63,11 @@ pub const Sink = struct {
     denied: ?*const fn (*anyopaque, []const u8, []const u8) anyerror!void = null,
     /// a command ended: the command, how, its exit code
     ran: ?*const fn (*anyopaque, []const u8, []const u8, ?i32) anyerror!void = null,
-    /// the call waits for the web (true) and touches nothing here until it says false: another subagent's
-    /// calls may run meanwhile
+    /// the call waits for something (true) and touches nothing here until it says false: another subagent's
+    /// calls may run meanwhile (apart.zig)
     apart: ?*const fn (*anyopaque, bool) void = null,
+    /// what its command prints goes here; null: into the chat's own (Coder.peek)
+    peek: ?*@import("../../tools/shell.zig").Peek = null,
     /// the model's own questions to the user (ask.zig)
     questions: ?@import("ask.zig").Asker = null,
 };

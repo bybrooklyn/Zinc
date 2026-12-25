@@ -183,8 +183,9 @@ const Team = struct {
     jobs: []*Job,
     to: turn.Sink,
     next: std.atomic.Value(usize) = .init(0),
-    /// the project, the questions and the chat's own state: one subagent at a time
+    /// the project and the chat's own state: one subagent at a time, and not while its call waits (apart.zig)
     mu: std.Io.Mutex = .init,
+    asking: std.Io.Mutex = .init, // the user, who answers one of them at a time (taken before the other lock)
 
     fn work(t: *Team) void {
         while (true) {
@@ -249,6 +250,8 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
     defer t.mu.unlock(c.io);
     for (m.cv.msgs.items[from..]) |*x| for (searches.read(a, x.searched)) |y| for (y.s) |z| try m.pages.put(z.n, z.t, z.u);
     got.text = try pages.linked(a, got.text, if (c.eng.remote.who) |w| &.{ &m.pages, &w.web.pages } else &.{&m.pages});
+    const more = try m.pages.missing(a, got.text);
+    if (more.len > 0) got.text = try std.fmt.allocPrint(a, "{s}\n[Pages it read: {s}]", .{ got.text, more });
     return got;
 }
 
@@ -270,7 +273,11 @@ fn one(t: *Team, j: *Job, m: *Mate, r: *@import("remote.zig").Remote) !Got {
     const cv = &m.cv;
     var again: Same = .{};
     var q: Quiet = .{ .t = t, .j = j, .m = m, .count = &again, .own = if (j.pane()) |p| p.disp.sink() else null };
-    defer c.gpa.free(q.change);
+    defer {
+        q.asked();
+        q.said.deinit(c.gpa);
+        c.gpa.free(q.change);
+    }
     cv.think = c.convo.think;
     cv.search = if (r.far()) |x| (if (c.convo.first(x.by)) |f| f.search else c.convo.search) else false;
     var fresh: usize = 0;
@@ -355,6 +362,7 @@ fn one(t: *Team, j: *Job, m: *Mate, r: *@import("remote.zig").Remote) !Got {
                 j.steps += 1;
                 try q.enter(k); // (under the team's lock)
                 defer q.leave(k);
+                defer q.asked(); // (it was shown, and nobody was there to ask)
                 break :ran try k.call(arena.allocator(), y, s);
             };
             try cv.add(try c.resultOf(arena.allocator(), y.id, ans));
@@ -393,37 +401,55 @@ const Quiet = struct {
     count: *Same, // of its repeated calls
     own: ?turn.Sink, // its view
     change: []u8 = &.{}, // what it was asked about: the view gets it once it is made
-    held: bool = false, // this thread has the team's lock
-    aside: struct { sink: ?turn.Sink = null, waited: i96 = 0, rest: []const convo.Call = &.{} } = .{}, // the Coder's, while others work
+    held: bool = false, // it has the team's lock
+    aside: @import("apart.zig").Own = undefined, // what is its call's in the Coder, while that waits
+    asks: bool = false, // it is its turn to ask the user
+    said: std.ArrayList(u8) = .empty, // what they answered
 
     /// What is this one's own in the Coder while a call of its runs.
     fn enter(q: *Quiet, k: *coder.Coder) !void {
         try q.m.files.enter(k, q.j.arena.allocator());
         k.helper = true;
+        k.pages = &q.m.pages;
         q.count.swap(k);
     }
     fn leave(q: *Quiet, k: *coder.Coder) void {
         q.count.swap(k);
         k.helper = false;
+        k.pages = null;
         const a = q.j.arena.allocator();
         q.m.files.leave(k, a, &q.j.changed, a) catch {};
     }
 
-    /// It waits for a page, up to 20 seconds: the others need not.
+    /// The call waits (apart.zig): the others need not.
     fn apart(ctx: *anyopaque, out: bool) void {
         const q = of(ctx);
         const k = q.t.c.coder.?;
         if (out) {
+            q.aside = .out(k);
             q.leave(k);
-            q.aside = .{ .sink = k.sink, .waited = k.waited, .rest = k.rest };
             q.unlock();
         } else {
             q.lock();
-            k.sink = q.aside.sink;
-            k.waited = q.aside.waited;
-            k.rest = q.aside.rest;
             q.enter(k) catch {};
+            q.aside.back(k);
         }
+    }
+
+    /// The user answers one of them after the other: the next one with a question waits for that here, and
+    /// nobody else does.
+    fn mayAsk(q: *Quiet) void {
+        if (q.asks) return;
+        const in = q.held;
+        if (in) apart(q, true);
+        q.t.asking.lockUncancelable(q.t.c.io);
+        q.asks = true;
+        if (in) apart(q, false);
+    }
+    fn asked(q: *Quiet) void {
+        if (!q.asks) return;
+        q.asks = false;
+        q.t.asking.unlock(q.t.c.io);
     }
 
     fn lock(q: *Quiet) void {
@@ -450,6 +476,7 @@ const Quiet = struct {
             .stop = stop,
             .tool_start = start,
             .apart = apart,
+            .peek = if (q.j.pane()) |p| &p.peek else null,
             .tool = done,
             .diff = if (to.diff != null) diff else null,
             .approve = if (to.approve != null) approve else null,
@@ -536,8 +563,10 @@ const Quiet = struct {
         const to = &of(ctx).t.to;
         return to.ran.?(to.ctx, cmd, how, code);
     }
+    /// (what a question is about stands above it: it is that one's turn from here on)
     fn diff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
         const q = of(ctx);
+        q.mayAsk();
         const mine = !q.held;
         if (mine) q.lock();
         defer if (mine) q.unlock();
@@ -547,18 +576,30 @@ const Quiet = struct {
     }
     fn approve(ctx: *anyopaque, n: []const u8, args: []const u8, conv: []const u8) anyerror![]const u8 {
         const q = of(ctx);
-        const mine = !q.held;
         q.t.c.disp.crew.asks(q.j.row, true); // (also while another one's question stands there)
         defer q.t.c.disp.crew.asks(q.j.row, false);
-        if (mine) q.lock();
-        defer if (mine) q.unlock();
-        return q.t.to.approve.?(q.t.to.ctx, n, args, conv);
+        q.mayAsk();
+        const in = q.held;
+        if (in) apart(q, true);
+        const got = blk: {
+            defer q.asked();
+            const x = q.t.to.approve.?(q.t.to.ctx, n, args, conv) catch |e| break :blk @as(anyerror![]const u8, e);
+            q.said.clearRetainingCapacity();
+            q.said.appendSlice(q.t.c.gpa, x) catch |e| break :blk @as(anyerror![]const u8, e);
+            break :blk @as(anyerror![]const u8, q.said.items); // (the next question writes over the other one)
+        };
+        if (in) apart(q, false);
+        return got;
     }
     fn questions(ctx: *anyopaque, a: Allocator, qs: []const panel.Question) anyerror!?[]const []const u8 {
         const q = of(ctx);
         q.t.c.disp.crew.asks(q.j.row, true);
         defer q.t.c.disp.crew.asks(q.j.row, false);
-        return q.t.to.questions.?(q.t.to.ctx, a, qs); // (only from a tool: the lock is held)
+        q.mayAsk();
+        defer q.asked();
+        apart(q, true); // (only from a tool: the lock is held)
+        defer apart(q, false);
+        return q.t.to.questions.?(q.t.to.ctx, a, qs);
     }
 };
 

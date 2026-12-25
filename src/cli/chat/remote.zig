@@ -797,7 +797,11 @@ const Stream = struct {
             if (o.get("sources")) |l| if (l == .array) for (l.array.items) |x| if (x == .object) {
                 const n = @min(int(x.object.get("n")) orelse 0, 1 << 20);
                 s.r.sources = @max(s.r.sources, n);
-                if (s.r.pages) |p| if (n > 0) try p.put(n, str(x.object.get("title")) orelse "", str(x.object.get("url")) orelse "");
+                if (s.r.pages) |p| if (n > 0) {
+                    const title, const url = .{ str(x.object.get("title")) orelse "", str(x.object.get("url")) orelse "" };
+                    try p.put(n, title, url);
+                    if (ok and url.len > 0 and std.mem.eql(u8, str(o.get("name")) orelse "", "fetch_url")) try p.opened(title, url);
+                };
             };
             if (s.r.keep != null) try s.ends.append(s.a, .{ .id = try s.a.dupe(u8, str(o.get("id")) orelse ""), .step = .{ .sum = try s.a.dupe(u8, sum), .show = try s.a.dupe(u8, show), .ok = ok, .ms = ms } });
             return;

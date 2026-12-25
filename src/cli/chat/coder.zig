@@ -42,6 +42,7 @@ const allowed = @import("allowed.zig");
 const Convo = @import("convo.zig").Convo;
 const undo_watch = @import("../../tools/undo_watch.zig");
 const Behind = @import("behind.zig").Behind;
+const apart = @import("apart.zig");
 const Stay = @import("../../tools/undo.zig").Stay;
 const takeback = @import("takeback.zig");
 const edits_zig = @import("../../tools/edits.zig");
@@ -67,6 +68,7 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
 
 const mac = @import("builtin").os.tag == .macos;
 const win = @import("builtin").os.tag == .windows;
+const broken_in: Result = .{ .ok = false, .text = "Not run: the user broke in.", .summary = "Not run" };
 pub const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
@@ -144,6 +146,7 @@ pub const Coder = struct {
     own: bool = false, // Zinc's own model answers, a small one
     looks: u32 = 0, // calls for this message that changed nothing (`enough`)
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
+    pages: ?*@import("pages.zig").Pages = null, // and the web pages that this one opens
     outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
     sink: ?Sink = null, // of the running call
     sudo: sudo_zig.Sudo = .{}, // root for its commands, while the user lets it
@@ -460,7 +463,12 @@ pub const Coder = struct {
         }
         if (std.mem.eql(u8, x.name, "skill")) return c.skill(a, o);
         if (std.mem.eql(u8, x.name, "memory")) return @import("memory_tool.zig").call(c, a, o, sink);
-        if (std.mem.eql(u8, x.name, "search")) return if (c.bare()) c.ground.?.search(c, a, o, sink) else @import("../../tools/search_out.zig").call(a, c.project, o, .{ .f = sink.stop, .ctx = sink.ctx });
+        if (std.mem.eql(u8, x.name, "search")) return if (c.bare()) c.ground.?.search(c, a, o, sink) else blk: {
+            const p = c.project;
+            apart.wait(sink, true);
+            defer apart.wait(sink, false);
+            break :blk @import("../../tools/search_out.zig").call(a, p, o, .{ .f = sink.stop, .ctx = sink.ctx });
+        };
         if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
         if (std.mem.eql(u8, x.name, servers.name)) return servers.ask(c, a, o, sink);
         if (c.plugins.tool(x.name)) |t| {
@@ -638,7 +646,7 @@ pub const Coder = struct {
         return .{ .undo = if (inside and !bare_ and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .ground = bare_, .root = c.stands(), .home = if (inside) shell_zig.guest_home else c.home, .since = c.since, .chat = &c.project.undo, .tmp = if (inside) &.{} else c.own_dirs, .sudo = if (inside) null else c.root };
     }
 
-    fn shell(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
+    fn shell(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) anyerror!Result {
         c.quiet.failed = false;
         const r = try c.shellOnce(a, o, sink);
         if (!c.quiet.failed) return r;
@@ -707,6 +715,19 @@ pub const Coder = struct {
         const lifted = into.len > 0 and !asked_out and !free;
         var outside = asked_out or free or lifted or (rooted and root.any);
         if (!free and !(rooted and root.any)) outside = try quiet.goes(c, a, cmd, asked_out, outside, sink);
+        // No other subagent's command may change the project from here on, also while the user is asked about this
+        // one: /undo could not tell else whose is what, and one in the sandbox could lay a link in the way of what
+        // runs outside. Had it to wait, it is looked at anew.
+        const p = c.project;
+        const takes = sink.apart != null and (outside or !(c.planning or bare_ or (try rules.outside(a, &c.where(true), cmd)).v == .run));
+        if (takes) switch (apart.turn(c, sink)) {
+            .at_once => p.writing = true,
+            .waited => return c.shell(a, o, sink),
+            .no => return broken_in,
+        };
+        defer if (takes) {
+            p.writing = false;
+        };
         // what still runs in the sandbox can put a link or a repository in the place of what is looked
         // at here before it is read: in there it leads nowhere, and what only reads finds the same
         if (outside and !win and (if (c.jobs) |s| s.running() > 0 else false)) {
@@ -803,7 +824,7 @@ pub const Coder = struct {
         if (!reads and !bare_ and !outside) if (c.ground) |g| if (try g.may(c, a, sink)) |no| return no;
         // what it names of the user's elsewhere it can read in there
         const shown: []const []const u8 = if (outside or c.fenced) &.{} else if (bare_) try c.ground.?.shows(c, a, cmd) else try rules.elsewhere(a, &c.where(false), cmd);
-        for (shown) |p| c.private = c.private or places.within(p, c.home);
+        for (shown) |x| c.private = c.private or places.within(x, c.home);
         var stays: std.ArrayList(Stay) = .empty;
         const since = c.project.undo.steps.items.len;
         // (in Manual the user has just said yes to the command itself)
@@ -816,14 +837,19 @@ pub const Coder = struct {
         };
         if (watch != null and sink.stop(sink.ctx)) {
             undo_watch.drop(watch.?);
-            return .{ .ok = false, .text = "Not run: the user broke in.", .summary = "Not run" };
+            return broken_in;
         }
+        // (what others edit meanwhile stands in the account already)
+        if (sink.apart != null) if (watch) |w| {
+            w.since = p.undo.steps.items.len;
+        };
         if (looks.told) if (sink.tool_start) |f| try f(sink.ctx, gate.doing);
         // its own `| tail -20` hides what failed: all of it is kept beside the pipe
         const cut = if (win or outside or c.tmp == null) null else try untail.of(a, cmd, try std.fmt.allocPrint(a, "all-{d}.txt", .{shell_zig.spills.fetchAdd(1, .monotonic) + 1}));
         const asked = tool.yes(o, "background");
         // (whoever sits there waits no longer: after this it goes on in the background)
         const limit_s = c.limit(@min(count(o, "timeout", c.waits_s), if (c.jobs != null and c.tmp != null) c.waits_s else 1800));
+        const peek = sink.peek orelse &c.peek;
         var opts: shell_zig.Options = .{
             .root = c.stands(),
             .ground = bare_,
@@ -846,8 +872,8 @@ pub const Coder = struct {
             .stop = sink.stop,
             .stop_ctx = sink.ctx,
             .held = c.held,
-            .peek = &c.peek,
-            .peek_n = c.peek.begin(),
+            .peek = peek,
+            .peek_n = peek.begin(),
         };
         // the way to sudo, for this command and what it starts. It is waited for: its questions come
         // here, and a package manager is not cut off after two minutes
@@ -877,7 +903,9 @@ pub const Coder = struct {
         const ran = if (if (installs or rooting) null else c.jobs) |s| blk: {
             const j = s.start(first, opts) catch |e| break :blk @as(anyerror!shell_zig.Out, e);
             // (one meant for the background still gets a moment: most mistakes show at once)
+            apart.wait(sink, true);
             const over = s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true;
+            apart.wait(sink, false);
             if (!over) {
                 if (!reads) {
                     const at_end = stays.items.len;
@@ -893,7 +921,11 @@ pub const Coder = struct {
             var r = j.got catch |e| break :blk @as(anyerror!shell_zig.Out, e);
             r.text = try a.dupe(u8, r.text);
             break :blk @as(anyerror!shell_zig.Out, r);
-        } else shell_zig.run(a, c.project.io, opts);
+        } else blk: {
+            apart.wait(sink, true);
+            defer apart.wait(sink, false);
+            break :blk shell_zig.run(a, p.io, opts);
+        };
         if (run_) |x| {
             opts.aid = null;
             after_root = try x.close();
@@ -982,9 +1014,9 @@ pub const Coder = struct {
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
         const most = @as(i96, c.limit(count(o, "timeout", 600))) * std.time.ns_per_s;
         while (!j.done.load(.acquire)) {
+            apart.nap(c, sink, 30);
             if (sink.stop(sink.ctx)) return .{ .ok = false, .text = "The user stopped the waiting. The job goes on.", .summary = try std.fmt.allocPrint(a, "Stopped waiting for job {d}", .{j.id}) };
             if (std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 > most) return .{ .ok = true, .text = try c.stillRuns(a, j), .summary = try std.fmt.allocPrint(a, "Job {d} is still running", .{j.id}) };
-            std.Io.sleep(c.project.io, .fromMilliseconds(30), .awake) catch {};
         }
         j.told = true;
         _ = c.behind.settle(c.jobs);
@@ -1117,7 +1149,10 @@ pub const Coder = struct {
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Checking ", first }));
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
         defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
-        return judge.ask(a, x.server, .{ .project = if (c.bare()) "none: the chat is in a folder that is no project, and what lies there is the person's own" else c.project.root, .said = said.items, .command = cmd, .host = host, .web = c.web }, sink.ctx, sink.stop);
+        const of: judge.Case = .{ .project = if (c.bare()) "none: the chat is in a folder that is no project, and what lies there is the person's own" else c.project.root, .said = said.items, .command = cmd, .host = host, .web = c.web };
+        apart.wait(sink, true);
+        defer apart.wait(sink, false); // (before the time is counted: that is this call's)
+        return judge.ask(a, x.server, of, sink.ctx, sink.stop);
     }
 
     /// In a chat with web text or private files a sandboxed command waits here at each new host.
@@ -1132,6 +1167,8 @@ pub const Coder = struct {
 
         fn may(ctx: *anyopaque, host: []const u8) bool {
             const g: *Gate = @ptrCast(@alignCast(ctx));
+            apart.wait(g.sink, false); // (the command goes on waiting for this)
+            defer apart.wait(g.sink, true);
             return g.ask(host) catch false;
         }
 

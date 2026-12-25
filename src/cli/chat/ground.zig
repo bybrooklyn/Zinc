@@ -107,6 +107,19 @@ pub const Ground = struct {
         }
     }
 
+    /// The running call waits, and others may work elsewhere meanwhile (apart.zig).
+    pub fn stepOut(g: *Ground, c: *Coder) ?*Room {
+        const r = g.in orelse return null;
+        swap(c, r, &g.own);
+        g.in = null;
+        return r;
+    }
+
+    pub fn stepIn(g: *Ground, c: *Coder, r: *Room) void {
+        swap(c, &g.own, r);
+        g.in = r;
+    }
+
     /// Where the running call works: null on the ground itself.
     const Aim = struct { room: ?*Room = null, moved: bool = false };
 
