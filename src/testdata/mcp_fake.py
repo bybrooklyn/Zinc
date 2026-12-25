@@ -17,7 +17,10 @@ print("log: not json, must be skipped", flush=True)
 inited = False
 tools1 = [{"name": "echo", "description": "Echoes", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
           {"name": "fail", "inputSchema": {"type": "object"}}]
+more = False
 tools2 = [{"name": n, "inputSchema": {"type": "object"}} for n in ("sleep", "crash", "pic")]
+if os.environ.get("FAKE_TOGGLE"):
+    tools2.append({"name": "toggle", "inputSchema": {"type": "object"}})
 for line in sys.stdin:
     m = json.loads(line)
     meth, i, p = m.get("method"), m.get("id"), m.get("params", {})
@@ -32,7 +35,7 @@ for line in sys.stdin:
         reply(i, error={"code": -32002, "message": "not initialized"})
     elif meth == "tools/list":
         if p.get("cursor") == "p2":
-            reply(i, {"tools": tools2})
+            reply(i, {"tools": tools2 + ([{"name": "more"}] if more else [])})
         else:
             reply(i, {"tools": tools1, "nextCursor": "p2"})
     elif meth == "tools/call":
@@ -48,6 +51,10 @@ for line in sys.stdin:
         elif name == "sleep":
             time.sleep(args.get("s", 1))
             reply(i, text("slept"))
+        elif name == "toggle":
+            more = not more
+            send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            reply(i, text("toggled"))
         elif name == "crash":
             os._exit(3)
         elif name == "pic":

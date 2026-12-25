@@ -113,7 +113,7 @@ const Tap = struct {
                 // the reply's steps so far, saved at once: a long tool may run next, and a
                 // crash or restart then keeps this one (its card, and the next prompt's call)
                 try t.tools.append(t.a, try stepValue(t.a, s));
-                if (t.cfg.tools) |rt| if (rt.reg.find(s.name)) |tl| if (tl.untrusted) {
+                if (t.cfg.tools) |rt| if (rt.tools().find(s.name)) |tl| if (tl.untrusted) {
                     t.tainted = true;
                 };
                 now_save = true;

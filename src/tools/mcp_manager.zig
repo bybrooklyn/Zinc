@@ -2,7 +2,8 @@
 //! (`catalogAll`, via `listTools`/`addMcp` at serve boot) starts every enabled
 //! server, and dead ones restart on the next call/search. Tools are named
 //! `mcp__<server>__<tool>`. Calls to one server are serialized; servers run
-//! in parallel. Unique to the manager: the catalog (resolved once) and the
+//! in parallel. Unique to the manager: the catalog (kept until a server that was
+//! missing comes up or one says its tools changed, see mcp_late.zig) and the
 //! append-only list of tools the model has loaded (searched or called).
 const std = @import("std");
 const mcp = @import("mcp.zig");
@@ -104,6 +105,8 @@ pub const Manager = struct {
     partial: bool = false, // a server that may still come up is missing from `catalog`
     scanned_at: i64 = 0,
     rescans: u8 = 0,
+    stale: std.atomic.Value(bool) = .init(false), // the next look at `catalog` asks the servers again
+    news: std.Io.Event = .unset, // `stale` was set, or `catalog` is another one
     retired: std.ArrayList([]mcp.ToolDef) = .empty, // replaced catalogs: callers may still hold their slices
     loaded: std.ArrayList([]const u8) = .empty,
     loaded_seq: std.atomic.Value(u64) = .init(0),
@@ -175,7 +178,7 @@ pub const Manager = struct {
 
     /// Start what is not running side by side: npx takes seconds for each, and one that
     /// hangs would hold up `zn serve` for all.
-    fn startAll(m: *Manager) void {
+    pub fn startAll(m: *Manager) void {
         var ths: [16]?std.Thread = @splat(null);
         for (m.entries[0..@min(m.entries.len, ths.len)], 0..) |*e, i| if (e.cfg.enabled and m.entries.len > 1) {
             ths[i] = std.Thread.spawn(.{}, startOne, .{ m, e }) catch null;
@@ -189,18 +192,33 @@ pub const Manager = struct {
         _ = m.client(e, false) catch {};
     }
 
-    /// Every enabled server's tools, namespaced; resolved once (starting the
-    /// servers lazily), then cached. Manager-owned: do not free.
+    /// Whether a server that may still come up is missing.
+    pub fn waits(m: *Manager) bool {
+        m.catalog_lock.lockUncancelable(m.io);
+        defer m.catalog_lock.unlock(m.io);
+        return m.partial;
+    }
+
+    /// Every enabled server's tools, namespaced (starting the servers lazily), then
+    /// cached until `stale`. Manager-owned: do not free.
     pub fn catalogAll(m: *Manager) ![]mcp.ToolDef {
         m.catalog_lock.lockUncancelable(m.io);
         defer m.catalog_lock.unlock(m.io);
         if (m.catalog) |t| {
-            // a server that failed to start (slow npx) is tried again, a few times
-            if (!m.partial or m.rescans >= max_rescans or rpc.now(m.io) - m.scanned_at < retry_ms) return t;
-            m.retired.append(m.a, t) catch return t;
-            m.catalog = null;
-            m.rescans += 1;
+            if (!m.stale.load(.acquire)) {
+                // a server that failed to start (slow npx) is tried again, a few times
+                if (!m.partial or m.rescans >= max_rescans or rpc.now(m.io) - m.scanned_at < retry_ms) return t;
+                m.rescans += 1;
+            }
+            return m.scan(t) catch t;
         }
+        return m.scan(null);
+    }
+
+    /// Asks every server; the answer is `old` itself when nothing is different. Call with
+    /// `catalog_lock` held.
+    fn scan(m: *Manager, old: ?[]mcp.ToolDef) ![]mcp.ToolDef {
+        m.stale.store(false, .release);
         m.startAll();
         var partial = false;
         var out: std.ArrayList(mcp.ToolDef) = .empty;
@@ -213,12 +231,15 @@ pub const Manager = struct {
             e.lock.lockUncancelable(m.io);
             defer e.lock.unlock(m.io);
             const c = m.client(e, false) catch |err| {
-                if (err != error.BadServerName and err != error.DuplicateServerName) partial = true;
+                if (err == error.BadServerName or err == error.DuplicateServerName) continue;
+                partial = true;
+                try m.keep(&out, old, e.cfg.name);
                 continue;
             };
             const tools = c.listTools() catch |err| {
                 e.err = err;
                 partial = true;
+                try m.keep(&out, old, e.cfg.name);
                 continue;
             };
             defer m.a.free(tools);
@@ -229,10 +250,36 @@ pub const Manager = struct {
             }
             try out.appendSlice(m.a, tools);
         }
-        m.catalog = try out.toOwnedSlice(m.a);
         m.partial = partial;
         m.scanned_at = rpc.now(m.io);
+        if (old) |o| {
+            if (same(o, out.items)) {
+                for (out.items) |t| t.deinit(m.a);
+                out.clearAndFree(m.a);
+                return o;
+            }
+            try m.retired.ensureUnusedCapacity(m.a, 1);
+        }
+        m.catalog = try out.toOwnedSlice(m.a);
+        if (old) |o| {
+            m.retired.appendAssumeCapacity(o);
+            m.news.set(m.io);
+        }
         return m.catalog.?;
+    }
+
+    /// The tools of a server that does not answer now stay as they were: a call starts it again.
+    fn keep(m: *Manager, out: *std.ArrayList(mcp.ToolDef), old: ?[]mcp.ToolDef, name: []const u8) !void {
+        for (old orelse return) |t| if (std.mem.eql(u8, serverOf(t.name), name)) {
+            try out.ensureUnusedCapacity(m.a, 1);
+            out.appendAssumeCapacity(try t.dupe(m.a));
+        };
+    }
+
+    fn same(x: []const mcp.ToolDef, y: []const mcp.ToolDef) bool {
+        if (x.len != y.len) return false;
+        for (x, y) |t, u| if (!std.mem.eql(u8, t.name, u.name) or !std.mem.eql(u8, t.description, u.description) or !std.mem.eql(u8, t.schema_json, u.schema_json)) return false;
+        return true;
     }
 
     pub fn listTools(m: *Manager) ![]mcp.ToolDef {
@@ -325,6 +372,10 @@ pub const Manager = struct {
                 const out = (m.startOutput(m.a, e.cfg.name) catch null) orelse return err;
                 defer m.a.free(out);
                 return .{ .text = try std.fmt.allocPrint(m.a, "error: MCP server {s} did not start ({s}). Its stderr:\n{s}", .{ e.cfg.name, @errorName(err), out }), .is_error = true };
+            };
+            defer if (c.changed().*) {
+                m.stale.store(true, .release);
+                m.news.set(m.io);
             };
             const r = c.call(rest[sep + 2 ..], args_json) catch |err| {
                 e.err = err;

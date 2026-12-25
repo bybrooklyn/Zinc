@@ -802,6 +802,10 @@ line of the text), `argument-hint`, `disable-model-invocation` and `user-invocab
   when that works. `--env K=V` stands before the command (what follows a command is its own);
   `--header K=V` goes with an address. `zn mcp list` tries each one, `zn mcp remove NAME` drops one.
 - `zn serve` reads the file when it starts, so a new server is there after a restart.
+- A server that did not come up with `zn serve` is tried again in the background for half an hour,
+  ever more rarely, and one that says its tools changed (`notifications/tools/list_changed`) is
+  asked for them: the next message has them (`tools/mcp_late.zig`). The tools stand at the head of
+  the prompt, so each chat is read once in full then. One that is gone for a while keeps its tools.
 - The file may also be in the format of other programs, `{"mcpServers": {"name": {...}}}`.
   `${NAME}` and `${NAME:-default}` come from the server's environment, and `cwd` is where a command
   runs. PUT writes Zinc's own format.

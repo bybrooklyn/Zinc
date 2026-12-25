@@ -625,6 +625,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var mcps: ?tools.builtins.mcp.Manager = null;
     defer if (mcps) |*m| m.deinit();
     if (tools_on) try startMcp(arena, gpa, io, data, &rt.reg, &mcps, out);
+    // one that is not up yet, or changes its tools: they come in while serve runs
+    var late: ?tools.mcp_late = if (mcps) |*m| .{ .rt = &rt, .m = m, .arena = .init(gpa) } else null;
+    if (late) |*l| l.start();
+    defer if (late) |*l| l.stop();
     // Ctrl+C / SIGTERM from here on stop the server gracefully (sys/shutdown.zig)
     try shutdown.install();
     shutdown_installed = true;

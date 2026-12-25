@@ -132,7 +132,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     o.foreign = req.foreign or (if (root.get("zinc_foreign_text")) |v| v == .bool and v.bool else false);
     o.said = try prefetch.said(a, &root, req.msgs);
     const conv = if (req.conversation.len > 0) req.conversation else try freshId(a, cfg.io);
-    var env: loop.Env = .{ .tok = tok, .gen = undefined, .reg = &rt.reg, .tenv = &rt.env, .mode = tools.settings.get().mode, .max_steps = rt.max_steps, .parallel = req.mode == .harness, .doom_guard = turn_mode.features(.{ .mode = req.mode }).doom_guard, .harness = turn_mode.features(.{ .mode = req.mode }).harness };
+    var env: loop.Env = .{ .tok = tok, .gen = undefined, .reg = rt.tools(), .tenv = &rt.env, .mode = tools.settings.get().mode, .max_steps = rt.max_steps, .parallel = req.mode == .harness, .doom_guard = turn_mode.features(.{ .mode = req.mode }).doom_guard, .harness = turn_mode.features(.{ .mode = req.mode }).harness };
     var list: []Value = undefined;
     if (req.api == .openai) {
         // harness only: an API turn renders exactly what the client sent (no prefetch)
@@ -230,7 +230,8 @@ fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.
     if (do_guard) try tools.guard.inject(a, root, if (root.get("zinc_tools_only") != null) tools.guard.short else tools.guard.text);
     var list: std.ArrayList(Value) = .empty;
     if (root.get("tools")) |t| if (t == .array) for (t.array.items) |x| if (!turn_mode.isServerToolEntry(x)) try list.append(a, x);
-    if (opt != .none) for (try rt.reg.values(a), rt.reg.list.items) |b, t| {
+    const all = rt.tools();
+    if (opt != .none) for (try all.values(a), all.list.items) |b, t| {
         const name = t.name;
         if (opt == .search_only and !webOnlyTool(name)) continue;
         if (root.get("zinc_tools_only")) |only| if (!named(only, name)) continue;
