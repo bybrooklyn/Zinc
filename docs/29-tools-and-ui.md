@@ -616,8 +616,8 @@ empty folder, Downloads or any other plain folder stays a project of its own.
 
 - At the start the git projects below are looked up: names only, two folders deep, at most 2,000
   names and 50 ms, nothing hidden, no links, and on macOS none of the folders it asks about first
-  (Desktop, Documents, Downloads, Pictures, Movies, Music, Library). The first screen names a few,
-  the system text at most 20, the last used first.
+  (Desktop, Documents, Downloads, Pictures, Movies, Music, Library). The system text
+  names at most 20, the last used first; the first screen has the folder alone.
 - `read_file` opens ordinary files anywhere and lists a folder's names. A dot file (`~/.zshrc`)
   opens by the rule for `cat` outside the sandbox, so mostly the judge says yes. Logins and keys
   stay shut as in a project. `search` wants a path; without one it says which projects

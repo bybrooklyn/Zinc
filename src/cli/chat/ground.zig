@@ -570,26 +570,6 @@ pub const Ground = struct {
         });
     }
 
-    /// Where the chat is, in a line for the user.
-    pub fn line(g: *const Ground, b: []u8) []const u8 {
-        const s = &g.stand;
-        var w: std.Io.Writer = .fixed(b);
-        w.print("{s}", .{s.what}) catch {};
-        if (s.below.len == 0) return w.buffered();
-        const n = s.below.len + s.more;
-        w.print(" with {d}{s} project{s} in it: ", .{ n, if (s.whole) "" else " or more", if (n == 1 and s.whole) "" else "s" }) catch {};
-        const some = @min(s.below.len, @as(usize, if (n <= 6) 6 else 5));
-        for (s.below[0..some], 0..) |x, i| {
-            const at = w.end;
-            w.print("{s}{s}", .{ if (i > 0) ", " else "", x.path }) catch {
-                w.end = at;
-                break;
-            };
-        }
-        if (n > some) w.writeAll(", ...") catch {};
-        return w.buffered();
-    }
-
     /// The projects below, for the model.
     pub fn list(g: *const Ground, a: Allocator, home: []const u8) ![]const u8 {
         const s = &g.stand;

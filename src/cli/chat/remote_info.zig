@@ -39,10 +39,6 @@ pub fn banner(c: *Chat) !void {
     const k = c.coder orelse return c.note("No project here, so no work on files. Start zinc in one.", .{});
     var b: [600]u8 = undefined;
     var g: [80]u8 = undefined;
-    if (k.ground) |x| {
-        var l: [400]u8 = undefined;
-        return c.note("{s}, {s}", .{ short(&b, k.project.root), x.line(&l) });
-    }
     const on = files.branch(c.io, k.project.root, &g);
     const rules = c.instructions.labels;
     try c.note("{s}{s}{s}{s}{s}", .{

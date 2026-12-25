@@ -135,14 +135,20 @@ test "ground: in the home folder ordinary files are read, and names listed, but 
     try testing.expect(h.k.private);
 }
 
-test "ground: the first screen's line, and what the model is told of the place" {
+test "ground: the first screen names the folder and no more; what the model is told of the place" {
     var h: House = undefined;
     try h.init();
     defer h.deinit();
-    var b: [400]u8 = undefined;
-    const l = h.g.line(&b);
-    try has(l, "your home folder with 2 projects in it: ");
-    try has(l, "site");
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var r: @import("remote.zig").Remote = .{ .gpa = testing.allocator, .port = 0, .n_ctx = 65536 };
+    var c: @import("repl.zig").Chat = .init(testing.allocator, testing.io, .{ .remote = &r }, &out.writer, false);
+    defer c.deinit();
+    c.coder = &h.k;
+    try @import("remote_info.zig").banner(&c);
+    try hasNot(out.written(), "project");
+    try hasNot(out.written(), "home folder");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.written(), "\n"));
     for ([_]bool{ false, true }) |far| {
         const a = h.ar.allocator();
         const s = try @import("prompt.zig").system(a, .{ .run = true, .user = true, .far = far, .place = try h.g.about(a, h.home, true) });
@@ -151,12 +157,6 @@ test "ground: the first screen's line, and what the model is told of the place" 
         try has(s, "the user's home folder");
         try hasNot(s, "You are in the project's folder");
     }
-    h.g.stand.below = &.{ .{ .path = "a" }, .{ .path = "b" }, .{ .path = "c" }, .{ .path = "d" }, .{ .path = "e" }, .{ .path = "f" } };
-    h.g.stand.more = 3;
-    try testing.expectEqualStrings("your home folder with 9 projects in it: a, b, c, d, e, ...", h.g.line(&b));
-    h.g.stand.below = &.{};
-    h.g.stand.more = 0;
-    try testing.expectEqualStrings("your home folder", h.g.line(&b));
 }
 
 test "ground: a search wants a folder, says which projects there are, and leaves keys out" {
