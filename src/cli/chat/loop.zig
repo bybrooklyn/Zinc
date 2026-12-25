@@ -1350,11 +1350,14 @@ const Composer = struct {
     /// presses take the word, three the line.
     fn mouse(b: *Composer, m: keys.Mouse) !void {
         const d = &b.dock;
-        const s = d.front() orelse return;
+        var s = d.front() orelse return;
         const h = d.rows - d.h;
         if (m.what == .press) b.said_n = 0;
         if (m.y >= h) switch (m.what) { // down here
-            .press => try b.click(m.y - h, m.x),
+            .press => {
+                try b.click(m.y - h, m.x);
+                s = d.front() orelse return; // (it can have opened another text, and that one is gone)
+            },
             .up, .down => {
                 const by: isize = if (m.what == .up) -1 else 1;
                 if (b.asking()) return if (term.nowMs() > b.stood + 400) b.panel.?.turn(by); // (a trackpad goes on by itself for a while)
@@ -2869,4 +2872,32 @@ test "chat composer: Ctrl+S puts a draft away with its paste; it comes back afte
     defer x.b.waiting.open = null;
     try x.keys_("\x13");
     try eq("the old message", x.line());
+}
+
+test "chat composer: clicks on a job whose text shows already open it anew, and none goes to the text before" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    var g: @import("coder_test.zig").Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    var s: jobs_zig.Jobs = .{ .gpa = a, .io = x.c.io };
+    defer s.deinit();
+    x.c.coder = &g.k;
+    defer x.c.coder = null;
+    g.k.jobs = &s;
+    defer g.k.jobs = null;
+    var ar: std.heap.ArenaAllocator = .init(a);
+    const j = try ar.allocator().create(jobs_zig.Job);
+    j.* = .{ .ar = undefined, .io = x.c.io, .name = "make", .id = 1, .o = .{ .root = "", .command = "make", .cache = "" }, .ask = null, .ask_ctx = &g, .from = 0, .joined = true };
+    try std.testing.expectEqual(0, std.c.pipe(&j.over));
+    j.ar = ar;
+    try s.list.append(a, j);
+    try std.testing.expect(x.shows("make"));
+    const y = x.b.dock.rows - x.b.dock.h + x.b.dock.hit.under;
+    for (0..4) |_| for ([_]@FieldType(keys.Mouse, "what"){ .press, .release }) |w| try x.b.mouse(.{ .what = w, .x = 5, .y = @intCast(y) });
+    try std.testing.expect(x.b.view != null and x.b.view.?.key.job);
+    x.b.closeView();
 }
