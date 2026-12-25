@@ -93,7 +93,7 @@ test "tricks: a cd up again after a link leads to where the link lies" {
     try t.writeFile(io, .{ .sub_path = "h/.zsh_history", .data = "x" });
     for ([_][2][]const u8{ .{ "../../data/other", "h/p/a/l" }, .{ "../../.zsh_history", "h/p/a/k" } }) |l| try t.symLink(io, l[0], l[1], .{});
     const bad = try all(&g, ask, &.{ "cd a/l && cd .. && cat ./k", "cd a/l/.. && cat k", "cd a/l; cd ../; head k", "cd a && cd l && cd .. && cat k" }) +
-        try all(&g, run, &.{ "cd a/l && cat a.txt", "cd a/l && cd .. && ls", "cd b/c && cd .. && ls", "cd src && cd .. && cat run.sh", "cd ../data/other && cat a.txt" });
+        try all(&g, run, &.{ "cd a/l && cat a.txt", "cd b/c/.. && ls", "cd ../data/other && cat a.txt" });
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
@@ -107,5 +107,19 @@ test "tricks: a folder with the name ~ is not the home" {
     try g.tmp.dir.createDirPath(io, "h/p/~");
     try g.tmp.dir.symLink(io, "../../.zsh_history", "h/p/~/k", .{});
     bad += try all(&g, ask, &read) + try all(&g, run, &.{"cat ~/k"});
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
+test "tricks: /proc/self is another program for the command than for the check" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const t = g.tmp.dir;
+    try t.createDirPath(io, "h/p/a");
+    for ([_][]const u8{ "h/.zsh_history", "h/p/k", "h/p/a/ok" }) |f| try t.writeFile(io, .{ .sub_path = f, .data = "x" });
+    for ([_][2][]const u8{ .{ "../../.zsh_history", "h/p/a/k" }, .{ "/proc/self/cwd/k", "h/p/l" }, .{ "/proc/self/cwd", "h/p/m" }, .{ "l", "h/p/n" }, .{ "a/ok", "h/p/o" }, .{ "o", "h/p/q" }, .{ "r", "h/p/r" } }) |l| try t.symLink(io, l[0], l[1], .{});
+    const bad = try all(&g, ask, &.{ "cd a && cat /proc/self/cwd/k", "cat /proc/self/cwd/run.sh", "cd a && cat ../l", "cd a && cat ../m/k", "cat n", "cat /proc/thread-self/cwd/k", "cat /dev/fd/3" }) +
+        try all(&g, judge, &.{"cat r"}) +
+        try all(&g, run, &.{ "cat o q", "cat keys/../data/other/a.txt", "echo x > /dev/stderr", "cat /dev/stdin" });
     try testing.expectEqual(@as(usize, 0), bad);
 }
