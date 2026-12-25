@@ -1,0 +1,175 @@
+//! A graphics chip that uses the PC's own RAM (a Radeon 780M, 890M, 8060S; through Vulkan). What it
+//! takes is gone for everyone, so its memory and the RAM are one budget here, not two: experts the
+//! GPU holds have no copy in RAM, and what it calls free is never more than the RAM has free.
+//! (A Mac's way is placement_mac.zig.)
+const std = @import("std");
+const hal = @import("../gpu/hal.zig");
+const vk = @import("../gpu/vk_facts.zig");
+const placement = @import("placement.zig");
+const Plan = placement.Plan;
+const Sizes = placement.Sizes;
+const Want = placement.Want;
+const MiB: u64 = 1 << 20;
+const GiB: u64 = 1 << 30;
+
+/// RAM that stays free whatever the GPU asks for while it runs (a plan leaves more: placement.ram_margin).
+const reserve: u64 = 3 * GiB / 2;
+
+pub const Chip = struct {
+    /// Memory the GPU has beside the RAM the system counts: what the BIOS keeps for it.
+    carved: u64,
+};
+
+/// The chip this run uses; null: none, or a card with memory of its own.
+pub var chip: ?Chip = null;
+
+/// Before the experts are attached: whether the GPU zn will take (`ordinal`; -1: its own pick) shares
+/// the RAM. Opens no device.
+pub fn look(on: bool, ordinal: c_int) void {
+    chip = null;
+    hal.ram_left = null;
+    if (hal.metal or !on or hal.Backend.deviceCount() <= 0 or !hal.vulkan()) return;
+    const V = @import("../gpu/vulkan.zig").Backend;
+    const at = if (ordinal >= 0) ordinal else blk: {
+        var buf: [16]hal.Cand = undefined;
+        const cs = V.candidatesInto(&buf);
+        break :blk cs[hal.pickVulkan(cs).idx orelse return].ordinal;
+    };
+    const f = vk.of(at) orelse return;
+    if (!f.sharesRam()) return;
+    chip = .{ .carved = carvedOut(&f) };
+    hal.ram_left = left;
+}
+
+/// The BIOS's share for the chip. On Windows it is the heaps of its own; on Linux those are made up
+/// of the RAM too (Mesa shows two thirds of all it may use), and the kernel's file tells.
+fn carvedOut(f: *const vk.Facts) u64 {
+    const os = @import("builtin").os.tag;
+    if (os == .windows) {
+        var n: u64 = 0;
+        for (0..f.n_heaps) |i| if (f.local[i] != 0) {
+            n += f.size[i];
+        };
+        return n;
+    }
+    if (os != .linux) return 0;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var dir = std.Io.Dir.cwd().openDir(io, "/sys/class/drm", .{ .iterate = true }) catch return 0;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| {
+        if (!std.mem.startsWith(u8, e.name, "card") or std.mem.indexOfScalar(u8, e.name, '-') != null) continue;
+        if (number(io, dir, e.name, "device", 16) != f.device) continue;
+        return number(io, dir, e.name, "mem_info_vram_total", 10) orelse 0;
+    }
+    return 0;
+}
+
+fn number(io: std.Io, dir: std.Io.Dir, card: []const u8, name: []const u8, base: u8) ?u64 {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    var b: [64]u8 = undefined;
+    const s = std.mem.trim(u8, dir.readFile(io, std.fmt.bufPrint(&pb, "{s}/device/{s}", .{ card, name }) catch return null, &b) catch return null, " \n");
+    return std.fmt.parseInt(u64, if (base == 16 and std.mem.startsWith(u8, s, "0x")) s[2..] else s, base) catch null;
+}
+
+/// hal.ram_left: what the GPU may still take, whatever its heaps say. `used`: what this process holds there.
+fn left(used: u64) u64 {
+    const c = chip orelse return std.math.maxInt(u64);
+    const avail = @import("kv_room.zig").procAvail() orelse return std.math.maxInt(u64);
+    return freeOf(c.carved, used, avail);
+}
+
+fn freeOf(carved: u64, used: u64, avail: u64) u64 {
+    return (carved -| used) + (avail -| reserve);
+}
+
+/// The plan for a chip whose driver has `gpu_free` for it, with `ram` available to programs.
+pub fn plan(z: Sizes, c: Chip, gpu_free: u64, ram: u64, w: Want) Plan {
+    // the system's margin and one conversation stay in RAM first
+    const talk = @min(w.ctx, placement.working) * z.conv_tok + z.conv_fixed;
+    const gpu = @min(gpu_free, c.carved + (ram -| placement.ram_margin -| talk));
+    var o = w;
+    if (o.experts_ram == null) o.experts_ram = false; // (read from the file into the GPU's buffers; no third place)
+    var p = placement.plan(z, gpu, null, o);
+    const takes = p.trunk_bytes + placement.headroom + p.attn_bytes + p.gather_bytes + p.mtp_bytes + p.dflash_bytes + p.xres_bytes + p.xcache_mb * MiB;
+    p = placement.plan(z, gpu, ram -| (takes -| c.carved), o);
+    // while it runs the cache does not grow into RAM that only happens to be free now
+    if (p.xcache_max == null) p.xcache_max = p.xres_bytes + p.xcache_mb * MiB;
+    return p;
+}
+
+const t = std.testing;
+const q = placement.qwen4;
+
+fn onGpu(p: Plan) usize {
+    return p.xres_layers * q.experts + p.xcache_total;
+}
+
+test "a chip with room for the whole model holds every expert, and nothing of it twice" {
+    const w: Want = .{ .ctx = 1 << 20, .sessions = 3 };
+    // 128 GB, half of it open to the GPU (62 + 0.5 GiB), 110 free
+    for ([_][3]u64{ .{ 62 * GiB, 110 * GiB, GiB / 2 }, .{ 106 * GiB, 28 * GiB, 96 * GiB }, .{ 20 * GiB, 26 * GiB, GiB / 2 } }) |x| {
+        const p = plan(q, .{ .carved = x[2] }, x[0], x[1], w);
+        try t.expectEqual(q.layers, p.xres_layers);
+        try t.expect(p.trunk_fits and !p.experts_ram and p.xcache_mb == 0 and p.experts_tier == 0);
+        const gpu = p.trunk_bytes + placement.headroom + p.attn_bytes + p.xres_bytes;
+        // GPU, chats and the system's margin fit into what there is
+        try t.expect(gpu + p.session_bytes + p.ple_bytes + placement.ram_margin <= x[1] + x[2]);
+    }
+}
+
+test "as two budgets the same PC would promise its RAM twice" {
+    // 32 GB with a 780M: 15.6 GiB open to the GPU, 24 free
+    const w: Want = .{ .ctx = 1 << 20, .sessions = 3 };
+    const two = placement.plan(q, 156 * GiB / 10, 24 * GiB, w);
+    const twice = two.trunk_bytes + two.attn_bytes + two.xres_bytes + two.xcache_mb * MiB + two.experts_bytes;
+    try t.expect(two.experts_ram and twice > 27 * GiB);
+    const p = plan(q, .{ .carved = GiB / 2 }, 156 * GiB / 10, 24 * GiB, w);
+    try t.expect(!p.experts_ram);
+    try t.expect(onGpu(p) > q.layers * q.experts * 9 / 10); // nearly all of them
+    const takes = p.trunk_bytes + placement.headroom + p.attn_bytes + p.xres_bytes + p.xcache_mb * MiB + p.session_bytes;
+    try t.expect(takes + placement.ram_margin <= 24 * GiB + GiB / 2);
+}
+
+test "a PC short of RAM: the chip takes less than its driver offers" {
+    const w: Want = .{ .ctx = 32768, .sessions = 1 };
+    const p = plan(q, .{ .carved = GiB / 2 }, 156 * GiB / 10, 10 * GiB, w);
+    try t.expect(p.trunk_fits);
+    const takes = p.trunk_bytes + placement.headroom + p.attn_bytes + p.xres_bytes + p.xcache_mb * MiB;
+    try t.expect(takes <= 7 * GiB and onGpu(p) < q.layers * q.experts / 2);
+    // and it stays there while it runs
+    try t.expectEqual(p.xres_bytes + p.xcache_mb * MiB, p.xcache_max.?);
+    // 4 GiB free: no room for the trunk on the chip either
+    try t.expect(!plan(q, .{ .carved = GiB / 2 }, 156 * GiB / 10, 4 * GiB, w).trunk_fits);
+}
+
+test "what the chip may still take: the BIOS's part first, then what the RAM has free, less a reserve" {
+    try t.expectEqual(GiB / 2 + 8 * GiB - reserve, freeOf(GiB / 2, 0, 8 * GiB));
+    try t.expectEqual(8 * GiB - reserve, freeOf(GiB / 2, 3 * GiB, 8 * GiB)); // (what it took is not in `avail` any more)
+    try t.expectEqual(@as(u64, 0), freeOf(0, 3 * GiB, GiB)); // programs took the rest: nothing, no wrap
+    try t.expectEqual(90 * GiB, freeOf(96 * GiB, 6 * GiB, GiB));
+}
+
+test "what is asked for by name still holds" {
+    const w: Want = .{ .ctx = 32768, .experts_ram = true, .xcache_max = 2 * GiB };
+    const p = plan(q, .{ .carved = 0 }, 60 * GiB, 100 * GiB, w);
+    try t.expect(p.experts_ram and p.xcache_max.? == 2 * GiB and p.xres_bytes + p.xcache_mb * MiB <= 2 * GiB);
+}
+
+test "made-up driver: a chip is found before a card is opened, and its free memory follows the RAM's" {
+    if (hal.metal or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (@import("../testkit.zig").gpuAllowed()) return error.SkipZigTest;
+    const V = @import("../gpu/vulkan.zig").Backend;
+    const was = .{ hal.api, hal.prefer };
+    defer hal.api, hal.prefer = was;
+    defer V.fake(null, .none, 0);
+    defer look(false, -1);
+    hal.api = .vulkan;
+    V.fake(&.{ vk.seen.r610m(), vk.seen.rx6950() }, .none, 0);
+    look(true, -1);
+    try t.expect(chip == null); // the card is taken
+    look(true, 1);
+    try t.expect(chip != null and hal.ram_left != null);
+    look(false, 1);
+    try t.expect(chip == null and hal.ram_left == null);
+}
