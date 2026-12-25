@@ -156,7 +156,8 @@ pub const State = struct {
     /// 0 elsewhere (the serial path, the CLI).
     charge: u64 = 0,
     /// Tokens per prefill chunk: more reads each expert fewer times but needs more scratch.
-    prefill_chunk: usize = 512,
+    /// On a Mac 1,024: with half of the experts read from the disk every chunk reads them again.
+    prefill_chunk: usize = if (@import("builtin").os.tag.isDarwin()) 1024 else 512,
     /// Prompt tokens still to come after this prefill call (the scheduler's slices): GPU
     /// prefill keeps attention's device K/V for them.
     pf_ahead: usize = 0,

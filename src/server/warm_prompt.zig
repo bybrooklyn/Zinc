@@ -30,6 +30,10 @@ pub fn ids(a: std.mem.Allocator, cfg: http.ServerConfig) ![]const u32 {
 
 pub fn off() bool {
     if (@import("../engine/exact.zig").on()) return true;
+    // A Mac's processor takes about a minute for it, and the first message would wait behind it, only to
+    // have its own instructions read then (zinc's are others than the web page's). A chat's system
+    // text is kept on the disk after its first use either way.
+    if (@import("../sys/os.zig").darwin and !@import("../gpu/hal.zig").metalWanted() and std.c.getenv("ZINC_WARM") == null) return true;
     const v = std.c.getenv("ZINC_WARM") orelse return false;
     return std.mem.eql(u8, std.mem.span(v), "0");
 }
