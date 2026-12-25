@@ -859,7 +859,7 @@ pub fn args(c: *Ctx, w: []const Word, role: Role) !Verdict {
     return v;
 }
 
-fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) !Verdict {
+fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) Allocator.Error!Verdict {
     var t = t_in;
     if (t.len == 0 or t[0] == '-') return .run;
     if (t[0] == '~') {
@@ -996,7 +996,7 @@ fn reader(w: []const Word, n: []const u8) Verdict {
     if (eql(u8, n, "uniq") and plain > 1) return starts;
     if (eql(u8, n, "sed")) return if (sedReads(w)) .run else starts;
     if (in("awk gawk mawk", n)) for (w[1..]) |x| {
-        for ([_][]const u8{ "system", "|", ">", "getline", "ENVIRON", "PROCINFO", "ARG", "@" }) |s| if (std.mem.indexOf(u8, x.text, s) != null) return starts;
+        for ([_][]const u8{ "system", "|", ">", "getline", "ENVIRON", "PROCINFO", "SYMTAB", "ARG", "@" }) |s| if (std.mem.indexOf(u8, x.text, s) != null) return starts;
         if (x.text.len > 0 and x.text[0] == '-' and !std.mem.startsWith(u8, x.text, "-F")) return starts;
     };
     return .run;

@@ -28,7 +28,7 @@ pub fn of(a: Allocator, s: []const u8) ![]const u8 {
             continue;
         }
         const n = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
-        const cp: ?u21 = if (i + n <= s.len) std.unicode.utf8Decode(s[i..][0..n]) catch null else null;
+        const cp: ?u21 = if (i + n <= s.len and (n > 1 or s[i] < 0x80)) std.unicode.utf8Decode(s[i..][0..n]) catch null else null;
         if (cp) |c| {
             if (c == '\n' or c == '\t' or !unseen(c)) try out.appendSlice(a, s[i..][0..n]) else if (c < 0x80) try out.print(a, "\\x{x:0>2}", .{c}) else try out.print(a, "\\u{{{x}}}", .{c});
             i += n;

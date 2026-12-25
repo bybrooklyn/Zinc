@@ -189,3 +189,12 @@ test "tricks: whether a command that runs without a question reads the project, 
         try testing.expectEqual(t[2], x.far);
     }
 }
+
+test "tricks: awk reaches the variables by its table of names, too" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const bad = try all(&g, judge, &.{"awk 'BEGIN{n=\"ENV\" \"IRON\"; for (k in SYMTAB[n]) print SYMTAB[n][k]}'"}) +
+        try all(&g, run, &.{"awk '{print $1}' run.sh"});
+    try testing.expectEqual(@as(usize, 0), bad);
+}
