@@ -32,9 +32,11 @@ test "mcp chat: a call reads like the other steps, and the question has all of i
     try rig.has(out, "\n  title: Fix it\n");
     try rig.has(out, "\n  n: 3\n");
     try rig.has(out, "\n  body: line one\n    ● Allowed\n");
-    try rig.has(out, "Called github create_issue Fix [2J it   Called github create_issue Fix [2J it   no such repo\n"); // the second one failed
+    try rig.has(out, "Used 2 tools, 1 failed\n");
     try testing.expect(std.mem.indexOf(u8, out, "\n● Allowed") == null);
     try testing.expect(std.mem.indexOf(u8, out, "mcp__") == null);
+    try g.c.disp.expandLast(); // what it was stands where the line opens
+    try rig.has(g.out.written(), "Called github create_issue Fix [2J it");
 }
 
 test "mcp chat: /mcp shows what runs; a project's .mcp.json waits for /mcp add" {

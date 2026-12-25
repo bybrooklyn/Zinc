@@ -396,9 +396,9 @@ terminal's process, not in the server.
   8 lines stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
 - The same call three times gets a hint, five times ends the exchange.
 - **How a chat reads** (display.zig): the model's words are the thread, each with a round dot. What it
-  did between two texts is one grey line right under them (deeds.zig): "Read 3 files, searched for
-  is_late, ran python3 -m unittest   1 of 4 failed   test_late: False is not true". One thing is named,
-  several are counted, what went wrong is in the same line. The line grows where it stands. A change of a
+  did between two texts is one grey line right under them (deeds.zig) that only counts: "Read 3 files, ran 2
+  commands, 1 failed". What they were, how they went and what they printed stands where a click or Ctrl+O
+  opens it; while a command runs the live line names it. The line grows where it stands. A change of a
   file has a line of its own with its diff, the words that changed brighter (change.zig): up to 12 lines,
   then "+N more lines", and the same for a new file. Its lines are the fewest that can go and come
   (src/tools/line_diff.zig, Myers, as `git diff --minimal`), also of several edits to one file and in /diff. What once stands does not shrink later. An exchange ends with its time and, at a provider, its price.
@@ -433,7 +433,8 @@ terminal's process, not in the server.
   writes, looked at or not (up to 1 MB of text each, the last 100 of them). A question comes up in the
   chat, where what it is about stands, and the view is back once it is answered.
 - `Ctrl+O` opens the last line of work in sight, a click any of the last 400 steps (up to 4 MB of them): a
-  line for several steps opens into those, and each of them into all that it said. Again folds it. In the
+  line for several steps opens into those with how each went, and each of them into all that it said; a
+  line for one step into all of that at once. Again folds it. In the
   terminal's own history `Ctrl+O` asks which step, and prints it.
 - What stands over a question goes once it is answered: a command joins the line, a change stands as any
   other. That something is gone for good is never folded away.

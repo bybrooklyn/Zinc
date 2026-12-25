@@ -1,7 +1,6 @@
-//! What the model did between two texts, in one quiet line: "Read 3 files, searched for is_late,
-//! ran python3 -m unittest   1 of 4 failed   test_late: False is not true". A single thing by its
-//! name, several by their number; what went wrong in the same line: grey, and red once the reply is over
-//! and it is broken still (`broken`). A click opens it (display.zig).
+//! What the model did between two texts, in one quiet line that only counts: "Read 3 files, ran 2
+//! commands, 1 failed". What failed is grey, and red once the reply is over and it is broken still
+//! (`broken`). A click opens it (display.zig).
 const std = @import("std");
 const text = @import("text.zig");
 const wrap = @import("wrap.zig");
@@ -11,11 +10,13 @@ const outcome = @import("../../tools/outcome.zig");
 const checks = @import("checks.zig");
 const Allocator = std.mem.Allocator;
 
-pub const Kind = enum { read, listed, searched, web, opened, ran, started, sent, other };
+/// `refused`: a command that was not run, `kept`: a change that was not made, since somebody said no.
+pub const Kind = enum { read, listed, searched, web, opened, ran, started, waited, sent, skill, asked, advice, change, refused, kept, other };
 
 pub const Deed = struct {
     kind: Kind = .other,
-    n: usize = 1, // files of one call
+    n: usize = 1, // files of one call,
+    failed: usize = 0, // and those of them that were not read
     name: []const u8 = "",
     line: []const u8, // the step's own line
     bad: bool = false,
@@ -31,6 +32,14 @@ pub const Deed = struct {
 pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8, show: []const u8, ok: bool) !Deed {
     const sum = std.mem.trimEnd(u8, tools.flat(a, sum_), ".");
     var d: Deed = .{ .line = sum, .bad = !ok, .ran = ok };
+    const edits = is(tool, "edit_file") or is(tool, "write_file");
+    for ([_]struct { []const u8, Kind }{ .{ "read_file", .read }, .{ "search", .searched }, .{ "web_search", .web }, .{ "fetch_url", .opened }, .{ "background", .waited }, .{ "skill", .skill }, .{ "ask_user", .asked }, .{ @import("advice.zig").name, .advice }, .{ "run_command", .refused } }) |k| {
+        if (is(tool, k[0])) d.kind = k[1];
+    }
+    if (d.kind == .asked and args == .object) if (args.object.get("questions")) |q| if (q == .array) {
+        d.n = @max(q.array.items.len, 1);
+    };
+    if (edits) d.kind = if (begins(sum, "Could not ")) .change else .kept;
     if (is(tool, @import("subagent.zig").name)) {
         const from = std.mem.indexOf(u8, sum, ": ") orelse return d; // "Subagent: Audit codecs, 3 steps"
         d.kind = .sent;
@@ -46,7 +55,7 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
         };
         d.how = sum[0..at];
         d.why = sum[at + 2 ..];
-        if ((is(tool, "edit_file") or is(tool, "write_file")) and begins(sum, "Could not ")) d.change = try a.dupe(u8, arg(args, "path") orelse "");
+        if (d.kind == .change) d.change = try a.dupe(u8, arg(args, "path") orelse "");
         return d;
     }
     if (is(tool, "run_command")) {
@@ -87,7 +96,7 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
             const got = std.fmt.parseInt(usize, sum[5..of_], 10) catch return d;
             if (got >= d.n) return d;
             d.how = try std.fmt.allocPrint(a, "{d} file{s} not read", .{ d.n - got, if (d.n - got == 1) "" else "s" });
-            d.n = got;
+            d.failed = d.n - got;
             d.bad = true;
         };
     } else if (is(tool, "search")) {
@@ -105,57 +114,32 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
     return d;
 }
 
-/// All of it, without the margin and the end of the line.
-/// (`all`: with a `deed` in each.)
+/// All of it, counted: "Read 3 files, ran 2 commands, 1 failed". What they were and what went wrong
+/// stands where a click opens it. (`all`: with a `deed` in each.)
 pub fn write(w: *std.Io.Writer, all: anytype, color: bool) !void {
     const dim, const off = if (color) .{ theme.dim, theme.reset } else .{ "", "" };
     try w.writeAll(dim);
     var first = true;
     for (all, 0..) |*x_, i| {
         const x = &x_.deed;
-        if (!x.ran) continue;
-        if (x.kind != .other) if (for (all[0..i]) |*y| {
-            if (y.deed.kind == x.kind and y.deed.ran) break true;
-        } else false) continue;
-        var n: usize = 0;
-        for (all[i..]) |*y| n += if (y.deed.kind == x.kind and y.deed.ran) y.deed.n else 0;
-        if (x.kind == .other) n = 1;
-        if (!first) try w.writeAll(", ");
-        try phrase(w, x.*, n, first);
-        first = false;
+        for (all[0..i]) |*y| {
+            if (y.deed.kind == x.kind) break;
+        } else {
+            var n: usize = 0;
+            for (all[i..]) |*y| n += if (y.deed.kind == x.kind) y.deed.n else 0;
+            try phrase(w, x.kind, n, first);
+            first = false;
+        }
     }
     try w.writeAll(off);
     var bad: usize = 0;
-    var last: Deed = undefined;
-    var good: []const u8 = "";
-    var runs: usize = 0;
-    for (all, 0..) |*x_, i| {
-        const x = &x_.deed;
-        runs += @intFromBool(x.kind == .ran or x.kind == .sent);
-        if (!x.bad) {
-            if (x.how.len > 0) good = x.how;
-        } else if (!mended(all[i + 1 ..], x.*)) {
-            bad += 1;
-            last = x.*;
-        }
+    var red = false;
+    for (all, 0..) |*x, i| {
+        if (!x.deed.bad or x.deed.kind == .refused or x.deed.kind == .kept or mended(all[i + 1 ..], x.deed)) continue;
+        bad += @max(x.deed.failed, 1);
+        red = red or x.deed.red;
     }
-    const between = if (first) "" else text.sep;
-    if (bad == 0) {
-        if (good.len > 0) try w.print("{s}{s}{f}{s}", .{ between, if (color) theme.good else "", text.safe(good), off });
-        return;
-    }
-    const red = if (!color) "" else for (all) |*x| {
-        if (x.deed.red) break theme.bad;
-    } else theme.dim;
-    var b: [200]u8 = undefined;
-    const many = bad > 1 or (last.kind == .sent and runs > 1);
-    if (many) try w.print("{s}{s}{d} failed{s}", .{ between, red, bad, off });
-    if (many or (last.kind == .ran and runs > 1)) { // which of them
-        if (many) try w.print("{s}{s}", .{ text.sep, dim }) else try w.print("{s}{s}", .{ between, red });
-        const n = if (last.name.len > 0) last.name else last.line;
-        try w.print("{f}{s}{f}{s}", .{ text.safe(wrap.truncate(&b, n, 40)), if (last.how.len > 0 and last.name.len > 0) ": " else "", text.safe(if (last.name.len > 0) last.how else ""), off });
-    } else try w.print("{s}{s}{f}{s}", .{ between, red, text.safe(if (last.how.len > 0) last.how else last.line), off });
-    if (last.why.len > 0 and (bad == 1 or last.name.len > 0)) try w.print("{s}{s}{f}{s}", .{ text.sep, dim, text.safe(wrap.truncate(&b, last.why, 100)), off });
+    if (bad > 0) try w.print("{s}, {s}{d} failed{s}", .{ dim, if (color and red) theme.bad else "", bad, off });
 }
 
 /// Whether the `i`th of a reply's deeds failed, matters, and was not tried again: a check, a test or a
@@ -199,25 +183,26 @@ fn mended(after: anytype, x: Deed) bool {
     return false;
 }
 
-fn phrase(w: *std.Io.Writer, x: Deed, n: usize, first: bool) !void {
-    const verb, const many = switch (x.kind) {
-        .read => .{ "read", "files" },
-        .listed => .{ "listed", "folders" },
-        .searched => .{ "searched", "times" },
-        .web => .{ "searched the web", "times" },
-        .opened => .{ "opened", "pages" },
-        .ran => .{ "ran", "commands" },
-        .started => .{ "started", "jobs" },
-        .sent, .other => {
-            if (n > 1) return w.print("{s} {d} subagents", .{ if (first) "Ran" else "ran", n });
-            var c: [1]u8 = .{if (first or x.line.len < 2 or std.ascii.isUpper(x.line[1])) (if (x.line.len > 0) x.line[0] else ' ') else std.ascii.toLower(x.line[0])};
-            return w.print("{s}{f}", .{ &c, text.safe(if (x.line.len > 0) x.line[1..] else "") });
-        },
+fn phrase(w: *std.Io.Writer, k: Kind, n: usize, first: bool) !void {
+    const verb, const one, const many = switch (k) {
+        .read => .{ "read", "file", "files" },
+        .listed => .{ "listed", "folder", "folders" },
+        .searched => .{ "searched", "time", "times" },
+        .web => .{ "searched the web", "time", "times" },
+        .opened => .{ "opened", "page", "pages" },
+        .ran => .{ "ran", "command", "commands" },
+        .started => .{ "started", "job", "jobs" },
+        .waited => .{ "checked", "job", "jobs" },
+        .sent => .{ "ran", "subagent", "subagents" },
+        .skill => .{ "loaded", "skill", "skills" },
+        .advice => .{ "asked", "model", "models" },
+        .change => .{ "tried", "change", "changes" },
+        .asked => return w.print("{s}sked {d} question{s}, no answer", .{ if (first) "A" else ", a", n, if (n == 1) "" else "s" }),
+        .refused => return w.print("{s}{d} command{s} not run", .{ if (first) "" else ", ", n, if (n == 1) "" else "s" }),
+        .kept => return w.print("{s}{d} change{s} not made", .{ if (first) "" else ", ", n, if (n == 1) "" else "s" }),
+        .other => .{ "used", "tool", "tools" },
     };
-    try w.print("{c}{s} ", .{ if (first) std.ascii.toUpper(verb[0]) else verb[0], verb[1..] });
-    if (n > 1) return w.print("{d} {s}", .{ n, many });
-    var b: [200]u8 = undefined;
-    try w.print("{s}{f}{s}", .{ if (x.kind == .searched or x.kind == .web) "for " else "", text.safe(wrap.truncate(&b, x.name, 60)), if (x.kind == .started) " in the background" else "" });
+    try w.print("{s}{c}{s} {d} {s}", .{ if (first) "" else ", ", if (first) std.ascii.toUpper(verb[0]) else verb[0], verb[1..], n, if (n == 1) one else many });
 }
 
 fn arg(v: std.json.Value, k: []const u8) ?[]const u8 {
@@ -234,7 +219,7 @@ fn begins(s: []const u8, x: []const u8) bool {
     return std.mem.startsWith(u8, s, x);
 }
 
-test "deeds: one by its name, several counted, what failed in the same line" {
+test "deeds: what was done is counted, and how much of it failed" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
@@ -247,32 +232,33 @@ test "deeds: one by its name, several counted, what failed in the same line" {
     const good: Step = .{ "run_command", "{}", "Ran python3 -m unittest", "4 passed\nOK", true };
     const make: Step = .{ "run_command", "{}", "Ran make", "exit 2   a.c:3: expected ';'\nx", false };
     const none: Step = .{ "read_file", "{\"path\":\"no.py\"}", "Could not read no.py: there is no such file", "", false };
+    const change: Step = .{ "edit_file", "{\"path\":\"a.py\"}", "Could not change a.py: the text to replace is not there", "", false };
     const Case = struct { []const Step, []const u8 };
     for ([_]Case{
-        .{ &.{read1}, "Read shelf/store.py" },
-        .{ &.{ read1, look, read2, bad }, "Read 3 files, searched for is_late, ran python3 -m unittest   1 of 4 failed   test_late: False is not true" },
-        .{ &.{good}, "Ran python3 -m unittest   4 passed" },
-        .{ &.{ bad, good }, "Ran 2 commands   4 passed" }, // it was put right
-        .{ &.{ good, make }, "Ran 2 commands   make: exit 2   a.c:3: expected ';'" },
-        .{ &.{ make, bad }, "Ran 2 commands   2 failed   python3 -m unittest: 1 of 4 failed   test_late: False is not true" },
-        .{ &.{none}, "Could not read no.py   there is no such file" },
-        .{ &.{ look, none }, "Searched for is_late   Could not read no.py   there is no such file" },
+        .{ &.{read1}, "Read 1 file" },
+        .{ &.{ read1, look, read2, bad }, "Read 3 files, searched 1 time, ran 1 command, 1 failed" },
+        .{ &.{good}, "Ran 1 command" },
+        .{ &.{ bad, good }, "Ran 2 commands" }, // it was put right
+        .{ &.{ good, make }, "Ran 2 commands, 1 failed" },
+        .{ &.{ make, bad }, "Ran 2 commands, 2 failed" },
+        .{ &.{none}, "Read 1 file, 1 failed" },
+        .{ &.{ look, none }, "Searched 1 time, read 1 file, 1 failed" },
         .{ &.{ look, look }, "Searched 2 times" },
-        .{ &.{ .{ "read_file", "{\"paths\":[\"a\",\"b\",\"c\"]}", "Read 2 of 3 files: a, b", "", true }, look }, "Read 2 files, searched for is_late   1 file not read" },
-        .{ &.{.{ "read_file", "{\"path\":\"tests\"}", "Read tests, a folder with 4 entries", "", true }}, "Listed tests" },
-        .{ &.{.{ "fetch_url", "{\"url\":\"https://a.org/b?q=1\"}", "Read a.org", "", true }}, "Opened a.org/b" },
-        .{ &.{.{ "web_search", "{\"query\":\"zig io\"}", "Searched the web for zig io", "", true }}, "Searched the web for zig io" },
-        .{ &.{.{ "run_command", "{}", "Ran outside the sandbox: git push", "", true }}, "Ran git push outside the sandbox" },
-        .{ &.{.{ "run_command", "{}", "Not run", "The user said no.", false }}, "Not run   The user said no." },
-        .{ &.{.{ "run_command", "{\"command\":\"git push origin main\\necho x\"}", "Not run", "", false }}, "Not run   git push origin main" },
-        .{ &.{ read1, .{ "run_command", "{\"command\":\"make\"}", "Not run", "a hook stopped it", false } }, "Read shelf/store.py   Not run   make: a hook stopped it" },
-        .{ &.{ read1, .{ "skill", "{}", "Loaded the skill x", "", true }, .{ "run_command", "{}", "In the background, job 1: make: all", "", true } }, "Read shelf/store.py, loaded the skill x, started make: all in the background" },
-        .{ &.{.{ "mcp__a__b", "{}", "Called a b Fix it", "no such repo\nx", false }}, "Called a b Fix it   no such repo" },
-        .{ &.{ read1, .{ "task", "{}", "Subagent: first, 2 steps", "", true } }, "Read shelf/store.py, subagent: first, 2 steps" },
-        .{ &.{ .{ "task", "{}", "Subagent: first, 2 steps", "", true }, .{ "task", "{}", "Subagent: second, 1 step", "", true } }, "Ran 2 subagents" },
-        .{ &.{ .{ "task", "{}", "Subagent: first, 2 steps", "all good", true }, .{ "task", "{}", "Subagent: the second, or so, 1 step", "It stopped.", false } }, "Ran 2 subagents   1 failed   the second, or so: no answer" },
-        .{ &.{.{ "task", "{}", "Subagent: first, 2 steps", "It stopped.", false }}, "Subagent: first, 2 steps   no answer" },
-        .{ &.{.{ "x", "{}", "a\x1b[31mb\nc", "", true }}, "a [31mb c" }, // nothing of it is the terminal's
+        .{ &.{ .{ "read_file", "{\"paths\":[\"a\",\"b\",\"c\"]}", "Read 1 of 3 files: a", "", true }, look }, "Read 3 files, searched 1 time, 2 failed" },
+        .{ &.{ .{ "read_file", "{\"path\":\"tests\"}", "Read tests, a folder with 4 entries", "", true }, read1 }, "Listed 1 folder, read 1 file" },
+        .{ &.{.{ "fetch_url", "{\"url\":\"https://a.org/b?q=1\"}", "Read a.org", "", true }}, "Opened 1 page" },
+        .{ &.{.{ "web_search", "{\"query\":\"zig io\"}", "Searched the web for zig io", "", true }}, "Searched the web 1 time" },
+        .{ &.{ make, .{ "run_command", "{}", "Ran outside the sandbox: git push", "", true } }, "Ran 2 commands, 1 failed" },
+        .{ &.{.{ "run_command", "{}", "Not run", "The user said no.", false }}, "1 command not run" },
+        .{ &.{ read1, .{ "run_command", "{\"command\":\"make\"}", "Not run", "a hook stopped it", false }, make }, "Read 1 file, 1 command not run, ran 1 command, 1 failed" },
+        .{ &.{ change, change }, "Tried 2 changes, 2 failed" },
+        .{ &.{.{ "write_file", "{\"path\":\"a.py\"}", "Not changed: a.py", "", false }}, "1 change not made" },
+        .{ &.{ read1, .{ "skill", "{}", "Loaded the skill x", "", true }, .{ "run_command", "{}", "In the background, job 1: make: all", "", true }, .{ "background", "{}", "Job 1 is still running", "", true } }, "Read 1 file, loaded 1 skill, started 1 job, checked 1 job" },
+        .{ &.{.{ "mcp__a__b", "{}", "Called a b Fix it", "no such repo\nx", false }}, "Used 1 tool, 1 failed" },
+        .{ &.{ read1, .{ "task", "{}", "Subagent: first, 2 steps", "", true } }, "Read 1 file, ran 1 subagent" },
+        .{ &.{ .{ "task", "{}", "Subagent: first, 2 steps", "all good", true }, .{ "task", "{}", "Subagent: the second, or so, 1 step", "It stopped.", false } }, "Ran 2 subagents, 1 failed" },
+        .{ &.{.{ "ask_user", "{\"questions\":[{},{}]}", "Asked you, no answer", "", true }}, "Asked 2 questions, no answer" },
+        .{ &.{.{ "x", "{}", "a\x1b[31mb\nc", "", true }}, "Used 1 tool" },
     }) |c| {
         const l = try a.alloc(One, c[0].len);
         for (c[0], l) |s, *d| d.deed = try of(a, s[0], try std.json.parseFromSliceLeaky(std.json.Value, a, s[1], .{}), s[2], s[3], s[4]);

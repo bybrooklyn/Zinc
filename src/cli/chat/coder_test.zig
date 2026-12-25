@@ -195,7 +195,7 @@ test "coder: several files in one read, each with its lines; search shows the li
     try g.c.send("look");
     const last = g.s.seen.items[1];
     for ([_][]const u8{ "a.txt, 2 lines:\\none\\ntwo\\n\\nb.txt, lines 2-3 of 9:\\ntwo\\nthree\\n", "gone.txt: no such file", "b.txt\\n2- two\\n3: three\\n4- four\\n--\\n8- eight\\n9: nine\\n" }) |p| try has(last, p);
-    try has(g.out.written(), "Read 2 files, searched for three|nine   1 file not read\n");
+    try has(g.out.written(), "Read 3 files, searched 1 time, 1 failed\n");
 }
 
 test "coder: a reply that is all thinking is asked for its answer, a subagent's too" {
@@ -256,7 +256,7 @@ test "coder: two subagents of one reply work side by side, and each call has its
     const last = g.s.seen.items[3];
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "\"Nothing wrong there.\""));
     for ([_][]const u8{ "\"tool_call_id\": \"c0\"", "a.txt, 1 line:", "\"tool_call_id\": \"c2\"" }) |p| try has(last, p);
-    for ([_][]const u8{ "Ran 2 subagents, read a.txt", "Both are fine." }) |p| try has(g.out.written(), p);
+    for ([_][]const u8{ "Ran 2 subagents, read 1 file", "Both are fine." }) |p| try has(g.out.written(), p);
     var b: [64]u8 = undefined;
     try testing.expectEqualStrings("", g.c.disp.crew.now(&b)); // none is at work,
     try testing.expectEqual(@as(usize, 2), g.c.disp.crew.all.items.len); // and both can be read
@@ -286,7 +286,7 @@ test "coder: pictures that are read go to the model and stand side by side; with
         for ([_][]const u8{ "a.png: a picture, 16x16 pixels.", "cut.jpg is damaged." }) |p| try has(sent, p);
         if (!eyes) try has(sent, "You cannot see it");
         const out = g.out.written();
-        try has(out, "Read 2 files   cut.jpg is damaged\n");
+        try has(out, "Read 3 files, 1 failed\n");
         try testing.expectEqual(eyes, std.mem.indexOf(u8, out, "╮\x1b[0m \x1b[2m╭") != null);
         try testing.expectEqual(eyes, std.mem.indexOf(u8, out, "\u{10eeee}") != null);
         if (eyes) { // a new chat takes them out of the terminal
@@ -465,10 +465,10 @@ test "coder: how a command ended: nothing printed is said, a search without a hi
     var g: Rig = undefined;
     const T = struct { []const u8, []const u8, []const u8, []const u8 }; // the command, its end, its room to think after a change, how it stands
     const all = [_]T{
-        .{ "true", "\"[exit 0, and it printed nothing]\"", "1024", "Ran true" },
-        .{ "echo ===; grep x made", "===\\n[exit 1]", "1024", "Ran grep x made" },
-        .{ "grep x made", "\"[exit 1: no match]\"", "1024", "Ran grep" },
-        .{ "(echo a; echo b; exit 2) | tail -1", "[It failed, so all of it is here and not only the last 1 lines.]\\na\\nb\\n[exit 2]", "4096", "exit 2" },
+        .{ "true", "\"[exit 0, and it printed nothing]\"", "1024", "Ran 1 command\n" },
+        .{ "echo ===; grep x made", "===\\n[exit 1]", "1024", "Ran 1 command\n" },
+        .{ "grep x made", "\"[exit 1: no match]\"", "1024", "Ran 1 command\n" },
+        .{ "(echo a; echo b; exit 2) | tail -1", "[It failed, so all of it is here and not only the last 1 lines.]\\na\\nb\\n[exit 2]", "4096", "Ran 1 command, read 1 file, 1 failed\n" },
     };
     try g.init(&.{
         comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"made\\\",\\\"content\\\":\\\"y\\\"}" }}),
@@ -757,7 +757,7 @@ test "coder: a subagent works in a conversation of its own, and only its answer 
     try has(s[3], "It is 41, a.txt:2.");
     try testing.expect(std.mem.indexOf(u8, s[3], "the secret line") == null);
     try testing.expectEqual(@as(usize, 4), g.c.convo.msgs.items.len);
-    try has(g.out.written(), "Subagent: find the number, 2 steps");
+    try has(g.out.written(), "Ran 1 subagent");
 }
 
 test "coder: the server hears the user's words, not a subagent's task or a paste, as theirs" {
@@ -1184,7 +1184,7 @@ test "coder: a command is one line, whatever it said; Ctrl+O has all of it" {
     g.k.mode = .auto;
     g.k.cache = try std.fs.path.join(a, &.{ g.k.project.root, "cache" });
     try g.c.send("go");
-    try has(g.out.written(), "Ran seq 101 140\n\nok");
+    try has(g.out.written(), "Ran 1 command\n\nok");
     try testing.expect(std.mem.indexOf(u8, g.out.written(), "120") == null);
     try g.c.disp.expandLast();
     try has(g.out.written(), "    120\n");
@@ -1267,5 +1267,5 @@ test "coder: a command that was refused says that it did not run" {
     try g.c.send("clean up");
     try has(g.s.seen.items[1], "The user said no to this command");
     try has(g.out.written(), "Run rm a.txt");
-    try has(g.out.written(), "Not run");
+    try has(g.out.written(), "1 command not run");
 }

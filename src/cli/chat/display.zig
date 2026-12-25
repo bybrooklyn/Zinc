@@ -180,7 +180,9 @@ pub const Display = struct {
             if (std.mem.indexOfScalar(u8, std.mem.trimEnd(u8, s.out, "\n"), '\n') != null and !std.mem.startsWith(u8, s.out, "@@ ")) try d.body(w, s, 4); // (what a checker found)
             return .all;
         }
-        try d.body(w, s, if (s.id == id and s.group != 0) 6 else 4);
+        // (the line only counts: what it was comes first, a step of several has said that already)
+        if (s.id != id) try d.row(w, s);
+        try d.body(w, s, 6);
         return .under;
     }
 
@@ -1408,7 +1410,7 @@ test "a remote tool_start shows in the live line and tool_end clears it" {
     try s.tool.?(s.ctx, "{}", "Bash zig build test", "ok output", true, 12);
     try std.testing.expectEqual(@as(usize, 0), d.st.tool_len);
     try d.end();
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Bash zig build test") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Used 1 tool") != null);
     d.deinit();
 }
 
@@ -1436,7 +1438,7 @@ test "per-line arena: tool lines do not leak on the GPA" {
     const s = d.sink();
     try s.tool.?(s.ctx, "{\"name\":\"read_file\",\"arguments\":{\"path\":\"src/x.zig\"}}", "", "fn main(){}", true, 1);
     try d.end();
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Read src/x.zig") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Read 1 file") != null);
     d.deinit();
 }
 
@@ -1491,6 +1493,8 @@ test "tool text never reaches the terminal with control bytes; our colours and U
     // the summary line (model-supplied command), a failed result, a non-diff edit result
     try d.sink().tool.?(d.sink().ctx, "{\"name\":\"run_code\",\"arguments\":{\"cmd\":\"" ++ "x\\u001b]0;t\\u0007y" ++ "\"}}", "", evil, false, 5);
     try d.sink().tool.?(d.sink().ctx, "{\"name\":\"write_file\",\"arguments\":{\"path\":\"a\"}}", "Edit a", evil, true, 5);
+    try d.row(d.out, &d.steps.items[0]); // (as a click opens it)
+    try d.body(d.out, &d.steps.items[0], 4);
     try d.expandLast();
     var bad: usize = 0;
     var i: usize = 0;
@@ -1586,7 +1590,7 @@ test "chat display: the words are the thread, the work between them is one line 
         \\  please
         \\
         \\● I'll look.
-        \\  Read 3 files, ran make   1 of 4 failed   late: False is not true
+        \\  Read 3 files, ran 1 command, 1 failed
         \\  When: now?  After 30 days
         \\
         \\● Changed a.zig   +1 -1
@@ -1600,7 +1604,7 @@ test "chat display: the words are the thread, the work between them is one line 
         \\● Created c.zig   +1
         \\     1 + a
         \\
-        \\  Ran make   4 passed
+        \\  Ran 1 command
         \\
         \\● Done.
         \\
@@ -1688,7 +1692,7 @@ test "a line opens with all that its step said, one for several into those, a ch
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.written(), Screen.block ++ "u;"));
     try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, out.written(), Screen.block ++ "\x07"));
     for ([_]struct { u32, Display.Whole, []const u8 }{
-        .{ 1, .under, "make all    test    one    two    three    [exit 2]" },
+        .{ 1, .under, "Ran make all   exit 2      make all      test      one      two      three      [exit 2]" },
         .{ 3, .all, "● Changed a   +1 -1     3 - x     3 + y" },
         .{ 4, .under, "Read a, 2 lines    Ran make   4 passed" },
         .{ 5, .under, "a, 2 lines:      x      y" },
@@ -1740,12 +1744,12 @@ test "what stood over a question goes once it is answered, and what came of it h
     try s.diff.?(s.ctx, "Run make", "");
     try T.see(&out, &x, &past, ar.allocator(), "● Now.\n\n● Run make\n");
     try s.tool.?(s.ctx, "{\"name\":\"run_command\"}", "Ran make", "4 passed", true, 5);
-    try T.see(&out, &x, &past, ar.allocator(), "● Now.\n  Ran make   4 passed\n");
+    try T.see(&out, &x, &past, ar.allocator(), "● Now.\n  Ran 1 command\n");
     try s.diff.?(s.ctx, "Change a.py", "@@ -3,1 +3,1 @@\n-x\n+y\n");
     try s.tool.?(s.ctx, "{\"name\":\"edit_file\"}", "Changed a.py at line 3.", "", true, 5);
     try s.diff.?(s.ctx, "Change b.py", "@@ -1,1 +1,1 @@\n-x\n+y\n");
     try s.tool.?(s.ctx, "{\"name\":\"edit_file\"}", "Not changed: b.py", "", false, 5);
-    try T.see(&out, &x, &past, ar.allocator(), "● Now.\n  Ran make   4 passed\n\n● Changed a.py   +1 -1\n     3 - x\n     3 + y\n\n  Not changed   b.py\n");
+    try T.see(&out, &x, &past, ar.allocator(), "● Now.\n  Ran 1 command\n\n● Changed a.py   +1 -1\n     3 - x\n     3 + y\n\n  1 change not made\n");
 }
 
 test "what a running command prints shows in its last rows, a progress bar as it stands" {
@@ -1835,7 +1839,7 @@ test "in the terminal's own history too the work stands between the words it was
     }
     try d.finished("4s");
     var b: [1024]u8 = undefined;
-    try std.testing.expectEqualStrings("● First.\n  Ran make\n\n● Second.\n  Ran make\n\n  4s\n", live.strip(&b, out.written()));
+    try std.testing.expectEqualStrings("● First.\n  Ran 1 command\n\n● Second.\n  Ran 1 command\n\n  4s\n", live.strip(&b, out.written()));
 }
 
 test "a failure is grey while the reply runs; what is broken still as it ends turns red where it stands" {

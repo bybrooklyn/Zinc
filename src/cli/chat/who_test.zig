@@ -181,7 +181,7 @@ test "who: Zinc's model asks a bigger one for advice after one question" {
     try t.expect(std.mem.indexOf(u8, q, "make it 4") == null and std.mem.indexOf(u8, q, "\"tools\"") == null); // only what it was told
     try has(s.g.s.seen.items[1], "Look at line 1.");
     try has(s.g.s.seen.items[1], "Advice of Big One");
-    try has(s.g.out.written(), "Asked Big One, $0.20");
+    try has(s.g.out.written(), "Asked 1 model");
     try t.expect(s.w.s.d.advice == .yes and s.f.seen.items.len == 2);
 }
 
@@ -219,7 +219,7 @@ test "who: a subagent on another model has its tools and brings back its answer"
     try has(s.f.seen.items[0].body, "\"web_search\"");
     try has(s.f.seen.items[1].body, "a.txt, 1 line:");
     try has(s.g.s.seen.items[1], "Nothing wrong.");
-    try has(s.g.out.written(), "Subagent on at-x/big: review, 1 step");
+    try has(s.g.out.written(), "Ran 1 subagent");
 }
 
 test "who: subagents that only search go to the smaller model the user picked, without a question" {
