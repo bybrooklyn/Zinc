@@ -391,7 +391,7 @@ test "takeback: /redo brings back what was undone before Zinc was closed, the fi
     try testing.expect(try g.c.line("/redo") and try g.c.line("/redo"));
     try testing.expectEqualStrings("2", try g.file("a"));
     try testing.expectEqualStrings(two, try g.c.convo.toJson(a));
-    try has(r.said(), "nothing to redo");
+    try has(r.said(), "Nothing to redo");
     pen.rest();
     try testing.expectError(error.FileNotFound, r.out.dir.access(io, file, .{}));
     try testing.expect(try g.c.line("/undo")); // and it can go again
