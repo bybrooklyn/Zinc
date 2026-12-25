@@ -5,6 +5,7 @@
 const std = @import("std");
 const text = @import("text.zig");
 const code = @import("highlight.zig");
+const table = @import("table.zig");
 const theme = @import("theme.zig");
 const Flow = @import("screen.zig").Flow;
 const Screen = @import("screen.zig").Screen;
@@ -166,8 +167,8 @@ pub const Renderer = struct {
         }
         if (r.line_start and r.hn > 0) try r.decide(true);
         if (!r.line_start) try r.endLine();
-        try r.drawTable();
         if (r.fence > 0) try r.closeFence();
+        try r.drawTable();
         r.table.deinit(r.gpa);
         r.table = .empty;
     }
@@ -184,8 +185,7 @@ pub const Renderer = struct {
                     return if (r.line_start) {} else r.endLine(); // a fence or a rule is drawn whole
                 }
                 if (r.fence > 0) return r.codeLine("", true);
-                try r.drawTable();
-                r.gap = true;
+                r.gap = true; // (a table may go on behind it)
                 return;
             }
             if (r.hn + s.len > r.head.len) { // undecided this long: plain text
@@ -243,7 +243,6 @@ pub const Renderer = struct {
         if (rest.len == 0) {
             if (complete) { // spaces alone: a blank line
                 r.hn = 0;
-                try r.drawTable();
                 r.gap = true;
             }
             return;
@@ -439,130 +438,32 @@ pub const Renderer = struct {
 
     // ---- tables ----
 
-    const max_cols = 40;
-
-    /// The rows read, in columns as wide as they need; the widest give way to the width,
-    /// their text wrapped.
     fn drawTable(r: *Renderer) !void {
         if (r.table.items.len == 0) return;
-        var arena_state = std.heap.ArenaAllocator.init(r.gpa);
-        defer arena_state.deinit();
-        const a = arena_state.allocator();
-        const src = try a.dupe(u8, r.table.items);
+        var arena: std.heap.ArenaAllocator = .init(r.gpa);
+        defer arena.deinit();
+        const rows = try table.draw(arena.allocator(), r.table.items, r.room(), r.th);
+        if (rows.len > 0) {
+            try r.space(true);
+            try r.drawn(r.table.items, rows);
+        }
         r.table.clearRetainingCapacity();
-        const Row = [max_cols][]const u8;
-        var rows: std.ArrayList(Row) = .empty;
-        var right: [max_cols]bool = @splat(false);
-        var cols: usize = 0;
-        var header = false;
-        var src_rows = std.mem.splitScalar(u8, std.mem.trimEnd(u8, src, "\n"), '\n');
-        while (src_rows.next()) |l| {
-            var row: Row = @splat("");
-            const n = split(std.mem.trim(u8, l, " \t"), &row);
-            if (rows.items.len == 1 and rule(row[0..n])) {
-                header = true;
-                for (row[0..n], right[0..n]) |c, *x| x.* = c[c.len - 1] == ':' and c[0] != ':';
-                continue;
-            }
-            cols = @max(cols, n);
-            try rows.append(a, row);
-        }
-        if (cols == 0) return;
-        var w: [max_cols]usize = @splat(1);
-        for (rows.items) |row| for (row[0..cols], w[0..cols]) |c, *x| {
-            for (try r.cellLines(a, c, 4096, false)) |l| x.* = @max(x.*, shown(l));
-        };
-        const gaps = 3 * (cols - 1);
-        const avail = r.room() -| gaps;
-        var sum: usize = 0;
-        for (w[0..cols]) |x| sum += x;
-        while (sum > avail) : (sum -= 1) {
-            const at = std.mem.indexOfMax(usize, w[0..cols]);
-            if (w[at] <= 4) break;
-            w[at] -= 1;
-        }
-        try r.space(true);
+    }
+
+    /// Rows that were made for this width, and their source.
+    fn drawn(r: *Renderer, src: []const u8, rows: []const []const u8) !void {
         r.gap = true;
         r.mark = "";
         try r.blockBegins(src);
-        const flow: Flow = .{ .own = r.margin, .hang = r.margin, .cut = true };
-        if (sum > avail) { // more columns than there is width for: as it came
-            for (rows.items) |row| {
-                if (r.flows) try r.out.print("{f}", .{flow});
+        for (rows) |l| {
+            if (l.len > 0) {
+                if (r.flows) try r.out.print("{f}", .{Flow{ .own = r.margin, .hang = r.margin, .cut = true }});
                 try r.out.splatByteAll(' ', r.margin);
-                for (row[0..cols], 0..) |c, i| try r.out.print("{s}{s}", .{ if (i > 0) " | " else "", c });
-                try r.out.writeAll("\n");
+                try r.out.writeAll(l);
             }
-            return r.blockEnds();
-        }
-        var tall = false;
-        const drawn = try a.alloc([max_cols][]const []const u8, rows.items.len);
-        for (rows.items, drawn, 0..) |row, *d, k| for (row[0..cols], d[0..cols], w[0..cols]) |c, *x, cw| {
-            x.* = try r.cellLines(a, c, cw, header and k == 0);
-            if (x.len > 1) tall = true;
-        };
-        for (drawn, 0..) |d, k| {
-            if (tall and k > 0 and !(header and k == 1)) try r.out.writeAll("\n");
-            var high: usize = 1;
-            for (d[0..cols]) |x| high = @max(high, x.len);
-            for (0..high) |y| {
-                if (r.flows) try r.out.print("{f}", .{flow});
-                try r.out.splatByteAll(' ', r.margin);
-                var owed: usize = 0; // spaces, once something stands after them
-                for (d[0..cols], w[0..cols], right[0..cols]) |x, cw, rt| {
-                    const l = if (y < x.len) x[y] else "";
-                    const pad = cw -| shown(l);
-                    if (shown(l) > 0) {
-                        try r.out.splatByteAll(' ', owed + if (rt) pad else 0);
-                        try r.out.writeAll(l);
-                        owed = if (rt) 0 else pad;
-                    } else owed += cw;
-                    owed += 3;
-                }
-                try r.out.writeAll("\n");
-            }
-            if (header and k == 0) {
-                if (r.flows) try r.out.print("{f}", .{flow});
-                try r.out.splatByteAll(' ', r.margin);
-                try r.out.writeAll(r.th.rule.seq());
-                for (w[0..cols], 0..) |cw, i| {
-                    if (i > 0) try r.out.writeAll("   ");
-                    try r.out.splatBytesAll("─", cw);
-                }
-                try r.out.writeAll(reset ++ "\n");
-            }
+            try r.out.writeAll("\n");
         }
         try r.blockEnds();
-    }
-
-    /// The cells of "| a | b |"; "\|" and a bar in backticks are text. What is more than there are
-    /// columns for stands in the last one.
-    fn split(l: []const u8, row: *[max_cols][]const u8) usize {
-        var n: usize = 0;
-        var from: usize = 1;
-        var i: usize = 1;
-        var tick = false;
-        while (i <= l.len) : (i += 1) {
-            if (i < l.len and l[i] == '`') tick = !tick;
-            if (i < l.len and (l[i] != '|' or tick or l[i - 1] == '\\')) continue;
-            const c = std.mem.trim(u8, l[@min(from, i)..i], " \t");
-            if (i == l.len and c.len == 0) break;
-            if (n < row.len) {
-                row[n] = c;
-                n += 1;
-            } else row[n - 1] = l[@intFromPtr(row[n - 1].ptr) - @intFromPtr(l.ptr) .. i];
-            from = i + 1;
-        }
-        return n;
-    }
-
-    fn rule(cells: []const []const u8) bool {
-        for (cells) |c| if (c.len == 0 or std.mem.indexOfNone(u8, c, "-:| ") != null) return false;
-        return cells.len > 0;
-    }
-
-    fn cellLines(r: *const Renderer, a: std.mem.Allocator, s: []const u8, w: usize, head: bool) Error![]const []const u8 {
-        return lines(a, s, w, .{ .out = undefined, .cell = true, .th = r.th, .base = if (head) theme.bold else "" });
     }
 
     /// `s` drawn at `w` columns as `init` says, line by line.
@@ -581,7 +482,7 @@ pub const Renderer = struct {
     }
 
     /// Columns of drawn text: its escapes take none.
-    fn shown(s: []const u8) usize {
+    pub fn shown(s: []const u8) usize {
         var w: usize = 0;
         var i: usize = 0;
         while (i < s.len) {
@@ -1016,7 +917,7 @@ test "markdown styling, code fences and wrapping" {
     defer a.free(out);
     const vis = try visible(a, out);
     defer a.free(vis);
-    for ([_][]const u8{ "\n  const x = \"**no bold**\n  \";\n", "- one 日本語", "12. two", "  quoted line that goes\n  on and on\n", "✓ done", "after *this* 2*3", "snake_case no", "a              b|c\n─   ──────────────\n1   x (http://y.z)\n\nafter" }) |x|
+    for ([_][]const u8{ "\n  const x = \"**no bold**\n  \";\n", "- one 日本語", "12. two", "  quoted line that goes\n  on and on\n", "✓ done", "after *this* 2*3", "snake_case no", "a              b|c\n──────────────────\n1   x (http://y.z)\n\nafter" }) |x|
         if (std.mem.indexOf(u8, vis, x) == null) {
             std.debug.print("missing {s} in\n{s}\n", .{ x, vis });
             return error.TestUnexpectedResult;
@@ -1053,7 +954,7 @@ test "an emoji with its sign, its colour or its family counts as it is drawn" {
             try std.testing.expect(!std.mem.startsWith(u8, l, "\u{fe0f}") and !std.mem.startsWith(u8, l, "\u{200d}"));
         }
     }
-    try expectSeen("a    b\n──   ─\n⚠️   x\nok   y\n", "| a | b |\n|---|---|\n| ⚠️ | x |\n| ok | y |\n", 40);
+    try expectSeen("a    b\n──────\n⚠️   x\nok   y\n", "| a | b |\n|---|---|\n| ⚠️ | x |\n| ok | y |\n", 40);
 }
 
 test "long words break at the width; list items wrap with a hanging indent" {
@@ -1094,15 +995,19 @@ test "one blank line between blocks, none at the top or the end; the margin hold
 
 test "a table's columns line up, wrap when they must, and align right" {
     try expectSeen(
-        "name                      value\n───────────────────────   ─────\nx                            42\na fairly long cell here      99\n",
+        "name                      value\n───────────────────────────────\nx                            42\na fairly long cell here      99\n",
         "| name | value |\n| --- | ---: |\n| x | 42 |\n| a fairly long cell here | 99 |\n",
         60,
     );
     try expectSeen(
-        "name            value\n─────────────   ─────\nx               42\n\na fairly long   99\ncell here\n\nafter\n",
+        "name            value\n─────────────────────\nx                  42\n\na fairly long      99\ncell here\n\nafter\n",
         "| name | value |\n| --- | --- |\n| x | 42 |\n| a fairly long cell here | 99 |\nafter\n",
         21,
     );
+}
+
+test "a table goes on behind an empty line" {
+    try expectSeen("a   b\n─────\n1   2\n3   4\n\nc\n", "| a | b |\n|---|---|\n| 1 | 2 |\n\n| 3 | 4 |\nc\n", 40);
 }
 
 test "a code block is set in, has no bar and no label, and long lines stay inside" {
