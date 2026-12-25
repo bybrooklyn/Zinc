@@ -402,6 +402,12 @@ terminal's process, not in the server.
   file has a line of its own with its diff, the words that changed brighter (change.zig): up to 12 lines,
   then "+N more lines", and the same for a new file. Its lines are the fewest that can go and come
   (src/tools/line_diff.zig, Myers, as `git diff --minimal`), also of several edits to one file and in /diff. What once stands does not shrink later. An exchange ends with its time and, at a provider, its price.
+- **Red is what is broken still when the reply ends** (`broken` in deeds.zig): the last run of a check, a test
+  or a build that failed (checks.zig knows them; one of the same kind that covers it counts as run again,
+  `pytest` for `pytest tests/a.py`), and a change that could not be made. While the reply runs every failure
+  is grey, exit code and all, and what failed on the way stays so. At the end those lines are drawn again
+  in red where they stand, by `zinc -c` too. The terminal's own history cannot be drawn again: there such a
+  line is red at once when nothing up to there has put it right. A program that is not there checked nothing.
 - How a command went is read from what it printed (src/tools/outcome.zig): unittest, pytest, cargo, zig,
   go, node, jest, vitest, bun and ctest give "12 passed" or "1 of 15 failed" with the first test that
   failed and its reason; all others "exit 1" and the first error. The model gets the output as before.

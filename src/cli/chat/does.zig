@@ -85,7 +85,7 @@ pub fn command(s_: []const u8) []const u8 {
 }
 
 /// Up to a space or a sign of the shell's; what is in quotes is one.
-fn word(s: []const u8) []const u8 {
+pub fn word(s: []const u8) []const u8 {
     var in: u8 = 0;
     var i: usize = 0;
     while (i < s.len) : (i += 1) {
@@ -101,7 +101,7 @@ fn word(s: []const u8) []const u8 {
     return s[0..@min(i, s.len)];
 }
 
-fn assigns(w: []const u8) bool {
+pub fn assigns(w: []const u8) bool {
     const n = std.mem.indexOfScalar(u8, w, '=') orelse return false;
     for (w[0..n]) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
     return n > 0;

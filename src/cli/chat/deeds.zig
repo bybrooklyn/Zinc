@@ -1,12 +1,14 @@
 //! What the model did between two texts, in one quiet line: "Read 3 files, searched for is_late,
 //! ran python3 -m unittest   1 of 4 failed   test_late: False is not true". A single thing by its
-//! name, several by their number; what went wrong in the same line. A click opens it (display.zig).
+//! name, several by their number; what went wrong in the same line: grey, and red once the reply is over
+//! and it is broken still (`broken`). A click opens it (display.zig).
 const std = @import("std");
 const text = @import("text.zig");
 const wrap = @import("wrap.zig");
 const theme = @import("theme.zig");
 const tools = @import("tools.zig");
 const outcome = @import("../../tools/outcome.zig");
+const checks = @import("checks.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Kind = enum { read, listed, searched, web, opened, ran, started, sent, other };
@@ -20,6 +22,9 @@ pub const Deed = struct {
     ran: bool = true, // it did happen: a command that failed did, a file that is not there was not read
     how: []const u8 = "",
     why: []const u8 = "",
+    checks: []const checks.Check = &.{}, // of a command: what in it is a check, a test or a build
+    change: []const u8 = "", // the file that was changed, or could not be
+    red: bool = false, // broken still, and the reply is over
 };
 
 /// A step as it is counted. `sum`: its own line, `show`: what it gave, in short.
@@ -41,6 +46,7 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
         };
         d.how = sum[0..at];
         d.why = sum[at + 2 ..];
+        if ((is(tool, "edit_file") or is(tool, "write_file")) and begins(sum, "Could not ")) d.change = try a.dupe(u8, arg(args, "path") orelse "");
         return d;
     }
     if (is(tool, "run_command")) {
@@ -68,6 +74,10 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
             d.why = tools.flat(a, x.why);
             d.bad = x.bad;
         }
+        if (unchecked(d)) return d;
+        const counted = d.bad and std.mem.endsWith(u8, d.how, " failed");
+        d.checks = try checks.of(a, arg(args, "command") orelse d.name, d.bad and !counted);
+        if (counted and d.checks.len == 0) d.checks = try a.dupe(checks.Check, &.{.{ .kind = d.name }}); // tests, whatever ran them
     } else if (is(tool, "read_file") and begins(sum, "Read ")) {
         d.kind = if (std.mem.indexOf(u8, sum, ", a folder with ") != null) .listed else .read;
         d.name = sum[5 .. std.mem.indexOf(u8, sum, ", ") orelse sum.len];
@@ -96,20 +106,22 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
 }
 
 /// All of it, without the margin and the end of the line.
-pub fn write(w: *std.Io.Writer, all: []const Deed, color: bool) !void {
+/// (`all`: with a `deed` in each.)
+pub fn write(w: *std.Io.Writer, all: anytype, color: bool) !void {
     const dim, const off = if (color) .{ theme.dim, theme.reset } else .{ "", "" };
     try w.writeAll(dim);
     var first = true;
-    for (all, 0..) |x, i| {
+    for (all, 0..) |*x_, i| {
+        const x = &x_.deed;
         if (!x.ran) continue;
-        if (x.kind != .other) if (for (all[0..i]) |y| {
-            if (y.kind == x.kind and y.ran) break true;
+        if (x.kind != .other) if (for (all[0..i]) |*y| {
+            if (y.deed.kind == x.kind and y.deed.ran) break true;
         } else false) continue;
         var n: usize = 0;
-        for (all[i..]) |y| n += if (y.kind == x.kind and y.ran) y.n else 0;
+        for (all[i..]) |*y| n += if (y.deed.kind == x.kind and y.deed.ran) y.deed.n else 0;
         if (x.kind == .other) n = 1;
         if (!first) try w.writeAll(", ");
-        try phrase(w, x, n, first);
+        try phrase(w, x.*, n, first);
         first = false;
     }
     try w.writeAll(off);
@@ -117,13 +129,14 @@ pub fn write(w: *std.Io.Writer, all: []const Deed, color: bool) !void {
     var last: Deed = undefined;
     var good: []const u8 = "";
     var runs: usize = 0;
-    for (all, 0..) |x, i| {
+    for (all, 0..) |*x_, i| {
+        const x = &x_.deed;
         runs += @intFromBool(x.kind == .ran or x.kind == .sent);
         if (!x.bad) {
             if (x.how.len > 0) good = x.how;
-        } else if (!mended(all[i + 1 ..], x)) {
+        } else if (!mended(all[i + 1 ..], x.*)) {
             bad += 1;
-            last = x;
+            last = x.*;
         }
     }
     const between = if (first) "" else text.sep;
@@ -131,7 +144,9 @@ pub fn write(w: *std.Io.Writer, all: []const Deed, color: bool) !void {
         if (good.len > 0) try w.print("{s}{s}{f}{s}", .{ between, if (color) theme.good else "", text.safe(good), off });
         return;
     }
-    const red = if (color) theme.bad else "";
+    const red = if (!color) "" else for (all) |*x| {
+        if (x.deed.red) break theme.bad;
+    } else theme.dim;
     var b: [200]u8 = undefined;
     const many = bad > 1 or (last.kind == .sent and runs > 1);
     if (many) try w.print("{s}{s}{d} failed{s}", .{ between, red, bad, off });
@@ -143,9 +158,44 @@ pub fn write(w: *std.Io.Writer, all: []const Deed, color: bool) !void {
     if (last.why.len > 0 and (bad == 1 or last.name.len > 0)) try w.print("{s}{s}{f}{s}", .{ text.sep, dim, text.safe(wrap.truncate(&b, last.why, 100)), off });
 }
 
+/// Whether the `i`th of a reply's deeds failed, matters, and was not tried again: a check, a test or a
+/// build, and a change that could not be made. Whatever else failed was a step on the way.
+pub fn broken(all: anytype, i: usize) bool {
+    const x: *const Deed = &all[i].deed;
+    if (!x.bad) return false;
+    if (x.change.len > 0) {
+        for (all[i + 1 ..]) |*y| if (y.deed.change.len > 0 and alike(x.change, y.deed.change)) return false;
+        return true;
+    }
+    for (x.checks) |c| for (0..@max(c.on.len, 1)) |k| { // (each of its files can be checked again by itself)
+        const one: checks.Check = .{ .kind = c.kind, .on = if (c.on.len > 0) c.on[k..][0..1] else &.{} };
+        for (all[i + 1 ..]) |*y| {
+            if (checks.again(one, y.deed.checks)) break;
+        } else return true;
+    };
+    return false;
+}
+
+/// "./a/b.zig" and "/p/a/b.zig" are one file.
+fn alike(x_: []const u8, y_: []const u8) bool {
+    const x = if (begins(x_, "./")) x_[2..] else x_;
+    const y = if (begins(y_, "./")) y_[2..] else y_;
+    const s, const l = if (x.len < y.len) .{ x, y } else .{ y, x };
+    return std.mem.endsWith(u8, l, s) and (l.len == s.len or s.len == 0 or l[l.len - s.len - 1] == '/');
+}
+
+/// Nothing was checked: the program is not there, or the user stopped it.
+fn unchecked(d: Deed) bool {
+    for ([_][]const u8{ "exit 127", "exit 126", "stopped", "stopped by the user" }) |x| if (is(d.how, x)) return true;
+    const i = std.mem.indexOf(u8, d.why, "No module named ") orelse return false;
+    const w = std.mem.trim(u8, d.why[i + "No module named ".len ..], "'\" .");
+    for ([_][]const u8{ "pytest", "mypy", "ruff", "flake8", "pylint", "tox", "nox", "black", "build", "coverage" }) |m| if (is(w, m)) return true;
+    return false;
+}
+
 /// The same thing went well afterwards: the test that failed was run again.
-fn mended(after: []const Deed, x: Deed) bool {
-    for (after) |y| if (y.kind == x.kind and !y.bad and y.name.len > 0 and is(y.name, x.name)) return true;
+fn mended(after: anytype, x: Deed) bool {
+    for (after) |*y| if (y.deed.kind == x.kind and !y.deed.bad and y.deed.name.len > 0 and is(y.deed.name, x.name)) return true;
     return false;
 }
 
@@ -188,6 +238,7 @@ test "deeds: one by its name, several counted, what failed in the same line" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
+    const One = struct { deed: Deed };
     const Step = struct { []const u8, []const u8, []const u8, []const u8, bool };
     const read1: Step = .{ "read_file", "{\"path\":\"shelf/store.py\"}", "Read shelf/store.py, 40 lines", "", true };
     const read2: Step = .{ "read_file", "{\"paths\":[\"a\",\"b\"]}", "Read a and b", "", true };
@@ -223,8 +274,8 @@ test "deeds: one by its name, several counted, what failed in the same line" {
         .{ &.{.{ "task", "{}", "Subagent: first, 2 steps", "It stopped.", false }}, "Subagent: first, 2 steps   no answer" },
         .{ &.{.{ "x", "{}", "a\x1b[31mb\nc", "", true }}, "a [31mb c" }, // nothing of it is the terminal's
     }) |c| {
-        const l = try a.alloc(Deed, c[0].len);
-        for (c[0], l) |s, *d| d.* = try of(a, s[0], try std.json.parseFromSliceLeaky(std.json.Value, a, s[1], .{}), s[2], s[3], s[4]);
+        const l = try a.alloc(One, c[0].len);
+        for (c[0], l) |s, *d| d.deed = try of(a, s[0], try std.json.parseFromSliceLeaky(std.json.Value, a, s[1], .{}), s[2], s[3], s[4]);
         var out: std.Io.Writer.Allocating = .init(a);
         try write(&out.writer, l, false);
         try std.testing.expectEqualStrings(c[1], out.written());
@@ -232,5 +283,45 @@ test "deeds: one by its name, several counted, what failed in the same line" {
         try write(&out.writer, l, true);
         var b: [400]u8 = undefined;
         try std.testing.expectEqualStrings(c[1], @import("live.zig").strip(&b, out.written()));
+    }
+}
+
+test "deeds: broken is a check that failed the last time, and a change that was not made; no step on the way" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const One = struct { deed: Deed };
+    const Step = struct { []const u8, []const u8, bool }; // the command or the file, how it went, ok
+    const Case = struct { []const Step, []const usize };
+    for ([_]Case{
+        .{ &.{.{ "pacman -Q tmux 2>&1; sudo -n pacman -S tmux", "exit 1   no such file", false }}, &.{} },
+        .{ &.{.{ "pytest -q", "1 of 4 failed   test_late", false }}, &.{0} },
+        .{ &.{ .{ "pytest -q", "1 of 4 failed   test_late", false }, .{ "python3 -m pytest", "4 passed", true } }, &.{} },
+        .{ &.{ .{ "make", "exit 2   a.c:3: x", false }, .{ "cat a.c", "", true }, .{ "make 2>&1 | tail", "exit 2   a.c:4: y", false } }, &.{2} }, // the last time
+        .{ &.{ .{ "make", "exit 2   x", false }, .{ "make clean", "", true } }, &.{0} },
+        .{ &.{ .{ "bash -n a.sh b.sh", "exit 2   x", false }, .{ "bash -n a.sh", "", true }, .{ "bash -n b.sh", "", true } }, &.{} },
+        .{ &.{.{ "zsh -n ~/.zshrc", "exit 127   zsh: command not found", false }}, &.{} }, // nothing was checked
+        .{ &.{.{ "make", "stopped by the user", false }}, &.{} },
+        .{ &.{.{ "make", "stopped after 120 s: time ran out", false }}, &.{0} },
+        .{ &.{.{ "python3 -m pytest", "exit 1   /usr/bin/python3: No module named pytest", false }}, &.{} },
+        .{ &.{.{ "python3 -m pytest", "exit 1   E   ModuleNotFoundError: No module named 'shelf'", false }}, &.{0} },
+        .{ &.{ .{ "./x.py", "2 of 3 failed   a", false }, .{ "ls", "", true } }, &.{0} }, // tests, whatever ran them
+        .{ &.{.{ "=a.zig", "a.zig: the text to replace is not there", false }}, &.{0} },
+        .{ &.{ .{ "=./src/a.zig", "a.zig: the text to replace is not there", false }, .{ "=/p/src/a.zig", "", true } }, &.{} },
+        .{ &.{ .{ "=a.zig", "a.zig: the text to replace is not there", false }, .{ "=ba.zig", "", true } }, &.{0} },
+        .{ &.{ .{ "make", "exit 2   x", false }, .{ "=a.zig", "a.zig: no", false } }, &.{ 0, 1 } },
+    }) |c| {
+        errdefer std.debug.print("{s}\n", .{c[0][0][0]});
+        const l = try a.alloc(One, c[0].len);
+        for (c[0], l) |s, *d| if (s[0][0] == '=') {
+            const args = try std.json.parseFromSliceLeaky(std.json.Value, a, try std.fmt.allocPrint(a, "{{\"path\":\"{s}\"}}", .{s[0][1..]}), .{});
+            d.deed = if (s[2]) .{ .line = "", .change = s[0][1..] } else try of(a, "edit_file", args, try std.mem.concat(a, u8, &.{ "Could not change ", s[1] }), "", false);
+        } else {
+            const args = try std.json.parseFromSliceLeaky(std.json.Value, a, try std.fmt.allocPrint(a, "{{\"command\":\"{s}\"}}", .{s[0]}), .{});
+            d.deed = try of(a, "run_command", args, try std.mem.concat(a, u8, &.{ "Ran ", s[0] }), s[1], s[2]);
+        };
+        var got: std.ArrayList(usize) = .empty;
+        for (0..l.len) |i| if (broken(l, i)) try got.append(a, i);
+        try std.testing.expectEqualSlices(usize, c[1], got.items);
     }
 }
