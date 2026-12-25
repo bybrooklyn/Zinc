@@ -198,11 +198,11 @@ pub const Profile = struct {
 /// Under a command that wanted a server on any free port, as tests do. The language above knows no
 /// range of ports, and with all of them open a command could stand in front of a local database
 /// (tried 2026-12-24), so there is no rule for it.
-pub const no_port = "A program in this sandbox cannot open a server on just any free port (port 0), as many tests do. Nothing is wrong with the code: run the command again with outside.";
+pub const no_port = "It could not open a server on just any free port (port 0), as many tests do. The code is not at fault. " ++ @import("shell.zig").as_user;
 
 /// Node's words for it; no file limit was reached.
 pub const watch_error = "EMFILE: too many open files, watch";
-pub const no_watch = "Programs in this sandbox cannot be told of changed files, and node calls that too many open files. Start it without watching, or run it with outside.";
+pub const no_watch = "It could not watch files for changes, which node calls too many open files. " ++ @import("shell.zig").as_user;
 
 /// Whether that is what went wrong: Go, node, Python and others say it each in their own way.
 pub fn noPort(text: []const u8) bool {

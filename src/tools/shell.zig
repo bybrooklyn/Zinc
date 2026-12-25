@@ -27,6 +27,8 @@ const tail_max = 24 << 10; // and this much of the end, where the errors are
 const whole_max = 4 << 20; // and this much of all of it is saved for `read_file`
 pub var spills: std.atomic.Value(u32) = .init(0);
 pub const guest_home = "/zn-home";
+/// How a note ends that says why a command could not work as it ran. In auto mode zinc does so itself.
+pub const as_user = "Run it again with outside.";
 pub const own_tmp = if (mac) "$TMPDIR" else if (win) "$env:TEMP" else "/tmp"; // what a command calls its own folder for scratch files
 
 /// Null when commands run in a sandbox here, else why not. Without one there are no commands.
@@ -250,7 +252,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     }
     turn.done(); // (git may be asked once more, below)
     const connected = if (net) |n| n.used.load(.acquire) else false;
-    const lost: ?[]const u8 = if (net) |n| try n.stop(a) else if (join != null) "The sandbox has no network on this system" else null;
+    const lost: ?[]const u8 = if (net) |n| try n.stop(a) else if (join != null) "It had no network" else null;
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // what follows deletes and reads by the path
     if (box.broken()) |w| said = w;
     const left = try box.after(a);

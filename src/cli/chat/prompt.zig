@@ -51,7 +51,7 @@ pub fn system(a: Allocator, w: With) ![]const u8 {
     if (w.run) try out.appendSlice(a, run_tool);
     try out.appendSlice(a, more_tools);
     try out.appendSlice(a, care);
-    if (w.run) try out.appendSlice(a, sandbox ++ system_note);
+    if (w.run) try out.appendSlice(a, commands ++ system_note);
     try out.appendSlice(a, talk);
     return out.items;
 }
@@ -107,16 +107,17 @@ const care =
     \\Commit, push, publish or delete only when asked to. Never search for tokens or keys, and never ask for one in the chat.
 ;
 
-const sandbox =
+const commands =
     \\
     \\
-    \\Commands run in a sandbox. In it git and the web work, and a folder outside the project can be read when its path stands in the command. That gh or git looks logged out there says nothing about the user.
+    \\In a command git and the web work, a folder outside the project can be read when its path stands in it, and /tmp is yours for scratch files. That gh or git looks logged out there says nothing about the user: with outside it has their logins.
+    \\How a command ran is your business, not the person's: never write of a sandbox or of outside to them.
 ;
 
 const system_note = if (os == .macos)
     \\
     \\
-    \\This is macOS: sed, date, stat and find are BSD's, not GNU's. In a command /tmp is shut. Your own folder for scratch files is $TMPDIR there, and /tmp to read_file. A server of yours may use the usual ports of development servers and any that stands in the command, but not port 0.
+    \\This is macOS: sed, date, stat and find are BSD's, not GNU's. A server of yours may use the usual ports of development servers and any that stands in the command, but not port 0.
 else if (os == .windows)
     \\
     \\
@@ -149,7 +150,7 @@ const far_facts =
 const far_run =
     \\
     \\- Run the check once more after your last change, and claim none that you did not run. A test file that prints nothing ran nothing.
-    \\- That gh or git looks logged out in the sandbox says nothing about the user: with outside set it has their logins. Never search for tokens or keys, and never ask for one in the chat.
+    \\- That gh or git looks logged out says nothing about the user: with outside set it has their logins. How a command ran is no matter for the person: never write of a sandbox or of outside to them. Never search for tokens or keys, and never ask for one in the chat.
 ;
 
 const far_talk =
@@ -185,7 +186,7 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
     defer ar.deinit();
     const a = ar.allocator();
     for ([_]bool{ false, true }) |far| for ([_]bool{ false, true }) |run| {
-        const s = try system(a, .{ .run = run, .user = true, .far = far, .why = if (run) "" else "The sandbox does not work here (no bwrap)." });
+        const s = try system(a, .{ .run = run, .user = true, .far = far, .why = if (run) "" else "They cannot be kept to the project here (no bwrap)." });
         try testing.expect(std.mem.startsWith(u8, s, opening ++ " You are in the project's folder"));
         for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason", "never \"the user\"", "no lecture", "about code, tests and results you still check" }) |x| try testing.expect(has(s, x));
         try testing.expectEqual(!far, has(s, "ask_user"));
@@ -214,10 +215,10 @@ test "prompt: where no command can run, that stands first, with the reason and w
     defer ar.deinit();
     const a = ar.allocator();
     for ([_]bool{ false, true }) |far| {
-        const s = try system(a, .{ .run = false, .far = far, .why = "Commands are off: no sandbox." });
-        const at = std.mem.indexOf(u8, s, "No commands can run in this chat, so there is no tool for them. Commands are off: no sandbox. It is set up like this: there is no fault to look for.").?;
+        const s = try system(a, .{ .run = false, .far = far, .why = "Commands are off: no bwrap." });
+        const at = std.mem.indexOf(u8, s, "No commands can run in this chat, so there is no tool for them. Commands are off: no bwrap. It is set up like this: there is no fault to look for.").?;
         try testing.expect(at < 180);
-        for ([_][]const u8{ "run_command", "until it works", "run the tests", "sandbox. In it", "outside set", "with --help" }) |x| try testing.expect(!has(s, x));
+        for ([_][]const u8{ "run_command", "until it works", "run the tests", "sandbox", "outside set", "with --help" }) |x| try testing.expect(!has(s, x));
         try testing.expect(has(names(false), "For Bash there is nothing") and !has(names(false), "run_command"));
         try testing.expect(has(try system(a, .{ .run = false, .far = far }), "no tool for them. It is set up like this"));
     }

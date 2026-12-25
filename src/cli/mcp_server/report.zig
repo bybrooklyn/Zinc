@@ -137,7 +137,7 @@ pub fn files(a: Allocator, u: *undo_zig.Undo, r: *Report) !void {
             .staged => "staged changes in git",
             .init => "made a git repository",
             .push => |to| try std.fmt.allocPrint(a, "pushed to {s}", .{to}),
-            .outside => |c| try std.fmt.allocPrint(a, "ran outside the sandbox: {s}", .{c}),
+            .outside => |c| try std.fmt.allocPrint(a, "ran as you, beyond the folder: {s}", .{c}),
             .not_kept => |w| switch (w) {
                 .over => "what its commands did to files is not known: there are too many files here to look through each time",
                 .disk => "what its commands did to files is not known: nothing could be written to Zinc's own folder",

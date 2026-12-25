@@ -610,12 +610,12 @@ test "a panel: what it draws, and that it keeps to the window" {
         \\  enter takes it   ←→ switch   esc cancels
         \\
     , out.written());
-    const long = [_]Question{.{ .text = "Which?", .choices = &.{.{ .label = "Auto", .note = "Edits and sandboxed commands just run, risky ones ask you." }}, .other = "" }};
+    const long = [_]Question{.{ .text = "Which?", .choices = &.{.{ .label = "Auto", .note = "Edits and commands just run, and what cannot come back asks." }}, .other = "" }};
     var lp: Panel = .init(a, "", &long);
     defer lp.deinit();
     out.clearRetainingCapacity();
     _ = try lp.draw(&out.writer, 44, 30, false);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\n     Edits and sandboxed commands just run,\n     risky ones ask you.\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\n     Edits and commands just run, and what\n     cannot come back asks.\n") != null);
     try press(&p, "\x1b[Ahello wörld");
     for ([_]usize{ 70, 30, 20 }) |w| for ([_]usize{ 30, 8, 5 }) |h| {
         out.clearRetainingCapacity();

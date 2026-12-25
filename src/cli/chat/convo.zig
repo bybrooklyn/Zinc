@@ -48,7 +48,7 @@ pub const self_mark = "\n\n[From here on you run on ";
 /// Behind a message, after what /sudo changed (sudo.zig).
 pub const sudo_mark = "\n\n[sudo is o";
 const program_says = "Over MCP: ";
-pub const from_program = program_mark ++ ", not the user, and nobody can answer a question. What only the user may allow is refused: to push, to publish, to delete for good, to leave the sandbox, to send data out. Leave that, do the rest, and say in your answer what is left undone and why.]\n" ++ program_says;
+pub const from_program = program_mark ++ ", not the user, and nobody can answer a question. What only the user may allow is refused: to push, to publish, to delete for good, to run something with outside, to send data out. Leave that, do the rest, and say in your answer what is left undone and why.]\n" ++ program_says;
 /// Under a question that must change nothing, in place of plan_on.
 pub const look_on = plan_mark ++ "n for this question. Read, search, look things up and run what only looks; nothing can be changed. Answer the question: it is not about a plan.]";
 

@@ -40,7 +40,7 @@ pub fn of(a: Allocator, name: []const u8, args: []const u8, own: bool, about_: [
     const w: Words = if (say.ask.len > 0 and say.cmd.len == 0)
         .{ .title = say.ask, .yes = "Yes", .no = "No" }
     else if (command)
-        .{ .title = if (say.logins) "Run this outside the sandbox?" else "Run this?", .yes = "Run it", .always = if (always.len > 0) always else "Run it, always in this chat", .no = "Do not run it" }
+        .{ .title = "Run this?", .yes = "Run it", .always = if (always.len > 0) always else "Run it, always in this chat", .no = "Do not run it" }
     else if (change)
         .{ .title = try std.fmt.allocPrint(a, "Change {s}?", .{if (say.path.len > 0) say.path else "this file"}), .yes = "Change it", .always = "Change it, and all others in this chat", .no = "Leave it as it is" }
     else if (page != null)
@@ -63,7 +63,7 @@ pub fn of(a: Allocator, name: []const u8, args: []const u8, own: bool, about_: [
     return .{
         .q = .{
             .text = try plainly.of(a, title),
-            .note = if (page) |p| (if (@import("../../tools/url_out.zig").carries(p)) "Its address holds something that looks like a key. Nothing of yours should go out in it." else "You have not named this site. A yes holds for it in this chat.") else try plainly.of(a, try why(a, say)),
+            .note = if (page) |p| (if (@import("../../tools/url_out.zig").carries(p)) "Its address holds something that looks like a key. Nothing of yours should go out in it." else "You have not named this site. A yes holds for it in this chat.") else try plainly.of(a, why(say)),
             .also = if (std.mem.endsWith(u8, say.why, unread)) unread[1..] else "",
             .block = shown,
             .hot = if (shown.ptr == block.ptr) say.hot else &.{},
@@ -75,12 +75,11 @@ pub fn of(a: Allocator, name: []const u8, args: []const u8, own: bool, about_: [
     };
 }
 
-/// Why it asks; that it runs outside the sandbox, where the title does not say so.
-fn why(a: Allocator, say: Say) ![]const u8 {
+/// Why it asks; where there is no reason, that it has the user's logins.
+fn why(say: Say) []const u8 {
     const s = if (std.mem.endsWith(u8, say.why, unread)) say.why[0 .. say.why.len - unread.len] else say.why; // (a row of its own)
     if (!say.logins) return s;
-    if (s.len == 0) return "It has your network and your logins there.";
-    return if (say.ask.len == 0) s else std.mem.concat(a, u8, &.{ "Outside the sandbox, with your logins. ", s });
+    return if (s.len == 0) "It runs with your logins." else s;
 }
 
 test "the question before a command says what it is, why, and shows it whole; what a tool is called with says nothing" {
@@ -89,9 +88,9 @@ test "the question before a command says what it is, why, and shows it whole; wh
     defer ar.deinit();
     const a = ar.allocator();
     const cmd = "{\"ask\":\"Run this with sudo?\",\"why\":\"It asks for more rights.\",\"always\":\"\",\"logins\":true,\"cmd\":\"sudo x\",\"hot\":[[0,4]]}";
-    const x = try of(a, @import("turn.zig").once, cmd, true, "Outside the sandbox:\nsudo x", 100);
+    const x = try of(a, @import("turn.zig").once, cmd, true, "With your logins:\nsudo x", 100);
     try t.expectEqualStrings("Run this with sudo?", x.q.text);
-    try t.expectEqualStrings("Outside the sandbox, with your logins. It asks for more rights.", x.q.note);
+    try t.expectEqualStrings("It asks for more rights.", x.q.note);
     try t.expectEqualStrings("sudo x", x.q.block);
     try t.expectEqualDeep(@as([]const [2]u32, &.{.{ 0, 4 }}), x.q.hot);
     try t.expect(x.q.choices.len == 2 and x.always == null and x.no == 1);
@@ -102,8 +101,8 @@ test "the question before a command says what it is, why, and shows it whole; wh
     try t.expectEqualStrings("", evil.q.note);
     try t.expectEqualStrings(cmd, evil.q.block);
     const always = try of(a, "run_command", "{\"why\":\"\",\"always\":\"git push\",\"logins\":true,\"cmd\":\"git push\"}", true, "", 100);
-    try t.expectEqualStrings("Run this outside the sandbox?", always.q.text);
-    try t.expectEqualStrings("It has your network and your logins there.", always.q.note);
+    try t.expectEqualStrings("Run this?", always.q.text);
+    try t.expectEqualStrings("It runs with your logins.", always.q.note);
     try t.expectEqualStrings("Run it, and always allow git push", always.q.choices[always.always.?].label);
     const file = try of(a, "edit_file", "{\"path\":\"a.py\",\"always\":\"x\"}", true, "", 30);
     try t.expect(eql(u8, file.q.text, "Change a.py?") and file.q.block.len == 0 and file.q.choices.len == 3);
