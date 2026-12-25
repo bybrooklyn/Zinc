@@ -226,6 +226,8 @@ fn gpu(io: std.Io, a: std.mem.Allocator, r: *Report, pf: *preflight.Result, cu: 
     const drv = chk.cudaVersion(&vb, pf.cuda.driver_version);
     const vk_on = try vulkan(r, if (vk == .ok) &vk.ok else null, pf.cuda.gpu_available or cu == .timeout);
     if (vk_on and !pf.cuda.gpu_available) { // what would make the card better
+        const trial = @import("gpu_trial.zig");
+        if (trial.known(std.heap.page_allocator, io, &vk.ok.vk_facts)) |v| if (trial.text(v)) |s| try r.line(.warn, "Vulkan", "{s}", .{s});
         var ab: [1024]u8 = undefined;
         var ls: [3]help.Line = undefined;
         for (help.advise(&ab, .read(io, "", pf.ram_total), &vk.ok.vk_facts, &ls)) |l| {

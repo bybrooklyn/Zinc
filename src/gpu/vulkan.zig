@@ -75,6 +75,7 @@ extern "c" fn zinc_vk_host_ring_alloc(n: usize, out: *hal.HostRing) bool;
 extern "c" fn zinc_vk_host_ring_free(r: *hal.HostRing) void;
 extern "c" fn zinc_vk_load(e: [*]const Entry, n: usize) Module;
 extern "c" fn zinc_vk_unload_module(m: Module) void;
+extern "c" fn zinc_vk_build(f: Func) bool;
 extern "c" fn zinc_vk_get_func(m: Module, name: [*:0]const u8) Func;
 extern "c" fn zinc_vk_param_sizes(f: Func, sizes: *[24]u8) c_int;
 extern "c" fn zinc_vk_launch(f: Func, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, smem: u32, s: Stream, params: [*]?*anyopaque) bool;
@@ -231,6 +232,10 @@ pub const Backend = struct {
     }
     pub fn getFunc(m: Module, name: [*:0]const u8) !Func {
         return zinc_vk_get_func(m, name) orelse error.PtxFuncNotFound;
+    }
+    /// Through the driver's compiler (cli/gpu_trial.zig).
+    pub fn build(f: Func) bool {
+        return zinc_vk_build(f);
     }
     pub fn paramSizes(f: Func, out: *[24]u8) ?usize {
         const n = zinc_vk_param_sizes(f, out);
