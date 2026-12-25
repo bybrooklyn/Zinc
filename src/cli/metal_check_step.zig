@@ -73,7 +73,7 @@ pub fn check(io: std.Io, c: *mc.Ctx) !void {
             const in_place = try steps(io, c.a, &made.model, .in_place, q8, &ids, 0);
             var name: [64]u8 = undefined;
             const what = if (rotate != null) "rotated " else "";
-            try c.report(try std.fmt.bufPrint(&name, "16 {s}steps {s}", .{ what, if (q8) "int8" else "bf16" }), want.logits, in_place.logits, if (q8) 0.2 else 0.01);
+            try c.report(try std.fmt.bufPrint(&name, "16 {s}steps {s}", .{ what, if (q8) "int8" else "bf16" }), want.logits, in_place.logits, if (q8) 0.2 else 1e-3);
             try c.report(try std.fmt.bufPrint(&name, "  experts by the CPU", .{}), in_place.logits, beside.logits, 0);
         }
     }
