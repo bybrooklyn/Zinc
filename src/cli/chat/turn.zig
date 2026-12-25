@@ -86,6 +86,7 @@ pub const Stats = struct {
     interrupted: bool = false,
     /// the server's tool loop stopped: its next step did not fit the context
     context_full: bool = false,
+    looped: bool = false, // it said the same over and over, and the server ended it there
     truncated: bool = false,
     ttft_ns: u64 = 0, // request in to first token (0: unknown)
     drafted: u64 = 0, // MTP / lookup drafts proposed and accepted this reply

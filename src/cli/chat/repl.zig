@@ -1105,6 +1105,7 @@ pub const Chat = struct {
             try c.note("Cut off after {d} tokens{s}", .{ r.stats.tokens, more_ });
         }
         c.tell();
+        if (r.stats.looped) try c.note("It began to repeat itself, so the answer was ended there. /retry asks again.", .{});
         return false;
     }
 

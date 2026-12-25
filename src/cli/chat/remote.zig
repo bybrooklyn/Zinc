@@ -781,6 +781,10 @@ const Stream = struct {
             const name = try s.a.dupe(u8, str(x.object.get("name")) orelse continue);
             const args = try s.a.dupe(u8, @import("../../sys/json_deep.zig").arguments(str(x.object.get("arguments")) orelse "{}"));
             const was = str(x.object.get("id")) orelse "";
+        if (std.mem.eql(u8, typ, "looped")) {
+            s.stats.looped = true;
+            return;
+        }
             const step: ?convo_zig.Step = for (s.ends.items) |e| {
                 if (std.mem.eql(u8, e.id, was)) break .{ .sum = try a.dupe(u8, e.step.sum), .show = try a.dupe(u8, e.step.show), .ok = e.step.ok, .ms = e.step.ms };
             } else null;
