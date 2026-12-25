@@ -473,7 +473,7 @@ pub const Chat = struct {
             var arena = std.heap.ArenaAllocator.init(c.gpa); // the word is red; what it says wraps beside it
             defer arena.deinit();
             const margin = c.disp.margin();
-            for (try Renderer.lines(arena.allocator(), s, @max(c.disp.width, margin + 28) - margin - 8, .{ .out = undefined, .cell = true, .markdown = false }), 0..) |l, i| {
+            for (try Renderer.lines(arena.allocator(), s, @max(c.disp.textWidth(), margin + 28) - margin - 8, .{ .out = undefined, .cell = true, .markdown = false }), 0..) |l, i| {
                 try w.print("{s}{s}{s}" ++ theme_zig.reset ++ "\n", .{ if (i == 0) c.disp.dotted(c.disp.alone) else "  "[0..@min(margin, 2)], if (i == 0) theme_zig.bad ++ "error:" ++ theme_zig.reset ++ " " else "       ", l });
             }
         } else {

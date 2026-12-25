@@ -128,8 +128,9 @@ const Term = struct {
         _ = std.c.close(x.m);
         x.out.deinit(a);
     }
-    fn waits(x: *Term, a: std.mem.Allocator, what: []const u8, secs: usize) !void {
-        for (0..secs * 20) |_| {
+    fn waits(x: *Term, a: std.mem.Allocator, what: []const u8, secs: i64) !void {
+        const end = std.Io.Clock.awake.now(t.io).toSeconds() + secs; // (what moves on the screen comes in many pieces)
+        while (std.Io.Clock.awake.now(t.io).toSeconds() < end) {
             var p = [_]std.posix.pollfd{.{ .fd = x.m, .events = std.posix.POLL.IN, .revents = 0 }};
             if ((std.posix.poll(&p, 50) catch 0) == 0) continue;
             var buf: [4096]u8 = undefined;
@@ -165,5 +166,5 @@ test "start: a chat opens when the server cannot start, and says why" {
     const a = b.ar.allocator();
     var x = try Term.open(&b, &.{});
     defer x.close(a);
-    try x.waits(a, "ZINC_PORT=", 30); // (the screen breaks lines between words)
+    try x.waits(a, "did not start", 30); // (for the port, or before that for a computer with too little memory)
 }
