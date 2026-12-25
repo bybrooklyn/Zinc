@@ -48,8 +48,11 @@ test "keep: /compact with a model that calls a tool all the same: it is told aga
     try s.w.use(&s.g.r, "at-x/big");
     try s.g.c.changed();
     s.g.k.mode = .auto;
+    try t.expect(try s.g.c.line("/max 40"));
     try s.g.c.send("what is in a.txt?");
+    try has(s.f.seen.items[0].body, "\"max_tokens\":40,");
     try t.expect(try s.g.c.line("/compact"));
+    for (s.f.seen.items[1..]) |x| try t.expect(std.mem.indexOf(u8, x.body, "max_tokens") == null); // (its own account is not cut)
     try t.expectEqual(@as(usize, 3), s.f.seen.items.len);
     try has(s.f.seen.items[2].body, "Not run. No tool now");
     try has(s.g.out.written(), "Shortened: ");

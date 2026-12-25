@@ -66,14 +66,14 @@ pub fn untitled(e: *const @import("table.zig").Entry, say: []const u8) bool {
 pub fn titledAgain() void { // tests
     no_titles.store(false, .release);
 }
-const usual_max = 32_000; // where the model's own is not known
 
 pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     const m = x.model;
     try w.writeByte('{');
     try want.field(w, "model", m.id);
-    const max = if (m.out > 0) @min(m.out, 128_000) else usual_max;
-    try want.field(w, "max_tokens", if (x.max > 0 and !m.adaptive) @min(x.max, max) else max); // (its thinking counts, too: a short answer would be cut in it)
+    const max = @import("takes.zig").longest(x.entry, m);
+    const most = if (x.max > 0 and (x.whole or !m.adaptive)) @min(x.max, max) else max; // (its thinking counts, too: a short answer would be cut in it)
+    try want.field(w, "max_tokens", most);
     const keep: []const u8 = if (x.hour and its(x.entry)) "\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}" else "\"cache_control\":{\"type\":\"ephemeral\"}";
     try w.print("\"stream\":true,{s},", .{keep});
     if (x.level == .off and m.can_off) {
@@ -83,12 +83,12 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
         // (with `began` the later changes stand among the messages)
         const e: []const u8 = x.began orelse if (m.effort(x.level)) |e| @tagName(e) else "";
         if (e.len > 0) try w.print("\"output_config\":{{\"effort\":\"{s}\"}},", .{e});
-    } else if (m.budget and x.level != .off) {
+    } else if (m.budget and x.level != .off and most >= 2048) { // (it takes no fewer than 1,024, and they have to fit in)
         const n: usize = switch (x.level) {
             .tokens => |n| n,
             else => 8192,
         };
-        try w.print("\"thinking\":{{\"type\":\"enabled\",\"budget_tokens\":{d}}},", .{std.math.clamp(n, 1024, max / 2)});
+        try w.print("\"thinking\":{{\"type\":\"enabled\",\"budget_tokens\":{d}}},", .{std.math.clamp(n, 1024, most / 2)});
     }
     if (x.tools.len > 0) {
         try w.writeAll("\"tools\":[");

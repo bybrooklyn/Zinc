@@ -23,6 +23,7 @@ pub const Remote = struct {
     params: sampler.SampleParams = .{},
     /// the answer budget (/max); 0: 128K (131072)
     max_tokens: usize = 0,
+    whole: bool = true, // it is the user's: with a provider it holds for the thinking too, which costs as much
     seed: ?u64 = null,
     n_ctx: usize = 0,
     card_ctx: usize = 0, // tokens the server keeps at full speed (0: it does not say)
@@ -230,7 +231,7 @@ pub const Remote = struct {
             tools = f.tools;
             began = f.effort;
         }
-        const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = r.max_tokens, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
+        const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = if (r.no_calls) 0 else r.max_tokens, .whole = r.whole, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
             if (r.who) |w| w.paid(c.by, r.kept_buf[0..r.kept_n], said.cost);
             r.n_ctx = c.room();
             r.lost = if (said.kind) |k| k.passes() else false;

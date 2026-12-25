@@ -15,7 +15,10 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     try w.writeByte('{');
     try want.field(w, "model", x.model.id);
     try w.writeAll("\"stream\":true,\"stream_options\":{\"include_usage\":true},");
-    if (x.max > 0) try want.field(w, "max_tokens", if (x.model.efforts.len > 0) x.max + 16384 else x.max); // (its thinking counts, too)
+    if (x.max > 0) { // (its thinking counts, too)
+        const n = if (x.whole or x.model.efforts.len == 0) x.max else x.max + 16384;
+        try want.field(w, "max_tokens", if (x.model.out > 0) @min(n, x.model.out) else n);
+    }
     try want.sampling(w, x);
     if (x.model.effort(x.level)) |e| switch (x.entry.think) {
         .effort => try want.field(w, "reasoning_effort", @tagName(e)),

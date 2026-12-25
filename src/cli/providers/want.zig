@@ -15,6 +15,7 @@ pub const Want = struct {
     level: Level = .auto,
     began: ?[]const u8 = null, // the effort this chat began with ("": none was said); null: `level` holds for all of it
     max: usize = 0, // the longest answer (0: as long as it likes)
+    whole: bool = false, // `max` holds for all that it writes, its thinking too; else that gets room on top
     params: SampleParams = .{},
     seed: ?u64 = null,
     hour: bool = false, // its cache is kept for an hour, where that can be asked for

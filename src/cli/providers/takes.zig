@@ -24,13 +24,19 @@ pub fn thinks(e: *const Entry, m: *const model.Model, l: Level) Thinks {
     return if (l == .off and m.can_off and e.format == .chat and e.think == .openrouter) .off else .nothing;
 }
 
+/// The longest answer that the model can write; 0: not known, and it is not told a number.
+pub fn longest(e: *const Entry, m: *const model.Model) usize {
+    if (e.format != .messages) return m.out;
+    return if (m.out > 0) @min(m.out, 128_000) else 32_000; // (this format has to be told one)
+}
+
 pub const Set = enum { temperature, top_p, top_k, presence, frequency, repetition, seed, max };
 
 pub fn takes(e: *const Entry, m: *const model.Model, s: Set) bool {
     return switch (e.format) {
         .chat => s != .top_k and s != .repetition,
-        .responses => !e.plan and m.efforts.len == 0 and (s == .temperature or s == .top_p or s == .max),
-        .messages => s == .max and !m.adaptive,
+        .responses => !e.plan and (s == .max or (m.efforts.len == 0 and (s == .temperature or s == .top_p))),
+        .messages => s == .max,
     };
 }
 
@@ -94,7 +100,7 @@ test "what is said of a setting is what the request holds, in each format" {
                 .nothing => try t.expect(how.len == 0 and !off and th.get("budget_tokens") == null),
             }
         }
-        const o = try sent(a, &.{ .model = m, .entry = e, .talk = talk, .max = 9, .seed = 3, .params = .{ .temperature = 0.5, .top_p = 0.5, .top_k = 5, .presence_penalty = 0.5, .frequency_penalty = 0.5, .repetition_penalty = 1.5, .given = 0xff } });
+        const o = try sent(a, &.{ .model = m, .entry = e, .talk = talk, .max = 99, .whole = true, .seed = 3, .params = .{ .temperature = 0.5, .top_p = 0.5, .top_k = 5, .presence_penalty = 0.5, .frequency_penalty = 0.5, .repetition_penalty = 1.5, .given = 0xff } });
         for (std.enums.values(Set)) |s| {
             errdefer std.debug.print("{t}\n", .{s});
             const has = switch (s) {
@@ -102,8 +108,7 @@ test "what is said of a setting is what the request holds, in each format" {
                 .presence => o.get("presence_penalty") != null,
                 .frequency => o.get("frequency_penalty") != null,
                 .repetition => o.get("repetition_penalty") != null,
-                // (where it is not taken the model's own stands there; a thinking model gets room for that on top)
-                .max => if (o.get("max_output_tokens") orelse o.get("max_tokens")) |v| v.integer == 9 or v.integer == 9 + 16384 else false,
+                .max => if (o.get("max_output_tokens") orelse o.get("max_tokens")) |v| v.integer == 99 else false,
             };
             try t.expectEqual(takes(e, m, s), has);
         }
