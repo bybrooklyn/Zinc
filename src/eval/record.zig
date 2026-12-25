@@ -115,7 +115,8 @@ pub fn flips(a: std.mem.Allocator, old: Cat, new: Cat) ![]const []const u8 {
     return l.items;
 }
 
-/// Significance of the paired sign test that flags a category.
+/// Significance of the paired sign test on all items; one category's is this over their
+/// number, since with eight chances one of them looks bad by luck in every third run.
 pub const alpha = 0.05;
 
 /// Print `cur` against the last of `prev`; true when a category, or all pooled, lost
@@ -137,36 +138,47 @@ pub fn compare(a: std.mem.Allocator, cur: Record, prev: []const Record, out: *st
     var bad = false;
     var tl: usize = 0;
     var tw: usize = 0;
+    var tn: usize = 0;
+    var k: usize = 0;
+    for (cur.cats) |c| k += @intFromBool(match(last, c) != null);
+    const part = alpha / @as(f64, @floatFromInt(@max(1, k)));
     for (cur.cats) |c| {
-        const o = for (last.cats) |x| {
-            if (std.mem.eql(u8, x.name, c.name)) break x;
-        } else continue;
-        if (c.n == 0 or o.n == 0) continue;
+        const o = match(last, c) orelse continue;
         const lost = try flips(a, o, c);
         const won = try flips(a, c, o);
-        bad = (try row(out, c.name, 100 * o.rate(), 100 * c.rate(), lost, won.len, null)) or bad;
+        const n = @min(c.n, o.n);
+        bad = (try row(out, c.name, 100 * o.rate(), 100 * c.rate(), lost, won.len, null, n, part)) or bad;
         tl += lost.len;
         tw += won.len;
+        tn += n;
     }
     try out.writeAll("  -- all categories pooled --\n");
-    bad = (try row(out, "all", 0, 0, &.{}, tw, tl)) or bad;
+    bad = (try row(out, "all", 0, 0, &.{}, tw, tl, tn, alpha)) or bad;
     return bad;
 }
 
-/// One compare line; true when the loss is significant (one-sided, p < alpha).
-fn row(out: *std.Io.Writer, name: []const u8, was: f64, now: f64, lost: []const []const u8, won: usize, n_lost: ?usize) !bool {
+/// `c` in the other run, when both have items; "overall" (bench.zig) is the pooled line here.
+fn match(r: Record, c: Cat) ?Cat {
+    if (c.n == 0 or std.mem.eql(u8, c.name, "overall")) return null;
+    for (r.cats) |x| if (std.mem.eql(u8, x.name, c.name)) return if (x.n == 0) null else x;
+    return null;
+}
+
+/// One compare line of `n` paired items; true when the loss is significant (one-sided, p < level).
+fn row(out: *std.Io.Writer, name: []const u8, was: f64, now: f64, lost: []const []const u8, won: usize, n_lost: ?usize, n: usize, level: f64) !bool {
     const nl = n_lost orelse lost.len;
     const p = stats.lossP(nl, won);
-    const verdict = if (p < alpha) "REGRESSION" else if (stats.lossP(won, nl) < alpha) "better" else "within noise";
+    const verdict = if (p < level) "REGRESSION" else if (stats.lossP(won, nl) < level) "better" else "within noise";
     if (n_lost == null) try out.print("  {s:<12} {d:>5.1}% -> {d:>5.1}%", .{ name, was, now }) else try out.print("  {s:<12} {s:>17}", .{ name, "" });
     try out.print("  lost {d}, gained {d}  (p {d:.3})  {s}", .{ nl, won, p, verdict });
+    if (p >= level and n > 0) try out.print("; may hide a loss of up to {d:.1} points", .{100 * @max(0, stats.lossUpTo(nl, won, n))});
     if (lost.len > 0) {
         try out.writeAll("  lost:");
         for (lost[0..@min(lost.len, 6)]) |id| try out.print(" {s}", .{id});
         if (lost.len > 6) try out.writeAll(" ...");
     }
     try out.writeAll("\n");
-    return p < alpha;
+    return p < level;
 }
 
 /// The run's table: score, interval, errors and truncations per category.

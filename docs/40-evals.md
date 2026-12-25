@@ -125,10 +125,13 @@ reply, to check the scorers), and one line a run appended to `bench-history.json
 
 **The gate.** `--baseline FILE` compares the run with a saved results file. It must be
 the same suite, the same manifest hash and scorer version, and the same config; a
-mismatch is refused (exit 2). A suite, or overall, regresses when its accuracy falls
-below the baseline's Wilson lower bound (exit 3). The paired sign test on items that
-flipped (`record.compare`) is printed as well. At n = 200 an interval is about ±6
-points, at n = 30 about ±15: the quick gate catches only large drops, which is its job.
+mismatch is refused (exit 2). Both runs had the same items, so what decides is the paired
+sign test on the ones that flipped (`record.compare`): 5% one-sided for all items pooled,
+and 5% shared among the suites for a single one (exit 3). When nothing is proven, the line
+says how large a loss can still hide. With 10 of 100 items flipping by chance, a loss of 3
+points is found in 9 of 10 runs with 1,000 items, but in 1 of 3 with 200. The
+Wilson intervals are printed, and do not decide: they compare two runs as if each had its
+own items, and miss losses of under ~10 points.
 Exit codes: 0 ok, 2 invalid, 3 regression, 4 no server or missing data.
 
 ## KL at scale

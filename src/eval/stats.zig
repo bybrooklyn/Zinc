@@ -26,6 +26,17 @@ pub fn lossP(lost: usize, won: usize) f64 {
     return @min(1, s);
 }
 
+/// The most that may have been lost, as a share of `n` paired items: the upper end of the
+/// 95% interval of (lost - won) / n, one-sided (Bonett and Price's, good for few flips too).
+/// "No regression found" says little without it: 20 items hide a loss of 20 points.
+pub fn lossUpTo(lost: usize, won: usize, n: usize) f64 {
+    const z = 1.644854;
+    const m: f64 = @floatFromInt(n + 2);
+    const l = @as(f64, @floatFromInt(lost + 1)) / m;
+    const w = @as(f64, @floatFromInt(won + 1)) / m;
+    return @min(1, l - w + z * @sqrt((l + w - (l - w) * (l - w)) / m));
+}
+
 fn lnChoose(n: usize, k: usize) f64 {
     var r: f64 = 0;
     var i: usize = 0;
@@ -48,4 +59,13 @@ test "sign test" {
     try std.testing.expectApproxEqAbs(@as(f64, 9.0 / 256.0), lossP(7, 1), 1e-12); // (1 + 8) / 2^8
     try std.testing.expectApproxEqAbs(@as(f64, 0.65625), lossP(3, 3), 1e-12); // 42 / 64
     try std.testing.expect(lossP(0, 5) > 0.99);
+}
+
+test "the loss that a paired run cannot rule out shrinks with the items" {
+    const up = lossUpTo;
+    try std.testing.expectApproxEqAbs(@as(f64, 0.1057), up(0, 0, 20), 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0181), up(60, 60, 1000), 1e-3); // 12% flip: under 2 points
+    try std.testing.expect(up(6, 6, 55) > 0.10);
+    try std.testing.expect(up(30, 60, 1000) < 0); // proven better
+    try std.testing.expectEqual(@as(f64, 1), up(3, 0, 3));
 }
