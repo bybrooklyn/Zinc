@@ -60,6 +60,7 @@ const ssh =
 
 const zn =
     \\#!/bin/sh
+    \\trap '' PIPE # (nobody listens any more while it speaks: it still says that it ended)
     \\[ "$1" = over-ssh ] || exit 1
     \\if [ -f "$D/old" ]; then echo "zn: unknown command 'over-ssh'" >&2; exit 1; fi
     \\word() { printf '%s\n' "zinc-over-ssh {\"zinc\":\"1.2.0\",\"speaks\":1,\"port\":$(cat "$D/port"),\"state\":\"$(cat "$D/state")\",\"why\":\"out of memory\",\"model\":\"qwen4-35b-a3b\",\"props\":$(cat "$D/props")}"; }
