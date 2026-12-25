@@ -60,6 +60,7 @@ pub const ram_budget = @import("ram_budget.zig");
 pub const placement_mac = @import("placement_mac.zig");
 pub const placement_shared = @import("placement_shared.zig");
 pub const one_piece = @import("one_piece.zig");
+pub const pf_side = @import("pf_side.zig");
 pub const kv_room = @import("kv_room.zig");
 pub const gen_limit = @import("gen_limit.zig");
 pub const qmat = @import("qmat.zig");

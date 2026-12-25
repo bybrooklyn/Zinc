@@ -114,6 +114,8 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     // the trunk resident on the GPU when there is one (calibration, per-token logits and
     // a streams buffer use the host path)
     if (st.gdn_round != null and per < tokens.len) return error.RoundChunked; // one pass
+    const side = @import("pf_side.zig").aside(m, st); // (a Mac whose processor reads faster)
+    defer if (side) |a| a.back(st);
     if (st.trunk) |d| {
         if (logits == null and streams == null and st.calib == null and st.gdn_round == null and !debug_env.noDevprefill()) {
             const start = st.decodeNow();
