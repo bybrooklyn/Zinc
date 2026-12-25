@@ -112,6 +112,7 @@ pub fn round(m: *const Model, sc: *Scratch, items: []const Item, logits: []f32, 
                     defer st.pos = p0;
                     const o = off[i];
                     const k = it.tokens.len;
+                    if (st.gdn_round) |r| @import("host_keep.zig").keepKeys(c, r, li, ch.iq[o * idn ..], k);
                     try attn.chunk(c, st, a, &st.layers[li].attn.?, li, p0, k, ch.qg[o * 2 * q_dim ..][0 .. k * 2 * q_dim], ch.kk[o * kv_dim ..][0 .. k * kv_dim], ch.vv[o * kv_dim ..][0 .. k * kv_dim], ch.iq[o * idn ..][0 .. k * idn], ch.o[o * q_dim ..][0 .. k * q_dim]);
                 }
                 st0.matmat(a.o, n, ch.o[0 .. n * q_dim], ch.ys[0 .. n * H]);
@@ -123,6 +124,7 @@ pub fn round(m: *const Model, sc: *Scratch, items: []const Item, logits: []f32, 
         prefill.inject(st0, H, c.hc_count, ch, n);
     }
     if (streams) |out| @memcpy(out[0 .. n * H4], ch.streams[0 .. n * H4]);
+    for (items, 0..) |it, i| if (it.st.gdn_round) |r| @memcpy(r.final[0 .. it.tokens.len * H4], ch.streams[off[i] * H4 ..][0 .. it.tokens.len * H4]);
     for (items, 0..) |it, i| {
         const st = it.st;
         for (0..it.tokens.len) |j| { // each row's final mix (the last stays in st)
