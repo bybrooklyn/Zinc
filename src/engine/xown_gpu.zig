@@ -163,11 +163,9 @@ pub const XSlots = struct {
     /// The step is over, or failed: then what the GPU still waits for is let through and thrown away.
     pub fn end(x: *XSlots) void {
         B.before_wait = null;
-        if (x.served == x.sent) return;
-        x.ready.set(x.sent);
-        x.served = x.sent;
+        if (x.served != x.sent) x.giveUp();
         x.flushed = x.sent;
-        B.syncStream(x.gpu.stream) catch {};
+        B.syncStream(x.gpu.stream) catch {}; // (nothing is left of a step that went well)
     }
 
     /// Whether layer li of the running model is one of the tier's.
@@ -348,4 +346,8 @@ pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
     const x = d.xs orelse return false;
     x.begin(pool);
     return true;
+}
+
+test {
+    if (hal.metal) _ = @import("xown_gpu_test.zig");
 }
