@@ -147,11 +147,13 @@ fn program(w: []const []const u8) Kind {
     return .{ .ask = dark };
 }
 
-/// Only options of `flags` (one of `with` takes the next word), and words that are none.
+/// Only options of `flags` (one of `with` takes the next word), and words that are none. (A value that
+/// begins like an option can be one: `journalctl -n --vacuum-size=1K`, whose -n needs none.)
 fn plain(w: []const []const u8, flags: []const u8, with: []const u8) bool {
     var skip = false;
     for (w) |x| {
         if (skip) {
+            if (x.len == 0 or x[0] == '-') return false;
             skip = false;
             continue;
         }
@@ -291,13 +293,19 @@ fn letters(w: []const []const u8, may: []const u8, needs: []const u8, long: []co
 }
 
 fn systemctl(w: []const []const u8) Kind {
+    const with = "-n --type --state -p --property";
     var verb: []const u8 = "";
-    for (w) |x| if (x.len > 0 and x[0] != '-') {
+    var skip = false; // (-p cat enable x: cat is what -p names)
+    for (w) |x| if (skip) {
+        skip = false;
+    } else if (x.len > 0 and x[0] == '-') {
+        skip = in(with, x);
+    } else {
         verb = x;
         break;
     };
     if (in("status show cat is-active is-enabled is-failed list-units list-unit-files list-timers list-sockets list-dependencies", verb))
-        return if (plain(w, "--no-pager -l --full -n -a --all --failed --type --state -p --property --value", "-n --type --state -p --property")) .free else .{ .ask = option };
+        return if (plain(w, "--no-pager -l --full -a --all --failed --value " ++ with, with)) .free else .{ .ask = option };
     if (in("enable disable mask unmask preset link edit set-default daemon-reload reenable revert set-property", verb)) return .{ .ask = starts };
     if (in("reboot poweroff halt suspend hibernate kexec rescue emergency isolate default soft-reboot switch-root", verb)) return .{ .ask = boot };
     return .{ .ask = "It starts or stops a service of this computer." };
@@ -345,27 +353,31 @@ test "sudo rules: installing and updating is free, all else asks" {
             "apt-get update",                                        "apt install -y ripgrep=14.1 libfoo:amd64", "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zsh", "dnf install -y @development-tools", "dnf check-update",
             "zypper -n in zsh",                                      "apk add --no-cache zsh",                   "port install eza",                                          "xbps-install -Sy zsh",              "id",
             "journalctl -u nginx -n50 --no-pager --since yesterday", "dmesg -T",                                 "systemctl status nginx --no-pager",                         "-u root pacman -Sy",                "-- pacman -Syu",
+            "systemctl -p MainPID --value show nginx",               "systemctl show -pMainPID nginx",           "systemctl --property=Id cat nginx",                         "journalctl -n 50 -u nginx",
         } },
         .{
             .ask,
             &.{
                 // takes away
-                "pacman -Rns zsh",                 "pacman -Scc",           "apt-get autoremove -y",       "apt-get dist-upgrade -y",     "dnf remove x",                    "rm -rf /var/log/x",                              "apt-get install -y zsh-",
+                "pacman -Rns zsh",                              "pacman -Scc",                         "apt-get autoremove -y",            "apt-get dist-upgrade -y",          "dnf remove x",                    "rm -rf /var/log/x",                              "apt-get install -y zsh-",
                 // from elsewhere, or with a way to run something
-                "pacman -U ./x.pkg.tar.zst",       "pacman -S https://e/x", "apt install ./x.deb",         "dnf install https://e/x.rpm", "dnf install -y x --nogpgcheck",   "apt-get -o APT::Update::Pre-Invoke::=sh update", "pacman --config ./c -Syu",
-                "pacman -S x --overwrite *",       "pacman -Sdd x",         "zypper --no-gpg-checks in x", "apk add --allow-untrusted x", "dnf config-manager --add-repo x", "port install file:tmp/evil",                     "port install x configure.cmd=evil",
-                "dnf install file:tmp/x",          "apt-get install tmp/x", "snap install x",              "./pacman -S x",
+                "pacman -U ./x.pkg.tar.zst",                    "pacman -S https://e/x",               "apt install ./x.deb",              "dnf install https://e/x.rpm",      "dnf install -y x --nogpgcheck",   "apt-get -o APT::Update::Pre-Invoke::=sh update", "pacman --config ./c -Syu",
+                "pacman -S x --overwrite *",                    "pacman -Sdd x",                       "zypper --no-gpg-checks in x",      "apk add --allow-untrusted x",      "dnf config-manager --add-repo x", "port install file:tmp/evil",                     "port install x configure.cmd=evil",
+                "dnf install file:tmp/x",                       "apt-get install tmp/x",               "snap install x",                   "./pacman -S x",
                 // a shell, by whatever name
-                              "-s",                              "-i",                                             "-si",
-                "bash -c id",                      "su",                    "su - x",                      "env X=1 pacman -Syu",         "python3 x.py",                    "make install",                                   "npm i -g x",
-                "docker run x",                    "find / -delete",        "vim /etc/hosts",              "systemd-run x",
+                                   "-s",                              "-i",                                             "-si",
+                "bash -c id",                                   "su",                                  "su - x",                           "env X=1 pacman -Syu",              "python3 x.py",                    "make install",                                   "npm i -g x",
+                "docker run x",                                 "find / -delete",                      "vim /etc/hosts",                   "systemd-run x",
                 // files, disks, people, boot, services
-                              "tee /etc/hosts",                  "cp x /etc/y",                                    "sed -i s/a/b/ /etc/x",
-                "dd if=x of=/dev/sda",             "mkfs.ext4 /dev/sda1",   "usermod -aG docker x",        "passwd x",                    "mkinitcpio -P",                   "reboot",                                         "systemctl enable nginx",
-                "systemctl restart nginx",         "systemctl reboot",      "crontab -e",                  "kill 1",
+                                   "tee /etc/hosts",                  "cp x /etc/y",                                    "sed -i s/a/b/ /etc/x",
+                "dd if=x of=/dev/sda",                          "mkfs.ext4 /dev/sda1",                 "usermod -aG docker x",             "passwd x",                         "mkinitcpio -P",                   "reboot",                                         "systemctl enable nginx",
+                "systemctl restart nginx",                      "systemctl reboot",                    "crontab -e",                       "kill 1",
                 // as somebody else, with more, or not known at all
-                                     "-u postgres psql",                "-E pacman -Syu",                                 "LD_PRELOAD=./x pacman -Syu",
-                "LC_ALL=../../home/x pacman -Syu", "/home/x/pacman -S x",   "whatever",                    "journalctl --vacuum-size=1",  "journalctl --cursor-file=/etc/x", "id --version; x",                                "dmesg -C",
+                                          "-u postgres psql",                "-E pacman -Syu",                                 "LD_PRELOAD=./x pacman -Syu",
+                "LC_ALL=../../home/x pacman -Syu",              "/home/x/pacman -S x",                 "whatever",                         "journalctl --vacuum-size=1",       "journalctl --cursor-file=/etc/x", "id --version; x",                                "dmesg -C",
+                // an option's value that looks like the word that counts, and an option that looks like a value
+                "systemctl -p cat enable /home/x/evil.service", "systemctl -p cat start evil.service", "systemctl --property show reboot", "systemctl --state show restart x", "journalctl -n --vacuum-size=1K",  "journalctl --lines --cursor-file=/etc/nologin",  "journalctl -u nginx -n --rotate",
+                "systemctl status -n --root=/x nginx",
             },
         },
         .{ .never, &.{ "-S pacman -Syu", "-nS id", "-A id", "-b sleep 9", "-e /etc/hosts", "-l", "-v id", "-k id", "-p x id", "--askpass id", "", "-n", "X=1", "-u", "-D /x id", "-" } },
