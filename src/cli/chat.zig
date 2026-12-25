@@ -481,6 +481,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     const model_dir = o.dir orelse try load.defaultModelDir(io, arena, home);
     engine.placement.want.ctx = o.ctx;
     engine.kv_room.pickStart(o.gpu.mode != .off);
+    engine.placement_shared.look(o.gpu.mode != .off, o.gpu.wanted());
     if (engine.kv_room.start_codec) |sc| engine.placement.want.kv = switch (sc) {
         .bf16 => .bf16,
         .nvfp4 => .nvfp4,

@@ -509,9 +509,11 @@ fn attach(io: std.Io, ckpt: *engine.Checkpoint, m: *engine.Model, mapped: []cons
     }
     const partial = if (engine.ram_budget.current) |b| b.experts < mapped.len else false; // no lock or floor over the budget
     const bg = background and builtinLinux() and !envIs("ZINC_WARM", "0");
-    const locked = !partial and try lockExperts(mapped, out);
-    const floored = !locked and !partial and bg and try floorHere(mapped.len, out);
-    const ram = !locked and !floored and wantRam(io, mapped.len, out);
+    // (a chip that shares the RAM holds the experts itself: a locked or copied set would be a second one)
+    const shares = engine.placement_shared.chip != null and !envIs("ZINC_EXPERTS_RAM", "1");
+    const locked = !partial and !shares and try lockExperts(mapped, out);
+    const floored = !locked and !partial and !shares and bg and try floorHere(mapped.len, out);
+    const ram = !locked and !floored and !shares and wantRam(io, mapped.len, out);
     const later = ram and bg;
     const bytes = if (ram and !later) toRam(ckpt, mapped, out) catch mapped else mapped;
     if (bg and (locked or floored)) engine.warm.plan(mapped, if (floored) .charge else .populate);
@@ -525,7 +527,8 @@ fn attach(io: std.Io, ckpt: *engine.Checkpoint, m: *engine.Model, mapped: []cons
     @import("../mem/mem.zig").probe.set(.experts, expertsHeld);
     try out.print("zn: experts residency: {s}\n", .{experts_mode});
     // (on a Mac file pages are the plan, not a fallback: load_tier says what stays)
-    if (std.mem.eql(u8, experts_mode, "mapped") and !onMac()) try out.print("\n{s}\n\n", .{engine.placement.not_resident});
+    if (shares) try out.writeAll("zn: the graphics chip uses the PC's memory: it holds the experts, and there is no copy beside it\n");
+    if (std.mem.eql(u8, experts_mode, "mapped") and !onMac() and !shares) try out.print("\n{s}\n\n", .{engine.placement.not_resident});
     if (bytes.len >= 4 and std.mem.eql(u8, bytes[0..4], "Q4ZB")) {
         engine.bpx.attach(m, bytes) catch |e| {
             try out.print("zn: cannot use '{s}': {s}\n", .{ path, engine.diag.last });
@@ -699,6 +702,7 @@ fn ramBudget(m: ?*const engine.Model, len: usize, out: *std.Io.Writer, say: bool
 /// (mapped tiers only; a copied set is whole already, setBudget would demote it)
 /// and the KV fit (kv_room.budgetFit reads `current`). Prints the new line.
 pub fn trunkReleased(out: *std.Io.Writer, m: *const engine.Model) !void {
+    if (engine.placement_shared.chip != null) return; // (its trunk is in the same RAM)
     if (!builtinLinux()) return; // Mat.dontNeed is Linux/mmap only: no pages freed elsewhere
     const rb = engine.ram_budget;
     const old = rb.current orelse return;

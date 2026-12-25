@@ -8,6 +8,7 @@ const xcache = @import("../engine/xcache.zig");
 const slots = @import("../server/slots.zig");
 const load = @import("load.zig");
 const placement = engine.placement;
+const shared = engine.placement_shared;
 const prec = engine.gpu_prec;
 const os = @import("../sys/os.zig");
 const vram_knobs = @import("vram_knobs.zig");
@@ -60,9 +61,16 @@ fn tier(z: anytype, exact: []const u8, fine: []const u8) u64 {
     return n;
 }
 
+/// placement.plan, for a chip that shares the RAM out of one budget.
+fn planned(z: placement.Sizes, vram: ?u64, ram: ?u64, w: placement.Want) placement.Plan {
+    if (shared.chip) |c| if (vram) |v| if (ram) |r| return shared.plan(z, c, v, r, w);
+    return placement.plan(z, vram, ram, w);
+}
+
 /// Plan this run (free VRAM now, RAM before loading), set the hooks, print the line.
 pub fn startup(model: *const engine.Model, free_vram: ?u64, out: *std.Io.Writer) !placement.Plan {
-    const p = placement.plan(sizesOf(model, placement.experts_file), free_vram, placement.ram_free, placement.want.fromEnv());
+    const p = planned(sizesOf(model, placement.experts_file), free_vram, placement.ram_free, placement.want.fromEnv());
+    if (shared.chip != null and p.xcache_max != null) placement.want.xcache_max = p.xcache_max; // (xadapt grows no further)
     placement.current = p;
     placement.mtp_pending = p.mtp_bytes + p.dflash_bytes;
     // With no GPU these stay untouched: there is no mirror to size, and a later CPU run in
@@ -99,7 +107,9 @@ fn dryPlan(io: std.Io, gpa: std.mem.Allocator, w: placement.Want, vram: ?u64, ra
     }
     const v = vram orelse if (gpu) probeVram(gpa) else null;
     const r = ram orelse nonZero(load.availableRam(io));
-    const p = placement.plan(placement.qwen4, v, r, w.fromEnv());
+    if (gpu and vram == null) shared.look(true, @import("../gpu/hal.zig").auto_ordinal);
+    const p = planned(placement.qwen4, v, r, w.fromEnv());
+    if (shared.chip != null) try out.writeAll("zn: this graphics chip uses the PC's memory: its part and the RAM below are one and the same\n");
     try placement.format(p, out);
     try longLine(p, out);
     try @import("../engine/xtier_plan.zig").table((p.xcache_mb << 20) + p.xres_bytes, v != null, out);
@@ -145,7 +155,7 @@ fn longLine(p: placement.Plan, out: *std.Io.Writer) !void {
 }
 
 fn probeVram(gpa: std.mem.Allocator) ?u64 {
-    const g = engine.Gpu.init(gpa, 0) catch return null;
+    const g = engine.Gpu.init(gpa, @import("../gpu/hal.zig").auto_ordinal) catch return null; // (the one serve takes)
     defer g.deinit();
     return nonZero(g.freeVram());
 }

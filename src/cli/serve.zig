@@ -310,6 +310,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // the startup plan's knobs (placement.zig); ZINC_PLAN_DRY=1 only prints the plan
     engine.placement.want.ctx = ctx;
     engine.kv_room.pickStart(gpu_spec.mode != .off);
+    engine.placement_shared.look(gpu_spec.mode != .off, gpu_spec.wanted());
     if (engine.kv_room.start_codec) |sc| engine.placement.want.kv = switch (sc) {
         .bf16 => .bf16,
         .nvfp4 => .nvfp4,

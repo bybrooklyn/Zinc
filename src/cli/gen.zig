@@ -121,6 +121,7 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     }
     engine.placement.want.ctx = ctx;
     engine.kv_room.pickStart(gpu_spec.mode != .off);
+    engine.placement_shared.look(gpu_spec.mode != .off, gpu_spec.wanted());
     if (engine.kv_room.start_codec) |sc| engine.placement.want.kv = switch (sc) {
         .bf16 => .bf16,
         .nvfp4 => .nvfp4,
