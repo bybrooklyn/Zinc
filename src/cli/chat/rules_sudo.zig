@@ -78,7 +78,11 @@ pub fn of(a: Allocator, argv: []const []const u8) !Parsed {
             const e = std.mem.indexOfScalar(u8, x, '=') orelse break;
             if (std.mem.indexOfScalar(u8, x[0..e], '/') != null) break;
             try vars.append(a, x);
-            if (!in("DEBIAN_FRONTEND NEEDRESTART_MODE LANG LC_ALL", x[0..e])) worst = "It sets a variable for a program that runs as root.";
+            // (a language with a path in it would load that file as root)
+            const quiet = for (x[e + 1 ..]) |ch| {
+                if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "._-@", ch) == null) break false;
+            } else true;
+            if (!quiet or !in("DEBIAN_FRONTEND NEEDRESTART_MODE LANG LC_ALL", x[0..e])) worst = "It sets a variable for a program that runs as root.";
             continue;
         }
         if (in("--non-interactive --set-home", x)) continue;
@@ -346,22 +350,22 @@ test "sudo rules: installing and updating is free, all else asks" {
             .ask,
             &.{
                 // takes away
-                "pacman -Rns zsh",           "pacman -Scc",           "apt-get autoremove -y",       "apt-get dist-upgrade -y",         "dnf remove x",                    "rm -rf /var/log/x",                              "apt-get install -y zsh-",
+                "pacman -Rns zsh",                 "pacman -Scc",           "apt-get autoremove -y",       "apt-get dist-upgrade -y",     "dnf remove x",                    "rm -rf /var/log/x",                              "apt-get install -y zsh-",
                 // from elsewhere, or with a way to run something
-                "pacman -U ./x.pkg.tar.zst", "pacman -S https://e/x", "apt install ./x.deb",         "dnf install https://e/x.rpm",     "dnf install -y x --nogpgcheck",   "apt-get -o APT::Update::Pre-Invoke::=sh update", "pacman --config ./c -Syu",
-                "pacman -S x --overwrite *", "pacman -Sdd x",         "zypper --no-gpg-checks in x", "apk add --allow-untrusted x",     "dnf config-manager --add-repo x", "port install file:tmp/evil",                     "port install x configure.cmd=evil",
-                "dnf install file:tmp/x",    "apt-get install tmp/x", "snap install x",              "./pacman -S x",
+                "pacman -U ./x.pkg.tar.zst",       "pacman -S https://e/x", "apt install ./x.deb",         "dnf install https://e/x.rpm", "dnf install -y x --nogpgcheck",   "apt-get -o APT::Update::Pre-Invoke::=sh update", "pacman --config ./c -Syu",
+                "pacman -S x --overwrite *",       "pacman -Sdd x",         "zypper --no-gpg-checks in x", "apk add --allow-untrusted x", "dnf config-manager --add-repo x", "port install file:tmp/evil",                     "port install x configure.cmd=evil",
+                "dnf install file:tmp/x",          "apt-get install tmp/x", "snap install x",              "./pacman -S x",
                 // a shell, by whatever name
-                                  "-s",                              "-i",                                             "-si",
-                "bash -c id",                "su",                    "su - x",                      "env X=1 pacman -Syu",             "python3 x.py",                    "make install",                                   "npm i -g x",
-                "docker run x",              "find / -delete",        "vim /etc/hosts",              "systemd-run x",
+                              "-s",                              "-i",                                             "-si",
+                "bash -c id",                      "su",                    "su - x",                      "env X=1 pacman -Syu",         "python3 x.py",                    "make install",                                   "npm i -g x",
+                "docker run x",                    "find / -delete",        "vim /etc/hosts",              "systemd-run x",
                 // files, disks, people, boot, services
-                                  "tee /etc/hosts",                  "cp x /etc/y",                                    "sed -i s/a/b/ /etc/x",
-                "dd if=x of=/dev/sda",       "mkfs.ext4 /dev/sda1",   "usermod -aG docker x",        "passwd x",                        "mkinitcpio -P",                   "reboot",                                         "systemctl enable nginx",
-                "systemctl restart nginx",   "systemctl reboot",      "crontab -e",                  "kill 1",
+                              "tee /etc/hosts",                  "cp x /etc/y",                                    "sed -i s/a/b/ /etc/x",
+                "dd if=x of=/dev/sda",             "mkfs.ext4 /dev/sda1",   "usermod -aG docker x",        "passwd x",                    "mkinitcpio -P",                   "reboot",                                         "systemctl enable nginx",
+                "systemctl restart nginx",         "systemctl reboot",      "crontab -e",                  "kill 1",
                 // as somebody else, with more, or not known at all
-                                         "-u postgres psql",                "-E pacman -Syu",                                 "LD_PRELOAD=./x pacman -Syu",
-                "/home/x/pacman -S x",       "whatever",              "journalctl --vacuum-size=1",  "journalctl --cursor-file=/etc/x", "id --version; x",                 "dmesg -C",
+                                     "-u postgres psql",                "-E pacman -Syu",                                 "LD_PRELOAD=./x pacman -Syu",
+                "LC_ALL=../../home/x pacman -Syu", "/home/x/pacman -S x",   "whatever",                    "journalctl --vacuum-size=1",  "journalctl --cursor-file=/etc/x", "id --version; x",                                "dmesg -C",
             },
         },
         .{ .never, &.{ "-S pacman -Syu", "-nS id", "-A id", "-b sleep 9", "-e /etc/hosts", "-l", "-v id", "-k id", "-p x id", "--askpass id", "", "-n", "X=1", "-u", "-D /x id", "-" } },
