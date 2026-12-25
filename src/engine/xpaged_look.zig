@@ -100,6 +100,7 @@ pub fn report(t: *const Tiers) void {
     const ne = t.layers[0].gu.len;
     for (t.hot, 0..) |*h, i| {
         const in = @atomicLoad(bool, h, .monotonic);
+        if (in and t.own != null) continue; // (ours: all there)
         if (!in and paged.win[i].load(.monotonic) == 0) continue;
         var rs: [4][]const u8 = undefined;
         _ = prefetch.ranges(t.layers[i / ne], &.{@intCast(i % ne)}, &rs);

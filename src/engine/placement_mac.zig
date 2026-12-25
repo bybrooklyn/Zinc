@@ -57,6 +57,13 @@ pub fn tierNow(share: u64, free: u64, trunk: u64, pressure: c_int) u64 {
     };
 }
 
+/// tierNow for memory of our own: `held` of it is not in `free`. A chunk goes only when more than one
+/// is missing, or it would come and go with every page another program takes.
+pub fn ownNow(share: u64, held: u64, chunk: u64, free: u64, trunk: u64, pressure: c_int) u64 {
+    const b = tierNow(share, free +| held, trunk, pressure);
+    return if (pressure < 2 and b < held and held - b < chunk) held else b;
+}
+
 pub const Plan = struct {
     keep: u64,
     trunk: u64, // pages of the file
@@ -166,6 +173,18 @@ test "a Mac whose memory others hold: no start, in one plain sentence" {
     w = .fixed(&buf);
     try refuse(start(8 * GiB, 6 * GiB, null), "", &w);
     try t.expectEqualStrings("zn: Qwen4 does not fit on this Mac: it has 8 GB of memory, the model needs 3.9 and macOS and your programs keep 5. Zinc works here with a provider's model: zinc, then /providers\n", w.buffered());
+}
+
+test "slots of our own count as free for themselves, and do not come and go over a little" {
+    const trunk = rb.mac_trunk;
+    const share = 6 * GiB;
+    const chunk = GiB / 4;
+    const at = 8 * GiB - trunk - reserve - window / 2;
+    try t.expectEqual(at, ownNow(share, 0, chunk, 8 * GiB, trunk, 1));
+    try t.expectEqual(at, ownNow(share, 3 * GiB, chunk, 5 * GiB, trunk, 1)); // taken: the same
+    try t.expectEqual(@as(u64, 3 * GiB), ownNow(share, 3 * GiB, chunk, 8 * GiB - 3 * GiB - (at - 3 * GiB) - chunk / 2, trunk, 1));
+    try t.expect(ownNow(share, 3 * GiB, chunk, 4 * GiB, trunk, 1) < 3 * GiB - chunk);
+    try t.expectEqual(@as(u64, 0), ownNow(share, 3 * GiB, chunk, 5 * GiB, trunk, 4));
 }
 
 test "the experts' share follows what other programs leave" {

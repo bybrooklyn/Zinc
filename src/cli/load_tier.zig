@@ -18,7 +18,7 @@ pub fn setup(io: std.Io, m: *const engine.Model, bytes: []const u8, out: *std.Io
     for (layers, m.layers) |*d, l| d.* = l.moe.bp orelse return;
     if (paged) {
         xtier.look.start(m);
-        return filePages(io, layers, bytes, out);
+        return filePages(io, layers, m.cfg.top_k, bytes, out);
     }
     const mapped = std.mem.eql(u8, load.experts_mode, "mapped");
     const copied = std.mem.eql(u8, load.experts_mode, "ram") and engine.warm.total_bytes == bytes.len; // in place
@@ -51,7 +51,7 @@ fn pagedAsked() bool {
 }
 
 /// The tier of a Mac: as many experts as the budget holds stay in memory as pages of the file.
-fn filePages(io: std.Io, layers: []const engine.bpx.Layer, bytes: []const u8, out: *std.Io.Writer) !void {
+fn filePages(io: std.Io, layers: []const engine.bpx.Layer, top_k: usize, bytes: []const u8, out: *std.Io.Writer) !void {
     const b = engine.ram_budget.current orelse return;
     if (!std.mem.eql(u8, load.experts_mode, "mapped")) return;
     const gpa = std.heap.page_allocator;
@@ -71,6 +71,13 @@ fn filePages(io: std.Io, layers: []const engine.bpx.Layer, bytes: []const u8, ou
     // (nothing is copied, so a lead of one use is enough: with more, what a long prompt touched
     // stayed in for the next 200 words)
     t.hyst = 0;
+    // in slots of our own, unless the file's pages are asked for (ZINC_XOWN=0)
+    if (t.ahead != null and !t.paged.?.lock) if (if (std.c.getenv("ZINC_XOWN")) |v| v[0] != '0' else os.darwin) {
+        const o = try @import("../engine/xown.zig").Own.attach(t, gpa, top_k);
+        t.budget.store(0, .release);
+        if (os.darwin) t.paged.?.own_room = xpaged.macOwnRoom;
+        if (!os.darwin) while (o.budget(b.experts, true)) {};
+    };
     t.half_uses /= 2; // 64 tokens: each text has experts of its own (3.5 GiB of them make up 90 % of a chat's uses)
     xtier.current = t;
     xtier.startDriver(2000);
