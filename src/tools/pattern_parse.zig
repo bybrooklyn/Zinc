@@ -218,7 +218,7 @@ const P = struct {
             if (c == ']' and !first) break;
             var lo = c;
             if (c == '[' and p.peek() == ':') {
-                const e = std.mem.indexOfPos(u8, p.s, p.i, ":]") orelse return error.Syntax;
+                const e = std.mem.indexOfPos(u8, p.s, p.i + 1, ":]") orelse return error.Syntax; // ("[[:]" has none)
                 try named(&s, p.s[p.i + 1 .. e]);
                 p.i = e + 2;
                 continue;

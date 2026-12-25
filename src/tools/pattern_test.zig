@@ -166,3 +166,10 @@ test "pattern: a pattern that would blow up a backtracking matcher takes no time
     const text: [5000]u8 = @splat('a');
     try testing.expect(m.next(&v, &text, 0) == null);
 }
+
+test "pattern: a class of letters that is named nothing, or not to its end, is a text" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    for ([_][]const u8{ "[[:]", "[[:]]", "[[:]a:]", "[[:", "[[:alpha" }) |p| try testing.expect((try pattern.Matcher.init(ar.allocator(), p, false)).plain);
+    try testing.expect(!(try pattern.Matcher.init(ar.allocator(), "[[:alpha:]]+", false)).plain);
+}
