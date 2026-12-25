@@ -189,6 +189,26 @@ test "coder: read, edit after a yes, answer; /undo puts the file back" {
     try testing.expectEqual(@as(usize, 0), g.c.convo.msgs.items.len);
 }
 
+test "coder: a remark is no research: after four looks the model is asked to answer, but not where it changes files" {
+    const look = struct {
+        fn f(comptime w: []const u8) []const u8 {
+            return comptime calls(&.{.{ "search", "{\\\"pattern\\\":\\\"" ++ w ++ "\\\"}" }});
+        }
+    }.f;
+    const write = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b.txt\\\",\\\"content\\\":\\\"x\\\"}" }});
+    for ([_][]const u8{ look("on"), write }, [_]bool{ true, false }) |first, told| {
+        var g: Rig = undefined;
+        try g.init(&.{ first, look("one"), look("ne"), look("n"), look("e"), says("so it is") });
+        defer g.deinit();
+        try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+        g.answers = &.{"y"};
+        try g.c.send("my Mac is slow");
+        const hint = "Was the message a question or a remark?";
+        try testing.expect(std.mem.indexOf(u8, g.s.seen.items[3], hint) == null);
+        try testing.expectEqual(told, std.mem.indexOf(u8, g.s.seen.items[4], hint) != null);
+    }
+}
+
 test "coder: several files in one read, each with its lines; search shows the lines around a hit" {
     var g: Rig = undefined;
     try g.init(&.{
