@@ -300,8 +300,8 @@ pub const Gpu = struct {
     const Region = struct { host: usize, len: usize, dev: hal.DevPtr, q8: bool = false, gl: u8 = 6, fact: bool = false, host_row: usize = 0, dev_row: usize = 0, owned: bool = true, group_rows: u32 = 0, q6: bool = false, q4: bool = false, wrapped: bool = false };
     /// fact: int8 weights read with float activations (never the dp4a kernels).
     /// q6/q4: q6g/q4g rows, only the q6/q4 kernels and unpack read them; q8 and gl 6 are
-    /// set too, so nothing treats them as float rows.
-    pub const Hit = struct { dev: hal.DevPtr, q8: bool, gl: u8 = 6, fact: bool = false, group_rows: u32 = 0, q6: bool = false, q4: bool = false, wrapped: bool = false };
+    /// set too, so nothing treats them as float rows. begins: the first of its buffer.
+    pub const Hit = struct { dev: hal.DevPtr, q8: bool, gl: u8 = 6, fact: bool = false, group_rows: u32 = 0, q6: bool = false, q4: bool = false, wrapped: bool = false, begins: bool = false };
     const Seg = struct { exec: ?*anyopaque = null, sig: u64 = 0 };
     pub const XSlot = struct { src: hal.DevPtr, cols: usize, xq: hal.DevPtr, xs: hal.DevPtr };
     /// Most kernel params a graph segment records (k_xloop_route has 22 with the route bias).
@@ -1480,7 +1480,9 @@ pub const Gpu = struct {
         var rows: usize = 0;
         for (ms) |m| {
             const h = self.findHit(m) orelse break;
-            if (n > 0 and (first.wrapped or h.wrapped)) break; // (neighbours in the file, each in its own buffer)
+            // Metal: another buffer is out of a launch's reach, though its address may follow on (big
+            // buffers come page by page, one after the other)
+            if (n > 0 and (first.wrapped or h.wrapped or (hal.metal and h.begins))) break;
             if (h.dev != next or h.q8 != first.q8 or h.q6 != first.q6 or h.q4 != first.q4 or h.gl != first.gl or h.fact != first.fact or m.enc != ms[0].enc or m.cols != ms[0].cols) break;
             next += m.rows * (if (h.q4) q4gRowBytes(m.cols, 64) else if (h.q6) q6gRowBytes(m.cols, 64) else if (h.q8) q8gRowBytes(m.cols, h.gl) else m.rowBytes());
             n += 1;
@@ -1544,10 +1546,10 @@ pub const Gpu = struct {
         if (lo == 0) return null;
         const r = self.regions.items[lo - 1];
         if (p + m.data.len > r.host + r.len) return null;
-        if (!r.q8) return .{ .dev = r.dev + (p - r.host), .q8 = false, .group_rows = r.group_rows };
+        if (!r.q8) return .{ .dev = r.dev + (p - r.host), .q8 = false, .group_rows = r.group_rows, .begins = r.owned and p == r.host };
         // a row view: whole rows of the matrix, mapped by row index
         if ((p - r.host) % r.host_row != 0 or m.data.len % r.host_row != 0) return null;
-        return .{ .dev = r.dev + (p - r.host) / r.host_row * r.dev_row, .q8 = true, .gl = r.gl, .fact = r.fact, .group_rows = r.group_rows, .q6 = r.q6, .q4 = r.q4, .wrapped = r.wrapped };
+        return .{ .dev = r.dev + (p - r.host) / r.host_row * r.dev_row, .q8 = true, .gl = r.gl, .fact = r.fact, .group_rows = r.group_rows, .q6 = r.q6, .q4 = r.q4, .wrapped = r.wrapped, .begins = r.owned and p == r.host };
     }
     /// y = m x on the GPU when `m` is resident. False: the caller computes it.
     pub fn matvec(self: *Gpu, m: Mat, x: []const f32, y: []f32) bool {
@@ -3097,6 +3099,24 @@ pub fn matvecQ6G(rows: []const u8, n_rows: usize, cols: usize, gs: usize, x: []c
             acc += w * @as(f64, x[i]);
         }
         y[r] = @floatCast(acc);
+    }
+}
+
+test "matrices that follow on in memory are one launch, on Metal only inside one buffer" {
+    var g: Gpu = undefined; // (run0 looks at the regions only)
+    g.regions = .empty;
+    defer g.regions.deinit(std.testing.allocator);
+    var bytes: [2 * 4 * 64 * 2]u8 align(2) = @splat(0);
+    const half = bytes.len / 2;
+    const a: Mat = .{ .enc = .bf16, .rows = 4, .cols = 64, .data = bytes[0..half] };
+    const b: Mat = .{ .enc = .bf16, .rows = 4, .cols = 64, .data = bytes[half..] };
+    try g.regions.ensureUnusedCapacity(std.testing.allocator, 2);
+    for ([_]bool{ false, true }) |own| {
+        g.regions.clearRetainingCapacity();
+        g.insertRegion(.{ .host = @intFromPtr(a.data.ptr), .len = half, .dev = 0x10000 });
+        g.insertRegion(.{ .host = @intFromPtr(b.data.ptr), .len = half, .dev = 0x10000 + half, .owned = own });
+        const r = g.run0(&.{ a, b }).?;
+        try std.testing.expectEqual(@as(usize, if (hal.metal and own) 1 else if (group_off) 1 else 2), r.n);
     }
 }
 
