@@ -112,8 +112,9 @@ test "zn doctor with a driver that answers: no stuck-driver lines" {
     var m = try env(a, root, null);
     const got = try zn(a, &m, &.{ zn_exe, "doctor" });
     const out = got.r.stdout;
-    if (!has(out, "no CUDA or Vulkan GPU found")) std.debug.print("zn doctor:\n{s}{s}\n", .{ out, got.r.stderr });
-    try t.expect(has(out, "no CUDA or Vulkan GPU found")); // the children answered: the GPU is hidden
+    const none = has(out, "no CUDA or Vulkan GPU found") or has(out, "an AMD card is in this PC, but"); // (the second where that is the only card)
+    if (!none) std.debug.print("zn doctor:\n{s}{s}\n", .{ out, got.r.stderr });
+    try t.expect(none); // the children answered: the GPU is hidden
     try t.expect(!has(out, "did not answer") and !has(got.r.stderr, "has not answered"));
     try t.expect(got.secs < 20);
 }

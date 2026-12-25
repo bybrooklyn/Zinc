@@ -15,6 +15,7 @@ pub const Host = struct {
     linux: bool = builtin.os.tag == .linux,
     family: Family = .other,
     amd: bool = false, // an AMD graphics chip on the PCI bus
+    nvidia: bool = false, // and one of NVIDIA's
     nodes: Nodes = .none, // /dev/dri/renderD*
     ram: u64 = 0,
     carved: u64 = 0, // the BIOS's share for the chip (mem_info_vram_total)
@@ -34,7 +35,9 @@ pub const Host = struct {
             var nb: [512]u8 = undefined;
             const at = std.fmt.bufPrint(&nb, "/sys/bus/pci/devices/{s}", .{e.name}) catch continue;
             if (!std.mem.startsWith(u8, field(io, root, at, "class", &b), "0x03")) continue;
-            if (!std.mem.eql(u8, field(io, root, at, "vendor", &b), "0x1002")) continue;
+            const vendor = field(io, root, at, "vendor", &b);
+            h.nvidia = h.nvidia or std.mem.eql(u8, vendor, "0x10de");
+            if (!std.mem.eql(u8, vendor, "0x1002")) continue;
             h.amd = true;
             h.carved = @max(h.carved, std.fmt.parseInt(u64, field(io, root, at, "mem_info_vram_total", &b), 10) catch 0);
         }
@@ -106,7 +109,7 @@ pub fn noCard(buf: []u8, h: Host, why: vk.Trouble, old: *const vk.Facts) ?Line {
         .none => null,
         else => .{ .what = "no Vulkan driver, so an AMD or Intel card cannot be used", .fix = windows_driver ++ " (Intel: from intel.com)" },
     };
-    if (!h.amd) return null;
+    if (!h.amd or h.nvidia) return null; // (beside an NVIDIA card it is most often the processor's own)
     if (h.nodes == .none) return .{ .what = "an AMD card is in this PC, but Linux has no driver running for it (/dev/dri/renderD128 is missing)", .fix = "start Linux without \"nomodeset\" and with the firmware installed (linux-firmware); in a container, pass /dev/dri in" };
     if (h.nodes == .denied) return .{ .what = "an AMD card is in this PC, but this user may not open it (/dev/dri/renderD128)", .fix = "sudo usermod -aG render,video $USER   then log out and in again" };
     return switch (why) {
@@ -179,6 +182,7 @@ test "an AMD card that is not found: the first thing missing, with its fix" {
     const none: vk.Facts = .{};
     const pc: Host = .{ .linux = true, .family = .debian, .amd = true, .nodes = .ok };
     try t.expectEqual(@as(?Line, null), noCard(&b, .{ .linux = true }, .no_loader, &none)); // no AMD card here
+    try t.expectEqual(@as(?Line, null), noCard(&b, .{ .linux = true, .amd = true, .nvidia = true, .nodes = .ok }, .no_driver, &none)); // the processor's own, and the card is NVIDIA's
     try t.expect(std.mem.indexOf(u8, noCard(&b, pc, .no_loader, &none).?.what, "libvulkan.so.1") != null);
     try t.expectEqualStrings("sudo apt install libvulkan1 mesa-vulkan-drivers", noCard(&b, pc, .no_driver, &none).?.fix);
     var x = pc;

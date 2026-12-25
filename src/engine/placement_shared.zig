@@ -189,6 +189,7 @@ test "made-up driver: a chip is found before a card is opened, and its free memo
     if (hal.metal or @import("builtin").os.tag != .linux) return error.SkipZigTest;
     if (@import("../testkit.zig").gpuAllowed()) return error.SkipZigTest;
     const V = @import("../gpu/vulkan.zig").Backend;
+    _ = hal.Backend.deviceCount(); // (the first call chooses the backend: before this test sets it)
     const was = .{ hal.api, hal.prefer };
     defer hal.api, hal.prefer = was;
     defer V.fake(null, .none, 0);
