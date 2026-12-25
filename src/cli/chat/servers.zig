@@ -81,7 +81,7 @@ pub fn change(c: *Coder, a: Allocator, plan: Plan, sink: Sink, make: *const fn (
     } else try make(c, a, plan, sink);
     if (!r.ok) return r;
     const seq = try k.change(.{ .path = try std.fs.path.join(a, &.{ c.project.root, plan.rel }), .before = plan.before, .after = plan.after, .said = try lines(c, a, plan.rel, r.text) });
-    if (more or !quick or !k.wait(seq, wait_ms, sink.stop, sink.ctx)) return r;
+    if (more or !quick or !(k.wait(seq, wait_ms, sink.stop, sink.ctx) or k.some(seq))) return r;
     const n = try k.take(a);
     const text = try say(c, a, s.name, n, false);
     if (text.len == 0) return r;
@@ -153,10 +153,13 @@ fn of(c: *Coder, a: Allocator, s: *const table.Server, rel: []const u8, sink: Si
     const plain = s.cmds[0][0 .. std.mem.indexOfScalar(u8, s.cmds[0], ' ') orelse s.cmds[0].len];
     if (!try check.mayRun(c, a, plain, s.pure, sink)) return x;
     const free = room(c, a);
-    if (free < s.needs_mb) {
-        try Pool.refuse(x, gpa, try std.fmt.allocPrint(a, "it needs {d} MB of memory, and {d} MB are free beside the model", .{ s.needs_mb, free }));
-        return x;
-    }
+    const fit = switch (try table.fit(a, c.project.io, s, x.dir, c.cache.?, c.home, free)) {
+        .ok => |f| f,
+        .needs => |mb| {
+            try Pool.refuse(x, gpa, try std.fmt.allocPrint(a, "it needs some {d} MB of memory here, and {d} MB are free beside the model", .{ mb, free }));
+            return x;
+        },
+    };
     fewer(p, x);
     p.n += 1;
     x.k = lsp.Client.start(gpa, c.project.io, .{
@@ -168,7 +171,9 @@ fn of(c: *Coder, a: Allocator, s: *const table.Server, rel: []const u8, sink: Si
         .tmp = try std.fmt.allocPrint(a, "{s}-lsp-{d}-{d}", .{ c.cache.?, @import("../../sys/pc.zig").c.getpid(), p.n }),
         .home = c.home,
         .held = c.held,
-        .mem_mb = @min(s.most_mb, free),
+        .mem_mb = @min(s.most_mb, free, @max(fit.mb * 2, 1024)),
+        .init = fit.init,
+        .own_crates = fit.own_crates,
     }) catch |e| {
         x.fell += 1;
         try Pool.refuse(x, gpa, @errorName(e));

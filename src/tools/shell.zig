@@ -85,6 +85,7 @@ pub const Options = struct {
     hide: []const []const u8 = &.{}, // programs that cannot be started inside, by where they really are
     mem_mb: u32 = 0, // what all of it may take together; 0: half of what is free
     cores: u32 = 0, // 0: all
+    own_crates: bool = false, // without a network cargo has the crates that commands in here fetched, not the user's
 };
 
 /// A new file in the sandbox's /tmp, written from out here: a command may have put a link in its
@@ -448,7 +449,7 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
             if (open != null and !s.fixed) try open.?.add(a, io, &v, words.items) else try v.appendSlice(a, words.items);
         }
         const crates = "/.cargo/registry"; // with a network cargo fills its own
-        if (join == null) try v.appendSlice(a, &.{ "--ro-bind-try", try std.mem.concat(a, u8, &.{ home, crates }), guest_home ++ crates });
+        if (join == null and !o.own_crates) try v.appendSlice(a, &.{ "--ro-bind-try", try std.mem.concat(a, u8, &.{ home, crates }), guest_home ++ crates });
     }
     // before the folder's own bind: one that holds it must not make it read-only
     var named: std.ArrayList([]const u8) = .empty;

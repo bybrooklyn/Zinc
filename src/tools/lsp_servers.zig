@@ -35,8 +35,8 @@ pub const Server = struct {
     }
 };
 
-/// Where a server may write: the project is read-only for it.
-const target = "/zn-home/.cache/zinc-lsp-target";
+/// The compiler that it runs writes into the sandbox's own cache: the project is read-only for it.
+const rust_init = "{\"cargo\":{\"targetDir\":\"/zn-home/.cache/zinc-lsp-target\"},\"numThreads\":4,\"cachePriming\":{\"numThreads\":2},\"files\":{\"watcher\":\"server\"},\"lru\":{\"capacity\":64},";
 
 pub const all = [_]Server{
     .{
@@ -46,11 +46,11 @@ pub const all = [_]Server{
         .marks = "Cargo.toml",
         .cmds = &.{"rust-analyzer"},
         .get = "rustup component add rust-analyzer",
-        .init = "{\"cargo\":{\"targetDir\":\"" ++ target ++ "\"},\"checkOnSave\":true,\"numThreads\":4,\"cachePriming\":{\"numThreads\":2},\"files\":{\"watcher\":\"server\"},\"lru\":{\"capacity\":64}}",
-        .env = "CARGO_NET_OFFLINE=true ",
+        .init = rust_init ++ "\"checkOnSave\":true}",
+        .env = "CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 ",
         .after_ms = 300, // (cargo check begins some 70 ms after a change)
-        .needs_mb = 1200,
-        .most_mb = 4096,
+        .needs_mb = 600, // and 8 for each crate (`needs`)
+        .most_mb = 6144,
         .tried = true,
     },
     .{
@@ -119,6 +119,77 @@ pub const all = [_]Server{
         .most_mb = 3072,
     },
 };
+
+/// How a server starts in this project: what it will need, which grows with it, and what it can do
+/// without when there is not enough for all of it.
+pub const Fit = struct {
+    mb: u32, // it needs so much
+    init: []const u8 = "",
+    own_crates: bool = false,
+};
+
+const cargo_mb = 900; // the compiler, two at a time
+
+/// Null: `free` MB are not enough.
+pub fn fit(a: Allocator, io: std.Io, s: *const Server, dir: []const u8, cache: []const u8, home: []const u8, free: u32) !union(enum) { ok: Fit, needs: u32 } {
+    if (!std.mem.eql(u8, s.name, "rust-analyzer")) return if (free < s.needs_mb) .{ .needs = s.needs_mb } else .{ .ok = .{ .mb = s.needs_mb } };
+    const lock = std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "Cargo.lock" }), a, .limited(8 << 20)) catch "";
+    const crates: u32 = @intCast(@min(std.mem.count(u8, lock, "[[package]]"), 5000));
+    const mb = s.needs_mb + 8 * crates;
+    if (free < mb) return .{ .needs = mb };
+    const whole = free >= mb + cargo_mb;
+    return .{
+        .ok = .{
+            .mb = if (whole) mb + cargo_mb else mb,
+            .init = if (whole) s.init else rust_init ++ "\"checkOnSave\":false}", // its own look finds most errors, but not who borrows what
+            .own_crates = try unpacked(a, io, lock, try std.fs.path.join(a, &.{ cache, ".cargo/registry/src" })) > try unpacked(a, io, lock, try std.fs.path.join(a, &.{ home, ".cargo/registry/src" })),
+        },
+    };
+}
+
+/// How many of the crates in a Cargo.lock lie there.
+fn unpacked(a: Allocator, io: std.Io, lock: []const u8, src: []const u8) !usize {
+    var top = std.Io.Dir.cwd().openDir(io, src, .{ .iterate = true }) catch return 0;
+    defer top.close(io);
+    var n: usize = 0;
+    var dirs = top.iterate();
+    while (dirs.next(io) catch null) |d| {
+        var it = std.mem.splitSequence(u8, lock, "[[package]]\nname = \"");
+        _ = it.next();
+        while (it.next()) |x| {
+            const name = x[0 .. std.mem.indexOfScalar(u8, x, '"') orelse continue];
+            const v = "version = \"";
+            const at = (std.mem.indexOf(u8, x, v) orelse continue) + v.len;
+            const ver = x[at .. std.mem.indexOfScalarPos(u8, x, at, '"') orelse continue];
+            top.access(io, try std.fmt.allocPrint(a, "{s}/{s}-{s}", .{ d.name, name, ver }), .{}) catch continue;
+            n += 1;
+        }
+    }
+    return n;
+}
+
+test "lsp servers: rust-analyzer needs more for each crate, does without the compiler when memory is short, and has the crates that are there" {
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const top = try t.dir.realPathFileAlloc(io, ".", a);
+    const cache = try std.fs.path.join(a, &.{ top, "c" });
+    const home = try std.fs.path.join(a, &.{ top, "h" });
+    for ([_][]const u8{ "p", "c/.cargo/registry/src/i/serde-1.0.2", "c/.cargo/registry/src/i/syn-2.0.0", "h/.cargo/registry/src/i/serde-1.0.2" }) |d| try t.dir.createDirPath(io, d);
+    try t.dir.writeFile(io, .{ .sub_path = "p/Cargo.lock", .data = "version = 4\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.2\"\n\n[[package]]\nname = \"syn\"\nversion = \"2.0.0\"\n" });
+    const dir = try std.fs.path.join(a, &.{ top, "p" });
+    const s = &all[0];
+    const full = (try fit(a, io, s, dir, cache, home, 8000)).ok;
+    try std.testing.expect(full.mb == 616 + cargo_mb and full.own_crates and std.mem.indexOf(u8, full.init, "checkOnSave\":true") != null);
+    const less = (try fit(a, io, s, dir, home, cache, 700)).ok;
+    try std.testing.expect(less.mb == 616 and !less.own_crates and std.mem.indexOf(u8, less.init, "checkOnSave\":false") != null);
+    _ = try std.json.parseFromSliceLeaky(std.json.Value, a, less.init, .{});
+    try std.testing.expectEqual(@as(u32, 616), (try fit(a, io, s, dir, cache, home, 600)).needs);
+    try std.testing.expectEqual(@as(u32, 400), (try fit(a, io, &all[1], dir, cache, home, 399)).needs);
+}
 
 /// (tests) A server in place of all of these, and how it starts.
 pub const Stand = struct { s: *const Server, cmd: []const u8 };

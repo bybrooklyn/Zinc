@@ -40,6 +40,8 @@ pub const Options = struct {
     home: []const u8 = "",
     held: ?@import("held.zig").Held = null,
     mem_mb: u32,
+    init: []const u8 = "", // in place of the server's own initializationOptions
+    own_crates: bool = false,
     idle_ms: i64 = 10 * 60 * 1000,
 };
 
@@ -99,7 +101,8 @@ pub const Client = struct {
     list: std.ArrayList(Item) = .empty,
     seq: u64 = 0,
     through: u64 = 0, // up to this change it has been looked at
-    took_ms: i64 = 0, // the last one
+    seen: u64 = 0, // up to this one a first look was taken, while a compiler still runs
+    took_ms: ?i64 = null, // the last one; the first does not count: the project is read with it
     news: std.ArrayList(u8) = .empty,
     news_n: usize = 0,
     still: std.ArrayList(u8) = .empty,
@@ -142,6 +145,7 @@ pub const Client = struct {
         k.o.cache = try a.dupe(u8, o.cache);
         k.o.tmp = try a.dupe(u8, o.tmp);
         k.o.home = try a.dupe(u8, o.home);
+        k.o.init = try a.dupe(u8, if (o.init.len > 0) o.init else o.server.init);
         try std.Io.Dir.cwd().createDirPath(io, k.o.tmp);
         k.in = try fifo(a, k.o.tmp, "in");
         k.out = try fifo(a, k.o.tmp, "out");
@@ -238,6 +242,8 @@ pub const Client = struct {
                 k.lock();
                 defer k.mu.unlock();
                 if (k.through >= seq) return true;
+                // (what its compiler finds comes later than anybody waits)
+                if (k.seen >= seq and k.loaded.load(.acquire) and k.pull and (k.took_ms orelse ms) >= ms) return false;
             }
             if (k.done.load(.acquire) or shell.ms(k.io) >= if (k.loaded.load(.acquire)) until else start_) return false;
             if (stop) |f| if (f(ctx)) return false;
@@ -252,11 +258,18 @@ pub const Client = struct {
         return k.news_n > 0 and k.through == k.seq;
     }
 
-    /// How long the last change took; null: none is through yet.
+    /// Whether something is to be told of `seq` already, though it is not through.
+    pub fn some(k: *Client, seq: u64) bool {
+        k.lock();
+        defer k.mu.unlock();
+        return k.news_n > 0 and k.seen >= seq;
+    }
+
+    /// How long the last change took; null: that is not known yet.
     pub fn took(k: *Client) ?i64 {
         k.lock();
         defer k.mu.unlock();
-        return if (k.through == 0) null else k.took_ms;
+        return k.took_ms;
     }
 
     /// What is new. It is told once.
@@ -300,6 +313,7 @@ pub const Client = struct {
             .stop = halted,
             .stop_ctx = k,
             .mem_mb = k.o.mem_mb,
+            .own_crates = k.o.own_crates,
             .cores = @intCast(@min(4, @max(1, (std.Thread.getCpuCount() catch 4) / 2))),
         });
     }
@@ -365,7 +379,7 @@ pub const Client = struct {
             .clientInfo = .{ .name = "Zinc" },
             .rootUri = at,
             .workspaceFolders = &.{.{ .uri = at, .name = std.fs.path.basename(k.o.dir) }},
-            .initializationOptions = try js.parse(a, k.o.server.init),
+            .initializationOptions = try js.parse(a, k.o.init),
             .capabilities = .{
                 .general = .{ .positionEncodings = &.{"utf-8"} },
                 .window = .{ .workDoneProgress = true },
@@ -416,12 +430,15 @@ pub const Client = struct {
             if (early or now - k.sent < quiet_ms or (!k.pull and now - k.heard < quiet_ms)) continue;
             early = true; // what the server itself finds; the compiler that it runs takes longer
             try k.look(false);
+            k.lock();
+            k.seen = seq;
+            k.mu.unlock();
         }
         try k.look(true);
         k.lock();
         defer k.mu.unlock();
+        if (k.through > 0) k.took_ms = shell.ms(k.io) - t0;
         k.through = seq;
-        k.took_ms = shell.ms(k.io) - t0;
     }
 
     /// Whether it has nothing more to say.

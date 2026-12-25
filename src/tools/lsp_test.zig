@@ -134,7 +134,7 @@ test "lsp: what a change breaks is new, also in another file, and is told once" 
     try r.tmp.dir.writeFile(io, .{ .sub_path = "p/main.c", .data = "int q = bad thing;\nint z = bad new;\n" });
     n = try r.news(try r.change("new.c", "int k;\n"));
     try eq("main.c:1:9: error: this is bad thing;\n", n.raw);
-    try testing.expect(r.k.took().? < 5000);
+    try testing.expect((r.k.took() orelse 9999) < 5000);
     // and the project is read-only for it, whatever it asks
     try testing.expect(!r.k.done.load(.acquire));
 }
