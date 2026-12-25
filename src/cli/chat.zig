@@ -1058,6 +1058,7 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
         k.only = l;
         k.mode = .auto; // who names a tool there allows it
     }
+    if (x.o.no_tools) k.only = &.{};
     var r = x.link(t, server_up, k.project.root) catch |e| {
         try x.stderr.print("zinc: the server at port {d} {s}\n", .{ t.port, whyNot(e) });
         return 1;
@@ -1674,6 +1675,20 @@ test "-p --allowed-tools: only these are offered and run, and they need no yes" 
     try rig.has(asked[asked.len - 1], "Created a, 1 line");
     try rig.has(asked[asked.len - 1], "This tool is not allowed in this run");
     try std.testing.expect(std.mem.indexOf(u8, got.err, "zinc: not done: search. It is not among --allowed-tools.\n") != null);
+}
+
+test "-p --no-tools: none is offered and none runs, whoever answers" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("chat/coder_test.zig");
+    var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    const a = ar.allocator();
+    var g: rig.Rig = undefined;
+    try g.init(&.{ "HTTP/1.1 200 OK\r\n\r\n{}", comptime rig.calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"1\\\"}" }}), rig.says("done") });
+    defer g.deinit();
+    _ = try projectRun(&g, a, .{ .no_tools = true }, "make a", null, .auto);
+    const asked = g.s.seen.items;
+    try std.testing.expect(std.mem.indexOf(u8, asked[asked.len - 2], "\"tools\":") == null);
+    try rig.has(asked[asked.len - 1], "This tool is not allowed in this run");
 }
 
 test "-p in a folder that is not there says so" {
