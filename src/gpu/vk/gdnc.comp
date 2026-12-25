@@ -85,28 +85,17 @@ void main() {
 #endif
 
 // grid (nv, 4): columns 32 BID.y.. of one head's state, through the chunks in order. Per
-// chunk four stages of 32 tokens (Q, Q, W, W), each two 64-wide half-passes over one
-// accumulator (so the 32 KB AMD limit holds): e^L Q S (into o), Delta = U - W S (into
-// U and sD), then S = e^L_end S + K^T (e^(L_end-L) Delta) from sD.
+// chunk four stages of 32 tokens (Q, Q, W, W): e^L Q S (into o), Delta = U - W S (into U and
+// sD), and after each W stage S = e^L_end S + K^T (e^(L_end-L) Delta) from sD. A warp takes 4 of a
+// stage's rows, or 16 of the state's, times the 32 columns: the rows of Q, W and K are the same for
+// all of it, so an AMD chip reads them with its scalar unit and only the state is shared memory.
 #ifdef K_k_gdn_state
 PC { ptr S_all, qkv; uint cd, key_dim; ptr scr, o_all; uint rep, nv, n; } p;
-shared float sS[128][32], sX[32][64], sD[32][33], sL[GC]; // 64-wide half-passes + main's Delta tile
-vec4 pf[2];
-// cols [skip, skip+64) of 32 rows (`stride` floats apart; rows from `valid` on are 0) into pf
-void gload(uint64_t src, uint64_t stride, int valid, uint skip) {
-    for (uint k = 0; k < 2; k++) {
-        uint e = TID.x + 256 * k, t = e / 16, d = (e % 16) * 4;
-        pf[k] = int(t) < valid ? F32x4(src + (t * stride + skip + d) * 4).v[0] : vec4(0.f);
-    }
-}
-void gput() {
-    for (uint k = 0; k < 2; k++) {
-        uint e = TID.x + 256 * k, r = e / 16, c = (e % 16) * 4;
-        sX[r][c] = pf[k].x, sX[r][c + 1] = pf[k].y, sX[r][c + 2] = pf[k].z, sX[r][c + 3] = pf[k].w;
-    }
-}
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Row { vec4 v[]; };
+shared float sS[128][32], sD[32][33], sL[GC];
 void main() {
-    uint h = BID.x, col = BID.y * 32, tid = TID.x, ln = tid & 31, w = tid >> 5, n = p.n, nv = p.nv;
+    uint h = BID.x, col = BID.y * 32, tid = TID.x, ln = tid & 31, n = p.n, nv = p.nv, cd = p.cd;
+    uint w = gl_SubgroupSize == 32u ? subgroupBroadcastFirst(tid >> 5) : tid >> 5;
     uint nch = (n + GC - 1) / GC, np = nch * GC;
     uint64_t W = p.scr + uint64_t(h) * np * 128 * 4, U = p.scr + (uint64_t(nv) + h) * np * 128 * 4;
     F32 Lg = F32(p.scr + (uint64_t(2) * nv * np * 128 + uint64_t(h) * np) * 4);
@@ -119,37 +108,26 @@ void main() {
         barrier();
         if (tid < GC) sL[tid] = Lg.v[t0 + tid];
         barrier();
-        // Q/W stages (main's order: Q stages 0-1 into o, W stages 2-3 into Delta, as in main):
-        // two 64-wide half-passes per stage into ONE accumulator, so the d order and the single
-        // U/o write match the 128-wide tile bit for bit. Then the K update from sD (main's tile).
         float ge = exp(sL[GC - 1]);
         for (uint st = 0; st < 4; st++) {
-            uint hf2 = st >= 2 ? st - 2 : st;
-            uint tc0 = hf2 * 32 + w * 4, tb = t0 + hf2 * 32;
+            uint tc0 = (st & 1u) * 32 + w * 4, tb = t0 + (st & 1u) * 32;
             float u[4], acc[4];
-            for (uint r = 0; r < 4; r++) {
+            uint64_t row[4];
+            [[unroll]] for (uint r = 0; r < 4; r++) {
                 acc[r] = 0.f;
                 if (st >= 2) u[r] = F32(U + (uint64_t(t0 + tc0 + r) * 128 + col + ln) * 4).v[0];
+                // (Q past the end: the last row again, not written)
+                row[r] = st >= 2 ? W + uint64_t(t0 + tc0 + r) * 128 * 4 : qg + uint64_t(min(t0 + tc0 + r, n - 1)) * cd * 4;
             }
-            for (uint pass = 0; pass < 2; pass++) {
-                uint skip = pass * 64;
-                barrier();
-                if (st >= 2) gload(W + uint64_t(tb) * 128 * 4, 128, 32, skip);
-                else gload(qg + uint64_t(tb) * p.cd * 4, p.cd, int(n) - int(tb), skip);
-                barrier();
-                gput();
-                barrier();
-                for (uint d = skip; d < skip + 64; d += 4) {
-                    float s0 = sS[d][ln], s1 = sS[d + 1][ln], s2v = sS[d + 2][ln], s3v = sS[d + 3][ln];
-                    for (uint r = 0; r < 4; r++) {
-                        acc[r] += sX[w * 4 + r][d - skip] * s0;
-                        acc[r] += sX[w * 4 + r][d - skip + 1] * s1;
-                        acc[r] += sX[w * 4 + r][d - skip + 2] * s2v;
-                        acc[r] += sX[w * 4 + r][d - skip + 3] * s3v;
-                    }
+            for (uint d = 0; d < 128; d += 16) { // (16 numbers of each row, then the sums)
+                vec4 x[4][4];
+                [[unroll]] for (uint r = 0; r < 4; r++) [[unroll]] for (uint e = 0; e < 4; e++) x[r][e] = Row(row[r]).v[d / 4 + e];
+                [[unroll]] for (uint e = 0; e < 16; e++) {
+                    float sd = sS[d + e][ln];
+                    [[unroll]] for (uint r = 0; r < 4; r++) acc[r] += x[r][e / 4][e % 4] * sd;
                 }
             }
-            for (uint r = 0; r < 4; r++) {
+            [[unroll]] for (uint r = 0; r < 4; r++) {
                 uint tc = tc0 + r, t = t0 + tc;
                 if (st < 2) {
                     if (t < n) F32(p.o_all + (uint64_t(t) * nv * 128 + h * 128 + col + ln) * 4).v[0] = exp(sL[tc]) * acc[r];
@@ -159,26 +137,24 @@ void main() {
                     sD[w * 4 + r][ln] = delta * exp(sL[GC - 1] - sL[tc]);
                 }
             }
-            if (st >= 2) { // this half's K update from sD (main's per-half reuse of the 32 rows):
-                // pass p's tile holds K dims [64p, 64p+64): warps 0..3 take pass 0, warps 4..7
-                // pass 1; dl = main's delta*sE (recomputed exp, same floats, same order)
-                if (st == 2) for (uint r = 0; r < 16; r++) s[r] = ge * sS[w * 16 + r][ln];
-                for (uint pass = 0; pass < 2; pass++) {
-                    uint skip = pass * 64;
-                    gload(kg + uint64_t(tb) * p.cd * 4, p.cd, int(n) - int(tb), skip);
-                    barrier();
-                    gput();
-                    barrier();
-                    if ((w >> 2) != pass) continue;
-                    for (uint t = 0; t < 32; t++) {
-                        float dl = sD[t][ln];
-                        for (uint q = 0; q < 16; q++) s[q] += sX[t][(w & 3) * 16 + q] * dl;
-                    }
+            if (st < 2) continue;
+            if (st == 2) [[unroll]] for (uint r = 0; r < 16; r++) s[r] = ge * sS[w * 16 + r][ln];
+            barrier();
+            for (uint t4 = 0; t4 < 32; t4 += 4) {
+                vec4 x[4][4];
+                [[unroll]] for (uint i = 0; i < 4; i++) {
+                    bool in_ = tb + t4 + i < n;
+                    Row k = Row(kg + (uint64_t(in_ ? tb + t4 + i : 0u) * cd + w * 16) * 4);
+                    [[unroll]] for (uint e = 0; e < 4; e++) x[i][e] = in_ ? k.v[e] : vec4(0.f);
+                }
+                [[unroll]] for (uint i = 0; i < 4; i++) {
+                    float dl = sD[t4 + i][ln];
+                    [[unroll]] for (uint q = 0; q < 16; q++) s[q] += x[i][q / 4][q % 4] * dl;
                 }
             }
+            barrier();
         }
-        barrier();
-        for (uint r = 0; r < 16; r++) sS[w * 16 + r][ln] = s[r];
+        [[unroll]] for (uint r = 0; r < 16; r++) sS[w * 16 + r][ln] = s[r];
     }
     barrier();
     for (uint e = tid; e < 128 * 32; e += 256) S.v[(e / 32) * 128 + e % 32] = sS[e / 32][e % 32];
