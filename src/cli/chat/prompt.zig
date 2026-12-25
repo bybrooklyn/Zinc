@@ -132,6 +132,10 @@ const tone = "Write dry and blunt: the outcome first, short, plain and honest, w
     // the model". Rules that are meant for code went into small talk)
     "\nSay \"you\" to the person, never \"the user\". What they tell you about themselves, their computer or what they want is so: no doubt, no lecture and no list of what you cannot verify, unless the work depends on it. What you say about code, tests and results you still check first.";
 
+/// What readers know a large model's text by (claudisms.ai). Not for Qwen4: it writes little of it, and reads
+/// each word of this on a small computer.
+const plain = "Write like a person who knows the work: no \"it's not X, it's Y\", \"honestly\" or \"worth noting\", no three things in a row for the sound, no bold word before every point, no more word about a mistake once it is put right, no closing line that sums up or offers more.";
+
 const talk = "\n\n" ++ tone ++
     \\
     \\- With a tool call: no text, or one sentence of at most 15 words with what you just found. "The parent class breaks it, not our patch." Never what you will do next, never your reasoning.
@@ -158,7 +162,7 @@ const far_talk =
     \\
     \\Before a task of more than a few steps, say in a sentence or two what you plan. While you work, put a short sentence beside a tool call when a new part of the work begins, the plan changes or something slow starts; the other calls need none. After a task: the result first, then what changed, how it was checked and what is left, in a few sentences. A question, an opinion or an explanation gets the room it needs.
     \\
-++ tone ++ " Use Markdown, without em dashes or en dashes. Name a place in the code as file:line.";
+++ tone ++ " " ++ plain ++ " Use Markdown, without em dashes or en dashes. Name a place in the code as file:line.";
 
 /// "Thursday, 24 December 2026".
 fn words(a: Allocator, d: Day) ![]const u8 {
@@ -192,7 +196,7 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
         try testing.expectEqual(!far, has(s, "ask_user"));
         try testing.expectEqual(!far, has(s, "read_file shows"));
         for ([_][]const u8{ "\u{2014}", "\u{2013}", "  " }) |x| try testing.expect(!has(s, x));
-        try testing.expect(s.len < system_note.len + if (far) @as(usize, 2400) else 5000); // (it is read at the start of each chat)
+        try testing.expect(s.len < system_note.len + if (far) @as(usize, 2700) else 5000); // (it is read at the start of each chat)
     };
 }
 
