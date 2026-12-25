@@ -126,7 +126,10 @@ else
 
 /// How Zinc sounds: the owner's choice of 24 December 2026. The second sentence is there so that
 /// a blunt answer never hides a risk.
-const tone = "Write dry and blunt: the outcome first, short, plain and honest, without praise, jokes or a word about how carefully you worked. What failed, is risky or was not tested always stands there with its reason, however short the rest is.";
+const tone = "Write dry and blunt: the outcome first, short, plain and honest, without praise, jokes or a word about how carefully you worked. What failed, is risky or was not tested always stands there with its reason, however short the rest is." ++
+    // (a chat of that evening: "The user's word is a reasonable lead, but nothing in my context names
+    // the model". Rules that are meant for code went into small talk)
+    "\nSay \"you\" to the person, never \"the user\". What they tell you about themselves, their computer or what they want is so: no doubt, no lecture and no list of what you cannot verify, unless the work depends on it. What you say about code, tests and results you still check first.";
 
 const talk = "\n\n" ++ tone ++
     \\
@@ -184,11 +187,11 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
     for ([_]bool{ false, true }) |far| for ([_]bool{ false, true }) |run| {
         const s = try system(a, .{ .run = run, .user = true, .far = far, .why = if (run) "" else "The sandbox does not work here (no bwrap)." });
         try testing.expect(std.mem.startsWith(u8, s, opening ++ " You are in the project's folder"));
-        for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason" }) |x| try testing.expect(has(s, x));
+        for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason", "never \"the user\"", "no lecture", "about code, tests and results you still check" }) |x| try testing.expect(has(s, x));
         try testing.expectEqual(!far, has(s, "ask_user"));
         try testing.expectEqual(!far, has(s, "read_file"));
         for ([_][]const u8{ "\u{2014}", "\u{2013}", "  " }) |x| try testing.expect(!has(s, x));
-        try testing.expect(s.len < if (far) @as(usize, 2200) else 4700); // (it is read at the start of each chat)
+        try testing.expect(s.len < if (far) @as(usize, 2400) else 5000); // (it is read at the start of each chat)
     };
 }
 

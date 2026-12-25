@@ -191,7 +191,8 @@ terminal's process, not in the server.
   about 4,400 characters: how to work, and the tools in the order of use. A provider's model gets about
   1,900: only what it cannot know (the day the chat began, the system), and nothing that stands in a tool's
   description. Both say how Zinc sounds, dry and blunt, and that what failed, is risky or was not tested is
-  said all the same. A path is in them only where the folder is no project. The text and the tools stay the same for the whole chat: another word
+  said all the same; and that a person is "you", whose word on themselves, their computer and their wishes
+  is taken without a lecture, while facts about code, tests and results are checked first. A path is in them only where the folder is no project. The text and the tools stay the same for the whole chat: another word
   costs a provider's model its cache, and Claude Opus 5.6 refuses its own signed thinking then. Where no command can run, that is the second sentence, with the
   reason, and that no build or test can be claimed. Ahead of instruction files and skills stands which of
   Claude Code's tool names is which here.
