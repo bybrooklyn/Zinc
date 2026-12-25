@@ -3309,6 +3309,10 @@ test "every Vulkan kernel has its PTX twin's parameter sizes" {
             "mm_q8q8"
         else if (std.mem.startsWith(u8, name, "k_xpf_gu4_res"))
             "k_xpf_gu_res"
+        else if (std.mem.startsWith(u8, name, "k_xpf_gu_mix"))
+            "k_xpf_gu_mix80"
+        else if (std.mem.startsWith(u8, name, "k_xpf_dn_mix"))
+            "k_xpf_dn_mix80"
         else if (std.mem.eql(u8, name, "k_xpf_dn_res_tcf"))
             "k_xpf_dn_res"
         else if (std.mem.eql(u8, name, "mm_bf16_tcf"))
@@ -3317,7 +3321,7 @@ test "every Vulkan kernel has its PTX twin's parameter sizes" {
             "mm_q8q8"
         else
             name;
-        const want = ptxParams(ptx, twin_name) orelse ptxParams(ptx80, twin_name) orelse ptxParams(@import("gpu_mix.zig").ptx, twin_name) orelse
+        const want = ptxParams(ptx, twin_name) orelse ptxParams(ptx80, twin_name) orelse ptxParams(@import("gpu_mix.zig").ptx, twin_name) orelse ptxParams(@import("gpu_mix.zig").ptx80, twin_name) orelse
             (if (std.mem.endsWith(u8, twin_name, "_tc")) ptxParams(ptx, twin_name[0 .. twin_name.len - 3]) else null) orelse
             (if (std.mem.endsWith(u8, twin_name, "_tc64")) ptxParams(ptx, twin_name[0 .. twin_name.len - 5]) else null) orelse
             (if (std.mem.eql(u8, name, "k_topconf") or std.mem.eql(u8, name, "mm_q8q8_tck") or std.mem.eql(u8, name, "k_ksum")) continue else null) orelse // (Vulkan only)

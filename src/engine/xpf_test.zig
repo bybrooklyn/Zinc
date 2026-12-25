@@ -1,6 +1,7 @@
 //! Streamed prefill experts (xpf.zig) against the CPU's bitplane kernels, small shapes.
 const std = @import("std");
 const testing = std.testing;
+const hal = @import("../gpu/hal.zig");
 const bpx = @import("bpx.zig");
 const rot = @import("rot.zig");
 const moe = @import("moe.zig");
@@ -982,7 +983,7 @@ test "Q4/Q6/TCQ4 gate_up and down stream by default as the CPU's, resident bit f
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
-    if (!gpu.hasTc() or gpu.mod80 == null) return error.SkipZigTest; // the sm_80 kernels only
+    if (!hal.vulkan() and (!gpu.hasTc() or gpu.mod80 == null)) return error.SkipZigTest; // the sm_80 kernels, or Vulkan's
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -993,8 +994,9 @@ test "Q4/Q6/TCQ4 gate_up and down stream by default as the CPU's, resident bit f
     const pairs = [_]?[2]bpx.Kind{ .{ .q4, .q6 }, .{ .q4, .q4 }, .{ .q6, .q4 }, .{ .q6, .q6 }, .{ .bp3, .q6 }, .{ .tcq4, .tcq4 }, .{ .tcq4, .q6 }, .{ .tcq3r, .tcq3r }, .{ .tcq3r, .tcq4 }, null }; // null: tcq3r and tcq4 experts in each layer
     for (pairs) |pair| {
         const f: [2]bpx.Kind = pair orelse .{ .tcq4, .tcq4 }; // (null: the larger, a slot's size)
+        if (hal.vulkan() and !(f[0].rowTrellis() and f[1].rowTrellis())) continue; // (Vulkan streams the trellises only)
         const r = if (pair == null) try rigMixed(a, rnd) else try rigOf(a, rnd, f[0], f[1]);
-        try testing.expect((try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .q46 = false })) == null);
+        if (!hal.vulkan()) try testing.expect((try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .q46 = false })) == null);
         for ([_]f32{ 0, 0.25 }) |cpu| {
             const x = (try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .cpu = cpu, .mb = 64 })).?;
             defer x.deinit();
@@ -1039,7 +1041,7 @@ test "a streamer of tcq3r and tcq4 experts: held experts copy from the cache, a 
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
-    if (!gpu.hasTc() or gpu.mod80 == null) return error.SkipZigTest; // the sm_80 kernels only
+    if (!hal.vulkan() and (!gpu.hasTc() or gpu.mod80 == null)) return error.SkipZigTest; // the sm_80 kernels, or Vulkan's
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1089,7 +1091,6 @@ fn heldCase(gpa: std.mem.Allocator, gpu: *Gpu, a: std.mem.Allocator, r: Rig, c: 
 
 test "resident Q4 gate_up experts run on Vulkan's GPU prefill, as the CPU within rounding; never streamed" {
     const gpa = testing.allocator;
-    const hal = @import("../gpu/hal.zig");
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
     var arena = std.heap.ArenaAllocator.init(gpa);

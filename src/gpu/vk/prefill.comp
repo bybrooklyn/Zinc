@@ -193,6 +193,14 @@ void main() {
 // A work item (expert in the piece, first slot, slot count) is up to 32 of one expert's
 // slots; a workgroup does 64 rows of one item. Codes go in as 2c - (L-1) with half the scale.
 // RES: experts resident in VRAM, slot_stride apart; GU4: Q4 gate_up (else BP3).
+// MIX: trellis experts (matvec_mix80.cu), streamed or resident, each in its own format. A work item is then x the
+// expert's place | gate_up is tcq4 << 31 | down is << 30, y its first slot, z slots (at most 32) | down's first tile
+// << 8, w gate_up's (128-byte units), and slot_stride is between two experts' scales.
+#ifdef MIX
+#define RES
+#include "trellis.glsl"
+bool four; // this item is tcq4 (else tcq3r)
+#endif
 #if defined(K_k_xpf_gu) || defined(K_k_xpf_dn)
 #ifdef K_k_xpf_gu
 #ifdef RES
@@ -200,7 +208,9 @@ PC { ptr w, sc, work, xq, xs, order; uint k; ptr out_; uint rows, cols; uint64_t
 #else
 PC { ptr w, sc, work, xq, xs, order; uint k; ptr out_; uint rows, cols; } p;
 #endif
-#ifdef GU4
+#ifdef MIX
+#define TB (four ? 512u : 384u)
+#elif defined(GU4)
 #define BP3 false
 #define TB 512u
 #else
@@ -213,15 +223,24 @@ PC { ptr w, sc, work, xq, xs, out_; uint rows, cols; uint64_t slot_stride; } p;
 #else
 PC { ptr w, sc, work, xq, xs, out_; uint rows, cols; } p;
 #endif
+#ifdef MIX
+#define TB (four ? 512u : 384u)
+#else
 #define BP3 false
 #define TB 512u
 #endif
+#endif
 #define XS 36 // words a row (144 bytes)
 #ifdef COOP
-shared uint raw[8 * 512 / 4], sW[64 * XS], sX[64 * XS];
+#ifdef MIX
+#define TN 32u // (shared memory holds no more beside the levels' table)
+#else
+#define TN 64u
+#endif
+shared uint raw[8 * 512 / 4], sW[64 * XS], sX[TN * XS];
 shared int sC[8 * 16 * 16]; // per-subgroup 16x16 int32 sums, [token][row]
-shared float sws[64], sxs[128];
-shared uint srow[64];
+shared float sws[64], sxs[2 * TN];
+shared uint srow[TN];
 #else
 shared uint raw[8 * 512 / 4], sW[64 * XS], sX[32 * XS];
 shared float sws[64], sxs[64];
@@ -233,6 +252,40 @@ uint nib4(uint b, uint h, uint s) { return (((b >> (4u * h)) & 0xfu) * (0x002040
 uint vsub4(uint a, uint b) { return ((a | 0x80808080u) - (b & 0x7f7f7f7fu)) ^ ((a ^ ~b) & 0x80808080u); }
 ivec4 ld4(bool x, uint o) { return x ? ivec4(sX[o], sX[o + 1], sX[o + 2], sX[o + 3]) : ivec4(sW[o], sW[o + 1], sW[o + 2], sW[o + 3]); }
 
+#ifdef MIX
+shared uint swu[64]; // the scales as they are: a tcq3r row's path begins in its scale's spare bits
+shared float half_[64]; // [token][half]: tcq3r's levels are half a step up, so half the sum of the token's 64 columns goes on top
+float scaleOf(uint sc) { return hf(four ? sc : sc & 0x7FE0u); }
+void unpackRawToSW(uint tid) {
+    if (four) { // an invocation four steps (8 columns) of a row at a time
+        for (uint i = tid; i < 64u * 16u; i += 256u) {
+            uint r = i >> 4, j = i & 15u, v = (r >> 3) * 128u + (r & 7u), lo, hi;
+            dec4(raw[v + j * 8u], raw[v + ((j + 15u) & 15u) * 8u], lo, hi);
+            sW[r * XS + j * 2u] = lo, sW[r * XS + j * 2u + 1u] = hi;
+        }
+    } else { // 32 columns of a row
+        uint r = tid >> 2, U = tid & 3u, v = (r >> 3) * 96u + (r & 7u), d[8];
+        dec3(raw[v + 24u * U], raw[v + 24u * U + 8u], raw[v + 24u * U + 16u], U != 0u ? raw[v + 24u * U - 24u] : start3(swu[r]), d);
+        [[unroll]] for (uint e = 0u; e < 8u; e++) sW[r * XS + U * 8u + e] = d[e];
+    }
+    uint j = tid >> 2; // token * 2 + half
+    int q = 0;
+    if (!four) {
+        uint o = (j >> 1) * XS + (j & 1u) * 16u + (tid & 3u) * 4u;
+        q = dp4a(0x01010101, int(sX[o]), dp4a(0x01010101, int(sX[o + 1u]), dp4a(0x01010101, int(sX[o + 2u]), dp4a(0x01010101, int(sX[o + 3u]), 0))));
+        q = subgroupClusteredAdd(q, 4u);
+    }
+    if ((tid & 3u) == 0u) half_[j] = 0.5f * float(q);
+}
+#define WS uint
+#define WS_OF(u) (u)
+#define PUT_WS(i, v) (sws[i] = scaleOf(v), swu[i] = (v))
+#define PLUS(j) + half_[j]
+#else
+#define WS float
+#define WS_OF(u) (0.5f * hf(u))
+#define PUT_WS(i, v) (sws[i] = (v))
+#define PLUS(j)
 void unpackRawToSW(uint tid) {
     for (uint i = tid; i < 64u * 16u; i += 256u) {
         uint r = i >> 4, s = i & 15u, rt = r >> 3, rr = r & 7u, lo, hi;
@@ -252,23 +305,38 @@ void unpackRawToSW(uint tid) {
         sW[r * XS + s * 2u] = lo, sW[r * XS + s * 2u + 1u] = hi;
     }
 }
+#endif
 
 void main() {
     uvec4 it = U32x4(p.work).v[BID.y];
     uint tid = TID.x, rows = p.rows, cols = p.cols, ng = cols / 128u, rt0 = BID.x * 8u;
-#ifdef RES
+#ifdef MIX
+#ifdef K_k_xpf_gu
+    four = (it.x >> 31) != 0u;
+    uint64_t m = p.w + uint64_t(it.w) * 128ul, ms = p.sc + uint64_t(it.x & 0xffffu) * p.slot_stride;
+#else
+    four = ((it.x >> 30) & 1u) != 0u;
+    uint64_t m = p.w + uint64_t(it.z >> 8) * 128ul, ms = p.sc + uint64_t(it.x & 0xffffu) * p.slot_stride;
+#endif
+    it.z &= 255u;
+    makeLut(four ? 14u : 13u);
+#elif defined(RES)
     uint64_t m = p.w + uint64_t(it.x) * p.slot_stride, ms = p.sc + uint64_t(it.x) * p.slot_stride;
 #else
     uint64_t m = p.w + uint64_t(it.x) * (rows / 8u) * ng * TB, ms = p.sc + uint64_t(it.x) * rows * ng * 2ul;
 #endif
 #ifdef COOP
 #ifdef K_k_xpf_gu
-    if (tid < 64u) srow[tid] = tid < it.z ? (p.order != 0ul ? U32(p.order).v[it.y + tid] / p.k : it.y + tid) : 0xffffffffu;
+    if (tid < TN) srow[tid] = tid < it.z ? (p.order != 0ul ? U32(p.order).v[it.y + tid] / p.k : it.y + tid) : 0xffffffffu;
 #else
-    if (tid < 64u) srow[tid] = tid < it.z ? it.y + tid : 0xffffffffu;
+    if (tid < TN) srow[tid] = tid < it.z ? it.y + tid : 0xffffffffu;
 #endif
     barrier();
+#ifdef MIX
+    const bool has2 = false;
+#else
     bool has2 = it.z > 32u;
+#endif
     uint sg = tid >> 5, lane = tid & 31u, ro = 16u * (sg & 3u), to = 16u * (sg >> 2), cb = sg * 256u;
     uint r_loc = lane & 15u, t_half = (lane >> 4) * 8u;
     precise float acc0[8], acc1[8];
@@ -277,9 +345,9 @@ void main() {
         acc1[q] = 0.f;
     }
     uint xt = tid >> 3, xc = tid & 7u;
-    uint sr0 = srow[xt], sr1 = has2 ? srow[xt + 32u] : 0xffffffffu;
+    uint sr0 = srow[xt], sr1 = has2 ? srow[TN - 32u + xt] : 0xffffffffu;
     uint sx_t = (tid - 64u) >> 1, sx_h = (tid - 64u) & 1u;
-    uint sx_r = (tid >= 64u && tid < 192u) ? srow[sx_t] : 0xffffffffu;
+    uint sx_r = (tid >= 64u && tid < 64u + 2u * TN) ? srow[sx_t] : 0xffffffffu;
 
     // Load g = 0 into raw, sX, sws, sxs, then unpack into sW
     if (tid < 8u * TB / 16u) {
@@ -298,8 +366,8 @@ void main() {
         }
     }
     if (tid < 64u) {
-        sws[tid] = 0.5f * hf(uint(U16(ms + (uint64_t(rt0 + (tid >> 3)) * ng * 8u + (tid & 7u)) * 2ul).v[0]));
-    } else if (tid < 192u) {
+        PUT_WS(tid, WS_OF(uint(U16(ms + (uint64_t(rt0 + (tid >> 3)) * ng * 8u + (tid & 7u)) * 2ul).v[0])));
+    } else if (tid < 64u + 2u * TN) {
         sxs[tid - 64u] = sx_r != 0xffffffffu ? F32(p.xs + (uint64_t(sx_r) * (cols / 64u) + sx_h) * 4ul).v[0] : 0.f;
     }
     barrier();
@@ -308,7 +376,8 @@ void main() {
 
     for (uint g = 0u; g < ng; g++) {
         uvec4 vrw = uvec4(0u), nx0 = uvec4(0u), nx1 = uvec4(0u);
-        float nws = 0.f, nxs = 0.f;
+        WS nws = WS(0);
+        float nxs = 0.f;
         uint gn = g + 1u;
         if (gn < ng) {
             // Issue next group's global loads into registers before MMA so DRAM latency overlaps tensor ops
@@ -318,8 +387,8 @@ void main() {
             }
             if (sr0 != 0xffffffffu) nx0 = U32x4(p.xq + uint64_t(sr0) * cols + gn * 128u + xc * 16u).v[0];
             if (has2 && sr1 != 0xffffffffu) nx1 = U32x4(p.xq + uint64_t(sr1) * cols + gn * 128u + xc * 16u).v[0];
-            if (tid < 64u) nws = 0.5f * hf(uint(U16(ms + ((uint64_t(rt0 + (tid >> 3)) * ng + gn) * 8u + (tid & 7u)) * 2ul).v[0]));
-            else if (tid < 192u && sx_r != 0xffffffffu) nxs = F32(p.xs + (uint64_t(sx_r) * (cols / 64u) + gn * 2u + sx_h) * 4ul).v[0];
+            if (tid < 64u) nws = WS_OF(uint(U16(ms + ((uint64_t(rt0 + (tid >> 3)) * ng + gn) * 8u + (tid & 7u)) * 2ul).v[0]));
+            else if (tid < 64u + 2u * TN && sx_r != 0xffffffffu) nxs = F32(p.xs + (uint64_t(sx_r) * (cols / 64u) + gn * 2u + sx_h) * 4ul).v[0];
         }
 
         float ws = sws[ro + r_loc];
@@ -344,7 +413,7 @@ void main() {
             subgroupBarrier();
             [[unroll]] for (uint q = 0u; q < 8u; q++) {
                 uint tl = t_half + q;
-                acc0[q] += float(sC[cb + tl * 16u + r_loc]) * ws * sxs[(to + tl) * 2u + h];
+                acc0[q] += (float(sC[cb + tl * 16u + r_loc]) PLUS((to + tl) * 2u + h)) * ws * sxs[(to + tl) * 2u + h];
             }
             subgroupBarrier();
             if (has2) {
@@ -370,8 +439,11 @@ void main() {
                 uint o1 = (xt + 32u) * XS + xc * 4u;
                 sX[o1] = nx1.x, sX[o1 + 1u] = nx1.y, sX[o1 + 2u] = nx1.z, sX[o1 + 3u] = nx1.w;
             }
-            if (tid < 64u) sws[tid] = nws;
-            else if (tid < 192u) sxs[tid - 64u] = nxs;
+            if (tid < 64u) PUT_WS(tid, nws);
+            else if (tid < 64u + 2u * TN) sxs[tid - 64u] = nxs;
+#ifdef MIX
+            barrier(); // (the path's first bits and the tokens' sums are read next)
+#endif
             unpackRawToSW(tid);
             barrier();
         }
@@ -411,7 +483,7 @@ void main() {
             sX[t * XS + c * 4u] = v.x, sX[t * XS + c * 4u + 1u] = v.y, sX[t * XS + c * 4u + 2u] = v.z, sX[t * XS + c * 4u + 3u] = v.w;
         }
         if (tid < 64u) {
-            sws[tid] = 0.5f * hf(uint(U16(ms + ((uint64_t(rt0 + (tid >> 3)) * ng + g) * 8u + (tid & 7u)) * 2ul).v[0]));
+            PUT_WS(tid, WS_OF(uint(U16(ms + ((uint64_t(rt0 + (tid >> 3)) * ng + g) * 8u + (tid & 7u)) * 2ul).v[0])));
         } else if (tid < 128u) {
             uint j = tid - 64u, t = j >> 1;
             sxs[j] = srow[t] != 0xffffffffu ? F32(p.xs + (uint64_t(srow[t]) * (cols / 64u) + g * 2u + (j & 1u)) * 4ul).v[0] : 0.f;
@@ -432,7 +504,7 @@ void main() {
                 }
             }
             for (uint r = 0u; r < 2u; r++)
-                for (uint q = 0u; q < 4u; q++) acc[r][q] += float(ai[r][q]) * sws[tr + 32u * r] * sxs[(tt + 8u * q) * 2u + h];
+                for (uint q = 0u; q < 4u; q++) acc[r][q] += (float(ai[r][q]) PLUS((tt + 8u * q) * 2u + h)) * sws[tr + 32u * r] * sxs[(tt + 8u * q) * 2u + h];
         }
         barrier();
     }

@@ -6,7 +6,7 @@ const B = hal.Backend;
 const Gpu = @import("gpu.zig").Gpu;
 
 pub const ptx: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix.ptx");
-const ptx80: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix80.ptx");
+pub const ptx80: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix80.ptx");
 const ptx61: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix_sm61.ptx");
 
 /// Kernel `name` of the module, or null: neither CUDA nor Vulkan, or the driver refused it.
@@ -25,8 +25,18 @@ pub fn func(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
     return try gpu.funcOf(gpu.mod_mix, gpu.src_mix, name);
 }
 
+/// Prefill's two kernels over trellis experts (gate_up, down), or null: CUDA below compute 8.0, or refused.
+pub fn prompt(gpu: *Gpu) !?[2]hal.Func {
+    if (hal.metal or hal.hip) return null;
+    if (hal.vulkan()) { // prefill.comp's, on cooperative matrices where the card has them
+        const tc = gpu.hasTc() and !@import("gpu.zig").tc_off;
+        return .{ gpu.func(if (tc) "k_xpf_gu_mix_tc" else "k_xpf_gu_mix") catch return null, gpu.func(if (tc) "k_xpf_dn_mix_tc" else "k_xpf_dn_mix") catch return null };
+    }
+    return .{ try func80(gpu, "k_xpf_gu_mix80") orelse return null, try func80(gpu, "k_xpf_dn_mix80") orelse return null };
+}
+
 /// Kernel `name` of matvec_mix80.cu (prefill on the tensor cores), or null: below compute 8.0, or refused.
-pub fn func80(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
+fn func80(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
     if (gpu.mod80 == null) return null; // (its checks: compute 8.0, ZINC_PTX)
     if (gpu.mod_mix80 == null) {
         if (gpu.mix80_tried) return null;
