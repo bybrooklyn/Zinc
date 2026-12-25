@@ -585,6 +585,10 @@ pub fn logitsOut() ?[:0]const u8 {
     return read("ZINC_LOGITS_OUT", ?[:0]const u8, ownedString);
 }
 
+pub fn topOut() ?[:0]const u8 {
+    return read("ZINC_TOP_OUT", ?[:0]const u8, ownedString);
+}
+
 pub fn routeTrace() ?[:0]const u8 {
     return read("ZINC_ROUTE_TRACE", ?[:0]const u8, ownedString);
 }
