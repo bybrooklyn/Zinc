@@ -615,6 +615,57 @@ test "a turn that ends with no reply to its calls: the ids hold their results, n
     }
 }
 
+test "however a turn ends on calls that nobody here answers, its ids hold a result for each" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tok = try fixture.tokenizer(testing.allocator);
+    defer tok.deinit();
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    try setup(&reg);
+    const tenv: tool.Env = .{};
+    const mine = "<tool_call>\n<function=mine>\n</function>\n</tool_call>";
+    const bad = "<tool_call>\n<function=reed_file>\n</function>\n</tool_call>";
+    const half = "<tool_call>\n<function=read_file>\n<parameter=path>\n";
+    const offered = try std.json.parseFromSliceLeaky(std.json.Value, a, "[{\"type\":\"function\",\"function\":{\"name\":\"mine\"}}]", .{});
+    const waits = "Not run: this reply also held a call the client must answer first.";
+    const unknown = "no tool named 'reed_file'";
+    // `kept`: the reply as it stands in the ids; `texts`: one result for each call that is not the client's
+    const cases = [_]struct { reply: []const u8, kept: ?[]const u8 = null, harness: bool = false, cut: bool = false, last: bool = false, texts: []const []const u8, client: usize = 0, ahead: bool = false }{
+        // the client's call alone: it answers, so nothing is added
+        .{ .reply = mine, .texts = &.{}, .client = 1 },
+        // one of ours beside it, also with a call that the cut left open
+        .{ .reply = call_rf ++ mine, .texts = &.{waits}, .client = 1 },
+        .{ .reply = call_rf ++ mine ++ half, .kept = call_rf ++ mine, .cut = true, .texts = &.{waits}, .client = 1, .ahead = true },
+        // a call of a tool that is not there, beside the client's
+        .{ .reply = bad ++ mine, .harness = true, .texts = &.{unknown}, .client = 1 },
+        // the same alone, at the step limit and in a cut reply
+        .{ .reply = bad, .harness = true, .last = true, .texts = &.{unknown} },
+        .{ .reply = bad ++ half, .kept = bad, .harness = true, .cut = true, .texts = &.{unknown}, .ahead = true },
+    };
+    for (cases, 0..) |c, i| for ([_]bool{ false, true }) |thinking| {
+        errdefer std.debug.print("case {d}, thinking {}\n", .{ i, thinking });
+        const prompt = try tok.encode(a, "hi");
+        var script: Script = .{ .tok = &tok, .replies = &.{c.reply}, .truncated = c.cut };
+        var ev: Events = .{ .a = a };
+        var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &script, .step = Script.step }, .reg = &reg, .tenv = &tenv, .harness = c.harness, .max_steps = if (c.last) 1 else 4 }, .{ .prompt = prompt, .thinking = thinking, .tools = if (c.harness) offered else null }, .{ .ctx = &ev, .f = Events.f });
+        defer o.deinit();
+        try testing.expectEqual(@as(usize, 1), script.prompts.items.len); // nothing generated after
+        try testing.expectEqual(c.client, o.client_calls.len);
+        try testing.expectEqualStrings(if (c.client > 0) "tool_calls" else "length", o.finish());
+        const ids = try tok.decode(a, o.ids[prompt.len..]);
+        const kept = c.kept orelse c.reply;
+        try testing.expect(std.mem.startsWith(u8, ids, kept));
+        try testing.expectEqual(c.texts.len, std.mem.count(u8, ids, "<|im_start|>tool\n"));
+        var at = kept.len;
+        for (c.texts) |x| at = std.mem.indexOfPos(u8, ids, at, x) orelse return error.TestExpectedEqual;
+        try testing.expect(std.mem.endsWith(u8, ids, if (c.texts.len > 0) "\n<|im_end|>\n<|im_start|>assistant\n<think></think>" else kept));
+        try testing.expectEqual(c.texts.len > 0, o.ids_steps);
+        try testing.expectEqual(c.ahead, o.kv_ahead);
+    };
+}
+
 test "answer now during a tool round cancels the call (pairing kept) and an answer follows" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1690,7 +1741,7 @@ test "a cut reply's repeated calls and a doom stop: the ids answer every call th
         var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &script, .step = Script.step }, .reg = &reg, .tenv = &tenv, .max_steps = 6, .doom_guard = true }, .{ .prompt = prompt, .thinking = true }, .{ .ctx = &ev, .f = Events.f });
         defer o.deinit();
         try testing.expectEqual(@as(usize, 3), o.steps.len);
-        try testing.expect(o.ids_steps);
+        try testing.expect(o.ids_steps and !o.kv_ahead);
         const ids = try tok.decode(a, o.ids[prompt.len..]);
         try testing.expectEqual(@as(usize, 3), std.mem.count(u8, ids, "<tool_call>"));
         try testing.expectEqual(@as(usize, 3), std.mem.count(u8, ids, "<|im_start|>tool\n"));

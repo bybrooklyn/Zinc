@@ -299,6 +299,17 @@ pub const Outcome = struct {
         return false;
     }
 
+    /// The turn ends on calls that nothing answers any more: its ids are the reply `r` after
+    /// `before`, without a call that the cut left open, then `tail` (each call's result) and an
+    /// empty answer.
+    fn close(o: *Outcome, tok: *const bpe.Tokenizer, thinking: bool, before: []const u32, r: StepOut, tail: []const u32) !void {
+        const keep = beforeOpenCall(tok, r);
+        o.kv_ahead = keep < r.ids.len;
+        o.ids_steps = true;
+        const a = o.arena.allocator();
+        o.ids = try closeThink(a, tok, thinking, try std.mem.concat(a, u32, &.{ before, r.ids[0..keep], tail }));
+    }
+
     pub fn deinit(o: *Outcome) void {
         if (o.alone.len > 0) hosts.forget(o.alone);
         o.arena.deinit();
@@ -602,25 +613,16 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             if (!real_client) {
                 var segs0: std.ArrayList(Seg) = .empty;
                 try segs0.append(a, .{ .text = "<|im_end|>\n", .special = true });
-                for (client.items) |c| {
-                    try segs0.append(a, .{ .text = "<|im_start|>tool\n", .special = true });
-                    try segs0.append(a, .{ .text = c.arguments, .special = false });
-                    try segs0.append(a, .{ .text = "\n<|im_end|>\n", .special = true });
-                }
-                try segs0.append(a, .{ .text = if (turn.thinking) "<|im_start|>assistant\n<think>" else "<|im_start|>assistant\n<think></think>", .special = true });
+                for (client.items) |c| try toolTurn(a, &segs0, c.arguments);
+                const tail0 = try answerTurn(a, env.tok, turn.thinking, &segs0);
                 // Nothing can answer them after this step (the limit, a truncated
                 // reply, answer-now): close the turn with the errors in the ids,
                 // as the below path does for calls that ran. No client call goes out.
                 if (cut != null or r.truncated) {
-                    o.ids_steps = true;
-                    const keep = beforeOpenCall(env.tok, r);
-                    o.kv_ahead = true; // the stored ids end in the error tail, not the session's: prime back next turn
-                    const tail0 = try env.tok.encodeSegments(a, segs0.items);
-                    o.ids = try closeThink(a, env.tok, turn.thinking, try std.mem.concat(a, u32, &.{ ids_before, r.ids[0..keep], tail0 }));
+                    try o.close(env.tok, turn.thinking, ids_before, r, tail0);
                     if (cut == .limit) o.truncated = true;
                     break;
                 }
-                const tail0 = try env.tok.encodeSegments(a, segs0.items);
                 o.ids_steps = true;
                 ids = try std.mem.concat(a, u32, &.{ history, tail0 });
                 continue;
@@ -651,23 +653,9 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             if (dropped_text != null or builtin.items.len > 0) {
                 var segs0: std.ArrayList(Seg) = .empty;
                 try segs0.append(a, .{ .text = "<|im_end|>\n", .special = true });
-                for (builtin.items) |p| {
-                    try segs0.append(a, .{ .text = "<|im_start|>tool\n", .special = true });
-                    try segs0.append(a, .{ .text = "Not run: this reply also held a call the client must answer first. Call it again if you still need it.", .special = false });
-                    try segs0.append(a, .{ .text = "\n<|im_end|>\n", .special = true });
-                    _ = p;
-                }
-                if (dropped_text) |dt| {
-                    try segs0.append(a, .{ .text = "<|im_start|>tool\n", .special = true });
-                    try segs0.append(a, .{ .text = dt, .special = false });
-                    try segs0.append(a, .{ .text = "\n<|im_end|>\n", .special = true });
-                }
-                try segs0.append(a, .{ .text = if (turn.thinking) "<|im_start|>assistant\n<think>" else "<|im_start|>assistant\n<think></think>", .special = true });
-                o.ids_steps = true;
-                const keep = beforeOpenCall(env.tok, r);
-                o.kv_ahead = keep < r.ids.len;
-                const tail0 = try env.tok.encodeSegments(a, segs0.items);
-                o.ids = try closeThink(a, env.tok, turn.thinking, try std.mem.concat(a, u32, &.{ ids_before, r.ids[0..keep], tail0 }));
+                for (builtin.items) |_| try toolTurn(a, &segs0, "Not run: this reply also held a call the client must answer first. Call it again if you still need it.");
+                if (dropped_text) |dt| try toolTurn(a, &segs0, dt);
+                try o.close(env.tok, turn.thinking, ids_before, r, try answerTurn(a, env.tok, turn.thinking, &segs0));
             }
             break;
         }
@@ -699,9 +687,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             if (repeat.items[ci]) {
                 // a repeat of an earlier call in this cut reply: not run and no card, but a
                 // tool turn, so the ids answer every call they hold
-                try segs.append(a, .{ .text = "<|im_start|>tool\n", .special = true });
-                try segs.append(a, .{ .text = Cut.repeat.text(), .special = false });
-                try segs.append(a, .{ .text = "\n<|im_end|>\n", .special = true });
+                try toolTurn(a, &segs, Cut.repeat.text());
                 continue;
             }
             const s = if (serial) blk: {
@@ -724,7 +710,6 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 freeStreamers(&pending);
                 return e;
             };
-            try segs.append(a, .{ .text = "<|im_start|>tool\n", .special = true });
             // answer-now cancels must not count toward the doom streak (they never ran)
             const doom = cut == null and !s.step.ok and std.mem.eql(u8, p.name, doom_name) and std.mem.eql(u8, p.arguments, doom_args);
             if (cut != null) {
@@ -744,16 +729,13 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 try sink.send(.{ .zinc = try std.fmt.allocPrint(a, "{{\"type\":\"doom_loop\",\"name\":\"{s}\"}}", .{p.name}) });
                 doomed = true;
             }
-            try segs.append(a, .{ .text = s.text, .special = false });
-            try segs.append(a, .{ .text = "\n<|im_end|>\n", .special = true });
+            try toolTurn(a, &segs, s.text);
             if (doomed) {
                 // the rest of the round keeps its tool turns too: a parallel round's calls ran,
                 // a serial round's are not run
                 for (builtin.items[ci + 1 ..], repeat.items[ci + 1 ..], ci + 1..) |q, rep, cj| {
                     if (rep) {
-                        try segs.append(a, .{ .text = "<|im_start|>tool\n", .special = true });
-                        try segs.append(a, .{ .text = Cut.repeat.text(), .special = false });
-                        try segs.append(a, .{ .text = "\n<|im_end|>\n", .special = true });
+                        try toolTurn(a, &segs, Cut.repeat.text());
                         continue;
                     }
                     const c = if (serial) try cancelledStep(o, sink, null, q.name, q.arguments, .doom) else called[cj];
@@ -761,9 +743,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                     st.round = n;
                     try steps.append(a, st);
                     try sink.send(.{ .step = st });
-                    try segs.append(a, .{ .text = "<|im_start|>tool\n", .special = true });
-                    try segs.append(a, .{ .text = c.text, .special = false });
-                    try segs.append(a, .{ .text = "\n<|im_end|>\n", .special = true });
+                    try toolTurn(a, &segs, c.text);
                 }
                 break;
             }
@@ -772,12 +752,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
         if (env.rounds and !any_repeat) try sendRound(a, sink, builtin.items[0..ran], places.items[0..ran], called[0..ran], false);
         if (doomed) {
             // the same clean end as a stop: every call answered, an empty answer, then the note
-            try segs.append(a, .{ .text = if (turn.thinking) "<|im_start|>assistant\n<think>" else "<|im_start|>assistant\n<think></think>", .special = true });
-            const tail = try env.tok.encodeSegments(a, segs.items);
-            o.ids_steps = true;
-            const keep = beforeOpenCall(env.tok, r);
-            o.kv_ahead = keep < r.ids.len;
-            o.ids = try closeThink(a, env.tok, turn.thinking, try std.mem.concat(a, u32, &.{ ids_before, r.ids[0..keep], tail }));
+            try o.close(env.tok, turn.thinking, ids_before, r, try answerTurn(a, env.tok, turn.thinking, &segs));
             // through the tee: content, this round's part (what a stored conversation keeps) and out
             try sink.send(.{ .content = repeat_guard.doom_note });
             o.ids = try std.mem.concat(a, u32, &.{ o.ids, try env.tok.encode(a, repeat_guard.doom_note) });
@@ -788,23 +763,16 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             o.round.execute_ns += d;
             o.round.execute_ms += @as(f64, @floatFromInt(d)) / std.time.ns_per_ms;
         }
-        if (dropped_text) |dt| {
-            try segs.append(a, .{ .text = "<|im_start|>tool\n", .special = true });
-            try segs.append(a, .{ .text = dt, .special = false });
-            try segs.append(a, .{ .text = "\n<|im_end|>\n", .special = true });
-        }
+        if (dropped_text) |dt| try toolTurn(a, &segs, dt);
         const t_prefill = nowNs();
-        try segs.append(a, .{ .text = if (turn.thinking) "<|im_start|>assistant\n<think>" else "<|im_start|>assistant\n<think></think>", .special = true });
-        const tail = try env.tok.encodeSegments(a, segs.items);
+        const tail = try answerTurn(a, env.tok, turn.thinking, &segs);
         ids = try std.mem.concat(a, u32, &.{ history, tail });
         o.ids_steps = true;
         if (sink.isStopped()) o.stopped = true;
         if (o.stopped or r.truncated or cut == .limit) {
             // the calls ran (or did not: a stop, the step limit) and nothing answers them: the
             // ids get their tool turns and an empty answer; a call the cut left open is not in them
-            const keep = beforeOpenCall(env.tok, r);
-            o.kv_ahead = keep < r.ids.len;
-            o.ids = try closeThink(a, env.tok, turn.thinking, try std.mem.concat(a, u32, &.{ ids_before, r.ids[0..keep], tail }));
+            try o.close(env.tok, turn.thinking, ids_before, r, tail);
             if (cut == .limit) {
                 o.truncated = true;
                 // through the tee: content, this round's part (what a stored conversation keeps) and out
@@ -1520,6 +1488,17 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
 
 /// What the last step says when it still called a tool (finish "length").
 const limit_note = "\n\n[Stopped: the step limit was reached before this tool call ran. Say continue to go on.]";
+
+/// One call's result, as the model reads it.
+fn toolTurn(a: std.mem.Allocator, segs: *std.ArrayList(Seg), text: []const u8) !void {
+    try segs.appendSlice(a, &.{ .{ .text = "<|im_start|>tool\n", .special = true }, .{ .text = text, .special = false }, .{ .text = "\n<|im_end|>\n", .special = true } });
+}
+
+/// `segs` and the opening of the answer to them, as ids.
+fn answerTurn(a: std.mem.Allocator, tok: *const bpe.Tokenizer, thinking: bool, segs: *std.ArrayList(Seg)) ![]const u32 {
+    try segs.append(a, .{ .text = if (thinking) "<|im_start|>assistant\n<think>" else "<|im_start|>assistant\n<think></think>", .special = true });
+    return tok.encodeSegments(a, segs.items);
+}
 
 /// The ids end in an open <think> (an empty answer after the last tool turns, or a reply
 /// cut in its thinking): </think> closes it, as the chat template writes a stored reply
