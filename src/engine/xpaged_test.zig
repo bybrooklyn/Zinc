@@ -42,22 +42,22 @@ test "paged tier: the longest unused goes back first, the tier's own never" {
     const t = f.t;
     const one = t.expert_bytes[0];
     p.give = Rec.give;
-    for (0..3) |i| p.touch(i, t.expert_bytes[i]);
-    p.touch(1, one); // again: counted once
+    for (0..3) |i| try testing.expect(p.touch(i, t.expert_bytes[i])); // to be read
+    try testing.expect(!p.touch(1, one)); // again: counted once, and in memory
     try testing.expectEqual(3 * one, p.cold.load(.monotonic));
     p.cap = 2 * one;
     try testing.expect(p.over());
     xpaged.sweep(t, p, p.cap);
     try testing.expectEqualSlices(usize, &.{0}, Rec.got[0..Rec.n]);
     try testing.expect(!p.over());
-    p.touch(1, one); // used since the hand passed: 2 goes before it
-    p.touch(3, t.expert_bytes[3]);
+    _ = p.touch(1, one); // used since the hand passed: 2 goes before it
+    _ = p.touch(3, t.expert_bytes[3]);
     xpaged.sweep(t, p, p.cap);
     try testing.expectEqualSlices(usize, &.{ 0, 2 }, Rec.got[0..Rec.n]);
     // 1 joins the tier: out of the window, and a late touch does not send it back
     try testing.expect(xpaged.apply(t, p, 1, true));
     try testing.expectEqual(t.expert_bytes[3], p.cold.load(.monotonic));
-    p.touch(1, one);
+    _ = p.touch(1, one);
     xpaged.sweep(t, p, 0);
     try testing.expectEqualSlices(usize, &.{ 0, 2, 3 }, Rec.got[0..Rec.n]);
     try testing.expectEqual(@as(u64, 0), p.cold.load(.monotonic));
@@ -65,6 +65,38 @@ test "paged tier: the longest unused goes back first, the tier's own never" {
     try testing.expect(xpaged.apply(t, p, 1, false));
     try testing.expectEqualSlices(usize, &.{ 0, 2, 3, 1 }, Rec.got[0..Rec.n]);
     try testing.expectEqual(@as(u64, 0), t.resident.load(.acquire));
+}
+
+test "paged tier: the kernel is asked for an expert when it comes from the file, not at every use" {
+    if (windows) return error.SkipZigTest;
+    const Asked = struct {
+        var n: usize = 0;
+        fn f(_: []const u8) void {
+            n += 1;
+        }
+    };
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    p.give = Rec.give;
+    t.willneed = true;
+    t.willneed_shards = &@as([64]bool, @splat(true));
+    t.advise_hook = Asked.f;
+    defer t.advise_hook = null;
+    Asked.n = 0;
+    for (0..3) |_| t.note(t.layers[0], &.{ 1, 2 });
+    t.notePrefill(t.layers[0], 2);
+    try testing.expectEqual(@as(usize, 2 * 4), Asked.n); // (four pieces an expert)
+    p.cap = 0;
+    xpaged.sweep(t, p, 0); // given back: the next use reads it again
+    t.notePrefill(t.layers[0], 2);
+    try testing.expectEqual(@as(usize, 3 * 4), Asked.n);
+    // into the tier: from its use nothing is to be read; without one (last session's), once
+    _ = xpaged.apply(t, p, 2, true);
+    _ = xpaged.apply(t, p, 3, true);
+    for (0..2) |_| t.note(t.layers[0], &.{ 2, 3 });
+    try testing.expectEqual(@as(usize, 4 * 4), Asked.n);
 }
 
 test "paged tier: its budget follows what other programs leave, and idle stays idle" {
@@ -87,7 +119,7 @@ test "paged tier: its budget follows what other programs leave, and idle stays i
     t.setBudget(4 * one);
     for (0..8) |i| {
         f.route(i, @intCast(20 - i));
-        p.touch(i, one);
+        _ = p.touch(i, one);
     }
     xpaged.tick(t, p, true);
     try testing.expectEqual(@as(usize, 4), f.nhot()); // the share, not all that is free

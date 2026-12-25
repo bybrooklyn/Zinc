@@ -151,8 +151,7 @@ pub const Tiers = struct {
         const ne = t.layers[0].gu.len;
         for (sel) |e| if (e < ne) {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);
-            t.passing(li * ne + e);
-            if (t.willneed and !@atomicLoad(bool, &t.hot[li * ne + e], .monotonic) and t.wnAllowed(li, e)) t.willNeed(li, e);
+            if (t.passing(li * ne + e) and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
         };
     }
 
@@ -164,14 +163,16 @@ pub const Tiers = struct {
         const ne = t.layers[0].gu.len;
         if (e >= ne) return;
         _ = t.pfcounts[li * ne + e].fetchAdd(1, .monotonic);
-        t.passing(li * ne + e);
         // the cold read still starts at route time (coldread_bench measures it here)
-        if (t.willneed and !@atomicLoad(bool, &t.hot[li * ne + e], .monotonic) and t.wnAllowed(li, e)) t.willNeed(li, e);
+        if (t.passing(li * ne + e) and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
     }
 
-    /// Expert i is read from the file for this use: its pages go back later (xpaged).
-    fn passing(t: *Tiers, i: usize) void {
-        if (t.paged) |p| if (!@atomicLoad(bool, &t.hot[i], .monotonic)) p.touch(i, t.expert_bytes[i]);
+    /// Expert i is used now; whether its pages have to come from the file first. (xpaged: those of
+    /// one outside the tier go back later.)
+    fn passing(t: *Tiers, i: usize) bool {
+        const hot = @atomicLoad(bool, &t.hot[i], .monotonic);
+        const p = t.paged orelse return !hot;
+        return if (hot) p.first(i) else p.touch(i, t.expert_bytes[i]);
     }
 
     /// Whether route-time WILLNEED may read expert `e` of layer `li`: its file pieces'
