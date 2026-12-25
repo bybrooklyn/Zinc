@@ -1,9 +1,8 @@
 # 31 — Portability: older NVIDIA, x86 without AVX-512, other GPUs, ARM, CPU-only
 
-The owner, 2026-12-07: "we need to work on supporting non nvidia, and even pascal", then ARM.
 This revisits `13` (which rejected Vulkan and Metal for a single-box design). The target is
 now other people's machines, so audience counts as well as peak speed. Pascal (§1) and the Vulkan backend (§4) are built.
-The rest is design: what each port needs, what it costs, and the order to do them in (§8).
+So are the AVX2 kernels (§3), ARM and Metal (§5, `32`) and HIP (`37`). The sections keep the design they were built from: what each port needs, what it costs, and the order (§8).
 
 ## 1. Pascal (GTX 10-series, sm_61): built
 
@@ -79,7 +78,7 @@ The vision kernels stay as on the RTX 20 series; `ZINC_VISION_REF=1` takes the p
 
 | Where | Dependency | Effect elsewhere |
 |---|---|---|
-| `src/gpu/cuda_hal.c` | CUDA Driver API via dlopen(libcuda.so.1): graphs, pinned/mapped host memory, events | NVIDIA; `vulkan_hal.c` (§4) covers the rest; `rocm_hal.c`/`intel_hal.c` probe or alloc only |
+| `src/gpu/cuda_hal.c` | CUDA Driver API via dlopen(libcuda.so.1): graphs, pinned/mapped host memory, events | NVIDIA; `vulkan_hal.c` (§4) covers the rest; `hip_hal.c` runs the same kernels on AMD (docs/37); `intel_hal.c` only probes |
 | `src/gpu/matvec.cu` + `vision.cu` (84 entry points) | CUDA C, PTX; dp4a; mma/ldmatrix (vision) | every GPU kernel |
 | ~45 files import `gpu/hal.zig` or `engine/gpu.zig` | `hal.Backend` is the CUDA struct, `DevPtr` a CUdeviceptr, `Func` a CUfunction; launch geometry assumes warps of 32 | the backend seam exists but is CUDA-shaped |
 | `engine/gpu.zig` `ptxParams` | parses PTX for graph-record parameter sizes | per-backend |
@@ -326,8 +325,8 @@ It already works: no CUDA means the whole model runs on the CPU. What it needs i
 1. **A kernel registry per ISA/backend:** a table of function pointers (CPU) or kernel ids
    (GPU), filled once at startup from probes. It replaces today's comptime `featureSetHas`
    and PTX names.
-2. **Runtime dispatch with a forced override** for tests, as `ZINC_PTX=61` does now (e.g.
-   `ZINC_CPU_ISA=avx2`). Every variant runs the same oracle tests on one machine.
+2. **Runtime dispatch with a forced override** for tests, as `ZINC_PTX=61` and
+   `ZINC_ISA=avx2` do now. Every variant runs the same oracle tests on one machine.
 3. **A backend interface for `hal`:**
    - alloc and copy;
    - streams and events;

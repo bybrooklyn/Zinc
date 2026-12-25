@@ -1,6 +1,11 @@
 # 32 — ARM and Apple Silicon: NEON kernels, the Metal backend, a 16 GB Mac
 
-The target is the owner's M4 MacBook Air (16 GB unified memory, ~120 GB/s, 256 GB SSD), plus
+**To use Zinc on a Mac** take the install line of [the README](../README.md#install): a preview, for Apple
+Silicon only. `zinc` runs commands in macOS's own sandbox ([29](29-tools-and-ui.md)). The model runs on the
+CPU; `ZINC_GPU=metal` turns the Metal backend on, which is experimental. With 16 GB of RAM `--lite` is on by
+itself ([42](42-low-ram-and-idle.md)). Another computer's or a provider's model needs none of that: `/model`.
+
+The target is an M4 MacBook Air (16 GB unified memory, ~120 GB/s, 256 GB SSD), plus
 ARM Linux in general. `31` §5 and §7 give the plan; this note covers what was built on
 2026-12-07 and how to test it. It was cross-compiled from Linux; the first run on the M4
 (2026-12-08) is §7.
@@ -173,13 +178,13 @@ For scale: 46-49 tok/s measured on the Linux box (8 GB 3070 Ti + DDR5) with the 
    the directory on `PATH`. `brew install zig` works only if it gives 0.17.1.
 2. **Build:**
    ```
-   git clone <the repo> && cd qwen4.asm
+   git clone https://github.com/bybrooklyn/Zinc.git && cd Zinc
    zig build -Doptimize=ReleaseFast          # = --release=fast; the binary is zig-out/bin/zn
    ```
    No Xcode or SDK is needed: Metal loads at run time. If macOS refuses to run the binary,
    `codesign -s - zig-out/bin/zn` (Zig signs ad hoc already; this is a fallback).
-3. **Make the files on the Linux box.** Do not download the 104 GB checkpoint onto a 256 GB
-   disk:
+3. **Get the model:** `zn pull` (42 GB), or `zn pull --variant lite` (31 GB). For a smaller one of your own,
+   make the files on a Linux box; the 112 GB checkpoint has no place on a 256 GB disk:
    ```
    zn compile --budget-gib 9.2 --no-switch     # resumable, hours; leaves experts.q4x alone
    # -> ~/.zinc/models/experts-<hash>.q4x and its .json report (KL against BF16)
@@ -239,7 +244,7 @@ again, or in another order, moves 20-30%, so the tables give the best of several
   plan` counted the working set as VRAM; doctor said 0 GiB free and sent you to `zn setup`;
   three test harnesses hung (8 KiB socket pairs, `accept` not woken by `shutdown`, warm's hook).
 - **Not yet:** the runtime plan under `ZINC_METAL=1` still counts the working set as VRAM
-  beside RAM (only `zn plan` uses `placement_mac`); `install.sh` refuses macOS.
+  beside RAM (only `zn plan` uses `placement_mac`).
 
 | One P-core, 2048x512, GMAC/s (gemv / gemm of 8) | BP2 | BP3 | Q4 | Q8 |
 |---|---|---|---|---|
