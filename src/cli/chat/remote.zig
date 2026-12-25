@@ -104,6 +104,11 @@ pub const Remote = struct {
     /// The request that `early` sent, until its answer is in.
     ahead: ?*Ahead = null,
 
+    // how far the last one of them is, for who draws (it may be gone by then)
+    var ahead_at: std.atomic.Value(usize) = .init(0);
+    var ahead_of: std.atomic.Value(usize) = .init(0);
+    var ahead_on: std.atomic.Value(bool) = .init(false);
+
     /// A request of its own thread: it connects, sends and reads there. The chat's thread takes the
     /// next message and must wait for none of it, however slow the other end is. It lives until
     /// both have let it go.
@@ -123,6 +128,7 @@ pub const Remote = struct {
         fn run(x: *Ahead) void {
             defer x.drop();
             defer x.done.store(true, .release);
+            defer if (!x.gone.load(.acquire)) ahead_on.store(false, .release);
             const fd = hc.connect(x.port, 60) orelse return;
             x.fd.store(fd, .seq_cst); // (closed by who lets go last: until then `end` may shut it)
             if (x.gone.load(.seq_cst)) return;
@@ -138,6 +144,10 @@ pub const Remote = struct {
                     x.at.store(std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0, .monotonic);
                     _ = it.next(); // total
                     x.of.store(std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0, .monotonic);
+                    if (!x.gone.load(.acquire)) {
+                        ahead_at.store(x.at.load(.monotonic), .monotonic);
+                        ahead_of.store(x.of.load(.monotonic), .monotonic);
+                    }
                 }
             }
         }
@@ -162,7 +172,7 @@ pub const Remote = struct {
     /// While the user reads or types, the server reads all that stands before their next
     /// message, and keeps it: the message then costs only its own words. Asks for no token.
     pub fn early(r: *Remote, convo: *Convo) !void {
-        if (r.far() != null) return;
+        if (r.far() != null or r.port == 0) return;
         if (r.ahead) |x| {
             if (!x.done.load(.acquire)) return;
             r.settle(0, null);
@@ -181,6 +191,9 @@ pub const Remote = struct {
         const x = try Ahead.pages.create(Ahead);
         errdefer Ahead.pages.destroy(x);
         x.* = .{ .port = r.port, .body = all };
+        ahead_of.store(0, .monotonic);
+        ahead_on.store(true, .release);
+        errdefer ahead_on.store(false, .release);
         const th = try std.Thread.spawn(.{}, Ahead.run, .{x});
         th.detach();
         r.ahead = x;
@@ -199,6 +212,7 @@ pub const Remote = struct {
             _ = libc.nanosleep(&ts, null);
         }
         x.end();
+        ahead_on.store(false, .release);
         r.ahead = null;
     }
 
@@ -510,6 +524,11 @@ pub const Remote = struct {
         if (hc.status(buf[0..got]) != 200) return r.fail("the server refused the tool decision", .{});
     }
 };
+
+/// What the server reads ahead of the next message, in tokens (`of` 0: it has not said yet).
+pub fn reading() struct { on: bool, at: usize, of: usize } {
+    return .{ .on = Remote.ahead_on.load(.acquire), .at = Remote.ahead_at.load(.monotonic), .of = Remote.ahead_of.load(.monotonic) };
+}
 
 /// Reading the SSE reply: deltas to the sink, timings to the stats.
 const Stream = struct {

@@ -168,7 +168,8 @@ fn logTail(io: std.Io, a: std.mem.Allocator, path: []const u8, max: usize) []con
 const win = @import("builtin").os.tag == .windows;
 const wp = @import("../sys/win_proc.zig");
 
-fn spawnDetached(io: std.Io, a: std.mem.Allocator, argv: []const []const u8, log_path: []const u8) !Detached {
+/// `loading`: the file it writes how far it is into (engine/loading.zig).
+fn spawnDetached(io: std.Io, a: std.mem.Allocator, argv: []const []const u8, log_path: []const u8, loading: ?[:0]const u8) !Detached {
     if (win) {
         var f = std.Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true }) catch return error.SpawnFailed;
         defer f.close(io);
@@ -205,6 +206,7 @@ fn spawnDetached(io: std.Io, a: std.mem.Allocator, argv: []const []const u8, log
     }
     if (log > 2) _ = std.c.close(log);
     _ = unsetenv("ZINC_PARENT_PID");
+    if (loading) |p| _ = @import("../sys/pc.zig").setenv("ZINC_LOADING", p, 1); // (in the child alone: what a chat runs is not to have it)
     const zargs = pa.alloc(?[*:0]u8, argv.len + 1) catch std.c._exit(127);
     for (argv, 0..) |x, i| zargs[i] = (pa.dupeSentinel(u8, x, 0) catch std.c._exit(127)).ptr;
     // must be NULL: pointing at "" adds a phantom empty argument that
@@ -298,12 +300,14 @@ const lock_busy = -2;
 /// launcher was stopped with Ctrl+C has the lock for as long as it runs: it is looked for, too.)
 fn lockOrServer(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16, o: EnsureOpts) !?c_int {
     const loading = try std.fmt.allocPrint(a, "{s}/{s}/serve.loading", .{ home, config.dataDirName(io, home) });
-    const t0 = std.Io.Clock.awake.now(io);
     while (true) {
         const fd = startLock(io, a, home);
         if (fd != lock_busy) return fd;
         if (serverAlive(a, port)) return null;
-        if (o.show) |s| s.show(loadingState(io, a, loading), sinceS(io, t0)); // (it reads the keys, too: Ctrl+C)
+        if (o.load) |l| {
+            l.set(loadingState(io, a, loading));
+            if (l.quit.load(.acquire)) return null;
+        }
         std.Io.sleep(io, .fromMilliseconds(@intCast(o.poll_ms)), .awake) catch {};
     }
 }
@@ -311,10 +315,6 @@ fn lockOrServer(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16, o
 fn loadingState(io: std.Io, a: std.mem.Allocator, path: []const u8) @import("../engine/loading.zig").State {
     const t = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(256)) catch return .{};
     return @import("../engine/loading.zig").parse(t) orelse .{};
-}
-
-fn sinceS(io: std.Io, t0: anytype) f64 {
-    return @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds)) / std.time.ns_per_s;
 }
 
 fn startUnlock(fd: c_int) void {
@@ -336,8 +336,8 @@ pub const EnsureOpts = struct {
     exe_override: ?[]const u8 = null,
     timeout_s: u64 = start_timeout_s,
     poll_ms: u64 = 250,
-    /// Shows how far it is, in place of the lines here (chat/loading.zig).
-    show: ?*@import("chat/loading.zig").Screen = null,
+    /// Is told how far it is, in place of the lines here, and can end it (chat/loading.zig).
+    load: ?*@import("chat/loading.zig").Load = null,
 };
 
 pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16, serve_args: []const []const u8, out: *std.Io.Writer, o: EnsureOpts) !bool {
@@ -363,23 +363,24 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
         const log_path = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, config.dataDirName(io, home) });
         if (attempt > 0) try out.print("\nzn: systemd scope unusable; retrying plain (no 22G cap)\n", .{});
         const loading = try std.fmt.allocPrintSentinel(a, "{s}/{s}/serve.loading", .{ home, config.dataDirName(io, home) }, 0);
-        if (o.show != null) {
+        if (o.load) |l| if (l.quit.load(.acquire)) return false;
+        if (o.load != null) {
             std.Io.Dir.cwd().deleteFile(io, loading) catch {};
-            _ = @import("../sys/pc.zig").setenv("ZINC_LOADING", loading, 1); // the server's (engine/loading.zig)
         } else try out.print("zn: starting Zinc", .{});
         defer std.Io.Dir.cwd().deleteFile(io, loading) catch {};
         try out.flush();
-        const detached = spawnDetached(io, a, argv, log_path) catch {
+        const detached = spawnDetached(io, a, argv, log_path, if (o.load != null) loading else null) catch {
             try out.print("\nzn: could not start `zn serve` (see {s})\n", .{log_path});
             try out.flush();
             return false;
         };
+        if (o.load) |l| if (detached == .pid and !win) l.pid.store(@intCast(detached.pid), .release);
         const t0 = std.Io.Clock.awake.now(io);
         var next_report: u64 = 5;
         while (true) {
             if (serverAlive(a, port)) {
                 const secs: u64 = @intCast(@divTrunc(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds, std.time.ns_per_s));
-                if (o.show == null) try out.print(" ready in {d} s\n", .{secs});
+                if (o.load == null) try out.print(" ready in {d} s\n", .{secs});
                 try out.flush();
                 return true;
             }
@@ -391,7 +392,8 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
                 try out.flush();
                 return false;
             }
-            if (elapsed_s >= o.timeout_s) {
+            const quit = if (o.load) |l| l.quit.load(.acquire) else false;
+            if (quit or elapsed_s >= o.timeout_s) {
                 const reaped = pollChild(detached) != null; // reap state is final now either way
                 if (!reaped) switch (detached) { // kill first: a failing write below must not leave it loading
                     // comptime: a Debug Windows build keeps the call, and its CRT has no kill
@@ -400,11 +402,12 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
                     },
                     .child => |c| c.kill(io),
                 };
+                if (quit) return false;
                 try out.print("\nzn: Zinc did not come up on 127.0.0.1:{d} within {d} s (killed it). Last lines of {s}:\n{s}\nRun it by hand to see the full error: zn serve --port {d}\n", .{ port, o.timeout_s, log_path, logTail(io, a, log_path, 2048), port });
                 try out.flush();
                 return false;
             }
-            if (o.show) |s| s.show(loadingState(io, a, loading), sinceS(io, t0)) else if (elapsed_s >= next_report) {
+            if (o.load) |l| l.set(loadingState(io, a, loading)) else if (elapsed_s >= next_report) {
                 next_report = elapsed_s + 5;
                 try out.print("\rzn: starting Zinc… {d} s (log {s})\x1b[K", .{ elapsed_s, log_path });
                 try out.flush();
@@ -974,7 +977,7 @@ test "spawnDetached: child stderr lands in a readable log from byte one; bad exe
     const root = buf[0..try tmp.dir.realPath(io, &buf)];
     // a good child: its marker must be in the log, file mode readable
     const log1 = try std.fmt.allocPrint(a, "{s}/ok.log", .{root});
-    const pid1 = try spawnDetached(io, a, &.{ "/bin/sh", "-c", "echo marker-out; echo marker-err >&2; exit 3" }, log1);
+    const pid1 = try spawnDetached(io, a, &.{ "/bin/sh", "-c", "echo marker-out; echo marker-err >&2; exit 3" }, log1, null);
     var end1: ?ChildEnd = null;
     for (0..200) |_| {
         if (pollChild(pid1)) |e| {
@@ -994,7 +997,7 @@ test "spawnDetached: child stderr lands in a readable log from byte one; bad exe
     try std.testing.expect(got1.len > 0);
     // a missing exe: 127, and the log names the exec failure (was: silent)
     const log2 = try std.fmt.allocPrint(a, "{s}/bad.log", .{root});
-    const pid2 = try spawnDetached(io, a, &.{"/nonexistent/zn-serve"}, log2);
+    const pid2 = try spawnDetached(io, a, &.{"/nonexistent/zn-serve"}, log2, null);
     var end2: ?ChildEnd = null;
     for (0..200) |_| {
         if (pollChild(pid2)) |e| {

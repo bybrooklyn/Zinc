@@ -186,7 +186,7 @@ test "/config: who helps Qwen when it gets stuck, and a smaller model for subage
     try t.expect(std.mem.indexOf(u8, s.asked.items, "stuck") == null and std.mem.indexOf(u8, s.asked.items, "Subagents") == null);
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
     const row = comptime for (0..9) |i| {
-        if (i == 5 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos)) + 1) break &[_]u8{'1' + i};
+        if (i == 6 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos)) + 1) break &[_]u8{'1' + i};
     } else unreachable;
     s.press = &.{ row, "3", "haiku 5\r" };
     try t.expect(try s.g.c.line("/config"));

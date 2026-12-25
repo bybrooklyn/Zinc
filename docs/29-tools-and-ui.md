@@ -187,8 +187,30 @@ guard prompt, no URL fetching. Opt-ins:
 
 `zinc` is the same as `zn chat` (src/cli/names.zig: one program, the installers link the second
 name), but for the model it begins with: `zn chat` starts Zinc's own, `zinc` goes on with the one
-picked last. When Zinc's own cannot start, a provider's model answers and the first line says why. `zinc "fix the tests"` sends a first message, `zinc -c` and `zinc -p` are the chat's flags,
+picked last. `zinc "fix the tests"` sends a first message, `zinc -c` and `zinc -p` are the chat's flags,
 and a command's name (`zinc serve`) is still that command.
+
+**The start** (`chat/begin.zig`, `chat/loading.zig`). The chat stands at once, whether a server runs or not.
+Without one, and with Zinc's own model as the one that answers, the server comes up behind it:
+
+- `zn chat` asks once whether it may, when another model could answer too, with the memory it takes and what is
+  free. "Yes, always" is kept (`chat.own` in `settings.json`, "Qwen4 with zn chat" in `/config`). `zinc` with Zinc's own
+  model as the last one asks nothing. With too little memory nothing starts: the first line says so and who
+  answers (on a Mac the same rule as `zn serve` has, elsewhere under 4.3 GB free).
+- In the last row, where the model's name will stand, a bar moves. The server writes its numbers eight times a
+  second (`ZINC_LOADING`), the bar is drawn 25 times a second and follows them: never a jump, never back. Without
+  bytes to show it says what goes on: the graphics card is made ready, or, once the model stands, how far it is with
+  its instructions (on a Mac's processor that takes about a minute).
+- A message sent meanwhile stands in the chat as sent and goes out when the model stands. Commands run at once, so
+  `/model` can give it to another model. Esc takes it back into the line, and the loading goes on.
+- When it does not start, the server's own reason is said and the last model is offered. With "No" the message is in
+  the line again.
+- Who leaves while it loads ends the server, unless "always" was chosen. One that stands stays, and gives most of its
+  memory back after 15 minutes without a request ([docs/42](42-low-ram-and-idle.md), `ZINC_IDLE_RELEASE_MIN`).
+- Picked with `/model` in a running chat it loads the same way. The model from before answers until it stands, unless
+  another one is picked meanwhile.
+
+A task without a chat (`--prompt`, a pipe) and a terminal without a line editor wait for the server as before.
 
 `zn chat` started in a folder works on that folder; what is different in HOME, a folder above it
 or the root stands in "In a folder that is no project" below. `--no-tools` turns this off, and `zn chat --local` does not have it. The tools run in the
@@ -971,7 +993,7 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   model may ask, and stands there only where that model can run. "Subagents that search" gives those that only
   search to a smaller model of the same provider and maker, at a quarter of the price or less. That is
   only an offer: without a choice they use the chat's own.
-- Picking Zinc's own model starts its server when it does not run (`own_start.zig`).
+- Picking Zinc's own model starts its server behind the chat when it does not run ("The start", above).
 - **Zinc's own model on another computer** (`src/cli/over_ssh/`, `chat/other_pc.zig`): `/providers`,
   "Your other PC", or at once `/providers you@computer`. The chat, its files and its
   commands stay where `zinc` was started; the model runs in `zn serve` over there. Both computers need
@@ -1435,7 +1457,7 @@ file attachment in the UI, so it is documents-first too.
 
 ## Settings
 - `GET/PUT /zinc/settings` `{instructions, thinking:"auto"|"off"|"low"|"medium"|"high"|"xhigh", tools:{enabled,mode}, theme,
-  chat:{thinking, notify, awake, screen, editor} (the terminal's own, `/config`),
+  chat:{thinking, notify, awake, screen, editor, own} (the terminal's own, `/config`),
   prompt:{enabled, text, personality:"neutral"|"friendly"|"technical"|"professional"|"custom", custom,
   verbosity:"concise"|"balanced"|"detailed", api}}` (`~/.zinc/settings.json`; tools.* feeds
   `tools.settings.source`). `GET /zinc/system-prompt` → `{default, system, runtime}`: the built-in

@@ -15,6 +15,8 @@ const screen = @import("screen.zig");
 const Pen = @import("cells.zig").Pen;
 const Style = @import("cells.zig").Style;
 
+const begin_name = @import("begin.zig").name;
+
 const View_ = struct {
     line: []const u8 = "",
     cur: usize = 0,
@@ -36,6 +38,7 @@ const View_ = struct {
     read: [2]usize = .{ 0, 0 }, // a bar: so much, of so much
     aside: []const u8 = "", // over all of it: a side question and its answer (btw.zig)
     waiting: []const Row = &.{}, // messages for after this step, `on`: in the line now
+    sent: []const u8 = "", // and those that wait for the model: they stand under the text as if they were in it (loop.zig)
     tone: []const u8 = "", // the background the user's messages have
     alone: bool = false, // no line to type in: another text than the chat's shows, and `whose` it is
     whose: []const u8 = "",
@@ -46,6 +49,8 @@ const View_ = struct {
     root: []const u8 = "",
     right: []const u8 = "",
     who: usize = 0, // so many bytes of `right` say who answers
+    load: ?*const @import("loading.zig").Glide = null, // Zinc's own model on its way, and what it reads then
+    stage: []const u8 = "",
     left: []const u8 = "",
     menu: []const Row = &.{},
     under: []const u8 = "", // over that, the subagents and jobs (under.zig): rows, a '\n' after each
@@ -578,7 +583,8 @@ pub const Dock = struct {
         // stands alone
         const up = d.below() > 0;
         // (a line still being written has no blank one under it yet)
-        if ((up or !(if (d.over) |s| s.fresh else d.fresh)) and v.aside.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
+        if ((up or !(if (d.over) |s| s.fresh else d.fresh)) and v.aside.len + v.sent.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
+        if (!up and v.sent.len > 0) d.lines(v.sent);
         if (v.aside.len > 0) {
             var rows = std.mem.splitScalar(u8, v.aside[0 .. v.aside.len - 1], '\n');
             while (rows.next()) |l| {
@@ -854,6 +860,13 @@ pub const Dock = struct {
         need -|= text.sep.len;
         var fb: [400]u8 = undefined;
         const word = if (v.mode.len > 0) " mode" else "";
+        // Zinc's own model on its way stands where its name will; or behind the one that answers meanwhile
+        var gb: std.ArrayList(u8) = .empty;
+        defer gb.deinit(d.gpa);
+        const look = if (d.color) d.th else null;
+        const load = if (v.who > 0) null else v.load;
+        const lw = if (load) |g| g.draw(d.gpa, &gb, begin_name, look, have -| (need + word.len + text.sep.len)) catch 0 else 0;
+        if (lw > 0) need += lw + text.sep.len;
         const whole_ = need + word.len + (if (v.right.len > 0) text.sep.len + text.width(v.right) else 0) <= have;
         const rest = fitting(&fb, v.right, have -| (need + text.sep.len));
         const root = need <= have or v.root.len == 0; // (a very narrow window)
@@ -865,11 +878,21 @@ pub const Dock = struct {
             d.put(b, "{s}{s}{f}{s}", .{ if (any) text.sep else "", live, text.safe(v.root), off });
             any = true;
         }
+        if (lw > 0) {
+            d.put(b, "{s}{s}", .{ if (any) text.sep else "", gb.items });
+            any = true;
+        }
         if (rest.len > 0) {
             const n = if (v.who <= rest.len and std.mem.startsWith(u8, v.right, rest[0..v.who])) v.who else 0;
             d.put(b, "{s}{s}{f}{s}{s}{f}{s}", .{ if (any) text.sep else "", if (n > 0) blue else "", text.safe(rest[0..n]), if (n > 0) off else "", if (n < rest.len) dim else "", text.safe(rest[n..]), if (n < rest.len) off else "" });
             any = true;
         }
+        const used = need + 2 * text.sep.len + text.width(rest);
+        if (load == null) if (v.load) |g| if (used + 8 < have) {
+            b.appendSlice(d.gpa, text.sep) catch {};
+            _ = g.draw(d.gpa, b, begin_name, look, have - used) catch 0;
+        };
+        if (v.stage.len > 0 and used + text.width(v.stage) <= have) d.put(b, text.sep ++ "{s}{f}{s}", .{ dim, text.safe(v.stage), off });
         if (say.len > 0) d.put(b, "{s}{f}", .{ if (any) text.sep else "", text.safe(say) });
     }
 

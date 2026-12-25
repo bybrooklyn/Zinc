@@ -49,6 +49,10 @@ const prefs = [_]Pref{
         const l_ = l;
         break :blk &l_;
     } },
+    .{ .name = "Qwen4 with zn chat", .text = "What should zn chat do when Qwen4 does not run yet?", .get = ownStart, .put = "{\"chat\":{\"own\":\"$\"}}", .values = &.{
+        .{ .is = "ask", .label = "Ask first", .note = "When another model could answer, too." },
+        .{ .is = "always", .label = "Start it", .note = "It loads behind the chat, and goes on when you leave." },
+    } },
 } ++ if (@import("builtin").os.tag == .macos) [_]Pref{stay} else [_]Pref{};
 
 const stay: Pref = .{ .name = "Stays awake", .text = "Keep this Mac awake while Zinc works?", .get = awake, .put = "{\"chat\":{\"awake\":$}}", .values = &.{
@@ -56,6 +60,9 @@ const stay: Pref = .{ .name = "Stays awake", .text = "Keep this Mac awake while 
     .{ .is = "false", .label = "No", .note = "It may fall asleep in the middle of a task." },
 } };
 
+fn ownStart(s: settings.Settings) []const u8 {
+    return s.chat.own;
+}
 fn mode(s: settings.Settings) []const u8 {
     return s.tools.mode;
 }
@@ -114,6 +121,7 @@ pub fn apply(c: *Chat, p: *const Pref, s: settings.Settings) void {
     c.awake.wanted = s.chat.awake;
     c.opens_in = .of(s.chat.editor);
     c.own_screen = !eql(u8, s.chat.screen, "terminal");
+    c.own_always = eql(u8, s.chat.own, "always");
 }
 
 const gone = "Zinc's server does not answer, and it keeps the settings. zn serve starts it.";
@@ -190,6 +198,11 @@ fn ask(c: *Chat, a: std.mem.Allocator, r: *const @import("remote.zig").Remote, m
     if (w == null or (r.port != 0 and !@import("other_pc.zig").on(w.?))) return hc.fetch(a, method, r.port, path, r.key, put, 10);
     const got = try settings.handle(a, c.io, std.fs.path.dirname(w.?.data) orelse "", method, path, put, null, .{ .peer = .loopback, .keyed = true }) orelse return error.BadReply;
     return .{ .status = if (std.mem.startsWith(u8, got.status, "200")) 200 else 400, .body = got.body };
+}
+
+/// One setting is kept from now on, `put` as in `prefs`.
+pub fn save(a: std.mem.Allocator, c: *Chat, put: []const u8) !void {
+    if ((try ask(c, a, c.eng.remote, "PUT", put)).status != 200) return error.NotSaved;
 }
 
 pub fn pick(c: *Chat, show: anytype, q: panel.Question) !?usize {
