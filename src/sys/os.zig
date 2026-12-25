@@ -171,10 +171,11 @@ pub fn sysctlInt(name: [*:0]const u8) ?i64 {
     return if (v < 0) null else v;
 }
 
-/// Worker threads by default: one a core (CPUs / 2 with SMT, all CPUs without it); on Apple
-/// chips the performance cores only, as a barrier waits for the slowest thread.
+/// Worker threads by default: one a core (CPUs / 2 with SMT, all CPUs without it). On Apple chips
+/// the slow cores too: on an M4 ten threads did every part of the work faster than the four fast
+/// cores alone (docs/32 §7), as a thread takes one small task at a time.
 pub fn defaultThreads() usize {
-    if (darwin) if (sysctlInt("hw.perflevel0.physicalcpu")) |p| return @intCast(@max(1, p));
+    if (darwin) if (sysctlInt("hw.physicalcpu")) |p| return @intCast(@max(1, p));
     const smt = if (windows) @import("win_topo.zig").smt() orelse true else smtActive();
     return perCore(std.Thread.getCpuCount() catch 2, smt);
 }
