@@ -237,7 +237,7 @@ fn signOne(_: void, gpa: Allocator, in: []const u8) !void {
     const h: Hold = .{};
     const clean = try h.clean(a, in);
     if (!std.mem.eql(u8, clean, try h.clean(a, clean))) return error.Invariant; // a key that is cut out leaves none behind
-    _ = @import("hold.zig").inCommand(in);
+    _ = try @import("reads.zig").inCommand(a, in);
     _ = try @import("hold.zig").search(a, in);
 }
 
