@@ -211,6 +211,7 @@ pub fn layerOne(m: *const Model, st: *State, li: usize, ch: *Chunk, chunk: []con
     const n = chunk.len;
     const layer = &m.layers[li];
     const ls = &st.layers[li];
+    if (layer.moe.bp) |bp| if (!st.bf16_experts) @import("xtier.zig").soon(bp, n, c.top_k);
     if (layer.ple) |*p| plePart(c, st, p, &ls.ple.?, ch, chunk);
     pre(c, st, &layer.attn_hc, ch, n, true);
     if (st.taps) |tp| for (0..n) |t| tp.put(li, t, row(ch.xs, t, H), row(ch.streams, t, H * c.hc_count));

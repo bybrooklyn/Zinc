@@ -56,6 +56,8 @@ pub const Tiers = struct {
     half_uses: f64 = 1,
     /// Set: no copies, the tier is the file's own pages (a Mac).
     paged: ?*xpaged.Paged = null,
+    /// Set: threads that read what is about to be used, in place of asking the kernel at the use.
+    ahead: ?*@import("xahead.zig").Ahead = null,
 
     pub fn create(gpa: std.mem.Allocator, layers: []const bpx.Layer, span: []const u8, budget: u64, all_hot: bool) !*Tiers {
         const ne = layers[0].gu.len;
@@ -129,6 +131,7 @@ pub const Tiers = struct {
         gpa.free(t.in_vram);
         gpa.free(t.expert_bytes);
         gpa.free(t.wn_cache);
+        if (t.ahead) |a| a.stop();
         if (t.paged) |p| p.destroy(gpa);
         if (t.wn_owned) if (t.willneed_shards) |s| std.heap.page_allocator.free(s);
         gpa.destroy(t);
@@ -153,6 +156,17 @@ pub const Tiers = struct {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);
             if (t.passing(li * ne + e) and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
         };
+        if (t.ahead) |a| a.wake();
+    }
+
+    /// A long piece of a prompt comes to layer l next, and uses nearly all of its experts: those not
+    /// in memory are read from now on, while the layer's other half is computed.
+    pub fn soon(t: *Tiers, l: bpx.Layer) void {
+        const a = t.ahead orelse return;
+        const li = t.layerOf(l) orelse return;
+        const ne = t.layers[0].gu.len;
+        for (li * ne..(li + 1) * ne) |i| if (t.passing(i)) a.ask(i);
+        a.wake();
     }
 
     /// One prefill use of expert `e` of layer `l`: counted apart from decode, and fold()
@@ -164,7 +178,9 @@ pub const Tiers = struct {
         if (e >= ne) return;
         _ = t.pfcounts[li * ne + e].fetchAdd(1, .monotonic);
         // the cold read still starts at route time (coldread_bench measures it here)
-        if (t.passing(li * ne + e) and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
+        if (!t.passing(li * ne + e) or !t.willneed or !t.wnAllowed(li, e)) return;
+        t.willNeed(li, e);
+        if (t.ahead) |a| a.wake();
     }
 
     /// Expert i is used now; whether its pages have to come from the file first. (xpaged: those of
@@ -245,6 +261,7 @@ pub const Tiers = struct {
     /// Start reading a cold expert's pages (async readahead): a layer's misses then load
     /// together (bench-lowram experts: 8 in flight 2.6 GB/s vs 0.3 one fault at a time).
     fn willNeed(t: *Tiers, li: usize, e: u32) void {
+        if (t.ahead) |a| return a.ask(li * t.layers[0].gu.len + e);
         var rs: [4][]const u8 = undefined;
         _ = prefetch.ranges(t.layers[li], &.{e}, &rs);
         for (rs) |r| (t.advise_hook orelse &filemap.advise)(r);
@@ -564,6 +581,8 @@ pub fn stop() void {
     const t = current orelse return;
     while (!t.mu.tryLock()) std.Thread.yield() catch {};
     t.mu.unlock();
+    if (t.ahead) |a| a.stop(); // (it reads the file by its own handle, and the list of layers)
+    t.ahead = null;
 }
 
 /// A paged tier's window is over its size: the driver does not wait out its period.
@@ -601,6 +620,11 @@ pub fn note(l: bpx.Layer, sel: []const u32) void {
 /// prefill_dev.run, coldread_bench): capped in fold(), off the decode decay clock.
 pub fn notePrefill(l: bpx.Layer, e: u32) void {
     if (current) |t| t.notePrefill(l, e);
+}
+
+/// Tiers.soon for a piece of `n` tokens with k experts each.
+pub fn soon(l: bpx.Layer, n: usize, k: usize) void {
+    if (current) |t| if (n * k >= 8 * l.gu.len) t.soon(l);
 }
 
 /// One decode use (the batched CPU paths on decode: moe.bpBatchOf/bpSplit via

@@ -16,7 +16,7 @@ pub fn setup(io: std.Io, m: *const engine.Model, bytes: []const u8, out: *std.Io
     if (std.c.getenv("ZINC_XTIER")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return;
     const layers = try std.heap.page_allocator.alloc(engine.bpx.Layer, m.layers.len);
     for (layers, m.layers) |*d, l| d.* = l.moe.bp orelse return;
-    if (paged) return filePages(layers, bytes, out);
+    if (paged) return filePages(io, layers, bytes, out);
     const mapped = std.mem.eql(u8, load.experts_mode, "mapped");
     const copied = std.mem.eql(u8, load.experts_mode, "ram") and engine.warm.total_bytes == bytes.len; // in place
     if (!mapped and !copied) return;
@@ -48,7 +48,7 @@ fn pagedAsked() bool {
 }
 
 /// The tier of a Mac: as many experts as the budget holds stay in memory as pages of the file.
-fn filePages(layers: []const engine.bpx.Layer, bytes: []const u8, out: *std.Io.Writer) !void {
+fn filePages(io: std.Io, layers: []const engine.bpx.Layer, bytes: []const u8, out: *std.Io.Writer) !void {
     const b = engine.ram_budget.current orelse return;
     if (!std.mem.eql(u8, load.experts_mode, "mapped")) return;
     const gpa = std.heap.page_allocator;
@@ -56,6 +56,9 @@ fn filePages(layers: []const engine.bpx.Layer, bytes: []const u8, out: *std.Io.W
     try xpaged.Paged.attach(t, gpa, b.experts);
     if (os.darwin) t.paged.?.room = xpaged.macRoom;
     t.willneed = willneedOn();
+    const xahead = @import("../engine/xahead.zig");
+    if (b.experts < bytes.len and xahead.onFromEnv()) t.ahead = xahead.Ahead.start(gpa, io, t);
+    if (std.c.getenv("ZINC_XWINDOW")) |v| t.paged.?.cap = (std.fmt.parseInt(u64, std.mem.span(v), 10) catch t.paged.?.cap >> 20) << 20; // MB
     t.hyst = xtier.hyst_default;
     xtier.current = t;
     xtier.startDriver(2000);

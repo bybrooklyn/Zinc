@@ -99,6 +99,42 @@ test "paged tier: the kernel is asked for an expert when it comes from the file,
     try testing.expectEqual(@as(usize, 4 * 4), Asked.n);
 }
 
+test "paged tier: what is about to be used is read by other threads, once, and is in memory then" {
+    if (windows) return error.SkipZigTest;
+    const xahead = @import("xahead.zig");
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    t.willneed = true;
+    t.willneed_shards = &@as([64]bool, @splat(true));
+    t.ahead = xahead.Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
+    p.give = Rec.give;
+    const done = struct {
+        fn wait(a: *xahead.Ahead, bytes: u64) !void {
+            for (0..10_000) |_| {
+                if (a.read.load(.monotonic) >= bytes) break;
+                std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+            }
+            try testing.expectEqual(bytes, a.read.load(.monotonic));
+        }
+    }.wait;
+    var size: u64 = 0; // an expert's bytes, all four pieces
+    var rs: [4][]const u8 = undefined;
+    _ = @import("prefetch.zig").ranges(t.layers[1], &.{2}, &rs);
+    for (rs) |r| size += r.len;
+    for (0..3) |_| t.note(t.layers[1], &.{ 2, 5 });
+    try done(t.ahead.?, 2 * size);
+    for (rs) |r| if (filemap.inMemory(testing.allocator, r)) |k| try testing.expect(k * std.heap.pageSize() >= r.len);
+    // a long piece of a prompt: the layer's others, not those two again nor the tier's own
+    _ = xpaged.apply(t, p, t.layers[0].gu.len + 5, true);
+    t.soon(t.layers[1]);
+    try done(t.ahead.?, t.layers[0].gu.len * size);
+    for (0..2) |_| t.soon(t.layers[1]);
+    t.note(t.layers[0], &.{1});
+    try done(t.ahead.?, (t.layers[0].gu.len + 1) * size);
+}
+
 test "paged tier: its budget follows what other programs leave, and idle stays idle" {
     if (windows) return error.SkipZigTest;
     const Now = struct {
