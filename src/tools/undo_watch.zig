@@ -31,6 +31,7 @@ pub const Watch = struct {
     repo: ?listing.Repo,
     head: u64 = 0, // how long git's own account of this checkout was
     stash: u64 = 0,
+    since: ?usize = null, // in the background: what the steps from this one on changed is theirs (chat/behind.zig)
     next: ?u64 = null, // macOS: a file with a smaller number was there before
 
     fn before(w: *const Watch, e: *const Entry) bool {
@@ -104,6 +105,7 @@ pub fn end(u: *Undo, w: *Watch, stays_in: []const Stay) !void {
     var n: usize = 0;
     for (pairs) |p| {
         const e = p.now orelse p.was.?;
+        if (w.since) |k| if (changedBy(u, k, e.path)) continue;
         if (lanes.len > 0) switch (lanes_zig.whose(lanes, e.path, if (p.now) |x| x.ctime else folderTime(&after, e.path) orelse t1, w.t0)) {
             .ours => {},
             .theirs => continue,
@@ -129,6 +131,11 @@ pub fn end(u: *Undo, w: *Watch, stays_in: []const Stay) !void {
         }
     }.less);
     try u.add(.{ .changes = out.items, .left = left.items, .stays = stays.items });
+}
+
+fn changedBy(u: *const Undo, from: usize, path: []const u8) bool {
+    for (u.steps.items[@min(from, u.steps.items.len)..]) |s| for (s.changes) |x| if (std.mem.eql(u8, x.path, path)) return true;
+    return false;
 }
 
 /// Two listings: what is different, and in `left` what changed where nothing is kept.

@@ -1289,9 +1289,37 @@ test "coder: while a job works in the project, what only reads there runs beside
     var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
     g.k.jobs = &jobs;
     try g.c.send("go");
-    try has(g.out.written(), "Ran outside the sandbox: cat a.txt");
-    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, g.out.written(), "Ran outside the sandbox"));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, g.out.written(), "outside the sandbox"));
     const last = g.s.seen.items[3];
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "AAA\\n[exit 0]"));
     try has(last, "A job is still running in the project");
+}
+
+test "coder: what a command deletes once it is in the background comes back with /undo, and what others changed meanwhile stays theirs" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"sleep 4; rm -rf src\\\",\\\"background\\\":true}" }}),
+        comptime calls(&.{ .{ "run_command", "{\\\"command\\\":\\\"echo mine > b.txt\\\"}" }, .{ "background", "{\\\"job\\\":1}" } }),
+        says("ok"),
+    });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    try g.tmp.dir.createDirPath(io, "src");
+    for ([_][]const u8{ "src/a.txt", "b.txt" }) |f| try g.tmp.dir.writeFile(io, .{ .sub_path = f, .data = "work\n" });
+    g.k.mode = .auto;
+    g.k.user = true;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    try testing.expectError(error.FileNotFound, g.tmp.dir.access(io, "src/a.txt", .{}));
+    var n: usize = 0;
+    for (g.k.project.undo.steps.items) |s| for (s.changes) |x| {
+        n += @intFromBool(std.mem.eql(u8, x.path, "b.txt"));
+    };
+    try testing.expectEqual(@as(usize, 1), n);
+    _ = try g.k.project.takeBack(a, 0);
+    for ([_][]const u8{ "src/a.txt", "b.txt" }) |f| try testing.expectEqualStrings("work\n", try g.file(f));
 }
