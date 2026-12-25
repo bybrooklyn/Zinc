@@ -43,6 +43,7 @@ pub const Ctx = struct {
     depth: usize = 0,
     text: []const u8 = "",
     seen: ?*std.ArrayList([]const u8) = null, // the ordinary files and folders elsewhere that it names
+    veiled: ?*std.ArrayList([]const u8) = null, // and the others of the home: the sandbox does not show them
     each: ?*std.ArrayList([]const Word) = null, // its commands, out of their wrappers
 
     /// For the judge, and nothing of it can be saved as "always".
@@ -79,6 +80,11 @@ pub const Ctx = struct {
             const p = try c.at.of(c.a, b, path);
             if (@backingInt(p) > @backingInt(worst)) worst = p;
             if (p == .plain) if (c.seen) |l| if (try c.at.real(c.a, b, path)) |x| try l.append(c.a, x);
+            if (c.veiled) |l| if (p == .hidden or p == .login or p == .secret or p == .above) if (try c.at.real(c.a, b, path)) |x| if (places.within(x, c.at.home) and try c.at.exists(c.a, &.{x})) {
+                for (l.items) |y| {
+                    if (eql(u8, x, y)) break;
+                } else try l.append(c.a, x);
+            };
             if (p != .inside and !c.home) c.home = if (try c.at.real(c.a, b, path)) |r| places.within(r, c.at.home) else true;
         }
         return worst;
@@ -140,6 +146,16 @@ pub fn inside(a: Allocator, at: *const places.Places, text: []const u8) !Checked
 pub fn elsewhere(a: Allocator, at: *const places.Places, text: []const u8) ![]const []const u8 {
     var l: std.ArrayList([]const u8) = .empty;
     var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .seen = &l };
+    try c.bases.append(a, at.root);
+    _ = try script(&c, text);
+    return l.items;
+}
+
+/// What is there of the home that a command names, and that the sandbox does not show to it: to the
+/// command it looks as if it were not there.
+pub fn veiled(a: Allocator, at: *const places.Places, text: []const u8) ![]const []const u8 {
+    var l: std.ArrayList([]const u8) = .empty;
+    var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .veiled = &l };
     try c.bases.append(a, at.root);
     _ = try script(&c, text);
     return l.items;

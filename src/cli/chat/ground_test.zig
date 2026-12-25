@@ -189,6 +189,8 @@ test "ground: cd to a project makes it the one that is worked in, with its rules
     try has(s, "You are in the project ~/utils now");
     try has(s, "Utils rule: be kind.");
     try has(try h.do("run_command", .{ .command = "ls" }), "made.txt");
+    // a cd to where it is already, in the sandbox (it writes), where ~ is another folder
+    for ([_][]const u8{ "~", "$HOME" }) |x| try has(try h.do("run_command", .{ .command = try std.fmt.allocPrint(h.ar.allocator(), "cd {s}/utils && touch made.txt && pwd", .{x}) }), "/h/utils\n[exit 0]");
     s = try h.do("edit_file", .{ .path = "zshrc", .old = "a=b", .new = "a=c" });
     try has(s, "Changed zshrc");
     try hasNot(s, "Utils rule"); // once
@@ -247,6 +249,7 @@ test "ground: commands in the home see what they name, and change nothing" {
     try has(s, "needle two");
     for ([_][]const u8{ "SECRETISH", "KEY" }) |x| try hasNot(s, x);
     try has(s, "Read-only file system");
+    try has(s, "for the command it was not there: ~/notes/id.pem, ~/.zshrc. read_file opens it");
     for ([_][]const u8{ "h/notes/new", "h/out.txt" }) |p| try testing.expectError(error.FileNotFound, h.tmp.dir.access(io, p, .{}));
     try testing.expectEqual(@as(usize, 0), h.asked);
 }
