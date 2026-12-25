@@ -26,7 +26,7 @@ pub const Pane = struct {
             .dock = dock,
             .sheet = .{ .scr = .{ .gpa = gpa, .th = like.th, .width = dock.cols, .max = most } },
             .w = .{ .vtable = &.{ .drain = drain, .flush = flush }, .buffer = &p.buf },
-            .disp = .{ .out = &p.w, .io = like.io, .color = like.color, .width = like.width, .tty = like.tty, .show_thinking = like.show_thinking, .docked = true, .flows = true, .th = like.th, .peek = like.peek, .steps_most = most, .gpa = gpa },
+            .disp = .{ .out = &p.w, .io = like.io, .color = like.color, .width = like.width, .tty = like.tty, .show_thinking = like.show_thinking, .docked = true, .flows = true, .th = like.th, .files = like.files, .peek = like.peek, .steps_most = most, .gpa = gpa },
         };
         return p;
     }

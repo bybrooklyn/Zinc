@@ -3,7 +3,8 @@
 //! Code before the others; /config can name one), else what the system opens for it.
 //! An editor of the terminal would come over the chat, so it is not started. What names the file can
 //! be a page's words: only a file that is there counts, in the project or where Zinc may read, and
-//! none is opened by a program that would run it. Of such a one only the folder is shown.
+//! none is opened by a program that would run it. Of such a one only the folder is shown. A folder
+//! opens too. In an answer the names that a click opens are blue (`clickable`).
 const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../../sys/pc.zig").c;
@@ -17,7 +18,19 @@ pub const Found = struct {
     shown: []const u8, // as the chat has it
     line: usize = 0, // 0: none was named
     col: usize = 0,
+    dir: bool = false,
 };
+
+/// Whether a code word of an answer is the name of a file or folder that a click opens. That is asked
+/// while the answer is written, and nobody has clicked: so it looks only into the project and the home (a
+/// look at a share is a word to another computer), and not at all for what can be no path.
+pub fn clickable(a: Allocator, at: *const places.Places, s: []const u8) !bool {
+    if (s.len == 0 or s.len > 300 or s[0] == '-' or std.mem.indexOfAny(u8, s, "|&;<>$*?\"'`{}=\n") != null) return false;
+    if (std.mem.startsWith(u8, s, "//") or std.mem.startsWith(u8, s, "\\\\") or std.mem.indexOf(u8, s, "..") != null) return false;
+    if (std.mem.indexOfAny(u8, s, "()[]") != null and std.mem.indexOfScalar(u8, s, '/') == null) return false; // foo.bar()
+    if (std.fs.path.isAbsolute(s) and !places.within(s, at.root) and !places.within(s, at.home)) return false;
+    return try exists(a, at, s) != null;
+}
 
 /// The file whose name stands at `i` in `line`; null: there is none.
 pub fn named(a: Allocator, at: *const places.Places, line: []const u8, i: usize) !?Found {
@@ -69,12 +82,13 @@ fn exists(a: Allocator, at: *const places.Places, word: []const u8) !?Found {
         const full = if (p[0] == '~' and p.len > 1 and p[1] == '/') try std.mem.concat(a, u8, &.{ at.home, p[1..] }) else p;
         const real = try at.real(a, at.root, full) orelse continue;
         const st = std.Io.Dir.cwd().statFile(at.io, real, .{}) catch continue;
-        if (st.kind != .file) continue;
+        if (st.kind != .file and (st.kind != .directory or f.line > 0)) continue;
         switch (try at.of(a, at.root, full)) {
             .inside, .plain => {},
             else => return null, // logins and what is hidden stay out of it
         }
         f.path = real;
+        f.dir = st.kind == .directory;
         return f;
     }
     return null;
@@ -222,7 +236,7 @@ fn has(all: []const u8, name: []const u8) bool {
 
 /// script: text that a system may run, by its rights or its first line. runs: of it only the folder is
 /// shown, whatever the editor is.
-const Kind = enum { text, script, picture, runs };
+const Kind = enum { text, script, picture, runs, folder };
 
 /// Whatever is not known to be only looked at counts as run.
 fn kind(io: std.Io, path: []const u8) Kind {
@@ -247,12 +261,12 @@ fn system(a: Allocator, os: std.Target.Os.Tag, k: Kind, path: []const u8) ![]con
         .macos => switch (k) {
             .text, .script => &.{ "open", "-t", path }, // (it starts the text editor, whatever the file is)
             .picture => &.{ "open", path },
-            .runs => &.{ "open", "-R", path }, // in the Finder, marked
+            .runs, .folder => &.{ "open", "-R", path }, // in the Finder, marked (a folder can be a program there)
         },
         .windows => switch (k) {
             .text, .script => &.{ "notepad.exe", path },
             .picture => &.{ "rundll32", "url.dll,FileProtocolHandler", path },
-            .runs => &.{ "explorer.exe", try std.mem.concat(a, u8, &.{ "/select,", path }) },
+            .runs, .folder => &.{ "explorer.exe", try std.mem.concat(a, u8, &.{ "/select,", path }) },
         },
         else => &.{ "xdg-open", if (k == .runs or k == .script) dir else path },
     });
@@ -263,6 +277,7 @@ pub const How = enum { opened, folder, none };
 /// Open it. The program has a life of its own then. `a`: an arena.
 pub fn open(a: Allocator, io: std.Io, f: Found, want: Choice) !How {
     if (builtin.os.tag == .linux and !builtin.is_test and env("DISPLAY").len == 0 and env("WAYLAND_DISPLAY").len == 0) return .none;
+    if (f.dir) return if (start(io, try system(a, builtin.os.tag, .folder, f.path))) .opened else .none;
     const k = kind(io, f.path);
     if (k == .text or k == .script) if (try chosen(a, want, .{ env("VISUAL"), env("EDITOR") }, if (want == .system) &.{} else try installed(a, io), f)) |x| if (start(io, x.argv)) return .opened;
     const folder = k == .runs or (k == .script and builtin.os.tag != .macos and builtin.os.tag != .windows);
@@ -320,7 +335,11 @@ test "opens: a file that is named is found, with its line; what is not there, hi
         .{ "then build it again", "build", null, 0, 0 }, // a word of the sentence, though there is such a file
         .{ "~/other/x.md is yours", "x.md", "other/x.md", 0, 0 },
         .{ "no/such.py:3", "such", null, 0, 0 },
-        .{ "shelf/ is a folder", "shelf", null, 0, 0 },
+        .{ "shelf/ is a folder", "shelf", "p/shelf", 0, 0 },
+        .{ "the shelf is a word", "shelf", null, 0, 0 },
+        .{ "shelf/:3 is none", "shelf", null, 0, 0 },
+        .{ "~/ and / are not opened", "~", null, 0, 0 },
+        .{ "~/ and / are not opened", "/ a", null, 0, 0 },
         .{ "look at .env and link.txt", ".env", null, 0, 0 },
         .{ "look at .env and link.txt", "link", null, 0, 0 }, // it leads to a login
         .{ "~/.ssh/config, ~/.config/x/y.toml", "ssh", null, 0, 0 },
@@ -334,6 +353,19 @@ test "opens: a file that is named is found, with its line; what is not there, hi
             try testing.expect(got.?.line == x[3] and got.?.col == x[4]);
         } else try testing.expect(got == null);
     }
+    // what is blue in an answer: that, and only below the project and the home
+    for ([_]struct { []const u8, bool }{
+        .{ "shelf/store.py", true },      .{ "shelf/store.py:25", true }, .{ "shelf/", true },     .{ "./shelf/store.py", true },          .{ "Makefile", true },
+        .{ "my own notes.md", true },     .{ "~/other/x.md", true },      .{ "~/other", true },    .{ "app/(group)/[id]/page.tsx", true }, .{ "shelf", false },
+        .{ "store.py", false },           .{ "gone/x.py", false },        .{ "foo.bar()", false }, .{ "$HOME", false },                    .{ "[user] name = dev", false },
+        .{ "npm run dev", false },        .{ "../p/Makefile", false },    .{ ".env", false },      .{ "~/.ssh/config", false },            .{ "~/.config/x/y.toml", false },
+        .{ "link.txt", false },           .{ "/etc/hostname", false },    .{ "/tmp", false },      .{ "/net/host/x", false },              .{ "//host/share/x", false },
+        .{ "\\\\host\\share\\x", false }, .{ "", false },
+    }) |x| {
+        errdefer std.debug.print("{s}\n", .{x[0]});
+        try testing.expectEqual(x[1], try clickable(a, &at, x[0]));
+    }
+    try testing.expect(try clickable(a, &at, try std.fs.path.join(a, &.{ home, "p/Makefile" })));
 }
 
 test "opens: each editor with a window has its own way to name a line, one of the terminal is not started" {

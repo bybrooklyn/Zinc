@@ -8,6 +8,7 @@ const code = @import("highlight.zig");
 const theme = @import("theme.zig");
 const Flow = @import("screen.zig").Flow;
 const Screen = @import("screen.zig").Screen;
+const Places = @import("places.zig").Places;
 
 const reset = theme.reset;
 const dim = theme.dim;
@@ -18,7 +19,9 @@ const Style = struct {
     bold: bool = false,
     ital: bool = false,
     strike: bool = false,
-    code: bool = false,
+    code: bool = false, // between backticks. That alone looks like all the rest
+    file: bool = false, // a file or folder that a click opens
+    cmd: bool = false, // a command that the user is meant to run
     link: bool = false,
     url: bool = false,
 };
@@ -72,6 +75,14 @@ pub const Renderer = struct {
     line_style: []const u8 = "",
     st: Style = .{},
     ticks: usize = 0, // the backticks that opened the code
+    /// The code word being read: what it is shows at its end (`named`).
+    span: [600]u8 = undefined,
+    sn: usize = 0,
+    held: bool = false,
+    files: ?*const Places = null, // where the files are that it can name; null: none is looked for
+    before: [160]u8 = undefined, // the last of the text, and where in it a command for the user ended
+    bn: usize = 0,
+    cmd_at: ?usize = null,
     run_c: u8 = 0, // markers read, until what follows tells their meaning
     run_n: usize = 0,
     esc: bool = false,
@@ -612,6 +623,7 @@ pub const Renderer = struct {
             },
             else => {},
         };
+        if (r.st.code and s[0] != '`') return r.lit(s);
         if (s[0] == '`' or (!r.st.code and std.mem.indexOfScalar(u8, "*_~", s[0]) != null)) {
             r.run_c = s[0];
             r.run_n = 1;
@@ -629,10 +641,19 @@ pub const Renderer = struct {
         const next_space = std.mem.indexOfScalar(u8, " \n\t,.;:)!?", next) != null;
         var was = r.st;
         if (c == '`') {
-            if (r.st.code and n == r.ticks) r.st.code = false else if (!r.st.code and next != '\n') {
-                r.st.code = true;
-                r.ticks = n;
+            if (r.st.code and n == r.ticks) {
+                r.st.code = false;
+                return r.named();
             }
+            if (r.st.code or next == '\n') { // text after all
+                for (0..n) |_| try r.lit("`");
+                return;
+            }
+            r.st.code = true;
+            r.ticks = n;
+            r.held = true;
+            r.sn = 0;
+            return;
         } else {
             const closes = r.prev != .space and (c != '_' or !next_word);
             const opens = !next_space and (r.prev != .word or (c == '*' and n > 1));
@@ -656,6 +677,64 @@ pub const Renderer = struct {
         if (r.wn == 0) r.wst = was;
         r.st = was;
         try r.styleToWord();
+    }
+
+    /// A character between backticks.
+    fn lit(r: *Renderer, s: []const u8) std.Io.Writer.Error!void {
+        if (!r.held) return r.put(s);
+        if (r.sn + s.len > r.span.len) {
+            try r.letGo();
+            return r.put(s);
+        }
+        @memcpy(r.span[r.sn..][0..s.len], s);
+        r.sn += s.len;
+    }
+
+    /// What was held of a code word is text.
+    fn letGo(r: *Renderer) std.Io.Writer.Error!void {
+        r.held = false;
+        var i: usize = 0;
+        while (i < r.sn) {
+            const j = text.cpNext(r.span[0..r.sn], i);
+            try r.put(r.span[i..j]);
+            i = j;
+        }
+        r.sn = 0;
+    }
+
+    /// The code word is whole: blue when a click opens it, bold when it is there to be run.
+    fn named(r: *Renderer) std.Io.Writer.Error!void {
+        if (!r.held) return;
+        const s = r.span[0..r.sn];
+        if (!r.cell) if (r.files) |f| {
+            var ar: std.heap.ArenaAllocator = .init(r.gpa);
+            defer ar.deinit();
+            r.st.file = @import("opens.zig").clickable(ar.allocator(), f, s) catch false;
+        };
+        r.st.cmd = !r.cell and !r.st.file and @import("meant.zig").toRun(r.before[0..r.bn], r.cmd_at, s);
+        const cmd = r.st.cmd;
+        if (!cmd and !r.st.file) return r.letGo();
+        if (r.wn == 0) r.wst = r.st;
+        try r.styleToWord();
+        try r.letGo();
+        r.st.cmd = false;
+        r.st.file = false;
+        if (r.wn == 0) r.wst = r.st;
+        try r.styleToWord();
+        if (cmd) r.cmd_at = r.bn;
+    }
+
+    /// The last of the text is kept: it says what a code word behind it is there for.
+    fn note(r: *Renderer, s: []const u8) void {
+        if (r.cell or !r.markdown) return;
+        if (r.bn + s.len > r.before.len) {
+            const half = text.cpNext(r.before[0..r.bn], r.before.len / 2);
+            std.mem.copyForwards(u8, r.before[0 .. r.bn - half], r.before[half..r.bn]);
+            r.bn -= half;
+            r.cmd_at = if (r.cmd_at) |i| std.math.sub(usize, i, half) catch null else null;
+        }
+        @memcpy(r.before[r.bn..][0..s.len], s);
+        r.bn += s.len;
     }
 
     fn hold(r: *Renderer, s: []const u8) std.Io.Writer.Error!void {
@@ -740,6 +819,7 @@ pub const Renderer = struct {
     }
 
     fn put(r: *Renderer, s: []const u8) std.Io.Writer.Error!void {
+        r.note(s);
         if (s[0] == ' ' or s[0] == '\t') {
             try r.flushWord();
             r.spaces += 1;
@@ -752,9 +832,9 @@ pub const Renderer = struct {
 
     fn seq(r: *const Renderer, st: Style, buf: []u8) []const u8 {
         return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
-            reset,                           r.base,                            r.line_style,
-            if (st.bold) theme.bold else "", if (st.ital) theme.italic else "", if (st.strike) theme.struck else "",
-            if (st.link) theme.link else "", if (st.url) dim else "",           if (st.code and !r.cell) theme.code else "",
+            reset,                                     r.base,                            r.line_style,
+            if (st.bold or st.cmd) theme.bold else "", if (st.ital) theme.italic else "", if (st.strike) theme.struck else "",
+            if (st.link) theme.link else "",           if (st.url) dim else "",           if (st.file) theme.code else "",
         }) catch reset;
     }
 
@@ -839,8 +919,10 @@ pub const Renderer = struct {
             .para => {
                 if (r.in != .none) try r.unhold();
                 if (r.run_n > 0) try r.marks('\n');
+                if (r.held) try r.letGo();
                 if (r.esc) try r.put("\\");
                 try r.flushWord();
+                r.note("\n");
                 try r.out.writeAll(reset ++ "\n");
             },
         }
@@ -1029,16 +1111,49 @@ test "a code block is set in, has no bar and no label, and long lines stay insid
     try std.testing.expectEqual(@as(usize, 3), n); // two rows for the long line, the empty line
 }
 
-test "inline code has its colour, a heading is bold and has none; nothing in a table's cell" {
+test "a code word that a click opens is blue, a command that is there to be run is bold, and no other is anything" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
-    const th = theme.from(.{ 20, 20, 20 }, true);
-    const tone = theme.code ++ "b";
-    const prose = try renderAs(a, "# H\na `b` c\n", 4, .{ .out = undefined, .width = 40, .th = &th });
-    defer a.free(prose);
-    try std.testing.expect(std.mem.indexOf(u8, prose, tone) != null and std.mem.indexOf(u8, prose, theme.bold ++ "H") != null);
-    const cell = try renderAs(a, "| h |\n|---|\n| `b` |\n", 4, .{ .out = undefined, .width = 40, .th = &th });
-    defer a.free(cell);
-    try std.testing.expect(std.mem.indexOf(u8, cell, tone) == null);
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "p/shelf");
+    try tmp.dir.writeFile(io, .{ .sub_path = "p/shelf/store.py", .data = "x\n" });
+    const root = try tmp.dir.realPathFileAlloc(io, "p", a);
+    defer a.free(root);
+    const at: Places = .{ .io = io, .root = root, .home = "/nonexistent/home" };
+    const src = "# H `shelf/store.py`\nThe check in `shelf/store.py:3` is wrong, `is_late` and **`npm test`** say so,\n`gone/x.py` too. Run `npm run dev` in `shelf/`, then `make -j4 all`.\n\n| h |\n|---|\n| `shelf/store.py` |\n";
+    for ([_][3]u8{ .{ 20, 20, 20 }, .{ 250, 250, 250 } }) |bg| for ([_]usize{ 148, 60 }) |cols| for ([_]bool{ false, true }) |flows| {
+        const th = theme.from(bg, true);
+        const got = try renderAs(a, src, 3, .{ .out = undefined, .width = cols, .th = &th, .files = &at, .flows = flows });
+        defer a.free(got);
+        errdefer std.debug.print("{s}\n", .{got});
+        for ([_][]const u8{ "shelf/store.py", "shelf/store.py:3", "shelf/" }) |w| {
+            const want = try std.mem.concat(a, u8, &.{ theme.code, w, theme.reset });
+            defer a.free(want);
+            try std.testing.expect(std.mem.indexOf(u8, got, want) != null);
+        }
+        // (each further row of a colour begins with it again: only in rows of 60, and no name here is cut)
+        try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, got, theme.code));
+        for ([_][]const u8{ theme.bold ++ "npm run", theme.bold ++ "npm test", theme.bold ++ "make -j4" }) |w| try std.testing.expect(std.mem.indexOf(u8, got, w) != null);
+        try std.testing.expect(std.mem.indexOf(u8, got, theme.reset ++ "is_late") == null and std.mem.indexOf(u8, got, "wrong, is_late and ") != null);
+        // the words are the same as without any of it, however they came in
+        const plain = try renderAs(a, src, 5, .{ .out = undefined, .width = cols, .th = &th, .flows = flows });
+        defer a.free(plain);
+        const v1 = try visible(a, got);
+        defer a.free(v1);
+        const v2 = try visible(a, plain);
+        defer a.free(v2);
+        try std.testing.expectEqualStrings(v2, v1);
+        try std.testing.expect(std.mem.indexOf(u8, plain, theme.code) == null);
+    };
+    // one that never ends, one that is longer than what is held, and backticks in it
+    try expectSeen("a b c\nd\n", "a `b c\nd\n", 80);
+    try expectSeen("x a`b c y\n", "x ``a`b c`` y\n", 80);
+    const long = "`" ++ @as([700]u8, @splat('z')) ++ "` y";
+    const l = try renderAs(a, long, 7, .{ .out = undefined, .width = 1000, .files = &at });
+    defer a.free(l);
+    try std.testing.expect(std.mem.indexOf(u8, l, &@as([700]u8, @splat('z'))) != null);
 }
 
 test "the first line of prose has the mark in its margin, code and tables have none" {

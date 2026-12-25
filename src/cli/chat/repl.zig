@@ -225,6 +225,7 @@ pub const Chat = struct {
         c.coder_text = rules;
         k.skills = &c.skills;
         c.disp.peek = &k.peek;
+        c.disp.files = .{ .io = c.io, .root = k.project.root, .home = k.home };
         if (@import("builtin").os.tag != .windows) if (c.store) |s| {
             k.project.undo.pen = s.pen;
         };
