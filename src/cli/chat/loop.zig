@@ -1158,6 +1158,7 @@ const Composer = struct {
         b.dock.lend(true);
         tty.lend(true);
         defer {
+            _ = term.continued(); // (as in `outsider`)
             tty.lend(false);
             b.dock.lend(false);
             b.title.lost();
