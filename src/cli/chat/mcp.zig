@@ -7,6 +7,7 @@ const hc = @import("../hclient.zig");
 const instructions = @import("instructions.zig");
 const oneLine = @import("../../tools/mcp.zig").manager.oneLine;
 const Chat = @import("repl.zig").Chat;
+const other_pc = @import("other_pc.zig");
 const Allocator = std.mem.Allocator;
 const Obj = std.json.ObjectMap;
 
@@ -69,6 +70,7 @@ pub fn offer(c: *Chat) !void {
 
 /// "/mcp", "/mcp NAME", "/mcp add [NAME]".
 pub fn run(c: *Chat, arg: []const u8) !void {
+    if (c.eng == .remote) if (c.eng.remote.who) |w| if (other_pc.on(w)) return c.note("MCP servers start with Zinc's server, and that one is on {s}. A chat from here works without them.", .{other_pc.place(w)});
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();

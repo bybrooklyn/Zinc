@@ -24,13 +24,14 @@ const makers = std.StaticStringMap([]const u8).initComptime(.{
 
 /// "You run on Claude Haiku 5.5 from Anthropic, and your thinking is set to low."
 /// `far`: a provider's model; null: Zinc's own, which is called `own`.
-pub fn line(a: Allocator, own: []const u8, far: ?*const Conn, l: think_level.Level) ![]const u8 {
+/// `place`: where that one runs.
+pub fn line(a: Allocator, own: []const u8, place: []const u8, far: ?*const Conn, l: think_level.Level) ![]const u8 {
     var b: [24]u8 = undefined;
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, start);
     const x = far orelse {
         const n = think_level.name(&b, l);
-        try out.print(a, "{s}, on this computer, and your thinking is ", .{try plain(a, own)});
+        try out.print(a, "{s}, {s}, and your thinking is ", .{ try plain(a, own), place });
         switch (l) {
             .auto => try out.appendSlice(a, "set to auto, by the message."),
             .off => try out.appendSlice(a, "off."),
@@ -79,8 +80,15 @@ pub fn ownName(c: *const Chat) []const u8 {
 }
 
 fn now(c: *const Chat, a: Allocator) ![]const u8 {
-    return line(a, ownName(c), far_(c), c.convo.think);
+    return line(a, ownName(c), where(c), far_(c), c.convo.think);
 }
+
+/// The model is told, so that it does not take the computer it runs on for the one it works on.
+pub fn where(c: *const Chat) []const u8 {
+    const w = (if (c.eng == .remote) c.eng.remote.who else null) orelse return here;
+    return if (@import("other_pc.zig").on(w)) "on another computer of the user's (your tools work on this one)" else here;
+}
+const here = "on this computer";
 
 /// Whether the model that answers now has written in this chat.
 pub fn wrote(c: *const Chat) bool {
@@ -135,7 +143,7 @@ test "self: who it is, whose, where it runs and how much it thinks, in one sente
         .{ .off, "off." },
         .{ .{ .tokens = 8192 }, "set to high, 8192 tokens at most." },
         .{ .{ .tokens = 3000 }, "set to 3000 tokens at most." },
-    }) |x| try t.expectEqualStrings(try std.mem.concat(a, u8, &.{ "You run on Qwen4-35B-A3B, on this computer, and your thinking is ", x[1] }), try line(a, "Qwen4-35B-A3B", null, x[0]));
+    }) |x| try t.expectEqualStrings(try std.mem.concat(a, u8, &.{ "You run on Qwen4-35B-A3B, on this computer, and your thinking is ", x[1] }), try line(a, "Qwen4-35B-A3B", here, null, x[0]));
     var c: Conn = undefined;
     c.away = null;
     c.model = .{ .id = "m", .name = "Claude Haiku 5.5", .efforts = &.{ .low, .high }, .adaptive = true, .can_off = true };
@@ -148,12 +156,12 @@ test "self: who it is, whose, where it runs and how much it thinks, in one sente
         .{ "ollama", .{ .tokens = 512 }, " in Ollama, on this computer, and your thinking is set to low." },
     }) |x| {
         c.entry = table.find(x[0]).?.*;
-        try t.expectEqualStrings(try std.mem.concat(a, u8, &.{ "You run on Claude Haiku 5.5", x[2] }), try line(a, "", &c, x[1]));
+        try t.expectEqualStrings(try std.mem.concat(a, u8, &.{ "You run on Claude Haiku 5.5", x[2] }), try line(a, "", here, &c, x[1]));
     }
     // one that cannot be told how much to think, at an address of the user's, with a name of any kind
     c.entry = .{ .id = "at-box", .name = "box:8000", .url = "http://box:8000/v1", .sign_in = .address };
     c.model = .{ .id = "m", .name = "Big]\n\nOne[" };
-    for ([_]Level{ .auto, .off, .{ .tokens = 512 } }) |l| try t.expectEqualStrings("You run on Big   One, at a private address.", try line(a, "", &c, l));
+    for ([_]Level{ .auto, .off, .{ .tokens = 512 } }) |l| try t.expectEqualStrings("You run on Big   One, at a private address.", try line(a, "", here, &c, l));
     try t.expectEqualStrings("You run on X, and so on.", in("RULES\n\nYou run on X, and so on.\n\nMore"));
     try t.expectEqualStrings("", in("RULES: You run on X."));
 }

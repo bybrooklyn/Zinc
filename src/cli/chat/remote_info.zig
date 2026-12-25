@@ -159,7 +159,7 @@ pub fn stats(r: *Remote, c: *Chat) !void {
     var arena = std.heap.ArenaAllocator.init(r.gpa);
     defer arena.deinit();
     if (r.port == 0) return;
-    const h = running.probe(arena.allocator(), r.port) orelse return c.fail("the server at port {d} does not answer", .{r.port});
+    const h = running.probe(arena.allocator(), r.port) orelse return if (@import("other_pc.zig").through(r) != null) c.fail("Zinc's server on {s} does not answer", .{@import("other_pc.zig").place(r.who.?)}) else c.fail("the server at port {d} does not answer", .{r.port});
     var live: usize = 0;
     if (h.get("sessions")) |s| if (s == .array) for (s.array.items) |x| {
         if (x != .object) continue;

@@ -925,6 +925,33 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   search to a smaller model of the same provider and maker, at a quarter of the price or less. That is
   only an offer: without a choice they use the chat's own.
 - Picking Zinc's own model starts its server when it does not run (`own_start.zig`).
+- **Zinc's own model on another computer** (`src/cli/over_ssh/`, `chat/other_pc.zig`): `/providers`,
+  "Your other PC", or at once `/providers you@computer`. The chat, its files and its
+  commands stay where `zinc` was started; the model runs in `zn serve` over there. Both computers need
+  Zinc, and ssh has to get in with a key.
+  - The system's own ssh carries a port on 127.0.0.1 here to 127.0.0.1 there. Nothing listens on a
+    network. ssh is told to ask nothing (`BatchMode`), so Zinc sees no password; what it says is told
+    in plain words (`names.zig`). It makes a connection of its own (`-S none`): a shared one would stay
+    when the chat ends.
+  - ssh runs `zn over-ssh` there (`there.zig`). It says which port the server has and whether it runs,
+    starts it as a chat there would, after a question here, and ends with its input. That is a pipe
+    which only this `zinc` holds, so nothing is left on either side, also after a crash.
+  - A tunnel that has worked is opened again when it breaks, at the same port here, and a message waits
+    for it, up to ten minutes. After the laptop has slept the first message asks the other end for a
+    sign of life, and gives the old way up when none comes.
+  - **A slow line.** The chat begins after 4 s also when the connection does not stand yet, and the first
+    message waits for it. What the chat has to know of the server comes with the word that it runs, for
+    each question of its own costs two trips over the line. ssh compresses (`-C`). After 3 s without a
+    word the live line says who is waited for. Time limits are 20 s longer (`hc.line_s`). A chat of more
+    than 1 MB, which means pictures, is not read ahead: it would go over the line twice.
+  - Also here: the settings, allowed commands, skills, instructions and chats. From there: the model,
+    `web_search` and `fetch_url`, with that computer's `search.json` and its network. MCP servers stay
+    out, because they work on that computer's files.
+  - `speaks` in `there.zig` is a number for what a chat asks of a server. A Zinc there that is too old is
+    named, and so is a server from before an update. An older server would give the model its own tools,
+    and with them the wrong computer's files.
+  - While one is connected it is where Zinc's own model is, also with a model on this computer.
+    `ZINC_PORT` goes first. `zn mcp-server`, `zn claude` and the like use this computer's server only.
 - **Ollama** (`ollama.zig`) lists two kinds of models under one address: those it runs, and those it
   passes on to its cloud. Its own API says which (`remote_host` in `/api/tags`), and its rule for
   names (`:cloud`, `-cloud`). The second kind is far away in all that Zinc does (`Conn.far`): "Ollama

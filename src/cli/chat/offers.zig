@@ -6,6 +6,7 @@ const std = @import("std");
 const cmds = @import("commands.zig");
 const saved = @import("saved.zig");
 const term = @import("term.zig");
+const other_pc = @import("other_pc.zig");
 const takes = @import("../providers/takes.zig");
 const store = @import("../providers/store.zig");
 const levels_zig = @import("../../tok/think_level.zig");
@@ -51,7 +52,7 @@ fn models(a: Allocator, c: *const Chat) ![]const Value {
     const w = (if (c.eng == .remote) c.eng.remote.who else null) orelse return &.{};
     var out: std.ArrayList(Value) = .empty;
     const now = w.now.load(.acquire);
-    if (w.zinc or w.installed) try out.append(a, .{ .name = try a.dupe(u8, w.ownName()), .put = "zinc", .note = if (now == null) "on this computer, answers now" else "on this computer" });
+    if (w.zinc or w.installed) try out.append(a, .{ .name = try a.dupe(u8, w.ownName()), .put = "zinc", .note = try std.fmt.allocPrint(a, "on {s}{s}", .{ other_pc.place(w), if (now == null) ", answers now" else "" }) });
     for (w.s.d.used, 0..) |*p, i| {
         const from = w.s.d.provider(p.provider) orelse continue;
         const name = try a.dupe(u8, p.model.label());

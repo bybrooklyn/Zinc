@@ -120,7 +120,8 @@ pub fn ask(a: Allocator, s: Server, x: Case, ctx: *anyopaque, stop: *const fn (*
     hc.send(a, fd, "POST", s.port, "/v1/chat/completions", s.key, body) catch return .{ .why = "The check did not answer." };
     var got: std.ArrayList(u8) = .empty;
     var buf: [4096]u8 = undefined;
-    const end = now() + timeout_ms;
+    const far = if (s.who) |w| w.tunnel != null else false; // (its model is on another computer)
+    const end = now() + timeout_ms * @as(i64, if (far) 4 else 1);
     while (got.items.len < 1 << 20) {
         if (now() >= end) return .{ .why = "The check took too long." };
         if (stop(ctx)) return .{ .why = "The check was broken off." };

@@ -19,6 +19,7 @@ const store = @import("../providers/store.zig");
 const chatgpt = @import("../providers/chatgpt.zig");
 const web_here = @import("web_here.zig");
 const advice = @import("advice.zig");
+const other_pc = @import("other_pc.zig");
 const Result = @import("../../tools/tool.zig").Result;
 
 /// What a subagent's `model` calls Zinc's own.
@@ -41,6 +42,9 @@ pub const Who = struct {
     now: std.atomic.Value(?*const Conn) = .init(null), // null: Zinc's own server
     zinc: bool = false, // there is one
     installed: bool = false, // its model is on this computer: it can be started (chat.zig)
+    local: bool = false, // the same, whatever computer has it now (other_pc.zig)
+    tunnel: ?*@import("../over_ssh/tunnel.zig").Tunnel = null, // the way to the one that has it
+    why: []const u8 = "", // what is wrong with that way
     small: bool = false, // this computer has little memory for it
     near: bool = true, // look for other model servers on this computer (tests do not)
     begin: ?[]const u8 = null, // the model a chat starts with, when it is not Zinc's (chat.zig)
@@ -106,6 +110,7 @@ pub const Who = struct {
     }
 
     pub fn deinit(w: *Who) void {
+        other_pc.close(w);
         if (!@import("lists.zig").end(w)) return; // (one still waits for somebody: the program ends all the same)
         for (w.kept.items) |x| x.deinit();
         w.wire.deinit();
@@ -172,12 +177,14 @@ pub const Who = struct {
     pub fn look(w: *Who, r: *Remote) !bool {
         const running = @import("../running.zig");
         const a = w.ar.allocator();
+        if (other_pc.on(w)) return other_pc.look(w, r);
         const t = running.target(w.io, a, std.fs.path.dirname(w.data) orelse return false);
         if (running.probe(a, t.port) == null) return false;
         const x = Remote.init(r.gpa, a, t.port, t.key) catch return false;
         r.port = x.port;
         r.key = x.key;
         r.model_path = x.model_path;
+        other_pc.suit(w, r);
         if (r.params.given == 0) r.params = x.params;
         w.found(&x, try @import("../chat.zig").modelLabel(a, t.port, x.model_path));
         return true;
@@ -367,7 +374,7 @@ pub fn envKey(e: *const table.Entry) ?[]const u8 {
 /// What the start of a chat has to say about who answers, beyond the name in its first line, in `a`; "": nothing.
 pub fn banner(a: Allocator, r: *const Remote) ![]const u8 {
     const w = r.who orelse return "";
-    const c = r.far() orelse return a.dupe(u8, if (r.port == 0) "Nobody answers yet: /model connects one." else "");
+    const c = r.far() orelse return if (r.port == 0 and other_pc.on(w)) other_pc.trouble(a, w) else a.dupe(u8, if (r.port == 0) "Nobody answers yet: /model connects one." else "");
     const plan = if (c.entry.plan) "It uses your ChatGPT plan: https://chatgpt.com/settings/usage" else "";
     if (!w.steps_in) return a.dupe(u8, plan);
     return std.fmt.allocPrint(a, "Zinc's own model is not on this computer (zn setup brings it), so {s} answers.{s}{s}", .{ c.model.label(), if (plan.len > 0) " " else "", plan });
@@ -381,6 +388,7 @@ pub fn money(buf: []u8, d: f64) []const u8 {
 
 test {
     _ = @import("who_test.zig");
+    _ = other_pc;
     _ = @import("keep_test.zig");
     _ = @import("ollama_test.zig");
     _ = @import("thinks_test.zig");

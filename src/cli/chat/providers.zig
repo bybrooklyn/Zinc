@@ -11,6 +11,7 @@ const pick = @import("prefs.zig").pick;
 const lists = @import("lists.zig");
 const models = @import("models.zig");
 const signin = @import("signin.zig");
+const other_pc = @import("other_pc.zig");
 const spend = @import("spend.zig");
 const who_zig = @import("who.zig");
 const Who = who_zig.Who;
@@ -20,7 +21,8 @@ const list = @import("../providers/models.zig");
 const Model = @import("../providers/model.zig").Model;
 const keys = @import("../providers/keys.zig");
 
-/// "/providers": the list; "/providers groq", "/providers box:8000": connect that one. Then its models.
+/// "/providers": the list; "/providers groq", "/providers box:8000", "/providers me@pc" (over ssh):
+/// connect that one. Then its models.
 pub fn run(c: *Chat, arg: []const u8) !void {
     const w = (if (c.eng == .remote) c.eng.remote.who else null) orelse return c.note("/providers works in zinc's own chat, not with --local.", .{});
     const show = c.disp.panel orelse return c.note("/providers needs a terminal it can draw in.", .{});
@@ -34,11 +36,13 @@ pub fn run(c: *Chat, arg: []const u8) !void {
     const id = id: {
         if (arg.len == 0) break :id null;
         for (table.all) |*e| if (std.ascii.eqlIgnoreCase(arg, e.id) or std.ascii.eqlIgnoreCase(arg, e.name)) break :id try connect(c, w, a, show, e.*);
+        if (std.mem.indexOfScalar(u8, arg, '@') != null and std.mem.indexOfScalar(u8, arg, '/') == null) break :id try other_pc.connect(c, w, a, show, arg);
         if (std.mem.indexOfAny(u8, arg, ":/") != null) if (try table.address(a, arg)) |u| break :id try own(c, w, a, show, u);
         try c.note("Zinc does not know {s}. Any address works, too.", .{arg});
         break :id null;
     } orelse try screen(c, w, show, &say) orelse return;
     c.notes_to = null;
+    if (std.mem.eql(u8, id, other_pc.id)) return models.run(c, "zinc"); // (one model, and nothing to pick)
     return models.screen(c, w, "", id, say.items);
 }
 
@@ -118,21 +122,24 @@ const Live = struct {
             var m: [24]u8 = undefined;
             try l.put(e, if (g.spent.today > 0) try std.fmt.allocPrint(l.a, "{s}, {s} today", .{ is, who_zig.money(&m, g.spent.today) }) else is);
         }
-        for (table.all) |*e| if (l.w.s.d.provider(e.id) == null) try l.put(e.*, e.note);
+        const pc = l.w.s.d.ssh.len > 0;
+        if (pc) try l.put(table.find(other_pc.id).?.*, try std.fmt.allocPrint(l.a, "connected, {s}", .{other_pc.which(l.w)}));
+        for (table.all) |*e| if (l.w.s.d.provider(e.id) == null and !(pc and e.sign_in == .ssh)) try l.put(e.*, e.note);
         b.hint = try std.fmt.allocPrint(l.a, "Type to search all {d}.", .{l.rows.items.len});
         try b.renew(l.rows.items, cur);
     }
 
     fn put(l: *Live, e: table.Entry, note: []const u8) !void {
-        try l.rows.append(l.a, .{ .name = e.name, .note = note, .words = e.id });
+        try l.rows.append(l.a, .{ .name = e.name, .note = note, .words = if (e.sign_in == .ssh) "ssh qwen4 zinc computer mac" else e.id });
         try l.of.append(l.a, e);
     }
 
     fn below(ctx: *anyopaque, b: *board.Board, i: usize, _: usize) anyerror![]const []const board.Word {
         const l: *Live = @ptrCast(@alignCast(ctx));
         const e = &l.of.items[i];
-        const on = l.w.s.d.provider(e.id) != null;
+        const on = l.w.s.d.provider(e.id) != null or (e.sign_in == .ssh and l.w.s.d.ssh.len > 0);
         b.enter = if (on) "enter changes it" else "enter connects it";
+        if (e.sign_in == .ssh) return if (on) &.{} else &.{&.{.{ .s = "Zinc goes on working here, on these files. What the model reads goes there, through ssh." }}};
         return if (on or e.sign_in == .local) &.{} else &.{&.{.{ .s = "Connecting it lets Zinc send it this chat and the code it reads." }}};
     }
 };
@@ -163,7 +170,7 @@ pub fn screen(c: *Chat, w: *Who, show: anytype, say: *std.ArrayList(u8)) !?[]con
 pub fn others(a: Allocator, w: *const Who, some: usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var n: usize = 0;
-    for (table.all) |*e| if (w.s.d.provider(e.id) == null and e.sign_in != .address) {
+    for (table.all) |*e| if (w.s.d.provider(e.id) == null and e.sign_in != .address and e.sign_in != .ssh) {
         n += 1;
         if (n <= some) try out.print(a, "{s}{s}", .{ if (n > 1) ", " else "", e.name });
     };
@@ -194,6 +201,7 @@ fn askKey(c: *Chat, a: Allocator, show: anytype, ask: []const u8, page: []const 
 /// Connect `e`; its id when it is. Null: the user left, or it was said what went wrong.
 fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !?[]const u8 {
     switch (e.sign_in) {
+        .ssh => return other_pc.connect(c, w, a, show, ""),
         .address => {
             if (e.url.len > 0) return own(c, w, a, show, e.url);
             const s = try typed(c, a, show, "Where is it?", "A server that speaks like OpenAI or Anthropic. One on this computer counts as near: if it passes chats on, as LiteLLM does, Zinc cannot see that.", "http://localhost:8000/v1", false) orelse return null;

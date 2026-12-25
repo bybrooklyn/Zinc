@@ -5,13 +5,17 @@ const os = @import("builtin").os.tag;
 
 pub const Resp = struct { status: u16, body: []const u8 };
 
+/// Seconds that each wait is longer: the server is at the other end of a tunnel (chat/other_pc.zig),
+/// and the line to it can be slow.
+pub var line_s: std.atomic.Value(i64) = .init(0);
+
 /// A connected socket to 127.0.0.1:port, or null. No child gets it: with it a program in the
 /// sandbox could reach this computer.
 pub fn connect(port: u16, timeout_s: i64) ?libc.fd_t {
     const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM | (if (os == .linux) @as(u32, libc.SOCK.CLOEXEC) else 0), 0);
     if (fd < 0) return null;
     if (os != .linux and os != .windows) _ = libc.fcntl(fd, libc.F.SETFD, @as(c_int, libc.FD_CLOEXEC));
-    var tv: libc.timeval = .{ .sec = @intCast(timeout_s), .usec = 0 };
+    var tv: libc.timeval = .{ .sec = @intCast(timeout_s + line_s.load(.monotonic)), .usec = 0 };
     _ = libc.setsockopt(fd, libc.SOL.SOCKET, libc.SO.RCVTIMEO, &tv, @sizeOf(libc.timeval));
     _ = libc.setsockopt(fd, libc.SOL.SOCKET, libc.SO.SNDTIMEO, &tv, @sizeOf(libc.timeval));
     var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = std.mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };

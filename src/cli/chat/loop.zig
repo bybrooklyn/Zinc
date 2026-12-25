@@ -169,6 +169,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (c.convo.msgs.items.len > 0 or c.returns.len > 0) try @import("replay.zig").all(c);
     try saidBefore(c);
     b.dock.hold(false);
+    if (c.asks) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, "/model zinc") } }); // (it asks before it starts anything)
     for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, s) } });
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
     b.ahead();

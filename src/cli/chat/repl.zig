@@ -138,6 +138,7 @@ pub const Chat = struct {
     log_color: bool,
     first: []const u8 = "", // sent as soon as the chat stands
     then: []const u8 = "", // and this one after it
+    asks: bool = false, // and before that: whether Zinc's server is to be started (other_pc.zig)
     refill: ?[]u8 = null, // a message for the line again, to be changed (takeback.zig)
     before: []const u8 = "", // what there was to say before that: a line each
     aloud: ?*std.Io.Writer = null, // while the rest waits for `before`: for what the user has to see now

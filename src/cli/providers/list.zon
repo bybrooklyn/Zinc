@@ -3,6 +3,7 @@
 .{
     .{ .id = "openrouter", .beats = true, .name = "OpenRouter", .note = "Nearly every maker, one key", .url = "https://openrouter.ai/api/v1", .sign_in = .openrouter, .keys = "https://openrouter.ai/settings/keys", .env = "OPENROUTER_API_KEY", .credit = "https://openrouter.ai/settings/credits", .check = "/key", .think = .openrouter },
     .{ .id = "chatgpt", .name = "ChatGPT", .note = "Your plan, no key", .url = "https://api.openai.com/v1", .format = .responses, .sign_in = .chatgpt, .credit = "https://chatgpt.com/settings/usage", .dev = "openai", .plan = true },
+    .{ .id = "ssh", .name = "Your other PC", .note = "Its Qwen4, through ssh", .url = "", .sign_in = .ssh },
     .{ .id = "anthropic", .beats = true, .name = "Anthropic", .note = "Claude, with an API key", .url = "https://api.anthropic.com/v1", .format = .messages, .keys = "https://platform.claude.com/settings/keys", .env = "ANTHROPIC_API_KEY", .credit = "https://platform.claude.com/settings/billing", .holds = 5 },
     .{ .id = "openai", .name = "OpenAI", .note = "GPT, with an API key", .url = "https://api.openai.com/v1", .format = .responses, .keys = "https://platform.openai.com/api-keys", .env = "OPENAI_API_KEY", .credit = "https://platform.openai.com/settings/organization/billing", .holds = 30, .longer = true },
     .{ .id = "google", .name = "Google Gemini", .note = "With an API key", .url = "https://generativelanguage.googleapis.com/v1beta/openai", .keys = "https://aistudio.google.com/apikey", .env = "GEMINI_API_KEY", .think = .effort },

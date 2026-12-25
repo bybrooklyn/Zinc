@@ -15,6 +15,7 @@ const coder = @import("coder.zig");
 const think_level = @import("../../tok/think_level.zig");
 const Who = @import("who.zig").Who;
 const conn = @import("../providers/conn.zig");
+const other_pc = @import("other_pc.zig");
 
 pub const Remote = struct {
     gpa: std.mem.Allocator,
@@ -176,6 +177,7 @@ pub const Remote = struct {
         const before = try r.fields(a, convo);
         const all = try wire.whole(Ahead.pages, r.port, r.key, try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", before[1..] }), convo);
         errdefer Ahead.pages.free(all);
+        if (other_pc.through(r) != null and all.len > 1 << 20) return Ahead.pages.free(all); // (pictures: a slow line has it twice)
         const x = try Ahead.pages.create(Ahead);
         errdefer Ahead.pages.destroy(x);
         x.* = .{ .port = r.port, .body = all };
@@ -287,7 +289,13 @@ pub const Remote = struct {
         };
         if (resp.status == 401) return error.Unauthorized;
         if (resp.status != 200) return error.BadReply;
-        const v = std.json.parseFromSliceLeaky(std.json.Value, arena, resp.body, .{}) catch return error.BadReply;
+        try r.read(arena, resp.body);
+        return r;
+    }
+
+    /// What /props says of the server, in `arena`.
+    pub fn read(r: *Remote, arena: std.mem.Allocator, body_: []const u8) !void {
+        const v = std.json.parseFromSliceLeaky(std.json.Value, arena, body_, .{}) catch return error.BadReply;
         if (v != .object) return error.BadReply;
         const o = v.object;
         if (o.get("model_path")) |m| if (m == .string) {
@@ -297,17 +305,16 @@ pub const Remote = struct {
         if (o.get("modalities")) |m| if (m == .object) if (m.object.get("vision")) |x| {
             r.vision = x == .bool and x.bool;
         };
-        const d = o.get("default_generation_settings") orelse return r;
-        if (d != .object) return r;
+        const d = o.get("default_generation_settings") orelse return;
+        if (d != .object) return;
         r.n_ctx = @intCast(int(d.object.get("n_ctx")) orelse 0);
         r.card_ctx = @intCast(@max(0, int(d.object.get("card_ctx")) orelse 0));
-        const p = d.object.get("params") orelse return r;
-        if (p != .object) return r;
+        const p = d.object.get("params") orelse return;
+        if (p != .object) return;
         if (num(p.object.get("temperature"))) |t| r.params.temperature = t;
         if (num(p.object.get("top_p"))) |t| r.params.top_p = t;
         if (num(p.object.get("min_p"))) |t| r.params.min_p = t;
         if (int(p.object.get("top_k"))) |k| r.params.top_k = @intCast(@min(k, 1 << 20)); // a broken server cannot overflow it
-        return r;
     }
 
     /// The answer budget: /max, else 128K (the server bounds it by its context).
@@ -382,8 +389,12 @@ pub const Remote = struct {
     pub fn reply(r: *Remote, convo: *const Convo, sink: turn.Sink) !turn.Reply {
         r.wrong.kind = null;
         if (r.far()) |c| return r.elsewhere(c, convo, sink);
+        if (r.port == 0) if (r.who) |w| if (other_pc.on(w) and !try other_pc.join(w, r, sink)) return r.fail("{s} /model zinc tries again.", .{w.why});
+        const pc = other_pc.through(r);
+        if (pc) |t| t.wake(.{ .ctx = sink.ctx, .f = sink.stop });
         if (r.port == 0) return r.fail("nobody answers here yet: /providers connects a model, zn serve starts Zinc's own", .{});
-        r.settle(180_000, sink);
+        // (one that is still on its way would hold up the message, and takes the same line)
+        r.settle(if (pc != null and r.ahead != null and r.ahead.?.of.load(.monotonic) == 0) 0 else 180_000, sink);
         return r.insist(convo, sink) catch |e| {
             // (with the terminal's own tools it is the chat that is too long, and that has a remedy: trim.zig)
             if (!r.full or !r.tools or r.project.len > 0) return e;
@@ -399,14 +410,21 @@ pub const Remote = struct {
     /// A reply that got lost on its way is asked for again, twice at most, and a server that
     /// restarts is waited for. A long task does not end over it.
     fn insist(r: *Remote, convo: *const Convo, sink: turn.Sink) !turn.Reply {
-        var there = r.last.prompt > 0; // it has answered in this chat
+        const pc = other_pc.through(r) != null;
+        var there = r.last.prompt > 0 or pc; // it has answered in this chat
+        var told = false;
         var drops: usize = 0;
         var left = r.patience_ms;
         while (true) return r.replyOnce(convo, sink) catch |e| {
             if (e != error.Server or !r.lost or r.patience_ms == 0) return e;
             if (r.refused) {
                 if (!there or left == 0) return e;
-                if (left == r.patience_ms) if (sink.tool_start) |f| try f(sink.ctx, "Waiting for the server to come back");
+                if (!told) {
+                    const line = other_pc.broken(r);
+                    if (line) left = @max(left, 600_000); // a line comes back when it can: the user can break in
+                    if (sink.tool_start) |f| try f(sink.ctx, if (line) "Waiting for the connection to come back" else "Waiting for the server to come back");
+                    told = true;
+                }
                 const nap: usize = 200;
                 left -|= nap;
                 const ts: libc.timespec = .{ .sec = 0, .nsec = nap * std.time.ns_per_ms };
@@ -415,8 +433,9 @@ pub const Remote = struct {
                 continue;
             }
             there = true;
+            told = false;
             drops += 1;
-            if (drops > 2 or r.ran or sink.stop(sink.ctx) or (r.begun and sink.again == null)) return e;
+            if (drops > @as(usize, if (pc) 5 else 2) or r.ran or sink.stop(sink.ctx) or (r.begun and sink.again == null)) return e;
             if (r.begun) try sink.again.?(sink.ctx, turn.broke);
             continue;
         };
@@ -434,7 +453,8 @@ pub const Remote = struct {
         r.refused = false;
         const fd = hc.connect(r.port, 600) orelse {
             r.refused = true;
-            return r.drop("Zinc's server does not answer. !zn status shows its state, /retry asks again.", .{});
+            var b: [300]u8 = undefined;
+            return r.drop("{s}", .{other_pc.gone(r, &b) orelse "Zinc's server does not answer. !zn status shows its state, /retry asks again."});
         };
         defer _ = libc.close(fd);
         wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo) catch |e| {
@@ -559,16 +579,22 @@ const Stream = struct {
     fn run(s: *Stream, fd: libc.fd_t) !void {
         var pending: std.ArrayList(u8) = .empty;
         var buf: [8192]u8 = undefined;
+        var quiet: usize = 0; // tenths of a second without a word, at the beginning
         while (true) {
             if (s.sink.stop(s.sink.ctx)) { // hanging up cancels the request
                 s.stats.interrupted = true;
                 return;
             }
             var pfd = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
-            if (libc.poll(&pfd, 1, 100) == 0) continue;
+            if (libc.poll(&pfd, 1, 100) == 0) {
+                quiet += 1;
+                if (quiet == 30 and !s.head) if (s.sink.waits) |f| if (other_pc.through(s.r) != null) f(s.sink.ctx, other_pc.which(s.r.who.?));
+                continue;
+            }
+            if (quiet >= 30 and !s.head) if (s.sink.waits) |f| f(s.sink.ctx, "");
             const n = libc.read(fd, &buf, buf.len);
-            if (n < 0) return s.r.drop("the connection to the server broke; /retry asks again", .{});
-            if (n == 0) break;
+            if (n < 0 and (s.head or other_pc.through(s.r) == null)) return s.r.drop("the connection to the server broke; /retry asks again", .{});
+            if (n <= 0) break;
             try pending.appendSlice(s.a, buf[0..@intCast(n)]);
             if (!s.head) {
                 const at = std.mem.indexOf(u8, pending.items, "\r\n\r\n") orelse continue;
@@ -586,7 +612,12 @@ const Stream = struct {
             }
             pending.replaceRangeAssumeCapacity(0, from, &.{});
         }
-        if (!s.head) return s.r.drop("the server went away before it answered; /retry asks again", .{});
+        if (!s.head) {
+            var b: [300]u8 = undefined;
+            const pc = other_pc.gone(s.r, &b) orelse return s.r.drop("the server went away before it answered; /retry asks again", .{});
+            s.r.refused = pending.items.len == 0; // (ssh takes every call, also when nobody is there at its other end)
+            return s.r.drop("{s}", .{pc});
+        }
         if (s.status == 503 and std.mem.indexOf(u8, pending.items, halting) != null) { // it has yet to be gone
             s.r.refused = true;
             return s.r.drop("the server is shutting down; /retry asks again, `zn status` says how it is", .{});

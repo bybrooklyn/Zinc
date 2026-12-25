@@ -17,6 +17,7 @@ const store = @import("../providers/store.zig");
 const ollama = @import("../providers/ollama.zig");
 const Model = @import("../providers/model.zig").Model;
 const providers = @import("providers.zig");
+const other_pc = @import("other_pc.zig");
 
 pub const Found = struct { provider: []const u8, model: Model };
 
@@ -198,7 +199,7 @@ const Live = struct {
         const w = l.w;
         try l.acts.append(l.a, x);
         try l.rows.append(l.a, switch (x) {
-            .own => .{ .name = w.ownName(), .note = if (w.zinc or w.installed) "this computer" else "this computer, 42 GB to load first", .words = "zinc" },
+            .own => .{ .name = w.ownName(), .note = if (w.zinc or w.installed) other_pc.place(w) else "this computer, 42 GB to load first", .words = "zinc" },
             .model => |*m| .{ .name = l.called(m), .note = try l.where(m), .words = m.model.id },
             .more => .{ .name = "More models", .next = true },
             .connect => .{ .name = "Another provider", .note = try providers.others(l.a, w, 3), .words = try providers.others(l.a, w, 99) },
@@ -352,6 +353,10 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, came: []con
                 return own(c, w);
             },
             .connect => if (try providers.screen(c, w, show, &say)) |id| {
+                if (std.mem.eql(u8, id, other_pc.id)) {
+                    c.notes_to = null;
+                    return own(c, w);
+                }
                 const x = try c.gpa.dupe(u8, id);
                 c.gpa.free(first);
                 first = x;
@@ -412,11 +417,12 @@ fn own(c: *Chat, w: *Who) !void {
     c.beyond = 0; // (another model's own rules)
     c.disp.rate = 0; // nor its speed
     c.weigh();
-    try c.note("{s} answers now, on this computer.", .{w.label()});
+    try c.note("{s} answers now, on {s}.", .{ w.label(), other_pc.place(w) });
 }
 
 /// Zinc's server runs, started now if need be. False: it was said why not.
 fn ready(c: *Chat, w: *Who) !bool {
+    if (other_pc.on(w)) return other_pc.ready(c, w);
     // (it may have been started meanwhile, when the chat began without it; or have gone while another model answered)
     const had = w.zinc;
     if (had) w.zinc = stands(c.eng.remote.port);
