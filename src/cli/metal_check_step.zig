@@ -8,6 +8,7 @@ const xwrap = @import("../engine/xwrap.zig");
 const offload = engine.offload;
 const mm = @import("metal_model.zig");
 const os = @import("../sys/os.zig");
+const tape = @import("../gpu/metal_tape.zig");
 
 pub const Way = enum {
     cpu,
@@ -55,6 +56,7 @@ fn steps(io: std.Io, a: std.mem.Allocator, m: *const engine.Model, way: Way, q8:
     var t0 = os.monoNs();
     for (ids, 0..) |id, t| {
         if (t == skip) t0 = os.monoNs();
+        if (way != .cpu) tape.mark("step {d}", .{t}, false);
         @memcpy(all[t * V ..][0..V], (try m.step(&st, id, true)).?[0..V]);
     }
     return .{ .logits = all, .ms = @as(f64, @floatFromInt(os.monoNs() - t0)) / 1e6 / @as(f64, @floatFromInt(ids.len - skip)) };
@@ -85,6 +87,38 @@ pub fn check(io: std.Io, c: *mc.Ctx) !void {
             const what = if (rotate != null) "rotated " else "";
             try c.report(try std.fmt.bufPrint(&name, "16 {s}steps {s}", .{ what, if (q8) "int8" else "bf16" }), want.logits, in_place.logits, if (q8) 0.2 else 0.02);
             try c.report("  experts by the CPU", in_place.logits, beside.logits, 0);
+        }
+    }
+}
+
+/// The steps that `--record` writes down on the simulator and `--play` compares on a Mac, launch
+/// by launch (gpu/metal_tape.zig). In play each step's logits are held against the CPU's as well.
+pub fn tapeRun(io: std.Io, a: std.mem.Allocator, out: *std.Io.Writer) !void {
+    var prng = std.Random.DefaultPrng.init(5);
+    for ([_]?u64{ null, 7 }) |rotate| {
+        var made: mm.Made = undefined;
+        try made.init(a, null, .{}, rotate);
+        defer made.deinit();
+        const m = &made.model;
+        var ids: [16]u32 = undefined;
+        for (&ids) |*x| x.* = prng.random().uintLessThan(u32, @intCast(m.cfg.vocab_size));
+        for ([_]struct { way: Way, q8: bool, plain: bool, n: usize }{
+            .{ .way = .beside, .q8 = false, .plain = true, .n = 2 },
+            .{ .way = .in_place, .q8 = false, .plain = false, .n = 1 },
+            .{ .way = .in_place, .q8 = true, .plain = false, .n = 1 },
+        }) |x| {
+            if (rotate != null and x.plain) continue;
+            tape.mark("{s}{s}, {s}", .{ if (rotate != null) "rotated, " else "", x.way.words(), if (x.q8) "int8" else "bf16" }, true);
+            const mode = tape.mode;
+            tape.mode = .off;
+            const want = try steps(io, a, m, .cpu, false, x.plain, ids[0..x.n], 0);
+            tape.mode = mode;
+            const got = try steps(io, a, m, x.way, x.q8, x.plain, ids[0..x.n], 0);
+            const V = m.cfg.vocab_size;
+            try out.print("{s}{s}, {s}: logits off by", .{ if (rotate != null) "rotated, " else "", x.way.words(), if (x.q8) "int8" else "bf16" });
+            for (0..x.n) |t| try out.print(" {e:.1}", .{mc.worstError(want.logits[t * V ..][0..V], got.logits[t * V ..][0..V])});
+            try out.writeAll("\n");
+            try out.flush();
         }
     }
 }

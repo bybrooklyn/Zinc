@@ -70,9 +70,23 @@ test "a NaN element fails the check" {
     try std.testing.expectEqual(@as(f32, 0), worstError(&.{ 1, 2 }, &.{ 1, 2 }));
 }
 
+/// --record FILE (on the simulator), --play FILE (on a Mac): whole steps, launch by launch.
+fn tapeSteps(io: std.Io, a: std.mem.Allocator, record: bool, path: []const u8, out: *std.Io.Writer) !u8 {
+    const tape = @import("../gpu/metal_tape.zig");
+    if (!record) try tape.tape.appendSlice(std.heap.page_allocator, try std.Io.Dir.cwd().readFileAlloc(io, path, std.heap.page_allocator, .unlimited));
+    tape.out = out;
+    tape.mode = if (record) .record else .play;
+    defer tape.mode = .off;
+    try @import("metal_check_step.zig").tapeRun(io, a, out);
+    if (record) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = tape.tape.items });
+    try tape.summary(out);
+    return if (tape.wrong == 0) 0 else 1;
+}
+
 /// `zn metal-check [--bench]`: --bench times the expert phase on the GPU and the CPU (metal_bench.zig).
 pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
-    for (args) |arg| if (!std.mem.eql(u8, arg, "--bench")) return @import("cli_io.zig").badFlag(out, "metal-check", arg, "usage: zn metal-check [--bench]\n");
+    const taped = args.len == 2 and (std.mem.eql(u8, args[0], "--record") or std.mem.eql(u8, args[0], "--play"));
+    for (args) |arg| if (!taped and !std.mem.eql(u8, arg, "--bench")) return @import("cli_io.zig").badFlag(out, "metal-check", arg, "usage: zn metal-check [--bench]\n");
     const bench = args.len > 0 and std.mem.eql(u8, args[0], "--bench");
     if (!hal.metal) {
         try out.writeAll("zn metal-check: Metal is only on macOS\n");
@@ -88,6 +102,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
     const lim = @import("../gpu/metal.zig").Backend.limits();
     try out.print("device {s} (Apple GPU family {d}), working set {d:.1} GiB, largest buffer {d:.1} GiB, unified {}\n", .{ d.nameSlice(), d.cc_major, gib(d.vram_total), gib(lim.max_buffer), lim.unified });
     try out.flush();
+    if (taped) return tapeSteps(io, a, std.mem.eql(u8, args[0], "--record"), args[1], out);
     const mod = B.loadPtx(@import("../gpu/metal.zig").source) catch {
         try out.writeAll("FAIL the kernels did not compile (the error is above)\n");
         try out.flush();
@@ -105,14 +120,12 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
     const attn = @import("metal_check_attn.zig");
     const r = @import("metal_check_route.zig");
     inline for (.{
-        matvecs,        q8s,
-        glue,           trunk.hc,
-        trunk.gdnToken, r.route,
-        r.fused,        r.gdnFused,
-        r.gdnTokens,    r.acts,
-        r.experts,      attn.encoders,
-        attn.decode,    @import("metal_check_prompt.zig").prompt,
-    }, .{ "matvecs", "q8", "glue", "hyper-connections", "gdn", "routing", "fused", "gdn fused", "gdn tokens", "activations", "experts", "k/v rows", "attention", "prompt attention" }) |f, name| f(&c) catch |e| {
+        matvecs,       matvecShapes, q8s,
+        glue,          trunk.hc,     trunk.gdnToken,
+        r.route,       r.fused,      r.gdnFused,
+        r.gdnTokens,   r.acts,       r.experts,
+        attn.encoders, attn.decode,  @import("metal_check_prompt.zig").prompt,
+    }, .{ "matvecs", "matvec shapes", "q8", "glue", "hyper-connections", "gdn", "routing", "fused", "gdn fused", "gdn tokens", "activations", "experts", "k/v rows", "attention", "prompt attention" }) |f, name| f(&c) catch |e| {
         c.fails += 1;
         try out.print("FAIL {s}: {s}\n", .{ name, @errorName(e) });
     };
@@ -163,6 +176,34 @@ fn matvecs(c: *Ctx) !void {
         try c.run("mm_" ++ e[0], .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dx, dy, @as(u32, R), @as(u32, C), @as(u32, N) });
         try c.report("mm_" ++ e[0], want, try c.down(f32, dy, N * R), 1e-4);
     }
+}
+
+/// The float matvecs at the shapes a trunk of the checkpoint's own weights has: a row over one
+/// simdgroup or many, few rows and many, and weights that begin at any even byte.
+fn matvecShapes(c: *Ctx) !void {
+    const shapes = [_][2]u32{ .{ 4, 1024 }, .{ 64, 1024 }, .{ 1024, 64 }, .{ 13, 256 }, .{ 128, 256 }, .{ 512, 256 }, .{ 4, 2048 }, .{ 8, 8192 }, .{ 5, 40 }, .{ 33, 100 } };
+    for (shapes) |s| for ([_]usize{ 0, 1, 3 }) |skip| {
+        const rows, const cols = s;
+        const wb = try c.a.alloc(u16, skip + rows * cols);
+        for (wb) |*b| b.* = @truncate(@as(u32, @bitCast(c.rnd.floatNorm(f32))) >> 16);
+        const x = try c.randf(cols);
+        const want = try c.a.alloc(f32, rows);
+        for (want, 0..) |*y, r| {
+            var t: f32 = 0;
+            for (0..cols) |k| t += @as(f32, @bitCast(@as(u32, wb[skip + r * cols + k]) << 16)) * x[k];
+            y.* = t;
+        }
+        const dw = try up(u16, wb);
+        const dx = try up(f32, x);
+        const dy = try B.alloc(rows * 4);
+        for ([_]bool{ false, true }) |block| {
+            try c.poison(dy, rows * 4);
+            try c.run(if (block) "mv_block_bf16" else "mv_warp_bf16", .{ if (block) rows else (rows + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw + 2 * skip, dx, dy, rows, cols });
+            var name: [48]u8 = undefined;
+            try c.report(try std.fmt.bufPrint(&name, "mv_{s}_bf16 {d}x{d} +{d}", .{ if (block) "block" else "warp", rows, cols, 2 * skip }), want, try c.down(f32, dy, rows), 1e-4);
+        }
+        for ([_]hal.DevPtr{ dw, dx, dy }) |d| B.free(d);
+    };
 }
 
 fn q8s(c: *Ctx) !void {

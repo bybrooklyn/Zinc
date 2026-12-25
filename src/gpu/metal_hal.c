@@ -77,6 +77,19 @@ static bool find(uintptr_t p, id *buf, size_t *off) {
     return false;
 }
 
+/* bytes from p to the end of its buffer (0: in none); *before: from the buffer's start to p */
+size_t zinc_mtl_span(DevPtr p, size_t *before) {
+    size_t left = 0;
+    pthread_mutex_lock(&mu);
+    for (size_t i = nbufs; p && i-- > 0;)
+        if (bufs[i].base <= p && p < bufs[i].base + bufs[i].len) {
+            *before = p - bufs[i].base, left = bufs[i].len - *before;
+            break;
+        }
+    pthread_mutex_unlock(&mu);
+    return left;
+}
+
 static void drop_where(uintptr_t key, bool by_tag) {
     size_t j = 0;
     for (size_t i = 0; i < nbufs; i++) {
