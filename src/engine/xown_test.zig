@@ -10,11 +10,11 @@ const prefetch = @import("prefetch.zig");
 const Fix = @import("xtier_round_test.zig").Fix;
 const windows = @import("builtin").os.tag == .windows;
 
-const Slotted = struct {
+pub const Slotted = struct { // (xown_gpu_test.zig too)
     f: Fix,
     o: *xown.Own,
 
-    fn init(s: *Slotted) !void {
+    pub fn init(s: *Slotted) !void {
         try s.f.init();
         errdefer s.f.deinit();
         const t = s.f.t;
@@ -23,7 +23,7 @@ const Slotted = struct {
         s.o = try xown.Own.attach(t, testing.allocator, s.f.model.cfg.top_k);
     }
 
-    fn deinit(s: *Slotted) void {
+    pub fn deinit(s: *Slotted) void {
         const t = s.f.t;
         t.destroy(testing.allocator); // (before the file is unmapped)
         s.f.model.deinit();
@@ -33,7 +33,7 @@ const Slotted = struct {
     }
 
     /// All that were sent for are read.
-    fn settle(s: *Slotted) !void {
+    pub fn settle(s: *Slotted) !void {
         for (0..10_000) |_| {
             for (s.o.state) |*x| {
                 if (x.load(.acquire) == .filling) break;
