@@ -19,6 +19,31 @@ fn declares(line: []const u8) bool {
     return std.mem.indexOfScalar(u8, head, '*') == null;
 }
 
+fn word(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+/// Whether a line has a pointer or reference that names no address space (`float *x`). Metal refuses
+/// it; `thread` is an empty macro here, so clang would not.
+pub fn bare(raw: []const u8) bool {
+    const line = raw[0 .. std.mem.indexOf(u8, raw, "//") orelse raw.len];
+    for ([_][]const u8{ "float", "uint", "int", "uchar", "char", "ushort", "short", "ulong", "half", "bool", "atomic_uint", "atomic_int", "uint3", "uint4", "float4" }) |ty| {
+        var at: usize = 0;
+        while (std.mem.indexOfPos(u8, line, at, ty)) |i| {
+            at = i + ty.len;
+            if (i > 0 and word(line[i - 1])) continue;
+            const rest = std.mem.trimStart(u8, line[at..], " ");
+            if (rest.len < 2 or (rest[0] != '*' and rest[0] != '&') or rest[1] == '&') continue;
+            const from = if (std.mem.findLastAny(u8, line[0..i], "(,;{<")) |j| j + 1 else 0;
+            const named = for ([_][]const u8{ "device ", "constant ", "threadgroup ", "thread " }) |q| {
+                if (std.mem.indexOf(u8, line[from..i], q) != null) break true;
+            } else false;
+            if (!named) return true;
+        }
+    }
+    return false;
+}
+
 const Kernel = struct { name: []const u8, nulls: bool = false };
 
 fn translate(out: *std.Io.Writer, src: []const u8, list: *std.ArrayList(Kernel), a: std.mem.Allocator) !void {
@@ -55,7 +80,14 @@ pub fn main(init: std.process.Init) !void {
         if (!std.mem.endsWith(u8, list[s..at], ".metal")) continue;
         const path = try std.fs.path.join(a, &.{ dir, list[s..at] });
         try out.print("#line 1 \"{s}\"\n", .{path});
-        try translate(out, try cwd.readFileAlloc(init.io, path, a, .unlimited), &kernels, a);
+        const src = try cwd.readFileAlloc(init.io, path, a, .unlimited);
+        var lines = std.mem.splitScalar(u8, src, '\n');
+        var n: usize = 1;
+        while (lines.next()) |line| : (n += 1) if (bare(line)) {
+            std.debug.print("{s}:{d}: error: a pointer or reference without its address space: {s}\n", .{ path, n, line });
+            return error.NoAddressSpace;
+        };
+        try translate(out, src, &kernels, a);
     }
     try out.writeAll("#include \"thunk.h\"\n");
     for (kernels.items) |k| try out.print("SIM_TG({s})\n", .{k.name});
@@ -85,4 +117,12 @@ test "a kernel's threadgroup arrays become static, pointers to them stay" {
     try std.testing.expect(!kernels.items[0].nulls and kernels.items[1].nulls);
     try std.testing.expect(std.mem.indexOf(u8, text.written(), "static __attribute__((section(\"tg_k_a\")))     threadgroup float y[4 * 8];\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text.written(), "\n    threadgroup float *z = y;\n") != null);
+}
+
+test "a pointer without its address space is refused, products and qualified ones are not" {
+    try std.testing.expect(bare("static float f(float *p, device float *q) {"));
+    try std.testing.expect(bare("    return ((uint *)q)[x];"));
+    try std.testing.expect(!bare("static float f(thread float &p, device const float *q, uint n) {"));
+    try std.testing.expect(!bare("    device const ushort *r = (device const ushort *)w + n; // float *x"));
+    try std.testing.expect(!bare("    uint a = n * 3, b = uint(a) * c;"));
 }
