@@ -1,0 +1,145 @@
+version,run,what,turn or asking,tokens written,first word ms,tok/s after it
+0c43c318,1,"chat, short turns",1,124,1143,83.8
+0c43c318,1,"chat, short turns",2,140,1018,88.1
+0c43c318,1,"chat, short turns",3,140,942,76.0
+0c43c318,1,"chat, short turns",4,140,919,82.1
+0c43c318,1,"chat, short turns",5,140,929,81.0
+0c43c318,1,"chat, short turns",6,140,923,83.3
+0c43c318,1,"chat, short turns",7,140,903,82.5
+0c43c318,1,"chat, short turns",8,140,1166,92.5
+0c43c318,1,"chat, ~5K tokens a turn",1,140,3421,52.9
+0c43c318,1,"chat, ~5K tokens a turn",2,140,3083,89.5
+0c43c318,1,"chat, ~5K tokens a turn",3,140,3104,69.4
+0c43c318,1,"chat, ~5K tokens a turn",4,140,3488,66.6
+0c43c318,1,"new prompt, 5.0K code",1,384,2591,22.6
+0c43c318,1,"new prompt, 14.5K code",1,384,7372,33.1
+0c43c318,1,"new prompt, 5.0K code",2,384,1485,22.4
+0c43c318,1,"new prompt, 14.5K code",2,384,2209,56.1
+cd2fcb9e (1.1.3),1,"chat, short turns",1,123,1055,83.9
+cd2fcb9e (1.1.3),1,"chat, short turns",2,140,849,91.9
+cd2fcb9e (1.1.3),1,"chat, short turns",3,140,885,75.0
+cd2fcb9e (1.1.3),1,"chat, short turns",4,140,959,87.2
+cd2fcb9e (1.1.3),1,"chat, short turns",5,128,922,69.9
+cd2fcb9e (1.1.3),1,"chat, short turns",6,140,911,94.5
+cd2fcb9e (1.1.3),1,"chat, short turns",7,140,912,85.2
+cd2fcb9e (1.1.3),1,"chat, short turns",8,140,838,95.5
+cd2fcb9e (1.1.3),1,"chat, ~5K tokens a turn",1,140,3919,67.9
+cd2fcb9e (1.1.3),1,"chat, ~5K tokens a turn",2,140,3290,84.4
+cd2fcb9e (1.1.3),1,"chat, ~5K tokens a turn",3,140,2927,64.6
+cd2fcb9e (1.1.3),1,"chat, ~5K tokens a turn",4,140,2826,60.6
+cd2fcb9e (1.1.3),1,"new prompt, 5.0K code",1,350,2639,81.7
+cd2fcb9e (1.1.3),1,"new prompt, 14.5K code",1,384,4777,94.6
+cd2fcb9e (1.1.3),1,"new prompt, 5.0K code",2,384,1100,87.1
+cd2fcb9e (1.1.3),1,"new prompt, 14.5K code",2,384,972,92.4
+1.1.2,1,"chat, short turns",1,119,954,55.2
+1.1.2,1,"chat, short turns",2,140,837,80.0
+1.1.2,1,"chat, short turns",3,140,955,67.7
+1.1.2,1,"chat, short turns",4,140,824,87.5
+1.1.2,1,"chat, short turns",5,130,814,76.0
+1.1.2,1,"chat, short turns",6,140,886,83.9
+1.1.2,1,"chat, short turns",7,140,882,78.4
+1.1.2,1,"chat, short turns",8,98,1087,79.4
+1.1.2,1,"chat, ~5K tokens a turn",1,140,3552,62.0
+1.1.2,1,"chat, ~5K tokens a turn",2,140,3849,82.1
+1.1.2,1,"chat, ~5K tokens a turn",3,135,3759,71.4
+1.1.2,1,"chat, ~5K tokens a turn",4,140,4079,66.8
+1.1.2,1,"new prompt, 5.0K code",1,384,2669,65.7
+1.1.2,1,"new prompt, 14.5K code",1,384,4381,96.9
+1.1.2,1,"new prompt, 5.0K code",2,384,795,75.6
+1.1.2,1,"new prompt, 14.5K code",2,384,807,86.3
+cd2fcb9e (1.1.3),2,"chat, short turns",1,129,2663,14.6
+cd2fcb9e (1.1.3),2,"chat, short turns",2,140,1960,44.4
+cd2fcb9e (1.1.3),2,"chat, short turns",3,140,1320,17.9
+cd2fcb9e (1.1.3),2,"chat, short turns",4,140,1894,17.9
+cd2fcb9e (1.1.3),2,"chat, short turns",5,134,1603,33.6
+cd2fcb9e (1.1.3),2,"chat, short turns",6,140,921,30.0
+cd2fcb9e (1.1.3),2,"chat, short turns",7,140,1422,20.5
+cd2fcb9e (1.1.3),2,"chat, short turns",8,140,1617,32.2
+cd2fcb9e (1.1.3),2,"chat, ~5K tokens a turn",1,140,4129,23.1
+cd2fcb9e (1.1.3),2,"chat, ~5K tokens a turn",2,140,5990,26.8
+cd2fcb9e (1.1.3),2,"chat, ~5K tokens a turn",3,140,7780,41.6
+cd2fcb9e (1.1.3),2,"chat, ~5K tokens a turn",4,140,2789,70.6
+cd2fcb9e (1.1.3),2,"new prompt, 5.0K code",1,384,2174,87.8
+cd2fcb9e (1.1.3),2,"new prompt, 14.5K code",1,384,4537,102.7
+cd2fcb9e (1.1.3),2,"new prompt, 5.0K code",2,384,852,89.7
+cd2fcb9e (1.1.3),2,"new prompt, 14.5K code",2,384,877,95.1
+0c43c318,2,"chat, short turns",1,123,1021,81.2
+0c43c318,2,"chat, short turns",2,140,986,89.0
+0c43c318,2,"chat, short turns",3,140,1062,76.4
+0c43c318,2,"chat, short turns",4,140,858,89.1
+0c43c318,2,"chat, short turns",5,133,858,83.8
+0c43c318,2,"chat, short turns",6,140,869,78.8
+0c43c318,2,"chat, short turns",7,140,903,80.7
+0c43c318,2,"chat, short turns",8,140,994,91.6
+0c43c318,2,"chat, ~5K tokens a turn",1,140,3061,79.0
+0c43c318,2,"chat, ~5K tokens a turn",2,140,3012,79.4
+0c43c318,2,"chat, ~5K tokens a turn",3,140,3460,73.9
+0c43c318,2,"chat, ~5K tokens a turn",4,140,2981,75.9
+0c43c318,2,"new prompt, 5.0K code",1,384,2182,81.7
+0c43c318,2,"new prompt, 14.5K code",1,384,4294,100.5
+0c43c318,2,"new prompt, 5.0K code",2,384,939,78.4
+0c43c318,2,"new prompt, 14.5K code",2,384,919,96.9
+1.1.2,2,"chat, short turns",1,130,6571,22.7
+1.1.2,2,"chat, short turns",2,140,4970,35.2
+1.1.2,2,"chat, short turns",3,140,4845,17.2
+1.1.2,2,"chat, short turns",4,140,6452,36.0
+1.1.2,2,"chat, short turns",5,135,4349,26.4
+1.1.2,2,"chat, short turns",6,140,4394,19.2
+1.1.2,2,"chat, short turns",7,140,3459,39.6
+1.1.2,2,"chat, short turns",8,133,1124,81.0
+1.1.2,2,"chat, ~5K tokens a turn",1,140,3300,72.0
+1.1.2,2,"chat, ~5K tokens a turn",2,140,3644,74.0
+1.1.2,2,"chat, ~5K tokens a turn",3,140,3773,68.5
+1.1.2,2,"chat, ~5K tokens a turn",4,140,4196,67.2
+1.1.2,2,"new prompt, 5.0K code",1,384,2300,71.9
+1.1.2,2,"new prompt, 14.5K code",1,384,4865,78.6
+1.1.2,2,"new prompt, 5.0K code",2,384,925,75.9
+1.1.2,2,"new prompt, 14.5K code",2,384,998,86.4
+0c43c318,3,"chat, short turns",1,123,777,83.8
+0c43c318,3,"chat, short turns",2,140,795,93.4
+0c43c318,3,"chat, short turns",3,140,798,88.5
+0c43c318,3,"chat, short turns",4,140,779,93.6
+0c43c318,3,"chat, short turns",5,134,791,88.1
+0c43c318,3,"chat, short turns",6,140,810,87.5
+0c43c318,3,"chat, short turns",7,140,845,93.4
+0c43c318,3,"chat, short turns",8,140,770,94.1
+0c43c318,3,"chat, ~5K tokens a turn",1,140,3042,86.1
+0c43c318,3,"chat, ~5K tokens a turn",2,140,2397,84.6
+0c43c318,3,"chat, ~5K tokens a turn",3,140,2793,88.2
+0c43c318,3,"chat, ~5K tokens a turn",4,140,2250,70.6
+0c43c318,3,"new prompt, 5.0K code",1,384,2184,102.9
+0c43c318,3,"new prompt, 14.5K code",1,384,4258,112.9
+0c43c318,3,"new prompt, 5.0K code",2,384,772,102.1
+0c43c318,3,"new prompt, 14.5K code",2,384,848,104.6
+cd2fcb9e (1.1.3),3,"chat, short turns",1,124,852,89.6
+cd2fcb9e (1.1.3),3,"chat, short turns",2,140,808,97.2
+cd2fcb9e (1.1.3),3,"chat, short turns",3,140,815,97.9
+cd2fcb9e (1.1.3),3,"chat, short turns",4,140,831,103.4
+cd2fcb9e (1.1.3),3,"chat, short turns",5,140,826,91.1
+cd2fcb9e (1.1.3),3,"chat, short turns",6,140,858,95.8
+cd2fcb9e (1.1.3),3,"chat, short turns",7,140,853,103.9
+cd2fcb9e (1.1.3),3,"chat, short turns",8,140,811,103.8
+cd2fcb9e (1.1.3),3,"chat, ~5K tokens a turn",1,140,3083,88.1
+cd2fcb9e (1.1.3),3,"chat, ~5K tokens a turn",2,140,2573,85.4
+cd2fcb9e (1.1.3),3,"chat, ~5K tokens a turn",3,140,2503,81.0
+cd2fcb9e (1.1.3),3,"chat, ~5K tokens a turn",4,140,2477,78.6
+cd2fcb9e (1.1.3),3,"new prompt, 5.0K code",1,281,2205,95.6
+cd2fcb9e (1.1.3),3,"new prompt, 14.5K code",1,384,4351,120.6
+cd2fcb9e (1.1.3),3,"new prompt, 5.0K code",2,384,822,98.7
+cd2fcb9e (1.1.3),3,"new prompt, 14.5K code",2,384,911,108.3
+1.1.2,3,"chat, short turns",1,123,816,77.6
+1.1.2,3,"chat, short turns",2,140,815,72.8
+1.1.2,3,"chat, short turns",3,132,833,60.5
+1.1.2,3,"chat, short turns",4,140,797,83.9
+1.1.2,3,"chat, short turns",5,131,815,83.4
+1.1.2,3,"chat, short turns",6,140,811,75.1
+1.1.2,3,"chat, short turns",7,140,955,81.8
+1.1.2,3,"chat, short turns",8,140,774,79.6
+1.1.2,3,"chat, ~5K tokens a turn",1,140,3159,75.3
+1.1.2,3,"chat, ~5K tokens a turn",2,140,2823,79.0
+1.1.2,3,"chat, ~5K tokens a turn",3,140,3003,79.4
+1.1.2,3,"chat, ~5K tokens a turn",4,140,2828,75.8
+1.1.2,3,"new prompt, 5.0K code",1,384,2365,64.8
+1.1.2,3,"new prompt, 14.5K code",1,384,4896,85.0
+1.1.2,3,"new prompt, 5.0K code",2,384,782,85.2
+1.1.2,3,"new prompt, 14.5K code",2,384,843,92.9

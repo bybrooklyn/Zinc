@@ -20,7 +20,7 @@ The code points to pages by number, like `docs/36`. A page keeps its number when
 | 23 | [ZIR, the downloadable model package](23-zir-format.md) |
 | 25 | [Constrained decoding](25-constrained-decoding.md) |
 | 26 | [A conductor: scheduling, threads, batching and memory budgets](26-scheduler-design.md) |
-| 27 | [Detailed status](27-status.md) |
+| 27 | [Detailed status, by system and by part](27-status.md) |
 | 28 | [Saved conversations and notifications](28-saved-conversations.md) |
 | 29 | [Tools, conversations and the web UI: the contract](29-tools-and-ui.md) |
 | 31 | [Portability: older NVIDIA, x86 without AVX-512, other GPUs, ARM, CPU-only](31-portability.md) |
@@ -41,7 +41,7 @@ The code points to pages by number, like `docs/36`. A page keeps its number when
 | 33 | [Prefill: where a chunk's time goes](reports/33-prefill-timeline.md) |
 |  | [Review: DFlash2](reports/dflash2-review.md) |
 
-Raw results of the expert quantization runs: [handoff](reports/handoff/).
+Raw results: [the runs behind the README's numbers](reports/runs/README.md), [the expert quantization runs](reports/handoff/).
 
 ## Research: what we read, or want to try
 
