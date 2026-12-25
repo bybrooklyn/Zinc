@@ -12,6 +12,7 @@ const bp3 = @import("../quant/bp3.zig");
 const q4 = @import("../quant/q4.zig");
 const xmat = @import("../engine/xmat.zig");
 const Q8Matrix = xmat.Q8Matrix;
+const trunk8 = @import("../engine/trunk8.zig");
 
 pub const Isa = enum { scalar, x86, avx2, zen5, neon, dot, i8mm };
 
@@ -43,6 +44,7 @@ pub const Table = struct {
     // q6/q8s split tiles: (data, scales, rows, n_groups, n_row_tiles, q8s, n, aq, sum, scale, y)
     mm_split: ?*const fn ([*]const u8, [*]const u16, usize, usize, usize, c_int, usize, [*]const [*]const i8, [*]const [*]const i32, [*]const [*]const f32, [*]const [*]f32) callconv(.c) void = null,
     act: Act = q4.zinc_quantize_act_g64,
+    trunk: ?trunk8.Kernels = null, // the int8 trunk with int8 activations (null: mat.zig's float path)
 };
 
 pub const scalar: Table = .{ .isa = .scalar, .bp2 = xmat.zinc_gemv_bp2g_oracle, .bp3 = bp3.quarry_gemv_bp3_oracle, .q4 = q4.zinc_gemv_q4_oracle, .q8 = xmat.zinc_gemv_q8_oracle };
@@ -181,9 +183,14 @@ fn Arm(comptime sfx: []const u8, comptime isa: Isa) type {
             .mm_q4 = @extern(Gemm(q4.Q4Matrix), .{ .name = "zinc_gemm_q4_" ++ sfx }),
             .mm_q8 = @extern(Gemm(Q8Matrix), .{ .name = "zinc_gemm_q8_" ++ sfx }),
             .act = @extern(Act, .{ .name = "zinc_quantize_act_g64_" ++ sfx }),
+            .trunk = if (isa == .neon) null else .{ .dot = zinc_trunk_dot, .mm = if (isa == .i8mm) .{ .pair = zinc_trunk_pair, .run = zinc_trunk_mm } else null },
         };
     };
 }
+
+extern "c" fn zinc_trunk_dot([*]const u8, usize, usize, usize, [*]const i8, [*]const f32, [*]f32) void; // trunk_neon.c
+extern "c" fn zinc_trunk_pair([*]const i8, [*]const i8, [*]const f32, [*]const f32, usize, [*]i8, [*]f32) void;
+extern "c" fn zinc_trunk_mm([*]const u8, usize, usize, usize, usize, [*]const i8, [*]const f32, [*]f32, usize) void;
 
 const arm = builtin.cpu.arch == .aarch64;
 extern "c" fn zinc_arm_features() c_uint;
