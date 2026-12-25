@@ -41,7 +41,7 @@ fn parse(a: Allocator, o: std.json.ObjectMap) ![]const panel.Question {
             .object => |p| try cs.append(a, .{ .label = tools.flat(a, str(p, "label") orelse continue), .note = tools.flat(a, str(p, "description") orelse "") }),
             else => {},
         };
-        const many = if (x.object.get("multi_select")) |m| m == .bool and m.bool else false;
+        const many = @import("../../tools/tool.zig").yes(x.object, "multi_select");
         try qs.append(a, .{ .text = str(x.object, "question") orelse return error.Bad, .head = tools.flat(a, str(x.object, "header") orelse ""), .choices = cs.items, .many = many and cs.items.len > 1 });
     }
     return qs.items;

@@ -254,6 +254,24 @@ pub fn str(args: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     return if (v == .string) v.string else null;
 }
 
+/// A yes or no. A model may well write it as text: Qwen4 sends "True" for `outside` every time.
+pub fn yes(args: std.json.ObjectMap, key: []const u8) bool {
+    return switch (args.get(key) orelse return false) {
+        .bool => |b| b,
+        .integer => |i| i == 1,
+        .string => |s| for ([_][]const u8{ "true", "yes", "1" }) |y| {
+            if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, s, " \t\r\n"), y)) break true;
+        } else false,
+        else => false,
+    };
+}
+
+test "yes and no, as text too" {
+    const p = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"a\":true,\"b\":\"True\",\"c\":\" yes\\n\",\"d\":1,\"n\":false,\"o\":\"False\",\"p\":\"\",\"q\":null,\"r\":\"no\",\"s\":0,\"t\":[true]}", .{});
+    defer p.deinit();
+    for ("abcdnopqrstu", 0..) |k, i| try std.testing.expectEqual(i < 4, yes(p.value.object, &.{k}));
+}
+
 pub fn int(args: std.json.ObjectMap, key: []const u8) ?i64 {
     const v = args.get(key) orelse return null;
     return switch (v) {

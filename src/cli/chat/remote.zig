@@ -715,7 +715,7 @@ const Stream = struct {
         const cv = s.r.keep orelse return;
         const list = o.get("calls") orelse return;
         if (list != .array or list.array.items.len == 0) return;
-        const beside = if (o.get("beside")) |v| v == .bool and v.bool else false;
+        const beside = @import("../../tools/tool.zig").yes(o, "beside");
         const a = if (beside) cv.arena.allocator() else s.a; // (else they are copied as they go in)
         var calls: std.ArrayList(Call) = .empty;
         var results: std.ArrayList(convo_zig.Msg) = .empty;
