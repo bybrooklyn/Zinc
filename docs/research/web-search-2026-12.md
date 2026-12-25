@@ -215,7 +215,8 @@ Source read, ideas only. Unsloth Studio is AGPL-3.0 and ddgs is MIT; no code was
 - **Pacing per host, for the whole process.** Two requests to one host are at least 2 s apart
   (DuckDuckGo), 10 s (a public instance) or 1 s (Wikipedia). A reply's parallel searches queue
   for their turns rather than arriving together. A turn more than 10 s off skips the host.
-- **Public instances are a fallback.** The list comes from searx.space at most daily, cached,
+- **Public instances are a fallback** (taken out on 2026-12-25: of all 79 none answered a program).
+  The list comes from searx.space at most daily, cached,
   and kept to clear-web https instances with search success >= 90 % and weekly uptime >= 95 %.
   At most two are tried per search, in random order, under an honest User-Agent. One that
   refuses or answers with a page instead of JSON is skipped for a day, recorded in the cache.
