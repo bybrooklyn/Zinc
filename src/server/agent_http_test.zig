@@ -361,7 +361,7 @@ test "rounds: zn chat's next request has what a tool here read, and all of it is
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var store = try files_test.tmpStore(arena.allocator(), &tmp);
-    var rt: tools.Runtime = .{ .reg = .{ .gpa = alloc }, .max_steps = 2, .env = .{ .store = &store } };
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = alloc }, .max_steps = 1, .max_rounds = 2, .env = .{ .store = &store } };
     defer rt.reg.deinit();
     try rt.reg.add(.{ .name = "read_file", .description = "Read a file", .schema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"enum\":[\"a\"]}},\"required\":[\"path\"]}", .verb = "Reading", .subject = "path", .untrusted = true, .call = pageCall });
     var b: Between = .{ .cfg = .{ .io = testing.io, .slots = &slots, .scheduler = sched, .tokenizer = &tok, .max_tokens = 400, .tools = &rt, .queue_timeout_ms = 30_000 }, .fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0), .n = 2, .a = arena.allocator() };
