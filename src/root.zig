@@ -215,6 +215,7 @@ test {
     _ = @import("cli/chat/leaving.zig");
     _ = @import("cli/chat/recap.zig");
     _ = @import("cli/chat/loading.zig");
+    _ = @import("cli/chat/ways_test.zig");
     _ = @import("engine/loading.zig");
     _ = @import("tok/dash.zig");
     _ = @import("server/reqlog.zig");

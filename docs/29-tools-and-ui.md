@@ -466,7 +466,7 @@ terminal's process, not in the server.
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.
 - **What only some terminals do.** At the start each is asked for its name (XTVERSION, kind.zig), which works
-  over ssh too. One that says nothing, an unknown one, and tmux and screen get none of it.
+  over ssh too, and for mode 5522. One that says nothing, an unknown one, and tmux and screen get none of it.
   At the end, at a kill or a crash and while your editor has the terminal it is all taken back (`extras` in
   loop.zig).
   - *A progress bar of its own* (progress.zig, OSC 9;4): Ghostty 1.2, kitty 0.47, iTerm2 3.6.6, Windows Terminal,
@@ -476,6 +476,8 @@ terminal's process, not in the server.
   - *The mouse pointer is a hand* (hand.zig, OSC 22) over what a click takes: a file, a link, a line of work that
     opens, a button, a row of a list. Ghostty 1.4 and kitty, and not over ssh: the terminal has to tell each
     cell the mouse goes over (mode 1003).
+  - *Its clipboard* (far_clip.zig, OSC 5522): Ghostty 1.4 and kitty 0.45, also over ssh, where it is the one of
+    the computer you sit at. See Ctrl+V below.
 - With nothing going on the chat sleeps: a key, the window's size, the end of a command in the background
   or another terminal wakes it at once, and by itself it looks only every ten seconds (for the branch).
 - **Over ssh** (`SSH_CONNECTION` or `SSH_TTY`) the words of an answer are drawn 30 times a second at
@@ -519,6 +521,14 @@ terminal's process, not in the server.
   Ghostty and kitty draw them (Kitty graphics protocol, Unicode placeholders: ordinary text to the
   scroll region). Any other terminal, tmux, `NO_COLOR` or a pipe gets the name, pixels and KB.
   The end of the chat frees them, and so does `/clear`, once /undo cannot bring them back.
+- **Ctrl+V over ssh** asks the terminal (OSC 5522, far_clip.zig), also here when neither wl-paste nor xclip is
+  there. First what the clipboard holds, which it answers without a question; then the picture, or the text
+  when there is none. Now Ghostty shows you what is in it and asks whether Zinc may read it. It can remember
+  that until the terminal is closed (`clipboard-read` in its settings: ask, allow, deny). A paste with the
+  terminal's own key (Cmd+V, Ctrl+Shift+V, the middle button) comes the same way without a question, with a
+  word that is good for that one time: the text, or the picture when there is no text. Only PNG, JPEG and WebP
+  and plain text are asked for, 32 MB at most, only the answer to the last question counts, and no byte of a
+  text is a command. When the terminal does not keep to it, the next paste comes as bracketed text as before.
 - A picture may have 8,192 pixels a side, 16 million in all and 64 MB. One over 2 MB goes to the
   model as a smaller PNG: a request holds 16 MiB, and each one carries all of the chat's pictures.
   Past 11 MiB of them the oldest are left out.

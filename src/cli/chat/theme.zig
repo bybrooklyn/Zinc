@@ -3,6 +3,7 @@
 const std = @import("std");
 const libc = @import("../../sys/pc.zig").c;
 const term = @import("term.zig");
+const far_clip = @import("far_clip.zig");
 const kind_zig = @import("kind.zig");
 const pictures = @import("pictures.zig");
 const shutdown = @import("../../sys/shutdown.zig");
@@ -168,6 +169,7 @@ pub const Theme = struct {
     pictures: bool = false, // the terminal draws them (pictures.zig)
     keys: bool = false, // it can tell Shift+Enter from Enter, and more (kitty's keyboard protocol)
     sync: bool = false, // it can hold a picture back until all of it is there (mode 2026)
+    clip: bool = false, // it gives us its clipboard (far_clip.zig)
     kind: kind_zig.Kind = .{}, // what else it is known to do
 
     pub const Tone = struct {
@@ -281,7 +283,7 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     const pics = !pictures.wrapped();
     if (pics) out.writeAll(pictures.ask) catch return .{};
     // (a terminal that does not know such a question may print its last letter)
-    out.writeAll("\x1b[?u" ++ "\x1b[?2026$p" ++ kind_zig.ask ++ "\r\x1b[K" ++ "\x1b[c") catch return .{};
+    out.writeAll("\x1b[?u" ++ "\x1b[?2026$p" ++ far_clip.ask ++ kind_zig.ask ++ "\r\x1b[K" ++ "\x1b[c") catch return .{};
     out.flush() catch return .{};
     var buf: [1024]u8 = undefined;
     var n: usize = 0;
@@ -307,6 +309,7 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     var t: Theme = if (bg) |c| from(c, full) else .{};
     t.limit(!full and std.mem.indexOf(u8, env("TERM"), "256") == null);
     t.sync = knows(s, "\x1b[?2026;");
+    t.clip = pics and knows(s, "\x1b[?5522;"); // (tmux does not say whose answer it is)
     t.kind = kind_zig.of(s, kind_zig.env);
     t.keys = tellsKeys(s);
     t.pictures = pics and pictures.answered(s, pictures.known_name());
@@ -382,7 +385,7 @@ test "chat theme: the terminal's answer is read, and typed keys around it are ke
     try std.testing.expect(tellsKeys(all) and !tellsKeys("\x1b[?62;4c\x1b[?2026;2$y"));
     try std.testing.expect(knows(all, "\x1b[?2026;") and !knows("\x1b[?2026;0$y", "\x1b[?2026;") and !knows("\x1b[?62c", "\x1b[?2026;"));
     keys.clearRetainingCapacity();
-    rest(a, "a\x1bP>|kitty(0.51.1)\x1b\\bc\x1b[?62c", &keys);
+    rest(a, "a\x1bP>|kitty(0.51.1)\x1b\\b\x1b[?5522;2$yc\x1b[?62c", &keys);
     try std.testing.expectEqualStrings("abc", keys.items);
 }
 

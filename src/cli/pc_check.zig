@@ -147,7 +147,7 @@ fn keys(io: std.Io, out: *std.Io.Writer) !u8 {
 fn clip(a: Allocator, io: std.Io, out: *std.Io.Writer) !u8 {
     const picture = @import("../tools/picture.zig");
     switch (@import("chat/attach.zig").clipboard(a, io)) {
-        .no => |why| try out.print("{s}\n", .{why}),
+        .no, .out_of_reach => |why| try out.print("{s}\n", .{why}),
         .text => |t| try out.print("text, {d} bytes: {s}\n", .{ t.len, t[0..@min(t.len, 200)] }),
         .picture => |b| switch (picture.open("", b)) {
             .ok => |p| try out.print("picture, {d}x{d}, {d} bytes\n", .{ p.w, p.h, b.len }),
