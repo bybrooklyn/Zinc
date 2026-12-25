@@ -22,6 +22,10 @@ pub const Result = struct {
     files: []const FileOut = &.{},
     /// tool_end's preview, if not the text's head.
     preview: []const u8 = "",
+    /// web_search: what it cost, at whom, and what the user has to put right (engines.Found).
+    dollars: f64 = 0,
+    by: []const u8 = "",
+    trouble: []const u8 = "",
     /// web_search's query, recorded in the turn's table when the result is merged.
     search: []const u8 = "",
     /// A picture that was read: the model gets it with the text, the user sees it.
@@ -37,7 +41,7 @@ pub const Env = struct {
     /// never serves API turns, whatever this points at).
     warm: ?*@import("warm.zig").Pool = null,
     web: web.Options = .{},
-    /// web_search's backend (<data>/search.json; DuckDuckGo when unset).
+    /// web_search's backends (<data>/search.json; DuckDuckGo when unset).
     search: @import("engines.zig").Config = .{},
     /// Search-while-thinking off switch (prefetch.zig): no speculative search.
     search_off: bool = false,

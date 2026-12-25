@@ -81,12 +81,16 @@ pub fn webSearch(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Res
     // nothing that new: any date. An engine that had nothing counts, even when others failed
     if (auto and found.hits.len == 0 and (found.status == 200 or std.mem.indexOf(u8, found.note, "no hits") != null)) {
         const any = try chain.search(a, io, c.env.search, c.env.web, query, null);
+        const was = found;
         if (any.status == 200 or found.status == 200) { // else the first reasons say more than "resting"
             recency = null;
             found = any;
         }
+        found.dollars = was.dollars + any.dollars;
+        if (any.by.len == 0) found.by = was.by;
     }
-    if (found.status != 200) return .{ .ok = false, .text = try std.fmt.allocPrint(a, "No search engine gave results ({s}). Answer from what you have, wait a minute before searching again, or read a known page with fetch_url.", .{found.note}), .summary = try failure(a, found.note) };
+    const paid: tool.Result = .{ .text = "", .dollars = found.dollars, .by = found.by, .trouble = found.trouble };
+    if (found.status != 200) return billed(paid, .{ .ok = false, .text = try std.fmt.allocPrint(a, "No search engine gave results ({s}). Answer from what you have, wait a minute before searching again, or read a known page with fetch_url.", .{found.note}), .summary = try failure(a, found.note) });
     var hits = found.hits;
     if (c.domains) |d| { // the engine may ignore site:
         var k: usize = 0;
@@ -97,7 +101,7 @@ pub fn webSearch(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Res
         hits = hits[0..k];
     }
     const r = try rank.rerank(a, hits, q, n);
-    if (r.hits.len == 0) return .{ .ok = false, .text = if (recency != null) "No results in that time range. Try a wider recency or other words." else "No results. Try other words.", .summary = "No results" };
+    if (r.hits.len == 0) return billed(paid, .{ .ok = false, .text = if (recency != null) "No results in that time range. Try a wider recency or other words." else "No results. Try other words.", .summary = "No results" });
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "Results for \"{s}\" ({s}{s}today is {s}):\n", .{ asked, if (recency) |x| pastName(x) else "", if (recency != null) "; " else "", today });
     if (asked.len != q.len or (auto and recency != null))
@@ -118,7 +122,16 @@ pub fn webSearch(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Res
         try preview.print(a, "{s}[{d}] {s} ({s})", .{ if (preview.items.len > 0) " \u{b7} " else "", s.n, h.title, s.domain });
     }
     if (r.junk + r.dupes > 0) try out.print(a, "\n(Left out: {d} listing, search or login pages; {d} duplicates or more from the same site.)\n", .{ r.junk, r.dupes });
-    return .{ .text = out.items, .summary = try std.fmt.allocPrint(a, "Found {d} results", .{r.hits.len}), .sources = src, .preview = preview.items, .search = q };
+    return billed(paid, .{ .text = out.items, .summary = try std.fmt.allocPrint(a, "Found {d} results", .{r.hits.len}), .sources = src, .preview = preview.items, .search = q });
+}
+
+/// `r` with what the search cost.
+fn billed(paid: tool.Result, r: tool.Result) tool.Result {
+    var x = r;
+    x.dollars = paid.dollars;
+    x.by = paid.by;
+    x.trouble = paid.trouble;
+    return x;
 }
 
 const fresh_words = [_][]const u8{ "latest", "newest", "recent", "recently", "today", "breaking", "upcoming" };

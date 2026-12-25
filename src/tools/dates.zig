@@ -14,9 +14,14 @@ pub fn norm(a: std.mem.Allocator, raw: []const u8) ?[]const u8 {
 
 /// Today (UTC) as YYYY-MM-DD.
 pub fn today(buf: *[10]u8) []const u8 {
+    return ago(buf, 0);
+}
+
+/// The day so many days before.
+pub fn ago(buf: *[10]u8, days: u32) []const u8 {
     var ts: libc.timespec = undefined;
     _ = libc.clock_gettime(.REALTIME, &ts);
-    const es: std.time.epoch.EpochSeconds = .{ .secs = @intCast(ts.sec) };
+    const es: std.time.epoch.EpochSeconds = .{ .secs = @as(u64, @intCast(ts.sec)) - @as(u64, days) * 86_400 };
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
     return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{ yd.year, md.month.numeric(), md.day_index + 1 }) catch unreachable;

@@ -618,10 +618,12 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const pid_file = try std.fmt.allocPrintSentinel(arena, "{s}/serve.pid", .{data}, 0);
     // zn's own tools (docs/29): the built-ins, files and workspaces under the data dir
     var store: tools.files.Store = .{ .root = data, .io = io };
-    // web_search's backend: <data>/search.json (SearXNG, Brave, Tavily) first, then the keyless chain
-    var search = tools.engines.load(arena, io, try std.fmt.allocPrint(arena, "{s}/search.json", .{data}));
-    search.cache = try std.fmt.allocPrint(arena, "{s}/cache/searx-public.json", .{data});
-    if (tools_on and search.backend != .ddg) try out.print("zn serve: web search through {s} (search.json)\n", .{tools.engines.name(search.backend)});
+    // web_search's own backends (<data>/search.json) first, then the keyless chain; the file is read for each search
+    var search_keys: @import("providers/keys.zig").Keys = try .of(arena, io, data);
+    search_keys.wait_ms = 10_000; // (nobody may sit at the keyring's question)
+    const search: tools.engines.Config = .{ .file = try std.fmt.allocPrint(arena, "{s}/search.json", .{data}), .keys = search_keys.forSearch() };
+    if (tools_on) for (search.now(arena, io), 0..) |b, n| try out.print("{s}{s}", .{ if (n == 0) "zn serve: web search through " else ", then ", tools.engines.name(b.backend) });
+    if (tools_on and search.now(arena, io).len > 0) try out.writeAll(" (search.json)\n");
     var favicons_cache: tools.favicons.Cache = .{ .dir = try std.fmt.allocPrint(arena, "{s}/favicons", .{data}), .io = io };
     var prefetch_wire: ?tools.prefetch.Prefetch = if (search_prefetch_on) .{} else null;
     defer if (prefetch_wire) |*p| p.join();

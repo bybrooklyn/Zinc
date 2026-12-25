@@ -796,6 +796,15 @@ const Stream = struct {
             if (s.r.keep != null) try s.ends.append(s.a, .{ .id = try s.a.dupe(u8, str(o.get("id")) orelse ""), .step = .{ .sum = try s.a.dupe(u8, sum), .show = try s.a.dupe(u8, show), .ok = ok, .ms = ms } });
             return;
         }
+        if (std.mem.eql(u8, typ, "paid")) {
+            const d: f64 = switch (o.get("dollars") orelse .null) {
+                .float => |f| f,
+                .integer => |i| @floatFromInt(i),
+                else => 0,
+            };
+            if (s.r.who) |w| w.searched(str(o.get("by")) orelse "", d, str(o.get("trouble")) orelse "");
+            return;
+        }
         if (std.mem.eql(u8, typ, "round")) return s.round(o);
         if (std.mem.eql(u8, typ, "looped")) {
             s.stats.looped = true;

@@ -53,6 +53,9 @@ pub const Who = struct {
     nanos: std.atomic.Value(u64) = .init(0), // billionths of a dollar, in this session
     base: []const u8 = "", // the terminal's own tools, before anything is added
     web: web_here.Web = .{},
+    trouble_buf: [80]u8 = undefined,
+    trouble_n: std.atomic.Value(usize) = .init(0),
+    trouble_told: std.atomic.Value(bool) = .init(false),
     kept: std.ArrayList(*std.heap.ArenaAllocator) = .empty, // where the lists lie
     lists: std.ArrayList(List) = .empty, // each provider's models, as asked in this session
     catalogue: []const u8 = @import("../providers/models.zig").catalogue, // (the tests have their own)
@@ -278,6 +281,21 @@ pub const Who = struct {
         _ = w.nanos.fetchAdd(@intFromFloat(dollars * 1e9), .monotonic);
         const spend = @import("spend.zig");
         spend.add(w.ar.child_allocator, w.io, w.pen, w.data, by, chat, dollars, spend.today()) catch {}; // (only a sum less on the Models screen)
+    }
+
+    /// A web search at `by` ("serper") cost `dollars`, or could not be paid for (`wrong`).
+    pub fn searched(w: *Who, by: []const u8, dollars: f64, wrong: []const u8) void {
+        var b: [40]u8 = undefined;
+        if (std.fmt.bufPrint(&b, "{s}/search", .{by})) |x| w.paid(x, "", dollars) else |_| {}
+        if (wrong.len == 0 or w.trouble_told.swap(true, .acq_rel)) return;
+        const n = @min(wrong.len, w.trouble_buf.len);
+        @memcpy(w.trouble_buf[0..n], wrong[0..n]);
+        w.trouble_n.store(n, .release);
+    }
+
+    /// What the user has to put right for their web search, said once; "": nothing.
+    pub fn trouble(w: *Who) []const u8 {
+        return w.trouble_buf[0..w.trouble_n.swap(0, .acq_rel)];
     }
 
     /// What this chat has cost: another chat begins at nothing, a stored one at what it had.

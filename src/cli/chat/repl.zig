@@ -1093,6 +1093,10 @@ pub const Chat = struct {
             const s = x.little(&lb);
             if (s.len > 0) try c.note("{s}", .{s});
         };
+        if (c.eng == .remote) if (c.eng.remote.who) |w| {
+            const s = w.trouble();
+            if (s.len > 0) try c.note("{s}, so it did not search. /config, Web search, puts that right.", .{s});
+        };
         c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
         c.fresh = 0;
         if (c.eng == .remote) c.beyond = r.stats.prompt -| c.guess();
