@@ -50,7 +50,7 @@ At its start `zinc` reads `~/.config/zinc/AGENTS.md`, `~/.claude/CLAUDE.md`, and
 | Flag | Default | Effect |
 |---|---|---|
 | `--port N`, `--host IP` | 8080, 127.0.0.1 | Where it listens. Who may use it: [docs/29](29-tools-and-ui.md). |
-| `--api-key KEY` | none | Callers need it, except programs on this computer. |
+| `--api-key KEY` | none | Other computers need it, and get nothing where none is set. Tailscale devices may chat without it. |
 | `--model DIR`, `--experts FILE` | what `zn setup` made | A package or a checkpoint folder, and its experts file. |
 | `--mtp FILE`, `--dflash DIR` | what is there | Draft with the MTP head, or with a DSpine2 or DFlash2 model (CUDA only). Without a flag it takes a DSpine2 drafter from `~/.zinc/models/drafters`, else the head in the package or at `~/.zinc/models/mtp.safetensors` when all of it fits in VRAM. The DSpine2 drafter works for one conversation at a time. Prompt lookup drafts where neither does. |
 | `--spec N` | adapts | At most N drafted tokens a round; `0`: no drafting. |
