@@ -13,10 +13,16 @@ pub const Binds = struct {
     git: []const u8, // git's folder, where commands write too ("": none)
     files: std.ArrayList(std.Io.File) = .empty, // what bwrap has to inherit
 
-    /// `words` for bwrap in threes: the same with open files.
+    /// `words` for bwrap, in threes but for --tmpfs: the same with open files.
     pub fn add(b: *Binds, a: Allocator, io: std.Io, v: *std.ArrayList([]const u8), words: []const []const u8) !void {
+        var n: usize = 3;
         var i: usize = 0;
-        while (i + 2 < words.len) : (i += 3) {
+        while (i + 1 < words.len) : (i += n) {
+            n = if (eql(u8, words[i], "--tmpfs")) 2 else 3;
+            if (n == 2) {
+                try v.appendSlice(a, words[i..][0..2]);
+                continue;
+            }
             const from = words[i + 1];
             const list = eql(u8, words[i + 2], @import("gitbox.zig").git_file) and !inside(from, b.root) and !inside(from, b.git);
             if (list or eql(u8, from, "/dev/null")) { // (the user's own list for git: by a link maybe)
@@ -54,6 +60,7 @@ fn inside(p: []const u8, dir: []const u8) bool {
 pub const Turn = struct {
     a: Allocator = undefined,
     fds: std.ArrayList(i32) = .empty,
+    held: std.ArrayList([]const u8) = .empty, // to read: once is enough
 
     /// `writes`: the command can change files in `root`. `named`: folders elsewhere that it is shown.
     pub fn take(a: Allocator, root: []const u8, writes: bool, named: []const []const u8) !Turn {
@@ -70,7 +77,13 @@ pub const Turn = struct {
     /// `p` and all folders over it.
     fn lock(t: *Turn, p: []const u8, how: i32) !void {
         var at: ?[]const u8 = p;
-        while (at) |x| : (at = std.fs.path.dirname(x)) t.one(x, how) catch |e| if (e != error.FolderMoved) return e; // a file, or shut to us and so to a command
+        while (at) |x| : (at = std.fs.path.dirname(x)) {
+            for (t.held.items) |y| {
+                if (eql(u8, x, y)) return; // and what lies over it
+            }
+            try t.held.append(t.a, x);
+            t.one(x, how) catch |e| if (e != error.FolderMoved) return e; // a file, or shut to us and so to a command
+        }
     }
 
     fn one(t: *Turn, p: []const u8, how: i32) !void {

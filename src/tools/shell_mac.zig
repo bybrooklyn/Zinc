@@ -126,7 +126,7 @@ fn profile(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, at: Pla
     var it = std.mem.tokenizeScalar(u8, std.mem.span(c.getenv("PATH") orelse "/usr/bin:/bin:/usr/sbin:/sbin"), ':');
     while (it.next()) |x| {
         if (!std.fs.path.isAbsolute(x)) continue;
-        const d = cwd().realPathFileAlloc(io, x, a) catch continue;
+        const d = try shell.placeOf(a, io, x) orelse continue;
         if (path.items.len > 0) try path.append(a, ':');
         try path.appendSlice(a, d);
         if (shell.under(d, home)) if (shell.programs(d, home)) |q| try shell.show(a, io, &words, q, home);

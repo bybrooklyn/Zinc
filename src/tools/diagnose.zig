@@ -24,8 +24,8 @@
 //! bwrap is missing), JSON via
 //! std.json, YAML/TOML via python3 (PyYAML / tomllib) when importable. The exec-capable
 //! checkers (tsc, cargo, go vet) can run project code (build.rs, tsconfig plugins), so
-//! they run only with `Options.allow_exec`: a caller must set that only behind approval
-//! or inside the bwrap sandbox, and debounce it (none of them is a 2 s check).
+//! they run only with `Options.allow_exec` and a runner of the caller's own, never with
+//! `real_runner`, which has no sandbox (none of them is a 2 s check either).
 //! Only errors by default (`Options.include_warnings` shows warnings too), at most
 //! `max_lines` diagnostic lines, errors already present before the edit are dropped
 //! (compared with line/column numbers stripped, so a shifted pre-existing error stays
@@ -116,8 +116,8 @@ pub const Options = struct {
     enabled: bool = true,
     include_warnings: bool = false,
     /// Run the exec-capable checkers (cargo, tsc, go vet). They can execute
-    /// project code (build.rs, plugins, vet passes), so a caller must set this only
-    /// behind approval or inside the bwrap sandbox; debounce it (20 s budgets).
+    /// project code (build.rs, plugins, vet passes), so `real_runner`, which starts them
+    /// outside the sandbox, never gets them: chat/check.zig runs them inside.
     allow_exec: bool = false,
     max_lines: usize = max_lines_default,
     max_bytes: usize = max_bytes_default,
@@ -428,6 +428,7 @@ pub fn plan(a: std.mem.Allocator, io: std.Io, path: []const u8, project_root: []
     // Directory of the file as given (for tsconfig/Cargo.toml upward search).
     const dir_of_file = dirName(a, root, path) catch return null;
     const slow_to = opts.slow_timeout_ms;
+    const exec = opts.allow_exec and !runner.is_real;
     switch (kindOf(path)) {
         .zig => if (p.zig) return mkPlan(a, &.{
             .{ .argv = &.{ "zig", "ast-check", file_arg }, .timeout_ms = opts.timeout_ms },
@@ -446,20 +447,20 @@ pub fn plan(a: std.mem.Allocator, io: std.Io, path: []const u8, project_root: []
         }, null),
         .ts => {
             // tsc can run project code (plugins): slow path only, behind approval/sandbox.
-            if (!opts.allow_exec or !p.tsc) return null;
+            if (!exec or !p.tsc) return null;
             const dir = findUpward(a, io, dir_of_file, root, "tsconfig.json") orelse return null;
             return mkPlan(a, &.{
                 .{ .argv = &.{ "tsc", "--noEmit", "-p", dir }, .timeout_ms = slow_to, .slow = true },
             }, root);
         },
         .rust => {
-            if (!opts.allow_exec or !p.cargo) return null;
+            if (!exec or !p.cargo) return null;
             const dir = findUpward(a, io, dir_of_file, root, "Cargo.toml") orelse return null;
             return mkPlan(a, &.{
                 .{ .argv = &.{ "cargo", "check", "--message-format", "short" }, .timeout_ms = slow_to, .slow = true },
             }, dir);
         },
-        .go => if (opts.allow_exec and p.go) return mkPlan(a, &.{
+        .go => if (exec and p.go) return mkPlan(a, &.{
             .{ .argv = &.{ "go", "vet", file_arg }, .timeout_ms = slow_to, .slow = true },
         }, null),
         .cc, .cpp => if (p.cc) |cc| {

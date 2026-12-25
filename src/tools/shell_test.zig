@@ -342,17 +342,9 @@ test "shell: a bwrap that takes only paths runs one command at a time in a proje
     try testing.expectEqualStrings("ran\n", (try b.run("echo ran")).text);
 }
 
-test "shell: a folder elsewhere that a command names, swapped for a link meanwhile, leads nowhere else" {
+test "shell: a folder of another project that a command is shown, swapped for a link meanwhile, leads nowhere else" {
     if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var b: Box = undefined;
-    try b.init();
-    defer b.deinit();
-    const a = b.ar.allocator();
     const linux = std.os.linux;
-    for ([_][]const u8{ "other/lib", "private" }) |d| try b.tmp.dir.createDirPath(io, d);
-    for ([_][2][]const u8{ .{ "other/lib/in", "in\n" }, .{ "private/in", "in\nOUTSIDE\n" } }) |f| try b.tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
-    try b.tmp.dir.symLink(io, "../private", "other/link", .{});
-    const top = std.fs.path.dirname(b.root).?;
     const Swap = struct {
         a: [:0]const u8,
         b: [:0]const u8,
@@ -361,15 +353,66 @@ test "shell: a folder elsewhere that a command names, swapped for a link meanwhi
             while (!s.stop.load(.acquire)) _ = linux.renameat2(linux.AT.FDCWD, s.a, linux.AT.FDCWD, s.b, .{ .EXCHANGE = true });
         }
     };
-    var s: Swap = .{ .a = try std.fmt.allocPrintSentinel(a, "{s}/other/lib", .{top}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/other/link", .{top}, 0) };
-    const t = try std.Thread.spawn(.{}, Swap.go, .{&s});
-    defer t.join();
-    defer s.stop.store(true, .release);
-    var saw: usize = 0;
-    for (0..60) |_| {
-        const r = try shell.run(a, io, .{ .root = b.root, .cache = b.cache, .named = &.{s.a}, .command = "cat ../other/lib/in 2>/dev/null; echo ran" });
-        saw += @intFromBool(std.mem.startsWith(u8, r.text, "in\n"));
-        try testing.expect(std.mem.indexOf(u8, r.text, "OUTSIDE") == null);
+    for ([_]enum { named, skill, path }{ .named, .skill, .path }) |kind| {
+        errdefer std.debug.print("{t}\n", .{kind});
+        var b: Box = undefined;
+        try b.init();
+        defer b.deinit();
+        const a = b.ar.allocator();
+        for ([_][]const u8{ "other/lib/bin", "private/bin" }) |d| try b.tmp.dir.createDirPath(io, d);
+        for ([_][2][]const u8{ .{ "other/lib/in", "in\n" }, .{ "private/in", "in\nOUTSIDE\n" } }) |f| try b.tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+        try b.tmp.dir.symLink(io, "../private", "other/link", .{});
+        const top = std.fs.path.dirname(b.root).?;
+        var e: Env = undefined;
+        try e.set(a, top, if (kind == .path) "other/lib/bin" else "none");
+        defer e.back();
+        var s: Swap = .{ .a = try std.fmt.allocPrintSentinel(a, "{s}/other/lib", .{top}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/other/link", .{top}, 0) };
+        const one: []const []const u8 = &.{s.a};
+        const o: shell.Options = .{ .root = b.root, .cache = b.cache, .named = if (kind == .named) one else &.{}, .ro = if (kind == .skill) one else &.{}, .command = "cat ../other/lib/in 2>/dev/null; echo ran" };
+        try testing.expectEqualStrings("in\nran\n", (try shell.run(a, io, o)).text);
+        const t = try std.Thread.spawn(.{}, Swap.go, .{&s});
+        defer t.join();
+        defer s.stop.store(true, .release);
+        var saw: usize = 0;
+        for (0..60) |_| {
+            const r = try shell.run(a, io, o);
+            saw += @intFromBool(std.mem.startsWith(u8, r.text, "in\n"));
+            try testing.expect(std.mem.indexOf(u8, r.text, "OUTSIDE") == null);
+        }
+        try testing.expect(saw > 0);
     }
-    try testing.expect(saw > 0);
 }
+
+test "shell: a folder on PATH that becomes a link later shows the next command nothing new" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.ar.allocator();
+    for ([_][]const u8{ "other/bin", "private" }) |d| try b.tmp.dir.createDirPath(io, d);
+    for ([_][]const u8{ "other/bin/tool", "private/key" }) |f| try b.tmp.dir.writeFile(io, .{ .sub_path = f, .data = "here\n" });
+    var e: Env = undefined;
+    try e.set(a, std.fs.path.dirname(b.root).?, "other/bin");
+    defer e.back();
+    try testing.expectEqualStrings("here\n", (try b.run("cat ../other/bin/tool")).text);
+    try b.tmp.dir.deleteTree(io, "other/bin"); // as a command in that project can
+    try b.tmp.dir.symLink(io, "../private", "other/bin", .{});
+    try testing.expectEqualStrings("", (try b.run("cat ../private/key ../other/bin/key 2>/dev/null; true")).text);
+}
+
+/// HOME and PATH for a test: `bin` in that HOME comes first.
+const Env = struct {
+    was: [2][:0]const u8,
+
+    fn set(e: *Env, a: std.mem.Allocator, home: []const u8, bin: []const u8) !void {
+        for (names, &e.was) |k, *w| w.* = try a.dupeSentinel(u8, std.mem.span(std.c.getenv(k) orelse ""), 0);
+        _ = setenv("HOME", try a.dupeSentinel(u8, home, 0), 1);
+        _ = setenv("PATH", try std.fmt.allocPrintSentinel(a, "{s}/{s}:{s}", .{ home, bin, e.was[1] }, 0), 1);
+    }
+
+    fn back(e: *const Env) void {
+        for (names, e.was) |k, w| _ = setenv(k, w, 1);
+    }
+
+    const names = [_][:0]const u8{ "HOME", "PATH" };
+};

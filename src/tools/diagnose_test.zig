@@ -612,3 +612,16 @@ test "append joins text and diagnostics" {
     try testing.expectEqualStrings("ok\ndiag", joined);
     a.free(joined);
 }
+
+test "plan: outside the sandbox no checker starts that runs the project's code, whatever is asked for" {
+    const io = testing.io;
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var t = testing.tmpDir(.{});
+    defer t.cleanup();
+    for ([_][]const u8{ "Cargo.toml", "tsconfig.json", "go.mod", "a.rs", "a.ts", "a.go" }) |f| try t.dir.writeFile(io, .{ .sub_path = f, .data = "" });
+    const root = try t.dir.realPathFileAlloc(io, ".", a);
+    diagnose.resetProbesForTest();
+    for ([_][]const u8{ "a.rs", "a.ts", "a.go" }) |f| try testing.expect(diagnose.plan(a, io, f, root, .{ .allow_exec = true }) == null);
+}

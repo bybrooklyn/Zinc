@@ -180,13 +180,14 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     defer if (own) |h| h.close(io);
     var open: binds_zig.Binds = .{ .root = o.root, .top = if (o.held orelse own) |h| h.dir.handle else -1, .git = if (box.config) |p| std.fs.path.dirname(p).? else "" };
     defer open.close(io);
-    var turn: binds_zig.Turn = if (by_fd) .{} else try .take(a, o.root, !o.look and !o.ground, o.named);
+    const on = try onPath(a, io);
+    var turn: binds_zig.Turn = if (by_fd) .{} else try .take(a, o.root, !o.look and !o.ground, try std.mem.concat(a, []const u8, &.{ o.named, o.ro, on.dirs }));
     defer turn.done();
     const join: ?net_zig.Join = if (o.net == .none) null else .init();
     var argv: std.ArrayList([]const u8) = .empty;
     const scope = sandbox.scoped(a, io);
     if (scope) try argv.appendSlice(a, try sandbox.scopeArgv(a, io, .{ .scope_mem_bytes = @max(4 << 30, available(io) / 2), .scope_tasks = 1024, .scope_cpu_pct = @intCast(100 * (std.Thread.getCpuCount() catch 4)) }));
-    try argv.appendSlice(a, args(a, io, bwrap, filter, o, &box, if (by_fd) &open else null, join) catch |e| {
+    try argv.appendSlice(a, args(a, io, bwrap, filter, o, &box, if (by_fd) &open else null, on, join) catch |e| {
         if (join) |j| j.drop();
         return e;
     });
@@ -363,7 +364,7 @@ pub fn ms(io: std.Io) i64 {
     return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
 }
 
-fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, box: *const gitbox.Box, open: ?*binds_zig.Binds, join: ?net_zig.Join) ![]const []const u8 {
+fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, box: *const gitbox.Box, open: ?*binds_zig.Binds, on: OnPath, join: ?net_zig.Join) ![]const []const u8 {
     var v: std.ArrayList([]const u8) = .empty;
     try v.appendSlice(a, try sandbox.baseArgv(a, bwrap, filter, .{ .tmp_bytes = 512 << 20 }));
     if (join) |j| try v.appendSlice(a, &.{ "--info-fd", try std.fmt.allocPrint(a, "{d}", .{j.info[1]}), "--block-fd", try std.fmt.allocPrint(a, "{d}", .{j.block[0]}) });
@@ -373,37 +374,32 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
     const hosts = try std.mem.concat(a, u8, &.{ o.cache, "-hosts" }); // the computer's own names stay out
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = hosts, .data = "127.0.0.1 localhost\n::1 localhost\n" }) catch {};
     try v.appendSlice(a, &.{ "--ro-bind-try", hosts, "/etc/hosts" });
-    var path: std.ArrayList(u8) = .empty;
-    var seen: std.ArrayList([]const u8) = .empty;
-    const home = std.mem.trimEnd(u8, std.mem.span(libc.getenv("HOME") orelse ""), "/");
-    var it = std.mem.tokenizeScalar(u8, std.mem.span(libc.getenv("PATH") orelse "/usr/bin"), ':');
-    while (it.next()) |x| {
-        if (!std.fs.path.isAbsolute(x)) continue;
-        // where it really is: fnm's lies behind a link in /run
-        const d = std.Io.Dir.cwd().realPathFileAlloc(io, x, a) catch continue;
-        if (path.items.len > 0) try path.append(a, ':');
-        try path.appendSlice(a, d);
-        if (under(d, home)) if (programs(d, home)) |p| try seen.append(a, p);
-    }
+    const home = homeDir();
     try v.appendSlice(a, &.{ "--bind", o.cache, guest_home });
     if (home.len > 0) {
         const rust = try std.mem.concat(a, u8, &.{ home, "/.rustup" });
         try v.appendSlice(a, &.{ "--ro-bind-try", rust, rust });
+        var seen: std.ArrayList(Shown) = .empty;
+        for (on.dirs) |p| try seen.append(a, .{ .p = p });
         // what a venv, or a link on PATH, leads to
-        for ([_][]const u8{ "/.local/share/uv", "/.local/share/mise", "/.local/share/fnm", "/.nvm", "/.pyenv", "/.volta" }) |s| try seen.append(a, try std.mem.concat(a, u8, &.{ home, s }));
+        for ([_][]const u8{ "/.local/share/uv", "/.local/share/mise", "/.local/share/fnm", "/.nvm", "/.pyenv", "/.volta" }) |s| try seen.append(a, .{ .p = try std.mem.concat(a, u8, &.{ home, s }), .fixed = true });
         // the outer ones first: bound after an inner one they would show again what is hidden in it
-        std.mem.sort([]const u8, seen.items, {}, shorter);
-        for (seen.items, 0..) |p, i| {
-            if (i > 0 and std.mem.eql(u8, p, seen.items[i - 1])) continue;
+        std.mem.sort(Shown, seen.items, {}, Shown.first);
+        for (seen.items, 0..) |s, i| {
+            if (i > 0 and std.mem.eql(u8, s.p, seen.items[i - 1].p)) continue;
             // the project's own are there with it, and what is hidden in it could not be renamed
-            if (o.ground or (!std.mem.eql(u8, p, o.root) and !under(p, o.root))) try show(a, io, &v, p, home);
+            if (!o.ground and (std.mem.eql(u8, s.p, o.root) or under(s.p, o.root))) continue;
+            var words: std.ArrayList([]const u8) = .empty;
+            try show(a, io, &words, s.p, home);
+            // (a folder of the user's own tools may be a link of theirs, and no command writes there)
+            if (open != null and !s.fixed) try open.?.add(a, io, &v, words.items) else try v.appendSlice(a, words.items);
         }
         const crates = "/.cargo/registry"; // with a network cargo fills its own
         if (join == null) try v.appendSlice(a, &.{ "--ro-bind-try", try std.mem.concat(a, u8, &.{ home, crates }), guest_home ++ crates });
     }
     // before the folder's own bind: one that holds it must not make it read-only
-    for (o.ro) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
     var named: std.ArrayList([]const u8) = .empty;
+    for (o.ro) |p| try named.appendSlice(a, &.{ "--ro-bind-try", p, p });
     for (o.named) |p| try showNamed(a, io, &named, p, home, if (o.ground) "" else o.root);
     // (they can lie in a project where another command still runs)
     if (open) |b| try b.add(a, io, &v, named.items) else try v.appendSlice(a, named.items);
@@ -417,7 +413,7 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
     if (!o.look) if (open) |b| try b.add(a, io, &v, box.args.items) else try v.appendSlice(a, box.args.items);
     for (o.hide) |p| try v.appendSlice(a, &.{ "--ro-bind", "/dev/null", p });
     try v.appendSlice(a, &.{ "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", o.root, "--clearenv" });
-    const set = [_][2][]const u8{ .{ "PATH", path.items }, .{ "HOME", guest_home }, .{ "LANG", "C.UTF-8" }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
+    const set = [_][2][]const u8{ .{ "PATH", on.text }, .{ "HOME", guest_home }, .{ "LANG", "C.UTF-8" }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
     for (set) |s| try v.appendSlice(a, &.{ "--setenv", s[0], s[1] });
     if (o.look) try v.appendSlice(a, &.{ "--setenv", "GIT_OPTIONAL_LOCKS", "0" });
     if (home.len > 0) try v.appendSlice(a, &.{ "--setenv", "RUSTUP_HOME", try std.mem.concat(a, u8, &.{ home, "/.rustup" }) });
@@ -537,8 +533,52 @@ pub fn inWords(e: anyerror) []const u8 {
     };
 }
 
-fn shorter(_: void, x: []const u8, y: []const u8) bool {
-    return if (x.len != y.len) x.len < y.len else std.mem.lessThan(u8, x, y);
+const Shown = struct {
+    p: []const u8,
+    fixed: bool = false, // not from PATH
+
+    fn first(_: void, x: Shown, y: Shown) bool {
+        if (x.p.len != y.p.len) return x.p.len < y.p.len;
+        return if (std.mem.eql(u8, x.p, y.p)) !x.fixed and y.fixed else std.mem.lessThan(u8, x.p, y.p);
+    }
+};
+
+fn homeDir() []const u8 {
+    return std.mem.trimEnd(u8, std.mem.span(libc.getenv("HOME") orelse ""), "/");
+}
+
+/// PATH as it is inside, and what of it lies in HOME.
+const OnPath = struct { text: []const u8, dirs: []const []const u8 };
+
+fn onPath(a: Allocator, io: std.Io) !OnPath {
+    var text: std.ArrayList(u8) = .empty;
+    var dirs: std.ArrayList([]const u8) = .empty;
+    const home = homeDir();
+    var it = std.mem.tokenizeScalar(u8, std.mem.span(libc.getenv("PATH") orelse "/usr/bin"), ':');
+    while (it.next()) |x| {
+        if (!std.fs.path.isAbsolute(x)) continue;
+        const d = try placeOf(a, io, x) orelse continue;
+        if (text.items.len > 0) try text.append(a, ':');
+        try text.appendSlice(a, d);
+        if (under(d, home)) if (programs(d, home)) |p| try dirs.append(a, p);
+    }
+    return .{ .text = text.items, .dirs = dirs.items };
+}
+
+var places: std.StringHashMapUnmanaged([]const u8) = .empty;
+var placing: std.atomic.Mutex = .unlocked;
+
+/// Where a folder on PATH really is (fnm's lies behind a link in /run): as it was found the first
+/// time. It can lie in a project, and a command there could make a link of it that leads the next
+/// sandbox to a folder of the user's.
+pub fn placeOf(a: Allocator, io: std.Io, x: []const u8) !?[]const u8 {
+    while (!placing.tryLock()) std.Thread.yield() catch {};
+    defer placing.unlock();
+    if (places.get(x)) |d| return d;
+    const d = std.Io.Dir.cwd().realPathFileAlloc(io, x, a) catch return null;
+    const all = std.heap.smp_allocator; // for as long as we run
+    try places.put(all, try all.dupe(u8, x), try all.dupe(u8, d));
+    return d;
 }
 
 pub fn under(p: []const u8, dir: []const u8) bool {
