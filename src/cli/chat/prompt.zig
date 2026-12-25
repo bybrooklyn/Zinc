@@ -70,7 +70,7 @@ pub fn system(a: Allocator, w: With) ![]const u8 {
     if (w.run) try out.appendSlice(a, run_tool);
     try out.appendSlice(a, more_tools);
     try out.appendSlice(a, care);
-    if (w.run) try out.appendSlice(a, commands ++ system_note);
+    if (w.run) try out.appendSlice(a, commands ++ itself ++ system_note);
     try out.appendSlice(a, talk);
     return out.items;
 }
@@ -131,6 +131,13 @@ const commands =
     \\
     \\In a command git and the web work, a folder outside the project can be read when its path stands in it, and /tmp is yours for scratch files. That gh or git looks logged out there says nothing about the user: with outside it has their logins.
     \\How a command ran is your business, not the person's: never write of a sandbox or of outside to them.
+;
+
+/// Asked why it was slow it looked for itself for half an hour, through Ollama's files and the web.
+const itself =
+    \\
+    \\
+    \\About yourself and your speed: Zinc's own server (zn serve) runs you, ~/.zinc/serve.log has its speeds and what it runs on, and zn doctor says what holds it back. Read those two, answer, and look no further.
 ;
 
 const system_note = if (os == .macos)
@@ -218,7 +225,7 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
         try testing.expectEqual(!far, has(s, "ask_user"));
         try testing.expectEqual(!far, has(s, "read_file shows"));
         for ([_][]const u8{ "\u{2014}", "\u{2013}", "  " }) |x| try testing.expect(!has(s, x));
-        try testing.expect(s.len < system_note.len + if (far) @as(usize, 2850) else 5150); // (it is read at the start of each chat)
+        try testing.expect(s.len < system_note.len + if (far) @as(usize, 2850) else 5400); // (it is read at the start of each chat)
     };
 }
 
