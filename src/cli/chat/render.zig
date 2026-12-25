@@ -53,7 +53,6 @@ pub const Renderer = struct {
 
     u: [4]u8 = undefined,
     un: usize = 0,
-    c2: bool = false, // without color: a chunk ended in 0xC2
     head: [64]u8 = undefined,
     hn: usize = 0,
     line_start: bool = true,
@@ -126,25 +125,27 @@ pub const Renderer = struct {
     fn pass(r: *Renderer, bytes: []const u8) !void {
         if (bytes.len == 0) return;
         r.line_start = bytes[bytes.len - 1] == '\n';
-        var from: usize = 0;
-        var i: usize = 0;
-        if (r.c2) { // a C1 lead byte held from the last chunk
-            r.c2 = false;
-            if (text.c1(bytes[0])) {
-                from = 1;
-                i = 1;
-            } else try r.out.writeAll("\xc2");
-        }
-        while (i < bytes.len) : (i += 1) {
-            if (bytes[i] == 0xc2 and i + 1 == bytes.len) {
-                try r.out.writeAll(bytes[from..i]);
-                r.c2 = true;
-                return;
+        var from: usize = 0; // written up to here
+        for (bytes, 0..) |b, i| {
+            if (r.un > 0) { // held until it is whole: a C1 control and a sign that turns the text are dropped
+                r.u[r.un] = b;
+                r.un += 1;
+                const c = r.u[0..r.un];
+                from = i + 1;
+                if (c.len == 2 and c[0] == 0xe2 and (b == 0x80 or b == 0x81)) continue;
+                r.un = 0;
+                if ((c.len == 2 and c[0] == 0xc2 and text.c1(b)) or text.turns(c)) continue;
+                try r.out.writeAll(c[0 .. c.len - 1]);
+                from = i; // (it can begin the next one)
             }
-            const n: usize = if (control(bytes[i])) 1 else if (bytes[i] == 0xc2 and text.c1(bytes[i + 1])) 2 else continue;
+            const holds = b == 0xc2 or b == 0xe2;
+            if (!holds and !control(b)) continue;
             try r.out.writeAll(bytes[from..i]);
-            i += n - 1;
             from = i + 1;
+            if (holds) {
+                r.u[0] = b;
+                r.un = 1;
+            }
         }
         return r.out.writeAll(bytes[from..]);
     }
@@ -158,7 +159,7 @@ pub const Renderer = struct {
     /// End of the stream: draw what is held, reset styles, end the line.
     pub fn finish(r: *Renderer) Error!void {
         if (!r.color) {
-            r.c2 = false; // a lone lead byte: dropped
+            r.un = 0; // a character that did not end: dropped
             if (!r.line_start) try r.out.writeAll("\n");
             r.line_start = true;
             return;
@@ -898,8 +899,15 @@ pub const Renderer = struct {
             try r.restyle(r.wst);
             r.col = r.hang;
         } else if (r.spaces > 0) {
-            try r.out.splatByteAll(' ', r.spaces);
-            r.col += r.spaces;
+            const fits = r.flows or r.col + r.spaces + r.ww <= r.room();
+            if (!fits and r.ww == 0) { // (colours alone: the spaces wait for the word, which goes to the next row)
+                try r.out.writeAll(r.word[0..r.wn]);
+                r.wn = 0;
+                r.at = 0;
+                return;
+            }
+            if (fits) try r.out.splatByteAll(' ', r.spaces); // (else: before a word that takes all of the row)
+            if (fits) r.col += r.spaces;
         }
         r.spaces = 0;
         try r.out.writeAll(r.word[0..r.wn]);
@@ -1210,10 +1218,23 @@ test "terminal controls in model text are dropped, with color or without" {
 
 test "signs that turn the reading direction are dropped: a command must read as what it runs" {
     const a = std.testing.allocator;
-    const out = try renderChunks(a, "rm \u{202e}txt.sh \u{2066}x\u{2069} שלום\u{200f}\n", 1, true);
-    defer a.free(out);
-    for ([_][]const u8{ "\u{202e}", "\u{2066}", "\u{2069}" }) |x| try std.testing.expect(std.mem.indexOf(u8, out, x) == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "שלום\u{200f}") != null);
+    for ([_]bool{ true, false }) |color| for ([_]usize{ 1, 2, 3, 64 }) |chunk| {
+        const out = try renderChunks(a, "rm \u{202e}txt.sh \u{2066}x\u{2069} \u{2026}שלום\u{200f}\n", chunk, color);
+        defer a.free(out);
+        for ([_][]const u8{ "\u{202e}", "\u{2066}", "\u{2069}" }) |x| try std.testing.expect(std.mem.indexOf(u8, out, x) == null);
+        try std.testing.expect(std.mem.indexOf(u8, out, "\u{2026}שלום\u{200f}") != null);
+    };
+}
+
+test "a space at the edge before a change of style is no column too many" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var r: Renderer = .{ .out = &out.writer, .width = 12 };
+    try r.feed("one two four `code`\n\n \u{1f600}abcdefghijklmnopqrstuvwxyz\n");
+    try r.finish();
+    var it = std.mem.splitScalar(u8, out.written(), '\n');
+    while (it.next()) |l| try std.testing.expect(Renderer.shown(l) <= 12);
 }
 
 test "C1 controls in UTF-8 (OSC, CSI as U+009D, U+009B) are dropped, at any split" {
