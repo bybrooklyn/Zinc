@@ -137,6 +137,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.log = &b.dock.w;
     c.disp.poll = .{ .ctx = &b, .f = Composer.stopped };
     c.disp.panel = .{ .ctx = &b, .f = Composer.ask };
+    if (c.coder) |k| k.sudo.lend = @import("sudo_panel.zig").lend(&c.disp);
     c.disp.raw = .{ .ctx = &b, .f = Composer.raw };
     if (own) c.disp.turn = .{ .ctx = &b, .f = Composer.leaf, .hold = Composer.hold };
     c.steer = .{ .ctx = &b, .f = Composer.take };
@@ -154,6 +155,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         c.log = log;
         c.disp.poll = null;
         c.disp.panel = null;
+        if (c.coder) |k| k.sudo.lend = null;
         c.disp.raw = null;
         c.steer = null;
         c.told = null;

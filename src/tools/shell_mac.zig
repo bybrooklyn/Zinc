@@ -322,7 +322,7 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     var env = try shell.outsideEnv(a, o);
     if (o.aid) |*x| try x.put(a, &env);
     const t0 = shell.ms(io);
-    const child = try procs.start(a, &.{ "/bin/bash", "-c", shell.run_line, "bash", o.command }, &env, o.root, false);
+    const child = try procs.start(a, &.{ "/bin/bash", "-c", try shell.Aid.line(&o, a), "bash", o.command }, &env, o.root, false);
     var out: shell.Kept = .{};
     const end = pump(a, io, child, &out, t0, o, .{}) catch |e| {
         _ = c.kill(-child.pid, .KILL);

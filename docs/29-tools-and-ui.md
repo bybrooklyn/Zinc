@@ -722,10 +722,12 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   tools changed and the dot files that a command wrote; what else a command did there is named.
 - `zinc mcp-server` still takes no home folder, nor one above it.
 
-### /sudo (src/cli/chat/sudo.zig, rules_sudo.zig, sudo_panel.zig, src/tools/sudo_door.zig)
+### Commands as root (src/cli/chat/sudo.zig, rules_sudo.zig, sudo_panel.zig, src/tools/sudo_door.zig)
 
-`/sudo` lets Zinc run commands as root, for the next message or for this chat, never for longer.
-Nothing is written to sudoers, and nothing of it stays.
+When a command says `sudo`, Zinc shows it and asks "Run this as root?". After a yes sudo asks for the
+password, that one command runs, and it is over. `/sudo` asks once, yes or no, and keeps it on for
+this chat: then installing and updating just runs, and all else asks. `/sudo once` is the same for the
+next message only, `/sudo off` ends it. Nothing is written to sudoers, and nothing of it stays.
 
 - sudo asks for the password itself, on the terminal that Zinc lends to it as it does to an editor.
   Zinc reads no key of it. What sudo keeps then, its ticket, holds for this terminal and this session
@@ -735,15 +737,23 @@ Nothing is written to sudoers, and nothing of it stays.
   hands its words, folder and files over a socket and waits. The chat looks at the words that really
   arrive, asks where it has to, and starts the one program with `sudo -n` itself. A sudo in a script
   comes the same way. The real one by its path has no ticket and says so.
+- A yes to a command is for each `sudo` that stands in it, once. What a script or a program in it asks
+  for is asked by itself, also in the same words, and the question says so. The command's bash has a
+  second secret in a variable that it passes on only with its own `sudo`; that is how the two are told
+  apart. (`timeout 9 sudo rm x` is timeout's call, so it asks twice.) A question names the folder when
+  it is not the project's, and writes out letters that do not show.
+- A script that runs outside the sandbox is the user, with all their files. It can change what the same
+  command does as root after it, and what the user's own sudo does tomorrow. No question of Zinc's
+  prevents that: read such a script first.
 - The socket is made for one command and gone with it. Heard is only a live process of that command's
   own session that knows its secret; in the sandbox its folder is not there.
-- Without a question: installing and updating by name from the package sources of this computer
-  (pacman, apt, dnf, zypper, apk, xbps, port), and a few that only look. These get a clean environment,
+- While `/sudo` is on, without a question: installing and updating by name from the package sources of
+  this computer (pacman, apt, dnf, zypper, apk, xbps, port), and a few that only look. These get a clean environment,
   the program from the system's own folders, `/` as their folder and an empty input, and apt gets
   `--no-remove`. All else asks, with a reason: a shell, deleting, disks, users, boot, services, system
   files, a package from a file or an address, an option that is not known here. Once text from the
   web is in the chat each one asks. `-S`, `-A`, `-b` and `-e` are never passed on.
-- It ends after the answer, with `/sudo off` (also while Zinc works), /clear, /resume and closing. A
+- It ends with `/sudo off` (also while Zinc works), /clear, /resume and closing, `/sudo once` after the answer. A
   small sh on a pipe of ours takes the ticket back when the pipe closes, also when Zinc is killed.
 - The ticket is renewed each minute while Zinc works and for 15 minutes after. When a sudo command
   comes later than that, sudo asks for the password again.

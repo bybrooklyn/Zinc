@@ -248,7 +248,7 @@ pub const Coder = struct {
     }
 
     /// Where commands stand.
-    fn stands(c: *const Coder) []const u8 {
+    pub fn stands(c: *const Coder) []const u8 {
         return if (c.bare()) c.ground.?.spot orelse c.project.root else c.project.root;
     }
 
@@ -590,10 +590,10 @@ pub const Coder = struct {
         const cmd = if (win) typed else try ground_zig.straight(a, typed, c.home);
         const bare_ = c.bare();
         const asked_out = tool.yes(o, "outside");
-        // `sudo`: on, for this kind of call, and what stands in the command
+        // `sudo`: whether this kind of call can have it, and what stands in the command
         if (c.sudo.broken()) c.sudo.end();
-        var root: sudo_zig.Seen = .{ .a = a, .every = c.sudo.every, .web = c.web };
-        const rooted = c.sudo.on != null and !c.planning and !c.helper and !c.by_plugin and !tool.yes(o, "background") and sink.approve != null and !c.forProgram();
+        var root: sudo_zig.Seen = .{ .a = a, .on = c.sudo.on != null, .web = c.web };
+        const rooted = (root.on or c.sudo.lend != null) and !c.planning and !c.helper and !c.by_plugin and !tool.yes(o, "background") and sink.approve != null and !c.forProgram();
         c.root = if (rooted) &root else null;
         defer c.root = null;
         const all: []const []const rules.Word = if (win) &.{} else try rules.commands(a, &c.where(false), cmd);
@@ -603,10 +603,13 @@ pub const Coder = struct {
         };
         for (all) |w| if (std.mem.eql(u8, rules.name(w[0]), "sudo")) {
             root.any = true;
-            if (rooted or c.planning or sink.approve == null) break;
-            const why: []const u8 = if (c.sudo.on == null) "sudo needs a password, and only the user can give it. Tell them that /sudo turns it on, for one message or for this chat, and what you want to run." else if (c.helper) "A subagent has no sudo. Say in your answer what has to run as root." else if (c.by_plugin) "A plugin's tool has no sudo." else "sudo works only in a command that you wait for: leave out background.";
-            return .{ .ok = false, .text = why, .summary = try std.mem.concat(a, u8, &.{ "Not run, ", if (c.sudo.on == null) "sudo is off: " else "it has no sudo: ", headline(cmd, c.project.root) }) };
+            if (rooted) break;
+            if (sink.approve == null) if (sink.denied) |f| try f(sink.ctx, try plainly.of(a, headline(cmd, c.project.root)), "It would run as root, and nobody is here to allow that.");
+            const why: []const u8 = if (sink.approve == null) nobody else if (c.planning) "Plan mode is on: nothing runs as root now. Put this into the plan." else if (c.helper) "A subagent has no sudo. Say in your answer what has to run as root." else if (c.by_plugin) "A plugin's tool has no sudo." else if (tool.yes(o, "background")) "sudo works only in a command that you wait for: leave out background." else sudo_zig.nowhere ++ " Say what the user has to run.";
+            return .{ .ok = false, .text = why, .summary = try std.mem.concat(a, u8, &.{ "Not run, it has no sudo: ", headline(cmd, c.project.root) }) };
         };
+        // with /sudo off it is asked about, and gets sudo for itself alone
+        const once_root = rooted and root.any and !root.on;
         const into = if (c.ground != null) (try rules.outside(a, &c.where(false), cmd)).into else "";
         // on a ground the sandbox shows only what a command names: one that just reads runs outside, where that needs no question
         // (and one that writes only dot files which the user said yes to: in there it would write into a home of its own)
@@ -668,7 +671,7 @@ pub const Coder = struct {
         }
         // (in the sandbox the project is read-only then: nothing to ask about)
         const q = if (look) null else try c.weigh(a, cmd, outside, first, sink, if (outside) &out_at else null);
-        if (root.never.len > 0) return .{ .ok = false, .text = root.never, .summary = try std.mem.concat(a, u8, &.{ "Not run: ", first }) };
+        if (root.never.len > 0 or (once_root and q == null)) return .{ .ok = false, .text = if (root.never.len > 0) root.never else nobody, .summary = try std.mem.concat(a, u8, &.{ "Not run: ", first }) };
         if (q) |x| {
             if (sink.approve == null) {
                 if (sink.denied) |f| try f(sink.ctx, first, if (x.why.len > 0) x.why else "Zinc is set to Manual: it asks before each command.");
@@ -677,14 +680,38 @@ pub const Coder = struct {
             // all of it, however long, with the question; letters that do not show are written out, and then no word is bold
             const shown = try plainly.of(a, cmd);
             if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (root.any) "As root, outside the sandbox:\n" else if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", shown }), "");
-            const h: hot.Hot = if (x.why.len > 0 and shown.ptr == cmd.ptr) try hot.find(a, &c.where(!outside), cmd, outside) else .{};
-            switch (try c.question(a, "run_command", .{ .ask = if (root.any) "Run this as root?" else h.title, .why = if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else x.why, .always = try std.mem.join(a, ", ", x.keys), .logins = outside, .cmd = shown, .hot = h.words }, sink)) {
+            // ("it is for this command alone" says less than what a later sudo in it does)
+            const plain = std.mem.startsWith(u8, x.why, sudo_zig.alone) or std.mem.startsWith(u8, x.why, sudo_zig.later);
+            const reason = if (root.any and plain and root.why.len > 0) root.why else x.why;
+            var hot_at = c.where(!outside);
+            var other = root; // (it is asked about other commands: what those have in them is not this one's)
+            if (hot_at.sudo != null) {
+                other.known = .empty;
+                hot_at.sudo = &other;
+            }
+            const h: hot.Hot = if (x.why.len > 0 and shown.ptr == cmd.ptr) try hot.find(a, &hot_at, cmd, outside) else .{};
+            switch (try c.question(a, "run_command", .{
+                .ask = if (root.any) "Run this as root?" else h.title,
+                .why = if (h.why.len > 0 and !root.any) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason,
+                .yes = if (root.any) "Yes" else "",
+                .no = if (root.any) "No" else "",
+                .then = if (once_root) "sudo asks for your password then" else "",
+                .always = try std.mem.join(a, ", ", x.keys),
+                .logins = outside and !root.any,
+                .cmd = shown,
+                .hot = h.words,
+            }, sink)) {
                 .yes => {},
                 .always => for (x.keys) |k| if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch {},
                 .no => |w| return .{ .ok = false, .text = w orelse "The user said no to this command. Ask what they want instead, or do it another way.", .summary = "Not run" },
             }
         }
-        const doing = if (outside and !free) "Run outside the sandbox: " else "Run ";
+        if (once_root) {
+            const no = try c.sudo.begin(c.project.gpa, c.project.io, .command);
+            if (no.len > 0) return .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ "The user said yes, but it did not run. ", no, " Ask what they want instead." }), .summary = try std.mem.concat(a, u8, &.{ "Not run. ", no }) };
+        }
+        defer if (once_root) c.sudo.end();
+        const doing = if (root.any) "Run as root: " else if (outside and !free) "Run outside the sandbox: " else "Run ";
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ doing, first }));
         var gate: Gate = .{ .c = c, .a = a, .cmd = cmd, .doing = try std.mem.concat(a, u8, &.{ doing, first }), .sink = sink, .installs = installs };
         const at = c.where(!outside);
@@ -714,7 +741,7 @@ pub const Coder = struct {
             .command = if (cut) |x| x.command else cmd,
             .cut = cut,
             .outside = outside,
-            .path = if (outside) try @import("own_path.zig").of(a, &c.where(false), cmd, reads or known) else null,
+            .path = if (outside) try @import("own_path.zig").of(a, &c.where(false), cmd, reads or known or (root.any and q == null)) else null,
             .look = look,
             .cache = cache,
             .tmp = c.tmp,
@@ -732,9 +759,9 @@ pub const Coder = struct {
             .peek = &c.peek,
             .peek_n = c.peek.begin(),
         };
-        // while /sudo is on: the way to it, for this command and what it starts. It is waited for: its
-        // questions come here, and a package manager is not cut off after two minutes
-        const rooting = rooted and outside;
+        // the way to sudo, for this command and what it starts. It is waited for: its questions come
+        // here, and a package manager is not cut off after two minutes
+        const rooting = rooted and outside and c.sudo.on != null;
         const run_: ?*sudo_zig.Run = if (rooting) blk: {
             root.known = .empty; // only of this command, and only what has been decided on by now
             _ = try rules.outside(a, &c.where(false), cmd);

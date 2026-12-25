@@ -15,6 +15,7 @@ pub const Say = struct {
     why: []const u8 = "",
     yes: []const u8 = "",
     no: []const u8 = "",
+    then: []const u8 = "", // what a yes leads to, beside it
     always: []const u8 = "", // what an "always" covers; "": it is not offered
     path: []const u8 = "",
     logins: bool = false, // it is to run outside the sandbox
@@ -48,7 +49,7 @@ pub fn of(a: Allocator, name: []const u8, args: []const u8, own: bool, about_: [
         .{ .title = try std.fmt.allocPrint(a, "Use {s}?", .{name}), .yes = "Use it", .always = "Use it, always in this chat", .no = "Do not use it" };
     const cs = try a.alloc(panel.Choice, 3);
     var n: usize = 1;
-    cs[0] = .{ .label = if (say.yes.len > 0) say.yes else w.yes, .letter = 'y' };
+    cs[0] = .{ .label = if (say.yes.len > 0) say.yes else w.yes, .note = say.then, .letter = 'y' };
     if (all) {
         cs[n] = .{ .label = w.always, .letter = 'a' };
         n += 1;

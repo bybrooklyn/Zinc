@@ -1,4 +1,4 @@
-//! /sudo: root for Zinc's commands, for one message or for this chat, never for longer.
+//! Root for Zinc's commands: for one of them after a yes, or with /sudo for this chat, never for longer.
 //! sudo itself asks for the password on the terminal, which Zinc lends to it: no key of it comes by
 //! here. What sudo then keeps, its ticket, holds for this terminal and this session. Zinc has both.
 //! Its commands run in sessions of their own, without a terminal, so they have no ticket, and
@@ -15,7 +15,10 @@ const shell_zig = @import("../../tools/shell.zig");
 const os = @import("../../sys/os.zig");
 const apart = @import("../../sys/apart.zig");
 pub const Seen = rules_sudo.Seen;
+pub const alone = rules_sudo.alone;
+pub const later = rules_sudo.later;
 const Coder = @import("coder.zig").Coder;
+const plainly = @import("plainly.zig");
 const Sink = @import("turn.zig").Sink;
 const Allocator = std.mem.Allocator;
 const win = builtin.os.tag == .windows;
@@ -34,6 +37,11 @@ const path = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:/opt/
 fn standIn() ?[]const u8 {
     if (builtin.mode != .debug) return null;
     return std.mem.span(std.c.getenv("ZINC_TEST_SUDO") orelse return null);
+}
+
+/// The sudo of this computer. (A unit test never gets the real one.)
+fn program(a: Allocator, io: std.Io) !?[]const u8 {
+    return standIn() orelse if (builtin.is_test) null else try find(a, io, "sudo");
 }
 
 /// Whether this user cannot have changed it: neither the file nor its folder is theirs to write.
@@ -58,20 +66,41 @@ fn find(a: Allocator, io: std.Io, name: []const u8) !?[]const u8 {
     return null;
 }
 
-pub const Span = enum { turn, chat };
+pub const Span = enum { command, turn, chat };
+
+/// Lends the terminal and runs `f` there, on the thread that reads its keys; false: there is none.
+pub const Lend = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, job: Job) bool };
+pub const Job = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque) void };
+pub const nowhere = "sudo asks for the password on the terminal, and there is none here.";
 
 pub const Sudo = struct {
     on: ?Span = null,
-    every: bool = false, // the user wants to be asked for each one
     live: ?*Live = null,
     told: bool = false, // the model was last told that it is on
     lit: std.atomic.Value(bool) = .init(false), // it shows in the row under the line
     mu: std.atomic.Mutex = .unlocked, // `live` is there: /sudo off comes from another thread
-    /// Lends the terminal to `f` and comes back when that is over (sudo_panel.zig).
-    lend: ?struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, live: *Live) void } = null,
+    lend: ?Lend = null, // (sudo_panel.zig)
 
-    /// Turns it on. The terminal is lent already: sudo asks on it. "": it is on. Else why not.
-    pub fn begin(s: *Sudo, gpa: Allocator, io: std.Io, span: Span, every: bool) ![]const u8 {
+    /// Turns it on: the terminal is lent, and sudo asks on it. "": it is on. Else why not.
+    pub fn begin(s: *Sudo, gpa: Allocator, io: std.Io, span: Span) ![]const u8 {
+        const T = struct {
+            s: *Sudo,
+            gpa: Allocator,
+            io: std.Io,
+            span: Span,
+            no: anyerror![]const u8 = nowhere,
+            fn f(ctx: *anyopaque) void {
+                const t: *@This() = @ptrCast(@alignCast(ctx));
+                t.no = t.s.open(t.gpa, t.io, t.span);
+            }
+        };
+        var t: T = .{ .s = s, .gpa = gpa, .io = io, .span = span };
+        const x = s.lend orelse return nowhere;
+        if (!x.f(x.ctx, .{ .ctx = &t, .f = T.f })) return nowhere;
+        return t.no;
+    }
+
+    fn open(s: *Sudo, gpa: Allocator, io: std.Io, span: Span) ![]const u8 {
         s.end();
         const l, const why = try Live.open(gpa, io);
         if (l == null) return why;
@@ -79,7 +108,7 @@ pub const Sudo = struct {
         defer s.mu.unlock();
         s.live = l;
         s.on = span;
-        s.every = every;
+        if (span == .command) l.?.busy.store(true, .release);
         s.lit.store(true, .release);
         // (from `make` on: what else Zinc starts leaves our session first)
         return "";
@@ -149,15 +178,19 @@ pub const Sudo = struct {
         if (l.renew()) return true;
         const x = s.lend orelse return false;
         l.again = false;
-        x.f(x.ctx, l);
-        return l.again and l.renew();
+        const T = struct {
+            fn f(ctx: *anyopaque) void {
+                _ = @as(*Live, @ptrCast(@alignCast(ctx))).prompt();
+            }
+        };
+        return x.f(x.ctx, .{ .ctx = l, .f = T.f }) and l.again and l.renew();
     }
 
     /// What goes with a message of the user's: that it is on, or that it is over.
     pub fn news(s: *Sudo) []const u8 {
         if (s.on) |x| {
             defer s.told = true;
-            return if (s.told) "" else if (x == .turn) on_turn else on_chat;
+            return if (s.told) "" else if (x == .chat) on_chat else on_turn;
         }
         defer s.told = false;
         return if (s.told) off_note else "";
@@ -204,7 +237,7 @@ pub const Live = struct {
         if (win) return .{ null, "Windows has no sudo that Zinc could use." };
         var ar: std.heap.ArenaAllocator = .init(gpa);
         defer ar.deinit();
-        const l = try make(gpa, io, standIn() orelse try find(ar.allocator(), io, "sudo") orelse return .{ null, "There is no sudo on this computer." });
+        const l = try make(gpa, io, try program(ar.allocator(), io) orelse return .{ null, "There is no sudo on this computer." });
         const no: []const u8 = blk: {
             _ = l.quiet(&.{"-k"}, false); // (an older ticket says nothing about this one)
             const free = l.quiet(&.{ "-n", "-v" }, true);
@@ -258,9 +291,10 @@ pub const Live = struct {
         shutdown.deaf(true); // Ctrl+C there is for sudo
         defer shutdown.deaf(false);
         const said = "\r\nsudo asks for your password now. Zinc does not see it. Ctrl+C leaves it.\r\n";
-        _ = c.write(1, said, said.len);
+        const t_ = builtin.is_test; // (there the terminal is the pipe on which the test runner speaks)
+        if (!t_) _ = c.write(1, said, said.len);
         // (our own stderr goes to a log: what sudo has to say belongs on the screen)
-        var child = std.process.spawn(l.io, .{ .argv = &.{ l.real, "-v" }, .stderr = .{ .file = .stdout() } }) catch return false;
+        var child = std.process.spawn(l.io, .{ .argv = &.{ l.real, "-v" }, .stdin = if (t_) .ignore else .inherit, .stdout = if (t_) .ignore else .inherit, .stderr = if (t_) .ignore else .{ .file = .stdout() } }) catch return false;
         const t = child.wait(l.io) catch return false;
         l.again = t == .exited and t.exited == 0;
         return l.again;
@@ -301,8 +335,9 @@ pub const Run = struct {
     a: Allocator,
     sink: Sink,
     door: door_zig.Door,
-    known: []const []const []const u8, // their words stood in the command, and have been decided on
+    known: []const []const []const u8, // their words stood in the command, and have been decided on: once for each
     web: bool,
+    alone: bool, // /sudo is off: the yes was for this command, not for what its programs think of
     no: bool = false, // the user said no to one of them: no more questions in this command
     roots: [max_roots]?Root = @splat(null),
 
@@ -316,9 +351,9 @@ pub const Run = struct {
         const top = if (std.c.getenv("XDG_RUNTIME_DIR")) |x| std.mem.span(x) else "/tmp";
         var b: [1024]u8 = undefined;
         // (never the program of the tests: as `sudo` it would run them all)
-        const self = if (builtin.is_test) return error.Unsupported else os.selfExe(&b) orelse return error.FileNotFound;
+        const self = if (builtin.is_test) standIn() orelse return error.Unsupported else os.selfExe(&b) orelse return error.FileNotFound;
         const x = try a.create(Run);
-        x.* = .{ .s = s, .c = k, .a = a, .sink = sink, .known = seen.known.items, .web = seen.web, .door = undefined };
+        x.* = .{ .s = s, .c = k, .a = a, .sink = sink, .known = seen.known.items, .web = seen.web, .alone = !seen.on, .door = undefined };
         const name = try std.fmt.allocPrint(a, "zinc-sudo-{x}", .{r});
         x.door = door_zig.Door.open(a, io, try std.fs.path.join(a, &.{ top, name }), self) catch try door_zig.Door.open(a, io, try std.fs.path.join(a, &.{ "/tmp", name }), self);
         return x;
@@ -326,7 +361,7 @@ pub const Run = struct {
 
     /// For shell.zig: what goes into the command's environment, and what is called while it runs.
     pub fn aid(r: *Run) !shell_zig.Aid {
-        return .{ .ctx = r, .turn = turn, .path = r.door.dir, .name = door_zig.env_name, .value = try r.door.env(r.a) };
+        return .{ .ctx = r, .turn = turn, .path = r.door.dir, .name = door_zig.env_name, .value = try r.door.env(r.a), .lead = door_zig.lead };
     }
 
     fn turn(ctx: *anyopaque, sid: std.c.pid_t) void {
@@ -369,24 +404,26 @@ pub const Run = struct {
         const p = try rules_sudo.of(r.a, q.argv);
         switch (p.kind) {
             .nothing => return q.answer(0, ""),
-            .never => |why| return q.answer(1, why),
+            .never => |no| return q.answer(1, no),
             .free, .ask => {},
         }
-        if (!r.isKnown(q.argv)) if (try rules_sudo.asks(r.a, p.kind, r.s.every, r.web or r.c.web)) |why| {
+        const why: ?[]const u8 = try rules_sudo.asks(r.a, p.kind, r.web or r.c.web) orelse if (r.alone and !q.own) @as([]const u8, "") else null;
+        if (why != null and !r.decided(q.argv, q.own or p.kind == .free)) {
             if (r.no) return q.answer(1, "The user said no to this.");
             const cmd = try shown(r.a, q.argv);
             if (r.sink.diff) |f| try f(r.sink.ctx, try std.mem.concat(r.a, u8, &.{ "As root, asked for by this command:\n", cmd }), "");
-            switch (try r.c.question(r.a, "", .{ .ask = "Run this as root?", .cmd = cmd, .why = why, .always = "" }, r.sink)) {
+            const at = if (p.kind == .free) "" else try r.place(q.files[3]); // (that runs in /)
+            switch (try r.c.question(r.a, "", .{ .ask = "Run this as root?", .yes = "Yes", .no = "No", .cmd = cmd, .why = std.mem.trimEnd(u8, try std.mem.concat(r.a, u8, &.{ if (q.own) "" else "A program of the command asks for it. ", at, why.? }), " "), .always = "" }, r.sink)) {
                 .yes, .always => {},
                 .no => |w| {
                     r.no = true;
                     return q.answer(1, if (w) |x| x[0..@min(x.len, 1000)] else "The user said no to running this as root. Leave it, and ask what they want instead.");
                 },
             }
-        };
+        }
         if (r.s.broken()) return q.answer(1, "sudo is off again: something ended the program that watches over it.");
         if (!r.s.ready()) return q.answer(1, "sudo wants the password again, and it was not typed.");
-        const place = for (&r.roots) |*x| {
+        const free_place = for (&r.roots) |*x| {
             if (x.* == null) break x;
         } else return q.answer(1, "Too many programs run as root for this command already.");
         const l = r.s.live.?;
@@ -427,20 +464,34 @@ pub const Run = struct {
             _ = std.c.close(fd.*);
             fd.* = -1;
         }
-        place.* = .{ .req = held, .pid = child.id.?, .name = name };
+        free_place.* = .{ .req = held, .pid = child.id.?, .name = name };
     }
 
     fn file(fd: c_int) std.Io.File {
         return .{ .handle = fd, .flags = .{ .nonblocking = false } };
     }
 
-    fn isKnown(r: *const Run, argv: []const []const u8) bool {
-        next: for (r.known) |k| {
+    /// Whether these words stood in the command, and nothing has run for them yet. `own`: they come from
+    /// the command itself. A script that knows them has not been decided on.
+    fn decided(r: *Run, argv: []const []const u8, own: bool) bool {
+        if (!own) return false;
+        next: for (r.known, 0..) |k, i| {
             if (k.len != argv.len) continue;
             for (k, argv) |x, y| if (!std.mem.eql(u8, x, y)) continue :next;
+            r.known = std.mem.concat(r.a, []const []const u8, &.{ r.known[0..i], r.known[i + 1 ..] }) catch return false;
             return true;
         }
         return false;
+    }
+
+    /// Where it runs, when that is not the project's own folder.
+    fn place(r: *const Run, dir: c_int) ![]const u8 {
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        const d: std.Io.Dir = .{ .handle = dir };
+        const p = if (d.realPath(r.c.project.io, &b)) |n| b[0..n] else |_| return "Zinc cannot tell the folder it runs in. ";
+        if (std.mem.eql(u8, p, r.c.stands())) return "";
+        const short = if (std.mem.startsWith(u8, p, r.c.home) and p.len > r.c.home.len and p[r.c.home.len] == '/') try std.mem.concat(r.a, u8, &.{ "~", p[r.c.home.len..] }) else p;
+        return std.fmt.allocPrint(r.a, "It runs in {s}. ", .{try plainly.of(r.a, short)});
     }
 
     /// The command is over: nobody is heard any more, and what still runs as root is told to end.
@@ -470,41 +521,49 @@ pub const Run = struct {
     }
 };
 
-/// `sudo` and its words, for the user's eyes.
+/// `sudo` and its words, for the user's eyes: letters that do not show are written out.
 fn shown(a: Allocator, argv: []const []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "sudo");
     for (argv) |x| if (x.len > 0 and std.mem.indexOfAny(u8, x, " \t\n'\"\\$`&|;<>()*?[]{}#~!") == null) {
         try out.print(a, " {s}", .{x});
     } else try out.print(a, " '{s}'", .{try std.mem.replaceOwned(u8, a, x, "'", "'\\''")});
-    return out.items;
+    return plainly.of(a, out.items);
 }
 
-/// Other programs of this terminal's session, by name: a ticket is for them as well.
+/// Other programs of this terminal's session, by name: a ticket is for them as well. What we started
+/// ourselves is left out by who its parents are: any program can call itself `zinc`.
 pub fn neighbours(a: Allocator, io: std.Io) ![]const []const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
     if (builtin.os.tag != .linux) return &.{};
     const impl = struct {
         extern "c" fn getsid(pid: std.c.pid_t) std.c.pid_t;
     };
-    const sid = impl.getsid(0);
-    var mine: std.ArrayList(i32) = .empty; // this one, and those above it: the shell, a multiplexer
-    var up: i32 = std.c.getpid();
-    while (up > 1 and mine.items.len < 64) {
-        try mine.append(a, up);
-        up = (try status(a, io, up) orelse break).parent;
-    }
+    var out: std.ArrayList([]const u8) = .empty;
+    const me = std.c.getpid();
+    const above = try line(a, io, me); // this one, and those above it: the shell, a multiplexer
     var d = std.Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true }) catch return &.{};
     defer d.close(io);
     var it = d.iterate();
     while (it.next(io) catch null) |e| {
         const pid = std.fmt.parseInt(i32, e.name, 10) catch continue;
-        if (impl.getsid(pid) != sid or std.mem.indexOfScalar(i32, mine.items, pid) != null) continue;
+        if (impl.getsid(pid) != impl.getsid(0) or std.mem.indexOfScalar(i32, above, pid) != null) continue;
+        if (std.mem.indexOfScalar(i32, try line(a, io, pid), me) != null) continue;
         const st = try status(a, io, pid) orelse continue;
-        if (rules_sudo.in("bwrap systemd-run zinc zn", st.name)) continue; // ours
+        const name = try plainly.of(a, st.name);
         for (out.items) |x| {
-            if (std.mem.eql(u8, x, st.name)) break;
-        } else try out.append(a, st.name);
+            if (std.mem.eql(u8, x, name)) break;
+        } else try out.append(a, name);
+    }
+    return out.items;
+}
+
+/// A process, its parent, and so on up.
+fn line(a: Allocator, io: std.Io, pid: i32) ![]const i32 {
+    var out: std.ArrayList(i32) = .empty;
+    var up = pid;
+    while (up > 1 and out.items.len < 64) {
+        try out.append(a, up);
+        up = (try status(a, io, up) orelse break).parent;
     }
     return out.items;
 }
@@ -518,12 +577,39 @@ fn status(a: Allocator, io: std.Io, pid: i32) !?struct { name: []const u8, paren
     return .{ .name = s[from..to], .parent = std.fmt.parseInt(i32, it.next() orelse return null, 10) catch return null };
 }
 
-test "sudo: what the user reads of a request, and which programs share the terminal" {
+test "sudo: which programs share the terminal goes by who started them, not by what they call themselves" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = std.testing.io;
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const top = try t.dir.realPathFileAlloc(io, ".", a);
+    // one of ours, and one that has lost its parent and is called like us
+    for ([_][]const u8{ "zinc", "ours" }) |n| try t.dir.writeFile(io, .{ .sub_path = n, .data = "#!/bin/bash\nmkfifo \"$0.f\"\nread -t 20 -r _ <> \"$0.f\"\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    const r = try std.process.run(a, io, .{ .argv = &.{ "/bin/bash", "-c", "./zinc < /dev/null > /dev/null 2>&1 & echo $!" }, .cwd = .{ .path = top } });
+    const stray = try std.fmt.parseInt(std.c.pid_t, std.mem.trim(u8, r.stdout, "\n"), 10);
+    defer _ = std.c.kill(stray, .KILL);
+    var child = try std.process.spawn(io, .{ .argv = &.{try std.fs.path.join(a, &.{ top, "ours" })}, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+    defer child.kill(io);
+    for ([_]std.c.pid_t{ stray, child.id.? }, [_][]const u8{ "zinc", "ours" }) |pid, n| for (0..200) |_| {
+        if (try status(a, io, pid)) |x| if (std.mem.eql(u8, x.name, n)) break;
+        std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+    };
+    var found = false;
+    for (try neighbours(a, io)) |x| {
+        found = found or std.mem.eql(u8, x, "zinc");
+        try std.testing.expect(!std.mem.eql(u8, x, "ours"));
+    }
+    try std.testing.expect(found);
+}
+
+test "sudo: what the user reads of a request, and what the model hears" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
     try std.testing.expectEqualStrings("sudo rm -r '/a b' 'it'\\''s' ''", try shown(a, &.{ "rm", "-r", "/a b", "it's", "" }));
-    for (try neighbours(a, std.testing.io)) |x| try std.testing.expect(x.len > 0);
     var s: Sudo = .{};
     try std.testing.expectEqualStrings("", s.news());
     s.on = .chat;

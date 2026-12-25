@@ -223,7 +223,7 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
         c.whole = false;
     }
     // more rights, somewhere in what it cannot follow
-    if (out and v == .judge and !c.whole) for ([_][]const u8{ "sudo", "doas", "pkexec" }) |x| if (hasWord(text, x) and !(at.sudo != null and x[0] == 's')) { // (with /sudo each one is looked at when it starts)
+    if (out and v == .judge and !c.whole) for ([_][]const u8{ "sudo", "doas", "pkexec" }) |x| if (hasWord(text, x) and !(x[0] == 's' and at.sudo != null and at.sudo.?.on)) { // (with /sudo each one is looked at when it starts)
         v = .{ .ask = never[0].why };
     };
     // what decides over an agent's rights: never by the judge, nor by an "always" for something else
