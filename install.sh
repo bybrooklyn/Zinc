@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # Zinc installer (Linux x86_64/aarch64, macOS Apple Silicon): installs the release
 # binary for this machine (checksum verified), or builds zn from source when no
-# release fits; then `zn doctor` and `zn setup` (the signed package via `zn pull`,
+# release fits this CPU; then `zn doctor` and `zn setup` (the signed package via `zn pull`,
 # or model + experts + MTP head).
 #   curl -fsSL https://raw.githubusercontent.com/bybrooklyn/Zinc/main/install.sh | bash
 #   ZINC_FROM_SOURCE=1   always build from source: this directory if it is a Zinc checkout,
 #                        else the release tag
 #   ZINC_RELEASE_URL     where the binaries and SHA256SUMS are (default: latest GitHub release)
+#   ZINC_RELEASE_TAG     the release a source build takes, such as v1.1.3 (default: the latest)
 #   ZINC_BIN_DIR         where zn goes (default: ~/.local/bin)
 #   ZINC_SKIP_SETUP=1    install zn, run `zn doctor`, do not run `zn setup`
 # Needs bash (the README pipes to bash), curl, and sha256sum (Linux) or shasum
 # (macOS). Never sudo; writes only under ZINC_BIN_DIR, the data dir and a temp dir.
-set -euo pipefail
-
-if [ -z "${BASH_VERSION:-}" ]; then
+if [ -z "${BASH_VERSION:-}" ]; then # before anything another shell does not know
   echo "zn: this installer needs bash; pipe it to bash:  curl -fsSL <url> | bash" >&2
   exit 1
 fi
+set -euo pipefail
 
 # same choice as the binary (config.dataDirName); it cannot be overridden
 DATA_DIR="$HOME/.zinc"
@@ -127,28 +127,46 @@ backup_zn() {
   cp -f "$dest" "$bak" || die "cannot back up existing $dest to zn.bak"
 }
 
+# Download $1 of the release to $2. Returns 1 when the release has no such file; a
+# network that fails stops the install: it is no reason to compile for minutes.
+fetch_asset() {
+  local code rc=0
+  code="$(curl -fsSL -w '%{http_code}' "$ZINC_RELEASE_URL/$1" -o "$2")" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  [ "$code" != 404 ] || return 1
+  die "cannot download $ZINC_RELEASE_URL/$1 (curl error $rc): check the network and run this again"
+}
+
+# Put the binary $1 in place as zn, the older one kept as zn.bak. One that does not start
+# on this system stops the install, and the zn that was there stays.
+place_zn() {
+  local new="$ZINC_BIN_DIR/.zn.new" err
+  install -m 755 "$1" "$new" || die "cannot write to $ZINC_BIN_DIR"
+  if ! err="$("$new" --version 2>&1 </dev/null)"; then
+    rm -f "$new"
+    die "the program does not start on this system, so it was not installed: ${err:-no message}
+$([ "$OS" != linux ] || echo "    It needs glibc 2.28 or newer (Alpine and other musl systems have none).")"
+  fi
+  backup_zn
+  mv -f "$new" "$ZINC_BIN_DIR/zn" || die "cannot install zn to $ZINC_BIN_DIR/zn"
+}
+
 # Download the release binary for this machine and verify it against SHA256SUMS.
-# Returns 1 when there is no usable release (fall back to source); a present
-# binary with a bad or missing checksum stops the install (exit 1).
+# Returns 1 when there is no usable release (fall back to source); a wrong or missing
+# checksum stops the install (exit 1).
 install_release() {
-  local name="$1" tmp want
+  local name="$1" want
   if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
     echo "no sha256sum or shasum: building from source"; return 1
   fi
-  tmp="$(mktemp -d)" || return 1
-  if ! curl -fsSL "$ZINC_RELEASE_URL/$name" -o "$tmp/$name" ||
-     ! curl -fsSL "$ZINC_RELEASE_URL/SHA256SUMS" -o "$tmp/SHA256SUMS"; then
-    rm -rf "$tmp"; echo "no release binary at $ZINC_RELEASE_URL: building from source"; return 1
+  if ! fetch_asset "$name" "$TMP_DIR/$name" || ! fetch_asset SHA256SUMS "$TMP_DIR/SHA256SUMS"; then
+    echo "no release binary at $ZINC_RELEASE_URL: building from source"; return 1
   fi
-  want="$(grep -E "^[0-9a-f]{64}  $name\$" "$tmp/SHA256SUMS" | head -n1 | cut -d' ' -f1)"
-  if [ -z "$want" ] || ! sha256_ok "$tmp/$name" "$want"; then
-    rm -rf "$tmp"
+  want="$(grep -E "^[0-9a-f]{64}  $name\$" "$TMP_DIR/SHA256SUMS" | head -n1 | cut -d' ' -f1)"
+  if [ -z "$want" ] || ! sha256_ok "$TMP_DIR/$name" "$want"; then
     die "checksum of $name missing or wrong: not installing it"
   fi
-  backup_zn
-  install -m 755 "$tmp/$name" "$ZINC_BIN_DIR/zn" ||
-    { rm -rf "$tmp"; die "cannot install $name to $ZINC_BIN_DIR/zn"; }
-  rm -rf "$tmp"
+  place_zn "$TMP_DIR/$name"
   echo "Installed: $ZINC_BIN_DIR/zn (release, $name)"
 }
 
@@ -195,6 +213,8 @@ build_ui() {
 }
 
 build_source() {
+  command -v git >/dev/null 2>&1 || die "git is required to build from source but is not found; install git and re-run, or use a released binary"
+  echo "This downloads Zig (55 MB) if it is missing and compiles Zinc: some minutes, no root."
   step "Checking Zig $ZIG_VER toolchain (bundles Zig + C23 Clang + ASM + linker)"
   ZIG_BIN="$(command -v zig || true)"
   if [ -n "$ZIG_BIN" ] && ! zig_new_enough "$ZIG_BIN"; then
@@ -227,7 +247,6 @@ build_source() {
 
   step "Building zn with -Dcpu=native --release=fast"
   SRC_DIR="$(pwd)"
-  command -v git >/dev/null 2>&1 || die "git is required to build from source but is not found; install git and re-run, or use a released binary"
   if ! build_here "$SRC_DIR"; then
     SRC_DIR="$DATA_DIR/src"
     resolve_release_tag ||
@@ -239,15 +258,31 @@ build_source() {
   build_ui "$SRC_DIR"
   (cd "$SRC_DIR" && "$ZIG_BIN" build -Dcpu=native --release=fast) ||
     die "the source build failed"
-  backup_zn
-  install -m 755 "$SRC_DIR/zig-out/bin/zn" "$ZINC_BIN_DIR/zn" ||
-    die "cannot install the built zn to $ZINC_BIN_DIR/zn"
+  place_zn "$SRC_DIR/zig-out/bin/zn"
   echo "Installed: $ZINC_BIN_DIR/zn (built for this CPU)"
+}
+
+# A program is found by name only in a folder on the PATH: the line that puts it there for good.
+path_tip() {
+  case ":$PATH:" in *":$ZINC_BIN_DIR:"*) return 0 ;; esac
+  local add="echo 'export PATH=\"$ZINC_BIN_DIR:\$PATH\"' >>"
+  echo
+  echo "$ZINC_BIN_DIR is not on your PATH, so the terminal does not find zinc and zn yet."
+  echo "This puts it there; then open a new terminal:"
+  case "$(basename "${SHELL:-sh}"):$OS" in
+    fish:*) echo "  fish_add_path '$ZINC_BIN_DIR'" ;;
+    zsh:*) echo "  $add ~/.zshrc" ;;
+    bash:darwin) echo "  $add ~/.bash_profile" ;;
+    bash:*) echo "  $add ~/.bashrc" ;;
+    *) echo "  $add ~/.profile" ;;
+  esac
 }
 
 main() {
   ARCH="$(uname -m)"
   OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  # a terminal under Rosetta says x86_64 on Apple Silicon
+  if [ "$OS" = darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then ARCH=arm64; fi
   case "$OS" in
     linux) ;;
     darwin) ;;
@@ -276,11 +311,17 @@ EOF
   # ZINC_RELEASE_TAG overrides; else derive from a tagged ZINC_RELEASE_URL.
   # (The latest-release lookup happens only if a source build actually needs a tag.)
   RELEASE_TAG="${ZINC_RELEASE_TAG:-$(release_tag || true)}"
+  TMP_DIR="$(mktemp -d)" || die "cannot make a temporary folder"
+  trap 'rm -rf "$TMP_DIR"' EXIT
 
   step "1/3 Installing zn"
-  if [ -z "${ZINC_FROM_SOURCE:-}" ] && NAME="$(release_name)"; then
+  if [ -n "${ZINC_FROM_SOURCE:-}" ]; then
+    build_source
+  elif NAME="$(release_name)"; then
     install_release "$NAME" || build_source
   else
+    echo "The released program needs a CPU with AVX2, which this one does not have: building"
+    echo "from source. It will run, but much slower."
     build_source
   fi
   # one program, two names: `zinc` opens the coding agent, `zn` is the rest (`q4z` was a name once)
@@ -304,14 +345,18 @@ EOF
   "$ZINC_BIN_DIR/zn" doctor || true
 
   if [ -n "${ZINC_SKIP_SETUP:-}" ]; then
+    path_tip
     bold "Zinc install complete. (setup skipped: ZINC_SKIP_SETUP=1; run \`zn setup\` when ready)"
     exit 0
   fi
 
   step "3/3 Setup: model (package or checkpoint), devices, context (zn setup)"
-  # the setup reads answers from the terminal, so it works under `curl ... | bash` too
-  if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-    "$ZINC_BIN_DIR/zn" setup </dev/tty || true
+  # the setup reads answers from the terminal, so it works under `curl ... | bash` too.
+  # Without one /dev/tty is still there and looks readable: only opening it tells.
+  local done_msg="Zinc install complete."
+  if (: </dev/tty) 2>/dev/null; then
+    "$ZINC_BIN_DIR/zn" setup </dev/tty ||
+      done_msg="zn is installed, but its setup did not finish. To go on:  zn setup"
   else
     cat <<EOF
 
@@ -323,12 +368,9 @@ context, and tries it once. Then:  zinc   for the coding agent, or   zn serve   
 EOF
   fi
 
-  if ! command -v zn >/dev/null 2>&1; then
-    echo "Tip: add $ZINC_BIN_DIR to your PATH:"
-    echo "  export PATH=\"$ZINC_BIN_DIR:\$PATH\""
-  fi
+  path_tip
   [ "$OS" != "darwin" ] || echo "Note: the macOS build is a preview."
-  bold "Zinc install complete."
+  bold "$done_msg"
 }
 
 main "$@"

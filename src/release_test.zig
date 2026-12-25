@@ -345,6 +345,16 @@ test "install.sh helpers: zig_new_enough refuses pre-releases and too-old zigs" 
     }
 }
 
+test "install.sh: the whole of it against a made-up release (tools/install_test.sh)" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = t.io;
+    var ar = arena();
+    defer ar.deinit();
+    const r = try runv(io, ar.allocator(), "bash tools/install_test.sh 2>&1", null);
+    if (r.code != 0) std.debug.print("{s}\n", .{r.out});
+    try t.expectEqual(@as(u8, 0), r.code);
+}
+
 test "data dir: install.sh mirrors config.dataDirName (.q4z only when .zinc absent)" {
     const io = t.io;
     var ar = arena();
