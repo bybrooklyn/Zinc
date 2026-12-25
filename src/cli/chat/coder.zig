@@ -285,7 +285,7 @@ pub const Coder = struct {
         const ms: i64 = @intCast(@divTrunc(std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 - c.waited, std.time.ns_per_ms));
         const json = try std.mem.concat(a, u8, &.{ "{\"name\":", try js.text(a, .{ .string = x.name }), ",\"arguments\":", try js.text(a, .{ .string = x.args }), "}" });
         if (sink.tool) |f| try f(sink.ctx, json, r.summary, if (shown) "" else r.preview, r.ok, ms);
-        r.text = try c.after(a, x, r.text, r.ok);
+        r.text = try c.after(a, x, r.text, r.ok, sink);
         const more = if (c.helper) "" else try c.news(a);
         if (more.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", more });
         if (sink.tool_all) |f| try f(sink.ctx, r.text);
@@ -347,7 +347,7 @@ pub const Coder = struct {
         try more.put(a, "tool_name", .{ .string = name });
         try more.put(a, "tool_input", in);
         try more.put(a, "tool_use_id", .{ .string = x.id });
-        const s = try h.fire(a, c.project.io, .PreToolUse, name, more, c.modeName());
+        const s = h.fire(a, c.project.io, .PreToolUse, name, more, c.modeName(), sink) catch |e| return if (e == error.Interrupted) .{ .text = "Not run: the user broke in.", .stop = true } else e;
         var no = s.deny;
         if (no == null) if (s.ask) |why| switch (try c.question(a, x.name, .{ .why = why, .always = "" }, sink)) {
             .no => |w| no = w orelse if (sink.approve == null) try std.fmt.allocPrint(a, "it wants the user asked first, and nobody is here ({s})", .{why}) else "The user said no.",
@@ -372,7 +372,7 @@ pub const Coder = struct {
     }
 
     /// The hooks after a call: what they say goes under its result.
-    pub fn after(c: *Coder, a: Allocator, x: Call, text: []const u8, ok: bool) ![]const u8 {
+    pub fn after(c: *Coder, a: Allocator, x: Call, text: []const u8, ok: bool, sink: Sink) ![]const u8 {
         const h = c.hooks orelse return text;
         const e: hooks_zig.Event = if (ok) .PostToolUse else .PostToolUseFailure;
         if (!h.any(e)) return text;
@@ -390,7 +390,7 @@ pub const Coder = struct {
             try out.put(a, "isImage", .{ .bool = false });
         }
         try more.put(a, if (ok) "tool_response" else "error", if (out.count() > 0) .{ .object = out } else .{ .string = text });
-        const s = try h.fire(a, c.project.io, e, name, more, c.modeName());
+        const s = h.fire(a, c.project.io, e, name, more, c.modeName(), sink) catch |err| return if (err == error.Interrupted) text else err;
         const add = if (s.deny != null and s.context.len > 0) try std.mem.concat(a, u8, &.{ s.deny.?, "\n", s.context }) else s.deny orelse s.context;
         return if (add.len == 0) text else std.fmt.allocPrint(a, "{s}{s}[A hook of the user's says: {s}]", .{ text, if (text.len > 0 and text[text.len - 1] != '\n') "\n" else "", add });
     }
