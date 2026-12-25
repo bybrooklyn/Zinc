@@ -465,6 +465,14 @@ terminal's process, not in the server.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.
+- **What only some terminals do.** At the start each is asked for its name (XTVERSION, kind.zig), which works
+  over ssh too. One that says nothing, an unknown one, and tmux and screen get none of it.
+  At the end, at a kill or a crash and while your editor has the terminal it is all taken back (`extras` in
+  loop.zig).
+  - *A progress bar of its own* (progress.zig, OSC 9;4): Ghostty 1.2, kitty 0.47, iTerm2 3.6.6, Windows Terminal,
+    ConEmu. How far Qwen4 is while it loads, a moving one while a turn works, yellow while a question waits, red
+    when it stopped on an error, until you press a key. Ghostty takes a bar away 15 seconds after the last word
+    of it and kitty after 60, so it is said again every 8: a chat that is gone leaves none behind.
 - With nothing going on the chat sleeps: a key, the window's size, the end of a command in the background
   or another terminal wakes it at once, and by itself it looks only every ten seconds (for the branch).
 - **Over ssh** (`SSH_CONNECTION` or `SSH_TTY`) the words of an answer are drawn 30 times a second at
@@ -527,6 +535,10 @@ terminal's process, not in the server.
   the model's words, grey what was done, green a change, yellow what waits for you.
   What belongs to a block hangs under it without one, so the work under its sentence. The lines of the start
   and those under a command of yours have none.
+- **The end of an answer** (`brief` in stats.zig): nothing. From 15 seconds on one grey line without a dot
+  says how long it took, and what it cost at a provider that costs money. How it ended when that was not by
+  itself is always said: "stopped", "cut: the context is full", "thinking cut short"; a cut has its own line.
+  `/usage` has the time and the price of the last answer, and the time of all of them.
 - **How a chat reads** (display.zig): the model's words are the thread. What it
   did between two texts is one grey line right under them (deeds.zig) that only counts: "Read 3 files, ran 2
   commands, 1 failed". What they were, how they went and what they printed stands where a click or Ctrl+O
@@ -548,10 +560,6 @@ terminal's process, not in the server.
 - How a command went is read from what it printed (src/tools/outcome.zig): unittest, pytest, cargo, zig,
   go, node, jest, vitest, bun and ctest give "12 passed" or "1 of 15 failed" with the first test that
   failed and its reason; all others "exit 1" and the first error. The model gets the output as before.
-- **The end of an answer** (`brief` in stats.zig): nothing. From 15 seconds on one grey line without a dot
-  says how long it took, and what it cost at a provider that costs money. How it ended when that was not by
-  itself is always said: "stopped", "cut: the context is full", "thinking cut short"; a cut has its own line.
-  `/usage` has the time and the price of the last answer, and the time of all of them.
 - While a command runs, its last three lines stand under the live line.
 - **The live line heats up** (`Shine` in theme.zig): it glides from grey over yellow, 10 seconds into a step,
   to orange after a minute, never red, and a light runs over its words. The time is that of the step that
