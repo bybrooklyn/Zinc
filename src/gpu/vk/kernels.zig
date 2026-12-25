@@ -81,6 +81,8 @@ pub const list = [_]Kernel{
     .{ .name = "k_xpf_dn_res", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DRES" }, .dot = true },
     .{ .name = "k_xe_mv", .src = "moe", .dot = true },
     .{ .name = "k_xe_mv_grp", .src = "moe", .dot = true },
+    .{ .name = "k_xm_mv", .src = "mix", .dot = true },
+    .{ .name = "k_xm_mv_grp", .src = "mix", .dot = true },
     // cooperative matrices: loaded where the device has them
     .{ .name = "mm_q8q8_tc", .src = "coop" },
     .{ .name = "mm_q8q8_tc64", .src = "coop" },

@@ -5,13 +5,14 @@ const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
 const Gpu = @import("gpu.zig").Gpu;
 
-const ptx: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix.ptx");
+pub const ptx: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix.ptx");
 const ptx80: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix80.ptx");
 const ptx61: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix_sm61.ptx");
 
-/// Kernel `name` of the module, or null: not CUDA, or the driver refused it.
+/// Kernel `name` of the module, or null: neither CUDA nor Vulkan, or the driver refused it.
 pub fn func(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
-    if (hal.metal or hal.hip or hal.vulkan()) return null;
+    if (hal.metal or hal.hip) return null;
+    if (hal.vulkan()) return gpu.func(name) catch null; // (mix.comp, in the one module)
     if (gpu.mod_mix == null) {
         if (gpu.mix_tried) return null;
         gpu.mix_tried = true;
