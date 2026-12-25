@@ -101,7 +101,7 @@ pub const Places = struct {
     }
 
     pub fn of(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!Place {
-        const r = try p.real(a, base, path) orelse return .unclear;
+        const r = plainName(try p.real(a, base, path) orelse return .unclear) orelse return .secret;
         if (isSecret(r)) return .secret;
         if ((!p.ground and within(r, p.root)) or within(r, if (mac) "/private/tmp" else "/tmp")) return .inside;
         if (p.home.len > 0 and within(r, p.home)) {
@@ -163,6 +163,22 @@ fn born(path: [:0]const u8) ?i96 {
         .NOENT, .NOTDIR => 0,
         else => null,
     };
+}
+
+/// macOS has more names for each file: /System/Volumes/Data/Users is /Users, and /.vol goes by
+/// numbers. Null: it says nothing of where it leads.
+fn plainName(p: []const u8) ?[]const u8 {
+    if (!mac) return p;
+    for ([_][]const u8{ "/.vol", "/.nofollow", "/.resolve", "/.file" }) |d| if (within(p, d)) return null;
+    const data = "/System/Volumes/Data";
+    return if (within(p, data) and p.len > data.len) p[data.len..] else p;
+}
+
+test "places: macOS' other names for a file" {
+    if (!mac) return error.SkipZigTest;
+    try std.testing.expectEqualStrings("/Users/u/.zsh_history", plainName("/System/Volumes/Data/Users/u/.zsh_history").?);
+    try std.testing.expectEqualStrings("/Users/u", plainName("/Users/u").?);
+    try std.testing.expect(plainName("/.vol/16777220/2") == null);
 }
 
 pub fn within(p: []const u8, dir: []const u8) bool {
