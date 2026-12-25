@@ -63,6 +63,11 @@ test-all:
 test-debug:
     nice -n 19 zig build test --summary all --test-timeout 10m
 
+# the fuzz targets, each for SECS seconds with new inputs, safety checks on; a crash's input stays in .zig-cache/fuzz (docs/TESTING.md)
+fuzz secs="60":
+    mkdir -p .zig-cache/fuzz
+    ZN_FUZZ_SEED=$(date +%s) ZN_FUZZ_SAVE=.zig-cache/fuzz ZN_FUZZ_SECS={{secs}} nice -n 19 zig build test --release=safe -Dtest-filter=fuzz --summary all
+
 # compile tests and binary without running
 check:
     zig build check

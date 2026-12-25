@@ -12,6 +12,25 @@ Which tests to run, and when. The tiers are one test binary; the runner
 | `just ci` | format, `test-all`, release build, cross builds for macOS, Windows and aarch64 Linux | before a push (the gate) |
 
 `-Dtest-filter=TEXT` (repeatable) narrows any of them. All use `--release=fast` and `nice`.
+A plain `zig build test` is a debug build, and `--release=safe` an optimized one with the same
+safety checks: a read past the end stops the test. In `--release=fast`, which is what ships, it goes on.
+
+## Fuzz targets
+
+What reads other people's bytes has a target in a `*_fuzz.zig` (listed in `src/fuzz_tests.zig`):
+web pages, search results, PDF, zip, pictures, a provider's or an MCP server's answers, a
+project's own files, program output, text for the terminal, requests to our servers. They are unit
+tests that run a few hundred changed inputs each. Longer, and with the checks on:
+
+- `just fuzz 600`: each target for 600 seconds, with new inputs each time. After a crash
+  `.zig-cache/fuzz/<target>.bin` is the input that did it; `ZN_FUZZ_INPUT=.zig-cache/fuzz`
+  runs those files alone.
+- A failure names its input: `ZN_FUZZ_SEED=<s> ZN_FUZZ_FROM=<n> ZN_FUZZ_ITERS=1` runs that one alone.
+
+A target checks more than that nothing crashes: a reply goes into a chat and out again as valid
+JSON, text for the terminal has no escape sequence but ours. A new one is a function over bytes
+and a few seeds, with `words` that the format is made of. An input that found a bug becomes a test
+of its own.
 
 ## After a run
 
@@ -38,6 +57,10 @@ Per-test lines are in `.zig-cache/tmp/test-<step>-<binary>-<tier>.tsv`.
 - A spawned `zn` gets `zinc.child.mark(&env)` (or `child.environ`): it dies with its parent,
   even a SIGKILLed one (`src/sys/child.zig`). Kill other children on every exit path.
 - A test that needs the GPU goes in the GPU tier; one that forks a server goes in e2e.
+- The library's test binary has some defaults of `zn serve` off (`builtin.is_test`): GPU attention,
+  pinned threads, `zn tune`'s and the first run's kernel picks, the caches of the trunk and of
+  expert counts. A test of one of them sets it itself. `src/e2e_defaults_test.zig` starts the real
+  program with nothing set, twice, so all of them run together, with a card on the card.
 - The tier comes from the test's name: a title with "device", "on the GPU", "run_code" or "in the sandbox"
   (all in `tiers.zig`) leaves the unit tier, and `zig build test` does not run it. The runner fails on
   such a title until it is changed or its line stands in `tools/test_runner/by_title.txt`.

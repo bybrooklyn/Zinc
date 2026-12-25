@@ -288,7 +288,7 @@ fn str(o: std.json.ObjectMap, key: []const u8) ?[]const u8 {
 }
 
 /// Text blocks as they are; images, audio and binary resources as one-line notes.
-fn summarize(a: std.mem.Allocator, res: std.json.ObjectMap) ![]u8 {
+pub fn summarize(a: std.mem.Allocator, res: std.json.ObjectMap) ![]u8 {
     var w: std.Io.Writer.Allocating = .init(a);
     defer w.deinit();
     const content = res.get("content");

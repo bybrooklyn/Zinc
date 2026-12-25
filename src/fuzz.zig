@@ -1,7 +1,9 @@
 //! Seeded mutation fuzzing as plain tests. Input i of a target is a pure function of
 //! (target, seed, i), so a crash replays with ZN_FUZZ_FROM=i ZN_FUZZ_ITERS=1.
-//! ZN_FUZZ_ITERS scales runs (default: a few hundred, CI time); ZN_FUZZ_SEED changes them.
-//! Each input runs under an allocation cap and a per-input leak check.
+//! ZN_FUZZ_ITERS scales runs (default: a few hundred, CI time); ZN_FUZZ_SECS=N runs each target
+//! for N seconds instead; ZN_FUZZ_SEED changes the inputs. Each runs under an allocation cap, a
+//! per-input leak check and a time limit. Safety must be on (a debug build or --release=safe),
+//! or an input that reads past its end goes by unseen.
 const std = @import("std");
 const libc = @import("sys/pc.zig").c;
 const Value = std.json.Value;
@@ -13,6 +15,10 @@ pub const Options = struct {
     /// Most mutations applied to a seed.
     depth: u8 = 8,
     json: bool = false, // mutate the parsed tree, not only bytes
+    /// What the format is made of: put in anywhere, and some inputs are made of nothing else.
+    words: []const []const u8 = &.{},
+    /// One input that takes longer is a bug.
+    slow_ms: u64 = 5000,
 };
 
 fn env(name: [*:0]const u8) ?u64 {
@@ -82,10 +88,14 @@ pub fn run(
     const gpa = std.testing.allocator;
     const n = itersFor(o.iters);
     const from: usize = @intCast(env("ZN_FUZZ_FROM") orelse 0);
-    const base = (env("ZN_FUZZ_SEED") orelse 0) ^ std.hash.Wyhash.hash(0, name);
+    const seed = env("ZN_FUZZ_SEED") orelse 0;
+    const base = seed ^ std.hash.Wyhash.hash(0, name);
     const t0 = std.Io.Clock.awake.now(std.testing.io);
     var slowest: i96 = 0;
-    for (from..from + n) |i| {
+    const secs = env("ZN_FUZZ_SECS");
+    if (libc.getenv("ZN_FUZZ_INPUT")) |dir| return replay(std.mem.span(dir), name, o, ctx, f);
+    var i = from;
+    while (if (secs) |x| t0.durationTo(std.Io.Clock.awake.now(std.testing.io)).nanoseconds < @as(i96, x) * std.time.ns_per_s else i < from + n) : (i += 1) {
         var rng = std.Random.DefaultPrng.init(base +% i *% 0x9E3779B97F4A7C15);
         const input = try mutate(gpa, rng.random(), seeds, o);
         defer gpa.free(input);
@@ -93,22 +103,40 @@ pub fn run(
         var c: Capped = .{ .back = gpa, .cap = o.cap };
         const s = std.Io.Clock.awake.now(std.testing.io);
         f(ctx, c.allocator(), input) catch |err| if (err == error.Invariant) {
-            std.debug.print("fuzz {s}: invariant broken at input {d}\n", .{ name, i });
+            std.debug.print("fuzz {s}: invariant broken at input {d} (ZN_FUZZ_SEED={d})\n", .{ name, i, seed });
             return err;
         };
-        slowest = @max(slowest, s.durationTo(std.Io.Clock.awake.now(std.testing.io)).nanoseconds);
+        const took = s.durationTo(std.Io.Clock.awake.now(std.testing.io)).nanoseconds;
+        slowest = @max(slowest, took);
+        if (took > @as(i96, o.slow_ms) * std.time.ns_per_ms) {
+            std.debug.print("fuzz {s}: input {d} took {d} ms (ZN_FUZZ_SEED={d})\n", .{ name, i, @divTrunc(took, std.time.ns_per_ms), seed });
+            return error.TooSlow;
+        }
         if (c.breach != 0) {
-            std.debug.print("fuzz {s}: input {d} asked for {d} bytes at once\n", .{ name, i, c.breach });
+            std.debug.print("fuzz {s}: input {d} asked for {d} bytes at once (ZN_FUZZ_SEED={d})\n", .{ name, i, c.breach, seed });
             return error.OverAllocation;
         }
         if (c.live != 0) {
-            std.debug.print("fuzz {s}: input {d} leaked {d} bytes\n", .{ name, i, c.live });
+            std.debug.print("fuzz {s}: input {d} leaked {d} bytes (ZN_FUZZ_SEED={d})\n", .{ name, i, c.live, seed });
             return error.Leak;
         }
     }
-    if (n > 1000) std.debug.print("fuzz {s}: {d} inputs, {d} ms, slowest {d} us\n", .{
-        name, n, @divTrunc(t0.durationTo(std.Io.Clock.awake.now(std.testing.io)).nanoseconds, 1_000_000), @divTrunc(slowest, 1000),
+    if (i - from > 1000) std.debug.print("fuzz {s}: {d} inputs, {d} ms, slowest {d} us\n", .{
+        name, i - from, @divTrunc(t0.durationTo(std.Io.Clock.awake.now(std.testing.io)).nanoseconds, 1_000_000), @divTrunc(slowest, 1000),
     });
+}
+
+/// DIR/NAME.bin alone (ZN_FUZZ_INPUT=DIR); without such a file the target does nothing.
+fn replay(dir: []const u8, comptime name: []const u8, o: Options, ctx: anytype, comptime f: fn (@TypeOf(ctx), std.mem.Allocator, []const u8) anyerror!void) !void {
+    const gpa = std.testing.allocator;
+    var buf: [4096]u8 = undefined;
+    const input = std.Io.Dir.cwd().readFileAlloc(std.testing.io, try std.fmt.bufPrint(&buf, "{s}/" ++ name ++ ".bin", .{dir}), gpa, .limited(1 << 30)) catch return;
+    defer gpa.free(input);
+    std.debug.print("fuzz {s}: {d} bytes from the file\n", .{ name, input.len });
+    var c: Capped = .{ .back = gpa, .cap = o.cap };
+    f(ctx, c.allocator(), input) catch |err| if (err == error.Invariant) return err;
+    if (c.breach != 0) return error.OverAllocation;
+    if (c.live != 0) return error.Leak;
 }
 
 /// The input about to run, for replay after a crash (ZN_FUZZ_SAVE=DIR: DIR/NAME.bin).
@@ -134,6 +162,10 @@ pub fn mutate(gpa: std.mem.Allocator, r: std.Random, seeds: []const []const u8, 
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(gpa);
     const seed = seeds[r.uintLessThan(usize, seeds.len)];
+    if (o.words.len > 0 and r.uintLessThan(u8, 4) == 0) {
+        for (0..1 + r.uintLessThan(usize, 40)) |_| try buf.appendSlice(gpa, o.words[r.uintLessThan(usize, o.words.len)]);
+        return buf.toOwnedSlice(gpa);
+    }
     if (o.json and r.uintLessThan(u8, 4) != 0) {
         if (try mutateJson(gpa, r, seed, seeds)) |j| {
             buf = .fromOwnedSlice(j);
@@ -142,11 +174,11 @@ pub fn mutate(gpa: std.mem.Allocator, r: std.Random, seeds: []const []const u8, 
     }
     if (buf.items.len == 0) try buf.appendSlice(gpa, seed);
     const k = 1 + r.uintLessThan(u8, o.depth);
-    for (0..k) |_| try mutateBytes(gpa, r, &buf, seeds);
+    for (0..k) |_| try mutateBytes(gpa, r, &buf, seeds, o.words);
     return buf.toOwnedSlice(gpa);
 }
 
-fn mutateBytes(gpa: std.mem.Allocator, r: std.Random, b: *std.ArrayList(u8), seeds: []const []const u8) !void {
+fn mutateBytes(gpa: std.mem.Allocator, r: std.Random, b: *std.ArrayList(u8), seeds: []const []const u8, words: []const []const u8) !void {
     const len = b.items.len;
     const at = if (len == 0) 0 else r.uintLessThan(usize, len);
     switch (r.uintLessThan(u8, 10)) {
@@ -160,7 +192,10 @@ fn mutateBytes(gpa: std.mem.Allocator, r: std.Random, b: *std.ArrayList(u8), see
             const n = @min(len - at, 1 + r.uintLessThan(usize, 16));
             b.replaceRangeAssumeCapacity(at, n, &.{});
         },
-        3 => try b.insertSlice(gpa, at, dict[r.uintLessThan(usize, dict.len)]),
+        3 => {
+            const from = if (words.len > 0 and r.boolean()) words else &dict;
+            try b.insertSlice(gpa, at, from[r.uintLessThan(usize, from.len)]);
+        },
         4 => if (len > 0) { // repeat a run
             const n = @min(len - at, 1 + r.uintLessThan(usize, 64));
             const times = 1 + r.uintLessThan(usize, 8);
@@ -313,4 +348,15 @@ test "fuzz harness: replays an input and catches an over-allocation" {
     var c: Capped = .{ .back = std.testing.allocator, .cap = 16 };
     try std.testing.expectError(error.OutOfMemory, c.allocator().alloc(u8, 17));
     try std.testing.expectEqual(@as(usize, 17), c.breach);
+}
+
+test "fuzz harness: some inputs are made of the format's own words alone" {
+    var r = std.Random.DefaultPrng.init(3);
+    var n: usize = 0;
+    for (0..100) |_| {
+        const in = try mutate(std.testing.allocator, r.random(), &.{"seed"}, .{ .words = &.{ "ab", "ba" } });
+        defer std.testing.allocator.free(in);
+        n += @intFromBool(in.len > 0 and std.mem.indexOfNone(u8, in, "ab") == null);
+    }
+    try std.testing.expect(n > 10 and n < 60);
 }
