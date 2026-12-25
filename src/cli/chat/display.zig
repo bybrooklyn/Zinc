@@ -773,6 +773,7 @@ pub const Display = struct {
         const a = arena_state.allocator();
         d.stopLiveLocked();
         try d.closeThinkingLocked();
+        if (d.think == .done) d.think = .none; // (a step in the middle of a reply: it can think again behind it)
         d.started = true;
         const call = try Called.of(a, call_json);
         const edits = std.mem.eql(u8, call.name, "edit_file") or std.mem.eql(u8, call.name, "write_file");
@@ -1105,11 +1106,15 @@ pub const Display = struct {
         if (d.tty) d.width = term.width(1);
         // a column short of the edge: a full line leaves the cursor in no pending wrap
         d.md = d.renderer();
-        d.dim = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .markdown = false, .base = theme.note };
+        d.dim = d.thoughts();
         d.think = .none;
         d.think_n = 0;
         d.started = false;
         d.startLive() catch {};
+    }
+
+    fn thoughts(d: *Display) Renderer {
+        return .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .markdown = false, .base = theme.note };
     }
 
     /// For the model's words: the first line has the mark in its margin.
@@ -1299,6 +1304,7 @@ pub const Display = struct {
             d.think = if (d.show_thinking) .shown else .live;
             if (d.think == .shown) {
                 d.stopLive();
+                d.dim = d.thoughts();
                 try d.gap(.thought);
                 if (d.docked) d.dim.mark = theme.dot ++ " ";
                 d.dim.mark_look = theme.dim;
@@ -1450,10 +1456,13 @@ test "a remote tool_start shows in the live line and tool_end clears it" {
     var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .width = 80, .gpa = std.testing.allocator };
     d.begin();
     const s = d.sink();
+    try s.thinking(s.ctx, "I look it up.");
     try s.tool_start.?(s.ctx, "Bash zig build test");
     try std.testing.expectEqual(@as(usize, 19), d.st.tool_len);
     try s.tool.?(s.ctx, "{}", "Bash zig build test", "ok output", true, 12);
     try std.testing.expectEqual(@as(usize, 0), d.st.tool_len);
+    try s.thinking(s.ctx, "So that is it."); // it goes on in the same reply
+    try std.testing.expect(d.st.phase == .thinking);
     try d.end();
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "Used 1 tool") != null);
     d.deinit();
