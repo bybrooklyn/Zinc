@@ -658,6 +658,18 @@ pub fn testReport() ?[:0]const u8 {
     return read("ZINC_TEST_REPORT", ?[:0]const u8, ownedString);
 }
 
+/// "2/6": the second of six parts of the tier, which run beside each other (build.zig, -Dtest-parts).
+pub fn testPart() ?[2]usize {
+    return read("ZINC_TEST_PART", ?[2]usize, parsePart);
+}
+
+fn parsePart(v: [:0]const u8) ?[2]usize {
+    const i = std.mem.indexOfScalar(u8, v, '/') orelse return null;
+    const k = std.fmt.parseInt(usize, v[0..i], 10) catch return null;
+    const n = std.fmt.parseInt(usize, v[i + 1 ..], 10) catch return null;
+    return if (k >= 1 and k <= n) .{ k - 1, n } else null;
+}
+
 pub fn testShuffle() ?u64 {
     return read("ZINC_TEST_SHUFFLE", ?u64, parseShuffle);
 }
