@@ -153,7 +153,7 @@ pub fn releasePages(ptr: [*]const u8, len: usize) void {
 /// (MADV_RANDOM), advised on each view once mapped: a MAP_FIXED view does not inherit the
 /// advice of the reservation under it, so mount's old call never took effect. Off by
 /// default: from cold, a 1.27 MB expert faults in 8x slower so than with the kernel's
-/// read-around (21.5-26 against 2.6-3.1 ms, 12-11 probe), a stream 3-27x (coldread3).
+/// read-around (21.5-26 against 2.6-3.1 ms), a stream 3-27x (coldread3).
 pub var random_views: ?bool = null;
 
 fn randomOn() bool {
@@ -180,7 +180,7 @@ pub fn viewAdviceChecked(p: usize, len: usize) bool {
 
 pub fn viewAdvice(p: usize, len: usize) void {
     // madvise wants a page start: a package part is only 64-aligned (zir manifest), and
-    // an unaligned one was refused (EINVAL) without a word (review-b18 finding 4).
+    // an unaligned one was refused (EINVAL) without a word.
     _ = viewAdviceChecked(p, len);
 }
 
@@ -315,7 +315,7 @@ test "viewAdvice: a view at a 64-aligned part offset gets rr too (madvise wants 
 }
 
 test "viewAdviceChecked: unaligned view over a hole still advises every page" {
-    // b18 finding 4: align down and check madvise; a range spanning an unmapped
+    // align down and check madvise; a range spanning an unmapped
     // page returns ENOMEM but the kernel advises the pages before it, so the
     // return alone must not skip the rest: page-at-a-time, bad pages skipped.
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;

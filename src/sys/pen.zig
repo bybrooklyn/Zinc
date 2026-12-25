@@ -1,5 +1,5 @@
 //! Files written by a thread of its own, in the order in which it was asked for. A write can wait for
-//! the drive, 8 s beside a large copy on btrfs (2026-12-24), and a chat must not stand still for it.
+//! the drive, 8 s beside a large copy on btrfs, and a chat must not stand still for it.
 //! Whoever reads such a file calls `rest` first.
 const std = @import("std");
 const Allocator = std.mem.Allocator;

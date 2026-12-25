@@ -1,5 +1,5 @@
 //! What of the user's settings a provider's model gets. /think and the like say it when one is
-//! set: until 2026-12-24 they said "ok" also where nothing was sent. The formats write the
+//! set, also that nothing is sent. The formats write the
 //! requests (as_*.zig); the tests hold this to what they send.
 const std = @import("std");
 const Entry = @import("table.zig").Entry;

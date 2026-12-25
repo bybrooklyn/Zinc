@@ -360,7 +360,7 @@ test "k_mix_qn equals k_mix then k_quant_x over n tokens, bit for bit" {
     try testing.expect(!gpu.failed);
 }
 
-// R75 review (3b54aeb5/4cbf61b5): new fused kernels get unfused oracles at real-model shapes.
+// fused kernels get unfused oracles at real-model shapes.
 const gz = @import("gpu.zig");
 const Mat = @import("mat.zig").Mat;
 const q8RowBytes = @import("mat.zig").q8RowBytes;

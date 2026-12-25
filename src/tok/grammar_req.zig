@@ -94,7 +94,7 @@ pub fn spec(arena: std.mem.Allocator, api: Api, root: Obj, tools: []const Value)
         .required => return .{ .mode = .tools_required, .g = try schema.fromTools(arena, tools, null) },
         .tool => |name| return .{ .mode = .tools_required, .g = try schema.fromTools(arena, tools, name) },
         // not asked for: unconstrained unless switched on (zn serve --tool-grammar). On by default
-        // it steered Claude Code and pi into the wrong tool and forced optional args (2026-12-09
+        // it steered Claude Code and pi into the wrong tool and forced optional args (an
         // A/B: 0/3 passed with it, 3/3 without). Tools over 64 also go unconstrained, no 400.
         .auto => if (json == null and auto_tools) return if (schema.fromTools(arena, tools, null)) |g| .{ .mode = .tools_auto, .g = g } else |e| switch (e) {
             error.OutOfMemory => e,

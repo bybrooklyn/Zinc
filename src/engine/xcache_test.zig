@@ -387,7 +387,7 @@ test "runEach and sumMixed upload from the pinned ring, in one graph segment (au
     for (&cpu, 0..) |*v, i| v.* = @floatFromInt(@as(i32, @intCast(i % 7)) - 3);
     gpu.graphs_on = true;
     defer gpu.graphs_on = false;
-    // each pass a token, as devstep runs them: beginToken re-arms D3's once-a-token
+    // each pass a token, as devstep runs them: beginToken re-arms the fills' once-a-token
     // fills wait (fillsReady), which cuts a segment at the first pool reader
     x.beginToken();
     gpu.stepBegin();
@@ -518,7 +518,7 @@ test "a fill lands before its first hit kernel reads it, bit for bit (D3)" {
         try x.missed(0, e, bp);
     }
     try x.flushFills();
-    // the fills must be left in flight on a side stream (D3), unwatched until a pool reader waits
+    // the fills must be left in flight on a side stream, unwatched until a pool reader waits
     try testing.expect(x.fstream != null and x.fdone != null); // a compile error on the old main-stream code
     try testing.expect(!x.fills_waited);
     x.setLayer(bp);

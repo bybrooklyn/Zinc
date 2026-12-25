@@ -287,7 +287,7 @@ alone falls through to a smaller one even when its `need` (after resumed `.part`
 `min_ram_gib` = experts + half the PLE table + placement's 4 GiB margin (`pull.minRamGib`):
 the experts in RAM as `zn plan` wants them, and half the PLE table cacheable.
 
-**`lite` is opt-in only (owner decision D3).** The lite package (q4g32 PLE) is not
+**`lite` is opt-in only (docs/01 D27).** The lite package (q4g32 PLE) is not
 picked automatically: `zn pull`,
 `zn setup` (CLI and web) and `zn doctor` never choose it on their own — boxes under
 ~24 GiB get the default package with q8g32 PLE, and the exact need check then
@@ -298,7 +298,7 @@ automatic variant today). `pull.choose` skips any variant named `lite`.
 Measured on the published packages, 2026-12-10 (`zn gate`, 511 positions a text, KL against BF16;
 raw checkpoint / `default` / `lite`): code 0.0373 / 0.0346 / 0.0370, math 0.0192 / 0.0185 / 0.0193,
 prose 0.1271 / 0.1263 / 0.1293. Differences this small are within that gate's noise; a paired run
-(docs/04) has not been done, and D3 stands until the owner changes it.
+(docs/04) has not been done, and `lite` stays opt-in.
 
 **The published packages are older than the builder.** They hold the hyper-connections, the GDN a/b
 gates and the HC mixer as `q8r64`; since 2026-12-18 the builder keeps those BF16, as a raw

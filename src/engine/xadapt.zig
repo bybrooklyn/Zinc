@@ -448,7 +448,7 @@ fn give(a: *Adapt, bytes: usize) bool {
 }
 
 /// A device prefill starts on this thread: it is the step thread if no step has run yet, so
-/// the first prompt after a start gets the cache's VRAM too (12-21: a 29K one had attention on
+/// the first prompt after a start gets the cache's VRAM too (a 29K one had attention on
 /// the CPU beside a 2.3 GB cache).
 pub fn claimStep() void {
     const a = active orelse return;
@@ -491,7 +491,7 @@ pub fn mtpGrant(bytes: u64) bool {
     return false;
 }
 
-/// VRAM left free for the desktop and other programs (the owner's one margin a pool):
+/// VRAM left free for the desktop and other programs (one margin a pool):
 /// the operator's (placement.keepSet: --vram-keep, ZINC_VRAM_KEEP_MB, config), else
 /// 0.25 GiB on a card with no display, 0.5 GiB with one or when it cannot be told.
 pub fn keepFor() u64 {

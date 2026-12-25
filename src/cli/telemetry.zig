@@ -1,4 +1,4 @@
-//! Opt-in error/log reports (owner 12-10): off unless `zn telemetry on` (or an explicit
+//! Opt-in error/log reports (docs/telemetry.md): off unless `zn telemetry on` (or an explicit
 //! yes in `zn setup`); ZINC_TELEMETRY=0 always wins; never in test builds. A report is
 //! written to <data>/telemetry/outbox on a crash or fatal error and POSTed (5 s, HTTPS)
 //! by a background thread on the next start. `zn telemetry preview` shows the exact JSON.
@@ -110,7 +110,7 @@ pub fn urlAllowed(u: []const u8) bool {
         std.mem.eql(u8, host, "[::1]") or std.mem.eql(u8, host, "::1");
 }
 
-/// ZINC_TELEMETRY_URL: the endpoint override (the test mock, or the owner's server).
+/// ZINC_TELEMETRY_URL: the endpoint override (the test mock, or a server of one's own).
 pub fn endpoint() []const u8 {
     const u = env("ZINC_TELEMETRY_URL") orelse return default_url;
     if (u.len == 0) return default_url;
@@ -1803,7 +1803,7 @@ test "telemetry: outbox is sent once to a local mock and emptied; off sends noth
     try testing.expectEqual(@as(usize, 1), mock.hits); // still exactly one, from the manual post
 }
 
-// ---- privacy fixes (review of 5021ec39): command, URL, ring leaks, --yes ----
+// ---- privacy: command, URL, ring leaks, --yes ----
 
 test "telemetry: command is a known subcommand or other, never raw argv" {
     try testing.expectEqualStrings("gen", safeCommand("gen"));

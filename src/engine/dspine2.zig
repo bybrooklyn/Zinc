@@ -138,12 +138,12 @@ const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }
 const early = 3; // tokens before a look at their probabilities
 const min_p = 0.35; // the chance that all of them hold, to go on
 // Ids past `common` are other scripts and the special tokens (`special` .. + 127): nearly none of
-// English text or code (0.1%, 2026-12-23). recent: tokens without one before they are left out.
+// English text or code (0.1%). recent: tokens without one before they are left out.
 const common = 96000;
 const special = 247960;
 const recent = 256;
 
-/// Acceptance by position before the first round (edits, tools, code: 2026-12-23).
+/// Acceptance by position before the first round, as measured on edits, tools and code.
 pub const prior = [_]f64{ 0.84, 0.82, 0.83, 0.88, 0.9, 0.9, 0.92 };
 
 pub const Input = struct {

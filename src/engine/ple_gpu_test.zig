@@ -273,7 +273,7 @@ test "with ZINC_PLE_GPU unset two devices map origin/main's four handoff slots" 
     // origin/main did. The PLE gather's ring is a third a device only when the PLE core
     // runs on the GPU; mapped unconditionally, two devices take all 6 slots and batch_pp's
     // two rings no longer map (ping-pong rounds silently turn off). A third device's
-    // expert cache (a Tiny has none) would take the 7th (handoff.zig, audit D2).
+    // expert cache (a Tiny has none) would take the 7th (handoff.zig).
     const dev2 = try devstep.Dev.init(gpa, t.gpu, &t.model);
     defer dev2.deinit();
     for ([_]*devstep.Dev{ t.dev, dev2 }) |d| {
@@ -380,8 +380,8 @@ test "two states on one device: the resident PLE ring comes back before the othe
 // main's reductions (PR #75 4f577cae). Run on the fast-path branch only; the generic
 // branch's tree differs from the CPU too (old kernel was only approx-equal), so this
 // test is about the fast path matching ple.core exactly, in order.
-// The H<=2048 register fast path (removed in review) updated streams as
-// (q+gv)+sil where the generic kernel and ple.core use q+(gv+sil), and fused
+// A register fast path for H<=2048 would update the streams as
+// (q+gv)+sil where the generic kernel and ple.core use q+(gv+sil), and fuse
 // the norm products; bit-exactness vs the CPU sequential order already fails
 // on main (blockSum tree), so this guards the generic path's agreement:
 // tolerance 1e-4 (as the test above) plus a token-0 differing-word ceiling

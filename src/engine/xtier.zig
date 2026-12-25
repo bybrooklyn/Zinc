@@ -96,7 +96,7 @@ pub const Tiers = struct {
     /// Experts this round may still copy without the process's mappings passing
     /// vm.max_map_count - map_margin (below 0: how far into the margin it is): past the
     /// sysctl every mmap and mremap fails, the GPU driver's and malloc's too. Debian's
-    /// 65530 caps a --ram 12 tier near 6,100 experts (memory audit 12-11). Counting
+    /// 65530 caps a --ram 12 tier near 6,100 experts. Counting
     /// /proc/self/maps (12 ms at 60K mappings) is skipped when the limit is far above all
     /// the tier could add.
     fn mapRoom(t: *const Tiers) isize {
@@ -301,7 +301,7 @@ pub const Tiers = struct {
     /// to fit a lowered one, an expert never routed is never copied, and drops do not count
     /// toward `max_move`; copies stop short of vm.max_map_count (mapRoom). The old round
     /// dropped under budget, halved its counts to 0 and filled ties in file order: it
-    /// churned (12-11 memory audit, finding 1).
+    /// churned.
     pub fn round(t: *Tiers, max_move: u64) void {
         t.roundUntil(max_move, std.math.maxInt(u64));
     }
@@ -311,7 +311,7 @@ pub const Tiers = struct {
         if (!os.linux) return;
         // A whole copy shrinks by dropping its coldest, which reads nothing. Only where the
         // holes would pass the mapping limit does it start from none: every expert kept is
-        // then read from the file again, 18 s for half the model on a slow SSD (12-22).
+        // then read from the file again, 18 s for half the model on a slow SSD.
         const budget = t.budget.load(.acquire);
         if (t.span.len > 0 and budget < t.total and std.mem.allEqual(bool, t.hot, true) and t.mapRoom() < t.dropsTo(budget)) t.whole(false);
         t.fold();
@@ -438,7 +438,7 @@ fn colder(sc: []const f32, a: u32, b: u32) bool {
 
 pub const hyst_default: f32 = 0.5;
 /// A score halves over this many routed uses an expert: ~640 tokens of the 35B at 80% of
-/// its experts from VRAM. Replay (12-11 traces): 4 read the SSD less than 8, 32 and 128.
+/// its experts from VRAM. In replay 4 read the SSD less than 8, 32 and 128.
 pub const half_per_expert: f64 = 4;
 
 /// Whether a candidate scoring c takes the place of a resident scoring v at hysteresis h:
@@ -517,7 +517,7 @@ pub var current: ?*Tiers = null;
 var driver: ?std.Thread = null;
 var stopping: std.atomic.Value(bool) = .init(false);
 /// Bytes a background round may move (copying 256 MB takes ~0.1-0.3 s); while far from
-/// full, up to fill_bytes (replay, 12-11: SSD reads in the first 256 tokens 90 -> 49 a
+/// full, up to fill_bytes (in replay SSD reads in the first 256 tokens 90 -> 49 a
 /// token); and copying stops round_ms into the 2 s period, leaving decode the SSD.
 pub var round_bytes: u64 = 256 << 20;
 pub var fill_bytes: u64 = 1 << 30;

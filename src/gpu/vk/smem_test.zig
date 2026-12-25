@@ -13,7 +13,7 @@ pub const limit: usize = 32768;
 
 /// Largest dynamic `SMEM` (bytes) any launch site passes, per kernel name.
 /// A kernel whose SPIR-V declares a SpecId-3 array but is absent here FAILS
-/// the test (absent used to mean 0, silently excusing a new dynamic kernel).
+/// the test (else a new dynamic kernel would pass as 0).
 /// Sources: attn_dev.zig scoreSmemVk=4*ih*(D+64), worst shape ok() admits
 /// (ih<=16, D<=1024, scoreSmem<=48KB): max 13056 B at ih=16, D=140 (the
 /// real model ih=4, D=128 passes 3072 B). devstep.zig/gdn_tree.zig

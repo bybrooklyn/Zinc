@@ -196,7 +196,7 @@ pub fn end(d: *Dev, m: *const Model, st: *State, li: usize, n: usize, ch: *prefi
 /// them (routing order: sumRows), so the cache changes no bit. Hits run on the GPU (each
 /// row's int8 x from xr.row(r)), the rest on the CPU (hits' weights go to 0 in mb) while
 /// they do; misses may fill the cache, unless `count` is false (prefill: peek only, no
-/// LFU, hit/miss or candidate bookkeeping, review-b18 finding 3). How many hits.
+/// LFU, hit/miss or candidate bookkeeping). How many hits.
 pub fn mixed(d: *Dev, x: *xcache.XCache, rx: *Scratch, c: *const Config, st: *State, mo: anytype, li: usize, mb: *const moe.Batch, n: usize, xs: []const f32, resident: bool, count: bool, xr: anytype, y: Ptr) !u64 {
     const k = c.top_k;
     const H = c.hidden_size;

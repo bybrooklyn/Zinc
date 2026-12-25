@@ -779,7 +779,7 @@ pub const AttnDev = struct {
             const rm = @max(min_room, if (n > long_from) n / 16 else n / 4); // (a longer prompt drops the mirror anyway)
             // The plan's share, in bytes: a smaller codec holds more tokens in it. Past it every layer still
             // goes on the card where the expert cache can make room: one layer on the CPU costs a token
-            // ~9 ms (3070 Ti, 45K tokens, 12-23), far more than the cache's slots win back.
+            // ~9 ms (3070 Ti, 45K tokens), far more than the cache's slots win back.
             const share = @max(plan_grant, a.long_held, std.math.mul(usize, a.own_cap orelse max_cap, want * m.tokBytes()) catch std.math.maxInt(usize));
             const whole = sh0.bytes(want, std.mem.alignForward(usize, n + more + rm, 8 * m.gsz));
             const keep = keepFree();

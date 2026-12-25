@@ -1,5 +1,5 @@
-//! round()'s policy on the tiny model's experts file, mapped from disk (12-11 memory audit,
-//! finding 1): no drop under budget, drops free, history kept, unrouted experts never copied.
+//! round()'s policy on the tiny model's experts file, mapped from disk:
+//! no drop under budget, drops free, history kept, unrouted experts never copied.
 const std = @import("std");
 const testing = std.testing;
 const mz = @import("model.zig");

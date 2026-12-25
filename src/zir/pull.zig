@@ -53,7 +53,7 @@ pub fn minRamGib(experts_bytes: u64, ple_bytes: u64) f64 {
 /// `have` bytes are already at the destination (a resumed pull), so only the remaining
 /// bytes must fit the free space.
 ///
-/// The lite package (q4g32 PLE) is opt-in only (owner decision D3): it is never
+/// The lite package (q4g32 PLE) is opt-in only (docs/01 D27): it is never
 /// picked automatically until a real-model KL measurement says it is fine, so
 /// the automatic choice skips any variant named "lite" and takes the best
 /// other one that fits (the smallest non-lite, else the first variant). An
@@ -450,7 +450,7 @@ test "variants: lite is never picked automatically; URLs" {
     };
     const plenty: u64 = 1 << 40;
     try std.testing.expectEqualStrings("default", choose(&vs, 30, plenty, 0).?.name);
-    // owner D3: lite (q4g32 PLE) is opt-in only until a real-model KL measurement
+    // lite (q4g32 PLE) is opt-in only (docs/01 D27) until a real-model KL measurement
     // clears it: small RAM, small disk and "neither fits" all keep default here
     // (the exact need check in run() then refuses a too-small disk) and lite is
     // reachable only by an explicit --variant lite.

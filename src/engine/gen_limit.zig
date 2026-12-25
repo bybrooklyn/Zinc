@@ -1,5 +1,5 @@
 //! A generation's time caps (zn serve --gen-timeout / --gen-idle): past `max_ns` from its first
-//! generated token (prefill does not count: owner 12-12), or `idle_ns` without progress (a token, a prefill chunk, or the model working for a request
+//! generated token (prefill does not count: a long prompt is no hang), or `idle_ns` without progress (a token, a prefill chunk, or the model working for a request
 //! this one waits behind), a reply ends as at max_tokens (finish "length"). 0: off.
 //! Checked between tokens and chunks, never inside one: a step that hangs ends after it.
 const std = @import("std");

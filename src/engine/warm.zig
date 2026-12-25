@@ -225,7 +225,7 @@ pub fn moveChunk(at: usize, n: usize) bool {
 
 /// Threads populate uses. A populate waits for one read-ahead window at a time: from a cold
 /// file one thread read 0.2 GB/s where eight, each asking for its chunk first, read 0.7
-/// (the drive's limit that day, 2026-12-21).
+/// (all the drive gave).
 pub var readers: usize = 8;
 
 /// Fault every page in (they lock as they come, under mlock ONFAULT).

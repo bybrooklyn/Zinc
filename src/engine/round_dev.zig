@@ -273,7 +273,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     // (st.streams is read only through that same accept hook, as the taps below,
     // and the plain step that follows a round rewrites it wholesale). The segEnd is
     // not optional either way: the async downloads below must stay behind the
-    // buffered launches (the get used to provide it; without it they overtake).
+    // buffered launches (a get does that; without either they overtake).
     if (streams != null) try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null) else try gpu.segEnd();
     if (d.greedy_rounds) {
         try hal.Backend.download(std.mem.sliceAsBytes(v.host_ids[0..n]), v.ids, gpu.stream);

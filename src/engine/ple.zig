@@ -293,7 +293,7 @@ pub fn prefetch(c: *const Config, p: *const Ple, ps: *const PleState, token: u32
 }
 
 /// Verify rounds read their rows ahead (docs/36 §8); false (tests) leaves
-/// them to the PLE layer. On since 12-18: a real round's rows read serially took
+/// them to the PLE layer. On: a real round's rows read serially took
 /// 16-17 ms of it, 2-3 ms read ahead.
 pub var round_ahead: bool = true;
 

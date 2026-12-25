@@ -1,4 +1,4 @@
-//! Sizes and numbers read from a model's files that must be refused, not trusted (triage 12-17).
+//! Sizes and numbers read from a model's files that must be refused, not trusted.
 const std = @import("std");
 const t = std.testing;
 const Config = @import("config.zig").Config;
