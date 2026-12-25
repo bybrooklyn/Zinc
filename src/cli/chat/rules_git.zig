@@ -116,6 +116,10 @@ pub fn outside(c: *Ctx, all: []const Word) !Verdict {
         here = here and eql(u8, b, c.at.root);
         if (try gitbox.planted(c.a, c.at.io, c.at.root, b, in("add stage", s))) return .{ .ask = "A git repository in the project has settings that start programs, and they may be the agent's own." };
     }
+    // one elsewhere can come out of an archive, settings and all (the project itself is the user's choice)
+    for (c.bases.items) |b| if (!@import("places.zig").within(b, c.at.root) or c.at.ground) {
+        if (try @import("../../tools/git_starts.zig").what(c.a, c.at.io, b)) |k| return .{ .ask = try std.fmt.allocPrint(c.a, "That git repository starts a program of its own: {s}.", .{k}) };
+    };
     // a repository inside the project can be the model's own making, with settings that run a program
     var strange = false;
     if (!here) for (c.bases.items) |b| {

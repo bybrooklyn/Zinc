@@ -1046,5 +1046,6 @@ test {
     _ = places;
     _ = @import("rules_test.zig");
     _ = @import("rules_tricks_test.zig");
+    _ = @import("../../tools/git_starts.zig");
     _ = @import("rules_npm.zig");
 }
