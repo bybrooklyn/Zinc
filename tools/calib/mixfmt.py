@@ -11,7 +11,7 @@ def conv(system, turns):
     parts = [f"<|im_start|>system\n{system}<|im_end|>"]
     for i, (role, text, think, calls) in enumerate(turns):
         if role == "assistant":
-            th = "<think></think>" if (i < last_user or not think) else f"<think>\n{think.strip()}\n</think>"
+            th = "<think></think>" if (i < last_user or not think) else f"<think>{think.strip()}</think>"
             parts.append("<|im_start|>assistant\n" + th + text + calls + "<|im_end|>")
         elif role == "tool":
             parts.append(f"<|im_start|>tool\n{text}\n<|im_end|>")
