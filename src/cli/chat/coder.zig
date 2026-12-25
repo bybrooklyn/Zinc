@@ -567,7 +567,7 @@ pub const Coder = struct {
         const cmd = std.mem.trim(u8, tool.str(o, "command") orelse "", " \t\r\n");
         if (cmd.len == 0) return bad(a, "run_command", "command is missing");
         const bare_ = c.bare();
-        const asked_out = if (o.get("outside")) |v| v == .bool and v.bool else false;
+        const asked_out = tool.yes(o, "outside");
         const into = if (c.ground != null) (try rules.outside(a, &c.where(false), cmd)).into else "";
         // on a ground the sandbox shows only what a command names: one that just reads runs outside, where that needs no question
         // (and one that writes only dot files which the user said yes to: in there it would write into a home of its own)
@@ -652,7 +652,7 @@ pub const Coder = struct {
         };
         // its own `| tail -20` hides what failed: all of it is kept beside the pipe
         const cut = if (win or outside or c.tmp == null) null else try untail.of(a, cmd, try std.fmt.allocPrint(a, "all-{d}.txt", .{shell_zig.spills.fetchAdd(1, .monotonic) + 1}));
-        const asked = if (o.get("background")) |v| v == .bool and v.bool else false;
+        const asked = tool.yes(o, "background");
         // (whoever sits there waits no longer: after this it goes on in the background)
         const limit_s = c.limit(@min(count(o, "timeout", c.waits_s), if (c.jobs != null and c.tmp != null) c.waits_s else 1800));
         var opts: shell_zig.Options = .{
