@@ -226,7 +226,7 @@ test "bitplane head experts: drafts close to the BF16 ones" {
     defer h.deinit();
     try h.bitplaneExperts(null);
     h.useGpu(gpu);
-    if (h.dev == null) return error.SkipZigTest;
+    if (h.dev == null or @import("../gpu/hal.zig").metal) return error.SkipZigTest; // (a Mac: no resident experts)
     // no plan here counts as planned (mtp_x.planned): taken at load, not by Hold
     try std.testing.expect(h.x_planned and h.expertsHeld());
     // the ledger has the head's resident experts as mtp (the plan's row), not as experts
