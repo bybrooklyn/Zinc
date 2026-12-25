@@ -128,7 +128,7 @@ fn domainsOf(a: std.mem.Allocator, files: []const []const u8) !struct { names: [
     var names: std.ArrayList([]const u8) = .empty;
     var dom = try a.alloc(usize, files.len + 1);
     for (files, 0..) |f, i| {
-        const d = f[0..std.mem.lastIndexOfScalar(u8, f, '-').?];
+        const d = f[0 .. std.mem.lastIndexOfScalar(u8, f, '-') orelse return error.BadRef];
         if (names.items.len == 0 or !std.mem.eql(u8, names.items[names.items.len - 1], d)) try names.append(a, try a.dupe(u8, d));
         dom[i] = names.items.len - 1;
     }
@@ -216,7 +216,7 @@ pub fn compare(io: std.Io, a: std.mem.Allocator, model: *const engine.Model, st:
     var names: std.ArrayList([]const u8) = .empty;
     var accs: std.ArrayList(topk.Acc) = .empty;
     for (files.items, 0..) |f, i| {
-        const dom = f[0..std.mem.lastIndexOfScalar(u8, f, '-').?];
+        const dom = f[0 .. std.mem.lastIndexOfScalar(u8, f, '-') orelse return error.BadRef];
         if (names.items.len == 0 or !std.mem.eql(u8, names.items[names.items.len - 1], dom)) {
             try names.append(a, dom);
             try accs.append(a, .{});
@@ -255,4 +255,34 @@ pub fn compare(io: std.Io, a: std.mem.Allocator, model: *const engine.Model, st:
     }
     try out.flush();
     return if (bad) 3 else 0;
+}
+
+test "windowFiles and texts list sorted and filtered; domainsOf groups by last dash, rejects dashless" {
+    const t = std.testing;
+    const io = t.io;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "ref", "txt", "empty" }) |d| try tmp.dir.createDirPath(io, d);
+    for ([_][]const u8{ "ref/code-001.topk", "ref/code-000.topk", "ref/prose-000.topk", "ref/notes.md", "ref/noext" }) |f| try tmp.dir.writeFile(io, .{ .sub_path = f, .data = "" });
+    for ([_][]const u8{ "txt/b.txt", "txt/a.txt", "txt/c.md" }) |f| try tmp.dir.writeFile(io, .{ .sub_path = f, .data = "" });
+    const root = try std.fmt.allocPrint(al, "{s}/{s}", .{ t.TmpDir.parent_dir_path, tmp.sub_path });
+    const files = try windowFiles(io, al, try std.fs.path.join(al, &.{ root, "ref" }));
+    try t.expectEqual(@as(usize, 3), files.len);
+    for ([_][]const u8{ "code-000.topk", "code-001.topk", "prose-000.topk" }, files) |want, got| try t.expectEqualStrings(want, got);
+    try t.expectEqual(@as(usize, 0), (try windowFiles(io, al, try std.fs.path.join(al, &.{ root, "empty" }))).len);
+    const ts = try texts(io, al, try std.fs.path.join(al, &.{ root, "txt" }));
+    try t.expectEqual(@as(usize, 2), ts.len);
+    for ([_][]const u8{ "a.txt", "b.txt" }, ts) |want, got| try t.expectEqualStrings(want, got);
+    const dd = try domainsOf(al, files);
+    try t.expectEqual(@as(usize, 2), dd.names.len);
+    for ([_][]const u8{ "code", "prose" }, dd.names) |want, got| try t.expectEqualStrings(want, got);
+    try t.expectEqualSlices(usize, &.{ 0, 0, 1 }, dd.dom);
+    const dd2 = try domainsOf(al, &.{"my-code-001.topk"});
+    try t.expectEqual(@as(usize, 1), dd2.names.len);
+    try t.expectEqualStrings("my-code", dd2.names[0]);
+    try t.expectEqualSlices(usize, &.{0}, dd2.dom);
+    try t.expectError(error.BadRef, domainsOf(al, &.{"nodash.topk"}));
 }

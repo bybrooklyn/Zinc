@@ -16,7 +16,11 @@ def f32_to_bf16(x: np.ndarray) -> np.ndarray:
     """float32 -> uint16 bfloat16, round to nearest even."""
     u = np.ascontiguousarray(x, dtype=np.float32).view(np.uint32).astype(np.uint64)
     rounding = 0x7FFF + ((u >> 16) & 1)
-    return ((u + rounding) >> 16).astype(np.uint16)
+    out = ((u + rounding) >> 16).astype(np.uint16)
+    # a NaN whose mantissa carries must stay a NaN, as in safetensors.zig: force the
+    # quiet bit instead of letting the rounding add overflow into 0/inf
+    nan = (((u >> 23) & 0xFF) == 0xFF) & ((u & 0x7FFFFF) != 0)
+    return np.where(nan, ((u >> 16).astype(np.uint16) | 0x0040), out)
 
 
 def read_safetensors(path: Path) -> dict[str, np.ndarray]:

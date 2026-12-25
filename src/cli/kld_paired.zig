@@ -53,7 +53,7 @@ fn finish(a: std.mem.Allocator, boot: []f64, st: Stats, n: usize) Ci {
 
 /// Bootstrap mean of `xs`: resample rows with replacement, `resamples` times, fixed seed.
 pub fn bootstrapMean(a: std.mem.Allocator, xs: []const f64, seed: u64, resamples: usize) !Ci {
-    if (xs.len == 0 or resamples == 0) return .{ .n = xs.len };
+    if (xs.len == 0) return .{};
     const boot = try a.alloc(f64, resamples);
     var rng = std.Random.DefaultPrng.init(seed);
     const r = rng.random();
@@ -70,7 +70,7 @@ pub fn bootstrapMean(a: std.mem.Allocator, xs: []const f64, seed: u64, resamples
 /// one draw per row feeds both, so the pair costs one pass.
 pub fn bootstrapPair(a: std.mem.Allocator, xs: []const f64, ys: []const f64, seed: u64, resamples: usize) ![2]Ci {
     std.debug.assert(xs.len == ys.len);
-    if (xs.len == 0 or resamples == 0) return .{ .{}, .{} };
+    if (xs.len == 0) return .{ .{}, .{} };
     const bx = try a.alloc(f64, resamples);
     const by = try a.alloc(f64, resamples);
     var rng = std.Random.DefaultPrng.init(seed);
@@ -96,7 +96,7 @@ pub fn bootstrapBlocks(a: std.mem.Allocator, sums: []const f64, counts: []const 
     std.debug.assert(sums.len == counts.len);
     var tot: usize = 0;
     for (counts) |c| tot += c;
-    if (sums.len == 0 or tot == 0 or resamples == 0) return .{ .n = tot };
+    if (sums.len == 0 or tot == 0) return .{ .n = tot };
     var mean: f64 = 0;
     for (sums) |s| mean += s;
     mean /= @floatFromInt(tot);

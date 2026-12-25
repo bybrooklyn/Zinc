@@ -181,3 +181,27 @@ test "mtp-accept on the tiny model: per-position rates" {
     try testing.expectEqual(@as(u8, 0), try run(io, gpa, a, &args, &o.writer, &e.writer));
     try testing.expect(std.mem.indexOf(u8, o.written(), "draft 3: ") != null);
 }
+
+test "mtp-accept arguments: bad flags and out-of-range values show usage, exit 1" {
+    const req = [_][]const u8{ "--model", "d", "--mtp", "m", "--text", "t" };
+    const cases = [_][]const []const u8{
+        &.{"--bogus"},
+        &.{ "--bogus", "x" },
+        &.{ "--model", "d", "--mtp", "m" }, // no --text
+        &(req ++ .{ "--depth", "0" }),
+        &(req ++ .{ "--depth", "9" }), // past max_depth 8
+        &(req ++ .{ "--depth", "x" }),
+        &(req ++ .{ "--tokens", "2" }), // a text must encode to at least 3 tokens
+        &(req ++ .{"--depth"}), // a dangling flag with no value
+    };
+    for (cases, 0..) |args, i| {
+        var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer ar.deinit();
+        var out: std.Io.Writer.Allocating = .init(ar.allocator());
+        var err: std.Io.Writer.Allocating = .init(ar.allocator());
+        const code = try run(std.testing.io, std.testing.allocator, ar.allocator(), args, &out.writer, &err.writer);
+        try std.testing.expectEqual(@as(u8, 1), code);
+        try std.testing.expect(std.mem.indexOf(u8, err.written(), "usage: zn mtp-accept ") != null);
+        if (i == 1) try std.testing.expect(std.mem.indexOf(u8, err.written(), "zn mtp-accept: unknown flag '--bogus'\n") != null);
+    }
+}

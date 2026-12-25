@@ -381,3 +381,72 @@ test "compare flags a drop beyond noise, not within it" {
     cur = .{ .decode_short = old.decode_short, .kl = .{ .mean = 0.2 } };
     try std.testing.expect(try compare(cur, &.{old}, &w.writer));
 }
+
+test "Stat.of: empty, single and all-zero runs stay finite" {
+    var a = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer a.deinit();
+    const al = a.allocator();
+    const empty = try Stat.of(al, &.{});
+    try std.testing.expectEqual(@as(f64, 0), empty.median);
+    try std.testing.expectEqual(@as(f64, 0), empty.spread);
+    try std.testing.expectEqual(@as(usize, 0), empty.runs.len);
+    const one = try Stat.of(al, &.{42});
+    try std.testing.expectEqual(@as(f64, 42), one.median);
+    try std.testing.expectEqual(@as(f64, 0), one.spread);
+    const zero = try Stat.of(al, &.{ 0, 0, 0 }); // median 0: spread is 0, not NaN or inf
+    try std.testing.expectEqual(@as(f64, 0), zero.median);
+    try std.testing.expectEqual(@as(f64, 0), zero.spread);
+    // sorting is on a copy: the caller's runs and Stat.runs keep the measured order
+    var runs = [_]f64{ 3, 1, 2 };
+    const s = try Stat.of(al, &runs);
+    try std.testing.expectEqualSlices(f64, &.{ 3, 1, 2 }, &runs);
+    try std.testing.expectEqualSlices(f64, &.{ 3, 1, 2 }, s.runs);
+    try std.testing.expectEqual(@as(f64, 2), s.median);
+}
+
+test "validity: exactly at a limit is valid, one step past it is not" {
+    var a = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer a.deinit();
+    const al = a.allocator();
+    const l: Limits = .{ .max_load = 12, .max_majflt = 1000, .max_swap_pages = 256 };
+    var r: Record = .{ .experts = "ram", .load_start = 12, .anon_refaults_run = 1000, .swap_out_run = 256 };
+    try judge(al, &r, l, &.{});
+    try std.testing.expect(r.valid);
+    r.load_start = 12.01;
+    try judge(al, &r, l, &.{});
+    try std.testing.expect(!r.valid and r.invalid.len == 1);
+    r = .{ .experts = "ram", .load_start = 1, .anon_refaults_run = 1001 };
+    try judge(al, &r, l, &.{});
+    try std.testing.expect(!r.valid and r.invalid.len == 1);
+    r = .{ .experts = "ram", .load_start = 1, .swap_out_run = 257 };
+    try judge(al, &r, l, &.{});
+    try std.testing.expect(!r.valid and r.invalid.len == 1);
+}
+
+test "history: append and load round-trip, bad lines skipped, sameKey filters" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var a = std.heap.ArenaAllocator.init(gpa);
+    defer a.deinit();
+    const al = a.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(al, "{s}/{s}/perf/history.jsonl", .{ std.testing.TmpDir.parent_dir_path, tmp.sub_path });
+    try std.testing.expectEqual(@as(usize, 0), (try load(io, al, path)).len); // missing file: no history
+    const r1: Record = .{ .key = "k1", .commit = "aaa", .decode_short = try Stat.of(al, &.{ 50, 54, 52 }) };
+    const r2: Record = .{ .key = "k2", .commit = "bbb", .valid = false, .kl = .{ .mean = 0.5 } };
+    try append(io, al, path, r1); // makes the perf/ directory
+    try append(io, al, path, r2);
+    const body = try tmp.dir.readFileAlloc(io, "perf/history.jsonl", al, .unlimited);
+    try tmp.dir.writeFile(io, .{ .sub_path = "perf/history.jsonl", .data = try std.mem.concat(al, u8, &.{ body, "{not json}\n\n" }) });
+    const hist = try load(io, al, path);
+    try std.testing.expectEqual(@as(usize, 2), hist.len); // oldest first, the bad line skipped
+    try std.testing.expectEqualStrings("k1", hist[0].key);
+    try std.testing.expectEqual(@as(f64, 52), hist[0].decode_short.median);
+    try std.testing.expectEqualStrings("k2", hist[1].key);
+    try std.testing.expect(!hist[1].valid);
+    try std.testing.expectEqual(@as(f64, 0.5), hist[1].kl.?.mean);
+    try std.testing.expectEqual(@as(usize, 1), (try sameKey(al, hist, "k1")).len);
+    try std.testing.expectEqual(@as(usize, 0), (try sameKey(al, hist, "k2")).len); // invalid records never compare
+    try std.testing.expectEqual(@as(usize, 0), (try sameKey(al, hist, "absent")).len);
+}

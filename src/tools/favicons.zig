@@ -485,3 +485,55 @@ test "cache: store, hit, expiry, cap, no tmp left behind" {
     while (try it.next(t.io)) |e| try t.expect(std.mem.indexOf(u8, e.name, ".tmp-") == null);
     try t.expectEqualStrings(png, try std.Io.Dir.cwd().readFileAlloc(t.io, try std.fmt.allocPrint(a, "{s}/b.com", .{dir}), a, .limited(100)));
 }
+
+test "sniff and canonicalType: magic bytes only, case and parameters tolerated" {
+    const t = std.testing;
+    try t.expectEqualStrings("image/png", sniff("\x89PNG\r\n\x1a\n").?);
+    try t.expectEqualStrings("image/jpeg", sniff("\xff\xd8\xff").?);
+    try t.expectEqualStrings("image/webp", sniff("RIFF\x00\x00\x00\x00WEBP").?);
+    try t.expect(sniff("\xff\xd8") == null); // truncated magic
+    try t.expect(sniff("") == null);
+    try t.expect(sniff("RIFF\x00\x00\x00\x00WAVE") == null); // a wav is not a webp
+    try t.expectEqualStrings("image/png", canonicalType("IMAGE/PNG").?);
+    try t.expectEqualStrings("image/png", canonicalType(" image/png ; charset=binary").?);
+    try t.expectEqualStrings("image/x-icon", canonicalType("image/x-icon").?);
+    try t.expect(canonicalType("") == null);
+    try t.expect(canonicalType("image/gif") == null); // gif is not an accepted icon type
+}
+
+test "cache: oversize, wrong-type, expired and future-dated entries are refused" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(t.io, &buf)];
+    var c: Cache = .{ .dir = try std.fmt.allocPrint(a, "{s}/favicons", .{root}), .io = t.io };
+    const png = "\x89PNG\r\n\x1a\nbody";
+    // one byte past the cap is refused, exactly at the cap is stored
+    const over = try a.alloc(u8, max_bytes + 1);
+    @memcpy(over[0..png.len], png);
+    @memset(over[png.len..], 'x');
+    try t.expect(!c.put(a, "big.com", "image/png", over, 1000));
+    const at = try a.alloc(u8, max_bytes);
+    @memcpy(at[0..png.len], png);
+    @memset(at[png.len..], 'x');
+    try t.expect(c.put(a, "big.com", "image/png", at, 1000));
+    try t.expectEqual(@as(usize, max_bytes), c.get(a, "big.com", 1000).?.body.len);
+    // wrong declared type, empty body and a bad domain are refused
+    try t.expect(!c.put(a, "x.com", "image/jpeg", png, 1000));
+    try t.expect(!c.put(a, "x.com", "image/png", "", 1000));
+    try t.expect(!c.put(a, "../evil", "image/png", png, 1000));
+    // future-dated meta (clock skew beyond the 60 s grace) is not served
+    try t.expect(c.get(a, "big.com", 1000 - 61) == null);
+    try t.expect(c.get(a, "big.com", 1000 - 60) != null);
+    // re-putting the same domain replaces it and leaves one entry
+    try t.expect(c.put(a, "big.com", "image/png", png, 2000));
+    try t.expectEqualStrings(png, c.get(a, "big.com", 2000).?.body);
+    // a hand-poisoned cache (meta says jpeg, bytes are png) is not served
+    try std.Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/big.com.meta", .{c.dir}), .data = "image/jpeg 2000\n" });
+    try t.expect(c.get(a, "big.com", 2000) == null);
+    try t.expect(c.cachedUrl(a, "big.com", 2000) == null);
+}

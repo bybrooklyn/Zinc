@@ -419,6 +419,97 @@ test "ledger rows: the context is the driver's figure for zn (NVML) less its acc
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "zn's accounts 3.50G, the rest 512.0M (other programs, the driver's reserve)\n") != null);
 }
 
+test "ledger fmtSize: every boundary and the top of u64" {
+    const cases = [_]struct { b: u64, s: []const u8 }{
+        .{ .b = 0, .s = "0B" },
+        .{ .b = 1023, .s = "1023B" },
+        .{ .b = 1024, .s = "1K" },
+        .{ .b = (1024 * 1024) - 1, .s = "1023K" },
+        .{ .b = 1 << 20, .s = "1.0M" },
+        .{ .b = (1536 << 20) + (512 << 10), .s = "1.50G" },
+        .{ .b = (1 << 30) - 1, .s = "1024.0M" },
+        .{ .b = 1 << 30, .s = "1.00G" },
+        .{ .b = std.math.maxInt(u64), .s = "17179869184.00G" },
+    };
+    for (cases) |c| {
+        var buf: [32]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        try fmtSize(c.b, &w);
+        try std.testing.expectEqualStrings(c.s, w.buffered());
+    }
+}
+
+test "ledger field: prefix names, missing values and bad numbers read as null" {
+    try std.testing.expectEqual(@as(?u64, 9 * 1024), field("RssAnonExtra:\t7 kB\nRssAnon:\t9 kB\n", "RssAnon"));
+    try std.testing.expectEqual(@as(?u64, 9 * 1024), field("RssAnon:\t9 kB\n", "RssAnon"));
+    try std.testing.expectEqual(@as(?u64, null), field("RssAnon:\n", "RssAnon"));
+    try std.testing.expectEqual(@as(?u64, null), field("RssAnon:  nope kB\n", "RssAnon"));
+    try std.testing.expectEqual(@as(?u64, null), field("RssAnonX 5 kB\n", "RssAnon"));
+    try std.testing.expectEqual(@as(?u64, null), field("", "RssAnon"));
+    try std.testing.expectEqual(@as(?u64, 5 * 1024), field("Name:\tzn\nVmSwap:5 kB", "VmSwap"));
+    try std.testing.expectEqual(@as(?u64, 5 * 1024), field("VmSwap:\t5\tkB\n", "VmSwap"));
+}
+
+test "ledger plannedRows: only the planned accounts, in order, held null" {
+    var buf: [max_rows]Row = undefined;
+    try std.testing.expectEqual(@as(usize, 0), plannedRows(&buf, .{}).len);
+    const all = plannedRows(&buf, .{ .trunk = 1, .mtp = 2, .mirror = 3, .experts_vram = 4, .experts_ram = 5, .ple = 6, .conversations = 7 });
+    try std.testing.expectEqual(@as(usize, 7), all.len);
+    const names = [_][]const u8{ "trunk", "mtp", "mirror", "experts", "experts", "ple", "kv" };
+    const plans = [_]u64{ 1, 2, 3, 4, 5, 6, 7 };
+    for (all, names, plans) |r, n, p| {
+        try std.testing.expectEqualStrings(n, r.name);
+        try std.testing.expectEqual(@as(?u64, p), r.plan);
+        try std.testing.expectEqual(@as(?u64, null), r.held);
+    }
+    try std.testing.expectEqual(@as(usize, 1), plannedRows(&buf, .{ .ple = 6 }).len);
+    try std.testing.expectEqual(@as(?u64, 0), plannedRows(&buf, .{ .trunk = 0 })[0].plan);
+}
+
+test "ledger rows: derived figures saturate instead of wrapping" {
+    const saved = .{ vram, ram, probe, kernels.load(.monotonic) };
+    defer {
+        vram = saved[0];
+        ram = saved[1];
+        probe = saved[2];
+        kernels.store(saved[3], .monotonic);
+    }
+    vramReset();
+    ram = .initFill(.{});
+    probe = .initFill(null);
+    kernels.store(100, .monotonic);
+    var buf: [max_rows]Row = undefined;
+    // NVML under-reports (accounts past its figure): the context clamps to 0, not underflow
+    const under = rows(&buf, .{}, .{ .proc_vram = 50 });
+    try std.testing.expectEqualStrings("context", under[1].name);
+    try std.testing.expectEqual(@as(?u64, 0), under[1].held);
+    // RssAnon under-reports below the anonymous accounts: runtime clamps to 0
+    ram.getPtr(.states).take(1 << 20);
+    const rs = rows(&buf, .{}, .{ .rss_anon = 1024 });
+    const run = rs[rs.len - 1];
+    try std.testing.expectEqualStrings("runtime", run.name);
+    try std.testing.expectEqual(@as(?u64, 0), run.held);
+}
+
+test "ledger counters: no-op resize, set whole at 0 and back, give past empty wraps per the atomic" {
+    var c: Counter = .{};
+    c.resize(0, 0); // nothing into nothing: taken stays 0
+    try std.testing.expectEqual(@as(u64, 0), c.taken.load(.monotonic));
+    c.take(100);
+    c.resize(100, 100); // same size: no count, no taken
+    try std.testing.expectEqual(@as(u64, 1), c.n.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 100), c.taken.load(.monotonic));
+    c.set(0); // whole figure of none: one take at a time, no taken credit back
+    try std.testing.expectEqual(@as(u64, 0), c.get());
+    try std.testing.expectEqual(@as(u64, 0), c.n.load(.monotonic));
+    c.set(40);
+    try std.testing.expectEqual(@as(u64, 1), c.n.load(.monotonic));
+    // take/give balance: the count returns to its start exactly
+    c.give(40);
+    try std.testing.expectEqual(@as(u64, 0), c.get());
+    try std.testing.expectEqual(@as(u64, 0), c.n.load(.monotonic));
+}
+
 test "status fields in bytes" {
     const s = "Name:\tzn\nRssAnon:\t  123 kB\nVmSwap:\t       0 kB\n";
     try std.testing.expectEqual(@as(?u64, 123 * 1024), field(s, "RssAnon"));

@@ -922,6 +922,150 @@ test "B7: body() sends the resumed conversation id, not a nonce" {
     try std.testing.expect(std.mem.startsWith(u8, v2.object.get("zinc_conversation").?.string, "chatremote-"));
 }
 
+test "json helpers, timings clamps, default answer budget, conv-id fallback" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // errorText: both shapes, and everything else is no message
+    try std.testing.expectEqualStrings("oops", errorText(a, "{\"error\":\"oops\"}").?);
+    try std.testing.expect(errorText(a, "{\"error\":42}") == null);
+    try std.testing.expect(errorText(a, "{\"error\":{\"code\":1}}") == null);
+    try std.testing.expect(errorText(a, "{}") == null);
+    try std.testing.expect(errorText(a, "[1]") == null);
+    try std.testing.expect(errorText(a, "{") == null);
+    // str/int/num accept only their own JSON type (int also rejects negatives)
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"s\":\"x\",\"i\":5,\"f\":2.5,\"neg\":-1,\"b\":true}", .{});
+    try std.testing.expectEqualStrings("x", str(v.object.get("s")).?);
+    try std.testing.expect(str(v.object.get("i")) == null and str(null) == null);
+    try std.testing.expectEqual(@as(u64, 5), int(v.object.get("i")).?);
+    try std.testing.expect(int(v.object.get("neg")) == null and int(v.object.get("f")) == null and int(null) == null);
+    try std.testing.expectApproxEqAbs(@as(f32, 5), num(v.object.get("i")).?, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.5), num(v.object.get("f")).?, 1e-6);
+    try std.testing.expect(num(v.object.get("b")) == null and num(v.object.get("s")) == null and num(null) == null);
+    // timings: a negative count reads as 0, a negative time clamps to 0
+    var r: Remote = .{ .gpa = gpa, .port = 1 };
+    const T = struct {
+        fn no(_: *anyopaque) bool {
+            return false;
+        }
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+    };
+    var dummy: u8 = 0;
+    var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = a, .ev = .init(std.testing.allocator) };
+    defer s.ev.deinit();
+    const tv = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"prompt_n\":-5,\"cache_n\":30,\"predicted_n\":7,\"prompt_ms\":-2.5,\"predicted_ms\":1.5}", .{});
+    s.timings(tv.object);
+    try std.testing.expectEqual(@as(usize, 30), s.stats.prompt);
+    try std.testing.expectEqual(@as(usize, 30), s.stats.reused);
+    try std.testing.expectEqual(@as(usize, 7), s.stats.tokens);
+    try std.testing.expectEqual(@as(u64, 0), s.stats.prefill_ns);
+    try std.testing.expectEqual(@as(u64, 1_500_000), s.stats.decode_ns);
+    try std.testing.expectEqual(@as(usize, 37), s.stats.context);
+    // the default answer budget is 128 Ki tokens when /max is unset
+    var c = Convo.init(gpa);
+    defer c.deinit();
+    try c.add(.{ .role = .user, .content = "hi" });
+    c.think = .off;
+    var r2: Remote = .{ .gpa = gpa, .port = 1 };
+    const bv = try std.json.parseFromSliceLeaky(std.json.Value, a, try r2.body(a, &c), .{});
+    try std.testing.expectEqual(@as(i64, 131072), bv.object.get("max_tokens").?.integer);
+    // a resumed id that does not fit the copy buffer falls back to a nonce;
+    // one that exactly fits, and an empty one, follow the same rule
+    var long_buf: [81]u8 = @splat('x');
+    var fit_buf: [80]u8 = @splat('y');
+    var r3: Remote = .{ .gpa = gpa, .port = 1, .resumed_conv_id = &long_buf };
+    const v3 = try std.json.parseFromSliceLeaky(std.json.Value, a, try r3.body(a, &c), .{});
+    try std.testing.expect(std.mem.startsWith(u8, v3.object.get("zinc_conversation").?.string, "chatremote-"));
+    try std.testing.expectEqual(@as(usize, 27), v3.object.get("zinc_conversation").?.string.len);
+    var r4: Remote = .{ .gpa = gpa, .port = 1, .resumed_conv_id = &fit_buf };
+    const v4 = try std.json.parseFromSliceLeaky(std.json.Value, a, try r4.body(a, &c), .{});
+    try std.testing.expectEqualStrings(&fit_buf, v4.object.get("zinc_conversation").?.string);
+    var r5: Remote = .{ .gpa = gpa, .port = 1, .resumed_conv_id = "" };
+    const v5 = try std.json.parseFromSliceLeaky(std.json.Value, a, try r5.body(a, &c), .{});
+    try std.testing.expect(std.mem.startsWith(u8, v5.object.get("zinc_conversation").?.string, "chatremote-"));
+}
+
+test "a complete stream delivers deltas, timings and the length flag" {
+    const gpa = std.testing.allocator;
+    const Acc = struct {
+        text: std.ArrayList(u8) = .empty,
+        think: std.ArrayList(u8) = .empty,
+        fn putText(ctx: *anyopaque, t: []const u8) anyerror!void {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            try s.text.appendSlice(std.testing.allocator, t);
+        }
+        fn putThink(ctx: *anyopaque, t: []const u8) anyerror!void {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            try s.think.appendSlice(std.testing.allocator, t);
+        }
+        fn no(_: *anyopaque) bool {
+            return false;
+        }
+    };
+    var acc: Acc = .{};
+    defer acc.text.deinit(gpa);
+    defer acc.think.deinit(gpa);
+    var fds: [2]libc.fd_t = undefined;
+    try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
+    defer _ = libc.close(fds[0]);
+    const sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" ++
+        "data: {\"timings\":{\"prompt_n\":10,\"cache_n\":30,\"predicted_n\":7,\"prompt_ms\":2.5,\"predicted_ms\":1000},\"choices\":[{\"delta\":{\"reasoning_content\":\"th\",\"content\":\"hi\"}}]}\n\n" ++
+        "data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"length\"}]}\n\n" ++
+        "data: [DONE]\n\n";
+    try std.testing.expectEqual(@as(isize, sse.len), libc.write(fds[1], sse, sse.len));
+    _ = libc.close(fds[1]);
+    var r: Remote = .{ .gpa = gpa, .port = 1 };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var s: Stream = .{ .r = &r, .sink = .{ .ctx = &acc, .thinking = Acc.putThink, .text = Acc.putText, .stop = Acc.no }, .a = arena.allocator(), .ev = .init(std.testing.allocator) };
+    defer s.ev.deinit();
+    defer s.out.deinit(gpa);
+    defer s.think.deinit(gpa);
+    try s.run(fds[0]);
+    try std.testing.expectEqualStrings("hi!", s.out.items);
+    try std.testing.expectEqualStrings("th", s.think.items);
+    try std.testing.expectEqualStrings("hi!", acc.text.items);
+    try std.testing.expectEqualStrings("th", acc.think.items);
+    try std.testing.expect(s.stats.truncated);
+    try std.testing.expectEqual(@as(usize, 40), s.stats.prompt);
+    try std.testing.expectEqual(@as(usize, 7), s.stats.tokens);
+    try std.testing.expectEqual(@as(usize, 47), s.stats.context);
+    try std.testing.expectEqual(@as(u64, 2_500_000), s.stats.prefill_ns);
+}
+
+test "stream refusals surface the server message (error event and HTTP status)" {
+    const gpa = std.testing.allocator;
+    const T = struct {
+        fn no(_: *anyopaque) bool {
+            return false;
+        }
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+    };
+    var dummy: u8 = 0;
+    const cases = [_]struct { payload: []const u8, msg: []const u8 }{
+        .{ .payload = "HTTP/1.1 200 OK\r\n\r\ndata: {\"error\":{\"message\":\"boom\"}}\n\n", .msg = "boom" },
+        .{ .payload = "HTTP/1.1 500 Nope\r\n\r\n{\"error\":{\"message\":\"kaput\"}}", .msg = "kaput" },
+        .{ .payload = "HTTP/1.1 403 Nope\r\n\r\nnot json", .msg = "the server refused the request" },
+    };
+    for (cases) |cs| {
+        var fds: [2]libc.fd_t = undefined;
+        try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
+        try std.testing.expectEqual(@as(isize, @intCast(cs.payload.len)), libc.write(fds[1], cs.payload.ptr, cs.payload.len));
+        _ = libc.close(fds[1]);
+        var r: Remote = .{ .gpa = gpa, .port = 1 };
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        var s: Stream = .{ .r = &r, .sink = .{ .ctx = &dummy, .thinking = T.put, .text = T.put, .stop = T.no }, .a = arena.allocator(), .ev = .init(std.testing.allocator) };
+        defer s.ev.deinit();
+        try std.testing.expectError(error.Server, s.run(fds[0]));
+        try std.testing.expect(std.mem.indexOf(u8, r.err_msg, cs.msg) != null);
+        s.out.deinit(gpa);
+        s.think.deinit(gpa);
+        _ = libc.close(fds[0]);
+    }
+}
+
 test "remote conversation ids are distinct and never the fallback" {
     var b1: [32]u8 = undefined;
     var b2: [32]u8 = undefined;

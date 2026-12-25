@@ -38,11 +38,13 @@ def _has_output(delta):
                 or delta.get("reasoning_content") or delta.get("reasoning"))
 
 def merge_choice(state, choice):
-    if not choice:
+    if not isinstance(choice, dict):
         return
     if choice.get("finish_reason"):
         state["finish_reason"] = choice["finish_reason"]
     msg = choice.get("message") or choice.get("delta") or {}
+    if not isinstance(msg, dict):
+        msg = {}
     if isinstance(msg.get("content"), str):
         state["content"] += msg["content"]
     for field in ("reasoning_content", "reasoning"):
@@ -58,6 +60,8 @@ def merge_choice(state, choice):
             state["calls"].append(new_call())
         c = state["calls"][idx]
         fn = tc.get("function") or {}
+        if not isinstance(fn, dict):
+            fn = {}
         if isinstance(fn.get("name"), str):
             c["name"] += fn["name"]
         if isinstance(fn.get("arguments"), str):
@@ -72,7 +76,9 @@ def spec_of(mapping):
     """Speculative-acceptance figures from a timings/usage dict, else null."""
     if not isinstance(mapping, dict):
         return None
-    found = {k: mapping[k] for k in SPEC_KEYS if isinstance(mapping.get(k), (int, float))}
+    def is_num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    found = {k: mapping[k] for k in SPEC_KEYS if is_num(mapping.get(k))}
     if not found:
         return None
     acc = found.get("draft_accepted", found.get("spec_accepted", found.get("accepted")))
@@ -80,7 +86,7 @@ def spec_of(mapping):
                                found.get("proposed", found.get("drafted"))))
     if acc is None and prop is None:
         return None
-    if isinstance(found.get("accept_rate"), (int, float)):
+    if is_num(found.get("accept_rate")):
         found["_rate"] = found["accept_rate"]
     elif acc is not None and prop:
         found["_rate"] = acc / prop
@@ -90,6 +96,8 @@ def summarise(state):
     tools_known = state["tool_names"]
     calls = []
     for c in state["calls"]:
+        if not c["name"] and not c["arguments"] and c["id"] is None:
+            continue  # placeholder from a sparse/out-of-order tool index
         args_ok = False
         if c["arguments"]:
             try:
@@ -104,7 +112,8 @@ def summarise(state):
 
 def run_case(url, case, max_tokens, timeout):
     known = {t["function"]["name"] for t in case.get("tools") or []
-             if isinstance(t, dict) and isinstance(t.get("function"), dict)}
+             if isinstance(t, dict) and isinstance(t.get("function"), dict)
+             and isinstance(t["function"].get("name"), str)}
     body = {
         "model": "zn",
         "messages": case["messages"],

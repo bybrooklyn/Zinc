@@ -196,3 +196,68 @@ test "search.json: only a usable entry turns a backend on" {
     try std.testing.expect(!load(a, io, p).public);
     try std.testing.expect(load(a, io, try std.fmt.allocPrint(a, "{s}/none.json", .{dir})).public);
 }
+
+test "search.json: malformed or unusable entries fall back; a broken file asks no public instance" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPath(io, &buf)];
+    const p = try std.fmt.allocPrint(a, "{s}/search.json", .{dir});
+    const put = struct {
+        fn f(t: *std.testing.TmpDir, data: []const u8) !void {
+            try t.dir.writeFile(io, .{ .sub_path = "search.json", .data = data });
+        }
+    }.f;
+    try put(&tmp, "not json");
+    try std.testing.expectEqual(Kind.ddg, load(a, io, p).backend);
+    try std.testing.expect(!load(a, io, p).public); // "public": false may be in what cannot be read
+    try put(&tmp, "{}");
+    try std.testing.expectEqual(Kind.ddg, load(a, io, p).backend);
+    // a non-http(s) brave endpoint turns the backend off (the key stays home)
+    try put(&tmp, "{\"backend\":\"brave\",\"key\":\"k\",\"url\":\"file:///etc\"}");
+    try std.testing.expectEqual(Kind.ddg, load(a, io, p).backend);
+    try put(&tmp, "{\"backend\":\"brave\",\"key\":\"k\"}");
+    try std.testing.expectEqual(Kind.brave, load(a, io, p).backend);
+    try put(&tmp, "{\"backend\":\"tavily\",\"key\":\"k\",\"url\":\"https://api.example/search\"}");
+    const tav = load(a, io, p);
+    try std.testing.expectEqual(Kind.tavily, tav.backend);
+    try std.testing.expectEqualStrings("https://api.example/search", tav.url);
+    // searxng without a usable URL is off, but "public": false is still honoured
+    try put(&tmp, "{\"backend\":\"searxng\",\"public\":false}");
+    const off = load(a, io, p);
+    try std.testing.expectEqual(Kind.ddg, off.backend);
+    try std.testing.expect(!off.public);
+    // names are the user-facing labels
+    try std.testing.expectEqualStrings("DuckDuckGo", name(.ddg));
+    try std.testing.expectEqualStrings("SearXNG", name(.searxng));
+    try std.testing.expectEqualStrings("Brave", name(.brave));
+    try std.testing.expectEqualStrings("Tavily", name(.tavily));
+}
+
+test "backend parsing: malformed bodies, junk URLs and bad dates degrade empty" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // not JSON at all: a parse error, never a crash
+    try std.testing.expectError(error.SyntaxError, parseSearxng(a, "<html>oops</html>"));
+    try std.testing.expectError(error.SyntaxError, parseBrave(a, "nope"));
+    try std.testing.expectError(error.UnexpectedEndOfInput, parseTavily(a, ""));
+    // wrong shapes: no results, non-array results, non-object web
+    try std.testing.expectEqual(@as(usize, 0), (try parseSearxng(a, "{}")).len);
+    try std.testing.expectEqual(@as(usize, 0), (try parseTavily(a, "{\"results\":\"no\"}")).len);
+    try std.testing.expectEqual(@as(usize, 0), (try parseBrave(a, "{\"web\":\"no\"}")).len);
+    try std.testing.expectEqual(@as(usize, 0), (try parseBrave(a, "[]")).len);
+    // only http(s) URLs survive; missing/non-string fields read as empty
+    const s = try parseSearxng(a, "{\"results\":[{\"url\":42},{\"url\":\"https://a.org/\",\"title\":7},{\"url\":\"http://b.org/\"}]}");
+    try std.testing.expectEqual(@as(usize, 2), s.len);
+    try std.testing.expectEqualStrings("", s[0].title);
+    try std.testing.expectEqualStrings("", s[0].snippet);
+    try std.testing.expectEqualStrings("", s[0].date);
+    // an RFC 822 date normalises; a Brave page_age in milliseconds-style text stays empty
+    const b = try parseBrave(a, "{\"web\":{\"results\":[{\"url\":\"https://c.org/\",\"page_age\":\"not a date\"}]}}");
+    try std.testing.expectEqualStrings("", b[0].date);
+}

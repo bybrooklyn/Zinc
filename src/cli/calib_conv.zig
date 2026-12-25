@@ -79,6 +79,49 @@ pub fn conversation(a: std.mem.Allocator, s: *engine.Session, tok: *const bpe.To
     return ids.items;
 }
 
+test "Turn.on: an embedded special stops the turn and is not recorded" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var tok = try testTokenizer(arena.allocator(), 263);
+    var ids: std.ArrayList(u32) = .empty;
+    var text: std.ArrayList(u8) = .empty;
+    var t: Turn = .{ .a = arena.allocator(), .tok = &tok, .ids = &ids, .text = &text };
+    // an ordinary byte token is recorded and decoded
+    try t.on('a');
+    try std.testing.expectEqualSlices(u32, &.{'a'}, ids.items);
+    try std.testing.expectEqualStrings("a", text.items);
+    // a special token (round-trips verbatim through tokenBytes) stops the turn
+    // and is not appended to either list
+    const im_end = tok.special_to_id.get("<|im_end|>").?;
+    try std.testing.expectError(error.StopSequence, t.on(im_end));
+    try std.testing.expectEqualSlices(u32, &.{'a'}, ids.items);
+    try std.testing.expectEqualStrings("a", text.items);
+    // a special not starting with <| (here <think>) is ordinary turn text:
+    // recorded and decoded, not a stop - only control tokens stop a turn
+    try t.on(tok.special_to_id.get("<think>").?);
+    try std.testing.expectEqual(@as(usize, 2), ids.items.len);
+    try std.testing.expectEqualStrings("a<think>", text.items);
+}
+
+test "testTokenizer: 256 byte tokens, then the specials in order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tok = try testTokenizer(a, 263);
+    const special_names = [_][]const u8{ "<|im_start|>", "<|im_end|>", "<|endoftext|>", "<think>", "</think>", "<tool_call>", "</tool_call>" };
+    for (special_names, 0..) |name, i| {
+        try std.testing.expectEqual(@as(u32, @intCast(256 + i)), tok.special_to_id.get(name).?);
+        try std.testing.expectEqualStrings(name, tok.tokenBytes(@intCast(256 + i)));
+    }
+    // bytes 0..255 are single-byte tokens; byte 0 included
+    try std.testing.expectEqualStrings("\x00", tok.tokenBytes(0));
+    try std.testing.expectEqualStrings("a", tok.tokenBytes('a'));
+    try std.testing.expectEqualStrings("\xff", tok.tokenBytes(255));
+    // ids past the vocab are empty
+    try std.testing.expectEqualStrings("", tok.tokenBytes(9999));
+}
+
 /// A byte-level tokenizer with the chat control tokens, for tests on the tiny model.
 pub fn testTokenizer(a: std.mem.Allocator, vocab_size: usize) !bpe.Tokenizer {
     const specials = [_][]const u8{ "<|im_start|>", "<|im_end|>", "<|endoftext|>", "<think>", "</think>", "<tool_call>", "</tool_call>" };

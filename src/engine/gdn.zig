@@ -99,6 +99,150 @@ pub fn normQK(c: *const Config, qkv: []f32) void {
     }
 }
 
+const tt = std.testing;
+
+fn toyConfig(gate: @import("config.zig").GateAct) Config {
+    return .{
+        .vocab_size = 8,
+        .hidden_size = 16,
+        .layer_kinds = &.{},
+        .rms_norm_eps = 1e-6,
+        .eos_token_id = 0,
+        .hc_count = 1,
+        .hc_lowrank = 0,
+        .conv_kernel = 4,
+        .num_k_heads = 2,
+        .k_head_dim = 2,
+        .num_v_heads = 4,
+        .v_head_dim = 2,
+        .gate_act = gate,
+        .num_heads = 0,
+        .num_kv_heads = 0,
+        .head_dim = 0,
+        .rope_theta = 1,
+        .rotary_dim = 0,
+        .idx_heads = 0,
+        .idx_head_dim = 0,
+        .idx_budget = 0,
+        .idx_group = 0,
+        .num_experts = 0,
+        .top_k = 0,
+        .moe_inter = 0,
+        .shared_inter = 0,
+        .norm_topk_prob = false,
+        .ple_layer_ids = &.{},
+        .ple_embed_dim = 0,
+        .ple_conv_kernel = 0,
+        .ngram_size = 0,
+        .heads_per_ngram = 0,
+        .max_pos = 0,
+    };
+}
+
+fn fillRange(a: std.mem.Allocator, rnd: std.Random, n: usize, scale: f32) ![]f32 {
+    const v = try a.alloc(f32, n);
+    for (v) |*x| x.* = (rnd.float(f32) * 2 - 1) * scale;
+    return v;
+}
+
+test "gdn normQK: q heads scaled 1/sqrt(dk), k heads unit, v untouched, zero heads stay zero" {
+    var c = toyConfig(.sigmoid); // nk=2, dk=2: key_dim=4, q=[0..4) k=[4..8) v=[8..)
+    var qkv = [_]f32{ 3, 4, 0, 0, 6, 8, 0, 0, 9, -9 };
+    normQK(&c, &qkv);
+    const qs = 1.0 / @sqrt(@as(f32, 2));
+    try tt.expectApproxEqAbs(@as(f32, 3) * qs / @sqrt(@as(f32, 25 + 1e-6)), qkv[0], 1e-5);
+    try tt.expectApproxEqAbs(@as(f32, 4) * qs / @sqrt(@as(f32, 25 + 1e-6)), qkv[1], 1e-5);
+    try tt.expectEqual(@as(f32, 0), qkv[2]);
+    try tt.expectEqual(@as(f32, 0), qkv[3]);
+    try tt.expectApproxEqAbs(@as(f32, 6) / @sqrt(@as(f32, 100 + 1e-6)), qkv[4], 1e-5);
+    try tt.expectApproxEqAbs(@as(f32, 8) / @sqrt(@as(f32, 100 + 1e-6)), qkv[5], 1e-5);
+    try tt.expectEqual(@as(f32, 0), qkv[6]);
+    try tt.expectEqual(@as(f32, 9), qkv[8]); // v bytes are never normalized
+    try tt.expectEqual(@as(f32, -9), qkv[9]);
+}
+
+test "gdn head: zero state with q.k=0 writes beta*v gated by the rms norm; huge decay empties memory" {
+    const a = tt.allocator;
+    var c = toyConfig(.sigmoid);
+    // nv=4, dk=2, dv=2, rep=2
+    const g: Gdn = .{
+        .qkv = undefined,
+        .z = undefined,
+        .a = undefined,
+        .b = undefined,
+        .out = undefined,
+        .conv = &.{},
+        .a_exp = &.{ 0, 1000, 0, 0 },
+        .dt_bias = &.{ 0, 0, 0, 0 },
+        .norm = &.{ 1, 1 },
+    };
+    const s = try a.alloc(f32, 4 * 2 * 2);
+    defer a.free(s);
+    @memset(s, 0);
+    // head 1's memory prefilled: with a_exp=1000 and a=0 the decay is exp(-1000*softplus(0)) ~ 0
+    @memset(s[1 * 4 ..][0..4], 5);
+    const q = [_]f32{ 0, 0, 0, 0 };
+    const k = [_]f32{ 0, 0, 0, 0 };
+    const v = [_]f32{ 2, -4, 6, 8, 0, 0, 0, 0 };
+    const z = [_]f32{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    const av = [_]f32{ 0, 0, 0, 0 };
+    const bv = [_]f32{ 100, 0, 0, 0 }; // head 0: beta = sigmoid(100) ~ 1
+    var o: [8]f32 = undefined;
+    var delta: [2]f32 = undefined;
+    // head 0: S=0, q=k=0 -> o_pre = 0 regardless of v; gated output is 0 * gate = 0
+    head(&c, &g, s, 0, &q, &k, &v, &z, &av, &bv, &o, &delta);
+    try tt.expectEqual(@as(f32, 0), o[0]);
+    try tt.expectEqual(@as(f32, 0), o[1]);
+    // head 1 with prefilled S: decay ~0 wipes it, then o_pre = S_new . q = 0 since q=0
+    head(&c, &g, s, 1, &q, &k, &v, &z, &av, &bv, &o, &delta);
+    try tt.expectEqual(@as(f32, 0), o[2]);
+    // now nonzero q,k on head 0 only: S must move only in head 0's slice
+    const q2 = [_]f32{ 1, 0, 0, 0 };
+    const k2 = [_]f32{ 1, 0, 0, 0 };
+    const before = try a.dupe(f32, s);
+    defer a.free(before);
+    head(&c, &g, s, 0, &q2, &k2, &v, &z, &av, &bv, &o, &delta);
+    try tt.expect(!std.mem.eql(f32, before[0..4], s[0..4]));
+    try tt.expectEqualSlices(f32, before[4..], s[4..]); // other heads untouched (bit-exact)
+}
+
+test "gdn core: conv history shifts oldest-first; second token sees the first as history" {
+    const a = tt.allocator;
+    var c = toyConfig(.sigmoid);
+    c.conv_kernel = 3;
+    const cd = 16; // 2*2*2 + 4*2; hist is (K-1)*cd
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(99);
+    const rnd = prng.random();
+    const conv = try fillRange(aa, rnd, cd * 3, 0.5);
+    const gg: Gdn = .{ .qkv = undefined, .z = undefined, .a = undefined, .b = undefined, .out = undefined, .conv = conv, .a_exp = &.{ 0.5, 0.5, 0.5, 0.5 }, .dt_bias = &.{ 0, 0, 0, 0 }, .norm = &.{ 1, 1 } };
+    var gs: GdnState = .{ .s = try aa.alloc(f32, 4 * 2 * 2), .hist = try aa.alloc(f32, 2 * cd) };
+    @memset(gs.s, 0);
+    @memset(gs.hist, 0);
+    const raw1 = try aa.alloc(f32, cd);
+    const raw2 = try aa.alloc(f32, cd);
+    for (raw1, raw2) |*x, *y| {
+        x.* = rnd.float(f32) - 0.5;
+        y.* = rnd.float(f32) - 0.5;
+    }
+    const z = try aa.alloc(f32, 8);
+    @memset(z, 0);
+    const av = try aa.alloc(f32, 4);
+    @memset(av, 0);
+    const bv = try aa.alloc(f32, 4);
+    @memset(bv, 0);
+    const qkv = try aa.alloc(f32, cd);
+    const o = try aa.alloc(f32, 8);
+    core(&c, null, &gg, &gs, raw1, z, av, bv, qkv, o);
+    try tt.expectEqualSlices(f32, raw1, gs.hist[cd..]); // [0s, raw1], oldest first
+    for (gs.hist[0..cd]) |x| try tt.expectEqual(@as(f32, 0), x);
+    core(&c, null, &gg, &gs, raw2, z, av, bv, qkv, o);
+    try tt.expectEqualSlices(f32, raw1, gs.hist[0..cd]);
+    try tt.expectEqualSlices(f32, raw2, gs.hist[cd..]);
+}
+
 /// One value head's recurrence on state S (all heads') and gated norm.
 pub fn head(c: *const Config, g: *const Gdn, s: []f32, h: usize, q: []const f32, k: []const f32, v: []const f32, z: []const f32, a: []const f32, b: []const f32, o_all: []f32, delta: []f32) void {
     const dk = c.k_head_dim;

@@ -1,7 +1,9 @@
 //! The precision each per-token matrix gets in VRAM when the trunk goes up as int8.
 const std = @import("std");
+const testing = std.testing;
 const libc = @import("../sys/pc.zig").c;
 const Model = @import("model.zig").Model;
+const Checkpoint = @import("model.zig").Checkpoint;
 const Mat = @import("mat.zig").Mat;
 const Hyper = @import("hyper.zig").Hyper;
 const gpu_mod = @import("gpu.zig");
@@ -249,4 +251,223 @@ test "class lists: names, groups and none" {
     try std.testing.expect(inList("gdn", .gdn_ab) and inList("gdn_rest", .gdn_z) and !inList("gdn_rest", .gdn_ab));
     try std.testing.expect(inList("attn,hyper", .hyper_inj) and !inList("none", .hyper_up) and !inList("", .attn));
     try std.testing.expect(inList(default_exact, .gdn_ab) and inList(default_exact, .mixer) and !inList(default_exact, .hyper_inj) and !inList(default_exact, .hyper_down) and !inList(default_exact, .gdn_qkv) and !inList(default_exact, .attn) and inList(roomy_exact, .gdn_out) and !inList(default_fine, .hyper_down));
+}
+
+const setenv = @import("../sys/pc.zig").setenv;
+const unsetenv = struct {
+    extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+}.unsetenv;
+
+/// An env var saved for a test: set/unset freely, restore on scope exit.
+const EnvGuard = struct {
+    name: [*:0]const u8,
+    saved: ?[:0]u8,
+    fn init(name: [*:0]const u8) !EnvGuard {
+        return .{ .name = name, .saved = if (libc.getenv(name)) |v| try testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null };
+    }
+    fn set(self: *const EnvGuard, v: [:0]const u8) void {
+        _ = setenv(self.name, v.ptr, 1);
+    }
+    fn unset(self: *const EnvGuard) void {
+        _ = unsetenv(self.name);
+    }
+    fn restore(self: *const EnvGuard) void {
+        if (self.saved) |s| {
+            _ = setenv(self.name, s.ptr, 1);
+            testing.allocator.free(s);
+        } else _ = unsetenv(self.name);
+    }
+};
+
+test "class lists: every class matches its name only, groups cover their families" {
+    for (@typeInfo(Class).@"enum".field_names) |name| {
+        const c = std.meta.stringToEnum(Class, name).?;
+        try testing.expect(inList(name, c) and std.mem.eql(u8, @tagName(c), name));
+        try testing.expect(!inList("none", c) and !inList("", c) and !inList(",", c));
+    }
+    try testing.expect(inList("hyper", .hyper_down) and inList("hyper", .hyper_up) and inList("hyper", .hyper_inj));
+    try testing.expect(!inList("hyper", .mixer) and !inList("hyper", .gdn_ab) and !inList("hyper", .lm_head));
+    try testing.expect(inList("gdn", .gdn_ab) and inList("gdn", .gdn_qkv) and inList("gdn", .gdn_z) and inList("gdn", .gdn_out));
+    try testing.expect(!inList("gdn", .attn) and !inList("gdn", .hyper_down));
+    try testing.expect(inList("gdn_rest", .gdn_qkv) and inList("gdn_rest", .gdn_z) and inList("gdn_rest", .gdn_out));
+    // no prefix, case or space tolerance; empty items are skipped
+    try testing.expect(!inList("hyp", .hyper_down) and !inList("hyper_downx", .hyper_down));
+    try testing.expect(!inList("HYPER", .hyper_down) and !inList(" hyper", .hyper_down) and !inList("hyper ", .hyper_down));
+    try testing.expect(inList("attn,,gdn_ab,", .attn) and inList("attn,,gdn_ab,", .gdn_ab));
+    try testing.expect(inList(roomy_exact, .hyper_inj) and inList(roomy_exact, .gdn_z));
+    try testing.expect(!inList(roomy_exact, .attn) and !inList(roomy_exact, .router) and !inList(roomy_exact, .lm_head));
+}
+
+test "fineGl: 16/32/64 map to 4/5/6, anything else is 5" {
+    var g = try EnvGuard.init("ZINC_GPU_FINE_GROUP");
+    defer g.restore();
+    g.unset();
+    try testing.expectEqual(@as(u8, 5), fineGl());
+    for ([_]struct { [:0]const u8, u8 }{ .{ "16", 4 }, .{ "32", 5 }, .{ "64", 6 } }) |case| {
+        g.set(case[0]);
+        try testing.expectEqual(case[1], fineGl());
+    }
+    for ([_][:0]const u8{ "0", "5", "128", "16 ", " 16", "" }) |v| {
+        g.set(v);
+        try testing.expectEqual(@as(u8, 5), fineGl());
+    }
+}
+
+test "sizesForPack: q8/q6/q4/fine/bf16 row geometry, non-q8 and empty" {
+    var g = try EnvGuard.init("ZINC_GPU_FINE_GROUP");
+    defer g.restore();
+    g.unset();
+    const data = try testing.allocator.alloc(u8, 3 * 512);
+    defer testing.allocator.free(data);
+    const m: Mat = .{ .enc = .bf16, .rows = 3, .cols = 256, .data = data };
+    // per row: q8 272, q6 208, q4 144, fine (gl 5) 272, bf16 512
+    const z8 = sizesForPack(m, .q8);
+    try testing.expectEqual(@as(u64, 3 * 272), z8.q8);
+    try testing.expectEqual(@as(u64, 3 * 272), z8.fine);
+    try testing.expectEqual(@as(u64, 3 * 512), z8.bf16);
+    try testing.expectEqual(@as(u64, 3 * 208), sizesForPack(m, .q6).q8);
+    try testing.expectEqual(@as(u64, 3 * 144), sizesForPack(m, .q4).q8);
+    // the pack only changes the packed field; fine and bf16 stay
+    try testing.expectEqual(z8.fine, sizesForPack(m, .q6).fine);
+    try testing.expectEqual(z8.bf16, sizesForPack(m, .q4).bf16);
+    g.set("16"); // fine group 16: per row 256 + 2*16 scales, aligned 288
+    try testing.expectEqual(@as(u64, 3 * 288), sizesForPack(m, .q8).fine);
+    g.unset();
+    try testing.expectEqual(z8, sizes(m));
+    try testing.expectEqual(sizesForPack(m, .q6), sizesFor(m, true));
+    try testing.expectEqual(z8, sizesFor(m, false));
+    // not whole 64-weight groups: no packing, every size is the stored length
+    const bad: Mat = .{ .enc = .bf16, .rows = 2, .cols = 48, .data = data[0..192] };
+    for ([_]Pack{ .q8, .q6, .q4 }) |p| {
+        const z = sizesForPack(bad, p);
+        try testing.expect(z.q8 == 192 and z.fine == 192 and z.bf16 == 192);
+    }
+    // empty in either dimension sizes to zero (cols 0 is whole groups)
+    try testing.expectEqual(Sizes{}, sizesForPack(.{ .enc = .bf16, .rows = 0, .cols = 256, .data = &.{} }, .q4));
+    try testing.expectEqual(Sizes{}, sizesForPack(.{ .enc = .bf16, .rows = 3, .cols = 0, .data = &.{} }, .q6));
+}
+
+test "classOf names every tiny trunk matrix; of: router bf16, exact beats fine, env beats auto_exact" {
+    var ge = try EnvGuard.init("ZINC_GPU_EXACT");
+    defer ge.restore();
+    var gf = try EnvGuard.init("ZINC_GPU_FINE");
+    defer gf.restore();
+    var ckpt = Checkpoint.init(testing.allocator);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(@import("testdata.zig").model);
+    var model = try Model.init(testing.allocator, &ckpt, @import("testdata.zig").config);
+    defer model.deinit();
+    ge.unset();
+    gf.unset();
+    const save_auto = auto_exact;
+    defer auto_exact = save_auto;
+    auto_exact = default_exact;
+    ge.set("hyper,gdn");
+    gf.set("attn");
+    const L = model.layers;
+    var saw_attn = false;
+    var saw_gdn = false;
+    var saw_ple = false;
+    for (L) |*l| {
+        try testing.expectEqual(Class.lm_head, classOf(&model, model.lm_head).?);
+        try testing.expectEqual(Class.mixer, classOf(&model, model.mixer.down).?);
+        try testing.expectEqual(Class.mixer, classOf(&model, model.mixer.up).?);
+        for ([_]*const Hyper{ &l.attn_hc, &l.mlp_hc }) |h| {
+            try testing.expectEqual(Class.hyper_down, classOf(&model, h.down).?);
+            try testing.expectEqual(Class.hyper_up, classOf(&model, h.up).?);
+            if (h.inject) |j| try testing.expectEqual(Class.hyper_inj, classOf(&model, j).?);
+        }
+        if (l.gdn) |g| {
+            saw_gdn = true;
+            try testing.expectEqual(Class.gdn_ab, classOf(&model, g.a).?);
+            try testing.expectEqual(Class.gdn_ab, classOf(&model, g.b).?);
+            try testing.expectEqual(Class.gdn_qkv, classOf(&model, g.qkv).?);
+            try testing.expectEqual(Class.gdn_z, classOf(&model, g.z).?);
+            try testing.expectEqual(Class.gdn_out, classOf(&model, g.out).?);
+        }
+        if (l.attn) |x| {
+            saw_attn = true;
+            for ([_]Mat{ x.q, x.k, x.v, x.o, x.idx }) |m|
+                try testing.expectEqual(Class.attn, classOf(&model, m).?);
+        }
+        try testing.expectEqual(Class.router, classOf(&model, l.moe.router).?);
+        try testing.expectEqual(Class.router, classOf(&model, l.moe.sh_scale).?);
+        for ([_]Mat{ l.moe.sh_gate, l.moe.sh_up, l.moe.sh_down }) |m|
+            try testing.expectEqual(Class.shared, classOf(&model, m).?);
+        if (l.ple) |q| {
+            saw_ple = true;
+            try testing.expectEqual(Class.ple, classOf(&model, q.key).?);
+            try testing.expectEqual(Class.ple, classOf(&model, q.value).?);
+        }
+    }
+    try testing.expect(saw_attn and saw_gdn and saw_ple);
+    try testing.expect(classOf(&model, model.embed) == null);
+    // the first match wins: a matrix whose data is another's is the other's class
+    const alias: Mat = .{ .enc = .bf16, .rows = 1, .cols = 1, .data = model.lm_head.data[0..2] };
+    try testing.expectEqual(Class.lm_head, classOf(&model, alias).?);
+    // of: router is always bf16 (even named fine, even named exact), exact beats fine
+    try testing.expectEqual(Prec.bf16, of(&model, L[0].moe.router));
+    gf.set("router");
+    try testing.expectEqual(Prec.bf16, of(&model, L[0].moe.router));
+    gf.set("attn");
+    var found = false;
+    for (L) |*l| if (l.attn) |x| {
+        found = true;
+        try testing.expectEqual(Prec.fine, of(&model, x.q));
+    };
+    try testing.expect(found);
+    try testing.expectEqual(Prec.bf16, of(&model, L[0].attn_hc.down)); // hyper exact
+    try testing.expectEqual(Prec.q8, of(&model, model.mixer.up)); // the hyper group does not cover mixer
+    if (L[0].gdn) |g| try testing.expectEqual(Prec.bf16, of(&model, g.qkv));
+    try testing.expectEqual(Prec.q8, of(&model, L[0].moe.sh_gate)); // named by neither list
+    try testing.expectEqual(Prec.q8, of(&model, model.lm_head));
+    gf.set("hyper_down"); // exact (hyper) still wins over fine naming the same class
+    try testing.expectEqual(Prec.bf16, of(&model, L[0].attn_hc.down));
+    // env beats auto_exact; unset env falls back to auto_exact; fine env beats its default
+    ge.unset();
+    auto_exact = roomy_exact;
+    try testing.expectEqual(Prec.bf16, of(&model, L[0].attn_hc.down));
+    ge.set("none");
+    gf.unset(); // (fine was still naming hyper_down above)
+    try testing.expectEqual(Prec.q8, of(&model, L[0].attn_hc.down));
+    ge.set("");
+    gf.unset();
+    try testing.expectEqual(Prec.q8, of(&model, L[0].attn_hc.down));
+    auto_exact = default_exact;
+    gf.set("hyper_down");
+    try testing.expectEqual(Prec.fine, of(&model, L[0].attn_hc.down));
+}
+
+test "q6/q4 roles: routers and sensitive matrices out, q8-unable and unknown out" {
+    var ckpt = Checkpoint.init(testing.allocator);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(@import("testdata.zig").model);
+    var model = try Model.init(testing.allocator, &ckpt, @import("testdata.zig").config);
+    defer model.deinit();
+    const was_any = q6_test_any;
+    defer q6_test_any = was_any;
+    q6_test_any = true; // (the tiny model has no descriptor)
+    // excluded from q6: routers only (and unknown matrices); q4 also drops the sensitive set
+    try testing.expect(q6Excluded(&model, model.layers[0].moe.router));
+    try testing.expect(q6Excluded(&model, model.layers[0].moe.sh_scale));
+    try testing.expect(q6Excluded(&model, model.embed));
+    try testing.expect(!q6Excluded(&model, model.layers[0].attn_hc.up));
+    try testing.expect(!q6Excluded(&model, model.mixer.up));
+    try testing.expect(!q6Excluded(&model, model.lm_head));
+    try testing.expect(q4Excluded(&model, model.layers[0].moe.router));
+    try testing.expect(q4Excluded(&model, model.embed));
+    try testing.expect(q4Excluded(&model, model.layers[0].attn_hc.down));
+    try testing.expect(q4Excluded(&model, model.layers[0].attn_hc.up));
+    try testing.expect(q4Excluded(&model, model.layers[0].mlp_hc.up));
+    try testing.expect(q4Excluded(&model, model.mixer.up));
+    if (model.layers[0].gdn) |g| try testing.expect(q4Excluded(&model, g.a));
+    if (model.layers[0].gdn) |g| try testing.expect(!q4Excluded(&model, g.qkv));
+    try testing.expect(!q4Excluded(&model, model.lm_head));
+    try testing.expect(!q4Excluded(&model, model.layers[0].moe.sh_gate));
+    // roles are the q8 gate minus the exclusions (tiny widths: q8Ok decides)
+    try testing.expectEqual(Gpu.q8Ok(model.layers[0].moe.sh_down), !q4Excluded(&model, model.layers[0].moe.sh_down) and q4Role(&model, model.layers[0].moe.sh_down));
+    try testing.expectEqual(Gpu.q8Ok(model.lm_head), q6Role(&model, model.lm_head));
+    try testing.expect(!q6Role(&model, model.layers[0].moe.router) and !q4Role(&model, model.layers[0].moe.router));
+    const odd: Mat = .{ .enc = .bf16, .rows = 1, .cols = 48, .data = model.lm_head.data[0..96] };
+    try testing.expect(!Gpu.q8Ok(odd) and !q6Role(&model, odd) and !q4Role(&model, odd));
 }

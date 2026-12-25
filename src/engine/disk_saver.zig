@@ -155,7 +155,7 @@ pub const Saver = struct {
 
     /// Under mutex: a spill of `bytes` may queue now.
     fn roomFor(s: *Saver, bytes: u64) bool {
-        return !s.stopped and s.pending < s.spill_max and (s.pending == 0 or s.spill_bytes + bytes <= s.spill_max_bytes);
+        return !s.stopped and s.pending < s.spill_max and (s.pending == 0 or (bytes <= s.spill_max_bytes and s.spill_bytes <= s.spill_max_bytes - bytes));
     }
 
     /// The queue takes no more spills now (prefix_cache.zig's idle release waits for room).
@@ -358,6 +358,64 @@ test "disk saver: one save at a time, one a gap, written on its own thread" {
     defer gpa.free(want);
     const got = (try model.prefill(&dst, toks[600..], true, null)).?;
     try testing.expectEqualSlices(f32, want, got);
+}
+
+test "disk saver: cost sink drops a zero-time note and keeps the sink empty" {
+    var c: CostSink = .{};
+    c.note(123, 0); // ns 0 is the empty marker: must not become a figure
+    try testing.expect(c.take() == null);
+    c.note(123, 1);
+    try testing.expectEqual([2]u64{ 123, 1 }, c.take().?);
+}
+
+test "disk saver: spill bounds by count and bytes, including an oversize first spill; full and stopped" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(model_zig.testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, model_zig.testdata.config);
+    defer model.deinit();
+    var st = try State.init(gpa, &model);
+    defer st.deinit();
+    _ = try model.prefill(&st, &.{ 1, 2, 3 }, false, null);
+    var snap = try Snapshot.init(gpa, &st);
+    defer snap.deinit();
+    try snap.save(&st);
+    const toks = [_]u32{ 1, 2, 3 };
+    var s = Saver.init(gpa, testing.io);
+    defer s.deinit();
+    s.store = null; // spills still queue; the helper counts them failed, which is fine here
+    // an oversize first spill always fits (pending == 0)
+    s.spill_max_bytes = 10;
+    try testing.expect(s.offerSpill(&snap, &toks, 1 << 40, false));
+    try testing.expect(s.full()); // now pending > 0 and bytes over the cap
+    try testing.expect(!s.offerSpill(&snap, &toks, 1, false));
+    s.stop();
+    try testing.expect(s.isStopped());
+    try testing.expect(s.full());
+    try testing.expect(!s.offerSpill(&snap, &toks, 1, false));
+}
+
+test "disk saver: allocator failure while cloning a spill drops it without queueing" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(model_zig.testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, model_zig.testdata.config);
+    defer model.deinit();
+    var st = try State.init(gpa, &model);
+    defer st.deinit();
+    _ = try model.prefill(&st, &.{ 1, 2, 3 }, false, null);
+    var snap = try Snapshot.init(gpa, &st);
+    defer snap.deinit();
+    try snap.save(&st);
+    var fa = std.testing.FailingAllocator.init(gpa, .{ .fail_index = 0 });
+    var s = Saver.init(fa.allocator(), testing.io);
+    defer s.deinit();
+    try testing.expect(!s.offerSpill(&snap, &.{ 1, 2, 3 }, 10, false));
+    try testing.expectEqual(@as(usize, 0), s.pending);
+    try testing.expectEqual(@as(u64, 0), s.spill_bytes);
+    s.stop();
 }
 
 test "disk saver: the cost sink keeps one spill's figure whole" {

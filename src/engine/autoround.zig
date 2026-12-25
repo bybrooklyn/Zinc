@@ -330,6 +330,236 @@ pub fn expert(gpa: std.mem.Allocator, gu: *Param, dn: *Param, signs: ?[]const f3
     }
 }
 
+test "Param.step: sign steps on v, the scale multiplier clamps to [0.5, 1.5], clipped and zero-scale groups pass nothing" {
+    const gpa = std.testing.allocator;
+    const f3: Format = .{ .bits = 3, .levels = 8, .group = 128 };
+    const gradp = try gpa.alloc(f32, 128);
+    defer gpa.free(gradp);
+    @memset(gradp, 1);
+    const gradm = try gpa.alloc(f32, 128);
+    defer gpa.free(gradm);
+    @memset(gradm, -1);
+    const grad0 = try gpa.alloc(f32, 128);
+    defer gpa.free(grad0);
+    @memset(grad0, 0);
+    // warm start at code 4 (level s*(2*4-7) = s), scale 1/2
+    {
+        const w = try gpa.alloc(f32, 128);
+        defer gpa.free(w);
+        @memset(w, 0);
+        var codes_in: [128]u8 = @splat(4);
+        var scales_in: [1]f16 = .{0.5};
+        var p = try Param.init(gpa, f3, 1, 128, w, &.{}, .{ .codes = &codes_in, .scales = &scales_in });
+        defer p.deinit(gpa);
+        p.forward();
+        for (p.codes, p.q) |c, q| try std.testing.expect(c == 4 and q == 0.5);
+        p.step(gradp, 0.1); // positive gradient: v down by lr, m down (ds = 2c-7 = 1 per weight)
+        for (p.v) |v| try std.testing.expectApproxEqAbs(@as(f32, -0.1), v, 1e-6);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.9), p.m[0], 1e-6);
+        p.step(gradm, 0.1);
+        for (p.v) |v| try std.testing.expectApproxEqAbs(@as(f32, 0), v, 1e-6);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), p.m[0], 1e-6);
+        p.step(grad0, 0.1); // sgn(0) = 0: nothing moves
+        for (p.v) |v| try std.testing.expectApproxEqAbs(@as(f32, 0), v, 1e-6);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), p.m[0], 1e-6);
+        p.step(gradp, 10); // v = -10 lands u = 4-10 outside (-0.5, 7.5); m hits the 0.5 floor
+        for (p.v) |v| try std.testing.expectApproxEqAbs(@as(f32, -10), v, 1e-5);
+        try std.testing.expectEqual(@as(f32, 0.5), p.m[0]);
+        p.step(gradp, 10); // clipped: v passes no gradient any more (m still sees gm)
+        for (p.v) |v| try std.testing.expectApproxEqAbs(@as(f32, -10), v, 1e-5);
+        try std.testing.expectEqual(@as(f32, 0.5), p.m[0]);
+    }
+    // the ceiling, from a fresh warm start
+    {
+        const w = try gpa.alloc(f32, 128);
+        defer gpa.free(w);
+        @memset(w, 0);
+        var codes_in: [128]u8 = @splat(4);
+        var scales_in: [1]f16 = .{0.5};
+        var p = try Param.init(gpa, f3, 1, 128, w, &.{}, .{ .codes = &codes_in, .scales = &scales_in });
+        defer p.deinit(gpa);
+        p.forward();
+        p.step(gradm, 10);
+        for (p.v) |v| try std.testing.expectApproxEqAbs(@as(f32, 10), v, 1e-5);
+        try std.testing.expectEqual(@as(f32, 1.5), p.m[0]);
+        p.step(gradm, 10); // clipped above: v stays
+        for (p.v) |v| try std.testing.expectApproxEqAbs(@as(f32, 10), v, 1e-5);
+        try std.testing.expectEqual(@as(f32, 1.5), p.m[0]);
+    }
+    // a zero-scale group is skipped whole, whatever the gradient
+    {
+        const w = try gpa.alloc(f32, 128);
+        defer gpa.free(w);
+        @memset(w, 0.25);
+        var codes_in: [128]u8 = @splat(4);
+        var scales_in: [1]f16 = .{0};
+        var p = try Param.init(gpa, f3, 1, 128, w, &.{}, .{ .codes = &codes_in, .scales = &scales_in });
+        defer p.deinit(gpa);
+        p.forward(); // an all-zero group keeps its codes and quantizes to 0
+        for (p.codes, p.q) |c, q| try std.testing.expect(c == 4 and q == 0);
+        p.step(gradp, 10);
+        for (p.v) |v| try std.testing.expectEqual(@as(f32, 0), v);
+        try std.testing.expectEqual(@as(f32, 1), p.m[0]);
+    }
+    // non-warm's ds subtracts w/s: weights already on their levels give gm = 0 and m stays,
+    // where the same codes warm-started move m (the warm ds has no w/s term)
+    {
+        const w = try gpa.alloc(f32, 128);
+        defer gpa.free(w);
+        for (w, 0..) |*v, j| v.* = if (j % 2 == 0) -1.5 else 2.5; // codes 2 and 6 at s = 1/2
+        const imp = try gpa.alloc(f32, 128);
+        defer gpa.free(imp);
+        @memset(imp, 1);
+        var p = try Param.init(gpa, f3, 1, 128, w, imp, null);
+        defer p.deinit(gpa);
+        p.d0[0] = 0.5;
+        p.forward();
+        for (w, 0..) |wv, j| try std.testing.expect(p.codes[j] == @as(u8, if (j % 2 == 0) 2 else 6) and p.q[j] == wv);
+        p.step(gradp, 0.1);
+        for (p.v) |v| try std.testing.expectApproxEqAbs(@as(f32, -0.1), v, 1e-6);
+        try std.testing.expectEqual(@as(f32, 1), p.m[0]);
+    }
+    {
+        const w = try gpa.alloc(f32, 128);
+        defer gpa.free(w);
+        @memset(w, 0);
+        var codes_in: [128]u8 = undefined;
+        for (&codes_in, 0..) |*c, j| c.* = if (j % 2 == 0) 2 else 6;
+        var scales_in: [1]f16 = .{0.5};
+        var p = try Param.init(gpa, f3, 1, 128, w, &.{}, .{ .codes = &codes_in, .scales = &scales_in });
+        defer p.deinit(gpa);
+        p.forward();
+        p.step(gradp, 0.1); // gm = 64*(-3) + 64*5 = 128 > 0
+        try std.testing.expectApproxEqAbs(@as(f32, 0.9), p.m[0], 1e-6);
+    }
+}
+
+test "warm start round trip: forward crosses a rounding boundary and clamps, keep/result hold the kept iterate; rate decays; matrix with 0 iters steps nothing" {
+    const gpa = std.testing.allocator;
+    const f3: Format = .{ .bits = 3, .levels = 8, .group = 128 };
+    const gradm = try gpa.alloc(f32, 128);
+    defer gpa.free(gradm);
+    @memset(gradm, -1);
+    {
+        const w = try gpa.alloc(f32, 128);
+        defer gpa.free(w);
+        @memset(w, -1); // code 3 at scale 1 decodes to -1
+        var codes_in: [128]u8 = @splat(3);
+        var scales_in: [1]f16 = .{1};
+        var p = try Param.init(gpa, f3, 1, 128, w, &.{}, .{ .codes = &codes_in, .scales = &scales_in });
+        defer p.deinit(gpa);
+        // init copied the warm start into base, codes, best_codes, d0 and scales
+        try std.testing.expect(p.warm and p.base[0] == 3 and p.best_codes[0] == 3);
+        try std.testing.expect(p.d0[0] == 1 and p.m[0] == 1 and p.v[0] == 0);
+        p.forward();
+        for (p.codes, p.q) |c, q| try std.testing.expect(c == 3 and q == -1);
+        p.step(gradm, 0.6); // v = 0.6: u = 3.6 rounds up to code 4; gm > 0 drives m to its 0.5 floor, halving the scale
+        p.forward();
+        for (p.codes, p.q) |c, q| try std.testing.expect(c == 4 and q == 0.5);
+        p.keep();
+        p.step(gradm, 10); // v = 10.6: u = 13.6 clamps to the top level 7; m to its 1.5 ceiling, scale 3/2
+        p.forward();
+        for (p.codes, p.q) |c, q| try std.testing.expect(c == 7 and q == 10.5);
+        var e: [128]f32 = undefined;
+        var codes_out: [128]u8 = undefined;
+        var scales_out: [1]f16 = undefined;
+        p.result(&e, &codes_out, &scales_out); // the kept iterate, not the current one: e = w - q = -1 - 1/2
+        for (codes_out, e) |c, v| try std.testing.expect(c == 4 and v == -1.5);
+        try std.testing.expectEqual(@as(f16, 0.5), scales_out[0]);
+        // the linear decay: warm starts at 2/iters, cold at 1/iters, both 0 at it == iters
+        try std.testing.expectApproxEqAbs(@as(f32, 0.2), rate(&p, 0, 10), 1e-7);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.1), rate(&p, 5, 10), 1e-7);
+        try std.testing.expectEqual(@as(f32, 0), rate(&p, 10, 10));
+    }
+    {
+        const rows = 2;
+        const w = try gpa.alloc(f32, rows * 128);
+        defer gpa.free(w);
+        for (w, 0..) |*v, i| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 11)) - 5)) * 0.01;
+        const imp = try gpa.alloc(f32, 128);
+        defer gpa.free(imp);
+        @memset(imp, 1);
+        var p = try Param.init(gpa, f3, rows, 128, w, imp, null);
+        defer p.deinit(gpa);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.1), rate(&p, 0, 10), 1e-7);
+        try std.testing.expectEqual(@as(f32, 0), rate(&p, 10, 10));
+        p.forward();
+        p.keep();
+        const codes0 = try gpa.dupe(u8, p.codes);
+        defer gpa.free(codes0);
+        const scales0 = try gpa.dupe(f16, p.scales);
+        defer gpa.free(scales0);
+        const h = try gpa.alloc(f32, 128 * 128);
+        defer gpa.free(h);
+        @memset(h, 0);
+        for (0..128) |i| h[i * 128 + i] = 1;
+        try matrix(gpa, &p, h, 0); // one forward, no step: v and m untouched, the iterate kept
+        for (p.v) |v| try std.testing.expectEqual(@as(f32, 0), v);
+        for (p.m) |v| try std.testing.expectEqual(@as(f32, 1), v);
+        var e: [2 * 128]f32 = undefined;
+        var codes_out: [2 * 128]u8 = undefined;
+        var scales_out: [2]f16 = undefined;
+        p.result(&e, &codes_out, &scales_out);
+        try std.testing.expectEqualSlices(u8, codes0, &codes_out);
+        try std.testing.expectEqualSlices(f16, scales0, &scales_out);
+    }
+}
+
+test "forwardExpert past one 256-token block and with no rotation signs" {
+    const gpa = std.testing.allocator;
+    const H = 16;
+    const I = 16; // a rotation length fwht takes (>= 16, a power of two)
+    const n = 300; // the block cap is 256: token 256 starts a second chunk
+    var prng = std.Random.DefaultPrng.init(0x40);
+    const rnd = prng.random();
+    const gu = try gpa.alloc(f32, 2 * I * H);
+    defer gpa.free(gu);
+    const dn = try gpa.alloc(f32, H * I);
+    defer gpa.free(dn);
+    const x = try gpa.alloc(f32, n * H);
+    defer gpa.free(x);
+    for (gu) |*v| v.* = 0.1 * rnd.floatNorm(f32);
+    for (dn) |*v| v.* = 0.1 * rnd.floatNorm(f32);
+    for (x) |*v| v.* = rnd.floatNorm(f32);
+    const naive = struct {
+        fn f(gu_: []const f32, dn_: []const f32, signs_: ?[]const f32, x_: []const f32, t: usize, y_: []f32) void {
+            var act: [II]f32 = undefined;
+            for (0..II) |j| {
+                var a: f32 = 0;
+                var b: f32 = 0;
+                for (0..HH) |c| {
+                    a += gu_[j * HH + c] * x_[t * HH + c];
+                    b += gu_[(II + j) * HH + c] * x_[t * HH + c];
+                }
+                act[j] = silu(a) * b;
+            }
+            if (signs_) |sg| rot.rotate(sg, &act);
+            for (0..HH) |c| {
+                var v: f32 = 0;
+                for (0..II) |j| v += dn_[c * II + j] * act[j];
+                y_[c] = v;
+            }
+        }
+        const HH = 16;
+        const II = 16;
+    };
+    const y = try gpa.alloc(f32, n * H);
+    defer gpa.free(y);
+    try forwardExpert(gpa, gu, dn, null, x, n, H, I, y);
+    var want: [H]f32 = undefined;
+    for ([_]usize{ 0, 255, 256, 299 }) |t| {
+        naive.f(gu, dn, null, x, t, &want);
+        for (want, y[t * H ..][0..H]) |wv, gv| try std.testing.expectApproxEqAbs(wv, gv, 1e-4);
+    }
+    var signs: [I]f32 = undefined;
+    rot.fillSigns(9, &signs);
+    try forwardExpert(gpa, gu, dn, &signs, x, n, H, I, y);
+    for ([_]usize{ 0, 255, 256, 299 }) |t| {
+        naive.f(gu, dn, &signs, x, t, &want);
+        for (want, y[t * H ..][0..H]) |wv, gv| try std.testing.expectApproxEqAbs(wv, gv, 1e-4);
+    }
+}
+
 test {
     _ = @import("xtune_test.zig");
 }

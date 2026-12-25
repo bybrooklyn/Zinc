@@ -202,13 +202,11 @@ pub fn decodeToF32(dtype: Dtype, raw: []const u8, out: []f32) !void {
     switch (dtype) {
         .bf16 => {
             if (raw.len != out.len * 2) return error.SizeMismatch;
-            const u16s = std.mem.bytesAsSlice(u16, raw);
-            for (u16s, 0..) |b, i| out[i] = bf16ToF32(b);
+            for (out, 0..) |*o, i| o.* = bf16ToF32(std.mem.readInt(u16, raw[i * 2 ..][0..2], .little));
         },
         .f16 => {
             if (raw.len != out.len * 2) return error.SizeMismatch;
-            const f16s = std.mem.bytesAsSlice(f16, raw);
-            for (f16s, 0..) |h, i| out[i] = @floatCast(h);
+            for (out, 0..) |*o, i| o.* = @floatCast(@as(f16, @bitCast(std.mem.readInt(u16, raw[i * 2 ..][0..2], .little))));
         },
         .f32 => {
             if (raw.len != out.len * 4) return error.SizeMismatch;
@@ -298,4 +296,121 @@ test "safetensors header: malformed offsets are rejected" {
     big[0] = '{';
     big[big.len - 1] = '}';
     try std.testing.expectError(error.InvalidSafetensors, parseHeader(std.testing.allocator, big, 8 + big.len));
+}
+
+test "safetensors header: dtype/shape/field validation" {
+    try expectBadHeader(
+        \\{"a":{"shape":[4],"data_offsets":[0,4]}}
+    , 8); // missing dtype
+    try expectBadHeader(
+        \\{"a":{"dtype":"BF16","data_offsets":[0,8]}}
+    , 8); // missing shape
+    try expectBadHeader(
+        \\{"a":{"dtype":"BF16","shape":[4]}}
+    , 8); // missing data_offsets
+    try expectBadHeader(
+        \\{"a":{"dtype":5,"shape":[4],"data_offsets":[0,8]}}
+    , 8); // dtype not a string
+    try expectBadHeader(
+        \\{"a":{"dtype":"BF16","shape":4,"data_offsets":[0,8]}}
+    , 8); // shape not an array
+    try expectBadHeader(
+        \\{"a":{"dtype":"BF16","shape":[4],"data_offsets":[0]}}
+    , 8); // offsets len != 2
+    try expectBadHeader(
+        \\{"a":{"dtype":"BF16","shape":[4],"data_offsets":[0,4,8]}}
+    , 8);
+    try expectBadHeader(
+        \\{"a":{"dtype":"XX","shape":[4],"data_offsets":[0,8]}}
+    , 8); // unknown dtype
+    try expectBadHeader(
+        \\{"a":{"dtype":"bf16","shape":[4],"data_offsets":[0,8]}}
+    , 8); // case-sensitive
+    try expectBadHeader(
+        \\{"a":{"dtype":"BF16","shape":[-1,4],"data_offsets":[0,8]}}
+    , 8); // negative dim
+    try expectBadHeader(
+        \\{"a":{"dtype":"BF16","shape":[1.5,4],"data_offsets":[0,8]}}
+    , 8); // fractional dim
+    try expectBadHeader(
+        \\{"a":{"dtype":"BF16","shape":[4],"data_offsets":[0,4]}}
+    , 8); // byte size mismatch (BF16 x4 = 8 != 4)
+    try expectBadHeader(
+        \\{"a":{"dtype":"U8","shape":[18446744073709551615,2],"data_offsets":[0,8]}}
+    , 8); // dim product overflows u64 mul -> InvalidSafetensors
+    try expectBadHeader(
+        \\[1,2]
+    , 8); // top-level not an object
+    try expectBadHeader("not json", 8);
+    try expectBadHeader("", 8);
+}
+
+test "safetensors header: gaps ok, adjacency ok, out-of-order ok, dup key rejected as overlap" {
+    const alloc = std.testing.allocator;
+    // note: std.json keeps object order; a and b entries in decreasing offset order still parse,
+    // and a gap between them is allowed; touching ranges do not overlap.
+    const json =
+        \\{"b":{"dtype":"F32","shape":[2],"data_offsets":[16,24]},"a":{"dtype":"U8","shape":[4],"data_offsets":[0,4]},"c":{"dtype":"I64","shape":[0],"data_offsets":[24,24]}}
+    ;
+    var idx = try parseHeader(alloc, json, 8 + json.len + 24);
+    defer idx.deinit();
+    try std.testing.expectEqual(@as(usize, 3), idx.entries.len);
+    try std.testing.expectEqual(@as(u64, 8 + json.len), idx.payload_offset);
+    try std.testing.expect(idx.find("missing") == null);
+    try std.testing.expectEqual(@as(usize, 2), idx.find("b").?.numElements());
+    try std.testing.expectEqual(@as(usize, 0), idx.find("c").?.numElements());
+    try std.testing.expectEqual(@as(usize, 0), idx.find("c").?.byteLen());
+    // gaps: start at 8 would overlap a's [0,4]? no - 8..16 is a gap, 16 is b's start
+    const dup =
+        \\{"a":{"dtype":"U8","shape":[4],"data_offsets":[0,4]},"a":{"dtype":"U8","shape":[2],"data_offsets":[4,6]}}
+    ;
+    try expectBadHeader(dup, 8); // duplicate key: last wins -> bytes 2 != 4
+}
+
+test "safetensors: all dtypes decode/parse/size tables" {
+    const alloc = std.testing.allocator;
+    const names = [_][]const u8{ "BF16", "F16", "F32", "F64", "I64", "I32", "U8" };
+    inline for (.{ Dtype.bf16, Dtype.f16, Dtype.f32, Dtype.f64, Dtype.i64, Dtype.i32, Dtype.u8 }, names) |dt, nm| {
+        const sz = dt.size();
+        const json = try std.fmt.allocPrint(alloc, "{{\"a\":{{\"dtype\":\"{s}\",\"shape\":[3],\"data_offsets\":[0,{d}]}}}}", .{ nm, 3 * sz });
+        defer alloc.free(json);
+        var idx = try parseHeader(alloc, json, 8 + json.len + 3 * sz);
+        defer idx.deinit();
+        try std.testing.expectEqual(dt, idx.entries[0].dtype);
+        try std.testing.expectEqual(@as(usize, 3), idx.entries[0].numElements());
+    }
+    inline for (.{ Dtype.f64, Dtype.i64, Dtype.i32, Dtype.u8 }) |dt| {
+        var out = [_]f32{ 1, 2 };
+        try std.testing.expectError(error.UnsupportedDtype, decodeToF32(dt, &.{}, &out));
+    }
+    var out2 = [_]f32{ 1, 2 };
+    try std.testing.expectError(error.SizeMismatch, decodeToF32(.bf16, &.{ 0, 0 }, &out2));
+    try std.testing.expectError(error.SizeMismatch, decodeToF32(.f16, &.{ 0, 0 }, &out2));
+    try std.testing.expectError(error.SizeMismatch, decodeToF32(.f32, &.{ 0, 0 }, &out2));
+    // zero-element decode is a no-op success for supported dtypes
+    try decodeToF32(.bf16, &.{}, &.{});
+    try decodeToF32(.f16, &.{}, &.{});
+    try decodeToF32(.f32, &.{}, &.{});
+    // f32 memcpy decode
+    var dst = [_]f32{ 0, 0 };
+    const src = [_]f32{ -3.5, 9.25 };
+    try decodeToF32(.f32, std.mem.sliceAsBytes(&src), &dst);
+    try std.testing.expectEqualSlices(f32, &src, &dst);
+    // f16 decode via std @floatCast (sign, zero, subnormal-ish 2^-14 = 0x0400)
+    var hdst: [3]f32 = @splat(0);
+    const hsrc = [_]u16{ 0x3C00, 0xC000, 0x0400 };
+    try decodeToF32(.f16, std.mem.sliceAsBytes(&hsrc), &hdst);
+    try std.testing.expectEqualSlices(f32, &.{ 1, -2, @as(f32, 0.00006103515625) }, &hdst);
+}
+
+test "bf16 round trip: exact for values representable in bf16, sign preserved" {
+    const cases = [_]f32{ 0, -0.0, 1, -1, 0.5, -0.5, 256, 2.5 };
+    // 1e30 is not bf16-exact: it round-trips within half a bf16 ulp (relative 2^-9).
+    try std.testing.expect(@abs(bf16ToF32(f32ToBf16(1e30)) - 1e30) / 1e30 < 0.002);
+    for (cases) |v| {
+        const back = bf16ToF32(f32ToBf16(v));
+        try std.testing.expectEqual(v, back);
+    }
+    try std.testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(bf16ToF32(0x8000))));
+    try std.testing.expectEqual(@as(u16, 0x8000), f32ToBf16(-0.0));
 }

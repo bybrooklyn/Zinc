@@ -444,6 +444,87 @@ fn peakOf(gpu: *Gpu) f64 {
     return info.peakGbs() orelse 0;
 }
 
+test "bytesOf prices q8 and bf16 launches by their shapes, 0 for unknown and headless keys" {
+    const expect = std.testing.expectEqual;
+    const rb = @import("../engine/mat.zig").q8RowBytes(2048);
+    try expect(@as(f64, @floatFromInt(512 * rb)), bytesOf("k_q8 512 x 2048"));
+    try expect(@as(f64, 512 * 2048 * 2), bytesOf("k_bf16 512 x 2048"));
+    try expect(@as(f64, 2 * 32 * 128 * 128 * 4), bytesOf("k_gdn_conv_head1n"));
+    try expect(@as(f64, 0), bytesOf("k_add"));
+    try expect(@as(f64, 0), bytesOf(""));
+    try expect(@as(f64, 0), bytesOf("k_q8")); // no shape to price
+    try expect(@as(f64, 0), bytesOf("k_q8 x 2048")); // rows do not parse: 0
+    try expect(@as(f64, 0), bytesOf("k_q8 512 x 0")); // zero cols: unpriced, not a free launch
+    try expect(@as(f64, 0), bytesOf("k_bf16 0 x 2048"));
+}
+
+test "bf16 and q8 builders fill their layout, zero rows in and out" {
+    const testing = std.testing;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rb = Gpu.q8RowBytes(128);
+    try testing.expectEqual(@as(usize, 144), rb); // 128 data + 4 of scales, padded to 16
+    const b = try bf16(a, 3, 5);
+    try testing.expectEqual(@as(usize, 30), b.data.len); // data is bytes: 2 per bf16
+    try testing.expectEqual(@as(usize, 3), b.rows);
+    try testing.expectEqual(@as(usize, 5), b.cols);
+    try testing.expectEqual(@as(usize, 0), (try bf16(a, 0, 5)).data.len);
+    const q = try q8(a, 2, 128);
+    try testing.expectEqual(@as(usize, 2), q.rows);
+    try testing.expectEqual(@as(usize, 128), q.cols);
+    try testing.expectEqual(@as(usize, 2 * Gpu.q8RowBytes(128)), q.data.len);
+    const sc: u16 = @bitCast(@as(f16, 0.0005));
+    for (0..2) |r| {
+        const row = q.data[r * Gpu.q8RowBytes(128) ..][0..Gpu.q8RowBytes(128)];
+        try testing.expectEqual(sc, std.mem.readInt(u16, row[128..][0..2], .little));
+        try testing.expectEqual(sc, std.mem.readInt(u16, row[130..][0..2], .little));
+        try testing.expectEqual(@as(u8, 0), row[Gpu.q8RowBytes(128) - 1]);
+    }
+    try testing.expectEqual(@as(usize, 0), (try q8(a, 0, 128)).data.len);
+}
+
+test "build makes the descriptor's per-layer shapes for any layer pattern" {
+    const testing = std.testing;
+    var m = try build(testing.allocator, 2, 1000, 5);
+    defer m.deinit();
+    try testing.expectEqual(@as(usize, 1000), m.cfg.vocab_size);
+    try testing.expectEqual(@as(usize, 2), m.layers.len);
+    const bp = m.layers[0].moe.bp orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(usize, D.experts), bp.gu.len);
+    try testing.expectEqual(@as(usize, D.experts), bp.dn.len);
+    // ncopy=5: experts share the copy e % 5
+    try testing.expectEqual(bp.gu[0].data, bp.gu[5].data);
+    try testing.expect(bp.gu[0].data != bp.gu[1].data);
+    try testing.expectEqual(@as(usize, 2 * D.moe_inter), bp.gu[1].rows);
+    try testing.expectEqual(@as(usize, D.hidden), bp.gu[1].cols);
+    try testing.expectEqual(@as(usize, D.hidden), bp.dn[1].rows);
+    try testing.expectEqual(@as(usize, D.moe_inter), bp.dn[1].cols);
+    // layer 0 is linear, layer 3 of 4 would be indexed: here layer 1 is also linear (i % 4 == 3)
+    try testing.expect(m.layers[0].kind == .linear_attention);
+    try testing.expect(m.layers[0].gdn != null and m.layers[0].attn == null);
+    try testing.expectEqual(@as(usize, D.hc * D.hidden), m.layers[0].mlp_hc.up.rows);
+    try testing.expectEqual(@as(usize, D.hc_lowrank), m.layers[0].mlp_hc.up.cols);
+    try testing.expectEqual(@as(usize, D.hc_lowrank), m.layers[0].mlp_hc.down.rows);
+    try testing.expectEqual(@as(usize, D.experts), m.layers[0].moe.router.rows);
+    try testing.expectEqual(@as(usize, 2 * D.k_heads * D.k_dim + D.v_heads * D.v_dim), m.layers[0].gdn.?.qkv.rows);
+}
+
+test "build with four layers puts indexed attention at index 3, mixer has no inject" {
+    const testing = std.testing;
+    var m = try build(testing.allocator, 4, 1000, 1);
+    defer m.deinit();
+    try testing.expect(m.layers[3].kind == .indexed_attention);
+    try testing.expect(m.layers[3].attn != null and m.layers[3].gdn == null);
+    try testing.expect(m.layers[2].kind == .linear_attention);
+    try testing.expect(m.mixer.inject == null);
+    try testing.expect(m.layers[0].attn_hc.inject != null);
+    try testing.expectEqual(@as(usize, 2 * D.q_heads * D.head_dim), m.layers[3].attn.?.q.rows); // q and its gate
+    try testing.expectEqual(@as(usize, 1000), m.lm_head.rows);
+    try testing.expectEqual(@as(usize, D.hidden), m.lm_head.cols);
+    try testing.expectEqual(@as(usize, 32), m.inv_freq.len);
+}
+
 /// Weight (and GDN state) bytes a launch reads, from its profile key; 0 if unknown.
 fn bytesOf(k: []const u8) f64 {
     var it = std.mem.tokenizeAny(u8, k, " x");

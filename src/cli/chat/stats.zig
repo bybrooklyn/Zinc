@@ -104,6 +104,45 @@ test "the stats line drops detail to fit" {
     try std.testing.expect(text.width(line(&buf, s, 20)) <= 20);
 }
 
+test "flag precedence, saturating prompt, and tiny widths" {
+    var buf: [256]u8 = undefined;
+    const base: Stats = .{ .tokens = 10, .prompt = 40, .reused = 10, .decode_ns = 1_000_000_000, .context = 50, .limit = 4096 };
+    // stopped beats context-full beats cut beats answered-now beats thinking-capped
+    var s = base;
+    s.interrupted = true;
+    s.context_full = true;
+    s.truncated = true;
+    s.answered_now = true;
+    s.think_cut = true;
+    const all = line(&buf, s, 200);
+    try std.testing.expect(std.mem.indexOf(u8, all, "stopped") != null);
+    try std.testing.expect(std.mem.indexOf(u8, all, "cut") == null);
+    s.interrupted = false;
+    const full = line(&buf, s, 200);
+    try std.testing.expect(std.mem.indexOf(u8, full, "cut: context full") != null);
+    s.context_full = false;
+    const cut = line(&buf, s, 200);
+    try std.testing.expect(std.mem.endsWith(u8, cut, "cut"));
+    s.truncated = false;
+    try std.testing.expect(std.mem.endsWith(u8, line(&buf, s, 200), "answered now"));
+    s.answered_now = false;
+    try std.testing.expect(std.mem.endsWith(u8, line(&buf, s, 200), "thinking capped"));
+    // reused past prompt saturates at 0 new tokens instead of underflowing
+    var odd = base;
+    odd.prompt = 5;
+    odd.reused = 100;
+    try std.testing.expect(std.mem.indexOf(u8, line(&buf, odd, 200), "prompt     0 (+100 cached)") != null);
+    // zero and one-column widths
+    try std.testing.expectEqualStrings("", line(&buf, base, 0));
+    try std.testing.expect(text.width(line(&buf, base, 1)) <= 1);
+    // count edges around the K boundaries
+    var b: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("0", count(&b, 0));
+    try std.testing.expectEqualStrings("1023", count(&b, 1023));
+    try std.testing.expectEqualStrings("1K", count(&b, 1024));
+    try std.testing.expectEqualStrings("10K", count(&b, 10 * 1024));
+}
+
 // ZINC_UI_DEMO=1: the stats line after replies (stderr, between markers).
 test "demo: chat stats lines" {
     if (debug_env.uiDemo() == null) return;

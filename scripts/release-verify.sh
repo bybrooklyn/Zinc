@@ -10,7 +10,8 @@ fail() { echo "release-verify: $*" >&2; exit 1; }
 usage() { echo "usage: $0 check-tag <tag> <zon> | check-assets <dir> | check-version <tag> <binary>" >&2; exit 2; }
 
 zon_version() {
-  sed -n 's/.*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n1
+  # first .version wins (a dependency could carry its own, later on the same line)
+  grep -o '\.version[[:space:]]*=[[:space:]]*"[^"]*"' "$1" | head -n1 | sed 's/.*"\([^"]*\)"/\1/'
 }
 
 case "${1:-}" in

@@ -26,6 +26,8 @@ def ranges(first_letter):
         elif start is not None:
             out.append((start, cp - 1))
             start = None
+    if start is not None:  # category still open at the last codepoint: close it there
+        out.append((start, 0x10FFFF))
     return out
 
 

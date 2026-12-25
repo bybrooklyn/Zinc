@@ -345,3 +345,288 @@ test "the zen5 table is not offered when targeting Windows (its .S files are dro
     var buf: [5]*const kern.Table = undefined;
     for (kern.available(&buf)) |x| if (x.isa == .zen5) try t.expect(kern.x86.zen5Offered());
 }
+
+// Rows 1..9 (one tile) and 31..33 (the 32-row fast-path boundary) for every kind: the
+// masked tail stores must hit exactly rows and nothing past, bit for bit vs the oracle.
+test "every table: rows 1..9 and 31..33 equal the oracle, nothing past the rows" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(41);
+    const rnd = prng.random();
+    var buf: [5]*const kern.Table = undefined;
+    const tables = kern.available(&buf);
+    const cols = 256;
+    const aq = try a.alignedAlloc(i8, .@"64", cols);
+    for (aq, 0..) |*v, i| v.* = if (i % 2 == 0) 127 else -127;
+    const sum = try a.alloc(i32, cols / 64);
+    const sc = try a.alloc(f32, cols / 64);
+    for (sum, sc, 0..) |*s, *c, g| {
+        s.* = 0;
+        for (aq[g * 64 ..][0..64]) |v| s.* += v;
+        c.* = 0.01 + 0.001 * @as(f32, @floatFromInt(g));
+    }
+    const guard: u32 = 0x7fc0dead;
+    for ([_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 31, 32, 33 }) |rows| {
+        for (Kind.all ++ [_]Kind{.tcq3}) |kd| {
+            const nrt = (rows + 7) / 8;
+            const ng = cols / 128;
+            const data = try a.alignedAlloc(u8, .@"64", nrt * ng * kd.tileBytes() + 64);
+            rnd.bytes(data);
+            const scl = try a.alloc(u16, nrt * ng * 8);
+            for (scl) |*s| s.* = @bitCast(@as(f16, @floatCast((rnd.float(f32) - 0.3) * 0.03)));
+            var m = xmat.XMat.init(kd, rows, cols, data.ptr, scl.ptr);
+            var table: xmat.TcqTable = undefined;
+            rnd.bytes(&table);
+            if (kd == .tcq3) m.table = &table;
+            var want: [40]f32 = undefined;
+            gemv(&kern.scalar, &m, aq.ptr, sum.ptr, sc.ptr, &want);
+            for (tables) |k| {
+                var got: [40]u32 = @splat(guard);
+                gemv(k, &m, aq.ptr, sum.ptr, sc.ptr, @ptrCast(&got));
+                same(want[0..rows], @ptrCast(got[0..rows])) catch |e| {
+                    std.debug.print("rows-tail {s} {s} rows {d}\n", .{ @tagName(k.isa), @tagName(kd), rows });
+                    return e;
+                };
+                for (got[rows..]) |g| try t.expectEqual(guard, g);
+            }
+        }
+    }
+}
+
+test "every table: zero groups gives +0 rows, zero rows writes nothing" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(42);
+    const rnd = prng.random();
+    var buf: [5]*const kern.Table = undefined;
+    const tables = kern.available(&buf);
+    const aq = try a.alignedAlloc(i8, .@"64", 256);
+    for (aq, 0..) |*v, i| v.* = @intCast(@as(i32, @intCast(i % 255)) - 127);
+    const sum = [4]i32{ 3, -4, 5, -6 };
+    const sc = [4]f32{ 0.5, 0.25, 2, 1 };
+    const guard: u32 = 0x7fc0dead;
+    for (Kind.all ++ [_]Kind{.tcq3}) |kd| {
+        var table: xmat.TcqTable = undefined;
+        rnd.bytes(&table);
+        // n_groups = 0: no group contributes, every row is +0.0 whatever the bytes/scales
+        for ([_]usize{ 1, 5, 8, 13 }) |rows| {
+            const data = try a.alignedAlloc(u8, .@"64", 64);
+            rnd.bytes(data);
+            const scl = try a.alloc(u16, 8);
+            for (scl) |*s| s.* = @bitCast(@as(f16, @floatCast(rnd.float(f32) * 0.03)));
+            var m = xmat.XMat.init(kd, rows, 0, data.ptr, scl.ptr);
+            if (kd == .tcq3) m.table = &table;
+            var want: [16]f32 = undefined;
+            gemv(&kern.scalar, &m, aq.ptr, &sum, &sc, &want);
+            for (tables) |k| {
+                var got: [16]u32 = @splat(guard);
+                gemv(k, &m, aq.ptr, &sum, &sc, @ptrCast(&got));
+                try same(want[0..rows], @ptrCast(got[0..rows]));
+                for (got[0..rows]) |g| try t.expectEqual(@as(u32, 0), g);
+                for (got[rows..]) |g| try t.expectEqual(guard, g);
+            }
+            // batched form of the same empty matrix (where the table has one)
+            var ap = [2][*]const i8{ aq.ptr, aq.ptr };
+            var sp = [2][*]const i32{ &sum, &sum };
+            var cp = [2][*]const f32{ &sc, &sc };
+            for (tables) |k| {
+                var g0: [16]u32 = @splat(guard);
+                var g1: [16]u32 = @splat(guard);
+                var yp = [2][*]f32{ @ptrCast(&g0), @ptrCast(&g1) };
+                if (!gemm(k, &m, 2, &ap, &sp, &cp, &yp)) continue;
+                for (g0[0..rows]) |g| try t.expectEqual(@as(u32, 0), g);
+                for (g1[0..rows]) |g| try t.expectEqual(@as(u32, 0), g);
+                for (g0[rows..]) |g| try t.expectEqual(guard, g);
+                for (g1[rows..]) |g| try t.expectEqual(guard, g);
+            }
+            _ = &ap;
+        }
+        // rows = 0 (n_row_tiles = 0): not one float written, every table
+        const data = try a.alignedAlloc(u8, .@"64", 64);
+        const scl = try a.alloc(u16, 16);
+        var m = xmat.XMat.init(kd, 0, 256, data.ptr, scl.ptr);
+        if (kd == .tcq3) m.table = &table;
+        for (tables) |k| {
+            var got: [8]u32 = @splat(guard);
+            gemv(k, &m, aq.ptr, &sum, &sc, @ptrCast(&got));
+            for (got) |g| try t.expectEqual(guard, g);
+        }
+    }
+}
+
+test "every table: zero activations quantize and gemv to +0 rows" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(43);
+    const rnd = prng.random();
+    var buf: [5]*const kern.Table = undefined;
+    const tables = kern.available(&buf);
+    const rows, const cols = .{ 13, 256 };
+    const x = try a.alloc(f32, cols);
+    @memset(x, 0);
+    const aq = try a.alignedAlloc(i8, .@"64", cols);
+    const sum = try a.alloc(i32, cols / 64);
+    const sc = try a.alloc(f32, cols / 64);
+    kern.scalar.act(x.ptr, cols, aq.ptr, sum.ptr, sc.ptr);
+    for (aq) |v| try t.expectEqual(@as(i8, 0), v);
+    for (sum) |v| try t.expectEqual(@as(i32, 0), v);
+    for (sc) |v| try t.expectEqual(@as(u32, 0), @as(u32, @bitCast(v)));
+    const guard: u32 = 0x7fc0dead;
+    for (Kind.all ++ [_]Kind{.tcq3}) |kd| {
+        const nrt = (rows + 7) / 8;
+        const ng = cols / 128;
+        const data = try a.alignedAlloc(u8, .@"64", nrt * ng * kd.tileBytes() + 64);
+        rnd.bytes(data);
+        const scl = try a.alloc(u16, nrt * ng * 8);
+        for (scl) |*s| s.* = @bitCast(@as(f16, @floatCast(rnd.float(f32) * 0.03))); // >= 0 scales
+        var m = xmat.XMat.init(kd, rows, cols, data.ptr, scl.ptr);
+        var table: xmat.TcqTable = undefined;
+        rnd.bytes(&table);
+        if (kd == .tcq3) m.table = &table;
+        for (tables) |k| {
+            var got: [16]u32 = @splat(guard);
+            gemv(k, &m, aq.ptr, sum.ptr, sc.ptr, @ptrCast(&got));
+            for (got[0..rows]) |g| try t.expectEqual(@as(u32, 0), g);
+            for (got[rows..]) |g| try t.expectEqual(guard, g);
+        }
+    }
+}
+
+// Every code at its top (0xff bytes: Q8 255, Q4 nibble 15, BP/Tcq max state) against
+// activations at +-127: the dpbusd corner the random tests only approach.
+test "every table: all-max and all-min codes at +-127 activations equal the oracle" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(44);
+    const rnd = prng.random();
+    var buf: [5]*const kern.Table = undefined;
+    const tables = kern.available(&buf);
+    const rows, const cols = .{ 13, 256 };
+    const aq = try a.alignedAlloc(i8, .@"64", cols);
+    const sum = try a.alloc(i32, cols / 64);
+    const sc = try a.alloc(f32, cols / 64);
+    const guard: u32 = 0x7fc0dead;
+    for (0..4) |case| {
+        const aval: i8 = if (case % 2 == 0) 127 else -127;
+        @memset(aq, aval);
+        for (sum, sc, 0..) |*s, *c, g| {
+            s.* = @as(i32, aval) * 64;
+            c.* = 0.01 + 0.001 * @as(f32, @floatFromInt(g));
+        }
+        for (Kind.all ++ [_]Kind{.tcq3}) |kd| {
+            const nrt = (rows + 7) / 8;
+            const ng = cols / 128;
+            const data = try a.alignedAlloc(u8, .@"64", nrt * ng * kd.tileBytes() + 64);
+            @memset(data, if (case < 2) @as(u8, 0xff) else 0);
+            const scl = try a.alloc(u16, nrt * ng * 8);
+            for (scl) |*s| s.* = @bitCast(@as(f16, @floatCast(rnd.float(f32) * 0.03)));
+            var m = xmat.XMat.init(kd, rows, cols, data.ptr, scl.ptr);
+            var table: xmat.TcqTable = undefined;
+            rnd.bytes(&table);
+            if (kd == .tcq3) m.table = &table;
+            var want: [16]f32 = undefined;
+            gemv(&kern.scalar, &m, aq.ptr, sum.ptr, sc.ptr, &want);
+            for (tables) |k| {
+                var got: [16]u32 = @splat(guard);
+                gemv(k, &m, aq.ptr, sum.ptr, sc.ptr, @ptrCast(&got));
+                same(want[0..rows], @ptrCast(got[0..rows])) catch |e| {
+                    std.debug.print("extremes {s} {s} case {d}\n", .{ @tagName(k.isa), @tagName(kd), case });
+                    return e;
+                };
+                for (got[rows..]) |g| try t.expectEqual(guard, g);
+            }
+        }
+    }
+}
+
+test "activation quantization: odd cols 0,1,17,63,65,129,255,1025 bit-exact every table" {
+    var prng = std.Random.DefaultPrng.init(45);
+    const rnd = prng.random();
+    var buf: [5]*const kern.Table = undefined;
+    const tables = kern.available(&buf);
+    var x: [2048]f32 = undefined;
+    for (&x) |*v| v.* = rnd.floatNorm(f32) * 3;
+    for ([_]usize{ 0, 1, 17, 63, 65, 129, 255, 1025 }) |cols| {
+        if (cols > 0) {
+            x[0] = 37.5;
+            x[cols - 1] = -37.5;
+        }
+        const na = 2 * ((cols + 127) / 128);
+        var aq0: [2048]i8 = undefined;
+        var s0: [32]i32 = undefined;
+        var c0: [32]f32 = undefined;
+        kern.scalar.act(&x, cols, &aq0, &s0, &c0);
+        for (tables) |k| {
+            var aq: [2048]i8 = @splat(0x55);
+            var s: [32]i32 = @splat(999);
+            var c: [32]f32 = @splat(std.math.nan(f32));
+            k.act(&x, cols, &aq, &s, &c);
+            try t.expectEqualSlices(i8, aq0[0 .. na * 64], aq[0 .. na * 64]);
+            try t.expectEqualSlices(i32, s0[0..na], s[0..na]);
+            try t.expectEqualSlices(u32, @ptrCast(c0[0..na]), @ptrCast(c[0..na]));
+            if (cols == 0) { // nothing written at all
+                try t.expectEqual(@as(i8, 0x55), aq[0]);
+                try t.expectEqual(@as(i32, 999), s[0]);
+            }
+        }
+    }
+}
+
+test "every table: gemm with nt=0 writes nothing" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(46);
+    const rnd = prng.random();
+    var buf: [5]*const kern.Table = undefined;
+    const tables = kern.available(&buf);
+    const rows, const cols = .{ 13, 256 };
+    const aq = try a.alignedAlloc(i8, .@"64", cols);
+    for (aq) |*v| v.* = rnd.intRangeAtMost(i8, -127, 127);
+    const sum = [4]i32{ 1, -2, 3, 0 };
+    const sc = [4]f32{ 1, 0.5, 0.25, 2 };
+    const guard: u32 = 0x7fc0dead;
+    var ap = [1][*]const i8{aq.ptr};
+    var sp = [1][*]const i32{&sum};
+    var cp = [1][*]const f32{&sc};
+    for (Kind.all ++ [_]Kind{.tcq3}) |kd| {
+        const nrt = (rows + 7) / 8;
+        const ng = cols / 128;
+        const data = try a.alignedAlloc(u8, .@"64", nrt * ng * kd.tileBytes() + 64);
+        rnd.bytes(data);
+        const scl = try a.alloc(u16, nrt * ng * 8);
+        for (scl) |*s| s.* = @bitCast(@as(f16, 0.03));
+        var m = xmat.XMat.init(kd, rows, cols, data.ptr, scl.ptr);
+        var table: xmat.TcqTable = undefined;
+        rnd.bytes(&table);
+        if (kd == .tcq3) m.table = &table;
+        for (tables) |k| {
+            var got: [32]u32 = @splat(guard);
+            var yp = [1][*]f32{@ptrCast(&got)};
+            if (!gemm(k, &m, 0, &ap, &sp, &cp, &yp)) continue;
+            for (got) |g| try t.expectEqual(guard, g);
+        }
+    }
+    _ = &ap;
+}
+
+// (audit-isa) one AVX-512 feature short must not pick the x86 table; neither set falls
+// back to it (its gemvs are the oracles there) rather than to no table at all.
+test "audit-isa: partial AVX-512 picks avx2, neither set falls back to the x86 table" {
+    if (@import("builtin").cpu.arch != .x86_64) return @import("../testkit.zig").skip("x86 only", .{});
+    var f = @import("builtin").cpu.features;
+    for ([_]std.Target.x86.Feature{ .avx2, .f16c, .ssse3 }) |feat| f.addFeature(@backingInt(feat));
+    f.removeFeature(@backingInt(std.Target.x86.Feature.gfni));
+    try t.expect(kern.x86.pickForTest(f).?.isa == .avx2);
+    var g = @import("builtin").cpu.features;
+    for ([_]std.Target.x86.Feature{ .avx2, .f16c, .ssse3 }) |feat| g.addFeature(@backingInt(feat));
+    g.removeFeature(@backingInt(std.Target.x86.Feature.avx512f));
+    try t.expect(kern.x86.pickForTest(g).?.isa == .avx2);
+    var h = @import("builtin").cpu.features;
+    for ([_]std.Target.x86.Feature{ .avx512f, .avx512bw, .avx512vnni, .gfni, .avx512vbmi, .avx2, .f16c, .ssse3 }) |feat| h.removeFeature(@backingInt(feat));
+    try t.expect(kern.x86.pickForTest(h).?.isa == .x86);
+}

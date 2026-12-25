@@ -209,3 +209,51 @@ test "default table: graphics (G) users named, own excluded, merged with compute
     };
     try std.testing.expectEqual(@as(u64, 1127), d_mib);
 }
+
+test "parseSmi/parseDefaultTable: empty, malformed and overflow lines skipped" {
+    const a = std.testing.allocator;
+    try std.testing.expectEqual(@as(usize, 0), (try parseSmi(a, "", 9)).len);
+    try std.testing.expectEqual(@as(usize, 0), (try parseDefaultTable(a, "", 9)).len);
+    const us = try parseSmi(a, "\n12\n12, x\n99999999999999999999, 5\n7, 99999999999999999999\n-1, 5\n8, 256MiB\n9\t300\n10, 0\n11, 257\n", 99);
+    defer a.free(us);
+    try std.testing.expectEqual(@as(usize, 2), us.len);
+    try std.testing.expectEqual(@as(u32, 9), us[0].pid);
+    try std.testing.expectEqual(@as(u64, 300), us[0].mib);
+    try std.testing.expectEqual(@as(u32, 11), us[1].pid);
+    const dt = try parseDefaultTable(a, "no pipes 1234 G /x 999MiB\n" ++
+        "| short |\n" ++
+        "| 0 N/A N/A 42 G /x 0MiB |\n" ++
+        "| 0 N/A N/A 43 G /x N/A |\n" ++
+        "| 0 N/A N/A 44 G /x 512MiB |\n" ++
+        "| 0 N/A N/A 45 G /x 512 |\n" ++
+        "| 0 N/A N/A 46 G /x 640MB |\n" ++
+        "| 0 N/A N/A 47 G a b c d e f g h i j k 777MiB |\n", 44);
+    defer a.free(dt);
+    try std.testing.expectEqual(@as(usize, 3), dt.len);
+    try std.testing.expectEqual(@as(u32, 45), dt[0].pid);
+    try std.testing.expectEqual(@as(u64, 512), dt[0].mib);
+    try std.testing.expectEqual(@as(u32, 46), dt[1].pid);
+    try std.testing.expectEqual(@as(u64, 640), dt[1].mib);
+    try std.testing.expectEqual(@as(u32, 47), dt[2].pid);
+    try std.testing.expectEqual(@as(u64, 777), dt[2].mib);
+}
+
+test "mergeUsers/appendUser: empty starts, duplicates in extra keep max MiB" {
+    const a = std.testing.allocator;
+    const merged = try mergeUsers(a, &.{}, &.{
+        .{ .pid = 7, .mib = 100, .name = "" },
+        .{ .pid = 7, .mib = 300, .name = "" },
+        .{ .pid = 8, .mib = 50, .name = "" },
+    });
+    defer a.free(merged);
+    try std.testing.expectEqual(@as(usize, 2), merged.len);
+    try std.testing.expectEqual(@as(u64, 300), merged[0].mib);
+    try std.testing.expectEqual(@as(u64, 50), merged[1].mib);
+    const none = try mergeUsers(a, &.{}, &.{});
+    try std.testing.expectEqual(@as(usize, 0), none.len);
+    // appending frees the old slice (the testing allocator fails the test on a leak)
+    const out = try appendUser(a, try parseSmi(a, "5, 260\n", 9), .{ .pid = 6, .mib = 260, .name = "" });
+    defer a.free(out);
+    try std.testing.expectEqual(@as(usize, 2), out.len);
+    try std.testing.expectEqual(@as(u32, 6), out[1].pid);
+}

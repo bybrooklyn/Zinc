@@ -1083,6 +1083,88 @@ test "wantsStream reads the top-level stream field only" {
     try std.testing.expect(!wantsStream(a, head ++ "not json \"stream\":true"));
 }
 
+test "parseContentLength: absent, empty, agreeing repeats, overflow is distinct" {
+    try std.testing.expectEqual(@as(usize, 0), try parseContentLength("GET / HTTP/1.1\r\nHost: x\r\n\r\n"));
+    try std.testing.expectEqual(@as(usize, 0), try parseContentLength(""));
+    try std.testing.expectEqual(@as(usize, 5), try parseContentLength("POST / HTTP/1.1\r\nContent-Length: 0005")); // leading zeros, no trailing CRLF
+    try std.testing.expectEqual(@as(usize, 42), try parseContentLength("POST / HTTP/1.1\r\ncontent-length:\t 42 \t\r\n\r\n"));
+    try std.testing.expectEqual(@as(usize, 5), try parseContentLength("POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 05\r\n\r\n")); // repeats that numerically agree
+    try std.testing.expectEqual(@as(usize, 0), try parseContentLength("POST / HTTP/1.1\r\nX: Content-Length: 9\r\n\r\n")); // first colon ends the name
+    for ([_][]const u8{ "Content-Length:\r\n", "Content-Length:  \t\r\n", "Content-Length: -1\r\n", "Content-Length: 1.0\r\n", "Content-Length: 1 0\r\n", "Content-Length: 5x\r\n" }) |h| {
+        const req = try std.mem.concat(std.testing.allocator, u8, &.{ "POST / HTTP/1.1\r\n", h, "\r\n" });
+        defer std.testing.allocator.free(req);
+        try std.testing.expectError(error.BadLength, parseContentLength(req));
+    }
+    try std.testing.expectError(error.BadLength, parseContentLength("POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n"));
+    try std.testing.expectError(error.TooLarge, parseContentLength("POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\n"));
+    var buf: [32]u8 = undefined;
+    const max = try std.fmt.bufPrint(&buf, "{d}", .{std.math.maxInt(usize)});
+    const max_req = try std.mem.concat(std.testing.allocator, u8, &.{ "POST / HTTP/1.1\r\nContent-Length: ", max, "\r\n\r\n" });
+    defer std.testing.allocator.free(max_req);
+    try std.testing.expectEqual(std.math.maxInt(usize), try parseContentLength(max_req));
+}
+
+test "hasHeader and headerValueIs: any case, trimmed, exact value, request line skipped" {
+    const hdrs = "POST /x HTTP/1.1\r\nHost: localhost\r\ncontent-length : 5\r\nX-Custom:\tVal\r\nExpect: 1\r\nExpect: 100-continue\r\nX-Time: 12:30\r\n\r\n";
+    try std.testing.expect(hasHeader(hdrs, "Content-Length"));
+    try std.testing.expect(hasHeader(hdrs, "x-custom"));
+    try std.testing.expect(!hasHeader(hdrs, "Content")); // a prefix is not the header
+    try std.testing.expect(!hasHeader(hdrs, "Missing"));
+    try std.testing.expect(!hasHeader("X-Custom: v HTTP/1.1\r\nHost: x\r\n", "X-Custom")); // first line is the request line
+    try std.testing.expect(!hasHeader("GET / HTTP/1.1\r\nGarbageLine\r\n", "GarbageLine")); // no colon
+    try std.testing.expect(!hasHeader("", "Host"));
+    try std.testing.expect(headerValueIs(hdrs, "x-custom", "val"));
+    try std.testing.expect(headerValueIs(hdrs, "Expect", "100-Continue")); // second occurrence matches
+    try std.testing.expect(headerValueIs(hdrs, "X-Time", "12:30")); // colons after the first are value
+    try std.testing.expect(!headerValueIs(hdrs, "X-Custom", "Va"));
+    try std.testing.expect(!headerValueIs(hdrs, "X-Custom", "Valx"));
+    try std.testing.expect(headerValueIs("GET / HTTP/1.1\r\nX-Custom: Val", "X-Custom", "Val")); // no trailing CRLF
+}
+
+fn escapedForTest(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    try appendJsonEscaped(alloc, &out, s);
+    return alloc.dupe(u8, out.items);
+}
+
+test "appendJsonEscaped: escapes, valid UTF-8 passes, invalid bytes become U+FFFD, round-trips" {
+    const a = std.testing.allocator;
+    const cases = [_][2][]const u8{
+        .{ "", "" },
+        .{ "plain", "plain" },
+        .{ "\"\\\n\r\t", "\\\"\\\\\\n\\r\\t" },
+        .{ "\x00\x01\x08\x0c\x1f\x7f", "\\u0000\\u0001\\u0008\\u000c\\u001f\x7f" },
+        .{ "\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80", "\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80" }, // é € 😀 pass through
+        .{ "\xff", "\\ufffd" },
+        .{ "\x80\x80", "\\ufffd\\ufffd" }, // stray continuations, one replacement each
+        .{ "\xe2\x82", "\\ufffd\\ufffd" }, // truncated sequence at the end
+        .{ "\xc3(", "\\ufffd(" }, // bad continuation: only the lead byte is replaced
+        .{ "\xc0\x80", "\\ufffd\\ufffd" }, // overlong encoding is invalid
+    };
+    for (cases) |c| {
+        const got = try escapedForTest(a, c[0]);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(c[1], got);
+    }
+    // appends to what is already there
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    try out.appendSlice(a, "<<");
+    try appendJsonEscaped(a, &out, "a\"b");
+    try std.testing.expectEqualStrings("<<a\\\"b", out.items);
+    // round trip: quoting the escaped form parses back to the original (valid UTF-8 inputs)
+    for ([_][]const u8{ "", "a\"b\\c\nd\x01\x1f", "h\xc3\xa9llo \xe2\x82\xac \xf0\x9f\x98\x80" }) |orig| {
+        const esc = try escapedForTest(a, orig);
+        defer a.free(esc);
+        const quoted = try std.mem.concat(a, u8, &.{ "\"", esc, "\"" });
+        defer a.free(quoted);
+        var parsed = try std.json.parseFromSlice(std.json.Value, a, quoted, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqualStrings(orig, parsed.value.string);
+    }
+}
+
 const sampler = @import("../tok/sampler.zig");
 const reqlog = @import("reqlog.zig");
 const fallbacks = @import("fallbacks.zig");
@@ -4068,6 +4150,25 @@ test "a JSON body nested past 256 levels is a 400, not a stack overflow" {
     try std.testing.expect(!tooDeep(open[0..256] ++ close[0..256]));
 }
 
+test "jsonShape: the value budget, string escapes, unbalanced closers; maxValues import allowance" {
+    try std.testing.expectEqual(.ok, jsonShape("", 0));
+    try std.testing.expectEqual(.ok, jsonShape("[1,2,3]", 3)); // 1 opener + 2 commas
+    try std.testing.expectEqual(.many, jsonShape("[1,2,3]", 2));
+    try std.testing.expectEqual(.ok, jsonShape("{\"a\":1,\"b\":2}", 2));
+    try std.testing.expectEqual(.many, jsonShape("{\"a\":1,\"b\":2}", 1));
+    try std.testing.expectEqual(.ok, jsonShape("\"[,,{{\"", 0)); // brackets/commas in a string cost nothing
+    try std.testing.expectEqual(.ok, jsonShape("\"a\\\"[[[\"", 0)); // an escaped quote does not end the string
+    try std.testing.expectEqual(.many, jsonShape("\"a\\\\\"[", 0)); // an escaped backslash does: the quote ends it, [ counts
+    try std.testing.expectEqual(.ok, jsonShape("]]]}}", 0)); // closers saturate at depth 0, never deep
+    try std.testing.expectEqual(.ok, jsonShape("\"[[[", 0)); // unterminated string: still inside it
+    const open257: [257]u8 = @splat('[');
+    try std.testing.expectEqual(.deep, jsonShape(&open257, std.math.maxInt(usize)));
+    try std.testing.expectEqual(@as(usize, 1 << 18), maxValues("POST /tokenize HTTP/1.1\r\n\r\n"));
+    try std.testing.expectEqual(@as(usize, 1 << 21), maxValues("POST /zinc/conversations/import HTTP/1.1\r\n\r\n"));
+    try std.testing.expectEqual(@as(usize, 1 << 21), maxValues("POST /zinc/conversations/import?x=1 HTTP/1.1\r\n\r\n"));
+    try std.testing.expectEqual(@as(usize, 1 << 18), maxValues("POST /zinc/conversations/importx HTTP/1.1\r\n\r\n"));
+}
+
 test "Content-Length: overflow is 413, garbage or conflicting values are 400" {
     const get = "GET /health HTTP/1.1\r\nHost: localhost\r\n";
     try expectConnection(.{}, get ++ "Content-Length: 0\r\n\r\n", "200 OK");
@@ -4473,6 +4574,109 @@ test "sampling settings do not carry over between requests" {
     try std.testing.expectEqual(@as(f32, 0.3), h.temperature);
     try std.testing.expectEqual(@as(f32, 0), h.presence_penalty);
     try std.testing.expectEqual(@as(u32, 20), h.top_k);
+}
+
+fn paramErrOf(alloc: std.mem.Allocator, body: []const u8) ?anyerror {
+    var parsed = std.json.parseFromSlice(std.json.Value, alloc, body, .{}) catch return null;
+    defer parsed.deinit();
+    return paramError(if (parsed.value == .object) parsed.value.object else null);
+}
+
+test "paramError: n, max-token fields, and every sampling field's type" {
+    const a = std.testing.allocator;
+    try std.testing.expect(paramError(null) == null);
+    for ([_][]const u8{
+        "{}",                           "null", // not an object reads as no fields
+        "{\"n\":1}",                    "{\"n\":null}",
+        "{\"max_tokens\":-1}",          "{\"max_tokens\":1}",
+        "{\"max_tokens\":null}",        "{\"max_completion_tokens\":5}",
+        "{\"max_output_tokens\":-1}",   "{\"temperature\":0.7}",
+        "{\"temperature\":2}",          "{\"temperature\":null}",
+        "{\"top_p\":1}",                "{\"top_p\":null}",
+        "{\"min_p\":0.1}",              "{\"presence_penalty\":-2}",
+        "{\"frequency_penalty\":null}", "{\"repetition_penalty\":1.5}",
+        "{\"top_k\":0}",                "{\"top_k\":20}",
+        "{\"seed\":-1}",                "{\"seed\":42}",
+        "{\"n_predict\":0}",
+    }) |body| try std.testing.expect(paramErrOf(a, body) == null);
+    const bad = [_]struct { []const u8, anyerror }{
+        .{ "{\"n\":2}", error.UnsupportedN },
+        .{ "{\"n\":1.0}", error.UnsupportedN },
+        .{ "{\"n\":\"1\"}", error.UnsupportedN },
+        .{ "{\"max_tokens\":0}", error.InvalidMaxTokens },
+        .{ "{\"max_tokens\":-2}", error.InvalidMaxTokens },
+        .{ "{\"max_tokens\":1.5}", error.InvalidMaxTokens },
+        .{ "{\"max_completion_tokens\":0}", error.InvalidMaxTokens },
+        .{ "{\"max_output_tokens\":\"5\"}", error.InvalidMaxTokens },
+        .{ "{\"temperature\":\"hot\"}", error.InvalidSampling },
+        .{ "{\"top_p\":true}", error.InvalidSampling },
+        .{ "{\"min_p\":\"x\"}", error.InvalidSampling },
+        .{ "{\"presence_penalty\":false}", error.InvalidSampling },
+        .{ "{\"frequency_penalty\":{}}", error.InvalidSampling },
+        .{ "{\"repetition_penalty\":\"x\"}", error.InvalidSampling },
+        .{ "{\"top_k\":1.5}", error.InvalidSampling },
+        .{ "{\"seed\":1.5}", error.InvalidSampling },
+        .{ "{\"seed\":\"5\"}", error.InvalidSampling },
+    };
+    for (bad) |c| {
+        const got = paramErrOf(a, c[0]);
+        try std.testing.expect(got != null and got.? == c[1]);
+    }
+}
+
+test "genParams: sampling clamps and given bits, top_k cap, seed bitcast, max-token precedence" {
+    const a = std.testing.allocator;
+    const d: sampler.SampleParams = .{ .temperature = 0.7, .top_p = 0.8, .top_k = 20, .repetition_penalty = 1.0 };
+    const g = struct {
+        fn of(alloc: std.mem.Allocator, body: []const u8, def: sampler.SampleParams) ReqGenParams {
+            return parseGenParams(alloc, body, 256, def);
+        }
+    }.of;
+    // clamps (integers and floats alike); a mistyped later field is ignored, not clamped into place
+    try std.testing.expectEqual(@as(f32, 2.0), g(a, "{\"temperature\":99}", d).sample.temperature);
+    try std.testing.expectEqual(@as(f32, 0), g(a, "{\"temperature\":-3}", d).sample.temperature);
+    try std.testing.expectEqual(@as(f32, 0.05), g(a, "{\"top_p\":0}", d).sample.top_p);
+    try std.testing.expectEqual(@as(f32, 1.0), g(a, "{\"top_p\":7}", d).sample.top_p);
+    try std.testing.expectEqual(@as(f32, 0), g(a, "{\"temperature\":\"hot\"}", d).sample.temperature);
+    try std.testing.expectEqual(@as(f32, 0), g(a, "{\"min_p\":-1}", d).sample.min_p);
+    try std.testing.expectEqual(@as(f32, 1.0), g(a, "{\"min_p\":2}", d).sample.min_p);
+    try std.testing.expectEqual(@as(f32, 2.0), g(a, "{\"presence_penalty\":99}", d).sample.presence_penalty);
+    try std.testing.expectEqual(@as(f32, -2.0), g(a, "{\"frequency_penalty\":-99}", d).sample.frequency_penalty);
+    try std.testing.expectEqual(@as(f32, 2.0), g(a, "{\"repetition_penalty\":99}", d).sample.repetition_penalty);
+    try std.testing.expectEqual(@as(f32, 0), g(a, "{\"repetition_penalty\":-1}", d).sample.repetition_penalty);
+    // given bits follow what was actually taken, and only that
+    const one = g(a, "{\"top_p\":0.5}", d);
+    try std.testing.expectEqual(@as(u32, sampler.SampleParams.given_top_p), one.sample.given & sampler.SampleParams.given_top_p);
+    try std.testing.expectEqual(@as(u32, 0), one.sample.given & ~@as(u32, sampler.SampleParams.given_top_p));
+    // top_k: capped, negative and non-integer ignored (keeps the default, no given bit)
+    try std.testing.expectEqual(@as(u32, 1 << 20), g(a, "{\"top_k\":1073741824}", d).sample.top_k);
+    try std.testing.expectEqual(@as(u32, 20), g(a, "{\"top_k\":5.0}", d).sample.top_k);
+    // seed: -1 bitcasts to all-ones, 0 is a real seed (not unset), a float is ignored
+    try std.testing.expectEqual(@as(?u64, std.math.maxInt(u64)), g(a, "{\"seed\":-1}", d).seed);
+    try std.testing.expectEqual(@as(?u64, 0), g(a, "{\"seed\":0}", d).seed);
+    try std.testing.expectEqual(@as(?u64, null), g(a, "{\"seed\":1.5}", d).seed);
+    // max tokens: first named number wins, in field order; -1 is unlimited; n_predict 0 is 0
+    try std.testing.expectEqual(@as(usize, 77), g(a, "{\"max_completion_tokens\":77,\"max_output_tokens\":88}", d).max_tokens);
+    try std.testing.expectEqual(@as(usize, 88), g(a, "{\"max_output_tokens\":88,\"n_predict\":99}", d).max_tokens);
+    try std.testing.expectEqual(@as(usize, 33), g(a, "{\"n_predict\":33}", d).max_tokens);
+    try std.testing.expectEqual(@as(usize, 0), g(a, "{\"n_predict\":0}", d).max_tokens);
+    try std.testing.expectEqual(std.math.maxInt(usize), g(a, "{\"max_tokens\":-1,\"max_completion_tokens\":77}", d).max_tokens);
+    // extension flags need the exact types: bool true, the string \"none\"
+    try std.testing.expect(g(a, "{\"stream_options\":{\"include_usage\":true}}", d).include_usage);
+    try std.testing.expect(!g(a, "{\"stream_options\":{\"include_usage\":1}}", d).include_usage);
+    try std.testing.expect(!g(a, "{\"stream_options\":true}", d).include_usage);
+    try std.testing.expect(g(a, "{\"timings_per_token\":true}", d).timings_per_token);
+    try std.testing.expect(!g(a, "{\"timings_per_token\":1}", d).timings_per_token);
+    try std.testing.expect(g(a, "{\"reasoning_format\":\"none\"}", d).raw_reasoning);
+    try std.testing.expect(!g(a, "{\"reasoning_format\":\"None\"}", d).raw_reasoning);
+    // junk and non-objects fall back to the defaults with nothing given
+    for ([_][]const u8{ "not json", "[1,2]", "\"x\"", "5" }) |body| {
+        const f = g(a, body, d);
+        try std.testing.expectEqual(@as(usize, 256), f.max_tokens);
+        try std.testing.expectEqual(@as(f32, 0.7), f.sample.temperature);
+        try std.testing.expectEqual(@as(u32, 0), f.sample.given);
+        try std.testing.expectEqual(@as(?u64, null), f.seed);
+    }
 }
 
 test "--api-key: a remote peer needs the key as Bearer or x-api-key, on every route" {

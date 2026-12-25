@@ -89,3 +89,22 @@ pub fn hasWidth(cols: usize) bool {
 test "the model's widths" {
     try std.testing.expectEqualSlices(u32, &.{ 8192, 256, 2048, 4096, 512 }, comptime qwen4_35b_a3b.widths());
 }
+
+test "every trunk shape, and hasWidth only for its widths" {
+    const S = Desc.Shape;
+    const want = [_]S{
+        .{ .rows = 260, .cols = 8192 }, // hyper down | inject
+        .{ .rows = 256, .cols = 8192 }, // the mixer's down
+        .{ .rows = 8192, .cols = 256 }, // hyper up
+        .{ .rows = 12352, .cols = 2048 }, // qkv | z | a | b
+        .{ .rows = 2048, .cols = 4096 }, // GDN out
+        .{ .rows = 9856, .cols = 2048 }, // q | k | v | idx
+        .{ .rows = 2048, .cols = 4096 }, // attention o
+        .{ .rows = 257, .cols = 2048 }, // router | shared expert scale
+        .{ .rows = 1024, .cols = 2048 }, // shared gate | up
+        .{ .rows = 2048, .cols = 512 }, // shared down
+    };
+    inline for (comptime qwen4_35b_a3b.shapes(), &want) |g, w| try std.testing.expectEqual(w, g);
+    inline for (comptime qwen4_35b_a3b.widths()) |w| try std.testing.expect(hasWidth(w));
+    for ([_]usize{ 0, 1024, 4095, 8191, 8193 }) |w| try std.testing.expect(!hasWidth(w));
+}

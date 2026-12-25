@@ -72,7 +72,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         return fail(out);
     }
     var sens: ?xa.Sens = null;
-    if (sens_path) |p| sens = std.json.parseFromSliceLeaky(xa.Sens, arena, try cwd.readFileAlloc(io, p, arena, .limited(16 << 20)), .{ .ignore_unknown_fields = true }) catch {
+    if (sens_path) |p| sens = std.json.parseFromSliceLeaky(xa.Sens, arena, cwd.readFileAlloc(io, p, arena, .limited(16 << 20)) catch {
+        try out.print("zn alloc: cannot read '{s}'\n", .{p});
+        return fail(out);
+    }, .{ .ignore_unknown_fields = true }) catch {
         try out.print("zn alloc: '{s}' is not a sensitivity file\n", .{p});
         return fail(out);
     };

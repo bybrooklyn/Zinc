@@ -94,3 +94,11 @@ fn ns(io: std.Io, t0: std.Io.Timestamp) u64 {
 fn ms(v: u64) f64 {
     return @as(f64, @floatFromInt(v)) / 1e6;
 }
+
+test "bench-indexer ms converts nanoseconds, zero included" {
+    const t = std.testing;
+    try t.expectEqual(@as(f64, 0), ms(0));
+    try t.expectEqual(@as(f64, 1.5), ms(1_500_000));
+    try t.expectEqual(@as(f64, 1e6), ms(1_000_000_000_000));
+    try t.expect(ms(1) > 0 and ms(1) < ms(2));
+}

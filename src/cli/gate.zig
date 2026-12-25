@@ -316,6 +316,42 @@ fn failMsg(out: *std.Io.Writer, comptime f: []const u8, arg: []const u8) !u8 {
     return fail(out);
 }
 
+test "expertsFingerprint: length and first bytes, stable for the same bytes" {
+    const a = std.testing.allocator;
+    const bytes = try a.alloc(u8, 8192);
+    defer a.free(bytes);
+    for (bytes, 0..) |*b, i| b.* = @truncate(i * 31 + 7);
+    const fp = expertsFingerprint(bytes);
+    try std.testing.expectEqual(fp, expertsFingerprint(bytes));
+    bytes[0] ^= 0xff; // inside the head sample
+    try std.testing.expect(fp != expertsFingerprint(bytes));
+    const short = [_]u8{ 1, 2, 3 };
+    try std.testing.expectEqual(expertsFingerprint(&short), expertsFingerprint(&short));
+    try std.testing.expect(expertsFingerprint(&short) != expertsFingerprint(bytes[0..3]));
+    try std.testing.expect(expertsFingerprint("x") != expertsFingerprint("y"));
+    try std.testing.expectEqual(expertsFingerprint(""), expertsFingerprint(""));
+}
+
+test "textName maps the long sets to their tools/gate texts" {
+    try std.testing.expectEqualStrings("long", textName("longprose"));
+    try std.testing.expectEqualStrings("longneedle", textName("longneedle"));
+    try std.testing.expectEqualStrings("prose", textName("prose"));
+    try std.testing.expectEqualStrings("", textName(""));
+    try std.testing.expectEqual(@as(usize, 2), long_sets.len);
+}
+
+test "gpuWeights on the CPU is n/a" {
+    const tiny = @import("../engine/testdata.zig");
+    const gpa = std.testing.allocator;
+    var ckpt = engine.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(tiny.model);
+    var model = try engine.Model.init(gpa, &ckpt, tiny.config);
+    defer model.deinit();
+    try std.testing.expectEqualStrings("n/a (cpu)", gpuWeights(&model, null));
+    try std.testing.expectEqualStrings("bf16", pleCodec(&model));
+}
+
 test {
     _ = check;
     _ = @import("gate_test.zig");

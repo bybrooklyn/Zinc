@@ -20,6 +20,17 @@ fn median(x: []f64) f64 {
     return x[x.len / 2];
 }
 
+test "rounds ms and median: middle element, zero stays zero" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(f64, 1.5), ms(1_500_000));
+    try testing.expectEqual(@as(f64, 0), ms(0));
+    var x = [_]f64{ 5, 1, 9, 3 };
+    try testing.expectEqual(@as(f64, 5), median(&x)); // upper middle of the sorted four
+    try testing.expectEqualSlices(f64, &.{ 1, 3, 5, 9 }, &x);
+    var one = [_]f64{42};
+    try testing.expectEqual(@as(f64, 42), median(&one));
+}
+
 pub fn run(gpa: std.mem.Allocator, model: *const engine.Model, st: *engine.State, d: *engine.devstep.Dev, out: *std.Io.Writer) !void {
     const V = model.cfg.vocab_size;
     const sc = 40 / @as(f64, @floatFromInt(model.layers.len));

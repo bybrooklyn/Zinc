@@ -139,3 +139,44 @@ test "docx paragraphs and entities" {
     const u = try text(arena.allocator(), null, "x.txt", "ok \xff", null);
     try std.testing.expectEqualStrings("ok \u{fffd}", u);
 }
+
+test "kinds: case, double extensions, unknown and empty names" {
+    try std.testing.expectEqual(Kind.archive, kindOf("X.TAR.GZ"));
+    try std.testing.expectEqual(Kind.archive, kindOf("a.tgz"));
+    try std.testing.expectEqual(Kind.image, kindOf("IMG.JPEG"));
+    try std.testing.expectEqual(Kind.document, kindOf("notes.MD"));
+    try std.testing.expectEqual(Kind.document, kindOf("page.HTML"));
+    try std.testing.expectEqual(Kind.code, kindOf("script.py"));
+    try std.testing.expectEqual(Kind.code, kindOf(""));
+    try std.testing.expectEqual(Kind.code, kindOf("no-extension"));
+    // a name merely containing an image suffix is not an image
+    try std.testing.expectEqual(Kind.code, kindOf("photo.png.backup"));
+}
+
+test "text: images and archives yield nothing; html is stripped; bad utf8 is healed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("", try text(a, null, "p.png", "\x89PNGgarbage", null));
+    try std.testing.expectEqualStrings("", try text(a, null, "a.zip", "PK\x03\x04garbage", null));
+    try std.testing.expectEqualStrings("hello world", try text(a, null, "p.html", "<p>hello <b>world</b></p>", null));
+    try std.testing.expectEqualStrings("plain", try text(a, null, "n.txt", "plain", null));
+    // valid utf8 passes through untouched, invalid bytes become U+FFFD
+    try std.testing.expectEqualStrings("caf\u{e9}", try text(a, null, "n.txt", "caf\u{e9}", null));
+    try std.testing.expectEqualStrings("a\u{fffd}b", try utf8(a, "a\xffb"));
+    // a PDF magic header with no readable text still yields "" (no path, no pdftotext)
+    try std.testing.expectEqualStrings("", try text(a, null, "x.bin", "%PDF-1.4 garbage", null));
+}
+
+test "docx: a zip without word/document.xml is NotDocx; junk is NotZip" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sample = @embedFile("testdata/sample.docx");
+    // zip of a.txt and dir/b.txt only (`two.zip`), no word/document.xml
+    try std.testing.expectError(error.NotDocx, text(a, null, "r.docx", @embedFile("testdata/two.zip"), null));
+    // truncated and empty inputs are not zips at all
+    const half = sample[0 .. sample.len / 2];
+    try std.testing.expectError(error.NotZip, text(a, null, "r.docx", half, null));
+    try std.testing.expectError(error.NotZip, text(a, null, "r.docx", "", null));
+}

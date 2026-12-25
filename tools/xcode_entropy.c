@@ -18,15 +18,36 @@ static size_t layerBytes(void) { return (size_t)E * (guPl + 2 * guSc + dnDa + 2 
 static double ent(const double *h, int n) {
     double t = 0, s = 0;
     for (int i = 0; i < n; i++) t += h[i];
+    if (t <= 0) return 0; // empty histogram: no distribution, no entropy (was 0/0)
     for (int i = 0; i < n; i++) if (h[i] > 0) s -= h[i] / t * log2(h[i] / t);
     return s;
 }
 
+#ifndef XENT_NO_TEST_MAIN
+static int ent_selftest(void) {
+    double empty[4] = {0, 0, 0, 0}, one[3] = {7, 0, 0}, fair[2] = {1, 1}, skew[2] = {3, 1};
+    return ent(empty, 4) == 0 && ent(empty, 0) == 0
+        && ent(one, 3) == 0
+        && fabs(ent(fair, 2) - 1.0) < 1e-12
+        && fabs(ent(skew, 2) - (2 - 0.75 * log2(3))) < 1e-12;
+}
+#endif
+
+#ifdef XENT_SELFTEST
+int main(void) { return ent_selftest() ? 0 : 1; }
+#else
 int main(int argc, char **argv) {
+    if (argc < 2) { fprintf(stderr, "usage: %s FILE [experts a layer]\n", argv[0]); return 2; }
     int fd = open(argv[1], O_RDONLY);
-    struct stat st; fstat(fd, &st);
+    if (fd < 0) { perror(argv[1]); return 2; }
+    struct stat st;
+    if (fstat(fd, &st) != 0) { perror("fstat"); return 2; }
+    size_t need = 4096 + 40 * layerBytes();
+    if ((size_t)st.st_size < need) { fprintf(stderr, "%s: %lld bytes, need >= %zu for 40 layers\n", argv[1], (long long)st.st_size, need); return 2; }
     const uint8_t *f = mmap(0, st.st_size, PROT_READ, MAP_SHARED, fd, 0);
+    if (f == MAP_FAILED) { perror("mmap"); return 2; }
     int layers[] = {0, 5, 10, 20, 30, 39}, ne = argc > 2 ? atoi(argv[2]) : 8;
+    if (ne < 1 || ne > E) { fprintf(stderr, "experts a layer must be 1..%d (got %d)\n", E, ne); return 2; }
     double g8[8] = {0}, d16[16] = {0}, gc[8][8] = {{0}}, dc[16][16] = {{0}}, sch[65536 / 256] = {0};
     for (int li = 0; li < 6; li++) {
         size_t lo = 4096 + layers[li] * layerBytes();
@@ -74,3 +95,4 @@ int main(int argc, char **argv) {
     printf("gate_up scale high-byte H0 %.2f of 8\n", ent(sch, 256));
     return 0;
 }
+#endif

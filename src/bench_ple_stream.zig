@@ -286,6 +286,16 @@ fn pct(a: usize, b: usize) f64 {
     return 100 * @as(f64, @floatFromInt(a)) / @as(f64, @floatFromInt(@max(b, 1)));
 }
 
+test "bench-ple-stream pct: a zero denominator reads as 1, never clamped above" {
+    const t = std.testing;
+    try t.expectEqual(@as(f64, 0), pct(0, 0)); // empty stream: 0%, not a divide by zero
+    try t.expectEqual(@as(f64, 0), pct(0, 100));
+    try t.expectEqual(@as(f64, 50), pct(1, 2));
+    try t.expectEqual(@as(f64, 100), pct(5, 5));
+    try t.expectEqual(@as(f64, 200), pct(2, 1)); // hits can exceed the count: shown as-is
+    try t.expectApproxEqAbs(@as(f64, 99.9), pct(999, 1000), 1e-9);
+}
+
 fn now() std.Io.Timestamp {
     return std.Io.Clock.awake.now(io);
 }

@@ -851,3 +851,56 @@ test "ZINC_TRACE_DUMP records a tiny trace gen can score (predict lab)" {
     try testing.expectEqual(@as(u16, 2), std.mem.readInt(u16, bytes[14..][0..2], .little));
     try testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, bytes[28..][0..8], .little));
 }
+
+test "gen: more bad flags name the flag and exit 1 (bad numbers, conflicts, dangling)" {
+    const testing = std.testing;
+    const kept = .{ engine.kv_room.start_codec, engine.kv_room.nvfp4_after, engine.placement.want };
+    defer { // (a run with a card picks its codec for the whole process)
+        engine.kv_room.start_codec = kept[0];
+        engine.kv_room.nvfp4_after = kept[1];
+        engine.placement.want = kept[2];
+    }
+    const cases = [_][]const []const u8{
+        &.{ "--threads", "abc" },
+        &.{ "--spec", "x" },
+        &.{ "--gpu", "sideways" },
+        &.{ "--think", "loud" },
+        &.{ "--kv", "f32" },
+        &.{ "--kv-nvfp4-after", "soon" },
+        &.{ "--ctx", "16777217" }, // 2^24 + 1: past the cap
+        &.{"--prompt"}, // dangling flag with no value
+        &.{ "--mtp", "h", "--dflash", "d" }, // two drafters at once
+        &.{ "--drafter", "d", "--mtp", "h" },
+    };
+    for (cases) |args| {
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        const code = try run(testing.io, testing.allocator, args, &out.writer);
+        try testing.expectEqual(@as(u8, 1), code);
+        try testing.expect(std.mem.indexOf(u8, out.written(), args[0]) != null);
+    }
+    // --ctx exactly at the cap parses (the run then fails later for want of a model, not the flag)
+    {
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        const code = try run(testing.io, testing.allocator, &.{ "--ctx", "16777216", "--model", "/nonexistent-zn-model" }, &out.writer);
+        try testing.expect(code != 1);
+        try testing.expect(std.mem.indexOf(u8, out.written(), "unknown flag '--ctx'") == null);
+    }
+}
+
+test "gen: vocabFor is null for the whole vocabulary (ZINC_DRAFT_VOCAB=0 or >= V)" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    const saved = libc.getenv("ZINC_DRAFT_VOCAB");
+    defer {
+        if (saved) |s| _ = c_env.setenv("ZINC_DRAFT_VOCAB", s, 1) else _ = c_env.unsetenv("ZINC_DRAFT_VOCAB");
+    }
+    _ = c_env.setenv("ZINC_DRAFT_VOCAB", "0", 1);
+    try testing.expect(try vocabFor(testing.io, gpa, "/no/such/head", 100, null) == null);
+    try testing.expect(try vocabFor(testing.io, gpa, "/no/such/head", 0, null) == null);
+    _ = c_env.setenv("ZINC_DRAFT_VOCAB", "100", 1); // n >= V: no subset
+    try testing.expect(try vocabFor(testing.io, gpa, "/no/such/head", 100, null) == null);
+    _ = c_env.setenv("ZINC_DRAFT_VOCAB", "garbage", 1); // wanted() falls back to the default (32K >= V here)
+    try testing.expect(try vocabFor(testing.io, gpa, "/no/such/head", 100, null) == null);
+}

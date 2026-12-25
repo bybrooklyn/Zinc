@@ -17,6 +17,49 @@ const Ws = struct {
     }
 };
 
+test "warm: stats count only runs a running shell served (no spawn inside the call)" {
+    var w: Ws = undefined;
+    try w.init();
+    defer w.tmp.cleanup();
+    var pool = warm.Pool.init(t.allocator, t.io);
+    defer pool.deinit();
+    // cold first run: a spawn inside the call, so runs=1 but hits=0
+    var r1 = try pool.run(t.allocator, "c1", w.path, .bash, "true", .{});
+    defer r1.deinit(t.allocator);
+    var st = pool.stats();
+    try t.expectEqual(@as(u64, 1), st.runs);
+    try t.expectEqual(@as(u64, 0), st.hits);
+    try t.expect(st.spawns >= 1);
+    // warm second run on the same shell: a hit
+    var r2 = try pool.run(t.allocator, "c1", w.path, .bash, "true", .{});
+    defer r2.deinit(t.allocator);
+    st = pool.stats();
+    try t.expectEqual(@as(u64, 2), st.runs);
+    try t.expectEqual(@as(u64, 1), st.hits);
+}
+
+test "warm: empty and whitespace-only commands succeed and keep the shell" {
+    var w: Ws = undefined;
+    try w.init();
+    defer w.tmp.cleanup();
+    var pool = warm.Pool.init(t.allocator, t.io);
+    defer pool.deinit();
+    var e = try pool.run(t.allocator, "c1", w.path, .bash, "", .{});
+    defer e.deinit(t.allocator);
+    try t.expectEqual(@as(i32, 0), e.exit_code);
+    try t.expectEqualStrings("", e.stdout);
+    var ws2 = try pool.run(t.allocator, "c1", w.path, .bash, " \n\t\n", .{});
+    defer ws2.deinit(t.allocator);
+    try t.expectEqual(@as(i32, 0), ws2.exit_code);
+    var p = try pool.run(t.allocator, "c1", w.path, .python, "", .{});
+    defer p.deinit(t.allocator);
+    try t.expectEqual(@as(i32, 0), p.exit_code);
+    try t.expectEqualStrings("", p.stdout);
+    var n = try pool.run(t.allocator, "c1", w.path, .bash, "echo alive", .{});
+    defer n.deinit(t.allocator);
+    try t.expectEqualStrings("alive\n", n.stdout);
+}
+
 inline fn has(hay: []const u8, needle: []const u8) bool {
     return std.mem.indexOf(u8, hay, needle) != null;
 }

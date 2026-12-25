@@ -25,6 +25,11 @@ static char *A; static size_t ABYTES; static int NT = 8;
 static std::atomic<int> stop{0};
 static double cpu_bytes[64];
 
+/// Bytes one pass reads from a part of `part` bytes: the loop steps 4
+/// 64B vectors at a time up to part/64, i.e. part/64*64 bytes (the exact
+/// multiple of 256 the part can hold); pinned by twolink_selftest.
+static size_t pass_bytes(size_t part) { return (part / 256) * 256; }
+
 static void *cpu_worker(void *arg) {
     long id = (long)arg;
     size_t part = ABYTES / NT, off = part * id;
@@ -38,7 +43,7 @@ static void *cpu_worker(void *arg) {
             acc = _mm512_xor_si512(acc, _mm512_load_si512(p + i + 2));
             acc = _mm512_xor_si512(acc, _mm512_load_si512(p + i + 3));
         }
-        b += part;
+        b += (double)pass_bytes(part);
     }
     volatile long long sink = _mm512_reduce_add_epi64(acc); (void)sink;
     cpu_bytes[id] = b;
@@ -96,7 +101,16 @@ static void layer(char *B, size_t BB, unsigned *dout) {
     }
 }
 
+static int twolink_selftest(void) {
+    // shipped geometry: 1536 MiB over 8 threads divides either way
+    if (pass_bytes(((size_t)1536 << 20) / 8) != ((size_t)1536 << 20) / 8) return 0;
+    if (pass_bytes(256) != 256 || pass_bytes(512) != 512) return 0;
+    if (pass_bytes(255) != 0 || pass_bytes(257) != 256 || pass_bytes(0) != 0) return 0;
+    return 1;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--selftest") == 0) return twolink_selftest() ? 0 : 1;
     double secs = argc > 1 ? atof(argv[1]) : 2.0;
     ABYTES = (size_t)1536 << 20;
     size_t BB = (size_t)512 << 20;

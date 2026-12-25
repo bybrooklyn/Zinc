@@ -97,6 +97,36 @@ test "progress line names the ready seconds" {
     aw.clearRetainingCapacity();
     try logProgress(&aw.writer, 42);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "42%") != null);
+    aw.clearRetainingCapacity();
+    try logProgress(&aw.writer, null);
+    try std.testing.expectEqualStrings("zinc: starting the server (loading the model)...\n", aw.written());
+}
+
+test "tailLine: last line wins, untrimmed tail capped at 200 bytes" {
+    const testing = std.testing;
+    try testing.expectEqualStrings("", tailLine(""));
+    try testing.expectEqualStrings("", tailLine(" \t\r\n"));
+    try testing.expectEqualStrings("only", tailLine("only\n\n"));
+    try testing.expectEqualStrings("last", tailLine("first\nlast  \t\r\n"));
+    try testing.expectEqualStrings("second", tailLine("first\nsecond"));
+    // inner whitespace and a trailing CR are trimmed only at the very end
+    try testing.expectEqualStrings("a  b", tailLine("a  b\n"));
+    // no newline at all: the end of the one line
+    var big: [250]u8 = undefined;
+    @memset(&big, 'x');
+    @memcpy(big[240..], "0123456789");
+    const got = tailLine(&big);
+    try testing.expectEqual(@as(usize, 200), got.len);
+    try testing.expect(std.mem.endsWith(u8, got, "0123456789"));
+    // multi-line: a long final line is capped the same way
+    const two = try std.testing.allocator.dupe(u8, "head\n");
+    defer std.testing.allocator.free(two);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const joined = try std.mem.concat(arena.allocator(), u8, &.{ two, &big, "\n" });
+    const got2 = tailLine(joined);
+    try testing.expectEqual(@as(usize, 200), got2.len);
+    try testing.expect(std.mem.endsWith(u8, got2, "0123456789"));
 }
 
 // Item 7: ephemeral port, kill only our own child by its PID (recorded by the

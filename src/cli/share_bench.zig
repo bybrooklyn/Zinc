@@ -640,6 +640,96 @@ test "share median and isa labels" {
     try testing.expect(parse(&.{ "--model", "/x", "--spec", "0" }).?.spec.? == 0);
 }
 
+test "share render escapes pipes and newlines, empty fields stay empty" {
+    const testing = std.testing;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var r: Result = .{
+        .gpu = "A|B\nC\rD",
+        .cpu = "",
+        .isa = "",
+        .os = "",
+        .ram_gib = 0,
+        .cores_phys = 0,
+        .cores_log = 0,
+        .commit = "",
+        .model = "m|n",
+        .experts = "",
+        .cache_mb = 0,
+        .slots_per_layer = 0,
+        .resident_layers = 0,
+        .prefill_small_tps = 0,
+        .prefill_small_tokens = 0,
+        .prefill_big_tps = 0,
+        .prefill_big_tokens = 0,
+        .decode_plain_tps = 0,
+        .decode_default_tps = 0,
+        .decode_tokens = 0,
+        .ttft_s = 0,
+    };
+    var w: std.Io.Writer.Allocating = .init(a);
+    try render(a, &r, &w.writer);
+    try testing.expect(std.mem.indexOf(u8, w.written(), "| GPU | A B C D |\n") != null);
+    try testing.expect(std.mem.indexOf(u8, w.written(), "| Model | m n |\n") != null);
+    try testing.expect(std.mem.indexOf(u8, w.written(), "A|B") == null);
+    r.gpu = "";
+    var w2: std.Io.Writer.Allocating = .init(a);
+    try render(a, &r, &w2.writer);
+    try testing.expect(std.mem.indexOf(u8, w2.written(), "| GPU |  |\n") != null);
+}
+
+test "share parse: missing, non-numeric and overflowing values are rejected" {
+    const testing = std.testing;
+    try testing.expect(parse(&.{}) != null);
+    try testing.expect(parse(&.{"--model"}) == null);
+    try testing.expect(parse(&.{ "--threads", "x" }) == null);
+    try testing.expect(parse(&.{ "--threads", "-1" }) == null);
+    try testing.expect(parse(&.{ "--spec", "99999999999999999999999" }) == null);
+    try testing.expect(parse(&.{ "--gpu", "bogus" }) == null);
+    try testing.expect(parse(&.{ "--gpu", "off" }).?.gpu.mode == .off);
+    const dry = parse(&.{"--dry"}).?;
+    try testing.expect(dry.dry and dry.gpu.mode == .off);
+    try testing.expectEqualStrings("none", dry.experts.?);
+    try testing.expectEqual(@as(usize, 0), dry.spec.?);
+}
+
+test "share experts description: bf16, bitplane, Q4ZX and unknown bytes" {
+    const testing = std.testing;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ck = engine.Checkpoint.init(testing.allocator);
+    defer ck.deinit();
+    try testing.expectEqualStrings("BF16 (no quantized experts file)", expertsDesc(a, "", &ck));
+    var bp: [16]u8 = undefined;
+    @memset(&bp, 0);
+    @memcpy(bp[0..4], "Q4ZB");
+    std.mem.writeInt(u32, bp[4..8], 3, .little);
+    var s = expertsDesc(a, &bp, &ck);
+    try testing.expect(std.mem.startsWith(u8, s, "bitplane v3 experts, 0.0 GiB, "));
+    try testing.expect(std.mem.endsWith(u8, s, load.experts_mode));
+    ck.experts = .{ .bytes = &bp, .fingerprint = 0 }; // xb empty: the checkpoint's bytes are used
+    s = expertsDesc(a, "", &ck);
+    try testing.expect(std.mem.startsWith(u8, s, "bitplane v3"));
+    const buf = try a.alignedAlloc(u8, .fromByteUnits(@alignOf(engine.xfile.Header)), @sizeOf(engine.xfile.Header) + 16);
+    @memset(buf, 0);
+    @memcpy(buf[0..4], "Q4ZX");
+    const h: *engine.xfile.Header = @ptrCast(@alignCast(buf.ptr));
+    h.gate_up.bits = 3;
+    h.gate_up.levels = 8;
+    h.gate_up.group = 128;
+    h.down.bits = 4;
+    h.down.levels = 16;
+    h.down.group = 64;
+    s = expertsDesc(a, buf, &ck);
+    try testing.expect(std.mem.startsWith(u8, s, "Q4ZX gate_up 3-bit/g128, down 4-bit/g64, 0.0 GiB, "));
+    s = expertsDesc(a, "Q4ZB", &ck); // truncated magic: not bitplane, no header room either
+    try testing.expect(std.mem.startsWith(u8, s, "experts 0.0 GiB, "));
+    s = expertsDesc(a, "hello", &ck);
+    try testing.expect(std.mem.startsWith(u8, s, "experts 0.0 GiB, "));
+}
+
 test "bench --share: an unknown flag names the flag, shows usage, exits nonzero" {
     const testing = std.testing;
     var err: std.Io.Writer.Allocating = .init(testing.allocator);

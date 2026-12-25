@@ -69,6 +69,26 @@ fn restored(t: *T, s: *Store, codec: KvCodec, all: []const u32, n: usize) ![]f32
     return testing.allocator.dupe(f32, (try t.model.prefill(&b, all[n..], true, null)).?);
 }
 
+const SaveMode = enum { plain, keep, spill };
+
+/// Save the state after `all[0..n]` by `mode`; whether a file was written (plain: always true here).
+fn doSave(t: *T, s: *Store, codec: KvCodec, all: []const u32, n: usize, mode: SaveMode) !bool {
+    var a = try t.state(codec);
+    defer a.deinit();
+    _ = try t.model.prefill(&a, all[0..n], false, null);
+    var sn = try Snapshot.init(testing.allocator, &a);
+    defer sn.deinit();
+    try sn.save(&a);
+    return switch (mode) {
+        .plain => blk: {
+            try s.save(&sn, all[0..n]);
+            break :blk true;
+        },
+        .keep => s.saveKeepWrote(&sn, all[0..n]),
+        .spill => s.saveSpillWrote(&sn, all[0..n]),
+    };
+}
+
 test "conv: logits after restore equal logits after re-prefill, bit for bit" {
     var t: T = undefined;
     try t.init();
@@ -138,6 +158,20 @@ test "conv: victims go oldest first, never the file just saved while others rema
     const e = store_zig.parseName(store_zig.nameOf(&buf, .{ .hash = 0xabc, .n = 99 })).?;
     try testing.expectEqual(@as(u64, 0xabc), e.hash);
     try testing.expectEqual(@as(u64, 99), e.n);
+    // name edges: the largest hash and count round-trip; junk does not parse
+    const big = store_zig.parseName(store_zig.nameOf(&buf, .{ .hash = std.math.maxInt(u64), .n = std.math.maxInt(u64) })).?;
+    try testing.expectEqual(@as(u64, std.math.maxInt(u64)), big.hash);
+    try testing.expectEqual(@as(u64, std.math.maxInt(u64)), big.n);
+    try testing.expectEqual(@as(u64, 0), store_zig.parseName("0123456789ABCDEF-0.conv").?.n);
+    try testing.expectEqual(@as(u64, 7), store_zig.parseName("0123456789abcdef-007.conv").?.n);
+    for ([_][]const u8{
+        "0123456789abcdef-.conv", // no count
+        "0123456789abcdef-99999999999999999999999.conv", // count overflows u64
+        "0123456789abcdeg-1.conv", // non-hex hash
+        "0123456789abcdef-1.CONV", // suffix is exact
+        "0123456789abcdef-1.convx",
+        "0123456789abcdef_1.conv", // the dash is exact
+    }) |bad_name| try testing.expect(store_zig.parseName(bad_name) == null);
 }
 
 fn count(t: *T) !usize {
@@ -219,6 +253,111 @@ test "conv: damaged or mismatched files are refused" {
     defer testing.allocator.free(long);
     st.reset(&t.model);
     try testing.expectError(error.BadState, fill(&st, long, &all, 7));
+}
+
+test "conv: write refuses an unsupported snapshot before any byte; fill refuses kv_f32, a short prompt, a missing file" {
+    var t: T = undefined;
+    try t.init();
+    defer t.deinit();
+    const all = tokens(30, 4);
+    const good = try fileBytes(&t, .bf16, &all, 20);
+    defer testing.allocator.free(good);
+    // a snapshot at 20 tokens, refused three ways, each time writing nothing
+    var a = try t.state(.bf16);
+    defer a.deinit();
+    _ = try t.model.prefill(&a, all[0..20], false, null);
+    var sn = try Snapshot.init(testing.allocator, &a);
+    defer sn.deinit();
+    try sn.save(&a);
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(testing.allocator);
+    var sink: conv_file.Sink = .{ .list = &list, .a = testing.allocator };
+    try testing.expectError(error.Unsupported, conv_file.write(&sink, &sn, all[0..19], 7)); // pos != tokens.len
+    try testing.expectEqual(@as(usize, 0), list.items.len);
+    sn.kv_f32 = true;
+    try testing.expectError(error.Unsupported, conv_file.write(&sink, &sn, all[0..20], 7));
+    sn.kv_f32 = false;
+    sn.spans_len = 1;
+    try testing.expectError(error.Unsupported, conv_file.write(&sink, &sn, all[0..20], 7));
+    try testing.expectEqual(@as(usize, 0), list.items.len);
+    sn.spans_len = 0;
+    try conv_file.write(&sink, &sn, all[0..20], 7); // the same snapshot, rightly called
+    try testing.expect(list.items.len > 0);
+    // fill into an f32-KV state, or for a prompt the file covers whole: no use
+    var fst = try t.state(.bf16);
+    defer fst.deinit();
+    fst.kv_f32 = true;
+    try testing.expectEqual(@as(?usize, null), try fill(&fst, good, &all, 7));
+    fst.kv_f32 = false;
+    try testing.expectEqual(@as(?usize, null), try fill(&fst, good, all[0..10], 7));
+    try testing.expectEqual(@as(?usize, 20), try fill(&fst, good, &all, 7)); // and rightly called, in between
+    try testing.expectEqual(@as(?usize, null), try conv_file.load(testing.io, testing.allocator, "st025-missing.conv", &fst, &all, 7));
+}
+
+test "conv: saveKeep keeps shorter files and the longest matches, a spill prunes them, plain save honours min_tokens" {
+    var t: T = undefined;
+    try t.init();
+    defer t.deinit();
+    const all = tokens(60, 5);
+    var s = t.store();
+    // a crashed save's temp file a day old goes at the next prune; a young one and other files stay
+    const cwd = std.Io.Dir.cwd();
+    const old_tmp = try std.fmt.allocPrint(testing.allocator, "{s}/crash.1.tmp", .{t.dir});
+    defer testing.allocator.free(old_tmp);
+    const young_tmp = try std.fmt.allocPrint(testing.allocator, "{s}/crash.2.tmp", .{t.dir});
+    defer testing.allocator.free(young_tmp);
+    {
+        const f = try cwd.createFile(testing.io, old_tmp, .{});
+        const old: std.Io.Timestamp = .{ .nanoseconds = std.Io.Timestamp.now(testing.io, .real).nanoseconds - 2 * std.time.ns_per_hour };
+        try f.setTimestamps(testing.io, .{ .modify_timestamp = .{ .new = old } });
+        f.close(testing.io);
+        const g = try cwd.createFile(testing.io, young_tmp, .{});
+        g.close(testing.io);
+        const notes = try std.fmt.allocPrint(testing.allocator, "{s}/notes.txt", .{t.dir});
+        defer testing.allocator.free(notes);
+        try cwd.writeFile(testing.io, .{ .sub_path = notes, .data = "keep me" });
+    }
+    // below min_tokens a plain save writes nothing at all
+    var gate = t.store();
+    gate.min_tokens = 2048;
+    _ = try doSave(&t, &gate, .bf16, &all, 20, .plain);
+    try testing.expectEqual(@as(usize, 0), try count(&t));
+    try testing.expectEqual(@as(u64, 0), gate.saves.load(.monotonic));
+    // keep saves of 20 and 40 both stay, and the longest is the match
+    try testing.expect(try doSave(&t, &s, .bf16, &all, 20, .keep));
+    try testing.expectError(error.FileNotFound, cwd.statFile(testing.io, old_tmp, .{}));
+    _ = try cwd.statFile(testing.io, young_tmp, .{});
+    try testing.expect(try doSave(&t, &s, .bf16, &all, 40, .keep));
+    try testing.expectEqual(@as(usize, 2), try count(&t));
+    try testing.expectEqual(@as(u64, 40), s.match(&all, .bf16).?.n);
+    // saving what is held only refreshes it: nothing written, still two files
+    try testing.expect(!try doSave(&t, &s, .bf16, &all, 40, .keep));
+    try testing.expectEqual(@as(usize, 2), try count(&t));
+    // a spill of a longer state prunes the shorter files of this conversation
+    try testing.expect(try doSave(&t, &s, .bf16, &all, 50, .spill));
+    try testing.expectEqual(@as(usize, 1), try count(&t));
+    try testing.expectEqual(@as(u64, 50), s.match(&all, .bf16).?.n);
+}
+
+test "conv: Store.load of a damaged file returns null and deletes it" {
+    var t: T = undefined;
+    try t.init();
+    defer t.deinit();
+    var s = t.store();
+    const all = tokens(40, 6);
+    testing.allocator.free(try saveAndRef(&t, &s, .bf16, &all, 24));
+    const e = s.match(&all, .bf16).?;
+    var buf: [64]u8 = undefined;
+    const path = try std.fmt.allocPrint(testing.allocator, "{s}/{s}", .{ t.dir, store_zig.nameOf(&buf, e) });
+    defer testing.allocator.free(path);
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = "junk" });
+    var st = try t.state(.bf16);
+    defer st.deinit();
+    try testing.expectEqual(@as(?usize, null), s.load(&st, &all, e));
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(testing.io, path, .{}));
+    try testing.expectEqual(@as(?usize, null), s.load(&st, &all, e)); // gone is also just null
+    try testing.expectEqual(@as(u64, 1), s.saves.load(.monotonic));
+    try testing.expectEqual(@as(u64, 0), s.loads.load(.monotonic));
 }
 
 const FuzzCtx = struct { model: *const model_zig.Model, st: *State, prompt: []const u32 };

@@ -8,6 +8,8 @@ const Round = @import("gdn_round.zig").Round;
 const model_zig = @import("model.zig");
 const tiny = @import("testdata.zig");
 
+const round_mod = @import("gdn_round.zig");
+
 fn fill(a: std.mem.Allocator, r: std.Random, n: usize, s: f32) ![]f32 {
     const v = try a.alloc(f32, n);
     for (v) |*x| x.* = (r.float(f32) * 2 - 1) * s;
@@ -82,4 +84,64 @@ test "a round's pass and commit through GDN give sequential decoding's numbers, 
             o0 += len;
         }
     }
+}
+
+test "round begin refuses over-cap and over-segment rounds; empty begin is a no-op round" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(tiny.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, tiny.config);
+    defer model.deinit();
+    const c = &model.cfg;
+    var r = try Round.init(gpa, c, &.{ true, false }, 4);
+    defer r.deinit();
+    try testing.expectEqual(@as(usize, 4), r.cap);
+    try testing.expect(r.layers[1] == null); // non-GDN layer holds no rows
+    try testing.expectError(error.RoundTooBig, r.begin(&.{5}));
+    try testing.expectError(error.RoundTooBig, r.begin(&.{ 1, 1, 1, 1, 1 })); // 5 rows over a cap of 4 too
+    var segs9: [9]usize = @splat(1);
+    try testing.expectError(error.RoundTooBig, r.begin(&segs9)); // 9 segments > max_segs (8)
+    try r.begin(&.{ 2, 2 }); // exactly at cap
+    try testing.expectEqual(@as(usize, 4), r.n);
+    try testing.expectEqual(@as(usize, 2), r.n_segs);
+    try r.begin(&.{}); // empty round
+    try testing.expectEqual(@as(usize, 0), r.n);
+    try testing.expectEqual(@as(usize, 0), r.n_segs);
+}
+
+test "old(): the snap override wins over the env, and the env is read once" {
+    const saved = round_mod.snap;
+    defer round_mod.snap = saved;
+    round_mod.snap = true;
+    try testing.expect(round_mod.old());
+    round_mod.snap = false;
+    try testing.expect(!round_mod.old());
+    round_mod.snap = null; // env path: this process has no ZINC_GDN_SNAP set by the harness
+    try testing.expectEqual(std.c.getenv("ZINC_GDN_SNAP") != null, round_mod.old());
+}
+
+test "beginChain grows the slot round and points st at it" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(tiny.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, tiny.config);
+    defer model.deinit();
+    var st = try model_zig.State.init(gpa, &model);
+    defer st.deinit();
+    var slot: ?round_mod.Round = null;
+    defer if (slot) |*r| r.deinit();
+    try round_mod.beginChain(&slot, gpa, &model, &st, 3);
+    try testing.expect(slot != null);
+    try testing.expect(st.gdn_round == &slot.?);
+    try testing.expect(slot.?.cap >= 16); // grown to at least the floor
+    try testing.expectEqual(@as(usize, 3), slot.?.n);
+    try testing.expectEqual(@as(usize, 1), slot.?.n_segs);
+    const cap0 = slot.?.cap;
+    try round_mod.beginChain(&slot, gpa, &model, &st, 2); // smaller: reused, not regrown
+    try testing.expectEqual(cap0, slot.?.cap);
+    try round_mod.beginChain(&slot, gpa, &model, &st, cap0 + 1); // bigger: regrown
+    try testing.expect(slot.?.cap >= cap0 + 1);
+    try testing.expectEqual(@as(usize, cap0 + 1), slot.?.n);
 }

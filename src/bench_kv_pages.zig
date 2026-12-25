@@ -103,6 +103,25 @@ fn bf16(x: f32) u16 {
     return @truncate(@as(u32, @bitCast(x)) >> 16);
 }
 
+test "bench-kv-pages bf16 truncates where the rounding encoder rounds up" {
+    const t = std.testing;
+    const enc = @import("pack/safetensors.zig");
+    // Exactly representable values agree with the rounding encoder.
+    for ([_]f32{ 0, 1, -1, 0.5, -2.5, 256.5 }) |x| try t.expectEqual(enc.f32ToBf16(x), bf16(x));
+    // A dropped half rounds to even in f32ToBf16 (0x3F80 is even, stays); bf16() here
+    // truncates, so every sub-ULP tail is lost instead.
+    try t.expectEqual(@as(u16, 0x3F80), bf16(@bitCast(@as(u32, 0x3F808000))));
+    try t.expectEqual(@as(u16, 0x3F80), enc.f32ToBf16(@bitCast(@as(u32, 0x3F808000))));
+    try t.expectEqual(@as(u16, 0x3F81), bf16(@bitCast(@as(u32, 0x3F818000))));
+    try t.expectEqual(@as(u16, 0x3F82), enc.f32ToBf16(@bitCast(@as(u32, 0x3F818000))));
+    try t.expectEqual(@as(u16, 0x3F80), bf16(@bitCast(@as(u32, 0x3F80FFFF))));
+    try t.expectEqual(@as(u16, 0x3F81), enc.f32ToBf16(@bitCast(@as(u32, 0x3F80FFFF))));
+    // Sign and zero pass through untouched.
+    try t.expectEqual(@as(u16, 0x8000), bf16(-0.0));
+    try t.expectEqual(@as(u16, 0x7F80), bf16(std.math.inf(f32)));
+    try t.expectEqual(@as(u16, 0xFF80), bf16(-std.math.inf(f32)));
+}
+
 fn ns(io: std.Io, t0: std.Io.Timestamp) u64 {
     return @intCast(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds);
 }

@@ -78,6 +78,53 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !u8 {
     return 0;
 }
 
+test "ctxList: env in K, junk skipped, capped at the buffer, defaults when nothing parses" {
+    defer debug_env.resetForTest();
+    const t = std.testing;
+    const env = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    var prev_buf: [512]u8 = undefined;
+    const prev: ?[:0]const u8 = if (std.c.getenv("ZINC_BENCH_CTX")) |p| std.fmt.bufPrintSentinel(&prev_buf, "{s}", .{std.mem.span(p)}, 0) catch null else null;
+    defer _ = if (prev) |v| env.setenv("ZINC_BENCH_CTX", v.ptr, 1) else env.unsetenv("ZINC_BENCH_CTX");
+    var buf: [8]usize = undefined;
+    _ = env.unsetenv("ZINC_BENCH_CTX");
+    debug_env.resetForTest();
+    try t.expectEqualSlices(usize, &.{ 128 << 10, 512 << 10, 1 << 20 }, ctxList(&buf));
+    _ = env.setenv("ZINC_BENCH_CTX", "256,bogus,512", 1);
+    debug_env.resetForTest();
+    try t.expectEqualSlices(usize, &.{ 256 << 10, 512 << 10 }, ctxList(&buf));
+    _ = env.setenv("ZINC_BENCH_CTX", "64,,128", 1);
+    debug_env.resetForTest();
+    try t.expectEqualSlices(usize, &.{ 64 << 10, 128 << 10 }, ctxList(&buf));
+    _ = env.setenv("ZINC_BENCH_CTX", "a,b", 1);
+    debug_env.resetForTest();
+    try t.expectEqualSlices(usize, &.{ 128 << 10, 512 << 10, 1 << 20 }, ctxList(&buf));
+    _ = env.setenv("ZINC_BENCH_CTX", "", 1);
+    debug_env.resetForTest();
+    try t.expectEqualSlices(usize, &.{ 128 << 10, 512 << 10, 1 << 20 }, ctxList(&buf));
+    var small: [2]usize = undefined;
+    _ = env.setenv("ZINC_BENCH_CTX", "1,2,3,4", 1);
+    debug_env.resetForTest();
+    try t.expectEqualSlices(usize, &.{ 1 << 10, 2 << 10 }, ctxList(&small));
+}
+
+test "randomSel: distinct ascending groups, one step bucket each; ng == n is the identity" {
+    const t = std.testing;
+    var rng = std.Random.DefaultPrng.init(9);
+    const r = rng.random();
+    var id: [16]u32 = undefined;
+    randomSel(r, &id, 16);
+    for (&id, 0..) |*v, i| try t.expectEqual(@as(u32, @intCast(i)), v.*);
+    var out: [10]u32 = undefined;
+    randomSel(r, &out, 1000);
+    for (&out, 0..) |*v, i| {
+        try t.expect(v.* >= i * 100 and v.* < (i + 1) * 100);
+        if (i > 0) try t.expect(v.* > out[i - 1]);
+    }
+}
+
 fn ctxList(buf: []usize) []usize {
     const dflt = [_]usize{ 128 << 10, 512 << 10, 1 << 20 };
     const v = debug_env.benchCtx() orelse "";

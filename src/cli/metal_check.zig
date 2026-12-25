@@ -323,3 +323,28 @@ fn experts(c: *Ctx) !void {
     }
     try c.report("k_mx_sel (no-copy)", &want, try c.down(f32, dy, 2 * rows), 1e-5);
 }
+
+test "report: pass within tolerance, fail beyond it and on NaN" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var c: Ctx = .{ .out = &out.writer, .mod = undefined, .a = std.testing.allocator, .rnd = undefined };
+    try c.report("exact", &.{ 1, 2 }, &.{ 1, 2 }, 0);
+    try c.report("empty", &.{}, &.{}, 0);
+    // relative error is |w-g|/(1+|w|): 10/101 <= 0.1 passes, 11/101 does not
+    try c.report("edge", &.{100}, &.{110}, 0.1);
+    try std.testing.expectEqual(@as(usize, 0), c.fails);
+    try c.report("over", &.{100}, &.{111}, 0.1);
+    try c.report("nan", &.{1}, &.{std.math.nan(f32)}, 1);
+    try std.testing.expectEqual(@as(usize, 2), c.fails);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "PASS exact") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "FAIL nan") != null);
+}
+
+test "metal-check: an unknown flag names the flag, shows usage, exits nonzero" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const code = try run(std.testing.io, std.testing.allocator, &.{"--bogus"}, &out.writer);
+    try std.testing.expectEqual(@as(u8, 1), code);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "zn metal-check: unknown flag '--bogus'\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn metal-check [--bench]\n") != null);
+}

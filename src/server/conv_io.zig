@@ -252,3 +252,100 @@ test "import: repeated or empty message ids are minted again, a parent cycle end
     try big.append(a, ']');
     try std.testing.expectError(error.TooManyConversations, import(a, &s, big.items));
 }
+
+test "markdown export: roles, tool steps, reasoning, and the default title" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mk = struct {
+        fn conv(al: std.mem.Allocator, title: []const u8, json: []const u8) !cs.Conv {
+            var c: cs.Conv = .{ .arena = .init(al), .id = "x1", .title = title };
+            const v = try std.json.parseFromSliceLeaky(Value, c.a(), json, .{});
+            for (v.array.items) |m| try c.msgs.append(c.a(), m);
+            return c;
+        }
+    };
+    var c = try mk.conv(a, "", "[" ++
+        "{\"id\":\"1\",\"role\":\"system\",\"content\":\"be terse\"}," ++
+        "{\"id\":\"2\",\"role\":\"user\",\"content\":\"hi\"}," ++
+        "{\"id\":\"3\",\"role\":\"assistant\",\"content\":\"done\",\"reasoning\":\"\",\"tools\":[" ++
+        "{\"name\":\"fetch_url\",\"summary\":\"got page\"}," ++
+        "{\"summary\":\"no name\"},\"not a step\"" ++
+        "]}," ++
+        "{\"id\":\"4\",\"role\":\"tool\",\"content\":\"result text\"}," ++
+        "{\"id\":\"5\",\"content\":\"no role here\"}" ++
+        "]");
+    defer c.deinit();
+    const md = try exportMd(a, &c);
+    try std.testing.expect(std.mem.startsWith(u8, md, "# Conversation\n")); // empty title
+    try std.testing.expect(std.mem.indexOf(u8, md, "## System\n\nbe terse\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, md, "## User\n\nhi\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, md, "> tool `fetch_url`: got page\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, md, "> tool `?`: no name\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, md, "## Tool\n\nresult text\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, md, "## User\n\nno role here\n") != null); // role defaults to user
+    try std.testing.expect(std.mem.indexOf(u8, md, "Reasoning") == null); // empty reasoning is not printed
+}
+
+test "import: an array of conversations, id minting, dropped token ids, bad shapes" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: cs.Store = .{ .io = io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/conv", .{tmp.sub_path}) };
+    const ids = try import(a, &s, "[" ++
+        "{\"title\":\"One\",\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"content\":\"no role\"},42,{\"id\":\"keep\",\"role\":\"assistant\",\"content\":\"b\",\"ids\":[1],\"ids_span\":\"steps\"}]}," ++
+        "{\"messages\":[]}" ++
+        "]");
+    try std.testing.expectEqual(@as(usize, 2), ids.len);
+    try std.testing.expect(!std.mem.eql(u8, ids[0], ids[1]));
+    var first = try s.load(gpa, ids[0]);
+    defer first.deinit();
+    try std.testing.expectEqualStrings("One", first.title);
+    try std.testing.expectEqual(@as(usize, 2), first.msgs.items.len); // role-less and non-object skipped
+    try std.testing.expect(str(first.msgs.items[0].object, "id").?.len > 0); // minted
+    try std.testing.expectEqualStrings("keep", str(first.msgs.items[1].object, "id").?);
+    try std.testing.expect(first.msgs.items[1].object.get("ids") == null);
+    try std.testing.expect(first.msgs.items[1].object.get("ids_span") == null);
+    try std.testing.expect(first.msgs.items[0].object.get("tainted").?.bool);
+    var second = try s.load(gpa, ids[1]);
+    defer second.deinit();
+    try std.testing.expectEqual(@as(usize, 0), second.msgs.items.len); // an empty conversation imports empty
+    for ([_][]const u8{ "", "42", "[1,2]", "null", "{\"messages\":{}}", "{\"conv\":42,\"messages\":[]}", "not json\n" }) |bad|
+        try std.testing.expectError(error.InvalidImport, import(a, &s, bad));
+}
+
+test "import upstream: no known currNode falls back to array order; thinking/timestamp/extra kept" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: cs.Store = .{ .io = io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/conv", .{tmp.sub_path}) };
+    const up = "{\"conv\":{\"id\":\"u9\",\"name\":\"Fallback\",\"currNode\":\"ghost\"},\"messages\":[" ++
+        "{\"id\":\"r\",\"type\":\"root\",\"role\":\"system\",\"content\":\"\",\"parent\":null}," ++
+        "{\"id\":\"s\",\"type\":\"text\",\"role\":\"system\",\"content\":\"rules\",\"parent\":\"r\",\"timestamp\":7}," ++
+        "{\"id\":\"a\",\"type\":\"text\",\"role\":\"user\",\"content\":\"q\",\"parent\":\"s\",\"thinking\":\"ponder\",\"extra\":[{\"id\":\"att1\"}],\"timestamp\":\"soon\"}," ++
+        "{\"id\":\"b\",\"type\":\"text\",\"role\":\"assistant\",\"content\":\"ans\",\"parent\":\"a\",\"extra\":[]}]}";
+    const ids = try import(a, &s, up);
+    var c = try s.load(gpa, ids[0]);
+    defer c.deinit();
+    try std.testing.expectEqual(@as(usize, 3), c.msgs.items.len); // root gone, non-empty system kept
+    try std.testing.expectEqualStrings("rules", str(c.msgs.items[0].object, "content").?);
+    try std.testing.expectEqual(@as(i64, 7), c.msgs.items[0].object.get("time").?.integer);
+    try std.testing.expectEqualStrings("ponder", str(c.msgs.items[1].object, "reasoning").?); // thinking fallback
+    try std.testing.expect(c.msgs.items[1].object.get("attachments") != null); // extra array carried over
+    try std.testing.expect(c.msgs.items[1].object.get("time").?.integer != 0); // a string timestamp is ignored (message() stamps now)
+    try std.testing.expect(c.msgs.items[2].object.get("attachments") == null); // empty extra is not
+    // a parent cycle ends (the guard) instead of looping
+    const cyc = try import(a, &s, "{\"conv\":{\"name\":\"C\",\"currNode\":\"a\"},\"messages\":[{\"id\":\"a\",\"role\":\"user\",\"content\":\"loop\",\"parent\":\"a\"}]}");
+    var d = try s.load(gpa, cyc[0]);
+    defer d.deinit();
+    try std.testing.expect(d.msgs.items.len >= 1);
+}

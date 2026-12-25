@@ -57,6 +57,17 @@ pub fn deferSweep(gpa: std.mem.Allocator, model: *const engine.Model, st: *engin
     }
 }
 
+test "modes ms divides by the token count, median is the upper middle" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(f64, 2), ms(2_000_000, 1000));
+    try testing.expectEqual(@as(f64, 0), ms(0, 5));
+    var x = [_]f64{ 30, 10, 20 };
+    try testing.expectEqual(@as(f64, 20), median(&x));
+    try testing.expectEqualSlices(f64, &.{ 10, 20, 30 }, &x);
+    var y = [_]f64{ 4, 1, 3, 2 };
+    try testing.expectEqual(@as(f64, 3), median(&y));
+}
+
 /// Two streams: one batched round of both against ping-pong; one stream alone for scale.
 pub fn streams(gpa: std.mem.Allocator, model: *const engine.Model, dev: *engine.devstep.Dev, pool: *engine.Pool, reps: usize, out: *std.Io.Writer) !void {
     const gpu = dev.gpu;

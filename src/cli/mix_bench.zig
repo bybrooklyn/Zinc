@@ -22,6 +22,7 @@ const Fake = struct {
 };
 
 fn held(r: std.Random, s: *const Sim, k: usize) usize {
+    if (s.p.len == 0) return 0;
     var n: usize = 0;
     while (n < k and r.float(f64) < s.p[@min(n, s.p.len - 1)]) n += 1;
     return n;
@@ -29,6 +30,7 @@ fn held(r: std.Random, s: *const Sim, k: usize) usize {
 
 /// tok/s over `rounds` simulated rounds of srcs mixed on rounds costing `c`.
 fn simulate(srcs: []const Sim, c: cost.Costs, rounds: usize, tree_ok: bool) f64 {
+    if (rounds == 0) return 0;
     var prng = std.Random.DefaultPrng.init(42);
     const r = prng.random();
     var m: mix_zig.Mix = .{};
@@ -113,4 +115,21 @@ test "the simulated mix is at least as fast as its best source alone" {
     const best = @max(simulate(srcs[0..1], c, 3000, false), simulate(srcs[1..2], c, 3000, false));
     try std.testing.expect(simulate(&srcs, c, 3000, false) > 0.97 * best);
     try std.testing.expect(best > 1000 / c.roundMs(1));
+}
+
+test "held: certainties, the last chance repeating, and empty inputs" {
+    var prng = std.Random.DefaultPrng.init(1);
+    const r = prng.random();
+    const always: Sim = .{ .name = "a", .kind = .lookup, .p = &.{1} };
+    try std.testing.expectEqual(@as(usize, 5), held(r, &always, 5)); // the last (only) p repeats past its end
+    const never: Sim = .{ .name = "a", .kind = .lookup, .p = &.{0} };
+    try std.testing.expectEqual(@as(usize, 0), held(r, &never, 5));
+    const chain: Sim = .{ .name = "a", .kind = .lookup, .p = &.{ 1, 1, 0 } };
+    try std.testing.expectEqual(@as(usize, 2), held(r, &chain, 9));
+    try std.testing.expectEqual(@as(usize, 1), held(r, &chain, 1));
+    try std.testing.expectEqual(@as(usize, 0), held(r, &chain, 0));
+    const none: Sim = .{ .name = "a", .kind = .lookup, .p = &.{} };
+    try std.testing.expectEqual(@as(usize, 0), held(r, &none, 3));
+    const c: cost.Costs = .{ .trunk_ms = 11.7, .row_ms = 1.5, .expert_ms = 0.028, .vram = 0.2 };
+    try std.testing.expectEqual(@as(f64, 0), simulate(&.{always}, c, 0, false));
 }

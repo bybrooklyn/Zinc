@@ -37,17 +37,23 @@ def text_of(p):
     return "\n".join(out).encode()
 
 
-mix = os.path.join(sys.argv[1])
-held = {p: grams(text_of(p)) for p in sys.argv[2:] if os.path.exists(p)}
-bad = 0
-for f in sorted(os.listdir(mix)):
-    if not f.endswith(".txt"):
-        continue
-    g = grams(open(os.path.join(mix, f), "rb").read())
-    for p, h in held.items():
-        n = len(g & h)
-        bad += n
-        if n:
-            print(f"  {f}: {n} shared with {p}")
-    print(f"{f}: {len(g)} 13-grams checked against {len(held)} held-out files")
-print("total shared:", bad)
+def main(argv):
+    mix = os.path.join(argv[1])
+    held = {p: grams(text_of(p)) for p in argv[2:] if os.path.exists(p)}
+    bad = 0
+    for f in sorted(os.listdir(mix)):
+        if not f.endswith(".txt"):
+            continue
+        g = grams(open(os.path.join(mix, f), "rb").read())
+        for p, h in held.items():
+            n = len(g & h)
+            bad += n
+            if n:
+                print(f"  {f}: {n} shared with {p}")
+        print(f"{f}: {len(g)} 13-grams checked against {len(held)} held-out files")
+    print("total shared:", bad)
+    return bad
+
+
+if __name__ == "__main__":
+    main(sys.argv)

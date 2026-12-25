@@ -493,6 +493,185 @@ fn needsCap(m: *const mf.Manifest, cap: []const u8) bool {
     return false;
 }
 
+var n_rehash: std.atomic.Value(usize) = .init(0);
+var rehash_at: [64]usize = undefined;
+fn onRehash(si: usize) void {
+    const i = n_rehash.fetchAdd(1, .monotonic);
+    if (i < rehash_at.len) rehash_at[i] = si;
+}
+
+fn flipShard(f: *Fixture, m: *const mf.Manifest, si: usize) !void {
+    const a = f.arena.allocator();
+    const p = f.path(try std.fmt.allocPrint(a, "pkg/shards/{s}", .{m.shards[si].sha256}));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, p, a, .unlimited);
+    bytes[0] ^= 0xff; // same size: only the hash (or its absence, when fresh) can tell
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = p, .data = bytes });
+}
+
+test "zir verify: missing manifest, shardPath, and overlong paths" {
+    var f = try fixture();
+    defer f.deinit();
+    const io = testing.io;
+    try testing.expectError(error.NoManifest, zv.open(io, testing.allocator, f.path("nope")));
+    _ = try zb.build(io, testing.allocator, &f.opts, null);
+    var pkg = try zv.open(io, testing.allocator, f.opts.out_dir);
+    defer pkg.deinit();
+    const m = pkg.manifest();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const got = try zv.shardPath(&pb, "pkg", m.shards[0]);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(f.arena.allocator(), "pkg/shards/{s}", .{m.shards[0].sha256}), got);
+    var small: [4]u8 = undefined;
+    try testing.expectError(error.NoSpaceLeft, zv.shardPath(&small, "pkg", m.shards[0]));
+}
+
+test "zir verify: fresh shards are size-checked, not re-hashed; a wrong-length fresh list re-hashes all" {
+    var f = try fixture();
+    defer f.deinit();
+    const io = testing.io;
+    const a = f.arena.allocator();
+    _ = try zb.build(io, testing.allocator, &f.opts, null);
+    var pkg = try zv.open(io, testing.allocator, f.opts.out_dir);
+    defer pkg.deinit();
+    const m = pkg.manifest();
+    const n = m.shards.len;
+    const all = try a.alloc(bool, n);
+    @memset(all, true);
+    n_rehash.store(0, .release);
+    var r = try zv.verifyWith(io, testing.allocator, f.opts.out_dir, .{ .fresh = all, .on_rehash = onRehash }, null);
+    try testing.expectEqual(n, r.shards);
+    try testing.expectEqual(@as(usize, 0), r.rehashed);
+    try testing.expectEqual(@as(usize, 0), n_rehash.load(.acquire));
+    // a flipped byte in a "fresh" shard passes: only size is checked there (pull hashed it on arrival)
+    try flipShard(&f, m, 2);
+    r = try zv.verifyWith(io, testing.allocator, f.opts.out_dir, .{ .fresh = all }, null);
+    try testing.expectEqual(n, r.shards);
+    const p2 = f.path(try std.fmt.allocPrint(a, "pkg/shards/{s}", .{m.shards[2].sha256}));
+    const b2 = try std.Io.Dir.cwd().readFileAlloc(io, p2, a, .unlimited);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p2, .data = b2[0 .. b2.len - 1] });
+    try testing.expectError(error.ShardSize, zv.verifyWith(io, testing.allocator, f.opts.out_dir, .{ .fresh = all }, null));
+    try std.Io.Dir.cwd().deleteFile(io, p2);
+    try testing.expectError(error.MissingShard, zv.verifyWith(io, testing.allocator, f.opts.out_dir, .{ .fresh = all }, null));
+    // a fresh list of the wrong length is ignored entirely: everything is re-hashed
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p2, .data = b2 });
+    const short = try a.alloc(bool, n - 1);
+    @memset(short, true);
+    n_rehash.store(0, .release);
+    var damaged: ?u32 = null;
+    try testing.expectError(error.HashMismatch, zv.verifyWith(io, testing.allocator, f.opts.out_dir, .{ .fresh = short, .on_rehash = onRehash, .damaged = &damaged }, null));
+    try testing.expectEqual(@as(u32, 2), damaged.?);
+    try testing.expectEqual(@as(usize, 3), n_rehash.load(.acquire)); // shards 0, 1 hashed, 2 fires on_rehash then fails
+    try testing.expectEqualSlices(usize, &.{ 0, 1, 2 }, rehash_at[0..3]);
+}
+
+test "zir verify: log lines, manifest sha256, and a second verify re-hashes all" {
+    var f = try fixture();
+    defer f.deinit();
+    const io = testing.io;
+    const a = f.arena.allocator();
+    const s = try zb.build(io, testing.allocator, &f.opts, null);
+    var log: std.Io.Writer.Allocating = .init(a);
+    const r = try zv.verify(io, testing.allocator, f.opts.out_dir, &log.writer);
+    try testing.expectEqual(s.shards, r.shards);
+    try testing.expectEqual(s.shards, r.rehashed);
+    try testing.expectEqual(s.bytes, r.bytes);
+    try testing.expectEqual(@as(usize, 0), r.n_absent);
+    var sha: [64]u8 = undefined;
+    var d: [32]u8 = undefined;
+    const raw = try std.Io.Dir.cwd().readFileAlloc(io, f.path("pkg/manifest.json"), a, .unlimited);
+    std.crypto.hash.sha2.Sha256.hash(raw, &d, .{});
+    _ = std.fmt.bufPrint(&sha, "{x}", .{d}) catch unreachable;
+    try testing.expectEqualStrings(&sha, &r.manifest_sha256);
+    var want: std.Io.Writer.Allocating = .init(a);
+    for (1..s.shards + 1) |i| try want.writer.print("\r  {d}/{d} shards ok", .{ i, s.shards });
+    try want.writer.writeByte('\n');
+    try testing.expectEqualStrings(want.written(), log.written());
+    // a failed verify leaves no stamp behind
+    var pkg = try zv.open(io, testing.allocator, f.opts.out_dir);
+    defer pkg.deinit();
+    try flipShard(&f, pkg.manifest(), 1);
+    try testing.expectError(error.HashMismatch, zv.verify(io, testing.allocator, f.opts.out_dir, null));
+    try testing.expectError(error.NotVerified, stamp.check(io, testing.allocator, f.opts.out_dir, pkg.raw, pkg.manifest()));
+}
+
+fn expertsEntry(f: *Fixture, m: *const mf.Manifest) !*const mf.Entry {
+    _ = f;
+    return find(m, "experts").?;
+}
+
+fn putExpertsHeader(f: *Fixture, m: *const mf.Manifest, h: bpx.Header) !void {
+    // The built package's experts bytes, with the header replaced. The shard is re-hashed
+    // and its manifest hash rewritten, so only checkExperts can refuse the package.
+    const a = f.arena.allocator();
+    const io = testing.io;
+    const e = try expertsEntry(f, m);
+    const p = e.parts[0];
+    const sp = f.path(try std.fmt.allocPrint(a, "pkg/shards/{s}", .{m.shards[p.shard].sha256}));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, sp, a, .unlimited);
+    @memcpy(bytes[@intCast(p.offset)..][0..@sizeOf(bpx.Header)], std.mem.asBytes(&h));
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = sp, .data = bytes });
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &d, .{});
+    var hex: [64]u8 = undefined;
+    _ = std.fmt.bufPrint(&hex, "{x}", .{d}) catch unreachable;
+    const mp = f.path("pkg/manifest.json");
+    const raw = try std.Io.Dir.cwd().readFileAlloc(io, mp, a, .unlimited);
+    const old = m.shards[p.shard].sha256;
+    const nm = try std.mem.replaceOwned(u8, a, raw, old, &hex);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = mp, .data = nm });
+    try std.Io.Dir.cwd().deleteFile(io, sp); // the shard is named by its hash: rename it to match
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = f.path(try std.fmt.allocPrint(a, "pkg/shards/{s}", .{&hex})), .data = bytes });
+}
+
+test "zir verify: an experts header that disagrees with the manifest is refused" {
+    var f = try fixture();
+    defer f.deinit();
+    const io = testing.io;
+    const a = f.arena.allocator();
+    const ex = try std.Io.Dir.cwd().readFileAlloc(io, f.opts.experts, a, .unlimited);
+    const good = std.mem.bytesToValue(bpx.Header, ex[0..@sizeOf(bpx.Header)]);
+    const cases = [_]bpx.Header{
+        blk: {
+            var h = good;
+            h.fingerprint ^= 1;
+            break :blk h;
+        }, // made from other weights
+        blk: {
+            var h = good;
+            h.hidden = 64;
+            break :blk h;
+        }, // wrong shape
+        blk: {
+            var h = good;
+            h._pad[0] = 1;
+            break :blk h;
+        }, // unknown header fields
+        blk: {
+            var h = good;
+            h._r = 1;
+            break :blk h;
+        },
+        blk: {
+            var h = good;
+            h.version = 4;
+            break :blk h;
+        }, // per-expert: not packaged
+        blk: {
+            var h = good;
+            h.rot = 1;
+            break :blk h;
+        }, // manifest recorded no rotation
+    };
+    for (cases) |h| {
+        var g = try fixture();
+        defer g.deinit();
+        _ = try zb.build(io, testing.allocator, &g.opts, null);
+        var pkg = try zv.open(io, testing.allocator, g.opts.out_dir);
+        defer pkg.deinit();
+        try putExpertsHeader(&g, pkg.manifest(), h);
+        try testing.expectError(error.BadExperts, zv.verify(io, testing.allocator, g.opts.out_dir, null));
+    }
+}
+
 test "zir: rotated and per-layer experts files carry their seed and plan, in requires" {
     var f = try fixture();
     defer f.deinit();

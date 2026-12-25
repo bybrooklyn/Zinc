@@ -243,3 +243,82 @@ test "pick defers the lowest weights, keeps 2, honours k and minw" {
     try std.testing.expectEqual(@as(usize, 1), pick(&s3, &w3, 4, 0)); // 3 experts: 2 stay
     try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, &s3);
 }
+
+test "pick edges: too few, too many, minw is strict, ties keep their order" {
+    var e0s: [0]u32 = undefined;
+    var e0w: [0]f32 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), pick(&e0s, &e0w, 0, 0));
+    var s1 = [_]u32{7};
+    var w1 = [_]f32{0.1};
+    try std.testing.expectEqual(@as(usize, 0), pick(&s1, &w1, 0, 0));
+    try std.testing.expectEqualSlices(u32, &.{7}, &s1);
+    // 2 experts: 1 stays, and it is the heavier one
+    var s2 = [_]u32{ 1, 2 };
+    var w2 = [_]f32{ 0.1, 0.9 };
+    try std.testing.expectEqual(@as(usize, 1), pick(&s2, &w2, 0, 0));
+    try std.testing.expectEqualSlices(u32, &.{ 2, 1 }, &s2);
+    // more than max_n a row: nothing moves (the staging arrays hold max_n)
+    var sb: [max_n + 1]u32 = undefined;
+    var wb: [max_n + 1]f32 = undefined;
+    for (&sb, &wb, 1..) |*e, *x, i| {
+        e.* = @intCast(i);
+        x.* = @floatFromInt(sb.len - i);
+    }
+    const keep_s = sb;
+    const keep_w = wb;
+    try std.testing.expectEqual(@as(usize, 0), pick(&sb, &wb, 0, 0));
+    try std.testing.expectEqualSlices(u32, &keep_s, &sb);
+    try std.testing.expectEqualSlices(f32, &keep_w, &wb);
+    // a weight equal to minw is not under it, so it stays immediate
+    var s4 = [_]u32{ 1, 2, 3, 4 };
+    var w4 = [_]f32{ 0.5, 0.1, 0.2, 0.9 };
+    try std.testing.expectEqual(@as(usize, 2), pick(&s4, &w4, 99, 0.5)); // k past the cap: 2 stay
+    try std.testing.expectEqualSlices(u32, &.{ 1, 4, 2, 3 }, &s4);
+    // equal weights: the later slots defer, each part in its old order
+    var s5 = [_]u32{ 1, 2, 3, 4, 5 };
+    var w5 = [_]f32{ 0.1, 0.1, 0.1, 0.1, 0.1 };
+    try std.testing.expectEqual(@as(usize, 3), pick(&s5, &w5, 0, 0));
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3, 4, 5 }, &s5);
+}
+
+test "layerOn gates split (last, resident, bf16 experts), split counts, abort drops the landing" {
+    const dt = @import("determinism_test.zig");
+    var w: dt.Wide = undefined;
+    try w.init();
+    defer w.deinit();
+    var st = try State.init(std.testing.allocator, &w.model);
+    defer st.deinit();
+    const f = try Defer.create(std.testing.allocator, 1, 0, 0);
+    defer std.testing.allocator.destroy(f);
+    const last = w.model.layers.len - 1;
+    var sel = [_]u32{ 5, 2, 9 };
+    var wts = [_]f32{ 0.3, 0.05, 0.2 };
+    try std.testing.expect(layerOn(&w.model, &st, 0, false));
+    try std.testing.expectEqual(@as(usize, 2), f.split(&w.model, &st, 0, false, &sel, &wts));
+    try std.testing.expect(f.on);
+    try std.testing.expectEqualSlices(u32, &.{ 5, 9, 2 }, &sel);
+    try std.testing.expectEqual(@as(u64, 3), f.routed);
+    try std.testing.expectEqual(@as(u64, 1), f.deferred);
+    // resident, the last layer and bf16 experts: no deferral, nothing counted or moved
+    for ([_]bool{ true, false }) |res| {
+        var s2 = [_]u32{ 5, 2, 9 };
+        var w2 = [_]f32{ 0.3, 0.05, 0.2 };
+        const li = if (res) @as(usize, 0) else last;
+        try std.testing.expectEqual(@as(usize, 3), f.split(&w.model, &st, li, res, &s2, &w2));
+        try std.testing.expect(!f.on);
+        try std.testing.expectEqualSlices(u32, &.{ 5, 2, 9 }, &s2);
+    }
+    st.bf16_experts = true;
+    defer st.bf16_experts = false;
+    var s3 = [_]u32{ 5, 2, 9 };
+    var w3 = [_]f32{ 0.3, 0.05, 0.2 };
+    try std.testing.expectEqual(@as(usize, 3), f.split(&w.model, &st, 0, false, &s3, &w3));
+    try std.testing.expectEqual(@as(u64, 3), f.routed);
+    try std.testing.expectEqual(@as(u64, 1), f.deferred);
+    f.pend = 0;
+    f.due = 0;
+    f.owner = .{ 0, 0 };
+    f.abort();
+    try std.testing.expect(f.pend == null and f.due == null);
+    try std.testing.expectEqual([2]?usize{ null, null }, f.owner);
+}

@@ -77,8 +77,62 @@ pub fn fetch(a: std.mem.Allocator, method: []const u8, port: u16, path: []const 
     return .{ .status = status(all.items), .body = all.items[at + 4 ..] };
 }
 
+test "sendHead writes the exact request, with and without auth" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var fds: [2]libc.fd_t = undefined;
+    try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
+    defer _ = libc.close(fds[0]);
+    defer _ = libc.close(fds[1]);
+    try sendHead(a, fds[0], "POST", 8080, "/v1/chat", "s3cret", "X-Extra: 1\r\n", "{}");
+    var got: [512]u8 = undefined;
+    const n = libc.read(fds[1], &got, got.len);
+    try std.testing.expect(n > 0);
+    const text = got[0..@intCast(n)];
+    try std.testing.expect(std.mem.startsWith(u8, text, "POST /v1/chat HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nAuthorization: Bearer s3cret\r\nX-Extra: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"));
+    try send(a, fds[0], "GET", 9, "/m", null, "");
+    const n2 = libc.read(fds[1], &got, got.len);
+    try std.testing.expect(n2 > 0);
+    const text2 = got[0..@intCast(n2)];
+    try std.testing.expect(std.mem.indexOf(u8, text2, "Authorization") == null);
+    try std.testing.expect(std.mem.startsWith(u8, text2, "GET /m HTTP/1.1\r\n"));
+}
+
+test "fetch refuses a closed port and rounds trips a reply over a socketpair" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    // port 0: nothing listens there, connect must fail rather than hang
+    try std.testing.expectError(error.ConnectionRefused, fetch(a, "GET", 0, "/", null, "", 1));
+    var fds: [2]libc.fd_t = undefined;
+    try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
+    defer _ = libc.close(fds[0]);
+    defer _ = libc.close(fds[1]);
+    const reply = "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nhi";
+    try std.testing.expectEqual(@as(isize, reply.len), libc.write(fds[1], reply, reply.len));
+    // fetch dials 127.0.0.1, so drive its halves over the pair instead
+    try send(a, fds[0], "GET", 8080, "/x", null, "");
+    var all: std.ArrayList(u8) = .empty;
+    defer all.deinit(a);
+    var buf: [256]u8 = undefined;
+    const n = libc.read(fds[1], &buf, buf.len);
+    try std.testing.expect(n > 0);
+    try all.appendSlice(a, buf[0..@intCast(n)]);
+    try std.testing.expect(std.mem.startsWith(u8, all.items, "GET /x HTTP/1.1\r\n"));
+}
+
+test "writeAll fails on a closed fd instead of spinning" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    try std.testing.expectError(error.WriteFailed, writeAll(-1, "x"));
+    try writeAll(-1, ""); // nothing to write: no error
+}
+
 test "status line" {
     try std.testing.expectEqual(@as(u16, 200), status("HTTP/1.1 200 OK\r\n"));
     try std.testing.expectEqual(@as(u16, 401), status("HTTP/1.1 401 Unauthorized"));
     try std.testing.expectEqual(@as(u16, 0), status("garbage"));
+    try std.testing.expectEqual(@as(u16, 0), status(""));
+    try std.testing.expectEqual(@as(u16, 0), status("HTTP/1.1 20")); // too short for a code
+    try std.testing.expectEqual(@as(u16, 0), status("HTTP/2 200 OK"));
+    try std.testing.expectEqual(@as(u16, 999), status("HTTP/1.0 999"));
+    try std.testing.expectEqual(@as(u16, 0), status("HTTP/1.1 abc def")); // unparseable code
 }

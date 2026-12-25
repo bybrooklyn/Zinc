@@ -163,7 +163,8 @@ fn skewed(gpa: std.mem.Allocator, rnd: std.Random, n: usize, p: *const [E]f32) !
     b.start = try gpa.alloc(u32, E + 1);
     var g: [E]f32 = undefined;
     for (0..n) |t| {
-        for (&g, p) |*v, q| v.* = @log(q) - @log(-@log(rnd.float(f32) + 1e-12));
+        // a zero popularity is -inf in log and would re-pick after masking to -inf; keep it finite
+        for (&g, p) |*v, q| v.* = (if (q > 0) @log(q) else -1e30) - @log(-@log(rnd.float(f32) + 1e-12));
         for (0..K) |i| {
             const e = std.mem.indexOfMax(f32, &g);
             b.sel[t * K + i] = @intCast(e);
@@ -335,3 +336,64 @@ pub const Cpu = struct {
         pool.run(ids.len, &job, Job.work);
     }
 };
+
+test "bench xpf chunk/skewed: distinct routes, weights, slot permutation, empty" {
+    const testing = std.testing;
+    const a = testing.allocator;
+    const check = struct {
+        fn f(b: *const moe.Batch, n: usize) !void {
+            try testing.expectEqual(E + 1, b.start.len);
+            try testing.expectEqual(n * K, b.sel.len);
+            try testing.expectEqual(@as(u32, @intCast(n * K)), b.start[E]);
+            for (1..E + 1) |e| try testing.expect(b.start[e] >= b.start[e - 1]);
+            for (0..n) |t| {
+                for (b.sel[t * K ..][0..K], 0..) |e, i| {
+                    try testing.expect(e < E);
+                    try testing.expect(std.mem.indexOfScalar(u32, b.sel[t * K ..][0..i], e) == null);
+                    try testing.expectApproxEqAbs(@as(f32, 1.0 / @as(f32, K)), b.wts[t * K + i], 1e-6);
+                }
+            }
+            const seen = try a.alloc(bool, n * K);
+            defer a.free(seen);
+            @memset(seen, false);
+            for (b.order) |s| {
+                try testing.expect(s < n * K and !seen[s]);
+                seen[s] = true;
+            }
+            for (b.start[0..E], 0..) |lo, e| {
+                for (b.order[lo..b.start[e + 1]]) |s| try testing.expectEqual(@as(u32, @intCast(e)), b.sel[s]);
+            }
+        }
+        fn free(b: *const moe.Batch) void {
+            a.free(b.sel);
+            a.free(b.wts);
+            a.free(b.order);
+            a.free(b.start);
+        }
+    };
+    var prng = std.Random.DefaultPrng.init(42);
+    const rnd = prng.random();
+    const b = try chunk(a, rnd, 24);
+    defer check.free(&b);
+    try check.f(&b, 24);
+    const b0 = try chunk(a, rnd, 0);
+    defer check.free(&b0);
+    try check.f(&b0, 0);
+    var p: [E]f32 = @splat(0);
+    p[7] = 1;
+    const bs = try skewed(a, rnd, 16, &p);
+    defer check.free(&bs);
+    try check.f(&bs, 16);
+    for (0..16) |t| try testing.expect(std.mem.indexOfScalar(u32, bs.sel[t * K ..][0..K], 7) != null);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const cpu = try Cpu.init(arena.allocator(), rnd, 3);
+    try testing.expectEqual(@as(usize, 3 * H), cpu.aqx.len);
+    try testing.expectEqual(@as(usize, 3 * Cpu.G), cpu.sumx.len);
+    try testing.expectEqual(@as(usize, 3 * Cpu.G), cpu.scx.len);
+    try testing.expectEqual(@as(usize, 3 * K * H), cpu.slot_y.len);
+    try testing.expectEqual(@as(f64, 0), tps(0, 5));
+    try testing.expectApproxEqAbs(@as(f64, 2000), tps(100, 50), 1e-9);
+    try sleep(testing.io, 0);
+    try sleep(testing.io, -1);
+}

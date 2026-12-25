@@ -604,6 +604,69 @@ test "real cc: #include of an absolute path outside the workspace is not leaked"
     try testing.expect(std.mem.indexOf(u8, text2, "undeclared_var") != null);
 }
 
+fn extraOne(_: ?*anyopaque, a: std.mem.Allocator, _: std.Io, _: []const u8, _: []const u8, _: diagnose.Options) anyerror![]diagnose.Record {
+    const line = try a.dupe(u8, "a.zig:1:1: error: from the extra source");
+    const lines = try a.dupe([]const u8, &.{line});
+    return a.dupe(diagnose.Record, &.{.{ .lines = lines, .key = line }});
+}
+
+fn extraBoom(_: ?*anyopaque, _: std.mem.Allocator, _: std.Io, _: []const u8, _: []const u8, _: diagnose.Options) anyerror![]diagnose.Record {
+    return error.Boom;
+}
+
+test "check: the extra (LSP-seam) record source is merged; a failing one is silent" {
+    const a = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(a);
+    defer arena_state.deinit();
+    const ar = arena_state.allocator();
+    var t = try Tmp.init(ar);
+    defer t.deinit();
+    _ = try t.write(ar, "a.zig", "const x = 1;\n");
+    // the zig checker itself is clean, but the extra source reports an error
+    var fake = Fake{ .outputs = &.{out(ar, "", "", 0)} };
+    const text = try diagnose.check(ar, testing.io, "a.zig", t.dir, .{ .runner = fake.runner(), .extra = extraOne });
+    try testing.expect(std.mem.indexOf(u8, text, "from the extra source") != null);
+    try testing.expect(std.mem.startsWith(u8, text, "[diagnostics after edit: 1 new error in a.zig]"));
+    // a failing extra source changes nothing: the checker still decides
+    var fake2 = Fake{ .outputs = &.{out(ar, "", "", 0)} };
+    try testing.expectEqualStrings("", try diagnose.check(ar, testing.io, "a.zig", t.dir, .{ .runner = fake2.runner(), .extra = extraBoom }));
+}
+
+test "check: python probe header counts once; the same error from ruff is not shown twice" {
+    const a = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(a);
+    defer arena_state.deinit();
+    const ar = arena_state.allocator();
+    var t = try Tmp.init(ar);
+    defer t.deinit();
+    _ = try t.write(ar, "a.py", "x = (\n");
+    // the compile probe prints `<abs path>:<line>: error: <msg>` plus the source
+    // line and a caret; ruff (step 2) repeats the identical record here.
+    const probe = try std.fmt.allocPrint(ar, "{s}/a.py:1: error: '(' was never closed\nx = (\n     ^\n", .{t.dir});
+    var fake = Fake{ .outputs = &.{ out(ar, "", probe, 1), out(ar, "", probe, 1) } };
+    const text = try diagnose.check(ar, testing.io, "a.py", t.dir, .{ .runner = fake.runner() });
+    try testing.expectEqual(@as(usize, 2), fake.calls);
+    try testing.expect(std.mem.startsWith(u8, text, "[diagnostics after edit: 1 new error in a.py]"));
+    // the probe's absolute path (TMPDIR-relative) appears as given with the
+    // file name last; no <string> frame anywhere
+    try testing.expect(std.mem.indexOf(u8, text, "a.py:1: error:") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "<string>") == null);
+}
+
+test "check: __zinc_no_yaml__ sentinel means no diagnostics, not an error" {
+    const a = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(a);
+    defer arena_state.deinit();
+    const ar = arena_state.allocator();
+    var t = try Tmp.init(ar);
+    defer t.deinit();
+    _ = try t.write(ar, "a.yaml", "a: [1,\n");
+    // the yaml probe prints the sentinel on stdout when PyYAML is missing
+    var fake = Fake{ .outputs = &.{out(ar, "__zinc_no_yaml__\n", "", 0)} };
+    try testing.expectEqualStrings("", try diagnose.check(ar, testing.io, "a.yaml", t.dir, .{ .runner = fake.runner() }));
+    try testing.expectEqual(@as(usize, 1), fake.calls);
+}
+
 test "append joins text and diagnostics" {
     const a = testing.allocator;
     try testing.expectEqualStrings("ok", try diagnose.append(a, "ok", ""));

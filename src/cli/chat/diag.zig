@@ -137,3 +137,30 @@ test "a partial last line over 512 bytes is rewound whole" {
     // the line starts at its own start: 300 a's, then b's up to the 512 byte cap
     try std.testing.expect(std.mem.startsWith(u8, out.written(), "· " ++ &as ++ "b"));
 }
+
+test "flush on a fresh capture is a no-op" {
+    const gpa = std.testing.allocator;
+    var c: Capture = .{};
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    c.flush(gpa, &out.writer, false); // fd < 0: nothing read, nothing written
+    try std.testing.expectEqualStrings("", out.written());
+    try std.testing.expectEqual(@as(u64, 0), c.seen);
+}
+
+test "starting twice keeps the first capture; stopping twice is safe" {
+    const gpa = std.testing.allocator;
+    var c: Capture = .{};
+    var pb: [64]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&pb, "/tmp/zn_diag_test2_{d}.log", .{libc.getpid()}, 0);
+    c.start(path);
+    if (c.fd < 0) return error.SkipZigTest;
+    defer _ = libc.unlink(path);
+    const fd0 = c.fd;
+    c.start(path); // already running: the first capture stays open
+    try std.testing.expectEqual(fd0, c.fd);
+    c.stop(gpa);
+    try std.testing.expectEqual(@as(c_int, -1), c.fd);
+    c.stop(gpa); // stopping again: no double close, no error
+    try std.testing.expectEqual(@as(c_int, -1), c.fd);
+}

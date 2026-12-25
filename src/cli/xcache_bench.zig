@@ -249,3 +249,54 @@ fn globalQuota(a: std.mem.Allocator, t: *const rt.Trace, n_slots: usize, n: usiz
     for (ord[0..@min(n_slots, ord.len)]) |i| q[i / E] += 1;
     return q;
 }
+
+test "bench xcache: leftover floors to MiB and saturates, baseMs inverts its terms" {
+    const testing = std.testing;
+    const hr = placement.headroom;
+    try testing.expectEqual(@as(u64, 0), leftover(.{}));
+    try testing.expectEqual(@as(u64, 3), leftover(.{ .vram = hr + (3 << 20) + 999 }));
+    try testing.expectEqual(@as(u64, 0), leftover(.{ .vram = hr - 1 }));
+    try testing.expectEqual(@as(u64, 0), leftover(.{ .vram = 5 << 20, .trunk_bytes = 100 << 20 }));
+    try testing.expectEqual(@as(u64, 1), leftover(.{ .vram = hr + (2 << 20), .xcache_mb = 1 }));
+    const m: Model = .{};
+    try testing.expectApproxEqAbs(m.total_ms, m.baseMs(0, 0), 1e-9);
+    const L: f64 = 40;
+    const k: f64 = 8;
+    const back = m.baseMs(L, k) + L * m.rt_us / 1e3 + L * k * m.xbytes / m.bw / 1e6;
+    try testing.expectApproxEqAbs(m.total_ms, back, 1e-9);
+    try testing.expectEqual(@as(usize, 511), withSkip(.{ .quota = &.{} }, 511).skip);
+}
+
+test "bench xcache: arg errors before IO, globalQuota never exceeds E a layer" {
+    const testing = std.testing;
+    const a = testing.allocator;
+    const cases = [_]struct { args: []const []const u8, code: u8 }{
+        .{ .args = &.{}, .code = 2 },
+        .{ .args = &.{"--trace"}, .code = 2 },
+        .{ .args = &.{ "--vram-free", "junk", "--trace", "f" }, .code = 2 },
+        .{ .args = &.{ "--bogus", "x" }, .code = 1 },
+    };
+    for (cases) |c| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        defer out.deinit();
+        try testing.expectEqual(c.code, try run(testing.io, a, c.args, &out.writer));
+        try testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn bench xcache") != null);
+    }
+    var aw: std.Io.Writer.Allocating = .init(a);
+    defer aw.deinit();
+    try gen.write(a, .{ .tokens = 32, .seed = 3 }, &aw.writer);
+    var tr = try rt.Trace.parse(a, aw.written());
+    defer tr.deinit(a);
+    // globalQuota's scratch (cnt/ord) is the caller's arena's, as in budget()
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const few = try globalQuota(arena.allocator(), &tr, 37, 511);
+    var sum: usize = 0;
+    for (few) |q| {
+        sum += q;
+        try testing.expect(q <= tr.experts);
+    }
+    try testing.expectEqual(@as(usize, 37), sum);
+    const all = try globalQuota(arena.allocator(), &tr, std.math.maxInt(usize), 511);
+    for (all) |q| try testing.expectEqual(tr.experts, q);
+}

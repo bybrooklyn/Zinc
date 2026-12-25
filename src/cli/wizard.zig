@@ -605,3 +605,81 @@ test "setup/wizard/devices: an unknown flag names the flag, shows usage, exits n
     const c2 = try badSetupArg("setup", &.{ "--port", "9000" }, &out2.writer);
     try testing.expectEqual(@as(usize, @backingInt(@import("../config.zig").ExitCode.usage)), c2.?);
 }
+
+test "config: ordinal limits, spaced choices and the experts cap" {
+    const testing = std.testing;
+    var cfg: SavedConfig = .{};
+    try testing.expect(parseOrdinals(&cfg, " 1 , 2 "));
+    try testing.expectEqualSlices(c_int, &.{ 1, 2 }, cfg.gpus());
+    for ([_][]const u8{ "1,1", "-1", "99999999999999999999", "1,", ",1", "1,,2" }) |bad| {
+        try testing.expect(!parseOrdinals(&cfg, bad));
+        try testing.expectEqual(@as(usize, 0), cfg.gpus().len);
+    }
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    for (0..max_gpus) |i| try aw.writer.print("{s}{d}", .{ if (i > 0) "," else "", i });
+    try testing.expect(parseOrdinals(&cfg, aw.written()));
+    try testing.expectEqual(@as(usize, max_gpus), cfg.gpus().len);
+    try aw.writer.print(",{d}", .{max_gpus});
+    try testing.expect(!parseOrdinals(&cfg, aw.written()));
+    try testing.expectEqual(@as(usize, 0), cfg.gpus().len);
+    try testing.expectEqual(DeviceMode.multi_gpu, parseChoice(" 0 , 1 ", 2).?.mode);
+    try testing.expect(parseChoice("", 0).?.cpu_only);
+    try testing.expectEqual(DeviceMode.single_gpu, parseChoice("", 1).?.mode);
+    try testing.expect(parseChoice("c", 0).?.cpu_only);
+    var full: [256]u8 = @splat('x');
+    try testing.expect(cfg.setExperts(&full));
+    try testing.expectEqual(@as(usize, 256), cfg.experts().len);
+    var over: [257]u8 = @splat('y');
+    try testing.expect(!cfg.setExperts(&over));
+    try testing.expectEqual(@as(usize, 256), cfg.experts().len);
+    try testing.expect(cfg.setExperts(""));
+    try testing.expectEqual(@as(usize, 0), cfg.experts().len);
+}
+
+test "config: version gate and bad field types keep defaults, not neighbours" {
+    const testing = std.testing;
+    const v1 = parseConfig("{\"version\": 1, \"device_mode\": \"cpu\", \"ctx\": 64}");
+    try testing.expectEqual(@as(u8, 1), v1.version);
+    try testing.expect(v1.cpu_only);
+    try testing.expectEqual(@as(usize, 64), v1.ctx);
+    for ([_][]const u8{
+        "{\"version\": 0, \"device_mode\": \"cpu\", \"ctx\": 64}",
+        "{\"version\": \"2\", \"device_mode\": \"cpu\", \"ctx\": 64}",
+    }) |raw| {
+        const c = parseConfig(raw);
+        try testing.expectEqual(DeviceMode.auto, c.mode);
+        try testing.expect(!c.cpu_only and c.ctx == 0);
+    }
+    const odd = parseConfig("{\"device_mode\": \"bogus\", \"ctx\": 9, \"ram_mib\": -1, \"vram_mib\": -2, \"vram_keep_mib\": -3, \"expert_cache_max_mib\": 5, \"gpu_ordinals\": [1, 1], \"host\": \"999.1.1.1\"}");
+    try testing.expectEqual(DeviceMode.auto, odd.mode);
+    try testing.expectEqual(@as(usize, 9), odd.ctx);
+    try testing.expect(odd.ram_mib == 0 and odd.vram_mib == 0);
+    try testing.expect(odd.vram_keep_mib == null and odd.expert_cache_max_mib.? == 5);
+    try testing.expectEqual(@as(usize, 0), odd.gpus().len);
+    try testing.expectEqual(@as(c_int, 0), odd.gpu_ordinal);
+    try testing.expectEqual([4]u8{ 127, 0, 0, 1 }, odd.host);
+    try testing.expectEqual(@as(usize, 0), parseConfig("{\"ctx\": 1.5}").ctx);
+    var tiny: [8]u8 = undefined;
+    try testing.expectError(error.WriteFailed, formatConfig(&tiny, .{}));
+}
+
+test "setup args: --port needs --web and a value fitting u16" {
+    const testing = std.testing;
+    const usage_code = @as(usize, @backingInt(@import("../config.zig").ExitCode.usage));
+    for ([_]struct { args: []const []const u8 }{
+        .{ .args = &.{"--port"} },
+        .{ .args = &.{ "--web", "--port" } },
+        .{ .args = &.{ "--web", "--port", "abc" } },
+        .{ .args = &.{ "--web", "--port", "65536" } },
+        .{ .args = &.{ "--web", "--port", "9090", "extra" } },
+    }) |c| {
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try testing.expectEqual(usage_code, (try badSetupArg("setup", c.args, &out.writer)).?);
+    }
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try testing.expect(try badSetupArg("setup", &.{ "--yes", "--list", "--web", "--port", "0" }, &out.writer) == null);
+    try testing.expect(try badSetupArg("setup", &.{ "--port", "9090", "--web" }, &out.writer) == null);
+}

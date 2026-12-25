@@ -97,6 +97,8 @@ const gpu = [_][]const u8{
     "cli.gpu_opt.test.gpu auto: a default 4-bit trunk",
     "cli.gpu_opt.test.offload group: a failed group upload",
     "gate --prefill sets st.trunk",
+    // the fake-card hold test inits the backend; the tools' pure tests stay unit
+    "the hold loop drives a fake card",
 };
 
 /// The tests that a word in their title takes out of the unit tier, by full name, one a line. A

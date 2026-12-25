@@ -145,6 +145,48 @@ class T(unittest.TestCase):
         c = one("{}", "")
         self.assertFalse(c["known_tool"])
 
+    def test_merge_malformed_delta_and_function_ignored(self):
+        st = {"content": "", "reasoning_content": "", "reasoning": "", "calls": [],
+              "finish_reason": None, "tool_names": {"read"}}
+        replay.merge_choice(st, "junk")
+        replay.merge_choice(st, {"delta": "junk"})
+        replay.merge_choice(st, {"delta": {"tool_calls": ["junk",
+            {"index": 0, "function": "junk"}]}})
+        self.assertEqual(st["calls"], [{"name": "", "arguments": "", "id": None}])
+        self.assertEqual(replay.summarise(st), [])  # placeholder, not a phantom bad call
+
+    def test_sparse_index_and_non_object_args(self):
+        st = {"content": "", "reasoning_content": "", "reasoning": "", "calls": [],
+              "finish_reason": None, "tool_names": {"read"}}
+        replay.merge_choice(st, {"delta": {"tool_calls": [
+            {"index": 2, "id": "c1", "function": {"name": "read", "arguments": "[1,2]"}}]}})
+        calls = replay.summarise(st)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["id"], "c1")
+        self.assertTrue(calls[0]["known_tool"])
+        self.assertFalse(calls[0]["args_valid_json"])  # valid JSON, but not an object
+        agg = replay.aggregate([{"finish_reason": "tool_calls", "tool_calls": calls,
+                                 "ttft_s": None, "prefill_tok_s": None, "decode_tok_s": None,
+                                 "spec_accept": None, "error": None}])
+        self.assertEqual((agg["tool_calls"], agg["tool_bad_args"]), (1, 1))
+
+    def test_spec_of_bool_is_not_a_count(self):
+        self.assertEqual(replay.spec_of({"draft_accepted": True, "draft_proposed": 2}),
+                         {"draft_proposed": 2})  # bool accepted is not a count
+        self.assertEqual(replay.spec_of({"accept_rate": True, "draft_accepted": 1}),
+                         {"draft_accepted": 1})  # bool rate not copied to _rate
+
+    def test_aggregate_empty_and_spec_without_rate(self):
+        agg = replay.aggregate([])
+        self.assertEqual((agg["cases"], agg["errors"], agg["finish_reasons"],
+                          agg["tool_calls"], agg["ttft_s_avg"], agg["spec_accept_rate_avg"]),
+                         (0, 0, {}, 0, None, None))
+        # a spec dict with counts reachable before _rate existed must not crash aggregate
+        agg = replay.aggregate([{"finish_reason": "stop", "tool_calls": [], "ttft_s": None,
+                                 "prefill_tok_s": None, "decode_tok_s": None,
+                                 "spec_accept": {"draft_accepted": 1}, "error": None}])
+        self.assertEqual((agg["spec_cases"], agg["spec_accept_rate_avg"]), (1, None))
+
     def test_spec_accept_rate_key(self):
         self.assertEqual(replay.spec_of({"accept_rate": 0.9, "draft_accepted": 1})["_rate"], 0.9)
         self.assertEqual(replay.spec_of({"accepted": 1, "proposed": 2, "drafted": 9})["_rate"], 0.5)
@@ -184,6 +226,13 @@ class RunCaseT(unittest.TestCase):
         dt = time.monotonic() - t0
         self.assertIsNotNone(r["error"])
         self.assertLess(dt, 3.0)
+    def test_malformed_tool_schema_does_not_crash(self):
+        case = {"id": "c1", "messages": [{"role": "user", "content": "mode:normal"}],
+                "tools": [{"function": {}}, {"type": "function"}, "junk"]}
+        r = replay.run_case(self.url, case, 16, 30.0)
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["finish_reason"], "stop")
+
     def test_http_error_body_not_leaked(self):
         r = self.run_mode("err500")
         self.assertIsNotNone(r["error"])
@@ -193,6 +242,22 @@ class RunCaseT(unittest.TestCase):
         self.assertIsNone(r["error"])
         self.assertEqual(r["finish_reason"], "stop")
         self.assertEqual(r["content_chars"], 2)
+    def test_main_blank_lines_and_limit(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "c.jsonl"); out = os.path.join(d, "r.json")
+            with open(src, "w") as f:
+                f.write("\n  \n")
+                f.write(json.dumps({"id": "a", "messages": [{"role": "user", "content": "mode:normal"}]}) + "\n")
+                f.write(json.dumps({"id": "b", "messages": [{"role": "user", "content": "mode:normal"}]}) + "\n")
+                f.write(json.dumps({"id": "c", "messages": [{"role": "user", "content": "mode:normal"}]}) + "\n")
+            rc = replay.main(["--url", self.url, "--cases", src, "--out", out, "--limit", "2"])
+            self.assertEqual(rc, 0)
+            with open(out) as fh:
+                rep = json.load(fh)
+            self.assertEqual(rep["n_cases"], 2)
+            self.assertEqual([r["id"] for r in rep["results"]], ["a", "b"])
+            self.assertEqual(rep["aggregate"]["finish_reasons"], {"stop": 2})
+
     def test_main_malformed_line_and_error_case(self):
         with tempfile.TemporaryDirectory() as d:
             bad = os.path.join(d, "bad.jsonl"); out = os.path.join(d, "r.json")

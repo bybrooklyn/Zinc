@@ -263,6 +263,16 @@ test "tcq3Slow: AVX2 and NEON run tcq3 on the oracle, the all-scalar tables do n
     } else if (arm) try std.testing.expect(tcq3Slow(&Arm("neon", .neon).table));
 }
 
+test "label: the zen5 asm table names its family" {
+    if (builtin.cpu.arch != .x86_64) return;
+    var buf: [5]*const Table = undefined;
+    for (available(&buf)) |t| if (t.isa == .zen5) {
+        try std.testing.expectEqualStrings("AVX-512 (Zen 5 asm)", label(t));
+        // tcq3: the asm table's kernel is the same AVX-512 one as x86's
+        try std.testing.expectEqual(!x86.tcq3_ok, tcq3Slow(t));
+    };
+}
+
 test "label names the family each table runs" {
     try std.testing.expectEqualStrings("scalar", label(&scalar));
     if (builtin.cpu.arch != .x86_64) return;

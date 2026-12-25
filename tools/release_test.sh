@@ -31,6 +31,10 @@ printf '#!/bin/sh\necho "zn 9.9.9 (deadbeef)"\n' > "$tmp/fake-zn-old"; chmod +x 
 expect_rc 0 "check-tag accepts v1.0.0 for zon 1.0.0" $RV check-tag v1.0.0 "$tmp/fake.zon"
 expect_rc 1 "check-tag rejects v1.0.1 for zon 1.0.0" $RV check-tag v1.0.1 "$tmp/fake.zon"
 expect_rc 1 "check-tag rejects bare 1.0.0" $RV check-tag 1.0.0 "$tmp/fake.zon"
+# a second .version later on the same line (a dependency's) must not shadow the package's
+printf '.version = "1.0.0", .version = "9.9"\n' > "$tmp/dup.zon"
+expect_rc 0 "check-tag: first .version on a line wins" $RV check-tag v1.0.0 "$tmp/dup.zon"
+expect_rc 1 "check-tag: first .version on a line wins (not the later one)" $RV check-tag v9.9 "$tmp/dup.zon"
 expect_rc 0 "check-tag accepts the repo zon at its real version" \
   $RV check-tag "v$(sed -n 's/.*\.version[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p' build.zig.zon)" build.zig.zon
 

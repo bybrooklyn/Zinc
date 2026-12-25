@@ -185,4 +185,14 @@ test {
     _ = @import("cli/conv_setup.zig"); // variant's tests
     _ = @import("cli/gpu_opt.zig"); // setup's tests (the GPU-fallback and int8-retry ones)
     _ = @import("server/placement.zig"); // not reached from root: http imports it non-pub
+    _ = @import("release_test.zig"); // ci.yml/release.yml/install.sh promises (embedded files)
+    _ = @import("bench_weight_error.zig"); // standalone benches: only their pure helpers
+    _ = @import("bench_lm_head.zig");
+    _ = @import("bench_kv_pages.zig");
+    _ = @import("bench_conv.zig");
+    _ = @import("bench_ple_stream.zig");
+    _ = @import("bench_indexer.zig");
+    _ = @import("bench_lowram.zig");
+    _ = @import("bench_xq.zig");
+    _ = @import("bench_vision.zig");
 }
