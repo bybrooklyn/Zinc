@@ -21,6 +21,8 @@ pub const Paged = struct {
     hand: usize = 0, // the driver's
     /// What of `share` fits now (tests; null: all of it).
     room: ?*const fn (share: u64) u64 = null,
+    /// The same for slots of our own, which hold `held` bytes now, in pieces of `chunk`.
+    own_room: ?*const fn (share: u64, held: u64, chunk: u64) u64 = null,
     give: *const fn ([]const u8) void = filemap.giveBack,
     /// ZINC_XLOCK, to measure: the tier's pages are locked in memory, so macOS cannot take them.
     lock: bool = false,
@@ -72,6 +74,11 @@ pub const Paged = struct {
     /// (last session's hot ones).
     pub fn first(p: *Paged, i: usize) bool {
         return p.unread[i].load(.monotonic) and p.unread[i].swap(false, .monotonic);
+    }
+
+    /// Expert i has a slot of its own (xown.zig): its pages of the file go.
+    pub fn goes(p: *Paged, t: *const Tiers, i: usize) void {
+        if (p.leave(i, t.expert_bytes[i])) giveExpert(t, p, i);
     }
 
     pub fn over(p: *const Paged) bool {
@@ -163,6 +170,15 @@ pub fn sweep(t: *const Tiers, p: *Paged, to: u64) void {
 /// free, what is hot joins the tier, the rest of the window goes back.
 pub fn tick(t: *Tiers, p: *Paged, period: bool) void {
     const share = p.share.load(.acquire);
+    if (t.own) |o| {
+        const b = if (p.own_room) |f| f(share, o.chunkBytes() * o.ready.load(.acquire), o.chunkBytes()) else share;
+        t.budget.store(b, .release);
+        const had = o.ready.load(.acquire);
+        o.growing.store(o.budget(b), .release); // (a chunk a tick)
+        if (o.ready.load(.acquire) > had) o.start(null);
+        if (p.over()) sweep(t, p, p.cap / 4 * 3);
+        return;
+    }
     const now = if (p.room) |f| f(share) else share;
     if (share > 0) t.budget.store(now, .release);
     // a full tier takes nobody in between periods: only the window needs its sweep
@@ -178,6 +194,11 @@ pub fn macRoom(share: u64) u64 {
     const more = beside.load(.monotonic);
     const m = os.macMem() orelse return share -| more;
     return pm.tierNow(share -| more, m.avail, @import("ram_budget.zig").mac_trunk + more, m.pressure);
+}
+
+pub fn macOwnRoom(share: u64, held: u64, chunk: u64) u64 {
+    const m = os.macMem() orelse return held;
+    return pm.ownNow(share, held, chunk, m.avail, @import("ram_budget.zig").mac_trunk, m.pressure);
 }
 
 test {
