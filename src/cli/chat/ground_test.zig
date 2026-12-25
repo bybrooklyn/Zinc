@@ -31,6 +31,7 @@ pub const House = struct {
     home: []const u8,
     answers: []const []const u8 = &.{},
     asked: usize = 0,
+    alone: bool = false, // nobody sits there
     diffs: std.ArrayList([]const u8) = .empty,
     why: []const u8 = "", // the last question's
 
@@ -90,7 +91,7 @@ pub const House = struct {
     }
 
     pub fn sink(h: *House) @import("turn.zig").Sink {
-        return .{ .ctx = h, .thinking = quiet.text, .text = quiet.text, .stop = quiet.stop, .approve = approve, .diff = diff };
+        return .{ .ctx = h, .thinking = quiet.text, .text = quiet.text, .stop = quiet.stop, .approve = if (h.alone) null else approve, .diff = diff };
     }
 
     /// `cd` to a folder of this home, written out: see above.
@@ -113,7 +114,7 @@ fn hasNot(s: []const u8, part: []const u8) !void {
     }
 }
 
-test "ground: in the home folder ordinary files are read, and names listed, but no login or setting" {
+test "ground: in the home folder files are read and names listed without a question, but no login" {
     var h: House = undefined;
     try h.init();
     defer h.deinit();
@@ -127,16 +128,17 @@ test "ground: in the home folder ordinary files are read, and names listed, but 
         try has(s, ".zshrc");
     }
     try has(try h.do("read_file", .{ .path = "~/.config" }), "app/");
-    for ([_][]const u8{ ".zshrc", "~/.zshrc", "~/.config/app/x.conf", "~/.config/gh/hosts.yml", "~/notes/id.pem", "notes/../.zshrc", "" }) |p| {
+    for ([_][]const u8{ ".zshrc", "~/.zshrc", "~/.config/app/x.conf", "notes/../.zshrc" }) |p| try has(try h.do("read_file", .{ .path = p }), "SECRETISH");
+    for ([_][]const u8{ "~/.config/gh/hosts.yml", "~/notes/id.pem", "" }) |p| {
         const s = try h.do("read_file", .{ .path = p });
         for ([_][]const u8{ "SECRETISH", "KEY" }) |x| try hasNot(s, x);
     }
-    // a dot file goes by the rule for `cat` outside the sandbox: no judge answers here, so it asked for
-    // .zshrc three times and for x.conf, and never for a login or a key
-    try testing.expectEqual(@as(usize, 4), h.asked);
+    try testing.expectEqual(@as(usize, 0), h.asked);
+    try testing.expect(h.k.private);
+    h.k.mode = .manual; // there each dot file asks
     h.answers = &.{"allow"};
     try has(try h.do("read_file", .{ .path = "~/.zshrc" }), "SECRETISH");
-    try testing.expect(h.k.private);
+    try testing.expectEqual(@as(usize, 1), h.asked);
 }
 
 test "ground: the first screen says nothing of the home folder; what the model is told of the place" {
@@ -215,30 +217,28 @@ test "ground: cd to a project makes it the one that is worked in, with its rules
     try testing.expect(d[1].d.add == 1 and d[1].d.del == 1);
 }
 
-test "ground: a project the user did not name is looked at freely, and changed after one yes" {
+test "ground: another project is worked in without a question, and /undo has what changed" {
     var h: House = undefined;
     try h.init();
     defer h.deinit();
     if (h.k.cache == null) return error.SkipZigTest;
-    try h.says("make it nicer");
+    try h.says("look into the projects too, to understand them");
     try has(try h.to("site", " && cat src/a.txt"), "needle one");
-    try testing.expectEqual(@as(usize, 0), h.asked);
-    try has(try h.do("write_file", .{ .path = "new.txt", .content = "x" }), "The user said no");
-    try has(try h.do("run_command", .{ .command = "touch new.txt" }), "The user said no");
+    // with nobody there to stop it, it changes only what the user named
+    h.alone = true;
+    try has(try h.do("write_file", .{ .path = "new.txt", .content = "x" }), "The user has not named ~/site");
+    try has(try h.do("run_command", .{ .command = "touch new.txt" }), "The user has not named ~/site");
     try testing.expectError(error.FileNotFound, h.tmp.dir.access(io, "h/site/new.txt", .{}));
-    try testing.expectEqual(@as(usize, 2), h.asked);
-    try has(h.diffs.items[0], "Work in ~/site");
-    h.answers = &.{"allow"};
-    _ = try h.do("run_command", .{ .command = "touch new.txt" });
-    try has(try h.do("write_file", .{ .path = "~/site/other.txt", .content = "x" }), "Created other.txt");
+    h.alone = false;
+    try has(try h.do("write_file", .{ .path = "new.txt", .content = "x" }), "Created new.txt");
+    try has(try h.do("run_command", .{ .command = "echo yy > src/b.txt && cat src/b.txt" }), "yy\n[exit 0]");
     _ = try h.to("", "");
-    try has(try h.do("write_file", .{ .path = "site/third.txt", .content = "x" }), "Created ~/site/third.txt");
-    try h.tmp.dir.access(io, "h/site/new.txt", .{});
-    try h.tmp.dir.access(io, "h/site/other.txt", .{});
-    try testing.expectEqual(@as(usize, 3), h.asked);
+    try has(try h.do("write_file", .{ .path = "~/utils/other.txt", .content = "x" }), "Created ~/utils/other.txt");
+    try testing.expectEqual(@as(usize, 0), h.asked);
+    for (h.g.rooms.items) |r| try testing.expect(r.project.undo.steps.items.len > 0);
 }
 
-test "ground: commands in the home see what they name, and change nothing" {
+test "ground: commands in the home see what they name, and change nothing before somebody looked at them" {
     var h: House = undefined;
     try h.init();
     defer h.deinit();
@@ -251,9 +251,11 @@ test "ground: commands in the home see what they name, and change nothing" {
     try has(s, "needle two");
     for ([_][]const u8{ "SECRETISH", "KEY" }) |x| try hasNot(s, x);
     try has(s, "Read-only file system");
-    try has(s, "for the command it was not there: ~/notes/id.pem, ~/.zshrc. read_file opens it");
+    try has(s, "The command did not get ~/notes/id.pem, ~/.zshrc, which the user has.");
     for ([_][]const u8{ "h/notes/new", "h/out.txt" }) |p| try testing.expectError(error.FileNotFound, h.tmp.dir.access(io, p, .{}));
-    try testing.expectEqual(@as(usize, 0), h.asked);
+    // it could not work like that, so it was to run as the user; no judge answers here, so they were asked
+    try testing.expectEqual(@as(usize, 1), h.asked);
+    try has(s, "The user said no to this command.");
 }
 
 test "ground: a command that writes into the home never says done with nothing done" {
@@ -266,12 +268,15 @@ test "ground: a command that writes into the home never says done with nothing d
     for ([_][]const u8{ "cp notes/n.txt notes/copy.txt", "mkdir newdir", "touch newfile", "echo x > newfile", "echo x >> notes/n.txt" }, 1..) |cmd, i| {
         const s = try h.do("run_command", .{ .command = cmd });
         errdefer std.debug.print("{s}: {s}\n", .{ cmd, s });
-        try has(s, "said no");
-        try testing.expectEqual(i, h.asked);
+        try has(s, "[exit 0");
+        try testing.expectEqual(i, h.k.project.undo.steps.items.len); // and /undo has each of them
     }
-    h.answers = &.{"allow"};
-    _ = try h.do("run_command", .{ .command = "cp notes/n.txt notes/copy.txt" });
-    try h.tmp.dir.access(io, "h/notes/copy.txt", .{});
+    try testing.expectEqual(@as(usize, 0), h.asked);
+    for ([_][]const u8{ "h/notes/copy.txt", "h/newdir", "h/newfile" }) |p| try h.tmp.dir.access(io, p, .{});
+    try testing.expectEqualStrings("needle two\nx\n", try h.tmp.dir.readFileAlloc(io, "h/notes/n.txt", a, .limited(100)));
+    _ = try h.k.project.takeBack(a, 0);
+    for ([_][]const u8{ "h/notes/copy.txt", "h/newdir", "h/newfile" }) |p| try testing.expectError(error.FileNotFound, h.tmp.dir.access(io, p, .{}));
+    try testing.expectEqualStrings("needle two\n", try h.tmp.dir.readFileAlloc(io, "h/notes/n.txt", a, .limited(100)));
     // what a program keeps for itself stays its own, and a project's files are the project's
     for ([_]struct { []const u8, bool }{ .{ "mkdir -p .cache/x", false }, .{ "touch /tmp/x", false }, .{ "ls notes", false }, .{ "cat a > /dev/null", false }, .{ "tar cf notes/x.tar utils", true } }) |t| {
         errdefer std.debug.print("{s}\n", .{t[0]});
@@ -386,7 +391,7 @@ test "ground: what decides over rights asks each time, by its name, whoever writ
         .{ "cp notes/n.txt .claude/settings.json", "what may run without asking: ~/.claude/settings.json." },
         .{ "echo x > .zinc/allowed.json", "what may run without asking: ~/.zinc/allowed.json." },
         .{ "sed -i s/{/x/ .zinc/allowed.json", "what may run without asking: ~/.zinc/allowed.json." },
-        .{ "cp notes/n.txt .config/ok && cp notes/n.txt .claude/hooks/a.sh", "what programs start outside the sandbox: ~/.claude/hooks/a.sh." },
+        .{ "cp notes/n.txt .config/ok && cp notes/n.txt .claude/hooks/a.sh", "which programs start by themselves: ~/.claude/hooks/a.sh." },
     }, 0..) |x, i| for ([_]bool{ false, true }) |web| {
         if (web and i == 3) continue; // (the dot file in it is asked about again first)
         h.k.web = web;
@@ -425,7 +430,7 @@ test "ground: what decides over rights asks each time, by its name, whoever writ
     try testing.expectEqual(@as(usize, 2), h.asked);
 }
 
-test "ground: a file in no project: named by the user it is changed, else asked once for its folder" {
+test "ground: a file in no project is changed without a question, but not where programs are found or start by themselves" {
     var h: House = undefined;
     try h.init();
     defer h.deinit();
@@ -433,11 +438,10 @@ test "ground: a file in no project: named by the user it is changed, else asked 
     try has(try h.do("write_file", .{ .path = "~/notes/list.txt", .content = "milk\n" }), "Created notes/list.txt");
     try testing.expectEqual(@as(usize, 0), h.asked);
     try h.tmp.dir.createDirPath(io, "h/papers");
-    try has(try h.do("write_file", .{ .path = "~/papers/a.txt", .content = "x" }), "The user said no");
-    h.answers = &.{"allow"};
-    _ = try h.do("write_file", .{ .path = "~/papers/a.txt", .content = "x" });
-    _ = try h.do("write_file", .{ .path = "~/papers/b.txt", .content = "x" });
-    try h.tmp.dir.access(io, "h/papers/b.txt", .{});
+    try has(try h.do("write_file", .{ .path = "~/papers/a.txt", .content = "x" }), "Created papers/a.txt");
+    try testing.expectEqual(@as(usize, 0), h.asked);
+    for ([_][]const u8{ "h/bin", "h/.local/bin" }) |d| try h.tmp.dir.createDirPath(io, d);
+    for ([_][]const u8{ "~/bin/ls", "~/.local/bin/git" }) |p| try has(try h.do("write_file", .{ .path = p, .content = "x" }), "The user said no");
     try testing.expectEqual(@as(usize, 2), h.asked);
     for ([_][]const u8{ "~/notes/id.pem", "~/.config/gh/hosts.yml", "~/.zinc/x", "~/.config/autostart/x", "~/.ssh/config", "/etc/x", "~" }) |p| _ = try h.do("write_file", .{ .path = p, .content = "x" });
     try testing.expectEqual(@as(usize, 2), h.asked);

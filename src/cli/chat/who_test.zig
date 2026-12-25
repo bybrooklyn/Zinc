@@ -311,6 +311,27 @@ test "who: with foreign text in the chat a page of a host nobody named is asked 
     try t.expect(s.press.len == 0);
 }
 
+test "who: in auto mode a page is opened whatever is in the chat, but for an address that carries a login" {
+    if (win) return error.SkipZigTest;
+    const open = comptime calls(&.{.{ "fetch_url", "{\\\"url\\\":\\\"https://zinc-test.invalid/hunter2hunter2\\\"}" }});
+    const key = comptime calls(&.{.{ "fetch_url", "{\\\"url\\\":\\\"https://zinc-test.invalid/p/sk4f-9a8b-7c6d-5e4f-3a2b-1c0d\\\"}" }});
+    var s: Two = undefined;
+    try s.init(&.{}, &.{ .{ .body = open }, .{ .body = comptime says("ok") }, .{ .body = key }, .{ .body = comptime says("ok") } });
+    defer s.deinit();
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    s.g.k.mode = .auto;
+    s.g.k.web = true;
+    s.press = &.{"2"};
+    try s.g.c.send("go on");
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "Open this page?") == null);
+    try t.expect(std.mem.indexOf(u8, s.f.seen.items[1].body, "has not allowed this address") == null);
+    try s.g.c.send("go on");
+    try has(s.asked.items, "looks like a key");
+    try t.expect(s.press.len == 0);
+}
+
 test "who: a link of a page that was read opens without a question" {
     if (win) return error.SkipZigTest;
     const hosts = @import("../../tools/hosts.zig");

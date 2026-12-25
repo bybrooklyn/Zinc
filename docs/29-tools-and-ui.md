@@ -250,23 +250,32 @@ terminal's process, not in the server.
   the answer: ext4 writes the new text before the rename counts. btrfs and APFS do not promise that.
   A drive that breaks while it writes shows there only after the answer, and Zinc does not hear of it;
   /undo has the old text.
-- **Auto**, the default (settings.json `tools.mode`), changes files and runs commands in the sandbox
-  without a question. A command outside it goes through three steps:
-  1. Rules in code (chat/rules*.zig over a parser, chat/words.zig). A few things always ask:
-     root, wiping disks, force push, deleting a branch or tag, throwing work away, publishing,
-     comments to people, reading a login or using one from a variable, killing programs, changing
-     `.git` or start-up files, and a download that is run in the same line.
-     Plainly reading ones run at once: `git status/log/diff/fetch`, `gh pr view`, `ls`, `rg`.
-     Everything else goes on to the judge, also what the parser cannot follow (variables, loops,
-     `python -c`, `sed -i`) and what reaches further (another folder, ssh, services, packages).
-  2. The judge (chat/judge.zig) for the rest: one request of its own to the same server, thinking
-     off, with only "allow" or one of four "ask" reasons possible. It sees what the user wrote, the
-     folder, the command, and whether text from the web is in the chat; no file, page, output or
-     reply. It is told to allow what can be taken back. No answer in 8 s, or a strange one: ask.
-     `evals/judge/run.py` checks it on the real model: a wrong "allow" is the failure that counts.
-  3. The question, with the reason. "Always" keeps the parsed command (`git push`, `npm run build`)
-     for this project in `~/.zinc/allowed.json` (chat/allowed.zig, 0600). It never covers what the
-     rules always ask about, and "don't push" in the chat still holds.
+- **Auto**, the default (settings.json `tools.mode`), asks before real damage and before nothing else:
+  deleting or writing over what `/undo` cannot bring back, sending or publishing, root, files with logins.
+  Where a command runs is Zinc's business and never the user's: no text of the chat speaks of it.
+  1. Rules in code (chat/rules*.zig over a parser, chat/words.zig; rules_auto.zig has what auto mode adds).
+     Free: reading, wherever it is, but for logins; writing where `/undo` has a copy, where nothing was
+     before, in scratch folders (`/tmp`, Zinc's own, macOS' `/var/folders/*/*/T`); fetching from the web and
+     GitHub; looking at this computer (`ps`, `systemctl status`, `brew list`). Asked: `git stash drop`,
+     `branch -D`, force push, `gh issue create`, `npm publish`, `sudo`, `~/.ssh/config`, a login in a request
+     or an address, what starts programs later (`~/.zshrc`, `~/.local/bin`, `.git/hooks`, an agent's settings).
+  2. The judge (chat/judge.zig) for what the rules cannot follow (`python -c`, a script, loops with
+     variables) and for `git push` and the like: one request of its own to the same server, thinking off, with
+     only "allow" or one of four "ask" reasons possible. It sees what the user wrote, the folder, the command,
+     and whether text from the web is in the chat; no file, page, output or reply. No answer in 8 s, or a
+     strange one: ask. `evals/judge/run.py` checks it on the real model: a wrong "allow" is the failure that counts.
+  3. The question, with the reason. A yes holds for its kind for the rest of the chat (chat/quiet.zig), and one
+     question is for all that ask the same in a reply: "Push 3 branches?". It does not hold for text from the
+     web that comes later, for a program's name alone ("Run this with pass?"), or for what decides over rights.
+     "Always" keeps the parsed command (`git push`, `npm run build`) for this project in
+     `~/.zinc/allowed.json` (chat/allowed.zig, 0600), and "don't push" in the chat still holds.
+- A command first runs shut off from the user's logins and home (below), also when the model wanted `outside`
+  for it and nothing in it needs that. What needs a login of git's or gh's, or the home, runs as the user at
+  once, by the rules above. One that failed for want of it and changed nothing gets a second go as the user by
+  itself. The model hears of it only when it did not work, in one short sentence.
+- `/tmp` is one folder with one name (chat/scratch.zig): for a command, whether it runs as the user or not, for
+  `read_file`, `write_file` and subagents, on Linux and macOS. It is the chat's own; a file that only the
+  system's `/tmp` has is found there too.
 - **Manual** shows each change or command in full and asks. Shift+Tab switches for this chat.
 - A question stands in place of the line (panel.zig): arrows or a number choose, Enter takes it,
   `y`, `n` and `a` work too, and the last answer is yours to type. Keys of a word being typed are
@@ -303,6 +312,9 @@ terminal's process, not in the server.
   sandboxed command waits for the judge when it first connects to a host; outside, the judge is told of
   it, and a saved "always" no longer outweighs its doubt; and git asks when the project has hooks of
   its own, which the agent could have changed. Files and sandboxed commands go on without a question.
+  In auto mode a command that by its words only fetches does not wait, nor does one for a known site or, from a
+  package manager, for the place its packages come from. `fetch_url` asks there only for an address that looks
+  like it carries a login.
 - With one slot (`--sessions 1`) there is no judge: it would push the chat out.
 - A pipe fails when any part of it fails, so `test | tail` still says that the test failed.
 - The model likes to end a test in `| tail -20`, and then sees one failure of many. All that goes into a
@@ -321,7 +333,8 @@ terminal's process, not in the server.
   (tools/seatbelt.zig writes the profile, shell_mac.zig runs it). All is refused but what the profile
   names, and the folders in it come from the same code as on Linux. What is different there:
   - `/tmp` belongs to all programs, so it is shut (but for the one file that `diff <(a) <(b)` keeps
-    there). The chat's own is `$TMPDIR`; `read_file` knows it as `/tmp`.
+    there). A command that says `/tmp` gets the chat's own folder's path instead, and what it prints says
+    `/tmp` again. `$TMPDIR` is the same folder.
   - The network is the computer's own. A command reaches zn's proxy, and of the local ports those a
     development server likes (3000, 5173, 8000, 8080 and the like) and any that stands in the command,
     as long as nothing else listens there when it starts. Tests that take any free port (port 0) do
@@ -730,9 +743,8 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   names and 50 ms, nothing hidden, no links, and on macOS none of the folders it asks about first
   (Desktop, Documents, Downloads, Pictures, Movies, Music, Library, Public, Applications). The system
   text names at most 20, the last used first; the first screen has the folder alone.
-- `read_file` opens ordinary files anywhere and lists a folder's names. A dot file (`~/.zshrc`)
-  opens by the rule for `cat` outside the sandbox, so mostly the judge says yes. Logins and keys
-  stay shut as in a project. `search` wants a path; without one it says which projects
+- `read_file` opens files anywhere, dot files too, and lists a folder's names. Logins and keys
+  stay shut as in a project. (In Manual a dot file asks.) `search` wants a path; without one it says which projects
   there are.
 - In the sandbox a command sees only what it names, to read. One that only reads runs outside at
   once, as in a project. What reads all of the home asks. One that writes to a place in the home
@@ -752,20 +764,20 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   leave it at all): "It changes what may run without asking: ~/.claude/settings.json." No judge and no "Always"
   passes it, and `-p` refuses it. Skills and commands there go like any named folder. Keys and
   chats stay shut.
-- Another file in no project (`~/notes/list.txt`) is changed when the user named it or its folder,
-  else it asks once for that folder.
+- Another file in no project (`~/notes/list.txt`) is changed without a question, by a tool or a command:
+  `/undo` has a copy. Not so where programs are found (`~/.local/bin`, a folder on PATH): that asks once.
 - A command that begins with `cd ~/x` makes the project x the one that is worked in: relative
   paths are from there, its sandbox, `/undo` and folder are its own, and its AGENTS.md or
   CLAUDE.md goes under that step's result (not into the system text: the prefix stays). `cd ~`
   leads back. edit_file and write_file work in any project below without that. Its own hooks,
   plugins and skills do not run: for those start zinc in it.
-- The first change in a project that the user has not named asks once, for this chat. In `-p`,
-  where nobody can say yes, it is refused.
+- A change in a project that the user has not named asks nothing: `/undo` works there as here. In `-p`,
+  where nobody could stop it, it is refused.
 - Files of two projects in one chat, or some that are in none, count as private: from then on each
   host that a command wants to reach is checked.
 - `/undo` and `/redo` reach every project the chat worked in, each with an account of its own
   (`~/.zinc/undo/<conversation>@<hash of the folder>`). In the home itself they have what the file
-  tools changed and the dot files that a command wrote; what else a command did there is named.
+  tools changed and the files that a command wrote by name; what else a command did there is named.
 - `zinc mcp-server` still takes no home folder, nor one above it.
 
 ### Commands as root (src/cli/chat/sudo.zig, rules_sudo.zig, sudo_panel.zig, src/tools/sudo_door.zig)

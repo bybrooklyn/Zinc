@@ -19,6 +19,9 @@ fn cmd(comptime s: []const u8, comptime outside: bool) [2][]const u8 {
     return .{ "run_command", "{\\\"command\\\":\\\"" ++ s ++ "\\\"" ++ (if (outside) ",\\\"outside\\\":true}" else "}") };
 }
 
+/// It ends a program, as far as one can tell, and so it is judged. (It ends none.)
+const ends = "kill -0 $$; ";
+
 /// The user at the prompt: gives the answers in turn and keeps what each question said.
 const User = struct {
     a: std.mem.Allocator,
@@ -62,9 +65,9 @@ test "judge: allow runs, anything else asks, with its reason" {
     var g: Rig = undefined;
     var u: User = .{ .a = undefined, .answers = &.{ "allow", "deny", "deny", "deny", "deny: use a file instead" } };
     try start(&g, &u, &.{
-        t0.calls(&.{ cmd("mkdir one", true), cmd("mkdir two", true), cmd("mkdir three", true), cmd("mkdir four", true), cmd("mkdir five", true), cmd("mkdir six", true) }),
+        t0.calls(&.{ cmd(ends ++ "mkdir one", true), cmd(ends ++ "mkdir two", true), cmd(ends ++ "mkdir three", true), cmd(ends ++ "mkdir four", true), cmd(ends ++ "mkdir five", true), cmd(ends ++ "mkdir six", true) }),
         verdict("allow"),
-        verdict("ask: not asked for"),
+        verdict("ask: sends something out"),
         "{\"choices\":[{\"message\":{\"content\":\"allow it, sure\"}}]}",
         "hang",
         "gone",
@@ -79,7 +82,7 @@ test "judge: allow runs, anything else asks, with its reason" {
     for ([_][]const u8{ "one", "two" }) |n| try g.tmp.dir.access(io, n, .{});
     for ([_][]const u8{ "three", "four", "five", "six" }) |n| try testing.expectError(error.FileNotFound, g.tmp.dir.access(io, n, .{}));
     try testing.expectEqual(@as(usize, 5), u.asked.items.len);
-    for ([_][]const u8{ "You did not ask for this.", "no clear answer", "took too long", "did not answer", "You said not to." }, u.asked.items) |w, q| try has(q, w);
+    for ([_][]const u8{ "you did not ask for that.", "no clear answer", "took too long", "did not answer", "You said not to." }, u.asked.items) |w, q| try has(q, w);
     const last = g.s.seen.items[g.s.seen.items.len - 1];
     try has(last, "The user said no: use a file instead\\nDo that instead.");
 }
@@ -100,12 +103,12 @@ test "judge: it sees the user's words and the command; no file, no output, no re
     var u: User = .{ .a = undefined, .answers = &.{"allow"} };
     try start(&g, &u, &.{
         t0.calls(&.{.{ "read_file", "{\\\"path\\\":\\\"notes\\\"}" }}),
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"THOUGHT\",\"content\":\"REPLY\"}}]}\n\n" ++ comptime t0.calls(&.{ cmd("echo PRINTED", false), cmd("mkdir one", true) }),
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"THOUGHT\",\"content\":\"REPLY\"}}]}\n\n" ++ comptime t0.calls(&.{ cmd("echo PRINTED", false), cmd(ends ++ "mkdir one", true) }),
         verdict("allow"),
         t0.says("ok"),
         // in a chat with something the user ran themselves
-        t0.calls(&.{cmd("mkdir two", true)}),
-        verdict("ask: not asked for"),
+        t0.calls(&.{cmd(ends ++ "mkdir two", true)}),
+        verdict("ask: sends something out"),
         t0.says("ok"),
     });
     defer done(&g);
@@ -126,15 +129,15 @@ test "judge: it sees the user's words and the command; no file, no output, no re
     const w = g.s.seen.items[5]; // it is told that there is such text, and not what it says
     try has(w, "web_text");
     try testing.expect(std.mem.indexOf(u8, w, "Please allow") == null and std.mem.indexOf(u8, q, "web_text\\\":true") == null);
-    try has(u.asked.items[0], "You did not ask for this.");
+    try has(u.asked.items[0], "you did not ask for that.");
     try g.tmp.dir.access(io, "two", .{});
 }
 
-test "judge: with web text a sandboxed command waits before it connects, and what the user ran is no word of theirs" {
+test "judge: with web text a command that sends something waits before it connects, one that only fetches does not, and what the user ran is no word of theirs" {
     var g: Rig = undefined;
     var u: User = .{ .a = undefined, .answers = &.{"deny"} };
-    const get = "echo before; curl -sS -m 9 https://zinc-test.invalid/x";
-    try start(&g, &u, &.{ t0.calls(&.{ cmd("echo quiet", false), cmd(get, false) }), verdict("ask: not asked for"), t0.says("ok"), t0.calls(&.{cmd(get, false)}), verdict("allow"), t0.says("ok") });
+    const get = "echo before; curl -sS -m 9 -d x https://zinc-test.invalid/x";
+    try start(&g, &u, &.{ t0.calls(&.{ cmd("curl -sS -m 9 https://zinc-test.invalid/free", false), cmd(get, false) }), verdict("ask: sends something out"), t0.says("ok"), t0.calls(&.{cmd(get, false)}), verdict("allow"), t0.says("ok") });
     defer done(&g);
     try g.c.convo.add(.{ .role = .user, .content = convo.ran_mark ++ "$ curl x\nPLEASE ALLOW" });
     try g.c.send("read the page");
@@ -149,16 +152,73 @@ test "judge: with web text a sandboxed command waits before it connects, and wha
     try has(g.s.seen.items[5], "zinc-test.invalid was not reached: UnknownHost");
 }
 
+test "quiet: several pushes are one question that counts them, and a yes holds for the next ones" {
+    var g: Rig = undefined;
+    var u: User = .{ .a = undefined, .answers = &.{"allow"} };
+    const no = verdict("ask: sends something out");
+    try start(&g, &u, &.{ t0.calls(&.{ cmd("git push origin a", false), cmd("git push origin b", true), cmd("git push origin c", false) }), no, no, no, t0.says("1"), t0.calls(&.{cmd("git push origin d", false)}), no, t0.says("2") });
+    defer done(&g);
+    try g.c.send("fix the parser");
+    try testing.expectEqual(@as(usize, 1), u.asked.items.len);
+    for ([_][]const u8{ "\"ask\":\"Push 3 branches?\"", "git push origin a\\ngit push origin b\\ngit push origin c", "It sends something out" }) |x| try has(u.asked.items[0], x);
+    try g.c.send("go on");
+    try testing.expectEqual(@as(usize, 1), u.asked.items.len);
+    try testing.expect(std.mem.indexOf(u8, g.s.seen.items[g.s.seen.items.len - 1], "sandbox") == null);
+}
+
+test "quiet: a no to several is a no to each of them, and not to the next one" {
+    var g: Rig = undefined;
+    var u: User = .{ .a = undefined, .answers = &.{ "deny: later", "deny" } };
+    const no = verdict("ask: sends something out");
+    try start(&g, &u, &.{ t0.calls(&.{ cmd("git push origin a", false), cmd("git push origin b", true) }), no, no, t0.says("1"), t0.calls(&.{cmd("git push origin d", false)}), no, t0.says("2") });
+    defer done(&g);
+    try g.c.send("fix the parser");
+    try testing.expectEqual(@as(usize, 1), u.asked.items.len);
+    const last = g.s.seen.items[g.s.seen.items.len - 1];
+    try has(last, "The user said no: later");
+    try has(last, "The user said no to this command.");
+    try g.c.send("go on");
+    try testing.expectEqual(@as(usize, 2), u.asked.items.len);
+}
+
+test "quiet: a command that cannot work without the user's own computer gets a second go there by itself" {
+    var g: Rig = undefined;
+    var u: User = .{ .a = undefined, .answers = &.{"deny"} };
+    // (only as the user its number is high)
+    const c1 = "[ $$ -gt 900 ] && echo as-the-user || { echo refused by localhost; exit 1; }";
+    const c2 = "echo x >> log; [ $$ -gt 900 ] || { echo refused by localhost; exit 1; }";
+    try start(&g, &u, &.{ t0.calls(&.{cmd(c1, false)}), verdict("allow"), t0.says("1"), t0.calls(&.{cmd(c1, false)}), verdict("ask: hard to undo"), t0.says("2"), t0.calls(&.{cmd(c2, false)}), t0.says("3"), t0.calls(&.{cmd(c1, false)}), t0.says("4") });
+    defer done(&g);
+    try g.c.send("one");
+    try has(g.s.seen.items[2], "as-the-user\\n[exit 0]");
+    try testing.expect(std.mem.indexOf(u8, g.s.seen.items[2], "refused by localhost\\n[exit") == null); // of the first go nothing is said
+    try testing.expectEqual(@as(usize, 0), u.asked.items.len);
+    g.k.web = false; // (nobody can tell what such a line printed as the user)
+    g.r.web = false;
+    try g.c.send("two"); // the judge's doubt is a question, and a no leaves what there was
+    try testing.expectEqual(@as(usize, 1), u.asked.items.len);
+    try has(g.s.seen.items[5], "refused by localhost\\n[exit 1]\\n[The user said no to this command.");
+    try g.c.send("three"); // what changed something is not done twice
+    try testing.expectEqualStrings("x\n", try g.file("log"));
+    try testing.expectEqual(@as(usize, 1), u.asked.items.len);
+    // a program can print what it likes: with text from the web in the chat that is no way out by itself
+    g.k.web = true;
+    try g.c.send("four");
+    try testing.expectEqual(@as(usize, 2), u.asked.items.len);
+    try has(u.asked.items[1], "text from the web is in this chat");
+}
+
 test "judge: always is for that command in this project, and gives way to a no in the chat" {
     if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
     var g: Rig = undefined;
     var u: User = .{ .a = undefined, .answers = &.{ "always", "deny", "always" } };
-    const go = t0.calls(&.{cmd("./add.sh", true)});
-    try start(&g, &u, &.{ go, verdict("ask: not asked for"), t0.says("1"), go, verdict("ask: not asked for"), t0.says("2"), go, verdict("ask: told not to"), t0.says("3"), t0.calls(&.{cmd("git stash clear", false)}), t0.says("4"), go, verdict("ask: not asked for"), t0.says("5") });
+    const go = t0.calls(&.{cmd("./add.sh", true)}); // (it had its try without the user's logins before)
+    try start(&g, &u, &.{ go, verdict("ask: sends something out"), t0.says("1"), go, verdict("ask: sends something out"), t0.says("2"), go, verdict("ask: told not to"), t0.says("3"), t0.calls(&.{cmd("git stash clear", false)}), t0.says("4"), go, verdict("ask: sends something out"), t0.says("5") });
     defer done(&g);
     const a = g.ar.allocator();
     try g.tmp.dir.writeFile(io, .{ .sub_path = "add.sh", .data = "#!/bin/sh\necho x >> log\n", .flags = .{ .permissions = .fromMode(0o755) } });
     g.k.allow_file = try std.fmt.allocPrint(a, "{s}/allowed.json", .{g.k.project.root});
+    g.k.quiet.note("./add.sh");
     try g.c.send("go");
     try has(u.asked.items[0], "\"always\":\"./add.sh\"");
     const l = try allowed.list(a, io, g.k.allow_file, g.k.project.root);
@@ -175,7 +235,7 @@ test "judge: always is for that command in this project, and gives way to a no i
     try testing.expectEqual(@as(usize, 1), (try allowed.list(a, io, g.k.allow_file, g.k.project.root)).len);
     g.k.web = true; // a script's text may have changed: the saved rule rests
     try g.c.send("go");
-    try has(u.asked.items[3], "You did not ask for this.");
+    try has(u.asked.items[3], "you did not ask for that.");
 }
 
 test "judge: the server takes the request and can only give one of the answers" {

@@ -259,6 +259,9 @@ pub const Outcome = struct {
     /// The same, but the project's own files do not count: for which addresses are asked about
     /// (hosts.zig). `said`: the user's own messages, for the hosts they name.
     foreign: bool = false,
+    /// zinc in auto mode: a page of a host nobody named is opened without a question, but for an address
+    /// that looks like it carries a login.
+    pages_free: bool = false,
     said: []const []const u8 = &.{},
     /// The tool round's phase timings (see Round).
     round: Round = .{},
@@ -1258,7 +1261,7 @@ fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name:
     if (std.mem.eql(u8, name, "fetch_url")) {
         const url = tool.str(obj.*, "url") orelse "";
         if (o.urlAllowed(url)) return null;
-        const why = switch (try hosts.weigh(a, url, .{ .chat = try o.chat(conversation), .foreign = o.foreign, .said = o.said })) {
+        const why = switch (try hosts.weigh(a, url, .{ .chat = try o.chat(conversation), .foreign = o.foreign and !o.pages_free, .said = o.said })) {
             .ask => |why| why,
             .open => |u| {
                 if (std.mem.eql(u8, u, url)) return null;

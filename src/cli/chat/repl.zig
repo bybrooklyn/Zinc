@@ -1012,6 +1012,7 @@ pub const Chat = struct {
         if (c.eng == .remote) c.eng.remote.resumed_conv_id = c.conv_id;
         if (c.eng == .remote) c.eng.remote.keptAs(c.conv_id);
         if (c.eng == .remote) c.eng.remote.foreign = @import("web_here.zig").foreign(c);
+        if (c.eng == .remote) c.eng.remote.calm = if (c.coder) |k| @import("quiet.zig").on(k, c.sink()) else false;
         if (c.eng == .remote) c.eng.remote.own = .{ .pasted = &c.pasted };
         if (c.eng == .remote) c.eng.remote.keep = &c.convo; // (what its own tools read goes in as they end)
         defer if (c.eng == .remote) {

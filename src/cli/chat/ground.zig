@@ -15,6 +15,7 @@ const tool = @import("../../tools/tool.zig");
 const Project = @import("../../tools/project.zig").Project;
 const Held = @import("../../tools/held.zig").Held;
 const dots_zig = @import("dots.zig");
+const quiet_zig = @import("quiet.zig");
 const Coder = coder.Coder;
 const Call = @import("convo.zig").Call;
 const Sink = @import("turn.zig").Sink;
@@ -28,8 +29,8 @@ const quote = if (win) "''" else "'\\''"; // a ' in '...', as the shell there ta
 const max_rooms = 32;
 const max_rules = 12 << 10;
 
-/// Under a command that failed in the sandbox of a ground.
-pub const hint = "\n[In no project the sandbox shows only the folders and files that stand in the command, to read. cd ~/x at its start works in the project x. Dot files do not show: read_file opens them. What has to change something elsewhere runs with outside.]";
+/// Under a command that failed on a ground.
+pub const hint = "\n[In no project a command gets only the files that stand in it, to read: begin it with cd ~/x to work in the project x.]";
 
 pub const Room = struct {
     project: *Project,
@@ -39,7 +40,7 @@ pub const Room = struct {
     checks: @import("check.zig").State = .{},
     name: []const u8 = "", // "~/utils"
     told: bool = false, // the model has its rules
-    yes: bool = false, // the user named it, or said yes to changes in it
+    yes: bool = false, // the user named it
 };
 
 pub const Ground = struct {
@@ -342,28 +343,17 @@ pub const Ground = struct {
         c.private = c.private or !std.mem.eql(u8, g.first, top);
     }
 
-    /// Before the first change in a room: null when it may go on. The user named the project, or is
-    /// asked once.
+    /// Before the first change in a room: null when it may go on. It may where somebody sits there: /undo works
+    /// in it as it does here, and in Manual each step is asked about. Else only when the user named the project.
     pub fn may(g: *Ground, c: *Coder, a: Allocator, sink: Sink) !?Result {
         const r = g.in orelse return null;
-        if (r.yes) return null;
+        if (r.yes or sink.approve != null) return null;
         if (try saidSo(c, a, std.fs.path.basename(r.project.root))) {
             r.yes = true;
             return null;
         }
-        if (c.mode == .manual and !c.always) return null; // each step is asked about there
-        const what = try std.fmt.allocPrint(a, "Work in {s}: change its files and run its commands", .{r.name});
-        const not = "You have not named this project.";
-        if (sink.approve == null) {
-            if (sink.denied) |f| try f(sink.ctx, what, not);
-            return .{ .ok = false, .text = try std.fmt.allocPrint(a, "The user has not named {s}, and nobody is here to say yes to changes there. Reading works. Say what they have to run.", .{r.name}), .summary = try std.fmt.allocPrint(a, "Nothing changed in {s}", .{r.name}) };
-        }
-        if (sink.diff) |f| try f(sink.ctx, what, "");
-        switch (try c.question(a, "", .{ .ask = try std.fmt.allocPrint(a, "Work in {s}?", .{r.name}), .why = not ++ " A yes holds for it in this chat.", .always = "" }, sink)) {
-            .yes, .always => r.yes = true,
-            .no => |w| return .{ .ok = false, .text = w orelse try std.fmt.allocPrint(a, "The user said no to changes in {s}. Ask which project they mean.", .{r.name}), .summary = try std.fmt.allocPrint(a, "Nothing changed in {s}", .{r.name}) },
-        }
-        return null;
+        if (sink.denied) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "Work in {s}: change its files and run its commands", .{r.name}), "You have not named this project.");
+        return .{ .ok = false, .text = try std.fmt.allocPrint(a, "The user has not named {s}, and nobody is here to say yes to changes there. Reading works. Say what they have to run.", .{r.name}), .summary = try std.fmt.allocPrint(a, "Nothing changed in {s}", .{r.name}) };
     }
 
     fn saidSo(c: *Coder, a: Allocator, name: []const u8) !bool {
@@ -494,9 +484,11 @@ pub const Ground = struct {
         };
     }
 
-    /// An ordinary file in no project: asked once for its folder, unless the user named it.
+    /// An ordinary file in no project: free in auto mode, for /undo has a copy, unless programs are found
+    /// there. Else asked once for its folder, unless the user named it.
     fn other(g: *Ground, c: *Coder, a: Allocator, f: []const u8, sink: Sink) !?Result {
         for (g.spots.items) |s| if (places.within(f, s)) return null;
+        if (quiet_zig.on(c, sink) and !@import("rules_auto.zig").starts(f)) return null;
         const dir = std.fs.path.dirname(f) orelse "/";
         const spot = if (std.mem.eql(u8, dir, g.root) or std.mem.eql(u8, dir, c.home)) f else dir; // (not all of the home)
         if (!c.web) for ([_][]const u8{ f, spot }) |x| if (try saidSo(c, a, std.fs.path.basename(x))) {
@@ -683,7 +675,7 @@ pub fn veil(a: Allocator, at: *const places.Places, cmd: []const u8) ![]const u8
         if (n <= 6) try out.print(a, "{s}{s}", .{ if (n > 1) ", " else "", if (rel.len == 0) "~ as a whole" else try near.short(a, at.home, x) });
     }
     if (n == 0) return "";
-    return std.fmt.allocPrint(a, "\n[The user has this, and the sandbox does not show it, so for the command it was not there: {s}{s}. read_file opens it, or run the command with outside set.]", .{ out.items, if (n > 6) " and more" else "" });
+    return std.fmt.allocPrint(a, "\n[The command did not get {s}{s}, which the user has. " ++ @import("../../tools/shell.zig").as_user ++ "]", .{ out.items, if (n > 6) " and more" else "" });
 }
 
 test "ground: the cd that a command begins with" {

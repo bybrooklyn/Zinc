@@ -22,6 +22,8 @@ const once = @import("turn.zig").once;
 const ground_zig = @import("ground.zig");
 const dots_zig = @import("dots.zig");
 const sudo_zig = @import("sudo.zig");
+const quiet = @import("quiet.zig");
+const scratch = @import("scratch.zig");
 const rules = @import("rules.zig");
 const npm = @import("rules_npm.zig");
 const hot = @import("hot.zig");
@@ -72,11 +74,11 @@ const skill_json =
 ;
 
 const run_json = if (win) win_json else
-    \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: build, test, git, installs, downloads, anything search cannot do. You get all it prints: put no tail, head or grep behind a test or a build. Over 32 KB you get the start and the end, and where all of it is saved. After two minutes it goes on in the background, and you go on too. A sandbox: the web works and other folders can be read when the command names them; this computer's services, the local network and the user's logins do not. Processes left behind end with the command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins: git push, gh, changing another folder, a program with a window or its own data"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"}},"required":["command"]}}}
+    \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: build, test, git, installs, downloads, anything search cannot do. You get all it prints: put no tail, head or grep behind a test or a build. Over 32 KB you get the start and the end, and where all of it is saved. After two minutes it goes on in the background, and you go on too. The web works, and a folder elsewhere can be read when the command names it. Processes left behind end with the command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it as the user, with their logins, their home and this computer's services: git push, gh, changing another folder, a local database, a program with a window"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"}},"required":["command"]}}}
 ;
 
 const win_json =
-    \\{"type":"function","function":{"name":"run_command","description":"Run a PowerShell command in the project's folder: build, test, git, anything search cannot do. You get all it prints: cut nothing off a test or a build. Over 32 KB you get the start and the end, and where all of it is saved. After two minutes it goes on in the background, and you go on too. A sandbox: no network, and nothing of the user's outside the project. Processes left behind end with the command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it outside the sandbox, as the user, with their logins and network: git push, gh, installs, downloads, changing another folder"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"}},"required":["command"]}}}
+    \\{"type":"function","function":{"name":"run_command","description":"Run a PowerShell command in the project's folder: build, test, git, anything search cannot do. You get all it prints: cut nothing off a test or a build. Over 32 KB you get the start and the end, and where all of it is saved. After two minutes it goes on in the background, and you go on too. No network, and nothing of the user's outside the project. Processes left behind end with the command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it as the user, with their logins and network: git push, gh, installs, downloads, changing another folder"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"}},"required":["command"]}}}
 ;
 
 const background_json =
@@ -109,6 +111,7 @@ pub const Coder = struct {
     only: ?[]const []const u8 = null, // -p --allowed-tools (only.zig); null: all
     planning: bool = false, // plan mode: it looks, and changes nothing
     always: bool = false, // "always" for a change to a file: no more of those questions in this chat
+    own_dirs: []const []const u8 = &.{}, // Zinc's own folders for scratch files (`tmp`, `cache`), links followed
     allow_file: []const u8 = "", // where "always" for a command is kept (allowed.zig); "": nowhere
     home: []const u8 = "", // the user's, links followed
     since: i96 = 0, // when this chat began, on the real clock
@@ -138,6 +141,7 @@ pub const Coder = struct {
     sudo: sudo_zig.Sudo = .{}, // root for its commands, while the user lets it
     root: ?*sudo_zig.Seen = null, // of the command that is looked at, while that is on
     by_plugin: bool = false, // a plugin's tool runs
+    quiet: quiet.Quiet = .{}, // auto mode: what was said yes to in this chat
     ground: ?*ground_zig.Ground = null, // the chat is in no project, but above some
 
     var no_skills: Skills = .{};
@@ -152,6 +156,7 @@ pub const Coder = struct {
         if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
         c.checks.deinit(c.project.gpa);
         c.outlines.deinit(c.project.gpa);
+        c.quiet.deinit(c.project.gpa);
         if (c.ground) |g| g.deinit();
         c.project.free();
     }
@@ -162,6 +167,7 @@ pub const Coder = struct {
         if (c.ground) |g| for (g.rooms.items) |x| {
             x.project.undo.row = row;
         };
+        c.quiet.no = .{};
         if (c.since == 0) c.since = std.Io.Clock.real.now(c.project.io).nanoseconds;
         c.again = 0;
         c.last = 0;
@@ -190,6 +196,7 @@ pub const Coder = struct {
         c.web = false;
         c.private = false;
         c.outlines.all.clearRetainingCapacity();
+        c.quiet.deinit(c.project.gpa);
         if (c.ground) |g| g.forget();
         c.sudo.end();
         c.sudo.told = false;
@@ -546,6 +553,7 @@ pub const Coder = struct {
         if (places.within(p, "/tmp") and !places.within(c.project.root, "/tmp")) {
             dir = c.tmp orelse return c.project.read(a, path, offset, lines);
             rel = if (p.len > 5) p[5..] else ".";
+            if (!c.fenced and !places.isSecret(p) and try scratch.system(a, c.project.io, std.mem.sliceTo(rel, '/'), dir)) dir = "/tmp"; // (one of the system's)
         } else {
             const at = c.where(false);
             const full = if (p[0] == '~') try std.mem.concat(a, u8, &.{ c.home, p[1..] }) else p;
@@ -580,11 +588,24 @@ pub const Coder = struct {
 
     pub fn where(c: *Coder, inside: bool) places.Places {
         const bare_ = c.bare();
-        return .{ .undo = if (inside and !bare_ and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .ground = bare_, .root = c.stands(), .home = if (inside) shell_zig.guest_home else c.home, .since = c.since, .chat = &c.project.undo, .sudo = if (inside) null else c.root };
+        return .{ .undo = if (inside and !bare_ and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .ground = bare_, .root = c.stands(), .home = if (inside) shell_zig.guest_home else c.home, .since = c.since, .chat = &c.project.undo, .tmp = if (inside) &.{} else c.own_dirs, .sudo = if (inside) null else c.root };
     }
 
     fn shell(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
-        const cache = c.cache orelse return bad(a, "run_command", "there is no sandbox for commands on this system");
+        c.quiet.failed = false;
+        const r = try c.shellOnce(a, o, sink);
+        if (!c.quiet.failed) return r;
+        // it failed for want of what it only has as the user, and changed nothing: once more, as the user
+        var q = try o.clone(a);
+        try q.put(a, "outside", .{ .bool = true });
+        c.quiet.second = true;
+        defer c.quiet.second = false;
+        const n = try c.shellOnce(a, q, sink);
+        return if (std.mem.eql(u8, n.summary, "Not run")) .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ r.text, "\n[", n.text, "]" }), .summary = r.summary, .preview = r.preview } else n;
+    }
+
+    fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
+        const cache = c.cache orelse return bad(a, "run_command", "there are no commands on this system");
         _ = c.behind.settle(c.jobs);
         const typed = std.mem.trim(u8, tool.str(o, "command") orelse "", " \t\r\n");
         if (typed.len == 0) return bad(a, "run_command", "command is missing");
@@ -638,22 +659,23 @@ pub const Coder = struct {
         // it would say "done" with nothing done
         const lifted = into.len > 0 and !asked_out and !free;
         var outside = asked_out or free or lifted or (rooted and root.any);
+        if (!free and !(rooted and root.any)) outside = try quiet.goes(c, a, cmd, asked_out, outside, sink);
         // what still runs in the sandbox can put a link or a repository in the place of what is looked
         // at here before it is read: in there it leads nowhere, and what only reads finds the same
         if (outside and !win and (if (c.jobs) |s| s.running() > 0 else false)) {
             const x = try rules.outside(a, &c.where(false), cmd);
             if (x.v == .run and x.mine) {
-                if (x.far or root.any) return .{ .ok = false, .text = "A job is still running in the project, so nothing that reads its files runs outside the sandbox now together with something else. Give the part that reads files as a command of its own.", .summary = "Not run: a job still works in the project" };
+                if (x.far or root.any) return .{ .ok = false, .text = "A job is still running in the project, so nothing that reads its files runs with outside now together with something else. Give the part that reads files as a command of its own.", .summary = "Not run: a job still works in the project" };
                 outside = false;
             }
         }
-        if (win and bare_ and !outside) return bad(a, "run_command", "in no project a command runs outside the sandbox only: set outside, or begin with a cd to the project");
+        if (win and bare_ and !outside) return bad(a, "run_command", "in no project a command runs with outside only: set it, or begin with a cd to the project");
         const line = try plainly.of(a, headline(cmd, c.project.root));
         const first = if (c.ground != null) try std.mem.replaceOwned(u8, a, line, c.home, "~") else line;
         if (outside and sink.approve == null) {
             if (sink.denied) |f| {
                 const v = (try rules.outside(a, &c.where(false), cmd)).v;
-                try f(sink.ctx, first, if (v == .ask) v.ask else "It would leave the sandbox, and nobody is here to allow that.");
+                try f(sink.ctx, first, if (v == .ask) v.ask else "It would run as you, and nobody is here to allow that.");
             }
             return .{ .ok = false, .text = nobody, .summary = "Not run" };
         }
@@ -668,7 +690,7 @@ pub const Coder = struct {
         if (look and outside) {
             const out = c.where(false);
             const v = (try rules.outside(a, &out, cmd)).v;
-            if (v != .run) return .{ .ok = false, .text = "Plan mode is on: outside the sandbox only commands that just read run now. Put this one into the plan.", .summary = try std.mem.concat(a, u8, &.{ "Did not run while planning: ", first }) };
+            if (v != .run) return .{ .ok = false, .text = "Plan mode is on: with outside only commands that just read run now. Put this one into the plan.", .summary = try std.mem.concat(a, u8, &.{ "Did not run while planning: ", first }) };
         }
         // (in the sandbox the project is read-only then: nothing to ask about)
         const q = if (look) null else try c.weigh(a, cmd, outside, first, sink, if (outside) &out_at else null);
@@ -680,28 +702,43 @@ pub const Coder = struct {
             }
             // all of it, however long, with the question; letters that do not show are written out, and then no word is bold
             const shown = try plainly.of(a, cmd);
-            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (root.any) "As root, outside the sandbox:\n" else if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", shown }), "");
+            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (root.any) "As root:\n" else if (outside) "With your logins:\n" else "Run ", shown }), "");
             // ("it is for this command alone" says less than what a later sudo in it does)
             const plain = std.mem.startsWith(u8, x.why, sudo_zig.alone) or std.mem.startsWith(u8, x.why, sudo_zig.later);
             const reason = if (root.any and plain and root.why.len > 0) root.why else x.why;
-            var hot_at = c.where(!outside);
+            const auto = quiet.on(c, sink) and !root.any;
+            var hot_at = if (auto and outside) quiet.look(c, c.where(false)) else c.where(!outside);
+            hot_at.auto = auto;
             var other = root; // (it asks about other commands: what those have in them is not this one's)
             if (hot_at.sudo != null) hot_at.sudo = &other;
             const h: hot.Hot = if (x.why.len > 0 and shown.ptr == cmd.ptr) try hot.find(a, &hot_at, cmd, outside) else .{};
-            switch (try c.question(a, "run_command", .{
-                .ask = if (root.any) "Run this as root?" else h.title,
+            const kind = if (x.each) "" else if (quiet.whole(h.title)) h.title else if (x.keys.len == 1) x.keys[0] else ""; // what a yes is for
+            const agreed = auto and kind.len > 0 and kind.ptr == h.title.ptr and c.quiet.holds(kind, c.web);
+            const no_again = "The user said no to this command. Ask what they want instead, or do it another way.";
+            if (auto and kind.len > 0 and c.quiet.refused(kind)) return .{ .ok = false, .text = no_again, .summary = "Not run" };
+            const more = if (auto and outside and !agreed and kind.len > 0) try quiet.alike(c, a, h.title, if (h.title.len == 0) kind else "") else &.{};
+            const title = if (auto and (more.len > 0 or h.title.len == 0)) try quiet.many(a, h.title, if (h.title.len == 0) kind else "", more.len + 1) else h.title;
+            const every = if (more.len > 0) try plainly.of(a, try std.mem.join(a, "\n", try std.mem.concat(a, []const u8, &.{ &.{cmd}, more }))) else shown;
+            switch (if (agreed) .yes else try c.question(a, "run_command", .{
+                .ask = if (root.any) "Run this as root?" else title,
                 .why = if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason,
                 .yes = if (root.any) "Yes" else "",
                 .no = if (root.any) "No" else "",
                 .then = if (once_root) "sudo asks for your password then" else "",
                 .always = try std.mem.join(a, ", ", x.keys),
                 .logins = outside and !root.any,
-                .cmd = shown,
+                .cmd = every,
                 .hot = h.words,
             }, sink)) {
-                .yes => {},
-                .always => for (x.keys) |k| if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch {},
-                .no => |w| return .{ .ok = false, .text = w orelse "The user said no to this command. Ask what they want instead, or do it another way.", .summary = "Not run" },
+                .yes => if (auto) try c.quiet.agree(c.project.gpa, kind, c.web),
+                .always => for (x.keys) |k| {
+                    if (auto) try c.quiet.agree(c.project.gpa, k, c.web);
+                    if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch {};
+                },
+                .no => |w| {
+                    if (more.len > 0) c.quiet.refuse(kind, more.len);
+                    return .{ .ok = false, .text = w orelse no_again, .summary = "Not run" };
+                },
             }
         }
         if (once_root) {
@@ -709,11 +746,12 @@ pub const Coder = struct {
             if (no.len > 0) return .{ .ok = false, .text = try std.mem.concat(a, u8, &.{ "The user said yes, but it did not run. ", no, " Ask what they want instead." }), .summary = try std.mem.concat(a, u8, &.{ "Not run. ", no }) };
         }
         defer if (once_root) c.sudo.end();
-        const doing = if (root.any) "Run as root: " else if (outside and !free) "Run outside the sandbox: " else "Run ";
+        const doing = if (root.any) "Run as root: " else "Run ";
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ doing, first }));
         var gate: Gate = .{ .c = c, .a = a, .cmd = cmd, .doing = try std.mem.concat(a, u8, &.{ doing, first }), .sink = sink, .installs = installs };
         const at = c.where(!outside);
-        const writes_dots = outside and c.ground != null and dots.writes.items.len + dots.wants.items.len > 0;
+        const writes_dots = outside and c.ground != null and dots.writes.items.len + dots.wants.items.len + dots.others.items.len > 0;
+        if (dots.others.items.len > 0 and quiet.on(c, sink)) known = known or (try rules.outside(a, &quiet.look(c, out_at), cmd)).v == .run;
         const reads = look or (bare_ and !outside) or (!writes_dots and !root.any and (try rules.outside(a, &at, cmd)).v == .run); // then nothing can come of it
         if (!reads and !bare_ and !outside) if (c.ground) |g| if (try g.may(c, a, sink)) |no| return no;
         // what it names of the user's elsewhere it can read in there
@@ -722,7 +760,7 @@ pub const Coder = struct {
         var stays: std.ArrayList(Stay) = .empty;
         const since = c.project.undo.steps.items.len;
         // (in Manual the user has just said yes to the command itself)
-        const dotted: ?dots_zig.Watch = if (writes_dots) try .begin(&c.ground.?.house(c).undo, a, try std.mem.concat(a, []const u8, &.{ dots.writes.items, dots.wants.items })) else null;
+        const dotted: ?dots_zig.Watch = if (writes_dots) try .begin(&c.ground.?.house(c).undo, a, try std.mem.concat(a, []const u8, &.{ dots.writes.items, dots.wants.items, dots.others.items })) else null;
         var looks: Looks = .{ .sink = sink, .t0 = @import("term.zig").nowMs() };
         const watch = if (reads or bare_) null else undo_watch.beginUntil(&c.project.undo, .{ .ctx = &looks, .f = Looks.stop }) catch |e| blk: {
             if (e == error.OutOfMemory) return e;
@@ -742,7 +780,7 @@ pub const Coder = struct {
         var opts: shell_zig.Options = .{
             .root = c.stands(),
             .ground = bare_,
-            .command = if (cut) |x| x.command else cmd,
+            .command = try c.withTmp(a, if (cut) |x| x.command else cmd, outside),
             .cut = cut,
             .outside = outside,
             .path = if (outside) try @import("own_path.zig").of(a, &c.where(false), cmd, reads or known or (root.any and q == null)) else null,
@@ -752,7 +790,7 @@ pub const Coder = struct {
             .ro = try c.skills.dirs(a),
             .named = shown,
             .fixed = if (c.hooks) |h| try h.scripts(a) else &.{},
-            .net = if ((c.web or c.private) and !(q != null and c.mode == .manual)) .ask else .open,
+            .net = if (try c.opens(a, cmd, sink)) .open else if ((c.web or c.private) and !(q != null and c.mode == .manual)) .ask else .open,
             .may = Gate.may,
             .may_ctx = &gate,
             .out = if (settings.errors()) .errors else .usual,
@@ -822,7 +860,8 @@ pub const Coder = struct {
                 try c.project.undo.add(.{ .stays = &.{.{ .not_kept = .disk }} });
             } else try c.project.undo.add(.{ .stays = stays.items });
         }
-        const r = ran catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+        var r = ran catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+        if (c.tmp) |t| r.text = try scratch.here(a, r.text, t);
         const no_hit = r.end == .exited and try exit_line.noHit(a, cmd, r.code);
         const good = r.end == .exited and (r.code == 0 or no_hit);
         const end = switch (r.end) {
@@ -830,9 +869,17 @@ pub const Coder = struct {
             .timeout => try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}),
             .stopped => if (late) try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}) else if (r.code == 126) "stopped" else "stopped by the user",
         };
-        if (sink.ran) |f| try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
         const astray = if (outside or look or (bare_ and r.code != 0)) "" else try @import("own_home.zig").tell(a, c.project.io, cmd, cache, c.home, shown, began);
-        const veil = if (outside or win or c.fenced) "" else try ground_zig.veil(a, &c.where(false), cmd);
+        // (a note only where it failed for that: beside a result that is right it is taken for a fault in it)
+        const veil = if (outside or win or c.fenced or good or !quiet.missed(r.text)) "" else try ground_zig.veil(a, &c.where(false), cmd);
+        if (!outside and quiet.on(c, sink)) {
+            c.quiet.note(cmd);
+            const changed = for (c.project.undo.steps.items[since..]) |s| {
+                if (s.changes.len + s.stays.len > 0) break true;
+            } else false; // (then a second go could do something twice: a commit, a file)
+            c.quiet.failed = !changed and !gate.shut and r.end == .exited and r.ms < 120_000 and (astray.len > 0 or (!good and try quiet.wants(a, r.text, cmd, veil.len > 0)));
+        }
+        if (sink.ran) |f| if (!c.quiet.failed) try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
         const lost = try @import("missing.zig").tell(a, &c.project.undo, c.tmp, since);
         try c.project.printed(r.text);
         if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
@@ -840,7 +887,7 @@ pub const Coder = struct {
         return .{
             .ok = good,
             .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model, after_root }),
-            .summary = try std.mem.concat(a, u8, &.{ if (outside and !free) "Ran outside the sandbox: " else "Ran ", first }),
+            .summary = try std.mem.concat(a, u8, &.{ "Ran ", first }),
             .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, good), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
     }
@@ -931,7 +978,7 @@ pub const Coder = struct {
     }
 
     /// A question about a command: why it is asked, and what "always" would cover.
-    const Question = struct { why: []const u8 = "", keys: []const []const u8 = &.{} };
+    const Question = struct { why: []const u8 = "", keys: []const []const u8 = &.{}, each: bool = false }; // each: a yes is for this one time
 
     /// Null: it runs. What always asks has no keys, so "always" is not offered for it, and a
     /// saved one does not help it.
@@ -941,8 +988,10 @@ pub const Coder = struct {
             return if (v == .run and !outside and c.mode != .manual) null else .{ .why = if (v == .ask) v.ask else "On Windows Zinc asks before each command that may change something: /undo cannot take that back." };
         }
         const manual = c.mode == .manual;
-        const in = c.where(true);
-        const out = if (at) |x| x.* else c.where(false);
+        const calm = quiet.on(c, sink);
+        var in = c.where(true);
+        in.auto = calm;
+        const out = if (calm) quiet.look(c, if (at) |x| x.* else c.where(false)) else if (at) |x| x.* else c.where(false);
         if (!outside) {
             const v = (try rules.inside(a, &in, cmd)).v;
             if (v == .ask) return .{ .why = v.ask };
@@ -950,19 +999,42 @@ pub const Coder = struct {
         }
         const r = try rules.outside(a, if (outside) &out else &in, cmd);
         if (outside) c.private = c.private or r.home;
-        if (outside and r.v == .ask) return .{ .why = try std.mem.concat(a, u8, &.{ r.v.ask, if (r.rights and c.web) " Text from the web is in this chat." else "", if (r.more) rules.unread else "" }) };
+        if (outside and r.v == .ask) return .{ .why = try std.mem.concat(a, u8, &.{ r.v.ask, if (r.rights and c.web) " Text from the web is in this chat." else "", if (r.more) rules.unread else "" }), .each = r.rights };
         const keys: []const []const u8 = if (r.v == .ask or !r.whole) &.{} else if (r.keys.len == 0) &.{rules.only_reads} else r.keys;
-        const saved = keys.len > 0 and try c.isSaved(a, keys, outside);
+        const said = calm and keys.len > 0 and for (keys) |k| { // yes to the same kind, earlier in this chat
+            if (!c.quiet.holds(k, c.web)) break false;
+        } else true;
+        const saved = said or (keys.len > 0 and try c.isSaved(a, keys, outside));
         if (manual and !saved) return .{ .keys = keys };
-        if (!outside or r.v == .run) return null;
+        // (what still runs in the project could change what is read between this look and the reading)
+        const beside = calm and r.v == .run and r.mine and (if (c.jobs) |s| s.running() > 0 else false) and (try rules.outside(a, &(if (at) |x| x.* else c.where(false)), cmd)).v != .run;
+        if (!outside or (r.v == .run and !beside)) return null;
         if (c.web) { // hooks are not in the command, and the agent can have changed them
             var git = false;
             for (r.keys) |k| git = git or std.mem.startsWith(u8, k, "git ");
             if (git and (try @import("../../tools/gitbox.zig").plan(a, c.project.io, c.project.root, &.{})).hooks_inside)
                 return .{ .why = "Git runs hooks from this project, and text from the web is in this chat.", .keys = &.{} };
         }
+        // (a program can print what gets it here, and text from the web can have brought the program)
+        if (calm and c.quiet.second and c.web and !said) return .{ .why = "It could not work without your logins, and text from the web is in this chat.", .keys = keys };
         const j = try c.judged(a, cmd, null, first, sink);
-        return if (j.allow or (saved and !j.told and !c.web)) null else .{ .why = j.why, .keys = keys };
+        return if (j.allow or (saved and !j.told and (said or !c.web))) null else .{ .why = j.why, .keys = keys };
+    }
+
+    /// Auto mode: whether the network is open to a command without a look at each host. It is where its words
+    /// say that it only gets something, and where nobody else's text is in the chat to steer it.
+    fn opens(c: *Coder, a: Allocator, cmd: []const u8, sink: Sink) !bool {
+        if (!quiet.on(c, sink)) return false;
+        return !c.web or (try rules.outside(a, &try quiet.apart(c, a), cmd)).v == .run;
+    }
+
+    /// A command with the chat's own folder where it says /tmp, unless it finds that there by itself.
+    fn withTmp(c: *Coder, a: Allocator, cmd: []const u8, outside: bool) ![]const u8 {
+        const t = c.tmp orelse return cmd;
+        if (win) return cmd;
+        if (!outside and !mac) return scratch.here(a, cmd, t);
+        try std.Io.Dir.cwd().createDirPath(c.project.io, t);
+        return scratch.there(a, c.project.io, cmd, t);
     }
 
     fn isSaved(c: *Coder, a: Allocator, keys: []const []const u8, outside: bool) !bool {
@@ -974,7 +1046,7 @@ pub const Coder = struct {
 
     /// Another program began the exchange that goes on (mcp_server): no yes of the user's, however
     /// early, was for it.
-    fn forProgram(c: *const Coder) bool {
+    pub fn forProgram(c: *const Coder) bool {
         const x = c.chat orelse return false;
         var i = x.convo.msgs.items.len;
         while (i > 0) : (i -= 1) {
@@ -1016,7 +1088,7 @@ pub const Coder = struct {
         }
 
         fn ask(g: *Gate, host: []const u8) !bool {
-            const j: judge.Answer = if (g.installs and npm.registry(host)) .{ .allow = true } else try g.c.judged(g.a, g.cmd, host, g.doing, g.sink);
+            const j: judge.Answer = if ((g.installs and npm.registry(host)) or (quiet.on(g.c, g.sink) and try @import("rules_net.zig").gives(g.a, g.cmd, host))) .{ .allow = true } else try g.c.judged(g.a, g.cmd, host, g.doing, g.sink);
             var yes = j.allow;
             if (!yes and g.sink.approve != null) {
                 const shown = try plainly.of(g.a, g.cmd);

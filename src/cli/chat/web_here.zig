@@ -54,7 +54,9 @@ pub const Web = struct {
         const what = tools.tool.str(o, if (search) "query" else "url") orelse return Result{ .ok = false, .text = if (search) "query is missing" else "url is missing", .summary = "Looked for nothing" };
         const short = if (search) what else page(a, try std.json.Stringify.valueAlloc(a, .{ .url = what }, .{})) orelse what;
         var args = o;
-        if (!search) switch (try hosts.weigh(a, what, .{ .chat = here, .foreign = k.web or k.private, .said = try said(k, a) })) {
+        // (auto mode: only an address that looks like it carries a login is asked about)
+        const strange = (k.web or k.private) and !@import("quiet.zig").on(k, sink);
+        if (!search) switch (try hosts.weigh(a, what, .{ .chat = here, .foreign = strange, .said = try said(k, a) })) {
             .open => |u| if (!std.mem.eql(u8, u, what)) { // as the page wrote it that gave it
                 args = try o.clone(a);
                 try args.put(a, "url", .{ .string = u });
