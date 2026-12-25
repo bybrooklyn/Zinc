@@ -75,12 +75,14 @@ fn start(a: Allocator, io: std.Io, home: []const u8, t: running.Target, dir: []c
     var err: std.Io.Writer.Allocating = .init(a);
     var b: [256]u8 = undefined;
     var none: std.Io.Writer.Discarding = .init(&b);
-    const ok = autostart.ensureServer(io, a, home, t, dir, &none.writer, &err.writer, o) catch false;
+    var q = o;
+    var why: []const u8 = "";
+    q.why = &why;
+    const ok = autostart.ensureServer(io, a, home, t, dir, &none.writer, &err.writer, q) catch false;
     var w = look(a, io, t, dir);
     if (ok or w.state == .up) return w;
     w.state = .failed;
-    const log = std.Io.Dir.cwd().readFileAlloc(io, std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, config.dataDirName(io, home) }) catch return w, a, .limited(4 << 20)) catch "";
-    w.why = text.utf8Clean(a, if (reason(log).len > 0) reason(log) else reason(err.written())) catch "";
+    w.why = text.utf8Clean(a, if (why.len > 0) text.completePrefix(why[0..@min(why.len, 300)]) else reason(err.written())) catch "";
     return w;
 }
 
