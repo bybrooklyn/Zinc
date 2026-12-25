@@ -132,16 +132,16 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
     try portCheck(io, a, &r, pf.cuda.vram_free_bytes);
     try r.section("Tools");
     if (mac) {
-        try r.line(.info, "run_code", "the web UI's code tool is off on macOS: its sandbox is bubblewrap, which is Linux only", .{});
-        if (@import("../tools/shell.zig").check(a, io)) |why| try r.line(.warn, "commands", "{s}", .{why}) else try r.line(.ok, "commands", "zinc runs them in macOS' own sandbox (Seatbelt)", .{});
+        try r.line(.info, "run_code", "the web UI's code tool is off on macOS: it needs bubblewrap, which is Linux only", .{});
+        if (@import("../tools/shell.zig").check(a, io)) |why| try r.line(.warn, "commands", "{s}", .{why}) else try r.line(.ok, "commands", "zinc runs them, kept to the project by macOS itself (Seatbelt)", .{});
     } else if (sandbox.check(a, io)) |why| {
         try r.line(.warn, "run_code", "{s}: the code tool is off", .{why});
         if (@import("builtin").os.tag == .windows)
-            try r.fix("run_code has no sandbox on Windows yet; the other tools work", .{})
+            try r.fix("run_code does not run on Windows yet; the other tools work", .{})
         else
             try r.fix("install bubblewrap (pacman -S bubblewrap, apt install bubblewrap) and allow user namespaces", .{});
-    } else try r.line(.ok, "run_code", "bubblewrap sandbox works (no network, workspace only)", .{});
-    if (@import("builtin").os.tag == .windows) if (@import("../tools/shell.zig").check(a, io)) |why| try r.line(.info, "commands", "{s}", .{why}) else try r.line(.ok, "commands", "zinc runs them in PowerShell, in Windows' own sandbox", .{});
+    } else try r.line(.ok, "run_code", "bubblewrap works (no network, workspace only)", .{});
+    if (@import("builtin").os.tag == .windows) if (@import("../tools/shell.zig").check(a, io)) |why| try r.line(.info, "commands", "{s}", .{why}) else try r.line(.ok, "commands", "zinc runs them in PowerShell, kept to the project by Windows itself", .{});
     if (!@import("../tools/beneath.zig").works()) try r.line(.warn, "files", "this Linux is older than 5.6: the file tools and the coding agent cannot open files", .{});
 
     const in_the_way = try r.verdict();

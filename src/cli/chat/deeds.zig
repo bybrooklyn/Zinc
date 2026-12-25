@@ -59,7 +59,7 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
         return d;
     }
     if (is(tool, "run_command")) {
-        const out = "Ran outside the sandbox: ";
+        const out = "Ran outside the sandbox: "; // (chats from before 1.2 have it)
         const outside = begins(sum, out);
         const back = "In the background, job ";
         if (ok and begins(sum, back)) if (std.mem.indexOfPos(u8, sum, back.len, ": ")) |i| {
@@ -77,7 +77,7 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
         }
         d.kind = .ran;
         d.ran = true;
-        d.name = if (outside) try std.mem.concat(a, u8, &.{ sum[out.len..], " outside the sandbox" }) else sum[4..];
+        d.name = sum[if (outside) out.len else 4..];
         if (outcome.split(show, ok)) |x| {
             d.how = tools.flat(a, x.how);
             d.why = tools.flat(a, x.why);

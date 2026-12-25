@@ -19,7 +19,7 @@ const shape = "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":fal
 
 /// The result of tools/list, without its braces. Always the same bytes.
 pub const list = "\"tools\":[" ++
-    "{\"name\":\"task\",\"title\":\"Give Zinc a task\",\"description\":\"Zinc works on a task in a project folder: it edits files, and runs commands in a sandbox, until it is done. That can take many minutes. It knows only the folder and what you write here. It does not push, publish or leave the sandbox: it says what is left for you. You get its answer, the changed files, the commands with their exit codes, and a session to go on with.\"," ++
+    "{\"name\":\"task\",\"title\":\"Give Zinc a task\",\"description\":\"Zinc works on a task in a project folder: it edits files and runs commands, kept to that folder, until it is done. That can take many minutes. It knows only the folder and what you write here. It does not push, publish or change anything elsewhere: it says what is left for you. You get its answer, the changed files, the commands with their exit codes, and a session to go on with.\"," ++
     shape ++ folder ++ ",\"prompt\":{\"type\":\"string\",\"description\":\"the whole task, and how to check it\"}},\"required\":[\"folder\",\"prompt\"]},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":false,\"openWorldHint\":true}}," ++
     "{\"name\":\"look\",\"title\":\"Ask Zinc\",\"description\":\"Zinc reads a project folder and answers: a review, a search, an explanation. It changes nothing.\"," ++
     shape ++ folder ++ ",\"prompt\":{\"type\":\"string\"}},\"required\":[\"folder\",\"prompt\"]},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":true}}," ++

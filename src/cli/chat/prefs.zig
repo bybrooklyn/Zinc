@@ -168,7 +168,7 @@ pub fn run(c: *Chat) !void {
         }
         if (i == last) {
             const all = try a.alloc(panel.Choice, @min(rules.len, panel.max_choices));
-            for (all, rules[0..all.len]) |*x, y| x.* = .{ .label = y.text, .note = if (y.outside) "With your logins." else "In the sandbox, when it asks first." };
+            for (all, rules[0..all.len]) |*x, y| x.* = .{ .label = y.text, .note = if (y.outside) "With your logins." else "When it asks first." };
             const j = try pick(c, show, .{ .text = "Which one should it ask about again?", .choices = all, .other = "" }) orelse continue;
             try allowed.remove(a, c.io, c.coder.?.allow_file, c.coder.?.project.root, rules[j]);
             try c.note("It asks about {s} again", .{rules[j].text});

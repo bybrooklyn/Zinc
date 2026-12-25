@@ -28,7 +28,7 @@ pub const usage =
     \\
     \\  It offers three tools: task does a task in a folder, look answers and changes nothing, reply
     \\  goes on with an earlier session. What Zinc would ask you about is refused and named in the
-    \\  answer: pushing, publishing, deleting for good, leaving the sandbox.
+    \\  answer: pushing, publishing, deleting for good, working as you elsewhere.
     \\
     \\  --time-limit MIN   how long one task may take, 45 if not given
     \\

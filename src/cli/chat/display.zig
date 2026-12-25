@@ -1586,7 +1586,7 @@ test "the question speaks of logins only for a command that has them" {
     _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", ours);
     try std.testing.expectEqualStrings("Run this?", seen.text);
     _ = try s.approve.?(s.ctx, "run_command", "{\"why\":\"x\",\"always\":\"git push\",\"logins\":true}", ours);
-    try std.testing.expectEqualStrings("Run this outside the sandbox?", seen.text);
+    try std.testing.expectEqualStrings("Run this?", seen.text);
     // what it is about stands in the question and not above it, once
     try s.diff.?(s.ctx, "make\nclean", "");
     _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", ours);

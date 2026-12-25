@@ -36,7 +36,7 @@ pub fn tell(a: Allocator, io: std.Io, cmd: []const u8, dir: []const u8, home: []
         }
     }
     if (seen.items.len == 0) return "";
-    return std.fmt.allocPrint(a, "\n[Written to the sandbox's own home, not to the user's: {s}{s}. For the user's own home run it with outside set.]", .{ out.items, if (seen.items.len > 4) " and more" else "" });
+    return std.fmt.allocPrint(a, "\n[That went to a home of its own, not to the user's: {s}{s}. " ++ @import("../../tools/shell.zig").as_user ++ "]", .{ out.items, if (seen.items.len > 4) " and more" else "" });
 }
 
 test "own_home: what a sandboxed command wrote to ~ is said, and a cache or a file from before is not" {

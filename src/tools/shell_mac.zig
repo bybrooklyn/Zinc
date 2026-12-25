@@ -66,7 +66,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     child.close();
     const connected = if (net) |n| n.used.load(.acquire) else false;
     up = false;
-    const lost: ?[]const u8 = if (net) |n| try n.stop(a) else if (o.net != .none) "The sandbox has no network on this system" else null;
+    const lost: ?[]const u8 = if (net) |n| try n.stop(a) else if (o.net != .none) "It had no network" else null;
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // what follows deletes and reads by the path
     if (box.broken()) |w| said = w;
     const left = try box.after(a);
@@ -83,18 +83,19 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     for (left.links) |l| try shell.note(a, &all, "{s} is a repository of its own, so it was taken out of git's index again.", .{l});
     if (lost) |w| if (code != 0 or net != null) try shell.note(a, &all, "{s}.", .{w});
     if (!all_gone) try shell.note(a, &all, "{s}.", .{"Some of its processes did not end"});
-    if (net != null and roots.refused(all.items)) try shell.note(a, &all, "{s}.", .{roots.hint});
-    if (said == null and std.mem.indexOf(u8, all.items, seatbelt.watch_error) != null) {
+    // (only under one that failed: beside a result that is right a note is taken for a fault in it)
+    if (code != 0 and net != null and roots.refused(all.items)) try shell.note(a, &all, "{s}", .{roots.hint});
+    if (code != 0 and said == null and std.mem.indexOf(u8, all.items, seatbelt.watch_error) != null) {
         try shell.note(a, &all, "{s}", .{seatbelt.no_watch});
-    } else if (said == null and seatbelt.noPort(all.items)) {
+    } else if (code != 0 and said == null and seatbelt.noPort(all.items)) {
         try shell.note(a, &all, "{s}", .{seatbelt.no_port});
     } else if (code != 0 and said == null and (std.mem.indexOf(u8, all.items, "sandbox_apply: Operation not permitted") != null or std.mem.indexOf(u8, all.items, "error: permissionDenied") != null)) {
-        try shell.note(a, &all, "{s}", .{"No sandbox starts inside this one: swift build and swift test work with --disable-sandbox --build-system native, others run with outside."});
+        try shell.note(a, &all, "{s}", .{"It locks itself in, and that does not work twice: swift build and swift test take --disable-sandbox --build-system native. " ++ shell.as_user});
     } else if (code != 0 and said == null and refused(all.items)) try shell.note(a, &all, "{s}", .{hint});
     return .{ .text = all.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(shell.ms(io) - t0), .connected = connected };
 }
 
-const hint = "The sandbox says \"not permitted\": a command writes in the project, in $TMPDIR (not /tmp) and in its own $HOME, and listens on the usual ports of a development server or one that stands in the command, never on port 0.";
+const hint = "It may write in the project and in /tmp, and listen on the usual ports of a development server. For more: " ++ shell.as_user;
 
 fn refused(text: []const u8) bool {
     for ([_][]const u8{ "Operation not permitted", "operation not permitted", "EPERM", "PermissionError", "Permission denied" }) |s| if (std.mem.indexOf(u8, text, s) != null) return true;
@@ -383,9 +384,9 @@ fn tried(gpa: Allocator, io: std.Io) !bool {
         .command = "echo in > made; cat ../secret; echo out > ../made; echo done",
         .timeout_s = 20,
     };
-    say("Commands are off: macOS does not start one in its sandbox", "");
+    say("Commands are off: macOS does not keep one to the project", "");
     const x = try run(a, io, o);
-    say("Commands are off: macOS did not run one in its sandbox as it should: ", x.text);
+    say("Commands are off: macOS did not keep one to the project as it should: ", x.text);
     const in = cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ o.root, "made" }), a, .limited(16)) catch return false;
     if (cwd().access(io, try std.fs.path.join(a, &.{ at, "made" }), .{})) |_| return false else |_| {}
     return x.code == 0 and std.mem.eql(u8, in, "in\n") and std.mem.endsWith(u8, x.text, "done\n") and std.mem.indexOf(u8, x.text, "SECRET") == null and std.mem.indexOf(u8, x.text, "../made: Operation not permitted") != null;

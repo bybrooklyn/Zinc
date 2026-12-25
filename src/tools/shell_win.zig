@@ -21,8 +21,8 @@ const join = std.fs.path.join;
 const H = *anyopaque;
 
 const switch_name = "ZINC_WIN_COMMANDS";
-const off = "Commands are off on Windows for now: their sandbox is new and has not been tried on a real PC. " ++ switch_name ++ "=1 turns them on, and `zn sandbox-check` tests it";
-pub const too_old = "Commands are off: their sandbox needs Windows 11 24H2 or newer, with the updates since August 2026";
+const off = "Commands are off on Windows for now: what keeps them to the project is new and has not been tried on a real PC. " ++ switch_name ++ "=1 turns them on, and `zn sandbox-check` tests it";
+pub const too_old = "Commands are off: what keeps them to the project needs Windows 11 24H2 or newer, with the updates since August 2026";
 
 const Api = struct {
     create: *const fn (spec: *const anyopaque, n: u32, flags: u32, env: *?H) callconv(.winapi) i32,
@@ -273,6 +273,6 @@ pub fn check(gpa: Allocator, io: std.Io) ?[]const u8 {
     return switch (works.load(.acquire)) {
         1 => null,
         3 => too_old,
-        else => "Commands are off: Windows did not keep the rules of their sandbox (`zn sandbox-check` says which)",
+        else => "Commands are off: Windows did not keep them to the project (`zn sandbox-check` says how)",
     };
 }
