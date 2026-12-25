@@ -70,7 +70,7 @@ pub const Board = struct {
         if (!b.shows(cur)) b.first();
     }
 
-    fn shows(b: *const Board, i: usize) bool {
+    pub fn shows(b: *const Board, i: usize) bool {
         return std.mem.indexOfScalar(usize, b.seen.items, i) != null;
     }
 

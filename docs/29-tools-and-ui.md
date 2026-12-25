@@ -473,6 +473,9 @@ terminal's process, not in the server.
     ConEmu. How far Qwen4 is while it loads, a moving one while a turn works, yellow while a question waits, red
     when it stopped on an error, until you press a key. Ghostty takes a bar away 15 seconds after the last word
     of it and kitty after 60, so it is said again every 8: a chat that is gone leaves none behind.
+  - *The mouse pointer is a hand* (hand.zig, OSC 22) over what a click takes: a file, a link, a line of work that
+    opens, a button, a row of a list. Ghostty 1.4 and kitty, and not over ssh: the terminal has to tell each
+    cell the mouse goes over (mode 1003).
 - With nothing going on the chat sleeps: a key, the window's size, the end of a command in the background
   or another terminal wakes it at once, and by itself it looks only every ten seconds (for the branch).
 - **Over ssh** (`SSH_CONNECTION` or `SSH_TTY`) the words of an answer are drawn 30 times a second at

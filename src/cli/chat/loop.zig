@@ -39,6 +39,7 @@ const outside = @import("outside.zig");
 const begin = @import("begin.zig");
 const Glide = @import("loading.zig").Glide;
 const progress = @import("progress.zig");
+const hand_zig = @import("hand.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     c.sendSkill(msg) catch |e| {
@@ -129,6 +130,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.dock.raw(title_zig.enter);
     b.title.on = true;
     b.bar.on = b.theme.kind.bar();
+    b.hand.on = own and !b.far and b.theme.kind.pointer();
     b.extra(false);
     // a forced exit gives the terminal back too
     const back = title_zig.leave ++ "\x1b7\x1b[r\x1b8\x1b[99B\r\n";
@@ -280,6 +282,7 @@ const Composer = struct {
     reads_at: i64 = 0,
     title: title_zig.Title = .{},
     bar: progress.Bar = .{}, // the terminal's own
+    hand: hand_zig.Hand = .{},
     turn_at: i64 = 0, // since when it works; 0: it does not
     eof: bool = false,
     stop: std.atomic.Value(bool) = .init(false),
@@ -571,13 +574,17 @@ const Composer = struct {
 
     /// What only some terminals do, on or off.
     fn extras(b: *const Composer, buf: *[96]u8, on: bool) []const u8 {
-        return std.fmt.bufPrint(buf, "{s}", .{if (b.bar.on and !on) progress.leave else ""}) catch unreachable;
+        return std.fmt.bufPrint(buf, "{s}{s}", .{
+            if (b.bar.on and !on) progress.leave else "",
+            if (!b.hand.on) "" else if (on) hand_zig.on else hand_zig.off,
+        }) catch unreachable;
     }
 
     /// Another program has the terminal (`to`), or we have it again. With the dock's lock held.
     fn extra(b: *Composer, to: bool) void {
         var buf: [96]u8 = undefined;
         b.dock.raw(b.extras(&buf, !to));
+        b.hand.is = false;
         b.bar.lost();
         if (to) return;
         b.title.lost();
@@ -652,6 +659,10 @@ const Composer = struct {
                 typed = true; // (it shows, and has something to say)
             };
             if (b.slid()) typed = true;
+            if (b.hand.to) |m| {
+                b.hand.to = null;
+                if (b.hand.news(b.takes(m.y, m.x))) |s| b.dock.raw(s);
+            }
             const end = leaving.seen(eof);
             if (end != .stay and !b.c.leave.now()) b.leave(end);
             if (end == .lost) return; // (nobody sees it, and nothing can be typed)
@@ -692,9 +703,9 @@ const Composer = struct {
             b.barred(now);
             const rest = b.atRest() and (if (b.jobs()) |s| s.running() == 0 else true);
             const says = sb.hash();
-            if (still.holds(rest, says, n > 0 or typed or resized or filled or b.dock.due() != null)) continue;
+            if (still.holds(rest, says, (n > 0 and !b.hand.only) or typed or resized or filled or b.dock.due() != null)) continue;
             // (new words wait for the next picture; far away the wheel does too, and the figures alone are no reason for one)
-            const later = if (b.far) b.dock.due() != 0 and now - shown < beat else b.dock.soon() and now - shown < beat;
+            const later = if (b.far) b.dock.due() != 0 and now - shown < beat else (b.dock.soon() or b.hand.only) and now - shown < beat;
             if (more or (b.pasting() and now - shown < 500) or (!typed and !resized and !filled and later)) continue;
             b.draw(&sb);
             shown = now;
@@ -717,7 +728,13 @@ const Composer = struct {
             typed = true; // (Escape: it is one once no more bytes came)
             b.key(k) catch {};
         };
+        b.hand.only = s.len > 0;
         for (s) |x| if (b.ed.parser.feed(x)) |k| {
+            if (k == .mouse and k.mouse.what == .move) {
+                b.hand.to = k.mouse;
+                continue;
+            }
+            b.hand.only = false;
             typed = typed or k != .mouse;
             b.key(k) catch {};
         };
@@ -1556,6 +1573,21 @@ const Composer = struct {
 
     /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to an
     /// answer, and the marked answer is taken.
+    /// Whether it shows that a click there takes something: for the hand.
+    fn takes(b: *Composer, y: usize, x: usize) bool {
+        const d = &b.dock;
+        const s = d.front() orelse return false;
+        const h = d.rows - d.h;
+        if (d.inJump(y, x) or (y == 0 and h > 0 and s.asked() != null)) return true;
+        if (y >= h) {
+            if (b.asking()) return if (d.inPanel(y - h)) |row| b.panel.?.takes(&b.drawn, row, x) else false;
+            return !b.ed.pasting and !b.ed.searching and (d.inRecent(y - h) != null or d.inUnder(y - h) != null or d.inMenu(y - h) != null);
+        }
+        var buf: [4096]u8 = undefined; // (a longer line is no link)
+        var fba: std.heap.FixedBufferAllocator = .init(&buf);
+        return s.takes(fba.allocator(), s.spot(@intCast(y), x));
+    }
+
     fn click(b: *Composer, y: usize, x: usize) !void {
         if (b.asking()) {
             const p = b.panel.?;
@@ -1679,6 +1711,7 @@ const Composer = struct {
                 d.raw(w.written());
                 b.say("Copied");
             },
+            .move => {}, // (`heard`)
         }
     }
 
