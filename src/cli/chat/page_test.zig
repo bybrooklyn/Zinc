@@ -66,6 +66,17 @@ const Seen = struct {
 
 const make = rig.calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"1\\\"}" }});
 
+test "the first line is on the screen at once, with the folder" {
+    if (win) return error.SkipZigTest;
+    var s: Seen = undefined;
+    try s.init(&.{});
+    defer s.deinit();
+    try s.r.g.c.banner();
+    const shown = s.d.scr.?.b.items; // (nobody flushes)
+    try rig.has(shown, "Zinc");
+    try rig.has(shown, std.fs.path.basename(s.r.g.k.project.root));
+}
+
 test "/clear empties the screen; /undo after it brings the old chat back as it stood, its steps too" {
     if (win) return error.SkipZigTest;
     var s: Seen = undefined;
