@@ -9,6 +9,7 @@ const autostart = @import("../autostart.zig");
 const load = @import("../load.zig");
 const friendly = @import("../friendly.zig");
 const text = @import("../chat/text.zig");
+const config = @import("../../config.zig");
 const build_info = @import("build_info");
 
 /// What a chat asks of the server, as a number. It goes up when a server that does not know the
@@ -78,18 +79,25 @@ fn start(a: Allocator, io: std.Io, home: []const u8, t: running.Target, dir: []c
     var w = look(a, io, t, dir);
     if (ok or w.state == .up) return w;
     w.state = .failed;
-    w.why = first(text.utf8Clean(a, err.written()) catch "");
+    const log = std.Io.Dir.cwd().readFileAlloc(io, std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, config.dataDirName(io, home) }) catch return w, a, .limited(4 << 20)) catch "";
+    w.why = text.utf8Clean(a, if (reason(log).len > 0) reason(log) else reason(err.written())) catch "";
     return w;
 }
 
-/// The first line that says something, short enough for one on the other side.
-fn first(s: []const u8) []const u8 {
-    var it = std.mem.tokenizeAny(u8, s, "\r\n");
+/// The last line that says what was wrong: what to do about it stands indented under it.
+fn reason(log: []const u8) []const u8 {
+    var it = std.mem.splitBackwardsScalar(u8, log, '\n');
     while (it.next()) |l| {
-        const x = std.mem.trim(u8, l, " \t");
-        if (x.len > 0) return text.completePrefix(x[0..@min(x.len, 300)]);
+        const x = std.mem.trim(u8, l, " \t\r");
+        if (x.len == 0 or l[0] == ' ' or std.mem.startsWith(u8, x, "zn-serve: starting")) continue;
+        return text.completePrefix(x[0..@min(x.len, 200)]);
     }
     return "";
+}
+
+test "over ssh, there: why it did not start is the line above the hints" {
+    try testing.expectEqualStrings("zn serve: no model", reason("zn-serve: starting zn serve\nzn serve: no model\n  zn setup    get it\n  zn doctor   check\n\n"));
+    try testing.expectEqualStrings("", reason("zn-serve: starting zn serve\n  x\n"));
 }
 
 pub fn run(io: std.Io, gpa: Allocator, home: []const u8, in: *std.Io.Reader, out: *std.Io.Writer, o: autostart.Opts) !u8 {
@@ -171,4 +179,10 @@ test "over ssh, there: a word among what a shell prints, and one of a later Zinc
     try testing.expect(parse(a, "Welcome!") == null and parse(a, mark ++ "{") == null);
     const w = parse(a, "\x1b[0m" ++ mark ++ "{\"zinc\":\"9.0\",\"speaks\":7,\"port\":81,\"state\":\"up\",\"new\":[1]}").?;
     try testing.expect(w.speaks == 7 and w.port == 81 and w.state == .up);
+}
+
+test {
+    // (from here they are found by their names, also when nothing else of the chat is tested)
+    _ = @import("tunnel.zig");
+    _ = @import("../chat/other_pc.zig");
 }

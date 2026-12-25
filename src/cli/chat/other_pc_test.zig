@@ -3,6 +3,7 @@
 const std = @import("std");
 const t = std.testing;
 const io = t.io;
+const win = @import("builtin").os.tag == .windows;
 const libc = @import("../../sys/pc.zig").c;
 const Two = @import("who_test.zig").Two;
 const rig = @import("coder_test.zig");
@@ -19,7 +20,6 @@ const Rig = struct {
     pc: Pc,
 
     fn init(r: *Rig, answers: []const Answer) !void {
-        if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
         try r.s.init(&.{}, answers);
         errdefer r.s.deinit();
         const a = r.s.g.ar.allocator();
@@ -45,6 +45,7 @@ const Rig = struct {
 };
 
 test "other pc: connected in one step, it answers in the chat, and what is this computer's stays here" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(&.{ health, .{ .path = "/v1/chat/completions", .body = comptime says("Hello from there.") } });
     defer r.deinit();
@@ -83,6 +84,7 @@ test "other pc: connected in one step, it answers in the chat, and what is this 
 }
 
 test "other pc: a server that does not run is started after a question, and not without" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(&.{health});
     defer r.deinit();
@@ -102,6 +104,7 @@ test "other pc: a server that does not run is started after a question, and not 
 }
 
 test "other pc: a way that breaks is opened again, and the message waits for it" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     const no: Answer = .{ .path = "/v1/chat/completions", .mute = true };
     try r.init(&.{ health, .{ .path = "/v1/chat/completions", .body = comptime says("One.") }, .{ .path = "/v1/chat/completions", .body = comptime says("Two.") }, no, no, no, no, .{ .path = "/v1/chat/completions", .body = comptime says("Three.") } });
@@ -120,6 +123,7 @@ test "other pc: a way that breaks is opened again, and the message waits for it"
 }
 
 test "other pc: what is wrong stands over the list, and nothing has changed" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(&.{health});
     defer r.deinit();
@@ -135,6 +139,7 @@ test "other pc: what is wrong stands over the list, and nothing has changed" {
 }
 
 test "other pc: at the start of a chat; one that is out of reach does not keep it from beginning" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(&.{health});
     defer r.deinit();
@@ -152,6 +157,7 @@ test "other pc: at the start of a chat; one that is out of reach does not keep i
 }
 
 test "other pc: over a slow line the chat begins before it is there, and the first message waits for it" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(&.{ health, .{ .path = "/v1/chat/completions", .body = comptime says("Late, but here.") } });
     defer r.deinit();

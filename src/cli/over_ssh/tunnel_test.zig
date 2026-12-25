@@ -18,7 +18,6 @@ const Rig = struct {
     pc: Pc,
 
     fn init(r: *Rig) !void {
-        if (win) return error.SkipZigTest;
         r.ar = .init(std.heap.page_allocator);
         errdefer r.ar.deinit();
         r.f = .{ .a = r.ar.allocator(), .answers = &.{.{ .path = "/health", .body = "{\"engine\":\"zinc\"}", .stays = true }} };
@@ -64,6 +63,7 @@ fn gone(pid: libc.pid_t) bool {
 }
 
 test "tunnel: finds the server's port, comes back at the same port here when it breaks, and leaves nothing behind" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -94,6 +94,7 @@ test "tunnel: finds the server's port, comes back at the same port here when it 
 }
 
 test "tunnel: after the laptop has slept a dead way is given up at once" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -122,6 +123,7 @@ test "tunnel: after the laptop has slept a dead way is given up at once" {
 }
 
 test "tunnel: no server there, and one that is started; one that does not start says why" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -142,6 +144,7 @@ test "tunnel: no server there, and one that is started; one that does not start 
 }
 
 test "tunnel: what stands in the way has its name, and nothing is tried over and over" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -182,6 +185,7 @@ test "tunnel: what stands in the way has its name, and nothing is tried over and
 }
 
 test "tunnel: a port that another program has here is left to it" {
+    if (win) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
