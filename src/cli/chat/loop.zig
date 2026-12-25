@@ -957,8 +957,11 @@ const Composer = struct {
                 b.esc_at = now;
                 b.say("esc again: back to an earlier message");
             },
-            .eof => if (b.ed.line().len == 0) {
-                if (b.busy) return b.leave(.closed);
+            .eof => if (b.ed.line().len == 0) { // Ctrl+D
+                if (b.busy) { // it ends now, not after the step: what is done is saved, and -c goes on with it
+                    b.leave(.closed);
+                    return b.halt();
+                }
                 b.eof = true;
                 b.cond.signal(b.c.io);
             } else {
@@ -1219,7 +1222,7 @@ const Composer = struct {
     }
 
     /// While Zinc works: what a command has to tell shows now, over the line, and /exit ends the
-    /// chat after this step, as Ctrl+D does. The other commands wait.
+    /// chat after this step (Ctrl+D at once). The other commands wait.
     fn atOnce(b: *Composer, t: []const u8) !bool {
         const cmd = (if (b.busy) cmds.parse(t) else null) orelse return false;
         if (cmd == .exit) {
@@ -2636,6 +2639,11 @@ test "chat composer: while it works a command that tells something is answered a
     }
     for ("/undo\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
     try std.testing.expect(b.waiting.lines() == 1 and b.btw.?.state == .none and !b.eof);
+    try b.key(.eof); // Ctrl+D: at once, the step is stopped too
+    try std.testing.expect(b.eof and c.leave.now() and b.stop.load(.acquire));
+    b.eof = false;
+    b.stop.store(false, .release);
+    c.leave.why.store(.stay, .release);
     for ("/exit\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
     try std.testing.expect(b.eof and b.waiting.lines() == 1 and c.leave.now() and !Composer.stopped(&b)); // the step is finished
 }

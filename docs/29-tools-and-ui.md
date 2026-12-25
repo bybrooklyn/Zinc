@@ -608,8 +608,8 @@ terminal's process, not in the server.
   once: a chat that ends after that comes back with every step, and the old one stays as it was.
 - **When the connection is lost** or the window is closed (leaving.zig), the step that runs is finished
   and saved, and nothing is begun after it. Then the chat ends: over ssh after two minutes, on this
-  computer at once. Ctrl+D in the middle of a task ends it after the step as well, and Ctrl+C then at
-  once. `zinc -c` says in a line what happened, with the commands in the background that ended with it,
+  computer at once. Ctrl+D in the middle of a task stops the step and ends the chat at
+  once; /exit lets the step finish first. `zinc -c` says in a line what happened, with the commands in the background that ended with it,
   and has the half typed line again, with its pictures, and what waited behind the work; a command among
   that is named and not run. "go on" carries on with the task. A question nobody could answer
   is no "no": the model hears that, and asks again.
