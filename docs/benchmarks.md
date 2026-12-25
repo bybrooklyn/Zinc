@@ -34,8 +34,8 @@ A second machine (Ryzen 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB) has no runs rec
 | Web UI, real use | 25-48 (46 avg) | measured | README |
 | Short-context decode, chat / code / prose, median of 3, night of 2026-12-08/09 | 84-88 / 82-85 / 91-97 | measured, no run record kept | `docs/07` line 5 (the README quoted this until 2026-12-21) |
 | Agentic coding runs, median, same night | 62-64 | measured, no run record kept | `docs/07` line 5 |
-| v1.1.1, 15-token prompt, 128 tokens, median of 3, two rounds, 2026-12-16 (Discord closed, 5.8 GB VRAM free) | 83.6 / 83.3 | measured, run record not in the repo | `zn bench model` (the README's decode number) |
-| v1.1.1, after an 8,192-token prompt, same runs | 81.3 / 79.0 | measured, run record not in the repo | same (the README's 80) |
+| v1.1.1, 15-token prompt, 128 tokens, median of 3, two rounds, 2026-12-16 (Discord closed, 5.8 GB VRAM free) | 83.6 / 83.3 | measured, run record not in the repo | `zn bench model` |
+| v1.1.1, after an 8,192-token prompt, same runs | 81.3 / 79.0 | measured, run record not in the repo | same |
 | v1.0.0, same night and settings, short / after 8K | 80.3, 78.6 / 71.9, 71.4 | measured, run record not in the repo | same |
 | b63af430 with Discord and a browser open (~4.4 GB VRAM free), 2026-12-13, short, two runs | 55.2 / 66.1 | measured, run record not in the repo | `zn bench model` (the README's 55 to 66) |
 | MTP depth 4 on ordinary text, 2026-12-16 | 73.3 (plain 82.0; 1.23 tokens a round, 56% accepted) | measured, run record not in the repo | same; code text not timed |
@@ -51,7 +51,8 @@ A second machine (Ryzen 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB) has no runs rec
 | The same chat with the attention mirror's unbuilt VRAM lent to the expert cache (`ZINC_MIRROR_BORROW`, on by default since), six runs a side by turns, 2026-12-22 | lent: 87.2, 76.0, 85.0, 90.1, 90.7, 82.5 (median 86.1); not: 82.2, 79.0, 86.0, 82.5, 66.5, 74.2 (median 80.6) | measured, run record not in the repo | half of each side with a 64-entry drafting window, which gave no gain |
 | 384-token replies in the same runs, medians of six: short code, 5K, 14.5K code, 17.6K prose, each asked twice | lent: 105.5, 109.4, 94.9, 94.9, 93.2, 97.2, 86.8, 87.2; not: 96.8, 104.8, 88.0, 87.2, 93.5, 93.8, 81.9, 86.8 | measured, run record not in the repo | first word of a new 5K prompt 2.16 s against 2.03; the other prompts within noise |
 | 1.1.2 against 4a123b2f, both as shipped, four runs a side by turns, medians, 2026-12-22: 384-token replies to short code, 5K, 14.5K code, 17.6K prose, each asked twice | 101.5, 109.3, 86.9, 97.7, 99.0, 94.2, 84.7, 86.4 (1.1.2: 97.8, 100.9, 73.3, 85.2, 88.8, 95.1, 77.7, 84.2) | measured, run record not in the repo | SSD trims slowed parts of both sides |
-| 1.1.2, 0c43c318 and the 1.1.3 code (cd2fcb9e), as shipped, three runs each by turns, medians, 2026-12-22 evening: first word of a chat turn that adds ~5K tokens, a new 5K prompt, a new 14.5K code prompt; then tok/s in a chat with small turns, and 384-token replies to 5K and 14.5K code | 3.60 / 3.05 / 3.01 s, 2.37 / 2.18 / 2.21, 4.87 / 4.29 / 4.54; 76.0 / 88.1 / 87.2, 65.7 / 81.7 / 87.8, 85.0 / 100.5 / 102.7 | measured, run record not in the repo | SSD trims slowed one run of each version |
+| 1.1.2, 0c43c318 and the 1.1.3 code (cd2fcb9e), as shipped, three runs each by turns, medians, 2026-12-22 evening: first word of a chat turn that adds ~5K tokens, a new 5K prompt, a new 14.5K code prompt; then tok/s in a chat with small turns, and 384-token replies to 5K and 14.5K code | 3.60 / 3.05 / 3.01 s, 2.37 / 2.18 / 2.21, 4.87 / 4.29 / 4.54; 76.0 / 88.1 / 87.2, 65.7 / 81.7 / 87.8, 85.0 / 100.5 / 102.7 | measured, [run record](reports/runs/2026-12-22-serve.csv) | the README's table; SSD trims slowed one run of each version |
+| Work with `zinc`, 24 December 2026, 48 minutes, the DSpine2 drafter: 192 replies, 151K tokens over the time they took; with under 20K tokens of context; at 85K and 94K | 77.3; 92.1; 64.8, 64.6 | measured, [run record](reports/runs/2026-12-24-agent.csv) | the README's session; a build between 1.1.3 and `dev`, other programs running |
 | The same runs, first word: new 5K / 14.5K / 17.6K prompt; a chat turn adding ~5K tokens | 2.14 / 4.50 / 5.89 s; 2.46 s (1.1.2: 2.28 / 4.84 / 7.35; 3.06) | measured, run record not in the repo | the 140-token replies after those ~5K turns took longer: 2.04 s against 1.87 |
 | Decode, 7800X3D + 4070 Ti Super | TBD (measuring) | | |
 
@@ -100,7 +101,7 @@ Reproduce: `just perf --long 8192`, `just perf --long 32768` (history record). S
 | Per-layer mixed precision (`zn compile`) | TBD (measuring). Not yet run on the real model | | | | |
 | Trellis / LUT formats (`docs/30`) | TBD (measuring). Synthetic only | | | | |
 
-`zn gate` on v1.1.1, 511 positions a set against the BF16 model, 2026-12-16 (run record not in the repo): code 0.0329, math 0.0186, prose 0.1229, all three 0.0581. The gate fails on prose. These are the README's quality numbers. No first-token time exists for v1.1.1; `zn bench --share` on 7820958b (2026-12-10) gave 1.296 s for a 512-token prompt.
+`zn gate` on v1.1.1, 511 positions a set against the BF16 model, 2026-12-16 (run record not in the repo): code 0.0329, math 0.0186, prose 0.1229, all three 0.0581. The gate fails on prose. These are the README's quality numbers; the table's 1.1.3 has not been through the gate. No first-token time exists for v1.1.1; `zn bench --share` on 7820958b (2026-12-10) gave 1.296 s for a 512-token prompt.
 
 Quality gate (`zn gate`, 512 tokens a set, bitplane experts, first real run, exit 3, `docs/22`, 75e3445d): code KL 0.063, math 0.041, prose 0.222, tools 1.10 (the tools KL is not a usable number: its reference had perplexity 1885, which `docs/04` calls a stale file and `docs/22` ties to chat-format tokens, unconfirmed. The same run also started later sets from the previous set's device state, fixed in 75e3445d; prose read 0.95 before the fix and 0.222 after, `docs/22`). Not rerun on the GPTQ + rotation experts: TBD (measuring).
 
@@ -130,8 +131,9 @@ Reproduce: `just eval` (full, ~1 h; `just eval --quick` ~5-10 min) against a run
 |---|---|---|---|
 | Expert kernels | 176-189 GMAC/s a core in L2 | measured | `docs/22` |
 | Expert reads at 8 threads | 51-64 GB/s, DRAM-bound | bench | `docs/30` |
-| Speculative round, 9 rows vs a plain step (4 layers) | 9.6 vs 2.5 ms | bench (random weights) | 0320c79e, `docs/27`; `zn bench round` |
+| Speculative round, 9 rows vs a plain step (4 layers) | 9.6 vs 2.5 ms | bench (random weights) | 0320c79e; `zn bench round` |
 | MTP acceptance (`zn mtp-accept`, 400 tokens) | prose 49.5%, code 81.2% at depth 1 | measured | 47a2bbfb, `docs/22` |
+| `zinc` itself when it opens, without server and model (resident memory; 25 December 2026, v1.1.3-547, twice) | 9.1, 9.2 MB | measured | 0.9 MB of it its own data, the rest pages of the program |
 | Apple Silicon (M4, Metal, NEON) | TBD. Tests, NEON kernels and `zn metal-check` ran on an M4 on 2026-12-08; no decode speed or KL was measured (`docs/32` §7) | | |
 
 ## Adding a run
@@ -142,7 +144,7 @@ Reproduce: `just eval` (full, ~1 h; `just eval --quick` ~5-10 min) against a run
 
 ## Running them
 
-- `zn bench model` (`just perf`) measures speed and quality on your machine (history, KL, load/RAM/VRAM validity). It is for comparing builds. The README's speeds come from it, and its quality numbers from `zn gate`.
+- `zn bench model` (`just perf`) measures speed and quality on your machine (history, KL, load/RAM/VRAM validity). It is for comparing builds. The README's speeds are from `zn serve` ([the runs](reports/runs/README.md)), its quality numbers from `zn gate`.
 - To share numbers other people can compare, run:
 
 ```sh
