@@ -1,4 +1,4 @@
-# 43 — Metal without a Mac: the kernels on the CPU (2026-12-25)
+# 43: Metal without a Mac: the kernels on the CPU (2026-12-25)
 
 `zig build -Dmetal-sim` on x86-64 Linux builds Zinc with the Metal backend (`hal.metal` is true) and answers
 its calls (`zinc_mtl_*`, metal_hal.c on a Mac) from `src/gpu/metal/sim`: every kernel of `src/gpu/metal/*.metal`
