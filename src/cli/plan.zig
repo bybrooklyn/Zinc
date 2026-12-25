@@ -69,7 +69,10 @@ fn planned(z: placement.Sizes, vram: ?u64, ram: ?u64, w: placement.Want) placeme
 
 /// Plan this run (free VRAM now, RAM before loading), set the hooks, print the line.
 pub fn startup(model: *const engine.Model, free_vram: ?u64, out: *std.Io.Writer) !placement.Plan {
-    const p = planned(sizesOf(model, placement.experts_file), free_vram, placement.ram_free, placement.want.fromEnv());
+    var w = placement.want.fromEnv();
+    const metal = @import("../gpu/hal.zig").metal and free_vram != null;
+    if (metal) w.xcache_mb, w.xres_layers = .{ 0, 0 }; // (one memory: experts are never copied to the GPU, xwrap.zig)
+    const p = planned(sizesOf(model, placement.experts_file), free_vram, placement.ram_free, w);
     if (shared.chip != null and p.xres_layers >= model.layers.len) load.experts_mode = "chip"; // all in memory: no warning
     if (shared.chip != null and p.xcache_max != null) placement.want.xcache_max = p.xcache_max; // (xadapt grows no further)
     placement.current = p;
@@ -82,6 +85,7 @@ pub fn startup(model: *const engine.Model, free_vram: ?u64, out: *std.Io.Writer)
         kv_room.card_fit = p.attn_cap;
         kv_room.fastEnv();
         attn_dev.plan_grant = @intCast(p.attn_bytes);
+        if (metal) if (engine.ram_budget.current) |b| attn_dev.unified(b.kv); // (the Mac's plan, load.zig)
         // the lazy long grant only when asked for (ZINC_LONG_KEYS=1; off by default, unmeasured).
         // --long-reserve needs none: its keys are in plan_grant, so needLong stays false.
         const lk = std.c.getenv("ZINC_LONG_KEYS");
