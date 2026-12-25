@@ -97,12 +97,19 @@ fn awake(s: settings.Settings) []const u8 {
     return if (s.chat.awake) "true" else "false";
 }
 
-/// What of the settings a running chat follows.
-pub fn apply(c: *Chat, s: settings.Settings) void {
-    if (c.coder) |k| k.mode = if (eql(u8, s.tools.mode, "manual")) .manual else .auto;
-    if (think_level.parse(s.thinking)) |l| c.convo.think = l;
-    c.disp.show_thinking = eql(u8, s.chat.thinking, "all");
-    c.disp.rows_shown = if (eql(u8, s.chat.thinking, "line")) 0 else std.math.maxInt(usize);
+/// The running chat follows what was set just now. The mode and the thinking only when they are what
+/// was set: Shift+Tab, /think and Ctrl+T have said something else for this chat.
+pub fn apply(c: *Chat, p: *const Pref, s: settings.Settings) void {
+    if (p.get == mode) if (c.coder) |k| {
+        k.mode = if (eql(u8, s.tools.mode, "manual")) .manual else .auto;
+    };
+    if (p.get == thinking) if (think_level.parse(s.thinking)) |l| {
+        c.convo.think = l;
+    };
+    if (p.get == shown) {
+        c.disp.show_thinking = eql(u8, s.chat.thinking, "all");
+        c.disp.rows_shown = if (eql(u8, s.chat.thinking, "line")) 0 else std.math.maxInt(usize);
+    }
     c.notify = s.chat.notify;
     c.awake.wanted = s.chat.awake;
     c.opens_in = .of(s.chat.editor);
@@ -169,8 +176,8 @@ pub fn run(c: *Chat) !void {
         }
         const j = try pick(c, show, .{ .text = p.text, .choices = vs[0..p.values.len], .other = "", .at = now }) orelse continue;
         const resp = ask(c, a, r, "PUT", try body(a, p, p.values[j].is)) catch return c.fail("{s}", .{gone});
-        if (resp.status != 200) return c.fail("the server did not take that setting ({d})", .{resp.status});
-        apply(c, parse(a, resp.body));
+        if (resp.status != 200) return c.fail("Not saved: {s}", .{why(a, resp.body)});
+        apply(c, &p, parse(a, resp.body));
         try c.note("{s}: {s}", .{ p.name, p.values[j].label });
     }
 }
@@ -192,6 +199,12 @@ pub fn pick(c: *Chat, show: anytype, q: panel.Question) !?usize {
     show.f(show.ctx, &p);
     if (p.state != .done) return null;
     return p.cur[0];
+}
+
+/// What the settings route says of a change that it did not take.
+fn why(a: std.mem.Allocator, s: []const u8) []const u8 {
+    const v = std.json.parseFromSliceLeaky(struct { @"error": struct { message: []const u8 } }, a, s, .{ .ignore_unknown_fields = true }) catch return "the server did not take it";
+    return v.@"error".message;
 }
 
 fn parse(a: std.mem.Allocator, s: []const u8) settings.Settings {
@@ -244,6 +257,26 @@ test "chat /config: every value saves as the settings route takes it, and reads 
         try std.testing.expectEqualStrings(v.is, p.get(settings.load(a, std.testing.io, home)));
         try std.testing.expectEqualStrings(v.label, label(p, v.is));
     };
+}
+
+test "chat /config: a change sets what it names; what Shift+Tab and /think said for this chat holds" {
+    var c: Chat = undefined;
+    var k: @import("coder.zig").Coder = .{ .project = undefined, .mode = .manual };
+    c.coder = &k;
+    c.convo.think = .off;
+    c.disp.show_thinking = true;
+    const at = struct {
+        fn f(name: []const u8) *const Pref {
+            for (&prefs) |*p| if (eql(u8, p.name, name)) return p;
+            unreachable;
+        }
+    }.f;
+    apply(&c, at("Notifications"), .{ .chat = .{ .notify = false } });
+    try std.testing.expect(!c.notify and k.mode == .manual and c.convo.think == .off and c.disp.show_thinking);
+    apply(&c, at("Start mode"), .{});
+    try std.testing.expect(k.mode == .auto and c.convo.think == .off);
+    apply(&c, at("Thinking"), .{});
+    try std.testing.expect(c.convo.think == .auto and c.disp.show_thinking);
 }
 
 test "chat /config: Files open in shows the editors that are here, and the chosen one also when it is gone" {
