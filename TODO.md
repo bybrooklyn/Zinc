@@ -10,7 +10,7 @@ What to work on next. An item leaves this list when it is in `dev`, or when its 
 - [ ] **Which experts come next:** try a predictor that only counts past uses.
 
 ## Smaller or better experts
-- [ ] **4-bit trellis experts** (branch `tmp/tcq4`): the kernels work. Decide whether smaller files make up for slower kernels.
+- [ ] **4-bit trellis experts:** the format and its kernels are in `dev`, no file is published. Decide whether smaller files make up for slower kernels.
 - [ ] **Faster `zn quant --gptq`** (branch `tmp/gptq-fast`): decide on `--walk-cache`, then merge.
 
 ## More models
