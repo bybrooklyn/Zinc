@@ -2,13 +2,16 @@
 //! and from some 2,300 tokens on (PCIe 4) that copy hides behind the kernels: 5,000 tokens as
 //! 4,096 + 904 pay for the kernels of one slice and the copy of the other, as 2,560 + 2,440 for
 //! the kernels alone. The same tokens, the same restart points (pf_marks.zig), no more VRAM.
+//! It pays where the last slice would have some 100 to 1,900 tokens (3070 Ti): a longer one hides
+//! its own copy, a shorter one runs its experts on the CPU for less. The floats are another
+//! chunk size's: a short last slice shares its experts with the CPU, an even one does not.
 //! ZINC_PF_EVEN=1.
 const std = @import("std");
 
-/// A cut at a multiple of it leaves the floats as they are (`zn bench step repeat`).
+/// A cut at a multiple of it leaves the trunk's floats as they are (`zn bench step repeat`).
 const step = 512;
-/// Part of the time that must be saved: the model is no better than that.
-const gain = 0.03;
+/// What must be saved, in full slices: the model is no better than that.
+const gain = 0.1;
 
 /// The first of `rest` tokens' slices when as few of them as can (`most` tokens each) are made
 /// about even; 0 when the slices the caller has, `now` ms, are as good. cost.ms(n): a slice of n.
@@ -17,14 +20,14 @@ pub fn even(rest: usize, most: usize, now: f64, cost: anytype) usize {
     const k = (rest + most - 1) / most;
     const mean = (rest + k - 1) / k;
     var best: usize = 0;
-    var ms = now;
+    var ms = now - gain * cost.ms(most);
     for ([_]usize{ std.mem.alignForward(usize, mean, step), std.mem.alignBackward(usize, mean, step) }) |n| {
         const all = (k - 1) * n;
         if (n == 0 or n > most or rest <= all or rest - all > most) continue;
         const t = @as(f64, @floatFromInt(k - 1)) * cost.ms(n) + cost.ms(rest - all);
-        if (t < ms * (1 - gain)) {
+        if (t < ms) {
             best = n;
-            ms = t;
+            ms = t - gain * cost.ms(most);
         }
     }
     return best;
@@ -53,7 +56,9 @@ test "a short last slice is evened out, where the copy hides behind the kernels"
     try std.testing.expectEqual(@as(usize, 0), f(c, 4096));
     try std.testing.expectEqual(@as(usize, 2560), f(c, 5020));
     try std.testing.expectEqual(@as(usize, 3072), f(c, 8400)); // three
-    try std.testing.expectEqual(@as(usize, 0), f(c, 7000)); // the last one is long enough
+    try std.testing.expectEqual(@as(usize, 3584), f(c, 13648)); // four
+    try std.testing.expectEqual(@as(usize, 3072), f(c, 5900));
+    try std.testing.expectEqual(@as(usize, 0), f(c, 6100)); // the last one is long enough
     try std.testing.expectEqual(@as(usize, 0), f(c, 8192));
     // a link at half the speed: more kernels under each copy win, the full slice stays
     try std.testing.expectEqual(@as(usize, 0), f(.{ .copy = 1360 }, 5020));

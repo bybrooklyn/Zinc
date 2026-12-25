@@ -1205,13 +1205,25 @@ fn streamPays(xs: ?*const xpf.XPf, c: anytype, n: usize) bool {
     return layerMs(xs, c, n, true) < layerMs(xs, c, n, false);
 }
 
+/// What a slice's copy of all experts takes at least, in times the link's own rate: the ring's
+/// turns and each layer's start (0.75 s for 13.9 GB at 26.8 GB/s).
+const slice_copy = 1.4;
+
 /// Modelled ms of a prompt's slice of n tokens as one chunk, its experts where they are faster.
 pub fn sliceMs(m: *const Model, st: *const State, n: usize) f64 {
     const x: ?*const xpf.XPf = if (st.trunk) |d| d.xpf else null;
     const cpu = layerMs(x, &m.cfg, n, false);
     const o = xpf.Opts.fromEnv();
-    const ms = if (o == null or n < o.?.min_tokens) cpu else @min(cpu, layerMs(x, &m.cfg, n, true));
+    const r = if (x) |y| y.rates() else xc.Cost.fromEnv();
+    const copy = slice_copy * @as(f64, @floatFromInt(m.cfg.num_experts * expertBytes(&m.cfg))) / (r.copy_gbs * 1e6);
+    const ms = if (o == null or n < o.?.min_tokens) cpu else @min(cpu, @max(copy, layerMs(x, &m.cfg, n, true)));
     return ms * @as(f64, @floatFromInt(m.layers.len));
+}
+
+/// The longest slice the buffers kept for st's next one hold (null: none are).
+pub fn keptCap(st: *const State) ?usize {
+    const d = st.trunk orelse return null;
+    return if (d.pf_kept == @as(?*const anyopaque, st)) d.pf.cap else null;
 }
 
 /// Whether a slice of n tokens, `ahead` more to come, goes as one chunk with its experts streamed.
