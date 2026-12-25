@@ -34,6 +34,7 @@ pub fn start(t: *Tiers) void {
         } else |_| {}
     }
     adopt(t, long);
+    if (t.own != null) return; // (its slots are filled by now, or soon)
     // in the tier at once, and in memory while the user is still typing
     const p = t.paged.?;
     xpaged.tick(t, p, true);
@@ -73,7 +74,7 @@ fn adopt(t: *Tiers, long: []f32) void {
     defer gpa.free(prior);
     const f: f32 = @floatCast(@as(f64, @floatFromInt(long.len)) / sum);
     for (prior, long) |*p, v| p.* = v * f;
-    t.seed(prior);
+    if (t.own) |o| o.start(prior) else t.seed(prior);
 }
 
 /// The driver's, now and then: a server that is killed keeps most of it too.
@@ -91,7 +92,7 @@ pub fn save(t: *Tiers) void {
     const b = blk: {
         while (!t.mu.tryLock()) std.Thread.yield() catch {};
         defer t.mu.unlock();
-        t.fold();
+        if (t.own) |o| o.fadeLong(slow * t.half_uses) else t.fold();
         break :blk (encode(std.heap.page_allocator, t) catch return) orelse return;
     };
     defer std.heap.page_allocator.free(b);

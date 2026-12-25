@@ -17,6 +17,7 @@ const Config = @import("config.zig").Config;
 const now = @import("gpu.zig").Gpu.now;
 const ttft = @import("ttft.zig");
 const qch = @import("qch.zig");
+const xown = @import("xown.zig");
 
 /// Per-chunk activations, [n][dim] each.
 pub const Chunk = struct {
@@ -159,6 +160,8 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
         }
         const chunk = tokens[done..end];
         const n = chunk.len;
+        xown.passed();
+        defer xown.done();
         const p0 = st.pos;
         for (chunk, 0..) |tok, t| {
             st.embed(m.embed, tok, p0 + t, st.x[0..H]);
