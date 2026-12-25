@@ -14,6 +14,7 @@ const State = @import("state.zig").State;
 const Pool = @import("pool.zig").Pool;
 const route_trace = @import("route_trace.zig");
 const predict_trace = @import("predict_trace.zig");
+const expv = @import("expv.zig");
 const math = @import("math.zig");
 const sigmoid = math.sigmoid;
 const silu = math.silu;
@@ -310,7 +311,8 @@ pub fn expertRows(c: *const Config, st: *State, m: *const Moe, x: []const f32, s
 fn sharedOut(c: *const Config, st: *State, m: *const Moe, scale: f32, y: []f32, out: []f32) void {
     const S = c.shared_inter;
     const sg = st.moe_sg[0..S];
-    for (sg, st.moe_su[0..S]) |*g, u| g.* = silu(g.*) * u;
+    expv.siluAll(sg);
+    for (sg, st.moe_su[0..S]) |*g, u| g.* *= u;
     st.matvec(m.sh_down, sg, y);
     axpy(sigmoid(scale), y, out);
 }
@@ -387,7 +389,8 @@ pub fn batch(c: *const Config, st: *State, m: *const Moe, li: usize, b: *const B
     const S = c.shared_inter;
     st.matmat(m.sh_gate, n, x[0 .. n * H], b.sg[0 .. n * S]);
     st.matmat(m.sh_up, n, x[0 .. n * H], b.su[0 .. n * S]);
-    for (b.sg[0 .. n * S], b.su[0 .. n * S]) |*g, u| g.* = silu(g.*) * u;
+    expv.siluAll(b.sg[0 .. n * S]);
+    for (b.sg[0 .. n * S], b.su[0 .. n * S]) |*g, u| g.* *= u;
     st.matmat(m.sh_down, n, b.sg[0 .. n * S], b.ys[0 .. n * H]);
     st.matmat(m.sh_scale, n, x[0 .. n * H], b.scale[0..n]);
     for (0..n) |t| axpy(sigmoid(b.scale[t]), b.ys[t * H ..][0..H], out[t * H ..][0..H]);
@@ -424,7 +427,7 @@ pub fn sortSlots(b: *const Batch, ns: usize, E: usize) void {
 /// out = the routed experts' weighted sums for n tokens, the router's logits already in b.logits.
 pub fn batchRouted(c: *const Config, st: *State, m: *const Moe, li: usize, b: *const Batch, n: usize, x: []const f32, out: []f32) void {
     const router_start = st.decodeNow();
-    routeBatch(c, li, b, n);
+    routeOn(c, if (n >= 64) st.pool else null, li, b, n);
     if (st.ptrace) predict_trace.batchLayer(st.allocator, li, x, b.sel, b.wts, n);
     if (st.routes) |g| g.put(li, n, b.sel, c.top_k);
     st.timeDecode(.shared_router, router_start);
@@ -433,9 +436,26 @@ pub fn batchRouted(c: *const Config, st: *State, m: *const Moe, li: usize, b: *c
 
 /// The n tokens' experts and weights (b.sel, b.wts) from their router logits in b.logits.
 pub fn routeBatch(c: *const Config, li: usize, b: *const Batch, n: usize) void {
+    routeOn(c, null, li, b, n);
+}
+
+fn routeOn(c: *const Config, pool: ?*Pool, li: usize, b: *const Batch, n: usize) void {
     const E = c.num_experts;
     const k = c.top_k;
-    for (0..n) |t| route(c, b.logits[t * E ..][0..E], b.sel[t * k ..][0..k], b.wts[t * k ..][0..k]);
+    const Job = struct {
+        c: *const Config,
+        b: *const Batch,
+        n: usize,
+        fn work(p: *anyopaque, i: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(p));
+            const e_ = j.c.num_experts;
+            const k_ = j.c.top_k;
+            for (i * token_block..@min(j.n, (i + 1) * token_block)) |t| route(j.c, j.b.logits[t * e_ ..][0..e_], j.b.sel[t * k_ ..][0..k_], j.b.wts[t * k_ ..][0..k_]);
+        }
+    };
+    var job: Job = .{ .c = c, .b = b, .n = n };
+    const tasks = (n + token_block - 1) / token_block;
+    if (pool) |pl| pl.run(tasks, &job, Job.work) else for (0..tasks) |i| Job.work(&job, i);
     if (route_trace.on()) route_trace.add(c.layer_kinds.len, E, k, li, n, k, k, b.sel, b.wts);
 }
 
