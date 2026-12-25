@@ -122,9 +122,15 @@ pub const Raw = struct {
     /// The terminal as it was, for another program (`to`), or as it is for the chat again.
     pub fn lend(r: *Raw, to: bool) void {
         if (win) return;
-        r.out.writeAll(if (to) off else on) catch {};
+        // ours again before a word is written: a Ctrl+S typed over there has stopped the terminal, and
+        // only our settings let it go on
+        if (!to) shutdown.tcset(r.fd, r.raw) catch {};
+        // (while its keys are signals they are for that program: also before it stands and after it is gone)
+        shutdown.deaf(to);
+        // (a program that was ended in the middle leaves the arrow keys in its own mode)
+        r.out.writeAll(if (to) off else "\x1b[?1l\x1b>" ++ on) catch {};
         r.out.flush() catch {};
-        shutdown.tcset(r.fd, if (to) r.saved else r.raw) catch {};
+        if (to) shutdown.tcset(r.fd, r.saved) catch {};
     }
 
     pub fn leave(r: *Raw) void {
@@ -235,6 +241,25 @@ test "raw mode is undone by leave and by the exit path (signal, panic)" {
         const t = try shutdown.tcget(p.s);
         try std.testing.expect(t.lflag.ECHO and t.lflag.ICANON and t.lflag.ISIG);
     }
+}
+
+test "a terminal that was stopped with Ctrl+S under another program goes on" {
+    if (win) return error.SkipZigTest; // Windows: no pty
+    const T = @import("../../sys/shutdown_test.zig");
+    const p = T.Pty.open() orelse return error.SkipZigTest;
+    defer p.close();
+    const pid = libc.fork(); // (where it fails it stands still for good)
+    if (pid == 0) {
+        var b: [256]u8 = undefined;
+        var f = std.Io.File.writerStreaming(.{ .handle = p.s, .flags = .{ .nonblocking = false } }, std.testing.io, &b);
+        var r = Raw.enter(p.s, &f.interface) catch libc._exit(2);
+        r.lend(true);
+        _ = libc.write(p.m, "\x13", 1); // typed into it
+        r.lend(false);
+        libc._exit(0);
+    }
+    try std.testing.expect(pid > 0);
+    try std.testing.expectEqual(@as(?u8, 0), T.waitExit(pid, 4000));
 }
 
 test "a stop request reads as EOF" {
