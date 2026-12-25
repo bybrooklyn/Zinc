@@ -611,6 +611,50 @@ fn verifyWhole(alloc: std.mem.Allocator, logits: []const f32, params: SamplePara
     return null;
 }
 
+/// Speculative sampling check of a token x drawn from the drafter's distribution q: q is the
+/// weights qv over the candidate ids qi, normalised here by their sum (the drafter draws with
+/// the same numbers). x is accepted with probability min(1, p(x)/q(x)); a rejection draws from
+/// the residual max(0, p - q) normalised, and never returns x. p is the distribution weights()
+/// gives the row. Together the emitted token has p's distribution exactly.
+pub fn verifySampled(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, x: u32, qi: []const u32, qv: []const f32, rnd: std.Random) !u32 {
+    if (logits.len == 0) return error.EmptyLogits;
+    if (params.temperature <= 0.0) return verifyPenalised(alloc, logits, params, x, rnd);
+    std.debug.assert(qi.len == qv.len and x < logits.len);
+    var cands: std.ArrayList(Candidate) = .empty;
+    defer cands.deinit(alloc);
+    const mass: f64 = try weights(alloc, logits, params, &cands);
+    if (cands.items.len == 0 or !(mass > 0)) return argmax(logits);
+
+    var qsum: f64 = 0;
+    for (qv) |v| qsum += v;
+    const qd = try alloc.alloc(f64, logits.len);
+    defer alloc.free(qd);
+    @memset(qd, 0);
+    for (qi, qv) |id, v| qd[id] = v / qsum;
+
+    var px: f64 = 0;
+    for (cands.items) |c| {
+        if (c.id == x) px = c.p / mass;
+    }
+    if (rnd.float(f64) * qd[x] < px) return x;
+
+    // residual: weights max(0, p - q) over the kept tokens; p alone if they are all equal
+    var z: f64 = 0;
+    for (cands.items) |c| z += @max(0, c.p / mass - qd[c.id]);
+    const use_p = !(z > 0);
+    if (use_p) z = 1;
+    var r = rnd.float(f64) * z;
+    var pick = cands.items[0].id;
+    for (cands.items) |c| {
+        const w = if (use_p) c.p / mass else @max(0, c.p / mass - qd[c.id]);
+        if (!(w > 0)) continue;
+        pick = c.id;
+        r -= w;
+        if (r < 0) return c.id;
+    }
+    return pick;
+}
+
 test "temperature alone: draws and verification without the full sort give its tokens" {
     const a = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(11);
@@ -708,6 +752,99 @@ test "point-mass verification distribution is exact under a uniform sweep" {
         var total: usize = 0;
         for (hist) |h| total += h;
         try std.testing.expectEqual(@as(usize, n), total);
+    }
+}
+
+test "own dice: a token drafted from q and checked against p keeps p's chances" {
+    const a = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x0d1ce);
+    const rnd = prng.random();
+    const logits = [_]f32{ 1.2, 0.3, -0.5, 2.0, 0.9, -1.1, 1.6, -3.0 };
+    const qv = [_]f32{ 0.05, 0.4, 0.1, 0.02, 0.2, 0.1, 0.1, 0.03 };
+    const qi = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    const cases = [_]SampleParams{
+        .{ .temperature = 1.0, .top_p = 1, .top_k = 0, .min_p = 0 },
+        .{ .temperature = 0.8, .top_p = 1, .top_k = 3, .min_p = 0 },
+        .{ .temperature = 1.0, .top_p = 0.85, .top_k = 0, .min_p = 0.05 },
+        .{ .temperature = 0.9, .top_p = 0.9, .top_k = 5, .min_p = 0 },
+    };
+    const n: usize = 200_000;
+    for (cases) |params| {
+        // p by hand: min_p against the best, then top_k, then top_p over what is left
+        var p: [8]f64 = @splat(0);
+        var mx: f64 = -std.math.inf(f64);
+        for (logits) |v| mx = @max(mx, @as(f64, v));
+        var keep: [8]bool = @splat(false);
+        for (logits, 0..) |v, i| keep[i] = params.min_p <= 0 or @exp((@as(f64, v) - mx) / @as(f64, params.temperature)) >= params.min_p;
+        if (params.top_k > 0) {
+            var order = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7 };
+            std.mem.sort(usize, &order, &logits, struct {
+                fn gt(l: *const [8]f32, x: usize, y: usize) bool {
+                    return l[x] > l[y];
+                }
+            }.gt);
+            var rank: usize = 0;
+            for (order) |i| {
+                if (!keep[i]) continue;
+                rank += 1;
+                if (rank > params.top_k) keep[i] = false;
+            }
+        }
+        var total: f64 = 0;
+        for (logits, 0..) |v, i| if (keep[i]) {
+            p[i] = @exp((@as(f64, v) - mx) / @as(f64, params.temperature));
+            total += p[i];
+        };
+        if (params.top_p < 1) {
+            var order = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7 };
+            std.mem.sort(usize, &order, &p, struct {
+                fn gt(w: *const [8]f64, x: usize, y: usize) bool {
+                    return w[x] > w[y];
+                }
+            }.gt);
+            var cum: f64 = 0;
+            var stop: usize = 0;
+            for (order) |i| {
+                if (p[i] == 0) continue;
+                cum += p[i];
+                stop += 1;
+                if (cum >= params.top_p * total) break;
+            }
+            for (order[stop..]) |i| p[i] = 0;
+        }
+        total = 0;
+        for (p) |w| total += w;
+        for (&p) |*w| w.* /= total;
+
+        var direct: [8]usize = @splat(0);
+        var drafted: [8]usize = @splat(0);
+        var qsum: f64 = 0;
+        for (qv) |v| qsum += v;
+        for (0..n) |_| {
+            direct[try sample(a, &logits, params, rnd)] += 1;
+            // the draft: a token from q, then the check against p
+            var u = rnd.float(f64) * qsum;
+            var x: u32 = 7;
+            for (qv, 0..) |v, i| {
+                u -= v;
+                if (u < 0) {
+                    x = @intCast(i);
+                    break;
+                }
+            }
+            drafted[try verifySampled(a, &logits, params, x, &qi, &qv, rnd)] += 1;
+        }
+        for (p, 0..) |pi, i| {
+            for ([_]usize{ direct[i], drafted[i] }) |c| {
+                const f = @as(f64, @floatFromInt(c)) / @as(f64, @floatFromInt(n));
+                if (pi == 0) {
+                    try std.testing.expectEqual(@as(usize, 0), c);
+                } else {
+                    const bound = 5 * @sqrt(pi * (1 - pi) / @as(f64, @floatFromInt(n)));
+                    try std.testing.expect(@abs(f - pi) <= bound);
+                }
+            }
+        }
     }
 }
 
