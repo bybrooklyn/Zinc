@@ -733,6 +733,24 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   without a question, but for Godot, which opens the whole project. In Manual `cargo`, `go` and `tsc` run
   only when that command is allowed for good. One that was slow twice is left alone.
 
+### Commands that went well (off; `ZINC_TERSE=1` turns it on, to compare)
+
+- Of an output over 1,500 bytes the lines that only say what is being built, fetched, unpacked or passed are
+  counted, five or more in a row: "[73 compiled, 182 checked]" (tools/terse.zig: cargo, go, pip, apt, docker, xcodebuild and
+  swift, ninja and CMake, tests that passed). Everything else stays as it came, warnings too.
+- What `gh api` answers comes an entry a line, without empty fields, node ids and the addresses that stand in
+  every entry; a person is a name. `html_url` stays. What was asked for with `--json` or `--jq` stays as it is.
+- `gh run view --log` comes with a head for each step instead of its name and the time before each line, without
+  what sets the runner up. Of a long step what failed, read as in "Errors", or its last lines.
+- The first line says what went and where all of it is saved. It happens only when it takes off a third.
+- Qwen4's tokens, today and with it: 30 issues from `gh api` 9,640 and 5,073; a workflow's log 15,289 and 1,614
+  (today only its start and end reach the model); `cargo check` from nothing with 250 crates 3,651 and 488; `cargo test`
+  with 120 tests 1,901 and 245; `docker pull` 1,121 and 117; `xcodebuild` with 20 files 5,641 and 114. The last two and the
+  issues were made up after their documentation.
+- In the archive of 266,761 tool results it changes three. The models there ask with `--jq` or cut with `tail`
+  themselves. git's outputs, the largest part of what went well (9%), are text that was asked for: trailers, dates and
+  index lines are 1 to 3% of them, so nothing is done there.
+
 ### Language servers (off; `/config` or `ZINC_LSP=1` turns them on)
 
 - With the first change to a file of its language the user's own server starts (tools/lsp.zig, chat/servers.zig):

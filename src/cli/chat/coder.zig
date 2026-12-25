@@ -821,6 +821,7 @@ pub const Coder = struct {
             .may = Gate.may,
             .may_ctx = &gate,
             .out = if (settings.errors()) .errors else .usual,
+            .terse = settings.terse(),
             .timeout_s = limit_s,
             .stop = sink.stop,
             .stop_ctx = sink.ctx,
