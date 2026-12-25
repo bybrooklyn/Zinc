@@ -40,10 +40,11 @@ pub const Index = struct {
         var i = at + 42 + x.hash + @as(usize, if (x.ver >= 3 and flags & 0x4000 != 0) 2 else 0);
         var keep: usize = 0;
         if (x.ver == 4) { // how much of the name before it goes, then what comes instead
+            if (i >= s.len) return null;
             var n: usize = s[i] & 127;
             while (s[i] & 128 != 0 and i + 1 < s.len) {
                 i += 1;
-                n = ((n + 1) << 7) + (s[i] & 127);
+                n = ((n +% 1) << 7) + (s[i] & 127);
             }
             i += 1;
             keep = x.name.len -| n;
@@ -69,4 +70,12 @@ fn big(s: []const u8, i: usize) u32 {
 
 fn time(s: []const u8, i: usize) i64 {
     return @as(i64, big(s, i)) * std.time.ns_per_s + big(s, i + 4);
+}
+
+test "git's index, version 4: an entry that ends the file where its name should begin" {
+    var s: [12 + 64]u8 = @splat(0);
+    s[0..12].* = "DIRC\x00\x00\x00\x04\x00\x00\x00\x01".*;
+    s[12 + 60] = 0x40; // more flags follow, and take the last two bytes
+    var x: Index = .init(std.testing.allocator, &s, 20);
+    try std.testing.expect(try x.next() == null);
 }
