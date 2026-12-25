@@ -262,10 +262,7 @@ pub const Leave = struct {
         l.write(c) catch {};
         @import("sent.zig").sync(c);
         c.sent.close(c); // (this file has a lock, too)
-        if (c.coder) |k| if (k.jobs) |s| {
-            s.deinit();
-            s.list = .empty;
-        };
+        if (c.coder) |k| if (k.jobs) |s| s.stop();
         if (c.coder) |k| k.undoLeave(); // (it has a lock too)
         // and so has the running exchange (journal.zig): the next chat reads it once this one let go
         if (c.live) |x| x.leave(c);

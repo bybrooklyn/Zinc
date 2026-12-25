@@ -85,7 +85,11 @@ test "jobs: Ctrl+C ends one; without a place for its output the limit does; the 
     try testing.expect(try s.wait(two, .{ .limit_s = 1 }));
     try testing.expect(two.late);
     const three = try s.start("three", try options(&b, "sleep 60"));
-    try testing.expect(try s.leave(three)); // still running when deinit comes
+    try testing.expect(try s.leave(three));
+    s.stop(); // over, and still there for who draws the list
+    try testing.expect(three.done.load(.acquire) and s.running() == 0 and s.get(1).? == three);
+    const four = try s.start("four", try options(&b, "sleep 60"));
+    try testing.expect(try s.leave(four)); // still running when deinit comes
 }
 
 test "jobs: the end of a command rings, once" {
