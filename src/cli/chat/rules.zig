@@ -25,8 +25,9 @@ pub const Verdict = union(enum) {
 
 /// What a check found: `keys` name the commands a judge would see ("git push"), as "always"
 /// saves them; not `whole`: something in it has no such name. `more`: beside what asks there is
-/// something that a judge would have looked at, and nobody did.
-pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "", rights: bool = false, more: bool = false };
+/// something that a judge would have looked at, and nobody did. `mine`: it reads files of the
+/// project; `far`: and it does what only works outside.
+pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "", rights: bool = false, more: bool = false, mine: bool = false, far: bool = false };
 pub const unread = " It does more than that, and nothing has checked the rest.";
 pub const only_reads = "commands that only read";
 
@@ -39,6 +40,8 @@ pub const Ctx = struct {
     rights: ?[]const u8 = null, // why one that it may write is asked about (dots.zig, `own`)
     system: []const u8 = "", // a place of the system's own that it writes
     more: bool = false,
+    mine: bool = false,
+    far: bool = false,
     named: usize = 0, // the judged commands that went into the two above
     at: *const places.Places,
     outside: bool,
@@ -85,6 +88,7 @@ pub const Ctx = struct {
         for (c.bases.items) |b| {
             const p = try c.at.of(c.a, b, path);
             if (@backingInt(p) > @backingInt(worst)) worst = p;
+            if (@backingInt(p) > @backingInt(places.Place.plain) or (places.within(path, "/tmp") and !places.within(path, c.at.root))) c.far = true;
             if (p == .plain) if (c.seen) |l| if (try c.at.real(c.a, b, path)) |x| try l.append(c.a, x);
             if (c.veiled) |l| if (p == .hidden or p == .login or p == .secret or p == .above) if (try c.at.real(c.a, b, path)) |x| if (places.within(x, c.at.home) and try c.at.exists(c.a, &.{x})) {
                 for (l.items) |y| {
@@ -228,7 +232,7 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     };
     // nor does the judge decide over the system's own files, and the question says which one it is
     if (out and c.system.len > 0 and v != .ask) v = .{ .ask = try std.fmt.allocPrint(a, "It changes the system: {s}.", .{c.system}) };
-    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null, .more = out and c.more };
+    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null, .more = out and c.more, .mine = c.mine, .far = c.far };
 }
 
 /// What the system is made of and set up with. (/usr/local and Homebrew's folder are the user's.)
@@ -373,6 +377,7 @@ fn setting(s: words_zig.Set, before: bool) Verdict {
 fn file(c: *Ctx, f: words_zig.File) !Verdict {
     if (f.to.unknown or f.to.glob) return c.dim();
     const p = try c.place(f.to.text);
+    if (!f.write and p == .inside) c.mine = true;
     if (f.write and p != .inside) try c.wrote(f.to.text);
     if (f.write) try c.mayWrite(f.to.text);
     return switch (p) {
@@ -595,7 +600,13 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
         if (std.mem.indexOfScalar(u8, x.text, '[') != null and std.mem.indexOfAny(u8, x.text, "$`") != null) return c.dim();
         if (eql(u8, n, "printf") and short(x.text, "v")) return c.dim();
     };
-    if (eql(u8, n, "git")) return v.worse(try git.outside(c, w));
+    if (eql(u8, n, "git")) {
+        const s = git.sub(w);
+        if (s.len > 0 and in(git.reads, s[0].text)) c.mine = true else c.far = true;
+        return v.worse(try git.outside(c, w));
+    }
+    if (!in(reads, n) and !in(lists, n) and !eql(u8, n, "set")) c.far = true;
+    if (in("rg grep egrep fgrep zgrep find fd fdfind", n)) c.mine = true; // (without a path it is this folder)
     if (in("sed gsed perl", n)) try inPlace(c, w[1..]);
     if (eql(u8, n, "gh")) return v.worse(try args(c, w[1..], .other)).worse(net.gh(w));
     if (in("curl wget aria2c", n)) return v.worse(try args(c, w[1..], .write)).worse(net.fetch(w, n));
@@ -867,6 +878,7 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) !Verdict {
         const dots = pattern[0] == '.' or std.mem.indexOf(u8, pattern, "/.") != null; // .env* is one of them
         // a link has a name like any other, and the shell writes it out
         const behind: places.Place = if (role == .list) .inside else try links.pattern(c, t);
+        if (role != .list) c.mine = true;
         if (@backingInt(behind) > @backingInt(places.Place.plain)) return if (behind == .hidden or behind == .unclear) c.dim() else .{ .ask = logins };
         t = if (s) |i| t[0..@max(i, 1)] else ".";
         const p = try c.place(t);
@@ -881,6 +893,7 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) !Verdict {
     const p = try c.place(t);
     if (role == .write and p != .inside) try c.wrote(t);
     if (role == .write or role == .other) try c.mayWrite(t);
+    if (p == .inside and role != .list and !std.mem.startsWith(u8, t, "/dev/")) c.mine = true;
     return switch (p) {
         .inside => .run,
         .plain => switch (role) {
