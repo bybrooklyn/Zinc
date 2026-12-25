@@ -931,7 +931,10 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   in every project. Held back from every address that is not this computer: the result of a call
   that names a file with logins (`places.zig`, `isSecret`; also by a pattern, `deploy/.e*`), the
   values of logins in such files of the project, in all its folders, wherever they show up, and
-  text that has the form of a key (`hold.zig`). The chat keeps all of it for Zinc's own model.
+  text that has the form of a key (`hold.zig`). A command is taken apart for its files as the shell
+  does it (`reads.zig`): one inside `bash -c` counts, and so does what a program opens. What it only
+  writes down does not, nor a commit's text or a pattern: `tokens_0` in a here-document is no file.
+  The chat keeps all of it for Zinc's own model.
   This stops accidents, not a model that sets out to get around it: a value of under six
   letters, or one that a command prints changed, goes out.
   Nothing that starts with `zinc_`, and no `X-Zinc-Mode`, goes to a provider.

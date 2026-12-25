@@ -111,7 +111,7 @@ fn user(a: Allocator, m: *const Msg, said: []const u8, how: How) !Item {
         if (std.mem.startsWith(u8, s, convo_zig.ran_mark)) {
             const l = s[convo_zig.ran_mark.len..];
             const cmd = l[0 .. std.mem.indexOfScalar(u8, l, '\n') orelse l.len];
-            if (hold_zig.inCommand(cmd)) |f| s = try std.mem.concat(a, u8, &.{ convo_zig.ran_mark, cmd, "\n", try notSent(a, f) });
+            if (try @import("reads.zig").inCommand(a, cmd)) |f| s = try std.mem.concat(a, u8, &.{ convo_zig.ran_mark, cmd, "\n", try notSent(a, f) });
         }
     }
     s = try clean(a, how.hold, s);

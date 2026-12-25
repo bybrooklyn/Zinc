@@ -20,6 +20,7 @@ pub const Cmd = struct {
     sets: []const Set = &.{}, // X=1 before it, or alone
     files: []const File = &.{}, // < and >
     fed: bool = false, // its input is a pipe, a file or text
+    texts: []const []const u8 = &.{}, // the here-documents and <<< texts among that
 };
 pub const Script = struct { cmds: []const Cmd, odd: ?[]const u8 };
 
@@ -44,11 +45,12 @@ const Parser = struct {
     depth: usize = 0,
     docs: std.ArrayList(Doc) = .empty, // here-documents: their text follows the line
 
-    const Doc = struct { end: []const u8, plain: bool, tabs: bool };
+    const Doc = struct { end: []const u8, plain: bool, tabs: bool, cmd: ?usize = null }; // cmd: whose input it is
     const Open = struct {
         words: std.ArrayList(Word) = .empty,
         sets: std.ArrayList(Set) = .empty,
         files: std.ArrayList(File) = .empty,
+        texts: std.ArrayList([]const u8) = .empty,
         fed: bool = false,
     };
 
@@ -71,8 +73,12 @@ const Parser = struct {
     }
 
     fn close(p: *Parser, c: *Open, piped: bool) !void {
-        if (c.words.items.len + c.sets.items.len + c.files.items.len > 0)
-            try p.out.append(p.a, .{ .words = c.words.items, .sets = c.sets.items, .files = c.files.items, .fed = c.fed });
+        if (c.words.items.len + c.sets.items.len + c.files.items.len > 0) {
+            for (p.docs.items) |*d| if (d.cmd == null) {
+                d.cmd = p.out.items.len;
+            };
+            try p.out.append(p.a, .{ .words = c.words.items, .sets = c.sets.items, .files = c.files.items, .fed = c.fed, .texts = c.texts.items });
+        }
         c.* = .{ .fed = piped };
     }
 
@@ -213,7 +219,7 @@ const Parser = struct {
             if (!write) c.fed = true;
             p.blanks();
             const w = try p.word();
-            if (std.mem.eql(u8, op, "<<<")) return;
+            if (std.mem.eql(u8, op, "<<<")) return c.texts.append(p.a, w.text);
             if (std.mem.startsWith(u8, op, "<<")) return p.docs.append(p.a, .{ .end = w.text, .plain = !w.quoted, .tabs = op.len == 3 });
             if (both and std.mem.trimEnd(u8, w.text, "0123456789-").len == 0) return; // 2>&1
             return c.files.append(p.a, .{ .write = write or op.len == 2, .to = w, .add = std.mem.eql(u8, op, ">>") or std.mem.eql(u8, op, "<>") });
@@ -224,6 +230,7 @@ const Parser = struct {
     fn bodies(p: *Parser) !void {
         for (p.docs.items) |d| {
             const from = p.i;
+            var till = p.s.len;
             while (true) {
                 if (p.i >= p.s.len) {
                     p.strange("A text in it does not end.");
@@ -234,9 +241,11 @@ const Parser = struct {
                 p.i = @min(nl + 1, p.s.len);
                 const l = if (d.tabs) std.mem.trimStart(u8, p.s[at..nl], "\t") else p.s[at..nl];
                 if (!std.mem.eql(u8, l, d.end)) continue;
+                till = at;
                 if (d.plain) try p.inner(p.s[from..at], .text);
                 break;
             }
+            if (d.cmd) |i| p.out.items[i].texts = try std.mem.concat(p.a, []const u8, &.{ p.out.items[i].texts, &.{p.s[from..till]} });
         }
         p.docs.clearRetainingCapacity();
     }
@@ -428,6 +437,19 @@ const Parser = struct {
         try p.unknown(t, w, quoted and std.mem.indexOfAny(u8, name, "@*") == null); // "$@" is many words
     }
 };
+
+test "words: a text stands with the command that gets it" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const s = try parse(ar.allocator(), "cat <<A | sh -s <<-'B' && ls\none $(id)\nA\n\ttwo\n\tB\ntr a b <<< 'three x'\ncat <<C\nfour", "/h");
+    var out: std.Io.Writer.Allocating = .init(ar.allocator());
+    for (s.cmds) |c| {
+        try out.writer.writeAll(c.words[0].text);
+        for (c.texts) |t| try out.writer.print("[{s}]", .{t});
+        try out.writer.writeByte(' ');
+    }
+    try std.testing.expectEqualStrings("cat[one $(id)\n] sh[\ttwo\n] ls id tr[three x] cat[four] ", out.written());
+}
 
 test "words: commands inside commands, quotes, here-documents" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
