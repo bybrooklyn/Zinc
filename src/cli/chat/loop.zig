@@ -2901,6 +2901,20 @@ test "chat composer: Ctrl+S puts a draft away with its paste; it comes back afte
     try eq("the old message", x.line());
 }
 
+test "chat composer: a waiting message that is being changed is there once when the chat ends, and so is the draft before it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    x.b.busy = true;
+    try x.keys_("first\r");
+    try x.keys_("half a draft");
+    try x.keys_("\x1b[A changed"); // Up: into the one that waits
+    try std.testing.expectEqualStrings("first changed", x.line());
+    x.b.unsent();
+    try std.testing.expectEqualStrings("first changed\nhalf a draft", x.c.leave.line);
+}
+
 test "chat composer: clicks on a job whose text shows already open it anew, and none goes to the text before" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -2955,18 +2969,4 @@ test "chat composer: stopped and brought back with fg, the terminal is the chat'
     x.b.resumed();
     x.b.dock.unlock();
     try std.testing.expect(!(try shutdown.tcget(p.s)).lflag.ECHO and x.b.dock.anew);
-}
-
-test "chat composer: a waiting message that is being changed is there once when the chat ends, and so is the draft before it" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    var x: Typed = undefined;
-    x.init();
-    defer x.deinit();
-    x.b.busy = true;
-    try x.keys_("first\r");
-    try x.keys_("half a draft");
-    try x.keys_("\x1b[A changed"); // Up: into the one that waits
-    try std.testing.expectEqualStrings("first changed", x.line());
-    x.b.unsent();
-    try std.testing.expectEqualStrings("first changed\nhalf a draft", x.c.leave.line);
 }
