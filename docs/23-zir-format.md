@@ -13,6 +13,7 @@ zn zir build --model DIR --experts FILE --out DIR [--mtp FILE] [--mtp-vocab FILE
               [--ple-q8] [--shard-mib N] [--repo ID] [--revision SHA]
 zn zir verify [--allow-missing-optional] [--allow-unsigned] DIR
 zn zir keygen FILE | zn zir sign --key FILE [--release N] DIR
+zn zir keys --key ROOTFILE --serial N [--oldest N] [--out FILE] PUBLICKEY...
 zn zir publish --repo ID [--variant NAME] [--private] [--yes] DIR
 zn pull [REPO|URL] [--revision REV] [--from DIR] [--out DIR] [--variant NAME]
         [--no-vision] [--no-mtp] [--jobs N] [--allow-unsigned] [--allow-older]
@@ -354,13 +355,45 @@ shrink each by that much; `--mtp FILE` picks up `FILE.vocab` when it exists (it 
 `zn zir keygen FILE` writes the seed (mode 0600, never overwrites; never commit it), `zn zir
 sign --key FILE DIR` writes `manifest.json.sig` (`zir-sig 1`, the public key, the signature
 over `"zinc zir manifest v1\0" || SHA-256(manifest.json)`). The manifest pins every shard's
-SHA-256, so one signature covers every byte. zn trusts only the public keys compiled into it
-(`sign.trusted`); the list holds the owner's release key (added 2026-12-10, `src/zir/sign.zig`). `zn pull` and `zn zir verify` refuse a bad signature or an unknown key always,
+SHA-256, so one signature covers every byte. `zn pull` and `zn zir verify` refuse a bad signature or an unknown key always,
 and a missing one unless `--allow-unsigned` (local builds, mirrors of one's own packages). The
-signature is detached, so the manifest's hash and the stamp are unchanged. `zn zir sign --release N` writes a number into
-the manifest; `zn pull` does not put a signed package over an installed one with a higher number
-(`--allow-older` does; no number counts as 0). Not covered: a
-compromised release key (rotate by shipping a zn with the new key) and the zn binary itself (the installer's SHA256SUMS).
+signature is detached, so the manifest's hash and the stamp are unchanged.
+
+*Which keys count.* The ones built into zn (`sign.trusted`), until a newer list says otherwise.
+The list is the file `zir-keys` at the root of the repository (`src/zir/trust.zig`): a serial
+number, the oldest release still good, the keys, and a signature by a root key that signs
+nothing else. zn knows the root keys (`trust.roots`; **none yet, so no list is looked for**),
+asks for the list with every pull, and keeps the newest one in `~/.zinc/zir-keys`. It replaces
+the built-in keys, so a key can be added or taken back without a new zn. A server that hides
+the list or shows an older one changes nothing on a computer that has seen the newer one; a new
+zn has its serial built in for all others (`trust.built_in`).
+
+*Release numbers.* `zn zir sign --release N` writes the number into the manifest. `zn pull` does
+not put a signed package over an installed one with a higher number (`--allow-older` does), and
+refuses one below the list's `oldest`: that is how a package that should not have been signed is
+withdrawn. A manifest without a number counts as 0.
+
+| What a user sees | Why |
+|---|---|
+| `BadSignature: the signature does not match the manifest` | the manifest was changed |
+| `UntrustedKey: signed by key ..., which this zn does not trust: update zn` | the key was taken back, or is newer than this zn |
+| `BadKeyList: the list of keys (zir-keys) is not used: ...` | somebody other than a root key made the list |
+| `OlderPackage: this package is older (release 3) than the installed one (release 5)` | the server shows an old package |
+| `Withdrawn: this package was withdrawn (release 3, the oldest good one is 5)` | taken back by its makers |
+
+*A key is replaced* (leaked, lost, or just old): make the new one (`zn zir keygen`), write the next
+list with only the keys that still count (`zn zir keys --key ROOTFILE --serial N+1 PUBLICKEY...`),
+sign the packages again, upload the list first and then the signatures, and put the same keys and
+serial into the next zn (`sign.trusted`, `trust.built_in`). A root key that leaks needs a new zn;
+that is why it is used for nothing else and stays off every computer between two lists.
+
+**The program itself.** The installers check the download against `SHA256SUMS`, and that file
+against its signature `SHA256SUMS.sig` (SSH, namespace `zinc-release`) once `RELEASE_KEYS` in
+`install.sh` and `$ReleaseKeys` in `install.ps1` name a key; they name none yet. With one, the
+release workflow stops at the draft and `scripts/sign-release.sh TAG KEYFILE` signs and publishes
+it on the computer of whoever holds the key, after comparing the files with what the workflow's
+log says it built. Not covered: an installer that was changed itself, and an old signed release
+shown as the newest one (`zn version` says what is installed).
 
 **Publishing.** `zn zir publish --repo ID DIR` checks the package is verified and signed, then
 prints the `hf` steps: `hf auth whoami`, `hf repos create ID --type model --exist-ok`
@@ -368,14 +401,16 @@ prints the `hf` steps: `hf auth whoami`, `hf repos create ID --type model --exis
 the manifest last, so a half-finished upload never names a missing shard; with `--variant` it
 prints the `variants.json` entry. `--yes` runs them. Nothing is uploaded without it. Order:
 build; `zir verify --allow-unsigned` (once signed by a key zn does not trust yet, verify
-refuses); `kld`; `zir keygen` outside the repository; `zir sign`; `publish` (dry run); add the
+refuses); `kld`; `zir keygen` outside the repository; `zir sign --release N` (one more than the
+last package published); `publish` (dry run); add the
 public key to `sign.trusted` and rebuild zn; `publish --yes`.
 
 1. Keygen once, outside every repository (mode 0600, never overwrites):
    `zn zir keygen ~/.zinc/zir-release.key` — keep the seed offline; only the printed public
    key goes into `src/zir/sign.zig` `trusted`.
 2. Build both variants (above), verify each unsigned (`zn zir verify --allow-unsigned DIR`),
-   sign each (`zn zir sign --key ~/.zinc/zir-release.key DIR`), and run the quality gate:
+   sign each (`zn zir sign --key ~/.zinc/zir-release.key --release N DIR`, the same N for all;
+   it goes into the manifest, so verify DIR once more after it), and run the quality gate:
    `zn kld --model DIR --ref <bf16-ref>` for each variant (record the KL; the existing
    104 GiB checkpoint and `experts-mix128k.q4x` stay the source of truth for `--save`).
 3. Add the public key to `sign.trusted`, rebuild zn (`zig build --release=fast`), and set
@@ -401,7 +436,8 @@ no space. `pull --from DIR` end to end: a directory mirror (the built tree moved
 shard's `.part` pre-seeded with garbage) downloads, hash-checks, verifies and stamps, then
 mounts; `mount_test.zig` drives the same pull through `load.model` and `gen.run` with no
 checkpoint named, and checks the missing-model hint names `zn pull`. CLI: keygen (0600, no
-overwrite), sign, verify against the empty trust list, publish dry run. Fuzzing malformed
+overwrite), sign, verify against the empty trust list, publish dry run. Release numbers and the
+signed list of keys: `trust_test.zig`, with keys made for the test. Fuzzing malformed
 manifests (`manifest_fuzz.zig`) covers the parser.
 
 Needs a real-model check (night runner): the two build commands above; `zn kld --model PKG

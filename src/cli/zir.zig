@@ -1,4 +1,4 @@
-//! `zn zir build|verify|sign|keygen|publish`: make, check, sign and publish a package (docs/23).
+//! `zn zir build|verify|sign|keygen|keys|publish`: make, check, sign and publish a package (docs/23).
 const std = @import("std");
 const shutdown = @import("../sys/shutdown.zig");
 const zir = @import("../zir/zir.zig");
@@ -12,11 +12,12 @@ const usage =
     \\       zn zir verify [--allow-missing-optional] [--allow-unsigned] DIR
     \\       zn zir sign --key FILE [--release N] DIR
     \\       zn zir keygen FILE
+    \\       zn zir keys --key ROOTFILE --serial N [--oldest N] [--out FILE] PUBLICKEY...
     \\       zn zir publish --repo ID [--variant NAME] [--private] [--yes] DIR
     \\  build: PLE q8g32 with 1% hot rows BF16 by default; --mtp FILE takes FILE.vocab, else
     \\  makes the draft vocabulary as gen does.
     \\  verify re-hashes every shard, checks the signature (manifest.json.sig) against the keys
-    \\  built into zn and writes the stamp loading checks. --allow-unsigned: a local build.
+    \\  zn trusts and writes the stamp loading checks. --allow-unsigned: a local build.
     \\  keygen writes a private key (0600; keep it out of any repository); sign signs DIR.
     \\  --release N: the package's number, one more than the last published; `zn pull` puts no
     \\  lower one over a higher one. It goes into the manifest, so verify DIR again after it.
@@ -31,6 +32,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     if (std.mem.eql(u8, args[0], "verify")) return verify(io, gpa, rest, out);
     if (std.mem.eql(u8, args[0], "sign")) return signCmd(io, gpa, rest, out);
     if (std.mem.eql(u8, args[0], "keygen")) return keygen(io, gpa, rest, out);
+    if (std.mem.eql(u8, args[0], "keys")) return @import("zir_keys.zig").run(io, gpa, rest, out);
     if (std.mem.eql(u8, args[0], "publish")) return @import("zir_publish.zig").run(io, gpa, rest, out);
     return bad(out);
 }
@@ -101,13 +103,17 @@ fn verify(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *st
     return 0;
 }
 
-/// The package's signature against the built-in keys.
+/// The package's signature against the keys that count now.
 pub fn checkSig(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, allow_unsigned: bool) !?[32]u8 {
     const raw = try readIn(io, gpa, dir, "manifest.json", zir.manifest.max_manifest);
     defer if (raw) |x| gpa.free(x);
     const sig = try readIn(io, gpa, dir, zir.sign.sig_name, 4096);
     defer if (sig) |x| gpa.free(x);
-    return zir.sign.require(raw orelse return error.NoManifest, sig, &zir.sign.trusted, allow_unsigned);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const list = try zir.trust.newest(io, a, zir.trust.built_in, &zir.trust.roots, try zir.trust.keptFile(io, a), null);
+    return zir.sign.require(raw orelse return error.NoManifest, sig, list.keys, allow_unsigned);
 }
 
 pub fn readIn(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, name: []const u8, max: usize) !?[]u8 {

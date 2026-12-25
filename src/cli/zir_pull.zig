@@ -103,6 +103,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         o.source = .{ .url = zir.pull.baseUrl(arena, repo, rev) catch return bad(out) };
         if (std.c.getenv("HF_TOKEN")) |t| o.fetch.token = std.mem.span(t);
     }
+    o.keys_file = try zir.trust.keptFile(io, arena);
     o.ram_gib = preflight.probeTotalRamGib(io);
     try out.print("zn pull: {s} -> {s}\n", .{ if (from) |d| d else o.source.url, o.dest });
     try out.flush();

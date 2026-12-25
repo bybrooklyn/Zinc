@@ -6,6 +6,7 @@ pub const rowq = @import("../quant/rowq.zig"); // codecs of q8g128/q4g32 entries
 pub const stamp = @import("stamp.zig");
 pub const mount = @import("mount.zig");
 pub const sign = @import("sign.zig");
+pub const trust = @import("trust.zig");
 pub const fetch = @import("fetch.zig");
 pub const pull = @import("pull.zig");
 pub const hot = @import("hot.zig");

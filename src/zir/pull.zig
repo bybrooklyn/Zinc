@@ -8,6 +8,7 @@ const std = @import("std");
 const mf = @import("manifest.zig");
 const sign = @import("sign.zig");
 const stamp = @import("stamp.zig");
+const trust = @import("trust.zig");
 const zv = @import("verify.zig");
 const fetch = @import("fetch.zig");
 const diag = @import("../engine/diag.zig");
@@ -31,7 +32,10 @@ pub const Options = struct {
     allow_unsigned: bool = false,
     /// Go back to a lower release number than the installed package has.
     allow_older: bool = false,
-    keys: []const [32]u8 = &sign.trusted,
+    keys: []const [32]u8 = trust.built_in.keys,
+    /// Whose list of keys counts over `keys`, and where the newest one seen is kept (trust.zig).
+    roots: []const [32]u8 = &trust.roots,
+    keys_file: ?[]const u8 = null,
     ram_gib: ?f64 = null, // total RAM, for the variant
     free: ?u64 = null, // free bytes at dest; null: ask the file system
     fetch: fetch.Options = .{},
@@ -301,10 +305,16 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, o: *const Options) !Result {
     // signature over the raw bytes, before the manifest is parsed
     const raw = try get(a, io, cp, o.source, try std.fmt.allocPrint(a, "{s}manifest.json", .{prefix}), mf.max_manifest) orelse return bad("no manifest.json in the source");
     const sig = try get(a, io, cp, o.source, try std.fmt.allocPrint(a, "{s}" ++ sign.sig_name, .{prefix}), 4096);
-    const signer = try sign.require(raw, sig, o.keys, o.allow_unsigned);
+    const served = if (o.roots.len > 0) try get(a, io, cp, o.source, trust.file_name, trust.max_bytes) else null;
+    const list = try trust.newest(io, a, .{ .serial = trust.built_in.serial, .oldest = trust.built_in.oldest, .keys = o.keys }, o.roots, o.keys_file, served);
+    const signer = try sign.require(raw, sig, list.keys, o.allow_unsigned);
     const parsed = try mf.parse(gpa, raw);
     defer parsed.deinit();
     const m = &parsed.value;
+    if (signer != null and (m.release orelse 0) < list.oldest) {
+        diag.set("this package was withdrawn (release {d}, the oldest good one is {d})", .{ m.release orelse 0, list.oldest });
+        return error.Withdrawn;
+    }
     if (signer != null and !o.allow_older) try notOlder(m.release orelse 0, installedRelease(io, gpa, o.dest));
 
     var set: stamp.Set = 0;
@@ -422,7 +432,7 @@ fn installedRelease(io: std.Io, gpa: std.mem.Allocator, dest: []const u8) u32 {
     return p.manifest().release orelse 0;
 }
 
-fn atomicWrite(io: std.Io, a: std.mem.Allocator, dir: []const u8, name: []const u8, data: []const u8) !void {
+pub fn atomicWrite(io: std.Io, a: std.mem.Allocator, dir: []const u8, name: []const u8, data: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
     const tmp = try std.fmt.allocPrint(a, "{s}/{s}.tmp", .{ dir, name });
     {
