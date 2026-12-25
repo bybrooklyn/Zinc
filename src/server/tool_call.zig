@@ -52,6 +52,25 @@ fn declared(tools: ?Value, name: []const u8, key: []const u8) param_kind.Kinds {
     return .{};
 }
 
+/// Python's word for a JSON one, where no text may stand: the model writes "True" for a boolean
+/// more often than not, and as text the client took it for no.
+fn literal(k: param_kind.Kinds, v: []const u8) []const u8 {
+    if (k.text() or v.len < 4 or v.len > 5) return v;
+    for ([_][]const u8{ "true", "false", "null" }) |w| if (std.ascii.eqlIgnoreCase(v, w)) return w;
+    return if (std.mem.eql(u8, v, "None")) "null" else v;
+}
+
+test "a boolean in Python's spelling is one; where text may stand it stays text" {
+    const alloc = std.testing.allocator;
+    const tools = try std.json.parseFromSlice(Value, alloc,
+        \\[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"on":{"type":"boolean"},"off":{"type":"boolean"},"n":{"type":["integer","null"]},"s":{"type":"string"},"b":{"type":["boolean","string"]}}}}}]
+    , .{});
+    defer tools.deinit();
+    const c = try parse(alloc, "<function=f>\n<parameter=on>\nTrue\n</parameter>\n<parameter=off>\nFALSE\n</parameter>\n<parameter=n>\nNone\n</parameter>\n<parameter=s>\nTrue\n</parameter>\n<parameter=b>\nTrue\n</parameter>\n<parameter=x>\nTrue\n</parameter>\n</function>", tools.value);
+    defer c.deinit(alloc);
+    try std.testing.expectEqualStrings("{\"on\": true, \"off\": false, \"n\": null, \"s\": \"True\", \"b\": \"True\", \"x\": \"True\"}", c.arguments);
+}
+
 /// Drop the one newline the format puts after `>` and before `</parameter>`.
 fn inner(v: []const u8) []const u8 {
     @setRuntimeSafety(true);
@@ -195,8 +214,9 @@ pub fn check(alloc: std.mem.Allocator, body: []const u8, tools: ?Value) !Check {
 
         var rendered: std.ArrayList(u8) = .empty;
         errdefer rendered.deinit(alloc);
-        const typed = std.mem.trim(u8, value, " \t\r\n");
-        if (declared(tools, name, key).json(typed) and isJson(alloc, typed)) {
+        const kinds = declared(tools, name, key);
+        const typed = literal(kinds, std.mem.trim(u8, value, " \t\r\n"));
+        if (kinds.json(typed) and isJson(alloc, typed)) {
             try rendered.appendSlice(alloc, typed);
         } else try utf8String(alloc, &rendered, value);
         const slot = try seen.getOrPut(alloc, key);
