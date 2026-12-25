@@ -141,6 +141,47 @@ test "shell: time runs out, a stop ends it, and nothing stays behind" {
     try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "p/late", .{}));
 }
 
+test "shell: a command that is stopped in its first moments does not run on by itself" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const S = struct {
+        fn f(ctx: *anyopaque) bool {
+            const after: *const u64 = @ptrCast(@alignCast(ctx));
+            io.sleep(.fromMicroseconds(@intCast(after.*)), .awake) catch {};
+            return true;
+        }
+        /// Processes with `mark` in their command line.
+        fn left(mark: []const u8) !usize {
+            var d = try std.Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true });
+            defer d.close(io);
+            var it = d.iterate();
+            var n: usize = 0;
+            while (try it.next(io)) |e| {
+                _ = std.fmt.parseInt(u32, e.name, 10) catch continue;
+                var pb: [64]u8 = undefined;
+                var buf: [16 << 10]u8 = undefined;
+                const s = d.readFile(io, try std.fmt.bufPrint(&pb, "{s}/cmdline", .{e.name}), &buf) catch continue;
+                n += @intFromBool(std.mem.indexOf(u8, s, mark) != null);
+            }
+            return n;
+        }
+    };
+    var mb: [40]u8 = undefined;
+    const mark = try std.fmt.bufPrint(&mb, ": first-moments-{d}", .{std.c.getpid()});
+    const cmd = try std.mem.concat(b.ar.allocator(), u8, &.{ mark, "; sleep 60" });
+    for (0..150) |i| {
+        var after: u64 = i * 150; // from before the sandbox stands until it does
+        const o: shell.Options = .{ .root = b.root, .command = cmd, .cache = b.cache, .timeout_s = 20, .stop = S.f, .stop_ctx = &after };
+        try testing.expect((try shell.run(b.ar.allocator(), io, o)).end == .stopped);
+    }
+    for (0..100) |_| { // (a process that was killed can need a moment to be gone)
+        if (try S.left(mark) == 0) break;
+        try io.sleep(.fromMilliseconds(50), .awake);
+    } else return error.StillRunning;
+}
+
 test "shell: a failed command's long output is shortened to its errors, and all of it is saved" {
     var b: Box = undefined;
     try b.init();

@@ -528,7 +528,7 @@ pub const Pool = struct {
         if (s.inner_pid > 0) killChildrenOf(s.inner_pid);
     }
 
-    fn killChildrenOf(pid: i32) void {
+    pub fn killChildrenOf(pid: i32) void {
         if (pid <= 0 or builtin.os.tag != .linux) return;
         var path_buf: [64]u8 = undefined;
         const path = bufPrintZ(&path_buf, "/proc/{d}/task/{d}/children", .{ pid, pid }) orelse return;

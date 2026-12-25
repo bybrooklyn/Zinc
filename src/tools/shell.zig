@@ -212,12 +212,12 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     var out: Kept = .{};
     var said: ?[]const u8 = null; // why it was ended here
     const end = pump(a, io, &child, &out, t0, o, .{ .net = net, .box = &box, .said = &said }) catch |e| {
-        child.kill(io);
+        killAll(io, &child);
         if (net) |n| _ = n.stop(a) catch {};
         return e;
     };
     var code: i32 = 128 + 9;
-    if (end != .exited) child.kill(io) else switch (try child.wait(io)) {
+    if (end != .exited) killAll(io, &child) else switch (try child.wait(io)) {
         .exited => |c| code = c,
         .signal => |s| code = 128 + @as(i32, @intCast(@backingInt(s))),
         else => {},
@@ -241,6 +241,19 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     for (left.links) |l| try note(a, &text, "{s} is a repository of its own, so it was taken out of git's index again.", .{l});
     if (lost) |w| if (code != 0 or net != null) try note(a, &text, "{s}.", .{w});
     return .{ .text = text.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(ms(io) - t0), .connected = connected };
+}
+
+/// The sandbox and all in it. bwrap's inner process ends with the outer one, but only once it has asked
+/// for that: stopped in its first moments it would run the command to its end, seen by nobody. So it is
+/// looked for, while the outer one stands still and makes no more.
+fn killAll(io: std.Io, child: *std.process.Child) void {
+    const pid = child.id.?;
+    _ = libc.kill(pid, .STOP);
+    var info: linux.siginfo_t = undefined;
+    while (linux.errno(linux.waitid(.PID, pid, &info, linux.W.EXITED | linux.W.STOPPED | linux.W.NOWAIT, null)) == .INTR) {}
+    @import("warm.zig").Pool.killChildrenOf(pid);
+    _ = libc.kill(-pid, .KILL);
+    child.kill(io);
 }
 
 pub fn note(a: Allocator, text: *std.ArrayList(u8), comptime fmt: []const u8, v: anytype) !void {
