@@ -167,6 +167,7 @@ pub const DSpine2 = struct {
     ckpt: Checkpoint,
     gpu: *Gpu,
     design: designs.Design,
+    float: bool = false, // ZINC_DS2_FLOAT=1 (measuring): inputs to the int8 matrices stay float, a scale per 32 weights
     kn: Kernels,
     taps: Taps,
     st: ?*State = null, // the target's, set once it exists
@@ -215,6 +216,7 @@ pub const DSpine2 = struct {
         const d = try gpa.create(DSpine2);
         d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .design = design, .kn = undefined, .taps = Taps.init(gpa, &tap_layers, H), .lm_head = lm_head };
         errdefer d.deinit();
+        if (std.c.getenv("ZINC_DS2_FLOAT")) |v| d.float = v[0] == '1';
         d.taps.tail = 3;
         d.taps.stay = true;
         inline for (kernel_names) |n| @field(d.kn, n[0]) = try gpu.func(n[1]);
@@ -344,7 +346,7 @@ pub const DSpine2 = struct {
 
     fn up(d: *DSpine2, m: Mat) !Mat {
         try d.mats.ensureUnusedCapacity(d.gpa, 1);
-        try d.gpu.uploadQ8(m);
+        try d.gpu.uploadQ8G(m, if (d.float) 5 else 6, d.float);
         d.mats.appendAssumeCapacity(m);
         return m;
     }
@@ -354,7 +356,7 @@ pub const DSpine2 = struct {
         const ms = try d.arena.allocator().alloc(Mat, ns.len);
         for (ms, ns) |*m, n| m.* = try d.matOf(n);
         try d.mats.ensureUnusedCapacity(d.gpa, ns.len);
-        try d.gpu.uploadQ8Many(ms);
+        try d.gpu.uploadQ8ManyG(ms, if (d.float) 5 else 6, d.float);
         d.mats.appendSliceAssumeCapacity(ms);
         return ms;
     }
