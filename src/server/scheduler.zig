@@ -381,6 +381,7 @@ pub const Scheduler = struct {
 
     fn loop(s: *Scheduler) void {
         s.tid.store(std.Thread.getCurrentId(), .release);
+        _ = @import("../gov/prio.zig").set(.decode); // (the step thread)
         var idle: u6 = 0;
         while (!s.quit.load(.acquire) or s.active.items.len > 0) {
             const seen = s.wake.load(.acquire); // before looking for work: a submit after it ends the sleep
