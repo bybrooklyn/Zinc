@@ -33,6 +33,21 @@ pub fn check(gpa: Allocator, io: std.Io) ?[]const u8 {
     return if (comptime mac) @import("shell_mac.zig").check(gpa, io) else if (comptime win) @import("shell_win.zig").check(gpa, io) else sandbox.check(gpa, io);
 }
 
+/// Something that a command outside the sandbox finds on its PATH and in its environment, and that is
+/// looked after while it runs.
+pub const Aid = struct {
+    ctx: *anyopaque,
+    turn: *const fn (ctx: *anyopaque, session: std.c.pid_t) void,
+    path: []const u8, // stands first on PATH
+    name: []const u8,
+    value: []const u8,
+
+    pub fn put(x: *const Aid, a: Allocator, env: *std.process.Environ.Map) !void {
+        try env.put("PATH", try std.mem.concat(a, u8, &.{ x.path, ":", env.get("PATH") orelse "/usr/bin:/bin" }));
+        try env.put(x.name, x.value);
+    }
+};
+
 pub const Options = struct {
     root: []const u8, // absolute, its links followed
     command: []const u8,
@@ -57,6 +72,7 @@ pub const Options = struct {
     log: ?*Log = null,
     peek: ?*Peek = null, // who watches it run
     peek_n: u32 = 0, // `Peek.begin` gave it
+    aid: ?Aid = null, // `outside` alone: its `sudo` (chat/sudo.zig)
     held: ?held_zig.Held = null, // `root`, held open: this folder is worked in, whatever its path leads to by now
     hide: []const []const u8 = &.{}, // programs that cannot be started inside, by where they really are
 };
@@ -266,6 +282,7 @@ pub fn note(a: Allocator, text: *std.ArrayList(u8), comptime fmt: []const u8, v:
 fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     const setsid = sandbox.which(a, io, "setsid") orelse return error.SetsidMissing;
     var env = try outsideEnv(a, o);
+    if (o.aid) |*x| try x.put(a, &env);
     const t0 = ms(io);
     keepOwn();
     var child = try std.process.spawn(io, .{
@@ -369,7 +386,8 @@ pub fn outsideEnv(a: Allocator, o: Options) !std.process.Environ.Map {
 
 /// None of our open files go to a command: a socket of ours leads out of the sandbox, and the
 /// terminal takes keys and shows anything.
-fn keepOwn() void {
+pub fn keepOwn() void {
+    if (comptime mac) return; // (there each of ours is marked where it is opened)
     _ = linux.close_range(3, std.math.maxInt(i32), .{ .UNSHARE = false, .CLOEXEC = true });
 }
 
@@ -750,6 +768,11 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
         if (o.log) |l| l.follow(io, out.all.items, "");
         if (o.stop) |f| if (f(o.stop_ctx)) return .stopped;
         if (ms(io) >= deadline) return if (over) .exited else .timeout;
+        if (w.group != 0) if (o.aid) |x| {
+            const from = ms(io);
+            x.turn(x.ctx, w.group);
+            deadline += ms(io) - from;
+        };
         if (w.net) |n| if (n.waiting()) |host| {
             const from = ms(io);
             n.allow(if (o.may) |f| f(o.may_ctx, host) else false);

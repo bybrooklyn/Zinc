@@ -85,8 +85,12 @@ pub const House = struct {
         const a = h.ar.allocator();
         h.k.again = 0;
         h.k.last = 0;
-        const r = try h.k.call(a, .{ .id = "1", .name = name, .args = try std.json.Stringify.valueAlloc(a, args, .{ .emit_null_optional_fields = false }) }, .{ .ctx = h, .thinking = quiet.text, .text = quiet.text, .stop = quiet.stop, .approve = approve, .diff = diff });
+        const r = try h.k.call(a, .{ .id = "1", .name = name, .args = try std.json.Stringify.valueAlloc(a, args, .{ .emit_null_optional_fields = false }) }, h.sink());
         return r.text;
+    }
+
+    pub fn sink(h: *House) @import("turn.zig").Sink {
+        return .{ .ctx = h, .thinking = quiet.text, .text = quiet.text, .stop = quiet.stop, .approve = approve, .diff = diff };
     }
 
     /// `cd` to a folder of this home, written out: see above.

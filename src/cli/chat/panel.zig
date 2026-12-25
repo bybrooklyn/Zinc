@@ -49,6 +49,8 @@ pub const Panel = struct {
     next_row: ?usize = null, // and where it goes on, as it was drawn
     board: ?*@import("board.zig").Board = null, // a screen of rows (there are no questions then)
     own: bool = false, // the user opened it: it stands at once
+    /// No question: the terminal is lent while `f` runs, on the thread that reads the keys (loop.zig).
+    aside: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null,
     gone: ?*std.atomic.Value(bool) = null, // true: what it waited for came another way (loop.zig)
 
     pub fn init(gpa: std.mem.Allocator, title: []const u8, qs: []const Question) Panel {

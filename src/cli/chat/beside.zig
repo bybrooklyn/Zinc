@@ -19,6 +19,7 @@ pub fn tells(cmd: cmds.Cmd) bool {
         .help, .stats, .context, .instructions, .skills, .tasks, .bad, .unknown => true,
         .hooks, .plugins, .mcp => |arg| !std.mem.startsWith(u8, arg, "add"),
         .think => |t| t == null,
+        .sudo => |arg| std.mem.eql(u8, arg, "off"), // (it can be ended at any time)
         .max => |n| n == null,
         else => false,
     };

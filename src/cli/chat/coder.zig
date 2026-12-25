@@ -21,6 +21,7 @@ const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const ground_zig = @import("ground.zig");
 const dots_zig = @import("dots.zig");
+const sudo_zig = @import("sudo.zig");
 const rules = @import("rules.zig");
 const npm = @import("rules_npm.zig");
 const hot = @import("hot.zig");
@@ -134,6 +135,9 @@ pub const Coder = struct {
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
     outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
     sink: ?Sink = null, // of the running call
+    sudo: sudo_zig.Sudo = .{}, // root for its commands, while the user lets it
+    root: ?*sudo_zig.Seen = null, // of the command that is looked at, while that is on
+    by_plugin: bool = false, // a plugin's tool runs
     ground: ?*ground_zig.Ground = null, // the chat is in no project, but above some
 
     var no_skills: Skills = .{};
@@ -141,6 +145,7 @@ pub const Coder = struct {
     pub const Answer = struct { text: []const u8, stop: bool = false, picture: ?Picture = null, step: ?@import("convo.zig").Step = null };
 
     pub fn deinit(c: *Coder) void {
+        c.sudo.end();
         if (c.jobs) |s| s.deinit(); // first: their /tmp goes next
         _ = c.behind.settle(null);
         c.behind.deinit(c.project.gpa);
@@ -186,6 +191,8 @@ pub const Coder = struct {
         c.private = false;
         c.outlines.all.clearRetainingCapacity();
         if (c.ground) |g| g.forget();
+        c.sudo.end();
+        c.sudo.told = false;
     }
 
     /// The call works on the ground itself, in no project.
@@ -287,7 +294,8 @@ pub const Coder = struct {
 
     /// Under the line, by the name that /config and Shift+Tab use too.
     pub fn modeShown(c: *const Coder) []const u8 {
-        return if (c.planning) "plan" else @tagName(c.mode);
+        const root = c.sudo.lit.load(.acquire);
+        return if (c.planning) (if (root) "plan   sudo" else "plan") else if (c.mode == .manual) (if (root) "manual   sudo" else "manual") else if (root) "auto   sudo" else "auto";
     }
 
     /// The same for the user's hooks, in Claude Code's words.
@@ -407,7 +415,11 @@ pub const Coder = struct {
         if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
         if (c.plugins.tool(x.name)) |t| {
             return switch (try ofPlugin(a, t, o)) {
-                .run => |q| c.shell(a, q, sink),
+                .run => |q| {
+                    c.by_plugin = true;
+                    defer c.by_plugin = false;
+                    return c.shell(a, q, sink);
+                },
                 .no => |w| bad(a, x.name, w),
             };
         }
@@ -567,7 +579,7 @@ pub const Coder = struct {
 
     pub fn where(c: *Coder, inside: bool) places.Places {
         const bare_ = c.bare();
-        return .{ .undo = if (inside and !bare_ and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .ground = bare_, .root = c.stands(), .home = if (inside) shell_zig.guest_home else c.home, .since = c.since, .chat = &c.project.undo };
+        return .{ .undo = if (inside and !bare_ and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .ground = bare_, .root = c.stands(), .home = if (inside) shell_zig.guest_home else c.home, .since = c.since, .chat = &c.project.undo, .sudo = if (inside) null else c.root };
     }
 
     fn shell(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
@@ -578,6 +590,23 @@ pub const Coder = struct {
         const cmd = if (win) typed else try ground_zig.straight(a, typed, c.home);
         const bare_ = c.bare();
         const asked_out = tool.yes(o, "outside");
+        // `sudo`: on, for this kind of call, and what stands in the command
+        if (c.sudo.broken()) c.sudo.end();
+        var root: sudo_zig.Seen = .{ .a = a, .every = c.sudo.every, .web = c.web };
+        const rooted = c.sudo.on != null and !c.planning and !c.helper and !c.by_plugin and !tool.yes(o, "background") and sink.approve != null and !c.forProgram();
+        c.root = if (rooted) &root else null;
+        defer c.root = null;
+        const all: []const []const rules.Word = if (win) &.{} else try rules.commands(a, &c.where(false), cmd);
+        // (a page fetched by this very command counts already)
+        for (all) |w| if (rules.in("curl wget aria2c gh http https", rules.name(w[0])) or (std.mem.eql(u8, rules.name(w[0]), "git") and w.len > 1 and rules.in("clone pull fetch submodule", w[1].text))) {
+            root.web = true;
+        };
+        for (all) |w| if (std.mem.eql(u8, rules.name(w[0]), "sudo")) {
+            root.any = true;
+            if (rooted or c.planning or sink.approve == null) break;
+            const why: []const u8 = if (c.sudo.on == null) "sudo needs a password, and only the user can give it. Tell them that /sudo turns it on, for one message or for this chat, and what you want to run." else if (c.helper) "A subagent has no sudo. Say in your answer what has to run as root." else if (c.by_plugin) "A plugin's tool has no sudo." else "sudo works only in a command that you wait for: leave out background.";
+            return .{ .ok = false, .text = why, .summary = try std.mem.concat(a, u8, &.{ "Not run, ", if (c.sudo.on == null) "sudo is off: " else "it has no sudo: ", headline(cmd, c.project.root) }) };
+        };
         const into = if (c.ground != null) (try rules.outside(a, &c.where(false), cmd)).into else "";
         // on a ground the sandbox shows only what a command names: one that just reads runs outside, where that needs no question
         // (and one that writes only dot files which the user said yes to: in there it would write into a home of its own)
@@ -604,13 +633,13 @@ pub const Coder = struct {
         // one that writes into the home goes the way of `outside`: in the sandbox ~ is another folder, and
         // it would say "done" with nothing done
         const lifted = into.len > 0 and !asked_out and !free;
-        var outside = asked_out or free or lifted;
+        var outside = asked_out or free or lifted or (rooted and root.any);
         // what still runs in the sandbox can put a link or a repository in the place of what is looked
         // at here before it is read: in there it leads nowhere, and what only reads finds the same
         if (outside and !win and (if (c.jobs) |s| s.running() > 0 else false)) {
             const x = try rules.outside(a, &c.where(false), cmd);
             if (x.v == .run and x.mine) {
-                if (x.far) return .{ .ok = false, .text = "A job is still running in the project, so nothing that reads its files runs outside the sandbox now together with something else. Give the part that reads files as a command of its own.", .summary = "Not run: a job still works in the project" };
+                if (x.far or root.any) return .{ .ok = false, .text = "A job is still running in the project, so nothing that reads its files runs outside the sandbox now together with something else. Give the part that reads files as a command of its own.", .summary = "Not run: a job still works in the project" };
                 outside = false;
             }
         }
@@ -639,6 +668,7 @@ pub const Coder = struct {
         }
         // (in the sandbox the project is read-only then: nothing to ask about)
         const q = if (look) null else try c.weigh(a, cmd, outside, first, sink, if (outside) &out_at else null);
+        if (root.never.len > 0) return .{ .ok = false, .text = root.never, .summary = try std.mem.concat(a, u8, &.{ "Not run: ", first }) };
         if (q) |x| {
             if (sink.approve == null) {
                 if (sink.denied) |f| try f(sink.ctx, first, if (x.why.len > 0) x.why else "Zinc is set to Manual: it asks before each command.");
@@ -646,9 +676,9 @@ pub const Coder = struct {
             }
             // all of it, however long, with the question; letters that do not show are written out, and then no word is bold
             const shown = try plainly.of(a, cmd);
-            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", shown }), "");
+            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (root.any) "As root, outside the sandbox:\n" else if (outside) "Outside the sandbox, with your network and logins:\n" else "Run ", shown }), "");
             const h: hot.Hot = if (x.why.len > 0 and shown.ptr == cmd.ptr) try hot.find(a, &c.where(!outside), cmd, outside) else .{};
-            switch (try c.question(a, "run_command", .{ .ask = h.title, .why = if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else x.why, .always = try std.mem.join(a, ", ", x.keys), .logins = outside, .cmd = shown, .hot = h.words }, sink)) {
+            switch (try c.question(a, "run_command", .{ .ask = if (root.any) "Run this as root?" else h.title, .why = if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else x.why, .always = try std.mem.join(a, ", ", x.keys), .logins = outside, .cmd = shown, .hot = h.words }, sink)) {
                 .yes => {},
                 .always => for (x.keys) |k| if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch {},
                 .no => |w| return .{ .ok = false, .text = w orelse "The user said no to this command. Ask what they want instead, or do it another way.", .summary = "Not run" },
@@ -659,7 +689,7 @@ pub const Coder = struct {
         var gate: Gate = .{ .c = c, .a = a, .cmd = cmd, .doing = try std.mem.concat(a, u8, &.{ doing, first }), .sink = sink, .installs = installs };
         const at = c.where(!outside);
         const writes_dots = outside and c.ground != null and dots.writes.items.len + dots.wants.items.len > 0;
-        const reads = look or (bare_ and !outside) or (!writes_dots and (try rules.outside(a, &at, cmd)).v == .run); // then nothing can come of it
+        const reads = look or (bare_ and !outside) or (!writes_dots and !root.any and (try rules.outside(a, &at, cmd)).v == .run); // then nothing can come of it
         if (!reads and !bare_ and !outside) if (c.ground) |g| if (try g.may(c, a, sink)) |no| return no;
         // what it names of the user's elsewhere it can read in there
         const shown: []const []const u8 = if (outside or c.fenced) &.{} else if (bare_) try c.ground.?.shows(c, a, cmd) else try rules.elsewhere(a, &c.where(false), cmd);
@@ -702,12 +732,31 @@ pub const Coder = struct {
             .peek = &c.peek,
             .peek_n = c.peek.begin(),
         };
+        // while /sudo is on: the way to it, for this command and what it starts. It is waited for: its
+        // questions come here, and a package manager is not cut off after two minutes
+        const rooting = rooted and outside;
+        const run_: ?*sudo_zig.Run = if (rooting) blk: {
+            root.known = .empty; // only of this command, and only what has been decided on by now
+            _ = try rules.outside(a, &c.where(false), cmd);
+            c.root = null;
+            const x = sudo_zig.Run.open(&c.sudo, c, a, sink, &root) catch |e| return bad(a, "run_command", @errorName(e));
+            opts.aid = x.aid() catch |e| {
+                _ = x.close() catch "";
+                return e;
+            };
+            opts.timeout_s = @max(limit_s, c.limit(if (root.any) 1800 else 600));
+            break :blk x;
+        } else null;
+        var after_root: []const u8 = "";
+        defer if (run_) |x| if (opts.aid != null) {
+            _ = x.close() catch "";
+        };
         const box: ?NpmBox = if (installs) NpmBox.into(a, c.project.io, &opts, c.tmp orelse cache) catch |e| return bad(a, "run_command", @errorName(e)) else null;
         defer if (box) |*b| b.drop();
         if (installs) opts.timeout_s = @max(limit_s, c.limit(600)); // it does not go on in the background
         const began = std.Io.Clock.real.now(c.project.io).nanoseconds;
         var late = false;
-        const ran = if (if (installs) null else c.jobs) |s| blk: {
+        const ran = if (if (installs or rooting) null else c.jobs) |s| blk: {
             const j = s.start(first, opts) catch |e| break :blk @as(anyerror!shell_zig.Out, e);
             // (one meant for the background still gets a moment: most mistakes show at once)
             const over = s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true;
@@ -727,6 +776,10 @@ pub const Coder = struct {
             r.text = try a.dupe(u8, r.text);
             break :blk @as(anyerror!shell_zig.Out, r);
         } else shell_zig.run(a, c.project.io, opts);
+        if (run_) |x| {
+            opts.aid = null;
+            after_root = try x.close();
+        }
         if (!reads) {
             if (ran) |r| (if (!known) try takeback.elsewhere(a, cmd, outside, r, &stays)) else |_| {}
             if (dotted) |d| try d.end(&c.ground.?.house(c).undo, a);
@@ -752,7 +805,7 @@ pub const Coder = struct {
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         return .{
             .ok = good,
-            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model }),
+            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model, after_root }),
             .summary = try std.mem.concat(a, u8, &.{ if (outside and !free) "Ran outside the sandbox: " else "Ran ", first }),
             .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, good), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
@@ -1150,6 +1203,8 @@ test {
     _ = @import("block.zig");
     _ = dots_zig;
     _ = @import("own_home.zig");
+    _ = sudo_zig;
+    _ = @import("sudo_panel.zig");
     _ = allowed;
     _ = @import("npm_box_test.zig");
     _ = @import("../../tools/held.zig");

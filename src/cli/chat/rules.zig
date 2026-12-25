@@ -8,7 +8,7 @@ const places = @import("places.zig");
 const git = @import("rules_git.zig");
 const net = @import("rules_net.zig");
 const links = @import("rules_links.zig");
-const Word = words_zig.Word;
+pub const Word = words_zig.Word;
 const Cmd = words_zig.Cmd;
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
@@ -223,7 +223,7 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
         c.whole = false;
     }
     // more rights, somewhere in what it cannot follow
-    if (out and v == .judge and !c.whole) for ([_][]const u8{ "sudo", "doas", "pkexec" }) |x| if (hasWord(text, x)) {
+    if (out and v == .judge and !c.whole) for ([_][]const u8{ "sudo", "doas", "pkexec" }) |x| if (hasWord(text, x) and !(at.sudo != null and x[0] == 's')) { // (with /sudo each one is looked at when it starts)
         v = .{ .ask = never[0].why };
     };
     // what decides over an agent's rights: never by the judge, nor by an "always" for something else
@@ -578,6 +578,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
         return .run;
     }
     if (w[0].unknown or w[0].glob) return c.dim();
+    if (eql(u8, n, "sudo")) return if (std.mem.indexOfScalar(u8, w[0].text, '/') == null or system(w[0].text)) @import("rules_sudo.zig").verdict(c, w) else .{ .ask = never[0].why };
     for (never) |k| if (in(k.list, n)) return .{ .ask = k.why };
     if (std.mem.startsWith(u8, n, "mkfs")) return .{ .ask = "It can wipe a disk." };
     for (w[0].text) |ch| if (ch > 0x7e) return .{ .ask = "The program's name has unusual letters in it." };
