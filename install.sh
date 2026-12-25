@@ -351,8 +351,7 @@ EOF
     echo "from source. It will run, but much slower."
     build_source
   fi
-  # one program, two names: `zinc` opens the coding agent, `zn` is the rest (`q4z` was a name once)
-  rm -f "$ZINC_BIN_DIR/q4z"
+  # one program, two names: `zinc` opens the coding agent, `zn` is the rest
   if [ -L "$ZINC_BIN_DIR/zinc" ]; then
     if [ "$(readlink "$ZINC_BIN_DIR/zinc" 2>/dev/null || true)" = "zn" ]; then
       ln -sfn zn "$ZINC_BIN_DIR/zinc" || echo "warning: cannot link $ZINC_BIN_DIR/zinc -> zn" >&2

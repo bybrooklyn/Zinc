@@ -40,8 +40,10 @@ run() { # <home> [VAR=value...]: the installer without a terminal; its text in $
 }
 says() { grep -Fq -- "$1" "$tmp/out"; }
 
-# --- a plain install
+# --- a plain install, beside a program of the user's own
+mkdir -p "$tmp/plain/.local/bin"; echo mine > "$tmp/plain/.local/bin/q4z"
 if run plain && [ -x "$tmp/plain/.local/bin/zn" ] && says "Installed:" && [ ! -e "$tmp/plain/built" ]; then ok "a release installs"; else bad "a release does not install"; fi
+[ "$(cat "$tmp/plain/.local/bin/q4z" 2>/dev/null)" = mine ] && ok "and touches nothing else there" || bad "it deleted a file that is not its own"
 [ "$(readlink "$tmp/plain/.local/bin/zinc")" = zn ] && ok "zinc and zn are one program" || bad "no zinc beside zn"
 if ! command -v setsid >/dev/null || says "No terminal to ask questions on"; then ok "without a terminal it says how to set up later"; else bad "without a terminal the setup fails and nothing is said"; fi
 says ".local/bin:\$PATH\"' >> ~/.zshrc" && ok "it says how zinc gets on the PATH for good" || bad "no line for the PATH"
