@@ -71,12 +71,12 @@ fn filePages(io: std.Io, layers: []const engine.bpx.Layer, top_k: usize, bytes: 
     // (nothing is copied, so a lead of one use is enough: with more, what a long prompt touched
     // stayed in for the next 200 words)
     t.hyst = 0;
-    // in slots of our own, unless the file's pages are asked for (ZINC_XOWN=0)
-    if (t.ahead != null and !t.paged.?.lock) if (if (std.c.getenv("ZINC_XOWN")) |v| v[0] != '0' else os.darwin) {
+    // ZINC_XOWN=1, to measure: in slots of our own
+    if (t.ahead != null and !t.paged.?.lock) if (if (std.c.getenv("ZINC_XOWN")) |v| v[0] != '0' else false) {
         const o = try @import("../engine/xown.zig").Own.attach(t, gpa, top_k);
         t.budget.store(0, .release);
         if (os.darwin) t.paged.?.own_room = xpaged.macOwnRoom;
-        if (!os.darwin) while (o.budget(b.experts, true)) {};
+        if (!os.darwin) while (o.budget(b.experts)) {};
     };
     t.half_uses /= 2; // 64 tokens: each text has experts of its own (3.5 GiB of them make up 90 % of a chat's uses)
     xtier.current = t;

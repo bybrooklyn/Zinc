@@ -174,7 +174,7 @@ pub fn tick(t: *Tiers, p: *Paged, period: bool) void {
         const b = if (p.own_room) |f| f(share, o.chunkBytes() * o.ready.load(.acquire), o.chunkBytes()) else share;
         t.budget.store(b, .release);
         const had = o.ready.load(.acquire);
-        o.growing.store(o.budget(b, false), .release); // (a chunk a tick)
+        o.growing.store(o.budget(b), .release); // (a chunk a tick)
         if (o.ready.load(.acquire) > had) o.start(null);
         if (p.over()) sweep(t, p, p.cap / 4 * 3);
         return;

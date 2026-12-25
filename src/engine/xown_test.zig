@@ -61,7 +61,7 @@ test "slots: an expert that is used gets one with the file's bytes, and the mode
     const l = s.f.model.layers[0].moe.bp.?;
     const from = t.layers[0].gu[3].data;
     try testing.expectEqual(from, l.gu[3].data);
-    try testing.expect(!s.o.budget(s.o.chunkBytes(), false)); // one chunk holds all of this model
+    try testing.expect(!s.o.budget(s.o.chunkBytes())); // one chunk holds all of this model
     for (0..3) |_| try s.token(&.{ 3, 5 });
     const at = s.o.slot_of[3].load(.acquire);
     try testing.expect(at >= 0 and t.hot[3] and t.hot[5] and !t.hot[4]);
@@ -80,6 +80,14 @@ test "slots: an expert that is used gets one with the file's bytes, and the mode
     try testing.expectEqual(from, l.gu[3].data);
     try testing.expect(!t.hot[3] and s.o.slot_of[3].load(.acquire) == -1);
     try testing.expectEqual(@as(u64, 0), t.resident.load(.acquire));
+    // while a step runs the memory stays until the next one; without one it goes at once
+    t.setBudget(s.o.chunkBytes());
+    s.o.passed();
+    _ = s.o.budget(0);
+    try testing.expectEqual(@as(usize, 1), s.o.ready.load(.acquire));
+    s.o.done();
+    _ = s.o.budget(0);
+    try testing.expectEqual(@as(usize, 0), s.o.ready.load(.acquire));
     // and back: who was there comes in without being used
     t.setBudget(s.o.chunkBytes());
     try s.settle();
@@ -95,7 +103,7 @@ test "slots: full, the least wanted goes for one with a clear lead, and its slot
         try s.init();
         defer s.deinit();
         const t = s.f.t;
-        _ = s.o.budget(s.o.chunkBytes(), false);
+        _ = s.o.budget(s.o.chunkBytes());
         s.o.grace = grace;
         s.o.owner = s.o.owner[0..2]; // two slots
         defer s.o.owner = s.o.owner.ptr[0..xown.slots_per_chunk];
@@ -129,7 +137,7 @@ test "slots: tokens as from the file, while experts come and go" {
     try greedy(&s.f.model, &want);
     xtier.current = t;
     defer xtier.current = null;
-    _ = s.o.budget(s.o.chunkBytes(), false);
+    _ = s.o.budget(s.o.chunkBytes());
     s.o.owner = s.o.owner[0 .. t.hot.len / 3];
     defer s.o.owner = s.o.owner.ptr[0..xown.slots_per_chunk];
     for (0..2) |_| {

@@ -131,6 +131,10 @@ pub const Tiers = struct {
     }
 
     pub fn destroy(t: *Tiers, gpa: std.mem.Allocator) void {
+        // (first: the readers and the slots look into what is freed below)
+        if (t.ahead) |a| a.stop();
+        t.ahead = null;
+        if (t.own) |o| o.destroy();
         gpa.free(t.counts);
         gpa.free(t.pfcounts);
         gpa.free(t.score);
@@ -139,9 +143,6 @@ pub const Tiers = struct {
         gpa.free(t.in_vram);
         gpa.free(t.expert_bytes);
         gpa.free(t.wn_cache);
-        if (t.ahead) |a| a.stop();
-        t.ahead = null;
-        if (t.own) |o| o.destroy();
         if (t.paged) |p| p.destroy(gpa);
         if (t.wn_owned) if (t.willneed_shards) |s| std.heap.page_allocator.free(s);
         gpa.destroy(t);
@@ -298,8 +299,7 @@ pub const Tiers = struct {
         while (!t.mu.tryLock()) std.Thread.yield() catch {};
         defer t.mu.unlock();
         if (t.own) |o| {
-            // (nothing at all is the idle release's or a pause's, which let no step run)
-            while (o.budget(t.budget.load(.acquire), budget == 0)) {}
+            while (o.budget(t.budget.load(.acquire))) {}
             if (budget > 0) o.start(null);
             return;
         }

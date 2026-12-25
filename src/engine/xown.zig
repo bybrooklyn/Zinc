@@ -351,16 +351,16 @@ pub const Own = struct {
     }
 
     /// `bytes` for the slots from now on. More memory comes here, a chunk a call (true: call again);
-    /// less goes at the next token, or here where `still` says that no step runs or begins meanwhile.
-    pub fn budget(o: *Own, bytes: u64, still: bool) bool {
+    /// less goes at the next token, or here when no step runs (none begins while mu is held).
+    pub fn budget(o: *Own, bytes: u64) bool {
         const n: usize = @intCast(@min(std.math.divCeil(usize, o.owner.len, slots_per_chunk) catch 0, bytes / o.chunkBytes()));
         o.want.store(n, .release);
         const r = o.ready.load(.acquire);
         if (n <= r) {
-            if (!still or n == r) return false;
+            if (n == r) return false;
             while (!o.mu.tryLock()) spin();
             defer o.mu.unlock();
-            o.shrink(n);
+            if (o.busy.load(.acquire) == 0) o.shrink(n);
             return false;
         }
         const m = make(o.chunkBytes()) orelse return false;
