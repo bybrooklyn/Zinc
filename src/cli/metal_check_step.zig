@@ -101,9 +101,14 @@ pub fn bench(io: std.Io, a: std.mem.Allocator, out: *std.Io.Writer) !void {
     defer made.deinit();
     var ids: [120]u32 = undefined;
     for (&ids, 0..) |*x, i| x.* = @intCast((i * 37 + 11) % made.model.cfg.vocab_size);
-    for ([_]Way{ .cpu, .beside, .in_place }) |way| {
+    var said: [3][]const f32 = undefined;
+    for ([_]Way{ .cpu, .beside, .in_place }, &said) |way, *l| {
         const o = try steps(io, a, &made.model, way, true, false, &ids, 20);
         try out.print("  {s: <24}: {d:>6.2} ms a step (x10, forty layers: {d:.1} ms and the lm_head's 0.5 GB)\n", .{ way.words(), o.ms, o.ms * 10 });
         try out.flush();
+        l.* = o.logits;
     }
+    // the check's model is small: at these widths the numbers have to agree too
+    try out.print("  logits: both GPU ways {s}; against the CPU's float trunk at most {e:.1} apart\n", .{ if (std.mem.eql(u8, std.mem.sliceAsBytes(said[1]), std.mem.sliceAsBytes(said[2]))) "the same bits" else "DIFFER", mc.worstError(said[0], said[2]) });
+    try out.flush();
 }
