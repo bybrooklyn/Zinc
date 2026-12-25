@@ -154,6 +154,7 @@ test "zn chat uses a running server; zn status and zn stop" {
     defer out.deinit();
     var c = zinc.chat_repl.Chat.init(t.allocator, io, .{ .remote = &r }, &out.writer, false);
     defer c.deinit();
+    errdefer std.debug.print("what the chat said:\n{s}\n", .{out.written()});
     try t.expect(try c.line("/think off"));
     try t.expect(try c.line("/temp 0"));
     try t.expect(try c.line("hello there"));
@@ -168,7 +169,9 @@ test "zn chat uses a running server; zn status and zn stop" {
     try t.expect(try c.line("/undo"));
     try t.expectEqual(@as(usize, 2), c.convo.msgs.items.len);
     try t.expect(try c.line("/stats"));
-    try t.expect(std.mem.indexOf(u8, out.written(), "prefix reuses") != null);
+    try t.expect(std.mem.indexOf(u8, out.written(), "tokens written since it started") != null);
+    // after /undo: about what the server counted for the first message, its own rules and tools too
+    try t.expect(r.last.context + 64 >= first.prompt and r.last.context <= first.prompt + 64);
     try t.expect(std.mem.indexOf(u8, out.written(), "error") == null);
 
     // zn status, then zn stop: SIGTERM to the server the pid file and /health name

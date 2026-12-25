@@ -170,6 +170,7 @@ pub const Chat = struct {
     returns: []const u8 = "", // what the user hears as a stored chat goes on (sent.zig), in the conversation's arena
     counted: usize = 0, // the server's own count (last.context) is for the chat with so many messages
     fresh: usize = 0, // about so many tokens came after them (trim.zig)
+    beyond: usize = 0, // what the server counted beyond our own texts: its rules, its tools, the marks between messages
     shortened: usize = 0, // how often room was made: places in the conversation from before mean nothing then
     pasted: convo_zig.Pasted = .{}, // in this session, for the judge
     /// What the store holds of convo.msgs (by position) and of the system prompt.
@@ -332,6 +333,7 @@ pub const Chat = struct {
         c.storeAnew();
         c.counted = 0;
         c.fresh = 0;
+        c.beyond = 0;
         if (c.eng == .remote) {
             c.eng.remote.web = false;
             c.eng.remote.last.context = 0; // that was the other one's
@@ -711,13 +713,17 @@ pub const Chat = struct {
     pub fn weigh(c: *Chat) void {
         if (c.eng != .remote) return;
         const r = c.eng.remote;
-        const far = r.far() != null;
-        var bytes: usize = c.convo.system.len + r.project.len;
-        for (c.convo.msgs.items) |*m| bytes += m.sentTo(far).len + if (m.muteTo(far)) 0 else m.reasoning.len;
-        r.last.context = bytes * 10 / 36;
+        r.last.context = c.guess() + c.beyond;
         c.counted = c.convo.msgs.items.len;
         c.fresh = 0;
         c.disp.seedMeters(r.last.context, r.n_ctx, 0);
+    }
+
+    fn guess(c: *Chat) usize {
+        const far = c.eng.remote.far() != null;
+        var bytes: usize = c.convo.system.len + c.eng.remote.project.len;
+        for (c.convo.msgs.items) |*m| bytes += m.sentTo(far).len + if (m.muteTo(far)) 0 else m.reasoning.len;
+        return bytes * 10 / 36;
     }
 
     fn began(c: *Chat) void {
@@ -958,6 +964,7 @@ pub const Chat = struct {
         try @import("worse.zig").tell(c, r.stats.worse);
         c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
         c.fresh = 0;
+        if (c.eng == .remote) c.beyond = r.stats.prompt -| c.guess();
         c.disp.seedMeters(r.stats.context, c.eng.limit(), r.stats.tokPerS());
         defer c.diag.flush(c.gpa, c.log, c.log_color);
         const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
