@@ -149,7 +149,7 @@ test "own search: a step with its pages, numbers in the answer, what they are un
     s.sources = 7; // Zinc's own search has found some before
     const m = try s.reply();
     try t.expectEqualStrings("Searched the web for Zig language newest stable release\n", s.steps.items);
-    try t.expectEqualStrings("Searching the web for Zig language newest stable release\n", s.screen.said.items);
+    try t.expectEqualStrings("Searching the web\nSearching the web for Zig language newest stable release\n", s.screen.said.items);
     try t.expect(has(u8, m.content, "Stable release: 0.17 [13], dated") != null and has(u8, m.content, "0.17.1 (Beta) [9], dated") != null);
     try t.expect(std.mem.endsWith(u8, m.content, "\n\nSources:\n\n- [13] [Zig (programming language) - Wikiwand](https://www.wikiwand.com/en/Zig_%28programming_language%29)\n- [9] [Zig (programming language)](https://en.wikipedia.org/wiki/Zig_%28programming_language%29)"));
     try t.expectEqualStrings(s.screen.text.items, m.content); // (it is all on the screen)

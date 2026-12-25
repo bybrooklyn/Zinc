@@ -51,8 +51,7 @@ pub fn refused(how: Way, say: []const u8) bool {
     for ([_][]const u8{ "not enabled", "disabled", "not available", "not supported", "does not support", "not allowed" }) |x| {
         if (find(say, x) != null) break;
     } else return false;
-    off.store(true, .release);
-    _ = news.cmpxchgStrong(.none, .off, .acq_rel, .monotonic);
+    if (!off.swap(true, .acq_rel)) news.store(.off, .release);
     return true;
 }
 
@@ -90,7 +89,8 @@ test "own search: who has it, and what is said once when it is off" {
     try std.testing.expect(!refused(.sorts, "messages.1: `web_search` tool use with id `s` was found without a corresponding `web_search_tool_result` block"));
     try std.testing.expect(refused(.sorts, "tools.1: set allowed_callers to [\"direct\"]"));
     try eql(Way.whole, way(&e, &.{ .id = "claude-opus-5-6" }, true));
-    try std.testing.expect(told().len == 0 and refused(.whole, "Web search is not enabled for this organization."));
+    stepsIn();
+    try std.testing.expect(told().len > 0 and told().len == 0 and refused(.whole, "Web search is not enabled for this organization."));
     try eql(Way.none, way(&e, &.{ .id = "claude-opus-5-6" }, true));
     try std.testing.expect(told().len > 0 and told().len == 0);
 }
