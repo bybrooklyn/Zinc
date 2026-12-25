@@ -33,7 +33,7 @@ pub fn installed(io: std.Io, dir: []const u8, m: *const mf.Manifest, allow_missi
             continue;
         };
         if (!c.optional or !allow_missing) {
-            diag.set("shard {s} is missing (component '{s}')", .{ sha, c.name });
+            diag.set("shard {s} is missing (component '{s}'{s})", .{ sha, c.name, if (c.optional and !some) ", which is optional: --allow-missing-optional checks the rest" else "" });
             return error.MissingShard;
         }
         if (some) {

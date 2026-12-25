@@ -69,12 +69,13 @@ pub fn verifyWith(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, o: Option
     var pkg = try open(io, gpa, dir);
     defer pkg.deinit();
     const m = pkg.manifest();
-    try stamp.remove(io, dir);
     var r: Report = .{};
     var d: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(pkg.raw, &d, .{});
     _ = std.fmt.bufPrint(&r.manifest_sha256, "{x}", .{d}) catch unreachable;
+    // (a part left out on purpose, and not said here, says nothing about the rest: the stamp stays, and names the parts)
     const set = try stamp.installed(io, dir, m, o.allow_missing);
+    try stamp.remove(io, dir);
     for (m.components, 0..) |c, ci| if (!stamp.has(set, ci)) {
         for (mf.components) |k| if (std.mem.eql(u8, k[0], c.name)) {
             r.absent[r.n_absent] = k[0];

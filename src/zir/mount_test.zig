@@ -741,7 +741,7 @@ test "zir load: vision and mtp may be left out at install, required parts may no
     for (vis) |p| try cwd.deleteFile(io, p);
     try testing.expectError(error.StaleStamp, mount.open(io, gpa, o.out_dir));
     try testing.expectError(error.MissingShard, zv.verify(io, gpa, o.out_dir, null));
-    try testing.expectError(error.NotVerified, mount.open(io, gpa, o.out_dir));
+    try testing.expectError(error.StaleStamp, mount.open(io, gpa, o.out_dir));
     var r = try zv.verifyWith(io, gpa, o.out_dir, allow, null);
     try testing.expectEqual(1, r.n_absent);
     try testing.expectEqualStrings("vision", r.absent[0]);
@@ -763,6 +763,9 @@ test "zir load: vision and mtp may be left out at install, required parts may no
     try testing.expect(try zcli.run(io, gpa, &.{ "verify", "--allow-missing-optional", o.out_dir }, &sink.writer) != 0); // unsigned
     try testing.expectEqual(0, try zcli.run(io, gpa, &.{ "verify", "--allow-missing-optional", "--allow-unsigned", o.out_dir }, &sink.writer));
     try testing.expect(std.mem.indexOf(u8, sink.written(), "mtp: not installed") != null);
+    // checked, and then once without the flag: that says what to do and takes nothing away
+    try testing.expect(try zcli.run(io, gpa, &.{ "verify", "--allow-unsigned", o.out_dir }, &sink.writer) != 0);
+    try testing.expect(std.mem.indexOf(u8, sink.written(), "which is optional: --allow-missing-optional checks the rest") != null);
     {
         var ck: Checkpoint = undefined;
         var model = try load.model(io, gpa, a, o.out_dir, &ck, &sink.writer);

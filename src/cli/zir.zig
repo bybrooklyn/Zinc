@@ -92,9 +92,11 @@ fn verify(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *st
         if (std.mem.eql(u8, a, "--allow-missing-optional")) o.allow_missing = true else if (std.mem.eql(u8, a, "--allow-unsigned")) allow_unsigned = true else if (dir == null and !std.mem.startsWith(u8, a, "--")) dir = a else return badFlag(out, a);
     }
     const d = dir orelse return bad(out);
-    // a failed signature must not leave an earlier stamp: mount loads on the stamp alone
-    zir.stamp.remove(io, d) catch |e| return fail(out, "verify", e);
-    const signer = checkSig(io, gpa, d, allow_unsigned) catch |e| return fail(out, "verify", e);
+    const signer = checkSig(io, gpa, d, allow_unsigned) catch |e| {
+        // no earlier stamp may stay: mount loads on the stamp alone
+        zir.stamp.remove(io, d) catch |x| return fail(out, "verify", x);
+        return fail(out, "verify", e);
+    };
     const r = zir.verify.verifyWith(io, gpa, d, o, out) catch |e| return fail(out, "verify", e);
     for (r.absent[0..r.n_absent]) |c| try out.print("  {s}: not installed (off)\n", .{c});
     if (signer) |k| try out.print("  signed by {x}\n", .{k}) else try out.writeAll("  unsigned (allowed)\n");
