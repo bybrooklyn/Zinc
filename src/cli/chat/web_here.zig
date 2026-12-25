@@ -67,10 +67,10 @@ pub const Web = struct {
         };
         if (w.cfg == null) w.cfg = tools.engines.load(who.ar.allocator(), who.io, try std.fmt.allocPrint(a, "{s}/search.json", .{who.data}));
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (search) "Searching the web for " else "Reading ", short }));
-        const env: tools.tool.Env = .{ .io = who.io, .search = w.cfg.? };
+        const env: tools.tool.Env = .{ .io = who.io, .search = w.cfg.?, .web = .{ .halt = .{ .ctx = sink.ctx, .f = sink.stop } } };
         var ctx: tools.tool.Ctx = .{ .arena = a, .env = &env, .conversation = "", .first_source = w.sources + 1 };
         const none: tools.tool.Tool = .{ .name = name, .description = "", .schema = "", .call = undefined };
-        var r = (if (search) webtools.webSearch(&none, &ctx, args) else webtools.fetchUrl(&none, &ctx, args)) catch |e| Result{ .ok = false, .text = try std.fmt.allocPrint(a, "It did not work: {s}.", .{@errorName(e)}) };
+        var r = (if (search) webtools.webSearch(&none, &ctx, args) else webtools.fetchUrl(&none, &ctx, args)) catch |e| Result{ .ok = false, .text = if (sink.stop(sink.ctx)) "Not finished: the user broke in." else try std.fmt.allocPrint(a, "It did not work: {s}.", .{@errorName(e)}) };
         for (r.sources) |x| {
             w.sources = @max(w.sources, x.n);
             if (search) hosts.found(here, x.url);

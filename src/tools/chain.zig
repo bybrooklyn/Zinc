@@ -251,12 +251,13 @@ fn appendNote(r: *Run, nb: []const u8) !void {
 }
 
 fn askTask(r: *Run, tk: *Task, k: usize, q: *std.Io.Queue(usize)) void {
-    while (!tk.abandoned.load(.acquire)) {
+    const Halt = @import("listing.zig").Halt;
+    while (!tk.abandoned.load(.acquire) and !Halt.now(tk.o.halt)) {
         const now = pacerNow();
         if (tk.slot_ms <= now) break;
         std.Io.sleep(r.io, .fromMilliseconds(@min(@as(u64, @intCast(tk.slot_ms - now)), 5)), .awake) catch {};
     }
-    if (tk.abandoned.load(.acquire)) {
+    if (tk.abandoned.load(.acquire) or Halt.now(tk.o.halt)) {
         q.putOneUncancelable(r.io, k) catch {};
         return;
     }
