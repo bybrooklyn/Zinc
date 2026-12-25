@@ -11,7 +11,6 @@ const State = @import("state.zig").State;
 const Pool = @import("pool.zig").Pool;
 const math = @import("math.zig");
 const expv = @import("expv.zig");
-const sigmoid = math.sigmoid;
 const dot = math.dot;
 const axpy = math.axpy;
 const rmsNorm = math.rmsNorm;
@@ -222,7 +221,7 @@ fn finish(c: *const Config, st: *const State, as: *const AttnState, pool: ?*Pool
     } else {
         attend(Paged(u16, .bf16), .of(&as.k, &as.v, nkv, hd), c, pool, sel, n_tok, tail_start, q, w, n_vis, attn_out);
     }
-    for (attn_out, gate) |*o, g| o.* *= sigmoid(g);
+    expv.gateBy(attn_out, gate);
 }
 
 /// Groups token `pos` attends: all closed ones up to the budget.
