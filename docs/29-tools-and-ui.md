@@ -823,7 +823,8 @@ when Zinc's own is stuck, or run as a subagent. Where neither the model nor a se
 computer, `zinc` starts with a connected one and says so. `-p` does the same.
 
 - **The screen** (`models.zig`, drawn by `board.zig`) is grouped by where a model runs: this
-  computer first (Zinc's own model, and the servers of Ollama, LM Studio, llama.cpp and vLLM that
+  the favorites (Tab, `favorites` in `providers.json`) on top for all providers, then this
+  computer (Zinc's own model, and the servers of Ollama, LM Studio, llama.cpp and vLLM that
   answer at their usual ports), then each provider. In front stands the newest model of each
   family, five at most for a provider (one that sells many makers' models has two of each maker,
   those the user already uses first); the others fold away. The screen stands at once with what
@@ -850,6 +851,9 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   `/api/ps` for one that is loaded). Ollama cuts a longer chat without a word, so the model is loaded
   and asked for that before the first message. Zinc makes room in time, sends nothing that would be
   cut, and says it once when the context is under 16K tokens.
+- **Under the list** (`told.zig`) stands what is known of the marked model: how hard it thinks, which
+  Left and Right change, context, price, what the last chats with it cost, and when Ollama gives it
+  too little context. In a low window the list scrolls and these lines stay.
 - **What is known of a model** (`facts.zig`): context, prices, levels of thinking and pictures come
   from the provider's list, and from models.dev where the list is silent; for Ollama from its own
   API. What it is good for is a line of our own for the families that many people use

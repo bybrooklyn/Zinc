@@ -40,7 +40,7 @@ test "models: an address that wants a key, a wrong one first; the key shows nowh
     s.asked.clearRetainingCapacity();
     s.press = &.{ "127\r", "2" };
     try t.expect(try s.g.c.line("/providers"));
-    try has(s.asked.items, "key works");
+    try has(s.asked.items, "Its key goes, too.");
     try has(s.asked.items, "Give it another key");
     try has(s.asked.items, "is removed. Zinc's own model answers again.");
     try t.expect(s.w.now.load(.acquire) == null and s.w.s.d.providers.len == 0);
@@ -78,11 +78,11 @@ test "models: grouped by who runs them, the newest of each family in front, with
     try t.expect(try s.g.c.line("/model"));
     try has(s.asked.items,
         \\  On this computer
-        \\›   Qwen4                          answers now     free and private
+        \\›   Qwen4                       free and private   answers now
         \\
-        \\  Anthropic                                                              connected   $1.21 today
-        \\    Claude Opus 5.6                                                     1M  $4 in     $20 out
-        \\    Claude Haiku 5.5                                                    1M  $0.10     $0.50
+        \\  Anthropic                     $1.21 today
+        \\    Claude Opus 5.6             Long coding work and hard questions
+        \\    Claude Haiku 5.5            Quick answers, searching, small jobs
         \\    2 older models
         \\
         \\  Connect another
@@ -96,7 +96,7 @@ test "models: grouped by who runs them, the newest of each family in front, with
     s.asked.clearRetainingCapacity();
     s.press = &.{};
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "›   Claude Opus 4.8                answers now");
+    try has(s.asked.items, "›   Claude Opus 4.8             Long coding work and hard questions   answers now");
     try has(s.asked.items, "1 older model\n");
     try t.expectEqual(@as(usize, 1), s.f.seen.items.len); // asked once
 }
@@ -135,6 +135,44 @@ test "models: what is known stands at once, a slow provider says so and nobody w
     try has(s.g.out.written(), "Claude Opus 5.6 from Anthropic answers now.");
 }
 
+test "models: Tab puts a model on top, for every provider, and takes it down again" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{.{ .kind = "application/json", .body = claudes, .stays = true }});
+    defer s.deinit();
+    try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
+    s.press = &.{"haiku"}; // (a search first: the mark is on the newest)
+    try t.expect(try s.g.c.line("/model"));
+    s.press = &.{"haiku\t"};
+    try t.expect(try s.g.c.line("/model"));
+    try t.expectEqualStrings("claude-haiku-5-5", s.w.s.d.favorites[0].model.id);
+    s.asked.clearRetainingCapacity();
+    s.press = &.{};
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.asked.items,
+        \\  Favorites
+        \\    Claude Haiku 5.5            Quick answers, searching, small jobs
+        \\
+        \\  On this computer
+        \\›   Qwen4                       free and private   answers now
+        \\
+        \\  Anthropic
+        \\    Claude Opus 5.6             Long coding work and hard questions
+        \\    2 older models
+    );
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, s.asked.items, "Claude Haiku 5.5")); // it stands there once
+    // it is picked there as anywhere, and what is said of it stands under the list
+    s.press = &.{"\x1b[A\r"};
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.g.out.written(), "Claude Haiku 5.5 from Anthropic answers now.");
+    s.press = &.{"\t"};
+    s.asked.clearRetainingCapacity();
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.asked.items, "›   Claude Haiku 5.5            Quick answers, searching, small jobs   answers now");
+    try has(s.asked.items, "  Claude Haiku 5.5 from Anthropic\n  Context     1M tokens\n  Price       $0.10 in, $0.50 out for a million tokens\n");
+    try t.expectEqual(@as(usize, 0), s.w.s.d.favorites.len);
+}
+
 test "models: a smaller model of the same provider is offered for subagents that only search" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
@@ -151,8 +189,8 @@ test "models: a smaller model of the same provider is offered for subagents that
     try t.expect(try s.g.c.line("/model"));
     try has(s.asked.items, "Subagents that only search");
     try has(s.asked.items, "A smaller model costs less and may find less. Claude Opus 5.6 still decides what it gets.");
-    try has(s.asked.items, "›   Claude Opus 5.6                $4 in, $20 out   now");
-    try has(s.asked.items, "    Claude Haiku 5.5               $0.10 in, $0.50 out");
+    try has(s.asked.items, "›   Claude Opus 5.6             $4 in, $20 out   now");
+    try has(s.asked.items, "    Claude Haiku 5.5            $0.10 in, $0.50 out");
     try has(s.asked.items, "Subagents that only search go to Claude Haiku 5.5 now.");
     try t.expectEqualStrings("anthropic/claude-haiku-5-5", s.w.s.d.scout.?);
     try t.expectEqualStrings("anthropic/claude-opus-5-6", s.w.s.d.main.?);
@@ -172,7 +210,7 @@ test "models: what cannot be is said where it was asked for, and the list stays"
     s.press = &.{ "qwen\r", "connect\r", "kimi\x1b", "zz\r" };
     try t.expect(try s.g.c.line("/providers nowhere"));
     try has(s.asked.items, "Zinc does not know nowhere.");
-    try has(s.asked.items, "not here yet: a 42 GB download");
+    try has(s.asked.items, "not here yet, 42 GB");
     try has(s.asked.items, "Qwen4 35B is not on this computer yet. To get it leave zinc and run zn setup");
     try has(s.asked.items, "Connecting one lets Zinc send it this chat");
     try has(s.asked.items, " more, type to search");

@@ -157,7 +157,7 @@ fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !?[]c
     switch (e.sign_in) {
         .address => {
             if (e.url.len > 0) return own(c, w, a, show, e.url);
-            const s = try typed(c, a, show, "Where is it?", "A server that speaks like OpenAI or Anthropic.", "http://localhost:8000/v1", false) orelse return null;
+            const s = try typed(c, a, show, "Where is it?", "A server that speaks like OpenAI or Anthropic. One on this computer counts as near: if it passes chats on, as LiteLLM does, Zinc cannot see that.", "http://localhost:8000/v1", false) orelse return null;
             return at(c, w, a, show, s);
         },
         .local => {

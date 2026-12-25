@@ -1,7 +1,7 @@
 //! A screen of rows in the place of the question panel, for a list that has groups: headings,
-//! rows with columns, rows that unfold. What is typed searches all of it, the folded rows, too.
-//! It knows nothing of what stands in it: whoever opens it gets the number of the chosen row
-//! (models.zig, providers.zig).
+//! rows that unfold, and what there is to say of the marked one under them. What is typed searches
+//! all of it, the folded rows, too. It knows nothing of what stands in it: whoever opens it gets the
+//! number of the chosen row (models.zig, providers.zig).
 const std = @import("std");
 const panel = @import("panel.zig");
 const keys = @import("keys.zig");
@@ -21,13 +21,30 @@ pub const Row = struct {
     name: []const u8 = "",
     note: []const u8 = "", // after the name, dim
     long: []const u8 = "", // the same with more words, where there is room for them
-    cols: [3][]const u8 = @splat(""), // at the right edge: the last two go first when it is narrow
     fold: u32 = 0, // the same number for a fold and the rows it hides
     words: []const u8 = "", // searched as well, and not shown
     from: []const u8 = "", // stands as the note among the found ones: there are no groups then
 };
 
-pub const widest = 96; // past it the columns drift away from the names
+pub const widest = 104; // longer lines are hard to read
+pub const narrow = 72; // under it only the short notes stand behind the names
+
+/// A line under the list: a word for what it is, and what it is.
+pub const Fact = struct {
+    key: []const u8 = "",
+    words: []const Word = &.{},
+    pub const Word = struct { s: []const u8, how: enum { plain, dim, bold } = .plain };
+};
+
+/// What the rows can do besides being chosen. Each gets the number of the marked one.
+pub const More = struct {
+    ctx: *anyopaque,
+    /// What there is to say of it, in `W` columns.
+    below: *const fn (*anyopaque, *Board, usize, usize) anyerror![]const Fact,
+    /// Left (false) and right.
+    side: *const fn (*anyopaque, *Board, usize, bool) anyerror!void,
+    tab: *const fn (*anyopaque, *Board, usize) anyerror!void,
+};
 
 pub const Board = struct {
     gpa: Allocator,
@@ -44,6 +61,8 @@ pub const Board = struct {
     /// Looks before each drawing whether there is news (`renew`): what is asked for while the
     /// screen stands comes in by itself.
     live: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, *Board) anyerror!void } = null,
+    more: ?More = null,
+    deep: usize = 0, // the most lines under the list so far: it does not jump as the mark moves
     query: std.ArrayList(u8) = .empty,
     seen: std.ArrayList(usize) = .empty, // the rows that show, in their order
     top: usize = 0, // of them, the first on screen
@@ -162,6 +181,8 @@ pub const Board = struct {
             .page_up => for (0..10) |_| b.move(-1, false),
             .page_down => for (0..10) |_| b.move(1, false),
             .enter => try b.take(p),
+            .left, .right => if (b.more) |m| if (b.cur < b.rows.len) try m.side(m.ctx, b, b.cur, k == .right),
+            .tab => if (b.more) |m| if (b.cur < b.rows.len) try m.tab(m.ctx, b, b.cur),
             .char => if (b.searches and b.query.items.len < 100 and !(k.char.b[0] == ' ' and b.query.items.len == 0)) {
                 try b.query.appendSlice(b.gpa, k.bytes());
                 try b.found();
@@ -243,41 +264,52 @@ pub const Board = struct {
     // ---- drawing ----
 
     const lead = 4; // a group's name stands at 2
-    const col_w = [3]usize{ 7, 10, 10 };
+
+    /// Where the notes begin, the search over them.
+    fn notes(W: usize) usize {
+        return if (W < narrow) 30 else 32;
+    }
 
     pub fn draw(b: *Board, w: *std.Io.Writer, width: usize, high: usize, color: bool) !panel.Panel.Drawn {
         if (b.live) |l| l.f(l.ctx, b) catch {};
         const W = @min(width -| 1, widest);
-        const dim = if (color) theme.dim else "";
-        const bold = if (color) theme.bold else "";
-        const off = if (color) theme.reset else "";
+        const c: Look = if (color) .{ .dim = theme.dim, .bold = theme.bold, .off = theme.reset } else .{};
         var out: panel.Panel.Drawn = .{};
         var cut: [600]u8 = undefined;
         var y: usize = 0;
-        // the title, and the search at the right
+        // the title, and the search behind it
         const q = b.query.items;
         var nb: [40]u8 = undefined;
         const n = if (b.asked().len > 0) b.seen.items.len else 0;
         const hits = if (q.len == 0) "" else if (n == 0) "   nothing has that" else std.fmt.bufPrint(&nb, "   {d} found", .{n}) catch "";
-        try w.print("  {s}{f}{s}", .{ bold, text.safe(b.title), off });
+        try w.print("  {s}{f}{s}", .{ c.bold, text.safe(b.title), c.off });
         if (b.searches) {
-            const right = if (q.len == 0) "type to search" else q;
-            const at = @max(text.width(b.title) + 5, W -| (text.width(right) + text.width(hits)));
-            try w.splatByteAll(' ', at - text.width(b.title) - 2);
-            try w.print("{s}{f}{s}{s}{s}{s}", .{ if (q.len == 0) dim else "", text.safe(right), off, dim, hits, off });
-            if (q.len > 0) out.cursor = .{ .row = 0, .col = at + text.width(right) };
+            const s = if (q.len == 0) "type to search" else q;
+            const near = text.width(b.title) + 5;
+            const at = if (notes(W) + text.width(s) + text.width(hits) <= W) @max(near, notes(W)) else near;
+            const shown = wrap.truncate(&cut, s, W -| at);
+            try w.splatByteAll(' ', at - near + 3);
+            try w.print("{s}{f}{s}", .{ if (q.len == 0) c.dim else "", text.safe(shown), c.off });
+            if (at + text.width(shown) + text.width(hits) <= W) try w.print("{s}{s}{s}", .{ c.dim, hits, c.off });
+            if (q.len > 0) out.cursor = .{ .row = 0, .col = at + text.width(shown) };
         }
         try b.line(w, &y, none);
-        for ([_][]const u8{ b.say, b.about }, [_][]const u8{ "", dim }) |s, paint| if (s.len > 0) {
+        for ([_][]const u8{ b.say, b.about }, [_][]const u8{ "", c.dim }) |s, paint| if (s.len > 0) {
             var rows2: [3][]const u8 = undefined;
             for (rows2[0..@min(3, wrap.tail(s, W -| 2, &rows2))]) |l| {
-                try w.print("  {s}{f}{s}", .{ paint, text.safe(l), off });
+                try w.print("  {s}{f}{s}", .{ paint, text.safe(l), c.off });
                 try b.line(w, &y, none);
             }
         };
         try b.line(w, &y, none);
+        // What is said of the marked row stays in sight: in a low window the list scrolls, and only
+        // where that would leave it less than four rows the last facts go.
+        const facts: []const Fact = if (b.more) |m| if (b.can(b.cur)) try m.below(m.ctx, b, b.cur, W) else &.{} else &.{};
+        b.deep = @max(b.deep, facts.len);
+        const free = high -| (y + 2);
+        const under = if (b.deep == 0) 0 else @min(b.deep + 1, free -| 4);
         // as many rows as fit, the marked one among them
-        const room = @max(1, high -| (y + 2));
+        const room = @max(1, free - under);
         const at = std.mem.indexOfScalar(usize, b.seen.items, b.cur) orelse 0;
         const all = b.seen.items.len;
         if (at < b.top) b.top = if (at > 0 and at < room) 0 else at;
@@ -286,16 +318,25 @@ pub const Board = struct {
         const searching = b.asked().len > 0;
         for (b.seen.items[b.top..@min(all, b.top + room)]) |i| {
             const r = &b.rows[i];
-            const on = i == b.cur;
-            if (r.kind != .gap) try b.row(w, r, on, searching, W, .{ .dim = dim, .bold = bold, .off = off });
+            if (r.kind != .gap) try b.row(w, r, i == b.cur, searching, W, c);
             try b.line(w, &y, i);
         }
+        if (under > 0) {
+            try b.line(w, &y, none);
+            for (0..under - 1) |i| {
+                if (i < facts.len) try fact(w, &facts[i], W, c);
+                try b.line(w, &y, none);
+            }
+        }
         try b.line(w, &y, none);
-        const under = all -| (b.top + room);
-        const more = if (under > 0) std.fmt.bufPrint(&nb, "   {d} more below", .{under}) catch "" else if (b.top > 0) "   more above" else "";
-        const hint = try std.fmt.bufPrint(&cut, "{s}   {s}{s}", .{ b.enter, if (q.len > 0) "esc ends the search" else b.leave, more });
+        const rest = all -| (b.top + room);
+        const more = if (rest > 0) std.fmt.bufPrint(&nb, "   {d} more below", .{rest}) catch "" else if (b.top > 0) "   more above" else "";
+        const leave = if (q.len > 0) "esc ends the search" else b.leave;
+        // (that there is more to see says more than what Enter does)
+        const all_ = text.width(b.enter) + text.width(leave) + text.width(more) + 3 <= W -| 2;
+        const hint = try std.fmt.bufPrint(&cut, "{s}{s}{s}{s}", .{ if (all_) b.enter else "", if (all_) "   " else "", leave, more });
         var c2: [300]u8 = undefined;
-        try w.print("  {s}{s}{s}", .{ dim, wrap.truncate(&c2, hint, W -| 2), off });
+        try w.print("  {s}{s}{s}", .{ c.dim, wrap.truncate(&c2, hint, W -| 2), c.off });
         try b.line(w, &y, none);
         b.drawn = @min(y, b.lines.len);
         return out;
@@ -309,54 +350,50 @@ pub const Board = struct {
         y.* += 1;
     }
 
-    const Look = struct { dim: []const u8, bold: []const u8, off: []const u8 };
+    const Look = struct { dim: []const u8 = "", bold: []const u8 = "", off: []const u8 = "" };
 
     fn row(_: *const Board, w: *std.Io.Writer, r: *const Row, on: bool, searching: bool, W: usize, c: Look) !void {
         var cut: [400]u8 = undefined;
         const top = (r.kind == .heading or r.kind == .group) and !searching;
         const paint = if (on or top) c.bold else if (r.kind == .fold) c.dim else "";
-        try w.print("{s}{s}{s} ", .{ c.bold, if (on) theme.pick else " ", c.off });
         const from: usize = if (top) 2 else lead;
-        if (!top) try w.writeAll("  ");
-        // the columns that find room, from the left
-        var take_n: usize = 0;
-        var right: usize = 0;
-        for (r.cols, col_w, 0..) |x, cw, i| {
-            if (W < ([_]usize{ 44, 72, 72 })[i]) break;
-            right += cw;
-            if (x.len > 0) take_n = i + 1;
-        }
-        const alone = r.cols[0].len == 0 and r.long.len == 0; // nothing to stand in line with
-        const name_w = if (top) W -| from else if (alone and text.width(r.name) > 30) @min(text.width(r.name) + 2, W -| (from + text.width(r.note) + 2)) else @min(if (W < 72) @as(usize, 26) else 30, W -| (from + right + 1));
-        const name = wrap.truncate(&cut, r.name, if (r.note.len + r.long.len == 0 and r.cols[0].len == 0) W -| from else name_w);
-        try w.print("{s}{f}{s}", .{ paint, text.safe(name), c.off });
-        var x = from + text.width(name);
+        try w.print("{s}{s}{s}{s}", .{ c.bold, if (on) theme.pick else " ", c.off, if (top) " " else "   " });
         const note = if (searching and r.from.len > 0) r.from else r.note;
-        if (top) { // at the right edge
-            if (note.len == 0 or x + 12 > W) return;
-            const s = wrap.truncate(&cut, if (r.long.len > 0 and text.width(r.long) + 3 <= W - x) r.long else note, W - x - 3);
-            try w.splatByteAll(' ', W - (x + text.width(s)));
-            return w.print("{s}{f}{s}", .{ c.dim, text.safe(s), c.off });
+        const long = if (searching or W < narrow) "" else r.long; // (a sentence at every second name is worse than none)
+        const quiet = note.len + long.len == 0;
+        const name = wrap.truncate(&cut, r.name, (W -| from) -| @as(usize, if (quiet) 0 else 14));
+        try w.print("{s}{f}{s}", .{ paint, text.safe(name), c.off });
+        if (quiet) return;
+        const x = from + text.width(name);
+        const at = @max(notes(W), x + 2);
+        // the long one where it fits, else the short one; where there is none the long one is cut
+        const room = W -| at;
+        const s = if (long.len > 0 and (text.width(long) <= room or note.len == 0)) long else note;
+        if (s.len == 0 or room < 8) return;
+        try w.splatByteAll(' ', at - x);
+        try w.print("{s}{f}{s}", .{ c.dim, text.safe(wrap.truncate(&cut, s, room)), c.off });
+    }
+
+    fn fact(w: *std.Io.Writer, f: *const Fact, W: usize, c: Look) !void {
+        var cut: [400]u8 = undefined;
+        if (f.words.len == 0) return;
+        try w.writeAll("  ");
+        var x: usize = 2;
+        if (f.key.len > 0) {
+            try w.print("{s}{s}{s}", .{ c.dim, f.key, c.off });
+            try w.splatByteAll(' ', 12 -| f.key.len);
+            x += 12;
         }
-        const edge = if (take_n > 0) W -| right else W;
-        const at = from + name_w + 1;
-        const long = if (!searching and r.long.len > 0 and at + text.width(r.long) + 1 <= edge) r.long else note;
-        if (long.len > 0 and at + @min(text.width(long), 10) < edge) {
-            try w.splatByteAll(' ', at -| x);
-            const s = wrap.truncate(&cut, long, edge - at - 1);
-            try w.print("{s}{f}{s}", .{ c.dim, text.safe(s), c.off });
-            x = @max(x, at) + text.width(s);
+        for (f.words) |y| {
+            const s = wrap.truncate(&cut, y.s, W -| x);
+            const how = switch (y.how) {
+                .plain => "",
+                .dim => c.dim,
+                .bold => c.bold,
+            };
+            try w.print("{s}{f}{s}", .{ how, text.safe(s), if (how.len > 0) c.off else "" });
+            x += text.width(s);
         }
-        if (take_n == 0) return;
-        try w.splatByteAll(' ', edge -| x);
-        try w.writeAll(c.dim);
-        for (r.cols[0..take_n], col_w[0..take_n], 0..) |s, cw, i| {
-            const pad = cw -| text.width(s);
-            if (i == 0) try w.splatByteAll(' ', pad -| 2); // the first to the right, the others to the left
-            try w.print("{f}", .{text.safe(s)});
-            if (i + 1 < take_n) try w.splatByteAll(' ', if (i == 0) @min(pad, 2) else pad);
-        }
-        try w.writeAll(c.off);
     }
 };
 
@@ -375,10 +412,10 @@ pub const few = [_]Row{
     .{ .name = "Qwen4 35B", .note = "starts when you pick it", .long = "free and private     starts when you pick it" },
     .{ .kind = .gap },
     .{ .kind = .group, .name = "Anthropic", .note = "key works   $1.21 today" },
-    .{ .name = "Claude Opus 5.6", .note = "answers now", .cols = .{ "1M", "$4 in", "$20 out" }, .words = "claude-opus-5-6", .from = "Anthropic" },
-    .{ .name = "Claude Haiku 5.5", .cols = .{ "1M", "$0.10", "$0.50" }, .words = "claude-haiku-5-5", .from = "Anthropic" },
+    .{ .name = "Claude Opus 5.6", .note = "answers now", .long = "Long coding work   answers now", .words = "claude-opus-5-6", .from = "Anthropic" },
+    .{ .name = "Claude Haiku 5.5", .long = "Quick answers", .words = "claude-haiku-5-5", .from = "Anthropic" },
     .{ .kind = .fold, .name = "1 older model", .fold = 1 },
-    .{ .name = "Claude Opus 4.8", .cols = .{ "1M", "$5", "$25" }, .fold = 1, .words = "claude-opus-4-8", .from = "Anthropic" },
+    .{ .name = "Claude Opus 4.8", .fold = 1, .words = "claude-opus-4-8", .from = "Anthropic" },
     .{ .kind = .gap },
     .{ .kind = .group, .name = "Connect another", .note = "OpenRouter, ChatGPT, Ollama and 35 more" },
 };
@@ -409,35 +446,68 @@ const Rig = struct {
     }
 };
 
-test "a board: groups, columns, and what goes first when it is narrow" {
+test "a board: groups, and notes near the names: the long one where it fits" {
     var r: Rig = undefined;
     try r.init(4);
     defer r.deinit();
     try std.testing.expectEqualStrings(
-        \\  Models                                                       type to search
+        \\  Models                        type to search
         \\
         \\  On this computer
-        \\    Qwen4 35B                      starts when you pick it
+        \\    Qwen4 35B                   free and private     starts when you pick it
         \\
-        \\  Anthropic                                           key works   $1.21 today
-        \\›   Claude Opus 5.6                answers now       1M  $4 in     $20 out
-        \\    Claude Haiku 5.5                                 1M  $0.10     $0.50
+        \\  Anthropic                     key works   $1.21 today
+        \\›   Claude Opus 5.6             Long coding work   answers now
+        \\    Claude Haiku 5.5            Quick answers
         \\    1 older model
         \\
-        \\  Connect another                     OpenRouter, ChatGPT, Ollama and 35 more
+        \\  Connect another               OpenRouter, ChatGPT, Ollama and 35 more
         \\
         \\  enter picks   esc closes
         \\
     , try r.drawn(78, 30));
     const small = try r.drawn(60, 30);
-    try std.testing.expect(std.mem.indexOf(u8, small, "$") == std.mem.indexOf(u8, small, "$1.21") and std.mem.indexOf(u8, small, "1M") != null);
-    var it = std.mem.splitScalar(u8, small, '\n');
-    while (it.next()) |l| try std.testing.expect(text.width(l) <= 59);
-    try std.testing.expect(std.mem.indexOf(u8, try r.drawn(43, 30), "1M") == null);
-    try std.testing.expect(std.mem.indexOf(u8, try r.drawn(100, 30), "free and private     starts when you pick it") != null);
+    for ([_][]const u8{ "  Qwen4 35B                 starts when you pick it\n", "  Claude Opus 5.6           answers now\n", "  Claude Haiku 5.5\n" }) |l| try std.testing.expect(std.mem.indexOf(u8, small, l) != null);
+    for ([_]usize{ 60, 43, 30 }) |n| {
+        var it = std.mem.splitScalar(u8, try r.drawn(n, 30), '\n');
+        while (it.next()) |l| try std.testing.expect(text.width(l) < n);
+    }
     // a low window keeps the mark in it, and says that there is more
     const low = try r.drawn(78, 8);
     try std.testing.expect(std.mem.count(u8, low, "\n") <= 8 and std.mem.indexOf(u8, low, "Claude Opus 5.6") != null and std.mem.indexOf(u8, low, "more below") != null);
+}
+
+test "a board: what is said of the marked row stays in sight, the list scrolls, and nothing jumps" {
+    const T = struct {
+        n: usize = 0,
+        fn below(_: *anyopaque, _: *Board, i: usize, _: usize) anyerror![]const Fact {
+            const all = comptime [_]Fact{ .{ .words = &.{.{ .s = "one", .how = .bold }} }, .{ .key = "Price", .words = &.{ .{ .s = "$4" }, .{ .s = " each", .how = .dim } } }, .{ .key = "Size", .words = &.{.{ .s = "8 GB" }} } };
+            return if (i == 4) &all else &.{};
+        }
+        fn side(x: *anyopaque, _: *Board, _: usize, up: bool) anyerror!void {
+            const t: *@This() = @ptrCast(@alignCast(x));
+            t.n += if (up) 1 else 10;
+        }
+        fn tab(x: *anyopaque, _: *Board, _: usize) anyerror!void {
+            const t: *@This() = @ptrCast(@alignCast(x));
+            t.n += 100;
+        }
+    };
+    var r: Rig = undefined;
+    try r.init(4);
+    defer r.deinit();
+    var t: T = .{};
+    r.b.more = .{ .ctx = &t, .below = T.below, .side = T.side, .tab = T.tab };
+    const high = try r.drawn(78, 30);
+    try std.testing.expect(std.mem.endsWith(u8, high, "35 more\n\n  one\n  Price       $4 each\n  Size        8 GB\n\n  enter picks   esc closes\n"));
+    const rows = std.mem.count(u8, high, "\n");
+    const low = try r.drawn(78, 13);
+    try std.testing.expect(std.mem.count(u8, low, "\n") == 13 and std.mem.indexOf(u8, low, "8 GB") != null and std.mem.indexOf(u8, low, "Claude Opus 5.6") != null and std.mem.indexOf(u8, low, "more below") != null);
+    try std.testing.expect(std.mem.indexOf(u8, try r.drawn(78, 10), "Claude Opus 5.6") != null); // so low that the last facts go
+    try r.press("\x1b[C\x1b[C\x1b[D\t");
+    try std.testing.expectEqual(@as(usize, 112), t.n);
+    try r.press("\x1b[B"); // nothing is said of this one, and all stands where it stood
+    try std.testing.expectEqual(rows, std.mem.count(u8, try r.drawn(78, 30), "\n"));
 }
 
 test "a board: the arrows pass headings by, a row unfolds, a click marks one and a second takes it" {

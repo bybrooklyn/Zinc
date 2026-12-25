@@ -1111,6 +1111,18 @@ pub const Chat = struct {
         if (c.conv_id != null) try c.save(); // the chat may end before the next message
     }
 
+    /// How hard it thinks was changed from `was`: what that costs, when it costs something. False: nothing.
+    pub fn rethought(c: *Chat, was: think_level.Level) !bool {
+        const costs = c.rethinks(was);
+        if (costs < 0.01) return false;
+        const x = c.eng.remote.far().?;
+        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+        defer ar.deinit();
+        var b: [32]u8 = undefined;
+        try c.note("{s}. {s} reads this chat anew for that: about {s}.", .{ try setting.thinking(ar.allocator(), x, c.convo.think), x.model.label(), @import("who.zig").money(&b, costs) });
+        return true;
+    }
+
     /// What the change of the thinking level from `was` costs, in dollars: a provider's model may have
     /// to read all of the chat anew for it.
     fn rethinks(c: *const Chat, was: think_level.Level) f64 {
@@ -1214,15 +1226,7 @@ pub const Chat = struct {
                 .level => |l| {
                     const was = c.convo.think;
                     c.convo.think = l;
-                    const costs = c.rethinks(was);
-                    if (costs >= 0.01 and !c.quiet) {
-                        const x = c.eng.remote.far().?;
-                        var ar: std.heap.ArenaAllocator = .init(c.gpa);
-                        defer ar.deinit();
-                        var b: [32]u8 = undefined;
-                        try c.note("{s}. {s} reads this chat anew for that: about {s}.", .{ try setting.thinking(ar.allocator(), x, l), x.model.label(), @import("who.zig").money(&b, costs) });
-                        return true;
-                    }
+                    if (!c.quiet and try c.rethought(was)) return true;
                 },
             },
             .cont => {
