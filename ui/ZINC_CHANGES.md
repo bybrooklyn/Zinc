@@ -38,3 +38,4 @@ Added, in upstream's components and style (`components/app/zinc/` unless named):
 - `utils/safe-url.ts`: links from model output keep only http(s), mailto, `#` and relative
   hrefs (Markdown links, the image fallback, which also escapes its URL); `bun test`.
 - Live headlines: the closed reasoning block shows one line while it streams, a headline read off the thinking (`utils/headline.ts`, the rules of `src/tok/headline.zig`) and a timer, in place of the last raw lines; click opens the whole.
+- `styles/tokens/primitives.css` holds the neutral greys of `@ggml-org/llama-brand` (MIT); the package, and the Llama fonts nothing used, are gone.

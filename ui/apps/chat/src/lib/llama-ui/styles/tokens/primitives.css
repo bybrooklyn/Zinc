@@ -3,16 +3,32 @@
  * Only the token tiers reference these: semantic.css, and components.css where no semantic token fits. A component's
  * classes never do.
  *
- * The brand's own colours come from @ggml-org/llama-brand's css/colors.css, under the same names: the neutral greys
- * (Tailwind's neutral scale plus four in-between steps), sand for communications, and the artwork colours (the day and
- * night skies, cinder) with the skies' gradients. An app imports it before theme.css (see there); this file adds what
- * only the interface needs.
+ * ZInC: the greys are llama-brand's css/colors.css (MIT) under the same names, copied here so that the package, which
+ * is mostly llama.cpp's logo and fonts, is not needed.
  *
  * Colours only. Sizes are not primitives: type and control sizes are roles in semantic.css that hold their value,
  * corners are one scale computed from --radius in theme.css, and spacing is Tailwind's 4px grid.
  */
 
 :root {
+	/* neutral greys, Tailwind's neutral scale plus four in-between steps */
+	--neutral-0: oklch(1 0 0);
+	--neutral-25: oklch(0.988 0 0);
+	--neutral-50: oklch(0.985 0 0);
+	--neutral-100: oklch(0.97 0 0);
+	--neutral-150: oklch(0.95 0 0);
+	--neutral-200: oklch(0.922 0 0);
+	--neutral-300: oklch(0.87 0 0);
+	--neutral-400: oklch(0.708 0 0);
+	--neutral-500: oklch(0.556 0 0);
+	--neutral-600: oklch(0.439 0 0);
+	--neutral-700: oklch(0.371 0 0);
+	--neutral-750: oklch(0.29 0 0);
+	--neutral-800: oklch(0.269 0 0);
+	--neutral-900: oklch(0.205 0 0);
+	--neutral-925: oklch(0.16 0 0);
+	--neutral-950: oklch(0.145 0 0);
+
 	/* cool greys (hue 250) for hairline edges */
 	--cool-gray-100: oklch(0.938 0.004 250);
 	--cool-gray-200: oklch(0.91 0.005 250);

@@ -1,5 +1,5 @@
-/* Llama UI's theme: fonts, tokens, surfaces and the Tailwind theme the components read; app.css
-   imports it after Tailwind, tw-animate-css and the brand's colours. Dark mode is `dark` on <html>. */
+/* Llama UI's theme: tokens, surfaces and the Tailwind theme the components read; app.css
+   imports it after Tailwind and tw-animate-css. Dark mode is `dark` on <html>. */
 
 @import './tokens.css';
 @import './surfaces.css';
