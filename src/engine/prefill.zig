@@ -3,6 +3,7 @@
 //! chunk (batched on the GPU when resident). Only the small sequential parts run token by
 //! token: the GDN recurrence, attention over the cache and the PLE conv ring.
 const debug_env = @import("debug_env");
+const host_keep = @import("host_keep.zig");
 const std = @import("std");
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;
@@ -109,7 +110,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     defer ttft.addProf(.{ bstart, pstart.attn, pstart.gdn, pstart.ple, pstart.hyper, pstart.moe }, st.prof, if (st.gpu) |g| g.busy_ns else 0);
     const rt = @import("route_trace.zig");
     const was = rt.prefill;
-    rt.prefill = true;
+    rt.prefill = st.gdn_round == null;
     defer rt.prefill = was;
     // the trunk resident on the GPU when there is one (calibration, per-token logits and
     // a streams buffer use the host path)
@@ -139,7 +140,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     var arena = std.heap.ArenaAllocator.init(st.allocator);
     defer arena.deinit();
     var ch = try Chunk.init(arena.allocator(), m, @min(tokens.len, per));
-    ch.mb.prefill = true; // xtier: a real prefill chunk, off the decode decay clock
+    ch.mb.prefill = st.gdn_round == null; // xtier: a real prefill chunk is off the decode decay clock, a round is not
 
     const own = st.streams;
     defer st.streams = own;
@@ -163,6 +164,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
         }
         if (st.taps) |tp| try tp.ensure(n);
         try layers(m, st, &ch, chunk, p0);
+        if (st.gdn_round) |r| @memcpy(r.final[0 .. n * H4], ch.streams[0 .. n * H4]);
         if (streams) |out| @memcpy(out[done * H4 ..][0 .. n * H4], ch.streams[0 .. n * H4]);
         if (st.taps) |tp| if (tp.slot(m.layers.len) != null) { // the final mix, of the last token alone
             st.streams = row(ch.streams, n - 1, H4);
@@ -354,6 +356,7 @@ fn attnPart(cfg: *const Config, st: *State, a: *const attn.Attn, as: *attn.AttnS
     st.matmat(a.v, n, xs, ch.vv[0 .. n * kv_dim]);
     st.matmat(a.idx, n, xs, ch.iq[0 .. n * id]);
     const t0 = now();
+    if (st.gdn_round) |r| host_keep.keepKeys(cfg, r, li, ch.iq, n);
     try attn.chunk(cfg, st, a, as, li, p0, n, ch.qg[0 .. n * 2 * q_dim], ch.kk[0 .. n * kv_dim], ch.vv[0 .. n * kv_dim], ch.iq[0 .. n * id], ch.o[0 .. n * q_dim]);
     st.prof.attn += now() - t0;
     st.matmat(a.o, n, ch.o[0 .. n * q_dim], ch.ys[0 .. n * H]);
