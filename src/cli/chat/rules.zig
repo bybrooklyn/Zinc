@@ -34,6 +34,7 @@ pub const Ctx = struct {
     home: bool = false, // it names something of the user's outside the project
     into: []const u8 = "", // a file or folder of the user's elsewhere that it writes
     rights: ?[]const u8 = null, // why one that it may write is asked about (dots.zig, `own`)
+    system: []const u8 = "", // a place of the system's own that it writes
     named: usize = 0, // the judged commands that went into the two above
     at: *const places.Places,
     outside: bool,
@@ -104,6 +105,7 @@ pub const Ctx = struct {
     fn wrote(c: *Ctx, path: []const u8) !void {
         for (c.bases.items) |b| {
             const r = try c.at.real(c.a, b, path) orelse continue;
+            if (c.system.len == 0 and ofSystem(r)) c.system = r;
             if (!places.within(r, c.at.home)) continue;
             if (c.into.len == 0 and !try c.data(path)) c.into = r;
         }
@@ -214,7 +216,16 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     if (out) if (c.rights) |why| {
         v = .{ .ask = why };
     };
+    // nor does the judge decide over the system's own files, and the question says which one it is
+    if (out and c.system.len > 0 and v != .ask) v = .{ .ask = try std.fmt.allocPrint(a, "It changes the system: {s}.", .{c.system}) };
     return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null };
+}
+
+/// What the system is made of and set up with. (/usr/local and Homebrew's folder are the user's.)
+fn ofSystem(p: []const u8) bool {
+    for ([_][]const u8{ "/usr/local", "/opt/homebrew", "/var/tmp", "/private/var/folders", "/private/var/tmp" }) |d| if (places.within(p, d)) return false;
+    for ([_][]const u8{ "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/efi", "/opt", "/var", "/sys", "/System", "/Library", "/private/etc", "/private/var" }) |d| if (places.within(p, d)) return true;
+    return false;
 }
 
 /// Text that bash takes as it stands: no variable, no command in a command, no assignment, one
@@ -569,6 +580,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
         if (eql(u8, n, "printf") and short(x.text, "v")) return c.dim();
     };
     if (eql(u8, n, "git")) return v.worse(try git.outside(c, w));
+    if (in("sed gsed perl", n)) try inPlace(c, w[1..]);
     if (eql(u8, n, "gh")) return v.worse(try args(c, w[1..], .other)).worse(net.gh(w));
     if (in("curl wget aria2c", n)) return v.worse(try args(c, w[1..], .write)).worse(net.fetch(w, n));
     if (in(shells ++ interpreters, n)) return v.worse(try args(c, w[1..], .other)).worse(interpreter(w, n));
@@ -919,6 +931,19 @@ fn reader(w: []const Word, n: []const u8) Verdict {
 
 /// sed that prints lines (`5,9p`) or changes text on its way through (`s/a/b/g`): its other
 /// commands can write files and start programs.
+/// `sed -i` and `perl -pi`: the files that stand there are written.
+fn inPlace(c: *Ctx, w: []const Word) !void {
+    for (w) |x| {
+        const t = x.text;
+        if (t.len > 1 and t[0] == '-' and (std.mem.startsWith(u8, t, "--in-place") or (t[1] != '-' and std.mem.indexOfScalar(u8, t, 'i') != null))) break;
+    } else return;
+    for (w) |x| {
+        if (x.text.len == 0 or x.text[0] == '-') continue;
+        const t = if (x.text[0] == '~') try std.mem.concat(c.a, u8, &.{ c.at.home, x.text[1..] }) else x.text;
+        if (try c.there(t) and try c.place(t) != .inside) try c.wrote(t);
+    }
+}
+
 fn sedReads(w: []const Word) bool {
     var i: usize = 1;
     while (i < w.len and in("-n -E -r -u", w[i].text)) i += 1;
