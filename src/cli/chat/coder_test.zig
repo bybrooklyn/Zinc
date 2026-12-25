@@ -685,7 +685,7 @@ test "coder: room is made after a message was typed into the work: it stands beh
     }
 }
 
-const too_long = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\":{\"message\":\"this conversation is longer than the context limit: shorten it\"}}";
+const too_long = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"it does not fit\"}}";
 
 test "coder: results that do not fit give way and the tools stay, also after a refusal; /compact works then too" {
     if (win) return error.SkipZigTest;
