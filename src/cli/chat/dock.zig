@@ -185,6 +185,7 @@ pub const Dock = struct {
     shared: bool = false, // another thread draws the box, and the text with it (loop.zig)
     still_till: i64 = 0,
     kept: bool = false,
+    stream: @import("stream.zig").Stream = .{},
     menu_rows: usize = 0, // so many it had since it opened,
     menu_wide: usize = 0, // and so many columns the names
     parks: bool = false, // the cursor's place changed in this picture
@@ -332,6 +333,7 @@ pub const Dock = struct {
         if (d.scr) |*x| {
             x.add(d.pend.items[0..n], &d.past) catch {};
             d.took(n);
+            if (d.over != null or !d.rung()) x.lit = null else if (x.lit != null) d.stream.came(term.nowMs(), x.dark());
         }
         d.news();
     }
@@ -362,6 +364,7 @@ pub const Dock = struct {
             defer none.deinit(d.gpa);
             s.scr.add(s.pend.items[0..n], &none) catch {};
             s.pend.replaceRangeAssumeCapacity(0, n, &.{});
+            if (d.over != s or !d.rung()) s.scr.lit = null else if (s.scr.lit != null) d.stream.came(term.nowMs(), s.scr.dark());
             if (d.over != s) return;
             d.news();
         }
@@ -371,6 +374,7 @@ pub const Dock = struct {
     /// From now on that text shows, or (null) the conversation. The caller holds the lock.
     pub fn turnTo(d: *Dock, to: ?*Sheet) void {
         if (d.scr == null or d.over == to) return;
+        if (d.front()) |x| x.lit = null;
         d.over = to;
         const x = d.front().?;
         if (x.width != d.cols) x.resize(d.cols) catch {};
@@ -389,9 +393,21 @@ pub const Dock = struct {
         d.send();
     }
 
+    fn flows(d: *const Dock) bool {
+        return if (d.over) |s| s.scr.lit != null else if (d.scr) |*x| x.lit != null else false;
+    }
+
+    /// The letters of the model's words that are due.
+    fn flow(d: *Dock) void {
+        const x = d.front() orelse return;
+        if (x.lit == null or d.held) return;
+        x.light(d.stream.due(term.nowMs(), x.dark()));
+        d.stale = true;
+    }
+
     /// The text into `o`, where it changed.
     fn words(d: *Dock) void {
-        if (!d.stale or d.held) return;
+        if (!d.stale or d.held) return; // (`flow` has set it)
         d.stale = false;
         d.moved = false;
         d.drawn_at = term.nowMs();
@@ -440,7 +456,7 @@ pub const Dock = struct {
         if (d.stuck) return if (term.takes(d.fd, 0)) 0 else 500; // (all of it anew, once it takes something again)
         if (d.held) return null;
         const now = term.nowMs();
-        if (!d.stale) return if (d.still_till == 0) null else @intCast(std.math.clamp(d.still_till - now, 0, 1000));
+        if (!d.stale and !d.flows()) return if (d.still_till == 0) null else @intCast(std.math.clamp(d.still_till - now, 0, 1000));
         if (d.moved and !d.far) return 0;
         // (what comes a moment later, the line that says what goes on, is in the same picture)
         const left = if (d.far or !d.shared) d.drawn_at + pause - now else @max(d.drawn_at + pause_near, d.stale_at + 4) - now;
@@ -450,7 +466,7 @@ pub const Dock = struct {
 
     /// Text has come, and its picture is a moment away: whoever woke the box for it is early.
     pub fn soon(d: *const Dock) bool {
-        return d.stale and if (d.due()) |ms| ms > 0 else false;
+        return (d.stale or d.flows()) and if (d.due()) |ms| ms > 0 else false;
     }
 
     const pause = 33; // ms: 30 pictures a second are smooth, and a line can carry them;
@@ -502,6 +518,7 @@ pub const Dock = struct {
     pub fn scroll(d: *Dock, by: isize) void {
         const x = d.front() orelse return;
         // up from the newest: the empty rows under them go first
+        x.lit = null;
         const slack: isize = if (by < 0 and x.top == null and !x.low) @intCast(@min(d.was.free, x.base, @as(usize, @intCast(-by)))) else 0;
         x.base -= @intCast(slack);
         d.still_till = 0;
@@ -598,6 +615,7 @@ pub const Dock = struct {
         const from = d.o.items.len;
         const now = d.due() == 0;
         if (d.still_till > 0 and term.nowMs() >= d.still_till) d.still_till = 0;
+        if (now or all) d.flow();
         d.box(v);
         if (all or now) d.words();
         if (one) d.close(at, from, all);
@@ -1363,6 +1381,22 @@ test "chat dock: text and what goes on change in one picture, which the terminal
     const o = d.o.items;
     try std.testing.expect(std.mem.startsWith(u8, o, "\x1b[?2026h") and std.mem.endsWith(u8, o, "\x1b[?2026l") and std.mem.count(u8, o, "\x1b[?2026") == 2);
     try std.testing.expect(std.mem.indexOf(u8, o, "two") != null and std.mem.indexOf(u8, o, "Reading") != null);
+    // the model's words come up over the time they have; other text is there at once, and they with it
+    try d.w.writeAll("the words of a model" ++ screen.Screen.flowing);
+    try d.w.flush();
+    d.drawn_at = 0;
+    d.stale_at = 0;
+    const now = term.nowMs();
+    d.stream.at = now - 5000;
+    d.stream.till = now + 5000;
+    d.show(.{ .now = "Writing", .spin = "+" });
+    try std.testing.expect(std.mem.indexOf(u8, d.o.items, "the words") != null and std.mem.indexOf(u8, d.o.items, "model") == null and d.due() != null);
+    try d.w.writeAll("\n\nRan 1 command\n");
+    try d.w.flush();
+    d.drawn_at = 0;
+    d.stale_at = 0;
+    d.show(.{ .now = "Writing", .spin = "+" });
+    try std.testing.expect(std.mem.indexOf(u8, d.o.items, "model") != null and std.mem.indexOf(u8, d.o.items, "command") != null and d.due() == null);
 }
 
 test "chat dock: one row says the mode and who answers; what does not fit goes, the speed first, and the mode never" {

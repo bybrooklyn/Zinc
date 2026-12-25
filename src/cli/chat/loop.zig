@@ -715,9 +715,11 @@ const Composer = struct {
         return b.busy and (b.asked or b.turn_at != 0 or now - b.quiet > 300);
     }
 
-    /// ms between two pictures while nothing is typed and no words come. The bar moves in more of them.
+    /// ms between two pictures while nothing is typed and no words come. The light over the live line
+    /// and the bar need more of them than the figures.
     fn rhythm(b: *const Composer) i32 {
-        return if (b.far) 125 else if (b.glide.on) 40 else 80;
+        const lit = b.busy and b.panel == null and b.theme.full and b.theme.bg != null and !b.dock.mono;
+        return if (b.far) 125 else if (lit) 33 else if (b.glide.on) 40 else 80;
     }
 
     /// Nothing goes on that shows.

@@ -1313,6 +1313,7 @@ pub const Display = struct {
         }
         d.fit();
         try d.md.feed(b);
+        if (d.flows) try d.out.writeAll(Screen.flowing);
         try d.out.flush();
     }
 

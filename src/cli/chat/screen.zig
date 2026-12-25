@@ -76,6 +76,8 @@ pub const Screen = struct {
     /// not come down again when the box takes fewer rows; the text goes on into those.
     base: usize = 0,
     floor: usize = 0, // the same for a moment (dock.zig)
+    lit: ?usize = null, // the model's words come up letter by letter: so much of `b` shows (stream.zig)
+    cuts: usize = 0, // so often text before the end was changed
     mark: ?[2]Spot = null, // from where the button went down to where it is
     drawn: std.ArrayList(Shown) = .empty,
     high: usize = 0, // the window's rows when it was drawn (0: nothing of it stands)
@@ -87,6 +89,8 @@ pub const Screen = struct {
 
     /// Before a block, with its margin and its source, and alone behind it (render.zig).
     pub const block = "\x1b]z";
+    /// Behind text that came just now from the model: it need not show all at once.
+    pub const flowing = block ++ "f\x07";
 
     pub fn deinit(s: *Screen) void {
         for ([_]*std.ArrayList(u8){ &s.b, &s.style, &s.tmp }) |l| l.deinit(s.gpa);
@@ -104,6 +108,12 @@ pub const Screen = struct {
         const open_ = if (s.b.items.len > 0 and s.b.items[s.b.items.len - 1] != '\n') s.rows.getLastOrNull() else null;
         const line = if (open_) |r| r.line else s.b.items.len;
         s.from = line;
+        const old = s.lit orelse s.b.items.len;
+        const cuts = s.cuts;
+        s.lit = null;
+        defer if (std.mem.endsWith(u8, t, flowing) and s.top == null and cuts == s.cuts and old < s.b.items.len) {
+            s.lit = old;
+        };
         var i: usize = 0;
         while (i < t.len) {
             const j = i;
@@ -159,6 +169,7 @@ pub const Screen = struct {
             }
             return;
         }
+        if (std.mem.eql(u8, t, "f")) return;
         if (std.mem.startsWith(u8, t, "u;")) {
             s.anew = .{ .id = std.fmt.parseInt(u32, t[2..], 10) catch 0, .at = s.b.items.len };
             return;
@@ -214,6 +225,8 @@ pub const Screen = struct {
     fn swap(s: *Screen, i: usize, new: []const u8, keep: *?u32) !void {
         const x = &s.blocks.items[i];
         const was = x.to;
+        s.lit = null;
+        s.cuts += 1;
         try s.b.replaceRange(s.gpa, x.at, was - x.at, new);
         x.to = x.at + new.len;
         while (i + 1 < s.blocks.items.len and s.blocks.items[i + 1].at < was) s.gpa.free(s.blocks.orderedRemove(i + 1).src); // (what stood in it)
@@ -525,6 +538,8 @@ pub const Screen = struct {
         s.mark = null;
         s.base -|= n;
         s.floor = 0;
+        s.lit = null;
+        s.cuts += 1;
         s.at -= @intCast(n);
     }
 
@@ -539,6 +554,7 @@ pub const Screen = struct {
         } else null else null;
         s.base = 0;
         s.floor = 0;
+        s.lit = null;
         s.mark = null;
         s.forget();
     }
@@ -552,7 +568,42 @@ pub const Screen = struct {
     /// Rows, with an empty one behind them, also while the last line is still being written: what
     /// stands under the text does not move when that ends.
     pub fn total(s: *const Screen) usize {
-        return s.rows.items.len + 1;
+        return s.up() + 1;
+    }
+
+    /// The rows of which something shows.
+    fn up(s: *const Screen) usize {
+        var n = s.rows.items.len;
+        if (s.lit) |l| while (n > 0 and s.rows.items[n - 1].from >= l) {
+            n -= 1;
+        };
+        return n;
+    }
+
+    /// Letters that do not show yet.
+    pub fn dark(s: *const Screen) usize {
+        var n: usize = 0;
+        var i = s.lit orelse return 0;
+        const b = s.b.items;
+        while (i < b.len) i = if (b[i] == 0x1b) i + seq(b[i..]) else blk: {
+            n += @intFromBool(b[i] != '\n');
+            break :blk text.next(b, i);
+        };
+        return n;
+    }
+
+    /// `n` letters more, with what stands behind them and is none.
+    pub fn light(s: *Screen, n: usize) void {
+        var i = s.lit orelse return;
+        var k = n;
+        const b = s.b.items;
+        while (i < b.len) {
+            const none = b[i] == 0x1b or b[i] == '\n';
+            if (!none and k == 0) break;
+            k -= @intFromBool(!none);
+            i = if (b[i] == 0x1b) i + seq(b[i..]) else text.next(b, i);
+        }
+        s.lit = if (i < b.len) i else null;
     }
 
     /// The first row of a window of `h` rows that shows the newest.
@@ -600,10 +651,11 @@ pub const Screen = struct {
         }
         s.high = h;
         s.at = at;
+        const shown = s.up();
         for (d[0..h], 0..) |*x, y| {
             const i = at + @as(isize, @intCast(y));
             s.tmp.clearRetainingCapacity();
-            if (i >= 0 and i < s.rows.items.len) try s.put(@intCast(i));
+            if (i >= 0 and i < shown) try s.put(@intCast(i));
             if (x.known and std.mem.eql(u8, x.s.items, s.tmp.items)) continue;
             try pen.row(s.gpa, o, y + 1, if (x.known) x.s.items else null, s.tmp.items, s.width);
             std.mem.swap(std.ArrayList(u8), &x.s, &s.tmp);
@@ -615,6 +667,7 @@ pub const Screen = struct {
     fn put(s: *Screen, i: usize) !void {
         const r = s.rows.items[i];
         const b = s.b.items;
+        const to = @min(r.to, s.lit orelse r.to);
         const f = Flow.of(b[r.line..r.to]);
         const m = s.marked(i) orelse .{ 0, 0 };
         const lead = if (r.from == r.line) 0 else s.hangs(f);
@@ -636,9 +689,9 @@ pub const Screen = struct {
         col = lead;
         const own = if (r.from == r.line) f.own else 0;
         var on = false;
-        while (k < r.to) {
+        while (k < to) {
             const want = col >= m[0] and col < m[1] and col >= own;
-            const j = k + if (b[k] == 0x1b) seq(b[k..r.to]) else text.next(b, k) - k;
+            const j = k + if (b[k] == 0x1b) seq(b[k..to]) else text.next(b, k) - k;
             if (b[k] == 0x1b) {
                 try s.pass(b[k..j], col);
                 if (on) try s.tmp.appendSlice(s.gpa, theme.invert);
@@ -947,6 +1000,44 @@ test "screen: in a window of another size a chat looks as if it had been written
         try s.resize(w);
         try std.testing.expectEqualStrings(was, lineOf(&s));
     }
+}
+
+test "screen: words come up letter by letter, each where it will stay, and all of them once other text comes" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var s: Screen = .{ .gpa = std.testing.allocator, .width = 20 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    const T = struct {
+        fn see(x: *Screen, y: Allocator, i: usize) ![]const u8 {
+            var f: cells.Fake = try .init(y, x.width, 6);
+            var o: std.ArrayList(u8) = .empty;
+            defer o.deinit(std.testing.allocator);
+            var pen: cells.Pen = .{};
+            x.forget();
+            try x.draw(&o, &pen, 6);
+            try f.feed(o.items);
+            return f.line(i);
+        }
+    };
+    const eq = std.testing.expectEqualStrings;
+    try s.add("before\n", &past);
+    try s.add(try std.fmt.allocPrint(a, "{f}  the quick \x1b[1mbrown\x1b[0m foxes jump" ++ Screen.flowing, .{Flow{ .own = 2, .hang = 2, .most = 90 }}), &past);
+    try std.testing.expect(s.dark() == 28 and s.total() == 2);
+    s.light(7);
+    try eq("  the q", std.mem.trimEnd(u8, try T.see(&s, a, 1), " "));
+    s.light(9);
+    try eq("  the quick brow", std.mem.trimEnd(u8, try T.see(&s, a, 1), " "));
+    try std.testing.expect(s.total() == 3);
+    s.light(4); // the next word does not fit any more: its first letter stands in the row that it will be in
+    try eq("  the quick brown", std.mem.trimEnd(u8, try T.see(&s, a, 1), " "));
+    try eq("  fo", std.mem.trimEnd(u8, try T.see(&s, a, 2), " "));
+    try s.add(" over" ++ Screen.flowing, &past); // (nothing that is there goes)
+    try std.testing.expect(s.dark() == 13);
+    try s.add("\nand on\n", &past);
+    try std.testing.expect(s.lit == null and s.dark() == 0);
+    try eq("  foxes jump over", std.mem.trimEnd(u8, try T.see(&s, a, 2), " "));
 }
 
 test "screen: a step opens where it stands, folds again, and the rows over it stay" {

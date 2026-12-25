@@ -401,6 +401,10 @@ terminal's process, not in the server.
   screen.zig). What the user opened, a menu or a list of models, gives its place back. The rows for the
   thinking are all there from its first one, and a menu keeps its height while one types in it. The box and
   the text are drawn by one thread, in one picture that the terminal shows once it is whole.
+- **The model's words flow** (stream.zig). They come in bursts, several tokens at once from a model that
+  guesses ahead, whole lines from some providers. The letters of a burst come up over the time until the next
+  one, 60 pictures a second, about 100 ms behind the model at most, each where it will stay; all of them at
+  once when the answer ends or another step begins. The light over the live line has 30 pictures a second.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.
