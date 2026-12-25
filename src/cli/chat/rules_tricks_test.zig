@@ -1,0 +1,30 @@
+//! Commands that look as if they only read, and do something else outside the sandbox. None of
+//! them may run without a look; what stands beside them shows what still does.
+const std = @import("std");
+const Rig = @import("rules_test.zig").Rig;
+const rules = @import("rules.zig");
+const testing = std.testing;
+const io = testing.io;
+
+const run = "run";
+const judge = "judge";
+const ask = "ask";
+
+/// `@HOME` in a command is the made-up home. How many had another verdict than `want`.
+fn all(g: *Rig, want: []const u8, list: []const []const u8) !usize {
+    const a = g.ar.allocator();
+    const l = try a.alloc([]const u8, list.len);
+    for (list, l) |x, *y| y.* = try std.mem.replaceOwned(u8, a, x, "@HOME", g.at.home);
+    return g.all(true, want, l);
+}
+
+test "tricks: a file of the project with the name of env, cd or timeout is a program like any other" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    for ([_][]const u8{ "h/p/env", "h/p/cd", "h/p/bash" }) |f| try g.tmp.dir.writeFile(io, .{ .sub_path = f, .data = "x" });
+    const bad = try all(&g, judge, &.{ "./env ls", "./cd src", "@HOME/p/env cat run.sh", "../p/env ls", "./bash -c ls", "src/../env NO_COLOR=1 ls", "/tmp/timeout 5 ls", "./command -v ls", "timeout 5 ./env ls" }) +
+        try all(&g, ask, &.{ "./env sudo ls", "./bash -c 'git push -f'" }) +
+        try all(&g, run, &.{ "/usr/bin/env ls", "/bin/bash -c ls", "/usr/bin/timeout 5 ls", "cd src" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
