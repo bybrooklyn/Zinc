@@ -1291,7 +1291,7 @@ const Composer = struct {
             .press => try b.click(m.y - h, m.x),
             .up, .down => {
                 const by: isize = if (m.what == .up) -1 else 1;
-                if (b.asking()) return b.panel.?.turn(by);
+                if (b.asking()) return if (term.nowMs() > b.stood + 400) b.panel.?.turn(by); // (a trackpad goes on by itself for a while)
                 if (b.menu.open()) return b.menu.turn(by);
             },
             else => {},

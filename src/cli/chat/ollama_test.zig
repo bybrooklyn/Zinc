@@ -65,6 +65,21 @@ test "ollama: what runs in its cloud stands apart, is asked about once, and gets
     try t.expectEqualStrings("mine:latest", s.w.helps().?.model.id);
 }
 
+test "ollama: the mark stands at the model that answers from the first moment, also while Ollama is slow, or gone" {
+    if (win) return error.SkipZigTest;
+    for ([_]bool{ true, false }) |slow| {
+        var s: Two = undefined;
+        try s.init(&.{}, if (slow) &.{.{ .hang = true, .stays = true }} else &.{.{ .status = "500 No", .stays = true }});
+        defer s.deinit();
+        try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1"), .passes = true });
+        _ = try s.w.s.use("ollama", .{ .id = "gemma4:31b" });
+        try s.w.use(&s.g.r, "ollama/gemma4:31b");
+        s.slow = slow;
+        try t.expect(try s.g.c.line("/model"));
+        try has(s.asked.items, if (slow) "›   gemma4:31b                     answers now" else "›   Ollama                         does not answer");
+    }
+}
+
 test "ollama: a model that was picked before Zinc knew where it runs gets nothing until the user says yes" {
     if (win) return error.SkipZigTest;
     for ([_][]const u8{ "mine:latest", "glm-5.2:cloud" }) |id| {

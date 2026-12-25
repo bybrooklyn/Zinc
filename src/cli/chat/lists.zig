@@ -176,6 +176,10 @@ pub fn groups(w: *Who, a: Allocator, new: []const u8) ![]Group {
                 for (w.s.d.used) |u| if (std.mem.eql(u8, u.provider, p.id)) try l.append(a, u.model);
                 g.models = l.items;
             }
+            // (who answers has its row at once, and the mark can stand there from the beginning)
+            if (g.models.len == 0 and g.state != .failed) if (w.now.load(.acquire)) |c| if (std.mem.eql(u8, c.entry.id, p.id)) {
+                g.models = try a.dupe(Model, &.{c.model});
+            };
         }
         try split(a, &out, &e, g);
     }

@@ -181,6 +181,7 @@ const Sheet = struct {
         }, .own);
         s.at = 1;
         for (gs) |*g| if (g.local) {
+            if (g.models.len == 0 and g.state != .asked and now != null and std.mem.eql(u8, now.?.entry.id, g.id)) s.at = s.rows.items.len;
             if (g.models.len == 0 and g.state != .asked) try s.add(.{ .name = g.name, .note = "does not answer", .from = "On this computer" }, .{ .provider = g.id });
             try s.models(g, now, false);
         };
