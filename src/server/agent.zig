@@ -4,6 +4,7 @@ const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const http = @import("http.zig");
 const reqlog = @import("reqlog.zig");
+const fallbacks = @import("fallbacks.zig");
 const ctx_limit = @import("ctx_limit.zig");
 const grammar_req = @import("../tok/grammar_req.zig");
 const stream_decoder = @import("../tok/stream_decoder.zig");
@@ -786,12 +787,12 @@ pub fn serve(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, 
     (if (stream) out.end(&o) else out.reply(&o)) catch {};
 }
 
-const Timings = struct { prompt_n: usize = 0, cache_n: usize = 0, prompt_ms: f64 = 0, predicted_n: usize = 0, predicted_ms: f64 = 0, ttft_ms: ?f64 = null };
+const Timings = struct { prompt_n: usize = 0, cache_n: usize = 0, prompt_ms: f64 = 0, predicted_n: usize = 0, predicted_ms: f64 = 0, ttft_ms: ?f64 = null, fallbacks: fallbacks.Json(.names) = .{ .set = .{} } };
 
 /// The turn's figures in llama.cpp's shape: prefill and decode over all steps; cache_n is
 /// what the first step reused (later steps reuse everything by construction).
 fn timingsOf(r: *const loop.Outcome) Timings {
-    var t: Timings = .{};
+    var t: Timings = .{ .fallbacks = .{ .set = fallbacks.ofReply() } };
     for (r.gens, 0..) |g, i| {
         if (i == 0) t.cache_n = g.reused;
         if (i == 0) if (g.ttft_ns) |ns| {
