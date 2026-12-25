@@ -91,7 +91,7 @@ pub const Web = struct {
         for (r.sources) |x| {
             _ = @atomicRmw(usize, &w.sources, .Max, x.n, .monotonic); // (a subagent's reply counts on it meanwhile)
             try w.pages.put(x.n, x.title, x.url);
-            if (search) hosts.found(here, x.url);
+            if (search) hosts.found(here, x.url) else if (r.ok) if (k.pages) |p| try p.opened(x.title, x.url);
         }
         if (!search) {
             hosts.visited(here, what);

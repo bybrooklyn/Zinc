@@ -394,13 +394,12 @@ pub const Display = struct {
         if (d.flows) try d.out.writeAll(Screen.block ++ "\x07");
     }
 
-    /// Of "The subagent stopped: No connection to a.org could be made (its certificate). It was asked
-    /// twice." what fits into a line: "No connection to a.org could be made".
+    /// Of "It was cut off before its report: No connection to a.org could be made (its certificate). To let it
+    /// finish ..." what fits into a line: "No connection to a.org could be made".
     fn whyShort(s_: []const u8) []const u8 {
         var s = std.mem.trim(u8, s_[0 .. std.mem.indexOfScalar(u8, s_, '\n') orelse s_.len], " ");
-        for ([_][]const u8{ "The subagent stopped: ", "The subagent was ", "The subagent " }) |lead| if (std.mem.startsWith(u8, s, lead)) {
-            s = s[lead.len..];
-        };
+        const lead = @import("mates.zig").cut_off;
+        if (std.mem.startsWith(u8, s, lead)) s = s[lead.len..];
         for ([_][]const u8{ ". ", " (" }) |x| s = s[0 .. std.mem.indexOf(u8, s, x) orelse s.len];
         return std.mem.trimEnd(u8, s, ". ");
     }
@@ -408,7 +407,8 @@ pub const Display = struct {
     fn titleOf(args: std.json.Value, sum: []const u8) []const u8 {
         if (args == .object) if (args.object.get("title")) |t| if (t == .string and t.string.len > 0) return t.string;
         const from = std.mem.indexOf(u8, sum, ": ") orelse return "a subagent"; // "Subagent: Audit codecs, 3 steps"
-        return sum[from + 2 .. std.mem.lastIndexOf(u8, sum, ", ") orelse sum.len];
+        const end_ = std.mem.lastIndexOf(u8, sum, ", $") orelse sum.len; // (where it cost something)
+        return sum[from + 2 .. std.mem.lastIndexOf(u8, sum[0..end_], ", ") orelse end_];
     }
 
     /// What nothing may fold away stands right under the line.
@@ -1854,7 +1854,7 @@ test "a subagent leaves one line, at once when it is over, and a click opens its
     defer d.deinit();
     d.docked = true;
     d.crew.gpa = a;
-    try std.testing.expectEqualStrings("stuck on the same call", Display.whyShort("The subagent was stuck on the same call.\nmore"));
+    try std.testing.expectEqualStrings("it was stuck on the same call", Display.whyShort(@import("mates.zig").cut_off ++ "it was stuck on the same call. To let it finish\nmore"));
     d.crew.start();
     var two: [2]?*@import("crew.zig").One = undefined;
     for (&two, [_][]const u8{ "Audit codecs", "Audit minis" }) |*x, n| {
@@ -1862,7 +1862,7 @@ test "a subagent leaves one line, at once when it is over, and a click opens its
         d.crew.begin(x.*);
     }
     d.subOver(two[0], true, "All good.");
-    d.subOver(two[1], false, "The subagent stopped: No connection to a.org could be made (its certificate). It was asked twice.");
+    d.subOver(two[1], false, @import("mates.zig").cut_off ++ "No connection to a.org could be made (its certificate). To let it finish call task.");
     d.crew.over();
     const seen = try a.dupe(u8, out.written());
     defer a.free(seen);

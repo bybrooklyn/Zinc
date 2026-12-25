@@ -6,6 +6,7 @@ const convo = @import("convo.zig");
 const Project = @import("../../tools/project.zig").Project;
 const Coder = @import("coder.zig").Coder;
 const Pages = @import("pages.zig").Pages;
+const Room = @import("ground.zig").Room;
 const As = @import("sub_model.zig").As;
 const text = @import("text.zig");
 const Allocator = std.mem.Allocator;
@@ -68,12 +69,30 @@ pub const Mates = struct {
 pub const Files = struct {
     gpa: Allocator,
     all: std.ArrayList(One) = .empty,
+    // on a ground (ground.zig): where its "cd" led, and the projects whose rules are not read on the other side
+    now: ?*Room = null,
+    lost: bool = false,
+    told: std.ArrayList(*Room) = .empty,
 
     const One = struct { p: *Project, v: Project.View = .{}, in: bool = false, steps: usize = 0 };
 
     pub fn deinit(f: *Files) void {
         for (f.all.items) |*x| x.v.deinit(f.gpa);
         f.all.deinit(f.gpa);
+        f.told.deinit(f.gpa);
+    }
+
+    /// What it knows of the ground for what the chat knows, or back.
+    fn turn(f: *Files, k: *const Coder) !void {
+        const g = k.ground orelse return;
+        std.mem.swap(?*Room, &f.now, &g.now);
+        std.mem.swap(bool, &f.lost, &g.lost);
+        for (g.rooms.items) |r| {
+            const at = std.mem.indexOfScalar(*Room, f.told.items, r);
+            if ((at != null) == r.told) continue;
+            if (at) |i| _ = f.told.swapRemove(i) else try f.told.append(f.gpa, r);
+            r.told = !r.told;
+        }
     }
 
     fn of(f: *Files, p: *Project) !*One {
@@ -84,7 +103,9 @@ pub const Files = struct {
 
     /// A call of its begins.
     pub fn enter(f: *Files, k: *const Coder, a: Allocator) !void {
+        try f.turn(k);
         for (try k.parts(a)) |x| {
+            if (x.notes) continue; // (it changes none)
             const o = try f.of(x.p);
             x.p.swap(&o.v);
             o.in = true;
@@ -94,7 +115,9 @@ pub const Files = struct {
 
     /// It is over; the files it changed go into `changed`, once each.
     pub fn leave(f: *Files, k: *const Coder, a: Allocator, changed: *std.ArrayList([]const u8), keep: Allocator) !void {
+        try f.turn(k);
         for (try k.parts(a)) |x| {
+            if (x.notes) continue;
             const o = try f.of(x.p); // (a project that was opened meanwhile is its own from here on)
             const from = if (o.in) o.steps else 0;
             x.p.swap(&o.v);
@@ -110,11 +133,14 @@ pub const Files = struct {
     }
 };
 
+/// Before the reason (display.zig takes that from behind it).
+pub const cut_off = "It was cut off before its report: ";
+
 /// What one that was cut off leaves: what it did, and what it wrote on the way.
 pub fn unfinished(a: Allocator, msgs: []const convo.Msg, id: u32, why: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     // (first of all: at the end of the rest a model read over it, and sent out a new one)
-    try out.print(a, "It was cut off before its report: {s} To let it finish call task with go_on {d}, not a new one: it still knows all that it read.", .{ why, id });
+    try out.print(a, cut_off ++ "{s} To let it finish call task with go_on {d}, not a new one: it still knows all that it read.", .{ why, id });
     var did: std.ArrayList(u8) = .empty;
     var more: usize = 0;
     next: for (msgs, 0..) |*m, i| {
@@ -164,4 +190,26 @@ test "mates: one that was cut off leaves its steps and its words, or its last th
     );
     try t.expect(std.mem.indexOf(u8, try unfinished(a, l[0..1], 3, "x"), "Until then") == null);
     try t.expectEqualStrings("two", end("one\ntwo", 5));
+}
+
+test "mates: each has its own place on a ground, and its own rules read there" {
+    const t = std.testing;
+    const ground = @import("ground.zig");
+    var g: ground.Ground = .init(t.allocator, "/h", .{ .ground = true });
+    defer g.rooms.deinit(t.allocator);
+    var one: Room = .{ .project = undefined };
+    var two: Room = .{ .project = undefined, .told = true };
+    try g.rooms.appendSlice(t.allocator, &.{ &one, &two });
+    g.now = &two;
+    var k: Coder = .{ .project = undefined, .ground = &g };
+    var f: Files = .{ .gpa = t.allocator };
+    defer f.deinit();
+    try f.turn(&k); // it begins: at the top, and has read nothing
+    try t.expect(g.now == null and !one.told and !two.told);
+    g.now = &one;
+    one.told = true;
+    try f.turn(&k); // the chat is where it was
+    try t.expect(g.now == &two and !one.told and two.told);
+    try f.turn(&k); // and so is this one
+    try t.expect(g.now == &one and one.told and !two.told);
 }

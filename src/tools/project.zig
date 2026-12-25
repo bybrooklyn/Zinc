@@ -36,6 +36,7 @@ pub const Project = struct {
     name: []const u8 = "", // what the model calls the file it reads, when that is not its path in here
     own_check: bool = true, // after a change, by diagnose.zig; false: chat/check.zig does it
     mine: bool = false, // the sandbox's /tmp: no file in it is the user's
+    writing: bool = false, // a command that may change files runs (chat/apart.zig)
     runner: ?*const diagnose.Runner = null, // for tests: in place of the checkers
     undo: undo_zig.Undo,
 

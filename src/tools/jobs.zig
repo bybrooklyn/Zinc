@@ -121,6 +121,7 @@ pub const Jobs = struct {
     before: std.atomic.Value(u32) = .init(0), // up to this one an earlier chat began them: this one's model hears nothing of them
     key: Flag = .init(false), // Ctrl+B
     waits: Flag = .init(false), // a command is waited for now: the key has something to do
+    waiting: std.atomic.Value(u32) = .init(0), // so many are: subagents' commands run side by side
 
     pub fn lock(s: *Jobs) void {
         while (!s.busy.tryLock()) std.atomic.spinLoopHint();
@@ -176,8 +177,9 @@ pub const Jobs = struct {
     /// Until it ends (true: read `got`, then `drop` it) or goes to the background (false).
     pub fn wait(s: *Jobs, j: *Job, w: Wait) !bool {
         if (w.leave != null) s.key.store(false, .release); // pressed before this one
+        if (w.leave != null) _ = s.waiting.fetchAdd(1, .acq_rel);
         s.waits.store(w.leave != null, .release);
-        defer s.waits.store(false, .release);
+        defer s.waits.store(w.leave != null and s.waiting.fetchSub(1, .acq_rel) > 1, .release);
         var end = clock(s.io) + @as(i64, w.limit_s) * 1000;
         var was = clock(s.io);
         while (!j.done.load(.acquire)) {

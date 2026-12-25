@@ -1038,7 +1038,11 @@ the same tools, which starts with nothing but its task. Only its report comes ba
   Qwen4's share one card with it. A provider's work side by side, up to five; Qwen4's two at a time.
 - **The report** is short: the answer first, a line for each finding with file:line, what was not checked. Pages
   of the web stand in it as links. A number like [32] of a list that only the subagent saw becomes the link, too.
-  Under it stand its number, its cost and the files it changed.
+  Under it stand the pages it read and did not name, its number, its cost and the files it changed.
+- **At the same time** (`apart.zig`): they share the project, so what touches it takes turns. A call that waits
+  (a command that runs, a search, a page, your answer) stands aside meanwhile, and the others work. Two commands
+  that may change files run one after the other in one project, and the second waits while you are asked about the
+  first: /undo could not tell else what is whose. You are asked one question at a time. In the home folder each has its own `cd`, and reads the rules of a project itself.
 - **One that is cut off** (the connection, a limit, Esc, no steps left) gives what it has: its steps, what it
   wrote on the way, or else its last thoughts. After a line that stayed broken for all of a request's own tries it
   waits 15 seconds and tries once more. With `go_on` and its number the model lets the same one finish, or

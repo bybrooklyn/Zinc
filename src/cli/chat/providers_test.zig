@@ -186,7 +186,6 @@ test "/config: who helps Qwen when it gets stuck" {
     try t.expect(try s.g.c.line("/config"));
     try t.expect(std.mem.indexOf(u8, s.asked.items, "stuck") == null);
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
-    const down = "\x1b[B";
     const row = comptime blk: { // the first behind the settings themselves
         var keys: []const u8 = "";
         for (0..9 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos))) |_| keys = keys ++ "\x1b[B";
