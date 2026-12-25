@@ -95,6 +95,7 @@ pub var pause_ms: i64 = 1000; // a second of waiting; tests shorten it
 const tries = 6; // of a provider that is busy
 const cuts = 2; // that often it is asked again after it broke off; once on this computer
 const patience = 300; // seconds without a way to it, before a task ends for that: the Wi-Fi changes, a train is in a tunnel
+pub var silent_ms: i64 = 3000; // then the user reads who is waited for; tests shorten it
 pub var beat_ms: i64 = 90_000; // of a provider whose streams are never silent (table.Entry.beats); tests shorten it
 const longest_wait = 120; // seconds; a limit for hours is told, not waited for
 
@@ -130,6 +131,17 @@ pub const Conn = struct {
             @constCast(&c.looked).store(if (out) 2 else 1, .release);
         }
         if (c.far()) return said.set(.model, "{s} runs at {s}, not on this computer. Pick it in /model to let it have this chat.", .{ c.model.label(), c.runner() });
+    }
+
+    /// A program on this computer passes it on.
+    fn passed(c: *const Conn) bool {
+        return !c.distant() and c.far();
+    }
+
+    /// Who is waited for.
+    fn speaker(c: *const Conn) []const u8 {
+        const h = ollama.passed(&c.entry, &c.model);
+        return if (!c.passed()) c.entry.name else if (h.len > 0) ollama.cloud(h) else "Ollama Cloud";
     }
 
     /// Who really runs it.
@@ -203,13 +215,15 @@ pub const Conn = struct {
             r.g.ev = r.ev.allocator();
             r.g.raw = c.entry.format == .chat; // (as far as one can tell: some send a summary here, too)
             const sent: Sent = .{ .a = a, .want = &want };
+            var silence: Silence = .{ .c = c, .sink = sink, .t0 = wire.ms(c.io) };
+            r.heard = &silence.over;
             const res = c.wire.go(a, .{
                 .url = try std.mem.concat(a, u8, &.{ c.entry.url, switch (c.entry.format) {
                     inline else => |f| Form(f).path,
                 } }),
                 .headers = try headers(a, &c.entry, key),
                 .fill = .{ .ctx = &sent, .f = Sent.fill },
-                .stop = stop,
+                .stop = .{ .ctx = &silence, .f = Silence.stop },
                 .beat_ms = if (c.entry.beats) beat_ms else 0,
                 .quiet_ms = if (c.entry.beats) 300_000 else 600_000,
                 .far = c.distant(),
@@ -229,6 +243,8 @@ pub const Conn = struct {
                 error.BadAddress => return said.set(.line, "{s} is not an address.", .{c.entry.url}),
                 else => return e,
             }
+            const special = if (c.passed()) ollama.trouble(&f) else null;
+            if (special) |x| f.kind = x[0];
             // it said no, or gave up on the way
             if (r.g.begun()) r.g.use.out = @max(r.g.use.out, r.g.wrote()); // (it counts what it wrote at the end only, and takes money for all of it)
             if (!c.entry.plan) said.cost += c.model.cost(r.g.use);
@@ -250,7 +266,7 @@ pub const Conn = struct {
             const n = if (broken) &cut else if (line) &lost else &busy;
             const s = f.wait_s orelse if (broken) @as(u64, 1) + 2 * n.* else if (line) ([_]u64{ 2, 4, 8, 15 })[@min(n.*, 3)] else ([_]u64{ 2, 5, 10, 20, 30, 30 })[@min(n.*, 5)];
             gone = if (line) gone + s + @as(u64, @intCast(@max(0, @divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - t0, std.time.ns_per_s)))) else 0;
-            const most: usize = if (line and c.distant()) (if (gone <= patience) n.* + 1 else 0) else if (broken or line) (if (c.far()) cuts else 1) else tries - 1;
+            const most: usize = if (line and (c.distant() or special != null)) (if (gone <= patience) n.* + 1 else 0) else if (broken or line) (if (c.far()) cuts else 1) else tries - 1;
             if (f.kind.passes() and !f.final and n.* < most and s <= longest_wait and (!begun or sink.again != null)) {
                 n.* += 1;
                 if (begun) try sink.again.?(sink.ctx, turn.broke);
@@ -326,17 +342,18 @@ pub const Conn = struct {
 
     /// Seconds, told in the live line, until the user breaks in.
     fn wait(c: *const Conn, a: Allocator, sink: turn.Sink, why: []const u8, s: u64) !void {
-        if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "{s} {s}. Trying again in {d} s", .{ c.entry.name, why, s }));
+        if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "{s} {s}. Trying again in {d} s", .{ c.speaker(), why, s }));
         const end = wire.ms(c.io) + @as(i64, @intCast(s)) * pause_ms;
         while (wire.ms(c.io) < end) {
             if (sink.stop(sink.ctx)) return error.Interrupted;
             std.Io.sleep(c.io, .fromMilliseconds(@min(50, @max(1, end - wire.ms(c.io)))), .awake) catch return error.Interrupted;
         }
+        if (sink.waits) |f| f(sink.ctx, c.speaker());
     }
 
     /// What the user reads of it, and what they can do.
     fn tell(c: *const Conn, a: Allocator, said: *Said, f: Fault, key: []const u8, begun: bool, hold: *const Hold, asked: usize) error{ Server, OutOfMemory } {
-        const who = c.entry.name;
+        const who = c.speaker();
         const what = c.model.label();
         const credit = if (c.entry.credit.len > 0) c.entry.credit else table.host(c.entry.url);
         said.begun = begun;
@@ -354,6 +371,10 @@ pub const Conn = struct {
         } else if (f.word.len > 0 and f.kind != .refused) {
             said.m = Said.put(&said.own, "{s} calls it \"{s}\".", .{ speaks, f.word });
         }
+        if (c.passed() and !begun) if (ollama.trouble(&f)) |x| {
+            if (x[0] == .key) said.m = 0; // (its own word is "unauthorized")
+            return said.set(x[0], "{s}", .{x[1]});
+        };
         switch (f.kind) {
             .refused => {
                 if (short.len == 0) said.m = if (f.why.len > 0) Said.put(&said.own, "The reason {s} gives: {s}.", .{ speaks, try std.mem.replaceOwned(u8, a, f.why, "_", " ") }) else Said.put(&said.own, "{s} gives no reason.", .{speaks});
@@ -451,8 +472,25 @@ const Sent = struct {
 };
 
 /// The answer to one request on its way through its format.
+/// A reply of which nothing comes: after some seconds the user reads who is waited for. It looks
+/// where the request looks for the user's Esc.
+const Silence = struct {
+    c: *const Conn,
+    sink: turn.Sink,
+    t0: i64,
+    over: std.atomic.Value(bool) = .init(false),
+    told: std.atomic.Value(bool) = .init(false),
+
+    fn stop(ctx: *anyopaque) bool {
+        const s: *Silence = @ptrCast(@alignCast(ctx));
+        if (s.sink.waits) |f| if (!s.over.load(.acquire) and wire.ms(s.c.io) - s.t0 > silent_ms and !s.told.swap(true, .acq_rel)) f(s.sink.ctx, s.c.speaker());
+        return s.sink.stop(s.sink.ctx);
+    }
+};
+
 const Run = struct {
     a: Allocator,
+    heard: ?*std.atomic.Value(bool) = null,
     io: std.Io,
     g: Got,
     ev: std.heap.ArenaAllocator = undefined, // one event's
@@ -486,6 +524,7 @@ const Run = struct {
 
     pub fn event(r: *Run, d: []const u8) !bool {
         r.streamed = true;
+        if (r.heard) |x| x.store(true, .release);
         defer _ = r.ev.reset(.retain_capacity);
         const end = switch (r.read) {
             inline else => |*x| try x.event(&r.g, d),

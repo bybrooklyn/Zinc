@@ -112,12 +112,18 @@ pub const Screen = struct {
     think: std.ArrayList(u8) = .empty,
     said: std.ArrayList(u8) = .empty,
     voids: usize = 0, // how often what came was taken back
+    who: [64]u8 = undefined, // who was waited for, as the watchdog's thread said it
+    who_n: std.atomic.Value(usize) = .init(0),
     wrote: std.atomic.Value(usize) = .init(0), // tokens, as they are told on the way
     stop_at: usize = std.math.maxInt(usize),
     stopped: std.atomic.Value(bool) = .init(false),
 
     pub fn sink(s: *Screen) @import("../chat/turn.zig").Sink {
-        return .{ .ctx = s, .thinking = onThink, .text = onText, .stop = onStop, .tool_start = onStart, .again = onAgain, .wrote = onWrote };
+        return .{ .ctx = s, .thinking = onThink, .text = onText, .stop = onStop, .tool_start = onStart, .again = onAgain, .wrote = onWrote, .waits = onWaits };
+    }
+    fn onWaits(ctx: *anyopaque, name: []const u8) void {
+        @memcpy(of(ctx).who[0..name.len], name);
+        of(ctx).who_n.store(name.len, .release);
     }
     fn onWrote(ctx: *anyopaque, n: usize) void {
         of(ctx).wrote.store(n, .release);

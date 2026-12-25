@@ -9,6 +9,8 @@ const got = @import("got.zig");
 const table = @import("table.zig");
 const wire = @import("wire.zig");
 const Model = @import("model.zig").Model;
+const Fault = @import("fault.zig").Fault;
+const Kind = @import("fault.zig").Kind;
 
 const home = "ollama.com";
 
@@ -47,6 +49,17 @@ pub fn who(host: []const u8) []const u8 {
 /// The name of a group of such models.
 pub fn cloud(host: []const u8) []const u8 {
     return if (eql(u8, host, home)) "Ollama Cloud" else host;
+}
+
+/// What its local server answers for a model of the cloud, where the status alone would mislead
+/// (its document "Errors", and server/cloud_proxy.go): what is wrong, and what the user can do.
+pub fn trouble(f: *const Fault) ?struct { Kind, []const u8 } {
+    if (f.status == 401) return .{ .key, "Ollama wants you to sign in for its cloud models: run ollama signin in a terminal, then /retry." };
+    if (f.status == 403 and std.ascii.findIgnoreCase(f.say, "disabled") != null) return .{ .key, "Ollama's cloud is turned off in the settings of Ollama on this computer. /model picks another model." };
+    if (f.status == 403) return .{ .key, "Ollama does not let your account use this model. /model picks another one." };
+    if (f.status == 402 or (f.status == 429 and std.ascii.findIgnoreCase(f.say, "usage") != null)) return .{ .credit, "Your Ollama account does not have this model, or its limit is reached. /model picks another one, your plan is here: https://ollama.com/settings" };
+    if (f.status == 502) return .{ .line, "Ollama does not reach its cloud. Is there a network? /retry asks again." };
+    return null;
 }
 
 /// The list again, with where each of them runs.

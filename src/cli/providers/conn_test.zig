@@ -264,6 +264,63 @@ test "in the middle of a beta: an account that may not use it is asked without, 
     for (seen[1..]) |x| try t.expect(std.mem.indexOf(u8, x.head, "anthropic-beta") == null and std.mem.indexOf(u8, x.body, "\"summarized\"") != null);
 }
 
+test "ollama: what its server answers for a model of the cloud, in words that say what to do" {
+    const E = struct { []const u8, []const u8, []const u8, usize }; // status, body, what the user reads, how often it is asked
+    for ([_]E{
+        .{ "401 Unauthorized", "{\"error\":\"unauthorized\",\"signin_url\":\"https://ollama.com/connect?name=x&key=y\"}", "Ollama wants you to sign in for its cloud models: run ollama signin in a terminal, then /retry.", 1 },
+        .{ "403 Forbidden", "{\"error\":\"ollama cloud is disabled: remote model is unavailable\"}", "Ollama's cloud is turned off in the settings of Ollama on this computer.", 1 },
+        .{ "402 Payment Required", "{\"error\":{\"message\":\"this model requires a subscription\"}}", "does not have this model, or its limit is reached. /model picks another one, your plan is here: https://ollama.com/settings Ollama Cloud says: this model requires a subscription", 1 },
+        .{ "429 Too Many Requests", "{\"error\":{\"message\":\"you have reached your weekly usage limit\"}}", "or its limit is reached.", 1 },
+        .{ "503 Service Unavailable", "{\"error\":{\"message\":\"busy\"}}", "Ollama Cloud is overloaded or down", 6 },
+        .{ "404 Not Found", "{\"error\":{\"message\":\"model not found\",\"type\":\"not_found_error\"}}", "Ollama Cloud has no Model M", 1 },
+    }) |x| {
+        var s: Set = undefined;
+        try s.init(&.{.{ .status = x[0], .body = x[1], .kind = "application/json", .stays = true }});
+        defer s.deinit();
+        s.c.entry.id = "ollama";
+        s.c.entry.name = "Ollama";
+        s.c.model.host = "ollama.com";
+        s.c.key = "";
+        s.c.allowed = true;
+        try s.fails(x[2]);
+        try t.expectEqual(x[3], s.f.seen.items.len);
+    }
+    // its server is there and does not reach the cloud: like a network that is away
+    var s: Set = undefined;
+    try s.init(&.{ .{ .status = "502 Bad Gateway", .body = "{\"error\":\"dial tcp: lookup ollama.com: no such host\"}" }, .{ .body = hello } });
+    defer s.deinit();
+    s.c.entry.id = "ollama";
+    s.c.model.host = "ollama.com";
+    s.c.allowed = true;
+    var r = try s.reply();
+    r.deinit(t.allocator);
+    try t.expectEqualStrings("Ollama Cloud does not answer. Trying again in 2 s\n", s.screen.said.items);
+}
+
+test "a reply of which nothing comes says who is waited for, and one that comes does not" {
+    conn.silent_ms = 60;
+    defer conn.silent_ms = 3000;
+    for ([_]bool{ true, false }) |mute| {
+        var s: Set = undefined;
+        try s.init(&.{if (mute) .{ .hang = true } else .{ .body = hello }});
+        defer s.deinit();
+        const Stops = struct {
+            fn soon(x: *Set) void {
+                for (0..400) |_| {
+                    if (x.screen.who_n.load(.acquire) > 0) break;
+                    fake.nap(5);
+                }
+                x.screen.stopped.store(true, .release);
+            }
+        };
+        const th = if (mute) try std.Thread.spawn(.{}, Stops.soon, .{&s}) else null;
+        var r = try s.reply();
+        if (th) |x| x.join();
+        r.deinit(t.allocator);
+        try t.expectEqualStrings(if (mute) "Xprov" else "", s.screen.who[0..s.screen.who_n.load(.acquire)]);
+    }
+}
+
 test "a refusal is asked once, its calls do not run, and what it cost is counted" {
     inline for (.{ Format.chat, Format.messages, Format.responses }) |f| {
         const end = switch (f) {

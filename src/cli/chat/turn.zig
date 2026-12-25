@@ -38,6 +38,8 @@ pub const Sink = struct {
     writing: ?*const fn (*anyopaque, []const u8, []const u8, usize, usize) void = null,
     /// tokens this reply has so far, as well as they are known: a provider's events are no tokens
     wrote: ?*const fn (*anyopaque, usize) void = null,
+    /// nothing has come of the reply for some seconds: who is waited for (from another thread)
+    waits: ?*const fn (*anyopaque, []const u8) void = null,
     /// a tool call started (remote `tool_start`): display shows it in the live line.
     tool_start: ?*const fn (*anyopaque, []const u8) anyerror!void = null,
     /// a finished remote tool call (`tool_end`): display prints the one-line summary

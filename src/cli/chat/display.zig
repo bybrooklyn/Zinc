@@ -550,7 +550,7 @@ pub const Display = struct {
     }
 
     pub fn sink(d: *Display) Sink {
-        return .{ .ctx = d, .thinking = onThinking, .text = onText, .stop = onStop, .again = onAgain, .progress = onProgress, .writing = onWriting, .wrote = onWrote, .tool_start = onToolStart, .tool_all = onToolAll, .pictures = onPictures, .diff = onDiff, .tool = onTool, .approve = if (d.ask != null or d.panel != null) onApproveDecision else null, .questions = if (d.panel != null) onQuestions else null };
+        return .{ .ctx = d, .thinking = onThinking, .text = onText, .stop = onStop, .again = onAgain, .progress = onProgress, .writing = onWriting, .wrote = onWrote, .waits = onWaits, .tool_start = onToolStart, .tool_all = onToolAll, .pictures = onPictures, .diff = onDiff, .tool = onTool, .approve = if (d.ask != null or d.panel != null) onApproveDecision else null, .questions = if (d.panel != null) onQuestions else null };
     }
 
     /// The answer above is not finished, and comes once more from its beginning.
@@ -1150,6 +1150,16 @@ pub const Display = struct {
         defer d.lock.unlock(d.io);
         d.st.done = done;
         d.st.total = total;
+    }
+
+    fn onWaits(ctx: *anyopaque, who: []const u8) void {
+        const d = cast(ctx);
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        if (d.st.phase != .prompt and d.st.phase != .tool) return;
+        d.st.phase = .prompt;
+        d.st.who_n = @min(who.len, d.st.who.len);
+        @memcpy(d.st.who[0..d.st.who_n], who[0..d.st.who_n]);
     }
 
     fn onWriting(ctx: *anyopaque, name: []const u8, what: []const u8, lines: usize, tokens: usize) void {

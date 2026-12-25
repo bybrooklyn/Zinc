@@ -62,6 +62,8 @@ pub const State = struct {
     tool_line: [192]u8 = undefined,
     tool_len: usize = 0,
     command: bool = false, // it is a command: what it prints shows
+    who: [64]u8 = undefined, // who is waited for, after some seconds without a word
+    who_n: usize = 0,
     step: u64 = 0, // what runs now, and since when (term.nowMs)
     since: i64 = 0,
     /// what the model is working on, read off its thinking (tok/headline.zig)
@@ -116,9 +118,10 @@ pub fn rows(widths: []const usize, width: usize) usize {
 
 /// What goes on, for the box at the bottom, which adds the time.
 pub fn label(buf: []u8, st: *State, width: usize) []const u8 {
+    var wb: [80]u8 = undefined;
     const s: []const u8 = switch (st.phase) {
         .writing => "Writing",
-        .prompt => "Reading",
+        .prompt => if (st.who_n > 0) std.fmt.bufPrint(&wb, "Waiting for {s}", .{st.who[0..st.who_n]}) catch "Reading" else "Reading",
         .tool => st.tool_line[0..st.tool_len],
         .thinking => "Thinking", // its last lines stand above (a title made of them reads badly)
     };
@@ -207,6 +210,17 @@ test "a headline stays up for the dwell time" {
     st.addThinking("Now let me write the opening line of the story.\n");
     try std.testing.expectEqualStrings("Checking the first idea again", st.current(0.5));
     try std.testing.expectEqualStrings("Writing the opening line of the story", st.current(1.0));
+}
+
+test "live: after some seconds without a word it says who is waited for" {
+    var st: State = .{};
+    var b: [80]u8 = undefined;
+    try std.testing.expectEqualStrings("Reading", label(&b, &st, 60));
+    @memcpy(st.who[0..12], "Ollama Cloud");
+    st.who_n = 12;
+    try std.testing.expectEqualStrings("Waiting for Ollama Cloud", label(&b, &st, 60));
+    st.phase = .thinking;
+    try std.testing.expectEqualStrings("Thinking", label(&b, &st, 60));
 }
 
 test "the prompt frame shows progress when known" {
