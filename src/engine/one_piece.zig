@@ -41,6 +41,26 @@ test "a cache over the driver's largest buffer: the rest becomes whole layers, a
     try t.expect(fit(2304, 38, 2 * GiB, per, 40).nres <= 40);
 }
 
+test "Radeon cards of 8, 12, 16, 20 and 24 GB: more memory holds more experts, on Windows in pieces of 2 GiB, and it all fits" {
+    const placement = @import("placement.zig");
+    const q = placement.qwen4;
+    const per = q.slot * q.experts;
+    var last: u64 = 0;
+    for ([_]u64{ 8, 12, 16, 20, 24 }) |gb| {
+        const free = gb * GiB - 700 * (1 << 20); // (the desktop has some)
+        const p = placement.plan(q, free, 26 * GiB, .{ .ctx = 32768, .sessions = 3 });
+        try t.expect(p.trunk_fits);
+        const f = fit(p.xcache_mb, p.xres_layers, 2 * GiB, per, q.layers);
+        try t.expect(f.mb <= 2048);
+        const held = (f.mb << 20) + f.nres * per;
+        try t.expect(p.trunk_bytes + placement.headroom + p.attn_bytes + held <= free);
+        // no more is lost to the pieces than one layer
+        try t.expect(held + per > (p.xcache_mb << 20) + p.xres_layers * per or f.nres == q.layers);
+        try t.expect(held > last or f.nres == q.layers);
+        last = held;
+    }
+}
+
 test "made-up driver: AMD's own is asked for no more than it allows, Mesa's only after it refused" {
     if (hal.metal or @import("../testkit.zig").gpuAllowed()) return error.SkipZigTest;
     const vk = @import("../gpu/vk_facts.zig");
