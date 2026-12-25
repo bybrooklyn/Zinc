@@ -30,7 +30,7 @@ pub fn way(e: *const Entry, m: *const Model, wanted: bool) Way {
 }
 
 /// The model has two computers then, and one of them is not the user's.
-pub const rule = "\n\nweb_search runs at Anthropic. Code execution (Python, bash) belongs to it alone, to sort what a search found (await web_search({\"query\": q}) gives JSON as text there: json.loads it): that is Anthropic's computer. The user's project is not there, and no file written there reaches the user. Files and commands go through Zinc's tools. Name each page from the web that you rely on as a link: [title](address).";
+pub const rule = "\n\nweb_search runs at Anthropic. Code execution (Python, bash) belongs to it alone, to sort what a search found (await web_search({\"query\": q}) gives JSON as text there: json.loads it): that is Anthropic's computer. The user's project is not there, and no file written there reaches the user. Files and commands go through Zinc's tools. Sources: what you take from a direct web_search is marked with its page by itself, so write no numbers and no list of sources for it. For what came through code, put a link behind it: [title](address).";
 
 pub fn tool(w: *std.Io.Writer, how: Way) !void {
     try w.print("{{\"type\":\"web_search_20260318\",\"name\":\"web_search\",\"max_uses\":{d}{s}}}", .{ most, if (how == .whole) ",\"allowed_callers\":[\"direct\"]" else "" });

@@ -385,6 +385,6 @@ pub const Reader = struct {
 
 test {
     _ = @import("formats_test.zig");
-    _ = own_search;
+    _ = @import("own_search_test.zig");
     _ = sent_back;
 }
