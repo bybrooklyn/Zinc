@@ -9,11 +9,11 @@
 # /models holds raw/ (the checkpoint, `zn pull`) and experts.q4x (`zn setup` on the host).
 # Extra flags go after the image name: ... zinc --port 9000 --api-key KEY
 # --gpus needs the NVIDIA container toolkit, which mounts libcuda; without it zn runs on the CPU.
-# ZN_CPU: the -Dcpu baseline (x86_64_v3 for CPUs without AVX-512 VNNI + GFNI).
+# ZN_CPU: the -Dcpu baseline (x86_64_v3 for CPUs without AVX-512 VNNI, GFNI, VBMI and VBMI2).
 
 FROM debian:bookworm-slim AS build
 ARG ZIG_VER=0.17.1
-ARG ZN_CPU=x86_64_v4+avx512vnni+gfni
+ARG ZN_CPU=x86_64_v4+avx512vnni+gfni+avx512vbmi+avx512vbmi2
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
  && rm -rf /var/lib/apt/lists/*
 RUN f="zig-x86_64-linux-$ZIG_VER.tar.xz" \

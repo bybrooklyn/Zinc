@@ -51,7 +51,7 @@ has_flags() {
   for f in "$@"; do [[ "$flags" == *" $f "* ]] || return 1; done
 }
 V3_FLAGS="avx avx2 bmi1 bmi2 f16c fma abm movbe xsave sse4_2 popcnt"
-V4_FLAGS="$V3_FLAGS avx512f avx512bw avx512cd avx512dq avx512vl avx512_vnni gfni"
+V4_FLAGS="$V3_FLAGS avx512f avx512bw avx512cd avx512dq avx512vl avx512_vnni gfni avx512vbmi avx512_vbmi2"
 release_name() {
   case "$OS:$ZIG_ARCH" in
     darwin:aarch64) echo "zn-aarch64-macos" ;;
