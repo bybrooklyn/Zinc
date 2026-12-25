@@ -784,8 +784,11 @@ const Composer = struct {
     fn patience(b: *const Composer) ?i64 {
         if (b.pasting()) return if (b.far) 10_000 else 3_000;
         const p = &b.ed.parser;
-        // (nobody types those: a line that stands still for a moment makes no Escape key of their parts)
-        if (p.packet() != null or p.state == .st or (p.pending() and b.clips.state != .idle and b.clips.begun)) return 15_000;
+        // (nobody types a packet: a line that stands still for a moment makes no Escape key of its parts)
+        const awaits = b.clips.state != .idle;
+        if (p.packet() != null or p.state == .st or (awaits and p.pending() and (p.state == .osc or b.clips.begun))) return 15_000;
+        if (awaits and p.state == .esc) return 1_000; // (the answer can begin like this; only here an Escape key waits for it)
+        if (p.state == .osc and p.said_n > 2) return 2_000; // (a paste that the terminal announces by itself)
         return if (!b.ed.parser.pending()) null else if (b.far) 100 else 40;
     }
 
