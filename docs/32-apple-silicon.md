@@ -150,7 +150,7 @@ programs 5 GB, whatever `--ram` asks for.
   the experts' share follows what is free, less 1.5 GB; under macOS's memory warning it is halved, at its
   critical level it is zero, and the governor's ladder gives back the caches.
 - `ZINC_XTIER=paged` runs the same tier on Linux, for tests.
-- **Threads**: the pool (one thread a fast core) and serve's step thread ask macOS for the class
+- **Threads**: the pool (one thread a core, the slow ones too: every part ran faster so, §7) and serve's step thread ask macOS for the class
   `USER_INITIATED` (`gov/prio.zig`): the fast cores, one step below what the user touches. Its helpers run
   in the default class, what can wait in `UTILITY`. A thread that sleeps costs nothing in any class.
 - **Prompts** go through the model 1,024 tokens at a time (512 elsewhere): every chunk uses nearly every expert, so
@@ -178,6 +178,11 @@ with GPTQ are not measured), and the file in use now is at 0.127 prose, 0.037 co
 package: int8 trunk, n-gram table in 4 bits (+0.003 prose, +0.002 code, +0.001 math against q8g32,
 `docs/reports/22`), no vision, no MTP head. 27.12 GiB, 29.1 GB on the disk. `--variant lite` of `zn pull` is the same with the head.
 
+**The trunk on the processor** (`trunk8.zig`, `trunk_neon.c`) multiplies int8 rows with int8 activations, a scale per
+64 values on both sides: the arithmetic the GPU uses for it by default, where float activations changed no KL that could be
+seen (`docs/reports/22`). SDOT for a token, SMMLA for two rows by two tokens of a prompt; both give the bits of a
+plain loop. `ZINC_TRUNK_ACT8=0`: the float path, which is x86's; `=1` there: the plain loop, slow, to measure a KL.
+
 ## 5. Expected speed (derived and guessed)
 
 Bytes a token: the int8 trunk ~2.4 GB (all of it is read each token, lm_head included) plus
@@ -187,6 +192,10 @@ the routed experts, 8 × 40 slices of the file: 0.31 GB at 9.22 GiB, 0.44 GB at 
 |---|---|---|---|
 | All in memory, 24 GB and up, on the processor | trunk 24 ms or more (2.4 GB at 100 GB/s) + experts 8 to 9 ms (measured, §7) | 30 at most | derived |
 | 16 GB, 6.76 GiB of the experts kept | the same + 8 to 46 experts of 1.36 MB from the SSD a token (5 to 31 ms at 2 GB/s) | 15 to 27 at most | derived |
+
+(With the float trunk of 25 December. Measured on the M4 that day, made-up matrices: a prompt 109 GMAC/s on 4 threads and 166 on
+10, that is 16.5 and 10.8 ms a token; writing 45 and 63, that is 52 and 37 ms a token. With them 24 GB and up write at most 22 a second,
+16 GB 13 to 20. The int8 kernels are not timed yet.)
 
 How often the SSD is read: 8 to 15 experts a token by the use counts of real chats on the PC with the best
 possible choice, 21 to 46 in a replay of two synthetic traces with this tier's policy (their tail is fatter than the
