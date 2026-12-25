@@ -402,6 +402,11 @@ terminal's process, not in the server.
   file has a line of its own with its diff, the words that changed brighter (change.zig): up to 12 lines,
   then "+N more lines", and the same for a new file. Its lines are the fewest that can go and come
   (src/tools/line_diff.zig, Myers, as `git diff --minimal`), also of several edits to one file and in /diff. What once stands does not shrink later. An exchange ends with its time and, at a provider, its price.
+- **Blue is a file or folder that a click opens** (`clickable` in opens.zig), of what an answer has between
+  backticks: one that is there, in the project or below the home, and that Zinc may show. It is looked for
+  once, when its closing backtick comes, and only where it can be a path; nowhere else, since nobody has
+  clicked. A whole command that the user is told to run is bold (meant.zig reads the words before it).
+  Every other code word is plain text. Code blocks have their own colours, a table's cells have none.
 - **Red is what is broken still when the reply ends** (`broken` in deeds.zig): the last run of a check, a test
   or a build that failed (checks.zig knows them; one of the same kind that covers it counts as run again,
   `pytest` for `pytest tests/a.py`), and a change that could not be made. While the reply runs every failure
@@ -435,8 +440,8 @@ terminal's process, not in the server.
 - Text begins at the top of the window; the live line follows it. Text, bars, changes and lines across end
   together, two columns from the edge and never past 150 (`cap` in screen.zig).
 - **Colours and marks** have their names in one table in theme.zig, each with one meaning: grey what steps
-  back, the live colour what goes on now and a mode that is not the usual one, bright blue code, green and
-  red what came and went or went well and badly. A test fails when a colour is written anywhere else.
+  back, the live colour what goes on now and a mode that is not the usual one, bright blue a file in an
+  answer, green and red what came and went or went well and badly. A test fails when a colour is written anywhere else.
   The grey is ours, at least 4.5 to 1 against the background, not the terminal's dim (cells.zig).
 - A message typed while it works goes to the model at its next step. A command that only tells
   something (`/help`, `/context`, `/usage`, `/jobs`, ...) answers at once, over the line (beside.zig: it reads

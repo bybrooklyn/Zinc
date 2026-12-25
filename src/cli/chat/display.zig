@@ -43,6 +43,7 @@ pub const Display = struct {
     /// ... on a screen of its own: it wraps the lines (screen.zig Flow)
     flows: bool = false,
     th: *const theme.Theme = &.{},
+    files: ?@import("places.zig").Places = null, // where the files are that an answer names (opens.zig)
     ctx_used: usize = 0,
     ctx_limit: usize = 0,
     rate: f64 = 0, // tokens a second, the last reply
@@ -1081,7 +1082,7 @@ pub const Display = struct {
 
     /// For the model's words: the first line has the mark in its margin.
     fn renderer(d: *Display) Renderer {
-        return .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .mark = if (d.docked) theme.dot ++ " " else "", .flows = d.flows, .th = d.th, .gpa = d.gpa };
+        return .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .mark = if (d.docked) theme.dot ++ " " else "", .flows = d.flows, .th = d.th, .files = if (d.files) |*f| f else null, .gpa = d.gpa };
     }
 
     /// The live line and its ticker, from now.
