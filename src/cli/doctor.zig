@@ -187,6 +187,7 @@ pub fn cpuVerdict(buf: []u8, info: []const u8, flags: preflight.CpuFlags, built:
             .{ .avx512f, "avx512f", flags.has_avx512f },
             .{ .avx512bw, "avx512bw", flags.has_avx512bw },
             .{ .avx512vnni, "avx512_vnni", flags.has_avx512vnni },
+            .{ .avx512vbmi, "avx512vbmi", flags.has_avx512vbmi },
             .{ .avx512vbmi2, "avx512_vbmi2", flags.has_avx512vbmi2 },
             .{ .avx512bf16, "avx512_bf16", flags.has_avx512bf16 },
             .{ .gfni, "gfni", flags.has_gfni },
@@ -591,13 +592,16 @@ test "item 5: another program on the port is not ok" {
 
 test "doctor: no /proc/cpuinfo uses cpuid flags for the block check and kernels" {
     const x = std.Target.x86;
-    const set = x.featureSet(&.{ .avx512f, .avx512bw, .avx512vnni, .avx512vbmi2, .avx512bf16, .gfni, .f16c });
-    const all = preflight.CpuFlags{ .has_avx512f = true, .has_avx512bw = true, .has_avx512vnni = true, .has_avx512vbmi2 = true, .has_avx512bf16 = true, .has_gfni = true, .has_f16c = true };
+    const set = x.featureSet(&.{ .avx512f, .avx512bw, .avx512vnni, .avx512vbmi, .avx512vbmi2, .avx512bf16, .gfni, .f16c });
+    const all = preflight.CpuFlags{ .has_avx512f = true, .has_avx512bw = true, .has_avx512vnni = true, .has_avx512vbmi = true, .has_avx512vbmi2 = true, .has_avx512bf16 = true, .has_gfni = true, .has_f16c = true };
     var buf: [256]u8 = undefined;
     const ok = cpuVerdict(&buf, "", all, set);
     try std.testing.expectEqualStrings("", ok.missing);
     try std.testing.expect(ok.have);
     try std.testing.expect(ok.noInfo);
+    var nov = all;
+    nov.has_avx512vbmi = false;
+    try std.testing.expectEqualStrings("avx512vbmi", cpuVerdict(&buf, "", nov, set).missing);
     var nof = all;
     nof.has_avx512f = false;
     var buf2: [256]u8 = undefined;

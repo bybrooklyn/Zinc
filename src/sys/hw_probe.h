@@ -20,7 +20,7 @@ typedef struct {
 } ZincCudaProbe;
 
 typedef struct {
-    bool has_avx512f, has_avx512bw, has_avx512vnni, has_avx512vbmi2, has_avx512bf16, has_gfni, has_f16c;
+    bool has_avx512f, has_avx512bw, has_avx512vnni, has_avx512vbmi, has_avx512vbmi2, has_avx512bf16, has_gfni, has_f16c;
 } ZincCpuFlags;
 
 typedef struct {

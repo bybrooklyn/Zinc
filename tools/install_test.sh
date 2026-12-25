@@ -50,6 +50,16 @@ says ".local/bin:\$PATH\"' >> ~/.zshrc" && ok "it says how zinc gets on the PATH
 run skip ZINC_SKIP_SETUP=1; says ">> ~/.zshrc" && ok "also when the setup is skipped" || bad "a skipped setup leaves out the PATH line"
 run onpath PATH="$tmp/stub:/usr/bin:/bin:$tmp/onpath/.local/bin"; ! says ">> ~/" && ok "and not when it is there already" || bad "a PATH line although the folder is on the PATH"
 
+# --- the program for this CPU, by its features (install.sh's own choice on a made-up cpuinfo)
+eval "$(sed -n '/^has_flags() {/,/^}/p; /^V[34]_FLAGS=/p; /^release_name() {/,/^}/p' "$script" | sed "s|/proc/cpuinfo|$tmp/cpuinfo|")"
+picks() { # <flags> <name, empty: none> <description>
+  echo "flags		: fpu $1 vaes" > "$tmp/cpuinfo"
+  if [ "$(OS=linux ZIG_ARCH=x86_64; release_name)" = "$2" ]; then ok "$3"; else echo "flags: $1" > "$tmp/out"; bad "$3"; fi
+}
+picks "$V4_FLAGS" zn-x86_64-linux-avx512 "a CPU with every AVX-512 feature the build uses gets that build"
+for f in avx512_vnni gfni avx512vbmi avx512_vbmi2; do picks "$(echo " $V4_FLAGS " | sed "s/ $f / /")" zn-x86_64-linux-v3 "without $f it gets the AVX2 build"; done
+picks "avx sse4_2" "" "a CPU without AVX2 gets none of the two"
+
 # --- what must not install, and must not start compiling either
 refused() { # <home> <description> <text>: exit 1, that text, no zn, nothing built
   local rc=$?

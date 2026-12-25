@@ -160,7 +160,8 @@ function Wants-Avx512 {
     $ErrorActionPreference = "Continue" # PowerShell 5.1 turns redirected stderr into errors
     $out = & $Zn preflight --no-bench 2>&1 | Out-String
     if ($LASTEXITCODE -eq -1073741795) { throw "zn: this CPU lacks AVX2 (illegal instruction): build from source: type `$env:ZINC_FROM_SOURCE=1 and run this again" }
-    return $out -match "F:1 BW:1 VNNI:1 GFNI:1"
+    # (a zn from before the last two were asked for does not print them, and does not need them)
+    return ($out -match "F:1 BW:1 VNNI:1 GFNI:1") -and ($out -notmatch "VBMI2?:0")
 }
 
 function Build-Source {

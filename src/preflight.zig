@@ -88,6 +88,7 @@ pub const CpuFlags = extern struct {
     has_avx512f: bool,
     has_avx512bw: bool,
     has_avx512vnni: bool,
+    has_avx512vbmi: bool,
     has_avx512vbmi2: bool,
     has_avx512bf16: bool,
     has_gfni: bool,
@@ -373,7 +374,7 @@ fn printJson(w: *std.Io.Writer, pf: *const Result) !void {
 fn printHuman(w: *std.Io.Writer, pf: *const Result) !void {
     try w.print("Model        {s}\n", .{config.Model.repo_id});
     try w.print("Priority     nice={d}{s}\n", .{ pf.actual_nice, if (pf.nice_ok) " ✓" else " (setcap cap_sys_nice=ep for -10)" });
-    try w.print("CPU          {s} ({d}C/{d}T) AVX-512[F:{d} BW:{d} VNNI:{d} GFNI:{d} BF16:{d} F16C:{d}]\n", .{
+    try w.print("CPU          {s} ({d}C/{d}T) AVX-512[F:{d} BW:{d} VNNI:{d} GFNI:{d} VBMI:{d} VBMI2:{d} BF16:{d} F16C:{d}]\n", .{
         pf.cpuModel(),
         pf.physical_cores,
         pf.logical_cpus,
@@ -381,6 +382,8 @@ fn printHuman(w: *std.Io.Writer, pf: *const Result) !void {
         @intFromBool(pf.flags.has_avx512bw),
         @intFromBool(pf.flags.has_avx512vnni),
         @intFromBool(pf.flags.has_gfni),
+        @intFromBool(pf.flags.has_avx512vbmi),
+        @intFromBool(pf.flags.has_avx512vbmi2),
         @intFromBool(pf.flags.has_avx512bf16),
         @intFromBool(pf.flags.has_f16c),
     });
@@ -472,4 +475,13 @@ test "preflight sizing: l3_lite is smaller than l2 and keyed on available RAM" {
     try printHuman(&w2, &poor);
     try t.expect(std.mem.indexOf(u8, buf2[0..w2.end], "available is less than") != null);
     try t.expect(std.mem.indexOf(u8, buf2[0..w2.end], "not total RAM (doctor checks total)") != null);
+}
+
+test "preflight names the CPU features install.ps1 picks the Windows build by" {
+    var pf = Result{};
+    pf.flags = .{ .has_avx512f = true, .has_avx512bw = true, .has_avx512vnni = true, .has_avx512vbmi = false, .has_avx512vbmi2 = true, .has_avx512bf16 = false, .has_gfni = true, .has_f16c = true };
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try printHuman(&out.writer, &pf);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "F:1 BW:1 VNNI:1 GFNI:1 VBMI:0 VBMI2:1 ") != null);
 }

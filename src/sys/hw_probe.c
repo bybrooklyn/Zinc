@@ -95,6 +95,7 @@ void zinc_probe_cpu_flags(ZincCpuFlags *out) {
     if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
         out->has_avx512f     = (b & (1u << 16)) != 0;
         out->has_avx512bw    = (b & (1u << 30)) != 0;
+        out->has_avx512vbmi  = (c & (1u << 1))  != 0;
         out->has_avx512vbmi2 = (c & (1u << 6))  != 0;
         out->has_gfni        = (c & (1u << 8))  != 0;
         out->has_avx512vnni  = (c & (1u << 11)) != 0;

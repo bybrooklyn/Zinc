@@ -32,7 +32,7 @@ jobs:
           echo "$PWD/zig-x86_64-linux-$ZIG_VER" >> "$GITHUB_PATH"
       - run: zig fmt --check src build.zig tools/uipack.zig tools/test_runner
       - run: bash -n install.sh
-      - run: zig build check -Dcpu=x86_64_v4+avx512vnni+gfni
+      - run: zig build check -Dcpu=x86_64_v4+avx512vnni+gfni+avx512vbmi+avx512vbmi2
       - run: zig build test-all -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 10m
       - name: Predictor test (needs numpy; runner images no longer ship it)
         run: |

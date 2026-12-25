@@ -55,7 +55,7 @@ fn assignment(text: []const u8, name: []const u8) ?[]const u8 {
         if (!std.mem.startsWith(u8, trim, name)) continue;
         const rest = trimLeft(trim[name.len..], " \t=");
         if (rest.len == 0 or rest[0] != '"') continue;
-        return rest[1 .. std.mem.indexOfScalar(u8, rest[1..], '"') orelse continue];
+        return rest[1..][0 .. std.mem.indexOfScalar(u8, rest[1..], '"') orelse continue];
     }
     return null;
 }
@@ -174,6 +174,32 @@ test "the Zig version is one pin everywhere, at or above the zon minimum" {
     try expectHas(F.install_sh, "zig_new_enough"); // source builds refuse a too-old local zig
 }
 
+/// What the avx512 downloads are built for. avx512vbmi: without it kern.zig leaves the Zen 5
+/// assembly out; both: gemv_tcq*_avx512.c are empty without them.
+const avx512_cpu = "x86_64_v4+avx512vnni+gfni+avx512vbmi+avx512vbmi2";
+
+test "release: the avx512 build and what the installers ask the CPU for are the same features" {
+    const io = t.io;
+    var ar = arena();
+    defer ar.deinit();
+    const F = try load(io, ar.allocator());
+    try t.expectEqual(2, std.mem.count(u8, F.release_yml, "\"avx512 " ++ avx512_cpu ++ "\"")); // Linux and Windows
+    const flags = assignment(F.install_sh, "V4_FLAGS=").?;
+    var it = std.mem.splitScalar(u8, avx512_cpu, '+');
+    _ = it.next(); // the baseline
+    while (it.next()) |f| {
+        const spelled = for (@import("cli/doctor_check.zig").feature_map) |m| {
+            if (std.mem.eql(u8, @tagName(m[0]), f)) break m[1]; // as /proc/cpuinfo has it
+        } else return error.NoCpuinfoName;
+        var have = std.mem.tokenizeScalar(u8, flags, ' ');
+        while (have.next()) |h| {
+            if (std.mem.eql(u8, h, spelled)) break;
+        } else return error.InstallerDoesNotAsk;
+    }
+    try expectHas(F.install_ps1, "F:1 BW:1 VNNI:1 GFNI:1"); // preflight.zig prints it
+    try expectHas(F.install_ps1, "-notmatch \"VBMI2?:0\"");
+}
+
 test "installers: checksum formats agree (two spaces, one file per line)" {
     const io = t.io;
     var ar = arena();
@@ -183,7 +209,7 @@ test "installers: checksum formats agree (two spaces, one file per line)" {
     try expectHas(F.install_ps1, "^([0-9a-f]{64})  $([regex]::Escape($name))$");
     try expectHas(F.release_yml, "x86_64-linux-gnu.2.28"); // glibc 2.28 pin, as the header promises
     try expectHas(F.release_yml, "aarch64-linux-gnu.2.28");
-    try expectHas(F.ci_yml, "zig build check -Dcpu=x86_64_v4+avx512vnni+gfni");
+    try expectHas(F.ci_yml, "zig build check -Dcpu=" ++ avx512_cpu ++ "\n");
     try expectHas(F.ci_yml, "pwsh -NoProfile -Command");
 }
 
