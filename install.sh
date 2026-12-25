@@ -305,6 +305,17 @@ path_tip() {
   esac
 }
 
+# What works on a Mac with $1 GB of memory today. `zn setup` is not run: it offers a 42 GB model that has
+# not finished a run on any Mac yet, and that needs 16 GB of memory (src/engine/placement_mac.zig).
+mac_model() {
+  echo "Zinc works on this Mac with a provider's model: run  zinc  and pick one with /providers."
+  if [ "$1" -lt 16 ]; then
+    echo "Its own model, Qwen4, needs a Mac with 16 GB of memory; this one has $1."
+  else
+    echo "Its own model, Qwen4, is not ready for Macs yet."
+  fi
+}
+
 main() {
   ARCH="$(uname -m)"
   OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -376,6 +387,14 @@ EOF
     exit 0
   fi
 
+  if [ "$OS" = "darwin" ]; then
+    step "3/3 A model"
+    mac_model "$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))"
+    path_tip
+    bold "Zinc install complete."
+    exit 0
+  fi
+
   step "3/3 Setup: model (package or checkpoint), devices, context (zn setup)"
   # the setup reads answers from the terminal, so it works under `curl ... | bash` too.
   # Without one /dev/tty is still there and looks readable: only opening it tells.
@@ -395,7 +414,6 @@ EOF
   fi
 
   path_tip
-  [ "$OS" != "darwin" ] || echo "Note: the macOS build is a preview."
   bold "$done_msg"
 }
 
