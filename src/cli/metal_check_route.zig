@@ -443,7 +443,7 @@ pub fn experts(c: *Ctx) !void {
                     .bp3 => kern.scalar.bp3(&m.asBp3(), a.aq.ptr, a.sum.ptr, a.as.ptr, y),
                     .q4 => kern.scalar.q4(&m.asQ4(), a.aq.ptr, a.sum.ptr, a.as.ptr, y),
                     .q8 => kern.scalar.q8(&m.asQ8(), a.aq.ptr, a.sum.ptr, a.as.ptr, y),
-                    .q6, .q8s, .tcq3, .tcq4 => unreachable, // (not in Kind.all)
+                    .q6, .q8s, .tcq3, .tcq3r, .tcq4 => unreachable, // (not in Kind.all)
                 }
             }
             const dy = try fresh(c, 4 * rows);
