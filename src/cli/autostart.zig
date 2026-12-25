@@ -79,7 +79,14 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: runni
     try out.flush();
     if (ok) return true;
     const logp = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, @import("../config.zig").dataDirName(io, home) });
-    const tail = tailLine(std.Io.Dir.cwd().readFileAlloc(io, logp, a, .limited(64 << 10)) catch "");
+    const text = std.Io.Dir.cwd().readFileAlloc(io, logp, a, .limited(64 << 10)) catch "";
+    const own_start = @import("chat/own_start.zig");
+    if (std.mem.startsWith(u8, own_start.reason(text), "not started, ")) { // its own whole sentence: too little memory
+        try err_out.print("{s}\n", .{try own_start.sentence(a, "Qwen4", own_start.reason(text))});
+        try err_out.flush();
+        return false;
+    }
+    const tail = tailLine(text);
     try friendly.startupFailure(err_out, io, a, dir, t.port, error.ServerDidNotStart, tail);
     try err_out.flush();
     return false;

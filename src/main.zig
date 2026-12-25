@@ -118,6 +118,7 @@ fn run(init: std.process.Init) !u8 {
     // serve/chat: re-run in a memory-floored user scope when that keeps the experts best
     if (rb.effective() == null) zinc.scope.maybe(io, arena, init.environ_map, args, zinc.engine.placement.qwen4.experts_file);
     if (std.mem.eql(u8, cmd, "serve")) return zinc.serve_cmd.run(io, init.gpa, arena, rest, stdout, raw_stderr);
+    if (std.mem.eql(u8, cmd, "chat")) zinc.chat_cmd.own_first = !zinc.names.isAgent(args[0]);
     if (std.mem.eql(u8, cmd, "chat")) return zinc.chat_cmd.run(io, init.gpa, if (rb.effective() != null and !rb.picked) try withLocal(arena, rest) else rest, stdout, raw_stderr);
 
     if (std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "wizard") or std.mem.eql(u8, cmd, "devices")) {

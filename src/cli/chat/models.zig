@@ -445,9 +445,8 @@ fn ready(c: *Chat, w: *Who) !bool {
     }
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
-    const said = @import("own_start.zig").why(ar.allocator(), w);
-    const no = "not started, ";
-    if (std.mem.startsWith(u8, said, no)) try c.note("{s} did not start, {s}", .{ w.ownName(), said[no.len..] }) else if (said.len > 0) try c.note("{s} did not start: {s}", .{ w.ownName(), said }) else try c.note("{s} did not start. zn doctor looks for the reason.", .{w.ownName()});
+    const own_start = @import("own_start.zig");
+    try c.note("{s}", .{try own_start.sentence(ar.allocator(), w.ownName(), own_start.why(ar.allocator(), w))});
     return false;
 }
 

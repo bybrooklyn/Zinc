@@ -238,6 +238,9 @@ fn pipedIn(io: std.Io, told: bool, stderr: *std.Io.Writer) !bool {
 /// Who a chat begins with: the model the user chose last; Zinc's own, on its server; and with
 /// neither the model nor a server on this computer, one of a provider that is connected.
 pub const Start = enum { provider, server, start, step_in };
+/// `zn chat` was typed: with Zinc's own model, whichever another chat had last. `zinc` goes on with that one.
+pub var own_first: bool = false;
+
 pub fn starts(chosen: bool, connected: bool, server_up: bool, model: bool) Start {
     if (chosen) return .provider;
     if (server_up) return .server;
@@ -377,7 +380,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         who.small = engine.ram_budget.picked;
     }
     // a chat that goes on has a model of its own
-    var main: ?[]const u8 = if (o.local) null else who.s.d.main;
+    var main: ?[]const u8 = if (o.local or (own_first and (have_model or server_up))) null else who.s.d.main;
     if (!o.local and (o.go_on or o.resume_id != null)) {
         const data = try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) });
         var st: Store = .{ .io = io, .dir = try Store.defaultDir(arena, io, home) };
@@ -467,6 +470,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                     } else {
                         if (who.fallback()) |n| { // it could not start: somebody else can answer
                             who.steps_in = true;
+                            const own_start = @import("chat/own_start.zig");
+                            ctx.unwell = try own_start.sentence(arena, who.ownName(), own_start.why(arena, &who));
                             return ctx.elsewhere(target, false, n);
                         }
                         return @backingInt(config.ExitCode.refused_resource);
@@ -617,6 +622,7 @@ pub const Ctx = struct {
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
     who: ?*Who = null,
+    unwell: []const u8 = "", // why Zinc's own model did not start, and somebody else answers
     asks: bool = false, // whether Zinc's server is started on the user's other computer, first of all
     grounds: bool = true, // tools also in a folder that is no project (chat/ground.zig); never for another program
     input: ?std.Io.File = null, // instead of stdin (tests)
@@ -857,6 +863,7 @@ pub const Ctx = struct {
         }
         errdefer log.writeAll(said.written()) catch {};
         const code = blk: {
+            if (x.unwell.len > 0) try c.note("{s} {s} answers here until then; /model starts it again.", .{ x.unwell, if (x.who) |w| w.label() else "Another model" });
             if (@import("../server/settings_api.zig").damaged(x.arena, x.io, x.home)) try c.fail("{s}", .{@import("../server/settings_api.zig").damaged_text});
             if (try x.applyFlagSettings(c)) |code| break :blk code;
             try x.loadInstructions(c);
