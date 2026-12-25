@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const libc = @import("../sys/pc.zig").c;
 const preflight = @import("../preflight.zig");
 const watch = @import("../gpu/init_watch.zig");
+const facts = @import("../gpu/vk_facts.zig");
 const monoNs = @import("../sys/os.zig").monoNs;
 const linux = builtin.os.tag == .linux;
 
@@ -23,6 +24,9 @@ pub const Probe = extern struct {
     vk_total: u64 = 0,
     vk_desc: [640]u8 = @splat(0),
     vk_count: c_int = 0,
+    vk_facts: facts.Facts = .{}, // of the card zn would pick
+    vk_trouble: c_int = 0, // facts.Trouble: why there is none
+    vk_old: facts.Facts = .{}, // a card whose driver is too old
     vk_devs: [16]VkDev = @splat(.{}),
 
     pub const VkDev = extern struct {
@@ -35,7 +39,7 @@ pub const Probe = extern struct {
         usable: bool = false,
     };
 };
-const magic: u32 = 0x5a475055;
+const magic: u32 = 0x5a475056;
 
 pub const Answer = union(enum) { ok: Probe, timeout: u32, failed };
 
@@ -48,6 +52,7 @@ pub fn ask(kind: Kind) Probe {
             const V = @import("../gpu/vulkan.zig").Backend;
             const n = V.deviceCount();
             p.vk_count = n;
+            p.vk_trouble = @backingInt(facts.trouble(&p.vk_old));
             var i: c_int = 0;
             while (i < n and i < 16) : (i += 1) {
                 const d = V.deviceInfo(i) orelse continue;
@@ -66,6 +71,7 @@ pub fn ask(kind: Kind) Probe {
             p.vk_free = m.free;
             p.vk_total = m.total;
             _ = V.describe(&p.vk_desc);
+            p.vk_facts = facts.of(-1) orelse .{};
             if (V.info()) |d| {
                 p.vk_info = true;
                 p.vk_int8 = d.has_int8_dot;

@@ -225,7 +225,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var mtp_path: ?[]const u8 = if (saved.mtp == .on) try std.fmt.allocPrint(arena, "{s}/{s}/models/mtp.safetensors", .{ home, config.dataDirName(io, home) }) else null;
     var dflash_dir: ?[]const u8 = null; // a DSpine2 checkpoint
     var host = saved.host;
-    var gpu_spec: gpu_opt.Spec = if (saved.cpu_only) .{ .mode = .off } else if (saved.n_ordinals > 0) .{ .mode = .on, .ordinal = saved.gpu_ordinal } else .{};
+    var gpu_spec: gpu_opt.Spec = @import("gpu_saved.zig").spec(&saved);
     var ascii_output = false;
     var grammar = true;
     var tools_on = true; // zn's own tools (docs/29); --no-tools: none anywhere
