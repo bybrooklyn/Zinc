@@ -90,7 +90,14 @@ const Pair = struct {
 
 /// After it. `stays_in`: what the chat knows it did elsewhere.
 pub fn end(u: *Undo, w: *Watch, stays_in: []const Stay) !void {
+    return endUntil(u, w, stays_in, null);
+}
+
+/// The same, with somebody who hears that it takes a while (`halt` as in `beginUntil`).
+pub fn endUntil(u: *Undo, w: *Watch, stays_in: []const Stay, halt: ?listing.Halt) !void {
     if (comptime !works) return;
+    var look = u.look;
+    look.halt = halt;
     defer drop(w);
     const a = w.ar.allocator();
     const t1 = listing.clock(.REALTIME_COARSE);
@@ -100,7 +107,7 @@ pub fn end(u: *Undo, w: *Watch, stays_in: []const Stay) !void {
     try stays.appendSlice(a, stays_in);
     const repo = w.repo orelse try listing.Repo.find(a, u.io, u.root);
     if (w.repo == null and repo != null) try stays.append(a, .init);
-    const after = try listing.take(a, u.io, u.dir, repo, u.home, u.look);
+    const after = try listing.take(a, u.io, u.dir, repo, u.home, look);
     if (w.list.over or after.over) {
         try stays.append(a, .{ .not_kept = .over });
         return u.add(.{ .stays = stays.items });
