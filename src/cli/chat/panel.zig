@@ -778,7 +778,7 @@ test "a panel: a command stands over its answers, Ctrl+O has all of a long one, 
         var out: std.Io.Writer.Allocating = .init(a);
         defer out.deinit();
         const x = try p.draw(&out.writer, 60, high, false);
-        try std.testing.expect(std.mem.indexOf(u8, out.written(), "    a\n") != null and std.mem.indexOf(u8, out.written(), "1. Run it") != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), if (all) "    a\n" else "    sudo h\n") != null and std.mem.indexOf(u8, out.written(), "1. Run it") != null);
         try std.testing.expect(x.at[0] < x.end);
         var it = std.mem.splitScalar(u8, out.written(), '\n');
         for (0..x.at[0]) |_| _ = it.next();
