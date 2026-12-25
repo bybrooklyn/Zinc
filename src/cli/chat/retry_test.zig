@@ -92,6 +92,35 @@ test "retry: a refused message is out of the next one's way; /retry sends it, /u
     try testing.expectEqualStrings("1", try g.file("a"));
 }
 
+test "retry: what got no answer is still asked again after /compact, and what was done stays" {
+    const account = "They want the files a and b; a is made, with 1 in it, and b is still to be written.";
+    var g: Rig = undefined;
+    try start(&g, &.{ says("hello"), comptime write("a", "1"), refused, says(account), comptime write("b", "2"), says("done"), refused, says(account), says("because") });
+    defer g.deinit();
+    g.r.n_ctx = 65536;
+    try testing.expect(try g.c.line("hi") and try g.c.line("make a and b")); // it broke in the middle
+    try testing.expect(try g.c.line("/compact") and try g.c.line("/retry"));
+    for ([_][]const u8{ "a", "b" }, [_][]const u8{ "1", "2" }) |f, t| try testing.expectEqualStrings(t, try g.file(f));
+    try testing.expectEqualStrings("done", g.c.convo.last().?.content);
+    // a message that was refused, and is in no summary
+    try testing.expect(try g.c.line("and why?") and try g.c.line("/compact") and try g.c.line("/retry"));
+    try testing.expectEqualStrings("because", g.c.convo.last().?.content);
+    try has(g.s.seen.items[8], "and why?");
+    for ([_][]const u8{ "a", "b" }, [_][]const u8{ "1", "2" }) |f, t| try testing.expectEqualStrings(t, try g.file(f));
+}
+
+test "retry: a chat that /undo brings back after /clear still knows what got no answer" {
+    var g: Rig = undefined;
+    try start(&g, &.{ comptime write("a", "1"), refused, says("because") });
+    defer g.deinit();
+    try testing.expect(try g.c.line("make a"));
+    try testing.expect(try g.c.line("/clear") and try g.c.line("/undo"));
+    try testing.expect(g.c.failed == .here);
+    try testing.expect(try g.c.line("/retry"));
+    try testing.expectEqualStrings("1", try g.file("a")); // what was done stays
+    try testing.expectEqualStrings("because", g.c.convo.last().?.content);
+}
+
 test "retry: an exchange that broke off in a chat before this one goes on, and nothing of it goes" {
     var g: Rig = undefined;
     try start(&g, &.{ comptime write("a", "1"), "gone", says("so it does") });

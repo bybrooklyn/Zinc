@@ -94,7 +94,7 @@ pub const Backend = union(enum) {
 };
 
 /// What /retry asks for again.
-const Failed = union(enum) {
+pub const Failed = union(enum) {
     none, // the last exchange, from its start: it came to its end, or the user broke in
     here, // its request broke: the conversation waits for a reply as it stands
     out: convo_zig.Msg, // the message was refused and left the conversation, or it would be in the way

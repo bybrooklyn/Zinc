@@ -558,7 +558,8 @@ terminal's process, not in the server.
   at most and never after the server ran a tool for it. A server that restarts is waited for, 90
   seconds; Esc ends that. In stream-json a line of the type `again` says that the reply begins anew.
 - When that does not help, what was done stays, and `/retry` asks again from there. A message that was refused leaves the chat, so that it is not in the
-  way of the next one; `/retry` sends it once more, `/undo` drops it.
+  way of the next one; `/retry` sends it once more, `/undo` drops it. Both stay so after `/compact`, and when `/undo` takes a
+  `/clear` back.
 - The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
   file and code tools do not: they work in the sandbox's folder.
 - `zn chat -p` has the same tools on a running server, and the user's hooks run there as in the chat.

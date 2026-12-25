@@ -93,10 +93,19 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     c.shortened += 1;
     // (what is in the store needs no journal; where that failed the journal stays)
     if (mid) if (saved.persist(c)) |_| journal.done(c) else |e| try c.fail("Not saved: {s}", .{@errorName(e)});
+    const failed = c.failed;
     try takeback.setAside(c, .compact, from); // the full one stays as it was saved
     for (kept.items[0..before]) |m| try c.convo.add(m);
     try c.convo.add(.{ .role = .user, .content = text, .aside = true });
     for (kept.items[before..]) |m| try c.convo.add(m);
+    c.failed = switch (failed) { // what got no answer still waits for /retry: "too long" is told with /compact
+        .none, .here => failed,
+        .held => |t| .{ .held = try c.convo.arena.allocator().dupe(u8, t) },
+        .out => |m| blk: {
+            try c.convo.add(m);
+            break :blk .{ .out = c.convo.pop().? };
+        },
+    };
     if (c.coder) |k| if (k.ground) |g| g.retell();
     if (c.coder) |k| k.undoRenumber(saved.rowOf(c.convo.msgs.items, c.lastExchange() orelse 0));
     try c.persist(); // from here on the work is in this one: it needs a name for its journal and its lock
