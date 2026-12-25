@@ -36,6 +36,7 @@ pub fn parse(a: Allocator, s: []const u8, home: []const u8) Allocator.Error!Scri
 
 const block = "It has a loop, a condition or a block, which this check does not follow.";
 const max_depth = 20;
+const too_deep = "It is nested too deep to follow.";
 
 const Parser = struct {
     a: Allocator,
@@ -45,6 +46,7 @@ const Parser = struct {
     out: *std.ArrayList(Cmd),
     odd: ?[]const u8 = null,
     depth: usize = 0,
+    dollars: usize = 0, // the same for ${...} in ${...}
     docs: std.ArrayList(Doc) = .empty, // here-documents: their text follows the line
 
     const Doc = struct { end: []const u8, plain: bool, tabs: bool, cmd: ?usize = null }; // cmd: whose input it is
@@ -89,7 +91,7 @@ const Parser = struct {
         p.depth += 1;
         defer p.depth -= 1;
         if (p.depth > max_depth) {
-            p.strange("It is nested too deep to follow.");
+            p.strange(too_deep);
             p.i = p.s.len;
             return;
         }
@@ -254,7 +256,7 @@ const Parser = struct {
 
     /// Another text with commands in it: `...`, or a here-document.
     fn inner(p: *Parser, s: []const u8, kind: enum { commands, text }) Allocator.Error!void {
-        var q: Parser = .{ .a = p.a, .s = s, .home = p.home, .out = p.out, .depth = p.depth };
+        var q: Parser = .{ .a = p.a, .s = s, .home = p.home, .out = p.out, .depth = p.depth, .dollars = p.dollars };
         if (kind == .commands) try q.list(0) else {
             var t: std.ArrayList(u8) = .empty;
             var w: Word = .{ .text = "" };
@@ -390,6 +392,13 @@ const Parser = struct {
 
     /// $x, ${x...}, $(...), $((...)), $'...'
     fn dollar(p: *Parser, t: *std.ArrayList(u8), w: *Word, quoted: bool) Allocator.Error!void {
+        p.dollars += 1; // (${x:-${y:-...}}, and quotes in them)
+        defer p.dollars -= 1;
+        if (p.dollars > 2 * max_depth) {
+            p.strange(too_deep);
+            p.i = p.s.len;
+            return p.unknown(t, w, quoted);
+        }
         const n = p.peek(1);
         p.i += 1;
         if (n == '(') {
@@ -503,4 +512,17 @@ test "words: commands inside commands, quotes, here-documents" {
     const r = try parse(a, "a >x 2>>'y' <z &>w >&v", "");
     try std.testing.expectEqual(@as(usize, 5), r.cmds[0].files.len);
     try std.testing.expect(r.cmds[0].fed and !r.cmds[0].files[2].write and r.cmds[0].files[4].write);
+}
+
+test "a command nested without end is told, and does not end the program" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    for ([_][]const u8{ "${x:-", "${x:-\"", "$(", "\"$(", "(", "<(", "[[ " }) |open| {
+        _ = ar.reset(.retain_capacity);
+        const s = try ar.allocator().alloc(u8, open.len * 50_000);
+        for (s, 0..) |*c, i| c.* = open[i % open.len];
+        const x = try parse(ar.allocator(), s, "/h");
+        errdefer std.debug.print("{s}\n", .{open});
+        try std.testing.expect(x.odd != null);
+    }
 }
