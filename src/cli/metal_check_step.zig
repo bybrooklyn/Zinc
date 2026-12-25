@@ -1,0 +1,99 @@
+//! `zn metal-check`'s last lines: whole decode steps of a small random model (metal_model.zig) on
+//! the GPU against the CPU engine, with the experts in place on the GPU and by the CPU beside it;
+//! with --bench, four layers at Qwen4's widths timed each way.
+const std = @import("std");
+const mc = @import("metal_check.zig");
+const engine = @import("../engine/model.zig");
+const xwrap = @import("../engine/xwrap.zig");
+const offload = engine.offload;
+const mm = @import("metal_model.zig");
+const os = @import("../sys/os.zig");
+
+pub const Way = enum {
+    cpu,
+    beside, // the trunk on the GPU, the experts on the CPU in shared memory
+    in_place, // everything on the GPU, the experts read from the mapped file
+
+    fn words(w: Way) []const u8 {
+        return switch (w) {
+            .cpu => "CPU",
+            .beside => "GPU, experts by the CPU",
+            .in_place => "GPU, experts in place",
+        };
+    }
+};
+
+const Out = struct { logits: []f32, ms: f64 };
+
+/// `n` steps fed `ids`; every step's logits, and the time a step took after the first `skip`.
+fn steps(io: std.Io, a: std.mem.Allocator, m: *const engine.Model, way: Way, q8: bool, ids: []const u32, skip: usize) !Out {
+    const V = m.cfg.vocab_size;
+    var st = try engine.State.init(a, m);
+    defer st.deinit();
+    const pool = try engine.Pool.create(a, io, os.defaultThreads());
+    defer pool.destroy();
+    st.pool = pool;
+    _ = @import("../sys/pc.zig").setenv("ZINC_METAL", "1", 1); // this command is the asking
+    const gpu: ?*engine.Gpu = if (way == .cpu) null else try engine.Gpu.init(a, 0);
+    defer if (gpu) |g| g.deinit();
+    const was = xwrap.room_test;
+    xwrap.room_test = if (way == .in_place) std.math.maxInt(u64) else 0;
+    defer xwrap.room_test = was;
+    var dev: ?*engine.devstep.Dev = null;
+    defer if (dev) |d| d.deinit();
+    if (gpu) |g| {
+        _ = try offload.upload(g, m, .{ .q8 = q8, .classes = false, .reserve = 0 });
+        dev = try engine.devstep.Dev.init(a, g, m);
+        if (way == .in_place and dev.?.xw == null) return error.ExpertsNotInPlace;
+        st.gpu = g;
+        try dev.?.push(&st);
+        st.dev = dev;
+    }
+    const all = try a.alloc(f32, ids.len * V);
+    var t0 = os.monoNs();
+    for (ids, 0..) |id, t| {
+        if (t == skip) t0 = os.monoNs();
+        @memcpy(all[t * V ..][0..V], (try m.step(&st, id, true)).?[0..V]);
+    }
+    return .{ .logits = all, .ms = @as(f64, @floatFromInt(os.monoNs() - t0)) / 1e6 / @as(f64, @floatFromInt(ids.len - skip)) };
+}
+
+/// The tolerances: with the checkpoint's own weights on the GPU only sums' order differs from the
+/// CPU; int8 weights and activations are what every GPU of ours runs, and differ more.
+pub fn check(io: std.Io, c: *mc.Ctx) !void {
+    for ([_]?u64{ null, 7 }) |rotate| {
+        var made: mm.Made = undefined;
+        try made.init(c.a, null, .{}, rotate);
+        defer made.deinit();
+        var ids: [16]u32 = undefined;
+        for (&ids) |*x| x.* = c.rnd.uintLessThan(u32, @intCast(made.model.cfg.vocab_size));
+        const want = try steps(io, c.a, &made.model, .cpu, false, &ids, 0);
+        for ([_]bool{ false, true }) |q8| {
+            const beside = try steps(io, c.a, &made.model, .beside, q8, &ids, 0);
+            const in_place = try steps(io, c.a, &made.model, .in_place, q8, &ids, 0);
+            var name: [64]u8 = undefined;
+            const what = if (rotate != null) "rotated " else "";
+            try c.report(try std.fmt.bufPrint(&name, "16 {s}steps {s}", .{ what, if (q8) "int8" else "bf16" }), want.logits, in_place.logits, if (q8) 0.2 else 0.01);
+            try c.report(try std.fmt.bufPrint(&name, "  experts by the CPU", .{}), in_place.logits, beside.logits, 0);
+        }
+    }
+}
+
+/// Four layers of Qwen4's forty, each way (int8 trunk). `experts` a layer keeps it under 1.5 GB.
+pub fn bench(io: std.Io, a: std.mem.Allocator, out: *std.Io.Writer) !void {
+    const pool = try engine.Pool.create(a, io, std.Thread.getCpuCount() catch 4);
+    var made: mm.Made = undefined;
+    try out.writeAll("four layers at Qwen4's widths, 12 random experts a layer (making them takes a while)\n");
+    try out.flush();
+    const r = made.init(std.heap.page_allocator, pool, .real(12), null);
+    pool.destroy();
+    try r;
+    defer made.deinit();
+    var ids: [120]u32 = undefined;
+    for (&ids, 0..) |*x, i| x.* = @intCast((i * 37 + 11) % made.model.cfg.vocab_size);
+    for ([_]Way{ .cpu, .beside, .in_place }) |way| {
+        const o = try steps(io, a, &made.model, way, true, &ids, 20);
+        try out.print("  {s: <24}: {d:>6.2} ms a step (x10, forty layers: {d:.1} ms and the lm_head's 0.5 GB)\n", .{ way.words(), o.ms, o.ms * 10 });
+        try out.flush();
+    }
+}

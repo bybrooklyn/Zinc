@@ -91,13 +91,17 @@ comptime, the API is identical, and the rest of the engine does not change. `met
   so any access under 256 MiB from its start falls inside one buffer. That is how the
   mmapped experts file becomes GPU-readable with no copy and no second resident set.
 - **A stream is a command queue** with one open command buffer and a serial compute encoder.
-  It commits every 128 dispatches and waits on sync. Events are the command buffer open at
-  record. No graphs: `captureBegin` returns false, so the engine launches directly.
+  It commits every 128 dispatches (24 when the queue is empty) and waits on sync, which looks at
+  the status of every command buffer sent since the last one: one that failed (out of memory, a
+  timeout) fails the step. An event is the command buffer open at record, sent then; its end is
+  polled in an `MTLSharedEvent` (`ZINC_METAL_WAIT=block` sleeps instead). No graphs:
+  `captureBegin` returns false, so the engine launches directly.
 - **Kernels** compile at run time from the embedded MSL (`newLibraryWithSource`, fast math
   off). Each keeps its CUDA twin's name and parameter order, and buffer *i* is CUDA parameter
   *i*. The HAL reads each kernel's signature from the source to tell pointers (8 bytes, bound
   as buffers) from scalars (`uint`/`float` 4 bytes, `ulong` 8). gpu.zig takes the same sizes
-  for its launch records. A test checks the indices run 0, 1, 2, ... in every kernel.
+  for its launch records. A test checks the indices run 0, 1, 2, ... in every kernel. A kernel that
+  tests a pointer for null ends in `NULLS` (common.metal), a bit mask the HAL fills.
 
 Kernel coverage (names as in `matvec.cu`):
 
@@ -105,24 +109,37 @@ Kernel coverage (names as in `matvec.cu`):
 |---|---|---|
 | Float matvec | `mv_warp/mv_block/mm` × bf16, f16, f32 | |
 | int8 trunk | `mv_warp/mv_block/mm_q8`, `_q8g`, `k_quant_x`, `mv_warp/mv_block_q8q8` | `mm_q8q8`, `k_rot_quant_x*` |
-| Glue | `k_group_rms`, `k_rank_act`, `k_mix`, `k_inject_act`, `k_inject`, `k_silu_mul`, `k_add_scaled_sig`, `k_add`, `k_argmax(_fin)`, `k_spin` (no-op) | `*_q` fused variants, `k_add_rms_q`, `k_moe_out`, `k_route` |
-| GDN | `k_gdn_conv`, `k_l2norm`, `k_gdn_head` (per token) | `k_gdn_head1(n)`, `k_gdn_conv_head1n`, the `_n` prefill kernels |
-| Attention | | all `k_attn_*`, `k_pf_attend` |
-| Experts | new: `k_mx` (one matrix) and `k_mx_sel` (a layer's selected experts, indexed in the file) over BP2/BP3/Q4/Q8 tiles with per-64 int8 activations, the CPU oracle's arithmetic | `k_xc_*`, `k_xpf_*` (CUDA's VRAM-cache paths, not needed with unified memory) |
+| Glue | `k_group_rms(_q)`, `k_add_rms_q`, `k_rank_act(_q)`, `k_mix(_q)`, `k_inject_act`, `k_inject(_raw)`, `k_silu_mul(_q)`, `k_add_scaled_sig`, `k_moe_out`, `k_add`, `k_route`, `k_fetch`, `k_argmax(_fin)`, `k_spin` (no-op) | the fused matvecs (`k_hc_up_mix4`, `k_mv_silu_*`), `k_rms_w`, `k_route_rows` |
+| GDN | `k_gdn_conv`, `k_l2norm`, `k_gdn_head`, `k_gdn_head1(n)`, `k_gdn_conv_head1n`; over n tokens `k_gdn_conv_n`, `k_l2norm_n`, `k_gdn_head_n(128)` | the chunkwise form (`k_gdn_prep/state/out`), a round's (`k_gdn_conv_head_rowsn`, `_t`) |
+| Attention | decode: `k_attn_prep(q)`, `k_attn_score(8)`, `k_attn_topk`, `k_attn_attend(4/8)`, `_gqa`, `k_attn_combine(_q)`, `k_attn_key8`, and the draft round's `_n` of each; K/V in BF16, int8 and NVFP4, index keys in f32 and FP8. Prompt: `k_pf_qprep`, `k_pf_score`, `k_pf_topk`, `k_pf_attend`, `k_nv4_to_16` | not needed: `k_attn_score2(_8)`, `k_attn_topl/topf` (faster past 32K and 64K tokens, the plain ones do any length), `*_rows` (tests only), `k_pf_attend_tc*` and `k_bf16_f16` (tensor cores), `k_pf_kvprep/idxprep/grp` (save a round trip that shared memory does not have) |
+| Experts | `k_mx_sel` (Metal's own: a layer's chosen experts where the file is mapped, BP2/BP3/Q4/Q8), `k_xe_quant`, `k_xe_act(_rot)`, `k_xe_rot_x`, `k_xe_sum` | the trellis formats; `k_xe_mv`, `k_xc_*`, `k_xpf_*` (CUDA's VRAM cache and streamer, not needed with one memory) |
 
-So the device step cannot run on Metal yet. Without the attention, routing and fused kernels,
-`devstep` fails over to the CPU path. That is why `Gpu.init` uses Metal only with
-`ZINC_METAL=1`; by default a Mac runs CPU-only, which is the tested-by-construction path.
-With `ZINC_METAL=1` the trunk's matvecs (`mvDev`) run on the GPU, waiting on the queue for each
-download. Whether that beats the CPU is for the device to tell (guess: not by much, since
-each sync costs tens of µs).
+**The device step** (`devstep.zig`) runs on Metal with `ZINC_METAL=1`: hyper-connections, GDN,
+the shared expert, the routing and the lm_head on the GPU. If a kernel it needs is missing it is
+not made, and decode uses the per-matvec path; a missing attention kernel leaves attention on the
+CPU inside the step. Rounds (drafts, several streams at once) have no Metal kernels: a Mac decodes
+a token a step, one stream after the other. A prompt's trunk runs on the GPU, its experts on the
+CPU. The routed experts have two ways, bit for bit the same (`zn metal-check` compares them):
 
-Stage 2, in order:
-1. the attention-decode kernels and `k_route`, the fused `_q` kernels and `k_moe_out`;
-2. a device step that keeps the experts on the GPU: route on the GPU, then `k_mx_sel` over the
-   wrapped experts file for gate_up and down, with no CPU phase and no download per layer;
-3. `MTLSharedEvent` instead of CPU waits between queues, and indirect command buffers
-   instead of graphs.
+- **In place on the GPU** (`xwrap.zig`): one Metal buffer a layer over the mapped experts file,
+  `k_route`, then `k_mx_sel` for gate_up and down. Nothing comes back to the CPU: a token waits
+  twice, for the n-gram layer and for its logits. Metal wires the whole of a buffer that a kernel
+  reads from, a layer's cold experts too, so only a Mac whose plan holds every expert gets this
+  (`placement_mac.zig`, about 24 GB and up). `ZINC_XRES_LAYERS=N` asks for the first N layers. An
+  idle release unwraps them.
+- **On the CPU beside it** (`xshared.zig`), for the others: the CPU reads x and the router logits
+  where the GPU left them and writes y where the GPU reads it next, so nothing is copied. A layer
+  waits once, for its x; the shared expert runs on the GPU meanwhile. A token waits 42 times.
+
+**The kernels avoid what an Apple GPU is slow at** (guess, from published instruction tables: shifts,
+integer multiplies and int-to-float conversions at a quarter of the float rate). `k_mx_sel` ORs a
+code into the low bits of the half 1024.0, two columns a 32-bit operation, multiplies in float
+(exact: a term stays below 2^24) and takes 1024 times the activations' sum off at the end. Bit
+planes are gathered into nibbles first, eight weights an operation. A thread takes one 64-column
+term of four rows; the terms are folded in group order, as the CPU does. `mv_*_q8q8` read signed
+bytes the same way. `k_route` computes its exponentials in two floats, since Metal has no doubles.
+
+Still to do: indirect command buffers instead of graphs, the rounds' kernels, the trellis formats.
 
 ## 4. Memory on a Mac (`placement_mac.zig`, `xpaged.zig`)
 

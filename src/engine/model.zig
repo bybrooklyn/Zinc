@@ -700,6 +700,8 @@ test {
     _ = ram_budget;
     _ = @import("trunk8.zig");
     _ = placement_mac;
+    _ = @import("xwrap.zig");
+    _ = @import("xwrap_test.zig");
     _ = kv_room;
     _ = startup;
     _ = trunk_cache;

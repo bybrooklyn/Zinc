@@ -384,7 +384,7 @@ pub const Gpu = struct {
         }
         self.q8 = .{ try self.func("mv_warp_q8"), try self.func("mv_block_q8"), try self.func("mm_q8") };
         self.q8g = .{ try self.func("mv_warp_q8g"), try self.func("mv_block_q8g"), try self.func("mm_q8g") };
-        self.spec.off = debug_env.specOff() orelse hal.vulkan(); // (none on Vulkan yet)
+        self.spec.off = debug_env.specOff() orelse (hal.vulkan() or hal.metal); // (CUDA's; none on Vulkan or Metal yet)
         // ZINC_MVS_RW: most weight rows a matvec group takes (default 1: the plain kernels)
         self.spec.max_rw = if (libc.getenv("ZINC_MVS_RW")) |v| std.fmt.parseInt(u16, std.mem.span(v), 10) catch 2 else 2;
         self.ktInit();

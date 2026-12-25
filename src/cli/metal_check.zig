@@ -3,8 +3,6 @@
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
-const kern = @import("../cpu/kern.zig");
-const xmat = @import("../engine/xmat.zig");
 
 pub fn up(comptime T: type, v: []const T) !hal.DevPtr {
     const d = try B.alloc(@max(16, v.len * @sizeOf(T)));
@@ -46,7 +44,7 @@ pub const Ctx = struct {
         const worst = worstError(want, got);
         const ok = worst <= tol and !std.math.isNan(worst);
         if (!ok) c.fails += 1;
-        try c.out.print("{s} {s: <22} worst relative error {e:.2}\n", .{ if (ok) "PASS" else "FAIL", name, worst });
+        try c.out.print("{s} {s: <26} worst relative error {e:.2}\n", .{ if (ok) "PASS" else "FAIL", name, worst });
         try c.out.flush();
     }
     pub fn randf(c: *Ctx, n: usize) ![]f32 {
@@ -98,15 +96,29 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
     if (bench) {
         try @import("metal_bench.zig").run(io, a, mod, out);
         try @import("metal_bench_attn.zig").run(a, mod, out);
+        try @import("metal_check_step.zig").bench(io, a, out);
         return 0;
     }
     var prng = std.Random.DefaultPrng.init(1);
     var c: Ctx = .{ .out = out, .mod = mod, .a = a, .rnd = prng.random() };
     const trunk = @import("metal_check_trunk.zig");
     const attn = @import("metal_check_attn.zig");
-    inline for (.{ matvecs, q8s, glue, experts, trunk.hc, trunk.gdnToken, attn.encoders, attn.decode, @import("metal_check_prompt.zig").prompt }, .{ "matvecs", "q8", "glue", "experts", "hyper-connections", "gdn", "k/v rows", "attention", "prompt attention" }) |f, name| f(&c) catch |e| {
+    const r = @import("metal_check_route.zig");
+    inline for (.{
+        matvecs,        q8s,
+        glue,           trunk.hc,
+        trunk.gdnToken, r.route,
+        r.fused,        r.gdnFused,
+        r.gdnTokens,    r.acts,
+        r.experts,      attn.encoders,
+        attn.decode,    @import("metal_check_prompt.zig").prompt,
+    }, .{ "matvecs", "q8", "glue", "hyper-connections", "gdn", "routing", "fused", "gdn fused", "gdn tokens", "activations", "experts", "k/v rows", "attention", "prompt attention" }) |f, name| f(&c) catch |e| {
         c.fails += 1;
         try out.print("FAIL {s}: {s}\n", .{ name, @errorName(e) });
+    };
+    @import("metal_check_step.zig").check(io, &c) catch |e| {
+        c.fails += 1;
+        try out.print("FAIL steps: {s}\n", .{@errorName(e)});
     };
     try out.print("{d} failed\n", .{c.fails});
     try out.flush();
@@ -268,64 +280,6 @@ fn glue(c: *Ctx) !void {
     try c.report("k_argmax", &[_]f32{77_777}, &[_]f32{@floatFromInt(got)}, 0);
 }
 
-/// k_mx over each format against the CPU oracle; k_mx_sel over host memory wrapped in place.
-fn experts(c: *Ctx) !void {
-    const rows = 64;
-    const cols = 512;
-    const ng = cols / 128;
-    const na = cols / 64;
-    const x = try c.randf(cols);
-    const aq = try c.a.alloc(i8, cols);
-    var sum: [na]i32 = undefined;
-    var sc: [na]f32 = undefined;
-    kern.scalar.act(x.ptr, cols, aq.ptr, &sum, &sc);
-    const daq = try up(i8, aq);
-    const dsum = try up(i32, &sum);
-    const dsc = try up(f32, &sc);
-    const dy = try B.alloc(4 * rows * 4);
-    for (xmat.Kind.all) |k| {
-        const data = try c.a.alloc(u8, rows / 8 * ng * k.tileBytes() + 64);
-        c.rnd.bytes(data);
-        const s = try c.a.alloc(u16, rows / 8 * ng * 8);
-        for (s) |*v| v.* = @bitCast(@as(f16, @floatCast(0.01 + c.rnd.float(f32) * 0.01)));
-        const m = xmat.XMat.init(k, rows, cols, data.ptr, s.ptr);
-        var want: [rows]f32 = undefined;
-        switch (k) {
-            .bp2 => kern.scalar.bp2(&m.asBp2(), aq.ptr, &sum, &sc, &want),
-            .bp3 => kern.scalar.bp3(&m.asBp3(), aq.ptr, &sum, &sc, &want),
-            .q4 => kern.scalar.q4(&m.asQ4(), aq.ptr, &sum, &sc, &want),
-            .q8 => kern.scalar.q8(&m.asQ8(), aq.ptr, &sum, &sc, &want),
-            .q6, .q8s, .tcq3, .tcq4, .tcq3r => @panic("metal_check: only Kind.all formats have k_mx kernels"),
-        }
-        const dd = try up(u8, data);
-        const ds = try up(u16, s);
-        try c.run("k_mx", .{ rows / 8, 1, 1 }, .{ 32, 1, 1 }, 0, .{ dd, ds, daq, dsum, dsc, dy, @as(u32, k.bits()), @as(u32, rows), @as(u32, ng) });
-        var name: [16]u8 = undefined;
-        try c.report(try std.fmt.bufPrint(&name, "k_mx {s}", .{@tagName(k)}), &want, try c.down(f32, dy, rows), 1e-5);
-    }
-    // 3 experts back to back in page-aligned host memory, wrapped without a copy; pick 2 of them
-    const k: xmat.Kind = .bp3;
-    const eb = rows / 8 * ng * k.tileBytes();
-    const pg = std.heap.pageSize();
-    const host = try c.a.alignedAlloc(u8, .fromByteUnits(16384), std.mem.alignForward(usize, 3 * eb + 64, pg));
-    c.rnd.bytes(host);
-    const s = try c.a.alloc(u16, 3 * rows / 8 * ng * 8);
-    for (s) |*v| v.* = @bitCast(@as(f16, @floatCast(0.01 + c.rnd.float(f32) * 0.01)));
-    if (!B.hostRegister(host)) return error.HostRegisterFailed;
-    defer B.hostUnregister(host);
-    const sel = [_]u32{ 2, 0 };
-    const dsel = try up(u32, &sel);
-    const ds = try up(u16, s);
-    const ss = rows / 8 * ng * 8;
-    try c.run("k_mx_sel", .{ rows / 8, 2, 1 }, .{ 32, 1, 1 }, 0, .{ @as(hal.DevPtr, @intFromPtr(host.ptr)), ds, daq, dsum, dsc, dy, dsel, @as(u32, 3), @as(u32, rows), @as(u32, ng), @as(u64, eb), @as(u64, ss), @as(u32, 0) });
-    var want: [2 * rows]f32 = undefined;
-    for (sel, 0..) |e, i| {
-        const m = xmat.XMat.init(k, rows, cols, host.ptr + e * eb, s.ptr + e * ss);
-        kern.scalar.bp3(&m.asBp3(), aq.ptr, &sum, &sc, want[i * rows ..].ptr);
-    }
-    try c.report("k_mx_sel (no-copy)", &want, try c.down(f32, dy, 2 * rows), 1e-5);
-}
-
 test {
     _ = @import("metal_check_attn.zig"); // (run names it on a Mac only)
 }
@@ -353,4 +307,9 @@ test "metal-check: an unknown flag names the flag, shows usage, exits nonzero" {
     try std.testing.expectEqual(@as(u8, 1), code);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "zn metal-check: unknown flag '--bogus'\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn metal-check [--bench]\n") != null);
+}
+
+test {
+    _ = @import("metal_model.zig");
+    _ = @import("metal_check_route.zig");
 }

@@ -1252,6 +1252,8 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
     const hooks = st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts;
     const opts = xpf.Opts.fromEnv();
     const can_stream = !d.xpf_off and !hooks and opts != null;
+    // a Mac: the caller's chunk, the experts on the CPU (no streaming kernels; nothing to stream to)
+    if (hal.metal) return .{ .per = pinned orelse per, .stream = false };
     if (pinned) |pc| return .{ .per = pc, .lend = can_stream and can_lend and (n_tok > pc) };
     if (per < 256 or n_tok <= per or hooks) return .{ .per = per };
     const c = &m.cfg;

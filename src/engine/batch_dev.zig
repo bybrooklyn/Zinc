@@ -53,6 +53,9 @@ pub const Proj = struct { raw: Ptr, z: Ptr, a: Ptr, b: Ptr };
 /// Whether detach keeps a conversation's mirror (keepMirror); null: where the expert cache adapts. Tests set it.
 pub var keep_mirrors: ?bool = null;
 
+/// Whether streams share a round: their kernels have no MSL twins, so on a Mac each steps alone.
+pub const together = !hal.metal;
+
 pub const BatchDev = struct {
     gpa: std.mem.Allocator,
     d: *Dev,
