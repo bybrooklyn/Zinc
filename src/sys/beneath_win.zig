@@ -56,6 +56,13 @@ fn openAs(io: std.Io, root: Dir, rel: []const u8, mode: Dir.OpenFileOptions.Mode
     return f;
 }
 
+/// A new file, making its parents, never through a link; error.PathAlreadyExists when there is one.
+pub fn createNew(io: std.Io, root: Dir, rel: []const u8) !File {
+    const p = try parent(io, root, rel, true);
+    defer if (p.dir.handle != root.handle) p.dir.close(io);
+    return p.dir.createFile(io, p.name, .{ .exclusive = true });
+}
+
 /// Create or truncate `rel`, making its parents, never through a link.
 pub fn create(io: std.Io, root: Dir, rel: []const u8) !File {
     const p = try parent(io, root, rel, true);
