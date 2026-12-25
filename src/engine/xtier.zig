@@ -605,6 +605,7 @@ fn passed() bool {
 
 fn drive(period_ms: u64) void {
     _ = @import("../gov/prio.zig").set(.helper);
+    var last = os.monoNs(); // a paged tier's last round
     while (!stopping.load(.acquire)) {
         // slice the sleep: stop() joins this thread and must not wait out the period
         var slept: u64 = 0;
@@ -616,7 +617,11 @@ fn drive(period_ms: u64) void {
         }
         const t = current orelse continue;
         if (t.paged) |p| {
-            xpaged.tick(t, p, slept >= period_ms);
+            // (by the clock: while a reply is written the window is over its size every few words,
+            // and no sleep above lasts the whole period)
+            const due = os.monoNs() -| last >= period_ms * std.time.ns_per_ms;
+            if (due) last = os.monoNs();
+            xpaged.tick(t, p, due);
             @import("xtier_keep.zig").tick(t);
             continue;
         }
