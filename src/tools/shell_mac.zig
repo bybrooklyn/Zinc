@@ -315,7 +315,7 @@ fn pump(a: Allocator, io: std.Io, child: procs.Child, out: *shell.Kept, t0: i64,
 
 /// As the user, with their network and logins, in a session of its own.
 fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
-    var env = try shell.outsideEnv(a);
+    var env = try shell.outsideEnv(a, o);
     const t0 = shell.ms(io);
     const child = try procs.start(a, &.{ "/bin/bash", "-c", shell.run_line, "bash", o.command }, &env, o.root, false);
     var out: shell.Kept = .{};

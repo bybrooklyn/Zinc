@@ -141,6 +141,7 @@ pub const Jobs = struct {
         j.o.command = try a.dupe(u8, o.command);
         j.o.cache = try a.dupe(u8, o.cache);
         if (o.tmp) |t| j.o.tmp = try a.dupe(u8, t);
+        if (o.path) |p| j.o.path = try a.dupe(u8, p);
         j.o.ro = try all(a, o.ro);
         j.o.named = try all(a, o.named);
         j.o.fixed = try all(a, o.fixed);

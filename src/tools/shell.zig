@@ -38,6 +38,7 @@ pub const Options = struct {
     command: []const u8,
     cache: []const u8, // HOME inside, kept between runs
     ground: bool = false, // `root` is no project: it is only where the command stands, and nothing in it shows but what `named` has
+    path: ?[]const u8 = null, // PATH for one outside, when it is not the user's as it is (chat/own_path.zig)
     outside: bool = false, // no sandbox: as the user, with network and logins (coder.zig asks each time)
     look: bool = false, // the project is read-only too (plan mode)
     tmp: ?[]const u8 = null, // /tmp inside, kept between runs; null: a new one for each
@@ -159,6 +160,7 @@ pub const left_behind = "[A background process was still running and has been en
 
 pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     if (o.command.len > 100 << 10) return error.TooLarge; // one argument holds 128 KiB
+    if (!o.outside and !o.ground) @import("on_path.zig").guard(o.root);
     if (comptime builtin.is_test) if (o.outside and !ofTest(o.command, o.root)) return error.NotFromATest;
     if (comptime win) return @import("shell_win.zig").run(a, io, o);
     if (comptime mac) return @import("shell_mac.zig").run(a, io, o);
@@ -250,7 +252,7 @@ pub fn note(a: Allocator, text: *std.ArrayList(u8), comptime fmt: []const u8, v:
 /// it ends together.
 fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     const setsid = sandbox.which(a, io, "setsid") orelse return error.SetsidMissing;
-    var env = try outsideEnv(a);
+    var env = try outsideEnv(a, o);
     const t0 = ms(io);
     keepOwn();
     var child = try std.process.spawn(io, .{
@@ -334,7 +336,7 @@ test "shell: a test starts no command outside the sandbox that names a home or a
 }
 
 /// The user's own environment, without colours, pagers and questions.
-pub fn outsideEnv(a: Allocator) !std.process.Environ.Map {
+pub fn outsideEnv(a: Allocator, o: Options) !std.process.Environ.Map {
     var env = std.process.Environ.Map.init(a);
     var it = std.c.environ;
     while (it[0]) |kv| : (it += 1) {
@@ -345,6 +347,10 @@ pub fn outsideEnv(a: Allocator) !std.process.Environ.Map {
     if (comptime builtin.is_test) try env.put("HOME", "/nonexistent/home-of-a-test"); // see ofTest
     const set = [_][2][]const u8{ .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GH_PAGER", "cat" }, .{ "GIT_TERMINAL_PROMPT", "0" }, .{ "GH_PROMPT_DISABLED", "1" }, .{ "GIT_EDITOR", "true" } };
     for (set) |s| try env.put(s[0], s[1]);
+    if (o.path) |p| try env.put("PATH", p);
+    // where `cd x` and `cd ..` lead is looked up from `root` (chat/rules.zig), as bash does without these
+    try env.put("PWD", o.root);
+    for ([_][]const u8{ "OLDPWD", "CDPATH" }) |k| _ = env.swapRemove(k);
     return env;
 }
 
@@ -762,6 +768,7 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
 
 test {
     _ = @import("shell_test.zig");
+    _ = @import("on_path.zig");
     _ = @import("seatbelt.zig");
     _ = @import("mac_xcrun.zig");
     _ = @import("mac_roots.zig");

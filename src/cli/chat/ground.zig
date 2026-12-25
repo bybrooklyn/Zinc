@@ -252,6 +252,7 @@ pub const Ground = struct {
             p.free();
             return null; // it became a link meanwhile
         }
+        @import("../../tools/on_path.zig").guard(top);
         const r = try g.gpa.create(Room);
         errdefer g.gpa.destroy(r);
         r.* = .{ .project = p, .held = Held.from(io, p.dir, p.root), .name = try near.short(g.ar.allocator(), c.home, try g.ar.allocator().dupe(u8, top)) };

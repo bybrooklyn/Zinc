@@ -675,6 +675,7 @@ pub const Ctx = struct {
             k.ground.?.* = .init(x.gpa, k.project.root, stand);
         }
         if (stand.ground or coder_zig.isProject(k.project.root, x.home)) {
+            if (!stand.ground) @import("../tools/on_path.zig").guard(k.project.root);
             if (!stand.ground) k.held = @import("../tools/held.zig").Held.from(x.io, k.project.dir, k.project.root); // a chat in a folder above can put a link in its place
             const undo = &k.project.undo;
             undo.base = try std.fmt.allocPrint(x.arena, "{s}/{s}/undo", .{ x.home, config.dataDirName(x.io, x.home) });

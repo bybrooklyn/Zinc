@@ -665,6 +665,7 @@ pub const Coder = struct {
             .command = if (cut) |x| x.command else cmd,
             .cut = cut,
             .outside = outside,
+            .path = if (outside) try @import("own_path.zig").of(a, &c.where(false), cmd, reads or known) else null,
             .look = look,
             .cache = cache,
             .tmp = c.tmp,

@@ -11,7 +11,7 @@ const win = @import("builtin").os.tag == .windows;
 const safe = [_][]const u8{ "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=false", "-c", "core.askPass=false", "-c", "credential.helper=" };
 
 pub fn argv(a: Allocator, dir: []const u8, rest: []const []const u8) ![]const []const u8 {
-    return std.mem.concat(a, []const u8, &.{ &.{ "git", "-C", dir }, &safe, rest });
+    return std.mem.concat(a, []const u8, &.{ &.{ @import("on_path.zig").sure(a, "git"), "-C", dir }, &safe, rest });
 }
 
 /// Ours, without what it says to git; nothing is fetched and nobody is asked. (A missing object

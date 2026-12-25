@@ -1024,6 +1024,13 @@ pub fn in(list: []const u8, x: []const u8) bool {
     return false;
 }
 
+/// Whether a program is judged here by its name: the system's or the user's of that name is meant.
+pub fn known(n: []const u8) bool {
+    for (never) |k| if (in(k.list, n)) return true;
+    for (wrappers) |x| if (eql(u8, x[0], n)) return true;
+    return in(reads, n) or in(lists, n) or in(writes, n) or in(shells, n) or in("git gh cp curl wget aria2c", n) or inLines(soft, n);
+}
+
 /// The program a word names, wherever it stands.
 pub fn name(w: Word) []const u8 {
     return std.fs.path.basenamePosix(w.text);
@@ -1055,5 +1062,6 @@ test {
     _ = @import("rules_tricks_test.zig");
     _ = @import("../../tools/git_starts.zig");
     _ = @import("plainly.zig");
+    _ = @import("own_path.zig");
     _ = @import("rules_npm.zig");
 }

@@ -6,6 +6,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const libc = @import("../sys/pc.zig").c;
 const Held = @import("held.zig").Held;
+const on_path = @import("on_path.zig");
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const join = std.fs.path.join;
@@ -208,7 +209,7 @@ fn target(a: Allocator, io: std.Io, root: []const u8, dot: []const u8) ?[]const 
 
 /// Whether the user's settings name this list of files to pass over, not only the project's.
 fn usersOwn(a: Allocator, io: std.Io, v: []const u8) !bool {
-    const r = std.process.run(a, io, .{ .argv = &.{ "git", "-C", "/", "config", "--includes", "--null", "--get", "core.excludesfile" }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) }) catch return false;
+    const r = std.process.run(a, io, .{ .argv = &.{ on_path.sure(a, "git"), "-C", "/", "config", "--includes", "--null", "--get", "core.excludesfile" }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) }) catch return false;
     return eql(u8, std.mem.trimEnd(u8, r.stdout, "\x00"), v);
 }
 
@@ -255,7 +256,7 @@ fn settings(b: *Box, a: Allocator, dir: ?[]const u8) !void {
     var mail: []const u8 = "";
     const home = std.mem.span(libc.getenv("HOME") orelse "");
     var ignore: []const u8 = if (libc.getenv("XDG_CONFIG_HOME")) |x| try join(a, &.{ std.mem.span(x), "git/ignore" }) else try join(a, &.{ home, ".config/git/ignore" });
-    if (std.process.run(a, b.io, .{ .argv = &.{ "git", "-C", b.root, "config", "--null", "--list", "--show-origin" }, .stdout_limit = .limited(4 << 20), .stderr_limit = .limited(1 << 16) })) |r| {
+    if (std.process.run(a, b.io, .{ .argv = &.{ on_path.sure(a, "git"), "-C", b.root, "config", "--null", "--list", "--show-origin" }, .stdout_limit = .limited(4 << 20), .stderr_limit = .limited(1 << 16) })) |r| {
         var it = std.mem.splitScalar(u8, r.stdout, 0);
         while (it.next()) |from| {
             const kv = it.next() orelse break;
@@ -300,7 +301,7 @@ fn settings(b: *Box, a: Allocator, dir: ?[]const u8) !void {
 
 /// Whether `file` (its real path) is one that git's settings here include: it decides what git runs.
 pub fn included(a: Allocator, io: std.Io, root: []const u8, file: []const u8) !bool {
-    const r = std.process.run(a, io, .{ .argv = &.{ "git", "-C", root, "config", "--null", "--list", "--show-origin" }, .stdout_limit = .limited(4 << 20), .stderr_limit = .limited(1 << 16) }) catch |e| return if (e == error.OutOfMemory) e else false; // no git, no settings
+    const r = std.process.run(a, io, .{ .argv = &.{ on_path.sure(a, "git"), "-C", root, "config", "--null", "--list", "--show-origin" }, .stdout_limit = .limited(4 << 20), .stderr_limit = .limited(1 << 16) }) catch |e| return if (e == error.OutOfMemory) e else false; // no git, no settings
     const home = std.mem.span(libc.getenv("HOME") orelse "");
     var it = std.mem.splitScalar(u8, r.stdout, 0);
     while (it.next()) |from| {
