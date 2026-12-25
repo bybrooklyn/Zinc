@@ -24,7 +24,7 @@ pub const One = struct {
 /// The files that are different now, by path.
 pub fn all(a: Allocator, k: *const Coder, name: []const u8) ![]One {
     var out: std.ArrayList(One) = .empty;
-    for (try k.parts(a)) |p| try part(a, p, name, &out); // (in no project: each one below that it worked in)
+    for (try k.parts(a)) |p| if (!p.notes) try part(a, p, name, &out); // (in no project: each one below that it worked in)
     std.mem.sort(One, out.items, {}, struct {
         fn less(_: void, x: One, y: One) bool {
             return std.mem.lessThan(u8, x.path, y.path);

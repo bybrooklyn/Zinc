@@ -673,6 +673,7 @@ pub const Ctx = struct {
         c.opens_in = .of(s.chat.editor);
         c.own_screen = !std.mem.eql(u8, s.chat.screen, "terminal");
         c.own_always = std.mem.eql(u8, s.chat.own, "always");
+        c.memory = .{ .gpa = x.gpa, .io = x.io, .on = s.chat.memory, .base = std.fmt.allocPrint(x.arena, "{s}/{s}/memory", .{ x.home, config.dataDirName(x.io, x.home) }) catch return c };
         if (!x.one_shot and std.mem.eql(u8, s.chat.thinking, "all")) c.disp.show_thinking = true;
         if (std.mem.eql(u8, s.chat.thinking, "line")) c.disp.rows_shown = 0;
         c.skills = skills_zig.find(x.arena, x.io, config.userHome(x.home), x.o.cwd orelse ".") catch .{};
@@ -769,7 +770,9 @@ pub const Ctx = struct {
         c.instructions = .{ .labels = got.labels, .text = got.text };
         // a server cannot tell repo files from the user's own system text: say so
         if (c.eng == .remote) c.eng.remote.project_instructions = instructions_zig.fromProject(got.labels) or c.skills.fromProject();
+        c.memory.rules = instructions_zig.fromProject(got.labels) or c.skills.fromProject();
         try c.setSystemText(c.system_user);
+        try c.remember();
     }
 
     /// Headless (harness-only): one task on the local engine with zn's tools, in the

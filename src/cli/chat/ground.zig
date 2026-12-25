@@ -127,7 +127,11 @@ pub const Ground = struct {
         }
         g.lost = false;
         var ans = try c.callHere(a, x, sink);
+        const new = !r.told;
         if (!r.told or to.moved) ans.text = try g.tell(a, c.project.io, r, ans.text, to.moved);
+        if (new) if (c.memory) |m| {
+            ans.text = try std.mem.concat(a, u8, &.{ ans.text, try m.room(a, r.project.root, r.name) });
+        };
         return ans;
     }
 

@@ -228,9 +228,10 @@ pub const Display = struct {
     }
 
     fn commandOf(a: std.mem.Allocator, call: []const u8) ![]const u8 {
-        const v = (try Called.of(a, call)).arguments;
+        const c = try Called.of(a, call);
+        const v = c.arguments;
         if (v != .object) return "";
-        const x = v.object.get("command") orelse return "";
+        const x = v.object.get(if (std.mem.eql(u8, c.name, "memory")) "more" else "command") orelse return ""; // (a note's fact stands in its line)
         return if (x == .string) x.string else "";
     }
 
@@ -808,6 +809,16 @@ pub const Display = struct {
             d.keepStep(.{ .ok = ok, .call = call_json, .what = what, .out = output });
             try d.gap(.answer);
             try d.answered(call.arguments, output);
+        } else if (ok and @import("memory_tool.zig").stands(call.name, sum)) {
+            d.keepStep(.{ .ok = ok, .call = call_json, .what = sum, .out = output });
+            try d.settle(); // (counted with other steps nobody would see it)
+            try d.gap(.deeds);
+            if (d.flows) try d.out.print(Screen.block ++ "s;{d}\x07", .{d.step_id});
+            try d.flow(0, false);
+            try d.out.print("{s}{s}", .{ d.dotted(d.alone), if (d.color) theme.dim else "" });
+            try d.wrapped(sum, 0, 0);
+            try d.out.print("{s}\n", .{if (d.color) theme.reset else ""});
+            if (d.flows) try d.out.writeAll(Screen.block ++ "\x07");
         } else {
             const x = try deeds_zig.of(d.deeds_ar.allocator(), call.name, call.arguments, if (sum.len > 0) sum else what, output, ok);
             try d.did(x);

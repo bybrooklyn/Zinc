@@ -45,6 +45,8 @@ With a server running it uses that; else it starts one, which stays for the next
 
 At its start `zinc` reads `~/.config/zinc/AGENTS.md`, `~/.claude/CLAUDE.md`, and AGENTS.md and CLAUDE.md in each folder from the git root down to this one. The nearest comes last and wins. A line `@file` takes that file in, one level deep. A project's file may not lead out of the project. At most 32 KB a file and 128 KB in all; `/instructions` lists them and says what was cut. API clients get none of it.
 
+What Zinc notes by itself from chat to chat lies in `~/.zinc/memory`; `/memory` shows it ([docs/29](29-tools-and-ui.md)).
+
 ## `zn serve`
 
 | Flag | Default | Effect |

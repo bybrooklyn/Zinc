@@ -208,6 +208,7 @@ pub const Convo = struct {
     msgs: std.ArrayList(Msg) = .empty,
     system: []const u8 = "",
     own: []const u8 = "", // what Zinc's own model was told of itself in it (self.zig; a provider's: `firsts`)
+    notes: ?[]const u8 = null, // and of earlier chats, at its start (memory.zig)
     /// the thinking level (a budget; think_level.zig)
     think: think_level.Level = .auto,
     held: std.ArrayList([]const u8) = .empty,
@@ -307,6 +308,7 @@ pub const Convo = struct {
         c.held = .empty;
         c.knows = false;
         c.own = "";
+        c.notes = null;
         c.system = sys;
     }
 

@@ -199,6 +199,7 @@ pub const Chat = struct {
     names_skills: bool = false, // the user types here: a skill's /name counts anywhere in a message, not only at its start
     skills: skills_zig.Skills = .{},
     mcp: mcp_zig.Here = .{},
+    memory: @import("memory.zig").Memory = .{}, // what it remembers of earlier chats
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
     to: ?turn.Sink = null,
     tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends
@@ -230,6 +231,8 @@ pub const Chat = struct {
         c.coder = k;
         c.coder_text = rules;
         k.skills = &c.skills;
+        k.memory = &c.memory;
+        c.memory.home = k.home;
         c.disp.peek = &k.peek;
         c.disp.files = .{ .io = c.io, .root = k.project.root, .home = k.home };
         if (@import("builtin").os.tag != .windows) if (c.store) |s| {
@@ -249,7 +252,9 @@ pub const Chat = struct {
 
     fn setTools(c: *Chat) void {
         const k = c.coder.?;
-        const zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null });
+        var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null });
+        c.memory.offered = c.memory.on and k.user; // (with nobody there to see what it notes, it notes nothing)
+        if (c.memory.offered) zincs = @import("memory_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
         const own_ = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
         c.eng.remote.project = own_;
@@ -260,7 +265,18 @@ pub const Chat = struct {
         c.eng.remote.project = w.tools(std.heap.page_allocator, c.eng.remote.far() != null) catch own_;
     }
 
-    /// The system prompt as sent: the user's part, the project tools' rules, the skills, the project instructions.
+    /// A chat begins: what is remembered by now stands in its system text, and stays as it is.
+    pub fn remember(c: *Chat) !void {
+        const k = c.coder orelse return;
+        if (!c.memory.on and !c.memory.offered) return;
+        c.memory.look(if (k.ground != null) null else k.project.root);
+        if (c.convo.msgs.items.len == 0) c.convo.notes = null; // (one that goes on has its own)
+        if (c.memory.offered != (c.memory.on and k.user)) c.setTools();
+        try c.setSystemText(c.system_user);
+    }
+
+    /// The system prompt as sent: the user's part, the project tools' rules, the skills, the project
+    /// instructions, what is remembered.
     pub fn setSystemText(c: *Chat, user: []const u8) !void {
         const duped = try c.gpa.dupe(u8, user);
         c.gpa.free(c.system_user);
@@ -268,6 +284,7 @@ pub const Chat = struct {
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
         const a = ar.allocator();
+        if (c.memory.on and c.convo.notes == null) c.convo.notes = try c.convo.arena.allocator().dupe(u8, c.memory.own);
         try c.convo.setSystem(try c.systemFor(a, c.eng == .remote and c.eng.remote.far() != null, if (c.coder != null) try self_zig.inText(c, a) else ""));
     }
 
@@ -280,7 +297,9 @@ pub const Chat = struct {
         const own_ = if (far and c.coder_far.len > 0) c.coder_far else c.coder_text;
         const names = if (k != null and (c.skills.rules.len > 0 or p.len > 0 or k.?.ground != null)) @import("prompt.zig").names(k.?.runs()) else "";
         // (Zinc's server adds the guard itself)
-        const parts = [_][]const u8{ u, own_, self, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p };
+        // (last, for it is another one in every chat: all before it has been read)
+        const notes = if (k == null or !c.memory.on) "" else if (far) c.memory.far else c.convo.notes orelse c.memory.own;
+        const parts = [_][]const u8{ u, own_, self, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
         var joined: std.ArrayList(u8) = .empty;
         errdefer joined.deinit(a);
         for (parts) |x| if (x.len > 0) {
@@ -309,6 +328,7 @@ pub const Chat = struct {
         c.disp.deinit();
         c.convo.deinit();
         c.newConversation();
+        c.memory.deinit();
         c.leave.deinit(c);
         c.pasted.clear(c.gpa);
         if (c.eng == .remote) if (c.eng.remote.who) |w| {
@@ -1408,6 +1428,7 @@ pub const Chat = struct {
                 for (c.instructions.labels) |l| try c.note("  {s}{s}", .{ info.short(&b, l.path), if (l.truncated) "   too long: its end is left out" else "" });
             },
             .skills => try skills_zig.show(c),
+            .memory => try @import("memory_screen.zig").run(c),
             .mcp => |arg| try mcp_zig.run(c, arg),
             .hooks => |arg| try c.showHooks(arg),
             .plugins => |arg| try c.showPlugins(arg),
