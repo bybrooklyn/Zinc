@@ -195,3 +195,10 @@ test "errors: any cut of any output is read without a fault, and the size stays 
         }
     }
 }
+
+test "errors: a File line without a name is no place" {
+    const placeIn = @import("errors_tools.zig").placeIn;
+    try std.testing.expect(placeIn("  File \", line 3, in <module>") == null);
+    const p = placeIn("  File \"a.py\", line 3, in <module>").?;
+    try std.testing.expect(std.mem.eql(u8, p.file, "a.py") and p.line == 3);
+}

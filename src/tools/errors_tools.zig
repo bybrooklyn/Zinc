@@ -352,7 +352,7 @@ pub fn placeAt(l_in: []const u8) ?Place {
 
 /// The first place anywhere in a line, also Python's `File "x.py", line 3`.
 pub fn placeIn(l: []const u8) ?Place {
-    if (std.mem.indexOf(u8, l, "File \"")) |i| if (std.mem.indexOf(u8, l, "\", line ")) |j| if (j > i) {
+    if (std.mem.indexOf(u8, l, "File \"")) |i| if (std.mem.indexOf(u8, l, "\", line ")) |j| if (j >= i + 6) {
         var k = j + 8;
         return .{ .file = l[i + 6 .. j], .line = number(l, &k) orelse return null };
     };
