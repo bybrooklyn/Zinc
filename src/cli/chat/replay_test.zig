@@ -129,6 +129,25 @@ test "replay: a chat goes on with the rows that stood there, thinking and own co
     try same(rows, try s.again(c.conv_id.?));
 }
 
+test "replay: a long paste is a mark again, as it was when it was sent, and the words around it stand" {
+    if (win) return error.SkipZigTest;
+    var s: Set = undefined;
+    try s.init(&.{says("I see")});
+    defer s.deinit();
+    const a = s.g.ar.allocator();
+    const paste = comptime blk: {
+        var x: []const u8 = "";
+        for (0..42) |i| x = x ++ std.fmt.comptimePrint("row {d} of the log\n", .{i});
+        break :blk x;
+    };
+    try s.g.c.pasted.note(t.allocator, &.{try a.dupe(u8, paste)});
+    try s.g.c.send("why does this fail? " ++ paste ++ " please look");
+    const all = try std.mem.join(a, "\n", try s.again(s.g.c.conv_id.?));
+    try has(all, "why does this fail? [pasted 1: 42 lines]");
+    try has(all, "please look");
+    try t.expect(std.mem.indexOf(u8, all, "row 7 of the log") == null);
+}
+
 test "replay: what was said before the chat was shortened stands above it, over two cuts" {
     if (win) return error.SkipZigTest;
     var s: Set = undefined;

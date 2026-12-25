@@ -35,7 +35,7 @@ pub fn all(c: *Chat) !void {
         switch (m.role) {
             .user => if (m.words()) {
                 try c.disp.turnOver();
-                try c.disp.said(m.request());
+                try c.disp.said(try folded(c, a, m.request()));
             },
             .assistant => {
                 calls = m.calls;
@@ -97,10 +97,28 @@ fn rows(c: *Chat, ar: *std.heap.ArenaAllocator, msgs: []const std.json.Value, fr
     }
 }
 
+/// A long paste is a mark in it, as it was when it was sent.
+fn folded(c: *Chat, a: std.mem.Allocator, s: []const u8) ![]const u8 {
+    const Editor = @import("editor.zig").Editor;
+    var out = s;
+    var n: usize = 0;
+    for (try c.pasted.in(a, s)) |t| if (Editor.long(t)) {
+        const at = std.mem.indexOf(u8, out, t) orelse continue; // (it lies in one before it)
+        n += 1;
+        var b: [64]u8 = undefined;
+        out = try std.mem.concat(a, u8, &.{ out[0..at], Editor.mark(&b, n, t), out[at + t.len ..] });
+    };
+    return out;
+}
+
 fn user(c: *Chat, s: []const u8) !void {
     const words = (convo.Msg{ .role = .user, .content = s }).request();
     try c.disp.turnOver(); // the reply before it
-    if (words.len > 0) return c.disp.said(words);
+    if (words.len > 0) {
+        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+        defer ar.deinit();
+        return c.disp.said(try folded(c, ar.allocator(), words));
+    }
     if (std.mem.startsWith(u8, s, convo.job_mark)) return c.note("{s}", .{convo.jobLine(s)});
     if (!std.mem.startsWith(u8, s, convo.ran_mark ++ "$ ")) return;
     // a command of their own, "!git status", and what it printed (repl.zig, `own`)
