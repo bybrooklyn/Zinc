@@ -247,6 +247,7 @@ pub const Conn = struct {
         var busy: usize = 0; // how often it was asked again for each
         var cut: usize = 0;
         var lost: usize = 0;
+        var unsafe: usize = 0;
         var gone: u64 = 0; // seconds since there was a way to it
         while (true) {
             const t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .held = o.held, .eyes = c.model.eyes });
@@ -293,7 +294,13 @@ pub const Conn = struct {
             } else |e| switch (e) {
                 error.Interrupted => return c.whole(gpa, &r, t0, true),
                 error.BrokenOff, error.Unreachable, error.Timeout => f = r.g.fault orelse .{ .kind = if (r.g.begun()) .unended else .line, .final = e == error.Timeout and !r.g.begun() },
-                error.NotSafe => return said.set(.line, "No safe connection to {s} could be made (its certificate, or this computer's list of them).", .{table.host(c.entry.url)}),
+                error.NotSafe => {
+                    // (std says the same of a line that broke in the middle of the handshake: on a Wi-Fi that happens)
+                    if (unsafe == 3) return said.set(.line, "No safe connection to {s} could be made, four times in a row: its certificate, or this computer's list of them. /retry asks again.", .{table.host(c.entry.url)});
+                    unsafe += 1;
+                    try c.wait(a, sink, "could not be reached safely", 2 * unsafe - 1);
+                    continue;
+                },
                 error.BadAddress => return said.set(.line, "{s} is not an address.", .{c.entry.url}),
                 else => return e,
             }

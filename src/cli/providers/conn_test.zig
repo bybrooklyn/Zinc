@@ -208,6 +208,17 @@ test "a network that is away for a while: it is waited for, minutes long, and th
     try s.fails("Xprov does not answer at 127.0.0.1:1, for five minutes now. Is there a network? /retry goes on.");
 }
 
+test "a line that breaks in the middle of the safe handshake is tried again before the certificate is blamed" {
+    var s: Set = undefined;
+    try s.init(&.{});
+    defer s.deinit();
+    s.f.shut = true;
+    s.c.entry.url = try std.fmt.allocPrint(s.ar.allocator(), "https://127.0.0.1:{d}/v1", .{s.f.port});
+    try s.fails("No safe connection to 127.0.0.1");
+    try t.expect(s.f.came.load(.acquire) >= 4);
+    try t.expect(std.mem.indexOf(u8, s.screen.said.items, "Xprov could not be reached safely. Trying again in 5 s") != null);
+}
+
 test "a dead line is known by its silence where the provider is never silent, and by a sleep of this computer" {
     const hour = struct {
         var n: std.atomic.Value(usize) = .init(0);
