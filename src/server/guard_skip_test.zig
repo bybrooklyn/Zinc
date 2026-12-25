@@ -130,6 +130,6 @@ test "a tool call's repetitive body is not cut; plain text that loops still is" 
         const q = try t.post(alloc, without, "/v1/chat/completions", body);
         defer q.deinit();
         try testing.expectEqualStrings("length", t.get(q.value, &.{ "choices", "0", "finish_reason" }).string);
-        try testing.expect(t.get(q.value, &.{ "usage", "completion_tokens" }).integer < t.max / 4);
+        try testing.expect(t.get(q.value, &.{ "usage", "completion_tokens" }).integer < t.max * 3 / 4);
     }
 }

@@ -19,7 +19,7 @@ fn runOnce(rig: *sch.Rig, drafts: bool, plain: []const u32) !struct { got: []u32
     const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 5 });
     defer s.destroy();
     try s.start();
-    var one = [_]sch.Client{.{ .prompt = p, .max = 200, .params = .{ .temperature = 0, .frequency_penalty = -2 }, .guard_repeat = true }};
+    var one = [_]sch.Client{.{ .prompt = p, .max = 400, .params = .{ .temperature = 0, .frequency_penalty = -2 }, .guard_repeat = true }};
     defer one[0].got.deinit(gpa);
     try sch.runAll(s, &rig.model, &one);
     try testing.expectEqual(@as(?anyerror, null), one[0].err);
@@ -32,13 +32,13 @@ test "scheduler: the repeat guard sees accepted draft tokens (drafted loop ends 
     try rig.init(gpa, false);
     defer rig.deinit();
     const p = sch.long[0..24];
-    const plain_client: sch.Client = .{ .prompt = p, .max = 200, .params = .{ .temperature = 0, .frequency_penalty = -2 } };
+    const plain_client: sch.Client = .{ .prompt = p, .max = 400, .params = .{ .temperature = 0, .frequency_penalty = -2 } };
     const plain = try sch.aloneOn(gpa, &rig.model, rig.gpu, rig.dev, &plain_client);
     defer gpa.free(plain);
     const undrafted = try runOnce(&rig, false, plain);
     defer gpa.free(undrafted.got);
     try testing.expect(undrafted.looping);
-    try testing.expect(undrafted.got.len < 200); // the guard, not the budget, ended it
+    try testing.expect(undrafted.got.len < 400); // the guard, not the budget, ended it
     const drafted = try runOnce(&rig, true, plain);
     defer gpa.free(drafted.got);
     try testing.expect(drafted.accepted > 0); // drafts really were accepted

@@ -10,6 +10,8 @@ pub const max_span = 128;
 pub const max_period = 2048;
 /// Tokens of exact back-to-back copies before a long loop counts (and at least 4 copies).
 pub const long_cover = 1500;
+/// And of one and the same token: a hash or a round number can be a hundred zeros, a digit a token.
+pub const one_cover = 256;
 const hist_keep = 4 * max_period;
 /// Tokens of one unclosed tool call the guard skips before it watches again.
 pub const max_skipped = 4096;
@@ -97,8 +99,8 @@ pub const Guard = struct {
         gop.value_ptr.* = end;
         if (!gop.found_existing) return false;
         const p: usize = @intCast(end - prev);
-        if (p <= (max_span - g.n) / 2 or p > max_period) return false;
-        const cover = @max(long_cover, 4 * p);
+        if (p > max_period or (p <= (max_span - g.n) / 2 and !g.dull(h[h.len - g.n ..]))) return false;
+        const cover = if (p == 1) one_cover else @max(long_cover, 4 * p);
         if (h.len < cover) return false;
         for (0..cover - p) |j| if (h[h.len - 1 - j] != h[h.len - 1 - j - p]) return false;
         return true;
@@ -115,6 +117,7 @@ pub const Guard = struct {
             // The tokens themselves are compared: a hash collision must not cut anything.
             const s = g.span.items;
             const tail = s[s.len - g.n ..];
+            if (g.dull(tail)) return false; // (longLoop's, once there is much of it)
             var p: usize = 1;
             while (2 * p + g.n <= s.len) : (p += 1) {
                 if (!std.mem.eql(u32, s[s.len - p - g.n ..][0..g.n], tail)) continue;
@@ -122,6 +125,11 @@ pub const Guard = struct {
             }
         } else try g.grams.put(alloc, h, {});
         return false;
+    }
+
+    /// Hardly anything in it: a row of zeros, an empty table. That repeats, and is what was asked for.
+    fn dull(g: *const Guard, run: []const u32) bool {
+        return kinds(run) * 2 < g.n;
     }
 
     fn hash(gram: []const u32) u64 {
@@ -133,15 +141,24 @@ pub const Guard = struct {
     }
 };
 
+/// How many different tokens a short run has.
+fn kinds(run: []const u32) usize {
+    var n: usize = 0;
+    for (run, 0..) |t, i| n += @intFromBool(std.mem.indexOfScalar(u32, run[0..i], t) == null);
+    return n;
+}
+
 /// A thought that goes in circles. It is no copy after copy, as Guard looks for, but the same few
 /// sentences in turns ("OK, writing now. For real this time."), and nothing new comes of it. It
 /// is one when half of the last `window` tokens each end a run of `run` tokens that stood in the
 /// thought `times` times before. On 1,678 recorded thoughts of Qwen4 that was the one
-/// that was stuck, 2,700 tokens into its 6,500, and no other; code drafted three times is none.
+/// that was stuck, 2,700 tokens into its 6,500, and no other; code drafted three times is none. A run
+/// counts if it has words: grids and tables of digits are worked through with the same few tokens.
 pub const Circle = struct {
     pub const run = 12;
     pub const times = 3;
     pub const window = 256;
+    pub const words = 8;
 
     seen: std.AutoHashMapUnmanaged(u64, u8) = .empty,
     last: [run]u32 = undefined,
@@ -160,7 +177,7 @@ pub const Circle = struct {
         if (c.n < run) return false;
         const g = try c.seen.getOrPut(alloc, Guard.hash(&c.last));
         if (!g.found_existing) g.value_ptr.* = 0;
-        c.old.setValue(c.n % window, g.value_ptr.* >= times);
+        c.old.setValue(c.n % window, g.value_ptr.* >= times and kinds(&c.last) >= words);
         g.value_ptr.* +|= 1;
         return c.old.count() >= window / 2;
     }
@@ -186,6 +203,36 @@ test "a thought that says the same few sentences in turns goes in circles; a dra
     var d: Circle = .{};
     defer d.deinit(a);
     for (0..3) |_| for (&one) |*l| for (l) |t| try std.testing.expect(!try d.feed(a, t));
+}
+
+test "a row of zeros in a reply and a grid in a thought are no loop; a reply that only goes on with them is one" {
+    const a = std.testing.allocator;
+    const zero = [_]u32{ 15, 11, 220 }; // "0", ",", " ": Qwen writes a digit a token
+    var g = try Guard.init(a, 0);
+    defer g.deinit(a);
+    for (0..100) |_| for (zero) |t| try std.testing.expect(!try g.feed(a, t));
+    const at = for (300..20_000) |i| {
+        if (try g.feed(a, zero[i % 3])) break i;
+    } else 20_000;
+    try std.testing.expect(at < 2 * long_cover);
+    var n = try Guard.init(a, 0); // 1000000000000000000, a hash of zeros, and a token that never ends
+    defer n.deinit(a);
+    for ([_]usize{ 18, 64 }) |zeros| {
+        try std.testing.expect(!try n.feed(a, 16));
+        for (0..zeros) |_| try std.testing.expect(!try n.feed(a, 15));
+    }
+    const end = for (0..2000) |i| {
+        if (try n.feed(a, 15)) break i;
+    } else 2000;
+    try std.testing.expect(end < 2 * one_cover);
+
+    var rng = std.Random.DefaultPrng.init(3);
+    var c: Circle = .{};
+    defer c.deinit(a);
+    for (0..40 * 12) |i| { // forty rows of twelve zeros and ones
+        for ([_]u32{ 15 + rng.random().uintLessThan(u32, 2), 11, 220 }) |t| try std.testing.expect(!try c.feed(a, t));
+        if (i % 12 == 11) try std.testing.expect(!try c.feed(a, 198));
+    }
 }
 
 /// Paragraphs (blank-line separated) of normalized text, repeated 3+ times.

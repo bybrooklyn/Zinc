@@ -139,18 +139,43 @@ test "a thought that repeats itself ends as at the cap, and the answer follows" 
     const s = try Scheduler.create(gpa, testing.io, &slots, .{ .prefix_every = 0 });
     defer s.destroy();
     try s.start();
-    for ([_]bool{ true, false }) |guard| { // copy after copy the guard sees first, without it the circle does
-        var front = Session.front(gpa, &rig.model, s.runner(), 4096);
-        front.guard_repeat = guard;
-        var b: Budget = .{ .limit = 900, .end = end, .bridge = &bridge, .answer = 8 };
-        var r: Rec = .{};
-        defer r.ids.deinit(gpa);
-        front.think = &b;
-        _ = try front.generateStream(gpa, @import("scheduler_test.zig").long[0..24], 1000, null, .{ .temperature = 0, .frequency_penalty = -2 }, &r, Rec.on);
-        front.think = null;
-        try testing.expect(b.cut and !b.asked and b.thought < 400);
-        try testing.expectEqual(@as(usize, 8), b.answered);
-        try testing.expect(!front.looping);
-        try testing.expectEqualSlices(u32, &bridge, r.ids.items[b.thought..][0..bridge.len]);
-    }
+    var front = Session.front(gpa, &rig.model, s.runner(), 4096);
+    front.guard_repeat = true;
+    var b: Budget = .{ .limit = 900, .end = end, .bridge = &bridge, .answer = 8 };
+    var r: Rec = .{};
+    defer r.ids.deinit(gpa);
+    front.think = &b;
+    _ = try front.generateStream(gpa, @import("scheduler_test.zig").long[0..24], 1000, null, .{ .temperature = 0, .frequency_penalty = -2 }, &r, Rec.on);
+    front.think = null;
+    try testing.expect(b.cut and !b.asked and b.thought < 400);
+    try testing.expectEqual(@as(usize, 8), b.answered);
+    try testing.expect(!front.looping);
+    try testing.expectEqualSlices(u32, &bridge, r.ids.items[b.thought..][0..bridge.len]);
+}
+
+test "a thought that says the same few sentences in turns ends as at the cap, too" {
+    const gpa = testing.allocator;
+    var rig: Rig = undefined;
+    try rig.init(gpa, false);
+    defer rig.deinit();
+    var slots = try Slots.init(gpa, &rig.model, rig.settings(), 1, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try Scheduler.create(gpa, testing.io, &slots, .{});
+    defer s.destroy();
+    var t: @import("lane.zig").Ticket = .{ .prompt = &.{}, .images = &.{}, .max_tokens = 5000, .stop_id = null, .params = .{}, .prng = .init(1), .budget = 5000 };
+    defer t.counts.deinit(gpa);
+    defer t.circle.deinit(gpa);
+    t.think = .init(.{ .limit = 4000, .end = 1, .bridge = &bridge });
+    var rng = std.Random.DefaultPrng.init(7);
+    var said: [5][20]u32 = undefined;
+    for (&said) |*l| for (l) |*id| {
+        id.* = rng.random().uintLessThan(u32, 200) + 30; // (none of the bridge's)
+    };
+    const at = for (0..2000) |i| {
+        const n = i / 20;
+        if (try s.choose(&t, said[(n * n + n / 5) % 5][i % 20]) == bridge[0]) break i;
+    } else 2000;
+    try testing.expect(at < 1000 and t.think.?.b.thought == at);
+    for (bridge[1..] ++ [_]u32{1}) |id| try testing.expectEqual(id, try s.choose(&t, 40));
+    try testing.expectEqual(@as(u32, 40), try s.choose(&t, 40)); // the answer
 }
