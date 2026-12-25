@@ -376,23 +376,32 @@ fn checkExperts(io: std.Io, a: std.mem.Allocator, path: []const u8, c: *const Co
     if (!std.mem.eql(u8, &h.magic, "Q4ZB") or (h.version < 1 or h.version > 4)) return badExperts("not a Q4ZB bitplane experts file");
     if (std.mem.indexOfNone(u8, &h._pad, &.{0}) != null or h._r != 0 or h.rot > 1) return badExperts("unknown header fields");
     var l: bpx.Layout = .{ .layers = h.layers, .experts = h.experts, .hidden = h.hidden, .inter = h.inter };
-    // v3 (tcq3) names a capability the manifest does not know yet: refuse now, not after the shards
-    if (h.version >= 3) return badExperts("trellis and per-expert experts files are not packaged yet");
-    l.plan = h.plan() orelse return badExperts("unknown expert formats");
+    if (h.version == 3) return badExperts("tcq3 experts files are not packaged");
+    if (h.version < 4) l.plan = h.plan() orelse return badExperts("unknown expert formats");
     if (l.layers != c.numLayers() or l.experts != c.num_experts or l.hidden != c.hidden_size or l.inter != c.moe_inter or !l.ok())
         return badExperts("made for another model shape");
+    if (h.version == 4) l.plan = try planAt(io, a, f, 0, &h) orelse return badExperts("unknown expert formats");
     if (h.rot == 1 and !(rot.ok(l.hidden) and rot.ok(l.inter))) return badExperts("rotated, but the sizes are not powers of two");
     if (h.fingerprint != fp) return badExperts("made from other weights (fingerprint differs)");
     const size = (try f.stat(io)).size;
     if (size != l.fileBytes()) return badExperts("wrong size (damaged or truncated)");
     var q: mf.Q4zb = .{ .layers = h.layers, .experts = h.experts, .hidden = h.hidden, .inter = h.inter, .fingerprint = "" };
     if (h.rot == 1) q.rot_seed = try std.fmt.allocPrint(a, "{x:0>16}", .{h.rot_seed});
-    if (h.version >= 2) {
+    if (h.version == 4) {
+        q.each = try mf.eachOf(a, l) orelse return badExperts("only tcq3r and tcq4 experts may share a layer in a package");
+    } else if (h.version == 2) {
         const p = try a.alloc([]const u8, l.layers);
         for (p, 0..) |*s, li| s.* = try std.fmt.allocPrint(a, "{s}/{s}", .{ @tagName(l.plan.gu[li]), @tagName(l.plan.dn[li]) });
         q.plan = p;
     }
     return .{ f, q, size };
+}
+
+/// The formats of a version 4 file that starts at `at` in f: its table follows the header. h's shape is checked.
+pub fn planAt(io: std.Io, a: std.mem.Allocator, f: std.Io.File, at: u64, h: *const bpx.Header) !?bpx.Plan {
+    const t = try a.alloc(u8, @as(usize, h.layers) * h.experts * 2);
+    if (try f.readPositionalAll(io, t, at + @sizeOf(bpx.Header)) != t.len) return null;
+    return h.planFromTable(a, t, h.layers, h.experts);
 }
 
 fn badExperts(why: []const u8) error{BadExperts} {
@@ -585,13 +594,15 @@ pub fn build(io: std.Io, gpa: std.mem.Allocator, o: *const Options, log: ?*std.I
     while (it.next()) |k| try caps.append(a, k.cap());
     if (q4zb.rot_seed != null) try caps.append(a, "experts.rot1");
     if (q4zb.plan != null) try caps.append(a, "experts.plan1");
+    if (q4zb.each != null) try caps.append(a, "experts.each1");
     for (hot_layers) |l| if (l.ids.len > 0) {
         try caps.append(a, "ple.hot1");
         break;
     };
     var kinds = std.EnumSet(bpx.Kind).empty;
-    const lay = mf.q4zbLayout(q4zb).?;
-    for (0..lay.layers) |li| for ([_]bpx.Kind{ lay.plan.gu[li], lay.plan.dn[li] }) |k| if (mf.kindCap(k) != null) kinds.insert(k);
+    const lay = (try mf.layoutOf(a, q4zb)).?;
+    for (0..lay.layers) |li| for (0..if (lay.plan.perExpert()) lay.experts else 1) |x| for ([_]bpx.Kind{ lay.guKind(li, x), lay.dnKind(li, x) }) |k| if (mf.kindCap(k) != null) kinds.insert(k);
+    if (kinds.contains(.tcq4) or kinds.contains(.tcq3r)) try caps.insert(a, 0, mf.too_old);
     var ki = kinds.iterator();
     while (ki.next()) |k| try caps.append(a, mf.kindCap(k).?);
 
@@ -611,7 +622,7 @@ pub fn build(io: std.Io, gpa: std.mem.Allocator, o: *const Options, log: ?*std.I
                     .q4g32 => "trunk and lm_head int8 rows, PLE 4-bit rows (q4g32), routed experts Q4ZB bitplanes",
                 } else if (o.ple_q8) "trunk and lm_head int8 rows, PLE int8 rows, routed experts Q4ZB bitplanes" else "trunk and lm_head int8 rows, routed experts Q4ZB bitplanes",
                 if (q4zb.rot_seed != null) ", Hadamard-rotated experts" else "",
-                if (q4zb.plan != null) ", per-layer expert formats" else "",
+                if (q4zb.plan != null) ", per-layer expert formats" else if (q4zb.each != null) ", experts at 3 and 4 bits" else "",
                 if (hot_layers.len > 0) ", PLE hot rows kept BF16" else "",
             }),
             .converter = "zn zir build",
