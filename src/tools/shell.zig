@@ -72,6 +72,7 @@ pub const Options = struct {
     may: ?*const fn (ctx: *anyopaque, host: []const u8) bool = null,
     may_ctx: *anyopaque = &.{},
     out: enum { usual, errors, all } = .usual, // errors: of a long one that failed what failed (errors.zig); all: every line
+    terse: bool = false, // of one that went well, what nobody reads is only counted (terse.zig)
     cut: ?untail.Cut = null, // `command` is its: the model shows itself only the last lines, or the first
     over: ?[2][]const u8 = null, // the first file stands where the second is (chat/check.zig)
     timeout_s: u32 = 120,
@@ -692,6 +693,14 @@ pub const Kept = struct {
     fn asked(k: *Kept, a: Allocator, io: std.Io, o: Options, failed: bool) ![]const u8 {
         k.drop();
         const whole = k.head.items.len + k.cut + k.tail.items.len <= whole_max;
+        if (o.terse and !failed and whole and o.tmp != null) {
+            const all = try tidy(a, k.all.items);
+            const at = try std.fmt.allocPrint(a, "/tmp/out-{d}.txt", .{spills.fetchAdd(1, .monotonic) + 1});
+            if (try @import("terse.zig").shorten(a, o.command, all, at)) |s| if (s.len <= head_max + tail_max) if (into(io, o.tmp.?, at["/tmp/".len..])) |f| {
+                defer f.close(io);
+                if (f.writeStreamingAll(io, all)) |_| return s else |_| {}
+            } else |_| {};
+        }
         if (o.out == .usual or (o.out == .errors and o.tmp == null)) return k.text(a, o.root, try k.save(a, io, o.tmp));
         const all = try tidy(a, if (whole) k.all.items else try std.mem.concat(a, u8, &.{ k.all.items, "\n[... not kept ...]\n", k.tail.items }));
         if (o.out == .all) return all;
@@ -822,6 +831,7 @@ test {
     _ = @import("shell_test.zig");
     _ = @import("on_path.zig");
     _ = @import("lsp.zig");
+    _ = @import("terse.zig");
     _ = @import("seatbelt.zig");
     _ = @import("mac_xcrun.zig");
     _ = @import("mac_roots.zig");

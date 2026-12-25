@@ -36,3 +36,10 @@ pub fn lsp() ?bool {
     const v = @import("../sys/pc.zig").c.getenv("ZINC_LSP") orelse return null;
     return !std.mem.eql(u8, std.mem.span(v), "0");
 }
+
+/// ZINC_TERSE=1: what nobody reads in the long output of a command that went well is only counted
+/// (terse.zig). Off until it is compared on real tasks.
+pub fn terse() bool {
+    const v = @import("../sys/pc.zig").c.getenv("ZINC_TERSE") orelse return false;
+    return !std.mem.eql(u8, std.mem.span(v), "0");
+}
