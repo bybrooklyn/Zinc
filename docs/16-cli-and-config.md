@@ -150,6 +150,7 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 | `ZINC_GPU` | `cuda`, `vulkan`, or `cpu` for no card. Default: CUDA when an NVIDIA driver answers, else Vulkan. `metal` on a Mac ([docs/32](32-apple-silicon.md)). |
 | `ZINC_HIP` | `1`: ROCm in place of Vulkan on AMD ([docs/37](37-hip.md)). |
 | `ZINC_VK_DEVICE` | Which Vulkan device: its number, or a part of its name. |
+| `ZINC_GPU_CHECK` | `0`: use a Vulkan card without trying it first ([docs/45](45-amd.md#the-first-start-tries-the-driver)). |
 | `ZINC_GPU_TIMEOUT_S` | How long queued work on the card may take before Zinc gives it up. Default 30; `0`: no end. |
 | `ZINC_NO_LITE` | `1`: no RAM limit of Zinc's own on a computer with under 20 GiB. |
 | `ZINC_VRAM_KEEP_MB` | VRAM (MiB, or `3G`) zn leaves free for other programs, as `serve --vram-keep`. Default: 256 MiB with no display on the GPU, 512 with one. Set, the startup plan, the trunk upload and its retry, the cache's first size, the attention mirror and the MTP head's experts all leave it free (docs/26 §11.1). |

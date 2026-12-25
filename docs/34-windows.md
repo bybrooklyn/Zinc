@@ -67,6 +67,8 @@ To try it on a real PC: `powershell -ExecutionPolicy Bypass -File tools\win-sand
 It runs `zn sandbox-check` and writes what held into `zinc-sandbox-check.txt`, with the Windows
 version and nothing else of yours.
 
+An AMD card on Windows: [docs/45](45-amd.md).
+
 ## Not on Windows yet
 
 
