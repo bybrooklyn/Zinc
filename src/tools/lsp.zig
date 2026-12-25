@@ -9,6 +9,7 @@ const shell = @import("shell.zig");
 const wire = @import("lsp_wire.zig");
 const servers = @import("lsp_servers.zig");
 const others = @import("lsp_others.zig");
+const asks = @import("lsp_ask.zig");
 const js = @import("../sys/json_fast.zig");
 const deep = @import("../sys/json_deep.zig");
 const c = @import("../sys/pc.zig").c;
@@ -99,6 +100,7 @@ pub const Client = struct {
 
     mu: std.atomic.Mutex = .unlocked, // for these
     list: std.ArrayList(Item) = .empty,
+    asked: ?*Asked = null,
     seq: u64 = 0,
     through: u64 = 0, // up to this change it has been looked at
     seen: u64 = 0, // up to this one a first look was taken, while a compiler still runs
@@ -115,6 +117,8 @@ pub const Client = struct {
     r: wire.Reader,
     docs: std.StringArrayHashMapUnmanaged(*Doc) = .empty,
     ready: bool = false,
+    utf8: bool = false, // it counts bytes in a line, else UTF-16
+    said: []const u8 = "", // with the error that it answered
     pull: bool = false, // it answers what is wrong with a file
     work: std.ArrayList(u64) = .empty, // what it says it is busy with
     heard: i64 = 0,
@@ -130,6 +134,8 @@ pub const Client = struct {
 
     const One = struct { d: *Doc, hash: u64, line: u32 };
     const Item = struct { ar: std.heap.ArenaAllocator, x: Change, seq: u64 };
+    /// A question of the chat's, which waits for it. It is freed by whoever comes last.
+    const Asked = struct { ar: std.heap.ArenaAllocator, q: asks.Ask, got: ?asks.Answer = null, state: std.atomic.Value(u8) = .init(0) };
 
     /// Starts it. `gpa` is used by its threads too.
     pub fn start(gpa: Allocator, io: std.Io, o: Options) !*Client {
@@ -190,6 +196,7 @@ pub const Client = struct {
         std.Io.Dir.cwd().deleteTree(k.io, k.o.tmp) catch {};
         for (k.list.items) |*x| x.ar.deinit();
         k.list.deinit(k.gpa);
+        if (k.asked) |x| x.ar.deinit();
         k.news.deinit(k.gpa);
         k.now.deinit(k.gpa);
         k.still.deinit(k.gpa);
@@ -249,6 +256,62 @@ pub const Client = struct {
             if (stop) |f| if (f(ctx)) return false;
             std.Io.sleep(k.io, .fromMilliseconds(5), .awake) catch return false;
         }
+    }
+
+    /// Asks it. Null: it did not answer within `ms`, or ended.
+    pub fn question(k: *Client, a: Allocator, q: asks.Ask, ms: i64, stop: ?*const fn (*anyopaque) bool, ctx: *anyopaque) !?asks.Answer {
+        var ar: std.heap.ArenaAllocator = .init(k.gpa);
+        const x = ar.allocator().create(Asked) catch |e| {
+            ar.deinit();
+            return e;
+        };
+        x.* = .{ .ar = ar, .q = undefined };
+        const own = x.ar.allocator();
+        x.q = .{ .do = q.do, .name = try own.dupe(u8, q.name), .path = try own.dupe(u8, q.path), .to = try own.dupe(u8, q.to) };
+        {
+            k.lock();
+            defer k.mu.unlock();
+            if (k.asked) |old| old.ar.deinit(); // (one that nobody waited for, and that was not begun)
+            k.asked = x;
+        }
+        k.ring();
+        const until = shell.ms(k.io) + ms;
+        while (x.state.load(.acquire) != 2) {
+            const over = k.done.load(.acquire) or shell.ms(k.io) >= until or (stop != null and stop.?(ctx));
+            if (!over) {
+                std.Io.sleep(k.io, .fromMilliseconds(5), .awake) catch {};
+                continue;
+            }
+            k.lock();
+            defer k.mu.unlock();
+            if (k.asked == x) { // not begun
+                k.asked = null;
+                x.ar.deinit();
+                return null;
+            }
+            if (x.state.swap(1, .acq_rel) == 0) return null; // the other side frees it
+            break;
+        }
+        var end_ = x.ar;
+        defer end_.deinit();
+        const got = x.got orelse return null;
+        const edits = try a.alloc(asks.Edit, got.edits.len);
+        for (edits, got.edits) |*o, e| o.* = .{ .path = try a.dupe(u8, e.path), .before = try a.dupe(u8, e.before), .after = try a.dupe(u8, e.after) };
+        return .{ .ok = got.ok, .text = try a.dupe(u8, got.text), .edits = edits };
+    }
+
+    /// On the talker's thread.
+    fn attend(k: *Client) !void {
+        k.lock();
+        const x = k.asked orelse return k.mu.unlock();
+        k.asked = null;
+        k.mu.unlock();
+        defer if (x.state.swap(2, .acq_rel) == 1) { // nobody waits any more
+            var ar = x.ar;
+            ar.deinit();
+        };
+        try k.follow();
+        x.got = try asks.answer(k, x.ar.allocator(), x.q);
     }
 
     /// Something new that nobody took, about a change that it is through with.
@@ -351,6 +414,11 @@ pub const Client = struct {
                 used = shell.ms(k.io);
                 continue;
             }
+            if (k.wanted()) {
+                try k.attend();
+                used = shell.ms(k.io);
+                continue;
+            }
             try k.listen(500);
             // (rust's own check, or a slow file, speaks after we stopped to wait)
             if (k.dirty and k.calm()) try k.look(true);
@@ -366,6 +434,12 @@ pub const Client = struct {
         k.lock();
         defer k.mu.unlock();
         return k.list.items.len > 0;
+    }
+
+    fn wanted(k: *Client) bool {
+        k.lock();
+        defer k.mu.unlock();
+        return k.asked != null;
     }
 
     fn hello(k: *Client) !void {
@@ -393,7 +467,10 @@ pub const Client = struct {
                 .experimental = .{ .serverStatusNotification = true },
             },
         }, 60_000);
-        if (get(got, "capabilities")) |v| k.pull = get(v, "diagnosticProvider") != null;
+        if (get(got, "capabilities")) |v| {
+            k.pull = get(v, "diagnosticProvider") != null;
+            if (get(v, "positionEncoding")) |x| k.utf8 = x == .string and std.mem.eql(u8, x.string, "utf-8");
+        }
         try k.tell("initialized", struct {}{});
         // rust-analyzer says when it has read the project; the others answer at once
         k.ready = !std.mem.eql(u8, k.o.server.name, "rust-analyzer");
@@ -442,7 +519,7 @@ pub const Client = struct {
     }
 
     /// Whether it has nothing more to say.
-    fn calm(k: *Client) bool {
+    pub fn calm(k: *Client) bool {
         const now = shell.ms(k.io);
         if (!k.ready or k.work.items.len > 0 or now - k.heard < quiet_ms or now - k.sent < k.o.server.after_ms) return false;
         for (k.docs.values()) |d| {
@@ -482,7 +559,7 @@ pub const Client = struct {
         try k.fewer(a);
     }
 
-    fn doc(k: *Client, p: []const u8) !*Doc {
+    pub fn doc(k: *Client, p: []const u8) !*Doc {
         const g = try k.docs.getOrPut(k.gpa, p);
         if (g.found_existing) return g.value_ptr.*;
         errdefer _ = k.docs.swapRemove(p);
@@ -495,7 +572,7 @@ pub const Client = struct {
         return d;
     }
 
-    fn open(k: *Client, a: Allocator, p: []const u8, d: *Doc, text: []const u8) !void {
+    pub fn open(k: *Client, a: Allocator, p: []const u8, d: *Doc, text: []const u8) !void {
         d.v += 1;
         d.open = true;
         d.used = shell.ms(k.io);
@@ -515,7 +592,7 @@ pub const Client = struct {
     }
 
     /// Remembers what of it is on the disk.
-    fn stand(k: *Client, p: []const u8, d: *Doc) void {
+    pub fn stand(k: *Client, p: []const u8, d: *Doc) void {
         const st = std.Io.Dir.cwd().statFile(k.io, p, .{}) catch return;
         d.size = st.size;
         d.mtime = st.mtime.nanoseconds;
@@ -576,7 +653,7 @@ pub const Client = struct {
     }
 
     /// Asks for the errors of the open files, where it answers that.
-    fn pulls(k: *Client) !void {
+    pub fn pulls(k: *Client) !void {
         if (!k.pull) return;
         var ar: std.heap.ArenaAllocator = .init(k.gpa);
         defer ar.deinit();
@@ -624,7 +701,7 @@ pub const Client = struct {
         _ = k;
     }
 
-    fn know(k: *Client, d: *Doc) !void {
+    pub fn know(k: *Client, d: *Doc) !void {
         d.told.clearRetainingCapacity();
         for ([_][]const Diag{ d.pulled.all, d.pushed.all }) |l| for (l) |x| try d.told.append(k.gpa, x.hash);
     }
@@ -718,16 +795,17 @@ pub const Client = struct {
         return e.touches(p, x.line, x.msg, text.*.?);
     }
 
-    fn rel(k: *const Client, p: []const u8) []const u8 {
+    pub fn rel(k: *const Client, p: []const u8) []const u8 {
         return if (shell.under(p, k.o.root)) p[k.o.root.len + 1 ..] else p;
     }
 
     /// A question, and its answer. It stands until the next one.
-    fn ask(k: *Client, method: []const u8, params: anytype, ms: i64) !Value {
+    pub fn ask(k: *Client, method: []const u8, params: anytype, ms: i64) !Value {
         k.id += 1;
         _ = k.reply_ar.reset(.retain_capacity);
         k.reply = null;
         k.failed = null;
+        k.said = "";
         k.want = k.id;
         defer k.want = -1;
         try k.put(if (@TypeOf(params) == @TypeOf(null)) .{ .jsonrpc = "2.0", .id = k.id, .method = method } else .{ .jsonrpc = "2.0", .id = k.id, .method = method, .params = params });
@@ -764,7 +842,7 @@ pub const Client = struct {
     }
 
     /// Takes what comes within `ms`, or less when the chat has something.
-    fn listen(k: *Client, ms: c_int) !void {
+    pub fn listen(k: *Client, ms: c_int) !void {
         try k.hear(ms);
         while (try k.r.next()) |m| try k.handle(m);
     }
@@ -793,7 +871,10 @@ pub const Client = struct {
         const id = get(v, "id");
         const method = if (get(v, "method")) |x| (if (x == .string) x.string else return) else {
             if (id == null or id.? != .integer or id.?.integer != k.want) return;
-            if (get(v, "error")) |e| k.failed = if (get(e, "code")) |x| (if (x == .integer) x.integer else 0) else 0 else k.reply = try js.parse(k.reply_ar.allocator(), try js.text(a, get(v, "result") orelse .null));
+            if (get(v, "error")) |e| {
+                k.failed = if (get(e, "code")) |x| (if (x == .integer) x.integer else 0) else 0;
+                k.said = if (get(e, "message")) |x| (if (x == .string) try oneLine(k.reply_ar.allocator(), x.string) else "") else "";
+            } else k.reply = try js.parse(k.reply_ar.allocator(), try js.text(a, get(v, "result") orelse .null));
             return;
         };
         const p = get(v, "params") orelse .null;
@@ -854,13 +935,13 @@ pub const Client = struct {
 
 extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
 
-fn get(v: Value, name: []const u8) ?Value {
+pub fn get(v: Value, name: []const u8) ?Value {
     if (v != .object) return null;
     const x = v.object.get(name) orelse return null;
     return if (x == .null) null else x;
 }
 
-fn num(v: ?Value) u32 {
+pub fn num(v: ?Value) u32 {
     const x = v orelse return 0;
     return if (x == .integer and x.integer >= 0 and x.integer < 1 << 31) @intCast(x.integer) else 0;
 }
@@ -889,5 +970,6 @@ test {
     _ = wire;
     _ = servers;
     _ = others;
+    _ = asks;
     if (!win) _ = @import("lsp_test.zig");
 }

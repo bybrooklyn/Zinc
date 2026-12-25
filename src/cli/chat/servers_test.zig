@@ -143,3 +143,30 @@ test "servers: with clangd a header's change is told where it breaks" {
     try has(try b.edit("main.c", "total()", "total(3)"), "[clangd finds no errors any more. No test has run]");
     try has(try b.edit("main.c", "return total(3);", "return totl(3);"), "totl");
 }
+
+test "servers: the tool by name, and a rename that /undo takes back" {
+    if (which(testing.allocator, io, "python3")) |p| testing.allocator.free(p) else return error.SkipZigTest;
+    var b: Bench = undefined;
+    try b.init(&(shop ++ [_][2][]const u8{.{ "x.h", "int fixed();\n" }}));
+    defer b.deinit();
+    const a = b.ar.allocator();
+    table.stand_in = .{ .s = &stand.fake, .cmd = "exec python3 server.py" };
+    try testing.expect(try servers.offered(&b.k, a));
+    try has(try b.do("symbol", .{ .do = "references", .name = "two" }), "2 lines in 2 files\nmain.c:2: int x = two();");
+    try has(try b.do("symbol", .{ .do = "symbols", .path = "./shop.h" }), "2-2 function two");
+    b.k.project.undo.base = try std.fs.path.join(a, &.{ std.fs.path.dirname(b.k.cache.?).?, "undo" });
+    const r = try b.do("symbol", .{ .do = "rename", .name = "two", .to = "three" });
+    try has(r, "Renamed two to three in 2 files: main.c shop.h");
+    try has(try b.do("read_file", .{ .path = "main.c" }), "int x = three();");
+    _ = try b.k.project.takeBack(a, 0);
+    try has(try b.do("read_file", .{ .path = "main.c" }), "int x = two();");
+    const Q = struct { do: []const u8, name: []const u8, path: []const u8, to: []const u8 };
+    for ([_]struct { Q, []const u8 }{
+        .{ .{ .do = "rename", .name = "fixed", .path = "", .to = "x" }, "Cannot rename: it is fixed" },
+        .{ .{ .do = "rename", .name = "two", .path = "", .to = "a b" }, "is no name" },
+        .{ .{ .do = "hover", .name = "two", .path = "../x.c", .to = "" }, "not in the project" },
+        .{ .{ .do = "hover", .name = "two", .path = "no.c", .to = "" }, "there is no file no.c" },
+        .{ .{ .do = "hover", .name = "two", .path = "server.py", .to = "" }, "use search" },
+        .{ .{ .do = "look", .name = "two", .path = "", .to = "" }, "do is definition" },
+    }) |t| try has(try b.do("symbol", t[0]), t[1]);
+}

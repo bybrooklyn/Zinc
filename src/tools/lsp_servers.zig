@@ -16,6 +16,7 @@ pub const Server = struct {
     get: []const u8, // how to have it
     init: []const u8 = "null", // initializationOptions
     env: []const u8 = "", // NAME=value before the command
+    shy: bool = false, // it knows the uses of a name only in files that it was shown, or has read by itself after minutes
     pure: bool = false, // it only reads the project's files, and runs nothing of it
     after_ms: u16 = 250, // so long after a change nothing more has begun, it is taken to be through
     needs_mb: u32, // measured or, where `tried` is false, said by others
@@ -61,6 +62,7 @@ pub const all = [_]Server{
         .cmds = &.{"clangd --background-index --log=error -j=4 --pch-storage=disk --limit-results=200"},
         .get = if (mac) "xcode-select --install" else "your system's package clang or clangd",
         .init = "{\"clangdFileStatus\":true}",
+        .shy = true,
         .pure = true,
         .after_ms = 100,
         .needs_mb = 400,
@@ -73,6 +75,7 @@ pub const all = [_]Server{
         .ends = "zig zig, zon zig",
         .marks = "build.zig",
         .cmds = &.{"zls"},
+        .shy = true,
         .get = "zigtools.org/zls/install, the version of your zig",
         .needs_mb = 400,
         .most_mb = 2048,
@@ -90,7 +93,7 @@ pub const all = [_]Server{
     },
     .{
         .name = "typescript-language-server",
-        .lang = "TypeScript and JavaScript",
+        .lang = "TypeScript, JavaScript",
         .ends = "ts typescript, mts typescript, cts typescript, tsx typescriptreact, js javascript, mjs javascript, cjs javascript, jsx javascriptreact",
         .marks = "tsconfig.json jsconfig.json package.json",
         .cmds = &.{ "tsgo --lsp --stdio", "typescript-language-server --stdio" },

@@ -21,9 +21,9 @@ pub const Edit = struct {
     pub fn touches(e: *const Edit, p: []const u8, line: u32, msg: []const u8, text: []const u8) bool {
         if (std.mem.eql(u8, p, e.path) and line + 1 >= e.from and line <= e.to + 1) return true;
         var it = std.mem.splitScalar(u8, text, '\n');
-        var at: u32 = 1;
-        const l = while (it.next()) |x| : (at += 1) {
-            if (at == line) break x;
+        var i: u32 = 1;
+        const l = while (it.next()) |x| : (i += 1) {
+            if (i == line) break x;
         } else "";
         for (e.names) |n| if (has(l, n) or has(msg, n)) return true;
         // (an #include, a use or an import of the file itself)
@@ -45,11 +45,11 @@ pub fn edit(a: Allocator, path: []const u8, before: ?[]const u8, after: []const 
         };
         // what it declares in a line that the outline leaves out: a field, a prototype
         var it = std.mem.splitScalar(u8, old, '\n');
-        var at: usize = 0;
+        var i: usize = 0;
         while (it.next()) |l| {
-            at += 1;
+            i += 1;
             const t = std.mem.trim(u8, l, " \t\r");
-            if (t.len < 3 or (o != null and inFunc(o.?.all, at)) or (o == null and !isHeader(path))) continue;
+            if (t.len < 3 or (o != null and inFunc(o.?.all, i)) or (o == null and !isHeader(path))) continue;
             var same = std.mem.splitScalar(u8, after, '\n');
             while (same.next()) |m| {
                 if (std.mem.eql(u8, l, m)) break;
@@ -73,8 +73,8 @@ fn add(a: Allocator, names: *std.ArrayList([]const u8), n: []const u8) !void {
     try names.append(a, try a.dupe(u8, n));
 }
 
-fn inFunc(all: []const outline.Decl, at: usize) bool {
-    for (all) |d| if ((d.kind == .func or d.kind == .trial) and at > d.from and at <= d.to) return true;
+fn inFunc(all: []const outline.Decl, line: usize) bool {
+    for (all) |d| if ((d.kind == .func or d.kind == .trial) and line > d.from and line <= d.to) return true;
     return false;
 }
 
@@ -135,14 +135,18 @@ pub fn find(a: Allocator, io: std.Io, dir: []const u8, home: []const u8, s: *con
     return out;
 }
 
-/// As a word of its own.
 fn has(s: []const u8, name: []const u8) bool {
+    return at(s, name) != null;
+}
+
+/// Where a name stands as a word of its own.
+pub fn at(s: []const u8, name: []const u8) ?usize {
     var from: usize = 0;
     while (std.mem.indexOfPos(u8, s, from, name)) |i| : (from = i + 1) {
         const end = i + name.len;
-        if ((i == 0 or !part(s[i - 1])) and (end == s.len or !part(s[end]))) return true;
+        if ((i == 0 or !part(s[i - 1])) and (end == s.len or !part(s[end]))) return i;
     }
-    return false;
+    return null;
 }
 
 fn part(ch: u8) bool {

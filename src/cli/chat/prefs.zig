@@ -9,6 +9,7 @@ const allowed = @import("allowed.zig");
 const brings = @import("brings.zig");
 const opens = @import("opens.zig");
 const helpers = @import("helpers.zig");
+const servers = @import("servers.zig");
 const Chat = @import("repl.zig").Chat;
 const eql = std.mem.eql;
 
@@ -50,6 +51,10 @@ const prefs = [_]Pref{
         break :blk &l_;
     } },
     memory,
+    .{ .name = "Language servers", .text = "Should your language servers look at each change?", .get = lsp, .put = "{\"chat\":{\"lsp\":$}}", .values = &.{
+        .{ .is = "false", .label = "No" },
+        .{ .is = "true", .label = "Yes", .note = "The model hears at once what it broke, in other files too." },
+    } },
     .{ .name = "Qwen4 with zn chat", .text = "What should zn chat do when Qwen4 does not run yet?", .get = ownStart, .put = "{\"chat\":{\"own\":\"$\"}}", .values = &.{
         .{ .is = "ask", .label = "Ask first", .note = "When another model could answer, too." },
         .{ .is = "always", .label = "Start it", .note = "It loads behind the chat, and goes on when you leave." },
@@ -91,6 +96,10 @@ fn editor(s: settings.Settings) []const u8 {
     return @tagName(opens.Choice.of(s.chat.editor));
 }
 
+fn lsp(s: settings.Settings) []const u8 {
+    return if (s.chat.lsp) "true" else "false";
+}
+
 /// The editors that are here, what "Automatic" is now, and the one that is set though it is gone.
 fn editors(a: std.mem.Allocator, there: []const opens.Program, set: opens.Choice) ![]const Value {
     var l: std.ArrayList(Value) = .empty;
@@ -125,6 +134,10 @@ pub fn apply(c: *Chat, p: *const Pref, s: settings.Settings) void {
     if (p.get == shown) {
         c.disp.show_thinking = eql(u8, s.chat.thinking, "all");
         c.disp.rows_shown = if (eql(u8, s.chat.thinking, "line")) 0 else std.math.maxInt(usize);
+    }
+    if (c.coder) |k| {
+        k.lsp = s.chat.lsp;
+        if (!k.lsp and k.servers.live.items.len > 0) k.servers.deinit(k.project.gpa);
     }
     c.notify = s.chat.notify;
     c.awake.wanted = s.chat.awake;
@@ -193,7 +206,7 @@ pub fn run(c: *Chat) !void {
             x.* = .{ .label = v.label, .note = v.note };
             if (if (p.get == thinking) std.meta.eql(think_level.parse(v.is), @as(?think_level.Level, c.convo.think)) else eql(u8, v.is, p.get(s))) now = j;
         }
-        const j = try pick(c, show, .{ .text = p.text, .choices = vs[0..p.values.len], .other = "", .at = now }) orelse continue;
+        const j = try pick(c, show, .{ .text = p.text, .block = if (p.get == lsp) try servers.listed(a, c.io, c.coder) else "", .choices = vs[0..p.values.len], .other = "", .at = now }) orelse continue;
         const resp = ask(c, a, r, "PUT", try body(a, p, p.values[j].is)) catch return c.fail("{s}", .{gone});
         if (resp.status != 200) return c.fail("Not saved: {s}", .{why(a, resp.body)});
         apply(c, &p, parse(a, resp.body));
