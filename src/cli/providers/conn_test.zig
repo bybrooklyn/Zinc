@@ -372,7 +372,7 @@ test "a stop keeps what came and hangs up; a stream that breaks says so" {
     defer r.deinit(t.allocator);
     try t.expect(r.stats.interrupted and r.calls.len == 0 and r.proof.len == 0 and wire.ms(io) - t0 < 5000);
     try t.expectEqualStrings("Hello wor", r.text);
-    try t.expect(r.stats.prompt == 0 and r.stats.context == 2); // ("hi": nobody counted)
+    try t.expect(r.stats.prompt == 0 and r.stats.context == 3); // ("hi": nobody counted)
     s.screen.stopped.store(false, .release);
     s.screen.stop_at = 999;
     try s.fails("broke off in the middle");
@@ -406,6 +406,39 @@ test "a reply that is stopped or breaks off costs what it had written, thinking 
     s.screen.stopped.store(false, .release);
     try s.fails("broke off in the middle");
     try t.expectApproxEqAbs(@as(f64, 0.42), s.said.cost, 1e-9);
+}
+
+test "a reply that is stopped is counted at the length that the model's tokens have shown" {
+    const head = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}}\n\n" ++
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+    const line = "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"0123456789012345678901234567890123456789\"}}\n\n";
+    const lines = comptime blk: {
+        var s: []const u8 = "";
+        for (0..50) |_| s = s ++ line;
+        break :blk s;
+    };
+    const T = struct {
+        fn later(x: *Screen) void {
+            while (x.wrote.load(.acquire) < 800) fake.nap(5);
+            x.stopped.store(true, .release);
+        }
+    };
+    var s: Set = undefined;
+    try s.init(&.{
+        // 2,000 bytes in 1,000 tokens, 300 more in thinking
+        .{ .body = head ++ lines ++ "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1300,\"output_tokens_details\":{\"thinking_tokens\":300}}}\n\ndata: {\"type\":\"message_stop\"}\n\n" },
+        .{ .body = head ++ lines, .hang = true },
+    });
+    defer s.deinit();
+    s.c.entry.format = .messages;
+    var r = try s.reply();
+    try t.expectEqual(@as(usize, 1300), r.stats.tokens);
+    r.deinit(t.allocator);
+    const th = try std.Thread.spawn(.{}, T.later, .{&s.screen});
+    r = try s.reply();
+    defer r.deinit(t.allocator);
+    th.join();
+    try t.expectEqual(@as(usize, 824), r.stats.tokens); // (2,000 * 1,400 / 3,400: with what it began at)
 }
 
 test "a stop ends a wait, too" {

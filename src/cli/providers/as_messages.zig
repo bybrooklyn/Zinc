@@ -279,6 +279,7 @@ pub const Reader = struct {
         if (got.int(u, "cache_creation_input_tokens")) |n| s.write = n;
         if (got.obj(u, "cache_creation")) |x| s.hour = got.int(x, "ephemeral_1h_input_tokens") orelse 0;
         if (got.int(u, "output_tokens")) |n| s.out = n;
+        if (got.obj(u, "output_tokens_details")) |x| s.thought = got.int(x, "thinking_tokens");
         if (got.num(u, "cost")) |n| s.cost = n;
     }
 
