@@ -70,6 +70,8 @@ pub fn end(w: *Writer, c: *const Convo) Writer.Error!void {
 /// A socket as a writer.
 const Out = struct {
     fd: libc.fd_t,
+    stop: hc.Stop,
+    stopped: bool = false,
     sent: usize = 0,
     w: Writer,
 
@@ -86,22 +88,30 @@ const Out = struct {
         return n + splat * data[data.len - 1].len;
     }
 
+    fn body(o: *Out, before: []const u8, c: *const Convo) Writer.Error!void {
+        try o.w.writeAll(before);
+        try end(&o.w, c);
+        try o.w.flush();
+    }
+
     fn put(o: *Out, s: []const u8) Writer.Error!void {
-        hc.writeAll(o.fd, s) catch return error.WriteFailed;
+        hc.writeUntil(o.fd, s, o.stop) catch |e| {
+            o.stopped = e == error.Stopped;
+            return error.WriteFailed;
+        };
         o.sent += s.len;
     }
 };
 
 /// Send a request whose body is `before` (up to its "messages") and the conversation.
-pub fn send(a: std.mem.Allocator, fd: libc.fd_t, port: u16, key_: ?[]const u8, before: []const u8, c: *const Convo) !void {
+/// error.Stopped: `stop` said so.
+pub fn send(a: std.mem.Allocator, fd: libc.fd_t, port: u16, key_: ?[]const u8, before: []const u8, c: *const Convo, stop: hc.Stop) !void {
     const all = before.len + length(c);
     try hc.head(a, fd, "POST", port, "/v1/chat/completions", key_, "X-Zinc-Mode: harness\r\n", all);
     const buf = try a.alloc(u8, 64 << 10);
     defer a.free(buf);
-    var o: Out = .{ .fd = fd, .w = .{ .vtable = &.{ .drain = Out.drain }, .buffer = buf } };
-    try o.w.writeAll(before);
-    try end(&o.w, c);
-    try o.w.flush();
+    var o: Out = .{ .fd = fd, .stop = stop, .w = .{ .vtable = &.{ .drain = Out.drain }, .buffer = buf } };
+    o.body(before, c) catch |e| return if (o.stopped) error.Stopped else e;
     if (o.sent == all) return;
     for (c.msgs.items) |*m| m.wire = .{}; // the server waits for more, or read half of it: counted anew the next time
     return error.WriteFailed;
@@ -240,6 +250,9 @@ test "a request goes through a socket whole, however long" {
     var got: std.ArrayList(u8) = .empty;
     defer got.deinit(gpa);
     const R = struct {
+        fn no(_: *anyopaque) bool {
+            return false;
+        }
         fn run(fd: libc.fd_t, to: *std.ArrayList(u8)) void {
             var b: [8192]u8 = undefined;
             while (true) {
@@ -250,7 +263,7 @@ test "a request goes through a socket whole, however long" {
         }
     };
     const th = try std.Thread.spawn(.{}, R.run, .{ fds[0], &got });
-    const sent = send(gpa, fds[1], 1, null, "{\"stream\":true,\"messages\"", &c);
+    const sent = send(gpa, fds[1], 1, null, "{\"stream\":true,\"messages\"", &c, .{ .ctx = &got, .f = R.no });
     _ = libc.close(fds[1]);
     th.join();
     try sent;

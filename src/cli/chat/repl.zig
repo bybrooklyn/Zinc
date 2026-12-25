@@ -97,7 +97,7 @@ pub const Backend = union(enum) {
 pub const Failed = union(enum) {
     none, // the last exchange, from its start: it came to its end, or the user broke in
     here, // its request broke: the conversation waits for a reply as it stands
-    out: convo_zig.Msg, // the message was refused and left the conversation, or it would be in the way
+    out: convo_zig.Msg, // the message was refused for what is in it, and left the conversation: it would be in the way
     held: []const u8, // a hook of the user's stopped the message
 };
 
@@ -168,6 +168,7 @@ pub const Chat = struct {
     owed: bool = false, // the last reply was all thinking: it is asked for its answer
     recovered: usize = 0, // the last messages came from journal.zig
     failed: Failed = .none, // (its texts lie with the conversation's)
+    unfit: bool = false, // the last request was refused for what is in it
     /// What goes on ends by itself and is not broken off: files are being put back (takeback.zig).
     whole: std.atomic.Value(bool) = .init(false),
     leave: Leave = .{}, // the terminal is gone, or it is being closed: the running step is the last
@@ -571,7 +572,6 @@ pub const Chat = struct {
         return said;
     }
 
-    /// "/plugins": what they add; "/plugins add": the project's too, from the next message on.
     /// Before the box stands, and after it is gone: a line of its own says what is waited for (Ctrl+C
     /// ends the program there).
     fn startSink(c: *Chat) turn.Sink {
@@ -589,6 +589,7 @@ pub const Chat = struct {
         return .{ .ctx = c, .thinking = S.put, .text = S.put, .stop = S.no, .tool_start = S.say };
     }
 
+    /// "/plugins": what they add; "/plugins add": the project's too, from the next message on.
     pub fn showPlugins(c: *Chat, arg: []const u8) !void {
         const k = c.coder orelse return c.note("Plugins need a project.", .{});
         const p = &k.plugins;
@@ -692,7 +693,7 @@ pub const Chat = struct {
 
     /// Replies until the exchange ends. One that breaks stays as far as it came: the files are
     /// changed, and the model has to know. /retry goes on from there. `new`: where a message
-    /// stands that goes out for the first time.
+    /// stands that goes out for the first time. It leaves the chat only when it was refused itself.
     fn work(c: *Chat, new: ?usize) !void {
         const cuts = c.shortened;
         c.failed = .none;
@@ -702,8 +703,7 @@ pub const Chat = struct {
         defer c.disp.turnOver() catch {}; // (also one that was stopped, or broke)
         c.generate() catch |e| {
             if (c.leave.mid) return e; // its steps are in the journal, for the chat that goes on
-            const lost = c.eng == .remote and c.eng.remote.lost;
-            if (!lost and new != null and c.convo.msgs.items.len == new.? + 1 and c.shortened == cuts) {
+            if (c.unfit and new != null and c.convo.msgs.items.len == new.? + 1 and c.shortened == cuts) {
                 c.failed = .{ .out = c.convo.pop().? }; // refused once, it would be with every message after it
                 return e;
             }
@@ -1015,6 +1015,7 @@ pub const Chat = struct {
             c.eng.remote.keep = null;
         };
         c.cut = false;
+        c.unfit = false;
         // seed the status-line context meter from the last reply's usage
         c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);
         c.disp.begin();
@@ -1030,6 +1031,11 @@ pub const Chat = struct {
         if (c.coder) |k| k.time.asks = false;
         var r = got catch |e| {
             c.disp.end() catch {};
+            c.unfit = switch (e) {
+                error.Server => c.eng == .remote and c.eng.remote.bad,
+                error.ContextTooLong, error.ContextTooLargeForMemory, error.NoVision, error.InvalidImage => true,
+                else => false,
+            };
             switch (e) {
                 error.ContextTooLong => try c.fail("The chat is longer than the context of {d} tokens. /compact shortens it, /clear starts a new one. For more room start zinc again with {s}.", .{ c.eng.limit(), if (@import("../../server/friendly_err.zig").ctx_from_ram) "more RAM (--ram N), which sets the context" else "a larger --ctx" }),
                 error.Server => if (c.eng == .remote and c.eng.remote.wrong.kind != null) try c.trouble() else try c.fail("{s}", .{c.eng.remote.err_msg}),
@@ -1099,13 +1105,13 @@ pub const Chat = struct {
             const paid = if (c.eng == .remote) if (c.eng.remote.who) |w| w.price(&cost, w.spent() - c.spent0) else "" else "";
             try c.disp.finished(stats_line.brief(&ended, @intCast(@divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - c.t0, std.time.ns_per_ms)), paid, r.stats));
         } else try c.status(r.stats);
+        if (r.stats.looped) try c.note("It began to repeat itself, so the answer was ended there. /retry asks again.", .{});
         if (r.stats.truncated) {
             c.cut = true;
             const more_ = if (c.to != null) "." else if (c.eng.knobs().max.* > 0) ". /retry goes on, /max auto allows longer ones." else ". /retry goes on.";
             try c.note("Cut off after {d} tokens{s}", .{ r.stats.tokens, more_ });
         }
         c.tell();
-        if (r.stats.looped) try c.note("It began to repeat itself, so the answer was ended there. /retry asks again.", .{});
         return false;
     }
 
