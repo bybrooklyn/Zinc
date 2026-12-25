@@ -293,6 +293,15 @@ test "zir load: q8r64 entries give the logits of their decoded rows" {
     const want_dev = (try gpuLogits(a, &rm, true, true)).?;
     const got_dev = (try gpuLogits(a, &model, true, true)).?;
     try testing.expectEqualSlices(f32, want_dev, got_dev);
+    // read in place in the package's file, not copied (on the simulator, where size is no matter)
+    if (comptime !@import("debug_env").metal_sim) return;
+    const wrap = @import("../engine/trunk_wrap.zig");
+    const was = wrap.least;
+    defer wrap.least = was;
+    wrap.least = 1;
+    try testing.expect(wrap.fits(model.lm_head));
+    const in_place = (try gpuLogits(a, &model, true, true)).?;
+    for (got_dev, in_place) |c, d| try testing.expectApproxEqAbs(c, d, 1e-4 * @max(1.0, @abs(c)));
 }
 
 test "zir load: a package's int8 trunk writes no trunk cache file, logits unchanged" {
