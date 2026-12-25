@@ -1089,6 +1089,16 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
     and the chat is large (20K tokens and 5 cents), the status line says what the next message costs
     in place of what the chat has cost: "cache gone, the next message costs about $0.75"
     (`cached.zig`). Where a provider does not say how long it keeps a chat, nothing is said.
+  - Claude's cache is not loaded ahead of a message (`max_tokens: 0`, "pre-warming"). Measured with
+    Haiku 5.5 on 25 December 2026, middle values until the first byte of the answer:
+
+    | tokens | not loaded | loaded ahead | the load itself |
+    |---|---|---|---|
+    | 4,300 (a new chat) | 0.95 s | 1.08 s | 1.51 s |
+    | 28,000 | 1.09 s | 1.19 s | 1.60 s |
+
+    It brings nothing, whoever is quicker with Enter than the load waits longer, and who writes a
+    letter and goes away has paid for it.
 - **Advice.** With a helper set, Zinc's model has the tool `advice`: the problem in a few
   sentences and the pieces of code it picks. The first time the user is asked whether Zinc may
   ask other models, and never again; `/model` changes the answer. It covers `task` with
@@ -1123,6 +1133,15 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   results are replaced by a note. Another model gets all of it, when the user picks one. A model's
   own "I would rather not" is an ordinary answer. A subagent's or a helper's failure reaches the
   main model in one line, with the advice not to try the same again.
+- **Connections** (`pool.zig`, `ahead.zig`). One stays open for the next request when its answer came
+  to a proper end, 200 seconds at most: Anthropic, OpenAI and OpenRouter close one after 400 seconds
+  of silence, Google after 240. It is not used again after this computer slept or when the other
+  side said goodbye; one that turns out dead before the first byte of an answer is replaced at once,
+  and nobody hears of it. While a message is written a new one is made ahead. Without a request it
+  lives for 15 seconds only, so it is made again as the writing goes on, and none is made for the end
+  of a long tool. On a line of 200 ms where every tenth handshake breaks a task of 15 steps
+  took 15.7 seconds and not 29.8, and the first word came after 0.9 and not 1.7; on a good one of
+  14 ms a step gains 0.02.
 - **`/retry`** after a failure sends the message nobody answered, or goes on from the last step.
 - **Thinking** goes back to who wrote it, word for word, as Anthropic and OpenAI want it, and to
   nobody else. When a provider refuses it (after old output was cut, say), the request goes once
