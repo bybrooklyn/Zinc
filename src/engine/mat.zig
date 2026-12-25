@@ -130,6 +130,12 @@ inline fn loadScalar(comptime enc: Mat.Enc, p: [*]const u8) f32 {
     };
 }
 
+/// acc + a * b. On ARM in one step, rounded once: the separate add costs its pipes half their speed
+/// there. x86 keeps the two steps its numbers were measured with.
+pub inline fn addMul(comptime V: type, acc: V, a: V, b: V) V {
+    return if (comptime @import("builtin").cpu.arch.isAARCH64()) @mulAdd(V, a, b, acc) else acc + a * b;
+}
+
 /// One q8r64 row dotted with x (x.len a multiple of 64).
 fn dotQ8(w: [*]const u8, x: []const f32) f32 {
     const n = x.len;
@@ -139,7 +145,7 @@ fn dotQ8(w: [*]const u8, x: []const f32) f32 {
         var acc: VF = @splat(0.0);
         inline for (0..64 / VL) |k| {
             const q: @Vector(VL, i8) = @bitCast(w[g * 64 + k * VL ..][0..VL].*);
-            acc += @as(VF, @floatFromInt(q)) * @as(VF, x[g * 64 + k * VL ..][0..VL].*);
+            acc = addMul(VF, acc, @floatFromInt(q), x[g * 64 + k * VL ..][0..VL].*);
         }
         sum += @reduce(.Add, acc) * q8Scale(w, n, g);
     }

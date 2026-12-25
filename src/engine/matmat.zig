@@ -73,7 +73,7 @@ pub fn range(w: W, n: usize, x: []const f32, y: []f32, r0: usize, r1: usize) voi
             var c: usize = 0;
             while (c < Cp) : (c += 16) {
                 const xv: V = xs[c..][0..16].*;
-                inline for (0..rb) |i| acc[i] += @as(V, buf[i][c..][0..16].*) * xv;
+                inline for (0..rb) |i| acc[i] = mat.addMul(V, acc[i], buf[i][c..][0..16].*, xv);
             }
             for (0..k) |i| y[t * R + r + i] = @reduce(.Add, acc[i]);
         }
