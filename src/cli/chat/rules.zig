@@ -128,7 +128,12 @@ pub const Ctx = struct {
 
     /// Whether a word names something that is there.
     pub fn there(c: *Ctx, path: []const u8) !bool {
-        for (c.bases.items) |b| if (try c.at.exists(c.a, &.{ if (std.fs.path.isAbsolute(path)) "/" else b, path })) return true;
+        for (c.bases.items) |b| {
+            const p = try std.fs.path.join(c.a, &.{ if (std.fs.path.isAbsolute(path)) "/" else b, path });
+            // (also a link to nothing: what is behind it can be there for the command)
+            _ = std.Io.Dir.cwd().statFile(c.at.io, p, .{ .follow_symlinks = false }) catch continue;
+            return true;
+        }
         return false;
     }
 };

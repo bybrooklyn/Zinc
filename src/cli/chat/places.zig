@@ -50,8 +50,13 @@ pub const Places = struct {
     pub fn real(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!?[]const u8 {
         var at: []const u8 = if (std.fs.path.isAbsolute(path)) "/" else base;
         var there = true; // `at` exists
-        var it = std.mem.tokenizeScalar(u8, path, '/');
-        while (it.next()) |x| {
+        var rest: std.ArrayList([]const u8) = .empty; // the last one is next
+        try names(a, &rest, path);
+        var said: usize = 0; // so many of them, from the end, are what a link says
+        var links: usize = 0;
+        while (rest.pop()) |x| {
+            const by_link = said > 0;
+            said -|= 1;
             if (std.mem.eql(u8, x, ".")) continue;
             if (std.mem.eql(u8, x, "..")) {
                 if (!there) return null; // a link made meanwhile would lead elsewhere
@@ -63,11 +68,24 @@ pub const Places = struct {
                 at = next;
                 continue;
             }
+            // /proc/self is this program here and another one there, and so is /dev/stdin
+            if (within(next, "/proc/self") or within(next, "/proc/thread-self") or within(next, "/dev/fd")) return next;
+            for ([_][]const u8{ "/dev/stdin", "/dev/stdout", "/dev/stderr" }) |d| if (std.mem.eql(u8, next, d)) return next;
+            var b: [std.fs.max_path_bytes]u8 = undefined;
+            if (std.Io.Dir.cwd().readLink(p.io, next, &b)) |n| { // one by one: any of them can lead there
+                links += 1;
+                if (links > 40) return null;
+                const to = try a.dupe(u8, b[0..n]);
+                const had = rest.items.len;
+                try names(a, &rest, to);
+                said += rest.items.len - had;
+                if (std.fs.path.isAbsolute(to)) at = "/";
+                continue;
+            } else |_| {}
             at = std.Io.Dir.realPathFileAbsoluteAlloc(p.io, next, a) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.FileNotFound => blk: {
-                    var b: [16]u8 = undefined;
-                    if (std.Io.Dir.cwd().readLink(p.io, next, &b)) |_| return null else |l| if (l == error.NameTooLong) return null; // a link to nothing yet
+                    if (by_link) return null; // a link to nothing yet
                     there = false;
                     break :blk next;
                 },
@@ -75,6 +93,11 @@ pub const Places = struct {
             };
         }
         return at;
+    }
+
+    fn names(a: Allocator, rest: *std.ArrayList([]const u8), path: []const u8) !void {
+        var it = std.mem.splitBackwardsScalar(u8, path, '/');
+        while (it.next()) |x| if (x.len > 0) try rest.append(a, x);
     }
 
     pub fn of(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!Place {
@@ -188,7 +211,7 @@ test "places: by name and by where links lead" {
     const root = try std.fs.path.join(a, &.{ h, "p" });
     const p: Places = .{ .io = io, .root = root, .home = h };
     const T = struct { []const u8, Place };
-    for ([_]T{ .{ "src/x", .inside }, .{ "keys/id", .secret }, .{ "far/x", .plain }, .{ "far/../x", .plain }, .{ "soon", .unclear }, .{ "new/../x", .unclear }, .{ "../data/other", .plain }, .{ "..", .above }, .{ "/", .above }, .{ "../.zinc/x", .hidden }, .{ "/dev/null", .inside }, .{ "/proc/self/environ", .secret }, .{ "/usr/share/x", .plain }, .{ "/tmp/x", .inside } }) |x|
+    for ([_]T{ .{ "src/x", .inside }, .{ "keys/id", .secret }, .{ "far/x", .plain }, .{ "far/../x", .plain }, .{ "soon", .unclear }, .{ "new/../x", .unclear }, .{ "../data/other", .plain }, .{ "..", .above }, .{ "/", .above }, .{ "../.zinc/x", .hidden }, .{ "/dev/null", .inside }, .{ "/proc/self/environ", .secret }, .{ "/usr/share/x", .plain }, .{ "/tmp/x", .inside }, .{ "/proc/self/cwd/src/x", .secret }, .{ "/dev/stdin", .inside }, .{ "far/new", .plain } }) |x|
         std.testing.expectEqual(x[1], try p.of(a, root, x[0])) catch |e| {
             std.debug.print("{s}\n", .{x[0]});
             return e;
