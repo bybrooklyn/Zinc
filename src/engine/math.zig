@@ -1,7 +1,8 @@
 const std = @import("std");
+const expv = @import("expv.zig");
 
 pub inline fn sigmoid(x: f32) f32 {
-    return 1.0 / (1.0 + @exp(-x));
+    return 1.0 / (1.0 + expv.one(-x));
 }
 
 pub inline fn silu(x: f32) f32 {
@@ -33,7 +34,7 @@ pub inline fn siluX(x: f32) f32 {
 }
 
 pub inline fn softplus(x: f32) f32 {
-    return if (x > 20.0) x else std.math.log1p(@exp(x));
+    return if (x > 20.0) x else std.math.log1p(expv.one(x));
 }
 
 pub fn dot(a: []const f32, b: []const f32) f32 {

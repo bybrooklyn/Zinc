@@ -98,7 +98,7 @@ fn plain(c: *const Config, g: *const gdn.Gdn, gs: *gdn.GdnState, raw: []const f3
     for (0..c.num_v_heads) |h| {
         const kh = h / (c.num_v_heads / c.num_k_heads);
         const S = gs.s[h * dk * dv ..][0 .. dk * dv];
-        const decay = @exp(-g.a_exp[h] * math.softplus(a[h] + g.dt_bias[h]));
+        const decay = @import("expv.zig").one(-g.a_exp[h] * math.softplus(a[h] + g.dt_bias[h]));
         const o = o_all[h * dv ..][0..dv];
         for (0..dv) |j| {
             var d: f32 = 0;

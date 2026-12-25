@@ -293,7 +293,7 @@ pub fn head(c: *const Config, g: *const Gdn, s: []f32, h: usize, q: []const f32,
         const vh = v[h * dv ..][0..dv];
         const o = o_all[h * dv ..][0..dv];
         const S = s[h * dk * dv ..][0 .. dk * dv];
-        const decay = @exp(-g.a_exp[h] * softplus(a[h] + g.dt_bias[h]));
+        const decay = expv.one(-g.a_exp[h] * softplus(a[h] + g.dt_bias[h]));
         const beta = sigmoid(b[h]);
 
         var j: usize = 0;
