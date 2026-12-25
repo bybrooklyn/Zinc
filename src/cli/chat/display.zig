@@ -1008,7 +1008,7 @@ pub const Display = struct {
             try d.closeThinkingLocked();
             try d.out.flush();
         }
-        const x = try @import("asks.zig").of(a, name, args, own, d.about);
+        const x = try @import("asks.zig").of(a, name, args, own, d.about, d.width);
         const qs = [_]panel_zig.Question{x.q};
         var box: Panel = .init(d.gpa, "", &qs);
         defer box.deinit();

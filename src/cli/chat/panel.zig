@@ -18,6 +18,7 @@ pub const Question = struct {
     head: []const u8 = "", // its tab
     text: []const u8,
     note: []const u8 = "", // dim, under the text: why
+    also: []const u8 = "", // the same, in rows of its own that are never cut
     block: []const u8 = "", // what it is about: a command
     hot: []const [2]u32 = &.{}, // the bytes of it that are bold
     choices: []const Choice,
@@ -61,6 +62,11 @@ pub const Panel = struct {
             std.crypto.secureZero(u8, t.allocatedSlice());
             t.deinit(p.gpa);
         }
+    }
+
+    /// Whether a choice of this name shows all of it in a window of `cols` columns.
+    pub fn holds(label: []const u8, cols: usize) bool {
+        return text.width(label) <= @min(cols, @import("screen.zig").cap) -| 6;
     }
 
     /// Rows to choose from: the choices and the one to type.
@@ -276,7 +282,7 @@ pub const Panel = struct {
             try w.print("  {s}{f}{s}\n", .{ ink.bold, text.safe(l), ink.off });
             row += 1;
         }
-        const whys: usize = if (high < 12) 1 else 3; // rows
+        const whys: usize = if (high < 9 and q.also.len > 0) 0 else if (high < 12) 1 else 3; // rows
         var left = q.note;
         for (0..whys) |k| {
             left = std.mem.trimStart(u8, left, " ");
@@ -285,6 +291,13 @@ pub const Panel = struct {
             try w.print("  {s}{f}{s}\n", .{ ink.dim, text.safe(l), ink.off });
             left = left[@min(l.len, left.len)..];
             row += 1;
+        }
+        left = q.also;
+        while (left.len > 0) : (row += 1) {
+            const l = firstRow(left, width - 3);
+            if (l.len == 0) break;
+            try w.print("  {s}{f}{s}\n", .{ ink.dim, text.safe(l), ink.off });
+            left = std.mem.trimStart(u8, left[l.len..], " ");
         }
         if (q.block.len > 0) {
             const spare = high -| (row + n + 4); // for it, once there is room around it
