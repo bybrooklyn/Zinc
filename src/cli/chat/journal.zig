@@ -111,7 +111,7 @@ pub fn step(c: *Chat, from: usize) void {
 /// The file, locked for this chat; null: another window is in the middle of an exchange.
 pub fn mine(io: std.Io, p: []const u8) !?std.Io.File {
     const f = try std.Io.Dir.cwd().createFile(io, p, .{ .truncate = false, .read = true, .permissions = if (win) .default_file else .fromMode(0o600) });
-    if (win or (f.tryLock(io, .exclusive) catch true)) return f; // (a lock there is for reading too; and not every drive has them)
+    if (if (win) @import("../../sys/win_proc.zig").lockApart(f.handle) else f.tryLock(io, .exclusive) catch true) return f; // (not every drive has locks)
     f.close(io);
     return null;
 }

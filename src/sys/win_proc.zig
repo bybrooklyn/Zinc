@@ -6,6 +6,8 @@ const k = struct {
     extern "kernel32" fn PeekNamedPipe(h: H, buf: ?*anyopaque, n: u32, read: ?*u32, avail: ?*u32, left: ?*u32) callconv(.winapi) c_int;
     extern "kernel32" fn WaitForSingleObject(h: H, ms: u32) callconv(.winapi) u32;
     extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
+    extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+    extern "kernel32" fn LockFileEx(f: H, flags: u32, reserved: u32, low: u32, high: u32, ov: *anyopaque) callconv(.winapi) c_int;
     extern "kernel32" fn GetModuleHandleW(name: [*:0]const u16) callconv(.winapi) ?H;
     extern "kernel32" fn GetProcAddress(m: H, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
     extern "kernel32" fn GetProcessId(h: H) callconv(.winapi) u32;
@@ -22,6 +24,14 @@ pub fn plainFiles() void {
     const m = k.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("ntdll.dll")) orelse return;
     const f: *const fn (i8) callconv(.winapi) i8 = @ptrCast(k.GetProcAddress(m, "RtlSetProcessPlaceholderCompatibilityMode") orelse return);
     _ = f(1); // PHCM_DISGUISE_PLACEHOLDER
+}
+
+/// This file for us alone among those who ask the same way, until it is closed; everybody can read
+/// and write it meanwhile. (A lock there shuts the bytes it is on, so it is on one far behind the end.)
+/// False: another has it.
+pub fn lockApart(f: H) bool {
+    var ov: extern struct { internal: [2]usize = .{ 0, 0 }, offset: u64 = 1 << 62, event: ?H = null } = .{};
+    return k.LockFileEx(f, 3, 0, 1, 0, &ov) != 0 or k.GetLastError() != 33; // EXCLUSIVE, FAIL_IMMEDIATELY; LOCK_VIOLATION (some drives have no locks)
 }
 
 /// Wait up to `ms` until the pipe has bytes or is closed (true), else false.
