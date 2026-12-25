@@ -25,7 +25,7 @@ One program with two names. `zinc` opens the coding agent, `zn` is every other c
 | `zn bench model`, `zn bench --share` | Measure speed and quality here; one table to paste ([benchmarks](benchmarks.md)). |
 | `zn gen` | One answer in this terminal, no server. |
 
-The rest is for work on Zinc itself: `compile`, `quant`, `calib`, `calib-gen`, `alloc`, `sensitivity`, `expert-ladder`, `zir`, `ple-extract`, `kld`, `gate`, `eval`, `mtp-accept`, `mtp-tune`, `draft-dump`, `qch-train`, `tune`, `tokenize`, `vision-check`, `metal-check`, `preflight`, and `pack` / `inspect` (an old format that the engine does not load). `just --list` has the common ones as recipes.
+The rest is for work on Zinc itself: `compile`, `quant`, `calib`, `calib-gen`, `alloc`, `sensitivity`, `expert-ladder`, `zir`, `ple-extract`, `kld`, `gate`, `eval`, `mtp-accept`, `mtp-tune`, `mtp-small` (the MTP head as a 0.47 GB file for drafting on the processor), `draft-dump`, `qch-train`, `tune`, `tokenize`, `vision-check`, `metal-check`, `preflight`, and `pack` / `inspect` (an old format that the engine does not load). `just --list` has the common ones as recipes.
 
 ## `zinc -p`
 
