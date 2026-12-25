@@ -1,13 +1,14 @@
-//! Who may use the server (docs/29). Loopback peers need no key. Tailscale peers need none
-//! to chat (/v1 chat routes, /v1/models, /health, the UI's files) and the key for the rest
-//! Any other peer, and any request a proxy forwarded, needs the key.
-//! Host/Origin are checked for keyless peers (a DNS-rebinding guard for browsers); MCP
-//! edits and restarts need the key from every peer.
+//! Who may use the server (docs/29). Loopback peers need no key. Tailscale peers and other
+//! users of this computer need none to chat (/v1 chat routes, /v1/models, /health, the UI's
+//! files) and the key for the rest. Any other peer, and any request a proxy forwarded, needs
+//! the key. Host/Origin are checked for keyless peers (a DNS-rebinding guard for browsers);
+//! MCP edits and restarts need the key from every peer.
 const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../sys/pc.zig").c;
 
-pub const Peer = enum { loopback, tailscale, other };
+/// neighbour: loopback, but another user's program (peer_uid.zig; http.zig asks once a connection).
+pub const Peer = enum { loopback, neighbour, tailscale, other };
 /// no_key: a route that needs the key while none is set.
 pub const Verdict = enum { ok, forbidden, unauthorized, no_key };
 
@@ -79,7 +80,7 @@ fn localIsTailscale(fd: libc.fd_t) bool {
 /// are read: connection() decides before the body arrives).
 pub fn check(key: ?[]const u8, peer_in: Peer, req: []const u8) Verdict {
     const peer = effective(peer_in, req);
-    if (keyRoute(req) or (peer == .tailscale and !tailnetFree(req))) {
+    if (keyRoute(req) or (guest(peer) and !tailnetFree(req))) {
         if (peer != .other and !hostsOk(peer, req)) return .forbidden;
         const k = key orelse return .no_key;
         return if (hasKey(k, req)) .ok else .unauthorized;
@@ -87,6 +88,11 @@ pub fn check(key: ?[]const u8, peer_in: Peer, req: []const u8) Verdict {
     if (peer != .other) return if (hostsOk(peer, req)) .ok else .forbidden;
     const k = key orelse return .forbidden; // no key set: only local and Tailscale peers
     return if (hasKey(k, req)) .ok else .unauthorized;
+}
+
+/// Keyless, these chat and no more.
+fn guest(peer: Peer) bool {
+    return peer == .tailscale or peer == .neighbour;
 }
 
 /// Who sent a request, for routes that decide more (settings_api: bind changes, MCP view).
@@ -114,11 +120,11 @@ pub fn owner(key: ?[]const u8, peer_in: Peer, addr_in: [16]u8, req: []const u8) 
     return .{ .peer = c.peer, .addr = addr_in, .keyed = c.keyed };
 }
 
-/// A Tailscale peer without the key chats only: Zinc's own tools (`"zinc_tools": true`,
+/// A guest without the key chats only: Zinc's own tools (`"zinc_tools": true`,
 /// X-Zinc-Tools) and harness mode (X-Zinc-Mode) on /v1 need the key from it.
 pub fn toolsVerdict(key: ?[]const u8, peer: Peer, req: []const u8) Verdict {
     const c = caller(key, peer, req);
-    if (c.peer != .tailscale or c.keyed) return .ok;
+    if (!guest(c.peer) or c.keyed) return .ok;
     return if (key == null) .no_key else .unauthorized;
 }
 
@@ -151,7 +157,7 @@ test "tailnet: /props is keyless (the web UI chats), admin still needs the key" 
     try std.testing.expect(!tailnetFree("GET /zinc/admin" ++ host));
 }
 
-/// What a Tailscale peer may do without the key: chat. The /v1 chat
+/// What a guest may do without the key: chat. The /v1 chat
 /// routes, /v1/models, /health, /props (so the web UI can chat; it shows only the model
 /// folder's name to them) and GET/HEAD of the UI's files. Settings, admin, MCP, files,
 /// conversations, the system prompt, setup and the rest need it.
@@ -531,6 +537,38 @@ test "a Tailscale peer without the key may chat, nothing else (owner, 2026-12-11
         // loopback is unchanged: keyless
         try std.testing.expectEqual(Verdict.ok, check("k", .loopback, r ++ " HTTP/1.1\r\nHost: localhost:8080\r\n\r\n"));
     }
+}
+
+test "another user of this computer chats without the key, and needs it for the rest" {
+    const T = struct { []const u8, Verdict, Verdict }; // no key set; a key set and not given
+    for ([_]T{
+        .{ "POST /v1/chat/completions", .ok, .ok },
+        .{ "GET /v1/models", .ok, .ok },
+        .{ "GET /", .ok, .ok },
+        .{ "GET /zinc/conversations", .no_key, .unauthorized },
+        .{ "GET /zinc/conversations/c1/export?format=md", .no_key, .unauthorized },
+        .{ "DELETE /zinc/conversations/c1", .no_key, .unauthorized },
+        .{ "GET /zinc/system-prompt", .no_key, .unauthorized },
+        .{ "PUT /zinc/settings", .no_key, .unauthorized },
+        .{ "PUT /zinc/admin", .no_key, .unauthorized },
+        .{ "POST /zinc/tools/approve", .no_key, .unauthorized },
+        .{ "GET /zinc/files/w/c1/notes.txt", .no_key, .unauthorized },
+    }) |t| {
+        const req = try std.mem.concat(std.testing.allocator, u8, &.{ t[0], " HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n" });
+        defer std.testing.allocator.free(req);
+        try std.testing.expectEqual(t[1], check(null, .neighbour, req));
+        try std.testing.expectEqual(t[2], check("k", .neighbour, req));
+        try std.testing.expectEqual(Verdict.ok, check("k", .loopback, req)); // the owner's own programs: as ever
+        const keyed = try std.mem.concat(std.testing.allocator, u8, &.{ req[0 .. req.len - 2], "x-api-key: k\r\n\r\n" });
+        defer std.testing.allocator.free(keyed);
+        try std.testing.expectEqual(Verdict.ok, check("k", .neighbour, keyed));
+    }
+    // Zinc's own tools run as the owner
+    const chat = "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nX-Zinc-Mode: harness\r\n\r\n";
+    try std.testing.expectEqual(Verdict.unauthorized, toolsVerdict("k", .neighbour, chat));
+    try std.testing.expectEqual(Verdict.ok, toolsVerdict("k", .loopback, chat));
+    // nor may one cancel the owner's replies
+    try std.testing.expect(!owner("k", .neighbour, @splat(0), chat).eql(owner("k", .loopback, @splat(0), chat)));
 }
 
 test "a Tailscale peer's Host is this machine's own address or MagicDNS name" {

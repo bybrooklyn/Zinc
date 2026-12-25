@@ -19,6 +19,10 @@ that talks to the API below. Change this file together with what it describes.
   without it, 403 when no key is set (`no_api_key` for a Tailscale peer). Decided by the
   socket's peer from the request line and headers alone, before the body is read: a refused
   request's body is dropped unread, never parsed. Code: `src/server/access.zig`.
+- Another user of this computer reaches 127.0.0.1 too, so on Linux zn asks the kernel whose
+  program is at the other end (`src/server/peer_uid.zig`): someone else's gets what a Tailscale
+  address gets, keyless chat and the key for the rest. The user zn runs as and root are the
+  owner. On macOS, Windows and WSL every local program counts as the owner's.
 - A request with `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`,
   `X-Real-IP` or `Via` came through a proxy: it counts as a remote peer (the key), whatever its
   socket or Host. A proxy in front of zn must send the key.
