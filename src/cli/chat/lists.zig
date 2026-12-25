@@ -11,6 +11,7 @@ const table = @import("../providers/table.zig");
 const list = @import("../providers/models.zig");
 const store = @import("../providers/store.zig");
 const Model = @import("../providers/model.zig").Model;
+const ollama = @import("../providers/ollama.zig");
 const wire = @import("../providers/wire.zig");
 const writeAtomic = @import("../../server/settings_api.zig").writeAtomic;
 
@@ -21,6 +22,7 @@ pub const Group = struct {
     id: []const u8,
     name: []const u8,
     local: bool, // a program of the table on this computer: no key, no prices
+    host: []const u8 = "", // of models that a program here only passes on: who runs them (ollama.zig)
     plan: bool = false,
     key: Key = .none,
     models: []const Model = &.{},
@@ -71,7 +73,7 @@ fn closing(ctx: *anyopaque) bool {
 pub fn fetch(w: *Who, a: Allocator, e: *const table.Entry, key: []const u8, ms: i64, stop: ?wire.Stop) ![]const Model {
     const in_table = table.find(e.id) != null and e.sign_in != .local and e.sign_in != .openrouter; // (OpenRouter says it all itself)
     const facts = if (in_table) list.about(a, w.io, &w.wire, try std.fmt.allocPrint(a, "{s}/cache/models.dev", .{w.data}), e.devId(), w.catalogue, stop) else null;
-    return list.askWithin(a, &w.wire, e, key, facts, stop, ms);
+    return ollama.mark(a, &w.wire, e, try list.askWithin(a, &w.wire, e, key, facts, stop, ms), stop, ms);
 }
 
 /// Ask everybody whose list this session does not have, and look for servers on this computer.
@@ -175,20 +177,39 @@ pub fn groups(w: *Who, a: Allocator, new: []const u8) ![]Group {
                 g.models = l.items;
             }
         }
-        try out.append(a, g);
+        try split(a, &out, &e, g);
     }
     for (w.asked.items) |x| if (x.found and x.taken) if (x.got) |l| {
-        if (l.len > 0 and w.s.d.provider(x.e.id) == null) try out.append(a, .{ .id = x.e.id, .name = x.e.name, .local = true, .models = l });
+        if (l.len > 0 and w.s.d.provider(x.e.id) == null) try split(a, &out, &x.e, .{ .id = x.e.id, .name = x.e.name, .local = true, .models = l });
     } else |_| {};
     const now = if (w.now.load(.acquire)) |n| std.mem.sliceTo(n.by, '/') else "";
     var n: usize = 0;
-    for ([_][]const u8{ new, now }) |id| for (out.items[n..], n..) |g, i| if (id.len > 0 and std.mem.eql(u8, g.id, id)) {
+    for ([_][]const u8{ new, now }) |id| for (n..out.items.len) |i| if (id.len > 0 and std.mem.eql(u8, out.items[i].id, id)) {
         const x = out.orderedRemove(i);
         out.insertAssumeCapacity(n, x);
         n += 1;
-        break;
     };
     return out.items;
+}
+
+/// `g`, and in a group of their own those of its models that run elsewhere.
+fn split(a: Allocator, out: *std.ArrayList(Group), e: *const table.Entry, g: Group) !void {
+    var here = g;
+    var far = g;
+    var near: std.ArrayList(Model) = .empty;
+    var gone: std.ArrayList(Model) = .empty;
+    for (g.models) |m| {
+        const h = ollama.passed(e, &m);
+        if (h.len > 0) far.host = h;
+        try (if (h.len > 0) &gone else &near).append(a, m);
+    }
+    here.models = near.items;
+    far.models = gone.items;
+    far.local = false;
+    far.name = ollama.cloud(far.host);
+    // (a server that has only such models has nothing to show for this computer)
+    if (gone.items.len == 0 or near.items.len > 0) try out.append(a, here);
+    if (gone.items.len > 0) try out.append(a, far);
 }
 
 /// Wait until all have answered, or `stop`: for a name that is typed, not picked.

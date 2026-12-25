@@ -14,6 +14,7 @@ pub const Provider = struct {
     url: []const u8 = "", // where it differs from the table's
     format: table.Format = .chat, // theirs only
     key: enum { none, stored, env, sign_in } = .none,
+    passes: bool = false, // the user said yes to the models that it only passes on (ollama.zig)
 
     /// The table's line for it, with what is the user's own in place.
     pub fn entry(p: *const Provider) table.Entry {

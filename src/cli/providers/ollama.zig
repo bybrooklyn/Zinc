@@ -1,0 +1,123 @@
+//! What only Ollama's own API says. Under one address on this computer it lists models of two
+//! kinds: those it runs here, and those it passes on to Ollama's cloud. A model of the second kind
+//! is far away in all that Zinc does (`away`, Conn.far): the user is asked before it gets a chat,
+//! and logins are held back.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const eql = std.mem.eql;
+const got = @import("got.zig");
+const table = @import("table.zig");
+const wire = @import("wire.zig");
+const Model = @import("model.zig").Model;
+
+const home = "ollama.com";
+
+/// Where its own API is; null: it is no Ollama, or none on this computer. Under an address that
+/// the user typed one can be, too.
+fn api(e: *const table.Entry) ?[]const u8 {
+    if (!table.here(e.url) or !(eql(u8, e.id, "ollama") or e.sign_in == .address)) return null;
+    return if (std.mem.endsWith(u8, e.url, "/v1")) e.url[0 .. e.url.len - 3] else e.url;
+}
+
+/// Ollama's rule for names (its internal/modelref): "gemma4:cloud", "gemma4:31b-cloud". The other
+/// way does not hold: what `ollama cp` made of one has any name (`mark` asks).
+fn named(id: []const u8) bool {
+    const i = std.mem.lastIndexOfScalar(u8, id, ':') orelse return false;
+    const tag = std.mem.trim(u8, id[i + 1 ..], " ");
+    if (std.ascii.eqlIgnoreCase(tag, "cloud")) return true;
+    return std.mem.indexOfScalar(u8, tag, '/') == null and std.ascii.endsWithIgnoreCase(tag, "-cloud");
+}
+
+/// Whether a chat with `m` leaves this computer.
+pub fn away(e: *const table.Entry, m: *const Model) bool {
+    return !table.here(e.url) or passed(e, m).len > 0;
+}
+
+/// Who runs `m`, when `e` is on this computer and only passes it on: "ollama.com"; else "".
+pub fn passed(e: *const table.Entry, m: *const Model) []const u8 {
+    if (!table.here(e.url)) return "";
+    return if (m.host.len > 0) m.host else if (api(e) != null and named(m.id)) home else "";
+}
+
+/// "Ollama", or the host it is.
+pub fn who(host: []const u8) []const u8 {
+    return if (eql(u8, host, home)) "Ollama" else host;
+}
+
+/// The name of a group of such models.
+pub fn cloud(host: []const u8) []const u8 {
+    return if (eql(u8, host, home)) "Ollama Cloud" else host;
+}
+
+/// The list again, with where each of them runs.
+pub fn mark(a: Allocator, w: *wire.Wire, e: *const table.Entry, l: []const Model, stop: ?wire.Stop, ms: i64) ![]const Model {
+    // (another server under an address of the user's is not asked: Ollama's names all have a tag)
+    if (l.len == 0) return l;
+    for (l) |*m| if (std.mem.indexOfScalar(u8, m.id, ':') == null) return l;
+    const all = tags(a, w, e, stop, ms) orelse return l;
+    const out = try a.dupe(Model, l);
+    for (out) |*m| if (find(all, m.id)) |t| {
+        m.host = remote(t);
+    };
+    return out;
+}
+
+/// The same for one model, before the first words go to it: since it was listed, its name can
+/// have become another's. "": it runs here, or nobody says so.
+pub fn look(a: Allocator, w: *wire.Wire, e: *const table.Entry, id: []const u8, stop: ?wire.Stop) []const u8 {
+    if (!eql(u8, e.id, "ollama")) return "";
+    const all = tags(a, w, e, stop, 2000) orelse return "";
+    return if (find(all, id)) |t| remote(t) else "";
+}
+
+fn remote(t: got.Obj) []const u8 {
+    const h = got.str(t, "remote_host");
+    if (h.len == 0) return if (got.str(t, "remote_model").len > 0) home else "";
+    const s = table.host(h);
+    return if (std.mem.lastIndexOfScalar(u8, s, ':')) |i| s[0..i] else s;
+}
+
+fn tags(a: Allocator, w: *wire.Wire, e: *const table.Entry, stop: ?wire.Stop, ms: i64) ?[]const std.json.Value {
+    const at = api(e) orelse return null;
+    const r = w.fetch(a, .{ .method = .GET, .url = std.mem.concat(a, u8, &.{ at, "/api/tags" }) catch return null, .quiet_ms = ms, .connect_ms = @min(ms, 2000), .stop = stop }) catch return null;
+    if (r.status != 200) return null;
+    return got.list(got.parse(a, r.body) orelse return null, "models");
+}
+
+/// ("gemma4" and "gemma4:latest" are one)
+fn find(all: []const std.json.Value, id: []const u8) ?got.Obj {
+    for (all) |x| if (x == .object) {
+        const n = got.str(x.object, "name");
+        const long = if (n.len > id.len) n else id;
+        const short = if (n.len > id.len) id else n;
+        if (short.len > 0 and std.mem.startsWith(u8, long, short) and (long.len == short.len or eql(u8, long[short.len..], ":latest"))) return x.object;
+    };
+    return null;
+}
+
+test "ollama: which of its models leave this computer, by its own word and its own rule for names" {
+    const t = std.testing;
+    const here = table.find("ollama").?.*;
+    for ([_]struct { []const u8, bool }{
+        .{ "gemma4:31b-cloud", true }, .{ "glm-5.2:cloud", true },    .{ "x/y:7b-CLOUD", true },
+        .{ "gemma4:31b", false },      .{ "cloud", false },           .{ "cloud-9:7b", false },
+        .{ "my-cloud", false },        .{ "host:80/a-cloud", false },
+    }) |x| try t.expectEqual(x[1], away(&here, &.{ .id = x[0] }));
+    try t.expect(away(&here, &.{ .id = "mine", .host = "ollama.com" }));
+    try t.expectEqualStrings("ollama.com", passed(&here, &.{ .id = "glm-5.2:cloud" }));
+    // the name says it for Ollama alone, and a server elsewhere is far with all it has
+    try t.expect(!away(table.find("lmstudio").?, &.{ .id = "a:cloud" }));
+    const box: table.Entry = .{ .id = "at-box", .name = "Box", .url = "http://192.168.1.4:11434/v1", .sign_in = .address };
+    try t.expect(away(&box, &.{ .id = "gemma4:31b" }) and passed(&box, &.{ .id = "gemma4:31b" }).len == 0);
+    // what /api/tags says
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const all = got.list(got.parse(ar.allocator(),
+        \\{"models":[{"name":"mine:latest","remote_model":"gemma4:31b","remote_host":"https://ollama.com:443","size":380},
+        \\{"name":"gemma4:31b","size":19872345678},{"name":"odd:1b","remote_model":"x"}]}
+    ).?, "models");
+    try t.expectEqualStrings("ollama.com", remote(find(all, "mine").?));
+    try t.expectEqualStrings("", remote(find(all, "gemma4:31b").?));
+    try t.expectEqualStrings("ollama.com", remote(find(all, "odd:1b").?));
+    try t.expect(find(all, "gemma4") == null and find(all, "min") == null);
+}

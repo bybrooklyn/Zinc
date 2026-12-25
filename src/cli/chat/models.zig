@@ -14,6 +14,7 @@ const Who = who_zig.Who;
 const table = @import("../providers/table.zig");
 const list = @import("../providers/models.zig");
 const store = @import("../providers/store.zig");
+const ollama = @import("../providers/ollama.zig");
 const Conn = @import("../providers/conn.zig").Conn;
 const Model = @import("../providers/model.zig").Model;
 const providers = @import("providers.zig");
@@ -129,7 +130,7 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, told: []con
         c.notes_to = &say;
         switch (l.s.acts.items[i]) {
             .none, .fold => {},
-            .model => |x| {
+            .model => |x| if (try allowed(c, w, x)) {
                 c.notes_to = null;
                 if (w.s.d.provider(x.provider) == null) try w.s.connect(.{ .id = table.find(x.provider).?.id }); // one of this computer that was found
                 return choose(c, w, x);
@@ -188,7 +189,9 @@ const Sheet = struct {
             connected += 1;
             try s.add(.{ .kind = .gap }, .none);
             const from = s.rows.items.len;
-            try s.add(.{ .kind = .group, .name = g.name, .note = try state(a, g), .words = g.id }, .{ .provider = g.id });
+            if (g.host.len > 0) {
+                try s.add(.{ .kind = .heading, .name = g.name, .note = try std.fmt.allocPrint(a, "runs at {s}, not on this computer", .{ollama.who(g.host)}) }, .none);
+            } else try s.add(.{ .kind = .group, .name = g.name, .note = try state(a, g), .words = g.id }, .{ .provider = g.id });
             try s.models(g, now, true);
             if (std.mem.eql(u8, g.id, new)) s.at = @min(from + 1, s.rows.items.len - 1);
         };
@@ -208,7 +211,7 @@ const Sheet = struct {
     /// A provider's models: the newest of each family, the others folded.
     fn models(s: *Sheet, g: *const Group, now: ?*const Conn, priced: bool) !void {
         const f = try list.front(s.a, g.models, in_front, try lists.makers(s.a, s.w));
-        const fold = std.hash.Crc32.hash(g.id) | 1;
+        const fold = std.hash.Crc32.hash(g.name) | 1; // (one program here can have two groups)
         const shown = try s.a.alloc(bool, g.models.len);
         @memset(shown, false);
         var unit = priced; // "in" and "out" stand once in a group
@@ -224,7 +227,7 @@ const Sheet = struct {
             } else n += 1;
         };
         if (n == 0) return;
-        try s.add(.{ .kind = .fold, .name = try std.fmt.allocPrint(s.a, "{d} {s} model{s}", .{ n, if (f.last) "older" else "more", if (n == 1) "" else "s" }), .fold = fold }, .{ .fold = g.id });
+        try s.add(.{ .kind = .fold, .name = try std.fmt.allocPrint(s.a, "{d} {s} model{s}", .{ n, if (f.last) "older" else "more", if (n == 1) "" else "s" }), .fold = fold }, .{ .fold = g.name });
         for (try list.latest(s.a, g.models)) |i| if (!shown[i]) try s.model(g, i, now, &unit, fold);
     }
 
@@ -349,7 +352,9 @@ fn stuck(c: *Chat, w: *Who, show: anytype) !void {
         const i = board.show(&b, show) orelse return;
         cur = i;
         if (i < how.len) w.s.d.advice = how[i][0] else switch (l.s.acts.items[i]) {
-            .model => |x| w.s.d.helper = try w.s.use(x.provider, x.model),
+            .model => |x| if (try allowed(c, w, x)) {
+                w.s.d.helper = try w.s.use(x.provider, x.model);
+            },
             else => {},
         }
         try w.s.save();
@@ -458,6 +463,7 @@ fn ready(c: *Chat, w: *Who) !bool {
 
 /// `x` answers from now on.
 pub fn choose(c: *Chat, w: *Who, x: Found) !void {
+    if (!try allowed(c, w, x)) return;
     const name = try w.s.use(x.provider, x.model);
     w.forget(x.provider);
     try w.use(c.eng.remote, name);
@@ -468,9 +474,35 @@ pub fn choose(c: *Chat, w: *Who, x: Found) !void {
     try c.note("{s} from {s} answers now.{s}{s}", .{
         w.label(),
         e.name,
-        if (table.here(e.url)) "" else " This chat goes to it, and what it reads of the project. Logins that Zinc recognizes are taken out.",
+        if (!ollama.away(&e, &x.model)) "" else " This chat goes to it, and what it reads of the project. Logins that Zinc recognizes are taken out.",
         if (e.plan) " It uses your ChatGPT plan: https://chatgpt.com/settings/usage shows and limits that." else "",
     });
+}
+
+/// A program on this computer passes some models on (ollama.zig). Using one is like connecting a
+/// provider: the user is asked before it gets this chat, once.
+fn allowed(c: *Chat, w: *Who, x: Found) !bool {
+    var p = if (w.s.d.provider(x.provider)) |p| p.* else store.Provider{ .id = x.provider };
+    const e = p.entry();
+    const host = ollama.passed(&e, &x.model);
+    if (host.len == 0 or p.passes) return true;
+    const at = ollama.who(host);
+    var b: [300]u8 = undefined;
+    const show = c.disp.panel orelse {
+        try c.note("{s} runs at {s}, not on this computer. Pick it in /model first, there you are asked whether it may have your chats.", .{ x.model.label(), at });
+        return false;
+    };
+    const i = try @import("prefs.zig").pick(c, show, .{
+        .text = std.fmt.bufPrint(&b, "{s} runs at {s}, not on this computer. Use it?", .{ x.model.label(), at }) catch "It does not run on this computer. Use it?",
+        .note = "Zinc sends it this chat and the code it reads. You are asked this once.",
+        .choices = &.{ .{ .label = "Yes, use it", .note = "Logins that Zinc recognizes are taken out." }, .{ .label = "No" } },
+        .other = "",
+    }) orelse return false;
+    if (i != 0) return false;
+    p.passes = true;
+    try w.s.connect(p);
+    w.forget(x.provider);
+    return true;
 }
 
 /// The list of one that is being connected; it is remembered.

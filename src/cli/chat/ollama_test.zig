@@ -1,0 +1,84 @@
+//! Ollama's own models and those it passes on to its cloud: the second kind is far away in all
+//! that Zinc does with it.
+const std = @import("std");
+const t = std.testing;
+const win = @import("builtin").os.tag == .windows;
+const rig = @import("coder_test.zig");
+const has = rig.has;
+const Two = @import("who_test.zig").Two;
+const fake = @import("../providers/fake.zig");
+
+const names = "{\"object\":\"list\",\"data\":[{\"id\":\"gemma4:31b\",\"object\":\"model\",\"created\":1},{\"id\":\"glm-5.2:cloud\"},{\"id\":\"mine:latest\"}]}";
+const tags =
+    \\{"models":[{"name":"gemma4:31b","model":"gemma4:31b","size":19872345678},
+    \\{"name":"glm-5.2:cloud","remote_model":"glm-5.2","remote_host":"https://ollama.com:443","size":380},
+    \\{"name":"mine:latest","remote_model":"glm-5.2","remote_host":"https://ollama.com:443","size":381}]}
+;
+const lists = [_]fake.Answer{
+    .{ .path = "/v1/models", .kind = "application/json", .body = names, .stays = true },
+    .{ .path = "/api/tags", .kind = "application/json", .body = tags, .stays = true },
+};
+
+/// How many requests carried something of a chat.
+fn sent(s: *const Two) usize {
+    var n: usize = 0;
+    for (s.f.seen.items) |x| n += @intFromBool(std.mem.startsWith(u8, x.head, "POST"));
+    return n;
+}
+
+test "ollama: what runs in its cloud stands apart, is asked about once, and gets no login" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &(lists ++ .{fake.Answer{ .path = "/chat/completions", .body = comptime rig.says("Hi."), .stays = true }}));
+    defer s.deinit();
+    try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1") });
+    s.press = &.{ "glm\r", "\x1b[B\r" }; // No
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.asked.items, "  Ollama Cloud    ");
+    try has(s.asked.items, "    runs at Ollama, not on this computer\n");
+    const here = std.mem.indexOf(u8, s.asked.items, "gemma4:31b").?;
+    const there = std.mem.indexOf(u8, s.asked.items, "Ollama Cloud").?;
+    try t.expect(here < there and there < std.mem.indexOf(u8, s.asked.items, "glm-5.2:cloud").? and there < std.mem.indexOf(u8, s.asked.items, "mine:latest").?);
+    try has(s.asked.items, "glm-5.2:cloud runs at Ollama, not on this computer. Use it?");
+    try has(s.asked.items, "Zinc sends it this chat and the code it reads.");
+    try t.expect(s.w.s.d.main == null and !s.w.s.d.providers[0].passes);
+    s.press = &.{ "glm\r", "\r" }; // Yes
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.g.out.written(), "glm-5.2:cloud from Ollama answers now. This chat goes to it, and what it reads of the project.");
+    try t.expect(s.w.s.d.providers[0].passes and s.w.now.load(.acquire).?.far());
+    try s.g.tmp.dir.writeFile(t.io, .{ .sub_path = ".env", .data = "API_KEY=zebra-zebra-77\n" });
+    try s.g.c.send("mine is zebra-zebra-77");
+    try t.expectEqual(@as(usize, 1), sent(&s));
+    const body = s.f.seen.items[s.f.seen.items.len - 1].body;
+    try has(body, "[held back: a login]");
+    try t.expect(std.mem.indexOf(u8, body, "zebra-zebra") == null);
+    // the other one needs no second yes; the one that runs here is as near as it was
+    s.asked.clearRetainingCapacity();
+    try t.expect(try s.g.c.line("/model mine:latest"));
+    try t.expect(try s.g.c.line("/model gemma4:31b"));
+    try t.expectEqualStrings("", s.asked.items);
+    try t.expect(!s.w.now.load(.acquire).?.far());
+    try has(s.g.out.written(), "gemma4:31b from Ollama answers now.\n");
+    try s.g.c.send("mine is zebra-zebra-77");
+    try has(s.f.seen.items[s.f.seen.items.len - 1].body, "zebra-zebra-77");
+    // and it helps Zinc's own model only because it is far and allowed
+    try t.expectEqualStrings("mine:latest", s.w.helps().?.model.id);
+}
+
+test "ollama: a model that was picked before Zinc knew where it runs gets nothing until the user says yes" {
+    if (win) return error.SkipZigTest;
+    for ([_][]const u8{ "mine:latest", "glm-5.2:cloud" }) |id| {
+        var s: Two = undefined;
+        try s.init(&.{}, &(lists ++ .{fake.Answer{ .body = comptime rig.says("Hi."), .stays = true }}));
+        defer s.deinit();
+        try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1") });
+        _ = try s.w.s.use("ollama", .{ .id = id }); // as it was stored: nothing of a host
+        var b: [80]u8 = undefined;
+        try s.w.use(&s.g.r, try std.fmt.bufPrint(&b, "ollama/{s}", .{id}));
+        try t.expect(s.w.helps() == null); // nor is it asked for help
+        try s.g.c.changed();
+        s.g.c.send("hello") catch {};
+        try t.expectEqual(@as(usize, 0), sent(&s));
+        try has(s.g.out.written(), " runs at Ollama, not on this computer. Pick it in /model to let it have this chat.");
+    }
+}

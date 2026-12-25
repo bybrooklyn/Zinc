@@ -9,6 +9,7 @@ const Remote = @import("remote.zig").Remote;
 const Coder = @import("coder.zig").Coder;
 const turn = @import("turn.zig");
 const table = @import("../providers/table.zig");
+const ollama = @import("../providers/ollama.zig");
 const conn = @import("../providers/conn.zig");
 const Conn = conn.Conn;
 const Model = @import("../providers/model.zig").Model;
@@ -121,7 +122,7 @@ pub const Who = struct {
         const from = w.s.d.provider(p.provider).?;
         const a = w.ar.allocator();
         const c = try a.create(Conn);
-        c.* = .{ .io = w.io, .wire = &w.wire, .entry = from.entry(), .model = p.model, .by = try a.dupe(u8, name), .root = w.root };
+        c.* = .{ .io = w.io, .wire = &w.wire, .entry = from.entry(), .model = p.model, .by = try a.dupe(u8, name), .root = w.root, .allowed = from.passes };
         switch (from.key) {
             .none => {},
             .stored => {
@@ -222,7 +223,9 @@ pub const Who = struct {
         const d = &w.s.d;
         if (d.pick(d.helper)) |p| return p;
         for (d.used) |*p| if (d.provider(p.provider)) |x| {
-            if (!table.here(x.entry().url) and !(d.scout != null and store.named(p, d.scout.?))) return p;
+            const e = x.entry();
+            if (!ollama.away(&e, &p.model) or (ollama.passed(&e, &p.model).len > 0 and !x.passes)) continue; // (a yes is needed for the second)
+            if (!(d.scout != null and store.named(p, d.scout.?))) return p;
         };
         return null;
     }
@@ -378,4 +381,5 @@ pub fn money(buf: []u8, d: f64) []const u8 {
 test {
     _ = @import("who_test.zig");
     _ = @import("keep_test.zig");
+    _ = @import("ollama_test.zig");
 }

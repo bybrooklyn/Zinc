@@ -6,6 +6,7 @@ const turn = @import("../chat/turn.zig");
 const Convo = @import("../chat/convo.zig").Convo;
 const CallOf = @import("../chat/convo.zig").Call;
 const table = @import("table.zig");
+const ollama = @import("ollama.zig");
 const wire = @import("wire.zig");
 const prep = @import("prep.zig");
 const Hold = @import("hold.zig").Hold;
@@ -107,10 +108,34 @@ pub const Conn = struct {
     keyer: ?Keyer = null,
     root: []const u8 = "", // the project, for the logins in it
     away: ?bool = null, // (tests have every provider on this computer)
+    allowed: bool = false, // the user knows that the server passes this model on (store.Provider.passes)
+    looked: std.atomic.Value(u8) = .init(0), // 1: Ollama says it runs here, 2: elsewhere
 
     /// Whether what is asked leaves this computer.
     pub fn far(c: *const Conn) bool {
+        return c.distant() or c.looked.load(.acquire) == 2 or ollama.passed(&c.entry, &c.model).len > 0;
+    }
+
+    /// The way to it goes through a network.
+    fn distant(c: *const Conn) bool {
         return c.away orelse !table.here(c.entry.url);
+    }
+
+    /// A server on this computer can pass a model on. Nothing of a chat goes there before the user
+    /// has said yes to that.
+    fn passes(c: *const Conn, a: Allocator, stop: ?wire.Stop, said: *Said) !void {
+        if (c.distant() or c.allowed) return;
+        if (!c.far() and c.looked.load(.acquire) == 0) {
+            const out = ollama.look(a, c.wire, &c.entry, c.model.id, stop).len > 0;
+            @constCast(&c.looked).store(if (out) 2 else 1, .release);
+        }
+        if (c.far()) return said.set(.model, "{s} runs at {s}, not on this computer. Pick it in /model to let it have this chat.", .{ c.model.label(), c.runner() });
+    }
+
+    /// Who really runs it.
+    fn runner(c: *const Conn) []const u8 {
+        const h = ollama.passed(&c.entry, &c.model);
+        return if (h.len > 0) ollama.who(h) else c.entry.name;
     }
 
     /// A new effort in the middle of a chat is one more message, and costs nothing.
@@ -149,6 +174,7 @@ pub const Conn = struct {
         defer ar.deinit();
         const a = ar.allocator();
         said.* = .{};
+        try c.passes(a, .{ .ctx = sink.ctx, .f = sink.stop }, said);
         const hold: Hold = if (!c.far()) .{} else if (o.held) |h| try .these(a, h.all) else c.logins(a);
         const stop: wire.Stop = .{ .ctx = sink.ctx, .f = sink.stop };
         var stale = false;
@@ -186,7 +212,7 @@ pub const Conn = struct {
                 .stop = stop,
                 .beat_ms = if (c.entry.beats) beat_ms else 0,
                 .quiet_ms = if (c.entry.beats) 300_000 else 600_000,
-                .far = c.far(),
+                .far = c.distant(),
             }, &r);
             var f: Fault = .{ .kind = .unended };
             if (res) |_| {
@@ -224,7 +250,7 @@ pub const Conn = struct {
             const n = if (broken) &cut else if (line) &lost else &busy;
             const s = f.wait_s orelse if (broken) @as(u64, 1) + 2 * n.* else if (line) ([_]u64{ 2, 4, 8, 15 })[@min(n.*, 3)] else ([_]u64{ 2, 5, 10, 20, 30, 30 })[@min(n.*, 5)];
             gone = if (line) gone + s + @as(u64, @intCast(@max(0, @divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - t0, std.time.ns_per_s)))) else 0;
-            const most: usize = if (line and c.far()) (if (gone <= patience) n.* + 1 else 0) else if (broken or line) (if (c.far()) cuts else 1) else tries - 1;
+            const most: usize = if (line and c.distant()) (if (gone <= patience) n.* + 1 else 0) else if (broken or line) (if (c.far()) cuts else 1) else tries - 1;
             if (f.kind.passes() and !f.final and n.* < most and s <= longest_wait and (!begun or sink.again != null)) {
                 n.* += 1;
                 if (begun) try sink.again.?(sink.ctx, turn.broke);
@@ -349,7 +375,7 @@ pub const Conn = struct {
             .long => return said.set(.long, "This chat is longer than {s} takes. /compact makes room, /clear starts a new one.", .{what}),
             .model => return said.set(.model, "{s} has no {s}, or not for you. /model picks another one.", .{ who, what }),
             .input => return said.set(.input, "{s} does not take something in this request. /model picks another model.", .{who}),
-            .line => return said.set(.line, "{s} does not answer{s}{s}{s}", .{ who, if (c.entry.sign_in == .address) "" else " at ", if (c.entry.sign_in == .address) "" else table.host(c.entry.url), if (!c.far()) ". Is it running?" else if (f.final) ". Is there a network? /retry asks again." else ", for five minutes now. Is there a network? /retry goes on." }),
+            .line => return said.set(.line, "{s} does not answer{s}{s}{s}", .{ who, if (c.entry.sign_in == .address) "" else " at ", if (c.entry.sign_in == .address) "" else table.host(c.entry.url), if (!c.distant()) ". Is it running?" else if (f.final) ". Is there a network? /retry asks again." else ", for five minutes now. Is there a network? /retry goes on." }),
             .unended => return if (begun) said.set(.unended, "The answer broke off in the middle{s}: it is not finished. /retry asks again.", .{try times(a, asked)}) else said.set(.unended, "{s} sent no answer{s}. /retry asks again.", .{ who, try times(a, asked) }),
             .unknown => {
                 if (f.status == 0) return said.set(.unknown, "{s} sent an error that Zinc does not know. /retry asks again.", .{who});
@@ -472,6 +498,7 @@ const Run = struct {
 test {
     _ = @import("conn_test.zig");
     _ = @import("models.zig");
+    _ = @import("ollama.zig");
     _ = @import("../../sys/json_deep.zig");
     _ = @import("keys.zig");
     _ = @import("store.zig");

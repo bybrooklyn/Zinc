@@ -789,6 +789,12 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   "Subagents that only search" gives those to a smaller model of the same provider and maker, at a
   quarter of the price or less. That is only an offer: without a choice they use the chat's own.
   Picking Zinc's own model starts its server when it does not run (`own_start.zig`).
+- **Ollama** (`ollama.zig`) lists two kinds of models under one address: those it runs, and those it
+  passes on to its cloud. Its own API says which (`remote_host` in `/api/tags`), and its rule for
+  names (`:cloud`, `-cloud`). The second kind is far away in all that Zinc does (`Conn.far`): it has
+  a group of its own, the user is asked before the first chat goes there (`passes` in
+  `providers.json`), and logins are held back. Before the first words of a session go to a model of
+  Ollama it is asked again, for a name can become another model's (`ollama cp`).
 - **The table** is `src/cli/providers/list.zon`: a provider is one line (name, address, format,
   how to sign in, where a key comes from). Any other address works, too: `/providers
   http://box:8000/v1`. Three formats: OpenAI's chat completions, Anthropic's Messages, OpenAI's
