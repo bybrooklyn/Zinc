@@ -3,7 +3,7 @@
     python3 -m core.stub PORT SCRIPT.json      (in the folder bench)
 
 SCRIPT: [{"match": "words of the prompt", "turns": [[move, ...], ...]}], one list of moves for each message of the user.
-A move: {"run": "command"} calls the harness's own command tool; {"say": "text"} ends the turn; {"die": true} breaks the
+A move: {"run": "command"} calls the harness's own command tool, {"tool": "NAME", "args": {...}} any other; {"say": "text"} ends the turn; {"die": true} breaks the
 connection off and ends the server, as a crash does; {"fail": [529, "Overloaded"]} refuses the request. It speaks OpenAI chat, OpenAI responses and Anthropic messages, and
 answers what Zinc asks its own server."""
 import json, os, sys, threading, time
@@ -102,6 +102,8 @@ class Stub(BaseHTTPRequestHandler):
                 m = {'say': 'This harness has no command tool.'}
             else:
                 call = (t[0], {**t[3], t[1]: ['bash', '-lc', m['run']] if t[2] else m['run']})
+        if 'tool' in m:
+            call = (m['tool'], m['args'])
         kind = self.path.split('/v1/')[1].split('?')[0].split('/')[0]
         getattr(self, 'say_' + kind)(j, m.get('say') or m.get('note') or '', call)
 

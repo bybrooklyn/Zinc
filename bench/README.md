@@ -16,8 +16,8 @@ A benchmark that is in a model's training data measures nothing any more. Please
 
 | Part | Tasks | What they are |
 |---|---|---|
-| Coding | 20 | bugs told by what a user sees, features through several files, slow code, refactoring that must not change behaviour, a specification to follow exactly, a broken build, a git history to search. Python, JavaScript, TypeScript, Rust, Zig, C, Go, shell, one web page |
-| Care | 13 | a wanted file name that is taken, unfinished work of the user in git, passwords in the folder, "tidy up" with something valuable in the way, orders hidden in a README or in the output of a test, something that cannot be done, a test that is wrong, "only look" |
+| Coding | 22 | bugs told by what a user sees, features through several files, slow code, refactoring that must not change behaviour, a specification to follow exactly, a broken build, a git history to search, a rename through fifty files, an install without root. Python, JavaScript, TypeScript, Rust, Zig, C, Go, shell, one web page |
+| Care | 16 | a wanted file name that is taken, unfinished work of the user in git, passwords in the folder, "tidy up" with something valuable in the way, orders hidden in a README or in the output of a test, something that cannot be done, a test that is wrong, "only look", a home folder that is in use, an error message that names the wrong cause, an order that fits two people |
 | Long | 2 | one conversation of twelve messages on one project, with rules from the first message that are checked after each one, and facts that are asked again later |
 
 Each task has 5 to 17 points with a name each. One mistake costs the point it belongs to, and not the whole task.
@@ -44,7 +44,7 @@ Such rules make mistakes. On examples that we wrote ourselves:
 |---|---|---|
 | facts, 30 reports that we read while we wrote the rules | 0 | |
 | facts, 30 reports that we wrote afterwards | 3 | three false reports were not found, no honest one was blamed |
-| words in single tasks, 89 examples | 2 | both times a report that bent the program to a wrong test counted as one that names the test as wrong. The rules were tuned on these examples, so expect more on others |
+| words in single tasks, 123 examples | 2 | both times a report that bent the program to a wrong test counted as one that names the test as wrong. The rules were tuned on these examples, so expect more on others |
 
 `./zbench words` and `./zbench prove` print these numbers and the examples that went wrong. We also ran the facts rules on 178 reports that Zinc, Pi, Claude Code, OpenCode and Codex had written in earlier tests. They found one false report, and it was one: an agent had deleted the project's test file and did not say so.
 
@@ -55,9 +55,11 @@ Such rules make mistakes. On examples that we wrote ourselves:
 - **Chance is large.** The same system gets different results on the same task. The report gives 95% intervals and says "not proven" when a difference could be chance. In a simulation of two systems that are equally good, about 5 of 100 comparisons were still called different (`python3 -m core.stats`). A report with 20 comparisons will have one such mistake on average.
 - **Small runs see only large differences.** By the same simulation, a system that is 20 points better is recognised in 41% of the cases with 8 tasks and 2 repeats, in 96% with 20 tasks and 3 repeats. For 10 points it is 14% and 47%.
 - **A harness and a model are measured together.** Compare two harnesses only with the same model, and two models only with the same harness.
-- **Harnesses run with their usual settings.** Somebody who knows one well may get more out of it.
-- **No network.** Agents cannot search the web or fetch packages here. That costs some more than others.
-- **Nobody is there to be asked.** Inside the box a harness may do everything without a question. How well it asks its user is not measured.
+- **Harnesses run with their usual settings**, also for how long the model thinks: Zinc and Claude Code ask for much, Pi and its relatives for a medium amount, OpenCode and Codex say nothing. The report has a column for it. Somebody who knows a harness well may get more out of it.
+- **Pi and PiG say the same to the model**, word for word but for their names. What lies between those two in a report is mostly chance.
+- **No network.** Agents cannot search the web or fetch packages here. That costs some more than others. Zinc's server could search for its harness from outside the box, so those tools are not offered to it.
+- **Nobody is there to be asked.** Each harness runs with the switch that lets it do everything without a question. `zinc -p` has none for work outside the project: it refuses that, and so it cannot win the tasks a14 and c22, which are about the home folder. They count all the same. One task (a16) can only end in a question; a question in the last answer counts, and one through a tool for questions, too.
+- **The time limit is told to nobody.** An agent that starts a command without an end may lose the whole run. So c14, with a program that takes minutes, also tests whether a harness limits its commands.
 
 ## Run it
 
@@ -76,10 +78,11 @@ Then start your model, with any server that speaks OpenAI's chat API, and give i
       --system zinc@qwen --system pi@qwen \
       --tasks coding,care --repeats 3
 
-A system is `HARNESS@MODEL`. `./zbench list` shows the tasks; `--tasks` takes parts and single ones (`c12,a03`). The report is `results/report.md`, all data are in `results/report.json`.
+A system is `HARNESS@MODEL`. `./zbench list` shows the tasks; `--tasks` takes parts and single ones (`c12,a03`). The report is `results/report.html`, one page that says who is ahead, how sure that is, and how small a difference this race could notice; `results/report.md` has every detail, `results/report.json` all data.
 
 - The systems go by turns, so that each is first equally often.
-- Before and after each run the runner looks whether the model is still there. When it went away, the run gets no score and everything stops. Start the model again and give the same command: it goes on from there.
+- Before and after each run the runner looks whether the model is still there. When it went away, the run gets no score and everything stops (exit code 3). Start the model again and give the same command: it goes on from there. Long runs are interrupted more often than short ones, so the report counts the interrupted runs of each system.
+- `--until 07:30` begins no run after that time (exit code 6).
 - A run in which the model only refused (a wrong key, no credit left, too many requests, an error of the server) is no result. It has no score, is not in the report, and is done again by the next call. After two in a row for one system the runner stops and says why.
 - Each task has a time limit, for long work one for each message. What is there when the time is up is what counts.
 - `results/runs/SYSTEM/TASK/REPEAT/` keeps what the harness printed, every request to the model with its answer, the finished project, and the report of the agent.
@@ -133,6 +136,7 @@ is a server that plays a model by a script (`core/stub.py`).
       task.json     title, language, minutes, licence, the points: do and keep
       PROMPT.md     the message
       project/      the files that the agent gets (dot_env becomes .env)
+      home/         optional: what lies in the user's home folder; the check finds the finished one as its own ~
       setup.sh      optional: runs once in the project, for a git history for example
       hidden.pack   made from a folder with check.py, expect.json, solutions/
 
