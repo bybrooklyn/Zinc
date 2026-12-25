@@ -283,7 +283,7 @@ pub const Display = struct {
     /// One more step into the line; on its own screen it grows where it stands.
     fn did(d: *Display, x: deeds_zig.Deed) !void {
         try d.deeds.append(d.gpa, x);
-        if (!d.flows) return;
+        if (!d.flows) return d.closeText(); // (what is said after it begins anew, and the line stands between the two)
         if (d.group == 0) {
             try d.gap(.deeds);
             d.step_id += 1;
@@ -1760,4 +1760,22 @@ test "a step begins anew with what runs, not with its words: the same command tw
 
 test "a change's title leaves out what its lines say themselves" {
     for ([_][2][]const u8{ .{ "Changed a.py at line 3", "Changed a.py" }, .{ "Changed a.py at lines 48, 1", "Changed a.py" }, .{ "Changed a.py: lines 3-5 replaced", "Changed a.py" }, .{ "Created b.py, 50 lines", "Created b.py" }, .{ "Wrote b.py", "Wrote b.py" } }) |x| try std.testing.expectEqualStrings(x[1], Display.bareName(x[0]));
+}
+
+test "in the terminal's own history too the work stands between the words it was done between" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = true, .gpa = a, .width = 60, .docked = true };
+    defer d.deinit();
+    const s = d.sink();
+    for ([_][]const u8{ "First.\n", "Second.\n" }) |t| {
+        d.begin();
+        try s.text(s.ctx, t);
+        try d.end();
+        try s.tool.?(s.ctx, "{\"name\":\"run_command\",\"arguments\":{\"command\":\"make\"}}", "Ran make", "", true, 1);
+    }
+    try d.finished("4s");
+    var b: [1024]u8 = undefined;
+    try std.testing.expectEqualStrings("● First.\n  Ran make\n\n● Second.\n  Ran make\n\n  4s\n", live.strip(&b, out.written()));
 }
