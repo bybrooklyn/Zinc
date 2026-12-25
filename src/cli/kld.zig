@@ -832,6 +832,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     if (topk_cmp) {
         try shutdown.install();
         defer shutdown.uninstall();
+        if (libc.getenv("ZINC_KLD_FEED")) |v| return @import("kld_feed.zig").run(io, gpa, arena, &model, &st, dev, std.mem.span(v), o.ref_topk.?, fp, out);
         return doms.compare(io, arena, &model, &st, o.ref_topk.?, fp, batch, o.json, o.baseline, out);
     }
     if (topk_save) {
