@@ -820,7 +820,7 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) !Verdict {
     var t = t_in;
     if (t.len == 0 or t[0] == '-') return .run;
     if (t[0] == '~') t = try std.mem.concat(c.a, u8, &.{ c.at.home, t[1..] });
-    if (std.mem.indexOfAny(u8, t, " \n\t") != null and !try c.there(t)) return .run; // a message
+    if (!glob and std.mem.indexOfAny(u8, t, " \n\t") != null and !try c.there(t)) return .run; // a message
     if (glob) if (std.mem.indexOfAny(u8, t, "*?[")) |g| {
         const s = std.mem.lastIndexOfScalar(u8, t[0..g], '/');
         const pattern = t[if (s) |i| i + 1 else 0..];
