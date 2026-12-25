@@ -136,3 +136,33 @@ pub fn web(c: *Chat, w: *Who, show: anytype) !void {
     } else false else false;
     try c.note("Claude searches the web with {s} {s}.", .{ if (was == .zinc) "Anthropic's search" else "Zinc's own search", if (later) "from the next chat on" else "now" });
 }
+
+test "chat /config: whose web search Claude uses is asked where it is connected, kept, and said" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const T = struct {
+        fn second(_: *anyopaque, p: *panel.Panel) void {
+            p.cur[0] = 1;
+            p.state = .done;
+        }
+    };
+    var w: Who = undefined;
+    try w.init(std.testing.allocator, io, try tmp.dir.realPathFileAlloc(io, ".", ar.allocator()));
+    defer w.deinit();
+    var r: @import("remote.zig").Remote = .{ .gpa = std.testing.allocator, .port = 0, .who = &w };
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var c = Chat.init(std.testing.allocator, io, .{ .remote = &r }, &out.writer, false);
+    defer c.deinit();
+    try std.testing.expect(webRow(&w) == null);
+    try w.s.connect(.{ .id = "anthropic", .key = .env });
+    try std.testing.expectEqualStrings("Anthropic's, 1 cent each", webRow(&w).?);
+    try web(&c, &w, .{ .ctx = @as(*anyopaque, @ptrCast(&w)), .f = &T.second });
+    try std.testing.expectEqualStrings("Zinc's own, free", webRow(&w).?);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Claude searches the web with Zinc's own search now.") != null);
+    const again: store.Store = .load(ar.allocator(), io, w.s.file);
+    try std.testing.expect(again.d.search == .zinc);
+}
