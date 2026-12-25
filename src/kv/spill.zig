@@ -1,8 +1,9 @@
-//! KV pages spilled to disk at very long context (docs/35: measured, not built before): a
+//! Not in use: only bench_lowram.zig runs it, no server spills a conversation (docs/42 §3).
+//! KV pages spilled to disk at very long context (docs/35): a
 //! page not selected for `keep` steps goes to an unlinked file with O_DIRECT writes; the
 //! selected ones come back with parallel O_DIRECT reads (8 in flight: 4.4 us a 4 KiB page
 //! vs 68 us on one thread). Only when RAM runs short: the caller (a governor rung) picks
-//! how many. Pages are opaque bytes here; kv/pages.zig's tables are not wired to it yet.
+//! how many. Pages are opaque bytes here; kv/pages.zig's tables do not know of it.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const dio = @import("../sys/dio.zig");
