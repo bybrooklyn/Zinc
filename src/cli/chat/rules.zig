@@ -386,7 +386,7 @@ fn script(c: *Ctx, text: []const u8) Allocator.Error!Verdict {
         try c.sets.appendSlice(c.a, x.sets);
         if (x.words.len == 0) continue;
         const n = name(x.words[0]);
-        fetches = fetches or in("curl wget aria2c", n);
+        fetches = fetches or (in("curl wget aria2c", n) and !(c.at.auto and net.home(x.words))); // (its own server's answer is no download)
         starts = starts or in(shells ++ interpreters ++ " chmod", n) or std.mem.startsWith(u8, x.words[0].text, "./") or std.mem.startsWith(u8, x.words[0].text, "/tmp");
         c.temp = c.temp or eql(u8, n, "mktemp");
     }

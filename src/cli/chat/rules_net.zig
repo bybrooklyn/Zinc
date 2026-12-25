@@ -183,6 +183,18 @@ pub fn gives(a: std.mem.Allocator, cmd: []const u8, host: []const u8) !bool {
     return false;
 }
 
+/// Whether all that a request goes to is this computer itself, in so many words.
+pub fn home(w: []const Word) bool {
+    var any = false;
+    for (w[1..]) |x| {
+        if (x.unknown) return false;
+        if (std.mem.indexOf(u8, x.text, "://") == null and !std.mem.startsWith(u8, x.text, "localhost") and !std.mem.startsWith(u8, x.text, "127.")) continue;
+        if (!local(x.text)) return false;
+        any = true;
+    }
+    return any;
+}
+
 fn local(url: []const u8) bool {
     var b: [260]u8 = undefined;
     const h = url_out.hostOf(&b, url);
