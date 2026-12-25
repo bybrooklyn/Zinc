@@ -1241,10 +1241,11 @@ pub const Gpu = struct {
         self.lent_copy = null;
     }
 
-    fn insertRegion(self: *Gpu, r: Region) !void {
+    /// Room for it was reserved: its buffer is on the card already, and must have a record.
+    fn insertRegion(self: *Gpu, r: Region) void {
         var i = self.regions.items.len;
         while (i > 0 and self.regions.items[i - 1].host > r.host) i -= 1;
-        try self.regions.insert(self.gpa, i, r);
+        self.regions.insertAssumeCapacity(i, r);
     }
 
     /// Device bytes of an int8 row (cols int8, cols/64 f16 scales, padded to 16).
@@ -1302,7 +1303,7 @@ pub const Gpu = struct {
         try B.syncStream(self.stream);
         var off: usize = 0;
         for (ms, 0..) |m, i| {
-            self.insertRegion(.{ .host = @intFromPtr(m.data.ptr), .len = m.data.len, .dev = dev + off * rb, .q8 = true, .gl = gl, .fact = fact, .host_row = m.rowBytes(), .dev_row = rb, .owned = i == 0, .group_rows = @intCast(rows) }) catch unreachable;
+            self.insertRegion(.{ .host = @intFromPtr(m.data.ptr), .len = m.data.len, .dev = dev + off * rb, .q8 = true, .gl = gl, .fact = fact, .host_row = m.rowBytes(), .dev_row = rb, .owned = i == 0, .group_rows = @intCast(rows) });
             off += m.rows;
         }
         self.resident_bytes += buf.len;
@@ -1335,7 +1336,7 @@ pub const Gpu = struct {
         try B.syncStream(self.stream);
         var off: usize = 0;
         for (ms, 0..) |m, i| {
-            self.insertRegion(.{ .host = @intFromPtr(m.data.ptr), .len = m.data.len, .dev = dev + off * rb, .q8 = true, .q6 = true, .gl = 6, .host_row = m.rowBytes(), .dev_row = rb, .owned = i == 0, .group_rows = @intCast(rows) }) catch unreachable;
+            self.insertRegion(.{ .host = @intFromPtr(m.data.ptr), .len = m.data.len, .dev = dev + off * rb, .q8 = true, .q6 = true, .gl = 6, .host_row = m.rowBytes(), .dev_row = rb, .owned = i == 0, .group_rows = @intCast(rows) });
             off += m.rows;
         }
         self.resident_bytes += buf.len;
@@ -1389,7 +1390,7 @@ pub const Gpu = struct {
         try B.syncStream(self.stream);
         var off: usize = 0;
         for (ms, 0..) |m, i| {
-            self.insertRegion(.{ .host = @intFromPtr(m.data.ptr), .len = m.data.len, .dev = dev + off * rb, .q8 = true, .q4 = true, .gl = 6, .host_row = m.rowBytes(), .dev_row = rb, .owned = i == 0, .group_rows = @intCast(rows) }) catch unreachable;
+            self.insertRegion(.{ .host = @intFromPtr(m.data.ptr), .len = m.data.len, .dev = dev + off * rb, .q8 = true, .q4 = true, .gl = 6, .host_row = m.rowBytes(), .dev_row = rb, .owned = i == 0, .group_rows = @intCast(rows) });
             off += m.rows;
         }
         self.resident_bytes += buf.len;
@@ -1449,7 +1450,7 @@ pub const Gpu = struct {
         try B.syncStream(self.stream);
         at = 0;
         for (ms, 0..) |m, i| {
-            self.insertRegion(.{ .host = @intFromPtr(m.data.ptr), .len = m.data.len, .dev = dev + at, .owned = i == 0, .group_rows = @intCast(rows) }) catch unreachable;
+            self.insertRegion(.{ .host = @intFromPtr(m.data.ptr), .len = m.data.len, .dev = dev + at, .owned = i == 0, .group_rows = @intCast(rows) });
             at += m.data.len;
         }
         self.resident_bytes += len;
