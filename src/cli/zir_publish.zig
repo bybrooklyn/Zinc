@@ -78,6 +78,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
 
     try out.print("zn zir publish: {s} -> https://huggingface.co/{s}{s}{s}\n", .{ d, r, if (variant != null) " as variant " else "", variant orelse "" });
     if (!trusted) try out.print("  warning: key {x} is not in this zn's trusted list: `zn pull` will refuse the package\n", .{key});
+    if (pkg.manifest().release) |n| try out.print("  release {d}\n", .{n}) else try out.writeAll("  warning: no release number: `zn pull` cannot tell it from an older package (zn zir sign --release N)\n");
     for (p.steps) |s| {
         try out.writeAll("  ");
         for (s, 0..) |w, k| try out.print("{s}{s}", .{ if (k > 0) " " else "", try quote(a, w) });

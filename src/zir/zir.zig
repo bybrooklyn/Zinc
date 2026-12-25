@@ -22,4 +22,5 @@ test {
     _ = @import("zir_test.zig");
     _ = @import("mount_test.zig");
     _ = @import("pull_test.zig");
+    _ = @import("trust_test.zig");
 }

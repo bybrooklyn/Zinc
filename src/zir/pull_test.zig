@@ -13,14 +13,14 @@ const Server = @import("test_server.zig").Server;
 const load = @import("../cli/load.zig");
 const Ed = std.crypto.sign.Ed25519;
 
-const Env = struct {
+pub const Env = struct {
     f: zt.Fixture,
     srv: Server,
     kp: Ed.KeyPair,
     keys: [1][32]u8,
     raw: []const u8, // the manifest
 
-    fn opts(e: *Env, dest: []const u8) !pull.Options {
+    pub fn opts(e: *Env, dest: []const u8) !pull.Options {
         return .{ .dest = e.f.path(dest), .source = .{ .url = try e.srv.url(e.f.arena.allocator()) }, .keys = &e.keys, .jobs = 3, .free = 1 << 40 };
     }
 
@@ -32,7 +32,7 @@ const Env = struct {
 };
 
 /// Build the package, sign it, serve it. `e` must not move after this (the server thread).
-fn setup(e: *Env) !void {
+pub fn setup(e: *Env) !void {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: the test server uses POSIX sockets
     const io = testing.io;
     const a = e.f.arena.allocator();
@@ -45,7 +45,7 @@ fn setup(e: *Env) !void {
     try e.srv.start();
 }
 
-fn env() !Env {
+pub fn env() !Env {
     return .{ .f = try zt.fixture(), .srv = undefined, .kp = undefined, .keys = undefined, .raw = undefined };
 }
 
@@ -54,7 +54,7 @@ fn onRehash(_: usize) void {
     _ = n_rehash.fetchAdd(1, .monotonic);
 }
 
-fn loads(e: *Env, dest: []const u8) !void {
+pub fn loads(e: *Env, dest: []const u8) !void {
     var pkg = try zv.open(testing.io, testing.allocator, e.f.path(dest));
     defer pkg.deinit();
     try testing.expectEqualStrings(e.raw, pkg.raw);
@@ -607,6 +607,16 @@ test "zir CLI: keygen, sign, verify against the built-in keys, publish dry run" 
         try testing.expectEqual(@as(std.posix.mode_t, 0o600), (try std.Io.Dir.cwd().statFile(io, key, .{})).permissions.toMode() & 0o777);
     try testing.expect(try zcli.run(io, gpa, &.{ "keygen", key }, w) != 0); // never overwrites
     try testing.expectEqual(0, try zcli.run(io, gpa, &.{ "sign", "--key", key, dir }, w));
+    // a release number goes into the manifest, under a new signature; a second one replaces it
+    for ([_][]const u8{ "1", "7" }) |n| try testing.expectEqual(0, try zcli.run(io, gpa, &.{ "sign", "--key", key, "--release", n, dir }, w));
+    {
+        var pkg = try zv.open(io, gpa, dir);
+        defer pkg.deinit();
+        try testing.expectEqual(7, pkg.manifest().release.?);
+        const st = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/" ++ sign.sig_name, .{dir}), a, .limited(4096));
+        _ = try sign.check(pkg.raw, st, &.{sign.keyOf(st).?});
+    }
+    try testing.expect(try zcli.run(io, gpa, &.{ "sign", "--key", key, "--release", "x", dir }, w) != 0);
     // signed, but not by a key this build trusts (its list is empty): refused, even allowed
     try testing.expect(try zcli.run(io, gpa, &.{ "verify", dir }, w) != 0);
     try testing.expect(try zcli.run(io, gpa, &.{ "verify", "--allow-unsigned", dir }, w) != 0);

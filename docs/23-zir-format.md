@@ -12,10 +12,10 @@ zn zir build --model DIR --experts FILE --out DIR [--mtp FILE] [--mtp-vocab FILE
               [--ple-codec q8g32|q8g128|q4g32|bf16] [--ple-hot N|0] [--hot-text FILE]
               [--ple-q8] [--shard-mib N] [--repo ID] [--revision SHA]
 zn zir verify [--allow-missing-optional] [--allow-unsigned] DIR
-zn zir keygen FILE | zn zir sign --key FILE DIR
+zn zir keygen FILE | zn zir sign --key FILE [--release N] DIR
 zn zir publish --repo ID [--variant NAME] [--private] [--yes] DIR
 zn pull [REPO|URL] [--revision REV] [--from DIR] [--out DIR] [--variant NAME]
-        [--no-vision] [--no-mtp] [--jobs N] [--allow-unsigned]
+        [--no-vision] [--no-mtp] [--jobs N] [--allow-unsigned] [--allow-older]
 zn gen|serve|kld|chat --model PKG ... [--mtp PKG]
 ```
 
@@ -357,9 +357,10 @@ over `"zinc zir manifest v1\0" || SHA-256(manifest.json)`). The manifest pins ev
 SHA-256, so one signature covers every byte. zn trusts only the public keys compiled into it
 (`sign.trusted`); the list holds the owner's release key (added 2026-12-10, `src/zir/sign.zig`). `zn pull` and `zn zir verify` refuse a bad signature or an unknown key always,
 and a missing one unless `--allow-unsigned` (local builds, mirrors of one's own packages). The
-signature is detached, so the manifest's hash and the stamp are unchanged. Not covered: a
-compromised release key (rotate by shipping a zn with the new key), rollback to an older signed
-manifest (pin `--revision`), and the zn binary itself (the installer's SHA256SUMS).
+signature is detached, so the manifest's hash and the stamp are unchanged. `zn zir sign --release N` writes a number into
+the manifest; `zn pull` does not put a signed package over an installed one with a higher number
+(`--allow-older` does; no number counts as 0). Not covered: a
+compromised release key (rotate by shipping a zn with the new key) and the zn binary itself (the installer's SHA256SUMS).
 
 **Publishing.** `zn zir publish --repo ID DIR` checks the package is verified and signed, then
 prints the `hf` steps: `hf auth whoami`, `hf repos create ID --type model --exist-ok`
