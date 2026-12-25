@@ -346,6 +346,45 @@ void zinc_mtl_host_unregister(void *ptr) {
     pthread_mutex_unlock(&mu);
 }
 
+/* Host memory whose GPU address a table holds (xown_gpu.zig): no launch names it, so a residency set of the
+ * stream's queue keeps it mapped (macOS 15). Sets are not thread-safe: mu. Returns the address, 0: refused. */
+static id rset;
+uint64_t zinc_mtl_wire(void *ptr, size_t bytes, void *sp) {
+    if (!dev || !bytes) return 0;
+    void *p = pool_push();
+    uint64_t at = 0;
+    pthread_mutex_lock(&mu);
+    if (!rset) {
+        id c = cls_("MTLResidencySetDescriptor"), desc = c ? M0(id, M0(id, c, "alloc"), "init") : 0, err = 0;
+        if (desc) {
+            rset = M2(id, dev, "newResidencySetWithDescriptor:error:", id, desc, id *, &err);
+            M0(void, desc, "release");
+            if (rset) M1(void, st(sp)->q, "addResidencySet:", id, rset);
+            else say_err("residency set", err);
+        }
+    }
+    id b = rset ? M4(id, dev, "newBufferWithBytesNoCopy:length:options:deallocator:", void *, ptr, NSUInteger, bytes, NSUInteger, 0, void *, 0) : 0;
+    if (b && !add_buf((uintptr_t)ptr, bytes, b, (uintptr_t)ptr, false)) M0(void, b, "release"), b = 0;
+    if (b) {
+        M1(void, rset, "addAllocation:", id, b);
+        M0(void, rset, "commit");
+        M0(void, rset, "requestResidency");
+        at = M0(uint64_t, b, "gpuAddress");
+    }
+    pthread_mutex_unlock(&mu);
+    pool_pop(p);
+    return at;
+}
+/* no launch that reads it may run */
+void zinc_mtl_unwire(void *ptr) {
+    pthread_mutex_lock(&mu);
+    for (size_t i = 0; i < nbufs; i++)
+        if (bufs[i].tag == (uintptr_t)ptr && !bufs[i].owned) M1(void, rset, "removeAllocation:", id, bufs[i].buf);
+    if (rset) M0(void, rset, "commit");
+    pthread_mutex_unlock(&mu);
+    zinc_mtl_host_unregister(ptr);
+}
+
 typedef struct { void *host_ptr; DevPtr dev_ptr; size_t bytes; } Ring;
 bool zinc_mtl_host_ring_alloc(size_t bytes, Ring *r) {
     DevPtr p = zinc_mtl_buf_alloc(bytes);
@@ -411,6 +450,36 @@ bool zinc_mtl_event_elapsed(void *a, void *b, float *ms) {
     if (!x || !y || !x->cb || !y->cb) return false;
     *ms = (float)((M0(double, y->cb, "GPUEndTime") - M0(double, x->cb, "GPUEndTime")) * 1e3);
     return true;
+}
+
+/* ---- gates: a shared event that a stream signals or waits for in the middle of its work, so launches can be
+ * sent before what the CPU adds to them is there (Apple: "Synchronizing events between a GPU and the CPU") ---- */
+bool zinc_mtl_eager(void) { return false; } /* (the simulator: a launch has run when it returns) */
+void *zinc_mtl_gate_create(void) { return dev ? M0(id, dev, "newSharedEvent") : 0; }
+void zinc_mtl_gate_destroy(void *g) {
+    if (g) M0(void, g, "release");
+}
+void zinc_mtl_gate_signal(void *g, uint64_t v, void *sp) {
+    Stream *s = st(sp);
+    end_enc(s);
+    M2(void, open_cb(s), "encodeSignalEvent:value:", id, g, uint64_t, v);
+}
+void zinc_mtl_gate_wait(void *g, uint64_t v, void *sp) {
+    Stream *s = st(sp);
+    end_enc(s);
+    M2(void, open_cb(s), "encodeWaitForEvent:value:", id, g, uint64_t, v);
+}
+uint64_t zinc_mtl_gate_value(void *g) { return M0(uint64_t, g, "signaledValue"); }
+void zinc_mtl_gate_set(void *g, uint64_t v) { M1(void, g, "setSignaledValue:", uint64_t, v); }
+void zinc_mtl_stream_flush(void *sp) {
+    if (dev) flush(st(sp));
+}
+/* a command buffer sent and not waited for has failed: its signals never come */
+bool zinc_mtl_stream_broken(void *sp) {
+    Stream *s = st(sp);
+    for (int i = 0; i < s->n_sent; i++)
+        if (M0(NSUInteger, s->sent[i], "status") == 5) return true;
+    return false;
 }
 
 /* ---- kernels: a library from MSL source; parameters read from each kernel's signature ---- */

@@ -291,6 +291,20 @@ bool zinc_mtl_event_sync(void *e) { return e != 0; }
 bool zinc_mtl_stream_wait_event(void *, void *e) { return e != 0; }
 bool zinc_mtl_event_elapsed(void *, void *, float *ms) { return *ms = 0.f, true; }
 
+uint64_t zinc_mtl_wire(void *p, size_t n, void *) { return zinc_mtl_host_register(p, n) ? (uint64_t)(uintptr_t)p : 0; }
+void zinc_mtl_unwire(void *p) { zinc_mtl_host_unregister(p); }
+bool zinc_mtl_eager(void) { return true; }
+void *zinc_mtl_gate_create(void) { return calloc(1, 8); }
+void zinc_mtl_gate_destroy(void *g) { free(g); }
+void zinc_mtl_gate_signal(void *g, uint64_t v, void *) { *(uint64_t *)g = v; }
+void zinc_mtl_gate_wait(void *g, uint64_t v, void *) {
+    if (*(uint64_t *)g < v) fprintf(stderr, "metal sim: a gate that nobody opened\n"), abort();
+}
+uint64_t zinc_mtl_gate_value(void *g) { return *(uint64_t *)g; }
+void zinc_mtl_gate_set(void *g, uint64_t v) { *(uint64_t *)g = v; }
+void zinc_mtl_stream_flush(void *) {}
+bool zinc_mtl_stream_broken(void *) { return false; }
+
 // ---- kernels ----
 void *zinc_mtl_load_source(const char *) { return up ? malloc(1) : 0; }
 void zinc_mtl_unload_module(void *m) { free(m); }
