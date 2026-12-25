@@ -1,6 +1,7 @@
 //! DSpine2 block drafter (`gen` and `serve` `--dflash DIR` on a checkpoint with a dspine2_config): five layers that
 //! read the target's own attention KV (layers 23, 27, 31, 35, 39) and GDN states (34 and 38) and draft
-//! seven tokens in one pass, then a small corrector that picks them one by one.
+//! seven tokens in one pass, then a small corrector that picks them one by one. Tencent published two designs
+//! under this name (dspine2_design.zig); both run here, on the same layers.
 //!
 //! After Tencent's sglang_dspine (Apache License 2.0, Copyright Tencent): bind_target_vocab_and_pack
 //! and forward_draft_step in models/qwen4_dspine2.py; the kernels are in gpu/dspine2.cuh.
@@ -21,13 +22,15 @@ const AttnDev = @import("attn_dev.zig").AttnDev;
 const State = @import("state.zig").State;
 const KvCodec = @import("state.zig").KvCodec;
 const spec = @import("spec.zig");
+const designs = @import("dspine2_design.zig");
 const Ptr = hal.DevPtr;
 
 const H = 2048;
 const B = 7;
 const S = B - 1; // rows that predict an embedding for the row after them
 const layers = 5;
-const hops = layers - 1;
+const hops = layers - 1; // bridges, at most: one after each layer but the last
+const spine_from = 3; // the second design's two are inside this layer and the next
 const qsa = [layers]usize{ 23, 27, 31, 35, 39 }; // the target layers whose KV a layer reads
 const gdn = [layers]?usize{ null, null, 34, 34, 38 }; // and whose GDN state (the first of them read only)
 /// Taps: the inputs of layers 20, 24, 28, 32, 36 (the auxiliary states), of GDN layers 34 and 38, and
@@ -72,36 +75,32 @@ const Layer = struct {
 const Reader = struct {
     wy: bool,
     q: Mat,
-    kvzab: Mat, // [10304]: k, v, z, a, b (read only: z alone)
-    bnd: Mat, // the projections of the target's last three inputs: q (, k, v)
+    kvzab: []const Mat, // [10304]: k, v, z, a, b (read only: z alone)
+    bnd: []const Mat, // the projections of the target's last three inputs: q (, k, v)
     conv: Ptr,
     dt: Ptr = 0,
     alog: Ptr = 0,
     norm: Ptr,
-    out: Mat,
-    h_down: Mat,
-    s_down: Ptr,
-    s_bias: Ptr,
-    up: Mat,
-    base: Ptr,
+    out: Mat, // (second design: times the gate, which is a constant a row)
+    gate: ?Gate = null,
 };
+
+/// The first design's GDN gate: from the state and what the attention's sinks took.
+const Gate = struct { h_down: Mat, s_down: Ptr, s_bias: Ptr, up: Mat, base: Ptr };
 
 const Hop = struct {
     read_norm: Ptr,
     gate: Mat,
     down: Mat,
     up: Mat,
-    router: Mat,
     beta: f32,
     emb_norm: Ptr,
     state_norm: Ptr,
     hn: Mat,
     en: Mat,
-    gate_bias: Ptr,
-    rec_bias: Ptr,
     write: Mat,
     write_scale: f32,
-    steer: Mat,
+    x: ?struct { router: Mat, gate_bias: Ptr, rec_bias: Ptr, steer: Mat } = null, // the first design's
 };
 
 const Kernels = struct {
@@ -131,12 +130,14 @@ const Kernels = struct {
     tail_in: hal.Func,
     tail_attn: hal.Func,
     argmax: hal.Func,
+    top16: hal.Func,
+    hear: hal.Func,
+    tail_e: hal.Func,
 };
-const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn", "ds2_attn" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" } };
+const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn", "ds2_attn" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" }, .{ "top16", "ds2_top16" }, .{ "hear", "ds2_hear" }, .{ "tail_e", "ds2_tail_e" } };
 
 /// What a pass reads of the target (all in VRAM but the token).
 const early = 3; // tokens before a look at their probabilities
-const min_p = 0.35; // the chance that all of them hold, to go on
 // Ids past `common` are other scripts and the special tokens (`special` .. + 127): nearly none of
 // English text or code (0.1%). recent: tokens without one before they are left out.
 const common = 96000;
@@ -165,6 +166,7 @@ pub const DSpine2 = struct {
     arena: std.heap.ArenaAllocator,
     ckpt: Checkpoint,
     gpu: *Gpu,
+    design: designs.Design,
     kn: Kernels,
     taps: Taps,
     st: ?*State = null, // the target's, set once it exists
@@ -180,14 +182,15 @@ pub const DSpine2 = struct {
     lm_head: Mat,
     l: [layers]Layer = undefined,
     hop: [hops]Hop = undefined,
-    e: struct { aux_norm: Ptr, aux_down: Mat, aux_up: Mat, m_e: Ptr, m_h: Ptr, eh: Mat, s_e: Ptr, s_h: Ptr, s_down: Mat, s_up: Ptr, slot: Ptr, ctx: Mat, ctx_norm: Ptr, probs: Ptr, core: Mat, toks: Ptr, novel: Ptr, norm: Ptr } = undefined,
-    t: struct { h_norm: Ptr, e_norm: Ptr, l_norm: Ptr, i_norm: Ptr, s_norm: Ptr, i_down: Mat, i_up: Mat, gu: Mat, down: Mat, p_norm: Ptr, qkv: Mat, o: Mat } = undefined,
+    e: struct { aux_norm: Ptr, aux_down: Mat, aux_up: Mat, m_e: Ptr, m_h: Ptr, eh: Mat, s_e: Ptr, s_h: Ptr, s_down: Mat, s_up: Ptr, slot: Ptr, ctx: Mat, ctx_norm: Ptr, probs: Ptr, core: Mat, toks: Ptr = 0, novel: Ptr = 0, norm: Ptr } = undefined,
+    t: struct { h_norm: Ptr, e_norm: Ptr, gu: Mat, down: Mat, x: ?TailX = null } = undefined,
     b: Bufs = undefined,
     nb: usize = 0, // the target's last positions in b.bnd (at most three)
     seen: std.ArrayList(u32) = .empty,
     ready: bool = false,
     conf: [B]f32 = undefined,
     n_conf: usize = 0,
+    min_p: f32 = 0.35, // the chance that all the `early` tokens hold, to go on
     drafts: u64 = 0,
     draft_ns: u64 = 0,
     look: ?spec.Lookup = null, // drafts when the target's keys are not all on the card
@@ -195,13 +198,22 @@ pub const DSpine2 = struct {
     row: ?u32 = null, // the last token's in the round that took it
     misses: u32 = 0, // rounds in a row without input; at 8 it says so (one alone is a chat just resumed)
 
-    const Bufs = struct { at: Ptr, lst: Ptr, n_lst: Ptr, taps: Ptr, bnd: Ptr, ea: Ptr, tmp: Ptr, cat: Ptr, md: Ptr, lat: Ptr, c5: Ptr, cx: Ptr, h: Ptr, hn: Ptr, hc: Ptr, hq: Ptr, dyn: Ptr, qi: Ptr, q: Ptr, ki: Ptr, k: Ptr, v: Ptr, ao: Ptr, st: Ptr, o: Ptr, g: Ptr, u: Ptr, gq: Ptr, gk: Ptr, gb: [3]Ptr, go: Ptr, steer: Ptr, r: Ptr, lc: Ptr, cl: Ptr, ids: Ptr, ld: Ptr, ix: Ptr, pr: Ptr, cnt: Ptr, ep: Ptr, en: Ptr, hs: Ptr, sp: Ptr, um: Ptr, si: Ptr, lg: Ptr, ci: Ptr, tin: Ptr, ks: Ptr, vs: Ptr, sc: Ptr, out: Ptr, wk: Ptr, wv: Ptr };
+    /// The first design's tail: a correction from the bridge before it, attention over its own tokens after it.
+    const TailX = struct { l_norm: Ptr, i_norm: Ptr, s_norm: Ptr, i_down: Mat, i_up: Mat, p_norm: Ptr, qkv: Mat, o: Mat };
+    const Bufs = struct { zero: Ptr, at: Ptr, lst: Ptr, n_lst: Ptr, taps: Ptr, bnd: Ptr, ea: Ptr, tmp: Ptr, cat: Ptr, md: Ptr, lat: Ptr, c5: Ptr, cx: Ptr, h: Ptr, hn: Ptr, hc: Ptr, hq: Ptr, dyn: Ptr, qi: Ptr, q: Ptr, ki: Ptr, k: Ptr, v: Ptr, ao: Ptr, st: Ptr, o: Ptr, g: Ptr, u: Ptr, gq: Ptr, gk: Ptr, gb: [3]Ptr, go: Ptr, steer: Ptr, r: Ptr, lc: Ptr, cl: Ptr, ids: Ptr, ld: Ptr, ix: Ptr, pr: Ptr, cnt: Ptr, ep: Ptr, en: Ptr, hs: Ptr, sp: Ptr, um: Ptr, si: Ptr, lg: Ptr, ci: Ptr, tin: Ptr, ks: Ptr, vs: Ptr, sc: Ptr, out: Ptr, wk: Ptr, wv: Ptr };
 
     pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embed: Mat, lm_head: Mat, target_layers: usize) !*DSpine2 {
         if (embed.cols != H or lm_head.cols != H or target_layers != 40 or embed.rows < lm_head.rows) return error.DFlashTargetMismatch;
         if (!(gpu.residentQ8(lm_head) orelse return error.NotResident)) return error.UnsupportedDFlash; // (ds2_gather reads int8 rows)
+        const design = d: {
+            const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+            defer gpa.free(path);
+            const json = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
+            defer gpa.free(json);
+            break :d try designs.of(gpa, json);
+        };
         const d = try gpa.create(DSpine2);
-        d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .kn = undefined, .taps = Taps.init(gpa, &tap_layers, H), .lm_head = lm_head };
+        d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .design = design, .kn = undefined, .taps = Taps.init(gpa, &tap_layers, H), .lm_head = lm_head };
         errdefer d.deinit();
         d.taps.tail = 3;
         d.taps.stay = true;
@@ -228,6 +240,7 @@ pub const DSpine2 = struct {
             .{ "tin", 2560 },      .{ "ks", B * H },     .{ "vs", B * H },            .{ "sc", cand },
             .{ "out", 2 * B + 2 }, .{ "at", 4 },         .{ "lst", layers * list },   .{ "n_lst", layers },
             .{ "wk", list * 256 }, .{ "wv", list * 256 }, // K and V unpacked to bf16, a layer at a time
+            .{ "zero", H },
         }) |x| @field(d.b, x[0]) = try d.alloc(x[1]);
         for (&d.b.gb, [_]usize{ H, 4 * H, 4 * H }) |*p, n| p.* = try d.alloc(3 * n);
         return d;
@@ -282,7 +295,7 @@ pub const DSpine2 = struct {
 
     /// VRAM a checkpoint takes: its matrices in int8, the rest and the buffers (~70 MB of logits, KV rows).
     pub fn gpuBytes(file: u64) u64 {
-        return file / 2 + file / 60 + 114 * 1024 * 1024;
+        return file / 2 + file / 60 + 84 * 1024 * 1024;
     }
 
     fn alloc(d: *DSpine2, n: usize) !Ptr {
@@ -336,12 +349,13 @@ pub const DSpine2 = struct {
         return m;
     }
 
-    /// Two matrices of one input, run as one.
-    fn pair(d: *DSpine2, n0: []const u8, n1: []const u8) ![2]Mat {
-        const ms = [2]Mat{ try d.matOf(n0), try d.matOf(n1) };
-        try d.mats.ensureUnusedCapacity(d.gpa, 2);
-        try d.gpu.uploadQ8Many(&ms);
-        d.mats.appendSliceAssumeCapacity(&ms);
+    /// Matrices of one input, back to back: neighbours run as one.
+    fn group(d: *DSpine2, ns: []const []const u8) ![]const Mat {
+        const ms = try d.arena.allocator().alloc(Mat, ns.len);
+        for (ms, ns) |*m, n| m.* = try d.matOf(n);
+        try d.mats.ensureUnusedCapacity(d.gpa, ns.len);
+        try d.gpu.uploadQ8Many(ms);
+        d.mats.appendSliceAssumeCapacity(ms);
         return ms;
     }
 
@@ -379,6 +393,7 @@ pub const DSpine2 = struct {
         const a = d.arena.allocator();
         var nb: [8][96]u8 = undefined;
         const vocab = d.lm_head.rows;
+        const first = d.design == .clusters;
         // the embedding table, page-locked
         d.table = try hal.Backend.allocHostRing(vocab * H * 2);
         const tb: [*]u8 = @ptrCast(d.table.host_ptr.?);
@@ -432,11 +447,13 @@ pub const DSpine2 = struct {
         }
         e.core = try d.up(.{ .enc = .f32, .rows = core, .cols = H, .data = std.mem.sliceAsBytes(cr) });
         d.core_emb = try d.raw(ce);
-        const ct = (d.ckpt.get("bridge.cluster_token_ids") orelse return error.MissingTensor).data;
-        if (ct.len != 1024 * 256 * 4) return error.UnsupportedDFlash;
-        for (0..1024 * 256) |i| if (std.mem.readInt(i32, ct[i * 4 ..][0..4], .little) >= vocab) return error.DFlashTargetMismatch; // (-1: no token)
-        e.toks = try d.raw(ct);
-        e.novel = try d.rawOf("bridge.cluster_is_novel");
+        if (first) {
+            const ct = (d.ckpt.get("bridge.cluster_token_ids") orelse return error.MissingTensor).data;
+            if (ct.len != 1024 * 256 * 4) return error.UnsupportedDFlash;
+            for (0..1024 * 256) |i| if (std.mem.readInt(i32, ct[i * 4 ..][0..4], .little) >= vocab) return error.DFlashTargetMismatch; // (-1: no token)
+            e.toks = try d.raw(ct);
+            e.novel = try d.rawOf("bridge.cluster_is_novel");
+        }
         // the layers
         for (&d.l, 0..) |*l, i| {
             const N = struct {
@@ -444,8 +461,8 @@ pub const DSpine2 = struct {
                     return std.fmt.bufPrint(b, "layers.{d}.{s}", .{ li, s }) catch unreachable;
                 }
             }.f;
-            const kv = try d.pair(N(&nb[0], i, "qsa_reader.k_proj.weight"), N(&nb[1], i, "qsa_reader.v_proj.weight"));
-            const gu = try d.pair(N(&nb[0], i, "mlp.gate_proj.weight"), N(&nb[1], i, "mlp.up_proj.weight"));
+            const qkv = try d.group(&.{ N(&nb[0], i, "qsa_reader.q_proj.weight"), N(&nb[1], i, "qsa_reader.k_proj.weight"), N(&nb[2], i, "qsa_reader.v_proj.weight") });
+            const gu = try d.group(&.{ N(&nb[0], i, "mlp.gate_proj.weight"), N(&nb[1], i, "mlp.up_proj.weight") });
             l.* = .{
                 .in_norm = try d.vec(N(&nb[0], i, "input_layernorm.weight"), 0),
                 .post_norm = try d.vec(N(&nb[0], i, "post_attention_layernorm.weight"), 0),
@@ -453,9 +470,9 @@ pub const DSpine2 = struct {
                 .conv_f = try d.mat(N(&nb[0], i, "mlp_conv.kernel_projection.weight")),
                 .base_a = try d.vec(N(&nb[0], i, "attn_conv.base_kernel"), 0),
                 .base_f = try d.vec(N(&nb[0], i, "mlp_conv.base_kernel"), 0),
-                .q = try d.mat(N(&nb[0], i, "qsa_reader.q_proj.weight")),
-                .k = kv[0],
-                .v = kv[1],
+                .q = qkv[0],
+                .k = qkv[1],
+                .v = qkv[2],
                 .o = try d.mat(N(&nb[0], i, "qsa_reader.o_proj.weight")),
                 .q_norm = try d.vec(N(&nb[0], i, "qsa_reader.q_norm.weight"), 1),
                 .q_scale = try d.vec(N(&nb[0], i, "qsa_reader.q_scale"), 1),
@@ -470,24 +487,26 @@ pub const DSpine2 = struct {
             };
             if (gdn[i] == null) continue;
             const wy = i > 2;
-            const qn = N(&nb[0], i, "gdn_reader.q_proj.weight");
-            const kvn = N(&nb[1], i, "gdn_reader.kv_proj.weight");
-            const zn = N(&nb[2], i, "gdn_reader.in_proj_z.weight");
+            const names = [_][]const u8{ N(&nb[0], i, "gdn_reader.q_proj.weight"), N(&nb[1], i, "gdn_reader.kv_proj.weight"), N(&nb[2], i, "gdn_reader.in_proj_z.weight"), N(&nb[3], i, "gdn_reader.in_proj_a.weight"), N(&nb[4], i, "gdn_reader.in_proj_b.weight") };
+            const ms = try d.group(if (wy) &names else &.{ names[0], names[2] });
             const cq = (d.ckpt.get(N(&nb[5], i, "gdn_reader.conv_q_weight")) orelse return error.MissingTensor).data;
-            const q = try d.mat(qn);
+            const base = N(&nb[6], i, "clsm_gate.base_scale");
+            const out = N(&nb[7], i, "gdn_reader.out_proj.weight");
             l.g = .{
                 .wy = wy,
-                .q = q,
-                .kvzab = if (wy) try d.join(&.{ kvn, zn, N(&nb[3], i, "gdn_reader.in_proj_a.weight"), N(&nb[4], i, "gdn_reader.in_proj_b.weight") }, &.{}) else try d.mat(zn),
-                .bnd = if (wy) try d.join(&.{ qn, kvn }, &.{}) else q,
+                .q = ms[0],
+                .kvzab = ms[1..],
+                .bnd = ms[0..if (wy) 2 else 1],
                 .conv = if (wy) try d.raw(try std.mem.concat(a, u8, &.{ cq, (d.ckpt.get(N(&nb[5], i, "gdn_reader.conv_kv_weight")) orelse return error.MissingTensor).data })) else try d.raw(cq),
                 .norm = try d.vec(N(&nb[5], i, "gdn_reader.norm.weight"), 0),
-                .out = try d.mat(N(&nb[5], i, "gdn_reader.out_proj.weight")),
+                .out = if (first) try d.mat(out) else try d.join(&.{out}, try d.floats(base)),
+            };
+            if (first) l.g.?.gate = .{
                 .h_down = try d.mat(N(&nb[5], i, "clsm_gate.h_down.weight")),
                 .s_down = try d.vec(N(&nb[5], i, "clsm_gate.s_down.weight"), 0),
                 .s_bias = try d.vec(N(&nb[5], i, "clsm_gate.s_down.bias"), 0),
                 .up = try d.mat(N(&nb[5], i, "clsm_gate.gate_up.weight")),
-                .base = try d.vec(N(&nb[5], i, "clsm_gate.base_scale"), 0),
+                .base = try d.vec(base, 0),
             };
             if (wy) {
                 l.g.?.dt = try d.vec(N(&nb[5], i, "gdn_reader.dt_bias"), 0);
@@ -497,41 +516,46 @@ pub const DSpine2 = struct {
         // the bridge
         const temp = try d.floats("bridge.raw_inv_temp");
         const ws = try d.floats("bridge.write_scales");
-        const ss = try d.floats("bridge.steer_scales");
         const rs = try d.floats("bridge.read_res_scales");
-        const gb = try d.floats("bridge.gate_biases");
-        const rb = try d.floats("bridge.rec_gate_biases");
-        for (&d.hop, 0..) |*h, i| {
-            const gd = try d.pair(name(&nb[0], "bridge.read_gate.{d}.weight", .{i}), name(&nb[1], "bridge.read_down.{d}.weight", .{i}));
+        const n_hop: usize = if (first) hops else layers - spine_from;
+        for ([_][]const f32{ temp, ws, rs }) |v| if (v.len != n_hop) return error.UnsupportedDFlash;
+        const hear: [2]Mat = if (first) undefined else .{ try d.mat("bridge.pfx_q.weight"), try d.join(&.{ "bridge.pfx_k.weight", "bridge.pfx_v.weight" }, &.{}) };
+        for (d.hop[0..n_hop], 0..) |*h, i| {
+            const gd = try d.group(&.{ name(&nb[0], "bridge.read_gate.{d}.weight", .{i}), name(&nb[1], "bridge.read_down.{d}.weight", .{i}) });
             h.* = .{
                 .read_norm = try d.vec(name(&nb[0], "bridge.read_norms.{d}.weight", .{i}), 0),
                 .gate = gd[0],
                 .down = gd[1],
                 .up = try d.join(&.{name(&nb[0], "bridge.read_up.{d}.weight", .{i})}, rs[i..][0..1]),
-                .router = try d.mat(name(&nb[0], "bridge.cluster_routers.{d}.weight", .{i})),
                 .beta = 0.5 + 11.5 / (1 + @exp(-temp[i])),
                 .emb_norm = try d.vec(name(&nb[0], "bridge.emb_norms.{d}.weight", .{i}), 0),
                 .state_norm = try d.vec(name(&nb[0], "bridge.state_norms.{d}.weight", .{i}), 0),
-                .hn = try d.join(&.{ "bridge.pfx_q.weight", "bridge.gate_q.weight", name(&nb[0], "bridge.ctx_mods.{d}.weight", .{i}) }, &.{}),
-                .en = try d.join(&.{ "bridge.pfx_k.weight", "bridge.pfx_v.weight", "bridge.adj_v.weight", "bridge.gate_e.weight", name(&nb[0], "bridge.steer_e_projs.{d}.weight", .{i}) }, &.{}),
-                .gate_bias = try d.vecOf(gb[i * 512 ..][0..512]),
-                .rec_bias = try d.vecOf(rb[(i -| 1) * 512 ..][0..512]),
+                .hn = if (first) try d.join(&.{ "bridge.pfx_q.weight", "bridge.gate_q.weight", name(&nb[0], "bridge.ctx_mods.{d}.weight", .{i}) }, &.{}) else hear[0],
+                .en = if (first) try d.join(&.{ "bridge.pfx_k.weight", "bridge.pfx_v.weight", "bridge.adj_v.weight", "bridge.gate_e.weight", name(&nb[0], "bridge.steer_e_projs.{d}.weight", .{i}) }, &.{}) else hear[1],
                 .write = try d.mat(name(&nb[0], "bridge.write_projs.{d}.weight", .{i})),
                 .write_scale = ws[i],
-                .steer = try d.join(&.{name(&nb[0], "bridge.steer_out_projs.{d}.weight", .{i})}, ss[i..][0..1]),
+            };
+            if (first) h.x = .{
+                .router = try d.mat(name(&nb[0], "bridge.cluster_routers.{d}.weight", .{i})),
+                .gate_bias = try d.vecOf((try d.floats("bridge.gate_biases"))[i * 512 ..][0..512]),
+                .rec_bias = try d.vecOf((try d.floats("bridge.rec_gate_biases"))[(i -| 1) * 512 ..][0..512]),
+                .steer = try d.join(&.{name(&nb[0], "bridge.steer_out_projs.{d}.weight", .{i})}, (try d.floats("bridge.steer_scales"))[i..][0..1]),
             };
         }
         // the corrector
         d.t = .{
             .h_norm = try d.vec("tail_corrector.h_norm.weight", 0),
             .e_norm = try d.vec("tail_corrector.embed_norm.weight", 0),
+            .gu = try d.join(&.{ "tail_corrector.gate_proj.weight", "tail_corrector.up_proj.weight" }, &.{}),
+            .down = try d.mat("tail_corrector.down_proj.weight"),
+        };
+        if (d.t.gu.rows != 2 * d.t.down.cols or d.t.gu.rows > B * 6144) return error.UnsupportedDFlash; // (b.g holds it)
+        if (first) d.t.x = .{
             .l_norm = try d.vec("tail_corrector.lm_norm.weight", 0),
             .i_norm = try d.vec("bridge.innov_norm.weight", 0),
             .s_norm = try d.vec("bridge.spine_norm.weight", 0),
             .i_down = try d.mat("bridge.innov_down.weight"),
             .i_up = try d.mat("bridge.innov_up.weight"),
-            .gu = try d.join(&.{ "tail_corrector.gate_proj.weight", "tail_corrector.up_proj.weight" }, &.{}),
-            .down = try d.mat("tail_corrector.down_proj.weight"),
             .p_norm = try d.vec("tail_corrector.pfx_norm.weight", 0),
             .qkv = try d.join(&.{ "tail_corrector.pfx_q.weight", "tail_corrector.pfx_k.weight", "tail_corrector.pfx_v.weight" }, &.{}),
             .o = try d.mat("tail_corrector.pfx_o.weight"),
@@ -638,13 +662,16 @@ pub const DSpine2 = struct {
         for (&d.l, 0..) |*l, i| try gpu.mmDev(l.ctx, 1, at(b.c5, i * H), at(b.cx, i * H));
         try d.go(d.kn.slots, .{ H / 256, B, 1 }, 256, .{ b.ea, b.md, b.lat, e.s_up, e.slot, b.cx, b.h });
         // the GDN readers' projections of the target's last inputs
-        for (d.l[2..], b.gb, [_]usize{ 0, 0, 1 }) |*l, p, w| try gpu.mmDev(l.g.?.bnd, 3, in.bnd[w], p);
+        for (d.l[2..], b.gb, [_]usize{ 0, 0, 1 }) |*l, p, w| try gpu.mmDevMany(l.g.?.bnd, 3, in.bnd[w], p);
         for (0..layers) |i| {
             try d.layer(in, i);
-            if (i < hops) try d.bridge(i);
+            if (i == hops) break;
+            const next = at(b.cx, (i + 1) * H);
+            if (d.design == .clusters) try d.bridge(i, next) else try d.writeback(b.o, next, 0);
         }
         // the head's best tokens a row, then the corrector one token at a time
         try d.normQ(b.h, e.norm, b.hn, B);
+        if (d.t.x == null) try d.norm(b.hn, d.t.h_norm, b.hq, B, H, 1); // the state half of what tail reads, every row
         var head = d.lm_head;
         if (!wide) {
             head.rows = common;
@@ -658,7 +685,7 @@ pub const DSpine2 = struct {
         try gpu.get(&got, b.out);
         var p: f32 = 1;
         for (got[1 + B ..][0..early]) |c| p *= c;
-        const n: usize = if (p < min_p) early else B;
+        const n: usize = if (p < d.min_p) early else B;
         if (n > early) {
             for (early..B) |s| try d.tail(s);
             try gpu.get(&got, b.out);
@@ -677,17 +704,15 @@ pub const DSpine2 = struct {
         try d.normQ(b.h, l.in_norm, b.hn, B);
         try gpu.mmDev(l.conv_a, B, b.hn, b.dyn);
         try d.conv(b.hn, l.base_a, 0, b.hc, false);
-        // the bridge steers the queries whole and the block's own keys and values by half
-        var qx = b.hc;
-        var kx = b.hc;
-        if (i > 0) {
+        // the first design's bridge steers the queries whole and the block's own keys and values by half
+        const steer = d.design == .clusters and i > 0;
+        const qx = if (steer) b.hq else b.hc;
+        if (steer) {
             try d.axpy(b.hc, b.steer, b.hq, 1, B * H);
             try d.axpy(b.hc, b.steer, b.o, 0.5, B * H);
-            qx = b.hq;
-            kx = b.o;
-        }
-        try gpu.mmDev(l.q, B, qx, b.qi);
-        try gpu.mmDevEach(&.{ l.k, l.v }, B, kx, &.{ b.ki, b.v });
+            try gpu.mmDev(l.q, B, b.hq, b.qi);
+            try gpu.mmDevEach(&.{ l.k, l.v }, B, b.o, &.{ b.ki, b.v });
+        } else try gpu.mmDevEach(&.{ l.q, l.k, l.v }, B, b.hc, &.{ b.qi, b.ki, b.v });
         try d.go(d.kn.qk, .{ 18, B, 1 }, 256, .{ b.qi, b.ki, l.q_norm, l.q_scale, l.k_norm, b.q, b.k, b.at, @as(f32, @log(theta)) });
         const cut = in.codec != .bf16;
         const lst = at(b.lst, i * list);
@@ -701,19 +726,22 @@ pub const DSpine2 = struct {
         try d.axpy(b.o, b.r, b.o, 1, B * H);
         if (l.g) |*g| {
             try gpu.mmDev(g.q, B, qx, b.gq);
-            try gpu.mmDev(g.kvzab, B, b.hc, b.gk);
+            try gpu.mmDevMany(g.kvzab, B, b.hc, b.gk);
             const w: usize = if (i == 4) 1 else 0;
             const z = if (g.wy) at(b.gk, 6144) else b.gk;
             const zs: u32 = if (g.wy) 10304 else 4096;
             const bs: u32 = if (g.wy) 8192 else 2048;
             try d.go(d.kn.gdn, .{ 32, 1, 1 }, 128, .{ in.state[w], b.gq, b.gk, z, zs, b.gb[i - 2], bs, @as(u32, @intCast(in.nb)), g.conv, g.dt, g.alog, g.norm, b.go, @as(u32, @intFromBool(g.wy)) });
             try gpu.mmDev(g.out, B, b.go, b.r);
-            try gpu.mmDev(g.h_down, B, b.hc, b.lat);
-            try d.go(d.kn.lat, .{ B, 1, 1 }, 128, .{ b.lat, b.st, g.s_down, g.s_bias });
-            try gpu.mmDev(g.up, B, b.lat, b.hq);
-            try d.go(d.kn.gate, flat(B * H), 256, .{ b.o, b.r, b.hq, g.base });
+            if (g.gate) |*x| {
+                try gpu.mmDev(x.h_down, B, b.hc, b.lat);
+                try d.go(d.kn.lat, .{ B, 1, 1 }, 128, .{ b.lat, b.st, x.s_down, x.s_bias });
+                try gpu.mmDev(x.up, B, b.lat, b.hq);
+                try d.go(d.kn.gate, flat(B * H), 256, .{ b.o, b.r, b.hq, x.base });
+            } else try d.axpy(b.o, b.r, b.o, 1, B * H);
         }
         try d.conv(b.o, l.base_a, 1, b.h, true);
+        if (d.design == .spine and i >= spine_from) try d.bridge(i - spine_from, b.zero);
         try d.normQ(b.h, l.post_norm, b.hn, B);
         try gpu.mmDev(l.conv_f, B, b.hn, b.dyn);
         try d.conv(b.hn, l.base_f, 0, b.hc, false);
@@ -723,8 +751,8 @@ pub const DSpine2 = struct {
         try d.conv(b.o, l.base_f, 1, b.h, true);
     }
 
-    /// Between layers i and i + 1: each row's likely token as a soft embedding, passed on to the rows after it.
-    fn bridge(d: *DSpine2, i: usize) !void {
+    /// Bridge i: each row's likely token as a soft embedding, passed on to the rows after it. ctx: what every row gets too.
+    fn bridge(d: *DSpine2, i: usize, ctx: Ptr) !void {
         const gpu = d.gpu;
         const b = &d.b;
         const h = &d.hop[i];
@@ -733,19 +761,32 @@ pub const DSpine2 = struct {
         try d.mul(b.g, b.u, S * 384);
         try gpu.mmDev(h.up, S, b.g, b.r);
         try d.axpy(b.hn, b.r, b.hn, 1, S * H);
-        try gpu.mmDevEach(&.{ d.e.core, h.router }, S, b.hn, &.{ b.lc, b.cl });
-        try d.go(d.kn.top2, .{ S, 1, 1 }, 256, .{ b.cl, d.e.toks, d.e.novel, b.ids });
-        try d.go(d.kn.gather, .{ 512 / 8, S, 1 }, 256, .{ b.hn, @as(Ptr, 0), b.ids, d.lm, d.lm_rb, b.ld, @as(u32, 512) });
-        try d.go(d.kn.softmax, .{ S, 1, 1 }, 512, .{ b.lc, b.ld, b.ids, h.beta, mix_min, b.ix, b.pr, b.cnt });
+        if (h.x) |*x| {
+            try gpu.mmDevEach(&.{ d.e.core, x.router }, S, b.hn, &.{ b.lc, b.cl });
+            try d.go(d.kn.top2, .{ S, 1, 1 }, 256, .{ b.cl, d.e.toks, d.e.novel, b.ids });
+            try d.go(d.kn.gather, .{ 512 / 8, S, 1 }, 256, .{ b.hn, @as(Ptr, 0), b.ids, d.lm, d.lm_rb, b.ld, @as(u32, 512) });
+            try d.go(d.kn.softmax, .{ S, 1, 1 }, 512, .{ b.lc, b.ld, b.ids, h.beta, mix_min, b.ix, b.pr, b.cnt });
+        } else {
+            try gpu.mmDev(d.e.core, S, b.hn, b.lc);
+            try d.go(d.kn.top16, .{ S, 1, 1 }, 256, .{ b.lc, h.beta, b.ix, b.pr, b.cnt });
+        }
         try d.go(d.kn.embmix, .{ S, 1, 1 }, 1024, .{ b.ix, b.pr, b.cnt, d.core_emb, d.table.dev_ptr, at(b.ep, H) });
         try d.normQ(b.ep, h.emb_norm, b.hn, B);
         try gpu.mmDev(h.en, B, b.hn, b.en);
         try d.normQ(b.h, h.state_norm, b.hn, B);
         try gpu.mmDev(h.hn, B, b.hn, b.hs);
-        try d.go(d.kn.spine, .{ B, 1, 1 }, 512, .{ b.hs, b.en, b.sp, h.gate_bias, h.rec_bias, b.um, b.si, @as(u32, @intFromBool(i > 0)) });
+        if (h.x) |*x|
+            try d.go(d.kn.spine, .{ B, 1, 1 }, 512, .{ b.hs, b.en, b.sp, x.gate_bias, x.rec_bias, b.um, b.si, @as(u32, @intFromBool(i > 0)) })
+        else
+            try d.go(d.kn.hear, .{ B, 1, 1 }, 512, .{ b.hs, b.en, b.um });
         try gpu.mmDev(h.write, B, b.um, b.o);
-        try d.go(d.kn.writeback, .{ B, 1, 1 }, 512, .{ b.h, b.o, at(b.cx, (i + 1) * H), h.write_scale });
-        try gpu.mmDev(h.steer, B, b.si, b.steer);
+        try d.writeback(b.o, ctx, h.write_scale);
+        if (h.x) |*x| try gpu.mmDev(x.steer, B, b.si, b.steer);
+    }
+
+    /// Every row of h += its RMS * scale * p + ctx.
+    fn writeback(d: *DSpine2, p: Ptr, ctx: Ptr, scale: f32) !void {
+        try d.go(d.kn.writeback, .{ B, 1, 1 }, 512, .{ d.b.h, p, ctx, scale });
     }
 
     /// Token s: row s's state corrected by the token before it, its candidates scored again.
@@ -753,22 +794,29 @@ pub const DSpine2 = struct {
         const gpu = d.gpu;
         const b = &d.b;
         const t = &d.t;
-        try d.go(d.kn.tail_in, .{ 1, 1, 1 }, 512, .{ at(b.out, s), at(b.ep, s * H), at(b.sp, s * 512), d.table.dev_ptr, d.lm, d.lm_rb, t.e_norm, t.l_norm, t.i_norm, t.s_norm, b.cat, b.tin });
-        try gpu.mmDev(t.i_down, 1, b.tin, b.lat);
-        try d.silu(b.lat, 384);
-        try gpu.mmDev(t.i_up, 1, b.lat, b.o);
-        try d.axpy(at(b.hn, s * H), b.o, b.o, 1, H);
-        try d.norm(b.o, t.h_norm, b.cat, 1, H, 1);
+        const tok = at(b.out, s);
+        const row = at(b.hn, s * H);
+        const ff = t.gu.rows / 2;
+        if (t.x) |*x| {
+            try d.go(d.kn.tail_in, .{ 1, 1, 1 }, 512, .{ tok, at(b.ep, s * H), at(b.sp, s * 512), d.table.dev_ptr, d.lm, d.lm_rb, t.e_norm, x.l_norm, x.i_norm, x.s_norm, b.cat, b.tin });
+            try gpu.mmDev(x.i_down, 1, b.tin, b.lat);
+            try d.silu(b.lat, 384);
+            try gpu.mmDev(x.i_up, 1, b.lat, b.o);
+            try d.axpy(row, b.o, b.o, 1, H);
+            try d.norm(b.o, t.h_norm, b.cat, 1, H, 1);
+        } else try d.go(d.kn.tail_e, .{ 1, 1, 1 }, 512, .{ tok, at(b.hq, s * H), d.table.dev_ptr, t.e_norm, b.cat });
         try gpu.mmDev(t.gu, 1, b.cat, b.g);
-        try d.mul(b.g, at(b.g, H), H);
+        try d.mul(b.g, at(b.g, ff), ff);
         try gpu.mmDev(t.down, 1, b.g, b.r);
-        try d.axpy(b.o, b.r, b.o, 1, H);
-        try d.norm(b.o, t.p_norm, b.r, 1, H, 1);
-        try gpu.mmDev(t.qkv, 1, b.r, b.g);
-        try d.go(d.kn.tail_attn, .{ 16, 1, 1 }, 128, .{ b.g, b.ks, b.vs, b.u, @as(u32, @intCast(s)) });
-        try gpu.mmDev(t.o, 1, b.u, b.r);
+        if (t.x) |*x| {
+            try d.axpy(b.o, b.r, b.o, 1, H);
+            try d.norm(b.o, x.p_norm, b.r, 1, H, 1);
+            try gpu.mmDev(x.qkv, 1, b.r, b.g);
+            try d.go(d.kn.tail_attn, .{ 16, 1, 1 }, 128, .{ b.g, b.ks, b.vs, b.u, @as(u32, @intCast(s)) });
+            try gpu.mmDev(x.o, 1, b.u, b.r);
+        }
         const ids = at(b.ci, s * cand);
-        try d.go(d.kn.gather, .{ cand / 8, 1, 1 }, 256, .{ b.o, b.r, ids, d.lm, d.lm_rb, b.sc, @as(u32, cand) });
+        try d.go(d.kn.gather, .{ cand / 8, 1, 1 }, 256, .{ if (t.x != null) b.o else row, b.r, ids, d.lm, d.lm_rb, b.sc, @as(u32, cand) });
         try d.go(d.kn.argmax, .{ 1, 1, 1 }, 256, .{ b.sc, ids, @as(u32, cand), at(b.out, s + 1), at(b.out, 1 + B + s) });
     }
 

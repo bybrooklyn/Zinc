@@ -647184,6 +647184,871 @@ $L__BB501_84:
 	ret;
 
 }
+.shared .align 4 .b8 _ZZ7ds2HearPKfS0_S0_jE1w[64];
+	// .globl	ds2_top16
+.visible .entry ds2_top16(
+	.param .u64 ds2_top16_param_0,
+	.param .f32 ds2_top16_param_1,
+	.param .u64 ds2_top16_param_2,
+	.param .u64 ds2_top16_param_3,
+	.param .u64 ds2_top16_param_4
+)
+.maxntid 256, 1, 1
+{
+	.local .align 16 .b8 	__local_depot524[128];
+	.reg .b64 	%SP;
+	.reg .b64 	%SPL;
+	.reg .pred 	%p<113>;
+	.reg .f32 	%f<181>;
+	.reg .b32 	%r<194>;
+	.reg .b64 	%rd<36>;
+	// demoted variable
+	.shared .align 4 .b8 _ZZ9ds2_top16E2bv[32];
+	// demoted variable
+	.shared .align 4 .b8 _ZZ9ds2_top16E2bi[32];
+
+	mov.u64 	%SPL, __local_depot524;
+	ld.param.u64 	%rd7, [ds2_top16_param_0];
+	ld.param.u64 	%rd8, [ds2_top16_param_2];
+	cvta.to.global.u64 	%rd11, %rd7;
+	add.u64 	%rd2, %SPL, 0;
+	mov.u32 	%r80, %ctaid.x;
+	mul.wide.u32 	%rd13, %r80, 8192;
+	mov.u32 	%r1, %tid.x;
+	cvt.u64.u32 	%rd14, %r1;
+	add.s64 	%rd15, %rd13, %rd14;
+	shl.b64 	%rd16, %rd15, 2;
+	add.s64 	%rd17, %rd11, %rd16;
+	mov.u32 	%r179, 0;
+	ld.global.f32 	%f38, [%rd17+3072];
+	ld.global.f32 	%f39, [%rd17+2048];
+	ld.global.f32 	%f40, [%rd17+1024];
+	ld.global.f32 	%f41, [%rd17];
+	st.local.v4.f32 	[%rd2], {%f41, %f40, %f39, %f38};
+	ld.global.f32 	%f42, [%rd17+7168];
+	ld.global.f32 	%f43, [%rd17+6144];
+	ld.global.f32 	%f44, [%rd17+5120];
+	ld.global.f32 	%f45, [%rd17+4096];
+	st.local.v4.f32 	[%rd2+16], {%f45, %f44, %f43, %f42};
+	ld.global.f32 	%f46, [%rd17+11264];
+	ld.global.f32 	%f47, [%rd17+10240];
+	ld.global.f32 	%f48, [%rd17+9216];
+	ld.global.f32 	%f49, [%rd17+8192];
+	st.local.v4.f32 	[%rd2+32], {%f49, %f48, %f47, %f46};
+	ld.global.f32 	%f50, [%rd17+15360];
+	ld.global.f32 	%f51, [%rd17+14336];
+	ld.global.f32 	%f52, [%rd17+13312];
+	ld.global.f32 	%f53, [%rd17+12288];
+	st.local.v4.f32 	[%rd2+48], {%f53, %f52, %f51, %f50};
+	ld.global.f32 	%f54, [%rd17+19456];
+	ld.global.f32 	%f55, [%rd17+18432];
+	ld.global.f32 	%f56, [%rd17+17408];
+	ld.global.f32 	%f57, [%rd17+16384];
+	st.local.v4.f32 	[%rd2+64], {%f57, %f56, %f55, %f54};
+	ld.global.f32 	%f58, [%rd17+23552];
+	ld.global.f32 	%f59, [%rd17+22528];
+	ld.global.f32 	%f60, [%rd17+21504];
+	ld.global.f32 	%f61, [%rd17+20480];
+	st.local.v4.f32 	[%rd2+80], {%f61, %f60, %f59, %f58};
+	ld.global.f32 	%f62, [%rd17+27648];
+	ld.global.f32 	%f63, [%rd17+26624];
+	ld.global.f32 	%f64, [%rd17+25600];
+	ld.global.f32 	%f65, [%rd17+24576];
+	st.local.v4.f32 	[%rd2+96], {%f65, %f64, %f63, %f62};
+	ld.global.f32 	%f66, [%rd17+31744];
+	ld.global.f32 	%f67, [%rd17+30720];
+	ld.global.f32 	%f68, [%rd17+29696];
+	ld.global.f32 	%f69, [%rd17+28672];
+	st.local.v4.f32 	[%rd2+112], {%f69, %f68, %f67, %f66};
+	mul.wide.u32 	%rd18, %r80, 8704;
+	shr.u32 	%r81, %r1, 3;
+	and.b32  	%r82, %r81, 536870908;
+	mov.u32 	%r83, _ZZ9ds2_top16E2bv;
+	add.s32 	%r34, %r83, %r82;
+	mov.u32 	%r84, _ZZ9ds2_top16E2bi;
+	add.s32 	%r35, %r84, %r82;
+	add.s64 	%rd5, %rd18, %rd14;
+	cvta.to.global.u64 	%rd19, %rd8;
+	shl.b64 	%rd20, %rd5, 2;
+	add.s64 	%rd6, %rd19, %rd20;
+	mov.f32 	%f170, 0f00000000;
+	mov.f32 	%f171, %f170;
+	mov.f32 	%f180, %f170;
+
+$L__BB524_1:
+	add.s32 	%r176, %r1, 7936;
+	add.s32 	%r175, %r1, 7680;
+	add.s32 	%r174, %r1, 7424;
+	add.s32 	%r173, %r1, 7168;
+	add.s32 	%r172, %r1, 6912;
+	add.s32 	%r171, %r1, 6656;
+	add.s32 	%r170, %r1, 6400;
+	add.s32 	%r169, %r1, 6144;
+	add.s32 	%r168, %r1, 5888;
+	add.s32 	%r167, %r1, 5632;
+	add.s32 	%r166, %r1, 5376;
+	add.s32 	%r165, %r1, 5120;
+	add.s32 	%r164, %r1, 4864;
+	add.s32 	%r163, %r1, 4608;
+	add.s32 	%r162, %r1, 4352;
+	add.s32 	%r161, %r1, 4096;
+	add.s32 	%r160, %r1, 3840;
+	add.s32 	%r159, %r1, 3584;
+	add.s32 	%r158, %r1, 3328;
+	add.s32 	%r157, %r1, 3072;
+	add.s32 	%r156, %r1, 2816;
+	add.s32 	%r155, %r1, 2560;
+	add.s32 	%r154, %r1, 2304;
+	add.s32 	%r153, %r1, 2048;
+	add.s32 	%r152, %r1, 1792;
+	add.s32 	%r151, %r1, 1536;
+	add.s32 	%r150, %r1, 1280;
+	add.s32 	%r149, %r1, 1024;
+	add.s32 	%r148, %r1, 768;
+	add.s32 	%r147, %r1, 512;
+	add.s32 	%r146, %r1, 256;
+	ld.local.v4.f32 	{%f70, %f71, %f72, %f73}, [%rd2];
+	setp.gt.f32 	%p12, %f70, 0fFF800000;
+	max.f32 	%f78, %f70, 0fFF800000;
+	selp.b32 	%r85, %r1, -1, %p12;
+	mov.u32 	%r86, -1;
+	setp.gt.f32 	%p13, %f71, %f78;
+	selp.f32 	%f79, %f71, %f78, %p13;
+	selp.b32 	%r87, %r146, %r85, %p13;
+	setp.gt.f32 	%p14, %f72, %f79;
+	selp.f32 	%f80, %f72, %f79, %p14;
+	selp.b32 	%r88, %r147, %r87, %p14;
+	setp.gt.f32 	%p15, %f73, %f80;
+	selp.f32 	%f81, %f73, %f80, %p15;
+	selp.b32 	%r89, %r148, %r88, %p15;
+	ld.local.v4.f32 	{%f82, %f83, %f84, %f85}, [%rd2+16];
+	setp.gt.f32 	%p16, %f82, %f81;
+	selp.f32 	%f90, %f82, %f81, %p16;
+	selp.b32 	%r90, %r149, %r89, %p16;
+	setp.gt.f32 	%p17, %f83, %f90;
+	selp.f32 	%f91, %f83, %f90, %p17;
+	selp.b32 	%r91, %r150, %r90, %p17;
+	setp.gt.f32 	%p18, %f84, %f91;
+	selp.f32 	%f92, %f84, %f91, %p18;
+	selp.b32 	%r92, %r151, %r91, %p18;
+	setp.gt.f32 	%p19, %f85, %f92;
+	selp.f32 	%f93, %f85, %f92, %p19;
+	selp.b32 	%r93, %r152, %r92, %p19;
+	ld.local.v4.f32 	{%f94, %f95, %f96, %f97}, [%rd2+32];
+	setp.gt.f32 	%p20, %f94, %f93;
+	selp.f32 	%f102, %f94, %f93, %p20;
+	selp.b32 	%r94, %r153, %r93, %p20;
+	setp.gt.f32 	%p21, %f95, %f102;
+	selp.f32 	%f103, %f95, %f102, %p21;
+	selp.b32 	%r95, %r154, %r94, %p21;
+	setp.gt.f32 	%p22, %f96, %f103;
+	selp.f32 	%f104, %f96, %f103, %p22;
+	selp.b32 	%r96, %r155, %r95, %p22;
+	setp.gt.f32 	%p23, %f97, %f104;
+	selp.f32 	%f105, %f97, %f104, %p23;
+	selp.b32 	%r97, %r156, %r96, %p23;
+	ld.local.v4.f32 	{%f106, %f107, %f108, %f109}, [%rd2+48];
+	setp.gt.f32 	%p24, %f106, %f105;
+	selp.f32 	%f114, %f106, %f105, %p24;
+	selp.b32 	%r98, %r157, %r97, %p24;
+	setp.gt.f32 	%p25, %f107, %f114;
+	selp.f32 	%f115, %f107, %f114, %p25;
+	selp.b32 	%r99, %r158, %r98, %p25;
+	setp.gt.f32 	%p26, %f108, %f115;
+	selp.f32 	%f116, %f108, %f115, %p26;
+	selp.b32 	%r100, %r159, %r99, %p26;
+	setp.gt.f32 	%p27, %f109, %f116;
+	selp.f32 	%f117, %f109, %f116, %p27;
+	selp.b32 	%r101, %r160, %r100, %p27;
+	ld.local.v4.f32 	{%f118, %f119, %f120, %f121}, [%rd2+64];
+	setp.gt.f32 	%p28, %f118, %f117;
+	selp.f32 	%f126, %f118, %f117, %p28;
+	selp.b32 	%r102, %r161, %r101, %p28;
+	setp.gt.f32 	%p29, %f119, %f126;
+	selp.f32 	%f127, %f119, %f126, %p29;
+	selp.b32 	%r103, %r162, %r102, %p29;
+	setp.gt.f32 	%p30, %f120, %f127;
+	selp.f32 	%f128, %f120, %f127, %p30;
+	selp.b32 	%r104, %r163, %r103, %p30;
+	setp.gt.f32 	%p31, %f121, %f128;
+	selp.f32 	%f129, %f121, %f128, %p31;
+	selp.b32 	%r105, %r164, %r104, %p31;
+	ld.local.v4.f32 	{%f130, %f131, %f132, %f133}, [%rd2+80];
+	setp.gt.f32 	%p32, %f130, %f129;
+	selp.f32 	%f138, %f130, %f129, %p32;
+	selp.b32 	%r106, %r165, %r105, %p32;
+	setp.gt.f32 	%p33, %f131, %f138;
+	selp.f32 	%f139, %f131, %f138, %p33;
+	selp.b32 	%r107, %r166, %r106, %p33;
+	setp.gt.f32 	%p34, %f132, %f139;
+	selp.f32 	%f140, %f132, %f139, %p34;
+	selp.b32 	%r108, %r167, %r107, %p34;
+	setp.gt.f32 	%p35, %f133, %f140;
+	selp.f32 	%f141, %f133, %f140, %p35;
+	selp.b32 	%r109, %r168, %r108, %p35;
+	ld.local.v4.f32 	{%f142, %f143, %f144, %f145}, [%rd2+96];
+	setp.gt.f32 	%p36, %f142, %f141;
+	selp.f32 	%f150, %f142, %f141, %p36;
+	selp.b32 	%r110, %r169, %r109, %p36;
+	setp.gt.f32 	%p37, %f143, %f150;
+	selp.f32 	%f151, %f143, %f150, %p37;
+	selp.b32 	%r111, %r170, %r110, %p37;
+	setp.gt.f32 	%p38, %f144, %f151;
+	selp.f32 	%f152, %f144, %f151, %p38;
+	selp.b32 	%r112, %r171, %r111, %p38;
+	setp.gt.f32 	%p39, %f145, %f152;
+	selp.f32 	%f153, %f145, %f152, %p39;
+	selp.b32 	%r113, %r172, %r112, %p39;
+	ld.local.v4.f32 	{%f154, %f155, %f156, %f157}, [%rd2+112];
+	setp.gt.f32 	%p40, %f154, %f153;
+	selp.f32 	%f162, %f154, %f153, %p40;
+	selp.b32 	%r114, %r173, %r113, %p40;
+	setp.gt.f32 	%p41, %f155, %f162;
+	selp.f32 	%f163, %f155, %f162, %p41;
+	selp.b32 	%r115, %r174, %r114, %p41;
+	setp.gt.f32 	%p42, %f156, %f163;
+	selp.f32 	%f164, %f156, %f163, %p42;
+	selp.b32 	%r116, %r175, %r115, %p42;
+	setp.gt.f32 	%p43, %f157, %f164;
+	selp.f32 	%f4, %f157, %f164, %p43;
+	selp.b32 	%r37, %r176, %r116, %p43;
+	mov.b32 	%r117, %f4;
+	mov.u32 	%r118, 31;
+	mov.u32 	%r119, 16;
+	shfl.sync.down.b32 	%r120|%p44, %r117, %r119, %r118, %r86;
+	mov.b32 	%f5, %r120;
+	shfl.sync.down.b32 	%r38|%p45, %r37, %r119, %r118, %r86;
+	setp.lt.f32 	%p46, %f4, %f5;
+	mov.pred 	%p109, -1;
+	mov.pred 	%p108, %p109;
+	@%p46 bra 	$L__BB524_3;
+
+	setp.eq.f32 	%p47, %f4, %f5;
+	setp.lt.u32 	%p48, %r38, %r37;
+	and.pred  	%p108, %p47, %p48;
+
+$L__BB524_3:
+	selp.f32 	%f6, %f5, %f4, %p108;
+	mov.b32 	%r121, %f6;
+	mov.u32 	%r123, 8;
+	shfl.sync.down.b32 	%r125|%p50, %r121, %r123, %r118, %r86;
+	mov.b32 	%f7, %r125;
+	selp.b32 	%r39, %r38, %r37, %p108;
+	shfl.sync.down.b32 	%r40|%p51, %r39, %r123, %r118, %r86;
+	setp.lt.f32 	%p52, %f6, %f7;
+	@%p52 bra 	$L__BB524_5;
+
+	setp.eq.f32 	%p53, %f6, %f7;
+	setp.lt.u32 	%p54, %r40, %r39;
+	and.pred  	%p109, %p53, %p54;
+
+$L__BB524_5:
+	selp.f32 	%f8, %f7, %f6, %p109;
+	mov.b32 	%r126, %f8;
+	mov.u32 	%r127, 31;
+	mov.u32 	%r128, 4;
+	mov.u32 	%r129, -1;
+	shfl.sync.down.b32 	%r130|%p56, %r126, %r128, %r127, %r129;
+	mov.b32 	%f9, %r130;
+	selp.b32 	%r41, %r40, %r39, %p109;
+	shfl.sync.down.b32 	%r42|%p57, %r41, %r128, %r127, %r129;
+	setp.lt.f32 	%p58, %f8, %f9;
+	mov.pred 	%p111, -1;
+	mov.pred 	%p110, %p111;
+	@%p58 bra 	$L__BB524_7;
+
+	setp.eq.f32 	%p59, %f8, %f9;
+	setp.lt.u32 	%p60, %r42, %r41;
+	and.pred  	%p110, %p59, %p60;
+
+$L__BB524_7:
+	selp.f32 	%f10, %f9, %f8, %p110;
+	mov.b32 	%r131, %f10;
+	mov.u32 	%r133, 2;
+	shfl.sync.down.b32 	%r135|%p62, %r131, %r133, %r127, %r129;
+	mov.b32 	%f11, %r135;
+	selp.b32 	%r43, %r42, %r41, %p110;
+	shfl.sync.down.b32 	%r44|%p63, %r43, %r133, %r127, %r129;
+	setp.lt.f32 	%p64, %f10, %f11;
+	@%p64 bra 	$L__BB524_9;
+
+	setp.eq.f32 	%p65, %f10, %f11;
+	setp.lt.u32 	%p66, %r44, %r43;
+	and.pred  	%p111, %p65, %p66;
+
+$L__BB524_9:
+	selp.f32 	%f12, %f11, %f10, %p111;
+	mov.b32 	%r136, %f12;
+	mov.u32 	%r137, 31;
+	mov.u32 	%r138, 1;
+	mov.u32 	%r139, -1;
+	shfl.sync.down.b32 	%r140|%p68, %r136, %r138, %r137, %r139;
+	mov.b32 	%f13, %r140;
+	selp.b32 	%r45, %r44, %r43, %p111;
+	shfl.sync.down.b32 	%r46|%p69, %r45, %r138, %r137, %r139;
+	setp.lt.f32 	%p70, %f12, %f13;
+	mov.pred 	%p112, -1;
+	@%p70 bra 	$L__BB524_11;
+
+	setp.eq.f32 	%p71, %f12, %f13;
+	setp.lt.u32 	%p72, %r46, %r45;
+	and.pred  	%p112, %p71, %p72;
+
+$L__BB524_11:
+	and.b32  	%r145, %r1, 31;
+	selp.f32 	%f14, %f13, %f12, %p112;
+	selp.b32 	%r47, %r46, %r45, %p112;
+	setp.ne.s32 	%p73, %r145, 0;
+	@%p73 bra 	$L__BB524_13;
+
+	st.shared.f32 	[%r34], %f14;
+	st.shared.u32 	[%r35], %r47;
+
+$L__BB524_13:
+	bar.sync 	0;
+	ld.shared.u32 	%r183, [_ZZ9ds2_top16E2bi];
+	ld.shared.f32 	%f15, [_ZZ9ds2_top16E2bv+4];
+	ld.shared.f32 	%f174, [_ZZ9ds2_top16E2bv];
+	setp.gt.f32 	%p74, %f15, %f174;
+	@%p74 bra 	$L__BB524_15;
+	bra.uni 	$L__BB524_14;
+
+$L__BB524_15:
+	ld.shared.u32 	%r180, [_ZZ9ds2_top16E2bi+4];
+	bra.uni 	$L__BB524_16;
+
+$L__BB524_14:
+	setp.eq.f32 	%p75, %f15, %f174;
+	ld.shared.u32 	%r180, [_ZZ9ds2_top16E2bi+4];
+	setp.lt.u32 	%p76, %r180, %r183;
+	and.pred  	%p77, %p75, %p76;
+	@%p77 bra 	$L__BB524_16;
+	bra.uni 	$L__BB524_17;
+
+$L__BB524_16:
+	mov.f32 	%f174, %f15;
+	mov.u32 	%r183, %r180;
+
+$L__BB524_17:
+	ld.shared.f32 	%f18, [_ZZ9ds2_top16E2bv+8];
+	setp.gt.f32 	%p78, %f18, %f174;
+	@%p78 bra 	$L__BB524_19;
+	bra.uni 	$L__BB524_18;
+
+$L__BB524_19:
+	ld.shared.u32 	%r182, [_ZZ9ds2_top16E2bi+8];
+	bra.uni 	$L__BB524_20;
+
+$L__BB524_18:
+	setp.eq.f32 	%p79, %f18, %f174;
+	ld.shared.u32 	%r182, [_ZZ9ds2_top16E2bi+8];
+	setp.lt.u32 	%p80, %r182, %r183;
+	and.pred  	%p81, %p79, %p80;
+	@%p81 bra 	$L__BB524_20;
+	bra.uni 	$L__BB524_21;
+
+$L__BB524_20:
+	mov.f32 	%f174, %f18;
+	mov.u32 	%r183, %r182;
+
+$L__BB524_21:
+	ld.shared.f32 	%f20, [_ZZ9ds2_top16E2bv+12];
+	setp.gt.f32 	%p82, %f20, %f174;
+	@%p82 bra 	$L__BB524_23;
+	bra.uni 	$L__BB524_22;
+
+$L__BB524_23:
+	ld.shared.u32 	%r184, [_ZZ9ds2_top16E2bi+12];
+	bra.uni 	$L__BB524_24;
+
+$L__BB524_22:
+	setp.eq.f32 	%p83, %f20, %f174;
+	ld.shared.u32 	%r184, [_ZZ9ds2_top16E2bi+12];
+	setp.lt.u32 	%p84, %r184, %r183;
+	and.pred  	%p85, %p83, %p84;
+	@%p85 bra 	$L__BB524_24;
+	bra.uni 	$L__BB524_25;
+
+$L__BB524_24:
+	mov.f32 	%f174, %f20;
+	mov.u32 	%r183, %r184;
+
+$L__BB524_25:
+	ld.shared.f32 	%f22, [_ZZ9ds2_top16E2bv+16];
+	setp.gt.f32 	%p86, %f22, %f174;
+	@%p86 bra 	$L__BB524_27;
+	bra.uni 	$L__BB524_26;
+
+$L__BB524_27:
+	ld.shared.u32 	%r186, [_ZZ9ds2_top16E2bi+16];
+	bra.uni 	$L__BB524_28;
+
+$L__BB524_26:
+	setp.eq.f32 	%p87, %f22, %f174;
+	ld.shared.u32 	%r186, [_ZZ9ds2_top16E2bi+16];
+	setp.lt.u32 	%p88, %r186, %r183;
+	and.pred  	%p89, %p87, %p88;
+	@%p89 bra 	$L__BB524_28;
+	bra.uni 	$L__BB524_29;
+
+$L__BB524_28:
+	mov.f32 	%f174, %f22;
+	mov.u32 	%r183, %r186;
+
+$L__BB524_29:
+	ld.shared.f32 	%f24, [_ZZ9ds2_top16E2bv+20];
+	setp.gt.f32 	%p90, %f24, %f174;
+	@%p90 bra 	$L__BB524_31;
+	bra.uni 	$L__BB524_30;
+
+$L__BB524_31:
+	ld.shared.u32 	%r188, [_ZZ9ds2_top16E2bi+20];
+	bra.uni 	$L__BB524_32;
+
+$L__BB524_30:
+	setp.eq.f32 	%p91, %f24, %f174;
+	ld.shared.u32 	%r188, [_ZZ9ds2_top16E2bi+20];
+	setp.lt.u32 	%p92, %r188, %r183;
+	and.pred  	%p93, %p91, %p92;
+	@%p93 bra 	$L__BB524_32;
+	bra.uni 	$L__BB524_33;
+
+$L__BB524_32:
+	mov.f32 	%f174, %f24;
+	mov.u32 	%r183, %r188;
+
+$L__BB524_33:
+	ld.shared.f32 	%f26, [_ZZ9ds2_top16E2bv+24];
+	setp.gt.f32 	%p94, %f26, %f174;
+	@%p94 bra 	$L__BB524_35;
+	bra.uni 	$L__BB524_34;
+
+$L__BB524_35:
+	ld.shared.u32 	%r190, [_ZZ9ds2_top16E2bi+24];
+	bra.uni 	$L__BB524_36;
+
+$L__BB524_34:
+	setp.eq.f32 	%p95, %f26, %f174;
+	ld.shared.u32 	%r190, [_ZZ9ds2_top16E2bi+24];
+	setp.lt.u32 	%p96, %r190, %r183;
+	and.pred  	%p97, %p95, %p96;
+	@%p97 bra 	$L__BB524_36;
+	bra.uni 	$L__BB524_37;
+
+$L__BB524_36:
+	mov.f32 	%f174, %f26;
+	mov.u32 	%r183, %r190;
+
+$L__BB524_37:
+	ld.shared.f32 	%f28, [_ZZ9ds2_top16E2bv+28];
+	setp.gt.f32 	%p98, %f28, %f174;
+	@%p98 bra 	$L__BB524_39;
+	bra.uni 	$L__BB524_38;
+
+$L__BB524_39:
+	ld.shared.u32 	%r192, [_ZZ9ds2_top16E2bi+28];
+	bra.uni 	$L__BB524_40;
+
+$L__BB524_38:
+	setp.eq.f32 	%p99, %f28, %f174;
+	ld.shared.u32 	%r192, [_ZZ9ds2_top16E2bi+28];
+	setp.lt.u32 	%p100, %r192, %r183;
+	and.pred  	%p101, %p99, %p100;
+	@%p101 bra 	$L__BB524_40;
+	bra.uni 	$L__BB524_41;
+
+$L__BB524_40:
+	mov.f32 	%f174, %f28;
+	mov.u32 	%r183, %r192;
+
+$L__BB524_41:
+	ld.param.f32 	%f169, [ds2_top16_param_1];
+	bar.sync 	0;
+	and.b32  	%r77, %r183, 8191;
+	setp.eq.s32 	%p102, %r179, 0;
+	selp.f32 	%f170, %f174, %f170, %p102;
+	sub.f32 	%f165, %f174, %f170;
+	mul.f32 	%f166, %f165, %f169;
+	mul.f32 	%f167, %f166, 0f3FB8AA3B;
+	ex2.approx.f32 	%f31, %f167;
+	add.f32 	%f171, %f171, %f31;
+	setp.ne.s32 	%p103, %r1, %r179;
+	@%p103 bra 	$L__BB524_43;
+
+	st.global.u32 	[%rd6], %r77;
+	mov.f32 	%f180, %f31;
+
+$L__BB524_43:
+	and.b32  	%r141, %r183, 255;
+	setp.ne.s32 	%p104, %r141, %r1;
+	@%p104 bra 	$L__BB524_45;
+
+	shr.u32 	%r142, %r77, 8;
+	mul.wide.u32 	%rd21, %r142, 4;
+	add.s64 	%rd22, %rd2, %rd21;
+	mov.u32 	%r143, -8388608;
+	st.local.u32 	[%rd22], %r143;
+
+$L__BB524_45:
+	add.s32 	%r179, %r179, 1;
+	setp.ne.s32 	%p105, %r179, 16;
+	@%p105 bra 	$L__BB524_1;
+
+	setp.gt.u32 	%p106, %r1, 15;
+	@%p106 bra 	$L__BB524_48;
+
+	mov.u32 	%r178, %ctaid.x;
+	cvt.u64.u32 	%rd35, %r1;
+	mul.wide.u32 	%rd34, %r178, 8704;
+	add.s64 	%rd33, %rd34, %rd35;
+	shl.b64 	%rd32, %rd33, 2;
+	ld.param.u64 	%rd31, [ds2_top16_param_3];
+	cvta.to.global.u64 	%rd30, %rd31;
+	div.rn.f32 	%f168, %f180, %f171;
+	add.s64 	%rd24, %rd30, %rd32;
+	st.global.f32 	[%rd24], %f168;
+
+$L__BB524_48:
+	setp.ne.s32 	%p107, %r1, 0;
+	@%p107 bra 	$L__BB524_50;
+
+	ld.param.u64 	%rd29, [ds2_top16_param_4];
+	cvta.to.global.u64 	%rd28, %rd29;
+	mov.u32 	%r177, %ctaid.x;
+	cvt.u64.u32 	%rd27, %r177;
+	shl.b64 	%rd25, %rd27, 2;
+	add.s64 	%rd26, %rd28, %rd25;
+	mov.u32 	%r144, 16;
+	st.global.u32 	[%rd26], %r144;
+
+$L__BB524_50:
+	ret;
+
+}
+	// .globl	ds2_hear
+
+	// .globl	ds2_hear
+.visible .entry ds2_hear(
+	.param .u64 ds2_hear_param_0,
+	.param .u64 ds2_hear_param_1,
+	.param .u64 ds2_hear_param_2
+)
+.maxntid 512, 1, 1
+{
+	.local .align 4 .b8 	__local_depot525[28];
+	.reg .b64 	%SP;
+	.reg .b64 	%SPL;
+	.reg .pred 	%p<9>;
+	.reg .f32 	%f<43>;
+	.reg .b32 	%r<52>;
+	.reg .b64 	%rd<31>;
+
+
+	mov.u64 	%SPL, __local_depot525;
+	ld.param.u64 	%rd5, [ds2_hear_param_0];
+	ld.param.u64 	%rd6, [ds2_hear_param_1];
+	ld.param.u64 	%rd7, [ds2_hear_param_2];
+	mov.u32 	%r49, %ctaid.x;
+	mov.u32 	%r10, %tid.x;
+	shr.u32 	%r11, %r10, 6;
+	cvt.rn.f32.u32 	%f10, %r11;
+	div.rn.f32 	%f11, %f10, 0f40E00000;
+	ex2.approx.f32 	%f12, %f11;
+	mul.f32 	%f1, %f12, 0f3E800000;
+	mov.f32 	%f40, 0fFF800000;
+	mov.u32 	%r50, 0;
+	and.b32  	%r13, %r10, 31;
+	mul.wide.u32 	%rd8, %r49, 512;
+	cvta.to.global.u64 	%rd11, %rd5;
+
+$L__BB525_1:
+	mov.u32 	%r14, 31;
+	setp.ne.s32 	%p1, %r13, 0;
+	cvt.u64.u32 	%rd9, %r10;
+	add.s64 	%rd10, %rd8, %rd9;
+	shl.b64 	%rd12, %rd10, 2;
+	add.s64 	%rd13, %rd11, %rd12;
+	cvt.u64.u32 	%rd1, %r50;
+	mul.wide.u32 	%rd14, %r50, 1024;
+	add.s64 	%rd15, %rd14, %rd9;
+	cvta.to.global.u64 	%rd16, %rd6;
+	shl.b64 	%rd17, %rd15, 2;
+	add.s64 	%rd18, %rd16, %rd17;
+	ld.global.f32 	%f13, [%rd18];
+	ld.global.f32 	%f14, [%rd13];
+	mul.f32 	%f15, %f14, %f13;
+	mov.b32 	%r16, %f15;
+	mov.u32 	%r17, 2;
+	mov.u32 	%r18, 16;
+	mov.u32 	%r19, -1;
+	shfl.sync.down.b32 	%r20|%p2, %r16, %r18, %r14, %r19;
+	mov.b32 	%f16, %r20;
+	add.f32 	%f17, %f15, %f16;
+	mov.b32 	%r21, %f17;
+	mov.u32 	%r22, 8;
+	shfl.sync.down.b32 	%r23|%p3, %r21, %r22, %r14, %r19;
+	mov.b32 	%f18, %r23;
+	add.f32 	%f19, %f17, %f18;
+	mov.b32 	%r24, %f19;
+	mov.u32 	%r25, 4;
+	shfl.sync.down.b32 	%r26|%p4, %r24, %r25, %r14, %r19;
+	mov.b32 	%f20, %r26;
+	add.f32 	%f21, %f19, %f20;
+	mov.b32 	%r27, %f21;
+	shfl.sync.down.b32 	%r28|%p5, %r27, %r17, %r14, %r19;
+	mov.b32 	%f22, %r28;
+	add.f32 	%f23, %f21, %f22;
+	mov.b32 	%r29, %f23;
+	mov.u32 	%r30, 1;
+	shfl.sync.down.b32 	%r31|%p6, %r29, %r30, %r14, %r19;
+	mov.b32 	%f24, %r31;
+	add.f32 	%f3, %f23, %f24;
+	@%p1 bra 	$L__BB525_3;
+
+	shr.u32 	%r33, %r10, 3;
+	and.b32  	%r34, %r33, 536870908;
+	mov.u32 	%r35, _ZZ7ds2HearPKfS0_S0_jE1w;
+	add.s32 	%r36, %r35, %r34;
+	st.shared.f32 	[%r36], %f3;
+
+$L__BB525_3:
+	cvt.u32.u64 	%r37, %rd1;
+	bar.sync 	0;
+	shr.u32 	%r39, %r10, 3;
+	and.b32  	%r40, %r39, 536870904;
+	mov.u32 	%r41, _ZZ7ds2HearPKfS0_S0_jE1w;
+	add.s32 	%r42, %r41, %r40;
+	ld.shared.f32 	%f25, [%r42+4];
+	ld.shared.f32 	%f26, [%r42];
+	add.f32 	%f27, %f26, %f25;
+	mul.f32 	%f28, %f27, 0f3E000000;
+	cvt.rn.f32.u32 	%f29, %r49;
+	mul.f32 	%f30, %f1, %f29;
+	sub.f32 	%f31, %f28, %f30;
+	add.u64 	%rd2, %SPL, 0;
+	shl.b64 	%rd20, %rd1, 2;
+	add.s64 	%rd21, %rd2, %rd20;
+	st.local.f32 	[%rd21], %f31;
+	max.f32 	%f40, %f40, %f31;
+	bar.sync 	0;
+	add.s32 	%r50, %r37, 1;
+	add.s32 	%r49, %r49, -1;
+	mov.u32 	%r6, %ctaid.x;
+	setp.ge.u32 	%p7, %r6, %r50;
+	@%p7 bra 	$L__BB525_1;
+
+	mov.f32 	%f41, 0f00000000;
+	mov.u32 	%r51, 0;
+	mov.f32 	%f42, %f41;
+
+$L__BB525_5:
+	mul.wide.u32 	%rd22, %r51, 4;
+	add.s64 	%rd23, %rd2, %rd22;
+	ld.local.f32 	%f34, [%rd23];
+	sub.f32 	%f35, %f34, %f40;
+	mul.f32 	%f36, %f35, 0f3FB8AA3B;
+	ex2.approx.f32 	%f37, %f36;
+	add.f32 	%f42, %f42, %f37;
+	mul.wide.u32 	%rd24, %r51, 1024;
+	add.s64 	%rd25, %rd9, %rd24;
+	shl.b64 	%rd26, %rd25, 2;
+	add.s64 	%rd27, %rd16, %rd26;
+	ld.global.f32 	%f38, [%rd27+2048];
+	fma.rn.f32 	%f41, %f37, %f38, %f41;
+	add.s32 	%r51, %r51, 1;
+	setp.le.u32 	%p8, %r51, %r6;
+	@%p8 bra 	$L__BB525_5;
+
+	shl.b32 	%r47, %r6, 9;
+	add.s32 	%r48, %r47, %r10;
+	cvta.to.global.u64 	%rd28, %rd7;
+	mul.wide.u32 	%rd29, %r48, 4;
+	add.s64 	%rd30, %rd28, %rd29;
+	div.rn.f32 	%f39, %f41, %f42;
+	st.global.f32 	[%rd30], %f39;
+	ret;
+
+}
+	// .globl	ds2_tail_e
+
+	// .globl	ds2_tail_e
+.visible .entry ds2_tail_e(
+	.param .u64 ds2_tail_e_param_0,
+	.param .u64 ds2_tail_e_param_1,
+	.param .u64 ds2_tail_e_param_2,
+	.param .u64 ds2_tail_e_param_3,
+	.param .u64 ds2_tail_e_param_4
+)
+.maxntid 512, 1, 1
+{
+	.reg .pred 	%p<12>;
+	.reg .f32 	%f<63>;
+	.reg .b32 	%r<62>;
+	.reg .b64 	%rd<20>;
+
+
+	ld.param.u64 	%rd5, [ds2_tail_e_param_0];
+	ld.param.u64 	%rd2, [ds2_tail_e_param_1];
+	ld.param.u64 	%rd6, [ds2_tail_e_param_2];
+	ld.param.u64 	%rd3, [ds2_tail_e_param_3];
+	ld.param.u64 	%rd4, [ds2_tail_e_param_4];
+	cvta.to.global.u64 	%rd7, %rd6;
+	cvta.to.global.u64 	%rd8, %rd5;
+	ld.global.u32 	%r17, [%rd8];
+	mul.wide.u32 	%rd9, %r17, 2048;
+	mov.u32 	%r18, %tid.x;
+	cvt.u64.u32 	%rd1, %r18;
+	add.s64 	%rd10, %rd9, %rd1;
+	shl.b64 	%rd11, %rd10, 1;
+	add.s64 	%rd12, %rd7, %rd11;
+	ld.global.u16 	%r19, [%rd12];
+	shl.b32 	%r20, %r19, 16;
+	mov.u32 	%r21, 16;
+	mov.b32 	%f1, %r20;
+	fma.rn.f32 	%f15, %f1, %f1, 0f00000000;
+	ld.global.u16 	%r22, [%rd12+1024];
+	shl.b32 	%r23, %r22, 16;
+	mov.b32 	%f2, %r23;
+	fma.rn.f32 	%f16, %f2, %f2, %f15;
+	ld.global.u16 	%r24, [%rd12+2048];
+	shl.b32 	%r25, %r24, 16;
+	mov.b32 	%f3, %r25;
+	fma.rn.f32 	%f17, %f3, %f3, %f16;
+	ld.global.u16 	%r26, [%rd12+3072];
+	shl.b32 	%r27, %r26, 16;
+	mov.b32 	%f4, %r27;
+	fma.rn.f32 	%f18, %f4, %f4, %f17;
+	mov.b32 	%r28, %f18;
+	mov.u32 	%r29, 2;
+	mov.u32 	%r30, 31;
+	mov.u32 	%r31, -1;
+	shfl.sync.down.b32 	%r32|%p2, %r28, %r21, %r30, %r31;
+	mov.b32 	%f19, %r32;
+	add.f32 	%f20, %f18, %f19;
+	mov.b32 	%r33, %f20;
+	mov.u32 	%r34, 8;
+	shfl.sync.down.b32 	%r35|%p3, %r33, %r34, %r30, %r31;
+	mov.b32 	%f21, %r35;
+	add.f32 	%f22, %f20, %f21;
+	mov.b32 	%r36, %f22;
+	mov.u32 	%r37, 4;
+	shfl.sync.down.b32 	%r38|%p4, %r36, %r37, %r30, %r31;
+	mov.b32 	%f23, %r38;
+	add.f32 	%f24, %f22, %f23;
+	mov.b32 	%r39, %f24;
+	shfl.sync.down.b32 	%r40|%p5, %r39, %r29, %r30, %r31;
+	mov.b32 	%f25, %r40;
+	add.f32 	%f5, %f24, %f25;
+	mov.b32 	%r41, %f5;
+	mov.u32 	%r42, 1;
+	shfl.sync.down.b32 	%r1|%p1, %r41, %r42, %r30, %r31;
+	and.b32  	%r43, %r18, 31;
+	setp.ne.s32 	%p6, %r43, 0;
+	@%p6 bra 	$L__BB526_2;
+
+	cvt.u32.u64 	%r44, %rd1;
+	shr.u32 	%r45, %r44, 3;
+	and.b32  	%r46, %r45, 536870908;
+	mov.u32 	%r47, _ZZ6ds2SumfE1r;
+	add.s32 	%r48, %r47, %r46;
+	mov.b32 	%f26, %r1;
+	add.f32 	%f27, %f5, %f26;
+	st.shared.f32 	[%r48], %f27;
+
+$L__BB526_2:
+	bar.sync 	0;
+	mov.u32 	%r49, %ntid.x;
+	shr.u32 	%r2, %r49, 5;
+	setp.eq.s32 	%p7, %r2, 0;
+	mov.f32 	%f62, 0f358637BD;
+	@%p7 bra 	$L__BB526_10;
+
+	add.s32 	%r51, %r2, -1;
+	and.b32  	%r61, %r2, 3;
+	setp.lt.u32 	%p8, %r51, 3;
+	mov.f32 	%f61, 0f00000000;
+	mov.u32 	%r59, 0;
+	@%p8 bra 	$L__BB526_6;
+
+	sub.s32 	%r58, %r2, %r61;
+	mov.f32 	%f61, 0f00000000;
+	mov.u32 	%r59, 0;
+	mov.u32 	%r56, _ZZ6ds2SumfE1r;
+
+$L__BB526_5:
+	ld.shared.f32 	%f32, [%r56];
+	add.f32 	%f33, %f61, %f32;
+	ld.shared.f32 	%f34, [%r56+4];
+	add.f32 	%f35, %f33, %f34;
+	ld.shared.f32 	%f36, [%r56+8];
+	add.f32 	%f37, %f35, %f36;
+	ld.shared.f32 	%f38, [%r56+12];
+	add.f32 	%f61, %f37, %f38;
+	add.s32 	%r59, %r59, 4;
+	add.s32 	%r56, %r56, 16;
+	add.s32 	%r58, %r58, -4;
+	setp.ne.s32 	%p9, %r58, 0;
+	@%p9 bra 	$L__BB526_5;
+
+$L__BB526_6:
+	setp.eq.s32 	%p10, %r61, 0;
+	@%p10 bra 	$L__BB526_9;
+
+	shl.b32 	%r54, %r59, 2;
+	mov.u32 	%r55, _ZZ6ds2SumfE1r;
+	add.s32 	%r60, %r55, %r54;
+
+$L__BB526_8:
+	.pragma "nounroll";
+	ld.shared.f32 	%f39, [%r60];
+	add.f32 	%f61, %f61, %f39;
+	add.s32 	%r60, %r60, 4;
+	add.s32 	%r61, %r61, -1;
+	setp.ne.s32 	%p11, %r61, 0;
+	@%p11 bra 	$L__BB526_8;
+
+$L__BB526_9:
+	fma.rn.f32 	%f62, %f61, 0f3A000000, 0f358637BD;
+
+$L__BB526_10:
+	bar.sync 	0;
+	cvta.to.global.u64 	%rd13, %rd2;
+	shl.b64 	%rd14, %rd1, 2;
+	add.s64 	%rd15, %rd13, %rd14;
+	ld.global.f32 	%f40, [%rd15];
+	cvta.to.global.u64 	%rd16, %rd4;
+	add.s64 	%rd17, %rd16, %rd14;
+	st.global.f32 	[%rd17], %f40;
+	rsqrt.approx.f32 	%f41, %f62;
+	mul.f32 	%f42, %f41, %f1;
+	cvta.to.global.u64 	%rd18, %rd3;
+	add.s64 	%rd19, %rd18, %rd14;
+	ld.global.f32 	%f43, [%rd19];
+	mul.f32 	%f44, %f42, %f43;
+	st.global.f32 	[%rd17+8192], %f44;
+	ld.global.f32 	%f45, [%rd15+2048];
+	st.global.f32 	[%rd17+2048], %f45;
+	mul.f32 	%f46, %f41, %f2;
+	ld.global.f32 	%f47, [%rd19+2048];
+	mul.f32 	%f48, %f46, %f47;
+	st.global.f32 	[%rd17+10240], %f48;
+	ld.global.f32 	%f49, [%rd15+4096];
+	st.global.f32 	[%rd17+4096], %f49;
+	mul.f32 	%f50, %f41, %f3;
+	ld.global.f32 	%f51, [%rd19+4096];
+	mul.f32 	%f52, %f50, %f51;
+	st.global.f32 	[%rd17+12288], %f52;
+	ld.global.f32 	%f53, [%rd15+6144];
+	st.global.f32 	[%rd17+6144], %f53;
+	mul.f32 	%f54, %f41, %f4;
+	ld.global.f32 	%f55, [%rd19+6144];
+	mul.f32 	%f56, %f54, %f55;
+	st.global.f32 	[%rd17+14336], %f56;
+	ret;
+
+}
+	// .globl	k_ple_core
+
 	// .globl	ds2_silu
 .visible .entry ds2_silu(
 	.param .u64 ds2_silu_param_0,

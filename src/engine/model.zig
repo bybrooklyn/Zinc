@@ -600,6 +600,8 @@ test {
     _ = @import("verify_test.zig");
     _ = @import("dflash.zig");
     _ = @import("dspine2.zig");
+    _ = @import("dspine2_design.zig");
+    _ = @import("dspine2_test.zig");
     _ = @import("drafter.zig");
     _ = @import("spec_mix.zig");
     _ = @import("dflash_test.zig");
