@@ -220,11 +220,19 @@ pub const Board = struct {
         p.state = .done;
     }
 
-    /// Line `y` of the last drawing was clicked: its row is marked, and taken.
-    pub fn click(b: *Board, p: *panel.Panel, y: usize) !void {
-        if (y >= b.drawn or !b.can(b.lines[y])) return;
-        b.cur = b.lines[y];
-        try b.take(p);
+    /// Line `y` of the last drawing was clicked: the mark goes to its row. True: it was there
+    /// already, which takes it (as in every panel).
+    pub fn click(b: *Board, y: usize) bool {
+        if (y >= b.drawn or !b.can(b.lines[y])) return false;
+        defer b.cur = b.lines[y];
+        b.moved = true;
+        return b.cur == b.lines[y];
+    }
+
+    /// The wheel over it: a row up (less than 0) or down, and it stops at the ends.
+    pub fn turn(b: *Board, by: isize) void {
+        b.moved = true;
+        b.move(if (by < 0) -1 else 1, false);
     }
 
     /// What was chosen, in `rows`.
@@ -432,7 +440,7 @@ test "a board: groups, columns, and what goes first when it is narrow" {
     try std.testing.expect(std.mem.count(u8, low, "\n") <= 8 and std.mem.indexOf(u8, low, "Claude Opus 5.6") != null and std.mem.indexOf(u8, low, "more below") != null);
 }
 
-test "a board: the arrows pass headings by, a row unfolds, and a click takes one" {
+test "a board: the arrows pass headings by, a row unfolds, a click marks one and a second takes it" {
     var r: Rig = undefined;
     try r.init(0);
     defer r.deinit();
@@ -443,10 +451,17 @@ test "a board: the arrows pass headings by, a row unfolds, and a click takes one
     try std.testing.expect(r.p.state == .open and std.mem.indexOf(u8, try r.drawn(78, 30), "Opus 4.8") != null);
     try r.press("\x1b[B\x1b[B\x1b[B"); // the old one, the last, and round to the first
     try std.testing.expectEqual(@as(usize, 1), r.b.cur);
-    try r.b.click(&r.p, 0); // the title
-    try std.testing.expect(r.p.state == .open);
-    _ = try r.drawn(78, 30);
-    try r.b.click(&r.p, 6);
+    const d = try r.p.draw(&r.out.writer, 78, 30, false);
+    for ([_]usize{ 0, 1, 200 }) |y| try std.testing.expect(!r.p.click(&d, y, 5)); // the title, a gap, below it
+    try std.testing.expectEqual(@as(usize, 1), r.b.cur);
+    try std.testing.expect(!r.p.click(&d, 6, 5) and r.b.cur == 4);
+    r.p.turn(-1);
+    try std.testing.expectEqual(@as(usize, 3), r.b.cur);
+    for (0..9) |_| r.p.turn(-1);
+    try std.testing.expectEqual(@as(usize, 1), r.b.cur); // (not round to the last)
+    r.b.cur = 4;
+    try std.testing.expect(r.p.click(&d, 6, 5) and r.p.state == .open);
+    try r.press("\r"); // (what the click sends then, loop.zig)
     try std.testing.expectEqual(@as(?usize, 4), r.b.chosen(&r.p));
 }
 

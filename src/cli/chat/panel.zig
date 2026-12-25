@@ -190,6 +190,7 @@ pub const Panel = struct {
     /// A click at row `row`, column `col`: the mark goes to that choice, or that tab opens. True: it
     /// was on the marked one already, which takes it.
     pub fn click(p: *Panel, d: *const Drawn, row: usize, col: usize) bool {
+        if (p.board) |b| return b.click(row);
         if (row == 0) for (d.tabs, 0..) |t, i| if (t[0] != Drawn.none and col >= t[0] and col < t[1]) {
             p.tab = i;
             return false;
@@ -211,6 +212,7 @@ pub const Panel = struct {
 
     /// The wheel over it: the mark goes up (less than 0) or down, and stops at the ends.
     pub fn turn(p: *Panel, by: isize) void {
+        if (p.board) |b| return b.turn(by);
         if (p.tab == p.qs.len) return;
         const last: isize = @intCast(count(p.qs[p.tab]) -| 1);
         p.cur[p.tab] = @intCast(std.math.clamp(@as(isize, @intCast(p.cur[p.tab])) + by, 0, last));
