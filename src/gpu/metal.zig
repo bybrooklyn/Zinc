@@ -13,7 +13,7 @@ const Func = hal.Func;
 /// Every MSL kernel, one library.
 pub const source: [:0]const u8 = @embedFile("metal/common.metal") ++ @embedFile("metal/matvec.metal") ++
     @embedFile("metal/trunk.metal") ++ @embedFile("metal/fused.metal") ++ @embedFile("metal/gdn.metal") ++
-    @embedFile("metal/experts.metal") ++
+    @embedFile("metal/experts.metal") ++ @embedFile("metal/slots.metal") ++
     @embedFile("metal/attn_kv.metal") ++ @embedFile("metal/attn.metal") ++ @embedFile("metal/pf_attn.metal");
 
 extern "c" fn zinc_mtl_init(ordinal: c_int) bool;
@@ -47,6 +47,44 @@ extern "c" fn zinc_mtl_get_func(m: Module, name: [*:0]const u8) Func;
 extern "c" fn zinc_mtl_param_sizes(f: Func, sizes: *[24]u8) c_int;
 extern "c" fn zinc_mtl_launch(f: Func, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, smem: u32, s: Stream, params: [*]?*anyopaque) bool;
 
+extern "c" fn zinc_mtl_wire(p: *anyopaque, n: usize, s: Stream) u64;
+extern "c" fn zinc_mtl_unwire(p: *anyopaque) void;
+extern "c" fn zinc_mtl_eager() bool;
+extern "c" fn zinc_mtl_gate_create() ?*anyopaque;
+extern "c" fn zinc_mtl_gate_destroy(g: ?*anyopaque) void;
+extern "c" fn zinc_mtl_gate_signal(g: *anyopaque, v: u64, s: Stream) void;
+extern "c" fn zinc_mtl_gate_wait(g: *anyopaque, v: u64, s: Stream) void;
+extern "c" fn zinc_mtl_gate_value(g: *anyopaque) u64;
+extern "c" fn zinc_mtl_gate_set(g: *anyopaque, v: u64) void;
+extern "c" fn zinc_mtl_stream_flush(s: Stream) void;
+extern "c" fn zinc_mtl_stream_broken(s: Stream) bool;
+
+/// A count that a stream and the CPU raise and wait for in the middle of the stream's work.
+pub const Gate = struct {
+    g: *anyopaque,
+
+    pub fn create() ?Gate {
+        return .{ .g = zinc_mtl_gate_create() orelse return null };
+    }
+    pub fn destroy(x: Gate) void {
+        zinc_mtl_gate_destroy(x.g);
+    }
+    /// The stream's: raised to v once everything before is done; what follows waits for v.
+    pub fn signal(x: Gate, v: u64, s: Stream) void {
+        zinc_mtl_gate_signal(x.g, v, s);
+    }
+    pub fn wait(x: Gate, v: u64, s: Stream) void {
+        zinc_mtl_gate_wait(x.g, v, s);
+    }
+    /// The CPU's.
+    pub fn value(x: Gate) u64 {
+        return zinc_mtl_gate_value(x.g);
+    }
+    pub fn set(x: Gate, v: u64) void {
+        zinc_mtl_gate_set(x.g, v);
+    }
+};
+
 /// Tests: a kernel the library is asked for and does not have.
 pub var missing: ?[]const u8 = null;
 
@@ -55,9 +93,31 @@ pub const Backend = struct {
     /// Metal has one device, so auto always means ordinal 0 there.
     pub var picked_ordinal: c_int = hal.auto_ordinal;
     pub var picked_why: []const u8 = "";
-    /// As the Dispatch Backend's (hal.zig). Never set: a round's GPU routing (xround.zig) is CUDA only.
+    /// As the Dispatch Backend's (hal.zig): set while launches wait for the CPU (xown_gpu.zig), which has
+    /// to do its part before anything waits for the stream.
     pub threadlocal var before_wait: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null;
-    pub inline fn settle() void {}
+    pub inline fn settle() void {
+        if (before_wait) |h| h.f(h.ctx);
+    }
+    /// Page-aligned memory that kernels reach by the address this returns; null: refused.
+    pub fn wire(m: []u8, s: Stream) ?u64 {
+        const at = zinc_mtl_wire(m.ptr, m.len, s);
+        return if (at == 0) null else at;
+    }
+    pub fn unwire(m: []u8) void {
+        zinc_mtl_unwire(m.ptr);
+    }
+    /// A launch has run when it returns (the simulator).
+    pub fn eager() bool {
+        return zinc_mtl_eager();
+    }
+    /// What is recorded goes to the GPU; nothing waits.
+    pub fn flushStream(s: Stream) void {
+        zinc_mtl_stream_flush(s);
+    }
+    pub fn broken(s: Stream) bool {
+        return zinc_mtl_stream_broken(s);
+    }
     pub fn init(ordinal: c_int) bool {
         return zinc_mtl_init(if (ordinal == hal.auto_ordinal) 0 else ordinal);
     }
@@ -135,10 +195,12 @@ pub const Backend = struct {
     pub fn vmmUnmap(_: DevPtr, _: usize, _: u64) void {}
     pub fn upload(dst: DevPtr, src: []const u8, s: Stream) !void {
         if (hal.injectFailure()) return error.GpuTransferFailed;
+        settle();
         if (!zinc_mtl_buf_upload(dst, src.ptr, src.len, s)) return error.GpuTransferFailed;
     }
     pub fn download(dst: []u8, src: DevPtr, s: Stream) !void {
         if (hal.injectFailure()) return error.GpuTransferFailed;
+        settle();
         if (!zinc_mtl_buf_download(dst.ptr, src, dst.len, s)) return error.GpuTransferFailed;
     }
     pub fn copy(dst: DevPtr, src: DevPtr, bytes: usize, s: Stream) !void {
@@ -153,6 +215,7 @@ pub const Backend = struct {
     }
     pub fn syncStream(s: Stream) !void {
         if (hal.injectFailure()) return error.GpuSyncFailed;
+        settle();
         if (!zinc_mtl_stream_sync(s)) return error.GpuSyncFailed;
     }
     /// The flag is set once s drains (handoff.zig takes copies on Metal).
@@ -176,6 +239,7 @@ pub const Backend = struct {
         if (!zinc_mtl_event_record(e, s)) return error.GpuEventFailed;
     }
     pub fn syncEvent(e: Event) !void {
+        settle();
         if (!zinc_mtl_event_sync(e)) return error.GpuEventFailed;
     }
     pub fn eventDone(_: Event) bool {

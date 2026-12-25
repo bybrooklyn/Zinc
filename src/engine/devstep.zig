@@ -23,6 +23,8 @@ const bpx = @import("bpx.zig");
 const Defer = @import("defer.zig").Defer;
 const xroute = @import("xroute.zig");
 const XWrap = @import("xwrap.zig").XWrap;
+const xown_gpu = @import("xown_gpu.zig");
+const xown = @import("xown.zig");
 const qch = @import("qch.zig");
 
 /// ZINC_OLD_GDN_HEAD=1: the two-pass head kernel (for A/B checks).
@@ -110,6 +112,8 @@ pub const Dev = struct {
     xc: ?*xcache.XCache = null, // routed experts cached in VRAM
     xw: ?*XWrap = null, // on a Mac instead: read by the GPU where the file is mapped (xwrap.zig),
     xh: @import("xshared.zig").Host = .{}, // or by the CPU, on the GPU's own buffers
+    xs: if (hal.metal) ?*xown_gpu.XSlots else ?*anyopaque = null, // or in slots of our own (xown_gpu.zig)
+    xs_off: bool = false,
     ahead: prefetch.Slot = .{}, // routed experts read ahead into L3 (prefetch.zig)
     xpf: ?*@import("xpf.zig").XPf = null, // prefill's routed experts streamed to the GPU
     xpf_off: bool = false, // refused once: not asked again
@@ -423,6 +427,7 @@ pub const Dev = struct {
             x.deinit();
         }
         if (d.xw) |x| x.deinit();
+        if (hal.metal) if (d.xs) |x| x.deinit();
         d.xh.deinit();
         if (d.pfa) |x| x.deinit();
         if (d.pfs) |x| x.deinit();
@@ -1117,7 +1122,7 @@ pub const Dev = struct {
 
     /// Layer li's routed and shared experts of d.xl on a Mac, routing included: in place on the GPU,
     /// or on the CPU in the memory they share. False (nothing done): the general path.
-    fn unified(d: *Dev, c: anytype, st: *State, li: usize, m: anytype, scale_done: bool, ahead: ?*prefetch.Ahead) !bool {
+    fn unified(d: *Dev, c: anytype, st: *State, li: usize, m: anytype, scale_done: bool, ahead: ?*prefetch.Ahead, slots: bool) !bool {
         if (serial_shared or d.dfr != null) return false;
         // (on the GPU nobody on the host learns the choice)
         const told = cpu_route or st.bf16_experts or st.trace != null or route_trace.on() or st.route_hist != null or moe.routeBiasEps() != 0;
@@ -1125,6 +1130,10 @@ pub const Dev = struct {
             try w.route(off(d.xl, c.hidden_size), c.num_experts, c.norm_topk_prob);
             try d.shared(c, m, scale_done);
             try w.run(li, bp, d.xl, d.y);
+            return true;
+        };
+        if (!told and slots) if (m.bp) |bp| if (d.xs.?.has(li, bp)) {
+            try d.xs.?.run(d, c, li, m, scale_done);
             return true;
         };
         try d.xh.run(d, c, st, li, m, scale_done, ahead);
@@ -1346,7 +1355,11 @@ pub const Dev = struct {
         }
         var normed = false; // the last addInto did the next pre's norm
         if (d.xw) |w| w.wake();
-        const ahead = if (d.xw == null) d.ahead.get(d.gpa, model, st, d.xc) else null; // (a Mac's GPU reads them itself)
+        xown.passed();
+        defer xown.done();
+        const slots = hal.metal and d.xw == null and xown_gpu.begin(d, model, st.pool);
+        defer if (hal.metal) if (slots) d.xs.?.end();
+        const ahead = if (d.xw == null and !slots) d.ahead.get(d.gpa, model, st, d.xc) else null; // (a Mac's GPU reads them itself)
         const xr = if (ahead == null) try d.xrFor(model, st) else null;
         errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for its go
         for (model.layers, st.layers, 0..) |*layer, *ls, li| {
@@ -1401,7 +1414,7 @@ pub const Dev = struct {
             const scale_done = try gpu.mvDevSmallPair(.{ m.router, m.sh_scale }, d.xl, off(d.xl, H));
             if (!scale_done) try gpu.mvDev(m.router, d.xl, off(d.xl, H));
             if (bench_logits) |b| try d.copyIn(off(b, li * E), off(d.xl, H), E);
-            if (hal.metal) if (try d.unified(c, st, li, m, scale_done, ahead)) {
+            if (hal.metal) if (try d.unified(c, st, li, m, scale_done, ahead, slots)) {
                 const next: ?Ptr = if (li + 1 == model.layers.len) d.mixer_norm else if (model.layers[li + 1].ple == null) d.attn_norm[li + 1] else null;
                 normed = try d.addInto(c, true, next);
                 continue;
