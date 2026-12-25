@@ -405,6 +405,12 @@ terminal's process, not in the server.
   guesses ahead, whole lines from some providers. The letters of a burst come up over the time until the next
   one, 60 pictures a second, about 100 ms behind the model at most, each where it will stay; all of them at
   once when the answer ends or another step begins. The light over the live line has 30 pictures a second.
+- **Scrolling goes with the finger** (slide.zig). Ghostty and kitty give a report for each row that two fingers
+  went over the trackpad: each is one row, in the next picture. A wheel's tick is several: they run through
+  one after the other in a tenth of a second, 120 pictures a second here and 30 over ssh, and so do Page Up,
+  Page Down and the way back to the end. A key, a click or the other direction stops it. A terminal moves
+  text by whole rows, so nothing smoother than a row at a time is possible. A terminal that gives one report
+  for a tick gets three rows for it, until its reports come as thick as only a trackpad's do.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.
