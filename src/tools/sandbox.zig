@@ -75,14 +75,8 @@ fn noSandbox() anyerror {
 const win_hint = "run_code is off on Windows: there is no sandbox for it yet (see docs/34-windows.md)";
 
 /// The absolute path of `name` on PATH, or null.
-pub fn which(a: std.mem.Allocator, io: std.Io, name: []const u8) ?[]u8 {
-    const path = std.mem.span(libc.getenv("PATH") orelse "/usr/bin:/bin");
-    var it = std.mem.tokenizeScalar(u8, path, ':');
-    while (it.next()) |d| {
-        const p = std.fs.path.join(a, &.{ d, name }) catch return null;
-        if (std.Io.Dir.cwd().access(io, p, .{ .execute = true })) |_| return p else |_| a.free(p);
-    }
-    return null;
+pub fn which(a: std.mem.Allocator, _: std.Io, name: []const u8) ?[]u8 {
+    return @import("on_path.zig").which(a, name);
 }
 
 /// Null when sandboxing works here, else why not (for `zn doctor` and test skips).

@@ -12,7 +12,12 @@ pub const most = 12; // words of a command, the stand-in's among them
 
 /// `argv` as it may be started; null: this is a test, and nothing is.
 pub fn may(buf: *[most][]const u8, argv: []const []const u8) ?[]const []const u8 {
-    if (!builtin.is_test) return argv;
+    if (!builtin.is_test) {
+        if (argv.len > most) return argv;
+        buf[0] = @import("../tools/on_path.zig").sure(std.heap.smp_allocator, argv[0]); // (a few short names)
+        @memcpy(buf[1..argv.len], argv[1..]);
+        return buf[0..argv.len];
+    }
     const p = stand_in orelse return null;
     if (argv.len + 1 > most) return null;
     buf[0] = p;
