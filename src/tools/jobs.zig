@@ -34,6 +34,7 @@ pub const Job = struct {
     back: bool = false,
     from: i64,
     thread: std.Thread = undefined,
+    joined: bool = false, // it is at its end: only the memory is left
 
     fn lock(j: *Job) void {
         while (!j.busy.tryLock()) std.atomic.spinLoopHint();
@@ -95,7 +96,7 @@ pub const Job = struct {
     /// Ends it and frees it. Its thread sees the wish within 50 ms.
     pub fn drop(j: *Job) void {
         j.halt.store(true, .release);
-        j.thread.join();
+        if (!j.joined) j.thread.join();
         if (comptime !win) for (j.over) |fd| {
             _ = std.c.close(fd);
         };
@@ -125,9 +126,18 @@ pub const Jobs = struct {
         while (!s.busy.tryLock()) std.atomic.spinLoopHint();
     }
 
-    /// The chat ends, and what it started with it.
-    pub fn deinit(s: *Jobs) void {
+    /// The chat ends, and what it started with it. The list stays: the box still draws it, until its
+    /// own thread is at its end.
+    pub fn stop(s: *Jobs) void {
         for (s.list.items) |j| j.halt.store(true, .release); // all at once, then one by one
+        for (s.list.items) |j| if (!j.joined) {
+            j.thread.join();
+            j.joined = true;
+        };
+    }
+
+    pub fn deinit(s: *Jobs) void {
+        s.stop();
         for (s.list.items) |j| j.drop();
         s.list.deinit(s.gpa);
     }
