@@ -136,6 +136,15 @@ pub const Screen = struct {
     wrote: std.atomic.Value(usize) = .init(0), // tokens, as they are told on the way
     stop_at: usize = std.math.maxInt(usize),
     stopped: std.atomic.Value(bool) = .init(false),
+    low: usize = 0, // the seconds in the last line that was said
+
+    /// The last number in a line; 0: none.
+    fn figure(t: []const u8) usize {
+        const e = std.mem.trimEnd(u8, t, " s");
+        var i = e.len;
+        while (i > 0 and std.ascii.isDigit(e[i - 1])) i -= 1;
+        return std.fmt.parseInt(usize, e[i..], 10) catch 0;
+    }
 
     pub fn sink(s: *Screen) @import("../chat/turn.zig").Sink {
         return .{ .ctx = s, .thinking = onThink, .text = onText, .stop = onStop, .tool_start = onStart, .again = onAgain, .wrote = onWrote, .waits = onWaits };
@@ -161,6 +170,14 @@ pub const Screen = struct {
     }
     fn onStart(ctx: *anyopaque, t: []const u8) anyerror!void {
         const s = of(ctx);
+        const same = @import("../chat/live.zig").same;
+        const last = std.mem.trimEnd(u8, s.said.items, "\n");
+        const line = last[if (std.mem.lastIndexOfScalar(u8, last, '\n')) |i| i + 1 else 0..];
+        if (line.len > 0 and std.mem.eql(u8, same(line), same(t)) and figure(t) < s.low) { // (it counts down)
+            s.low = figure(t);
+            return;
+        }
+        s.low = figure(t);
         try s.said.print(s.a, "{s}\n", .{t});
     }
     fn onAgain(ctx: *anyopaque, _: []const u8) anyerror!void {

@@ -1677,7 +1677,7 @@ const Composer = struct {
     /// second. The line it is at goes on counting in the same text: a file is written faster than a
     /// quarter of a second for each.
     fn steady(b: *Composer, what: []const u8, now: i64) []const u8 {
-        const h = std.hash.Wyhash.hash(0, what[0 .. std.mem.lastIndexOf(u8, what, ", line ") orelse what.len]);
+        const h = std.hash.Wyhash.hash(0, @import("live.zig").same(what));
         if (h != b.next_text) {
             b.next_text = h;
             b.next_at = now;

@@ -97,7 +97,6 @@ pub var pause_ms: i64 = 1000; // a second of waiting; tests shorten it
 const tries = 6; // of a provider that is busy
 const cuts = 2; // that often it is asked again after it broke off; once on this computer
 const patience = 300; // seconds without a way to it, before a task ends for that: the Wi-Fi changes, a train is in a tunnel
-pub var silent_ms: i64 = 700; // then the user reads who is waited for; tests shorten it
 pub var beat_ms: i64 = 90_000; // of a provider whose streams are never silent (table.Entry.beats); tests shorten it
 const longest_wait = 120; // seconds; a limit for hours is told, not waited for
 
@@ -252,6 +251,7 @@ pub const Conn = struct {
         defer ar.deinit();
         const a = ar.allocator();
         said.* = .{};
+        if (sink.waits) |w| w(sink.ctx, c.speaker());
         try c.passes(a, .{ .ctx = sink.ctx, .f = sink.stop }, said);
         try c.fits(a, convo, o.tools.len, sink, .{ .ctx = sink.ctx, .f = sink.stop }, said);
         const stop: wire.Stop = .{ .ctx = sink.ctx, .f = sink.stop };
@@ -284,15 +284,13 @@ pub const Conn = struct {
             r.g.ratio = &c.ratio;
             r.g.raw = c.entry.format == .chat; // (as far as one can tell: some send a summary here, too)
             const sent: Sent = .{ .a = a, .want = &want };
-            var silence: Silence = .{ .c = c, .sink = sink, .t0 = wire.ms(c.io) };
-            r.heard = &silence.over;
             const res = c.wire.go(a, .{
                 .url = try std.mem.concat(a, u8, &.{ c.entry.url, switch (c.entry.format) {
                     inline else => |f| Form(f).path,
                 } }),
                 .headers = try headers(a, &c.entry, key),
                 .fill = .{ .ctx = &sent, .f = Sent.fill },
-                .stop = .{ .ctx = &silence, .f = Silence.stop },
+                .stop = stop,
                 .beat_ms = if (c.entry.beats) beat_ms else 0,
                 .quiet_ms = if (c.entry.beats) 300_000 else 600_000,
                 .far = c.distant(),
@@ -304,7 +302,7 @@ pub const Conn = struct {
                     f = try fault_zig.of(a, r.h.status, r.all.items, .{ .wait_s = r.h.retry_s, .again = r.h.again });
                 } else if (r.g.fault) |x| {
                     f = x;
-                } else if (r.g.done) return c.whole(gpa, &r, t0, false);
+                } else if (r.g.done) return c.whole(gpa, &r, t0, false) else if (!r.streamed and fault_zig.page(r.all.items) != null) f = try fault_zig.of(a, 200, r.all.items, .{});
             } else |e| switch (e) {
                 error.Interrupted => return c.whole(gpa, &r, t0, true),
                 error.BrokenOff, error.Unreachable, error.Timeout => f = r.g.fault orelse .{ .kind = if (r.g.begun()) .unended else .line, .final = e == error.Timeout and !r.g.begun() },
@@ -416,12 +414,15 @@ pub const Conn = struct {
         return out.toOwnedSlice(gpa);
     }
 
-    /// Seconds, told in the live line, until the user breaks in.
+    /// Seconds, counted down in the live line, until the user breaks in.
     fn wait(c: *const Conn, a: Allocator, sink: turn.Sink, why: []const u8, s: u64) !void {
-        if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "{s} {s}. Trying again in {d} s", .{ c.speaker(), why, s }));
         const end = wire.ms(c.io) + @as(i64, @intCast(s)) * pause_ms;
+        var said: i64 = 0;
         while (wire.ms(c.io) < end) {
             if (sink.stop(sink.ctx)) return error.Interrupted;
+            const left = if (said == 0) @as(i64, @intCast(s)) else @divTrunc(end - wire.ms(c.io) + pause_ms - 1, pause_ms);
+            if (left != said) if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "{s} {s}. Trying again in {d} s", .{ c.speaker(), why, left }));
+            said = left;
             std.Io.sleep(c.io, .fromMilliseconds(@min(50, @max(1, end - wire.ms(c.io)))), .awake) catch return error.Interrupted;
         }
         if (sink.waits) |f| f(sink.ctx, c.speaker());
@@ -442,7 +443,9 @@ pub const Conn = struct {
         const clean = try hold.clean(a, own_words);
         const short = @import("../chat/text.zig").completePrefix(clean[0..@min(clean.len, 300)]);
         const speaks = if (f.from.len > 0) f.from else who;
-        if (short.len > 0) {
+        if (f.kind == .page) {
+            if (short.len > 0) said.m = Said.put(&said.own, "The page is called \"{s}\".", .{short});
+        } else if (short.len > 0) {
             said.m = Said.put(&said.own, "{s} says: {s}{s}", .{ speaks, short, if (short.len < clean.len) "..." else "" });
         } else if (f.word.len > 0 and f.kind != .refused) {
             said.m = Said.put(&said.own, "{s} calls it \"{s}\".", .{ speaks, f.word });
@@ -474,6 +477,11 @@ pub const Conn = struct {
             .input => return said.set(.input, "{s} does not take something in this request. /model picks another model.", .{who}),
             .line => return said.set(.line, "{s} does not answer{s}{s}{s}", .{ who, if (c.entry.sign_in == .address) "" else " at ", if (c.entry.sign_in == .address) "" else table.host(c.entry.url), if (!c.distant()) ". Is it running?" else if (f.final) ". Is there a network? /retry asks again." else ", for five minutes now. Is there a network? /retry goes on." }),
             .unended => return if (begun) said.set(.unended, "The answer broke off in the middle{s}: it is not finished. /retry asks again.", .{try times(a, asked)}) else said.set(.unended, "{s} sent no answer{s}. /retry asks again.", .{ who, try times(a, asked) }),
+            .page => {
+                const change = if (c.entry.sign_in == .address) " /providers changes the address." else "";
+                if (f.status >= 300 and f.status < 400) return said.set(.page, "{s} sends Zinc to another address, where it does not go with your chat and key. A network that wants you to sign in does the same. /retry asks again.{s}", .{ table.host(c.entry.url), change });
+                return said.set(.page, "A web page came back instead of an answer from {s}: from a proxy, a firewall or the sign-in of this network. Open a page in your browser to see it, then /retry.{s}", .{ who, change });
+            },
             .unknown => {
                 if (f.status == 0) return said.set(.unknown, "{s} sent an error that Zinc does not know. /retry asks again.", .{who});
                 return said.set(.unknown, "{s} sent an error that Zinc does not know ({d}). /retry asks again.", .{ who, f.status });
@@ -549,25 +557,8 @@ const Sent = struct {
 };
 
 /// The answer to one request on its way through its format.
-/// A reply of which nothing comes: after some seconds the user reads who is waited for. It looks
-/// where the request looks for the user's Esc.
-const Silence = struct {
-    c: *const Conn,
-    sink: turn.Sink,
-    t0: i64,
-    over: std.atomic.Value(bool) = .init(false),
-    told: std.atomic.Value(bool) = .init(false),
-
-    fn stop(ctx: *anyopaque) bool {
-        const s: *Silence = @ptrCast(@alignCast(ctx));
-        if (s.sink.waits) |f| if (!s.over.load(.acquire) and wire.ms(s.c.io) - s.t0 > silent_ms and !s.told.swap(true, .acq_rel)) f(s.sink.ctx, s.c.speaker());
-        return s.sink.stop(s.sink.ctx);
-    }
-};
-
 const Run = struct {
     a: Allocator,
-    heard: ?*std.atomic.Value(bool) = null,
     io: std.Io,
     g: Got,
     ev: std.heap.ArenaAllocator = undefined, // one event's
@@ -601,7 +592,6 @@ const Run = struct {
 
     pub fn event(r: *Run, d: []const u8) !bool {
         r.streamed = true;
-        if (r.heard) |x| x.store(true, .release);
         defer _ = r.ev.reset(.retain_capacity);
         const end = switch (r.read) {
             inline else => |*x| try x.event(&r.g, d),
@@ -620,6 +610,7 @@ test {
     _ = @import("../../sys/json_deep.zig");
     _ = @import("keys.zig");
     _ = @import("store.zig");
+    _ = @import("shared.zig");
     _ = @import("oauth.zig");
     _ = @import("openrouter.zig");
     _ = @import("chatgpt.zig");

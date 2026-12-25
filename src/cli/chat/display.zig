@@ -653,10 +653,14 @@ pub const Display = struct {
         const off = !d.on;
         const step = d.st.step;
         const since = d.st.since;
+        const who = d.st.who;
+        const who_n = d.st.who_n;
         d.lock.unlock(d.io);
         if (off) try d.startLive(); // the terminal's own tool, after the reply that called it
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        d.st.who = who;
+        d.st.who_n = who_n;
         d.st.step = step; // (a command that asked for something and goes on is the same step)
         d.st.since = since;
         const does = "Run ";
@@ -1108,6 +1112,7 @@ pub const Display = struct {
         if (!d.color) return;
         d.stopLive(); // one that nobody ended (a command of the user's, /compact) would never end by itself
         d.st = .{};
+            d.st.hear();
         d.st.ctx_used = d.ctx_used;
         d.st.ctx_limit = d.ctx_limit;
         d.t0 = std.Io.Timestamp.now(d.io, .awake);
@@ -1127,6 +1132,9 @@ pub const Display = struct {
         if (!d.docked) try d.settle();
         try d.out.flush();
     }
+        d.lock.lockUncancelable(d.io);
+        d.st.heard = 0; // (nobody is waited for any more)
+        d.lock.unlock(d.io);
 
     /// Free the kept last tool call (Ctrl+O copy).
     pub fn deinit(d: *Display) void {
@@ -1224,6 +1232,7 @@ pub const Display = struct {
 
     fn onWaits(ctx: *anyopaque, who: []const u8) void {
         const d = cast(ctx);
+        d.st.hear();
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         if (d.st.phase != .prompt and d.st.phase != .tool) return;
@@ -1258,6 +1267,8 @@ pub const Display = struct {
     fn onWrote(ctx: *anyopaque, tokens: usize) void {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
+        d.st.theirs = true;
+        d.st.hear();
         defer d.lock.unlock(d.io);
         d.chunks = tokens;
     }
@@ -1265,6 +1276,7 @@ pub const Display = struct {
     fn onThinking(ctx: *anyopaque, bytes: []const u8) !void {
         const d = cast(ctx);
         if (d.think == .none) {
+        d.st.hear();
             d.think_start = std.Io.Timestamp.now(d.io, .awake);
             d.think = if (d.show_thinking) .shown else .live;
             if (d.think == .shown) {
@@ -1291,6 +1303,7 @@ pub const Display = struct {
         d.st.addThinking(bytes);
     }
 
+        d.st.hear();
     fn onText(ctx: *anyopaque, bytes: []const u8) !void {
         const d = cast(ctx);
         var b = bytes;
@@ -1310,6 +1323,7 @@ pub const Display = struct {
             try d.gap(.text);
             if (d.md.any) d.md = d.renderer(); // (steps came in between)
             d.open = true;
+            d.st.hear();
         }
         d.fit();
         try d.md.feed(b);

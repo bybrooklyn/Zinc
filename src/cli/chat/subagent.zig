@@ -303,6 +303,7 @@ const Quiet = struct {
             .wrote = wrote,
             .writing = if (q.own != null) writing else null,
             .progress = if (q.own != null) progress else null,
+            .waits = if (q.own != null) waits else null,
             .tool_all = if (q.own != null) all else null,
             .stop = stop,
             .tool_start = start,
@@ -343,6 +344,10 @@ const Quiet = struct {
     fn progress(ctx: *anyopaque, n: usize, whole: usize) void {
         const o = &of(ctx).own.?;
         o.progress.?(o.ctx, n, whole);
+    }
+    fn waits(ctx: *anyopaque, name_: []const u8) void {
+        const o = &of(ctx).own.?;
+        if (o.waits) |f| f(o.ctx, name_);
     }
     fn all(ctx: *anyopaque, s: []const u8) anyerror!void {
         const o = &of(ctx).own.?;

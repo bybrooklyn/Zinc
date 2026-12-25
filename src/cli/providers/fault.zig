@@ -18,6 +18,7 @@ pub const Kind = enum {
     input, // something in the request that it does not take
     line, // no answer, or the connection broke
     unended, // the reply stopped without its end
+    page, // no provider's answer at all: a web page, or the way to another address
     unknown,
 
     /// Asked again by itself: only where the same request can go well the next time.
@@ -90,8 +91,31 @@ const sayings = [_]struct { Kind, []const []const u8 }{
 /// An error's body, in any of the forms they come in. `status` 0: it stood inside of an answer.
 pub fn of(a: Allocator, status: u16, body: []const u8, head: Head) Allocator.Error!Fault {
     var r: Read = .{ .a = a, .f = .{ .status = status, .wait_s = head.wait_s, .final = head.again == false } };
+    if (page(body)) |t| switch (status) { // (413 and 5xx say what it is also with a page; a proxy uses the others)
+        0, 200, 401, 403, 404, 405, 407, 451, 511 => {
+            r.f.kind = .page;
+            r.f.say = t;
+            return r.f;
+        },
+        else => {},
+    };
+    if (status >= 300 and status < 400) {
+        r.f.kind = .page;
+        return r.f;
+    }
     if (!deep.tooDeep(body)) if (std.json.parseFromSliceLeaky(std.json.Value, a, body, .{})) |v| try r.value(v) else |_| {};
     return r.done();
+}
+
+/// The title of a web page; null: it is none.
+pub fn page(body: []const u8) ?[]const u8 {
+    const s = std.mem.trimStart(u8, body, " \t\r\n\xef\xbb\xbf");
+    for ([_][]const u8{ "<!doctype", "<html", "<head", "<body" }) |x| {
+        if (std.ascii.startsWithIgnoreCase(s, x)) break;
+    } else return null;
+    const at = std.ascii.findIgnoreCase(s, "<title") orelse return "";
+    const from = (std.mem.indexOfScalarPos(u8, s, at, '>') orelse return "") + 1;
+    return std.mem.trim(u8, s[from .. std.mem.indexOfScalarPos(u8, s, from, '<') orelse return ""], " \t\r\n");
 }
 
 /// A reply's last word that is no good end ("content_filter"). Null: nothing is wrong.
@@ -298,6 +322,10 @@ test "fault: what the providers send, each for what it is" {
         .{ .unknown, 418, "{\"error\":{\"message\":\"I am a teapot\",\"type\":\"teapot\"}}", "I am a teapot" },
         .{ .unknown, 0, "{\"error\":\"boom\"}", "boom" },
         .{ .unknown, 400, "<html>", "" },
+        .{ .page, 403, "\n<!DOCTYPE html><html><head><title lang=en>\n Access blocked </title></head><body>Ask IT</body></html>", "Access blocked" },
+        .{ .page, 0, "<html><body>hi</body></html>", "" },
+        .{ .page, 302, "", "" },
+        .{ .long, 413, "<html><head><title>413</title></head></html>", "" },
         .{ .busy, 502, "<html>", "" },
     }) |x| {
         const f = try of(a, x[1], x[2], .{});
