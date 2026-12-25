@@ -695,7 +695,7 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
         bp: bpx.Layer,
         b: *const Batch,
         e_lo: usize,
-        ids: ?[]const u16,
+        ids: ?[]const u16, // in place of e_lo..: these experts, in this order
         pf: bool,
         fn work(p: *anyopaque, i: usize) void {
             const j: *@This() = @ptrCast(@alignCast(p));
@@ -724,9 +724,12 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
             }
         }
     };
-    var job: Job = .{ .c = c, .bp = bp, .b = b, .e_lo = e_lo, .ids = ids, .pf = b.prefill };
+    var buf: [1024]u16 = undefined;
+    const order = ids orelse if (b.prefill and e_lo == 0 and e_hi == bp.gu.len) @import("xtier.zig").inOrder(bp, b.start, &buf) else null;
+    const n_jobs = if (order) |o| o.len else e_hi - e_lo;
+    var job: Job = .{ .c = c, .bp = bp, .b = b, .e_lo = e_lo, .ids = order, .pf = b.prefill };
     const split = ids == null and (if (st.pool) |pl| bpSplit(c, pl, bp, b, n, e_lo, e_hi) else false);
-    if (!split) if (st.pool) |pl| pl.run(e_hi - e_lo, &job, Job.work) else for (0..e_hi - e_lo) |i| Job.work(&job, i);
+    if (!split) if (st.pool) |pl| pl.run(n_jobs, &job, Job.work) else for (0..n_jobs) |i| Job.work(&job, i);
     per.out = out_ orelse return; // the caller sums slot_y
     var mine: [1024]bool = undefined;
     if (ids) |d| {
