@@ -414,6 +414,11 @@ pub const Project = struct {
             if (std.mem.startsWith(u8, b, bom) and !std.mem.startsWith(u8, text, bom)) text = try std.mem.concat(a, u8, &.{ bom, text });
             if (std.mem.eql(u8, b, text)) return no(fail(a, "{s} already holds this text.", .{rel}));
         }
+        // cmd loses its place in a batch file (goto, call :x) whose lines end with LF alone
+        if (before == null and !edit.dos(text)) for ([_][]const u8{ ".bat", ".cmd" }) |e| if (std.ascii.endsWithIgnoreCase(rel, e)) {
+            text = try edit.endings(a, text, true);
+            kept = ", with CRLF line ends as cmd needs them";
+        };
         const lines = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
         return p.planned(a, rel, at, before, text, try std.fmt.allocPrint(a, "{s} {s}, {d} line{s}{s}.", .{ if (before == null) "Created" else "Wrote", rel, lines, if (lines == 1) "" else "s", kept }));
     }
@@ -527,6 +532,7 @@ fn refuse(a: Allocator, path: []const u8, e: anyerror) !Result {
         error.TooLarge => fail(a, "{s} is larger than 16 MB, too much for the file tools. Use a command on it: {s}.", .{ path, if (win) "Select-String, or Get-Content with -Tail" else "grep, tail, or sed -n '100,200p'" }),
         error.NotDir => fail(a, "{s}: a part of this path is a file, not a folder.", .{path}),
         error.SymLinkLoop => fail(a, "{s} is a link that leads in a circle.", .{path}),
+        error.FileBusy => fail(a, "{s}: another program holds it (an editor, a virus scanner, a sync), for some seconds already. Try once more, then ask the user to close it.", .{path}), // (Windows; std has tried for 4 s)
         error.NoSpaceLeft, error.DiskQuota => fail(a, "{s}: the drive is full. Nothing was changed.", .{path}),
         error.PathAlreadyExists => fail(a, "{s} changed meanwhile: read it again.", .{path}),
         error.Torn => fail(a, "{s}: writing it failed half way, and so did putting the old text back. Tell the user: /undo has the old text.", .{path}),
