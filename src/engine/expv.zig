@@ -1,8 +1,10 @@
-//! @exp of many f32 at once, bit for bit the scalar one of compiler_rt (musl's expf): on a Mac each
-//! @exp was a call, 650,000 of them a token in the hyper connections. Where the C library brings its
-//! own expf, the bits would be others: there `same` is false and all of it stays scalar.
+//! @exp of many f32 at once, bit for bit the scalar one of compiler_rt (musl's expf): each @exp is a
+//! call, and half a million of them a token are the gates of the hyper connections and of the GDN.
+//! Where @exp is another library's, the bits would be others: there `same` is false and all of it
+//! stays scalar.
 const std = @import("std");
 const builtin = @import("builtin");
+const math = @import("math.zig");
 
 pub const n = 8;
 pub const V = @Vector(n, f32);
@@ -10,7 +12,7 @@ const U = @Vector(n, u32);
 const I = @Vector(n, i32);
 
 /// Whether @exp is compiler_rt's here.
-pub const same = builtin.os.tag.isDarwin();
+pub const same = builtin.os.tag.isDarwin() or builtin.os.tag == .linux;
 
 inline fn all(x: f32) V {
     return @splat(x);
@@ -55,6 +57,25 @@ pub fn exp(x: V) V {
 /// math.sigmoid.
 pub inline fn sigmoid(x: V) V {
     return all(1) / (all(1) + exp(-x));
+}
+
+/// x[i] = math.sigmoid(x[i])
+pub fn sigmoidAll(x: []f32) void {
+    var i: usize = 0;
+    if (same) while (i + n <= x.len) : (i += n) {
+        x[i..][0..n].* = sigmoid(x[i..][0..n].*);
+    };
+    for (x[i..]) |*v| v.* = math.sigmoid(v.*);
+}
+
+/// x[i] = math.silu(x[i])
+pub fn siluAll(x: []f32) void {
+    var i: usize = 0;
+    if (same) while (i + n <= x.len) : (i += n) {
+        const v: V = x[i..][0..n].*;
+        x[i..][0..n].* = v * sigmoid(v);
+    };
+    for (x[i..]) |*v| v.* = math.silu(v.*);
 }
 
 /// s[i] = @exp(s[i] - max)
@@ -106,4 +127,12 @@ test "expv: what is too large, too small or no number goes the scalar way" {
     for (&want) |*v| v.* = @exp(v.* - 3);
     expSub(&s, 3);
     try std.testing.expectEqualSlices(f32, &want, &s);
+    var a = s;
+    var b = s;
+    sigmoidAll(&a);
+    siluAll(&b);
+    for (s, a, b) |v, g, l| {
+        try std.testing.expectEqual(math.sigmoid(v), g);
+        try std.testing.expectEqual(math.silu(v), l);
+    }
 }
