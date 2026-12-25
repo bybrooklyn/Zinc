@@ -52,6 +52,7 @@ pub const Facts = extern struct {
     }
     /// Memory that counts and what is free of it (vulkan_facts.c count_mem).
     pub fn memory(f: *const Facts) struct { free: u64, total: u64 } {
+        if (comptime @import("hal.zig").metal) return .{ .free = 0, .total = 0 }; // (no Vulkan in that program)
         var free: u64 = 0;
         var total: u64 = 0;
         zinc_vk_count(f, &free, &total);
