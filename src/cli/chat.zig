@@ -49,7 +49,7 @@ pub const usage_text =
     \\
     \\with -p
     \\  --output-format text|json|stream-json   the answer, one JSON object, or an event a line
-    \\  --allowed-tools a,b                     only these tools, without a question; the sandbox stays
+    \\  --allowed-tools a,b                     only these tools, without a question; commands stay in the project
     \\  --no-tools   --cwd DIR                  without any; in another folder
     \\  --timeout SEC   --max-turns N           an end after so long, or so many steps
     \\  The exit code is 0 when it answered. What nobody could allow is named at the end.
@@ -711,10 +711,11 @@ pub const Ctx = struct {
             k.allow_file = try std.fmt.allocPrint(x.arena, "{s}/{s}/allowed.json", .{ x.home, config.dataDirName(x.io, x.home) });
             // commands only in the sandbox; their HOME (build caches) is kept beside zn's own data
             const why = @import("../tools/shell.zig").check(x.gpa, x.io);
-            if (why) |w| k.no_run = if (@import("builtin").os.tag != .linux) w else try std.fmt.allocPrint(x.arena, "Commands are off: their sandbox does not work here ({s}). `zn doctor` says what to do", .{w});
+            if (why) |w| k.no_run = if (@import("builtin").os.tag != .linux) w else try std.fmt.allocPrint(x.arena, "Commands are off: they cannot be kept to the project here ({s}). `zn doctor` says what to do", .{w});
             if (why == null) {
                 const dir = try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) });
                 k.cache = try std.fmt.allocPrint(x.arena, "{s}/run-home", .{dir});
+                k.own_dirs = try x.arena.dupe([]const u8, &.{ try std.fmt.allocPrint(x.arena, "{s}/run-tmp", .{dir}), k.cache.? });
                 k.tmp = try coder_zig.ownTmp(x.arena, x.io, try std.fmt.allocPrint(x.arena, "{s}/run-tmp", .{dir}));
                 const jobs = try x.arena.create(@import("../tools/jobs.zig").Jobs);
                 jobs.* = .{ .gpa = x.gpa, .io = x.io };

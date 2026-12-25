@@ -64,6 +64,7 @@ const Next = struct {
         n.c = Chat.init(t.allocator, io, .{ .remote = &n.r }, &n.out.writer, false);
         n.c.useProject(&g.k, "RULES");
         n.c.store = st;
+        n.c.disp.ask = g.c.disp.ask; // (the same person sits there)
         try saved.resumeFrom(&n.c, id);
         try n.c.setSystemText("");
     }

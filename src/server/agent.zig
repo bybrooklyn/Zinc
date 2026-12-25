@@ -130,6 +130,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     var root = root_v.object;
     // (zn chat says when web text, somebody's tool or a private file came into the chat earlier)
     o.foreign = req.foreign or (if (root.get("zinc_foreign_text")) |v| v == .bool and v.bool else false);
+    if (root.get("zinc_pages_free")) |v| o.pages_free = v == .bool and v.bool;
     o.said = try prefetch.said(a, &root, req.msgs);
     const conv = if (req.conversation.len > 0) req.conversation else try freshId(a, cfg.io);
     var env: loop.Env = .{ .tok = tok, .gen = undefined, .reg = rt.tools(), .tenv = &rt.env, .mode = tools.settings.get().mode, .max_steps = rt.max_steps, .parallel = req.mode == .harness, .doom_guard = turn_mode.features(.{ .mode = req.mode }).doom_guard, .harness = turn_mode.features(.{ .mode = req.mode }).harness };
