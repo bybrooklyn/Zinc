@@ -20,14 +20,14 @@ pub fn filter(a: std.mem.Allocator, json: []const u8) ![]Inst {
     var out: std.ArrayList(Inst) = .empty;
     var it = all.object.iterator();
     while (it.next()) |e| {
-        const url = e.key_ptr.*;
+        const url = std.mem.trimEnd(u8, e.key_ptr.*, "/"); // ("https:///" has no host)
         const i = e.value_ptr.*;
         if (i != .object or !std.mem.startsWith(u8, url, "https://")) continue;
         if (!std.mem.eql(u8, str(i, "network_type"), "normal")) continue;
         if (i.object.get("error")) |x| if (x != .null) continue;
         if (num(get(get(get(i, "timing"), "search"), "success_percentage")) < 90) continue;
         if (num(get(get(i, "uptime"), "uptimeWeek")) < 95) continue;
-        try out.append(a, .{ .url = try a.dupe(u8, std.mem.trimEnd(u8, url, "/")) });
+        try out.append(a, .{ .url = try a.dupe(u8, url) });
     }
     return out.items;
 }
@@ -121,4 +121,12 @@ test "searx.space's list kept to healthy clear-web instances; the cache rests re
     const back = load(a, std.testing.io, path);
     try std.testing.expectEqual(@as(i64, 1000), back.fetched);
     try std.testing.expectEqual(5000 + day_s, back.instances[0].bad_until);
+}
+
+test "an instance without a host is left out" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const ok = "{\"network_type\":\"normal\",\"timing\":{\"search\":{\"success_percentage\":100}},\"uptime\":{\"uptimeWeek\":99}}";
+    const l = try filter(ar.allocator(), "{\"instances\":{\"https:///\":" ++ ok ++ ",\"https://s.example/\":" ++ ok ++ "}}");
+    try std.testing.expect(l.len == 1 and std.mem.eql(u8, l[0].url, "https://s.example"));
 }
