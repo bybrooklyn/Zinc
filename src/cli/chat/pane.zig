@@ -131,7 +131,7 @@ test "pane: a subagent's work is drawn as the chat's, and shows in its place" {
     const got = Live.strip(&b, p.sheet.scr.b.items);
     errdefer std.debug.print("{s}\n", .{got});
     var at: usize = 0;
-    for ([_][]const u8{ "› Look at a.zig.\n  Report every problem.\n", "\n● I read it first.\n  Read a.zig\n", "● Changed a.zig   +1 -1\n", "two", "\n\n  no answer   The model stopped.\n", "\n  31s\n" }) |t| at = (std.mem.indexOfPos(u8, got, at, t) orelse return error.TestUnexpectedResult) + t.len;
+    for ([_][]const u8{ "› Look at a.zig.\n  Report every problem.\n", "\n● I read it first.\n  Read 1 file\n", "● Changed a.zig   +1 -1\n", "two", "\n\n  no answer   The model stopped.\n", "\n  31s\n" }) |t| at = (std.mem.indexOfPos(u8, got, at, t) orelse return error.TestUnexpectedResult) + t.len;
     // in the chat's place, and the chat again; what comes meanwhile is in both
     const T = struct {
         fn shows(k: *Dock, t: []const u8) bool {

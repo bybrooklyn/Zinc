@@ -199,7 +199,7 @@ test "skills: the model loads one, then reads and runs what is in its folder, an
     // read-only for the file tools and the script alike
     try testing.expectEqualStrings("the notes\n", try p.tmp.dir.readFileAlloc(io, "home/dev/count/notes.md", a, .limited(100)));
     try testing.expectEqualStrings("echo counted; echo x >> \"$0\"", try p.tmp.dir.readFileAlloc(io, "home/dev/count/c.sh", a, .limited(100)));
-    try rig.has(g.out.written(), "Loaded the skill count, read 2 files, ran ");
+    try rig.has(g.out.written(), "Read 5 files, loaded 3 skills, tried 1 change, ");
     // another chat has not seen it
     _ = try g.c.run(.clear);
     try testing.expect(!g.c.skills.open[g.c.skills.find("count").?]);

@@ -18,7 +18,7 @@ test "find: the model searches without being asked, and /find shows file:line ro
     try g.c.send("where is two");
     try t.has(g.s.seen.items[1], "a.txt\\n2: two\\n");
     try testing.expect(std.mem.indexOf(u8, g.s.seen.items[1], "b.md") == null);
-    try t.has(g.out.written(), "Searched for tw.\n");
+    try t.has(g.out.written(), "Searched 1 time\n");
     _ = try g.c.run(.{ .find = "TWO" });
     try testing.expect(std.mem.indexOf(u8, g.out.written(), "a.txt:2") == null); // a capital: case counts
     _ = try g.c.run(.{ .find = "two" });

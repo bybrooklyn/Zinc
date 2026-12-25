@@ -44,7 +44,7 @@ pub fn step(a: Allocator, call: []const u8, sum: []const u8, show: []const u8, o
             break :blk std.mem.concat(a, u8, &.{ "runs ", command(if (outside) d.name[0 .. d.name.len - out.len] else d.name), if (outside) out else "" });
         },
         .started => std.mem.concat(a, u8, &.{ "starts ", command(d.name), " in the background" }),
-        .sent, .other => line(a, d.line),
+        else => line(a, d.line),
     };
 }
 
