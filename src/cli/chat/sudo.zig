@@ -361,6 +361,7 @@ pub const Run = struct {
         const kill = find(r.a, l.io, "kill") catch null orelse return;
         const pid = std.fmt.allocPrint(r.a, "{d}", .{p.pid}) catch return;
         _ = l.quiet(&.{ "-n", kill, if (p.hurt == 1) "-INT" else "-TERM", pid }, false);
+        _ = l.quiet(&.{ "-n", kill, "-CONT", pid }, false); // (one that wanted a key of our terminal stands still)
     }
 
     pub fn decide(r: *Run, q: door_zig.Request) !void {
