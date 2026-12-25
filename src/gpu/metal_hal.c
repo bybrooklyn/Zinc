@@ -25,7 +25,8 @@ static id (*cls_)(const char *);
 static void *(*pool_push)(void);
 static void (*pool_pop)(void *);
 
-#define S(n) sel_(n)
+/* a call site looks its selector up once (a launch makes about twenty calls) */
+#define S(n) ({ static SEL s_; if (!s_) s_ = sel_(n); s_; })
 #define M0(R, o, n) ((R(*)(id, SEL))msg)((id)(o), S(n))
 #define M1(R, o, n, T1, a) ((R(*)(id, SEL, T1))msg)((id)(o), S(n), a)
 #define M2(R, o, n, T1, a, T2, b) ((R(*)(id, SEL, T1, T2))msg)((id)(o), S(n), a, b)
@@ -33,8 +34,8 @@ static void (*pool_pop)(void *);
 #define M4(R, o, n, T1, a, T2, b, T3, c, T4, d) ((R(*)(id, SEL, T1, T2, T3, T4))msg)((id)(o), S(n), a, b, c, d)
 #define M5(R, o, n, T1, a, T2, b, T3, c, T4, d, T5, e) ((R(*)(id, SEL, T1, T2, T3, T4, T5))msg)((id)(o), S(n), a, b, c, d, e)
 
-static id dev;
-static NSUInteger max_buf;
+static id dev, zero_buf; /* zero_buf: bound for a null pointer (the kernel knows from NULLS, common.metal) */
+static NSUInteger max_buf, max_smem;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 
 static id nsstr(const char *s) { return M1(id, cls_("NSString"), "stringWithUTF8String:", const char *, s); }
@@ -86,8 +87,9 @@ static void drop_where(uintptr_t key, bool by_tag) {
 }
 
 /* ---- streams ---- */
-typedef struct { id q, cb, enc, last; int n; } Stream;
-static Stream *def;
+enum { IN_FLIGHT = 32 }; /* command buffers sent and not looked at yet (a queue takes 64) */
+typedef struct Stream { id q, cb, enc, last, sent[IN_FLIGHT]; int n, n_sent; bool failed; struct Stream *next; } Stream;
+static Stream *def, *streams;
 
 static Stream *st(void *s) { return s ? (Stream *)s : def; }
 
@@ -99,13 +101,36 @@ static void end_enc(Stream *s) {
     }
 }
 
+static bool wait_cb(id cb) {
+    if (!cb) return true;
+    M0(void, cb, "waitUntilCompleted");
+    if (M0(NSUInteger, cb, "status") == 5) { /* MTLCommandBufferStatusError */
+        say_err("command buffer failed", M0(id, cb, "error"));
+        return false;
+    }
+    return true;
+}
+
+/* wait for the k oldest sent: one that failed (out of memory, a timeout) fails the next sync,
+ * even when the ones after it ran */
+static void reap(Stream *s, int k) {
+    for (int i = 0; i < k; i++) {
+        if (!wait_cb(s->sent[i])) s->failed = true;
+        M0(void, s->sent[i], "release");
+    }
+    s->n_sent -= k;
+    memmove(s->sent, s->sent + k, (size_t)s->n_sent * sizeof *s->sent);
+}
+
 /* commit the open command buffer (no wait); it becomes s->last */
 static void flush(Stream *s) {
     end_enc(s);
     if (!s->cb) return;
     M0(void, s->cb, "commit");
+    if (s->n_sent == IN_FLIGHT) reap(s, IN_FLIGHT / 2);
+    s->sent[s->n_sent++] = s->cb;
     if (s->last) M0(void, s->last, "release");
-    s->last = s->cb, s->cb = 0, s->n = 0;
+    s->last = M0(id, s->cb, "retain"), s->cb = 0, s->n = 0;
 }
 
 static id open_cb(Stream *s) {
@@ -126,21 +151,14 @@ static id compute(Stream *s) {
     return s->enc;
 }
 
-static bool wait_cb(id cb) {
-    if (!cb) return true;
-    M0(void, cb, "waitUntilCompleted");
-    if (M0(NSUInteger, cb, "status") == 5) { /* MTLCommandBufferStatusError */
-        say_err("command buffer failed", M0(id, cb, "error"));
-        return false;
-    }
-    return true;
-}
-
 bool zinc_mtl_stream_sync(void *sp) {
     if (!dev) return false;
     Stream *s = st(sp);
     flush(s);
-    return wait_cb(s->last);
+    reap(s, s->n_sent);
+    bool ok = !s->failed;
+    s->failed = false;
+    return ok;
 }
 
 void *zinc_mtl_stream_create(void) {
@@ -149,6 +167,9 @@ void *zinc_mtl_stream_create(void) {
     if (!s) return 0;
     s->q = M0(id, dev, "newCommandQueue");
     if (!s->q) return free(s), (void *)0;
+    pthread_mutex_lock(&mu);
+    s->next = streams, streams = s;
+    pthread_mutex_unlock(&mu);
     return s;
 }
 
@@ -156,6 +177,13 @@ void zinc_mtl_stream_destroy(void *sp) {
     Stream *s = sp;
     if (!s || s == def) return;
     zinc_mtl_stream_sync(s);
+    pthread_mutex_lock(&mu);
+    for (Stream **p = &streams; *p; p = &(*p)->next)
+        if (*p == s) {
+            *p = s->next;
+            break;
+        }
+    pthread_mutex_unlock(&mu);
     if (s->last) M0(void, s->last, "release");
     M0(void, s->q, "release");
     free(s);
@@ -179,6 +207,8 @@ bool zinc_mtl_init(int ordinal) {
     dev = create();
     if (!dev) return false;
     max_buf = M0(NSUInteger, dev, "maxBufferLength");
+    max_smem = M0(NSUInteger, dev, "maxThreadgroupMemoryLength");
+    zero_buf = M2(id, dev, "newBufferWithLength:options:", NSUInteger, 256, NSUInteger, 0);
     def = zinc_mtl_stream_create();
     return true;
 }
@@ -297,6 +327,9 @@ bool zinc_mtl_host_register(void *ptr, size_t bytes) {
 void zinc_mtl_host_unregister(void *ptr) {
     pthread_mutex_lock(&mu);
     drop_where((uintptr_t)ptr, true);
+    /* a finished command buffer may still hold the memory it read (wired): let go of it (the caller synced) */
+    for (Stream *s = streams; s; s = s->next)
+        if (s->last && !s->n_sent && !s->cb) M0(void, s->last, "release"), s->last = 0;
     pthread_mutex_unlock(&mu);
 }
 
@@ -312,25 +345,50 @@ void zinc_mtl_host_ring_free(Ring *r) {
     memset(r, 0, sizeof *r);
 }
 
-/* ---- events: the command buffer that was open when recorded ---- */
-typedef struct { id cb; } Event;
-void *zinc_mtl_event_create(void) { return calloc(1, sizeof(Event)); }
+/* ---- events: the command buffer that was open when recorded. Its end is seen in a shared event the
+ * GPU writes, by polling it: waitUntilCompleted sleeps and comes back through the kernel.
+ * ZINC_METAL_WAIT=block: only that (a sleeping core leaves the GPU more of a fanless Mac's power). ---- */
+typedef struct { id cb, sev; uint64_t want; bool polled; } Event;
+void *zinc_mtl_event_create(void) {
+    Event *ev = calloc(1, sizeof *ev);
+    const char *w = getenv("ZINC_METAL_WAIT");
+    if (ev && dev && !(w && !strcmp(w, "block"))) ev->sev = M0(id, dev, "newSharedEvent");
+    return ev;
+}
 void zinc_mtl_event_destroy(void *e) {
     Event *ev = e;
     if (!ev) return;
     if (ev->cb) M0(void, ev->cb, "release");
+    if (ev->sev) M0(void, ev->sev, "release");
     free(ev);
 }
 bool zinc_mtl_event_record(void *e, void *sp) {
     if (!dev || !e) return false;
     Stream *s = st(sp);
     Event *ev = e;
+    ev->polled = s->cb && ev->sev;
+    if (ev->polled) {
+        end_enc(s);
+        M2(void, s->cb, "encodeSignalEvent:value:", id, ev->sev, uint64_t, ++ev->want);
+    }
     flush(s);
     if (ev->cb) M0(void, ev->cb, "release");
     ev->cb = s->last ? M0(id, s->last, "retain") : 0;
     return true;
 }
-bool zinc_mtl_event_sync(void *e) { return e && wait_cb(((Event *)e)->cb); }
+bool zinc_mtl_event_sync(void *e) {
+    Event *ev = e;
+    if (!ev) return false;
+    /* about 10 ms of polling, then asleep; a command buffer that failed never signals */
+    for (int i = 0; ev->polled && i < 200000; i++) {
+        if (M0(uint64_t, ev->sev, "signaledValue") >= ev->want) return true;
+        if (i % 256 == 255 && M0(NSUInteger, ev->cb, "status") >= 4) break;
+#if defined(__aarch64__)
+        __asm__ volatile("isb"); /* some 30 ns, as spin loops there do */
+#endif
+    }
+    return wait_cb(ev->cb);
+}
 bool zinc_mtl_stream_wait_event(void *s, void *e) { /* across queues: wait here */
     (void)s;
     return zinc_mtl_event_sync(e);
@@ -345,7 +403,7 @@ bool zinc_mtl_event_elapsed(void *a, void *b, float *ms) {
 /* ---- kernels: a library from MSL source; parameters read from each kernel's signature ---- */
 typedef struct { id lib; char *src; } Module;
 enum { MAXP = 24 };
-typedef struct { id pso; int n; unsigned char size[MAXP]; bool ptr[MAXP]; } Func;
+typedef struct { id pso; int n; unsigned char size[MAXP]; bool ptr[MAXP], nulls; } Func;
 
 void *zinc_mtl_load_source(const char *src) {
     if (!dev) return 0;
@@ -373,7 +431,8 @@ void zinc_mtl_unload_module(void *mp) {
     free(m);
 }
 
-/* "kernel void NAME(": each [[buffer(i)]] parameter in order; '*' a pointer, ulong 8, else 4 */
+/* "kernel void NAME(": each [[buffer(i)]] parameter in order; '*' a pointer, ulong 8, else 4.
+ * NULLS (common.metal) is no parameter of the launch: the HAL fills it. */
 static bool parse_params(const char *src, const char *name, Func *f) {
     char key[160];
     snprintf(key, sizeof key, "kernel void %s(", name);
@@ -400,6 +459,7 @@ static bool parse_params(const char *src, const char *name, Func *f) {
             f->size[f->n] = p || strstr(arg, "ulong") ? 8 : 4;
             f->n++;
         }
+        if (strstr(arg, "NULLS")) f->nulls = true;
         if (*end != ',') break;
         at = end + 1;
     }
@@ -436,18 +496,22 @@ int zinc_mtl_param_sizes(void *fp, unsigned char *sizes) {
 bool zinc_mtl_launch(void *fp, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz, unsigned smem, void *sp, void **params) {
     Func *f = fp;
     if (!dev || !f) return false;
-    if ((NSUInteger)bx * by * bz > M0(NSUInteger, f->pso, "maxTotalThreadsPerThreadgroup")) return false;
+    if ((NSUInteger)bx * by * bz > M0(NSUInteger, f->pso, "maxTotalThreadsPerThreadgroup") || smem > max_smem) return false;
     Stream *s = st(sp);
     id enc = compute(s);
     M1(void, enc, "setComputePipelineState:", id, f->pso);
+    unsigned nulls = 0;
     for (int i = 0; i < f->n; i++) {
         if (f->ptr[i]) {
             uintptr_t v = (uintptr_t) * (const DevPtr *)params[i];
-            id b = 0;
+            id b = zero_buf;
             size_t off = 0;
-            pthread_mutex_lock(&mu);
-            bool ok = v == 0 || find(v, &b, &off);
-            pthread_mutex_unlock(&mu);
+            bool ok = true;
+            if (v) {
+                pthread_mutex_lock(&mu);
+                ok = find(v, &b, &off);
+                pthread_mutex_unlock(&mu);
+            } else nulls |= 1u << i;
             if (!ok) {
                 fprintf(stderr, "zn: Metal launch: parameter %d (%#lx) is not in a GPU buffer\n", i, (unsigned long)v);
                 return false;
@@ -457,10 +521,11 @@ bool zinc_mtl_launch(void *fp, unsigned gx, unsigned gy, unsigned gz, unsigned b
             M3(void, enc, "setBytes:length:atIndex:", const void *, params[i], NSUInteger, f->size[i], NSUInteger, (NSUInteger)i);
         }
     }
+    if (f->nulls) M3(void, enc, "setBytes:length:atIndex:", const void *, &nulls, NSUInteger, 4, NSUInteger, 30);
     if (smem) M2(void, enc, "setThreadgroupMemoryLength:atIndex:", NSUInteger, (smem + 15) & ~15u, NSUInteger, 0);
     MTLSize g = { gx, gy, gz }, b = { bx, by, bz };
     M2(void, enc, "dispatchThreadgroups:threadsPerThreadgroup:", MTLSize, g, MTLSize, b);
-    if (++s->n >= 128) flush(s); /* keep the GPU fed; order holds within the queue */
+    if (++s->n >= (s->n_sent ? 128 : 24)) flush(s); /* keep the GPU fed (an idle one soon); order holds within the queue */
     return true;
 }
 #endif
