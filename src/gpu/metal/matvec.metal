@@ -181,14 +181,29 @@ kernel void k_quant_x(device const float *x [[buffer(0)]], device char *xq [[buf
     if (lane == 0) xs[g] = m / 127.f;
 }
 
+// the 16 signed bytes of v as halves, byte k of each word in b[k]. No integer conversions or
+// multiplies, which run at a fraction of the float rate: b ^ 0x80 in the low bits of the half
+// 1024.0 is 1152 + b
+static inline void mv_bytes(uint4 v, thread half4 *b) {
+    uint4 u = v ^ 0x80808080u, e = (u & 0x00FF00FFu) | 0x64006400u, o = ((u >> 8) & 0x00FF00FFu) | 0x64006400u;
+    b[0] = as_type<half4>(ushort4(e)) - half(1152);
+    b[1] = as_type<half4>(ushort4(o)) - half(1152);
+    b[2] = as_type<half4>(ushort4(e >> 16)) - half(1152);
+    b[3] = as_type<half4>(ushort4(o >> 16)) - half(1152);
+}
+
+// rows and xq at multiples of 16 bytes, cols a multiple of 64; each dot is below 2^24, so exact
 static inline float row_part_q8q8(device const uchar *w, device const char *xq, device const float *xs, size_t row, uint cols, uint t, uint n) {
-    device const char *r = (device const char *)(w + row * q8g_row_bytes(cols, 6));
+    device const uint4 *r = (device const uint4 *)(w + row * q8g_row_bytes(cols, 6)), *x = (device const uint4 *)xq;
     device const ushort *sc = (device const ushort *)(w + row * q8g_row_bytes(cols, 6) + cols);
     float acc = 0.f;
     for (uint j = t; j < cols / 16; j += n) {
-        int d = 0;
-        for (uint k = 0; k < 16; k++) d += int(r[16 * j + k]) * int(xq[16 * j + k]);
-        acc += hf(sc[j / 4]) * xs[j / 4] * float(d);
+        half4 a[4], b[4];
+        mv_bytes(r[j], a);
+        mv_bytes(x[j], b);
+        float4 d = float4(a[0]) * float4(b[0]);
+        for (uint k = 1; k < 4; k++) d = fma(float4(a[k]), float4(b[k]), d);
+        acc += hf(sc[j / 4]) * xs[j / 4] * (d.x + d.y + d.z + d.w);
     }
     return acc;
 }
