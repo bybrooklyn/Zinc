@@ -7,7 +7,7 @@
 [![Contributions welcome, AI too, DCO](https://img.shields.io/badge/contributions-welcome%2C%20AI%20too%2C%20DCO-brightgreen)](CONTRIBUTING.md)
 ![Made by queer people](assets/badges/made-by-queer-people.svg)
 
-Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. One program, written in Zig and C, for CUDA, Vulkan, HIP and Metal.
+Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. One program, written in Zig and C, for CUDA, Vulkan, HIP and Metal. So far the model has run on three NVIDIA cards and one AMD chip, and not yet with HIP or on a Mac ([what ran where](docs/27-status.md#what-ran-where)).
 
 The original model is 112 GB. Zinc's version is a 42 GB download. What every token needs stays on the GPU, the experts run on the CPU, and a 22 GB table is read from the SSD as it goes.
 
