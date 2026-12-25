@@ -72,21 +72,21 @@ pub fn plan(a: std.mem.Allocator, shards: []const []const u8, headers: []const [
     return hdr.toOwnedSlice(a);
 }
 
-/// curl one file of the base repo (or bytes `range` of it) into `dest` (argument list, no shell).
-fn curl(io: std.Io, a: std.mem.Allocator, file: []const u8, range: ?[2]u64, dest: []const u8) !void {
+/// curl one file of the base repo at `base` (or bytes `range` of it) into `dest` (argument list, no shell).
+fn curl(io: std.Io, a: std.mem.Allocator, base: []const u8, file: []const u8, range: ?[2]u64, dest: []const u8) !void {
     if (!shellSafe(file)) return error.UnsafeName;
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
-    if (!pull_cli.runCurl(io, try curlArgv(arena.allocator(), file, range, dest))) return error.DownloadFailed;
+    if (!pull_cli.runCurl(io, try curlArgv(arena.allocator(), base, file, range, dest))) return error.DownloadFailed;
 }
 
 /// The curl argv; a silent connection ends after the stall bounds instead of hanging pull.
-fn curlArgv(a: std.mem.Allocator, file: []const u8, range: ?[2]u64, dest: []const u8) ![]const []const u8 {
+fn curlArgv(a: std.mem.Allocator, base: []const u8, file: []const u8, range: ?[2]u64, dest: []const u8) ![]const []const u8 {
     if (range) |g| {
         const r = try std.fmt.allocPrint(a, "{d}-{d}", .{ g[0], g[0] + g[1] -| 1 });
-        return pull_cli.curlArgv(a, &.{ "-s", "-r", r }, base_repo, file, dest);
+        return pull_cli.curlArgvFrom(a, &.{ "-s", "-r", r }, base, file, dest);
     }
-    return pull_cli.curlArgv(a, &.{"-s"}, base_repo, file, dest);
+    return pull_cli.curlArgvFrom(a, &.{"-s"}, base, file, dest);
 }
 
 /// A range download must be exactly `want` bytes: a server that ignores the range sends 200
@@ -97,8 +97,8 @@ fn expectSize(io: std.Io, dir: std.Io.Dir, path: []const u8, want: u64) !void {
 }
 
 /// curl a byte range of `file` into `scratch` and check its length.
-fn fetchRange(io: std.Io, a: std.mem.Allocator, file: []const u8, from: u64, len: u64, scratch: []const u8) !void {
-    try curl(io, a, file, .{ from, len }, scratch);
+fn fetchRange(io: std.Io, a: std.mem.Allocator, base: []const u8, file: []const u8, from: u64, len: u64, scratch: []const u8) !void {
+    try curl(io, a, base, file, .{ from, len }, scratch);
     try expectSize(io, std.Io.Dir.cwd(), scratch, len);
 }
 
@@ -110,7 +110,8 @@ pub fn pull(io: std.Io, a: std.mem.Allocator, dest: []const u8, out: *std.Io.Wri
     const asm_path = try std.fmt.allocPrint(a, "{s}.tmp", .{dest});
     defer cwd.deleteFile(io, tmp) catch {};
     errdefer cwd.deleteFile(io, asm_path) catch {};
-    try curl(io, a, "model.safetensors.index.json", null, tmp);
+    const base = try pull_cli.pinned(io, a, base_repo); // every range from one version
+    try curl(io, a, base, "model.safetensors.index.json", null, tmp);
     const index = try cwd.readFileAlloc(io, tmp, a, .limited(64 << 20));
     const iv = try obj(try std.json.parseFromSliceLeaky(std.json.Value, a, index, .{}));
     var shard_set: std.StringArrayHashMapUnmanaged(void) = .empty;
@@ -121,12 +122,12 @@ pub fn pull(io: std.Io, a: std.mem.Allocator, dest: []const u8, out: *std.Io.Wri
     const headers = try a.alloc([]const u8, shards.len);
     const starts = try a.alloc(u64, shards.len);
     for (shards, headers, starts) |sh, *h, *st| {
-        try fetchRange(io, a, sh, 0, 8, tmp);
+        try fetchRange(io, a, base, sh, 0, 8, tmp);
         var n8: [8]u8 = undefined;
         _ = try cwd.readFile(io, tmp, &n8);
         const n = std.mem.readInt(u64, &n8, .little);
         if (n == 0 or n > 100 << 20) return error.BadHeader; // safetensors caps headers at 100 MB
-        try fetchRange(io, a, sh, 8, n, tmp);
+        try fetchRange(io, a, base, sh, 8, n, tmp);
         h.* = try cwd.readFileAlloc(io, tmp, a, .limited(@intCast(n + 1))); // exactly n: size checked above
         st.* = 8 + n;
     }
@@ -151,7 +152,7 @@ pub fn pull(io: std.Io, a: std.mem.Allocator, dest: []const u8, out: *std.Io.Wri
             try out.print("  [{d}/{d}] {s} ({d:.1} MB)\n", .{ i, pieces.items.len, p.name, @as(f64, @floatFromInt(p.len)) / 1e6 });
             try out.flush();
             if (p.len == 0) continue; // nothing to fetch (a range would be reversed)
-            try fetchRange(io, a, p.shard, p.from, p.len, tmp);
+            try fetchRange(io, a, base, p.shard, p.from, p.len, tmp);
             const src = try cwd.openFile(io, tmp, .{});
             defer src.close(io);
             var done: u64 = 0;
@@ -187,7 +188,7 @@ test "range downloads must have the exact length" {
 test "curl argv has stall bounds and a zero-length range is not reversed" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const c = try curlArgv(arena.allocator(), "f.safetensors", .{ 0, 0 }, "d");
+    const c = try curlArgv(arena.allocator(), "https://h/", "f.safetensors", .{ 0, 0 }, "d");
     var speed = false;
     var range = false;
     for (c, 0..) |x, i| {

@@ -1,5 +1,6 @@
 const std = @import("std");
 const safetensors = @import("../pack/safetensors.zig");
+const sums = @import("pull_sums.zig");
 
 pub const default_repo = @import("../config.zig").Model.repo_id;
 
@@ -60,18 +61,27 @@ fn isSafeRepo(repo: []const u8) bool {
     return true;
 }
 
-/// curl's argument list (no shell: cmd.exe would keep single quotes literally). Bounds make a
-/// silent connection end after the stall time instead of hanging; `extra` goes before the URL.
-pub fn curlArgv(a: std.mem.Allocator, extra: []const []const u8, repo: []const u8, file: []const u8, dest: []const u8) ![]const []const u8 {
-    return curlArgvFrom(a, extra, try baseUrl(a, repo), file, dest);
-}
-
 /// Where a Hugging Face repo's files are fetched from (`file` is appended).
 pub fn baseUrl(a: std.mem.Allocator, repo: []const u8) ![]u8 {
     return std.fmt.allocPrint(a, "https://huggingface.co/{s}/resolve/main/", .{repo});
 }
 
-/// curlArgv with the URL prefix given (the tests point it at a loopback server).
+/// baseUrl at the commit `main` is now: a change over there in the middle of a pull does not
+/// mix two versions.
+pub fn pinned(io: std.Io, a: std.mem.Allocator, repo: []const u8) ![]u8 {
+    const base = try baseUrl(a, repo);
+    defer a.free(base);
+    return at(a, base, (try sums.head(io, a, base, "config.json")).commit);
+}
+
+fn at(a: std.mem.Allocator, base: []const u8, commit: ?[40]u8) ![]u8 {
+    const c = commit orelse return a.dupe(u8, base);
+    return std.fmt.allocPrint(a, "{s}{s}/", .{ base[0 .. base.len - "main/".len], c });
+}
+
+/// curl's argument list for `base` + `file` (no shell: cmd.exe would keep single quotes
+/// literally). Bounds make a silent connection end after the stall time instead of hanging;
+/// `extra` goes before the URL.
 pub fn curlArgvFrom(a: std.mem.Allocator, extra: []const []const u8, base: []const u8, file: []const u8, dest: []const u8) ![]const []const u8 {
     var v: std.ArrayList([]const u8) = .empty;
     try v.appendSlice(a, &.{ "curl", "-fL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120" });
@@ -111,13 +121,14 @@ pub fn shardComplete(io: std.Io, alloc: std.mem.Allocator, path: []const u8) boo
     return true;
 }
 
-/// Download the checkpoint into `dir`. Resumable; never deletes or overwrites a complete shard.
+/// Download the checkpoint into `dir`, each shard checked against the SHA-256 Hugging Face
+/// names. Resumable; never deletes or overwrites a complete shard it did not fetch in this run.
 pub fn executePull(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, dir: []const u8, out: *std.Io.Writer) !void {
     if (!isSafeRepo(repo) or std.mem.indexOfScalar(u8, dir, '\'') != null) return error.UnsafeArgument;
 
     try out.print("zn pull: {s} -> {s}\n", .{ repo, dir });
     try out.flush();
-    const base = try baseUrl(alloc, repo);
+    const base = try pinned(io, alloc, repo);
     defer alloc.free(base);
     try pullFrom(io, alloc, base, dir, out);
 }
@@ -152,11 +163,19 @@ pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []c
         alloc.free(shards);
     }
 
+    var differ: usize = 0;
     for (shards, 0..) |sh, i| {
         const local = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, sh });
         defer alloc.free(local);
+        const want = (try sums.head(io, alloc, base, sh)).sha256; // null: the server names none
         if (shardComplete(io, alloc, local)) {
-            try out.print("  [{d}/{d}] {s}: already complete\n", .{ i + 1, shards.len, sh });
+            const good = want == null or sums.known(io, alloc, dir, sh, want.?) or try checked(io, alloc, dir, sh, local, want.?);
+            if (good) {
+                try out.print("  [{d}/{d}] {s}: already complete\n", .{ i + 1, shards.len, sh });
+            } else {
+                differ += 1;
+                try out.print("  [{d}/{d}] {s}: not the file Hugging Face has now (damaged, or another version). Nothing was deleted: remove it and run this again to fetch it\n", .{ i + 1, shards.len, sh });
+            }
             try out.flush();
             continue;
         }
@@ -177,9 +196,29 @@ pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []c
                 _ = try curl(io, alloc, base, sh, local, &.{"--progress-bar"});
             }
         }
+        if (want) |w| if (!try checked(io, alloc, dir, sh, local, w)) {
+            // damaged, or begun by an earlier run from another version: afresh, once
+            try out.print("  [{d}/{d}] {s}: the checksum is wrong, fetching it again\n", .{ i + 1, shards.len, sh });
+            try out.flush();
+            std.Io.Dir.cwd().deleteFile(io, local) catch {};
+            if (!try curl(io, alloc, base, sh, local, &.{"--progress-bar"})) return error.DownloadFailed;
+            if (!try checked(io, alloc, dir, sh, local, w)) {
+                std.Io.Dir.cwd().deleteFile(io, local) catch {}; // else the next run finds it complete
+                return error.WrongChecksum;
+            }
+        };
     }
+    if (differ > 0) return error.ShardsDiffer;
     try out.print("zn pull: done. Next: zn serve --model {s}\n", .{dir});
     try out.flush();
+}
+
+/// Hash `local` and, when it is what `want` says, note it for the next run.
+fn checked(io: std.Io, alloc: std.mem.Allocator, dir: []const u8, name: []const u8, local: []const u8, want: sums.Sum) !bool {
+    const got = try sums.ofFile(io, alloc, local);
+    if (!std.mem.eql(u8, &got, &want)) return false;
+    try sums.add(io, alloc, dir, name, want);
+    return true;
 }
 
 /// What to type for `zn pull --run` with this repo and directory (flags only when not the defaults).
@@ -245,7 +284,7 @@ test "an index with no shards, or a shard that is not .safetensors, is refused" 
 test "curl argv carries stall bounds and keeps odd paths as one argument" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const v = try curlArgv(arena.allocator(), &.{ "-C", "-" }, "a/b", "f", "C:\\my dir\\it's");
+    const v = try curlArgvFrom(arena.allocator(), &.{ "-C", "-" }, try baseUrl(arena.allocator(), "a/b"), "f", "C:\\my dir\\it's");
     var n: usize = 0;
     for (v, 0..) |x, i| {
         if (std.mem.eql(u8, x, "--speed-time")) n += 1;
@@ -272,6 +311,19 @@ test "repo ids that could break out of the shell quoting are rejected" {
     try std.testing.expect(!isSafeRepo(""));
 }
 
+test "a pull is pinned to the commit main is at" {
+    const a = std.testing.allocator;
+    const base = try baseUrl(a, "o/n");
+    defer a.free(base);
+    const p = try at(a, base, @splat('c'));
+    defer a.free(p);
+    try std.testing.expectEqualStrings("https://huggingface.co/o/n/resolve/cccccccccccccccccccccccccccccccccccccccc/", p);
+    const none = try at(a, base, null);
+    defer a.free(none);
+    try std.testing.expectEqualStrings(base, none);
+}
+
 test {
     _ = @import("pull_test.zig");
+    _ = @import("pull_sums.zig");
 }
