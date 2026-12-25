@@ -141,6 +141,8 @@ pub const Coder = struct {
     symbol: ?bool = null, // whether their tool is offered: that does not change in a chat, the prompt begins with it
     behind: Behind = .{}, // what commands in the background do to files, for /undo
     peek: shell_zig.Peek = .{}, // what the command that runs prints (display.zig)
+    own: bool = false, // Zinc's own model answers, a small one
+    looks: u32 = 0, // calls for this message that changed nothing (`enough`)
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
     outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
     sink: ?Sink = null, // of the running call
@@ -180,6 +182,22 @@ pub const Coder = struct {
         if (c.since == 0) c.since = std.Io.Clock.real.now(c.project.io).nanoseconds;
         c.again = 0;
         c.last = 0;
+        c.looks = 0;
+    }
+
+    /// Said under a result, once at the fourth and once at the eighth look for one message that changed
+    /// nothing: "my Mac is slow" had Qwen4 measure for half an hour after it knew why. "": nothing to say.
+    fn enough(c: *Coder, name: []const u8) []const u8 {
+        for ([_][]const u8{ "edit_file", "write_file" }) |n| if (std.mem.eql(u8, n, name)) {
+            c.looks = 100; // it is a task
+        };
+        if (!c.own or c.helper or c.planning or c.looks >= 100) return "";
+        c.looks += 1;
+        return switch (c.looks) {
+            4 => "[Was the message a question or a remark? Then answer it now with what you know.]",
+            8 => "[Eight looks for one message and no change yet. If it is no task, stop looking and answer now; say what is not certain.]",
+            else => "",
+        };
     }
 
     /// Shift+Tab: Auto, Plan, Manual. What to say about it.
@@ -314,6 +332,8 @@ pub const Coder = struct {
         r.text = try c.after(a, x, r.text, r.ok, sink);
         const late = try servers.news(c, a);
         if (late.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", late });
+        const hint = c.enough(x.name);
+        if (hint.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", hint });
         const more = if (c.helper) "" else try c.news(a);
         if (more.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", more });
         if (sink.tool_all) |f| try f(sink.ctx, r.text);

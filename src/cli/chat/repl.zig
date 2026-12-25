@@ -252,6 +252,7 @@ pub const Chat = struct {
 
     fn setTools(c: *Chat) void {
         const k = c.coder.?;
+        k.own = c.eng.remote.far() == null;
         if (k.symbol == null) k.symbol = @import("servers.zig").offered(k, std.heap.page_allocator) catch false;
         var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.? });
         c.memory.offered = c.memory.on and k.user; // (with nobody there to see what it notes, it notes nothing)
