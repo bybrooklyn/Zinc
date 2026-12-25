@@ -198,13 +198,14 @@ fn newer(x: *const Model, y: *const Model) bool {
 fn before(l: []const Model, i: usize, j: usize) bool {
     const x = &l[i];
     const y = &l[j];
+    if (x.rank != y.rank and x.rank > 0 and y.rank > 0) return x.rank < y.rank;
     if (x.made != y.made) return x.made > y.made;
     const px = if (x.price) |p| p.out else 0;
     const py = if (y.price) |p| p.out else 0;
     return if (px != py) px > py else i < j; // the larger one of a day first
 }
 
-/// All of `l`'s numbers, the latest first.
+/// All of `l`'s numbers, the latest first, or the most used where that is known.
 pub fn latest(a: Allocator, l: []const Model) ![]const usize {
     const at = try a.alloc(usize, l.len);
     for (at, 0..) |*x, i| x.* = i;
@@ -229,7 +230,7 @@ fn near(m: []const u8, uses: []const []const u8) u8 {
 
 /// Which of a provider's models stand in front: the newest of each family, the latest first, at
 /// most `most`. One that sells many makers' models has two of each maker at most, the makers
-/// that the user knows first. In `l`'s numbers.
+/// that the user knows first, or the most used first where that is known. In `l`'s numbers.
 pub fn front(a: Allocator, l: []const Model, most: usize, uses: []const []const u8) ![]const usize {
     var heads: std.StringArrayHashMapUnmanaged(usize) = .empty;
     for (l, 0..) |*m, i| {
@@ -238,11 +239,12 @@ pub fn front(a: Allocator, l: []const Model, most: usize, uses: []const []const 
     }
     const at = try a.dupe(usize, heads.values());
     std.mem.sort(usize, at, l, before);
+    const ranked = l.len > 0 and l[0].rank > 0; // what most people use goes before what they are known for
     var out: std.ArrayList(usize) = .empty;
     for (0..3) |n| for (at) |i| {
         const m = maker(l[i].id);
         if (out.items.len == most) break;
-        if (near(m, uses) != n) continue;
+        if (if (ranked) n != 0 else near(m, uses) != n) continue;
         var same: usize = 0;
         for (out.items) |o| same += @intFromBool(m.len > 0 and eql(u8, maker(l[o].id), m));
         if (same < 2) try out.append(a, i);
@@ -270,6 +272,10 @@ test "front: each family's newest, by what the provider says and by the numbers"
     // of many makers: hers first, then those people know, two of each
     const o = [_]Model{ .{ .id = "tencent/hy4.1", .made = 20261224 }, .{ .id = "openai/gpt-6.3", .made = 20261211 }, .{ .id = "anthropic/claude-opus-5.6", .made = 20261221 }, .{ .id = "anthropic/claude-sonnet-5.6", .made = 20261220 }, .{ .id = "anthropic/claude-haiku-5.5", .made = 20261007 }, .{ .id = "~google/gemini-latest", .made = 20261218 } };
     try std.testing.expectEqualSlices(usize, &.{ 2, 3, 5, 1 }, try front(a, &o, 4, &.{"anthropic"}));
+    // where the provider says what is used most, that goes first, and still two of each maker at most
+    const u = try inOrder(a, &.{ .{ .id = "deepseek/v4.1-flash", .made = 20261017 }, .{ .id = "deepseek/r5", .made = 20260901 }, .{ .id = "deepseek/chat", .made = 20260801 }, .{ .id = "openai/gpt-6-luna", .made = 20260904 }, .{ .id = "tencent/hy4.1", .made = 20261224 } });
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 3, 4 }, try front(a, u, 6, &.{"openai"}));
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2, 3, 4 }, try latest(a, u));
     try std.testing.expect(near("google", &.{}) == 1 and near("google", &.{"google"}) == 0 and near("tencent", &.{}) == 2);
     try std.testing.expect(day("2026-12-24T00:00:00Z") == 20261224 and day("soon") == 0 and since(1798084902) == 20261224 and since(1) == 0);
 }
@@ -311,16 +317,24 @@ fn effort(a: Allocator, out: *std.ArrayList(Effort), v: std.json.Value) !void {
     if (std.meta.stringToEnum(Effort, s)) |e| try out.append(a, e);
 }
 
+/// The list came with the most used first.
+fn inOrder(a: Allocator, l: []const Model) ![]const Model {
+    const out = try a.dupe(Model, l);
+    for (out, 1..) |*m, i| m.rank = @intCast(i);
+    return out;
+}
+
 /// Ask the provider. error.Refused: it does not take the key.
 pub fn ask(a: Allocator, w: *wire.Wire, e: *const table.Entry, key: []const u8, facts: ?Obj, stop: ?wire.Stop) ![]const Model {
     return askWithin(a, w, e, key, facts, stop, 20_000);
 }
 
 pub fn askWithin(a: Allocator, w: *wire.Wire, e: *const table.Entry, key: []const u8, facts: ?Obj, stop: ?wire.Stop, wait_ms: i64) ![]const Model {
-    const more = if (e.format == .messages) "?limit=1000" else ""; // (its pages are of 20)
-    const r = try w.fetch(a, .{ .method = .GET, .url = try std.mem.concat(a, u8, &.{ e.url, "/models", more }), .headers = try @import("conn.zig").headers(a, e, key), .quiet_ms = wait_ms, .connect_ms = @min(10_000, wait_ms), .stop = stop });
+    const ranked = e.sign_in == .openrouter; // it has hundreds, and says which are used most
+    const more = if (e.format == .messages) "?limit=1000" else if (ranked) "?sort=top-weekly" else ""; // (pages of 20 else)
+    const r = try w.fetch(a, .{ .method = .GET, .url = try std.mem.concat(a, u8, &.{ e.url, "/models", more }), .headers = try @import("conn.zig").headers(a, e, key), .quiet_ms = wait_ms, .connect_ms = @min(10_000, wait_ms), .zip = true, .stop = stop });
     return switch (r.status) {
-        200 => read(a, r.body, facts),
+        200 => if (ranked) inOrder(a, try read(a, r.body, facts)) else read(a, r.body, facts),
         401, 403 => error.Refused,
         404, 405 => error.NoList,
         else => error.BadList,
