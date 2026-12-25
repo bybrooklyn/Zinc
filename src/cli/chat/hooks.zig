@@ -77,12 +77,9 @@ pub const Hooks = struct {
                 continue;
             }
             if (input == null) input = try h.write(a, io, e, more, mode);
-            // (while /sudo is on it leaves this session, where sudo's ticket is)
-            const sudo = @import("sudo.zig");
-            const lead: []const []const u8 = if (sudo.active.load(.acquire)) try sudo.leave(a, io) else &.{};
             const r = std.process.run(a, io, .{
                 // (a hook may be what says no: a terminal that goes away does not end it)
-                .argv = try std.mem.concat(a, []const u8, &.{ lead, &.{ "/bin/sh", "-c", "trap '' HUP; export CLAUDE_PROJECT_DIR=\"$2\"; exec /bin/sh -c \"$1\" < \"$3\"", "hook", x.command, h.root, input.? } }),
+                .argv = try @import("../../sys/apart.zig").argv(a, &.{ "/bin/sh", "-c", "trap '' HUP; export CLAUDE_PROJECT_DIR=\"$2\"; exec /bin/sh -c \"$1\" < \"$3\"", "hook", x.command, h.root, input.? }),
                 .cwd = .{ .path = h.root },
                 .stdout_limit = .limited(1 << 20),
                 .stderr_limit = .limited(1 << 16),

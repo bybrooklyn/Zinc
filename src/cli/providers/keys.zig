@@ -159,7 +159,7 @@ pub const Keys = struct {
     const Ran = struct { ok: bool, out: []const u8 };
 
     fn run(k: *const Keys, a: Allocator, argv: []const []const u8, in: []const u8) !Ran {
-        var p = try std.process.spawn(k.io, .{ .argv = argv, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+        var p = try std.process.spawn(k.io, .{ .argv = try @import("../../sys/apart.zig").argv(a, argv), .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
         var dog: Dog = .{ .io = k.io, .p = &p, .ms = k.wait_ms, .stop = k.stop };
         const th = std.Thread.spawn(.{}, Dog.run, .{&dog}) catch null;
         defer if (th) |t| t.join();

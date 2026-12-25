@@ -81,7 +81,7 @@ fn pdftotext(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
 }
 
 fn pdftotextLimited(a: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize) ![]const u8 {
-    const r = try std.process.run(a, io, .{ .argv = &.{ "pdftotext", "-layout", path, "-" }, .stdout_limit = .limited(limit), .stderr_limit = .limited(1 << 16) });
+    const r = try std.process.run(a, io, .{ .argv = try @import("../sys/apart.zig").argv(a, &.{ "pdftotext", "-layout", path, "-" }), .stdout_limit = .limited(limit), .stderr_limit = .limited(1 << 16) });
     if (r.term != .exited or r.term.exited != 0) return error.PdftotextFailed;
     return r.stdout;
 }
