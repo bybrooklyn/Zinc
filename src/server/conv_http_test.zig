@@ -375,6 +375,9 @@ test "conversations over HTTP: a server stop ends a turn at its next token, part
     const a = f.arena.allocator();
     var fds: [2]libc.fd_t = undefined;
     try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
+    // (a little room only, so that the reply waits for its reader: on a busy machine it was over before the stop)
+    const room: c_int = 4096;
+    _ = libc.setsockopt(fds[0], libc.SOL.SOCKET, libc.SO.SNDBUF, &room, @sizeOf(c_int));
     const body = "{\"content\":\"tell me everything\",\"settings\":{\"thinking\":\"off\",\"seed\":1}}";
     try http.writeAll(fds[1], try std.fmt.allocPrint(a, "POST /zinc/conversations/{s}/messages HTTP/1.1\r\nHost: localhost\r\nContent-Length: {d}\r\n\r\n{s}", .{ id, body.len, body }));
     const Reader = struct {
