@@ -417,6 +417,26 @@ test "Responses: the request, with a key and on a plan" {
     }
 }
 
+test "Responses: a model that thinks and shows nothing of it yet is said to think, not waited for" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const S = struct {
+        var n: usize = 0;
+        fn thinks(_: *anyopaque, _: []const u8) anyerror!void {
+            n += 1;
+        }
+    };
+    S.n = 0;
+    var k = got.quiet.sink;
+    k.thinking = S.thinks;
+    var g: got.Got = .init(ar.allocator(), k);
+    var r: as_responses.Reader = .{};
+    _ = try r.event(&g, "{\"type\":\"response.created\",\"response\":{}}");
+    try t.expectEqual(@as(usize, 0), S.n);
+    _ = try r.event(&g, "{\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\"}}");
+    try t.expect(S.n == 1 and !g.begun()); // (so a line that breaks now is asked again)
+}
+
 test "Responses: a reply, and back it goes as it was" {
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();
