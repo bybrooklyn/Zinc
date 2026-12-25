@@ -162,18 +162,17 @@ pub fn run(c: *Chat) !void {
         const got = ask(c, a, r, "GET", "") catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
         const there = try opens.installed(a, c.io);
-        var list: [prefs.len + 6]panel.Choice = undefined;
+        var list: [prefs.len + 5]panel.Choice = undefined;
         for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else if (p.get == editor and opens.Choice.of(s.chat.editor) == .auto) try std.fmt.allocPrint(a, "Automatic: {s}", .{try opens.automatic(a, there)}) else label(p, p.get(s)) }) };
         const rules: []const allowed.Rule = if (c.coder) |k| allowed.list(a, c.io, k.allow_file, k.project.root) catch &.{} else &.{};
         const project = c.coder != null;
         const w = r.who;
         const stuck = if (w) |x| try helpers.stuckRow(a, x) else null;
-        const scout = if (w) |x| try helpers.scoutRow(a, x) else null;
         const web = if (w) |x| try helpers.webRow(a, x) else null;
         const search = if (w) |x| try search_set.short(a, x) else null;
         var last = prefs.len;
-        var rows: [4]enum { stuck, scout, search, claude } = undefined; // those that are there
-        for ([_][]const u8{ "When Qwen gets stuck", "Subagents that search", "Web search", "Claude's web search" }, [_]?[]const u8{ stuck, scout, search, web }, std.enums.values(@TypeOf(rows[0]))) |name, x, row| if (x) |is| {
+        var rows: [3]enum { stuck, search, claude } = undefined; // those that are there
+        for ([_][]const u8{ "When Qwen gets stuck", "Web search", "Claude's web search" }, [_]?[]const u8{ stuck, search, web }, std.enums.values(@TypeOf(rows[0]))) |name, x, row| if (x) |is| {
             list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ name, is }) };
             rows[last - prefs.len] = row;
             last += 1;
@@ -189,7 +188,6 @@ pub fn run(c: *Chat) !void {
         if (i >= prefs.len and i < mine) {
             switch (rows[i - prefs.len]) {
                 .stuck => try helpers.stuck(c, w.?, show),
-                .scout => try helpers.scout(c, a, w.?, show),
                 .search => try search_set.run(c, w.?, show),
                 .claude => try helpers.web(c, a, w.?, show),
             }

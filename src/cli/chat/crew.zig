@@ -26,6 +26,7 @@ pub const One = struct {
     why_n: usize = 0,
     line: u32 = 0, // the step that its line in the chat is, until its answer is in it
     pane: ?*Pane = null,
+    dollars: f64 = 0, // so far
 };
 
 pub const Crew = struct {
@@ -213,6 +214,13 @@ pub const Crew = struct {
         x.tokens = 0;
     }
 
+    pub fn cost(c: *Crew, x_: ?*One, dollars: f64) void {
+        const x = x_ orelse return;
+        c.lock();
+        defer c.busy.unlock();
+        x.dollars = dollars;
+    }
+
     /// Another chat: they were the other one's.
     pub fn clear(c: *Crew) void {
         c.lock();
@@ -261,6 +269,7 @@ pub const Crew = struct {
                 .what = if (x.is != .failed) "" else if (x.why_n == 0) "failed" else try std.mem.concat(a, u8, &.{ "failed: ", text.completePrefix(x.why[0..x.why_n]) }),
                 .ms = if (x.is == .done or x.is == .failed) x.ms else null,
                 .from = x.from,
+                .dollars = x.dollars,
                 .is = switch (x.is) {
                     .waits, .works => if (x.asks) .asks else .works,
                     .done => .done,

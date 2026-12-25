@@ -13,10 +13,12 @@ const Coder = @import("coder.zig").Coder;
 const Who = @import("who.zig").Who;
 const turn = @import("turn.zig");
 const page = @import("tools.zig").page;
+const Pages = @import("pages.zig").Pages;
 
 const names = [_][]const u8{ "web_search", "fetch_url" };
 
 const here = "here"; // this chat's name in hosts.zig: the terminal has one at a time
+const most_hits = 20; // of one search, at least as many as there can be
 
 /// Another chat begins: what the user allowed in the last one is over.
 pub fn forget() void {
@@ -53,6 +55,7 @@ pub fn json(a: Allocator) ![]const u8 {
 
 pub const Web = struct {
     sources: usize = 0, // the numbers given out so far
+    pages: Pages, // and which pages they are
 
     pub fn tool(w: *Web, who: *Who, k: *Coder, a: Allocator, name: []const u8, o: std.json.ObjectMap, sink: turn.Sink) !?Result {
         const search = std.mem.eql(u8, name, names[0]);
@@ -78,11 +81,16 @@ pub const Web = struct {
         const cfg: tools.engines.Config = .{ .file = try std.fmt.allocPrint(a, "{s}/search.json", .{who.data}), .keys = ks.forSearch() };
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (search) "Searching the web for " else "Reading ", short }));
         const env: tools.tool.Env = .{ .io = who.io, .search = cfg, .web = @import("search_set.zig").options(.{ .ctx = sink.ctx, .f = sink.stop }) };
-        var ctx: tools.tool.Ctx = .{ .arena = a, .env = &env, .conversation = "", .first_source = @atomicLoad(usize, &w.sources, .monotonic) + 1 };
+        // (while it waits others may ask for numbers, too)
+        const first = (if (sink.apart != null) @atomicRmw(usize, &w.sources, .Add, if (search) most_hits else 1, .monotonic) else @atomicLoad(usize, &w.sources, .monotonic)) + 1;
+        var ctx: tools.tool.Ctx = .{ .arena = a, .env = &env, .conversation = "", .first_source = first };
         const none: tools.tool.Tool = .{ .name = name, .description = "", .schema = "", .call = undefined };
+        if (sink.apart) |f| f(sink.ctx, true);
         var r = (if (search) webtools.webSearch(&none, &ctx, args) else webtools.fetchUrl(&none, &ctx, args)) catch |e| Result{ .ok = false, .text = if (sink.stop(sink.ctx)) "Not finished: the user broke in." else try std.fmt.allocPrint(a, "It did not work: {s}.", .{@errorName(e)}) };
+        if (sink.apart) |f| f(sink.ctx, false);
         for (r.sources) |x| {
             _ = @atomicRmw(usize, &w.sources, .Max, x.n, .monotonic); // (a subagent's reply counts on it meanwhile)
+            try w.pages.put(x.n, x.title, x.url);
             if (search) hosts.found(here, x.url);
         }
         if (!search) {

@@ -43,6 +43,26 @@ pub const Project = struct {
     /// to be shown whole.
     const Seen = struct { hash: u64, to: usize = 0, long: bool = false, all: bool = true };
 
+    /// What another conversation has seen of it: a subagent's own, which stands in the place of the
+    /// chat's while a call of its runs. One of them does not know what another one read.
+    pub const View = struct {
+        seen: @FieldType(Project, "seen") = .empty,
+        outputs: @FieldType(Project, "outputs") = @splat(""),
+        outputs_n: usize = 0,
+
+        pub fn deinit(v: *View, gpa: Allocator) void {
+            var it = v.seen.keyIterator();
+            while (it.next()) |k| gpa.free(k.*);
+            v.seen.deinit(gpa);
+            for (v.outputs) |s| gpa.free(s);
+            v.* = .{};
+        }
+    };
+
+    pub fn swap(p: *Project, v: *View) void {
+        inline for (@typeInfo(View).@"struct".field_names) |f| std.mem.swap(@FieldType(View, f), &@field(p, f), &@field(v, f));
+    }
+
     pub fn open(gpa: Allocator, io: std.Io, root: []const u8) !Project {
         const dir = try std.Io.Dir.cwd().openDir(io, root, .{});
         errdefer dir.close(io);

@@ -52,7 +52,7 @@ pub const Who = struct {
     home: struct { n_ctx: usize = 0, card_ctx: usize = 0, vision: bool = false, slots: usize = 0, name: []const u8 = "" } = .{},
     nanos: std.atomic.Value(u64) = .init(0), // billionths of a dollar, in this session
     base: []const u8 = "", // the terminal's own tools, before anything is added
-    web: web_here.Web = .{},
+    web: web_here.Web,
     trouble_buf: [80]u8 = undefined,
     trouble_n: std.atomic.Value(usize) = .init(0),
     trouble_told: std.atomic.Value(bool) = .init(false),
@@ -95,7 +95,7 @@ pub const Who = struct {
     const Made = struct { name: []const u8, c: *const Conn };
 
     pub fn init(w: *Who, gpa: Allocator, io: std.Io, data: []const u8) !void {
-        w.* = .{ .ar = .init(gpa), .io = io, .data = "", .wire = .init(gpa, io) };
+        w.* = .{ .ar = .init(gpa), .io = io, .data = "", .wire = .init(gpa, io), .web = .{ .pages = .{ .gpa = gpa } } };
         const a = w.ar.allocator();
         w.data = try a.dupe(u8, data);
         w.keys = try .of(a, io, data);
@@ -124,6 +124,7 @@ pub const Who = struct {
         other_pc.close(w);
         if (!@import("lists.zig").end(w)) return; // (one still waits for somebody: the program ends all the same)
         for (w.kept.items) |x| x.deinit();
+        w.web.pages.deinit();
         w.wire.deinit();
         w.ar.deinit();
     }
@@ -244,17 +245,22 @@ pub const Who = struct {
         for (d.used) |*p| if (d.provider(p.provider)) |x| {
             const e = x.entry();
             if (!ollama.away(&e, &p.model) or (ollama.passed(&e, &p.model).len > 0 and !x.passes)) continue; // (a yes is needed for the second)
-            if (!(d.scout != null and store.named(p, d.scout.?))) return p;
+            for ([_]?[]const u8{ d.subs, d.subs_own }) |n| {
+                if (n != null and store.named(p, n.?)) break; // (it was picked for something else)
+            } else return p;
         };
         return null;
     }
 
-    /// The smaller model that the user picked for subagents that only search. It is for the
-    /// provider that answers in the chat, and nobody else's.
-    pub fn scout(w: *const Who) ?*const store.Pick {
-        const c = w.now.load(.acquire) orelse return null;
-        const p = w.s.d.pick(w.s.d.scout) orelse return null;
-        return if (std.mem.eql(u8, p.provider, c.entry.id) and !store.named(p, c.by)) p else null;
+    /// The model that the user set for subagents (/model), while this one answers. What is set for the
+    /// chats with a provider's model does not hold for those with Zinc's own: they cost nothing and
+    /// leave this computer only when the user says so there.
+    pub fn subagents(w: *Who) !@import("sub_model.zig").As {
+        const now = w.now.load(.acquire);
+        const n = (if (now == null) w.s.d.subs_own else w.s.d.subs) orelse return .same;
+        if (std.mem.eql(u8, n, zinc)) return if (now != null and w.zinc) .own else .same;
+        const c = try w.conn(n) orelse return .same;
+        return if (c == now) .same else .{ .other = c };
     }
 
     /// The same, ready to answer; null: nobody, or it answers in the chat itself.
@@ -338,29 +344,11 @@ pub const Who = struct {
         if (w.base.len < 2) return w.base;
         const h = w.helper();
         const asks = h != null and w.s.d.advice != .no;
-        var s = w.base;
-        const l = try w.names(a, asks or far);
-        if (l.len > 0) s = try @import("subagent.zig").withModels(a, s, l, if (w.scout() != null) w.s.d.scout.? else "");
         var out: std.ArrayList(u8) = .empty;
-        try out.appendSlice(a, s[0 .. s.len - 1]);
+        try out.appendSlice(a, w.base[0 .. w.base.len - 1]);
         if (far) try out.print(a, ",{s}", .{try web_here.json(a)});
         if (asks) try out.print(a, ",{s}", .{try advice.json(a, h.?.model.label())});
         try out.append(a, ']');
-        return out.items;
-    }
-
-    /// The models a subagent can be given to, by the names the main one uses for them.
-    fn names(w: *Who, a: Allocator, others: bool) ![]const []const u8 {
-        var out: std.ArrayList([]const u8) = .empty;
-        const now_ = w.now.load(.acquire);
-        if (now_ != null and w.zinc) try out.append(a, zinc);
-        const small = w.scout();
-        if (small != null) try out.append(a, w.s.d.scout.?);
-        if (others and w.s.d.advice != .no) for (w.s.d.used) |*p| {
-            if (w.s.d.provider(p.provider) == null or out.items.len == 6 or p == small) continue;
-            const n = try std.fmt.allocPrint(a, "{s}/{s}", .{ p.provider, p.model.id });
-            if (now_ == null or !std.mem.eql(u8, now_.?.by, n)) try out.append(a, n);
-        };
         return out.items;
     }
 
@@ -372,7 +360,6 @@ pub const Who = struct {
 
     /// Whether other models may be asked: the user says so once, and /model changes it.
     pub fn may(w: *Who, a: Allocator, who_: []const u8, sink: turn.Sink) !bool {
-        if (w.scout()) |p| if (store.named(p, who_)) return true; // (picked for this, and of the provider that has the chat)
         if (w.s.d.advice != .unasked) return w.s.d.advice == .yes;
         const f = sink.questions orelse return false; // nobody is here: it stays unasked
         const Q = @import("panel.zig").Question;

@@ -1,14 +1,10 @@
-//! Who works beside the model that answers, as rows of /config: who helps Qwen when it gets
-//! stuck, a smaller model for subagents that only search, and who searches the web for Claude.
+//! Who helps the model that answers, as rows of /config: whom Qwen asks when it gets stuck, and who
+//! searches the web for Claude. (Which model subagents use is a row of /model: models.zig.)
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Chat = @import("repl.zig").Chat;
 const Who = @import("who.zig").Who;
-const Conn = @import("../providers/conn.zig").Conn;
-const Model = @import("../providers/model.zig").Model;
-const list = @import("../providers/models.zig");
 const store = @import("../providers/store.zig");
-const lists = @import("lists.zig");
 const models = @import("models.zig");
 const search_set = @import("search_set.zig");
 const panel = @import("panel.zig");
@@ -51,57 +47,6 @@ pub fn stuck(c: *Chat, w: *Who, show: anytype) !void {
     };
     try w.s.save();
     try c.changed();
-}
-
-/// Who answers now, and what its provider has beside it at a quarter of the price or less: the
-/// newest of each family of the same maker.
-fn searchers(a: Allocator, w: *Who, c: *const Conn) ![]const Model {
-    var out: std.ArrayList(Model) = .empty;
-    const p = c.model.price orelse return &.{};
-    if (c.entry.plan) return &.{};
-    var l: std.ArrayList(Model) = .empty;
-    for (try lists.groups(w, a, "")) |*g| if (std.mem.eql(u8, g.id, c.entry.id)) for (g.models) |m| if (m.price) |q| {
-        if (q.in * 4 <= p.in and q.out * 4 <= p.out and std.mem.eql(u8, list.maker(m.id), list.maker(c.model.id))) try l.append(a, m);
-    };
-    try out.append(a, c.model);
-    for (try list.front(a, l.items, 3, &.{})) |i| try out.append(a, l.items[i]);
-    return out.items;
-}
-
-/// Null: nothing smaller is there.
-pub fn scoutRow(a: Allocator, w: *Who) !?[]const u8 {
-    const c = w.now.load(.acquire) orelse return null;
-    if ((try searchers(a, w, c)).len < 2) return null;
-    return if (w.scout()) |p| p.model.label() else c.model.label();
-}
-
-pub fn scout(c: *Chat, a: Allocator, w: *Who, show: anytype) !void {
-    const now = w.now.load(.acquire) orelse return;
-    const l = try searchers(a, w, now);
-    const cs = try a.alloc(panel.Choice, l.len);
-    var at: usize = 0;
-    for (l, cs, 0..) |*m, *x, i| {
-        const p = m.price.?;
-        x.* = .{ .label = m.label(), .note = try std.fmt.allocPrint(a, "{s} in and {s} out for a million", .{ try models.dollars(a, p.in), try models.dollars(a, p.out) }) };
-        if (w.scout()) |s| if (std.mem.eql(u8, s.model.id, m.id)) {
-            at = i;
-        };
-    }
-    const i = try pick(c, show, .{
-        .text = "Which model should subagents use that only search?",
-        .note = try std.fmt.allocPrint(a, "A smaller one costs less and may find less. {s} still decides what it gets.", .{now.model.label()}),
-        .choices = cs,
-        .other = "",
-        .at = at,
-    }) orelse return;
-    w.s.d.scout = if (i == 0) null else try w.s.use(now.entry.id, l[i]);
-    try w.s.save();
-    try c.changed();
-    // (a model that has written in this chat keeps the tools it was told of, or its cache would be lost)
-    const later = for (c.convo.msgs.items) |*m| {
-        if (std.mem.eql(u8, m.by, now.by)) break true;
-    } else false;
-    try c.note("Subagents that only search go to {s} {s}.", .{ l[i].label(), if (later) "from the next chat on" else "now" });
 }
 
 /// Null: nobody here has a key of Anthropic's.

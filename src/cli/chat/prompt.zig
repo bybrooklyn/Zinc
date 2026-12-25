@@ -115,7 +115,7 @@ const run_tool =
 const more_tools =
     \\
     \\- web_search and fetch_url, when you have them, are for an error, a version or an interface you are not sure of.
-    \\- task gives a long read or a wide search to a subagent and brings back only its answer. It saves room, not time. Put all it must know into prompt.
+    \\- task gives a long read or a wide search to a subagent and brings back only its report. It saves room, not time, so not for what a few calls settle. It knows nothing of this chat: write its Goal, what is Known, where to Look and what to Report into prompt.
     \\- Old output is taken out of a long chat. In a long reading say after each file in one line what you found, or it is lost.
 ;
 

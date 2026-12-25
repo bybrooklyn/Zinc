@@ -201,6 +201,7 @@ pub const Chat = struct {
     skills: skills_zig.Skills = .{},
     mcp: mcp_zig.Here = .{},
     memory: @import("memory.zig").Memory = .{}, // what it remembers of earlier chats
+    mates: @import("mates.zig").Mates = .{}, // subagents that are over and can go on
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
     to: ?turn.Sink = null,
     tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends
@@ -381,6 +382,7 @@ pub const Chat = struct {
     /// Another chat.
     pub fn reset(c: *Chat) void {
         c.storeAnew();
+        c.mates.clear(c.gpa);
         c.counted = 0;
         c.fresh = 0;
         c.beyond = 0;

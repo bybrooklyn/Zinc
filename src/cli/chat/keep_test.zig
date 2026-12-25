@@ -104,12 +104,10 @@ test "keep: a model used here for the first time changes nothing for the one tha
     try t.expect(try s.g.c.line("/model at-x/big"));
     try s.g.c.send("three");
     try goesOn(a, s.f.seen.items[0].body, s.f.seen.items[2].body);
-    // another chat may give it subagents; and what the user sets holds at once
-    try t.expect(std.mem.indexOf(u8, s.f.seen.items[2].body, "at-x/new") == null);
+    // what the user sets holds at once
     try t.expect(try s.g.c.line("/system Be brief."));
     try s.g.c.send("four");
     try has(s.f.seen.items[3].body, "Be brief.");
-    try has(s.f.seen.items[3].body, "at-x/new");
 }
 
 test "keep: /think says what comes of it, and what it costs where it costs" {
@@ -248,8 +246,7 @@ test "keep: a subagent is told of itself, not of the chat's model" {
     defer s.deinit();
     try s.connect();
     try s.g.c.changed();
-    s.press = &.{"\r"};
-    try s.g.c.send("one");
+    try s.g.c.send("one, by big");
     const its = s.f.seen.items[0].body;
     try has(its, "You run on Big One, on this computer.");
     try t.expect(std.mem.indexOf(u8, its, "ou run on Qwen4") == null);

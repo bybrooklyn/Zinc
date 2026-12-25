@@ -16,6 +16,7 @@ pub const Item = struct {
     ms: ?i64 = null, // how long it took, or a command's time so far
     from: i64 = 0, // when it began (term.nowMs); 0: it waits
     is: enum { works, asks, done, failed } = .works,
+    dollars: f64 = 0, // what it cost so far
 };
 
 pub const List = struct {

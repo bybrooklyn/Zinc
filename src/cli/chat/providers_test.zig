@@ -81,6 +81,7 @@ test "models: at most six with a number, which takes one at once; all of them ar
         \\  2  Claude Opus 5.6    Anthropic
         \\  3  Claude Haiku 5.5   Anthropic
         \\     More models
+        \\     Subagents          the same as the chat
         \\
         \\  Thinking   auto  off  low  medium  high  xhigh  max
         \\  64K tokens of context, free
@@ -176,14 +177,14 @@ test "models: Tab puts a model on top, also Zinc's own, and takes it down again"
     try t.expect(s.w.s.d.favorites.len == 1 and std.mem.eql(u8, s.w.s.d.favorites[0].provider, "zinc"));
 }
 
-test "/config: who helps Qwen when it gets stuck, and a smaller model for subagents that only search" {
+test "/config: who helps Qwen when it gets stuck" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
     try s.init(&.{}, &.{.{ .kind = "application/json", .body = claudes, .stays = true }});
     defer s.deinit();
     s.g.r.port = 0; // (the settings are kept without a server)
     try t.expect(try s.g.c.line("/config"));
-    try t.expect(std.mem.indexOf(u8, s.asked.items, "stuck") == null and std.mem.indexOf(u8, s.asked.items, "Subagents") == null);
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "stuck") == null);
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
     const down = "\x1b[B";
     const row = comptime blk: { // the first behind the settings themselves
@@ -199,20 +200,6 @@ test "/config: who helps Qwen when it gets stuck, and a smaller model for subage
     try has(s.asked.items, "When Qwen gets stuck   Claude Haiku 5.5, by itself");
     try t.expect(s.w.s.d.advice == .yes and std.mem.eql(u8, s.w.s.d.helper.?, "anthropic/claude-haiku-5-5"));
     try t.expect(s.w.now.load(.acquire) == null); // Zinc's own answers as before
-    // nothing is smaller than this one
-    try t.expect(std.mem.indexOf(u8, s.asked.items, "Subagents") == null);
-    try t.expect(try s.g.c.line("/model Claude Opus 5.6"));
-    s.asked.clearRetainingCapacity();
-    s.press = &.{ down ++ row, "2" };
-    try t.expect(try s.g.c.line("/config"));
-    try has(s.asked.items, "Subagents that search  Claude Opus 5.6");
-    try has(s.asked.items, "A smaller one costs less and may find less. Claude Opus 5.6 still decides what it gets.");
-    try has(s.asked.items, "$0.10 in and $0.50 out for a million");
-    try has(s.g.out.written(), "Subagents that only search go to Claude Haiku 5.5 now.");
-    try t.expect(std.mem.eql(u8, s.w.s.d.scout.?, "anthropic/claude-haiku-5-5") and std.mem.eql(u8, s.w.s.d.main.?, "anthropic/claude-opus-5-6"));
-    s.press = &.{ down ++ row, "1" };
-    try t.expect(try s.g.c.line("/config"));
-    try t.expect(s.w.s.d.scout == null);
 }
 
 test "models: what cannot be is said where it was asked for, and the list stays" {
