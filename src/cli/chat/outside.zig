@@ -3,6 +3,8 @@
 const std = @import("std");
 const private = @import("../../sys/private.zig");
 const shutdown = @import("../../sys/shutdown.zig");
+const leaving = @import("leaving.zig");
+const win = @import("builtin").os.tag == .windows;
 
 /// $VISUAL or $EDITOR, words and all ("code --wait"), or what there is. "$1" is the file.
 pub const editor =
@@ -24,17 +26,59 @@ pub const pager =
 /// Runs `script` on a file that holds `s`, and waits for its end. What the file holds then, or null
 /// with why not in `code` (127: there is no such program). The caller has let go of the terminal.
 pub fn run(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, script: []const u8, s: []const u8, code: *u8) !?[]u8 {
+    return runUntil(gpa, io, dir, script, s, code, if (script.ptr == editor.ptr) lost else wanted);
+}
+
+/// The terminal is gone, or the chat is told to end: no program has it any longer.
+fn lost() bool {
+    return shutdown.requested() or leaving.seen(false) == .lost;
+}
+
+/// Or another terminal waits for this chat: a pager that was left open does not hold it. (An editor
+/// does: there is text in it that is saved nowhere.)
+fn wanted() bool {
+    return shutdown.requested() or leaving.seen(false) != .stay;
+}
+
+/// Ends the program when it has to: whoever would see that waits for it.
+const Watch = struct {
+    pid: std.c.pid_t,
+    ends: *const fn () bool,
+    over: std.atomic.Value(bool) = .init(false),
+
+    fn run(w: *Watch) void {
+        while (!w.over.load(.acquire)) {
+            if (w.ends()) {
+                _ = std.c.kill(w.pid, .TERM);
+                return;
+            }
+            const ts: std.c.timespec = .{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
+            _ = std.c.nanosleep(&ts, null);
+        }
+    }
+};
+
+fn runUntil(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, script: []const u8, s: []const u8, code: *u8, ends: *const fn () bool) !?[]u8 {
     var b: [1100]u8 = undefined;
     const file = try std.fmt.bufPrint(&b, "{s}/message-{d}.md", .{ dir, std.c.getpid() });
     private.dirPath(io, dir) catch {};
     try private.write(io, file, s);
     const cwd = std.Io.Dir.cwd();
     defer cwd.deleteFile(io, file) catch {};
-    shutdown.deaf(true); // Ctrl+C there is for that program
-    defer shutdown.deaf(false);
     // (our own stderr goes to a log: what it has to say belongs on the screen)
     var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", script, "zinc", file }, .stderr = .{ .file = .stdout() } });
-    const end = try child.wait(io);
+    var w: Watch = undefined;
+    const th = if (win) null else th: {
+        w = .{ .pid = child.id.?, .ends = ends };
+        break :th std.Thread.spawn(.{}, Watch.run, .{&w}) catch null;
+    };
+    const end = blk: {
+        defer if (!win) {
+            w.over.store(true, .release);
+            if (th) |t| t.join();
+        };
+        break :blk try child.wait(io);
+    };
     code.* = if (end == .exited) end.exited else 255;
     if (code.* != 0) return null;
     return try cwd.readFileAlloc(io, file, gpa, .limited(16 << 20));
@@ -52,6 +96,25 @@ pub fn clean(gpa: std.mem.Allocator, s: []const u8) ![]u8 {
         else => try o.append(gpa, c),
     };
     return o.toOwnedSlice(gpa);
+}
+
+test "outside: a program left open ends when the chat has to" {
+    if (win) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const dir = try t.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const yes = struct {
+        fn f() bool {
+            return true;
+        }
+    }.f;
+    var code: u8 = 0;
+    const t0 = @import("term.zig").nowMs();
+    try std.testing.expect(try runUntil(a, io, dir, "exec sleep 60", "x", &code, yes) == null and code == 255);
+    try std.testing.expect(@import("term.zig").nowMs() - t0 < 30_000);
 }
 
 test "outside: the message comes back as the editor left it, and a missing program is told" {
