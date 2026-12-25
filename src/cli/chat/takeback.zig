@@ -32,6 +32,7 @@ const Past = struct {
     web: bool,
     private: bool,
     jobs: u32 = 0, // the commands in the background behind this one are its own
+    failed: @import("repl.zig").Failed = .none, // what /retry asks again there (its texts are in `convo`)
     page: ?Page = null, // what stood on the screen, when /clear emptied that
     full: [4]usize = @splat(0), // how full it was: context, and what of it was counted (repl.zig)
 };
@@ -88,7 +89,7 @@ pub fn setAside(c: *Chat, how: How, at: usize) !void {
     c.back.drop(c.gpa);
     const jobs = if (c.coder) |k| (if (k.jobs) |s| s.before.load(.acquire) else 0) else 0;
     const page = if (how == .clear) try Page.aside(&c.disp) else null;
-    c.back.past = .{ .page = page, .jobs = jobs, .full = if (c.eng == .remote) .{ c.eng.remote.last.context, c.counted, c.fresh, c.beyond } else @splat(0), .how = how, .at = at, .row = row, .convo = c.convo, .id = c.conv_id, .title = c.conv_title, .saved = c.saved, .system = c.saved_system, .web = c.eng == .remote and c.eng.remote.web, .private = if (c.coder) |k| k.private else false };
+    c.back.past = .{ .page = page, .jobs = jobs, .failed = c.failed, .full = if (c.eng == .remote) .{ c.eng.remote.last.context, c.counted, c.fresh, c.beyond } else @splat(0), .how = how, .at = at, .row = row, .convo = c.convo, .id = c.conv_id, .title = c.conv_title, .saved = c.saved, .system = c.saved_system, .web = c.eng == .remote and c.eng.remote.web, .private = if (c.coder) |k| k.private else false };
     c.convo = new;
     c.conv_id = null;
     c.conv_title = "";
@@ -127,7 +128,7 @@ fn goBack(c: *Chat, shown: *bool) !?How {
         if (c.coder) |k| k.private = p.private;
         if (c.coder) |k| if (k.jobs) |s| s.before.store(p.jobs, .release);
         if (p.id) |id| if (c.coder) |k| try k.undoOpen(id);
-        if (p.how == .compact) cutTo(c, p.at);
+        if (p.how == .compact) cutTo(c, p.at) else c.failed = p.failed;
         if (p.how == .clear and c.eng == .remote) { // (as it was, not reckoned anew)
             c.eng.remote.last.context, c.counted, c.fresh, c.beyond = p.full;
             c.disp.seedMeters(p.full[0], c.eng.remote.n_ctx, 0);
