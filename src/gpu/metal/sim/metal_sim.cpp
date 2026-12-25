@@ -261,6 +261,14 @@ bool zinc_mtl_host_register(void *p, size_t n) {
 }
 void zinc_mtl_host_unregister(void *p) { drop((uintptr_t)p, false); }
 
+size_t zinc_mtl_span(DevPtr p, size_t *before) {
+    pthread_mutex_lock(&mu);
+    Buf *b = p ? find(p) : 0;
+    size_t left = b ? b->len - (*before = p - b->base) : 0;
+    pthread_mutex_unlock(&mu);
+    return left;
+}
+
 struct Ring { void *host_ptr; DevPtr dev_ptr; size_t bytes; };
 bool zinc_mtl_host_ring_alloc(size_t bytes, Ring *r) {
     DevPtr p = zinc_mtl_buf_alloc(bytes);
