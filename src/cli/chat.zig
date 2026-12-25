@@ -975,16 +975,12 @@ fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
     if (x.o.system) |s| try settings.put(a, "instructions", .{ .string = try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ s, instructions }) });
     if (x.o.think) |th| {
         // --think maps to the server's thinking names (auto/off/low/medium/high/xhigh)
-        const lv = @import("../tok/think_level.zig").parse(th) orelse {
+        const levels = @import("../tok/think_level.zig");
+        const lv = levels.parse(th) orelse {
             try x.stderr.print("zinc: --think: {s}\n", .{th});
             return @backingInt(config.ExitCode.usage);
         };
-        const name: []const u8 = switch (lv) {
-            .auto => "auto",
-            .off => "off",
-            .tokens => |n| if (n <= 255) "low" else if (n <= 1024) "medium" else if (n <= 8192) "high" else "xhigh",
-        };
-        try settings.put(a, "thinking", .{ .string = name });
+        try settings.put(a, "thinking", .{ .string = levels.setting(lv) });
     }
     // stream the turn, rendering in the chosen format; the deadline stops the
     // request by hanging up (the server ends the turn, keeps the partial reply)
