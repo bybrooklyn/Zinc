@@ -292,6 +292,8 @@ pub const help_more =
 /// The key as it is called on the keyboard.
 const alt = if (@import("builtin").os.tag == .macos) "Option" else "Alt";
 
+const clip_key = if (@import("builtin").os.tag == .windows) "Alt+V" else "Ctrl+V";
+
 /// What "?" shows while it stands alone in the line.
 pub const keys = [_]Named{
     .{ .name = "Enter", .desc = "send; while Zinc works it is read at the next step" },
@@ -307,7 +309,7 @@ pub const keys = [_]Named{
     .{ .name = "Ctrl+R", .desc = "search what you typed before; Up and Down go through it" },
     .{ .name = "Ctrl+F", .desc = "search the chat" },
     .{ .name = "Ctrl+G", .desc = "write the message in your editor" },
-    .{ .name = "Ctrl+V", .desc = "paste, also a picture" },
+    .{ .name = clip_key, .desc = "paste, also a picture" },
     .{ .name = "Ctrl+Z", .desc = "bring back what was in the line" },
     .{ .name = "Ctrl+S", .desc = "put away what is typed until the next message is sent, or bring it back" },
     .{ .name = "@file  !command", .desc = "name a file; run a command yourself, and Zinc sees what it said" },

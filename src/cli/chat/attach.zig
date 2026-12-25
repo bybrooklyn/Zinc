@@ -317,6 +317,7 @@ pub const Clip = union(enum) { picture: []const u8, text: []const u8, no: []cons
 pub fn clipboard(a: Allocator, io: std.Io) Clip {
     const wayland = libc.getenv("WAYLAND_DISPLAY") != null;
     const missing: Clip = .{ .no = without(@import("term.zig").far(), wayland) };
+    if (win) return if (@import("term.zig").far()) missing else @import("win_clip.zig").read(a);
     if (@import("builtin").os.tag == .macos) return if (@import("term.zig").far()) missing else @import("mac_clip.zig").read(a, io);
     if (!wayland and libc.getenv("DISPLAY") == null) return missing;
     const kinds = said(a, io, if (wayland) &.{ "wl-paste", "--list-types" } else &.{ "xclip", "-selection", "clipboard", "-o", "-t", "TARGETS" }) catch |e| return if (e == error.FileNotFound) missing else .{ .no = "the clipboard is empty" };
@@ -348,4 +349,5 @@ fn said(a: Allocator, io: std.Io, argv: []const []const u8) ![]const u8 {
 test {
     _ = @import("attach_test.zig");
     _ = @import("mac_clip.zig");
+    _ = @import("win_clip.zig");
 }

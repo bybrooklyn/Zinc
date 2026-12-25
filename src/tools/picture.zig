@@ -105,7 +105,7 @@ pub fn scaled(a: Allocator, rgb: image.Rgb, w: usize, h: usize) ![]const u8 {
 
 /// Red, green and blue planes as a PNG; each pixel as its difference to the ones around it
 /// (Paeth), which packs photos and screens alike.
-fn png(a: Allocator, planes: []const u8, w: usize, h: usize) ![]const u8 {
+pub fn png(a: Allocator, planes: []const u8, w: usize, h: usize) ![]const u8 {
     var z: std.Io.Writer.Allocating = try .initCapacity(a, 1 << 16);
     defer z.deinit();
     const window = try a.alloc(u8, std.compress.flate.max_window_len);
