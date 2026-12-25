@@ -252,7 +252,7 @@ fn value(fd: i32, name: [*:0]const u8, b: []u8) !?[]const u8 {
 fn windows(io: std.Io, dir: Dir, rel: []const u8, old: ?[]const u8, new: []const u8) !void {
     const bw = @import("../sys/beneath_win.zig");
     const o = old orelse {
-        const f = try bw.create(io, dir, rel);
+        const f = try bw.createNew(io, dir, rel);
         const r = write(io, f, new);
         f.close(io);
         r catch |e| {
@@ -263,7 +263,21 @@ fn windows(io: std.Io, dir: Dir, rel: []const u8, old: ?[]const u8, new: []const
     };
     const f = try bw.openWrite(io, dir, rel);
     defer f.close(io);
+    if (!try holds(io, f, o)) return error.PathAlreadyExists; // an editor saved it meanwhile
     return within(io, f, o, new);
+}
+
+test "whole: what somebody else put there meanwhile stays, on every system" {
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    try t.dir.createDirPath(io, "a b");
+    try put(io, t.dir, "a b/x.txt", null, "one\r\n");
+    try std.testing.expectError(error.PathAlreadyExists, put(io, t.dir, "a b/x.txt", null, "two"));
+    try std.testing.expectError(error.PathAlreadyExists, put(io, t.dir, "a b/x.txt", "other", "two"));
+    try put(io, t.dir, "a b/x.txt", "one\r\n", "1\r\n");
+    var b: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("1\r\n", try t.dir.readFile(io, "a b/x.txt", &b));
 }
 
 test "whole: ext4 as its defaults are, and no other way" {
