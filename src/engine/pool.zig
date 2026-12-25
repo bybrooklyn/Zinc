@@ -84,6 +84,7 @@ pub const Pool = struct {
     f2_gave_up: std.atomic.Value(u64) = .init(0), // runThen f2 spins that yielded (tests)
     bg: ?u32 = null, // epoch of a started job not waited for (start), its tasks
     bg_n: u32 = 0,
+    scratch: []align(64) u8 = &.{}, // room()'s, kept for the next call
 
     /// `n_threads` counts the calling thread, so it spawns `n_threads - 1` workers. If a spawn
     /// fails, the workers already started are stopped and everything is freed once.
@@ -156,8 +157,19 @@ pub const Pool = struct {
     pub fn destroy(self: *Pool) void {
         self.finish();
         self.stopWorkers();
+        self.gpa.free(self.scratch);
         self.gpa.free(self.threads);
         self.gpa.destroy(self);
+    }
+
+    /// `n` bytes for a job of the caller's, valid until the next call; null: no memory.
+    pub fn room(self: *Pool, n: usize) ?[]align(64) u8 {
+        if (self.scratch.len < n) {
+            const b = self.gpa.alignedAlloc(u8, .@"64", n) catch return null;
+            self.gpa.free(self.scratch);
+            self.scratch = b;
+        }
+        return self.scratch[0..n];
     }
 
     /// Run `func(ctx, i)` for i in [0, n_tasks) across all threads; returns when all are done.
@@ -300,6 +312,7 @@ pub const Pool = struct {
     }
 
     fn matvecOutput(self: *Pool, m: mat.Mat, x: []const f32, row_ids: ?[]const u32, y: []f32) void {
+        if (@import("trunk8.zig").matvec(self, m, x, row_ids, y)) return;
         const Job = struct {
             m: mat.Mat,
             x: []const f32,

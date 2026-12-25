@@ -83,6 +83,7 @@ pub fn range(w: W, n: usize, x: []const f32, y: []f32, r0: usize, r1: usize) voi
 pub fn run(pool: ?*Pool, w: W, n: usize, x: []const f32, y: []f32) void {
     const R = w.rows();
     const p = pool orelse return range(w, n, x, y, 0, R);
+    if (w == .m and @import("trunk8.zig").matmat(p, w.m, n, x, y)) return;
     const Job = struct {
         w: W,
         n: usize,

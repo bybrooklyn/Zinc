@@ -696,6 +696,7 @@ test {
     _ = @import("state.zig");
     _ = placement;
     _ = ram_budget;
+    _ = @import("trunk8.zig");
     _ = placement_mac;
     _ = kv_room;
     _ = startup;
