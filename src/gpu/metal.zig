@@ -11,7 +11,8 @@ const Func = hal.Func;
 
 /// Every MSL kernel, one library.
 pub const source: [:0]const u8 = @embedFile("metal/common.metal") ++ @embedFile("metal/matvec.metal") ++
-    @embedFile("metal/trunk.metal") ++ @embedFile("metal/experts.metal");
+    @embedFile("metal/trunk.metal") ++ @embedFile("metal/experts.metal") ++
+    @embedFile("metal/attn_kv.metal") ++ @embedFile("metal/attn.metal") ++ @embedFile("metal/pf_attn.metal");
 
 extern "c" fn zinc_mtl_init(ordinal: c_int) bool;
 extern "c" fn zinc_mtl_device_count() c_int;
@@ -247,4 +248,13 @@ test "every kernel's buffer indices run 0, 1, 2, ... (the HAL binds CUDA paramet
     // what Gpu.init looks up must be there, spelled out (no macros)
     for ([_][]const u8{ "mv_warp_bf16(", "mv_block_f16(", "mm_f32(", "mm_q8(", "mv_warp_q8g(", "k_mx_sel(" }) |k|
         try std.testing.expect(std.mem.indexOf(u8, source, k) != null);
+}
+
+test "every pointer in the kernels names its address space (the Metal compiler insists)" {
+    const gen = @import("metal/sim/gen.zig");
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |line| if (gen.bare(line)) {
+        std.debug.print("no address space: {s}\n", .{line});
+        return error.NoAddressSpace;
+    };
 }

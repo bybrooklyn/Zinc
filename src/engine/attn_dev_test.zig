@@ -64,7 +64,6 @@ test "GPU int8 encoder writes the CPU's bytes" {
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.metal) return error.SkipZigTest;
     var prng = std.Random.DefaultPrng.init(0x18);
     const r = prng.random();
     inline for (.{ 256, 32 }) |n| {
@@ -176,7 +175,6 @@ const Tiny = struct {
 };
 
 test "decode with int8 KV on the GPU matches the CPU int8 step on the tiny model" {
-    if (hal.metal) return error.SkipZigTest;
     const gpa = testing.allocator;
     var t: Tiny = undefined;
     try t.init();
@@ -296,7 +294,6 @@ test "decode with NVFP4 KV on the GPU matches the CPU NVFP4 step on the tiny mod
 }
 
 test "the mirror is counted in the rows' codec: int8 and NVFP4 fit whole where BF16 does not, and ask for no more" {
-    if (hal.metal) return error.SkipZigTest;
     const gpa = testing.allocator;
     var t: Tiny = undefined;
     try t.init();
@@ -373,6 +370,42 @@ test "GPU attention without room: index keys alone, some layers on the CPU, or a
     defer none.deinit();
     try testing.expect(t.dev.ad.?.off and t.dev.ad.?.cap == 0);
     try testing.expect(worstRel(want, got) < 1e-4);
+    try testing.expect(!t.gpu.failed);
+}
+
+test "in shared RAM the mirror keeps to its half of the plan's K/V, whatever the GPU has free" {
+    const gpa = testing.allocator;
+    var t: Tiny = undefined;
+    try t.init();
+    defer t.deinit();
+    defer model_zig.devstep.gpu_attn = false;
+    const was = .{ attn_dev.plan_grant, attn_dev.max_cap };
+    defer {
+        attn_dev.plan_grant, attn_dev.max_cap = was;
+        attn_dev.ram_shared = false;
+    }
+    const V = t.model.cfg.vocab_size;
+    const n = 40;
+    const want = try gpa.alloc(f32, n * V);
+    defer gpa.free(want);
+    const got = try gpa.alloc(f32, n * V);
+    defer gpa.free(got);
+    var cpu = try t.run(.bf16, false, want);
+    defer cpu.deinit();
+    // half of it holds one layer of the first mirror (1056 tokens), not both
+    const m = attn_dev.Dims.of(&t.model.cfg);
+    attn_dev.unified(2 * (m.shape(false, false).bytes(1, 1056) + 64));
+    var st = try t.run(.bf16, true, got);
+    defer st.deinit();
+    const a = t.dev.ad.?;
+    try testing.expect(!a.full() and a.cap > 0 and a.bytes() <= attn_dev.plan_grant + m.tokBytes());
+    try testing.expect(worstRel(want, got) < 1e-4);
+    // nothing planned: no mirror, the CPU core
+    attn_dev.unified(0);
+    a.dropMirror();
+    var none = try t.run(.bf16, true, got);
+    defer none.deinit();
+    try testing.expect(a.cap == 0 and worstRel(want, got) < 1e-4);
     try testing.expect(!t.gpu.failed);
 }
 
@@ -640,7 +673,6 @@ test "int8 attend at the real shapes is the CPU's within rounding" {
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.metal) return error.SkipZigTest;
     const m: attn_dev.Dims = .{ .nh = 16, .nkv = 2, .hd = 256, .rot = 64, .ih = 4, .D = 128, .gsz = 4, .kb = 512, .eps = 1e-6 };
     var c: Config = undefined;
     c.num_heads = m.nh;
@@ -1047,7 +1079,6 @@ fn rangeIsRows(codec: @import("state.zig").KvCodec) !void {
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.metal) return error.SkipZigTest;
     const m: attn_dev.Dims = .{ .nh = 16, .nkv = 2, .hd = 256, .rot = 64, .ih = 4, .D = 128, .gsz = 4, .kb = 512, .eps = 1e-6 };
     var prng = std.Random.DefaultPrng.init(0x1a7e);
     const r = prng.random();
@@ -1138,7 +1169,6 @@ test "GQA attend equals the per-head attend bit for bit (bf16, nvfp4, int8)" {
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.metal) return error.SkipZigTest;
     // real-model shape: rep 8, hd 256 (nv4/i8 take QH=4, bf16 QH=2)
     const m: attn_dev.Dims = .{ .nh = 16, .nkv = 2, .hd = 256, .rot = 64, .ih = 4, .D = 128, .gsz = 4, .kb = 512, .eps = 1e-6 };
     var prng = std.Random.DefaultPrng.init(0x6a7a);
