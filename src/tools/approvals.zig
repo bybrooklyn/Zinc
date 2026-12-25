@@ -145,6 +145,19 @@ test "the always set evicts one entry at the cap, not everything (#194)" {
     try std.testing.expectEqual(@as(usize, max_always), always.count()); // one went, the rest stayed
 }
 
+test "the time to answer is the clock's: a slow client does not stretch it" {
+    const S = struct {
+        var ticks: usize = 0;
+        fn slow(_: *anyopaque) anyerror!void {
+            ticks += 1;
+            sleepMs(300);
+        }
+    };
+    S.ticks = 0;
+    try std.testing.expectEqual(Decision.deny, try wait("ts", "c", "n", 300, .{ .tick = S.slow }));
+    try std.testing.expectEqual(@as(usize, 1), S.ticks); // (one that counts its own sleeps asks twice)
+}
+
 test "a waiting call gets its decision; always is remembered" {
     const T = struct {
         fn run(id: []const u8, out: *Decision) void {
