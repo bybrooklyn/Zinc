@@ -723,11 +723,17 @@ pub const Coder = struct {
         const since = c.project.undo.steps.items.len;
         // (in Manual the user has just said yes to the command itself)
         const dotted: ?dots_zig.Watch = if (writes_dots) try .begin(&c.ground.?.house(c).undo, a, try std.mem.concat(a, []const u8, &.{ dots.writes.items, dots.wants.items })) else null;
-        const watch = if (reads or bare_) null else undo_watch.begin(&c.project.undo) catch |e| blk: {
+        var looks: Looks = .{ .sink = sink, .t0 = @import("term.zig").nowMs() };
+        const watch = if (reads or bare_) null else undo_watch.beginUntil(&c.project.undo, .{ .ctx = &looks, .f = Looks.stop }) catch |e| blk: {
             if (e == error.OutOfMemory) return e;
             try stays.append(a, .{ .not_kept = .disk });
             break :blk null;
         };
+        if (watch != null and sink.stop(sink.ctx)) {
+            undo_watch.drop(watch.?);
+            return .{ .ok = false, .text = "Not run: the user broke in.", .summary = "Not run" };
+        }
+        if (looks.told) if (sink.tool_start) |f| try f(sink.ctx, gate.doing);
         // its own `| tail -20` hides what failed: all of it is kept beside the pipe
         const cut = if (win or outside or c.tmp == null) null else try untail.of(a, cmd, try std.fmt.allocPrint(a, "all-{d}.txt", .{shell_zig.spills.fetchAdd(1, .monotonic) + 1}));
         const asked = tool.yes(o, "background");
@@ -836,6 +842,22 @@ pub const Coder = struct {
             .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, good), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
     }
+
+    /// Before a command the project is looked through, for /undo: told when it takes a while.
+    const Looks = struct {
+        sink: Sink,
+        t0: i64,
+        told: bool = false,
+
+        fn stop(ctx: *anyopaque) bool {
+            const l: *Looks = @ptrCast(@alignCast(ctx));
+            if (!l.told and @import("term.zig").nowMs() - l.t0 > 300) {
+                l.told = true;
+                if (l.sink.tool_start) |f| f(l.sink.ctx, "Noting what the files are now, for /undo") catch {};
+            }
+            return l.sink.stop(l.sink.ctx);
+        }
+    };
 
     /// What the model hears of a command that goes on without it.
     fn goesOn(c: *const Coder, a: Allocator, j: *const Job, asked: bool) !Result {

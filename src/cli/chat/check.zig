@@ -304,7 +304,7 @@ fn runBig(c: *Coder, a: Allocator, b: Which, sink: Sink) !?Seen {
     if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Check with ", b.name }));
     const s = &c.checks.big[b.i];
     // a build script may write anywhere, so /undo has to know
-    const watch = undo_watch.begin(&c.project.undo) catch null;
+    const watch = undo_watch.beginUntil(&c.project.undo, .{ .ctx = sink.ctx, .f = sink.stop }) catch null;
     defer if (watch) |w| undo_watch.end(&c.project.undo, w, &.{}) catch {};
     var got = try see(c, a, b.cmd, .{ .look = false, .limit_s = 4, .net = true }, sink) orelse {
         s.late += @intFromBool(!sink.stop(sink.ctx));

@@ -139,6 +139,29 @@ test "undo: a folder that got another name, or came from where nothing is kept" 
     try b.p.dir.access(io, "src/pkg/lib/c", .{}); // the only copy there is
 }
 
+test "undo: the look at the project before a command ends when the user breaks in" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    for (0..40) |i| {
+        var n: [32]u8 = undefined;
+        try b.p.dir.createDirPath(io, try std.fmt.bufPrint(&n, "d{d}", .{i}));
+    }
+    const S = struct {
+        left: usize,
+        fn stop(ctx: *anyopaque) bool {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.left -|= 1;
+            return s.left == 0;
+        }
+    };
+    var s: S = .{ .left = 5 };
+    const w = (try watch.beginUntil(&b.p.undo, .{ .ctx = &s, .f = S.stop })) orelse return error.SkipZigTest;
+    defer watch.drop(w);
+    try testing.expect(w.list.over and s.left == 0);
+    try testing.expect(b.p.undo.copies.halt == null and b.p.undo.look.halt == null); // (nobody asks it later)
+}
+
 test "undo: a rule for git that comes or goes with the command changes nothing" {
     var b: Box = undefined;
     try b.init();
