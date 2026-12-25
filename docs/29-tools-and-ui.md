@@ -384,6 +384,11 @@ terminal's process, not in the server.
   a rule comes with its source. So a chat in a window of another size looks as if it had been written
   there. `Ctrl+F` opens all of it in `$PAGER` (or less) to search it, which the terminal's own search
   cannot do on another screen, and `Ctrl+G` opens the message in `$VISUAL` or `$EDITOR` (outside.zig).
+- **A table** (table.zig) has one line under its head, and an empty row only beside one that wraps. Its
+  columns are as wide as the fewest rows ask for, a column of numbers stands to the right unless the
+  source says otherwise. Where columns would get narrower than their words it is a list: the first
+  column, and under it name and value. What models get wrong is put right: no line under the head or one
+  of long dashes, an empty line between the rows, a row without its end, a cell too many or too few.
 - A character is as wide as Ghostty and kitty draw it (text.zig, widths.zig from
   scripts/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
   wraps by itself, and what follows an emoji is placed by its column, so an older terminal that draws
