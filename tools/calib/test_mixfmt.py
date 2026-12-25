@@ -15,9 +15,9 @@ class T(unittest.TestCase):
         user = g.index("<|im_start|>user\n")
         want = (g[:second] + g[user:]).rstrip("\n")
         tools = [json.loads(ln)["function"] for ln in g[g.index("<tools>\n") + 8:g.index("\n</tools>")].split("\n")]
-        end = want.index("<|im_start|>assistant\n<think>\nTwo functions")
+        end = want.index("<|im_start|>assistant\n<think>Two functions")
         # first exchange: user, assistant (think + text + grep call), tool reply
-        asst = re.search(r"<think>\n(.*?)\n</think>(.*?)<tool_call>\n<function=grep>", want, re.S)
+        asst = re.search(r"<think>(.*?)</think>(.*?)<tool_call>\n<function=grep>", want, re.S)
         turns = [("user", "The invoice totals are off by a cent sometimes. Can you find out why and fix it?", "", ""),
                  ("assistant", asst.group(2), asst.group(1), call_xml("grep", {"pattern": "def (total|subtotal)", "path": "billing/"})),
                  ("tool", "billing/invoice.py:41:    def subtotal(self):\nbilling/invoice.py:47:    def total(self):", "", "")]
@@ -26,7 +26,15 @@ class T(unittest.TestCase):
     def test_earlier_turns_get_an_empty_think(self):
         s = conv("S", [("user", "a", "", ""), ("assistant", "b", "why", ""), ("user", "c", "", ""), ("assistant", "d", "why", "")])
         self.assertIn("<|im_start|>assistant\n<think></think>b<|im_end|>", s)
-        self.assertTrue(s.endswith("<|im_start|>assistant\n<think>\nwhy\n</think>d<|im_end|>"))
+        self.assertTrue(s.endswith("<|im_start|>assistant\n<think>why</think>d<|im_end|>"))
+
+    def test_conv_edges(self):
+        s = conv("S", [("user", "  padded  ", "", ""), ("assistant", "a", "  why  ", "")])
+        self.assertTrue(s.endswith("<|im_start|>assistant\n<think>why</think>a<|im_end|>"))  # think is stripped
+        s = conv("S", [("user", "q", "", "")])  # no assistant turn at all
+        self.assertEqual(s, "<|im_start|>system\nS<|im_end|>\n<|im_start|>user\nq<|im_end|>")
+        s = conv("S", [("assistant", "a", "why", ""), ("user", "q", "", "")])  # assistant before any user
+        self.assertIn("<think></think>a", s)
 
     def test_call_xml_values(self):
         self.assertEqual(call_xml("f", {"a": "x", "n": 3, "l": [1, 2]}),
