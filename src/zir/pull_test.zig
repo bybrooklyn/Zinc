@@ -93,7 +93,7 @@ test "pull: fresh shards are hashed once (streaming), not again by verify; prese
     const r2 = try pull.run(testing.io, testing.allocator, &o);
     try testing.expectEqual(r2.shards, r2.rehashed);
     try testing.expectEqual(r2.shards, n_rehash.load(.acquire));
-    // tamper a present shard in place (same size): pull refetches just that shard and repairs it (B8)
+    // tamper a present shard in place (same size): pull refetches just that shard and repairs it
     const fin = try e.shardPath("dl", 2);
     const io = testing.io;
     const a = e.f.arena.allocator();
@@ -505,7 +505,7 @@ test "pull: chosen variant is stored; resume honours it; fresh pull never picks 
     });
     var o: pull.Options = .{ .dest = e.f.path("dl"), .source = .{ .dir = e.f.path("mirror") }, .keys = &e.keys, .ram_gib = 30 };
     // fresh, little space: 35 GiB free fits lite (31+1) but not default (42+1).
-    // Owner D3: lite is opt-in only, so a fresh automatic pull takes default
+    // Lite is opt-in only (docs/01 D27), so a fresh automatic pull takes default
     // here (the need check in run() then refuses it on space) -- never lite.
     o.free = 1 << 40;
     var r = try pull.run(io, testing.allocator, &o);
@@ -529,7 +529,7 @@ test "pull: chosen variant is stored; resume honours it; fresh pull never picks 
     o.variant = null;
     r = try pull.run(io, testing.allocator, &o);
     try testing.expectEqualStrings("default", r.variant().?);
-    // fresh destination: the automatic pick is default, never lite (D3)
+    // fresh destination: the automatic pick is default, never lite
     o.dest = e.f.path("dl2");
     o.variant = null;
     r = try pull.run(io, testing.allocator, &o);

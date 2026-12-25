@@ -189,7 +189,7 @@ fn spawnDetached(io: std.Io, a: std.mem.Allocator, argv: []const []const u8, log
     const pa = std.heap.page_allocator;
     const logp = pa.dupeSentinel(u8, log_path, 0) catch std.c._exit(127);
     // mode matters: O_CREAT without one made a 000 file the owner cannot read
-    // back, hiding every failure (the original empty-log bug). APPEND: under
+    // back, hiding every failure (the log stayed empty). APPEND: under
     // `systemd-run --scope` the grandchild writes through a fresh file
     // description at offset 0, which would overwrite earlier lines.
     // 0600: the argv below may carry an --api-key
@@ -208,7 +208,7 @@ fn spawnDetached(io: std.Io, a: std.mem.Allocator, argv: []const []const u8, log
     const zargs = pa.alloc(?[*:0]u8, argv.len + 1) catch std.c._exit(127);
     for (argv, 0..) |x, i| zargs[i] = (pa.dupeSentinel(u8, x, 0) catch std.c._exit(127)).ptr;
     // must be NULL: pointing at "" adds a phantom empty argument that
-    // zn serve rejects as an unknown flag (the second launcher bug)
+    // zn serve rejects as an unknown flag
     zargs[argv.len] = null;
     _ = dprintf(2, "zn-serve: starting %s", zargs[0].?);
     var hide = false; // the value after --api-key stays out of the log

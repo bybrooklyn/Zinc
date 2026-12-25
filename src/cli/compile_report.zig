@@ -25,7 +25,7 @@ fn readJson(comptime T: type, io: std.Io, a: std.mem.Allocator, path: []const u8
     return std.json.parseFromSliceLeaky(T, a, raw, .{ .ignore_unknown_fields = true }) catch null;
 }
 
-/// The pooled switch rule (owner D4): switch only if the mean KL over the prose and
+/// The pooled switch rule (docs/01 D28): switch only if the mean KL over the prose and
 /// code sets improves by more than `margin` and neither set regresses by more than
 /// `regress`. Any missing KL (or no code pair) falls back to the prose-only rule
 /// (strict improvement, no margin); no current file always switches.

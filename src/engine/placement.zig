@@ -121,7 +121,7 @@ pub const Want = struct {
     mirror_ctx: ?usize = null, // ZINC_MIRROR_CTX: tokens the plan reserves for the mirror (it grows past them)
     borrow: bool = false, // the cache may hold the mirror's unbuilt room (xadapt.borrow)
     lends: bool = false, // serve, whose adapter takes that room back: borrow unless ZINC_MIRROR_BORROW=0 (CUDA; the others are not measured)
-    slots_only: bool = false, // no whole layers unless all of them fit (serve with trellis experts, whose slots start full: +13 to 24% tok/s, 2026-12-24)
+    slots_only: bool = false, // no whole layers unless all of them fit (serve with trellis experts, whose slots start full: +13 to 24% tok/s)
     adaptive: bool = false, // xadapt's runtime budgets: 1-7 slots a layer, 64 MB grains (never the startup plan)
     keep: ?u64 = null, // VRAM left free for other programs (keepSet): planned as if taken
     xcache_max: ?u64 = null, // most VRAM the routed experts hold, slots and resident layers (cacheMax)
@@ -495,8 +495,8 @@ pub fn parseSize(s: []const u8) ?u64 {
 
 const t = std.testing;
 
-// The two machines' free figures are assumptions: the owner's 8 GB 3070 Ti less ~3.5 GB of
-// desktop and the CUDA context; the collaborator's 16 GB 4070 Ti Super less ~1.2 GiB.
+// The two machines' free figures are assumptions: an 8 GB 3070 Ti less ~3.5 GB of
+// desktop and the CUDA context; a 16 GB 4070 Ti Super less ~1.2 GiB.
 const owner_vram = 4400 * MiB;
 const collab_vram = 14848 * MiB;
 
@@ -543,7 +543,7 @@ test "collaborator: int8 trunk, full mirror, MTP, ~25 layers resident and a cach
     const p = plan(qwen4, collab_vram, 55 * GiB, .{ .ctx = 32768, .sessions = 3, .mtp = true, .ple = 19 * GiB });
     try t.expectEqual(Tier.int8, p.tier);
     try t.expect(p.attn_full and p.mtp_bytes > 0 and p.mtp_x); // the head's experts too
-    // 8 GB (owner): the head's experts do NOT fit beside the mirror's first 16K once
+    // 8 GB: the head's experts do NOT fit beside the mirror's first 16K once
     // the cache floor (min_slots a layer, 8 x 40 x 1.36 MB ~ 415 MB -> 512 MB) is kept:
     // is most of what main left the cache (512 MB without --mtp), so the experts stay
     // on the host there and the mirror's rest stops at the cache floor: main's cache
@@ -713,7 +713,7 @@ test "DFlash2 drafter: BF16 where both fit, int8 where only it fits; int8 alone 
 }
 
 test "int8 kv mirror: the freed VRAM goes to xcache slots" {
-    // owner card quantities, worked in the test's own numbers below
+    // the 8 GB card's quantities, worked in the test's own numbers below
     const a = plan(qwen4, owner_vram, null, .{});
     const b = plan(qwen4, owner_vram, null, .{ .kv = .int8 });
     try t.expect(b.attn_cap == a.attn_cap and b.attn_full);

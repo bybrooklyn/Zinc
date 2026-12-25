@@ -228,7 +228,7 @@ test "adaptive VRAM: the ledger's pool: our own VRAM takes the band, then the ca
     var out: u64 = 1 << 30;
     const now0 = @import("../gov/governor.zig").nowMs();
     a.ctl.calm_since = now0; // this test drives its own clock from here
-    // 400 MiB free at the start: under keep (512), nothing to grow (the owner's incident)
+    // 400 MiB free at the start: under keep (512), nothing to grow
     a.decide(now0, card(total, out));
     while (a.work(true)) {}
     try t.expectEqual(@as(usize, 0), x.quota);

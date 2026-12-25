@@ -93,7 +93,7 @@ pub fn judge(a: std.mem.Allocator, r: *Record, l: Limits, extra: []const []const
     // (a) the trunk did not fit, or part of it stayed off the GPU, while it fits at the
     // card's total (a card too small on both plans is not this), or (b) other processes
     // held more than 45% of the card: well past a desktop (2.5-2.7 of 8 GiB here, ~34%), a game-like
-    // footprint (4.4 GiB held, 3.3 GiB free, case 12-13) that contends for the card.
+    // footprint (4.4 GiB held, 3.3 GiB free) that contends for the card.
     if (r.vram_total) |tot| if (tot > 0) {
         const trunk_short = r.vram_other > 0 and (!r.placed_trunk_fits or r.trunk_off > 0) and r.full_trunk_fits;
         const heavy = @as(f64, @floatFromInt(r.vram_other)) > 0.45 * @as(f64, @floatFromInt(tot));
@@ -333,7 +333,7 @@ test "VRAM held by other processes: a desktop stays valid, a game or a trunk sho
         try judge(A, &r, .{}, &.{});
         try std.testing.expect(r.valid);
     }
-    // a game: 4.7 GiB held (the 12-13 shape: 4.4 GiB held, 3.3 GiB free) is over 45%
+    // a game: 4.7 GiB held (as 4.4 GiB held with 3.3 GiB free) is over 45%
     {
         const card: hal.FakeCard = .{ .total = 8 * GiB, .outside = 4700 * MiB };
         var r = record(card, w_mtp);

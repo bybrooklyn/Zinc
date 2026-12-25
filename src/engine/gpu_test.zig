@@ -21,7 +21,7 @@ fn gpuOrSkip() !*Gpu {
     return Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
 }
 
-/// Exact CPU oracle for the GPU int8 math (G5 C8): weights quantized as uploadQ8
+/// Exact CPU oracle for the GPU int8 math: weights quantized as uploadQ8
 /// stores them (quantRowQ8, the row bytes the kernel reads), activations read back
 /// from the device's own xq/xs (quantX / quantRows), i32 dp4a sums per 64-group,
 /// then the kernel's f32 scale order. `got` must match to 4 ulp per group term.
@@ -122,7 +122,7 @@ fn ulpTol(mag: f32, groups: usize) f32 {
     return 4.0 * @as(f32, @floatFromInt(groups)) * mag * 0x1p-23;
 }
 
-/// Bias check for the fused int8 copy (C8): at most 1% of values may differ,
+/// Bias check for the fused int8 copy: at most 1% of values may differ,
 /// and the signed sum of differences must stay within max(2, n/200).
 fn expectQ8Bias(x: []const i8, y: []const i8) !void {
     var diff: usize = 0;

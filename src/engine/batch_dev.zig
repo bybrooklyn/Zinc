@@ -227,7 +227,7 @@ pub const BatchDev = struct {
 
     /// VRAM a round of n rows has yet to take: round buffers past the current ones and
     /// prefill's chunk buffers (shared with rounds) past theirs. What is already held
-    /// (stream slots, saves, buffers) is not asked for again (D5: the cache paid twice).
+    /// (stream slots, saves, buffers) is not asked for again (the cache would pay twice).
     pub fn growBytes(b: *const BatchDev, m: *const Model, n: usize) u64 {
         const c = &m.cfg;
         var need = b.d.pf.growBytes(c, n);
@@ -448,7 +448,7 @@ pub const BatchDev = struct {
         };
         // Alone it may take what the cache gives. Several share a third of the card's room for experts and
         // mirrors where the cache can give it (serve): attention on the CPU costs every stream far more than
-        // the slots win back (three chats of 52K tokens: 51 tok/s together, 113 with this, 2026-12-24).
+        // the slots win back (three chats of 52K tokens: 51 tok/s together, 113 with this).
         const held = @import("../mem/mem.zig").vram.getPtrConst(.experts).get();
         const third: usize = if (attn_dev.grant != null) @intCast((held + others + a.bytes()) / 3) else 0;
         a.limit = if (others == 0) std.math.maxInt(usize) else @max(total, third) -| others;

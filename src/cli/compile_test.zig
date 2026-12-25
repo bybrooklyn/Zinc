@@ -240,7 +240,7 @@ test "compile report: no KL, better, worse and --no-switch" {
     try testing.expectEqualStrings("kept", v.verdict);
     try testing.expectEqualStrings("old", try cwd.readFile(io, o.experts, &rb));
     try testing.expect(std.mem.indexOf(u8, v.note, "prose-only") != null); // code KL missing: fallback said
-    // both sets measured, prose better but code regresses past +0.005: kept (D4)
+    // both sets measured, prose better but code regresses past +0.005: kept
     try cwd.writeFile(io, .{ .sub_path = p.kl_new, .data = "{\"kl\":0.05}" });
     try cwd.writeFile(io, .{ .sub_path = p.kl_cur_code, .data = "{\"kl\":0.05}" });
     try cwd.writeFile(io, .{ .sub_path = p.kl_new_code, .data = "{\"kl\":0.062}" });
@@ -285,7 +285,7 @@ test "compile switch: only a measured improvement, the old file kept, a link swa
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // owner D4 pooled rule (prose, code pairs): switch only if the mean improves
+    // the pooled rule (docs/01 D28; prose, code pairs): switch only if the mean improves
     // by more than 0.002 and neither set regresses by more than 0.005
     const cp = struct {
         fn K(v: f64) report.Kl {

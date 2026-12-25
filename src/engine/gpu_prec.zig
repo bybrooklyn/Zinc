@@ -19,9 +19,9 @@ pub const Class = enum { lm_head, mixer, hyper_down, hyper_up, hyper_inj, gdn_ab
 pub const Prec = enum { q8, fine, bf16 };
 
 /// Defaults of ZINC_GPU_EXACT and ZINC_GPU_FINE ("none" for neither). The model amplifies
-/// errors in the GDN gates and the hyper-connections (real-model KL, 2026-12-07): the GDN a/b
+/// errors in the GDN gates and the hyper-connections (real-model KL): the GDN a/b
 /// gates and the HC mixer stay bf16 (they go up raw, so no trunk packing applies to them). The
-/// hyper-connection down/up/inject matrices (335M of the 346M bf16 parameters) are int8: 2026-12-19,
+/// hyper-connection down/up/inject matrices (335M of the 346M bf16 parameters) are int8:
 /// +5.8% MTP speed, KL +0.0013, 128K needle recall unchanged. ZINC_GPU_EXACT=hyper,gdn_ab,mixer
 /// restores them to bf16.
 pub const default_exact = "gdn_ab,mixer";

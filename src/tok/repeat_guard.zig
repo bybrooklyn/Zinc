@@ -111,7 +111,7 @@ pub const Guard = struct {
         const h = hash(g.span.items[g.span.items.len - g.n ..]);
         if (g.grams.get(h)) |_| {
             // Back to back, all between two copies the same too: a date is 16 tokens (one a digit),
-            // and three sentences may well name the same one (that cut replies until 2026-12-24).
+            // and three sentences may well name the same one.
             // The tokens themselves are compared: a hash collision must not cut anything.
             const s = g.span.items;
             const tail = s[s.len - g.n ..];
@@ -136,7 +136,7 @@ pub const Guard = struct {
 /// A thought that goes in circles. It is no copy after copy, as Guard looks for, but the same few
 /// sentences in turns ("OK, writing now. For real this time."), and nothing new comes of it. It
 /// is one when half of the last `window` tokens each end a run of `run` tokens that stood in the
-/// thought `times` times before. On 1,678 recorded thoughts of Qwen4 (2026-12-25) that was the one
+/// thought `times` times before. On 1,678 recorded thoughts of Qwen4 that was the one
 /// that was stuck, 2,700 tokens into its 6,500, and no other; code drafted three times is none.
 pub const Circle = struct {
     pub const run = 12;

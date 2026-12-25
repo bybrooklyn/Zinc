@@ -89,7 +89,7 @@ fn mixes(a: std.mem.Allocator, ptx: []const u8) !std.StringHashMapUnmanaged(Mix)
 }
 
 test "the one-block-per-SM kernels stay at half threads with two blocks an SM" {
-    // D4 (audits/1211-gpu.md): 32 blocks x 1024/512 threads is 1.6 waves on 20 SMs;
+    // 32 blocks x 1024/512 threads is 1.6 waves on 20 SMs;
     // __launch_bounds__(512, 2) / (256, 2) in matvec.cu puts them in one wave. A rebuild
     // that loses the bounds (stale PTX) must fail here. (k_gdn_head1n stays at 512: its
     // 64 registers already fit two blocks an SM.)

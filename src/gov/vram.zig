@@ -4,7 +4,7 @@
 //! Free below `headroom`: shrink at once by the deficit plus `margin`. Free above headroom +
 //! margin for `calm_ms` since the last decision: grow into it, leaving headroom + margin.
 //! The gap between the two (margin) is the hysteresis. Growth is quantized to `quantum`
-//! steps so a small freeing still grows something (the owner's 8 GB card at ~1 GiB free
+//! steps so a small freeing still grows something (an 8 GB card at ~1 GiB free
 //! grew nothing under a 700 MiB headroom + 256 MiB margin + 64 MiB minimum).
 const std = @import("std");
 

@@ -291,7 +291,7 @@ const Rig = struct {
         return @as(f64, @floatFromInt(ns)) / 1e6;
     }
 
-    /// B1's stager fill over every routed expert's ranges, no compute: ms (the pinned-buffer
+    /// The stager's fill over every routed expert's ranges, no compute: ms (the pinned-buffer
     /// memcpy the Stager uploads is the mmap arm of stagePieces, timed elsewhere).
     fn stage(r: *Rig, ls: []const bpx.Layer) !f64 {
         const stg = @import("../engine/xpf_stage.zig");

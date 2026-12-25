@@ -1,6 +1,6 @@
 //! A wrong-ISA binary and a SIGBUS on mapped experts must say what happened.
 //! The CPU check runs first in main, before any AVX2/AVX-512 code can fault
-//! (audit: main itself is compiled for the build target, so the check is the
+//! (main itself is compiled for the build target, so the check is the
 //! very first thing run() does; nothing before it touches vector instructions).
 //! The SIGBUS handler runs only on a mapped model file (filemap registry);
 //! async-signal-safe: write(2) and _exit only.

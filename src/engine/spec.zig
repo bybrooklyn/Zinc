@@ -52,7 +52,7 @@ pub const Options = struct {
 };
 
 /// The untuned Qwen4 MTP head's chained acceptance on a chat reply (zn mtp-accept, 400
-/// positions, 2026-12-08): ZINC_SPEC_PRIOR=1 starts Depth there (code accepts ~0.8).
+/// positions): ZINC_SPEC_PRIOR=1 starts Depth there (code accepts ~0.8).
 pub const mtp_prior = [_]f64{ 0.69, 0.65, 0.63, 0.58 };
 
 /// MTP drafts start from mtp_prior unless ZINC_SPEC_PRIOR=0.
@@ -115,7 +115,7 @@ pub const Depth = struct {
     pub const prior_weight = 3.0;
     pub const min_gain = 0.06; // the slowest an acceptance estimate moves
     pub const switch_gain = 1.03;
-    /// Measured verify rounds of 1, 2, 3, 5 rows on the real model (bf16 trunk, 2026-12-08;
+    /// Measured verify rounds of 1, 2, 3, 5 rows on the real model (bf16 trunk;
     /// 4 interpolated), ms: the cost before any round of the run is timed.
     pub const table_ms = [_]f64{ 20.2, 31.5, 37.1, 44.1, 51.1 };
 
@@ -544,13 +544,13 @@ pub const MtpDrafter = struct {
     sib_at: usize = 0,
     sib_hidden: []f32 = &.{}, // the head's streams after the first draft's entry
     /// A prompt's entries wait here for the first draft (flush), only the newest `window`:
-    /// the head reads them on the CPU at ~0.4 ms each (12-21: 12 s of a 29K prompt's 26).
+    /// the head reads them on the CPU at ~0.4 ms each (12 s of a 29K prompt's 26).
     late_h: std.ArrayList(f32) = .empty,
     late_t: std.ArrayList(u32) = .empty,
     window: usize = default_window, // 0: every entry, as it comes
     late_min: usize = 256, // fewer accepted tokens (a round's, a short turn's) go straight in
 
-    /// 256 to 2,048 keep drafts about alike (12-22, zn serve), but the entries cost ~0.3 ms each
+    /// 256 to 2,048 keep drafts about alike (zn serve), but the entries cost ~0.3 ms each
     /// before the first draft: at 1,024 a 140-token agent turn took ~11% longer than with the head off.
     pub const default_window = 256;
 

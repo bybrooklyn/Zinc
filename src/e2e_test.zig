@@ -436,7 +436,7 @@ test "a bad experts file stops serve with a printed reason, not a silent exit 4"
     };
 }
 
-// Real memory against the plan (audit wf-1211, measurement gap): serve the tiny model
+// Real memory against the plan: serve the tiny model
 // under --ram, read the server's RssAnon/VmRSS from /proc/<pid>/status after load and
 // after a short greedy generation, and check them against the printed split.
 // Linux only (/proc): skipped elsewhere.

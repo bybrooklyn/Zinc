@@ -7,8 +7,8 @@ const config = @import("../config.zig");
 const diag = @import("../engine/diag.zig");
 const preflight = @import("../preflight.zig");
 
-/// The package repository used by `zn pull` and `zn setup` (docs/23). (D3) lite (q4g32 PLE)
-/// is opt-in only:
+/// The package repository used by `zn pull` and `zn setup` (docs/23). lite (q4g32 PLE)
+/// is opt-in only (docs/01 D27):
 /// automatic picks (zn pull / setup / doctor advice) always take default (q8g32 PLE).
 pub const official_repo = "Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B";
 

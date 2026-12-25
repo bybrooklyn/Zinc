@@ -160,7 +160,7 @@ test "planKeys: keys for all layers when the scan costs more than a pick; f32 un
     p = planKeys(s, 10, 1 << 17, 1, 1 << 15, 1024, 2 << 30);
     try std.testing.expect(p.layers > 0 and p.layers + p.keys == 10 and !p.f8);
     try std.testing.expect(keysBytes(s, 10, p.cap) + p.layers * 2 * p.cap * s.kvRow() <= 2 << 30);
-    // 48K in the owner's 0.83 GiB grant: a short scan, so plan's whole layers stay
+    // 48K in the 0.83 GiB grant of an 8 GB card with a desktop: a short scan, so plan's whole layers stay
     const b48: usize = 850 << 20;
     try std.testing.expectEqual(plan(s, 10, 48 << 10, 1, 12 << 10, 1024, b48), planKeys(s, 10, 48 << 10, 1, 12 << 10, 1024, b48));
     // nothing fits

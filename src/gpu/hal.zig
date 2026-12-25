@@ -347,7 +347,7 @@ pub fn growFails(site: []const u8) struct { n: u64, last_bytes: u64 } {
     }
     return .{ .n = 0, .last_bytes = 0 };
 }
-/// First-start JIT message (docs audit wf-1211): loading PTX makes the
+/// First-start JIT message: loading PTX makes the
 /// driver JIT-compile it (seconds for the multi-MB kernel sets) unless its
 /// cache already holds the cubin (ms).
 /// `timedLoad` warns only when such a load is still running after ~1 s, so
@@ -786,7 +786,7 @@ const Dispatch = struct {
         return Cuda.hostMap(p);
     }
     /// Pinned host memory, counted in RAM's `staging`. Not in RssAnon: CUDA's pinned pages
-    /// are the driver's shared mapping (RssShmem; 12-12, 3070 Ti: a touched 64 MiB ring
+    /// are the driver's shared mapping (RssShmem; on a 3070 Ti a touched 64 MiB ring
     /// moved RssAnon 0, RssShmem 64 MiB), so the ledger keeps staging out of `runtime`.
     pub fn allocHostRing(bytes: usize) !HostRing {
         const r = if (vulkan()) try Vk.allocHostRing(bytes) else try Cuda.allocHostRing(bytes);
