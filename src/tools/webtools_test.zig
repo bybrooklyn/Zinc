@@ -223,3 +223,52 @@ test "backends: SearXNG on a private address, a failing one falls back to DuckDu
     try testing.expect(has(lt.text, "(DuckDuckGo refused (rests 30 s); these are from DuckDuckGo lite)"));
     try testing.expect(has(lt.text, "] LLM news this week\nhttps://example.org/llm-news"));
 }
+
+test "web_search: a failed search says what happened, not always rate limits" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fx = .{ .s = .{ .sock = -1, .port = 0, .replies = &replies } };
+    try f.s.start();
+    defer f.s.stop();
+    // nothing listens on port 1
+    const down = "http://127.0.0.1:1/?q=";
+    f.env = .{ .io = testing.io, .web = .{ .allow_private = true, .timeout_ms = 3000, .pace_ms = 0, .pacer = &f.p, .search_url = down, .lite_url = down, .wiki_url = down } };
+    const r = try f.call(a, "web_search", "{\"query\":\"x\"}");
+    try testing.expect(!r.ok);
+    try testing.expectEqualStrings("Search failed (ConnectionRefused)", r.summary);
+    const blocked = try a.dupe(u8, f.s.url(&f.buf, "/blocked/?q="));
+    f.env.web.search_url = blocked;
+    f.env.web.lite_url = blocked;
+    f.env.web.wiki_url = blocked;
+    const limited = try f.call(a, "web_search", "{\"query\":\"y\"}");
+    try testing.expectEqualStrings("Search refused (rate limits)", limited.summary);
+}
+
+test "web_search: nothing this month is asked again for any date, though another engine refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rs = [_]@import("fake_server.zig").Reply{
+        .{ .path = "/blocked/", .status = "429 Too Many Requests", .body = "" },
+        .{ .path = "/lite/", .body = "<table></table>" },
+        .{ .path = "/w/", .ctype = "application/json", .body = "[\"q\",[],[],[]]" },
+    };
+    var f: Fx = .{ .s = .{ .sock = -1, .port = 0, .replies = &rs } };
+    try f.s.start();
+    defer f.s.freeReqs();
+    defer f.s.stop();
+    var b2: [128]u8 = undefined;
+    var b3: [128]u8 = undefined;
+    f.env = .{ .io = testing.io, .web = .{ .allow_private = true, .timeout_ms = 3000, .pace_ms = 0, .pacer = &f.p, .search_url = try a.dupe(u8, f.s.url(&f.buf, "/blocked/?q=")), .lite_url = try a.dupe(u8, f.s.url(&b2, "/lite/?q=")), .wiki_url = try a.dupe(u8, f.s.url(&b3, "/w/?search=")) } };
+    const r = try f.call(a, "web_search", "{\"query\":\"latest LLM news\"}");
+    var any_date = false;
+    for (0..f.s.reqCount()) |i| {
+        const req = f.s.reqAt(i);
+        const line = req[0 .. std.mem.indexOfScalar(u8, req, '\r') orelse req.len];
+        if (has(line, "/lite/") and !has(line, "df=m")) any_date = true;
+    }
+    try testing.expect(any_date);
+    // the second round only finds hosts resting: the first round's reasons are told
+    try testing.expect(has(r.text, "DuckDuckGo refused"));
+}

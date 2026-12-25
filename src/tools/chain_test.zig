@@ -322,3 +322,28 @@ test "chain: a JSON hit list that mentions anomaly.js is not a bot page; an unre
     try testing.expectEqual(@as(u16, 503), r4.status);
     try testing.expect(has(r4.note, "Wikipedia: unreadable reply"));
 }
+
+test "chain: Wikipedia with nothing is no answer; the other engines' reasons are told" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fx = .{};
+    const rs = [_]fake.Reply{
+        .{ .path = "/ddg/", .status = "429 Too Many Requests", .body = "" },
+        .{ .path = "/lite/", .status = "403 Forbidden", .body = "" },
+        .{ .path = "/w/", .ctype = "application/json", .body = "[\"q\",[],[],[]]" },
+        .{ .path = "/w-odd/", .ctype = "application/json", .body = "{}" },
+    };
+    f.s.replies = &rs;
+    try f.s.start();
+    defer f.s.stop();
+    var o = try f.opts(a, "/ddg/?q=");
+    // an empty list, and a reply parseWiki reads nothing in
+    for ([_][]const u8{ "/w/?search=", "/w-odd/?search=" }) |wiki| {
+        f.p = .{};
+        o.wiki_url = try f.url(a, wiki);
+        const r = try chain.search(a, testing.io, .{}, o, "zig", null);
+        try testing.expectEqual(@as(u16, 503), r.status);
+        try testing.expect(has(r.note, "DuckDuckGo refused") and has(r.note, "Wikipedia: no hits"));
+    }
+}
