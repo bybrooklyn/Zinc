@@ -190,20 +190,22 @@ plain loop. `ZINC_TRUNK_ACT8=0`: the float path, which is x86's; `=1` there: the
 Bytes a token: the int8 trunk ~2.4 GB (all of it is read each token, lm_head included) plus
 the routed experts, 8 × 40 slices of the file: 0.31 GB at 9.22 GiB, 0.44 GB at 12.97.
 
-| Path | Arithmetic | tok/s | Label |
-|---|---|---|---|
-| All in memory, 24 GB and up, on the processor | trunk 24 ms or more (2.4 GB at 100 GB/s) + experts 8 to 9 ms (measured, §7) | 30 at most | derived |
-| 16 GB, 6.42 GiB of the experts kept | the same + 8 to 46 experts of 1.36 MB from the SSD a token (5 to 31 ms at 2 GB/s) | 15 to 27 at most | derived |
+**Kernels measured on the M4**, 25 December, made-up matrices, no model:
 
-(No reply has been timed on a Mac yet. With the float trunk of 25 December. Measured on the M4 that day, made-up matrices: a prompt 109 GMAC/s on 4 threads and 166 on
-10, that is 16.5 and 10.8 ms a token; writing 45 and 63, that is 52 and 37 ms a token. With them 24 GB and up write at most 22 a second,
-16 GB 13 to 20. The int8 kernels are not timed yet.)
+| | 4 threads | 10 threads |
+|---|---|---|
+| trunk, a prompt: int8 kernels / float path | 392 / 100 GMAC/s (4.6 / 17.9 ms a token) | 619 / 163 (2.9 / 11.0 ms) |
+| trunk, writing: int8 kernels / float path | 73 / 47 GMAC/s (31.7 / 48.8 ms a token) | 103 / 64 (22.4 / 35.8 ms) |
+| hyper-connections (BF16), writing | 131 us each, 10.6 ms a token | 98 us, 7.9 ms |
+
+No reply has been timed on a Mac yet. With these figures and §7's for the experts a token written costs at least 40 ms
+where all is in memory, and 45 to 70 ms at 16 GB with the SSD's part: 14 to 22 a second at the most.
 
 How often the SSD is read: 8 to 15 experts a token by the use counts of real chats on the PC with the best
 possible choice, 21 to 46 in a replay of two synthetic traces with this tier's policy (their tail is fatter than the
 model's). The trunk's own speed on the M4's processor is not measured and may be the slowest part. A long prompt
 is slower than the table says: each chunk of it uses nearly every expert, so the 6 GB that are not kept are read again for every
-chunk. For 3,000 new tokens on 16 GB that makes about a minute (derived: experts 11 s, trunk 26 to 44 s, SSD
+chunk. For 3,000 new tokens on 16 GB that makes about half a minute (derived: experts 7 s, trunk 9 s, SSD
 10 s). It is paid once for an agent's instructions: serve keeps the state after them on the disk (`28`), on a Mac's
 processor as soon as they are read. In the run on Linux above, 4 threads and an SSD of 0.75 GB/s, 2,966 tokens took 101 to 140 s.
 
