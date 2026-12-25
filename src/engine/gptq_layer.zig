@@ -43,7 +43,7 @@ pub const Options = struct {
     round: @import("xtune.zig").Round = .gptq,
     iters: u16 = 200,
     batch: u16 = 256,
-    /// Keep at most this many tokens an expert (evenly spaced; 0: all). With a calibration
+    /// Keep at most this many tokens an expert (spread evenly over its own; 0: all). With a calibration
     /// text several times longer, rare experts get more samples while common ones stay
     /// capped: expert-balanced calibration at the cost of a longer walk.
     cap: usize = 0,
@@ -427,7 +427,7 @@ pub fn whole(o: Options) bool {
 /// Per-expert Hessians streamed during the walk: each expert's rows are buffered and
 /// flushed into its summed Gram every exactly 256 rows (gemm's k-block, so the sums
 /// are bit-identical to one Gram over all rows, whatever the hook's chunk sizes).
-/// Past `cap` an expert, later rows drop out. With a rotation (`rot_gu`/`rot_dn`) the
+/// Past `cap` an expert thins out (see `thin`). With a rotation (`rot_gu`/`rot_dn`) the
 /// rows are rotated as they arrive (R x), so every Gram already is R H R^T -- the same
 /// basis the in-memory path's rotated inputs give -- and the layer averages built from
 /// them rotate with the experts.
@@ -445,6 +445,9 @@ pub const StreamH = struct {
     bp: []std.ArrayList(f32),
     ba: []std.ArrayList(f32),
     cap: usize = 0,
+    /// Per expert: one row in `every` is taken, and how many to pass over before the next.
+    every: []usize,
+    skip: []usize,
     failed: bool = false,
     /// Rotation signs for gate_up/down inputs (owned by the fill loop), or null.
     rot_gu: ?[]const f32 = null,
@@ -456,12 +459,14 @@ pub const StreamH = struct {
     pub fn init(gpa: std.mem.Allocator, m: *const Model, cap: usize) !StreamH {
         const c = &m.cfg;
         const E = c.num_experts;
-        const s: StreamH = .{ .gpa = gpa, .H = c.hidden_size, .I = c.moe_inter, .E = E, .counts = try gpa.alloc(usize, E), .hgu = try gpa.alloc(f32, E * c.hidden_size * c.hidden_size), .hdn = try gpa.alloc(f32, E * c.moe_inter * c.moe_inter), .iall = try gpa.alloc(f32, c.hidden_size * c.hidden_size), .bp = try gpa.alloc(std.ArrayList(f32), E), .ba = try gpa.alloc(std.ArrayList(f32), E), .cap = cap };
+        const s: StreamH = .{ .gpa = gpa, .H = c.hidden_size, .I = c.moe_inter, .E = E, .counts = try gpa.alloc(usize, E), .hgu = try gpa.alloc(f32, E * c.hidden_size * c.hidden_size), .hdn = try gpa.alloc(f32, E * c.moe_inter * c.moe_inter), .iall = try gpa.alloc(f32, c.hidden_size * c.hidden_size), .bp = try gpa.alloc(std.ArrayList(f32), E), .ba = try gpa.alloc(std.ArrayList(f32), E), .every = try gpa.alloc(usize, E), .skip = try gpa.alloc(usize, E), .cap = if (cap == 0) 0 else @max(2, cap - cap % 2) }; // even: thin halves it
         for (s.bp, s.ba) |*a, *b| {
             a.* = .empty;
             b.* = .empty;
         }
         @memset(s.counts, 0);
+        @memset(s.every, 1);
+        @memset(s.skip, 0);
         @memset(s.hgu, 0);
         @memset(s.hdn, 0);
         @memset(s.iall, 0);
@@ -470,6 +475,8 @@ pub const StreamH = struct {
 
     pub fn deinit(s: *StreamH) void {
         s.gpa.free(s.counts);
+        s.gpa.free(s.every);
+        s.gpa.free(s.skip);
         s.gpa.free(s.hgu);
         s.gpa.free(s.hdn);
         s.gpa.free(s.iall);
@@ -485,6 +492,8 @@ pub const StreamH = struct {
 
     pub fn clear(s: *StreamH) void {
         @memset(s.counts, 0);
+        @memset(s.every, 1);
+        @memset(s.skip, 0);
         @memset(s.hgu, 0);
         @memset(s.hdn, 0);
         @memset(s.iall, 0);
@@ -556,9 +565,35 @@ pub const StreamH = struct {
     }
 
     pub fn add(s: *StreamH, e: usize, xs: []const f32, act: []const f32) !void {
-        if (s.cap > 0 and s.counts[e] >= s.cap) return;
-        const room = if (s.cap == 0) std.math.maxInt(usize) else s.cap - s.counts[e];
-        const take = @min(@min(xs.len / s.H, act.len / s.I), room);
+        const n = @min(xs.len / s.H, act.len / s.I);
+        if (s.cap == 0) return s.keep(e, n, xs, act);
+        var i: usize = 0;
+        while (i < n) {
+            const pass = @min(s.skip[e], n - i);
+            s.skip[e] -= pass;
+            i += pass;
+            if (i == n) return;
+            if (s.counts[e] == s.cap) try s.thin(e);
+            const take = if (s.every[e] == 1) @min(n - i, s.cap - s.counts[e]) else 1;
+            try s.keep(e, take, xs[i * s.H ..], act[i * s.I ..]);
+            i += take;
+            s.skip[e] = s.every[e] - 1;
+        }
+    }
+
+    /// Full, and more rows come: what is summed counts half from here on and only half as
+    /// many rows are taken. So every stretch of the text weighs by its own rows, without
+    /// knowing beforehand how many there will be, and without holding any to drop later.
+    /// An expert that never gets past `cap` keeps each row whole.
+    fn thin(s: *StreamH, e: usize) !void {
+        try s.flush(e);
+        for (s.hgu[e * s.H * s.H ..][0 .. s.H * s.H]) |*v| v.* *= 0.5;
+        for (s.hdn[e * s.I * s.I ..][0 .. s.I * s.I]) |*v| v.* *= 0.5;
+        s.counts[e] /= 2;
+        s.every[e] *= 2;
+    }
+
+    fn keep(s: *StreamH, e: usize, take: usize, xs: []const f32, act: []const f32) !void {
         if (take == 0) return;
         // rotate copies (R x) so the Grams are R H R^T, matching weights W R^T.
         // (Rotating the summed H afterwards would differ in rounding from the
@@ -1096,6 +1131,7 @@ fn ckptSeed(m: *const Model, ids: []const u32, o: Options, target: Target) u64 {
     h.update(std.mem.asBytes(&@as(u64, @intCast(o.window))));
     h.update(std.mem.asBytes(&@as(u64, @intCast(o.chunk))));
     h.update(std.mem.asBytes(&@as(u64, @intCast(o.cap))));
+    if (o.cap > 0) h.update("even"); // how the capped tokens are chosen
     h.update(std.mem.asBytes(&@as(f32, o.damp)));
     h.update(std.mem.asBytes(&@as(f32, o.prior)));
     h.update(std.mem.asBytes(&@as(u64, o.min_tokens)));

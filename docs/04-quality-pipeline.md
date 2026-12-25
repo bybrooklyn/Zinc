@@ -135,7 +135,9 @@ layers with collection off so later layers still see the right streams). 256 is 
 with the layer averages summed in the same 256-row block order over rotated rows, so streamed
 Grams, averages and codes are bit-identical to the in-memory ones at the same token count
 (tiny-model test: streamed vs in-memory Hessians/codes equal, rotated, multi-row chunks;
-`--balance` with a cap keeps the first rows past the cap instead of evenly spaced ones, so its counts differ).
+`--balance` differs: in memory a full expert keeps evenly spaced rows; streamed, each time it is full
+its Gram and count are halved and from then on half as many rows are taken, so every part of the
+text weighs the same and the count ends between half the cap and the cap).
 
 Peak RAM (excluding the mmap'd model itself) is
 
