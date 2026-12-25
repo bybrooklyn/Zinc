@@ -126,8 +126,8 @@ pub fn ask(a: Allocator, s: Server, x: Case, ctx: *anyopaque, stop: *const fn (*
         if (now() >= end) return .{ .why = "The check took too long." };
         if (stop(ctx)) return .{ .why = "The check was broken off." };
         var p = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
-        if (libc.poll(&p, 1, 50) == 0) continue;
-        const k = libc.read(fd, &buf, buf.len);
+        if (libc.poll(&p, 1, 50) <= 0) continue;
+        const k = hc.read(fd, &buf);
         if (k <= 0) break;
         try got.appendSlice(a, buf[0..@intCast(k)]);
     }
