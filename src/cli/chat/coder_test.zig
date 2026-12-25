@@ -263,6 +263,20 @@ test "coder: two subagents of one reply work side by side, and each call has its
     try testing.expect(g.c.disp.crew.all.items[1].is == .done);
 }
 
+test "coder: subagents that begin with the same call are not one that is stuck" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const one: [2][]const u8 = .{ "task", "{\\\"title\\\":\\\"t\\\",\\\"prompt\\\":\\\"Review it.\\\"}" };
+    const look = comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }});
+    const fine = says("Nothing wrong there.");
+    try g.init(&.{ comptime calls(&.{ one, one, one, one, one }), look, fine, look, fine, look, fine, look, fine, look, fine, says("All fine.") });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    try g.c.send("five reviews of a.txt");
+    for ([_]usize{ 2, 4, 6, 8, 10 }) |i| try has(g.s.seen.items[i], "a.txt, 1 line:");
+    try testing.expectEqual(@as(usize, 5), std.mem.count(u8, g.s.seen.items[11], "\"Nothing wrong there.\""));
+}
+
 test "coder: pictures that are read go to the model and stand side by side; without vision it is told" {
     if (win) return error.SkipZigTest;
     const read = comptime calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"a.png\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"b.jpg\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"cut.jpg\\\"}" } });
