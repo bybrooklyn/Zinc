@@ -72,6 +72,7 @@ pub const ui_embed = @import("server/ui_embed.zig");
 pub const launch = @import("cli/launch.zig");
 pub const friendly = @import("cli/friendly.zig");
 pub const autostart = @import("cli/autostart.zig");
+pub const over_ssh = @import("cli/over_ssh/there.zig");
 pub const friendly_err = @import("server/friendly_err.zig");
 pub const pull = @import("cli/pull.zig");
 pub const pull_mtp = @import("cli/pull_mtp.zig");

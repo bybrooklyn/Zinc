@@ -30,6 +30,7 @@ pub const help_text =
     \\  gen                 one answer in this terminal, no server
     \\  mcp                 add tools from MCP servers
     \\  mcp-server          let Claude Code, Codex and others give Zinc work
+    \\  over-ssh            what a zinc on another computer of yours starts here (/providers)
     \\  telemetry           on, off, status, and what it would send
     \\  version
     \\
