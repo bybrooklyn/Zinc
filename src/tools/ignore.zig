@@ -121,8 +121,10 @@ fn class(p: []const u8, c: u8) ?usize {
     var hit = false;
     const first = i;
     while (i < p.len and (p[i] != ']' or i == first)) {
-        if (std.mem.startsWith(u8, p[i..], "[:")) if (std.mem.indexOfPos(u8, p, i, ":]")) |e| {
-            const is = std.meta.stringToEnum(enum { alpha, digit, alnum, upper, lower, space, xdigit, punct }, p[i + 2 .. e]) orelse return null;
+        // ("[[:]" names no class: there it is a set as any other, as in git)
+        const e = if (std.mem.startsWith(u8, p[i..], "[:")) std.mem.indexOfScalarPos(u8, p, i + 2, ']') orelse 0 else 0;
+        if (e > i + 2 and p[e - 1] == ':') {
+            const is = std.meta.stringToEnum(enum { alpha, digit, alnum, upper, lower, space, xdigit, punct }, p[i + 2 .. e - 1]) orelse return null;
             hit = hit or switch (is) {
                 .alpha => std.ascii.isAlphabetic(c),
                 .digit => std.ascii.isDigit(c),
@@ -133,9 +135,9 @@ fn class(p: []const u8, c: u8) ?usize {
                 .xdigit => std.ascii.isHex(c),
                 .punct => std.ascii.isPrint(c) and !std.ascii.isAlphanumeric(c) and c != ' ',
             };
-            i = e + 2;
+            i = e + 1;
             continue;
-        };
+        }
         if (p[i] == '\\' and i + 1 < p.len) i += 1;
         const lo = p[i];
         var hi = lo;
@@ -172,5 +174,16 @@ test "ignore: rules as git reads them, the last one that fits decides" {
         const p = std.mem.trimEnd(u8, t[0], "/");
         errdefer std.debug.print("{s}\n", .{t[0]});
         try std.testing.expectEqual(t[1], r.out(p, std.fs.path.basenamePosix(p), dir));
+    }
+}
+
+test "ignore: a class in brackets, and one that is none" {
+    for ([_]struct { []const u8, []const u8, bool }{
+        .{ "[[:digit:]]k", "5k", true }, .{ "[[:digit:]x]k", "xk", true }, .{ "[[:digit:]]k", "ak", false },
+        .{ "[[:]k", ":k", true },        .{ "[[:]k", "[k", true },         .{ "[[:]k", "ak", false },
+        .{ "[[:]", "a", false },         .{ "[[:", "a", false },           .{ "[[:x]k", "xk", true },
+    }) |t| {
+        errdefer std.debug.print("{s} {s}\n", .{ t[0], t[1] });
+        try std.testing.expectEqual(t[2], match(t[0], t[1]));
     }
 }
