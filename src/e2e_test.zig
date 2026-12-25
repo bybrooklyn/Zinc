@@ -14,6 +14,7 @@ comptime {
 test {
     _ = @import("e2e_gpu_test.zig"); // a stuck GPU driver, faked
     _ = @import("e2e_defaults_test.zig"); // as a user starts it
+    _ = @import("e2e_start_test.zig"); // and `zinc`, which starts the server
 }
 
 /// One token per printable ASCII byte, plus the chat template's control tokens.

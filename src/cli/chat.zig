@@ -45,7 +45,7 @@ pub const usage_text =
     \\
     \\  In the chat, /help has the commands and keys, and /model connects other models (Claude, ChatGPT,
     \\  OpenRouter, Ollama, any compatible server). Zinc's own model answers when none was chosen; its
-    \\  server is started when it is needed, but for -p. Chats are kept in ~/.zinc/conversations.
+    \\  server is started when it is needed, and stays for the next chat (zn stop). Chats are kept in ~/.zinc/conversations.
     \\
     \\with -p
     \\  --output-format text|json|stream-json   the answer, one JSON object, or an event a line
@@ -112,14 +112,9 @@ pub const Opts = struct {
     /// --no-tools: offer no built-ins (headless only)
     no_tools: bool = false,
     /// `-p` (not `--prompt`): the headless tool-loop task; `--prompt` stays a
-    /// plain one-shot. Never auto-starts a server (route() below).
+    /// plain one-shot.
     via_dash_p: bool = false,
 };
-
-/// -p never auto-starts a server; --prompt may (friendly errors).
-fn shouldAutostart(o: Opts) bool {
-    return !o.local and !o.via_dash_p;
-}
 
 /// The flag parseArgs stopped at, and its value.
 var fault: struct { flag: []const u8 = "", v: ?[]const u8 = null } = .{};
@@ -229,12 +224,6 @@ fn pipedIn(io: std.Io, told: bool, stderr: *std.Io.Writer) !bool {
     return true;
 }
 
-/// Where a `zn chat` invocation goes. `-p` is the headless task: with a server
-/// running it uses the server as a harness turn (one model in RAM, not two;
-/// the conversations API is harness-mode, see server/turn_mode.zig), without
-/// one it loads the model locally. `--prompt` and piped stdin are plain
-/// one-shots the server may answer; anything else is interactive (or the
-/// server's REPL). run() acts on this: no dead decision function.
 /// Who a chat begins with: the model the user chose last; Zinc's own, on its server; and with
 /// neither the model nor a server on this computer, one of a provider that is connected.
 pub const Start = enum { provider, server, start, step_in };
@@ -255,9 +244,14 @@ test "who a chat begins with" {
     try std.testing.expectEqual(Start.start, starts(false, false, false, false)); // setup is offered
 }
 
-pub const Route = enum { headless_remote, headless_local, one_shot_remote_or_local, interactive };
+/// Where a `zn chat` invocation goes. `-p` is the headless task: a harness turn on the running
+/// server (one model in RAM, not two; the terminal's tools in the project), or on one that is started
+/// for it. `--local` and the engine's flags load the model in this process, without the project's
+/// tools. `--prompt` and piped stdin are plain one-shots the server may answer; anything else is
+/// interactive. run() acts on this: no dead decision function.
+pub const Route = enum { headless_remote, headless_start, headless_local, one_shot_remote_or_local, interactive };
 pub fn route(o: Opts, in_tty: bool, server_running: bool) Route {
-    if (o.via_dash_p) return if (server_running and !o.local) .headless_remote else .headless_local;
+    if (o.via_dash_p) return if (o.local) .headless_local else if (server_running) .headless_remote else .headless_start;
     if (o.prompt != null or !in_tty) return .one_shot_remote_or_local;
     return .interactive;
 }
@@ -278,7 +272,7 @@ test "remote -p: ignored flags are named; a bad --timeout is a usage error" {
     try std.testing.expectEqual(@as(f64, 2.5), parseArgs(std.testing.io, "/nonexistent", &.{ "--timeout", "2.5" }).?.timeout_s);
 }
 
-test "audit2: -p uses a running server as a harness turn, else loads locally" {
+test "audit2: -p uses a running server as a harness turn, else starts one; the project is only there with a server" {
     var o: Opts = .{};
     try std.testing.expectEqual(Route.interactive, route(o, true, false));
     try std.testing.expectEqual(Route.one_shot_remote_or_local, route(o, false, true));
@@ -287,7 +281,7 @@ test "audit2: -p uses a running server as a harness turn, else loads locally" {
     try std.testing.expectEqual(Route.one_shot_remote_or_local, route(o, true, false));
     o.via_dash_p = true;
     try std.testing.expectEqual(Route.headless_remote, route(o, true, true)); // -p with a server: harness turn on it
-    try std.testing.expectEqual(Route.headless_local, route(o, false, false)); // -p alone: load locally
+    try std.testing.expectEqual(Route.headless_start, route(o, false, false)); // -p alone
     try std.testing.expectEqual(Route.headless_remote, route(o, false, true));
     o.prompt = "-";
     try std.testing.expectEqual(Route.headless_remote, route(o, false, true));
@@ -311,7 +305,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const home = @import("../config.zig").homeDir();
-    var o = parseArgs(io, home, args) orelse {
+    const o = parseArgs(io, home, args) orelse {
         const cli_io = @import("cli_io.zig");
         for (args) |a| if (cli_io.wantsHelp(a)) return cli_io.badFlag(stdout, "chat", a, usage_text);
         for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
@@ -361,8 +355,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         return @backingInt(config.ExitCode.usage);
     }
     var ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = arena, .home = home, .o = o, .one_shot = one_shot, .out_tty = out_tty, .message = message, .piped = piped_in, .stdout = stdout, .stderr = stderr };
-    // the route decides (route() above): -p never auto-starts a server (uses a
-    // running one as a harness turn, else loads locally); --prompt may.
     var target = running.target(io, arena, home);
     var server_up = !o.local and running.probe(arena, target.port) != null;
     // the models of others that the user connected (/providers)
@@ -418,19 +410,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         },
         .server, .start => {},
     };
-    // little RAM: with nobody else to answer one task runs in here, within its budget (a chat starts a server)
-    if (!o.local and !server_up and engine.ram_budget.picked and (one_shot or o.via_dash_p)) {
-        const n = engine.ram_budget.request.?;
-        if (engine.ram_budget.split(engine.placement.qwen4, n, 1 << 20, .{})) |_| {} else |_| {
-            try engine.ram_budget.refusal(engine.placement.qwen4, n, .{}, stderr);
-            try stderr.flush();
-            return @backingInt(config.ExitCode.usage);
-        }
-        try log.print("zn: little RAM: the experts are read from the file as needed (budget {d:.0} GiB; --ram N changes it)\n", .{@as(f64, @floatFromInt(n)) / (1 << 30)});
-        o.local = true;
-        ctx.o.local = true;
-        ctx.who = null;
-    }
+    // (with little RAM the server takes a small budget by itself: main.zig, autoLite)
     switch (route(o, in_tty, server_up)) {
         .headless_remote => {
             if (ui.verbose_flag) try log.writeAll("zinc: -p runs on the running server\n");
@@ -438,13 +418,12 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
             return remoteHeadless(ctx, target);
         },
         .headless_local => {
-            try log.writeAll("zinc: no server runs, so the model is loaded for this task\n");
+            try log.writeAll("zinc: --local: the model is loaded for this task\n");
             try log.flush();
         },
-        .one_shot_remote_or_local, .interactive => {
+        .headless_start, .one_shot_remote_or_local, .interactive => {
             if (!o.local) {
                 if (server_up) return remote(ctx, target, true);
-                // no server: start one (progress below), unless -p (handled above)
                 if (o.dir == null and !one_shot) switch (try @import("first_start.zig").run(io, arena, home, ctx.who, stdout)) {
                     .ready => {},
                     .code => |code| return code,
@@ -460,16 +439,25 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                 }
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);
                 if (model_dir_auto) |md| {
-                    if (try autostart.ensureServer(io, arena, home, target, md, log, stderr, .{})) {
-                        if (running.probe(arena, target.port) != null) return remote(ctx, target, true);
+                    const bar: ?*std.Io.Writer = if (!one_shot) stdout else if (term.isTty(2)) stderr else null;
+                    if (one_shot and have_model) {
+                        try stderr.writeAll("zinc: starting Zinc's server. It stays for the next task; zn stop ends it.\n");
+                        try stderr.flush();
+                    }
+                    var why: []const u8 = "";
+                    var b: [256]u8 = undefined;
+                    var none: std.Io.Writer.Discarding = .init(&b); // (a chat says it itself, where it stays in sight)
+                    if (try autostart.ensureServer(io, arena, home, target, md, log, if (one_shot) stderr else &none.writer, .{ .bar = bar, .why = &why })) {
+                        if (running.probe(arena, target.port) != null) return if (headless) remoteHeadless(ctx, target) else remote(ctx, target, true);
                     } else {
-                        if (who.fallback()) |n| { // it could not start: somebody else can answer
+                        who.why = try friendly.notStarted(arena, who.ownName(), why);
+                        if (who.fallback()) |n| { // somebody else can answer
                             who.steps_in = true;
                             const own_start = @import("chat/own_start.zig");
                             ctx.unwell = try own_start.sentence(arena, who.ownName(), own_start.why(arena, &who));
                             return ctx.elsewhere(target, false, n);
                         }
-                        return @backingInt(config.ExitCode.refused_resource);
+                        return if (one_shot) @backingInt(config.ExitCode.refused_resource) else remote(ctx, target, false); // (/model connects another, or tries again)
                     }
                 }
                 try log.writeAll("zinc: no server running; loading the model in this process\n");
@@ -1353,20 +1341,6 @@ test "remote -p: a tool_approval is denied at once, not left to the server's tim
     try std.testing.expectEqual(@as(usize, 1), Rec.calls); // only approvals are answered
 }
 
-test "item 8: -p never auto-starts; --prompt may" {
-    var o: Opts = .{};
-    try std.testing.expect(shouldAutostart(o));
-    try std.testing.expectEqual(Route.interactive, route(o, true, false));
-    o.prompt = "hi";
-    try std.testing.expect(shouldAutostart(o)); // --prompt: a server may be started
-    try std.testing.expectEqual(Route.one_shot_remote_or_local, route(o, true, true));
-    o.via_dash_p = true;
-    try std.testing.expect(!shouldAutostart(o)); // -p: running server or local load, never autostart
-    try std.testing.expectEqual(Route.headless_remote, route(o, true, true));
-    try std.testing.expectEqual(Route.headless_local, route(o, true, false));
-    o.local = true;
-    try std.testing.expect(!shouldAutostart(o));
-}
 test {
     _ = @import("chat/text.zig");
     _ = @import("chat/keys.zig");
@@ -1445,7 +1419,6 @@ test "chat parseArgs: -p, --resume and engine flags set the expected Opts" {
     var o = parseArgs(io, home, &.{ "-p", "do it" }).?;
     try std.testing.expect(o.via_dash_p);
     try std.testing.expectEqualStrings("do it", o.prompt.?);
-    try std.testing.expect(!shouldAutostart(o));
     // -p - : the dash is the prompt itself, read from stdin later
     o = parseArgs(io, home, &.{ "-p", "-" }).?;
     try std.testing.expect(o.via_dash_p and std.mem.eql(u8, o.prompt.?, "-"));
@@ -1468,7 +1441,6 @@ test "chat parseArgs: -p, --resume and engine flags set the expected Opts" {
     try std.testing.expect(o.local);
     o = parseArgs(io, home, &.{ "--prompt", "hi" }).?;
     try std.testing.expect(!o.local);
-    try std.testing.expect(shouldAutostart(o));
     // numbers: 0 threads clamps to 1; ctx is marked given
     o = parseArgs(io, home, &.{ "--threads", "0", "--ctx", "4096", "--max-tokens", "7" }).?;
     try std.testing.expectEqual(@as(usize, 1), o.threads);

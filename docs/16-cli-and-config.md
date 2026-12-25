@@ -29,7 +29,7 @@ The rest is for work on Zinc itself: `compile`, `quant`, `calib`, `calib-gen`, `
 
 ## `zinc -p`
 
-With a server running it uses that; else it loads the model itself. A connected provider's model answers where Zinc's own is not on the computer. It has the tools of the chat and nobody to ask, so what would ask is refused and named at the end.
+With a server running it uses that; else it starts one, which stays for the next task (`zn stop` ends it). A connected provider's model answers where Zinc's own is not on the computer. It has the tools of the chat and nobody to ask, so what would ask is refused and named at the end.
 
 | Flag | Effect |
 |---|---|
