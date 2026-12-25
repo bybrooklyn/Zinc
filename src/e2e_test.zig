@@ -13,6 +13,7 @@ comptime {
 
 test {
     _ = @import("e2e_gpu_test.zig"); // a stuck GPU driver, faked
+    _ = @import("e2e_defaults_test.zig"); // as a user starts it
 }
 
 /// One token per printable ASCII byte, plus the chat template's control tokens.
@@ -29,7 +30,7 @@ fn tokenizerJson(w: *std.Io.Writer) !void {
     try w.writeAll("]}");
 }
 
-fn freePort() !u16 {
+pub fn freePort() !u16 {
     const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
     defer _ = libc.close(fd);
     var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
@@ -47,7 +48,7 @@ const Server = struct {
 };
 
 /// The tiny model with the byte tokenizer in ROOT/model.
-fn modelDir(io: std.Io, a: std.mem.Allocator, root: []const u8) ![]const u8 {
+pub fn modelDir(io: std.Io, a: std.mem.Allocator, root: []const u8) ![]const u8 {
     const dir = try std.fmt.allocPrint(a, "{s}/model", .{root});
     try std.Io.Dir.cwd().createDirPath(io, dir);
     const files = .{ .{ "config.json", zinc.engine.testdata.config }, .{ "model.safetensors", zinc.engine.testdata.model } };
