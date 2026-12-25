@@ -303,5 +303,6 @@ test {
     _ = jr;
     _ = config;
     _ = @import("mcp_slim.zig");
+    _ = Http;
     _ = @import("mcp_test.zig");
 }

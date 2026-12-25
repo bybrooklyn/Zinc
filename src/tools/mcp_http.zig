@@ -1,5 +1,6 @@
 //! MCP Streamable HTTP transport: POST JSON-RPC, reply as JSON or SSE, Mcp-Session-Id.
-//! Timeouts: a watchdog thread shuts the socket down (std.Io sockets have no read timeout).
+//! Timeouts: a watchdog thread shuts the socket down. A read timeout on the socket would not do:
+//! it bounds each read, and a server that sends a byte now and then would never reach it.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const rpc = @import("mcp_rpc.zig");
@@ -25,19 +26,15 @@ const Dog = struct {
     fd: libc.fd_t,
     deadline: i64,
     io: std.Io,
-    done: std.atomic.Value(bool) = .init(false),
+    done: std.Io.Event = .unset,
     fired: std.atomic.Value(bool) = .init(false),
 
+    /// Sleeps until the answer is there or the deadline is.
     fn run(d: *Dog) void {
-        while (!d.done.load(.acquire)) {
-            if (rpc.now(d.io) >= d.deadline) {
-                d.fired.store(true, .release);
-                _ = libc.shutdown(d.fd, 2);
-                return;
-            }
-            var ts: libc.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
-            _ = libc.nanosleep(&ts, null);
-        }
+        d.done.waitTimeout(d.io, .{ .deadline = .{ .raw = .fromNanoseconds(@as(i96, d.deadline) * std.time.ns_per_ms), .clock = .awake } }) catch {
+            d.fired.store(true, .release);
+            _ = libc.shutdown(d.fd, 2);
+        };
     }
 };
 
@@ -116,7 +113,7 @@ fn post(h: *Http, method: std.http.Method, msg: []const u8, want: ?u64, deadline
     var dog: Dog = .{ .fd = @import("../sys/pc.zig").fdOf(req.connection.?.stream_reader.stream.socket.handle), .deadline = deadline, .io = h.io };
     const th = try std.Thread.spawn(.{}, Dog.run, .{&dog});
     defer {
-        dog.done.store(true, .release);
+        dog.done.set(h.io);
         th.join();
     }
     return h.exchange(&req, msg, want) catch |e| if (dog.fired.load(.acquire)) error.Timeout else e;
@@ -204,4 +201,18 @@ pub fn deinit(h: *Http) void {
     if (h.session != null) _ = h.post(.DELETE, "", null, rpc.now(h.io) + 2000) catch {};
     if (h.session) |s| h.a.free(s);
     h.client.deinit();
+}
+
+test "mcp http: the watchdog is gone the moment the answer is there" {
+    const io = std.testing.io;
+    const t0 = rpc.now(io);
+    for (0..100) |_| {
+        var d: Dog = .{ .fd = -1, .deadline = t0 + 60_000, .io = io };
+        const th = try std.Thread.spawn(.{}, Dog.run, .{&d});
+        try io.sleep(.fromMicroseconds(200), .awake); // it waits by now
+        d.done.set(io);
+        th.join();
+        try std.testing.expect(!d.fired.load(.acquire));
+    }
+    try std.testing.expect(rpc.now(io) - t0 < 900); // looking every 10 ms took a second
 }
