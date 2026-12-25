@@ -2,7 +2,7 @@
 //! and from some 2,300 tokens on (PCIe 4) that copy hides behind the kernels: 5,000 tokens as
 //! 4,096 + 904 pay for the kernels of one slice and the copy of the other, as 2,560 + 2,440 for
 //! the kernels alone. The same tokens, the same restart points (pf_marks.zig), no more VRAM.
-//! It pays where the last slice would have some 100 to 1,900 tokens (3070 Ti): a longer one hides
+//! It pays where the last slice would have some 40 to 1,900 tokens (3070 Ti): a longer one hides
 //! its own copy, a shorter one runs its experts on the CPU for less. The floats are another
 //! chunk size's: a short last slice shares its experts with the CPU, an even one does not.
 //! ZINC_PF_EVEN=1.
