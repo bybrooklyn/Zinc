@@ -663,7 +663,8 @@ pub fn testPart() ?[2]usize {
     return read("ZINC_TEST_PART", ?[2]usize, parsePart);
 }
 
-fn parsePart(v: [:0]const u8) ?[2]usize {
+fn parsePart(raw: ?[:0]const u8) ?[2]usize {
+    const v = raw orelse return null;
     const i = std.mem.indexOfScalar(u8, v, '/') orelse return null;
     const k = std.fmt.parseInt(usize, v[0..i], 10) catch return null;
     const n = std.fmt.parseInt(usize, v[i + 1 ..], 10) catch return null;
