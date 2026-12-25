@@ -174,7 +174,7 @@ const fmt_base: Fmt = .{ .bp3, .q4 };
 
 fn fmtOf(l: bpx.Layer, q46: bool) ?Fmt {
     if (l.gu.len == 0 or l.dn.len == 0) return null;
-    if (l.mix_) return if (q46 and rowTrellis(l)) fmtMix(&.{l}).? else null; // (one layer's: init takes every layer's)
+    if (bpx.onMix(l)) return if ((q46 or hal.vulkan()) and rowTrellis(l)) fmtMix(&.{l}).? else null; // (one layer's: init takes every layer's)
     const f: Fmt = .{ l.gu[0].kind, l.dn[0].kind };
     if (std.meta.eql(f, fmt_base)) return f;
     if (!q46) return null;
@@ -189,7 +189,7 @@ fn rowTrellis(l: bpx.Layer) bool {
     return l.gu.len > 0;
 }
 
-/// With a layer that has tcq3r experts (bpx.Layer.mix_), the streamer takes every row trellis layer, each expert in its own
+/// With a layer that has tcq3r experts (on Vulkan any trellis: bpx.onMix), the streamer takes every row trellis layer, each expert in its own
 /// format, and this is the larger format of each half: the VRAM cache's slot (XPf.mix). Else null.
 fn fmtMix(layers: []const ?bpx.Layer) ?Fmt {
     var any = false;
@@ -197,7 +197,7 @@ fn fmtMix(layers: []const ?bpx.Layer) ?Fmt {
     for (layers) |ol| {
         const l = ol orelse continue;
         if (!rowTrellis(l)) continue;
-        any = any or l.mix_;
+        any = any or bpx.onMix(l);
         for (l.gu, l.dn) |g, d| {
             if (g.kind == .tcq4) f[0] = .tcq4;
             if (d.kind == .tcq4) f[1] = .tcq4;
@@ -211,6 +211,7 @@ fn perOf(f: Fmt, H: usize, I: usize) [4]usize {
     return .{ 2 * I / 8 * (H / 128) * f[0].tileBytes(), 2 * I * (H / 128) * 2, H / 8 * (I / 128) * f[1].tileBytes(), H * (I / 128) * 2 };
 }
 
+/// Q4 and Q6 beside BP3/Q4: CUDA's sm_80 kernels only.
 fn q46On() bool {
     return if (Opts.fromEnv()) |o| o.q46 and !hal.vulkan() else false;
 }
@@ -219,7 +220,7 @@ fn q46On() bool {
 /// (Opts.q46); else null.
 pub fn expertBytesOf(layers: []const ?bpx.Layer, E: usize, H: usize, I: usize) ?usize {
     const q46 = q46On();
-    if (!q46) return null;
+    if (!q46 and !hal.vulkan()) return null;
     if (fmtMix(layers)) |f| {
         var n: usize = 0;
         for (perOf(f, H, I)) |p| n += p;
@@ -401,13 +402,13 @@ pub const XPf = struct {
         const P = cap * k;
         if (P == 0 or P > 65535 or H % 128 != 0 or I % 128 != 0) return refuse("chunk or expert shape out of range");
         // the streamer's formats: the first eligible layer's; layers in others stay on the CPU
-        const q46 = o.q46 and !hal.vulkan(); // (Vulkan has no kernels to stream those)
-        const mixed = if (q46) fmtMix(layers) else null;
+        const q46 = o.q46 and !hal.vulkan(); // (Vulkan streams BP3/Q4 and the trellises)
+        const mixed = if (q46 or hal.vulkan()) fmtMix(layers) else null;
         const fmt: Fmt = mixed orelse for (layers) |l| {
             if (layerEligibleAs(l, E, H, I, null, q46)) break fmtOf(l.?, q46).?;
         } else fmt_base;
         const base_fmt = std.meta.eql(fmt, fmt_base);
-        if (!base_fmt and !(gpu.hasTc() and !@import("gpu.zig").tc_off and gpu.mod80 != null))
+        if (!base_fmt and !(hal.vulkan() and mixed != null) and !(gpu.hasTc() and !@import("gpu.zig").tc_off and gpu.mod80 != null))
             return refuse("Q4/Q6 experts need the sm_80 tensor-core kernels (this GPU has none)");
         const per = perOf(fmt, H, I);
         const eg = E - @as(usize, @intFromFloat(@round((o.cpu orelse 0) * @as(f32, @floatFromInt(E)))));
@@ -489,7 +490,7 @@ pub const XPf = struct {
             if (use_tc120) {
                 x.k_res = x.res_tc120_pair.?;
             } else if (x.mix) {
-                x.k_res = .{ try gpu_mix.func80(gpu, "k_xpf_gu_mix80") orelse return refuseX(x), try gpu_mix.func80(gpu, "k_xpf_dn_mix80") orelse return refuseX(x) };
+                x.k_res = try gpu_mix.prompt(gpu) orelse return refuseX(x);
             } else if (!base_fmt) {
                 x.k_res = .{ (try gpu.func80(fmtName(fmt, 0, true))).?, (try gpu.func80(fmtName(fmt, 1, true))).? };
             } else if (use_tc) {
@@ -500,7 +501,7 @@ pub const XPf = struct {
                 x.k_res[1] = try gpu.func("k_xpf_dn_res");
             }
             if (hal.vulkan()) x.k_res_gu4 = try gpu.func(if (use_tc) "k_xpf_gu4_res_tc" else "k_xpf_gu4_res");
-            if (hal.vulkan() and use_tc and !@import("gpu.zig").tcf_off) f16: { // f16 cooperative matrices, where the device has them
+            if (hal.vulkan() and use_tc and !x.mix and !@import("gpu.zig").tcf_off) f16: { // f16 cooperative matrices, where the device has them
                 const gu = gpu.func("k_xpf_gu4_res_tcf") catch break :f16;
                 const dn = gpu.func("k_xpf_dn_res_tcf") catch break :f16;
                 if (2 * I % 128 == 0) {
@@ -582,8 +583,8 @@ pub const XPf = struct {
             x.tn = 64;
             x.xpf_smem = 47616;
         } else if (x.mix) {
-            x.k_[2] = try gpu_mix.func80(gpu, "k_xpf_gu_mix80") orelse return refuseX(x);
-            x.k_[5] = try gpu_mix.func80(gpu, "k_xpf_dn_mix80") orelse return refuseX(x);
+            const km = try gpu_mix.prompt(gpu) orelse return refuseX(x);
+            x.k_[2], x.k_[5] = km;
         } else if (!base_fmt) {
             x.k_[2] = (try gpu.func80(fmtName(fmt, 0, false))).?;
             x.k_[5] = (try gpu.func80(fmtName(fmt, 1, false))).?;
@@ -1567,7 +1568,7 @@ fn mixItem(place: usize, gu4: bool, dn4: bool, first: u32, cnt: u32, gu_at: u32,
 
 fn refuseX(x: *XPf) ?*XPf {
     x.deinit();
-    return refuse("tcq3r experts need the sm_80 tensor-core kernels (this GPU has none)");
+    return refuse("trellis experts need kernels this GPU has not (CUDA: the sm_80 tensor cores)");
 }
 
 fn refuse(why: []const u8) ?*XPf {
@@ -1603,7 +1604,7 @@ pub fn layerEligible(l: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
 fn layerEligibleAs(l: ?bpx.Layer, E: usize, H: usize, I: usize, want: ?Fmt, q46: bool) bool {
     const ly = l orelse return false;
     const f = fmtOf(ly, q46) orelse return false;
-    if (ly.mix_) return want == null and mixEligible(ly, E, H, I);
+    if (bpx.onMix(ly)) return want == null and mixEligible(ly, E, H, I);
     if (want) |w| if (!std.meta.eql(f, w)) return false;
     return spansOf(ly, E, H, I, f) != null and (ly.rot == null or (H <= rot_max and I <= rot_max));
 }

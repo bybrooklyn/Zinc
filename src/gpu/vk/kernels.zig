@@ -79,6 +79,8 @@ pub const list = [_]Kernel{
     .{ .name = "k_xpf_gu_res", .src = "prefill", .defs = &.{ "-DK_k_xpf_gu", "-DRES" }, .dot = true },
     .{ .name = "k_xpf_gu4_res", .src = "prefill", .defs = &.{ "-DK_k_xpf_gu", "-DRES", "-DGU4" }, .dot = true },
     .{ .name = "k_xpf_dn_res", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DRES" }, .dot = true },
+    .{ .name = "k_xpf_gu_mix", .src = "prefill", .defs = &.{ "-DK_k_xpf_gu", "-DMIX" }, .dot = true },
+    .{ .name = "k_xpf_dn_mix", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DMIX" }, .dot = true },
     .{ .name = "k_xe_mv", .src = "moe", .dot = true },
     .{ .name = "k_xe_mv_grp", .src = "moe", .dot = true },
     .{ .name = "k_xm_mv", .src = "mix", .dot = true },
@@ -104,6 +106,8 @@ pub const list = [_]Kernel{
     .{ .name = "k_xpf_gu_res_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_gu", "-DRES", "-DCOOP" } },
     .{ .name = "k_xpf_gu4_res_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_gu", "-DRES", "-DGU4", "-DCOOP" } },
     .{ .name = "k_xpf_dn_res_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DRES", "-DCOOP" } },
+    .{ .name = "k_xpf_gu_mix_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_gu", "-DMIX", "-DCOOP" } },
+    .{ .name = "k_xpf_dn_mix_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DMIX", "-DCOOP" } },
 } ++ each("trunk", &.{ "k_topconf", "k_ksum" }) ++ each("gemmf", &.{ "mm_q8q8_tcf", "mm_q4q8_tcf", "mm_bf16_tcf", "k_xpf_gu4_res_tcf", "k_xpf_dn_res_tcf", "mm_q8q8_tck" });
 
 /// Kernels of one source with no extra defines.
