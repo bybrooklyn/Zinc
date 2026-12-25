@@ -14,6 +14,7 @@ engine.mtp_x.test.bitplane head experts: drafts close to the BF16 ones
 engine.mtp_x.test.on the GPU: head experts that fail to load after their room was given are not tried again each round
 engine.mtp_x.test.unplanned plan (no room) and ZINC_MTP_XHOST=1: no Hold, experts never held
 engine.mv_spec_test.test.specialized matvecs match the generic ones at the model's widths
+engine.pf_side.test.Metal: a prompt read by the processor, then written on the GPU: the state goes over whole
 engine.pf_warm_test.test.GPU trunk prefill with file-mapped experts: the helpers run, the logits are bit for bit the same
 engine.prefill_test.test.prefill matches step-by-step, across chunk sizes, with and without threads
 engine.q4_quant_test.test.q4q: ZINC_TRUNK_Q4_KEEP keeps a class at int8 in the plan and the upload
