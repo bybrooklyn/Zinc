@@ -6,7 +6,6 @@ const Dock = dock_zig.Dock;
 const Display = @import("display.zig").Display;
 const text = @import("text.zig");
 const theme = @import("theme.zig");
-const took = @import("remote_info.zig").took;
 
 pub const Pane = struct {
     gpa: std.mem.Allocator,
@@ -73,8 +72,8 @@ pub const Pane = struct {
             try d.gap(.note);
             try d.out.print("{f}{s}{s}no answer{s}" ++ text.sep ++ "{s}{f}{s}\n", .{ flow(false), d.dotted(d.alone), if (d.color) theme.bad else "", if (d.color) theme.reset else "", if (d.color) theme.dim else "", text.safe(wrong[0 .. std.mem.indexOfScalar(u8, wrong, '\n') orelse wrong.len]), if (d.color) theme.reset else "" });
         }
-        var b: [24]u8 = undefined;
-        try d.finished(took(&b, ms));
+        var b: [96]u8 = undefined;
+        try d.finished(@import("stats.zig").brief(&b, ms, "", .{}));
     }
 
     /// The command of a job, all of it.
@@ -132,7 +131,7 @@ test "pane: a subagent's work is drawn as the chat's, and shows in its place" {
     const got = Live.strip(&b, p.sheet.scr.b.items);
     errdefer std.debug.print("{s}\n", .{got});
     var at: usize = 0;
-    for ([_][]const u8{ "› Look at a.zig.\n  Report every problem.\n", "\n● I read it first.\n  Read 1 file\n", "● Changed a.zig   +1 -1\n", "two", "\n\n● no answer   The model stopped.\n", "\n● 31s\n" }) |t| at = (std.mem.indexOfPos(u8, got, at, t) orelse return error.TestUnexpectedResult) + t.len;
+    for ([_][]const u8{ "› Look at a.zig.\n  Report every problem.\n", "\n● I read it first.\n  Read 1 file\n", "● Changed a.zig   +1 -1\n", "two", "\n\n● no answer   The model stopped.\n", "\n  took 31s\n" }) |t| at = (std.mem.indexOfPos(u8, got, at, t) orelse return error.TestUnexpectedResult) + t.len;
     // in the chat's place, and the chat again; what comes meanwhile is in both
     const T = struct {
         fn shows(k: *Dock, t: []const u8) bool {
@@ -155,5 +154,5 @@ test "pane: a subagent's work is drawn as the chat's, and shows in its place" {
     try j.printed("one\n10%\r50%\r\n");
     try j.printed("two\n");
     try j.disp.finished("4s");
-    try std.testing.expectEqualStrings("  make -j4\n  echo done\n\n  one\n  50%\n  two\n\n● 4s\n", Live.strip(&b, j.sheet.scr.b.items));
+    try std.testing.expectEqualStrings("  make -j4\n  echo done\n\n  one\n  50%\n  two\n\n  4s\n", Live.strip(&b, j.sheet.scr.b.items));
 }

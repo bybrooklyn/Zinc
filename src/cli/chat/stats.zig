@@ -64,18 +64,65 @@ pub fn far(buf: []u8, s: Stats, bill: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d} token{s}" ++ text.sep ++ "{s}{s}{s}", .{ s.tokens, if (s.tokens == 1) "" else "s", count(&a, s.context), room, more }) catch "";
 }
 
-/// The last line of an exchange: "41s   $0.09", and how it ended when that was not by itself. The
-/// rest is in /stats. `cost`: "" where nothing is paid.
-pub fn brief(buf: []u8, ms: i64, cost: []const u8, s: Stats) []const u8 {
-    var a: [24]u8 = undefined;
-    const flag = if (s.interrupted) text.sep ++ "stopped" else if (s.context_full) text.sep ++ "cut: the context is full" else if (s.truncated) text.sep ++ "cut" else if (s.think_cut) text.sep ++ "thinking cut short" else "";
-    return std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{ @import("remote_info.zig").took(&a, ms), if (cost.len > 0) text.sep else "", cost, flag }) catch "";
+/// How long the answers took, for /usage: the line under one is not always there.
+pub const Times = struct {
+    n: u32 = 0,
+    last: i64 = 0, // ms
+    all: i64 = 0,
+    paid: f64 = 0, // dollars, for the last one
+
+    pub fn add(t: *Times, ms: i64, paid: f64) void {
+        t.* = .{ .n = t.n + 1, .last = ms, .all = t.all + ms, .paid = paid };
+    }
+
+    /// "2.3s for the last answer, 14m 05s for all 12"
+    pub fn words(t: *const Times, buf: []u8) []const u8 {
+        const took = @import("remote_info.zig").took;
+        var a: [24]u8 = undefined;
+        var b: [24]u8 = undefined;
+        const last = took(&a, t.last);
+        if (t.n < 2) return std.fmt.bufPrint(buf, "{s} for the last answer", .{last}) catch "";
+        return std.fmt.bufPrint(buf, "{s} for the last answer, {s} for all {d} since Zinc was opened", .{ last, took(&b, t.all), t.n }) catch "";
+    }
+};
+
+test "the times of the answers are kept, also of those that say nothing" {
+    var b: [96]u8 = undefined;
+    var t: Times = .{};
+    t.add(2300, 0.09);
+    try std.testing.expectEqualStrings("2.3s for the last answer", t.words(&b));
+    t.add(86_000, 0);
+    try std.testing.expectEqualStrings("1m 26s for the last answer, 1m 28s for all 2 since Zinc was opened", t.words(&b));
+    try std.testing.expect(t.paid == 0);
 }
 
-test "an exchange ends with its time and its price" {
+/// Quicker than this nobody waited: the time is no news.
+pub const long_ms = 15_000;
+
+/// The last line of an exchange that took long: "took 1m 26s   $0.09"; "" for the others, and always how
+/// it ended when that was not by itself. (A cut has a line of its own under it.) All times and prices are
+/// in /usage. `cost`: "" where nothing is paid.
+pub fn brief(buf: []u8, ms: i64, cost: []const u8, s: Stats) []const u8 {
+    var a: [24]u8 = undefined;
+    var b: [64]u8 = undefined;
+    const long = if (ms < long_ms) "" else std.fmt.bufPrint(&b, "took {s}{s}{s}", .{ @import("remote_info.zig").took(&a, ms), if (cost.len > 0) text.sep else "", cost }) catch "";
+    const flag = if (s.interrupted) "stopped" else if (s.context_full) "cut: the context is full" else if (!s.truncated and s.think_cut) "thinking cut short" else "";
+    return std.fmt.bufPrint(buf, "{s}{s}{s}", .{ long, if (long.len > 0 and flag.len > 0) text.sep else "", flag }) catch "";
+}
+
+test "an exchange that took long ends with its time and its price, a quick one only with what went wrong" {
     var b: [96]u8 = undefined;
-    try std.testing.expectEqualStrings("41s   $0.09", brief(&b, 41_000, "$0.09", .{}));
-    try std.testing.expectEqualStrings("2m 26s   stopped", brief(&b, 146_000, "", .{ .interrupted = true }));
+    try std.testing.expectEqualStrings("took 41s   $0.09", brief(&b, 41_000, "$0.09", .{}));
+    try std.testing.expectEqualStrings("took 1m 26s", brief(&b, 86_000, "", .{}));
+    try std.testing.expectEqualStrings("took 2m 26s   stopped", brief(&b, 146_000, "", .{ .interrupted = true }));
+    for ([_]i64{ 0, 2300, 14_999 }) |ms| {
+        try std.testing.expectEqualStrings("", brief(&b, ms, "$0.09", .{}));
+        try std.testing.expectEqualStrings("stopped", brief(&b, ms, "$0.09", .{ .interrupted = true, .truncated = true }));
+        try std.testing.expectEqualStrings("cut: the context is full", brief(&b, ms, "", .{ .context_full = true, .truncated = true }));
+        try std.testing.expectEqualStrings("thinking cut short", brief(&b, ms, "", .{ .think_cut = true }));
+        try std.testing.expectEqualStrings("", brief(&b, ms, "", .{ .truncated = true })); // ("Cut off after 200 tokens" follows)
+    }
+    try std.testing.expectEqualStrings("took 15s", brief(&b, 15_000, "", .{}));
 }
 
 test "token counts in K and M" {

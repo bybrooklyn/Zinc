@@ -218,6 +218,7 @@ pub const Chat = struct {
     /// this exchange: when it began, and the calls it ran
     t0: i96 = 0,
     spent0: f64 = 0, // dollars, when the exchange began
+    times: stats_line.Times = .{}, // and what the ones before took
     steps: usize = 0,
     /// -p --max-turns: replies an exchange may take (0: no limit).
     max_replies: usize = 0,
@@ -829,6 +830,11 @@ pub const Chat = struct {
         c.disp.began();
     }
 
+    /// ms since the exchange began.
+    fn since(c: *const Chat) i64 {
+        return @intCast(@divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - c.t0, std.time.ns_per_ms));
+    }
+
     /// Replies, and the terminal's own tools between them, until one ends without a call.
     fn generate(c: *Chat) !void {
         var n: usize = 1;
@@ -841,6 +847,7 @@ pub const Chat = struct {
         var end: Title.State = .failed;
         c.tells(.working);
         defer c.tells(end);
+        defer c.times.add(c.since(), if (c.eng == .remote) if (c.eng.remote.who) |w| w.spent() - c.spent0 else 0 else 0);
         var from = c.begins();
         var cuts = c.shortened;
         c.owed = false;
@@ -1142,7 +1149,7 @@ pub const Chat = struct {
             var cost: [24]u8 = undefined;
             var ended: [96]u8 = undefined;
             const paid = if (c.eng == .remote) if (c.eng.remote.who) |w| w.price(&cost, w.spent() - c.spent0) else "" else "";
-            try c.disp.finished(stats_line.brief(&ended, @intCast(@divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - c.t0, std.time.ns_per_ms)), paid, r.stats));
+            try c.disp.finished(stats_line.brief(&ended, c.since(), paid, r.stats));
         } else try c.status(r.stats);
         if (r.stats.looped) try c.note("It began to repeat itself, so the answer was ended there. /retry asks again.", .{});
         if (r.stats.truncated) {
@@ -1514,6 +1521,8 @@ pub const Chat = struct {
         const far = if (c.eng == .remote) c.eng.remote.far() else null;
         const msgs = c.convo.msgs.items.len;
         try c.note("this chat     {s} of {s} tokens, {d} message{s}", .{ n(&b1, s.context), stats_line.size(&b2, c.eng.limit()), msgs, if (msgs == 1) "" else "s" });
+        var tb: [96]u8 = undefined;
+        if (c.times.n > 0) try c.note("time          {s}", .{c.times.words(&tb)});
         if (c.eng == .remote) try info.cost(c.eng.remote, c);
         if (s.tokens > 0) {
             const first = @as(f64, @floatFromInt(if (s.ttft_ns > 0) s.ttft_ns else s.prefill_ns)) / 1e9;

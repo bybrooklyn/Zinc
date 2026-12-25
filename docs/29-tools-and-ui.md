@@ -524,7 +524,7 @@ terminal's process, not in the server.
   8 lines or 1,200 bytes stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
 - The same call three times gets a hint, five times ends the exchange.
 - **Every block begins with a dot**, with an empty row before and behind it (`gap` in display.zig): white
-  the model's words, grey what was done and the time at the end, green a change, yellow what waits for you.
+  the model's words, grey what was done, green a change, yellow what waits for you.
   What belongs to a block hangs under it without one, so the work under its sentence. The lines of the start
   and those under a command of yours have none.
 - **How a chat reads** (display.zig): the model's words are the thread. What it
@@ -548,6 +548,10 @@ terminal's process, not in the server.
 - How a command went is read from what it printed (src/tools/outcome.zig): unittest, pytest, cargo, zig,
   go, node, jest, vitest, bun and ctest give "12 passed" or "1 of 15 failed" with the first test that
   failed and its reason; all others "exit 1" and the first error. The model gets the output as before.
+- **The end of an answer** (`brief` in stats.zig): nothing. From 15 seconds on one grey line without a dot
+  says how long it took, and what it cost at a provider that costs money. How it ended when that was not by
+  itself is always said: "stopped", "cut: the context is full", "thinking cut short"; a cut has its own line.
+  `/usage` has the time and the price of the last answer, and the time of all of them.
 - While a command runs, its last three lines stand under the live line.
 - **The live line heats up** (`Shine` in theme.zig): it glides from grey over yellow, 10 seconds into a step,
   to orange after a minute, never red, and a light runs over its words. The time is that of the step that
