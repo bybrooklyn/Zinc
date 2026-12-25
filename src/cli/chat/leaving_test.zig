@@ -247,3 +247,32 @@ test "leaving: the last word says how to come back, where there is something to 
     try l.bye(&w.writer, true);
     try std.testing.expectEqualStrings("", w.written());
 }
+
+test "leaving: a plain terminal without a line editor ends at a hangup and at a stop, too" {
+    if (win) return error.SkipZigTest;
+    const sd = @import("../../sys/shutdown.zig");
+    const T = @import("../../sys/shutdown_test.zig");
+    const c = std.c;
+    for ([_]c.SIG{ .HUP, .TERM }) |s| {
+        const p = T.Pty.open() orelse return error.SkipZigTest;
+        defer p.close();
+        var g: rig.Rig = undefined;
+        try g.init(&.{});
+        defer g.deinit();
+        g.c.leave.on = true;
+        const pid = c.fork();
+        if (pid == 0) {
+            for ([_]c.fd_t{ 0, 1, 2 }) |f| _ = c.dup2(p.s, f);
+            _ = @import("../../sys/pc.zig").setenv("TERM", "dumb", 1);
+            sd.watchdog_ms = 60_000; // (that one would end it with another code)
+            sd.install() catch c._exit(2);
+            @import("leaving.zig").watch();
+            @import("loop.zig").interactive(&g.c, "/nonexistent/history") catch c._exit(3);
+            c._exit(0);
+        }
+        try testing.expect(pid > 0);
+        std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {}; // it stands at its prompt by then
+        _ = c.kill(pid, s);
+        try testing.expectEqual(@as(?u8, 0), T.waitExit(pid, 5000));
+    }
+}

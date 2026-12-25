@@ -190,7 +190,8 @@ pub fn takes(fd: libc.fd_t, ms: i32) bool {
 pub fn arrives(fd: libc.fd_t, ms: i32) bool {
     if (win) return true;
     var fds = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
-    return libc.poll(&fds, fds.len, ms) != 0;
+    const n = libc.poll(&fds, fds.len, ms);
+    return n > 0 or (n < 0 and libc.errno(n) != .INTR); // (a signal is no input)
 }
 
 /// Wait up to `ms` (-1: forever) for input; read what is there. 0 bytes: timeout or EOF

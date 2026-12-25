@@ -1879,12 +1879,26 @@ fn cooked(c: *Chat, hist: *History) !void {
     var asker: Asker = .{ .r = &r.interface };
     if (std.Io.File.stdin().isTty(c.io) catch false) c.disp.ask = .{ .ctx = &asker, .f = Asker.f }; // (a pipe is nobody to ask)
     defer c.disp.ask = null;
+    const Halt = struct { // Ctrl+C is a signal here: the answer ends, and then the chat
+        fn f(_: *anyopaque) bool {
+            return shutdown.requested();
+        }
+    };
+    c.disp.poll = .{ .ctx = c, .f = Halt.f };
+    defer c.disp.poll = null;
     try saidBefore(c);
     for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0 and !try oneLine(c, s)) return;
     while (true) {
         try out.writeAll(if (msg.items.len == 0) "> " else ". ");
         try out.flush();
         lb.clearRetainingCapacity();
+        // (the read goes on over a signal: a terminal that is gone, or another one that wants this chat)
+        if (c.leave.on) while (r.interface.bufferedLen() == 0) {
+            const why = leaving.seen(false);
+            if (why != .stay) return c.leave.set(why);
+            if (shutdown.requested()) return;
+            if (term.arrives(0, 500)) break;
+        };
         const eof = if (r.interface.streamDelimiter(&lb.writer, '\n')) |_| blk: {
             r.interface.toss(1);
             break :blk false;
