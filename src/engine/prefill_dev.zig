@@ -547,7 +547,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         try embedToGpu(d, st, m.embed, chunk, p0, ch.streams, b.x, b.streams, H, c.hc_count);
         if (st.taps) |tp| try tp.ensureDev(gpu, n, c.hc_count);
         pp.mark(.embed);
-        const gpu_prep = pfa != null and pfs != null and attn.batched(n) and !st.kv_f32 and st.kv_codec != .int8 and pfa.?.canGpuPrep() and pfs.?.canGpuPrep(c.rotary_dim);
+        const gpu_prep = pfa != null and pfs != null and attn.batched(n) and !st.kv_f32 and pfa.?.canGpuPrep() and pfs.?.canGpuPrep(c.rotary_dim);
         if (gpu_prep) {
             const r2 = c.rotary_dim / 2;
             for (0..n) |t| st.ropeAt(st.pos3(p0 + t), tab[t * 2 * r2 ..][0..r2], tab[t * 2 * r2 + r2 ..][0..r2]);
@@ -603,7 +603,11 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
                         pp.mark(.attn);
                         try gpu.mmDev(a.o, n, b.o, b.y);
                         pp.mark(.attn_mm);
-                        const kv_rb = if (st.kv_codec == .nvfp4) ls.attn.?.k4.row_bytes else ls.attn.?.k.row_bytes;
+                        const kv_rb = switch (st.kv_codec) {
+                            .nvfp4 => ls.attn.?.k4.row_bytes,
+                            .int8 => ls.attn.?.k8.row_bytes,
+                            else => ls.attn.?.k.row_bytes,
+                        };
                         const later = on_gpu and xp.?.hasRes(li) and rowsAhead(c.top_k);
                         if (if (later) try pfa.?.kvSend(n, kv_rb, pfs.?.sendBytes(n, ginfo)) else null) |to| {
                             try pfs.?.groupsSend(li, n, b.pi, ginfo, to.dev);

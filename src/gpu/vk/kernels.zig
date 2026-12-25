@@ -52,11 +52,12 @@ pub const list = [_]Kernel{
     "k_xe_quant", "k_xe_act",        "k_xe_act_rows", "k_xe_sum",          "k_xe_sum_rows",   "k_xe_sum_routed_rows",
     "k_xe_rot_x", "k_xe_rot_x_rows", "k_xe_act_rot",  "k_xe_act_rot_rows", "k_xe_group_rows",
 }) ++ each("attn", &.{
-    "k_attn_prep",      "k_attn_prepq",      "k_attn_prep_n",      "k_attn_key8",         "k_nv4_rows",           "k_nv4_to_16",
-    "k_attn_score",     "k_attn_score8",     "k_attn_score_n",     "k_attn_topk",         "k_attn_topk_n",        "k_attn_attend",
-    "k_attn_attend4",   "k_attn_attend_gqa", "k_attn_attend4_gqa", "k_attn_attend_gqa_n", "k_attn_attend4_gqa_n", "k_attn_combine",
-    "k_attn_combine_q", "k_attn_combine_n",  "k_pf_topk",          "k_pf_qprep",          "k_pf_kvprep",          "k_pf_idxprep",
-    "k_pf_grp",         "k_pf_score",        "k_pf_attend",        "k_bf16_f16",
+    "k_attn_prep",        "k_attn_prepq",         "k_attn_prep_n",      "k_attn_key8",         "k_nv4_rows",           "k_nv4_to_16",
+    "k_attn_score",       "k_attn_score8",        "k_attn_score_n",     "k_attn_topk",         "k_attn_topk_n",        "k_attn_attend",
+    "k_attn_attend4",     "k_attn_attend_gqa",    "k_attn_attend4_gqa", "k_attn_attend_gqa_n", "k_attn_attend4_gqa_n", "k_attn_combine",
+    "k_attn_combine_q",   "k_attn_combine_n",     "k_pf_topk",          "k_pf_qprep",          "k_pf_kvprep",          "k_pf_idxprep",
+    "k_pf_grp",           "k_pf_score",           "k_pf_attend",        "k_bf16_f16",          "k_i8_rows",            "k_attn_attend8",
+    "k_attn_attend8_gqa", "k_attn_attend8_gqa_n",
 }) ++ each("gdn_tree", &.{ "k_gdn_conv_t", "k_gdn_head_t", "k_gdn_head_t128" }) ++ each("dflash", &.{ "k_df_conv", "k_df_rope", "k_df_ring", "k_df_attn", "k_df_topk" }) ++ each("prefill", &.{"k_xpf_sum"}) ++ each("gdnc", &.{ "k_gdn_prep", "k_gdn_state", "k_gdn_out" }) ++ [_]Kernel{
     .{ .name = "k_hc_up_mix4", .src = "trunk", .dot = true },
     .{ .name = "k_mv_silu_q8_512_r2", .src = "trunk", .dot = true },

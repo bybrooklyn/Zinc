@@ -48,7 +48,7 @@ Checked means that a test or a measurement stands behind it.
 | The coding agent (`zinc`) | Its parts are tested with a scripted model, and it is used on real work. [docs/29](29-tools-and-ui.md) |
 | Decode | The trunk and attention run on the GPU, the experts on the CPU, the most used ones in VRAM. |
 | Prompts | Read on the GPU, with the experts streamed to it. Where VRAM is short, the CPU takes them. |
-| Long context | The longest prompt that ran on the real model is 325,000 tokens; the fact hidden in it was found. 650,000 did not fit in 30 GB of RAM. Past that only tests without the model. A conversation is kept in int8 on NVIDIA cards and BF16 elsewhere, and goes over to 4 bits past 131,072 tokens when RAM would not hold it. What each costs: [docs/35](35-long-context.md). |
+| Long context | The longest prompt that ran on the real model is 325,000 tokens; the fact hidden in it was found. 650,000 did not fit in 30 GB of RAM. Past that only tests without the model. A conversation is kept in int8 on a graphics card (not on a Mac's) and BF16 elsewhere, and goes over to 4 bits past 131,072 tokens when RAM would not hold it. What each costs: [docs/35](35-long-context.md). |
 | Drafting | Prompt lookup, the MTP head, or a DSpine2 drafter; `serve` takes what is there. The main model checks every draft. |
 | Experts | 3-bit gate and up, 4-bit down, made with GPTQ and a rotation: 13 GB. `zn compile` makes such a file and mixes formats by layer. A 4-bit trellis format can be read; no such file is published. |
 | Quality gate (`zn gate`) | KL, top-1 and top-5 against the original weights. On 1.1.1 code and math passed, prose did not. |

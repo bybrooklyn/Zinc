@@ -843,11 +843,14 @@ test "k_pf_kvprep, k_pf_idxprep, and k_pf_grp match CPU bit for bit" {
     try B.upload(d_tab, std.mem.sliceAsBytes(tab), gpu.stream);
     try B.upload(d_kn, std.mem.sliceAsBytes(knorm), gpu.stream);
 
-    // k_pf_kvprep across all 4 (nv4 x to_f16) combinations
+    // k_pf_kvprep across all (BF16, NVFP4, int8) x to_f16 combinations; int8 is Vulkan's
+    const int8kv = @import("../kv/int8kv.zig");
     const rb_nv4: usize = hd / 2 + hd / 16 + 4;
-    for ([_]u32{ 0, 1, 2, 3 }) |flags| {
+    for ([_]u32{ 0, 1, 2, 3, 4, 5 }) |flags| {
         const to_f16 = (flags & 1) != 0;
         const nv4 = (flags & 2) != 0;
+        const i8_ = (flags & 4) != 0;
+        if (i8_ and !hal.vulkan()) continue;
         var p_kk = d_kk;
         var p_vv = d_vv;
         var p_tb = d_tab;
@@ -868,7 +871,7 @@ test "k_pf_kvprep, k_pf_idxprep, and k_pf_grp match CPU bit for bit" {
         defer a.free(got_kd);
         const got_vd = try a.alloc(u16, n_tok * nkv * hd);
         defer a.free(got_vd);
-        const host_bytes: usize = if (nv4) n_tok * nkv * rb_nv4 else n_tok * nkv * hd * 2;
+        const host_bytes: usize = if (nv4) n_tok * nkv * rb_nv4 else if (i8_) n_tok * nkv * comptime int8kv.rowBytes(hd) else n_tok * nkv * hd * 2;
         const got_kh = try a.alloc(u8, host_bytes);
         defer a.free(got_kh);
         const got_vh = try a.alloc(u8, host_bytes);
@@ -891,7 +894,17 @@ test "k_pf_kvprep, k_pf_idxprep, and k_pf_grp match CPU bit for bit" {
                 math.rmsNorm(&y, knorm, eps);
                 math.rotate(y[0..rot], cs, sn);
                 const vp = vv[row * hd ..][0..hd];
-                if (!nv4) {
+                if (i8_) {
+                    const rb8 = comptime int8kv.rowBytes(hd);
+                    for ([_][]const f32{ &y, vp }, [_][]const u8{ got_kh, got_vh }, [_][]const u16{ got_kd, got_vd }) |x, gh, gd| {
+                        var e8: [rb8]u8 = undefined;
+                        var b16: [hd]u16 = undefined;
+                        int8kv.encodeRow(x, &e8);
+                        try testing.expectEqualSlices(u8, &e8, gh[row * rb8 ..][0..rb8]);
+                        int8kv.toBf16Row(&e8, &b16);
+                        for (b16, gd[row * hd ..][0..hd]) |b, g| try testing.expectEqual(if (to_f16) f32ToF16Sat(safetensors.bf16ToF32(b)) else b, g);
+                    }
+                } else if (!nv4) {
                     const kh16: []const u16 = @alignCast(std.mem.bytesAsSlice(u16, got_kh));
                     const vh16: []const u16 = @alignCast(std.mem.bytesAsSlice(u16, got_vh));
                     for (0..hd) |i| {

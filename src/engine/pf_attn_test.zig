@@ -315,6 +315,19 @@ fn codedPrefill(codec: @import("state.zig").KvCodec) !void {
     }
     try testing.expect(d < 0.01 * m);
     try testing.expect(!gpu.failed);
+    // the rows it left on the host: as many, and the CPU goes on from them as from its own
+    for (cpu.layers, st.layers) |*x, *y| if (x.attn) |*p| for ([_]usize{ p.k.len, p.k4.len, p.k8.len }, [_]usize{ y.attn.?.k.len, y.attn.?.k4.len, y.attn.?.k8.len }) |n0, n1| try testing.expectEqual(n0, n1);
+    st.trunk = null;
+    st.gpu = null;
+    const next = try gpa.dupe(f32, (try model.step(&cpu, toks[5], true)).?);
+    defer gpa.free(next);
+    d = 0;
+    m = 0;
+    for (next, (try model.step(&st, toks[5], true)).?) |x, y| {
+        d += @abs(x - y);
+        m += @abs(x);
+    }
+    try testing.expect(d < 0.01 * m);
 }
 
 test "whole-context NVFP4 prefill attention on GPU matches CPU prefill (tiny model)" {
