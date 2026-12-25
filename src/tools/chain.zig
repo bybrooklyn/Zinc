@@ -316,7 +316,11 @@ pub fn search(a: std.mem.Allocator, io: std.Io, cfg: engines.Config, o: web.Opti
     var wo = o;
     wo.accept = "application/json";
     if (r.ask("Wikipedia", try ddg.searchUrl(a, o.wiki_url, query, null), wo, gap.wiki)) |p| {
-        if (parseWiki(a, p.body)) |hs| return done(&r, hs, "Wikipedia") else |_| r.note("Wikipedia: unreadable reply", .{});
+        // no hits is no answer here: it would hide why the engines before it failed
+        if (parseWiki(a, p.body)) |hs| {
+            if (hs.len > 0) return done(&r, hs, "Wikipedia");
+            r.note("Wikipedia: no hits", .{});
+        } else |_| r.note("Wikipedia: unreadable reply", .{});
     }
     // Wikipedia resting/too far: also allow a raced last try when nothing answered and
     // the pacer would have waited; the serial ask above already noted it, so only the

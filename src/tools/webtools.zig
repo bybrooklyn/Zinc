@@ -36,6 +36,21 @@ fn need(args: Obj, key: []const u8) ![]const u8 {
     return v;
 }
 
+/// The one line for a search without results, from the chain's notes: a transport error
+/// is named, and only refusals are put down to rate limits.
+fn failure(a: std.mem.Allocator, note: []const u8) ![]const u8 {
+    const mark = "failed (";
+    if (std.mem.indexOf(u8, note, mark)) |i| {
+        const rest = note[i + mark.len ..];
+        if (std.mem.indexOfScalar(u8, rest, ')')) |end| return std.fmt.allocPrint(a, "Search failed ({s})", .{rest[0..end]});
+    }
+    for ([_][]const u8{ ": HTTP ", "unreadable reply" }) |m|
+        if (std.mem.indexOf(u8, note, m) != null) return "Search failed";
+    for ([_][]const u8{ "refused (rests", " resting" }) |m|
+        if (std.mem.indexOf(u8, note, m) != null) return "Search refused (rate limits)";
+    return "No results";
+}
+
 pub fn webSearch(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Result {
     const a = c.arena;
     const io = c.env.io orelse return error.NoNetwork;
@@ -63,11 +78,15 @@ pub fn webSearch(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Res
     // the prefetch searched with no time window: a recency search (asked or auto) must not take it
     const early: ?engines.Found = if (c.prefetch) |p| (if (recency == null) try p.take(a, io, query, 5000, if (c.domains) |d| d.* else .{}) else null) else null;
     var found = early orelse try chain.search(a, io, c.env.search, c.env.web, query, recency);
-    if (auto and found.status == 200 and found.hits.len == 0) { // nothing that new: any date
-        recency = null;
-        found = try chain.search(a, io, c.env.search, c.env.web, query, null);
+    // nothing that new: any date. An engine that had nothing counts, even when others failed
+    if (auto and found.hits.len == 0 and (found.status == 200 or std.mem.indexOf(u8, found.note, "no hits") != null)) {
+        const any = try chain.search(a, io, c.env.search, c.env.web, query, null);
+        if (any.status == 200 or found.status == 200) { // else the first reasons say more than "resting"
+            recency = null;
+            found = any;
+        }
     }
-    if (found.status != 200) return .{ .ok = false, .text = try std.fmt.allocPrint(a, "No search engine answered ({s}). Answer from what you have, wait a minute before searching again, or read a known page with fetch_url.", .{found.note}), .summary = "Search refused (rate limits)" };
+    if (found.status != 200) return .{ .ok = false, .text = try std.fmt.allocPrint(a, "No search engine gave results ({s}). Answer from what you have, wait a minute before searching again, or read a known page with fetch_url.", .{found.note}), .summary = try failure(a, found.note) };
     var hits = found.hits;
     if (c.domains) |d| { // the engine may ignore site:
         var k: usize = 0;
