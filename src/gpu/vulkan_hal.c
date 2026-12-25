@@ -299,10 +299,9 @@ static bool make_device(void) {
     e13.f[F13_subgroupSizeControl] = has_sgctl, e13.f[F13_computeFullSubgroups] = v13 && f13.f[F13_computeFullSubgroups];
     e13.f[F13_shaderIntegerDotProduct] = has_dot;
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR ec = { ST_COOPERATIVE_MATRIX_FEATURES, e.pNext, { 1, 0 } };
-    if (has_coop || has_coop_f16) {
-        e.pNext = &ec;
-        e12.f[F12_vulkanMemoryModel] = 1, e12.f[F12_vulkanMemoryModelDeviceScope] = f12.f[F12_vulkanMemoryModelDeviceScope];
-    }
+    if (has_coop || has_coop_f16) e.pNext = &ec;
+    /* (the cooperative matrices need it, and newer glslc builds any kernel with a coherent buffer on it) */
+    e12.f[F12_vulkanMemoryModel] = f12.f[F12_vulkanMemoryModel], e12.f[F12_vulkanMemoryModelDeviceScope] = f12.f[F12_vulkanMemoryModelDeviceScope];
     /* ZINC_VK_ISA=<dir> (diagnostic): ask the driver for pipeline executable properties;
        skipped cleanly when it does not offer them (isa_dump in vulkan_kern.c). */
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR ep = { ST_PEXEC_FEATURES, NULL, 1 };
