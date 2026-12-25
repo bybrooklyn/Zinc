@@ -129,7 +129,7 @@ fn keys(io: std.Io, out: *std.Io.Writer) !u8 {
         while (!eof and n < b.len and term.nowMs() < quiet) {
             const got = term.readSome(0, b[n..], @intCast(@max(0, @min(200, quiet - term.nowMs()))), &eof);
             if (got == 0 and !term.resized()) continue;
-            if (got == 0 and n == 0 and i == asked.len) n = (std.fmt.bufPrint(&b, "(now {d} wide)", .{term.width(2)}) catch "").len;
+            if (got == 0 and n == 0 and i == asked.len) n = if (std.fmt.bufPrint(&b, "(now {d} wide)", .{term.width(2)})) |x| x.len else |_| 0;
             n += got;
             quiet = @min(end, term.nowMs() + 900);
         }

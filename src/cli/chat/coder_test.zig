@@ -5,6 +5,7 @@ const coder = @import("coder.zig");
 const Project = @import("../../tools/project.zig").Project;
 const Remote = @import("remote.zig").Remote;
 const Chat = @import("repl.zig").Chat;
+const win = @import("builtin").os.tag == .windows;
 const testing = std.testing;
 const io = testing.io;
 const convo = @import("convo.zig");

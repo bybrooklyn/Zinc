@@ -1,5 +1,6 @@
 //! Where a stored chat is from: its folder, and who began it (saved.zig).
 const std = @import("std");
+const win = @import("builtin").os.tag == .windows;
 const t = std.testing;
 const io = t.io;
 const rig = @import("coder_test.zig");
