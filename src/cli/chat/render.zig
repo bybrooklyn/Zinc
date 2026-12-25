@@ -6,6 +6,7 @@ const std = @import("std");
 const text = @import("text.zig");
 const code = @import("highlight.zig");
 const table = @import("table.zig");
+const mermaid = @import("charts/mermaid.zig");
 const theme = @import("theme.zig");
 const Flow = @import("screen.zig").Flow;
 const Screen = @import("screen.zig").Screen;
@@ -71,7 +72,10 @@ pub const Renderer = struct {
     codebuf: [1024]u8 = undefined,
     cbn: usize = 0,
     ccol: ?usize = null, // columns of the code row drawn so far
-    table: std.ArrayList(u8) = .empty,
+    table: std.ArrayList(u8) = .empty, // rows of a table, or a picture's source, until all are there
+    picture: bool = false, // the code block is one
+    waiting: bool = false, // ... and a line says so
+    cut: bool = false, // it has no end
 
     line_style: []const u8 = "",
     st: Style = .{},
@@ -167,7 +171,8 @@ pub const Renderer = struct {
         }
         if (r.line_start and r.hn > 0) try r.decide(true);
         if (!r.line_start) try r.endLine();
-        if (r.fence > 0) try r.closeFence();
+        r.cut = r.fence > 0; // stopped in the middle of it, or the model forgot the end
+        if (r.cut) try r.closeFence();
         try r.drawTable();
         r.table.deinit(r.gpa);
         r.table = .empty;
@@ -383,11 +388,13 @@ pub const Renderer = struct {
 
     fn openFence(r: *Renderer) !void {
         try r.space(true);
+        r.picture = std.ascii.eqlIgnoreCase(r.lang[0..r.langn], "mermaid");
     }
 
     fn closeFence(r: *Renderer) !void {
         r.fence = 0;
         r.ccol = null;
+        if (r.picture) try r.drawPicture();
         r.gap = true;
     }
 
@@ -410,6 +417,7 @@ pub const Renderer = struct {
     }
 
     fn codeLine(r: *Renderer, line: []const u8, ends: bool) !void {
+        if (r.picture) return r.pictureLine(line, ends);
         if (r.ccol == null) try r.codeRow();
         var it: code.Iterator = .{ .line = line, .lang = .of(r.lang[0..r.langn]) };
         const wide = r.room() -| 2;
@@ -463,6 +471,45 @@ pub const Renderer = struct {
             }
             try r.out.writeAll("\n");
         }
+        try r.blockEnds();
+    }
+
+    // ---- pictures ----
+
+    /// The id of the line that says what is coming: the screen takes it away as it renews a step.
+    const waits = Screen.block ++ "s;4294967295\x07";
+    const waited = Screen.block ++ "u;4294967295\x07" ++ Screen.block ++ "\x07";
+
+    /// A line of a picture's source. It is drawn once, when all of it is there; until then a line says
+    /// what it will be.
+    fn pictureLine(r: *Renderer, line: []const u8, ends: bool) !void {
+        try r.table.appendSlice(r.gpa, line);
+        if (ends) try r.table.append(r.gpa, '\n');
+        if (!ends or !r.flows or r.redrawn or r.waiting) return;
+        const what = mermaid.coming(line) orelse return;
+        r.waiting = true;
+        try r.out.print(waits ++ "{f}", .{Flow{ .own = r.margin, .hang = r.margin }});
+        try r.out.splatByteAll(' ', r.margin);
+        try r.out.print(dim ++ "Drawing {s}" ++ reset ++ "\n" ++ Screen.block ++ "\x07", .{what});
+    }
+
+    fn drawPicture(r: *Renderer) !void {
+        r.picture = false;
+        if (r.waiting) try r.out.writeAll(waited);
+        r.waiting = false;
+        var arena: std.heap.ArenaAllocator = .init(r.gpa);
+        defer arena.deinit();
+        const src = try arena.allocator().dupe(u8, r.table.items);
+        r.table.clearRetainingCapacity();
+        const whole = try std.fmt.allocPrint(arena.allocator(), "```mermaid\n{s}{s}", .{ src, if (r.cut) "" else "```" });
+        if (try mermaid.draw(arena.allocator(), src, r.room(), r.th)) |rows| {
+            if (!r.cut) return r.drawn(whole, rows);
+            const said = try mermaid.quiet(arena.allocator(), "It broke off here: something may be missing.", r.room());
+            return r.drawn(whole, try std.mem.concat(arena.allocator(), []const u8, &.{ rows, &.{""}, said }));
+        }
+        try r.blockBegins(whole);
+        var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, src, "\n"), '\n');
+        while (it.next()) |l| try r.codeLine(l, true);
         try r.blockEnds();
     }
 
@@ -897,7 +944,7 @@ fn expectSeen(want: []const u8, src: []const u8, width: usize) !void {
 const sample =
     "# Título\nSome **bold** and `côde` text that is *long* enough to wrap twice here.\n" ++
     "- one 日本語\n12. two\n> quoted line that goes on and on\n```zig\nconst x = \"**no bold**\";\n```\n* * end*\n" ++
-    "| a | `b|c` |\n|---|--:|\n| 1 | [x](http://y.z) |\nafter \\*this\\* 2*3 snake_case ~~no~~\n\n\n---\n- [x] done\n";
+    "| a | `b|c` |\n|---|--:|\n| 1 | [x](http://y.z) |\n```mermaid\ngraph TD\nA --> B\n```\nafter \\*this\\* 2*3 snake_case ~~no~~\n\n\n---\n- [x] done\n";
 
 test "output does not depend on how the stream is split, UTF-8 included" {
     const a = std.testing.allocator;
@@ -917,7 +964,7 @@ test "markdown styling, code fences and wrapping" {
     defer a.free(out);
     const vis = try visible(a, out);
     defer a.free(vis);
-    for ([_][]const u8{ "\n  const x = \"**no bold**\n  \";\n", "- one 日本語", "12. two", "  quoted line that goes\n  on and on\n", "✓ done", "after *this* 2*3", "snake_case no", "a              b|c\n──────────────────\n1   x (http://y.z)\n\nafter" }) |x|
+    for ([_][]const u8{ "\n  const x = \"**no bold**\n  \";\n", "- one 日本語", "12. two", "  quoted line that goes\n  on and on\n", "✓ done", "after *this* 2*3", "snake_case no", "a              b|c\n──────────────────\n1   x (http://y.z)\n\n┌───┐\n│ A │\n└─┬─┘\n  ▼\n┌───┐\n│ B │\n└───┘\n\nafter" }) |x|
         if (std.mem.indexOf(u8, vis, x) == null) {
             std.debug.print("missing {s} in\n{s}\n", .{ x, vis });
             return error.TestUnexpectedResult;
@@ -1006,7 +1053,10 @@ test "a table's columns line up, wrap when they must, and align right" {
     );
 }
 
-test "a table goes on behind an empty line" {
+test "a mermaid block is a picture, one that is not known or not closed is there too, and a table goes on behind an empty line" {
+    try expectSeen("a\n\n┌───┐\n│ X │\n└─┬─┘\n  ▼\n┌───┐\n│ Y │\n└───┘\n\nb\n", "a\n```mermaid\ngraph TD\n  X --> Y\n```\nb\n", 40);
+    try expectSeen("┌───┐\n│ X │\n└───┘\n\nIt broke off here: something may be missing.\n", "~~~Mermaid\ngraph TD\nX", 50);
+    try expectSeen("a\n\n  gitGraph\n    commit\n\nb\n", "a\n```mermaid\ngitGraph\n  commit\n```\nb\n", 40);
     try expectSeen("a   b\n─────\n1   2\n3   4\n\nc\n", "| a | b |\n|---|---|\n| 1 | 2 |\n\n| 3 | 4 |\nc\n", 40);
 }
 
