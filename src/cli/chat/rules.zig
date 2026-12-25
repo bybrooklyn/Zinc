@@ -24,8 +24,10 @@ pub const Verdict = union(enum) {
 };
 
 /// What a check found: `keys` name the commands a judge would see ("git push"), as "always"
-/// saves them; not `whole`: something in it has no such name.
-pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "", rights: bool = false };
+/// saves them; not `whole`: something in it has no such name. `more`: beside what asks there is
+/// something that a judge would have looked at, and nobody did.
+pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "", rights: bool = false, more: bool = false };
+pub const unread = " It does more than that, and nothing has checked the rest.";
 pub const only_reads = "commands that only read";
 
 pub const Ctx = struct {
@@ -36,6 +38,7 @@ pub const Ctx = struct {
     into: []const u8 = "", // a file or folder of the user's elsewhere that it writes
     rights: ?[]const u8 = null, // why one that it may write is asked about (dots.zig, `own`)
     system: []const u8 = "", // a place of the system's own that it writes
+    more: bool = false,
     named: usize = 0, // the judged commands that went into the two above
     at: *const places.Places,
     outside: bool,
@@ -225,7 +228,7 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     };
     // nor does the judge decide over the system's own files, and the question says which one it is
     if (out and c.system.len > 0 and v != .ask) v = .{ .ask = try std.fmt.allocPrint(a, "It changes the system: {s}.", .{c.system}) };
-    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null };
+    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null, .more = out and c.more };
 }
 
 /// What the system is made of and set up with. (/usr/local and Homebrew's folder are the user's.)
@@ -324,8 +327,12 @@ fn script(c: *Ctx, text: []const u8) Allocator.Error!Verdict {
     var v: Verdict = .run;
     var fetches = false; // a download, and in the same line something that runs a file
     var starts = false;
+    var judged = false;
+    defer c.more = c.more or (judged and v == .ask);
     for (s.cmds) |x| {
-        v = v.worse(try one(c, x));
+        const this = try one(c, x);
+        judged = judged or this == .judge;
+        v = v.worse(this);
         try c.sets.appendSlice(c.a, x.sets);
         if (x.words.len == 0) continue;
         const n = name(x.words[0]);
