@@ -1,15 +1,18 @@
 # 29. Tools, conversations and the web UI: the contract
 
-Owner decisions (2026-12-07). The tool loop runs in `zn` for every client. The web UI is a
-simple hard fork of llama.cpp's UI that talks to the API below. Server and UI are built in
-parallel against this file; change it only together.
+The tool loop runs in `zn` for every client. The web UI is a simple hard fork of llama.cpp's UI
+that talks to the API below. Change this file together with what it describes.
+
+- For the coding agent begin at "A project in `zn chat`" and [Commands and keys](#commands-and-keys).
+- Flags, settings and files: [docs/16](16-cli-and-config.md).
 
 ## Access
 - Allowed without a key: loopback, admin included except `PUT /zinc/mcp` and `POST /zinc/admin/restart` (below). Tailscale addresses (100.64.0.0/10,
-  fd7a:115c:a1e0::/48) chat without a key and need it for the rest (owner decision 2026-12-11):
+  fd7a:115c:a1e0::/48) chat without a key and need it for the rest (docs/01 D25):
   keyless they get the /v1 chat routes (`/v1/chat/completions`, `/v1/messages`,
   `/v1/responses`), `/v1/models`, `/health`, `/props` (the web UI chats; it shows them only the
-  model folder's name) and GET/HEAD of the UI's files; settings, admin, MCP, files,
+  model folder's name), GET/HEAD of the UI's files, and `POST /v1/requests/ID/cancel` for a request of
+  their own; settings, admin, MCP, files,
   conversations, the system prompt, setup and approvals need it. On /v1 Zinc's own tools (`"zinc_tools": true`, `X-Zinc-Tools`) and
   harness mode (`X-Zinc-Mode: harness`) need it from them too; a web_search/web_fetch
   server-tool entry does not. Every other peer needs the API key (Bearer or `x-api-key`): 401
@@ -25,13 +28,12 @@ parallel against this file; change it only together.
   without it, the address only). A loopback Origin must also carry the Host's port (another
   local page, e.g. a dev server on :3000, is refused); the dev UI's proxy sends no Origin.
 - Except `PUT /zinc/mcp` (it names commands zn runs) and `POST /zinc/admin/restart`: these need
-  the key from every peer, loopback and Tailscale included (owner decision 2026-12-07): 401
+  the key from every peer, loopback and Tailscale included: 401
   without it; with no key set, 403 `{"error":{"type":"no_api_key",...}}` saying how to set one.
   `zn setup` makes a key when none is stored (`ZINC_API_KEY=` in `~/.zinc/serve.env`, 0600) and
   prints the path; `zn serve` reads it from there (or config.json `api_key`) when neither
-  `--api-key` nor `ZINC_API_KEY` is given. The UI asks for the key once when these routes say
-  401, and shows the message on `no_api_key`. The existing UI (llama.cpp fork) makes no such
-  calls yet; its stored key goes out on every request (`getAuthHeaders`).
+  `--api-key` nor `ZINC_API_KEY` is given. The UI's Admin and MCP pages call these routes and show
+  the server's message on a refusal; the key stored there goes out on every request (`getAuthHeaders`).
 - Bodies: at most 16 MiB, JSON nested at most 256 deep and holding at most 262144 values
   (2097152 for `/zinc/conversations/import`: exports keep token ids), else 400 or 413; uploads
   are bytes. At most 64 connections, the last 16 for loopback only (503).
@@ -52,8 +54,9 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   was left out. The same query again in a turn answers with its earlier numbers, no request.
   A query with "newest", "latest", "recent", "today", "this week"… gets the current year added
   (when it names none) and, without a `recency`, the past month (any date if that finds
-  nothing); the result says so. Engines in turn (src/tools/chain.zig): the search.json backend,
-  DuckDuckGo html, DuckDuckGo lite, public SearXNG instances, Wikipedia (opensearch); a refusal
+  nothing); the result says so. Engines (src/tools/chain.zig): the search.json backend first, then
+  DuckDuckGo html and lite at once (the first with hits wins), then public SearXNG instances, then
+  Wikipedia (opensearch); a refusal
   (202/403/429/503, a bot or captcha page) moves on at once and the host rests 30 s, doubling
   to 10 min. Every host is paced process-wide (pacer.zig: DuckDuckGo 2 s, a public instance
   10 s, Wikipedia 1 s apart), so a reply's parallel searches take turns; a turn more than 10 s
@@ -134,7 +137,7 @@ Defaults: tools on in Zinc's own chats (/zinc/conversations turns and `zn chat` 
 store follow `/zinc/settings` tools.enabled, default true); mode `auto` (run everything) or
 `manual` (each call waits for approval, with "always allow" per tool name in that conversation).
 
-On the /v1 APIs built-in tools are OFF unless the request opts in (owner decision 2026-12-07:
+On the /v1 APIs built-in tools are OFF unless the request opts in (docs/01 D26:
 a harness or a plain chat client never gets tools it did not sanction): no built-in schemas, no
 guard prompt, no URL fetching. Opt-ins:
 - `"zinc_tools": true`: every built-in on `/v1/chat/completions` (`false` is accepted and means off);
@@ -317,7 +320,7 @@ terminal's process, not in the server.
   Zed, Sublime Text, in this order; on a Mac in the application folders, elsewhere on PATH), else in what
   the system has for it. "Files open in" in `/config` names one of them. An editor of the terminal is not
   started over the chat. The file has to be there, in the project or where Zinc may read
-  without a question. One that the system would run shows only its folder. Over ssh the path is copied. `/config`, "Leaving the chat", puts the chat into the terminal's own
+  without a question. One that the system would run shows only its folder. Over ssh the path is copied. `/config`, "Stays after leaving", puts the whole chat into the terminal's own
   history instead. Windows always does that.
 - The screen wraps the text itself: each line says how it goes on (`Flow` in screen.zig), and a table or
   a rule comes with its source. So a chat in a window of another size looks as if it had been written
@@ -393,7 +396,7 @@ terminal's process, not in the server.
   by side, and Up offers this folder's messages first. A thread of its own writes it: on a busy drive such
   a write can take seconds, and the thread that draws and reads the keys waits for no file.
 - Ctrl+Z takes back an edit of the line, also one that Ctrl+C or Esc cleared, and Ctrl+Y puts back what was cut. A paste of more than
-  8 lines stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
+  8 lines or 1,200 bytes stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
 - The same call three times gets a hint, five times ends the exchange.
 - **Every block begins with a dot**, with an empty row before and behind it (`gap` in display.zig): white
   the model's words, grey what was done and the time at the end, green a change, yellow what waits for you.
@@ -461,8 +464,9 @@ terminal's process, not in the server.
   own with a short account of the chat and no tools. The answer stands over the line until Esc and
   is kept nowhere.
 - `/compact` lets a summary by the model stand for the conversation; the user's own words stay as
-  they were (shorten.zig). From 70% of the context on this happens by itself while nothing goes on,
-  and a message ends it at once; at 80% it happens before the next step.
+  they were (shorten.zig). It happens by itself while nothing goes on, once the chat passes 48K tokens
+  or 70% of the context, and a message ends it at once; and before the next step past 64K or 80%. With a
+  provider's model only past 80% and before the next step, for it costs money.
 - `/context` shows what the next message takes along (context.zig, context_view.zig): how full the
   context is, a bar and a row for each part (your messages, answers, thinking still sent, files read,
   changes, commands with their output, other results, pictures, Zinc's instructions, the tools, skills,
@@ -472,7 +476,7 @@ terminal's process, not in the server.
   about how much. What the server counted beyond the parts for its last answer (its own rules, the
   marks between messages) stands as "The server's own part", and when it counted less, that is said.
 - Long work is trimmed as it goes (trim.zig): when the context passes what the graphics card holds at
-  full speed (`card_ctx` in `/props`, else 48K tokens; 32K while nothing goes on), old tool outputs are
+  full speed (95% of `card_ctx` in `/props`, within 24K and 128K tokens, else 48K; 32K while nothing goes on), old tool outputs are
   sent as one line each and old thinking not at all. The newest 12K tokens stay whole, and so does
   everything that is saved.
 - `zn chat -c` goes on with the last chat of this folder (last.zig), all of it on screen again
@@ -504,7 +508,7 @@ terminal's process, not in the server.
   breaks of ours (clip.zig). Over ssh it is the clipboard of the computer you sit at: the terminal sets it
   (OSC 52). In tmux, `tmux load-buffer -w` and the wrapped sequence go along: one of `set-clipboard`
   (on, or external as it is by default) and `allow-passthrough on` is enough.
-- A desktop notice comes for a question, and for an answer after 10 s, when the window does not have
+- A desktop notice comes for a question, and for an answer that took 30 s, when the window does not have
   the keyboard (focus events; where a terminal has none, after 20 s without a key).
 - Plan mode (Shift+Tab, or `/plan what to plan`): it reads, searches, asks and writes a plan, and
   changes nothing. The file tools refuse, a command in the sandbox sees the project read-only, and
@@ -562,6 +566,21 @@ terminal's process, not in the server.
   user pasted is opened as a first step, and not put into their message. `zinc_next_source`: the number
   the next page gets. A server that does not know the field, and a client that does not send it, work
   as before.
+
+### Commands and keys
+
+In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
+
+| | |
+|---|---|
+| The chat | `/clear` a new one, `/resume` an earlier one, `/undo`, `/redo`, `/rewind` (or Esc twice), `/retry`, `/compact`, `/context`, `/usage`, `/copy`, `/save FILE`, `/load FILE`, `/btw QUESTION`, `/exit` |
+| The work | `/plan [WHAT]`, `/diff [NAME]`, `/find TEXT`, `/jobs`, `/image FILE` |
+| Tasks written for you | `/review` looks over the uncommitted changes, `/commit` commits them in the project's style, `/init` writes an AGENTS.md |
+| The model | `/model`, `/providers`, `/think HOW LONG`, `/max TOKENS`, `/system TEXT`, `/temp`, `/top_p`, `/top_k`, `/presence`, `/frequency`, `/repetition`, `/seed` |
+| What is loaded | `/config`, `/skills`, `/mcp`, `/hooks`, `/plugins`, `/instructions` |
+| Stop and steer | Esc stops the work, Shift+Tab goes through Auto, Plan and Manual, Ctrl+B sends a running command to the background, Down goes into the subagents and jobs |
+| Look | Ctrl+O opens the last line of work, Ctrl+T the thinking, Ctrl+F the chat in your pager |
+| The line | Shift+Enter or Ctrl+J a new line, Ctrl+R search what you typed, Ctrl+G your editor, Ctrl+S put a draft away, Ctrl+V a picture, Ctrl+Z take an edit back, `@` a file, `!` a command of yours, `//` for a message that begins with `/` |
 
 ### Errors (off; `ZINC_ERRORS=1` turns both parts on, to compare them with today's way)
 
@@ -624,8 +643,8 @@ empty folder, Downloads or any other plain folder stays a project of its own.
 
 - At the start the git projects below are looked up: names only, two folders deep, at most 2,000
   names and 50 ms, nothing hidden, no links, and on macOS none of the folders it asks about first
-  (Desktop, Documents, Downloads, Pictures, Movies, Music, Library). The system text
-  names at most 20, the last used first; the first screen has the folder alone.
+  (Desktop, Documents, Downloads, Pictures, Movies, Music, Library, Public, Applications). The system
+  text names at most 20, the last used first; the first screen has the folder alone.
 - `read_file` opens ordinary files anywhere and lists a folder's names. A dot file (`~/.zshrc`)
   opens by the rule for `cat` outside the sandbox, so mostly the judge says yes. Logins and keys
   stay shut as in a project. `search` wants a path; without one it says which projects
@@ -718,7 +737,7 @@ the project's folder, and says what became of each file. Twice goes back two exc
 
 A skill is a folder with a `SKILL.md`: a header between two `---` lines, then instructions. The
 format is Claude Code's. Zinc reads `name` (else the folder's name), `description` (else the first
-line of the text), `disable-model-invocation` and `user-invocable`, and passes over the rest.
+line of the text), `argument-hint`, `disable-model-invocation` and `user-invocable`, and passes over the rest.
 
 - Places: `.zinc/skills`, `.claude/skills` and `.agents/skills`, in the project (the folder, and up
   to its git root; the nearest wins) and in HOME. The project's wins over the user's own when two
@@ -730,7 +749,8 @@ line of the text), `disable-model-invocation` and `user-invocable`, and passes o
   can load any of them. With many skills each line is shorter, and past about 50 the last ones are left out.
 - The model loads one with the `skill` tool. The user runs one with `/name arguments`: the typed
   line goes to the model with the skill's text under it. `$ARGUMENTS`, `$ARGUMENTS[0]` and `$0` are
-  filled in, `\$0` stays as it is, and arguments nothing asks for follow at the end. A
+  filled in (`\$0` gives the text `$0`), `${CLAUDE_SKILL_DIR}` is the skill's folder, and arguments nothing
+  asks for follow at the end. A
   `` !`command` `` in a skill is not run. `/skills` lists them.
 - From then on `read_file` reads in that skill's folder and `run_command` sees it, both read-only.
 - A header that does not close may have said that only the user runs the skill, so then only the
@@ -752,7 +772,8 @@ line of the text), `disable-model-invocation` and `user-invocable`, and passes o
   runs. PUT writes Zinc's own format.
 - A project's `.mcp.json` is code from a repository. `zn chat` shows what it would run and leaves
   it at that; `/mcp add` or `/mcp add NAME` tries it and adds it to the user's file. `/mcp` shows
-  the servers and what runs, `/mcp NAME` one's tools.
+  the servers and what runs, `/mcp NAME` one's tools. A `.zinc/mcp.json` in the folder where `zn serve`
+  starts can switch the user's servers on or off, and never add one.
 - Up to 8 tools (and 8 KB) are in the prompt whole. More are stubs of a name and a line, and past
   24 only their names are there, in the description of `tool_search`, in at most 3 KB. The model
   loads what it needs with that. Schemas are copied without `$schema`, `title`, `examples` and
@@ -1288,10 +1309,11 @@ file attachment in the UI, so it is documents-first too.
 - Site icons live in `<data>/favicons/` (see Site icons above); the rest of this section is uploads.
 - `POST /zinc/files` (raw body, `X-Filename` header, or multipart) → `{id,name,kind:"image"|"document"|"code"|"archive",bytes,tokens}`;
   documents are text-extracted in zn (PDF, DOCX, Markdown, text); archives/folders are unpacked into the workspace when attached.
-- `GET /zinc/files/:id` returns the file (also workspace outputs).
+- `GET /zinc/files/:id` returns the file, `GET /zinc/files/w/CONVERSATION/PATH` what a tool wrote in the workspace.
 
 ## Settings
-- `GET/PUT /zinc/settings` `{instructions, thinking:"off"|"low"|"high"|"xhigh", tools:{enabled,mode}, theme,
+- `GET/PUT /zinc/settings` `{instructions, thinking:"auto"|"off"|"low"|"medium"|"high"|"xhigh", tools:{enabled,mode}, theme,
+  chat:{thinking, notify, awake, screen, editor} (the terminal's own, `/config`),
   prompt:{enabled, text, personality:"neutral"|"friendly"|"technical"|"professional"|"custom", custom,
   verbosity:"concise"|"balanced"|"detailed", api}}` (`~/.zinc/settings.json`; tools.* feeds
   `tools.settings.source`). `GET /zinc/system-prompt` → `{default, system, runtime}`: the built-in
@@ -1336,15 +1358,14 @@ nothing in settings turns these features on for an API client.
 With no explicit budget or effort (Auto included), the thinking time cap (`ZINC_THINK_SECONDS`, default 90) also stops the
 thinking after about 90 s at the last measured decode rate (`think_req.TimeCap`: ~900 tokens
 at 10 tok/s, the level's cap from ~91 tok/s; none until a reply has been measured), closed as
-at a token cap so the model answers (owner decision 2026-12-11: 8,192 tokens is 11-17 min a
-tool round at 8-12 tok/s). On by default at 90 s (`think_seconds`); `ZINC_THINK_SECONDS=0` turns it off, until the
-tool-call eval A/B (docs/40) decides.
+at a token cap so the model answers (docs/01 D29). On by default at 90 s (`think_seconds`);
+`ZINC_THINK_SECONDS=0` turns it off.
 
 Remote `zn chat` marks its `/v1/chat/completions` requests with `X-Zinc-Mode: harness`
 (read in `turn_mode.classify` where the mode is decided): the server treats that turn as a
 harness turn — Zinc's repeat/doom guards and Qwen sampling defaults apply, and the tools
 opt-in below is implied. A plain `/v1` client without the header stays an API turn: only the
-repeat guard (owner decision 2026-12-11: a looping reply ends with `length`, not at
+repeat guard (a looping reply ends with `length`, not at
 `max_tokens`, 131072 by default), no doom guard, no injected defaults (only fields it sent,
 over the neutral base).
 - Warm start: at `zn serve` start and after each `PUT /zinc/settings`, the scheduler prefills,
@@ -1377,7 +1398,10 @@ over the neutral base).
   values (same server name); a server whose `url` or `command` changed loses its hidden header
   and env values (re-send them); a hidden arg or url part matching nothing stored is a 400;
   `GET /zinc/mcp/tools` lists the registered MCP tools.
-Existing: `/zinc/stats`, `/health`, `/props`, `/zinc/setup/*`.
+- The other routes: `GET /zinc/stats`, `/health`, `/props`, `/slots`, `/v1/models`, `/v1/model/placement`;
+  `POST /tokenize`, `/v1/messages/count_tokens`, `/v1/embeddings` (with `--embed-model`),
+  `/zinc/rag/search` (with `--rag-dir`), `/v1/requests/ID/cancel`; `POST /zinc/pause` and `/zinc/resume`,
+  `GET /zinc/power` (docs/42); `/zinc/setup/*`.
 
 ## Capture: harness fixtures (ZINC_CAPTURE_DIR)
 Set `ZINC_CAPTURE_DIR=DIR` when starting `zn serve` and each chat request is captured as a numbered pair in DIR: `NNNN.request.json` (the request body, authorization header and any `api_key`-style values redacted) and `NNNN.prompt.txt` (the prompt Zinc rendered from it). Best-effort: a failed capture never fails the request. Code: `src/server/capture.zig`.
@@ -1388,7 +1412,6 @@ To add a fixture when a harness changes: point the harness at a serve started wi
 Keep: chat with markdown/code rendering, conversation list + search, import/export, thinking selector,
 tools switch + auto/manual, stats panel, live reasoning preview, model settings (basics), admin, MCP,
 uploads (images, documents, code/folders, pasted URLs), tool steps as compact expandable lines with
-numbered sources under the answer, setup wizard. Delete everything else (IndexedDB storage, model
-picker/switching, HF browser, voice, browser-side MCP/agent/tool execution, harness, unused
-components). State lives in zn; the UI is a thin client. Must work at phone widths (Tailscale).
-Target size: roughly 10–20k lines.
+numbered sources under the answer, setup wizard. Everything else is gone (model picker, HF browser,
+voice, tools that run in the browser). State lives in zn; the UI is a thin client, and reads the old
+UI's IndexedDB only to import its chats. Must work at phone widths (Tailscale).
