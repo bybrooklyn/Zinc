@@ -130,7 +130,8 @@ pub const Reader = struct {
             if (g.think.items.len > 0) try g.ponder("\n\n");
         } else if (eql(u8, t, "response.output_item.added")) {
             const it = got.obj(o, "item") orelse return false;
-            if (eql(u8, got.str(it, "type"), "function_call")) _ = try r.call(g, it);
+            const k = got.str(it, "type");
+            if (eql(u8, k, "function_call")) _ = try r.call(g, it) else if (eql(u8, k, "reasoning")) try g.thinks();
         } else if (eql(u8, t, "response.function_call_arguments.delta")) {
             for (r.calls.items, 0..) |id, i| if (eql(u8, id, got.str(o, "item_id"))) try g.write(&g.parts.items[i], got.str(o, "delta"));
         } else if (eql(u8, t, "response.output_item.done")) {
