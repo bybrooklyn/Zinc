@@ -463,8 +463,9 @@ pub const Dock = struct {
         d.hit = .{};
         if (v.panel.len > 0) return d.asking(v);
 
-        // what goes on stands right under the text. Under text from before (scrolled up) only its one
-        // line does, and what was thought does not
+        // what is thought stands right under the text; the line that says what goes on keeps its place
+        // above the composer, however little text there is. Under text from before (scrolled up) it
+        // stands alone
         const up = d.below() > 0;
         // (a line still being written has no blank one under it yet)
         if ((up or !d.fresh) and v.aside.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
@@ -480,12 +481,9 @@ pub const Dock = struct {
             d.quiet(v.thought, theme.note);
             r.end();
         }
-        if (v.now.len > 0) {
-            d.working(v);
-            r.end();
-            if (!up) d.quiet(v.tail, theme.dim);
-        }
-        if (v.waiting.len > 0 and v.now.len > 0) r.end();
+        const low = r.n; // free rows go in here
+        if (!up and v.now.len > 0) d.quiet(v.tail, theme.dim);
+        if (v.waiting.len > 0 and r.n > low) r.end();
         // as a message that is sent looks, but dim, and it says that it waits
         for (v.waiting) |m| {
             var cut: [600]u8 = undefined;
@@ -499,8 +497,12 @@ pub const Dock = struct {
             d.put(&r.b, "{s}  {s}", .{ label, off });
             r.end();
         }
+        if (v.waiting.len > 0 and v.now.len > 0) r.end();
+        if (v.now.len > 0) {
+            d.working(v);
+            r.end();
+        }
         if (v.now.len + v.waiting.len > 0) r.end();
-        const over = r.n;
         const top = r.n;
         d.rule();
 
@@ -531,7 +533,7 @@ pub const Dock = struct {
             d.crewRows(v.under);
         }
 
-        d.put_rows(d.fill(over) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), true);
+        d.put_rows(d.fill(low) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), true);
     }
 
     fn crewRows(d: *Dock, rows: []const u8) void {
@@ -912,11 +914,16 @@ test "chat dock: the text begins at the top, and what stands under the free rows
         d.show(.{ .line = "typed", .cur = 5, .now = "Running", .tail = "out\n", .mode = "auto" });
         const text_rows = d.rows - d.h;
         try std.testing.expectEqual(@min(i + 2, 20 - 7), text_rows); // the words, and the empty row under them
-        try std.testing.expectEqual(@as(usize, 0), try T.at(&d, "Running")); // right under the words
-        try std.testing.expectEqual(@as(usize, 1), try T.at(&d, "out"));
+        try std.testing.expectEqual(d.h - 6, try T.at(&d, "Running")); // always the same row, over the composer
+        try std.testing.expectEqual(d.h - 7, try T.at(&d, "out"));
         try std.testing.expectEqual(d.h - 1, try T.at(&d, "auto")); // and the mode in the last row
         try std.testing.expectEqual(@as(?usize, 3), d.inLine("typed", d.h - 3, 5));
         try std.testing.expect(d.inPlace(d.h - 1) and !d.inPlace(d.h - 2) and d.inPanel(3) == null);
+        d.stale = true;
+        d.show(.{ .line = "typed", .cur = 5, .now = "Thinking", .thought = "why\n", .waiting = &.{.{ .name = "then this" }}, .mode = "auto" });
+        try std.testing.expectEqual(d.h - 6, try T.at(&d, "Thinking")); // also with what is thought, under the text, and with what waits
+        try std.testing.expectEqual(d.h - 8, try T.at(&d, "then this"));
+        if (i < 10) try std.testing.expectEqual(@as(usize, 0), try T.at(&d, "why"));
         d.stale = true;
         d.show(.{ .panel = "  Which?\n\n› 1. Yes\n  2. No\n", .mode = "auto" });
         const yes = try T.at(&d, "1. Yes");
