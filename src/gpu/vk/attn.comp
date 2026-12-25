@@ -69,7 +69,7 @@ float get32(uint64_t q) {
     return uintBitsToFloat(uint(b.v[0]) | uint(b.v[1]) << 8 | uint(b.v[2]) << 16 | uint(b.v[3]) << 24);
 }
 
-#if defined(K_k_attn_prep) || defined(K_k_attn_prepq) || defined(K_k_attn_prep_n) || defined(K_k_attn_key8) || defined(K_k_nv4_rows) || defined(K_k_pf_qprep) || defined(K_k_pf_kvprep) || defined(K_k_pf_idxprep) || defined(K_k_pf_grp)
+#if defined(K_k_attn_prep) || defined(K_k_attn_prepq) || defined(K_k_attn_prep_n) || defined(K_k_attn_key8) || defined(K_k_nv4_rows) || defined(K_k_i8_rows) || defined(K_k_pf_qprep) || defined(K_k_pf_kvprep) || defined(K_k_pf_idxprep) || defined(K_k_pf_grp)
 shared float y[1024];
 shared float s_inv, s_g;
 
@@ -142,6 +142,29 @@ void nv4Row(uint64_t x, uint n, uint64_t dst) {
     barrier();
 }
 
+#if defined(K_k_attn_prepq) || defined(K_k_attn_prep_n) || defined(K_k_i8_rows) || defined(K_k_pf_kvprep)
+// int8kv.encodeRow of x[0..n) (y if 0) into dst: n codes, then a scale (max |x| / 127) per 32
+shared float ss[8];
+void i8Scales(uint64_t x, uint n, uint64_t dst) {
+    if (TID.x == 0u) for (uint g = 0u; g < n / 32u; g++) {
+        float m = 0.f;
+        for (uint i = 0u; i < 32u; i++) {
+            float v = xv(x, g * 32u + i);
+            if (!isinf(v) && !isnan(v)) m = max(m, abs(v));
+        }
+        ss[g] = divRn(m, 127.f);
+        put32(dst + n + g * 4u, ss[g]);
+    }
+    barrier();
+}
+int i8Code(float v, float s) { return !isnan(v) && s > 0.f ? int(clamp(roundEven(divRn(v, s)), -127.f, 127.f)) : 0; }
+void i8Row(uint64_t x, uint n, uint64_t dst) {
+    i8Scales(x, n, dst);
+    for (uint i = TID.x; i < n; i += BDIM.x) U8(dst).v[i] = uint8_t(i8Code(xv(x, i), ss[i / 32u]) & 0xff);
+    barrier();
+}
+#endif
+
 // fp8.encodeRow of x[0..n) (y if 0) into dst: n codes, the scale amax/448
 void fp8Row(uint64_t x, uint n, uint64_t dst) {
     if (TID.x == 0) {
@@ -161,7 +184,8 @@ void fp8Row(uint64_t x, uint n, uint64_t dst) {
 #if defined(K_k_attn_prep) || defined(K_k_attn_prepq) || defined(K_k_attn_prep_n)
 void adPrep(uint64_t proj, uint64_t q, uint64_t K, uint64_t V, uint64_t groups, uint64_t tail_p, uint64_t stage,
             uint64_t meta, uint64_t norms, uint nh, uint nkv, uint hd, uint rot, uint ih, uint D, uint gsz,
-            float eps, uint rb_v, bool nv4, bool f8) {
+            float eps, uint rb_v, uint flags) { // 1 NVFP4 K/V, 2 FP8 group keys, 4 int8 K/V
+    bool nv4 = (flags & 1u) != 0u, f8 = (flags & 2u) != 0u, i8 = (flags & 4u) != 0u;
     uint b = BID.x, n_tok = U32(meta).v[0], pos = n_tok - 1, r2 = rot / 2;
     F32 cs = F32(meta + 16), sn = F32(meta + 16 + r2 * 4);
     uint qd = nh * hd, kvd = nkv * hd;
@@ -172,10 +196,20 @@ void adPrep(uint64_t proj, uint64_t q, uint64_t K, uint64_t V, uint64_t groups, 
     } else if (b < nh + nkv) {
         uint h = b - nh;
         normRope(F32(kp + uint64_t(h * hd) * 4ul), F32(norms + uint64_t(hd) * 4ul), hd, rot, eps, cs, sn);
-        if (nv4) {
+        if (nv4 || i8) {
             uint64_t ro = (uint64_t(pos) * nkv + h) * rb_v, kd = K + ro, vd = V + ro;
-            nv4Row(0, hd, kd);
-            nv4Row(vp + uint64_t(h * hd) * 4ul, hd, vd);
+#ifndef K_k_attn_prep
+            if (i8) {
+                i8Row(0, hd, kd);
+                i8Row(vp + uint64_t(h * hd) * 4ul, hd, vd);
+            } else
+#endif
+            {
+                nv4Row(0, hd, kd);
+                nv4Row(vp + uint64_t(h * hd) * 4ul, hd, vd);
+            }
+            memoryBarrierBuffer();
+            barrier();
             U8 ks = U8(stage + uint64_t(h) * rb_v), vs = U8(stage + uint64_t(nkv + h) * rb_v);
             for (uint i = TID.x; i < rb_v; i += BDIM.x) ks.v[i] = U8(kd).v[i], vs.v[i] = U8(vd).v[i];
         } else {
@@ -226,33 +260,32 @@ void adPrep(uint64_t proj, uint64_t q, uint64_t K, uint64_t V, uint64_t groups, 
 #ifdef K_k_attn_prep
 PC { ptr proj, q, K, V, groups, tail, stage, meta, norms; uint nh, nkv, hd, rot, ih, D, gsz; float eps; } p;
 void main() {
-    adPrep(p.proj, p.q, p.K, p.V, p.groups, p.tail, p.stage, p.meta, p.norms, p.nh, p.nkv, p.hd, p.rot, p.ih, p.D, p.gsz, p.eps, 0u, false, false);
+    adPrep(p.proj, p.q, p.K, p.V, p.groups, p.tail, p.stage, p.meta, p.norms, p.nh, p.nkv, p.hd, p.rot, p.ih, p.D, p.gsz, p.eps, 0u, 0u);
 }
 #endif
 
 #ifdef K_k_attn_prepq
 PC { ptr proj, q, K, V, groups, tail, stage, meta, norms; uint nh, nkv, hd, rot, ih, D, gsz; float eps; uint rb, flags; } p;
 void main() {
-    adPrep(p.proj, p.q, p.K, p.V, p.groups, p.tail, p.stage, p.meta, p.norms, p.nh, p.nkv, p.hd, p.rot, p.ih, p.D, p.gsz, p.eps, p.rb, (p.flags & 1u) != 0u, (p.flags & 2u) != 0u);
+    adPrep(p.proj, p.q, p.K, p.V, p.groups, p.tail, p.stage, p.meta, p.norms, p.nh, p.nkv, p.hd, p.rot, p.ih, p.D, p.gsz, p.eps, p.rb, p.flags);
 }
 #endif
 
 #ifdef K_k_attn_prep_n
 PC { ptr proj, q, K, V, groups, tail, stage, metas, norms; uint nh, nkv, hd, rot, ih, D, gsz; float eps; uint rb, flags, n, pw, mw, sw; } p;
 void main() {
-    bool nv4 = (p.flags & 1u) != 0u, f8 = (p.flags & 2u) != 0u;
     uint b = BID.x, t = BID.y;
     if (b < p.nh + p.nkv + p.ih) {
         adPrep(p.proj + uint64_t(t) * p.pw * 4ul, p.q + uint64_t(t) * p.nh * p.hd * 4ul, p.K, p.V, p.groups, p.tail,
                p.stage + uint64_t(t) * p.sw * 4ul, p.metas + uint64_t(t) * p.mw * 4ul, p.norms,
-               p.nh, p.nkv, p.hd, p.rot, p.ih, p.D, p.gsz, p.eps, p.rb, nv4, f8);
+               p.nh, p.nkv, p.hd, p.rot, p.ih, p.D, p.gsz, p.eps, p.rb, p.flags);
         return;
     }
     if (t != 0u) return;
     for (uint tt = 0u; tt < p.n; tt++) {
         adPrep(p.proj + uint64_t(tt) * p.pw * 4ul, p.q + uint64_t(tt) * p.nh * p.hd * 4ul, p.K, p.V, p.groups, p.tail,
                p.stage + uint64_t(tt) * p.sw * 4ul, p.metas + uint64_t(tt) * p.mw * 4ul, p.norms,
-               p.nh, p.nkv, p.hd, p.rot, p.ih, p.D, p.gsz, p.eps, p.rb, nv4, f8);
+               p.nh, p.nkv, p.hd, p.rot, p.ih, p.D, p.gsz, p.eps, p.rb, p.flags);
         barrier();
     }
 }
@@ -266,6 +299,10 @@ void main() { fp8Row(p.src + uint64_t(BID.x) * p.D * 4, p.D, p.dst + uint64_t(BI
 #ifdef K_k_nv4_rows
 PC { ptr src, dst; uint n; } p;
 void main() { nv4Row(p.src + uint64_t(BID.x) * p.n * 4, p.n, p.dst + uint64_t(BID.x) * (p.n / 2 + p.n / 16 + 4)); }
+#endif
+#ifdef K_k_i8_rows
+PC { ptr src, dst; uint n; } p;
+void main() { i8Row(p.src + uint64_t(BID.x) * p.n * 4, p.n, p.dst + uint64_t(BID.x) * (p.n + p.n / 32 * 4)); }
 #endif
 
 // Decode n_rows NVFP4 head rows directly to FP16 (clamped to +-65504) or BF16.
@@ -318,6 +355,18 @@ void doNv4(uint64_t src, uint64_t dst16, uint64_t dsth, uint hd, bool to_f16) {
     }
     barrier();
 }
+// an int8 head row for the host, and what its codes stand for in BF16 or F16 for the GPU (int8kv.toBf16Row)
+void doI8(uint64_t src, uint64_t dst16, uint64_t dsth, uint hd, bool to_f16) {
+    i8Scales(src, hd, dsth);
+    for (uint i = TID.x; i < hd; i += BDIM.x) {
+        float s = ss[i / 32u];
+        int c = i8Code(xv(src, i), s);
+        uint b = ad_bf16(float(c) * s);
+        U8(dsth).v[i] = uint8_t(c & 0xff);
+        U16(dst16).v[i] = uint16_t(to_f16 ? ad_f16(bf(b)) : b);
+    }
+    barrier();
+}
 void main() {
     uint t = BID.x, h = BID.y, hd = p.hd;
     uint64_t row = uint64_t(t) * p.nkv + h;
@@ -326,6 +375,12 @@ void main() {
     bool to_f16 = (p.flags & 1u) != 0u;
     bool nv4 = (p.flags & 2u) != 0u;
     uint64_t kd = p.Kdev + row * hd * 2ul, vd = p.Vdev + row * hd * 2ul;
+    if ((p.flags & 4u) != 0u) {
+        uint rb8 = hd + (hd >> 5) * 4u;
+        doI8(0ul, kd, p.Khost + row * rb8, hd, to_f16);
+        doI8(vp, vd, p.Vhost + row * rb8, hd, to_f16);
+        return;
+    }
     if (!nv4) {
         U16 kh = U16(p.Khost + row * hd * 2ul), vh = U16(p.Vhost + row * hd * 2ul);
         U16 kdu = U16(kd), vdu = U16(vd);
@@ -669,7 +724,10 @@ void main() {
 }
 #endif
 
-#if defined(K_k_attn_attend) || defined(K_k_attn_attend4) || defined(K_k_attn_attend_gqa) || defined(K_k_attn_attend4_gqa) || defined(K_k_attn_attend_gqa_n) || defined(K_k_attn_attend4_gqa_n)
+#if defined(K_k_attn_attend8) || defined(K_k_attn_attend8_gqa) || defined(K_k_attn_attend8_gqa_n)
+#define I8_ROWS
+#endif
+#if defined(I8_ROWS) || defined(K_k_attn_attend) || defined(K_k_attn_attend4) || defined(K_k_attn_attend_gqa) || defined(K_k_attn_attend4_gqa) || defined(K_k_attn_attend_gqa_n) || defined(K_k_attn_attend4_gqa_n)
 // a lane's E values of NVFP4 head row r (code x block scale); returns the row scale g
 float nv4Lane(uint64_t r, uint hd, uint ln, uint E, bool al, inout float f[8]) {
     uint64_t sc = r + hd / 2, gp = sc + hd / 16;
@@ -685,18 +743,37 @@ float nv4Lane(uint64_t r, uint hd, uint ln, uint E, bool al, inout float f[8]) {
     }
     return get32(gp);
 }
+// a lane's E values of int8 head row r (code x its 32s' scale; rows are whole words)
+float i8Lane(uint64_t r, uint hd, uint ln, uint E, inout float f[8]) {
+    float s = F32(r + hd + ln * E / 32 * 4).v[0];
+    if (E == 8) {
+        ivec2 c = ivec2(U32x2(r + ln * 8).v[0]);
+        for (int e = 0; e < 4; e++) {
+            f[e] = float(bitfieldExtract(c.x, 8 * e, 8)) * s;
+            f[4 + e] = float(bitfieldExtract(c.y, 8 * e, 8)) * s;
+        }
+        return 1.f;
+    }
+    for (uint e = 0; e < 8; e++) f[e] = e < E ? float(int(I8(r).v[ln * E + e])) * s : 0.f;
+    return 1.f;
+}
+#ifdef I8_ROWS
+#define rowLane(r, hd, ln, E, rb, f) i8Lane(r, hd, ln, E, f)
+#else
+#define rowLane(r, hd, ln, E, rb, f) nv4Lane(r, hd, ln, E, (rb) % 4 == 0, f)
+#endif
 #endif
 
 // online-softmax attention of query head BID.x over visible tokens [y*chunk, +chunk): the
 // selected groups' tokens, then the open tail; (max, sum, acc[hd]) into part
-#if defined(K_k_attn_attend) || defined(K_k_attn_attend4)
+#if defined(K_k_attn_attend) || defined(K_k_attn_attend4) || defined(K_k_attn_attend8)
 #ifdef K_k_attn_attend
 PC { ptr q, K, V, sel, meta, part; uint nh, nkv, hd, gsz, kb, chunk; float scale; } p;
-#define NV4 false
+#define CODED false
 #define rb 0u
 #else
 PC { ptr q, K, V, sel, meta, part; uint nh, nkv, hd, gsz, kb, chunk; float scale; uint rb; } p;
-#define NV4 true
+#define CODED true // NVFP4 or int8 rows of rb bytes
 #define rb p.rb
 #endif
 shared float sm[4], sl[4], sacc[4][256];
@@ -714,10 +791,10 @@ void main() {
     for (uint j = s * p.chunk + w; j < j1; j += 4) {
         uint t = j < nsg ? U32(p.sel).v[j / gsz] * gsz + j % gsz : ts + j - nsg;
         float kf[8], vf[8], gk = 1.f, gv = 1.f;
-        if (NV4) {
+        if (CODED) {
             uint64_t ro = (uint64_t(t) * p.nkv + kvh) * rb;
-            gk = nv4Lane(p.K + ro, hd, ln, E, rb % 4 == 0, kf);
-            gv = nv4Lane(p.V + ro, hd, ln, E, rb % 4 == 0, vf);
+            gk = rowLane(p.K + ro, hd, ln, E, rb, kf);
+            gv = rowLane(p.V + ro, hd, ln, E, rb, vf);
         } else if (E == 8) {
             uvec4 a = U32x4(p.K + (uint64_t(t) * kvd + col) * 2).v[0], b = U32x4(p.V + (uint64_t(t) * kvd + col) * 2).v[0];
             uint ka[4] = uint[4](a.x, a.y, a.z, a.w), va[4] = uint[4](b.x, b.y, b.z, b.w);
@@ -735,11 +812,11 @@ void main() {
         float d = 0.f;
         for (uint e = 0; e < 8; e++) d += qr[e] * kf[e];
         d = warpSum(d);
-        if (NV4) d *= gk;
+        if (CODED) d *= gk;
         d *= p.scale;
         float mn = max(m, d), c = isinf(m) ? 0.f : exp(m - mn), pp = exp(d - mn);
         l = l * c + pp;
-        float pv = NV4 ? pp * gv : pp;
+        float pv = CODED ? pp * gv : pp;
         for (uint e = 0; e < 8; e++) acc[e] = acc[e] * c + pv * vf[e];
         m = mn;
     }
@@ -764,13 +841,13 @@ void main() {
 }
 #endif
 
-// GQA online-softmax attention: QH query heads sharing each KV load (2 for BF16, 4 for NVFP4).
-#if defined(K_k_attn_attend_gqa) || defined(K_k_attn_attend4_gqa) || defined(K_k_attn_attend_gqa_n) || defined(K_k_attn_attend4_gqa_n)
+// GQA online-softmax attention: QH query heads sharing each KV load (2 for BF16, 4 for NVFP4 and int8).
+#if defined(K_k_attn_attend8_gqa) || defined(K_k_attn_attend8_gqa_n) || defined(K_k_attn_attend_gqa) || defined(K_k_attn_attend4_gqa) || defined(K_k_attn_attend_gqa_n) || defined(K_k_attn_attend4_gqa_n)
 #if defined(K_k_attn_attend_gqa) || defined(K_k_attn_attend_gqa_n)
-#define NV4_GQA false
+#define CODED_GQA false
 #define QH 2
 #else
-#define NV4_GQA true
+#define CODED_GQA true
 #define QH 4
 #endif
 shared float sm[QH][4], sl[QH][4], sacc[4][256];
@@ -801,9 +878,9 @@ void adAttendGqa(uint64_t q, uint64_t K, uint64_t V, uint64_t sel, uint64_t meta
     for (uint j = j0 + w; j < j1; j += 4u) {
         uint t = j < nsg ? U32(sel).v[j / gsz] * gsz + j % gsz : ts + j - nsg;
         float kv[8], gk = 1.f, gv = 1.f;
-        if (NV4_GQA) {
+        if (CODED_GQA) {
             uint64_t ro = (uint64_t(t) * nkv + kvh) * rb_v;
-            gk = nv4Lane(K + ro, hd, ln, E, rb_v % 4u == 0u, kv);
+            gk = rowLane(K + ro, hd, ln, E, rb_v, kv);
         } else if (E == 8u) {
             uvec4 a = U32x4(K + (uint64_t(t) * kvd + col) * 2ul).v[0];
             uint ka[4] = uint[4](a.x, a.y, a.z, a.w);
@@ -820,7 +897,7 @@ void adAttendGqa(uint64_t q, uint64_t K, uint64_t V, uint64_t sel, uint64_t meta
             float d = 0.f;
             for (uint e = 0u; e < 8u; e++) d += qr[qh][e] * kv[e];
             d = warpSum(d);
-            if (NV4_GQA) d *= gk;
+            if (CODED_GQA) d *= gk;
             d *= scale;
             float mn = max(m[qh], d);
             c[qh] = isinf(m[qh]) ? 0.f : exp(m[qh] - mn);
@@ -828,9 +905,9 @@ void adAttendGqa(uint64_t q, uint64_t K, uint64_t V, uint64_t sel, uint64_t meta
             l[qh] = l[qh] * c[qh] + pv_w[qh];
             m[qh] = mn;
         }
-        if (NV4_GQA) {
+        if (CODED_GQA) {
             uint64_t ro = (uint64_t(t) * nkv + kvh) * rb_v;
-            gv = nv4Lane(V + ro, hd, ln, E, rb_v % 4u == 0u, kv);
+            gv = rowLane(V + ro, hd, ln, E, rb_v, kv);
         } else if (E == 8u) {
             uvec4 b = U32x4(V + (uint64_t(t) * kvd + col) * 2ul).v[0];
             uint va[4] = uint[4](b.x, b.y, b.z, b.w);
@@ -843,7 +920,7 @@ void adAttendGqa(uint64_t q, uint64_t K, uint64_t V, uint64_t sel, uint64_t meta
             for (uint e = 0u; e < 8u; e++) kv[e] = e < E ? bf(uint(vr.v[e])) : 0.f;
         }
         for (int qh = 0; qh < QH; qh++) {
-            float pv = NV4_GQA ? pv_w[qh] * gv : pv_w[qh];
+            float pv = CODED_GQA ? pv_w[qh] * gv : pv_w[qh];
             float cq = c[qh];
             for (uint e = 0u; e < 8u; e++) acc[qh][e] = acc[qh][e] * cq + pv * kv[e];
         }
@@ -883,7 +960,7 @@ PC { ptr q, K, V, sel, meta, part; uint nh, nkv, hd, gsz, kb, chunk; float scale
 void main() { adAttendGqa(p.q, p.K, p.V, p.sel, p.meta, p.part, p.nh, p.nkv, p.hd, p.gsz, p.kb, p.chunk, p.scale, 0u); }
 #endif
 
-#ifdef K_k_attn_attend4_gqa
+#if defined(K_k_attn_attend4_gqa) || defined(K_k_attn_attend8_gqa)
 PC { ptr q, K, V, sel, meta, part; uint nh, nkv, hd, gsz, kb, chunk; float scale; uint rb; } p;
 void main() { adAttendGqa(p.q, p.K, p.V, p.sel, p.meta, p.part, p.nh, p.nkv, p.hd, p.gsz, p.kb, p.chunk, p.scale, p.rb); }
 #endif
@@ -898,7 +975,7 @@ void main() {
 }
 #endif
 
-#ifdef K_k_attn_attend4_gqa_n
+#if defined(K_k_attn_attend4_gqa_n) || defined(K_k_attn_attend8_gqa_n)
 PC { ptr q, K, V, sel, metas, part; uint nh, nkv, hd, gsz, kb, chunk; float scale; uint rb, mw; } p;
 void main() {
     uint t = BID.z;

@@ -210,12 +210,12 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     return 0;
 }
 
-/// What `zn serve` plans with on a CUDA card (serve.zig, kv_room.pickStart): the cache holds the
-/// mirror's unbuilt room and K/V is int8. Without them a 6 GB card's plan showed a third fewer slots.
+/// What `zn serve` plans with on a card (serve.zig, kv_room.pickStart): K/V is int8, and on CUDA the cache
+/// holds the mirror's unbuilt room. Without them a 6 GB card's plan showed a third fewer slots.
 fn servesAs(w: *placement.Want, kv_set: bool, card: bool) void {
-    if (!placement.lendsHere() or !card) return;
-    w.lends = true;
-    if (!kv_set) w.kv = .int8;
+    if (!card) return;
+    if (placement.lendsHere()) w.lends = true;
+    if (!kv_set and engine.kv_room.int8Here()) w.kv = .int8;
 }
 
 test "zn plan plans a CUDA card as zn serve does" {

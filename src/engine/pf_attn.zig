@@ -615,7 +615,8 @@ pub const PfAttn = struct {
     }
 
     pub fn canGpuPrep(x: *const PfAttn) bool {
-        return gpuPrepOn() and x.fkv != null and !x.gather and !hal.metal and x.hd <= 256 and x.rot <= x.hd and (!x.nv4 or x.hd % 16 == 0);
+        return gpuPrepOn() and x.fkv != null and !x.gather and !hal.metal and x.hd <= 256 and x.rot <= x.hd and (!x.nv4 or x.hd % 16 == 0) and
+            (!x.i8 or (hal.vulkan() and x.hd % int8kv.blk == 0)); // (CUDA's k_pf_kvprep makes no int8 rows: the host does)
     }
 
     pub fn nrmIdxQ(x: *const PfAttn) Ptr {
@@ -673,11 +674,17 @@ pub const PfAttn = struct {
         return true;
     }
 
-    /// GPU K/V prep: norm+rope K, write device K/V directly (F16/BF16, exact NVFP4 round-trip
-    /// when nv4), and stage compact K/V bytes for kvFetchHost. Returns false if VRAM short.
+    /// The host rows of as in x's format.
+    fn rowsIn(x: *const PfAttn, as: anytype) [2]@TypeOf(&as.k) {
+        return if (x.nv4) .{ &as.k4, &as.v4 } else if (x.i8) .{ &as.k8, &as.v8 } else .{ &as.k, &as.v };
+    }
+
+    /// GPU K/V prep: norm+rope K, write device K/V directly (F16/BF16, exact NVFP4 or int8
+    /// round-trip where the rows are kept so), and stage compact K/V bytes for kvFetchHost. Returns false if VRAM short.
     pub fn kvPrep(x: *PfAttn, li: usize, as: *const AttnState, p0: usize, n: usize, pk: Ptr, pv: Ptr, knorm: []const f32) !bool {
         if (!x.canGpuPrep()) return false;
-        const rb_tok = if (x.nv4) as.k4.row_bytes else as.k.row_bytes;
+        const rb_tok = x.rowsIn(as)[0].row_bytes;
+        const row16 = @as(usize, x.nkv) * x.hd * 2;
         if (!x.ensureKvStage(2 * n * rb_tok)) return false;
         const ix: usize = @intCast(x.lix[li]);
         const s = ix % x.slots;
@@ -694,11 +701,13 @@ pub const PfAttn = struct {
                 try x.uploadNv4Rows(x.kv[2 * s], &as.k4, from, p0);
                 try x.uploadNv4Rows(x.kv[2 * s + 1], &as.v4, from, p0);
             } else {
-                try up(x.gpu, x.kv[2 * s], &as.k, from, p0);
-                try up(x.gpu, x.kv[2 * s + 1], &as.v, from, p0);
+                if (x.i8) try x.uploadI8Rows(x.kv[2 * s], x.kv[2 * s + 1], as, from, p0) else {
+                    try up(x.gpu, x.kv[2 * s], &as.k, from, p0);
+                    try up(x.gpu, x.kv[2 * s + 1], &as.v, from, p0);
+                }
                 if (x.cvt != null) for ([_]Ptr{ x.kv[2 * s], x.kv[2 * s + 1] }) |d| {
-                    var p = d + from * as.k.row_bytes;
-                    var cnt: u64 = (p0 - from) * as.k.row_bytes / 2;
+                    var p = d + from * row16;
+                    var cnt: u64 = (p0 - from) * row16 / 2;
                     var pa = [_]?*anyopaque{ &p, &cnt };
                     try x.gpu.launch(x.cvt, .{ @intCast((cnt + 255) / 256), 1, 1 }, .{ 256, 1, 1 }, 0, &pa);
                 };
@@ -706,7 +715,6 @@ pub const PfAttn = struct {
         }
         const kn_dev = x.nrm + 4 * @as(usize, x.hd);
         try B.upload(kn_dev, std.mem.sliceAsBytes(knorm[0..x.hd]), x.gpu.stream);
-        const row16 = @as(usize, x.nkv) * x.hd * 2;
         var p_kk = pk;
         var p_vv = pv;
         var p_tb = x.tab;
@@ -719,7 +727,7 @@ pub const PfAttn = struct {
         var hd = x.hd;
         var rot = x.rot;
         var eps = x.eps;
-        var flags: u32 = @as(u32, @intFromBool(x.cvt != null)) | (@as(u32, @intFromBool(x.nv4)) << 1);
+        var flags: u32 = @as(u32, @intFromBool(x.cvt != null)) | (@as(u32, @intFromBool(x.nv4)) << 1) | (@as(u32, @intFromBool(x.i8)) << 2);
         var pa = [_]?*anyopaque{ &p_kk, &p_vv, &p_tb, &p_kn, &p_kd, &p_vd, &p_kh, &p_vh, &nkv, &hd, &rot, &eps, &flags };
         try x.gpu.launch(x.fkv.?, .{ @intCast(n), x.nkv, 1 }, .{ @min(256, x.hd), 1, 1 }, 0, &pa);
         x.have[s] = p0 + n;
@@ -750,10 +758,10 @@ pub const PfAttn = struct {
 
     pub fn kvLand(x: *PfAttn, li: usize, as: *AttnState, alloc: std.mem.Allocator, pool: ?*Pool, p0: usize, n: usize, sent: bool) !void {
         const ix: usize = @intCast(x.lix[li]);
-        const rk: *Rows = if (x.nv4) &as.k4 else &as.k;
-        const rv: *Rows = if (x.nv4) &as.v4 else &as.v;
+        const coded = x.nv4 or x.i8; // (their rows stand at their token's place, BF16 ones at the end)
+        const rk, const rv = x.rowsIn(as);
         const rb = rk.row_bytes;
-        const base: usize = if (x.nv4) p0 else rk.len;
+        const base: usize = if (coded) p0 else rk.len;
         // claim room for every new page first (and for the page-table tails): a failure
         // here has touched nothing; the puts below then cannot fail on a fresh page
         const npages = (base + n + rk.pageRows() - 1) >> rk.shift;
@@ -764,7 +772,7 @@ pub const PfAttn = struct {
             rv.truncate(base);
         }
         for (0..n) |t| {
-            if (x.nv4) {
+            if (coded) {
                 _ = try rk.put(alloc, p0 + t);
                 _ = try rv.put(alloc, p0 + t);
             } else {
@@ -772,7 +780,7 @@ pub const PfAttn = struct {
                 _ = try rv.put(alloc, rv.len);
             }
         }
-        const kv_base: usize = if (x.nv4) p0 else rk.len - n;
+        const kv_base: usize = if (coded) p0 else rk.len - n;
         // one copy down, then the pages from it: a page a download was a round trip each, the
         // GPU idle for all of them
         const one = sent or (hal.vulkan() and !hal.metal and x.ensureRing(2 * n * rb));

@@ -58,7 +58,7 @@ What Zinc notes by itself from chat to chat lies in `~/.zinc/memory`; `/memory` 
 | `--spec N` | adapts | At most N drafted tokens a round; `0`: no drafting. |
 | `--ram N`, `--lite` | no limit | A limit in GiB for the whole engine; `--lite` is 8. Under 20 GiB of RAM Zinc sets one itself: 12 GiB, or 4 less than there is. `ZINC_NO_LITE=1` stops that. [docs/42](42-low-ram-and-idle.md) |
 | `--ctx N` | 1M | The longest conversation in tokens. A cap: nothing is reserved for it. |
-| `--kv bf16\|int8\|nvfp4` | int8 on NVIDIA, else bf16 | How a conversation is kept. [docs/35](35-long-context.md) |
+| `--kv bf16\|int8\|nvfp4` | int8 on a graphics card, else bf16 | How a conversation is kept. [docs/35](35-long-context.md) |
 | `--kv-nvfp4-after N\|never` | 131072 | Past N tokens it may go over to 4 bits, when RAM would not hold it else. |
 | `--sessions N` | 3 | Conversations held at once, 1 to 64. |
 | `--gpu auto\|off\|N`, `--threads N` | auto, half the logical CPUs | |
@@ -162,7 +162,7 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 | `ZINC_IDLE_RELEASE_MIN` | After so many minutes without a request the caches in RAM and VRAM are let go. Default 15; `0`: never ([docs/42](42-low-ram-and-idle.md)). |
 | `ZINC_GPU_RESTART` | `0`: as `gpu_restart: false`. |
 | `ZINC_WARM` | `0`: do not read the start of every new chat ahead when the server starts. |
-| `ZINC_KV` | The K/V format: `int8` (the default on CUDA), `bf16` (the default elsewhere) or `nvfp4`. Tests ignore it. |
+| `ZINC_KV` | The K/V format: `int8` (the default on CUDA and Vulkan), `bf16` (the default elsewhere) or `nvfp4`. Tests ignore it. |
 | `ZINC_GEN_TIMEOUT`, `ZINC_GEN_IDLE` | As the flags. |
 | `ZINC_THINK_SECONDS` | `serve`: seconds of thinking an API turn with no budget or effort gets, at the last measured decode rate. Default `90` (~900 tokens at 10 tok/s) since the 12-12 eval A/B (docs/40: same tool-call and coding scores, ~30% less coding time); `0` turns it off (the level's tokens only). |
 | `ZINC_EARLY_200` | `1`: a slow buffered (non-stream) reply sends its 200 headers early (after 15 s) plus whitespace keep-alives, so a proxy's idle timeout does not abort it. Trade-off: a failure after that point arrives as a 200 with an error body, which SDKs like openai-python return as an empty reply instead of raising/retrying. Default off (unset/`0`): real status codes. Once admitted only; a request queued for memory keeps its 503/529 + Retry-After either way. |
