@@ -76,6 +76,7 @@ pub const Scheduler = struct {
     pausers: std.atomic.Value(u32) = .init(0), // threads waiting in `pause`: the loop lets them in first
     swept: u64 = 0, // when idle conversations were last looked at
     busy_at: u64 = 0, // when a tick last did work
+    speed: @import("../sys/qos.zig").Speed = .{},
     beat: std.atomic.Value(u64) = .init(0), // prefill chunks and decode rounds done (lane.Queue.beat)
     wake: std.atomic.Value(u32) = .init(0), // bumped by submit/stop: the idle loop sleeps on it
     thread: ?std.Thread = null,
@@ -386,6 +387,7 @@ pub const Scheduler = struct {
         while (!s.quit.load(.acquire) or s.active.items.len > 0) {
             const seen = s.wake.load(.acquire); // before looking for work: a submit after it ends the sleep
             if (!s.hold.load(.acquire) and s.pausers.load(.acquire) == 0 and s.work.tryLock()) {
+                if (s.active.items.len > 0 or s.waiting() > 0) s.speed.work(s.io);
                 // nothing to run: serve's system prompt prefix, if one waits
                 const did = s.tick() or (s.active.items.len == 0 and s.waiting() == 0 and !shutdown.requested() and s.runWarm());
                 s.kv_high = @max(s.kv_high, @import("../kv/pages.zig").live_bytes.load(.monotonic));
@@ -397,6 +399,7 @@ pub const Scheduler = struct {
                 }
             }
             if (s.active.items.len == 0 and !shutdown.requested() and now(s.io) -% s.swept > std.time.ns_per_s) {
+                if (now(s.io) -% s.busy_at > std.time.ns_per_s) s.speed.rest();
                 s.slots.saveIdle(s.opts.conv_idle_ns);
                 s.swept = now(s.io);
                 // fold in a finished spill's disk figure (noted on the helper)
@@ -1616,4 +1619,5 @@ test {
     _ = @import("kv_share.zig");
     _ = @import("replay_test.zig");
     _ = @import("idle_wake_test.zig");
+    _ = @import("../sys/qos.zig");
 }
