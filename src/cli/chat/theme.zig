@@ -4,6 +4,8 @@ const std = @import("std");
 const libc = @import("../../sys/pc.zig").c;
 const term = @import("term.zig");
 const pictures = @import("pictures.zig");
+const shutdown = @import("../../sys/shutdown.zig");
+const win = @import("builtin").os.tag == .windows;
 
 // ---- the one table: every colour and mark of the terminal has its name here, and one meaning ----
 
@@ -272,6 +274,7 @@ pub fn parse(s: []const u8) ?Rgb {
 /// Ask (raw mode is on). A request every terminal answers goes along, so one that does not
 /// know its colours costs no wait. What was typed meanwhile goes to `keys`.
 pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)) Theme {
+    if (shutdown.requested()) return .{}; // (nobody would read the answers)
     out.writeAll("\x1b]11;?\x1b\\") catch return .{};
     const pics = !pictures.wrapped();
     if (pics) out.writeAll(pictures.ask) catch return .{};
@@ -283,9 +286,17 @@ pub fn ask(gpa: std.mem.Allocator, out: *std.Io.Writer, keys: *std.ArrayList(u8)
     const t0 = term.nowMs();
     const most: i64 = if (term.far()) 1500 else 300; // the answers have a way to go
     while (n < buf.len and term.nowMs() - t0 < most) {
-        var eof = false;
-        n += term.readSome(0, buf[n..], 100, &eof);
-        if (eof or deviceEnd(buf[0..n]) != null) break;
+        if (win) {
+            var eof = false;
+            n += term.readSome(0, buf[n..], 100, &eof);
+            if (eof) break;
+        } else { // (to the end also when the chat is told to end meanwhile: an answer that is not read is typed into the shell)
+            if (!term.arrives(0, 100)) continue;
+            const got = std.posix.read(0, buf[n..]) catch break;
+            if (got == 0) break;
+            n += got;
+        }
+        if (deviceEnd(buf[0..n]) != null) break;
     }
     const s = buf[0..n];
     const bg = parse(s);
