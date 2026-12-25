@@ -288,6 +288,51 @@ test "sent: a chat killed in the middle of a task has all of its steps as they w
     try t.expectEqualStrings("", n.c.returns);
 }
 
+test "sent: a message that came into a running task is kept as soon as the model has it" {
+    if (win) return error.SkipZigTest;
+    var g: rig.Rig = undefined;
+    try g.init(&.{ work[0], says("done") });
+    defer g.deinit();
+    var k: Kept = undefined;
+    try k.init(&g);
+    defer k.deinit();
+    try pages(&g);
+    const Dies = struct { // while the answer to that message is on its way
+        g: *rig.Rig,
+        k: *Kept,
+        dead: *Kept,
+        typed: bool = false,
+        copied: bool = false,
+        fn f(ctx: *anyopaque) ?@import("editor.zig").Line {
+            const x: *@This() = @ptrCast(@alignCast(ctx));
+            defer x.typed = true;
+            return if (x.typed) null else .{ .shown = t.allocator.dupe(u8, "and be quick") catch return null };
+        }
+        fn poll(ctx: *anyopaque) bool {
+            const x: *@This() = @ptrCast(@alignCast(ctx));
+            const l = x.g.c.convo.last().?;
+            if (!x.copied and std.mem.startsWith(u8, l.content, "and be quick")) {
+                x.k.copy(x.dead, x.g.ar.allocator()) catch unreachable;
+                x.copied = true;
+            }
+            return false;
+        }
+    };
+    var dead: Kept = undefined;
+    var d: Dies = .{ .g = &g, .k = &k, .dead = &dead };
+    g.c.steer = .{ .ctx = &d, .f = Dies.f };
+    g.c.disp.poll = .{ .ctx = &d, .f = Dies.poll };
+    try g.c.send("look at them");
+    g.c.steer = null;
+    g.c.disp.poll = null;
+    try t.expect(d.copied);
+    defer dead.deinit();
+    var n: Next = undefined;
+    try n.init(&g, &dead.st, g.c.conv_id.?);
+    defer n.deinit();
+    try t.expect(std.mem.startsWith(u8, n.c.convo.last().?.content, "and be quick"));
+}
+
 test "sent: without it, or where it does not fit the stored chat, the steps come as lines, and the user hears it" {
     if (win) return error.SkipZigTest;
     var g: rig.Rig = undefined;
