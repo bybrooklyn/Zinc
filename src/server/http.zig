@@ -1396,13 +1396,13 @@ pub fn withImages(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.T
     return withImagesHook(alloc, cfg, tok, prompt, null);
 }
 
-/// withImages with an extra per-layer abort check (read-ahead: the scheduler's preempt).
 /// withImages that refuses before encoding when the expanded prompt cannot fit the context.
-pub fn withImagesFit(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.Tokenizer, prompt: *Prompt) !?engine.vision_input.Out {
+/// `hook` runs after each encoder layer (null: only a stop of the server ends it).
+pub fn withImagesFit(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.Tokenizer, prompt: *Prompt, hook: ?engine.Hook) !?engine.vision_input.Out {
     var p = try planImages(alloc, cfg, tok, prompt) orelse return null;
     defer p.deinit(alloc);
     if (tooManyWith(cfg, prompt, p)) return error.ContextTooLong;
-    return try encodeImages(alloc, cfg, tok, prompt, &p, null);
+    return try encodeImages(alloc, cfg, tok, prompt, &p, hook);
 }
 
 /// The prompt's tokens once its images stand in it, none encoded.
@@ -1419,6 +1419,7 @@ fn tooManyWith(cfg: ServerConfig, prompt: *const Prompt, p: engine.vision_input.
     return friendly.size.prompt >= maxContext(cfg);
 }
 
+/// withImages with an extra per-layer abort check (read-ahead: the scheduler's preempt).
 pub fn withImagesHook(alloc: std.mem.Allocator, cfg: ServerConfig, tok: *const bpe.Tokenizer, prompt: *Prompt, abort: ?*const std.atomic.Value(bool)) !?engine.vision_input.Out {
     var p = try planImages(alloc, cfg, tok, prompt) orelse return null;
     defer p.deinit(alloc);
@@ -2157,7 +2158,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
         var mode_buf: [48]u8 = undefined;
         // how the experts stay in RAM: locked, cgroup, ram or mapped
         const mode = if (cfg.experts_mode.len == 0) "" else try std.fmt.bufPrint(&mode_buf, "\"experts\":\"{s}\",", .{cfg.experts_mode});
-        const pre = try std.fmt.bufPrint(&pre_buf, "\"pid\":{d},\"uptime_s\":{d},\"last_tok_s\":{d}.{d},{s}{s}{s}{s}", .{ libc.getpid(), if (st > 0) time(null) - st else 0, r / 10, r % 10, mode, if (mapped) "\"experts_warning\":\"" else "", if (mapped) engine.placement.not_resident else "", if (mapped) "\"," else "" });
+        const pre = try std.fmt.bufPrint(&pre_buf, "\"pid\":{d},\"uptime_s\":{d},\"waiting\":{d},\"last_tok_s\":{d}.{d},{s}{s}{s}{s}", .{ libc.getpid(), if (st > 0) time(null) - st else 0, model_waiters.load(.monotonic), r / 10, r % 10, mode, if (mapped) "\"experts_warning\":\"" else "", if (mapped) engine.placement.not_resident else "", if (mapped) "\"," else "" });
         const ctx_json = try @import("compact.zig").json(alloc, cfg.compact, contextSize(cfg));
         defer alloc.free(ctx_json);
         const gs = gpuState(cfg);
@@ -2286,7 +2287,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
             // /v1: a client sending any sampling field gets no injected defaults;
             // one sending none gets default_sample over the mode defaults
             gp.sample = applySample(gp.sample, cfg.default_sample, prompt.thinking, request_tools != null, feats);
-            var vis = try withImagesFit(alloc, cfg, tok, &prompt);
+            var vis = try withImagesFit(alloc, cfg, tok, &prompt, null);
             defer if (vis) |*o| o.deinit(alloc);
             if (try ctx_limit.budget(req_root, prompt.ids.len, contextSize(cfg))) |b| gp.max_tokens = @min(gp.max_tokens, b);
             const lm = try sessionFor(cfg, prompt.ids, if (vis) |o| o.images else &.{});
@@ -2696,7 +2697,7 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
     if (gp.include_usage or gp.timings_per_token) try ctx.emitTiming();
 
     const finish = if (ctx.tool_idx > 0) "tool_calls" else if (reply_truncated or ctx.dec.cut_tool) "length" else "stop";
-    owed_ms.store(if (ctx.tool_idx > 0) nowMs() + 600_000 else 0, .monotonic);
+    owes(ctx.tool_idx > 0);
     const chunk_head = chunkHead();
     var end_buf: [512]u8 = undefined;
     const end_msg = try std.fmt.bufPrint(&end_buf, "{s}\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{s}\"}}]{s}", .{ chunk_head, finish, chunk_end });
@@ -2952,9 +2953,22 @@ var open_connections: std.atomic.Value(usize) = .init(0);
 /// Until when (nowMs) the client of a reply that ended in tool calls is expected with their results.
 var owed_ms: std.atomic.Value(i64) = .init(0);
 
+/// A reply ended: with `calls` its client works now, and comes back with their results.
+pub fn owes(calls: bool) void {
+    owed_ms.store(if (calls) nowMs() + 600_000 else 0, .monotonic);
+}
+
 /// Whether nobody needs this server now: no request, and no agent at work between two of its steps.
 pub fn nobody() bool {
     return open_connections.load(.acquire) == 0 and nowMs() >= owed_ms.load(.monotonic);
+}
+
+test "a server is needed between two steps of a task: whoever got calls comes back with their results" {
+    defer owes(false);
+    owes(true);
+    try std.testing.expect(!nobody());
+    owes(false);
+    try std.testing.expectEqual(open_connections.load(.acquire) == 0, nobody());
 }
 
 /// Of those, the last 16 only loopback may take: idle remote connections cannot keep this
