@@ -26,6 +26,7 @@ const View_ = struct {
     /// over the line: the latest thinking (rows, a '\n' after each), what goes on and,
     /// dim beside it, how long already and the keys for it
     thought: []const u8 = "",
+    deep: usize = 0, // it has so many rows from its beginning, or the text would go up row by row
     spin: []const u8 = "",
     now: []const u8 = "",
     hint: []const u8 = "",
@@ -62,6 +63,7 @@ const View_ = struct {
     /// a question instead of the line and what stands over it: rows, a '\n' after each
     panel: []const u8 = "",
     panel_cur: ?[2]usize = null, // where in it is typed; null: no cursor
+    own: bool = false, // the user opened it
 
     /// The mode as the coder has it: "auto", or "auto   sudo" while there are root's rights.
     pub fn says(v: *View_, s: []const u8) void {
@@ -178,7 +180,14 @@ pub const Dock = struct {
     far: bool = false,
     stuck: bool = false, // it takes nothing any more: what it shows is not known
     sync: bool = true, // it shows a picture once all of it is there (mode 2026)
-    stale: bool = false, // the text changed since it was drawn
+    stale: bool = false, // the text changed since it was drawn,
+    stale_at: i64 = 0,
+    shared: bool = false, // another thread draws the box, and the text with it (loop.zig)
+    still_till: i64 = 0,
+    kept: bool = false,
+    menu_rows: usize = 0, // so many it had since it opened,
+    menu_wide: usize = 0, // and so many columns the names
+    parks: bool = false, // the cursor's place changed in this picture
     moved: bool = false, // by the user's own hand (the wheel, a mark)
     anew: bool = false, // nothing on the screen is counted on: all of it at once
     drawn_at: i64 = 0, // the text, the last time
@@ -307,7 +316,7 @@ pub const Dock = struct {
         d.keep(w.buffered());
         w.end = 0;
         d.take();
-        if (d.stale and !d.far) d.paint();
+        if (d.stale and !d.rung()) d.paint();
     }
 
     fn keep(d: *Dock, s: []const u8) void {
@@ -324,8 +333,19 @@ pub const Dock = struct {
             x.add(d.pend.items[0..n], &d.past) catch {};
             d.took(n);
         }
-        if (d.far and !d.stale) term.ring();
+        d.news();
+    }
+
+    /// The text changed. Who draws the box draws it too, as one picture of both (`shared`).
+    fn news(d: *Dock) void {
+        if (d.stale) return;
         d.stale = true;
+        d.stale_at = term.nowMs();
+        if (d.rung()) term.ring();
+    }
+
+    fn rung(d: *const Dock) bool {
+        return d.far or d.shared;
     }
 
     fn took(d: *Dock, n: usize) void {
@@ -343,10 +363,9 @@ pub const Dock = struct {
             s.scr.add(s.pend.items[0..n], &none) catch {};
             s.pend.replaceRangeAssumeCapacity(0, n, &.{});
             if (d.over != s) return;
-            if (d.far and !d.stale) term.ring();
-            d.stale = true;
+            d.news();
         }
-        if (all and d.over == s and d.stale and !d.far) d.paint();
+        if (all and d.over == s and d.stale and !d.rung()) d.paint();
     }
 
     /// From now on that text shows, or (null) the conversation. The caller holds the lock.
@@ -380,7 +399,7 @@ pub const Dock = struct {
         const from = d.o.items.len;
         if (d.front()) |x| {
             d.passed();
-            d.grown(x.total());
+            d.grown(x);
             x.draw(&d.o, &d.pen, d.rows - d.h) catch {};
         } else if (whole(d.pend.items) > 0) {
             const n = whole(d.pend.items);
@@ -397,7 +416,8 @@ pub const Dock = struct {
 
     /// The text has more rows than its window: it takes of the free ones down here, and what stands
     /// between the two moves along.
-    fn grown(d: *Dock, n: usize) void {
+    fn grown(d: *Dock, x: *const screen.Screen) void {
+        const n = x.total() - @min(x.base, x.total() - 1);
         const r = &d.was;
         const by = @min(n -| (d.rows - d.h), r.free);
         if (by == 0) return;
@@ -418,14 +438,28 @@ pub const Dock = struct {
     /// In how many ms the text is to be drawn; null: it stands as it is.
     pub fn due(d: *const Dock) ?i32 {
         if (d.stuck) return if (term.takes(d.fd, 0)) 0 else 500; // (all of it anew, once it takes something again)
-        if (!d.stale or d.held) return null;
+        if (d.held) return null;
+        const now = term.nowMs();
+        if (!d.stale) return if (d.still_till == 0) null else @intCast(std.math.clamp(d.still_till - now, 0, 1000));
         if (d.moved and !d.far) return 0;
-        const left = d.drawn_at + pause - term.nowMs();
+        // (what comes a moment later, the line that says what goes on, is in the same picture)
+        const left = if (d.far or !d.shared) d.drawn_at + pause - now else @max(d.drawn_at + pause_near, d.stale_at + 4) - now;
         if (left <= 0 and d.far and !term.takes(d.fd, 0)) return 10; // what was sent is still on its way out
         return @intCast(std.math.clamp(left, 0, pause));
     }
 
-    const pause = 33; // ms: 30 pictures a second are smooth, and a line can carry them
+    /// Text has come, and its picture is a moment away: whoever woke the box for it is early.
+    pub fn soon(d: *const Dock) bool {
+        return d.stale and if (d.due()) |ms| ms > 0 else false;
+    }
+
+    const pause = 33; // ms: 30 pictures a second are smooth, and a line can carry them;
+    const pause_near = 16; // the terminal of this computer shows twice as many
+
+    /// What stands there stays for a moment: a line was sent, and what comes of it needs the rows.
+    pub fn still(d: *Dock) void {
+        d.still_till = term.nowMs() + 200;
+    }
 
     /// Another text (null: an empty one) for the one over the box, which it gives; null: there is no
     /// screen of its own. For the thread that writes the text; it holds the lock.
@@ -444,12 +478,12 @@ pub const Dock = struct {
         // what the window shows is known: only what differs is written
         std.mem.swap(@TypeOf(new.drawn), &new.drawn, &now.drawn);
         std.mem.swap(usize, &new.high, &now.high);
-        new.at = @intCast(new.total() -| (d.rows - d.h));
+        new.at = @intCast(new.topmost(d.rows - d.h));
         const old = now.*;
         d.scr = new;
         d.fresh = new.b.items.len == 0 or new.b.items[new.b.items.len - 1] == '\n';
         d.stale = true;
-        if (d.far) term.ring() else if (x != null) d.paint();
+        if (d.rung()) term.ring() else if (x != null) d.paint();
         return old;
     }
 
@@ -460,14 +494,19 @@ pub const Dock = struct {
         d.held = on;
         if (on) return;
         d.stale = true;
-        d.paint();
+        if (d.shared) term.ring() else d.paint();
     }
 
     /// Up (less than 0) or down in the conversation. The caller holds the lock, and shows it
     /// (`show`): many steps of a wheel are one picture.
     pub fn scroll(d: *Dock, by: isize) void {
         const x = d.front() orelse return;
-        x.scroll(by, d.rows - d.h);
+        // up from the newest: the empty rows under them go first
+        const slack: isize = if (by < 0 and x.top == null and !x.low) @intCast(@min(d.was.free, x.base, @as(usize, @intCast(-by)))) else 0;
+        x.base -= @intCast(slack);
+        d.still_till = 0;
+        x.floor = 0;
+        if (by + slack != 0) x.scroll(by + slack, d.rows - d.h + @as(usize, @intCast(slack))); // (the window has those rows then)
         d.marked();
     }
 
@@ -483,7 +522,7 @@ pub const Dock = struct {
 
     /// Rows under those that show; 0: it follows the newest.
     pub fn below(d: *Dock) usize {
-        return if (d.front()) |x| x.below(d.rows - d.h) else 0;
+        return if (d.front()) |x| x.below(d.rows - d.h + d.was.free) else 0; // (who looks further up has no empty ones)
     }
 
     /// Straight to the terminal (the clipboard). The caller holds the lock.
@@ -531,11 +570,14 @@ pub const Dock = struct {
     /// What it wrote starts at `from`. `cursor`: that alone changed.
     fn close(d: *Dock, at: usize, from: usize, cursor: bool) void {
         d.deep -= 1;
-        const n = d.o.items.len - from;
-        if (n == 0 and !cursor) return d.o.shrinkRetainingCapacity(at);
-        const small = n <= 48 and std.mem.count(u8, d.o.items[from..], "H") <= 1;
-        d.park();
+        d.parks = d.parks or cursor;
         if (d.deep > 0) return;
+        const n = d.o.items.len - from;
+        const parks = d.parks;
+        d.parks = false;
+        if (n == 0 and !parks) return d.o.shrinkRetainingCapacity(at);
+        const small = n <= 48 and std.mem.count(u8, d.o.items[from..], "H") <= 1 and std.mem.indexOf(u8, d.o.items[from..], "\x1b[r") == null;
+        d.park();
         if (small) { // one place, one packet: nothing to hold back
             d.o.replaceRangeAssumeCapacity(at, from - at, "");
         } else d.print("{s}", .{if (d.sync) "\x1b[?2026l" else if (!d.hidden) "\x1b[?25h" else ""});
@@ -551,11 +593,14 @@ pub const Dock = struct {
         }
         d.begin();
         const all = d.anew;
-        const at = if (all) d.open() else 0;
+        const one = all or !d.far; // (on a slow line the letter that was typed does not wait for the text)
+        const at = if (one) d.open() else 0;
         const from = d.o.items.len;
+        const now = d.due() == 0;
+        if (d.still_till > 0 and term.nowMs() >= d.still_till) d.still_till = 0;
         d.box(v);
-        if (all or d.due() == 0) d.words();
-        if (all) d.close(at, from, true);
+        if (all or now) d.words();
+        if (one) d.close(at, from, all);
         d.anew = false;
         d.send();
     }
@@ -582,8 +627,9 @@ pub const Dock = struct {
         // above the composer, however little text there is. Under text from before (scrolled up) it
         // stands alone
         const up = d.below() > 0;
-        // (a line still being written has no blank one under it yet)
-        if ((up or !(if (d.over) |s| s.fresh else d.fresh)) and v.aside.len + v.sent.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
+        var soft: usize = 0; // rows that the user opened: the text comes back when they go
+        // (in the terminal's own history a line still being written has no blank one under it yet)
+        if ((up or (d.scr == null and !d.fresh)) and v.aside.len + v.sent.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
         if (!up and v.sent.len > 0) d.lines(v.sent);
         if (v.aside.len > 0) {
             var rows = std.mem.splitScalar(u8, v.aside[0 .. v.aside.len - 1], '\n');
@@ -592,13 +638,19 @@ pub const Dock = struct {
                 r.end();
             }
             r.end();
+            soft += r.n;
         }
+        const before = r.n;
         if (!up and std.mem.trim(u8, v.thought, "\n").len > 0) {
             d.quiet(v.thought, theme.note);
+            for (@min(r.n - before, v.deep)..v.deep) |_| r.end();
             r.end();
         }
         const low = r.n; // free rows go in here
-        if (!up and v.now.len > 0) d.quiet(v.tail, theme.dim);
+        if (!up and v.now.len > 0 and v.tail.len > 0) {
+            if (v.deep > 0) for (@min(std.mem.count(u8, v.tail, "\n"), v.deep)..v.deep) |_| r.end();
+            d.quiet(v.tail, theme.dim);
+        }
         if (v.waiting.len > 0 and r.n > low) r.end();
         // as a message that is sent looks, but dim, and it says that it waits
         for (v.waiting) |m| {
@@ -621,9 +673,13 @@ pub const Dock = struct {
         if (v.now.len + v.waiting.len > 0) r.end();
         const recent = r.n;
         if (v.recent.len > 0 and !up) {
-            if (r.n == 0 and !d.fresh) r.end();
+            if (r.n == 0 and d.scr == null and !d.fresh) r.end();
             d.lines(v.recent);
             r.end();
+        }
+        if (v.menu.len == 0) {
+            d.menu_rows = 0;
+            d.menu_wide = 0;
         }
         const top = r.n;
         d.rule();
@@ -631,7 +687,7 @@ pub const Dock = struct {
             d.hit.place = r.n;
             d.place(v);
             r.end();
-            return d.put_rows(d.fill(low) + top, 0, false);
+            return d.put_rows(d.fill(low, soft) + top, 0, false);
         }
         if (d.scr) |*x| x.low = v.start;
 
@@ -662,7 +718,10 @@ pub const Dock = struct {
             d.hit.menu = r.n;
             const low_ = d.rows < 14; // no room for an empty row
             d.list(v.menu, (d.rows - 2) -| (seen + 3 + @as(usize, @intFromBool(!low_))));
-            if (!low_) r.end();
+            // (with each letter fewer commands are left: the line that is typed in stays where it is)
+            d.menu_rows = @max(d.menu_rows, r.n - d.hit.menu);
+            if (!low_) for (r.n - d.hit.menu..d.menu_rows + 1) |_| r.end();
+            soft += r.n - d.hit.menu;
         } else if (v.under.len > 0) {
             d.hit.under = r.n;
             d.lines(v.under);
@@ -673,7 +732,7 @@ pub const Dock = struct {
         d.place(v);
         r.end();
 
-        d.put_rows((if (v.start) 0 else d.fill(low)) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
+        d.put_rows((if (v.start) 0 else d.fill(low, soft + seen - 1)) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
     }
 
     /// Rows that are drawn already, a '\n' after each.
@@ -699,7 +758,7 @@ pub const Dock = struct {
         r.end();
         d.hit.panel = 1;
         const c = v.panel_cur orelse .{ 0, 0 };
-        d.put_rows(d.fill(0) + 1 + c[0], c[1], v.panel_cur != null);
+        d.put_rows(d.fill(0, if (v.own) r.n -| 4 else 0) + 1 + c[0], c[1], v.panel_cur != null);
     }
 
     /// Rows that step back, set in like the text.
@@ -712,12 +771,18 @@ pub const Dock = struct {
         };
     }
 
-    /// The text begins at the top of the window. The rows it does not need stand empty over the
-    /// line, from row `at` on. How many those are.
-    fn fill(d: *Dock, at: usize) usize {
+    /// The text begins at the top of the window, and what went up stays there. The rows it does not
+    /// need stand empty over the line, from row `at` on. How many those are. `soft` rows down here are
+    /// there for as long as the user wants them, and give their place back.
+    fn fill(d: *Dock, at: usize, soft: usize) usize {
         const r = &d.new;
         const x = d.front() orelse return 0;
-        const n = @min(d.rows -| (r.n + x.total()), r.ends.len - r.n);
+        const room = d.rows -| r.n;
+        x.floor = 0;
+        if (x.top == null) x.base = x.topmost(room + soft);
+        if ((d.still_till > 0 or (d.kept and soft > 0)) and x.top == null) x.floor = @intCast(@max(x.at, 0));
+        d.kept = soft > 0; // (a list that gets shorter while one types in it leaves the text where it is)
+        const n = @min(room -| (x.total() - x.topmost(room)), r.ends.len - r.n);
         r.pad(at, @intCast(n));
         r.free = n;
         r.free_at = at;
@@ -915,7 +980,8 @@ pub const Dock = struct {
         const have = d.wide() - 4;
         var w: usize = 0;
         for (menu) |m| w = @max(w, text.width(m.name));
-        w = @min(w, have);
+        d.menu_wide = @max(d.menu_wide, w);
+        w = @min(d.menu_wide, have);
         for (menu) |m| {
             var nb: [400]u8 = undefined;
             var tb: [400]u8 = undefined;
@@ -1152,12 +1218,15 @@ test "chat dock: the text begins at the top, and what stands under the free rows
             return error.TestUnexpectedResult;
         }
     };
+    var top: isize = 0;
     for (0..30) |i| { // from an empty chat to one that is longer than the window
         try d.scr.?.add("words\n", &past);
         d.stale = true;
         d.show(.{ .line = "typed", .cur = 5, .now = "Running", .tail = "out\n", .mode = "auto" });
         const text_rows = d.rows - d.h;
-        try std.testing.expectEqual(@min(i + 2, 20 - 7), text_rows); // the words, and the empty row under them
+        if (i < 8) try std.testing.expectEqual(i + 2, text_rows); // the words, and the empty row under them
+        try std.testing.expect(text_rows <= 20 - 7 and d.scr.?.at >= top); // no row of it ever comes down again
+        top = d.scr.?.at;
         try std.testing.expectEqual(d.h - 6, try T.at(&d, "Running")); // always the same row, over the composer
         try std.testing.expectEqual(d.h - 7, try T.at(&d, "out"));
         try std.testing.expectEqual(d.h - 1, try T.at(&d, "auto")); // and the mode in the last row
@@ -1191,6 +1260,7 @@ test "chat dock: the text begins at the top, and what stands under the free rows
     // the text takes free rows by itself, between two pictures of the box
     d.scr.?.b.clearRetainingCapacity();
     d.scr.?.rows.clearRetainingCapacity();
+    d.scr.?.base = 0;
     try d.scr.?.add("one\n", &past);
     d.show(.{ .now = "Running", .mode = "auto" });
     const free = d.was.free;
@@ -1201,6 +1271,98 @@ test "chat dock: the text begins at the top, and what stands under the free rows
     try std.testing.expect(d.was.free == free - 2 and d.h == h - 2 and d.inPlace(d.h - 1));
     try std.testing.expectEqual(d.h - 1, try T.at(&d, "auto"));
     try std.testing.expectEqual(@as(usize, 0), past.items.len);
+}
+
+test "chat dock: text goes up for what comes, and never down when something ends; what the user opened gives its place back" {
+    const a = std.testing.allocator;
+    var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 60, .rows = 24, .scr = .{ .gpa = a, .width = 60 } };
+    defer d.free();
+    var past: std.ArrayList(u8) = .empty;
+    const T = struct {
+        /// The text's first row in the window, and the one the user types in.
+        fn stands(x: *Dock, v: View_) [2]isize {
+            x.stale = true;
+            x.show(v);
+            return .{ x.scr.?.at, @intCast(x.rows - x.h + x.at_row) };
+        }
+    };
+    const eq = std.testing.expectEqual;
+    for (0..60) |_| try d.scr.?.add("words\n", &past);
+    const rest = T.stands(&d, .{ .line = "", .mode = "auto" });
+    // all of the thinking's rows are there from its first one, and the text that comes takes them
+    const work = T.stands(&d, .{ .now = "Thinking", .thought = "one\n", .deep = 3 });
+    try eq([2]isize{ rest[0] + 6, rest[1] }, work);
+    try eq(work, T.stands(&d, .{ .now = "Thinking", .thought = "one\ntwo\nthree\n", .deep = 3 }));
+    try eq(work, T.stands(&d, .{ .now = "Writing", .deep = 3 }));
+    try d.scr.?.add("\nan answer\n", &past);
+    try eq(work, T.stands(&d, .{ .now = "Writing", .deep = 3 }));
+    const out = T.stands(&d, .{ .now = "Running", .tail = "out\n", .deep = 3 }); // (three rows, and two are free)
+    try eq([2]isize{ work[0] + 1, work[1] }, out);
+    try eq(out, T.stands(&d, .{ .now = "Running", .tail = "out\nout\nout\n", .deep = 3 }));
+    const end = T.stands(&d, .{});
+    try eq(work[0] + 1, end[0]);
+    // a question of the model's, and after it
+    const asks = T.stands(&d, .{ .panel = "  Which?\n\n› 1. Yes\n  2. No\n  a\n  b\n  c\n  d\n" });
+    try std.testing.expect(asks[0] > end[0]);
+    try eq(asks[0], T.stands(&d, .{ .now = "Reading" })[0]);
+    // a menu: it goes up once, not with each letter, the names' column stands too, and all of it comes back
+    const before = T.stands(&d, .{});
+    const five: [5]Row = @splat(.{ .name = "/compact", .note = "shorter" });
+    const many: [12]Row = five ++ five ++ [2]Row{ five[0], five[0] };
+    const open_ = T.stands(&d, .{ .line = "/", .cur = 1, .menu = &many });
+    try std.testing.expect(open_[0] > before[0] and open_[1] == before[1] - 13);
+    try eq(open_, T.stands(&d, .{ .line = "/p", .cur = 2, .menu = &.{.{ .name = "/plan", .note = "look" }} }));
+    var b: [300]u8 = undefined;
+    try std.testing.expectEqualStrings("  /plan     look", @import("live.zig").strip(&b, d.was.get(d.hit.menu)));
+    try std.testing.expect(d.inMenu(d.hit.menu + 1) == null);
+    try eq(before, T.stands(&d, .{ .line = "" }));
+    // a long message is sent: its rows are kept for what comes of it
+    const long = T.stands(&d, .{ .line = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine thirty thirty-one thirty-two" });
+    try std.testing.expect(long[0] >= before[0]);
+    d.still();
+    try eq(long[0], T.stands(&d, .{})[0]);
+    d.still_till = 1; // (the moment is over)
+    try eq(before[0], T.stands(&d, .{})[0]);
+    // the wheel takes the empty rows first: no step of it is lost, and none is two
+    const n = d.was.free;
+    try std.testing.expect(n > 2);
+    d.scroll(-2);
+    try std.testing.expect(d.below() == 0);
+    try eq(before[0] - 2, T.stands(&d, .{})[0]);
+    d.scroll(-@as(isize, @intCast(n)));
+    try std.testing.expect(d.below() == 2);
+    try eq(before[0] - 2 - @as(isize, @intCast(n)), T.stands(&d, .{})[0]);
+    // a window of another size begins anew
+    d.scr.?.top = null;
+    try d.scr.?.resize(50);
+    _ = T.stands(&d, .{});
+    try eq(@as(usize, 0), d.was.free);
+}
+
+test "chat dock: text and what goes on change in one picture, which the terminal shows once it is whole" {
+    const a = std.testing.allocator;
+    var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 60, .rows = 20, .sync = true, .scr = .{ .gpa = a, .width = 60 } };
+    defer d.free();
+    d.start();
+    d.sync = true;
+    d.shared = true;
+    d.cols = 60;
+    d.rows = 20;
+    d.scr.?.width = 60;
+    d.still();
+    d.show(.{});
+    try std.testing.expect(d.due().? > 0 and !d.soon()); // (nothing has come: a panel is drawn at once)
+    try d.w.writeAll("one\ntwo\n");
+    try d.w.flush();
+    try std.testing.expect(d.soon());
+    d.still_till = 0;
+    try std.testing.expect(d.stale and d.due() != null); // the chat's thread draws nothing
+    d.drawn_at = 0;
+    d.stale_at = 0;
+    d.show(.{ .now = "Reading", .spin = "+" });
+    const o = d.o.items;
+    try std.testing.expect(std.mem.startsWith(u8, o, "\x1b[?2026h") and std.mem.endsWith(u8, o, "\x1b[?2026l") and std.mem.count(u8, o, "\x1b[?2026") == 2);
+    try std.testing.expect(std.mem.indexOf(u8, o, "two") != null and std.mem.indexOf(u8, o, "Reading") != null);
 }
 
 test "chat dock: one row says the mode and who answers; what does not fit goes, the speed first, and the mode never" {

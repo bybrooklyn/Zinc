@@ -396,6 +396,11 @@ terminal's process, not in the server.
   in it (on Windows: `/resume` here). A thread reads the chats while the terminal answers what it can do, so
   the start waits for nothing; what takes longer than a second stays away, and the line never moves. The
   first thing that is sent ends the start, and the text stands at the top of the window.
+- **Nothing moves without a reason.** The text goes up when more of it comes, or when what goes on needs rows;
+  it does not come down again when they go: they stay empty, and the next text goes on into them (`base` in
+  screen.zig). What the user opened, a menu or a list of models, gives its place back. The rows for the
+  thinking are all there from its first one, and a menu keeps its height while one types in it. The box and
+  the text are drawn by one thread, in one picture that the terminal shows once it is whole.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.
