@@ -28,6 +28,8 @@ pub fn end(s: *Scheduler, t: *const Ticket, alone: bool, whole: bool) usize {
         if (m > t.fed) stop = @min(stop, m);
     }
     const rest = stop - t.fed;
+    // the slice before this one was an even one: no longer ones now, their buffers would be made anew
+    if (prefill_dev.keptCap(&ss.st)) |cap| if (cap < per and rest <= (rest + per - 1) / per * cap) return t.fed + @min(rest, cap);
     if (rest <= per or cost == null and !prefill_dev.oneChunk(s.model, &ss.st, per, rest - per)) return usual;
     const by: Cost = .{ .s = s, .t = t };
     var now: f64 = 0;
