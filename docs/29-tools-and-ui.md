@@ -186,7 +186,8 @@ guard prompt, no URL fetching. Opt-ins:
 ## A project in `zn chat` (src/cli/chat/coder.zig, src/tools/project.zig, shell.zig)
 
 `zinc` is the same as `zn chat` (src/cli/names.zig: one program, the installers link the second
-name). `zinc "fix the tests"` sends a first message, `zinc -c` and `zinc -p` are the chat's flags,
+name), but for the model it begins with: `zn chat` starts Zinc's own, `zinc` goes on with the one
+picked last. When Zinc's own cannot start, a provider's model answers and the first line says why. `zinc "fix the tests"` sends a first message, `zinc -c` and `zinc -p` are the chat's flags,
 and a command's name (`zinc serve`) is still that command.
 
 `zn chat` started in a folder works on that folder; what is different in HOME, a folder above it
