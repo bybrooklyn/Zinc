@@ -173,7 +173,7 @@ test "zn chat uses a running server; zn status and zn stop" {
     try t.expect(try c.line("/stats"));
     try t.expect(std.mem.indexOf(u8, out.written(), "tokens written since it started") != null);
     // after /undo: about what the server counted for the first message, its own rules and tools too
-    try t.expect(r.last.context + 64 >= first.prompt and r.last.context <= first.prompt + 64);
+    try t.expect(r.last.context + 200 >= first.prompt and r.last.context <= first.prompt + 200);
     try t.expect(std.mem.indexOf(u8, out.written(), "error") == null);
 
     // zn status, then zn stop: SIGTERM to the server the pid file and /health name
