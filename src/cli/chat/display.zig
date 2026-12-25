@@ -1006,6 +1006,12 @@ pub const Display = struct {
             d.stopLiveLocked();
             d.once = std.mem.eql(u8, name, @import("turn.zig").once);
             var buf: [256]u8 = undefined;
+            var ar: std.heap.ArenaAllocator = .init(d.gpa);
+            defer ar.deinit();
+            const Own = struct { why: []const u8 = "", always: []const u8 = "" };
+            const own: Own = if (std.mem.eql(u8, conv, @import("turn.zig").ours)) std.json.parseFromSliceLeaky(Own, ar.allocator(), args, .{ .ignore_unknown_fields = true }) catch .{} else .{};
+            if (own.why.len > 0) try d.out.print("  {f}\n", .{text.safe(own.why)});
+            if (own.always.len > 0) try d.out.print("  always is for: {f}\n", .{text.safe(own.always)});
             try d.out.print("{f}", .{text.safe(if (d.once) "  Allow? [y/n] " else if (d.asked) "  Allow? [y/n/always] " else tools.approvalLine(&buf, name, args, d.width))});
             try d.out.flush();
         }
@@ -1106,13 +1112,13 @@ pub const Display = struct {
             defer d.lock.unlock(d.io);
             d.st = .{};
             d.st.enter(1);
+            d.st.hear();
             d.t0 = std.Io.Timestamp.now(d.io, .awake);
             return;
         }
         if (!d.color) return;
         d.stopLive(); // one that nobody ended (a command of the user's, /compact) would never end by itself
         d.st = .{};
-            d.st.hear();
         d.st.ctx_used = d.ctx_used;
         d.st.ctx_limit = d.ctx_limit;
         d.t0 = std.Io.Timestamp.now(d.io, .awake);
@@ -1126,15 +1132,15 @@ pub const Display = struct {
 
     /// After the reply (or a failed one): close what is open.
     pub fn end(d: *Display) !void {
+        d.lock.lockUncancelable(d.io);
+        d.st.heard = 0; // (nobody is waited for any more)
+        d.lock.unlock(d.io);
         d.stopLive();
         try d.closeThinking();
         try d.md.finish();
         if (!d.docked) try d.settle();
         try d.out.flush();
     }
-        d.lock.lockUncancelable(d.io);
-        d.st.heard = 0; // (nobody is waited for any more)
-        d.lock.unlock(d.io);
 
     /// Free the kept last tool call (Ctrl+O copy).
     pub fn deinit(d: *Display) void {
@@ -1226,13 +1232,13 @@ pub const Display = struct {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        d.st.hear();
         d.st.done = done;
         d.st.total = total;
     }
 
     fn onWaits(ctx: *anyopaque, who: []const u8) void {
         const d = cast(ctx);
-        d.st.hear();
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         if (d.st.phase != .prompt and d.st.phase != .tool) return;
@@ -1261,22 +1267,22 @@ pub const Display = struct {
         else
             std.fmt.bufPrint(&b, "{s}", .{if (cmd) "Writing a command" else "Choosing the next step"});
         d.st.setTool(s catch "Writing");
+        d.st.theirs = true;
+        d.st.hear();
     }
 
     /// Counted by who reads the reply, instead of an event a token.
     fn onWrote(ctx: *anyopaque, tokens: usize) void {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
-        d.st.theirs = true;
-        d.st.hear();
         defer d.lock.unlock(d.io);
+        d.st.hear();
         d.chunks = tokens;
     }
 
     fn onThinking(ctx: *anyopaque, bytes: []const u8) !void {
         const d = cast(ctx);
         if (d.think == .none) {
-        d.st.hear();
             d.think_start = std.Io.Timestamp.now(d.io, .awake);
             d.think = if (d.show_thinking) .shown else .live;
             if (d.think == .shown) {
@@ -1297,13 +1303,13 @@ pub const Display = struct {
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         d.st.enter(3);
+        d.st.hear();
         d.st.phase = .thinking;
         d.chunks += @intFromBool(bytes.len > 0);
         d.st.gen_tokens = d.think_n;
         d.st.addThinking(bytes);
     }
 
-        d.st.hear();
     fn onText(ctx: *anyopaque, bytes: []const u8) !void {
         const d = cast(ctx);
         var b = bytes;
@@ -1317,13 +1323,13 @@ pub const Display = struct {
         {
             d.lock.lockUncancelable(d.io);
             defer d.lock.unlock(d.io);
+            d.st.hear();
             d.chunks += 1;
         }
         if (!d.open) {
             try d.gap(.text);
             if (d.md.any) d.md = d.renderer(); // (steps came in between)
             d.open = true;
-            d.st.hear();
         }
         d.fit();
         try d.md.feed(b);

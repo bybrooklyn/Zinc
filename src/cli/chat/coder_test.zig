@@ -1113,6 +1113,20 @@ test "coder: auto changes files without a question, after web text too; manual w
     try testing.expectError(error.FileNotFound, g.file("d"));
 }
 
+test "coder: the question in a plain terminal gives its reason, and what always is for" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"npm test\\\"}" }}), comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"git push --force\\\",\\\"outside\\\":true}" }}), says("ok") });
+    defer g.deinit();
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
+    g.k.mode = .manual;
+    g.answers = &.{ "n", "n" };
+    try g.c.send("go");
+    try has(g.out.written(), "  always is for: npm test\n  Allow? [y/n/always] ");
+    try has(g.out.written(), "overwrites or deletes what is on the server"); // why it asks about the second one
+    try has(g.out.written(), "  Allow? [y/n] ");
+}
+
 test "coder: -p's stream-json has the tool steps; --max-turns ends the exchange" {
     const headless = @import("headless.zig");
     var g: Rig = undefined;
