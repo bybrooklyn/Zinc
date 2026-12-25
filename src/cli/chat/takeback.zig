@@ -318,6 +318,7 @@ fn heads(a: Allocator, msgs: []const convo.Msg) ![]const u8 {
 /// Take the exchanges from `row` on out of the files, and say what came of each.
 fn files(c: *Chat, a: Allocator, row: usize) ![]const Files {
     const k = c.coder orelse return &.{};
+    if (k.behind.settle(k.jobs)) try k.project.undo.add(.{ .stays = &.{.{ .not_kept = .later }} }); // one still runs
     var out: std.ArrayList(Files) = .empty;
     const parts = try k.parts(a);
     // (on a ground the chat's own account is mostly empty, and so not there)

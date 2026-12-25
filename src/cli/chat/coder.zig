@@ -36,6 +36,7 @@ const plainly = @import("plainly.zig");
 const allowed = @import("allowed.zig");
 const Convo = @import("convo.zig").Convo;
 const undo_watch = @import("../../tools/undo_watch.zig");
+const Behind = @import("behind.zig").Behind;
 const Stay = @import("../../tools/undo.zig").Stay;
 const takeback = @import("takeback.zig");
 const edits_zig = @import("../../tools/edits.zig");
@@ -127,6 +128,7 @@ pub const Coder = struct {
     who: ?*@import("who.zig").Who = null, // other models, and what they need here
     rest: []const Call = &.{}, // the calls of this reply after the one that runs
     checks: check.State = .{},
+    behind: Behind = .{}, // what commands in the background do to files, for /undo
     peek: shell_zig.Peek = .{}, // what the command that runs prints (display.zig)
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
     outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
@@ -139,6 +141,8 @@ pub const Coder = struct {
 
     pub fn deinit(c: *Coder) void {
         if (c.jobs) |s| s.deinit(); // first: their /tmp goes next
+        _ = c.behind.settle(null);
+        c.behind.deinit(c.project.gpa);
         if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
         c.checks.deinit(c.project.gpa);
         c.outlines.deinit(c.project.gpa);
@@ -203,6 +207,8 @@ pub const Coder = struct {
     /// The accounts for /undo go with the chat: each is over, has the conversation's id, goes over
     /// into a new one, or is opened again (ground.zig has those of the projects below).
     pub fn undoLeave(c: *Coder) void {
+        _ = c.behind.settle(c.jobs);
+        c.behind.forget();
         c.project.undo.leave();
         if (c.ground) |g| for (g.rooms.items) |x| x.project.undo.leave();
     }
@@ -565,6 +571,7 @@ pub const Coder = struct {
 
     fn shell(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
         const cache = c.cache orelse return bad(a, "run_command", "there is no sandbox for commands on this system");
+        _ = c.behind.settle(c.jobs);
         const typed = std.mem.trim(u8, tool.str(o, "command") orelse "", " \t\r\n");
         if (typed.len == 0) return bad(a, "run_command", "command is missing");
         const cmd = if (win) typed else try ground_zig.straight(a, typed, c.home);
@@ -703,8 +710,10 @@ pub const Coder = struct {
             const over = s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true;
             if (!over) {
                 if (!reads) {
-                    try stays.append(a, .{ .not_kept = .later });
+                    const at_end = stays.items.len;
+                    if (watch == null or c.forProgram()) try stays.append(a, .{ .not_kept = .later });
                     if (watch) |w| undo_watch.end(&c.project.undo, w, stays.items) catch |e| if (e == error.OutOfMemory) return e;
+                    if (watch != null and stays.items.len == at_end and !try c.behind.add(c.project.gpa, &c.project.undo, j.id)) try c.project.undo.add(.{ .stays = &.{.{ .not_kept = .later }} });
                 }
                 c.web = c.web or try rules.foreign(a, cmd, outside);
                 return c.goesOn(a, j, asked);
@@ -776,6 +785,7 @@ pub const Coder = struct {
             std.Io.sleep(c.project.io, .fromMilliseconds(30), .awake) catch {};
         }
         j.told = true;
+        _ = c.behind.settle(c.jobs);
         const how, const text = try ended(a, j);
         const good = if (j.got) |r| r.end == .exited and r.code == 0 else |_| false;
         return .{ .ok = good, .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]", .{ text, if (text.len == 0 or text[text.len - 1] == '\n') "" else "\n", how }), .summary = try std.fmt.allocPrint(a, "Job {d} ended: {s}", .{ j.id, j.name }), .preview = try ending(a, try went(a, text, how, good), text, 4) };
@@ -801,6 +811,7 @@ pub const Coder = struct {
     pub fn news(c: *Coder, a: Allocator) ![]const u8 {
         const s = c.jobs orelse return "";
         var out: std.ArrayList(u8) = .empty;
+        _ = c.behind.settle(c.jobs);
         while (s.news()) |j| {
             j.told = true;
             const how, const text = try ended(a, j);
