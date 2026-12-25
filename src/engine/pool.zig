@@ -54,6 +54,7 @@ fn spinUntil(pool: *Pool, cond: *const fn (*anyopaque) bool, ctx: *anyopaque) vo
 const closed: u64 = std.math.maxInt(u32);
 
 const topo = @import("../gov/topo.zig");
+const prio = @import("../gov/prio.zig");
 
 /// Thread i (the caller is 0) on physical core i (sysfs topology): `.core` lets it use both
 /// SMT siblings, `.cpu` only the first. On by default (`zn bench experts` on a loaded box:
@@ -134,6 +135,7 @@ pub const Pool = struct {
             m.* = topo.first(m.*);
         };
         if (on and caller) _ = topo.pin(cores[0]);
+        _ = prio.set(.decode); // the caller takes tasks too (serve's scheduler asks for itself)
         for (threads, 1..) |*t, i| {
             t.* = std.Thread.spawn(.{}, worker, .{ self, if (on) cores[i] else null }) catch |e| {
                 self.stopWorkers();
@@ -233,6 +235,7 @@ pub const Pool = struct {
     }
 
     fn worker(self: *Pool, core: ?topo.Mask) void {
+        _ = prio.set(.decode);
         if (core) |m| _ = topo.pin(m);
         var seen: u32 = 0;
         while (true) {
