@@ -7,6 +7,7 @@ const words_zig = @import("words.zig");
 const places = @import("places.zig");
 const git = @import("rules_git.zig");
 const net = @import("rules_net.zig");
+const links = @import("rules_links.zig");
 const Word = words_zig.Word;
 const Cmd = words_zig.Cmd;
 const Allocator = std.mem.Allocator;
@@ -599,6 +600,11 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     if (in(reads, n)) { // (sed -i, find -exec, sort -o: one that does more than read may write what it names)
         const how = reader(w, n);
         if (how != .run and c.seen == null) _ = try args(c, w[1..], .other);
+        if (links.through(w, n)) switch (try links.below(c, w)) {
+            .inside, .plain => {},
+            .hidden, .unclear => v = v.worse(c.dim()),
+            else => return .{ .ask = logins },
+        };
         return v.worse(try args(c, w[1..], if (in("find fd fdfind", n) and how == .run) .list else .read)).worse(how); // (find -exec asks in reader)
     }
     if (in(lists, n)) return v.worse(try args(c, w[1..], if (lines(w, n)) .read else .list)).worse(if ((eql(u8, n, "tree") and anyFlag(w, "-oR", "--output")) or (eql(u8, n, "file") and anyFlag(w, "-C", "--compile"))) .judge else .run);
@@ -826,6 +832,9 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) !Verdict {
         const pattern = t[if (s) |i| i + 1 else 0..];
         if (places.isSecret(t)) return .{ .ask = logins };
         const dots = pattern[0] == '.' or std.mem.indexOf(u8, pattern, "/.") != null; // .env* is one of them
+        // a link has a name like any other, and the shell writes it out
+        const behind: places.Place = if (role == .list) .inside else try links.pattern(c, t);
+        if (@backingInt(behind) > @backingInt(places.Place.plain)) return if (behind == .hidden or behind == .unclear) c.dim() else .{ .ask = logins };
         t = if (s) |i| t[0..@max(i, 1)] else ".";
         const p = try c.place(t);
         if (p == .above and role != .list) return .{ .ask = logins };
@@ -919,13 +928,16 @@ fn lines(w: []const Word, n: []const u8) bool {
 fn reader(w: []const Word, n: []const u8) Verdict {
     const starts: Verdict = .judge;
     var plain: usize = 0;
-    for (w[1..]) |x| {
+    for (w[1..], 1..) |x, i| {
         const t = x.text;
         if (t.len == 0) continue;
         if (t[0] != '-' or t.len == 1) plain += 1;
         if (x.glob and std.mem.indexOfScalar(u8, "*?[", t[0]) != null) return .judge; // a file's name can be an option
         if (eql(u8, n, "rg")) if (long(t, "--pre") or long(t, "--hostname-bin")) return starts;
-        if (eql(u8, n, "rg")) if (short(t, "u.") or long(t, "--hidden") or long(t, "--no-ignore")) return .judge;
+        if (eql(u8, n, "rg")) if (short(t, "u.L") or long(t, "--hidden") or long(t, "--no-ignore") or long(t, "--follow")) return .judge;
+        if (eql(u8, n, "rg") and links.hiddenGlob(w[i..])) return .judge; // (such a pattern goes over what rg leaves out)
+        if (eql(u8, n, "diff") and (short(t, "r") or long(t, "--recursive"))) return .judge;
+        if (in("grep egrep fgrep zgrep", n)) if (short(t, "d") or long(t, "--directories")) return .judge;
         if (eql(u8, n, "find")) if (in("-exec -execdir -ok -okdir -delete -fprint -fprint0 -fprintf -fls -files0-from", t)) return starts;
         if (in("fd fdfind", n)) if (short(t, "xX") or long(t, "--exec") or long(t, "--exec-batch")) return starts;
         if ((eql(u8, n, "sort") and long(t, "--files0-from")) or (eql(u8, n, "strings") and t[0] == '@')) return .{ .ask = "It reads the files that another file names." };
