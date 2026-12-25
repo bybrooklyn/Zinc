@@ -44,7 +44,7 @@ fn part(c: *Ctx, dir: []const u8, path: []const u8, left: *usize) Error!Place {
         if (more.len > 0) {
             if (e.kind != .file) worst = max(worst, try part(c, try c.at.real(c.a, dir, e.name) orelse return .unclear, more, left));
         } else if (e.kind == .file or e.kind == .directory) {
-            if (named and places.isSecret(e.name)) worst = max(worst, .hidden);
+            if (named and places.isSecret(e.name)) worst = max(worst, if (c.at.auto) .secret else .hidden); // (what is only hidden is free there)
         } else worst = max(worst, try see(c, dir, e.name));
     }
     return worst;

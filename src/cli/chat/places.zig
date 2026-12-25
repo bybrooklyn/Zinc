@@ -37,6 +37,7 @@ const mac_logins = [_][]const u8{
 const mac = builtin.os.tag == .macos;
 const win = builtin.os.tag == .windows;
 const on_win = @import("places_win.zig");
+pub const longest = 255; // a name in a folder: a longer word is text, and the system is not asked for it
 
 pub const Places = struct {
     io: std.Io,
@@ -48,6 +49,9 @@ pub const Places = struct {
     dots: ?*@import("dots.zig").Seen = null, // the dot files of the home that the user said yes to
     sudo: ?*@import("rules_sudo.zig").Seen = null, // /sudo is on, for this command
     chat: ?*const @import("../../tools/undo.zig").Undo = null, // it knows which files this chat found here
+    auto: bool = false, // auto mode: only real damage is asked about (rules_auto.zig)
+    kept: bool = false, // and /undo gets a copy of what a command changes in `root`
+    tmp: []const []const u8 = &.{}, // Zinc's own folders for scratch files, links followed
 
     /// The real path behind `path` as seen from `base`; null: it cannot be told.
     pub fn real(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!?[]const u8 {
@@ -67,6 +71,7 @@ pub const Places = struct {
                 at = std.fs.path.dirname(at) orelse "/";
                 continue;
             }
+            if (x.len > longest) return null;
             const next = try std.fs.path.join(a, &.{ at, x });
             if (!there) {
                 at = next;
@@ -109,7 +114,7 @@ pub const Places = struct {
         const r = plainName(try p.real(a, base, path) orelse return .unclear) orelse return .secret;
         if (win and on_win.shut(r)) return .secret;
         if (isSecret(r)) return .secret;
-        if ((!p.ground and within(r, p.root)) or within(r, if (mac) "/private/tmp" else "/tmp")) return .inside;
+        if ((!p.ground and within(r, p.root)) or p.scratch(r)) return .inside;
         if (p.home.len > 0 and within(r, p.home)) {
             if (r.len == p.home.len) return .above;
             const top = r[p.home.len + 1 ..];
@@ -118,14 +123,35 @@ pub const Places = struct {
             for (logins) |d| if (within(top, d) or within(d, top)) return .login; // (or a folder over one)
             if (win) for (on_win.logins) |d| if (within(top, d)) return .login;
             if (mac) for (mac_logins) |d| if (within(top, d) or within(d, top)) return .login;
-            for ([_][]const u8{ "snap", "Library", "AppData" }) |d| if (within(top, d)) return .hidden; // programs' own data
-            return if (top[0] == '.') .hidden else .plain;
+            const own = for ([_][]const u8{ "snap", "Library", "AppData" }) |d| { // programs' own data
+                if (within(top, d)) break true;
+            } else top[0] == '.';
+            return if (!own) .plain else if (keeps(top)) .login else .hidden;
         }
         if (within(p.home, r)) return .above;
         for ([_][]const u8{ "/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/zero" }) |d| if (std.mem.eql(u8, r, d)) return .inside;
+        if (within(r, "/run/media")) return .plain; // a drive of the user's
+        if (within(r, "/proc") and ofKernel(r)) return .plain;
         for ([_][]const u8{ "/dev", "/proc", "/run", "/var/run", "/root", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/ssh", "/etc/NetworkManager" }) |d| if (within(r, d)) return .secret;
         if (mac) for ([_][]const u8{ "/private/etc/ssh", "/private/etc/sudoers", "/private/etc/sudoers.d", "/private/etc/master.passwd", "/private/var/db", "/private/var/root", "/private/var/run", "/private/var/folders", "/Library/Keychains" }) |d| if (within(r, d)) return .secret;
         return .plain;
+    }
+
+    /// A folder for scratch files, or something in it.
+    fn scratch(p: *const Places, r: []const u8) bool {
+        for (if (mac) &[_][]const u8{ "/private/tmp", "/private/var/tmp" } else &[_][]const u8{ "/tmp", "/var/tmp" }) |d| if (within(r, d)) return true;
+        for (p.tmp) |d| if (within(r, d)) return true;
+        if (mac and within(r, "/private/var/folders")) { // each user has one of their own: /private/var/folders/ab/xyz/T
+            var it = std.mem.tokenizeScalar(u8, r["/private/var/folders".len..], '/');
+            for (0..2) |_| _ = it.next() orelse return false;
+            return std.mem.eql(u8, it.next() orelse "", "T");
+        }
+        return false;
+    }
+
+    /// Something in such a folder, which may be written over and deleted; not the folder itself.
+    pub fn temp(p: *const Places, r: []const u8) bool {
+        return p.scratch(r) and p.scratch(std.fs.path.dirname(r) orelse "/");
     }
 
     pub fn exists(p: *const Places, a: Allocator, parts: []const []const u8) Allocator.Error!bool {
@@ -187,6 +213,37 @@ test "places: macOS' other names for a file" {
     try std.testing.expectEqualStrings("/Users/u/.zsh_history", plainName("/System/Volumes/Data/Users/u/.zsh_history").?);
     try std.testing.expectEqualStrings("/Users/u", plainName("/Users/u").?);
     try std.testing.expect(plainName("/.vol/16777220/2") == null);
+}
+
+/// What the kernel says of itself in /proc, and of a program what `ps` says of it too: no environment, no
+/// memory, no open files.
+fn ofKernel(r: []const u8) bool {
+    var it = std.mem.tokenizeScalar(u8, r["/proc".len..], '/');
+    const top = it.next() orelse return false;
+    for ([_][]const u8{ "meminfo", "cpuinfo", "loadavg", "uptime", "version", "stat", "vmstat", "swaps", "modules", "locks", "filesystems", "partitions", "diskstats", "interrupts", "mounts", "zoneinfo", "buddyinfo", "sys", "driver", "pressure", "cmdline" }) |n| if (std.mem.eql(u8, top, n)) return true;
+    if (std.mem.indexOfNone(u8, top, "0123456789") != null) return false;
+    var x = it.next() orelse return false;
+    if (std.mem.eql(u8, x, "task")) { // the same of one of its threads
+        if (std.mem.indexOfNone(u8, it.next() orelse return true, "0123456789") != null) return false;
+        x = it.next() orelse return true;
+    }
+    if (it.next() != null) return false;
+    for ([_][]const u8{ "cmdline", "stack", "syscall", "status", "stat", "statm", "comm", "cgroup", "limits", "io", "oom_score", "wchan", "sched" }) |n| if (std.mem.eql(u8, x, n)) return true;
+    return false;
+}
+
+/// Whether it is in the folder of a program that keeps logins, passwords or messages, wherever that
+/// lies: ~/snap/firefox, ~/.var/app/com.slack.Slack, ~/.local/share/evolution.
+fn keeps(top: []const u8) bool {
+    for ([_][]const u8{
+        "firefox", "mozilla",  "librewolf", "chrome",    "chromium",  "brave",   "vivaldi", "opera",   "edge",   "safari",  "thunderbird", "evolution", "geary", "mail",   "discord", "vesktop", "slack",
+        "signal",  "telegram", "whatsapp",  "bitwarden", "1password", "keepass", "keyring", "kwallet", "wallet", "cookies", "password",    "passwords", "oauth", "gcloud", "rclone",  "ngrok",   "anthropic",
+        "openai",  "element",  "teams",     "zoom",      "claude",    "ollama",
+    }) |n| {
+        var it = std.mem.tokenizeAny(u8, top, "/.-_ ");
+        while (it.next()) |x| if (std.ascii.eqlIgnoreCase(x, n) or (n.len > 6 and std.ascii.startsWithIgnoreCase(x, n))) return true;
+    }
+    return false;
 }
 
 pub fn within(p: []const u8, dir: []const u8) bool {
