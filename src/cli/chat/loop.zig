@@ -360,6 +360,10 @@ const Composer = struct {
         const k = c.coder orelse return;
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
+        if (k.jobs) |s| while (s.stray()) |j| {
+            j.said = true;
+            try c.note("Job {d} of the chat before is over: {s} ({s})", .{ j.id, j.name, (try @import("coder.zig").ended(ar.allocator(), j))[0] });
+        };
         const t = try k.news(ar.allocator());
         if (t.len == 0) return;
         try c.pasted.note(c.gpa, &.{t}); // a program's words, not the user's
@@ -574,7 +578,7 @@ const Composer = struct {
                 p.state = .closed;
                 b.cond.signal(b.c.io);
             };
-            if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null) b.push(.job) catch {};
+            if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null or s.stray() != null) b.push(.job) catch {};
             if (b.pane() != shows) { // what goes on is another's now
                 fresh = true;
                 b.dock.marked();

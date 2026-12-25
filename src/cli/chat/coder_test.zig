@@ -457,6 +457,36 @@ test "coder: a command meant for the background gives the turn back, and its end
     try has(g.s.seen.items[3], "there is no job 2");
 }
 
+test "coder: a job of the chat before /clear is nothing to the new chat's model; /undo brings back both" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const one = "{\\\"command\\\":\\\"(seq 1 50; sleep 3) | tail -2\\\",\\\"background\\\":true}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", one }}), says("it runs"), comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }}), says("read") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    try g.c.send("count");
+    try testing.expect(try g.c.line("/clear"));
+    while (jobs.running() > 0) std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+    try testing.expect(jobs.news() == null and jobs.stray().?.id == 1); // (the user hears of it: loop.zig)
+    try g.c.send("read a.txt");
+    try testing.expect(std.mem.indexOf(u8, g.s.seen.items[3], "Job 1") == null);
+    try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
+    const news = try g.k.news(a);
+    try has(news, "[Job 1 ended, exit 0 after ");
+    // its pipe shows two lines: where all of them are is said as when it went to the background
+    const at = std.mem.indexOf(u8, news, "read_file /tmp/").? + "read_file ".len;
+    const name = news[at .. at + std.mem.indexOf(u8, news[at..], ". ").?];
+    try has(g.c.convo.msgs.items[2].content, name);
+    const all = try std.Io.Dir.cwd().readFileAlloc(io, try std.mem.concat(a, u8, &.{ g.k.tmp.?, name["/tmp".len..] }), a, .limited(1 << 20));
+    try testing.expect(std.mem.startsWith(u8, all, "1\n2\n"));
+}
+
 test "coder: a command is waited for two minutes at most, however long the model would wait" {
     if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     var g: Rig = undefined;

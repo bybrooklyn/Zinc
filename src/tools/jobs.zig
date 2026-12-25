@@ -27,6 +27,7 @@ pub const Job = struct {
     halt: Flag = .init(false),
     late: bool = false, // halted by its time limit
     told: bool = false, // the model knows that it ended
+    said: bool = false, // the user does, in a later chat than its own
     heard: u64 = 0, // bytes it had printed when the model last waited for it
     busy: std.atomic.Mutex = .unlocked, // for the two below
     asking: bool = false,
@@ -116,6 +117,7 @@ pub const Jobs = struct {
     list: std.ArrayList(*Job) = .empty, // those in the background, till the chat ends
     busy: std.atomic.Mutex = .unlocked, // for the list: the composer's thread reads it too
     last: u32 = 0,
+    before: std.atomic.Value(u32) = .init(0), // up to this one an earlier chat began them: this one's model hears nothing of them
     key: Flag = .init(false), // Ctrl+B
     waits: Flag = .init(false), // a command is waited for now: the key has something to do
 
@@ -217,7 +219,16 @@ pub const Jobs = struct {
     pub fn news(s: *Jobs) ?*Job {
         s.lock();
         defer s.busy.unlock();
-        for (s.list.items) |j| if (!j.told and j.done.load(.acquire)) return j;
+        for (s.list.items) |j| if (!j.told and j.id > s.before.load(.acquire) and j.done.load(.acquire)) return j;
+        return null;
+    }
+
+    /// One that ended and that an earlier chat began: a word to the user, once. (Its model hears of
+    /// it if that chat comes back.)
+    pub fn stray(s: *Jobs) ?*Job {
+        s.lock();
+        defer s.busy.unlock();
+        for (s.list.items) |j| if (!j.told and !j.said and j.id <= s.before.load(.acquire) and j.done.load(.acquire)) return j;
         return null;
     }
 

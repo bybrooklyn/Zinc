@@ -295,10 +295,11 @@ pub const Leave = struct {
                 defer s.busy.unlock();
                 for (s.list.items) |j| if (!j.done.load(.acquire)) {
                     try ended.append(a, try a.dupe(u8, j.name));
-                    try tell.print(a, "Ended with it: {s}\n", .{j.name});
-                } else if (!j.told) {
+                    if (j.id > s.before.load(.acquire)) try tell.print(a, "Ended with it: {s}\n", .{j.name}); // (else this chat's model never heard of it)
+                } else if (!j.told and !j.said) {
                     const how, const text = try @import("coder.zig").ended(a, j);
                     try done.append(a, try std.fmt.allocPrint(a, "{s} ({s})", .{ j.name, how }));
+                    if (j.id <= s.before.load(.acquire)) continue;
                     try tell.print(a, "Over before that, {s}: {s}\nThe end of what it printed:\n{s}\n", .{ how, j.name, std.mem.trimEnd(u8, text[text.len - @min(text.len, 1500) ..], "\n") });
                 };
             }
