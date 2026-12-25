@@ -46,8 +46,6 @@ pub const Model = struct {
     family: []const u8 = "", // "claude-opus": what its maker goes on with under new numbers
     made: u32 = 0, // the day it came out, 20261224; 0: not known
     rank: u32 = 0, // 1: the one that is used most, where the provider says so
-    search: ?bool = null, // Anthropic searches the web for it; null: its list does not say
-    sorts: ?bool = null, // and its code can search (own_search.zig)
     most: usize = 0, // the longest context it can have, where its server may give it less (Ollama)
     host: []const u8 = "", // who runs it, when the server only passes it on: "ollama.com" (ollama.zig)
 
