@@ -92,7 +92,7 @@ pub const Wire = struct {
         dog.bump();
         dog.beat_ms.store(q.beat_ms, .release);
         var h: Head = .{ .status = @backingInt(resp.head.status) };
-        var it = resp.head.iterateHeaders();
+        var it = @import("../../sys/http_head.zig").of(resp.head.bytes);
         while (it.next()) |x| {
             const eql = std.ascii.eqlIgnoreCase;
             const seconds = @import("fault.zig").seconds;

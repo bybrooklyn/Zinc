@@ -340,7 +340,7 @@ pub fn resumeInto(c: *Client, arena: std.mem.Allocator, io: std.Io, url: []const
 
 fn contentRangeStart(h: std.http.Client.Response.Head) ?u64 {
     @setRuntimeSafety(true);
-    var it = h.iterateHeaders();
+    var it = @import("../sys/http_head.zig").of(h.bytes);
     while (it.next()) |x| {
         if (!std.ascii.eqlIgnoreCase(x.name, "content-range")) continue;
         const v = std.mem.trim(u8, x.value, " ");

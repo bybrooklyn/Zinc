@@ -130,7 +130,7 @@ fn exchange(h: *Http, req: *std.http.Client.Request, msg: []const u8, want: ?u64
     h.status = st;
     if (st == 404 and h.session != null) return error.SessionExpired;
     if (st < 200 or st > 299) return error.HttpStatus;
-    var it = resp.head.iterateHeaders();
+    var it = @import("../sys/http_head.zig").of(resp.head.bytes);
     while (it.next()) |hd| if (std.ascii.eqlIgnoreCase(hd.name, "mcp-session-id")) {
         const n = try h.a.dupe(u8, hd.value);
         if (h.session) |s| h.a.free(s);
