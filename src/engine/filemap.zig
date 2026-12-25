@@ -130,11 +130,10 @@ pub fn drop(b: []const u8) void {
 
 extern "c" fn posix_fadvise(fd: c_int, offset: i64, len: i64, advice: c_int) c_int;
 
-/// Hand interior pages of a file mapping back: madvise only, never a read.
-/// Linux: DONTNEED (unmaps; the file still holds the bytes). Darwin: FREE_REUSABLE
-/// (7) — pages become purgeable and are reclaimed under pressure first; FREE (5)
-/// would need care on a writable copy, so it is not used. Whole pages only:
-/// edge pages may share with other data.
+/// Hand interior pages of a file mapping back: never a read. Linux: DONTNEED (unmaps; the file
+/// still holds the bytes). Darwin: dropFile (madvise's FREE_REUSABLE is for writable anonymous
+/// memory: on a read-only file mapping the kernel refuses it, and nothing was given back).
+/// Whole pages only: edge pages may share with other data.
 pub fn releasePages(ptr: [*]const u8, len: usize) void {
     if (len == 0) return;
     const page = std.heap.pageSize();
@@ -145,9 +144,58 @@ pub fn releasePages(ptr: [*]const u8, len: usize) void {
     if (os == .linux) {
         std.posix.madvise(@ptrFromInt(lo), hi - lo, std.posix.MADV.DONTNEED) catch {};
     } else if (os.isDarwin()) {
-        std.posix.madvise(@ptrFromInt(lo), hi - lo, 7) catch {}; // MADV_FREE_REUSABLE: purgeable, not unmapped
+        _ = dropFile(lo, hi - lo);
     }
 }
+
+/// macOS: throw the pages of [at, at+len) out of the file cache (what vmtouch -e does); the next
+/// read brings them back. Memory that is no file's is left alone: the kernel skips it, and with it
+/// whatever a private mapping puts between itself and the file, so the mapping is shared (vmem.file_map).
+fn dropFile(at: usize, len: usize) bool {
+    const MS_INVALIDATE = 2;
+    return msync(@ptrFromInt(at), len, MS_INVALIDATE) == 0;
+}
+extern "c" fn msync(addr: *const anyopaque, len: usize, flags: c_int) c_int;
+
+/// Take b's file pages out of memory, for bytes that may be wanted again but not soon. On macOS
+/// the pages at both ends go too: a neighbour's use reads them again. Elsewhere whole pages of
+/// registered mappings only, since there the same call would zero memory that is no file's.
+pub fn giveBack(b: []const u8) void {
+    if (b.len == 0) return;
+    const page = std.heap.pageSize();
+    const os = @import("builtin").os.tag;
+    if (comptime os.isDarwin()) {
+        const lo = std.mem.alignBackward(usize, @intFromPtr(b.ptr), page);
+        _ = dropFile(lo, std.mem.alignForward(usize, @intFromPtr(b.ptr) + b.len, page) - lo);
+    } else if (os == .linux) {
+        const hi = std.mem.alignBackward(usize, @intFromPtr(b.ptr) + b.len, page);
+        var p = std.mem.alignForward(usize, @intFromPtr(b.ptr), page);
+        while (p < hi) {
+            const x = piece(p) orelse return;
+            const end = @min(hi, std.mem.alignBackward(usize, x.hi, page));
+            if (end <= p) return;
+            vmem.madvise(@ptrFromInt(p), end - p, vmem.MADV.DONTNEED) catch return;
+            _ = posix_fadvise(x.fd, @intCast(x.off), @intCast(end - p), 4); // DONTNEED
+            p = end;
+        }
+    }
+}
+
+/// Pages of b in memory (mincore), null where it cannot be asked.
+pub fn inMemory(gpa: std.mem.Allocator, b: []const u8) ?usize {
+    const os = @import("builtin").os.tag;
+    if (os != .linux and !os.isDarwin()) return null;
+    const page = std.heap.pageSize();
+    const lo = std.mem.alignBackward(usize, @intFromPtr(b.ptr), page);
+    const len = std.mem.alignForward(usize, @intFromPtr(b.ptr) + b.len, page) - lo;
+    const v = gpa.alloc(u8, len / page) catch return null;
+    defer gpa.free(v);
+    if (mincore(@ptrFromInt(lo), len, v.ptr) != 0) return null;
+    var k: usize = 0;
+    for (v) |x| k += x & 1;
+    return k;
+}
+extern "c" fn mincore(addr: *const anyopaque, len: usize, vec: [*]u8) c_int;
 
 /// When set (tests): the experts' file views fault in only the page touched
 /// (MADV_RANDOM), advised on each view once mapped: a MAP_FIXED view does not inherit the
@@ -414,4 +462,54 @@ test "filemap: releasePages hands back interior pages only; drop needs droppable
     droppable(m[0 .. 4 * pg]); // not a registered mapping: ignored
     drop(m[pg .. 2 * pg]);
     try std.testing.expectEqual(@as(u8, 9), m[pg]);
+}
+
+/// A file of `np` pages under .zig-cache/tmp, page i filled with i + 1, on the disk (a page not yet
+/// written there cannot be dropped).
+fn pagesFile(tmp: *std.testing.TmpDir, np: usize) !c_int {
+    const pg = std.heap.pageSize();
+    const b = try std.testing.allocator.alloc(u8, np * pg);
+    defer std.testing.allocator.free(b);
+    for (0..np) |i| @memset(b[i * pg ..][0..pg], @intCast(i + 1));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "pages", .data = b });
+    var pb: [128]u8 = undefined;
+    const fd = std.c.open(try std.fmt.bufPrintSentinel(&pb, ".zig-cache/tmp/{s}/pages", .{tmp.sub_path}, 0), .{ .ACCMODE = .RDONLY });
+    if (fd < 0) return error.Open;
+    _ = std.c.fsync(fd);
+    return fd;
+}
+
+test "giveBack: a file's pages leave memory and read the same after; other memory keeps its bytes" {
+    const os = @import("builtin").os.tag;
+    if (os != .linux and comptime !os.isDarwin()) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const pg = std.heap.pageSize();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const np = 64;
+    const fd = try pagesFile(&tmp, np);
+    defer _ = std.c.close(fd);
+    // as mount.zig maps a package: file pages inside a reservation, whose first page is a copy
+    const res = try vmem.mmap(null, (np + 1) * pg, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer vmem.munmap(res);
+    @memset(res[0..pg], 77);
+    const file = try vmem.mmap(@alignCast(res.ptr + pg), np * pg, .{ .READ = true }, .{ .TYPE = vmem.file_map, .FIXED = true }, fd, 0);
+    add(file, fd, 0);
+    defer remove(file);
+    var sum: usize = 0;
+    for (0..np) |i| sum += @as(*const volatile u8, &file[i * pg]).*;
+    try std.testing.expectEqual(np * (np + 1) / 2, sum);
+    try std.testing.expectEqual(np, inMemory(gpa, file).?);
+    if (comptime os.isDarwin()) { // a part of it (Linux keeps a large folio that is only partly given back)
+        giveBack(file[8 * pg .. 56 * pg]);
+        try std.testing.expect(inMemory(gpa, file[8 * pg .. 56 * pg]).? <= 4); // (a read-ahead under way may bring a few)
+        try std.testing.expect(inMemory(gpa, file[0 .. 8 * pg]).? >= 7);
+    }
+    giveBack(file);
+    try std.testing.expect(inMemory(gpa, file).? <= np / 8);
+    giveBack(res); // and over the copied page too
+    try std.testing.expectEqual(@as(u8, 77), res[pg - 1]);
+    for (0..np) |i| try std.testing.expectEqual(@as(u8, @intCast(i + 1)), file[i * pg + pg - 1]);
+    releasePages(file.ptr, file.len); // capResident's call: the same on both systems
+    for (0..np) |i| try std.testing.expectEqual(@as(u8, @intCast(i + 1)), file[i * pg]);
 }

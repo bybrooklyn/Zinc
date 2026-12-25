@@ -172,7 +172,7 @@ const Shards = struct {
             const a = s.ck.arena.allocator();
             const path = try std.fmt.allocPrintSentinel(a, "{s}/shards/{s}", .{ s.dir, s.m.shards[p.shard].sha256 }, 0);
             try s.ck.shard_files.ensureUnusedCapacity(a, 1); // nothing after the append below may fail
-            const mp = try vmem.mmap(null, len, .{ .READ = true }, .{ .TYPE = .PRIVATE }, f.handle, 0);
+            const mp = try vmem.mmap(null, len, .{ .READ = true }, .{ .TYPE = vmem.file_map }, f.handle, 0);
             errdefer vmem.munmap(mp);
             try s.ck.mappings.append(a, mp);
             @import("../engine/filemap.zig").add(mp, f.handle, 0);
@@ -237,7 +237,7 @@ const Shards = struct {
             // underflows). Whole part copied then; edge copies stay in bounds.
             const e0, const e1 = partEdges(addr, n, pg, congruent);
             if (e1 > e0) {
-                _ = try vmem.mmap(@alignCast(dst.ptr + e0), e1 - e0, .{ .READ = true }, .{ .TYPE = .PRIVATE, .FIXED = true }, f.handle, @intCast(p.offset + e0));
+                _ = try vmem.mmap(@alignCast(dst.ptr + e0), e1 - e0, .{ .READ = true }, .{ .TYPE = vmem.file_map, .FIXED = true }, f.handle, @intCast(p.offset + e0));
                 @import("../engine/filemap.zig").viewAdvice(addr + e0, e1 - e0);
                 // Register the file-backed interior only: edge pages are copied,
                 // so lookup must not hand them a file offset (xtier/idle would

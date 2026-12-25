@@ -136,7 +136,7 @@ pub const Checkpoint = struct {
         if (st.size < 8) return Error.InvalidCheckpoint;
         const len: usize = @intCast(st.size);
         last_stat = .{ st.size, @bitCast(@as(i64, @truncate(st.mtime.nanoseconds))), @as(u64, @bitCast(st.inode)) };
-        const m = try vmem.mmap(null, len, .{ .READ = true }, .{ .TYPE = .PRIVATE }, f.handle, 0);
+        const m = try vmem.mmap(null, len, .{ .READ = true }, .{ .TYPE = vmem.file_map }, f.handle, 0);
         errdefer vmem.munmap(m);
         try self.mappings.append(self.arena.allocator(), m);
         @import("filemap.zig").add(m, f.handle, 0);
