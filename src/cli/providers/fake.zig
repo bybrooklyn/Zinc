@@ -26,6 +26,8 @@ pub const Fake = struct {
     port: u16 = 0,
     th: ?std.Thread = null,
     quit: std.atomic.Value(bool) = .init(false),
+    shut: bool = false, // it hangs up on everybody, as a line that breaks in a TLS handshake does
+    came: std.atomic.Value(usize) = .init(0), // to that one
 
     pub const Seen = struct { head: []const u8, body: []const u8 };
 
@@ -54,6 +56,10 @@ pub const Fake = struct {
             const c = libc.accept(f.sock, null, null);
             if (c < 0) return;
             defer _ = libc.close(c);
+            if (f.shut) {
+                _ = f.came.fetchAdd(1, .acq_rel);
+                continue;
+            }
             f.one(c) catch {};
         }
     }
