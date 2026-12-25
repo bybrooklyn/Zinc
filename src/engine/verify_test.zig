@@ -578,6 +578,7 @@ test "long rounds over copied text give plain greedy tokens" {
 }
 
 test "a long round cut back at any row leaves the state of short rounds of the kept tokens" {
+    if (hal.metal) return error.SkipZigTest; // (longRows gives none there)
     const gpa = testing.allocator;
     var rig: Rig = undefined;
     try rig.init(gpa);
