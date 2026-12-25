@@ -56,12 +56,14 @@ const Rig = struct {
         const a = g.ar.allocator();
         const id = try a.dupe(u8, g.c.conv_id.?);
         const base = g.k.project.undo.base;
+        const pen = g.k.project.undo.pen;
         const root = try a.dupe(u8, g.k.project.root);
         g.c.newConversation();
         try g.c.convo.clear();
         g.k.project.free();
         g.k.project = try Project.onHeap(testing.allocator, io, root);
         g.k.project.undo.base = base;
+        g.k.project.undo.pen = pen;
         try saved.resumeFrom(&g.c, id);
     }
 };

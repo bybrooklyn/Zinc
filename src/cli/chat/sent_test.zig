@@ -14,6 +14,7 @@ const table = @import("../providers/table.zig");
 const Chat = @import("repl.zig").Chat;
 const Remote = @import("remote.zig").Remote;
 const Store = @import("../../server/conv_store.zig").Store;
+const Pen = @import("../../sys/pen.zig").Pen;
 const saved = @import("saved.zig");
 const sent = @import("sent.zig");
 const trim = @import("trim.zig");
@@ -22,15 +23,17 @@ const trim = @import("trim.zig");
 const Kept = struct {
     tmp: t.TmpDir,
     st: Store,
+    pen: Pen, // as in the program: another thread writes
 
     fn init(k: *Kept, g: *rig.Rig) !void {
         k.tmp = t.tmpDir(.{});
-        k.st = .{ .io = io, .dir = try k.tmp.dir.realPathFileAlloc(io, ".", g.ar.allocator()), .sync = false };
+        k.pen = .{ .gpa = t.allocator, .io = io };
+        k.st = .{ .io = io, .dir = try k.tmp.dir.realPathFileAlloc(io, ".", g.ar.allocator()), .sync = false, .pen = &k.pen };
         g.c.store = &k.st;
         g.k.mode = .auto;
     }
     fn deinit(k: *Kept) void {
-        while (k.st.settling.load(.acquire)) std.Thread.yield() catch {};
+        k.pen.end();
         k.tmp.cleanup();
     }
     fn name(_: *Kept, a: std.mem.Allocator, id: []const u8, ext: []const u8) ![]const u8 {
@@ -38,8 +41,10 @@ const Kept = struct {
     }
     /// The files as they are now: what is left of a chat that is killed here.
     fn copy(k: *Kept, to: *Kept, a: std.mem.Allocator) !void {
+        k.st.rest();
         to.tmp = t.tmpDir(.{});
-        to.st = .{ .io = io, .dir = try to.tmp.dir.realPathFileAlloc(io, ".", a), .sync = false };
+        to.pen = .{ .gpa = t.allocator, .io = io };
+        to.st = .{ .io = io, .dir = try to.tmp.dir.realPathFileAlloc(io, ".", a), .sync = false, .pen = &to.pen };
         var d = try k.tmp.dir.openDir(io, ".", .{ .iterate = true });
         defer d.close(io);
         var it = d.iterate();
@@ -126,6 +131,7 @@ test "sent: closed and opened again, a chat sends what it would have sent, to th
     const at = c.eng.remote.last.context;
     _ = try c.line("!echo hi"); // (the chat may end right after)
     try c.send("and now?");
+    k.st.rest();
     try k.tmp.dir.access(io, try k.name(a, c.conv_id.?, ".sent"), .{});
     const st = try k.tmp.dir.statFile(io, try k.name(a, c.conv_id.?, ".sent"), .{});
     try t.expectEqual(@as(std.posix.mode_t, 0o600), st.permissions.toMode() & 0o777);
@@ -308,6 +314,7 @@ test "sent: without it, or where it does not fit the stored chat, the steps come
         try n.init(&g, &d.st, id);
         defer n.deinit();
         try n.c.persist();
+        d.st.rest();
         try t.expectEqual(size, (try d.tmp.dir.statFile(io, try k.name(a, id, ".jsonl"), .{})).size);
         try t.expectEqualStrings(try c.convo.toJson(a), try n.c.convo.toJson(a));
     }
@@ -349,6 +356,7 @@ test "sent: without it, or where it does not fit the stored chat, the steps come
         try t.expectEqual(@as(usize, 4), n.c.convo.msgs.items.len);
         try has(n.c.returns, short);
         try n.c.persist();
+        d.st.rest();
         try t.expectEqual(size, (try d.tmp.dir.statFile(io, try k.name(a, id, ".jsonl"), .{})).size); // nothing to store
     }
     { // a model that takes less
@@ -461,11 +469,13 @@ test "sent: a chat that is too large does without; a deleted one takes it along;
     const c = &g.c;
     try c.send("look at them");
     const file = try k.name(a, c.conv_id.?, ".sent");
+    k.st.rest();
     try k.tmp.dir.access(io, file, .{});
     const was = sent.most;
     sent.most = 1000;
     defer sent.most = was;
     try c.send("sure?");
+    k.st.rest();
     try t.expectError(error.FileNotFound, k.tmp.dir.access(io, file, .{}));
     try k.tmp.dir.writeFile(io, .{ .sub_path = file, .data = "x" });
     try k.st.delete(a, c.conv_id.?);

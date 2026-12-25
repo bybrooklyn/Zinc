@@ -174,6 +174,7 @@ pub fn persist(c: *Chat) !void {
     if (c.conv_id == null) {
         c.conv_id = try store.create(c.gpa, firstWords(c.convo));
         if (c.coder) |k| k.undoNamed(c.conv_id.?) catch {}; // /undo then ends with this chat
+        c.leave.make(c, c.conv_id.?);
     }
     defer store.settle(c.conv_id.?);
     c.leave.take(c, c.conv_id.?, false) catch {};
@@ -537,4 +538,8 @@ test "saved: the rows of a chat one by one are the rows of all of it" {
 test "how long ago, in few letters" {
     var b: [16]u8 = undefined;
     for ([_]i64{ -5, 59_000, 60_000, 59 * 60_000, 3 * 3_600_000, 47 * 3_600_000, 50 * 3_600_000 }, [_][]const u8{ "now", "now", "1m", "59m", "3h", "47h", "2d" }) |ms, want| try std.testing.expectEqualStrings(want, age(&b, ms));
+}
+
+test {
+    _ = @import("saved_test.zig");
 }

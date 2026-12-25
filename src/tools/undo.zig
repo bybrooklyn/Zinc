@@ -128,6 +128,8 @@ pub const Undo = struct {
     name: []const u8 = "", // of the folder in `base`
     named_: bool = false, // by the conversation's id; else it goes with this process
     lacks: enum { nothing, all, busy } = .nothing, // of a resumed chat: its account is gone, or another chat has it open
+    pen: ?*@import("../sys/pen.zig").Pen = null, // what is written into `log` goes through it: a chat does not wait for the drive (null on Windows, where two may not have the file open)
+    begun: bool = false, // `log` has its first lines, or will
     log: ?std.Io.File = null,
     log_end: u64 = 0,
     pack: ?std.Io.File = null,
@@ -157,6 +159,8 @@ pub const Undo = struct {
     /// This conversation is over: the next step belongs to another.
     pub fn leave(u: *Undo) void {
         u.shut();
+        u.begun = false;
+        if (u.name.len > 0 and !u.named_) u.rest();
         if (u.name.len > 0 and !u.named_) if (u.path("")) |p| cwd().deleteTree(u.io, p) catch {} else |_| {};
         u.log_end = 0;
         u.end = 0;
@@ -177,18 +181,40 @@ pub const Undo = struct {
     }
 
     fn start(u: *Undo) !void {
-        if (u.log != null) return if (!std.mem.eql(u8, u.log_root, u.root)) u.here();
-        if (u.base.len == 0) return error.NothingKept;
-        const a = u.arena.allocator();
-        if (u.name.len == 0) {
-            var b: [4]u8 = undefined;
-            u.io.random(&b);
-            u.name = try std.fmt.allocPrint(a, "new-{d}-{x}", .{ libc.getpid(), std.mem.readInt(u32, &b, .little) });
+        if (u.log == null) {
+            if (u.base.len == 0) return error.NothingKept;
+            try u.nameIt();
+            u.rest();
+            try private.dirPath(u.io, try u.path(""));
+            try u.files();
         }
-        try private.dirPath(u.io, try u.path(""));
-        try u.files();
-        try u.here();
+        try u.head();
+    }
+
+    /// `start` for the lines of `log` alone: with a pen nothing is waited for.
+    fn ready(u: *Undo) !void {
+        if (u.pen == null or u.log != null) return u.start();
+        if (u.base.len == 0) return error.NothingKept;
+        try u.nameIt();
+        try u.head();
+    }
+
+    fn head(u: *Undo) !void {
+        if (!std.mem.eql(u8, u.log_root, u.root)) try u.here();
+        if (u.begun) return;
+        u.begun = true;
         if (u.link) |l| try u.write(.{ .link = l });
+    }
+
+    fn nameIt(u: *Undo) !void {
+        if (u.name.len > 0) return;
+        var b: [4]u8 = undefined;
+        u.io.random(&b);
+        u.name = try std.fmt.allocPrint(u.arena.allocator(), "new-{d}-{x}", .{ libc.getpid(), std.mem.readInt(u32, &b, .little) });
+    }
+
+    fn rest(u: *const Undo) void {
+        if (u.pen) |p| p.rest();
     }
 
     fn here(u: *Undo) !void {
@@ -213,8 +239,24 @@ pub const Undo = struct {
         defer out.deinit();
         try std.json.Stringify.value(x, .{ .emit_null_optional_fields = false }, &out.writer);
         try out.writer.writeByte('\n');
+        if (u.pen) |p| return p.give(append, try u.path("log"), out.written());
         try u.log.?.writePositionalAll(u.io, out.written(), u.log_end);
         u.log_end += out.written().len;
+    }
+
+    /// For the thread that writes. (/undo goes on without the line when that fails, as before.)
+    fn append(_: Allocator, io: std.Io, log: []const u8, bytes: []const u8) !void {
+        const o: std.Io.Dir.CreateFileOptions = .{ .truncate = false, .permissions = private.file_perm };
+        const f = cwd().createFile(io, log, o) catch blk: {
+            private.dirPath(io, std.fs.path.dirname(log).?) catch return;
+            break :blk cwd().createFile(io, log, o) catch return;
+        };
+        defer f.close(io);
+        f.writePositionalAll(io, bytes, f.length(io) catch return) catch {};
+    }
+
+    fn writes(u: *const Undo) bool {
+        return u.log != null or u.begun;
     }
 
     /// Put `bytes` into the pack: where they stand in it.
@@ -409,7 +451,7 @@ pub const Undo = struct {
         s.row = u.row;
         try u.steps.append(a, s);
         u.undone.clearRetainingCapacity();
-        u.start() catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else {}; // in this chat it still holds
+        u.ready() catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else {}; // in this chat it still holds
         u.write(.{ .step = s }) catch {};
         if (u.end > u.max_pack) u.trim() catch {};
     }
@@ -478,7 +520,7 @@ pub const Undo = struct {
         while (n < u.steps.items.len and u.steps.items[u.steps.items.len - 1 - n].row >= row) n += 1;
         if (n == 0) return 0;
         try move(u.arena.allocator(), n, &u.steps, &u.undone);
-        if (u.log != null) u.write(.{ .undone = n }) catch {};
+        if (u.writes()) u.write(.{ .undone = n }) catch {};
         return n;
     }
 
@@ -486,7 +528,7 @@ pub const Undo = struct {
     pub fn unmark(u: *Undo, n: usize) !void {
         if (n == 0) return;
         try move(u.arena.allocator(), n, &u.undone, &u.steps);
-        if (u.log != null) u.write(.{ .redone = n }) catch {};
+        if (u.writes()) u.write(.{ .redone = n }) catch {};
     }
 
     fn move(a: Allocator, n: usize, from: *std.ArrayList(Step), to: *std.ArrayList(Step)) !void {
@@ -498,6 +540,7 @@ pub const Undo = struct {
         if (u.base.len == 0 or u.named_) return;
         const new = try u.arena.allocator().dupe(u8, id);
         if (u.name.len > 0) {
+            u.rest();
             var b: [std.fs.max_path_bytes]u8 = undefined;
             const old = try std.fmt.bufPrint(&b, "{s}", .{try u.path("")});
             const was = u.name;
@@ -512,7 +555,7 @@ pub const Undo = struct {
         }
         u.name = new; // its folder comes with the first change
         u.named_ = true;
-        if (u.link != null) try u.start();
+        if (u.link != null) try u.ready();
     }
 
     fn shut(u: *Undo) void {
@@ -525,6 +568,7 @@ pub const Undo = struct {
     /// Go on with a stored conversation.
     pub fn open(u: *Undo, id: []const u8) !void {
         u.leave();
+        u.rest();
         if (u.base.len == 0) return;
         const a = u.arena.allocator();
         u.name = try a.dupe(u8, id);
@@ -542,6 +586,8 @@ pub const Undo = struct {
         const s = try cwd().readFileAlloc(u.io, try u.path("log"), a, .limited(256 << 20));
         const whole = s[0 .. (std.mem.lastIndexOfScalar(u8, s, '\n') orelse return) + 1]; // a line cut off by a crash goes
         u.log_end = whole.len;
+        if (whole.len < s.len) try u.log.?.setLength(u.io, whole.len);
+        u.begun = true;
         var it = std.mem.tokenizeScalar(u8, whole, '\n');
         while (it.next()) |l| {
             const x = std.json.parseFromSliceLeaky(Line, a, l, .{ .ignore_unknown_fields = true }) catch continue;
@@ -582,10 +628,11 @@ pub const Undo = struct {
             var b: [std.fs.max_path_bytes]u8 = undefined;
             cwd().rename(try u.bigPath(&b, st.file.big), cwd(), try u.passing(&aside, st.file.big), u.io) catch {};
         };
+        if (over.items.len > 0) u.rest();
         const pack = if (over.items.len > 0) u.pack else null;
         if (pack != null) u.pack = null; // still read below
         defer if (pack) |p| p.close(u.io);
-        if (over.items.len > 0 and u.log != null) u.write(.{ .undone = over.items.len }) catch {};
+        if (over.items.len > 0 and u.writes()) u.write(.{ .undone = over.items.len }) catch {};
         const kept: Link = .{ .from = try a.dupe(u8, link.from), .how = link.how, .row = link.row };
         u.leave();
         const own = u.arena.allocator();
@@ -614,7 +661,7 @@ pub const Undo = struct {
     pub fn renumber(u: *Undo, row: usize) void {
         u.row = row;
         for (u.steps.items) |*s| s.row = row;
-        if (u.log != null and u.steps.items.len > 0) u.write(.{ .all = row }) catch {};
+        if (u.writes() and u.steps.items.len > 0) u.write(.{ .all = row }) catch {};
     }
 
     /// The oldest contents go, down to half: the log and the pack are written anew.
@@ -648,6 +695,7 @@ pub const Undo = struct {
             st.file.at = if (n == s.len) u.keep(s) catch null else null;
             if (st.file.at == null) st.file.no = .lost;
         }
+        u.rest();
         try u.log.?.setLength(u.io, 0);
         u.log_end = 0;
         u.log_root = "";

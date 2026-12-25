@@ -10,6 +10,7 @@ const shutdown = @import("../../sys/shutdown.zig");
 const private = @import("../../sys/private.zig");
 const term = @import("term.zig");
 const convo = @import("convo.zig");
+const saved = @import("saved.zig");
 const Chat = @import("repl.zig").Chat;
 const Allocator = std.mem.Allocator;
 const Flag = std.atomic.Value(bool);
@@ -95,7 +96,8 @@ pub const Leave = struct {
     mid: bool = false,
     unanswered: Flag = .init(false), // a question was open when the terminal went
     on: bool = false, // a chat in a terminal: only those hold the lock
-    file: ?std.Io.File = null,
+    has: bool = false, // this chat is `id`'s, or will be once the thread that writes gets to it (Store.pen)
+    file: ?std.Io.File = null, // the lock; only that thread's while it has work
     id: [80]u8 = undefined,
     n: usize = 0,
     line: []u8 = "", // typed and not sent (owned): to be kept, or brought back
@@ -126,9 +128,10 @@ pub const Leave = struct {
     /// one let go; error.Interrupted: the user did not want to wait.
     pub fn take(l: *Leave, c: *Chat, id: []const u8, wait: bool) error{Interrupted}!void {
         if (win or !l.on or id.len > l.id.len) return;
-        if (l.file != null and std.mem.eql(u8, l.id[0..l.n], id)) return;
+        if (l.has and std.mem.eql(u8, l.id[0..l.n], id)) return;
         l.drop(c);
         const st = c.store orelse return;
+        st.rest();
         watch();
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.open", .{ st.dir, id }) catch return;
@@ -147,6 +150,7 @@ pub const Leave = struct {
                 f.setLength(c.io, 0) catch {};
                 f.writePositionalAll(c.io, std.fmt.bufPrint(&b, "{d}\n", .{libc.getpid()}) catch unreachable, 0) catch {};
                 l.file = f;
+                l.has = true;
                 l.n = id.len;
                 @memcpy(l.id[0..l.n], id);
                 return;
@@ -170,12 +174,44 @@ pub const Leave = struct {
 
     /// It is not open here any more.
     pub fn drop(l: *Leave, c: *Chat) void {
+        if (!l.has) return;
+        l.has = false;
+        l.ask(c, letGo, l.id[0..l.n]); // (after all that was written before: whoever takes it reads it)
+    }
+
+    /// `id` was made a moment ago: nobody else can have it, so its lock is not waited for.
+    pub fn make(l: *Leave, c: *Chat, id: []const u8) void {
+        if (win or !l.on or id.len > l.id.len) return;
+        l.drop(c);
+        watch();
+        l.n = id.len;
+        @memcpy(l.id[0..l.n], id);
+        l.has = true;
+        l.ask(c, lock, id);
+    }
+
+    fn ask(l: *Leave, c: *Chat, do: @import("../../sys/pen.zig").Do, id: []const u8) void {
+        const st = c.store orelse return;
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const p = std.fmt.bufPrint(&pb, "{s}/{s}.open", .{ st.dir, id }) catch return;
+        if (st.pen) |x| x.give(do, p, std.mem.asBytes(&l)) else do(c.gpa, c.io, p, std.mem.asBytes(&l)) catch {};
+    }
+
+    fn lock(_: Allocator, io: std.Io, p: []const u8, whose: []const u8) !void {
+        const l = std.mem.bytesToValue(*Leave, whose[0..@sizeOf(*Leave)]);
+        const f = std.Io.Dir.cwd().createFile(io, p, .{ .truncate = false, .read = true, .permissions = private.file_perm }) catch return;
+        if (!(f.tryLock(io, .exclusive) catch true)) return f.close(io);
+        var b: [16]u8 = undefined;
+        f.writePositionalAll(io, std.fmt.bufPrint(&b, "{d}\n", .{libc.getpid()}) catch unreachable, 0) catch {};
+        l.file = f;
+    }
+
+    fn letGo(_: Allocator, io: std.Io, p: []const u8, whose: []const u8) !void {
+        const l = std.mem.bytesToValue(*Leave, whose[0..@sizeOf(*Leave)]);
         const f = l.file orelse return;
         l.file = null;
-        if (c.store) |st| st.rest(); // (whoever takes it reads it)
-        var pb: [std.fs.max_path_bytes]u8 = undefined;
-        if (c.store) |st| if (std.fmt.bufPrint(&pb, "{s}/{s}.open", .{ st.dir, l.id[0..l.n] })) |p| std.Io.Dir.cwd().deleteFile(c.io, p) catch {} else |_| {};
-        f.close(c.io);
+        std.Io.Dir.cwd().deleteFile(io, p) catch {};
+        f.close(io);
     }
 
     /// The chat goes on in another conversation than `id`.
@@ -205,7 +241,12 @@ pub const Leave = struct {
         };
         if (c.coder) |k| k.undoLeave(); // (it has a lock too)
         // and so has the running exchange (journal.zig): the next chat reads it once this one let go
-        if (@hasField(Chat, "live")) if (c.live) |x| x.leave(c);
+        if (c.live) |x| x.leave(c);
+        if (c.store) |st| if (st.pen) |p| {
+            if (!p.within(1000)) c.note("Saving the chat. The drive is busy.", .{}) catch {};
+            p.rest();
+            if (p.failed()) saved.persist(c) catch {}; // once more, all of it; Chat.deinit says it if that fails, too
+        };
         l.drop(c);
     }
 

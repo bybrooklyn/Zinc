@@ -15,6 +15,7 @@ const js = @import("../../sys/json_fast.zig");
 const think_level = @import("../../tok/think_level.zig");
 const SampleParams = @import("../../tok/sampler.zig").SampleParams;
 const Chat = @import("repl.zig").Chat;
+const Do = @import("../../sys/pen.zig").Do;
 const Allocator = std.mem.Allocator;
 const cwd = std.Io.Dir.cwd;
 
@@ -44,8 +45,12 @@ const State = struct {
 /// A message in the file: what it was then, and where it ends there.
 const Mark = struct { of: u64, end: u64 };
 
+/// The file itself, for the thread that writes (Store.pen). The chat's thread only knows what has to
+/// stand in it, and that it went wrong.
+const File = struct { f: ?std.Io.File = null, p: []u8, bad: std.atomic.Value(bool) = .init(false) };
+
 pub const Sent = struct {
-    f: ?std.Io.File = null, // open and locked
+    f: ?*File = null,
     at: std.ArrayList(Mark) = .empty,
     end: u64 = 0,
     state: u64 = 0, // the last state in it
@@ -53,7 +58,7 @@ pub const Sent = struct {
     off: bool = false, // not for this conversation: another window has it, it is too large, the drive is full
 
     pub fn close(s: *Sent, c: *Chat) void {
-        if (s.f) |f| f.close(c.io);
+        if (s.f) |f| give(c, shut, f, "");
         s.at.deinit(c.gpa);
         s.* = .{};
     }
@@ -65,12 +70,12 @@ pub const Sent = struct {
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         const p = try std.fmt.bufPrint(&pb, "{s}/{s}.sent", .{ dir, id });
         if (s.f == null) {
-            if (!swept.swap(true, .monotonic)) sweep(c.gpa, c.io, dir) catch {};
-            s.f = try journal.mine(c.io, p) orelse return error.Busy;
+            if (!swept.swap(true, .monotonic)) give(c, sweeps, null, dir);
+            s.f = try open(c, p, null);
             s.at.clearRetainingCapacity();
             s.end = 0;
         }
-        const f = s.f.?;
+        if (s.f.?.bad.load(.acquire)) return error.NotWritten;
         const msgs = c.convo.msgs.items;
         var same: usize = 0;
         while (same < @min(msgs.len, s.at.items.len) and s.at.items[same].of == mark(&msgs[same])) same += 1;
@@ -79,7 +84,6 @@ pub const Sent = struct {
             s.end = if (same > 0) s.at.items[same - 1].end else 0;
             s.state = 0;
             s.firsts = 0;
-            try f.setLength(c.io, s.end);
         }
         var out: std.Io.Writer.Allocating = .init(c.gpa);
         defer out.deinit();
@@ -105,12 +109,60 @@ pub const Sent = struct {
         was.* = is;
     }
 
+    /// What stands behind `end` goes, `out` stands there.
     fn flush(s: *Sent, c: *Chat, out: *std.Io.Writer.Allocating) !void {
-        try s.f.?.writePositionalAll(c.io, out.written(), s.end);
+        const b = try std.mem.concat(c.gpa, u8, &.{ std.mem.asBytes(&s.end), out.written() });
+        defer c.gpa.free(b);
+        give(c, put, s.f, b);
         s.end += out.written().len;
         out.clearRetainingCapacity();
     }
 };
+
+fn open(c: *Chat, p: []const u8, f: ?std.Io.File) !*File {
+    const x = try c.gpa.create(File);
+    errdefer c.gpa.destroy(x);
+    x.* = .{ .p = try c.gpa.dupe(u8, p), .f = f };
+    return x;
+}
+
+fn give(c: *Chat, do: Do, f: ?*File, bytes: []const u8) void {
+    const name = std.mem.asBytes(&f);
+    if (c.store) |st| if (st.pen) |p| return p.give(do, name, bytes);
+    do(c.gpa, c.io, name, bytes) catch {};
+}
+
+fn of(name: []const u8) *File {
+    return std.mem.bytesToValue(?*File, name[0..@sizeOf(?*File)]).?;
+}
+
+fn put(_: Allocator, io: std.Io, name: []const u8, b: []const u8) !void {
+    const x = of(name);
+    if (x.bad.load(.acquire)) return;
+    into(x, io, std.mem.bytesToValue(u64, b[0..8]), b[8..]) catch x.bad.store(true, .release); // (the chat goes on without)
+}
+
+fn into(x: *File, io: std.Io, at: u64, bytes: []const u8) !void {
+    if (x.f == null) x.f = try journal.mine(io, x.p) orelse return error.Busy;
+    const f = x.f.?;
+    if (try f.length(io) != at) try f.setLength(io, at);
+    try f.writePositionalAll(io, bytes, at);
+}
+
+fn shut(gpa: Allocator, io: std.Io, name: []const u8, _: []const u8) !void {
+    const x = of(name);
+    if (x.f) |f| f.close(io);
+    gpa.free(x.p);
+    gpa.destroy(x);
+}
+
+fn gone(_: Allocator, io: std.Io, name: []const u8, _: []const u8) !void {
+    cwd().deleteFile(io, of(name).p) catch {};
+}
+
+fn sweeps(gpa: Allocator, io: std.Io, _: []const u8, dir: []const u8) !void {
+    sweep(gpa, io, dir) catch {};
+}
 
 /// The texts and the yeses of convo.First, no number: what counts for this run only, a clock or a
 /// place among the logins known in it, is not for a file.
@@ -186,15 +238,10 @@ fn whose(c: *const Chat) []const u8 {
 /// on that is another one now all is written anew. When that fails the chat goes on without it.
 pub fn sync(c: *Chat) void {
     c.sent.write(c) catch |e| {
+        if (e == error.TooLarge) give(c, gone, c.sent.f, "");
         c.sent.close(c);
         c.sent.off = true;
-        if (e == error.TooLarge) forget(c.io, c.store.?.dir, c.conv_id.?);
     };
-}
-
-fn forget(io: std.Io, dir: []const u8, id: []const u8) void {
-    var b: [std.fs.max_path_bytes]u8 = undefined;
-    cwd().deleteFile(io, std.fmt.bufPrint(&b, "{s}/{s}.sent", .{ dir, id }) catch return) catch {};
 }
 
 /// The file, read row by row (a row: saved.zig).
@@ -280,7 +327,10 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     const p = try std.fmt.allocPrint(a, "{s}/{s}.sent", .{ (c.store orelse return error.NoStore).dir, id });
     try cwd().access(c.io, p, .{});
     const f = try journal.mine(c.io, p) orelse return error.Busy;
-    c.sent.f = f;
+    c.sent.f = open(c, p, f) catch |e| {
+        f.close(c.io);
+        return e;
+    };
     const text = try cwd().readFileAlloc(c.io, p, a, .limited(most + (64 << 20)));
     if (!std.mem.startsWith(u8, text, head)) return error.Unknown; // another version's
 
@@ -418,8 +468,8 @@ pub fn sweep(gpa: Allocator, io: std.Io, dir: []const u8) !void {
     while (try it.next(io)) |e| if (std.mem.endsWith(u8, e.name, ".sent")) {
         const name = try a.dupe(u8, e.name);
         const st = d.statFile(io, name, .{}) catch continue;
-        const gone = if (d.access(io, try std.mem.concat(a, u8, &.{ name[0 .. name.len - ".sent".len], ".jsonl" }), .{})) false else |x| x == error.FileNotFound;
-        if (gone) d.deleteFile(io, name) catch {} else try all.append(a, .{ .name = name, .at = st.mtime.nanoseconds, .size = st.size });
+        const lost = if (d.access(io, try std.mem.concat(a, u8, &.{ name[0 .. name.len - ".sent".len], ".jsonl" }), .{})) false else |x| x == error.FileNotFound;
+        if (lost) d.deleteFile(io, name) catch {} else try all.append(a, .{ .name = name, .at = st.mtime.nanoseconds, .size = st.size });
     };
     std.mem.sort(One, all.items, {}, struct {
         fn newer(_: void, x: One, y: One) bool {

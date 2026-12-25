@@ -214,6 +214,9 @@ pub const Chat = struct {
         c.coder_text = rules;
         k.skills = &c.skills;
         c.disp.peek = &k.peek;
+        if (@import("builtin").os.tag != .windows) if (c.store) |s| {
+            k.project.undo.pen = s.pen;
+        };
         c.setTools();
     }
 
@@ -280,7 +283,11 @@ pub const Chat = struct {
         if (c.eng == .remote) if (c.eng.remote.who) |w| {
             w.pen = null;
         };
-        if (c.store) |s| if (s.pen) |p| p.end();
+        if (c.store) |s| if (s.pen) |p| {
+            p.rest();
+            if (p.fault()) |e| std.debug.print("zinc: the last of this chat could not be saved: {s}\n", .{@errorName(e)});
+            p.end();
+        };
     }
 
     /// The next save starts a new stored conversation, and nothing leads back to this one.
@@ -329,6 +336,12 @@ pub const Chat = struct {
         if (c.coder) |k| k.forget();
         c.skills.forget();
         c.disp.dropPictures();
+    }
+
+    /// What the drive refused meanwhile is said now, not with the next message, and given once more.
+    pub fn unsaved(c: *Chat) !void {
+        const p = (if (c.store) |s| s.pen else null) orelse return;
+        if (p.within(100) and p.failed()) try c.save();
     }
 
     fn save(c: *Chat) !void {

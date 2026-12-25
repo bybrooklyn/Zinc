@@ -227,7 +227,11 @@ const Work = struct {
         defer c.deinit(); // before the project's: it still uses that
         c.attached.off = true;
         c.last_file = ""; // zinc -c goes on with the user's own chat
-        if (c.store) |s| s.sync = true; // else a thread of its outlives this call's memory
+        if (c.store) |s| { // (nobody waits for an answer to a key here, and what is said to be done has to be on the drive)
+            s.sync = true;
+            s.pen = null;
+        }
+        if (r.who) |w_| w_.pen = null;
         if (w.env.net != null) c.skills = .{};
         c.useProject(&k, try coder.system(a, w.root, k.cache != null, false));
         var hooks = @import("../chat/hooks.zig").find(a, io, w.env.home, w.root, k.allow_file, try std.fmt.allocPrint(a, "{s}/{s}/cache", .{ w.env.home, config.dataDirName(io, w.env.home) })) catch null;

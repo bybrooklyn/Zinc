@@ -149,6 +149,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             try c.pasted.note(c.gpa, line.pastes);
             try c.disp.said(line.shown);
             if (!try oneLine(c, full)) break :work;
+            try c.unsaved();
             c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
             b.room();
             b.ahead();

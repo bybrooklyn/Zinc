@@ -258,6 +258,7 @@ pub const Ground = struct {
         const mine_ = &(if (g.in != null) g.own.project else c.project).undo;
         p.undo.base = mine_.base;
         p.undo.home = mine_.home;
+        p.undo.pen = mine_.pen;
         p.undo.row = mine_.row;
         try g.rooms.append(g.gpa, r);
         if (mine_.named_) g.named(r, mine_.name) catch {};

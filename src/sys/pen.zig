@@ -81,9 +81,31 @@ pub const Pen = struct {
     pub fn rest(p: *Pen) void {
         p.mu.lockUncancelable(p.io);
         defer p.mu.unlock(p.io);
-        while (for (p.todo.items[p.at..]) |j| {
-            if (!j.last) break true;
-        } else false) p.cond.waitUncancelable(p.io, &p.mu);
+        while (p.busy()) p.cond.waitUncancelable(p.io, &p.mu);
+    }
+
+    fn busy(p: *const Pen) bool {
+        for (p.todo.items[p.at..]) |j| if (!j.last) return true;
+        return false;
+    }
+
+    /// `rest`, for so many ms at most. True: all of it is written.
+    pub fn within(p: *Pen, ms: usize) bool {
+        var t: usize = 0;
+        while (true) : (t += 5) {
+            p.mu.lockUncancelable(p.io);
+            const b = p.busy();
+            p.mu.unlock(p.io);
+            if (!b or t >= ms) return !b;
+            std.Io.sleep(p.io, .fromMilliseconds(5), .awake) catch return false;
+        }
+    }
+
+    /// Something went wrong that nobody has asked for yet (`fault`).
+    pub fn failed(p: *Pen) bool {
+        p.mu.lockUncancelable(p.io);
+        defer p.mu.unlock(p.io);
+        return p.wrong != null;
     }
 
     /// What went wrong since it was last asked.
@@ -131,9 +153,11 @@ test "pen: nobody waits for a slow drive, all is written in order, and what went
         p.giveLast(Slow.sync, "x");
     }
     try std.testing.expectEqual(@as(usize, 0), Slow.n);
+    try std.testing.expect(!p.within(20) and !p.failed());
     Slow.go.store(true, .release);
     p.rest();
     try std.testing.expectEqualStrings("one two ", Slow.log[0..Slow.n]);
+    try std.testing.expect(p.within(0) and p.failed());
     try std.testing.expectEqual(error.NoSpaceLeft, p.fault().?);
     try std.testing.expect(p.fault() == null);
     p.give(Slow.write, "x", "three");
