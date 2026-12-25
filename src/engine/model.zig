@@ -588,6 +588,7 @@ test {
     _ = @import("xtier_model.zig");
     _ = @import("golden_test.zig");
     _ = @import("pf_marks_test.zig");
+    _ = @import("pf_slice.zig");
     _ = @import("gpu_prec.zig");
     _ = @import("gpu_prof.zig");
     _ = @import("gpu_test.zig");

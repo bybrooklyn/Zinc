@@ -840,11 +840,7 @@ pub const Scheduler = struct {
             grow_done = t.grow_done;
             t.lock.unlock();
         }
-        // alone: 4096-token chunks fit; a draft's are small, so a real request cuts in soon
-        const per = if (alone and !t.spec) 8 * @max(1, ss.st.prefill_chunk) else @max(1, s.opts.chunk);
-        var end = t.fed + @import("../engine/pf_cut.zig").next(t.prompt.len - t.fed, per);
-        const cut = ss.nextCut(t.prompt, t.fed, s.marks.get(t) orelse .{ 0, 0, 0 }, firstImage(t));
-        if (cut > t.fed and cut < end) end = cut;
+        const end = @import("slices.zig").end(s, t, alone, !t.grow_mode or grow_done);
         // (the marks short of `end`; one at it is shared below)
         var in: Session.Inside = .{ .ss = ss, .prompt = t.prompt, .img = firstImage(t) };
         ss.st.pf_want = in.want();
@@ -1606,6 +1602,7 @@ test {
     _ = @import("scheduler_test.zig");
     _ = @import("defer_sched_test.zig");
     _ = @import("short_read_test.zig");
+    _ = @import("slices_test.zig");
     _ = @import("once_sched_test.zig");
     _ = @import("grow_points_test.zig");
     _ = @import("stop_sched_test.zig");

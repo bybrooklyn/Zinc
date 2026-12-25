@@ -1306,6 +1306,27 @@ fn streamPays(xs: ?*const xpf.XPf, c: anytype, n: usize) bool {
     return layerMs(xs, c, n, true) < layerMs(xs, c, n, false);
 }
 
+/// Modelled ms of a prompt's slice of n tokens as one chunk, its experts where they are faster.
+pub fn sliceMs(m: *const Model, st: *const State, n: usize) f64 {
+    const x: ?*const xpf.XPf = if (st.trunk) |d| d.xpf else null;
+    const cpu = layerMs(x, &m.cfg, n, false);
+    const o = xpf.Opts.fromEnv();
+    const ms = if (o == null or n < o.?.min_tokens) cpu else @min(cpu, layerMs(x, &m.cfg, n, true));
+    return ms * @as(f64, @floatFromInt(m.layers.len));
+}
+
+/// Whether a slice of n tokens, `ahead` more to come, goes as one chunk with its experts streamed.
+/// A kept mirror gives its VRAM back first, as run has it do for a long slice.
+pub fn oneChunk(m: *const Model, st: *State, n: usize, ahead: usize) bool {
+    const d = st.trunk orelse return false;
+    if (n + ahead >= keep_mirror_below) _ = @import("attn_dev.zig").dropIdle();
+    const was = st.pf_ahead;
+    defer st.pf_ahead = was;
+    st.pf_ahead = ahead;
+    const plan = chunkPlan(m, st, d, n, @max(1, st.prefill_chunk), d.gpu.lendable(m.lm_head));
+    return plan.stream and plan.per >= n;
+}
+
 /// Whether a chunk of n takes the experts the VRAM cache holds from there. Those copies run on
 /// the kernels' stream: a full chunk's kernels hide the copy from RAM, and it only loses by them.
 fn nearPays(x: *const xpf.XPf, c: anytype, n: usize) bool {

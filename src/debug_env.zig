@@ -421,6 +421,11 @@ pub fn shortRead() usize {
     return read("ZINC_SHORT_READ", usize, integer(usize, 0));
 }
 
+/// A long prompt's slices made even (engine/pf_slice.zig).
+pub fn pfEven() bool {
+    return read("ZINC_PF_EVEN", bool, switchedOn);
+}
+
 pub fn pfGsel() bool {
     return read("ZINC_PF_GSEL", bool, notZero);
 }

@@ -427,7 +427,7 @@ pub const Session = struct {
 
     /// Whether cadence points are saved without cutting the prompt: each must end an index
     /// group, and the state be in the codec entries are kept in (share). ZINC_PF_MARKS=0: no.
-    fn savesInside(self: *const Session) bool {
+    pub fn savesInside(self: *const Session) bool {
         const pc = self.prefixes orelse return false;
         const g = self.model.cfg.idx_group;
         if (pc.every == 0 or pc.every % g != 0 or pc.wide_every % g != 0 or self.st.kv_codec != self.kv_base) return false;
