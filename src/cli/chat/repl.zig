@@ -978,7 +978,8 @@ pub const Chat = struct {
         c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
         c.fresh = 0;
         if (c.eng == .remote) c.beyond = r.stats.prompt -| c.guess();
-        c.disp.seedMeters(r.stats.context, c.eng.limit(), r.stats.tokPerS());
+        // (a few words that came in one piece have no speed)
+        c.disp.seedMeters(r.stats.context, c.eng.limit(), if (r.stats.tokens >= 24 and r.stats.decode_ns > 300 * std.time.ns_per_ms) r.stats.tokPerS() else 0);
         defer c.diag.flush(c.gpa, c.log, c.log_color);
         const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
         c.owed = false;

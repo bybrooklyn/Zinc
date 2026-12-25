@@ -437,6 +437,7 @@ fn own(c: *Chat, w: *Who) !void {
     try w.use(c.eng.remote, null);
     try c.changed();
     c.beyond = 0; // (another model's own rules)
+    c.disp.rate = 0; // nor its speed
     c.weigh();
     try c.note("{s} answers now, on this computer.", .{w.label()});
 }
@@ -469,6 +470,7 @@ pub fn choose(c: *Chat, w: *Who, x: Found) !void {
     try w.use(c.eng.remote, name);
     try c.changed();
     c.beyond = 0; // (another model's own rules)
+    c.disp.rate = 0; // nor its speed
     c.weigh();
     const e = w.s.d.provider(x.provider).?.entry();
     try c.note("{s} from {s} answers now.{s}{s}", .{

@@ -65,7 +65,7 @@ pub const Bar = struct {
     since: i64 = 0, // the step that runs
     qb: [1200]u8 = undefined,
     qn: usize = 0,
-    rb: [200]u8 = undefined,
+    rb: [400]u8 = undefined,
     rn: usize = 0,
 
     pub fn fill(b: *Bar, c: *Chat, cols: usize) void {
@@ -81,6 +81,11 @@ pub const Bar = struct {
         var l: [16]u8 = undefined;
         var w: std.Io.Writer = .fixed(&b.rb);
         const who = if (c.eng == .remote) c.eng.remote.who else null;
+        // who answers and how fast the last reply came, then what fills up; in a narrow window the first ones go
+        var nb: [160]u8 = undefined;
+        const name = @import("wrap.zig").truncate(&nb, if (who) |x| x.label() else c.info.model, 40);
+        if (name.len > 0) w.print("{s}" ++ text.sep, .{name}) catch {};
+        if (d.rate > 0) w.print("{d:.0} tok/s" ++ text.sep, .{d.rate}) catch {};
         if (d.ctx_limit > 0 and d.ctx_used > 0) w.print("{s} of {s}", .{ count(&u, d.ctx_used), @import("stats.zig").size(&l, d.ctx_limit) }) catch {} else if (d.ctx_used > 0) w.print("{s} tokens", .{count(&u, d.ctx_used)}) catch {};
         if (who) |x| {
             var m: [96]u8 = undefined;
@@ -88,7 +93,7 @@ pub const Bar = struct {
             const bill = if (gone.len > 0) gone else x.bill(&m);
             if (bill.len > 0) w.print("{s}{s}", .{ if (w.end > 0 and !std.mem.endsWith(u8, w.buffered(), text.sep)) text.sep else "", bill }) catch {};
         }
-        b.rn = w.end;
+        b.rn = std.mem.trimEnd(u8, w.buffered(), " ").len;
     }
 
     /// Another one: something in it reads differently now.
