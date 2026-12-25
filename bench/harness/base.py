@@ -28,7 +28,7 @@ class Turn:
     said: str = ''  # all text a user sees, the answer included
 
 
-def step(kind, what, ok, output=''):  # kind ask: a question to the user through a tool
+def step(kind, what, ok, output=''):  # kind ask: a question to the user through a tool; agent: work given to a helper, whose steps may not show
     return {'kind': kind, 'what': what if isinstance(what, str) else json.dumps(what), 'ok': bool(ok), 'output': str(output)[-2000:]}
 
 

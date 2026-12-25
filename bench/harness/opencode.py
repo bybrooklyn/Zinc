@@ -1,7 +1,7 @@
 """OpenCode: `opencode run --format json`, the model as a provider in its config, every permission given."""
 from .base import Harness, Turn, events, step, write
 
-KIND = {'bash': 'command', 'shell': 'command', 'read': 'read', 'write': 'write', 'edit': 'edit', 'apply_patch': 'edit', 'question': 'ask'}
+KIND = {'bash': 'command', 'shell': 'command', 'read': 'read', 'write': 'write', 'edit': 'edit', 'apply_patch': 'edit', 'question': 'ask', 'subagent': 'agent', 'task': 'agent'}
 
 
 class H(Harness):
