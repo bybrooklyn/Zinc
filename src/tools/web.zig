@@ -117,8 +117,9 @@ fn fetch(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options, head
         if (!o.allow_private and o.name_check) try checkHost(io, host);
         var extra: [8]std.http.Header = undefined;
         extra[0] = .{ .name = "Accept", .value = o.accept };
-        const nh = 1 + @min(o.headers.len, extra.len - 1);
-        @memcpy(extra[1..nh], o.headers[0 .. nh - 1]);
+        // custom headers (an API key) go on the first hop only, never on a redirect
+        const nh = if (hops == 0) 1 + @min(o.headers.len, extra.len - 1) else 1;
+        if (nh > 1) @memcpy(extra[1..nh], o.headers[0 .. nh - 1]);
         var req = try client.request(if (o.post != null) .POST else .GET, uri, .{
             .redirect_behavior = .unhandled,
             .keep_alive = false,
@@ -148,7 +149,10 @@ fn fetch(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options, head
         var cut = false;
         while (true) {
             if (body.items.len >= o.max_bytes) {
-                cut = true;
+                // at the cap: cut only if a byte more is actually coming
+                var one: [1]u8 = undefined;
+                const extra_n = r.readSliceShort(&one) catch @as(usize, 0);
+                cut = extra_n > 0;
                 break;
             }
             try body.ensureUnusedCapacity(arena, 16 * 1024);
