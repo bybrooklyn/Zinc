@@ -78,6 +78,7 @@ pub const Opts = struct {
     spec: usize = 0,
     prompt: ?[]const u8 = null,
     first: ?[]const u8 = null, // a sentence alone: the first message
+    then: ?[]const u8 = null, // the user's own, behind a first one that is ours
     image: ?[]const u8 = null,
     system: ?[]const u8 = null,
     think: ?[]const u8 = null,
@@ -396,6 +397,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
             .ready => {},
             .code => |code| return code,
             .models => {
+                ctx.o.then = o.first;
                 ctx.o.first = "/providers";
                 return remote(ctx, target, false);
             },
@@ -429,6 +431,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                     .ready => {},
                     .code => |code| return code,
                     .models => {
+                        ctx.o.then = o.first;
                         ctx.o.first = "/providers";
                         return remote(ctx, target, false);
                     },
@@ -636,6 +639,7 @@ pub const Ctx = struct {
             c.log_color = false;
         }
         c.first = x.o.first orelse "";
+        c.then = x.o.then orelse "";
         if (x.o.via_dash_p) c.by = .script;
         c.pasted.note(x.gpa, &.{x.piped}) catch {};
         c.disp.show_thinking = x.o.show_thinking;
@@ -1572,12 +1576,13 @@ test "a chat begins with what /config has set, and a settings file that cannot b
     try t.dir.createDirPath(io, ".zinc");
     var out: std.Io.Writer.Allocating = .init(a);
     var r: Remote = .{ .gpa = std.testing.allocator, .port = 0 };
-    const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = home, .o = .{ .cwd = home }, .one_shot = false, .out_tty = false, .message = "", .stdout = &out.writer, .stderr = &out.writer };
+    const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = home, .o = .{ .cwd = home, .first = "/providers", .then = "fix it" }, .one_shot = false, .out_tty = false, .message = "", .stdout = &out.writer, .stderr = &out.writer };
     for ([_][]const u8{ "{\"thinking\":\"off\"}", "{\"thinking\":\"off\",}" }, [_]bool{ false, true }) |s, broken| {
         try t.dir.writeFile(io, .{ .sub_path = ".zinc/settings.json", .data = s });
         var c = x.chat(.{ .remote = &r });
         defer c.deinit();
         try std.testing.expectEqual(!broken, c.convo.think == .off);
+        try std.testing.expectEqualStrings("fix it", c.then);
         try std.testing.expectEqual(@as(?u8, null), try x.quietly(&c));
         try std.testing.expectEqual(broken, std.mem.indexOf(u8, c.before, "settings.json cannot be read") != null);
     }
