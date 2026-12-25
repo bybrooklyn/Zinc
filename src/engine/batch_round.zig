@@ -81,6 +81,9 @@ pub fn run(b: *BatchDev, m: *const Model, items: []const Item, logits: []f32, st
         if (s.ga == null) b.cpu_rows += s.len else b.mirror_rows += s.len;
     }
     if (d.xc) |x| x.beginToken();
+    for (m.layers, 0..) |*layer, li| { // n-gram rows: read ahead (ple.round_ahead)
+        if (layer.ple) |*p| ple.prefetchBatch(c, p, li, items);
+    }
     const pp = batch_pp.split(b, m, items); // before any launch (it may allocate)
     gpu.stepBeginAt(if (pp != null) batch_pp.bank + n else bank + n);
     const graphs = gpu.graphs_on;

@@ -324,6 +324,30 @@ pub fn prefetchRound(c: *const Config, p: *const Ple, ps: *const PleState, token
     a.postRows(rows[0..@min(n, rows.len)]);
 }
 
+/// prefetchRound for a round of several conversations (batch_round.Item): one post for all
+/// of them, as a post replaces the last.
+pub fn prefetchBatch(c: *const Config, p: *const Ple, li: usize, items: anytype) void {
+    if (!round_ahead) return;
+    const a = p.ahead orelse return;
+    if (a.p != p or cacheOf(p) == null) return;
+    var rows: [@import("ple_ahead.zig").max_rows]u64 = undefined;
+    var n: usize = 0;
+    for (items) |item| {
+        const ps = &item.st.layers[li].ple.?;
+        var h: [max_hist]u32 = undefined;
+        const hist = h[0..ps.hist.len];
+        @memcpy(hist, ps.hist);
+        for (item.tokens) |tok| {
+            var it = RowIds.init(c, p, hist, tok);
+            while (it.next()) |r| : (n += 1) {
+                if (n < rows.len) rows[n] = r;
+            }
+            push(hist, tok);
+        }
+    }
+    a.postRows(rows[0..@min(n, rows.len)]);
+}
+
 pub const max_hist = 16;
 
 /// The history of tokens[t]: the tokens before it, most recent first, then `before`.
