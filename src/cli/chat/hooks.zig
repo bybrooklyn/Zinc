@@ -79,7 +79,7 @@ pub const Hooks = struct {
             if (input == null) input = try h.write(a, io, e, more, mode);
             const r = std.process.run(a, io, .{
                 // (a hook may be what says no: a terminal that goes away does not end it)
-                .argv = &.{ "sh", "-c", "trap '' HUP; export CLAUDE_PROJECT_DIR=\"$2\"; exec sh -c \"$1\" < \"$3\"", "hook", x.command, h.root, input.? },
+                .argv = &.{ "/bin/sh", "-c", "trap '' HUP; export CLAUDE_PROJECT_DIR=\"$2\"; exec /bin/sh -c \"$1\" < \"$3\"", "hook", x.command, h.root, input.? },
                 .cwd = .{ .path = h.root },
                 .stdout_limit = .limited(1 << 20),
                 .stderr_limit = .limited(1 << 16),
