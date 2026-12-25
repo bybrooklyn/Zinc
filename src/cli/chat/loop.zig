@@ -8,6 +8,7 @@ const tasks = @import("tasks.zig");
 const Pane = @import("pane.zig").Pane;
 const under_zig = @import("under.zig");
 const start_zig = @import("start.zig");
+const Slide = @import("slide.zig").Slide;
 const title_zig = @import("title.zig");
 const opens = @import("opens.zig");
 const btw_zig = @import("btw.zig");
@@ -100,6 +101,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         c.disp.color = false;
         c.log_color = false;
     };
+    for ([_][*:0]const u8{ "TERM", "TERM_PROGRAM" }) |k| b.slide.each = @min(b.slide.each, Slide.speed(if (@import("../../sys/pc.zig").c.getenv(k)) |x| std.mem.span(x) else ""));
     b.dock.far = b.far;
     b.dock.sync = b.theme.sync;
     b.dock.keys = b.theme.keys;
@@ -273,6 +275,9 @@ const Composer = struct {
     under: under_zig.List = .{}, // the subagents and jobs under the line
     start: start_zig.Start = .{}, // a chat that has not begun: what is over the line
     view: ?Look = null, // the one that shows in the chat's place
+    slide: Slide = .{ .each = 3 }, // scrolling on its way,
+    slides: enum { text, end, panel, menu } = .text, // and of what: the text (to its end), or the mark in a list
+    slid_at: i64 = 0,
     kept: ?ed_zig.Line = null, // a draft that is put away (stash)
     uses: @import("uses.zig").Uses = .{ .ar = .init(std.heap.page_allocator) },
     tty: ?*term.Raw = null,
@@ -574,7 +579,7 @@ const Composer = struct {
             const idle = still.wait(b.atRest(), b.nap(), beat);
             const soon: i32 = if (b.clicked != null) @intCast(std.math.clamp(b.open_at - term.nowMs(), 0, 250)) else long;
             b.dock.unlock();
-            const wait: i32 = if (fresh) 0 else @min(due, soon, if (b.patience()) |ms| @min(@as(i32, @intCast(std.math.clamp(fed + ms - term.nowMs(), 0, ms))), if (b.pasting()) idle else due) else idle);
+            const wait: i32 = if (fresh) 0 else @min(due, soon, b.slideIn(), if (b.patience()) |ms| @min(@as(i32, @intCast(std.math.clamp(fed + ms - term.nowMs(), 0, ms))), if (b.pasting()) idle else due) else idle);
             var n: usize = 0;
             if (b.early.items.len > 0) {
                 n = @min(buf.len, b.early.items.len);
@@ -596,6 +601,7 @@ const Composer = struct {
                 b.openAt(at) catch {};
                 typed = true; // (it shows, and has something to say)
             };
+            if (b.slid()) typed = true;
             const end = leaving.seen(eof);
             if (end != .stay and !b.c.leave.now()) b.leave(end);
             if (end == .lost) return; // (nobody sees it, and nothing can be typed)
@@ -752,6 +758,53 @@ const Composer = struct {
         l.typed(b.c, all.items, stem) catch {};
     }
 
+    /// In how many ms scrolling goes on. (Far away fewer pictures, not a longer way.)
+    fn slideIn(b: *const Composer) i32 {
+        if (b.slide.left == 0) return long;
+        return @intCast(std.math.clamp(b.slid_at + @as(i64, if (b.far) 33 else 8) - term.nowMs(), 0, 33));
+    }
+
+    /// The rows of it that are due. False: nothing moved.
+    fn slid(b: *Composer) bool {
+        if (b.slide.left == 0 or b.slideIn() > 0) return false;
+        const now = term.nowMs();
+        const by = b.slide.step(now);
+        b.slid_at = now; // (also when it is not a whole row yet: looked at again with the next picture)
+        if (by == 0) return false;
+        switch (b.slides) {
+            .text, .end => {
+                const x = b.dock.front() orelse return false;
+                const top, const base = .{ x.top, x.base };
+                b.dock.scroll(by);
+                if (b.slides == .end and b.slide.left == 0) b.dock.scroll(std.math.maxInt(i32)); // (more may have come)
+                if (std.meta.eql(top, x.top) and base == x.base) b.slide.stop(); // there is no more of it
+            },
+            .panel => if (b.panel) |p| for (0..@abs(by)) |_| p.turn(std.math.sign(by)) else b.slide.stop(),
+            .menu => if (b.menu.open()) b.menu.turn(by) else b.slide.stop(),
+        }
+        return true;
+    }
+
+    /// One report of the wheel or the trackpad over a list: a row.
+    fn slideBy(b: *Composer, of_: @FieldType(Composer, "slides"), by: isize) void {
+        if (b.slides != of_) b.slide.stop();
+        b.slides = of_;
+        b.slide.push(by, term.nowMs());
+    }
+
+    /// So many rows, for a key; `end`: to the newest ones. A long way begins near its end.
+    fn slideTo(b: *Composer, by: isize, end: bool) void {
+        const page = b.dock.page();
+        const near = std.math.clamp(by, -page, page);
+        if (by != near) b.dock.scroll(by - near);
+        b.slides = if (end) .end else .text;
+        b.slide.go(near, term.nowMs());
+    }
+
+    fn slideToEnd(b: *Composer) void {
+        b.slideTo(@intCast(b.dock.below()), true);
+    }
+
     fn key(b: *Composer, k: keys.Key) !void {
         if (k == .tone) return b.turned(k.tone);
         // the terminal went from dark to light, or did so unseen while another window was in front
@@ -767,15 +820,16 @@ const Composer = struct {
             else => return,
         };
         const looks_on = b.pane() != null;
+        if (k != .mouse) b.slide.stop();
         switch (k) {
             .mouse => |m| return b.mouse(m),
-            .page_up => return b.dock.scroll(-b.dock.page()),
-            .page_down => return b.dock.scroll(b.dock.page()),
+            .page_up => return b.slideTo(-b.dock.page(), false),
+            .page_down => return b.slideTo(b.dock.page(), false),
             else => if (looks_on) {
                 if (try b.viewKey(k)) return;
             } else if (b.dock.below() > 0 and !b.asking()) { // (a question's keys are its own)
+                if (k == .escape or k == .end) return b.slideToEnd();
                 b.dock.scroll(std.math.maxInt(i32)); // back to the newest, where the line is
-                if (k == .escape or k == .end) return;
             },
         }
         const now = term.nowMs();
@@ -992,10 +1046,10 @@ const Composer = struct {
                 b.under.go(all, to);
                 try b.openView(all[to].key);
             },
-            .up => d.scroll(-3),
-            .down => d.scroll(3),
-            .home => d.scroll(-std.math.maxInt(i32)),
-            .end => d.scroll(std.math.maxInt(i32)),
+            .up => b.slideTo(-3, false),
+            .down => b.slideTo(3, false),
+            .home => b.slideTo(-@as(isize, @intCast(d.scrTotal())), false),
+            .end => b.slideToEnd(),
             .expand_last => try b.openNear(),
             .clear_screen => d.clear(),
             .interrupt => if (b.busy) b.halt() else b.closeView(),
@@ -1422,7 +1476,7 @@ const Composer = struct {
     /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to an
     /// answer, and the marked answer is taken.
     fn click(b: *Composer, y: usize, x: usize) !void {
-        if (b.dock.inPlace(y)) return if (b.dock.below() > 0) b.dock.scroll(std.math.maxInt(i32));
+        if (b.dock.inPlace(y)) return if (b.dock.below() > 0) b.slideToEnd();
         if (b.asking()) {
             const p = b.panel.?;
             const row = b.dock.inPanel(y) orelse return;
@@ -1477,7 +1531,10 @@ const Composer = struct {
         const d = &b.dock;
         var s = d.front() orelse return;
         const h = d.rows - d.h;
-        if (m.what == .press) b.said_n = 0;
+        if (m.what == .press) {
+            b.said_n = 0;
+            b.slide.stop();
+        }
         if (m.y >= h) switch (m.what) { // down here
             .press => {
                 try b.click(m.y - h, m.x);
@@ -1485,14 +1542,17 @@ const Composer = struct {
             },
             .up, .down => {
                 const by: isize = if (m.what == .up) -1 else 1;
-                if (b.asking()) return if (term.nowMs() > b.stood + 400) b.panel.?.turn(by); // (a trackpad goes on by itself for a while)
-                if (b.menu.open()) return b.menu.turn(by);
+                if (b.asking()) return if (term.nowMs() > b.stood + 400) b.slideBy(.panel, by); // (a trackpad goes on by itself for a while)
+                if (b.menu.open()) return b.slideBy(.menu, by);
             },
             else => {},
         };
         switch (m.what) {
-            .up => d.scroll(-3),
-            .down => d.scroll(3),
+            .up, .down => {
+                if (b.slides != .text) b.slide.stop();
+                b.slides = .text;
+                b.slide.report(m.what == .up, term.nowMs());
+            },
             .press => {
                 const now = term.nowMs();
                 const again = now - b.click_at < 400 and m.y == b.click_y and @max(m.x, b.click_x) - @min(m.x, b.click_x) < 2;
@@ -1817,7 +1877,7 @@ const Composer = struct {
             v.right = "ctrl+r older" ++ text.sep ++ "enter takes it" ++ text.sep ++ "esc back";
         } else if (now < b.quit_by) v.left = "ctrl+c again quits" else if (b.said_n > 0) v.left = b.said[0..b.said_n];
         var below: [96]u8 = undefined;
-        if (b.dock.below() > 0 and b.said_n == 0) v.left = std.fmt.bufPrint(&below, "{d} rows below, {s}", .{ b.dock.below(), if (v.panel.len > 0) "a click goes there" else "esc" }) catch "";
+        if (b.dock.below() > 0 and b.said_n == 0) v.left = std.fmt.bufPrint(&below, "{d} row{s} below, {s}", .{ b.dock.below(), if (b.dock.below() == 1) "" else "s", if (v.panel.len > 0) "a click goes there" else "esc" }) catch "";
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
         var aw: std.Io.Writer.Allocating = .init(ar.allocator());
@@ -2970,6 +3030,67 @@ test "chat composer: a message that is taken at once does not wait first, and a 
     b.turn_at = 1; // or a model works
     try std.testing.expect(x.shows("Add a message"));
     b.turn_at = 0;
+}
+
+test "chat composer: the text goes with the finger, a page glides, and a key stops it or is there at once" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    const eq = std.testing.expectEqual;
+    b.slide.each = 1;
+    for (0..200) |_| try b.dock.scr.?.add("words\n", &b.dock.past);
+    const T = struct {
+        fn at(y: *Typed) isize {
+            y.b.dock.stale = true;
+            _ = y.shows("");
+            return y.b.dock.scr.?.at;
+        }
+        /// All of what is on its way.
+        fn rest(y: *Typed) isize {
+            y.b.slid_at = 0;
+            y.b.slide.till = 0;
+            _ = y.b.slid();
+            return at(y);
+        }
+    };
+    const end = T.at(&x);
+    try b.mouse(.{ .what = .up, .y = 3, .x = 3 });
+    try std.testing.expect(b.slid());
+    try eq(end - 1, T.at(&x)); // one report, one row, in the next picture
+    b.slide.came = 0; // (long ago)
+    for (0..3) |_| try b.mouse(.{ .what = .up, .y = 3, .x = 3 }); // a wheel's tick
+    b.slid_at = 0;
+    try std.testing.expect(b.slid() and b.slide.left < 0);
+    try std.testing.expect(T.at(&x) < end - 1 and T.at(&x) > end - 4);
+    try eq(end - 4, T.rest(&x));
+    try std.testing.expect(!b.slid() and b.slideIn() > 1000); // and nothing goes on
+    // between two pictures the thread sleeps, also when not even one row is due
+    b.slide = .{ .left = -1, .at = term.nowMs(), .till = term.nowMs() + 1000 };
+    b.slid_at = 0;
+    try std.testing.expect(!b.slid() and b.slideIn() > 0);
+    b.slide.stop();
+    // text that comes meanwhile moves nothing
+    try b.dock.scr.?.add("more\nand more\n", &b.dock.past);
+    try eq(end - 4, T.at(&x));
+    // a page glides, a click stops it where it is, and End goes to the newest
+    try b.key(.page_up);
+    b.slid_at = 0;
+    try std.testing.expect(b.slid());
+    const some = T.at(&x);
+    try std.testing.expect(some < end - 4 and some > end - 4 - b.dock.page());
+    try b.mouse(.{ .what = .press, .y = 3, .x = 3 });
+    try eq(some, T.rest(&x));
+    try b.key(.end);
+    try std.testing.expect(b.slide.left > 0);
+    try eq(end + 2, T.rest(&x));
+    try std.testing.expect(b.dock.below() == 0);
+    // a letter is for the line: that is there at once
+    try b.key(.page_up);
+    _ = T.rest(&x);
+    try x.keys_("a");
+    try std.testing.expect(b.slide.left == 0 and b.dock.below() == 0);
+    try eq(end + 2, T.at(&x));
 }
 
 test "chat composer: at the start Tab goes into the chats over the line, Enter opens one; what is typed is always for the line" {

@@ -1423,6 +1423,7 @@ test {
     _ = @import("chat/under.zig");
     _ = @import("chat/start.zig");
     _ = @import("chat/stream.zig");
+    _ = @import("chat/slide.zig");
     _ = @import("chat/pane.zig");
     _ = @import("chat/does.zig");
     _ = @import("chat/hooks.zig");
