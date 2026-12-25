@@ -97,11 +97,11 @@ pub fn report(t: *const Tiers) void {
     }
     var tr: Pages = .{};
     if (trunk) |m| eachTrunk(m, &tr, Pages.add);
-    std.debug.print("experts of written tokens: {d} uses, {d:.0}% in the tier, {d:.0}% read just before, {d:.0}% from the file; {d} MB read ahead since the start\n" ++
+    std.debug.print("experts of written tokens: {d} uses, {d:.0}% in the tier, {d:.0}% read just before, {d:.0}% from the file; {d} MB read ahead since the start, {d} experts of it guessed\n" ++
         "in memory: {d}% of the tier's {d} MB (it may hold {d} of the {d} asked; {d} in, {d} out so far), {d}% of the window's {d} MB, {d}% of the trunk's {d} MB\n", .{
-        u[0] + u[1] + u[2],                                    pc(u[0], all), pc(u[1], all), pc(u[2], all),
-        if (t.ahead) |a| a.read.load(.monotonic) >> 20 else 0, hot.pct(),     hot.mb(),      t.budget.load(.acquire) >> 20,
-        paged.share.load(.acquire) >> 20,                      t.moves,       t.drops,       win.pct(),
-        win.mb(),                                              tr.pct(),      tr.mb(),
+        u[0] + u[1] + u[2],                                    pc(u[0], all),                                      pc(u[1], all), pc(u[2], all),
+        if (t.ahead) |a| a.read.load(.monotonic) >> 20 else 0, if (t.ahead) |a| a.guessed.load(.monotonic) else 0, hot.pct(),     hot.mb(),
+        t.budget.load(.acquire) >> 20,                         paged.share.load(.acquire) >> 20,                   t.moves,       t.drops,
+        win.pct(),                                             win.mb(),                                           tr.pct(),      tr.mb(),
     });
 }

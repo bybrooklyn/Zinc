@@ -141,7 +141,7 @@ pub const Tiers = struct {
         gpa.destroy(t);
     }
 
-    fn layerOf(t: *Tiers, l: bpx.Layer) ?usize {
+    pub fn layerOf(t: *Tiers, l: bpx.Layer) ?usize {
         const g = t.last_li.load(.monotonic);
         if (g < t.layers.len and t.layers[g].gu.ptr == l.gu.ptr) return g;
         for (t.layers, 0..) |x, li| if (x.gu.ptr == l.gu.ptr) {

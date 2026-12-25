@@ -17,13 +17,16 @@ pub const Ahead = struct {
     io: std.Io,
     gpa: std.mem.Allocator,
     ring: []u32, // experts to read (layer * experts + e), one place more than there are experts
-    mu: std.atomic.Mutex = .unlocked, // head and tail
+    guesses: [32]u32 = undefined, // read when nothing in the ring waits; the next layer's replace the rest
+    n_guess: usize = 0,
+    mu: std.atomic.Mutex = .unlocked, // head and tail, the guesses
     head: usize = 0,
     tail: usize = 0,
     seq: std.atomic.Value(u32) = .init(0),
     asleep: std.atomic.Value(u32) = .init(0),
     stopping: std.atomic.Value(bool) = .init(false),
     read: std.atomic.Value(u64) = .init(0), // bytes, since the start
+    guessed: std.atomic.Value(u64) = .init(0), // experts read for a guess
     threads: [n_threads]std.Thread = undefined,
     n: usize = 0,
 
@@ -65,6 +68,20 @@ pub const Ahead = struct {
         a.tail = next;
     }
 
+    /// These may be next (xguess.zig); the guesses before them that nobody has begun are off.
+    pub fn guess(a: *Ahead, ix: []const u32) void {
+        {
+            while (!a.mu.tryLock()) std.atomic.spinLoopHint();
+            defer a.mu.unlock();
+            a.n_guess = 0;
+            for (ix) |i| if (!@atomicLoad(bool, &a.t.hot[i], .monotonic)) {
+                a.guesses[a.n_guess] = i;
+                a.n_guess += 1;
+            };
+        }
+        a.wake();
+    }
+
     pub fn wake(a: *Ahead) void {
         _ = a.seq.fetchAdd(1, .seq_cst);
         if (a.asleep.load(.seq_cst) > 0) a.io.futexWake(u32, &a.seq.raw, std.math.maxInt(u32));
@@ -73,10 +90,21 @@ pub const Ahead = struct {
     fn take(a: *Ahead) ?usize {
         while (!a.mu.tryLock()) std.atomic.spinLoopHint();
         defer a.mu.unlock();
-        if (a.head == a.tail) return null;
-        const i = a.ring[a.head];
-        a.head = (a.head + 1) % a.ring.len;
-        return i;
+        if (a.head != a.tail) {
+            const i = a.ring[a.head];
+            a.head = (a.head + 1) % a.ring.len;
+            return i;
+        }
+        // (counted as in the window only now: until it is begun, its use asks for it itself)
+        const p = a.t.paged orelse return null;
+        while (a.n_guess > 0) {
+            a.n_guess -= 1;
+            const i = a.guesses[a.n_guess];
+            if (!p.touch(i, a.t.expert_bytes[i])) continue;
+            _ = a.guessed.fetchAdd(1, .monotonic);
+            return i;
+        }
+        return null;
     }
 
     // (the pool waits for these reads: they are no background work)

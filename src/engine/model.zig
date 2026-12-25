@@ -467,6 +467,7 @@ pub const Model = struct {
             t = now();
             sp.hyper += t - u;
             st.timeDecode(.hyper, phase_start);
+            if (li + 1 < self.layers.len) @import("xguess.zig").next(st, &self.layers[li + 1], st.x[0..H]);
             moe.step(c, st, &layer.moe, li, st.x[0..H], st.y[0..H]);
             const post_moe = st.decodeNow();
             hyper.inject(st.streams, st.y[0..H], st.inj);
