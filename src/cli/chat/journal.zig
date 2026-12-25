@@ -146,7 +146,19 @@ fn write(c: *Chat, from: usize) !void {
 pub fn done(c: *Chat) void {
     c.journaled = 0;
     if (c.live) |l| return l.end(c);
-    // an exchange without steps: there is at most what a killed chat left
+    forget(c); // an exchange without steps: there is at most what a killed chat left
+}
+
+/// What `recover` brought back is in the store with the chat's first save. Until its own first step
+/// is over the old file would still lie there: killed before that, the chat had those steps twice.
+pub fn taken(c: *Chat) void {
+    if (c.live != null) return;
+    if (c.store) |s| if (s.pen) |p| if (!p.within(1000) or p.failed()) return; // (again at the next save)
+    c.recovered = 0;
+    forget(c);
+}
+
+fn forget(c: *Chat) void {
     const id = c.conv_id orelse return;
     var b: [std.fs.max_path_bytes]u8 = undefined;
     const st = c.store orelse return;
