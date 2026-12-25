@@ -1,11 +1,12 @@
 """Claude Code: `claude -p`, with a local model over ANTHROPIC_BASE_URL or with Claude itself (the meter has the key)."""
 from .base import Harness, Turn, events, step
 
-KIND = {'Bash': 'command', 'Read': 'read', 'Write': 'write', 'Edit': 'edit', 'NotebookEdit': 'edit'}
+KIND = {'Bash': 'command', 'Read': 'read', 'Write': 'write', 'Edit': 'edit', 'NotebookEdit': 'edit', 'AskUserQuestion': 'ask'}
 
 
 class H(Harness):
     name, program, cloud = 'claude-code', 'claude', True
+    own = ('.claude', '.claude.json', '.config/claude', '.local/share/claude', '.local/state/claude')
 
     def env(self, m):
         same = {k: m.id for k in ('ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL')}

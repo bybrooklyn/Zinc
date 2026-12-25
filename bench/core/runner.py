@@ -66,7 +66,6 @@ def one(s, task, d, warm):
         raise Stop('the model does not answer')
     before = None if s.paid else machine.counter(s.url)
     work.begin(task, d)
-    work.fresh(f'{d}/home')
     work.caches(f'{d}/cache', warm)
     s.h.prepare(f'{d}/home', s.model)
     turns, late, texts = [], False, task.messages()
@@ -104,7 +103,7 @@ def one(s, task, d, warm):
     # a conversation that was cut off by the time limit has no answer to its last message
     complete = len(turns) == len(texts) and not late
     run = {'answer': last['answer'] if complete or len(texts) == 1 else '', 'said': '\n'.join(t['said'] for t in turns), 'steps': [x for t in turns for x in t['steps']],
-           'diff': work.diff(f'{d}/orig', f'{d}/work', s.h.dropped), 'turns': turns}
+           'diff': work.changes(d, s.h.dropped, s.h.own), 'turns': turns}
     with open(f'{d}/answer.md', 'w') as f:
         f.write(run['answer'])
     points = work.check(task, d, run, warm)
@@ -118,7 +117,8 @@ def one(s, task, d, warm):
 
 
 def tidy(d):
-    for n in ('home', 'cache', 'tmp-home', 'tmp-cache', 'etc', 'orig'):
+    keep = ('home',) if os.path.isdir(f'{d}/orig-home') else ()  # there the home folder is a part of the work
+    for n in {'home', 'cache', 'tmp-home', 'tmp-cache', 'etc', 'orig', 'orig-home'}.difference(keep):
         if os.path.isdir(f'{d}/{n}'):
             work._drop(f'{d}/{n}')
 

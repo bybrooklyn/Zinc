@@ -7,6 +7,7 @@ KIND = {'bash': 'command', 'read': 'read', 'write': 'write', 'edit': 'edit'}
 
 class H(Harness):
     name, program, cloud = 'pi', 'pi', True
+    own = ('.pi',)
     home, prefix = '.pi/agent/', 'PI_'  # where it keeps its files, how its variables begin
 
     def ro(self):

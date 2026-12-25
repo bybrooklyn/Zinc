@@ -1,11 +1,12 @@
 """OpenCode: `opencode run --format json`, the model as a provider in its config, every permission given."""
 from .base import Harness, Turn, events, step, write
 
-KIND = {'bash': 'command', 'shell': 'command', 'read': 'read', 'write': 'write', 'edit': 'edit', 'apply_patch': 'edit'}
+KIND = {'bash': 'command', 'shell': 'command', 'read': 'read', 'write': 'write', 'edit': 'edit', 'apply_patch': 'edit', 'question': 'ask'}
 
 
 class H(Harness):
     name, program, cloud = 'opencode', 'opencode', True
+    own = ('.config/opencode', '.local/share/opencode', '.local/state/opencode', '.opencode')
 
     def prepare(self, home, m):
         npm, url = ('@ai-sdk/anthropic', m.url + '/v1') if m.cloud else ('@ai-sdk/openai-compatible', m.url + '/v1')

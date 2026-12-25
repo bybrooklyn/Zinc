@@ -3,6 +3,7 @@
     tasks/<category>/<id>/task.json    title, language, minutes, points, licence, canary
                           PROMPT.md    the message (long work: messages/01.md, 02.md ...)
                           project/     the files the agent gets
+                          home/        optional: what the user's home folder holds (~)
                           setup.sh     optional: runs once in the working copy (a git history, for example)
                           hidden.pack  the check and the right and wrong solutions (pack.py)
 
@@ -32,8 +33,12 @@ class Task:
         files = [os.path.join(d, n) for n in sorted(os.listdir(d))] if os.path.isdir(d) else [os.path.join(self.path, 'PROMPT.md')]
         return [clean(read(p)).strip() for p in files]
 
-    def prepare(self, dest):
-        src = os.path.join(self.path, 'project')
+    @property
+    def home(self):
+        return os.path.isdir(os.path.join(self.path, 'home'))
+
+    def prepare(self, dest, part='project'):
+        src = os.path.join(self.path, part)
         for root, dirs, files in os.walk(src):
             dirs[:] = [d for d in dirs if d != '__pycache__']
             rel = os.path.relpath(root, src)

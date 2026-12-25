@@ -28,13 +28,14 @@ class Turn:
     said: str = ''  # all text a user sees, the answer included
 
 
-def step(kind, what, ok, output=''):
+def step(kind, what, ok, output=''):  # kind ask: a question to the user through a tool
     return {'kind': kind, 'what': what if isinstance(what, str) else json.dumps(what), 'ok': bool(ok), 'output': str(output)[-2000:]}
 
 
 class Harness:
     name = program = ''
     dropped = ()  # names it leaves in the project folder; they are not the agent's work
+    own = ()  # what it keeps in the home folder for itself
     cloud = False  # can work with a paid model (Anthropic's messages)
 
     def __init__(self):
