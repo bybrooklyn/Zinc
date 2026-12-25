@@ -83,6 +83,8 @@ version and nothing else of yours.
 
 ## Tested
 
+- On Windows 11 with a Ryzen AI Max+ 395 and its Radeon 8060S, by a contributor, 12 to 15 December 2026:
+  `zn serve` with the real model on Vulkan, and the unit tests (1,558 passed, 174 skipped, two failed, three failed now and then).
 - Cross-build, `zig build test` on Linux unchanged, `aarch64-macos` still builds.
 - Under Wine 10: `zn --help`, `zn preflight`, `zn doctor`. Wine does not enforce Job Objects,
   large pages or memory notifications, so it proves nothing about those.

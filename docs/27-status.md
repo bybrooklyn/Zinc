@@ -7,8 +7,8 @@ What works, how it was checked, and what was not. Speeds and quality are in [ben
 | | Linux x86_64 | Windows x86_64 | macOS, Apple Silicon |
 |---|---|---|---|
 | Install | `install.sh` | `install.ps1` | `install.sh`, a preview. Intel Macs are refused |
-| NVIDIA | CUDA, GTX 10-series and newer | not validated on a real PC yet | |
-| AMD, Intel | Vulkan. HIP for AMD with `ZINC_HIP=1`, not tried on a real card | Vulkan, not validated either | |
+| NVIDIA | CUDA, GTX 10-series and newer | CUDA, not validated on a real PC yet | |
+| AMD, Intel | Vulkan. HIP for AMD with `ZINC_HIP=1`, not tried on a real card | Vulkan | |
 | Apple | | | Metal with `ZINC_GPU=metal`, experimental. The CPU without it |
 | `zinc`, files and pictures | yes | yes | yes |
 | `zinc`, commands | in a sandbox (bubblewrap) | off, for trial with `ZINC_WIN_COMMANDS=1` | in a sandbox (Seatbelt) |
@@ -18,6 +18,22 @@ What works, how it was checked, and what was not. Speeds and quality are in [ben
 | More | [docs/31](31-portability.md), [docs/37](37-hip.md) | [docs/34](34-windows.md) | [docs/32](32-apple-silicon.md) |
 
 A build for aarch64 Linux is released, too.
+
+## What ran where
+
+From our own records (these pages, the git log, [benchmarks](benchmarks.md)) up to 25 December 2026. "The real model" is Qwen4-35B-A3B. "Tests" are ours, on a tiny model and on single kernels, against the CPU's reference.
+
+| | The real model ran | Tests or parts ran | No record of a run |
+|---|---|---|---|
+| CUDA | RTX 3070 Ti 8 GB, from 6 December. RTX 4070 Ti Super 16 GB, from 8 December. GTX 1080 8 GB on Linux, 11 December, 15 to 18.5 tok/s | The kernels for the GTX 10-series also run their tests on the 3070 Ti | Any other card. The kernels for the RTX 50 series (14 December) are only compiled |
+| Vulkan | Radeon 8060S (Ryzen AI Max+ 395), Windows 11, 12 to 15 December, by a contributor | RTX 3070 Ti: the whole suite on 8 December, and the GPU tests again before a merge. The Radeon in a Ryzen 9700X, Linux, 8 December | Intel. An AMD graphics card |
+| HIP | | RTX 3070 Ti through a stand-in for AMD's libraries, 8 December: 111 tests passed, 13 skipped. For three kinds of AMD chips the kernels were compiled | Any AMD chip. What was added on 14 December, on anything |
+| Metal | | M4 MacBook Air, 8 December: 36 of 36 kernels right. Attention, routing and the cache of experts have no Metal kernels yet, so the tiny model ran in single steps, slower than on the CPU | The real model. A Mac runs it on its processor |
+| AVX-512 | Ryzen 9700X, Ryzen 7800X3D | | Intel |
+| AVX2 | The PC with the GTX 1080. The 9700X held to AVX2, 4 cores and 12 GB, 16 December, 66 to 70 tok/s | | The faster kernels of 24 December, on a CPU without AVX-512 |
+| ARM | | M4, 8 December: all kernels right, 711 tests passed. ARM Linux in an emulator, 7 December | The real model on any ARM computer, so on a Mac, too. ARM Linux on real hardware |
+| Windows | Windows 11 with the Radeon 8060S, `zn serve`, 12 to 15 December | The unit tests on the same PC, 15 December: 1,558 passed, two failed, three failed now and then. The installer on GitHub's computers at each release since 10 December. Under Wine since | CUDA. `zinc`, and its commands in their sandbox |
+| macOS | | The installer on an M4, 10 December, and on GitHub's computers at each release. `zinc` with its commands in the sandbox on a real Mac, 24 December | The real model |
 
 ## Parts
 

@@ -1,6 +1,6 @@
 # 37 - HIP (AMD GPUs)
 
-**Not tested on AMD hardware.** There is no AMD GPU on the dev box. What was checked is below; the
+**Not tested on AMD hardware.** Nobody has run it on an AMD chip; AMD cards run through Vulkan. What was checked is below; the
 first real RDNA run may find problems.
 
 ## What it is
@@ -13,8 +13,9 @@ first real RDNA run may find problems.
   `src/gpu/hip/compat.h` (included as `zinc_hip_compat.h` when `ZINC_HIP` is defined) maps the
   CUDA-isms: `_sync` shuffles/ballot to the wave32 ones, a portable exact `__dp4a`, `__vsub4`.
 - Left out under HIP: tensor-core kernels (mma, ldmatrix, cp.async: `matvec_sm80.cu`, vision,
-  the `_tc` prefill GEMMs). CUDA graphs and virtual memory report unavailable; the engine runs
-  without them.
+  the `_tc` prefill GEMMs). Virtual memory reports unavailable; the engine runs without it.
+- Added on 14 December 2026, after the checks below, and run on nothing yet: the chips' own dot
+  product, graphs where the runtime has them, and matrix kernels for reading prompts on RDNA3 and 4.
 - Wave32 only (RDNA2/3/4: gfx103x, gfx11xx, gfx12xx). A wave64 part (CDNA, GCN) is refused at init.
 
 ## Enable
@@ -44,7 +45,6 @@ object loader); those are only compile-checked.
 
 ## Not done
 
-- Prefill kernels beyond the dp4a ones; WMMA (RDNA3/4) versions of the tensor-core paths.
-- Graphs (hipGraph) and virtual memory (hipMem*).
+- A run of what was added on 14 December. Virtual memory (hipMem*).
 - Speed: nothing was measured on AMD; no tuning (`zn tune`) for it.
 - A real card. First things to check there: `ZINC_HIP=1 zig build test-gpu`, then a small model.
