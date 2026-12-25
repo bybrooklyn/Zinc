@@ -2009,8 +2009,8 @@ const Pace = struct {
     at: i64 = 0,
 
     fn see(p: *Pace, tokens: usize, now: i64) void {
-        if (tokens > p.shown and p.shown > 0 and now - p.at < 1000) return;
-        if (tokens != p.shown) p.at = now;
+        if (tokens > p.shown and now - p.at < 1000) return; // (the first one too: "1 token" says nothing)
+        if (tokens != p.shown or tokens == 0) p.at = now;
         p.shown = tokens;
     }
 };
@@ -2179,6 +2179,9 @@ test "chat composer: another background turns the theme, and what the terminal c
 
 test "the shown tokens change once a second, and begin anew with the next exchange" {
     var p: Pace = .{};
+    p.see(0, 900); // (it waits for the first one)
+    p.see(1, 1000);
+    try std.testing.expectEqual(@as(usize, 0), p.shown);
     var was: usize = 0;
     var n: usize = 0;
     for (0..300) |i| { // ten seconds, 30 pictures in each
