@@ -8,7 +8,7 @@ What works, how it was checked, and what was not. Speeds and quality are in [ben
 |---|---|---|---|
 | Install | `install.sh` | `install.ps1` | `install.sh`, a preview. Intel Macs are refused |
 | NVIDIA | CUDA, GTX 10-series and newer | CUDA, not validated on a real PC yet | |
-| AMD, Intel | Vulkan. HIP for AMD with `ZINC_HIP=1`, not tried on a real card | Vulkan | |
+| AMD, Intel | Vulkan ([AMD](45-amd.md)). HIP for AMD with `ZINC_HIP=1`, not tried on a real card | Vulkan | |
 | Apple | | | Metal with `ZINC_GPU=metal`, experimental. The CPU without it |
 | `zinc`, files and pictures | yes | yes | yes |
 | `zinc`, commands | in a sandbox (bubblewrap) | off, for trial with `ZINC_WIN_COMMANDS=1` | in a sandbox (Seatbelt) |
@@ -26,7 +26,7 @@ From our own records (these pages, the git log, [benchmarks](benchmarks.md)) up 
 | | The real model ran | Tests or parts ran | No record of a run |
 |---|---|---|---|
 | CUDA | RTX 3070 Ti 8 GB, from 6 December. RTX 4070 Ti Super 16 GB, from 8 December. GTX 1080 8 GB on Linux, 11 December, 15 to 18.5 tok/s | The kernels for the GTX 10-series also run their tests on the 3070 Ti | Any other card. The kernels for the RTX 50 series (14 December) are only compiled |
-| Vulkan | Radeon 8060S (Ryzen AI Max+ 395), Windows 11, 12 to 15 December, by a contributor | RTX 3070 Ti: the whole suite on 8 December, and the GPU tests again before a merge. The Radeon in a Ryzen 9700X, Linux, 8 December | Intel. An AMD graphics card |
+| Vulkan | Radeon 8060S (Ryzen AI Max+ 395), Windows 11, 12 to 15 December, by a contributor | RTX 3070 Ti: the whole suite on 8 December, and the GPU tests again before a merge. The Radeon in a Ryzen 9700X, Linux, 8 December, and on 25 December the parts changed then. Lost and full cards on a made-up driver, 25 December | Intel. An AMD graphics card |
 | HIP | | RTX 3070 Ti through a stand-in for AMD's libraries, 8 December: 111 tests passed, 13 skipped. For three kinds of AMD chips the kernels were compiled | Any AMD chip. What was added on 14 December, on anything |
 | Metal | | M4 MacBook Air, 8 December: 36 of 36 kernels right. Attention, routing and the cache of experts have no Metal kernels yet, so the tiny model ran in single steps, slower than on the CPU | The real model. A Mac runs it on its processor |
 | AVX-512 | Ryzen 9700X, Ryzen 7800X3D | | Intel |

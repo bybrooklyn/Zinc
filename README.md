@@ -39,7 +39,7 @@ zn claude     # or codex, pi, hermes, opencode
 
 From source: [quickstart](docs/quickstart.md). Commands, flags and settings: [docs/16](docs/16-cli-and-config.md). What works on which system: [docs/27](docs/27-status.md).
 
-**Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD or Intel GPU with 8 GB, 30 GB of RAM, and 45 GB of disk. With 16 GB of RAM it reads part of the model from the SSD and is slower. Workspace file tools need Linux 5.6 or newer. CUDA on Windows is not validated yet. [macOS](docs/32-apple-silicon.md) is a preview.
+**Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD ([what to expect](docs/45-amd.md)) or Intel GPU with 8 GB, 30 GB of RAM, and 45 GB of disk. With 16 GB of RAM it reads part of the model from the SSD and is slower. Workspace file tools need Linux 5.6 or newer. CUDA on Windows is not validated yet. [macOS](docs/32-apple-silicon.md) is a preview.
 
 ## The coding agent
 
