@@ -10,6 +10,7 @@ const matvec = mat.matvec;
 const State = @import("state.zig").State;
 const Pool = @import("pool.zig").Pool;
 const math = @import("math.zig");
+const expv = @import("expv.zig");
 const sigmoid = math.sigmoid;
 const dot = math.dot;
 const axpy = math.axpy;
@@ -814,10 +815,9 @@ fn attendGroup(comptime R: type, kv: R, c: *const Config, sel: []const u32, n_to
     var inv: [16]f32 = undefined;
     for (0..cnt) |r| {
         var sum: f32 = 0.0;
-        for (w_all[(h0 + r) * n_vis ..][0..n_vis]) |*s| {
-            s.* = @exp(s.* - max_s[r]);
-            sum += s.*;
-        }
+        const w = w_all[(h0 + r) * n_vis ..][0..n_vis];
+        expv.expSub(w, max_s[r]);
+        for (w) |s| sum += s;
         inv[r] = 1.0 / sum;
         @memset(attn_out[(h0 + r) * hd ..][0..hd], 0.0);
     }
@@ -890,10 +890,8 @@ fn attendHead(comptime R: type, kv: R, c: *const Config, sel: []const u32, n_tok
             n += 1;
         }
         var sum: f32 = 0.0;
-        for (w) |*s| {
-            s.* = @exp(s.* - max_s);
-            sum += s.*;
-        }
+        expv.expSub(w, max_s);
+        for (w) |s| sum += s;
         const inv_sum = 1.0 / sum;
 
         const oh = attn_out[h * hd ..][0..hd];
