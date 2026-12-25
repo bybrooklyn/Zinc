@@ -67,6 +67,7 @@ pub const Screen = struct {
     th: *const theme.Theme = &.{},
     old: std.ArrayList(theme.Theme) = .empty, // those before: the text still has their tones
     max: usize = 6 << 20, // bytes kept
+    held: usize = 0, // and so many more, where one line has all of them
     style: std.ArrayList(u8) = .empty, // the colours that are on at the end of `b`
     owed: bool = false, // ... which the new line has not got yet
     top: ?usize = null, // the first row shown; null: the newest rows
@@ -96,7 +97,9 @@ pub const Screen = struct {
     /// More text, whole characters and sequences. What is for the terminal itself (a picture's
     /// data, the clipboard) goes into `past`.
     pub fn add(s: *Screen, t: []const u8, past: *std.ArrayList(u8)) !void {
-        s.from = if (s.b.items.len > 0 and s.b.items[s.b.items.len - 1] != '\n') s.rows.items[s.rows.items.len - 1].line else s.b.items.len;
+        const open_ = if (s.b.items.len > 0 and s.b.items[s.b.items.len - 1] != '\n') s.rows.getLastOrNull() else null;
+        const line = if (open_) |r| r.line else s.b.items.len;
+        s.from = line;
         var i: usize = 0;
         while (i < t.len) {
             const j = i;
@@ -135,8 +138,8 @@ pub const Screen = struct {
                 },
             }
         }
-        try s.wrap(s.from);
-        if (s.b.items.len > s.max) try s.shorten();
+        if (open_ != null and s.from == line) try s.wrapOn(open_.?) else try s.wrap(s.from);
+        if (s.b.items.len > s.max + s.held) try s.shorten();
     }
 
     fn noted(s: *Screen, t: []const u8) !void {
@@ -415,15 +418,29 @@ pub const Screen = struct {
         }
     }
 
+    /// The same after the last line grew: the rows before its last one stay. (A line can have
+    /// megabytes, and it comes word by word.)
+    fn wrapOn(s: *Screen, last: Row) !void {
+        s.rows.items.len -= 1;
+        const end = std.mem.indexOfScalarPos(u8, s.b.items, last.from, '\n') orelse s.b.items.len;
+        try s.wrapFrom(last.line, last.from, end);
+        if (end < s.b.items.len) try s.wrap(end + 1);
+    }
+
     fn wrapLine(s: *Screen, line: usize, end: usize) !void {
+        return s.wrapFrom(line, line, end);
+    }
+
+    /// The rows of a line from the one that begins at `from`.
+    fn wrapFrom(s: *Screen, line: usize, from: usize, end: usize) !void {
         const b = s.b.items;
         const f = Flow.of(b[line..end]);
         const hang = s.hangs(f);
         const last = if (f.most > 0) @min(f.most, edge(s.width)) else if (f.cut and s.width < 30) s.width else edge(s.width);
-        var start = line;
-        var i = line;
-        var w: usize = 0;
-        var lead = @max(hang, f.own); // no row ends before this column
+        var start = from;
+        var i = from;
+        var w: usize = if (from == line) 0 else hang;
+        var lead = if (from == line) @max(hang, f.own) else hang; // no row ends before this column
         var gap: ?[2]usize = null; // the last spaces in the row: it can end before them, and go on after them
         while (i < end) {
             if (b[i] == 0x1b) {
@@ -476,7 +493,11 @@ pub const Screen = struct {
 
     /// Too long: the oldest quarter goes.
     fn shorten(s: *Screen) !void {
-        const cut = (std.mem.indexOfScalarPos(u8, s.b.items, s.b.items.len - s.max / 4 * 3, '\n') orelse return) + 1;
+        s.held = 0;
+        const cut = (std.mem.indexOfScalarPos(u8, s.b.items, s.b.items.len - s.max / 4 * 3, '\n') orelse {
+            s.held = s.b.items.len + s.max / 4 - s.max; // (looked for again when it has grown as much)
+            return;
+        }) + 1;
         const n = for (s.rows.items, 0..) |r, i| {
             if (r.line >= cut) break i;
         } else s.rows.items.len;
@@ -583,6 +604,10 @@ pub const Screen = struct {
         var k: usize = r.line;
         var col: usize = 0;
         while (k < r.from) { // what stands before each row of the line: its bar and its tone
+            if (b[k] != 0x1b and col >= lead) { // (the rest is only passed over: it can be megabytes)
+                k = std.mem.indexOfScalarPos(u8, b[0..r.from], k, 0x1b) orelse r.from;
+                continue;
+            }
             const j = k + if (b[k] == 0x1b) seq(b[k..]) else text.next(b, k) - k;
             if (b[k] == 0x1b) try s.pass(b[k..j], col) else if (col < lead) {
                 const c = text.seqWidth(b[k..j]);
@@ -1090,4 +1115,8 @@ test "screen: a long chat keeps its newest part, and the rows shown stay" {
     try std.testing.expectEqualStrings("line 999", s.b.items[r.from..r.to]);
     const t = s.rows.items[s.top.?];
     try std.testing.expectEqualStrings("line 889", s.b.items[t.from..t.to]);
+}
+
+test {
+    _ = @import("screen_test.zig");
 }
