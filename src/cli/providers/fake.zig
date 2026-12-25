@@ -15,6 +15,8 @@ pub const Answer = struct {
     hang: bool = false, // after the body it stays silent
     stays: bool = false, // it answers every time
     mute: bool = false, // it hangs up without a word
+    leaves: bool = false, // it hangs up after it, and had promised to stay
+    late: bool = false, // the end of the transfer does not follow the last word
 };
 
 pub const Fake = struct {
@@ -27,7 +29,8 @@ pub const Fake = struct {
     th: ?std.Thread = null,
     quit: std.atomic.Value(bool) = .init(false),
     shut: bool = false, // it hangs up on everybody, as a line that breaks in a TLS handshake does
-    came: std.atomic.Value(usize) = .init(0), // to that one
+    came: std.atomic.Value(usize) = .init(0), // connections
+    keeps: bool = false, // a connection stays open for the next request
 
     pub const Seen = struct { head: []const u8, body: []const u8 };
 
@@ -56,15 +59,24 @@ pub const Fake = struct {
             const c = libc.accept(f.sock, null, null);
             if (c < 0) return;
             defer _ = libc.close(c);
-            if (f.shut) {
-                _ = f.came.fetchAdd(1, .acq_rel);
-                continue;
-            }
-            f.one(c) catch {};
+            _ = f.came.fetchAdd(1, .acq_rel);
+            if (f.shut) continue;
+            while ((f.one(c) catch false) and f.keeps and f.waits(c)) {}
         }
     }
 
-    fn one(f: *Fake, c: libc.fd_t) !void {
+    /// Until something comes; false: nothing does any more.
+    fn waits(f: *Fake, c: libc.fd_t) bool {
+        while (!f.quit.load(.acquire)) {
+            var p = [1]libc.pollfd{.{ .fd = c, .events = libc.POLL.IN, .revents = 0 }};
+            if (libc.poll(&p, 1, 20) > 0) return true;
+        }
+        return false;
+    }
+
+    /// True: another request may come over it.
+    fn one(f: *Fake, c: libc.fd_t) !bool {
+        if (f.keeps and !f.waits(c)) return false;
         var got: std.ArrayList(u8) = .empty;
         var b: [16384]u8 = undefined;
         const e = while (true) {
@@ -74,7 +86,7 @@ pub const Fake = struct {
                 if (got.items.len >= e + 4 + len) break e;
             }
             const n = libc.read(c, &b, b.len);
-            if (n <= 0) return;
+            if (n <= 0) return false;
             try got.appendSlice(f.a, b[0..@intCast(n)]);
         };
         const head = got.items[0..e];
@@ -85,24 +97,25 @@ pub const Fake = struct {
         for (f.answers, 0..) |*x, i| {
             if ((f.used[i] and !x.stays) or !std.mem.endsWith(u8, std.mem.sliceTo(path, '?'), x.path)) continue;
             f.used[i] = true;
-            if (x.mute) return;
-            const h = try std.fmt.allocPrint(f.a, "HTTP/1.1 {s}\r\n{s}Content-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ x.status, x.extra, x.kind, x.body.len + @as(usize, if (x.cut or x.hang) 1000 else 0) });
+            if (x.mute) return false;
+            const h = try std.fmt.allocPrint(f.a, "HTTP/1.1 {s}\r\n{s}Content-Type: {s}\r\nContent-Length: {d}\r\n{s}\r\n", .{ x.status, x.extra, x.kind, x.body.len + @as(usize, if (x.cut or x.hang or x.late) 1000 else 0), if (f.keeps) "" else "Connection: close\r\n" });
             _ = libc.write(c, h.ptr, h.len);
             var k: usize = 0;
             while (k < x.body.len) {
                 const n = if (x.pieces == 0) x.body.len else @min(x.pieces, x.body.len - k);
-                if (libc.write(c, x.body[k..].ptr, n) < 0) return;
+                if (libc.write(c, x.body[k..].ptr, n) < 0) return false;
                 k += n;
                 if (x.pieces > 0) nap(1);
             }
-            while (x.hang and !f.quit.load(.acquire)) {
+            while ((x.hang or x.late) and !f.quit.load(.acquire)) {
                 var p = [1]libc.pollfd{.{ .fd = c, .events = libc.POLL.IN, .revents = 0 }};
-                if (libc.poll(&p, 1, 20) > 0) return; // the other side gave up
+                if (libc.poll(&p, 1, 20) > 0) return false; // the other side gave up
             }
-            return;
+            return !x.cut and !x.leaves;
         }
         const no = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         _ = libc.write(c, no, no.len);
+        return false;
     }
 };
 
