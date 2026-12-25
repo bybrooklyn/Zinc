@@ -5,6 +5,7 @@
 const std = @import("std");
 const xtier = @import("xtier.zig");
 const xfreq = @import("xfreq.zig");
+const xpaged = @import("xpaged.zig");
 const os = @import("../sys/os.zig");
 const Tiers = xtier.Tiers;
 
@@ -33,6 +34,29 @@ pub fn start(t: *Tiers) void {
         } else |_| {}
     }
     adopt(t, long);
+    // in the tier at once, and in memory while the user is still typing
+    const p = t.paged.?;
+    xpaged.tick(t, p, true);
+    const a = t.ahead orelse return;
+    a.fillFrom(a.gpa.dupe(u32, hottest(t, long) orelse return) catch return);
+}
+
+/// The tier's experts, the most used first (the caller frees nothing: valid until the next call).
+fn hottest(t: *const Tiers, long: []const f32) ?[]const u32 {
+    const S = struct {
+        var buf: [16384]u32 = undefined;
+        fn more(l: []const f32, x: u32, y: u32) bool {
+            return l[x] > l[y];
+        }
+    };
+    if (long.len > S.buf.len) return null;
+    var n: usize = 0;
+    for (t.hot, 0..) |*h, i| if (@atomicLoad(bool, h, .monotonic)) {
+        S.buf[n] = @intCast(i);
+        n += 1;
+    };
+    std.mem.sort(u32, S.buf[0..n], long, S.more);
+    return S.buf[0..n];
 }
 
 /// t.long = long (t's from now on), and the tier's scores from it: as much as 32 tokens' uses, so
@@ -103,7 +127,6 @@ test "kept counts: what written tokens used fills the tier of the next start, a 
     const testing = std.testing;
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const Fix = @import("xtier_round_test.zig").Fix;
-    const xpaged = @import("xpaged.zig");
     var saved: []u8 = undefined;
     defer testing.allocator.free(saved);
     for (0..2) |round| {
