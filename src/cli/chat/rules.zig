@@ -601,7 +601,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
         if (how != .run and c.seen == null) _ = try args(c, w[1..], .other);
         return v.worse(try args(c, w[1..], if (in("find fd fdfind", n) and how == .run) .list else .read)).worse(how); // (find -exec asks in reader)
     }
-    if (in(lists, n)) return v.worse(try args(c, w[1..], .list)).worse(if (eql(u8, n, "tree") and anyFlag(w, "-o", "--output")) .judge else .run);
+    if (in(lists, n)) return v.worse(try args(c, w[1..], if (lines(w, n)) .read else .list)).worse(if ((eql(u8, n, "tree") and anyFlag(w, "-oR", "--output")) or (eql(u8, n, "file") and anyFlag(w, "-C", "--compile"))) .judge else .run);
     if (eql(u8, n, "set")) {
         if (w.len == 1) return .{ .ask = "It prints every variable, logins too." };
         for (w[1..]) |x| if (!in("pipefail", x.text) and (x.text.len < 2 or (x.text[0] != '-' and x.text[0] != '+') or std.mem.indexOfNone(u8, x.text[1..], "euxo") != null)) return c.dim(); // -a sends each variable to the programs
@@ -903,6 +903,18 @@ fn exported(w: []const Word, v_in: Verdict) Verdict {
     return if (any) v else .{ .ask = "It prints every variable, logins too." };
 }
 
+/// Whether one that only tells of files prints the lines of one, too: `file -f x` and `du
+/// --files0-from=x` say of each line that there is no such file.
+fn lines(w: []const Word, n: []const u8) bool {
+    for (w[1..]) |x| {
+        const t = x.text;
+        if (eql(u8, n, "file") and (short(t, "fm") or long(t, "--files-from") or long(t, "--magic-file"))) return true;
+        if (eql(u8, n, "du") and long(t, "--files0-from")) return true;
+        if (eql(u8, n, "tree") and in("--fromfile --fromtabfile --gitfile --infofile", std.mem.sliceTo(t, '='))) return true;
+    }
+    return false;
+}
+
 /// The readers with an option that writes or starts something.
 fn reader(w: []const Word, n: []const u8) Verdict {
     const starts: Verdict = .judge;
@@ -914,7 +926,7 @@ fn reader(w: []const Word, n: []const u8) Verdict {
         if (x.glob and std.mem.indexOfScalar(u8, "*?[", t[0]) != null) return .judge; // a file's name can be an option
         if (eql(u8, n, "rg")) if (long(t, "--pre") or long(t, "--hostname-bin")) return starts;
         if (eql(u8, n, "rg")) if (short(t, "u.") or long(t, "--hidden") or long(t, "--no-ignore")) return .judge;
-        if (eql(u8, n, "find")) if (in("-exec -execdir -ok -okdir -delete -fprint -fprint0 -fprintf -fls", t)) return starts;
+        if (eql(u8, n, "find")) if (in("-exec -execdir -ok -okdir -delete -fprint -fprint0 -fprintf -fls -files0-from", t)) return starts;
         if (in("fd fdfind", n)) if (short(t, "xX") or long(t, "--exec") or long(t, "--exec-batch")) return starts;
         if (eql(u8, n, "sort")) if (long(t, "--compress-program") or long(t, "--output") or short(t, "o")) return starts;
         if (eql(u8, n, "date")) if (t[0] != '+' and !in("-u -R -I --utc", t)) return .judge;
