@@ -434,7 +434,8 @@ pub const Screen = struct {
             const c = text.seqWidth(b[i..j]);
             const space = b[i] == ' ' and !f.cut;
             if (space and w >= lead) {
-                gap = .{ if (gap) |g| (if (g[1] == i) g[0] else i) else i, j };
+                const first = if (gap) |g| (if (g[1] == i) g[0] else i) else i; // (apart: `gap = .{...gap...}` reads what it has begun to write)
+                gap = .{ first, j };
             } else if (c == 2 and !f.cut and w > lead) gap = .{ i, i }; // (日本語 has no spaces)
             if (!space and w + c > last and w > lead) {
                 const g = gap orelse .{ i, i };
