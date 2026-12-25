@@ -741,6 +741,7 @@ pub const Ctx = struct {
         var w: prompt.With = .{ .run = k.runs(), .why = if (k.cache != null) "This run was started with --allowed-tools, and run_command is not among them" else k.no_run, .place = if (k.ground) |g| try g.about(x.arena, k.home, k.runs()) else null, .user = k.user, .far = true, .day = if (known) .{ .weekday = @intCast(tm.wday), .day = @intCast(tm.mday), .month = @intCast(tm.mon), .year = @intCast(tm.year + 1900) } else null };
         c.coder_far = try prompt.system(x.arena, w);
         w.far = false;
+        c.coder_here = try prompt.place(x.arena, w);
         c.useProject(k, try prompt.system(x.arena, w));
     }
 
