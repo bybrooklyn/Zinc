@@ -745,16 +745,22 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   one that went or changed are shown to it as well. In a file that it sees for the first time only errors
   that have to do with the change count as new.
 - A change waits 1.5 s for it, half a second while it still reads the project, and not at all after it took
-  longer than that. What comes later stands under the next result. Of several changes in one reply only the
+  longer than that. rust-analyzer's own look takes some 140 ms; what the compiler that it runs finds beyond
+  that (who borrows what) may take longer. What comes later stands under the next result. Of several changes in one reply only the
   state after the last one counts.
 - It runs in `run_command`'s sandbox (shell.zig), started like a command, with two named pipes to talk over:
   no network, no logins, and the project read-only. rust-analyzer builds into the sandbox's own cache, and
   clangd keeps its index in memory. A change that the server wants to make itself is refused. In Manual one
   that runs the project's code (Rust's build scripts) starts only when it is allowed for good; while planning
   none does, nor for a subagent.
-- Memory: each has a limit (rust-analyzer 4 GB, clangd 3 GB), and none starts when less than it needs is free
-  beside the model and 2 GB for other programs. The model's file pages count as taken: Linux calls them free,
-  but the model would read them from the drive again. The step says so once.
+- Memory: none starts when less than it needs is free beside the model and 2 GB for other programs, and each
+  has a limit, twice what it should need. The model's file pages count as taken: Linux calls them free, but the
+  model would read them from the drive again (reading 256 KB pieces of a mapped file fell from 130,000 to 18,600
+  a second at the moment when rust-analyzer had taken the last free memory). Measured: clangd 320 to 380 MB on a
+  small C++ project; rust-analyzer 600 MB on a crate alone, 880 MB with 40 others below it, 2.7 GB with 300,
+  and its first `cargo check` some 900 MB more. So for Rust it reckons with 600 MB and 8 for each crate in
+  Cargo.lock, and starts without the compiler when that does not fit too: then it finds no borrowing errors.
+  The step says once why one did not start. (On a Mac nothing enforces the limit.)
 - One per language and root (the outermost folder with a `Cargo.toml`, `compile_commands.json`, ...), three at
   the most. It ends after ten minutes without a change and with the chat. One that falls over is started once
   more, one that ran out of memory is not.
