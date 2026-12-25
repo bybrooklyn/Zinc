@@ -20,7 +20,7 @@ pub fn list(s: *Jobs, a: std.mem.Allocator, out: *std.ArrayList(Item), after: ?u
         try out.append(a, .{
             .key = .{ .job = true, .id = j.id },
             .name = try std.fmt.allocPrint(a, "job {d}", .{j.id}),
-            .what = if (old) how else try std.mem.concat(a, u8, &.{ "runs ", j.name }),
+            .what = if (old) how else try std.mem.concat(a, u8, &.{ "runs ", @import("does.zig").command(j.name) }),
             .ms = j.ms(),
             .is = if (!old) .works else if (std.mem.eql(u8, how, "done")) .done else .failed,
         });
