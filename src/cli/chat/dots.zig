@@ -28,9 +28,20 @@ pub const Kind = enum {
     more, // covered by any yes: directly in ~, or in ~/.config
 };
 
-pub fn kindOf(home: []const u8, path: []const u8) Kind {
-    if (home.len == 0 or !places.within(path, home) or path.len < home.len + 3) return .no;
+/// What stands behind `home` in `path`, with / between the names on every system.
+fn below(home: []const u8, path: []const u8, b: *[2048]u8) ?[]const u8 {
+    if (home.len == 0 or !places.within(path, home) or path.len <= home.len + 1) return null;
     const rel = path[home.len + 1 ..];
+    if (@import("builtin").os.tag != .windows) return rel;
+    if (rel.len > b.len) return null;
+    for (rel, b[0..rel.len]) |c, *o| o.* = if (c == '\\') '/' else c;
+    return b[0..rel.len];
+}
+
+pub fn kindOf(home: []const u8, path: []const u8) Kind {
+    var b: [2048]u8 = undefined;
+    const rel = below(home, path, &b) orelse return .no;
+    if (rel.len < 2) return .no;
     if (rel[0] != '.') return .no;
     for (never) |n| if (std.ascii.startsWithIgnoreCase(rel, n) and (rel.len == n.len or rel[n.len] == '/')) return .no;
     if (std.mem.indexOfScalar(u8, rel, '/') == null) return .more;
@@ -46,8 +57,8 @@ pub const Own = enum {
 };
 
 pub fn own(home: []const u8, path: []const u8) Own {
-    if (home.len == 0 or !places.within(path, home) or path.len <= home.len + 1) return .no;
-    const rel = path[home.len + 1 ..];
+    var b: [2048]u8 = undefined;
+    const rel = below(home, path, &b) orelse return .no;
     var it = std.mem.tokenizeScalar(u8, rel, '/');
     const top = it.next() orelse return .no;
     for ([_][]const u8{ ".zinc", ".q4z", ".claude" }) |d| {

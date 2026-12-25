@@ -79,7 +79,7 @@ fn exists(a: Allocator, at: *const places.Places, word: []const u8) !?Found {
     if (f.line == 0 and std.mem.indexOfAny(u8, f.shown, "./") == null and !std.ascii.isUpper(f.shown[0])) return null;
     for ([_][]const u8{ f.shown, if (std.mem.startsWith(u8, f.shown, "a/") or std.mem.startsWith(u8, f.shown, "b/")) f.shown[2..] else "" }) |p| {
         if (p.len == 0) continue;
-        const full = if (p[0] == '~' and p.len > 1 and p[1] == '/') try std.mem.concat(a, u8, &.{ at.home, p[1..] }) else p;
+        const full = if (p[0] == '~' and p.len > 1 and std.fs.path.isSep(p[1])) try std.mem.concat(a, u8, &.{ at.home, p[1..] }) else p;
         const real = try at.real(a, at.root, full) orelse continue;
         const st = std.Io.Dir.cwd().statFile(at.io, real, .{}) catch continue;
         if (st.kind != .file and (st.kind != .directory or f.line > 0)) continue;

@@ -27,6 +27,16 @@ pub fn homeDir() []const u8 {
     return "/nonexistent-home";
 }
 
+/// The user's own folder, where their projects, ~/.claude and the like are. On Windows `home`, the
+/// one that Zinc's data goes to, is another (%LOCALAPPDATA%).
+pub fn userHome(home: []const u8) []const u8 {
+    if (@import("builtin").os.tag != .windows) return home;
+    const libc = @import("sys/pc.zig").c;
+    if (!std.mem.eql(u8, home, homeDir())) return home; // (a test's)
+    const h = std.mem.span(libc.getenv("USERPROFILE") orelse return home);
+    return if (h.len > 0) h else home;
+}
+
 /// A switch variable: set, not empty and not "0" (`ZINC_SERIAL=0` is off).
 pub fn envOn(name: [*:0]const u8) bool {
     return onValue(if (@import("sys/pc.zig").c.getenv(name)) |v| std.mem.span(v) else null);
@@ -122,3 +132,10 @@ pub const Config = struct {
     deterministic: bool = false,
     chunk_tokens: u32 = 16_384,
 };
+
+test "config: the user's own folder, and on Windows not the one with Zinc's data" {
+    try std.testing.expectEqualStrings("/somewhere/else", userHome("/somewhere/else"));
+    if (@import("builtin").os.tag != .windows) return std.testing.expectEqualStrings(homeDir(), userHome(homeDir()));
+    const h = @import("sys/pc.zig").c.getenv("USERPROFILE") orelse return error.SkipZigTest;
+    try std.testing.expectEqualStrings(std.mem.span(h), userHome(homeDir()));
+}

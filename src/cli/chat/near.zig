@@ -53,7 +53,7 @@ pub fn look(a: Allocator, io: std.Io, root: []const u8, home: []const u8) !Stand
     }
     const what: []const u8 = if (!coder.isProject(root, home))
         (if (std.mem.eql(u8, std.mem.trimEnd(u8, root, "/\\"), std.mem.trimEnd(u8, home, "/\\"))) "your home folder" else "a folder above your home")
-    else if (has(&tops, root)) "a folder of the system" else for (systems) |s| {
+    else if (has(&tops, root) or places.ofSystem(root)) "a folder of the system" else for (systems) |s| {
         if (places.within(root, s) and !there(io, root, ".git")) break "a folder of the system";
     } else "";
     if (what.len == 0) {
@@ -83,7 +83,7 @@ pub fn projectOf(a: Allocator, io: std.Io, dir: []const u8, ground: []const u8, 
 }
 
 fn fits(d: []const u8, ground: []const u8, home: []const u8) bool {
-    if (!coder.isProject(d, home) or places.within(ground, d) or has(&tops, d)) return false;
+    if (!coder.isProject(d, home) or places.within(ground, d) or has(&tops, d) or places.ofSystem(d)) return false;
     for (systems) |s| if (places.within(d, s)) return false;
     return true;
 }

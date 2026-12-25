@@ -5,6 +5,7 @@
 const std = @import("std");
 const linux = if (@import("builtin").os.tag == .macos) @import("../sys/mac_linux.zig") else std.os.linux;
 /// Where a command's changes can be seen.
+const dos = @import("builtin").os.tag == .windows;
 pub const works = @import("builtin").os.tag == .linux or @import("builtin").os.tag == .macos;
 const Index = @import("git_index.zig");
 const Rules = @import("ignore.zig").Rules;
@@ -92,7 +93,8 @@ pub const Repo = struct {
             else |_| {}
             const conf = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ shared, "config" }), a, .limited(1 << 20)) catch "";
             const sha256 = if (std.ascii.findIgnoreCase(conf, "objectformat")) |i| std.ascii.findIgnoreCase(std.mem.sliceTo(conf[i..], '\n'), "sha256") != null else false;
-            const prefix = if (top.len == root.len) "" else try std.mem.concat(a, u8, &.{ std.mem.trimStart(u8, root[top.len..], "/"), "/" });
+            const prefix = if (top.len == root.len) "" else try std.mem.concat(a, u8, &.{ std.mem.trimStart(u8, root[top.len..], if (dos) "/\\" else "/"), "/" });
+            if (dos) std.mem.replaceScalar(u8, @constCast(prefix), '\\', '/'); // (git's names have it so)
             return .{ .dir = dir, .shared = shared, .prefix = prefix, .top = top, .hash = if (sha256) 32 else 20 };
         }
     }

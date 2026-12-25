@@ -16,6 +16,7 @@ const undo_apply = @import("undo_apply.zig");
 const Allocator = std.mem.Allocator;
 pub const Result = tool.Result;
 
+const win = @import("builtin").os.tag == .windows;
 const max_file = 16 << 20;
 pub const max_lines = 2000;
 pub const max_bytes = 48 << 10;
@@ -93,7 +94,7 @@ pub const Project = struct {
     fn inside(p: *const Project, a: Allocator, in: []const u8) ![]const u8 {
         var rel = std.mem.trim(u8, in, " \t\r\n");
         if (std.fs.path.isAbsolute(rel)) {
-            if (!std.mem.startsWith(u8, rel, p.root) or rel.len <= p.root.len or !std.fs.path.isSep(rel[p.root.len])) return error.BadPath;
+            if (!p.holds(rel) or rel.len == p.root.len) return error.BadPath;
             rel = rel[p.root.len + 1 ..];
         }
         return files.cleanPath(a, rel);
@@ -101,6 +102,7 @@ pub const Project = struct {
 
     /// Whether a real path is the project's folder or in it.
     fn holds(p: *const Project, real: []const u8) bool {
+        if (win) return @import("../cli/chat/places_win.zig").within(real, p.root); // (models write C:/x, in any case)
         return std.mem.startsWith(u8, real, p.root) and (real.len == p.root.len or std.fs.path.isSep(real[p.root.len]));
     }
 
@@ -176,7 +178,7 @@ pub const Project = struct {
     /// `rel` without the links in it, also one that leads to nothing yet: the file is written
     /// there, and a command's changes are found under that name.
     fn plain(p: *const Project, a: Allocator, rel_: []const u8) ![]const u8 {
-        if (@import("builtin").os.tag == .windows) return rel_;
+        if (win) return rel_;
         var rel = rel_;
         var b: [std.fs.max_path_bytes]u8 = undefined;
         for (0..16) |_| {
@@ -252,8 +254,8 @@ pub const Project = struct {
 
     /// `offset` 0: no lines were asked for.
     pub fn read(p: *Project, a: Allocator, path: []const u8, offset: usize, limit: usize) !Result {
-        const bare = std.mem.trimEnd(u8, path, "/");
-        if (std.mem.eql(u8, bare, ".") or std.mem.eql(u8, bare, p.root)) return p.list(a, ".");
+        const bare = std.mem.trimEnd(u8, path, if (win) "/\\" else "/");
+        if (std.mem.eql(u8, bare, ".") or std.mem.eql(u8, bare, p.root) or (win and bare.len == p.root.len and p.holds(bare))) return p.list(a, ".");
         const rel = p.inside(a, bare) catch |e| return refuse(a, path, e);
         const pic = picture.named(rel);
         const text = p.loadMax(a, rel, if (pic) picture.max_file else max_file) catch |e| return switch (e) {
@@ -522,7 +524,7 @@ fn refuse(a: Allocator, path: []const u8, e: anyerror) !Result {
         error.FileNotFound => fail(a, "{s}: no such file.", .{path}),
         error.IsDir, error.NotAFile => fail(a, "{s} is not a file.", .{path}),
         error.BadPath, error.AccessDenied => fail(a, "{s}: outside the project, or not allowed.", .{path}),
-        error.TooLarge => fail(a, "{s} is larger than 16 MB, too much for the file tools. Use a command on it: grep, tail, or sed -n '100,200p'.", .{path}),
+        error.TooLarge => fail(a, "{s} is larger than 16 MB, too much for the file tools. Use a command on it: {s}.", .{ path, if (win) "Select-String, or Get-Content with -Tail" else "grep, tail, or sed -n '100,200p'" }),
         error.NotDir => fail(a, "{s}: a part of this path is a file, not a folder.", .{path}),
         error.SymLinkLoop => fail(a, "{s} is a link that leads in a circle.", .{path}),
         error.NoSpaceLeft, error.DiskQuota => fail(a, "{s}: the drive is full. Nothing was changed.", .{path}),

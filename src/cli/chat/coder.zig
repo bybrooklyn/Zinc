@@ -536,7 +536,8 @@ pub const Coder = struct {
     /// A file of the project; of the sandbox's /tmp; or an ordinary one elsewhere, as `cat`
     /// outside the sandbox may (rules.zig).
     fn readFile(c: *Coder, a: Allocator, path: []const u8, offset: usize, lines: usize) !Result {
-        const t = std.mem.trim(u8, path, " \t\r\n");
+        const said = std.mem.trim(u8, path, " \t\r\n");
+        const t = if (win) try std.mem.replaceOwned(u8, a, said, "\\", "/") else said;
         const p = if (std.mem.trimEnd(u8, t, "/").len > 0) std.mem.trimEnd(u8, t, "/") else if (t.len > 0) "/" else return bad(a, "read_file", "path is missing");
         const out = c.bare() or places.within(p, "/tmp") or std.mem.startsWith(u8, p, "~/") or std.mem.startsWith(u8, p, "..") or (std.fs.path.isAbsolute(p) and !places.within(p, c.project.root));
         if (!out or (c.fenced and !places.within(p, "/tmp"))) return c.project.read(a, path, offset, lines);
@@ -561,7 +562,7 @@ pub const Coder = struct {
         }
         // (on a ground by its own project: a file has to be read before it may be written over)
         const own = c.bare() and !std.mem.eql(u8, rel, ".") and places.within(dir, c.project.root) and !places.within(p, "/tmp");
-        if (own) rel = std.mem.trimStart(u8, try std.fs.path.join(a, &.{ dir[c.project.root.len..], rel }), "/");
+        if (own) rel = std.mem.trimStart(u8, try std.fs.path.join(a, &.{ dir[c.project.root.len..], rel }), if (win) "/\\" else "/");
         var other: Project = undefined;
         if (!own) other = Project.open(c.project.gpa, c.project.io, dir) catch return bad(a, p, "there is no such file");
         defer if (own) {

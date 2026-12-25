@@ -689,7 +689,7 @@ pub const Ctx = struct {
         c.own_always = std.mem.eql(u8, s.chat.own, "always");
         if (!x.one_shot and std.mem.eql(u8, s.chat.thinking, "all")) c.disp.show_thinking = true;
         if (std.mem.eql(u8, s.chat.thinking, "line")) c.disp.rows_shown = 0;
-        c.skills = skills_zig.find(x.arena, x.io, x.home, x.o.cwd orelse ".") catch .{};
+        c.skills = skills_zig.find(x.arena, x.io, config.userHome(x.home), x.o.cwd orelse ".") catch .{};
         // saved with the server's conversations (not plain one-shot replies)
         if (!x.one_shot or x.o.resume_id != null or x.o.go_on or (x.o.via_dash_p and b == .remote)) if (x.arena.create(Store)) |st| {
             st.* = .{ .io = x.io, .dir = Store.defaultDir(x.arena, x.io, x.home) catch return c, .sync = false };
@@ -709,18 +709,18 @@ pub const Ctx = struct {
     pub fn openProject(x: Ctx, k: *coder_zig.Coder) !bool {
         if (!headless_zig.useSavedTools(x.io, x.home) and !(x.o.via_dash_p and x.o.allowed_tools != null)) return false;
         k.* = .{ .project = Project.onHeap(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
-        k.home = std.Io.Dir.cwd().realPathFileAlloc(x.io, x.home, x.arena) catch x.home;
+        k.home = std.Io.Dir.cwd().realPathFileAlloc(x.io, config.userHome(x.home), x.arena) catch config.userHome(x.home);
         const stand = if (x.grounds) try @import("chat/near.zig").look(x.arena, x.io, k.project.root, k.home) else @import("chat/near.zig").Stand{ .ground = false };
         if (stand.ground) {
             k.ground = try x.arena.create(@import("chat/ground.zig").Ground);
             k.ground.?.* = .init(x.gpa, k.project.root, stand);
         }
-        if (stand.ground or coder_zig.isProject(k.project.root, x.home)) {
+        if (stand.ground or coder_zig.isProject(k.project.root, config.userHome(x.home))) {
             if (!stand.ground) @import("../tools/on_path.zig").guard(k.project.root);
             if (!stand.ground) k.held = @import("../tools/held.zig").Held.from(x.io, k.project.dir, k.project.root); // a chat in a folder above can put a link in its place
             const undo = &k.project.undo;
             undo.base = try std.fmt.allocPrint(x.arena, "{s}/{s}/undo", .{ x.home, config.dataDirName(x.io, x.home) });
-            undo.home = x.home;
+            undo.home = config.userHome(x.home);
             @import("../tools/undo.zig").sweep(x.gpa, x.io, undo.base, Store.defaultDir(x.arena, x.io, x.home) catch "", std.Io.Clock.real.now(x.io).nanoseconds) catch {};
             k.allow_file = try std.fmt.allocPrint(x.arena, "{s}/{s}/allowed.json", .{ x.home, config.dataDirName(x.io, x.home) });
             // commands only in the sandbox; their HOME (build caches) is kept beside zn's own data
@@ -757,7 +757,7 @@ pub const Ctx = struct {
 
     /// The user's hooks, and the project's they allowed, for a chat in this folder.
     fn findHooks(x: Ctx, c: *repl.Chat, k: *coder_zig.Coder) !void {
-        c.hooks = @import("chat/hooks.zig").find(x.arena, x.io, x.home, k.project.root, k.allow_file, try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) })) catch .{};
+        c.hooks = @import("chat/hooks.zig").find(x.arena, x.io, config.userHome(x.home), k.project.root, k.allow_file, try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) })) catch .{};
         k.hooks = &c.hooks;
     }
 
@@ -778,7 +778,7 @@ pub const Ctx = struct {
             _ = libc.getcwd(&buf, buf.len) orelse return;
             break :blk try x.arena.dupe(u8, std.mem.sliceTo(&buf, 0));
         };
-        const got = try instructions_zig.load(x.arena, x.io, x.home, cwd);
+        const got = try instructions_zig.load(x.arena, x.io, config.userHome(x.home), cwd);
         c.instructions = .{ .labels = got.labels, .text = got.text };
         // a server cannot tell repo files from the user's own system text: say so
         if (c.eng == .remote) c.eng.remote.project_instructions = instructions_zig.fromProject(got.labels) or c.skills.fromProject();
@@ -978,7 +978,7 @@ fn remoteHeadless(x: Ctx, t: running.Target) !u8 {
             _ = libc.getcwd(&buf, buf.len) orelse break :blk x.home;
             break :blk try a.dupe(u8, std.mem.sliceTo(&buf, 0));
         };
-        const got = try instructions_zig.load(a, io, x.home, cwd);
+        const got = try instructions_zig.load(a, io, config.userHome(x.home), cwd);
         instructions = got.text;
         from_project = instructions_zig.fromProject(got.labels);
     }
