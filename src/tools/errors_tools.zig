@@ -115,7 +115,9 @@ fn testAt(a: Allocator, lines: Lines, i: usize, l: []const u8, next: []const u8,
     } else if (begins(l, "FAIL  ") and has(l, " > ")) { // vitest
         b.msg = l[6..];
         while (b.end < lines.len and !begins(lines[b.end], "⎯") and !begins(std.mem.trimStart(u8, lines[b.end], " "), "FAIL  ")) b.end += 1;
-    } else for ([_][]const u8{ "✖ ", "● ", "✕ ", "× " }) |m| if (begins(l, m)) { // node, jest, mocha
+    } else if (for ([_][]const u8{ "✖ ", "● ", "✕ ", "× " }) |m| {
+        if (begins(l, m)) break m;
+    } else null) |m| { // node, jest, mocha
         b.msg = l[m.len..];
         if (std.mem.eql(u8, b.msg, "failing tests:") or (std.ascii.isDigit(b.msg[0]) and has(b.msg, " problem"))) return null;
         if (std.mem.lastIndexOf(u8, b.msg, " (")) |k| if (std.mem.endsWith(u8, b.msg, "ms)")) {
@@ -126,7 +128,6 @@ fn testAt(a: Allocator, lines: Lines, i: usize, l: []const u8, next: []const u8,
             if (x.len > 0 and indent(x) <= in) break;
             if (begins(std.mem.trimStart(u8, x, " "), m)) break; // one in the suite of this name
         }
-        break;
     } else return null;
     b.msg = try a.dupe(u8, b.msg);
     while (b.end > i + 1 and lines[b.end - 1].len == 0) b.end -= 1;
