@@ -185,3 +185,30 @@ test "restoreTerm puts back the settings from before raw mode" {
     try std.testing.expect(after.lflag.ECHO and after.lflag.ICANON and after.lflag.ISIG);
     sd.restoreTerm(); // a second call is a no-op
 }
+
+test "a forced exit does not wait for a terminal that takes nothing any more" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no fork
+    const p = Pty.open() orelse return error.SkipZigTest;
+    defer p.close();
+    const saved = try sd.tcget(p.s);
+    const pid = c.fork();
+    if (pid == 0) {
+        _ = c.dup2(p.s, 2);
+        const flags = c.fcntl(p.s, c.F.GETFL);
+        _ = c.fcntl(p.s, c.F.SETFL, flags | @as(c_int, @bitCast(c.O{ .NONBLOCK = true })));
+        const junk: [4096]u8 = @splat('x');
+        while (c.write(p.s, &junk, junk.len) > 0) {} // nobody reads it
+        _ = c.fcntl(p.s, c.F.SETFL, flags);
+        sd.watchdog_ms = 100;
+        sd.trackTerm(p.s, saved);
+        sd.term_end = "LEFT";
+        sd.spawnWatchdog() catch c._exit(2);
+        sd.install() catch c._exit(2);
+        _ = c.kill(c.getpid(), .TERM);
+        _ = c.write(p.s, &junk, junk.len); // as the chat does when it draws
+        sleepMs(5000);
+        c._exit(7);
+    }
+    try std.testing.expect(pid > 0);
+    try std.testing.expectEqual(@as(?u8, sd.forced_code), waitExit(pid, 4000));
+}
