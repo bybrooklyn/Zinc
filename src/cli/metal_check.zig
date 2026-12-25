@@ -261,6 +261,31 @@ fn q8s(c: *Ctx) !void {
     try c.poison(dyn, N * R * 4);
     try c.run("mm_q8g", .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dxn, dyn, @as(u32, R), @as(u32, C), @as(u32, N), @as(u32, 6) });
     try c.report("mm_q8g", wn, try c.down(f32, dyn, N * R), 1e-4);
+    // the same on simdgroup matrices, rounded to half: a whole tile and one over both edges
+    {
+        const T = 70;
+        const xt = try c.randf(T * C);
+        const wt = try c.a.alloc(f32, T * R);
+        for (0..T) |t| for (0..R) |r| {
+            var s: f32 = 0;
+            for (0..C) |k| s += wf[r * C + k] * xt[t * C + k];
+            wt[t * R + r] = s;
+        };
+        const dxt = try up(f32, xt);
+        const dyt = try B.alloc(T * R * 4);
+        try c.poison(dyt, T * R * 4);
+        try c.run("mm_q8h", .{ (T + 63) / 64, (R + 63) / 64, 1 }, .{ 128, 1, 1 }, 0, .{ dw, dxt, dyt, @as(u32, R), @as(u32, C), @as(u32, T) });
+        // (against the sum's own size a value near zero may be far off: the largest one is the measure)
+        const got = try c.down(f32, dyt, T * R);
+        var top: f32 = 0;
+        for (wt) |v| top = @max(top, @abs(v));
+        for (wt, got) |*v, *g| {
+            v.* = 1 + v.* / top;
+            g.* = 1 + g.* / top;
+        }
+        try c.report("mm_q8h", wt, got, 2e-3);
+        for ([_]hal.DevPtr{ dxt, dyt }) |d| B.free(d);
+    }
     // int8 activations: quantize on the GPU, then int8 x int8
     const dq = try B.alloc(C);
     const ds = try B.alloc(C / 64 * 4);
