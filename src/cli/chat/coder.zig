@@ -815,7 +815,9 @@ pub const Coder = struct {
         if (!reads) {
             if (ran) |r| (if (!known) try takeback.elsewhere(a, cmd, outside, r, &stays)) else |_| {}
             if (dotted) |d| try d.end(&c.ground.?.house(c).undo, a);
-            if (watch) |w| undo_watch.end(&c.project.undo, w, stays.items) catch |e| {
+            // (Esc does not end this one: what was stopped may be what /undo is wanted for)
+            looks = .{ .sink = sink, .t0 = @import("term.zig").nowMs(), .after = true };
+            if (watch) |w| undo_watch.endUntil(&c.project.undo, w, stays.items, .{ .ctx = &looks, .f = Looks.stop }) catch |e| {
                 if (e == error.OutOfMemory) return e;
                 try c.project.undo.add(.{ .stays = &.{.{ .not_kept = .disk }} });
             } else try c.project.undo.add(.{ .stays = stays.items });
@@ -847,15 +849,16 @@ pub const Coder = struct {
     const Looks = struct {
         sink: Sink,
         t0: i64,
+        after: bool = false, // the command has run
         told: bool = false,
 
         fn stop(ctx: *anyopaque) bool {
             const l: *Looks = @ptrCast(@alignCast(ctx));
             if (!l.told and @import("term.zig").nowMs() - l.t0 > 100) {
                 l.told = true;
-                if (l.sink.tool_start) |f| f(l.sink.ctx, "Noting what the files are now, for /undo") catch {};
+                if (l.sink.tool_start) |f| f(l.sink.ctx, if (l.after) "Noting what the command changed, for /undo" else "Noting what the files are now, for /undo") catch {};
             }
-            return l.sink.stop(l.sink.ctx);
+            return !l.after and l.sink.stop(l.sink.ctx);
         }
     };
 
