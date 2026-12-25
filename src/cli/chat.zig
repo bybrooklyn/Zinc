@@ -784,7 +784,9 @@ pub const Ctx = struct {
         const log, const color = .{ c.log, c.log_color };
         c.log = &said.writer;
         c.log_color = false;
+        c.aloud = log;
         defer {
+            c.aloud = null;
             c.log = log;
             c.log_color = color;
         }

@@ -180,7 +180,7 @@ pub const Leave = struct {
                 const n = f.readPositionalAll(c.io, &b, 0) catch 0;
                 const pid = std.fmt.parseInt(libc.pid_t, std.mem.trim(u8, b[0..n], " \n"), 10) catch 0;
                 if (pid > 1 and pid != libc.getpid() and isZinc(c.io, pid)) _ = libc.kill(pid, .USR1);
-                c.note("This chat is open in another terminal. It comes over here as soon as the step there is done.", .{}) catch {};
+                sayWaits(c);
                 told = true;
             }
             f.close(c.io);
@@ -188,6 +188,15 @@ pub const Leave = struct {
             if (c.disp.poll) |x| if (x.f(x.ctx)) return error.Interrupted; // (/history in a running chat)
             nap(50);
         }
+    }
+
+    /// Now, also before the chat has its screen: there it would come when the waiting is over.
+    fn sayWaits(c: *Chat) void {
+        const log = c.log;
+        defer c.log = log;
+        c.log = c.aloud orelse log;
+        c.note("This chat is open in another terminal. It comes over here as soon as the step there is done.", .{}) catch {};
+        c.log.flush() catch {};
     }
 
     /// It is not open here any more.

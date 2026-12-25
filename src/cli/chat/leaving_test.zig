@@ -200,3 +200,31 @@ test "leaving: what waited is one line again; a command among others is named, a
     try l.typed(&g.c, &.{ "/etc/hosts is odd", "why?" }, ""); // a path is no command
     try testing.expectEqualStrings("/etc/hosts is odd\nwhy?", l.line);
 }
+
+test "leaving: who waits for the other terminal is told at once, not on the screen that comes after it" {
+    if (win) return error.SkipZigTest;
+    var g: rig.Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var st: Store = .{ .io = io, .dir = try tmp.dir.realPathFileAlloc(io, ".", a), .sync = false };
+    const c = &g.c;
+    c.store = &st;
+    c.leave.on = true;
+    var now: std.Io.Writer.Allocating = .init(a);
+    c.aloud = &now.writer;
+    const other = (try @import("leaving.zig").own(a, io, st.dir, "x")).?; // open there, for a moment yet
+    const th = try std.Thread.spawn(.{}, struct {
+        fn f(o: @import("leaving.zig").Own) void {
+            std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {};
+            o.close(io);
+        }
+    }.f, .{other});
+    defer th.join();
+    try c.leave.take(c, "x", true);
+    try testing.expect(c.leave.has);
+    try testing.expect(std.mem.indexOf(u8, now.written(), "open in another terminal") != null);
+    try testing.expectEqualStrings("", g.out.written());
+}
