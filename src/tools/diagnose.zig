@@ -561,12 +561,7 @@ pub fn keyOf(a: std.mem.Allocator, header: []const u8, path: []const u8, root: [
     var out: std.ArrayList(u8) = .empty;
     var s: []const u8 = header;
     if (root.len > 1 and std.fs.path.isAbsolute(root)) {
-        if (std.mem.indexOf(u8, s, root)) |i| {
-            try out.appendSlice(a, s[0..i]);
-            try out.appendSlice(a, s[i + root.len ..]);
-            s = out.items;
-            out.clearRetainingCapacity();
-        }
+        if (std.mem.indexOf(u8, s, root)) |i| s = try std.mem.concat(a, u8, &.{ s[0..i], s[i + root.len ..] });
     }
     _ = path;
     var last_space = false;

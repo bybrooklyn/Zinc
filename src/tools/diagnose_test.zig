@@ -688,3 +688,14 @@ test "plan: outside the sandbox no checker starts that runs the project's code, 
     diagnose.resetProbesForTest();
     for ([_][]const u8{ "a.rs", "a.ts", "a.go" }) |f| try testing.expect(diagnose.plan(a, io, f, root, .{ .allow_exec = true }) == null);
 }
+
+test "an error keeps its own text as its key when it names the project's folder" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try std.testing.expectEqualStrings("In file /a.h:#: error: x", try diagnose.keyOf(a, "In file /home/u/p/a.h:12: error: x", "a.c", "/home/u/p"));
+    // two different errors of the same length are two
+    const one = try diagnose.keyOf(a, "In file /home/u/p/a.h:12: error: x", "a.c", "/home/u/p");
+    const two = try diagnose.keyOf(a, "In file /home/u/p/b.h:12: error: y", "a.c", "/home/u/p");
+    try std.testing.expect(!std.mem.eql(u8, one, two));
+}
