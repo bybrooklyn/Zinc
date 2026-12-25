@@ -135,14 +135,16 @@ programs 5 GB, whatever `--ram` asks for.
 | Mac | Zinc at most | trunk (file) | experts kept (file) | this chat | other chats | n-gram rows | program | own memory in all |
 |---|---|---|---|---|---|---|---|---|
 | 8 GB | does not start | | | | | | | |
-| 16 GB | 11 GB | 2.21 | 6.76 of 12.97 | 0.69 | 0.34 | 0.50 | 0.50 | 2.0 |
-| 24 GB | 19 GB | 2.21 | all 12.97 | 0.74 | 2.08 | 0.50 | 0.50 | 3.8 |
-| 48 GB | 43 GB | 2.21 | all 12.97 | 0.74 | 26 at most | 0.50 | 0.50 | 28 at most |
+| 16 GB | 11 GB | 2.55 | 6.42 of 12.97 | 0.69 | 0.34 | 0.50 | 0.50 | 2.0 |
+| 24 GB | 19 GB | 2.55 | all 12.97 | 0.74 | 1.74 | 0.50 | 0.50 | 3.5 |
+| 48 GB | 43 GB | 2.55 | all 12.97 | 0.74 | 26 at most | 0.50 | 0.50 | 27 at most |
 
-(Computed; GiB. The program's 0.5 is an assumption. Other chats take their share only as they come.)
+(Computed; GiB. Other chats take their share only as they come. Measured on Linux, 25 December, the real model in a
+scope of 11 GB without swap, no card, `ZINC_XTIER=paged`: Zinc's own memory 0.45 GB in a short reply and 1.05 GB at
+most in serve after a prompt of 2,966 tokens; the program itself 0.25 GB; the same text with 11 and with 6 GB.)
 
-- **Start** (`mac_start.zig`): `serve`, `chat`, `gen`, `perf` and `bench model` start only with 5 GB free
-  (the smallest shares, 3.5, and 1.5 that stay free), else one sentence says why and names the largest
+- **Start** (`mac_start.zig`): `serve`, `chat`, `gen`, `perf` and `bench model` start only with 5.4 GB free
+  (the smallest shares, 3.9, and 1.5 that stay free), else one sentence says why and names the largest
   programs. Free means what macOS can hand out without swapping: free pages, file pages, purgeable ones.
   Inactive pages do not count, other programs' memory is among them. `ZINC_NO_LITE=1` turns all of this off.
 - **While it runs**: the hot experts are not copied, their file pages stay. Every other expert's pages pass
@@ -157,7 +159,7 @@ programs 5 GB, whatever `--ram` asks for.
   those that are not kept are read once a chunk. The web page's own instructions are not read ahead at the
   start on the processor (`warm_prompt.zig`): the first message would wait behind them.
 - No copy into RAM and no `mlock` on a Mac: both make memory that macOS cannot drop.
-- **GPU**: buffers in use are wired. The trunk, the K/V and scratch are 3.2 GB of wired memory at 16 GB,
+- **GPU**: buffers in use are wired. The trunk, the K/V and scratch are 3.5 GB of wired memory at 16 GB,
   well inside Metal's working set (11.8 GiB, §7). The experts stay on the processor there: a buffer
   wrapped around a mapped file is wired whole when a kernel reads any of it (reported for macOS 26: 8 GiB
   mapped, 2 GiB read, 8 to 10 GiB wired, github.com/antirez/ds4/issues/638), so a layer on the GPU keeps
@@ -191,9 +193,9 @@ the routed experts, 8 × 40 slices of the file: 0.31 GB at 9.22 GiB, 0.44 GB at 
 | Path | Arithmetic | tok/s | Label |
 |---|---|---|---|
 | All in memory, 24 GB and up, on the processor | trunk 24 ms or more (2.4 GB at 100 GB/s) + experts 8 to 9 ms (measured, §7) | 30 at most | derived |
-| 16 GB, 6.76 GiB of the experts kept | the same + 8 to 46 experts of 1.36 MB from the SSD a token (5 to 31 ms at 2 GB/s) | 15 to 27 at most | derived |
+| 16 GB, 6.42 GiB of the experts kept | the same + 8 to 46 experts of 1.36 MB from the SSD a token (5 to 31 ms at 2 GB/s) | 15 to 27 at most | derived |
 
-(With the float trunk of 25 December. Measured on the M4 that day, made-up matrices: a prompt 109 GMAC/s on 4 threads and 166 on
+(No reply has been timed on a Mac yet. With the float trunk of 25 December. Measured on the M4 that day, made-up matrices: a prompt 109 GMAC/s on 4 threads and 166 on
 10, that is 16.5 and 10.8 ms a token; writing 45 and 63, that is 52 and 37 ms a token. With them 24 GB and up write at most 22 a second,
 16 GB 13 to 20. The int8 kernels are not timed yet.)
 
@@ -202,7 +204,8 @@ possible choice, 21 to 46 in a replay of two synthetic traces with this tier's p
 model's). The trunk's own speed on the M4's processor is not measured and may be the slowest part. A long prompt
 is slower than the table says: each chunk of it uses nearly every expert, so the 6 GB that are not kept are read again for every
 chunk. For 3,000 new tokens on 16 GB that makes about a minute (derived: experts 11 s, trunk 26 to 44 s, SSD
-10 s). It is paid once for an agent's instructions: serve keeps the state after them on the disk (`28`).
+10 s). It is paid once for an agent's instructions: serve keeps the state after them on the disk (`28`), on a Mac's
+processor as soon as they are read. In the run on Linux above, 4 threads and an SSD of 0.75 GB/s, 2,966 tokens took 101 to 140 s.
 
 For scale: 46-49 tok/s measured on the Linux box (8 GB 3070 Ti + DDR5) with the default file.
 
