@@ -184,6 +184,7 @@ pub fn persist(c: *Chat) !void {
         for (c.saved.items) |*x| x.* = .{ .id = x.id, .hash = ~x.hash };
         if (c.saved_system) |*x| x.hash = ~x.hash;
         if (c.conv_id) |id| try store.createAgain(a, id, firstWords(c.convo));
+        c.placed = false;
     }
     if (c.conv_id == null) {
         c.conv_id = try store.create(c.gpa, firstWords(c.convo));

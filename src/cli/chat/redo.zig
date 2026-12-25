@@ -55,7 +55,7 @@ fn write(c: *Chat) !void {
         try out.writer.writeAll("]}\n");
         row += saved.rowOf(t.msgs, t.msgs.len);
     }
-    try private.replace(c.io, p, out.written());
+    give(c, put, p, out.written());
     c.back.kept = true;
 }
 
@@ -64,7 +64,20 @@ pub fn gone(c: *Chat) void {
     if (!c.back.kept) return;
     c.back.kept = false;
     var b: [std.fs.max_path_bytes]u8 = undefined;
-    cwd().deleteFile(c.io, path(c, &b, c.conv_id orelse return) orelse return) catch {};
+    give(c, delete, path(c, &b, c.conv_id orelse return) orelse return, "");
+}
+
+fn give(c: *Chat, do: @import("../../sys/pen.zig").Do, p: []const u8, bytes: []const u8) void {
+    if (c.store) |s| if (s.pen) |x| return x.give(do, p, bytes);
+    do(c.gpa, c.io, p, bytes) catch {};
+}
+
+fn put(_: Allocator, io: std.Io, p: []const u8, bytes: []const u8) !void {
+    private.replace(io, p, bytes) catch {};
+}
+
+fn delete(_: Allocator, io: std.Io, p: []const u8, _: []const u8) !void {
+    cwd().deleteFile(io, p) catch {};
 }
 
 /// The chat `id` goes on: the list as it was. The words of what /redo brings back first; "": nothing.

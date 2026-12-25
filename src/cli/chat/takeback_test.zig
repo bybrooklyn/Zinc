@@ -367,6 +367,9 @@ test "takeback: /redo brings back what was undone before Zinc was closed, the fi
     try r.init(&.{ comptime write("a", "1"), says("one"), comptime write("a", "2"), says("two"), says("three") });
     defer r.deinit();
     const g = &r.g;
+    var pen: @import("../../sys/pen.zig").Pen = .{ .gpa = testing.allocator, .io = io }; // as in the program
+    r.store.pen = &pen;
+    g.k.project.undo.pen = &pen;
     const a = g.ar.allocator();
     try g.tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "0" });
     try g.c.send("make it 1");
@@ -375,6 +378,7 @@ test "takeback: /redo brings back what was undone before Zinc was closed, the fi
     const two = try g.c.convo.toJson(a);
     try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
     try testing.expectEqualStrings("0", try g.file("a"));
+    pen.rest();
     const file = try std.fmt.allocPrint(a, "conversations/{s}.redo", .{g.c.conv_id.?});
     try testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast((try r.out.dir.statFile(io, file, .{})).permissions.toMode() & 0o777)));
     try r.again();
@@ -388,11 +392,13 @@ test "takeback: /redo brings back what was undone before Zinc was closed, the fi
     try testing.expectEqualStrings("2", try g.file("a"));
     try testing.expectEqualStrings(two, try g.c.convo.toJson(a));
     try has(r.said(), "nothing to redo");
+    pen.rest();
     try testing.expectError(error.FileNotFound, r.out.dir.access(io, file, .{}));
     try testing.expect(try g.c.line("/undo")); // and it can go again
     try testing.expectEqualStrings("1", try g.file("a"));
     try r.again();
     try g.c.send("go on");
+    pen.rest();
     try testing.expectError(error.FileNotFound, r.out.dir.access(io, file, .{}));
     try r.again();
     try testing.expectEqualStrings("", g.c.returns);
