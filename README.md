@@ -37,9 +37,9 @@ zn serve      # chat UI and APIs at http://127.0.0.1:8080
 zn claude     # or codex, pi, hermes, opencode
 ```
 
-From source: [quickstart](docs/quickstart.md). More in [docs/27](docs/27-status.md).
+From source: [quickstart](docs/quickstart.md). Commands, flags and settings: [docs/16](docs/16-cli-and-config.md). What works on which system: [docs/27](docs/27-status.md).
 
-**Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD or Intel GPU with 8 GB, 30 GB of RAM (16 GB with `--lite`), and 45 GB of disk. Workspace file tools need Linux 5.6 or newer. CUDA on Windows is not validated yet. [macOS](docs/32-apple-silicon.md) is a preview.
+**Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD or Intel GPU with 8 GB, 30 GB of RAM, and 45 GB of disk. With 16 GB of RAM it reads part of the model from the SSD and is slower. Workspace file tools need Linux 5.6 or newer. CUDA on Windows is not validated yet. [macOS](docs/32-apple-silicon.md) is a preview.
 
 ## The coding agent
 
@@ -50,19 +50,20 @@ zinc                         # or: zinc "fix the failing test"
 
 `zinc` is a coding agent in the terminal, made for this one model. It reads, searches and edits the project's files, looks at pictures and runs commands. It uses the running server and starts one when there is none. The agent itself takes 9 MB of RAM when it opens. The server and the model need the rest.
 
-- On Linux and macOS, commands run in a sandbox. They can change the project and use the web. They cannot reach your logins. Before it pushes, publishes or deletes for good it asks, unless you told it to do exactly that. On Windows it runs no commands yet.
+- On Linux and macOS, commands run in a sandbox. They can change the project and use the web. They cannot reach your logins. It asks before it publishes or deletes for good. It asks before it pushes, too, unless you told it to. On Windows it runs no commands yet.
 - `/undo` takes back a message and what it did to your files, including what its commands did.
 - Shift+Tab switches to plan mode, where nothing can be changed.
 - Subagents take a piece of the work and bring back the answer.
 - Skills, MCP servers and Claude Code's command hooks work as they are.
 - Ctrl+B sends a long command to the background. Zinc is told when it ends.
 - A project can bring its own tools and rules in `.zinc/plugins`.
-- `/model` connects other models, too: OpenRouter, your ChatGPT plan, Ollama, any compatible server. One can answer in place of Qwen4, or help it when it is stuck. Logins that Zinc recognizes are taken out of what they get.
-- `zinc -c` goes on with the last chat in the folder.
+- `/model` connects other models, too: OpenRouter, your ChatGPT plan, Ollama, any compatible server. One can answer in place of Qwen4, or help it when it is stuck. With one of them `zinc` works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
+- `zinc -c` goes on with the last chat in the folder. `zinc -p "fix the failing test"` does one task and prints the answer.
+- Claude Code and Codex can give Zinc work. `zinc mcp-server --help` says how.
 
-A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX 3070 Ti below with the DSpine2 drafter: 92 in short chats, 64 at 80,000 tokens.
+A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX 3070 Ti below with the DSpine2 drafter: 92 in short chats, 65 at 85,000 tokens.
 
-[How it works](docs/29-tools-and-ui.md)
+[How it works](docs/29-tools-and-ui.md), [commands and keys](docs/29-tools-and-ui.md#commands-and-keys)
 
 ## Speed
 
@@ -84,7 +85,7 @@ The goal is 100 to 140 tok/s, prompts read at 5,000 to 8,000 tok/s and a KL of 0
 
 - [The coding agent](#the-coding-agent), `zinc`.
 - Chat UI (a fork of llama.cpp's) and OpenAI, Anthropic and Responses APIs.
-- Images, tool calls, web search, files, a code sandbox (not on Windows), JSON output.
+- Images, tool calls, web search, files, a code sandbox (Linux), JSON output.
 - Up to 1M tokens of context, as far as your RAM allows. The longest prompt run so far is 325K.
 - Several conversations at once, each with its own prompt cache.
 - Speculative decoding and a built-in quantizer.
