@@ -21,6 +21,8 @@ pub const Tiers = struct {
     pfcounts: []std.atomic.Value(u32), // prefill uses since the last round (fold adds at most 1 each)
     score: []f32, // the uses before, decayed: round's order (written under mu only, so the
     // sort's keys hold still; sorting live counts crashed std.mem.sort, #70)
+    /// The written tokens' uses over chats and restarts, slowly fading (xtier_keep.zig); empty: not kept.
+    long: []f32 = &.{},
     hot: []bool, // resident (anonymous); written under mu, read unlocked: atomic bytes
     in_vram: []bool = &.{}, // its slot serves it (xhome.zig): a copy here is worth a quarter; atomic bytes
     expert_bytes: []u64, // page-interior bytes a move covers, per expert
@@ -128,6 +130,7 @@ pub const Tiers = struct {
         gpa.free(t.counts);
         gpa.free(t.pfcounts);
         gpa.free(t.score);
+        if (t.long.len > 0) std.heap.page_allocator.free(t.long);
         gpa.free(t.hot);
         gpa.free(t.in_vram);
         gpa.free(t.expert_bytes);
@@ -424,9 +427,13 @@ pub const Tiers = struct {
         var used: u64 = 0;
         for (t.counts) |*c| used += c.load(.monotonic);
         const f: f32 = @floatCast(std.math.exp2(-@as(f64, @floatFromInt(used)) / t.half_uses));
-        for (t.counts, t.pfcounts, t.score) |*c, *pc, *sc| {
+        const keep = @import("xtier_keep.zig");
+        const slow: f32 = @floatCast(std.math.exp2(-@as(f64, @floatFromInt(used)) / (keep.slow * t.half_uses)));
+        for (t.counts, t.pfcounts, t.score, 0..) |*c, *pc, *sc, i| {
             const pf = pc.swap(0, .monotonic);
-            sc.* = sc.* * f + @as(f32, @floatFromInt(c.swap(0, .monotonic))) + @as(f32, @floatFromInt(@min(pf, 1)));
+            const n: f32 = @floatFromInt(c.swap(0, .monotonic));
+            sc.* = sc.* * f + n + @as(f32, @floatFromInt(@min(pf, 1)));
+            if (t.long.len > 0) t.long[i] = t.long[i] * slow + n;
         }
     }
 
@@ -585,6 +592,7 @@ pub fn stop() void {
     while (!t.mu.tryLock()) std.Thread.yield() catch {};
     t.mu.unlock();
     look.report(t);
+    @import("xtier_keep.zig").save(t);
     if (t.ahead) |a| a.stop(); // (it reads the file by its own handle, and the list of layers)
     t.ahead = null;
 }
@@ -609,6 +617,7 @@ fn drive(period_ms: u64) void {
         const t = current orelse continue;
         if (t.paged) |p| {
             xpaged.tick(t, p, slept >= period_ms);
+            @import("xtier_keep.zig").tick(t);
             continue;
         }
         if (warm.busy()) continue;
@@ -642,6 +651,7 @@ test {
     _ = @import("xtier_round_test.zig");
     _ = xpaged;
     _ = @import("xhome.zig");
+    _ = @import("xtier_keep.zig");
 }
 
 test "hysteresis: a resident expert gives way only to a clear lead" {

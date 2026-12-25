@@ -22,6 +22,8 @@ pub const Paged = struct {
     /// What of `share` fits now (tests; null: all of it).
     room: ?*const fn (share: u64) u64 = null,
     give: *const fn ([]const u8) void = filemap.giveBack,
+    /// ZINC_XLOCK, to measure: the tier's pages are locked in memory, so macOS cannot take them.
+    lock: bool = false,
 
     /// Make `t` (new, nothing in it yet) a tier of file pages.
     pub fn attach(t: *Tiers, gpa: std.mem.Allocator, share: u64) !void {
@@ -88,8 +90,25 @@ fn giveExpert(t: *const Tiers, p: *const Paged, i: usize) void {
     const ne = t.layers[0].gu.len;
     var rs: [4][]const u8 = undefined;
     _ = prefetch.ranges(t.layers[i / ne], &.{@intCast(i % ne)}, &rs);
+    if (p.lock) for (rs) |r| pin(r, false);
     for (rs) |r| p.give(r);
 }
+
+fn pinExpert(t: *const Tiers, i: usize) void {
+    const ne = t.layers[0].gu.len;
+    var rs: [4][]const u8 = undefined;
+    _ = prefetch.ranges(t.layers[i / ne], &.{@intCast(i % ne)}, &rs);
+    for (rs) |r| pin(r, true);
+}
+
+fn pin(r: []const u8, on: bool) void {
+    if (comptime os.windows) return;
+    const lo = std.mem.alignBackward(usize, @intFromPtr(r.ptr), std.heap.pageSize());
+    const n = @intFromPtr(r.ptr) + r.len - lo;
+    _ = if (on) mlock(@ptrFromInt(lo), n) else munlock(@ptrFromInt(lo), n);
+}
+extern "c" fn mlock(at: *const anyopaque, len: usize) c_int;
+extern "c" fn munlock(at: *const anyopaque, len: usize) c_int;
 
 /// Into the tier or out of it (Tiers.apply; t.mu held). In reads nothing: the pages are there from
 /// the use that counted it, or come with the next one.
@@ -100,6 +119,7 @@ pub fn apply(t: *Tiers, p: *Paged, i: usize, hot: bool) bool {
         p.unread[i].store(!p.leave(i, n), .monotonic);
         _ = t.resident.fetchAdd(n, .acq_rel);
         @atomicStore(u64, &t.moves, t.moves + 1, .monotonic);
+        if (p.lock) pinExpert(t, i);
     } else {
         _ = t.resident.fetchSub(n, .acq_rel);
         giveExpert(t, p, i);

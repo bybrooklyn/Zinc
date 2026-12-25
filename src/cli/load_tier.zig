@@ -62,7 +62,15 @@ fn filePages(io: std.Io, layers: []const engine.bpx.Layer, bytes: []const u8, ou
     const xahead = @import("../engine/xahead.zig");
     if (b.experts < bytes.len and xahead.onFromEnv()) t.ahead = xahead.Ahead.start(gpa, io, t);
     if (std.c.getenv("ZINC_XWINDOW")) |v| t.paged.?.cap = (std.fmt.parseInt(u64, std.mem.span(v), 10) catch t.paged.?.cap >> 20) << 20; // MB
-    t.hyst = xtier.hyst_default;
+    if (std.c.getenv("ZINC_XLOCK")) |v| { // GB
+        const n = (std.fmt.parseInt(u64, std.mem.span(v), 10) catch 0) << 30;
+        t.paged.?.lock = n > 0;
+        t.paged.?.room = null;
+        t.paged.?.share.store(@min(n, b.experts), .release);
+    }
+    // (nothing is copied, so a lead of one use is enough: with more, what a long prompt touched
+    // stayed in for the next 200 words)
+    t.hyst = 0;
     xtier.current = t;
     xtier.startDriver(2000);
     try out.print("zn: experts: up to {d:.2} GiB of {d:.2} stay in memory as pages of the model file, less when other programs need it{s}\n", .{ gib(@min(b.experts, bytes.len)), gib(bytes.len), if (b.experts < bytes.len) "; the rest is read when needed" else "" });
