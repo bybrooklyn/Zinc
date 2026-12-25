@@ -203,22 +203,24 @@ pub fn list(o: Obj, k: []const u8) []const Value {
     const v = o.get(k) orelse return &.{};
     return if (v == .array) v.array.items else &.{};
 }
+/// A count or a size; one past 1e15 is none, so that no sum of some goes past its type.
 pub fn int(o: Obj, k: []const u8) ?usize {
     const v = o.get(k) orelse return null;
     return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else null,
+        .integer => |i| if (i >= 0 and i < 1_000_000_000_000_000) @intCast(i) else null,
         .float => |f| if (f >= 0 and f < 1e15) @intFromFloat(f) else null,
         else => null,
     };
 }
 pub fn num(o: Obj, k: []const u8) ?f64 {
     const v = o.get(k) orelse return null;
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
+    const x = switch (v) {
+        .integer => |i| @as(f64, @floatFromInt(i)),
         .float => |f| f,
-        .string, .number_string => |s| std.fmt.parseFloat(f64, s) catch null,
-        else => null,
+        .string, .number_string => |s| std.fmt.parseFloat(f64, s) catch return null,
+        else => return null,
     };
+    return if (std.math.isFinite(x)) x else null; // ("nan" is a number to parseFloat, and no price)
 }
 
 pub const quiet = struct {
@@ -248,4 +250,11 @@ test "got: thinking in tags is thinking, in pieces of any size" {
         try std.testing.expectEqualStrings(x[1], g.think.items);
         try std.testing.expectEqualStrings(x[2], g.text.items);
     };
+}
+
+test "got: a price that is no number is none" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const o = parse(ar.allocator(), "{\"a\":\"nan\",\"b\":\"inf\",\"c\":\"0.5\",\"d\":2}").?;
+    try std.testing.expect(num(o, "a") == null and num(o, "b") == null and num(o, "c").? == 0.5 and num(o, "d").? == 2);
 }

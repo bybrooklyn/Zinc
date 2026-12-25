@@ -485,3 +485,14 @@ test "a safety system's stop in each format, and a no in the model's own words" 
     try t.expect((try read(a, as_chat, &.{"{\"choices\":[{\"delta\":{\"content\":\"H\"},\"finish_reason\":\"aborted\"}]}"})).g.fault.?.kind == .unended);
     try t.expect((try read(a, as_chat, &.{"{\"choices\":[{\"finish_reason\":\"error\",\"error\":{\"code\":502,\"message\":\"m\"}}]}"})).g.fault.?.kind == .busy);
 }
+
+test "a provider that counts more tokens than there are does not end the program" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    var g: got.Got = .init(ar.allocator(), got.quiet.sink);
+    var r: as_messages.Reader = .{};
+    const n = "9223372036854775807";
+    _ = try r.event(&g, "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":" ++ n ++ ",\"cache_read_input_tokens\":" ++ n ++ ",\"cache_creation_input_tokens\":" ++ n ++ ",\"output_tokens\":" ++ n ++ "}}}");
+    for (0..4) |_| _ = try r.event(&g, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"a\",\"estimated_tokens\":" ++ n ++ "}}");
+    try t.expect(g.use.all() + g.use.out + g.wrote() < 1 << 60);
+}
