@@ -424,6 +424,11 @@ terminal's process, not in the server.
   Page Down and the way back to the end. A key, a click or the other direction stops it. A terminal moves
   text by whole rows, so nothing smoother than a row at a time is possible. A terminal that gives one report
   for a tick gets three rows for it, until its reports come as thick as only a trackpad's do.
+- **Scrolled up**, the first row of the window has the message that one reads the answer to, once that has gone
+  out of it; a click there goes to it. "Jump to the end" is a button in the empty row over the live line, or
+  over the last row of the text while nothing goes on; it says "New text below" when some has come. Both lie
+  over the text: no row moves for them, and scrolling leaves them where they are. A click or Esc goes to the
+  end; while a question is asked Esc is for that.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.

@@ -803,6 +803,12 @@ const Composer = struct {
         b.slide.go(near, term.nowMs());
     }
 
+    /// What the button says while the text is scrolled up, and how one takes it.
+    fn wayBack(b: *Composer, comptime how: []const u8) []const u8 {
+        if (b.dock.below() == 0) return "";
+        return if (b.dock.front().?.more) "New text below" ++ text.sep ++ how else "Jump to the end" ++ text.sep ++ how;
+    }
+
     fn slideToEnd(b: *Composer) void {
         b.slideTo(@intCast(b.dock.below()), true);
     }
@@ -1479,7 +1485,6 @@ const Composer = struct {
     /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to an
     /// answer, and the marked answer is taken.
     fn click(b: *Composer, y: usize, x: usize) !void {
-        if (b.dock.inPlace(y)) return if (b.dock.below() > 0) b.slideToEnd();
         if (b.asking()) {
             const p = b.panel.?;
             const row = b.dock.inPanel(y) orelse return;
@@ -1537,6 +1542,9 @@ const Composer = struct {
         if (m.what == .press) {
             b.said_n = 0;
             b.slide.stop();
+            if (d.inJump(m.y, m.x)) return b.slideToEnd();
+            // the message on the first row: to where it stands
+            if (m.y == 0 and h > 0) if (s.asked()) |r| return b.slideTo(@as(isize, @intCast(r)) - s.at, false);
         }
         if (m.y >= h) switch (m.what) { // down here
             .press => {
@@ -1734,7 +1742,8 @@ const Composer = struct {
             if (!x.key.job) v.thought = sb.thought();
             if (!x.key.job) v.tail = sb.tail();
         }
-        v.left = if (b.said_n > 0) b.said[0..b.said_n] else if (b.dock.below() > 0) try std.fmt.allocPrint(a, "{d} rows below", .{b.dock.below()}) else if (all.len > 1) try std.fmt.allocPrint(a, "{d} of {d}", .{ i + 1, all.len }) else "";
+        v.jump = b.wayBack("click");
+        v.left = if (b.said_n > 0) b.said[0..b.said_n] else if (all.len > 1) try std.fmt.allocPrint(a, "{d} of {d}", .{ i + 1, all.len }) else "";
         b.dock.show(v);
     }
 
@@ -1879,8 +1888,7 @@ const Composer = struct {
             v.left = std.fmt.bufPrint(&sbuf, "earlier messages with \"{s}\"", .{b.ed.search_query.items[0..@min(b.ed.search_query.items.len, 200)]}) catch "";
             v.right = "ctrl+r older" ++ text.sep ++ "enter takes it" ++ text.sep ++ "esc back";
         } else if (now < b.quit_by) v.left = "ctrl+c again quits" else if (b.said_n > 0) v.left = b.said[0..b.said_n];
-        var below: [96]u8 = undefined;
-        if (b.dock.below() > 0 and b.said_n == 0) v.left = std.fmt.bufPrint(&below, "{d} row{s} below, {s}", .{ b.dock.below(), if (b.dock.below() == 1) "" else "s", if (v.panel.len > 0) "a click goes there" else "esc" }) catch "";
+        v.jump = if (v.panel.len > 0) b.wayBack("click") else b.wayBack("click or esc");
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
         var aw: std.Io.Writer.Allocating = .init(ar.allocator());
@@ -3094,6 +3102,71 @@ test "chat composer: the text goes with the finger, a page glides, and a key sto
     try x.keys_("a");
     try std.testing.expect(b.slide.left == 0 and b.dock.below() == 0);
     try eq(end + 2, T.at(&x));
+}
+
+test "chat composer: scrolled up, a button leads back and the first row to its message; both take a click, and nothing moves for them" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    const d = &b.dock;
+    b.slide.each = 1;
+    x.c.disp.dock(&d.w, &b.theme);
+    x.c.disp.flows = true;
+    x.c.disp.color = true;
+    d.start();
+    d.cols = 100;
+    d.rows = 24;
+    d.scr.?.width = 100;
+    try x.c.disp.said("why is it late?");
+    for (0..80) |_| try d.scr.?.add("  words\n", &d.past);
+    const T = struct {
+        fn at(y: *Typed) isize {
+            y.b.dock.stale = true;
+            y.b.dock.drawn_at = 0;
+            _ = y.shows("");
+            return y.b.dock.scr.?.at;
+        }
+        fn rest(y: *Typed) isize {
+            y.b.slid_at = 0;
+            y.b.slide.till = 0;
+            _ = y.b.slid();
+            return at(y);
+        }
+        fn foot(y: *Typed) []const u8 {
+            return y.b.dock.scr.?.foot[0..y.b.dock.scr.?.foot_n];
+        }
+    };
+    const end = T.at(&x);
+    const line = d.rows - d.h + d.at_row;
+    try std.testing.expect(d.jump == null and T.foot(&x).len == 0);
+    try b.mouse(.{ .what = .up, .y = 3, .x = 3 });
+    try std.testing.expectEqual(end - 1, T.rest(&x));
+    try std.testing.expect(std.mem.indexOf(u8, T.foot(&x), "Jump to the end   click or esc") != null);
+    try std.testing.expect(d.jump.? == d.rows - d.h - 1 and line == d.rows - d.h + d.at_row and !x.shows("below"));
+    // while it works the button has the empty row over the line
+    try d.scr.?.add("  more\n", &d.past);
+    b.busy = true;
+    b.turn_at = 1;
+    try b.waiting.push(.{ .line = .{ .shown = try b.c.gpa.dupe(u8, "and then this") } });
+    try std.testing.expect(x.shows("New text below   click or esc") and T.foot(&x).len == 0 and T.at(&x) == end - 1);
+    try std.testing.expect(std.mem.indexOf(u8, d.was.get(d.jump.? - (d.rows - d.h)), "New text below") != null);
+    b.busy = false;
+    b.turn_at = 0;
+    b.waiting.pop().?.line.deinit(b.c.gpa);
+    _ = T.at(&x);
+    // beside the button a click is one in the text
+    try b.mouse(.{ .what = .press, .y = @intCast(d.jump.?), .x = 1 });
+    try std.testing.expect(b.slide.left == 0);
+    try b.mouse(.{ .what = .press, .y = @intCast(d.jump.?), .x = @intCast(d.jump_x[0]) });
+    try std.testing.expectEqual(end + 1, T.rest(&x));
+    try std.testing.expect(d.jump == null and T.foot(&x).len == 0);
+    // the first row: to the message
+    try b.mouse(.{ .what = .up, .y = 3, .x = 3 });
+    _ = T.rest(&x);
+    try b.mouse(.{ .what = .press, .y = 0, .x = 30 });
+    try std.testing.expectEqual(@as(isize, 0), T.rest(&x) - @as(isize, @intCast(d.scr.?.asked() orelse 0)));
+    try std.testing.expect(d.scr.?.asked() == null);
 }
 
 test "chat composer: at the start Tab goes into the chats over the line, Enter opens one; what is typed is always for the line" {
