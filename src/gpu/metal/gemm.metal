@@ -33,7 +33,7 @@ kernel void mm_q8h(device const uchar *w [[buffer(0)]], device const float *x [[
         mv_bytes(((device const uint4 *)(wr + k0 + side))[0], b);
         device const float4 *xx = (device const float4 *)(xr + k0 + side);
         half4 v[4];
-        for (uint j = 0; j < 4; j++) v[j] = mok ? half4(xx[j]) : half4(0);
+        for (uint j = 0; j < 4; j++) v[j] = mok ? half4(xx[j]) : half4(half(0));
         threadgroup_barrier(mem_flags::mem_threadgroup); // (the tile before is used up)
         for (uint j = 0; j < 4; j++) {
             dw[j] = half4(float4(b[0][j], b[1][j], b[2][j], b[3][j]) * s);
