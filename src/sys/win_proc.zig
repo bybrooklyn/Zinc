@@ -6,12 +6,23 @@ const k = struct {
     extern "kernel32" fn PeekNamedPipe(h: H, buf: ?*anyopaque, n: u32, read: ?*u32, avail: ?*u32, left: ?*u32) callconv(.winapi) c_int;
     extern "kernel32" fn WaitForSingleObject(h: H, ms: u32) callconv(.winapi) u32;
     extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
+    extern "kernel32" fn GetModuleHandleW(name: [*:0]const u16) callconv(.winapi) ?H;
+    extern "kernel32" fn GetProcAddress(m: H, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
     extern "kernel32" fn GetProcessId(h: H) callconv(.winapi) u32;
     extern "kernel32" fn OpenProcess(access: u32, inherit: c_int, pid: u32) callconv(.winapi) ?H;
     extern "kernel32" fn CloseHandle(h: H) callconv(.winapi) c_int;
     extern "kernel32" fn GetExitCodeProcess(h: H, code: *u32) callconv(.winapi) c_int;
     extern "kernel32" fn QueryFullProcessImageNameA(h: H, flags: u32, buf: [*]u8, n: *u32) callconv(.winapi) c_int;
 };
+
+/// Files that OneDrive and others keep in step look like the files they are. Else they can show as
+/// reparse points, which here are taken for links: not listed, not searched, not opened. (Whether a
+/// program sees them so by itself, Microsoft's pages say both ways.)
+pub fn plainFiles() void {
+    const m = k.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("ntdll.dll")) orelse return;
+    const f: *const fn (i8) callconv(.winapi) i8 = @ptrCast(k.GetProcAddress(m, "RtlSetProcessPlaceholderCompatibilityMode") orelse return);
+    _ = f(1); // PHCM_DISGUISE_PLACEHOLDER
+}
 
 /// Wait up to `ms` until the pipe has bytes or is closed (true), else false.
 pub fn waitPipe(h: H, ms: u32) bool {

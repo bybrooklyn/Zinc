@@ -38,6 +38,7 @@ pub const getentropy = if (windows) c.getentropy else posix_c.getentropy;
 pub fn initConsole() void {
     if (!windows) return;
     const con = @import("win_con.zig");
+    @import("win_proc.zig").plainFiles();
     con.keepCodePage();
     _ = con.enableVt(1);
     _ = con.enableVt(2);
