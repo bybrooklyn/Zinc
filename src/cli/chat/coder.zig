@@ -821,7 +821,7 @@ pub const Coder = struct {
             const failed = std.mem.startsWith(u8, text, @import("../../tools/errors.zig").lead); // only what failed: all of it
             const cut = if (failed) text else text[text.len - @min(text.len, 1500) ..];
             const from = if (cut.len == text.len) 0 else if (std.mem.indexOfScalar(u8, cut, '\n')) |i| i + 1 else 0;
-            try out.print(a, "[Job {d} ended, {s}: {s}. All it printed: read_file /tmp/job-{d}.txt. {s}:\n{s}]\n", .{ j.id, how, j.name, j.id, if (failed) "What failed" else "The end of it", std.mem.trimEnd(u8, cut[from..], "\n") });
+            try out.print(a, "[Job {d} ended, {s}: {s}. All it printed: read_file /tmp/{s}. {s}:\n{s}]\n", .{ j.id, how, j.name, if (j.o.cut) |x| x.name else j.log.name, if (failed) "What failed" else "The end of it", std.mem.trimEnd(u8, cut[from..], "\n") });
         }
         return out.items;
     }

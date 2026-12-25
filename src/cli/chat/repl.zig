@@ -367,6 +367,7 @@ pub const Chat = struct {
         c.disp.crew.clear();
         if (c.coder) |k| if (k.jobs) |s| {
             c.disp.crew.jobs = s.last;
+            s.before.store(s.last, .release);
         };
     }
 

@@ -490,6 +490,8 @@ terminal's process, not in the server.
   wait for the end. What waits stands over the line (waiting.zig). Up takes the last one back into the line,
   and those before it; Enter keeps the change, an emptied one is dropped, Esc leaves it as it was.
   The one being changed is not sent. Esc on an empty line stops the work and sends what waits.
+- `/clear` leaves a job in the background running. Its end is a dim line in the new chat, whose model hears
+  nothing of it; the model of the old one does when `/undo` brings that back.
 - `/btw question` asks something beside the work, also while it goes on (btw.zig): a request of its
   own with a short account of the chat and no tools. The answer stands over the line until Esc and
   is kept nowhere.
