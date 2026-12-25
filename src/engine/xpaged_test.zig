@@ -172,6 +172,32 @@ test "paged tier: a prompt's experts are taken in memory first, and the result i
     try testing.expectEqualSlices(f32, out[0], out[1]);
 }
 
+test "paged tier: a window that is always over its size does not keep the tier from changing" {
+    if (windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    p.give = struct {
+        fn give(_: []const u8) void {}
+    }.give;
+    t.hyst = 0;
+    p.cap = 1;
+    const ne = t.layers[0].gu.len;
+    for (0..2) |i| _ = xpaged.apply(t, p, i, true); // full, with what nobody asks for
+    p.share.store(2 * t.expert_bytes[0], .release);
+    xtier.current = t;
+    defer xtier.current = null;
+    xtier.startDriver(100);
+    defer xtier.stopDriver();
+    var i: usize = 0;
+    while (i < 4000 and !(@atomicLoad(bool, &t.hot[ne - 1], .monotonic) and @atomicLoad(bool, &t.hot[ne - 2], .monotonic))) : (i += 1) {
+        t.note(t.layers[0], &.{ @intCast(ne - 1), @intCast(ne - 2), @intCast(2 + i % (ne - 4)) });
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    try testing.expect(i < 4000);
+}
+
 test "paged tier: its budget follows what other programs leave, and idle stays idle" {
     if (windows) return error.SkipZigTest;
     const Now = struct {
