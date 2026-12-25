@@ -43,17 +43,19 @@ const Visit = struct { name: []const u8, url: []const u8, door: ?oauth.Door, pat
 fn visit(c: *Chat, a: Allocator, show: anytype, v: Visit) !?[]const u8 {
     const opened = v.door != null and !term.far() and oauth.browse(c.io, v.url);
     clip.copy(c.gpa, c.io, c.disp.out, v.url) catch {};
-    const quiet = c.notes_to; // the address has to be there to copy
-    c.notes_to = null;
-    defer c.notes_to = quiet;
-    try c.note("{s}\n{s}", .{ if (opened) "Your browser opens this page. If it does not, the address is in your clipboard:" else "Open this address in a browser. It is in your clipboard:", v.url });
+    if (!opened) { // the address has to be there to copy
+        const quiet = c.notes_to;
+        c.notes_to = null;
+        defer c.notes_to = quiet;
+        try c.note("Open this address in a browser. It is in your clipboard:\n{s}", .{v.url});
+    }
     var p: Porter = undefined;
     var th: ?std.Thread = null;
     if (v.door) |d| {
         p = .{ .door = d, .a = a, .path = v.path, .state = v.state };
         th = std.Thread.spawn(.{}, Porter.run, .{&p}) catch null;
     }
-    const q = [_]panel.Question{.{ .text = try std.fmt.allocPrint(a, "Waiting for {s}", .{v.name}), .note = "Allow it in the browser.", .choices = &.{.{ .label = "Cancel" }}, .other = v.paste, .at = 1 }};
+    const q = [_]panel.Question{.{ .text = try std.fmt.allocPrint(a, "Waiting for {s}", .{v.name}), .note = if (opened) "Allow it in the browser. No page there? Its address is in your clipboard." else "Allow it in the browser.", .choices = &.{.{ .label = "Cancel" }}, .other = v.paste, .at = 1 }};
     var box: panel.Panel = .init(c.gpa, "", &q);
     box.own = true;
     defer box.deinit();
