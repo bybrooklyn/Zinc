@@ -291,6 +291,13 @@ test "audit2: -p uses a running server as a harness turn, else loads locally" {
 }
 
 pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !u8 {
+    // a chat of another folder was picked at the start: on to it, once all of this one is put away
+    defer if (@import("chat/start.zig").then) |*t| {
+        stdout.flush() catch {};
+        t.go(gpa, args);
+        stderr.print("zinc: it could not start in {s}\n", .{std.mem.sliceTo(&t.folder, 0)}) catch {};
+        stderr.flush() catch {};
+    };
     // Ctrl+C during load/generation: clean stop (exit 130), no stack trace; a second
     // Ctrl+C exits at once (sys/shutdown.zig's watchdog). Installed early so the
     // model load below is covered too; the REPL's raw-mode editor handles its own.
@@ -1369,6 +1376,7 @@ test {
     _ = @import("chat/meant.zig");
     _ = @import("chat/crew.zig");
     _ = @import("chat/under.zig");
+    _ = @import("chat/start.zig");
     _ = @import("chat/pane.zig");
     _ = @import("chat/does.zig");
     _ = @import("chat/hooks.zig");

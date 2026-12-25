@@ -353,6 +353,13 @@ terminal's process, not in the server.
 - The two lines are a quiet blue, mixed from the terminal's own background (`from` in theme.zig); the mark,
   the mode and who answers have the blue itself, paler on a grey background so that it can be read. With
   16 colours they are the terminal's two blues. A file in the text is a brighter one.
+- **The start** (start.zig): name, version and folder, and right above the line up to six chats, the newest
+  nearest: in the home folder each project with its last chat, in a project its own. Only the user's chats,
+  not a script's. A click opens one. Tab in the empty line goes into the list, Up and Down move, Enter opens,
+  Esc or any other key goes back to the line. A chat of another folder goes on there: the program begins anew
+  in it (on Windows: `/resume` here). A thread reads the chats while the terminal answers what it can do, so
+  the start waits for nothing; what takes longer than a second stays away, and the line never moves. The
+  first thing that is sent ends the start, and the text stands at the top of the window.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.
