@@ -142,6 +142,9 @@ const Seen = struct {
     text: [64]u8 = undefined,
     n: usize = 0,
     fresh: usize = 0,
+    stop_at: i64 = 0, // the user breaks in then (term.nowMs)
+    said: [2000]u8 = undefined, // in the live line
+    said_n: usize = 0,
 
     fn put(ctx: *anyopaque, b: []const u8) anyerror!void {
         const s: *Seen = @ptrCast(@alignCast(ctx));
@@ -149,8 +152,13 @@ const Seen = struct {
         s.n += b.len;
     }
     fn nothing(_: *anyopaque, _: []const u8) anyerror!void {}
-    fn no(_: *anyopaque) bool {
-        return false;
+    fn no(ctx: *anyopaque) bool {
+        const s: *Seen = @ptrCast(@alignCast(ctx));
+        return s.stop_at > 0 and @import("term.zig").nowMs() >= s.stop_at;
+    }
+    fn told(ctx: *anyopaque, t: []const u8) anyerror!void {
+        const s: *Seen = @ptrCast(@alignCast(ctx));
+        s.said_n += (std.fmt.bufPrint(s.said[s.said_n..], "{s}\n", .{t}) catch return).len;
     }
     fn again(ctx: *anyopaque, _: []const u8) anyerror!void {
         const s: *Seen = @ptrCast(@alignCast(ctx));
@@ -236,7 +244,107 @@ test "retry: a server that restarts is waited for, one that was never there is n
     try testing.expectEqualStrings("back", got.text);
 }
 
-test "retry: an empty answer is said, and is out of the way" {
+test "retry: an empty answer, a server that breaks or a page of somebody else leave the message in the chat" {
+    for ([_][]const u8{
+        says(""),
+        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{\"error\":{\"message\":\"kaput\"}}",
+        "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\n\r\n<html><title>Oops</title></html>",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {{{\n\ndata: [DONE]\n\n",
+    }) |broken| {
+        var g: Rig = undefined;
+        try start(&g, &.{ says("one"), broken, says("two") });
+        defer g.deinit();
+        try g.c.send("first");
+        try testing.expect(try g.c.line("the second one"));
+        try testing.expectEqual(@as(usize, 3), g.c.convo.msgs.items.len);
+        try testing.expect(try g.c.line("and a third")); // without /retry: the model reads both
+        try has(g.s.seen.items[2], "the second one");
+        try has(g.s.seen.items[2], "and a third");
+    }
+    var g: Rig = undefined; // refused for what is in it: every message after it would be, too
+    try start(&g, &.{ says("one"), refused, says("two") });
+    defer g.deinit();
+    try g.c.send("first");
+    try testing.expect(try g.c.line("a bad one"));
+    try testing.expect(try g.c.line("and a third"));
+    try testing.expect(std.mem.indexOf(u8, g.s.seen.items[2], "a bad one") == null);
+}
+
+test "retry: a server that is too busy is asked again when it says so, and the wait is told" {
+    const busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 10\r\n\r\n{\"error\":{\"type\":\"overloaded\",\"message\":\"the model is busy; retry later\"}}";
+    const pulse = @import("pulse.zig");
+    pulse.second_ms = 3;
+    defer pulse.second_ms = 1000;
+    for ([_]bool{ true, false }) |helps| {
+        var g: Rig = undefined;
+        try start(&g, if (helps) &.{ busy, busy, says("here") } else &.{ busy, busy, busy, busy, busy, busy, says("too late") });
+        defer g.deinit();
+        g.r.patience_ms = 1000;
+        try g.c.convo.add(.{ .role = .user, .content = "hi" });
+        var s: Seen = .{};
+        var sink = s.sink();
+        sink.tool_start = Seen.told;
+        if (g.r.reply(&g.c.convo, sink)) |r_| {
+            var r = r_;
+            defer r.deinit(testing.allocator);
+            try testing.expect(helps);
+            try testing.expectEqualStrings("here", r.text);
+        } else |e| {
+            try testing.expect(e == error.Server and !helps and g.s.seen.items.len == 6);
+            try has(g.r.err_msg, "the model is busy");
+        }
+        try has(s.said[0..s.said_n], " is busy with other chats. Trying again in 10 s");
+    }
+}
+
+test "retry: a server that hangs ends in a sentence, and Esc does not wait for it" {
+    const pulse = @import("pulse.zig");
+    pulse.ask_ms = 50;
+    pulse.hang_ms = 400;
+    defer pulse.ask_ms = 2000;
+    defer pulse.hang_ms = 90_000;
+    for ([_]bool{ false, true }) |esc| {
+        var g: Rig = undefined;
+        try start(&g, &.{"hang"}); // (it takes one connection at a time: how it is it does not say either)
+        defer g.deinit();
+        try g.c.convo.add(.{ .role = .user, .content = "hi" });
+        var s: Seen = .{ .stop_at = if (esc) @import("term.zig").nowMs() + 120 else 0 };
+        const t0 = @import("term.zig").nowMs();
+        if (g.r.reply(&g.c.convo, s.sink())) |r_| {
+            var r = r_;
+            defer r.deinit(testing.allocator);
+            try testing.expect(esc and r.stats.interrupted and @import("term.zig").nowMs() - t0 < 350);
+        } else |e| {
+            try testing.expect(!esc and e == error.Server);
+            try has(g.r.err_msg, "Zinc's server hangs: nothing has come from it for");
+        }
+    }
+}
+
+test "retry: a server that does not even read the message can be broken off" {
+    if (win) return error.SkipZigTest;
+    const libc = @import("../../sys/pc.zig").c;
+    const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    defer _ = libc.close(fd);
+    var sa: libc.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+    try testing.expectEqual(0, libc.bind(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))));
+    var len: libc.socklen_t = @sizeOf(@TypeOf(sa));
+    try testing.expectEqual(0, libc.getsockname(fd, @ptrCast(&sa), &len));
+    try testing.expectEqual(0, libc.listen(fd, 4)); // (taken by the system, read by nobody)
+    var c: @import("convo.zig").Convo = .init(testing.allocator);
+    defer c.deinit();
+    const long = try c.arena.allocator().alloc(u8, 24 << 20);
+    @memset(long, 'x');
+    try c.add(.{ .role = .user, .content = long });
+    var r: @import("remote.zig").Remote = .{ .gpa = testing.allocator, .port = std.mem.bigToNative(u16, sa.port) };
+    const now = @import("term.zig").nowMs;
+    var s: Seen = .{ .stop_at = now() + 600 };
+    var got = try r.reply(&c, s.sink());
+    defer got.deinit(testing.allocator);
+    try testing.expect(got.stats.interrupted and now() - s.stop_at < 300);
+}
+
+test "retry: an empty answer is said, and asked again" {
     var g: Rig = undefined;
     try start(&g, &.{ says("one"), says(""), says("two") });
     defer g.deinit();
@@ -244,9 +352,9 @@ test "retry: an empty answer is said, and is out of the way" {
     try g.c.send("first");
     try testing.expect(try g.c.line("why?"));
     try has(g.out.written(), "Big Model sent an empty answer. /retry asks again.");
-    try testing.expectEqual(@as(usize, 2), g.c.convo.msgs.items.len);
     try testing.expect(try g.c.line("/retry"));
     try has(g.s.seen.items[2], "why?");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, g.s.seen.items[2], "why?"));
     try testing.expectEqualStrings("two", g.c.convo.last().?.content);
 }
 
@@ -315,4 +423,62 @@ test "a command that is none says what was meant" {
     g.out.clearRetainingCapacity();
     try testing.expect(try g.c.line("/review"));
     try has(g.out.written(), "/review needs a project.");
+}
+
+/// The user presses Esc so many ms after a message.
+const Esc = struct {
+    at: i64,
+
+    fn in(ms: i64) Esc {
+        return .{ .at = @import("term.zig").nowMs() + ms };
+    }
+    fn now(ctx: *anyopaque) bool {
+        const e: *Esc = @ptrCast(@alignCast(ctx));
+        return @import("term.zig").nowMs() >= e.at;
+    }
+};
+
+test "retry: Esc while the chat is shortened is no fault, and leaves it as it was" {
+    var g: Rig = undefined;
+    try start(&g, &.{ says("hello"), "hang" });
+    defer g.deinit();
+    try g.c.send("one");
+    var esc: Esc = .in(150);
+    g.c.disp.poll = .{ .ctx = &esc, .f = Esc.now };
+    try testing.expect(try g.c.line("/compact"));
+    try has(g.out.written(), "Stopped. The chat stays as it was.");
+    try testing.expect(std.mem.indexOf(u8, g.out.written(), "Could not") == null);
+    try testing.expectEqual(@as(usize, 2), g.c.convo.msgs.items.len);
+}
+
+test "retry: Esc ends a hook that does not come to its end; the message is kept for /retry" {
+    var g: Rig = undefined;
+    try start(&g, &.{ says("hello"), says("again") });
+    defer g.deinit();
+    const root = g.k.project.root;
+    const hook = @import("hooks.zig").Hook;
+    g.c.disp.docked = true;
+    defer g.c.disp.docked = false;
+    // before the message goes out
+    g.c.hooks = .{ .root = root, .dir = g.undo_dir, .all = &[_]hook{.{ .event = .UserPromptSubmit, .command = "sleep 20" }} };
+    var esc: Esc = .in(400);
+    g.c.disp.poll = .{ .ctx = &esc, .f = Esc.now };
+    try testing.expect(try g.c.line("one"));
+    try testing.expect(@import("term.zig").nowMs() - esc.at < 1500 and g.s.seen.items.len == 0 and g.c.convo.msgs.items.len == 0);
+    var b: [128]u8 = undefined;
+    var t: [64]u8 = undefined;
+    var q: [64]u8 = undefined;
+    try testing.expectEqualStrings("Your hook runs: sleep 20", g.c.disp.now(&b, &t, &q, 80).what);
+    g.c.disp.poll = null;
+    g.c.hooks.all = &.{};
+    try testing.expect(try g.c.line("/retry"));
+    try has(g.s.seen.items[0], "\"one\"");
+    // at the end of the answer, which stays
+    g.c.hooks.all = &[_]hook{.{ .event = .Stop, .command = "sleep 20" }};
+    esc = .in(400);
+    g.c.disp.poll = .{ .ctx = &esc, .f = Esc.now };
+    try testing.expect(try g.c.line("two"));
+    try testing.expect(@import("term.zig").nowMs() - esc.at < 1500);
+    try testing.expectEqualStrings("again", g.c.convo.last().?.content);
+    try testing.expect(g.c.failed == .none);
 }

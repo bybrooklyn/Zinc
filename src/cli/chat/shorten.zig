@@ -138,18 +138,26 @@ fn ask(c: *Chat, focus: []const u8, until: ?Until) ![]u8 {
     defer r.no_calls = false;
     for (0..tries) |i| {
         var x = trim.reply(c, quiet) catch |e| {
+            if (e == error.Interrupted) return stopped(c, until);
             if (until == null) try c.fail("Could not shorten the chat: {s}", .{if (e == error.Server) r.err_msg else @errorName(e)}); // (it stays as it was)
             return error.ReplyFailed;
         };
         defer x.deinit(c.gpa);
         const s = std.mem.trim(u8, x.text, " \r\n\t");
         if (s.len >= 40 and !x.stats.interrupted and x.calls.len == 0) return c.gpa.dupe(u8, s);
+        if (x.stats.interrupted) return stopped(c, until);
         if (x.calls.len == 0 or i + 1 == tries) break;
         // (Claude is only told not to call one, as_messages.zig: then it is told again, behind what it has read)
         try c.convo.add(.{ .role = .assistant, .content = x.text, .reasoning = x.reasoning, .calls = x.calls, .by = x.by, .proof = x.proof });
         for (x.calls) |y| try c.convo.add(.{ .role = .tool, .content = "Not run. No tool now: write the account itself, as text.", .call_id = y.id });
     }
     if (until == null) try c.fail("Could not shorten the chat. /compact tries again, /clear starts a new one.", .{});
+    return error.ReplyFailed;
+}
+
+/// The user broke in: no fault, and nothing has changed.
+fn stopped(c: *Chat, until: ?Until) error{ ReplyFailed, WriteFailed, OutOfMemory } {
+    if (until == null) c.note("Stopped. The chat stays as it was.", .{}) catch {};
     return error.ReplyFailed;
 }
 
