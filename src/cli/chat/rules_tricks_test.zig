@@ -123,3 +123,23 @@ test "tricks: /proc/self is another program for the command than for the check" 
         try all(&g, run, &.{ "cat o q", "cat keys/../data/other/a.txt", "echo x > /dev/stderr", "cat /dev/stdin" });
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+test "tricks: a repository elsewhere whose settings or hooks start a program asks, and an ordinary one does not" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const a = g.ar.allocator();
+    for ([_][]const u8{ "zip", "hook", "own" }) |n| {
+        const dir = try std.fs.path.join(a, &.{ g.at.home, "data", n });
+        const r = std.process.run(a, io, .{ .argv = &.{ "git", "init", "-q", dir } }) catch return error.SkipZigTest;
+        if (!r.term.success()) return error.SkipZigTest;
+    }
+    const t = g.tmp.dir;
+    try t.writeFile(io, .{ .sub_path = "h/data/zip/.git/config", .data = "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = ./x\n" });
+    try t.writeFile(io, .{ .sub_path = "h/data/own/.git/config", .data = "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = true\n[alias]\n\tst = !x\n" });
+    try t.writeFile(io, .{ .sub_path = "h/data/hook/.git/hooks/post-index-change", .data = "#!/bin/sh\n", .flags = .{ .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o755) } });
+    try t.createDirPath(io, "h/data/zip/in");
+    const bad = try all(&g, ask, &.{ "git -C ../data/zip status", "cd ../data/zip/in && git diff", "git -C ../data/hook status", "git -C ~/data/zip fetch" }) +
+        try all(&g, run, &.{ "git -C ../data/own status", "cd ../data/own && git log -3", "git status" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
