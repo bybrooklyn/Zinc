@@ -8,6 +8,7 @@ const panel = @import("panel.zig");
 const allowed = @import("allowed.zig");
 const brings = @import("brings.zig");
 const opens = @import("opens.zig");
+const helpers = @import("helpers.zig");
 const Chat = @import("repl.zig").Chat;
 const eql = std.mem.eql;
 
@@ -122,16 +123,31 @@ pub fn run(c: *Chat) !void {
         const got = ask(c, a, r, "GET", "") catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
         const there = try opens.installed(a, c.io);
-        var list: [prefs.len + 2]panel.Choice = undefined;
-        for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else if (p.get == editor and opens.Choice.of(s.chat.editor) == .auto) try std.fmt.allocPrint(a, "Automatic: {s}", .{try opens.automatic(a, there)}) else label(p, p.get(s)) }) };
+        var list: [prefs.len + 4]panel.Choice = undefined;
+        for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else if (p.get == editor and opens.Choice.of(s.chat.editor) == .auto) try std.fmt.allocPrint(a, "Automatic: {s}", .{try opens.automatic(a, there)}) else label(p, p.get(s)) }) };
         const rules: []const allowed.Rule = if (c.coder) |k| allowed.list(a, c.io, k.allow_file, k.project.root) catch &.{} else &.{};
         const project = c.coder != null;
-        const last = prefs.len + @intFromBool(project);
-        if (project) list[prefs.len] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ "This project", try brings.short(a, c) }) };
-        list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{d} command{s}", .{ "Always allowed here", rules.len, if (rules.len == 1) "" else "s" }) };
+        const w = r.who;
+        const stuck = if (w) |x| try helpers.stuckRow(a, x) else null;
+        const scout = if (w) |x| try helpers.scoutRow(a, x) else null;
+        var last = prefs.len;
+        for ([_][]const u8{ "When Qwen gets stuck", "Subagents that search" }, [_]?[]const u8{ stuck, scout }) |name, x| if (x) |is| {
+            list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ name, is }) };
+            last += 1;
+        };
+        const mine = last;
+        if (project) {
+            list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ "This project", try brings.short(a, c) }) };
+            last += 1;
+        }
+        list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{d} command{s}", .{ "Always allowed here", rules.len, if (rules.len == 1) "" else "s" }) };
         const i = try pick(c, show, .{ .text = "Settings", .choices = list[0 .. last + @intFromBool(rules.len > 0)], .other = "", .at = at }) orelse return;
         at = i;
-        if (project and i == prefs.len) {
+        if (i >= prefs.len and i < mine) {
+            if (stuck != null and i == prefs.len) try helpers.stuck(c, w.?, show) else try helpers.scout(c, a, w.?, show);
+            continue;
+        }
+        if (project and i == mine) {
             if (try brings.run(c, show)) return; // it was shown in the chat
             continue;
         }

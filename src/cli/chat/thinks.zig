@@ -13,12 +13,12 @@ const Model = model.Model;
 /// Whose thinking it is; null: Zinc's own model.
 pub const Of = ?struct { e: *const Entry, m: *const Model };
 
-/// From the least to the most. "auto" stands first, nothing is said to the model then; where it is
-/// known what it does when nothing is said, that step stands for it. Empty: it cannot be told.
+/// From the least to the most, and "auto" before them: nothing is said to the model then. Empty: it
+/// cannot be told.
 pub fn steps(a: Allocator, x: Of) ![]const tl.Level {
     var out: std.ArrayList(tl.Level) = .empty;
     const o = x orelse return &.{ .auto, .off, .{ .tokens = tl.low }, .{ .tokens = tl.medium }, .{ .tokens = tl.high }, .{ .tokens = tl.xhigh }, .{ .tokens = tl.max } };
-    if (usual(x) == null) try out.append(a, .auto);
+    try out.append(a, .auto);
     if (takes.thinks(o.e, o.m, .off) == .off) try out.append(a, .off);
     const before = out.items.len;
     for (std.enums.values(model.Effort)) |y| {
@@ -30,14 +30,6 @@ pub fn steps(a: Allocator, x: Of) ![]const tl.Level {
         }
     }
     return if (out.items.len > @max(before, 1)) out.items else &.{};
-}
-
-/// How hard it thinks when nobody says it, where its maker does.
-fn usual(x: Of) ?tl.Level {
-    const o = x orelse return null;
-    const s = @import("../providers/as_messages.zig").default(o.e, o.m.id);
-    const l = tl.parse(if (s.len > 0) s else return null) orelse return null;
-    return if (takes.thinks(o.e, o.m, l) == .effort) l else null;
 }
 
 fn level(e: model.Effort) ?tl.Level {
@@ -53,8 +45,7 @@ fn level(e: model.Effort) ?tl.Level {
 }
 
 /// Which of `s` the model is at when the chat is set to `l`.
-pub fn at(x: Of, s: []const tl.Level, l_: tl.Level) ?usize {
-    const l = if (l_ == .auto) usual(x) orelse l_ else l_;
+pub fn at(x: Of, s: []const tl.Level, l: tl.Level) ?usize {
     for (s, 0..) |y, i| if (if (x) |o| std.meta.eql(takes.thinks(o.e, o.m, y), takes.thinks(o.e, o.m, l)) else std.meta.eql(y, l)) return i;
     return null;
 }
@@ -66,8 +57,19 @@ pub fn name(buf: []u8, l: tl.Level) []const u8 {
     };
 }
 
-/// What `by` thinks at: its own setting, else the chat's.
-pub fn of(w: *const Who, by: []const u8, chat: tl.Level) tl.Level {
+/// The same on screen: one that can only be switched on and off has a level for "on" (ollama.zig, levels).
+pub fn shown(buf: []u8, x: Of, l: tl.Level) []const u8 {
+    if (x) |o| if (l == .tokens and std.mem.eql(model.Effort, o.m.efforts, &.{ .none, .medium })) return "on";
+    return name(buf, l);
+}
+
+/// What `by` thinks at now: as the chat does when it has the chat, else as it would.
+pub fn now(w: *const Who, cv: *const Convo, by: []const u8) tl.Level {
+    return if (std.mem.eql(u8, answers(w), by)) cv.think else of(w, by, w.general orelse cv.think);
+}
+
+/// Its own setting, else the chat's.
+fn of(w: *const Who, by: []const u8, chat: tl.Level) tl.Level {
     const s = w.s.d.level(by) orelse return chat;
     return if (std.mem.eql(u8, s, "minimal")) .{ .tokens = 256 } else tl.parse(s) orelse chat;
 }
@@ -79,20 +81,18 @@ pub fn turn(w: *Who, cv: *Convo, by: []const u8, x: Of, more: bool) !void {
     defer ar.deinit();
     const s = try steps(ar.allocator(), x);
     if (s.len == 0) return;
-    const active = std.mem.eql(u8, answers(w), by);
-    const chat = if (active or w.general == null) cv.think else w.general.?;
-    const i = at(x, s, if (active) cv.think else of(w, by, chat)) orelse 0;
+    const i = at(x, s, now(w, cv, by)) orelse 0;
     const l = s[if (more) @min(i + 1, s.len - 1) else i -| 1];
     var b: [24]u8 = undefined;
     try w.s.think(by, name(&b, l));
-    if (active) {
+    if (std.mem.eql(u8, answers(w), by)) {
         if (w.general == null) w.general = cv.think;
         cv.think = l;
     }
 }
 
 /// The name of who has the chat, as settings are kept by it.
-pub fn answers(w: *const Who) []const u8 {
+fn answers(w: *const Who) []const u8 {
     return if (w.now.load(.acquire)) |c| c.by else @import("who.zig").zinc;
 }
 
@@ -135,11 +135,8 @@ test "thinks: the steps a model has, in each kind of telling" {
         }
         try t.expectEqualStrings(x[2], out.items);
     }
-    // Claude at Anthropic: what it does by itself is known, and that step stands for "auto"
-    const opus: Model = .{ .id = "claude-opus-5-6", .efforts = &.{ .low, .medium, .high, .xhigh, .max }, .adaptive = true };
-    const o: Of = .{ .e = @import("../providers/table.zig").find("anthropic").?, .m = &opus };
-    const s = try steps(a, o);
-    try t.expect(s.len == 5 and at(o, s, .auto).? == 1);
+    var b: [24]u8 = undefined;
+    try t.expectEqualStrings("on", shown(&b, .{ .e = &chat, .m = &.{ .id = "x", .efforts = &.{ .none, .medium } } }, .{ .tokens = tl.medium }));
     const own = try steps(a, null);
     try t.expect(at(null, own, .auto).? == 0 and at(null, own, .{ .tokens = tl.high }).? == 4 and at(null, own, .{ .tokens = 3000 }) == null);
 }

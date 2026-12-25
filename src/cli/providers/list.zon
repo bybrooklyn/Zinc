@@ -1,6 +1,5 @@
 // The providers that can be connected. A new one is a line here: its id, name, address, where a
-// key comes from, and what its format is when that is not .chat. Those with a note stand in front
-// in the list on screen, in this order; the rest folds away, and the last line stays the last.
+// key comes from, and what its format is when that is not .chat. The list on screen has this order.
 .{
     .{ .id = "openrouter", .beats = true, .name = "OpenRouter", .note = "Nearly every maker, one key", .url = "https://openrouter.ai/api/v1", .sign_in = .openrouter, .keys = "https://openrouter.ai/settings/keys", .env = "OPENROUTER_API_KEY", .credit = "https://openrouter.ai/settings/credits", .check = "/key", .think = .openrouter },
     .{ .id = "chatgpt", .name = "ChatGPT", .note = "Your plan, no key", .url = "https://api.openai.com/v1", .format = .responses, .sign_in = .chatgpt, .credit = "https://chatgpt.com/settings/usage", .dev = "openai", .plan = true },

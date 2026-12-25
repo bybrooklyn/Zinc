@@ -817,49 +817,45 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 
 ### Models of other providers (src/cli/providers/, src/cli/chat/who.zig, models.zig, providers.zig, signin.zig, advice.zig)
 
-Zinc's own model on this computer is the default. `/model` and `/providers` open one screen that
-says who answers and connects others; the choice holds for the next start. A provider's model can answer in the chat, help
+Zinc's own model on this computer is the default. `/model` picks who answers, `/providers` connects
+others; the choice holds for the next start. A provider's model can answer in the chat, help
 when Zinc's own is stuck, or run as a subagent. Where neither the model nor a server is on this
 computer, `zinc` starts with a connected one and says so. `-p` does the same.
 
-- **The screen** (`models.zig`, drawn by `board.zig`) is grouped by where a model runs: this
-  the favorites (Tab, `favorites` in `providers.json`) on top for all providers, then this
-  computer (Zinc's own model, and the servers of Ollama, LM Studio, llama.cpp and vLLM that
-  answer at their usual ports), then each provider. In front stands the newest model of each
-  family, five at most for a provider (one that sells many makers' models has two of each maker,
-  those the user already uses first); the others fold away. The screen stands at once with what
-  each provider had the last time (`~/.zinc/cache/models/`). All are asked at the same time and
-  come in as they answer (`lists.zig`); one that takes more than 3 seconds says so in its
-  heading. Family and day come from models.dev,
-  else the numbers in the ids decide (`providers/models.zig`, `front`); no model's name is in the
-  code. What is typed searches all of them, names before ids, the beginnings of words before their
-  middles. A provider's name leads to its key: replace, remove, and what it cost today and this
-  month. Those sums are Zinc's own count, a line for each reply in `~/.zinc/spent/2026-12.log`.
-  A key is tried when it is given, and a wrong one is asked for again. "When Qwen gets stuck" says
-  whether and whom Zinc's own model may ask; it stands there only where that model can run.
-  "Subagents that only search" gives those to a smaller model of the same provider and maker, at a
-  quarter of the price or less. That is only an offer: without a choice they use the chat's own.
-  Picking Zinc's own model starts its server when it does not run (`own_start.zig`).
+- **The Models screen** (`models.zig`, drawn by `board.zig`) has at most six rows with a number, which
+  takes its model at once: the favorites (Tab, `favorites` in `providers.json`), who answers now,
+  those used last, then the newest model of each family of what is connected. Each provider gets one
+  place at least, and Zinc's own model the last one. Behind a name stands where it runs. "More models",
+  or the first letter that is typed, leads to the list of all: a search takes names before ids and
+  providers, the beginnings of words before their middles. Family and day come from models.dev, else
+  the numbers in the ids decide (`providers/models.zig`, `front`); no model's name is in the code.
+- **Under the list** stands how hard the marked model thinks, which Left and Right change, and its
+  context and price, from the provider's list or from models.dev where that is silent. What nobody
+  says is left out. When Ollama gives a model too little context, that stands there instead.
+- **The lists** (`lists.zig`) stand at once with what each provider had the last time
+  (`~/.zinc/cache/models/`). All are asked at the same time and come in as they answer. The servers of
+  Ollama, LM Studio, llama.cpp and vLLM that answer at their usual ports are in it without being
+  connected.
+- **The providers** (`providers.zig`, `/providers` or the last row of all models): the connected ones
+  first, with what is wrong and what they cost today. One of them leads to its key: replace, remove, and
+  the cost of this month. Those sums are Zinc's own count: a line in `~/.zinc/spent/2026-12.log` for each
+  reply has the day, the provider, dollars, the model and the chat. A key is tried when it is given,
+  and a wrong one is asked for again.
+- **Two rows of `/config`** (`helpers.zig`): "When Qwen gets stuck" says whether and whom Zinc's own
+  model may ask, and stands there only where that model can run. "Subagents that search" gives those that only
+  search to a smaller model of the same provider and maker, at a quarter of the price or less. That is
+  only an offer: without a choice they use the chat's own.
+- Picking Zinc's own model starts its server when it does not run (`own_start.zig`).
 - **Ollama** (`ollama.zig`) lists two kinds of models under one address: those it runs, and those it
   passes on to its cloud. Its own API says which (`remote_host` in `/api/tags`), and its rule for
-  names (`:cloud`, `-cloud`). The second kind is far away in all that Zinc does (`Conn.far`): it has
-  a group of its own, the user is asked before the first chat goes there (`passes` in
+  names (`:cloud`, `-cloud`). The second kind is far away in all that Zinc does (`Conn.far`): "Ollama
+  Cloud" stands behind its name, the user is asked before the first chat goes there (`passes` in
   `providers.json`), and logins are held back. Before the first words of a session go to a model of
-  Ollama it is asked again, for a name can become another model's (`ollama cp`). The list shows
-  the longest context a model can have (`/api/show`) and its size on this computer. The chat counts
+  Ollama it is asked again, for a name can become another model's (`ollama cp`). The chat counts
   with the context that Ollama really gives it, where it says that (`serving_context_length`, or
   `/api/ps` for one that is loaded). Ollama cuts a longer chat without a word, so the model is loaded
   and asked for that before the first message. Zinc makes room in time, sends nothing that would be
   cut, and says it once when the context is under 16K tokens.
-- **Under the list** (`told.zig`) stands what is known of the marked model: how hard it thinks, which
-  Left and Right change, context, price, what the last chats with it cost, and when Ollama gives it
-  too little context. In a low window the list scrolls and these lines stay.
-- **What is known of a model** (`facts.zig`): context, prices, levels of thinking and pictures come
-  from the provider's list, and from models.dev where the list is silent; for Ollama from its own
-  API. What it is good for is a line of our own for the families that many people use
-  (`providers/says.zon`), else a part of models.dev's sentence that stays true when it is cut, else
-  nothing. No choice goes by that line. What the last chats with a model cost is Zinc's own count: a
-  line in `~/.zinc/spent/` has the day, the provider, dollars, the model and the chat.
 - **How hard a model thinks** can belong to that model (`thinks.zig`, `levels` in `providers.json`).
   It holds in every chat it has, and the next model gets what the chat had. `/think` is for one chat.
 - **The table** is `src/cli/providers/list.zon`: a provider is one line (name, address, format,

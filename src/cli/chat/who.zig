@@ -383,5 +383,5 @@ test {
     _ = @import("who_test.zig");
     _ = @import("keep_test.zig");
     _ = @import("ollama_test.zig");
-    _ = @import("facts_test.zig");
+    _ = @import("thinks_test.zig");
 }

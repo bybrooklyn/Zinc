@@ -34,11 +34,6 @@ pub fn usual(id: []const u8) []const u8 {
     return if (v >= from) "medium" else "high";
 }
 
-/// The same where that is Anthropic's own word: "" for a Claude that somebody else passes on.
-pub fn default(e: *const @import("table.zig").Entry, id: []const u8) []const u8 {
-    return if (own(e) and version_(id) != null) usual(id) else "";
-}
-
 /// "claude-opus-5-6" -> 506; "claude-opus-5" -> 500.
 fn version_(id: []const u8) ?usize {
     var it = std.mem.splitScalar(u8, id, '-');

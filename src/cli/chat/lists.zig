@@ -16,15 +16,13 @@ const wire = @import("../providers/wire.zig");
 const writeAtomic = @import("../../server/settings_api.zig").writeAtomic;
 
 const Key = @FieldType(store.Provider, "key");
-pub var patience_ms: i64 = 3000; // then its heading says that it has not answered (a test waits shorter)
+pub var patience_ms: i64 = 3000; // then the list of providers says that it has not answered (a test waits shorter)
 
 pub const Group = struct {
     id: []const u8,
     name: []const u8,
     local: bool, // a program of the table on this computer: no key, no prices
     host: []const u8 = "", // of models that a program here only passes on: who runs them (ollama.zig)
-    plan: bool = false,
-    key: Key = .none,
     models: []const Model = &.{},
     state: enum { answered, asked, late, failed } = .answered,
     wrong: anyerror = error.Unreachable, // of `failed`
@@ -165,7 +163,7 @@ pub fn groups(w: *Who, a: Allocator, new: []const u8) ![]Group {
     var out: std.ArrayList(Group) = .empty;
     for (w.s.d.providers) |*p| {
         const e = p.entry();
-        var g: Group = .{ .id = p.id, .name = e.name, .local = e.sign_in == .local, .plan = e.plan, .key = p.key, .spent = spend.of(paid, p.id, day) };
+        var g: Group = .{ .id = p.id, .name = e.name, .local = e.sign_in == .local, .spent = spend.of(paid, p.id, day) };
         if (w.listed(p.id)) |l| g.models = l else {
             g.state = .asked;
             for (w.asked.items) |x| if (std.mem.eql(u8, x.e.id, p.id)) {
@@ -183,7 +181,7 @@ pub fn groups(w: *Who, a: Allocator, new: []const u8) ![]Group {
                 g.models = l.items;
             }
             // (who answers has its row at once, and the mark can stand there from the beginning)
-            if (g.models.len == 0 and g.state != .failed) if (w.now.load(.acquire)) |c| if (std.mem.eql(u8, c.entry.id, p.id)) {
+            if (g.models.len == 0) if (w.now.load(.acquire)) |c| if (std.mem.eql(u8, c.entry.id, p.id)) {
                 g.models = try a.dupe(Model, &.{c.model});
             };
         }

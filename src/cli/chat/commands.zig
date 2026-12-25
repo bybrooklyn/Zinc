@@ -64,7 +64,7 @@ pub const list = [_]Named{
     .{ .name = "/clear", .desc = "start a new chat", .acts = true },
     .{ .name = "/resume", .desc = "go on with an earlier chat", .arg = .optional },
     .{ .name = "/btw", .desc = "a quick question beside the work, not kept", .arg = .needed },
-    .{ .name = "/model", .desc = "which model answers, and which providers are connected", .arg = .optional },
+    .{ .name = "/model", .desc = "which model answers, and how hard it thinks", .arg = .optional },
     .{ .name = "/usage", .desc = "tokens, cost and speed" },
     .{ .name = "/diff", .desc = "what is different in the files since this chat began", .arg = .optional },
     .{ .name = "/context", .desc = "what fills the chat, and how much room is left" },
@@ -95,7 +95,7 @@ pub const rest = [_]Named{
     .{ .name = "/mcp", .desc = "MCP servers and their tools", .arg = .optional },
     .{ .name = "/hooks", .desc = "your Claude Code hooks, and the project's", .arg = .optional },
     .{ .name = "/plugins", .desc = "tools and rules of your own, and the project's", .arg = .optional },
-    .{ .name = "/providers", .desc = "the same as /model: connect OpenRouter, ChatGPT, Ollama and others", .arg = .optional },
+    .{ .name = "/providers", .desc = "connect OpenRouter, ChatGPT, Ollama and others", .arg = .optional },
     .{ .name = "/system", .desc = "show or set the system prompt", .arg = .optional },
     .{ .name = "/max", .desc = "the longest answer, in tokens", .arg = .optional },
     .{ .name = "/history", .desc = "the same as /resume", .arg = .optional },
@@ -274,7 +274,7 @@ pub const help_more =
     \\                             (with add: the ones this project brings, too)
     \\
     \\  the model
-    \\    /providers               the same screen as /model: OpenRouter, ChatGPT, Ollama and others
+    \\    /providers               connect OpenRouter, ChatGPT, Ollama and others
     \\    /think <how long>        auto, off, low, medium, high, xhigh or a number of tokens; show or hide
     \\    /max <tokens>            the longest answer (auto: as the context allows)
     \\    /system <text>           the system prompt (nothing: show it; -: the usual one again)

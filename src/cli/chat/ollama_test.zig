@@ -34,17 +34,13 @@ test "ollama: what runs in its cloud stands apart, is asked about once, and gets
     try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1") });
     s.press = &.{ "glm\r", "\x1b[B\r" }; // No
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "  Ollama Cloud    ");
-    try has(s.asked.items, "    runs at Ollama, not on this computer\n");
-    const here = std.mem.indexOf(u8, s.asked.items, "gemma4:31b").?;
-    const there = std.mem.indexOf(u8, s.asked.items, "Ollama Cloud").?;
-    try t.expect(here < there and there < std.mem.indexOf(u8, s.asked.items, "glm-5.2:cloud").? and there < std.mem.indexOf(u8, s.asked.items, "mine:latest").?);
-    try has(s.asked.items, "glm-5.2:cloud runs at Ollama, not on this computer. Use it?");
+    for ([_][]const u8{ "gemma4:31b         this computer\n", "glm-5.2            Ollama Cloud\n", "mine:latest        Ollama Cloud\n" }) |x| try has(s.asked.items, x);
+    try has(s.asked.items, "glm-5.2 runs at Ollama, not on this computer. Use it?");
     try has(s.asked.items, "Zinc sends it this chat and the code it reads.");
     try t.expect(s.w.s.d.main == null and !s.w.s.d.providers[0].passes);
     s.press = &.{ "glm\r", "\r" }; // Yes
     try t.expect(try s.g.c.line("/model"));
-    try has(s.g.out.written(), "glm-5.2:cloud from Ollama answers now. This chat goes to it, and what it reads of the project.");
+    try has(s.g.out.written(), "glm-5.2 from Ollama answers now. This chat goes to it, and what it reads of the project.");
     try t.expect(s.w.s.d.providers[0].passes and s.w.now.load(.acquire).?.far());
     try s.g.tmp.dir.writeFile(t.io, .{ .sub_path = ".env", .data = "API_KEY=zebra-zebra-77\n" });
     try s.g.c.send("mine is zebra-zebra-77");
@@ -65,7 +61,7 @@ test "ollama: what runs in its cloud stands apart, is asked about once, and gets
     try t.expectEqualStrings("mine:latest", s.w.helps().?.model.id);
 }
 
-test "ollama: how long a context is and how large a model is on this computer come from Ollama itself" {
+test "ollama: how long a context is comes from Ollama itself, and too little of it is said" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
     try s.init(&.{}, &(lists ++ .{
@@ -78,8 +74,8 @@ test "ollama: how long a context is and how large a model is on this computer co
     s.w.zinc = false; // nobody answers: the mark is at the first model that can
     s.asked.clearRetainingCapacity();
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "›   gemma4:31b                  Chat and small jobs\n");
-    try has(s.asked.items, "  gemma4:31b from Ollama\n  Context     128K tokens, 4K of them here, reads pictures\n  Size        19.9 GB\n  Ollama gives gemma4:31b 4K tokens, too few for work on files.");
+    try has(s.asked.items, "› 1  gemma4:31b         this computer\n");
+    try has(s.asked.items, "  Ollama gives gemma4:31b 4K tokens, too few for work on files.");
     s.w.zinc = true;
     // the chat counts with what the model really has here, which is less, and in the cloud with all of it
     try t.expect(try s.g.c.line("/model gemma4:31b"));
@@ -137,7 +133,7 @@ test "ollama: the mark stands at the model that answers from the first moment, a
         try s.w.use(&s.g.r, "ollama/gemma4:31b");
         s.slow = slow;
         try t.expect(try s.g.c.line("/model"));
-        try has(s.asked.items, if (slow) "›   gemma4:31b                  Chat and small jobs   answers now" else "›   Ollama                      does not answer");
+        try has(s.asked.items, if (slow) "› 1  gemma4:31b    this computer\n" else "› 1  gemma4:31b         this computer, does not say what it has\n");
     }
 }
 

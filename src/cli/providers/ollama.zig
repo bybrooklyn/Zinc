@@ -83,7 +83,7 @@ pub fn room(a: Allocator, w: *wire.Wire, e: *const table.Entry, id: []const u8, 
 }
 
 /// The list again, with what Ollama's own API says of each: where it runs, how long its context
-/// is, how large it is on this computer. What is no model to talk to is left out.
+/// is. What is no model to talk to is left out.
 pub fn mark(a: Allocator, w: *wire.Wire, e: *const table.Entry, l: []const Model, stop: ?wire.Stop, ms: i64) ![]const Model {
     // (another server under an address of the user's is not asked: Ollama's names all have a tag)
     if (l.len == 0) return l;
@@ -96,8 +96,12 @@ pub fn mark(a: Allocator, w: *wire.Wire, e: *const table.Entry, l: []const Model
         var m = m_;
         if (find(all, m.id)) |t| {
             m.host = remote(t);
-            m.disk = if (m.host.len > 0) 0 else got.int(t, "size") orelse 0;
         }
+        // (its cloud's own name for it, where no other one here has that)
+        const s = stem(m.id);
+        if (s.len < m.id.len and passed(e, &m).len > 0) m.name = for (l) |*x| {
+            if (eql(u8, x.id, s)) break m.name;
+        } else s;
         const left = end - wire.ms(w.http.io); // (a list with less in it is better than none)
         if (left > 0) if (ask(a, w, e, "/api/show", try std.json.Stringify.valueAlloc(a, .{ .model = m.id }, .{}), stop, left)) |o| if (!shown(a, &m, o, passed(e, &m).len > 0)) continue;
         // (one that is loaded has the context that it has)
@@ -240,11 +244,11 @@ test "ollama: the levels of thinking, and what the catalogue knows of a model of
         .{ "[\"low\",\"medium\",\"high\"]", &.{ .low, .medium, .high } }, .{ "[false,\"high\",\"max\"]", &.{ .none, .high, .max } },
     }) |x| try t.expectEqualSlices(Effort, x[1], try levels(a, (try std.json.parseFromSliceLeaky(std.json.Value, a, x[0], .{})).array.items));
     const f = got.parse(a,
-        \\{"glm-5.2":{"name":"GLM-5.2","description":"Open flagship GLM for long coding","family":"glm","limit":{"context":976000},"cost":{"input":1.4,"output":4.4},
+        \\{"glm-5.2":{"name":"GLM-5.2","family":"glm","limit":{"context":976000},"cost":{"input":1.4,"output":4.4},
         \\"reasoning_options":[{"type":"toggle"},{"type":"effort","values":["high","max"]}],"modalities":{"input":["text"]}}}
     ).?;
     const l = try known(a, &.{ .{ .id = "glm-5.2:cloud" }, .{ .id = "glm-5.2" }, .{ .id = "gemma4:31b-cloud" } }, f);
-    try t.expect(l[0].ctx == 976_000 and l[0].price == null and l[0].name.len == 0 and l[0].about.len > 0);
+    try t.expect(l[0].ctx == 976_000 and l[0].price == null and l[0].name.len == 0);
     try t.expectEqualSlices(Effort, &.{ .none, .high, .max }, l[0].efforts);
     try t.expect(l[1].ctx == 0 and l[2].ctx == 0); // one that runs here is not that one
 }

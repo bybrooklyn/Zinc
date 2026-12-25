@@ -71,7 +71,6 @@ fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
     };
     if (known) |k| try learn(a, &m, k, &es, told);
     m.efforts = es.items;
-    if (m.about.len == 0) m.about = got.str(o, "description"); // OpenRouter's own
     // a server of one's own mostly says nothing but the name
     if (known == null and o.get("architecture") == null and !m.eyes) for ([_][]const u8{ "-vl", "vision", "llava", "gemma-3", "gemma3", "gemma-4", "gemma4", "qwen4", "pixtral", "omni" }) |x| {
         m.eyes = m.eyes or std.ascii.findIgnoreCase(id, x) != null;
@@ -81,7 +80,6 @@ fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
 
 /// What the catalogue has of `m`, where nobody said it nearer. `told`: how it can think is known.
 fn learn(a: Allocator, m: *Model, k: Obj, es: *std.ArrayList(Effort), told: bool) !void {
-    m.about = got.str(k, "description");
     if (m.name.len == 0) m.name = got.str(k, "name");
     m.family = got.str(k, "family");
     if (day(got.str(k, "release_date")) > 0) m.made = day(got.str(k, "release_date")); // (a list can say when it was added there)
@@ -231,9 +229,8 @@ fn near(m: []const u8, uses: []const []const u8) u8 {
 
 /// Which of a provider's models stand in front: the newest of each family, the latest first, at
 /// most `most`. One that sells many makers' models has two of each maker at most, the makers
-/// that the user knows first. In `l`'s numbers. `last`: whether all others are older ones of
-/// these families.
-pub fn front(a: Allocator, l: []const Model, most: usize, uses: []const []const u8) !struct { at: []const usize, last: bool } {
+/// that the user knows first. In `l`'s numbers.
+pub fn front(a: Allocator, l: []const Model, most: usize, uses: []const []const u8) ![]const usize {
     var heads: std.StringArrayHashMapUnmanaged(usize) = .empty;
     for (l, 0..) |*m, i| {
         const e = try heads.getOrPut(a, try stem(a, m));
@@ -250,7 +247,7 @@ pub fn front(a: Allocator, l: []const Model, most: usize, uses: []const []const 
         for (out.items) |o| same += @intFromBool(m.len > 0 and eql(u8, maker(l[o].id), m));
         if (same < 2) try out.append(a, i);
     };
-    return .{ .at = out.items, .last = out.items.len == at.len };
+    return out.items;
 }
 
 test "front: each family's newest, by what the provider says and by the numbers" {
@@ -266,15 +263,13 @@ test "front: each family's newest, by what the provider says and by the numbers"
         .{ .id = "gpt-6-x-health", .family = "gpt-x", .made = 20261211 },
         .{ .id = "gpt-6-x", .family = "gpt-x", .made = 20260904 },
     };
-    const f = try front(a, &l, 8, &.{});
-    try std.testing.expectEqualSlices(usize, &.{ 1, 3, 6 }, f.at);
-    try std.testing.expect(f.last and !(try front(a, &l, 2, &.{})).last);
+    try std.testing.expectEqualSlices(usize, &.{ 1, 3, 6 }, try front(a, &l, 8, &.{}));
     // nobody says a family or a date: the ids do
     const m = [_]Model{ .{ .id = "qwen3-32b" }, .{ .id = "qwen4-35b" }, .{ .id = "llama3.3:latest" }, .{ .id = "o3" }, .{ .id = "o4" }, .{ .id = "o4-mini" }, .{ .id = "~llama3.3-latest" } };
-    try std.testing.expectEqualSlices(usize, &.{ 1, 2, 4, 5 }, (try front(a, &m, 8, &.{})).at);
+    try std.testing.expectEqualSlices(usize, &.{ 1, 2, 4, 5 }, try front(a, &m, 8, &.{}));
     // of many makers: hers first, then those people know, two of each
     const o = [_]Model{ .{ .id = "tencent/hy4.1", .made = 20261224 }, .{ .id = "openai/gpt-6.3", .made = 20261211 }, .{ .id = "anthropic/claude-opus-5.6", .made = 20261221 }, .{ .id = "anthropic/claude-sonnet-5.6", .made = 20261220 }, .{ .id = "anthropic/claude-haiku-5.5", .made = 20261007 }, .{ .id = "~google/gemini-latest", .made = 20261218 } };
-    try std.testing.expectEqualSlices(usize, &.{ 2, 3, 5, 1 }, (try front(a, &o, 4, &.{"anthropic"})).at);
+    try std.testing.expectEqualSlices(usize, &.{ 2, 3, 5, 1 }, try front(a, &o, 4, &.{"anthropic"}));
     try std.testing.expect(near("google", &.{}) == 1 and near("google", &.{"google"}) == 0 and near("tencent", &.{}) == 2);
     try std.testing.expect(day("2026-12-24T00:00:00Z") == 20261224 and day("soon") == 0 and since(1798084902) == 20261224 and since(1) == 0);
 }

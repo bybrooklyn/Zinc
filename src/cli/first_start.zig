@@ -84,8 +84,7 @@ fn there(a: Allocator, w: *Who) ![]const u8 {
 
 /// "gemma4:12b and 2 more"
 fn some(a: Allocator, g: *const lists.Group) ![]const u8 {
-    const f = try @import("providers/models.zig").front(a, g.models, 1, &.{});
-    const first = g.models[f.at[0]].label();
+    const first = g.models[(try @import("providers/models.zig").front(a, g.models, 1, &.{}))[0]].label();
     return if (g.models.len == 1) first else std.fmt.allocPrint(a, "{s} and {d} more", .{ first, g.models.len - 1 });
 }
 

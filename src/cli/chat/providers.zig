@@ -1,4 +1,5 @@
-//! Behind the Models screen (models.zig): connect a provider, change its key, remove it.
+//! The list of providers, behind /providers and the last row of the Models screen (models.zig):
+//! connect one, change its key, remove it.
 //! Connecting one is the user's yes to send it their code. Nothing here ends in a dead end: what
 //! goes wrong is said, and the step can be done again.
 const std = @import("std");
@@ -7,6 +8,7 @@ const Chat = @import("repl.zig").Chat;
 const panel = @import("panel.zig");
 const board = @import("board.zig");
 const pick = @import("prefs.zig").pick;
+const lists = @import("lists.zig");
 const models = @import("models.zig");
 const signin = @import("signin.zig");
 const spend = @import("spend.zig");
@@ -18,37 +20,37 @@ const list = @import("../providers/models.zig");
 const Model = @import("../providers/model.zig").Model;
 const keys = @import("../providers/keys.zig");
 
-/// "/providers": the Models screen; "/providers groq", "/providers box:8000": connect that one.
+/// "/providers": the list; "/providers groq", "/providers box:8000": connect that one. Then its models.
 pub fn run(c: *Chat, arg: []const u8) !void {
     const w = (if (c.eng == .remote) c.eng.remote.who else null) orelse return c.note("/providers works in zinc's own chat, not with --local.", .{});
     const show = c.disp.panel orelse return c.note("/providers needs a terminal it can draw in.", .{});
-    if (arg.len == 0) return models.screen(c, w, "", "", "");
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     var say: std.ArrayList(u8) = .empty;
     defer say.deinit(c.gpa);
+    c.notes_to = &say;
+    defer c.notes_to = null;
     const id = id: {
-        c.notes_to = &say;
-        defer c.notes_to = null;
+        if (arg.len == 0) break :id null;
         for (table.all) |*e| if (std.ascii.eqlIgnoreCase(arg, e.id) or std.ascii.eqlIgnoreCase(arg, e.name)) break :id try connect(c, w, a, show, e.*);
         if (std.mem.indexOfAny(u8, arg, ":/") != null) if (try table.address(a, arg)) |u| break :id try own(c, w, a, show, u);
-        try c.note("Zinc does not know {s}. Connect another has the list, and any address works, too.", .{arg});
+        try c.note("Zinc does not know {s}. Any address works, too.", .{arg});
         break :id null;
-    };
-    return models.screen(c, w, "", id orelse "", say.items);
+    } orelse try screen(c, w, show, &say) orelse return;
+    c.notes_to = null;
+    return models.screen(c, w, "", id, say.items);
 }
 
-/// One that is connected: its key, and what it cost.
-pub fn one(c: *Chat, w: *Who, a: Allocator, show: anytype, id: []const u8) !void {
-    const p = w.s.d.provider(id) orelse return;
+/// One that is connected: its key, and what it cost. Its id when it was connected anew.
+fn one(c: *Chat, w: *Who, a: Allocator, show: anytype, id: []const u8) !?[]const u8 {
+    const p = w.s.d.provider(id) orelse return null;
     const e = p.entry();
-    if (e.sign_in == .local) return c.note("{s} does not answer at {s}. Start it, then open this again.", .{ e.name, table.host(e.url) });
     const day = spend.today();
     const s = spend.of(spend.month(a, w.io, w.data, day), id, day);
     var b1: [24]u8 = undefined;
     var b2: [24]u8 = undefined;
-    const cost = if (e.plan) "It uses your ChatGPT plan: https://chatgpt.com/settings/usage" else if (s.month == 0) "It has cost nothing this month." else try std.fmt.allocPrint(a, "It has cost {s} today and {s} this month.", .{ who_zig.money(&b1, s.today), who_zig.money(&b2, s.month) });
+    const cost = if (e.sign_in == .local) "" else if (e.plan) "It uses your ChatGPT plan: https://chatgpt.com/settings/usage" else if (s.month == 0) "It has cost nothing this month." else try std.fmt.allocPrint(a, "It has cost {s} today and {s} this month.", .{ who_zig.money(&b1, s.today), who_zig.money(&b2, s.month) });
     const key = switch (p.key) {
         .none => try std.fmt.allocPrint(a, "It is at {s}, without a key. ", .{table.host(e.url)}),
         .stored => "",
@@ -63,12 +65,10 @@ pub fn one(c: *Chat, w: *Who, a: Allocator, show: anytype, id: []const u8) !void
         } },
         .{ .label = "Remove it", .note = if (p.key == .stored or p.key == .sign_in) "Its key goes, too." else "" },
         .{ .label = "Back" },
-    }, .other = "" }) orelse return;
-    if (i == 0) {
-        _ = try connect(c, w, a, show, e);
-        return;
-    }
-    if (i == 1) return remove(c, w, a, id, e.name);
+    }, .other = "" }) orelse return null;
+    if (i == 0) return connect(c, w, a, show, e);
+    if (i == 1) try remove(c, w, a, id, e.name);
+    return null;
 }
 
 fn remove(c: *Chat, w: *Who, a: Allocator, id_: []const u8, name: []const u8) !void {
@@ -85,51 +85,90 @@ fn remove(c: *Chat, w: *Who, a: Allocator, id_: []const u8, name: []const u8) !v
     try c.note("{s} is removed.{s}{s}", .{
         name,
         if (told) "" else " OpenAI could not be told: end it in ChatGPT's settings, too.",
-        if (!answered) "" else if (w.zinc) " Zinc's own model answers again." else " Nobody answers now: pick a model here.",
+        if (!answered) "" else if (w.zinc) " Zinc's own model answers again." else " Nobody answers now: /model picks one.",
     });
 }
 
-/// The list of those that can be connected. The one that was; null: the user went back.
-pub fn another(c: *Chat, w: *Who, show: anytype, say: *std.ArrayList(u8)) !?[]const u8 {
+/// The list: what is connected, then what can be.
+const Live = struct {
+    w: *Who,
+    a: Allocator,
+    rows: std.ArrayList(board.Row) = .empty,
+    of: std.ArrayList(table.Entry) = .empty,
+
+    fn look(ctx: *anyopaque, b: *board.Board) anyerror!void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        if (try lists.settle(l.w)) try l.fill(b, b.cur);
+    }
+
+    fn fill(l: *Live, b: *board.Board, cur: usize) !void {
+        l.rows = .empty;
+        l.of = .empty;
+        const gs = try lists.groups(l.w, l.a, "");
+        for (l.w.s.d.providers) |*p| {
+            const e = p.entry();
+            const g = for (gs) |*g| {
+                if (std.mem.eql(u8, g.id, p.id)) break g;
+            } else continue;
+            const is = switch (g.state) {
+                .failed => models.short(g.wrong),
+                .late => "no answer yet",
+                else => "connected",
+            };
+            var m: [24]u8 = undefined;
+            try l.put(e, if (g.spent.today > 0) try std.fmt.allocPrint(l.a, "{s}, {s} today", .{ is, who_zig.money(&m, g.spent.today) }) else is);
+        }
+        for (table.all) |*e| if (l.w.s.d.provider(e.id) == null) try l.put(e.*, e.note);
+        b.hint = try std.fmt.allocPrint(l.a, "Type to search all {d}.", .{l.rows.items.len});
+        try b.renew(l.rows.items, cur);
+    }
+
+    fn put(l: *Live, e: table.Entry, note: []const u8) !void {
+        try l.rows.append(l.a, .{ .name = e.name, .note = note, .words = e.id });
+        try l.of.append(l.a, e);
+    }
+
+    fn below(ctx: *anyopaque, b: *board.Board, i: usize, _: usize) anyerror![]const []const board.Word {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        const e = &l.of.items[i];
+        const on = l.w.s.d.provider(e.id) != null;
+        b.enter = if (on) "enter changes it" else "enter connects it";
+        return if (on or e.sign_in == .local) &.{} else &.{&.{.{ .s = "Connecting it lets Zinc send it this chat and the code it reads." }}};
+    }
+};
+
+/// All providers. The one that was connected now; null: the user went back.
+pub fn screen(c: *Chat, w: *Who, show: anytype, say: *std.ArrayList(u8)) !?[]const u8 {
     var cur: usize = 0;
     while (true) {
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        var rows: std.ArrayList(board.Row) = .empty;
-        var of: std.ArrayList(?*const table.Entry) = .empty;
-        // those people know, the others folded, and what fits everything else at the end
-        for (table.all) |*e| if (e.note.len > 0 and e.sign_in != .address and w.s.d.provider(e.id) == null) {
-            try rows.append(a, .{ .name = e.name, .note = e.note, .words = e.id });
-            try of.append(a, e);
-        };
-        const fold = rows.items.len;
-        try rows.append(a, .{ .kind = .fold, .fold = 1 });
-        try of.append(a, null);
-        for (table.all) |*e| if (e.note.len == 0 and w.s.d.provider(e.id) == null) {
-            try rows.append(a, .{ .name = e.name, .words = e.id, .fold = 1 });
-            try of.append(a, e);
-        };
-        rows.items[fold].name = try std.fmt.allocPrint(a, "{d} more, type to search", .{rows.items.len - fold - 1});
-        for (table.all) |*e| if (e.sign_in == .address) {
-            try rows.append(a, .{ .name = e.name, .note = "like OpenAI or Anthropic", .long = e.note, .words = e.id });
-            try of.append(a, e);
-        };
-        var b: board.Board = try .init(c.gpa, "Connect another", rows.items, cur);
+        try lists.begin(w);
+        var l: Live = .{ .w = w, .a = a };
+        var b: board.Board = .{ .gpa = c.gpa, .title = "Providers", .say = std.mem.trim(u8, say.items, " "), .leave = "esc back" };
         defer b.deinit();
-        b.say = std.mem.trim(u8, say.items, " ");
-        b.about = "Connecting one lets Zinc send it this chat and the code it reads.";
-        b.enter = "enter connects";
-        b.leave = "esc goes back";
-        const i = board.show(&b, show) orelse {
-            say.clearRetainingCapacity();
-            return null;
-        };
-        cur = i;
+        b.live = .{ .ctx = &l, .f = Live.look };
+        b.more = .{ .ctx = &l, .below = Live.below };
+        try l.fill(&b, cur);
+        const got = board.show(&b, show);
         say.clearRetainingCapacity();
-        const e = of.items[i] orelse continue;
-        if (try connect(c, w, a, show, e.*)) |id| return try w.ar.allocator().dupe(u8, id);
+        cur = got orelse return null;
+        const e = l.of.items[cur];
+        if (try if (w.s.d.provider(e.id) != null) one(c, w, a, show, e.id) else connect(c, w, a, show, e)) |id| return try w.ar.allocator().dupe(u8, id);
     }
+}
+
+/// "OpenRouter, ChatGPT, Ollama and 35 more": what is not connected.
+pub fn others(a: Allocator, w: *const Who, some: usize) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var n: usize = 0;
+    for (table.all) |*e| if (w.s.d.provider(e.id) == null and e.sign_in != .address) {
+        n += 1;
+        if (n <= some) try out.print(a, "{s}{s}", .{ if (n > 1) ", " else "", e.name });
+    };
+    if (n > some) try out.print(a, " and {d} more", .{n - some});
+    return out.items;
 }
 
 /// A word that is typed in the panel; null: the user left, or typed nothing.

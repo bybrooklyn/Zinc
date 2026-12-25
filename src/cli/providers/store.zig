@@ -51,19 +51,6 @@ pub const Data = struct {
         return false;
     }
 
-    /// The favorite after `name`, round to the first; the first when `name` is none. Null: there is no other.
-    pub fn after(d: *const Data, name: []const u8) ?*const Pick {
-        const n = d.favorites.len;
-        const at = for (d.favorites, 0..) |*p, i| {
-            if (named(p, name)) break i + 1;
-        } else 0;
-        for (0..n) |k| {
-            const p = &d.favorites[(at + k) % n];
-            if (!named(p, name) and d.provider(p.provider) != null) return p;
-        }
-        return null;
-    }
-
     pub fn level(d: *const Data, name: []const u8) ?[]const u8 {
         for (d.levels) |x| if (eql(u8, x.by, name)) return x.think;
         return null;
@@ -133,10 +120,15 @@ pub const Store = struct {
         const was = s.d.favorite(name);
         var l: std.ArrayList(Pick) = .empty;
         for (s.d.favorites) |*x| if (!named(x, name)) try l.append(s.a, x.*);
-        if (!was) try l.append(s.a, .{ .provider = try s.a.dupe(u8, provider), .model = m });
+        if (!was) try l.append(s.a, .{ .provider = try s.a.dupe(u8, provider), .model = try s.copy(m) });
         s.d.favorites = l.items;
         try s.save();
         return !was;
+    }
+
+    /// (what is given here may belong to a list on screen, which is gone soon)
+    fn copy(s: *Store, m: Model) !Model {
+        return std.json.parseFromSliceLeaky(Model, s.a, try std.json.Stringify.valueAlloc(s.a, m, .{}), .{ .allocate = .alloc_always });
     }
 
     /// How hard `name` thinks from now on, in every chat.
@@ -152,7 +144,7 @@ pub const Store = struct {
     pub fn use(s: *Store, provider: []const u8, m: Model) ![]const u8 {
         const name = try std.fmt.allocPrint(s.a, "{s}/{s}", .{ provider, m.id });
         var l: std.ArrayList(Pick) = .empty;
-        try l.append(s.a, .{ .provider = provider, .model = m });
+        try l.append(s.a, .{ .provider = try s.a.dupe(u8, provider), .model = try s.copy(m) });
         for (s.d.used) |*x| {
             if (named(x, name)) continue;
             // those in use never fall off the end
@@ -206,7 +198,7 @@ test "the store: connected, chosen, remembered, removed; no key in the file" {
     try std.testing.expectEqual(@as(usize, 0), r.d.providers.len);
 }
 
-test "the store: favorites in their order, round to the first; a level for one model" {
+test "the store: favorites in their order; a level for one model" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -217,17 +209,14 @@ test "the store: favorites in their order, round to the first; a level for one m
     var s: Store = .load(a, io, file);
     try s.connect(.{ .id = "anthropic" });
     try s.connect(.{ .id = "openai" });
-    try std.testing.expect(s.d.after("anthropic/a") == null);
     for ([_][2][]const u8{ .{ "anthropic", "a" }, .{ "openai", "b" }, .{ "anthropic", "c" } }) |x| try std.testing.expect(try s.favor(x[0], .{ .id = x[1] }));
     try s.think("anthropic/a", "high");
     try s.think("anthropic/a", "max");
     var r: Store = .load(a, io, file);
     try std.testing.expectEqualStrings("max", r.d.level("anthropic/a").?);
     try std.testing.expect(r.d.level("openai/b") == null and r.d.levels.len == 1);
-    try std.testing.expectEqualStrings("b", r.d.after("anthropic/a").?.model.id);
-    try std.testing.expectEqualStrings("a", r.d.after("anthropic/c").?.model.id);
-    try std.testing.expectEqualStrings("a", r.d.after("x/y").?.model.id);
+    try std.testing.expect(eql(u8, r.d.favorites[1].model.id, "b") and r.d.favorite("anthropic/c"));
     try std.testing.expect(!try r.favor("openai", .{ .id = "b" }) and r.d.favorites.len == 2);
     try r.remove("anthropic");
-    try std.testing.expect(r.d.favorites.len == 0 and r.d.after("openai/b") == null);
+    try std.testing.expect(r.d.favorites.len == 0);
 }
