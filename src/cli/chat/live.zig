@@ -62,8 +62,10 @@ pub const State = struct {
     tool_line: [192]u8 = undefined,
     tool_len: usize = 0,
     command: bool = false, // it is a command: what it prints shows
-    who: [64]u8 = undefined, // who is waited for, after some seconds without a word
+    who: [64]u8 = undefined, // who is waited for
     who_n: usize = 0,
+    heard: i64 = 0, // when something last came of the reply (term.nowMs)
+    theirs: bool = false, // `tool_line` is a call that the model is still writing
     step: u64 = 0, // what runs now, and since when (term.nowMs)
     since: i64 = 0,
     /// what the model is working on, read off its thinking (tok/headline.zig)
@@ -73,6 +75,11 @@ pub const State = struct {
     sn: usize = 0,
     shown_ver: usize = 0,
     shown_at: f64 = -dwell,
+
+    /// Something came of the reply.
+    pub fn hear(st: *State) void {
+        st.heard = @import("term.zig").nowMs();
+    }
 
     pub fn addThinking(st: *State, bytes: []const u8) void {
         _ = st.hl.feed(bytes);
@@ -88,7 +95,8 @@ pub const State = struct {
 
     /// Copies a one-line tool summary into the live area and switches to the tool phase.
     pub fn setTool(st: *State, line: []const u8) void {
-        st.enter(std.hash.Wyhash.hash(9, line[0 .. std.mem.lastIndexOf(u8, line, ", line ") orelse line.len])); // (the line it is at goes on in the same step)
+        st.enter(std.hash.Wyhash.hash(9, same(line)));
+        st.theirs = false;
         const n = @min(line.len, st.tool_line.len);
         for (line[0..n], st.tool_line[0..n]) |b, *o| o.* = if (b < 0x20 or b == 0x7f) ' ' else b; // one line, no control bytes
         st.tool_len = n;
@@ -116,15 +124,37 @@ pub fn rows(widths: []const usize, width: usize) usize {
     return n;
 }
 
+/// What names the step in a line about it: the line it is at and the seconds in it go on in the same one.
+pub fn same(line: []const u8) []const u8 {
+    if (std.mem.lastIndexOf(u8, line, ", line ")) |i| return line[0..i];
+    const s = std.mem.trimEnd(u8, line, " s");
+    var n = s.len;
+    while (n > 0 and std.ascii.isDigit(s[n - 1])) n -= 1;
+    return if (s.len < line.len and n < s.len) line[0..n] else line;
+}
+
+/// So long without a word, in the middle of a reply, is told.
+pub const hush_ms = 8000;
+/// And so long before its first one.
+const long_ms = 30_000;
+
 /// What goes on, for the box at the bottom, which adds the time.
 pub fn label(buf: []u8, st: *State, width: usize) []const u8 {
-    var wb: [80]u8 = undefined;
-    const s: []const u8 = switch (st.phase) {
+    return labelAt(buf, st, width, @import("term.zig").nowMs());
+}
+
+fn labelAt(buf: []u8, st: *State, width: usize, now: i64) []const u8 {
+    var wb: [300]u8 = undefined;
+    const who = st.who[0..st.who_n];
+    const hush = if (st.heard > 0 and who.len > 0) now - st.heard else 0;
+    var s: []const u8 = switch (st.phase) {
         .writing => "Writing",
-        .prompt => if (st.who_n > 0) std.fmt.bufPrint(&wb, "Waiting for {s}", .{st.who[0..st.who_n]}) catch "Reading" else "Reading",
+        .prompt => if (st.total > 0 or who.len == 0) "Reading" else if (hush < long_ms) std.fmt.bufPrint(&wb, "Waiting for {s}", .{who}) catch "Reading" else std.fmt.bufPrint(&wb, "Waiting for {s}. Some models think for minutes before the first word", .{who}) catch "Reading",
         .tool => st.tool_line[0..st.tool_len],
         .thinking => "Thinking", // its last lines stand above (a title made of them reads badly)
     };
+    if (hush >= hush_ms and (st.phase == .writing or st.phase == .thinking or (st.phase == .tool and st.theirs)))
+        s = std.fmt.bufPrint(&wb, "{s}, but nothing new from {s} for {d} s", .{ wrap.truncate(buf, s, 40), who, @divTrunc(hush, 1000) }) catch s;
     const t = wrap.truncate(buf, s, width);
     if (t.ptr == buf.ptr) return t;
     const n = @min(t.len, buf.len);
@@ -212,15 +242,32 @@ test "a headline stays up for the dwell time" {
     try std.testing.expectEqualStrings("Writing the opening line of the story", st.current(1.0));
 }
 
-test "live: after some seconds without a word it says who is waited for" {
-    var st: State = .{};
-    var b: [80]u8 = undefined;
-    try std.testing.expectEqualStrings("Reading", label(&b, &st, 60));
+test "live: it says who is waited for, and for how long nothing came of a reply that had begun" {
+    const eq = std.testing.expectEqualStrings;
+    var st: State = .{ .heard = 1000 };
+    var b: [120]u8 = undefined;
+    try eq("Reading", labelAt(&b, &st, 100, 1000));
     @memcpy(st.who[0..12], "Ollama Cloud");
     st.who_n = 12;
-    try std.testing.expectEqualStrings("Waiting for Ollama Cloud", label(&b, &st, 60));
+    try eq("Waiting for Ollama Cloud", labelAt(&b, &st, 100, 1000));
+    try eq("Waiting for Ollama Cloud. Some models think for minutes before the first word", labelAt(&b, &st, 100, 31_000));
+    st.total = 100; // Zinc's own server says how far it is
+    try eq("Reading", labelAt(&b, &st, 100, 1000));
     st.phase = .thinking;
-    try std.testing.expectEqualStrings("Thinking", label(&b, &st, 60));
+    try eq("Thinking", labelAt(&b, &st, 100, 8999));
+    try eq("Thinking, but nothing new from Ollama Cloud for 8 s", labelAt(&b, &st, 100, 9000));
+    st.setTool("Writing a.zig, line 7"); // the terminal's own step: nobody is waited for
+    try eq("Writing a.zig, line 7", labelAt(&b, &st, 100, 60_000));
+    st.theirs = true;
+    try eq("Writing a.zig, line 7, but nothing new from Ollama Cloud for 59 s", labelAt(&b, &st, 100, 60_000));
+}
+
+test "live: a figure that runs on makes no other step" {
+    const eq = std.testing.expectEqualStrings;
+    try eq("Writing a.zig", same("Writing a.zig, line 7"));
+    try eq(same("OpenAI is busy. Trying again in 12 s"), same("OpenAI is busy. Trying again in 3 s"));
+    try eq(same("Thinking, but nothing new from X for 9 s"), same("Thinking, but nothing new from X for 10 s"));
+    for ([_][]const u8{ "Read src/x.zig", "Running make 2", "Reads", "" }) |x| try eq(x, same(x));
 }
 
 test "the prompt frame shows progress when known" {
