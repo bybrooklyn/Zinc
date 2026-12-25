@@ -1,13 +1,15 @@
 //! `zn metal-check --bench`: the decode expert phase on random experts in the real shapes
 //! (gate_up BP3 1024x2048, down Q4 2048x512, 8 of 64 a layer, 4 layers: past the caches),
-//! on the Apple GPU (k_mx_sel over the host block wrapped in place) and on the CPU
-//! (bpx.experts on the same bytes). The GPU runs the matrices only, no silu or requantization.
+//! on the Apple GPU (over the host block wrapped in place: the matrices alone, and all of
+//! xwrap.zig's launches) and on the CPU (bpx.experts on the same bytes). Then what a wait for the
+//! GPU costs, which the CPU's experts pay once a layer (xshared.zig).
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
 const bpx = @import("../engine/bpx.zig");
 const Pool = @import("../engine/pool.zig").Pool;
 const os = @import("../sys/os.zig");
+const groups = @import("../engine/xwrap.zig").groups;
 
 const H = 2048;
 const I = 512;
@@ -26,7 +28,7 @@ fn up(comptime T: type, v: []const T) !hal.DevPtr {
     return d;
 }
 
-fn launch(f: hal.Func, grid: [3]u32, args: anytype) !void {
+fn launch(f: hal.Func, grid: [3]u32, block: u32, args: anytype) !void {
     var vals: [args.len]u64 = @splat(0);
     var ptrs: [args.len]?*anyopaque = undefined;
     inline for (0..args.len) |i| {
@@ -34,7 +36,76 @@ fn launch(f: hal.Func, grid: [3]u32, args: anytype) !void {
         @memcpy(std.mem.asBytes(&vals[i])[0..@sizeOf(@TypeOf(v))], std.mem.asBytes(&v));
         ptrs[i] = &vals[i];
     }
-    try B.launch(f, grid, .{ 32, 1, 1 }, 0, null, &ptrs);
+    try B.launch(f, grid, .{ block, 1, 1 }, 0, null, &ptrs);
+}
+
+const Run = struct {
+    mx: hal.Func,
+    route: hal.Func,
+    quant: hal.Func,
+    act: hal.Func,
+    sum: hal.Func,
+    host: []u8,
+    sc: hal.DevPtr,
+    aq: hal.DevPtr, // activations made before (the matrices alone)
+    as: hal.DevPtr,
+    sel: hal.DevPtr, // [steps][1 + K]
+    gu: hal.DevPtr,
+    yk: hal.DevPtr,
+    x: hal.DevPtr,
+    logits: hal.DevPtr,
+    table: hal.DevPtr,
+    w: hal.DevPtr,
+    y: hal.DevPtr,
+    aq2: hal.DevPtr,
+    as2: hal.DevPtr,
+
+    /// Step s's layer: gate_up (one input) and down (each its own); all: the launches between too.
+    fn layer(r: *const Run, s: usize, all: bool) !void {
+        const l = s % L;
+        const base: hal.DevPtr = @intFromPtr(r.host.ptr + l * (E * (gu_b + dn_b)));
+        const sbase = r.sc + l * E * (gu_s + dn_s) * 2;
+        const t = r.sel + s * (1 + K) * 4;
+        const Hu: u32 = H;
+        const Iu: u32 = I;
+        if (all) {
+            try launch(r.route, .{ 1, 1, 1 }, 32, .{ r.logits, @as(u32, E), @as(u32, K), @as(u32, 1), r.table, r.w });
+            try launch(r.quant, .{ (H / 64 + 7) / 8, 1, 1 }, 256, .{ r.x, r.aq, r.as, Hu });
+        }
+        try launch(r.mx, .{ groups(2 * I, H), K, 1 }, 256, .{ base, sbase, @as(u64, gu_b), @as(u64, gu_s * 2), t + 4, t, r.aq, r.as, @as(u64, 0), r.gu, 2 * Iu, Hu, @as(u32, 3) });
+        if (all) try launch(r.act, .{ (I / 64 + 7) / 8, K, 1 }, 256, .{ r.gu, t, r.aq2, r.as2, Iu });
+        try launch(r.mx, .{ groups(H, I), K, 1 }, 256, .{ base + E * gu_b, sbase + E * gu_s * 2, @as(u64, dn_b), @as(u64, dn_s * 2), t + 4, t, if (all) r.aq2 else r.aq, if (all) r.as2 else r.as, @as(u64, I), r.yk, Hu, Iu, @as(u32, 4) });
+        const none: hal.DevPtr = 0;
+        if (all) try launch(r.sum, .{ (H + 255) / 256, 1, 1 }, 256, .{ r.yk, none, none, r.w, t, r.y, Hu });
+    }
+};
+
+/// What a small launch costs in a queue (a step makes about 900), and one sent and waited for, both
+/// ways the HAL can wait.
+fn waits(r: *const Run, out: *std.Io.Writer) !void {
+    const n = 200;
+    const e = B.createEvent() orelse return error.NoEvent;
+    defer B.destroyEvent(e);
+    var us: [2]f64 = undefined;
+    for (&us, 0..) |*u, how| {
+        const t0 = os.monoNs();
+        for (0..n) |_| {
+            try launch(r.quant, .{ (H / 64 + 7) / 8, 1, 1 }, 256, .{ r.x, r.aq, r.as, @as(u32, H) });
+            if (how == 0) try B.syncStream(null) else {
+                try B.recordEvent(e, null);
+                try B.syncEvent(e);
+            }
+        }
+        u.* = @as(f64, @floatFromInt(os.monoNs() - t0)) / 1e3 / n;
+        try B.syncStream(null);
+    }
+    const t1 = os.monoNs();
+    for (0..10 * n) |_| try launch(r.quant, .{ (H / 64 + 7) / 8, 1, 1 }, 256, .{ r.x, r.aq, r.as, @as(u32, H) });
+    const sent = os.monoNs();
+    try B.syncStream(null);
+    const each = 10 * n * 1e3;
+    try out.print("  a small launch in a queue: {d:.1} us, of them {d:.1} us to encode it on the CPU\n", .{ @as(f64, @floatFromInt(os.monoNs() - t1)) / each, @as(f64, @floatFromInt(sent - t1)) / each });
+    try out.print("  a launch and the wait for it: {d:.0} us asleep, {d:.0} us polled (a token of CPU experts waits 40 times)\n", .{ us[0], us[1] });
 }
 
 pub fn run(io: std.Io, a: std.mem.Allocator, mod: hal.Module, out: *std.Io.Writer) !void {
@@ -57,53 +128,64 @@ pub fn run(io: std.Io, a: std.mem.Allocator, mod: hal.Module, out: *std.Io.Write
     const as = try a.alloc(f32, K * H / 64);
     for (0..K) |k| bpx.quantAct(x[k * H ..][0..H], aq[k * H ..][0..H], sum[k * H / 64 ..][0 .. H / 64], as[k * H / 64 ..][0 .. H / 64]);
     const daq = try up(i8, aq);
-    const dsum = try up(i32, sum);
     const das = try up(f32, as);
+    const dgu = try B.alloc(K * 2 * I * 4);
     const dy = try B.alloc(K * H * 4);
 
-    // each layer's 8 experts, distinct, for every step
-    const sel = try a.alloc(u32, steps * K);
+    // each layer's 8 experts, distinct, for every step: [8 | experts]
+    const sel = try a.alloc(u32, steps * (1 + K));
     for (0..steps) |s| {
         var used: [E]bool = @splat(false);
-        for (sel[s * K ..][0..K]) |*e| {
+        sel[s * (1 + K)] = K;
+        for (sel[s * (1 + K) + 1 ..][0..K]) |*e| {
             var v = rnd.uintLessThan(u32, E);
             while (used[v]) v = rnd.uintLessThan(u32, E);
             used[v] = true;
             e.* = v;
         }
     }
-    const dsel = try up(u32, sel);
-    const f = try B.getFunc(mod, "k_mx_sel");
-    const one = struct {
-        /// d: scales, aq, sums, act scales, sel, y
-        fn layer(fx: hal.Func, h: []u8, d: [6]hal.DevPtr, s: usize) !void {
-            const l = s % L;
-            const base: hal.DevPtr = @intFromPtr(h.ptr + l * lb);
-            const sbase = d[0] + l * E * (gu_s + dn_s) * 2;
-            const sp = d[4] + s * K * 4;
-            // gate_up: x shared by the 8; down: each its own h (astride I)
-            try launch(fx, .{ 2 * I / 8, K, 1 }, .{ base, sbase, d[1], d[2], d[3], d[5], sp, @as(u32, 3), @as(u32, 2 * I), @as(u32, H / 128), @as(u64, gu_b), @as(u64, gu_s), @as(u32, 0) });
-            try launch(fx, .{ H / 8, K, 1 }, .{ base + E * gu_b, sbase + E * gu_s * 2, d[1], d[2], d[3], d[5], sp, @as(u32, 4), @as(u32, H), @as(u32, I / 128), @as(u64, dn_b), @as(u64, dn_s), @as(u32, I) });
-        }
+    const logits = try a.alloc(f32, E);
+    for (logits) |*v| v.* = rnd.floatNorm(f32);
+    const r: Run = .{
+        .mx = try B.getFunc(mod, "k_mx_sel"),
+        .route = try B.getFunc(mod, "k_route"),
+        .quant = try B.getFunc(mod, "k_xe_quant"),
+        .act = try B.getFunc(mod, "k_xe_act"),
+        .sum = try B.getFunc(mod, "k_xe_sum"),
+        .host = host,
+        .sc = dsc,
+        .aq = daq,
+        .as = das,
+        .sel = try up(u32, sel),
+        .gu = dgu,
+        .yk = dy,
+        .x = try up(f32, x),
+        .logits = try up(f32, logits),
+        .table = try B.alloc((1 + K) * 4),
+        .w = try up(f32, &@as([K]f32, @splat(1.0 / @as(f32, K)))),
+        .y = try B.alloc(H * 4),
+        .aq2 = try B.alloc(K * I),
+        .as2 = try B.alloc(K * I / 16),
     };
-    const d: [6]hal.DevPtr = .{ dsc, daq, dsum, das, dsel, dy };
     const layer_mb = @as(f64, @floatFromInt(K * (gu_b + dn_b + 2 * (gu_s + dn_s)))) / 1e6;
     try out.print("decode expert phase, {d} random experts a layer ({d:.1} MB), {d} MB of experts; best of 5\n", .{ K, layer_mb, L * lb >> 20 });
 
-    for (0..2) |w| try one.layer(f, host, d, w); // warm: pipeline and page tables
+    for (0..4) |s| try r.layer(s, true); // warm: pipelines and page tables
     try B.syncStream(null);
-    var best = [2]f64{ 1e30, 1e30 };
-    for (0..5) |_| for (0..2) |mode| {
-        const t0 = os.monoNs();
-        for (0..steps) |s| {
-            try one.layer(f, host, d, s);
-            if (mode == 1) try B.syncStream(null);
+    for ([_][]const u8{ "matrices only, queued", "matrices only, a sync each layer", "route to sum, queued" }, 0..) |what, mode| {
+        var us: f64 = 1e30;
+        for (0..5) |_| {
+            const t0 = os.monoNs();
+            for (0..steps) |s| {
+                try r.layer(s, mode == 2);
+                if (mode == 1) try B.syncStream(null);
+            }
+            try B.syncStream(null);
+            us = @min(us, @as(f64, @floatFromInt(os.monoNs() - t0)) / 1e3 / steps);
         }
-        try B.syncStream(null);
-        best[mode] = @min(best[mode], @as(f64, @floatFromInt(os.monoNs() - t0)) / 1e3 / steps);
-    };
-    for (best, [_][]const u8{ "queued", "a sync each layer" }) |us, what|
-        try out.print("  GPU k_mx_sel, {s: <18}: {d:>7.1} us a layer ({d:>5.1} GB/s; x40 = {d:.1} ms a token)\n", .{ what, us, layer_mb * 1e3 / us, us * 40 / 1e3 });
+        try out.print("  GPU, {s: <33}: {d:>7.1} us a layer ({d:>5.1} GB/s; x40 = {d:.1} ms a token)\n", .{ what, us, layer_mb * 1e3 / us, us * 40 / 1e3 });
+    }
+    try waits(&r, out);
     try out.flush();
 
     // the CPU on the same bytes
@@ -126,7 +208,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, mod: hal.Module, out: *std.Io.Write
             for (0..steps) |s| {
                 const l = s % L;
                 const layer: bpx.Layer = .{ .gu = gus[l * E ..][0..E], .dn = dns[l * E ..][0..E] };
-                bpx.experts(pool, layer, sel[s * K ..][0..K], aq[0..H], sum[0 .. H / 64], as[0 .. H / 64], I, H, 2, gu, y);
+                bpx.experts(pool, layer, sel[s * (1 + K) + 1 ..][0..K], aq[0..H], sum[0 .. H / 64], as[0 .. H / 64], I, H, 2, gu, y);
             }
             cbest = @min(cbest, @as(f64, @floatFromInt(os.monoNs() - t0)) / 1e3 / steps);
         }
