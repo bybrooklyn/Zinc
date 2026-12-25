@@ -23,6 +23,10 @@ pub const MADV = if (win) struct {
     pub const NOHUGEPAGE = 15;
 } else posix.MADV;
 
+/// How model files are mapped, read-only. macOS drops file pages on request only through a shared
+/// mapping (filemap.dropFile).
+pub const file_map: @FieldType(MAP, "TYPE") = if (builtin.os.tag.isDarwin()) .SHARED else .PRIVATE;
+
 pub const mmap = if (win) winMmap else posix.mmap;
 pub const munmap = if (win) W.unmap else posix.munmap;
 pub const madvise = if (win) winMadvise else posix.madvise;
