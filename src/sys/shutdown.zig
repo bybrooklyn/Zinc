@@ -84,7 +84,7 @@ fn onSignal(_: if (win) c.SIGNAL else c.SIG) callconv(.c) void {
     if (count.fetchAdd(1, .acq_rel) == 0) {
         since.store(monoMs(), .release);
         // here, not on the watchdog thread: a quick stop can end the process before that runs
-        if (watching.load(.acquire) and (win or writable(2))) say("\nzn: shutting down (Ctrl+C again to force)\n");
+        if (watching.load(.acquire) and (win or writable(2, 0))) say("\nzn: shutting down (Ctrl+C again to force)\n");
     }
     if (pipe_fds[1] >= 0) _ = c.write(pipe_fds[1], "x", 1);
     if (wd_fds[1] >= 0) _ = c.write(wd_fds[1], "x", 1);
@@ -275,15 +275,16 @@ fn watch() void {
             _ = c.nanosleep(&ts, null);
         }
         if (no_watchdog.load(.seq_cst)) continue; // a restart superseded the signal stop
-        say(if (count.load(.acquire) >= 2) "zn: forced exit\n" else "zn: shutdown took too long; forced exit\n");
+        // (a terminal that stands still, by Ctrl+S or a dead line, takes no word and holds no exit)
+        if (win or writable(2, 0)) say(if (count.load(.acquire) >= 2) "zn: forced exit\n" else "zn: shutdown took too long; forced exit\n");
         force();
     }
 }
 
-/// A short write to f does not block now (a full pipe nobody reads would hold the handler).
-fn writable(f: c.fd_t) bool {
+/// A short write to f does not block now, or within `ms` (a full pipe nobody reads would hold the handler).
+fn writable(f: c.fd_t, ms: c_int) bool {
     var p = [_]c.pollfd{.{ .fd = f, .events = c.POLL.OUT, .revents = 0 }};
-    return c.poll(&p, 1, 0) == 1 and p[0].revents & c.POLL.OUT != 0;
+    return c.poll(&p, 1, ms) == 1 and p[0].revents & c.POLL.OUT != 0;
 }
 
 fn say(msg: []const u8) void {
@@ -365,8 +366,10 @@ pub fn restoreTerm() void {
     const tfd = term_fd.swap(-1, .acq_rel);
     if (tfd < 0) return;
     const off = "\x1b[?2004l\x1b[?1004l\x1b[?2031l\x1b[>4;0m\x1b[?25h";
-    _ = c.write(tfd, off, off.len);
-    if (term_end.len > 0) _ = c.write(tfd, term_end.ptr, term_end.len);
+    if (win or writable(tfd, 500)) {
+        _ = c.write(tfd, off, off.len);
+        if (term_end.len > 0) _ = c.write(tfd, term_end.ptr, term_end.len);
+    }
     if (win) _ = con.setMode(tfd, term_saved) else tcset(tfd, term_saved) catch {};
 }
 
@@ -457,7 +460,7 @@ fn quickStop(err: [2]c.fd_t, full: bool) c.pid_t {
     _ = c.dup2(err[1], 2);
     if (full) {
         var junk: [4096]u8 = @splat('x');
-        while (writable(2)) _ = c.write(2, &junk, junk.len);
+        while (writable(2, 0)) _ = c.write(2, &junk, junk.len);
     }
     openPipe() catch c._exit(2);
     watching.store(true, .release);
