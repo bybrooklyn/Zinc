@@ -200,7 +200,9 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             try c.pasted.note(c.gpa, line.pastes);
             try c.disp.sent(line.shown);
             b.title.heard(line.shown);
+            c.broke = false;
             if (!try oneLine(c, full)) break :work;
+            if (c.broke) try b.giveBack();
             b.title.heard(""); // (a command: what begins next is not about it)
             if (c.convo.msgs.items.len == 0) b.cleared();
             try c.unsaved();
@@ -412,6 +414,14 @@ const Composer = struct {
         b.dock.lock();
         defer b.dock.unlock();
         b.menu.offer(new);
+    }
+
+    /// The message before them failed: what waits is not sent into that.
+    fn giveBack(b: *Composer) !void {
+        b.dock.lock();
+        defer b.dock.unlock();
+        if (b.waiting.lines() == 0) return;
+        b.say(if (try b.waiting.giveBack(&b.ed)) "not sent, the message before it failed" ++ text.sep ++ "enter sends it" ++ text.sep ++ "ctrl+s puts it aside" else "what waits was not sent, the message before it failed: it goes behind your next one");
     }
 
     /// The next line; null: the user is done.

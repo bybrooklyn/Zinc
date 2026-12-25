@@ -168,6 +168,7 @@ pub const Chat = struct {
     owed: bool = false, // the last reply was all thinking: it is asked for its answer
     recovered: usize = 0, // the last messages came from journal.zig
     failed: Failed = .none, // (its texts lie with the conversation's)
+    broke: bool = false, // the last message got no answer, and the user did not stop it (loop.zig)
     unfit: bool = false, // the last request was refused for what is in it
     /// What goes on ends by itself and is not broken off: files are being put back (takeback.zig).
     whole: std.atomic.Value(bool) = .init(false),
@@ -673,6 +674,7 @@ pub const Chat = struct {
         if (said.deny) |why| {
             c.failed = .{ .held = try c.convo.arena.allocator().dupe(u8, msg_) };
             try c.fail("a hook stopped this message: {s}", .{why});
+            c.broke = true;
             return error.ReplyFailed;
         }
         const extra = if (c.hook_start.len > 0 and said.context.len > 0) try std.mem.concat(arena.allocator(), u8, &.{ c.hook_start, "\n", said.context }) else if (c.hook_start.len > 0) c.hook_start else said.context;
@@ -1031,6 +1033,7 @@ pub const Chat = struct {
         if (c.coder) |k| k.time.asks = false;
         var r = got catch |e| {
             c.disp.end() catch {};
+            c.broke = e != error.Interrupted;
             c.unfit = switch (e) {
                 error.Server => c.eng == .remote and c.eng.remote.bad,
                 error.ContextTooLong, error.ContextTooLargeForMemory, error.NoVision, error.InvalidImage => true,
@@ -1070,6 +1073,7 @@ pub const Chat = struct {
         const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
         c.owed = false;
         if (!more and r.calls.len == 0 and !r.stats.interrupted and !r.stats.context_full and !r.stats.truncated and std.mem.trim(u8, r.text, " \r\n").len == 0 and std.mem.trim(u8, r.reasoning, " \r\n").len == 0) {
+            c.broke = true;
             try c.fail("{s} sent an empty answer.{s}", .{ if (c.info.model.len > 0) c.info.model else "The model", if (c.to == null) " /retry asks again." else "" });
             return error.ReplyFailed;
         }
