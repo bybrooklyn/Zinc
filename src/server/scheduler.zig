@@ -1160,6 +1160,12 @@ pub const Scheduler = struct {
             if (t.guard) |*g| g.skip = t.guard_skip;
         }
         if (t.guard) |*g| if (g.feed(s.gpa, tok) catch false) {
+            if (t.think) |*k| if (k.saying) { // only the thinking loops: that ends, and the reply goes on
+                k.enough();
+                g.deinit(s.gpa);
+                t.guard = null;
+                return true;
+            };
             t.looping = true;
             s.finish(t);
             return false; // the looping token is not handed over
@@ -1188,6 +1194,7 @@ pub const Scheduler = struct {
     /// room any more), is t's next token.
     pub fn choose(s: *Scheduler, t: *Ticket, id: u32) !u32 {
         const eos = s.model.cfg.eos_token_id;
+        if (t.think) |*k| if (k.open and !k.forcing() and (t.circle.feed(s.gpa, id) catch false)) k.enough();
         const got = if (t.think) |*k| k.take(id, id == eos or id == t.stop_id, t.budget) orelse {
             t.truncated = true;
             return t.stop_id orelse eos;
@@ -1494,6 +1501,7 @@ pub const Scheduler = struct {
         s.ended +%= 1;
         t.counts.deinit(s.gpa);
         if (t.guard) |*g| g.deinit(s.gpa);
+        t.circle.deinit(s.gpa);
         for (s.active.items, 0..) |x, i| if (x == t) {
             _ = s.active.orderedRemove(i);
             break;
@@ -1526,6 +1534,7 @@ pub const Scheduler = struct {
         pd.releaseLong(&s.sessionOf(t.slot).st);
         t.counts.deinit(s.gpa);
         if (t.guard) |*g| g.deinit(s.gpa);
+        t.circle.deinit(s.gpa);
         for (s.active.items, 0..) |x, i| if (x == t) {
             _ = s.active.orderedRemove(i);
             break;

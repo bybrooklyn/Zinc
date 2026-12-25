@@ -27,6 +27,11 @@ pub const Cap = struct {
         c.limit = think_budget.thinkLimit(&c.b, grant);
     }
 
+    /// The thinking ends here, as at the cap: it only repeats itself.
+    pub fn enough(c: *Cap) void {
+        c.limit = @min(c.limit, c.b.thought);
+    }
+
     /// The bridge and </think>.
     fn len(c: *const Cap) usize {
         return c.b.bridge.len + 1;
@@ -111,6 +116,16 @@ test "think cap: the bridge comes once, in order, and then the model goes on" {
     try t.expectEqual(@as(usize, 2), c.left());
     try t.expect(c.sent(5));
     try t.expect(!c.sent(9)); // the second and last
+}
+
+test "think cap: a thought that has gone on enough ends before its limit" {
+    var c: Cap = .init(.{ .limit = 50, .end = 9, .bridge = &.{7} });
+    for ([_]u32{ 1, 2 }) |id| try t.expectEqual(@as(?u32, id), c.take(id, false, 100));
+    c.enough();
+    for ([_]u32{ 7, 9 }) |id| try t.expectEqual(@as(?u32, id), c.take(3, false, 100));
+    try t.expect(c.b.cut and c.b.thought == 2);
+    c.enough(); // (nothing to end any more)
+    try t.expectEqual(@as(?u32, 3), c.take(3, false, 100));
 }
 
 test "think cap: no bridge when the model ends by itself, asks count, no room is a cut" {

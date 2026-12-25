@@ -127,3 +127,30 @@ fn wholeBack(on_gpu: bool) !void {
     _ = try front.generateStream(gpa, next, 2, null, .{}, &r2, Rec.on);
     try testing.expectEqual(n_prompt + r.ids.items.len - 1, front.reused_tokens); // (its last token was never fed)
 }
+
+test "a thought that repeats itself ends as at the cap, and the answer follows" {
+    const gpa = testing.allocator;
+    var rig: Rig = undefined;
+    try rig.init(gpa, false);
+    defer rig.deinit();
+    const end = try endTok(&rig.model);
+    var slots = try Slots.init(gpa, &rig.model, rig.settings(), 1, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try Scheduler.create(gpa, testing.io, &slots, .{ .prefix_every = 0 });
+    defer s.destroy();
+    try s.start();
+    for ([_]bool{ true, false }) |guard| { // copy after copy the guard sees first, without it the circle does
+        var front = Session.front(gpa, &rig.model, s.runner(), 4096);
+        front.guard_repeat = guard;
+        var b: Budget = .{ .limit = 900, .end = end, .bridge = &bridge, .answer = 8 };
+        var r: Rec = .{};
+        defer r.ids.deinit(gpa);
+        front.think = &b;
+        _ = try front.generateStream(gpa, @import("scheduler_test.zig").long[0..24], 1000, null, .{ .temperature = 0, .frequency_penalty = -2 }, &r, Rec.on);
+        front.think = null;
+        try testing.expect(b.cut and !b.asked and b.thought < 400);
+        try testing.expectEqual(@as(usize, 8), b.answered);
+        try testing.expect(!front.looping);
+        try testing.expectEqualSlices(u32, &bridge, r.ids.items[b.thought..][0..bridge.len]);
+    }
+}

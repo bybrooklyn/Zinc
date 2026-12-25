@@ -133,6 +133,61 @@ pub const Guard = struct {
     }
 };
 
+/// A thought that goes in circles. It is no copy after copy, as Guard looks for, but the same few
+/// sentences in turns ("OK, writing now. For real this time."), and nothing new comes of it. It
+/// is one when half of the last `window` tokens each end a run of `run` tokens that stood in the
+/// thought `times` times before. On 1,678 recorded thoughts of Qwen4 (2026-12-25) that was the one
+/// that was stuck, 2,700 tokens into its 6,500, and no other; code drafted three times is none.
+pub const Circle = struct {
+    pub const run = 12;
+    pub const times = 3;
+    pub const window = 256;
+
+    seen: std.AutoHashMapUnmanaged(u64, u8) = .empty,
+    last: [run]u32 = undefined,
+    n: usize = 0,
+    old: std.StaticBitSet(window) = .empty,
+
+    pub fn deinit(c: *Circle, alloc: std.mem.Allocator) void {
+        c.seen.deinit(alloc);
+    }
+
+    /// The thought's next token; true when it goes in circles with it.
+    pub fn feed(c: *Circle, alloc: std.mem.Allocator, id: u32) !bool {
+        std.mem.copyForwards(u32, c.last[0 .. run - 1], c.last[1..]);
+        c.last[run - 1] = id;
+        c.n += 1;
+        if (c.n < run) return false;
+        const g = try c.seen.getOrPut(alloc, Guard.hash(&c.last));
+        if (!g.found_existing) g.value_ptr.* = 0;
+        c.old.setValue(c.n % window, g.value_ptr.* >= times);
+        g.value_ptr.* +|= 1;
+        return c.old.count() >= window / 2;
+    }
+};
+
+test "a thought that says the same few sentences in turns goes in circles; a draft written three times does not" {
+    const a = std.testing.allocator;
+    var rng = std.Random.DefaultPrng.init(7);
+    var one: [40][20]u32 = undefined; // forty sentences
+    for (&one) |*l| for (l) |*t| {
+        t.* = rng.random().int(u16);
+    };
+    var c: Circle = .{};
+    defer c.deinit(a);
+    for (&one) |*l| for (l) |t| try std.testing.expect(!try c.feed(a, t));
+    const at = for (0..100) |i| { // five of them again and again, never in the same order twice in a row
+        var hit = false;
+        for (one[(i * i + i / 5) % 5]) |t| hit = hit or try c.feed(a, t);
+        if (hit) break i;
+    } else 100;
+    try std.testing.expect(at > 12 and at < 40);
+
+    var d: Circle = .{};
+    defer d.deinit(a);
+    for (0..3) |_| for (&one) |*l| for (l) |t| try std.testing.expect(!try d.feed(a, t));
+}
+
 /// Paragraphs (blank-line separated) of normalized text, repeated 3+ times.
 pub fn restatedParagraph(text: []const u8) bool {
     var norm = std.ArrayList(u8).empty;

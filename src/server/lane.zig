@@ -39,6 +39,8 @@ pub const Ticket = struct {
     watch: @import("stops.zig").Watch = .{},
     /// Its thinking cap (Session.cap): the scheduler's until done.
     think: ?@import("../engine/think_cap.zig").Cap = null,
+    /// Whether that thinking goes in circles: then it ends as at the cap.
+    circle: @import("../tok/repeat_guard.zig").Circle = .{},
     /// A draft (docs/29, read-ahead): prefill only, in the free time of an idle server. It
     /// ends at the next chunk once `preempt` is set (a real request came in).
     spec: bool = false,
