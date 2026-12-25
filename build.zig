@@ -94,6 +94,7 @@ pub fn build(b: *std.Build) void {
 
     const exe = b.addExecutable(.{
         .name = "zn",
+        .win32_manifest = b.path("src/zn.manifest"),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
@@ -361,7 +362,10 @@ pub fn build(b: *std.Build) void {
     const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server };
     const tests = b.addTest(.{ .root_module = lib, .filters = filters, .test_runner = runner });
     // some tests keep MiBs on the stack (as Linux's main thread allows); Windows reserves 1 MiB
-    if (target.result.os.tag == .windows) tests.stack_size = 64 << 20;
+    if (target.result.os.tag == .windows) {
+        tests.stack_size = 64 << 20;
+        tests.win32_manifest = b.path("src/zn.manifest");
+    }
     // the CLI against a spawned `zn serve` of the tiny model (needs the binary's path)
     const exe_path = b.addOptions();
     exe_path.addOptionPath("zn_exe", exe.getEmittedBin());

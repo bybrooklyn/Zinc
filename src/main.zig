@@ -43,6 +43,7 @@ fn run(init: std.process.Init) !u8 {
     zinc.guard.install();
     zinc.child.dieWithParent(); // started by another zn (sys/child.zig)
     zinc.sys_pc.initConsole();
+    defer zinc.sys_pc.leaveConsole();
     const arena = init.arena.allocator();
     const args = try zinc.names.asZn(arena, try init.minimal.args.toSlice(arena));
     const io = init.io;
