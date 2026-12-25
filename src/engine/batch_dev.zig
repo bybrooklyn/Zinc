@@ -73,7 +73,7 @@ pub const BatchDev = struct {
     on_host: u64 = 0, // streams that got no VRAM slot
     mirror_rows: u64 = 0, // rows whose attention ran on their mirror, or the CPU core
     cpu_rows: u64 = 0,
-    pingpong: bool = true, // rounds as two halves in turn (batch_pp.zig)
+    pingpong: ?bool = null, // rounds as two halves in turn (batch_pp.zig); null: without an expert cache on the card
     pp_rounds: u64 = 0,
     pp: @import("batch_pp.zig").Bufs = .{},
     /// VRAM left free when making a slot (the desktop, scratch).

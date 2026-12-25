@@ -3,7 +3,9 @@
 //! dependency chains fill each other's waits. Each half's router logits and x come down by
 //! a flag of its own (Handoff.post), queued before the other half's trunk. A PLE layer (and
 //! the CPU attention core) waits for the queue. Not with expert deferral, copies for
-//! handoffs or more rows than a flag kernel takes: those rounds run batched.
+//! handoffs or more rows than a flag kernel takes: those rounds run batched. Nor where the
+//! card caches experts: the CPU has little to do there, and the trunk's second pass costs more
+//! (two chats of 52K tokens, RTX 4070 Ti SUPER, 2026-12-25: 109 tok/s in halves, 145 batched).
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const Model = @import("model.zig").Model;
@@ -35,7 +37,7 @@ pub const Bufs = struct {
 
 /// Where items split into halves (the first h items), or null: run batched.
 pub fn split(b: *BatchDev, m: *const Model, items: []const Item) ?usize {
-    if (!b.pingpong or items.len < 2 or b.d.dfr != null or handoff.sync) return null;
+    if (!(b.pingpong orelse (b.d.xc == null)) or items.len < 2 or b.d.dfr != null or handoff.sync) return null;
     const h = items.len / 2;
     const c = &m.cfg;
     var rows: [2]usize = .{ 0, 0 };

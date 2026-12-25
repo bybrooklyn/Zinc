@@ -30,6 +30,9 @@ const attn_dev = @import("../engine/attn_dev.zig");
 
 pub const Options = struct {
     chunk: usize = 256, // prefill tokens a tick
+    /// Beside decoding streams a tick's slice may grow to this many tokens while it takes no
+    /// longer than slice_ns (0: always chunk).
+    chunk_most: usize = 0,
     prefix_budget: usize = 256 << 20,
     /// Prefill leaves a prefix-cache entry every this many tokens (null: the cache's 1024; 0: off).
     prefix_every: ?usize = null,
@@ -46,6 +49,9 @@ pub const Options = struct {
     mem_ping_ms: u64 = 5_000,
 };
 
+/// How long a prompt's slice may hold up the streams that write.
+const slice_ns = std.time.ns_per_s;
+
 pub const ParkHook = struct { ctx: *anyopaque, f: *const fn (*anyopaque) void };
 
 pub const Scheduler = struct {
@@ -54,6 +60,7 @@ pub const Scheduler = struct {
     model: *const engine.Model,
     slots: *Slots,
     opts: Options,
+    slice: usize = 0, // the next slice beside decoding streams (0: opts.chunk)
     bd: ?BatchDev = null,
     watch: ?after_sleep.Watch = null, // with bd
     sc: batch.Scratch,
@@ -841,7 +848,7 @@ pub const Scheduler = struct {
             t.lock.unlock();
         }
         // alone: 4096-token chunks fit; a draft's are small, so a real request cuts in soon
-        const per = if (alone and !t.spec) 8 * @max(1, ss.st.prefill_chunk) else @max(1, s.opts.chunk);
+        const per = if (alone and !t.spec) 8 * @max(1, ss.st.prefill_chunk) else @max(1, s.opts.chunk, s.slice);
         var end = @min(t.prompt.len, t.fed + per);
         const cut = ss.nextCut(t.prompt, t.fed, s.marks.get(t) orelse .{ 0, 0, 0 }, firstImage(t));
         if (cut > t.fed and cut < end) end = cut;
@@ -871,7 +878,9 @@ pub const Scheduler = struct {
                 s.model.headLogits(&ss.st, null)
             else
                 s.model.prefillFed(&ss.st, t.prompt[t.fed..end], last, null, sink);
-        if (alone) s.cache.cost.noteTps(end - t.fed, now(s.io) -% t_pf);
+        const took = now(s.io) -% t_pf;
+        if (alone) s.cache.cost.noteTps(end - t.fed, took) else if (s.opts.chunk_most > 0 and end - t.fed == per)
+            s.slice = std.math.clamp(@as(usize, @intCast(@as(u128, per) * slice_ns / @max(1, took))), s.opts.chunk, s.opts.chunk_most);
         ss.st.pf_ahead = 0;
         ss.st.pf_rest = &.{};
         if (last) @import("../engine/prefill_dev.zig").endBufs(&ss.st); // (a last token stepped, not prefilled)
