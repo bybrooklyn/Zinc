@@ -18,6 +18,10 @@ pub fn build(b: *std.Build) void {
     };
 
     const debug_env = b.createModule(.{ .root_source_file = b.path("src/debug_env.zig") });
+    const metal_sim = b.option(bool, "metal-sim", "x86-64 Linux: the Metal backend, its kernels run on the CPU by a simulator (docs/43-metal-simulator.md)") orelse false;
+    const debug_opts = b.addOptions();
+    debug_opts.addOption(bool, "metal_sim", metal_sim);
+    debug_env.addOptions("build_opts", debug_opts);
     const lib = b.addModule("zinc", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -78,6 +82,7 @@ pub fn build(b: *std.Build) void {
     lib.addCSourceFile(.{ .file = b.path("src/gpu/intel_hal.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/gpu/metal_hal.c"), .flags = native_flags }); // empty off Apple
     lib.addCSourceFile(.{ .file = b.path("src/gpu/vulkan_hal.c"), .flags = native_flags }); // empty on Apple
+    if (metal_sim) addMetalSim(b, lib);
     // Wuffs PNG/JPEG/WebP decoder (vendored): its own flags, not -Werror
     lib.addCSourceFile(.{ .file = b.path("src/third_party/wuffs_image.c"), .flags = &.{ "-std=c99", "-O2" } });
     if (target.result.cpu.arch == .x86_64 and target.result.os.tag != .windows) { // SysV asm
@@ -539,7 +544,7 @@ const Tests = struct {
         r.step.dependOn(after);
         r.setEnvironmentVariable("ZINC_TEST_TIER", x);
         if (part) |p| r.setEnvironmentVariable("ZINC_TEST_PART", p);
-        for ([_][]const u8{ "ZINC_PTX", "ZINC_REQUIRE_GPU", "ZINC_TEST_VRAM_MIB", "ZINC_TEST_RUN", "ZINC_METAL", "ZINC_ISA", "ZINC_KERN_LIST", "ZINC_GPU", "ZINC_VK_DEVICE", "ZINC_VK_VALIDATE", "ZINC_VK_NO_DOT", "ZINC_VK_NO_COOP", "ZINC_VK_NO_IMPORT", "ZINC_VK_EAGER", "ZINC_VK_TRACE", "ZINC_VK_PROF", "ZINC_VK_PROF_SKIP", "ZINC_VK_ISA" }) |k|
+        for ([_][]const u8{ "ZINC_PTX", "ZINC_REQUIRE_GPU", "ZINC_TEST_VRAM_MIB", "ZINC_TEST_RUN", "ZINC_METAL", "ZINC_SIM_ORDER", "ZINC_ISA", "ZINC_KERN_LIST", "ZINC_GPU", "ZINC_VK_DEVICE", "ZINC_VK_VALIDATE", "ZINC_VK_NO_DOT", "ZINC_VK_NO_COOP", "ZINC_VK_NO_IMPORT", "ZINC_VK_EAGER", "ZINC_VK_TRACE", "ZINC_VK_PROF", "ZINC_VK_PROF_SKIP", "ZINC_VK_ISA" }) |k|
             if (b.graph.environ_map.get(k)) |v| r.setEnvironmentVariable(k, v);
         const root = b.root.toString(b.allocator) catch ".";
         const tmp = b.fmt("{s}/.zig-cache/tmp", .{if (root.len == 0) "." else root});
@@ -552,6 +557,25 @@ const Tests = struct {
         return &r.step;
     }
 };
+
+/// -Dmetal-sim: metal_hal.c's calls answered by src/gpu/metal/sim, with every .metal kernel
+/// compiled as C++ (gen.zig).
+fn addMetalSim(b: *std.Build, lib: *std.Build.Module) void {
+    const run = b.addRunArtifact(b.addExecutable(.{
+        .name = "metal-sim-gen",
+        .root_module = b.createModule(.{ .root_source_file = b.path("src/gpu/metal/sim/gen.zig"), .target = b.graph.host }),
+    }));
+    run.addDirectoryArg(b.path("src/gpu"));
+    run.has_side_effects = true; // (it reads the .metal files metal.zig names)
+    const flags: []const []const u8 = &.{
+        "-std=c++17",           "-O2",                   "-fno-fast-math",       "-ffp-contract=off", "-fno-exceptions",
+        "-fno-rtti",            "-Wall",                 "-Wextra",              "-Werror",           "-Wno-unknown-attributes",
+        "-Wno-unknown-pragmas", "-Wno-unused-parameter", "-Wno-unused-function",
+    };
+    lib.addIncludePath(b.path("src/gpu/metal/sim"));
+    lib.addCSourceFile(.{ .file = run.addOutputFileArg("kernels.cpp"), .flags = flags, .language = .cpp });
+    lib.addCSourceFile(.{ .file = b.path("src/gpu/metal/sim/metal_sim.cpp"), .flags = flags });
+}
 
 const UiMode = enum { auto, on, off };
 
