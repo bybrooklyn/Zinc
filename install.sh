@@ -25,6 +25,11 @@ ZINC_BIN_DIR="${ZINC_BIN_DIR:-$HOME/.local/bin}"
 ZINC_RELEASE_URL="${ZINC_RELEASE_URL:-https://github.com/bybrooklyn/Zinc/releases/latest/download}"
 ZIG_VER="0.17.1"
 ZIG_MIN="0.17.0" # build.zig.zon minimum_zig_version
+# what ziglang.org/download/index.json says for $ZIG_VER (not read from there at install time:
+# whoever could change the download could change that file with it)
+ZIG_SHA_x86_64_linux="3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+ZIG_SHA_aarch64_linux="a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795"
+ZIG_SHA_aarch64_macos="75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"
 # bun for the chat UI: a pinned release, checked against these (its SHASUMS256.txt)
 BUN_VER="1.4.2"
 BUN_SHA_x64="36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913"
@@ -207,13 +212,12 @@ build_source() {
       [ "$OS" = "darwin" ] || command -v xz >/dev/null 2>&1 ||
         die "xz is required to unpack Zig but is not installed; install xz (and git) and re-run, or use a released binary"
       curl -fsSL "$ZIG_URL" -o "$ZIG_TAR" || die "cannot download Zig from $ZIG_URL"
-      # Fail closed: no checksum tool, no index entry, or a mismatch all abort.
+      # Fail closed: no checksum tool, no pinned checksum, or a mismatch all abort.
       if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
         die "no sha256sum or shasum to check the Zig download with: not using it"
       fi
-      EXPECTED_SHA="$(curl -fsSL https://ziglang.org/download/index.json | grep -A3 "zig-${ZIG_ARCH}-${ZIG_OS}-${ZIG_VER}.tar.xz" | grep '"shasum"' | head -n1 | cut -d'"' -f4 || true)"
-      if [ -z "$EXPECTED_SHA" ]; then die "no checksum for Zig $ZIG_VER in the download index: not using it"; fi
-      sha256_ok "$ZIG_TAR" "$EXPECTED_SHA" || die "the Zig download's checksum is wrong: not using it"
+      ZIG_SHA="ZIG_SHA_${ZIG_ARCH}_${ZIG_OS}"
+      sha256_ok "$ZIG_TAR" "${!ZIG_SHA:-none}" || { rm -f "$ZIG_TAR"; die "the Zig download's checksum is wrong: not using it"; }
       tar -xJf "$ZIG_TAR" -C "$DATA_DIR/toolchain" || die "cannot unpack the Zig download"
       rm -f "$ZIG_TAR"
     fi
