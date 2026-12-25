@@ -76,6 +76,12 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer b.deinit();
     b.far = term.far();
     b.tty = &raw;
+    if (std.fs.path.dirname(hist_path)) |d| if (std.fs.path.join(c.gpa, &.{ d, "commands.json" })) |p| {
+        defer c.gpa.free(p);
+        b.uses.deinit();
+        b.uses = .init(c.gpa, c.io, p, if (c.store) |s| s.pen else null);
+        b.menu.uses = &b.uses;
+    } else |_| {};
     b.theme = theme.ask(c.gpa, out, &b.early);
     // NO_COLOR: the same chat, with bold and dim and without the colours
     const mono = !c.disp.color;
@@ -237,6 +243,7 @@ const Composer = struct {
     menu: Menu,
     under: under_zig.List = .{}, // the subagents and jobs under the line
     view: ?Look = null, // the one that shows in the chat's place
+    uses: @import("uses.zig").Uses = .{ .ar = .init(std.heap.page_allocator) },
     tty: ?*term.Raw = null,
     drawn: Panel.Drawn = .{}, // the question as it stands
     far: bool = false, // the screen is on another computer
@@ -291,6 +298,7 @@ const Composer = struct {
         b.waiting.deinit();
         if (b.btw) |*x| x.deinit();
         b.menu.deinit();
+        b.uses.deinit();
         b.early.deinit(b.c.gpa);
         b.ed.deinit();
     }
@@ -721,7 +729,7 @@ const Composer = struct {
                 if (b.menu.kind == .keys) b.ed.reset() else b.menu.shut = true;
                 return b.menu.follow(b.ed.line(), b.ed.cur);
             },
-            .tab => {
+            .tab, .right => if (k == .tab or b.ghost().len > 0) {
                 _ = try b.menu.take(&b.ed);
                 try b.pictures(null);
                 return b.menu.follow(b.ed.line(), b.ed.cur);
@@ -816,6 +824,7 @@ const Composer = struct {
                         try b.ed.hist.add(try b.c.attached.spelled(ar.allocator(), t));
                     }
                     if (try b.waiting.keep(&b.ed)) return b.cond.signal(b.c.io);
+                    b.menu.ran(t);
                     if (btw_zig.of(t)) |q| if (b.btw) |*x| {
                         b.ed.reset();
                         b.c.account_mu.lockUncancelable(b.c.io);
@@ -1290,11 +1299,16 @@ const Composer = struct {
         }
     }
 
-    /// A word to the user, under the line until the next key.
+    /// What Tab, or Right at the line's end, would add to it: grey, and nothing of the message yet.
+    fn ghost(b: *const Composer) []const u8 {
+        return if (b.ed.searching or b.ed.pasting or b.ed.cur < b.ed.line().len) "" else b.menu.ghost();
+    }
+
     fn planning(b: *const Composer) bool {
         return if (b.c.coder) |k| k.planning else false;
     }
 
+    /// A word to the user, under the line until the next key.
     fn say(b: *Composer, s: []const u8) void {
         b.said_n = @min(s.len, b.said.len);
         @memcpy(b.said[0..b.said_n], s[0..b.said_n]);
@@ -1428,6 +1442,7 @@ const Composer = struct {
             .loose = if (b.c.coder) |k| k.modeOdd() else false,
             .right = sb.right(),
             .menu = if (b.ed.searching) &.{} else b.menu.rows(),
+            .ghost = b.ghost(),
         };
         var wb: [Waiting.shown]Row = undefined;
         v.waiting = b.waiting.rows(&wb);
@@ -2434,4 +2449,113 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
     try eq("", try T.mark(&b, &.{}));
     try std.testing.expect(b.under.on == null and !b.dock.hidden);
     c.disp.crew.dock = null;
+}
+
+/// A box as it is drawn, without a terminal, for what is typed into it.
+const Typed = struct {
+    c: Chat,
+    r: @import("remote.zig").Remote,
+    none: std.Io.Writer.Discarding,
+    hist: History,
+    b: Composer,
+
+    fn init(x: *Typed) void {
+        const a = std.testing.allocator;
+        x.none = .init(&.{});
+        x.r = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
+        x.c = .init(a, std.testing.io, .{ .remote = &x.r }, &x.none.writer, false);
+        x.c.disp.docked = true;
+        x.hist = .init(a, 10);
+        x.b = .{ .c = &x.c, .dock = .{ .gpa = a, .io = x.c.io, .fd = -1, .cols = 100, .scr = .{ .gpa = a } }, .ed = .init(a, &x.hist), .menu = .{ .gpa = a, .io = x.c.io }, .waiting = .{ .gpa = a } };
+        x.b.menu.uses = &x.b.uses;
+    }
+
+    fn deinit(x: *Typed) void {
+        const d = &x.b.dock;
+        d.scr.?.deinit();
+        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
+        d.starts.deinit(d.gpa);
+        x.b.deinit();
+        x.hist.deinit();
+        x.c.deinit();
+    }
+
+    fn keys_(x: *Typed, s: []const u8) !void {
+        for (s) |ch| if (x.b.ed.parser.feed(ch)) |k| try x.b.key(k);
+    }
+
+    /// Whether a row down here has `s` in it, with its looks.
+    fn shows(x: *Typed, s: []const u8) bool {
+        var sb: info.Bar = .{};
+        x.b.draw(&sb);
+        for (0..x.b.dock.was.n) |i| if (std.mem.indexOf(u8, x.b.dock.was.get(i), s) != null) return true;
+        return false;
+    }
+
+    fn line(x: *const Typed) []const u8 {
+        return x.b.ed.line();
+    }
+};
+
+test "chat composer: the rest of a command stands grey behind the cursor; Tab and Right take it, Enter runs it as before" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    try x.keys_("/mo");
+    try std.testing.expect(x.shows("/mo" ++ theme.dim ++ "del" ++ theme.reset));
+    try x.keys_("\x1b[C");
+    try eq("/model", x.line());
+    try std.testing.expect(!x.shows(theme.dim ++ "del"));
+    for ([_][2][]const u8{ .{ "/un\t", "/undo" }, .{ "/mo\x1b[D\x1b[C", "/mo" }, .{ "/mdl", "/mdl" }, .{ "/tokens", "/tokens" }, .{ "/", "/" }, .{ "the /mo", "the /mo" }, .{ "please mo", "please mo" } }) |k| {
+        x.b.ed.reset();
+        x.b.menu.follow("", 0);
+        try x.keys_(k[0]);
+        errdefer std.debug.print("{s}: {s}, grey \"{s}\"\n", .{ k[0], x.line(), x.b.ghost() });
+        try eq(k[1], x.line());
+        try eq(if (std.mem.endsWith(u8, k[1], "/mo") and k[1].len == 3) "del" else "", x.b.ghost()); // (back at its end)
+    }
+    x.b.ed.reset();
+    try x.keys_("/mo\x1b[D"); // the cursor is in it
+    try eq("", x.b.ghost());
+    x.b.ed.reset();
+    x.b.dock.cols = 20; // no room for all of it: none, and nothing of the line is covered
+    try x.keys_("/instructi");
+    try std.testing.expect(x.shows("ons"));
+    x.b.dock.cols = 15;
+    try std.testing.expect(!x.shows(theme.dim ++ "ons"));
+}
+
+test "chat composer: what is run most comes first, after what fits best; a slip is written into the line, and Enter runs it then" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    try x.keys_("/c");
+    try eq("/clear", x.b.menu.rows()[0].name);
+    for (0..2) |_| {
+        x.b.ed.reset();
+        try x.keys_("/context\r");
+    }
+    try std.testing.expect(x.b.waiting.lines() == 2 and x.b.uses.of("/context") == 2 and x.b.uses.of("/clear") == 0);
+    try x.keys_("/c");
+    try eq("/context", x.b.menu.rows()[0].name);
+    try eq("ontext", x.b.ghost());
+    x.b.ed.reset();
+    try x.keys_("/");
+    try eq("/context", x.b.menu.rows()[0].name);
+    for ([_][2][]const u8{ .{ "/cmpact", "/compact" }, .{ "/mdl", "/model" }, .{ "/modle", "/model" }, .{ "/thnik", "/think" } }) |k| {
+        x.b.ed.reset();
+        const n = x.b.waiting.lines();
+        try x.keys_(k[0]);
+        errdefer std.debug.print("{s}: {s}\n", .{ k[0], x.line() });
+        try eq(k[1], x.b.menu.rows()[0].name);
+        try x.keys_("\r");
+        try eq(k[1], x.line());
+        try std.testing.expectEqual(n, x.b.waiting.lines());
+        try x.keys_("\r");
+        try std.testing.expectEqual(n + 1, x.b.waiting.lines());
+    }
 }

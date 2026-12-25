@@ -1,12 +1,14 @@
 //! What shows under the line as you type: the commands after a "/", a command's values,
-//! the project's files after an "@". The nearest match comes first; a lone "/" shows the
-//! commands used most. A command found by what its description says is only shown: Enter runs
+//! the project's files after an "@". The nearest match comes first, then what this user runs most
+//! (uses.zig); a lone "/" shows all of them so. What is left of the chosen name stands grey behind
+//! the cursor (`ghost`). A command found by what its description says is only shown: Enter runs
 //! what was named, and never something that changes the project on a guess (2026-12-24: /files
 //! ran /undo, /style committed).
 const std = @import("std");
 const cmds = @import("commands.zig");
 const files = @import("files.zig");
-const letters = @import("../../tools/letters.zig");
+const guess = @import("guess.zig");
+const Uses = @import("uses.zig").Uses;
 const Editor = @import("editor.zig").Editor;
 
 pub const Row = struct { name: []const u8, note: []const u8 = "", on: bool = false };
@@ -18,6 +20,7 @@ pub const Menu = struct {
     io: std.Io,
     skills: []const cmds.Named = &.{}, // skills.zig: fixed for the chat
     jobs: bool = false, // there is one in the background
+    uses: ?*Uses = null,
     kind: enum { none, command, value, file, keys } = .none,
     hits: std.ArrayList(Hit) = .empty,
     sel: usize = 0,
@@ -35,7 +38,7 @@ pub const Menu = struct {
 
     /// What of a command the word met: its description, letters of its name, or the name's start.
     const How = enum { words, name, start };
-    const Hit = struct { name: []const u8, note: []const u8 = "", arg: cmds.Arg = .none, score: i32 = 0, at: usize = 0, how: How = .start, acts: bool = false };
+    const Hit = struct { name: []const u8, note: []const u8 = "", arg: cmds.Arg = .none, score: i32 = 0, uses: u32 = 0, at: usize = 0, how: How = .start, acts: bool = false };
 
     pub fn deinit(m: *Menu) void {
         m.hits.deinit(m.gpa);
@@ -117,31 +120,26 @@ pub const Menu = struct {
             .none => {},
             .keys => for (cmds.keys) |k| try m.hits.append(m.gpa, .{ .name = k.name, .note = k.desc, .at = m.hits.items.len }),
             .command => {
-                // (as good a match: the more used first)
-                for (cmds.list[0..4]) |c| try m.command(c, word);
-                next: for (cmds.tasks) |c| {
-                    for (m.skills) |k| if (std.mem.eql(u8, k.name, c.name)) continue :next; // the user's own goes before
-                    try m.command(.{ .name = c.name, .desc = c.desc, .arg = .optional, .acts = true }, word);
-                }
-                for (cmds.list[4..]) |c| if (m.jobs or word.len > 1 or !std.mem.eql(u8, c.name, cmds.jobs)) try m.command(c, word);
-                for (m.skills) |c| try m.command(.{ .name = c.name, .desc = c.desc, .arg = c.arg, .acts = true }, word);
-                for (cmds.rest) |c| if (word.len > 1 and std.ascii.startsWithIgnoreCase(c.name, word)) try m.command(c, word);
+                try m.commands(word, false);
+                for (m.hits.items) |h| {
+                    if (h.how != .words) break;
+                } else try m.commands(word, true); // no name has it: it is typed with a slip
             },
-            .value => for (cmds.values(line[0 .. m.from - 1])) |v| if (score(v.name, word)) |s|
-                try m.hits.append(m.gpa, .{ .name = v.name, .note = v.note, .score = s, .at = m.hits.items.len }),
+            .value => for (cmds.values(line[0 .. m.from - 1])) |v| if (guess.score(v.name, word)) |s|
+                try m.hits.append(m.gpa, .{ .name = v.name, .note = v.note, .score = s, .at = m.hits.items.len, .how = if (word.len == 0) .words else if (std.ascii.startsWithIgnoreCase(v.name, word)) .start else .name }),
             .file => {
                 var it = std.mem.tokenizeAny(u8, m.listing, "\r\n");
                 while (it.next()) |p| {
                     if (files.odd(p)) continue;
                     const base = std.fs.path.basename(p);
-                    const s = @max(if (alike(base, word)) |x| x + 50 else -1, alike(p, word) orelse -1);
+                    const s = @max(if (guess.alike(base, word)) |x| x + 50 else -1, guess.alike(p, word) orelse -1);
                     if (s >= 0) try m.hits.append(m.gpa, .{ .name = p, .score = if (made(p)) s - 1000 else s, .at = m.hits.items.len });
                 }
             },
         }
         std.mem.sort(Hit, m.hits.items, {}, struct {
             fn less(_: void, a: Hit, b: Hit) bool {
-                return if (a.score != b.score) a.score > b.score else a.at < b.at;
+                return if (a.score != b.score) a.score > b.score else if (a.uses != b.uses) a.uses > b.uses else a.at < b.at;
             }
         }.less);
         if (m.hits.items.len > 200) m.hits.shrinkRetainingCapacity(200);
@@ -149,13 +147,51 @@ pub const Menu = struct {
         if (m.kind != .command and m.hits.items.len > 0 and std.mem.eql(u8, m.hits.items[0].name, word)) m.hits.clearRetainingCapacity();
     }
 
-    fn command(m: *Menu, c: cmds.Named, word: []const u8) !void {
+    /// (The lists have what most people use first; that decides where nothing else does.)
+    fn commands(m: *Menu, word: []const u8, loose: bool) !void {
+        for (cmds.list[0..4]) |c| try m.command(c, word, loose);
+        next: for (cmds.tasks) |c| {
+            for (m.skills) |k| if (std.mem.eql(u8, k.name, c.name)) continue :next; // the user's own goes before
+            try m.command(.{ .name = c.name, .desc = c.desc, .arg = .optional, .acts = true }, word, loose);
+        }
+        for (cmds.list[4..]) |c| if (m.jobs or word.len > 1 or !std.mem.eql(u8, c.name, cmds.jobs)) try m.command(c, word, loose);
+        for (m.skills) |c| try m.command(.{ .name = c.name, .desc = c.desc, .arg = c.arg, .acts = true }, word, loose);
+        for (cmds.rest) |c| if (loose or (word.len > 1 and std.ascii.startsWithIgnoreCase(c.name, word))) try m.command(c, word, loose);
+    }
+
+    /// `loose`: only what a slip explains, or letters of a name that is not shown before it is begun.
+    fn command(m: *Menu, c: cmds.Named, word: []const u8, loose: bool) !void {
         const q = word[1..];
-        const named = score(c.name[1..], q);
-        const s = named orelse inWords(c.desc, q) orelse return;
-        const whole = std.ascii.eqlIgnoreCase(c.name[1..], q);
-        const how: How = if (named == null) .words else if (q.len > 0 and std.ascii.startsWithIgnoreCase(c.name[1..], q)) .start else .name;
-        try m.hits.append(m.gpa, .{ .name = c.name, .note = c.desc, .arg = c.arg, .score = if (whole) 100 else @divTrunc(s, 100), .at = m.hits.items.len, .how = how, .acts = c.acts });
+        const name = c.name[1..];
+        const s = guess.score(name, q);
+        var h: Hit = .{ .name = c.name, .note = c.desc, .arg = c.arg, .at = m.hits.items.len, .acts = c.acts, .uses = if (m.uses) |u| u.of(c.name) else 0, .how = .name };
+        if (q.len == 0) {
+            // all of them, by use alone
+        } else if (std.ascii.eqlIgnoreCase(name, q)) {
+            h.how = .start;
+            h.score = 100;
+        } else if (s) |x| {
+            if (std.ascii.startsWithIgnoreCase(name, q)) h.how = .start;
+            h.score = 2 + @divTrunc(x, 100); // (a start, a word's start, somewhere in it, letters in order)
+        } else if (loose and guess.slip(name, q)) {
+            h.score = 1;
+        } else if (!loose and guess.inWords(c.desc, q)) {
+            h.how = .words;
+        } else return;
+        if (loose) for (m.hits.items) |*x| if (std.mem.eql(u8, x.name, c.name)) { // (its description has it, too)
+            h.at = x.at;
+            x.* = h;
+            return;
+        };
+        try m.hits.append(m.gpa, h);
+    }
+
+    /// The rest of the chosen name, once its beginning is typed: grey behind the cursor.
+    pub fn ghost(m: *const Menu) []const u8 {
+        const w = m.word.items;
+        if (!m.open() or !(m.kind == .command or m.kind == .value) or w.len < 1 + @as(usize, @intFromBool(m.kind == .command)) or !m.marked()) return "";
+        const s = m.hits.items[m.sel].name;
+        return if (std.ascii.startsWithIgnoreCase(s, w)) s[w.len..] else "";
     }
 
     /// Whether a row is chosen: by the user, or by what was typed. Else Enter is for the line as it is.
@@ -167,10 +203,19 @@ pub const Menu = struct {
     /// Enter may run it at once: the user chose it, or began its name. Where other names begin so
     /// too, only what changes nothing.
     fn sure(m: *const Menu, h: Hit) bool {
-        if (m.kind != .command or m.moved) return true;
+        if (m.moved) return true;
         if (h.how != .start) return false;
+        if (m.kind != .command) return true;
         if (!h.acts or h.name.len == m.word.items.len) return true;
         return m.hits.items.len < 2 or m.hits.items[1].how != .start;
+    }
+
+    /// `line` is run now, and may begin with a command: it counts.
+    pub fn ran(m: *Menu, line: []const u8) void {
+        const u = m.uses orelse return;
+        const name = line[0 .. std.mem.indexOfAny(u8, line, " \t\n") orelse line.len];
+        for ([_][]const cmds.Named{ &cmds.list, &cmds.rest, m.skills }) |l| for (l) |c| if (std.mem.eql(u8, c.name, name)) return u.add(c.name);
+        if (cmds.isTask(name)) u.add(name);
     }
 
     pub fn move(m: *Menu, by: isize) void {
@@ -239,37 +284,6 @@ fn made(path: []const u8) bool {
     return false;
 }
 
-/// How well `name` answers `q`, higher is better; null: not at all. First its start, then a
-/// word's start in it, then anywhere, then the letters in order.
-fn score(name: []const u8, q: []const u8) ?i32 {
-    if (q.len == 0) return 0;
-    const len: i32 = @intCast(@min(name.len, 200));
-    if (std.ascii.startsWithIgnoreCase(name, q)) return 1000 - len;
-    if (std.ascii.findIgnoreCase(name, q)) |i|
-        return (if (std.mem.indexOfScalar(u8, "/_-. ", name[i - 1]) != null) @as(i32, 800) else 600) - len;
-    if (q.len < 2) return null;
-    var k: usize = 0;
-    var gaps: i32 = 0;
-    for (name) |c| {
-        if (k < q.len and std.ascii.toLower(c) == std.ascii.toLower(q[k])) k += 1 else if (k > 0 and k < q.len) gaps += 1;
-    }
-    return if (k == q.len) @max(300 - 4 * gaps - @divTrunc(len, 4), 1) else null;
-}
-
-/// The same, also when one of them has its marks apart (letters.zig).
-fn alike(name: []const u8, q: []const u8) ?i32 {
-    if (score(name, q)) |s| return s;
-    if (letters.plain(q) or letters.plain(name)) return null;
-    var b: [2][2048]u8 = undefined;
-    return score(letters.apart(&b[0], name) orelse return null, letters.apart(&b[1], q) orelse return null);
-}
-
-fn inWords(desc: []const u8, q: []const u8) ?i32 {
-    if (q.len < 3) return null;
-    const i = std.ascii.findIgnoreCase(desc, q) orelse return null;
-    return if (i == 0 or desc[i - 1] == ' ') 100 else null;
-}
-
 const T = struct {
     fn names(m: *Menu, line: []const u8, buf: *[256]u8) []const u8 {
         m.follow(line, line.len);
@@ -301,6 +315,11 @@ test "a slash shows the common commands, letters the nearest, values after a com
     try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "?", &b), "Enter Shift+Enter ") and !m.marked() and m.rows().len == cmds.keys.len);
     try std.testing.expectEqualStrings(">high hide xhigh", T.names(&m, "/think hi", &b));
     for ([_][]const u8{ "", "hello", "//x", "/home/me/a.py", "/zzzz", "/think high", "a /x" }) |l| try std.testing.expectEqualStrings("", T.names(&m, l, &b));
+    try std.testing.expect(std.mem.startsWith(u8, T.names(&m, "/think ", &b), "auto off ") and !m.marked()); // nothing is typed of it: Enter is for the line
+    try std.testing.expectEqualStrings(">/think", T.names(&m, "/thnik", &b)); // a slip
+    try std.testing.expectEqualStrings("", m.ghost());
+    _ = T.names(&m, "/think xh", &b);
+    try std.testing.expectEqualStrings("igh", m.ghost());
 }
 
 test "the arrows choose, Esc shuts, and the chosen one lands in the line" {

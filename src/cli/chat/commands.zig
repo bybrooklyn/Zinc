@@ -195,7 +195,7 @@ pub fn near(name: []const u8, skills: []const Named) ?[]const u8 {
 }
 
 /// Letters to add, leave out, change or swap with the next to make `a` into `b`.
-fn off(a: []const u8, b: []const u8) usize {
+pub fn off(a: []const u8, b: []const u8) usize {
     const most = 24;
     if (a.len > most or b.len > most) return most;
     var d: [most + 1][most + 1]usize = undefined;

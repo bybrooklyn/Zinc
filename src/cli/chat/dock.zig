@@ -18,8 +18,9 @@ const Style = @import("cells.zig").Style;
 const View_ = struct {
     line: []const u8 = "",
     cur: usize = 0,
-    /// shown dim while the line is empty
+    /// shown dim while the line is empty; and behind its end, what Tab would add (menu.zig)
     empty: []const u8 = "",
+    ghost: []const u8 = "",
     /// over the line: the latest thinking (rows, a '\n' after each), what goes on and,
     /// dim beside it, how long already and the keys for it
     thought: []const u8 = "",
@@ -608,6 +609,7 @@ pub const Dock = struct {
                 const from = r.b.items.len;
                 d.put(&r.b, "{f}", .{text.safe(clip(d.row(v.line, i), inner))}); // (what is typed is clean; a line can come from a file too)
                 std.mem.replaceScalar(u8, r.b.items[from..], '\t', ' ');
+                if (v.ghost.len > 0 and i + 1 == all.len and text.width(d.row(v.line, i)) + text.width(v.ghost) <= inner) d.put(&r.b, "{s}{f}{s}", .{ dim, text.safe(v.ghost), off });
             }
             r.end();
         }
