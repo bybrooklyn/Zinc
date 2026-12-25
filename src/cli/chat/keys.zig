@@ -425,10 +425,10 @@ test "every key means the same in the old encoding, in kitty's and in xterm's" {
 
 test "a late answer of the terminal is not typed, and a cut sequence does not eat the next key" {
     var buf: [16]Key = undefined;
-    // (mode 2026, twice; its name; which keys it can tell apart; a colour) between a and b
+    // (mode 2026, twice; its name; which keys it can tell apart; a colour, which is a key of its own) between a and b
     const ks = keysOf("a\x1b[?2026;2$y\x1b[?2026;0$y\x1bP>|zellij(1)\x1b\\\x1b[?1u\x1b[?62;22c\x1b]11;rgb:1/1/1\x1b\\b", &buf);
-    try std.testing.expectEqual(@as(usize, 2), ks.len);
-    try std.testing.expectEqualStrings("b", ks[1].bytes());
+    try std.testing.expect(ks.len == 3 and ks[1] == .tone);
+    try std.testing.expectEqualStrings("b", ks[2].bytes());
     const cut = keysOf("\x1b[1;5\r\x1b[20\x1b[A", &buf);
     try std.testing.expect(cut.len == 2 and cut[0] == .enter and cut[1] == .up);
 }
