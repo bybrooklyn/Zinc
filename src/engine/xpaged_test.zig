@@ -140,6 +140,38 @@ test "paged tier: what is about to be used is read by other threads, once, and i
     try done(t.ahead.?, (t.layers[0].gu.len + 3) * size);
 }
 
+test "paged tier: a prompt's experts are taken in memory first, and the result is the same" {
+    if (windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    const pool = try @import("pool.zig").Pool.create(testing.allocator, testing.io, 3);
+    defer pool.destroy();
+    const prompt = [_]u32{ 3, 9, 4, 1, 7, 2, 8, 5, 6, 11, 3, 12, 9, 4 };
+    var out: [2][]f32 = undefined;
+    for (&out) |*o| o.* = try testing.allocator.alloc(f32, prompt.len * f.model.cfg.vocab_size);
+    defer for (out) |o| testing.allocator.free(o);
+    for (&out, 0..) |o, round| {
+        xtier.current = if (round == 0) null else t;
+        defer xtier.current = null;
+        if (round == 1) {
+            t.ahead = @import("xahead.zig").Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
+            _ = xpaged.apply(t, p, 5, true);
+            // as the layers' work lists: those with work, 5 first
+            const start = [_]u32{ 0, 0, 2, 2, 3, 3, 4 } ++ @as([58]u32, @splat(4));
+            var buf: [1024]u16 = undefined;
+            const got = xtier.inOrder(t.layers[0], start[0 .. t.layers[0].gu.len + 1], &buf).?;
+            try testing.expectEqualSlices(u16, &.{ 5, 1, 3 }, got);
+        }
+        var st = try mz.State.init(testing.allocator, &f.model);
+        defer st.deinit();
+        st.pool = pool;
+        try @import("prefill.zig").run(&f.model, &st, &prompt, 9, o, null, null);
+    }
+    try testing.expectEqualSlices(f32, out[0], out[1]);
+}
+
 test "paged tier: its budget follows what other programs leave, and idle stays idle" {
     if (windows) return error.SkipZigTest;
     const Now = struct {

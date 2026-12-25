@@ -635,6 +635,27 @@ pub fn notePrefill(l: bpx.Layer, e: u32) void {
     if (current) |t| t.notePrefill(l, e);
 }
 
+/// The experts of layer l that have work (start[e] < start[e + 1]) in the order to take them in:
+/// those in memory, then the others, which are read ahead from now on in the same order. Null: any
+/// order will do (no tier of file pages, or nothing to wait for).
+pub fn inOrder(l: bpx.Layer, start: []const u32, out: []u16) ?[]const u16 {
+    const t = current orelse return null;
+    const a = t.ahead orelse return null;
+    const li = t.layerOf(l) orelse return null;
+    const ne = l.gu.len;
+    if (start.len < ne + 1 or out.len < ne) return null;
+    var n: usize = 0;
+    for ([_]bool{ true, false }) |hot| for (0..ne) |e| {
+        const i = li * ne + e;
+        if (start[e] == start[e + 1] or @atomicLoad(bool, &t.hot[i], .monotonic) != hot) continue;
+        out[n] = @intCast(e);
+        n += 1;
+        if (t.passing(i)) a.ask(i);
+    };
+    a.wake();
+    return out[0..n];
+}
+
 /// Tiers.soon for a piece of `n` tokens with k experts each.
 pub fn soon(l: bpx.Layer, n: usize, k: usize) void {
     if (current) |t| if (n * k >= 8 * l.gu.len) t.soon(l);
