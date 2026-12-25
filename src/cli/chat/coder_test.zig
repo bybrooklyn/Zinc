@@ -36,16 +36,19 @@ pub const Script = struct {
 
     pub fn serve(s: *Script) void {
         for (s.replies) |r| {
-            var first: [1]u8 = undefined;
+            var got: std.ArrayList(u8) = .empty;
+            var buf: [16384]u8 = undefined;
             const c = while (true) {
                 const c = libc.accept(s.fd, null, null);
                 if (c < 0) return;
-                if (libc.recv(c, &first, 1, libc.MSG.PEEK) > 0) break c;
+                const n = libc.read(c, &buf, buf.len);
+                if (n > 0) {
+                    got.appendSlice(s.a, buf[0..@intCast(n)]) catch return;
+                    break c;
+                }
                 _ = libc.close(c); // (it only knocked: models.zig)
             };
             defer _ = libc.close(c);
-            var got: std.ArrayList(u8) = .empty;
-            var buf: [16384]u8 = undefined;
             while (true) {
                 if (std.mem.indexOf(u8, got.items, "\r\n\r\n")) |e| {
                     const at = std.ascii.findIgnoreCase(got.items[0..e], "content-length: ") orelse return;
