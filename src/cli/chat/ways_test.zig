@@ -172,19 +172,26 @@ test "ways: a terminal like Ghostty has the bar, the hand and its clipboard in t
     // the terminal pastes: the words are asked for with the word that came along, and none of them is a command
     try x.says("\x1b]5522;type=read:status=OK:pw=b25jZQ==\x1b\\\x1b]5522;type=read:status=DATA:mime=Lg==;dGV4dC9wbGFpbiBpbWFnZS9wbmc=\x1b\\\x1b]5522;type=read:status=DONE\x1b\\");
     try x.until("\x1b]5522;type=read:id=z2:pw=b25jZQ==:name=UGFzdGUgZXZlbnQ=;dGV4dC9wbGFpbg==\x1b\\");
-    try x.says("\x1b]5522;type=read:status=OK:id=z2\x1b\\\x1b]5522;type=read:status=DATA:id=z2:mime=dGV4dC9wbGFpbg==;cGFzdGVkDS9leGl0DQ==\x1b\\\x1b]5522;type=read:status=DONE:id=z2\x1b\\"); // "pasted\r/exit\r"
+    // ("pasted\r/exit\r", over a line that stands still at the worst places)
+    for ([_][]const u8{ "\x1b]5522;type=read:status=OK:id=z2\x1b", "\\\x1b", "]55", "22;type=read:status=DATA:id=z2:mime=dGV4dC9wbGFpbg==;cGFzdGVk", "DS9leGl0DQ==\x1b\\\x1b]5522;type=read:status=DONE:id=z2\x1b", "\\" }) |s| {
+        try x.says(s);
+        try std.Io.sleep(t.io, .fromMilliseconds(150), .awake);
+    }
     const there = x.seen;
     for ([_][]const u8{ "pasted", "/exit" }) |w| { // (the rows come in any order)
         x.seen = there;
         try x.until(w);
     }
     // the hand: over a row of a list, not over an empty one
-    try x.says("\x15\x15\x15\x15\x15/mod");
+    try x.says("\x03"); // (the line is empty again)
+    try x.quiet();
+    try x.says("/mod");
     try x.until("model");
     try x.quiet();
     for (0..20) |y| {
         var b: [32]u8 = undefined;
         try x.says(try std.fmt.bufPrint(&b, "\x1b[<35;6;{d}M", .{y + 1}));
+        try std.Io.sleep(t.io, .fromMilliseconds(40), .awake); // (of several at once only the last one counts)
     }
     try x.until("\x1b]22;pointer\x1b\\");
     try x.says("\x1b[<35;6;2M");

@@ -777,7 +777,9 @@ const Composer = struct {
     /// a sequence (it can come in two packets; after this it was the Escape key).
     fn patience(b: *const Composer) ?i64 {
         if (b.pasting()) return if (b.far) 10_000 else 3_000;
-        if (b.ed.parser.packet() != null) return 15_000; // (nobody types those)
+        const p = &b.ed.parser;
+        // (nobody types those: a line that stands still for a moment makes no Escape key of their parts)
+        if (p.packet() != null or p.state == .st or (p.pending() and b.clips.state != .idle and b.clips.begun)) return 15_000;
         return if (!b.ed.parser.pending()) null else if (b.far) 100 else 40;
     }
 
