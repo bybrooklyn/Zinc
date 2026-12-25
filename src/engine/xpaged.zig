@@ -137,7 +137,7 @@ pub fn tick(t: *Tiers, p: *Paged, period: bool) void {
 /// pm.tierNow with this Mac's numbers.
 pub fn macRoom(share: u64) u64 {
     const m = os.macMem() orelse return share;
-    return pm.tierNow(share, m.avail, @import("placement.zig").qwen4.trunk[0], m.pressure);
+    return pm.tierNow(share, m.avail, @import("ram_budget.zig").mac_trunk, m.pressure);
 }
 
 test {
