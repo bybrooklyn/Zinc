@@ -245,7 +245,7 @@ pub const Config = struct {
             diag.set("config.json: 'eos_token_id' {d} is not below vocab_size {d}", .{ c.eos_token_id, c.vocab_size });
             return bad;
         }
-        if (c.conv_kernel == 0 or c.num_k_heads == 0 or c.num_v_heads % c.num_k_heads != 0) return bad;
+        if (c.conv_kernel == 0 or c.conv_kernel > 16 or c.num_k_heads == 0 or c.num_v_heads % c.num_k_heads != 0) return bad;
         if (c.k_head_dim == 0 or c.v_head_dim == 0) return bad;
         if (c.num_kv_heads == 0 or c.num_heads % c.num_kv_heads != 0 or c.head_dim == 0) return bad;
         if (c.rotary_dim == 0 or c.rotary_dim % 2 != 0 or c.rotary_dim > c.head_dim) return bad;
