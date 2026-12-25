@@ -528,7 +528,7 @@ pub const Chat = struct {
         const planning = if (c.coder) |k| k.planning else false;
         const note_: []const u8 = if (planning) c.coder.?.plan_note else if (c.told_plan) convo_zig.plan_off else "";
         const skill = if (c.names_skills) try skills_zig.named(c, a, try c.pasted.without(a, msg[0..own_])) else ""; // (not what a pasted text names)
-        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, if (skill.len > 0) convo_zig.skill_mark else "", skill, try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
+        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
         c.told_plan = planning;
         if (c.to != null or try c.disp.pictures(got.pics)) return;
         var b: [64]u8 = undefined;
@@ -778,6 +778,8 @@ pub const Chat = struct {
         defer c.step_level = null;
         c.awake.hold();
         defer c.awake.let();
+        if (c.coder) |k| k.sudo.working(true);
+        defer if (c.coder) |k| if (k.sudo.over()) c.note("sudo is off again.", .{}) catch {};
         var end: Title.State = .failed;
         c.tells(.working);
         defer c.tells(end);
@@ -1339,6 +1341,7 @@ pub const Chat = struct {
                 p.planning = true;
                 c.send(what) catch |e| if (e != error.ReplyFailed) return e;
             },
+            .sudo => |arg| try @import("sudo_panel.zig").run(c, arg),
             .undo => try takeback.undo(c),
             .rewind => try takeback.rewind(c),
             .diff => |name| try @import("diff.zig").run(c, name),

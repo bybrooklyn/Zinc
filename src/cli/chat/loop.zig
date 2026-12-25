@@ -577,6 +577,13 @@ const Composer = struct {
                 return;
             }
             if (term.continued()) b.resumed();
+            if (b.panel) |p| if (p.aside) |x| if (p.state == .open) {
+                b.lent(x);
+                p.state = .done;
+                b.cond.signal(b.c.io);
+                fresh = true;
+                continue;
+            };
             const resized = b.dock.resize();
             const filled = b.menu.fill() or b.start.take(b.c.io);
             if (b.panel) |p| if (p.gone) |g| if (g.load(.acquire) and p.state == .open) {
@@ -1141,6 +1148,22 @@ const Composer = struct {
         defer all.deinit(s.gpa);
         try s.everything(&all);
         if (try b.outsider(outside.pager, all.items, "install less, or set PAGER, to search the chat", "the pager failed")) |x| b.c.gpa.free(x);
+    }
+
+    /// The terminal is lent while `x` runs: to sudo, which asks for the password itself.
+    fn lent(b: *Composer, x: anytype) void {
+        const tty = b.tty orelse return;
+        b.dock.lend(true);
+        tty.lend(true);
+        defer {
+            tty.lend(false);
+            b.dock.lend(false);
+            b.title.lost();
+            b.titled();
+        }
+        b.dock.unlock();
+        defer b.dock.lock();
+        x.f(x.ctx);
     }
 
     fn outsider(b: *Composer, script: []const u8, s: []const u8, none: []const u8, bad: []const u8) !?[]u8 {

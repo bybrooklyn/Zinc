@@ -39,6 +39,7 @@ pub const Cmd = union(enum) {
     skills,
     hooks: []const u8, // empty: list; add: the project's
     plugins: []const u8, // empty: list; add: the project's
+    sudo: []const u8, // empty: the panel; turn, chat, ask, off
     tasks: []const u8, // empty: list; N: its output; stop N
     mcp: []const u8, // empty: list; NAME: its tools; add [NAME]: the project's
     find: []const u8, // search the project's files for it
@@ -70,6 +71,7 @@ pub const list = [_]Named{
     .{ .name = "/context", .desc = "what fills the chat, and how much room is left" },
     .{ .name = "/compact", .desc = "shorten the chat: a summary takes its place", .arg = .optional, .acts = true },
     .{ .name = "/copy", .desc = "copy the last answer, or a code block of it" },
+    .{ .name = "/sudo", .desc = "let Zinc run commands as root, for one message or this chat", .arg = .optional },
     .{ .name = "/config", .desc = "settings, and what this project brings" },
     .{ .name = "/skills", .desc = "the skills Zinc can load, or you run as /name" },
     .{ .name = jobs, .desc = "what runs in the background", .arg = .optional },
@@ -168,6 +170,11 @@ pub fn values(name: []const u8) []const Value {
         .{ .name = "xhigh", .note = "up to 32K" },
         .{ .name = "show", .note = "keep the thinking on screen" },
         .{ .name = "hide", .note = "one line for each thought" },
+    };
+    if (std.mem.eql(u8, name, "/sudo")) return &.{
+        .{ .name = "turn", .note = "for the next message" },
+        .{ .name = "chat", .note = "until the chat ends" },
+        .{ .name = "off", .note = "end it now" },
     };
     return &.{};
 }
@@ -413,6 +420,7 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "rewind")) return .rewind;
     if (eq(name, "diff")) return .{ .diff = arg };
     if (eq(name, "plan")) return .{ .plan = arg };
+    if (eq(name, "sudo")) return .{ .sudo = arg };
     if (eq(name, "redo")) return .redo;
     if (eq(name, "model") or eq(name, "models")) return .{ .model = arg };
     if (eq(name, "providers") or eq(name, "connect") or eq(name, "login")) return .{ .providers = arg };

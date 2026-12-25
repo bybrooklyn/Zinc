@@ -722,6 +722,36 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   tools changed and the dot files that a command wrote; what else a command did there is named.
 - `zinc mcp-server` still takes no home folder, nor one above it.
 
+### /sudo (src/cli/chat/sudo.zig, rules_sudo.zig, sudo_panel.zig, src/tools/sudo_door.zig)
+
+`/sudo` lets Zinc run commands as root, for the next message or for this chat, never for longer.
+Nothing is written to sudoers, and nothing of it stays.
+
+- sudo asks for the password itself, on the terminal that Zinc lends to it as it does to an editor.
+  Zinc reads no key of it. What sudo keeps then, its ticket, holds for this terminal and this session
+  (`timestamp_type`, sudoers(5)). Zinc has both; its commands run in sessions of their own, so neither
+  they nor what they start have it.
+- A command that says `sudo` finds this program under that name first on PATH. It has no rights: it
+  hands its words, folder and files over a socket and waits. The chat looks at the words that really
+  arrive, asks where it has to, and starts the one program with `sudo -n` itself. A sudo in a script
+  comes the same way. The real one by its path has no ticket and says so.
+- The socket is made for one command and gone with it. Heard is only a live process of that command's
+  own session that knows its secret; in the sandbox its folder is not there.
+- Without a question: installing and updating by name from the package sources of this computer
+  (pacman, apt, dnf, zypper, apk, xbps, port), and a few that only look. These get a clean environment,
+  the program from the system's own folders, `/` as their folder and an empty input, and apt gets
+  `--no-remove`. All else asks, with a reason: a shell, deleting, disks, users, boot, services, system
+  files, a package from a file or an address, an option that is not known here. Once text from the
+  web is in the chat each one asks. `-S`, `-A`, `-b` and `-e` are never passed on.
+- It ends after the answer, with `/sudo off` (also while Zinc works), /clear, /resume and closing. A
+  small sh on a pipe of ours takes the ticket back when the pipe closes, also when Zinc is killed.
+- The ticket is renewed each minute while Zinc works and for 15 minutes after. When a sudo command
+  comes later than that, sudo asks for the password again.
+- Subagents, plugins, hooks, background jobs, `-p` and `zinc mcp-server` have none. With one ticket for
+  all terminals (`timestamp_type=global`) or none at all (`timestamp_timeout=0`) it stays off and says
+  why. pkexec, doas and su are as before. On Windows there is none.
+- Esc sends the program SIGINT and later SIGTERM through sudo, never SIGKILL.
+
 ### Undo (src/tools/undo*.zig, src/cli/chat/takeback.zig)
 
 `/undo` puts back what the tools and the commands of an exchange changed, made, moved or deleted in

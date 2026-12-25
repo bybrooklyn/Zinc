@@ -275,6 +275,10 @@ fn pump(a: Allocator, io: std.Io, child: procs.Child, out: *shell.Kept, t0: i64,
         if (o.stop) |f| if (f(o.stop_ctx)) return .stopped;
         const now = shell.ms(io);
         if (now >= deadline) return if (over) .exited else .timeout;
+        if (o.outside) if (o.aid) |x| {
+            x.turn(x.ctx, child.pid);
+            deadline += shell.ms(io) - now;
+        };
         if (w.net) |n| if (n.waiting()) |host| {
             n.allow(if (o.may) |f| f(o.may_ctx, host) else false);
             deadline += shell.ms(io) - now; // the user's time to answer is not the command's
@@ -316,6 +320,7 @@ fn pump(a: Allocator, io: std.Io, child: procs.Child, out: *shell.Kept, t0: i64,
 /// As the user, with their network and logins, in a session of its own.
 fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     var env = try shell.outsideEnv(a, o);
+    if (o.aid) |*x| try x.put(a, &env);
     const t0 = shell.ms(io);
     const child = try procs.start(a, &.{ "/bin/bash", "-c", shell.run_line, "bash", o.command }, &env, o.root, false);
     var out: shell.Kept = .{};
