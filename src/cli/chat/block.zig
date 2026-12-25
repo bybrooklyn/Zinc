@@ -1,5 +1,5 @@
-//! The command in a question, right above the answers: whole where it has a few rows, else its
-//! beginning, the row of the first word that counts, and how to see the rest (Ctrl+O).
+//! The command in a question, right above the answers: whole where it has a few rows, else the rows
+//! of the words that count, its beginning, and how to see the rest (Ctrl+O).
 const std = @import("std");
 const text = @import("text.zig");
 const theme = @import("theme.zig");
@@ -35,7 +35,7 @@ pub fn draw(gpa: std.mem.Allocator, w: *std.Io.Writer, s_: []const u8, hot: []co
         for (rows[at..end]) |r| try row(w, s, r, hot, k.color);
         out.rows = end - at;
         if (most > 1) {
-            try more(w, n - end, if (end == n) "ctrl+o folds it" else "ctrl+o goes on", k);
+            try more(w, n - end, 0, if (end == n) "ctrl+o folds it" else "ctrl+o goes on", k);
             out.rows += 1;
         }
         out.next = if (end == n) null else end;
@@ -45,33 +45,77 @@ pub fn draw(gpa: std.mem.Allocator, w: *std.Io.Writer, s_: []const u8, hot: []co
         for (rows) |r| try row(w, s, r, hot, k.color);
         return .{ .rows = n, .next = if (n > 0) 0 else null };
     }
-    const first = if (hot.len > 0) for (rows, 0..) |r, i| {
-        if (hot[0][0] < r[1]) break i;
-    } else 0 else 0;
-    const say = most > 1;
-    const lead = if (first < most - @intFromBool(say) or most < 4) @max(most - @intFromBool(say), 1) else most - 3;
-    for (rows[0..lead]) |r| try row(w, s, r, hot, k.color);
-    out.rows = lead;
     out.next = 0;
-    if (!say) return out;
-    if (first >= lead and most >= 4) { // the word that counts is further down
-        try more(w, first - lead, "", k);
+    const first = for (rows, 0..) |r, i| {
+        if (hot.len > 0 and in(r, hot[0..1])) break i;
+    } else 0;
+    if (most < 3) { // no room for what stands between
         try row(w, s, rows[first], hot, k.color);
-        try more(w, n - first - 1, "ctrl+o shows all of it", k);
-        out.rows += 3;
-    } else {
-        try more(w, n - lead, "ctrl+o shows all of it", k);
-        out.rows += 1;
+        if (most == 2) try more(w, n - 1, 0, all_of_it, k);
+        out.rows = most;
+        return out;
+    }
+    const on = try pick(ar.allocator(), rows, hot, first, most);
+    const last = std.mem.lastIndexOfScalar(bool, on, false).?;
+    var i: usize = 0;
+    while (i < n) : (out.rows += 1) {
+        if (on[i]) {
+            try row(w, s, rows[i], hot, k.color);
+            i += 1;
+            continue;
+        }
+        const from = i;
+        var bold: usize = 0;
+        while (i < n and !on[i]) : (i += 1) bold += @intFromBool(in(rows[i], hot));
+        try more(w, i - from, bold, if (last < i) all_of_it else "", k);
     }
     return out;
 }
 
-fn more(w: *std.Io.Writer, n: usize, how: []const u8, k: Look) !void {
+const all_of_it = "ctrl+o shows all of it";
+
+/// Whether one of the words is in the row.
+fn in(r: Row, hot: []const [2]u32) bool {
+    for (hot) |h| if (h[0] < r[1] and h[1] > r[0] and h[0] < h[1]) return true;
+    return false;
+}
+
+/// Which rows stand there: those with a word that counts, the first and then from the last one on, and
+/// only after them the beginning, as long as there is room for it and the "more lines" in between.
+fn pick(a: std.mem.Allocator, rows: []const Row, hot: []const [2]u32, first: usize, most: usize) ![]const bool {
+    const on = try a.alloc(bool, rows.len);
+    @memset(on, false);
+    on[first] = true;
+    var i = rows.len;
+    while (i > 0) {
+        i -= 1;
+        if (in(rows[i], hot) and !fits(on, i, most)) break;
+    }
+    for (0..rows.len) |x| if (!fits(on, x, most)) break;
+    return on;
+}
+
+/// Row `i` too, if there is room.
+fn fits(on: []bool, i: usize, most: usize) bool {
+    if (on[i]) return true;
+    on[i] = true;
+    var n: usize = 0;
+    for (on, 0..) |x, j| n += @intFromBool(x or j == 0 or on[j - 1]);
+    if (n > most) on[i] = false;
+    return on[i];
+}
+
+/// `bold`: how many of the `n` lines that are not there have a word that counts.
+fn more(w: *std.Io.Writer, n: usize, bold: usize, how: []const u8, k: Look) !void {
     try w.splatByteAll(' ', indent);
-    var b: [80]u8 = undefined;
+    var b: [100]u8 = undefined;
     var c: [120]u8 = undefined;
-    const s = if (n == 0) how else std.fmt.bufPrint(&b, "… {d} more line{s}{s}{s}", .{ n, if (n == 1) "" else "s", if (how.len > 0) text.sep else "", how }) catch how;
-    try w.print("{s}{s}{s}\n", .{ if (k.color) theme.dim else "", @import("wrap.zig").truncate(&c, s, k.width -| (indent + 1)), if (k.color) theme.reset else "" });
+    var o: std.Io.Writer = .fixed(&b);
+    if (n > 0) try o.print("… {d} more line{s}", .{ n, if (n == 1) "" else "s" });
+    if (bold > 0) try o.print(", {d} bold", .{bold});
+    if (n > 0 and how.len > 0) try o.writeAll(text.sep);
+    try o.writeAll(how);
+    try w.print("{s}{s}{s}\n", .{ if (k.color) theme.dim else "", @import("wrap.zig").truncate(&c, o.buffered(), k.width -| (indent + 1)), if (k.color) theme.reset else "" });
 }
 
 /// The rows of `s` in `width` columns: at its own line breaks, else after a word.
@@ -156,14 +200,47 @@ test "a command in a question: whole, or its beginning, the word that counts, an
     try std.testing.expectEqual(@as(?usize, 5), try T.eq("    l1\n    l2\n    l3\n    l4\n    l5\n    … 4 more lines   ctrl+o goes on\n", long, &at, .{ .width = 60, .most = 6, .from = 0 }));
     try std.testing.expectEqual(@as(?usize, null), try T.eq("    l6\n    l7\n    sudo\n    l9\n    ctrl+o folds it\n", long, &at, .{ .width = 60, .most = 6, .from = 5 }));
     try std.testing.expectEqual(@as(?usize, null), try T.eq("    l1\n    l2\n    l3\n    l4\n    l5\n    l6\n    l7\n    sudo\n    l9\n    ctrl+o folds it\n", long, &at, .{ .width = 60, .most = 20, .from = 0 }));
-    // hardly any room: something of it still shows, and nothing is wider than the window
+    // hardly any room: the word that counts still shows, and nothing is wider than the window
     for ([_]usize{ 1, 2, 3 }) |m| for ([_]usize{ 14, 30 }) |wide| {
         var o: std.Io.Writer.Allocating = .init(std.testing.allocator);
         defer o.deinit();
         const d = try draw(std.testing.allocator, &o.writer, long, &at, .{ .width = wide, .most = m });
-        try std.testing.expect(d.rows <= m and std.mem.startsWith(u8, o.written(), "    l1\n"));
+        try std.testing.expect(d.rows <= m and std.mem.indexOf(u8, o.written(), "    sudo\n") != null);
         var it = std.mem.splitScalar(u8, o.written(), '\n');
         while (it.next()) |l| try std.testing.expect(text.width(l) <= wide);
     };
     _ = try T.eq("    ab\n", "a\x1b[2Jb", &.{}, k); // its bytes do nothing here
+}
+
+fn drawn(a: std.mem.Allocator, s: []const u8, words: []const [2]u32, most: usize) ![]const u8 {
+    var o: std.Io.Writer.Allocating = .init(a);
+    const d = try draw(std.testing.allocator, &o.writer, s, words, .{ .width = 60, .most = most });
+    try std.testing.expectEqual(std.mem.count(u8, o.written(), "\n"), d.rows);
+    try std.testing.expect(d.rows <= most);
+    return o.written();
+}
+
+test "each row with a word that counts stands in the question before any other" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var s: std.ArrayList(u8) = .empty;
+    try s.appendSlice(a, "kill 1\n");
+    for (0..60) |i| try s.print(a, "echo {d}\n", .{i});
+    const at: u32 = @intCast(s.items.len);
+    try s.appendSlice(a, "sudo cp x /etc/y\nls");
+    const two = [_][2]u32{ .{ 0, 4 }, .{ at, at + 4 } };
+    try std.testing.expectEqualStrings("    kill 1\n    echo 0\n    echo 1\n    … 58 more lines\n    sudo cp x /etc/y\n    … 1 more line   ctrl+o shows all of it\n", try drawn(a, s.items, &two, 6));
+    // too many for the room: the first and the last, and how many more there are
+    var many: std.ArrayList([2]u32) = .empty;
+    try many.append(a, two[0]);
+    for (0..10) |i| {
+        const x: u32 = @intCast(std.mem.indexOf(u8, s.items, try std.fmt.allocPrint(a, "echo {d}\n", .{10 + 3 * i})).?);
+        try many.append(a, .{ x, x + 4 });
+    }
+    try many.append(a, two[1]);
+    try std.testing.expectEqualStrings("    kill 1\n    … 37 more lines, 9 bold\n    echo 37\n    … 22 more lines\n    sudo cp x /etc/y\n    … 1 more line   ctrl+o shows all of it\n", try drawn(a, s.items, many.items, 6));
+    // hardly any room
+    try std.testing.expectEqualStrings("    sudo cp x /etc/y\n", try drawn(a, s.items, two[1..], 1));
+    try std.testing.expectEqualStrings("    sudo cp x /etc/y\n    … 62 more lines   ctrl+o shows all of it\n", try drawn(a, s.items, two[1..], 2));
 }
