@@ -587,7 +587,9 @@ pub const Coder = struct {
                 x = try rules.outside(a, &out_at, cmd);
             }
             known = x.v == .run and dots.writes.items.len > 0;
-            free = !asked_out and x.v == .run and (bare_ or known);
+            // (in a project below the home too, when it looks at the home: in there the dot files that it
+            // just wrote are not to be seen, and it wrote them again)
+            free = !asked_out and x.v == .run and (bare_ or known or x.home);
         };
         // one that writes into the home goes the way of `outside`: in the sandbox ~ is another folder, and
         // it would say "done" with nothing done

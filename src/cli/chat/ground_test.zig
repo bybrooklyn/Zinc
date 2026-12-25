@@ -302,6 +302,12 @@ test "ground: one question for the dot files of a task, with the list, and /undo
     try has(try h.do("edit_file", .{ .path = "~/.gitconfig", .old = "a=b", .new = "a=c" }), "Changed .gitconfig");
     try testing.expectEqual(@as(usize, 2), h.asked);
     try t.access(io, "h/.config/new/nvim/lua/a.lua", .{});
+    // seen from the project they came from they are there, with or without `outside`, also as the text the model makes of it
+    try has(try h.do("run_command", .{ .command = try std.fmt.allocPrint(a, "cd {0s}/utils && ls", .{h.home}) }), "zshrc");
+    const look = try std.fmt.allocPrint(a, "ls {0s}/.zshrc {0s}/.tmux.conf", .{h.home});
+    try has(try h.do("run_command", .{ .command = look }), "[exit 0]");
+    try has(try h.do("run_command", .{ .command = look, .outside = "True" }), "[exit 0]");
+    try testing.expectEqual(@as(usize, 2), h.asked);
     // all of it comes back, and what was made goes
     const took = try h.k.project.takeBack(a, 0);
     for (took.items) |x| if (x.did != .back and x.did != .removed and x.did != .nothing) {
